@@ -97,7 +97,9 @@ export async function runIndependentBrowser(
     finally { if (operation === controller) operation = undefined; }
   };
   const capture = async (snapshot: BrowserRun) => {
-    if (!driver || Date.now() - frameAt < 750) return;
+    const interval =
+      snapshot.status === 'PAUSED' || snapshot.status === 'NEEDS_USER' ? 140 : 450;
+    if (!driver || Date.now() - frameAt < interval) return;
     const captureAt = performance.now();
     const frame = await driver.frame();
     if (combined.aborted) return;
@@ -202,7 +204,7 @@ export async function runIndependentBrowser(
             }
             await capture(snapshot);
             await save(snapshot);
-            await browserPause(150, phase);
+            await browserPause(50, phase);
             return;
           }
           if (snapshot.status !== 'RUNNING') { ended = true; lifetime.abort(); return; }

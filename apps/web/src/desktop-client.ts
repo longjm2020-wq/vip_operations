@@ -20,11 +20,19 @@ type WebViewBridge = {
     handler: (event: MessageEvent) => void,
   ) => void;
 };
+export type EmbeddedBrowserCommand =
+  | "back"
+  | "forward"
+  | "reload"
+  | "new-tab"
+  | "popout";
+
 declare global {
   interface Window {
     xutiDesktop?: Readonly<{
       version: string;
       localBrowser?: true;
+      embeddedBrowser?: true;
       nativeUpdates?: true;
       localMediaIndex?: true;
     }>;
@@ -44,8 +52,137 @@ export function canOpenLocalBrowser() {
   return isDesktopClient() && window.xutiDesktop?.localBrowser === true;
 }
 
+export function canEmbedLocalBrowser() {
+  return isDesktopClient() && window.xutiDesktop?.embeddedBrowser === true;
+}
+
 export function openLocalBrowser(url?: string) {
   return desktopClientRequest("open-local-browser", url);
+}
+
+function validEmbeddedBound(value: unknown, min: number, max: number): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= min &&
+    value <= max
+  );
+}
+
+/** 同步桌面客户端原生 WebView2 内嵌浏览器的可见性、屏幕矩形与初始网址。 */
+export function syncEmbeddedBrowser(
+  payload: {
+    visible: boolean;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+    url?: string;
+  },
+  signal?: AbortSignal,
+) {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canEmbedLocalBrowser() || !bridge) {
+    return Promise.reject(new Error("请更新小序桌面端后使用内嵌原生浏览器"));
+  }
+  const url = payload.url?.trim()
+    ? assistantWebsiteUrl(payload.url.trim())
+    : undefined;
+  if (payload.url?.trim() && !url) {
+    return Promise.reject(new Error("请输入不含账号和密码的 HTTPS 网址"));
+  }
+  if (
+    payload.visible &&
+    (!validEmbeddedBound(payload.x, -4096, 8192) ||
+      !validEmbeddedBound(payload.y, -4096, 8192) ||
+      !validEmbeddedBound(payload.width, 100, 8192) ||
+      !validEmbeddedBound(payload.height, 100, 8192))
+  ) {
+    return Promise.reject(new Error("内嵌浏览器显示区域尺寸无效"));
+  }
+  return requestDesktopBridge<DesktopClientState>(
+    bridge,
+    {
+      action: "embedded-browser-sync",
+      visible: payload.visible,
+      ...(payload.visible
+        ? {
+            x: Math.round(payload.x!),
+            y: Math.round(payload.y!),
+            width: Math.round(payload.width!),
+            height: Math.round(payload.height!),
+          }
+        : {}),
+      ...(url ? { url } : {}),
+    },
+    {
+      timeout: 15000,
+      timeoutMessage: "同步原生浏览器视图超时，请重试",
+      failureMessage: "同步原生浏览器视图失败",
+      valid: (value) => typeof value === "object" && value !== null,
+    },
+    signal,
+  );
+}
+
+/** 在桌面客户端内嵌原生 WebView2 浏览器中执行导航或控制指令。 */
+export function navigateEmbeddedBrowser(
+  payload: {
+    url?: string;
+    command?: EmbeddedBrowserCommand;
+  },
+  signal?: AbortSignal,
+) {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canEmbedLocalBrowser() || !bridge) {
+    return Promise.reject(new Error("请更新小序桌面端后使用内嵌原生浏览器"));
+  }
+  const url = payload.url?.trim()
+    ? assistantWebsiteUrl(payload.url.trim())
+    : undefined;
+  if (payload.url?.trim() && !url) {
+    return Promise.reject(new Error("请输入不含账号和密码的 HTTPS 网址"));
+  }
+  if (!url && !payload.command) {
+    return Promise.reject(new Error("请提供网址或导航指令"));
+  }
+  return requestDesktopBridge<DesktopClientState>(
+    bridge,
+    {
+      action: "embedded-browser-navigate",
+      ...(url ? { url } : {}),
+      ...(payload.command ? { command: payload.command } : {}),
+    },
+    {
+      timeout: 15000,
+      timeoutMessage: "原生浏览器导航超时，请重试",
+      failureMessage: "原生浏览器导航失败",
+      valid: (value) => typeof value === "object" && value !== null,
+    },
+    signal,
+  );
+}
+
+/** 隐藏桌面客户端内嵌原生 WebView2 浏览器面板。 */
+export function hideEmbeddedBrowser(signal?: AbortSignal) {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canEmbedLocalBrowser() || !bridge) {
+    return Promise.resolve();
+  }
+  return requestDesktopBridge<DesktopClientState>(
+    bridge,
+    { action: "embedded-browser-hide" },
+    {
+      timeout: 8000,
+      timeoutMessage: "隐藏原生浏览器超时",
+      failureMessage: "隐藏原生浏览器失败",
+      valid: (value) => typeof value === "object" && value !== null,
+    },
+    signal,
+  );
 }
 
 /** Opens native controls/consent. It cannot grant permission or execute input itself. */

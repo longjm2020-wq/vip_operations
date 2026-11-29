@@ -29,6 +29,7 @@ import {
   LoadingOutlined,
   LeftOutlined,
   PlusOutlined,
+  ProjectOutlined,
   RightOutlined,
   SearchOutlined,
   SendOutlined,
@@ -49,6 +50,7 @@ import {
   type AgentOptions,
 } from "./assistant-agent-panel";
 import { ArtifactCard, teamActive } from "./assistant-team-panel";
+import { AssistantEmployeeBoard } from "./assistant-employee-board";
 import { SkillMarkdownView } from "./skill-markdown-view";
 import {
   employeeKindLabels,
@@ -70,6 +72,7 @@ import "./assistant-employees.css";
 
 const root = "/my-workspace/assistant/employees";
 const directoryEntry = "directory";
+const boardEntry = "board";
 const sceneAvatarLimit = 18;
 const directoryPageSize = 15;
 const taskPageSize = 30;
@@ -209,6 +212,13 @@ export function EmployeeStrip() {
             全部员工
           </button>
         )}
+        <button
+          className="employee-strip-dispatch"
+          type="button"
+          onClick={() => hub.workbench?.openEmployee(boardEntry)}
+        >
+          任务看板
+        </button>
         <button
           className="employee-strip-dispatch"
           type="button"
@@ -994,7 +1004,8 @@ export function AssistantEmployeesPanel({
     staleTime: 30000,
   });
   const inDirectory = selection === directoryEntry;
-  const selected = inDirectory ? undefined : selection;
+  const inBoard = selection === boardEntry;
+  const selected = inDirectory || inBoard ? undefined : selection;
   const employees = directory.data?.employees || [],
     employee = employees.find((e) => e.id === selected),
     creating = selected === "new";
@@ -1245,6 +1256,15 @@ export function AssistantEmployeesPanel({
         <Button
           type="text"
           size="small"
+          icon={inBoard ? <LeftOutlined /> : <ProjectOutlined />}
+          aria-label={inBoard ? "返回对话列表" : "任务看板"}
+          title={inBoard ? "返回小序派单" : "AI 员工任务看板"}
+          disabled={sending || uploading}
+          onClick={() => changeEmployee(inBoard ? undefined : boardEntry)}
+        />
+        <Button
+          type="text"
+          size="small"
           icon={editing ? <LeftOutlined /> : <SettingOutlined />}
           aria-label={settingsLabel}
           title={settingsLabel}
@@ -1406,6 +1426,43 @@ export function AssistantEmployeesPanel({
                 新建员工
               </Button>
             </div>
+          ) : inBoard ? (
+            <AssistantEmployeeBoard
+              employees={employees}
+              tasks={history}
+              loading={tasks.isLoading}
+              error={tasks.error}
+              refresh={refresh}
+              control={control}
+              reuse={reuse}
+              onOpenTask={(task, supplement) => {
+                const target =
+                  task.origin === "direct" ? task.employeeId : undefined;
+                if (supplement && task.inputRequestId) {
+                  const targetScope = user.id + ":" + (target || "dispatch");
+                  setDrafts((all) => ({
+                    ...all,
+                    [targetScope]: {
+                      ...(all[targetScope] || {
+                        goal: "",
+                        attachments: { attachments: [] },
+                        employeeIds: [],
+                      }),
+                      replyTo: {
+                        taskId: task.id,
+                        requestId: task.inputRequestId!,
+                        title: task.goal,
+                      },
+                    },
+                  }));
+                }
+                changeEmployee(target);
+              }}
+              onDispatchNew={() => {
+                changeEmployee(undefined);
+                setTimeout(() => composerInput.current?.focus(), 0);
+              }}
+            />
           ) : (
             <>
               {(history.length > taskPageSize || onlyUnfinished) && (

@@ -50,7 +50,14 @@ import {
 import { assistantWebsiteUrl } from "../../../packages/contracts/src/assistant-web-command";
 import { api } from "./api";
 import { openAssistantWebsite } from "./assistant-open-website";
-import { canOpenLocalBrowser, openLocalBrowser } from "./desktop-client";
+import {
+  canEmbedLocalBrowser,
+  canOpenLocalBrowser,
+  hideEmbeddedBrowser,
+  navigateEmbeddedBrowser,
+  openLocalBrowser,
+  syncEmbeddedBrowser,
+} from "./desktop-client";
 import "./assistant-browser.css";
 
 export const isActiveBrowserTask = (task: BrowserTask) =>
@@ -334,18 +341,22 @@ function LocalBrowserAddress({
   choose,
   disabled,
   actions,
+  onSwitchCloud,
 }: {
   native: boolean;
   choose?: () => void;
   disabled: boolean;
   actions: ReactNode;
+  onSwitchCloud?: () => void;
 }) {
+  const embeddedNative = canEmbedLocalBrowser();
   const [address, setAddress] = useState("");
   const [opening, setOpening] = useState(false);
   const [opened, setOpened] = useState<"opened" | "requested">();
   const [error, setError] = useState("");
   const [blockedUrl, setBlockedUrl] = useState<string>();
   const addressInput = useRef<InputRef>(null);
+  const hostRef = useRef<HTMLDivElement>(null);
   const launchInProgress = useRef(false);
   const resetFeedback = () => {
     setOpened(undefined);
@@ -356,6 +367,41 @@ function LocalBrowserAddress({
     setAddress("");
     resetFeedback();
   };
+  useEffect(() => {
+    if (!embeddedNative) return;
+    const element = hostRef.current;
+    if (!element) return;
+    let rafId = 0;
+    const publish = () => {
+      const rect = element.getBoundingClientRect();
+      const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+      if (rect.width >= 100 && rect.height >= 100) {
+        void syncEmbeddedBrowser({
+          visible: true,
+          x: rect.left * dpr,
+          y: rect.top * dpr,
+          width: rect.width * dpr,
+          height: rect.height * dpr,
+        }).catch(() => {});
+      }
+    };
+    const schedule = () => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(publish);
+    };
+    schedule();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(element);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, true);
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+      void hideEmbeddedBrowser().catch(() => {});
+    };
+  }, [embeddedNative]);
   const launch = async (value?: string) => {
     if (launchInProgress.current) return;
     resetFeedback();
@@ -376,7 +422,16 @@ function LocalBrowserAddress({
     launchInProgress.current = true;
     setOpening(true);
     try {
-      await openLocalBrowser(value);
+      if (embeddedNative) {
+        const trimmed = value?.trim();
+        if (trimmed) {
+          await navigateEmbeddedBrowser({ url: trimmed });
+        } else {
+          await navigateEmbeddedBrowser({ command: "new-tab" });
+        }
+      } else {
+        await openLocalBrowser(value);
+      }
       setOpened("opened");
     } catch (cause) {
       setError((cause as Error).message);
@@ -386,13 +441,19 @@ function LocalBrowserAddress({
     }
   };
   let status = native
-    ? "网页在单独的桌面窗口显示"
+    ? embeddedNative
+      ? "原生 Chromium 60fps 内嵌浏览器已就绪"
+      : "网页在单独的桌面窗口显示"
     : "网页在本机浏览器的新标签页显示";
   if (opening) status = "正在打开本地窗口";
   else if (opened === "requested")
     status = "已向客户端发出打开请求，请查看新网页窗口";
   else if (opened)
-    status = native ? "已打开本地浏览器窗口" : "已在本机浏览器打开新标签页";
+    status = native
+      ? embeddedNative
+        ? "已在客户端内嵌原生浏览器打开"
+        : "已打开本地浏览器窗口"
+      : "已在本机浏览器打开新标签页";
   return (
     <section className="assistant-browser-takeover" aria-label="本地浏览器地址">
       <BrowserTabBar
@@ -418,6 +479,9 @@ function LocalBrowserAddress({
         newAddressTitle="输入新的本地网址"
         newAddress={() => {
           clearAddress();
+          if (embeddedNative) {
+            void navigateEmbeddedBrowser({ command: "new-tab" }).catch(() => {});
+          }
           addressInput.current?.focus();
         }}
       />
@@ -429,7 +493,28 @@ function LocalBrowserAddress({
         }}
       >
         <BrowserHistoryButtons
-          title={native ? "请在本地窗口操作" : "请在本地浏览器标签页操作"}
+          back={
+            embeddedNative
+              ? () => void navigateEmbeddedBrowser({ command: "back" }).catch(() => {})
+              : undefined
+          }
+          forward={
+            embeddedNative
+              ? () => void navigateEmbeddedBrowser({ command: "forward" }).catch(() => {})
+              : undefined
+          }
+          reload={
+            embeddedNative
+              ? () => void navigateEmbeddedBrowser({ command: "reload" }).catch(() => {})
+              : undefined
+          }
+          title={
+            embeddedNative
+              ? "操作内嵌原生浏览器"
+              : native
+                ? "请在本地窗口操作"
+                : "请在本地浏览器标签页操作"
+          }
         />
         <div className="assistant-browser-address">
           <DesktopOutlined aria-hidden />
@@ -459,6 +544,16 @@ function LocalBrowserAddress({
       <div className="assistant-browser-local">
         {native && (
           <Button size="small" loading={opening} onClick={() => void launch()}>
+            {embeddedNative ? "弹出独立窗口" : "打开本地窗口"}
+          </Button>
+        )}
+        {embeddedNative && (
+          <Button
+            size="small"
+            onClick={() =>
+              void navigateEmbeddedBrowser({ command: "popout" }).catch(() => {})
+            }
+          >
             打开本地窗口
           </Button>
         )}
@@ -480,6 +575,35 @@ function LocalBrowserAddress({
           <span role="status">{status}</span>
         )}
       </div>
+      {embeddedNative ? (
+        <div
+          className="assistant-browser-embedded-host"
+          ref={hostRef}
+          aria-label="原生内嵌浏览器视口"
+        />
+      ) : (
+        !native && (
+          <div className="assistant-browser-local-placeholder">
+            <div className="assistant-browser-local-card">
+              <h4>为什么无法直接在这里内嵌外部网站？</h4>
+              <p>
+                普通浏览器因安全限制禁止内嵌外部站点的 iframe。想在工作台里像
+                IDE 一样 60fps 丝滑浏览外部站点，可切换云端实时流或使用桌面客户端。
+              </p>
+              <div className="assistant-browser-local-card-actions">
+                {onSwitchCloud && (
+                  <Button type="primary" size="small" onClick={onSwitchCloud}>
+                    切换到云端实时流浏览器
+                  </Button>
+                )}
+                <Button size="small" href="/downloads/xuti-desktop.zip">
+                  下载桌面端开启原生 60fps 浏览
+                </Button>
+              </div>
+            </div>
+          </div>
+        )
+      )}
     </section>
   );
 }
@@ -506,10 +630,18 @@ function BrowserTakeover({
   fullscreen: boolean;
 }) {
   const { message } = App.useApp();
+  const queryClient = useQueryClient();
   const [address, setAddress] = useState(task?.url || "");
   const [editingAddress, setEditingAddress] = useState(false);
   const [pending, setPending] = useState(false);
   const [navigating, setNavigating] = useState(false);
+  const [streamConnected, setStreamConnected] = useState(false);
+  const [ripple, setRipple] = useState<{
+    id: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const rippleSeq = useRef(0);
   const [viewport, setViewport] = useState<BrowserViewport>({
     width: 960,
     height: 640,
@@ -551,15 +683,16 @@ function BrowserTakeover({
   }, []);
   const live = !!task && isActiveBrowserTask(task);
   const liveBrowsing = live && task.mode === "BROWSE";
+  const frameQueryKey = [
+    "assistant-browser-frame",
+    owner,
+    task?.id,
+    liveBrowsing ? "BROWSE" : task?.status,
+  ];
   const frame = useQuery({
     // Keep the first frame when a direct browsing session leaves the queue.
     // Terminal states still fetch their own retained frame or empty result.
-    queryKey: [
-      "assistant-browser-frame",
-      owner,
-      task?.id,
-      liveBrowsing ? "BROWSE" : task?.status,
-    ],
+    queryKey: frameQueryKey,
     enabled: !!task,
     queryFn: async ({ signal }) =>
       (
@@ -571,12 +704,48 @@ function BrowserTakeover({
           { signal },
         )
       ).data as BrowserFrame | null,
-    refetchInterval: live ? 900 : false,
+    refetchInterval: live && !streamConnected ? 450 : false,
     staleTime: 0,
     gcTime: 0,
   });
   const frameRef = useRef(frame.data);
   frameRef.current = frame.data;
+  useEffect(() => {
+    if (!live || !task?.id || typeof EventSource === "undefined") {
+      setStreamConnected(false);
+      return;
+    }
+    const streamUrl = `/api/v1/my-workspace/assistant/browser/tasks/${encodeURIComponent(task.id)}/stream`;
+    const source = new EventSource(streamUrl, { withCredentials: true });
+    const onFrame = (event: MessageEvent) => {
+      try {
+        const next = JSON.parse(event.data) as BrowserFrame;
+        frameRef.current = next;
+        queryClient.setQueryData(frameQueryKey, next);
+      } catch {
+        /* 忽略格式异常的帧 */
+      }
+    };
+    const onOpen = () => setStreamConnected(true);
+    const onEnd = () => {
+      setStreamConnected(false);
+      source.close();
+      void refresh();
+    };
+    const onError = () => setStreamConnected(false);
+    source.addEventListener("open", onOpen);
+    source.addEventListener("frame", onFrame as EventListener);
+    source.addEventListener("end", onEnd);
+    source.addEventListener("error", onError);
+    return () => {
+      setStreamConnected(false);
+      source.removeEventListener("open", onOpen);
+      source.removeEventListener("frame", onFrame as EventListener);
+      source.removeEventListener("end", onEnd);
+      source.removeEventListener("error", onError);
+      source.close();
+    };
+  }, [live, task?.id, liveBrowsing, task?.status, owner]);
   const readOnly = task?.status === "DONE" || frame.data?.readOnly === true;
   const manual =
     live && ["PAUSED", "NEEDS_USER"].includes(task!.status) && !readOnly;
@@ -687,10 +856,19 @@ function BrowserTakeover({
   ) => {
     const signal = abort.current!.signal;
     const deadline = Date.now() + 10000;
+    let checks = 0;
     while (!signal.aborted && Date.now() < deadline) {
-      const result = await frame.refetch();
-      if (signal.aborted) throw new Error("操作已取消");
-      const next = result.data;
+      let next = frameRef.current;
+      if (
+        !streamConnected ||
+        !next ||
+        next.frameId === previous.frameId ||
+        checks % 3 === 2
+      ) {
+        const result = await frame.refetch();
+        if (signal.aborted) throw new Error("操作已取消");
+        next = result.data;
+      }
       if (next && next.epoch > expectedEpoch)
         throw new Error("网页已在其他操作中变化，请核对画面后继续");
       if (
@@ -703,7 +881,8 @@ function BrowserTakeover({
         frameRef.current = next;
         return next;
       }
-      await new Promise<void>((resolve) => setTimeout(resolve, 180));
+      checks++;
+      await new Promise<void>((resolve) => setTimeout(resolve, 70));
     }
     throw new Error("网页画面尚未更新，请核对新画面后再操作");
   };
@@ -859,6 +1038,18 @@ function BrowserTakeover({
       report(new Error("请等待文字输入完成，再点击新位置"));
       return;
     }
+    const id = ++rippleSeq.current;
+    const pageRect = page.current?.getBoundingClientRect();
+    if (pageRect && pageRect.width > 0 && pageRect.height > 0) {
+      setRipple({
+        id,
+        x: ((event.clientX - pageRect.left) / pageRect.width) * 100,
+        y: ((event.clientY - pageRect.top) / pageRect.height) * 100,
+      });
+      setTimeout(() => {
+        setRipple((curr) => (curr?.id === id ? null : curr));
+      }, 450);
+    }
     enqueue({ kind: "click", x: Math.round(x), y: Math.round(y) });
     keyboard.current?.focus({ preventScroll: true });
   };
@@ -993,7 +1184,7 @@ function BrowserTakeover({
           direction: amount < 0 ? "up" : "down",
           amount: Math.min(6, Math.max(1, Math.ceil(Math.abs(amount) / 160))),
         });
-      }, 100);
+      }, 45);
     };
     element.addEventListener("wheel", wheel, { passive: false });
     return () => element.removeEventListener("wheel", wheel);
@@ -1101,6 +1292,14 @@ function BrowserTakeover({
               {status}
             </span>
           )}
+          {live && streamConnected && !readOnly && (
+            <span
+              className="assistant-browser-stream-badge"
+              title="WebSocket/SSE 低延迟实时视频流已连接"
+            >
+              实时流
+            </span>
+          )}
           <Button
             type="text"
             size="small"
@@ -1168,6 +1367,14 @@ function BrowserTakeover({
             }
           />
         )}
+        {ripple && (
+          <span
+            key={ripple.id}
+            className="assistant-browser-ripple"
+            style={{ left: `${ripple.x}%`, top: `${ripple.y}%` }}
+            aria-hidden="true"
+          />
+        )}
         {manual && (
           <textarea
             ref={keyboard}
@@ -1189,7 +1396,7 @@ function BrowserTakeover({
             onInput={() => {
               if (!composing.current) {
                 clearTimeout(textTimer.current);
-                textTimer.current = setTimeout(flushText, 100);
+                textTimer.current = setTimeout(flushText, 55);
               }
             }}
             onPaste={(event) => {
@@ -1606,6 +1813,7 @@ export function AssistantBrowserPanel({
               choose={chooseLocal}
               disabled={disabled}
               actions={windowActions}
+              onSwitchCloud={() => setShowCloud(true)}
             />
           ) : (
             <BrowserTakeover

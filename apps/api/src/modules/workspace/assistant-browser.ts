@@ -7,6 +7,10 @@ import {
 } from "node:crypto";
 import { z } from "zod";
 import { HttpException } from "@nestjs/common";
+import type {
+  Request as ExpressRequest,
+  Response as ExpressResponse,
+} from "express";
 import {
   db,
   one,
@@ -736,6 +740,92 @@ export async function browserTaskFrame(
       ? { appliedRequestId: row.frame_applied_request_id }
       : {}),
   };
+}
+/** 通过 SSE 长连接推送独立浏览器的实时截图帧，降低前端轮询延迟。 */
+export async function streamBrowserTaskFrames(
+  c: Context,
+  id: string,
+  request: ExpressRequest,
+  response: ExpressResponse,
+) {
+  await expireBrowserTasks();
+  await ownedTask(c, id);
+  await browserActor(c.actor.id);
+
+  response.status(200);
+  response.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  response.setHeader("Cache-Control", "private, no-cache, no-transform");
+  response.setHeader("Connection", "keep-alive");
+  response.setHeader("X-Accel-Buffering", "no");
+  response.flushHeaders?.();
+
+  let closed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastSignature = "";
+  let lastPingAt = Date.now();
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    if (timer) clearTimeout(timer);
+    if (!response.writableEnded) response.end();
+  };
+
+  request.on("close", cleanup);
+  response.on("close", cleanup);
+
+  const writeEvent = (event: string, payload: unknown) => {
+    if (closed || response.writableEnded) return;
+    response.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+  };
+
+  const poll = async () => {
+    if (closed) return;
+    try {
+      const meta = await one(
+        db,
+        "SELECT status,frame_id,epoch,frame_applied_request_id FROM personal_assistant_browser_tasks WHERE id=$1::uuid AND user_id=$2::bigint",
+        id,
+        c.actor.id,
+      );
+      if (closed) return;
+      if (!meta) {
+        writeEvent("end", { status: "NOT_FOUND" });
+        cleanup();
+        return;
+      }
+      const signature = `${meta.status}:${meta.frame_id || ""}:${meta.epoch}:${meta.frame_applied_request_id || ""}`;
+      if (signature !== lastSignature) {
+        lastSignature = signature;
+        const frame = await browserTaskFrame(c, id);
+        if (closed) return;
+        if (frame) writeEvent("frame", frame);
+      } else if (Date.now() - lastPingAt >= 15000) {
+        lastPingAt = Date.now();
+        if (!closed && !response.writableEnded) response.write(": ping\n\n");
+      }
+      if (!active.includes(meta.status) && meta.status !== "DONE") {
+        writeEvent("end", { status: meta.status });
+        cleanup();
+        return;
+      }
+      if (meta.status === "DONE" && lastSignature === signature) {
+        writeEvent("end", { status: "DONE" });
+        cleanup();
+        return;
+      }
+    } catch {
+      cleanup();
+      return;
+    }
+    if (!closed) {
+      timer = setTimeout(() => {
+        void poll();
+      }, 160);
+    }
+  };
+
+  await poll();
 }
 export async function queueBrowserManualAction(
   c: Context,

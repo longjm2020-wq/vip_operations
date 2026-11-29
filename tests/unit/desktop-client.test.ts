@@ -1,14 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  canEmbedLocalBrowser,
   canIndexLocalMedia,
   desktopClientRequest,
+  hideEmbeddedBrowser,
   isDesktopClient,
+  navigateEmbeddedBrowser,
   openLocalMediaIndex,
   prepareLocalMediaExcerpt,
   readLocalMediaFile,
+  syncEmbeddedBrowser,
 } from "../../apps/web/src/desktop-client.js";
 
-function fixture(localMediaIndex = false) {
+function fixture(localMediaIndex = false, embeddedBrowser = false) {
   const messages = new Set<(event: MessageEvent) => void>();
   const leaves = new Set<() => void>();
   const sent: Record<string, string>[] = [];
@@ -23,6 +27,7 @@ function fixture(localMediaIndex = false) {
     xutiDesktop: {
       version: "1.1.0",
       ...(localMediaIndex ? { localMediaIndex: true } : {}),
+      ...(embeddedBrowser ? { embeddedBrowser: true } : {}),
     },
     chrome: { webview: bridge },
     addEventListener: (_e: string, fn: () => void) => leaves.add(fn),
@@ -249,5 +254,60 @@ describe("desktop client connection bridge", () => {
       "重新打开",
     );
     expect(f.messages.size).toBe(0);
+  });
+
+  it("supports native embedded browser sync, navigation and strict validation", async () => {
+    fixture();
+    expect(canEmbedLocalBrowser()).toBe(false);
+    await expect(
+      syncEmbeddedBrowser({ visible: true, x: 0, y: 0, width: 500, height: 400 }),
+    ).rejects.toThrow("更新");
+
+    const f = fixture(false, true);
+    expect(canEmbedLocalBrowser()).toBe(true);
+    await expect(
+      syncEmbeddedBrowser({ visible: true, x: 0, y: 0, width: 20, height: 20 }),
+    ).rejects.toThrow("尺寸无效");
+    await expect(
+      navigateEmbeddedBrowser({ url: "file:///C:/Windows/win.ini" }),
+    ).rejects.toThrow("HTTPS");
+
+    const pSync = syncEmbeddedBrowser({
+      visible: true,
+      x: 100.4,
+      y: 60.6,
+      width: 820.2,
+      height: 600.8,
+      url: "https://example.com/",
+    });
+    expect(f.sent[0]).toMatchObject({
+      channel: "xuti-desktop",
+      action: "embedded-browser-sync",
+      visible: true,
+      x: 100,
+      y: 61,
+      width: 820,
+      height: 601,
+      url: "https://example.com/",
+    });
+    f.reply({ channel: "xuti-desktop", id: f.sent[0].id, ok: true, data: { version: "1.4.0", connected: true, deviceId: "" } });
+    await pSync;
+
+    const pNav = navigateEmbeddedBrowser({ command: "new-tab" });
+    expect(f.sent[1]).toMatchObject({
+      channel: "xuti-desktop",
+      action: "embedded-browser-navigate",
+      command: "new-tab",
+    });
+    f.reply({ channel: "xuti-desktop", id: f.sent[1].id, ok: true, data: { version: "1.4.0", connected: true, deviceId: "" } });
+    await pNav;
+
+    const pHide = hideEmbeddedBrowser();
+    expect(f.sent[2]).toMatchObject({
+      channel: "xuti-desktop",
+      action: "embedded-browser-hide",
+    });
+    f.reply({ channel: "xuti-desktop", id: f.sent[2].id, ok: true, data: { version: "1.4.0", connected: true, deviceId: "" } });
+    await pHide;
   });
 });

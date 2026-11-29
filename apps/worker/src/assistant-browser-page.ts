@@ -97,6 +97,10 @@ export class IndependentBrowserPage implements BrowserDriver {
   private manualView?: { page: Page; url: string; at: number; key: string };
   private pageRevision = randomUUID();
   private readonly pageIds = new WeakMap<Page, string>();
+  private readonly cdpSessions = new WeakMap<
+    Page,
+    Awaited<ReturnType<BrowserContext['newCDPSession']>>
+  >();
   private frameIdentity?: { hash: string; revision: string; at: number };
   constructor(private readonly context: BrowserContext, page: Page, private readonly cleanup: () => Promise<void>) {
     this.page = page;
@@ -148,13 +152,61 @@ export class IndependentBrowserPage implements BrowserDriver {
   private masks(allInputs: boolean) {
     return this.currentPage().frames().map((frame) => frame.locator(allInputs ? 'input,textarea,select,[contenteditable],[data-private],[data-sensitive]' : sensitiveSelector + ',[data-private],[data-sensitive]'));
   }
+  private async getCdp(page: Page) {
+    let session = this.cdpSessions.get(page);
+    if (!session) {
+      session = await this.context.newCDPSession(page);
+      this.cdpSessions.set(page, session);
+      page.once('close', () => {
+        this.cdpSessions.delete(page);
+        void session?.detach().catch(() => {});
+      });
+    }
+    return session;
+  }
   async frame() {
     const page = this.currentPage();
     const url = page.url();
     const key = await this.viewKey(page);
-    const session = await this.context.newCDPSession(page);
-    const history = await session.send('Page.getNavigationHistory').finally(() => session.detach());
-    const jpeg = await page.screenshot({ type: 'jpeg', quality: 65, timeout: 5000, mask: this.masks(false), maskColor: '#333333' });
+    const session = await this.getCdp(page);
+    let history: { currentIndex: number; entries: unknown[] };
+    try {
+      history = await session.send('Page.getNavigationHistory');
+    } catch {
+      this.cdpSessions.delete(page);
+      const fresh = await this.getCdp(page);
+      history = await fresh.send('Page.getNavigationHistory');
+    }
+    const sensitiveCount = (
+      await Promise.all(this.masks(false).map((locator) => locator.count().catch(() => 1)))
+    ).reduce((total, n) => total + n, 0);
+    let jpeg: Buffer;
+    if (sensitiveCount === 0) {
+      try {
+        const activeSession = await this.getCdp(page);
+        const captured = (await activeSession.send('Page.captureScreenshot', {
+          format: 'jpeg',
+          quality: 65,
+        })) as { data: string };
+        jpeg = Buffer.from(captured.data, 'base64');
+      } catch {
+        jpeg = await page.screenshot({
+          type: 'jpeg',
+          quality: 65,
+          timeout: 5000,
+          mask: this.masks(false),
+          maskColor: '#333333',
+        });
+      }
+    } else {
+      jpeg = await page.screenshot({
+        type: 'jpeg',
+        quality: 65,
+        timeout: 5000,
+        mask: this.masks(false),
+        maskColor: '#333333',
+      });
+    }
     if (page !== this.currentPage() || page.url() !== url || await this.viewKey(page) !== key) throw new BrowserHandoff('页面正在切换，请等待新画面后再操作');
     const at = Date.now(), hash = createHash('sha256').update(key).update(jpeg).digest('hex');
     if (!this.frameIdentity || this.frameIdentity.hash !== hash || at - this.frameIdentity.at >= 15000)

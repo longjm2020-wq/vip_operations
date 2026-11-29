@@ -6,6 +6,7 @@ import {
   queueBrowserTask,
   controlBrowserTask,
   browserTaskFrame,
+  streamBrowserTaskFrames,
   queueBrowserManualAction,
   clearBrowserSession,
   queueBrowserBrowse,
@@ -61,6 +62,13 @@ export class AssistantBrowserController {
   ) {
     response.setHeader("Cache-Control", "private, no-store");
     return browserTaskFrame(context(request), id);
+  }
+  @Get("tasks/:id/stream") async stream(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Res() response: Response,
+  ) {
+    await streamBrowserTaskFrames(context(request), id, request, response);
   }
   @Post("tasks/:id/actions") async action(
     @Req() request: AuthRequest,
