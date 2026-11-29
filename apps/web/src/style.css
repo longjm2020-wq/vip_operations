@@ -339,7 +339,7 @@ a {
 }
 .content.selection-workspace-content,
 .content.compact-table-content,
-.content:has(.selection-card, .sheet-workspace) {
+.content:has(.selection-card, .sheet-workspace, .talk-video-workbench) {
   padding: 8px;
 }
 .account-menu-trigger.ant-btn {

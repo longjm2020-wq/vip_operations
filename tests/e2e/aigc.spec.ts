@@ -655,6 +655,22 @@ test("the talk-video workflow renders the four-pane integrated workbench and syn
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/aigc?view=talk-video&mode=workflow");
   await expect(page.getByLabel("爆款复刻集成工作台")).toBeVisible();
+  const workbenchSpacing = await page.locator(".talk-video-workbench").evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const contentRect = el.closest(".content")!.getBoundingClientRect();
+    return {
+      leftGap: Math.round(rect.left - contentRect.left),
+      rightGap: Math.round(contentRect.right - rect.right),
+      topGap: Math.round(rect.top - contentRect.top),
+      bottomGap: Math.round(contentRect.bottom - rect.bottom),
+    };
+  });
+  expect(workbenchSpacing).toEqual({
+    leftGap: 8,
+    rightGap: 8,
+    topGap: 8,
+    bottomGap: 8,
+  });
   await expect(page.getByRole("heading", { name: "服装口播" })).toHaveCount(0);
   await expect(page.getByLabel("素材与能力面板")).toBeVisible();
   await expect(page.getByLabel("播放器预览区")).toBeVisible();
