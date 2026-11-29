@@ -6,7 +6,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 28px;
-  margin: 22px 0;
+  margin: 14px 0 16px;
 }
 .ai-management-overview > div {
   display: flex;
@@ -19,31 +19,25 @@
   font-variant-numeric: tabular-nums;
 }
 .ai-management-overview span,
-.ai-management-overview p,
 .ai-management-note {
   color: var(--app-secondary);
   font-size: 12px;
-}
-.ai-management-overview p {
-  max-width: 400px;
-  margin: 0 0 0 auto;
-  line-height: 1.8;
 }
 .ai-management-card .ant-card-body {
   padding: 0;
 }
 .ai-management-history {
-  margin-top: 16px;
+  margin-top: 12px;
 }
 .ai-management-history > summary {
   cursor: pointer;
-  padding: 8px 0;
+  padding: 6px 0;
 }
 .ai-management-toolbar {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  padding: 16px;
+  padding: 14px 16px;
 }
 .ai-management-toolbar .ant-input-affix-wrapper {
   flex: 1 1 260px;
@@ -56,65 +50,175 @@
   margin-left: auto;
 }
 .ai-management .ant-table-cell {
-  vertical-align: top;
+  vertical-align: middle;
+}
+.ai-management-main-table .ant-table-tbody > tr.ant-table-row {
+  height: 82px;
+}
+.ai-management-main-table .ant-table-tbody > tr.ant-table-row > td {
+  height: 82px;
+  max-height: 82px;
+  padding: 8px 10px !important;
+  vertical-align: middle;
 }
 .ai-management-feature,
 .ai-management-model,
+.ai-management-source,
+.ai-management-status-cell,
 .ai-management-usage {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 4px;
   align-items: flex-start;
-}
-.ai-management-feature strong {
-  font-weight: 500;
+  width: 100%;
+  min-width: 0;
 }
 .ai-management-feature > span,
 .ai-management-small {
   display: block;
+  max-width: 100%;
   color: var(--app-secondary);
   font-size: 11px;
-}
-.ai-management-model {
-  min-width: 0;
-}
-.ai-management-model code {
-  font-size: 11px;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ai-management-model .ant-select {
   width: 100%;
 }
-.ai-management .ant-tag {
-  white-space: normal;
-  line-height: 1.6;
-  padding: 3px 7px;
-  margin-bottom: 5px;
+.ai-management-model code.ai-management-clamp-1 {
+  display: block;
+  font-size: 11px;
+  overflow-wrap: normal;
+}
+.ai-management-overflow {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+}
+.ai-management-overflow.is-single {
+  align-items: center;
+}
+.ai-management-clamp-1 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-management-clamp-2 {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.5;
+  max-height: 3em;
+}
+.ai-management-clamp-1.is-clickable,
+.ai-management-clamp-2.is-clickable,
+.ai-management-status-wrap.is-clickable {
+  cursor: pointer;
+}
+.ai-management-feature-name .ai-management-clamp-1 {
+  font-weight: 500;
+  color: var(--app-text);
+}
+.ai-management-status-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  max-width: 100%;
+}
+.ai-management-main-table .ai-management-status-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 1px 7px;
+  line-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.ai-management-status-tag-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-management-more-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--app-shell-border);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--app-secondary);
+  cursor: pointer;
+  font-size: 12px;
+  line-height: 1;
+}
+.ai-management-more-btn:hover {
+  color: var(--app-text);
+  border-color: var(--app-text);
 }
 .ai-management-boundary,
 .ai-management-source,
 .ai-management-usage {
   font-size: 12px;
-  line-height: 1.7;
-  overflow-wrap: anywhere;
+  line-height: 1.5;
 }
-.ai-management-source .ant-btn {
-  display: block;
-  padding-left: 0;
+.ai-management-source .ant-btn,
+.ai-management-usage .ant-btn,
+.ai-management-detail-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0;
+  line-height: 20px;
+  font-size: 12px;
 }
 .ai-management-usage {
-  gap: 3px;
+  gap: 2px;
   font-variant-numeric: tabular-nums;
 }
-.ai-management-usage .ant-btn {
-  padding-left: 0;
-}
 .ai-management-note {
-  margin: 12px 2px 0;
-  line-height: 1.7;
+  margin: 8px 2px 0;
+  line-height: 1.6;
 }
 .ai-management-detail {
   line-height: 1.8;
+}
+.ai-management-detail-focus {
+  border: 1px solid var(--app-shell-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  background: var(--app-surface);
+}
+.ai-management-detail-focus strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+.ai-management-detail-focus p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ai-management-detail-meta {
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--app-shell-border);
 }
 .ai-management-detail dt {
   color: var(--app-secondary);
@@ -153,13 +257,93 @@
 .ai-connection-actions .ant-btn-primary {
   margin-left: auto;
 }
+@media (min-width: 701px) {
+  .workspace:has(.ai-management) {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .workspace:has(.ai-management) > .ant-layout {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    overflow: hidden;
+  }
+  .content:has(> .ai-management) {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .ai-management {
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .ai-management > :not(.ai-management-card),
+  .ai-management-toolbar,
+  .ai-management-footer {
+    flex-shrink: 0;
+  }
+  .ai-management-card {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .ai-management-card .ant-card-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 0;
+  }
+  .ai-management-main-table,
+  .ai-management-main-table .ant-spin,
+  .ai-management-main-table .ant-spin-nested-loading,
+  .ai-management-main-table .ant-spin-container,
+  .ai-management-main-table .ant-table,
+  .ai-management-main-table .ant-table-container {
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .ai-management-main-table .ant-table-content {
+    flex: 1;
+    min-height: 0;
+    overflow: auto !important;
+  }
+  .ai-management-main-table .ant-table-thead > tr > th {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+  }
+  .ai-management-main-table .ant-table-thead > tr > th.ant-table-cell-fix-left {
+    z-index: 4;
+  }
+  .ai-management-main-table .ant-table-tbody > tr > td.ant-table-cell-fix-left {
+    z-index: 2;
+  }
+  .ai-management-footer {
+    max-height: 24vh;
+    overflow-y: auto;
+    padding-top: 4px;
+  }
+}
 @media (max-width: 700px) {
   .ai-management-overview {
     gap: 20px;
-  }
-  .ai-management-overview p {
-    flex-basis: 100%;
-    margin-left: 0;
   }
   .ai-management-toolbar .ant-input-affix-wrapper {
     max-width: none;

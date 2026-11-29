@@ -25,11 +25,17 @@ function roamingBounds(): PlacementBounds {
   );
 }
 
+function sidebarElement() {
+  return document.querySelector<HTMLElement>(
+    ".workspace-future > .sidebar, .workspace > .sidebar, .sidebar",
+  );
+}
+
 function sidebarBounds() {
   if (innerWidth < 768) return;
-  return document
-    .querySelector(".workspace-future > .sidebar")
-    ?.getBoundingClientRect();
+  const rect = sidebarElement()?.getBoundingClientRect();
+  if (!rect || rect.width <= 0 || rect.height <= 0) return;
+  return rect;
 }
 
 function clampPosition(
@@ -761,7 +767,7 @@ export function WorkspaceCompanion() {
       lastTravel = Date.now() - 4000;
       const sidebar = parked?.sidebar && sidebarBounds();
       restingInSidebar = false;
-      if (sidebar && parked && nest) {
+      if (sidebar && parked) {
         attach(false);
         if (placeInSidebar(parked, sidebar)) return;
       }
@@ -801,13 +807,32 @@ export function WorkspaceCompanion() {
         }
         const sidebar = restingInSidebar && sidebarBounds();
         const { width, height } = size();
+        const narrowSidebar =
+          !!sidebar && sidebar.right - sidebar.left <= size(true).width + 16;
+        const sidebarCollision =
+          narrowSidebar &&
+          !!sidebar &&
+          !!state.position &&
+          (!state.compact ||
+            state.position.x < sidebar.left ||
+            state.position.x + width > sidebar.right - 2 ||
+            occupiedAreas().some(
+              (r) =>
+                r.left < sidebar.right - 2 &&
+                r.right > sidebar.left + 2 &&
+                state.position!.y < r.bottom + 6 &&
+                state.position!.y + height > r.top - 6,
+            ));
         if (
           !state.position ||
           state.position.y + height > innerHeight - 8 ||
           state.position.x + width > document.documentElement.clientWidth - 8 ||
-          (restingInSidebar &&
-            (!sidebar || state.position.x + width > sidebar.right - 8)) ||
-          !isClear(state.position, width, height, occupiedAreas())
+          (restingInSidebar && !sidebar) ||
+          (narrowSidebar
+            ? sidebarCollision
+            : (restingInSidebar &&
+                (!sidebar || state.position.x + width > sidebar.right - 8)) ||
+              !isClear(state.position, width, height, occupiedAreas()))
         )
           clearRest(state.position || undefined);
       }, 250);
@@ -817,14 +842,22 @@ export function WorkspaceCompanion() {
       if (drag.moved) {
         const sidebar = sidebarBounds();
         const drop = event ? { x: event.clientX, y: event.clientY } : pointer;
+        const { width, height } = size();
+        const center = state.position && {
+          x: state.position.x + width / 2,
+          y: state.position.y + height / 2,
+        };
+        const inSidebar = (point?: Position | null) =>
+          !!sidebar &&
+          !!point &&
+          point.x >= sidebar.left &&
+          point.x < sidebar.right &&
+          point.y >= sidebar.top &&
+          point.y < sidebar.bottom;
         const placed =
           sidebar &&
-          drop &&
           state.position &&
-          drop.x >= sidebar.left &&
-          drop.x < sidebar.right &&
-          drop.y >= sidebar.top &&
-          drop.y < sidebar.bottom &&
+          (inSidebar(drop) || inSidebar(center)) &&
           placeInSidebar(state.position, sidebar);
         if (placed) persist();
         else if (!climb(true)) {
@@ -1021,18 +1054,26 @@ export function WorkspaceCompanion() {
           attributeFilter: ["hidden", "inert", "style"],
         });
     };
+    const resizeObserver = new ResizeObserver(reflow);
+    let observedSidebar: HTMLElement | null = null;
+    const discoverSidebar = () => {
+      const next = sidebarElement();
+      if (next === observedSidebar) return;
+      if (observedSidebar) resizeObserver.unobserve(observedSidebar);
+      observedSidebar = next;
+      if (observedSidebar) resizeObserver.observe(observedSidebar);
+    };
     const observer = new MutationObserver(() => {
       discoverNest();
       discoverCard();
+      discoverSidebar();
       reflow();
     });
     discoverNest();
     discoverCard();
+    discoverSidebar();
     observer.observe(document.body, { childList: true, subtree: true });
-    const resizeObserver = new ResizeObserver(reflow);
     if (panel.current) resizeObserver.observe(panel.current);
-    const sidebar = document.querySelector(".workspace > .sidebar");
-    if (sidebar) resizeObserver.observe(sidebar);
     const events = ["pointerdown", "keydown", "input", "focusin", "wheel"];
     for (const event of events)
       window.addEventListener(event, active, { capture: true, passive: true });

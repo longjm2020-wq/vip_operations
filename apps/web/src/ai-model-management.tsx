@@ -1,7 +1,13 @@
 import { BailianChatSettings } from "./bailian-chat-settings";
 import { AgentAiSettings } from "./agentai-settings";
 import { SmartModelPanel } from "./smart-model-panel";
-import { useEffect, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Alert,
   App,
@@ -18,6 +24,7 @@ import {
 } from "antd";
 import {
   ArrowRightOutlined,
+  EllipsisOutlined,
   ReloadOutlined,
   SearchOutlined,
   SettingOutlined,
@@ -52,6 +59,116 @@ const color = {
   unavailable: "red",
   local: "blue",
 };
+
+type DetailState = Pick<AiManagementRow, "name" | "usage" | "usageNote"> &
+  Partial<
+    Pick<
+      AiManagementRow,
+      "group" | "model" | "boundary" | "source" | "status" | "statusText"
+    >
+  > & { focusField?: string };
+
+function OverflowText({
+  text,
+  label,
+  featureName,
+  lines = 2,
+  code = false,
+  tagColor,
+  className = "",
+  alwaysShowMore = false,
+  onOpenDetail,
+}: {
+  text: string;
+  label: string;
+  featureName: string;
+  lines?: 1 | 2;
+  code?: boolean;
+  tagColor?: string;
+  className?: string;
+  alwaysShowMore?: boolean;
+  onOpenDetail: () => void;
+}) {
+  const textRef = useRef<HTMLElement>(null);
+  const [overflowed, setOverflowed] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = textRef.current;
+    if (!el) {
+      setOverflowed(false);
+      return;
+    }
+    const check = () => {
+      const next =
+        el.scrollHeight > el.clientHeight + 1 ||
+        el.scrollWidth > el.clientWidth + 1;
+      setOverflowed(next);
+    };
+    check();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    if (el.parentElement) ro.observe(el.parentElement);
+    return () => ro.disconnect();
+  }, [text, lines, code, tagColor]);
+
+  const showMore = overflowed || alwaysShowMore;
+  const singleLine = lines === 1 || code || Boolean(tagColor);
+  const clampClass = `${singleLine ? "ai-management-clamp-1" : "ai-management-clamp-2"}${showMore ? " is-clickable" : ""}`;
+
+  return (
+    <div
+      className={`ai-management-overflow${singleLine ? " is-single" : ""}${className ? ` ${className}` : ""}`}
+    >
+      {tagColor ? (
+        <div
+          className={`ai-management-status-wrap${showMore ? " is-clickable" : ""}`}
+          onClick={showMore ? onOpenDetail : undefined}
+        >
+          <Tag color={tagColor} className="ai-management-status-tag">
+            <span
+              ref={textRef as React.RefObject<HTMLSpanElement>}
+              className="ai-management-status-tag-text"
+            >
+              {text}
+            </span>
+          </Tag>
+        </div>
+      ) : code ? (
+        <code
+          ref={textRef as React.RefObject<HTMLElement>}
+          className={clampClass}
+          onClick={showMore ? onOpenDetail : undefined}
+        >
+          {text}
+        </code>
+      ) : (
+        <div
+          ref={textRef as React.RefObject<HTMLDivElement>}
+          className={clampClass}
+          onClick={showMore ? onOpenDetail : undefined}
+        >
+          {text}
+        </div>
+      )}
+      {showMore && (
+        <Tooltip title="点击查看详情">
+          <button
+            type="button"
+            className="ai-management-more-btn"
+            aria-label={`查看${featureName}的${label}详情`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenDetail();
+            }}
+          >
+            <EllipsisOutlined />
+          </button>
+        </Tooltip>
+      )}
+    </div>
+  );
+}
 
 function VoiceConnections({
   kind,
@@ -109,8 +226,9 @@ export function AiModelManagementPage({
   const [busy, setBusy] = useState<string>(),
     [connectionsOpen, setConnectionsOpen] = useState(false),
     [drawer, setDrawer] = useState<string>(),
-    [detail, setDetail] =
-      useState<Pick<AiManagementRow, "name" | "usage" | "usageNote">>();
+    [detail, setDetail] = useState<DetailState>(),
+    openDetail = (row: AiManagementRow, focusField?: string) =>
+      setDetail({ ...row, focusField });
   useEffect(() => {
     if (audioEntry) setDrawer("agentai");
   }, [audioEntry]);
@@ -221,10 +339,6 @@ export function AiModelManagementPage({
           </strong>
           <span>待配置或已关闭</span>
         </div>
-        <p>
-          每个 AI
-          功能都在此登记。切换默认模型后，新请求使用新配置；对话或项目的单独选择优先。
-        </p>
       </div>
       <Card className="ai-management-card">
         <div className="ai-management-toolbar">
@@ -258,6 +372,7 @@ export function AiModelManagementPage({
           />
         </div>
         <Table<AiManagementRow>
+          className="ai-management-main-table"
           rowKey="id"
           loading={q.isLoading}
           dataSource={items}
@@ -273,7 +388,14 @@ export function AiModelManagementPage({
               fixed: "left",
               render: (_, row) => (
                 <div className="ai-management-feature">
-                  <strong>{row.name}</strong>
+                  <OverflowText
+                    text={row.name}
+                    label="功能名称"
+                    featureName={row.name}
+                    lines={1}
+                    className="ai-management-feature-name"
+                    onOpenDetail={() => openDetail(row, "功能名称")}
+                  />
                   <span>{row.group}</span>
                 </div>
               ),
@@ -292,9 +414,14 @@ export function AiModelManagementPage({
               width: 270,
               render: (_, row) => (
                 <div className="ai-management-model">
-                  <Tooltip title={row.model}>
-                    <code>{row.model}</code>
-                  </Tooltip>
+                  <OverflowText
+                    text={row.model}
+                    label="正在使用的模型"
+                    featureName={row.name}
+                    lines={1}
+                    code
+                    onOpenDetail={() => openDetail(row, "正在使用的模型")}
+                  />
                   {row.mode === "select" ? (
                     <Select
                       aria-label={`${row.name}的默认模型`}
@@ -343,7 +470,14 @@ export function AiModelManagementPage({
               title: "模型能力边界",
               width: 245,
               render: (_, row) => (
-                <div className="ai-management-boundary">{row.boundary}</div>
+                <OverflowText
+                  text={row.boundary}
+                  label="模型能力边界"
+                  featureName={row.name}
+                  lines={2}
+                  className="ai-management-boundary"
+                  onOpenDetail={() => openDetail(row, "模型能力边界")}
+                />
               ),
             },
             {
@@ -351,7 +485,18 @@ export function AiModelManagementPage({
               width: 205,
               render: (_, row) => (
                 <div className="ai-management-source">
-                  {row.source}
+                  <OverflowText
+                    text={row.source}
+                    label="API 来源"
+                    featureName={row.name}
+                    lines={
+                      row.id === "assistant_chat" ||
+                      (row.group === "AIGC" && canAigc)
+                        ? 1
+                        : 2
+                    }
+                    onOpenDetail={() => openDetail(row, "API 来源")}
+                  />
                   {row.id === "assistant_chat" && (
                     <Button
                       size="small"
@@ -377,136 +522,153 @@ export function AiModelManagementPage({
               title: "接通状态",
               width: 165,
               render: (_, row) => (
-                <>
-                  <Tag color={color[row.status]}>{row.statusText}</Tag>
+                <div className="ai-management-status-cell">
+                  <OverflowText
+                    text={row.statusText}
+                    label="接通状态"
+                    featureName={row.name}
+                    lines={1}
+                    tagColor={color[row.status]}
+                    onOpenDetail={() => openDetail(row, "接通状态")}
+                  />
                   {row.usage.lastSuccessAt && (
                     <span className="ai-management-small">
                       {time(row.usage.lastSuccessAt)}
                     </span>
                   )}
-                </>
+                </div>
               ),
             },
             {
               title: "Token / 积分 / 金额",
               width: 210,
-              render: (_, row) => (
-                <div className="ai-management-usage">
-                  {row.id === "product_ocr" ? (
-                    <span>本站模型 API 费用：0</span>
-                  ) : row.mode === "fixed" ? (
-                    <span>未知 · 浏览器未提供账单</span>
-                  ) : (
-                    <>
-                      <span>
-                        Token：<strong>{count(row.usage.totalTokens)}</strong>
-                      </span>
-                      {(row.usage.inputVideoSeconds != null ||
-                        row.usage.outputVideoSeconds != null) && (
-                        <span>
-                          视频秒数：输入{" "}
-                          {count(row.usage.inputVideoSeconds ?? null)} / 输出{" "}
-                          {count(row.usage.outputVideoSeconds ?? null)}
-                        </span>
-                      )}
-                      {row.usage.billableImages != null && (
-                        <span>
-                          计费参考图：{count(row.usage.billableImages)} 张
-                        </span>
-                      )}
-                      {row.usage.inputCharacters != null && (
-                        <span>
-                          合成输入字符：{count(row.usage.inputCharacters)}
-                        </span>
-                      )}
-                      {row.usage.voiceOperations != null && (
-                        <div className="secondary">
-                          供应商回执创建音色：{count(row.usage.voiceOperations)}
-                        </div>
-                      )}
-                      <span>
-                        {row.usage.amounts.length
-                          ? row.usage.amounts
-                              .map((a) => `${money(a.amount)} ${a.unit}`)
-                              .join("；")
-                          : "积分 / 金额：未知"}
-                      </span>
-                      <span className="secondary">
-                        {row.usage.requests
-                          ? `${count(row.usage.requests)} 次请求 · ${count(row.usage.unknown)} 次无用量回执`
-                          : "暂无调用记录"}
-                      </span>
-                    </>
-                  )}
-                  <Button
-                    type="link"
-                    size="small"
-                    onClick={() => setDetail(row)}
-                  >
-                    查看明细说明
-                  </Button>
-                </div>
-              ),
+              render: (_, row) => {
+                const extras = [
+                  row.usage.inputVideoSeconds != null ||
+                  row.usage.outputVideoSeconds != null
+                    ? `视频秒数 ${count(row.usage.inputVideoSeconds ?? null)}/${count(row.usage.outputVideoSeconds ?? null)}`
+                    : "",
+                  row.usage.billableImages != null
+                    ? `参考图 ${count(row.usage.billableImages)} 张`
+                    : "",
+                  row.usage.inputCharacters != null
+                    ? `输入字符 ${count(row.usage.inputCharacters)}`
+                    : "",
+                  row.usage.voiceOperations != null
+                    ? `创建音色 ${count(row.usage.voiceOperations)}`
+                    : "",
+                ].filter(Boolean);
+                const primarySummary =
+                  row.id === "product_ocr"
+                    ? "本站模型 API 费用：0"
+                    : row.mode === "fixed"
+                      ? "未知 · 浏览器未提供账单"
+                      : [`Token：${count(row.usage.totalTokens)}`, ...extras].join(
+                          " · ",
+                        );
+                const amountText = row.usage.amounts.length
+                  ? row.usage.amounts
+                      .map((a) => `${money(a.amount)} ${a.unit}`)
+                      .join("；")
+                  : "积分 / 金额：未知";
+                const requestText = row.usage.requests
+                  ? `${count(row.usage.requests)} 次请求 · ${count(row.usage.unknown)} 次无用量回执`
+                  : "暂无调用记录";
+                return (
+                  <div className="ai-management-usage">
+                    <OverflowText
+                      text={primarySummary}
+                      label="用量汇总"
+                      featureName={row.name}
+                      lines={1}
+                      onOpenDetail={() => openDetail(row, "Token / 积分 / 金额")}
+                    />
+                    {row.id !== "product_ocr" && row.mode !== "fixed" && (
+                      <OverflowText
+                        text={`${amountText} · ${requestText}`}
+                        label="积分 / 金额与请求次数"
+                        featureName={row.name}
+                        lines={1}
+                        className="secondary"
+                        onOpenDetail={() =>
+                          openDetail(row, "Token / 积分 / 金额")
+                        }
+                      />
+                    )}
+                    <Button
+                      type="link"
+                      size="small"
+                      className="ai-management-detail-btn"
+                      onClick={() => openDetail(row, "Token / 积分 / 金额")}
+                    >
+                      查看明细说明
+                    </Button>
+                  </div>
+                );
+              },
             },
           ]}
         />
       </Card>
-      {!!data?.historicalUsage?.length && (
-        <details className="ai-management-history">
-          <summary>历史功能用量</summary>
-          <Table
-            rowKey="id"
-            size="small"
-            pagination={false}
-            scroll={{ x: 580 }}
-            dataSource={data.historicalUsage}
-            columns={[
-              { title: "历史功能", dataIndex: "name" },
-              {
-                title: "请求次数",
-                render: (_, row) => count(row.usage.requests),
-              },
-              {
-                title: "总 Token",
-                render: (_, row) => count(row.usage.totalTokens),
-              },
-              {
-                title: "积分 / 金额",
-                render: (_, row) =>
-                  row.usage.amounts
-                    .map((a) => `${money(a.amount)} ${a.unit}`)
-                    .join("、") || "未知",
-              },
-              {
-                title: "明细",
-                render: (_, row) => (
-                  <Button
-                    type="link"
-                    size="small"
-                    onClick={() =>
-                      setDetail({
-                        ...row,
-                        usageNote: "按所选统计周期展示此历史功能的供应商回执。",
-                      })
-                    }
-                  >
-                    查看明细说明
-                  </Button>
-                ),
-              },
-            ]}
-          />
-        </details>
-      )}
-      <p className="ai-management-note">
-        {data?.catalogNotice || "读取真实模型配置与已记录用量…"}
-      </p>
-      {data?.recordingSince && (
+      <div className="ai-management-footer">
+        {!!data?.historicalUsage?.length && (
+          <details className="ai-management-history">
+            <summary>历史功能用量</summary>
+            <Table
+              rowKey="id"
+              size="small"
+              pagination={false}
+              scroll={{ x: 580 }}
+              dataSource={data.historicalUsage}
+              columns={[
+                { title: "历史功能", dataIndex: "name" },
+                {
+                  title: "请求次数",
+                  render: (_, row) => count(row.usage.requests),
+                },
+                {
+                  title: "总 Token",
+                  render: (_, row) => count(row.usage.totalTokens),
+                },
+                {
+                  title: "积分 / 金额",
+                  render: (_, row) =>
+                    row.usage.amounts
+                      .map((a) => `${money(a.amount)} ${a.unit}`)
+                      .join("、") || "未知",
+                },
+                {
+                  title: "明细",
+                  render: (_, row) => (
+                    <Button
+                      type="link"
+                      size="small"
+                      onClick={() =>
+                        setDetail({
+                          ...row,
+                          usageNote:
+                            "按所选统计周期展示此历史功能的供应商回执。",
+                        })
+                      }
+                    >
+                      查看明细说明
+                    </Button>
+                  ),
+                },
+              ]}
+            />
+          </details>
+        )}
         <p className="ai-management-note">
-          统一计量自 {time(data.recordingSince)}{" "}
-          开始；仅补录已有供应商回执的经营分析历史。不同币种、供应商积分分别统计，不折算为估算账单。
+          {data?.catalogNotice || "读取真实模型配置与已记录用量…"}
         </p>
-      )}
+        {data?.recordingSince && (
+          <p className="ai-management-note">
+            统一计量自 {time(data.recordingSince)}{" "}
+            开始；仅补录已有供应商回执的经营分析历史。不同币种、供应商积分分别统计，不折算为估算账单。
+          </p>
+        )}
+      </div>
       <Modal
         title="OpenRouter 连接"
         open={connectionsOpen}
@@ -598,6 +760,70 @@ export function AiModelManagementPage({
       >
         {detail && (
           <div className="ai-management-detail">
+            {detail.focusField && (
+              <div className="ai-management-detail-focus">
+                <strong>{detail.focusField}（完整内容）</strong>
+                <p>
+                  {detail.focusField === "功能名称"
+                    ? detail.name
+                    : detail.focusField === "正在使用的模型"
+                      ? detail.model
+                      : detail.focusField === "模型能力边界"
+                        ? detail.boundary
+                        : detail.focusField === "API 来源"
+                          ? detail.source
+                          : detail.focusField === "接通状态"
+                            ? detail.statusText
+                            : detail.usageNote}
+                </p>
+              </div>
+            )}
+            {(detail.group ||
+              detail.model ||
+              detail.boundary ||
+              detail.source ||
+              detail.statusText) && (
+              <dl className="ai-management-detail-meta">
+                {detail.group && (
+                  <>
+                    <dt>所属分类</dt>
+                    <dd>{detail.group}</dd>
+                  </>
+                )}
+                {detail.model && (
+                  <>
+                    <dt>正在使用的模型</dt>
+                    <dd>
+                      <code>{detail.model}</code>
+                    </dd>
+                  </>
+                )}
+                {detail.boundary && (
+                  <>
+                    <dt>模型能力边界</dt>
+                    <dd>{detail.boundary}</dd>
+                  </>
+                )}
+                {detail.source && (
+                  <>
+                    <dt>API 来源</dt>
+                    <dd>{detail.source}</dd>
+                  </>
+                )}
+                {detail.statusText && (
+                  <>
+                    <dt>接通状态</dt>
+                    <dd>
+                      <Tag
+                        color={detail.status ? color[detail.status] : "default"}
+                      >
+                        {detail.statusText}
+                      </Tag>
+                    </dd>
+                  </>
+                )}
+              </dl>
+            )}
             <p>{detail.usageNote}</p>
             <dl>
               <dt>统计范围</dt>

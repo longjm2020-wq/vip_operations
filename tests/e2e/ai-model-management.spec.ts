@@ -656,3 +656,118 @@ test("Qwen audio configuration reuses the saved connection without exposing a cr
   ).toHaveValue("");
   expect(f.sessions).toEqual([]);
 });
+
+test("AI 模型管理固定顶部与表头、统一行高溢出查看详情，且小序可在收起侧边栏停靠", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await fixture(page);
+  await page.goto("/settings/ai");
+
+  await expect(page.getByText("每个 AI 功能都在此登记")).toHaveCount(0);
+
+  const rows = page.locator(".ai-management-main-table tbody tr[data-row-key]");
+  await expect(rows.first()).toBeVisible();
+  const heights = await rows.evaluateAll((els) =>
+    els.map((el) => el.getBoundingClientRect().height),
+  );
+  expect(heights.length).toBeGreaterThan(5);
+  expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(4);
+  expect(Math.min(...heights)).toBeGreaterThanOrEqual(78);
+  expect(Math.max(...heights)).toBeLessThanOrEqual(86);
+
+  const boundaryBtn = page
+    .locator('.ai-management-more-btn[aria-label$="的模型能力边界详情"]')
+    .first();
+  await expect(boundaryBtn).toBeVisible();
+  const label = (await boundaryBtn.getAttribute("aria-label")) || "";
+  const featureName = label.replace(/^查看/, "").replace(/的模型能力边界详情$/, "");
+  await boundaryBtn.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText(featureName);
+  await expect(dialog).toContainText("模型能力边界（完整内容）");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  const scrollBox = page.locator(".ai-management-main-table .ant-table-content");
+  const topOf = async (locator: ReturnType<Page["locator"]>) =>
+    (await locator.boundingBox())!.y;
+  const heading = page.getByRole("heading", { name: "AI 模型管理" });
+  const overview = page.locator(".ai-management-overview");
+  const toolbar = page.locator(".ai-management-toolbar");
+  const fixedHead = page.locator(".ai-management-main-table thead th").first();
+  const scrollHead = page.locator(".ai-management-main-table thead th").nth(3);
+
+  const before = {
+    heading: await topOf(heading),
+    overview: await topOf(overview),
+    toolbar: await topOf(toolbar),
+    fixedHead: await topOf(fixedHead),
+    scrollHead: await topOf(scrollHead),
+    row: await topOf(rows.first()),
+  };
+  const scrolledTop = await scrollBox.evaluate((el) => {
+    el.scrollTop = 320;
+    return el.scrollTop;
+  });
+  expect(scrolledTop).toBeGreaterThan(150);
+
+  const after = {
+    heading: await topOf(heading),
+    overview: await topOf(overview),
+    toolbar: await topOf(toolbar),
+    fixedHead: await topOf(fixedHead),
+    scrollHead: await topOf(scrollHead),
+    row: await topOf(rows.first()),
+  };
+  expect(Math.abs(after.heading - before.heading)).toBeLessThanOrEqual(1.5);
+  expect(Math.abs(after.overview - before.overview)).toBeLessThanOrEqual(1.5);
+  expect(Math.abs(after.toolbar - before.toolbar)).toBeLessThanOrEqual(1.5);
+  expect(Math.abs(after.fixedHead - before.fixedHead)).toBeLessThanOrEqual(1.5);
+  expect(Math.abs(after.scrollHead - before.scrollHead)).toBeLessThanOrEqual(1.5);
+  expect(after.row).toBeLessThan(before.row - 150);
+
+  await page.getByRole("button", { name: "收起工作区导航", exact: true }).click();
+  const sidebar = page.locator(".workspace > .sidebar");
+  await expect
+    .poll(async () => (await sidebar.boundingBox())?.width ?? 999)
+    .toBeLessThanOrEqual(85);
+
+  const companion = page.locator(".workspace-companion");
+  const handle = companion.getByRole("button", {
+    name: "打开小序文字对话",
+    exact: true,
+  });
+  await expect(handle).toBeVisible();
+  const from = (await handle.boundingBox())!;
+  const nav = (await sidebar.boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(nav.x + nav.width / 2, nav.y + nav.height * 0.72, {
+    steps: 14,
+  });
+  await page.mouse.up();
+
+  const insideSidebar = async (collapsedOnly: boolean) => {
+    const box = await companion.boundingBox();
+    const s = await sidebar.boundingBox();
+    return (
+      !!box &&
+      !!s &&
+      (!collapsedOnly || s.width <= 85) &&
+      box.x >= s.x &&
+      box.x + box.width <= s.x + s.width &&
+      box.y >= s.y &&
+      box.y + box.height <= s.y + s.height
+    );
+  };
+  await expect.poll(() => insideSidebar(true)).toBe(true);
+  await expect(companion).toHaveClass(/is-compact/);
+
+  await page.reload();
+  await expect.poll(() => insideSidebar(false)).toBe(true);
+  await page.getByRole("button", { name: "收起工作区导航", exact: true }).click();
+  await expect.poll(() => insideSidebar(true)).toBe(true);
+  await expect(companion).toHaveClass(/is-compact/);
+});
