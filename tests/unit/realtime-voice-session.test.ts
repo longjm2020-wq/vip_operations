@@ -580,4 +580,65 @@ describe("realtime media ownership and event handling", () => {
       response: { tool_choice: "none" },
     });
   });
+  it("executes page_observe locally when OpenAI webrtc enables pageControl and keeps tool calling available", async () => {
+    const cb = callbacks();
+    const preparePage = vi.fn();
+    f.api.mockImplementation(async (path: string) => {
+      if (path.endsWith("/sessions")) {
+        return {
+          data: {
+            sdp: "v=0\r\nm=audio 9",
+            expiresAt: new Date(Date.now() + 3600000).toISOString(),
+            pageControl: true,
+            pageTaskControl: true,
+          },
+        };
+      }
+      return { data: { saved: true, closed: true, active: true } };
+    });
+    vi.stubGlobal("location", {
+      href: "https://xuti.test/analytics/compass",
+      pathname: "/analytics/compass",
+      search: "",
+      hash: "",
+    });
+    vi.stubGlobal("document", {
+      title: "经营分析",
+      body: { nodeType: 1 },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createTreeWalker: () => ({ nextNode: () => false }),
+      elementFromPoint: () => null,
+    });
+
+    session = new RealtimeVoiceSession({ ...cb, preparePage });
+    await session.start(options);
+    ready();
+    const dc = Peer.last.dc;
+    dc.emit({ type: "response.created", response: { id: "r-obs" } });
+    dc.emit({
+      type: "response.function_call_arguments.done",
+      name: "page_observe",
+      call_id: "c-obs",
+      response_id: "r-obs",
+      arguments: "{}",
+    });
+    dc.emit({
+      type: "response.done",
+      response: { id: "r-obs", status: "completed" },
+    });
+
+    await vi.waitFor(() =>
+      expect(
+        dc.sent.some(
+          (event) =>
+            event.type === "conversation.item.create" &&
+            (event.item as { type?: string } | undefined)?.type ===
+              "function_call_output",
+        ),
+      ).toBe(true),
+    );
+    expect(preparePage).toHaveBeenCalledOnce();
+    expect(dc.sent.at(-1)).toEqual({ type: "response.create" });
+  });
 });

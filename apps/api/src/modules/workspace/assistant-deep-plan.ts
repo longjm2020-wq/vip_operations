@@ -9,6 +9,7 @@ import type {
   RealtimeToolResult,
   RealtimeWorkspaceMode,
 } from "../../../../../packages/contracts/src/assistant-realtime.js";
+import type { ScreenContext } from "../../../../../packages/contracts/src/assistant-page.js";
 import type { AssistantMessage } from "../../../../../packages/contracts/src/personal-assistant.js";
 import type { WorkspaceConfig } from "../../../../../packages/contracts/src/personal-workspace.js";
 import { parseVoiceCommand } from "../../../../../packages/contracts/src/assistant-voice-commands.js";
@@ -288,6 +289,7 @@ async function executeDeepPlanInBackground(
     requestId: string;
     includePersonalContext: boolean;
     includeMemory: boolean;
+    screenContext?: ScreenContext;
   },
 ) {
   try {
@@ -361,6 +363,7 @@ async function executeDeepPlanInBackground(
       {
         requestId: params.requestId,
         deepReasoning: true,
+        ...(params.screenContext ? { screenContext: params.screenContext } : {}),
       },
     );
 
@@ -458,6 +461,7 @@ export function startRealtimeDeepPlan(
     requestId: string;
     includePersonalContext: boolean;
     includeMemory: boolean;
+    screenContext?: ScreenContext;
   },
 ): RealtimeToolResult {
   pruneExpiredTasks();
@@ -496,6 +500,7 @@ export function startRealtimeDeepPlan(
     requestId: params.requestId,
     includePersonalContext: params.includePersonalContext,
     includeMemory: params.includeMemory,
+    ...(params.screenContext ? { screenContext: params.screenContext } : {}),
   });
 
   return {

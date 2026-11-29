@@ -15,6 +15,17 @@ export function isPageToolName(value: unknown): value is PageToolName {
   return pageToolNames.some((name) => name === value);
 }
 
+export const screenContextSchema = z
+  .object({
+    path: z.string().trim().max(1600),
+    pageName: z.string().trim().max(180).optional(),
+    title: z.string().trim().max(180).optional(),
+    headings: z.array(z.string().trim().max(180)).max(12).optional(),
+    text: z.string().trim().max(4000),
+  })
+  .strict();
+export type ScreenContext = z.infer<typeof screenContextSchema>;
+
 const reference = z
   .string()
   .trim()

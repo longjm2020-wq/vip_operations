@@ -332,7 +332,17 @@ export function CompanionVoice({
                 className="companion-voice-target"
                 title={hub.voiceExecutionLabel}
               >
-                {hub.voiceExecutionLabel}
+                <span>{hub.voiceExecutionLabel}</span>
+                {hub.voiceCanSwitchToSiteScreen && hub.switchVoiceToSiteScreen && (
+                  <button
+                    type="button"
+                    className="companion-voice-target-switch"
+                    onClick={hub.switchVoiceToSiteScreen}
+                    title="切换到网站内看屏与操控模式"
+                  >
+                    切回看屏操控
+                  </button>
+                )}
               </div>
             )}
             {(!workspaceSlot?.classList.contains("assistant-chat-voice-slot") ||

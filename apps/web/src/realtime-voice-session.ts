@@ -8,7 +8,25 @@ import {
 } from "../../../packages/contracts/src/assistant-realtime.js";
 import { assistantPublicText } from "../../../packages/contracts/src/ai-presentation.js";
 import { isPresentationToolName } from "../../../packages/contracts/src/assistant-presentation.js";
+import {
+  isPageTaskToolName,
+  isPageToolName,
+  pageTaskFinishSchema,
+  pageTaskStartSchema,
+  pageToolArgumentError,
+  pageWaitSchema,
+  parsePageToolArguments,
+  type PageActionInput,
+  type PageObservation,
+  type PageObserveInput,
+  type PageTaskToolName,
+  type PageToolName,
+} from "../../../packages/contracts/src/assistant-page.js";
 import { RealtimeSpokenTurns } from "../../../packages/contracts/src/realtime-spoken-turn.js";
+import {
+  RealtimePageController,
+  captureScreenContext,
+} from "./realtime-page-controller.js";
 import { runPresentationTool } from "./voice-presentation-store.js";
 
 type VoiceState = "idle" | "connecting" | "listening" | "thinking" | "speaking";
@@ -88,6 +106,15 @@ export class RealtimeVoiceSession {
   private toolIds = new Set<string>();
   private pendingTools = 0;
   private followup = false;
+  private followupAllowTools = false;
+  private page?: RealtimePageController;
+  private pageTaskControl = false;
+  private latestObservation?: PageObservation;
+  private pageTask?: {
+    goal: string;
+    status: "active" | "paused" | "completed" | "needs_user";
+    finishFailures: number;
+  };
   private saving = false;
   private healthBusy = false;
   private connectTimer?: ReturnType<typeof setTimeout>;
@@ -253,6 +280,8 @@ export class RealtimeVoiceSession {
         value.mode === "deep_plan" || value.mode === "standard"
           ? value.mode
           : undefined;
+      const screenContext =
+        tool === "workspace_request" ? captureScreenContext() : undefined;
       result = (
         await api(
           this.path("/tool"),
@@ -262,6 +291,7 @@ export class RealtimeVoiceSession {
             request: value.request,
             tool,
             ...(mode ? { mode } : {}),
+            ...(screenContext ? { screenContext } : {}),
             ...(spokenTurn ? { spokenTurn } : {}),
           },
           undefined,
@@ -294,6 +324,160 @@ export class RealtimeVoiceSession {
     });
     this.pendingTools--;
     this.followup = true;
+    this.followupAllowTools = false;
+    this.resumeToolResponse();
+  }
+  private async executePageTool(
+    callId: string,
+    name: PageToolName | PageTaskToolName,
+    rawArgs: string,
+    response?: string,
+  ) {
+    if (this.closed) return;
+    let output: unknown;
+    let allowNextTool = true;
+    try {
+      if (!this.page) {
+        throw Error("本次通话未启用网站内操作，请在网站内模式重新开始通话");
+      }
+      if (isPageTaskToolName(name) && !this.pageTaskControl) {
+        throw Error("本次通话未启用连续网页任务，请重新开始通话");
+      }
+      const parsedJson: unknown = JSON.parse(rawArgs || "{}");
+      if (!parsedJson || typeof parsedJson !== "object" || Array.isArray(parsedJson)) {
+        throw Error("工具参数必须是 JSON 对象，请按字段修正后重新调用");
+      }
+      if (
+        this.pageTaskControl &&
+        name !== "page_observe" &&
+        name !== "page_task_start" &&
+        this.pageTask?.status !== "active"
+      ) {
+        output = {
+          dispatched: false,
+          code: "PAGE_TASK_REQUIRED",
+          text: "请先用 page_task_start 记录本轮完整目标，再根据当前真实页面逐步执行。",
+        };
+      } else if (name === "page_task_start") {
+        const parsed = pageTaskStartSchema.safeParse(parsedJson);
+        if (!parsed.success)
+          throw Error("page_task_start 只接受必填的完整目标 goal 字符串");
+        this.pageTask = {
+          goal: parsed.data.goal,
+          status: "active",
+          finishFailures: 0,
+        };
+        this.cb.preparePage?.();
+        await new Promise((r) => setTimeout(r, 40));
+        if (this.closed) return;
+        const observation = this.page.observe();
+        this.latestObservation = observation;
+        output = {
+          observation,
+          text: "已记录本轮目标。请依据当前真实页面逐步执行；完成后用最新 snapshotId 和可见原文 evidence 调用 page_task_finish。",
+        };
+      } else if (name === "page_wait") {
+        const parsed = pageWaitSchema.safeParse(parsedJson);
+        if (!parsed.success)
+          throw Error("page_wait 只接受 1 到 10 的整数 seconds");
+        await new Promise((r) => setTimeout(r, parsed.data.seconds * 1000));
+        if (this.closed) return;
+        this.cb.preparePage?.();
+        await new Promise((r) => setTimeout(r, 40));
+        if (this.closed) return;
+        const observation = this.page.observe();
+        this.latestObservation = observation;
+        output = {
+          observation,
+          text: "等待结束，已重新观察当前页面，请根据实际进展继续。",
+        };
+      } else if (name === "page_task_finish") {
+        const parsed = pageTaskFinishSchema.safeParse(parsedJson);
+        if (!parsed.success)
+          throw Error(
+            "page_task_finish 必须提供 outcome、summary、snapshotId 和页面原文 evidence",
+          );
+        const observed = this.latestObservation;
+        const snapshotValid = !!(
+          observed &&
+          observed.ready !== false &&
+          observed.snapshotId === parsed.data.snapshotId &&
+          this.page.currentSnapshot(parsed.data.snapshotId) &&
+          this.page.currentEvidence(parsed.data.snapshotId, parsed.data.evidence)
+        );
+        if (!snapshotValid) {
+          this.pageTask!.finishFailures++;
+          output = {
+            dispatched: false,
+            code: "PAGE_TASK_EVIDENCE",
+            retryable: this.pageTask!.finishFailures < 3,
+            text: "请先调用 page_observe 获取最新快照并复制一处连续原文作为 evidence，再结束任务。",
+          };
+        } else {
+          this.pageTask!.status = parsed.data.outcome;
+          allowNextTool = false;
+          output = {
+            observation: observed,
+            text: assistantPublicText(parsed.data.summary),
+          };
+          if (parsed.data.outcome === "needs_user") {
+            this.cb.note(
+              `任务需要你操作：${assistantPublicText(parsed.data.summary)}`,
+            );
+          }
+        }
+      } else {
+        const parsed = parsePageToolArguments(name as PageToolName, parsedJson);
+        if (!parsed.success)
+          throw Error(pageToolArgumentError(name as PageToolName, parsed.error));
+        this.cb.preparePage?.();
+        await new Promise((r) => setTimeout(r, 40));
+        if (this.closed) return;
+        if (name === "page_observe") {
+          const query = (parsed.data as PageObserveInput).query;
+          const observation = this.page.observe(query);
+          this.latestObservation = observation;
+          output = observation;
+        } else {
+          const actionResult = await this.page.action(
+            parsed.data as PageActionInput,
+            {
+              isCurrent: () =>
+                !this.closed &&
+                (!response || !this.interruptedResponses.has(response)),
+            },
+          );
+          if (this.closed) return;
+          this.latestObservation = actionResult.observation;
+          if (this.pageTask && actionResult.dispatched) {
+            this.pageTask.finishFailures = 0;
+          }
+          output = actionResult;
+        }
+      }
+    } catch (error) {
+      output = {
+        dispatched: false,
+        text: assistantPublicText((error as Error).message),
+      };
+    }
+    if (this.closed || (response && this.interruptedResponses.has(response))) {
+      this.pendingTools--;
+      this.phase();
+      this.resumeToolResponse();
+      return;
+    }
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "function_call_output",
+        call_id: callId,
+        output: JSON.stringify(output),
+      },
+    });
+    this.pendingTools--;
+    this.followup = true;
+    if (allowNextTool) this.followupAllowTools = true;
     this.resumeToolResponse();
   }
   private resumeToolResponse() {
@@ -303,12 +487,18 @@ export class RealtimeVoiceSession {
       this.flushAnnouncements();
       return;
     }
+    const allowTools = this.followupAllowTools;
     this.followup = false;
+    this.followupAllowTools = false;
     this.responding = true;
-    this.sendEvent({
-      type: "response.create",
-      response: { tool_choice: "none" },
-    });
+    this.sendEvent(
+      allowTools
+        ? { type: "response.create" }
+        : {
+            type: "response.create",
+            response: { tool_choice: "none" },
+          },
+    );
     this.phase();
   }
   private event(raw: string) {
@@ -430,6 +620,24 @@ export class RealtimeVoiceSession {
           });
           this.followup = true;
           this.resumeToolResponse();
+          return;
+        }
+        if (
+          (isPageToolName(e.name) || isPageTaskToolName(e.name)) &&
+          typeof e.call_id === "string" &&
+          !this.toolIds.has(e.call_id) &&
+          !(e.response_id && this.interruptedResponses.has(e.response_id))
+        ) {
+          this.toolIds.add(e.call_id);
+          this.pendingTools++;
+          this.phase();
+          const callId = e.call_id;
+          const toolName = e.name;
+          const rawArgs = String(e.arguments || "{}");
+          const responseId = e.response_id;
+          this.toolQueue = this.toolQueue.then(() =>
+            this.executePageTool(callId, toolName, rawArgs, responseId),
+          );
           return;
         }
         if (
@@ -565,11 +773,27 @@ export class RealtimeVoiceSession {
           undefined,
           { signal: AbortSignal.timeout(35000) },
         )
-      ).data as { sdp: string; expiresAt: string };
+      ).data as {
+        sdp: string;
+        expiresAt: string;
+        pageControl?: boolean;
+        pageTaskControl?: boolean;
+      };
       this.registered = true;
       if (this.closed) {
         await api(this.path("/close"), "POST", {}).catch(() => {});
         return;
+      }
+      if (
+        result.pageControl === true &&
+        typeof document !== "undefined" &&
+        (this.autoExecution || !options.desktopDeviceId) &&
+        !options.browserExecution
+      ) {
+        this.page = new RealtimePageController({
+          navigate: this.cb.navigatePage,
+        });
+        this.pageTaskControl = result.pageTaskControl === true;
       }
       await pc.setRemoteDescription({ type: "answer", sdp: result.sdp });
       if (this.closed) return;
@@ -607,6 +831,8 @@ export class RealtimeVoiceSession {
     if (this.playing) this.discardUnheard(this.playingResponse);
     if (this.responding) this.discardUnheard(this.currentResponse);
     this.closed = true;
+    this.page?.close();
+    this.latestObservation = undefined;
     clearTimeout(this.connectTimer);
     clearTimeout(this.disconnectTimer);
     clearTimeout(this.expiry);

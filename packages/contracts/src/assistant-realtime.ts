@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { screenContextSchema } from "./assistant-page.js";
 
 export const realtimeModel = "gpt-realtime-2.1";
 export const realtimeVoices = ["marin", "cedar", "coral", "shimmer"] as const;
@@ -136,6 +137,7 @@ export const realtimeToolSchema = z
       .regex(/^[\w-]+$/),
     request: z.string().trim().min(1).max(4000),
     mode: z.enum(realtimeWorkspaceModes).optional(),
+    screenContext: screenContextSchema.optional(),
     spokenTurn: z
       .object({
         id: z

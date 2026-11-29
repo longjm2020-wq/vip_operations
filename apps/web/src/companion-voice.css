@@ -60,12 +60,35 @@
   overflow: hidden;
 }
 .companion-voice-target {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
-  opacity: 0.72;
+  opacity: 0.8;
+}
+.companion-voice-target > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.companion-voice-target-switch {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 45%, transparent);
+  border-radius: 999px;
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.companion-voice-target-switch:hover {
+  filter: brightness(1.1);
 }
 .companion-voice-caption {
   color: var(--app-secondary);

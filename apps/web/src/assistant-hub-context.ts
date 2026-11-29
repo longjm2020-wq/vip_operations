@@ -45,6 +45,8 @@ export type AssistantHubState = {
   voiceStatusError: string;
   voiceVisible: boolean;
   voiceExecutionLabel?: string;
+  voiceCanSwitchToSiteScreen?: boolean;
+  switchVoiceToSiteScreen?: () => void;
   startVoice: () => void;
   closeVoice: () => void;
   openVoiceSettings: () => void;

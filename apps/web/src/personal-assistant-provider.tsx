@@ -104,6 +104,7 @@ import { AssistantVoiceSettingsPanel } from "./assistant-realtime-panel";
 import { useGptVoice } from "./use-gpt-voice";
 import { useRealtimeVoice } from "./use-realtime-voice";
 import { VoicePresentationPanel } from "./voice-presentation-panel";
+import { captureScreenContext } from "./realtime-page-controller";
 import type { RealtimeStatus } from "../../../packages/contracts/src/assistant-realtime";
 import { useGptSpeech } from "./use-gpt-speech";
 import type { AssistantVoiceStatus } from "../../../packages/contracts/src/assistant-voice";
@@ -814,12 +815,12 @@ export function PersonalAssistantProvider({
   const gptVoice = useRealtime ? realtimeVoice : legacyVoice;
   const activeVoiceDesktopLabel = useRef<string | undefined>(undefined);
   const selectedVoiceExecutionLabel = docked
-    ? "自动选择"
+    ? "自动选择 · 支持看屏与操控"
     : useRealtime && browserMode
       ? "小序独立浏览器"
       : useRealtime && desktopMode
         ? `我的电脑 · ${desktopTarget?.name || "尚未选择设备"}`
-        : "网站内";
+        : "网站内 · 可看屏与操控";
   const voiceExecutionLabel = gptVoice.active
     ? activeVoiceDesktopLabel.current || selectedVoiceExecutionLabel
     : selectedVoiceExecutionLabel;
@@ -1225,6 +1226,7 @@ export function PersonalAssistantProvider({
             desktopReceiverProblem(localDevice, localClient.data)) ||
             "请在「我的电脑」检查本机连接和授权。已选择其他常用电脑时，请在指令中写明目标电脑。",
         );
+      const screenContext = siteRequest ? captureScreenContext() : undefined;
       const input = {
         message: value.trim(),
         version: data.version,
@@ -1233,6 +1235,7 @@ export function PersonalAssistantProvider({
         includeMemory: siteRequest && includeMemory,
         attachmentIds: agent.attachments.map((f) => f.id),
         ...(siteRequest && chatModel ? { model: chatModel } : {}),
+        ...(screenContext ? { screenContext } : {}),
         desktopDeviceId:
           selected?.mode === "chat" || sendToBrowser
             ? undefined
@@ -1372,6 +1375,11 @@ export function PersonalAssistantProvider({
     setCheckingVoiceTarget(false);
     gptVoice.stop();
     setVoiceVisible(false);
+  };
+  const switchVoiceToSiteScreen = () => {
+    if (gptVoice.active) gptVoice.stop("已切回网站内看屏与操控模式，点击即可重新通话");
+    rememberDesktop();
+    message.info("已切回网站内看屏与操控模式");
   };
   const startVoice = async () => {
     if (!allowed) return;
@@ -2607,6 +2615,8 @@ export function PersonalAssistantProvider({
           "",
         voiceVisible,
         voiceExecutionLabel,
+        voiceCanSwitchToSiteScreen: !docked && (browserMode || desktopMode),
+        switchVoiceToSiteScreen,
         startVoice,
         closeVoice,
         openVoiceSettings,

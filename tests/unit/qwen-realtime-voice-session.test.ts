@@ -22,6 +22,7 @@ vi.mock("../../apps/web/src/realtime-page-controller.js", () => ({
     currentSnapshot = f.currentSnapshot;
     currentEvidence = f.currentEvidence;
   },
+  captureScreenContext: () => undefined,
 }));
 import { QwenRealtimeVoiceSession } from "../../apps/web/src/qwen-realtime-voice-session.js";
 

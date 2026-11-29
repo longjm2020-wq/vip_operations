@@ -1235,4 +1235,37 @@ describe("native realtime voice authorization and lifecycle", () => {
     });
     expect(replayed).toEqual(res);
   });
+  it("enables pageControl on default OpenAI webrtc calls and forwards screenContext only for site execution", async () => {
+    const b = input();
+    const started = await startRealtime(actor(), b);
+    expect(started).toMatchObject({
+      pageControl: true,
+      pageTaskControl: true,
+    });
+    const config = JSON.parse(
+      (vi.mocked(fetch).mock.calls[0][1]!.body as FormData).get(
+        "session",
+      ) as string,
+    );
+    expect(config.tools.map((t: { name: string }) => t.name)).toContain(
+      "page_observe",
+    );
+    expect(config.instructions).toContain("绝不要回答看不到屏幕");
+
+    const screenContext = {
+      path: "/analytics/compass",
+      pageName: "经营分析",
+      text: "销售额 ¥85,909.85",
+    };
+    await runRealtimeTool(actor(), b.id, {
+      tool: "workspace_request",
+      callId: "with-screen",
+      request: "汇报当前页面销售额",
+      screenContext,
+    });
+    expect(f.send.mock.calls[0][1]).toMatchObject({
+      message: "汇报当前页面销售额",
+      screenContext,
+    });
+  });
 });

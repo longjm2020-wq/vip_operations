@@ -523,6 +523,7 @@ export async function sendAssistant(
                 requestId: body.requestId,
                 autoExecution,
                 explicitChat: body.explicitChat,
+                ...(body.screenContext ? { screenContext: body.screenContext } : {}),
               },
             );
     const reply: AssistantMessage = {

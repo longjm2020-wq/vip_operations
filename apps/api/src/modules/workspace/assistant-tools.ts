@@ -46,6 +46,32 @@ const tool = (
 });
 export function assistantToolDefinitions(c: Context) {
   return [
+    ...(c.actor.permissions.includes("analytics.read")
+      ? [
+          tool(
+            "query_compass_analytics",
+            "查询经营分析（魔方罗盘）真实销售汇总、每日销售趋势及 TOP 10 商品排行。支持近 1/3/7/15/30 天及按款号/货号/条码维度，也可按款号、货号或品类关键词筛选。凡涉及销售概况、趋势分析、经营复盘或制作汇报文档，优先调用本工具获取真实数据，不要向用户索要导出表格或截图。",
+            {
+              days: {
+                type: "integer",
+                enum: [1, 3, 7, 15, 30],
+                description: "统计天数窗口：1、3、7、15 或 30（默认 15）",
+              },
+              dimension: {
+                type: "string",
+                enum: ["style", "article", "barcode"],
+                description:
+                  "统计维度：style（按款号）、article（按货号）、barcode（按条码），默认 style",
+              },
+              q: {
+                type: "string",
+                description: "可选筛选关键词（款号、货号或品类），大盘全量传空字符串",
+              },
+            },
+            ["days", "dimension", "q"],
+          ),
+        ]
+      : []),
     ...(c.actor.permissions.includes("inventory.read")
       ? [
           tool(
@@ -141,6 +167,105 @@ export async function executeAssistantTool(
       fail("FORBIDDEN", "该能力不可用或无权访问", 403);
     if (raw.length > 6000) fail("VALIDATION_ERROR", "查询内容过长", 400);
     const input = JSON.parse(raw);
+    if (name === "query_compass_analytics") {
+      requirePermission(c.actor, "analytics.read");
+      const { days, dimension, q } = parse(
+        z
+          .object({
+            days: z
+              .union([
+                z.literal(1),
+                z.literal(3),
+                z.literal(7),
+                z.literal(15),
+                z.literal(30),
+              ])
+              .default(15),
+            dimension: z.enum(["style", "article", "barcode"]).default("style"),
+            q: z.string().trim().max(120).default(""),
+          })
+          .strict(),
+        input,
+      );
+      const { dashboard } = await import("../analytics/service.js");
+      const result = await dashboard(
+        { dimension, days, q, page: 1, pageSize: 10 },
+        db,
+        10,
+      );
+      evidence.title = q
+        ? `经营分析查询 · ${q}`
+        : `经营分析汇总 · 近 ${days} 天`;
+      evidence.href = "/analytics/compass";
+      if (result.empty || !result.summary) {
+        evidence.summary =
+          "经营分析暂未导入该维度的有效报表数据，请先在经营分析页面更新罗盘数据。";
+        session.evidence.push(evidence);
+        return evidence;
+      }
+      const fmtMoney = (v: unknown) =>
+        typeof v === "number" && Number.isFinite(v)
+          ? `¥${v.toFixed(2)}`
+          : "缺失";
+      const fmtInt = (v: unknown) =>
+        typeof v === "number" && Number.isFinite(v)
+          ? String(Math.round(v))
+          : "缺失";
+      const fmtPct = (v: unknown) =>
+        typeof v === "number" && Number.isFinite(v)
+          ? `${(v * 100).toFixed(2)}%`
+          : "缺失";
+      const s = result.summary as Row;
+      evidence.title = `经营分析 · 近${result.days}天（${result.startDate} 至 ${result.endDate}）${q ? ` · ${q}` : ""}`;
+      evidence.summary =
+        `销售额 ${fmtMoney(s.salesAmount)}，净销售额 ${fmtMoney(s.netSalesAmount)}，` +
+        `销售量 ${fmtInt(s.salesQty)}，退货 ${fmtInt(s.returnsQty)}（退货率 ${fmtPct(s.returnRate)}），` +
+        `曝光UV ${fmtInt(s.exposure)}，商详UV ${fmtInt(s.detailViews)}，点击率 ${fmtPct(s.clickRate)}，` +
+        `购买转化率 ${fmtPct(s.conversionRate)}，客户数 ${fmtInt(s.customers)}，` +
+        `在售库存 ${fmtInt(s.onSaleStock)}，可售库存 ${fmtInt(s.saleableStock)}。` +
+        `覆盖 ${fmtInt(s.covered_days)}/${result.days} 天（款/货/码数 ${fmtInt(s.entities)}）` +
+        `${result.stale ? "；提示：报表尚未更新至昨日。" : "。"}`;
+      evidence.rows = (result.top as Row[]).slice(0, 10).map((item: Row) => ({
+        label: [item.style_no || item.code, item.article_no]
+          .filter(Boolean)
+          .join(" · "),
+        value: `销售额 ${fmtMoney(item.salesAmount)} · 净额 ${fmtMoney(item.netSalesAmount)} · 销量 ${fmtInt(item.salesQty)} · 退货率 ${fmtPct(item.returnRate)} · 转化率 ${fmtPct(item.conversionRate)} · 可售 ${fmtInt(item.saleableStock)}`,
+      }));
+      session.evidence.push(evidence);
+      return {
+        ...evidence,
+        period: {
+          dimension: result.dimension,
+          startDate: result.startDate,
+          endDate: result.endDate,
+          days: result.days,
+          complete: result.complete,
+          stale: result.stale,
+        },
+        summaryMetrics: s,
+        dailyTrend: (result.daily as Row[]).slice(-30).map((d: Row) => ({
+          date: d.date,
+          salesAmount: d.salesAmount,
+          netSalesAmount: d.netSalesAmount,
+          salesQty: d.salesQty,
+          returnsQty: d.returnsQty,
+          detailViews: d.detailViews,
+          customers: d.customers,
+        })),
+        topItems: (result.top as Row[]).slice(0, 10).map((item: Row) => ({
+          code: item.code,
+          styleNo: item.style_no,
+          articleNo: item.article_no,
+          salesAmount: item.salesAmount,
+          netSalesAmount: item.netSalesAmount,
+          salesQty: item.salesQty,
+          returnRate: item.returnRate,
+          conversionRate: item.conversionRate,
+          saleableStock: item.saleableStock,
+        })),
+        metricNotes: result.metricNotes,
+      };
+    }
     if (name === "query_inventory") {
       requirePermission(c.actor, "inventory.read");
       const { query } = parse(z.object({ query: searchText }).strict(), input);

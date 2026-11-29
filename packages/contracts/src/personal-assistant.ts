@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { agentModelId, type AgentFile } from "./assistant-agent.js";
+import { screenContextSchema } from "./assistant-page.js";
 import type { AssistantWebCommand } from "./assistant-web-command.js";
 import {
   workspaceScheduleSchema,
@@ -34,6 +35,7 @@ export const assistantSendSchema = z
     webOpenResult: z
       .enum(["opened", "requested", "blocked", "pending"])
       .optional(),
+    screenContext: screenContextSchema.optional(),
   })
   .strict()
   .refine((v) => !v.explicitChat || !(v.autoExecution || v.desktopDeviceId || v.browserExecution || v.webOpenResult), "普通对话不能同时指定操作目标")

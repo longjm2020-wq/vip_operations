@@ -3,6 +3,7 @@ import {
   type PageActionInput,
   type PageActionResult,
   type PageObservation,
+  type ScreenContext,
 } from "../../../packages/contracts/src/assistant-page.js";
 
 const excluded = [
@@ -11,6 +12,8 @@ const excluded = [
   ".assistant-messages",
   ".assistant-settings-preferences",
   ".assistant-settings-actions",
+  ".workspace-inline-chat",
+  ".voice-presentation-panel",
   ".companion-voice",
   ".companion-voice-prompt",
   ".companion-launch",
@@ -1125,4 +1128,56 @@ export class RealtimePageController {
     this.scopeMarker = "";
     this.last = undefined;
   }
+}
+
+/**
+ * 采集当前浏览器页面的语义只读屏幕快照（经过隐私与助理自身组件排除）。
+ * 即使对话抽屉或遮罩打开在上方，也仅根据 DOM 可见性与隐私边界读取背后业务数据。
+ */
+export function captureScreenContext(): ScreenContext | undefined {
+  if (
+    typeof window === "undefined" ||
+    typeof document === "undefined" ||
+    !document.body
+  ) {
+    return undefined;
+  }
+  const root =
+    document.querySelector<HTMLElement>('[data-voice-page-root="true"]') ||
+    document.querySelector<HTMLElement>("main") ||
+    document.body;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const parts: string[] = [];
+  let length = 0;
+  let scanned = 0;
+  let lastPart = "";
+  while (walker.nextNode() && scanned++ < 8000 && length < 3600) {
+    const parent = walker.currentNode.parentElement;
+    const text = compact(walker.currentNode.textContent, 300);
+    if (!parent || !text || !visible(parent) || text === lastPart) continue;
+    const remaining = 3600 - length;
+    const clipped = text.slice(0, remaining);
+    if (!clipped) break;
+    parts.push(clipped);
+    lastPart = clipped;
+    length += clipped.length + 1;
+  }
+  const headings = Array.from(
+    root.querySelectorAll<HTMLElement>('h1,h2,h3,[role="heading"]'),
+  )
+    .filter((el) => visible(el))
+    .map((el) => visibleText(el, 180))
+    .filter(Boolean)
+    .slice(0, 12);
+  const currentPageName = pageName();
+  const title = compact(document.title);
+  const text = parts.join("\n").slice(0, 4000);
+  if (!text && !headings.length && !currentPageName) return undefined;
+  return {
+    path: publicPath(),
+    ...(currentPageName ? { pageName: currentPageName } : {}),
+    ...(title ? { title } : {}),
+    ...(headings.length ? { headings } : {}),
+    text: text || currentPageName || title || "当前页面无文本内容",
+  };
 }

@@ -33,7 +33,10 @@ import {
   type PageTaskToolName,
   type PageObservation,
 } from "../../../packages/contracts/src/assistant-page.js";
-import { RealtimePageController } from "./realtime-page-controller.js";
+import {
+  RealtimePageController,
+  captureScreenContext,
+} from "./realtime-page-controller.js";
 import type {
   RealtimeCallbacks,
   RealtimeCaption,
@@ -841,6 +844,10 @@ export class QwenRealtimeVoiceSession {
               this.cb.business();
               businessMarked = true;
             }
+            const screenContext =
+              tool.name === "workspace_request"
+                ? captureScreenContext()
+                : undefined;
             const business = (
               await api(
                 this.path("/tool"),
@@ -850,6 +857,7 @@ export class QwenRealtimeVoiceSession {
                   request,
                   tool: tool.name,
                   ...(mode ? { mode } : {}),
+                  ...(screenContext ? { screenContext } : {}),
                   ...(spokenTurn ? { spokenTurn } : {}),
                 },
                 undefined,
