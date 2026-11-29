@@ -16,9 +16,9 @@ import {
   Drawer,
   Empty,
   Input,
-  Modal,
   Select,
   Table,
+  Tabs,
   Tag,
   Tooltip,
 } from "antd";
@@ -27,7 +27,6 @@ import {
   EllipsisOutlined,
   ReloadOutlined,
   SearchOutlined,
-  SettingOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -224,11 +223,13 @@ export function AiModelManagementPage({
     [search, setSearch] = useState(""),
     [group, setGroup] = useState("全部功能");
   const [busy, setBusy] = useState<string>(),
-    [connectionsOpen, setConnectionsOpen] = useState(false),
     [drawer, setDrawer] = useState<string>(),
     [detail, setDetail] = useState<DetailState>(),
     openDetail = (row: AiManagementRow, focusField?: string) =>
       setDetail({ ...row, focusField });
+  const hubTabs = ["smart", "agentai", "openrouter", "bailian-chat"] as const;
+  const isHubDrawer =
+    !!drawer && (hubTabs as readonly string[]).includes(drawer);
   useEffect(() => {
     if (audioEntry) setDrawer("agentai");
   }, [audioEntry]);
@@ -295,19 +296,8 @@ export function AiModelManagementPage({
               icon={<ThunderboltOutlined />}
               onClick={() => setDrawer("smart")}
             >
-              智选模型
+              智选与连接配置
             </Button>
-            <Button
-              icon={<SettingOutlined />}
-              aria-label="OpenRouter 连接配置"
-              onClick={() => setConnectionsOpen(true)}
-            >
-              连接配置
-            </Button>
-            <Button onClick={() => setDrawer("bailian-chat")}>
-              百炼聊天连接
-            </Button>
-            <Button onClick={() => setDrawer("agentai")}>AgentAI 连接</Button>
             <Button
               icon={<ReloadOutlined />}
               aria-label="刷新模型管理"
@@ -669,20 +659,6 @@ export function AiModelManagementPage({
           </p>
         )}
       </div>
-      <Modal
-        title="OpenRouter 连接"
-        open={connectionsOpen}
-        width={460}
-        centered
-        footer={null}
-        destroyOnHidden
-        onCancel={() => {
-          setConnectionsOpen(false);
-          void refresh();
-        }}
-      >
-        {connections}
-      </Modal>
       <Drawer
         title={
           drawer === "smart"
@@ -693,16 +669,31 @@ export function AiModelManagementPage({
                 ? "百炼聊天连接"
                 : drawer === "agentai"
                   ? "AgentAI 模型连接"
-                  : "语音模型配置"
+                  : drawer === "openrouter"
+                    ? "OpenRouter 连接"
+                    : "语音模型配置"
         }
         open={!!drawer}
-        width={drawer === "smart" ? 1080 : drawer === "agentai" ? 960 : 680}
+        width={isHubDrawer ? 1040 : 680}
         destroyOnHidden
         onClose={() => {
           setDrawer(undefined);
           void refresh();
         }}
       >
+        {isHubDrawer && (
+          <Tabs
+            activeKey={drawer}
+            onChange={(key) => setDrawer(key)}
+            style={{ marginTop: -8, marginBottom: 12 }}
+            items={[
+              { key: "smart", label: "⚡ 智选模型与中转站" },
+              { key: "agentai", label: "AgentAI 连接" },
+              { key: "openrouter", label: "OpenRouter 连接" },
+              { key: "bailian-chat", label: "百炼聊天连接" },
+            ]}
+          />
+        )}
         {drawer === "smart" ? (
           <SmartModelPanel
             onApplied={() => {
@@ -723,6 +714,8 @@ export function AiModelManagementPage({
               });
             }}
           />
+        ) : drawer === "openrouter" ? (
+          <div style={{ maxWidth: 640 }}>{connections}</div>
         ) : drawer === "bailian-chat" ? (
           <BailianChatSettings
             saved={() => {

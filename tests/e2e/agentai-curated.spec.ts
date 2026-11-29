@@ -50,6 +50,24 @@ async function fixture(page: Page) {
       data = { ready: false, enabled: false, version: 0, maxSeconds: 25 };
     if (path === "/ai-model-management")
       data = { features: [], days: 30, generatedAt: new Date().toISOString() };
+    if (path === "/ai-model-management/smart")
+      data = {
+        settings: {
+          enabled: true,
+          preset: "balanced",
+          weights: { stability: 30, price: 25, speed: 20, quality: 25 },
+          filterPolicy: { hideShielded: true, requireLiveStats: false, minSuccessRate: 80, minScore: 60, maxPriceMultiplier: 3 },
+          rolePolicies: {},
+          channelOverrides: [],
+          version: 1,
+        },
+        encryptionReady: true,
+        stations: [],
+        models: [],
+        roleAllocations: [],
+        summary: { activeChannels: 0, shieldedChannels: 0, recommendedModels: 0, shieldedModels: 0 },
+        generatedAt: new Date().toISOString(),
+      };
     if (
       path === "/ai-model-management/agentai" ||
       path === "/ai-model-management/agentai/prices"
@@ -144,7 +162,8 @@ async function fixture(page: Page) {
     await route.fulfill({ json: { data } });
   });
   await page.goto("/settings/ai");
-  await page.getByRole("button", { name: "AgentAI 连接", exact: true }).click();
+  await page.getByRole("button", { name: /智选与连接配置/ }).click();
+  await page.getByRole("tab", { name: "AgentAI 连接", exact: true }).click();
   return { writes };
 }
 

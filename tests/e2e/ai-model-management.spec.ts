@@ -168,6 +168,24 @@ async function fixture(page: Page, superAdmin = true, withHistory = false) {
       connection.verifiedAt = new Date().toISOString();
       data = { model: connection.model };
     }
+    if (path === "/ai-model-management/smart")
+      data = {
+        settings: {
+          enabled: true,
+          preset: "balanced",
+          weights: { stability: 30, price: 25, speed: 20, quality: 25 },
+          filterPolicy: { hideShielded: true, requireLiveStats: false, minSuccessRate: 80, minScore: 60, maxPriceMultiplier: 3 },
+          rolePolicies: {},
+          channelOverrides: [],
+          version: 1,
+        },
+        encryptionReady: true,
+        stations: [],
+        models: [],
+        roleAllocations: [],
+        summary: { activeChannels: 0, shieldedChannels: 0, recommendedModels: 0, shieldedModels: 0 },
+        generatedAt: new Date().toISOString(),
+      };
     if (path === "/ai-model-management") {
       if (req.method() === "POST") {
         const input = req.postDataJSON();
@@ -269,7 +287,8 @@ test("AgentAI separates saving, catalog access and model verification without ch
     await route.fulfill({ json: { data: status } });
   });
   await page.goto("/settings/ai");
-  await page.getByRole("button", { name: "AgentAI 连接", exact: true }).click();
+  await page.getByRole("button", { name: /智选与连接配置/ }).click();
+  await page.getByRole("tab", { name: "AgentAI 连接", exact: true }).click();
   const drawer = page.getByRole("dialog", {
     name: "AgentAI 模型连接",
     exact: true,
@@ -354,10 +373,8 @@ test("Bailian chat copies a saved connection without changing the default and ve
     },
   );
   await page.goto("/settings/ai");
-  await page
-    .getByRole("button", { name: "百炼聊天连接", exact: true })
-    .first()
-    .click();
+  await page.getByRole("button", { name: /智选与连接配置/ }).click();
+  await page.getByRole("tab", { name: "百炼聊天连接", exact: true }).click();
   const drawer = page.getByRole("dialog", {
     name: "百炼聊天连接",
     exact: true,
@@ -394,9 +411,8 @@ test("shared connection preserves the saved key and does not verify a disabled s
 }) => {
   const f = await fixture(page);
   await page.goto("/settings/ai");
-  await page
-    .getByRole("button", { name: "OpenRouter 连接配置", exact: true })
-    .click();
+  await page.getByRole("button", { name: /智选与连接配置/ }).click();
+  await page.getByRole("tab", { name: "OpenRouter 连接", exact: true }).click();
   const dialog = page.getByRole("dialog", {
     name: "OpenRouter 连接",
     exact: true,

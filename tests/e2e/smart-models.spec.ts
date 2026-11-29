@@ -306,7 +306,8 @@ test("AgentAI channel table filters low-scoring channels and smart model hub con
   await setupSmartMock(page);
 
   // 1. Verify AgentAI auto-shielding hides low-success channel by default and allows inspecting it.
-  await page.getByRole("button", { name: "AgentAI 连接", exact: true }).click();
+  await page.getByRole("button", { name: /智选与连接配置/ }).click();
+  await page.getByRole("tab", { name: "AgentAI 连接", exact: true }).click();
   const agentDialog = page.getByRole("dialog", { name: "AgentAI 模型连接" });
   const solRow = agentDialog.locator('tr[data-row-key="agentai/gpt-6.1-sol"]');
   await expect(solRow.getByText("已屏蔽 1")).toBeVisible();
@@ -315,10 +316,9 @@ test("AgentAI channel table filters low-scoring channels and smart model hub con
   await expect(agentDialog.getByText("channel-bad · 2")).toHaveCount(0);
   await agentDialog.getByRole("button", { name: /查看已屏蔽渠道/ }).click();
   await expect(agentDialog.getByText("channel-bad · 2")).toBeVisible();
-  await agentDialog.getByRole("button", { name: "关闭", exact: true }).click();
 
-  // 2. Verify Smart Model Hub connects a new relay station, classifies models, and applies allocations.
-  await page.getByRole("button", { name: /智选模型/ }).click();
+  // 2. Verify Smart Model Hub connects a new relay station, classifies models, and applies allocations via tab switch.
+  await page.getByRole("tab", { name: /智选模型/ }).click();
   const smartDialog = page.getByRole("dialog", { name: "智选模型与算力中转站" });
   await smartDialog.getByRole("textbox", { name: "中转站名称" }).fill("测试极速中转站");
   await smartDialog

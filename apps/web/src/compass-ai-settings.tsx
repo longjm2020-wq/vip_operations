@@ -3,6 +3,7 @@ import {
   Alert,
   App,
   Button,
+  Card,
   Form,
   Input,
   Switch,
@@ -70,75 +71,77 @@ function SettingsForm() {
       },
     });
   return (
-    <div className="ai-connection-settings">
-      <QueryState error={q.error} reload={() => q.refetch()} />
-      <p className="ai-connection-hint">
-        小序、团队、经营分析及商品资料等功能共用。
-      </p>
-      <Form
-        form={form}
-        layout="vertical"
-        onFinish={save}
-        initialValues={{ enabled: false }}
-        disabled={busy || q.isFetching || !settings}
-      >
-        <Form.Item
-          name="apiKey"
-          label="API Key"
-          extra={
-            settings?.apiKeyConfigured
-              ? "密钥已加密保存，留空保留。"
-              : "密钥将加密保存，不会回显。"
-          }
-        >
-          <Input.Password
-            autoComplete="new-password"
-            placeholder={
-              settings?.apiKeyConfigured
-                ? "已配置，留空保留"
-                : "输入 OpenRouter API Key"
-            }
-          />
-        </Form.Item>
-        <div className="ai-connection-state">
-          <label htmlFor="enabled">启用连接</label>
-          <Form.Item name="enabled" valuePropName="checked" noStyle>
-            <Switch aria-label="启用连接" />
-          </Form.Item>
-          {settings && (
-            <Tag color={settings.enabled && settings.verifiedAt ? "green" : "default"}>
-              {!settings.enabled
-                ? "已关闭"
-                : settings.verifiedAt
-                  ? "连接已验证"
-                  : "待验证"}
-            </Tag>
-          )}
-        </div>
-        {!settings?.encryptionReady && settings && (
-          <Alert
-            type="warning"
-            title="服务器凭据加密密钥待配置，暂时不能保存 API Key"
-          />
-        )}
-        {settings?.errorNote && (
-          <Alert type="error" title={settings.errorNote} />
-        )}
+    <Card size="small" title="OpenRouter 共享连接" style={{ maxWidth: 640 }}>
+      <div className="ai-connection-settings">
+        <QueryState error={q.error} reload={() => q.refetch()} />
         <p className="ai-connection-hint">
-          验证使用经营分析的当前模型，会产生少量用量。
+          小序、团队、经营分析及商品资料等功能共用。
         </p>
-        <div className="ai-connection-actions">
-          {settings?.apiKeyConfigured && (
-            <Button type="text" danger onClick={clear}>
-              清除密钥
-            </Button>
+        <Form
+          form={form}
+          layout="vertical"
+          onFinish={save}
+          initialValues={{ enabled: false }}
+          disabled={busy || q.isFetching || !settings}
+        >
+          <Form.Item
+            name="apiKey"
+            label="API Key"
+            extra={
+              settings?.apiKeyConfigured
+                ? "密钥已加密保存，留空保留。"
+                : "密钥将加密保存，不会回显。"
+            }
+          >
+            <Input.Password
+              autoComplete="new-password"
+              placeholder={
+                settings?.apiKeyConfigured
+                  ? "已配置，留空保留"
+                  : "输入 OpenRouter API Key"
+              }
+            />
+          </Form.Item>
+          <div className="ai-connection-state">
+            <label htmlFor="enabled">启用连接</label>
+            <Form.Item name="enabled" valuePropName="checked" noStyle>
+              <Switch aria-label="启用连接" />
+            </Form.Item>
+            {settings && (
+              <Tag color={settings.enabled && settings.verifiedAt ? "green" : "default"}>
+                {!settings.enabled
+                  ? "已关闭"
+                  : settings.verifiedAt
+                    ? "连接已验证"
+                    : "待验证"}
+              </Tag>
+            )}
+          </div>
+          {!settings?.encryptionReady && settings && (
+            <Alert
+              type="warning"
+              title="服务器凭据加密密钥待配置，暂时不能保存 API Key"
+            />
           )}
-          <Button type="primary" htmlType="submit" loading={busy}>
-            {enabled ? "保存并验证" : "保存"}
-          </Button>
-        </div>
-      </Form>
-    </div>
+          {settings?.errorNote && (
+            <Alert type="error" title={settings.errorNote} />
+          )}
+          <p className="ai-connection-hint">
+            验证使用经营分析的当前模型，会产生少量用量。
+          </p>
+          <div className="ai-connection-actions">
+            {settings?.apiKeyConfigured && (
+              <Button type="text" danger onClick={clear}>
+                清除密钥
+              </Button>
+            )}
+            <Button type="primary" htmlType="submit" loading={busy}>
+              {enabled ? "保存并验证" : "保存"}
+            </Button>
+          </div>
+        </Form>
+      </div>
+    </Card>
   );
 }
 

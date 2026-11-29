@@ -975,6 +975,20 @@ pre {
   height: 24px;
   padding: 0 4px;
 }
+.ant-table-thead > tr > th {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+.ant-table-thead > tr > th.ant-table-cell-fix-left,
+.ant-table-thead > tr > th.ant-table-cell-fix-start,
+.ant-table-thead > tr > th.ant-table-cell-fix-right,
+.ant-table-thead > tr > th.ant-table-cell-fix-end {
+  position: sticky;
+  top: 0;
+  z-index: 4 !important;
+  background: var(--app-table-header);
+}
 .ant-table-wrapper .ant-table-pagination {
   margin: 10px 0 0;
 }

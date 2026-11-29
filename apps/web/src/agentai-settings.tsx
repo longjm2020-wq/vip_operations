@@ -3,6 +3,7 @@ import {
   Alert,
   App,
   Button,
+  Card,
   Drawer,
   Input,
   Select,
@@ -184,183 +185,194 @@ function Connection({
     audio: "音频",
   };
   return (
-    <Space direction="vertical" size="middle" style={{ width: "100%" }}>
-      <Typography.Text strong>AgentAI 模型连接</Typography.Text>
-      <Typography.Text type="secondary">
-        仅接入指定的 20 个型号：6 个聊天、3 个图片、9 个视频和 2 个音频。
-        各功能仍按实际能力及密钥权限筛选。
-      </Typography.Text>
-      <Typography.Link
-        href="https://agentai.token6688.com/zh-CN/console/keys"
-        target="_blank"
-        rel="noopener noreferrer"
-      >
-        前往 AgentAI 管理 API 密钥
-      </Typography.Link>
-      <Typography.Text code>{value.endpoint}</Typography.Text>
-      <Alert
-        type="info"
-        showIcon
-        message="智能调度 · 自动避开故障渠道"
-        description="综合稳定、价格、速度、质量 4 维度自动评分并屏蔽低分渠道；每个型号按账号实付价展示，实际结算以本次参数与供应商回执为准。"
-        action={
-          onOpenSmart ? (
-            <Button size="small" onClick={onOpenSmart}>
-              智选策略与中转站
-            </Button>
-          ) : undefined
-        }
-      />
-      <Alert
-        showIcon
-        type={value.verifiedAt && !dirty ? "success" : "info"}
-        message={
-          value.verifiedAt && !dirty
-            ? "密钥和模型目录已接通"
-            : "保存密钥后同步模型目录"
-        }
-        description={
-          value.errorNote ||
-          "同步目录不生成内容。模型能力验证会发送少量测试内容并产生实际 API 用量；聊天、工具、结构化能力分别记录。"
-        }
-      />
+    <Space direction="vertical" size="small" style={{ width: "100%" }}>
       {!value.encryptionReady && (
-        <Alert type="error" message="服务器加密配置未就绪" />
+        <Alert type="error" showIcon message="服务器加密配置未就绪" />
       )}
-      <label>
-        启用 AgentAI{" "}
-        <Switch
-          aria-label="启用 AgentAI"
-          checked={enabled}
-          disabled={!!busy}
-          onChange={(v) => {
-            setEnabled(v);
-            setDirty(true);
-          }}
-        />
-      </label>
-      <label htmlFor="agentai-api-key">API Key</label>
-      <Input.Password
-        id="agentai-api-key"
-        autoComplete="new-password"
-        value={key}
-        disabled={!!busy}
-        placeholder={
-          value.apiKeyConfigured
-            ? "已加密保存，留空保留"
-            : "粘贴 AgentAI API Key"
+      <Card
+        size="small"
+        title={
+          <Space wrap size={8}>
+            <span>AgentAI 模型连接</span>
+            <Typography.Text code style={{ fontSize: 12 }}>
+              {value.endpoint}
+            </Typography.Text>
+            <Typography.Link
+              href="https://agentai.token6688.com/zh-CN/console/keys"
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ fontSize: 12, fontWeight: 400 }}
+            >
+              前往 AgentAI 管理 API 密钥
+            </Typography.Link>
+          </Space>
         }
-        onChange={(e) => {
-          setKey(e.target.value);
-          setDirty(true);
-        }}
-      />
-      <Space wrap>
-        <Button
-          type="primary"
-          loading={busy === "save"}
-          disabled={!!busy || !value.encryptionReady}
-          onClick={() => save()}
-        >
-          保存连接
-        </Button>
-        <Button
-          loading={busy === "prices"}
-          disabled={!!busy || !ready || !value.verifiedAt}
-          onClick={() =>
-            run(
-              "prices",
-              () =>
-                api(
-                  "/ai-model-management/agentai/prices",
-                  "POST",
-                  {},
-                  undefined,
-                  { readTimeoutMs: 40000 },
-                ),
-              "账号价格已读取，有效期内使用缓存",
-            )
-          }
-        >
-          同步价格
-        </Button>
-        <Button
-          disabled={!ready || !value.verifiedAt || !!busy}
-          onClick={() => setAudioOpen(true)}
-        >
-          语音制作
-        </Button>
-        <Button
-          loading={busy === "sync"}
-          disabled={!!busy || !ready}
-          onClick={() =>
-            run(
-              "sync",
-              () =>
-                api(
-                  "/ai-model-management/agentai/sync",
-                  "POST",
-                  {},
-                  undefined,
-                  { readTimeoutMs: 90000 },
-                ),
-              "模型目录已同步",
-            )
-          }
-        >
-          同步模型目录
-        </Button>
-        {value.apiKeyConfigured && (
-          <Button
-            danger
-            disabled={!!busy || dirty}
-            onClick={() =>
-              modal.confirm({
-                title: "清除 AgentAI 密钥？",
-                content: "清除后将停用这个模型来源。",
-                onOk: () => save(true),
-              })
+        extra={
+          <Space size={8}>
+            <label style={{ fontSize: 13 }}>
+              启用 AgentAI{" "}
+              <Switch
+                size="small"
+                aria-label="启用 AgentAI"
+                checked={enabled}
+                disabled={!!busy}
+                onChange={(v) => {
+                  setEnabled(v);
+                  setDirty(true);
+                }}
+              />
+            </label>
+            {onOpenSmart && (
+              <Button size="small" onClick={onOpenSmart}>
+                智选策略与中转站
+              </Button>
+            )}
+          </Space>
+        }
+      >
+        <Space direction="vertical" size="small" style={{ width: "100%" }}>
+          <Alert
+            showIcon
+            type={value.verifiedAt && !dirty ? "success" : "info"}
+            message={
+              value.verifiedAt && !dirty
+                ? "密钥和模型目录已接通"
+                : "保存密钥后同步模型目录"
             }
-          >
-            清除密钥
-          </Button>
-        )}
-      </Space>
-      <Typography.Text type="secondary">
-        密钥仅在服务器加密保存，不回显。目录列出不代表模型已验证。
-        音频制作独立提供，不替代实时通话设置。
-      </Typography.Text>
-      {value.pricesErrorNote && (
-        <Alert type="warning" showIcon message={value.pricesErrorNote} />
-      )}
-      <Typography.Text type="secondary">
-        价格同步：
-        {value.pricesAt
-          ? new Date(value.pricesAt).toLocaleString("zh-CN")
-          : "尚未同步"}{" "}
-        · 价格至少缓存 5 分钟，报价与实际消耗分别记录。
-      </Typography.Text>
-      <Space wrap>
-        <Input
-          aria-label="搜索 AgentAI 模型"
-          allowClear
-          placeholder="搜索模型名称或 ID"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-        <Select
-          aria-label="AgentAI 模型类型"
-          value={type}
-          onChange={setType}
-          style={{ width: 120 }}
-          options={[
-            { value: "all", label: "全部类型" },
-            ...Object.entries(typeName).map(([value, label]) => ({
-              value,
-              label,
-            })),
-          ]}
-        />
+            description={
+              value.errorNote ||
+              "综合稳定、价格、速度、质量 4 维度自动评分并屏蔽低分渠道；同步目录不生成内容，能力验证会产生少量测试用量。"
+            }
+          />
+          <Space wrap style={{ width: "100%", alignItems: "center" }}>
+            <label htmlFor="agentai-api-key">API Key</label>
+            <Input.Password
+              id="agentai-api-key"
+              autoComplete="new-password"
+              value={key}
+              disabled={!!busy}
+              style={{ width: 260 }}
+              placeholder={
+                value.apiKeyConfigured
+                  ? "已加密保存，留空保留"
+                  : "粘贴 AgentAI API Key"
+              }
+              onChange={(e) => {
+                setKey(e.target.value);
+                setDirty(true);
+              }}
+            />
+            <Button
+              type="primary"
+              loading={busy === "save"}
+              disabled={!!busy || !value.encryptionReady}
+              onClick={() => save()}
+            >
+              保存连接
+            </Button>
+            <Button
+              loading={busy === "sync"}
+              disabled={!!busy || !ready}
+              onClick={() =>
+                run(
+                  "sync",
+                  () =>
+                    api(
+                      "/ai-model-management/agentai/sync",
+                      "POST",
+                      {},
+                      undefined,
+                      { readTimeoutMs: 90000 },
+                    ),
+                  "模型目录已同步",
+                )
+              }
+            >
+              同步模型目录
+            </Button>
+            <Button
+              loading={busy === "prices"}
+              disabled={!!busy || !ready || !value.verifiedAt}
+              onClick={() =>
+                run(
+                  "prices",
+                  () =>
+                    api(
+                      "/ai-model-management/agentai/prices",
+                      "POST",
+                      {},
+                      undefined,
+                      { readTimeoutMs: 40000 },
+                    ),
+                  "账号价格已读取，有效期内使用缓存",
+                )
+              }
+            >
+              同步价格
+            </Button>
+            <Button
+              disabled={!ready || !value.verifiedAt || !!busy}
+              onClick={() => setAudioOpen(true)}
+            >
+              语音制作
+            </Button>
+            {value.apiKeyConfigured && (
+              <Button
+                danger
+                disabled={!!busy || dirty}
+                onClick={() =>
+                  modal.confirm({
+                    title: "清除 AgentAI 密钥？",
+                    content: "清除后将停用这个模型来源。",
+                    onOk: () => save(true),
+                  })
+                }
+              >
+                清除密钥
+              </Button>
+            )}
+          </Space>
+          {value.pricesErrorNote && (
+            <Alert type="warning" showIcon message={value.pricesErrorNote} />
+          )}
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            仅接入指定的 20 个型号（6 聊天 / 3 图片 / 9 视频 / 2 音频），密钥仅在服务器加密保存，按账号实付价展示并缓存至少 5 分钟 · 价格同步：
+            {value.pricesAt
+              ? new Date(value.pricesAt).toLocaleString("zh-CN")
+              : "尚未同步"}
+          </Typography.Text>
+        </Space>
+      </Card>
+      <Space
+        wrap
+        style={{ width: "100%", justifyContent: "space-between", marginTop: 4 }}
+      >
+        <Space wrap>
+          <Input
+            aria-label="搜索 AgentAI 模型"
+            allowClear
+            placeholder="搜索模型名称或 ID"
+            style={{ width: 220 }}
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <Select
+            aria-label="AgentAI 模型类型"
+            value={type}
+            onChange={setType}
+            style={{ width: 120 }}
+            options={[
+              { value: "all", label: "全部类型" },
+              ...Object.entries(typeName).map(([value, label]) => ({
+                value,
+                label,
+              })),
+            ]}
+          />
+        </Space>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+          目录列出不代表模型已验证；音频制作独立提供，不替代实时通话设置
+        </Typography.Text>
       </Space>
       <Table<AgentAiModel>
         size="small"

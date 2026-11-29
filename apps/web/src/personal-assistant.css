@@ -385,7 +385,12 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 .assistant-messages {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 16px;
+}
+.assistant-message-user .agent-message-results {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
 }
 .assistant-message-text {
   white-space: pre-wrap;
@@ -474,8 +479,9 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 
 /* One transparent conversation panel across the workbench and business pages. */
 .assistant-screen .ant-drawer-mask {
-  background: color-mix(in srgb, var(--app-bg) 68%, transparent);
-  backdrop-filter: blur(2px);
+  background: color-mix(in srgb, var(--app-bg) 88%, transparent);
+  backdrop-filter: blur(20px) saturate(115%);
+  -webkit-backdrop-filter: blur(20px) saturate(115%);
 }
 .assistant-screen .ant-drawer-content-wrapper {
   width: min(1120px, calc(100vw - 48px)) !important;
@@ -483,9 +489,16 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   top: 68px;
   bottom: 24px;
   height: auto;
-  border: 0;
+  border: 1px solid color-mix(in srgb, var(--app-border) 42%, transparent);
   border-radius: 20px;
-  box-shadow: none;
+  background:
+    radial-gradient(
+      ellipse 80% 45% at 50% 0%,
+      color-mix(in srgb, var(--app-accent) 7%, transparent),
+      transparent 72%
+    ),
+    color-mix(in srgb, var(--app-bg) 78%, transparent);
+  box-shadow: 0 24px 64px color-mix(in srgb, var(--app-shadow) 75%, transparent);
 }
 /* Follow Drawer motion classes so its native close lifecycle owns the effect. */
 .assistant-screen .ant-drawer-content-wrapper::before,
@@ -721,7 +734,15 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   line-height: 1.9;
 }
 .assistant-screen .assistant-message-user .ant-bubble-content {
-  background: color-mix(in srgb, var(--app-accent) 10%, var(--app-bg));
+  background: color-mix(in srgb, var(--app-accent) 16%, var(--app-surface));
+  border: 1px solid color-mix(in srgb, var(--app-accent-border) 32%, transparent);
+  border-radius: 16px 16px 4px 16px;
+}
+.assistant-screen .assistant-message-assistant .ant-bubble-content {
+  background: color-mix(in srgb, var(--app-surface) 74%, transparent);
+  border: 1px solid color-mix(in srgb, var(--app-border) 42%, transparent);
+  border-radius: 4px 16px 16px 16px;
+  padding: 12px 16px;
 }
 .assistant-screen .assistant-status {
   margin-bottom: 18px;
@@ -832,17 +853,29 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 6px;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 .assistant-desktop-entry .ant-select {
-  min-width: 140px;
-  max-width: min(280px, 100%);
+  min-width: 132px;
+  max-width: min(260px, 100%);
+}
+.assistant-desktop-entry .ant-select-selector {
+  border-radius: 999px !important;
+  background: color-mix(in srgb, var(--app-surface) 82%, transparent) !important;
+  border-color: color-mix(in srgb, var(--app-border) 55%, transparent) !important;
 }
 .assistant-desktop-entry .ant-btn {
+  color: var(--app-secondary);
+  background: color-mix(in srgb, var(--app-surface) 82%, transparent);
+  border: 1px solid color-mix(in srgb, var(--app-border) 55%, transparent);
+  border-radius: 999px;
+  padding-inline: 12px;
+}
+.assistant-desktop-entry .ant-btn:hover {
   color: var(--app-text);
-  background: var(--app-accent-soft);
-  border: 1px solid var(--app-accent-border);
+  border-color: var(--app-accent-border);
+  background: color-mix(in srgb, var(--app-accent) 10%, var(--app-surface));
 }
 .assistant-desktop-panel details {
   margin: 12px 0;
@@ -862,9 +895,10 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   font-weight: 600;
 }
 .assistant-desktop-item {
-  padding: 14px;
+  padding: 10px 14px;
   margin: 10px 0;
-  border: 1px solid var(--ant-color-border, #d9dded);
+  border: 1px solid color-mix(in srgb, var(--app-border) 55%, transparent);
+  background: color-mix(in srgb, var(--app-surface) 78%, transparent);
   border-radius: 12px;
   overflow-wrap: anywhere;
 }
@@ -875,10 +909,15 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   margin-top: 8px;
 }
 .assistant-desktop-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
   color: var(--ant-color-text-secondary, #7e879f);
   font-size: 12px;
   line-height: 1.7;
-  margin-top: 8px;
+  margin-top: 6px;
+  padding: 0 4px;
 }
 .assistant-desktop-task-heading {
   display: flex;
@@ -887,6 +926,9 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 }
 .assistant-desktop-task p {
   margin: 8px 0;
+}
+.assistant-desktop-task p:empty {
+  display: none;
 }
 .assistant-desktop-attachments {
   overflow-wrap: anywhere;

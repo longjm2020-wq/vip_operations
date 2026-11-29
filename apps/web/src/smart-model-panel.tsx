@@ -91,7 +91,7 @@ export function SmartModelPanel({ onApplied }: { onApplied?: () => void }) {
   return (
     <>
       <QueryState error={q.error} reload={() => q.refetch()} />
-      {q.data && (
+      {q.data?.summary && (
         <SmartModelBody
           data={q.data}
           reload={async () => {
@@ -273,7 +273,7 @@ function SmartModelBody({
     draft.weights.quality;
 
   return (
-    <Space direction="vertical" size="middle" style={{ width: "100%" }}>
+    <Space direction="vertical" size="small" style={{ width: "100%" }}>
       {!data.encryptionReady && (
         <Alert
           type="error"
