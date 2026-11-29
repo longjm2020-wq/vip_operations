@@ -164,6 +164,7 @@ describe("current-page tool contract", () => {
       "page_fill",
       "page_select",
       "page_scroll",
+      "page_press",
     ]);
     const examples: Record<string, Record<string, unknown>> = {
       page_observe: { query: "更新数据" },
@@ -175,6 +176,7 @@ describe("current-page tool contract", () => {
         value: "option-1",
       },
       page_scroll: { snapshotId: "snapshot-1", direction: "down" },
+      page_press: { snapshotId: "snapshot-1", key: "Enter" },
     };
     for (const tool of pageToolDefinitions) {
       const advertised = z.fromJSONSchema(
@@ -211,8 +213,51 @@ describe("current-page tool contract", () => {
         action: null,
         value: "",
         direction: null,
+        button: null,
+        key: "",
       },
       output: { snapshotId: "snapshot-1", ref: "ref-1", action: "click" },
+    },
+    {
+      name: "page_click",
+      input: { snapshotId: "snapshot-1", ref: "ref-1", button: "double" },
+      output: {
+        snapshotId: "snapshot-1",
+        ref: "ref-1",
+        button: "double",
+        action: "click",
+      },
+    },
+    {
+      name: "page_fill",
+      input: {
+        snapshotId: "snapshot-1",
+        ref: "ref-1",
+        value: "31559",
+        pressEnter: true,
+      },
+      output: {
+        snapshotId: "snapshot-1",
+        ref: "ref-1",
+        value: "31559",
+        pressEnter: true,
+        action: "fill",
+      },
+    },
+    {
+      name: "page_press",
+      input: { snapshotId: "snapshot-1", ref: null, key: "Escape", value: "" },
+      output: { snapshotId: "snapshot-1", key: "Escape", action: "press" },
+    },
+    {
+      name: "page_press",
+      input: { snapshotId: "snapshot-1", ref: "ref-2", key: "Enter" },
+      output: {
+        snapshotId: "snapshot-1",
+        ref: "ref-2",
+        key: "Enter",
+        action: "press",
+      },
     },
     {
       name: "page_fill",

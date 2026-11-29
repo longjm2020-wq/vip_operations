@@ -29,7 +29,7 @@ const action =
 const desktopScope =
   /(?:(?:我(?:的|这台)?|这台|本地(?:的)?|当前这台)(?:\s*Windows\s*)?(?:电脑|计算机)|本机(?:桌面)?|(?:当前|我的|本地)桌面|\b(?:my|this|local)\s+(?:windows\s+)?(?:pc|computer|desktop)\b)/iu;
 const desktopHint =
-  /(?:当前窗口|桌面应用|任务管理器|文件资源管理器|本地文件|本地应用|终端|命令提示符|Windows\s*设置|\b(?:Excel|PowerPoint|Outlook|Notepad|Photoshop|PowerShell|explorer\.exe)\b|记事本|计算器|[A-Za-z]:\\)/iu;
+  /(?:当前窗口|桌面应用|任务管理器|文件资源管理器|本地文件|本地应用|终端|命令提示符|Windows\s*设置|(?:控制|操作|动一?下|移动|点击|双击|右键|滚轮)?(?:本机|电脑|桌面)(?:的)?(?:鼠标|键盘|光标)|(?:系统|电脑|本机)快捷键|\b(?:Excel|PowerPoint|Outlook|Notepad|Photoshop|PowerShell|explorer\.exe)\b|记事本|计算器|[A-Za-z]:\\)/iu;
 const browserScope =
   /(?:小序)?(?:云端(?:独立)?|独立)浏览器|外部(?:网页|网站|站点)|外站/iu;
 const localBrowserScope = /(?:小序)?本地浏览器|\blocal browser\b/iu;
@@ -505,6 +505,12 @@ export function classifyAssistantExecution(
         /(?:在|用|使用|通过|^(?:把|将)|\bon\b|\busing\b)/iu.test(
           firstClause,
         )) ||
+      /^(?:鼠标|键盘|光标)\s*(?:点击|点开|点一下|单击|双击|右键|悬停|移动|拖动|拖拽|滚动|输入|敲|按)/iu.test(
+        remaining,
+      ) ||
+      /^(?:控制|操作|按(?:一下|下)?|敲(?:击)?|移动|点击|点一下|单击|双击|右键|悬停).*(?:鼠标|键盘|光标)/iu.test(
+        firstClause,
+      ) ||
       /^(?:Excel|Word|PowerPoint|Outlook|记事本|浏览器|桌面|\S{1,20}窗口)\s*(?:中|里|上|[,.:：\s])+(?:打开|启动|点击|输入|读取|查看|搜索|保存)/iu.test(
         remaining,
       );

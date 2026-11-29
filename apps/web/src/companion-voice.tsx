@@ -333,15 +333,32 @@ export function CompanionVoice({
                 title={hub.voiceExecutionLabel}
               >
                 <span>{hub.voiceExecutionLabel}</span>
-                {hub.voiceCanSwitchToSiteScreen && hub.switchVoiceToSiteScreen && (
-                  <button
-                    type="button"
-                    className="companion-voice-target-switch"
-                    onClick={hub.switchVoiceToSiteScreen}
-                    title="切换到网站内看屏与操控模式"
-                  >
-                    切回看屏操控
-                  </button>
+                {(hub.voiceCanSwitchToSiteScreen ||
+                  hub.voiceCanSwitchToDesktopScreen) && (
+                  <div className="companion-voice-target-actions">
+                    {hub.voiceCanSwitchToSiteScreen &&
+                      hub.switchVoiceToSiteScreen && (
+                        <button
+                          type="button"
+                          className="companion-voice-target-switch"
+                          onClick={hub.switchVoiceToSiteScreen}
+                          title="切换到网站内看屏与鼠键操控模式"
+                        >
+                          切回操屏
+                        </button>
+                      )}
+                    {hub.voiceCanSwitchToDesktopScreen &&
+                      hub.switchVoiceToDesktopScreen && (
+                        <button
+                          type="button"
+                          className="companion-voice-target-switch"
+                          onClick={hub.switchVoiceToDesktopScreen}
+                          title="切换到已连接电脑操作本机全局鼠标键盘"
+                        >
+                          本机鼠键
+                        </button>
+                      )}
+                  </div>
                 )}
               </div>
             )}

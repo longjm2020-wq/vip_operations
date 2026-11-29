@@ -1376,21 +1376,19 @@ export function PersonalAssistantProvider({
     gptVoice.stop();
     setVoiceVisible(false);
   };
-  const switchVoiceToSiteScreen = () => {
-    if (gptVoice.active) gptVoice.stop("已切回网站内看屏与操控模式，点击即可重新通话");
-    rememberDesktop();
-    message.info("已切回网站内看屏与操控模式");
-  };
-  const startVoice = async () => {
+  type VoiceStartOverride =
+    | { mode: "site" }
+    | { mode: "device"; deviceId: string };
+  const startVoiceWithTarget = async (override?: VoiceStartOverride) => {
     if (!allowed) return;
     // An existing call keeps its bound target and can always be interrupted.
-    if (gptVoice.active) {
+    if (!override && gptVoice.active) {
       if (gptVoice.state === "speaking") gptVoice.interrupt();
       setVoiceVisible(true);
       return;
     }
-    if (voiceStartPending.current) return;
-    if (desktopConnecting || desktopProblem || browserProblem) {
+    if (!override && voiceStartPending.current) return;
+    if (!override && (desktopConnecting || desktopProblem || browserProblem)) {
       message.info(desktopProblem || browserProblem || "请先完成本机连接");
       return;
     }
@@ -1400,14 +1398,30 @@ export function PersonalAssistantProvider({
       return;
     }
     if (sending || executing || uploading || data?.state === "PENDING") return;
-    if (externalMode && !useRealtime) {
+    const nextBrowserMode = override ? false : browserMode;
+    const nextDesktopMode = override
+      ? override.mode === "device"
+      : desktopMode;
+    const nextExternalMode = nextDesktopMode || nextBrowserMode;
+    if (nextExternalMode && !useRealtime) {
       message.info("外部操作请使用实时语音或文字输入。");
       return;
     }
     const attempt = ++voiceStartAttempt.current;
     const owner = user.id;
     const epoch = desktopSetupLifecycle.current.epoch;
-    const capturedDeviceId = docked ? desktopTargetId : desktopDeviceId;
+    const capturedDeviceId = override
+      ? override.mode === "device"
+        ? override.deviceId
+        : undefined
+      : docked
+        ? desktopTargetId
+        : desktopDeviceId;
+    const nextExecutionLabel = override
+      ? override.mode === "device"
+        ? `我的电脑 · ${desktop.data?.devices.find((entry) => entry.id === override.deviceId)?.name || "已连接电脑"}`
+        : "网站内 · 可看屏与操控"
+      : selectedVoiceExecutionLabel;
     const isCurrent = () =>
       desktopSetupLifecycle.current.mounted &&
       desktopSetupLifecycle.current.epoch === epoch &&
@@ -1421,7 +1435,7 @@ export function PersonalAssistantProvider({
         ? await verifiedNativeDevice(capturedDeviceId)
         : undefined;
       if (!isCurrent()) return;
-      if (browserMode) {
+      if (nextBrowserMode) {
         setCheckingVoiceTarget(true);
         const current = await browser.refetch();
         if (!isCurrent()) return;
@@ -1430,7 +1444,7 @@ export function PersonalAssistantProvider({
             current.data?.note || "独立浏览器暂不可用，未切换到其他执行位置。",
           );
       }
-      if (desktopMode) {
+      if (nextDesktopMode) {
         setCheckingVoiceTarget(true);
         const current = await desktop.refetch();
         if (!isCurrent()) return;
@@ -1445,7 +1459,7 @@ export function PersonalAssistantProvider({
         if (problem) throw new Error(problem);
       }
       if (!isCurrent()) return;
-      if (browserMode)
+      if (nextBrowserMode)
         revealBrowserAfter.current = new Set(
           (
             queryClient.getQueryData<BrowserState>([
@@ -1454,17 +1468,17 @@ export function PersonalAssistantProvider({
             ])?.tasks || []
           ).map((task) => task.id),
         );
-      activeVoiceDesktopLabel.current = selectedVoiceExecutionLabel;
+      activeVoiceDesktopLabel.current = nextExecutionLabel;
       voice.stop();
       speech.stop();
       // Starting or stopping a call never opens or closes the text chat panel.
       setVoiceVisible(true);
       await gptVoice.start({
-        includePersonalContext: externalMode ? false : includeContext,
-        includeMemory: externalMode ? false : includeMemory,
+        includePersonalContext: nextExternalMode ? false : includeContext,
+        includeMemory: nextExternalMode ? false : includeMemory,
         ...(docked ? { autoExecution: true as const } : {}),
         ...(nativeDesktopDeviceId ? { nativeDesktopDeviceId } : {}),
-        ...(useRealtime && browserMode ? { browserExecution: true } : {}),
+        ...(useRealtime && nextBrowserMode ? { browserExecution: true } : {}),
         ...((docked || useRealtime) && capturedDeviceId
           ? { desktopDeviceId: capturedDeviceId }
           : {}),
@@ -1477,6 +1491,52 @@ export function PersonalAssistantProvider({
         setCheckingVoiceTarget(false);
       }
     }
+  };
+  const startVoice = () => {
+    void startVoiceWithTarget();
+  };
+  const switchVoiceToSiteScreen = async () => {
+    const wasActive = gptVoice.active;
+    rememberDesktop();
+    if (wasActive) {
+      gptVoice.stop();
+      await startVoiceWithTarget({ mode: "site" });
+      message.info("已切回网站内看屏与鼠键操控模式");
+      return;
+    }
+    message.info("已切回网站内看屏与鼠键操控模式");
+  };
+  const switchVoiceToDesktopScreen = async () => {
+    const preferredId = desktopTargetId || preferredDeviceId;
+    const onlineDevice =
+      desktop.data?.devices.find(
+        (device) =>
+          device.id === preferredId &&
+          device.online &&
+          !desktopReceiverProblem(device, localClient.data),
+      ) ||
+      desktop.data?.devices.find(
+        (device) =>
+          device.online && !desktopReceiverProblem(device, localClient.data),
+      );
+    if (!onlineDevice) {
+      closeVoice();
+      voice.stop();
+      speech.stop();
+      setSection("desktop");
+      setOpen(true);
+      message.info("请先在“我的电脑”配对并保持电脑在线，再开启本机鼠标键盘操控");
+      return;
+    }
+    const wasActive = gptVoice.active;
+    rememberDesktop(onlineDevice.id);
+    if (wasActive) {
+      gptVoice.stop();
+      await startVoiceWithTarget({ mode: "device", deviceId: onlineDevice.id });
+      message.info(`已切换到 ${onlineDevice.name}，支持本机全局鼠标键盘操控`);
+      return;
+    }
+    message.info(`已切换到 ${onlineDevice.name}，点击通话即可操控本机鼠标键盘`);
   };
   const openVoiceSettings = () => {
     closeVoice();
@@ -2616,7 +2676,13 @@ export function PersonalAssistantProvider({
         voiceVisible,
         voiceExecutionLabel,
         voiceCanSwitchToSiteScreen: !docked && (browserMode || desktopMode),
-        switchVoiceToSiteScreen,
+        switchVoiceToSiteScreen: () => {
+          void switchVoiceToSiteScreen();
+        },
+        voiceCanSwitchToDesktopScreen: !docked && !desktopMode,
+        switchVoiceToDesktopScreen: () => {
+          void switchVoiceToDesktopScreen();
+        },
         startVoice,
         closeVoice,
         openVoiceSettings,

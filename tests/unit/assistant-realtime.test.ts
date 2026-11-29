@@ -750,11 +750,16 @@ describe("native realtime voice authorization and lifecycle", () => {
       "page_fill",
       "page_select",
       "page_scroll",
+      "page_press",
       "page_task_start",
       "page_task_finish",
       "page_wait",
       ...presentationToolNames,
     ]);
+    expect(result.configuration!.session.instructions).toContain("page_press");
+    expect(result.configuration!.session.instructions).toContain(
+      "绝不要回答看不到屏幕、点不了鼠标或操作不了键盘",
+    );
     expect(result.configuration!.session.instructions).toContain(
       "先调用 page_task_start 保留完整目标及条件",
     );

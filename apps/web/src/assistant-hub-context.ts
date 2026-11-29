@@ -47,6 +47,8 @@ export type AssistantHubState = {
   voiceExecutionLabel?: string;
   voiceCanSwitchToSiteScreen?: boolean;
   switchVoiceToSiteScreen?: () => void;
+  voiceCanSwitchToDesktopScreen?: boolean;
+  switchVoiceToDesktopScreen?: () => void;
   startVoice: () => void;
   closeVoice: () => void;
   openVoiceSettings: () => void;

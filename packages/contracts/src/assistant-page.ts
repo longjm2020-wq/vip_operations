@@ -7,9 +7,24 @@ export const pageToolNames = [
   "page_fill",
   "page_select",
   "page_scroll",
+  "page_press",
   // Existing calls may still hold the earlier, combined tool declaration.
   "page_action",
 ] as const;
+export const pageClickButtons = ["left", "double", "hover"] as const;
+export type PageClickButton = (typeof pageClickButtons)[number];
+export const pagePressKeys = [
+  "Enter",
+  "Escape",
+  "Tab",
+  "Backspace",
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "Space",
+] as const;
+export type PagePressKey = (typeof pagePressKeys)[number];
 export type PageToolName = (typeof pageToolNames)[number];
 export function isPageToolName(value: unknown): value is PageToolName {
   return pageToolNames.some((name) => name === value);
@@ -41,6 +56,7 @@ export const pageActionSchema = z.discriminatedUnion("action", [
       snapshotId: reference,
       ref: reference,
       action: z.literal("click"),
+      button: z.enum(pageClickButtons).optional(),
     })
     .strict(),
   z
@@ -49,6 +65,7 @@ export const pageActionSchema = z.discriminatedUnion("action", [
       ref: reference,
       action: z.literal("fill"),
       value: z.string().max(2000),
+      pressEnter: z.boolean().optional(),
     })
     .strict(),
   z
@@ -67,19 +84,52 @@ export const pageActionSchema = z.discriminatedUnion("action", [
       direction: z.enum(["up", "down"]),
     })
     .strict(),
+  z
+    .object({
+      snapshotId: reference,
+      ref: reference.optional(),
+      action: z.literal("press"),
+      key: z.enum(pagePressKeys),
+    })
+    .strict(),
 ]);
 export type PageObserveInput = z.infer<typeof pageObserveSchema>;
 export type PageActionInput = z.infer<typeof pageActionSchema>;
 
 const clickArguments = z
-  .object({ snapshotId: reference, ref: reference })
+  .object({
+    snapshotId: reference,
+    ref: reference,
+    button: z.enum(pageClickButtons).optional(),
+  })
   .strict();
-const fillArguments = clickArguments.extend({ value: z.string().max(2000) });
+const fillArguments = z
+  .object({
+    snapshotId: reference,
+    ref: reference,
+    value: z.string().max(2000),
+    pressEnter: z.boolean().optional(),
+  })
+  .strict();
+const selectArguments = z
+  .object({
+    snapshotId: reference,
+    ref: reference,
+    value: z.string().max(2000),
+  })
+  .strict();
 const scrollArguments = z
   .object({
     snapshotId: reference,
     ref: reference.optional(),
     direction: z.enum(["up", "down"]),
+  })
+  .strict();
+const pressArguments = z
+  .object({
+    snapshotId: reference,
+    ref: reference.optional(),
+    key: z.enum(pagePressKeys),
   })
   .strict();
 type PageToolArgumentsResult =
@@ -102,13 +152,30 @@ function normalizePageArguments(name: PageToolName, input: unknown): unknown {
   const action =
     name === "page_action" ? result.action : name.slice("page_".length);
   if (name !== "page_action" && empty(result.action)) delete result.action;
-  if (action === "click" || action === "scroll") {
+  if (action === "click" || action === "scroll" || action === "press") {
     if (empty(result.value)) delete result.value;
   }
-  if (action === "click" || action === "fill" || action === "select") {
-    if (empty(result.direction)) delete result.direction;
+  if (action !== "scroll" && empty(result.direction)) {
+    delete result.direction;
   }
-  if (action === "scroll" && empty(result.ref)) delete result.ref;
+  if (action !== "click" && empty(result.button)) {
+    delete result.button;
+  }
+  if (action === "click" && empty(result.button)) {
+    delete result.button;
+  }
+  if (action !== "fill" && empty(result.pressEnter)) {
+    delete result.pressEnter;
+  }
+  if (action === "fill" && empty(result.pressEnter)) {
+    delete result.pressEnter;
+  }
+  if (action !== "press" && empty(result.key)) {
+    delete result.key;
+  }
+  if ((action === "scroll" || action === "press") && empty(result.ref)) {
+    delete result.ref;
+  }
   return result;
 }
 
@@ -122,9 +189,13 @@ export function parsePageToolArguments(
   const parsed = (
     name === "page_click"
       ? clickArguments
-      : name === "page_scroll"
-        ? scrollArguments
-        : fillArguments
+      : name === "page_fill"
+        ? fillArguments
+        : name === "page_select"
+          ? selectArguments
+          : name === "page_scroll"
+            ? scrollArguments
+            : pressArguments
   ).safeParse(normalized);
   if (!parsed.success) return parsed;
   // Canonical validation is shared with the DOM executor as a final boundary.
@@ -138,15 +209,17 @@ const argumentGuides: Record<PageToolName, string> = {
   page_observe:
     "page_observe 只接受可选 query 字符串（最多100字）；观察整页时传 {}。",
   page_click:
-    "page_click 只接受必填 snapshotId、ref；两者必须原样复制自最近一次观察，不要传 action、value 或 direction。",
+    "page_click 只接受必填 snapshotId、ref 及可选 button（left、double 或 hover）；snapshotId 与 ref 必须原样复制自最近一次观察，不要传 action、value、direction 或 key。",
   page_fill:
-    "page_fill 只接受必填 snapshotId、ref、value；value必须是字符串，可为空串以清空输入，不要传 action 或 direction。",
+    "page_fill 只接受必填 snapshotId、ref、value 及可选 pressEnter（布尔值）；value必须是字符串，可为空串以清空输入，不要传 action、direction 或 key。",
   page_select:
     "page_select 只接受必填 snapshotId、ref、value；value必须是观察到的选项值字符串，不要传 action 或 direction。",
   page_scroll:
     "page_scroll 接受必填 snapshotId、direction（up或down）及可选 ref；整页滚动省略ref，不要传 action 或 value。",
+  page_press:
+    "page_press 接受必填 snapshotId、key（Enter/Escape/Tab/Backspace/ArrowUp/ArrowDown/ArrowLeft/ArrowRight/Space）及可选 ref；全局按键省略 ref，不要传 action、value 或 direction。",
   page_action:
-    "page_action 必须传 snapshotId、action；click还需ref，fill/select还需ref和字符串value，scroll还需direction（up或down）且ref可省略；不要传与动作无关的非空字段。",
+    "page_action 必须传 snapshotId、action；click还需ref（可选button），fill/select还需ref和字符串value（fill可选pressEnter），scroll还需direction（up或down）且ref可省略，press还需key且ref可省略；不要传与动作无关的非空字段。",
 };
 export function pageToolArgumentError(
   name: PageToolName,
@@ -158,6 +231,9 @@ export function pageToolArgumentError(
     "action",
     "value",
     "direction",
+    "button",
+    "pressEnter",
+    "key",
     "query",
   ]);
   const fields = [
@@ -339,10 +415,17 @@ export const pageToolDefinitions = [
     type: "function",
     name: "page_click",
     description:
-      "按用户本次明确意图点击刚观察到的按钮、链接或控件。只传snapshotId和ref，不传action、value或direction。返回dispatched只表示已派发点击，必须检查返回的observation确认页面变化，不能声称业务已完成；不要重复点击来猜进度。",
+      "按用户本次明确意图用鼠标操作刚观察到的按钮、链接、行或控件：可左键单击（默认 left）、双击（double）或鼠标悬停（hover）。传 snapshotId 和 ref（可选 button），不传 action、value、direction 或 key。返回 dispatched 只表示已派发，必须检查返回的 observation 确认页面变化，不能声称业务已完成；不要重复点击来猜进度。",
     parameters: {
       type: "object",
-      properties: targetParameters,
+      properties: {
+        ...targetParameters,
+        button: {
+          type: "string",
+          enum: [...pageClickButtons],
+          description: "鼠标操作方式：left 单击（默认）、double 双击、hover 悬停",
+        },
+      },
       required: ["snapshotId", "ref"],
       additionalProperties: false,
     },
@@ -351,7 +434,7 @@ export const pageToolDefinitions = [
     type: "function",
     name: "page_fill",
     description:
-      "按用户明确要求替换刚观察到的输入框内容。只传snapshotId、ref和value；value保留完整输入，空串表示清空。不传action或direction。操作后检查返回页面，不能假设已保存或提交业务。",
+      "按用户明确要求替换刚观察到的输入框内容；如需填完直接按回车搜索或提交，可设 pressEnter 为 true。传 snapshotId、ref 和 value（可选 pressEnter）；value 保留完整输入，空串表示清空。不传 action、direction 或 key。操作后检查返回页面，不能假设已保存或提交业务。",
     parameters: {
       type: "object",
       properties: {
@@ -360,6 +443,10 @@ export const pageToolDefinitions = [
           type: "string",
           maxLength: 2000,
           description: "用户要求输入的完整字符串；空串表示清空",
+        },
+        pressEnter: {
+          type: "boolean",
+          description: "是否在填入后模拟按下 Enter 回车提交（默认 false）",
         },
       },
       required: ["snapshotId", "ref", "value"],
@@ -397,6 +484,25 @@ export const pageToolDefinitions = [
         direction: { type: "string", enum: ["up", "down"] },
       },
       required: ["snapshotId", "direction"],
+      additionalProperties: false,
+    },
+  },
+  {
+    type: "function",
+    name: "page_press",
+    description:
+      "按用户明确要求在当前网站页面上按下键盘按键（Enter 回车、Escape 退出弹窗、Tab 切焦点、Backspace 删字、ArrowUp/ArrowDown/ArrowLeft/ArrowRight 方向键或 Space 空格）。必须传 snapshotId 和 key；对指定控件按键可传 ref，全局或当前焦点按键可省略 ref。操作后检查返回的 observation。",
+    parameters: {
+      type: "object",
+      properties: {
+        ...targetParameters,
+        key: {
+          type: "string",
+          enum: [...pagePressKeys],
+          description: "要模拟按下的键盘按键名称",
+        },
+      },
+      required: ["snapshotId", "key"],
       additionalProperties: false,
     },
   },

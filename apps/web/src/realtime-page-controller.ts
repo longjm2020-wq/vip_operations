@@ -3,8 +3,116 @@ import {
   type PageActionInput,
   type PageActionResult,
   type PageObservation,
+  type PagePressKey,
   type ScreenContext,
 } from "../../../packages/contracts/src/assistant-page.js";
+
+const pressKeyMetadata: Record<
+  PagePressKey,
+  { key: string; code: string; keyCode: number }
+> = {
+  Enter: { key: "Enter", code: "Enter", keyCode: 13 },
+  Escape: { key: "Escape", code: "Escape", keyCode: 27 },
+  Tab: { key: "Tab", code: "Tab", keyCode: 9 },
+  Backspace: { key: "Backspace", code: "Backspace", keyCode: 8 },
+  ArrowUp: { key: "ArrowUp", code: "ArrowUp", keyCode: 38 },
+  ArrowDown: { key: "ArrowDown", code: "ArrowDown", keyCode: 40 },
+  ArrowLeft: { key: "ArrowLeft", code: "ArrowLeft", keyCode: 37 },
+  ArrowRight: { key: "ArrowRight", code: "ArrowRight", keyCode: 39 },
+  Space: { key: " ", code: "Space", keyCode: 32 },
+};
+function dispatchMouseHover(target: HTMLElement, point: { x: number; y: number }) {
+  const baseInit = {
+    cancelable: true,
+    view: window,
+    clientX: point.x,
+    clientY: point.y,
+  };
+  target.dispatchEvent(
+    new PointerEvent("pointerover", {
+      ...baseInit,
+      bubbles: true,
+      pointerId: 1,
+      pointerType: "mouse",
+    }),
+  );
+  target.dispatchEvent(
+    new MouseEvent("mouseover", { ...baseInit, bubbles: true }),
+  );
+  target.dispatchEvent(
+    new PointerEvent("pointerenter", {
+      ...baseInit,
+      bubbles: false,
+      pointerId: 1,
+      pointerType: "mouse",
+    }),
+  );
+  target.dispatchEvent(
+    new MouseEvent("mouseenter", { ...baseInit, bubbles: false }),
+  );
+  target.dispatchEvent(
+    new PointerEvent("pointermove", {
+      ...baseInit,
+      bubbles: true,
+      pointerId: 1,
+      pointerType: "mouse",
+    }),
+  );
+  target.dispatchEvent(
+    new MouseEvent("mousemove", { ...baseInit, bubbles: true }),
+  );
+}
+function dispatchKeyboardPress(target: HTMLElement, keyName: PagePressKey) {
+  const meta = pressKeyMetadata[keyName];
+  const keyInit: KeyboardEventInit = {
+    bubbles: true,
+    cancelable: true,
+    key: meta.key,
+    code: meta.code,
+    keyCode: meta.keyCode,
+    which: meta.keyCode,
+  };
+  const downContinue = target.dispatchEvent(
+    new KeyboardEvent("keydown", keyInit),
+  );
+  if (keyName === "Enter" || keyName === "Space") {
+    target.dispatchEvent(new KeyboardEvent("keypress", keyInit));
+  }
+  if (
+    keyName === "Backspace" &&
+    downContinue &&
+    (target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement) &&
+    !target.readOnly &&
+    !target.disabled
+  ) {
+    const start = target.selectionStart ?? target.value.length;
+    const end = target.selectionEnd ?? target.value.length;
+    const removeFrom = start !== end ? start : Math.max(0, start - 1);
+    const nextValue =
+      target.value.slice(0, removeFrom) + target.value.slice(end);
+    const prototype =
+      target instanceof HTMLTextAreaElement
+        ? HTMLTextAreaElement.prototype
+        : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, "value")?.set?.call(
+      target,
+      nextValue,
+    );
+    target.setSelectionRange?.(removeFrom, removeFrom);
+    target.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  target.dispatchEvent(new KeyboardEvent("keyup", keyInit));
+  if (
+    keyName === "Enter" &&
+    downContinue &&
+    target instanceof HTMLInputElement &&
+    target.form &&
+    typeof target.form.requestSubmit === "function"
+  ) {
+    target.form.requestSubmit();
+  }
+}
 
 const excluded = [
   ".personal-assistant-drawer",
@@ -964,6 +1072,38 @@ export class RealtimePageController {
         (target?.scrollTop ?? scrollY) === before
           ? "已到当前滚动区域边界，位置未改变"
           : `已向${args.direction === "down" ? "下" : "上"}滚动`;
+    } else if (args.action === "press") {
+      let pressTarget: HTMLElement;
+      if (element) {
+        if (forbiddenAction(element))
+          throw Error("此控件涉及授权或需人工核对的操作，请使用页面原有操作入口");
+        if (!inViewport(element)) {
+          hitTarget(element).scrollIntoView({
+            block: "center",
+            inline: "nearest",
+            behavior: "instant",
+          });
+          await this.settle(context);
+          validate();
+        }
+        pressTarget = element;
+        validate();
+        pressTarget.focus({ preventScroll: true });
+      } else {
+        const active =
+          document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : document.body;
+        if (forbiddenAction(active))
+          throw Error("当前焦点控件涉及敏感授权，不能由键盘模拟触发");
+        pressTarget = active;
+      }
+      validate();
+      dispatch();
+      dispatchKeyboardPress(pressTarget, args.key);
+      description = element
+        ? `已向“${nameOf(element)}”按下键盘 ${args.key} 键；请依据页面反馈确认结果`
+        : `已按下键盘 ${args.key} 键；请依据页面反馈确认结果`;
     } else {
       if (!element) throw Error("请先观察并指定目标控件");
       if (forbiddenAction(element))
@@ -981,10 +1121,12 @@ export class RealtimePageController {
       if (!point) throw Error("目标被弹窗或其他内容遮挡，请重新观察后处理遮挡");
       const name = nameOf(element);
       if (args.action === "click") {
+        const button = args.button ?? "left";
         if (
-          (element instanceof HTMLButtonElement && element.type === "submit") ||
-          (element instanceof HTMLInputElement &&
-            ["submit", "image"].includes(element.type))
+          button !== "hover" &&
+          ((element instanceof HTMLButtonElement && element.type === "submit") ||
+            (element instanceof HTMLInputElement &&
+              ["submit", "image"].includes(element.type)))
         ) {
           const form = element.form;
           const action =
@@ -998,7 +1140,12 @@ export class RealtimePageController {
             throw Error("该控件会向外部页面或新窗口提交，请使用原页面操作");
         }
         const anchor = resolveClickAnchor(element);
-        if (anchor) {
+        if (button === "hover") {
+          validate();
+          dispatch();
+          dispatchMouseHover(hitTarget(element), point);
+          description = `已将鼠标悬停在“${name}”上；请依据页面提示或浮层反馈确认结果`;
+        } else if (anchor) {
           const href = anchor.getAttribute("href") || "";
           const url = new URL(href, location.href);
           if (
@@ -1023,7 +1170,24 @@ export class RealtimePageController {
             validate();
             dispatch();
             anchor.click();
+            if (button === "double") {
+              anchor.dispatchEvent(
+                new MouseEvent("dblclick", {
+                  bubbles: true,
+                  cancelable: true,
+                  view: window,
+                  clientX: point.x,
+                  clientY: point.y,
+                  detail: 2,
+                  button: 0,
+                }),
+              );
+            }
           }
+          description =
+            button === "double"
+              ? `已双击“${name}”；这只表示页面操作已派发，业务是否完成请依据页面反馈`
+              : `已点击“${name}”；这只表示页面操作已派发，业务是否完成请依据页面反馈`;
         } else {
           const target = hitTarget(element),
             init = {
@@ -1036,32 +1200,44 @@ export class RealtimePageController {
             };
           validate();
           dispatch();
-          target.dispatchEvent(
-            new PointerEvent("pointerdown", {
-              ...init,
-              pointerId: 1,
-              pointerType: "mouse",
-              buttons: 1,
-            }),
-          );
-          target.dispatchEvent(
-            new MouseEvent("mousedown", { ...init, buttons: 1 }),
-          );
-          if (!target.isConnected) throw Error("控件已变化，请重新观察");
-          this.assertCurrent(context);
-          target.focus({ preventScroll: true });
-          target.dispatchEvent(
-            new PointerEvent("pointerup", {
-              ...init,
-              pointerId: 1,
-              pointerType: "mouse",
-            }),
-          );
-          target.dispatchEvent(new MouseEvent("mouseup", init));
-          this.assertCurrent(context);
-          target.click();
+          const triggerClick = () => {
+            target.dispatchEvent(
+              new PointerEvent("pointerdown", {
+                ...init,
+                pointerId: 1,
+                pointerType: "mouse",
+                buttons: 1,
+              }),
+            );
+            target.dispatchEvent(
+              new MouseEvent("mousedown", { ...init, buttons: 1 }),
+            );
+            if (!target.isConnected) throw Error("控件已变化，请重新观察");
+            this.assertCurrent(context);
+            target.focus({ preventScroll: true });
+            target.dispatchEvent(
+              new PointerEvent("pointerup", {
+                ...init,
+                pointerId: 1,
+                pointerType: "mouse",
+              }),
+            );
+            target.dispatchEvent(new MouseEvent("mouseup", init));
+            this.assertCurrent(context);
+            target.click();
+          };
+          triggerClick();
+          if (button === "double" && target.isConnected) {
+            triggerClick();
+            target.dispatchEvent(
+              new MouseEvent("dblclick", { ...init, detail: 2 }),
+            );
+          }
+          description =
+            button === "double"
+              ? `已双击“${name}”；这只表示页面操作已派发，业务是否完成请依据页面反馈`
+              : `已点击“${name}”；这只表示页面操作已派发，业务是否完成请依据页面反馈`;
         }
-        description = `已点击“${name}”；这只表示页面操作已派发，业务是否完成请依据页面反馈`;
       } else if (args.action === "fill") {
         if (
           !(
@@ -1099,7 +1275,12 @@ export class RealtimePageController {
         );
         element.dispatchEvent(new Event("input", { bubbles: true }));
         element.dispatchEvent(new Event("change", { bubbles: true }));
-        description = `已派发填写“${name}”的操作，请依据页面反馈确认结果`;
+        if (args.pressEnter) {
+          dispatchKeyboardPress(element, "Enter");
+        }
+        description = args.pressEnter
+          ? `已派发填写“${name}”并按回车提交的操作，请依据页面反馈确认结果`
+          : `已派发填写“${name}”的操作，请依据页面反馈确认结果`;
       } else {
         if (!(element instanceof HTMLSelectElement))
           throw Error("该选择器需先点击展开，再观察并点击具体选项");

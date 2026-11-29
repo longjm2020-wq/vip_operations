@@ -76,18 +76,29 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.companion-voice-target-switch {
+.companion-voice-target-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   flex: none;
-  padding: 1px 6px;
+}
+.companion-voice .companion-voice-target-switch {
+  width: auto;
+  height: auto;
+  min-height: 22px;
+  flex: none;
+  padding: 2px 8px;
   border: 1px solid color-mix(in srgb, var(--app-accent) 45%, transparent);
   border-radius: 999px;
   background: var(--app-accent-soft);
   color: var(--app-accent);
   font-size: 11px;
-  line-height: 1.4;
+  line-height: 1.3;
+  white-space: nowrap;
   cursor: pointer;
 }
-.companion-voice-target-switch:hover {
+.companion-voice .companion-voice-target-switch:hover {
+  background: var(--app-accent-soft);
   filter: brightness(1.1);
 }
 .companion-voice-caption {

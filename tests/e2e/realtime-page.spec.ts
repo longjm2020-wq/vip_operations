@@ -199,7 +199,7 @@ async function act(
   page: Page,
   observation: Observation,
   name: string,
-  action: Exclude<Action["action"], "scroll">,
+  action: Exclude<Action["action"], "scroll" | "press">,
   value?: string,
 ) {
   const target = observation.controls.find((control) => control.name === name);

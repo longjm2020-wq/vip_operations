@@ -332,6 +332,7 @@ describe("RealtimePageController menu wrapper navigation", () => {
     vi.stubGlobal("NodeFilter", { SHOW_TEXT: 4 });
     vi.stubGlobal("innerWidth", 1280);
     vi.stubGlobal("innerHeight", 800);
+    vi.stubGlobal("window", globalThis);
     vi.stubGlobal("location", {
       href: "https://xuti.test/my-workspace",
       origin: "https://xuti.test",
@@ -396,5 +397,263 @@ describe("RealtimePageController menu wrapper navigation", () => {
     );
     expect(extRes.dispatched).toBe(false);
     expect(extRes.text).toContain("不属于当前网站页面");
+  });
+
+  it("supports mouse double/hover clicks, fill pressEnter, keyboard page_press, and desktop mouse/keyboard intent routing", async () => {
+    const dispatched: { target: string; type: string; key?: string; detail?: number }[] = [];
+    class FakeEvent {
+      type: string;
+      bubbles: boolean;
+      cancelable: boolean;
+      key?: string;
+      code?: string;
+      detail?: number;
+      constructor(type: string, init: Record<string, unknown> = {}) {
+        this.type = type;
+        this.bubbles = Boolean(init.bubbles);
+        this.cancelable = Boolean(init.cancelable);
+        if (typeof init.key === "string") this.key = init.key;
+        if (typeof init.code === "string") this.code = init.code;
+        if (typeof init.detail === "number") this.detail = init.detail;
+      }
+    }
+    class FakeElement {
+      tagName: string;
+      isConnected = true;
+      parentElement: FakeElement | null = null;
+      children: FakeElement[] = [];
+      dataset: Record<string, string> = {};
+      attrs: Record<string, string> = {};
+      rect = { left: 20, top: 20, right: 180, bottom: 56, width: 160, height: 36 };
+      clickCount = 0;
+      focused = false;
+      constructor(
+        tag: string,
+        attrs: Record<string, string> = {},
+        public textContent = "",
+      ) {
+        this.tagName = tag.toUpperCase();
+        this.attrs = attrs;
+      }
+      appendChild(child: FakeElement) {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      contains(other: FakeElement | null): boolean {
+        let cur = other;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      }
+      getAttribute(name: string) {
+        return name in this.attrs ? this.attrs[name] : null;
+      }
+      hasAttribute(name: string) {
+        return name in this.attrs;
+      }
+      getBoundingClientRect() {
+        return this.rect;
+      }
+      matches(selector: string) {
+        return selector
+          .split(",")
+          .map((s) => s.trim())
+          .some((s) => s.toLowerCase() === this.tagName.toLowerCase());
+      }
+      closest() {
+        return null;
+      }
+      querySelectorAll() {
+        return [];
+      }
+      focus() {
+        this.focused = true;
+      }
+      click() {
+        this.clickCount++;
+      }
+      dispatchEvent(ev: FakeEvent) {
+        dispatched.push({
+          target: this.tagName + (this.textContent ? `:${this.textContent}` : ""),
+          type: ev.type,
+          ...(ev.key ? { key: ev.key } : {}),
+          ...(ev.detail ? { detail: ev.detail } : {}),
+        });
+        return true;
+      }
+    }
+    let innerVal = "";
+    class FakeInput extends FakeElement {
+      type = "text";
+      placeholder = "";
+      readOnly = false;
+      disabled = false;
+      selectionStart: number | null = null;
+      selectionEnd: number | null = null;
+      form = {
+        submitted: 0,
+        requestSubmit() {
+          this.submitted++;
+        },
+      };
+      constructor(attrs: Record<string, string> = {}) {
+        super("input", attrs);
+        this.placeholder = attrs.placeholder || "";
+      }
+      get value() {
+        return innerVal;
+      }
+      set value(v: string) {
+        innerVal = v;
+      }
+      setSelectionRange(start: number, end: number) {
+        this.selectionStart = start;
+        this.selectionEnd = end;
+      }
+    }
+    class FakeButton extends FakeElement {}
+
+    const root = new FakeElement("div");
+    const rowBtn = new FakeButton("button", {}, "31559 详情");
+    const searchInput = new FakeInput({ placeholder: "搜索款号" });
+    searchInput.rect = { left: 20, top: 80, right: 220, bottom: 112, width: 200, height: 32 };
+    root.appendChild(rowBtn);
+    root.appendChild(searchInput);
+
+    vi.stubGlobal("HTMLElement", FakeElement);
+    vi.stubGlobal("HTMLAnchorElement", class {});
+    vi.stubGlobal("HTMLButtonElement", FakeButton);
+    vi.stubGlobal("HTMLInputElement", FakeInput);
+    vi.stubGlobal("HTMLTextAreaElement", class {});
+    vi.stubGlobal("HTMLSelectElement", class {});
+    vi.stubGlobal("Event", FakeEvent);
+    vi.stubGlobal("MouseEvent", FakeEvent);
+    vi.stubGlobal("PointerEvent", FakeEvent);
+    vi.stubGlobal("KeyboardEvent", FakeEvent);
+    vi.stubGlobal("NodeFilter", { SHOW_TEXT: 4 });
+    vi.stubGlobal("innerWidth", 1280);
+    vi.stubGlobal("innerHeight", 800);
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("location", {
+      href: "https://xuti.test/analytics/compass",
+      origin: "https://xuti.test",
+      pathname: "/analytics/compass",
+      search: "",
+      hash: "",
+    });
+    vi.stubGlobal("getComputedStyle", () => ({
+      display: "block",
+      visibility: "visible",
+      opacity: "1",
+      overflowY: "visible",
+    }));
+    vi.stubGlobal("document", {
+      title: "经营分析",
+      body: root,
+      activeElement: root,
+      querySelector: () => null,
+      querySelectorAll: (sel: string) =>
+        sel.includes("button") || sel.includes("input")
+          ? [rowBtn, searchInput]
+          : [],
+      createTreeWalker: (target: FakeElement) => {
+        const texts: { textContent: string; parentElement: FakeElement }[] = [];
+        const walk = (n: FakeElement) => {
+          if (n.textContent)
+            texts.push({ textContent: n.textContent, parentElement: n });
+          n.children.forEach(walk);
+        };
+        walk(target);
+        let idx = -1;
+        return {
+          get currentNode() {
+            return texts[idx];
+          },
+          nextNode() {
+            idx++;
+            return idx < texts.length;
+          },
+        };
+      },
+      elementFromPoint: (_x: number, y: number) =>
+        y < 70 ? rowBtn : searchInput,
+    });
+
+    const controller = new RealtimePageController();
+    const obsHover = controller.observe();
+    const btnCtrl = obsHover.controls.find((c) => c.name.includes("31559"));
+    expect(btnCtrl).toBeDefined();
+
+    // 1. 鼠标悬停 hover
+    const hoverRes = await controller.action(
+      { snapshotId: obsHover.snapshotId, ref: btnCtrl!.ref, action: "click", button: "hover" },
+      { isCurrent: () => true },
+    );
+    expect(hoverRes.dispatched).toBe(true);
+    expect(rowBtn.clickCount).toBe(0);
+    expect(dispatched.some((e) => e.type === "mouseenter")).toBe(true);
+
+    // 2. 鼠标双击 double
+    dispatched.length = 0;
+    const obsDbl = controller.observe();
+    const btnDbl = obsDbl.controls.find((c) => c.name.includes("31559"));
+    const dblRes = await controller.action(
+      { snapshotId: obsDbl.snapshotId, ref: btnDbl!.ref, action: "click", button: "double" },
+      { isCurrent: () => true },
+    );
+    expect(dblRes.dispatched).toBe(true);
+    expect(rowBtn.clickCount).toBe(2);
+    expect(dispatched.some((e) => e.type === "dblclick" && e.detail === 2)).toBe(true);
+
+    // 3. 输入并回车提交 fill(pressEnter: true)
+    dispatched.length = 0;
+    const obsFill = controller.observe();
+    const inputCtrl = obsFill.controls.find((c) => c.role === "textbox");
+    const fillRes = await controller.action(
+      {
+        snapshotId: obsFill.snapshotId,
+        ref: inputCtrl!.ref,
+        action: "fill",
+        value: "31559",
+        pressEnter: true,
+      },
+      { isCurrent: () => true },
+    );
+    expect(fillRes.dispatched).toBe(true);
+    expect(innerVal).toBe("31559");
+    expect(searchInput.form.submitted).toBe(1);
+    expect(dispatched.some((e) => e.type === "keydown" && e.key === "Enter")).toBe(true);
+
+    // 4. 键盘退格 Backspace 删除最后一个字符 + 无 ref 全局 Escape
+    const obsPress = controller.observe();
+    const inputPress = obsPress.controls.find((c) => c.role === "textbox");
+    const bsRes = await controller.action(
+      { snapshotId: obsPress.snapshotId, ref: inputPress!.ref, action: "press", key: "Backspace" },
+      { isCurrent: () => true },
+    );
+    expect(bsRes.dispatched).toBe(true);
+    expect(innerVal).toBe("3155");
+
+    dispatched.length = 0;
+    const obsEsc = controller.observe();
+    const escRes = await controller.action(
+      { snapshotId: obsEsc.snapshotId, action: "press", key: "Escape" },
+      { isCurrent: () => true },
+    );
+    expect(escRes.dispatched).toBe(true);
+    expect(dispatched.some((e) => e.target === "DIV" && e.key === "Escape")).toBe(true);
+
+    const { classifyAssistantExecution } = await import(
+      "../../packages/contracts/src/assistant-execution.js"
+    );
+    expect(classifyAssistantExecution("控制我的电脑鼠标点一下桌面右下角")).toEqual({
+      kind: "desktop",
+    });
+    expect(classifyAssistantExecution("按本机键盘回车")).toEqual({
+      kind: "desktop",
+    });
   });
 });
