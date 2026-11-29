@@ -1,6 +1,28 @@
-import { useLayoutEffect, useMemo, useRef, useState, useId } from "react";
-import { AimOutlined, MinusOutlined, PlusOutlined } from "@ant-design/icons";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  AimOutlined,
+  CaretRightOutlined,
+  MinusOutlined,
+  PauseOutlined,
+  PlusOutlined,
+} from "@ant-design/icons";
 import { Button, Empty, Select } from "antd";
+import {
+  buildSphereWireframePaths,
+  fibonacciSpherePoint,
+  projectSpherePoint,
+  rotateSpherePoint,
+  targetAnglesForPoint,
+  type SphereAngles,
+  type Vec3,
+} from "./workspace-knowledge-sphere";
 import "./workspace-knowledge-graph.css";
 
 interface GraphNote {
@@ -24,14 +46,24 @@ interface Props {
   selectedNoteId?: string;
   onSelectNote: (id: string) => void;
 }
-type Point = { x: number; y: number };
-type Vertex = Point & {
+type Vertex = {
   id: string;
   label: string;
   kind: "note" | "employee";
   neighbors: Set<string>;
+  sphere: Vec3;
 };
 type Edge = { from: Vertex; to: Vertex; grant: boolean };
+
+const DEFAULT_ANGLES: SphereAngles = { yaw: 0.35, pitch: 0.24 };
+const PITCH_LIMIT = 1.25;
+
+function normalizeAngleDelta(target: number, current: number) {
+  let diff = (target - current) % (Math.PI * 2);
+  if (diff > Math.PI) diff -= Math.PI * 2;
+  if (diff < -Math.PI) diff += Math.PI * 2;
+  return diff;
+}
 
 function previewData(notes: GraphNote[], links: Link[], employees: Employee[]) {
   const noteIds = new Set(notes.map((note) => note.id));
@@ -53,7 +85,7 @@ function previewData(notes: GraphNote[], links: Link[], employees: Employee[]) {
   const add = (id: string) => {
     if (chosen.size < 4) chosen.add(id);
   };
-  // Keep both relationship types when present, even if recent notes are unrelated.
+  // 尽量同时保留引用关系与授权关系，即使近期笔记相互独立。
   const first =
     references.find(
       (link) =>
@@ -74,7 +106,6 @@ function previewData(notes: GraphNote[], links: Link[], employees: Employee[]) {
       add(targetId);
     }
   }
-  // The directory is already sorted by most recently updated.
   for (const note of notes) {
     if (chosen.size === 4) break;
     add(note.id);
@@ -93,29 +124,36 @@ function previewData(notes: GraphNote[], links: Link[], employees: Employee[]) {
   };
 }
 
-// Place each connected component around its most connected node. Breadth-first
-// rings put directly related notes close together without an ongoing simulation.
+// 按连通度数排序后使用广度优先遍历顺序，并映射到三维斐波那契球面。
 function layoutGraph(
   notes: GraphNote[],
   links: Link[],
   employees: Employee[],
-  compact = false,
 ) {
   const vertices = new Map<string, Vertex>();
   const edges: Edge[] = [];
   const employeeNames = new Map(employees.map((item) => [item.id, item.name]));
+
   function add(id: string, label: string, kind: Vertex["kind"]) {
-    if (!vertices.has(id))
-      vertices.set(id, { id, label, kind, x: 0, y: 0, neighbors: new Set() });
+    if (!vertices.has(id)) {
+      vertices.set(id, {
+        id,
+        label,
+        kind,
+        neighbors: new Set(),
+        sphere: { x: 0, y: 0, z: 1 },
+      });
+    }
   }
   function connect(a: string, b: string, grant: boolean) {
-    const from = vertices.get(a),
-      to = vertices.get(b);
+    const from = vertices.get(a);
+    const to = vertices.get(b);
     if (!from || !to || a === b) return;
     from.neighbors.add(b);
     to.neighbors.add(a);
     edges.push({ from, to, grant });
   }
+
   for (const note of notes) add(note.id, note.title, "note");
   for (const { sourceId, targetId } of links)
     connect(sourceId, targetId, false);
@@ -128,102 +166,42 @@ function layoutGraph(
       connect(note.id, key, true);
     }
   }
+
   const sorted = [...vertices.values()].sort(
     (a, b) =>
       b.neighbors.size - a.neighbors.size ||
       a.label.localeCompare(b.label, "zh-CN") ||
       a.id.localeCompare(b.id),
   );
-  if (compact) {
-    const center = sorted.find((vertex) => vertex.kind === "note");
-    if (center) {
-      const others = sorted.filter((vertex) => vertex !== center);
-      center.x = others.length === 1 ? 97 : 150;
-      center.y = 63;
-      others.forEach((vertex, index) => {
-        const angle =
-          (2 * Math.PI * index) / others.length -
-          (others.length > 2 ? Math.PI / 2 : 0);
-        vertex.x = center.x + 106 * Math.cos(angle);
-        vertex.y = center.y + 48 * Math.sin(angle);
-      });
-    }
-    return { vertices, edges, width: 300, height: 145 };
-  }
+  const ordered: Vertex[] = [];
   const seen = new Set<string>();
-  const groups: { nodes: Vertex[]; width: number; height: number }[] = [];
   for (const root of sorted) {
     if (seen.has(root.id)) continue;
     seen.add(root.id);
-    const nodes = [root];
-    let level = [root],
-      radius = 0;
-    while (level.length) {
-      const next: Vertex[] = [];
-      for (const v of level) {
-        for (const id of v.neighbors) {
-          if (seen.has(id)) continue;
-          seen.add(id);
-          next.push(vertices.get(id)!);
-        }
+    const queue = [root];
+    while (queue.length) {
+      const current = queue.shift()!;
+      ordered.push(current);
+      const nextNeighbors = [...current.neighbors]
+        .filter((id) => !seen.has(id))
+        .map((id) => vertices.get(id)!)
+        .sort(
+          (a, b) =>
+            b.neighbors.size - a.neighbors.size ||
+            a.label.localeCompare(b.label, "zh-CN"),
+        );
+      for (const next of nextNeighbors) {
+        seen.add(next.id);
+        queue.push(next);
       }
-      if (!next.length) break;
-      radius = Math.max(radius + 103, (next.length * 118) / (2 * Math.PI));
-      next.forEach((v, i) => {
-        const angle = (i / next.length) * 2 * Math.PI - Math.PI / 4;
-        v.x = Math.cos(angle) * radius;
-        v.y = Math.sin(angle) * radius;
-      });
-      nodes.push(...next);
-      level = next;
     }
-    let left = 0,
-      right = 0,
-      top = 0,
-      bottom = 0;
-    for (const v of nodes) {
-      left = Math.min(left, v.x);
-      right = Math.max(right, v.x);
-      top = Math.min(top, v.y);
-      bottom = Math.max(bottom, v.y);
-    }
-    for (const v of nodes) {
-      v.x += 70 - left;
-      v.y += 32 - top;
-    }
-    groups.push({
-      nodes,
-      width: right - left + 140,
-      height: bottom - top + 84,
-    });
   }
-  const targetWidth = Math.sqrt(
-    groups.reduce((sum, g) => sum + g.width * g.height, 0) * 1.6,
-  );
-  let x = 0,
-    y = 0,
-    rowHeight = 0,
-    width = 0;
-  for (const g of groups) {
-    if (x && x + g.width > targetWidth) {
-      x = 0;
-      y += rowHeight;
-      rowHeight = 0;
-    }
-    for (const v of g.nodes) {
-      v.x += x;
-      v.y += y;
-    }
-    x += g.width;
-    rowHeight = Math.max(rowHeight, g.height);
-    width = Math.max(width, x);
-  }
-  return {
-    vertices,
-    edges,
-    width: Math.max(width, 1),
-    height: Math.max(y + rowHeight, 1),
-  };
+
+  ordered.forEach((vertex, index) => {
+    vertex.sphere = fibonacciSpherePoint(index, ordered.length);
+  });
+
+  return { vertices, edges };
 }
 
 export function WorkspaceKnowledgeGraph({
@@ -241,32 +219,40 @@ export function WorkspaceKnowledgeGraph({
   const graph = useMemo(
     () =>
       preview
-        ? layoutGraph(preview.notes, preview.links, preview.employees, true)
+        ? layoutGraph(preview.notes, preview.links, preview.employees)
         : layoutGraph(notes, links, employees),
     [preview, notes, links, employees],
   );
   const clipId = useId().replace(/:/g, "");
   const viewport = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 640, height: 390 });
-  const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
+  const [viewZoom, setViewZoom] = useState(1);
+  const [angles, setAngles] = useState<SphereAngles>(DEFAULT_ANGLES);
+  const [autoRotate, setAutoRotate] = useState(() =>
+    typeof window !== "undefined" && window.matchMedia
+      ? !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      : true,
+  );
   const [pinned, setPinned] = useState<string>();
   const [hover, setHover] = useState<string>();
-  const drag = useRef<{
+
+  const hoverRef = useRef<string | undefined>(undefined);
+  hoverRef.current = hover;
+  const autoRotateRef = useRef(autoRotate);
+  autoRotateRef.current = autoRotate;
+  const dragRef = useRef<{
     pointerId: number;
-    x: number;
-    y: number;
-    pan: Point;
+    lastX: number;
+    lastY: number;
+    lastTime: number;
   } | null>(null);
+  const velocityRef = useRef<SphereAngles>({ yaw: 0, pitch: 0 });
+  const targetAnglesRef = useRef<SphereAngles | null>(null);
+
   const selected =
     graph.vertices.get(pinned ?? "") ??
     graph.vertices.get(selectedNoteId ?? "");
   const focus = graph.vertices.get(hover ?? "") ?? selected;
-  const fit = Math.min(
-    1.35,
-    (size.width - (compact ? 0 : 20)) / graph.width,
-    (size.height - (compact ? 0 : 24)) / graph.height,
-  );
-  const scale = Math.max(0.001, fit) * view.zoom;
   const options = useMemo(
     () =>
       [...graph.vertices.values()].map((v) => ({
@@ -281,38 +267,99 @@ export function WorkspaceKnowledgeGraph({
     const el = viewport.current;
     if (!el) return;
     const resize = () =>
-      setSize({ width: el.clientWidth, height: el.clientHeight });
+      setSize({
+        width: el.clientWidth || (compact ? 300 : 640),
+        height: el.clientHeight || (compact ? 145 : 390),
+      });
     resize();
     const observer = new ResizeObserver(resize);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [hasNotes]);
+  }, [hasNotes, compact]);
+
+  // 驱动球体持续自旋转、拖拽惯性滑行及定位平滑插值动画
+  useEffect(() => {
+    if (!hasNotes) return;
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+      lastTime = now;
+
+      if (typeof document === "undefined" || !document.hidden) {
+        const target = targetAnglesRef.current;
+        if (target) {
+          const factor = 1 - Math.exp(-dt * 7);
+          setAngles((prev) => {
+            const dyaw = normalizeAngleDelta(target.yaw, prev.yaw);
+            const dpitch = target.pitch - prev.pitch;
+            if (Math.abs(dyaw) < 0.002 && Math.abs(dpitch) < 0.002) {
+              targetAnglesRef.current = null;
+              return { yaw: target.yaw, pitch: target.pitch };
+            }
+            return {
+              yaw: prev.yaw + dyaw * factor,
+              pitch: prev.pitch + dpitch * factor,
+            };
+          });
+        } else if (!dragRef.current) {
+          const vel = velocityRef.current;
+          const hasInertia =
+            Math.abs(vel.yaw) > 0.005 || Math.abs(vel.pitch) > 0.005;
+          const shouldSpin = autoRotateRef.current && !hoverRef.current;
+
+          if (hasInertia || shouldSpin) {
+            const spinRate = compact ? 0.18 : 0.22;
+            const dYaw =
+              (shouldSpin ? spinRate : 0) * dt + vel.yaw * dt;
+            const dPitch = vel.pitch * dt;
+            if (hasInertia) {
+              const damping = Math.exp(-dt * 5.5);
+              velocityRef.current = {
+                yaw: vel.yaw * damping,
+                pitch: vel.pitch * damping,
+              };
+            } else {
+              velocityRef.current = { yaw: 0, pitch: 0 };
+            }
+            setAngles((prev) => ({
+              yaw: prev.yaw + dYaw,
+              pitch: Math.max(
+                -PITCH_LIMIT,
+                Math.min(PITCH_LIMIT, prev.pitch + dPitch),
+              ),
+            }));
+          }
+        }
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [hasNotes, compact]);
 
   function locate(id?: string) {
     setPinned(id);
     setHover(undefined);
+    velocityRef.current = { yaw: 0, pitch: 0 };
     const node = id && graph.vertices.get(id);
     if (!node) {
-      setView({ zoom: 1, x: 0, y: 0 });
+      setViewZoom(1);
+      targetAnglesRef.current = { ...DEFAULT_ANGLES };
+      setAutoRotate(true);
       return;
     }
-    const targetScale = Math.max(fit, 1);
-    setView({
-      zoom: targetScale / Math.max(0.001, fit),
-      x: (graph.width / 2 - node.x) * targetScale,
-      y: (graph.height / 2 - node.y) * targetScale,
-    });
+    setViewZoom(1.15);
+    targetAnglesRef.current = targetAnglesForPoint(node.sphere);
   }
 
   function zoom(factor: number) {
-    setView((v) => {
-      const z = Math.max(
-        0.4,
-        Math.min(Math.max(6, 2 / Math.max(0.001, fit)), v.zoom * factor),
-      );
-      return { zoom: z, x: (v.x * z) / v.zoom, y: (v.y * z) / v.zoom };
-    });
+    setViewZoom((z) => Math.max(0.5, Math.min(3, Number((z * factor).toFixed(4)))));
   }
+
   function choose(v: Vertex) {
     if (v.kind === "employee")
       setPinned((prev) => (prev === v.id ? undefined : v.id));
@@ -321,6 +368,53 @@ export function WorkspaceKnowledgeGraph({
       onSelectNote(v.id);
     }
   }
+
+  const baseRadius = useMemo(() => {
+    const minDim = Math.min(size.width, size.height);
+    if (compact) return Math.max(38, Math.min(minDim * 0.34, 56));
+    return Math.max(88, Math.min(minDim * 0.33, 168));
+  }, [size.width, size.height, compact]);
+
+  const projectedMap = useMemo(() => {
+    const map = new Map<
+      string,
+      ReturnType<typeof projectSpherePoint> & { vertex: Vertex }
+    >();
+    for (const v of graph.vertices.values()) {
+      const rotated = rotateSpherePoint(v.sphere, angles.yaw, angles.pitch);
+      const projected = projectSpherePoint(rotated, baseRadius);
+      map.set(v.id, { ...projected, vertex: v });
+    }
+    return map;
+  }, [graph.vertices, angles.yaw, angles.pitch, baseRadius]);
+
+  const wireframe = useMemo(
+    () => buildSphereWireframePaths(angles.yaw, angles.pitch, baseRadius),
+    [angles.yaw, angles.pitch, baseRadius],
+  );
+
+  const sortedNodes = useMemo(
+    () => [...projectedMap.values()].sort((a, b) => a.z - b.z),
+    [projectedMap],
+  );
+
+  const sortedEdges = useMemo(
+    () =>
+      graph.edges
+        .map((edge) => {
+          const fromProj = projectedMap.get(edge.from.id)!;
+          const toProj = projectedMap.get(edge.to.id)!;
+          return {
+            ...edge,
+            fromProj,
+            toProj,
+            zMid: (fromProj.z + toProj.z) / 2,
+          };
+        })
+        .sort((a, b) => a.zMid - b.zMid),
+    [graph.edges, projectedMap],
+  );
+
   if (!notes.length)
     return (
       <Empty
@@ -328,6 +422,9 @@ export function WorkspaceKnowledgeGraph({
         description="添加第一篇笔记后即可查看知识图谱"
       />
     );
+
+  const labelLimit = compact ? 6 : 10;
+
   return (
     <section
       className={`workspace-kgraph${compact ? " workspace-kgraph--compact" : ""}`}
@@ -346,7 +443,15 @@ export function WorkspaceKnowledgeGraph({
           onChange={locate}
         />
       )}
-      <div className="workspace-kgraph__stage" ref={viewport}>
+      <div
+        className="workspace-kgraph__stage"
+        ref={viewport}
+        onWheel={(e) => {
+          if (compact) return;
+          e.preventDefault();
+          zoom(e.deltaY < 0 ? 1.12 : 1 / 1.12);
+        }}
+      >
         <svg
           width="100%"
           height="100%"
@@ -354,7 +459,7 @@ export function WorkspaceKnowledgeGraph({
           aria-label={
             compact
               ? "笔记引用和员工授权关系"
-              : "笔记引用和员工授权关系，可拖动画布"
+              : "笔记引用和员工授权关系，可拖动旋转三维球体"
           }
           onPointerDown={(e) => {
             if (
@@ -363,25 +468,46 @@ export function WorkspaceKnowledgeGraph({
               (e.target as Element).closest("[data-vertex]")
             )
               return;
-            drag.current = {
+            targetAnglesRef.current = null;
+            velocityRef.current = { yaw: 0, pitch: 0 };
+            dragRef.current = {
               pointerId: e.pointerId,
-              x: e.clientX,
-              y: e.clientY,
-              pan: { x: view.x, y: view.y },
+              lastX: e.clientX,
+              lastY: e.clientY,
+              lastTime: performance.now(),
             };
             e.currentTarget.setPointerCapture(e.pointerId);
           }}
           onPointerMove={(e) => {
-            const d = drag.current;
-            if (d?.pointerId !== e.pointerId) return;
-            setView((v) => ({
-              ...v,
-              x: d.pan.x + e.clientX - d.x,
-              y: d.pan.y + e.clientY - d.y,
+            const d = dragRef.current;
+            if (!d || d.pointerId !== e.pointerId) return;
+            const now = performance.now();
+            const dt = Math.max(0.008, (now - d.lastTime) / 1000);
+            const dx = e.clientX - d.lastX;
+            const dy = e.clientY - d.lastY;
+            const dYaw = dx * 0.0075;
+            const dPitch = -dy * 0.0075;
+            d.lastX = e.clientX;
+            d.lastY = e.clientY;
+            d.lastTime = now;
+            velocityRef.current = {
+              yaw: Math.max(-4, Math.min(4, dYaw / dt)),
+              pitch: Math.max(-3, Math.min(3, dPitch / dt)),
+            };
+            setAngles((prev) => ({
+              yaw: prev.yaw + dYaw,
+              pitch: Math.max(
+                -PITCH_LIMIT,
+                Math.min(PITCH_LIMIT, prev.pitch + dPitch),
+              ),
             }));
           }}
+          onPointerUp={(e) => {
+            if (dragRef.current?.pointerId === e.pointerId)
+              dragRef.current = null;
+          }}
           onLostPointerCapture={() => {
-            drag.current = null;
+            dragRef.current = null;
           }}
         >
           <defs>
@@ -396,15 +522,101 @@ export function WorkspaceKnowledgeGraph({
             >
               <path d="M0 0 L8 4 L0 8z" fill="currentColor" />
             </marker>
+            <radialGradient
+              id={clipId + "-sphere-bg"}
+              cx="36%"
+              cy="30%"
+              r="70%"
+            >
+              <stop
+                offset="0%"
+                stopColor="var(--app-accent)"
+                stopOpacity="0.16"
+              />
+              <stop
+                offset="58%"
+                stopColor="var(--app-surface)"
+                stopOpacity="0.34"
+              />
+              <stop
+                offset="100%"
+                stopColor="var(--app-accent)"
+                stopOpacity="0.22"
+              />
+            </radialGradient>
+            <radialGradient
+              id={clipId + "-sphere-rim"}
+              cx="50%"
+              cy="50%"
+              r="50%"
+            >
+              <stop
+                offset="76%"
+                stopColor="var(--app-accent)"
+                stopOpacity="0"
+              />
+              <stop
+                offset="100%"
+                stopColor="var(--app-accent)"
+                stopOpacity="0.22"
+              />
+            </radialGradient>
           </defs>
           <g
-            transform={`translate(${size.width / 2 + view.x} ${size.height / 2 + view.y}) scale(${scale}) translate(${-graph.width / 2} ${-graph.height / 2})`}
+            transform={`translate(${size.width / 2} ${size.height / 2}) scale(${viewZoom})`}
           >
-            {graph.edges.map(({ from, to, grant }) => {
-              const dx = to.x - from.x,
-                dy = to.y - from.y,
-                dist = Math.hypot(dx, dy) || 1;
+            {/* 三维全息球体底圆及经纬网格 */}
+            <g className="kgraph-sphere-shell" aria-hidden="true">
+              <circle
+                className="kgraph-sphere-orb"
+                r={baseRadius}
+                fill={`url(#${clipId}-sphere-bg)`}
+              />
+              <circle r={baseRadius} fill={`url(#${clipId}-sphere-rim)`} />
+              {wireframe.back.map((d, idx) => (
+                <path key={`b-${idx}`} className="kgraph-sphere-wire back" d={d} />
+              ))}
+              {wireframe.front.map((d, idx) => (
+                <path
+                  key={`f-${idx}`}
+                  className="kgraph-sphere-wire front"
+                  d={d}
+                />
+              ))}
+              {wireframe.equator && (
+                <path
+                  className="kgraph-sphere-wire equator"
+                  d={wireframe.equator}
+                />
+              )}
+              <circle
+                className="kgraph-sphere-orbit"
+                r={baseRadius * 1.07}
+              />
+            </g>
+
+            {/* 连线按三维中点深度从后向前绘制 */}
+            {sortedEdges.map(({ from, to, grant, fromProj, toProj, zMid }) => {
+              const dx = toProj.px - fromProj.px;
+              const dy = toProj.py - fromProj.py;
+              const dist = Math.hypot(dx, dy) || 1;
               const active = focus?.id === from.id || focus?.id === to.id;
+              const baseStart = (compact ? 9 : 14) * fromProj.scale;
+              const baseEnd = (compact ? 10 : 17) * toProj.scale;
+              const maxSpan = dist * 0.85;
+              const shrink =
+                baseStart + baseEnd > maxSpan && baseStart + baseEnd > 0
+                  ? maxSpan / (baseStart + baseEnd)
+                  : 1;
+              const rStart = baseStart * shrink;
+              const rEnd = baseEnd * shrink;
+              const depthFactor = Math.max(0.22, Math.min(1, 0.34 + ((zMid + 1) / 2) * 0.66));
+              const edgeOpacity = active
+                ? 1
+                : focus
+                  ? 0.24 * depthFactor
+                  : depthFactor;
+
               return (
                 <line
                   key={from.id + ":" + to.id}
@@ -413,25 +625,35 @@ export function WorkspaceKnowledgeGraph({
                     (grant ? " grant" : "") +
                     (active ? " active" : "")
                   }
-                  x1={from.x + (dx * (compact ? 9 : 14)) / dist}
-                  y1={from.y + (dy * (compact ? 9 : 14)) / dist}
-                  x2={to.x - (dx * (compact ? 10 : 17)) / dist}
-                  y2={to.y - (dy * (compact ? 10 : 17)) / dist}
+                  x1={fromProj.px + (dx * rStart) / dist}
+                  y1={fromProj.py + (dy * rStart) / dist}
+                  x2={toProj.px - (dx * rEnd) / dist}
+                  y2={toProj.py - (dy * rEnd) / dist}
                   markerEnd={grant ? undefined : `url(#${clipId}-arrow)`}
-                  opacity={focus && !active ? 0.28 : 1}
+                  opacity={Number(edgeOpacity.toFixed(3))}
                 />
               );
             })}
-            {[...graph.vertices.values()].map((v) => {
+
+            {/* 节点按深度 z 从后向前绘制，营造真实三维前后景景深 */}
+            {sortedNodes.map((proj) => {
+              const v = proj.vertex;
               const related =
                 !focus || focus.id === v.id || focus.neighbors.has(v.id);
               const short = Array.from(v.label);
-              const labelLimit = compact ? 6 : 10;
+              const depthOpacity = 0.45 + 0.55 * proj.depth;
+              const nodeOpacity =
+                selected?.id === v.id || hover === v.id
+                  ? 1
+                  : related
+                    ? depthOpacity
+                    : depthOpacity * 0.45;
               return (
                 <g
                   key={v.id}
                   data-vertex={v.id}
-                  transform={`translate(${v.x} ${v.y})`}
+                  transform={`translate(${proj.px} ${proj.py}) scale(${proj.scale})`}
+                  style={{ opacity: Number(nodeOpacity.toFixed(3)) }}
                   className={
                     "kgraph-node " +
                     v.kind +
@@ -486,6 +708,13 @@ export function WorkspaceKnowledgeGraph({
         </svg>
         {!compact && (
           <div className="workspace-kgraph__tools">
+            <Button
+              aria-label={autoRotate ? "暂停球体旋转" : "开启球体旋转"}
+              title={autoRotate ? "暂停自转" : "开启自转"}
+              size="small"
+              icon={autoRotate ? <PauseOutlined /> : <CaretRightOutlined />}
+              onClick={() => setAutoRotate((prev) => !prev)}
+            />
             <Button
               aria-label="缩小图谱"
               title="缩小"

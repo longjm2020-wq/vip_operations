@@ -16,9 +16,10 @@
   background-image:
     radial-gradient(var(--app-border) 0.8px, transparent 0.9px),
     radial-gradient(
-      ellipse at 50% 47%,
-      var(--app-accent-soft) -35%,
-      transparent 66%
+      circle at 50% 48%,
+      color-mix(in srgb, var(--app-accent) 18%, transparent) 0%,
+      color-mix(in srgb, var(--app-chart-2) 7%, transparent) 38%,
+      transparent 70%
     );
   background-size:
     18px 18px,
@@ -42,7 +43,8 @@
   padding: 3px;
   border: 1px solid var(--app-border);
   border-radius: 8px;
-  background: var(--app-surface);
+  background: color-mix(in srgb, var(--app-surface) 90%, transparent);
+  backdrop-filter: blur(8px);
 }
 .workspace-kgraph__tools .ant-btn {
   min-width: 30px;
@@ -51,16 +53,47 @@
   box-shadow: none;
   background: transparent;
 }
+.kgraph-sphere-shell {
+  pointer-events: none;
+}
+.kgraph-sphere-orb {
+  stroke: color-mix(in srgb, var(--app-accent) 32%, transparent);
+  stroke-width: 1;
+}
+.kgraph-sphere-wire {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+.kgraph-sphere-wire.back {
+  stroke: color-mix(in srgb, var(--app-accent) 18%, transparent);
+  stroke-width: 0.75;
+}
+.kgraph-sphere-wire.front {
+  stroke: color-mix(in srgb, var(--app-accent) 34%, transparent);
+  stroke-width: 0.9;
+}
+.kgraph-sphere-wire.equator {
+  stroke: color-mix(in srgb, var(--app-chart-2) 42%, transparent);
+  stroke-width: 1.05;
+  stroke-dasharray: 3 4;
+}
+.kgraph-sphere-orbit {
+  fill: none;
+  stroke: color-mix(in srgb, var(--app-accent) 16%, transparent);
+  stroke-width: 0.8;
+  stroke-dasharray: 2 6;
+}
 .kgraph-node {
   cursor: pointer;
   outline: none;
   color: var(--app-accent);
+  transition: opacity 0.2s ease;
 }
 .kgraph-node.employee {
   color: var(--app-chart-2);
 }
 .kgraph-node.muted {
-  opacity: 0.58;
+  opacity: 0.52;
 }
 .kgraph-hit {
   fill: transparent;
@@ -69,6 +102,9 @@
   fill: var(--app-surface);
   stroke: currentColor;
   stroke-width: 1.5;
+  transition:
+    stroke-width 0.2s ease,
+    filter 0.2s ease;
 }
 .kgraph-core {
   fill: currentColor;
@@ -77,7 +113,7 @@
 .kgraph-node:focus-visible .kgraph-halo,
 .kgraph-node:hover .kgraph-halo {
   stroke-width: 3;
-  filter: drop-shadow(0 0 4px currentColor);
+  filter: drop-shadow(0 0 6px currentColor);
 }
 .kgraph-node text {
   font:
@@ -95,11 +131,29 @@
 }
 .kgraph-edge.active {
   stroke: var(--app-accent);
-  stroke-width: 2;
+  stroke-width: 2.1;
 }
 .kgraph-edge.grant {
   stroke: var(--app-chart-2);
   stroke-dasharray: 4 5;
+  animation: kgraph-edge-flow 1.4s linear infinite;
+}
+@keyframes kgraph-edge-flow {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kgraph-edge.grant {
+    animation: none;
+  }
+  .kgraph-node,
+  .kgraph-halo {
+    transition: none;
+  }
 }
 .workspace-kgraph__legend,
 .workspace-kgraph__grants {
