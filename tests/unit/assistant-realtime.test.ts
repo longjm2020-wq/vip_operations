@@ -1202,4 +1202,37 @@ describe("native realtime voice authorization and lifecycle", () => {
     expect(status.error).not.toMatch(/sk-sensitive|private provider/);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+  it("dispatches deep planning requests asynchronously without blocking realtime speech or altering tool names", async () => {
+    const config = realtimeConfiguration("marin");
+    expect(config.tools.map((tool) => tool.name)).toEqual([
+      "workspace_request",
+      ...presentationToolNames,
+    ]);
+    const workspaceTool = config.tools.find(
+      (tool) => tool.name === "workspace_request",
+    ) as { parameters: { properties: Record<string, unknown> } };
+    expect(workspaceTool.parameters.properties).toHaveProperty("mode");
+    expect(config.instructions).toContain("mode 设为 deep_plan");
+
+    const b = input();
+    await startRealtime(actor(), b);
+    const res = await runRealtimeTool(actor(), b.id, {
+      tool: "workspace_request",
+      callId: "deep-plan-once",
+      request: "帮我深度策划一套双十二清仓活动方案",
+      mode: "deep_plan",
+    });
+    expect(res.deepTaskStatus).toBe("RUNNING");
+    expect(res.deepTaskId).toBeTruthy();
+    expect(res.text).toContain("后台更强的深度推理引擎");
+    expect(f.send).not.toHaveBeenCalled();
+
+    const replayed = await runRealtimeTool(actor(), b.id, {
+      tool: "workspace_request",
+      callId: "deep-plan-once",
+      request: "帮我深度策划一套双十二清仓活动方案",
+      mode: "deep_plan",
+    });
+    expect(replayed).toEqual(res);
+  });
 });

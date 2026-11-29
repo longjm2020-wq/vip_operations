@@ -9,6 +9,7 @@ import type { Context } from "../../core.js";
 import { requireAssistant } from "./assistant-memory.js";
 import { isRealtimeToolName } from "../../../../../packages/contracts/src/assistant-realtime.js";
 import { RealtimeSpokenTurns } from "../../../../../packages/contracts/src/realtime-spoken-turn.js";
+import { subscribeRealtimeDeepTask } from "./assistant-deep-plan.js";
 import {
   isPresentationToolName,
   parsePresentationCall,
@@ -319,6 +320,7 @@ function runRelay(
     healthBusy = false,
     pong = true;
   let unregister: (() => void) | undefined;
+  let unsubscribeDeep: (() => void) | undefined;
   let health: ReturnType<typeof setInterval> | undefined;
   let upstreamDrain: ReturnType<typeof setInterval> | undefined;
   let lifetime: ReturnType<typeof setTimeout> | undefined;
@@ -404,6 +406,7 @@ function runRelay(
     qwen?.close();
     upstreamBuffer.close();
     unregister?.();
+    unsubscribeDeep?.();
     if (upstream) (qwen ? closeQwenSocket : closeDoubaoSocket)(upstream);
     client.close(1000);
     // The close API may run on another replica; periodic ownership checks also observe its state.
@@ -566,6 +569,24 @@ function runRelay(
                     healthBusy = false;
                   });
               }, 15000);
+              unsubscribeDeep = subscribeRealtimeDeepTask(id, (task) => {
+                if (closed || task.status === "RUNNING") return;
+                send({
+                  type: "xuti.tool_result",
+                  call_id: `deep_${task.status.toLowerCase()}_${task.id}`,
+                  result: {
+                    text:
+                      task.summary ||
+                      task.error ||
+                      (task.status === "DONE"
+                        ? "深度策划方案已完成"
+                        : "深度策划未能完成，请查看完整对话"),
+                    ...(task.messageId ? { messageId: task.messageId } : {}),
+                    deepTaskId: task.id,
+                    deepTaskStatus: task.status,
+                  },
+                });
+              });
               send({ type: "xuti.ready", expiresAt });
               return;
             }
@@ -689,6 +710,10 @@ function runRelay(
                       )
                         throw Error("invalid tool");
                       const args = JSON.parse(item.arguments);
+                      const mode =
+                        args?.mode === "deep_plan" || args?.mode === "standard"
+                          ? args.mode
+                          : undefined;
                       const spokenTurn = await spokenTurns.read(
                         sourceItem,
                         speechSignal,
@@ -703,6 +728,7 @@ function runRelay(
                         tool: item.name,
                         callId: item.call_id,
                         request: args.request,
+                        ...(mode ? { mode } : {}),
                         ...(spokenTurn ? { spokenTurn } : {}),
                       });
                       if (closed) return;

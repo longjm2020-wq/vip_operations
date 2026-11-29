@@ -36,6 +36,11 @@ import {
 import { closeRealtimeRelay } from "./realtime-relay-registry.js";
 import { resolveAgentModel } from "./agent-models.js";
 import { browserStatus } from "./assistant-browser.js";
+import {
+  listSessionDeepTasks,
+  shouldUseDeepPlan,
+  startRealtimeDeepPlan,
+} from "./assistant-deep-plan.js";
 import { parseVoiceCommand } from "../../../../../packages/contracts/src/assistant-voice-commands.js";
 import { canConsiderAssistantFollowup, classifyAssistantExecution, classifyAssistantFollowup, isNativeDesktopAppCommand } from "../../../../../packages/contracts/src/assistant-execution.js";
 import {
@@ -197,6 +202,7 @@ export function realtimeConfiguration(
           ]
         : []),
       "普通聊天直接用语音回答，不调用工作台工具。私人日程和记忆仅在用户已授权时由工具读取；未知信息不猜测。",
+      "涉及方案策划、深度推理分析、经营复盘归因、策略拆解，或要求产出完整方案书、PPT、Word、Excel 等交付文档时，不要仅靠口头简答敷衍，必须调用 workspace_request 并将 mode 设为 deep_plan，交给后台深度推理引擎处理；收到后台已接单回执后简短安抚用户并说明可以继续聊天，方案完成后你会收到系统通知再主动语音汇报。",
       ...(presentation ? [presentationInstructions] : []),
       history,
     ].join("\n"),
@@ -220,8 +226,8 @@ export function realtimeConfiguration(
         name: "workspace_request",
         description:
           (pageControl
-            ? "按当前账号权限查询具体数值、业务事实、汇总解释、项目、日程、记忆和任务进度，或按明确指令通过业务工具同步数据。传入本次用户原话。打开或查看页面、报表视图，以及切换时间范围、分析维度或筛选条件以呈现指定视图的目标，应先调用 page_task_start 并由页面工具完成；不能仅因请求含有经营、库存或分析等模块词语就使用本工具。只有已建立的网页目标经实际观察确认没有对应导航入口时，才用本工具辅助基本页面导航，随后继续完成原视图目标。其他修改返回待核对卡片。"
-            : "按当前账号权限查询或操作工作台。传入本次用户原话，保留完整商品编码及条件。明确的打开页面或同步更新可执行；其他修改返回待核对卡片。") +
+            ? "按当前账号权限查询具体数值、业务事实、汇总解释、项目、日程、记忆和任务进度，或按明确指令通过业务工具同步数据；涉及深度策划、复杂推理分析与文档/PPT/表格产出交付时将 mode 设为 deep_plan。传入本次用户原话。打开或查看页面、报表视图，以及切换时间范围、分析维度或筛选条件以呈现指定视图的目标，应先调用 page_task_start 并由页面工具完成；不能仅因请求含有经营、库存或分析等模块词语就使用本工具。只有已建立的网页目标经实际观察确认没有对应导航入口时，才用本工具辅助基本页面导航，随后继续完成原视图目标。其他修改返回待核对卡片。"
+            : "按当前账号权限查询或操作工作台；涉及深度策划、复杂推理分析与文档/PPT/表格产出交付时将 mode 设为 deep_plan。传入本次用户原话，保留完整商品编码及条件。明确的打开页面或同步更新可执行；其他修改返回待核对卡片。") +
           (autoExecution ? automaticTool : ""),
         parameters: {
           type: "object",
@@ -229,6 +235,12 @@ export function realtimeConfiguration(
             request: {
               type: "string",
               description: "本次用户原话，不改写为更强的操作意图",
+            },
+            mode: {
+              type: "string",
+              enum: ["standard", "deep_plan"],
+              description:
+                "任务处理模式：普通即时查询或导航用 standard；需要深度策划、复杂推理、经营归因或产出文档交付物时用 deep_plan",
             },
           },
           required: ["request"],
@@ -645,7 +657,12 @@ export async function checkRealtime(c: Context, id: string) {
     "UPDATE public.assistant_realtime_sessions SET last_seen_at=now() WHERE id=$1::uuid AND state='ACTIVE'",
     row.id,
   );
-  return { active: true, expiresAt: row.expires_at };
+  const deepTasks = listSessionDeepTasks(c.actor.id, row.id);
+  return {
+    active: true,
+    expiresAt: row.expires_at,
+    ...(deepTasks.length ? { deepTasks } : {}),
+  };
 }
 export async function runRealtimeTool(c: Context, id: string, input: unknown) {
   const session = await ownedSession(c, id),
@@ -729,6 +746,32 @@ export async function runRealtimeTool(c: Context, id: string, input: unknown) {
       !autoExecution &&
       browserRequest &&
       parseVoiceCommand(request)?.kind !== "navigate";
+    const isExternalExecution =
+      useDesktop ||
+      useBrowser ||
+      (autoExecution && (route !== "site" || possibleFollowup));
+    const useDeepPlan =
+      !desktopRequest &&
+      !browserRequest &&
+      !isExternalExecution &&
+      shouldUseDeepPlan(request, b.mode);
+    if (useDeepPlan) {
+      result = startRealtimeDeepPlan(c, {
+        sessionId: session.id,
+        callId,
+        request,
+        requestId,
+        includePersonalContext: session.include_context,
+        includeMemory: session.include_memory,
+      });
+      await db.$executeRawUnsafe(
+        "UPDATE public.assistant_realtime_tools SET result=$3::jsonb WHERE session_id=$1::uuid AND call_id=$2",
+        session.id,
+        callId,
+        JSON.stringify(result),
+      );
+      return result;
+    }
     const conversation = await readAssistant(c);
     const response = await sendAssistant(
       c,

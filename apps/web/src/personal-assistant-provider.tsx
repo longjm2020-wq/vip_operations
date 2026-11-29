@@ -790,6 +790,7 @@ export function PersonalAssistantProvider({
       void activity.refetch();
       void desktop.refetch();
       void browser.refetch();
+      if (result?.deepTaskId) void jobs.refetch();
       showVoiceTask(result);
     },
     (toolId) => {

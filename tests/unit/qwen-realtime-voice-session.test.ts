@@ -1948,4 +1948,111 @@ describe("Qwen WebRTC tools and interruption", () => {
     expect(Peer.last.close).toHaveBeenCalledOnce();
     expect(track.stop).toHaveBeenCalledOnce();
   });
+  it("polls running deep plan tasks, notifies callbacks, and speaks summary only when idle", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const cb = callbacks();
+      let healthStatus: "RUNNING" | "DONE" = "RUNNING";
+      f.api.mockImplementation(async (path: string, method?: string) => {
+        if (path.endsWith("/sessions")) {
+          return {
+            data: {
+              provider: "qwen",
+              sdp: "v=0\nm=audio 9",
+              configuration,
+              expiresAt: new Date(Date.now() + 3600000).toISOString(),
+            },
+          };
+        }
+        if (path.endsWith("/tool")) {
+          return {
+            data: {
+              text: "已交给后台深度推理引擎处理",
+              deepTaskId: "deep-1",
+              deepTaskStatus: "RUNNING",
+            },
+          };
+        }
+        if (method === "GET") {
+          return {
+            data: {
+              active: true,
+              deepTasks: [
+                {
+                  id: "deep-1",
+                  status: healthStatus,
+                  stage: healthStatus === "DONE" ? "策划完成" : "推理中",
+                  ...(healthStatus === "DONE"
+                    ? {
+                        summary: "核心策略为聚焦高毛利单品并附带交付文档。",
+                        messageId: "msg-deep-1",
+                      }
+                    : {}),
+                },
+              ],
+            },
+          };
+        }
+        return { data: { saved: true, closed: true, active: true } };
+      });
+
+      session = new QwenRealtimeVoiceSession(cb);
+      await session.start(options);
+      await ready();
+
+      Peer.last.dc.emit({ type: "response.created", response: { id: "r-plan" } });
+      Peer.last.dc.emit({
+        type: "response.function_call_arguments.done",
+        response_id: "r-plan",
+        name: "workspace_request",
+        call_id: "c-plan",
+        arguments: '{"request":"策划方案","mode":"deep_plan"}',
+      });
+      done("r-plan");
+      await settle();
+
+      expect(
+        f.api.mock.calls.find(([path]) => path.endsWith("/tool"))?.[2],
+      ).toMatchObject({ mode: "deep_plan" });
+
+      // 用户正在说话时，完成的结果只刷新界面，不能打断说话主动插入语音
+      Peer.last.dc.emit({
+        type: "input_audio_buffer.speech_started",
+        item_id: "u1",
+      });
+      healthStatus = "DONE";
+      await vi.advanceTimersByTimeAsync(3000);
+
+      expect(cb.result).toHaveBeenCalledWith(
+        expect.objectContaining({
+          deepTaskId: "deep-1",
+          deepTaskStatus: "DONE",
+          messageId: "msg-deep-1",
+        }),
+      );
+      const sentBeforeIdle = Peer.last.dc.sent.filter(
+        (event) =>
+          event.type === "conversation.item.create" &&
+          JSON.stringify(event).includes("后台深度策划任务已完成"),
+      );
+      expect(sentBeforeIdle).toHaveLength(0);
+
+      // 用户结束说话并完成空响应后，再主动发起汇报
+      Peer.last.dc.emit({ type: "input_audio_buffer.speech_stopped" });
+      Peer.last.dc.emit({ type: "response.created", response: { id: "r-chat" } });
+      done("r-chat");
+      await settle();
+
+      const announcement = Peer.last.dc.sent.find(
+        (event) =>
+          event.type === "conversation.item.create" &&
+          JSON.stringify(event).includes("后台深度策划任务已完成"),
+      );
+      expect(announcement).toBeDefined();
+      expect(Peer.last.dc.sent.at(-1)).toEqual({ type: "response.create" });
+    } finally {
+      session?.stop();
+      vi.useRealTimers();
+    }
+  });
 });

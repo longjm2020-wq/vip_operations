@@ -18,6 +18,7 @@ import {
   fallbackChatModel,
   matchesAgentModel,
   resolveChatModel,
+  resolveDeepReasoningModel,
 } from "./agent-models.js";
 import { isModelAccessFallbackError } from "./model-fallback.js";
 import { attachmentContext } from "./agent-files.js";
@@ -104,6 +105,7 @@ export async function askAssistantModel(
     requestId?: string;
     autoExecution?: boolean;
     explicitChat?: boolean;
+    deepReasoning?: boolean;
   } = {},
 ) {
   const available = availableWorkspaceTools(c.actor);
@@ -112,9 +114,15 @@ export async function askAssistantModel(
       message.attachments?.some((file) => /^(image|video)\//.test(file.mime)),
     ),
   };
-  const selected = await resolveChatModel(options.model, needs);
+  const selected = options.deepReasoning
+    ? await resolveDeepReasoningModel(options.model, needs)
+    : {
+        ...(await resolveChatModel(options.model, needs)),
+        sourceFeature: "assistant_chat" as const,
+      };
   let model = selected.model;
   let notice = selected.notice;
+  const meteringFeature = selected.sourceFeature;
   let usedAccessFallback = false;
   let bailian =
     model.provider === "bailian" ? await bailianChatConnection() : undefined;
@@ -191,27 +199,44 @@ export async function askAssistantModel(
     });
   if (bailian || agentai || (relayStationId && !model.structured))
     transcript.push({ role: "system", content: jsonAnswerInstruction });
+  if (options.deepReasoning)
+    transcript.splice(3, 0, {
+      role: "system",
+      content:
+        "当前已启用深度策划与推理交付模式。请优先调用必要的业务查询工具核查最新真实数据，再进行结构化深度分析与策略拆解（明确背景与目标、核心策略、分步执行计划、量化指标与风险预案）。当用户明确要求产出文档、方案书、PPT、Word、Excel 表格等可下载交付物时，请直接调用 create_document 工具写入完整结构化章节并排队生成文件；正文仍需给出清晰结论与要点摘要，便于语音汇报与阅读。不要暴露内部模型或供应商名称。",
+    });
   if ((agentai || relayStationId) && !model.parameters.includes("tools"))
     transcript.push({
       role: "system",
       content:
         "本次连接仅验证了文字对话，未提供任何可执行工具。可以根据用户提供的资料回答或整理文字，不能查询实时业务、创建文件或声称执行任何操作；需要这些工具时说明当前连接能力尚未验证。公开网页搜索由工作台单独处理。",
     });
-  const signal = AbortSignal.timeout(135000);
+  const signal = AbortSignal.timeout(options.deepReasoning ? 180000 : 135000);
   let used = 0;
   let repairContent: string | undefined;
+  const maxRounds = options.deepReasoning ? 6 : bailian ? 5 : 4;
   // Reserve one extra call for a final JSON repair, never a replay of tools.
-  for (let round = 0; round < (bailian ? 5 : 4); round++) {
+  for (let round = 0; round < maxRounds; round++) {
     const repairing = repairContent !== undefined;
     const supportsTools =
       (!agentai && !relayStationId) || model.parameters.includes("tools");
-    const allowTools = supportsTools && !repairing && round < 3 && used < 6;
+    const allowTools =
+      supportsTools &&
+      !repairing &&
+      round < (options.deepReasoning ? 4 : 3) &&
+      used < (options.deepReasoning ? 8 : 6);
     const request = {
       model: model.actual,
       stream: false,
-      max_tokens: 5000,
+      max_tokens: options.deepReasoning ? 8192 : 5000,
       ...(model.parameters.includes("reasoning")
-        ? { reasoning: { effort: model.reasoningEffort ?? "low" } }
+        ? {
+            reasoning: {
+              effort: options.deepReasoning
+                ? "high"
+                : (model.reasoningEffort ?? "low"),
+            },
+          }
         : {}),
       provider: { require_parameters: true, data_collection: "deny" },
       messages: repairing
@@ -237,15 +262,15 @@ export async function askAssistantModel(
     const response = bailian
       ? await postBailianChat(bailian, request, signal)
       : agentai
-        ? await postAgentAiChat(agentai, request, signal, "assistant_chat")
+        ? await postAgentAiChat(agentai, request, signal, meteringFeature)
         : relayStationId
           ? await postRelayStationChat(
               relayStationId,
               request,
               signal,
-              "assistant_chat",
+              meteringFeature,
             )
-          : await aiFetch("assistant_chat", COMPASS_AI_ENDPOINT, {
+          : await aiFetch(meteringFeature, COMPASS_AI_ENDPOINT, {
               method: "POST",
               redirect: "error",
               signal,
@@ -311,7 +336,7 @@ export async function askAssistantModel(
       );
     }
     const raw = await response.text();
-    if (raw.length > 120000)
+    if (raw.length > (options.deepReasoning ? 240000 : 120000))
       fail("AI_RESPONSE_INVALID", "AI 返回内容过大，未采用此结果", 502);
     let payload: Row;
     try {
@@ -361,7 +386,7 @@ export async function askAssistantModel(
       if (
         !Array.isArray(msg?.tool_calls) ||
         !msg.tool_calls.length ||
-        msg.tool_calls.length > 6 - used ||
+        msg.tool_calls.length > (options.deepReasoning ? 8 : 6) - used ||
         msg.tool_calls.some(
           (call: Row) =>
             call.type !== "function" ||

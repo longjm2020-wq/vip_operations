@@ -31,7 +31,7 @@ export type AgentInternalModel = AgentModel & {
   stationId?: string;
   stationName?: string;
   chatVerifiedAt?: string | null;
-  reasoningEffort?: "none";
+  reasoningEffort?: "none" | "low" | "medium" | "high";
 };
 type Model = AgentInternalModel;
 export type AgentInternalImageModel = AgentCatalog["imageModels"][number] & {
@@ -458,6 +458,76 @@ export async function resolveFeatureModel(feature: AiFeatureId) {
     );
   return model;
 }
+/**
+ * 为深度策划、复杂推理与交付物生成解析最强可用模型。
+ * 优先使用用户指定 ref，其次读取「工作台 AI 员工」(`assistant_employee`) 配置，
+ * 再尝试智选最强编排模型 (`orchestrator` + `complex`)，最后平滑回退到默认对话模型。
+ */
+export async function resolveDeepReasoningModel(
+  ref?: string,
+  needs: { vision?: boolean; pdf?: boolean } = {},
+): Promise<{
+  model: Model;
+  notice: string;
+  sourceFeature: "assistant_employee" | "assistant_chat";
+}> {
+  if (ref) {
+    const chosen = await resolveChatModel(ref, needs);
+    return { ...chosen, sourceFeature: "assistant_chat" };
+  }
+  const eligible = (model: Model) =>
+    model.provider !== "bailian" &&
+    model.parameters.includes("tools") &&
+    (!needs.vision || model.vision) &&
+    (!needs.pdf || model.pdf) &&
+    ((model.provider !== "agentai" && model.provider !== "relay") ||
+      (model.structured && !!model.chatVerifiedAt));
+
+  try {
+    const employeeRef = await featureModelRef("assistant_employee");
+    if (employeeRef) {
+      const data = await agentModelCandidates();
+      const connected = await safeConnectedModelRefs(data.models);
+      const preferred = data.models.find((m) => m.id === employeeRef);
+      if (
+        preferred &&
+        eligible(preferred) &&
+        (!connected.size || connected.has(preferred.id))
+      ) {
+        return {
+          model: preferred,
+          notice: "",
+          sourceFeature: "assistant_employee",
+        };
+      }
+    }
+  } catch {
+    // 若员工槽位解析失败，继续尝试智选强推理模型或回退到聊天默认模型。
+  }
+
+  try {
+    const { resolveTeamModel } = await import("./team-models.js");
+    const teamModel = await resolveTeamModel({
+      orchestrator: true,
+      difficulty: "complex",
+      vision: needs.vision,
+      pdf: needs.pdf,
+    });
+    if (eligible(teamModel)) {
+      return {
+        model: teamModel,
+        notice: "",
+        sourceFeature: "assistant_employee",
+      };
+    }
+  } catch {
+    // 团队编排模型不可用时平滑降级到日常对话模型，保证通话业务不中断。
+  }
+
+  const fallback = await resolveChatModel(undefined, needs);
+  return { ...fallback, sourceFeature: "assistant_chat" };
+}
+
 export async function resolveImageModel(ref?: string) {
   ref ||= await featureModelRef("assistant_image");
   const model = (await catalog()).imageModels.find((m) =>

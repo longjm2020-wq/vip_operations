@@ -386,6 +386,13 @@ export class DoubaoVoiceSession {
         this.businessTurns.add(eventTurn);
         this.cb.business();
         this.cb.result(event.result);
+        if (event.result?.deepTaskStatus === "RUNNING") {
+          this.cb.note("深度推理大脑正在后台策划方案，你可以继续和小序聊天");
+        } else if (event.result?.deepTaskStatus === "DONE") {
+          this.cb.note("深度策划方案已完成，可在完整对话与文件面板查看");
+        } else if (event.result?.deepTaskStatus === "FAILED") {
+          this.cb.note("深度策划任务未能完成，请查看完整对话");
+        }
         if (event.result?.navigation) this.cb.navigate(event.result.navigation);
         break;
       case "xuti.presentation":

@@ -61,7 +61,7 @@ const scheduleDraft = z
   );
 export const assistantAnswerSchema = z
   .object({
-    text: z.string().trim().min(1).max(8000),
+    text: z.string().trim().min(1).max(16000),
     schedules: z.array(scheduleDraft).max(8),
     tools: z.array(z.string().max(50)).max(6),
   })

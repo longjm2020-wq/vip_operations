@@ -2,6 +2,7 @@ import { api } from "./api.js";
 import {
   realtimeModel,
   isRealtimeToolName,
+  type RealtimeDeepTaskState,
   type RealtimeToolName,
   type RealtimeToolResult,
 } from "../../../packages/contracts/src/assistant-realtime.js";
@@ -93,6 +94,15 @@ export class RealtimeVoiceSession {
   private disconnectTimer?: ReturnType<typeof setTimeout>;
   private expiry?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
+  private deepPollTimer?: ReturnType<typeof setInterval>;
+  private activeDeepTasks = new Set<string>();
+  private announcedDeepTasks = new Set<string>();
+  private pendingAnnouncements: {
+    id: string;
+    text: string;
+    status: "DONE" | "FAILED";
+  }[] = [];
+  private announcementInFlight = false;
   private toolQueue: Promise<void> = Promise.resolve();
 
   constructor(private cb: RealtimeCallbacks) {}
@@ -236,9 +246,13 @@ export class RealtimeVoiceSession {
     }
     let result: RealtimeToolResult;
     try {
-      const value = JSON.parse(args) as { request?: unknown };
+      const value = JSON.parse(args) as { request?: unknown; mode?: unknown };
       if (typeof value.request !== "string")
         throw Error("语音操作参数不完整，请重新描述");
+      const mode =
+        value.mode === "deep_plan" || value.mode === "standard"
+          ? value.mode
+          : undefined;
       result = (
         await api(
           this.path("/tool"),
@@ -247,12 +261,16 @@ export class RealtimeVoiceSession {
             callId,
             request: value.request,
             tool,
+            ...(mode ? { mode } : {}),
             ...(spokenTurn ? { spokenTurn } : {}),
           },
           undefined,
           { signal: AbortSignal.timeout(180000) },
         )
       ).data as RealtimeToolResult;
+      if (result.deepTaskId && result.deepTaskStatus === "RUNNING") {
+        this.trackDeepTask(result.deepTaskId);
+      }
       this.cb.result(result);
       if (result.navigation && !this.closed)
         this.cb.navigate(result.navigation);
@@ -279,14 +297,12 @@ export class RealtimeVoiceSession {
     this.resumeToolResponse();
   }
   private resumeToolResponse() {
-    if (
-      this.closed ||
-      !this.followup ||
-      this.pendingTools ||
-      this.responding ||
-      this.talking
-    )
+    if (this.closed || this.pendingTools || this.responding || this.talking)
       return;
+    if (!this.followup) {
+      this.flushAnnouncements();
+      return;
+    }
     this.followup = false;
     this.responding = true;
     this.sendEvent({
@@ -364,6 +380,7 @@ export class RealtimeVoiceSession {
       case "output_audio_buffer.cleared":
         this.playing = false;
         this.phase();
+        this.flushAnnouncements();
         void this.flush();
         break;
       case "response.output_audio_transcript.delta":
@@ -445,6 +462,7 @@ export class RealtimeVoiceSession {
       }
       case "response.done":
         this.responding = false;
+        this.announcementInFlight = false;
         if (e.response?.status === "failed") {
           this.fail("实时回复未完成，请检查语音服务后重新开始");
           return;
@@ -454,6 +472,7 @@ export class RealtimeVoiceSession {
         }
         this.phase();
         this.resumeToolResponse();
+        this.flushAnnouncements();
         void this.flush();
         break;
       case "error": {
@@ -561,19 +580,9 @@ export class RealtimeVoiceSession {
       this.heartbeat = setInterval(() => {
         if (this.healthBusy || this.closed) return;
         this.healthBusy = true;
-        void api(this.path(), "GET", undefined, undefined, {
-          signal: AbortSignal.timeout(8000),
-        })
-          .then(() => {
-            void this.flush();
-          })
-          .catch(() => {
-            if (!this.closed)
-              this.fail("登录、通话设置或网络连接已变化，请重新开始");
-          })
-          .finally(() => {
-            this.healthBusy = false;
-          });
+        void this.pollHealth(true).finally(() => {
+          this.healthBusy = false;
+        });
       }, 15000);
     } catch (e) {
       if (this.closed) return;
@@ -602,6 +611,11 @@ export class RealtimeVoiceSession {
     clearTimeout(this.disconnectTimer);
     clearTimeout(this.expiry);
     clearInterval(this.heartbeat);
+    clearInterval(this.deepPollTimer);
+    this.deepPollTimer = undefined;
+    this.activeDeepTasks.clear();
+    this.pendingAnnouncements.length = 0;
+    this.announcementInFlight = false;
     this.stream?.getTracks().forEach((t) => {
       t.onended = null;
       t.stop();
@@ -649,6 +663,113 @@ export class RealtimeVoiceSession {
     if (this.playing) this.sendEvent({ type: "output_audio_buffer.clear" });
     this.playing = false;
     this.responding = false;
+    this.announcementInFlight = false;
+    this.phase();
+  }
+  private trackDeepTask(taskId: string) {
+    if (this.closed || this.announcedDeepTasks.has(taskId)) return;
+    this.activeDeepTasks.add(taskId);
+    this.cb.note("深度推理大脑正在后台策划方案，你可以继续和小序聊天");
+    if (!this.deepPollTimer) {
+      this.deepPollTimer = setInterval(() => {
+        if (this.closed || this.healthBusy) return;
+        this.healthBusy = true;
+        void this.pollHealth(false).finally(() => {
+          this.healthBusy = false;
+        });
+      }, 3000);
+    }
+  }
+  private async pollHealth(fatalOnError: boolean) {
+    try {
+      const response = (
+        await api(this.path(), "GET", undefined, undefined, {
+          signal: AbortSignal.timeout(8000),
+        })
+      ).data as { deepTasks?: RealtimeDeepTaskState[] } | undefined;
+      if (this.closed) return;
+      const tasks = Array.isArray(response?.deepTasks)
+        ? response!.deepTasks
+        : [];
+      let hasRunning = false;
+      for (const task of tasks) {
+        if (task.status === "RUNNING") {
+          hasRunning = true;
+          continue;
+        }
+        if (this.announcedDeepTasks.has(task.id)) continue;
+        this.announcedDeepTasks.add(task.id);
+        this.activeDeepTasks.delete(task.id);
+        const text =
+          task.summary ||
+          task.error ||
+          (task.status === "DONE"
+            ? "深度策划方案已完成"
+            : "深度策划未能完成，请查看完整对话");
+        this.cb.result({
+          text,
+          ...(task.messageId ? { messageId: task.messageId } : {}),
+          deepTaskId: task.id,
+          deepTaskStatus: task.status,
+        });
+        this.cb.note(
+          task.status === "DONE"
+            ? "深度策划方案已完成，小序即将为你汇报"
+            : "深度策划未能完成，请查看完整对话",
+        );
+        this.pendingAnnouncements.push({
+          id: task.id,
+          text,
+          status: task.status,
+        });
+      }
+      if (!hasRunning && this.activeDeepTasks.size === 0 && this.deepPollTimer) {
+        clearInterval(this.deepPollTimer);
+        this.deepPollTimer = undefined;
+      }
+      this.flushAnnouncements();
+      void this.flush();
+    } catch {
+      if (fatalOnError && !this.closed) {
+        this.fail("登录、通话设置或网络连接已变化，请重新开始");
+      }
+    }
+  }
+  private flushAnnouncements() {
+    if (
+      this.closed ||
+      !this.ready ||
+      this.announcementInFlight ||
+      !this.pendingAnnouncements.length ||
+      this.talking ||
+      this.playing ||
+      this.responding ||
+      this.pendingTools
+    )
+      return;
+    const next = this.pendingAnnouncements.shift()!;
+    this.announcementInFlight = true;
+    this.responding = true;
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "user",
+        content: [
+          {
+            type: "input_text",
+            text:
+              next.status === "DONE"
+                ? `[系统通知：后台深度策划任务已完成] 请用自然、简短的中文口语主动向用户汇报以下核心结果（不要复述中括号说明，不要编造额外信息），并提醒完整方案与文档已保存在对话和文件中：\n${next.text}`
+                : `[系统通知：后台深度策划任务未能完成] 请简短温和地告知用户以下情况，并建议在完整对话中查看或重新发起：\n${next.text}`,
+          },
+        ],
+      },
+    });
+    this.sendEvent({
+      type: "response.create",
+      response: { tool_choice: "none" },
+    });
     this.phase();
   }
   send() {

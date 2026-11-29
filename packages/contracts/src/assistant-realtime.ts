@@ -115,6 +115,17 @@ export type RealtimeToolName = (typeof realtimeToolNames)[number];
 export function isRealtimeToolName(value: unknown): value is RealtimeToolName {
   return realtimeToolNames.some((name) => name === value);
 }
+export const realtimeWorkspaceModes = ["standard", "deep_plan"] as const;
+export type RealtimeWorkspaceMode = (typeof realtimeWorkspaceModes)[number];
+export type RealtimeDeepTaskState = {
+  id: string;
+  status: "RUNNING" | "DONE" | "FAILED";
+  stage: string;
+  summary?: string;
+  messageId?: string;
+  jobIds?: string[];
+  error?: string;
+};
 export const realtimeToolSchema = z
   .object({
     tool: z.enum(realtimeToolNames).default("workspace_request"),
@@ -124,6 +135,7 @@ export const realtimeToolSchema = z
       .max(128)
       .regex(/^[\w-]+$/),
     request: z.string().trim().min(1).max(4000),
+    mode: z.enum(realtimeWorkspaceModes).optional(),
     spokenTurn: z
       .object({
         id: z
@@ -182,4 +194,6 @@ export type RealtimeToolResult = {
   messageId?: string;
   desktopTaskId?: string;
   browserTaskId?: string;
+  deepTaskId?: string;
+  deepTaskStatus?: "RUNNING" | "DONE" | "FAILED";
 };

@@ -2,6 +2,7 @@ import { api } from "./api.js";
 import {
   qwenRealtimeModel,
   isRealtimeToolName,
+  type RealtimeDeepTaskState,
   type RealtimeToolName,
   type RealtimeToolResult,
 } from "../../../packages/contracts/src/assistant-realtime.js";
@@ -147,6 +148,15 @@ export class QwenRealtimeVoiceSession {
   private disconnectTimer?: ReturnType<typeof setTimeout>;
   private expiry?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
+  private deepPollTimer?: ReturnType<typeof setInterval>;
+  private activeDeepTasks = new Set<string>();
+  private announcedDeepTasks = new Set<string>();
+  private pendingAnnouncements: {
+    id: string;
+    text: string;
+    status: "DONE" | "FAILED";
+  }[] = [];
+  private announcementInFlight = false;
 
   constructor(private cb: RealtimeCallbacks) {}
   private path(suffix = "") {
@@ -296,6 +306,7 @@ export class QwenRealtimeVoiceSession {
         });
     }
     this.allowResponse = false;
+    this.announcementInFlight = false;
     if (cancel && this.activeResponse && this.ready)
       this.sendEvent({ type: "response.cancel" });
     this.activeResponse = "";
@@ -815,6 +826,14 @@ export class QwenRealtimeVoiceSession {
               args && typeof args === "object"
                 ? (args as { request?: unknown }).request
                 : undefined;
+            const rawMode =
+              args && typeof args === "object"
+                ? (args as { mode?: unknown }).mode
+                : undefined;
+            const mode =
+              rawMode === "deep_plan" || rawMode === "standard"
+                ? rawMode
+                : undefined;
             if (typeof request !== "string")
               throw Error("语音操作参数不完整，请重新描述");
             if (!businessMarked) {
@@ -830,6 +849,7 @@ export class QwenRealtimeVoiceSession {
                   callId: tool.callId,
                   request,
                   tool: tool.name,
+                  ...(mode ? { mode } : {}),
                   ...(spokenTurn ? { spokenTurn } : {}),
                 },
                 undefined,
@@ -838,6 +858,12 @@ export class QwenRealtimeVoiceSession {
             ).data as RealtimeToolResult;
             result = business;
             navigation = business.navigation;
+            if (
+              business.deepTaskId &&
+              business.deepTaskStatus === "RUNNING"
+            ) {
+              this.trackDeepTask(business.deepTaskId);
+            }
             this.cb.result(business);
           }
         } catch (error) {
@@ -895,6 +921,7 @@ export class QwenRealtimeVoiceSession {
     } finally {
       this.pendingTools -= response.tools.length;
       this.phase();
+      this.flushAnnouncements();
     }
   }
   private async event(raw: string, channel: RTCDataChannel) {
@@ -1087,6 +1114,7 @@ export class QwenRealtimeVoiceSession {
       case "response.done":
         if (response.done) return;
         response.done = true;
+        this.announcementInFlight = false;
         if (this.activeResponse === id) this.activeResponse = "";
         this.speaking = false;
         if (event.response?.status === "failed") {
@@ -1098,6 +1126,7 @@ export class QwenRealtimeVoiceSession {
         ) {
           response.canceled = true;
           this.phase();
+          this.flushAnnouncements();
           return;
         }
         if (response.tools.length) {
@@ -1124,6 +1153,7 @@ export class QwenRealtimeVoiceSession {
           }
         }
         this.phase();
+        this.flushAnnouncements();
         void this.flush();
         break;
     }
@@ -1246,17 +1276,9 @@ export class QwenRealtimeVoiceSession {
       this.heartbeat = setInterval(() => {
         if (this.closed || this.healthBusy) return;
         this.healthBusy = true;
-        void api(this.path(), "GET", undefined, undefined, {
-          signal: AbortSignal.timeout(8000),
-        })
-          .then(() => this.flush())
-          .catch(() => {
-            if (!this.closed)
-              this.fail("登录、通话设置或网络连接已变化，请重新开始");
-          })
-          .finally(() => {
-            this.healthBusy = false;
-          });
+        void this.pollHealth(true).finally(() => {
+          this.healthBusy = false;
+        });
       }, 15000);
     } catch (error) {
       if (this.closed) return;
@@ -1291,6 +1313,11 @@ export class QwenRealtimeVoiceSession {
     clearTimeout(this.disconnectTimer);
     clearTimeout(this.expiry);
     clearInterval(this.heartbeat);
+    clearInterval(this.deepPollTimer);
+    this.deepPollTimer = undefined;
+    this.activeDeepTasks.clear();
+    this.pendingAnnouncements.length = 0;
+    this.announcementInFlight = false;
     this.stream?.getTracks().forEach((track) => {
       track.onended = null;
       track.stop();
@@ -1334,6 +1361,109 @@ export class QwenRealtimeVoiceSession {
   }
   send() {
     if (this.ready) this.cb.note("说完后稍作停顿，小序会自动回应");
+  }
+  private trackDeepTask(taskId: string) {
+    if (this.closed || this.announcedDeepTasks.has(taskId)) return;
+    this.activeDeepTasks.add(taskId);
+    this.cb.note("深度推理大脑正在后台策划方案，你可以继续和小序聊天");
+    if (!this.deepPollTimer) {
+      this.deepPollTimer = setInterval(() => {
+        if (this.closed || this.healthBusy) return;
+        this.healthBusy = true;
+        void this.pollHealth(false).finally(() => {
+          this.healthBusy = false;
+        });
+      }, 3000);
+    }
+  }
+  private async pollHealth(fatalOnError: boolean) {
+    try {
+      const response = (
+        await api(this.path(), "GET", undefined, undefined, {
+          signal: AbortSignal.timeout(8000),
+        })
+      ).data as { deepTasks?: RealtimeDeepTaskState[] } | undefined;
+      if (this.closed) return;
+      const tasks = Array.isArray(response?.deepTasks)
+        ? response!.deepTasks
+        : [];
+      let hasRunning = false;
+      for (const task of tasks) {
+        if (task.status === "RUNNING") {
+          hasRunning = true;
+          continue;
+        }
+        if (this.announcedDeepTasks.has(task.id)) continue;
+        this.announcedDeepTasks.add(task.id);
+        this.activeDeepTasks.delete(task.id);
+        const text =
+          task.summary ||
+          task.error ||
+          (task.status === "DONE"
+            ? "深度策划方案已完成"
+            : "深度策划未能完成，请查看完整对话");
+        this.cb.result({
+          text,
+          ...(task.messageId ? { messageId: task.messageId } : {}),
+          deepTaskId: task.id,
+          deepTaskStatus: task.status,
+        });
+        this.cb.note(
+          task.status === "DONE"
+            ? "深度策划方案已完成，小序即将为你汇报"
+            : "深度策划未能完成，请查看完整对话",
+        );
+        this.pendingAnnouncements.push({
+          id: task.id,
+          text,
+          status: task.status,
+        });
+      }
+      if (!hasRunning && this.activeDeepTasks.size === 0 && this.deepPollTimer) {
+        clearInterval(this.deepPollTimer);
+        this.deepPollTimer = undefined;
+      }
+      this.flushAnnouncements();
+      void this.flush();
+    } catch {
+      if (fatalOnError && !this.closed) {
+        this.fail("登录、通话设置或网络连接已变化，请重新开始");
+      }
+    }
+  }
+  private flushAnnouncements() {
+    if (
+      this.closed ||
+      !this.ready ||
+      this.announcementInFlight ||
+      !this.pendingAnnouncements.length ||
+      this.talking ||
+      this.speaking ||
+      this.activeResponse ||
+      this.pendingTools ||
+      this.activePageTask()
+    )
+      return;
+    const next = this.pendingAnnouncements.shift()!;
+    this.announcementInFlight = true;
+    this.allowResponse = true;
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "user",
+        content: [
+          {
+            type: "input_text",
+            text:
+              next.status === "DONE"
+                ? `[系统通知：后台深度策划任务已完成] 请用自然、简短的中文口语主动向用户汇报以下核心结果（不要复述中括号说明，不要编造额外信息），并提醒完整方案与文档已保存在对话和文件中：\n${next.text}`
+                : `[系统通知：后台深度策划任务未能完成] 请简短温和地告知用户以下情况，并建议在完整对话中查看或重新发起：\n${next.text}`,
+          },
+        ],
+      },
+    });
+    this.sendEvent({ type: "response.create" });
   }
   async play() {
     try {

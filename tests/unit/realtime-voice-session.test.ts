@@ -496,4 +496,88 @@ describe("realtime media ownership and event handling", () => {
       ).toBeLessThan(48000);
     }
   });
+  it("tracks running deep plan tasks and announces completion when idle", async () => {
+    vi.useFakeTimers();
+    const cb = callbacks();
+    let healthStatus: "RUNNING" | "DONE" = "RUNNING";
+    f.api.mockImplementation(async (path: string, method?: string) => {
+      if (path.endsWith("/sessions")) {
+        return {
+          data: {
+            sdp: "v=0\r\nm=audio 9",
+            expiresAt: new Date(Date.now() + 3600000).toISOString(),
+          },
+        };
+      }
+      if (path.endsWith("/tool")) {
+        return {
+          data: {
+            text: "已交给后台深度推理引擎处理",
+            deepTaskId: "oai-deep-1",
+            deepTaskStatus: "RUNNING",
+          },
+        };
+      }
+      if (method === "GET") {
+        return {
+          data: {
+            active: true,
+            deepTasks: [
+              {
+                id: "oai-deep-1",
+                status: healthStatus,
+                stage: healthStatus === "DONE" ? "策划完成" : "推理中",
+                ...(healthStatus === "DONE"
+                  ? {
+                      summary: "已输出双十二全渠道策略并保存对话记录。",
+                      messageId: "msg-oai-1",
+                    }
+                  : {}),
+              },
+            ],
+          },
+        };
+      }
+      return { data: { saved: true, closed: true, active: true } };
+    });
+
+    session = new RealtimeVoiceSession(cb);
+    await session.start(options);
+    ready();
+    const dc = Peer.last.dc;
+    dc.emit({ type: "response.created", response: { id: "r1" } });
+    dc.emit({
+      type: "response.function_call_arguments.done",
+      name: "workspace_request",
+      call_id: "c1",
+      response_id: "r1",
+      arguments: JSON.stringify({ request: "策划双十二方案", mode: "deep_plan" }),
+    });
+    dc.emit({ type: "response.done", response: { id: "r1", status: "completed" } });
+    await vi.advanceTimersByTimeAsync(0);
+    // 清掉工具自身续答带来的 response.created/response.done
+    dc.emit({ type: "response.created", response: { id: "r2" } });
+    dc.emit({ type: "response.done", response: { id: "r2", status: "completed" } });
+
+    healthStatus = "DONE";
+    await vi.advanceTimersByTimeAsync(3000);
+
+    expect(cb.result).toHaveBeenCalledWith(
+      expect.objectContaining({
+        deepTaskId: "oai-deep-1",
+        deepTaskStatus: "DONE",
+      }),
+    );
+    expect(
+      dc.sent.some(
+        (event) =>
+          event.type === "conversation.item.create" &&
+          JSON.stringify(event).includes("后台深度策划任务已完成"),
+      ),
+    ).toBe(true);
+    expect(dc.sent.at(-1)).toEqual({
+      type: "response.create",
+      response: { tool_choice: "none" },
+    });
+  });
 });
