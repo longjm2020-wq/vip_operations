@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties, RefObject } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -27,26 +27,68 @@ import "./voice-presentation.css";
 
 const palette = [
   "var(--app-accent)",
-  "#f59e0b",
-  "#10b981",
-  "#ef4444",
-  "#8b5cf6",
-  "#06b6d4",
+  "#38bdf8",
+  "#34d399",
+  "#a78bfa",
+  "#fbbf24",
+  "#fb7185",
 ];
 const format = (value: number) =>
   value.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
 
+/** 生成无过冲的温和三次贝塞尔平滑路径，保证曲线贴合真实极值。 */
+function smoothLinePath(points: { x: number; y: number }[]) {
+  if (!points.length) return "";
+  if (points.length === 1) return `M ${points[0].x} ${points[0].y}`;
+  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  for (let i = 1; i < points.length; i++) {
+    const p0 = points[i - 1],
+      p1 = points[i];
+    const dx = (p1.x - p0.x) * 0.42;
+    d += ` C ${(p0.x + dx).toFixed(1)} ${p0.y.toFixed(1)}, ${(p1.x - dx).toFixed(1)} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+/** 轻量高亮要点中的金额、百分比和带单位数字。 */
+function renderBulletText(text: string) {
+  const parts = text.split(
+    /([¥￥$]?\d[\d,.]*(?:\s*(?:万元|亿元|万|亿|元|单|件|款|人|次|个|天|小时|%|％))|[¥￥$]\d[\d,.]*|\d[\d,.]+%)/g,
+  );
+  return parts.map((part, idx) =>
+    idx % 2 === 1 && part ? (
+      <em key={idx} className="voice-presentation-metric">
+        {part}
+      </em>
+    ) : (
+      part
+    ),
+  );
+}
+
 export function PresentationChartView({ chart }: { chart: PresentationChart }) {
-  const width = 360,
-    height = 190,
-    pad = 28;
+  const rawUid = useId();
+  const uid = rawUid.replace(/[^a-zA-Z0-9_-]/g, "");
+  const width = 380,
+    height = 200,
+    padLeft = 46,
+    padRight = 22,
+    padTop = 26,
+    padBottom = 26;
   if (chart.chart === "pie") {
     const values = chart.series[0]?.values ?? [];
     const total = values.reduce((sum, v) => sum + Math.max(0, v), 0) || 1;
     let angle = -Math.PI / 2;
-    const r = 70,
-      cx = 95,
+    const r = 64,
+      ir = 38,
+      cx = 86,
       cy = height / 2;
+    let maxIdx = 0;
+    values.forEach((v, i) => {
+      if (v > (values[maxIdx] ?? -Infinity)) maxIdx = i;
+    });
+    const topShare = Math.round(((values[maxIdx] ?? 0) / total) * 1000) / 10;
+    const topLabel = chart.labels[maxIdx] ?? "";
     return (
       <svg
         className="voice-presentation-chart"
@@ -59,33 +101,82 @@ export function PresentationChartView({ chart }: { chart: PresentationChart }) {
           const start = angle;
           angle += share * Math.PI * 2;
           const large = share > 0.5 ? 1 : 0;
-          const d =
-            share >= 0.9999
-              ? `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx - 0.01} ${cy - r} Z`
-              : `M ${cx} ${cy} L ${cx + r * Math.cos(start)} ${cy + r * Math.sin(start)} A ${r} ${r} 0 ${large} 1 ${cx + r * Math.cos(angle)} ${cy + r * Math.sin(angle)} Z`;
+          if (share <= 0) return null;
+          if (share >= 0.9999) {
+            return (
+              <circle
+                key={i}
+                cx={cx}
+                cy={cy}
+                r={(r + ir) / 2}
+                fill="none"
+                stroke={palette[i % palette.length]}
+                strokeWidth={r - ir}
+                className="voice-presentation-pie"
+                style={{ animationDelay: `${i * 70}ms` }}
+              />
+            );
+          }
+          const ox1 = cx + r * Math.cos(start),
+            oy1 = cy + r * Math.sin(start),
+            ox2 = cx + r * Math.cos(angle),
+            oy2 = cy + r * Math.sin(angle);
+          const ix1 = cx + ir * Math.cos(angle),
+            iy1 = cy + ir * Math.sin(angle),
+            ix2 = cx + ir * Math.cos(start),
+            iy2 = cy + ir * Math.sin(start);
+          const d = `M ${ox1} ${oy1} A ${r} ${r} 0 ${large} 1 ${ox2} ${oy2} L ${ix1} ${iy1} A ${ir} ${ir} 0 ${large} 0 ${ix2} ${iy2} Z`;
           return (
             <path
               key={i}
               className="voice-presentation-pie"
-              style={{ animationDelay: `${i * 80}ms` }}
+              style={{ animationDelay: `${i * 70}ms` }}
               d={d}
               fill={palette[i % palette.length]}
-            />
+              stroke="var(--app-surface)"
+              strokeWidth={1.5}
+              strokeLinejoin="round"
+            >
+              <title>{`${chart.labels[i] ?? ""}：${Math.round(share * 1000) / 10}%`}</title>
+            </path>
           );
         })}
-        {chart.labels.slice(0, 8).map((label, i) => (
-          <g key={label + i} transform={`translate(190 ${30 + i * 19})`}>
-            <rect
-              width="10"
-              height="10"
-              rx="2"
-              fill={palette[i % palette.length]}
-            />
-            <text x="16" y="9" className="voice-presentation-chart-label">
-              {label} {Math.round(((values[i] ?? 0) / total) * 1000) / 10}%
-            </text>
-          </g>
-        ))}
+        <text
+          x={cx}
+          y={cy - 2}
+          textAnchor="middle"
+          className="voice-presentation-donut-value"
+        >
+          {topShare}%
+        </text>
+        <text
+          x={cx}
+          y={cy + 14}
+          textAnchor="middle"
+          className="voice-presentation-donut-label"
+        >
+          {topLabel.length > 6 ? topLabel.slice(0, 5) + "…" : topLabel}
+        </text>
+        {chart.labels.slice(0, 7).map((label, i) => {
+          const pct = Math.round(((values[i] ?? 0) / total) * 1000) / 10;
+          const rowY = 30 + i * 22;
+          return (
+            <g key={label + i} transform={`translate(174 ${rowY})`}>
+              <circle cx="5" cy="5" r="4" fill={palette[i % palette.length]} />
+              <text x="16" y="8.5" className="voice-presentation-chart-label">
+                {label.length > 10 ? label.slice(0, 9) + "…" : label}
+              </text>
+              <text
+                x={width - 174 - 8}
+                y="8.5"
+                textAnchor="end"
+                className="voice-presentation-chart-value"
+              >
+                {pct}%
+              </text>
+            </g>
+          );
+        })}
       </svg>
     );
   }
@@ -94,15 +185,17 @@ export function PresentationChartView({ chart }: { chart: PresentationChart }) {
     min = Math.min(0, ...all);
   const span = max - min || 1;
   const n = chart.labels.length;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
   const x = (i: number) =>
     chart.chart === "bar"
-      ? pad + ((width - 2 * pad) * (i + 0.5)) / n
-      : pad + (width - 2 * pad) * (n === 1 ? 0.5 : i / (n - 1));
-  const y = (v: number) =>
-    height - pad - ((height - 2 * pad) * (v - min)) / span;
-  const group = (width - 2 * pad) / n;
-  const barWidth = Math.max(3, (group * 0.7) / chart.series.length);
-  const every = Math.ceil(n / 8);
+      ? padLeft + (plotW * (i + 0.5)) / Math.max(1, n)
+      : padLeft + plotW * (n <= 1 ? 0.5 : i / (n - 1));
+  const y = (v: number) => height - padBottom - (plotH * (v - min)) / span;
+  const group = plotW / Math.max(1, n);
+  const barWidth = Math.min(28, Math.max(4, (group * 0.58) / chart.series.length));
+  const every = Math.max(1, Math.ceil(n / 7));
+  const showValues = chart.series.length === 1 && n <= 7;
   return (
     <svg
       className="voice-presentation-chart"
@@ -110,73 +203,163 @@ export function PresentationChartView({ chart }: { chart: PresentationChart }) {
       role="img"
       aria-label={`${chart.chart === "bar" ? "柱状图" : "折线图"}：${chart.series.map((s) => s.name).join("、")}`}
     >
-      {[0, 0.5, 1].map((t) => (
-        <g key={t}>
-          <line
-            x1={pad}
-            x2={width - pad}
-            y1={y(min + t * span)}
-            y2={y(min + t * span)}
-            className="voice-presentation-grid"
-          />
-          <text
-            x={2}
-            y={y(min + t * span) + 4}
-            className="voice-presentation-chart-label"
-          >
-            {format(min + t * span)}
-          </text>
-        </g>
-      ))}
-      {chart.series.map((s, si) =>
-        chart.chart === "bar" ? (
-          s.values.map((v, i) => (
-            <rect
-              key={`${si}-${i}`}
-              className="voice-presentation-bar"
-              style={{ animationDelay: `${i * 40}ms` }}
-              x={x(i) - (barWidth * chart.series.length) / 2 + si * barWidth}
-              y={Math.min(y(v), y(0))}
-              width={barWidth - 1}
-              height={Math.max(1, Math.abs(y(v) - y(0)))}
-              rx={2}
-              fill={palette[si % palette.length]}
+      <defs>
+        {chart.series.map((_, si) => {
+          const color = palette[si % palette.length];
+          return (
+            <linearGradient
+              key={si}
+              id={`vp-grad-${uid}-${si}`}
+              x1="0"
+              y1="0"
+              x2="0"
+              y2="1"
             >
-              <title>{`${chart.labels[i]} ${s.name}：${format(v)}${chart.unit ?? ""}`}</title>
-            </rect>
-          ))
-        ) : (
+              <stop
+                offset="0%"
+                stopColor={color}
+                stopOpacity={chart.chart === "bar" ? 0.92 : 0.24}
+              />
+              <stop
+                offset="100%"
+                stopColor={color}
+                stopOpacity={chart.chart === "bar" ? 0.45 : 0}
+              />
+            </linearGradient>
+          );
+        })}
+      </defs>
+      {[0, 0.5, 1].map((t) => {
+        const gy = y(min + t * span);
+        return (
+          <g key={t}>
+            <line
+              x1={padLeft}
+              x2={width - padRight}
+              y1={gy}
+              y2={gy}
+              className={
+                t === 0
+                  ? "voice-presentation-grid is-base"
+                  : "voice-presentation-grid"
+              }
+            />
+            <text
+              x={padLeft - 8}
+              y={gy + 3.5}
+              textAnchor="end"
+              className="voice-presentation-chart-label"
+            >
+              {format(min + t * span)}
+            </text>
+          </g>
+        );
+      })}
+      {chart.series.map((s, si) => {
+        const color = palette[si % palette.length];
+        if (chart.chart === "bar") {
+          return s.values.map((v, i) => {
+            const bx =
+              x(i) - (barWidth * chart.series.length) / 2 + si * barWidth;
+            const by = Math.min(y(v), y(0));
+            const bh = Math.max(2, Math.abs(y(v) - y(0)));
+            return (
+              <g key={`${si}-${i}`}>
+                <rect
+                  className="voice-presentation-bar"
+                  style={{ animationDelay: `${i * 40}ms` }}
+                  x={bx}
+                  y={by}
+                  width={Math.max(2, barWidth - 2)}
+                  height={bh}
+                  rx={4}
+                  fill={`url(#vp-grad-${uid}-${si})`}
+                >
+                  <title>{`${chart.labels[i]} ${s.name}：${format(v)}${chart.unit ?? ""}`}</title>
+                </rect>
+                {showValues && (
+                  <text
+                    x={bx + Math.max(2, barWidth - 2) / 2}
+                    y={Math.max(padTop - 4, by - 6)}
+                    textAnchor="middle"
+                    className="voice-presentation-chart-value"
+                  >
+                    {format(v)}
+                  </text>
+                )}
+              </g>
+            );
+          });
+        }
+        const pts = s.values.map((v, i) => ({ x: x(i), y: y(v) }));
+        const lineD = smoothLinePath(pts);
+        const baseY = y(min);
+        const areaD =
+          pts.length >= 2
+            ? `${lineD} L ${pts[pts.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${pts[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`
+            : "";
+        return (
           <g key={si}>
-            <polyline
+            {areaD && (
+              <path
+                d={areaD}
+                fill={`url(#vp-grad-${uid}-${si})`}
+                className="voice-presentation-area"
+              />
+            )}
+            <path
               className="voice-presentation-line"
               fill="none"
-              stroke={palette[si % palette.length]}
-              strokeWidth={2.5}
+              stroke={color}
+              strokeWidth={2.4}
               strokeLinejoin="round"
               strokeLinecap="round"
               pathLength={1}
-              points={s.values.map((v, i) => `${x(i)},${y(v)}`).join(" ")}
+              d={lineD}
             />
-            {s.values.map((v, i) => (
-              <circle
-                key={i}
-                cx={x(i)}
-                cy={y(v)}
-                r={2.6}
-                fill={palette[si % palette.length]}
-              >
-                <title>{`${chart.labels[i]} ${s.name}：${format(v)}${chart.unit ?? ""}`}</title>
-              </circle>
-            ))}
+            {pts.map((pt, i) => {
+              const v = s.values[i];
+              return (
+                <g key={i}>
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={5.5}
+                    fill={color}
+                    opacity={0.18}
+                  />
+                  <circle
+                    cx={pt.x}
+                    cy={pt.y}
+                    r={2.8}
+                    fill={color}
+                    stroke="var(--app-surface)"
+                    strokeWidth={1.4}
+                  >
+                    <title>{`${chart.labels[i]} ${s.name}：${format(v)}${chart.unit ?? ""}`}</title>
+                  </circle>
+                  {showValues && (
+                    <text
+                      x={pt.x}
+                      y={Math.max(padTop - 4, pt.y - 9)}
+                      textAnchor="middle"
+                      className="voice-presentation-chart-value"
+                    >
+                      {format(v)}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
           </g>
-        ),
-      )}
+        );
+      })}
       {chart.labels.map((label, i) =>
         i % every ? null : (
           <text
             key={label + i}
             x={x(i)}
-            y={height - 8}
+            y={height - 7}
             textAnchor="middle"
             className="voice-presentation-chart-label"
           >
@@ -186,22 +369,17 @@ export function PresentationChartView({ chart }: { chart: PresentationChart }) {
       )}
       {chart.series.length > 1 &&
         chart.series.map((s, si) => (
-          <g key={s.name + si} transform={`translate(${pad + si * 80} 4)`}>
-            <rect
-              width="10"
-              height="10"
-              rx="2"
-              fill={palette[si % palette.length]}
-            />
-            <text x="14" y="9" className="voice-presentation-chart-label">
+          <g key={s.name + si} transform={`translate(${padLeft + si * 82} 6)`}>
+            <circle cx="5" cy="5" r="4" fill={palette[si % palette.length]} />
+            <text x="13" y="8.5" className="voice-presentation-chart-label">
               {s.name}
             </text>
           </g>
         ))}
       {chart.unit && (
         <text
-          x={width - 2}
-          y={12}
+          x={width - padRight}
+          y={13}
           textAnchor="end"
           className="voice-presentation-chart-label"
         >
@@ -432,7 +610,7 @@ export function PresentationSlideView({ slide }: { slide: PresentationSlide }) {
           <ul>
             {slide.bullets.map((b, i) => (
               <li key={i} style={{ animationDelay: `${120 + i * 90}ms` }}>
-                {b}
+                {renderBulletText(b)}
               </li>
             ))}
           </ul>
@@ -573,6 +751,10 @@ export function VoicePresentationPanel({
         }}
       >
         <span className="voice-presentation-title" title={deck.title}>
+          <span
+            className={`voice-presentation-live-dot${ended ? " is-ended" : ""}`}
+            aria-hidden="true"
+          />
           {deck.title}
           {ended && (
             <em className="voice-presentation-ended">
