@@ -85,6 +85,23 @@ function hitTarget(element: HTMLElement) {
       : null) || element
   );
 }
+function resolveClickAnchor(element: HTMLElement): HTMLAnchorElement | null {
+  if (element instanceof HTMLAnchorElement) return element;
+  const ancestor = element.closest<HTMLAnchorElement>("a[href]");
+  if (ancestor && !privateElement(ancestor)) return ancestor;
+  if (
+    element.matches("button,input,select,textarea") ||
+    element.querySelectorAll(
+      "button,input,select,textarea,[role=button]",
+    ).length > 0
+  ) {
+    return null;
+  }
+  const innerAnchors = Array.from(
+    element.querySelectorAll<HTMLAnchorElement>("a[href]"),
+  ).filter((anchor) => !privateElement(anchor));
+  return innerAnchors.length === 1 ? innerAnchors[0] : null;
+}
 function visible(element: HTMLElement) {
   if (!element.isConnected || privateElement(element)) return false;
   if (element.closest('[hidden],[inert],[aria-hidden="true"]')) return false;
@@ -609,6 +626,19 @@ export class RealtimePageController {
         element.parentElement?.closest("button,a[href]")
       )
         continue;
+      // Avoid collecting a wrapper shell (such as Ant Design <li role="menuitem">)
+      // when its sole inner <a href> is already visible and directly clickable.
+      if (!(element instanceof HTMLAnchorElement)) {
+        const innerAnchor = resolveClickAnchor(element);
+        if (
+          innerAnchor &&
+          innerAnchor !== element &&
+          all.has(innerAnchor) &&
+          visible(innerAnchor) &&
+          (!inViewport(innerAnchor) || !!pointerPoint(innerAnchor))
+        )
+          continue;
+      }
       const role = roleOf(element),
         context = contextOf(element);
       const name = nameOf(element) || (scrollable(element) ? "可滚动区域" : "");
@@ -967,14 +997,15 @@ export class RealtimePageController {
           )
             throw Error("该控件会向外部页面或新窗口提交，请使用原页面操作");
         }
-        if (element instanceof HTMLAnchorElement) {
-          const href = element.getAttribute("href") || "";
+        const anchor = resolveClickAnchor(element);
+        if (anchor) {
+          const href = anchor.getAttribute("href") || "";
           const url = new URL(href, location.href);
           if (
             !href ||
             url.origin !== location.origin ||
             !["http:", "https:"].includes(url.protocol) ||
-            element.hasAttribute("download")
+            anchor.hasAttribute("download")
           )
             throw Error(
               "此链接不属于当前网站页面，请手动打开或使用已授权电脑操作",
@@ -991,7 +1022,7 @@ export class RealtimePageController {
           } else {
             validate();
             dispatch();
-            element.click();
+            anchor.click();
           }
         } else {
           const target = hitTarget(element),

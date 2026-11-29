@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../apps/api/src/core.js";
 import { assistantSendSchema } from "../../packages/contracts/src/personal-assistant.js";
 import { realtimeToolSchema } from "../../packages/contracts/src/assistant-realtime.js";
 import { screenContextSchema } from "../../packages/contracts/src/assistant-page.js";
-import { captureScreenContext } from "../../apps/web/src/realtime-page-controller.js";
+import {
+  RealtimePageController,
+  captureScreenContext,
+} from "../../apps/web/src/realtime-page-controller.js";
 
 const f = vi.hoisted(() => ({
   dashboard: vi.fn(),
@@ -45,6 +48,10 @@ const newSession = (): AssistantToolSession => ({
 
 beforeEach(() => {
   f.dashboard.mockReset();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("screenContext contract and capture safety", () => {
@@ -216,5 +223,178 @@ describe("query_compass_analytics assistant tool", () => {
     )) as { ok: boolean; summary: string };
     expect(res.ok).toBe(true);
     expect(res.summary).toContain("暂未导入");
+  });
+});
+
+describe("RealtimePageController menu wrapper navigation", () => {
+  it("navigates via the sole inner anchor when clicking an Ant Design menuitem wrapper and rejects external hrefs", async () => {
+    class FakeElement {
+      tagName: string;
+      isConnected = true;
+      parentElement: FakeElement | null = null;
+      children: FakeElement[] = [];
+      dataset: Record<string, string> = {};
+      attrs: Record<string, string> = {};
+      rect = { left: 10, top: 10, right: 140, bottom: 44, width: 130, height: 34 };
+      constructor(tag: string, attrs: Record<string, string> = {}, public textContent = "") {
+        this.tagName = tag.toUpperCase();
+        this.attrs = attrs;
+      }
+      appendChild(child: FakeElement) {
+        child.parentElement = this;
+        this.children.push(child);
+        return child;
+      }
+      contains(other: FakeElement | null): boolean {
+        let cur = other;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      }
+      getAttribute(name: string) {
+        return name in this.attrs ? this.attrs[name] : null;
+      }
+      hasAttribute(name: string) {
+        return name in this.attrs;
+      }
+      getBoundingClientRect() {
+        return this.rect;
+      }
+      matches(selector: string) {
+        return selector
+          .split(",")
+          .map((s) => s.trim())
+          .some((s) => s.toLowerCase() === this.tagName.toLowerCase());
+      }
+      closest(selector: string): FakeElement | null {
+        const parts = selector.split(",").map((s) => s.trim());
+        let cur: FakeElement | null = this;
+        while (cur) {
+          if (
+            parts.some((p) => {
+              if (p === "a[href]" || p === "a") return cur!.tagName === "A" && "href" in cur!.attrs;
+              if (p === "button") return cur!.tagName === "BUTTON";
+              return false;
+            })
+          )
+            return cur;
+          cur = cur.parentElement;
+        }
+        return null;
+      }
+      querySelectorAll(selector: string): FakeElement[] {
+        const out: FakeElement[] = [];
+        const parts = selector.split(",").map((s) => s.trim());
+        const visit = (node: FakeElement) => {
+          for (const child of node.children) {
+            const match = parts.some((p) => {
+              if (p === "a[href]") return child.tagName === "A" && "href" in child.attrs;
+              if (p === "[role=menuitem]") return child.attrs.role === "menuitem";
+              if (p === "[role=button]") return child.attrs.role === "button";
+              return child.tagName.toLowerCase() === p;
+            });
+            if (match) out.push(child);
+            visit(child);
+          }
+        };
+        visit(this);
+        return out;
+      }
+      click() {}
+    }
+    class FakeAnchor extends FakeElement {}
+    class FakeButton extends FakeElement {}
+
+    const root = new FakeElement("div");
+    const menuItem = new FakeElement("li", { role: "menuitem" });
+    const innerLink = new FakeAnchor("a", { href: "/analytics/compass" }, "经营分析");
+    menuItem.appendChild(innerLink);
+
+    const externalWrapper = new FakeElement("li", { role: "menuitem" });
+    externalWrapper.rect = { left: 10, top: 80, right: 140, bottom: 114, width: 130, height: 34 };
+    const externalLink = new FakeAnchor("a", { href: "https://evil.example/phish" }, "外链");
+    externalLink.rect = { left: 10, top: 80, right: 140, bottom: 114, width: 130, height: 34 };
+    externalWrapper.appendChild(externalLink);
+
+    root.appendChild(menuItem);
+    root.appendChild(externalWrapper);
+
+    const allInteractives = [menuItem, externalWrapper];
+
+    vi.stubGlobal("HTMLElement", FakeElement);
+    vi.stubGlobal("HTMLAnchorElement", FakeAnchor);
+    vi.stubGlobal("HTMLButtonElement", FakeButton);
+    vi.stubGlobal("HTMLInputElement", class {});
+    vi.stubGlobal("HTMLTextAreaElement", class {});
+    vi.stubGlobal("HTMLSelectElement", class {});
+    vi.stubGlobal("NodeFilter", { SHOW_TEXT: 4 });
+    vi.stubGlobal("innerWidth", 1280);
+    vi.stubGlobal("innerHeight", 800);
+    vi.stubGlobal("location", {
+      href: "https://xuti.test/my-workspace",
+      origin: "https://xuti.test",
+      pathname: "/my-workspace",
+      search: "",
+      hash: "",
+    });
+    vi.stubGlobal("getComputedStyle", () => ({
+      display: "block",
+      visibility: "visible",
+      opacity: "1",
+      overflowY: "visible",
+    }));
+    vi.stubGlobal("document", {
+      title: "我的工作台",
+      body: root,
+      querySelector: () => null,
+      querySelectorAll: (sel: string) =>
+        sel.includes("[role=menuitem]") ? allInteractives : [],
+      createTreeWalker: (target: FakeElement) => {
+        const texts: { textContent: string; parentElement: FakeElement }[] = [];
+        const walk = (n: FakeElement) => {
+          if (n.textContent) texts.push({ textContent: n.textContent, parentElement: n });
+          n.children.forEach(walk);
+        };
+        walk(target);
+        let idx = -1;
+        return {
+          get currentNode() {
+            return texts[idx];
+          },
+          nextNode() {
+            idx++;
+            return idx < texts.length;
+          },
+        };
+      },
+      elementFromPoint: (_x: number, y: number) =>
+        y < 60 ? innerLink : externalLink,
+    });
+
+    const navigate = vi.fn();
+    const controller = new RealtimePageController({ navigate });
+    const obs = controller.observe();
+    const menuCtrl = obs.controls.find((c) => c.name.includes("经营分析"));
+    expect(menuCtrl).toBeDefined();
+
+    const actionRes = await controller.action(
+      { snapshotId: obs.snapshotId, ref: menuCtrl!.ref, action: "click" },
+      { isCurrent: () => true },
+    );
+    expect(actionRes.dispatched).toBe(true);
+    expect(navigate).toHaveBeenCalledWith("/analytics/compass");
+
+    // 验证外部域名包裹链接依然被安全拒绝
+    const obs2 = controller.observe();
+    const extCtrl = obs2.controls.find((c) => c.name.includes("外链"));
+    expect(extCtrl).toBeDefined();
+    const extRes = await controller.action(
+      { snapshotId: obs2.snapshotId, ref: extCtrl!.ref, action: "click" },
+      { isCurrent: () => true },
+    );
+    expect(extRes.dispatched).toBe(false);
+    expect(extRes.text).toContain("不属于当前网站页面");
   });
 });
