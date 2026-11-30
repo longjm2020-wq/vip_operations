@@ -14,6 +14,7 @@ import {
 } from "../../packages/aigc-engine/vendor/cloud/bailian-video.mjs";
 import {
   referenceDownloadOwner,
+  referenceDownloadUrl,
   validateReferenceFiles,
   // @ts-expect-error JavaScript ownership contract.
 } from "../../packages/aigc-engine/vendor/cloud/media-references.mjs";
@@ -352,5 +353,55 @@ it("serves processed images only through expiring links bound to the matching ow
   url.searchParams.set("expires", "1");
   expect(
     referenceDownloadOwner(store, config, "image-1", url.searchParams),
+  ).toBeNull();
+});
+
+it("allows workflow bailian reference images only with matching workflow project and valid signature", () => {
+  const wfConfig = {
+    publicBaseUrl: "https://website.test",
+    sessionSecret: "test-signing-key",
+  };
+  const assets: Record<string, any> = {
+    "wf-ref-1": {
+      id: "wf-ref-1",
+      kind: "referenceImage",
+      source: "commerce-workflow-bailian-reference",
+      projectId: "wf-1",
+      ownerId: "owner-1",
+    },
+    "other-ref": {
+      id: "other-ref",
+      kind: "referenceImage",
+      source: "upload",
+      projectId: "wf-1",
+      ownerId: "owner-1",
+    },
+  };
+  const store = {
+    getJob: () => undefined,
+    getAssetMetadata: (id: string) => assets[id],
+  };
+  const now = Date.now();
+  const signed = new URL(
+    referenceDownloadUrl(wfConfig, "wf-ref-1", "wf-1", now, 3600),
+  );
+  expect(
+    referenceDownloadOwner(store, wfConfig, "wf-ref-1", signed.searchParams, now),
+  ).toBe("owner-1");
+  const wrongJob = new URL(
+    referenceDownloadUrl(wfConfig, "wf-ref-1", "wf-other", now, 3600),
+  );
+  expect(
+    referenceDownloadOwner(store, wfConfig, "wf-ref-1", wrongJob.searchParams, now),
+  ).toBeNull();
+  const otherSource = new URL(
+    referenceDownloadUrl(wfConfig, "other-ref", "wf-1", now, 3600),
+  );
+  expect(
+    referenceDownloadOwner(store, wfConfig, "other-ref", otherSource.searchParams, now),
+  ).toBeNull();
+  signed.searchParams.set("expires", String(Math.floor(now / 1000) - 10));
+  expect(
+    referenceDownloadOwner(store, wfConfig, "wf-ref-1", signed.searchParams, now),
   ).toBeNull();
 });

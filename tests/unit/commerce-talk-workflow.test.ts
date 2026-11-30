@@ -2,11 +2,14 @@ import { readFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { createStudio } from "../../packages/aigc-engine/index.mjs";
 // @ts-expect-error 复用内部 ESM 模块（无独立 d.mts）
 import { inspectCozyClayProject } from "../../packages/aigc-engine/vendor/shared/cozyclay.mjs";
 import { buildCozyClayProjectV5 } from "../../packages/aigc-engine/vendor/shared/cozyclay-export.mjs";
+// @ts-expect-error 复用内部 ESM 模块（无独立 d.mts）
+import { referenceDownloadOwner } from "../../packages/aigc-engine/vendor/cloud/media-references.mjs";
 import {
   advanceWorkflowInputSchema,
   applySourceVideoMetaToAssetsConfig,
@@ -18,7 +21,11 @@ import {
   updateWorkflowInputSchema,
   workflowShotSchema,
 } from "../../packages/contracts/src/commerce-talk-workflow.js";
-import { parseFfmpegVideoMeta } from "../../apps/api/src/modules/aigc/commerce-talk-workflow.js";
+import {
+  parseFfmpegVideoMeta,
+  pickSupportedVideoDuration,
+  prepareWorkflowVideoReferenceImages,
+} from "../../apps/api/src/modules/aigc/commerce-talk-workflow.js";
 import {
   classifyWorkflowLlmFailure,
   executeWithWorkflowLlmFallback,
@@ -378,5 +385,110 @@ describe("服装口播爆款复刻工作流契约与 CozyClay 导出", () => {
     );
     expect(restored.aspectRatio).toBe("16:9");
     expect(restored.targetDurationSec).toBe(34);
+  });
+
+  it("为百炼与 AgentAI 分镜视频准备合规参考图（含 HTTPS 签名链接、公共参考图补齐、小图放大与时长对齐）", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "xuti-wf-video-refs-"));
+    let snapshot: any;
+    const studio = await createStudio({
+      config: {
+        dataDir: dir,
+        publicBaseUrl: "https://website.test",
+        sessionSecret: "test-signing-key",
+      },
+      persistence: {
+        readState: async () => {
+          if (!snapshot) throw Object.assign(Error("empty"), { code: "ENOENT" });
+          return snapshot;
+        },
+        writeState: async (data: any) => {
+          snapshot = structuredClone(data);
+        },
+        hydrate: async () => {},
+      },
+      users: [{ id: "1", username: "u1", displayName: "U1", role: "operator" }],
+    });
+
+    try {
+      const tinyPng = await sharp({
+        create: { width: 160, height: 160, channels: 3, background: "white" },
+      })
+        .png()
+        .toBuffer();
+      const normalPng = await sharp({
+        create: { width: 320, height: 480, channels: 3, background: "black" },
+      })
+        .png()
+        .toBuffer();
+
+      const bailianUrls = await prepareWorkflowVideoReferenceImages({
+        studio,
+        route: {
+          protocol: "bailian",
+          model: { inputMode: "references", maxImages: 9, minImageSide: 256 },
+        },
+        workflowId: "wf-101",
+        ownerId: "1",
+        shotId: "S01",
+        primaryBuffers: [tinyPng],
+        fallbackBuffers: [normalPng],
+      });
+      expect(bailianUrls).toHaveLength(2);
+      for (const href of bailianUrls) {
+        const parsed = new URL(href);
+        expect(parsed.protocol).toBe("https:");
+        expect(parsed.pathname).toMatch(
+          /^\/api\/v1\/aigc\/generation-reference\//,
+        );
+        const assetId = parsed.pathname.split("/").pop()!;
+        const owner = referenceDownloadOwner(
+          studio.store,
+          studio.config,
+          assetId,
+          parsed.searchParams,
+        );
+        expect(owner).toBe("1");
+        const loaded = await studio.store.readAsset(assetId);
+        const meta = await sharp(loaded!.buffer).metadata();
+        expect(Math.min(meta.width || 0, meta.height || 0)).toBeGreaterThanOrEqual(
+          256,
+        );
+      }
+
+      const agentaiUris = await prepareWorkflowVideoReferenceImages({
+        studio,
+        route: {
+          protocol: "agentai",
+          model: { inputMode: "references", maxImages: 9, minImageSide: 300 },
+        },
+        workflowId: "wf-101",
+        ownerId: "1",
+        shotId: "S01",
+        primaryBuffers: [tinyPng],
+        fallbackBuffers: [normalPng],
+      });
+      expect(agentaiUris).toHaveLength(2);
+      expect(
+        agentaiUris.every((uri) => uri.startsWith("data:image/jpeg;base64,")),
+      ).toBe(true);
+      const enlargedBuf = Buffer.from(
+        agentaiUris[0].slice("data:image/jpeg;base64,".length),
+        "base64",
+      );
+      const enlargedMeta = await sharp(enlargedBuf).metadata();
+      expect(
+        Math.min(enlargedMeta.width || 0, enlargedMeta.height || 0),
+      ).toBeGreaterThanOrEqual(300);
+
+      expect(
+        pickSupportedVideoDuration([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], 4),
+      ).toBe(4);
+      expect(pickSupportedVideoDuration([3, 4, 5, 6, 8, 10, 12, 15], 7)).toBe(8);
+      expect(pickSupportedVideoDuration([10], 4)).toBe(10);
+      expect(pickSupportedVideoDuration([30], 5)).toBe(30);
+    } finally {
+      studio.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

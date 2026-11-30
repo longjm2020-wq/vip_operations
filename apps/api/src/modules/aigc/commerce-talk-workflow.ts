@@ -22,12 +22,17 @@ import {
 } from "../../../../../packages/aigc-engine/vendor/cloud/image-provider.mjs";
 import {
   pollVideo,
+  preflightAgentAiVideo,
   selectVideoRoute,
   submitVideo,
   videoCatalog,
   videoKey,
   // @ts-expect-error 复用内部 ESM 模块（无独立 d.mts）
 } from "../../../../../packages/aigc-engine/vendor/cloud/video-providers.mjs";
+import {
+  referenceDownloadUrl,
+  // @ts-expect-error 复用内部 ESM 模块（无独立 d.mts）
+} from "../../../../../packages/aigc-engine/vendor/cloud/media-references.mjs";
 import { bailianCommerceVoiceModels } from "../../../../../packages/contracts/src/bailian-commerce-voice.js";
 import { bailianChatModel } from "../../../../../packages/contracts/src/bailian-chat.js";
 import {
@@ -114,6 +119,178 @@ import { downloadPublicReference } from "./public-reference-download.js";
 const workflowPrefix = "/api/v1/aigc/commerce-video/workflows";
 const assetUrl = (assetId?: string) =>
   assetId ? `/api/v1/aigc/assets/${assetId}` : undefined;
+
+/** 根据视频模型支持的时长列表选择最接近目标秒数的合法时长 */
+export function pickSupportedVideoDuration(
+  durations: number[] | undefined,
+  desiredSec: number,
+): number {
+  const target = Math.max(1, Math.round(Number(desiredSec) || 5));
+  if (!Array.isArray(durations) || durations.length === 0) {
+    return Math.max(4, Math.min(15, target));
+  }
+  const valid = durations.filter((d) => Number.isFinite(d) && d > 0);
+  if (valid.length === 0) {
+    return Math.max(4, Math.min(15, target));
+  }
+  let best = valid[0];
+  let bestDiff = Math.abs(best - target);
+  for (const d of valid.slice(1)) {
+    const diff = Math.abs(d - target);
+    if (diff < bestDiff || (diff === bestDiff && d > best)) {
+      best = d;
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
+
+/** 收集工作流公共参考图（服装 + 补充角色 + 道具 + 场景 + 绑定商品主图） */
+async function collectWorkflowBaseRefBuffers(
+  studio: Studio,
+  actor: Actor,
+  assetsConfig: Partial<WorkflowAssetsConfig>,
+): Promise<Buffer[]> {
+  const buffers: Buffer[] = [];
+  for (const item of [
+    ...(assetsConfig.garments || []).slice(0, 2),
+    ...(assetsConfig.characters || []).slice(0, 2),
+    ...(assetsConfig.props || []).slice(0, 2),
+    ...(assetsConfig.scenes || []).slice(0, 1),
+  ]) {
+    const loaded = await studio.store.readAsset(item.assetId);
+    if (loaded?.buffer) buffers.push(loaded.buffer);
+  }
+  if (assetsConfig.productId && assetsConfig.productImageIds?.length) {
+    const product = await commerceProduct(actor, assetsConfig.productId).catch(
+      () => undefined,
+    );
+    if (product) {
+      for (const pid of assetsConfig.productImageIds.slice(0, 2)) {
+        const p = product.images.find((img) => img.id === pid);
+        if (p) {
+          const img = await commerceProductImage(p.source, product.tableId).catch(
+            () => undefined,
+          );
+          if (img?.content) buffers.push(img.content);
+        }
+      }
+    }
+  }
+  return buffers;
+}
+
+/**
+ * 为工作流分镜视频生成符合目标模型协议的参考图列表：
+ * - 百炼（bailian）要求无凭据的公网 HTTPS 地址，先规范化后落库并生成限时签名下载链接；
+ * - AgentAI 等协议保留为合规 JPEG Data URI，并在提交前交由对应适配器处理。
+ */
+export async function prepareWorkflowVideoReferenceImages(params: {
+  studio: Studio;
+  route: {
+    protocol?: string;
+    model?: {
+      inputMode?: string;
+      maxImages?: number;
+      minImageSide?: number;
+    };
+  };
+  workflowId: string;
+  ownerId: string;
+  shotId: string;
+  primaryBuffers: Buffer[];
+  fallbackBuffers?: Buffer[];
+}): Promise<string[]> {
+  const {
+    studio,
+    route,
+    workflowId,
+    ownerId,
+    shotId,
+    primaryBuffers,
+    fallbackBuffers = [],
+  } = params;
+  const maxRefs =
+    route.model?.inputMode === "first-frame"
+      ? 1
+      : Math.min(4, Math.max(1, route.model?.maxImages || 4));
+  const selected = [...primaryBuffers, ...fallbackBuffers].slice(0, maxRefs);
+  const minSide = Math.max(
+    route.protocol === "bailian" ? 256 : 0,
+    route.model?.minImageSide || 0,
+  );
+  const results: string[] = [];
+
+  for (let idx = 0; idx < selected.length; idx++) {
+    let jpegBuf = await sharp(selected[idx])
+      .resize({
+        width: 1800,
+        height: 1800,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .jpeg({ quality: 86 })
+      .toBuffer();
+    let meta = await sharp(jpegBuf).metadata();
+    if (
+      minSide > 0 &&
+      meta.width &&
+      meta.height &&
+      Math.min(meta.width, meta.height) < minSide
+    ) {
+      const scale = minSide / Math.min(meta.width, meta.height);
+      jpegBuf = await sharp(jpegBuf)
+        .resize({
+          width: Math.ceil(meta.width * scale),
+          height: Math.ceil(meta.height * scale),
+          fit: "fill",
+          withoutEnlargement: false,
+        })
+        .jpeg({ quality: 86 })
+        .toBuffer();
+      meta = await sharp(jpegBuf).metadata();
+    }
+
+    if (route.protocol === "bailian") {
+      const ratio =
+        meta.width && meta.height ? meta.width / meta.height : 0;
+      if (
+        !meta.width ||
+        !meta.height ||
+        Math.min(meta.width, meta.height) < 256 ||
+        Math.max(meta.width, meta.height) > 5760 ||
+        ratio < 0.4 ||
+        ratio > 2.5 ||
+        jpegBuf.length > 30 * 1024 * 1024
+      ) {
+        throw Error(
+          "百炼参考图须为 256～5760 像素、宽高比 0.4～2.5，单张不超过 30MB",
+        );
+      }
+      const saved = await studio.store.putAsset({
+        buffer: jpegBuf,
+        name: `workflow-bailian-ref-${shotId}-${idx + 1}.jpg`,
+        kind: "referenceImage",
+        mime: "image/jpeg",
+        ownerId,
+        projectId: workflowId,
+        source: "commerce-workflow-bailian-reference",
+      });
+      results.push(
+        referenceDownloadUrl(
+          studio.config,
+          saved.path,
+          workflowId,
+          Date.now(),
+          2 * 3600,
+        ),
+      );
+    } else {
+      results.push(`data:image/jpeg;base64,${jpegBuf.toString("base64")}`);
+    }
+  }
+  return results;
+}
 
 export interface WorkflowAssetTransfer {
   presignPut: (
@@ -2305,32 +2482,11 @@ export async function processCommerceTalkWorkflow(
         ],
       );
       const characterMap = new Map(boundCharacters.map((c) => [c.id, c]));
-      const baseRefBuffers: Buffer[] = [];
-      for (const item of [
-        ...(assetsConfig.garments || []).slice(0, 2),
-        ...(assetsConfig.characters || []).slice(0, 2),
-        ...(assetsConfig.props || []).slice(0, 2),
-        ...(assetsConfig.scenes || []).slice(0, 1),
-      ]) {
-        const loaded = await studio.store.readAsset(item.assetId);
-        if (loaded?.buffer) baseRefBuffers.push(loaded.buffer);
-      }
-      if (assetsConfig.productId && assetsConfig.productImageIds?.length) {
-        const product = await commerceProduct(actor, assetsConfig.productId).catch(
-          () => undefined,
-        );
-        if (product) {
-          for (const pid of assetsConfig.productImageIds.slice(0, 2)) {
-            const p = product.images.find((img) => img.id === pid);
-            if (p) {
-              const img = await commerceProductImage(p.source, product.tableId).catch(
-                () => undefined,
-              );
-              if (img?.content) baseRefBuffers.push(img.content);
-            }
-          }
-        }
-      }
+      const baseRefBuffers = await collectWorkflowBaseRefBuffers(
+        studio,
+        actor,
+        assetsConfig,
+      );
 
       const toDataUri = async (buf: Buffer) => {
         const jpg = await sharp(buf)
@@ -2466,6 +2622,11 @@ export async function processCommerceTalkWorkflow(
         ],
       );
       const characterMap = new Map(boundCharacters.map((c) => [c.id, c]));
+      const baseRefBuffers = await collectWorkflowBaseRefBuffers(
+        studio,
+        actor,
+        assetsConfig,
+      );
       let allDone = true;
 
       for (let i = 0; i < shots.length; i++) {
@@ -2546,24 +2707,39 @@ export async function processCommerceTalkWorkflow(
         const [providerId, ...modelRest] = chosenModel.split("|");
         const modelId = modelRest.join("|");
 
+        const resolvedProviderId =
+          shot.type === "previs_video" ? "bailian" : providerId;
+        const resolvedModelId =
+          shot.type === "previs_video" ? "minimax-h3" : modelId;
+
         try {
-          const route = selectVideoRoute(studio.config, {
-            providerId: shot.type === "previs_video" ? "bailian" : providerId,
-            modelId: shot.type === "previs_video" ? "minimax-h3" : modelId,
-            resolution: modelConfig.videoResolution,
+          const baseRoute = selectVideoRoute(studio.config, {
+            providerId: resolvedProviderId,
+            modelId: resolvedModelId,
           });
+          // 跨模型切换时（如百炼 768P 切换到 AgentAI 768p/720p），按不区分大小写匹配合法画质，未命中则采用模型默认画质
+          const matchedResolution = modelConfig.videoResolution
+            ? (baseRoute.model.resolutions || []).find(
+                (r: string) =>
+                  r.toLowerCase() ===
+                  String(modelConfig.videoResolution).toLowerCase(),
+              )
+            : undefined;
+          const route = matchedResolution
+            ? selectVideoRoute(studio.config, {
+                providerId: resolvedProviderId,
+                modelId: resolvedModelId,
+                resolution: matchedResolution,
+              })
+            : baseRoute;
           if (!videoKey(studio.config, route)) {
             throw Error(`视频模型 ${chosenModel} 尚未配置 API Key`);
           }
           if (!shot.operationId) {
-            const refImages: string[] = [];
+            const primaryBuffers: Buffer[] = [];
             if (shot.storyboardAssetId) {
               const sb = await studio.store.readAsset(shot.storyboardAssetId);
-              if (sb?.buffer) {
-                refImages.push(
-                  `data:image/jpeg;base64,${(await sharp(sb.buffer).jpeg({ quality: 86 }).toBuffer()).toString("base64")}`,
-                );
-              }
+              if (sb?.buffer) primaryBuffers.push(sb.buffer);
             }
             // 自动注入该分镜出镜数字人的面部 + 匹配角度三视图（正/背/侧），实现跨角度高一致性出镜
             const shotChar =
@@ -2576,13 +2752,18 @@ export async function processCommerceTalkWorkflow(
               ).slice(0, 3);
               for (const vid of viewIds) {
                 const loaded = await studio.store.readAsset(vid);
-                if (loaded?.buffer && refImages.length < 4) {
-                  refImages.push(
-                    `data:image/jpeg;base64,${(await sharp(loaded.buffer).resize({ width: 1280, height: 1280, fit: "inside", withoutEnlargement: true }).jpeg({ quality: 84 }).toBuffer()).toString("base64")}`,
-                  );
-                }
+                if (loaded?.buffer) primaryBuffers.push(loaded.buffer);
               }
             }
+            const refImages = await prepareWorkflowVideoReferenceImages({
+              studio,
+              route,
+              workflowId: wf.id,
+              ownerId: actor.id,
+              shotId: shot.id,
+              primaryBuffers,
+              fallbackBuffers: baseRefBuffers,
+            });
             const angleHint = characterAnglePromptHint(shot.characterAngle || "auto");
             const prompt = [
               shot.type === "previs_video"
@@ -2603,12 +2784,25 @@ export async function processCommerceTalkWorkflow(
                 : assetsConfig.aspectRatio === "1:1"
                   ? "方形"
                   : "竖屏";
-            const taskId = await submitVideo(studio.config, route, {
+            const videoPayload = {
               prompt: prompt || `${ratioOrientation}服装实拍展示，自然光影，高清细节。`,
-              duration: Math.max(4, Math.min(15, Math.round(shot.durationSec || 5))),
+              duration: pickSupportedVideoDuration(
+                route.model?.durations,
+                shot.durationSec || 5,
+              ),
               aspectRatio: assetsConfig.aspectRatio || "9:16",
               referenceImages: refImages,
-            });
+            };
+            const preflight =
+              route.protocol === "agentai"
+                ? await preflightAgentAiVideo(studio.config, route, videoPayload)
+                : undefined;
+            const taskId = await submitVideo(
+              studio.config,
+              route,
+              videoPayload,
+              preflight,
+            );
             allDone = false;
             shots[i] = { ...shot, operationId: String(taskId), status: "producing" };
           } else {

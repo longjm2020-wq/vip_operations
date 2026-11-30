@@ -94,6 +94,12 @@ export function referenceDownloadOwner(store, config, assetId, params, now = Dat
       ((op.imageAssetId === assetId && asset.kind === "lip-sync-image") ||
        (op.audioAssetId === assetId && asset.kind === "lip-sync-audio")) ? op.ownerId : null;
   }
+  // 允许 AI 智能成片工作流为百炼视频生成的限时签名参考图通过同一回调链路下载
+  if (
+    asset.kind === "referenceImage" &&
+    asset.source === "commerce-workflow-bailian-reference"
+  )
+    return asset.projectId === jobId ? asset.ownerId : null;
   const job = store.getJob(jobId);
   if (!job || !["running", "waiting_provider", "queued", "paused"].includes(job.status) || asset.projectId !== job.projectId || asset.ownerId !== job.ownerId) return null;
   if (asset.kind === "referenceImage" && asset.source === "bailian-video-reference") {
