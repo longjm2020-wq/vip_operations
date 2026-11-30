@@ -24,6 +24,7 @@ import {
   readSmartModelsOverview,
   saveRelayStation,
   saveSmartModelPolicy,
+  syncAllModelCatalogs,
   syncRelayStation,
 } from "./modules/workspace/smart-models.js";
 
@@ -53,6 +54,11 @@ export class AiModelManagementController {
     @Param("id") id: string,
   ) {
     return syncRelayStation(context(req), id);
+  }
+  @Post("smart/sync-all") @Permission("analytics.manage") syncAllSmart(
+    @Req() req: AuthRequest,
+  ) {
+    return syncAllModelCatalogs(context(req));
   }
   @Post("smart/stations/:id/probe") @Permission("analytics.manage") probeSmartStation(
     @Req() req: AuthRequest,

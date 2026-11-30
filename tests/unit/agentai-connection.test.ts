@@ -481,23 +481,91 @@ it("imports catalog names without guessing capabilities or accepting URL-like id
   ).toEqual(["gpt-6.1-sol", "gpt-6-astra", "gpt-image-2.6-flare"]);
 });
 
-it("enforces the exact twenty-model policy for cached catalogs and direct paid/test submissions", async () => {
+it("supports dynamic chat/image/video catalogs while retaining audio boundaries and verification guards", async () => {
   expect(agentaiAllowedModels).toHaveLength(20);
   expect(new Set(agentaiAllowedModels.map((m) => m.model)).size).toBe(20);
   expect(canonicalAgentAiModel("agentai/mu-video")).toBe("muse-video");
   expect(canonicalAgentAiModel("agentai/gm-nb-2.1-image")).toBe(
     "gemini-nano-banana-2.1-image",
   );
+  expect(canonicalAgentAiModel("agentai/brand-new-model-2026")).toBe(
+    "brand-new-model-2026",
+  );
+  expect(canonicalAgentAiModel("https://evil.test/model")).toBeUndefined();
   const initial = await readAgentAi(admin());
   expect(initial.models).toHaveLength(20);
+
+  const normalized = normalizeAgentAiCatalog(
+    {
+      models: [
+        ...logical.models,
+        {
+          id: "brand-new-chat-v2",
+          public_id: "brand-new-chat-v2",
+          display_name_zh: "全新推理 V2",
+          category: "chat",
+          available: true,
+          capabilities: ["vision"],
+        },
+        {
+          id: "brand-new-image-v2",
+          category: "image",
+          available: true,
+          param_schema: { mode: { enum: ["multi-reference"] } },
+        },
+        {
+          id: "brand-new-video-v2",
+          category: "video",
+          available: true,
+          param_schema: { mode: { enum: ["reference"] } },
+        },
+        {
+          id: "brand-new-audio-unsupported",
+          category: "audio",
+          available: true,
+        },
+        {
+          id: "deprecated-chat",
+          category: "chat",
+          available: true,
+          deprecated: true,
+        },
+        {
+          id: "unauthorized-chat",
+          category: "chat",
+          available: true,
+        },
+      ],
+    },
+    new Set([
+      "gpt-6.1-sol",
+      "gpt-6-astra",
+      "gpt-image-2.6-flare",
+      "brand-new-chat-v2",
+      "brand-new-image-v2",
+      "brand-new-video-v2",
+      "brand-new-audio-unsupported",
+      "deprecated-chat",
+    ]),
+  );
+  expect(normalized.map((m) => m.model)).toEqual([
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-image-2.6-flare",
+    "brand-new-chat-v2",
+    "brand-new-image-v2",
+    "brand-new-video-v2",
+  ]);
+
   await ready();
   await fixture.db!.query(
     "UPDATE agentai_settings SET model_catalog=model_catalog || $1::jsonb",
     [
       JSON.stringify([
         {
-          model: "retired-extra",
-          name: "Old cached entry",
+          model: "brand-new-chat-v2",
+          publicId: "brand-new-chat-v2",
+          name: "全新推理 V2",
           type: "chat",
           available: true,
           vision: true,
@@ -515,6 +583,7 @@ it("enforces the exact twenty-model policy for cached catalogs and direct paid/t
     "gpt-6.1-sol",
     "gpt-6-astra",
     "gpt-image-2.6-flare",
+    "brand-new-chat-v2",
   ]);
   await expect(
     testAgentAiModel(admin(), { model: "retired-extra" }),
@@ -526,6 +595,13 @@ it("enforces the exact twenty-model policy for cached catalogs and direct paid/t
       AbortSignal.timeout(1000),
     ),
   ).rejects.toMatchObject(error("AGENTAI_MODEL_UNAVAILABLE"));
+  await expect(
+    postAgentAiChat(
+      await agentaiConnection(),
+      { model: "brand-new-chat-v2", messages: [] },
+      AbortSignal.timeout(1000),
+    ),
+  ).rejects.toMatchObject(error("AGENTAI_MODEL_UNVERIFIED"));
   expect(posted).toHaveLength(0);
 });
 

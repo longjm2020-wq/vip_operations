@@ -118,6 +118,8 @@ const safeNote = (error: unknown) => {
           ? "未返回所要求的能力验证结果"
           : "AgentAI 验证未完成，请核对连接、权限与额度；未自动重试";
 };
+const catalogModalities = new Set(["chat", "image", "video", "audio"]);
+
 function catalog(s?: Row): AgentAiCatalogModel[] {
   const models: AgentAiCatalogModel[] =
     s?.catalog_at && Array.isArray(s.model_catalog)
@@ -125,17 +127,20 @@ function catalog(s?: Row): AgentAiCatalogModel[] {
       : agentaiCatalogSnapshot;
   const seen = new Set<string>();
   return models.flatMap((m) => {
-    if (!m || typeof m !== "object") return [];
+    if (!m || typeof m !== "object" || m.available !== true) return [];
+    if (typeof m.type !== "string" || !catalogModalities.has(m.type)) return [];
     const model = canonicalAgentAiModel(m.model);
+    if (!model || !isAllowedAgentAiModel(model, m.type) || seen.has(model))
+      return [];
     const policy = agentaiAllowedModels.find((item) => item.model === model);
-    if (!policy || policy.type !== m.type || seen.has(policy.model)) return [];
-    seen.add(policy.model);
+    if (policy && policy.type !== m.type) return [];
+    seen.add(model);
     return [
       {
         ...m,
-        model: policy.model,
-        publicId: policy.publicId,
-        name: policy.name,
+        model,
+        publicId: policy?.publicId || safeText(m.publicId, 120) || model,
+        name: policy?.name || safeText(m.name, 100) || model,
       },
     ];
   });
@@ -256,20 +261,35 @@ export function normalizeAgentAiCatalog(
       seen.has(parsed.data)
     )
       return [];
+    if (
+      typeof m.category !== "string" ||
+      !catalogModalities.has(m.category) ||
+      !/^[a-z_-]{1,30}$/.test(m.category)
+    )
+      return [];
     const model = canonicalAgentAiModel(parsed.data);
+    if (!model || !isAllowedAgentAiModel(model, m.category) || seen.has(model))
+      return [];
     const policy = agentaiAllowedModels.find((item) => item.model === model);
-    if (!policy || policy.type !== m.category || seen.has(policy.model))
+    if (policy && policy.type !== m.category) return [];
+    const publicId =
+      policy?.publicId || safeText(m.public_id, 120) || model;
+    if (
+      allowed &&
+      !allowed.has(model) &&
+      !allowed.has(publicId) &&
+      !allowed.has(parsed.data)
+    )
       return [];
-    if (allowed && !allowed.has(policy.model) && !allowed.has(policy.publicId))
-      return [];
-    if (typeof m.category !== "string" || !/^[a-z_-]{1,30}$/.test(m.category))
-      return [];
-    seen.add(policy.model);
+    seen.add(model);
     return [
       {
-        model: policy.model,
-        publicId: policy.publicId,
-        name: policy.name,
+        model,
+        publicId,
+        name:
+          policy?.name ||
+          safeText(m.display_name_zh || m.display_name || m.name || model, 100) ||
+          model,
         type: m.category,
         vision:
           Array.isArray(m.capabilities) && m.capabilities.includes("vision"),
@@ -367,6 +387,7 @@ export function normalizeAgentAiPrices(payload: unknown): StoredPrice[] {
           },
         ];
       });
+    if (!channels.length) return [];
     return [
       {
         model,
@@ -551,7 +572,13 @@ async function sendAgentAiChat(
   if (!allowedFeatures.includes(feature))
     fail("AI_MODEL_CAPABILITY", "此功能尚未接入 AgentAI 聊天线路", 409);
   if (!agentaiReady(s)) fail("AGENTAI_NOT_READY", "AgentAI 连接尚未验证", 503);
-  if (!isAllowedAgentAiModel(body.model, "chat"))
+  const requested = canonicalAgentAiModel(body.model);
+  if (
+    !requested ||
+    !catalog(s).some(
+      (m) => m.type === "chat" && m.model === requested && m.available,
+    )
+  )
     fail("AGENTAI_MODEL_UNAVAILABLE", "该 AgentAI 型号已停用，请重新选择", 409);
   return aiFetch(feature, agentaiEndpoint, {
     method: "POST",
@@ -578,12 +605,14 @@ export async function postAgentAiChat(
       409,
     );
   const requested = canonicalAgentAiModel(body.model);
-  if (!isAllowedAgentAiModel(requested, "chat"))
+  const model = requested
+    ? (await modelsView(current)).find(
+        (m) => m.type === "chat" && m.model === requested && m.available,
+      )
+    : undefined;
+  if (!model)
     fail("AGENTAI_MODEL_UNAVAILABLE", "该 AgentAI 型号已停用，请重新选择", 409);
-  const model = (await modelsView(current)).find(
-    (m) => m.type === "chat" && m.model === requested && m.available,
-  );
-  if (!model?.chatVerifiedAt)
+  if (!model.chatVerifiedAt)
     fail("AGENTAI_MODEL_UNVERIFIED", "此 AgentAI 型号尚未完成模型验证", 409);
   if (
     (body.tools?.length && !model.toolsVerifiedAt) ||

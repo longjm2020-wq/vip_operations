@@ -9,7 +9,7 @@ import {
 import { createHash } from "node:crypto";
 import {
   AGENTAI_ORIGIN,
-  AGENTAI_VIDEOS,
+  agentaiVideoModels,
   agentaiConfigured,
   prepareAgentAi,
   submitAgentAi,
@@ -105,7 +105,7 @@ export function videoProviders(config) {
       protocol: "agentai",
       baseUrl: AGENTAI_ORIGIN,
       keyEnv: "AGENTAI_API_KEY",
-      models: AGENTAI_VIDEOS,
+      models: agentaiVideoModels(config),
     },
   ];
   for (const item of config.videoProviders || []) {
@@ -399,8 +399,13 @@ export function videoRequestBody(route, input) {
         prompt,
         images: referenceImages,
         aspect_ratio: aspectRatio,
-        duration: String(duration),
-        resolution: route.resolution,
+        duration:
+          m.durationType === "number" ? Number(duration) : String(duration),
+        ...(m.hasResolutionField !== false &&
+        route.resolution &&
+        route.resolution !== "default"
+          ? { resolution: route.resolution }
+          : {}),
       },
     };
   if (route.protocol === "bailian") return bailianVideoBody(route, input);

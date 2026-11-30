@@ -67,6 +67,7 @@ import {
   relayModelCandidates,
   saveRelayStation,
   saveSmartModelPolicy,
+  syncAllModelCatalogs,
   syncRelayStation,
 } from "../../apps/api/src/modules/workspace/smart-models.js";
 import { connectedModelRefs } from "../../apps/api/src/ai-model-connections.js";
@@ -654,5 +655,52 @@ describe("relay stations and smart routing DB integration", () => {
     expect(auditLogs.some((a) => a.action === "RELAY_STATION_DELETE" && a.entity_id === null)).toBe(
       true,
     );
+  });
+
+  it("syncAllModelCatalogs refreshes all enabled stations in one click and tolerates partial failures", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL) => {
+        const href = String(url);
+        if (href === "https://ok-relay.example.com/v1/models") {
+          return json({
+            data: [
+              { id: "gpt-6.1-sol", name: "GT-6.1 Sol" },
+              { id: "new-flash-chat", name: "New Flash Chat" },
+            ],
+          });
+        }
+        return json({ error: { message: "bad gateway" } }, 502);
+      }),
+    );
+
+    const okStation = await saveRelayStation(admin(), {
+      name: "可用中转站",
+      baseUrl: "https://ok-relay.example.com/v1",
+      apiKey: "sk-ok-station-key",
+      enabled: true,
+    });
+    const brokenStation = await saveRelayStation(admin(), {
+      name: "异常中转站",
+      baseUrl: "https://bad-relay.example.com/v1",
+      apiKey: "sk-bad-station-key",
+      enabled: true,
+    });
+
+    const summary = await syncAllModelCatalogs(admin());
+    expect(summary.agentai.attempted).toBe(false);
+    expect(summary.stations).toHaveLength(2);
+    expect(summary.stations.find((s) => s.id === okStation.id)).toMatchObject({
+      ok: true,
+      modelCount: 2,
+    });
+    expect(
+      summary.stations.find((s) => s.id === brokenStation.id),
+    ).toMatchObject({
+      ok: false,
+    });
+    expect(
+      summary.overview.models.some((m) => m.modelId === "new-flash-chat"),
+    ).toBe(true);
   });
 });

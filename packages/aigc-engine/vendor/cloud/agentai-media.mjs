@@ -56,6 +56,7 @@ export const AGENTAI_IMAGES = [
   ...model,
   providerModel: model.model,
   adapter: "agentai",
+  aspectField: "aspect_ratio",
   aspects: imageRatios,
   preset: "2K",
   detail: "多图融合 · 每次1张2K；实际费用以AgentAI回执为准",
@@ -160,16 +161,316 @@ export const AGENTAI_VIDEOS = [
   },
 ].map((model) => ({
   ...model,
+  durationType: "string",
+  hasResolutionField: true,
   imagesField: "images",
   params: { mode: "reference", count: 1, ...model.params },
   note: `图片参考生视频${model.id === "mu-video" ? " · 当前为10秒参考模式" : ""}；生成音轨以模型实际输出为准。智能调度综合价格、成功率和耗时，故障自动切换可用渠道。`,
 }));
 
+const standardVideoRatios = [
+  "16:9",
+  "9:16",
+  "1:1",
+  "4:3",
+  "3:4",
+  "21:9",
+  "3:2",
+  "2:3",
+  "4:5",
+  "5:4",
+];
+
+function pickSizePreset(values) {
+  return (
+    ["2K", "2k", "1K", "1k"].find((v) => values.includes(v)) || values[0]
+  );
+}
+
+/** 根据同步到的 AgentAI 图像模型 paramSchema 动态适配多图参考生图能力 */
+function deriveAgentAiImageModel(item) {
+  const schema = item?.paramSchema;
+  if (!schema || typeof schema !== "object") return null;
+  if (!schema.mode?.enum?.includes("multi-reference")) return null;
+  const maxItems = Math.min(
+    20,
+    Number(
+      schema.images?.max_items_by_mode?.["multi-reference"] ??
+        schema.images?.max_items ??
+        0,
+    ),
+  );
+  if (!Number.isInteger(maxItems) || maxItems < 2) return null;
+
+  let aspectField = null;
+  let aspects = [];
+  let sizeField = null;
+  let preset = "default";
+
+  if (Array.isArray(schema.aspect_ratio?.enum)) {
+    aspects = imageRatios.filter((r) => schema.aspect_ratio.enum.includes(r));
+    if (aspects.length) {
+      aspectField = "aspect_ratio";
+      const resValues = Array.isArray(schema.resolution?.enum)
+        ? schema.resolution.enum.filter((v) => /^(?:0\.5|1|2|4)k$/i.test(v))
+        : [];
+      const sizeValues = Array.isArray(schema.size?.enum)
+        ? schema.size.enum.filter((v) => /^(?:0\.5|1|2|4)k$/i.test(v))
+        : [];
+      if (resValues.length) {
+        sizeField = "resolution";
+        preset = pickSizePreset(resValues);
+      } else if (sizeValues.length) {
+        sizeField = "size";
+        preset = pickSizePreset(sizeValues);
+      }
+    }
+  }
+  if (!aspectField && Array.isArray(schema.size?.enum)) {
+    aspects = imageRatios.filter((r) => schema.size.enum.includes(r));
+    if (aspects.length) {
+      aspectField = "size";
+      const resValues = Array.isArray(schema.resolution?.enum)
+        ? schema.resolution.enum
+        : [];
+      if (resValues.length) {
+        sizeField = "resolution";
+        preset = pickSizePreset(resValues);
+      }
+    }
+  }
+  if (!aspectField || !aspects.length) return null;
+
+  const allowedFields = new Set(
+    [
+      "prompt",
+      "images",
+      "mode",
+      "count",
+      aspectField,
+      sizeField,
+      "quality",
+      "output_format",
+      "moderation",
+    ].filter(Boolean),
+  );
+  for (const [name, rule] of Object.entries(schema)) {
+    if (rule?.required && rule.default === undefined && !allowedFields.has(name))
+      return null;
+  }
+
+  let quality;
+  if (
+    schema.quality?.required &&
+    schema.quality.default === undefined &&
+    Array.isArray(schema.quality.enum) &&
+    schema.quality.enum.length
+  ) {
+    quality =
+      ["high", "standard", "标准", "medium", "auto"].find((v) =>
+        schema.quality.enum.includes(v),
+      ) || schema.quality.enum[0];
+  }
+  let outputFormat;
+  if (
+    schema.output_format?.required &&
+    schema.output_format.default === undefined &&
+    Array.isArray(schema.output_format.enum) &&
+    schema.output_format.enum.length
+  ) {
+    outputFormat = schema.output_format.enum.includes("png")
+      ? "png"
+      : schema.output_format.enum[0];
+  } else if (
+    aspectField === "aspect_ratio" &&
+    Array.isArray(schema.aspect_ratio?.available_when?.output_format) &&
+    !schema.aspect_ratio.available_when.output_format.includes(
+      schema.output_format?.default,
+    ) &&
+    Array.isArray(schema.output_format?.enum) &&
+    schema.output_format.enum.includes("png")
+  ) {
+    outputFormat = "png";
+  }
+
+  const publicId = item.publicId || item.model;
+  return {
+    id: `agentai-${publicId}`,
+    model: item.model,
+    publicId,
+    providerModel: item.model,
+    adapter: "agentai",
+    dynamic: true,
+    label: `AgentAI · ${item.name || item.model}`,
+    maxImages: maxItems,
+    maxBytes: Math.min(
+      25 * 1024 * 1024,
+      Number(schema.images?.max_bytes) || 25 * 1024 * 1024,
+    ),
+    aspectField,
+    sizeField,
+    aspects,
+    preset,
+    ...(quality ? { quality } : {}),
+    ...(outputFormat ? { outputFormat } : {}),
+    maxPromptChars: 30000,
+    detail: `多图融合 · 每次1张${preset === "default" ? "" : preset}；实际费用以AgentAI回执为准`,
+  };
+}
+
+/** 根据同步到的 AgentAI 视频模型 paramSchema 动态适配图片参考生视频能力 */
+function deriveAgentAiVideoModel(item) {
+  const schema = item?.paramSchema;
+  if (!schema || typeof schema !== "object") return null;
+  if (!schema.mode?.enum?.includes("reference")) return null;
+  const maxItems = Math.min(
+    30,
+    Number(
+      schema.images?.max_items_by_mode?.reference ??
+        schema.images?.max_items ??
+        0,
+    ),
+  );
+  if (!Number.isInteger(maxItems) || maxItems < 2) return null;
+
+  let durations = [];
+  let durationType = "string";
+  if (Array.isArray(schema.duration?.enum) && schema.duration.enum.length) {
+    durationType =
+      typeof schema.duration.enum[0] === "number" ? "number" : "string";
+    durations = [
+      ...new Set(
+        schema.duration.enum
+          .map((v) => Number(v))
+          .filter((v) => Number.isInteger(v) && v > 0),
+      ),
+    ].sort((a, b) => a - b);
+  } else if (
+    Number.isInteger(schema.duration?.min) &&
+    Number.isInteger(schema.duration?.max) &&
+    schema.duration.min > 0 &&
+    schema.duration.max >= schema.duration.min
+  ) {
+    durationType = schema.duration?.type === "int" ? "number" : "string";
+    const span = Math.min(30, schema.duration.max - schema.duration.min + 1);
+    durations = Array.from({ length: span }, (_, i) => schema.duration.min + i);
+  }
+  if (!durations.length) return null;
+
+  const aspects = Array.isArray(schema.aspect_ratio?.enum)
+    ? standardVideoRatios.filter((r) => schema.aspect_ratio.enum.includes(r))
+    : [];
+  if (!aspects.length) return null;
+
+  const hasResolutionField =
+    Array.isArray(schema.resolution?.enum) && schema.resolution.enum.length > 0;
+  const resolutions = hasResolutionField
+    ? schema.resolution.enum
+    : ["default"];
+
+  const allowedFields = new Set(
+    [
+      "prompt",
+      "images",
+      "mode",
+      "count",
+      "aspect_ratio",
+      "duration",
+      hasResolutionField ? "resolution" : null,
+      "quality",
+    ].filter(Boolean),
+  );
+  for (const [name, rule] of Object.entries(schema)) {
+    if (rule?.required && rule.default === undefined && !allowedFields.has(name))
+      return null;
+  }
+
+  const extraParams = {};
+  if (
+    schema.quality?.required &&
+    schema.quality.default === undefined &&
+    Array.isArray(schema.quality.enum) &&
+    schema.quality.enum.length
+  ) {
+    extraParams.quality =
+      ["标准", "standard", "快速", "Fast", "std"].find((v) =>
+        schema.quality.enum.includes(v),
+      ) || schema.quality.enum[0];
+  }
+
+  const publicId = item.publicId || item.model;
+  return {
+    id: publicId,
+    model: item.model,
+    publicId,
+    label: item.name || item.model,
+    dynamic: true,
+    durations,
+    durationType,
+    maxImages: maxItems,
+    maxBytes: Math.min(
+      30 * 1024 * 1024,
+      Number(schema.images?.max_bytes) || 20 * 1024 * 1024,
+    ),
+    ...(Number.isFinite(schema.images?.min_edge_px)
+      ? { minImageSide: Number(schema.images.min_edge_px) }
+      : {}),
+    ...(Number.isFinite(schema.images?.max_edge_px)
+      ? { maxImageSide: Number(schema.images.max_edge_px) }
+      : {}),
+    resolutions,
+    hasResolutionField,
+    aspects,
+    maxPromptChars: 20000,
+    imagesField: "images",
+    params: { mode: "reference", count: 1, ...extraParams },
+    note: "图片参考生视频（动态同步型号）；实际费用以供应商回执为准。智能调度综合价格、成功率和耗时，故障自动切换可用渠道。",
+  };
+}
+
+/** 合并内置与动态同步的 AgentAI 图像模型列表 */
+export function agentaiImageModels(config = {}) {
+  const knownKeys = new Set(
+    AGENTAI_IMAGES.flatMap((m) => [m.id, m.model, m.publicId].filter(Boolean)),
+  );
+  const dynamic = [];
+  for (const item of config?.agentaiModels || []) {
+    if (!item || item.type !== "image" || !item.available || !item.paramSchema)
+      continue;
+    if (knownKeys.has(item.model) || knownKeys.has(item.publicId)) continue;
+    const derived = deriveAgentAiImageModel(item);
+    if (!derived || knownKeys.has(derived.id)) continue;
+    knownKeys.add(derived.id);
+    knownKeys.add(derived.model);
+    dynamic.push(derived);
+  }
+  return [...AGENTAI_IMAGES, ...dynamic];
+}
+
+/** 合并内置与动态同步的 AgentAI 视频模型列表 */
+export function agentaiVideoModels(config = {}) {
+  const knownKeys = new Set(
+    AGENTAI_VIDEOS.flatMap((m) => [m.id, m.model, m.publicId].filter(Boolean)),
+  );
+  const dynamic = [];
+  for (const item of config?.agentaiModels || []) {
+    if (!item || item.type !== "video" || !item.available || !item.paramSchema)
+      continue;
+    if (knownKeys.has(item.model) || knownKeys.has(item.publicId)) continue;
+    const derived = deriveAgentAiVideoModel(item);
+    if (!derived || knownKeys.has(derived.id)) continue;
+    knownKeys.add(derived.id);
+    knownKeys.add(derived.model);
+    dynamic.push(derived);
+  }
+  return [...AGENTAI_VIDEOS, ...dynamic];
+}
+
 const key = (config) => config.videoSecrets?.AGENTAI_API_KEY || "";
-const definitionFor = (model) =>
+const definitionFor = (model, config = {}) =>
   typeof model === "string" &&
   model.length > 0 &&
-  [...AGENTAI_IMAGES, ...AGENTAI_VIDEOS].find((item) =>
+  [...agentaiImageModels(config), ...agentaiVideoModels(config)].find((item) =>
     [item.model, item.publicId].includes(model),
   );
 const entry = (config, model) =>
@@ -181,7 +482,7 @@ const entry = (config, model) =>
 export function agentaiConfigured(config, model) {
   const item = entry(config, model);
   return (
-    !!definitionFor(model) &&
+    !!definitionFor(model, config) &&
     !!key(config) &&
     !!item?.available &&
     !!item.paramSchema
@@ -203,7 +504,7 @@ export function validateAgentAiParams(config, body) {
     schema = item?.paramSchema;
   if (!agentaiConfigured(config, body.model_id) || item.type !== body.modality)
     throw Error("AgentAI 连接或该模型目录尚未就绪，请同步目录后重试");
-  const definition = definitionFor(body.model_id);
+  const definition = definitionFor(body.model_id, config);
   if (!definition) throw Error("AgentAI 此型号尚未接入当前媒体工作流");
   if (
     typeof body.params?.prompt !== "string" ||
@@ -225,11 +526,15 @@ export function validateAgentAiParams(config, body) {
       (body.modality === "image" ? "multi-reference" : "reference")
   )
     throw Error("AgentAI 当前工作流仅支持单次生成与已适配的图片参考模式");
+  const aspectField = definition.aspectField || "aspect_ratio";
   if (
-    !definition.aspects.includes(body.params.aspect_ratio) ||
+    (body.modality === "image" &&
+      !definition.aspects.includes(body.params[aspectField])) ||
     (body.modality === "video" &&
-      (!definition.durations.includes(Number(body.params.duration)) ||
-        !definition.resolutions.includes(body.params.resolution)))
+      (!definition.aspects.includes(body.params.aspect_ratio) ||
+        !definition.durations.includes(Number(body.params.duration)) ||
+        (definition.hasResolutionField !== false &&
+          !definition.resolutions.includes(body.params.resolution))))
   )
     throw Error("AgentAI 当前工作流不支持所选画幅、时长或清晰度");
   const fields =
@@ -239,12 +544,12 @@ export function validateAgentAiParams(config, body) {
           "images",
           "mode",
           "count",
-          "aspect_ratio",
+          aspectField,
           definition.sizeField,
           "quality",
           "output_format",
           "moderation",
-        ]
+        ].filter(Boolean)
       : [
           "prompt",
           "images",
@@ -252,9 +557,9 @@ export function validateAgentAiParams(config, body) {
           "count",
           "aspect_ratio",
           "duration",
-          "resolution",
+          definition.hasResolutionField === false ? null : "resolution",
           "quality",
-        ];
+        ].filter(Boolean);
   const conditionMatches = (condition) =>
     !condition ||
     Object.entries(condition).every(
@@ -287,11 +592,11 @@ export function validateAgentAiParams(config, body) {
     if (qualityValues && !qualityValues.includes(value))
       throw Error(`AgentAI 当前质量档位不支持 ${name}`);
     if (name === "images") {
-      const limit = Math.min(
-        definition.maxImages,
-        rule.max_items_by_mode?.[body.params.mode] ?? rule.max_items ?? 0,
-        rule.max_items_by_quality?.[params.quality] ?? rule.max_items ?? 0,
-      );
+      const modeLimit =
+        rule.max_items_by_mode?.[body.params.mode] ?? rule.max_items ?? definition.maxImages;
+      const qualityLimit =
+        rule.max_items_by_quality?.[params.quality] ?? rule.max_items ?? modeLimit;
+      const limit = Math.min(definition.maxImages, modeLimit, qualityLimit);
       if (!Array.isArray(value) || value.length < 2 || value.length > limit)
         throw Error(`AgentAI 当前工作流参考图须为2～${limit}张，不会静默丢弃`);
     }
@@ -340,7 +645,7 @@ export async function agentaiJson(config, path, body, feature) {
   return result;
 }
 export async function uploadAgentAiImages(config, model, sources) {
-  const definition = definitionFor(model);
+  const definition = definitionFor(model, config);
   if (!definition || !agentaiConfigured(config, model))
     throw Error("AgentAI 图片上传配置不可用");
   const rule = entry(config, model).paramSchema.images;

@@ -240,6 +240,78 @@ export function AiModelManagementPage({
   });
   const refresh = () =>
     client.invalidateQueries({ queryKey: ["ai-model-management"] });
+  const syncAllModels = async () => {
+    setBusy("__sync_all__");
+    try {
+      const res = (
+        await api(
+          "/ai-model-management/smart/sync-all",
+          "POST",
+          {},
+          undefined,
+          { readTimeoutMs: 90000 },
+        )
+      ).data as {
+        agentai: {
+          attempted: boolean;
+          ok: boolean;
+          modelCount: number;
+          error: string | null;
+        };
+        stations: Array<{
+          id: string;
+          name: string;
+          ok: boolean;
+          modelCount: number;
+          error: string | null;
+        }>;
+      };
+      await Promise.all([
+        refresh(),
+        client.invalidateQueries({ queryKey: ["smart-models"] }),
+        client.invalidateQueries({ queryKey: ["agentai-settings"] }),
+        client.invalidateQueries({ queryKey: ["assistant-capabilities"] }),
+        client.invalidateQueries({ queryKey: ["employee-catalog"] }),
+      ]);
+      const totalSources =
+        (res.agentai.attempted ? 1 : 0) + res.stations.length;
+      if (!totalSources) {
+        message.warning("尚未启用任何中转站或 AgentAI 连接，请先接入或启用");
+        return;
+      }
+      const okSources =
+        (res.agentai.attempted && res.agentai.ok ? 1 : 0) +
+        res.stations.filter((s) => s.ok).length;
+      const failed = [
+        ...(res.agentai.attempted && !res.agentai.ok
+          ? [`AgentAI（${res.agentai.error || "同步失败"}）`]
+          : []),
+        ...res.stations
+          .filter((s) => !s.ok)
+          .map((s) => `${s.name}（${s.error || "同步失败"}）`),
+      ];
+      const totalModels =
+        (res.agentai.ok ? res.agentai.modelCount : 0) +
+        res.stations.reduce((sum, s) => sum + (s.ok ? s.modelCount : 0), 0);
+      if (failed.length && !okSources) {
+        message.error(`模型目录同步失败：${failed.join("；")}`);
+        return;
+      }
+      if (failed.length) {
+        message.warning(
+          `已同步 ${okSources}/${totalSources} 个来源（共 ${totalModels} 个模型），部分失败：${failed.join("；")}`,
+        );
+        return;
+      }
+      message.success(
+        `已一键更新全部 ${okSources} 个已启用来源的目录（共 ${totalModels} 个模型）`,
+      );
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setBusy(undefined);
+    }
+  };
   const data = q.data;
   const all = data?.features || [];
   const items = all.filter(
@@ -297,6 +369,14 @@ export function AiModelManagementPage({
               onClick={() => setDrawer("smart")}
             >
               智选与连接配置
+            </Button>
+            <Button
+              icon={<ReloadOutlined />}
+              loading={busy === "__sync_all__"}
+              disabled={!!busy}
+              onClick={() => void syncAllModels()}
+            >
+              一键更新全部模型
             </Button>
             <Button
               icon={<ReloadOutlined />}

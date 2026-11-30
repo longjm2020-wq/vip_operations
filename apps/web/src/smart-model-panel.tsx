@@ -232,6 +232,71 @@ function SmartModelBody({
     savePolicy(next);
   };
 
+  const syncAllCatalogs = () =>
+    void runAction(
+      "sync-all",
+      async () => {
+        const res = (
+          await api(
+            "/ai-model-management/smart/sync-all",
+            "POST",
+            {},
+            undefined,
+            { readTimeoutMs: 90000 },
+          )
+        ).data as {
+          agentai: {
+            attempted: boolean;
+            ok: boolean;
+            modelCount: number;
+            error: string | null;
+          };
+          stations: Array<{
+            id: string;
+            name: string;
+            ok: boolean;
+            modelCount: number;
+            error: string | null;
+          }>;
+          overview: SmartModelsOverview;
+        };
+        const totalSources =
+          (res.agentai.attempted ? 1 : 0) + res.stations.length;
+        if (!totalSources) {
+          message.warning("尚未启用任何中转站或 AgentAI 连接，请先接入或启用");
+          return;
+        }
+        const okSources =
+          (res.agentai.attempted && res.agentai.ok ? 1 : 0) +
+          res.stations.filter((s) => s.ok).length;
+        const failed = [
+          ...(res.agentai.attempted && !res.agentai.ok
+            ? [`AgentAI（${res.agentai.error || "同步失败"}）`]
+            : []),
+          ...res.stations
+            .filter((s) => !s.ok)
+            .map((s) => `${s.name}（${s.error || "同步失败"}）`),
+        ];
+        const totalModels =
+          (res.agentai.ok ? res.agentai.modelCount : 0) +
+          res.stations.reduce((sum, s) => sum + (s.ok ? s.modelCount : 0), 0);
+        if (failed.length && !okSources) {
+          message.error(`模型目录同步失败：${failed.join("；")}`);
+          return;
+        }
+        if (failed.length) {
+          message.warning(
+            `已同步 ${okSources}/${totalSources} 个来源（共 ${totalModels} 个模型），部分失败：${failed.join("；")}`,
+          );
+          return;
+        }
+        message.success(
+          `已一键更新全部 ${okSources} 个已启用来源的目录（共 ${totalModels} 个模型）与智选评分`,
+        );
+      },
+      "",
+    );
+
   const applyAllocations = () =>
     void runAction(
       "apply",
@@ -289,6 +354,18 @@ function SmartModelBody({
         icon={<ThunderboltOutlined />}
         message={`智选模型 · 已优选 ${data.summary.activeChannels} 个高价值渠道，自动屏蔽 ${data.summary.shieldedChannels} 个低分渠道`}
         description="按稳定、价格、速度、质量 4 个维度综合评分；综合评估不达标或连续失败渠道会自动屏蔽，工作台 AI 员工（编排、执行、修图、视频）在自动模式下实时按角色匹配最佳模型。"
+        action={
+          <Button
+            type="primary"
+            size="small"
+            icon={<ReloadOutlined />}
+            loading={busy === "sync-all"}
+            disabled={!!busy}
+            onClick={syncAllCatalogs}
+          >
+            一键更新全部模型
+          </Button>
+        }
       />
 
       {/* 1. Relay station quick connector */}

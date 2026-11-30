@@ -122,18 +122,26 @@ export const agentaiAllowedModels = [
   },
 ] as const;
 
+const safeDynamicModelPattern = /^[a-zA-Z0-9][a-zA-Z0-9._:@/-]{0,119}$/;
+
+/** 规范化 AgentAI 模型 ID：内置精选优先映射为标准名，其余合规动态 ID 原样保留 */
 export function canonicalAgentAiModel(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
-  const id = value.replace(/^agentai\//, "");
-  return agentaiAllowedModels.find((m) => m.model === id || m.publicId === id)
-    ?.model;
+  const id = value.replace(/^agentai\//, "").trim();
+  if (!id || id.includes("://") || id.includes("..")) return undefined;
+  const matched = agentaiAllowedModels.find(
+    (m) => m.model === id || m.publicId === id,
+  );
+  if (matched) return matched.model;
+  return safeDynamicModelPattern.test(id) ? id : undefined;
 }
+
+/** 校验 AgentAI 模型是否允许接入：音频仍限定已适配型号，聊天/图片/视频允许动态同步目录 */
 export function isAllowedAgentAiModel(value: unknown, type?: string): boolean {
   const id = canonicalAgentAiModel(value);
-  return (
-    !!id &&
-    agentaiAllowedModels.some(
-      (m) => m.model === id && (!type || m.type === type),
-    )
-  );
+  if (!id) return false;
+  if (type === "audio") {
+    return agentaiAllowedModels.some((m) => m.model === id && m.type === "audio");
+  }
+  return true;
 }

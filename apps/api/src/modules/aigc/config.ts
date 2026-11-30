@@ -402,10 +402,10 @@ export async function engineConfig() {
     agentaiModels:
       agentai?.catalog_at && Array.isArray(agentai.model_catalog)
         ? agentai.model_catalog.filter(
-            (model: { model?: unknown; type?: unknown }) =>
+            (model: { model?: unknown; type?: unknown; available?: unknown }) =>
               typeof model.model === "string" &&
-              typeof model.type === "string" &&
-              isAllowedAgentAiModel(model.model, model.type),
+              (model.type === "image" || model.type === "video") &&
+              model.available === true,
           )
         : [],
     opentalkingApiKey: secrets.OPENTALKING_GATEWAY_KEY || "",

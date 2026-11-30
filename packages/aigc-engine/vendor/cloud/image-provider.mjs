@@ -2,6 +2,7 @@ import { fail } from "./access.mjs";
 import {
   AGENTAI_ORIGIN,
   AGENTAI_IMAGES,
+  agentaiImageModels,
   agentaiConfigured,
   prepareAgentAi,
   submitAgentAi,
@@ -11,67 +12,132 @@ import {
 export const IMAGE_MODELS = AGENTAI_IMAGES;
 export const DEFAULT_IMAGE_MODEL = "agentai-gt-image-2.6-sunburst";
 
-export function imageModelAvailable(id) {
-  return IMAGE_MODELS.some((model) => model.id === id);
+export function imageModelAvailable(id, config = {}) {
+  return agentaiImageModels(config).some((model) => model.id === id);
 }
 
 export function defaultImageModel(config = {}) {
-  if (imageModelAvailable(config.keyframeImageModel))
+  if (imageModelAvailable(config.keyframeImageModel, config))
     return config.keyframeImageModel;
+  const models = agentaiImageModels(config);
   const candidates = [
     DEFAULT_IMAGE_MODEL,
-    ...IMAGE_MODELS.map((model) => model.id),
+    ...models.map((model) => model.id),
   ];
   return (
-    candidates.find((id) =>
-      agentaiConfigured(config, imageModel({ model: id }).providerModel),
-    ) ?? DEFAULT_IMAGE_MODEL
+    candidates.find((id) => {
+      const m = models.find((item) => item.id === id);
+      return m && agentaiConfigured(config, m.providerModel);
+    }) ?? DEFAULT_IMAGE_MODEL
   );
 }
 
-export function imageModel(route = {}) {
-  const model = IMAGE_MODELS.find(
+export function imageModel(route = {}, config = {}) {
+  const model = agentaiImageModels(config).find(
     (item) => item.id === (route.model || DEFAULT_IMAGE_MODEL),
   );
-  if (!model) fail("原图片模型已下线，请选择当前 AgentAI 图像模型", 409);
-  return model;
+  if (model) return model;
+  if (
+    route?.protocol === "agentai-image" &&
+    route.providerModel &&
+    Array.isArray(route.aspects) &&
+    Number.isInteger(route.maxImages)
+  ) {
+    return {
+      id: route.model,
+      providerModel: route.providerModel,
+      label: route.label || "AgentAI 图片",
+      detail: route.detail || "多图融合 · 实际费用以AgentAI回执为准",
+      aspectField: route.aspectField || "aspect_ratio",
+      sizeField: route.sizeField ?? null,
+      preset: route.preset || "default",
+      aspects: route.aspects,
+      maxImages: route.maxImages,
+      quality: route.quality,
+      outputFormat: route.outputFormat,
+      dynamic: true,
+    };
+  }
+  fail("原图片模型已下线，请选择当前 AgentAI 图像模型", 409);
 }
 
 export function keyframeImageRoute(config, selection) {
-  const model = imageModel({
-    model: selection?.modelId || defaultImageModel(config),
-  });
+  const model = imageModel(
+    {
+      model: selection?.modelId || defaultImageModel(config),
+    },
+    config,
+  );
   return {
     id: "keyframe-image",
-    label: "AgentAI 图片",
+    label: model.dynamic ? model.label : "AgentAI 图片",
     protocol: "agentai-image",
     baseUrl: AGENTAI_ORIGIN,
     keyEnv: "AGENTAI_API_KEY",
     model: model.id,
     providerModel: model.providerModel,
     preset: model.preset,
+    ...(model.dynamic
+      ? {
+          dynamic: true,
+          detail: model.detail,
+          aspectField: model.aspectField || "aspect_ratio",
+          sizeField: model.sizeField ?? null,
+          aspects: model.aspects,
+          maxImages: model.maxImages,
+          ...(model.quality ? { quality: model.quality } : {}),
+          ...(model.outputFormat ? { outputFormat: model.outputFormat } : {}),
+        }
+      : {}),
   };
 }
 
-function routeModel(route) {
-  const model = IMAGE_MODELS.find((item) => item.id === route?.model);
-  return route?.protocol === "agentai-image" &&
-    route.baseUrl === AGENTAI_ORIGIN &&
-    route.keyEnv === "AGENTAI_API_KEY" &&
-    route.providerModel === model?.providerModel
-    ? model
-    : undefined;
+function routeModel(route, config = {}) {
+  if (
+    route?.protocol !== "agentai-image" ||
+    route.baseUrl !== AGENTAI_ORIGIN ||
+    route.keyEnv !== "AGENTAI_API_KEY"
+  )
+    return undefined;
+  const model = agentaiImageModels(config).find(
+    (item) => item.id === route?.model,
+  );
+  if (model) {
+    return route.providerModel === model.providerModel ? model : undefined;
+  }
+  if (
+    route.dynamic &&
+    route.providerModel &&
+    Array.isArray(route.aspects) &&
+    Number.isInteger(route.maxImages)
+  ) {
+    return {
+      id: route.model,
+      providerModel: route.providerModel,
+      label: route.label || "AgentAI 图片",
+      detail: route.detail || "",
+      aspectField: route.aspectField || "aspect_ratio",
+      sizeField: route.sizeField ?? null,
+      preset: route.preset || "default",
+      aspects: route.aspects,
+      maxImages: route.maxImages,
+      quality: route.quality,
+      outputFormat: route.outputFormat,
+      dynamic: true,
+    };
+  }
+  return undefined;
 }
 
-function requireRoute(route) {
-  const model = routeModel(route);
+function requireRoute(route, config = {}) {
+  const model = routeModel(route, config);
   if (!model)
     fail("原图片服务已下线或连接已变化，请核对原任务后再选当前模型", 409);
   return model;
 }
 
-export function imageRouteAvailable(route) {
-  return Boolean(routeModel(route));
+export function imageRouteAvailable(route, config = {}) {
+  return Boolean(routeModel(route, config));
 }
 
 export function assertImageSelection(_user, route) {
@@ -88,12 +154,12 @@ export function assertImageAccess(data, userId, route) {
 }
 
 export function imageRouteConfigured(config, route) {
-  const model = routeModel(route);
+  const model = routeModel(route, config);
   return Boolean(model && agentaiConfigured(config, model.providerModel));
 }
 
 export function imageCatalog(config) {
-  const models = IMAGE_MODELS.map(({ adapter, ...model }) => ({
+  const models = agentaiImageModels(config).map(({ adapter, ...model }) => ({
     ...model,
     configured: agentaiConfigured(config, model.providerModel),
     priceKey: `keyframe/${model.id}/${model.preset}`,
@@ -131,6 +197,7 @@ export function keyframeImageBody(route, { prompt, images, aspectRatio }) {
     );
   if (!model.aspects.includes(aspectRatio))
     throw new Error("关键帧画幅不受当前图片服务支持");
+  const aspectField = model.aspectField || "aspect_ratio";
   return {
     model_id: model.providerModel,
     modality: "image",
@@ -140,27 +207,39 @@ export function keyframeImageBody(route, { prompt, images, aspectRatio }) {
       images,
       mode: "multi-reference",
       count: 1,
-      aspect_ratio: aspectRatio,
-      [model.sizeField]: "2K",
-      ...(model.quality
-        ? { quality: model.quality, output_format: "png", moderation: "auto" }
+      [aspectField]: aspectRatio,
+      ...(model.sizeField && model.preset && model.preset !== "default"
+        ? { [model.sizeField]: model.preset }
         : {}),
+      ...(model.quality && !model.dynamic
+        ? { quality: model.quality, output_format: "png", moderation: "auto" }
+        : {
+            ...(model.quality ? { quality: model.quality } : {}),
+            ...(model.outputFormat
+              ? { output_format: model.outputFormat }
+              : {}),
+          }),
     },
   };
 }
 
 export async function dryRunKeyframe(config, route, body) {
-  requireRoute(route);
+  requireRoute(route, config);
   Object.assign(body, await prepareAgentAi(config, body));
 }
 
 export async function submitKeyframe(config, route, body) {
-  const model = requireRoute(route);
+  const model = requireRoute(route, config);
   if (body.model_id !== model.providerModel)
     fail("图片参数与任务绑定模型不同，请重新确认");
   return submitAgentAi(config, body);
 }
 
 export async function pollKeyframe(config, route, id) {
-  return pollAgentAi(config, requireRoute(route).providerModel, "image", id);
+  return pollAgentAi(
+    config,
+    requireRoute(route, config).providerModel,
+    "image",
+    id,
+  );
 }

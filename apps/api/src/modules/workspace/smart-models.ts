@@ -51,6 +51,7 @@ import {
   agentaiReady,
   normalizeAgentAiPrices,
   readAgentAiConnection,
+  syncAgentAiModels,
 } from "./agentai-connection.js";
 import type { AgentInternalImageModel, AgentInternalModel } from "./agent-models.js";
 
@@ -1528,4 +1529,92 @@ export function smartRankVideoModels<T extends { info: { model: string; id: stri
     m.info.model,
     m.info.id,
   ]);
+}
+
+/** 一键同步独立 AgentAI 连接与全部已启用算力中转站的模型目录和价格，并返回最新智选总览 */
+export async function syncAllModelCatalogs(c: Context) {
+  requireAIConfiguration(c);
+
+  const agentaiResult: {
+    attempted: boolean;
+    ok: boolean;
+    modelCount: number;
+    error: string | null;
+  } = { attempted: false, ok: false, modelCount: 0, error: null };
+
+  const agentaiConn = await readAgentAiConnection().catch(() => undefined);
+  if (
+    encryptionReady() &&
+    agentaiConn?.enabled &&
+    agentaiConn.api_key_encrypted
+  ) {
+    agentaiResult.attempted = true;
+    try {
+      const status = await syncAgentAiModels(c);
+      agentaiResult.ok = true;
+      agentaiResult.modelCount = Array.isArray(status.models)
+        ? status.models.length
+        : 0;
+    } catch (err) {
+      agentaiResult.error = safeText(
+        (err as Error)?.message || "AgentAI 目录同步失败",
+        200,
+      );
+    }
+  }
+
+  const enabledStations = await rows(
+    db,
+    `SELECT id, name FROM public.ai_relay_stations
+     WHERE enabled=true AND api_key_encrypted IS NOT NULL
+     ORDER BY created_at ASC`,
+  );
+  const stationResults: Array<{
+    id: string;
+    name: string;
+    ok: boolean;
+    modelCount: number;
+    error: string | null;
+  }> = [];
+
+  for (const st of enabledStations) {
+    const id = String(st.id);
+    const name = String(st.name || id);
+    if (!encryptionReady()) {
+      stationResults.push({
+        id,
+        name,
+        ok: false,
+        modelCount: 0,
+        error: "服务器尚未配置凭据加密密钥",
+      });
+      continue;
+    }
+    try {
+      const synced = await syncRelayStation(c, id);
+      stationResults.push({
+        id,
+        name,
+        ok: true,
+        modelCount: synced.modelCount,
+        error: null,
+      });
+    } catch (err) {
+      stationResults.push({
+        id,
+        name,
+        ok: false,
+        modelCount: 0,
+        error: safeText((err as Error)?.message || "中转站同步失败", 200),
+      });
+    }
+  }
+
+  const overview = await readSmartModelsOverview(c);
+  return {
+    syncedAt: new Date().toISOString(),
+    agentai: agentaiResult,
+    stations: stationResults,
+    overview,
+  };
 }

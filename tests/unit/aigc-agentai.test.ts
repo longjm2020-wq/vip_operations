@@ -625,3 +625,100 @@ it("handles failed/expired/malformed task states without generation retry or inv
   await expect(pollVideo(cfg, route, "task")).rejects.toThrow(/HTTPS/);
   expect(spy.mock.calls.every(([, init]) => init.method === "GET")).toBe(true);
 });
+
+it("dynamically adapts newly synced AgentAI multi-reference image and video models while filtering incompatible tool models", async () => {
+  const cfg = config();
+  cfg.agentaiModels.push(
+    {
+      model: "doubao-seedream-5-5",
+      publicId: "doubao-seedream-5-5",
+      name: "豆包 Seedream 5.5",
+      type: "image",
+      available: true,
+      paramSchema: {
+        mode: { enum: ["text-to-image", "image-edit", "multi-reference"] },
+        images: { max_items: 10 },
+        size: { enum: ["1:1", "9:16", "16:9"] },
+        resolution: { enum: ["2k"] },
+        count: { type: "int", min: 1, max: 10, default: 1 },
+      },
+    },
+    {
+      model: "omni-flash-1-2",
+      publicId: "gm-omni-flash-1-2",
+      name: "Omni Flash 1.2",
+      type: "video",
+      available: true,
+      paramSchema: {
+        mode: { enum: ["text-to-video", "first-frame", "reference"] },
+        images: { max_items: 10 },
+        duration: { enum: [5, 8, 10] },
+        aspect_ratio: { enum: ["16:9", "9:16"] },
+        resolution: { enum: ["720p", "1080p"] },
+        count: { type: "int", min: 1, max: 4, default: 1 },
+      },
+    },
+    {
+      model: "video-desubtitle",
+      publicId: "video-desubtitle",
+      name: "视频去字幕",
+      type: "video",
+      available: true,
+      paramSchema: {
+        mode: { enum: [] },
+      },
+    },
+  );
+
+  const imagesCat = imageCatalog(cfg);
+  const dynamicImg = imagesCat.models.find(
+    (m: any) => m.id === "agentai-doubao-seedream-5-5",
+  );
+  expect(dynamicImg).toMatchObject({
+    configured: true,
+    aspectField: "size",
+    sizeField: "resolution",
+    preset: "2k",
+    maxImages: 10,
+  });
+
+  const videosCat = videoCatalog(cfg)[0].models;
+  expect(videosCat.some((m: any) => m.id === "gm-omni-flash-1-2")).toBe(true);
+  expect(videosCat.some((m: any) => m.id === "video-desubtitle")).toBe(false);
+
+  const spy = stubProtocol({ task_id: "dynamic-task-1" });
+  const imgRoute = keyframeImageRoute(cfg, {
+    modelId: "agentai-doubao-seedream-5-5",
+  });
+  const imgBody = keyframeImageBody(imgRoute, {
+    prompt: input().prompt,
+    images,
+    aspectRatio: "9:16",
+  });
+  expect(imgBody.params).toMatchObject({
+    mode: "multi-reference",
+    size: "9:16",
+    resolution: "2k",
+    count: 1,
+  });
+  await dryRunKeyframe(cfg, imgRoute, imgBody);
+  expect(await submitKeyframe(cfg, imgRoute, imgBody)).toBe("dynamic-task-1");
+
+  const videoRoute = selectVideoRoute(cfg, {
+    providerId: "agentai",
+    modelId: "gm-omni-flash-1-2",
+    resolution: "720p",
+  });
+  const videoInput = { ...input(8), aspectRatio: "9:16" };
+  const preflight = await preflightAgentAiVideo(cfg, videoRoute, videoInput);
+  expect(preflight.request.params).toMatchObject({
+    mode: "reference",
+    duration: 8,
+    resolution: "720p",
+    aspect_ratio: "9:16",
+  });
+  expect(await submitVideo(cfg, videoRoute, videoInput, preflight)).toBe(
+    "dynamic-task-1",
+  );
+  expect(spy).toHaveBeenCalledTimes(4);
+});
