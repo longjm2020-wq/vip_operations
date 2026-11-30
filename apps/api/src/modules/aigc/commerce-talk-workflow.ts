@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createWriteStream } from "node:fs";
+import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import Busboy from "busboy";
@@ -28,6 +29,7 @@ import {
   // @ts-expect-error 复用内部 ESM 模块（无独立 d.mts）
 } from "../../../../../packages/aigc-engine/vendor/cloud/video-providers.mjs";
 import { bailianCommerceVoiceModels } from "../../../../../packages/contracts/src/bailian-commerce-voice.js";
+import { bailianChatModel } from "../../../../../packages/contracts/src/bailian-chat.js";
 import {
   advanceWorkflowInputSchema,
   aiEditWorkflowInputSchema,
@@ -75,6 +77,19 @@ import {
   sanitizeAiPostEditResponse,
 } from "../workspace/workflow-post-edit.js";
 import { listRelayStations } from "../workspace/smart-models.js";
+import {
+  bailianChatConnection,
+  bailianChatEndpoint,
+  bailianChatReady,
+} from "../workspace/bailian-chat.js";
+import {
+  classifyWorkflowLlmFailure,
+  executeWithWorkflowLlmFallback,
+  isLikelyVisionModel,
+  WorkflowLlmCallError,
+  type WorkflowLlmCandidate,
+  type WorkflowLlmRoutedResult,
+} from "./workflow-llm-router.js";
 import { commerceFalConfigured } from "./commerce-fal.js";
 import {
   commercePresenterOptions,
@@ -94,6 +109,114 @@ import { downloadPublicReference } from "./public-reference-download.js";
 const workflowPrefix = "/api/v1/aigc/commerce-video/workflows";
 const assetUrl = (assetId?: string) =>
   assetId ? `/api/v1/aigc/assets/${assetId}` : undefined;
+
+export interface WorkflowAssetTransfer {
+  presignPut: (
+    assetId: string,
+    mime: string,
+    size: number,
+  ) => Promise<{ uploadUrl: string; objectKey: string } | undefined>;
+  verifyUploaded: (
+    assetId: string,
+    expectedSize: number,
+  ) => Promise<{ size: number; objectKey: string }>;
+}
+
+const allowedWorkflowUploadSlots = new Set([
+  "referenceVideo",
+  "character",
+  "prop",
+  "scene",
+  "garment",
+  "storyboard",
+  "cozyclayProject",
+  "greybox",
+  "firstFrame",
+  "lastFrame",
+]);
+
+/** 将已入库的媒体资产绑定到指定工作流槽位并持久化更新 */
+async function bindWorkflowAssetSlot(
+  workflow: Row,
+  asset: { path: string; name: string },
+  slot: string,
+  label: string,
+  shotId: string,
+  note?: string,
+  cozyclayMeta?: ReturnType<typeof inspectCozyClayProject>,
+) {
+  const assetsConfig = {
+    ...(workflow.assets_config || {}),
+  } as WorkflowAssetsConfig;
+  const shots = ([...(workflow.shots || [])] as WorkflowShot[]);
+  const cozyclayState = {
+    ...(workflow.cozyclay_state || {}),
+  } as WorkflowCozyClayState;
+  let referenceAssetId = workflow.reference_asset_id as string | null;
+
+  if (slot === "referenceVideo") {
+    referenceAssetId = asset.path;
+  } else if (
+    slot === "character" ||
+    slot === "prop" ||
+    slot === "scene" ||
+    slot === "garment"
+  ) {
+    const key =
+      slot === "character"
+        ? "characters"
+        : slot === "prop"
+          ? "props"
+          : slot === "scene"
+            ? "scenes"
+            : "garments";
+    const list = Array.isArray(assetsConfig[key]) ? [...assetsConfig[key]] : [];
+    list.push({
+      id: randomUUID(),
+      name: label,
+      assetId: asset.path,
+      note: note || undefined,
+    });
+    assetsConfig[key] = list;
+  } else if (slot === "cozyclayProject" && cozyclayMeta) {
+    cozyclayState.importedProjectAssetId = asset.path;
+    cozyclayState.importedProjectName = cozyclayMeta.name;
+    cozyclayState.importedShots = cozyclayMeta.shots;
+    cozyclayState.skipped = false;
+  } else if (
+    shotId &&
+    ["storyboard", "greybox", "firstFrame", "lastFrame"].includes(slot)
+  ) {
+    const idx = shots.findIndex((s) => s.id === shotId);
+    if (idx < 0) fail("SHOT_NOT_FOUND", "找不到对应分镜", 404);
+    const patch: Partial<WorkflowShot> =
+      slot === "storyboard"
+        ? { storyboardAssetId: asset.path }
+        : slot === "greybox"
+          ? { greyboxAssetId: asset.path, type: "previs_video" }
+          : slot === "firstFrame"
+            ? { firstFrameAssetId: asset.path }
+            : { lastFrameAssetId: asset.path };
+    shots[idx] = { ...shots[idx], ...patch };
+  }
+
+  const updated = await one(
+    db,
+    `UPDATE public.commerce_talk_workflows
+     SET reference_asset_id=$2::uuid, assets_config=$3::jsonb, shots=$4::jsonb,
+         cozyclay_state=$5::jsonb, revision=revision+1, updated_at=now()
+     WHERE id=$1::uuid RETURNING *`,
+    workflow.id,
+    referenceAssetId,
+    JSON.stringify(assetsConfig),
+    JSON.stringify(shots),
+    JSON.stringify(cozyclayState),
+  );
+  return {
+    asset: { id: asset.path, name: asset.name, url: assetUrl(asset.path) },
+    workflow: workflowView(updated!),
+  };
+}
 
 /** 将工作流 ID 与分镜 ID 稳定派生为确定性 UUID，保证对口型/配音幂等 */
 function deterministicUuid(seed: string): string {
@@ -191,15 +314,16 @@ async function ownedWorkflow(actor: Actor, workflowId: string) {
 
 /** 汇总全环节可选模型目录（拆解/脚本、分镜图、克隆语音、对口型、视频生成含 Magi-2 动态探测） */
 export async function workflowCatalog(studio: Studio, actor: Actor) {
-  const [presenterOptions, relayStations] = await Promise.all([
+  const [presenterOptions, relayStations, bailianChat] = await Promise.all([
     commercePresenterOptions(studio, actor),
     listRelayStations().catch(() => []),
+    bailianChatConnection().catch(() => undefined),
   ]);
   const openrouterReady = Boolean(studio.config.openrouterApiKey);
   const agentaiKey = Boolean(studio.config.videoSecrets?.AGENTAI_API_KEY);
   const falReady = commerceFalConfigured(studio);
 
-  // 1. 拆解与分镜脚本模型目录（OpenRouter 强模型 + AgentAI + 中转站）
+  // 1. 拆解与分镜脚本模型目录（OpenRouter 强模型 + AgentAI + 中转站 + 百炼）
   const scriptModels: Array<{
     id: string;
     label: string;
@@ -239,6 +363,16 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
         });
       }
     }
+  }
+
+  if (bailianChat && bailianChatReady(bailianChat)) {
+    scriptModels.push({
+      id: `bailian|${bailianChatModel}`,
+      label: "DeepSeek V4.1 Flash（阿里云百炼）",
+      provider: "bailian",
+      configured: true,
+      description: "通过已验证的阿里云百炼对话连接执行",
+    });
   }
 
   // 2. 分镜图生成模型目录
@@ -351,6 +485,10 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
     note: magi2VideoModelSpec.note,
   });
 
+  const firstConfiguredScript = scriptModels.find((m) => m.configured)?.id;
+  const firstConfiguredVision = scriptModels.find(
+    (m) => m.configured && isLikelyVisionModel(m.id),
+  )?.id;
   const characters = await listDigitalHumanCharacters(actor).catch(() => []);
   return {
     scriptModels,
@@ -363,8 +501,12 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
     bailian: presenterOptions.bailian,
     characters,
     defaults: {
-      deconstructModel: "openrouter|google/gemini-4-neon",
-      scriptModel: "openrouter|openai/gpt-6.2-astra",
+      deconstructModel:
+        firstConfiguredVision ||
+        firstConfiguredScript ||
+        "openrouter|google/gemini-4-neon",
+      scriptModel:
+        firstConfiguredScript || "openrouter|openai/gpt-6.2-astra",
       storyboardImageModel: imgCat.defaultModelId,
       voiceModel: bailianCommerceVoiceModels[0].id,
       lipSyncModel: "fal-minimax-h3-max-lip-sync",
@@ -390,83 +532,212 @@ async function readRelayStationSecret(stationId: string) {
   };
 }
 
-/** 统一调用已配置的多模态/文本大模型（OpenRouter / AgentAI / 中转站） */
+/** 收集工作流当前全部已连接且可用的大模型候选（OpenRouter / AgentAI / 中转站 / 阿里云百炼） */
+async function collectWorkflowLlmCandidates(
+  studio: Studio,
+  preferredSpec: string | undefined,
+): Promise<WorkflowLlmCandidate[]> {
+  const candidates: WorkflowLlmCandidate[] = [];
+  const openrouterKey = studio.config.openrouterApiKey;
+  const openrouterEndpoint = `${studio.config.openrouterBaseUrl || "https://openrouter.ai/api/v1"}/chat/completions`;
+  if (openrouterKey) {
+    const preferredOpenrouterModel =
+      preferredSpec?.startsWith("openrouter|")
+        ? preferredSpec.slice("openrouter|".length).trim()
+        : "";
+    const openrouterModels = [
+      ...(preferredOpenrouterModel ? [preferredOpenrouterModel] : []),
+      "google/gemini-4-neon",
+      "openai/gpt-6.2-astra",
+      studio.config.openrouterModel || "openai/gpt-6.1-sol",
+    ];
+    for (const modelId of new Set(openrouterModels.filter(Boolean))) {
+      candidates.push({
+        spec: `openrouter|${modelId}`,
+        providerKey: "openrouter",
+        provider: "openrouter",
+        modelId,
+        label: `${modelId}（OpenRouter）`,
+        endpoint: openrouterEndpoint,
+        apiKey: openrouterKey,
+        visionLikely: isLikelyVisionModel(modelId),
+      });
+    }
+  }
+
+  const agentaiKey = studio.config.videoSecrets?.AGENTAI_API_KEY;
+  if (agentaiKey) {
+    for (const m of (studio.config.agentaiModels || []) as Array<Record<string, any>>) {
+      if (m.type === "chat" && m.available && typeof m.model === "string") {
+        candidates.push({
+          spec: `agentai|${m.model}`,
+          providerKey: "agentai",
+          provider: "agentai",
+          modelId: m.model,
+          label: `${m.name || m.model}（AgentAI）`,
+          endpoint: "https://agentai.token6688.com/v1/chat/completions",
+          apiKey: agentaiKey,
+          visionLikely: isLikelyVisionModel(m.model),
+        });
+      }
+    }
+  }
+
+  const [stations, bailian] = await Promise.all([
+    listRelayStations().catch(() => []),
+    bailianChatConnection().catch(() => undefined),
+  ]);
+
+  for (const station of stations) {
+    if (!station.enabled || !station.apiKeyConfigured) continue;
+    const secret = await readRelayStationSecret(station.id).catch(() => undefined);
+    if (!secret) continue;
+    for (const m of (station.models || []).slice(0, 12)) {
+      if (m.category === "chat" && m.available) {
+        candidates.push({
+          spec: `relay:${station.id}|${m.model}`,
+          providerKey: `relay:${station.id}`,
+          provider: "relay",
+          modelId: m.model,
+          label: `${m.name || m.model}（${station.name}）`,
+          endpoint: `${secret.baseUrl}/chat/completions`,
+          apiKey: secret.apiKey,
+          visionLikely: isLikelyVisionModel(m.model),
+        });
+      }
+    }
+  }
+
+  if (bailian && bailianChatReady(bailian)) {
+    candidates.push({
+      spec: `bailian|${bailianChatModel}`,
+      providerKey: "bailian",
+      provider: "bailian",
+      modelId: bailianChatModel,
+      label: "DeepSeek V4.1 Flash（阿里云百炼）",
+      endpoint: bailianChatEndpoint(String(bailian.workspace_id)),
+      apiKey: decryptSecret(String(bailian.api_key_encrypted)),
+      visionLikely: false,
+    });
+  }
+
+  return candidates;
+}
+
+/** 统一调用已配置的多模态/文本大模型，遇到无余额（HTTP 402）或渠道不可用时自动路由至可用模型 */
+async function callWorkflowLlmWithMeta(
+  studio: Studio,
+  modelSpec: string | undefined,
+  systemPrompt: string,
+  userContent: string | Array<Record<string, unknown>>,
+): Promise<WorkflowLlmRoutedResult<Record<string, unknown>>> {
+  const preferredSpec =
+    (modelSpec || "").trim() ||
+    `openrouter|${studio.config.openrouterModel || "openai/gpt-6.1-sol"}`;
+  const candidates = await collectWorkflowLlmCandidates(studio, preferredSpec);
+  const needsVision =
+    Array.isArray(userContent) &&
+    userContent.some((part) => part?.type === "image_url");
+
+  return executeWithWorkflowLlmFallback(
+    candidates,
+    preferredSpec,
+    needsVision,
+    async (candidate) => {
+      const sendRequest = async (useResponseFormat: boolean) => {
+        const payload: Record<string, unknown> = {
+          model: candidate.modelId,
+          max_tokens: 4000,
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: userContent },
+          ],
+        };
+        if (useResponseFormat) {
+          payload.response_format = { type: "json_object" };
+        }
+        return aiFetch("aigc_commerce_script", candidate.endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${candidate.apiKey}`,
+            "Content-Type": "application/json",
+          },
+          signal: AbortSignal.timeout(120_000),
+          body: JSON.stringify(payload),
+        });
+      };
+
+      let response = await sendRequest(true);
+      let errBody = "";
+      if (!response.ok) {
+        errBody = (await response.text().catch(() => "")).slice(0, 600);
+        if (
+          response.status === 400 &&
+          /response_format|json_object/i.test(errBody)
+        ) {
+          response = await sendRequest(false);
+          if (!response.ok) {
+            errBody = (await response.text().catch(() => "")).slice(0, 600);
+          }
+        }
+      }
+
+      if (!response.ok) {
+        let detail = "";
+        try {
+          const parsed = JSON.parse(errBody) as {
+            error?: { message?: string } | string;
+          };
+          detail =
+            typeof parsed?.error === "string"
+              ? parsed.error
+              : parsed?.error?.message || "";
+        } catch {
+          /* 忽略非 JSON 错误体 */
+        }
+        const kind = classifyWorkflowLlmFailure(response.status, errBody);
+        throw new WorkflowLlmCallError(
+          `模型调用失败（${candidate.label}，HTTP ${response.status}${detail ? `：${detail.slice(0, 120)}` : ""}）`,
+          response.status,
+          errBody,
+          kind,
+        );
+      }
+
+      const body = (await response.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const raw = String(body.choices?.[0]?.message?.content || "").trim();
+      const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)\s*```/i)?.[1] ?? raw;
+      const start = fenced.indexOf("{");
+      const end = fenced.lastIndexOf("}");
+      if (start < 0 || end <= start) {
+        throw new WorkflowLlmCallError(
+          "模型未返回合法的 JSON 结构",
+          502,
+          raw.slice(0, 200),
+          "model_unavailable",
+        );
+      }
+      return JSON.parse(fenced.slice(start, end + 1)) as Record<string, unknown>;
+    },
+  );
+}
+
+/** 兼容旧调用签名：返回解析后的 JSON 对象 */
 async function callWorkflowLlm(
   studio: Studio,
   modelSpec: string | undefined,
   systemPrompt: string,
   userContent: string | Array<Record<string, unknown>>,
 ) {
-  const spec = (modelSpec || "").trim() || `openrouter|${studio.config.openrouterModel || "openai/gpt-6.1-sol"}`;
-  const [rawProvider, ...rest] = spec.split("|");
-  const modelId = rest.join("|").trim();
-  if (!modelId) throw Error("所选脚本/拆解模型配置无效，请重新选择模型");
-
-  let endpoint = "";
-  let apiKey = "";
-  if (rawProvider === "openrouter") {
-    if (!studio.config.openrouterApiKey)
-      throw Error("OpenRouter 尚未配置或未验证，请在 AI 模型管理中检查连接");
-    endpoint = `${studio.config.openrouterBaseUrl || "https://openrouter.ai/api/v1"}/chat/completions`;
-    apiKey = studio.config.openrouterApiKey;
-  } else if (rawProvider === "agentai") {
-    const key = studio.config.videoSecrets?.AGENTAI_API_KEY;
-    if (!key) throw Error("AgentAI 尚未连接，请先在 AI 模型管理中配置");
-    endpoint = "https://agentai.token6688.com/v1/chat/completions";
-    apiKey = key;
-  } else if (rawProvider.startsWith("relay:")) {
-    const stationId = rawProvider.slice("relay:".length);
-    const station = await readRelayStationSecret(stationId);
-    if (!station) throw Error("所选中转站未启用或密钥无效");
-    endpoint = `${station.baseUrl}/chat/completions`;
-    apiKey = station.apiKey;
-  } else {
-    throw Error(`暂不支持该模型渠道：${rawProvider}`);
-  }
-
-  const response = await aiFetch("aigc_commerce_script", endpoint, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    signal: AbortSignal.timeout(120_000),
-    body: JSON.stringify({
-      model: modelId,
-      max_tokens: 4000,
-      response_format: { type: "json_object" },
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: userContent },
-      ],
-    }),
-  });
-  if (!response.ok) {
-    let detail = "";
-    try {
-      const errText = (await response.text()).slice(0, 200);
-      const parsed = JSON.parse(errText) as { error?: { message?: string } | string };
-      detail =
-        typeof parsed?.error === "string"
-          ? parsed.error
-          : parsed?.error?.message || "";
-    } catch {
-      /* 忽略非 JSON 错误体 */
-    }
-    throw Error(
-      `模型调用失败（${rawProvider} / ${modelId}，HTTP ${response.status}${detail ? `：${detail.slice(0, 120)}` : ""}），请检查模型可用性与余额`,
-    );
-  }
-  const body = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const raw = String(body.choices?.[0]?.message?.content || "").trim();
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)\s*```/i)?.[1] ?? raw;
-  const start = fenced.indexOf("{");
-  const end = fenced.lastIndexOf("}");
-  if (start < 0 || end <= start)
-    throw Error("模型未返回合法的 JSON 结构，请重试或切换更强模型");
-  return JSON.parse(fenced.slice(start, end + 1)) as Record<string, unknown>;
+  const routed = await callWorkflowLlmWithMeta(
+    studio,
+    modelSpec,
+    systemPrompt,
+    userContent,
+  );
+  return routed.data;
 }
 
 /** 从参考视频抽取最多 5 帧代表关键帧，用于多模态逆向拆解 */
@@ -531,7 +802,7 @@ async function extractReferenceKeyframes(videoBuffer: Buffer): Promise<{
   }
 }
 
-/** 处理工作流素材 multipart 上传（参考视频、角色图、道具图、场景图、分镜图、CozyClay 工程/灰模/首尾帧） */
+/** 处理工作流素材 multipart 流式上传（大视频直接流式落盘，避免整文件驻留堆内存） */
 async function uploadWorkflowAsset(
   studio: Studio,
   actor: Actor,
@@ -539,151 +810,156 @@ async function uploadWorkflowAsset(
   req: Request,
 ) {
   const maxBytes = maxAssetBytes();
+  const stagedTempPath =
+    typeof studio.store.createUploadTempPath === "function"
+      ? String(studio.store.createUploadTempPath())
+      : undefined;
+  let wroteTempPath: string | undefined;
+
   const parsed = await new Promise<{
     fields: Record<string, string>;
-    file?: { buffer: Buffer; filename: string; mime: string };
+    file?: {
+      buffer?: Buffer;
+      tempPath?: string;
+      size: number;
+      filename: string;
+      mime: string;
+    };
   }>((resolve, reject) => {
     const bb = Busboy({
       headers: req.headers,
       limits: { fileSize: maxBytes, files: 1, fields: 16 },
     });
     const fields: Record<string, string> = {};
-    let file: { buffer: Buffer; filename: string; mime: string } | undefined;
+    let fileInfo:
+      | {
+          buffer?: Buffer;
+          tempPath?: string;
+          size: number;
+          filename: string;
+          mime: string;
+        }
+      | undefined;
     let truncated = false;
+    let pendingWrite: Promise<void> | undefined;
+
     bb.on("field", (name, val) => {
       fields[name] = val.slice(0, 500);
     });
     bb.on("file", (_name, stream, info) => {
-      const chunks: Buffer[] = [];
-      stream.on("data", (d: Buffer) => chunks.push(d));
-      stream.on("limit", () => {
-        truncated = true;
-      });
-      stream.on("end", () => {
-        file = {
-          buffer: Buffer.concat(chunks),
-          filename: info.filename || "upload.bin",
-          mime: info.mimeType || "application/octet-stream",
-        };
-      });
+      const filename = info.filename || "upload.bin";
+      const mime = info.mimeType || "application/octet-stream";
+      if (stagedTempPath && fields.slot !== "cozyclayProject") {
+        wroteTempPath = stagedTempPath;
+        const out = createWriteStream(stagedTempPath, { mode: 0o600 });
+        let bytes = 0;
+        pendingWrite = new Promise<void>((resWrite, rejWrite) => {
+          out.on("error", rejWrite);
+          out.on("finish", resWrite);
+        });
+        stream.on("data", (d: Buffer) => {
+          bytes += d.length;
+        });
+        stream.on("limit", () => {
+          truncated = true;
+          stream.unpipe(out);
+          out.destroy();
+        });
+        stream.on("end", () => {
+          if (!truncated) out.end();
+          fileInfo = { tempPath: stagedTempPath, size: bytes, filename, mime };
+        });
+        stream.pipe(out);
+      } else {
+        const chunks: Buffer[] = [];
+        stream.on("data", (d: Buffer) => chunks.push(d));
+        stream.on("limit", () => {
+          truncated = true;
+        });
+        stream.on("end", () => {
+          const buffer = Buffer.concat(chunks);
+          fileInfo = { buffer, size: buffer.length, filename, mime };
+        });
+      }
     });
     bb.on("error", reject);
     bb.on("finish", () => {
-      if (truncated)
-        reject(
-          Object.assign(new Error("上传文件超过大小上限"), { statusCode: 413 }),
-        );
-      else resolve({ fields, file });
+      void Promise.resolve(pendingWrite)
+        .then(() => {
+          if (truncated) {
+            reject(
+              Object.assign(new Error("上传文件超过大小上限"), { statusCode: 413 }),
+            );
+          } else {
+            resolve({ fields, file: fileInfo });
+          }
+        })
+        .catch(reject);
     });
     req.pipe(bb);
+  }).catch(async (err) => {
+    if (wroteTempPath) await unlink(wroteTempPath).catch(() => undefined);
+    throw err;
   });
 
-  if (!parsed.file || !parsed.file.buffer.length)
+  if (!parsed.file || parsed.file.size <= 0) {
+    if (wroteTempPath) await unlink(wroteTempPath).catch(() => undefined);
     fail("UPLOAD_EMPTY", "请选择要上传的文件", 400);
+  }
 
   const slot = parsed.fields.slot || "";
   const label = (parsed.fields.name || parsed.file.filename).slice(0, 80);
   const shotId = parsed.fields.shotId || "";
-  const allowedSlots = new Set([
-    "referenceVideo",
-    "character",
-    "prop",
-    "scene",
-    "garment",
-    "storyboard",
-    "cozyclayProject",
-    "greybox",
-    "firstFrame",
-    "lastFrame",
-  ]);
-  if (!allowedSlots.has(slot)) fail("INVALID_SLOT", "不支持的素材类型", 400);
+  if (!allowedWorkflowUploadSlots.has(slot)) {
+    if (wroteTempPath) await unlink(wroteTempPath).catch(() => undefined);
+    fail("INVALID_SLOT", "不支持的素材类型", 400);
+  }
 
   let cozyclayMeta: ReturnType<typeof inspectCozyClayProject> | undefined;
   if (slot === "cozyclayProject") {
-    cozyclayMeta = inspectCozyClayProject(parsed.file.buffer.toString("utf8"));
+    const rawText = parsed.file.buffer
+      ? parsed.file.buffer.toString("utf8")
+      : await readFile(parsed.file.tempPath!, "utf8");
+    cozyclayMeta = inspectCozyClayProject(rawText);
   }
 
-  const asset = await studio.store.putAsset({
-    buffer: parsed.file.buffer,
-    name: parsed.file.filename,
-    kind: `workflow_${slot}`,
-    mime: parsed.file.mime,
-    ownerId: actor.id,
-    projectId: workflow.id,
-    source: `commerce-talk-workflow:${workflow.id}:${slot}`,
-  });
-
-  const assetsConfig = {
-    ...(workflow.assets_config || {}),
-  } as WorkflowAssetsConfig;
-  const shots = ([...(workflow.shots || [])] as WorkflowShot[]);
-  const cozyclayState = {
-    ...(workflow.cozyclay_state || {}),
-  } as WorkflowCozyClayState;
-  let referenceAssetId = workflow.reference_asset_id as string | null;
-
-  if (slot === "referenceVideo") {
-    referenceAssetId = asset.path;
-  } else if (
-    slot === "character" ||
-    slot === "prop" ||
-    slot === "scene" ||
-    slot === "garment"
-  ) {
-    const key =
-      slot === "character"
-        ? "characters"
-        : slot === "prop"
-          ? "props"
-          : slot === "scene"
-            ? "scenes"
-            : "garments";
-    const list = Array.isArray(assetsConfig[key]) ? [...assetsConfig[key]] : [];
-    list.push({
-      id: randomUUID(),
-      name: label,
-      assetId: asset.path,
-      note: parsed.fields.note || undefined,
-    });
-    assetsConfig[key] = list;
-  } else if (slot === "cozyclayProject" && cozyclayMeta) {
-    cozyclayState.importedProjectAssetId = asset.path;
-    cozyclayState.importedProjectName = cozyclayMeta.name;
-    cozyclayState.importedShots = cozyclayMeta.shots;
-    cozyclayState.skipped = false;
-  } else if (
-    shotId &&
-    ["storyboard", "greybox", "firstFrame", "lastFrame"].includes(slot)
-  ) {
-    const idx = shots.findIndex((s) => s.id === shotId);
-    if (idx < 0) fail("SHOT_NOT_FOUND", "找不到对应分镜", 404);
-    const patch: Partial<WorkflowShot> =
-      slot === "storyboard"
-        ? { storyboardAssetId: asset.path }
-        : slot === "greybox"
-          ? { greyboxAssetId: asset.path, type: "previs_video" }
-          : slot === "firstFrame"
-            ? { firstFrameAssetId: asset.path }
-            : { lastFrameAssetId: asset.path };
-    shots[idx] = { ...shots[idx], ...patch };
+  let asset: { path: string; name: string };
+  try {
+    asset =
+      parsed.file.tempPath && typeof studio.store.putAssetFromUpload === "function"
+        ? await studio.store.putAssetFromUpload({
+            tempPath: parsed.file.tempPath,
+            name: parsed.file.filename,
+            kind: `workflow_${slot}`,
+            mime: parsed.file.mime,
+            ownerId: actor.id,
+            projectId: workflow.id,
+            source: `commerce-talk-workflow:${workflow.id}:${slot}`,
+          })
+        : await studio.store.putAsset({
+            buffer:
+              parsed.file.buffer ?? (await readFile(parsed.file.tempPath!)),
+            name: parsed.file.filename,
+            kind: `workflow_${slot}`,
+            mime: parsed.file.mime,
+            ownerId: actor.id,
+            projectId: workflow.id,
+            source: `commerce-talk-workflow:${workflow.id}:${slot}`,
+          });
+  } catch (err) {
+    if (wroteTempPath) await unlink(wroteTempPath).catch(() => undefined);
+    throw err;
   }
 
-  const updated = await one(
-    db,
-    `UPDATE public.commerce_talk_workflows
-     SET reference_asset_id=$2::uuid, assets_config=$3::jsonb, shots=$4::jsonb,
-         cozyclay_state=$5::jsonb, revision=revision+1, updated_at=now()
-     WHERE id=$1::uuid RETURNING *`,
-    workflow.id,
-    referenceAssetId,
-    JSON.stringify(assetsConfig),
-    JSON.stringify(shots),
-    JSON.stringify(cozyclayState),
+  return await bindWorkflowAssetSlot(
+    workflow,
+    asset,
+    slot,
+    label,
+    shotId,
+    parsed.fields.note,
+    cozyclayMeta,
   );
-  return {
-    asset: { id: asset.path, name: asset.name, url: assetUrl(asset.path) },
-    workflow: workflowView(updated!),
-  };
 }
 
 /** 根据用户输入、多轮对话、附件或剧本文本智能识别创作意图（优先 LLM，失败时启发式兜底） */
@@ -880,10 +1156,13 @@ async function analyzeSmartCreateIntent(
         : ([] as WorkflowShot[]),
   };
 
-  // 若配置了大模型且有有效文本，调用所选强编排模型进行多轮需求澄清与意图编排（超时/异常自动回退）
-  if (combinedText && (studio.config.openrouterApiKey || studio.config.videoSecrets?.AGENTAI_API_KEY || chosenModel.startsWith("relay:"))) {
+  // 若配置了任意可用大模型且有有效文本，调用强编排模型进行多轮需求澄清与意图编排（无余额自动路由，超时/异常自动回退）
+  if (
+    combinedText &&
+    (await collectWorkflowLlmCandidates(studio, chosenModel)).length > 0
+  ) {
     try {
-      const llmRaw = await callWorkflowLlm(
+      const routed = await callWorkflowLlmWithMeta(
         studio,
         chosenModel,
         '你是专业短视频总导演与多轮对话编排模型。请结合完整多轮对话历史、用户输入、附件与剧本文本，判断是否已充分了解创作需求并输出严格 JSON：{"detectedIntent":"viral_link|script|chat","readyToCreate":true,"followUpQuestions":["简短追问1"],"title":"简短项目标题(<=24字)","intentSummary":"一句话总结编排方案","assistantReply":"像专业导演一样自然简短地回复用户(<=120字)；若需求尚模糊则设 readyToCreate=false 并温和追问 1~2 个关键问题(如风格/卖点/时长/主角)，若需求已明确或用户贴了爆款链接/剧本则设 readyToCreate=true 并告知可直接建项","creativeBrief":"整理后的完整拍摄与剪辑需求","aspectRatio":"9:16|16:9|3:4","targetDurationSec":20,"suggestedScenes":["场景名称：关键词"],"suggestedProps":["道具1"],"suggestedGarments":["服饰1"],"hook":"前3秒钩子","summary":"整体结构总结","pacing":"节奏建议","sellingPoints":["核心卖点1"],"shots":[{"title":"分镜标题","caption":"台词/旁白","camera":"机位景别","action":"画面动作","durationSec":5}]}。仅在识别为 script 时输出 shots（3~8 镜），其他模式 shots 输出空数组。',
@@ -896,6 +1175,8 @@ async function analyzeSmartCreateIntent(
           attachmentNames: input.attachmentNames,
         }),
       );
+      const llmRaw = routed.data;
+      const actualModelUsed = routed.candidate.spec;
       const llmIntent = String(llmRaw.detectedIntent || "");
       if (
         input.mode === "auto" &&
@@ -932,6 +1213,7 @@ async function analyzeSmartCreateIntent(
       intent = {
         ...intent,
         detectedIntent,
+        modelUsed: actualModelUsed,
         readyToCreate:
           typeof llmRaw.readyToCreate === "boolean"
             ? llmRaw.readyToCreate
@@ -995,6 +1277,7 @@ export async function handleCommerceTalkWorkflow(
   req: Request,
   res: Response,
   readBody: () => Promise<unknown>,
+  assetTransfer?: WorkflowAssetTransfer,
 ) {
   requirePermission(actor, "product.read");
 
@@ -1100,7 +1383,7 @@ export async function handleCommerceTalkWorkflow(
   }
 
   const wfMatch =
-    /^\/workflows\/([a-f0-9-]{36})(?:\/(assets|import-reference|advance|cozyclay\/export|ai-edit|ae-script)|\/shots\/([\w-]+)\/regenerate)?$/i.exec(
+    /^\/workflows\/([a-f0-9-]{36})(?:\/(assets\/presign|assets\/complete|assets|import-reference|advance|cozyclay\/export|ai-edit|ae-script)|\/shots\/([\w-]+)\/regenerate)?$/i.exec(
       suffix,
     );
   if (!wfMatch) return res.status(404).json({ error: "找不到该工作流接口" });
@@ -1156,6 +1439,87 @@ export async function handleCommerceTalkWorkflow(
       );
       return res.json(workflowView(updated!));
     }
+  }
+
+  if (action === "assets/presign" && req.method === "POST") {
+    const body = parse(
+      z
+        .object({
+          slot: z.string().trim().min(1).max(40),
+          filename: z.string().trim().min(1).max(200),
+          mime: z.string().trim().min(1).max(160),
+          size: z.number().int().positive().max(maxAssetBytes()),
+        })
+        .strict(),
+      await readBody(),
+    );
+    if (!allowedWorkflowUploadSlots.has(body.slot)) {
+      fail("INVALID_SLOT", "不支持的素材类型", 400);
+    }
+    if (body.slot === "cozyclayProject" || !assetTransfer) {
+      return res.json({ direct: false });
+    }
+    const assetId = randomUUID();
+    const signed = await assetTransfer
+      .presignPut(assetId, body.mime, body.size)
+      .catch(() => undefined);
+    if (!signed) {
+      return res.json({ direct: false });
+    }
+    return res.json({
+      direct: true,
+      assetId,
+      uploadUrl: signed.uploadUrl,
+      contentType: body.mime,
+    });
+  }
+
+  if (action === "assets/complete" && req.method === "POST") {
+    if (!assetTransfer) {
+      fail("STORAGE_UNAVAILABLE", "对象存储直传当前不可用", 503);
+    }
+    const body = parse(
+      z
+        .object({
+          assetId: z.string().uuid(),
+          slot: z.string().trim().min(1).max(40),
+          filename: z.string().trim().min(1).max(200),
+          mime: z.string().trim().min(1).max(160),
+          size: z.number().int().positive().max(maxAssetBytes()),
+          name: z.string().trim().max(80).optional(),
+          shotId: z.string().trim().max(80).optional(),
+          note: z.string().trim().max(500).optional(),
+        })
+        .strict(),
+      await readBody(),
+    );
+    if (!allowedWorkflowUploadSlots.has(body.slot) || body.slot === "cozyclayProject") {
+      fail("INVALID_SLOT", "不支持直传该素材类型", 400);
+    }
+    const verified = await assetTransfer.verifyUploaded(body.assetId, body.size);
+    const asset = await studio.store.registerExternalAsset({
+      id: body.assetId,
+      name: body.filename,
+      kind: `workflow_${body.slot}`,
+      mime: body.mime,
+      size: verified.size,
+      ownerId: actor.id,
+      projectId: workflow.id,
+      source: `commerce-talk-workflow:${workflow.id}:${body.slot}`,
+    });
+    const label = (body.name || body.filename).slice(0, 80);
+    return res
+      .status(201)
+      .json(
+        await bindWorkflowAssetSlot(
+          workflow,
+          asset,
+          body.slot,
+          label,
+          body.shotId || "",
+          body.note,
+        ),
+      );
   }
 
   if (action === "assets" && req.method === "POST") {
@@ -1577,12 +1941,13 @@ export async function processCommerceTalkWorkflow(
       });
       const systemPrompt =
         '你是资深服装短视频爆款导演。请对提供的同行爆款服装口播参考视频关键帧及元数据进行逆向拆解，严格输出 JSON：{"summary":"整体结构总结","hook":"前3秒留人钩子","pacing":"节奏与转场分析","sellingPoints":["卖点1"],"targetAudience":"目标受众","estimatedDurationSec":20,"referenceShots":[{"index":1,"timeRange":"0-4s","shotType":"口播/展示/特写","camera":"景别与运镜","action":"人物动作与展示重点","transcript":"推断口播要点","visualHook":"视觉吸睛点"}]}。只输出合法 JSON。';
-      const raw = await callWorkflowLlm(
+      const routed = await callWorkflowLlmWithMeta(
         studio,
         modelConfig.deconstructModel || "openrouter|google/gemini-4-neon",
         systemPrompt,
         contentParts,
       );
+      const raw = routed.data;
       const deconstruct = workflowDeconstructSchema.parse({
         ...raw,
         estimatedDurationSec:
@@ -1590,13 +1955,21 @@ export async function processCommerceTalkWorkflow(
       });
       const nextStage: WorkflowStage =
         runMode === "auto" ? "scripting" : "review_deconstruct";
+      const nextModelConfig = routed.switchedFrom
+        ? { ...modelConfig, deconstructModel: routed.candidate.spec }
+        : modelConfig;
+      const switchNotice = routed.switchedFrom
+        ? `原拆解模型${routed.switchedFrom.reason}，已自动路由至 ${routed.candidate.label} 完成拆解`
+        : null;
       await db.$executeRawUnsafe(
         `UPDATE public.commerce_talk_workflows
-         SET deconstruct_data=$2::jsonb, stage=$3, message=NULL, updated_at=now()
+         SET deconstruct_data=$2::jsonb, model_config=$3::jsonb, stage=$4, message=$5, updated_at=now()
          WHERE id=$1::uuid`,
         wf.id,
         JSON.stringify(deconstruct),
+        JSON.stringify(nextModelConfig),
         nextStage,
+        switchNotice,
       );
       return;
     }
@@ -1643,12 +2016,13 @@ export async function processCommerceTalkWorkflow(
         目标时长秒: assetsConfig.targetDurationSec || 20,
         拍摄需求: assetsConfig.creativeBrief || "自然真实服装带货口播，多机位多角度出镜",
       });
-      const raw = await callWorkflowLlm(
+      const routed = await callWorkflowLlmWithMeta(
         studio,
         modelConfig.scriptModel || "openrouter|openai/gpt-6.2-astra",
         systemPrompt,
         userPayload,
       );
+      const raw = routed.data;
       const rawShots = Array.isArray(raw.shots) ? raw.shots : [];
       if (!rawShots.length)
         throw Error("脚本模型未返回有效分镜，请补充拍摄需求后重试");
@@ -1713,13 +2087,21 @@ export async function processCommerceTalkWorkflow(
       );
       const nextStage: WorkflowStage =
         runMode === "auto" ? "storyboarding" : "review_script";
+      const nextModelConfig = routed.switchedFrom
+        ? { ...modelConfig, scriptModel: routed.candidate.spec }
+        : modelConfig;
+      const switchNotice = routed.switchedFrom
+        ? `原脚本模型${routed.switchedFrom.reason}，已自动路由至 ${routed.candidate.label} 生成分镜`
+        : null;
       await db.$executeRawUnsafe(
         `UPDATE public.commerce_talk_workflows
-         SET shots=$2::jsonb, stage=$3, message=NULL, updated_at=now()
+         SET shots=$2::jsonb, model_config=$3::jsonb, stage=$4, message=$5, updated_at=now()
          WHERE id=$1::uuid`,
         wf.id,
         JSON.stringify(shots),
+        JSON.stringify(nextModelConfig),
         nextStage,
+        switchNotice,
       );
       return;
     }

@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { createStudio } from "../../packages/aigc-engine/index.mjs";
 // @ts-expect-error 复用内部 ESM 模块（无独立 d.mts）
 import { inspectCozyClayProject } from "../../packages/aigc-engine/vendor/shared/cozyclay.mjs";
 import { buildCozyClayProjectV5 } from "../../packages/aigc-engine/vendor/shared/cozyclay-export.mjs";
@@ -12,6 +15,13 @@ import {
   updateWorkflowInputSchema,
   workflowShotSchema,
 } from "../../packages/contracts/src/commerce-talk-workflow.js";
+import {
+  classifyWorkflowLlmFailure,
+  executeWithWorkflowLlmFallback,
+  prioritizeWorkflowLlmCandidates,
+  WorkflowLlmCallError,
+  type WorkflowLlmCandidate,
+} from "../../apps/api/src/modules/aigc/workflow-llm-router.js";
 
 describe("服装口播爆款复刻工作流契约与 CozyClay 导出", () => {
   it("导出的 CozyClay v5 工程严格通过 inspectCozyClayProject 校验", () => {
@@ -119,5 +129,176 @@ describe("服装口播爆款复刻工作流契约与 CozyClay 导出", () => {
     expect(manifest.permissions).toContain("contextMenus");
     expect(manifest.host_permissions).toContain("https://*.douyin.com/*");
     expect(manifest.host_permissions).toContain("https://*.xiaohongshu.com/*");
+  });
+
+  it("在首选模型无余额（HTTP 402）时跳过同渠道并自动路由到可用渠道模型", async () => {
+    const candidates: WorkflowLlmCandidate[] = [
+      {
+        spec: "openrouter|google/gemini-4-neon",
+        providerKey: "openrouter",
+        provider: "openrouter",
+        modelId: "google/gemini-4-neon",
+        label: "Gemini 4 Neon（OpenRouter）",
+        endpoint: "https://openrouter.ai/api/v1/chat/completions",
+        apiKey: "or-key",
+        visionLikely: true,
+      },
+      {
+        spec: "openrouter|openai/gpt-6.2-astra",
+        providerKey: "openrouter",
+        provider: "openrouter",
+        modelId: "openai/gpt-6.2-astra",
+        label: "GPT 6.2 Astra（OpenRouter）",
+        endpoint: "https://openrouter.ai/api/v1/chat/completions",
+        apiKey: "or-key",
+        visionLikely: true,
+      },
+      {
+        spec: "agentai|qwen-vl-max",
+        providerKey: "agentai",
+        provider: "agentai",
+        modelId: "qwen-vl-max",
+        label: "Qwen VL Max（AgentAI）",
+        endpoint: "https://agentai.token6688.com/v1/chat/completions",
+        apiKey: "ag-key",
+        visionLikely: true,
+      },
+      {
+        spec: "bailian|deepseek-v4.1-flash-1017",
+        providerKey: "bailian",
+        provider: "bailian",
+        modelId: "deepseek-v4.1-flash-1017",
+        label: "DeepSeek V4.1 Flash（阿里云百炼）",
+        endpoint: "https://dashscope.example/v1/chat/completions",
+        apiKey: "bl-key",
+        visionLikely: false,
+      },
+    ];
+
+    const attempted: string[] = [];
+    const routed = await executeWithWorkflowLlmFallback(
+      candidates,
+      "openrouter|google/gemini-4-neon",
+      true,
+      async (candidate) => {
+        attempted.push(candidate.spec);
+        if (candidate.providerKey === "openrouter") {
+          throw new WorkflowLlmCallError(
+            "Insufficient credits",
+            402,
+            '{"error":{"message":"Insufficient credits"}}',
+            classifyWorkflowLlmFailure(402, '{"error":{"message":"Insufficient credits"}}'),
+          );
+        }
+        return { summary: "ok" };
+      },
+    );
+
+    expect(attempted).toEqual([
+      "openrouter|google/gemini-4-neon",
+      "agentai|qwen-vl-max",
+    ]);
+    expect(routed.candidate.spec).toBe("agentai|qwen-vl-max");
+    expect(routed.switchedFrom).toEqual({
+      spec: "openrouter|google/gemini-4-neon",
+      reason: "账户余额不足（HTTP 402）",
+    });
+  });
+
+  it("多模态拆解优先路由到视觉模型，限流 429 时继续尝试下一候选并汇总全失败错误", async () => {
+    const candidates: WorkflowLlmCandidate[] = [
+      {
+        spec: "bailian|deepseek-v4.1-flash-1017",
+        providerKey: "bailian",
+        provider: "bailian",
+        modelId: "deepseek-v4.1-flash-1017",
+        label: "DeepSeek（百炼）",
+        endpoint: "https://bailian.example/v1",
+        apiKey: "k1",
+        visionLikely: false,
+      },
+      {
+        spec: "relay:s1|gemini-2.5-pro",
+        providerKey: "relay:s1",
+        provider: "relay",
+        modelId: "gemini-2.5-pro",
+        label: "Gemini 2.5 Pro（中转站）",
+        endpoint: "https://relay.example/v1",
+        apiKey: "k2",
+        visionLikely: true,
+      },
+    ];
+
+    const prioritized = prioritizeWorkflowLlmCandidates(candidates, undefined, true);
+    expect(prioritized[0].spec).toBe("relay:s1|gemini-2.5-pro");
+
+    expect(classifyWorkflowLlmFailure(429, "Rate limit exceeded")).toBe("model_unavailable");
+    expect(classifyWorkflowLlmFailure(400, "余额不足")).toBe("channel_exhausted");
+
+    const routed = await executeWithWorkflowLlmFallback(
+      candidates,
+      "relay:s1|gemini-2.5-pro",
+      true,
+      async (candidate) => {
+        if (candidate.spec === "relay:s1|gemini-2.5-pro") {
+          throw new WorkflowLlmCallError("Rate limited", 429, "Rate limited", "model_unavailable");
+        }
+        return { ok: true };
+      },
+    );
+    expect(routed.candidate.spec).toBe("bailian|deepseek-v4.1-flash-1017");
+
+    await expect(
+      executeWithWorkflowLlmFallback(candidates, undefined, true, async () => {
+        throw new WorkflowLlmCallError("Down", 503, "Down", classifyWorkflowLlmFailure(503, "Down"));
+      }),
+    ).rejects.toThrow("所有可用模型渠道均调用失败");
+  });
+
+  it("支持登记外部直传媒体资产元数据而不重复写盘", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "xuti-wf-store-"));
+    let snapshot: any;
+    const studio = await createStudio({
+      config: { dataDir: dir },
+      persistence: {
+        readState: async () => {
+          if (!snapshot) throw Object.assign(Error("empty"), { code: "ENOENT" });
+          return snapshot;
+        },
+        writeState: async (data: any) => {
+          snapshot = structuredClone(data);
+        },
+        hydrate: async () => {},
+      },
+      users: [{ id: "1", username: "u1", displayName: "U1", role: "operator" }],
+    });
+
+    try {
+      const assetId = "11111111-1111-4111-8111-111111111111";
+      const res = await studio.store.registerExternalAsset({
+        id: assetId,
+        name: "demo-ref.mp4",
+        kind: "workflow_referenceVideo",
+        mime: "video/mp4",
+        size: 1024 * 512,
+        ownerId: "1",
+        projectId: "22222222-2222-4222-8222-222222222222",
+      });
+      expect(res).toMatchObject({
+        path: assetId,
+        name: "demo-ref.mp4",
+        size: 1024 * 512,
+        kind: "workflow_referenceVideo",
+        mime: "video/mp4",
+      });
+      expect(studio.store.getAssetMetadata(assetId)).toMatchObject({
+        id: assetId,
+        storageName: `${assetId}.bin`,
+        ownerId: "1",
+      });
+    } finally {
+      studio.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

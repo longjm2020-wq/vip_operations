@@ -625,6 +625,35 @@ test("the talk-video workflow renders the four-pane integrated workbench and syn
       if (body.previewOnly) return route.fulfill({ json: { intent } });
       return route.fulfill({ status: 201, json: { workflow: storedWorkflow, intent } });
     }
+    if (url.pathname.endsWith(`/workflows/${workflowId}/assets/presign`) && method === "POST") {
+      return route.fulfill({ json: { direct: false } });
+    }
+    if (url.pathname.endsWith(`/workflows/${workflowId}/assets`) && method === "POST") {
+      storedWorkflow = {
+        ...storedWorkflow,
+        referenceAssetId: "ref-asset-1",
+        referenceVideoUrl: "/mock/ref.mp4",
+        revision: (storedWorkflow?.revision || 1) + 1,
+      };
+      return route.fulfill({
+        status: 201,
+        json: {
+          asset: { id: "ref-asset-1", name: "sample-ref.mp4", url: "/mock/ref.mp4" },
+          workflow: storedWorkflow,
+        },
+      });
+    }
+    if (url.pathname.endsWith(`/workflows/${workflowId}/advance`) && method === "POST") {
+      const body = route.request().postDataJSON() || {};
+      if (body.action === "deconstruct") {
+        storedWorkflow = {
+          ...storedWorkflow,
+          stage: "deconstructing",
+          revision: (storedWorkflow?.revision || 1) + 1,
+        };
+      }
+      return route.fulfill({ status: 202, json: storedWorkflow });
+    }
     if (url.pathname.endsWith(`/workflows/${workflowId}/ai-edit`) && method === "POST") {
       storedWorkflow = {
         ...storedWorkflow,
@@ -691,9 +720,13 @@ test("the talk-video workflow renders the four-pane integrated workbench and syn
   const leftBoxAfter = await leftPane.boundingBox();
   expect(leftBoxAfter!.width).toBeGreaterThan(leftBoxBefore!.width + 30);
 
-  // 校验极简大圆角 AI 编排对话框（支持选择强编排模型、多轮对话了解需求并建项）
+  // 校验极简大圆角 AI 编排对话框（移除冗余说明与底部参考视频条，发送参考视频自动上传并触发拆解）
   const importPanel = page.getByLabel("AI 智能导入面板");
   await expect(importPanel).toBeVisible();
+  await expect(
+    importPanel.getByText(/多轮对话聊创意、粘贴抖音\/小红书爆款链接/),
+  ).toHaveCount(0);
+  await expect(importPanel.getByText("上传本地视频", { exact: true })).toHaveCount(0);
   await expect(importPanel.getByLabel("选择编排模型")).toBeVisible();
   await importPanel.getByLabel("AI 创作意图输入框").fill("拍一条 15 秒秋冬显瘦风衣穿搭短视频，暖调通勤风");
   await importPanel.getByRole("button", { name: "发送给 AI 编排导演" }).click();
@@ -777,6 +810,17 @@ test("the talk-video workflow renders the four-pane integrated workbench and syn
   await expect(timeline.getByText("暖调穿搭质感")).toBeVisible();
   await expect(timeline.getByText("开场白闪冲击")).toBeVisible();
   await expect(page.getByRole("link", { name: /导出 AE 自动化脚本/ })).toBeVisible();
+
+  // 切回「导入」验证底部参考视频快捷条已移除，通过「+」上传参考视频并发送可直接上传并触发拆解
+  await page.getByRole("tab", { name: "导入" }).click();
+  await expect(importPanel.getByText("上传本地视频", { exact: true })).toHaveCount(0);
+  await importPanel.getByLabel("上传创作附件").setInputFiles({
+    name: "sample-ref.mp4",
+    mimeType: "video/mp4",
+    buffer: Buffer.from("fake-mp4-content"),
+  });
+  await importPanel.getByRole("button", { name: "发送给 AI 编排导演" }).click();
+  await expect(page.getByText("正在拆解参考视频…")).toBeVisible();
 });
 test("imports a share reference and keeps the current source when a replacement requires local upload", async ({ page }) => {
   await fixture(page);

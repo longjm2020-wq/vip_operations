@@ -455,6 +455,27 @@ export class CloudStore {
     return { path: id, name: metadata.name, size: metadata.size, kind: metadata.kind, mime: metadata.mime, ...(metadata.mediaInfo ? { mediaInfo: metadata.mediaInfo } : {}) };
   }
 
+  /** 注册已直传至对象存储的外部媒体元数据，避免服务端重复落盘与二次上传 */
+  async registerExternalAsset({ id, name, kind, mime = "application/octet-stream", size, projectId, source = "upload", ownerId }) {
+    if (!/^[0-9a-f-]{36}$/i.test(String(id || ""))) throw new Error("无效的资产 ID");
+    if (!Number.isInteger(size) || size <= 0) throw new Error("无效的资产大小");
+    const storageName = `${id}.bin`;
+    const metadata = {
+      id,
+      storageName,
+      name: safeName(name),
+      kind,
+      mime,
+      size,
+      projectId: projectId ?? null,
+      ownerId: ownerId || this.data.appState.projects.find(p => p.id === projectId)?.ownerId,
+      source,
+      createdAt: now(),
+    };
+    await this.mutate((data) => { data.assets[id] = metadata; registerTemplate(data, metadata); });
+    return { path: id, name: metadata.name, size: metadata.size, kind: metadata.kind, mime: metadata.mime };
+  }
+
   async putTextAsset({ name, text, kind = "output", projectId, mime = "application/json" }) {
     return this.putAsset({
       buffer: Buffer.from(text, "utf8"),

@@ -359,6 +359,11 @@ async function handleAsset(request, response, assetId, wantText, user, templateI
     return;
   }
   const download = new URL(request.url, "http://localhost").searchParams.get("download") === "1";
+  const etag = `"${assetId}"`;
+  if (request.headers["if-none-match"] === etag && !download) {
+    response.writeHead(304, { ETag: etag, "Cache-Control": "private, max-age=3600, immutable" });
+    return response.end();
+  }
   const preview = new URL(request.url, "http://localhost").searchParams.get("variant") === "preview";
   if (preview) {
     const video = item.metadata.mime.startsWith("video/") || item.metadata.kind === "video";
@@ -368,7 +373,7 @@ async function handleAsset(request, response, assetId, wantText, user, templateI
       : await imagePreviewPath(item);
     const previewInfo = previewPath && await stat(previewPath);
     if (!previewPath || !previewInfo?.isFile()) return error(response, 404, "缩略图暂不可用");
-    response.writeHead(200, { "Cache-Control": "private, no-store", "Content-Type": "image/webp", "Content-Length": previewInfo.size, "X-Content-Type-Options": "nosniff" });
+    response.writeHead(200, { "Cache-Control": "private, max-age=3600, immutable", ETag: etag, "Content-Type": "image/webp", "Content-Length": previewInfo.size, "X-Content-Type-Options": "nosniff" });
     if (request.method === "HEAD") return response.end();
     createReadStream(previewPath).on("error", (error) => response.destroy(error)).pipe(response);
     return;
@@ -376,7 +381,7 @@ async function handleAsset(request, response, assetId, wantText, user, templateI
   const length = item.size;
   const range = request.headers.range?.match(/^bytes=(\d*)-(\d*)$/);
   const filename = encodeURIComponent(item.metadata.name).replace(/['()]/g, escape);
-  const common = { "Cache-Control": "private, no-store", "Content-Type": item.metadata.mime || "application/octet-stream", "Content-Disposition": `${download ? "attachment" : "inline"}; filename*=UTF-8''${filename}`, "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox" };
+  const common = { "Cache-Control": download ? "private, no-store" : "private, max-age=3600, immutable", ETag: etag, "Content-Type": item.metadata.mime || "application/octet-stream", "Content-Disposition": `${download ? "attachment" : "inline"}; filename*=UTF-8''${filename}`, "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'; sandbox" };
   if (range) {
     const start = range[1] ? Number(range[1]) : 0;
     const end = range[2] ? Number(range[2]) : length - 1;

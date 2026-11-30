@@ -221,8 +221,48 @@ export function createAigcService() {
           });
       }
       if (suffix.startsWith("/commerce-video/") && actor) {
-        await handleCommerceVideo(studio, actor, suffix.slice("/commerce-video".length), req, res, () => jsonBody(req, 262_144));
+        const assetTransfer = persistence
+          ? {
+              presignPut: (assetId: string, mime: string, size: number) =>
+                persistence!.presignAssetPut(assetId, mime, size),
+              verifyUploaded: (assetId: string, expectedSize: number) =>
+                persistence!.verifyDirectUploadedAsset(assetId, expectedSize),
+            }
+          : undefined;
+        await handleCommerceVideo(
+          studio,
+          actor,
+          suffix.slice("/commerce-video".length),
+          req,
+          res,
+          () => jsonBody(req, 262_144),
+          assetTransfer,
+        );
         return;
+      }
+      const assetMatch = /^\/assets\/([0-9a-f-]{36})$/i.exec(suffix);
+      if (
+        assetMatch &&
+        ["GET", "HEAD"].includes(req.method) &&
+        req.query.variant !== "preview" &&
+        actor &&
+        persistence
+      ) {
+        const assetId = assetMatch[1];
+        const meta = studio.store.getAssetMetadata(assetId);
+        if (meta && meta.ownerId === asUser(actor).id) {
+          const signedUrl = await persistence
+            .presignAssetRead(assetId, {
+              mime: meta.mime || "application/octet-stream",
+              name: meta.name || "asset",
+              download: req.query.download === "1",
+            })
+            .catch(() => undefined);
+          if (signedUrl) {
+            res.setHeader("Cache-Control", "private, max-age=300");
+            return res.redirect(302, signedUrl);
+          }
+        }
       }
       if (suffix === "/assets/import-reference" && req.method === "POST" && actor) {
         const input = await jsonBody(req);

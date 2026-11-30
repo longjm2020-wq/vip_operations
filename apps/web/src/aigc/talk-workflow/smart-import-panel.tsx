@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Input, Select, Space, Tag, Tooltip } from "antd";
+import { Button, Input, Progress, Select, Space, Tag, Tooltip } from "antd";
 import {
   ArrowUpOutlined,
   CloseOutlined,
@@ -10,10 +10,9 @@ import {
   PlusOutlined,
   RobotOutlined,
   ThunderboltOutlined,
-  UploadOutlined,
 } from "@ant-design/icons";
 import type { SmartCreateMode } from "../../../../../packages/contracts/src/commerce-talk-workflow";
-import type { WorkflowCatalog, WorkflowView } from "./types";
+import type { WorkflowCatalog } from "./types";
 
 export type SmartAttachment = {
   id: string;
@@ -63,54 +62,52 @@ const quickStarters = [
   },
 ];
 
+export type SmartUploadProgress = {
+  label: string;
+  percent: number;
+  loaded: number;
+  total: number;
+  mode: "direct" | "proxy";
+};
+
 /**
  * 极简大圆角 AI 编排对话框（参照「我的工作台」小序对话框风格）：
  * - 上方：纯净多轮对话流 + 智能追问快捷回复 + 编排方案确认卡
  * - 底部：大圆角一体化输入框（左下「+」传附件 +「自动识别 ▾」；右下「编排模型 ▾」+ 蓝色圆形发送键）
  */
 export function SmartImportPanel({
-  draft,
   orchestratorModel,
   orchestratorModels,
   onOrchestratorModelChange,
   creating,
   analyzing,
-  advancing,
-  active,
+  uploadProgress,
   chatMessages,
   intentPreview,
   onAnalyzeChat,
   onSmartCreate,
   onCreateBlank,
-  onUploadReferenceVideo,
-  onPreviewReference,
-  onRunDeconstruct,
   onClearChat,
 }: {
-  draft: WorkflowView | null;
   orchestratorModel?: string;
   orchestratorModels: NonNullable<WorkflowCatalog["scriptModels"]>;
   onOrchestratorModelChange: (modelId: string) => void;
   creating: boolean;
   analyzing: boolean;
-  advancing: boolean;
-  active: boolean;
+  uploadProgress?: SmartUploadProgress | null;
   chatMessages: SmartChatMessage[];
   intentPreview: SmartIntentPreview | null;
   onAnalyzeChat: (payload: {
     mode: SmartCreateMode;
     prompt: string;
     attachments: SmartAttachment[];
-  }) => void;
+  }) => Promise<boolean> | void;
   onSmartCreate: (payload: {
     mode: SmartCreateMode;
     prompt: string;
     attachments: SmartAttachment[];
   }) => void;
   onCreateBlank: () => void;
-  onUploadReferenceVideo: (file: File) => void;
-  onPreviewReference: () => void;
-  onRunDeconstruct: () => void;
   onClearChat: () => void;
 }) {
   const [mode, setMode] = useState<SmartCreateMode>("auto");
@@ -156,11 +153,13 @@ export function SmartImportPanel({
     setAttachments((prev) => prev.filter((item) => item.id !== id));
   };
 
-  const sendMessage = (overrideText?: string) => {
+  const sendMessage = async (overrideText?: string) => {
     const text = (overrideText ?? prompt).trim();
     if (!text && !attachments.length) return;
-    onAnalyzeChat({ mode, prompt: text, attachments });
+    const result = await onAnalyzeChat({ mode, prompt: text, attachments });
+    if (result === false) return;
     if (overrideText === undefined) setPrompt("");
+    if (attachments.length) setAttachments([]);
   };
 
   const triggerCreate = () => {
@@ -181,9 +180,6 @@ export function SmartImportPanel({
               <RobotOutlined />
             </div>
             <h4>AI 编排导演</h4>
-            <p className="wf-muted">
-              多轮对话聊创意、粘贴抖音/小红书爆款链接，或点「+」上传图片、视频、剧本，沟通确认后一键建项。
-            </p>
             <div className="wf-director-starters">
               {quickStarters.map((item) => (
                 <button
@@ -299,6 +295,30 @@ export function SmartImportPanel({
 
       {/* 底部极简大圆角 AI 对话框（参照工作台小序输入框） */}
       <div className="wf-director-composer">
+        {uploadProgress && (
+          <div style={{ padding: "2px 4px" }} aria-label="附件上传进度">
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                fontSize: 11,
+                marginBottom: 2,
+              }}
+              className="wf-muted"
+            >
+              <span>
+                {uploadProgress.mode === "direct" ? "云端直传中" : "上传中"} ·{" "}
+                {uploadProgress.label}
+              </span>
+              <span>{uploadProgress.percent}%</span>
+            </div>
+            <Progress
+              percent={uploadProgress.percent}
+              size="small"
+              showInfo={false}
+            />
+          </div>
+        )}
         {attachments.length > 0 && (
           <div className="wf-asset-chips" aria-label="已上传附件">
             {attachments.map((att) => (
@@ -336,7 +356,7 @@ export function SmartImportPanel({
           onPressEnter={(e) => {
             if (!e.shiftKey) {
               e.preventDefault();
-              sendMessage();
+              void sendMessage();
             }
           }}
         />
@@ -401,49 +421,11 @@ export function SmartImportPanel({
               icon={<ArrowUpOutlined />}
               loading={analyzing}
               disabled={creating || (!prompt.trim() && !attachments.length)}
-              onClick={() => sendMessage()}
+              onClick={() => void sendMessage()}
             />
           </div>
         </div>
       </div>
-
-      {/* 已有草稿时，底部保留极简参考视频快捷条 */}
-      {draft && (
-        <div className="wf-director-refbar">
-          <span className="wf-muted">参考视频</span>
-          <Space size={4}>
-            {draft.referenceVideoUrl && (
-              <>
-                <Button size="small" type="link" onClick={onPreviewReference}>
-                  预览
-                </Button>
-                <Button
-                  size="small"
-                  type="link"
-                  loading={advancing}
-                  disabled={active}
-                  onClick={onRunDeconstruct}
-                >
-                  拆解
-                </Button>
-              </>
-            )}
-            <label className="wf-file-btn wf-file-btn-sm">
-              <UploadOutlined /> 上传本地视频
-              <input
-                type="file"
-                accept="video/mp4,video/quicktime,video/webm"
-                disabled={active}
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = "";
-                  if (f) onUploadReferenceVideo(f);
-                }}
-              />
-            </label>
-          </Space>
-        </div>
-      )}
     </div>
   );
 }

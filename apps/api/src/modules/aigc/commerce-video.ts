@@ -47,7 +47,10 @@ import {
   previewBailianCommerceVoice,
   readBailianCommerceVoice,
 } from "./bailian-commerce-voice.js";
-import { handleCommerceTalkWorkflow } from "./commerce-talk-workflow.js";
+import {
+  handleCommerceTalkWorkflow,
+  type WorkflowAssetTransfer,
+} from "./commerce-talk-workflow.js";
 import { handleDigitalHumanCharacters } from "./digital-human-characters.js";
 
 const prefix = "/api/v1/aigc/commerce-video";
@@ -269,10 +272,19 @@ export async function handleCommerceVideo(
   req: Request,
   res: Response,
   readBody: () => Promise<unknown>,
+  assetTransfer?: WorkflowAssetTransfer,
 ) {
   requirePermission(actor, "product.read");
   if (suffix === "/workflows" || suffix.startsWith("/workflows/")) {
-    return handleCommerceTalkWorkflow(studio, actor, suffix, req, res, readBody);
+    return handleCommerceTalkWorkflow(
+      studio,
+      actor,
+      suffix,
+      req,
+      res,
+      readBody,
+      assetTransfer,
+    );
   }
   if (suffix === "/characters" || suffix.startsWith("/characters/")) {
     return handleDigitalHumanCharacters(studio, actor, suffix, req, res, readBody);

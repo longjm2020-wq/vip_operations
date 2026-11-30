@@ -542,19 +542,6 @@
   flex: none;
 }
 
-.wf-director-refbar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 4px 8px;
-  border-radius: 8px;
-  background: var(--app-bg);
-  border: 1px solid var(--app-shell-border);
-  font-size: 11px;
-}
-
 .wf-smart-bubble {
   padding: 7px 10px;
   border-radius: 10px;

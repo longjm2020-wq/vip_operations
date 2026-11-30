@@ -10,6 +10,7 @@ import {
   Segmented,
   Select,
   Space,
+  Spin,
   Switch,
   Tag,
   Tooltip,
@@ -58,7 +59,11 @@ import type {
   WorkflowSubtitleStyle,
   WorkflowTransition,
 } from "../../../../../packages/contracts/src/commerce-talk-workflow";
-import { studioApi } from "../api";
+import {
+  putDirectFileWithProgress,
+  studioApi,
+  uploadFormWithProgress,
+} from "../api";
 import { CastConfigPanel, type CastSubTab } from "./cast-config-panel";
 import { CozyClayPrevisPanel } from "./cozyclay-panel";
 import {
@@ -66,6 +71,7 @@ import {
   type SmartAttachment,
   type SmartChatMessage,
   type SmartIntentPreview,
+  type SmartUploadProgress,
 } from "./smart-import-panel";
 import {
   characterAngleLabels,
@@ -182,6 +188,12 @@ export function CommerceTalkWorkflow({
 
   const [creating, setCreating] = useState(false);
   const [analyzingIntent, setAnalyzingIntent] = useState(false);
+  const [uploadProgress, setUploadProgress] =
+    useState<SmartUploadProgress | null>(null);
+  const [localRefPreview, setLocalRefPreview] = useState<{
+    workflowId: string;
+    url: string;
+  } | null>(null);
   const [smartMessages, setSmartMessages] = useState<SmartChatMessage[]>([]);
   const [intentPreview, setIntentPreview] = useState<SmartIntentPreview | null>(
     null,
@@ -226,6 +238,12 @@ export function CommerceTalkWorkflow({
       // 忽略无痕模式或存储配额异常
     }
   }, [layout]);
+
+  useEffect(() => {
+    return () => {
+      if (localRefPreview?.url) URL.revokeObjectURL(localRefPreview.url);
+    };
+  }, [localRefPreview]);
 
   /** 启动面板边界拖动（支持左右宽与上下高实时调整） */
   const startResize = (
@@ -488,12 +506,227 @@ export function CommerceTalkWorkflow({
     }
   };
 
-  /** AI 对话识别/完善创作意图（不立即建项，返回意图摘要与导演回复） */
+  /**
+   * 统一文件上传：
+   * 1. 优先请求预签名直传 S3（跳过 API 双跳中转）；
+   * 2. 若对象存储不可用或浏览器因 CORS 直传失败，自动无感降级到带进度条的流式上传。
+   */
+  const uploadWorkflowFile = async (
+    targetWorkflowId: string,
+    payload: {
+      slot: "referenceVideo" | "character" | "prop" | "scene" | "garment" | "storyboard";
+      file: File;
+      name?: string;
+      shotId?: string;
+    },
+  ): Promise<{ workflow?: WorkflowView } | undefined> => {
+    const label = payload.name || payload.file.name.replace(/\.[^.]+$/, "");
+    const mime = payload.file.type || "application/octet-stream";
+
+    if (payload.slot === "referenceVideo") {
+      try {
+        const blobUrl = URL.createObjectURL(payload.file);
+        setLocalRefPreview({ workflowId: targetWorkflowId, url: blobUrl });
+      } catch {
+        // 忽略旧环境不支持 createObjectURL
+      }
+    }
+
+    try {
+      let presigned:
+        | { direct: boolean; assetId?: string; uploadUrl?: string; contentType?: string }
+        | undefined;
+      try {
+        presigned = await studioApi(
+          `${basePath}/${encodeURIComponent(targetWorkflowId)}/assets/presign`,
+          "POST",
+          {
+            slot: payload.slot,
+            filename: payload.file.name,
+            mime,
+            size: payload.file.size,
+          },
+        );
+      } catch {
+        presigned = undefined;
+      }
+
+      if (presigned?.direct && presigned.uploadUrl && presigned.assetId) {
+        try {
+          setUploadProgress({
+            label: payload.file.name,
+            percent: 0,
+            loaded: 0,
+            total: payload.file.size,
+            mode: "direct",
+          });
+          await putDirectFileWithProgress(
+            presigned.uploadUrl,
+            payload.file,
+            presigned.contentType || mime,
+            {
+              onProgress: (info) =>
+                setUploadProgress({
+                  label: payload.file.name,
+                  percent: info.percent,
+                  loaded: info.loaded,
+                  total: info.total,
+                  mode: "direct",
+                }),
+            },
+          );
+          return await studioApi(
+            `${basePath}/${encodeURIComponent(targetWorkflowId)}/assets/complete`,
+            "POST",
+            {
+              assetId: presigned.assetId,
+              slot: payload.slot,
+              filename: payload.file.name,
+              mime,
+              size: payload.file.size,
+              name: label,
+              ...(payload.shotId ? { shotId: payload.shotId } : {}),
+            },
+          );
+        } catch (err) {
+          if (!(err as { directFailed?: boolean })?.directFailed) {
+            throw err;
+          }
+          // CORS 或直连受限时自动降级为服务端流式上传
+        }
+      }
+
+      const form = new FormData();
+      form.set("slot", payload.slot);
+      form.set("name", label);
+      if (payload.shotId) form.set("shotId", payload.shotId);
+      form.set("file", payload.file);
+      setUploadProgress({
+        label: payload.file.name,
+        percent: 0,
+        loaded: 0,
+        total: payload.file.size,
+        mode: "proxy",
+      });
+      return await uploadFormWithProgress(
+        `${basePath}/${encodeURIComponent(targetWorkflowId)}/assets`,
+        form,
+        {
+          onProgress: (info) =>
+            setUploadProgress({
+              label: payload.file.name,
+              percent: info.percent,
+              loaded: info.loaded,
+              total: info.total,
+              mode: "proxy",
+            }),
+        },
+      );
+    } finally {
+      setUploadProgress(null);
+    }
+  };
+
+  /** AI 对话识别/完善创作意图；若发送本地参考视频则直接建项/复用工作流、上传视频并触发逆向拆解 */
   const analyzeSmartImport = async (payload: {
     mode: SmartCreateMode;
     prompt: string;
     attachments: SmartAttachment[];
-  }) => {
+  }): Promise<boolean> => {
+    const videoAtt = payload.attachments.find((a) => a.kind === "video");
+    if (videoAtt) {
+      setAnalyzingIntent(true);
+      try {
+        const mergedModelConfig = {
+          ...(draft?.modelConfig || catalog?.defaults || {}),
+          ...(effectiveOrchestratorModel
+            ? {
+                deconstructModel: effectiveOrchestratorModel,
+                scriptModel: effectiveOrchestratorModel,
+              }
+            : {}),
+        };
+        let targetWf: WorkflowView;
+        if (draft) {
+          const nextBrief = payload.prompt || draft.assetsConfig.creativeBrief;
+          const needsModelSync =
+            Boolean(effectiveOrchestratorModel) &&
+            (draft.modelConfig?.deconstructModel !== effectiveOrchestratorModel ||
+              draft.modelConfig?.scriptModel !== effectiveOrchestratorModel);
+          if (payload.prompt || needsModelSync) {
+            targetWf = await studioApi(
+              `${basePath}/${encodeURIComponent(draft.id)}`,
+              "PATCH",
+              {
+                assetsConfig: {
+                  creativeBrief: nextBrief,
+                },
+                modelConfig: mergedModelConfig,
+              },
+            );
+          } else {
+            targetWf = draft;
+          }
+        } else {
+          const fallbackTitle =
+            payload.prompt.slice(0, 24) ||
+            videoAtt.file.name.replace(/\.[^.]+$/, "").slice(0, 24) ||
+            "参考视频复刻拆解";
+          targetWf = await studioApi(basePath, "POST", {
+            title: fallbackTitle,
+            runMode: "assisted",
+            sourcePlatform: "upload",
+            assetsConfig: {
+              creativeBrief: payload.prompt,
+            },
+            modelConfig: mergedModelConfig,
+            autoStart: false,
+          });
+        }
+
+        // 先上传参考视频与附带图片，再立即推进至后台关键帧逆向拆解
+        const uploadedVideo = await uploadWorkflowFile(targetWf.id, {
+          slot: "referenceVideo",
+          file: videoAtt.file,
+        });
+        if (uploadedVideo?.workflow) targetWf = uploadedVideo.workflow;
+
+        for (const att of payload.attachments) {
+          if (att.id === videoAtt.id || att.kind === "script") continue;
+          try {
+            const res = await uploadWorkflowFile(targetWf.id, {
+              slot: "garment",
+              file: att.file,
+            });
+            if (res?.workflow) targetWf = res.workflow;
+          } catch {
+            // 非核心图片附件失败不阻断参考视频拆解
+          }
+        }
+
+        const deconstructingWf: WorkflowView = await studioApi(
+          `${basePath}/${encodeURIComponent(targetWf.id)}/advance`,
+          "POST",
+          { action: "deconstruct" },
+        );
+        openWorkflow(deconstructingWf);
+        setLibTab("deconstruct");
+        setPreviewSource("reference");
+        setSmartMessages([]);
+        setIntentPreview(null);
+        void client.invalidateQueries({
+          queryKey: ["commerce-workflow", account, "list"],
+        });
+        message.success("已上传参考视频，正在进行多模态逆向拆解…");
+        return true;
+      } catch (err) {
+        message.error((err as Error).message || "上传参考视频或启动拆解失败");
+        return false;
+      } finally {
+        setAnalyzingIntent(false);
+      }
+    }
+
     const scriptAtt = payload.attachments.find((a) => a.kind === "script");
     const nextUserMsg =
       payload.prompt ||
@@ -521,7 +754,10 @@ export function CommerceTalkWorkflow({
           modelConfig: {
             ...(catalog?.defaults || {}),
             ...(effectiveOrchestratorModel
-              ? { scriptModel: effectiveOrchestratorModel }
+              ? {
+                  deconstructModel: effectiveOrchestratorModel,
+                  scriptModel: effectiveOrchestratorModel,
+                }
               : {}),
           },
           previewOnly: true,
@@ -532,8 +768,10 @@ export function CommerceTalkWorkflow({
         ...prev,
         { role: "assistant", content: res.intent.assistantReply },
       ]);
+      return true;
     } catch (err) {
       message.error((err as Error).message || "AI 意图识别失败");
+      return false;
     } finally {
       setAnalyzingIntent(false);
     }
@@ -546,6 +784,7 @@ export function CommerceTalkWorkflow({
     attachments: SmartAttachment[];
   }) => {
     const scriptAtt = payload.attachments.find((a) => a.kind === "script");
+    const hasVideo = payload.attachments.some((a) => a.kind === "video");
     setCreating(true);
     try {
       const res: { workflow: WorkflowView; intent: SmartIntentPreview } =
@@ -560,7 +799,10 @@ export function CommerceTalkWorkflow({
           modelConfig: {
             ...(catalog?.defaults || {}),
             ...(effectiveOrchestratorModel
-              ? { scriptModel: effectiveOrchestratorModel }
+              ? {
+                  deconstructModel: effectiveOrchestratorModel,
+                  scriptModel: effectiveOrchestratorModel,
+                }
               : {}),
           },
           previewOnly: false,
@@ -568,30 +810,39 @@ export function CommerceTalkWorkflow({
       let latest = res.workflow;
 
       // 自动上传用户附带的视频/图片附件到新创建的工作流对应槽位
+      let uploadedVideo = false;
       for (const att of payload.attachments) {
         if (att.kind === "script") continue;
-        const form = new FormData();
-        form.set("slot", att.kind === "video" ? "referenceVideo" : "garment");
-        form.set("name", att.file.name.replace(/\.[^.]+$/, ""));
-        form.set("file", att.file);
         try {
-          const uploaded = await studioApi(
-            `${basePath}/${encodeURIComponent(latest.id)}/assets`,
-            "POST",
-            form,
-            { readTimeoutMs: 90_000 },
-          );
+          const uploaded = await uploadWorkflowFile(latest.id, {
+            slot: att.kind === "video" ? "referenceVideo" : "garment",
+            file: att.file,
+          });
           if (uploaded?.workflow) latest = uploaded.workflow;
+          if (att.kind === "video") uploadedVideo = true;
         } catch {
           // 单个附件失败不阻断已建成的项目
+        }
+      }
+
+      if (hasVideo && uploadedVideo) {
+        try {
+          latest = await studioApi(
+            `${basePath}/${encodeURIComponent(latest.id)}/advance`,
+            "POST",
+            { action: "deconstruct" },
+          );
+        } catch {
+          // 拆解启动失败时仍打开已创建的项目并保留手动触发能力
         }
       }
 
       openWorkflow(latest);
       setSmartMessages([]);
       setIntentPreview(null);
-      if (res.intent.detectedIntent === "viral_link") {
+      if (hasVideo || res.intent.detectedIntent === "viral_link") {
         setLibTab("deconstruct");
+        if (hasVideo) setPreviewSource("reference");
       } else if (res.intent.detectedIntent === "script") {
         setLibTab("shots");
       } else {
@@ -601,7 +852,11 @@ export function CommerceTalkWorkflow({
       void client.invalidateQueries({
         queryKey: ["commerce-workflow", account, "list"],
       });
-      message.success(res.intent.intentSummary || "已根据 AI 意图创建项目");
+      message.success(
+        hasVideo && uploadedVideo
+          ? "已创建项目并上传参考视频，正在进行多模态逆向拆解…"
+          : res.intent.intentSummary || "已根据 AI 意图创建项目",
+      );
     } catch (err) {
       message.error((err as Error).message || "AI 智能创建项目失败");
     } finally {
@@ -722,18 +977,8 @@ export function CommerceTalkWorkflow({
   ) => {
     if (!draft) return;
     try {
-      const form = new FormData();
-      form.set("slot", slot);
-      form.set("name", file.name.replace(/\.[^.]+$/, ""));
-      if (shotId) form.set("shotId", shotId);
-      form.set("file", file);
-      const res = await studioApi(
-        `${basePath}/${encodeURIComponent(draft.id)}/assets`,
-        "POST",
-        form,
-        { readTimeoutMs: 90_000 },
-      );
-      setDraft(res.workflow);
+      const res = await uploadWorkflowFile(draft.id, { slot, file, shotId });
+      if (res?.workflow) setDraft(res.workflow);
       setDirty(false);
       message.success("素材上传成功");
     } catch (err) {
@@ -914,14 +1159,19 @@ export function CommerceTalkWorkflow({
   const previewMedia = useMemo(() => {
     if (!draft) return { kind: "empty" as const, label: "播放器 - 等待导入" };
 
+    const resolvedRefVideoUrl =
+      localRefPreview && localRefPreview.workflowId === draft.id
+        ? localRefPreview.url
+        : draft.referenceVideoUrl;
+
     if (previewSource === "final") {
       return draft.videoUrl
         ? { kind: "video" as const, src: draft.videoUrl, label: "最终成片" }
         : { kind: "empty" as const, label: "最终成片（尚未合成）" };
     }
     if (previewSource === "reference") {
-      return draft.referenceVideoUrl
-        ? { kind: "video" as const, src: draft.referenceVideoUrl, label: "爆款参考原片" }
+      return resolvedRefVideoUrl
+        ? { kind: "video" as const, src: resolvedRefVideoUrl, label: "爆款参考原片" }
         : { kind: "empty" as const, label: "爆款参考原片（未上传）" };
     }
     if (previewSource === "shot_clip") {
@@ -975,11 +1225,11 @@ export function CommerceTalkWorkflow({
     if (draft.videoUrl) {
       return { kind: "video" as const, src: draft.videoUrl, label: "最终成片" };
     }
-    if (draft.referenceVideoUrl) {
-      return { kind: "video" as const, src: draft.referenceVideoUrl, label: "爆款参考原片" };
+    if (resolvedRefVideoUrl) {
+      return { kind: "video" as const, src: resolvedRefVideoUrl, label: "爆款参考原片" };
     }
     return { kind: "empty" as const, label: `时间线 · ${draft.title}` };
-  }, [draft, previewSource, selectedShot]);
+  }, [draft, localRefPreview, previewSource, selectedShot]);
 
   const togglePlayback = () => {
     const el = videoRef.current;
@@ -1143,6 +1393,12 @@ export function CommerceTalkWorkflow({
               >
                 {stageLabels[draft.stage]}
               </Tag>
+              {uploadProgress && (
+                <Tag color="processing" style={{ margin: 0 }}>
+                  {uploadProgress.mode === "direct" ? "直传" : "上传"}{" "}
+                  {uploadProgress.percent}%
+                </Tag>
+              )}
               <Segmented<WorkflowRunMode>
                 size="small"
                 value={draft.runMode}
@@ -1238,24 +1494,17 @@ export function CommerceTalkWorkflow({
 
           {libTab === "import" ? (
             <SmartImportPanel
-              draft={draft}
               orchestratorModel={effectiveOrchestratorModel}
               orchestratorModels={catalog?.scriptModels || []}
               onOrchestratorModelChange={handleOrchestratorModelChange}
               creating={creating}
               analyzing={analyzingIntent}
-              advancing={advancing}
-              active={active}
+              uploadProgress={uploadProgress}
               chatMessages={smartMessages}
               intentPreview={intentPreview}
-              onAnalyzeChat={(p) => void analyzeSmartImport(p)}
+              onAnalyzeChat={(p) => analyzeSmartImport(p)}
               onSmartCreate={(p) => void smartCreateWorkflow(p)}
               onCreateBlank={() => void createBlankWorkflow()}
-              onUploadReferenceVideo={(file) =>
-                void uploadAsset("referenceVideo", file)
-              }
-              onPreviewReference={() => setPreviewSource("reference")}
-              onRunDeconstruct={() => void advance("deconstruct")}
               onClearChat={() => {
                 setSmartMessages([]);
                 setIntentPreview(null);
@@ -1321,6 +1570,21 @@ export function CommerceTalkWorkflow({
                   showIcon
                   title="请先导入爆款链接或新建工作流"
                 />
+              ) : !draft.deconstructData &&
+                (draft.stage === "deconstructing" || draft.stage === "importing") ? (
+                <div className="wf-section-card">
+                  <div className="wf-section-card-head">
+                    <span>
+                      {draft.stage === "importing"
+                        ? "正在拉取参考视频…"
+                        : "正在拆解参考视频…"}
+                    </span>
+                    <Spin size="small" />
+                  </div>
+                  <p className="wf-muted">
+                    正在抽取参考视频关键帧并由多模态模型逆向拆解，完成后将自动展示结果…
+                  </p>
+                </div>
               ) : !draft.deconstructData ? (
                 <div className="wf-section-card">
                   <div className="wf-section-card-head">
@@ -1482,7 +1746,12 @@ export function CommerceTalkWorkflow({
                         >
                           <div className="wf-shot-tile-thumb">
                             {shot.clipUrl ? (
-                              <video src={shot.clipUrl} muted playsInline />
+                              <video
+                                src={shot.clipUrl}
+                                muted
+                                playsInline
+                                preload="metadata"
+                              />
                             ) : shot.storyboardUrl ? (
                               <img src={shot.storyboardUrl} alt={shot.title} />
                             ) : (
@@ -1675,6 +1944,7 @@ export function CommerceTalkWorkflow({
                   src={previewMedia.src}
                   controls
                   playsInline
+                  preload="auto"
                   onPlay={() => setIsPlaying(true)}
                   onPause={() => setIsPlaying(false)}
                   onEnded={() => setIsPlaying(false)}

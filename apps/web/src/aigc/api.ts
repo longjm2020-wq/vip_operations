@@ -31,6 +31,127 @@ export async function studioApi(
     throw error;
   }
 }
+
+export type UploadProgressInfo = {
+  percent: number;
+  loaded: number;
+  total: number;
+};
+
+/** 通过 XHR 上传 FormData 并实时汇报上传百分比，供大视频上传展示进度 */
+export function uploadFormWithProgress(
+  path: string,
+  formData: FormData,
+  options?: {
+    onProgress?: (info: UploadProgressInfo) => void;
+    timeoutMs?: number;
+  },
+): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/v1/aigc${path}`);
+    xhr.withCredentials = true;
+    xhr.timeout = options?.timeoutMs ?? 600_000;
+    if (csrf) xhr.setRequestHeader("X-CSRF-Token", csrf);
+
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable || event.total <= 0) return;
+      options?.onProgress?.({
+        percent: Math.min(99, Math.round((event.loaded / event.total) * 100)),
+        loaded: event.loaded,
+        total: event.total,
+      });
+    };
+
+    xhr.onload = () => {
+      let parsed: any;
+      try {
+        parsed = xhr.responseText ? JSON.parse(xhr.responseText) : {};
+      } catch {
+        parsed = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        options?.onProgress?.({
+          percent: 100,
+          loaded: 1,
+          total: 1,
+        });
+        resolve(parsed);
+        return;
+      }
+      if (xhr.status === 401) queryClient.setQueryData(["me"], null);
+      const detail = parsed?.error;
+      const msg =
+        (typeof detail === "string" ? detail : detail?.message) ||
+        `上传失败（HTTP ${xhr.status}）`;
+      reject(Object.assign(new Error(msg), { status: xhr.status }));
+    };
+
+    xhr.onerror = () => reject(new Error("上传网络中断，请重试"));
+    xhr.ontimeout = () => reject(new Error("上传超时，请检查网络后重试"));
+    xhr.send(formData);
+  });
+}
+
+/** 直接 PUT 文件至对象存储预签名 URL，附带实时进度与 CORS/网络降级标记 */
+export function putDirectFileWithProgress(
+  uploadUrl: string,
+  file: File,
+  contentType: string,
+  options?: {
+    onProgress?: (info: UploadProgressInfo) => void;
+    timeoutMs?: number;
+  },
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", uploadUrl);
+    xhr.timeout = options?.timeoutMs ?? 600_000;
+    xhr.setRequestHeader("Content-Type", contentType || "application/octet-stream");
+
+    xhr.upload.onprogress = (event) => {
+      const total = event.lengthComputable ? event.total : file.size;
+      if (total <= 0) return;
+      options?.onProgress?.({
+        percent: Math.min(99, Math.round((event.loaded / total) * 100)),
+        loaded: event.loaded,
+        total,
+      });
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        options?.onProgress?.({
+          percent: 100,
+          loaded: file.size,
+          total: file.size,
+        });
+        resolve();
+        return;
+      }
+      reject(
+        Object.assign(new Error(`对象存储直传失败（HTTP ${xhr.status}）`), {
+          status: xhr.status,
+          directFailed: true,
+        }),
+      );
+    };
+
+    xhr.onerror = () =>
+      reject(
+        Object.assign(new Error("对象存储直传连接不可用"), {
+          directFailed: true,
+        }),
+      );
+    xhr.ontimeout = () =>
+      reject(
+        Object.assign(new Error("对象存储直传超时"), {
+          directFailed: true,
+        }),
+      );
+    xhr.send(file);
+  });
+}
 export const stateText: Record<string, string> = {
   draft: "草稿",
   queued: "排队中",
