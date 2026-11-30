@@ -395,7 +395,15 @@ export function buildAfterEffectsScript(workflow: {
 }): string {
   const aspect = workflow.aspectRatio || "9:16";
   const [compW, compH] =
-    aspect === "16:9" ? [1920, 1080] : aspect === "3:4" ? [1080, 1440] : [1080, 1920];
+    aspect === "16:9"
+      ? [1920, 1080]
+      : aspect === "3:4"
+        ? [1080, 1440]
+        : aspect === "4:3"
+          ? [1440, 1080]
+          : aspect === "1:1"
+            ? [1080, 1080]
+            : [1080, 1920];
   const fps = 30;
 
   let cursor = 0;

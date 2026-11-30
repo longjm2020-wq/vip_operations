@@ -367,9 +367,9 @@ export async function saveRelayStation(
           c,
           "RELAY_STATION_SAVE",
           "ai_relay_stations",
-          b.id,
-          { name: old.name, baseUrl: old.base_url, enabled: old.enabled },
-          { name: row.name, baseUrl: row.base_url, enabled: row.enabled },
+          null,
+          { stationId: b.id, name: old.name, baseUrl: old.base_url, enabled: old.enabled },
+          { stationId: b.id, name: row.name, baseUrl: row.base_url, enabled: row.enabled },
         );
         return row;
       }
@@ -398,9 +398,9 @@ export async function saveRelayStation(
         c,
         "RELAY_STATION_CREATE",
         "ai_relay_stations",
-        id,
         null,
-        { name: row.name, baseUrl: row.base_url, enabled: row.enabled },
+        null,
+        { stationId: id, name: row.name, baseUrl: row.base_url, enabled: row.enabled },
       );
       return row;
     },
@@ -844,8 +844,8 @@ export async function deleteRelayStation(c: Context, stationId: string) {
       c,
       "RELAY_STATION_DELETE",
       "ai_relay_stations",
-      stationId,
-      { name: old.name, baseUrl: old.base_url },
+      null,
+      { stationId, name: old.name, baseUrl: old.base_url },
       null,
     );
     return { deleted: true, id: stationId };
@@ -1249,6 +1249,17 @@ export async function applySmartAllocations(
       skipped.push({
         feature: target.feature,
         reason: "该功能不支持下拉切换默认值",
+      });
+      continue;
+    }
+    if (
+      row.group === "AIGC" &&
+      (!c.actor.permissions.includes("aigc.use") ||
+        !c.actor.permissions.includes("aigc.manage"))
+    ) {
+      skipped.push({
+        feature: target.feature,
+        reason: "当前账号缺少 AIGC 管理权限，已跳过",
       });
       continue;
     }

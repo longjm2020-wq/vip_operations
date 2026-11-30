@@ -9,12 +9,16 @@ import { inspectCozyClayProject } from "../../packages/aigc-engine/vendor/shared
 import { buildCozyClayProjectV5 } from "../../packages/aigc-engine/vendor/shared/cozyclay-export.mjs";
 import {
   advanceWorkflowInputSchema,
+  applySourceVideoMetaToAssetsConfig,
   createWorkflowInputSchema,
+  inferWorkflowAspectRatio,
   magi2VideoModelSpec,
+  normalizeWorkflowDurationSec,
   recommendedScriptModels,
   updateWorkflowInputSchema,
   workflowShotSchema,
 } from "../../packages/contracts/src/commerce-talk-workflow.js";
+import { parseFfmpegVideoMeta } from "../../apps/api/src/modules/aigc/commerce-talk-workflow.js";
 import {
   classifyWorkflowLlmFailure,
   executeWithWorkflowLlmFallback,
@@ -300,5 +304,79 @@ describe("服装口播爆款复刻工作流契约与 CozyClay 导出", () => {
       studio.stop();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("自动识别视频源画幅比例（含旋转角校正）与时长，并在未自定义时默认优先、自定义后不覆盖", () => {
+    expect(inferWorkflowAspectRatio(1080, 1920)).toBe("9:16");
+    expect(inferWorkflowAspectRatio(1920, 1080)).toBe("16:9");
+    expect(inferWorkflowAspectRatio(1080, 1440)).toBe("3:4");
+    expect(inferWorkflowAspectRatio(1440, 1080)).toBe("4:3");
+    expect(inferWorkflowAspectRatio(1080, 1080)).toBe("1:1");
+    expect(inferWorkflowAspectRatio(886, 1920)).toBe("9:16");
+    expect(normalizeWorkflowDurationSec(33.6)).toBe(34);
+
+    // 普通横屏 FFmpeg 输出（需跳过 0x31637661 等 16 进制编码标识）
+    const landscapeMeta = parseFfmpegVideoMeta(`
+      Duration: 00:00:34.42, start: 0.000000, bitrate: 3200 kb/s
+      Stream #0:0(und): Video: h264 (High) (avc1 / 0x31637661), yuv420p, 1920x1080 [SAR 1:1 DAR 16:9], 30 fps
+    `);
+    expect(landscapeMeta).toEqual({
+      width: 1920,
+      height: 1080,
+      aspectRatio: "16:9",
+      durationSec: 34.42,
+    });
+
+    // 带旋转角的手机竖拍视频（1920x1080 + rotate: 90 / rotation of -90 degrees -> 1080x1920 / 9:16）
+    const rotatedMeta = parseFfmpegVideoMeta(`
+      Duration: 00:01:02.10, start: 0.000000
+      Stream #0:0: Video: hevc, yuv420p, 1920x1080, 29.97 fps
+      Metadata:
+        rotate          : 90
+      Side data:
+        displaymatrix: rotation of -90.00 degrees
+    `);
+    expect(rotatedMeta).toEqual({
+      width: 1080,
+      height: 1920,
+      aspectRatio: "9:16",
+      durationSec: 62.1,
+    });
+
+    // 未自定义时优先采用视频源规格
+    const synced = applySourceVideoMetaToAssetsConfig(
+      { aspectRatio: "9:16", targetDurationSec: 20 },
+      landscapeMeta,
+    );
+    expect(synced.aspectRatio).toBe("16:9");
+    expect(synced.targetDurationSec).toBe(34);
+    expect(synced.aspectRatioCustom).toBe(false);
+    expect(synced.targetDurationCustom).toBe(false);
+    expect(synced.sourceVideoMeta).toEqual(landscapeMeta);
+
+    // 用户自定义后不覆盖自定义值，同时保留/更新最新视频源元信息并支持取消自定义标记恢复
+    const customPreserved = applySourceVideoMetaToAssetsConfig(
+      {
+        aspectRatio: "1:1",
+        aspectRatioCustom: true,
+        targetDurationSec: 45,
+        targetDurationCustom: true,
+      },
+      landscapeMeta,
+    );
+    expect(customPreserved.aspectRatio).toBe("1:1");
+    expect(customPreserved.targetDurationSec).toBe(45);
+    expect(customPreserved.sourceVideoMeta).toEqual(landscapeMeta);
+
+    const restored = applySourceVideoMetaToAssetsConfig(
+      {
+        ...customPreserved,
+        aspectRatioCustom: false,
+        targetDurationCustom: false,
+      },
+      landscapeMeta,
+    );
+    expect(restored.aspectRatio).toBe("16:9");
+    expect(restored.targetDurationSec).toBe(34);
   });
 });

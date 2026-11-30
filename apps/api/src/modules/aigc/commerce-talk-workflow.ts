@@ -33,8 +33,11 @@ import { bailianChatModel } from "../../../../../packages/contracts/src/bailian-
 import {
   advanceWorkflowInputSchema,
   aiEditWorkflowInputSchema,
+  applySourceVideoMetaToAssetsConfig,
   createWorkflowInputSchema,
+  inferWorkflowAspectRatio,
   magi2VideoModelSpec,
+  normalizeWorkflowDurationSec,
   recommendedScriptModels,
   smartCreateWorkflowInputSchema,
   updateWorkflowInputSchema,
@@ -48,12 +51,14 @@ import {
   workflowSubtitleStyles,
   workflowTransitions,
   type SmartCreateWorkflowInput,
+  type WorkflowAspectRatio,
   type WorkflowAssetsConfig,
   type WorkflowCozyClayState,
   type WorkflowDeconstructData,
   type WorkflowModelConfig,
   type WorkflowRunMode,
   type WorkflowShot,
+  type WorkflowSourceVideoMeta,
   type WorkflowStage,
 } from "../../../../../packages/contracts/src/commerce-talk-workflow.js";
 import {
@@ -144,8 +149,9 @@ async function bindWorkflowAssetSlot(
   shotId: string,
   note?: string,
   cozyclayMeta?: ReturnType<typeof inspectCozyClayProject>,
+  sourceVideoMeta?: WorkflowSourceVideoMeta,
 ) {
-  const assetsConfig = {
+  let assetsConfig = {
     ...(workflow.assets_config || {}),
   } as WorkflowAssetsConfig;
   const shots = ([...(workflow.shots || [])] as WorkflowShot[]);
@@ -156,6 +162,12 @@ async function bindWorkflowAssetSlot(
 
   if (slot === "referenceVideo") {
     referenceAssetId = asset.path;
+    if (sourceVideoMeta) {
+      assetsConfig = applySourceVideoMetaToAssetsConfig(
+        assetsConfig,
+        sourceVideoMeta,
+      ) as WorkflowAssetsConfig;
+    }
   } else if (
     slot === "character" ||
     slot === "prop" ||
@@ -740,29 +752,78 @@ async function callWorkflowLlm(
   return routed.data;
 }
 
-/** 从参考视频抽取最多 5 帧代表关键帧，用于多模态逆向拆解 */
+/** 从 FFmpeg 日志文本解析视频时长、物理宽高（含旋转角校正）与标准画幅比例 */
+export function parseFfmpegVideoMeta(log: string): WorkflowSourceVideoMeta {
+  let durationSec: number | undefined;
+  const durMatch = log.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
+  if (durMatch) {
+    const parsedDur =
+      Number(durMatch[1]) * 3600 + Number(durMatch[2]) * 60 + Number(durMatch[3]);
+    if (Number.isFinite(parsedDur) && parsedDur > 0 && parsedDur <= 3600) {
+      durationSec = Number(parsedDur.toFixed(2));
+    }
+  }
+
+  let width: number | undefined;
+  let height: number | undefined;
+  const videoStreamLine = log
+    .split(/\r?\n/)
+    .find((line) => /Stream\s+#/i.test(line) && /Video:/i.test(line));
+  if (videoStreamLine) {
+    const sizeMatch = videoStreamLine.match(/,\s*([1-9]\d{1,4})x([1-9]\d{1,4})(?=[\s,\[]|$)/);
+    if (sizeMatch) {
+      width = Number(sizeMatch[1]);
+      height = Number(sizeMatch[2]);
+    }
+  }
+
+  const rotMatch =
+    log.match(/rotate\s*:\s*(-?\d+(?:\.\d+)?)/i) ||
+    log.match(/rotation\s+of\s+(-?\d+(?:\.\d+)?)\s+degrees/i);
+  if (rotMatch && width && height) {
+    const angle = Math.round(Math.abs(Number(rotMatch[1])));
+    if (angle % 180 === 90) {
+      [width, height] = [height, width];
+    }
+  }
+
+  const aspectRatio = inferWorkflowAspectRatio(width, height);
+  return {
+    ...(width ? { width } : {}),
+    ...(height ? { height } : {}),
+    ...(aspectRatio ? { aspectRatio } : {}),
+    ...(durationSec ? { durationSec } : {}),
+  };
+}
+
+/** 探测本地视频文件分辨率、画幅比例与真实时长 */
+async function probeVideoFileMeta(videoPath: string): Promise<WorkflowSourceVideoMeta> {
+  try {
+    const log = await runMedia(
+      ["-hide_banner", "-i", videoPath, "-t", "0.1", "-f", "null", "-"],
+      undefined,
+      20_000,
+    );
+    return parseFfmpegVideoMeta(log);
+  } catch (err) {
+    return parseFfmpegVideoMeta(String((err as Error)?.message || ""));
+  }
+}
+
+/** 从参考视频抽取最多 5 帧代表关键帧，并返回真实分辨率/画幅/时长用于逆向拆解 */
 async function extractReferenceKeyframes(videoBuffer: Buffer): Promise<{
   frames: Array<{ sec: number; dataUrl: string }>;
   durationSec?: number;
+  width?: number;
+  height?: number;
+  aspectRatio?: WorkflowAspectRatio;
 }> {
   const dir = await mkdtemp(join(tmpdir(), "xuti-wf-frames-"));
   const videoPath = join(dir, "ref.mp4");
   try {
     await writeFile(videoPath, videoBuffer);
-    let durationSec: number | undefined;
-    try {
-      const log = await runMedia(
-        ["-hide_banner", "-i", videoPath, "-t", "0.1", "-f", "null", "-"],
-        undefined,
-        20_000,
-      );
-      const m = log.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
-      if (m) durationSec = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
-    } catch (err) {
-      const text = String((err as Error)?.message || "");
-      const m = text.match(/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/);
-      if (m) durationSec = Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
-    }
+    const meta = await probeVideoFileMeta(videoPath);
+    const durationSec = meta.durationSec;
     const dur = durationSec && durationSec > 1 ? durationSec : 15;
     const count = Math.min(5, Math.max(3, Math.round(dur / 4)));
     const frames: Array<{ sec: number; dataUrl: string }> = [];
@@ -796,7 +857,13 @@ async function extractReferenceKeyframes(videoBuffer: Buffer): Promise<{
         // 单帧抽帧失败忽略，继续抽取其余关键帧
       }
     }
-    return { frames, durationSec };
+    return {
+      frames,
+      durationSec,
+      width: meta.width,
+      height: meta.height,
+      aspectRatio: meta.aspectRatio,
+    };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -915,6 +982,40 @@ async function uploadWorkflowAsset(
     fail("INVALID_SLOT", "不支持的素材类型", 400);
   }
 
+  let sourceVideoMeta: WorkflowSourceVideoMeta | undefined;
+  if (slot === "referenceVideo") {
+    const fieldWidth = Number(parsed.fields.videoWidth) || undefined;
+    const fieldHeight = Number(parsed.fields.videoHeight) || undefined;
+    const fieldDuration = Number(parsed.fields.videoDurationSec) || undefined;
+    let probed: WorkflowSourceVideoMeta = {};
+    if (!fieldWidth || !fieldHeight || !fieldDuration) {
+      if (parsed.file.tempPath) {
+        probed = await probeVideoFileMeta(parsed.file.tempPath);
+      } else if (parsed.file.buffer) {
+        const probeDir = await mkdtemp(join(tmpdir(), "xuti-wf-probe-"));
+        const probePath = join(probeDir, "upload.mp4");
+        try {
+          await writeFile(probePath, parsed.file.buffer);
+          probed = await probeVideoFileMeta(probePath);
+        } finally {
+          await rm(probeDir, { recursive: true, force: true });
+        }
+      }
+    }
+    const width = fieldWidth || probed.width;
+    const height = fieldHeight || probed.height;
+    const durationSec = fieldDuration || probed.durationSec;
+    const aspectRatio = inferWorkflowAspectRatio(width, height) ?? probed.aspectRatio;
+    if (width || height || aspectRatio || durationSec) {
+      sourceVideoMeta = {
+        ...(width ? { width } : {}),
+        ...(height ? { height } : {}),
+        ...(aspectRatio ? { aspectRatio } : {}),
+        ...(durationSec ? { durationSec } : {}),
+      };
+    }
+  }
+
   let cozyclayMeta: ReturnType<typeof inspectCozyClayProject> | undefined;
   if (slot === "cozyclayProject") {
     const rawText = parsed.file.buffer
@@ -959,6 +1060,7 @@ async function uploadWorkflowAsset(
     shotId,
     parsed.fields.note,
     cozyclayMeta,
+    sourceVideoMeta,
   );
 }
 
@@ -1109,10 +1211,14 @@ async function analyzeSmartCreateIntent(
     creativeBrief: combinedText.slice(0, 1200) || "自然流畅的短视频智能成片创作",
     aspectRatio: (/16:9|横屏/.test(combinedText)
       ? "16:9"
-      : /3:4|小红书/.test(combinedText)
-        ? "3:4"
-        : "9:16") as "9:16" | "16:9" | "3:4",
-    targetDurationSec: Number(combinedText.match(/(\d{1,2})\s*秒/)?.[1]) || 20,
+      : /4:3/.test(combinedText)
+        ? "4:3"
+        : /1:1|方形/.test(combinedText)
+          ? "1:1"
+          : /3:4|小红书/.test(combinedText)
+            ? "3:4"
+            : "9:16") as WorkflowAspectRatio,
+    targetDurationSec: Number(combinedText.match(/(\d{1,3})\s*秒/)?.[1]) || 20,
     readyToCreate: !needsClarification,
     followUpQuestions: needsClarification
       ? [
@@ -1226,12 +1332,15 @@ async function analyzeSmartCreateIntent(
         assistantReply: String(llmRaw.assistantReply || intent.assistantReply).slice(0, 320),
         creativeBrief: String(llmRaw.creativeBrief || intent.creativeBrief).slice(0, 1500),
         aspectRatio:
-          llmRaw.aspectRatio === "16:9" || llmRaw.aspectRatio === "3:4"
+          llmRaw.aspectRatio === "16:9" ||
+          llmRaw.aspectRatio === "3:4" ||
+          llmRaw.aspectRatio === "4:3" ||
+          llmRaw.aspectRatio === "1:1"
             ? llmRaw.aspectRatio
             : "9:16",
         targetDurationSec: Math.max(
-          5,
-          Math.min(90, Math.round(Number(llmRaw.targetDurationSec) || intent.targetDurationSec)),
+          3,
+          Math.min(300, Math.round(Number(llmRaw.targetDurationSec) || intent.targetDurationSec)),
         ),
         suggestedScenes:
           Array.isArray(llmRaw.suggestedScenes) && llmRaw.suggestedScenes.length
@@ -1403,9 +1512,29 @@ export async function handleCommerceTalkWorkflow(
     }
     if (req.method === "PATCH") {
       const patch = parse(updateWorkflowInputSchema, await readBody());
-      const mergedAssets = patch.assetsConfig
-        ? { ...(workflow.assets_config || {}), ...patch.assetsConfig }
-        : workflow.assets_config;
+      const prevAssets = (workflow.assets_config || {}) as Partial<WorkflowAssetsConfig>;
+      let mergedAssets: unknown = workflow.assets_config;
+      if (patch.assetsConfig) {
+        const nextAssets: Partial<WorkflowAssetsConfig> = {
+          ...prevAssets,
+          ...patch.assetsConfig,
+        };
+        if (
+          patch.assetsConfig.aspectRatio !== undefined &&
+          patch.assetsConfig.aspectRatioCustom === undefined &&
+          patch.assetsConfig.aspectRatio !== prevAssets.aspectRatio
+        ) {
+          nextAssets.aspectRatioCustom = true;
+        }
+        if (
+          patch.assetsConfig.targetDurationSec !== undefined &&
+          patch.assetsConfig.targetDurationCustom === undefined &&
+          patch.assetsConfig.targetDurationSec !== prevAssets.targetDurationSec
+        ) {
+          nextAssets.targetDurationCustom = true;
+        }
+        mergedAssets = nextAssets;
+      }
       const mergedModels = patch.modelConfig
         ? { ...(workflow.model_config || {}), ...patch.modelConfig }
         : workflow.model_config;
@@ -1489,6 +1618,9 @@ export async function handleCommerceTalkWorkflow(
           name: z.string().trim().max(80).optional(),
           shotId: z.string().trim().max(80).optional(),
           note: z.string().trim().max(500).optional(),
+          videoWidth: z.number().int().positive().max(16384).optional(),
+          videoHeight: z.number().int().positive().max(16384).optional(),
+          videoDurationSec: z.number().positive().max(3600).optional(),
         })
         .strict(),
       await readBody(),
@@ -1508,6 +1640,23 @@ export async function handleCommerceTalkWorkflow(
       source: `commerce-talk-workflow:${workflow.id}:${body.slot}`,
     });
     const label = (body.name || body.filename).slice(0, 80);
+    const sourceVideoMeta: WorkflowSourceVideoMeta | undefined =
+      body.slot === "referenceVideo" &&
+      (body.videoWidth || body.videoHeight || body.videoDurationSec)
+        ? {
+            ...(body.videoWidth ? { width: body.videoWidth } : {}),
+            ...(body.videoHeight ? { height: body.videoHeight } : {}),
+            ...(inferWorkflowAspectRatio(body.videoWidth, body.videoHeight)
+              ? {
+                  aspectRatio: inferWorkflowAspectRatio(
+                    body.videoWidth,
+                    body.videoHeight,
+                  ),
+                }
+              : {}),
+            ...(body.videoDurationSec ? { durationSec: body.videoDurationSec } : {}),
+          }
+        : undefined;
     return res
       .status(201)
       .json(
@@ -1518,6 +1667,8 @@ export async function handleCommerceTalkWorkflow(
           label,
           body.shotId || "",
           body.note,
+          undefined,
+          sourceVideoMeta,
         ),
       );
   }
@@ -1563,6 +1714,11 @@ export async function handleCommerceTalkWorkflow(
           controller.signal,
         );
       }
+      const probedMeta = await probeVideoFileMeta(target);
+      const nextAssetsConfig = applySourceVideoMetaToAssetsConfig(
+        (workflow.assets_config || {}) as Partial<WorkflowAssetsConfig>,
+        probedMeta,
+      );
       const buffer = await readFile(target);
       const asset = await studio.store.putAsset({
         buffer,
@@ -1580,6 +1736,7 @@ export async function handleCommerceTalkWorkflow(
              source_platform=COALESCE($3, source_platform),
              title=CASE WHEN $4<>'' THEN $4 ELSE title END,
              reference_asset_id=$5::uuid,
+             assets_config=$6::jsonb,
              message=NULL,
              revision=revision+1,
              updated_at=now()
@@ -1589,6 +1746,7 @@ export async function handleCommerceTalkWorkflow(
         body.sourcePlatform ?? null,
         body.title || downloaded.name || "",
         asset.path,
+        JSON.stringify(nextAssetsConfig),
       );
       return res.status(201).json(workflowView(updated!));
     } finally {
@@ -1858,6 +2016,7 @@ export async function processCommerceTalkWorkflow(
         return;
       }
       let refAssetId = wf.reference_asset_id as string | null;
+      let nextAssetsConfig = assetsConfig;
       if (!refAssetId && sourceUrl) {
         const dir = await mkdtemp(join(tmpdir(), "xuti-wf-imp-"));
         const target = join(dir, "ref.bin");
@@ -1881,6 +2040,11 @@ export async function processCommerceTalkWorkflow(
             }
           }
           if (downloaded) {
+            const probedMeta = await probeVideoFileMeta(target);
+            nextAssetsConfig = applySourceVideoMetaToAssetsConfig(
+              assetsConfig,
+              probedMeta,
+            );
             const buffer = await readFile(target);
             const stored = await studio.store.putAsset({
               buffer,
@@ -1899,10 +2063,11 @@ export async function processCommerceTalkWorkflow(
       }
       await db.$executeRawUnsafe(
         `UPDATE public.commerce_talk_workflows
-         SET reference_asset_id=$2::uuid, stage='deconstructing', message=$3, updated_at=now()
+         SET reference_asset_id=$2::uuid, assets_config=$3::jsonb, stage='deconstructing', message=$4, updated_at=now()
          WHERE id=$1::uuid`,
         wf.id,
         refAssetId,
+        JSON.stringify(nextAssetsConfig),
         refAssetId ? null : "未能自动拉取视频文件，已基于页面元数据继续逆向拆解（你也可手动上传参考视频）",
       );
       return;
@@ -1912,11 +2077,17 @@ export async function processCommerceTalkWorkflow(
     if (stage === "deconstructing") {
       const contentParts: Array<Record<string, unknown>> = [];
       let durationSec: number | undefined;
+      let width: number | undefined;
+      let height: number | undefined;
+      let aspectRatio: WorkflowAspectRatio | undefined;
       if (wf.reference_asset_id) {
         const ref = await studio.store.readAsset(wf.reference_asset_id);
         if (ref?.buffer) {
           const extracted = await extractReferenceKeyframes(ref.buffer);
           durationSec = extracted.durationSec;
+          width = extracted.width;
+          height = extracted.height;
+          aspectRatio = extracted.aspectRatio;
           for (const frame of extracted.frames) {
             contentParts.push({
               type: "text",
@@ -1929,6 +2100,12 @@ export async function processCommerceTalkWorkflow(
           }
         }
       }
+      const nextAssetsConfig = applySourceVideoMetaToAssetsConfig(assetsConfig, {
+        width,
+        height,
+        aspectRatio,
+        durationSec,
+      });
       contentParts.unshift({
         type: "text",
         text: JSON.stringify({
@@ -1936,7 +2113,8 @@ export async function processCommerceTalkWorkflow(
           来源链接: wf.source_url || "",
           页面元数据: wf.source_meta || {},
           参考时长秒: durationSec || null,
-          拍摄需求补充: assetsConfig.creativeBrief || "",
+          参考画幅比例: aspectRatio || nextAssetsConfig.aspectRatio || null,
+          拍摄需求补充: nextAssetsConfig.creativeBrief || "",
         }),
       });
       const systemPrompt =
@@ -1951,7 +2129,9 @@ export async function processCommerceTalkWorkflow(
       const deconstruct = workflowDeconstructSchema.parse({
         ...raw,
         estimatedDurationSec:
-          Number(raw.estimatedDurationSec) || durationSec || 20,
+          normalizeWorkflowDurationSec(durationSec) ||
+          Number(raw.estimatedDurationSec) ||
+          20,
       });
       const nextStage: WorkflowStage =
         runMode === "auto" ? "scripting" : "review_deconstruct";
@@ -1963,10 +2143,11 @@ export async function processCommerceTalkWorkflow(
         : null;
       await db.$executeRawUnsafe(
         `UPDATE public.commerce_talk_workflows
-         SET deconstruct_data=$2::jsonb, model_config=$3::jsonb, stage=$4, message=$5, updated_at=now()
+         SET deconstruct_data=$2::jsonb, assets_config=$3::jsonb, model_config=$4::jsonb, stage=$5, message=$6, updated_at=now()
          WHERE id=$1::uuid`,
         wf.id,
         JSON.stringify(deconstruct),
+        JSON.stringify(nextAssetsConfig),
         JSON.stringify(nextModelConfig),
         nextStage,
         switchNotice,
@@ -1984,7 +2165,7 @@ export async function processCommerceTalkWorkflow(
         assetsConfig.characterLibraryIds || [],
       );
       const systemPrompt =
-        '你是服装口播分镜导演。请结合「同行爆款拆解结构」「我的商品真实资料」「数字人角色库（具备面部与正面/背面/侧面三视图）」「道具/场景」「拍摄需求」创作可直接拍摄与 AI 生成的多角度出镜分镜脚本。重要原则：数字人可以自然参与全片各类镜头出镜，严禁局限于固定一个角度位置进行呆板口播，应合理编排正面近景（front_closeup）、正面中景（front_medium）、45°/90°侧面轮廓（side_profile）、背面展示/回眸（back_turn）、全身走动交互（walking_full）、过肩/对镜视角（over_shoulder）。严格输出 JSON：{"shots":[{"id":"S01","order":1,"title":"开场痛点钩子","type":"talking_head|previs_video|broll_video|product_insert","characterId":"绑定角色库ID（可选）","characterAngle":"front_closeup|front_medium|side_profile|back_turn|walking_full|over_shoulder|auto","caption":"自然普通话口播台词（6至42字，严禁编造未提供的面料/价格）","camera":"景别与机位描述","action":"人物动作、走位转身与服装展示细节","props":"涉及道具或服饰细节","scene":"场景光影与环境","characterNames":["角色名"],"durationSec":5,"storyboardPrompt":"用于生图模型的高质量竖屏9:16分镜画面提示词"}]}。共生成 3 至 8 镜，只输出合法 JSON。';
+        '你是服装口播分镜导演。请结合「同行爆款拆解结构」「我的商品真实资料」「数字人角色库（具备面部与正面/背面/侧面三视图）」「道具/场景」「拍摄需求」创作可直接拍摄与 AI 生成的多角度出镜分镜脚本。重要原则：数字人可以自然参与全片各类镜头出镜，严禁局限于固定一个角度位置进行呆板口播，应合理编排正面近景（front_closeup）、正面中景（front_medium）、45°/90°侧面轮廓（side_profile）、背面展示/回眸（back_turn）、全身走动交互（walking_full）、过肩/对镜视角（over_shoulder）。严格输出 JSON：{"shots":[{"id":"S01","order":1,"title":"开场痛点钩子","type":"talking_head|previs_video|broll_video|product_insert","characterId":"绑定角色库ID（可选）","characterAngle":"front_closeup|front_medium|side_profile|back_turn|walking_full|over_shoulder|auto","caption":"自然普通话口播台词（6至42字，严禁编造未提供的面料/价格）","camera":"景别与机位描述","action":"人物动作、走位转身与服装展示细节","props":"涉及道具或服饰细节","scene":"场景光影与环境","characterNames":["角色名"],"durationSec":5,"storyboardPrompt":"契合目标画幅比例的高质量分镜画面提示词"}]}。共生成 3 至 8 镜，只输出合法 JSON。';
       const userPayload = JSON.stringify({
         爆款拆解结构: wf.deconstruct_data || {},
         商品资料: product?.facts || { 说明: "未绑定档案商品，按拍摄需求中性表达" },
@@ -2013,6 +2194,7 @@ export async function processCommerceTalkWorkflow(
           ...(assetsConfig.sceneKeywords || []),
         ],
         场景模式: assetsConfig.sceneMode || "smart",
+        目标画幅比例: assetsConfig.aspectRatio || "9:16",
         目标时长秒: assetsConfig.targetDurationSec || 20,
         拍摄需求: assetsConfig.creativeBrief || "自然真实服装带货口播，多机位多角度出镜",
       });
@@ -2191,8 +2373,14 @@ export async function processCommerceTalkWorkflow(
               continue;
             }
             const angleHint = characterAnglePromptHint(shot.characterAngle || "auto");
+            const ratioOrientation =
+              assetsConfig.aspectRatio === "16:9" || assetsConfig.aspectRatio === "4:3"
+                ? "横屏"
+                : assetsConfig.aspectRatio === "1:1"
+                  ? "方形"
+                  : "竖屏";
             const body = keyframeImageBody(imgRoute, {
-              prompt: `服装带货竖屏分镜图：${shot.storyboardPrompt || `${shot.camera}，${shot.action}，${shot.scene}`}。出镜视角要求：${angleHint}。${shotChar?.persona ? `出镜数字人特征：${shotChar.persona}。` : ""}严格保持参考数字人的面部五官、身形三视图与服装外观一致，电影级真实光影，无文字水印。`,
+              prompt: `服装带货${ratioOrientation}分镜图：${shot.storyboardPrompt || `${shot.camera}，${shot.action}，${shot.scene}`}。出镜视角要求：${angleHint}。${shotChar?.persona ? `出镜数字人特征：${shotChar.persona}。` : ""}严格保持参考数字人的面部五官、身形三视图与服装外观一致，电影级真实光影，无文字水印。`,
               images: shotImages,
               aspectRatio: assetsConfig.aspectRatio || "9:16",
             });
@@ -2409,8 +2597,14 @@ export async function processCommerceTalkWorkflow(
             ]
               .filter(Boolean)
               .join(" ");
+            const ratioOrientation =
+              assetsConfig.aspectRatio === "16:9" || assetsConfig.aspectRatio === "4:3"
+                ? "横屏"
+                : assetsConfig.aspectRatio === "1:1"
+                  ? "方形"
+                  : "竖屏";
             const taskId = await submitVideo(studio.config, route, {
-              prompt: prompt || "竖屏服装实拍展示，自然光影，高清细节。",
+              prompt: prompt || `${ratioOrientation}服装实拍展示，自然光影，高清细节。`,
               duration: Math.max(4, Math.min(15, Math.round(shot.durationSec || 5))),
               aspectRatio: assetsConfig.aspectRatio || "9:16",
               referenceImages: refImages,
@@ -2538,7 +2732,9 @@ export async function processCommerceTalkWorkflow(
       if (!segments.length)
         throw Error("暂无可合成的分镜视频或图片，请先完成至少一个分镜制作");
 
-      const rendered = await renderWorkflowVideo(segments);
+      const rendered = await renderWorkflowVideo(segments, undefined, {
+        aspectRatio: assetsConfig.aspectRatio,
+      });
       if (!active()) return;
       if (rendered.content.length > maxAssetBytes())
         throw Error("最终成片超过 AIGC 存储上限，请精简分镜时长");

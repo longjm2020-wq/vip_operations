@@ -789,9 +789,9 @@ export async function saveAiFeatureModel(c: Context, input: unknown) {
       c,
       "AI_FEATURE_MODEL",
       "ai_feature_models",
-      b.feature,
-      { model: old.model_ref },
-      { model: b.model, label: choice.label },
+      null,
+      { feature: b.feature, model: old.model_ref },
+      { feature: b.feature, model: b.model, label: choice.label },
     );
     return { feature: b.feature, model: b.model, revision: saved.revision };
   });

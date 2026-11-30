@@ -602,6 +602,22 @@ test("the talk-video workflow renders the four-pane integrated workbench and syn
       return route.fulfill({ json: storedWorkflow });
     }
     if (url.pathname.endsWith(`/workflows/${workflowId}`) && method === "GET") {
+      if (storedWorkflow?.stage === "deconstructing") {
+        storedWorkflow = {
+          ...storedWorkflow,
+          stage: "review_deconstruct",
+          deconstructData: {
+            summary: "横屏口播对比拆解",
+            hook: "开场直接对比版型",
+            pacing: "稳健口播节奏",
+            sellingPoints: ["显瘦"],
+            targetAudience: "通勤客群",
+            estimatedDurationSec: 34,
+            referenceShots: [],
+          },
+          revision: (storedWorkflow?.revision || 1) + 1,
+        };
+      }
       return route.fulfill({ json: storedWorkflow });
     }
     if (url.pathname.endsWith(`/workflows/${workflowId}`) && method === "PATCH") {
@@ -633,6 +649,19 @@ test("the talk-video workflow renders the four-pane integrated workbench and syn
         ...storedWorkflow,
         referenceAssetId: "ref-asset-1",
         referenceVideoUrl: "/mock/ref.mp4",
+        assetsConfig: {
+          ...storedWorkflow.assetsConfig,
+          aspectRatio: "16:9",
+          targetDurationSec: 34,
+          aspectRatioCustom: false,
+          targetDurationCustom: false,
+          sourceVideoMeta: {
+            width: 1920,
+            height: 1080,
+            aspectRatio: "16:9",
+            durationSec: 34,
+          },
+        },
         revision: (storedWorkflow?.revision || 1) + 1,
       };
       return route.fulfill({
@@ -737,9 +766,13 @@ test("the talk-video workflow renders the four-pane integrated workbench and syn
   await expect(page.getByLabel("工作流名称")).toHaveValue("通勤外套爆款复刻");
 
   const timeline = page.getByLabel("多轨分镜时间轴");
+  // 校验左侧「分镜」页已移除重复的新增分镜按钮，仅在底部时间轴保留入口
+  await leftPane.getByRole("tab", { name: "分镜" }).click();
+  await expect(leftPane.getByRole("button", { name: /新增分镜/ })).toHaveCount(0);
   await timeline.getByRole("button", { name: "新增分镜" }).click();
   await expect(timeline.getByText("新增分镜 1")).toBeVisible();
   await expect(page.getByLabel("参数检查器").getByText("分镜参数 · S01")).toBeVisible();
+  await leftPane.getByRole("tab", { name: "参演" }).click();
 
   // 角色库、服饰库、道具库、场景库均收进「参演配置」面板的左侧二级分类栏
   const castPanel = page.getByLabel("参演配置面板");
@@ -821,6 +854,23 @@ test("the talk-video workflow renders the four-pane integrated workbench and syn
   });
   await importPanel.getByRole("button", { name: "发送给 AI 编排导演" }).click();
   await expect(page.getByText("正在拆解参考视频…")).toBeVisible();
+
+  // 等待轮询切换至 review_deconstruct 并校验：默认优先采用参考视频源的画幅比例(16:9)与时长(34秒)，支持自定义与一键恢复
+  const inspector = page.getByLabel("参数检查器");
+  await inspector.getByText("草稿", { exact: true }).click();
+  await expect(inspector.getByText("已优先匹配视频源（16:9 · 1920×1080）")).toBeVisible({ timeout: 8000 });
+  await expect(inspector.getByText("已优先匹配视频源（34 秒）")).toBeVisible();
+  await inspector.getByRole("combobox", { name: "画幅比例" }).click();
+  await page.locator(".ant-select-dropdown:visible").getByText("1:1 方形", { exact: true }).click();
+  await expect(inspector.getByRole("button", { name: "恢复视频源 (16:9)" })).toBeVisible();
+  await inspector.getByRole("button", { name: "恢复视频源 (16:9)" }).click();
+  await expect(inspector.getByText("已优先匹配视频源（16:9 · 1920×1080）")).toBeVisible();
+  const durationInput = inspector.getByRole("spinbutton", { name: "目标时长" });
+  await durationInput.fill("45");
+  await durationInput.blur();
+  await expect(inspector.getByRole("button", { name: "恢复视频源 (34s)" })).toBeVisible();
+  await inspector.getByRole("button", { name: "恢复视频源 (34s)" }).click();
+  await expect(inspector.getByText("已优先匹配视频源（34 秒）")).toBeVisible();
 });
 test("imports a share reference and keeps the current source when a replacement requires local upload", async ({ page }) => {
   await fixture(page);

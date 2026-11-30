@@ -745,9 +745,6 @@ export function AssistantKnowledgePanel({
               <h2>
                 <BookOutlined /> 公司知识库
               </h2>
-              <small className="knowledge-readers">
-                当前账号 · {user.displayName || user.username}
-              </small>
             </div>
             <div className="knowledge-actions">
               <Button

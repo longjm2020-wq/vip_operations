@@ -76,6 +76,24 @@ export function canonical(value: any): string {
     );
   return JSON.stringify(value);
 }
+/** 将审计日志 entityId 安全归一化为可写入 BIGINT 列的整数，非整数（如 UUID / 功能名）降级为 null */
+export function normalizeAuditEntityId(
+  entityId: unknown,
+): number | string | null {
+  if (entityId === null || entityId === undefined) return null;
+  if (typeof entityId === "number") {
+    return Number.isSafeInteger(entityId) ? entityId : null;
+  }
+  if (typeof entityId === "bigint") {
+    return entityId.toString();
+  }
+  if (typeof entityId === "string") {
+    const trimmed = entityId.trim();
+    return /^-?\d{1,19}$/.test(trimmed) ? trimmed : null;
+  }
+  return null;
+}
+
 export async function audit(
   tx: Tx,
   c: Context,
@@ -86,16 +104,24 @@ export async function audit(
   after: unknown,
   reason?: string,
 ) {
+  const normalizedEntityId = normalizeAuditEntityId(entityId);
+  const fallbackReason =
+    normalizedEntityId === null &&
+    entityId !== null &&
+    entityId !== undefined &&
+    String(entityId).trim() !== ""
+      ? `entity:${String(entityId).trim()}`
+      : undefined;
   await insert(tx, "audit_logs", {
     actorId: c.actor.id,
     actorLabel: c.actor.displayName,
     action,
     entityType,
-    entityId,
+    entityId: normalizedEntityId,
     requestId: c.requestId,
     beforeData: before === null ? null : JSON.stringify(json(before)),
     afterData: after === null ? null : JSON.stringify(json(after)),
-    reason,
+    reason: reason ?? fallbackReason,
     ...(selectionScope.getStore() ? { selectionTableId: selectionScope.getStore() } : {}),
   });
 }

@@ -46,18 +46,20 @@ import {
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
-import type {
-  AiEditWorkflowInput,
-  SmartCreateMode,
-  WorkflowCharacterAngle,
-  WorkflowEffect,
-  WorkflowFilter,
-  WorkflowMotion,
-  WorkflowRunMode,
-  WorkflowShot,
-  WorkflowShotPostEdit,
-  WorkflowSubtitleStyle,
-  WorkflowTransition,
+import {
+  applySourceVideoMetaToAssetsConfig,
+  normalizeWorkflowDurationSec,
+  type AiEditWorkflowInput,
+  type SmartCreateMode,
+  type WorkflowCharacterAngle,
+  type WorkflowEffect,
+  type WorkflowFilter,
+  type WorkflowMotion,
+  type WorkflowRunMode,
+  type WorkflowShot,
+  type WorkflowShotPostEdit,
+  type WorkflowSubtitleStyle,
+  type WorkflowTransition,
 } from "../../../../../packages/contracts/src/commerce-talk-workflow";
 import {
   putDirectFileWithProgress,
@@ -119,6 +121,60 @@ const DEFAULT_TIMELINE_HEIGHT = 216;
 
 function clampNumber(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(val)));
+}
+
+/** 通过浏览器原生 <video> 快速读取本地参考视频的物理宽高与时长 */
+async function probeLocalVideoFile(file: File): Promise<{
+  width?: number;
+  height?: number;
+  durationSec?: number;
+}> {
+  if (typeof document === "undefined" || typeof URL.createObjectURL !== "function") {
+    return {};
+  }
+  let objectUrl = "";
+  try {
+    objectUrl = URL.createObjectURL(file);
+  } catch {
+    return {};
+  }
+  return await new Promise((resolve) => {
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.muted = true;
+    let settled = false;
+    const finish = (result: { width?: number; height?: number; durationSec?: number }) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.removeAttribute("src");
+      try {
+        video.load();
+      } catch {
+        // 忽略清理阶段异常
+      }
+      URL.revokeObjectURL(objectUrl);
+      resolve(result);
+    };
+    const timer = window.setTimeout(() => finish({}), 3000);
+    video.onloadedmetadata = () => {
+      const width =
+        Number.isFinite(video.videoWidth) && video.videoWidth > 0
+          ? Math.round(video.videoWidth)
+          : undefined;
+      const height =
+        Number.isFinite(video.videoHeight) && video.videoHeight > 0
+          ? Math.round(video.videoHeight)
+          : undefined;
+      const durationSec =
+        Number.isFinite(video.duration) && video.duration > 0 && video.duration <= 3600
+          ? Number(video.duration.toFixed(2))
+          : undefined;
+      finish({ width, height, durationSec });
+    };
+    video.onerror = () => finish({});
+    video.src = objectUrl;
+  });
 }
 
 function loadSavedLayout(): {
@@ -523,6 +579,7 @@ export function CommerceTalkWorkflow({
     const label = payload.name || payload.file.name.replace(/\.[^.]+$/, "");
     const mime = payload.file.type || "application/octet-stream";
 
+    let videoMeta: { width?: number; height?: number; durationSec?: number } = {};
     if (payload.slot === "referenceVideo") {
       try {
         const blobUrl = URL.createObjectURL(payload.file);
@@ -530,6 +587,7 @@ export function CommerceTalkWorkflow({
       } catch {
         // 忽略旧环境不支持 createObjectURL
       }
+      videoMeta = await probeLocalVideoFile(payload.file);
     }
 
     try {
@@ -586,6 +644,11 @@ export function CommerceTalkWorkflow({
               size: payload.file.size,
               name: label,
               ...(payload.shotId ? { shotId: payload.shotId } : {}),
+              ...(videoMeta.width ? { videoWidth: videoMeta.width } : {}),
+              ...(videoMeta.height ? { videoHeight: videoMeta.height } : {}),
+              ...(videoMeta.durationSec
+                ? { videoDurationSec: videoMeta.durationSec }
+                : {}),
             },
           );
         } catch (err) {
@@ -600,6 +663,9 @@ export function CommerceTalkWorkflow({
       form.set("slot", payload.slot);
       form.set("name", label);
       if (payload.shotId) form.set("shotId", payload.shotId);
+      if (videoMeta.width) form.set("videoWidth", String(videoMeta.width));
+      if (videoMeta.height) form.set("videoHeight", String(videoMeta.height));
+      if (videoMeta.durationSec) form.set("videoDurationSec", String(videoMeta.durationSec));
       form.set("file", payload.file);
       setUploadProgress({
         label: payload.file.name,
@@ -672,13 +738,16 @@ export function CommerceTalkWorkflow({
             payload.prompt.slice(0, 24) ||
             videoAtt.file.name.replace(/\.[^.]+$/, "").slice(0, 24) ||
             "参考视频复刻拆解";
+          const localMeta = await probeLocalVideoFile(videoAtt.file);
+          const initialAssetsConfig = applySourceVideoMetaToAssetsConfig(
+            { creativeBrief: payload.prompt },
+            localMeta,
+          );
           targetWf = await studioApi(basePath, "POST", {
             title: fallbackTitle,
             runMode: "assisted",
             sourcePlatform: "upload",
-            assetsConfig: {
-              creativeBrief: payload.prompt,
-            },
+            assetsConfig: initialAssetsConfig,
             modelConfig: mergedModelConfig,
             autoStart: false,
           });
@@ -899,6 +968,15 @@ export function CommerceTalkWorkflow({
             creativeBrief: target.assetsConfig.creativeBrief,
             aspectRatio: target.assetsConfig.aspectRatio,
             targetDurationSec: target.assetsConfig.targetDurationSec,
+            ...(target.assetsConfig.aspectRatioCustom !== undefined
+              ? { aspectRatioCustom: target.assetsConfig.aspectRatioCustom }
+              : {}),
+            ...(target.assetsConfig.targetDurationCustom !== undefined
+              ? { targetDurationCustom: target.assetsConfig.targetDurationCustom }
+              : {}),
+            ...(target.assetsConfig.sourceVideoMeta
+              ? { sourceVideoMeta: target.assetsConfig.sourceVideoMeta }
+              : {}),
             pauseBeforePrevis: target.assetsConfig.pauseBeforePrevis,
           },
           modelConfig: target.modelConfig,
@@ -1716,25 +1794,19 @@ export function CommerceTalkWorkflow({
                 />
               ) : (
                 <>
-                  <Space wrap>
-                    <Button
-                      size="small"
-                      icon={<PlusOutlined />}
-                      disabled={active}
-                      onClick={addShot}
-                    >
-                      新增分镜
-                    </Button>
-                    <Button
-                      size="small"
-                      type="primary"
-                      loading={advancing}
-                      disabled={active || !shots.length}
-                      onClick={() => void advance("storyboard")}
-                    >
-                      批量生成分镜图
-                    </Button>
-                  </Space>
+                  {shots.length > 0 && (
+                    <Space wrap>
+                      <Button
+                        size="small"
+                        type="primary"
+                        loading={advancing}
+                        disabled={active}
+                        onClick={() => void advance("storyboard")}
+                      >
+                        批量生成分镜图
+                      </Button>
+                    </Space>
+                  )}
                   {shots.length ? (
                     <div className="wf-shot-grid">
                       {shots.map((shot) => (
@@ -1768,7 +1840,7 @@ export function CommerceTalkWorkflow({
                     </div>
                   ) : (
                     <p className="wf-muted">
-                      暂无分镜。请先点击「生成分镜脚本」或点击上方「新增分镜」。
+                      暂无分镜。请先在下方时间轴点击「③ 脚本」生成分镜，或点击「+ 新增分镜」。
                     </p>
                   )}
                 </>
@@ -2105,7 +2177,7 @@ export function CommerceTalkWorkflow({
                 </div>
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">默认画幅比例</span>
-                  <span className="wf-prop-value">9:16 竖屏</span>
+                  <span className="wf-prop-value">视频源优先（无源默认 9:16）</span>
                 </div>
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">拆解 / 脚本模型</span>
@@ -2410,43 +2482,150 @@ export function CommerceTalkWorkflow({
                 </div>
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">画幅比例</span>
-                  <Select
-                    size="small"
-                    value={draft.assetsConfig.aspectRatio || "9:16"}
-                    disabled={active}
-                    options={[
-                      { value: "9:16", label: "9:16 竖屏" },
-                      { value: "16:9", label: "16:9 横屏" },
-                      { value: "3:4", label: "3:4 小红书" },
-                    ]}
-                    onChange={(aspectRatio) =>
-                      patchDraft((cur) => ({
-                        ...cur,
-                        assetsConfig: { ...cur.assetsConfig, aspectRatio },
-                      }))
-                    }
-                  />
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+                    <Select
+                      size="small"
+                      aria-label="画幅比例"
+                      style={{ width: "100%" }}
+                      value={draft.assetsConfig.aspectRatio || "9:16"}
+                      disabled={active}
+                      options={[
+                        { value: "9:16", label: "9:16 竖屏" },
+                        { value: "16:9", label: "16:9 横屏" },
+                        { value: "3:4", label: "3:4 竖版" },
+                        { value: "4:3", label: "4:3 横版" },
+                        { value: "1:1", label: "1:1 方形" },
+                      ]}
+                      onChange={(aspectRatio) =>
+                        patchDraft((cur) => ({
+                          ...cur,
+                          assetsConfig: {
+                            ...cur.assetsConfig,
+                            aspectRatio,
+                            aspectRatioCustom: true,
+                          },
+                        }))
+                      }
+                    />
+                    {draft.assetsConfig.sourceVideoMeta?.aspectRatio && (
+                      <div
+                        className="wf-muted"
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 6,
+                        }}
+                      >
+                        <span>
+                          {draft.assetsConfig.aspectRatioCustom &&
+                          draft.assetsConfig.aspectRatio !==
+                            draft.assetsConfig.sourceVideoMeta.aspectRatio
+                            ? "已自定义"
+                            : `已优先匹配视频源（${draft.assetsConfig.sourceVideoMeta.aspectRatio}${
+                                draft.assetsConfig.sourceVideoMeta.width &&
+                                draft.assetsConfig.sourceVideoMeta.height
+                                  ? ` · ${draft.assetsConfig.sourceVideoMeta.width}×${draft.assetsConfig.sourceVideoMeta.height}`
+                                  : ""
+                              }）`}
+                        </span>
+                        {draft.assetsConfig.aspectRatioCustom &&
+                          draft.assetsConfig.aspectRatio !==
+                            draft.assetsConfig.sourceVideoMeta.aspectRatio && (
+                            <Button
+                              type="link"
+                              size="small"
+                              style={{ padding: 0, height: "auto", fontSize: 12 }}
+                              disabled={active}
+                              onClick={() =>
+                                patchDraft((cur) => ({
+                                  ...cur,
+                                  assetsConfig: {
+                                    ...cur.assetsConfig,
+                                    aspectRatio:
+                                      cur.assetsConfig.sourceVideoMeta!.aspectRatio!,
+                                    aspectRatioCustom: false,
+                                  },
+                                }))
+                              }
+                            >
+                              恢复视频源 ({draft.assetsConfig.sourceVideoMeta.aspectRatio})
+                            </Button>
+                          )}
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">目标时长</span>
-                  <InputNumber
-                    size="small"
-                    style={{ width: "100%" }}
-                    min={5}
-                    max={90}
-                    suffix="秒"
-                    value={draft.assetsConfig.targetDurationSec}
-                    disabled={active}
-                    onChange={(v) =>
-                      patchDraft((cur) => ({
-                        ...cur,
-                        assetsConfig: {
-                          ...cur.assetsConfig,
-                          targetDurationSec: Number(v) || 20,
-                        },
-                      }))
-                    }
-                  />
+                  <div style={{ display: "flex", flexDirection: "column", gap: 4, minWidth: 0 }}>
+                    <InputNumber
+                      size="small"
+                      aria-label="目标时长"
+                      style={{ width: "100%" }}
+                      min={3}
+                      max={300}
+                      suffix="秒"
+                      value={draft.assetsConfig.targetDurationSec}
+                      disabled={active}
+                      onChange={(v) =>
+                        patchDraft((cur) => ({
+                          ...cur,
+                          assetsConfig: {
+                            ...cur.assetsConfig,
+                            targetDurationSec: Number(v) || 20,
+                            targetDurationCustom: true,
+                          },
+                        }))
+                      }
+                    />
+                    {(() => {
+                      const sourceDur = normalizeWorkflowDurationSec(
+                        draft.assetsConfig.sourceVideoMeta?.durationSec,
+                      );
+                      if (!sourceDur) return null;
+                      const isCustomDiff =
+                        Boolean(draft.assetsConfig.targetDurationCustom) &&
+                        draft.assetsConfig.targetDurationSec !== sourceDur;
+                      return (
+                        <div
+                          className="wf-muted"
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: 6,
+                          }}
+                        >
+                          <span>
+                            {isCustomDiff
+                              ? "已自定义"
+                              : `已优先匹配视频源（${sourceDur} 秒）`}
+                          </span>
+                          {isCustomDiff && (
+                            <Button
+                              type="link"
+                              size="small"
+                              style={{ padding: 0, height: "auto", fontSize: 12 }}
+                              disabled={active}
+                              onClick={() =>
+                                patchDraft((cur) => ({
+                                  ...cur,
+                                  assetsConfig: {
+                                    ...cur.assetsConfig,
+                                    targetDurationSec: sourceDur,
+                                    targetDurationCustom: false,
+                                  },
+                                }))
+                              }
+                            >
+                              恢复视频源 ({sourceDur}s)
+                            </Button>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
                 </div>
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">配音预算上限</span>

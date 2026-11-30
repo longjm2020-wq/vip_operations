@@ -281,6 +281,20 @@ export const workflowDeconstructSchema = z
 export type WorkflowDeconstructData = z.infer<typeof workflowDeconstructSchema>;
 
 /** 创作资产配置（数字人形象、角色、产品、道具、场景、拍摄需求） */
+export const workflowAspectRatios = ["9:16", "16:9", "3:4", "4:3", "1:1"] as const;
+export type WorkflowAspectRatio = (typeof workflowAspectRatios)[number];
+
+/** 参考视频源探测出的物理分辨率、画幅比例与真实时长 */
+export const workflowSourceVideoMetaSchema = z
+  .object({
+    width: z.number().int().positive().optional(),
+    height: z.number().int().positive().optional(),
+    aspectRatio: z.enum(workflowAspectRatios).optional(),
+    durationSec: z.number().positive().max(3600).optional(),
+  })
+  .strict();
+export type WorkflowSourceVideoMeta = z.infer<typeof workflowSourceVideoMetaSchema>;
+
 export const workflowAssetsConfigSchema = z
   .object({
     presenterId: z.string().uuid().optional(),
@@ -297,13 +311,120 @@ export const workflowAssetsConfigSchema = z
     garmentKeywords: z.array(z.string().trim().max(80)).max(16).default([]),
     sceneMode: z.enum(["reference", "smart", "custom"]).default("smart"),
     creativeBrief: z.string().trim().max(2000).default(""),
-    aspectRatio: z.enum(["9:16", "16:9", "1:1", "3:4"]).default("9:16"),
-    targetDurationSec: z.number().int().min(5).max(120).default(20),
+    aspectRatio: z.enum(workflowAspectRatios).default("9:16"),
+    targetDurationSec: z.number().int().min(3).max(300).default(20),
+    aspectRatioCustom: z.boolean().optional(),
+    targetDurationCustom: z.boolean().optional(),
+    sourceVideoMeta: workflowSourceVideoMetaSchema.optional(),
     pauseBeforePrevis: z.boolean().default(true),
     postEditDefaults: workflowShotPostEditSchema.partial().optional(),
   })
   .strict();
 export type WorkflowAssetsConfig = z.infer<typeof workflowAssetsConfigSchema>;
+
+const workflowAspectTargets: ReadonlyArray<{
+  key: WorkflowAspectRatio;
+  ratio: number;
+}> = [
+  { key: "9:16", ratio: 9 / 16 },
+  { key: "16:9", ratio: 16 / 9 },
+  { key: "3:4", ratio: 3 / 4 },
+  { key: "4:3", ratio: 4 / 3 },
+  { key: "1:1", ratio: 1 },
+];
+
+/** 根据物理宽高推断最接近的标准工作流画幅比例 */
+export function inferWorkflowAspectRatio(
+  width?: number,
+  height?: number,
+): WorkflowAspectRatio | undefined {
+  if (
+    typeof width !== "number" ||
+    typeof height !== "number" ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return undefined;
+  }
+  const actual = width / height;
+  let best = workflowAspectTargets[0];
+  let bestDiff = Infinity;
+  for (const target of workflowAspectTargets) {
+    const diff = Math.abs(Math.log(actual / target.ratio));
+    if (diff < bestDiff) {
+      best = target;
+      bestDiff = diff;
+    }
+  }
+  return best.key;
+}
+
+/** 将真实视频时长归一化为契约允许的目标秒数（3-300 秒） */
+export function normalizeWorkflowDurationSec(durationSec?: number): number | undefined {
+  if (typeof durationSec !== "number" || !Number.isFinite(durationSec) || durationSec <= 0) {
+    return undefined;
+  }
+  return Math.max(3, Math.min(300, Math.round(durationSec)));
+}
+
+/** 将视频源元数据应用至工作流配置：未自定义时优先覆盖默认画幅比例与目标时长 */
+export function applySourceVideoMetaToAssetsConfig(
+  assetsConfig: Partial<WorkflowAssetsConfig>,
+  rawMeta: {
+    width?: number;
+    height?: number;
+    durationSec?: number;
+    aspectRatio?: WorkflowAspectRatio;
+  },
+): Partial<WorkflowAssetsConfig> {
+  const validWidth =
+    typeof rawMeta.width === "number" && Number.isFinite(rawMeta.width) && rawMeta.width > 0
+      ? Math.round(rawMeta.width)
+      : undefined;
+  const validHeight =
+    typeof rawMeta.height === "number" && Number.isFinite(rawMeta.height) && rawMeta.height > 0
+      ? Math.round(rawMeta.height)
+      : undefined;
+  const aspectRatio =
+    rawMeta.aspectRatio ?? inferWorkflowAspectRatio(validWidth, validHeight);
+  const validDurationSec =
+    typeof rawMeta.durationSec === "number" &&
+    Number.isFinite(rawMeta.durationSec) &&
+    rawMeta.durationSec > 0 &&
+    rawMeta.durationSec <= 3600
+      ? Number(rawMeta.durationSec.toFixed(2))
+      : undefined;
+
+  if (!validWidth && !validHeight && !aspectRatio && !validDurationSec) {
+    return assetsConfig;
+  }
+
+  const nextSourceMeta: WorkflowSourceVideoMeta = {
+    ...(assetsConfig.sourceVideoMeta || {}),
+    ...(validWidth ? { width: validWidth } : {}),
+    ...(validHeight ? { height: validHeight } : {}),
+    ...(aspectRatio ? { aspectRatio } : {}),
+    ...(validDurationSec ? { durationSec: validDurationSec } : {}),
+  };
+
+  const next: Partial<WorkflowAssetsConfig> = {
+    ...assetsConfig,
+    sourceVideoMeta: nextSourceMeta,
+  };
+
+  if (aspectRatio && assetsConfig.aspectRatioCustom !== true) {
+    next.aspectRatio = aspectRatio;
+    next.aspectRatioCustom = false;
+  }
+  const normalizedDuration = normalizeWorkflowDurationSec(validDurationSec);
+  if (normalizedDuration !== undefined && assetsConfig.targetDurationCustom !== true) {
+    next.targetDurationSec = normalizedDuration;
+    next.targetDurationCustom = false;
+  }
+  return next;
+}
 
 /** 各环节独立执行模型配置 */
 export const workflowModelConfigSchema = z

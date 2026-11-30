@@ -383,7 +383,7 @@ describe("relay stations and smart routing DB integration", () => {
       CREATE TABLE aigc_state(id int PRIMARY KEY,document jsonb);
       INSERT INTO aigc_state VALUES(1,'{}');
       CREATE TABLE idempotency_records(id bigserial,actor_id bigint,operation text,idempotency_key text,request_hash text,response_status int,response_body jsonb);
-      CREATE TABLE audit_logs(id bigserial,actor_id bigint,actor_label text,action text,entity_type text,entity_id text,request_id text,before_data jsonb,after_data jsonb,reason text);
+      CREATE TABLE audit_logs(id bigserial,actor_id bigint,actor_label text,action text,entity_type text,entity_id bigint,request_id text,before_data jsonb,after_data jsonb,reason text);
     `);
     await installAiManagementSchema(fixture.db);
   }, 30000);
@@ -631,5 +631,28 @@ describe("relay stations and smart routing DB integration", () => {
     expect(
       (await agentModelCandidates()).models.some((m) => m.provider === "relay"),
     ).toBe(false);
+
+    // 验证在 entity_id 为 BIGINT 约束下，中转站增删、策略保存及一键应用功能配置均正常落库审计日志
+    const auditLogs = (
+      await fixture.db!.query<{
+        action: string;
+        entity_id: string | null;
+        after_data: { feature?: string } | null;
+      }>("SELECT action, entity_id, after_data FROM audit_logs ORDER BY id")
+    ).rows;
+    expect(auditLogs.some((a) => a.action === "RELAY_STATION_CREATE" && a.entity_id === null)).toBe(
+      true,
+    );
+    expect(
+      auditLogs.some(
+        (a) =>
+          a.action === "AI_FEATURE_MODEL" &&
+          a.entity_id === null &&
+          a.after_data?.feature === "assistant_chat",
+      ),
+    ).toBe(true);
+    expect(auditLogs.some((a) => a.action === "RELAY_STATION_DELETE" && a.entity_id === null)).toBe(
+      true,
+    );
   });
 });

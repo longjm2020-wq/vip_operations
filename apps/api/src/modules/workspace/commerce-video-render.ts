@@ -185,7 +185,12 @@ function makeSubtitles(
   ].join("\n");
 }
 
-async function prepareProductImage(content: Buffer, path: string) {
+async function prepareProductImage(
+  content: Buffer,
+  path: string,
+  targetWidth = width,
+  targetHeight = height,
+) {
   if (!content.length || content.length > maxImageBytes) {
     throw Error("商品图须为 20 MiB 以内的图片");
   }
@@ -207,20 +212,27 @@ async function prepareProductImage(content: Buffer, path: string) {
     ) {
       throw Error("unsupported product image");
     }
-    await image
-      .autoOrient()
-      .toColourspace("srgb")
-      .resize(680, 912, { fit: "contain", background: "#16181c" })
-      .flatten({ background: "#16181c" })
-      .extend({
-        top: 174,
-        bottom: 194,
-        left: 20,
-        right: 20,
-        background: "#16181c",
-      })
-      .png()
-      .toFile(path);
+    const pipeline = image.autoOrient().toColourspace("srgb");
+    if (targetWidth === width && targetHeight === height) {
+      await pipeline
+        .resize(680, 912, { fit: "contain", background: "#16181c" })
+        .flatten({ background: "#16181c" })
+        .extend({
+          top: 174,
+          bottom: 194,
+          left: 20,
+          right: 20,
+          background: "#16181c",
+        })
+        .png()
+        .toFile(path);
+    } else {
+      await pipeline
+        .resize(targetWidth, targetHeight, { fit: "contain", background: "#16181c" })
+        .flatten({ background: "#16181c" })
+        .png()
+        .toFile(path);
+    }
   } catch (error) {
     throw Error("商品图无法读取，请选择有效的 JPG、PNG 或 WebP 图片", {
       cause: error,
@@ -371,18 +383,33 @@ export type WorkflowRenderSegment = {
   postEdit?: WorkflowShotPostEdit;
 };
 
+/** 按工作流目标画幅比例解析成片输出分辨率（均为偶数像素） */
+function resolveWorkflowRenderDimensions(aspectRatio?: string): {
+  width: number;
+  height: number;
+} {
+  if (aspectRatio === "16:9") return { width: 1280, height: 720 };
+  if (aspectRatio === "3:4") return { width: 720, height: 960 };
+  if (aspectRatio === "4:3") return { width: 960, height: 720 };
+  if (aspectRatio === "1:1") return { width: 720, height: 720 };
+  return { width, height };
+}
+
 /**
  * 将服装口播工作流的多类型分镜（对口型视频、三维预演视频、B-roll 视频、商品/分镜静态图）
- * 统一缩放为 720×1280 竖屏 30fps，应用每镜滤镜、特效、关键帧运镜动画与镜头转场（xfade），
+ * 统一缩放为目标画幅比例 30fps，应用每镜滤镜、特效、关键帧运镜动画与镜头转场（xfade），
  * 并烧录 AE 级动态中文字幕与顶部卖点花字，合成最终成片 MP4。
  */
 export async function renderWorkflowVideo(
   segments: readonly WorkflowRenderSegment[],
   signal?: AbortSignal,
+  options?: { aspectRatio?: string },
 ) {
   if (!segments.length || segments.length > 24) {
     throw Error("成片合成支持 1 至 24 个分镜片段");
   }
+  const { width: renderWidth, height: renderHeight } =
+    resolveWorkflowRenderDimensions(options?.aspectRatio);
   const dir = await mkdtemp(join(tmpdir(), "xuti-workflow-render-"));
   try {
     const normalizedSegments: Array<{
@@ -414,12 +441,12 @@ export async function renderWorkflowVideo(
         const motionExpr = buildMotionFilterExpr(
           pe?.motion,
           "video",
-          width,
-          height,
+          renderWidth,
+          renderHeight,
           segDuration,
         );
         const vfChain = [
-          `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=0x16181c,setsar=1,fps=30`,
+          `scale=${renderWidth}:${renderHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${renderWidth}:${renderHeight}:(ow-iw)/2:(oh-ih)/2:color=0x16181c,setsar=1,fps=30`,
           motionExpr,
           colorExpr,
           effectExpr,
@@ -497,17 +524,17 @@ export async function renderWorkflowVideo(
         });
       } else {
         const imgPath = join(dir, `img-${index}.png`);
-        await prepareProductImage(segment.content, imgPath);
+        await prepareProductImage(segment.content, imgPath, renderWidth, renderHeight);
         const segDuration = Math.max(2, Math.min(15, segment.durationSec || 4));
         const motionExpr = buildMotionFilterExpr(
           pe?.motion,
           "image",
-          width,
-          height,
+          renderWidth,
+          renderHeight,
           segDuration,
         );
         const vfChain = [
-          motionExpr || `scale=${width}:${height},setsar=1,fps=30`,
+          motionExpr || `scale=${renderWidth}:${renderHeight},setsar=1,fps=30`,
           "setsar=1",
           colorExpr,
           effectExpr,
@@ -683,7 +710,12 @@ export async function renderWorkflowVideo(
     }
 
     const outputPath = join(dir, "final.mp4");
-    const captions = makeStyledSubtitles(subtitleScenes, timelineCursor, width, height);
+    const captions = makeStyledSubtitles(
+      subtitleScenes,
+      timelineCursor,
+      renderWidth,
+      renderHeight,
+    );
     if (captions) {
       await writeFile(join(dir, "captions.ass"), captions, { signal });
       await runMedia(
@@ -737,8 +769,8 @@ export async function renderWorkflowVideo(
     return {
       content: await readFile(outputPath, { signal }),
       duration: finalInfo.duration,
-      width,
-      height,
+      width: renderWidth,
+      height: renderHeight,
     };
   } finally {
     await rm(dir, { recursive: true, force: true });

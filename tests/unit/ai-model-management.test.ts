@@ -188,7 +188,7 @@ beforeAll(async () => {
     CREATE TABLE aigc_settings(id int PRIMARY KEY,config jsonb,secrets_encrypted text,revision int,updated_at timestamptz DEFAULT now()); INSERT INTO aigc_settings(id,config,secrets_encrypted,revision) VALUES(1,'{}','media-keys',1);
     CREATE TABLE aigc_state(id int PRIMARY KEY,document jsonb); INSERT INTO aigc_state VALUES(1,'{}');
     CREATE TABLE idempotency_records(id bigserial,actor_id bigint,operation text,idempotency_key text,request_hash text,response_status int,response_body jsonb);
-    CREATE TABLE audit_logs(id bigserial,actor_id bigint,actor_label text,action text,entity_type text,entity_id text,request_id text,before_data jsonb,after_data jsonb,reason text);
+    CREATE TABLE audit_logs(id bigserial,actor_id bigint,actor_label text,action text,entity_type text,entity_id bigint,request_id text,before_data jsonb,after_data jsonb,reason text);
   `);
   await installAiManagementSchema(fixture.db);
   await fixture.db.exec(
