@@ -88,7 +88,7 @@ export function SceneLibraryPanel({
           <Input
             size="small"
             aria-label="自定义场景关键词"
-            placeholder="输入自定义场景（如：雪夜古寺灯笼长廊）"
+            placeholder="输入自定义场景"
             value={customInput}
             disabled={!draft || disabled}
             onChange={(e) => setCustomInput(e.target.value)}
@@ -149,7 +149,7 @@ export function SceneLibraryPanel({
         <Input
           size="small"
           prefix={<SearchOutlined />}
-          placeholder="搜索风格或关键词（如：武侠、法式、赛博、棚拍）"
+          placeholder="搜索风格或关键词"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           allowClear
@@ -170,7 +170,7 @@ export function SceneLibraryPanel({
           <Alert
             type="info"
             showIcon
-            title="新建或打开工作流后，点击下方任意风格卡片即可一键绑定到脚本场景"
+            title="打开工作流后可点击绑定"
           />
         )}
         <div className="wf-preset-grid">
@@ -262,7 +262,7 @@ export function PropLibraryPanel({
           <Input
             size="small"
             aria-label="自定义道具名称"
-            placeholder="输入自定义道具（如：青铜古剑、复古托特包）"
+            placeholder="输入自定义道具"
             value={customInput}
             disabled={!draft || disabled}
             onChange={(e) => setCustomInput(e.target.value)}
@@ -327,7 +327,7 @@ export function PropLibraryPanel({
         <Input
           size="small"
           aria-label="输入剧情题材推荐道具"
-          placeholder="输入剧情关键词（如：武侠剧、仙侠、职场通勤、赛博科幻）"
+          placeholder="输入剧情关键词"
           value={storyHint}
           onChange={(e) => setStoryHint(e.target.value)}
         />
@@ -442,7 +442,7 @@ export function GarmentLibraryPanel({
           showSearch
           allowClear
           filterOption={false}
-          placeholder="搜索并绑定商品档案款号"
+          placeholder="搜索商品款号"
           value={draft?.assetsConfig.productId}
           disabled={!draft || disabled}
           onSearch={onProductSearch}
@@ -468,7 +468,7 @@ export function GarmentLibraryPanel({
           <Input
             size="small"
             aria-label="自定义服装名称"
-            placeholder="输入自定义服饰（如：玄铁铠甲、粗麻布衣、垂感西装）"
+            placeholder="输入自定义服饰"
             value={customInput}
             disabled={!draft || disabled}
             onChange={(e) => setCustomInput(e.target.value)}
@@ -533,7 +533,7 @@ export function GarmentLibraryPanel({
         <Input
           size="small"
           aria-label="输入剧情题材推荐服装"
-          placeholder="输入剧情关键词（如：武侠剧、汉服古风、都市通勤、法式度假）"
+          placeholder="输入剧情关键词"
           value={storyHint}
           onChange={(e) => setStoryHint(e.target.value)}
         />

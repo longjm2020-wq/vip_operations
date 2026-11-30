@@ -817,9 +817,11 @@ test("the talk-video workflow renders the four-pane integrated workbench and syn
   await expect(page.getByRole("button", { name: /粗麻布衣/ })).toBeVisible();
   await page.getByRole("button", { name: "一键选用推荐服装" }).click();
 
-  // 点击底部流水线 ② 参演配置，切入参演配置总览并校验 5 大绑定区块
+  // 点击底部流水线 ② 参演配置，切入参演配置总览并校验 5 大绑定区块（且无冗长空态提示）
   await timeline.getByRole("button", { name: "② 参演配置" }).click();
   await expect(castPanel.getByText("② 参演配置总览")).toBeVisible();
+  await expect(castPanel.getByText(/未绑定服饰，可点击上方/)).toHaveCount(0);
+  await expect(castPanel.getByText(/暂无角色库角色/)).toHaveCount(0);
   await expect(castPanel.getByText(/参演角色/)).toBeVisible();
   await expect(castPanel.getByText("产品主体（商品档案）")).toBeVisible();
   await expect(castPanel.getByText(/参演服饰/)).toBeVisible();
@@ -858,19 +860,25 @@ test("the talk-video workflow renders the four-pane integrated workbench and syn
   // 等待轮询切换至 review_deconstruct 并校验：默认优先采用参考视频源的画幅比例(16:9)与时长(34秒)，支持自定义与一键恢复
   const inspector = page.getByLabel("参数检查器");
   await inspector.getByText("草稿", { exact: true }).click();
-  await expect(inspector.getByText("已优先匹配视频源（16:9 · 1920×1080）")).toBeVisible({ timeout: 8000 });
-  await expect(inspector.getByText("已优先匹配视频源（34 秒）")).toBeVisible();
+  await expect(inspector.getByText("源视频 · 16:9 (1920×1080)")).toBeVisible({ timeout: 8000 });
+  await expect(inspector.getByText("源视频 · 34s")).toBeVisible();
+  const pauseSwitch = inspector.getByRole("switch", { name: "预演前暂停" });
+  await expect(pauseSwitch).toBeVisible();
+  const pauseSwitchBox = await pauseSwitch.boundingBox();
+  expect(pauseSwitchBox?.width ?? 999).toBeLessThanOrEqual(44);
+  await expect(timeline.getByRole("button", { name: "缩小时间轴" })).toBeVisible();
+  await expect(timeline.getByRole("button", { name: "放大时间轴" })).toBeVisible();
   await inspector.getByRole("combobox", { name: "画幅比例" }).click();
   await page.locator(".ant-select-dropdown:visible").getByText("1:1 方形", { exact: true }).click();
-  await expect(inspector.getByRole("button", { name: "恢复视频源 (16:9)" })).toBeVisible();
-  await inspector.getByRole("button", { name: "恢复视频源 (16:9)" }).click();
-  await expect(inspector.getByText("已优先匹配视频源（16:9 · 1920×1080）")).toBeVisible();
+  await expect(inspector.getByRole("button", { name: "恢复 (16:9)" })).toBeVisible();
+  await inspector.getByRole("button", { name: "恢复 (16:9)" }).click();
+  await expect(inspector.getByText("源视频 · 16:9 (1920×1080)")).toBeVisible();
   const durationInput = inspector.getByRole("spinbutton", { name: "目标时长" });
   await durationInput.fill("45");
   await durationInput.blur();
-  await expect(inspector.getByRole("button", { name: "恢复视频源 (34s)" })).toBeVisible();
-  await inspector.getByRole("button", { name: "恢复视频源 (34s)" }).click();
-  await expect(inspector.getByText("已优先匹配视频源（34 秒）")).toBeVisible();
+  await expect(inspector.getByRole("button", { name: "恢复 (34s)" })).toBeVisible();
+  await inspector.getByRole("button", { name: "恢复 (34s)" }).click();
+  await expect(inspector.getByText("源视频 · 34s")).toBeVisible();
 });
 test("imports a share reference and keeps the current source when a replacement requires local upload", async ({ page }) => {
   await fixture(page);

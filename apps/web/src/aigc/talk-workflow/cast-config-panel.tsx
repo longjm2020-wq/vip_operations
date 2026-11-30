@@ -186,16 +186,13 @@ export function CastConfigPanel({
             <Alert
               type="info"
               showIcon
-              title="请先在「导入」页新建或打开工作流后再绑定参演配置，或直接切左侧「角色库」预先管理角色。"
+              title="请先在「导入」页新建或打开工作流"
             />
           ) : (
             <>
               <div className="wf-cast-overview-head">
                 <div className="wf-cast-overview-title">
                   <strong>② 参演配置总览</strong>
-                  <span className="wf-muted">
-                    绑定角色、产品主体、服饰、道具与场景后，可直接生成分镜脚本
-                  </span>
                 </div>
                 <Space wrap size={6}>
                   <Button
@@ -231,10 +228,10 @@ export function CastConfigPanel({
                     type="link"
                     onClick={() => onSubTabChange("characters")}
                   >
-                    管理角色库
+                    角色库
                   </Button>
                 </div>
-                {characters.length ? (
+                {characters.length > 0 && (
                   <div className="wf-asset-chips">
                     {characters.map((ch) => {
                       const checked = boundCharIds.includes(ch.id);
@@ -253,10 +250,6 @@ export function CastConfigPanel({
                       );
                     })}
                   </div>
-                ) : (
-                  <p className="wf-muted">
-                    暂无角色库角色，点击左侧「角色库」新建多视图数字人。
-                  </p>
                 )}
               </div>
 
@@ -279,7 +272,7 @@ export function CastConfigPanel({
                   filterOption={false}
                   style={{ width: "100%" }}
                   aria-label="绑定产品主体款号"
-                  placeholder="搜索并绑定商品款号作为核心产品主体"
+                  placeholder="搜索款号绑定"
                   value={draft.assetsConfig.productId}
                   disabled={disabled}
                   onSearch={onProductSearch}
@@ -322,7 +315,7 @@ export function CastConfigPanel({
                         )
                       }
                     >
-                      智能匹配（{smartRec.matchedGenre}）
+                      智能匹配
                     </Button>
                     <Button
                       size="small"
@@ -333,31 +326,28 @@ export function CastConfigPanel({
                     </Button>
                   </Space>
                 </div>
-                <div className="wf-asset-chips">
-                  {garmentKeywords.map((kw) => (
-                    <Tag
-                      key={kw}
-                      color="blue"
-                      closable={!disabled}
-                      onClose={() => onToggleKeyword("garmentKeywords", kw)}
-                      style={{ margin: 0 }}
-                    >
-                      {kw}
-                    </Tag>
-                  ))}
-                  {(draft.assetsConfig.garments || []).map((g) => (
-                    <div key={g.id} className="wf-asset-chip">
-                      {g.url && <img src={g.url} alt={g.name} />}
-                      <span>{g.name}</span>
-                    </div>
-                  ))}
-                  {!garmentKeywords.length &&
-                    !(draft.assetsConfig.garments || []).length && (
-                      <span className="wf-muted">
-                        未绑定服饰，可点击上方「智能匹配」或切到左侧「服饰库」挑选。
-                      </span>
-                    )}
-                </div>
+                {(garmentKeywords.length > 0 ||
+                  (draft.assetsConfig.garments || []).length > 0) && (
+                  <div className="wf-asset-chips">
+                    {garmentKeywords.map((kw) => (
+                      <Tag
+                        key={kw}
+                        color="blue"
+                        closable={!disabled}
+                        onClose={() => onToggleKeyword("garmentKeywords", kw)}
+                        style={{ margin: 0 }}
+                      >
+                        {kw}
+                      </Tag>
+                    ))}
+                    {(draft.assetsConfig.garments || []).map((g) => (
+                      <div key={g.id} className="wf-asset-chip">
+                        {g.url && <img src={g.url} alt={g.name} />}
+                        <span>{g.name}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* 4. 参演道具 */}
@@ -381,7 +371,7 @@ export function CastConfigPanel({
                         )
                       }
                     >
-                      智能匹配（{smartRec.matchedGenre}）
+                      智能匹配
                     </Button>
                     <Button
                       size="small"
@@ -392,31 +382,28 @@ export function CastConfigPanel({
                     </Button>
                   </Space>
                 </div>
-                <div className="wf-asset-chips">
-                  {propKeywords.map((kw) => (
-                    <Tag
-                      key={kw}
-                      color="blue"
-                      closable={!disabled}
-                      onClose={() => onToggleKeyword("propKeywords", kw)}
-                      style={{ margin: 0 }}
-                    >
-                      {kw}
-                    </Tag>
-                  ))}
-                  {(draft.assetsConfig.props || []).map((p) => (
-                    <div key={p.id} className="wf-asset-chip">
-                      {p.url && <img src={p.url} alt={p.name} />}
-                      <span>{p.name}</span>
-                    </div>
-                  ))}
-                  {!propKeywords.length &&
-                    !(draft.assetsConfig.props || []).length && (
-                      <span className="wf-muted">
-                        未绑定道具，可点击上方「智能匹配」或切到左侧「道具库」挑选。
-                      </span>
-                    )}
-                </div>
+                {(propKeywords.length > 0 ||
+                  (draft.assetsConfig.props || []).length > 0) && (
+                  <div className="wf-asset-chips">
+                    {propKeywords.map((kw) => (
+                      <Tag
+                        key={kw}
+                        color="blue"
+                        closable={!disabled}
+                        onClose={() => onToggleKeyword("propKeywords", kw)}
+                        style={{ margin: 0 }}
+                      >
+                        {kw}
+                      </Tag>
+                    ))}
+                    {(draft.assetsConfig.props || []).map((p) => (
+                      <div key={p.id} className="wf-asset-chip">
+                        {p.url && <img src={p.url} alt={p.name} />}
+                        <span>{p.name}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* 5. 拍摄场景 */}
@@ -433,14 +420,14 @@ export function CastConfigPanel({
                     type="link"
                     onClick={() => onSubTabChange("scenes")}
                   >
-                    40 种风格场景库
+                    场景库
                   </Button>
                 </div>
                 <Select
                   size="small"
                   showSearch
                   style={{ width: "100%" }}
-                  placeholder="快速从 40 种风格关键词场景中添加..."
+                  placeholder="快速添加场景风格..."
                   disabled={disabled}
                   value={null}
                   options={sceneStylePresets40.map((s) => ({
@@ -453,25 +440,28 @@ export function CastConfigPanel({
                     }
                   }}
                 />
-                <div className="wf-asset-chips">
-                  {sceneKeywords.map((kw) => (
-                    <Tag
-                      key={kw}
-                      color="blue"
-                      closable={!disabled}
-                      onClose={() => onToggleKeyword("sceneKeywords", kw)}
-                      style={{ margin: 0 }}
-                    >
-                      {kw}
-                    </Tag>
-                  ))}
-                  {(draft.assetsConfig.scenes || []).map((s) => (
-                    <div key={s.id} className="wf-asset-chip">
-                      {s.url && <img src={s.url} alt={s.name} />}
-                      <span>{s.name}</span>
-                    </div>
-                  ))}
-                </div>
+                {(sceneKeywords.length > 0 ||
+                  (draft.assetsConfig.scenes || []).length > 0) && (
+                  <div className="wf-asset-chips">
+                    {sceneKeywords.map((kw) => (
+                      <Tag
+                        key={kw}
+                        color="blue"
+                        closable={!disabled}
+                        onClose={() => onToggleKeyword("sceneKeywords", kw)}
+                        style={{ margin: 0 }}
+                      >
+                        {kw}
+                      </Tag>
+                    ))}
+                    {(draft.assetsConfig.scenes || []).map((s) => (
+                      <div key={s.id} className="wf-asset-chip">
+                        {s.url && <img src={s.url} alt={s.name} />}
+                        <span>{s.name}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </>
           )

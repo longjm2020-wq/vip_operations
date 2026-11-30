@@ -187,10 +187,7 @@ export function CozyClayPrevisPanel({
     <div className="wf-panel">
       <div className="wf-panel-head">
         <div>
-          <h3>CozyClay 三维预演（AI 视频生成前机位与走位控制）</h3>
-          <p className="wf-muted">
-            先将当前分镜脚本导出为 CozyClay v5 工程，在三维舞台调整人物走位、机位与道具交接，再回传灰模视频与首尾帧绑定至对应分镜。
-          </p>
+          <h3>CozyClay 三维预演</h3>
         </div>
         <Space wrap>
           <Button

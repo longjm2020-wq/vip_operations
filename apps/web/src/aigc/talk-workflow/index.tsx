@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Alert,
   App,
@@ -43,6 +43,8 @@ import {
   ThunderboltOutlined,
   UploadOutlined,
   VideoCameraOutlined,
+  ZoomInOutlined,
+  ZoomOutOutlined,
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
@@ -1491,7 +1493,7 @@ export function CommerceTalkWorkflow({
               />
             </>
           ) : (
-            <span className="wf-muted">未打开工作流 · 可在左侧粘贴爆款链接或新建空白草稿</span>
+            <span className="wf-muted">未打开工作流</span>
           )}
         </div>
 
@@ -1659,18 +1661,12 @@ export function CommerceTalkWorkflow({
                     </span>
                     <Spin size="small" />
                   </div>
-                  <p className="wf-muted">
-                    正在抽取参考视频关键帧并由多模态模型逆向拆解，完成后将自动展示结果…
-                  </p>
                 </div>
               ) : !draft.deconstructData ? (
                 <div className="wf-section-card">
                   <div className="wf-section-card-head">
                     <span>尚未生成逆向拆解</span>
                   </div>
-                  <p className="wf-muted">
-                    上传参考视频或导入抖音/小红书链接后，点击下方按钮即可由多模态强模型拆解前 3 秒钩子、节奏与核心卖点。
-                  </p>
                   <Button
                     type="primary"
                     size="small"
@@ -1839,9 +1835,7 @@ export function CommerceTalkWorkflow({
                       ))}
                     </div>
                   ) : (
-                    <p className="wf-muted">
-                      暂无分镜。请先在下方时间轴点击「③ 脚本」生成分镜，或点击「+ 新增分镜」。
-                    </p>
+                    <p className="wf-muted">暂无分镜</p>
                   )}
                 </>
               )
@@ -1859,12 +1853,8 @@ export function CommerceTalkWorkflow({
                 <>
                   <div className="wf-section-card">
                     <div className="wf-section-card-head">
-                      <span>AI 代码自动化智能剪辑</span>
-                      <Tag color="blue" style={{ margin: 0 }}>字幕 / 特效 / 转场 / 滤镜 / 动画</Tag>
+                      <span>AI 智能剪辑</span>
                     </div>
-                    <p className="wf-muted">
-                      输入剪辑风格或节奏需求，AI 自动为全部分镜生成转场、调色滤镜、画面特效、关键帧运镜动画与动态字幕代码，支持云端 FFmpeg 直出或导出 AE 工程脚本。
-                    </p>
                     <div className="wf-ai-edit-presets">
                       {(
                         [
@@ -1888,7 +1878,7 @@ export function CommerceTalkWorkflow({
                     <Input.TextArea
                       rows={3}
                       aria-label="AI 剪辑指令"
-                      placeholder="例如：前 3 秒白闪冲击 + 爆款弹跳黄大字，整体暖调穿搭滤镜，镜头间加左滑/缩放转场，最后 1 镜缓慢推进..."
+                      placeholder="输入剪辑风格或节奏要求..."
                       value={aiEditPrompt}
                       disabled={active || aiEditing}
                       onChange={(e) => setAiEditPrompt(e.target.value)}
@@ -1906,11 +1896,8 @@ export function CommerceTalkWorkflow({
 
                   <div className="wf-section-card">
                     <div className="wf-section-card-head">
-                      <span>Adobe After Effects 工程联动</span>
+                      <span>After Effects 联动</span>
                     </div>
-                    <p className="wf-muted">
-                      将当前时间轴的分镜、关键帧运镜、转场、花字与动态字幕编译为标准 ExtendScript（.jsx），在 AE 中「文件 → 脚本 → 运行脚本文件」即可自动生成完整合成。
-                    </p>
                     <Button
                       size="small"
                       icon={<DownloadOutlined />}
@@ -2059,12 +2046,7 @@ export function CommerceTalkWorkflow({
               <div className="wf-player-empty">
                 <VideoCameraOutlined />
                 <div>
-                  <strong>{draft ? "当前视图暂无可预览画面" : "爆款复刻集成工作台"}</strong>
-                  <p className="wf-muted" style={{ marginTop: 6 }}>
-                    {draft
-                      ? "在左侧上传参考视频、生成分镜图或合成成片后，将在此实时预览。"
-                      : "在左侧粘贴抖音/小红书爆款链接一键拆解，或新建空白工作流开始制作。"}
-                  </p>
+                  <strong>{draft ? "暂无预览素材" : "爆款复刻集成工作台"}</strong>
                 </div>
                 {draft && !shots.length && (
                   <Button
@@ -2173,11 +2155,11 @@ export function CommerceTalkWorkflow({
                 </div>
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">默认运行模式</span>
-                  <span className="wf-prop-value">人工介入（支持切全自动）</span>
+                  <span className="wf-prop-value">人工介入</span>
                 </div>
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">默认画幅比例</span>
-                  <span className="wf-prop-value">视频源优先（无源默认 9:16）</span>
+                  <span className="wf-prop-value">跟随视频源（默认 9:16）</span>
                 </div>
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">拆解 / 脚本模型</span>
@@ -2522,12 +2504,12 @@ export function CommerceTalkWorkflow({
                           draft.assetsConfig.aspectRatio !==
                             draft.assetsConfig.sourceVideoMeta.aspectRatio
                             ? "已自定义"
-                            : `已优先匹配视频源（${draft.assetsConfig.sourceVideoMeta.aspectRatio}${
+                            : `源视频 · ${draft.assetsConfig.sourceVideoMeta.aspectRatio}${
                                 draft.assetsConfig.sourceVideoMeta.width &&
                                 draft.assetsConfig.sourceVideoMeta.height
-                                  ? ` · ${draft.assetsConfig.sourceVideoMeta.width}×${draft.assetsConfig.sourceVideoMeta.height}`
+                                  ? ` (${draft.assetsConfig.sourceVideoMeta.width}×${draft.assetsConfig.sourceVideoMeta.height})`
                                   : ""
-                              }）`}
+                              }`}
                         </span>
                         {draft.assetsConfig.aspectRatioCustom &&
                           draft.assetsConfig.aspectRatio !==
@@ -2549,7 +2531,7 @@ export function CommerceTalkWorkflow({
                                 }))
                               }
                             >
-                              恢复视频源 ({draft.assetsConfig.sourceVideoMeta.aspectRatio})
+                              恢复 ({draft.assetsConfig.sourceVideoMeta.aspectRatio})
                             </Button>
                           )}
                       </div>
@@ -2598,9 +2580,7 @@ export function CommerceTalkWorkflow({
                           }}
                         >
                           <span>
-                            {isCustomDiff
-                              ? "已自定义"
-                              : `已优先匹配视频源（${sourceDur} 秒）`}
+                            {isCustomDiff ? "已自定义" : `源视频 · ${sourceDur}s`}
                           </span>
                           {isCustomDiff && (
                             <Button
@@ -2619,7 +2599,7 @@ export function CommerceTalkWorkflow({
                                 }))
                               }
                             >
-                              恢复视频源 ({sourceDur}s)
+                              恢复 ({sourceDur}s)
                             </Button>
                           )}
                         </div>
@@ -2650,6 +2630,7 @@ export function CommerceTalkWorkflow({
                   <span className="wf-prop-label">预演前暂停</span>
                   <Switch
                     size="small"
+                    aria-label="预演前暂停"
                     checked={draft.assetsConfig.pauseBeforePrevis}
                     disabled={active}
                     onChange={(pauseBeforePrevis) =>
@@ -2664,7 +2645,7 @@ export function CommerceTalkWorkflow({
                   <span className="wf-prop-label">拍摄需求说明</span>
                   <Input.TextArea
                     rows={4}
-                    placeholder="例如：突出显瘦版型、通勤穿搭场景、自然口语风格..."
+                    placeholder="输入拍摄与风格需求..."
                     value={draft.assetsConfig.creativeBrief}
                     disabled={active}
                     onChange={(e) =>
@@ -2845,14 +2826,42 @@ export function CommerceTalkWorkflow({
 
           <div className="wf-tl-zoom">
             <span className="wf-timecode">{shots.length} 镜 · {totalDurationSec}s</span>
-            <input
-              type="range"
-              aria-label="时间轴缩放"
-              min={24}
-              max={72}
-              value={pxPerSec}
-              onChange={(e) => setPxPerSec(Number(e.target.value))}
-            />
+            <div className="wf-zoom-control">
+              <button
+                type="button"
+                className="wf-zoom-btn"
+                aria-label="缩小时间轴"
+                title="缩小时间轴"
+                disabled={pxPerSec <= 24}
+                onClick={() => setPxPerSec((v) => Math.max(24, v - 8))}
+              >
+                <ZoomOutOutlined />
+              </button>
+              <input
+                type="range"
+                className="wf-zoom-slider"
+                aria-label="时间轴缩放"
+                min={24}
+                max={72}
+                value={pxPerSec}
+                style={
+                  {
+                    "--wf-zoom-pct": `${Math.round(((pxPerSec - 24) / (72 - 24)) * 100)}%`,
+                  } as CSSProperties
+                }
+                onChange={(e) => setPxPerSec(Number(e.target.value))}
+              />
+              <button
+                type="button"
+                className="wf-zoom-btn"
+                aria-label="放大时间轴"
+                title="放大时间轴"
+                disabled={pxPerSec >= 72}
+                onClick={() => setPxPerSec((v) => Math.min(72, v + 8))}
+              >
+                <ZoomInOutlined />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -2876,8 +2885,8 @@ export function CommerceTalkWorkflow({
                 <VideoCameraOutlined />
                 <span>
                   {draft
-                    ? "点击上方「② 参演配置」绑定角色/服饰/道具/场景/产品主体后，点击「③ 脚本」自动生成分镜，或点击「+ 新增分镜」开始创作~"
-                    : "在左上角导入爆款视频链接或新建空白工作流，分镜与轨道将自动排布在这里~"}
+                    ? "暂无分镜，点击上方「+ 新增分镜」或「③ 脚本」开始"
+                    : "在左上角导入参考视频或新建工作流"}
                 </span>
               </div>
             </div>

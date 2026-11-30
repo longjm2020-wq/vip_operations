@@ -118,7 +118,7 @@ export function CharacterLibraryPanel({
     <div className="wf-section-card" aria-label="数字人角色库">
       <div className="wf-section-card-head">
         <span>
-          <UserOutlined /> 数字人角色库（面部 + 三视图 + 克隆音色）
+          <UserOutlined /> 数字人角色库
         </span>
         <Button
           size="small"
@@ -130,9 +130,6 @@ export function CharacterLibraryPanel({
           新建角色
         </Button>
       </div>
-      <p className="wf-muted">
-        上传面部特写与正面/背面/侧面三视图并绑定克隆音色，数字人即可在脚本中自由切换多角度出镜，不局限于固定正面口播。
-      </p>
 
       {characters.length ? (
         <div className="wf-char-list">
@@ -216,9 +213,7 @@ export function CharacterLibraryPanel({
           })}
         </div>
       ) : (
-        <p className="wf-muted">
-          尚未创建数字人角色，点击右上角「新建角色」上传面部与三视图并绑定克隆音色。
-        </p>
+        <p className="wf-muted">暂无角色</p>
       )}
 
       {editing !== null && (
