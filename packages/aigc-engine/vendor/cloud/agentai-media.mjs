@@ -430,9 +430,10 @@ function assertEstimate(result, params) {
   ])
     if (!Number.isFinite(result[field]) || result[field] < 0)
       throw Error("AgentAI 估价缺少有效金额，未提交生成");
+  // AgentAI 多渠道智能调度下，required_freeze_rmb 可能等于首选渠道价 effective_total_rmb 而小于备用渠道上界 max_effective_total_rmb
   if (
-    result.max_effective_total_rmb < result.effective_total_rmb ||
-    result.required_freeze_rmb + 0.001 < result.max_effective_total_rmb
+    result.max_effective_total_rmb + 0.001 < result.effective_total_rmb ||
+    result.required_freeze_rmb + 0.001 < result.effective_total_rmb
   )
     throw Error("AgentAI 估价金额不一致");
   if (

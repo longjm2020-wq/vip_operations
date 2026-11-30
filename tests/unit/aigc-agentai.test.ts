@@ -363,7 +363,13 @@ it("requires a video estimate for the exact submitted input and preserves provid
   expect(spy).toHaveBeenCalledTimes(2);
 });
 
-it.each(["adjustment", "bad-upper-bound", "bad-duration", "ambiguous-lane"])(
+it.each([
+  "adjustment",
+  "bad-upper-bound",
+  "bad-freeze",
+  "bad-duration",
+  "ambiguous-lane",
+])(
   "does not invoke when the free estimate reports %s",
   async (mode) => {
     const cfg = config(),
@@ -383,8 +389,14 @@ it.each(["adjustment", "bad-upper-bound", "bad-duration", "ambiguous-lane"])(
       if (mode === "bad-upper-bound")
         Object.assign(value, {
           effective_total_rmb: 4,
-          max_effective_total_rmb: 8,
+          max_effective_total_rmb: 3.5,
           required_freeze_rmb: 4,
+        });
+      if (mode === "bad-freeze")
+        Object.assign(value, {
+          effective_total_rmb: 4,
+          max_effective_total_rmb: 8,
+          required_freeze_rmb: 3.5,
         });
       if (mode === "bad-duration") value.price_basis.output_duration_sec = 5;
       if (mode === "ambiguous-lane")
@@ -400,6 +412,41 @@ it.each(["adjustment", "bad-upper-bound", "bad-duration", "ambiguous-lane"])(
     ).toBe(true);
   },
 );
+
+it("accepts multi-channel balanced quotes where required_freeze_rmb equals effective_total_rmb below max_effective_total_rmb", async () => {
+  const cfg = config();
+  const imgRoute = keyframeImageRoute(cfg);
+  const imgBody = imageBody(cfg);
+  const videoRoute = selectVideoRoute(cfg, cfg.defaultVideoSelection);
+  const spy = vi.fn(async (url: string | URL) => {
+    const path = new URL(url).pathname;
+    if (path === "/v1/pricing-estimate")
+      return json({
+        effective_total_rmb: 2.5,
+        max_effective_total_rmb: 5,
+        required_freeze_rmb: 2.5,
+        channels: [
+          { lane: "primary-lane", effective_total_rmb: 2.5, is_delivery_head: true },
+          { lane: "backup-lane", effective_total_rmb: 5, is_delivery_head: false },
+        ],
+        price_basis: { output_duration_sec: 4 },
+      });
+    if (path === "/api/v1/model-runtime/invoke")
+      return json({ task_id: "multi-lane-task-1" });
+    throw Error("unexpected network path");
+  });
+  vi.stubGlobal("fetch", spy);
+
+  await dryRunKeyframe(cfg, imgRoute, imgBody);
+  expect(await submitKeyframe(cfg, imgRoute, imgBody)).toBe("multi-lane-task-1");
+
+  const preflight = await preflightAgentAiVideo(cfg, videoRoute, input());
+  expect(preflight?.inputHash).toMatch(/^[\da-f]{64}$/);
+  expect(await submitVideo(cfg, videoRoute, input(), preflight)).toBe(
+    "multi-lane-task-1",
+  );
+  expect(spy).toHaveBeenCalledTimes(4);
+});
 
 it("never retries an uncertain paid invoke or submits after job cancellation", async () => {
   const cfg = config();
