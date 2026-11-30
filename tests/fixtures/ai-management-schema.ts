@@ -18,6 +18,12 @@ export async function installAiManagementSchema(database: PGlite) {
   );
   await database.exec(
     await readFile(
+      "packages/database/migrations/136_bailian_chat_catalog.sql",
+      "utf8",
+    ),
+  );
+  await database.exec(
+    await readFile(
       "packages/database/migrations/091_ai_model_management.sql",
       "utf8",
     ),

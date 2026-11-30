@@ -252,6 +252,18 @@ export function AiModelManagementPage({
           { readTimeoutMs: 90000 },
         )
       ).data as {
+        openrouter?: {
+          attempted: boolean;
+          ok: boolean;
+          modelCount: number;
+          error: string | null;
+        };
+        bailianChat?: {
+          attempted: boolean;
+          ok: boolean;
+          modelCount: number;
+          error: string | null;
+        };
         agentai: {
           attempted: boolean;
           ok: boolean;
@@ -270,36 +282,47 @@ export function AiModelManagementPage({
         refresh(),
         client.invalidateQueries({ queryKey: ["smart-models"] }),
         client.invalidateQueries({ queryKey: ["agentai-settings"] }),
+        client.invalidateQueries({ queryKey: ["openrouter-models"] }),
+        client.invalidateQueries({ queryKey: ["bailian-chat-settings"] }),
         client.invalidateQueries({ queryKey: ["assistant-capabilities"] }),
         client.invalidateQueries({ queryKey: ["employee-catalog"] }),
       ]);
-      const totalSources =
-        (res.agentai.attempted ? 1 : 0) + res.stations.length;
-      if (!totalSources) {
-        message.warning("尚未启用任何中转站或 AgentAI 连接，请先接入或启用");
+      const sources = [
+        ...(res.openrouter?.attempted
+          ? [{ label: "OpenRouter", ...res.openrouter }]
+          : []),
+        ...(res.bailianChat?.attempted
+          ? [{ label: "百炼聊天", ...res.bailianChat }]
+          : []),
+        ...(res.agentai.attempted
+          ? [{ label: "AgentAI", ...res.agentai }]
+          : []),
+        ...res.stations.map((s) => ({
+          label: s.name,
+          ok: s.ok,
+          modelCount: s.modelCount,
+          error: s.error,
+        })),
+      ];
+      if (!sources.length) {
+        message.warning("尚未启用任何模型连接或中转站，请先接入或启用");
         return;
       }
-      const okSources =
-        (res.agentai.attempted && res.agentai.ok ? 1 : 0) +
-        res.stations.filter((s) => s.ok).length;
-      const failed = [
-        ...(res.agentai.attempted && !res.agentai.ok
-          ? [`AgentAI（${res.agentai.error || "同步失败"}）`]
-          : []),
-        ...res.stations
-          .filter((s) => !s.ok)
-          .map((s) => `${s.name}（${s.error || "同步失败"}）`),
-      ];
-      const totalModels =
-        (res.agentai.ok ? res.agentai.modelCount : 0) +
-        res.stations.reduce((sum, s) => sum + (s.ok ? s.modelCount : 0), 0);
+      const okSources = sources.filter((s) => s.ok).length;
+      const failed = sources
+        .filter((s) => !s.ok)
+        .map((s) => `${s.label}（${s.error || "同步失败"}）`);
+      const totalModels = sources.reduce(
+        (sum, s) => sum + (s.ok ? s.modelCount : 0),
+        0,
+      );
       if (failed.length && !okSources) {
         message.error(`模型目录同步失败：${failed.join("；")}`);
         return;
       }
       if (failed.length) {
         message.warning(
-          `已同步 ${okSources}/${totalSources} 个来源（共 ${totalModels} 个模型），部分失败：${failed.join("；")}`,
+          `已同步 ${okSources}/${sources.length} 个来源（共 ${totalModels} 个模型），部分失败：${failed.join("；")}`,
         );
         return;
       }

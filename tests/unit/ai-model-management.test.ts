@@ -3,14 +3,17 @@ import { aiFeatures } from "../../packages/contracts/src/ai-management.js";
 import {
   readBailianChat,
   saveBailianChat,
+  syncBailianChatModels,
   testBailianChat,
   bailianChatEndpoint,
+  bailianModelsEndpoint,
   bailianChatBody,
 } from "../../apps/api/src/modules/workspace/bailian-chat.js";
 import { askAssistantModel } from "../../apps/api/src/modules/workspace/assistant-model.js";
 import {
   agentModelCandidates,
   publicAgentCatalog,
+  readOpenRouterModels,
 } from "../../apps/api/src/modules/workspace/agent-models.js";
 import {
   afterAll,
@@ -1596,5 +1599,81 @@ describe("Bailian DeepSeek chat", () => {
       { title: "回复偏好", content: "喜欢简洁回复" },
     ]);
     expect(calls).toBe(3);
+  });
+
+  it("syncs multiple Bailian chat models, verifies a selected model independently, and lists OpenRouter models", async () => {
+    await configure(false);
+    let bailianTarget = "";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const href = String(url);
+        if (href.includes("openrouter.ai")) return catalogFetch(url, init);
+        if (href === bailianModelsEndpoint(workspace)) {
+          return json({
+            data: [
+              { id: bailianChatModel },
+              { id: "qwen3-max" },
+              { id: "text-embedding-v4" },
+              { id: "wanx2.1-t2i-turbo" },
+            ],
+          });
+        }
+        expect(href).toBe(bailianChatEndpoint(workspace));
+        const body = JSON.parse(String(init?.body));
+        bailianTarget = body.model;
+        return json({
+          id: randomUUID(),
+          model: body.model,
+          usage: { prompt_tokens: 6, completion_tokens: 3, total_tokens: 9 },
+          choices: [
+            body.tools
+              ? {
+                  finish_reason: "tool_calls",
+                  message: {
+                    tool_calls: [
+                      {
+                        id: "call-qwen",
+                        type: "function",
+                        function: {
+                          name: "connection_probe",
+                          arguments: '{"color":"blue"}',
+                        },
+                      },
+                    ],
+                  },
+                }
+              : { finish_reason: "stop", message: { content: '{"ok":true}' } },
+          ],
+        });
+      }),
+    );
+
+    const synced = await syncBailianChatModels(admin());
+    expect(synced.catalogAt).toBeTruthy();
+    expect(synced.models.map((m) => m.model)).toEqual([
+      bailianChatModel,
+      "qwen3-max",
+    ]);
+
+    const verified = await testBailianChat(admin(), { model: "qwen3-max" });
+    expect(bailianTarget).toBe("qwen3-max");
+    expect(
+      verified.models.find((m) => m.model === "qwen3-max")?.verifiedAt,
+    ).toBeTruthy();
+
+    const qwenRef = modelRef("bailian/qwen3-max");
+    const candidates = await agentModelCandidates();
+    expect(candidates.models.map((m) => m.id)).toContain(qwenRef);
+    expect((await publicAgentCatalog()).models.map((m) => m.id)).toContain(
+      qwenRef,
+    );
+
+    const orCatalog = await readOpenRouterModels({ forceRefresh: true });
+    expect(orCatalog.chatModels.length).toBeGreaterThan(0);
+    expect(
+      orCatalog.chatModels.every((m) => !m.model.startsWith("bailian")),
+    ).toBe(true);
+    expect(orCatalog.imageModels.length).toBeGreaterThan(0);
   });
 });

@@ -336,7 +336,7 @@ function Connection({
             <Alert type="warning" showIcon message={value.pricesErrorNote} />
           )}
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            仅接入指定的 20 个型号（6 聊天 / 3 图片 / 9 视频 / 2 音频），密钥仅在服务器加密保存，按账号实付价展示并缓存至少 5 分钟 · 价格同步：
+            内置 20 个精选参考型号，同步后自动扩展可用聊天 / 图片 / 视频模型（音频限定已适配型号）；密钥仅在服务器加密保存，按账号实付价展示并缓存至少 5 分钟 · 价格同步：
             {value.pricesAt
               ? new Date(value.pricesAt).toLocaleString("zh-CN")
               : "尚未同步"}

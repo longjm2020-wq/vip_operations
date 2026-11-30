@@ -19,6 +19,7 @@ import {
   safeConnectedModelRefs,
 } from "./model-fallback.js";
 import { agentaiModelCandidates } from "./agentai-connection.js";
+import { readBailianChatCatalogModels } from "./bailian-chat.js";
 import { relayModelCandidates } from "./smart-models.js";
 
 export const modelRef = (id: string) =>
@@ -379,17 +380,78 @@ export async function fallbackChatModel(
     : undefined;
 }
 
+/** 将百炼聊天目录项转为统一的内部模型描述 */
+function toBailianInternalModel(m: {
+  model: string;
+  name: string;
+  vision: boolean;
+  verifiedAt?: string | null;
+}): Model {
+  const isDefault = m.model === bailianChatModel;
+  return {
+    id: modelRef("bailian/" + m.model),
+    actual: m.model,
+    provider: "bailian",
+    name: isDefault ? "快速问答" : "百炼聊天",
+    displayName: isDefault ? "DeepSeek V4.1 Flash · 百炼" : `${m.name} · 百炼`,
+    chatOnly: true,
+    vision: m.vision,
+    pdf: false,
+    structured: false,
+    parameters: ["tools", "tool_choice", "response_format"],
+    chatVerifiedAt: m.verifiedAt ?? null,
+  };
+}
+
+/** 查询当前 OpenRouter 多模态聊天与图像创作模型目录（支持强制刷新缓存） */
+export async function readOpenRouterModels(options?: {
+  forceRefresh?: boolean;
+}) {
+  if (options?.forceRefresh) {
+    cached = undefined;
+  }
+  const data = await catalog();
+  const chatModels = data.models.filter((m) => m.provider !== "bailian");
+  const connected = await safeConnectedModelRefs(chatModels);
+  return {
+    fetchedAt: new Date().toISOString(),
+    chatModels: chatModels.map((m) => ({
+      id: m.id,
+      model: m.actual,
+      name: m.displayName || m.name,
+      roleLabel: m.name,
+      vision: m.vision,
+      pdf: m.pdf,
+      structured: m.structured,
+      connected: connected.has(m.id),
+    })),
+    imageModels: data.imageModels.map((m) => ({
+      id: m.id,
+      model: m.actual,
+      name: m.name,
+      reference: m.reference,
+      aspects: m.aspects,
+    })),
+  };
+}
+
 /** Full routing metadata remains available to administrators for configuration. */
 export async function agentModelCandidates() {
   const data = await catalog();
   // A missing/unavailable independent connection cannot break existing providers.
-  const [agentai, relay] = await Promise.all([
+  const [bailianList, agentai, relay] = await Promise.all([
+    readBailianChatCatalogModels().catch(() => []),
     agentaiModelCandidates().catch(() => []),
     relayModelCandidates().catch(() => []),
   ]);
+  const bailianCandidates = bailianList.length
+    ? bailianList.filter((m) => m.available).map(toBailianInternalModel)
+    : [bailian];
+  const nonBailian = data.models.filter((m) => m.provider !== "bailian");
   return {
     models: [
-      ...data.models.map((model) => ({ ...model })),
+      ...nonBailian.map((model) => ({ ...model })),
+      ...bailianCandidates,
       ...agentai,
       ...relay,
     ] as Model[],
@@ -408,7 +470,9 @@ export async function resolveAgentModel(
       ? await agentaiModelCandidates()
       : ref.startsWith("relay/")
         ? await relayModelCandidates()
-        : (await catalog()).models
+        : (await agentModelCandidates()).models.filter(
+            (m) => m.provider !== "agentai" && m.provider !== "relay",
+          )
   ).find((m) => m.id === ref);
   if (!model)
     fail(

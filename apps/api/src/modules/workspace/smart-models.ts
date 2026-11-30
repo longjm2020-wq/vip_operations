@@ -53,6 +53,8 @@ import {
   readAgentAiConnection,
   syncAgentAiModels,
 } from "./agentai-connection.js";
+import { readOpenRouterModels } from "./agent-models.js";
+import { syncBailianChatModels } from "./bailian-chat.js";
 import type { AgentInternalImageModel, AgentInternalModel } from "./agent-models.js";
 
 const privateV4 = new BlockList();
@@ -1531,9 +1533,71 @@ export function smartRankVideoModels<T extends { info: { model: string; id: stri
   ]);
 }
 
-/** 一键同步独立 AgentAI 连接与全部已启用算力中转站的模型目录和价格，并返回最新智选总览 */
+/** 一键同步 OpenRouter、百炼聊天、独立 AgentAI 与全部已启用算力中转站的模型目录和价格，并返回最新智选总览 */
 export async function syncAllModelCatalogs(c: Context) {
   requireAIConfiguration(c);
+
+  const openrouterResult: {
+    attempted: boolean;
+    ok: boolean;
+    modelCount: number;
+    error: string | null;
+  } = { attempted: false, ok: false, modelCount: 0, error: null };
+
+  const compassConn = await one(
+    db,
+    "SELECT enabled, api_key_encrypted FROM public.compass_ai_settings WHERE id=1",
+  ).catch(() => undefined);
+  if (
+    encryptionReady() &&
+    compassConn?.enabled &&
+    compassConn.api_key_encrypted
+  ) {
+    openrouterResult.attempted = true;
+    try {
+      const orCatalog = await readOpenRouterModels({ forceRefresh: true });
+      openrouterResult.ok = true;
+      openrouterResult.modelCount =
+        orCatalog.chatModels.length + orCatalog.imageModels.length;
+    } catch (err) {
+      openrouterResult.error = safeText(
+        (err as Error)?.message || "OpenRouter 目录同步失败",
+        200,
+      );
+    }
+  }
+
+  const bailianResult: {
+    attempted: boolean;
+    ok: boolean;
+    modelCount: number;
+    error: string | null;
+  } = { attempted: false, ok: false, modelCount: 0, error: null };
+
+  const bailianConn = await one(
+    db,
+    "SELECT enabled, workspace_id, api_key_encrypted FROM public.bailian_chat_settings WHERE id=1",
+  ).catch(() => undefined);
+  if (
+    encryptionReady() &&
+    bailianConn?.enabled &&
+    bailianConn.api_key_encrypted &&
+    /^ws-[a-z0-9]{8,64}$/.test(String(bailianConn.workspace_id || ""))
+  ) {
+    bailianResult.attempted = true;
+    try {
+      const status = await syncBailianChatModels(c);
+      bailianResult.ok = true;
+      bailianResult.modelCount = Array.isArray(status.models)
+        ? status.models.length
+        : 0;
+    } catch (err) {
+      bailianResult.error = safeText(
+        (err as Error)?.message || "百炼聊天目录同步失败",
+        200,
+      );
+    }
+  }
 
   const agentaiResult: {
     attempted: boolean;
@@ -1613,6 +1677,8 @@ export async function syncAllModelCatalogs(c: Context) {
   const overview = await readSmartModelsOverview(c);
   return {
     syncedAt: new Date().toISOString(),
+    openrouter: openrouterResult,
+    bailianChat: bailianResult,
     agentai: agentaiResult,
     stations: stationResults,
     overview,

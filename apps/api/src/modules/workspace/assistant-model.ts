@@ -263,7 +263,7 @@ export async function askAssistantModel(
         : {}),
     };
     const response = bailian
-      ? await postBailianChat(bailian, request, signal)
+      ? await postBailianChat(bailian, request, signal, model.actual)
       : agentai
         ? await postAgentAiChat(agentai, request, signal, meteringFeature)
         : relayStationId

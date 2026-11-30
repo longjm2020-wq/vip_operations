@@ -1,8 +1,11 @@
 import {
   readBailianChat,
   saveBailianChat,
+  syncBailianChatModels,
   testBailianChat,
 } from "./modules/workspace/bailian-chat.js";
+import { requireAIConfiguration } from "./modules/analytics/ai.js";
+import { readOpenRouterModels } from "./modules/workspace/agent-models.js";
 import { Controller, Get, Post, Body, Param, Query, Req, Res } from "@nestjs/common";
 import type { Response } from "express";
 import { AuthRequest, context, Permission } from "./http.js";
@@ -108,6 +111,20 @@ export class AiModelManagementController {
   ) {
     return refreshAgentAiPrices(context(req));
   }
+  @Get("openrouter/models") @Permission("analytics.manage") openrouterModels(
+    @Req() req: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    requireAIConfiguration(context(req));
+    return readOpenRouterModels();
+  }
+  @Post("openrouter/sync") @Permission("analytics.manage") syncOpenrouter(
+    @Req() req: AuthRequest,
+  ) {
+    requireAIConfiguration(context(req));
+    return readOpenRouterModels({ forceRefresh: true });
+  }
   @Get("bailian-chat") @Permission("analytics.manage") readBailian(
     @Req() req: AuthRequest,
     @Res({ passthrough: true }) res: Response,
@@ -121,10 +138,16 @@ export class AiModelManagementController {
   ) {
     return saveBailianChat(context(req), body);
   }
-  @Post("bailian-chat/test") @Permission("analytics.manage") testBailian(
+  @Post("bailian-chat/sync") @Permission("analytics.manage") syncBailian(
     @Req() req: AuthRequest,
   ) {
-    return testBailianChat(context(req));
+    return syncBailianChatModels(context(req));
+  }
+  @Post("bailian-chat/test") @Permission("analytics.manage") testBailian(
+    @Req() req: AuthRequest,
+    @Body() body?: unknown,
+  ) {
+    return testBailianChat(context(req), body);
   }
   @Get() @Permission("analytics.manage") read(
     @Req() req: AuthRequest,
