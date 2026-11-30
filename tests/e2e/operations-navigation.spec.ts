@@ -21,7 +21,7 @@ test("唯品会 API 图标与平台标签同排，侧栏和页脚移除 ERP 及�
   await fixture(page);
   await page.goto("/operations?platform=vip");
   const workspace = page.locator(".operations-workspace");
-  await expect(page.locator(".sidebar .ant-menu-root > .ant-menu-item, .sidebar .ant-menu-root > .ant-menu-submenu > .ant-menu-submenu-title")).toHaveText(["我的工作台", "运营中心", "项目协作", "系统设置"]);
+  await expect(page.locator(".sidebar .ant-menu-root > .ant-menu-item, .sidebar .ant-menu-root > .ant-menu-submenu > .ant-menu-submenu-title")).toHaveText(["我的工作台", "AIGC创作", "运营中心", "项目协作", "系统设置"]);
   const integration = workspace.getByRole("link", { name: "唯品会接入", exact: true });
   await expect(integration).toHaveAttribute("href", "/operations/vip/integration");
   await expect(integration).toHaveText("");
@@ -137,4 +137,44 @@ test("唯品会工作区子页面同窗打开并支持顶部 TAB 切换与关闭
   await tablist.getByRole("button", { name: "关闭选款登记" }).click();
   await tablist.getByRole("button", { name: "关闭经营分析" }).click();
   await expect(page).toHaveURL(/\/operations\?platform=vip$/);
+});
+
+test("所有用户均可见工作台、AIGC创作、运营中心和项目协作入口，无权限时提示向超级管理员申请", async ({ page }) => {
+  const requests = await fixture(page, []);
+  await page.goto("/my-workspace");
+  const sidebar = page.locator(".sidebar");
+  await expect(
+    sidebar.locator(".ant-menu-root > .ant-menu-item, .ant-menu-root > .ant-menu-submenu > .ant-menu-submenu-title"),
+  ).toHaveText(["我的工作台", "AIGC创作", "运营中心", "项目协作"]);
+  await expect(page.getByText(/请向超级管理员申请开通/)).toBeVisible();
+
+  await sidebar.getByRole("link", { name: "AIGC创作", exact: true }).click();
+  await expect(page).toHaveURL(/\/aigc$/);
+  await expect(page.getByText(/请向超级管理员申请开通/)).toBeVisible();
+
+  await sidebar.getByRole("link", { name: "运营中心", exact: true }).click();
+  await expect(page).toHaveURL(/\/operations$/);
+  const workspace = page.locator(".operations-workspace");
+  for (const name of ["经营分析", "选款登记", "商品档案", "竞品分析", "库存明细"]) {
+    const card = workspace.getByRole("link", { name, exact: true });
+    await expect(card).toBeVisible();
+    await expect(card).toContainText("需申请权限");
+  }
+  await expect(workspace.getByRole("link", { name: "唯品会接入", exact: true })).toHaveCount(0);
+
+  await workspace.getByRole("link", { name: "商品档案", exact: true }).click();
+  await expect(page).toHaveURL(/\/products$/);
+  await expect(page.getByText("当前账号暂无商品档案查看权限", { exact: true })).toBeVisible();
+  await expect(page.getByText(/请向超级管理员申请开通/)).toBeVisible();
+
+  await sidebar.locator(".ant-menu-submenu-title").filter({ hasText: "项目协作" }).click();
+  for (const sub of ["新建SOP", "新建项目", "新建表格"]) {
+    await expect(sidebar.getByRole("link", { name: sub, exact: true })).toBeVisible();
+  }
+  await sidebar.getByRole("link", { name: "新建表格", exact: true }).click();
+  await expect(page).toHaveURL(/\/project-tables$/);
+  await expect(page.getByText("当前账号暂无项目协作权限", { exact: true })).toBeVisible();
+  await expect(page.getByText(/请向超级管理员申请开通/)).toBeVisible();
+
+  expect(requests.some(path => path === "/product-archive-table" || path === "/project-tables")).toBe(false);
 });

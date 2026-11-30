@@ -97,6 +97,8 @@ async function fixture(
       data = { entries: [], version: 0 };
     if (path === "/my-workspace/assistant/knowledge/overview")
       data = { total: 0, recent: [] };
+    if (path === "/my-workspace/assistant/knowledge")
+      data = { notes: [], links: [] };
     if (path === "/my-workspace/assistant/desktop")
       data = { devices: [], tasks: [] };
     if (path === "/my-workspace/assistant/browser")

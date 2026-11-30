@@ -112,7 +112,7 @@ function useKnowledgeDirectory(
 export function WorkspaceKnowledgeCard() {
   const { allowed, workbench } = useAssistantHub();
   const user = useUser();
-  const [view, setView] = useState<"graph" | "list">("list");
+  const [view, setView] = useState<"graph" | "list">("graph");
   const enabled = allowed && !!workbench;
   const overview = useQuery({
     queryKey: ["assistant-knowledge", user.id, "directory", { overview: true }],

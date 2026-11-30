@@ -30,7 +30,7 @@ test("罗盘数据、日期区间、五种明细视图、维度下钻与邮件�
     sidebar.locator(
       ".ant-menu-root > .ant-menu-item, .ant-menu-root > .ant-menu-submenu > .ant-menu-submenu-title",
     ),
-  ).toHaveText(["我的工作台", "运营中心", "项目协作", "系统设置"]);
+  ).toHaveText(["我的工作台", "AIGC创作", "运营中心", "项目协作", "系统设置"]);
   await expect(
     page
       .locator(".sidebar")

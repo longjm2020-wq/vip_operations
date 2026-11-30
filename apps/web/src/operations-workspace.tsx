@@ -1,4 +1,4 @@
-import { Card, Empty, Tabs, Tooltip } from "antd";
+import { Card, Empty, Tabs, Tag, Tooltip } from "antd";
 import {
   BarChartOutlined,
   DatabaseOutlined,
@@ -7,6 +7,7 @@ import {
   FundProjectionScreenOutlined,
   InboxOutlined,
   ApiOutlined,
+  LockOutlined,
 } from "@ant-design/icons";
 import { Link, useSearchParams } from "react-router-dom";
 import { Header, useCan } from "./shared";
@@ -38,37 +39,37 @@ export function OperationsWorkspacePage() {
       href: "/analytics/compass",
       icon: <BarChartOutlined />,
       description: "销售趋势、商品排行与每日经营报告",
-      visible: analytics,
+      permitted: analytics,
     },
     {
       name: "选款登记",
       href: "/style-selections",
       icon: <DatabaseOutlined />,
       description: "选款资料登记、字段配置与团队协作",
-      visible: selection,
+      permitted: selection,
     },
     {
       name: "商品档案",
       href: "/products",
       icon: <AppstoreOutlined />,
       description: "商品资料、字段配置与团队协作",
-      visible: products,
+      permitted: products,
     },
     {
       name: "竞品分析",
       href: "/analytics/competitors",
       icon: <FundProjectionScreenOutlined />,
       description: "品牌对比、价格材质分析与商品 TOP20",
-      visible: analytics,
+      permitted: analytics,
     },
     {
       name: "库存明细",
       href: "/operations/vip/inventory",
       icon: <InboxOutlined />,
       description: "聚水潭杭州总仓库存、在途数量与经营参考",
-      visible: inventory,
+      permitted: inventory,
     },
-  ].filter((e) => e.visible);
+  ];
   return (
     <div className="operations-workspace">
       <Header title="运营中心" subtitle="按平台查看运营工具" />
@@ -89,19 +90,29 @@ export function OperationsWorkspacePage() {
           </Tooltip>
         ) : undefined}
       />
-      {platform === "vip" && entries.length ? (
+      {platform === "vip" ? (
         <div className="operations-entry-grid">
           {entries.map((entry) => (
             <Link
               key={entry.href}
               to={entry.href}
               aria-label={entry.name}
-              className="operations-entry-link"
+              className={`operations-entry-link${entry.permitted ? "" : " operations-entry-link--locked"}`}
             >
               <Card hoverable size="small">
                 <div className="operations-entry-icon">{entry.icon}</div>
                 <div className="operations-entry-copy">
-                  <h3>{entry.name}</h3>
+                  <div className="operations-entry-title-row">
+                    <h3>{entry.name}</h3>
+                    {!entry.permitted && (
+                      <Tag
+                        className="operations-entry-lock-tag"
+                        icon={<LockOutlined />}
+                      >
+                        需申请权限
+                      </Tag>
+                    )}
+                  </div>
                   <Tooltip title={entry.description} trigger={["hover", "focus"]}>
                     <p tabIndex={0}>{entry.description}</p>
                   </Tooltip>
@@ -118,11 +129,7 @@ export function OperationsWorkspacePage() {
         <div className="operations-platform-empty">
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={
-              platform === "vip"
-                ? vipSettings ? "通过右上角 API 图标管理唯品会接入" : "暂无可访问的功能，请联系管理员配置权限"
-                : "暂无已配置功能入口"
-            }
+            description="暂无已配置功能入口"
           />
         </div>
       )}

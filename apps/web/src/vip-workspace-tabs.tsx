@@ -7,6 +7,7 @@ import {
   DatabaseOutlined,
   FundProjectionScreenOutlined,
   InboxOutlined,
+  LockOutlined,
 } from "@ant-design/icons";
 import { Dropdown, type MenuProps } from "antd";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
@@ -208,12 +209,25 @@ export function VipWorkspaceRootDropdown({
   };
 
   const menuItems: MenuProps["items"] = VIP_WORKSPACE_ROUTES.filter(
-    (route) => permissions[route.permission]
-  ).map((route) => ({
-    key: route.prefix,
-    icon: route.icon,
-    label: <Link to={route.prefix}>{route.label}</Link>,
-  }));
+    (route) => route.permission !== "vip.settings" || permissions[route.permission]
+  ).map((route) => {
+    const permitted = permissions[route.permission];
+    return {
+      key: route.prefix,
+      icon: route.icon,
+      label: (
+        <Link to={route.prefix}>
+          {route.label}
+          {!permitted && (
+            <LockOutlined
+              aria-label="需申请权限"
+              style={{ marginLeft: 6, fontSize: 12, opacity: 0.7 }}
+            />
+          )}
+        </Link>
+      ),
+    };
+  });
 
   const rootLink = (
     <Link to="/operations?platform=vip" className="vip-workspace-root-link">

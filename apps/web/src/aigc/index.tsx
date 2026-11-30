@@ -32,6 +32,7 @@ import {
 } from "@ant-design/icons";
 import { useSearchParams } from "react-router-dom";
 import { useUser } from "../shared";
+import { PermissionAccessNotice } from "../permission-access-notice";
 import {
   assetUrl,
   detailDraft,
@@ -71,7 +72,13 @@ export function AigcPage() {
   const user = useUser();
   const [params] = useSearchParams();
   if (!user.permissions.includes("aigc.use"))
-    return <Alert type="warning" title="当前账号没有 AIGC 使用权限" />;
+    return (
+      <PermissionAccessNotice
+        title="AIGC创作"
+        description="涵盖短视频制作、电商详情页制作、数字人及 AI 智能成片等创作工具。"
+        permissionLabel="AIGC 使用权限"
+      />
+    );
   if (params.get("view") === "talk-video") return <TalkVideo />;
   return <AigcStudio />;
 }

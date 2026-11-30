@@ -31,6 +31,7 @@ import { CommentOutlined, PlusOutlined } from "@ant-design/icons";
 import { api, queryClient } from "./api";
 import { useLightWorkspace } from "./appearance";
 import { Header, Row, useCan, useUser, when, personLabel } from "./shared";
+import { PermissionAccessNotice } from "./permission-access-notice";
 import { Sheet } from "./sheet";
 import { SheetColumn, resolveCell, validateSheet } from "./sheet-data";
 import {
@@ -69,16 +70,18 @@ const taskColor = (s: string) =>
         : "default";
 const days = (a: string, b: string) =>
   a && b ? Math.round((Date.parse(b) - Date.parse(a)) / 86400000) + 1 : 0;
-function useProjectOptions() {
+function useProjectOptions(enabled = true) {
   return useQuery({
     queryKey: ["project-options"],
     queryFn: async () => (await api("/projects/options")).data,
+    enabled,
   });
 }
-function useSops() {
+function useSops(enabled = true) {
   return useQuery({
     queryKey: ["project-sops"],
     queryFn: async () => (await api("/projects/sops")).data,
+    enabled,
     refetchInterval:10000,
   });
 }
@@ -493,8 +496,8 @@ export function SopPage() {
   const { message } = App.useApp(),
     can = useCan("project.read"),
     user = useUser(),
-    list = useSops(),
-    options = useProjectOptions();
+    list = useSops(can),
+    options = useProjectOptions(can);
   const [dept, setDept] = useState<string>(),
     [view, setView] = useState<Row | null>(null),
     [edit, setEdit] = useState<Row | null>(null),
@@ -528,7 +531,14 @@ export function SopPage() {
       setBusy(false);
     }
   };
-  if (!can) return <Alert title="需要项目协作权限" />;
+  if (!can)
+    return (
+      <PermissionAccessNotice
+        title="新建SOP"
+        description="梳理岗位标准流程，让每一次交付都有清晰的接收人和验收标准。"
+        permissionLabel="项目协作权限"
+      />
+    );
   return (
     <>
       <Header
@@ -1205,8 +1215,8 @@ export function ProjectsPage() {
     create = useCan("project.create"),
     { message } = App.useApp(),
     nav = useNavigate(),
-    options = useProjectOptions(),
-    sops = useSops();
+    options = useProjectOptions(can),
+    sops = useSops(can);
   const [filters, setFilters] = useState<Row>({}),
     [editing, setEditing] = useState(false),
     [page, setPage] = useState(1);
@@ -1228,7 +1238,14 @@ export function ProjectsPage() {
     enabled: can,
     refetchInterval: 15000,
   });
-  if (!can) return <Alert title="需要项目协作权限" />;
+  if (!can)
+    return (
+      <PermissionAccessNotice
+        title="新建项目"
+        description="从计划到交付，协作推进每个项目节点与任务。"
+        permissionLabel="项目协作权限"
+      />
+    );
   return (
     <>
       <Header

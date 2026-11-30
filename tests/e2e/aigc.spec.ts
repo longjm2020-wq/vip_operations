@@ -854,13 +854,21 @@ test("ecommerce planning and digital drafts work without fake generated outputs"
     fullPage: true,
   });
 });
-test("AIGC menu and contents are unavailable without the module permission", async ({
+test("AIGC menu is visible to all users and prompts to apply from super admin without permission", async ({
   page,
 }) => {
   await fixture(page, "dark", false);
   await page.goto("/aigc");
   await expect(
-    page.getByText("当前账号没有 AIGC 使用权限", { exact: true }),
+    page.locator(".sidebar").getByRole("link", { name: "AIGC创作", exact: true }),
   ).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: /AIGC/ })).toHaveCount(0);
+  await expect(
+    page.getByText("当前账号暂无AIGC 使用权限", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("该功能对所有用户公开展示，如需使用请向超级管理员申请开通。", {
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(page.getByText("短视频制作", { exact: true })).toHaveCount(0);
 });

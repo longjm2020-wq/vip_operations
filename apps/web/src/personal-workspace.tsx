@@ -641,7 +641,9 @@ export function PersonalWorkspacePage() {
                         <div className="workspace-quiet-center">
                           <AppstoreOutlined aria-hidden />
                           <h2>你的工作，随时展开</h2>
-                          <p>从左侧导航进入已有权限的业务页面。</p>
+                          <p>
+                            我的工作台（小序助理、AI 员工与公司知识库）对所有用户公开，当前账号暂未开通 AI 工作台使用权限，请向超级管理员申请开通；你也可以从左侧导航浏览 AIGC创作、运营中心与项目协作等公开功能入口。
+                          </p>
                         </div>
                         <div className="workspace-quiet-orbit-slot" />
                       </div>

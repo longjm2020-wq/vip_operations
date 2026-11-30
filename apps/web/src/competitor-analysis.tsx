@@ -32,6 +32,7 @@ import { api, queryClient } from "./api";
 import { CompetitorLocalUpdate } from "./competitor-local";
 import { CompetitorBrandPicker } from "./competitor-brand-picker";
 import { Header, useCan, when } from "./shared";
+import { PermissionAccessNotice } from "./permission-access-notice";
 import {
   analyzeCompetitor,
   competitorPriceBands,
@@ -456,6 +457,24 @@ function ImportPanel({
   );
 }
 export function CompetitorAnalysisPage({
+  shareToken,
+}: { shareToken?: string } = {}) {
+  const internalRead = useCan("analytics.read");
+  if (shareToken === undefined && !internalRead) {
+    return (
+      <PermissionAccessNotice
+        title="竞品分析"
+        description="查看品牌对比、价格材质分析与商品 TOP20。"
+        permissionLabel="经营分析查看权限"
+        backTo="/operations?platform=vip"
+        backLabel="返回运营中心"
+      />
+    );
+  }
+  return <CompetitorAnalysisContent shareToken={shareToken} />;
+}
+
+function CompetitorAnalysisContent({
   shareToken,
 }: { shareToken?: string } = {}) {
   const internalRead = useCan("analytics.read"),

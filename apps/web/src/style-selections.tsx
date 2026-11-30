@@ -72,6 +72,7 @@ import { UndoOutlined, RedoOutlined, BulbOutlined, ExpandAltOutlined, CompressOu
 import { useSelectionWorkspace } from "./selection-workspace";
 import { prepareUpload, readUpload } from "./upload-file";
 import { QueryState, Row, useCan, useUser } from "./shared";
+import { PermissionAccessNotice } from "./permission-access-notice";
 import { Link } from "react-router-dom";
 import { mergeSelectionRemote, mergeSelectionSave, normalizeSelection, selectionDelta, SelectionSaveAttempts } from "./selection-autosave";
 import { useSelectionRealtime } from "./selection-realtime";
@@ -326,6 +327,18 @@ const cellsByRow = (cells: Set<string>) => {
 
 export function StyleSelectionsPage() {
   const { tableId } = useSelectionWorkspace(), user = useUser();
+  const canRead = useCan("selection.read");
+  if (!tableId && !canRead) {
+    return (
+      <PermissionAccessNotice
+        title="选款登记"
+        description="进行选款资料登记、字段配置与团队协作。"
+        permissionLabel="选款登记查看权限"
+        backTo="/operations?platform=vip"
+        backLabel="返回运营中心"
+      />
+    );
+  }
   return <StyleSelectionsLayout key={`${user.id}:${tableId || "default"}`} />;
 }
 

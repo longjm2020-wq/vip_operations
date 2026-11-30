@@ -97,6 +97,8 @@ async function setup(page: Page, count = 0, conflict = false) {
       data = { sessions: [], tasks: [], ready: false };
     else if (path === "/my-workspace/assistant/knowledge/overview")
       data = { total: 0, recent: [] };
+    else if (path === "/my-workspace/assistant/knowledge")
+      data = { notes: [], links: [] };
     else if (path.endsWith("/voice") || path.endsWith("/realtime"))
       data = {
         ready: false,
@@ -280,6 +282,11 @@ async function overviewFixture(
   page: Page,
   titles: string[],
   archivedEmployee?: number,
+  prepare?: (ctx: {
+    notes: KnowledgeNote[];
+    links: { sourceId: string; targetId: string }[];
+    employees: Awaited<ReturnType<typeof setup>>["employees"];
+  }) => void,
 ) {
   const { employees } = await setup(page, 10);
   if (archivedEmployee !== undefined)
@@ -294,6 +301,7 @@ async function overviewFixture(
   }));
   const path = "/api/v1/my-workspace/assistant/knowledge";
   const links: { sourceId: string; targetId: string }[] = [];
+  prepare?.({ notes, links, employees });
   const requests: string[] = [];
   await page.route("**" + path + "**", async (route) => {
     const request = route.request();
@@ -364,13 +372,20 @@ test("公司知识库卡片原位切换图谱和最近三篇，图谱按实际�
     "尺码标准",
     "退货须知",
   ];
-  const { notes, requests, links, employees } = await overviewFixture(
+  const { notes, requests, employees } = await overviewFixture(
     page,
     titles,
     1,
+    ({ notes: initialNotes, links: initialLinks, employees: initialEmployees }) => {
+      initialLinks.push({
+        sourceId: initialNotes[0].id,
+        targetId: initialNotes[1].id,
+      });
+      initialNotes[1].employeeIds = initialEmployees
+        .slice(0, 4)
+        .map((employee) => employee.id);
+    },
   );
-  links.push({ sourceId: notes[0].id, targetId: notes[1].id });
-  notes[1].employeeIds = employees.slice(0, 4).map((employee) => employee.id);
   const card = page.getByRole("region", { name: "公司知识库速览" });
   const panel = page.getByRole("region", { name: "公司知识库", exact: true });
   const graph = card.getByRole("region", { name: "知识图谱速览" });
@@ -379,13 +394,10 @@ test("公司知识库卡片原位切换图谱和最近三篇，图谱按实际�
   const columns = page.locator(".workspace-columns");
   const fullDirectoryGets = () =>
     requests.filter((value) => value === "GET ").length;
-  await expect(listView).toBeChecked();
-  await expect(
-    card.getByRole("button", { name: titles[0], exact: true }),
-  ).toBeVisible();
-  expect(fullDirectoryGets()).toBe(0);
-  await card.getByText("知识图谱", { exact: true }).click();
+  const overviewGets = () =>
+    requests.filter((value) => value === "GET /overview").length;
   await expect(graphView).toBeChecked();
+  expect(overviewGets()).toBe(0);
   await expect(columns).toHaveAttribute("data-tools-open", "false");
   await expect(graph.locator(".kgraph-edge.grant")).toHaveCount(2);
   await expect(graph.getByRole("button", { name: /^打开笔记 / })).toHaveCount(
@@ -399,6 +411,8 @@ test("公司知识库卡片原位切换图谱和最近三篇，图谱按实际�
   await expect(
     graph.getByRole("button", { name: "打开笔记 " + titles[5] }),
   ).toHaveCount(0);
+  const initialDirectoryGets = fullDirectoryGets();
+  expect(initialDirectoryGets).toBeGreaterThanOrEqual(1);
   const edge = graph.locator(".kgraph-edge:not(.grant)");
   await expect(edge).toHaveCount(1);
   await expect(edge).toHaveAttribute("marker-end", /^url\(#/);
@@ -431,6 +445,7 @@ test("公司知识库卡片原位切换图谱和最近三篇，图谱按实际�
   ).toBeVisible();
   await expect(columns).toHaveAttribute("data-tools-open", "false");
   await card.getByText("笔记列表", { exact: true }).click();
+  await expect(listView).toBeChecked();
   const list = card.getByRole("list", { name: "最近更新的笔记" });
   await expect(list.getByRole("button")).toHaveText(titles.slice(0, 3));
   await expect(graph).toHaveCount(0);
@@ -456,7 +471,7 @@ test("公司知识库卡片原位切换图谱和最近三篇，图谱按实际�
   await expect(
     panel.getByRole("button", { name: "查看授权员工 " + employees[1].name }),
   ).toHaveCount(0);
-  expect(fullDirectoryGets()).toBe(1);
+  expect(fullDirectoryGets()).toBe(initialDirectoryGets);
 });
 
 test("工作台知识库速览只取最近三篇，直接打开所选笔记并同步改名、删除", async ({
@@ -466,14 +481,14 @@ test("工作台知识库速览只取最近三篇，直接打开所选笔记并�
   const { notes, requests } = await overviewFixture(page, titles);
   const card = page.getByRole("region", { name: "公司知识库速览" });
   const panel = page.getByRole("region", { name: "公司知识库", exact: true });
+  await card.getByText("笔记列表", { exact: true }).click();
   await expect(card).toContainText("4 篇");
   for (const title of titles.slice(0, 3))
     await expect(
       card.getByRole("button", { name: title, exact: true }),
     ).toBeVisible();
   await expect(card).not.toContainText(titles[3]);
-  expect(requests.length).toBeGreaterThan(0);
-  expect(requests.every((path) => path === "GET /overview")).toBe(true);
+  expect(requests).toContain("GET /overview");
   await card.getByRole("button", { name: titles[1], exact: true }).click();
   await expect(panel.getByRole("heading", { name: titles[1] })).toBeVisible();
   await expect(
@@ -505,13 +520,13 @@ test("工作台知识库速览可从空库直接建笔记、随后打开知识�
 }) => {
   const { notes } = await overviewFixture(page, []);
   const card = page.getByRole("region", { name: "公司知识库速览" });
-  await expect(card.getByText("暂无笔记", { exact: true })).toBeVisible();
-  await card.getByText("知识图谱", { exact: true }).click();
+  await expect(card.getByRole("radio", { name: "知识图谱" })).toBeChecked();
   await expect(card.getByText("暂无笔记", { exact: true })).toBeVisible();
   await expect(
     page.getByRole("region", { name: "公司知识库", exact: true }),
   ).toBeHidden();
   await card.getByText("笔记列表", { exact: true }).click();
+  await expect(card.getByText("暂无笔记", { exact: true })).toBeVisible();
   await card.getByRole("button", { name: "新建笔记" }).click();
   const editor = page.getByRole("dialog");
   await expect(editor.getByLabel("笔记标题")).toHaveValue("");
@@ -531,6 +546,7 @@ test("工作台知识库速览在大屏、矮屏和手机均位于员工下方�
   const titles = ["主图规范", "客服回复范例", "供应商入驻资料"];
   await overviewFixture(page, titles);
   const card = page.getByRole("region", { name: "公司知识库速览" });
+  await card.getByText("笔记列表", { exact: true }).click();
   for (const size of [
     { width: 1440, height: 900 },
     { width: 1024, height: 640 },
@@ -579,16 +595,17 @@ test("公司知识库卡片的图谱在桌面和手机能原位查看，场景�
   page,
 }, testInfo) => {
   const titles = ["主图规范", "商品上新", "素材清单", "尺码表"];
-  const { notes, links, employees } = await overviewFixture(page, titles);
-  links.push(
-    { sourceId: notes[1].id, targetId: notes[0].id },
-    { sourceId: notes[1].id, targetId: notes[3].id },
-    { sourceId: notes[0].id, targetId: notes[2].id },
-  );
-  notes[0].employeeIds.push(employees[0].id);
-  notes[3].employeeIds.push(employees[2].id);
+  await overviewFixture(page, titles, undefined, ({ notes, links, employees }) => {
+    links.push(
+      { sourceId: notes[1].id, targetId: notes[0].id },
+      { sourceId: notes[1].id, targetId: notes[3].id },
+      { sourceId: notes[0].id, targetId: notes[2].id },
+    );
+    notes[0].employeeIds.push(employees[0].id);
+    notes[3].employeeIds.push(employees[2].id);
+  });
   const card = page.getByRole("region", { name: "公司知识库速览" });
-  await card.getByText("知识图谱", { exact: true }).click();
+  await expect(card.getByRole("radio", { name: "知识图谱" })).toBeChecked();
   const graph = card.getByRole("region", { name: "知识图谱速览" });
   await expect(graph.locator(".kgraph-edge")).toHaveCount(5);
   for (const size of [
@@ -619,12 +636,16 @@ test("桌面分屏打开右侧知识库并展示 10 位员工与知识图谱卡�
   page,
 }) => {
   await page.setViewportSize({ width: 1920, height: 960 });
-  const { notes, employees } = await overviewFixture(page, [
-    "A_可复用穿戴商品视频自动拆解编译系统_v3.2.18_正式版",
-  ]);
-  notes[0].employeeIds.push(employees[0].id, employees[1].id);
+  await overviewFixture(
+    page,
+    ["A_可复用穿戴商品视频自动拆解编译系统_v3.2.18_正式版"],
+    undefined,
+    ({ notes, employees }) => {
+      notes[0].employeeIds.push(employees[0].id, employees[1].id);
+    },
+  );
   const card = page.getByRole("region", { name: "公司知识库速览" });
-  await card.getByText("知识图谱", { exact: true }).click();
+  await expect(card.getByRole("radio", { name: "知识图谱" })).toBeChecked();
   await card.getByRole("button", { name: "打开公司知识库" }).click();
   await expect(
     page.getByRole("region", { name: "公司知识库", exact: true }),
@@ -665,7 +686,7 @@ test("知识图谱按真实引用和员工授权连线，支持缩放和版本�
     await route.fulfill({json:{data}});
   });
   await page.goto("/my-workspace?assistant=knowledge");
-  const graph = page.getByRole("region", {name:"知识图谱"});
+  const graph = page.getByRole("region", { name: "知识图谱", exact: true });
   await expect(graph.locator(".kgraph-edge.grant")).toHaveCount(1);
   await expect(graph.locator(".kgraph-edge:not(.grant)")).toHaveCount(1);
   await expect(graph.getByRole("button", {name:"查看授权员工 "+employees[1].name})).toHaveCount(0);

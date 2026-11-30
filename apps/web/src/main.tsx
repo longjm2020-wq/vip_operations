@@ -236,9 +236,9 @@ function Workspace({ user }: { user: Row }) {
       label: "项目协作",
       icon: <ApartmentOutlined />,
       children: [
-        { key: "/sops", label: "新建SOP", permission: "project.read" },
-        { key: "/projects", label: "新建项目", permission: "project.read" },
-        {key:"/project-tables",label:"新建表格",permission:"project.read"},
+        { key: "/sops", label: "新建SOP", permission: undefined },
+        { key: "/projects", label: "新建项目", permission: undefined },
+        { key: "/project-tables", label: "新建表格", permission: undefined },
       ],
     },
     {
@@ -257,18 +257,14 @@ function Workspace({ user }: { user: Row }) {
   const settings = originalItems.find((i) => i.key === "/settings")!;
   const operationKeys = ["/analytics/compass", "/analytics/competitors", "/style-selections", "/products", "/operations/vip/inventory", "/operations/vip/integration"];
   const items = [
-    { key: "/aigc", label: "AIGC创作", icon: <ThunderboltOutlined />, permission: "aigc.use", children: undefined },
-    ...(operationKeys.some((key) =>
-      user.permissions.includes(originalItems.find((i) => i.key === key)!.permission!),
-    )
-      ? [{
-          key: "/operations",
-          label: "运营中心",
-          icon: <DatabaseOutlined />,
-          permission: undefined,
-          children: undefined,
-        }]
-      : []),
+    { key: "/aigc", label: "AIGC创作", icon: <ThunderboltOutlined />, permission: undefined, children: undefined },
+    {
+      key: "/operations",
+      label: "运营中心",
+      icon: <DatabaseOutlined />,
+      permission: undefined,
+      children: undefined,
+    },
     originalItems.find((i) => i.key === "/project-management")!,
     settings,
   ];

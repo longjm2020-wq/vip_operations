@@ -38,6 +38,7 @@ import {
   type CompassImageTarget,
 } from "./compass-product-image";
 import { Header, QueryState, Row, useCan } from "./shared";
+import { PermissionAccessNotice } from "./permission-access-notice";
 import {
   compassDimensions,
   CompassDimension,
@@ -268,6 +269,22 @@ function MailSettings({
   );
 }
 export function CompassAnalyticsPage() {
+  const canRead = useCan("analytics.read");
+  if (!canRead) {
+    return (
+      <PermissionAccessNotice
+        title="经营分析"
+        description="查看销售趋势、商品排行与每日经营报告。"
+        permissionLabel="经营分析查看权限"
+        backTo="/operations?platform=vip"
+        backLabel="返回运营中心"
+      />
+    );
+  }
+  return <CompassAnalyticsContent />;
+}
+
+function CompassAnalyticsContent() {
   const [params, setParams] = useSearchParams();
   const linkedStyleNo = params.get("styleNo")?.trim() || "";
   const manage = useCan("analytics.manage"),

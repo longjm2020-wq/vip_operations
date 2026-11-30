@@ -1,4 +1,5 @@
 import { InventorySearch } from "./inventory-search";
+import { PermissionAccessNotice } from "./permission-access-notice";
 import { InventoryTrend, type InventoryTrendTarget } from "./inventory-trend";
 import { CopyableCode, CopyCodeButton } from "./copyable-code";
 import { Table, exportTableData } from "./data-table";
@@ -78,7 +79,13 @@ export function InventoryDetailsPage() {
       {canRead ? (
         <InventoryBalances />
       ) : (
-        <Alert type="warning" showIcon title="当前账号没有库存查看权限" />
+        <PermissionAccessNotice
+          title="库存明细"
+          description="查看聚水潭杭州总仓库存、在途数量与经营参考。"
+          permissionLabel="库存查看权限"
+          backTo="/operations?platform=vip"
+          backLabel="返回运营中心"
+        />
       )}
     </section>
   );

@@ -531,17 +531,22 @@ export function WorkspaceKnowledgeGraph({
               <stop
                 offset="0%"
                 stopColor="var(--app-accent)"
-                stopOpacity="0.16"
+                stopOpacity="0.06"
               />
               <stop
-                offset="58%"
-                stopColor="var(--app-surface)"
-                stopOpacity="0.34"
+                offset="55%"
+                stopColor="var(--app-accent)"
+                stopOpacity="0.015"
+              />
+              <stop
+                offset="86%"
+                stopColor="var(--app-accent)"
+                stopOpacity="0.05"
               />
               <stop
                 offset="100%"
                 stopColor="var(--app-accent)"
-                stopOpacity="0.22"
+                stopOpacity="0.11"
               />
             </radialGradient>
             <radialGradient
@@ -551,14 +556,41 @@ export function WorkspaceKnowledgeGraph({
               r="50%"
             >
               <stop
-                offset="76%"
+                offset="80%"
                 stopColor="var(--app-accent)"
                 stopOpacity="0"
               />
               <stop
+                offset="94%"
+                stopColor="var(--app-accent)"
+                stopOpacity="0.06"
+              />
+              <stop
                 offset="100%"
                 stopColor="var(--app-accent)"
-                stopOpacity="0.22"
+                stopOpacity="0.14"
+              />
+            </radialGradient>
+            <radialGradient
+              id={clipId + "-sphere-sheen"}
+              cx="30%"
+              cy="24%"
+              r="38%"
+            >
+              <stop
+                offset="0%"
+                stopColor="#ffffff"
+                stopOpacity="0.13"
+              />
+              <stop
+                offset="55%"
+                stopColor="#ffffff"
+                stopOpacity="0.03"
+              />
+              <stop
+                offset="100%"
+                stopColor="#ffffff"
+                stopOpacity="0"
               />
             </radialGradient>
           </defs>
@@ -573,6 +605,7 @@ export function WorkspaceKnowledgeGraph({
                 fill={`url(#${clipId}-sphere-bg)`}
               />
               <circle r={baseRadius} fill={`url(#${clipId}-sphere-rim)`} />
+              <circle r={baseRadius} fill={`url(#${clipId}-sphere-sheen)`} />
               {wireframe.back.map((d, idx) => (
                 <path key={`b-${idx}`} className="kgraph-sphere-wire back" d={d} />
               ))}
