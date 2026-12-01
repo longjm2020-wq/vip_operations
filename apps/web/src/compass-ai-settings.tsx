@@ -3,15 +3,11 @@ import {
   Alert,
   App,
   Button,
-  Card,
   Form,
   Input,
   Segmented,
-  Space,
   Switch,
   Table,
-  Tag,
-  Typography,
 } from "antd";
 import { ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -146,8 +142,14 @@ function SettingsForm() {
     });
 
   const catalogData = catalogQuery.data;
+  const chatModels = Array.isArray(catalogData?.chatModels)
+    ? catalogData.chatModels
+    : [];
+  const imageModels = Array.isArray(catalogData?.imageModels)
+    ? catalogData.imageModels
+    : [];
   const rows: OpenRouterRow[] = [
-    ...(catalogData?.chatModels || []).map((m) => ({
+    ...chatModels.map((m) => ({
       key: `chat:${m.id}`,
       kind: "chat" as const,
       name: m.name,
@@ -158,7 +160,7 @@ function SettingsForm() {
       structured: m.structured,
       connected: m.connected,
     })),
-    ...(catalogData?.imageModels || []).map((m) => ({
+    ...imageModels.map((m) => ({
       key: `image:${m.id}`,
       kind: "image" as const,
       name: m.name,
@@ -173,67 +175,74 @@ function SettingsForm() {
     return `${row.name} ${row.model}`.toLowerCase().includes(kw);
   });
 
+  const statusText = !settings
+    ? ""
+    : !settings.enabled
+      ? "已关闭"
+      : settings.verifiedAt
+        ? "连接已验证"
+        : "待验证";
+  const statusTone = !settings?.enabled
+    ? "is-muted"
+    : settings.verifiedAt
+      ? "is-ok"
+      : "is-info";
+
   return (
-    <Space direction="vertical" size="small" style={{ width: "100%" }}>
-      <Card size="small" title="OpenRouter 共享连接" style={{ maxWidth: 640 }}>
-        <div className="ai-connection-settings">
-          <QueryState error={q.error} reload={() => q.refetch()} />
-          <p className="ai-connection-hint">
-            小序、团队、经营分析及商品资料等功能共用。
-          </p>
-          <Form
-            form={form}
-            layout="vertical"
-            onFinish={save}
-            initialValues={{ enabled: false }}
-            disabled={busy || q.isFetching || !settings}
-          >
-            <Form.Item
-              name="apiKey"
-              label="API Key"
-              extra={
-                settings?.apiKeyConfigured
-                  ? "密钥已加密保存，留空保留。"
-                  : "密钥将加密保存，不会回显。"
-              }
-            >
-              <Input.Password
-                autoComplete="new-password"
-                placeholder={
-                  settings?.apiKeyConfigured
-                    ? "已配置，留空保留"
-                    : "输入 OpenRouter API Key"
-                }
-              />
-            </Form.Item>
-            <div className="ai-connection-state">
-              <label htmlFor="enabled">启用连接</label>
-              <Form.Item name="enabled" valuePropName="checked" noStyle>
-                <Switch aria-label="启用连接" />
-              </Form.Item>
+    <div className="ai-conn-stack">
+      <section className="ai-conn-section" aria-label="OpenRouter 共享连接配置">
+        <Form
+          form={form}
+          layout="vertical"
+          onFinish={save}
+          initialValues={{ enabled: false }}
+          disabled={busy || q.isFetching || !settings}
+        >
+          <div className="ai-conn-head">
+            <div className="ai-conn-title-group">
+              <h3 className="ai-conn-title">OpenRouter 共享连接</h3>
               {settings && (
-                <Tag color={settings.enabled && settings.verifiedAt ? "green" : "default"}>
-                  {!settings.enabled
-                    ? "已关闭"
-                    : settings.verifiedAt
-                      ? "连接已验证"
-                      : "待验证"}
-                </Tag>
+                <span className={`ai-conn-badge ${statusTone}`}>{statusText}</span>
               )}
             </div>
-            {!settings?.encryptionReady && settings && (
-              <Alert
-                type="warning"
-                title="服务器凭据加密密钥待配置，暂时不能保存 API Key"
-              />
-            )}
-            {settings?.errorNote && (
-              <Alert type="error" title={settings.errorNote} />
-            )}
-            <p className="ai-connection-hint">
-              验证使用经营分析的当前模型，会产生少量用量。
-            </p>
-            <div className="ai-connection-actions">
+            <label className="ai-conn-switch">
+              <span>启用连接</span>
+              <Form.Item name="enabled" valuePropName="checked" noStyle>
+                <Switch size="small" aria-label="启用连接" />
+              </Form.Item>
+            </label>
+          </div>
+          <p className="ai-conn-sub">
+            小序、团队、经营分析及商品资料等功能共用此连接。
+          </p>
+
+          <QueryState error={q.error} reload={() => q.refetch()} />
+          {!settings?.encryptionReady && settings && (
+            <Alert
+              className="ai-conn-alert"
+              type="warning"
+              showIcon
+              title="服务器凭据加密密钥待配置，暂时不能保存 API Key"
+            />
+          )}
+          {settings?.errorNote && (
+            <Alert className="ai-conn-alert" type="error" showIcon title={settings.errorNote} />
+          )}
+
+          <div className="ai-conn-inline-row">
+            <div className="ai-conn-field">
+              <Form.Item name="apiKey" label="API Key">
+                <Input.Password
+                  autoComplete="new-password"
+                  placeholder={
+                    settings?.apiKeyConfigured
+                      ? "已加密保存，留空保留"
+                      : "输入 OpenRouter API Key"
+                  }
+                />
+              </Form.Item>
+            </div>
+            <div className="ai-conn-inline-actions">
               {settings?.apiKeyConfigured && (
                 <Button type="text" danger onClick={clear}>
                   清除密钥
@@ -243,138 +252,145 @@ function SettingsForm() {
                 {enabled ? "保存并验证" : "保存"}
               </Button>
             </div>
-          </Form>
-        </div>
-      </Card>
+          </div>
+        </Form>
 
-      <Card
-        size="small"
-        title="OpenRouter 可用模型列表"
-        extra={
-          <Button
-            size="small"
-            icon={<ReloadOutlined />}
-            loading={syncingCatalog}
-            onClick={() => void syncOpenRouterCatalog()}
-          >
-            同步目录
-          </Button>
-        }
-      >
-        <Space direction="vertical" size="small" style={{ width: "100%" }}>
-          <Space wrap style={{ width: "100%", justifyContent: "space-between" }}>
-            <Space wrap>
-              <Input
-                aria-label="搜索 OpenRouter 模型"
-                allowClear
-                prefix={<SearchOutlined />}
-                placeholder="搜索模型名称或 ID"
-                style={{ width: 240 }}
-                value={catalogSearch}
-                onChange={(e) => setCatalogSearch(e.target.value)}
-              />
-              <Segmented
-                value={catalogType}
-                onChange={(v) => setCatalogType(v as "all" | "chat" | "image")}
-                options={[
-                  {
-                    value: "all",
-                    label: `全部 (${(catalogData?.chatModels.length || 0) + (catalogData?.imageModels.length || 0)})`,
-                  },
-                  {
-                    value: "chat",
-                    label: `聊天多模态 (${catalogData?.chatModels.length || 0})`,
-                  },
-                  {
-                    value: "image",
-                    label: `图像创作 (${catalogData?.imageModels.length || 0})`,
-                  },
-                ]}
-              />
-            </Space>
+        <div className="ai-conn-footer">
+          <span className="ai-conn-footer-note">
+            密钥加密保存不回显，留空保留 · 验证使用经营分析当前模型，会消耗少量用量。
+          </span>
+        </div>
+      </section>
+
+      <section className="ai-conn-section" aria-label="OpenRouter 可用模型列表">
+        <div className="ai-conn-head">
+          <div className="ai-conn-title-group">
+            <h3 className="ai-conn-title">OpenRouter 可用模型</h3>
+            <span className="ai-conn-count">
+              {chatModels.length + imageModels.length}
+            </span>
+          </div>
+          <div className="ai-conn-head-actions">
             {catalogData?.fetchedAt && (
-              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                目录拉取：
-                {new Date(catalogData.fetchedAt).toLocaleString("zh-CN")}
-              </Typography.Text>
+              <span className="ai-conn-meta">
+                同步于 {new Date(catalogData.fetchedAt).toLocaleString("zh-CN")}
+              </span>
             )}
-          </Space>
-          <QueryState
-            error={catalogQuery.error}
-            reload={() => catalogQuery.refetch()}
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={syncingCatalog}
+              onClick={() => void syncOpenRouterCatalog()}
+            >
+              同步目录
+            </Button>
+          </div>
+        </div>
+
+        <div className="ai-catalog-toolbar">
+          <Input
+            aria-label="搜索 OpenRouter 模型"
+            allowClear
+            prefix={<SearchOutlined />}
+            placeholder="搜索模型名称或 ID"
+            value={catalogSearch}
+            onChange={(e) => setCatalogSearch(e.target.value)}
           />
-          <Table<OpenRouterRow>
+          <Segmented
             size="small"
-            rowKey="key"
-            loading={catalogQuery.isFetching}
-            pagination={{ pageSize: 10, hideOnSinglePage: true }}
-            dataSource={rows}
-            columns={[
+            value={catalogType}
+            onChange={(v) => setCatalogType(v as "all" | "chat" | "image")}
+            options={[
               {
-                title: "模型",
-                render: (_, r) => (
-                  <Space direction="vertical" size={0}>
-                    <strong>{r.name}</strong>
-                    <Typography.Text
-                      type="secondary"
-                      code
-                      style={{ fontSize: 11 }}
-                    >
-                      {r.model}
-                    </Typography.Text>
-                  </Space>
-                ),
+                value: "all",
+                label: `全部 (${chatModels.length + imageModels.length})`,
               },
               {
-                title: "分类",
-                width: 96,
-                render: (_, r) => (
-                  <Tag color={r.kind === "chat" ? "blue" : "purple"}>
-                    {r.kind === "chat" ? "聊天多模态" : "图像创作"}
-                  </Tag>
-                ),
+                value: "chat",
+                label: `聊天多模态 (${chatModels.length})`,
               },
               {
-                title: "支持能力",
-                render: (_, r) =>
-                  r.kind === "chat" ? (
-                    <Space size={4} wrap>
-                      {r.vision && <Tag>识图</Tag>}
-                      {r.pdf && <Tag>PDF</Tag>}
-                      {r.structured && <Tag>结构化</Tag>}
-                      {!r.vision && !r.pdf && !r.structured && <Tag>文字</Tag>}
-                    </Space>
-                  ) : (
-                    <Space size={4} wrap>
-                      {r.reference && <Tag>参考图</Tag>}
-                      <Tag>{r.aspects.length} 种画幅</Tag>
-                    </Space>
-                  ),
-              },
-              {
-                title: "接通状态",
-                width: 120,
-                render: (_, r) =>
-                  r.kind === "chat" ? (
-                    r.connected ? (
-                      <Tag color="green">已接通</Tag>
-                    ) : (
-                      <Tag>待调用验证</Tag>
-                    )
-                  ) : settings?.enabled && settings?.verifiedAt ? (
-                    <Tag color="blue">随共享连接可用</Tag>
-                  ) : (
-                    <Tag>待启用共享连接</Tag>
-                  ),
+                value: "image",
+                label: `图像创作 (${imageModels.length})`,
               },
             ]}
           />
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            同步目录仅拉取 OpenRouter 最新公开模型列表，不消耗额度；具体功能默认模型请在左侧主表「正在使用的模型」下拉切换。
-          </Typography.Text>
-        </Space>
-      </Card>
-    </Space>
+        </div>
+
+        <QueryState
+          error={catalogQuery.error}
+          reload={() => catalogQuery.refetch()}
+        />
+        <Table<OpenRouterRow>
+          className="ai-catalog-table"
+          size="small"
+          rowKey="key"
+          loading={catalogQuery.isFetching}
+          pagination={{ pageSize: 10, hideOnSinglePage: true }}
+          dataSource={rows}
+          columns={[
+            {
+              title: "模型",
+              render: (_, r) => (
+                <div className="ai-model-cell">
+                  <span className="ai-model-name">{r.name}</span>
+                  <span className="ai-model-id">{r.model}</span>
+                </div>
+              ),
+            },
+            {
+              title: "分类",
+              width: 104,
+              render: (_, r) => (
+                <span
+                  className={`ai-kind-pill ${r.kind === "chat" ? "is-chat" : "is-image"}`}
+                >
+                  {r.kind === "chat" ? "聊天多模态" : "图像创作"}
+                </span>
+              ),
+            },
+            {
+              title: "支持能力",
+              render: (_, r) =>
+                r.kind === "chat" ? (
+                  <div className="ai-cap-list">
+                    {r.vision && <span className="ai-cap-pill">识图</span>}
+                    {r.pdf && <span className="ai-cap-pill">PDF</span>}
+                    {r.structured && <span className="ai-cap-pill">结构化</span>}
+                    {!r.vision && !r.pdf && !r.structured && (
+                      <span className="ai-cap-pill">文字</span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="ai-cap-list">
+                    {r.reference && <span className="ai-cap-pill">参考图</span>}
+                    <span className="ai-cap-pill">{r.aspects.length} 种画幅</span>
+                  </div>
+                ),
+            },
+            {
+              title: "接通状态",
+              width: 128,
+              render: (_, r) =>
+                r.kind === "chat" ? (
+                  r.connected ? (
+                    <span className="ai-status-dot is-ok">已接通</span>
+                  ) : (
+                    <span className="ai-status-dot">待调用验证</span>
+                  )
+                ) : settings?.enabled && settings?.verifiedAt ? (
+                  <span className="ai-status-dot is-info">随共享连接可用</span>
+                ) : (
+                  <span className="ai-status-dot">待启用共享连接</span>
+                ),
+            },
+          ]}
+        />
+        <div className="ai-catalog-note">
+          同步目录不消耗额度；具体功能默认模型请在左侧主表「正在使用的模型」下拉切换。
+        </div>
+      </section>
+    </div>
   );
 }
 

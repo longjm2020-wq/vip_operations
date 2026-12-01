@@ -3,14 +3,11 @@ import {
   Alert,
   App,
   Button,
-  Card,
   Checkbox,
   Input,
-  Space,
+  Segmented,
   Switch,
   Table,
-  Tag,
-  Typography,
 } from "antd";
 import { ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
@@ -59,7 +56,10 @@ function Connection({
     [dirty, setDirty] = useState(false),
     [busy, setBusy] = useState(false),
     [testingModel, setTestingModel] = useState<string>(),
-    [search, setSearch] = useState("");
+    [search, setSearch] = useState(""),
+    [statusFilter, setStatusFilter] = useState<"all" | "verified" | "pending">(
+      "all",
+    );
   const save = async (clearKey = false) => {
     setBusy(true);
     try {
@@ -121,20 +121,32 @@ function Connection({
     value.enabled &&
     value.apiKeyConfigured &&
     value.encryptionReady;
-  const visibleModels = (value.models || []).filter((m) => {
-    const kw = search.trim().toLowerCase();
-    if (!kw) return true;
-    return `${m.name} ${m.model}`.toLowerCase().includes(kw);
-  });
+  const allModels = value.models || [];
+  const verifiedCount = allModels.filter((m) => !!m.verifiedAt).length;
+  const pendingCount = allModels.length - verifiedCount;
+  const visibleModels = allModels
+    .filter((m) => {
+      if (statusFilter === "verified" && !m.verifiedAt) return false;
+      if (statusFilter === "pending" && m.verifiedAt) return false;
+      const kw = search.trim().toLowerCase();
+      if (!kw) return true;
+      return `${m.name} ${m.model}`.toLowerCase().includes(kw);
+    })
+    .sort((a, b) => Number(!!b.verifiedAt) - Number(!!a.verifiedAt));
+  const verified = !!value.verifiedAt && !dirty;
+
   return (
-    <Space direction="vertical" size="small" style={{ width: "100%" }}>
-      <Card
-        size="small"
-        style={{ maxWidth: 640 }}
-        title="百炼北京聊天连接（默认 DeepSeek V4.1 Flash）"
-        extra={
-          <label style={{ fontSize: 13 }}>
-            启用百炼聊天{" "}
+    <div className="ai-conn-stack">
+      <section className="ai-conn-section" aria-label="百炼北京聊天连接配置">
+        <div className="ai-conn-head">
+          <div className="ai-conn-title-group">
+            <h3 className="ai-conn-title">百炼北京聊天连接</h3>
+            <span className={`ai-conn-badge ${verified ? "is-ok" : "is-info"}`}>
+              {verified ? "聊天连接已验证" : "待验证"}
+            </span>
+          </div>
+          <label className="ai-conn-switch">
+            <span>启用百炼聊天</span>
             <Switch
               size="small"
               aria-label="启用百炼聊天"
@@ -146,99 +158,85 @@ function Connection({
               }}
             />
           </label>
-        }
-      >
-        <Space direction="vertical" size="small" style={{ width: "100%" }}>
-          <Typography.Text type="secondary">
-            支持同步北京业务空间下的聊天模型，已验证型号自动进入小序聊天菜单与模型管理。公开搜索与网站识别仍使用
-            OpenRouter 搜索服务。
-          </Typography.Text>
+        </div>
+        <p className="ai-conn-sub">
+          默认 DeepSeek V4.1 Flash，已验证型号自动进入小序聊天菜单与模型管理；公开搜索仍使用
+          OpenRouter。
+        </p>
+
+        {!value.encryptionReady && (
           <Alert
-            type={value.verifiedAt && !dirty ? "success" : "info"}
+            className="ai-conn-alert"
+            type="error"
             showIcon
-            message={
-              value.verifiedAt && !dirty
-                ? "聊天连接已验证"
-                : "保存后需验证，接通前不显示在聊天菜单"
-            }
-            description={
-              value.errorNote ||
-              "验证发送测试内容与工具调用 / JSON 回复，会产生少量 API 用量。"
-            }
+            title="服务器加密配置未就绪"
           />
-          {!value.encryptionReady && (
-            <Alert type="error" message="服务器加密配置未就绪" />
-          )}
-          <label htmlFor="bailian-chat-workspace">百炼北京业务空间 ID</label>
-          <Input
-            id="bailian-chat-workspace"
-            value={workspace}
-            placeholder="ws-..."
-            disabled={busy || reuse}
-            onChange={(e) => {
-              setWorkspace(e.target.value);
-              setDirty(true);
-            }}
+        )}
+        {value.errorNote && (
+          <Alert
+            className="ai-conn-alert"
+            type="error"
+            showIcon
+            title={value.errorNote}
           />
-          <label htmlFor="bailian-chat-key">百炼 API Key</label>
-          <Input.Password
-            id="bailian-chat-key"
-            value={key}
-            autoComplete="new-password"
-            disabled={busy || reuse}
-            placeholder={value.apiKeyConfigured ? "已保存，留空保留" : "sk-..."}
-            onChange={(e) => {
-              setKey(e.target.value);
-              setDirty(true);
-            }}
-          />
-          {value.reuseAvailable && (
-            <Checkbox
-              checked={reuse}
-              disabled={busy}
+        )}
+
+        <div className="ai-conn-grid">
+          <div className="ai-conn-field">
+            <label htmlFor="bailian-chat-workspace">百炼北京业务空间 ID</label>
+            <Input
+              id="bailian-chat-workspace"
+              value={workspace}
+              placeholder="ws-..."
+              disabled={busy || reuse}
               onChange={(e) => {
-                setReuse(e.target.checked);
+                setWorkspace(e.target.value);
                 setDirty(true);
-                if (e.target.checked) {
-                  setWorkspace(value.reuseWorkspaceId);
-                  setKey("");
-                }
               }}
-            >
-              使用已保存的百炼语音连接
-            </Checkbox>
-          )}
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            密钥由服务器加密保存，不回显。复用时仅复制连接，需在百炼业务空间授权对应聊天模型；不修改语音配置。
-          </Typography.Text>
-          <Space wrap>
-            <Button
-              type="primary"
-              loading={busy && !testingModel}
-              disabled={
-                !value.encryptionReady || !/^ws-[a-z0-9]{8,64}$/.test(workspace)
-              }
-              onClick={() => save()}
-            >
-              保存聊天连接
-            </Button>
-            <Button
-              loading={testingModel === value.model}
-              disabled={!readyForRequests || (busy && testingModel !== value.model)}
-              onClick={() => void verify()}
-            >
-              验证 DeepSeek 连接
-            </Button>
-            <Button
-              icon={<ReloadOutlined />}
-              loading={busy && !testingModel}
-              disabled={!readyForRequests}
-              onClick={() => void syncCatalog()}
-            >
-              同步模型目录
-            </Button>
+            />
+          </div>
+          <div className="ai-conn-field">
+            <label htmlFor="bailian-chat-key">百炼 API Key</label>
+            <Input.Password
+              id="bailian-chat-key"
+              value={key}
+              autoComplete="new-password"
+              disabled={busy || reuse}
+              placeholder={value.apiKeyConfigured ? "已加密保存，留空保留" : "sk-..."}
+              onChange={(e) => {
+                setKey(e.target.value);
+                setDirty(true);
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="ai-conn-footer">
+          <div className="ai-conn-footer-left">
+            {value.reuseAvailable && (
+              <Checkbox
+                checked={reuse}
+                disabled={busy}
+                onChange={(e) => {
+                  setReuse(e.target.checked);
+                  setDirty(true);
+                  if (e.target.checked) {
+                    setWorkspace(value.reuseWorkspaceId);
+                    setKey("");
+                  }
+                }}
+              >
+                使用已保存的百炼语音连接
+              </Checkbox>
+            )}
+            <span className="ai-conn-footer-note">
+              密钥加密保存不回显，复用不改语音配置 · 验证会产生少量 API 用量。
+            </span>
+          </div>
+          <div className="ai-conn-footer-actions">
             {value.apiKeyConfigured && (
               <Button
+                type="text"
                 danger
                 disabled={busy || dirty}
                 onClick={() =>
@@ -252,93 +250,129 @@ function Connection({
                 清除密钥
               </Button>
             )}
-          </Space>
-        </Space>
-      </Card>
+            <Button
+              loading={testingModel === value.model}
+              disabled={!readyForRequests || (busy && testingModel !== value.model)}
+              onClick={() => void verify()}
+            >
+              验证 DeepSeek 连接
+            </Button>
+            <Button
+              type="primary"
+              loading={busy && !testingModel}
+              disabled={
+                !value.encryptionReady || !/^ws-[a-z0-9]{8,64}$/.test(workspace)
+              }
+              onClick={() => save()}
+            >
+              保存聊天连接
+            </Button>
+          </div>
+        </div>
+      </section>
 
-      <Card
-        size="small"
-        title={`百炼北京可用聊天模型列表（${visibleModels.length}）`}
-        extra={
-          value.catalogAt ? (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              目录同步：{new Date(value.catalogAt).toLocaleString("zh-CN")}
-            </Typography.Text>
-          ) : (
-            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              尚未同步，当前显示默认模型
-            </Typography.Text>
-          )
-        }
-      >
-        <Space direction="vertical" size="small" style={{ width: "100%" }}>
+      <section className="ai-conn-section" aria-label="百炼北京可用聊天模型列表">
+        <div className="ai-conn-head">
+          <div className="ai-conn-title-group">
+            <h3 className="ai-conn-title">百炼北京可用聊天模型</h3>
+            <span className="ai-conn-count">{allModels.length}</span>
+          </div>
+          <div className="ai-conn-head-actions">
+            <span className="ai-conn-meta">
+              {value.catalogAt
+                ? `同步于 ${new Date(value.catalogAt).toLocaleString("zh-CN")}`
+                : "尚未同步目录"}
+            </span>
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={busy && !testingModel}
+              disabled={!readyForRequests}
+              onClick={() => void syncCatalog()}
+            >
+              同步模型目录
+            </Button>
+          </div>
+        </div>
+
+        <div className="ai-catalog-toolbar">
           <Input
             aria-label="搜索百炼模型"
             allowClear
             prefix={<SearchOutlined />}
             placeholder="搜索模型名称或 ID"
-            style={{ width: 240 }}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
-          <Table<BailianChatCatalogModel>
+          <Segmented
             size="small"
-            rowKey="model"
-            pagination={{ pageSize: 10, hideOnSinglePage: true }}
-            dataSource={visibleModels}
-            columns={[
-              {
-                title: "模型",
-                render: (_, m) => (
-                  <Space direction="vertical" size={0}>
-                    <strong>{m.name}</strong>
-                    <Typography.Text
-                      type="secondary"
-                      code
-                      style={{ fontSize: 11 }}
-                    >
-                      {m.model}
-                    </Typography.Text>
-                  </Space>
-                ),
-              },
-              {
-                title: "支持能力",
-                render: (_, m) => (
-                  <Space size={4} wrap>
-                    <Tag>{m.vision ? "识图" : "纯文本"}</Tag>
-                    <Tag>工具与 JSON</Tag>
-                  </Space>
-                ),
-              },
-              {
-                title: "验证状态",
-                width: 120,
-                render: (_, m) =>
-                  m.verifiedAt ? (
-                    <Tag color="green">已验证</Tag>
-                  ) : (
-                    <Tag>待验证</Tag>
-                  ),
-              },
-              {
-                title: "操作",
-                width: 130,
-                render: (_, m) => (
-                  <Button
-                    size="small"
-                    loading={testingModel === m.model}
-                    disabled={!readyForRequests || (busy && testingModel !== m.model)}
-                    onClick={() => void verify(m.model)}
-                  >
-                    验证此模型
-                  </Button>
-                ),
-              },
+            value={statusFilter}
+            onChange={(v) =>
+              setStatusFilter(v as "all" | "verified" | "pending")
+            }
+            options={[
+              { value: "all", label: `全部 (${allModels.length})` },
+              { value: "verified", label: `已验证 (${verifiedCount})` },
+              { value: "pending", label: `待验证 (${pendingCount})` },
             ]}
           />
-        </Space>
-      </Card>
-    </Space>
+        </div>
+
+        <Table<BailianChatCatalogModel>
+          className="ai-catalog-table"
+          size="small"
+          rowKey="model"
+          pagination={{ pageSize: 10, hideOnSinglePage: true }}
+          dataSource={visibleModels}
+          columns={[
+            {
+              title: "模型",
+              render: (_, m) => (
+                <div className="ai-model-cell">
+                  <span className="ai-model-name">{m.name}</span>
+                  <span className="ai-model-id">{m.model}</span>
+                </div>
+              ),
+            },
+            {
+              title: "支持能力",
+              render: (_, m) => (
+                <div className="ai-cap-list">
+                  <span className="ai-cap-pill">
+                    {m.vision ? "识图" : "纯文本"}
+                  </span>
+                  <span className="ai-cap-pill">工具与 JSON</span>
+                </div>
+              ),
+            },
+            {
+              title: "验证状态",
+              width: 112,
+              render: (_, m) =>
+                m.verifiedAt ? (
+                  <span className="ai-status-dot is-ok">已验证</span>
+                ) : (
+                  <span className="ai-status-dot">待验证</span>
+                ),
+            },
+            {
+              title: "操作",
+              width: 116,
+              align: "right",
+              render: (_, m) => (
+                <Button
+                  size="small"
+                  loading={testingModel === m.model}
+                  disabled={!readyForRequests || (busy && testingModel !== m.model)}
+                  onClick={() => void verify(m.model)}
+                >
+                  验证此模型
+                </Button>
+              ),
+            },
+          ]}
+        />
+      </section>
+    </div>
   );
 }

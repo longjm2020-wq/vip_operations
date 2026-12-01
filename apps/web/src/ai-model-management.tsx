@@ -818,7 +818,7 @@ export function AiModelManagementPage({
             }}
           />
         ) : drawer === "openrouter" ? (
-          <div style={{ maxWidth: 640 }}>{connections}</div>
+          connections
         ) : drawer === "bailian-chat" ? (
           <BailianChatSettings
             saved={() => {
