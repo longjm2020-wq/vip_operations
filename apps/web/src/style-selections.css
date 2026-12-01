@@ -420,7 +420,7 @@
 
 .selection-image-summary { display: block; height: 100%; box-sizing: border-box; padding: 3px; min-height: 0; }
 .selection-image-slide { position: relative; height: 100%; width: 100%; }
-.selection-image-slide .ant-image-img { height: 100%; object-fit: contain; }
+.selection-image-slide .ant-image-img { height: 100%; object-fit: contain; cursor: zoom-in; }
 .selection-image-slide .selection-image-actions { position: absolute; right: 2px; bottom: 2px; z-index: 2; }
 .selection-slide-color { position: absolute; bottom: 2px; left: 2px; max-width: calc(100% - 42px); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: white; background: var(--app-media-overlay); font-size: 10px; pointer-events: none; }
 .selection-carousel-controls { position: absolute; top: 0; left: 0; z-index: 3; display: flex; gap: 2px; pointer-events: none; }
