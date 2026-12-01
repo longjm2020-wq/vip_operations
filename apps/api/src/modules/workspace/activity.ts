@@ -114,7 +114,7 @@ export async function assistantActivity(
       db,
       `SELECT id::text,status,target_end_date::text,requested_at::text,completed_at::text,
       heartbeat_at::text,deadline_at::text,completed_dimensions FROM compass_update_jobs
-      WHERE requested_at>now()-interval '7 days' ORDER BY id DESC LIMIT 5`,
+      WHERE requested_at>now()-interval '7 days' ORDER BY compass_update_jobs.id DESC LIMIT 5`,
     );
     for (const job of jobs) {
       const active = ["QUEUED", "RUNNING"].includes(job.status);

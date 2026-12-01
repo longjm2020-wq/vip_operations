@@ -111,7 +111,7 @@ export async function inventoryUserImages(tx: Tx, productIds: string[]) {
   if (!productIds.length) return new Map<string, Row>();
   const list = await rows(tx, `SELECT id::text,product_id::text,color_key,source,file_name,external_url,
       to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
-    FROM inventory_images WHERE product_id=ANY($1::bigint[]) ORDER BY product_id,color_key`, productIds);
+    FROM inventory_images WHERE product_id=ANY($1::bigint[]) ORDER BY inventory_images.product_id,color_key`, productIds);
   return new Map(list.map((image) => [`${image.product_id}:${image.color_key}`, image]));
 }
 

@@ -258,4 +258,26 @@ describe("personal assistant read-only activity feed", () => {
       (await sql("SELECT status FROM compass_update_jobs WHERE id=2")).rows[0],
     ).toEqual({ status: "RUNNING" });
   });
+
+  it("按数值 id 倒序取最近 5 条罗盘更新任务，不被 id::text 字典序遮蔽", async () => {
+    await fixture.database!.exec(`
+      INSERT INTO compass_update_jobs(id,status,target_end_date,requested_at,heartbeat_at,deadline_at,completed_dimensions) VALUES
+      (5,'COMPLETE','2026-10-20',now()-interval '5 hours',NULL,'2026-10-20T02:00:00Z','["style","article","barcode"]'),
+      (6,'COMPLETE','2026-10-21',now()-interval '4 hours',NULL,'2026-10-21T02:00:00Z','["style","article","barcode"]'),
+      (7,'COMPLETE','2026-10-22',now()-interval '3 hours',NULL,'2026-10-22T02:00:00Z','["style","article","barcode"]'),
+      (8,'COMPLETE','2026-10-23',now()-interval '2 hours',NULL,'2026-10-23T02:00:00Z','["style","article","barcode"]'),
+      (9,'COMPLETE','2026-10-24',now()-interval '1 hour',NULL,'2026-10-24T02:00:00Z','["style","article","barcode"]'),
+      (10,'RUNNING','2026-10-25',now(),'2026-10-26T01:59:30Z','2026-10-26T03:00:00Z','["style"]');
+    `);
+    const feed = await assistantActivity(context(["analytics.read"]), now);
+    const ids = feed.items.map((item) => item.id);
+    expect(ids).toHaveLength(5);
+    expect(ids).toContain("compass:10");
+    expect(ids).not.toContain("compass:5");
+    expect(feed.items[0]).toMatchObject({
+      id: "compass:10",
+      status: "running",
+      progress: { done: 1, total: 3 },
+    });
+  });
 });

@@ -153,6 +153,8 @@ describe("real source gates and update lifecycle", () => {
     const status = await service.compassUpdateStatus();
     expect(status.target).toEqual({ startDate: "2026-09-20", endDate: "2026-10-19" });
     expect(status.job).toMatchObject({ status: "COMPLETE", targetEndDate: "2026-10-10", progress: null });
+    const statusQuery = database.one.mock.calls.find(([, sql]) => String(sql).includes("FROM compass_update_jobs"));
+    expect(statusQuery?.[1]).toContain("ORDER BY compass_update_jobs.id DESC LIMIT 1");
   });
 
   it("exposes only the validated progress contract and drops malformed legacy progress", async () => {

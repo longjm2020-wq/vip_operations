@@ -29,7 +29,7 @@ const day = (value: Date | string | null) =>
 export async function brands() {
   const list = await rows(
     db,
-    "SELECT id::text,name,is_own,brand_sn FROM competitor_brands ORDER BY is_own DESC,id",
+    "SELECT id::text,name,is_own,brand_sn FROM competitor_brands ORDER BY is_own DESC,competitor_brands.id",
   );
   return list.map((x) => ({
     id: x.id,

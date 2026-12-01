@@ -50,7 +50,7 @@ export async function compassUpdateStatus(): Promise<CompassUpdateStatusView> {
   await expireCompassTasks();
   const endDate = shiftCompassDate(shanghaiDate(), -1), startDate = shiftCompassDate(endDate, -29);
   return { session: await compassBrowserSession(), job: jobView(await one(db,
-    `SELECT ${jobColumns} FROM compass_update_jobs ORDER BY id DESC LIMIT 1`)), target: { startDate, endDate } };
+    `SELECT ${jobColumns} FROM compass_update_jobs ORDER BY compass_update_jobs.id DESC LIMIT 1`)), target: { startDate, endDate } };
 }
 
 /** Only complete active sources with all thirty actual dates qualify. */
@@ -82,7 +82,7 @@ export async function requestCompassUpdate(c: Context, input: unknown): Promise<
     const verified = await verifyCompassUpdateSources(startDate, endDate, tx);
     if (verified.complete) {
       const previous = await one(tx, `SELECT ${jobColumns} FROM compass_update_jobs
-        WHERE target_start_date=$1::date AND target_end_date=$2::date AND status='COMPLETE' ORDER BY id DESC LIMIT 1`, startDate, endDate);
+        WHERE target_start_date=$1::date AND target_end_date=$2::date AND status='COMPLETE' ORDER BY compass_update_jobs.id DESC LIMIT 1`, startDate, endDate);
       const job = previous || await one(tx, `INSERT INTO compass_update_jobs(requested_by,target_start_date,target_end_date,status,
         completed_at,completed_dimensions,source_ids,note,progress) VALUES($1::bigint,$2::date,$3::date,'COMPLETE',now(),$4::jsonb,$5::jsonb,
         '三个维度已覆盖截至昨日的连续近30天，无需重复下载',$6::jsonb) RETURNING ${jobColumns}`,

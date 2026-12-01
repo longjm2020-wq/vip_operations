@@ -225,7 +225,7 @@ export function CompassUpdateData({ manage }: { manage: boolean }) {
         (old) =>
           old
             ? { ...old, job: next, target: result.data.target ?? old.target }
-            : old,
+            : (result.data as CompassUpdateStatusView),
       );
       await status.refetch();
     } catch (e) {
