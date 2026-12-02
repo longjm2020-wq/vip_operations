@@ -363,14 +363,6 @@ export async function engineConfig() {
   const runware = await readRunwareConnection();
   const sanbao = await readSanbaoConnection();
   const secrets = activeSecrets(setting.secrets_encrypted);
-  const ai = await one(
-    db,
-    "SELECT enabled,api_key_encrypted,verified_at FROM compass_ai_settings WHERE id=1",
-  );
-  const openrouterApiKey =
-    ai?.enabled && ai.verified_at && ai.api_key_encrypted && encryptionReady()
-      ? decryptSecret(ai.api_key_encrypted)
-      : "";
   const videoSecrets: Record<string, string> = {
     ...secrets,
     AGENTAI_API_KEY: agentaiReady(agentai)
@@ -409,7 +401,6 @@ export async function engineConfig() {
         allowProviders: new Set([
           "runware",
           "relay",
-          "openrouter",
         ]),
         messages: [{ role: "user", content }],
       });
@@ -479,10 +470,14 @@ export async function engineConfig() {
     opentalkingApiKey: secrets.OPENTALKING_GATEWAY_KEY || "",
     falLipSyncApiKey: secrets.FAL_LIP_SYNC_API_KEY || "",
     runninghubApiKey: secrets.RUNNINGHUB_API_KEY || "",
-    compileProvider: "openrouter",
-    openrouterApiKey,
-    openrouterModel: "openai/gpt-6.1-sol",
-    openrouterBaseUrl: "https://openrouter.ai/api/v1",
+    compileProvider: "runware",
+    runwareApiKey: runwareReady(runware)
+      ? decryptSecret(runware!.api_key_encrypted)
+      : "",
+    runwareModel: "google:gemini@4-carbon",
+    openrouterApiKey: "",
+    openrouterModel: "",
+    openrouterBaseUrl: "",
     openrouterSiteUrl: process.env.APP_ORIGIN,
     openrouterAppTitle: "XUTI AIGC",
     compileMaxOutputTokens: 10000,

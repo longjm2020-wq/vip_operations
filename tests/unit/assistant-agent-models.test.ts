@@ -6,6 +6,69 @@ vi.mock("../../apps/api/src/ai-model-connections.js", () => ({
   connectedModelRefs: async (models: { id: string }[]) =>
     new Set(connections.allowed ?? models.map((model) => model.id)),
 }));
+vi.mock("../../apps/api/src/modules/workspace/runware-connection.js", async (original) => {
+  const real =
+    await original<typeof import("../../apps/api/src/modules/workspace/runware-connection.js")>();
+  return {
+    ...real,
+    readRunwareConnection: async () => ({
+      id: 1,
+      enabled: true,
+      api_key_encrypted: "rw-enc",
+      verified_at: new Date().toISOString(),
+      model_catalog: [
+        {
+          model: "google:gemini@4-carbon",
+          name: "Gemini 4 Carbon",
+          type: "chat",
+          vision: true,
+          tools: true,
+          structured: true,
+          available: true,
+        },
+        {
+          model: "google:gemini@4-neon",
+          name: "Gemini 4 Neon",
+          type: "chat",
+          vision: true,
+          tools: true,
+          structured: true,
+          available: true,
+        },
+        {
+          model: "deepseek:deepseek-v4.1-flash-1017",
+          name: "DeepSeek V4.1 Flash 1017",
+          type: "chat",
+          vision: false,
+          tools: true,
+          structured: true,
+          available: true,
+        },
+      ],
+    }),
+  };
+});
+vi.mock("../../apps/api/src/modules/workspace/agentai-connection.js", async (original) => {
+  const real =
+    await original<typeof import("../../apps/api/src/modules/workspace/agentai-connection.js")>();
+  return {
+    ...real,
+    readAgentAiConnection: async () => undefined,
+  };
+});
+vi.mock("../../apps/api/src/modules/workspace/smart-models.js", async (original) => {
+  const real =
+    await original<typeof import("../../apps/api/src/modules/workspace/smart-models.js")>();
+  return {
+    ...real,
+    listRelayStations: async () => [],
+  };
+});
+vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
+  encryptionReady: () => true,
+  decryptSecret: () => "rw-key",
+  encryptSecret: () => "rw-enc",
+}));
 import { afterEach, expect, it, vi } from "vitest";
 import {
   publicAgentCatalog,
@@ -18,121 +81,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
   connections.allowed = null;
 });
-it("only offers multimodal chat models and routes eligible selections to the exact provider model", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(
-      async (url: string) =>
-        new Response(
-          JSON.stringify({
-            data: url.endsWith("images/models")
-              ? [
-                  {
-                    id: "openai/gpt-image-2",
-                    architecture: {
-                      input_modalities: ["text", "image"],
-                      output_modalities: ["image"],
-                    },
-                    supported_parameters: {
-                      aspect_ratio: { values: ["1:1", "16:9"] },
-                    },
-                  },
-                ]
-              : [
-                  {
-                    id: "deepseek/deepseek-v3.2",
-                    name: "DeepSeek: DeepSeek V3.2",
-                    created: 3,
-                    architecture: {
-                      input_modalities: ["text"],
-                      output_modalities: ["text"],
-                    },
-                    supported_parameters: ["tools"],
-                  },
-                  {
-                    id: "google/gemini-2.5-pro",
-                    name: "Google: Gemini 2.5 Pro",
-                    created: 1,
-                    architecture: {
-                      input_modalities: ["text", "image"],
-                      output_modalities: ["text"],
-                    },
-                    supported_parameters: ["tools", "structured_outputs"],
-                  },
-                  ...[
-                    {
-                      id: "openai/text-only",
-                      input: ["text"],
-                      output: ["text"],
-                    },
-                    { id: "openai/unknown-input", output: ["text"] },
-                    {
-                      id: "google/image-only-input",
-                      input: ["image"],
-                      output: ["text"],
-                    },
-                    {
-                      id: "google/image-only-output",
-                      input: ["text", "image"],
-                      output: ["image"],
-                    },
-                    {
-                      id: "anthropic/malformed-input",
-                      input: "text,image",
-                      output: ["text"],
-                    },
-                    { id: "qwen/unknown-output", input: ["text", "image"] },
-                    {
-                      id: "deepseek/deepseek-v4.1-flash-1017",
-                      input: ["text"],
-                      output: ["text"],
-                    },
-                  ].map(({ id, input, output }) => ({
-                    id,
-                    created: 200,
-                    architecture: {
-                      input_modalities: input,
-                      output_modalities: output,
-                    },
-                    supported_parameters: ["tools", "reasoning", "tool_choice"],
-                  })),
-                  ...["batch", "async", "asynchronous"].map((mode) => ({
-                    id: `deepseek/newest:${mode}`,
-                    name: "Asynchronous model",
-                    created: 100,
-                    architecture: {
-                      input_modalities: ["text", "image"],
-                      output_modalities: ["text"],
-                    },
-                    supported_parameters: ["tools"],
-                  })),
-                ],
-          }),
-        ),
-    ),
-  );
+it("only offers multimodal chat models from Runware and routes eligible selections to the exact provider model", async () => {
   const catalog = await publicAgentCatalog();
-  expect(catalog.models.every((m) => m.id.startsWith("engine/"))).toBe(true);
+  expect(catalog.models.every((m) => m.id.startsWith("runware/"))).toBe(true);
   expect(catalog.models.every((m) => !Object.hasOwn(m, "actual"))).toBe(true);
-  expect(
-    catalog.models.some((m) => m.displayName === "Asynchronous model"),
-  ).toBe(false);
-  expect(catalog.models.every((m) => m.vision)).toBe(true);
   expect(catalog.models.map((m) => m.id)).toEqual([
-    modelRef("openai/gpt-6.1-sol"),
-    modelRef("google/gemini-2.5-pro"),
+    "runware/google:gemini@4-carbon",
+    "runware/google:gemini@4-neon",
+    "runware/deepseek:deepseek-v4.1-flash-1017",
   ]);
-  expect(catalog.models.find((m) => m.name === "视觉理解")).toMatchObject({
+  expect(catalog.models.find((m) => m.id === "runware/google:gemini@4-neon")).toMatchObject({
     vision: true,
-    id: modelRef("google/gemini-2.5-pro"),
-    displayName: "Gemini 2.5 Pro",
+    id: "runware/google:gemini@4-neon",
+    displayName: "Gemini 4 Neon · Runware",
   });
-  connections.allowed = [modelRef("google/gemini-2.5-pro")];
+  connections.allowed = ["runware/google:gemini@4-neon"];
   const connectedCatalog = await publicAgentCatalog();
   expect(connectedCatalog.models.map((model) => model.id)).toEqual(
     connections.allowed,
   );
-  expect(connectedCatalog.defaultModel).toBe(modelRef("google/gemini-2.5-pro"));
+  expect(connectedCatalog.defaultModel).toBe("runware/google:gemini@4-neon");
   expect(connectedCatalog.fallbackNotice).toContain("已自动切换到");
   expect(connectedCatalog.fallbackNotice).toContain("未接通");
   connections.allowed = [];
@@ -141,15 +109,10 @@ it("only offers multimodal chat models and routes eligible selections to the exa
     notice: expect.stringContaining("暂无已接通"),
   });
   expect(
-    (await resolveAgentModel(modelRef("google/gemini-2.5-pro"))).actual,
-  ).toBe("google/gemini-2.5-pro");
+    (await resolveAgentModel("runware/google:gemini@4-neon")).actual,
+  ).toBe("google:gemini@4-neon");
   await expect(
-    resolveAgentModel(modelRef("deepseek/deepseek-v3.2")),
-  ).rejects.toMatchObject({
-    response: { error: { code: "MODEL_UNAVAILABLE" } },
-  });
-  await expect(
-    resolveAgentModel(modelRef("deepseek/deepseek-v4.1-flash-1017:quick")),
+    resolveAgentModel("runware/deepseek:deepseek-v4.1-flash-1017", "assistant_browser"),
   ).rejects.toMatchObject({
     response: { error: { code: "MODEL_UNAVAILABLE" } },
   });

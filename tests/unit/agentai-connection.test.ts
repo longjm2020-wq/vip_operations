@@ -269,10 +269,10 @@ it("authenticated catalog sync filters out chat/audio and preserves exact public
   expect(await query("SELECT * FROM ai_model_usage")).toEqual([]);
   expect(agentaiReady(await agentaiConnection())).toBe(true);
   await expect(resolveChatModel("agentai/gpt-6.1-sol")).rejects.toMatchObject(
-    error("AGENTAI_MODEL_UNAVAILABLE"),
+    error("AGENTAI_CHAT_DISABLED"),
   );
   await expect(resolveChatModel("agentai/missing-model")).rejects.toMatchObject(
-    error("AGENTAI_MODEL_UNAVAILABLE"),
+    error("AGENTAI_CHAT_DISABLED"),
   );
   expect(posted).toEqual([]);
 });

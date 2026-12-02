@@ -44,11 +44,11 @@ async function style(no: string, extraFields: Row = {}, material: string | null 
 }
 let providerPayload: Row, providerCalls: number;
 let providerHandler: (products: Row[]) => unknown;
-function installProvider(receipt?: { id: string; usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cost: number } }) {
+function installProvider(receipt?: { id: string; usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cost: number; currency?: string } }) {
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
     providerCalls++; providerPayload = JSON.parse(init.body as string);
     const data = JSON.parse(providerPayload.messages[1].content[0].text), result = providerHandler(data.products);
-    return new Response(JSON.stringify({ id: "test-response", ...receipt, model: "openai/gpt-6.1-sol", choices: [{ finish_reason: "stop", message: { content: JSON.stringify(result) } }] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ id: "test-response", ...receipt, model: "google:gemini@4-carbon", choices: [{ finish_reason: "stop", message: { content: JSON.stringify(result) } }] }), { status: 200, headers: { "Content-Type": "application/json" } });
   }));
 }
 beforeAll(async () => {
@@ -84,7 +84,7 @@ beforeEach(async () => {
   for (const [key, label, type, textConfig] of [[longKey, "长标题", "text", { countMode: "characters", maxLength: 60 }], [shortKey, "短标题", "text", { countMode: "han", maxLength: 20 }], [categoryKey, "三级类目", "single", undefined], [seriesKey, "所属系列", "text", undefined]] as const) {
     await fixture.database!.query("INSERT INTO selection_field_registry(workspace_key,field_key,owner_id,visibility,definition) VALUES('default',$1,7,'PUBLIC',$2)", [key, JSON.stringify({ key, label, custom: true, width: 100, type, textConfig, options: label === "三级类目" ? ["女士皮衣/皮草"] : undefined })]);
   }
-  await fixture.database!.query("INSERT INTO compass_ai_settings VALUES(1,true,$1,now())", [encryptSecret("mock-provider-key-never-real")]);
+  await fixture.database!.query("UPDATE runware_settings SET enabled=true,api_key_encrypted=$1,verified_at=now(),updated_at=now() WHERE id=1", [encryptSecret("mock-provider-key-never-real")]);
   installProvider();
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
@@ -194,13 +194,13 @@ describe("server-authoritative AI product titles", () => {
       missing.warnings = ["资料不足以生成合格标题"];
       return generated;
     };
-    installProvider({ id: "mixed-title-preview", usage: { prompt_tokens: 15, completion_tokens: 9, total_tokens: 24, cost: 0.003 } });
+    installProvider({ id: "mixed-title-preview", usage: { prompt_tokens: 15, completion_tokens: 9, total_tokens: 24, cost: 0.003, currency: "USD" } });
     const meterBefore = (await read("SELECT count(*)::int AS count FROM ai_model_usage WHERE feature_id='product_titles'"))[0].count;
     const preview = await generateTitles(actor(), input([badId, goodId, unavailableId]));
     expect(providerCalls).toBe(1);
     expect((await read("SELECT count(*)::int AS count FROM ai_model_usage WHERE feature_id='product_titles'"))[0].count).toBe(meterBefore + 1);
     expect(await read("SELECT total_tokens::int AS tokens,amount::float AS amount,amount_unit FROM ai_model_usage WHERE feature_id='product_titles' AND provider_request_id='mixed-title-preview'"))
-      .toEqual([{ tokens: 24, amount: 0.003, amount_unit: "OpenRouter credits" }]);
+      .toEqual([{ tokens: 24, amount: 0.003, amount_unit: "USD" }]);
     expect(preview.rows).toMatchObject([{ id: goodId, poeticName: "锦纨春", titles: [{ key: longKey }, { key: shortKey }] }]);
     expect(preview.skippedRows).toEqual(expect.arrayContaining([
       { id: badId, reason: expect.stringContaining("里料、填充物或配料材质须注明对应部位或拼接用途") },
@@ -335,9 +335,8 @@ describe("server-authoritative AI product titles", () => {
     expect(preview.rows).toHaveLength(2);
     expect(fixture.imageCalls).toEqual(urls);
     expect(providerCalls).toBe(1);
-    expect(providerPayload.model).toBe("openai/gpt-6.1-sol");
+    expect(providerPayload.model).toBe("google:gemini@4-carbon");
     expect(providerPayload.max_tokens).toBe(8000);
-    expect(providerPayload.reasoning).toEqual({ effort: "low" });
     expect(providerPayload.messages[1].content.filter((value: Row) => value.type === "image_url")).toHaveLength(4);
     expect(providerPayload.messages[1].content[0].text).toContain("旧款名马夹");
     expect(providerPayload.messages[1].content[0].text).not.toContain("暖橙面料旧标题");
@@ -538,16 +537,16 @@ describe("server-authoritative AI product titles", () => {
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
       const data = JSON.parse(JSON.parse(init.body as string).messages[1].content[0].text);
       await fixture.database!.query("UPDATE style_selections SET material='面料：100%棉',updated_at=now() WHERE id=$1", [row.id]);
-      return new Response(JSON.stringify({ id: "test", model: "openai/gpt-6.1-sol", choices: [{ finish_reason: "stop", message: { content: JSON.stringify(ordinary(data.products)) } }] }));
+      return new Response(JSON.stringify({ id: "test", model: "google:gemini@4-carbon", choices: [{ finish_reason: "stop", message: { content: JSON.stringify(ordinary(data.products)) } }] }));
     }));
     await expect(generateTitles(actor(), input([String(row.id)]))).rejects.toMatchObject({ status: 409 });
   });
   it("returns only coarse readiness and does not reveal configuration secrets", async () => {
     expect(await titleAIStatus(actor())).toEqual({ ready: true, message: "AI 商品标题已就绪" });
-    await fixture.database!.query("UPDATE compass_ai_settings SET verified_at=NULL");
+    await fixture.database!.query("UPDATE runware_settings SET verified_at=NULL");
     expect(await titleAIStatus(actor())).toEqual({ ready: false, message: expect.any(String) });
   });
-  it("automatically routes to another ready provider when OpenRouter returns 402", async () => {
+  it("automatically routes to another ready provider when Runware returns 402", async () => {
     clearProviderQuotaCooldown();
     await fixture.database!.exec("DELETE FROM ai_relay_stations;");
     await fixture.database!.query(
@@ -563,7 +562,7 @@ describe("server-authoritative AI product titles", () => {
     const calls: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
       calls.push(url);
-      if (url.includes("openrouter.ai")) {
+      if (url.includes("api.runware.ai")) {
         return new Response(JSON.stringify({ error: { message: "Payment required" } }), { status: 402 });
       }
       const body = JSON.parse(String(init.body || "{}"));
@@ -578,7 +577,7 @@ describe("server-authoritative AI product titles", () => {
     expect(preview.model).toBe("relay-title-model");
     expect(preview.rows).toHaveLength(1);
     expect(preview.warnings.some(w => w.includes("自动切换"))).toBe(true);
-    expect(calls[0]).toContain("openrouter.ai");
+    expect(calls[0]).toContain("api.runware.ai");
     expect(calls[1]).toContain("1.1.1.1/v1/chat/completions");
   });
   it("accepts only uniquely matched and properly shaped requested model outputs", () => {

@@ -314,7 +314,7 @@ async function executeDeepPlanInBackground(
       one(
         db,
         "SELECT enabled,api_key_encrypted,verified_at FROM public.compass_ai_settings WHERE id=1",
-      ),
+      ).catch(() => undefined),
       params.includePersonalContext
         ? one(
             db,

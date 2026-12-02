@@ -200,27 +200,34 @@ export const workflowSourcePlatforms = [
 ] as const;
 export type WorkflowSourcePlatform = (typeof workflowSourcePlatforms)[number];
 
-/** 预设强脚本/拆解模型推荐项（实际可用性由已配置的 OpenRouter / AgentAI / 中转站决定） */
+/** 预设强脚本/拆解模型推荐项（优先 Runware 与算力中转站） */
 export const recommendedScriptModels = [
   {
-    id: "openrouter|google/gemini-4-neon",
-    provider: "openrouter" as const,
-    model: "google/gemini-4-neon",
-    label: "Gemini 4 Neon（OpenRouter）",
+    id: "runware|google:gemini@4-carbon",
+    provider: "runware" as const,
+    model: "google:gemini@4-carbon",
+    label: "Gemini 4 Carbon（Runware 默认）",
+    description: "全面均衡的多模态理解与口播脚本拆解生成",
+  },
+  {
+    id: "runware|google:gemini@4-neon",
+    provider: "runware" as const,
+    model: "google:gemini@4-neon",
+    label: "Gemini 4 Neon（Runware）",
     description: "强多模态视觉理解与爆款结构逆向拆解、分镜脚本生成",
   },
   {
-    id: "openrouter|openai/gpt-6.2-astra",
-    provider: "openrouter" as const,
-    model: "openai/gpt-6.2-astra",
-    label: "ChatGPT 6.2 Astra（OpenRouter）",
+    id: "runware|openai:gpt@6.2-astra",
+    provider: "runware" as const,
+    model: "openai:gpt@6.2-astra",
+    label: "GPT-6.2 Astra（Runware）",
     description: "高一致性中文带货口播文案、强结构化 JSON 输出",
   },
   {
-    id: "openrouter|openai/gpt-6.1-sol",
-    provider: "openrouter" as const,
-    model: "openai/gpt-6.1-sol",
-    label: "GPT 6.1 Sol（OpenRouter 默认）",
+    id: "runware|openai:gpt@6.2-sol",
+    provider: "runware" as const,
+    model: "openai:gpt@6.2-sol",
+    label: "GPT-6.2 Sol（Runware）",
     description: "稳定快速的通用口播脚本模型",
   },
 ] as const;

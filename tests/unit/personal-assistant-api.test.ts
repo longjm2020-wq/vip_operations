@@ -162,7 +162,7 @@ const reply = {
   ],
   tools: ["analytics"],
 };
-const provider = (content: unknown = reply, model = "openai/gpt-6.1-sol") =>
+const provider = (content: unknown = reply, model = "google:gemini@4-carbon") =>
   new Response(
     JSON.stringify({
       id: "fixture",
@@ -237,7 +237,7 @@ beforeEach(async () => {
     "TRUNCATE personal_assistant_browser_requests,personal_assistant_browser_goals,personal_assistant_browser_actions,personal_assistant_browser_tasks,personal_assistant_browser_profiles; UPDATE personal_assistant_browser_runtime SET ready=false,heartbeat_at=NULL",
   );
   await fixture.database!.exec(
-    "TRUNCATE assistant_realtime_tools,assistant_realtime_sessions,assistant_desktop_tasks,assistant_desktop_devices,personal_assistant_jobs,personal_assistant_files,personal_assistant_conversations,personal_workspaces,idempotency_records,personal_assistant_actions,personal_assistant_memories,projects,project_members,project_library_acl; UPDATE compass_ai_settings SET enabled=true,verified_at=now(); UPDATE users SET status='ACTIVE'",
+    "TRUNCATE assistant_realtime_tools,assistant_realtime_sessions,assistant_desktop_tasks,assistant_desktop_devices,personal_assistant_jobs,personal_assistant_files,personal_assistant_conversations,personal_workspaces,idempotency_records,personal_assistant_actions,personal_assistant_memories,projects,project_members,project_library_acl; UPDATE compass_ai_settings SET enabled=false,verified_at=NULL; UPDATE runware_settings SET enabled=true,api_key_encrypted='test-only',verified_at=now(),updated_at=now(),catalog_at=now(),model_catalog='[]'::jsonb,verified_models='{}'::jsonb WHERE id=1; UPDATE users SET status='ACTIVE'",
   );
   fixture.inventory.mockReset();
   fixture.queueInventory.mockReset();
@@ -256,7 +256,7 @@ const toolReply = (name: string, argumentsValue: object) =>
   new Response(
     JSON.stringify({
       id: "tool-fixture",
-      model: "openai/gpt-6.1-sol",
+      model: "google:gemini@4-carbon",
       choices: [
         {
           finish_reason: "tool_calls",
@@ -760,6 +760,9 @@ describe("multimodal agent ownership and jobs", () => {
       status: "FAILED",
       files: [],
     });
+    await fixture.database!.exec(
+      "UPDATE agentai_settings SET enabled=true,api_key_encrypted='agentai-key',verified_at=now(),catalog_at=now(),updated_at=now() WHERE id=1",
+    );
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(new Response("", { status: 402 })),
@@ -769,7 +772,7 @@ describe("multimodal agent ownership and jobs", () => {
       lease_id: randomUUID(),
       kind: "image",
       input: {
-        model: "test/image",
+        model: "gpt-image-2.6-sunburst",
         title: "生成图",
         prompt: "蓝色格子",
         referenceIds: [],
@@ -800,14 +803,25 @@ describe("multimodal agent ownership and jobs", () => {
       .toBuffer();
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            model: "test/image",
-            data: [{ b64_json: png.toString("base64") }],
-          }),
-        ),
-      ),
+      vi.fn(async (url: string | URL) => {
+        const u = String(url);
+        if (u.includes("/model-runtime/invoke")) {
+          return new Response(JSON.stringify({ task_id: "img-task-1" }), {
+            status: 200,
+          });
+        }
+        if (u.includes("/v1/tasks/img-task-1")) {
+          return new Response(
+            JSON.stringify({
+              is_final: true,
+              status: "completed",
+              output_url: "https://cdn.agentai.test/out.png",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(new Uint8Array(png), { status: 200 });
+      }),
     );
     const [id] = await runAgentJob(
       actor(),
@@ -818,6 +832,9 @@ describe("multimodal agent ownership and jobs", () => {
     const [image] = await ownedAgentFiles(actor(), [id], true);
     expect(image.mime).toBe("image/png");
     expect(image.content).toEqual(new Uint8Array(png));
+    await fixture.database!.exec(
+      "UPDATE agentai_settings SET enabled=false,api_key_encrypted=NULL,verified_at=NULL WHERE id=1",
+    );
   });
 });
 describe("assistant business tools and private memory", () => {
@@ -1034,7 +1051,7 @@ describe("assistant business tools and private memory", () => {
   it.each([true, false])("routes numbered desktop directories to the Windows batch receiver (automatic %s)", async automatic => {
     const deviceId = randomUUID();
     const authorization = randomUUID();
-    await fixture.database!.exec("UPDATE compass_ai_settings SET enabled=false, verified_at=NULL");
+    await fixture.database!.exec("UPDATE runware_settings SET enabled=false, verified_at=NULL");
     await fixture.database!.query(
       `INSERT INTO assistant_desktop_devices(id,user_id,name,session_hash,token_hash,last_seen_at,engine_seen_at,native_actions,authorization_id,folder_creation)
        VALUES($1,7,'样品室','s','t',now(),now(),true,$2,true)`, [deviceId, authorization],
@@ -1292,7 +1309,7 @@ describe("assistant business tools and private memory", () => {
   });
   it.each([true,false])("routes an explicit parent-folder, child-folder and txt instruction as one native job (automatic %s)", async automatic => {
     const deviceId = randomUUID(), authorization = randomUUID();
-    await fixture.database!.exec("UPDATE compass_ai_settings SET enabled=false,verified_at=NULL");
+    await fixture.database!.exec("UPDATE runware_settings SET enabled=false,verified_at=NULL");
     await fixture.database!.query(`INSERT INTO assistant_desktop_devices
       (id,user_id,name,session_hash,token_hash,last_seen_at,engine_seen_at,native_actions,authorization_id,folder_creation,folder_notes,folder_batch_notes)
       VALUES($1,7,'样品室','s','t',now(),now(),true,$2,true,true,true)`, [deviceId,authorization]);
@@ -1382,7 +1399,7 @@ describe("assistant business tools and private memory", () => {
   });
   it.each([true, false])("submits create-desktop-folder and copy-contents together (automatic %s)", async automatic => {
     const deviceId = randomUUID();
-    await fixture.database!.exec("UPDATE compass_ai_settings SET enabled=false, verified_at=NULL");
+    await fixture.database!.exec("UPDATE runware_settings SET enabled=false, verified_at=NULL");
     await fixture.database!.query(
       `INSERT INTO assistant_desktop_devices(id,user_id,name,session_hash,token_hash,last_seen_at,engine_seen_at,native_actions,authorization_id,file_copy_shortcuts,desktop_folder_copy)
        VALUES($1,7,'样品室','s','t',now(),now(),true,$2,true,true)`, [deviceId, randomUUID()],
@@ -1448,7 +1465,7 @@ describe("assistant business tools and private memory", () => {
   });
   it.each([["windows", true], ["macos", true], ["macos", false]] as const)("routes a chat file copy to the named %s with AI disabled (automatic %s)", async (platform, automatic) => {
     const deviceId = randomUUID();
-    await fixture.database!.exec("UPDATE compass_ai_settings SET enabled=false, verified_at=NULL");
+    await fixture.database!.exec("UPDATE runware_settings SET enabled=false, verified_at=NULL");
     await fixture.database!.query(
       `INSERT INTO assistant_desktop_devices(id,user_id,name,platform,session_hash,token_hash,last_seen_at,engine_seen_at,native_actions,authorization_id,file_copy_shortcuts)
        VALUES($1,7,'样品室',$2,'s','t',now(),now(),false,$3,true)`,
@@ -1471,7 +1488,7 @@ describe("assistant business tools and private memory", () => {
   });
   it.each([true, false])("dispatches a simple Notepad switch without a chat or vision connection (automatic routing: %s)", async (autoExecution) => {
     const deviceId = randomUUID();
-    await fixture.database!.exec("UPDATE compass_ai_settings SET enabled=false, verified_at=NULL");
+    await fixture.database!.exec("UPDATE runware_settings SET enabled=false, verified_at=NULL");
     await fixture.database!.query(
       `INSERT INTO assistant_desktop_devices(id,user_id,name,session_hash,token_hash,last_seen_at,engine_seen_at,native_actions,authorization_id)
        VALUES($1,7,'测试电脑','session','token',now(),now(),true,$2)`,
@@ -1729,7 +1746,7 @@ describe("assistant business tools and private memory", () => {
     const search = vi.fn(async (_url: string | URL, _init?: RequestInit) =>
       Response.json({
         id: providerRequestId,
-        model: "openai/gpt-6.1-sol",
+        model: "google:gemini@4-carbon",
         choices: [
           {
             finish_reason: "stop",
@@ -1765,10 +1782,10 @@ describe("assistant business tools and private memory", () => {
     expect((await sendAssistant(c, body)).messages).toEqual(result.messages);
     expect(search).toHaveBeenCalledTimes(1);
     const [url, init] = search.mock.calls[0]!;
-    expect(String(url)).toBe("https://openrouter.ai/api/v1/chat/completions");
+    expect(String(url)).toBe("https://api.runware.ai/v1/chat/completions");
     const request = JSON.parse(String(init?.body));
     expect(request).toMatchObject({
-      model: "openai/gpt-6.1-sol",
+      model: "google:gemini@4-carbon",
       tools: [
         {
           type: "openrouter:web_search",
@@ -1788,7 +1805,7 @@ describe("assistant business tools and private memory", () => {
       expect(rows).toEqual([
         {
           feature_id: "assistant_search",
-          model: "openai/gpt-6.1-sol",
+          model: "google:gemini@4-carbon",
           total: "15",
         },
       ]);
@@ -1799,7 +1816,7 @@ describe("assistant business tools and private memory", () => {
     const hiddenResult = vi.fn(async () =>
       Response.json({
         id: randomUUID(),
-        model: "openai/gpt-6.1-sol",
+        model: "google:gemini@4-carbon",
         choices: [{ message: { content: "未核实的回答", annotations: [] } }],
       }),
     );
@@ -1807,12 +1824,12 @@ describe("assistant business tools and private memory", () => {
     const body = { ...input(), message: "查一下今天北京的天气" };
     const noSources = await sendAssistant(c, body);
     expect(noSources.state).toBe("FAILED");
-    expect(noSources.error).toContain("没有返回可核验来源");
+    expect(noSources.error).toContain("未返回可核验来源");
     expect(noSources.messages.at(-1)?.role).toBe("user");
     expect(hiddenResult).toHaveBeenCalledTimes(1);
 
     await fixture.database!.exec(
-      "UPDATE compass_ai_settings SET verified_at=NULL",
+      "UPDATE runware_settings SET verified_at=NULL",
     );
     const unavailable = await sendAssistant(c, {
       ...input(noSources.version),
@@ -1860,7 +1877,7 @@ describe("assistant business tools and private memory", () => {
         new Response(
           JSON.stringify({
             id: "lookup",
-            model: "openai/gpt-6.1-sol",
+            model: "google:gemini@4-carbon",
             choices: [
               {
                 finish_reason: "stop",
@@ -2100,13 +2117,9 @@ describe("assistant business tools and private memory", () => {
       calls[1].messages.find((m: Row) => m.role === "tool").content,
     ).toContain(barcode);
     for (const call of calls) {
-      // The fixed model's endpoint metadata does not advertise this optional
-      // parameter; require_parameters would exclude otherwise compatible routes.
+      // Runware 请求体不转发 OpenRouter 专属字段及未兼容的可选参数。
       expect(call).not.toHaveProperty("parallel_tool_calls");
-      expect(call.provider).toEqual({
-        require_parameters: true,
-        data_collection: "deny",
-      });
+      expect(call).not.toHaveProperty("provider");
     }
     expect(fixture.queueInventory).not.toHaveBeenCalled();
   });
@@ -2397,7 +2410,7 @@ describe("AgentAI personal assistant chat retirement", () => {
         message: "你好",
       }),
     ).rejects.toMatchObject({
-      response: { error: { code: "AGENTAI_MODEL_UNAVAILABLE" } },
+      response: { error: { code: "AGENTAI_CHAT_DISABLED" } },
     });
     expect(await listAgentJobs(actor())).toEqual([]);
     expect(fetcher).not.toHaveBeenCalled();
@@ -2405,53 +2418,21 @@ describe("AgentAI personal assistant chat retirement", () => {
 });
 
 describe("private personal assistant", () => {
-  it("routes the quick-answer selection to the exact Flash snapshot and rejects a different version", async () => {
-    const flashId = "deepseek/deepseek-v4.1-flash-1017";
-    let returnedModel = "deepseek/deepseek-v4.1-flash-20261017";
+  it("routes a Runware model selection to the exact model id and rejects a different returned model", async () => {
+    const flashId = "deepseek:v4.1@flash-1017";
+    let returnedModel = flashId;
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: string, init?: RequestInit) => {
-        if (url.endsWith("/models"))
-          return Response.json({
-            data: url.endsWith("/images/models")
-              ? []
-              : [
-                  {
-                    id: flashId,
-                    architecture: {
-                      input_modalities: ["text", "image"],
-                      output_modalities: ["text"],
-                    },
-                    supported_parameters: [
-                      "tools",
-                      "tool_choice",
-                      "reasoning",
-                      "structured_outputs",
-                    ],
-                  },
-                ],
-          });
+      vi.fn(async (_url: string, init?: RequestInit) => {
         calls.push(JSON.parse(String(init?.body)));
         return provider(reply, returnedModel);
       }),
     );
-    expect(
-      (await publicAgentCatalog()).models.some(
-        (model) => model.name === "快速问答",
-      ),
-    ).toBe(false);
-    await fixture.database!.query(
-      "INSERT INTO ai_model_usage(id,feature_id,source,model,response_model,status,completed_at) VALUES($1::uuid,'assistant_chat','openrouter.ai',$2,$3,'success',now())",
-      [randomUUID(), flashId, returnedModel],
-    );
     const catalog = await publicAgentCatalog();
-    const quick = catalog.models.find((m) => m.name === "快速问答")!;
-    expect(quick.vision).toBe(true);
+    const quick = catalog.models.find((m) => m.id === `runware/${flashId}`)!;
+    expect(quick).toBeTruthy();
+    expect(quick.vision).toBe(false);
     expect(quick.id).not.toBe(catalog.defaultModel);
-    expect(quick.id).not.toBe(
-      catalog.models.find((m) => m.name === "深度思考")?.id,
-    );
-    expect(JSON.stringify(catalog)).not.toContain(flashId);
 
     const accepted = await sendAssistant(actor(), {
       ...input(),
@@ -2462,12 +2443,11 @@ describe("private personal assistant", () => {
     expect(calls).toMatchObject([
       {
         model: flashId,
-        reasoning: { effort: "none" },
-        provider: { require_parameters: true, data_collection: "deny" },
+        stream: false,
       },
     ]);
 
-    returnedModel = "deepseek/deepseek-v4.1-flash";
+    returnedModel = "deepseek:v4.1@wrong-version";
     const rejected = await sendAssistant(actor(), {
       ...input(accepted.version),
       model: quick.id,
@@ -2518,7 +2498,7 @@ describe("private personal assistant", () => {
     );
     expect(
       ((stored.rows[0] as Row).messages as AssistantMessage[])[1].responseModel,
-    ).toBe("openai/gpt-6.1-sol");
+    ).toBe("google:gemini@4-carbon");
     expect((await sendAssistant(actor(), body)).messages).toEqual(
       result.messages,
     );

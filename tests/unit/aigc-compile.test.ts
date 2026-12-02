@@ -6,22 +6,22 @@ import sharp from "sharp";
 import { createStudio } from "../../packages/aigc-engine/index.mjs";
 
 it.each([false, true])("reference compilation uses the configured model once and preserves queued snapshots (managed=%s)", async (managed) => {
-  const expectedModel = managed ? "provider/managed-vision" : "openai/gpt-6.1-sol";
+  const expectedModel = managed ? "provider/managed-vision" : "google:gemini@4-carbon";
   const directory = await mkdtemp(path.join(tmpdir(), "aigc-compile-test-"));
   let snapshot: any;
   const engine = await createStudio({
     config: {
       dataDir: directory,
       videoSecrets: {},
-      compileProvider: "openrouter",
-      openrouterApiKey: "fixture-only",
-      openrouterModel: "openai/gpt-6.1-sol",
-      ...(managed ? { managedCompiler: { providerId: "openrouter", model: expectedModel } } : {}),
+      compileProvider: "runware",
+      runwareApiKey: "fixture-only",
+      runwareModel: "google:gemini@4-carbon",
+      ...(managed ? { managedCompiler: { providerId: "runware", model: expectedModel } } : {}),
       aiFetch: (feature: string, url: string | URL, options: RequestInit) => {
         expect(feature).toBe("aigc_compile");
         return fetch(url, options);
       },
-      openrouterBaseUrl: "https://compile.test",
+      runwareBaseUrl: "https://compile.test",
       compileMaxOutputTokens: 10000,
       compileRequestTimeoutMs: 5000,
       maxVideoSecondsPerProject: 30,
@@ -134,7 +134,7 @@ it.each([false, true])("reference compilation uses the configured model once and
     const task = await engine.worker.startCompile("project", undefined, {
       compileOnly: true,
     });
-    if (managed) engine.config.managedCompiler = { providerId: "openrouter", model: "provider/next-default" };
+    if (managed) engine.config.managedCompiler = { providerId: "runware", model: "provider/next-default" };
     await engine.worker.tick();
     const job = engine.store.getJob(task.id);
     expect(

@@ -174,7 +174,7 @@ export async function commercePresenterOptions(studio: Studio, actor: Actor) {
         ? [presenterView(item, voice)]
         : [];
     });
-  const script = Boolean(studio.config.openrouterApiKey) || (await hasAnyReadyChatChannel());
+  const script = Boolean((studio.config as Record<string, any>).runwareApiKey) || (await hasAnyReadyChatChannel());
   const presenter = Boolean(catalog.enabled || fal);
   const hasVoice =
     fal && !catalog.enabled
@@ -183,7 +183,7 @@ export async function commercePresenterOptions(studio: Studio, actor: Actor) {
   const issues = [];
   if (!script)
     issues.push(
-      "脚本服务缺少已验证的共享 OpenRouter 连接，请在 AI 模型管理中配置。",
+      "脚本服务缺少已验证的 Runware 或算力中转站连接，请在 AI 模型管理中配置。",
     );
   if (!presenter)
     issues.push(

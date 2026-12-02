@@ -45,7 +45,7 @@ export const browserTaskSchema = z
     url: browserUrlSchema.optional(),
     model: z
       .string()
-      .regex(/^engine\/[a-f0-9]{24}$/)
+      .regex(/^(?:engine\/[a-f0-9]{24}|[\w.:-]+\/[\w./:@-]+)$/)
       .optional(),
   })
   .strict();

@@ -79,11 +79,11 @@ beforeEach(async () => {
   await fixture.database!.query("INSERT INTO style_selection_protection(id,settings) VALUES(1,$1)", [JSON.stringify(defaultProtection)]);
   for (const [key, label] of [[safety, "安全类别"], [standard, "执行标准"], [category, "三级类目"], [title, "长标题"]])
     await fixture.database!.query("INSERT INTO selection_field_registry(workspace_key,field_key,owner_id,visibility,definition) VALUES('default',$1,7,'PUBLIC',$2)", [key, JSON.stringify({ key, label, custom: true, width: 120, type: "text" })]);
-  await fixture.database!.query("INSERT INTO compass_ai_settings VALUES(1,true,$1,now())", [encryptSecret("mock-provider-key-never-real")]);
+  await fixture.database!.query("UPDATE runware_settings SET enabled=true,api_key_encrypted=$1,verified_at=now(),updated_at=now() WHERE id=1", [encryptSecret("mock-provider-key-never-real")]);
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
     calls++; payload = JSON.parse(init.body as string);
     const data = JSON.parse(payload.messages[1].content[0].text), result = handler(data.products);
-    return new Response(JSON.stringify({ id: "test-response", model: "openai/gpt-6.1-sol", choices: [{ finish_reason: "stop", message: { content: JSON.stringify(result) } }] }), { status: 200 });
+    return new Response(JSON.stringify({ id: "test-response", model: "google:gemini@4-carbon", choices: [{ finish_reason: "stop", message: { content: JSON.stringify(result) } }] }), { status: 200 });
   }));
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
@@ -274,7 +274,7 @@ describe("AI standard adaptation", () => {
     await expect(applyStandards(actor(), applyInput(ready))).rejects.toMatchObject({ status: 409 });
     expect(await read("SELECT * FROM audit_logs")).toHaveLength(0);
   });
-  it("automatically routes to another ready provider when OpenRouter returns 402", async () => {
+  it("automatically routes to another ready provider when Runware returns 402", async () => {
     clearProviderQuotaCooldown();
     await fixture.database!.exec("DELETE FROM ai_relay_stations;");
     await fixture.database!.query(
@@ -290,7 +290,7 @@ describe("AI standard adaptation", () => {
     const routeCalls: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
       routeCalls.push(url);
-      if (url.includes("openrouter.ai")) {
+      if (url.includes("api.runware.ai")) {
         return new Response(JSON.stringify({ error: { message: "Insufficient credits" } }), { status: 402 });
       }
       const body = JSON.parse(String(init.body || "{}"));
@@ -305,7 +305,7 @@ describe("AI standard adaptation", () => {
     expect(preview.model).toBe("relay-standards-model");
     expect(preview.rows[0].values[0].value).toBe("GB 18401-2010 C类");
     expect(preview.warnings.some(w => w.includes("自动切换"))).toBe(true);
-    expect(routeCalls[0]).toContain("openrouter.ai");
+    expect(routeCalls[0]).toContain("api.runware.ai");
     expect(routeCalls[1]).toContain("1.1.1.1/v1/chat/completions");
   });
 });

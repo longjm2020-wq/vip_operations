@@ -77,7 +77,7 @@ it("saves a private photo and routes its Bailian voice to fal with the old servi
     config: {
       dataDir: dir,
       videoSecrets: {},
-      openrouterApiKey: "test",
+      runwareApiKey: "test",
       falLipSyncApiKey: "test",
       sessionSecret: "test",
       publicBaseUrl: "https://xuti.example",

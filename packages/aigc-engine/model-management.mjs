@@ -34,7 +34,7 @@ export function aigcModelManagement(config, settings) {
       selection: `${compiler.id}|${compiler.model}`,
       source: source(compiler.label, compiler.baseUrl),
       configured: !!compiler.apiKey,
-      choices: compileProviders(config).filter(p => p.id !== "openrouter" && p.model).map((p) => ({
+      choices: compileProviders(config).filter(p => p.id !== "runware" && p.model).map((p) => ({
           value: `${p.id}|${p.model}`,
           label: `${p.label} · ${p.model}`,
           source: source(p.label, p.baseUrl),
@@ -44,10 +44,10 @@ export function aigcModelManagement(config, settings) {
     },
     {
       id: "aigc_commerce_script",
-      model: config.openrouterModel,
+      model: config.runwareModel || "google:gemini@4-carbon",
       selection: "",
-      source: source("OpenRouter", config.openrouterBaseUrl || "https://openrouter.ai"),
-      configured: !!config.openrouterApiKey,
+      source: source("Runware", "https://api.runware.ai"),
+      configured: !!config.runwareApiKey,
       choices: [],
     },
     {

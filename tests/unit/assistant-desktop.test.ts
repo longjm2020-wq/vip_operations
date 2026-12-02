@@ -162,7 +162,7 @@ beforeEach(async () => {
   fixture.session = true;
   fixture.beforeControlUpdate = undefined;
   await fixture.db!.exec(
-    "TRUNCATE assistant_desktop_tasks,assistant_desktop_devices;",
+    "TRUNCATE assistant_desktop_tasks,assistant_desktop_devices; UPDATE runware_settings SET enabled=true,api_key_encrypted='fixture',verified_at=now(),updated_at=now() WHERE id=1;",
   );
   vi.stubGlobal(
     "fetch",
@@ -188,7 +188,7 @@ afterAll(async () => {
 const model = (action: unknown) =>
   new Response(
     JSON.stringify({
-      model: "openai/gpt-6.1-sol",
+      model: "google:gemini@4-carbon",
       choices: [{ message: { content: JSON.stringify(action) } }],
     }),
   );
@@ -1646,7 +1646,7 @@ describe("paired desktop task execution", () => {
         [task.id],
       )
     ).rows[0].model_ref;
-    expect(originalModel).toMatch(/^engine\//);
+    expect(originalModel).toMatch(/^runware\//);
     await fixture.db!.query(
       "UPDATE assistant_desktop_tasks SET updated_at=now()-interval '1 hour' WHERE id=$1",
       [task.id],

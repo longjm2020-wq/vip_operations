@@ -39,7 +39,6 @@ import {
 } from "./modules/workspace/runware-connection.js";
 import { listRelayStations } from "./modules/workspace/smart-models.js";
 
-const agentaiFeatures = new Set(["assistant_chat", "assistant_employee"]);
 const historicalFeatures = [
   { id: "assistant_team", name: "网站智能体团队" },
   { id: "mastra_team", name: "Mastra 智能体团队" },
@@ -72,31 +71,9 @@ export const emptyAiUsage = (): AiFeatureUsage => ({
   lastError: null,
 });
 export function supportsFeature(kind: string, model: AgentInternalModel) {
-  if (model.provider === "bailian" && kind !== "chat") return false;
-  if (model.provider === "agentai" || model.provider === "relay")
-    return (
-      kind === "chat" ||
-      (kind === "team" &&
-        model.structured &&
-        model.parameters.includes("tools"))
-    );
-  if (model.provider === "runware") {
-    return (
-      (!(
-        kind === "vision" ||
-        kind === "vision_structured" ||
-        kind === "aigc_compile"
-      ) ||
-        model.vision) &&
-      (!(kind === "structured" || kind === "vision_structured") ||
-        model.structured) &&
-      (kind !== "team" ||
-        (model.structured && model.parameters.includes("tools")))
-    );
-  }
+  if (model.provider === "bailian" || model.provider === "agentai") return false;
   return (
     (!(
-      kind === "chat" ||
       kind === "vision" ||
       kind === "vision_structured" ||
       kind === "aigc_compile"
@@ -104,7 +81,8 @@ export function supportsFeature(kind: string, model: AgentInternalModel) {
       model.vision) &&
     (!(kind === "structured" || kind === "vision_structured") ||
       model.structured) &&
-    (kind !== "team" || model.parameters.includes("tools"))
+    (kind !== "team" ||
+      (model.structured && model.parameters.includes("tools")))
   );
 }
 const capability = (model: AgentInternalModel) =>
@@ -136,8 +114,6 @@ export async function aiModelManagement(
   const [
     bindings,
     catalog,
-    shared,
-    voice,
     realtime,
     usageRows,
     amounts,
@@ -154,16 +130,6 @@ export async function aiModelManagement(
       "SELECT feature_id,model_ref,revision,updated_at FROM public.ai_feature_models",
     ),
     agentModelCandidates(),
-    one(
-      db,
-      "SELECT enabled,api_key_encrypted IS NOT NULL AS configured,verified_at,updated_at FROM public.compass_ai_settings WHERE id=1",
-    ),
-    one(
-      db,
-      `SELECT enabled,provider,model,api_key_encrypted IS NOT NULL AS configured,verified_at,updated_at,
-      qwen_api_key_encrypted IS NOT NULL AS qwen_configured,qwen_verified_at,qwen_workspace_id
-      FROM public.assistant_voice_settings WHERE id=1`,
-    ),
     one(
       db,
       `SELECT enabled,provider,api_key_encrypted IS NOT NULL AS configured,verified_at,
@@ -206,15 +172,10 @@ export async function aiModelManagement(
   ]);
   const aigc = aigcModelManagement(config, state?.compiler);
   const bailianVoice = await getBailianVoiceConnection();
-  const readyKey = !!(
-    shared?.enabled &&
-    shared.configured &&
-    shared.verified_at &&
-    encryptionReady()
-  );
-  const sharedStatus = !shared?.enabled
+  const hasReadyRunware = runwareReady(runware);
+  const defaultChannelStatus: AiManagementRow["status"] = !runware?.enabled
     ? "disabled"
-    : !shared.configured || !encryptionReady()
+    : !runware.api_key_encrypted || !encryptionReady()
       ? "unconfigured"
       : "configured";
   const usageFor = (id: string): AiFeatureUsage => {
@@ -257,16 +218,16 @@ export async function aiModelManagement(
       model: "",
       selection: binding?.model_ref || "",
       revision: binding?.revision || 0,
-      source: "OpenRouter · https://openrouter.ai/api/v1",
-      status: sharedStatus,
+      source: "Runware · https://api.runware.ai/v1",
+      status: defaultChannelStatus,
       statusText:
-        sharedStatus === "disabled"
-          ? "服务已关闭"
-          : sharedStatus === "unconfigured"
-            ? "密钥或加密未配置"
-            : shared?.verified_at
-              ? "密钥已验证；当前型号待调用验证"
-              : "密钥已保存，待验证",
+        defaultChannelStatus === "disabled"
+          ? "Runware 服务已关闭"
+          : defaultChannelStatus === "unconfigured"
+            ? "请前往 Runware 连接配置密钥"
+            : hasReadyRunware
+              ? "Runware 已接通；按调用回执验证"
+              : "Runware 密钥已保存，待同步验证",
       choices: [],
       mode: "select",
       usage,
@@ -324,47 +285,42 @@ export async function aiModelManagement(
       row.usageNote = "不调用收费模型 API；本站 API 费用为 0。";
       return row;
     }
-    if (feature.kind === "realtime" || feature.kind === "audio") {
+    if (feature.kind === "audio") {
       row.mode = "voice";
-      const rt = feature.kind === "realtime";
-      const s = rt ? realtime : voice;
-      const p = rt
-        ? realtime?.provider || "openai"
-        : voice?.provider || "openrouter";
-      if (!rt && p === "qwen") {
-        row.model = "未启用（请改用 OpenRouter 分段语音或实时语音）";
-        row.source = "阿里云百炼 · 分段语音与听写已停用";
-        row.status = "disabled";
-        row.statusText = "百炼分段语音已停用（百炼仅保留实时语音与复刻配音）";
-        row.usageNote +=
-          " 阿里云百炼仅接入实时语音（qwen3.8-omni-flash-realtime）与复刻配音模型；分段语音与听写请改用 OpenRouter。";
-        return row;
-      }
+      row.model = "已停用（请改用实时语音 qwen3.8-omni-flash-realtime）";
+      row.source = "原分段语音渠道（OpenRouter / 百炼分段）已移除";
+      row.status = "disabled";
+      row.statusText = "已停用（请改用实时语音通话）";
+      row.usageNote +=
+        " 原 OpenRouter 分段语音与百炼分段语音已移除，仅保留实时语音通话与历史用量查询。";
+      return row;
+    }
+    if (feature.kind === "realtime") {
+      row.mode = "voice";
+      const s = realtime;
+      const p = realtime?.provider || "openai";
       const prefix = p === "qwen" ? "qwen_" : p === "doubao" ? "doubao_" : "";
       const configured = s?.[prefix + "configured"] && encryptionReady();
       const verified = s?.[prefix + "verified_at"];
-      row.model = rt
-        ? p === "qwen"
+      row.model =
+        p === "qwen"
           ? qwenRealtimeModel
           : p === "doubao"
             ? "豆包端到端实时语音 1.2.6.1"
-            : realtimeModel
-        : s?.model || "未配置";
-      row.source = rt
-        ? p === "qwen"
+            : realtimeModel;
+      row.source =
+        p === "qwen"
           ? "阿里云百炼 · 北京业务空间 / WebRTC"
           : p === "doubao"
             ? "火山引擎 · openspeech.bytedance.com"
-            : "OpenAI · api.openai.com"
-        : "OpenRouter · 独立音频密钥";
+            : "OpenAI · api.openai.com";
       row.status = !s?.enabled
         ? "disabled"
         : !configured
           ? "unconfigured"
           : verified &&
               (p !== "qwen" ||
-                (s?.qwen_workspace_id && s?.qwen_free_only_confirmed)) &&
-              (rt || feature.id === "browser_dictation" || readyKey)
+                (s?.qwen_workspace_id && s?.qwen_free_only_confirmed))
             ? "ready"
             : "configured";
       row.statusText =
@@ -375,9 +331,8 @@ export async function aiModelManagement(
             : row.status === "unconfigured"
               ? "尚未配置密钥"
               : "已配置，待验证或关联服务未就绪";
-      if (rt)
-        row.usageNote =
-          "服务器可见的供应商回执才会计入。WebRTC 音频直连供应商，其 Token / 额度 / 费用请查供应商账单；本站未获得的账单为未知。";
+      row.usageNote =
+        "服务器可见的供应商回执才会计入。WebRTC 音频直连供应商，其 Token / 额度 / 费用请查供应商账单；本站未获得的账单为未知。";
       return row;
     }
     if (feature.group === "AIGC") {
@@ -401,22 +356,6 @@ export async function aiModelManagement(
           ...catalog.models
             .filter(
               (model) =>
-                model.provider !== "bailian" &&
-                model.provider !== "agentai" &&
-                model.provider !== "runware" &&
-                supportsFeature("aigc_compile", model) &&
-                model.reasoningEffort !== "none",
-            )
-            .map((model) => ({
-              value: `openrouter|${model.actual}`,
-              label: model.displayName || model.actual,
-              source: "OpenRouter · https://openrouter.ai/api/v1",
-              boundary: capability(model),
-              available: readyKey,
-            })),
-          ...catalog.models
-            .filter(
-              (model) =>
                 model.provider === "runware" &&
                 supportsFeature("aigc_compile", model),
             )
@@ -427,7 +366,12 @@ export async function aiModelManagement(
               boundary: capability(model),
               available: runwareReady(runware),
             })),
-          ...row.choices,
+          ...row.choices.filter(
+            (choice) =>
+              !choice.value.startsWith("openrouter|") &&
+              !choice.value.startsWith("bailian|") &&
+              !choice.value.startsWith("agentai|"),
+          ),
         ];
       row.usageNote +=
         feature.id === "aigc_video"
@@ -438,29 +382,38 @@ export async function aiModelManagement(
       )?.boundary;
       if (selectedBoundary) row.boundary += ` ${selectedBoundary}`;
     } else if (feature.kind === "image") {
+      row.source = agentaiSource;
+      row.status = !agentai?.enabled
+        ? "disabled"
+        : !agentai.api_key_encrypted || !encryptionReady()
+          ? "unconfigured"
+          : "configured";
+      row.statusText = agentaiReady(agentai)
+        ? "AgentAI 图像通道已接通；按调用回执验证"
+        : "请前往 AgentAI 连接配置并验证密钥";
       row.choices = catalog.imageModels.map((model) => ({
         value: model.id,
         label: model.actual,
-        source: row.source,
+        source: agentaiSource,
         boundary: `${model.reference ? "支持参考图" : "仅文字生图"} · ${model.aspects.join(" / ")}`,
-        available: true,
+        available: agentaiReady(agentai),
       }));
       row.model =
         catalog.imageModels.find((model) =>
           row.selection ? model.id === row.selection : true,
-        )?.actual || "所选模型暂不在目录中";
+        )?.actual || "所选图像型号暂不在 AgentAI 目录中";
       if (
         row.selection &&
         !row.choices.some((choice) => choice.value === row.selection)
       ) {
         row.status = "unavailable";
-        row.statusText = "所选图像型号暂不可用";
+        row.statusText = "原图像渠道已移除，请改选 AgentAI 图像型号";
       }
       row.choices.unshift({
         value: "",
         label: "自动选择可用图像模型",
-        source: row.source,
-        boundary: "按服务目录选择默认图像模型",
+        source: agentaiSource,
+        boundary: "按 AgentAI 目录自动选择默认图像模型",
         available: true,
       });
     } else {
@@ -468,9 +421,7 @@ export async function aiModelManagement(
         .filter(
           (model) =>
             supportsFeature(feature.kind, model) &&
-            model.provider !== "bailian" &&
-            (model.provider !== "agentai" || agentaiFeatures.has(feature.id)) &&
-            (model.provider !== "relay" || agentaiFeatures.has(feature.id)),
+            (model.provider === "runware" || model.provider === "relay"),
         )
         .map((model) => {
           const relayStation =
@@ -481,18 +432,13 @@ export async function aiModelManagement(
             value: model.id,
             label: model.displayName || model.actual,
             source:
-              model.provider === "agentai"
-                ? agentaiSource
-                : model.provider === "runware"
-                  ? "Runware · https://api.runware.ai/v1"
-                  : model.provider === "relay"
+              model.provider === "runware"
+                ? "Runware · https://api.runware.ai/v1"
+                : model.provider === "relay"
                   ? `${model.stationName || "算力中转站"} · ${relayStation?.baseUrl || ""}`
                   : row.source,
             boundary:
               capability(model) +
-              (model.provider === "agentai"
-                ? " · 小序聊天与 AI 员工，能力按型号分别验证"
-                : "") +
               (model.provider === "runware"
                 ? " · Runware 全球加速推理渠道（近1个月活跃强能力模型）"
                 : "") +
@@ -500,18 +446,16 @@ export async function aiModelManagement(
                 ? " · 算力中转站线路，需先在智选模型测速验证"
                 : ""),
             available:
-              model.provider === "agentai"
-                ? agentaiReady(agentai) && Boolean(model.chatVerifiedAt)
-                : model.provider === "runware"
-                  ? runwareReady(runware)
-                  : model.provider === "relay"
+              model.provider === "runware"
+                ? runwareReady(runware)
+                : model.provider === "relay"
                   ? Boolean(
                       relayStation?.enabled &&
                       relayStation.apiKeyConfigured &&
                       encryptionReady() &&
                       model.chatVerifiedAt,
                     )
-                  : true,
+                  : false,
           };
         });
       const automatic = feature.kind === "team";
@@ -525,28 +469,11 @@ export async function aiModelManagement(
           : !row.selection && followsChat
             ? "跟随本次对话模型"
             : selected?.actual || "所选模型暂不在目录中";
-      const hasAgentaiChoice = row.choices.some(
-        (choice) => choice.source === agentaiSource && choice.available,
-      );
-      if (
-        (selected?.provider === "agentai" && agentaiFeatures.has(feature.id)) ||
-        (automatic && !row.selection && hasAgentaiChoice && !readyKey)
-      ) {
-        row.source = agentaiSource;
-        row.status = !agentai?.enabled
-          ? "disabled"
-          : !agentai.api_key_encrypted || !encryptionReady()
-            ? "unconfigured"
-            : "configured";
-        row.statusText = agentaiReady(agentai)
-          ? "连接已验证；各型号能力以调用验证为准"
-          : "AgentAI 连接尚未启用或验证";
-      }
       const selectedRelayStation =
         selected?.provider === "relay"
           ? relayStations.find((st) => st.id === selected.stationId)
           : undefined;
-      if (selected?.provider === "relay" && agentaiFeatures.has(feature.id)) {
+      if (selected?.provider === "relay") {
         row.source = selectedRelayStation
           ? `${selectedRelayStation.name} · ${selectedRelayStation.baseUrl}`
           : "算力中转站";
@@ -558,8 +485,7 @@ export async function aiModelManagement(
         row.statusText = selectedRelayStation?.verifiedAt
           ? "中转站已接通；按测速与调用回执验证"
           : "中转站尚未启用或测速验证";
-      }
-      if (selected?.provider === "runware") {
+      } else if (selected?.provider === "runware") {
         row.source = "Runware · https://api.runware.ai/v1";
         row.status = !runware?.enabled
           ? "disabled"
@@ -570,15 +496,31 @@ export async function aiModelManagement(
           ? "Runware 已接通；按调用回执验证"
           : "Runware 连接尚未启用或验证";
       }
-      if (agentaiFeatures.has(feature.id))
-        row.boundary +=
-          " AgentAI 文字连接独立配置。普通聊天可使用已验证的文字型号，员工要求工具与严格结构化输出两项验证均通过。媒体按对应功能配置。公开搜索、浏览器和电脑识屏使用各自的 OpenRouter 连接。";
-      if (automatic && !row.selection && hasAgentaiChoice && readyKey)
-        row.source = "按任务选择已验证连接（OpenRouter / AgentAI）";
+      const hasRelayChoice = row.choices.some(
+        (choice) => choice.value.startsWith("relay:") && choice.available,
+      );
+      if (automatic && !row.selection) {
+        if (hasReadyRunware && hasRelayChoice) {
+          row.source = "按任务自动选型（Runware / 算力中转站）";
+        } else if (!hasReadyRunware && hasRelayChoice) {
+          const activeRelay = relayStations.find(
+            (st) => st.enabled && st.apiKeyConfigured && encryptionReady(),
+          );
+          row.source = "按任务自动选型（算力中转站）";
+          if (activeRelay) {
+            row.status = "configured";
+            row.statusText = activeRelay.verifiedAt
+              ? "中转站已接通；按测速与调用回执验证"
+              : "中转站已配置，待验证";
+          }
+        } else {
+          row.source = "按任务自动选型（Runware / 算力中转站）";
+        }
+      }
       if (!row.selection && followsChat) {
-        row.source = "OpenRouter · https://openrouter.ai/api/v1";
+        row.source = "Runware · https://api.runware.ai/v1";
         row.boundary +=
-          " 公开搜索使用本功能单独选择的 OpenRouter 型号；未设置时使用系统默认搜索型号。";
+          " 网站识别优先跟随当前对话模型；未设置时使用 Runware 或已验证的算力中转站。";
       }
       if (selected && row.selection)
         row.boundary += ` 当前型号：${capability(selected)}。`;
@@ -597,27 +539,30 @@ export async function aiModelManagement(
         row.selection &&
         (!selected ||
           !supportsFeature(feature.kind, selected) ||
-          ((selected.provider === "agentai" || selected.provider === "relay") &&
-            !agentaiFeatures.has(feature.id)) ||
-          (selected.provider === "bailian" && feature.id !== "assistant_chat"))
+          (selected.provider !== "runware" && selected.provider !== "relay"))
       ) {
         row.status = "unavailable";
-        row.statusText = "型号下架或不满足功能能力，需重新选择";
+        row.statusText =
+          "原渠道已移除或型号不满足功能能力，请改选 Runware 或算力中转站";
       }
     }
     const automatic =
       !row.selection &&
       (feature.kind === "team" || feature.id === "assistant_website");
-    const selectedModel = catalog.models.find(
-      (model) => model.id === (row.selection || catalog.defaultModel),
-    );
-    const usingRunware = selectedModel?.provider === "runware";
-    const usingAgentai =
-      agentaiFeatures.has(feature.id) &&
-      (selectedModel?.provider === "agentai" ||
-        (automatic && last?.source === "agentai.token6688.com"));
+    const usingImageAgentai = feature.kind === "image";
+    const selectedModel = !usingImageAgentai
+      ? catalog.models.find(
+          (model) => model.id === (row.selection || catalog.defaultModel),
+        )
+      : undefined;
+    const usingRunware =
+      !usingImageAgentai &&
+      feature.group !== "AIGC" &&
+      selectedModel?.provider === "runware";
     const selectedRelay =
-      agentaiFeatures.has(feature.id) && selectedModel?.provider === "relay"
+      !usingImageAgentai &&
+      feature.group !== "AIGC" &&
+      selectedModel?.provider === "relay"
         ? relayStations.find((st) => st.id === selectedModel.stationId)
         : undefined;
     let relayHostname = "";
@@ -627,20 +572,21 @@ export async function aiModelManagement(
     } catch {
       relayHostname = "";
     }
-    const activeConnection = usingAgentai
+    const activeConnection = usingImageAgentai
       ? agentai
       : usingRunware
         ? runware
-        : shared;
-    const matchingSource = feature.id === "aigc_lip_sync"
-      ? last?.source === "queue.fal.run"
-      : usingAgentai
-      ? last?.source === "agentai.token6688.com"
-      : usingRunware
-        ? last?.source === runwareSource
-        : selectedRelay
-        ? Boolean(relayHostname && last?.source === relayHostname)
-        : feature.group === "AIGC" || last?.source === "openrouter.ai";
+        : undefined;
+    const matchingSource =
+      feature.id === "aigc_lip_sync"
+        ? last?.source === "queue.fal.run"
+        : usingImageAgentai
+          ? last?.source === "agentai.token6688.com"
+          : usingRunware
+            ? last?.source === runwareSource
+            : selectedRelay
+              ? Boolean(relayHostname && last?.source === relayHostname)
+              : feature.group === "AIGC";
     const after = Math.max(
       new Date(binding?.updated_at || 0).getTime(),
       feature.group === "AIGC"
@@ -648,24 +594,24 @@ export async function aiModelManagement(
         : selectedRelay
           ? new Date(selectedRelay.catalogAt || 0).getTime()
           : new Date(activeConnection?.updated_at || 0).getTime(),
-      ["aigc_compile", "aigc_commerce_script"].includes(feature.id) && row.source.startsWith("OpenRouter")
-        ? new Date(shared?.updated_at || 0).getTime()
+      ["aigc_compile", "aigc_commerce_script"].includes(feature.id)
+        ? new Date(runware?.updated_at || 0).getTime()
         : 0,
     );
     if (
       row.status === "configured" &&
       (feature.group === "AIGC" ||
-        (usingAgentai
+        (usingImageAgentai
           ? agentaiReady(agentai)
           : usingRunware
             ? runwareReady(runware)
             : selectedRelay
-            ? Boolean(
-                selectedRelay.enabled &&
-                selectedRelay.apiKeyConfigured &&
-                encryptionReady(),
-              )
-            : readyKey)) &&
+              ? Boolean(
+                  selectedRelay.enabled &&
+                  selectedRelay.apiKeyConfigured &&
+                  encryptionReady(),
+                )
+              : false)) &&
       matchingSource &&
       last?.status === "success" &&
       new Date(last.completed_at).getTime() > after &&
@@ -701,7 +647,7 @@ export async function aiModelManagement(
     generatedAt: new Date().toISOString(),
     recordingSince: iso(meta?.recording_since),
     catalogNotice:
-      "管理目录用于配置，列出不代表已接通；聊天菜单仅显示当前共享连接最近调用成功的多模态型号。接通状态反映配置或最近一次验证，不保证后续可用。计费单位分别列示，未返回的费用及历史缺失记录显示未知。",
+      "管理目录用于配置，列出不代表已接通；聊天与功能菜单展示 Runware 强能力型号与已测速验证的算力中转站型号，图像与视频默认由 AgentAI 与三宝影像工坊提供。接通状态反映配置或最近一次验证，不保证后续可用。计费单位分别列示，未返回的费用及历史缺失记录显示未知。",
   };
 }
 

@@ -108,7 +108,7 @@ export async function saveAISettings(c: Context, input: unknown) {
         ? encryptSecret(b.apiKey)
         : old.api_key_encrypted;
     if (b.enabled && !encrypted)
-      fail("AI_KEY_MISSING", "请先填写 OpenRouter API Key", 400);
+      fail("AI_KEY_MISSING", "请先填写 API Key", 400);
     const saved = (await one(
       tx,
       "UPDATE compass_ai_settings SET enabled=$1,api_key_encrypted=$2,verified_at=CASE WHEN $3 THEN NULL ELSE verified_at END,last_test_at=CASE WHEN $3 THEN NULL ELSE last_test_at END,error_note=CASE WHEN $3 THEN '' ELSE error_note END,version=version+1,updated_by=$4::bigint,updated_at=now() WHERE id=1 RETURNING *",
@@ -136,7 +136,7 @@ class AIError extends Error {}
 const errorMessage = (e: unknown) =>
   e instanceof AIError
     ? e.message
-    : "OpenRouter 请求未完成，请检查网络或稍后重试；未生成 AI 分析";
+    : "模型服务请求未完成，请检查网络或稍后重试；未生成 AI 分析";
 const responseSchema = z.object({
   id: z.string().min(1).max(300),
   model: z.string(),
@@ -226,7 +226,7 @@ async function callOpenRouter(settings: Row, data: unknown, test = false, model?
         responseModel: parsed.model,
         provider:
           routed.candidate.provider === "openrouter"
-            ? parsed.provider || "OpenRouter 自动路由"
+            ? parsed.provider || "共享通道"
             : routed.candidate.label,
         responseId: parsed.id,
         usage: parsed.usage || {},
@@ -236,7 +236,7 @@ async function callOpenRouter(settings: Row, data: unknown, test = false, model?
       const msg =
         error instanceof Error && error.message
           ? error.message
-          : "OpenRouter 服务暂不可用，请稍后重试";
+          : "模型服务暂不可用，请稍后重试";
       throw new AIError(msg);
     }
   }
@@ -432,17 +432,17 @@ function publicReport(r: Row): CompassAIResult {
   };
 }
 function availability(settings: Row, model = COMPASS_AI_MODEL): CompassAIResult | null {
-  if (!settings.enabled)
+  if (!settings?.enabled)
     return {
       state: "DISABLED",
       model,
-      message: "AI 分析尚未开启，当前日报使用报表汇总",
+      message: "请前往 AI 模型管理启用并验证 Runware 或算力中转站连接",
     };
   if (!settings.api_key_encrypted)
     return {
       state: "WAITING_KEY",
       model,
-      message: "请配置 OpenRouter API Key",
+      message: "请前往 Runware 或算力中转站配置并验证模型连接",
     };
   if (!settings.verified_at)
     return {

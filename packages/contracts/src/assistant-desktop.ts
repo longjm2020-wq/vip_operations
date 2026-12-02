@@ -49,7 +49,7 @@ export const desktopTaskSchema = z
     localBrowser: z.literal(true).optional(),
     model: z
       .string()
-      .regex(/^engine\/[a-f0-9]{24}$/)
+      .regex(/^(?:engine\/[a-f0-9]{24}|[\w.:-]+\/[\w./:@-]+)$/)
       .optional(),
   })
   .strict();

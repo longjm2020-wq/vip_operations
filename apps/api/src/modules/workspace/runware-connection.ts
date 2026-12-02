@@ -33,6 +33,8 @@ import type { AgentInternalModel } from "./agent-models.js";
 
 export { runwareBaseUrl, runwareChatEndpoint };
 export const runwareSource = "api.runware.ai";
+export const defaultRunwareChatModel = runwareAllowedModels[0].defaultModel;
+export const defaultRunwareModelRef = `runware/${defaultRunwareChatModel}`;
 
 const safeText = (value: unknown, max = 160) =>
   typeof value === "string"
@@ -538,12 +540,13 @@ export async function testRunwareModel(
   }
 }
 
-export async function runwareModelCandidates(): Promise<AgentInternalModel[]> {
-  const s = await readRunwareConnection();
-  if (!runwareReady(s)) return [];
-  return normalizeModelListFromRow(s)
-    .filter((m) => m.available)
-    .map((m) => ({
+/** 将当前 Runware 连接状态转换为统一内部模型候选列表；未同步目录时仍提供 11 个标准白名单型号用于选型展示 */
+export function runwareCatalogCandidates(s?: Row): AgentInternalModel[] {
+  const ready = runwareReady(s);
+  const normalized = s ? normalizeModelListFromRow(s) : [];
+  const items = normalized.filter((m) => m.available);
+  if (items.length) {
+    return items.map((m) => ({
       id: "runware/" + m.model,
       actual: m.model,
       provider: "runware" as const,
@@ -557,9 +560,33 @@ export async function runwareModelCandidates(): Promise<AgentInternalModel[]> {
         ...(m.structured ? ["structured_outputs", "response_format"] : []),
       ],
       chatOnly: !m.tools || !m.structured,
-      chatVerifiedAt:
-        m.verifiedAt || (s?.verified_at ? iso(s.verified_at) : null),
+      chatVerifiedAt: ready ? m.verifiedAt || iso(s?.verified_at) : null,
     }));
+  }
+  return runwareAllowedModels.map((spec) => ({
+    id: `runware/${spec.defaultModel}`,
+    actual: spec.defaultModel,
+    provider: "runware" as const,
+    name: `${spec.name} · Runware`,
+    displayName: `${spec.name} · Runware`,
+    vision: spec.vision,
+    pdf: false,
+    structured: true,
+    parameters: [
+      "tools",
+      "tool_choice",
+      "structured_outputs",
+      "response_format",
+    ],
+    chatOnly: false,
+    chatVerifiedAt: ready ? iso(s?.verified_at) : null,
+  }));
+}
+
+export async function runwareModelCandidates(): Promise<AgentInternalModel[]> {
+  const s = await readRunwareConnection();
+  if (!runwareReady(s)) return [];
+  return runwareCatalogCandidates(s);
 }
 
 const RUNWARE_CHAT_FIELDS = [

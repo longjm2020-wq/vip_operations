@@ -59,7 +59,7 @@ import { fail } from "../../apps/api/src/core.js";
 import { handleCommerceVideo } from "../../apps/api/src/modules/aigc/commerce-video.js";
 
 const presenterId = randomUUID();
-const studio = { config: { openrouterApiKey: "fixture-only" } } as Studio;
+const studio = { config: { runwareApiKey: "fixture-only" } } as Studio;
 const actor = (id = "1"): Actor => ({
   id,
   username: id,

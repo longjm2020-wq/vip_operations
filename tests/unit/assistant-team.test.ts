@@ -80,6 +80,7 @@ vi.mock("../../packages/database/src/index.js", async (original) => {
 });
 vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
   encryptionReady: () => true,
+  decryptSecret: () => "runware-fixture-key",
 }));
 vi.mock("../../apps/api/src/modules/workspace/team-video.js", () => ({
   publicTeamVideoCatalog: f.videos,
@@ -180,7 +181,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await f.db!.exec("TRUNCATE personal_assistant_employees CASCADE");
   await f.db!.exec(
-    "TRUNCATE personal_assistant_team_runs CASCADE; TRUNCATE personal_assistant_conversations; TRUNCATE personal_assistant_teams; TRUNCATE personal_assistant_jobs; TRUNCATE personal_assistant_files; UPDATE compass_ai_settings SET enabled=true;",
+    "TRUNCATE personal_assistant_team_runs CASCADE; TRUNCATE personal_assistant_conversations; TRUNCATE personal_assistant_teams; TRUNCATE personal_assistant_jobs; TRUNCATE personal_assistant_files; UPDATE compass_ai_settings SET enabled=false,verified_at=NULL; UPDATE runware_settings SET enabled=true,api_key_encrypted='runware-fixture-key',verified_at=now(),updated_at=now() WHERE id=1;",
   );
   f.videos.mockReset().mockResolvedValue([]);
   f.execute.mockReset();

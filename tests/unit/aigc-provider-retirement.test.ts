@@ -18,24 +18,25 @@ it("uses the active default video for ordinary accounts without an explicit publ
 
 it("uses the verified compiler for new requests and refuses retired or changed saved routes", () => {
   const config = {
-    openrouterApiKey: "shared-credential",
-    openrouterModel: "openai/gpt-6.1-sol",
+    runwareApiKey: "shared-credential",
+    runwareModel: "google:gemini@4-carbon",
     compileProvider: "xhai",
   };
   const legacy = { providerId: "xhai", model: "gt-6-astra" };
   const catalog = compilerCatalog(config, legacy);
   expect(catalog.selection).toEqual({
-    providerId: "openrouter",
-    model: "openai/gpt-6.1-sol",
+    providerId: "runware",
+    model: "google:gemini@4-carbon",
   });
   expect(
     catalog.providers.map((provider: { id: string }) => provider.id),
-  ).toEqual(["openrouter", "openai"]);
+  ).toEqual(["runware", "openai"]);
   expect(JSON.stringify(catalog)).not.toContain("shared-credential");
   for (const snapshot of [
     { id: "xhai" },
     { id: "xylp" },
-    { id: "openrouter", baseUrl: "https://other.example/api/v1" },
+    { id: "openrouter" },
+    { id: "runware", baseUrl: "https://other.example/api/v1" },
   ]) {
     expect(() => selectCompiler(config, legacy, snapshot)).toThrow(
       "原编译服务已下线或连接已变化",

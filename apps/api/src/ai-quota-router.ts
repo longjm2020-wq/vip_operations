@@ -1,8 +1,6 @@
 import type { AiFeatureId } from "../../../packages/contracts/src/ai-management.js";
 import { db, one, rows, type Row } from "../../../packages/database/src/index.js";
 import { agentAiChatError } from "./agentai-chat-error.js";
-import { aiFetch } from "./ai-metering.js";
-import { COMPASS_AI_ENDPOINT } from "./ai-model-constants.js";
 import {
   classifyQuotaChatFailure,
   isProviderCoolingDown,
@@ -10,12 +8,11 @@ import {
   markProviderQuotaExhausted,
   summarizeQuotaReason,
 } from "./ai-quota-cooldown.js";
+import { aiFetch } from "./ai-metering.js";
 import { fail } from "./core.js";
 import { decryptSecret, encryptionReady } from "./modules/analytics/secrets.js";
 import {
-  cachedOpenRouterChatModels,
   matchesAgentModel,
-  modelRef,
   type AgentInternalModel,
 } from "./modules/workspace/agent-models.js";
 import {
@@ -123,13 +120,10 @@ export function matchesRoutedModel(
   return matchesAgentModel(candidate.internalModel, returnedModel);
 }
 
-/** 判断系统中是否至少配置并启用了任意一条可用聊天模型渠道（AgentAI/百炼聊天均已停用，不计入） */
+/** 判断系统中是否至少配置并启用了任意一条可用聊天模型渠道（OpenRouter / AgentAI 聊天 / 百炼聊天均已停用，仅看 Runware / Relay） */
 export async function hasAnyReadyChatChannel(): Promise<boolean> {
   if (!encryptionReady()) return false;
-  const [openrouter, relay, runware] = await Promise.all([
-    safeOne(
-      "SELECT 1 FROM public.compass_ai_settings WHERE id=1 AND enabled AND api_key_encrypted IS NOT NULL AND verified_at IS NOT NULL",
-    ),
+  const [relay, runware] = await Promise.all([
     safeOne(
       "SELECT 1 FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL LIMIT 1",
     ),
@@ -137,12 +131,12 @@ export async function hasAnyReadyChatChannel(): Promise<boolean> {
       "SELECT 1 FROM public.runware_settings WHERE id=1 AND enabled AND api_key_encrypted IS NOT NULL AND verified_at IS NOT NULL",
     ),
   ]);
-  return Boolean(openrouter || relay || runware);
+  return Boolean(relay || runware);
 }
 
 /**
- * 收集全站当前所有已连接且未禁用的聊天/多模态模型候选（OpenRouter / Relay / Runware）。
- * AgentAI 聊天/音频及百炼聊天均已停用，此处不再收集对应候选。
+ * 收集全站当前所有已连接且未禁用的聊天/多模态模型候选（Runware / Relay）。
+ * 已移除的 OpenRouter、AgentAI 聊天/音频与百炼聊天均不再纳入。
  */
 export async function collectAllChatCandidates(options: {
   preferredModel?: AgentInternalModel;
@@ -160,11 +154,8 @@ export async function collectAllChatCandidates(options: {
   const exhaustedProviders = new Set(options.exhaustedProviders || []);
   const candidates: QuotaChatCandidate[] = [];
 
-  const [openrouterRow, relayRows, runwareRow] =
+  const [relayRows, runwareRow] =
     await Promise.all([
-      !allow || allow.has("openrouter")
-        ? safeOne("SELECT * FROM public.compass_ai_settings WHERE id=1")
-        : Promise.resolve(undefined),
       !allow || allow.has("relay")
         ? safeRows(
             "SELECT *, id::text AS id FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL",
@@ -174,63 +165,8 @@ export async function collectAllChatCandidates(options: {
         ? readRunwareConnection()
         : Promise.resolve(undefined),
     ]);
-  const cachedOrModels = cachedOpenRouterChatModels();
 
-  // 1. OpenRouter 渠道（使用内存缓存，不发起额外网络发现请求）
-  if (
-    openrouterRow?.enabled &&
-    openrouterRow.api_key_encrypted &&
-    openrouterRow.verified_at
-  ) {
-    const apiKey = decryptSecret(String(openrouterRow.api_key_encrypted));
-    const cooling = isProviderCoolingDown("openrouter", openrouterRow.updated_at);
-    const orModels = cachedOrModels;
-    for (const m of orModels) {
-      candidates.push({
-        id: m.id,
-        provider: "openrouter",
-        providerKey: "openrouter",
-        modelId: m.actual,
-        label: `${m.displayName || m.name}（OpenRouter）`,
-        endpoint: COMPASS_AI_ENDPOINT,
-        apiKey,
-        vision: m.vision,
-        structured: m.structured,
-        tools: m.parameters.includes("tools"),
-        parameters: m.parameters,
-        reasoningEffort: m.reasoningEffort,
-        coolingDown: cooling,
-        verified: true,
-        internalModel: m,
-      });
-    }
-    if (
-      options.preferredModel &&
-      !options.preferredModel.provider &&
-      !orModels.some((m) => m.id === options.preferredModel!.id)
-    ) {
-      const m = options.preferredModel;
-      candidates.push({
-        id: m.id,
-        provider: "openrouter",
-        providerKey: "openrouter",
-        modelId: m.actual,
-        label: `${m.displayName || m.name}（OpenRouter）`,
-        endpoint: COMPASS_AI_ENDPOINT,
-        apiKey,
-        vision: m.vision,
-        structured: m.structured,
-        tools: m.parameters.includes("tools"),
-        parameters: m.parameters,
-        reasoningEffort: m.reasoningEffort,
-        coolingDown: cooling,
-        verified: true,
-        internalModel: m,
-      });
-    }
-  }
-
-  // 2. AgentAI 聊天与音频模型均已移除，仅保留图片与视频模型，此处不再收集聊天候选。
+  // 1-2. 已移除 OpenRouter、AgentAI 聊天与音频模型，此处不再收集对应候选。
 
   // 3. 算力中转站 Relay 渠道（仅收集 chat 分类）
   for (const st of relayRows) {

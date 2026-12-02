@@ -8,7 +8,7 @@ import {
 export interface WorkflowLlmCandidate {
   spec: string;
   providerKey: string;
-  provider: "openrouter" | "agentai" | "relay" | "bailian";
+  provider: "runware" | "openrouter" | "agentai" | "relay" | "bailian";
   modelId: string;
   label: string;
   endpoint: string;
@@ -152,10 +152,11 @@ export function prioritizeWorkflowLlmCandidates(
 
   const remaining = deduped.filter((c) => c !== preferred);
   const providerOrder: Record<WorkflowLlmCandidate["provider"], number> = {
-    agentai: 0,
+    runware: 0,
     relay: 1,
-    bailian: 2,
-    openrouter: 3,
+    agentai: 2,
+    bailian: 3,
+    openrouter: 4,
   };
 
   remaining.sort((a, b) => {

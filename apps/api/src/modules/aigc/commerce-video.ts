@@ -164,7 +164,7 @@ async function ownedJob(actor: Actor, jobId: string) {
 
 async function readyPresenter(studio: Studio, actor: Actor, input: Pick<JobInput, "presenterId" | "maxSpeechCny">) {
   const options = await commercePresenterOptions(studio, actor);
-  const scriptReady = Boolean(studio.config.openrouterApiKey) || (await hasAnyReadyChatChannel());
+  const scriptReady = Boolean(studio.config.runwareApiKey) || (await hasAnyReadyChatChannel());
   if (!scriptReady || !options.available)
     fail("COMMERCE_NOT_READY", "请先在服务设置验证脚本与数字人服务", 503);
   const presenter = options.presenters.find((p) => p.id === input.presenterId);
@@ -296,7 +296,7 @@ export async function handleCommerceVideo(
   }
   if (suffix === "/options" && req.method === "GET") {
     const options = await commercePresenterOptions(studio, actor);
-    const scriptReady = Boolean(studio.config.openrouterApiKey) || (await hasAnyReadyChatChannel());
+    const scriptReady = Boolean(studio.config.runwareApiKey) || (await hasAnyReadyChatChannel());
     return res.json({
       ...options,
       available: options.available && scriptReady,

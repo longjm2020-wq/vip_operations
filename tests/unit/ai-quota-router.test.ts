@@ -74,7 +74,7 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
     vi.stubEnv("COMPASS_MAIL_KEY", "a".repeat(64));
     clearProviderQuotaCooldown();
     await fixture.db!.exec(`
-      TRUNCATE compass_ai_settings, agentai_settings, agentai_model_verifications,
+      TRUNCATE compass_ai_settings, runware_settings, agentai_settings, agentai_model_verifications,
                bailian_chat_settings, ai_relay_stations RESTART IDENTITY
     `);
   });
@@ -110,11 +110,24 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
     expect(candidates.some((c) => /speech-2\.8|doubao-tts-2\.0|wan-3-0/.test(c.modelId))).toBe(false);
   });
 
-  it("routes from exhausted OpenRouter (402) to Relay/AgentAI/Bailian, caches cooldown, and restores after settings update", async () => {
+  it("routes from exhausted Runware (402) to Relay, caches cooldown, and restores after settings update", async () => {
     await fixture.db!.query(
-      `INSERT INTO compass_ai_settings (id,enabled,api_key_encrypted,verified_at)
-       VALUES (1,true,$1,now())`,
-      [encryptSecret("openrouter-key")],
+      `INSERT INTO runware_settings (id,enabled,api_key_encrypted,verified_at,catalog_at,model_catalog)
+       VALUES (1,true,$1,now(),now(),$2::jsonb)`,
+      [
+        encryptSecret("runware-key"),
+        JSON.stringify([
+          {
+            model: "google:gemini@4-carbon",
+            name: "Gemini 4 Carbon",
+            type: "chat",
+            vision: true,
+            tools: true,
+            structured: true,
+            available: true,
+          },
+        ]),
+      ],
     );
     await fixture.db!.query(
       `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
@@ -134,7 +147,7 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
       vi.fn(async (url: string, init?: RequestInit) => {
         calledUrls.push(url);
         const body = JSON.parse(String(init?.body || "{}"));
-        if (url.includes("openrouter.ai")) {
+        if (url.includes("api.runware.ai")) {
           return new Response(JSON.stringify({ error: { message: "Insufficient credits" } }), {
             status: 402,
           });
@@ -160,11 +173,11 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
     expect(first.candidate.provider).toBe("relay");
     expect(first.candidate.modelId).toBe("relay-vision-pro");
     expect(first.switchedFrom?.reason).toContain("额度");
-    expect(isProviderCoolingDown("openrouter")).toBe(true);
-    expect(calledUrls[0]).toContain("openrouter.ai");
+    expect(isProviderCoolingDown("runware")).toBe(true);
+    expect(calledUrls[0]).toContain("api.runware.ai");
     expect(calledUrls[1]).toContain("relay.example.test");
 
-    // 冷却期内，下一次请求直接优先命中可用的 Relay 渠道，不再优先请求已耗尽的 OpenRouter
+    // 冷却期内，下一次请求直接优先命中可用的 Relay 渠道，不再优先请求已耗尽的 Runware
     calledUrls.length = 0;
     const second = await executeChatWithQuotaFallback({
       feature: "product_titles",
@@ -176,11 +189,11 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
     expect(second.candidate.provider).toBe("relay");
     expect(calledUrls).toEqual(["https://relay.example.test/v1/chat/completions"]);
 
-    // 当 OpenRouter 配置更新（updated_at 晚于冷却时间），冷却自动解除
+    // 当 Runware 配置更新（updated_at 晚于冷却时间），冷却自动解除
     expect(
-      isProviderCoolingDown("openrouter", new Date(Date.now() + 5000)),
+      isProviderCoolingDown("runware", new Date(Date.now() + 5000)),
     ).toBe(false);
-    expect(isProviderCoolingDown("openrouter")).toBe(false);
+    expect(isProviderCoolingDown("runware")).toBe(false);
   });
 
   it("handles HTTP 200 embedded insufficient_funds error from Relay, skips remaining models of that channel and ignores disabled Bailian chat", async () => {
@@ -238,7 +251,7 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
       }),
     );
 
-    markProviderQuotaExhausted("openrouter", "已耗尽");
+    markProviderQuotaExhausted("runware", "已耗尽");
     const result = await executeChatWithQuotaFallback({
       feature: "compass_analysis",
       needsStructured: true,

@@ -2,6 +2,7 @@ vi.mock("../../apps/api/src/ai-metering.js", () => ({ aiFetch: (_feature: string
 vi.mock("../../apps/api/src/ai-model-routing.js", () => ({ featureModelRef: async () => undefined }));
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
+  encryptionReady: () => true,
   decryptSecret: () => "test-only",
 }));
 import { resolveAssistantWebsite } from "../../apps/api/src/modules/workspace/assistant-website.js";
@@ -11,7 +12,7 @@ const response = (
   url: string,
   sources: string[],
   status = "resolved",
-  model = "openai/gpt-6.1-sol",
+  model = "google:gemini@4-carbon",
 ) =>
   new Response(
     JSON.stringify({

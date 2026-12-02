@@ -36,6 +36,11 @@ import {
   markProviderQuotaExhausted,
 } from "../../ai-quota-cooldown.js";
 import { assertPublicRelayHost, normalizeRelayBaseUrl } from "./smart-models.js";
+import {
+  agentaiBaseUrl,
+  agentaiReady,
+  readAgentAiConnection,
+} from "./agentai-connection.js";
 
 const common = {
   title: { type: "string", description: "简短的文件/任务名称" },
@@ -377,79 +382,209 @@ export async function runAgentJob(
   } else if (job.kind === "image") {
     const { model, ...raw } = job.input,
       input = parse(imageJobSchema, raw);
-    const settings = await one(
-      db,
-      "SELECT enabled,verified_at,api_key_encrypted FROM public.compass_ai_settings WHERE id=1",
-    );
-    if (
-      !encryptionReady() ||
-      !settings?.enabled ||
-      !settings.verified_at ||
-      !settings.api_key_encrypted
-    )
-      throw Error("图像服务未启用或未验证");
+    const agentai = await readAgentAiConnection();
+    const hasAgentai = agentaiReady(agentai);
     const files = await ownedAgentFiles(c, input.referenceIds, true);
-    const refs = await Promise.all(
-      files.map(async (file) => ({
-        type: "image_url",
-        image_url: {
-          url:
-            "data:image/png;base64," +
-            (
-              await openAgentImage(Buffer.from(file.content))
-                .resize({
-                  width: 1800,
-                  height: 1800,
-                  fit: "inside",
-                  withoutEnlargement: true,
-                })
-                .png()
-                .toBuffer()
-            ).toString("base64"),
-        },
-      })),
-    );
     await progress(20, "图像创作中");
-    let payload: Row | undefined;
-    let openrouterFailedMsg = "";
-    const response = await aiFetch("assistant_image", "https://openrouter.ai/api/v1/images", {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
-      headers: {
-        Authorization: "Bearer " + decryptSecret(settings.api_key_encrypted),
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model,
-        prompt: input.prompt,
-        n: 1,
-        aspect_ratio: input.aspectRatio,
-        output_format: "png",
-        ...(refs.length ? { input_references: refs } : {}),
-      }),
-    });
-    if (!response.ok) {
-      const errText = (await response.text().catch(() => "")).slice(0, 2048);
-      if (isQuotaOrAccessExhausted(response.status, errText)) {
-        markProviderQuotaExhausted("openrouter", `图像创作受限（HTTP ${response.status}）`);
-        const stations = await rows(
-          db,
-          "SELECT id::text AS id, base_url, api_key_encrypted, models_snapshot FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL",
-        ).catch(() => []);
-        for (const st of stations) {
-          const catalog = Array.isArray(st.models_snapshot) ? (st.models_snapshot as Row[]) : [];
-          const imgModel = catalog.find((m) => m.category === "image" && m.available !== false);
-          if (!imgModel?.model) continue;
-          try {
-            const baseUrl = normalizeRelayBaseUrl(String(st.base_url));
-            await assertPublicRelayHost(baseUrl);
-            const relayResp = await aiFetch("assistant_image", `${baseUrl}/images/generations`, {
+    let rawImageBuffer: Buffer | undefined;
+    let agentaiFailedMsg = "";
+    let tryRelayFallback = !hasAgentai;
+
+    if (hasAgentai && agentai?.api_key_encrypted) {
+      const apiKey = decryptSecret(String(agentai.api_key_encrypted));
+      const uploadedUrls: string[] = [];
+      for (const file of files) {
+        const pngBuf = await openAgentImage(Buffer.from(file.content))
+          .resize({
+            width: 1800,
+            height: 1800,
+            fit: "inside",
+            withoutEnlargement: true,
+          })
+          .png()
+          .toBuffer();
+        const form = new FormData();
+        form.set(
+          "file",
+          new Blob([new Uint8Array(pngBuf)], { type: "image/png" }),
+          "reference.png",
+        );
+        const upResp = await fetch(new URL("/v1/files", agentaiBaseUrl), {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+          headers: { Authorization: `Bearer ${apiKey}` },
+          body: form,
+        });
+        if (!upResp.ok) {
+          throw Error(`AgentAI 参考图上传失败 HTTP ${upResp.status}`);
+        }
+        const upJson = (await upResp.json()) as { url?: unknown };
+        const parsedUrl =
+          typeof upJson.url === "string" ? new URL(upJson.url) : null;
+        if (!parsedUrl || parsedUrl.protocol !== "https:") {
+          throw Error("AgentAI 参考图返回了无效链接");
+        }
+        uploadedUrls.push(parsedUrl.toString());
+      }
+
+      const mode =
+        uploadedUrls.length === 0
+          ? "text-to-image"
+          : uploadedUrls.length === 1
+            ? "image-edit"
+            : "multi-reference";
+      const invokeResp = await aiFetch(
+        "assistant_image",
+        new URL("/api/v1/model-runtime/invoke", agentaiBaseUrl).toString(),
+        {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            "X-Schedule-Strategy": "balanced",
+          },
+          body: JSON.stringify({
+            model_id: model,
+            modality: "image",
+            client_request_id: randomUUID(),
+            params: {
+              prompt: input.prompt,
+              aspect_ratio: input.aspectRatio,
+              count: 1,
+              output_format: "png",
+              mode,
+              ...(uploadedUrls.length ? { images: uploadedUrls } : {}),
+            },
+          }),
+        },
+      );
+      if (!invokeResp.ok) {
+        const errText = (await invokeResp.text().catch(() => "")).slice(
+          0,
+          2048,
+        );
+        if (isQuotaOrAccessExhausted(invokeResp.status, errText)) {
+          markProviderQuotaExhausted(
+            "agentai",
+            `AgentAI 图像创作受限（HTTP ${invokeResp.status}）`,
+          );
+          tryRelayFallback = true;
+        }
+        agentaiFailedMsg = `AgentAI 图像服务返回 HTTP ${invokeResp.status}，请检查余额或稍后重试`;
+      } else {
+        const invokeJson = (await invokeResp.json()) as {
+          task_id?: unknown;
+          error?: unknown;
+          code?: unknown;
+        };
+        if (typeof invokeJson.task_id !== "string" || !invokeJson.task_id) {
+          throw Error("AgentAI 图像任务提交未返回任务编号");
+        }
+        const deadline = Date.now() + 300000;
+        let outputUrl = "";
+        while (Date.now() < deadline) {
+          signal.throwIfAborted();
+          const pollResp = await fetch(
+            new URL(
+              `/v1/tasks/${encodeURIComponent(invokeJson.task_id)}`,
+              agentaiBaseUrl,
+            ),
+            {
+              method: "GET",
+              redirect: "error",
+              signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+              headers: { Authorization: `Bearer ${apiKey}` },
+            },
+          );
+          if (!pollResp.ok) {
+            throw Error(`AgentAI 图像任务查询失败 HTTP ${pollResp.status}`);
+          }
+          const pollJson = (await pollResp.json()) as {
+            is_final?: unknown;
+            status?: unknown;
+            output_url?: unknown;
+          };
+          if (pollJson.is_final === true) {
+            if (
+              pollJson.status !== "completed" ||
+              typeof pollJson.output_url !== "string"
+            ) {
+              throw Error("AgentAI 图像生成失败，未返回有效图片");
+            }
+            const parsedOut = new URL(pollJson.output_url);
+            if (parsedOut.protocol !== "https:") {
+              throw Error("AgentAI 图像输出地址协议无效");
+            }
+            outputUrl = parsedOut.toString();
+            break;
+          }
+          await progress(55, "图像渲染中");
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(signal.reason || new Error("任务已取消"));
+            };
+            const timer = setTimeout(() => {
+              signal.removeEventListener("abort", onAbort);
+              resolve();
+            }, 2000);
+            signal.addEventListener("abort", onAbort, { once: true });
+          });
+        }
+        if (!outputUrl) throw Error("AgentAI 图像生成超时");
+        const imgResp = await fetch(outputUrl, {
+          redirect: "error",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+        });
+        if (!imgResp.ok || !imgResp.body) {
+          throw Error(`下载 AgentAI 生成图片失败 HTTP ${imgResp.status}`);
+        }
+        const reader = imgResp.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        while (true) {
+          const r = await reader.read();
+          if (r.done) break;
+          size += r.value.length;
+          if (size > 40 * 1024 * 1024) {
+            await reader.cancel();
+            throw Error("图像返回文件过大");
+          }
+          chunks.push(r.value);
+        }
+        rawImageBuffer = Buffer.concat(chunks);
+      }
+    }
+
+    if (!rawImageBuffer && tryRelayFallback && encryptionReady()) {
+      const stations = await rows(
+        db,
+        "SELECT id::text AS id, base_url, api_key_encrypted, models_snapshot FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL",
+      ).catch(() => []);
+      for (const st of stations) {
+        const catalog = Array.isArray(st.models_snapshot)
+          ? (st.models_snapshot as Row[])
+          : [];
+        const imgModel = catalog.find(
+          (m) => m.category === "image" && m.available !== false,
+        );
+        if (!imgModel?.model) continue;
+        try {
+          const baseUrl = normalizeRelayBaseUrl(String(st.base_url));
+          await assertPublicRelayHost(baseUrl);
+          const relayResp = await aiFetch(
+            "assistant_image",
+            `${baseUrl}/images/generations`,
+            {
               method: "POST",
               redirect: "error",
               signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
               headers: {
-                Authorization: "Bearer " + decryptSecret(String(st.api_key_encrypted)),
+                Authorization:
+                  "Bearer " + decryptSecret(String(st.api_key_encrypted)),
                 "Content-Type": "application/json",
               },
               body: JSON.stringify({
@@ -458,46 +593,32 @@ export async function runAgentJob(
                 n: 1,
                 response_format: "b64_json",
               }),
-            });
-            if (!relayResp.ok) {
-              await relayResp.body?.cancel();
-              continue;
-            }
-            const relayJson = (await relayResp.json()) as Row;
-            if (typeof relayJson?.data?.[0]?.b64_json === "string") {
-              payload = relayJson;
-              break;
-            }
-          } catch {
+            },
+          );
+          if (!relayResp.ok) {
+            await relayResp.body?.cancel();
             continue;
           }
+          const relayJson = (await relayResp.json()) as Row;
+          if (typeof relayJson?.data?.[0]?.b64_json === "string") {
+            rawImageBuffer = Buffer.from(relayJson.data[0].b64_json, "base64");
+            break;
+          }
+        } catch {
+          continue;
         }
       }
-      if (!payload) {
-        openrouterFailedMsg = `图像服务返回 HTTP ${response.status}，请检查服务配置、余额或稍后重试`;
-      }
-    } else {
-      const reader = response.body!.getReader(),
-        chunks: Uint8Array[] = [];
-      let size = 0;
-      while (true) {
-        const r = await reader.read();
-        if (r.done) break;
-        size += r.value.length;
-        if (size > 40 * 1024 * 1024) {
-          await reader.cancel();
-          throw Error("图像返回文件过大");
-        }
-        chunks.push(r.value);
-      }
-      payload = JSON.parse(Buffer.concat(chunks).toString());
-      if (payload!.model && payload!.model !== model)
-        throw Error("图像服务返回信息不符，未采用结果");
     }
-    if (openrouterFailedMsg) throw Error(openrouterFailedMsg);
-    if (typeof payload?.data?.[0]?.b64_json !== "string")
-      throw Error("图像服务没有返回图片，未采用结果");
-    content = await sharp(Buffer.from(payload.data[0].b64_json, "base64"), {
+
+    if (!rawImageBuffer) {
+      throw Error(
+        agentaiFailedMsg ||
+          (hasAgentai
+            ? "图像服务没有返回图片，未采用结果"
+            : "AgentAI 图像服务未启用或未验证，且暂无可用算力中转站图像模型"),
+      );
+    }
+    content = await sharp(rawImageBuffer, {
       limitInputPixels: 40000000,
     })
       .png()

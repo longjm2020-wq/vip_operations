@@ -256,9 +256,9 @@ export function ServiceSettings({
                     },
                     {
                       key: "scripts",
-                      label: label("脚本与视觉分析", "共享 OpenRouter"),
+                      label: label("脚本与视觉分析", "Runware"),
                       children: (
-                        <p className="aigc-connection-note">在 <Link to="/settings/ai">AI 模型管理</Link> 配置共享连接和默认模型。</p>
+                        <p className="aigc-connection-note">在 <Link to="/settings/ai">AI 模型管理</Link> 配置 Runware 或算力中转站及默认模型。</p>
                       ),
                     },
                     {

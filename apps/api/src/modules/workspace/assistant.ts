@@ -4,6 +4,12 @@ import {
   agentaiReady,
   readAgentAiConnection,
 } from "./agentai-connection.js";
+import {
+  readRunwareConnection,
+  runwareConnection,
+  runwareReady,
+} from "./runware-connection.js";
+import { hasAnyReadyChatChannel } from "../../ai-quota-router.js";
 import { randomUUID } from "node:crypto";
 import { HttpException } from "@nestjs/common";
 import { z } from "zod";
@@ -93,7 +99,7 @@ function publicConversation(
 }
 export async function readAssistant(c: Context) {
   requireAssistant(c);
-  const [row, s, agentai] = await Promise.all([
+  const [row, s, agentai, runware, anyReadyChat] = await Promise.all([
     one(
       db,
       "SELECT * FROM public.personal_assistant_conversations WHERE user_id=$1::bigint",
@@ -101,11 +107,13 @@ export async function readAssistant(c: Context) {
     ),
     settings(),
     readAgentAiConnection(),
+    readRunwareConnection(),
+    hasAnyReadyChatChannel(),
   ]);
   const view = publicConversation(
     row,
     s,
-    agentaiReady(agentai),
+    agentaiReady(agentai) || runwareReady(runware) || anyReadyChat,
   );
   view.messages = await hydrateTeamMessages(c.actor.id, view.messages);
   const actionIds = view.messages.flatMap(
@@ -320,12 +328,33 @@ export async function sendAssistant(
   const attachments = await ownedAgentFiles(c, body.attachmentIds);
   if (folderAttachment) validateFolderAttachmentFiles(folderAttachment, attachments.map(f => ({name:f.name,mime:f.mime,size:f.size})));
   async function prepareChat() {
+    if (body.model?.startsWith("agentai/")) {
+      fail(
+        "AGENTAI_CHAT_DISABLED",
+        "AgentAI 聊天模型已移除，请在模型管理中改选 Runware 或算力中转站模型",
+        409,
+      );
+    }
+    if (body.model?.startsWith("bailian/")) {
+      fail(
+        "BAILIAN_CHAT_DISABLED",
+        "阿里云百炼聊天模型已停用，请在模型管理中改选 Runware 或算力中转站模型",
+        409,
+      );
+    }
+    const anyChannelReady = await hasAnyReadyChatChannel();
+    if (!anyChannelReady && !ready(s)) {
+      fail("AI_NOT_READY", "请管理员先启用并验证 Runware 或算力中转站连接", 503);
+    }
     const selection = await resolveChatModel(body.model, {
       vision: attachments.some((file) => /^(image|video)\//.test(file.mime)),
     });
-    if (selection.model.provider === "agentai") await agentaiConnection();
-    else if (!ready(s))
-      fail("AI_NOT_READY", "请管理员先启用并验证 AI 模型连接", 503);
+    if (selection.model.provider === "runware") await runwareConnection();
+    else if (selection.model.provider === "agentai") await agentaiConnection();
+    else if (selection.model.provider === "relay") {
+      /* 中转站凭据将在执行阶段校验 */
+    } else if (!ready(s))
+      fail("AI_NOT_READY", "请管理员先启用并验证 Runware 或算力中转站连接", 503);
     return selection;
   }
   let chatSelection = usesChat ? await prepareChat() : null;
@@ -466,7 +495,7 @@ export async function sendAssistant(
     else if (publicSearch) {
       if (body.message.length > 500)
         fail("SEARCH_INPUT", "请将公开网页查询缩短至 500 字以内后重试", 400);
-      if (!ready(s))
+      if (!(await hasAnyReadyChatChannel()) && !ready(s))
         fail(
           "SEARCH_NOT_READY",
           "公开网页搜索尚未就绪，请管理员在 AI 模型管理中检查并验证搜索连接",

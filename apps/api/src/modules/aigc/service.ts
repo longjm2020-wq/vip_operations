@@ -60,6 +60,7 @@ function safeMessage(error: any, studio?: Studio) {
       ? error.issues.map((i: any) => i.message).join("；")
       : String(detail || error.message || "AIGC 请求失败");
   for (const secret of [
+    studio?.config.runwareApiKey,
     studio?.config.openrouterApiKey,
     studio?.config.opentalkingApiKey,
     ...Object.values(studio?.config.videoSecrets || {}),
@@ -197,14 +198,14 @@ export function createAigcService() {
           ready: Boolean(studio),
           storage: objectStorageReady() ? "object" : "database",
           maxUploadBytes: maxAssetBytes(),
-          compile: Boolean(studio?.config.openrouterApiKey),
+          compile: Boolean(studio?.config.runwareApiKey),
           image: Boolean(studio && imageGenerationConfigured(studio.config)),
           video: Boolean(
             studio?.config.bailianWorkspaceId &&
             studio?.config.videoSecrets?.BAILIAN_VIDEO_API_KEY,
           ),
           digital: Boolean(studio?.config.opentalkingBaseUrl),
-          model: "openai/gpt-6.1-sol",
+          model: studio?.config.runwareModel || "google:gemini@4-carbon",
           manage: actor?.permissions.includes("aigc.manage"),
         });
       }

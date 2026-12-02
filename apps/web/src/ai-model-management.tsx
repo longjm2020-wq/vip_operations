@@ -253,18 +253,6 @@ export function AiModelManagementPage({
           { readTimeoutMs: 90000 },
         )
       ).data as {
-        openrouter?: {
-          attempted: boolean;
-          ok: boolean;
-          modelCount: number;
-          error: string | null;
-        };
-        bailianChat?: {
-          attempted: boolean;
-          ok: boolean;
-          modelCount: number;
-          error: string | null;
-        };
         agentai: {
           attempted: boolean;
           ok: boolean;
@@ -297,14 +285,10 @@ export function AiModelManagementPage({
         client.invalidateQueries({ queryKey: ["agentai-settings"] }),
         client.invalidateQueries({ queryKey: ["sanbao-settings"] }),
         client.invalidateQueries({ queryKey: ["runware-settings"] }),
-        client.invalidateQueries({ queryKey: ["openrouter-models"] }),
         client.invalidateQueries({ queryKey: ["assistant-capabilities"] }),
         client.invalidateQueries({ queryKey: ["employee-catalog"] }),
       ]);
       const sources = [
-        ...(res.openrouter?.attempted
-          ? [{ label: "OpenRouter", ...res.openrouter }]
-          : []),
         ...(res.agentai.attempted
           ? [{ label: "AgentAI", ...res.agentai }]
           : []),

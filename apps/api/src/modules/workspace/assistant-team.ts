@@ -13,14 +13,9 @@ import type {
 import { isKnowledgeCitationUrl } from "../../../../../packages/contracts/src/assistant-team.js";
 import { assistantPublicText } from "../../../../../packages/contracts/src/ai-presentation.js";
 import { fail, parse, type Context } from "../../core.js";
-import { encryptionReady } from "../analytics/secrets.js";
+import { hasAnyReadyChatChannel } from "../../ai-quota-router.js";
 import { requireAssistant } from "./assistant-memory.js";
 import { agentFileView } from "./agent-files.js";
-import {
-  agentaiModelCandidates,
-  agentaiReady,
-  readAgentAiConnection,
-} from "./agentai-connection.js";
 const identifier = z.string().uuid();
 const safeText = (value: unknown, limit = 120000) =>
   assistantPublicText(typeof value === "string" ? value.slice(0, limit) : "");
@@ -35,24 +30,7 @@ export function retiredTeamEntry(c: Context): never {
 }
 
 export async function teamServiceReady() {
-  const settings = await one(
-    db,
-    "SELECT enabled,verified_at,(api_key_encrypted IS NOT NULL) AS has_key FROM public.compass_ai_settings WHERE id=1",
-  );
-  const sharedReady = !!(
-    encryptionReady() &&
-    settings?.enabled &&
-    settings.verified_at &&
-    settings.has_key
-  );
-  if (sharedReady) return true;
-  if (!agentaiReady(await readAgentAiConnection())) return false;
-  return (await agentaiModelCandidates()).some(
-    (model) =>
-      model.chatVerifiedAt &&
-      model.structured &&
-      model.parameters.includes("tools"),
-  );
+  return hasAnyReadyChatChannel();
 }
 
 function safeCitations(input: unknown): TeamArtifact["citations"] {

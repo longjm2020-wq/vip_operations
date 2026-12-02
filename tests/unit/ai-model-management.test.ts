@@ -115,8 +115,39 @@ const json = (body: unknown) =>
   new Response(JSON.stringify(body), {
     headers: { "content-type": "application/json" },
   });
-const vision = "google/test-vision",
-  plain = "deepseek/test-text";
+const runwareRef = (actual: string) => `runware/${actual}`;
+const vision = "google:gemini@4-neon",
+  plain = "deepseek:deepseek-v4.1-flash-1017",
+  runwareDefault = "google:gemini@4-carbon";
+const runwareCatalog = [
+  {
+    model: runwareDefault,
+    name: "Gemini 4 Carbon",
+    type: "chat",
+    vision: true,
+    tools: true,
+    structured: true,
+    available: true,
+  },
+  {
+    model: vision,
+    name: "Gemini 4 Neon",
+    type: "chat",
+    vision: true,
+    tools: true,
+    structured: true,
+    available: true,
+  },
+  {
+    model: plain,
+    name: "DeepSeek V4.1 Flash 1017",
+    type: "chat",
+    vision: false,
+    tools: true,
+    structured: true,
+    available: true,
+  },
+];
 const catalogFetch = async (url: string | URL, init?: RequestInit) => {
   if (String(url).endsWith("/models"))
     return json({
@@ -177,6 +208,7 @@ const catalogFetch = async (url: string | URL, init?: RequestInit) => {
       completion_tokens: 3,
       total_tokens: 15,
       cost: 0.00000123,
+      currency: "USD",
     },
   });
 };
@@ -214,7 +246,11 @@ beforeEach(async () => {
     "UPDATE assistant_voice_settings SET provider='openrouter',enabled=false,qwen_api_key_encrypted=NULL,qwen_verified_at=NULL,qwen_workspace_id=''",
   );
   await fixture.db!.exec(
-    "TRUNCATE ai_feature_models,ai_model_usage,idempotency_records,audit_logs; UPDATE compass_ai_settings SET enabled=true,api_key_encrypted='shared-key',verified_at=now()-interval '1 day',updated_at=now()",
+    "TRUNCATE ai_feature_models,ai_model_usage,idempotency_records,audit_logs; UPDATE compass_ai_settings SET enabled=false,api_key_encrypted=NULL,verified_at=NULL,updated_at=now()",
+  );
+  await fixture.db!.query(
+    "UPDATE runware_settings SET enabled=true,api_key_encrypted='runware-key',verified_at=now()-interval '1 day',catalog_at=now(),model_catalog=$1::jsonb,verified_models='{}'::jsonb,updated_at=now()-interval '1 day'",
+    [JSON.stringify(runwareCatalog)],
   );
   vi.stubGlobal("fetch", vi.fn(catalogFetch));
 });
@@ -274,7 +310,7 @@ describe("AgentAI chat retirement", () => {
       ).rejects.toMatchObject(errorCode("AI_MODEL_UNAVAILABLE"));
     }
     expect((await agentModelCandidates()).models.some((m) => m.provider === "agentai")).toBe(false);
-    await fixture.db!.exec("UPDATE compass_ai_settings SET enabled=false");
+    await fixture.db!.exec("UPDATE runware_settings SET enabled=false");
     expect(await teamServiceReady()).toBe(false);
   });
 
@@ -300,7 +336,7 @@ describe("AgentAI chat retirement", () => {
         false,
         { model: id },
       ),
-    ).rejects.toMatchObject(errorCode("AGENTAI_MODEL_UNAVAILABLE"));
+    ).rejects.toMatchObject(errorCode("AGENTAI_CHAT_DISABLED"));
     expect(
       network.mock.calls.filter(([url]) =>
         String(url).endsWith("/chat/completions"),
@@ -449,7 +485,7 @@ describe("connected models in the public chat menu", () => {
   ];
   beforeEach(async () => {
     await query(
-      "UPDATE compass_ai_settings SET api_key_encrypted='shared-key',updated_at=now()-interval '1 day'",
+      "UPDATE compass_ai_settings SET enabled=true,api_key_encrypted='shared-key',verified_at=now()-interval '1 day',updated_at=now()-interval '1 day'",
     );
   });
   const receipt = async (
@@ -577,10 +613,10 @@ describe("AI model administration and real routing", () => {
     )!;
     expect(browser.href).toBe("/my-workspace?assistant=browser");
     expect(browser.choices.map((choice) => choice.value)).toContain(
-      modelRef(vision),
+      runwareRef(vision),
     );
     expect(browser.choices.map((choice) => choice.value)).not.toContain(
-      modelRef(plain),
+      runwareRef(plain),
     );
     expect(browser.boundary).toContain("不占用你的鼠标键盘");
     expect(
@@ -590,17 +626,18 @@ describe("AI model administration and real routing", () => {
       "/analytics/compass",
     );
     const title = view.features.find((f) => f.id === "product_titles")!;
-    expect(title.choices.map((c) => c.value)).toContain(modelRef(vision));
-    expect(title.choices.map((c) => c.value)).not.toContain(modelRef(plain));
+    expect(title.choices.map((c) => c.value)).toContain(runwareRef(vision));
+    expect(title.choices.map((c) => c.value)).not.toContain(runwareRef(plain));
     const chat = view.features.find((f) => f.id === "assistant_chat")!;
-    expect(chat.choices.map((c) => c.value)).toContain(modelRef(vision));
-    expect(chat.choices.map((c) => c.value)).not.toContain(modelRef(plain));
+    expect(chat.choices.map((c) => c.value)).toContain(runwareRef(vision));
+    expect(chat.choices.map((c) => c.value)).toContain(runwareRef(plain));
     expect(chat.boundary).toContain("多模态");
     expect(title.status).toBe("configured");
+    expect(title.source).toBe("Runware · https://api.runware.ai/v1");
     expect(title.usage.totalTokens).toBeNull();
     expect(title.usage.amounts).toEqual([]);
     expect(JSON.stringify(view)).not.toMatch(
-      /fixture-secret|fixture-xai|fixture-image|shared-key|media-keys/,
+      /fixture-secret|fixture-xai|fixture-image|shared-key|runware-key|media-keys/,
     );
     expect(view.features.find((f) => f.id === "browser_dictation")?.mode).toBe(
       "voice",
@@ -608,21 +645,21 @@ describe("AI model administration and real routing", () => {
     expect(
       view.features.find((f) => f.id === "browser_dictation"),
     ).toMatchObject({
-      model: "openai/gpt-audio",
-      source: "OpenRouter · 独立音频密钥",
+      model: "已停用（请改用实时语音 qwen3.8-omni-flash-realtime）",
+      source: "原分段语音渠道（OpenRouter / 百炼分段）已移除",
       status: "disabled",
     });
     await expect(
       saveAiFeatureModel(admin(), {
         feature: "product_titles",
-        model: modelRef(plain),
+        model: runwareRef(plain),
         revision: 0,
       }),
     ).rejects.toMatchObject(errorCode("AI_MODEL_UNAVAILABLE"));
     await expect(
       saveAiFeatureModel(admin(), {
-        feature: "assistant_chat",
-        model: modelRef(plain),
+        feature: "assistant_browser",
+        model: runwareRef(plain),
         revision: 0,
       }),
     ).rejects.toMatchObject(errorCode("AI_MODEL_UNAVAILABLE"));
@@ -639,13 +676,13 @@ describe("AI model administration and real routing", () => {
     expect(
       view.features.find((f) => f.id === "browser_dictation"),
     ).toMatchObject({
-      model: "未启用（请改用 OpenRouter 分段语音或实时语音）",
+      model: "已停用（请改用实时语音 qwen3.8-omni-flash-realtime）",
       status: "disabled",
     });
     const voice = view.features.find((f) => f.id === "voice_audio")!;
-    expect(voice.model).toBe("未启用（请改用 OpenRouter 分段语音或实时语音）");
+    expect(voice.model).toBe("已停用（请改用实时语音 qwen3.8-omni-flash-realtime）");
     expect(voice.status).toBe("disabled");
-    expect(voice.source).toContain("阿里云百炼");
+    expect(voice.source).toContain("已移除");
     expect(voice.usage).toMatchObject({
       inputCharacters: 8,
       unknown: 0,
@@ -657,7 +694,7 @@ describe("AI model administration and real routing", () => {
     const c = admin();
     const input = {
       feature: "product_titles",
-      model: modelRef(vision),
+      model: runwareRef(vision),
       revision: 0,
     };
     const saved = await saveAiFeatureModel(c, input);
@@ -673,14 +710,14 @@ describe("AI model administration and real routing", () => {
       revision: saved.revision,
     });
     expect((await resolveFeatureModel("product_titles")).actual).toBe(
-      "openai/gpt-6.1-sol",
+      runwareDefault,
     );
     expect(await query("SELECT * FROM audit_logs")).toHaveLength(2);
   });
   it("meters the configured intent model and accepts only classifications for the existing target", async () => {
     await saveAiFeatureModel(admin(), {
       feature: "assistant_intent",
-      model: modelRef(vision),
+      model: runwareRef(vision),
       revision: 0,
     });
     let classification = { intent: "type" };
@@ -731,7 +768,7 @@ describe("AI model administration and real routing", () => {
     expect(await classify()).toBe("chat");
     returnedModel = "unexpected";
     expect(await classify()).toBeUndefined();
-    await fixture.db!.exec("UPDATE compass_ai_settings SET verified_at=NULL");
+    await fixture.db!.exec("UPDATE runware_settings SET verified_at=NULL");
     network.mockClear();
     expect(await classify()).toBeUndefined();
     expect(network).not.toHaveBeenCalled();
@@ -741,7 +778,7 @@ describe("AI model administration and real routing", () => {
     expect(
       initial.find((feature) => feature.id === "assistant_search"),
     ).toMatchObject({
-      model: "openai/gpt-6.1-sol",
+      model: runwareDefault,
       choices: expect.arrayContaining([
         expect.objectContaining({ value: "", label: "系统默认" }),
       ]),
@@ -751,12 +788,12 @@ describe("AI model administration and real routing", () => {
     ).toBe("跟随本次对话模型");
     await saveAiFeatureModel(admin(), {
       feature: "assistant_search",
-      model: modelRef(vision),
+      model: runwareRef(vision),
       revision: 0,
     });
     await searchAgentWeb(
       { api_key_encrypted: "key" },
-      "openai/gpt-6.1-sol",
+      runwareDefault,
       '{"query":"公开产品信息"}',
       new AbortController().signal,
       () => false,
@@ -771,7 +808,7 @@ describe("AI model administration and real routing", () => {
     });
     await saveAiFeatureModel(admin(), {
       feature: "assistant_employee",
-      model: modelRef(vision),
+      model: runwareRef(vision),
       revision: 0,
     });
     expect((await resolveTeamModel({})).actual).toBe(vision);
@@ -780,13 +817,13 @@ describe("AI model administration and real routing", () => {
     )!;
     expect(row.status).toBe("ready");
     expect(row.usage.amounts).toEqual([
-      { unit: "OpenRouter credits", amount: 0.00000123 },
+      { unit: "USD", amount: 0.00000123 },
     ]);
   });
   it("passes AIGC choices into the running engine configuration and rejects missing provider keys", async () => {
     await saveAiFeatureModel(admin(), {
       feature: "aigc_compile",
-      model: `openrouter|${vision}`,
+      model: `runware|${vision}`,
       revision: 0,
     });
     await expect(saveAiFeatureModel(admin(), {
@@ -794,7 +831,7 @@ describe("AI model administration and real routing", () => {
     })).rejects.toMatchObject(errorCode("AI_MODEL_UNAVAILABLE"));
     const config = await engineConfig();
     expect(config.managedCompiler).toEqual({
-      providerId: "openrouter",
+      providerId: "runware",
       model: vision,
     });
     expect(config).not.toHaveProperty("keyframeImageModel");
@@ -1029,9 +1066,9 @@ describe("Bailian DeepSeek chat (disabled)", () => {
         "2026-11-08",
         undefined,
         false,
-        { model: modelId },
+        { model: "bailian/" + bailianChatModel },
       ),
-    ).rejects.toMatchObject(errorCode("MODEL_UNAVAILABLE"));
+    ).rejects.toMatchObject(errorCode("BAILIAN_CHAT_DISABLED"));
 
     expect(
       spy.mock.calls.some(([url]) => String(url).includes("aliyuncs.com")),

@@ -23,11 +23,11 @@ function baseUrl(value) {
 export function compileProviders(config) {
   return [
     {
-      id: "openrouter",
-      label: "OpenRouter",
-      apiKey: config.openrouterApiKey,
-      model: config.openrouterModel,
-      baseUrl: config.openrouterBaseUrl || "https://openrouter.ai/api/v1",
+      id: "runware",
+      label: "Runware",
+      apiKey: config.runwareApiKey,
+      model: config.runwareModel || "google:gemini@4-carbon",
+      baseUrl: config.runwareBaseUrl || "https://api.runware.ai/v1",
       supportsResponsePolling: false,
     },
     {
@@ -110,7 +110,7 @@ export function compilerRequest(
 }
 
 export function assertCompilerAccess(data, userId, provider) {
-  if (!["openrouter", "openai"].includes(provider?.id))
+  if (!["runware", "openai"].includes(provider?.id))
     fail("原编译服务已下线，请重新拆解", 409);
   if (
     data.platform &&

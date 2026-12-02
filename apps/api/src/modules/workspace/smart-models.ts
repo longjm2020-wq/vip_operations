@@ -70,8 +70,7 @@ import {
   readAgentAiConnection,
   syncAgentAiModels,
 } from "./agentai-connection.js";
-import { readOpenRouterModels } from "./agent-models.js";
-import type { AgentInternalImageModel, AgentInternalModel } from "./agent-models.js";
+import { type AgentInternalImageModel, type AgentInternalModel } from "./agent-models.js";
 
 const privateV4 = new BlockList();
 const privateV6 = new BlockList();
@@ -982,13 +981,9 @@ async function collectRawChannelCandidates(): Promise<{
   rawChannels: RawChannelCandidate[];
   stations: RelayStationView[];
 }> {
-  const [agentai, openrouter, runware, sanbao, stations, telemetry] =
+  const [agentai, runware, sanbao, stations, telemetry] =
     await Promise.all([
       readAgentAiConnection().catch(() => undefined),
-      one(
-        db,
-        "SELECT enabled, api_key_encrypted IS NOT NULL AS configured, verified_at FROM public.compass_ai_settings WHERE id=1",
-      ).catch(() => undefined),
       readRunwareConnection().catch(() => undefined),
       readSanbaoConnection().catch(() => undefined),
       listRelayStations(),
@@ -1156,45 +1151,7 @@ async function collectRawChannelCandidates(): Promise<{
     }
   }
 
-  // 3. Built-in OpenRouter & Bailian baseline signals (from local telemetry)
-  if (openrouter?.enabled && openrouter.configured && openrouter.verified_at) {
-    const seenOr = new Set<string>();
-    for (const [key, localStats] of telemetry.entries()) {
-      if (!key.startsWith("openrouter.ai:")) continue;
-      const modelId = key.slice("openrouter.ai:".length);
-      if (!modelId || seenOr.has(modelId)) continue;
-      seenOr.add(modelId);
-      const category = classifySmartModel(modelId);
-      rawChannels.push({
-        channelKey: `openrouter:${modelId}`,
-        stationId: "openrouter",
-        stationName: "OpenRouter",
-        stationKind: "openrouter",
-        modelId,
-        modelRef: modelId,
-        modelName: modelId.split("/").at(-1) || modelId,
-        category,
-        available: true,
-        vision: category === "chat" || category === "image",
-        tools: category === "chat",
-        structured: category === "chat",
-        verified: localStats.succeeded > 0,
-        vendor: "OpenRouter",
-        laneNo: null,
-        billingUnit: "credits",
-        billingMethod: "OpenRouter 账单",
-        defaultTotalRmb: null,
-        inputPerMillionRmb: null,
-        outputPerMillionRmb: null,
-        successRate24h: localStats.successRate,
-        avgResponseSeconds: localStats.avgLatencySeconds,
-        statsSource: localStats.requests > 0 ? "live" : "unknown",
-        localTelemetry: localStats,
-      });
-    }
-  }
-
-  // 阿里云百炼聊天模型已停用，不再纳入聊天候选池。
+  // OpenRouter 与百炼聊天均已停用，不再纳入聊天候选池。
 
   // 4. Runware 官方聚合渠道（仅纳入指定的 11 个白名单聊天/编程模型）
   if (runware && runwareReady(runware)) {
@@ -1652,35 +1609,13 @@ export function smartRankVideoModels<T extends { info: { model: string; id: stri
 export async function syncAllModelCatalogs(c: Context) {
   requireAIConfiguration(c);
 
+  // 已移除 OpenRouter，不再同步 OpenRouter 目录。
   const openrouterResult: {
     attempted: boolean;
     ok: boolean;
     modelCount: number;
     error: string | null;
   } = { attempted: false, ok: false, modelCount: 0, error: null };
-
-  const compassConn = await one(
-    db,
-    "SELECT enabled, api_key_encrypted FROM public.compass_ai_settings WHERE id=1",
-  ).catch(() => undefined);
-  if (
-    encryptionReady() &&
-    compassConn?.enabled &&
-    compassConn.api_key_encrypted
-  ) {
-    openrouterResult.attempted = true;
-    try {
-      const orCatalog = await readOpenRouterModels({ forceRefresh: true });
-      openrouterResult.ok = true;
-      openrouterResult.modelCount =
-        orCatalog.chatModels.length + orCatalog.imageModels.length;
-    } catch (err) {
-      openrouterResult.error = safeText(
-        (err as Error)?.message || "OpenRouter 目录同步失败",
-        200,
-      );
-    }
-  }
 
   // 阿里云百炼聊天模型已停用，不再同步百炼聊天目录。
   const bailianResult: {

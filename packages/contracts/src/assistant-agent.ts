@@ -5,7 +5,7 @@ export const agentModelId = z
   .trim()
   .min(3)
   .max(160)
-  .regex(/^[\w.:-]+\/[\w./:-]+$/);
+  .regex(/^[\w.:-]+\/[\w./:@-]+$/);
 export type AgentFile = {
   id: string;
   name: string;

@@ -17,6 +17,10 @@ const fixture = vi.hoisted(() => ({
   db: null as PGlite | null,
 }));
 
+vi.mock("node:dns/promises", () => ({
+  lookup: async () => [{ address: "1.1.1.1", family: 4 }],
+}));
+
 vi.mock("../../packages/database/src/index.js", async (original) => {
   const real =
     await original<typeof import("../../packages/database/src/index.js")>();
@@ -228,11 +232,27 @@ describe("Runware 渠道 11 模型白名单接入 (runware-connection)", () => {
     expect(syncAll.runware.modelCount).toBe(11);
   });
 
-  it("automatically routes exhausted OpenRouter (402) requests only to allowlisted Runware chat models", async () => {
+  it("automatically routes exhausted Relay (402) requests only to allowlisted Runware chat models", async () => {
     await fixture.db!.query(
-      `INSERT INTO compass_ai_settings (id,enabled,api_key_encrypted,verified_at)
-       VALUES (1,true,$1,now())`,
-      [encryptSecret("openrouter-key")],
+      `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
+       VALUES ('11111111-1111-4111-8111-111111111111','主中转站','https://relay-exhausted.example.test/v1',true,$1,$2::jsonb,$3::jsonb)`,
+      [
+        encryptSecret("relay-exhausted-key"),
+        JSON.stringify([
+          {
+            model: "relay-vision-pro",
+            name: "Relay Vision",
+            category: "chat",
+            available: true,
+            vision: true,
+            structured: true,
+            tools: true,
+          },
+        ]),
+        JSON.stringify({
+          "relay-vision-pro": { verifiedAt: new Date().toISOString() },
+        }),
+      ],
     );
     await fixture.db!.query(
       `UPDATE runware_settings
@@ -272,7 +292,7 @@ describe("Runware 渠道 11 模型白名单接入 (runware-connection)", () => {
       "fetch",
       vi.fn(async (url: string, init?: RequestInit) => {
         hitUrls.push(url);
-        if (url.includes("openrouter.ai")) {
+        if (url.includes("relay-exhausted.example.test")) {
           return new Response(
             JSON.stringify({ error: { message: "Insufficient credits" } }),
             { status: 402 },
@@ -298,10 +318,24 @@ describe("Runware 渠道 11 模型白名单接入 (runware-connection)", () => {
       needsStructured: true,
       maxTokens: 1000,
       messages: [{ role: "user", content: "生成编程与标题分析" }],
+      preferredModel: {
+        id: "relay/11111111-1111-4111-8111-111111111111/relay-vision-pro",
+        actual: "relay-vision-pro",
+        provider: "relay",
+        stationId: "11111111-1111-4111-8111-111111111111",
+        stationName: "主中转站",
+        name: "Relay Vision",
+        displayName: "Relay Vision",
+        vision: true,
+        pdf: false,
+        structured: true,
+        parameters: ["tools", "structured_outputs"],
+        chatOnly: false,
+      },
     });
     expect(result.candidate.provider).toBe("runware");
     expect(result.candidate.modelId).toBe("anthropic:claude@opus-5.5");
-    expect(hitUrls[0]).toContain("openrouter.ai");
+    expect(hitUrls[0]).toContain("relay-exhausted.example.test");
     expect(hitUrls[1]).toBe("https://api.runware.ai/v1/chat/completions");
   });
 });

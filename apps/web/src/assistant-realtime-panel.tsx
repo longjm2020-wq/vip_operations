@@ -1,19 +1,14 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
   Alert,
   App,
   Button,
   Checkbox,
   Collapse,
-  Form,
-  Input,
   Popconfirm,
-  Select,
   Space,
   Spin,
-  Switch,
   Tag,
-  Typography,
 } from "antd";
 import {
   AudioOutlined,
@@ -22,13 +17,8 @@ import {
 } from "@ant-design/icons";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { api } from "./api";
-import {
-  voiceModels,
-  voiceNames,
-  type AssistantVoiceStatus,
-} from "../../../packages/contracts/src/assistant-voice";
+import type { AssistantVoiceStatus } from "../../../packages/contracts/src/assistant-voice";
 
-import { pcmBuffer, pcmBytes } from "./voice-pcm";
 import "./assistant-realtime.css";
 import { RealtimeVoiceSettings } from "./realtime-voice-settings";
 import type { RealtimeStatus } from "../../../packages/contracts/src/assistant-realtime";
@@ -44,191 +34,48 @@ export function VoiceSettings({
   realtime?: RealtimeStatus;
 }) {
   const { message } = App.useApp();
-  const wasQwen = value.provider === "qwen";
-  const orProfile = value.profiles?.openrouter;
-  const [enabled, setEnabled] = useState(wasQwen ? false : value.enabled),
-    [model, setModel] = useState(
-      orProfile?.model || (!wasQwen ? value.model : voiceModels[0]),
-    ),
-    [voice, setVoice] = useState(
-      orProfile?.voice || (!wasQwen ? value.voice : "coral"),
-    );
-  const configured =
-    orProfile?.apiKeyConfigured ?? (!wasQwen && value.apiKeyConfigured);
-  const [key, setKey] = useState(""),
-    [busy, setBusy] = useState(false);
-  const sampleContext = useRef<AudioContext | null>(null);
-  useEffect(
-    () => () => {
-      void sampleContext.current?.close().catch(() => {});
-    },
-    [],
+  const [busy, setBusy] = useState(false);
+  const hasLegacyKey = Boolean(
+    value.apiKeyConfigured || value.profiles?.openrouter?.apiKeyConfigured,
   );
-  const save = async (clearKey = false) => {
+  const clearLegacy = async () => {
     setBusy(true);
     try {
       await api(endpoint + "/settings", "POST", {
         version: value.version,
-        enabled: clearKey ? false : enabled,
-        model,
-        voice,
+        enabled: false,
+        model: value.model,
+        voice: value.voice,
         provider: "openrouter",
-        ...(key && !clearKey ? { apiKey: key } : {}),
-        clearKey,
+        clearKey: true,
       });
-      setKey("");
       await saved();
-      message.success("语音设置已保存");
+      message.success("已停用并清除原分段语音密钥");
     } catch (e) {
       message.error((e as Error).message);
     } finally {
       setBusy(false);
     }
   };
-  const verify = async () => {
-    setBusy(true);
-    void sampleContext.current?.close().catch(() => {});
-    const context = new AudioContext({ sampleRate: 24000 });
-    sampleContext.current = context;
-    let playing = false;
-    try {
-      await context.resume();
-      const result = (await api(endpoint + "/verify", "POST", {}))
-        .data as AssistantVoiceStatus & { sample?: string };
-      await saved();
-      if (result.verifiedAt && result.sample) {
-        message.success("声音生成已验证");
-        if (context.state !== "closed") {
-          const source = context.createBufferSource();
-          source.buffer = pcmBuffer(context, pcmBytes(result.sample));
-          source.connect(context.destination);
-          source.onended = () => {
-            void context.close().catch(() => {});
-          };
-          source.start();
-          playing = true;
-        }
-      } else message.error(result.error || "验证失败");
-    } catch (e) {
-      message.error((e as Error).message);
-    } finally {
-      if (!playing) void context.close().catch(() => {});
-      setBusy(false);
-    }
-  };
-  const dirty =
-    !!key ||
-    wasQwen ||
-    enabled !== value.enabled ||
-    model !== (orProfile?.model || value.model) ||
-    voice !== (orProfile?.voice || value.voice);
   return (
-    <Form layout="vertical" className="realtime-settings" disabled={busy}>
-      <Typography.Paragraph type="secondary">
-        麦克风听写与分段语音使用同一识别模型，朗读使用当前服务的声音模型。
-        按供应商实际用量计费。密钥仅加密保存在服务器，保存后不回显。
-      </Typography.Paragraph>
-      {wasQwen && (
-        <Alert
-          type="warning"
-          showIcon
-          title="阿里云百炼分段语音与听写已停用"
-          description="阿里云百炼 / 百炼北京仅接入实时语音（qwen3.8-omni-flash-realtime）与复刻配音模型；如需继续使用分段语音与听写，请切换并保存 OpenRouter · GPT Audio。"
-        />
-      )}
-      {!value.encryptionReady && (
-        <Alert
-          type="warning"
-          title="服务器凭据加密尚未就绪，请联系部署管理员"
-        />
-      )}
-      <Form.Item label="启用分段语音与听写">
-        <Switch
-          checked={enabled}
-          onChange={setEnabled}
-          aria-label="启用分段语音与听写"
-        />
-      </Form.Item>
-      <Form.Item label="音频服务">
-        <Select
-          aria-label="音频服务"
-          value="openrouter"
-          options={[{ value: "openrouter", label: "OpenRouter · GPT Audio" }]}
-        />
-      </Form.Item>
-      <Form.Item label="语音模型">
-        <Select
-          aria-label="语音模型"
-          value={model}
-          onChange={setModel}
-          options={voiceModels.map((v) => ({
-            value: v,
-            label: v,
-          }))}
-        />
-      </Form.Item>
-      <Form.Item label="声音">
-        <Select
-          aria-label="声音"
-          value={voice}
-          onChange={setVoice}
-          options={voiceNames.map((v) => ({
-            value: v,
-            label: v,
-          }))}
-        />
-      </Form.Item>
-      <Form.Item
-        label="OpenRouter API Key"
-        extra={
-          configured
-            ? "已配置；留空保留原密钥"
-            : "请在此页面填写，不要通过聊天发送密钥"
-        }
-      >
-        <Input.Password
-          aria-label="OpenRouter API Key"
-          value={key}
-          onChange={(e) => setKey(e.target.value)}
-          autoComplete="new-password"
-          maxLength={512}
-          placeholder={
-            configured ? "已保存，不回显" : "输入当前音频服务 API Key"
-          }
-        />
-      </Form.Item>
-      <Space wrap>
-        <Button
-          type="primary"
-          loading={busy}
-          disabled={!value.encryptionReady}
-          onClick={() => void save()}
+    <Space orientation="vertical" className="realtime-settings" size="middle">
+      <Alert
+        type="info"
+        showIcon
+        title="原有分段语音与听写渠道已移除停用"
+        description="原 OpenRouter 与百炼分段语音（qwen3.8-omni-flash / qwen3-tts-flash）已停止接入。请直接在上方配置并启用「小序实时语音通话」（阿里云百炼 qwen3.8-omni-flash-realtime），历史分段语音用量仍可在 AI 模型管理中查看。"
+      />
+      {hasLegacyKey && (
+        <Popconfirm
+          title="清除原分段语音遗留密钥并关闭开关？"
+          onConfirm={() => void clearLegacy()}
         >
-          保存语音设置
-        </Button>
-        <Button
-          disabled={busy || dirty || !value.apiKeyConfigured}
-          onClick={() => void verify()}
-        >
-          验证并试听
-        </Button>
-        {configured && (
-          <Popconfirm
-            title="清除当前音频服务密钥并停用分段语音与听写？"
-            onConfirm={() => save(true)}
-          >
-            <Button danger disabled={busy}>
-              清除密钥
-            </Button>
-          </Popconfirm>
-        )}
-      </Space>
-      <p className="realtime-footnote">
-        验证会实际生成一句简短语音并产生少量费用，不会录音。
-        {value.verifiedAt && !dirty ? "声音生成已验证。" : "尚未验证。"}{" "}
-        新设置从下一条语音请求生效。
-      </p>
-    </Form>
+          <Button danger loading={busy}>
+            清除原分段语音遗留密钥
+          </Button>
+        </Popconfirm>
+      )}
+    </Space>
   );
 }
 

@@ -84,10 +84,11 @@ describe("服装口播爆款复刻工作流契约与 CozyClay 导出", () => {
     expect(inspected.shots[1].characters[0].name).toBe("穿搭模特");
   });
 
-  it("内置推荐脚本模型包含 Gemini 4 Neon 与 ChatGPT 6.2 Astra，且包含 Magi-2 视频规格", () => {
+  it("内置推荐脚本模型包含 Gemini 4 Carbon / Neon 与 GPT-6.2 Astra，且包含 Magi-2 视频规格", () => {
     const ids = recommendedScriptModels.map((m) => m.id);
-    expect(ids).toContain("openrouter|google/gemini-4-neon");
-    expect(ids).toContain("openrouter|openai/gpt-6.2-astra");
+    expect(ids).toContain("runware|google:gemini@4-carbon");
+    expect(ids).toContain("runware|google:gemini@4-neon");
+    expect(ids).toContain("runware|openai:gpt@6.2-astra");
     expect(magi2VideoModelSpec.id).toBe("magi-2");
     expect(magi2VideoModelSpec.providerCandidates).toContain("agentai");
   });
@@ -112,8 +113,8 @@ describe("服装口播爆款复刻工作流契约与 CozyClay 导出", () => {
     const patched = updateWorkflowInputSchema.parse({
       runMode: "auto",
       modelConfig: {
-        deconstructModel: "openrouter|google/gemini-4-neon",
-        scriptModel: "openrouter|openai/gpt-6.2-astra",
+        deconstructModel: "runware|google:gemini@4-neon",
+        scriptModel: "runware|openai:gpt@6.2-astra",
         videoModel: "agentai|seedance-2-5",
       },
       shots: [shot],
@@ -145,23 +146,23 @@ describe("服装口播爆款复刻工作流契约与 CozyClay 导出", () => {
   it("在首选模型无余额（HTTP 402）时跳过同渠道并自动路由到可用渠道模型", async () => {
     const candidates: WorkflowLlmCandidate[] = [
       {
-        spec: "openrouter|google/gemini-4-neon",
-        providerKey: "openrouter",
-        provider: "openrouter",
-        modelId: "google/gemini-4-neon",
-        label: "Gemini 4 Neon（OpenRouter）",
-        endpoint: "https://openrouter.ai/api/v1/chat/completions",
-        apiKey: "or-key",
+        spec: "runware|google:gemini@4-neon",
+        providerKey: "runware",
+        provider: "runware",
+        modelId: "google:gemini@4-neon",
+        label: "Gemini 4 Neon（Runware）",
+        endpoint: "https://api.runware.ai/v1/chat/completions",
+        apiKey: "rw-key",
         visionLikely: true,
       },
       {
-        spec: "openrouter|openai/gpt-6.2-astra",
-        providerKey: "openrouter",
-        provider: "openrouter",
-        modelId: "openai/gpt-6.2-astra",
-        label: "GPT 6.2 Astra（OpenRouter）",
-        endpoint: "https://openrouter.ai/api/v1/chat/completions",
-        apiKey: "or-key",
+        spec: "runware|openai:gpt@6.2-astra",
+        providerKey: "runware",
+        provider: "runware",
+        modelId: "openai:gpt@6.2-astra",
+        label: "GPT-6.2 Astra（Runware）",
+        endpoint: "https://api.runware.ai/v1/chat/completions",
+        apiKey: "rw-key",
         visionLikely: true,
       },
       {
@@ -189,11 +190,11 @@ describe("服装口播爆款复刻工作流契约与 CozyClay 导出", () => {
     const attempted: string[] = [];
     const routed = await executeWithWorkflowLlmFallback(
       candidates,
-      "openrouter|google/gemini-4-neon",
+      "runware|google:gemini@4-neon",
       true,
       async (candidate) => {
         attempted.push(candidate.spec);
-        if (candidate.providerKey === "openrouter") {
+        if (candidate.providerKey === "runware") {
           throw new WorkflowLlmCallError(
             "Insufficient credits",
             402,
@@ -206,12 +207,12 @@ describe("服装口播爆款复刻工作流契约与 CozyClay 导出", () => {
     );
 
     expect(attempted).toEqual([
-      "openrouter|google/gemini-4-neon",
+      "runware|google:gemini@4-neon",
       "agentai|qwen-vl-max",
     ]);
     expect(routed.candidate.spec).toBe("agentai|qwen-vl-max");
     expect(routed.switchedFrom).toEqual({
-      spec: "openrouter|google/gemini-4-neon",
+      spec: "runware|google:gemini@4-neon",
       reason: "账户余额不足（HTTP 402）",
     });
   });
