@@ -494,6 +494,7 @@ export async function startRealtime(c: Context, input: unknown) {
       expiresAt: new Date(Date.now() + 60000).toISOString(),
     };
   let callId: string | undefined;
+  let activeProvider: "openai" | "qwen" = s.provider === "qwen" ? "qwen" : "openai";
   const qwenRequest = s.provider === "qwen" ? new AbortController() : undefined;
   if (qwenRequest) pendingQwenSessions.set(b.id, qwenRequest);
   try {
@@ -501,22 +502,15 @@ export async function startRealtime(c: Context, input: unknown) {
     const history = pageControl
       ? await readConversationReference(c.actor.id)
       : "";
-    if (qwenRequest) {
-      sdp = await createQwenWebRtcSession(
-        providerFields(s).key,
-        s.qwen_workspace_id,
-        b.sdp!,
-        qwenRequest.signal,
-      );
-      qwenRequest.signal.throwIfAborted();
-    } else {
+    const connectOpenAi = async () => {
+      const openAiFields = providerFields(s, "openai");
       const body = new FormData();
       body.set("sdp", b.sdp!);
       body.set(
         "session",
         JSON.stringify(
           realtimeConfiguration(
-            s.voice,
+            openAiFields.voice,
             !!desktopDeviceId,
             pageControl,
             history,
@@ -526,22 +520,80 @@ export async function startRealtime(c: Context, input: unknown) {
           ),
         ),
       );
-      const response = await providerRequest(s, "/calls", body);
+      const openaiRow = { ...s, provider: "openai" };
+      const response = await providerRequest(openaiRow, "/calls", body);
       const location = response.headers.get("Location") || "";
-      callId = /\/(rtc_[\w-]+)$/.exec(location)?.[1];
-      sdp = await response.text();
-      if (!callId || !sdp.startsWith("v=0") || sdp.length > 65536)
+      const rtcId = /\/(rtc_[\w-]+)$/.exec(location)?.[1];
+      const text = await response.text();
+      if (!rtcId || !text.startsWith("v=0") || text.length > 65536)
         fail("REALTIME_RESPONSE", "实时音频连接未建立，请重新开始", 502);
+      return { callId: rtcId, sdp: text };
+    };
+    const connectQwen = async () => {
+      const qwenFields = providerFields(s, "qwen");
+      const controller = qwenRequest || new AbortController();
+      pendingQwenSessions.set(b.id, controller);
+      const text = await createQwenWebRtcSession(
+        qwenFields.key,
+        s.qwen_workspace_id,
+        b.sdp!,
+        controller.signal,
+      );
+      controller.signal.throwIfAborted();
+      return text;
+    };
+    const isRealtimeQuotaError = (error: unknown) =>
+      /额度|余额|受限|402|429|Arrearage|AllocationQuota|insufficient|quota/i.test(
+        voiceSafeError(error),
+      );
+
+    if (activeProvider === "qwen") {
+      try {
+        sdp = await connectQwen();
+      } catch (error) {
+        const openaiBackup = providerFields(s, "openai");
+        if (
+          !isRealtimeQuotaError(error) ||
+          !encryptionReady() ||
+          !openaiBackup.key ||
+          !openaiBackup.verified
+        )
+          throw error;
+        const connected = await connectOpenAi();
+        callId = connected.callId;
+        sdp = connected.sdp;
+        activeProvider = "openai";
+      }
+    } else {
+      try {
+        const connected = await connectOpenAi();
+        callId = connected.callId;
+        sdp = connected.sdp;
+      } catch (error) {
+        const qwenBackup = providerFields(s, "qwen");
+        if (
+          !isRealtimeQuotaError(error) ||
+          !encryptionReady() ||
+          !qwenBackup.key ||
+          !qwenBackup.verified ||
+          !s.qwen_workspace_id ||
+          !s.qwen_free_only_confirmed
+        )
+          throw error;
+        sdp = await connectQwen();
+        activeProvider = "qwen";
+      }
     }
     const current = (await settings())!;
     if (!view(c, current).ready || current.version !== s.version)
       fail("REALTIME_EXPIRED", "语音设置已变化，请重新开始", 409);
     const saved = await one(
       db,
-      `UPDATE public.assistant_realtime_sessions SET provider_call_id=$2,state='ACTIVE',expires_at=now()+interval '1 hour',last_seen_at=now()
+      `UPDATE public.assistant_realtime_sessions SET provider=$3,provider_call_id=$2,state='ACTIVE',expires_at=now()+interval '1 hour',last_seen_at=now()
       WHERE id=$1::uuid AND state='CREATING' AND expires_at>now() RETURNING expires_at`,
       b.id,
       callId ?? null,
+      activeProvider,
     );
     if (!saved) fail("REALTIME_CANCELED", "通话已取消", 409);
     return {
@@ -549,15 +601,15 @@ export async function startRealtime(c: Context, input: unknown) {
       transport: "webrtc" as const,
       sdp,
       expiresAt: saved.expires_at,
-      ...(qwenRequest
+      ...(activeProvider === "qwen"
         ? {
             provider: "qwen" as const,
             pageControl,
             pageTaskControl: pageControl,
             configuration: qwenWebRtcConfiguration(
-              providerFields(s).voice,
+              providerFields(s, "qwen").voice,
               realtimeConfiguration(
-                providerFields(s).voice,
+                providerFields(s, "qwen").voice,
                 !!desktopDeviceId,
                 pageControl,
                 history,

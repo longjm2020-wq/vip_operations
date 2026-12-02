@@ -10,7 +10,11 @@ import {
   type Tx,
 } from "../../../../../packages/database/src/index.js";
 import { HttpException } from "@nestjs/common";
-import { aiFetch } from "../../ai-metering.js";
+import {
+  executeChatWithQuotaFallback,
+  hasAnyReadyChatChannel,
+} from "../../ai-quota-router.js";
+import { parseJsonContent } from "../../ai-quota-cooldown.js";
 import {
   canonical,
   fail,
@@ -160,7 +164,8 @@ async function ownedJob(actor: Actor, jobId: string) {
 
 async function readyPresenter(studio: Studio, actor: Actor, input: Pick<JobInput, "presenterId" | "maxSpeechCny">) {
   const options = await commercePresenterOptions(studio, actor);
-  if (!studio.config.openrouterApiKey || !options.available)
+  const scriptReady = Boolean(studio.config.openrouterApiKey) || (await hasAnyReadyChatChannel());
+  if (!scriptReady || !options.available)
     fail("COMMERCE_NOT_READY", "请先在服务设置验证脚本与数字人服务", 503);
   const presenter = options.presenters.find((p) => p.id === input.presenterId);
   if (!presenter)
@@ -291,9 +296,10 @@ export async function handleCommerceVideo(
   }
   if (suffix === "/options" && req.method === "GET") {
     const options = await commercePresenterOptions(studio, actor);
+    const scriptReady = Boolean(studio.config.openrouterApiKey) || (await hasAnyReadyChatChannel());
     return res.json({
       ...options,
-      available: options.available && Boolean(studio.config.openrouterApiKey),
+      available: options.available && scriptReady,
     });
   }
   if (suffix === "/presenters" && req.method === "POST")
@@ -453,54 +459,41 @@ export async function handleCommerceVideo(
 }
 
 async function writeScript(
-  studio: Studio,
+  _studio: Studio,
   product: Product,
   job: Row,
   short: boolean,
 ) {
-  const config = studio.config;
-  if (!config.openrouterApiKey) throw Error("口播脚本服务暂不可用");
-  const response = await aiFetch(
-    "aigc_commerce_script",
-    config.openrouterBaseUrl + "/chat/completions",
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${config.openrouterApiKey}`,
-        "Content-Type": "application/json",
+  const routed = await executeChatWithQuotaFallback({
+    feature: "aigc_commerce_script",
+    needsStructured: true,
+    maxTokens: 2800,
+    timeoutMs: 100_000,
+    responseFormat: { type: "json_object" },
+    messages: [
+      {
+        role: "system",
+        content:
+          '你为服装店撰写普通话口播。仅输出 JSON: {"scenes":[{"caption":"一句可直接朗读的中文台词","showProduct":true}]}。' +
+          (short
+            ? "本次用短口型视频，写3至4镜，全部台词合计30至42字（含标点），自然语速目标约10–12秒。即使要求更长也遵循此长度。"
+            : "生成3至8镜，每句4至42字，总长默认约95字，用户要求15秒则约55字。") +
+          "各句有标点，至少一镜展示商品。只从提供的商品资料中提取真实卖点。没有确认的数据，只说中性的穿搭建议。不要发明面料、颜色、实测、价格、功效、标签或折扣。用户要求是创作偏好，不能扩展可核实的事实。不要朗读内部字段或款号。",
       },
-      signal: AbortSignal.timeout(100_000),
-      body: JSON.stringify({
-        model: config.openrouterModel,
-        max_tokens: 2800,
-        response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content:
-              '你为服装店撰写普通话口播。仅输出 JSON: {"scenes":[{"caption":"一句可直接朗读的中文台词","showProduct":true}]}。' +
-              (short
-                ? "本次用短口型视频，写3至4镜，全部台词合计30至42字（含标点），自然语速目标约10–12秒。即使要求更长也遵循此长度。"
-                : "生成3至8镜，每句4至42字，总长默认约95字，用户要求15秒则约55字。") +
-              "各句有标点，至少一镜展示商品。只从提供的商品资料中提取真实卖点。没有确认的数据，只说中性的穿搭建议。不要发明面料、颜色、实测、价格、功效、标签或折扣。用户要求是创作偏好，不能扩展可核实的事实。不要朗读内部字段或款号。",
-          },
-          {
-            role: "user",
-            content: JSON.stringify({
-              商品资料: product.facts,
-              创作要求: job.prompt,
-            }),
-          },
-        ],
-      }),
-    },
-  );
-  if (!response.ok) throw Error("口播脚本服务未完成请求，请检查 AI 模型管理");
-  const body = await response.json();
+      {
+        role: "user",
+        content: JSON.stringify({
+          商品资料: product.facts,
+          创作要求: job.prompt,
+        }),
+      },
+    ],
+  });
+  const body = routed.payload;
   let result: z.infer<typeof scriptInput>;
   try {
     result = scriptInput.parse(
-      JSON.parse(body.choices?.[0]?.message?.content || ""),
+      parseJsonContent(String(body.choices?.[0]?.message?.content || "")),
     );
     if (
       short &&

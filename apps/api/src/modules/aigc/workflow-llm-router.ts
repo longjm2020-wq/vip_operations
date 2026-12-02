@@ -1,4 +1,8 @@
 import { isModelAccessFallbackError } from "../workspace/model-fallback.js";
+import {
+  isProviderCoolingDown,
+  markProviderQuotaExhausted,
+} from "../../ai-quota-cooldown.js";
 
 /** 工作流编排/拆解模型候选描述 */
 export interface WorkflowLlmCandidate {
@@ -161,20 +165,34 @@ export function prioritizeWorkflowLlmCandidates(
     return (providerOrder[a.provider] ?? 9) - (providerOrder[b.provider] ?? 9);
   });
 
-  // 按渠道轮询交织，使每个可用渠道都能第一时间被尝试
-  const buckets = new Map<string, WorkflowLlmCandidate[]>();
+  const activeRemaining: WorkflowLlmCandidate[] = [];
+  const coolingRemaining: WorkflowLlmCandidate[] = [];
   for (const item of remaining) {
-    const list = buckets.get(item.providerKey) || [];
-    list.push(item);
-    buckets.set(item.providerKey, list);
-  }
-  const queues = [...buckets.values()];
-  while (queues.some((q) => q.length > 0)) {
-    for (const q of queues) {
-      const next = q.shift();
-      if (next) ordered.push(next);
+    if (isProviderCoolingDown(item.providerKey)) {
+      coolingRemaining.push(item);
+    } else {
+      activeRemaining.push(item);
     }
   }
+
+  // 按渠道轮询交织，使每个可用渠道都能第一时间被尝试；冷却中渠道排到最后
+  const interleave = (items: WorkflowLlmCandidate[]) => {
+    const buckets = new Map<string, WorkflowLlmCandidate[]>();
+    for (const item of items) {
+      const list = buckets.get(item.providerKey) || [];
+      list.push(item);
+      buckets.set(item.providerKey, list);
+    }
+    const queues = [...buckets.values()];
+    while (queues.some((q) => q.length > 0)) {
+      for (const q of queues) {
+        const next = q.shift();
+        if (next) ordered.push(next);
+      }
+    }
+  };
+  interleave(activeRemaining);
+  interleave(coolingRemaining);
 
   return ordered;
 }
@@ -230,6 +248,7 @@ export async function executeWithWorkflowLlmFallback<T>(
         errors.push(`${candidate.label}: ${reason}`);
         if (error.failureKind === "channel_exhausted") {
           exhaustedChannels.add(candidate.providerKey);
+          markProviderQuotaExhausted(candidate.providerKey, reason);
           continue;
         }
         if (error.failureKind === "model_unavailable") {

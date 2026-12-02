@@ -40,6 +40,7 @@ import {
   type SmartModelsSettingsState,
 } from "../../../../../packages/contracts/src/smart-models.js";
 import { audit, command, fail, parse, type Context } from "../../core.js";
+import { clearProviderQuotaCooldown } from "../../ai-quota-cooldown.js";
 import { aiFetch } from "../../ai-metering.js";
 import { requireAIConfiguration } from "../analytics/ai.js";
 import {
@@ -130,7 +131,7 @@ export function normalizeRelayBaseUrl(rawUrl: string): string {
   return `${url.origin}${path}`;
 }
 
-async function assertPublicRelayHost(baseUrl: string) {
+export async function assertPublicRelayHost(baseUrl: string) {
   const host = new URL(baseUrl).hostname.replace(/^\[|\]$/g, "");
   const addresses = isIP(host)
     ? [{ address: host, family: isIP(host) }]
@@ -408,6 +409,7 @@ export async function saveRelayStation(
       return row;
     },
   );
+  clearProviderQuotaCooldown(`relay:${saved.id}`);
   return stationView(saved);
 }
 

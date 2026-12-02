@@ -31,6 +31,11 @@ import { editVideo } from "./agent-media.js";
 import { decryptSecret, encryptionReady } from "../analytics/secrets.js";
 import sharp from "sharp";
 import { generateTeamVideo, resolveTeamVideoModel } from "./team-video.js";
+import {
+  isQuotaOrAccessExhausted,
+  markProviderQuotaExhausted,
+} from "../../ai-quota-cooldown.js";
+import { assertPublicRelayHost, normalizeRelayBaseUrl } from "./smart-models.js";
 
 const common = {
   title: { type: "string", description: "简短的文件/任务名称" },
@@ -405,6 +410,8 @@ export async function runAgentJob(
       })),
     );
     await progress(20, "图像创作中");
+    let payload: Row | undefined;
+    let openrouterFailedMsg = "";
     const response = await aiFetch("assistant_image", "https://openrouter.ai/api/v1/images", {
       method: "POST",
       redirect: "error",
@@ -423,28 +430,72 @@ export async function runAgentJob(
       }),
     });
     if (!response.ok) {
-      await response.body?.cancel();
-      throw Error(
-        `图像服务返回 HTTP ${response.status}，请检查服务配置、余额或稍后重试`,
-      );
-    }
-    const reader = response.body!.getReader(),
-      chunks: Uint8Array[] = [];
-    let size = 0;
-    while (true) {
-      const r = await reader.read();
-      if (r.done) break;
-      size += r.value.length;
-      if (size > 40 * 1024 * 1024) {
-        await reader.cancel();
-        throw Error("图像返回文件过大");
+      const errText = (await response.text().catch(() => "")).slice(0, 2048);
+      if (isQuotaOrAccessExhausted(response.status, errText)) {
+        markProviderQuotaExhausted("openrouter", `图像创作受限（HTTP ${response.status}）`);
+        const stations = await rows(
+          db,
+          "SELECT id::text AS id, base_url, api_key_encrypted, models_snapshot FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL",
+        ).catch(() => []);
+        for (const st of stations) {
+          const catalog = Array.isArray(st.models_snapshot) ? (st.models_snapshot as Row[]) : [];
+          const imgModel = catalog.find((m) => m.category === "image" && m.available !== false);
+          if (!imgModel?.model) continue;
+          try {
+            const baseUrl = normalizeRelayBaseUrl(String(st.base_url));
+            await assertPublicRelayHost(baseUrl);
+            const relayResp = await aiFetch("assistant_image", `${baseUrl}/images/generations`, {
+              method: "POST",
+              redirect: "error",
+              signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
+              headers: {
+                Authorization: "Bearer " + decryptSecret(String(st.api_key_encrypted)),
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                model: String(imgModel.model),
+                prompt: input.prompt,
+                n: 1,
+                response_format: "b64_json",
+              }),
+            });
+            if (!relayResp.ok) {
+              await relayResp.body?.cancel();
+              continue;
+            }
+            const relayJson = (await relayResp.json()) as Row;
+            if (typeof relayJson?.data?.[0]?.b64_json === "string") {
+              payload = relayJson;
+              break;
+            }
+          } catch {
+            continue;
+          }
+        }
       }
-      chunks.push(r.value);
+      if (!payload) {
+        openrouterFailedMsg = `图像服务返回 HTTP ${response.status}，请检查服务配置、余额或稍后重试`;
+      }
+    } else {
+      const reader = response.body!.getReader(),
+        chunks: Uint8Array[] = [];
+      let size = 0;
+      while (true) {
+        const r = await reader.read();
+        if (r.done) break;
+        size += r.value.length;
+        if (size > 40 * 1024 * 1024) {
+          await reader.cancel();
+          throw Error("图像返回文件过大");
+        }
+        chunks.push(r.value);
+      }
+      payload = JSON.parse(Buffer.concat(chunks).toString());
+      if (payload!.model && payload!.model !== model)
+        throw Error("图像服务返回信息不符，未采用结果");
     }
-    const payload = JSON.parse(Buffer.concat(chunks).toString());
-    if (payload.model && payload.model !== model)
-      throw Error("图像服务返回信息不符，未采用结果");
-    if (typeof payload.data?.[0]?.b64_json !== "string")
+    if (openrouterFailedMsg) throw Error(openrouterFailedMsg);
+    if (typeof payload?.data?.[0]?.b64_json !== "string")
       throw Error("图像服务没有返回图片，未采用结果");
     content = await sharp(Buffer.from(payload.data[0].b64_json, "base64"), {
       limitInputPixels: 40000000,

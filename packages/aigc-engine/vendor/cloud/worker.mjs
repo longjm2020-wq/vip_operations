@@ -1018,10 +1018,21 @@ export class CloudWorker {
     try {
       response = await this.#createCompileResponse(compiler, instructions, compileImages);
     } catch (error) {
-      if (isTransient(error)) {
-        throw new AttentionError(`${compiler.label} 的请求结果未能确认。为避免重复计费，任务已暂停且不能直接继续；须由超级管理员先核实供应商账务，再重新建立编译任务。`);
+      const msg = String(error?.message || "");
+      const quotaExhausted =
+        error?.status === 402 ||
+        error?.status === 401 ||
+        error?.status === 403 ||
+        /402|余额不足|额度不足|quota|insufficient|payment\s*required/i.test(msg);
+      if (quotaExhausted && typeof this.config.compileQuotaFallback === "function") {
+        await this.#updateTask(job.taskId, { stage: "analyzing", progress: 42, currentItem: "原模型额度不足，正在自动切换至可用模型" });
+        response = await this.config.compileQuotaFallback(instructions, compileImages, this.config.compileMaxOutputTokens);
+      } else {
+        if (isTransient(error)) {
+          throw new AttentionError(`${compiler.label} 的请求结果未能确认。为避免重复计费，任务已暂停且不能直接继续；须由超级管理员先核实供应商账务，再重新建立编译任务。`);
+        }
+        throw error;
       }
-      throw error;
     }
     await this.#receiveCompile(inFlight, project, compiler, response);
   }

@@ -31,6 +31,7 @@ vi.mock("../../apps/api/src/modules/style-selections/title-ai-images.js", () => 
   return result;
 } }));
 import { applyTitles, generateTitles, parseTitleAIResponse, readTitlePlan, titleAIStatus } from "../../apps/api/src/modules/style-selections/title-ai.js";
+import { clearProviderQuotaCooldown } from "../../apps/api/src/ai-quota-cooldown.js";
 import { encryptSecret } from "../../apps/api/src/modules/analytics/secrets.js";
 
 const longKey = "custom:long", shortKey = "custom:short", categoryKey = "custom:category", seriesKey = "custom:series";
@@ -73,6 +74,7 @@ beforeAll(async () => {
   await installSelectionContentCreatedTimeSchema(fixture.database);
 }, 30000);
 beforeEach(async () => {
+  clearProviderQuotaCooldown();
   vi.stubEnv("COMPASS_MAIL_KEY", "a".repeat(64));
   providerCalls = 0; providerPayload = {}; fixture.imageData = null;
   fixture.imageCalls = []; fixture.imageResults.clear(); fixture.imageBlock = null; fixture.exampleReads = 0;
@@ -544,6 +546,40 @@ describe("server-authoritative AI product titles", () => {
     expect(await titleAIStatus(actor())).toEqual({ ready: true, message: "AI 商品标题已就绪" });
     await fixture.database!.query("UPDATE compass_ai_settings SET verified_at=NULL");
     expect(await titleAIStatus(actor())).toEqual({ ready: false, message: expect.any(String) });
+  });
+  it("automatically routes to another ready provider when OpenRouter returns 402", async () => {
+    clearProviderQuotaCooldown();
+    await fixture.database!.exec("DELETE FROM ai_relay_stations;");
+    await fixture.database!.query(
+      `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
+       VALUES ('22222222-2222-4222-8222-222222222222','备用中转站','https://1.1.1.1/v1',true,$1,$2::jsonb,$3::jsonb)`,
+      [
+        encryptSecret("relay-fallback-key"),
+        JSON.stringify([{ model: "relay-title-model", name: "Relay Title", category: "chat", available: true, vision: true, structured: true }]),
+        JSON.stringify({ "relay-title-model": { verifiedAt: new Date().toISOString() } }),
+      ],
+    );
+    const row = await style("ROUTE-402");
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      calls.push(url);
+      if (url.includes("openrouter.ai")) {
+        return new Response(JSON.stringify({ error: { message: "Payment required" } }), { status: 402 });
+      }
+      const body = JSON.parse(String(init.body || "{}"));
+      const data = JSON.parse(body.messages[1].content[0].text);
+      return new Response(JSON.stringify({
+        id: "relay-resp",
+        model: body.model,
+        choices: [{ finish_reason: "stop", message: { content: JSON.stringify(providerHandler(data.products)) } }],
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+    const preview = await generateTitles(actor(), input([String(row.id)]));
+    expect(preview.model).toBe("relay-title-model");
+    expect(preview.rows).toHaveLength(1);
+    expect(preview.warnings.some(w => w.includes("自动切换"))).toBe(true);
+    expect(calls[0]).toContain("openrouter.ai");
+    expect(calls[1]).toContain("1.1.1.1/v1/chat/completions");
   });
   it("accepts only uniquely matched and properly shaped requested model outputs", () => {
     const expected = ["1", "2", "3", "4", "5"].map(id => ({ id, keys: [longKey] }));

@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Alert, Button, Image, Modal, Radio, Tooltip } from "antd";
+import { Alert, Button, Modal, Radio, Tooltip } from "antd";
 import { ClearOutlined } from "@ant-design/icons";
 import type { SelectionImageIdentity } from "../../../packages/contracts/src/selection-image-dedup.js";
 import { keepStandardColorImages, standardColorImageCleanup, type StandardImageColors } from "./selection-image-color-cleanup-plan";
 import { invalidSelectionImage } from "./selection-image-links";
+import { SelectionSafeImage } from "./selection-safe-image";
 import "./selection-image-color-cleanup.css";
 
 export function SelectionImageColorCleanup<T extends SelectionImageIdentity & { id: string }>({ images, basis, disabled, onChange }: {
@@ -42,7 +43,7 @@ export function SelectionImageColorCleanup<T extends SelectionImageIdentity & { 
             <Radio.Group aria-label={`${group.color}保留图片`} value={choices[group.color]}
               onChange={event => setChoices(current => ({ ...current, [group.color]: event.target.value }))}>
               {group.images.map(image => <Radio key={image.id} value={image.id} className="selection-image-cleanup-choice">
-                <Image src={image.url} referrerPolicy="no-referrer" preview={false} fallback={invalidSelectionImage}
+                <SelectionSafeImage src={image.url} fallback={invalidSelectionImage}
                   alt={`${group.color}第 ${images.indexOf(image) + 1} 张`} />
                 <span>保留第 {images.indexOf(image) + 1} 张（{group.color}）</span>
               </Radio>)}

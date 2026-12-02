@@ -11,6 +11,7 @@ import {
   type BailianChatStatus,
 } from "../../../../../packages/contracts/src/bailian-chat.js";
 import { audit, command, fail, parse, type Context } from "../../core.js";
+import { clearProviderQuotaCooldown } from "../../ai-quota-cooldown.js";
 import { aiFetch } from "../../ai-metering.js";
 import { requireAIConfiguration } from "../analytics/ai.js";
 import {
@@ -305,6 +306,9 @@ export async function saveBailianChat(c: Context, input: unknown) {
       },
     );
     return view(saved, tx);
+  }).then((result) => {
+    clearProviderQuotaCooldown("bailian");
+    return result;
   });
 }
 /** 同步当前百炼北京业务空间下可用的聊天模型目录 */

@@ -10,9 +10,23 @@ export function isModelAccessFallbackError(status: number, payload?: unknown) {
       : undefined;
   const code = raw?.code;
   if (code === 401 || code === 402 || code === 403) return true;
+  if (
+    typeof code === "string" &&
+    /^(insufficient_funds|api_key_quota_exceeded|insufficient_quota|payment_required)$/i.test(
+      code,
+    )
+  ) {
+    return true;
+  }
   if (status !== 429 && code !== 429) return false;
-  const type = raw?.metadata?.error_type;
-  return type === "payment_required" || type === "token_limit_exceeded";
+  const type = raw?.metadata?.error_type ?? raw?.type;
+  return (
+    type === "payment_required" ||
+    type === "token_limit_exceeded" ||
+    type === "insufficient_quota" ||
+    type === "insufficient_funds" ||
+    type === "api_key_quota_exceeded"
+  );
 }
 
 export function publicModelLabel(model: {

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { App, Button, Dropdown, Progress } from "antd";
-import { CloseOutlined, CopyOutlined, DownloadOutlined, FontSizeOutlined, LeftOutlined, LinkOutlined, RightOutlined, RotateLeftOutlined, RotateRightOutlined, ScissorOutlined, SwapOutlined, UndoOutlined, ZoomInOutlined, ZoomOutOutlined } from "@ant-design/icons";
+import { CloseOutlined, CopyOutlined, DownloadOutlined, FontSizeOutlined, LeftOutlined, LinkOutlined, ReloadOutlined, RightOutlined, RotateLeftOutlined, RotateRightOutlined, ScissorOutlined, SwapOutlined, UndoOutlined, ZoomInOutlined, ZoomOutOutlined } from "@ant-design/icons";
 import { copySelectionImage, copySelectionImageAddress, downloadSelectionImage } from "./selection-image-actions";
 import { invalidSelectionImage } from "./selection-image-links";
 import type { ImageTextProgress, ImageTextRegion } from "./selection-image-text";
@@ -44,6 +44,8 @@ export function SelectionImagePreview({ images, index, name, onIndexChange, onCl
   const [flipX, setFlipX] = useState(false);
   const [flipY, setFlipY] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
   const drag = useRef<{ id: number; x: number; y: number; originX: number; originY: number } | null>(null);
   const imageKey = `${image.id}:${image.url}`;
   const imageKeyRef = useRef(imageKey);
@@ -117,6 +119,7 @@ export function SelectionImagePreview({ images, index, name, onIndexChange, onCl
   }, [image.url, previousUrl, nextUrl]);
   useEffect(() => {
     setScale(1); setRotate(0); setFlipX(false); setFlipY(false);
+    setLoadFailed(false); setReloadNonce(0);
     setTextResult(null); setCropMode(false); setCropRect(null); cropDrag.current = null;
     drag.current = null; setDragging(false);
     return () => { textJob.current?.abort(); clearPosition(); };
@@ -241,6 +244,10 @@ export function SelectionImagePreview({ images, index, name, onIndexChange, onCl
   };
   const cancelDrag = () => { cropDrag.current = null; pendingCrop.current = null; setCropRect(null); stopDrag(); };
   const reset = () => { setOffset({ x: 0, y: 0 }); setScale(1); setRotate(0); setFlipX(false); setFlipY(false); };
+  const reloadImage = () => {
+    setLoadFailed(false);
+    setReloadNonce(current => current + 1);
+  };
   return createPortal(<section className="selection-image-preview-layer" role="dialog" aria-modal={false} aria-label={`${name}图片预览`} onKeyDown={event => {
     if (event.target instanceof HTMLElement && event.target.closest("input,textarea,[contenteditable=true]")) return;
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -255,12 +262,14 @@ export function SelectionImagePreview({ images, index, name, onIndexChange, onCl
       if (key === "recognize-text") { setCropMode(false); void recognize().catch(() => {}); }
       if (key === "crop-text") beginCrop();
       if (key === "copy-text") { setCropMode(false); void copyText(); }
-    } }}><img ref={imageRef} className={`selection-preview-image${dragging ? " is-dragging" : ""}${cropMode ? " is-cropping" : ""}`} src={image.url} referrerPolicy="no-referrer" decoding="async" fetchPriority="high" alt={`${name} ${image.color || ""} ${index + 1}/${images.length}`} draggable={false} style={{ width, height, left: availableWidth / 2, transform: `translate(calc(-50% + ${offset.x}px), calc(-50% + ${offset.y}px)) rotate(${rotate}deg) scale(${flipX ? -scale : scale}, ${flipY ? -scale : scale})` }} onLoad={event => { const img = event.currentTarget; if (img.src === new URL(image.url, window.location.href).href) { rememberSize(image.url, img); preparedImages.current.add(image.url); } setLoadedSize({ url: image.url, width: img.naturalWidth || 1, height: img.naturalHeight || 1 }); }} onError={event => { if (event.currentTarget.src !== invalidSelectionImage) event.currentTarget.src = invalidSelectionImage; }} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={finishDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag} onDoubleClick={() => { if (!cropMode) setScale(current => current === 1 ? 2 : 1); }} /></Dropdown>
+    } }}><img key={`${imageKey}:${reloadNonce}`} ref={imageRef} className={`selection-preview-image${dragging ? " is-dragging" : ""}${cropMode ? " is-cropping" : ""}`} src={loadFailed ? invalidSelectionImage : image.url} referrerPolicy="no-referrer" decoding="async" fetchPriority="high" alt={`${name} ${image.color || ""} ${index + 1}/${images.length}`} draggable={false} style={{ width, height, left: availableWidth / 2, transform: `translate(calc(-50% + ${offset.x}px), calc(-50% + ${offset.y}px)) rotate(${rotate}deg) scale(${flipX ? -scale : scale}, ${flipY ? -scale : scale})` }} onLoad={event => { const img = event.currentTarget; if (!loadFailed && img.src === new URL(image.url, window.location.href).href) { rememberSize(image.url, img); preparedImages.current.add(image.url); setLoadedSize({ url: image.url, width: img.naturalWidth || 1, height: img.naturalHeight || 1 }); } }} onError={() => { if (!loadFailed) setLoadFailed(true); }} onPointerDown={startDrag} onPointerMove={moveDrag} onPointerUp={finishDrag} onPointerCancel={cancelDrag} onLostPointerCapture={cancelDrag} onDoubleClick={() => { if (!cropMode) setScale(current => current === 1 ? 2 : 1); }} /></Dropdown>
     {cropRect && <div className="selection-preview-text-crop" style={cropRect} />}
     {cropMode && <div className="selection-preview-crop-hint">拖动框选图片上的文字区域<Button type="text" size="small" onClick={() => { setCropMode(false); cancelDrag(); }}>取消</Button></div>}
+    {loadFailed && <div className="selection-preview-crop-hint">图片加载失败，可重新加载或右键复制地址<Button type="text" size="small" icon={<ReloadOutlined />} onClick={reloadImage}>重新加载</Button></div>}
     <button ref={closeRef} type="button" className="selection-preview-close" aria-label="关闭图片预览" title="关闭图片预览" onClick={onClose}><CloseOutlined /></button>
     <div ref={toolbarRef} className="selection-preview-toolbar" role="toolbar" aria-label="图片预览工具">
       {images.length > 1 && <><Button type="text" aria-label="上一张大图" title="上一张" icon={<LeftOutlined />} disabled={index === 0} onClick={() => onIndexChange(index - 1)} /><span>{index + 1}/{images.length}</span><Button type="text" aria-label="下一张大图" title="下一张" icon={<RightOutlined />} disabled={index === images.length - 1} onClick={() => onIndexChange(index + 1)} /></>}
+      <Button type="text" aria-label="重新加载图片" title="重新加载图片" icon={<ReloadOutlined />} onClick={reloadImage} />
       <Button type="text" aria-label="缩小图片" title="缩小" icon={<ZoomOutOutlined />} disabled={cropMode || scale <= 0.25} onClick={() => setScale(current => Math.max(0.25, current / 1.2))} />
       <Button type="text" aria-label="放大图片" title="放大" icon={<ZoomInOutlined />} disabled={cropMode || scale >= 8} onClick={() => setScale(current => Math.min(8, current * 1.2))} />
       <Button type="text" aria-label="向左旋转图片" title="向左旋转" icon={<RotateLeftOutlined />} disabled={cropMode} onClick={() => setRotate(current => current - 90)} />

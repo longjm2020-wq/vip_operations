@@ -493,7 +493,8 @@ it("supports dynamic chat/image/video catalogs while retaining audio boundaries 
   );
   expect(canonicalAgentAiModel("https://evil.test/model")).toBeUndefined();
   const initial = await readAgentAi(admin());
-  expect(initial.models).toHaveLength(20);
+  expect(initial.models).toHaveLength(18);
+  expect(initial.models.some((m) => m.type === "audio")).toBe(false);
 
   const normalized = normalizeAgentAiCatalog(
     {

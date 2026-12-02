@@ -27,6 +27,7 @@ import type { AiFeatureId } from "../../../../../packages/contracts/src/ai-manag
 import { audit, command, fail, parse, type Context } from "../../core.js";
 import { agentAiChatError } from "../../agentai-chat-error.js";
 import { agentAiChatReceiptId } from "../../agentai-receipt.js";
+import { clearProviderQuotaCooldown } from "../../ai-quota-cooldown.js";
 import { aiFetch } from "../../ai-metering.js";
 import { requireAIConfiguration } from "../analytics/ai.js";
 import {
@@ -118,7 +119,7 @@ const safeNote = (error: unknown) => {
           ? "未返回所要求的能力验证结果"
           : "AgentAI 验证未完成，请核对连接、权限与额度；未自动重试";
 };
-const catalogModalities = new Set(["chat", "image", "video", "audio"]);
+const catalogModalities = new Set(["chat", "image", "video"]);
 
 function catalog(s?: Row): AgentAiCatalogModel[] {
   const models: AgentAiCatalogModel[] =
@@ -240,6 +241,9 @@ export async function saveAgentAi(
       { enabled: saved.enabled, configured: !!saved.api_key_encrypted },
     );
     return view(saved, tx);
+  }).then((result) => {
+    clearProviderQuotaCooldown("agentai");
+    return result;
   });
 }
 

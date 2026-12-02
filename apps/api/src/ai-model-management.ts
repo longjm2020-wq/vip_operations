@@ -271,32 +271,11 @@ export async function aiModelManagement(
     ) {
       row.mode = "agentai";
       row.source = agentaiSource;
-      row.model =
-        feature.id === "agentai_speech"
-          ? "海螺语音 2.8 / 豆包语音合成 2.0（服装口播的克隆音色使用海螺 2.8）"
-          : "海螺语音克隆 2.8";
-      row.status = !agentai?.enabled
-        ? "disabled"
-        : !agentai.api_key_encrypted || !encryptionReady()
-          ? "unconfigured"
-          : "configured";
-      row.statusText = agentaiReady(agentai)
-        ? "目录已连接；等待实际制作验证"
-        : "AgentAI 连接尚未启用或验证";
-      if (
-        agentaiReady(agentai) &&
-        last?.source === "agentai.token6688.com" &&
-        new Date(last.completed_at).getTime() >
-          new Date(agentai?.updated_at || 0).getTime()
-      ) {
-        if (last.status === "success") {
-          row.status = "ready";
-          row.statusText = "最近任务成功";
-        } else if (last.status === "failed")
-          row.statusText = "最近任务失败；请核对任务详情";
-      }
+      row.model = "已停用（费用过高，不接入）";
+      row.status = "disabled";
+      row.statusText = "已停用（AgentAI 音频费用过高，不接入）";
       row.usageNote +=
-        " 合成输入字符单独记录；账号报价、备用渠道上界和冻结金额均不是实际费用。";
+        " AgentAI 音频模型已停用，不再发起新的语音合成或克隆调用，仅保留历史用量查询。";
       return row;
     }
     if (feature.id === "commerce_bailian_voice_enrollment" || feature.id === "commerce_bailian_speech") {

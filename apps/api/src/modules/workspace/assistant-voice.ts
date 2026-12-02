@@ -34,6 +34,43 @@ import {
   pcmToVoiceWav,
 } from "./qwen-audio.js";
 
+function alternateVoiceProfile(s: Row): Row | undefined {
+  if (s.provider === "qwen") {
+    const openrouter = s.profiles?.openrouter;
+    if (!openrouter?.apiKeyConfigured || !openrouter.verifiedAt || !openrouter.model) {
+      return undefined;
+    }
+    return {
+      ...s,
+      provider: "openrouter",
+      model: openrouter.model,
+      voice: openrouter.voice,
+      api_key_encrypted: s.api_key_encrypted,
+      verified_at: openrouter.verifiedAt,
+    };
+  }
+  const qwen = s.profiles?.qwen;
+  if (!qwen?.apiKeyConfigured || !qwen.verifiedAt || !qwen.workspaceId) {
+    return undefined;
+  }
+  return {
+    ...s,
+    provider: "qwen",
+    model: qwenDictationModel,
+    voice: qwen.voice || "Serena",
+    api_key_encrypted: s.qwen_api_key_encrypted,
+    verified_at: qwen.verifiedAt,
+    qwen_workspace_id: qwen.workspaceId,
+  };
+}
+
+function isVoiceQuotaError(error: unknown): boolean {
+  const text = voiceSafeError(error);
+  return /额度|余额|受限|402|429|Arrearage|AllocationQuota|insufficient|quota/i.test(
+    text,
+  );
+}
+
 const endpoint = "https://openrouter.ai/api/v1/chat/completions";
 const settings = async (): Promise<Row | undefined> => {
   const s = await one(
@@ -529,7 +566,14 @@ export async function runVoiceDictation(
   await reserveVoiceRequest(c, b.id);
   try {
     // Dictation only returns editable text; it never sends a chat or executes a tool.
-    const text = await transcribe(s!, b.audio, signal, "browser_dictation");
+    let text: string;
+    try {
+      text = await transcribe(s!, b.audio, signal, "browser_dictation");
+    } catch (error) {
+      const backup = alternateVoiceProfile(s!);
+      if (!backup || !isVoiceQuotaError(error)) throw error;
+      text = await transcribe(backup, b.audio, signal, "browser_dictation");
+    }
     signal.throwIfAborted();
     await finishVoiceRequest(b.id, "DONE");
     return { text };
@@ -566,7 +610,18 @@ export async function runVoiceSpeech(
   await reserveVoiceRequest(c, b.id);
   try {
     emit({ type: "stage", stage: "speaking" });
-    await streamVoiceSpeech(s!, spokenText(reply.text), signal, emit);
+    let audioEmitted = false;
+    const emitTracked: typeof emit = (event) => {
+      if (event.type === "audio") audioEmitted = true;
+      emit(event);
+    };
+    try {
+      await streamVoiceSpeech(s!, spokenText(reply.text), signal, emitTracked);
+    } catch (error) {
+      const backup = alternateVoiceProfile(s!);
+      if (audioEmitted || !backup || !isVoiceQuotaError(error)) throw error;
+      await streamVoiceSpeech(backup, spokenText(reply.text), signal, emitTracked);
+    }
     await finishVoiceRequest(b.id, "DONE");
     emit({ type: "done" });
   } catch (e) {
@@ -596,7 +651,14 @@ export async function runVoiceTurn(
   await reserveVoiceRequest(c, b.id);
   try {
     emit({ type: "stage", stage: "transcribing" });
-    const text = await transcribe(s, b.audio, signal);
+    let text: string;
+    try {
+      text = await transcribe(s, b.audio, signal);
+    } catch (error) {
+      const backup = alternateVoiceProfile(s);
+      if (!backup || !isVoiceQuotaError(error)) throw error;
+      text = await transcribe(backup, b.audio, signal);
+    }
     signal.throwIfAborted();
     emit({ type: "transcript", text });
     emit({ type: "stage", stage: "thinking" });
@@ -633,7 +695,18 @@ export async function runVoiceTurn(
     if (latest.navigation)
       emit({ type: "navigate", toolId: latest.navigation });
     emit({ type: "stage", stage: "speaking" });
-    await streamVoiceSpeech(s, spokenText(latest.text), signal, emit);
+    let audioEmitted = false;
+    const emitTracked: typeof emit = (event) => {
+      if (event.type === "audio") audioEmitted = true;
+      emit(event);
+    };
+    try {
+      await streamVoiceSpeech(s, spokenText(latest.text), signal, emitTracked);
+    } catch (error) {
+      const backup = alternateVoiceProfile(s);
+      if (audioEmitted || !backup || !isVoiceQuotaError(error)) throw error;
+      await streamVoiceSpeech(backup, spokenText(latest.text), signal, emitTracked);
+    }
     await finishVoiceRequest(b.id, "DONE");
     emit({ type: "done" });
   } catch (e) {

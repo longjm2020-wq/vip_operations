@@ -49,7 +49,8 @@ import { SelectionFilterPanel } from "./selection-filter-panel";
 import { shouldAdoptSharedView } from "./selection-shared-view";
 import type { SelectionView } from "../../../packages/contracts/src/selection-view";
 import type { CollectionStock } from "../../../packages/contracts/src/selection-collection";
-import { selectionImageLinks, invalidSelectionImage } from "./selection-image-links";
+import { selectionImageLinks } from "./selection-image-links";
+import { SelectionSafeImage } from "./selection-safe-image";
 import { copySelectionImage, copySelectionImageAddress, downloadSelectionImage } from "./selection-image-actions";
 import { copySelectionRangeImage } from "./selection-range-image";
 import { buildSelectionRangeImageTable, selectionRangeHeaderText } from "./selection-range-image-model";
@@ -67,7 +68,7 @@ import { SelectionFormatModal, type FormatPatch } from "./selection-format-modal
 import { formatSelectionValue } from "../../../packages/contracts/src/selection-format";
 import { memo, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, App, Button, Card, Checkbox, Empty, Image, Input, Modal, Pagination, Popover, Dropdown, Select, Space, Spin, Tooltip } from "antd";
+import { Alert, App, Button, Card, Checkbox, Empty, Input, Modal, Pagination, Popover, Dropdown, Select, Space, Spin, Tooltip } from "antd";
 import { UndoOutlined, RedoOutlined, BulbOutlined, ExpandAltOutlined, CompressOutlined, EditOutlined, LockOutlined, BgColorsOutlined, FontColorsOutlined, VerticalAlignTopOutlined, VerticalAlignMiddleOutlined, VerticalAlignBottomOutlined, AlignLeftOutlined, AlignCenterOutlined, AlignRightOutlined, DeleteOutlined, FilterOutlined, LinkOutlined, PlusOutlined, PushpinOutlined, SettingOutlined, UnorderedListOutlined, UploadOutlined } from "@ant-design/icons";
 import { useSelectionWorkspace } from "./selection-workspace";
 import { prepareUpload, readUpload } from "./upload-file";
@@ -193,6 +194,12 @@ function ImageCell({ images, colors, linkedColors, standardColors, disabled, onC
   const [url, setUrl] = useState("");
   const [failedImages, setFailedImages] = useState<Set<string>>(new Set());
   const imageError = (url: string) => setFailedImages(current => new Set([...current, url]));
+  const imageLoaded = (url: string) => setFailedImages(current => {
+    if (!current.has(url)) return current;
+    const next = new Set(current);
+    next.delete(url);
+    return next;
+  });
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -260,7 +267,7 @@ function ImageCell({ images, colors, linkedColors, standardColors, disabled, onC
   const editor = <div className="selection-images selection-image-editor" tabIndex={disabled ? -1 : 0} aria-label="图片，支持粘贴" onPaste={paste}>
     <div className="selection-image-list">{images.map((image, index) => <div className="selection-image-item" key={image.id}>
       <i className="selection-image-badge">{index + 1}/{images.length}</i>
-      <Image loading="lazy" referrerPolicy="no-referrer" src={image.url} fallback={invalidSelectionImage} onError={() => imageError(image.url)} alt={failedImages.has(image.url) ? "无效图片，链接无法加载" : labelImages ? "洗唛/吊牌图" : image.color || "款式图片"} width="100%" height="100%" preview={false} onClick={event => { event.stopPropagation(); if (!failedImages.has(image.url)) { setAllOpen(false); onPreview(index); } }} />
+      <SelectionSafeImage loading="lazy" src={image.url} onError={() => imageError(image.url)} onLoadSuccess={() => imageLoaded(image.url)} alt={failedImages.has(image.url) ? "无效图片，链接无法加载" : labelImages ? "洗唛/吊牌图" : image.color || "款式图片"} width="100%" height="100%" onClick={event => { event.stopPropagation(); setAllOpen(false); onPreview(index); }} />
       {image.color && <span className="selection-image-color">{image.color}</span>}
       {!disabled && <Button className="selection-image-remove" type="text" size="small" aria-label="移除图片" icon={<DeleteOutlined />} onClick={() => onChange(images.filter((item) => item.id !== image.id))} />}
       {config.colors && <Select className="selection-image-color-select" size="small" aria-label={image.colorFieldKey ? "图片标准颜色" : "图片供应商颜色"} disabled={disabled || !!image.colorFieldKey && !linkedColors?.[image.colorFieldKey]} allowClear value={image.color || undefined} placeholder={image.colorFieldKey ? "标准颜色" : "命名颜色"} options={(image.colorFieldKey ? linkedColors?.[image.colorFieldKey] || [] : colors).map((color) => ({ value: color, label: color }))} onChange={(color) => onChange(images.map((item) => item.id === image.id ? { ...item, color: color || "" } : item))} />}
@@ -283,8 +290,8 @@ function ImageCell({ images, colors, linkedColors, standardColors, disabled, onC
   if (!images.length) return <div className="selection-image-empty" tabIndex={0} aria-label={`${labelImages ? "洗唛/吊牌图" : "图片"}，支持粘贴链接或图片`} onPaste={paste}><button className="selection-image-placeholder" type="button" disabled={disabled} onClick={() => setAllOpen(true)}>+ 图片</button>{gallery}</div>;
   const thumbnail = images[currentImageIndex];
   const thumbnailFailed = failedImages.has(thumbnail.url);
-  return <div ref={summaryRef} className="selection-image-summary" data-selection-image-url={thumbnail.url} data-selection-image-index={currentImageIndex + 1} tabIndex={0} aria-label="图片轮播，点击图片放大，或按回车键" onMouseEnter={() => setCarouselPaused(true)} onMouseLeave={() => setCarouselPaused(false)} onFocus={() => setCarouselPaused(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setCarouselPaused(false); }} onPaste={paste} onKeyDown={event => { if (event.target === event.currentTarget && ["Enter", " "].includes(event.key) && !thumbnailFailed) { event.preventDefault(); event.stopPropagation(); onPreview(currentImageIndex); } }}>
-    <div className="selection-image-slide">{hasBeenVisible && <Image loading="lazy" referrerPolicy="no-referrer" src={thumbnail.url} fallback={invalidSelectionImage} onError={() => imageError(thumbnail.url)} alt={thumbnailFailed ? "无效图片，链接无法加载" : labelImages ? "洗唛/吊牌图" : thumbnail.color || "款式图片"} width="100%" height="100%" preview={false} draggable={false}
+  return <div ref={summaryRef} className="selection-image-summary" data-selection-image-url={thumbnail.url} data-selection-image-index={currentImageIndex + 1} tabIndex={0} aria-label="图片轮播，点击图片放大，或按回车键" onMouseEnter={() => setCarouselPaused(true)} onMouseLeave={() => setCarouselPaused(false)} onFocus={() => setCarouselPaused(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setCarouselPaused(false); }} onPaste={paste} onKeyDown={event => { if (event.target === event.currentTarget && ["Enter", " "].includes(event.key)) { event.preventDefault(); event.stopPropagation(); onPreview(currentImageIndex); } }}>
+    <div className="selection-image-slide">{hasBeenVisible && <SelectionSafeImage loading="lazy" src={thumbnail.url} onError={() => imageError(thumbnail.url)} onLoadSuccess={() => imageLoaded(thumbnail.url)} alt={thumbnailFailed ? "无效图片，链接无法加载" : labelImages ? "洗唛/吊牌图" : thumbnail.color || "款式图片"} width="100%" height="100%" draggable={false}
       onMouseDown={event => {
         // The enclosing cell updates the selection on this same mousedown.
         const canPreview = event.button === 0 && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
@@ -300,7 +307,7 @@ function ImageCell({ images, colors, linkedColors, standardColors, disabled, onC
         const press = thumbnailPress.current;
         thumbnailPress.current = null;
         const touch = "pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch";
-        if (!thumbnailFailed && (touch || event.detail === 0 || press?.id === thumbnail.id)) onPreview(currentImageIndex);
+        if (touch || event.detail === 0 || press?.id === thumbnail.id) onPreview(currentImageIndex);
       }}
       onDoubleClick={event => event.stopPropagation()}
     />}

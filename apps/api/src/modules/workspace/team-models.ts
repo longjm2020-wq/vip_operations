@@ -16,6 +16,7 @@ import {
   smartRankImageModels,
   smartRankTeamModels,
 } from "./smart-models.js";
+import { isProviderCoolingDown } from "../../ai-quota-cooldown.js";
 
 export type TeamModelTier = "fast" | "standard" | "strong";
 
@@ -346,6 +347,67 @@ export async function fallbackTeamModel(
     selectionReason: modelFallbackNotice(
       publicModelLabel(fallback),
       "原模型访问被拒绝或额度不足",
+    ),
+  };
+}
+
+/**
+ * 跨渠道额度不足兜底：当同一渠道无可用模型或整条渠道报 402/额度耗尽时，
+ * 在非 fixed 策略下允许切换到其他有额度的可用渠道（OpenRouter / AgentAI / Relay）。
+ */
+export async function fallbackTeamModelCrossProvider(
+  current: AgentInternalModel,
+  options: Parameters<typeof resolveTeamModel>[0],
+  excluded: string[] = [current.id],
+  exhaustedProviders: Iterable<string> = [],
+) {
+  const sameProvider = await fallbackTeamModel(current, options, excluded);
+  if (sameProvider) return sameProvider;
+  if (options.policy?.mode === "fixed") return undefined;
+
+  const skipIds = new Set(excluded);
+  const skipProviders = new Set(exhaustedProviders);
+  const currentKey =
+    current.provider === "relay"
+      ? `relay:${current.stationId || ""}`
+      : current.provider || "openrouter";
+  skipProviders.add(currentKey);
+
+  const catalog = await agentModelCandidates();
+  const connected = await connectedTeamModels(catalog.models);
+  const pool =
+    options.policy && options.policy.mode !== "auto"
+      ? options.policy.modelIds.flatMap((id) =>
+          catalog.models.filter((m) => m.id === id),
+        )
+      : catalog.models;
+
+  const eligible = (model: AgentInternalModel) => {
+    const key =
+      model.provider === "relay"
+        ? `relay:${model.stationId || ""}`
+        : model.provider || "openrouter";
+    if (skipIds.has(model.id) || skipProviders.has(key)) return false;
+    if (isProviderCoolingDown(key)) return false;
+    if (!supportsSynchronousTeamChat(model)) return false;
+    if (!model.parameters.includes("tools")) return false;
+    if (options.vision && !model.vision) return false;
+    if (options.pdf && !model.pdf) return false;
+    if (options.structured && !model.structured) return false;
+    return true;
+  };
+
+  const candidates = pool.filter(eligible);
+  const picked =
+    firstEligibleConnected(candidates, connected, () => true, skipIds) ||
+    candidates[0];
+  if (!picked) return undefined;
+  return {
+    ...picked,
+    tier: teamModelTier(picked),
+    selectionReason: modelFallbackNotice(
+      publicModelLabel(picked),
+      "原渠道额度不足，已跨渠道自动切换",
     ),
   };
 }

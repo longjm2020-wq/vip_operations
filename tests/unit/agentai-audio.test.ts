@@ -252,412 +252,76 @@ afterAll(async () => {
   await fixture.db?.close();
 });
 const error = (code: string) => ({ response: { error: { code } } });
+const insertCompletedTask = async (
+  c: Context,
+  outputUrl = "https://audio.real-cdn.net/result.mp3",
+) => {
+  const id = randomUUID();
+  await fixture.db!.query(
+    `INSERT INTO public.agentai_audio_tasks
+    (id,actor_id,request_id,request_hash,settings_version,credential_encrypted,kind,model,name,status,characters,output_url)
+    VALUES ($1::uuid,$2::bigint,$3::uuid,$4,1,$5,'speech','doubao-tts-2.0','豆包语音合成','completed',6,$6)`,
+    [id, c.actor.id, randomUUID(), id, encryptSecret(key), outputUrl],
+  );
+  return { id };
+};
 
-it("quotes and resumes only a creator's own cloned voice under the saved spending limit", async () => {
+it("disables AgentAI audio models without issuing external requests and returns empty commerce cloned voices", async () => {
   const c = admin();
-  c.actor.permissions = ["aigc.use"];
-  c.actor.roleCodes = [];
+  c.actor.permissions = ["aigc.use", "analytics.manage"];
   const fingerprint = createHash("sha256").update(key).digest("hex");
   await fixture.db!.query(
     `INSERT INTO public.agentai_audio_voices
     (id,actor_id,settings_version,name,status,credential_fingerprint)
-    VALUES ('ready-voice',7,1,'口播主播','ready',$1),('another-voice',8,1,'其他声音','ready',$1)`,
+    VALUES ('ready-voice',7,1,'口播主播','ready',$1)`,
     [fingerprint],
   );
-  expect(await commerceClonedVoices(c.actor)).toEqual([
-    { id: "ready-voice", name: "口播主播" },
-  ]);
-  const run = {
-    requestId: randomUUID(),
-    text: "真丝上衣的领口做工。",
-    voiceId: "ready-voice",
-    maxCny: 0.1,
-  };
-  await expect(
-    advanceCommerceSpeech(c, { ...run, voiceId: "another-voice" }),
-  ).rejects.toMatchObject(error("AGENTAI_VOICE_INVALID"));
-  await expect(advanceCommerceSpeech(c, run)).rejects.toMatchObject(
-    error("AGENTAI_AUDIO_LIMIT_EXCEEDED"),
+  await fixture.db!.query(
+    `INSERT INTO public.agentai_audio_tasks
+    (id,actor_id,request_id,request_hash,settings_version,credential_encrypted,kind,model,name,status,characters,created_at)
+    VALUES ($1::uuid,7,$2::uuid,'hash',1,$3,'speech','doubao-tts-2.0','历史任务','submitting',6,now()-interval '3 minutes')`,
+    [randomUUID(), randomUUID(), encryptSecret(key)],
   );
-  expect(await query("SELECT id FROM agentai_audio_tasks")).toEqual([]);
-  const approved = { ...run, maxCny: 0.2 };
-  submit = async () => json({ task_id: taskId, status: "processing" }, 202);
-  const first = await advanceCommerceSpeech(c, approved);
-  expect(first.task).toMatchObject({
-    status: "processing",
-    providerTaskId: taskId,
-  });
-  poll = {
-    id: taskId,
-    model: "speech-2.8",
-    status: "completed",
-    is_final: true,
-    output_url: "https://audio.real-cdn.net/cached/presenter.mp3",
-  };
-  const finished = await advanceCommerceSpeech(c, approved);
-  expect(finished).toMatchObject({
-    task: { id: first.task.id, status: "completed" },
-    audio: { mime: "audio/mpeg" },
-  });
-  expect(
-    calls.filter((call) => call.url.endsWith("/api/v1/model-runtime/invoke")),
-  ).toHaveLength(1);
-  expect(
-    (await query("SELECT feature_id FROM ai_model_usage")).map(
-      (row) => row.feature_id,
-    ),
-  ).toContain("agentai_speech");
-});
 
-it("quotes real parameters privately, submits once without pinning and replays the same quote without paying twice", async () => {
-  const c = admin(),
-    estimate = await estimateAgentAiAudio(c, input());
-  expect(estimate).toMatchObject({
-    characters: 6,
-    estimatedCny: 0.1,
-    maxCny: 0.15,
-    freezeCny: 0.15,
-  });
-  const saved = (await query("SELECT * FROM agentai_audio_quotes"))[0];
-  expect(saved.payload_encrypted).not.toContain("语音制作测试");
-  const estimatedBody = JSON.parse(String(calls[0].init.body));
-  expect(estimatedBody).toMatchObject({
-    model: "doubao-tts-2.0",
-    modality: "audio",
-    strategy: "balanced",
-    params: {
-      input: "语音制作测试",
-      voice: "zh_female_vv_uranus_bigtts",
-      response_format: "mp3",
-      speed: "1",
-    },
-  });
-  const request = { quoteId: estimate.quoteId, requestId: randomUUID() };
-  const first = await createAgentAiSpeech(c, request);
-  expect(first).toMatchObject({ status: "processing", providerTaskId: taskId });
-  expect(await createAgentAiSpeech(c, request)).toEqual(first);
-  expect(
-    await createAgentAiSpeech(c, { ...request, requestId: randomUUID() }),
-  ).toEqual(first);
-  const submitted = calls.filter((x) =>
-    x.url.endsWith("/api/v1/model-runtime/invoke"),
-  );
-  expect(submitted).toHaveLength(1);
-  expect(JSON.parse(String(submitted[0].init.body))).toMatchObject({
-    modality: "audio",
-    operation: "speech",
-    params: estimatedBody.params,
-    client_request_id: "xuti-audio-" + first.id,
-  });
-  expect(JSON.parse(String(submitted[0].init.body))).not.toHaveProperty(
-    "lane_id",
-  );
   const state = await readAgentAiAudio(c);
-  expect(JSON.stringify(state)).not.toContain(key);
-  expect(JSON.stringify(state)).not.toContain("语音制作测试");
-  expect(
-    (await query("SELECT payload_encrypted FROM agentai_audio_quotes"))[0]
-      .payload_encrypted,
-  ).toBe("");
-  expect(
-    (await query("SELECT count(*)::int AS count FROM ai_model_usage"))[0].count,
-  ).toBe(1);
-  const audit = (await query("SELECT entity_id,after_data FROM audit_logs"))[0];
-  expect(audit.entity_id).toBeNull();
-  expect(audit.after_data).toMatchObject({
-    taskId: first.id,
-    model: "doubao-tts-2.0",
-    characters: 6,
-  });
-});
+  expect(state.ready).toBe(false);
+  expect(state.voices).toEqual([]);
+  expect(state.tasks[0].status).toBe("uncertain");
+  expect(await commerceClonedVoices(c.actor)).toEqual([]);
 
-it("uses true terminal receipts for completion, keeps pending tasks pending and meters the final cost once", async () => {
-  const c = admin(),
-    quote = await estimateAgentAiAudio(c, input());
-  const task = await createAgentAiSpeech(c, {
-    quoteId: quote.quoteId,
-    requestId: randomUUID(),
-  });
-  poll = {
-    id: taskId,
-    model: "doubao-tts-2.0",
-    status: "completed",
-    is_final: false,
-  };
-  expect((await refreshAgentAiAudio(c, task.id)).status).toBe("processing");
-  await fixture.db!.exec("UPDATE agentai_audio_tasks SET last_polled_at=NULL");
-  poll = {
-    id: taskId,
-    model: "doubao-tts-2.0",
-    status: "completed",
-    is_final: true,
-    output_url: "https://audio.real-cdn.net/result.mp3",
-    usage: { characters: 6, cost_rmb: 0.075, cost_currency: "CNY" },
-  };
-  const completed = await refreshAgentAiAudio(c, task.id);
-  expect(completed).toMatchObject({
-    status: "completed",
-    resultHref: `/api/v1/ai-model-management/agentai/audio/tasks/${task.id}/result`,
-  });
-  expect(JSON.stringify(completed)).not.toContain("real-cdn");
-  expect(await refreshAgentAiAudio(c, task.id)).toEqual(completed);
-  const usage = await query("SELECT * FROM ai_model_usage");
-  expect(usage).toHaveLength(1);
-  expect(usage[0]).toMatchObject({
-    status: "success",
-    amount_unit: "CNY",
-    provider_request_id: taskId,
-  });
-  expect(Number(usage[0].amount)).toBe(0.075);
-  expect(Number(usage[0].input_characters)).toBe(6);
-});
-
-it("requires user ownership even for admin refresh and downloads and never imports shared-key voices", async () => {
-  const c = admin(),
-    quote = await estimateAgentAiAudio(c, input());
-  const task = await createAgentAiSpeech(c, {
-    quoteId: quote.quoteId,
-    requestId: randomUUID(),
-  });
-  expect((await readAgentAiAudio(admin("8"))).tasks).toHaveLength(0);
-  await expect(refreshAgentAiAudio(admin("8"), task.id)).rejects.toMatchObject(
-    error("NOT_FOUND"),
-  );
-  await expect(agentAiAudioResult(admin("8"), task.id)).rejects.toMatchObject(
-    error("NOT_FOUND"),
-  );
-  const before = calls.length;
-  const state = await syncAgentAiVoices(c);
-  expect(state.voices).toHaveLength(2);
-  expect(calls).toHaveLength(before);
-});
-
-it("rejects expired quotes, a changed connection and a higher fallback cost without generating", async () => {
-  const c = admin(),
-    quote = await estimateAgentAiAudio(c, input());
-  quoteResponse.max_effective_total_rmb = 0.2;
-  await expect(
-    createAgentAiSpeech(c, { quoteId: quote.quoteId, requestId: randomUUID() }),
-  ).rejects.toMatchObject(error("AGENTAI_AUDIO_PRICE_CHANGED"));
-  await fixture.db!.exec("UPDATE agentai_settings SET version=2");
-  await expect(
-    createAgentAiSpeech(c, { quoteId: quote.quoteId, requestId: randomUUID() }),
-  ).rejects.toMatchObject(error("VERSION_CONFLICT"));
-  await fixture.db!.exec(
-    "UPDATE agentai_audio_quotes SET expires_at=now()-interval '1 second'",
+  await expect(estimateAgentAiAudio(c, input())).rejects.toMatchObject(
+    error("AGENTAI_AUDIO_DISABLED"),
   );
   await expect(
-    createAgentAiSpeech(c, { quoteId: quote.quoteId, requestId: randomUUID() }),
-  ).rejects.toMatchObject(error("AGENTAI_AUDIO_QUOTE_EXPIRED"));
-  expect(
-    calls.filter((x) => x.url.endsWith("/api/v1/model-runtime/invoke")),
-  ).toHaveLength(0);
-});
-
-it("keeps uncertain submissions durable and does not resubmit or invent a zero bill", async () => {
-  const c = admin(),
-    quote = await estimateAgentAiAudio(c, input());
-  submit = async () => {
-    throw Error("socket closed with unknown provider acceptance");
-  };
-  const request = { quoteId: quote.quoteId, requestId: randomUUID() };
-  const task = await createAgentAiSpeech(c, request);
-  expect(task).toMatchObject({
-    status: "uncertain",
-    providerTaskId: null,
-    estimatedCny: 0.1,
-  });
-  expect(await createAgentAiSpeech(c, request)).toEqual(task);
-  expect(
-    calls.filter((x) => x.url.endsWith("/api/v1/model-runtime/invoke")),
-  ).toHaveLength(1);
-  expect(
-    (await query("SELECT amount FROM ai_model_usage"))[0].amount,
-  ).toBeNull();
-});
-
-it("clones with explicit current consent, a real uploaded file and an idempotency key, then exposes only the owner's ready voice", async () => {
-  const c = admin(),
-    form = {
-      requestId: randomUUID(),
-      name: "我的声音",
-      previewText: "你好",
-      consentAgreed: "true",
-      consentStatementVersion: "voice-v1",
-    };
-  const file = {
-    name: "sample.mp3",
-    content: Buffer.from("ID3some fixture audio bytes"),
-  };
-  await expect(
-    createAgentAiVoice(c, { ...form, consentAgreed: "false" }, file),
-  ).rejects.toMatchObject(error("VALIDATION_ERROR"));
+    createAgentAiSpeech(c, { quoteId: randomUUID(), requestId: randomUUID() }),
+  ).rejects.toMatchObject(error("AGENTAI_AUDIO_DISABLED"));
   await expect(
     createAgentAiVoice(
       c,
-      { ...form, consentStatementVersion: "voice-v0" },
-      file,
+      {
+        requestId: randomUUID(),
+        name: "我的声音",
+        previewText: "你好",
+        consentAgreed: "true",
+        consentStatementVersion: "voice-v1",
+      },
+      { name: "sample.mp3", content: Buffer.from("ID3fixture") },
     ),
-  ).rejects.toMatchObject(error("VALIDATION_ERROR"));
-  submit = async (url, init) => {
-    expect(url).toBe("https://agentai.token6688.com/v1/audio/voices");
-    expect(init.body).toBeInstanceOf(FormData);
-    const body = init.body as FormData;
-    expect(body.get("model")).toBe("speech-2.8");
-    expect(body.get("consent_agreed")).toBe("true");
-    expect(body.get("consent_statement_version")).toBe("voice-v1");
-    expect(body.get("file")).toBeInstanceOf(Blob);
-    expect(new Headers(init.headers).get("content-type")).toBeNull();
-    expect(new Headers(init.headers).get("idempotency-key")).toMatch(
-      /^xuti-audio-/,
-    );
-    return json(
-      { id: "omfvc_own_voice", task_id: taskId, status: "processing" },
-      202,
-    );
-  };
-  const task = await createAgentAiVoice(c, form, file);
-  expect(await createAgentAiVoice(c, form, file)).toEqual(task);
+  ).rejects.toMatchObject(error("AGENTAI_AUDIO_DISABLED"));
+  await expect(syncAgentAiVoices(c)).rejects.toMatchObject(
+    error("AGENTAI_AUDIO_DISABLED"),
+  );
   await expect(
-    createAgentAiVoice(c, { ...form, name: "另一名字" }, file),
-  ).rejects.toMatchObject(error("IDEMPOTENCY_CONFLICT"));
-  expect(calls.filter((x) => x.url.endsWith("/v1/audio/voices"))).toHaveLength(
-    1,
-  );
-  const synced = await syncAgentAiVoices(c);
-  expect(synced.voices.find((v) => v.custom)).toMatchObject({
-    id: "omfvc_own_voice",
-    name: "我的声音",
-    status: "ready",
-  });
-  expect(
-    (await readAgentAiAudio(admin("8"))).voices.some((v) => v.custom),
-  ).toBe(false);
-  expect(
-    (await query("SELECT after_data FROM audit_logs"))[0].after_data,
-  ).toMatchObject({ consentStatementVersion: "voice-v1" });
-  expect(JSON.stringify(await query("SELECT * FROM audit_logs"))).not.toContain(
-    "fixture audio",
-  );
-  poll = {
-    id: taskId,
-    model: "speech-2.8",
-    status: "completed",
-    is_final: true,
-    usage: { cost_rmb: 0.025, cost_currency: "CNY" },
-  };
-  expect((await refreshAgentAiAudio(c, task.id)).status).toBe("completed");
-  const usage = await query("SELECT * FROM ai_model_usage");
-  expect(usage).toHaveLength(1);
-  expect(usage[0]).toMatchObject({
-    provider_request_id: taskId,
-    feature_id: "agentai_voice_clone",
-    amount_unit: "CNY",
-    input_tokens: null,
-    input_characters: null,
-  });
-  expect(Number(usage[0].amount)).toBe(0.025);
-});
-
-it("does not finalize a model mismatch or a result still transferring to CDN", async () => {
-  const c = admin(),
-    quote = await estimateAgentAiAudio(c, input());
-  const task = await createAgentAiSpeech(c, {
-    quoteId: quote.quoteId,
-    requestId: randomUUID(),
-  });
-  poll = {
-    id: taskId,
-    model: "speech-2.8",
-    status: "completed",
-    is_final: true,
-    output_url: "https://audio.real-cdn.net/result.mp3",
-  };
-  await expect(refreshAgentAiAudio(c, task.id)).rejects.toMatchObject(
-    error("AGENTAI_AUDIO_MODEL_MISMATCH"),
-  );
-  await fixture.db!.exec("UPDATE agentai_audio_tasks SET last_polled_at=NULL");
-  poll.model = "doubao-tts-2.0";
-  poll.cdn_pending = true;
-  expect((await refreshAgentAiAudio(c, task.id)).status).toBe("processing");
-  expect(
-    (await query("SELECT amount FROM ai_model_usage"))[0].amount,
-  ).toBeNull();
-});
-
-it("retains a paid cloned voice after saving the same credential but isolates a different credential", async () => {
-  const c = admin();
-  submit = async () =>
-    json({ id: "omfvc_own_voice", task_id: taskId, status: "processing" }, 202);
-  await createAgentAiVoice(
-    c,
-    {
+    advanceCommerceSpeech(c, {
       requestId: randomUUID(),
-      name: "保留音色",
-      consentAgreed: "true",
-      consentStatementVersion: "voice-v1",
-    },
-    { name: "sample.mp3", content: Buffer.from("ID3valid fixture") },
-  );
-  await syncAgentAiVoices(c);
-  await fixture.db!.query(
-    "UPDATE agentai_settings SET version=2,api_key_encrypted=$1",
-    [encryptSecret(key)],
-  );
-  const kept = await readAgentAiAudio(c);
-  expect(kept.voices.find((v) => v.custom)).toMatchObject({
-    id: "omfvc_own_voice",
-    status: "ready",
-  });
-  expect(JSON.stringify(kept)).not.toContain("credential_fingerprint");
-  await expect(
-    estimateAgentAiAudio(c, {
-      ...input("speech-2.8"),
-      voice: "omfvc_own_voice",
+      text: "测试",
+      voiceId: "ready-voice",
     }),
-  ).resolves.toMatchObject({ model: "speech-2.8" });
-  await fixture.db!.query(
-    "UPDATE agentai_settings SET version=3,api_key_encrypted=$1",
-    [encryptSecret("different-fixture-key-not-real")],
-  );
-  expect((await readAgentAiAudio(c)).voices.some((v) => v.custom)).toBe(false);
-  await expect(
-    estimateAgentAiAudio(c, {
-      ...input("speech-2.8"),
-      voice: "omfvc_own_voice",
-    }),
-  ).rejects.toMatchObject(error("AGENTAI_VOICE_INVALID"));
+  ).rejects.toMatchObject(error("AGENTAI_AUDIO_DISABLED"));
+  expect(calls).toHaveLength(0);
 });
 
-it("recovers a server-interrupted submission as uncertain while preserving its idempotency record", async () => {
-  const c = admin(),
-    quote = await estimateAgentAiAudio(c, input());
-  const request = { quoteId: quote.quoteId, requestId: randomUUID() };
-  const task = await createAgentAiSpeech(c, request);
-  await fixture.db!.exec(
-    "UPDATE agentai_audio_tasks SET status='submitting',provider_task_id=NULL,created_at=now()-interval '3 minutes'",
-  );
-  expect((await readAgentAiAudio(c)).tasks[0].status).toBe("uncertain");
-  expect((await createAgentAiSpeech(c, request)).id).toBe(task.id);
-  expect(
-    calls.filter((x) => x.url.endsWith("/api/v1/model-runtime/invoke")),
-  ).toHaveLength(1);
-});
-
-it("rejects unavailable models, unknown voices, forged sample formats and unsafe output URLs before use", async () => {
-  const c = admin();
-  await expect(
-    estimateAgentAiAudio(c, { ...input(), model: "gpt-4o-mini-tts" }),
-  ).rejects.toMatchObject(error("VALIDATION_ERROR"));
-  await expect(
-    estimateAgentAiAudio(c, { ...input(), voice: "omfvc_someone_else" }),
-  ).rejects.toMatchObject(error("AGENTAI_VOICE_INVALID"));
-  await expect(
-    estimateAgentAiAudio(c, {
-      ...input("speech-2.8"),
-      voice: "omfvc_someone_else",
-    }),
-  ).rejects.toMatchObject(error("AGENTAI_VOICE_INVALID"));
+it("rejects forged sample formats and unsafe output URLs before use", async () => {
   expect(() =>
     inspectVoiceSample("sample.wav", Buffer.from("ID3wrong file")),
   ).toThrow();
@@ -704,15 +368,7 @@ it("uses the fixed 2.8 version and rejects an unsupported MMX format", () => {
 
 it("pins public DNS addresses when proxying audio and rejects private DNS and redirects without exposing credentials", async () => {
   const c = admin(),
-    quote = await estimateAgentAiAudio(c, input());
-  const task = await createAgentAiSpeech(c, {
-    quoteId: quote.quoteId,
-    requestId: randomUUID(),
-  });
-  await fixture.db!.query(
-    "UPDATE agentai_audio_tasks SET status='completed',output_url='https://audio.real-cdn.net/result.mp3' WHERE id=$1",
-    [task.id],
-  );
+    task = await insertCompletedTask(c);
   fixture.address = "127.0.0.1";
   await expect(agentAiAudioResult(c, task.id)).rejects.toMatchObject(
     error("AGENTAI_AUDIO_DOWNLOAD_FAILED"),
@@ -814,15 +470,10 @@ it("shares one total deadline across a delayed redirect and a hanging final resp
 
 it("logs only task identifier and safe error code/phase when an authorized result cannot be downloaded", async () => {
   const c = admin(),
-    quote = await estimateAgentAiAudio(c, input());
-  const task = await createAgentAiSpeech(c, {
-    quoteId: quote.quoteId,
-    requestId: randomUUID(),
-  });
-  await fixture.db!.query(
-    "UPDATE agentai_audio_tasks SET status='completed',output_url='https://audio.real-cdn.net/result.mp3?token=private-fixture-token' WHERE id=$1",
-    [task.id],
-  );
+    task = await insertCompletedTask(
+      c,
+      "https://audio.real-cdn.net/result.mp3?token=private-fixture-token",
+    );
   const log = vi.spyOn(console, "warn").mockImplementation(() => {});
   fixture.address = "127.0.0.1";
   await expect(agentAiAudioResult(c, task.id)).rejects.toMatchObject(

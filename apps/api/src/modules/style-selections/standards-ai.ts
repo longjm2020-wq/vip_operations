@@ -1,15 +1,15 @@
-import { resolveFeatureModel, matchesAgentModel, type AgentInternalModel } from "../workspace/agent-models.js";
-import { aiFetch } from "../../ai-metering.js";
+import { resolveFeatureModel, type AgentInternalModel } from "../workspace/agent-models.js";
+import { executeChatWithQuotaFallback, hasAnyReadyChatChannel, matchesRoutedModel } from "../../ai-quota-router.js";
+import { parseJsonContent } from "../../ai-quota-cooldown.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { db, one, rows, type Row, type Tx } from "../../../../../packages/database/src/index.js";
+import { db, rows, type Row, type Tx } from "../../../../../packages/database/src/index.js";
 import { selectionScope } from "../../../../../packages/database/src/selection-scope.js";
 import { selectionFieldSchema, type SelectionField } from "../../../../../packages/contracts/src/selection-layout.js";
 import { fieldTextLengthError, splitChoiceValues } from "../../../../../packages/contracts/src/selection-field-validation.js";
 import { selectionStandardsAIApplySchema, selectionStandardsAIGenerateSchema, selectionStandardsAIModeSchema, standardsFieldKind, standardsTargetEligible, type SelectionStandardsAIPreview } from "../../../../../packages/contracts/src/selection-standards-ai.js";
 import { command, fail, parse, requirePermission, type Context } from "../../core.js";
-import { COMPASS_AI_ENDPOINT } from "../analytics/ai.js";
-import { decryptSecret, encryptionReady } from "../analytics/secrets.js";
+import { encryptionReady } from "../analytics/secrets.js";
 import * as protection from "./protection.js";
 import { isArchive } from "./archive.js";
 import { persist } from "./service.js";
@@ -20,15 +20,14 @@ import { normalizeStandard, verifyStandard, type StandardVerification } from "./
 const scopeKey = () => selectionScope.getStore() || "default";
 const cell = (row: Row, key: string) => key.startsWith("custom:") ? row.extraFields?.[key] : row[key];
 const active = new Set<string>();
-const ready = (settings?: Row) => encryptionReady() && !!settings?.enabled && !!settings.api_key_encrypted && !!settings.verified_at;
 async function requireArchive(c: Context) {
   requirePermission(c.actor, "selection.manage");
   if (!await db.$transaction(tx => isArchive(tx))) fail("FORBIDDEN", "请在商品档案中使用 AI 安全类别与执行标准适配", 403);
 }
 export async function standardsAIStatus(c: Context) {
   await requireArchive(c);
-  const settings = await one(db, "SELECT enabled,api_key_encrypted,verified_at FROM public.compass_ai_settings WHERE id=1");
-  return { ready: ready(settings), message: ready(settings) ? "AI 适配已就绪" : "请超级管理员在系统设置 → AI 模型管理中启用并验证模型后使用" };
+  const ok = await hasAnyReadyChatChannel();
+  return { ready: ok, message: ok ? "AI 适配已就绪" : "请超级管理员在系统设置 → AI 模型管理中启用并验证模型后使用" };
 }
 const descriptorLabels = /^(?:三级类目|三级分类|品类|商品类目|成分|材质|材质成分|面料|主面料|里料|填充物|配料|长标题|短标题|商品名称|适用年龄|适用人群|穿着方式|织造方式|工艺|产品卖点|商品卖点)$/u;
 type Fact = { key: string; label: string; value: string };
@@ -110,37 +109,39 @@ const responseSchema = z.object({ rows: z.array(z.object({
   id: z.string(), values: z.array(z.object({ key: z.string(), value: z.string().trim().max(100), reason: z.string().trim().min(1).max(600), checks: z.array(z.string().trim().min(1).max(300)).max(6), evidence: z.array(z.string().max(100)).max(10) }).strict()).max(2),
   warnings: z.array(z.string().max(600)).max(6),
 }).strict()).max(5) }).strict();
-async function callModel(selected: AgentInternalModel, settings: Row, products: Row[]) {
+async function callModel(selected: AgentInternalModel, products: Row[]) {
   const content: Row[] = [{ type: "text", text: JSON.stringify({ asOf: new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
     products: products.map(({ pictures, ...product }) => ({ ...product, imageInputs: pictures.map((image: Row) => image.id) })) }) }];
   for (const product of products) for (const image of product.pictures) content.push({ type: "text", text: `本款ID ${product.id}，图片依据 ${image.id}（商品图）` }, { type: "image_url", image_url: { url: image.data, detail: "high" } });
-  const response = await aiFetch("product_standards", COMPASS_AI_ENDPOINT, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(90000),
-    headers: { Authorization: "Bearer " + decryptSecret(settings.api_key_encrypted), "Content-Type": "application/json" },
-    body: JSON.stringify({ model: selected.actual, stream: false, max_tokens: 7000, ...(selected.parameters.includes("reasoning") ? { reasoning: { effort: selected.reasoningEffort ?? "low" } } : {}), provider: { require_parameters: true, data_collection: "deny" },
-      messages: [{ role: "system", content: standardsSystemPrompt }, { role: "user", content }],
-      response_format: { type: "json_schema", json_schema: { name: "product_standards", strict: true, schema: {
-        type: "object", additionalProperties: false, required: ["rows"], properties: { rows: { type: "array", items: {
-          type: "object", additionalProperties: false, required: ["id", "values", "warnings"], properties: {
-            id: { type: "string" }, warnings: { type: "array", items: { type: "string" } }, values: { type: "array", items: {
-              type: "object", additionalProperties: false, required: ["key", "value", "reason", "checks", "evidence"], properties: {
-                key: { type: "string" }, value: { type: "string" }, reason: { type: "string" }, checks: { type: "array", items: { type: "string" } }, evidence: { type: "array", items: { type: "string" } },
-              },
-            } },
-          },
-        } } },
+  const needsVision = products.some(product => Array.isArray(product.pictures) && product.pictures.length > 0);
+  const routed = await executeChatWithQuotaFallback({
+    feature: "product_standards",
+    preferredModel: selected,
+    needsVision,
+    needsStructured: true,
+    maxTokens: 7000,
+    timeoutMs: 90000,
+    messages: [{ role: "system", content: standardsSystemPrompt }, { role: "user", content }],
+    responseFormat: { type: "json_schema", json_schema: { name: "product_standards", strict: true, schema: {
+      type: "object", additionalProperties: false, required: ["rows"], properties: { rows: { type: "array", items: {
+        type: "object", additionalProperties: false, required: ["id", "values", "warnings"], properties: {
+          id: { type: "string" }, warnings: { type: "array", items: { type: "string" } }, values: { type: "array", items: {
+            type: "object", additionalProperties: false, required: ["key", "value", "reason", "checks", "evidence"], properties: {
+              key: { type: "string" }, value: { type: "string" }, reason: { type: "string" }, checks: { type: "array", items: { type: "string" } }, evidence: { type: "array", items: { type: "string" } },
+            },
+          } },
+        },
       } } },
-    }),
+    } } },
+    validateResponse: (payload, candidate) => {
+      const choice = payload.choices?.[0];
+      return matchesRoutedModel(candidate, payload.model) && !!payload.id && choice?.finish_reason === "stop" && !choice?.message?.refusal && typeof choice?.message?.content === "string";
+    },
   });
-  if (!response.ok) { await response.body?.cancel(); fail("AI_PROVIDER_ERROR", response.status === 402 ? "AI 余额不足，请联系管理员" : response.status === 429 ? "AI 请求过于频繁，请稍后重试" : "AI 服务暂不可用，请检查模型设置后重试", 502); }
-  const text = await response.text();
-  if (text.length > 200000) fail("AI_RESPONSE_INVALID", "AI 返回内容过大，未采用此结果", 502);
-  let payload: Row;
-  try { payload = JSON.parse(text); } catch { fail("AI_RESPONSE_INVALID", "AI 返回格式错误", 502); }
-  const choice = payload.choices?.[0];
-  if (!matchesAgentModel(selected, payload.model) || !payload.id || choice?.finish_reason !== "stop" || choice?.message?.refusal || typeof choice?.message?.content !== "string") fail("AI_RESPONSE_INVALID", "AI 返回不完整，未采用此结果", 502);
-  let result: unknown;
-  try { result = JSON.parse(choice.message.content); } catch { fail("AI_RESPONSE_INVALID", "AI 适配格式错误", 502); }
+  const choice = routed.payload.choices?.[0];
+  if (!matchesRoutedModel(routed.candidate, routed.payload.model) || !routed.payload.id || choice?.finish_reason !== "stop" || choice?.message?.refusal || typeof choice?.message?.content !== "string") fail("AI_RESPONSE_INVALID", "AI 返回不完整，未采用此结果", 502);
+  const result = parseJsonContent(choice.message.content);
+  if (!result) fail("AI_RESPONSE_INVALID", "AI 适配格式错误", 502);
   const parsed = responseSchema.safeParse(result);
   if (!parsed.success || parsed.data.rows.length !== products.length || new Set(parsed.data.rows.map(row => row.id)).size !== products.length) fail("AI_RESPONSE_INVALID", "AI 返回款式不完整或重复", 502);
   for (const row of parsed.data.rows) {
@@ -148,7 +149,7 @@ async function callModel(selected: AgentInternalModel, settings: Row, products: 
     if (!product || row.values.length !== product.targets.length || new Set(row.values.map(value => value.key)).size !== row.values.length || row.values.some(value => !product.targets.some((target: Row) => target.key === value.key)))
       fail("AI_RESPONSE_INVALID", "AI 返回了未请求、重复或缺失的字段", 502);
   }
-  return parsed.data.rows;
+  return { rows: parsed.data.rows, modelId: routed.candidate.modelId, switchedFrom: routed.switchedFrom };
 }
 
 export async function generateStandards(c: Context, input: unknown): Promise<SelectionStandardsAIPreview> {
@@ -158,8 +159,7 @@ export async function generateStandards(c: Context, input: unknown): Promise<Sel
   active.add(caller);
   try {
     const selected = await resolveFeatureModel("product_standards");
-    const settings = await one(db, "SELECT enabled,api_key_encrypted,verified_at FROM public.compass_ai_settings WHERE id=1");
-    if (!ready(settings)) fail("AI_NOT_READY", "请超级管理员先启用并验证 AI 模型", 503);
+    if (!(await hasAnyReadyChatChannel())) fail("AI_NOT_READY", "请超级管理员先启用并验证 AI 模型", 503);
     const initial = await snapshot(c, body.rowIds, body.targetKeys), products: Row[] = [];
     for (const row of initial.projected) {
       const raw = initial.raw.find(value => String(value.id) === String(row.id))!;
@@ -192,7 +192,18 @@ export async function generateStandards(c: Context, input: unknown): Promise<Sel
     await unchanged();
     const withFacts = products.filter(product => product.facts.length || product.pictures.length);
     let generated: z.infer<typeof responseSchema>["rows"] = [];
-    try { if (withFacts.length) generated = await callModel(selected, settings!, withFacts); }
+    let activeModelId = selected.actual;
+    let routeNotice = "";
+    try {
+      if (withFacts.length) {
+        const called = await callModel(selected, withFacts);
+        generated = called.rows;
+        activeModelId = called.modelId;
+        if (called.switchedFrom) {
+          routeNotice = `${called.switchedFrom.reason}，已自动切换到 ${called.modelId} 适配。`;
+        }
+      }
+    }
     catch (error) { if ((error as { getStatus?: unknown }).getStatus) throw error; fail("AI_PROVIDER_ERROR", "AI 适配请求未完成，请稍后重试；本次没有填入资料", 502); }
     const verified = new Map<string, StandardVerification>();
     const proposals = [...new Map(generated.flatMap(row => row.values.filter(value => value.value).map(value => {
@@ -242,8 +253,11 @@ export async function generateStandards(c: Context, input: unknown): Promise<Sel
       return { id: row.id, expectedUpdatedAt: String(source.updatedAt), fingerprint: fingerprint(source, initial.fields), values: row.values.filter(value => value.value).map(({ key, value }) => ({ key, value })) };
     });
     return { planToken: signPlan({ actor: c.actor.id, scope: scopeKey(), mode: body.mode, expires, nonce: randomUUID(), policy: initial.digest, catalog: standardsPolicyVersion, rows: signedRows }),
-      expiresAt: new Date(expires).toISOString(), model: selected.actual, catalogCheckedAt: standardsPolicyVersion, rows: result,
-      warnings: products.length === body.rowIds.length ? [] : [`跳过 ${body.rowIds.length - products.length} 款：无可处理的目标、未填写款号或没有编辑权限`] };
+      expiresAt: new Date(expires).toISOString(), model: activeModelId, catalogCheckedAt: standardsPolicyVersion, rows: result,
+      warnings: [
+        ...(routeNotice ? [routeNotice] : []),
+        ...(products.length === body.rowIds.length ? [] : [`跳过 ${body.rowIds.length - products.length} 款：无可处理的目标、未填写款号或没有编辑权限`]),
+      ] };
   } finally { active.delete(caller); }
 }
 

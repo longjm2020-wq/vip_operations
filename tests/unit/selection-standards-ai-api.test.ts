@@ -35,6 +35,7 @@ vi.mock("../../apps/api/src/modules/style-selections/title-ai-images.js", () => 
   fixture.images.push(url); return url.includes("broken") ? null : "data:image/jpeg;base64,cHJvdGVjdGVk";
 } }));
 import { applyStandards, generateStandards, readStandardsPlan, standardsAIStatus, standardsSource } from "../../apps/api/src/modules/style-selections/standards-ai.js";
+import { clearProviderQuotaCooldown } from "../../apps/api/src/ai-quota-cooldown.js";
 import { verifyStandard } from "../../apps/api/src/modules/style-selections/standards-verification.js";
 import { encryptSecret } from "../../apps/api/src/modules/analytics/secrets.js";
 const safety = "custom:safety", standard = "custom:standard", title = "custom:title", category = "custom:product:categoryId";
@@ -70,6 +71,7 @@ beforeAll(async () => {
   await installSelectionContentCreatedTimeSchema(fixture.database);
 }, 30000);
 beforeEach(async () => {
+  clearProviderQuotaCooldown();
   vi.stubEnv("COMPASS_MAIL_KEY", "a".repeat(64)); fixture.archive = true; fixture.images = []; fixture.verificationUnavailable = false; calls = 0; payload = {}; vi.mocked(verifyStandard).mockClear();
   handler = products => ({ rows: products.map(product => ({ id: product.id, values: product.targets.map((target: Row) => ({ key: target.key,
     value: target.key === safety ? "GB 18401-2010 C类" : "FZ/T 81007-2022", reason: "本款成人非贴身梭织夹克，无填充", checks: [], evidence: ["material", category, title] })), warnings: [] })) });
@@ -271,5 +273,39 @@ describe("AI standard adaptation", () => {
     fixture.verificationUnavailable = true;
     await expect(applyStandards(actor(), applyInput(ready))).rejects.toMatchObject({ status: 409 });
     expect(await read("SELECT * FROM audit_logs")).toHaveLength(0);
+  });
+  it("automatically routes to another ready provider when OpenRouter returns 402", async () => {
+    clearProviderQuotaCooldown();
+    await fixture.database!.exec("DELETE FROM ai_relay_stations;");
+    await fixture.database!.query(
+      `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
+       VALUES ('33333333-3333-4333-8333-333333333333','备用中转站','https://1.1.1.1/v1',true,$1,$2::jsonb,$3::jsonb)`,
+      [
+        encryptSecret("relay-standards-key"),
+        JSON.stringify([{ model: "relay-standards-model", name: "Relay Standards", category: "chat", available: true, vision: true, structured: true }]),
+        JSON.stringify({ "relay-standards-model": { verifiedAt: new Date().toISOString() } }),
+      ],
+    );
+    const row = await style("STD-402");
+    const routeCalls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+      routeCalls.push(url);
+      if (url.includes("openrouter.ai")) {
+        return new Response(JSON.stringify({ error: { message: "Insufficient credits" } }), { status: 402 });
+      }
+      const body = JSON.parse(String(init.body || "{}"));
+      const data = JSON.parse(body.messages[1].content[0].text);
+      return new Response(JSON.stringify({
+        id: "relay-std-resp",
+        model: body.model,
+        choices: [{ finish_reason: "stop", message: { content: JSON.stringify(handler(data.products)) } }],
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+    const preview = await generateStandards(actor(), input([String(row.id)]));
+    expect(preview.model).toBe("relay-standards-model");
+    expect(preview.rows[0].values[0].value).toBe("GB 18401-2010 C类");
+    expect(preview.warnings.some(w => w.includes("自动切换"))).toBe(true);
+    expect(routeCalls[0]).toContain("openrouter.ai");
+    expect(routeCalls[1]).toContain("1.1.1.1/v1/chat/completions");
   });
 });

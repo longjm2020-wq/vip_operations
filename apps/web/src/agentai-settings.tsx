@@ -4,7 +4,6 @@ import {
   App,
   Button,
   Card,
-  Drawer,
   Input,
   Select,
   Space,
@@ -26,7 +25,6 @@ import type {
 import { api } from "./api";
 import { QueryState } from "./shared";
 import { AgentAiPrice, AgentAiPriceChannels } from "./agentai-pricing";
-import { AgentAiAudio } from "./agentai-audio";
 
 export function AgentAiSettings({
   saved,
@@ -114,10 +112,6 @@ function Connection({
   const [busy, setBusy] = useState("");
   const [search, setSearch] = useState("");
   const [type, setType] = useState("all");
-  const [audioOpen, setAudioOpen] = useState(initialAudio);
-  const [audioModel, setAudioModel] = useState<"speech-2.8" | "doubao-tts-2.0">(
-    "speech-2.8",
-  );
   const run = async (
     name: string,
     operation: () => Promise<unknown>,
@@ -182,7 +176,6 @@ function Connection({
     chat: "聊天",
     image: "图片",
     video: "视频",
-    audio: "音频",
   };
   return (
     <Space direction="vertical" size="small" style={{ width: "100%" }}>
@@ -310,12 +303,6 @@ function Connection({
             >
               同步价格
             </Button>
-            <Button
-              disabled={!ready || !value.verifiedAt || !!busy}
-              onClick={() => setAudioOpen(true)}
-            >
-              语音制作
-            </Button>
             {value.apiKeyConfigured && (
               <Button
                 danger
@@ -335,8 +322,16 @@ function Connection({
           {value.pricesErrorNote && (
             <Alert type="warning" showIcon message={value.pricesErrorNote} />
           )}
+          {initialAudio && (
+            <Alert
+              type="info"
+              showIcon
+              message="AgentAI 音频模型已停用（费用过高，不再接入）"
+              description="如需语音合成或音色复刻，请前往阿里云百炼语音配置。"
+            />
+          )}
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            内置 20 个精选参考型号，同步后自动扩展可用聊天 / 图片 / 视频模型（音频限定已适配型号）；密钥仅在服务器加密保存，按账号实付价展示并缓存至少 5 分钟 · 价格同步：
+            同步后自动扩展可用聊天 / 图片 / 视频模型（音频模型因费用过高已停用，不接入）；密钥仅在服务器加密保存，按账号实付价展示并缓存至少 5 分钟 · 价格同步：
             {value.pricesAt
               ? new Date(value.pricesAt).toLocaleString("zh-CN")
               : "尚未同步"}
@@ -371,7 +366,7 @@ function Connection({
           />
         </Space>
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          目录列出不代表模型已验证；音频制作独立提供，不替代实时通话设置
+          目录列出不代表模型已验证；AgentAI 音频模型已停用不接入
         </Typography.Text>
       </Space>
       <Table<AgentAiModel>
@@ -458,38 +453,12 @@ function Connection({
                 </Space>
               ) : (
                 <Typography.Text type="secondary">
-                  {m.type === "audio" ? (
-                    <Button
-                      size="small"
-                      disabled={!ready || !value.verifiedAt || !m.available}
-                      onClick={() => {
-                        setAudioModel(
-                          m.model === "doubao-tts-2.0"
-                            ? "doubao-tts-2.0"
-                            : "speech-2.8",
-                        );
-                        setAudioOpen(true);
-                      }}
-                    >
-                      语音制作
-                    </Button>
-                  ) : (
-                    "在 AIGC 中按兼容能力选择；以实际任务结果为准"
-                  )}
+                  在 AIGC 中按兼容能力选择；以实际任务结果为准
                 </Typography.Text>
               ),
           },
         ]}
       />
-      <Drawer
-        title="语音制作"
-        open={audioOpen}
-        onClose={() => setAudioOpen(false)}
-        size={760}
-        destroyOnHidden
-      >
-        {audioOpen && <AgentAiAudio initialModel={audioModel} />}
-      </Drawer>
     </Space>
   );
 }

@@ -9,6 +9,7 @@ import { maxAssetBytes } from "./persistence.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { aiFetch, recordAiReceipt } from "../../ai-metering.js";
+import { executeChatWithQuotaFallback } from "../../ai-quota-router.js";
 import { featureModelRef } from "../../ai-model-routing.js";
 import { isAllowedAgentAiModel } from "../../../../../packages/contracts/src/agentai-policy.js";
 import {
@@ -368,6 +369,40 @@ export async function engineConfig() {
   return {
     aiFetch,
     recordAiReceipt,
+    compileQuotaFallback: async (
+      instructions: string,
+      imageItems: Array<{ label: string; dataUrl: string }>,
+      maxOutputTokens = 10000,
+    ) => {
+      const content: Array<Record<string, unknown>> = [
+        { type: "text", text: instructions },
+      ];
+      for (const item of imageItems) {
+        content.push({ type: "text", text: `以下是 ${item.label}。` });
+        content.push({
+          type: "image_url",
+          image_url: { url: item.dataUrl, detail: "high" },
+        });
+      }
+      const routed = await executeChatWithQuotaFallback({
+        feature: "aigc_compile",
+        needsVision: imageItems.length > 0,
+        maxTokens: maxOutputTokens,
+        timeoutMs: 300_000,
+        allowProviders: new Set(["agentai", "relay", "bailian", "openrouter"]),
+        messages: [{ role: "user", content }],
+      });
+      const text = String(
+        routed.payload.choices?.[0]?.message?.content || "",
+      );
+      return {
+        id: String(routed.payload.id || `quota-fallback-${Date.now()}`),
+        status: "completed",
+        model: routed.candidate.modelId,
+        output_text: text,
+        usage: routed.payload.usage || undefined,
+      };
+    },
     aiConfigurationUpdatedAt: new Date(
       Math.max(
         ...[setting.updated_at, agentai?.updated_at, agentai?.catalog_at]

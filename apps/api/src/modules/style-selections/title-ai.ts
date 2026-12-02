@@ -1,15 +1,15 @@
-import { resolveFeatureModel, matchesAgentModel, type AgentInternalModel } from "../workspace/agent-models.js";
-import { aiFetch } from "../../ai-metering.js";
+import { resolveFeatureModel, type AgentInternalModel } from "../workspace/agent-models.js";
+import { executeChatWithQuotaFallback, hasAnyReadyChatChannel, matchesRoutedModel } from "../../ai-quota-router.js";
+import { parseJsonContent } from "../../ai-quota-cooldown.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { db, one, rows, type Row, type Tx } from "../../../../../packages/database/src/index.js";
+import { db, rows, type Row, type Tx } from "../../../../../packages/database/src/index.js";
 import { selectionScope } from "../../../../../packages/database/src/selection-scope.js";
 import { selectionFieldSchema, type SelectionField } from "../../../../../packages/contracts/src/selection-layout.js";
 import { splitChoiceValues } from "../../../../../packages/contracts/src/selection-field-validation.js";
 import { selectionTitleAIApplySchema, selectionTitleAIGenerateSchema, selectionTitleAIModeSchema, selectionTitleTargetEligible, selectionTitleWordingIssue, type SelectionTitleAIPreview, type SelectionTitleAIStatus, type SelectionTitleAIRow, type SelectionTitleAISkippedRow } from "../../../../../packages/contracts/src/selection-title-ai.js";
 import { command, fail, parse, requirePermission, type Context } from "../../core.js";
-import { COMPASS_AI_ENDPOINT } from "../analytics/ai.js";
-import { decryptSecret, encryptionReady } from "../analytics/secrets.js";
+import { encryptionReady } from "../analytics/secrets.js";
 import * as protection from "./protection.js";
 import { persist } from "./service.js";
 import { isArchive } from "./archive.js";
@@ -23,11 +23,9 @@ const blank = (value: unknown) => !String(value ?? "").trim();
 const cell = (row: Row, key: string) => key.startsWith("custom:") ? row.extraFields?.[key] : row[key];
 const active = new Set<string>();
 let activeRequests = 0;
-const verifiedSettings = (settings?: Row) => encryptionReady() && !!settings?.enabled && !!settings.api_key_encrypted && !!settings.verified_at;
 export async function titleAIStatus(c: Context): Promise<SelectionTitleAIStatus> {
   requirePermission(c.actor, "selection.manage");
-  const settings = await one(db, "SELECT enabled,api_key_encrypted,verified_at FROM public.compass_ai_settings WHERE id=1");
-  return verifiedSettings(settings) ? { ready: true, message: "AI 商品标题已就绪" } : { ready: false, message: "请超级管理员在系统设置 → AI 模型管理中启用 AI 并保存并验证模型后使用" };
+  return (await hasAnyReadyChatChannel()) ? { ready: true, message: "AI 商品标题已就绪" } : { ready: false, message: "请超级管理员在系统设置 → AI 模型管理中启用 AI 并保存并验证模型后使用" };
 }
 type SignedRow = { id: string; expectedUpdatedAt: string; keys: string[]; fingerprint: string; visual: boolean; poeticName?: string };
 const planSchema = z.object({ actor: z.string(), scope: z.string(), mode: selectionTitleAIModeSchema.optional(), expires: z.number(), nonce: z.string().uuid(), policy: z.string(), rows: z.array(z.object({ id: z.string(), expectedUpdatedAt: z.string(), keys: z.array(z.string()).max(2), fingerprint: z.string(), visual: z.boolean(), poeticName: z.string().max(4).optional() }).strict()).max(10) }).strict();
@@ -143,36 +141,40 @@ export function parseTitleAIResponse(content: unknown, expected: { id: string; k
   }
   return { candidates, skippedRows };
 }
-async function callTitleModel(selected: AgentInternalModel, settings: Row, products: Row[], examples: Row[], preferences: unknown, namingContext: unknown) {
+async function callTitleModel(selected: AgentInternalModel, products: Row[], examples: Row[], preferences: unknown, namingContext: unknown) {
   const content: Row[] = [{ type: "text", text: JSON.stringify({ products: products.map(({ pictures: _pictures, ...product }) => product), styleExamples: examples, preferences, namingContext }) }];
   for (const product of products) for (const [index, image] of product.pictures.entries()) {
     content.push({ type: "text", text: `以下是商品 ID ${product.id} 的第 ${index + 1} 张图片；只分析这件产品的可见设计。` }, { type: "image_url", image_url: { url: image, detail: "low" } });
   }
-  const response = await aiFetch("product_titles", COMPASS_AI_ENDPOINT, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(90000),
-    headers: { Authorization: "Bearer " + decryptSecret(settings.api_key_encrypted), "Content-Type": "application/json" },
-    body: JSON.stringify({ model: selected.actual, stream: false, max_tokens: 8000, ...(selected.parameters.includes("reasoning") ? { reasoning: { effort: selected.reasoningEffort ?? "low" } } : {}), provider: { require_parameters: true, data_collection: "deny" },
-      messages: [{ role: "system", content: productTitleSystemPrompt }, { role: "user", content }],
-      response_format: { type: "json_schema", json_schema: { name: "selection_product_titles", strict: true, schema: {
-        type: "object", additionalProperties: false, required: ["rows"], properties: { rows: { type: "array", items: {
-          type: "object", additionalProperties: false, required: ["id", "titles", "poeticName", "nameAlternatives", "evidence", "warnings"], properties: {
-            poeticName: { type: "string" }, nameAlternatives: { type: "array", items: { type: "string" } },
-            id: { type: "string" }, titles: { type: "array", items: { type: "object", additionalProperties: false, required: ["key", "value"], properties: { key: { type: "string" }, value: { type: "string" } } } },
-            evidence: { type: "array", items: { type: "string" } }, warnings: { type: "array", items: { type: "string" } },
-          },
-        } } },
+  const needsVision = products.some(product => Array.isArray(product.pictures) && product.pictures.length > 0);
+  const routed = await executeChatWithQuotaFallback({
+    feature: "product_titles",
+    preferredModel: selected,
+    needsVision,
+    needsStructured: true,
+    maxTokens: 8000,
+    timeoutMs: 90000,
+    messages: [{ role: "system", content: productTitleSystemPrompt }, { role: "user", content }],
+    responseFormat: { type: "json_schema", json_schema: { name: "selection_product_titles", strict: true, schema: {
+      type: "object", additionalProperties: false, required: ["rows"], properties: { rows: { type: "array", items: {
+        type: "object", additionalProperties: false, required: ["id", "titles", "poeticName", "nameAlternatives", "evidence", "warnings"], properties: {
+          poeticName: { type: "string" }, nameAlternatives: { type: "array", items: { type: "string" } },
+          id: { type: "string" }, titles: { type: "array", items: { type: "object", additionalProperties: false, required: ["key", "value"], properties: { key: { type: "string" }, value: { type: "string" } } } },
+          evidence: { type: "array", items: { type: "string" } }, warnings: { type: "array", items: { type: "string" } },
+        },
       } } },
-    }),
+    } } },
+    validateResponse: (payload, candidate) => {
+      const choice = payload.choices?.[0];
+      return matchesRoutedModel(candidate, payload.model) && !!payload.id && choice?.finish_reason === "stop" && !choice?.message?.refusal && typeof choice?.message?.content === "string";
+    },
   });
-  if (!response.ok) { await response.body?.cancel(); fail("AI_PROVIDER_ERROR", ({ 401: "AI 密钥无效，请联系管理员", 402: "AI 余额或额度不足，请联系管理员", 429: "AI 请求频率或额度超限，请稍后重试" } as Record<number, string>)[response.status] || "AI 服务暂不可用，请稍后重试", 502); }
-  const text = await response.text();
-  if (text.length > 200000) fail("AI_RESPONSE_INVALID", "AI 返回内容过大，未采用此结果", 502);
-  let payload: Row;
-  try { payload = JSON.parse(text); } catch { fail("AI_RESPONSE_INVALID", "AI 返回格式无效，未采用此结果", 502); }
-  const choice = payload.choices?.[0];
-  if (!matchesAgentModel(selected, payload.model) || !payload.id || choice?.finish_reason !== "stop" || choice?.message?.refusal || typeof choice?.message?.content !== "string")
+  const choice = routed.payload.choices?.[0];
+  if (!matchesRoutedModel(routed.candidate, routed.payload.model) || !routed.payload.id || choice?.finish_reason !== "stop" || choice?.message?.refusal || typeof choice?.message?.content !== "string")
     fail("AI_RESPONSE_INVALID", "AI 模型标识或结果不完整，未采用此结果", 502);
-  try { return JSON.parse(choice.message.content); } catch { fail("AI_RESPONSE_INVALID", "AI 标题格式无效，未采用此结果", 502); }
+  const parsed = parseJsonContent(choice.message.content);
+  if (!parsed) fail("AI_RESPONSE_INVALID", "AI 标题格式无效，未采用此结果", 502);
+  return { data: parsed, modelId: routed.candidate.modelId, switchedFrom: routed.switchedFrom };
 }
 
 export async function generateTitles(c: Context, input: unknown): Promise<SelectionTitleAIPreview> {
@@ -184,8 +186,7 @@ export async function generateTitles(c: Context, input: unknown): Promise<Select
   active.add(caller); activeRequests++;
   try {
     const selected = await resolveFeatureModel("product_titles");
-    const settings = await one(db, "SELECT enabled,api_key_encrypted,verified_at FROM public.compass_ai_settings WHERE id=1");
-    if (!verifiedSettings(settings)) fail("AI_NOT_READY", "请超级管理员先启用并测试 AI 连接", 503);
+    if (!(await hasAnyReadyChatChannel())) fail("AI_NOT_READY", "请超级管理员先启用并测试 AI 连接", 503);
     const initial = await snapshot(c, body.rowIds, body.targetKeys), products: Row[] = [], signedRows: SignedRow[] = [], skippedRows: SelectionTitleAISkippedRow[] = [];
     for (const row of initial.projected) {
       const id = String(row.id), raw = initial.raw.find(value => String(value.id) === id)!;
@@ -275,12 +276,20 @@ export async function generateTitles(c: Context, input: unknown): Promise<Select
     }
     const warnings = ["候选标题和款名需人工核对；系统未执行实时趋势、商标或侵权检索。"];
     const result: SelectionTitleAIRow[] = [];
+    let activeModelId = selected.actual;
     if (products.length) {
       const beforeProvider = await snapshot(c, body.rowIds, body.targetKeys);
       if (beforeProvider.digest !== initial.digest || signedRows.some(row => sourceFingerprint(beforeProvider.projected.find(value => String(value.id) === row.id)!, beforeProvider.fields) !== row.fingerprint))
         fail("AI_SOURCE_CHANGED", "生成前产品资料或权限已变化，请刷新后重新生成", 409);
       let response: unknown;
-      try { response = await callTitleModel(selected, settings!, products, examples, body.preferences || { usePoeticName: true, instruction: "" }, naming.context); }
+      try {
+        const called = await callTitleModel(selected, products, examples, body.preferences || { usePoeticName: true, instruction: "" }, naming.context);
+        response = called.data;
+        activeModelId = called.modelId;
+        if (called.switchedFrom) {
+          warnings.push(`${called.switchedFrom.reason}，已自动切换到 ${called.modelId} 生成。`);
+        }
+      }
       catch (error) { if ((error as { getStatus?: unknown }).getStatus) throw error; fail("AI_PROVIDER_ERROR", "AI 请求未完成，请检查网络或稍后重试；本次没有填入标题", 502); }
       const generated = parseTitleAIResponse(response, signedRows.map(row => ({ id: row.id, keys: row.keys })));
       skippedRows.push(...generated.skippedRows);
@@ -327,7 +336,7 @@ export async function generateTitles(c: Context, input: unknown): Promise<Select
     }
     const expires = Date.now() + 30 * 60_000;
     const accepted = signedRows.filter(row => result.some(candidate => candidate.id === row.id && candidate.titles.length));
-    return { planToken: signTitlePlan({ actor: c.actor.id, scope: scopeKey(), mode: body.mode, expires, nonce: randomUUID(), policy: initial.digest, rows: accepted }), expiresAt: new Date(expires).toISOString(), model: selected.actual, rows: result, warnings, skippedRows };
+    return { planToken: signTitlePlan({ actor: c.actor.id, scope: scopeKey(), mode: body.mode, expires, nonce: randomUUID(), policy: initial.digest, rows: accepted }), expiresAt: new Date(expires).toISOString(), model: activeModelId, rows: result, warnings, skippedRows };
   } finally { active.delete(caller); activeRequests--; }
 }
 

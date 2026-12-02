@@ -7,11 +7,8 @@ import type {
   StudioUser,
 } from "../../../../../packages/aigc-engine/index.mjs";
 import { fail, parse, requirePermission, type Actor } from "../../core.js";
-import {
-  advanceCommerceSpeech,
-  commerceClonedVoices,
-} from "../workspace/agentai-audio.js";
 import type { BailianCommerceVoiceModel } from "../../../../../packages/contracts/src/bailian-commerce-voice.js";
+import { hasAnyReadyChatChannel } from "../../ai-quota-router.js";
 import {
   advanceBailianCommerceSpeech,
   bailianCommerceVoiceCatalog,
@@ -119,18 +116,9 @@ async function availableVoices(studio: Studio, actor: Actor): Promise<Voice[]> {
         })),
       ]
     : [];
-  const [cloned, bailian] = await Promise.all([
-    commerceClonedVoices(actor),
-    currentBailianCommerceVoices(actor),
-  ]);
+  const bailian = await currentBailianCommerceVoices(actor);
   return [
     ...defaultVoices,
-    ...cloned.map(({ id, name }): Voice => ({
-      id: `cloned:${id}`,
-      name,
-      kind: "cloned",
-      provider: "agentai",
-    })),
     ...bailian.map(({ id, name, model }): Voice => ({
       id: `bailian:${id}`,
       name,
@@ -186,7 +174,7 @@ export async function commercePresenterOptions(studio: Studio, actor: Actor) {
         ? [presenterView(item, voice)]
         : [];
     });
-  const script = Boolean(studio.config.openrouterApiKey);
+  const script = Boolean(studio.config.openrouterApiKey) || (await hasAnyReadyChatChannel());
   const presenter = Boolean(catalog.enabled || fal);
   const hasVoice =
     fal && !catalog.enabled
@@ -604,26 +592,11 @@ export async function startCommercePresenterVideo(
       };
     audio = result.audio;
   } else if (!audio && voice.provider === "agentai") {
-    const result = await advanceCommerceSpeech(
-      { actor, requestId: runId },
-      {
-        requestId: speechRequestId(runId),
-        text: input.text,
-        voiceId: voice.id.slice("cloned:".length),
-        maxCny: input.maxSpeechCny,
-      },
+    fail(
+      "AGENTAI_AUDIO_DISABLED",
+      "AgentAI 音频模型已停用（费用过高），请改用阿里云百炼音色",
+      410,
     );
-    if (!result.audio)
-      return {
-        operationId: null,
-        status:
-          result.task.status === "processing" ||
-          result.task.status === "submitting"
-            ? "awaiting_audio"
-            : result.task.status,
-        message: result.task.errorNote || "正在合成主播配音",
-      };
-    audio = result.audio.bytes;
   }
 
   // Recheck consent after pending speech or provider I/O and before starting the presenter job.

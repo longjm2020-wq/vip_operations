@@ -18,6 +18,7 @@ import {
   publicModelLabel,
   safeConnectedModelRefs,
 } from "./model-fallback.js";
+import { isProviderCoolingDown } from "../../ai-quota-cooldown.js";
 import { agentaiModelCandidates } from "./agentai-connection.js";
 import { readBailianChatCatalogModels } from "./bailian-chat.js";
 import { relayModelCandidates } from "./smart-models.js";
@@ -346,34 +347,61 @@ export async function resolveChatModel(
   return { model: await resolveAgentModel(ref), notice: "" };
 }
 
+const modelProviderKey = (model: Pick<Model, "provider" | "stationId">) =>
+  model.provider === "relay"
+    ? `relay:${model.stationId || ""}`
+    : model.provider || "openrouter";
+
+/** 获取当前进程内存缓存的 OpenRouter 聊天模型列表（零外部 HTTP 请求，未拉取时返回主模型） */
+export function cachedOpenRouterChatModels(): AgentInternalModel[] {
+  if (cached && cached.until > Date.now()) {
+    const list = cached.models
+      .filter((m) => !m.provider)
+      .map((m) => ({ ...m }));
+    if (list.length > 0) return list;
+  }
+  return [{ ...primary }];
+}
+
 export async function fallbackChatModel(
   current: Model,
   needs: { vision?: boolean; pdf?: boolean } = {},
+  excludedIds: Iterable<string> = [],
+  exhaustedProviders: Iterable<string> = [],
 ) {
-  if (current.provider === "agentai" || current.provider === "relay")
-    return undefined;
-  let models: Model[] = [primary, bailian];
-  try {
-    models = (await catalog()).models;
-  } catch {
-    models = [primary, bailian];
-  }
-  const connected = await safeConnectedModelRefs(models);
-  const fallback = firstEligibleConnected(
-    models,
-    connected,
-    (model) =>
-      model.provider !== "agentai" &&
-      model.provider !== "relay" &&
-      (!needs.vision || model.vision) &&
-      (!needs.pdf || model.pdf),
-    [current.id],
-  );
-  return fallback
+  const skipIds = new Set([current.id, ...excludedIds]);
+  const skipProviders = new Set(exhaustedProviders);
+  const currentProviderKey = modelProviderKey(current);
+  const { collectAllChatCandidates } = await import("../../ai-quota-router.js");
+  const candidates = await collectAllChatCandidates({
+    needsVision: needs.vision,
+    excludedModelIds: skipIds,
+    exhaustedProviders: skipProviders,
+  });
+  const eligible = candidates.filter((c) => {
+    if (isProviderCoolingDown(c.providerKey)) return false;
+    if (needs.vision && !c.vision) return false;
+    if (needs.pdf && !c.internalModel.pdf) return false;
+    if (
+      (c.provider === "agentai" || c.provider === "relay") &&
+      !c.verified
+    ) {
+      return false;
+    }
+    return true;
+  });
+  eligible.sort((a, b) => {
+    const aDiff = a.providerKey !== currentProviderKey ? 0 : 1;
+    const bDiff = b.providerKey !== currentProviderKey ? 0 : 1;
+    if (aDiff !== bDiff) return aDiff - bDiff;
+    return Number(b.verified) - Number(a.verified);
+  });
+  const picked = eligible[0];
+  return picked
     ? {
-        model: fallback,
+        model: picked.internalModel,
         notice: modelFallbackNotice(
-          publicModelLabel(fallback),
+          publicModelLabel(picked.internalModel),
           "原模型访问被拒绝或额度不足",
         ),
       }
@@ -447,11 +475,16 @@ export async function agentModelCandidates() {
   const bailianCandidates = bailianList.length
     ? bailianList.filter((m) => m.available).map(toBailianInternalModel)
     : [bailian];
-  const nonBailian = data.models.filter((m) => m.provider !== "bailian");
+  const openrouterPrimary =
+    data.models.find((m) => m.id === primary.id) || primary;
+  const openrouterOthers = data.models.filter(
+    (m) => m.provider !== "bailian" && m.id !== openrouterPrimary.id,
+  );
   return {
     models: [
-      ...nonBailian.map((model) => ({ ...model })),
+      { ...openrouterPrimary },
       ...bailianCandidates,
+      ...openrouterOthers.map((model) => ({ ...model })),
       ...agentai,
       ...relay,
     ] as Model[],

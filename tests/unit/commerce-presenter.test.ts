@@ -312,30 +312,14 @@ it("binds authorized avatars and saves one private presenter export per request"
     expect(digital.projects(owner)).toEqual([]);
     expect(engine.store.getAppState(owner.id).works).toEqual([]);
 
-    const clone = await saveCommercePresenter(engine, owner, {
-      ...input,
-      voiceId: "cloned:personal-voice",
-      authorized: true,
-    });
-    const cloneRun = {
-      ...run,
-      runId: randomUUID(),
-      presenterId: clone.id,
-      maxSpeechCny: 1,
-    };
-    expect(
-      await startCommercePresenterVideo(engine, owner, cloneRun),
-    ).toMatchObject({ status: "awaiting_audio", operationId: null });
-    expect(
-      await startCommercePresenterVideo(engine, owner, cloneRun),
-    ).toMatchObject({ status: "awaiting_audio", operationId: null });
-    const calls = vi.mocked(advanceCommerceSpeech).mock.calls;
-    expect(calls[0][1]).toEqual(calls[1][1]);
-    expect(calls[0][1]).toMatchObject({
-      text: cloneRun.text,
-      voiceId: "personal-voice",
-      maxCny: 1,
-    });
+    await expect(
+      saveCommercePresenter(engine, owner, {
+        ...input,
+        voiceId: "cloned:personal-voice",
+        authorized: true,
+      }),
+    ).rejects.toThrow();
+    expect(vi.mocked(advanceCommerceSpeech)).not.toHaveBeenCalled();
     expect(upstream.createVideo).toHaveBeenCalledTimes(1);
 
     await expect(

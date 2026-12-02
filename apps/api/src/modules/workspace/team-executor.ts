@@ -32,11 +32,15 @@ import { postRelayStationChat } from "./smart-models.js";
 import { decryptSecret, encryptionReady } from "../analytics/secrets.js";
 import { requireAssistant } from "./assistant-memory.js";
 import {
-  fallbackTeamModel,
+  fallbackTeamModelCrossProvider,
   resolveTeamModel,
   resolveTeamImageModel,
 } from "./team-models.js";
 import { isModelAccessFallbackError } from "./model-fallback.js";
+import {
+  isQuotaOrAccessExhausted,
+  markProviderQuotaExhausted,
+} from "../../ai-quota-cooldown.js";
 import { matchesAgentModel } from "./agent-models.js";
 import {
   agentFileView,
@@ -1018,10 +1022,13 @@ export async function runTeamExecution(
     };
     let model = await resolveTeamModel(modelOptions);
     const attemptedModels = new Set([model.id]);
+    const exhaustedProviders = new Set<string>();
+    const teamProviderKey = (m: typeof model) =>
+      m.provider === "relay" ? `relay:${m.stationId || ""}` : m.provider || "openrouter";
     const fallbackLimit =
       employee && ["fallback", "candidates"].includes(employee.workModel.mode)
-        ? employee.workModel.modelIds.length
-        : 2;
+        ? Math.max(4, employee.workModel.modelIds.length)
+        : 4;
     await request.onModel?.({
       model: model.actual,
       modelId: model.id,
@@ -1270,11 +1277,21 @@ export async function runTeamExecution(
         }
         if (
           attemptedModels.size < fallbackLimit &&
-          isModelAccessFallbackError(response.status, payload)
+          (isModelAccessFallbackError(response.status, payload) ||
+            isQuotaOrAccessExhausted(response.status, payload))
         ) {
-          const fallback = await fallbackTeamModel(model, modelOptions, [
-            ...attemptedModels,
-          ]);
+          const failedProvider = teamProviderKey(model);
+          exhaustedProviders.add(failedProvider);
+          markProviderQuotaExhausted(
+            failedProvider,
+            `工作台员工模型受限（HTTP ${response.status}）`,
+          );
+          const fallback = await fallbackTeamModelCrossProvider(
+            model,
+            modelOptions,
+            [...attemptedModels],
+            exhaustedProviders,
+          );
           if (fallback) {
             attemptedModels.add(fallback.id);
             model = fallback;
@@ -1296,11 +1313,18 @@ export async function runTeamExecution(
       if (providerError) {
         if (
           attemptedModels.size < fallbackLimit &&
-          isModelAccessFallbackError(response.status, { error: providerError })
+          (isModelAccessFallbackError(response.status, { error: providerError }) ||
+            isQuotaOrAccessExhausted(200, { error: providerError }))
         ) {
-          const fallback = await fallbackTeamModel(model, modelOptions, [
-            ...attemptedModels,
-          ]);
+          const failedProvider = teamProviderKey(model);
+          exhaustedProviders.add(failedProvider);
+          markProviderQuotaExhausted(failedProvider, "工作台员工模型额度或权限受限");
+          const fallback = await fallbackTeamModelCrossProvider(
+            model,
+            modelOptions,
+            [...attemptedModels],
+            exhaustedProviders,
+          );
           if (fallback) {
             attemptedModels.add(fallback.id);
             model = fallback;

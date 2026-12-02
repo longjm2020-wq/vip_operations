@@ -21,7 +21,11 @@ import {
   resolveChatModel,
   resolveDeepReasoningModel,
 } from "./agent-models.js";
-import { isModelAccessFallbackError } from "./model-fallback.js";
+import {
+  isQuotaOrAccessExhausted,
+  markProviderQuotaExhausted,
+  summarizeQuotaReason,
+} from "../../ai-quota-cooldown.js";
 import { attachmentContext } from "./agent-files.js";
 import {
   agentToolDefinitions,
@@ -125,13 +129,19 @@ export async function askAssistantModel(
   let model = selected.model;
   let notice = selected.notice;
   const meteringFeature = selected.sourceFeature;
-  let usedAccessFallback = false;
+  const attemptedModels = new Set<string>([model.id]);
+  const exhaustedProviders = new Set<string>();
+  const providerKeyOf = (m: typeof model) =>
+    m.provider === "relay" ? `relay:${m.stationId || ""}` : m.provider || "openrouter";
   let bailian =
     model.provider === "bailian" ? await bailianChatConnection() : undefined;
-  const agentai =
+  let agentai =
     model.provider === "agentai" ? await agentaiConnection() : undefined;
-  const relayStationId =
+  let relayStationId =
     model.provider === "relay" ? model.stationId : undefined;
+  let jsonNoticeAdded = Boolean(
+    bailian || agentai || (relayStationId && !model.structured),
+  );
   const tools = [...assistantToolDefinitions(c), ...agentToolDefinitions];
   const jobIds: string[] = [];
   const allowedIds = [
@@ -284,36 +294,53 @@ export async function askAssistantModel(
               },
               body: JSON.stringify(request),
             });
-    let accessPayload: unknown;
-    if (!response.ok && response.status === 429) {
-      try {
-        const rawError = await response.clone().text();
-        if (rawError.length <= 8192) accessPayload = JSON.parse(rawError);
-      } catch {
-        /* Quota classification is optional; generic 429 stays on this model. */
+    const switchToAvailableChannel = async (reason: string) => {
+      if (attemptedModels.size >= 6) return false;
+      const failedProvider = providerKeyOf(model);
+      exhaustedProviders.add(failedProvider);
+      markProviderQuotaExhausted(failedProvider, reason);
+      const fallback = await fallbackChatModel(
+        model,
+        needs,
+        attemptedModels,
+        exhaustedProviders,
+      );
+      if (!fallback) return false;
+      attemptedModels.add(fallback.model.id);
+      model = fallback.model;
+      notice = fallback.notice;
+      bailian =
+        model.provider === "bailian" ? await bailianChatConnection() : undefined;
+      agentai =
+        model.provider === "agentai" ? await agentaiConnection() : undefined;
+      relayStationId =
+        model.provider === "relay" ? model.stationId : undefined;
+      if (
+        (bailian || agentai || (relayStationId && !model.structured)) &&
+        !jsonNoticeAdded
+      ) {
+        transcript.push({ role: "system", content: jsonAnswerInstruction });
+        jsonNoticeAdded = true;
       }
-    }
-    if (
-      !response.ok &&
-      !agentai &&
-      !relayStationId &&
-      !usedAccessFallback &&
-      isModelAccessFallbackError(response.status, accessPayload)
-    ) {
-      const fallback = await fallbackChatModel(model, needs);
-      if (fallback) {
-        await response.body?.cancel();
-        usedAccessFallback = true;
-        model = fallback.model;
-        notice = fallback.notice;
-        bailian =
-          model.provider === "bailian"
-            ? await bailianChatConnection()
-            : undefined;
-        if (bailian)
-          transcript.push({ role: "system", content: jsonAnswerInstruction });
-        round -= 1;
-        continue;
+      return true;
+    };
+    let rawErrorText = "";
+    if (!response.ok) {
+      try {
+        rawErrorText = (await response.clone().text()).slice(0, 8192);
+      } catch {
+        /* 仅用于识别配额与余额不足错误 */
+      }
+      if (isQuotaOrAccessExhausted(response.status, rawErrorText)) {
+        if (
+          await switchToAvailableChannel(
+            summarizeQuotaReason(response.status, rawErrorText),
+          )
+        ) {
+          await response.body?.cancel();
+          round -= 1;
+          continue;
+        }
       }
     }
     if (!response.ok) {
@@ -354,7 +381,16 @@ export async function askAssistantModel(
     if (agentai) {
       // A provider error can arrive with HTTP 200 and no returned model.
       const providerError = agentAiChatError(payload);
-      if (providerError) fail(providerError.code, providerError.message, 502);
+      if (providerError) {
+        if (
+          isQuotaOrAccessExhausted(200, payload) &&
+          (await switchToAvailableChannel(providerError.message))
+        ) {
+          round -= 1;
+          continue;
+        }
+        fail(providerError.code, providerError.message, 502);
+      }
       if (!matchesAgentModel(model, payload.model))
         fail(
           "AI_RESPONSE_INVALID",
@@ -375,6 +411,13 @@ export async function askAssistantModel(
           "AI 回复达到输出上限，请缩短要求后重试",
           502,
         );
+    } else if (
+      (payload.error || choice?.error) &&
+      isQuotaOrAccessExhausted(200, payload) &&
+      (await switchToAvailableChannel("原模型余额或额度不足"))
+    ) {
+      round -= 1;
+      continue;
     } else if (
       !matchesAgentModel(model, payload.model) ||
       !payload.id ||
