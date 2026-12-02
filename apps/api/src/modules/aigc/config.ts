@@ -16,6 +16,15 @@ import {
   readAgentAiConnection,
   agentaiReady,
 } from "../workspace/agentai-connection.js";
+import {
+  readRunwareConnection,
+  runwareReady,
+} from "../workspace/runware-connection.js";
+import {
+  readSanbaoConnection,
+  readSanbaoRuntimeModels,
+  sanbaoReady,
+} from "../workspace/sanbao-connection.js";
 
 export const secretNames = [
   "BAILIAN_VIDEO_API_KEY",
@@ -351,6 +360,8 @@ export async function engineConfig() {
   ]);
   const setting = await storedSettings();
   const agentai = await readAgentAiConnection();
+  const runware = await readRunwareConnection();
+  const sanbao = await readSanbaoConnection();
   const secrets = activeSecrets(setting.secrets_encrypted);
   const ai = await one(
     db,
@@ -364,6 +375,12 @@ export async function engineConfig() {
     ...secrets,
     AGENTAI_API_KEY: agentaiReady(agentai)
       ? decryptSecret(agentai!.api_key_encrypted)
+      : "",
+    RUNWARE_API_KEY: runwareReady(runware)
+      ? decryptSecret(runware!.api_key_encrypted)
+      : "",
+    SANBAO_API_KEY: sanbaoReady(sanbao)
+      ? decryptSecret(sanbao!.api_key_encrypted)
       : "",
   };
   return {
@@ -389,7 +406,11 @@ export async function engineConfig() {
         needsVision: imageItems.length > 0,
         maxTokens: maxOutputTokens,
         timeoutMs: 300_000,
-        allowProviders: new Set(["agentai", "relay", "bailian", "openrouter"]),
+        allowProviders: new Set([
+          "runware",
+          "relay",
+          "openrouter",
+        ]),
         messages: [{ role: "user", content }],
       });
       const text = String(
@@ -405,7 +426,15 @@ export async function engineConfig() {
     },
     aiConfigurationUpdatedAt: new Date(
       Math.max(
-        ...[setting.updated_at, agentai?.updated_at, agentai?.catalog_at]
+        ...[
+          setting.updated_at,
+          agentai?.updated_at,
+          agentai?.catalog_at,
+          runware?.updated_at,
+          runware?.catalog_at,
+          sanbao?.updated_at,
+          sanbao?.catalog_at,
+        ]
           .filter(Boolean)
           .map((value) => new Date(value).getTime()),
       ),
@@ -421,19 +450,23 @@ export async function engineConfig() {
       : {}),
     ...(image ? { keyframeImageModel: image } : {}),
     defaultVideoSelection: {
-      providerId: video?.startsWith("agentai|") ? "agentai" : "bailian",
+      providerId: video?.startsWith("sanbao|") ? "sanbao" : "agentai",
       modelId:
-        video?.startsWith("bailian|") || video?.startsWith("agentai|")
+        video?.startsWith("agentai|") || video?.startsWith("sanbao|")
           ? video.split("|")[1]
           : "minimax-h3",
     },
-    enabledVideoProviders: ["bailian", "agentai"],
+    enabledVideoProviders: ["agentai", "sanbao"],
     dataDir: path.join(tmpdir(), `xuti-aigc-${process.pid}`),
     durableStorageConfigured: true,
     sessionSecret: process.env.COMPASS_MAIL_KEY || "",
     publicBaseUrl: process.env.APP_ORIGIN,
     ...activeSettings(setting.config),
     videoSecrets,
+    sanbaoModels:
+      sanbao?.catalog_at && Array.isArray(sanbao.model_catalog)
+        ? readSanbaoRuntimeModels(sanbao)
+        : [],
     agentaiModels:
       agentai?.catalog_at && Array.isArray(agentai.model_catalog)
         ? agentai.model_catalog.filter(
@@ -458,7 +491,7 @@ export async function engineConfig() {
     xaiApiKey: secrets.XAI_API_KEY || "",
     xaiVideoModel: "grok-imagine-video-1.5",
     videoProviders: [],
-    publicVideoProvider: video?.startsWith("agentai|") ? "agentai" : "bailian",
+    publicVideoProvider: video?.startsWith("sanbao|") ? "sanbao" : "agentai",
     maxGenerationSegments: 24,
     maxVideoSecondsPerProject: 180,
     maxClipSeconds: 120,

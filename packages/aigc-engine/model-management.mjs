@@ -91,7 +91,7 @@ export function aigcModelManagement(config, settings) {
                 value: `${p.id}|${m.id}`,
                 label: `${p.label} / ${m.label}`,
                 source: source(p.label, p.baseUrl),
-                boundary: `${m.note || "视频生成"}。${Math.min(...m.durations)}～${Math.max(...m.durations)} 秒，最多 ${m.maxImages} 张图片，画质 ${m.resolutions.join(" / ")}。${p.id === "bailian" ? "可按指定片段提交 CozyClay 灰模参考与整轨对白。百炼按秒和超额参考图计费，同框角色和口型须审片。" : p.id === "agentai" ? "AgentAI 仅接收图片参考，实际费用按供应商回执记录。" : "使用官方 xAI 视频。"}`,
+                boundary: `${m.note || "视频生成"}。${Math.min(...m.durations)}～${Math.max(...m.durations)} 秒，最多 ${m.maxImages} 张图片，画质 ${m.resolutions.join(" / ")}。${p.id === "bailian" ? "可按指定片段提交 CozyClay 灰模参考与整轨对白。百炼按秒和超额参考图计费，同框角色和口型须审片。" : p.id === "agentai" ? "AgentAI 仅接收图片参考，实际费用按供应商回执记录。" : p.id === "sanbao" ? "三宝影像工坊过真人视频线路，按平台积分换算（1 元 = 10 积分），实际费用以回执为准。" : "使用官方 xAI 视频。"}`,
                 available: !!videoKey(config, route),
               };
             }),

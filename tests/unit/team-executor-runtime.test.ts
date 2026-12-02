@@ -549,95 +549,89 @@ describe("production team adapter", () => {
     );
     expect(f.queue).not.toHaveBeenCalled();
   });
-  it.each(["openrouter", "agentai"])(
-    "uses employee snapshots and the selected %s connection with independent metering",
-    async (provider) => {
-      if (provider === "agentai") {
-        await configureAgentAiRuntime();
-      }
-      const { run, lease } = await runRow(),
-        employeeId = run.input.employeeContext.employeeId,
-        memberId = employeeMemberId(employeeId);
-      const profile = {
-        ...employeeTemplate("writing"),
-        knowledge: "独立品牌语气：克制",
-        workModel: { mode: "fixed" as const, modelIds: ["engine/fixed"] },
-      };
-      const input = {
-        ...run.input,
-        employeeContext: {
-          origin: "direct",
-          employeeId,
-          employees: [{ id: employeeId, version: 1, profile }],
-          maxModelCalls: 6,
-        },
-        settings: {
-          ...run.input.settings,
-          members: run.input.settings.members.map((m) =>
-            m.id === "writing" ? { ...m, id: memberId } : m,
-          ),
-        },
-      };
-      await f.db!.query(
-        "UPDATE personal_assistant_team_runs SET input=$2::jsonb WHERE id=$1",
-        [run.id, JSON.stringify(input)],
-      );
-      await f.db!.query(
-        "UPDATE personal_assistant_employee_tasks SET max_model_calls=6 WHERE run_id=$1",
-        [run.id],
-      );
-      startDocumentScenario("text", memberId);
-      f.fetch.mockResolvedValueOnce(
-        response({ status: "completed", content: "实际员工文案" }),
-      );
-      finishDocumentScenario();
-      const result = await runTeamExecution(
-        c,
-        { ...run, input },
-        lease,
-        new AbortController().signal,
-      );
-      expect(result.status).toBe("DONE");
-      expect(f.fetch).toHaveBeenCalledTimes(3);
-      expect(
-        f.fetch.mock.calls.every(([url]) =>
-          String(url).startsWith(
-            provider === "agentai"
-              ? "https://agentai.token6688.com/v1/"
-              : "https://openrouter.ai/api/v1/",
-          ),
+  it("uses employee snapshots and the selected openrouter connection with independent metering", async () => {
+    const { run, lease } = await runRow(),
+      employeeId = run.input.employeeContext.employeeId,
+      memberId = employeeMemberId(employeeId);
+    const profile = {
+      ...employeeTemplate("writing"),
+      knowledge: "独立品牌语气：克制",
+      workModel: { mode: "fixed" as const, modelIds: ["engine/fixed"] },
+    };
+    const input = {
+      ...run.input,
+      employeeContext: {
+        origin: "direct",
+        employeeId,
+        employees: [{ id: employeeId, version: 1, profile }],
+        maxModelCalls: 6,
+      },
+      settings: {
+        ...run.input.settings,
+        members: run.input.settings.members.map((m) =>
+          m.id === "writing" ? { ...m, id: memberId } : m,
         ),
-      ).toBe(true);
-      if (provider === "agentai")
-        for (const [, init] of f.fetch.mock.calls) {
-          expect(JSON.parse(init.body)).not.toHaveProperty("provider");
-          expect(JSON.parse(init.body)).not.toHaveProperty("reasoning");
-        }
-      expect(
-        f.route.mock.calls.some(
-          ([options]) => options.policy?.mode === "fixed",
-        ),
-      ).toBe(true);
-      expect(JSON.stringify(f.fetch.mock.calls)).toContain("独立品牌语气");
+      },
+    };
+    await f.db!.query(
+      "UPDATE personal_assistant_team_runs SET input=$2::jsonb WHERE id=$1",
+      [run.id, JSON.stringify(input)],
+    );
+    await f.db!.query(
+      "UPDATE personal_assistant_employee_tasks SET max_model_calls=6 WHERE run_id=$1",
+      [run.id],
+    );
+    startDocumentScenario("text", memberId);
+    f.fetch.mockResolvedValueOnce(
+      response({ status: "completed", content: "实际员工文案" }),
+    );
+    finishDocumentScenario();
+    const result = await runTeamExecution(
+      c,
+      { ...run, input },
+      lease,
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("DONE");
+    expect(f.fetch).toHaveBeenCalledTimes(3);
+    expect(
+      f.fetch.mock.calls.every(([url]) =>
+        String(url).startsWith("https://openrouter.ai/api/v1/"),
+      ),
+    ).toBe(true);
+    expect(
+      f.route.mock.calls.some(([options]) => options.policy?.mode === "fixed"),
+    ).toBe(true);
+    expect(JSON.stringify(f.fetch.mock.calls)).toContain("独立品牌语气");
+    expect(
+      (
+        await f.db!.query<{ model_calls: number }>(
+          "SELECT model_calls FROM personal_assistant_employee_tasks WHERE run_id=$1",
+          [run.id],
+        )
+      ).rows[0].model_calls,
+    ).toBe(3);
+    await vi.waitFor(async () =>
       expect(
         (
-          await f.db!.query<{ model_calls: number }>(
-            "SELECT model_calls FROM personal_assistant_employee_tasks WHERE run_id=$1",
-            [run.id],
+          await f.db!.query<{ n: number }>(
+            "SELECT count(*)::int AS n FROM ai_model_usage WHERE feature_id='assistant_employee'",
           )
-        ).rows[0].model_calls,
-      ).toBe(3);
-      await vi.waitFor(async () =>
-        expect(
-          (
-            await f.db!.query<{ n: number }>(
-              "SELECT count(*)::int AS n FROM ai_model_usage WHERE feature_id='assistant_employee'",
-            )
-          ).rows[0].n,
-        ).toBe(3),
-      );
-    },
-  );
+        ).rows[0].n,
+      ).toBe(3),
+    );
+  });
+
+  it("blocks legacy AgentAI chat route for team employees without making network calls", async () => {
+    await configureAgentAiRuntime();
+    const { run, lease } = await runRow();
+    await expect(
+      runTeamExecution(c, run, lease, new AbortController().signal),
+    ).rejects.toMatchObject({
+      response: { error: { code: "AGENTAI_CHAT_DISABLED" } },
+    });
+    expect(f.fetch).not.toHaveBeenCalled();
+  });
   it.each([true, false])(
     "executes stored native and legacy snapshots without sending internal fields as public input (engine: %s)",
     async (includeEngine) => {

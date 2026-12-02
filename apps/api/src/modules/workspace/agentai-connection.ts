@@ -1,5 +1,3 @@
-import { randomUUID } from "node:crypto";
-import { z } from "zod";
 import {
   db,
   one,
@@ -11,7 +9,6 @@ import {
   agentaiBaseUrl,
   agentaiModelName,
   agentaiSaveSchema,
-  agentaiTestSchema,
   type AgentAiCatalogModel,
   type AgentAiModel,
   type AgentAiStatus,
@@ -25,10 +22,7 @@ import {
 } from "../../../../../packages/contracts/src/agentai-policy.js";
 import type { AiFeatureId } from "../../../../../packages/contracts/src/ai-management.js";
 import { audit, command, fail, parse, type Context } from "../../core.js";
-import { agentAiChatError } from "../../agentai-chat-error.js";
-import { agentAiChatReceiptId } from "../../agentai-receipt.js";
 import { clearProviderQuotaCooldown } from "../../ai-quota-cooldown.js";
-import { aiFetch } from "../../ai-metering.js";
 import { requireAIConfiguration } from "../analytics/ai.js";
 import {
   decryptSecret,
@@ -42,7 +36,6 @@ export const agentaiEndpoint = agentaiBaseUrl + "/chat/completions";
 export const agentaiSource = "agentai.token6688.com";
 const iso = (value: unknown) =>
   value ? new Date(String(value)).toISOString() : null;
-const canonicalModel = (value: string) => canonicalAgentAiModel(value);
 export const agentaiReady = (s?: Row) =>
   Boolean(
     encryptionReady() && s?.enabled && s.api_key_encrypted && s.verified_at,
@@ -119,7 +112,7 @@ const safeNote = (error: unknown) => {
           ? "未返回所要求的能力验证结果"
           : "AgentAI 验证未完成，请核对连接、权限与额度；未自动重试";
 };
-const catalogModalities = new Set(["chat", "image", "video"]);
+const catalogModalities = new Set(["image", "video"]);
 
 function catalog(s?: Row): AgentAiCatalogModel[] {
   const models: AgentAiCatalogModel[] =
@@ -566,249 +559,47 @@ export function agentaiChatBody(body: Row) {
     strategy: "balanced",
   };
 }
-const allowedFeatures: AiFeatureId[] = ["assistant_chat", "assistant_employee"];
-async function sendAgentAiChat(
-  s: Row,
-  body: Row,
-  signal: AbortSignal,
-  feature: AiFeatureId = "assistant_chat",
-) {
-  if (!allowedFeatures.includes(feature))
-    fail("AI_MODEL_CAPABILITY", "此功能尚未接入 AgentAI 聊天线路", 409);
-  if (!agentaiReady(s)) fail("AGENTAI_NOT_READY", "AgentAI 连接尚未验证", 503);
-  const requested = canonicalAgentAiModel(body.model);
-  if (
-    !requested ||
-    !catalog(s).some(
-      (m) => m.type === "chat" && m.model === requested && m.available,
-    )
-  )
-    fail("AGENTAI_MODEL_UNAVAILABLE", "该 AgentAI 型号已停用，请重新选择", 409);
-  return aiFetch(feature, agentaiEndpoint, {
-    method: "POST",
-    redirect: "error",
-    signal,
-    headers: {
-      Authorization: "Bearer " + decryptSecret(s.api_key_encrypted),
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(agentaiChatBody(body)),
-  });
-}
 export async function postAgentAiChat(
-  s: Row,
-  body: Row,
-  signal: AbortSignal,
-  feature: AiFeatureId = "assistant_chat",
-) {
-  const current = await readAgentAiConnection();
-  if (!current || current.version !== s.version || !agentaiReady(current))
-    fail(
-      "AGENTAI_NOT_READY",
-      "AgentAI 连接已变更或尚未验证，未提交旧连接请求",
-      409,
-    );
-  const requested = canonicalAgentAiModel(body.model);
-  const model = requested
-    ? (await modelsView(current)).find(
-        (m) => m.type === "chat" && m.model === requested && m.available,
-      )
-    : undefined;
-  if (!model)
-    fail("AGENTAI_MODEL_UNAVAILABLE", "该 AgentAI 型号已停用，请重新选择", 409);
-  if (!model.chatVerifiedAt)
-    fail("AGENTAI_MODEL_UNVERIFIED", "此 AgentAI 型号尚未完成模型验证", 409);
-  if (
-    (body.tools?.length && !model.toolsVerifiedAt) ||
-    (body.response_format && !model.structuredVerifiedAt)
-  )
-    fail(
-      "AGENTAI_CAPABILITY_UNVERIFIED",
-      "此型号尚未验证本次所需的工具或结构化输出能力",
-      409,
-    );
-  return sendAgentAiChat(
-    current,
-    { ...body, model: requested },
-    signal,
-    feature,
+  _s: Row,
+  _body: Row,
+  _signal: AbortSignal,
+  _feature: AiFeatureId = "assistant_chat",
+): Promise<Response> {
+  fail(
+    "AGENTAI_CHAT_DISABLED",
+    "AgentAI 聊天模型已移除，仅保留图片与视频模型",
+    409,
   );
+  throw new Error("unreachable");
 }
 
-export async function testAgentAiModel(c: Context, input: unknown) {
+export async function testAgentAiModel(
+  c: Context,
+  _input: unknown,
+): Promise<AgentAiStatus> {
   requireAIConfiguration(c);
-  const b = parse(agentaiTestSchema, input),
-    model = canonicalModel(b.model);
-  const s = await agentaiConnection();
-  if (
-    !catalog(s).some(
-      (m) => m.model === model && m.type === "chat" && m.available,
-    )
-  )
-    fail("AGENTAI_MODEL_UNAVAILABLE", "请选择当前目录中的聊天型号", 400);
-  const claim = await one(
-    db,
-    `UPDATE public.agentai_settings SET last_test_at=now() WHERE id=1 AND version=$1
-    AND (last_test_at IS NULL OR last_test_at<now()-interval '2 seconds') RETURNING id`,
-    s.version,
+  fail(
+    "AGENTAI_CHAT_DISABLED",
+    "AgentAI 聊天模型已移除，仅保留图片与视频模型",
+    409,
   );
-  if (!claim) fail("AGENTAI_TEST_BUSY", "请稍候再验证，未重复提交", 409);
-  const nonce = randomUUID();
-  const schema = {
-    type: "object",
-    properties: { token: { type: "string", const: nonce } },
-    required: ["token"],
-    additionalProperties: false,
-  };
-  const probe: Row = {
-    model,
-    max_tokens: 256,
-    messages: [
-      {
-        role: "user",
-        content:
-          b.capability === "tools"
-            ? `Call capability_probe exactly once with token ${nonce}. Do not execute any real action.`
-            : b.capability === "structured"
-              ? `Return a JSON object containing only token with value ${nonce}.`
-              : `Reply with exactly this token and nothing else: ${nonce}`,
-      },
-    ],
-  };
-  const parameters = catalog(s).find((m) => m.model === model)?.paramSchema;
-  for (const field of ["reasoning_effort", "thinking_budget"] as const) {
-    const declared = parameters?.[field] as { enum?: unknown[] } | undefined;
-    const effort = ["none", "minimal", "low"].find((item) =>
-      declared?.enum?.includes(item),
-    );
-    if (effort) probe[field] = effort;
-  }
-  if (b.capability === "tools")
-    Object.assign(probe, {
-      tools: [
-        {
-          type: "function",
-          function: {
-            name: "capability_probe",
-            description: "Read-only protocol probe; no action is executed",
-            parameters: schema,
-          },
-        },
-      ],
-      tool_choice: { type: "function", function: { name: "capability_probe" } },
-    });
-  if (b.capability === "structured")
-    probe.response_format = {
-      type: "json_schema",
-      json_schema: { name: "capability_probe", strict: true, schema },
-    };
-  const column = {
-    chat: "chat_verified_at",
-    tools: "tools_verified_at",
-    structured: "structured_verified_at",
-  }[b.capability];
-  const signal = AbortSignal.timeout(90000);
-  try {
-    const response = await sendAgentAiChat(s, probe, signal);
-    if (!response.ok) httpFailure(response);
-    const result = await readJson(response, signal, 300 * 1024);
-    const providerError = agentAiChatError(result);
-    if (providerError) fail(providerError.code, providerError.message, 502);
-    if (result.model !== model)
-      fail("AGENTAI_MODEL_MISMATCH", "返回型号与请求不一致，未验证通过", 502);
-    if (!agentAiChatReceiptId(result.id, response.headers))
-      fail(
-        "AGENTAI_RESPONSE_INCOMPLETE",
-        "响应缺少可核对的请求标识，未验证通过",
-        502,
-      );
-    const choice = result.choices?.[0],
-      message = choice?.message;
-    if (!message || message.refusal || choice.finish_reason === "length")
-      fail("AGENTAI_CAPABILITY_UNVERIFIED", "未返回完整能力验证结果", 502);
-    let passed = false;
-    if (b.capability === "chat")
-      passed =
-        typeof message.content === "string" && message.content.trim() === nonce;
-    else {
-      const tool = message.tool_calls?.[0];
-      const raw =
-        b.capability === "tools" ? tool?.function?.arguments : message.content;
-      let parsed: unknown;
-      try {
-        parsed = typeof raw === "string" ? JSON.parse(raw) : undefined;
-      } catch {
-        /* not verified */
-      }
-      passed =
-        z
-          .object({ token: z.literal(nonce) })
-          .strict()
-          .safeParse(parsed).success &&
-        (b.capability !== "tools" ||
-          (message.tool_calls.length === 1 &&
-            !!tool.id &&
-            tool.function?.name === "capability_probe"));
-    }
-    if (!passed)
-      fail(
-        "AGENTAI_CAPABILITY_UNVERIFIED",
-        "模型未按请求返回能力验证结果；未执行任何工具",
-        502,
-      );
-    await db.$transaction(async (tx) => {
-      const current = await one(
-        tx,
-        "SELECT id FROM public.agentai_settings WHERE id=1 AND enabled AND verified_at IS NOT NULL AND version=$1 FOR UPDATE",
-        s.version,
-      );
-      if (!current)
-        fail("VERSION_CONFLICT", "配置已变更，本次模型回执未用于新连接", 409);
-      await tx.$executeRawUnsafe(
-        `INSERT INTO public.agentai_model_verifications(model,settings_version,chat_verified_at,${b.capability === "chat" ? "error_note" : column})
-        VALUES($1,$2,now(),${b.capability === "chat" ? "''" : "now()"}) ON CONFLICT(model) DO UPDATE SET settings_version=EXCLUDED.settings_version,
-        chat_verified_at=now(), tools_verified_at=CASE WHEN ${b.capability === "tools" ? "true" : "false"} THEN now() WHEN agentai_model_verifications.settings_version=$2 THEN agentai_model_verifications.tools_verified_at ELSE NULL END,
-        structured_verified_at=CASE WHEN ${b.capability === "structured" ? "true" : "false"} THEN now() WHEN agentai_model_verifications.settings_version=$2 THEN agentai_model_verifications.structured_verified_at ELSE NULL END,error_note=''`,
-        model,
-        s.version,
-      );
-    });
-    return view((await readAgentAiConnection())!);
-  } catch (error) {
-    const interrupted =
-      signal.aborted ||
-      ["TimeoutError", "AbortError"].includes(
-        String((error as { name?: unknown })?.name),
-      );
-    const interruptionNote =
-      "AgentAI 验证超时或请求中断，未自动重试；请核对供应商调用日志";
-    await db.$executeRawUnsafe(
-      `UPDATE public.agentai_model_verifications SET ${column}=NULL,error_note=$3 WHERE model=$1 AND settings_version=$2`,
-      model,
-      s.version,
-      interrupted ? interruptionNote : safeNote(error),
-    );
-    if (interrupted) fail("AGENTAI_TEST_TIMEOUT", interruptionNote, 502);
-    throw error;
-  }
+  throw new Error("unreachable");
 }
 
-export async function agentaiModelCandidates() {
-  const s = await readAgentAiConnection();
-  if (!s) return [];
-  return (await modelsView(s))
-    .filter((m) => m.type === "chat" && m.available)
-    .map((m) => ({
-      id: m.id,
-      actual: m.model,
-      provider: "agentai" as const,
-      name: m.name + " · AgentAI",
-      displayName: m.name + " · AgentAI",
-      vision: m.vision,
-      pdf: false,
-      structured: !!m.structuredVerifiedAt,
-      parameters: m.parameters,
-      chatOnly: !m.toolsVerifiedAt || !m.structuredVerifiedAt,
-      chatVerifiedAt: m.chatVerifiedAt,
-    }));
+export async function agentaiModelCandidates(): Promise<
+  Array<{
+    id: string;
+    actual: string;
+    provider: "agentai";
+    name: string;
+    displayName?: string;
+    vision: boolean;
+    pdf: boolean;
+    structured: boolean;
+    parameters: string[];
+    chatOnly?: boolean;
+    chatVerifiedAt?: string | null;
+  }>
+> {
+  return [];
 }

@@ -144,25 +144,6 @@ function Connection({
       },
       clearKey ? "AgentAI 连接已清除" : "连接已保存，请同步模型目录",
     );
-  const verify = (
-    model: AgentAiModel,
-    capability: "chat" | "tools" | "structured",
-  ) =>
-    run(
-      model.id + capability,
-      () =>
-        api(
-          "/ai-model-management/agentai/test",
-          "POST",
-          {
-            model: model.id,
-            capability,
-          },
-          undefined,
-          { readTimeoutMs: 110000 },
-        ),
-      "模型能力验证通过",
-    );
   const ready =
     !dirty && value.enabled && value.apiKeyConfigured && value.encryptionReady;
   const rows = value.models.filter(
@@ -173,7 +154,6 @@ function Connection({
         .includes(search.toLowerCase().trim()),
   );
   const typeName: Record<string, string> = {
-    chat: "聊天",
     image: "图片",
     video: "视频",
   };
@@ -331,7 +311,7 @@ function Connection({
             />
           )}
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            同步后自动扩展可用聊天 / 图片 / 视频模型（音频模型因费用过高已停用，不接入）；密钥仅在服务器加密保存，按账号实付价展示并缓存至少 5 分钟 · 价格同步：
+            同步后自动扩展可用图片 / 视频模型（AgentAI 聊天与音频模型已移除，不接入）；密钥仅在服务器加密保存，按账号实付价展示并缓存至少 5 分钟 · 价格同步：
             {value.pricesAt
               ? new Date(value.pricesAt).toLocaleString("zh-CN")
               : "尚未同步"}
@@ -366,7 +346,7 @@ function Connection({
           />
         </Space>
         <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          目录列出不代表模型已验证；AgentAI 音频模型已停用不接入
+          目录列出不代表模型已验证；AgentAI 仅接入图片与视频模型（聊天与音频已移除）
         </Typography.Text>
       </Space>
       <Table<AgentAiModel>
@@ -426,36 +406,13 @@ function Connection({
             ),
           },
           {
-            title: "能力验证",
+            title: "适用说明",
             width: 215,
-            render: (_, m) =>
-              m.type === "chat" ? (
-                <Space wrap size={4}>
-                  {(
-                    [
-                      ["chat", "聊天", m.chatVerifiedAt],
-                      ["tools", "工具", m.toolsVerifiedAt],
-                      ["structured", "结构化", m.structuredVerifiedAt],
-                    ] as const
-                  ).map(([cap, label, at]) => (
-                    <Button
-                      key={cap}
-                      size="small"
-                      loading={busy === m.id + cap}
-                      disabled={
-                        !!busy || !ready || !value.verifiedAt || !m.available
-                      }
-                      onClick={() => verify(m, cap)}
-                    >
-                      {at ? `✓ ${label}` : `验证${label}`}
-                    </Button>
-                  ))}
-                </Space>
-              ) : (
-                <Typography.Text type="secondary">
-                  在 AIGC 中按兼容能力选择；以实际任务结果为准
-                </Typography.Text>
-              ),
+            render: () => (
+              <Typography.Text type="secondary">
+                在 AIGC 中按兼容能力选择；以实际任务结果为准
+              </Typography.Text>
+            ),
           },
         ]}
       />

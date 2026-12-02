@@ -1,12 +1,13 @@
 import { bailianChatModel } from "../../packages/contracts/src/bailian-chat.js";
 import { aiFeatures } from "../../packages/contracts/src/ai-management.js";
 import {
+  bailianChatReady,
   readBailianChat,
+  readBailianChatCatalogModels,
   saveBailianChat,
   syncBailianChatModels,
   testBailianChat,
   bailianChatEndpoint,
-  bailianModelsEndpoint,
   bailianChatBody,
 } from "../../apps/api/src/modules/workspace/bailian-chat.js";
 import { askAssistantModel } from "../../apps/api/src/modules/workspace/assistant-model.js";
@@ -14,6 +15,7 @@ import {
   agentModelCandidates,
   publicAgentCatalog,
   readOpenRouterModels,
+  resolveAgentModel,
 } from "../../apps/api/src/modules/workspace/agent-models.js";
 import {
   afterAll,
@@ -248,78 +250,37 @@ async function configureAgentAi(structured = false, tools = false) {
   return "agentai/" + model.model;
 }
 
-describe("AgentAI actual feature routing", () => {
-  it("runs verified tools on AgentAI and validates the final schema without replaying the tool", async () => {
+describe("AgentAI chat retirement", () => {
+  it("excludes AgentAI chat models from all chat and employee options even if legacy DB rows exist", async () => {
     const id = await configureAgentAi(true, true);
-    let calls = 0;
-    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
-      if (!String(url).startsWith("https://agentai.token6688.com/"))
-        return catalogFetch(url, init);
-      const body = JSON.parse(String(init?.body));
+    const view = await aiModelManagement(admin());
+    for (const feature of [
+      "assistant_chat",
+      "assistant_employee",
+      "assistant_browser",
+      "assistant_desktop",
+      "assistant_search",
+      "assistant_intent",
+      "assistant_website",
+      "aigc_compile",
+    ]) {
       expect(
-        body.tools.some((tool: any) => tool.function.name === "propose_memory"),
-      ).toBe(true);
-      expect(body.response_format.type).toBe("json_schema");
-      expect(body.provider).toBeUndefined();
-      calls++;
-      const message =
-        calls === 1
-          ? {
-              content: null,
-              tool_calls: [
-                {
-                  id: "agentai-memory",
-                  type: "function",
-                  function: {
-                    name: "propose_memory",
-                    arguments: '{"title":"回复偏好","content":"喜欢简洁回复"}',
-                  },
-                },
-              ],
-            }
-          : {
-              content:
-                '{"text":"已整理为草稿，请确认。","schedules":[],"tools":[]}',
-            };
-      if (calls === 2)
-        expect(body.messages.at(-1).tool_call_id).toBe("agentai-memory");
-      return json({
-        id: randomUUID(),
-        model: body.model,
-        choices: [
-          { finish_reason: calls === 1 ? "tool_calls" : "stop", message },
-        ],
-      });
-    });
-    const answer = await askAssistantModel(
-      admin(),
-      {},
-      [
-        {
-          id: randomUUID(),
-          role: "user",
-          text: "记住我喜欢简洁回复",
-          createdAt: new Date().toISOString(),
-        },
-      ],
-      undefined,
-      "2026-11-16",
-      undefined,
-      false,
-      { model: id },
-    );
-    expect(answer.memorySuggestions).toEqual([
-      { title: "回复偏好", content: "喜欢简洁回复" },
-    ]);
-    expect(calls).toBe(2);
+        view.features
+          .find((f) => f.id === feature)!
+          .choices.some((c) => c.value === id),
+      ).toBe(false);
+      await expect(
+        saveAiFeatureModel(admin(), { feature, model: id, revision: 0 }),
+      ).rejects.toMatchObject(errorCode("AI_MODEL_UNAVAILABLE"));
+    }
+    expect((await agentModelCandidates()).models.some((m) => m.provider === "agentai")).toBe(false);
+    await fixture.db!.exec("UPDATE compass_ai_settings SET enabled=false");
+    expect(await teamServiceReady()).toBe(false);
   });
-  it("stops after a rejected AgentAI call without falling back to OpenRouter", async () => {
-    const id = await configureAgentAi();
-    const network = vi.fn(async (url: string | URL, init?: RequestInit) =>
-      String(url).startsWith("https://agentai.token6688.com/")
-        ? new Response("", { status: 403 })
-        : catalogFetch(url, init),
-    );
+
+  it("rejects explicit AgentAI chat calls without sending requests to AgentAI or OpenRouter", async () => {
+    const id = await configureAgentAi(true, true);
+    const network = vi.fn(catalogFetch);
     vi.stubGlobal("fetch", network);
     await expect(
       askAssistantModel(
@@ -339,173 +300,12 @@ describe("AgentAI actual feature routing", () => {
         false,
         { model: id },
       ),
-    ).rejects.toMatchObject(errorCode("AI_PROVIDER_ERROR"));
+    ).rejects.toMatchObject(errorCode("AGENTAI_MODEL_UNAVAILABLE"));
     expect(
       network.mock.calls.filter(([url]) =>
         String(url).endsWith("/chat/completions"),
       ),
-    ).toHaveLength(1);
-  });
-  it("only offers verified chat and fully verified team capabilities; unsupported features cannot save the new provider", async () => {
-    const id = await configureAgentAi();
-    const view = await aiModelManagement(admin());
-    expect(
-      view.features
-        .find((f) => f.id === "assistant_chat")!
-        .choices.find((c) => c.value === id),
-    ).toMatchObject({
-      available: true,
-      source: expect.stringContaining("AgentAI"),
-    });
-    for (const feature of [
-      "assistant_employee",
-      "assistant_browser",
-      "assistant_desktop",
-      "assistant_search",
-      "assistant_intent",
-      "assistant_website",
-      "aigc_compile",
-    ]) {
-      expect(
-        view.features
-          .find((f) => f.id === feature)!
-          .choices.some((c) => c.value === id),
-      ).toBe(false);
-      await expect(
-        saveAiFeatureModel(admin(), { feature, model: id, revision: 0 }),
-      ).rejects.toMatchObject(errorCode("AI_MODEL_UNAVAILABLE"));
-    }
-    await fixture.db!.exec(
-      "UPDATE agentai_model_verifications SET tools_verified_at=now(),structured_verified_at=now()",
-    );
-    const enabled = await aiModelManagement(admin());
-    expect(
-      enabled.features
-        .find((f) => f.id === "assistant_employee")!
-        .choices.find((c) => c.value === id)?.available,
-    ).toBe(true);
-  });
-
-  it("runs ordinary text chat with OpenRouter disabled, omits unverified tools/schema, and meters AgentAI", async () => {
-    const id = await configureAgentAi();
-    await fixture.db!.exec("UPDATE compass_ai_settings SET enabled=false");
-    const network = vi.fn(async (url: string | URL, init?: RequestInit) => {
-      if (!String(url).startsWith("https://agentai.token6688.com/"))
-        return catalogFetch(url, init);
-      const body = JSON.parse(String(init?.body));
-      expect(body).toMatchObject({ model: "gpt-6.1-sol", stream: false });
-      expect(body).not.toHaveProperty("tools");
-      expect(body).not.toHaveProperty("response_format");
-      expect(body).not.toHaveProperty("provider");
-      expect(body).not.toHaveProperty("reasoning");
-      return json({
-        id: randomUUID(),
-        model: body.model,
-        choices: [
-          { finish_reason: "stop", message: { content: "你好，已收到。" } },
-        ],
-        usage: { prompt_tokens: 10, completion_tokens: 5 },
-      });
-    });
-    vi.stubGlobal("fetch", network);
-    const answer = await askAssistantModel(
-      admin(),
-      {},
-      [
-        {
-          id: randomUUID(),
-          role: "user",
-          text: "你好",
-          createdAt: new Date().toISOString(),
-        },
-      ],
-      undefined,
-      "2026-11-16",
-      undefined,
-      false,
-      { model: id },
-    );
-    expect(answer).toMatchObject({
-      text: "你好，已收到。",
-      schedules: [],
-      tools: [],
-      jobIds: [],
-    });
-    expect(
-      (
-        await query(
-          "SELECT source,feature_id,input_tokens,output_tokens,amount FROM ai_model_usage WHERE source='agentai.token6688.com' AND input_tokens IS NOT NULL",
-        )
-      )[0],
-    ).toMatchObject({
-      feature_id: "assistant_chat",
-      input_tokens: "10",
-      output_tokens: "5",
-      amount: null,
-    });
-    expect(
-      network.mock.calls.filter(([url]) =>
-        String(url).endsWith("/chat/completions"),
-      ),
-    ).toHaveLength(1);
-    expect(await teamServiceReady()).toBe(false);
-    await fixture.db!.exec(
-      "UPDATE agentai_model_verifications SET tools_verified_at=now(),structured_verified_at=now()",
-    );
-    expect(await teamServiceReady()).toBe(true);
-  });
-
-  it("keeps search and website lookup on OpenRouter instead of sending an AgentAI model ID to that endpoint", async () => {
-    await configureAgentAi(true, true);
-    const network = vi.fn(catalogFetch);
-    vi.stubGlobal("fetch", network);
-    await searchAgentWeb(
-      { enabled: true, verified_at: new Date(), api_key_encrypted: "shared" },
-      "gpt-6.1-sol",
-      '{"query":"公开信息"}',
-      new AbortController().signal,
-      undefined,
-      true,
-    );
-    const sent = network.mock.calls.find(([url]) =>
-      String(url).endsWith("/chat/completions"),
-    )!;
-    expect(String(sent[0])).toBe(
-      "https://openrouter.ai/api/v1/chat/completions",
-    );
-    expect(JSON.parse(String(sent[1]?.body)).model).not.toBe("gpt-6.1-sol");
-    const candidate = (await agentModelCandidates()).models.find(
-      (m) => m.provider === "agentai",
-    )!;
-    await expect(
-      resolveAssistantWebsite({}, candidate, "测试网站"),
-    ).rejects.toMatchObject(errorCode("WEBSITE_LOOKUP_FAILED"));
-  });
-
-  it("does not mark AgentAI selected configuration ready using a previous OpenRouter receipt for the same model", async () => {
-    const id = await configureAgentAi(true, true);
-    await saveAiFeatureModel(admin(), {
-      feature: "assistant_employee",
-      model: id,
-      revision: 0,
-    });
-    await fixture.db!.query(
-      "INSERT INTO ai_model_usage(id,feature_id,source,model,response_model,status,completed_at) VALUES($1,'assistant_employee','openrouter.ai','gpt-6.1-sol','gpt-6.1-sol','success',now()+interval '1 second')",
-      [randomUUID()],
-    );
-    const row = (await aiModelManagement(admin())).features.find(
-      (f) => f.id === "assistant_employee",
-    )!;
-    expect(row.source).toContain("AgentAI");
-    expect(row.status).toBe("configured");
-    await fixture.db!.exec(
-      "UPDATE ai_model_usage SET source='agentai.token6688.com'",
-    );
-    expect(
-      (await aiModelManagement(admin())).features.find(
-        (f) => f.id === "assistant_employee",
-      )!.status,
-    ).toBe("ready");
+    ).toHaveLength(0);
   });
 });
 
@@ -560,7 +360,7 @@ it("tracks H3 by task id without inventing tokens or currency and does not doubl
   )!;
   expect(
     video.choices.some((choice) => choice.value === "bailian|minimax-h3"),
-  ).toBe(true);
+  ).toBe(false);
   expect(
     video.choices
       .filter((choice) => choice.value.startsWith("agentai|"))
@@ -827,7 +627,7 @@ describe("AI model administration and real routing", () => {
       }),
     ).rejects.toMatchObject(errorCode("AI_MODEL_UNAVAILABLE"));
   });
-  it("shows Qwen recognition and speech models separately with actual character usage", async () => {
+  it("marks legacy Qwen segmented speech and dictation disabled while preserving historical character usage", async () => {
     await fixture.db!.exec(
       "UPDATE assistant_voice_settings SET enabled=true,provider='qwen',qwen_api_key_encrypted='qwen-key',qwen_workspace_id='ws-test',qwen_verified_at=now()",
     );
@@ -838,10 +638,13 @@ describe("AI model administration and real routing", () => {
     const view = await aiModelManagement(admin());
     expect(
       view.features.find((f) => f.id === "browser_dictation"),
-    ).toMatchObject({ model: "qwen3.8-omni-flash", status: "ready" });
+    ).toMatchObject({
+      model: "未启用（请改用 OpenRouter 分段语音或实时语音）",
+      status: "disabled",
+    });
     const voice = view.features.find((f) => f.id === "voice_audio")!;
-    expect(voice.model).toContain("识别：qwen3.8-omni-flash");
-    expect(voice.model).toContain("朗读：qwen3-tts-flash");
+    expect(voice.model).toBe("未启用（请改用 OpenRouter 分段语音或实时语音）");
+    expect(voice.status).toBe("disabled");
     expect(voice.source).toContain("阿里云百炼");
     expect(voice.usage).toMatchObject({
       inputCharacters: 8,
@@ -1128,7 +931,7 @@ describe("provider receipts and metering", () => {
   });
 });
 
-describe("Bailian DeepSeek chat", () => {
+describe("Bailian DeepSeek chat (disabled)", () => {
   const workspace = "ws-fixture12345678";
   const modelId = modelRef("bailian/" + bailianChatModel);
   const source = workspace + ".cn-beijing.maas.aliyuncs.com";
@@ -1163,511 +966,76 @@ describe("Bailian DeepSeek chat", () => {
       tools: [],
     });
   });
-  it("copies the saved Qwen key server-side, invalidates verification and preserves the default and voice profile", async () => {
-    await fixture.db!.query(
-      "UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='qwen-key',qwen_workspace_id=$1",
-      [workspace],
-    );
-    const before = (
-      await query("SELECT * FROM assistant_realtime_settings")
-    )[0];
-    const saved = await saveBailianChat(admin(), {
-      version: 0,
-      enabled: true,
-      workspaceId: workspace,
-      useSavedQwenConnection: true,
-    });
-    expect(saved).toMatchObject({
-      apiKeyConfigured: true,
-      verifiedAt: null,
-      version: 1,
-      reuseAvailable: true,
-    });
-    expect(JSON.stringify(saved)).not.toMatch(
-      /fixture-secret|qwen-key|encrypted/,
-    );
-    expect(
-      (await query("SELECT * FROM assistant_realtime_settings"))[0],
-    ).toEqual(before);
-    expect(await featureModelRef("assistant_chat")).toBeUndefined();
-    expect(
-      (await publicAgentCatalog()).models.some((m) => m.id === modelId),
-    ).toBe(false);
-    await expect(
-      saveBailianChat(admin(), {
-        version: 0,
-        enabled: true,
-        workspaceId: workspace,
-      }),
-    ).rejects.toMatchObject(errorCode("VERSION_CONFLICT"));
+
+  it("blocks saving, syncing, testing and routing Bailian chat even if legacy DB rows exist", async () => {
+    await configure(true);
+    const spy = vi.fn(catalogFetch);
+    vi.stubGlobal("fetch", spy);
+
     await expect(
       readBailianChat({
         ...admin(),
         actor: { ...admin().actor, roleCodes: [] },
       }),
     ).rejects.toMatchObject(errorCode("FORBIDDEN"));
-  });
-  it("verifies vision, tool response and JSON using two real transport calls then lists only this provider receipt", async () => {
-    await configure();
-    const bodies: any[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string | URL, init?: RequestInit) => {
-        if (String(url).includes("openrouter.ai"))
-          return catalogFetch(url, init);
-        expect(String(url)).toBe(bailianChatEndpoint(workspace));
-        const body = JSON.parse(String(init?.body));
-        bodies.push(body);
-        expect(new Headers(init?.headers).get("Authorization")).toBe(
-          "Bearer fixture-secret",
-        );
-        return json({
-          id: randomUUID(),
-          model: bailianChatModel,
-          usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
-          choices: [
-            bodies.length === 1
-              ? {
-                  finish_reason: "tool_calls",
-                  message: {
-                    tool_calls: [
-                      {
-                        id: "call-probe",
-                        type: "function",
-                        function: {
-                          name: "connection_probe",
-                          arguments: '{"color":"blue"}',
-                        },
-                      },
-                    ],
-                  },
-                }
-              : { finish_reason: "stop", message: { content: '{"ok":true}' } },
-          ],
-        });
-      }),
-    );
-    const result = await testBailianChat(admin());
-    expect(result.verifiedAt).toBeTruthy();
-    expect(bodies).toHaveLength(2);
-    expect(bodies[0].messages[0].content[1].image_url.url).toMatch(
-      /^data:image\/png;base64,/,
-    );
-    expect(bodies[1].messages.at(-1)).toMatchObject({
-      role: "tool",
-      tool_call_id: "call-probe",
+
+    expect(bailianChatReady({ enabled: true, workspace_id: workspace, api_key_encrypted: "k", verified_at: new Date() })).toBe(false);
+    expect(await readBailianChatCatalogModels()).toEqual([]);
+    expect(await readBailianChat(admin())).toMatchObject({
+      enabled: false,
+      verifiedAt: null,
+      models: [],
     });
-    expect(bodies[1].response_format).toEqual({ type: "json_object" });
-    const catalog = await publicAgentCatalog();
-    expect(catalog.models.map((m) => m.id)).toContain(modelId);
-    expect(catalog.defaultModel).toBe(modelId);
-    expect(catalog.fallbackNotice).toContain("已自动切换到");
-    expect(catalog.models.find((m) => m.id === modelId)).toMatchObject({
-      vision: true,
-      structured: false,
-      chatOnly: true,
-    });
-    const usage = await query(
-      "SELECT source,model,total_tokens,amount FROM ai_model_usage ORDER BY started_at",
-    );
-    expect(usage).toHaveLength(2);
-    expect(usage[0]).toMatchObject({
-      source,
-      model: bailianChatModel,
-      total_tokens: "12",
-      amount: null,
-    });
-    await expect(testBailianChat(admin())).rejects.toMatchObject(
-      errorCode("BAILIAN_CHAT_TEST_BUSY"),
-    );
-    expect(bodies).toHaveLength(2);
-    await saveBailianChat(admin(), {
-      version: 0,
-      enabled: true,
-      workspaceId: workspace,
-    });
-    expect(
-      (await publicAgentCatalog()).models.some((m) => m.id === modelId),
-    ).toBe(false);
-  });
-  it("does not accept an OpenRouter receipt, incorrect returned model, or failed latest response as a Bailian connection", async () => {
-    await configure(true);
-    await fixture.db!.query(
-      "INSERT INTO ai_model_usage(id,feature_id,source,model,response_model,status,started_at,completed_at) VALUES($1,'assistant_chat','openrouter.ai',$2,$2,'success',now(),now())",
-      [randomUUID(), bailianChatModel],
-    );
-    expect(
-      (await connectedModelRefs((await agentModelCandidates()).models)).has(
-        modelId,
-      ),
-    ).toBe(false);
-    vi.stubGlobal("fetch", async () =>
-      json({
-        id: randomUUID(),
-        model: "wrong-model",
-        choices: [{ message: { content: '{"ok":true}' } }],
-      }),
-    );
-    await expect(testBailianChat(admin())).rejects.toMatchObject(
-      errorCode("BAILIAN_CHAT_TEST_FAILED"),
-    );
-    expect((await readBailianChat(admin())).verifiedAt).toBeNull();
-    expect(
-      (await publicAgentCatalog()).models.some((m) => m.id === modelId),
-    ).toBe(false);
-  });
-  it("routes selected chat to Bailian with JSON Object and does not require or send the shared key", async () => {
-    await configure(true);
-    const call = vi.fn(async (url: string | URL, init?: RequestInit) => {
-      if (String(url).includes("openrouter.ai")) return catalogFetch(url, init);
-      expect(String(url)).toBe(bailianChatEndpoint(workspace));
-      const body = JSON.parse(String(init?.body));
-      expect(body).toMatchObject({
-        model: bailianChatModel,
-        response_format: { type: "json_object" },
-        enable_thinking: false,
-      });
-      expect(body.provider).toBeUndefined();
-      expect(body.reasoning).toBeUndefined();
-      expect(body.tools.length).toBeGreaterThan(0);
-      return json({
-        id: randomUUID(),
-        model: bailianChatModel,
-        choices: [
-          {
-            finish_reason: "stop",
-            message: {
-              content: '{"text":"连接正常","schedules":[],"tools":[]}',
-            },
-          },
-        ],
-      });
-    });
-    vi.stubGlobal("fetch", call);
-    const answer = await askAssistantModel(
-      admin(),
-      {},
-      [
-        {
-          id: randomUUID(),
-          role: "user",
-          text: "你好",
-          createdAt: new Date().toISOString(),
-        },
-      ],
-      undefined,
-      "2026-11-08",
-      undefined,
-      false,
-      { model: modelId },
-    );
-    expect(answer.text).toBe("连接正常");
-    expect(
-      call.mock.calls.filter(
-        ([url]) => String(url) === bailianChatEndpoint(workspace),
-      ),
-    ).toHaveLength(1);
-    const current = (await aiModelManagement(admin())).features.find(
-      (f) => f.id === "assistant_chat",
-    )!;
-    expect(current.model).toBe("openai/gpt-6.1-sol");
-    expect(current.choices.some((c) => c.value === modelId)).toBe(true);
-    const view = await aiModelManagement(admin());
-    expect(
-      view.features
-        .filter((f) => f.id !== "assistant_chat")
-        .every((f) => !f.choices.some((c) => c.value === modelId)),
-    ).toBe(true);
-    await saveAiFeatureModel(admin(), {
-      feature: "assistant_chat",
-      model: modelId,
-      revision: 0,
-    });
-    const selected = (await aiModelManagement(admin())).features.find(
-      (f) => f.id === "assistant_chat",
-    )!;
-    expect(selected.source).toContain(source);
-    expect(selected.model).toBe(bailianChatModel);
+
     await expect(
-      resolveTeamModel({ taskModel: modelId }),
-    ).rejects.toMatchObject(errorCode("TEAM_MODEL_CAPABILITY"));
-  });
-  const askGreeting = () =>
-    askAssistantModel(
-      admin(),
-      {},
-      [
-        {
-          id: randomUUID(),
-          role: "assistant",
-          text: "我在这儿呢。",
-          source: "voice",
-          createdAt: new Date().toISOString(),
-        },
-        {
-          id: randomUUID(),
-          role: "user",
-          text: "你好呀！",
-          createdAt: new Date().toISOString(),
-        },
-      ],
-      undefined,
-      "2026-11-08",
-      undefined,
-      false,
-      { model: modelId },
+      saveBailianChat(admin(), {
+        version: 0,
+        enabled: true,
+        workspaceId: workspace,
+      }),
+    ).rejects.toMatchObject(errorCode("BAILIAN_CHAT_DISABLED"));
+    await expect(syncBailianChatModels(admin())).rejects.toMatchObject(
+      errorCode("BAILIAN_CHAT_DISABLED"),
     );
-  const completion = (
-    content: string,
-    finishReason = "stop",
-    returnedModel = bailianChatModel,
-  ) =>
-    json({
-      id: randomUUID(),
-      model: returnedModel,
-      usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
-      choices: [{ finish_reason: finishReason, message: { content } }],
-    });
-  it("repairs a plain greeting once without tools and meters both actual calls", async () => {
-    await configure(true);
-    const bodies: any[] = [];
-    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
-      if (String(url).includes("openrouter.ai")) return catalogFetch(url, init);
-      expect(String(url)).toBe(bailianChatEndpoint(workspace));
-      const body = JSON.parse(String(init?.body));
-      bodies.push(body);
-      if (bodies.length === 1) {
-        expect(body.tools.length).toBeGreaterThan(0);
-        expect(
-          body.messages.find((m: any) => m.role === "assistant").content,
-        ).toBe('{"text":"我在这儿呢。","schedules":[],"tools":[]}');
-        expect(body.messages.at(-1).content).toContain(
-          '"required":["text","schedules","tools"]',
-        );
-        return completion("你好呀！有什么可以帮你？");
-      }
-      expect(body.tools).toBeUndefined();
-      expect(body.tool_choice).toBeUndefined();
-      expect(body.messages).toHaveLength(2);
-      expect(JSON.parse(body.messages[1].content)).toEqual({
-        draft: "你好呀！有什么可以帮你？",
-      });
-      return completion(
-        '{"text":"你好呀！有什么可以帮你？","schedules":[],"tools":[]}',
-      );
-    });
-    expect(await askGreeting()).toMatchObject({
-      text: "你好呀！有什么可以帮你？",
-      schedules: [],
-      tools: [],
-      jobIds: [],
-    });
-    expect(bodies).toHaveLength(2);
-    const receipts = await query(
-      "SELECT source,model,total_tokens,amount FROM ai_model_usage",
+    await expect(testBailianChat(admin())).rejects.toMatchObject(
+      errorCode("BAILIAN_CHAT_DISABLED"),
     );
-    expect(receipts).toHaveLength(2);
+
+    const candidates = await agentModelCandidates();
+    expect(candidates.models.some((m) => m.provider === "bailian")).toBe(false);
+    expect((await publicAgentCatalog()).models.some((m) => m.id === modelId)).toBe(false);
+    const managed = await aiModelManagement(admin());
     expect(
-      receipts.every(
-        (r) =>
-          r.source === source &&
-          r.model === bailianChatModel &&
-          r.total_tokens === "12" &&
-          r.amount === null,
-      ),
+      managed.features.every((f) => !f.choices.some((c) => c.value === modelId)),
     ).toBe(true);
-  });
-  it.each([
-    {
-      name: "malformed again",
-      content: "仍是普通文字",
-      finish: "stop",
-      model: bailianChatModel,
-    },
-    {
-      name: "invalid schedule",
-      content: JSON.stringify({
-        text: "草稿",
-        tools: [],
-        schedules: [
+
+    await expect(
+      resolveAgentModel("bailian/" + bailianChatModel),
+    ).rejects.toMatchObject(errorCode("BAILIAN_CHAT_DISABLED"));
+
+    await expect(
+      askAssistantModel(
+        admin(),
+        {},
+        [
           {
-            title: "会",
-            date: "invalid",
-            startTime: "",
-            endTime: "",
-            note: "",
+            id: randomUUID(),
+            role: "user",
+            text: "你好",
+            createdAt: new Date().toISOString(),
           },
         ],
-      }),
-      finish: "stop",
-      model: bailianChatModel,
-    },
-    {
-      name: "unauthorized entry",
-      content: '{"text":"你好","schedules":[],"tools":["forbidden-tool"]}',
-      finish: "stop",
-      model: bailianChatModel,
-    },
-    {
-      name: "truncated",
-      content: '{"text":"你好","schedules":[],"tools":[]}',
-      finish: "length",
-      model: bailianChatModel,
-    },
-    {
-      name: "wrong model",
-      content: '{"text":"你好","schedules":[],"tools":[]}',
-      finish: "stop",
-      model: "wrong-model",
-    },
-  ])("rejects $name after one format repair", async (sample) => {
-    await configure(true);
-    let calls = 0;
-    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
-      if (String(url).includes("openrouter.ai")) return catalogFetch(url, init);
-      calls++;
-      return calls === 1
-        ? completion("你好呀！")
-        : completion(sample.content, sample.finish, sample.model);
-    });
-    await expect(askGreeting()).rejects.toMatchObject(
-      errorCode("AI_RESPONSE_INVALID"),
-    );
-    expect(calls).toBe(2);
-  });
-  it("preserves a completed tool result and never repeats it during final format repair", async () => {
-    await configure(true);
-    let calls = 0;
-    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
-      if (String(url).includes("openrouter.ai")) return catalogFetch(url, init);
-      const body = JSON.parse(String(init?.body));
-      calls++;
-      if (calls === 1)
-        return json({
-          id: randomUUID(),
-          model: bailianChatModel,
-          choices: [
-            {
-              finish_reason: "tool_calls",
-              message: {
-                content: null,
-                tool_calls: [
-                  {
-                    id: "memory-once",
-                    type: "function",
-                    function: {
-                      name: "propose_memory",
-                      arguments:
-                        '{"title":"回复偏好","content":"喜欢简洁回复"}',
-                    },
-                  },
-                ],
-              },
-            },
-          ],
-        });
-      if (calls === 2) {
-        expect(body.messages.at(-1).tool_call_id).toBe("memory-once");
-        return completion("已整理成记忆草稿，请确认后保存。");
-      }
-      expect(body.tools).toBeUndefined();
-      expect(
-        body.messages.some((m: any) => m.role === "tool" || m.tool_calls),
-      ).toBe(false);
-      return completion(
-        '{"text":"已整理成记忆草稿，请确认后保存。","schedules":[],"tools":[]}',
-      );
-    });
-    const answer = await askAssistantModel(
-      admin(),
-      {},
-      [
-        {
-          id: randomUUID(),
-          role: "user",
-          text: "记住我喜欢简洁回复",
-          createdAt: new Date().toISOString(),
-        },
-      ],
-      undefined,
-      "2026-11-08",
-      undefined,
-      false,
-      { model: modelId },
-    );
-    expect(answer.memorySuggestions).toEqual([
-      { title: "回复偏好", content: "喜欢简洁回复" },
-    ]);
-    expect(calls).toBe(3);
-  });
+        undefined,
+        "2026-11-08",
+        undefined,
+        false,
+        { model: modelId },
+      ),
+    ).rejects.toMatchObject(errorCode("MODEL_UNAVAILABLE"));
 
-  it("syncs multiple Bailian chat models, verifies a selected model independently, and lists OpenRouter models", async () => {
-    await configure(false);
-    let bailianTarget = "";
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string | URL, init?: RequestInit) => {
-        const href = String(url);
-        if (href.includes("openrouter.ai")) return catalogFetch(url, init);
-        if (href === bailianModelsEndpoint(workspace)) {
-          return json({
-            data: [
-              { id: bailianChatModel },
-              { id: "qwen3-max" },
-              { id: "text-embedding-v4" },
-              { id: "wanx2.1-t2i-turbo" },
-            ],
-          });
-        }
-        expect(href).toBe(bailianChatEndpoint(workspace));
-        const body = JSON.parse(String(init?.body));
-        bailianTarget = body.model;
-        return json({
-          id: randomUUID(),
-          model: body.model,
-          usage: { prompt_tokens: 6, completion_tokens: 3, total_tokens: 9 },
-          choices: [
-            body.tools
-              ? {
-                  finish_reason: "tool_calls",
-                  message: {
-                    tool_calls: [
-                      {
-                        id: "call-qwen",
-                        type: "function",
-                        function: {
-                          name: "connection_probe",
-                          arguments: '{"color":"blue"}',
-                        },
-                      },
-                    ],
-                  },
-                }
-              : { finish_reason: "stop", message: { content: '{"ok":true}' } },
-          ],
-        });
-      }),
-    );
-
-    const synced = await syncBailianChatModels(admin());
-    expect(synced.catalogAt).toBeTruthy();
-    expect(synced.models.map((m) => m.model)).toEqual([
-      bailianChatModel,
-      "qwen3-max",
-    ]);
-
-    const verified = await testBailianChat(admin(), { model: "qwen3-max" });
-    expect(bailianTarget).toBe("qwen3-max");
     expect(
-      verified.models.find((m) => m.model === "qwen3-max")?.verifiedAt,
-    ).toBeTruthy();
-
-    const qwenRef = modelRef("bailian/qwen3-max");
-    const candidates = await agentModelCandidates();
-    expect(candidates.models.map((m) => m.id)).toContain(qwenRef);
-    expect((await publicAgentCatalog()).models.map((m) => m.id)).toContain(
-      qwenRef,
-    );
+      spy.mock.calls.some(([url]) => String(url).includes("aliyuncs.com")),
+    ).toBe(false);
 
     const orCatalog = await readOpenRouterModels({ forceRefresh: true });
     expect(orCatalog.chatModels.length).toBeGreaterThan(0);

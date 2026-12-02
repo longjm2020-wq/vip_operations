@@ -98,19 +98,31 @@ const stubProtocol = (invoke: unknown = { task_id: "paid-task-1" }) => {
 };
 afterEach(() => vi.unstubAllGlobals());
 
-it("offers exactly the three approved images and nine approved videos with independent authenticated availability", () => {
+it("offers the curated three images and twenty videos with independent authenticated availability", () => {
   const cfg = config();
-  expect(snapshot.models).toHaveLength(12);
+  expect(snapshot.models).toHaveLength(23);
   expect(
     imageCatalog(cfg, "operator").models.filter((m: any) =>
       m.id.startsWith("agentai-"),
     ),
   ).toHaveLength(3);
   expect(videoCatalog(cfg).map((p: any) => p.id)).toEqual(["agentai"]);
-  expect(videoCatalog(cfg)[0].models).toHaveLength(9);
-  expect(videoCatalog(cfg)[0].models.every((m: any) => m.configured)).toBe(
-    true,
-  );
+  const videos = videoCatalog(cfg)[0].models;
+  expect(videos).toHaveLength(20);
+  expect(videos.every((m: any) => m.configured)).toBe(true);
+  for (const requiredId of [
+    "mu-video",
+    "minimax-h3",
+    "gk-imagine-1-5-7tu-special",
+    "wan-3-0",
+    "wan-3-0-special",
+    "kling-v4",
+    "magi-2",
+  ]) {
+    expect(videos.some((m: any) => m.id === requiredId && m.configured)).toBe(
+      true,
+    );
+  }
   expect(
     agentaiConfigured(
       { ...cfg, videoSecrets: { UNRELATED_API_KEY: "unrelated-only" } },
@@ -644,9 +656,9 @@ it("dynamically adapts newly synced AgentAI multi-reference image and video mode
       },
     },
     {
-      model: "omni-flash-1-2",
-      publicId: "gm-omni-flash-1-2",
-      name: "Omni Flash 1.2",
+      model: "veo-3.1",
+      publicId: "vo-3.1",
+      name: "VO-3.1",
       type: "video",
       available: true,
       paramSchema: {
@@ -683,7 +695,7 @@ it("dynamically adapts newly synced AgentAI multi-reference image and video mode
   });
 
   const videosCat = videoCatalog(cfg)[0].models;
-  expect(videosCat.some((m: any) => m.id === "gm-omni-flash-1-2")).toBe(true);
+  expect(videosCat.some((m: any) => m.id === "vo-3.1")).toBe(true);
   expect(videosCat.some((m: any) => m.id === "video-desubtitle")).toBe(false);
 
   const spy = stubProtocol({ task_id: "dynamic-task-1" });
@@ -706,7 +718,7 @@ it("dynamically adapts newly synced AgentAI multi-reference image and video mode
 
   const videoRoute = selectVideoRoute(cfg, {
     providerId: "agentai",
-    modelId: "gm-omni-flash-1-2",
+    modelId: "vo-3.1",
     resolution: "720p",
   });
   const videoInput = { ...input(8), aspectRatio: "9:16" };

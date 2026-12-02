@@ -66,12 +66,12 @@ export const AGENTAI_VIDEOS = [
     id: "minimax-h3",
     model: "minimax-h3",
     label: "MiniMax H3",
-    durations: Array.from({ length: 12 }, (_, i) => i + 4),
+    durations: Array.from({ length: 27 }, (_, i) => i + 4),
     maxImages: 9,
     maxBytes: 30 * 1024 * 1024,
     minImageSide: 256,
     maxImageSide: 5760,
-    resolutions: ["768p", "2k"],
+    resolutions: ["480p", "768p", "1080p", "2k"],
     aspects: ["16:9", "9:16", "21:9", "4:3", "1:1", "3:4"],
     maxPromptChars: 20000,
   },
@@ -150,13 +150,151 @@ export const AGENTAI_VIDEOS = [
     model: "muse-video",
     publicId: "mu-video",
     label: "MU Video",
-    // This workflow may bind up to nine images. Ten seconds is the supported
-    // intersection for >4 references and for 3:2/2:3; never silently drop images.
+    // 该工作流最多绑定 9 张参考图，10 秒为多图参考与 3:2/2:3 比例的稳定交集。
     durations: [10],
     maxImages: 9,
     maxBytes: 20 * 1024 * 1024,
     resolutions: ["720p"],
     aspects: ["16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3"],
+    maxPromptChars: 20000,
+  },
+  {
+    id: "wan-3-0",
+    model: "wan-3-0",
+    publicId: "wan-3-0",
+    label: "Wan 3.0",
+    durations: Array.from({ length: 27 }, (_, i) => i + 4),
+    maxImages: 10,
+    maxBytes: 20 * 1024 * 1024,
+    minImageSide: 240,
+    maxImageSide: 8000,
+    resolutions: ["480p", "720p", "1080p"],
+    aspects: ["16:9", "9:16", "3:4", "4:3", "1:1"],
+    maxPromptChars: 20000,
+  },
+  {
+    id: "wan-3-0-special",
+    model: "wan-3-0-special",
+    publicId: "wan-3-0-special",
+    label: "Wan 3.0 · 特价按次",
+    durations: [5, 10, 15, 20, 25, 30],
+    maxImages: 9,
+    maxBytes: 20 * 1024 * 1024,
+    minImageSide: 240,
+    resolutions: ["720p", "1080p"],
+    aspects: ["16:9", "9:16"],
+    maxPromptChars: 20000,
+  },
+  {
+    id: "kling-v4",
+    model: "kling-v4",
+    publicId: "kling-v4",
+    label: "可灵 4.0",
+    durations: Array.from({ length: 28 }, (_, i) => i + 3),
+    maxImages: 10,
+    maxBytes: 20 * 1024 * 1024,
+    minImageSide: 300,
+    resolutions: ["720p", "1080p", "4k"],
+    aspects: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxPromptChars: 20000,
+    params: { quality: "standard" },
+  },
+  {
+    id: "gk-imagine-1.5",
+    model: "grok-imagine-1.5",
+    publicId: "gk-imagine-1.5",
+    label: "GK Imagine 1.5",
+    durations: [4, 6, 8, 10, 12, 15, 20, 30],
+    maxImages: 14,
+    maxBytes: 5 * 1024 * 1024,
+    resolutions: ["480p", "720p"],
+    aspects: ["16:9", "9:16", "1:1"],
+    maxPromptChars: 4096,
+  },
+  {
+    id: "magi-2",
+    model: "magi-2",
+    publicId: "magi-2",
+    label: "MAGI-2",
+    durations: Array.from({ length: 27 }, (_, i) => i + 4),
+    maxImages: 10,
+    maxBytes: 20 * 1024 * 1024,
+    resolutions: ["1080p"],
+    aspects: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxPromptChars: 20000,
+  },
+  {
+    id: "magi-2-special",
+    model: "magi-2-special",
+    publicId: "magi-2-special",
+    label: "MAGI-2 · 特价按次",
+    durations: Array.from({ length: 27 }, (_, i) => i + 4),
+    maxImages: 10,
+    maxBytes: 20 * 1024 * 1024,
+    resolutions: ["1080p"],
+    aspects: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxPromptChars: 20000,
+  },
+  {
+    id: "vo-4-omni",
+    model: "veo-4-omni",
+    publicId: "vo-4-omni",
+    label: "VO-4 Omni",
+    durations: Array.from({ length: 8 }, (_, i) => i + 3),
+    maxImages: 7,
+    maxBytes: 5 * 1024 * 1024,
+    resolutions: ["720p"],
+    aspects: ["16:9", "9:16"],
+    maxPromptChars: 20000,
+  },
+  {
+    id: "gm-omni-flash-1-2",
+    model: "omni-flash-1-2",
+    publicId: "gm-omni-flash-1-2",
+    label: "Omni Flash 1.2",
+    durations: Array.from({ length: 13 }, (_, i) => i + 3),
+    maxImages: 10,
+    maxBytes: 5 * 1024 * 1024,
+    resolutions: ["360p", "720p", "1080p", "4k"],
+    aspects: ["16:9", "9:16"],
+    maxPromptChars: 20000,
+  },
+  {
+    id: "fx-3-video",
+    model: "flux-3-video",
+    publicId: "fx-3-video",
+    label: "FX-3 Video",
+    durations: Array.from({ length: 16 }, (_, i) => i + 5),
+    maxImages: 10,
+    maxBytes: 10 * 1024 * 1024,
+    resolutions: ["720p", "1080p"],
+    aspects: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    maxPromptChars: 20000,
+    params: { quality: "standard" },
+  },
+  {
+    id: "viduq4",
+    model: "viduq4",
+    publicId: "viduq4",
+    label: "Vidu Q4",
+    durations: Array.from({ length: 14 }, (_, i) => i + 3),
+    maxImages: 2,
+    maxBytes: 30 * 1024 * 1024,
+    resolutions: ["540p", "720p", "1080p", "2k", "4k"],
+    aspects: ["16:9", "9:16"],
+    maxPromptChars: 20000,
+  },
+  {
+    id: "happyhorse-1-1",
+    model: "happyhorse-1-1",
+    publicId: "happyhorse-1-1",
+    label: "HappyHorse 1.1",
+    durations: [3, 5, 10, 15],
+    maxImages: 9,
+    maxBytes: 20 * 1024 * 1024,
+    minImageSide: 300,
+    resolutions: ["720p", "1080p"],
+    aspects: ["16:9", "9:16", "1:1", "4:3", "3:4", "4:5", "5:4", "21:9"],
     maxPromptChars: 20000,
   },
 ].map((model) => ({
@@ -318,6 +456,42 @@ function deriveAgentAiImageModel(item) {
   };
 }
 
+/** 过滤掉在 reference 模式下不可用的枚举选项 */
+function filterReferenceOptions(rule, values, selectedQuality) {
+  let list = Array.isArray(values) ? [...values] : [];
+  if (Array.isArray(rule?.options)) {
+    list = list.filter((v) => {
+      const opt = rule.options.find((item) => String(item?.value) === String(v));
+      if (!opt) return true;
+      if (opt.available === false) return false;
+      const when = opt.available_when;
+      if (!when || typeof when !== "object") return true;
+      if (when.mode) {
+        const modes = Array.isArray(when.mode)
+          ? when.mode
+          : typeof when.mode === "string"
+            ? when.mode.split(/[\s,]+/).filter(Boolean)
+            : [];
+        if (!modes.includes("reference")) return false;
+      }
+      if (when.quality && selectedQuality) {
+        const quals = Array.isArray(when.quality)
+          ? when.quality
+          : typeof when.quality === "string"
+            ? when.quality.split(/[\s,]+/).filter(Boolean)
+            : [];
+        if (!quals.includes(selectedQuality)) return false;
+      }
+      return true;
+    });
+  }
+  const byQuality = selectedQuality ? rule?.enum_values_by_quality?.[selectedQuality] : null;
+  if (Array.isArray(byQuality) && byQuality.length) {
+    list = list.filter((v) => byQuality.includes(v));
+  }
+  return list;
+}
+
 /** 根据同步到的 AgentAI 视频模型 paramSchema 动态适配图片参考生视频能力 */
 function deriveAgentAiVideoModel(item) {
   const schema = item?.paramSchema;
@@ -333,14 +507,34 @@ function deriveAgentAiVideoModel(item) {
   );
   if (!Number.isInteger(maxItems) || maxItems < 2) return null;
 
+  const extraParams = {};
+  if (
+    schema.quality?.required &&
+    Array.isArray(schema.quality.enum) &&
+    schema.quality.enum.length
+  ) {
+    extraParams.quality =
+      schema.quality.default ||
+      ["standard", "标准", "快速", "Fast", "std"].find((v) =>
+        schema.quality.enum.includes(v),
+      ) ||
+      schema.quality.enum[0];
+  }
+  const selectedQuality = extraParams.quality ?? schema.quality?.default;
+
   let durations = [];
   let durationType = "string";
   if (Array.isArray(schema.duration?.enum) && schema.duration.enum.length) {
     durationType =
       typeof schema.duration.enum[0] === "number" ? "number" : "string";
+    const allowedDurations = filterReferenceOptions(
+      schema.duration,
+      schema.duration.enum,
+      selectedQuality,
+    );
     durations = [
       ...new Set(
-        schema.duration.enum
+        allowedDurations
           .map((v) => Number(v))
           .filter((v) => Number.isInteger(v) && v > 0),
       ),
@@ -358,15 +552,28 @@ function deriveAgentAiVideoModel(item) {
   if (!durations.length) return null;
 
   const aspects = Array.isArray(schema.aspect_ratio?.enum)
-    ? standardVideoRatios.filter((r) => schema.aspect_ratio.enum.includes(r))
+    ? standardVideoRatios.filter((r) =>
+        filterReferenceOptions(
+          schema.aspect_ratio,
+          schema.aspect_ratio.enum,
+          selectedQuality,
+        ).includes(r),
+      )
     : [];
   if (!aspects.length) return null;
 
   const hasResolutionField =
     Array.isArray(schema.resolution?.enum) && schema.resolution.enum.length > 0;
-  const resolutions = hasResolutionField
-    ? schema.resolution.enum
+  const filteredResolutions = hasResolutionField
+    ? filterReferenceOptions(
+        schema.resolution,
+        schema.resolution.enum,
+        selectedQuality,
+      )
     : ["default"];
+  const resolutions = filteredResolutions.length
+    ? filteredResolutions
+    : schema.resolution?.enum || ["default"];
 
   const allowedFields = new Set(
     [
@@ -383,19 +590,6 @@ function deriveAgentAiVideoModel(item) {
   for (const [name, rule] of Object.entries(schema)) {
     if (rule?.required && rule.default === undefined && !allowedFields.has(name))
       return null;
-  }
-
-  const extraParams = {};
-  if (
-    schema.quality?.required &&
-    schema.quality.default === undefined &&
-    Array.isArray(schema.quality.enum) &&
-    schema.quality.enum.length
-  ) {
-    extraParams.quality =
-      ["标准", "standard", "快速", "Fast", "std"].find((v) =>
-        schema.quality.enum.includes(v),
-      ) || schema.quality.enum[0];
   }
 
   const publicId = item.publicId || item.model;
@@ -560,11 +754,16 @@ export function validateAgentAiParams(config, body) {
           definition.hasResolutionField === false ? null : "resolution",
           "quality",
         ].filter(Boolean);
+  const matchesValue = (values, current) =>
+    Array.isArray(values)
+      ? values.includes(current)
+      : typeof values === "string"
+        ? values.split(/[\s,]+/).filter(Boolean).includes(current)
+        : false;
   const conditionMatches = (condition) =>
     !condition ||
-    Object.entries(condition).every(
-      ([other, values]) =>
-        Array.isArray(values) && values.includes(params[other]),
+    Object.entries(condition).every(([other, values]) =>
+      matchesValue(values, params[other]),
     );
   for (const [name, value] of Object.entries(body.params)) {
     if (name === "prompt") continue;

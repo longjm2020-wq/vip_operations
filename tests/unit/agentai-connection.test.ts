@@ -86,21 +86,10 @@ const logical = {
     {
       id: "gpt-6.1-sol",
       public_id: "gt-6.1-sol",
-      display_name: "Text Model",
+      display_name: "Disabled Chat Model",
       category: "chat",
       available: true,
       capabilities: ["text"],
-      param_schema: {
-        reasoning_effort: { type: "enum", enum: ["low", "high"] },
-      },
-    },
-    {
-      id: "gpt-6-astra",
-      display_name: "Vision Model",
-      category: "chat",
-      available: true,
-      capabilities: ["text", "vision"],
-      supported_parameters: ["tools", "structured_outputs"],
     },
     {
       id: "gpt-image-2.6-flare",
@@ -117,16 +106,37 @@ const logical = {
       },
     },
     {
+      id: "wan-3-0",
+      public_id: "wan-3-0",
+      display_name_zh: "Wan 3.0",
+      category: "video",
+      available: true,
+      capabilities: ["video"],
+      param_schema: {
+        mode: { enum: ["reference", "first-frame"] },
+      },
+    },
+    {
+      id: "kling-v4",
+      public_id: "kling-v4",
+      display_name_zh: "可灵 4.0",
+      category: "video",
+      available: true,
+      capabilities: ["video"],
+      param_schema: {
+        mode: { enum: ["reference"] },
+      },
+    },
+    {
       id: "retired-model",
-      category: "chat",
+      category: "video",
       available: true,
       deprecated: true,
-      capabilities: ["text"],
+      capabilities: ["video"],
     },
   ],
 };
 let posted: Record<string, any>[];
-let completion: (body: Record<string, any>) => Promise<Response>;
 async function network(url: string | URL, init?: RequestInit) {
   const target = String(url);
   if (target.startsWith("https://openrouter.ai/api/v1/"))
@@ -149,14 +159,14 @@ async function network(url: string | URL, init?: RequestInit) {
       generated_at: "2026-11-18T12:00:00Z",
       models: [
         {
-          name: "gt-6.1-sol",
+          name: "wan-3-0",
           channel_groups: [
             {
               is_active: true,
-              billing_unit: "token",
-              user_price_rmb: 0.02,
-              user_price_per_million_input_rmb: 1.5,
-              user_price_per_million_output_rmb: 4,
+              billing_unit: "per_second",
+              billing_method: "按秒",
+              user_price_rmb: 2.5,
+              billed_seconds: 5,
               stats_source: "estimate",
               success_rate_24h: 95,
               avg_response_seconds: 0,
@@ -165,51 +175,12 @@ async function network(url: string | URL, init?: RequestInit) {
         },
       ],
     });
-  expect(target).toBe(agentaiEndpoint);
-  expect(new Headers(init?.headers).get("authorization")).toBe("Bearer " + key);
-  const body = JSON.parse(String(init?.body));
-  posted.push(body);
-  return completion(body);
-}
-async function validResponse(body: Record<string, any>) {
-  const token = body.messages[0].content.match(/[a-f0-9-]{36}/)?.[0];
-  return json({
-    id: randomUUID(),
-    model: body.model,
-    choices: [
-      {
-        finish_reason: body.tools ? "tool_calls" : "stop",
-        message: body.tools
-          ? {
-              tool_calls: [
-                {
-                  id: "call-probe",
-                  type: "function",
-                  function: {
-                    name: "capability_probe",
-                    arguments: JSON.stringify({ token }),
-                  },
-                },
-              ],
-            }
-          : {
-              content: body.response_format ? JSON.stringify({ token }) : token,
-            },
-      },
-    ],
-    usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
-  });
+  posted.push({ target, body: init?.body });
+  return json({ ok: true });
 }
 async function ready() {
   await saveAgentAi(admin(), { version: 0, enabled: true, apiKey: key });
   return syncAgentAiModels(admin());
-}
-async function probe(
-  capability: "chat" | "tools" | "structured",
-  model = "gpt-6.1-sol",
-) {
-  await fixture.db!.exec("UPDATE agentai_settings SET last_test_at=NULL");
-  return testAgentAiModel(admin(), { model, capability });
 }
 beforeAll(async () => {
   fixture.db = new PGlite();
@@ -224,7 +195,6 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.stubEnv("COMPASS_MAIL_KEY", "11".repeat(32));
   posted = [];
-  completion = validResponse;
   vi.stubGlobal("fetch", vi.fn(network));
   await fixture.db!.exec(
     "TRUNCATE agentai_model_verifications,ai_model_usage,idempotency_records,audit_logs; UPDATE agentai_settings SET enabled=false,api_key_encrypted=NULL,verified_at=NULL,version=0,error_note='',catalog_at=NULL,model_catalog='[]',last_test_at=NULL,model_prices='[]',prices_at=NULL,prices_etag=NULL,prices_generated_at=NULL,prices_error_note='',prices_refresh_started_at=NULL,updated_at=now()",
@@ -251,7 +221,10 @@ it("saves a separate encrypted credential with version checks, never marks a sav
     apiKeyConfigured: true,
     verifiedAt: null,
   });
-  expect(saved.models.some((m) => m.type === "chat")).toBe(true);
+  expect(saved.models.some((m) => m.type === "chat" || m.type === "audio")).toBe(
+    false,
+  );
+  expect(saved.models.some((m) => m.type === "video")).toBe(true);
   expect(JSON.stringify(saved)).not.toContain(key);
   const [stored] = await query(
     "SELECT api_key_encrypted FROM agentai_settings",
@@ -275,23 +248,19 @@ it("saves a separate encrypted credential with version checks, never marks a sav
   ).rejects.toMatchObject(error("FORBIDDEN"));
   expect(posted).toEqual([]);
 });
-it("authenticated catalog sync is not a model capability probe and preserves exact public media constraints", async () => {
+it("authenticated catalog sync filters out chat/audio and preserves exact public media constraints", async () => {
   const saved = await ready();
   expect(saved.verifiedAt).toBeTruthy();
   expect(saved.models.map((m) => m.model)).toEqual([
-    "gpt-6.1-sol",
-    "gpt-6-astra",
     "gpt-image-2.6-flare",
+    "wan-3-0",
+    "kling-v4",
   ]);
   expect(
     saved.models.every(
       (m) => !m.chatVerifiedAt && !m.toolsVerifiedAt && !m.structuredVerifiedAt,
     ),
   ).toBe(true);
-  expect(saved.models.find((m) => m.model === "gpt-6-astra")).toMatchObject({
-    vision: true,
-    parameters: [],
-  });
   expect(
     saved.models.find((m) => m.model === "gpt-image-2.6-flare")?.paramSchema,
   ).toMatchObject({
@@ -300,129 +269,37 @@ it("authenticated catalog sync is not a model capability probe and preserves exa
   expect(await query("SELECT * FROM ai_model_usage")).toEqual([]);
   expect(agentaiReady(await agentaiConnection())).toBe(true);
   await expect(resolveChatModel("agentai/gpt-6.1-sol")).rejects.toMatchObject(
-    error("AGENTAI_MODEL_UNVERIFIED"),
+    error("AGENTAI_MODEL_UNAVAILABLE"),
   );
   await expect(resolveChatModel("agentai/missing-model")).rejects.toMatchObject(
     error("AGENTAI_MODEL_UNAVAILABLE"),
   );
   expect(posted).toEqual([]);
 });
-it("validates chat, tools and strict JSON independently with one real request each and returns text-only chat models", async () => {
+it("rejects AgentAI chat testing and chat completion calls without hitting provider", async () => {
   await ready();
-  const chat = await probe("chat");
-  expect(chat.models[0]).toMatchObject({
-    chatVerifiedAt: expect.any(String),
-    toolsVerifiedAt: null,
-    structuredVerifiedAt: null,
-  });
-  const tools = await probe("tools");
-  expect(tools.models[0].parameters).toEqual(["tools", "tool_choice"]);
-  const strict = await probe("structured");
-  expect(strict.models[0].parameters).toContain("structured_outputs");
-  expect(posted).toHaveLength(3);
-  expect(
-    posted.every(
-      (p) =>
-        p.max_tokens === 256 && p.stream === false && !p.provider && !p.plugins,
-    ),
-  ).toBe(true);
-  const catalog = await publicAgentCatalog();
-  expect(
-    catalog.models.find((m) => m.id === "agentai/gpt-6.1-sol"),
-  ).toMatchObject({ vision: false, structured: true });
-  expect(await resolveChatModel("agentai/gpt-6.1-sol")).toMatchObject({
-    model: { provider: "agentai", actual: "gpt-6.1-sol" },
-  });
+  const s = await agentaiConnection();
+  const signal = new AbortController().signal;
   await expect(
-    resolveChatModel("agentai/gpt-6.1-sol", { vision: true }),
-  ).rejects.toMatchObject(error("AI_MODEL_CAPABILITY"));
+    testAgentAiModel(admin(), { model: "gpt-6.1-sol", capability: "chat" }),
+  ).rejects.toMatchObject(error("AGENTAI_CHAT_DISABLED"));
+  await expect(
+    postAgentAiChat(
+      s,
+      { model: "gpt-6.1-sol", messages: [{ role: "user", content: "hello" }] },
+      signal,
+    ),
+  ).rejects.toMatchObject(error("AGENTAI_CHAT_DISABLED"));
   await expect(
     resolveAgentModel("agentai/gpt-6.1-sol", "compass_analysis"),
-  ).rejects.toMatchObject(error("AI_MODEL_CAPABILITY"));
-  const usage = await query(
-    "SELECT source,model,status,total_tokens FROM ai_model_usage",
-  );
-  expect(usage).toHaveLength(3);
-  expect(
-    usage.every(
-      (u) =>
-        u.source === "agentai.token6688.com" &&
-        u.model === "gpt-6.1-sol" &&
-        u.status === "success",
-    ),
-  ).toBe(true);
+  ).rejects.toMatchObject(error("MODEL_UNAVAILABLE"));
+  const catalog = await publicAgentCatalog();
+  expect(catalog.models.some((m) => m.id.startsWith("agentai/"))).toBe(false);
+  expect([...(await connectedModelRefs([{ id: "agentai/gpt-6.1-sol", actual: "gpt-6.1-sol", provider: "agentai" }]))]).toEqual([]);
+  expect(posted).toEqual([]);
 });
-it("does not turn a plain answer into tool verification or accept a different response model", async () => {
+it("strips provider-specific fields in agentaiChatBody helper and invalidates verification on key change", async () => {
   await ready();
-  completion = async (body) =>
-    json({
-      id: randomUUID(),
-      model: body.model,
-      choices: [{ message: { content: "I can use tools" } }],
-    });
-  await expect(probe("tools")).rejects.toMatchObject(
-    error("AGENTAI_CAPABILITY_UNVERIFIED"),
-  );
-  expect((await readAgentAi(admin())).models[0].toolsVerifiedAt).toBeNull();
-  completion = async () =>
-    json({
-      id: randomUUID(),
-      model: "another-model",
-      choices: [{ message: { content: "ok" } }],
-    });
-  await expect(probe("chat")).rejects.toMatchObject(
-    error("AGENTAI_MODEL_MISMATCH"),
-  );
-  expect((await readAgentAi(admin())).models[0].chatVerifiedAt).toBeNull();
-  expect(posted).toHaveLength(2);
-});
-it("isolates identical names by provider receipts and invalidates capabilities when the key changes", async () => {
-  await ready();
-  await probe("tools");
-  const variants = [
-    {
-      id: "agentai/gpt-6.1-sol",
-      actual: "gpt-6.1-sol",
-      provider: "agentai" as const,
-    },
-    { id: "engine/or-text", actual: "gpt-6.1-sol" },
-  ];
-  expect([...(await connectedModelRefs(variants))]).toEqual([
-    "agentai/gpt-6.1-sol",
-  ]);
-  await saveAgentAi(admin(), {
-    version: 1,
-    enabled: true,
-    apiKey: "fixture-new-agentai-key-not-real",
-  });
-  const state = await readAgentAi(admin());
-  expect(state.verifiedAt).toBeNull();
-  expect(state.models[0].chatVerifiedAt).toBeNull();
-  expect([...(await connectedModelRefs(variants))]).toEqual([]);
-});
-it("a late successful verification cannot certify a replacement credential", async () => {
-  await ready();
-  completion = async (body) => {
-    await saveAgentAi(admin(), {
-      version: 1,
-      enabled: true,
-      apiKey: "fixture-replaced-agentai-key",
-    });
-    return validResponse(body);
-  };
-  await expect(probe("structured")).rejects.toMatchObject(
-    error("VERSION_CONFLICT"),
-  );
-  expect(
-    (await readAgentAi(admin())).models.every((m) => !m.structuredVerifiedAt),
-  ).toBe(true);
-  expect(await query("SELECT * FROM agentai_model_verifications")).toEqual([]);
-});
-it("rejects unverified capabilities and unsupported feature routes before submission; strips provider-specific fields", async () => {
-  await ready();
-  await probe("chat");
-  const s = await agentaiConnection(),
-    signal = new AbortController().signal;
   const body = {
     model: "gpt-6.1-sol",
     messages: [{ role: "user", content: "hello" }],
@@ -438,53 +315,33 @@ it("rejects unverified capabilities and unsupported feature routes before submis
     stream: false,
     strategy: "balanced",
   });
-  await expect(
-    postAgentAiChat(s, { ...body, tools: [{}] }, signal),
-  ).rejects.toMatchObject(error("AGENTAI_CAPABILITY_UNVERIFIED"));
-  await expect(
-    postAgentAiChat(s, body, signal, "assistant_browser"),
-  ).rejects.toMatchObject(error("AI_MODEL_CAPABILITY"));
-  expect(posted).toHaveLength(1);
-  const response = await postAgentAiChat(s, body, signal);
-  await response.json();
-  expect(posted).toHaveLength(2);
-  expect(posted[1]).toEqual({
-    model: "gpt-6.1-sol",
-    messages: body.messages,
-    stream: false,
-    strategy: "balanced",
+  await saveAgentAi(admin(), {
+    version: 1,
+    enabled: true,
+    apiKey: "fixture-new-agentai-key-not-real",
   });
-});
-it("returns safe errors without provider body or secret and does not retry paid probes", async () => {
-  await ready();
-  completion = async () =>
-    json({ error: { message: "private-provider-body " + key } }, 403);
-  let caught: unknown;
-  try {
-    await probe("chat");
-  } catch (e) {
-    caught = e;
-  }
-  expect(caught).toMatchObject(error("AGENTAI_REQUEST_FAILED"));
-  expect(JSON.stringify(caught)).not.toContain("private-provider-body");
-  expect(JSON.stringify(await readAgentAi(admin()))).not.toContain(key);
-  expect(posted).toHaveLength(1);
+  const state = await readAgentAi(admin());
+  expect(state.verifiedAt).toBeNull();
+  expect(state.models.every((m) => !m.chatVerifiedAt)).toBe(true);
 });
 it("imports catalog names without guessing capabilities or accepting URL-like identifiers", () => {
   expect(
     normalizeAgentAiCatalog({
       models: [
         ...logical.models,
-        { id: "https://evil.test", category: "chat", available: true },
+        { id: "https://evil.test", category: "video", available: true },
       ],
     }).map((m) => m.model),
-  ).toEqual(["gpt-6.1-sol", "gpt-6-astra", "gpt-image-2.6-flare"]);
+  ).toEqual(["gpt-image-2.6-flare", "wan-3-0", "kling-v4"]);
 });
 
-it("supports dynamic chat/image/video catalogs while retaining audio boundaries and verification guards", async () => {
-  expect(agentaiAllowedModels).toHaveLength(20);
-  expect(new Set(agentaiAllowedModels.map((m) => m.model)).size).toBe(20);
+it("supports curated 23 media models and dynamic image/video catalogs while blocking chat and audio", async () => {
+  expect(agentaiAllowedModels).toHaveLength(23);
+  expect(new Set(agentaiAllowedModels.map((m) => m.model)).size).toBe(23);
+  expect(agentaiAllowedModels.every((m) => m.type === "image" || m.type === "video")).toBe(true);
   expect(canonicalAgentAiModel("agentai/mu-video")).toBe("muse-video");
+  expect(canonicalAgentAiModel("agentai/gk-imagine-1.5")).toBe("grok-imagine-1.5");
+  expect(canonicalAgentAiModel("agentai/vo-4-omni")).toBe("veo-4-omni");
   expect(canonicalAgentAiModel("agentai/gm-nb-2.1-image")).toBe(
     "gemini-nano-banana-2.1-image",
   );
@@ -493,8 +350,10 @@ it("supports dynamic chat/image/video catalogs while retaining audio boundaries 
   );
   expect(canonicalAgentAiModel("https://evil.test/model")).toBeUndefined();
   const initial = await readAgentAi(admin());
-  expect(initial.models).toHaveLength(18);
-  expect(initial.models.some((m) => m.type === "audio")).toBe(false);
+  expect(initial.models).toHaveLength(23);
+  expect(initial.models.some((m) => m.type === "audio" || m.type === "chat")).toBe(
+    false,
+  );
 
   const normalized = normalizeAgentAiCatalog(
     {
@@ -526,34 +385,34 @@ it("supports dynamic chat/image/video catalogs while retaining audio boundaries 
           available: true,
         },
         {
-          id: "deprecated-chat",
-          category: "chat",
+          id: "deprecated-video",
+          category: "video",
           available: true,
           deprecated: true,
         },
         {
-          id: "unauthorized-chat",
-          category: "chat",
+          id: "unauthorized-video",
+          category: "video",
           available: true,
         },
       ],
     },
     new Set([
       "gpt-6.1-sol",
-      "gpt-6-astra",
       "gpt-image-2.6-flare",
+      "wan-3-0",
+      "kling-v4",
       "brand-new-chat-v2",
       "brand-new-image-v2",
       "brand-new-video-v2",
       "brand-new-audio-unsupported",
-      "deprecated-chat",
+      "deprecated-video",
     ]),
   );
   expect(normalized.map((m) => m.model)).toEqual([
-    "gpt-6.1-sol",
-    "gpt-6-astra",
     "gpt-image-2.6-flare",
-    "brand-new-chat-v2",
+    "wan-3-0",
+    "kling-v4",
     "brand-new-image-v2",
     "brand-new-video-v2",
   ]);
@@ -572,7 +431,14 @@ it("supports dynamic chat/image/video catalogs while retaining audio boundaries 
           vision: true,
         },
         {
-          model: "gpt-6-astra",
+          model: "brand-new-video-v2",
+          publicId: "brand-new-video-v2",
+          name: "全新视频 V2",
+          type: "video",
+          available: true,
+        },
+        {
+          model: "wan-3-0",
           name: "Wrong modality",
           type: "audio",
           available: true,
@@ -581,28 +447,11 @@ it("supports dynamic chat/image/video catalogs while retaining audio boundaries 
     ],
   );
   expect((await readAgentAi(admin())).models.map((m) => m.model)).toEqual([
-    "gpt-6.1-sol",
-    "gpt-6-astra",
     "gpt-image-2.6-flare",
-    "brand-new-chat-v2",
+    "wan-3-0",
+    "kling-v4",
+    "brand-new-video-v2",
   ]);
-  await expect(
-    testAgentAiModel(admin(), { model: "retired-extra" }),
-  ).rejects.toMatchObject(error("AGENTAI_MODEL_UNAVAILABLE"));
-  await expect(
-    postAgentAiChat(
-      await agentaiConnection(),
-      { model: "retired-extra", messages: [] },
-      AbortSignal.timeout(1000),
-    ),
-  ).rejects.toMatchObject(error("AGENTAI_MODEL_UNAVAILABLE"));
-  await expect(
-    postAgentAiChat(
-      await agentaiConnection(),
-      { model: "brand-new-chat-v2", messages: [] },
-      AbortSignal.timeout(1000),
-    ),
-  ).rejects.toMatchObject(error("AGENTAI_MODEL_UNVERIFIED"));
   expect(posted).toHaveLength(0);
 });
 
@@ -723,8 +572,10 @@ it("parses account prices by channel billing instead of modality and labels unme
 
 it("uses the private five-minute price cache and ETag without generating content", async () => {
   const saved = await ready();
-  expect(saved.models[0].pricing?.channels[0]).toMatchObject({
-    inputPerMillionRmb: 1.5,
+  const wan = saved.models.find((m) => m.model === "wan-3-0");
+  expect(wan?.pricing?.channels[0]).toMatchObject({
+    defaultTotalRmb: 2.5,
+    billedSeconds: 5,
     statsSource: "estimate",
     successRate24h: null,
   });
@@ -748,14 +599,15 @@ it("uses the private five-minute price cache and ETag without generating content
     }),
   );
   const refreshed = await refreshAgentAiPrices(admin());
-  expect(refreshed.models[0].pricing).toEqual(saved.models[0].pricing);
+  expect(refreshed.models.find((m) => m.model === "wan-3-0")?.pricing).toEqual(
+    wan?.pricing,
+  );
   expect(refreshed.pricesErrorNote).toBe("");
   expect(posted).toHaveLength(0);
 });
 
-it("a failed price refresh preserves verified capabilities, and a late response cannot attach prices to a new key", async () => {
+it("a failed price refresh preserves directory, and a late response cannot attach prices to a new key", async () => {
   await ready();
-  await probe("chat");
   const stale = async () =>
     fixture.db!.exec(
       "UPDATE agentai_settings SET prices_at=now()-interval '6 minutes',prices_refresh_started_at=now()-interval '6 minutes'",
@@ -770,7 +622,6 @@ it("a failed price refresh preserves verified capabilities, and a late response 
   );
   const state = await readAgentAi(admin());
   expect(state.verifiedAt).toBeTruthy();
-  expect(state.models[0].chatVerifiedAt).toBeTruthy();
   expect(state.pricesErrorNote).toBeTruthy();
   expect(JSON.stringify(state)).not.toContain(key);
   await stale();
@@ -785,7 +636,7 @@ it("a failed price refresh preserves verified capabilities, and a late response 
       return json({
         models: [
           {
-            name: "gt-6.1-sol",
+            name: "wan-3-0",
             channel_groups: [{ is_active: true, user_price_rmb: 1 }],
           },
         ],
@@ -799,169 +650,4 @@ it("a failed price refresh preserves verified capabilities, and a late response 
   expect(replaced.pricesAt).toBeNull();
   expect(replaced.models.every((m) => !m.pricing)).toBe(true);
   expect(replaced.verifiedAt).toBeNull();
-});
-
-it("uses only a model-declared low thinking_budget for the Argon probe and preserves ordinary user effort", async () => {
-  await ready();
-  await fixture.db!.query(
-    "UPDATE agentai_settings SET model_catalog=model_catalog || $1::jsonb",
-    [
-      JSON.stringify([
-        {
-          model: "gemini-4-argon",
-          name: "GM-4 Argon",
-          type: "chat",
-          available: true,
-          vision: true,
-          paramSchema: {
-            thinking_budget: {
-              type: "enum",
-              enum: ["low", "medium", "high"],
-              default: "high",
-            },
-          },
-        },
-      ]),
-    ],
-  );
-  const state = await probe("chat", "agentai/gm-4-argon");
-  expect(
-    state.models.find((m) => m.model === "gemini-4-argon")?.chatVerifiedAt,
-  ).toBeTruthy();
-  expect(posted).toHaveLength(1);
-  expect(posted[0]).toMatchObject({
-    model: "gemini-4-argon",
-    thinking_budget: "low",
-    max_tokens: 256,
-    strategy: "balanced",
-  });
-  expect(posted[0]).not.toHaveProperty("reasoning_effort");
-  expect(
-    agentaiChatBody({
-      model: "gemini-4-argon",
-      messages: [],
-      thinking_budget: "high",
-    }),
-  ).toMatchObject({ thinking_budget: "high" });
-  await probe("chat", "gpt-6.1-sol");
-  expect(posted[1]).toMatchObject({ reasoning_effort: "low" });
-  expect(posted[1]).not.toHaveProperty("thinking_budget");
-});
-
-it.each(["TimeoutError", "AbortError"])(
-  "returns a safe 502 for %s without retrying or certifying a failed probe",
-  async (name) => {
-    await ready();
-    completion = async () => {
-      throw new DOMException("private-provider-timeout " + key, name);
-    };
-    let caught: unknown;
-    try {
-      await probe("chat");
-    } catch (error) {
-      caught = error;
-    }
-    expect(caught).toMatchObject({
-      status: 502,
-      ...error("AGENTAI_TEST_TIMEOUT"),
-    });
-    expect(JSON.stringify(caught)).not.toContain(key);
-    expect(JSON.stringify(caught)).not.toContain("private-provider-timeout");
-    expect(posted).toHaveLength(1);
-    expect(
-      (await readAgentAi(admin())).models.every((m) => !m.chatVerifiedAt),
-    ).toBe(true);
-    expect(await query("SELECT * FROM agentai_model_verifications")).toEqual(
-      [],
-    );
-  },
-);
-
-it("allows ninety seconds for one capability probe without changing its output budget or retrying", async () => {
-  await ready();
-  const timeout = vi.spyOn(AbortSignal, "timeout");
-  try {
-    await probe("chat");
-    expect(timeout.mock.calls).toEqual([[90000]]);
-    expect(posted).toHaveLength(1);
-    expect(posted[0].max_tokens).toBe(256);
-  } finally {
-    timeout.mockRestore();
-  }
-});
-
-it.each(["chat", "tools", "structured"] as const)(
-  "accepts the documented header receipt for %s only with the exact model and full nonce result",
-  async (capability) => {
-    await ready();
-    completion = async (body) => {
-      const value = await (await validResponse(body)).json();
-      delete value.id;
-      return new Response(JSON.stringify(value), {
-        headers: {
-          "content-type": "application/json",
-          "X-Request-Id": "provider-request-" + randomUUID(),
-        },
-      });
-    };
-    const state = await probe(capability);
-    const verified = state.models.find((m) => m.model === "gpt-6.1-sol")!;
-    expect(verified.chatVerifiedAt).toBeTruthy();
-    if (capability === "tools") expect(verified.toolsVerifiedAt).toBeTruthy();
-    if (capability === "structured")
-      expect(verified.structuredVerifiedAt).toBeTruthy();
-    expect(posted).toHaveLength(1);
-  },
-);
-
-it.each([
-  { id: undefined, header: undefined },
-  { id: 7, header: "" },
-  { id: "   ", header: "x".repeat(201) },
-])(
-  "rejects an incomplete response without a valid body or header receipt: %j",
-  async ({ id, header }) => {
-    await ready();
-    completion = async (body) => {
-      const value = await (await validResponse(body)).json();
-      delete value.id;
-      if (id !== undefined) value.id = id;
-      return new Response(JSON.stringify(value), {
-        headers: {
-          "content-type": "application/json",
-          ...(header !== undefined ? { "X-Request-Id": header } : {}),
-        },
-      });
-    };
-    await expect(probe("chat")).rejects.toMatchObject({
-      status: 502,
-      ...error("AGENTAI_RESPONSE_INCOMPLETE"),
-    });
-    expect(
-      (await readAgentAi(admin())).models.every((m) => !m.chatVerifiedAt),
-    ).toBe(true);
-    expect(posted).toHaveLength(1);
-  },
-);
-
-it("rejects a wrong model even with a valid header receipt", async () => {
-  await ready();
-  completion = async (body) => {
-    const value = await (await validResponse(body)).json();
-    delete value.id;
-    value.model = "gemini-4-argon";
-    return new Response(JSON.stringify(value), {
-      headers: {
-        "content-type": "application/json",
-        "X-Request-Id": randomUUID(),
-      },
-    });
-  };
-  await expect(probe("chat")).rejects.toMatchObject(
-    error("AGENTAI_MODEL_MISMATCH"),
-  );
-  expect(
-    (await readAgentAi(admin())).models.every((m) => !m.chatVerifiedAt),
-  ).toBe(true);
-  expect(posted).toHaveLength(1);
 });

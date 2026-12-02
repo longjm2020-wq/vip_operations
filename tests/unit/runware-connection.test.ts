@@ -1,0 +1,307 @@
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import type { Context } from "../../apps/api/src/core.js";
+import type { Row, Tx } from "../../packages/database/src/index.js";
+import { installAiManagementSchema } from "../fixtures/ai-management-schema.js";
+
+const fixture = vi.hoisted(() => ({
+  db: null as PGlite | null,
+}));
+
+vi.mock("../../packages/database/src/index.js", async (original) => {
+  const real =
+    await original<typeof import("../../packages/database/src/index.js")>();
+  const wrap = (database: Pick<PGlite, "query">) => ({
+    $queryRawUnsafe: async (sql: string, ...args: unknown[]) =>
+      sql.includes("pg_advisory_xact_lock")
+        ? []
+        : (await database.query<Row>(sql, args)).rows,
+    $executeRawUnsafe: async (sql: string, ...args: unknown[]) =>
+      (await database.query(sql, args)).affectedRows || 0,
+  });
+  return {
+    ...real,
+    db: {
+      $queryRawUnsafe: (sql: string, ...args: unknown[]) =>
+        wrap(fixture.db!).$queryRawUnsafe(sql, ...args),
+      $executeRawUnsafe: (sql: string, ...args: unknown[]) =>
+        wrap(fixture.db!).$executeRawUnsafe(sql, ...args),
+      $transaction: (fn: (tx: Tx) => Promise<unknown>) =>
+        fixture.db!.transaction((tx) => fn(wrap(tx) as unknown as Tx)),
+    },
+  };
+});
+
+import { clearProviderQuotaCooldown } from "../../apps/api/src/ai-quota-cooldown.js";
+import { executeChatWithQuotaFallback } from "../../apps/api/src/ai-quota-router.js";
+import { encryptSecret } from "../../apps/api/src/modules/analytics/secrets.js";
+import { runwareAllowedModels } from "../../packages/contracts/src/runware.js";
+import {
+  readRunware,
+  runwareModelCandidates,
+  saveRunware,
+  syncRunwareModels,
+  testRunwareModel,
+} from "../../apps/api/src/modules/workspace/runware-connection.js";
+import {
+  readSmartModelsOverview,
+  syncAllModelCatalogs,
+} from "../../apps/api/src/modules/workspace/smart-models.js";
+
+const admin = (): Context => ({
+  actor: {
+    id: "7",
+    username: "admin",
+    displayName: "Admin",
+    permissions: ["analytics.manage", "aigc.use", "aigc.manage"],
+    roleCodes: ["SUPER_ADMIN"],
+  },
+  requestId: "runware-test-req",
+  key: "runware-test-key",
+});
+
+describe("Runware 渠道 11 模型白名单接入 (runware-connection)", () => {
+  beforeAll(async () => {
+    fixture.db = new PGlite();
+    await fixture.db.exec(`
+      CREATE TABLE users(id bigint PRIMARY KEY);
+      INSERT INTO users VALUES(7);
+      CREATE TABLE audit_logs(
+        id bigserial PRIMARY KEY,
+        actor_id bigint,
+        actor_label text,
+        action text,
+        entity_type text,
+        entity_id text,
+        request_id text,
+        before_data jsonb,
+        after_data jsonb,
+        reason text
+      );
+      CREATE TABLE idempotency_records(
+        id bigserial PRIMARY KEY,
+        actor_id bigint,
+        operation text,
+        idempotency_key text,
+        request_hash text,
+        response_status int,
+        response_body jsonb
+      );
+      CREATE TABLE compass_ai_settings (
+        id int PRIMARY KEY,
+        enabled boolean,
+        api_key_encrypted text,
+        verified_at timestamptz,
+        updated_at timestamptz DEFAULT now()
+      );
+    `);
+    await installAiManagementSchema(fixture.db);
+  }, 30000);
+
+  beforeEach(async () => {
+    vi.stubEnv("COMPASS_MAIL_KEY", "a".repeat(64));
+    clearProviderQuotaCooldown();
+    await fixture.db!.exec(`
+      TRUNCATE compass_ai_settings, ai_model_usage, audit_logs, idempotency_records RESTART IDENTITY;
+      UPDATE runware_settings
+      SET enabled=false, api_key_encrypted=NULL, verified_at=NULL, last_test_at=NULL,
+          error_note='', version=0, model_catalog='[]'::jsonb, catalog_at=NULL, verified_models='{}'::jsonb;
+    `);
+  });
+
+  afterEach(() => {
+    clearProviderQuotaCooldown();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+
+  afterAll(async () => {
+    await fixture.db?.close();
+  });
+
+  it("encrypts key, filters strictly to the 11 allowlisted chat models, and validates them", async () => {
+    const initial = await readRunware(admin());
+    expect(initial.enabled).toBe(false);
+    expect(initial.apiKeyConfigured).toBe(false);
+    expect(initial.apiKeysUrl).toBe("https://runware.ai/api-keys");
+
+    const saved = await saveRunware(admin(), {
+      version: 0,
+      enabled: true,
+      apiKey: "rw_live_test_secret_key_123456",
+    });
+    expect(saved.enabled).toBe(true);
+    expect(saved.apiKeyConfigured).toBe(true);
+    expect(JSON.stringify(saved)).not.toContain("rw_live_test_secret_key");
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const allUpstreamModels = [
+      // 非白名单噪声模型：应被全部过滤丢弃
+      { id: "openai/gpt-3.5-turbo", name: "GPT 3.5 Turbo", created: nowSec - 86400 * 400 },
+      { id: "openai/gpt-6.1-sol", name: "GPT 6.1 Sol", created: nowSec - 86400 * 2 },
+      { id: "google/gemini-3-pro", name: "Gemini 3 Pro", created: nowSec - 86400 * 5 },
+      { id: "bfl:flux@3-image-klein", name: "FLUX.2 Klein", category: "image" },
+      { id: "qwen/qwen3-max", name: "Qwen3 Max", created: nowSec - 86400 * 1 },
+      // 指定的 11 个白名单模型（含多种 ID 写法）
+      { id: "google:gemini@4-carbon", name: "Gemini 4 Carbon", created: nowSec - 86400 * 2 },
+      { id: "google:gemini@4-argon", name: "Gemini 4 Argon", created: nowSec - 86400 * 3 },
+      { id: "google:gemini@4-neon", name: "Gemini 4 Neon", created: nowSec - 86400 * 4 },
+      { id: "google:gemini@4-hydrogen", name: "Gemini 4 Hydrogen", created: nowSec - 86400 * 5 },
+      { id: "anthropic:claude@fable-5.2", name: "Claude Fable 5.2", created: nowSec - 86400 * 6 },
+      { id: "anthropic:claude@opus-5.5", name: "Claude Opus 5.5", created: nowSec - 86400 * 7 },
+      { id: "anthropic:claude@sonnet-5.5", name: "Claude Sonnet 5.5", created: nowSec - 86400 * 8 },
+      { id: "openai:gpt@6.2-astra", name: "GPT-6.2 Astra", created: nowSec - 86400 * 3 },
+      { id: "openai:gpt@6.2-sol", name: "GPT-6.2 Sol", created: nowSec - 86400 * 4 },
+      { id: "deepseek:v4.1@flash-1017", name: "DeepSeek V4.1 Flash 1017", created: nowSec - 86400 * 10 },
+      { id: "DeepSeek-V4-Pro", name: "DeepSeek V4 Pro", created: nowSec - 86400 * 12 },
+    ];
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "https://api.runware.ai/v1/models") {
+          return Response.json({ data: allUpstreamModels });
+        }
+        if (url === "https://api.runware.ai/v1/chat/completions") {
+          const body = JSON.parse(String(init?.body || "{}"));
+          const prompt = String(body.messages?.[0]?.content || "");
+          const token = prompt.split(": ").pop() || "";
+          return Response.json({
+            id: "rw-chat-test",
+            model: body.model,
+            choices: [
+              {
+                finish_reason: "stop",
+                message: { content: token },
+              },
+            ],
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      }),
+    );
+
+    const synced = await syncRunwareModels(admin());
+    expect(synced.models).toHaveLength(runwareAllowedModels.length);
+    expect(synced.models.map((m) => m.specKey)).toEqual(
+      runwareAllowedModels.map((s) => s.key),
+    );
+    const modelIds = synced.models.map((m) => m.model);
+    expect(modelIds).not.toContain("openai/gpt-3.5-turbo");
+    expect(modelIds).not.toContain("openai/gpt-6.1-sol");
+    expect(modelIds).not.toContain("bfl:flux@3-image-klein");
+    expect(modelIds).not.toContain("qwen/qwen3-max");
+
+    // 校验非白名单模型不可测试
+    await expect(
+      testRunwareModel(admin(), { model: "openai/gpt-6.1-sol" }),
+    ).rejects.toThrow();
+
+    const tested = await testRunwareModel(admin(), {
+      model: "openai:gpt@6.2-sol",
+    });
+    expect(
+      tested.models.find((m) => m.model === "openai:gpt@6.2-sol")?.verifiedAt,
+    ).toBeTruthy();
+
+    const pool = await runwareModelCandidates();
+    expect(pool).toHaveLength(11);
+    expect(pool.some((m) => m.id === "runware/openai:gpt@6.2-sol")).toBe(true);
+
+    const overview = await readSmartModelsOverview(admin());
+    expect(
+      overview.models.filter((m) => m.stationKind === "runware"),
+    ).toHaveLength(11);
+
+    const syncAll = await syncAllModelCatalogs(admin());
+    expect(syncAll.runware.attempted).toBe(true);
+    expect(syncAll.runware.ok).toBe(true);
+    expect(syncAll.runware.modelCount).toBe(11);
+  });
+
+  it("automatically routes exhausted OpenRouter (402) requests only to allowlisted Runware chat models", async () => {
+    await fixture.db!.query(
+      `INSERT INTO compass_ai_settings (id,enabled,api_key_encrypted,verified_at)
+       VALUES (1,true,$1,now())`,
+      [encryptSecret("openrouter-key")],
+    );
+    await fixture.db!.query(
+      `UPDATE runware_settings
+       SET enabled=true,
+           api_key_encrypted=$1,
+           verified_at=now(),
+           catalog_at=now(),
+           model_catalog=$2::jsonb`,
+      [
+        encryptSecret("runware-key-fallback"),
+        JSON.stringify([
+          // 非白名单历史脏数据：路由层应自动忽略
+          {
+            model: "qwen/qwen3-max",
+            name: "Ignored Qwen",
+            type: "chat",
+            vision: true,
+            tools: true,
+            structured: true,
+            available: true,
+          },
+          {
+            model: "anthropic:claude@opus-5.5",
+            name: "Claude Opus 5.5",
+            type: "chat",
+            vision: true,
+            tools: true,
+            structured: true,
+            available: true,
+          },
+        ]),
+      ],
+    );
+
+    const hitUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        hitUrls.push(url);
+        if (url.includes("openrouter.ai")) {
+          return new Response(
+            JSON.stringify({ error: { message: "Insufficient credits" } }),
+            { status: 402 },
+          );
+        }
+        const body = JSON.parse(String(init?.body || "{}"));
+        return Response.json({
+          id: "rw-fallback-1",
+          model: body.model,
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { content: JSON.stringify({ ok: true }) },
+            },
+          ],
+        });
+      }),
+    );
+
+    const result = await executeChatWithQuotaFallback({
+      feature: "product_titles",
+      needsVision: true,
+      needsStructured: true,
+      maxTokens: 1000,
+      messages: [{ role: "user", content: "生成编程与标题分析" }],
+    });
+    expect(result.candidate.provider).toBe("runware");
+    expect(result.candidate.modelId).toBe("anthropic:claude@opus-5.5");
+    expect(hitUrls[0]).toContain("openrouter.ai");
+    expect(hitUrls[1]).toBe("https://api.runware.ai/v1/chat/completions");
+  });
+});

@@ -44,6 +44,22 @@ import { clearProviderQuotaCooldown } from "../../ai-quota-cooldown.js";
 import { aiFetch } from "../../ai-metering.js";
 import { requireAIConfiguration } from "../analytics/ai.js";
 import {
+  curateFrontierChatModels,
+  parseModelTimestampMs,
+} from "../../../../../packages/contracts/src/frontier-chat-models.js";
+import {
+  readRunwareConnection,
+  runwareReady,
+  syncRunwareModels,
+} from "./runware-connection.js";
+import {
+  readSanbaoConnection,
+  readSanbaoRuntimeModels,
+  sanbaoReady,
+  syncSanbaoModels,
+} from "./sanbao-connection.js";
+import { matchRunwareAllowedModel } from "../../../../../packages/contracts/src/runware.js";
+import {
   decryptSecret,
   encryptSecret,
   encryptionReady,
@@ -55,7 +71,6 @@ import {
   syncAgentAiModels,
 } from "./agentai-connection.js";
 import { readOpenRouterModels } from "./agent-models.js";
-import { syncBailianChatModels } from "./bailian-chat.js";
 import type { AgentInternalImageModel, AgentInternalModel } from "./agent-models.js";
 
 const privateV4 = new BlockList();
@@ -692,6 +707,32 @@ export async function syncRelayStation(
       fail("RELAY_RESPONSE_INVALID", "未解析出可用模型", 502);
     }
 
+    // 按近 1 个月活跃与强能力策略为中转站 chat 模型优先排序置顶
+    const timeById = new Map<string, number | null>();
+    for (const rawItem of list) {
+      const id = safeText(rawItem?.id || rawItem?.model, 160);
+      if (id) {
+        timeById.set(
+          id,
+          parseModelTimestampMs(rawItem?.created ?? rawItem?.created_at),
+        );
+      }
+    }
+    const relayChats = curateFrontierChatModels(
+      normalizedModels
+        .filter((m) => m.category === "chat")
+        .map((m, idx) => ({
+          ...m,
+          modelId: m.model,
+          popularityRank: idx,
+          createdAt: timeById.get(m.model) ?? null,
+        })),
+    ).map(({ modelId: _m, popularityRank: _p, frontier: _f, createdAt: _c, ...rest }) => rest);
+    const orderedModels = [
+      ...relayChats,
+      ...normalizedModels.filter((m) => m.category !== "chat"),
+    ];
+
     const updated = (await one(
       db,
       `UPDATE public.ai_relay_stations
@@ -703,7 +744,7 @@ export async function syncRelayStation(
       stationId,
       station.protocol === "auto" ? detectedProtocol : station.protocol,
       pricingByModel.size > 0,
-      JSON.stringify(normalizedModels),
+      JSON.stringify(orderedModels),
       c.actor.id,
       station.version,
     ))!;
@@ -941,19 +982,18 @@ async function collectRawChannelCandidates(): Promise<{
   rawChannels: RawChannelCandidate[];
   stations: RelayStationView[];
 }> {
-  const [agentai, openrouter, bailian, stations, telemetry] = await Promise.all([
-    readAgentAiConnection().catch(() => undefined),
-    one(
-      db,
-      "SELECT enabled, api_key_encrypted IS NOT NULL AS configured, verified_at FROM public.compass_ai_settings WHERE id=1",
-    ).catch(() => undefined),
-    one(
-      db,
-      "SELECT enabled, workspace_id, api_key_encrypted IS NOT NULL AS configured, verified_at FROM public.bailian_chat_settings WHERE id=1",
-    ).catch(() => undefined),
-    listRelayStations(),
-    readLocalTelemetryMap(),
-  ]);
+  const [agentai, openrouter, runware, sanbao, stations, telemetry] =
+    await Promise.all([
+      readAgentAiConnection().catch(() => undefined),
+      one(
+        db,
+        "SELECT enabled, api_key_encrypted IS NOT NULL AS configured, verified_at FROM public.compass_ai_settings WHERE id=1",
+      ).catch(() => undefined),
+      readRunwareConnection().catch(() => undefined),
+      readSanbaoConnection().catch(() => undefined),
+      listRelayStations(),
+      readLocalTelemetryMap(),
+    ]);
 
   const rawChannels: RawChannelCandidate[] = [];
 
@@ -978,10 +1018,18 @@ async function collectRawChannelCandidates(): Promise<{
 
     for (const m of catalogModels) {
       if (!m?.model) continue;
-      const category = classifySmartModel(String(m.model), String(m.type || ""));
+      const rawType = String(m.type || "");
+      const category = classifySmartModel(String(m.model), rawType);
+      // AgentAI 聊天与音频模型均已移除，仅保留图片与视频模型
+      if (
+        rawType === "chat" ||
+        rawType === "audio" ||
+        category === "chat" ||
+        category === "audio"
+      )
+        continue;
       const check = checks.find((v) => v.model === m.model);
-      const verified =
-        category === "chat" ? Boolean(isReady && check?.chat_verified_at) : isReady;
+      const verified = isReady;
       const pricing = prices.find((p) => p.model === m.model)?.pricing;
       const localStats =
         telemetry.get(`agentai.token6688.com:${m.model}`) || null;
@@ -991,7 +1039,7 @@ async function collectRawChannelCandidates(): Promise<{
             {
               vendor: "AgentAI",
               laneNo: null,
-              billingUnit: category === "chat" ? "token" : "per_request",
+              billingUnit: "per_request",
               billingMethod: "智能调度",
               defaultTotalRmb: null,
               billedSeconds: null,
@@ -1146,41 +1194,102 @@ async function collectRawChannelCandidates(): Promise<{
     }
   }
 
-  if (
-    bailian?.enabled &&
-    bailian.configured &&
-    bailian.verified_at &&
-    bailian.workspace_id
-  ) {
-    const source = `${bailian.workspace_id}.cn-beijing.maas.aliyuncs.com`;
-    const bailianModel = "deepseek-v4.1-flash-1017";
-    const localStats = telemetry.get(`${source}:${bailianModel}`) || null;
-    rawChannels.push({
-      channelKey: `bailian:${bailianModel}`,
-      stationId: "bailian",
-      stationName: "阿里云百炼",
-      stationKind: "bailian",
-      modelId: bailianModel,
-      modelRef: `bailian/${bailianModel}`,
-      modelName: "DeepSeek V4.1 Flash · 百炼",
-      category: "chat",
-      available: true,
-      vision: true,
-      tools: true,
-      structured: false,
-      verified: true,
-      vendor: "阿里云百炼 · 北京",
-      laneNo: null,
-      billingUnit: "token",
-      billingMethod: "按Token",
-      defaultTotalRmb: null,
-      inputPerMillionRmb: null,
-      outputPerMillionRmb: null,
-      successRate24h: localStats?.successRate ?? null,
-      avgResponseSeconds: localStats?.avgLatencySeconds ?? null,
-      statsSource: localStats && localStats.requests > 0 ? "live" : "unknown",
-      localTelemetry: localStats,
-    });
+  // 阿里云百炼聊天模型已停用，不再纳入聊天候选池。
+
+  // 4. Runware 官方聚合渠道（仅纳入指定的 11 个白名单聊天/编程模型）
+  if (runware && runwareReady(runware)) {
+    const rwCatalog: Row[] = Array.isArray(runware.model_catalog)
+      ? runware.model_catalog
+      : [];
+    const rwVerified =
+      runware.verified_models && typeof runware.verified_models === "object"
+        ? (runware.verified_models as Record<
+            string,
+            { verifiedAt?: string; lastLatencyMs?: number }
+          >)
+        : {};
+    for (const m of rwCatalog) {
+      if (!m?.model || m.available === false) continue;
+      const modelId = String(m.model);
+      const spec = matchRunwareAllowedModel(modelId, String(m.name || ""));
+      if (!spec) continue;
+      const category = "chat" as const;
+      const ver = rwVerified[modelId];
+      const localStats = telemetry.get(`api.runware.ai:${modelId}`) || null;
+      const measuredSeconds =
+        localStats?.avgLatencySeconds ??
+        (typeof ver?.lastLatencyMs === "number" && ver.lastLatencyMs > 0
+          ? Math.round((ver.lastLatencyMs / 1000) * 100) / 100
+          : null);
+      rawChannels.push({
+        channelKey: `runware:${modelId}`,
+        stationId: "runware",
+        stationName: "Runware",
+        stationKind: "runware",
+        modelId,
+        modelRef: `runware/${modelId}`,
+        modelName: spec.name,
+        category,
+        available: true,
+        vision: Boolean(m.vision ?? spec.vision),
+        tools: m.tools !== false,
+        structured: m.structured !== false,
+        verified: Boolean(ver?.verifiedAt || runware.verified_at),
+        vendor: "Runware",
+        laneNo: null,
+        billingUnit: "token",
+        billingMethod: "按Token计费",
+        defaultTotalRmb: null,
+        inputPerMillionRmb: null,
+        outputPerMillionRmb: null,
+        successRate24h: localStats?.successRate ?? null,
+        avgResponseSeconds: measuredSeconds,
+        statsSource: measuredSeconds !== null ? "live" : "unknown",
+        localTelemetry: localStats,
+        createdAt: typeof m.createdAt === "string" ? m.createdAt : null,
+      });
+    }
+  }
+
+  // 5. 三宝影像工坊（过真人/过人脸指定视频模型）
+  if (sanbao && sanbaoReady(sanbao)) {
+    for (const m of readSanbaoRuntimeModels(sanbao)) {
+      if (!m.available) continue;
+      const localStats = telemetry.get(`sanbaobeauty.com:${m.model}`) || null;
+      const sampleRmb =
+        m.billing === "per_second"
+          ? typeof m.minPriceRmb === "number"
+            ? Number((m.minPriceRmb * 5).toFixed(4))
+            : null
+          : m.minPriceRmb;
+      rawChannels.push({
+        channelKey: `sanbao:${m.model}`,
+        stationId: "sanbao",
+        stationName: "三宝影像工坊",
+        stationKind: "sanbao",
+        modelId: m.model,
+        modelRef: `sanbao/${m.model}`,
+        modelName: `${m.name}（过真人）`,
+        category: "video",
+        available: true,
+        vision: false,
+        tools: false,
+        structured: false,
+        verified: true,
+        vendor: "三宝影像工坊",
+        laneNo: null,
+        billingUnit: m.billing,
+        billingMethod:
+          m.billing === "per_second" ? "按秒计费(<1元/秒)" : "按次计费",
+        defaultTotalRmb: sampleRmb,
+        inputPerMillionRmb: null,
+        outputPerMillionRmb: null,
+        successRate24h: localStats?.successRate ?? null,
+        avgResponseSeconds: localStats?.avgLatencySeconds ?? null,
+        statsSource: localStats && localStats.requests > 0 ? "live" : "unknown",
+        localTelemetry: localStats,
+      });
+    }
   }
 
   return { rawChannels, stations };
@@ -1287,7 +1396,11 @@ export async function applySmartAllocations(
             ch.value.endsWith(`|${candidate.modelId}`) ||
             ch.value === candidate.modelId ||
             (candidate.stationKind === "agentai" &&
-              ch.value === `agentai|${candidate.modelId}`)),
+              ch.value === `agentai|${candidate.modelId}`) ||
+            (candidate.stationKind === "runware" &&
+              ch.value === `runware|${candidate.modelId}`) ||
+            (candidate.stationKind === "sanbao" &&
+              ch.value === `sanbao|${candidate.modelId}`)),
       );
       if (matchedChoice) {
         matchedModel = candidate;
@@ -1569,37 +1682,13 @@ export async function syncAllModelCatalogs(c: Context) {
     }
   }
 
+  // 阿里云百炼聊天模型已停用，不再同步百炼聊天目录。
   const bailianResult: {
     attempted: boolean;
     ok: boolean;
     modelCount: number;
     error: string | null;
   } = { attempted: false, ok: false, modelCount: 0, error: null };
-
-  const bailianConn = await one(
-    db,
-    "SELECT enabled, workspace_id, api_key_encrypted FROM public.bailian_chat_settings WHERE id=1",
-  ).catch(() => undefined);
-  if (
-    encryptionReady() &&
-    bailianConn?.enabled &&
-    bailianConn.api_key_encrypted &&
-    /^ws-[a-z0-9]{8,64}$/.test(String(bailianConn.workspace_id || ""))
-  ) {
-    bailianResult.attempted = true;
-    try {
-      const status = await syncBailianChatModels(c);
-      bailianResult.ok = true;
-      bailianResult.modelCount = Array.isArray(status.models)
-        ? status.models.length
-        : 0;
-    } catch (err) {
-      bailianResult.error = safeText(
-        (err as Error)?.message || "百炼聊天目录同步失败",
-        200,
-      );
-    }
-  }
 
   const agentaiResult: {
     attempted: boolean;
@@ -1624,6 +1713,62 @@ export async function syncAllModelCatalogs(c: Context) {
     } catch (err) {
       agentaiResult.error = safeText(
         (err as Error)?.message || "AgentAI 目录同步失败",
+        200,
+      );
+    }
+  }
+
+  const runwareResult: {
+    attempted: boolean;
+    ok: boolean;
+    modelCount: number;
+    error: string | null;
+  } = { attempted: false, ok: false, modelCount: 0, error: null };
+
+  const runwareConn = await readRunwareConnection().catch(() => undefined);
+  if (
+    encryptionReady() &&
+    runwareConn?.enabled &&
+    runwareConn.api_key_encrypted
+  ) {
+    runwareResult.attempted = true;
+    try {
+      const status = await syncRunwareModels(c);
+      runwareResult.ok = true;
+      runwareResult.modelCount = Array.isArray(status.models)
+        ? status.models.length
+        : 0;
+    } catch (err) {
+      runwareResult.error = safeText(
+        (err as Error)?.message || "Runware 目录同步失败",
+        200,
+      );
+    }
+  }
+
+  const sanbaoResult: {
+    attempted: boolean;
+    ok: boolean;
+    modelCount: number;
+    error: string | null;
+  } = { attempted: false, ok: false, modelCount: 0, error: null };
+
+  const sanbaoConn = await readSanbaoConnection().catch(() => undefined);
+  if (
+    encryptionReady() &&
+    sanbaoConn?.enabled &&
+    sanbaoConn.api_key_encrypted
+  ) {
+    sanbaoResult.attempted = true;
+    try {
+      const status = await syncSanbaoModels(c);
+      sanbaoResult.ok = true;
+      sanbaoResult.modelCount = Array.isArray(status.models)
+        ? status.models.length
+        : 0;
+    } catch (err) {
+      sanbaoResult.error = safeText(
+        (err as Error)?.message || "三宝影像工坊目录同步失败",
         200,
       );
     }
@@ -1682,6 +1827,8 @@ export async function syncAllModelCatalogs(c: Context) {
     openrouter: openrouterResult,
     bailianChat: bailianResult,
     agentai: agentaiResult,
+    runware: runwareResult,
+    sanbao: sanbaoResult,
     stations: stationResults,
     overview,
   };

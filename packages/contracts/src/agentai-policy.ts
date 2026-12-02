@@ -1,41 +1,5 @@
-/** The user's explicit AgentAI scope. Public aliases are provider labels, not extra models. */
+/** AgentAI 明确允许的模型清单：仅保留图片与视频模型，聊天与音频模型均不接入。 */
 export const agentaiAllowedModels = [
-  {
-    model: "deepseek-v4.1-flash-1017",
-    publicId: "deepseek-v4.1-flash-1017",
-    name: "DeepSeek V4.1 Flash 1017 版",
-    type: "chat",
-  },
-  {
-    model: "claude-fable-5-2",
-    publicId: "cl-fable-5-2",
-    name: "CL Fable 5.2",
-    type: "chat",
-  },
-  {
-    model: "claude-opus-5-5",
-    publicId: "cl-opus-5-5",
-    name: "CL Opus 5.5",
-    type: "chat",
-  },
-  {
-    model: "gpt-6-astra",
-    publicId: "gt-6-astra",
-    name: "GT-6 Astra",
-    type: "chat",
-  },
-  {
-    model: "gpt-6.1-sol",
-    publicId: "gt-6.1-sol",
-    name: "GT-6.1 Sol",
-    type: "chat",
-  },
-  {
-    model: "gemini-4-argon",
-    publicId: "gm-4-argon",
-    name: "GM-4 Argon",
-    type: "chat",
-  },
   {
     model: "gpt-image-2.6-sunburst",
     publicId: "gt-image-2.6-sunburst",
@@ -109,16 +73,70 @@ export const agentaiAllowedModels = [
     type: "video",
   },
   {
-    model: "speech-2.8",
-    publicId: "speech-2.8",
-    name: "MMX 海螺语音克隆 2.8",
-    type: "audio",
+    model: "wan-3-0",
+    publicId: "wan-3-0",
+    name: "Wan 3.0",
+    type: "video",
   },
   {
-    model: "doubao-tts-2.0",
-    publicId: "doubao-tts-2.0",
-    name: "豆包语音合成 2.0",
-    type: "audio",
+    model: "wan-3-0-special",
+    publicId: "wan-3-0-special",
+    name: "Wan 3.0 · 特价按次",
+    type: "video",
+  },
+  {
+    model: "kling-v4",
+    publicId: "kling-v4",
+    name: "可灵 4.0",
+    type: "video",
+  },
+  {
+    model: "grok-imagine-1.5",
+    publicId: "gk-imagine-1.5",
+    name: "GK Imagine 1.5",
+    type: "video",
+  },
+  {
+    model: "magi-2",
+    publicId: "magi-2",
+    name: "MAGI-2",
+    type: "video",
+  },
+  {
+    model: "magi-2-special",
+    publicId: "magi-2-special",
+    name: "MAGI-2 · 特价按次",
+    type: "video",
+  },
+  {
+    model: "veo-4-omni",
+    publicId: "vo-4-omni",
+    name: "VO-4 Omni",
+    type: "video",
+  },
+  {
+    model: "omni-flash-1-2",
+    publicId: "gm-omni-flash-1-2",
+    name: "Omni Flash 1.2",
+    type: "video",
+  },
+  {
+    model: "flux-3-video",
+    publicId: "fx-3-video",
+    name: "FX-3 Video",
+    type: "video",
+  },
+  {
+    model: "viduq4",
+    publicId: "viduq4",
+    name: "Vidu Q4",
+    type: "video",
+  },
+  {
+    model: "happyhorse-1-1",
+    publicId: "happyhorse-1-1",
+    name: "HappyHorse 1.1",
+    type: "video",
   },
 ] as const;
 
@@ -136,12 +154,11 @@ export function canonicalAgentAiModel(value: unknown): string | undefined {
   return safeDynamicModelPattern.test(id) ? id : undefined;
 }
 
-/** 校验 AgentAI 模型是否允许接入：音频仍限定已适配型号，聊天/图片/视频允许动态同步目录 */
+/** 校验 AgentAI 模型是否允许接入：仅保留图片与视频模型，聊天与音频均禁止接入 */
 export function isAllowedAgentAiModel(value: unknown, type?: string): boolean {
   const id = canonicalAgentAiModel(value);
   if (!id) return false;
-  if (type === "audio") {
-    return agentaiAllowedModels.some((m) => m.model === id && m.type === "audio");
-  }
+  if (type === "image" || type === "video") return true;
+  if (type !== undefined) return false;
   return true;
 }

@@ -28,6 +28,7 @@ import { assistantPublicText } from "../../../../../packages/contracts/src/ai-pr
 import type { Context } from "../../core.js";
 import { COMPASS_AI_ENDPOINT } from "../analytics/ai.js";
 import { agentaiConnection, postAgentAiChat } from "./agentai-connection.js";
+import { postRunwareChat, runwareConnection } from "./runware-connection.js";
 import { postRelayStationChat } from "./smart-models.js";
 import { decryptSecret, encryptionReady } from "../analytics/secrets.js";
 import { requireAssistant } from "./assistant-memory.js";
@@ -1148,13 +1149,16 @@ export async function runTeamExecution(
     for (let round = publicFirst ? -1 : 0; round < 5; round++) {
       await check();
       const agentai = model.provider === "agentai";
+      const runware = model.provider === "runware";
       const relayStationId =
         model.provider === "relay" ? model.stationId : undefined;
       const current = agentai
         ? await agentaiConnection()
-        : relayStationId
-          ? undefined
-          : await settings();
+        : runware
+          ? await runwareConnection()
+          : relayStationId
+            ? undefined
+            : await settings();
       const requestSignal = AbortSignal.any([
         signal,
         AbortSignal.timeout(150000),
@@ -1254,7 +1258,14 @@ export async function runTeamExecution(
               requestSignal,
               "assistant_employee",
             )
-          : await aiFetch("assistant_employee", COMPASS_AI_ENDPOINT, {
+          : runware
+            ? await postRunwareChat(
+                current!,
+                modelBody,
+                requestSignal,
+                "assistant_employee",
+              )
+            : await aiFetch("assistant_employee", COMPASS_AI_ENDPOINT, {
               method: "POST",
               redirect: "error",
               signal: requestSignal,

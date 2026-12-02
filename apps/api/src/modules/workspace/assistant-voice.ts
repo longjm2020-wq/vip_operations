@@ -27,41 +27,12 @@ import {
 import { requireAssistant } from "./assistant-memory.js";
 import { readAssistant, sendAssistant } from "./assistant.js";
 import { assistantPublicText } from "../../../../../packages/contracts/src/ai-presentation.js";
-import {
-  qwenAudioBase,
-  checkQwenAudioResponse,
-  streamQwenSpeech,
-  pcmToVoiceWav,
-} from "./qwen-audio.js";
 
-function alternateVoiceProfile(s: Row): Row | undefined {
-  if (s.provider === "qwen") {
-    const openrouter = s.profiles?.openrouter;
-    if (!openrouter?.apiKeyConfigured || !openrouter.verifiedAt || !openrouter.model) {
-      return undefined;
-    }
-    return {
-      ...s,
-      provider: "openrouter",
-      model: openrouter.model,
-      voice: openrouter.voice,
-      api_key_encrypted: s.api_key_encrypted,
-      verified_at: openrouter.verifiedAt,
-    };
-  }
-  const qwen = s.profiles?.qwen;
-  if (!qwen?.apiKeyConfigured || !qwen.verifiedAt || !qwen.workspaceId) {
-    return undefined;
-  }
-  return {
-    ...s,
-    provider: "qwen",
-    model: qwenDictationModel,
-    voice: qwen.voice || "Serena",
-    api_key_encrypted: s.qwen_api_key_encrypted,
-    verified_at: qwen.verifiedAt,
-    qwen_workspace_id: qwen.workspaceId,
-  };
+const QWEN_SEGMENTED_VOICE_DISABLED_MSG =
+  "阿里云百炼分段语音与听写（qwen3.8-omni-flash / qwen3-tts-flash）已停用；百炼仅接入实时语音 qwen3.8-omni-flash-realtime 与复刻配音模型";
+
+function alternateVoiceProfile(_s: Row): Row | undefined {
+  return undefined;
 }
 
 function isVoiceQuotaError(error: unknown): boolean {
@@ -119,32 +90,34 @@ function publicSettings(
   s: Row,
   assistantReady = false,
 ): AssistantVoiceStatus {
+  const isQwenDisabled = s.provider === "qwen";
   return {
     ...(canManage(c)
       ? {
           provider: s.provider || "openrouter",
           profiles: s.profiles,
-          speechModel: s.provider === "qwen" ? qwenSpeechModel : s.model,
-          ...(s.provider === "qwen"
-            ? { workspaceId: s.qwen_workspace_id }
-            : {}),
+          speechModel: isQwenDisabled ? qwenSpeechModel : s.model,
+          ...(isQwenDisabled ? { workspaceId: s.qwen_workspace_id } : {}),
         }
       : {}),
     ready: Boolean(
+      !isQwenDisabled &&
       s.enabled &&
       s.api_key_encrypted &&
       s.verified_at &&
       encryptionReady() &&
       assistantReady,
     ),
-    enabled: s.enabled,
+    enabled: isQwenDisabled ? false : s.enabled,
     model: canManage(c) ? s.model : "小序语音",
     voice: s.voice,
     assistantReady,
     apiKeyConfigured: Boolean(s.api_key_encrypted),
     encryptionReady: encryptionReady(),
-    verifiedAt: s.verified_at,
-    error: assistantPublicText(s.error_note || ""),
+    verifiedAt: isQwenDisabled ? null : s.verified_at,
+    error: isQwenDisabled
+      ? QWEN_SEGMENTED_VOICE_DISABLED_MSG
+      : assistantPublicText(s.error_note || ""),
     canManage: canManage(c),
     version: s.version,
     maxSeconds: 25,
@@ -158,40 +131,11 @@ export async function readVoiceStatus(c: Context) {
 export async function saveVoiceSettings(c: Context, input: unknown) {
   requireManager(c);
   const b = parse(voiceSettingsSchema, input);
+  if (b.provider === "qwen") {
+    fail("QWEN_SEGMENTED_VOICE_DISABLED", QWEN_SEGMENTED_VOICE_DISABLED_MSG, 409);
+  }
   if ((b.apiKey || b.enabled) && !encryptionReady())
     fail("VOICE_ENCRYPTION", "服务器尚未配置凭据加密密钥", 503);
-  if (b.provider === "qwen") {
-    const shared = b.useRealtimeCredentials
-      ? await one(
-          db,
-          "SELECT qwen_api_key_encrypted,qwen_workspace_id FROM public.assistant_realtime_settings WHERE id=1",
-        )
-      : undefined;
-    if (
-      b.useRealtimeCredentials &&
-      (!shared?.qwen_api_key_encrypted || !shared.qwen_workspace_id)
-    )
-      fail("VOICE_KEY_MISSING", "尚未保存可复用的千问实时语音连接", 400);
-    const workspace = shared?.qwen_workspace_id || b.workspaceId;
-    const encrypted =
-      shared?.qwen_api_key_encrypted ||
-      (b.apiKey ? encryptSecret(b.apiKey) : null);
-    const updated = await one(
-      db,
-      `UPDATE public.assistant_voice_settings SET provider='qwen',enabled=$2,qwen_voice=$3,qwen_workspace_id=$4,
-      qwen_api_key_encrypted=CASE WHEN $5 THEN NULL WHEN $6::text IS NOT NULL THEN $6 ELSE qwen_api_key_encrypted END,
-      qwen_verified_at=CASE WHEN $5 OR $6::text IS NOT NULL OR qwen_voice<>$3 OR qwen_workspace_id<>$4 THEN NULL ELSE qwen_verified_at END,
-      qwen_error_note='',version=version+1,updated_at=now() WHERE id=1 AND version=$1 RETURNING id`,
-      b.version,
-      b.clearKey ? false : b.enabled,
-      b.voice,
-      workspace,
-      b.clearKey,
-      encrypted,
-    );
-    if (!updated) fail("VERSION_CONFLICT", "语音设置已更新，请刷新后重试", 409);
-    return readVoiceStatus(c);
-  }
   const s = await one(
     db,
     `UPDATE public.assistant_voice_settings SET provider='openrouter',enabled=$2,model=$3,voice=$4,
@@ -244,38 +188,29 @@ async function request(
   feature: "voice_audio" | "browser_dictation" = "voice_audio",
 ) {
   signal.throwIfAborted();
-  const qwen = s.provider === "qwen";
-  const response = await aiFetch(
-    feature,
-    qwen
-      ? `${qwenAudioBase(s.qwen_workspace_id)}/compatible-mode/v1/chat/completions`
-      : endpoint,
-    {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
-      headers: {
-        Authorization: `Bearer ${decryptSecret(s.api_key_encrypted)}`,
-        "Content-Type": "application/json",
-        "X-Title": "XUTI Voice",
-      },
-      body: JSON.stringify({
-        model: s.model,
-        ...(qwen
-          ? { reasoning_effort: "none" }
-          : {
-              provider: {
-                allow_fallbacks: false,
-                require_parameters: true,
-                data_collection: "deny",
-              },
-            }),
-        ...body,
-      }),
+  if (s.provider === "qwen") {
+    fail("QWEN_SEGMENTED_VOICE_DISABLED", QWEN_SEGMENTED_VOICE_DISABLED_MSG, 409);
+  }
+  const response = await aiFetch(feature, endpoint, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(90000)]),
+    headers: {
+      Authorization: `Bearer ${decryptSecret(s.api_key_encrypted)}`,
+      "Content-Type": "application/json",
+      "X-Title": "XUTI Voice",
     },
-  );
-  if (qwen) await checkQwenAudioResponse(response);
-  else if (!response.ok)
+    body: JSON.stringify({
+      model: s.model,
+      provider: {
+        allow_fallbacks: false,
+        require_parameters: true,
+        data_collection: "deny",
+      },
+      ...body,
+    }),
+  });
+  if (!response.ok)
     fail("VOICE_PROVIDER", providerError(response.status), 502);
   return response;
 }
@@ -373,7 +308,9 @@ export async function streamVoiceSpeech(
   signal: AbortSignal,
   emit: (event: VoiceEvent) => void,
 ) {
-  if (s.provider === "qwen") return streamQwenSpeech(s, text, signal, emit);
+  if (s.provider === "qwen") {
+    fail("QWEN_SEGMENTED_VOICE_DISABLED", QWEN_SEGMENTED_VOICE_DISABLED_MSG, 409);
+  }
   const response = await request(
     s,
     {
@@ -456,6 +393,9 @@ export async function streamVoiceSpeech(
 export async function verifyVoiceSettings(c: Context) {
   requireManager(c);
   const s = (await settings())!;
+  if (s.provider === "qwen") {
+    fail("QWEN_SEGMENTED_VOICE_DISABLED", QWEN_SEGMENTED_VOICE_DISABLED_MSG, 409);
+  }
   if (!s.api_key_encrypted || !encryptionReady())
     fail("VOICE_KEY_MISSING", "请先保存当前语音服务的 API Key", 400);
   const chunks: Buffer[] = [];
@@ -470,19 +410,12 @@ export async function verifyVoiceSettings(c: Context) {
           chunks.push(Buffer.from(event.data, "base64"));
       },
     );
-    if (s.provider === "qwen") {
-      const sample = pcmToVoiceWav(Buffer.concat(chunks));
-      validateVoiceWav(sample);
-      await transcribe(s, sample, AbortSignal.timeout(45000));
-    }
   } catch (e) {
     note = voiceSafeError(e);
   }
   const updated = await one(
     db,
-    s.provider === "qwen"
-      ? "UPDATE public.assistant_voice_settings SET qwen_verified_at=CASE WHEN $2='' THEN now() ELSE NULL END,qwen_error_note=$2 WHERE id=1 AND version=$1 RETURNING id"
-      : "UPDATE public.assistant_voice_settings SET verified_at=CASE WHEN $2='' THEN now() ELSE NULL END,error_note=$2 WHERE id=1 AND version=$1 RETURNING id",
+    "UPDATE public.assistant_voice_settings SET verified_at=CASE WHEN $2='' THEN now() ELSE NULL END,error_note=$2 WHERE id=1 AND version=$1 RETURNING id",
     s.version,
     note,
   );
@@ -536,6 +469,13 @@ async function finishVoiceRequest(id: string, state: "DONE" | "FAILED") {
   );
 }
 function dictationStatus(s: Row | undefined): AssistantDictationStatus {
+  if (s?.provider === "qwen") {
+    return {
+      ready: false,
+      maxSeconds: 25,
+      message: QWEN_SEGMENTED_VOICE_DISABLED_MSG,
+    };
+  }
   const ready = Boolean(
     s?.enabled && s.api_key_encrypted && s.verified_at && encryptionReady(),
   );

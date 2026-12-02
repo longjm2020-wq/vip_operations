@@ -89,7 +89,7 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
     await fixture.db?.close();
   });
 
-  it("excludes AgentAI audio models from candidates and detects any ready channel", async () => {
+  it("excludes AgentAI chat and audio models from chat candidates", async () => {
     expect(await hasAnyReadyChatChannel()).toBe(false);
     await fixture.db!.query(
       `INSERT INTO agentai_settings (id,enabled,api_key_encrypted,verified_at,catalog_at,model_catalog,version)
@@ -100,13 +100,14 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
           { model: "gpt-6.1-sol", name: "GPT 6.1 Sol", type: "chat", available: true, vision: true },
           { model: "speech-2.8", name: "海螺音频", type: "audio", available: true },
           { model: "doubao-tts-2.0", name: "豆包音频", type: "audio", available: true },
+          { model: "wan-3-0", name: "Wan 3.0", type: "video", available: true },
         ]),
       ],
     );
-    expect(await hasAnyReadyChatChannel()).toBe(true);
+    expect(await hasAnyReadyChatChannel()).toBe(false);
     const candidates = await collectAllChatCandidates();
-    expect(candidates.some((c) => c.modelId === "gpt-6.1-sol")).toBe(true);
-    expect(candidates.some((c) => /speech-2\.8|doubao-tts-2\.0/.test(c.modelId))).toBe(false);
+    expect(candidates.some((c) => c.provider === "agentai")).toBe(false);
+    expect(candidates.some((c) => /speech-2\.8|doubao-tts-2\.0|wan-3-0/.test(c.modelId))).toBe(false);
   });
 
   it("routes from exhausted OpenRouter (402) to Relay/AgentAI/Bailian, caches cooldown, and restores after settings update", async () => {
@@ -182,21 +183,29 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
     expect(isProviderCoolingDown("openrouter")).toBe(false);
   });
 
-  it("handles HTTP 200 embedded insufficient_funds error from AgentAI and skips remaining models of that channel", async () => {
+  it("handles HTTP 200 embedded insufficient_funds error from Relay, skips remaining models of that channel and ignores disabled Bailian chat", async () => {
     await fixture.db!.query(
-      `INSERT INTO agentai_settings (id,enabled,api_key_encrypted,verified_at,catalog_at,model_catalog,version)
-       VALUES (1,true,$1,now(),now(),$2::jsonb,1)`,
+      `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
+       VALUES ('22222222-2222-4222-8222-222222222222','备用中转站','https://relay-empty.example.test/v1',true,$1,$2::jsonb,$3::jsonb),
+              ('33333333-3333-4333-8333-333333333333','高可用中转站','https://relay-ok.example.test/v1',true,$4,$5::jsonb,$6::jsonb)`,
       [
-        encryptSecret("agentai-key"),
+        encryptSecret("relay-empty-key"),
         JSON.stringify([
-          { model: "gpt-6.1-sol", name: "Sol", type: "chat", available: true, vision: false },
-          { model: "gpt-6-astra", name: "Astra", type: "chat", available: true, vision: false },
+          { model: "gpt-6.1-sol", name: "Sol", category: "chat", available: true, vision: false, structured: true },
+          { model: "gpt-6-astra", name: "Astra", category: "chat", available: true, vision: false, structured: true },
         ]),
+        JSON.stringify({
+          "gpt-6.1-sol": { verifiedAt: new Date().toISOString() },
+          "gpt-6-astra": { verifiedAt: new Date().toISOString() },
+        }),
+        encryptSecret("relay-ok-key"),
+        JSON.stringify([
+          { model: "gpt-6.2-sol", name: "Sol 6.2", category: "chat", available: true, vision: false, structured: true },
+        ]),
+        JSON.stringify({
+          "gpt-6.2-sol": { verifiedAt: new Date().toISOString() },
+        }),
       ],
-    );
-    await fixture.db!.query(
-      `INSERT INTO agentai_model_verifications (model,settings_version,chat_verified_at,tools_verified_at,structured_verified_at)
-       VALUES ('gpt-6.1-sol',1,now(),now(),now()),('gpt-6-astra',1,now(),now(),now())`,
     );
     await fixture.db!.query(
       `INSERT INTO bailian_chat_settings (id,enabled,workspace_id,api_key_encrypted,verified_at)
@@ -210,7 +219,7 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
       vi.fn(async (url: string, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body || "{}"));
         triedModels.push(`${url}#${body.model}`);
-        if (url.includes("agentai.token6688.com")) {
+        if (url.includes("relay-empty.example.test")) {
           return new Response(
             JSON.stringify({
               error: { code: "insufficient_funds", message: "No funds" },
@@ -220,7 +229,7 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
         }
         return new Response(
           JSON.stringify({
-            id: "resp-bailian",
+            id: "resp-relay-ok",
             model: body.model,
             choices: [{ finish_reason: "stop", message: { content: "{\"ok\":true}" } }],
           }),
@@ -236,9 +245,10 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
       maxTokens: 1000,
       messages: [{ role: "user", content: "经营分析" }],
     });
-    expect(result.candidate.provider).toBe("bailian");
-    // 同为 agentai 渠道的第二个模型 gpt-6-astra 应当被整渠道跳过，不重复试错
-    expect(triedModels.filter((x) => x.includes("agentai.token6688.com"))).toHaveLength(1);
-    expect(triedModels.some((x) => x.includes("aliyuncs.com"))).toBe(true);
+    expect(result.candidate.provider).toBe("relay");
+    expect(result.candidate.endpoint).toContain("relay-ok.example.test");
+    // 同为 relay-empty 渠道的第二个模型应当被整渠道跳过，且已停用的百炼聊天绝不参与路由
+    expect(triedModels.filter((x) => x.includes("relay-empty.example.test"))).toHaveLength(1);
+    expect(triedModels.some((x) => x.includes("aliyuncs.com"))).toBe(false);
   });
 });

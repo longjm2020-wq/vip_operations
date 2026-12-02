@@ -383,46 +383,12 @@ it("copies the saved Bailian connection without exposing credentials and verifie
         .status,
     ).toBe(403);
     expect(
-      (await request("/services/bailian-video-check", "POST", {})).status,
-    ).toBe(400);
-    expect(
-      (
-        await request("/services/bailian-video-check", "POST", {
-          confirmPaid: true,
-        })
-      ).data.state,
-    ).toBe("pending");
-    expect(
-      (
-        await request("/services/bailian-video-check", "POST", {
-          confirmPaid: true,
-        })
-      ).data.taskId,
-    ).toBe("fixture-h3-task");
-    expect(submitted).toBe(1);
-    expect(
-      (await request("/services", "PUT", { ...saved.data, secrets: {} }))
-        .status,
+      (await request("/services/bailian-video-check", "POST", {
+        confirmPaid: true,
+      })).status,
     ).toBe(409);
-    expect((await request("/services/bailian-video-check")).data.state).toBe(
-      "succeeded",
-    );
-    await request("/services/bailian-video-check");
-    expect(polled).toBe(1);
-    const records = (
-      await fixture.db!.query<any>(
-        "SELECT * FROM ai_model_usage WHERE feature_id='aigc_video'",
-      )
-    ).rows;
-    expect(records).toHaveLength(1);
-    expect(records[0]).toMatchObject({
-      status: "success",
-      provider_request_id: "fixture-h3-task",
-      amount: null,
-      total_tokens: null,
-      response_model: null,
-    });
-    expect(Number(records[0].output_video_seconds)).toBe(4);
+    expect(submitted).toBe(0);
+    expect(polled).toBe(0);
   } finally {
     vi.stubGlobal("fetch", nativeFetch);
   }
@@ -472,15 +438,14 @@ it("recovers failure details for the original task once without creating another
     );
   }
 });
-it("blocks duplicate uncertain video checks but lets rejected credentials be corrected", async () => {
+it("rejects starting new Bailian video checks without external calls", async () => {
   const nativeFetch = globalThis.fetch;
   let calls = 0;
   vi.stubGlobal("fetch", async (url: any, init?: RequestInit) => {
     if (!String(url).includes(".maas.aliyuncs.com"))
       return nativeFetch(url, init);
     calls++;
-    if (calls === 1) return new Response("denied", { status: 403 });
-    throw new Error("network disconnected after send");
+    return new Response("unexpected", { status: 500 });
   });
   try {
     expect(
@@ -488,32 +453,11 @@ it("blocks duplicate uncertain video checks but lets rejected credentials be cor
         await request("/services/bailian-video-check", "POST", {
           confirmPaid: true,
         })
-      ).data.state,
-    ).toBe("failed");
-    const settings = (await request("/services")).data;
-    expect(
-      (await request("/services", "PUT", { ...settings, secrets: {} })).status,
-    ).toBe(200);
-    expect(
-      (
-        await request("/services/bailian-video-check", "POST", {
-          confirmPaid: true,
-        })
-      ).data.state,
-    ).toBe("uncertain");
-    expect(
-      (
-        await request("/services/bailian-video-check", "POST", {
-          confirmPaid: true,
-        })
       ).status,
     ).toBe(409);
-    expect(calls).toBe(2);
+    expect(calls).toBe(0);
   } finally {
     vi.stubGlobal("fetch", nativeFetch);
-    await fixture.db!.exec(
-      "UPDATE aigc_settings SET config=config-'bailianVideoCheck'",
-    );
   }
 });
 it("public reference import requires CSRF and a project owned by the caller", async () => {
@@ -576,7 +520,7 @@ it("real detail workflow saves provider IDs, resumes polling, archives output an
     },
     agentaiModels: JSON.parse(await read("tests/fixtures/agentai-media-models.json", "utf8")).models,
     videoProviders: [],
-    publicVideoProvider: "bailian",
+    publicVideoProvider: "agentai",
     workerConcurrency: 1,
     workerPollMs: 1000,
     maxUploadBytes: 20 * 1024 * 1024,

@@ -1,9 +1,4 @@
-import { bailianChatModel } from "../../../packages/contracts/src/bailian-chat.js";
 import { z } from "zod";
-import {
-  qwenDictationModel,
-  qwenSpeechModel,
-} from "../../../packages/contracts/src/assistant-voice.js";
 import { db, one, rows } from "../../../packages/database/src/index.js";
 import {
   aiFeatures,
@@ -37,6 +32,11 @@ import {
   agentaiReady,
   readAgentAiConnection,
 } from "./modules/workspace/agentai-connection.js";
+import {
+  readRunwareConnection,
+  runwareReady,
+  runwareSource,
+} from "./modules/workspace/runware-connection.js";
 import { listRelayStations } from "./modules/workspace/smart-models.js";
 
 const agentaiFeatures = new Set(["assistant_chat", "assistant_employee"]);
@@ -80,6 +80,20 @@ export function supportsFeature(kind: string, model: AgentInternalModel) {
         model.structured &&
         model.parameters.includes("tools"))
     );
+  if (model.provider === "runware") {
+    return (
+      (!(
+        kind === "vision" ||
+        kind === "vision_structured" ||
+        kind === "aigc_compile"
+      ) ||
+        model.vision) &&
+      (!(kind === "structured" || kind === "vision_structured") ||
+        model.structured) &&
+      (kind !== "team" ||
+        (model.structured && model.parameters.includes("tools")))
+    );
+  }
   return (
     (!(
       kind === "chat" ||
@@ -131,8 +145,8 @@ export async function aiModelManagement(
     meta,
     config,
     state,
-    bailian,
     agentai,
+    runware,
     relayStations,
   ] = await Promise.all([
     rows(
@@ -186,11 +200,8 @@ export async function aiModelManagement(
       db,
       "SELECT document->'compileSettings' AS compiler FROM public.aigc_state WHERE id=1",
     ),
-    one(
-      db,
-      "SELECT enabled,workspace_id,api_key_encrypted IS NOT NULL AS configured,verified_at,updated_at FROM public.bailian_chat_settings WHERE id=1",
-    ),
     readAgentAiConnection(),
+    readRunwareConnection(),
     listRelayStations(),
   ]);
   const aigc = aigcModelManagement(config, state?.compiler);
@@ -320,6 +331,15 @@ export async function aiModelManagement(
       const p = rt
         ? realtime?.provider || "openai"
         : voice?.provider || "openrouter";
+      if (!rt && p === "qwen") {
+        row.model = "未启用（请改用 OpenRouter 分段语音或实时语音）";
+        row.source = "阿里云百炼 · 分段语音与听写已停用";
+        row.status = "disabled";
+        row.statusText = "百炼分段语音已停用（百炼仅保留实时语音与复刻配音）";
+        row.usageNote +=
+          " 阿里云百炼仅接入实时语音（qwen3.8-omni-flash-realtime）与复刻配音模型；分段语音与听写请改用 OpenRouter。";
+        return row;
+      }
       const prefix = p === "qwen" ? "qwen_" : p === "doubao" ? "doubao_" : "";
       const configured = s?.[prefix + "configured"] && encryptionReady();
       const verified = s?.[prefix + "verified_at"];
@@ -329,28 +349,21 @@ export async function aiModelManagement(
           : p === "doubao"
             ? "豆包端到端实时语音 1.2.6.1"
             : realtimeModel
-        : p === "qwen"
-          ? feature.id === "browser_dictation"
-            ? qwenDictationModel
-            : `识别：${qwenDictationModel}；朗读：${qwenSpeechModel}`
-          : s?.model || "未配置";
+        : s?.model || "未配置";
       row.source = rt
         ? p === "qwen"
           ? "阿里云百炼 · 北京业务空间 / WebRTC"
           : p === "doubao"
             ? "火山引擎 · openspeech.bytedance.com"
             : "OpenAI · api.openai.com"
-        : p === "qwen"
-          ? "阿里云百炼 · 北京业务空间 / 音频识别与合成"
-          : "OpenRouter · 独立音频密钥";
+        : "OpenRouter · 独立音频密钥";
       row.status = !s?.enabled
         ? "disabled"
         : !configured
           ? "unconfigured"
           : verified &&
               (p !== "qwen" ||
-                (s?.qwen_workspace_id &&
-                  (!rt || s?.qwen_free_only_confirmed))) &&
+                (s?.qwen_workspace_id && s?.qwen_free_only_confirmed)) &&
               (rt || feature.id === "browser_dictation" || readyKey)
             ? "ready"
             : "configured";
@@ -365,9 +378,6 @@ export async function aiModelManagement(
       if (rt)
         row.usageNote =
           "服务器可见的供应商回执才会计入。WebRTC 音频直连供应商，其 Token / 额度 / 费用请查供应商账单；本站未获得的账单为未知。";
-      else if (p === "qwen")
-        row.usageNote +=
-          " 千问识别记录 Token，朗读另外记录供应商返回的输入字符数；未返回的金额显示未知。";
       return row;
     }
     if (feature.group === "AIGC") {
@@ -393,6 +403,7 @@ export async function aiModelManagement(
               (model) =>
                 model.provider !== "bailian" &&
                 model.provider !== "agentai" &&
+                model.provider !== "runware" &&
                 supportsFeature("aigc_compile", model) &&
                 model.reasoningEffort !== "none",
             )
@@ -403,11 +414,24 @@ export async function aiModelManagement(
               boundary: capability(model),
               available: readyKey,
             })),
+          ...catalog.models
+            .filter(
+              (model) =>
+                model.provider === "runware" &&
+                supportsFeature("aigc_compile", model),
+            )
+            .map((model) => ({
+              value: `runware|${model.actual}`,
+              label: model.displayName || model.actual,
+              source: "Runware · https://api.runware.ai/v1",
+              boundary: capability(model),
+              available: runwareReady(runware),
+            })),
           ...row.choices,
         ];
       row.usageNote +=
         feature.id === "aigc_video"
-          ? " 记录供应商返回的输入/输出视频秒数与计费图片数；未返回金额保持未知。新任务支持百炼 H3 或指定 AgentAI 视频型号，已提交任务保留原路由。"
+          ? " 记录供应商返回的输入/输出视频秒数与计费图片数；未返回金额保持未知。新任务支持 AgentAI 或三宝影像工坊过真人视频型号（百炼视频已停用），已提交任务保留原路由。"
           : " 新默认值在服务刷新后生效（约 10 秒）；项目明确选择和已提交任务保留原型号。";
       const selectedBoundary = row.choices.find(
         (choice) => choice.value === row.selection,
@@ -444,9 +468,9 @@ export async function aiModelManagement(
         .filter(
           (model) =>
             supportsFeature(feature.kind, model) &&
+            model.provider !== "bailian" &&
             (model.provider !== "agentai" || agentaiFeatures.has(feature.id)) &&
-            (model.provider !== "relay" || agentaiFeatures.has(feature.id)) &&
-            (model.provider !== "bailian" || feature.id === "assistant_chat"),
+            (model.provider !== "relay" || agentaiFeatures.has(feature.id)),
         )
         .map((model) => {
           const relayStation =
@@ -459,37 +483,35 @@ export async function aiModelManagement(
             source:
               model.provider === "agentai"
                 ? agentaiSource
-                : model.provider === "relay"
+                : model.provider === "runware"
+                  ? "Runware · https://api.runware.ai/v1"
+                  : model.provider === "relay"
                   ? `${model.stationName || "算力中转站"} · ${relayStation?.baseUrl || ""}`
-                  : model.provider === "bailian"
-                    ? "阿里云百炼 · 北京"
-                    : row.source,
+                  : row.source,
             boundary:
               capability(model) +
               (model.provider === "agentai"
                 ? " · 小序聊天与 AI 员工，能力按型号分别验证"
                 : "") +
+              (model.provider === "runware"
+                ? " · Runware 全球加速推理渠道（近1个月活跃强能力模型）"
+                : "") +
               (model.provider === "relay"
                 ? " · 算力中转站线路，需先在智选模型测速验证"
-                : "") +
-              (model.provider === "bailian" ? " · 网站内聊天 · JSON Object" : ""),
+                : ""),
             available:
               model.provider === "agentai"
                 ? agentaiReady(agentai) && Boolean(model.chatVerifiedAt)
-                : model.provider === "relay"
+                : model.provider === "runware"
+                  ? runwareReady(runware)
+                  : model.provider === "relay"
                   ? Boolean(
                       relayStation?.enabled &&
                       relayStation.apiKeyConfigured &&
                       encryptionReady() &&
                       model.chatVerifiedAt,
                     )
-                  : model.provider === "bailian"
-                    ? Boolean(
-                        bailian?.enabled &&
-                        bailian.configured &&
-                        encryptionReady(),
-                      )
-                    : true,
+                  : true,
           };
         });
       const automatic = feature.kind === "team";
@@ -503,30 +525,6 @@ export async function aiModelManagement(
           : !row.selection && followsChat
             ? "跟随本次对话模型"
             : selected?.actual || "所选模型暂不在目录中";
-      if (selected?.provider === "bailian" && feature.id === "assistant_chat") {
-        row.source =
-          "阿里云百炼 · " +
-          (bailian?.workspace_id
-            ? "https://" +
-              bailian.workspace_id +
-              ".cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
-            : "北京业务空间未配置");
-        row.status = !bailian?.enabled
-          ? "disabled"
-          : !bailian.configured || !encryptionReady()
-            ? "unconfigured"
-            : "configured";
-        row.statusText =
-          row.status === "disabled"
-            ? "百炼聊天已关闭"
-            : row.status === "unconfigured"
-              ? "百炼密钥或加密未配置"
-              : bailian?.verified_at
-                ? "百炼聊天已验证；查看最近调用"
-                : "百炼聊天待验证";
-        row.boundary +=
-          " 仅用于网站内聊天；JSON Object 回复由服务器校验，格式错误最多额外调用一次进行修复，不重复执行工具，用量按实际调用记录。搜索与网站识别使用独立的 OpenRouter 搜索服务。";
-      }
       const hasAgentaiChoice = row.choices.some(
         (choice) => choice.source === agentaiSource && choice.available,
       );
@@ -561,6 +559,17 @@ export async function aiModelManagement(
           ? "中转站已接通；按测速与调用回执验证"
           : "中转站尚未启用或测速验证";
       }
+      if (selected?.provider === "runware") {
+        row.source = "Runware · https://api.runware.ai/v1";
+        row.status = !runware?.enabled
+          ? "disabled"
+          : !runware.api_key_encrypted || !encryptionReady()
+            ? "unconfigured"
+            : "configured";
+        row.statusText = runwareReady(runware)
+          ? "Runware 已接通；按调用回执验证"
+          : "Runware 连接尚未启用或验证";
+      }
       if (agentaiFeatures.has(feature.id))
         row.boundary +=
           " AgentAI 文字连接独立配置。普通聊天可使用已验证的文字型号，员工要求工具与严格结构化输出两项验证均通过。媒体按对应功能配置。公开搜索、浏览器和电脑识屏使用各自的 OpenRouter 连接。";
@@ -569,7 +578,7 @@ export async function aiModelManagement(
       if (!row.selection && followsChat) {
         row.source = "OpenRouter · https://openrouter.ai/api/v1";
         row.boundary +=
-          " 百炼与 AgentAI 聊天使用本功能单独选择的 OpenRouter 型号；未设置时使用系统默认搜索型号。";
+          " 公开搜索使用本功能单独选择的 OpenRouter 型号；未设置时使用系统默认搜索型号。";
       }
       if (selected && row.selection)
         row.boundary += ` 当前型号：${capability(selected)}。`;
@@ -596,14 +605,13 @@ export async function aiModelManagement(
         row.statusText = "型号下架或不满足功能能力，需重新选择";
       }
     }
-    const usingBailianChat =
-      feature.id === "assistant_chat" && row.model === bailianChatModel;
     const automatic =
       !row.selection &&
       (feature.kind === "team" || feature.id === "assistant_website");
     const selectedModel = catalog.models.find(
       (model) => model.id === (row.selection || catalog.defaultModel),
     );
+    const usingRunware = selectedModel?.provider === "runware";
     const usingAgentai =
       agentaiFeatures.has(feature.id) &&
       (selectedModel?.provider === "agentai" ||
@@ -621,19 +629,18 @@ export async function aiModelManagement(
     }
     const activeConnection = usingAgentai
       ? agentai
-      : usingBailianChat
-        ? bailian
+      : usingRunware
+        ? runware
         : shared;
     const matchingSource = feature.id === "aigc_lip_sync"
       ? last?.source === "queue.fal.run"
       : usingAgentai
       ? last?.source === "agentai.token6688.com"
-      : selectedRelay
+      : usingRunware
+        ? last?.source === runwareSource
+        : selectedRelay
         ? Boolean(relayHostname && last?.source === relayHostname)
-        : usingBailianChat
-          ? last?.source ===
-            bailian?.workspace_id + ".cn-beijing.maas.aliyuncs.com"
-          : feature.group === "AIGC" || last?.source === "openrouter.ai";
+        : feature.group === "AIGC" || last?.source === "openrouter.ai";
     const after = Math.max(
       new Date(binding?.updated_at || 0).getTime(),
       feature.group === "AIGC"
@@ -650,18 +657,15 @@ export async function aiModelManagement(
       (feature.group === "AIGC" ||
         (usingAgentai
           ? agentaiReady(agentai)
-          : selectedRelay
+          : usingRunware
+            ? runwareReady(runware)
+            : selectedRelay
             ? Boolean(
                 selectedRelay.enabled &&
                 selectedRelay.apiKeyConfigured &&
                 encryptionReady(),
               )
-            : usingBailianChat
-              ? bailian?.verified_at &&
-                bailian.configured &&
-                bailian.enabled &&
-                encryptionReady()
-              : readyKey)) &&
+            : readyKey)) &&
       matchingSource &&
       last?.status === "success" &&
       new Date(last.completed_at).getTime() > after &&

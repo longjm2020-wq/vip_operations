@@ -1,5 +1,6 @@
-import { BailianChatSettings } from "./bailian-chat-settings";
 import { AgentAiSettings } from "./agentai-settings";
+import { RunwareSettings } from "./runware-settings";
+import { SanbaoSettings } from "./sanbao-settings";
 import { SmartModelPanel } from "./smart-model-panel";
 import {
   useEffect,
@@ -210,9 +211,9 @@ function VoiceConnections({
 }
 
 export function AiModelManagementPage({
-  connections,
+  connections: _connections,
 }: {
-  connections: ReactNode;
+  connections?: ReactNode;
 }) {
   const user = useUser();
   const client = useQueryClient();
@@ -227,7 +228,7 @@ export function AiModelManagementPage({
     [detail, setDetail] = useState<DetailState>(),
     openDetail = (row: AiManagementRow, focusField?: string) =>
       setDetail({ ...row, focusField });
-  const hubTabs = ["smart", "agentai", "openrouter", "bailian-chat"] as const;
+  const hubTabs = ["smart", "agentai", "sanbao", "runware"] as const;
   const isHubDrawer =
     !!drawer && (hubTabs as readonly string[]).includes(drawer);
   useEffect(() => {
@@ -270,6 +271,18 @@ export function AiModelManagementPage({
           modelCount: number;
           error: string | null;
         };
+        runware?: {
+          attempted: boolean;
+          ok: boolean;
+          modelCount: number;
+          error: string | null;
+        };
+        sanbao?: {
+          attempted: boolean;
+          ok: boolean;
+          modelCount: number;
+          error: string | null;
+        };
         stations: Array<{
           id: string;
           name: string;
@@ -282,8 +295,9 @@ export function AiModelManagementPage({
         refresh(),
         client.invalidateQueries({ queryKey: ["smart-models"] }),
         client.invalidateQueries({ queryKey: ["agentai-settings"] }),
+        client.invalidateQueries({ queryKey: ["sanbao-settings"] }),
+        client.invalidateQueries({ queryKey: ["runware-settings"] }),
         client.invalidateQueries({ queryKey: ["openrouter-models"] }),
-        client.invalidateQueries({ queryKey: ["bailian-chat-settings"] }),
         client.invalidateQueries({ queryKey: ["assistant-capabilities"] }),
         client.invalidateQueries({ queryKey: ["employee-catalog"] }),
       ]);
@@ -291,11 +305,14 @@ export function AiModelManagementPage({
         ...(res.openrouter?.attempted
           ? [{ label: "OpenRouter", ...res.openrouter }]
           : []),
-        ...(res.bailianChat?.attempted
-          ? [{ label: "百炼聊天", ...res.bailianChat }]
-          : []),
         ...(res.agentai.attempted
           ? [{ label: "AgentAI", ...res.agentai }]
+          : []),
+        ...(res.sanbao?.attempted
+          ? [{ label: "三宝影像工坊", ...res.sanbao }]
+          : []),
+        ...(res.runware?.attempted
+          ? [{ label: "Runware", ...res.runware }]
           : []),
         ...res.stations.map((s) => ({
           label: s.name,
@@ -583,22 +600,12 @@ export function AiModelManagementPage({
                     label="API 来源"
                     featureName={row.name}
                     lines={
-                      row.id === "assistant_chat" ||
-                      (row.group === "AIGC" && canAigc)
+                      row.group === "AIGC" && canAigc
                         ? 1
                         : 2
                     }
                     onOpenDetail={() => openDetail(row, "API 来源")}
                   />
-                  {row.id === "assistant_chat" && (
-                    <Button
-                      size="small"
-                      type="link"
-                      onClick={() => setDrawer("bailian-chat")}
-                    >
-                      百炼聊天连接
-                    </Button>
-                  )}
                   {row.group === "AIGC" && canAigc && (
                     <Button
                       size="small"
@@ -768,12 +775,12 @@ export function AiModelManagementPage({
             ? "智选模型与算力中转站"
             : drawer === "aigc"
               ? "AIGC 模型与工作流连接"
-              : drawer === "bailian-chat"
-                ? "百炼聊天连接"
-                : drawer === "agentai"
-                  ? "AgentAI 模型连接"
-                  : drawer === "openrouter"
-                    ? "OpenRouter 连接"
+              : drawer === "agentai"
+                ? "AgentAI 模型连接"
+                : drawer === "sanbao"
+                  ? "三宝影像工坊视频连接"
+                  : drawer === "runware"
+                    ? "Runware 连接"
                     : "语音模型配置"
         }
         open={!!drawer}
@@ -792,8 +799,8 @@ export function AiModelManagementPage({
             items={[
               { key: "smart", label: "⚡ 智选模型与中转站" },
               { key: "agentai", label: "AgentAI 连接" },
-              { key: "openrouter", label: "OpenRouter 连接" },
-              { key: "bailian-chat", label: "百炼聊天连接" },
+              { key: "sanbao", label: "三宝影像工坊" },
+              { key: "runware", label: "Runware 连接" },
             ]}
           />
         )}
@@ -817,14 +824,24 @@ export function AiModelManagementPage({
               });
             }}
           />
-        ) : drawer === "openrouter" ? (
-          connections
-        ) : drawer === "bailian-chat" ? (
-          <BailianChatSettings
+        ) : drawer === "sanbao" ? (
+          <SanbaoSettings
+            saved={() => {
+              void refresh();
+              void client.invalidateQueries({
+                queryKey: ["aigc-settings"],
+              });
+            }}
+          />
+        ) : drawer === "runware" ? (
+          <RunwareSettings
             saved={() => {
               void refresh();
               void client.invalidateQueries({
                 queryKey: ["assistant-capabilities"],
+              });
+              void client.invalidateQueries({
+                queryKey: ["assistant-employees"],
               });
             }}
           />

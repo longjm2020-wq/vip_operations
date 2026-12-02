@@ -25,10 +25,6 @@ import { api } from "./api";
 import {
   voiceModels,
   voiceNames,
-  qwenDictationModel,
-  qwenSpeechModel,
-  qwenSpeechVoices,
-  type VoiceProvider,
   type AssistantVoiceStatus,
 } from "../../../packages/contracts/src/assistant-voice";
 
@@ -42,38 +38,23 @@ const endpoint = "/my-workspace/assistant/voice";
 export function VoiceSettings({
   value,
   saved,
-  realtime,
 }: {
   value: AssistantVoiceStatus;
   saved: () => Promise<unknown>;
   realtime?: RealtimeStatus;
 }) {
   const { message } = App.useApp();
-  const [enabled, setEnabled] = useState(value.enabled),
-    [provider, setProvider] = useState<VoiceProvider>(
-      value.provider || "openrouter",
+  const wasQwen = value.provider === "qwen";
+  const orProfile = value.profiles?.openrouter;
+  const [enabled, setEnabled] = useState(wasQwen ? false : value.enabled),
+    [model, setModel] = useState(
+      orProfile?.model || (!wasQwen ? value.model : voiceModels[0]),
     ),
-    [model, setModel] = useState(value.model),
-    [voice, setVoice] = useState(value.voice);
-  const [workspace, setWorkspace] = useState(value.workspaceId || "");
-  const [reuse, setReuse] = useState(false);
-  const qwen = provider === "qwen";
+    [voice, setVoice] = useState(
+      orProfile?.voice || (!wasQwen ? value.voice : "coral"),
+    );
   const configured =
-    value.profiles?.[provider]?.apiKeyConfigured ??
-    (provider === (value.provider || "openrouter") && value.apiKeyConfigured);
-  const changeProvider = (next: VoiceProvider) => {
-    const profile = value.profiles?.[next];
-    setProvider(next);
-    setModel(
-      profile?.model || (next === "qwen" ? qwenDictationModel : voiceModels[0]),
-    );
-    setVoice(profile?.voice || (next === "qwen" ? "Serena" : "coral"));
-    setWorkspace(
-      profile?.workspaceId || realtime?.profiles?.qwen.workspaceId || "",
-    );
-    setReuse(false);
-    setKey("");
-  };
+    orProfile?.apiKeyConfigured ?? (!wasQwen && value.apiKeyConfigured);
   const [key, setKey] = useState(""),
     [busy, setBusy] = useState(false);
   const sampleContext = useRef<AudioContext | null>(null);
@@ -91,13 +72,7 @@ export function VoiceSettings({
         enabled: clearKey ? false : enabled,
         model,
         voice,
-        provider,
-        ...(qwen
-          ? {
-              workspaceId: workspace || undefined,
-              useRealtimeCredentials: !clearKey && reuse,
-            }
-          : {}),
+        provider: "openrouter",
         ...(key && !clearKey ? { apiKey: key } : {}),
         clearKey,
       });
@@ -122,7 +97,7 @@ export function VoiceSettings({
         .data as AssistantVoiceStatus & { sample?: string };
       await saved();
       if (result.verifiedAt && result.sample) {
-        message.success(qwen ? "千问识别与朗读已验证" : "声音生成已验证");
+        message.success("声音生成已验证");
         if (context.state !== "closed") {
           const source = context.createBufferSource();
           source.buffer = pcmBuffer(context, pcmBytes(result.sample));
@@ -143,18 +118,24 @@ export function VoiceSettings({
   };
   const dirty =
     !!key ||
-    reuse ||
-    provider !== (value.provider || "openrouter") ||
-    (qwen && workspace !== (value.workspaceId || "")) ||
+    wasQwen ||
     enabled !== value.enabled ||
-    model !== value.model ||
-    voice !== value.voice;
+    model !== (orProfile?.model || value.model) ||
+    voice !== (orProfile?.voice || value.voice);
   return (
     <Form layout="vertical" className="realtime-settings" disabled={busy}>
       <Typography.Paragraph type="secondary">
         麦克风听写与分段语音使用同一识别模型，朗读使用当前服务的声音模型。
         按供应商实际用量计费。密钥仅加密保存在服务器，保存后不回显。
       </Typography.Paragraph>
+      {wasQwen && (
+        <Alert
+          type="warning"
+          showIcon
+          title="阿里云百炼分段语音与听写已停用"
+          description="阿里云百炼 / 百炼北京仅接入实时语音（qwen3.8-omni-flash-realtime）与复刻配音模型；如需继续使用分段语音与听写，请切换并保存 OpenRouter · GPT Audio。"
+        />
+      )}
       {!value.encryptionReady && (
         <Alert
           type="warning"
@@ -171,75 +152,34 @@ export function VoiceSettings({
       <Form.Item label="音频服务">
         <Select
           aria-label="音频服务"
-          value={provider}
-          onChange={changeProvider}
-          options={[
-            { value: "qwen", label: "千问 · 北京" },
-            { value: "openrouter", label: "OpenRouter · GPT Audio" },
-          ]}
+          value="openrouter"
+          options={[{ value: "openrouter", label: "OpenRouter · GPT Audio" }]}
         />
       </Form.Item>
-      <Form.Item label={qwen ? "语音识别模型" : "语音模型"}>
+      <Form.Item label="语音模型">
         <Select
           aria-label="语音模型"
           value={model}
           onChange={setModel}
-          options={(qwen ? [qwenDictationModel] : voiceModels).map((v) => ({
+          options={voiceModels.map((v) => ({
             value: v,
             label: v,
           }))}
         />
       </Form.Item>
-      {qwen && (
-        <>
-          <Form.Item label="朗读模型">
-            <Input aria-label="朗读模型" value={qwenSpeechModel} readOnly />
-          </Form.Item>
-          <Typography.Paragraph type="secondary">
-            识别模型只返回文字；朗读由千问语音合成完成。
-          </Typography.Paragraph>
-          {realtime?.profiles?.qwen.apiKeyConfigured && (
-            <Form.Item>
-              <Checkbox
-                checked={reuse}
-                onChange={(e) => {
-                  setReuse(e.target.checked);
-                  setKey("");
-                  if (e.target.checked)
-                    setWorkspace(realtime.profiles!.qwen.workspaceId || "");
-                }}
-              >
-                使用已保存的千问实时语音连接
-              </Checkbox>
-              <div className="realtime-footnote">
-                保存时复制密钥与业务空间；两个语音服务之后独立配置。
-              </div>
-            </Form.Item>
-          )}
-          <Form.Item label="北京业务空间 ID">
-            <Input
-              aria-label="分段语音业务空间 ID"
-              value={workspace}
-              onChange={(e) => setWorkspace(e.target.value)}
-              disabled={reuse}
-              placeholder="ws-…"
-            />
-          </Form.Item>
-        </>
-      )}
       <Form.Item label="声音">
         <Select
           aria-label="声音"
           value={voice}
           onChange={setVoice}
-          options={(qwen ? qwenSpeechVoices : voiceNames).map((v) => ({
+          options={voiceNames.map((v) => ({
             value: v,
             label: v,
           }))}
         />
       </Form.Item>
       <Form.Item
-        label={qwen ? "千问北京 API Key" : "OpenRouter API Key"}
+        label="OpenRouter API Key"
         extra={
           configured
             ? "已配置；留空保留原密钥"
@@ -247,8 +187,7 @@ export function VoiceSettings({
         }
       >
         <Input.Password
-          aria-label={qwen ? "千问北京 API Key" : "OpenRouter API Key"}
-          disabled={reuse}
+          aria-label="OpenRouter API Key"
           value={key}
           onChange={(e) => setKey(e.target.value)}
           autoComplete="new-password"
@@ -285,14 +224,8 @@ export function VoiceSettings({
         )}
       </Space>
       <p className="realtime-footnote">
-        {qwen
-          ? "验证会生成一句短语音并转写，产生两次模型调用；不会开启麦克风。"
-          : "验证会实际生成一句简短语音并产生少量费用，不会录音。"}
-        {value.verifiedAt && !dirty
-          ? qwen
-            ? "识别与朗读通路已验证。"
-            : "声音生成已验证。"
-          : "尚未验证。"}{" "}
+        验证会实际生成一句简短语音并产生少量费用，不会录音。
+        {value.verifiedAt && !dirty ? "声音生成已验证。" : "尚未验证。"}{" "}
         新设置从下一条语音请求生效。
       </p>
     </Form>

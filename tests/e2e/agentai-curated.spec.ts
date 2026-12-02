@@ -83,35 +83,38 @@ async function fixture(page: Page) {
         pricesAt: "2026-11-18T00:00:00Z",
         errorNote: "",
         strategy: "balanced",
-        models: agentaiAllowedModels.map((m) => ({
-          ...m,
-          id: "agentai/" + m.model,
-          vision: m.type === "chat",
-          available: true,
-          parameters: [],
-          pdf: false,
-          chatVerifiedAt: null,
-          toolsVerifiedAt: null,
-          structuredVerifiedAt: null,
-          pricing: {
-            currency: "CNY",
-            generatedAt: "2026-11-18T00:00:00Z",
-            channels: [
-              {
-                vendor: "channel-a",
-                laneNo: 1,
-                billingUnit: m.type === "chat" ? "token" : "per_second",
-                billingMethod: m.type === "chat" ? "按Token" : "按秒",
-                defaultTotalRmb: 3,
-                inputPerMillionRmb: m.type === "chat" ? 1.25 : null,
-                outputPerMillionRmb: m.type === "chat" ? 5 : null,
-                successRate24h: 95,
-                avgResponseSeconds: 0,
-                statsSource: "estimate",
-              },
-            ],
-          },
-        })),
+        models: agentaiAllowedModels.map((m) => {
+          const modelType: string = m.type;
+          return {
+            ...m,
+            id: "agentai/" + m.model,
+            vision: modelType === "chat",
+            available: true,
+            parameters: [],
+            pdf: false,
+            chatVerifiedAt: null,
+            toolsVerifiedAt: null,
+            structuredVerifiedAt: null,
+            pricing: {
+              currency: "CNY",
+              generatedAt: "2026-11-18T00:00:00Z",
+              channels: [
+                {
+                  vendor: "channel-a",
+                  laneNo: 1,
+                  billingUnit: modelType === "chat" ? "token" : "per_second",
+                  billingMethod: modelType === "chat" ? "按Token" : "按秒",
+                  defaultTotalRmb: 3,
+                  inputPerMillionRmb: modelType === "chat" ? 1.25 : null,
+                  outputPerMillionRmb: modelType === "chat" ? 5 : null,
+                  successRate24h: 95,
+                  avgResponseSeconds: 0,
+                  statsSource: "estimate",
+                },
+              ],
+            },
+          };
+        }),
       };
     if (path === "/ai-model-management/agentai/audio")
       data = {

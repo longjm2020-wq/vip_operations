@@ -99,8 +99,8 @@ export function SmartModelPanel({ onApplied }: { onApplied?: () => void }) {
               q.refetch(),
               client.invalidateQueries({ queryKey: ["ai-model-management"] }),
               client.invalidateQueries({ queryKey: ["agentai-settings"] }),
+              client.invalidateQueries({ queryKey: ["sanbao-settings"] }),
               client.invalidateQueries({ queryKey: ["openrouter-models"] }),
-              client.invalidateQueries({ queryKey: ["bailian-chat-settings"] }),
               client.invalidateQueries({ queryKey: ["assistant-capabilities"] }),
               client.invalidateQueries({ queryKey: ["employee-catalog"] }),
             ]);
@@ -265,6 +265,18 @@ function SmartModelBody({
             modelCount: number;
             error: string | null;
           };
+          runware?: {
+            attempted: boolean;
+            ok: boolean;
+            modelCount: number;
+            error: string | null;
+          };
+          sanbao?: {
+            attempted: boolean;
+            ok: boolean;
+            modelCount: number;
+            error: string | null;
+          };
           stations: Array<{
             id: string;
             name: string;
@@ -278,11 +290,14 @@ function SmartModelBody({
           ...(res.openrouter?.attempted
             ? [{ label: "OpenRouter", ...res.openrouter }]
             : []),
-          ...(res.bailianChat?.attempted
-            ? [{ label: "百炼聊天", ...res.bailianChat }]
-            : []),
           ...(res.agentai.attempted
             ? [{ label: "AgentAI", ...res.agentai }]
+            : []),
+          ...(res.sanbao?.attempted
+            ? [{ label: "三宝影像工坊", ...res.sanbao }]
+            : []),
+          ...(res.runware?.attempted
+            ? [{ label: "Runware", ...res.runware }]
             : []),
           ...res.stations.map((s) => ({
             label: s.name,

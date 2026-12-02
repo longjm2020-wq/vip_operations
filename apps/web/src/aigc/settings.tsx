@@ -20,7 +20,6 @@ import { studioApi, type Item } from "./api";
 import { BailianVoiceConnection } from "./bailian-voice-connection";
 import "./settings.css";
 const secretLabels: Record<string, string> = {
-  BAILIAN_VIDEO_API_KEY: "百炼 MiniMax H3 视频 API Key",
   XAI_API_KEY: "xAI 官方视频 Key",
   RUNNINGHUB_API_KEY: "RunningHub 深度参考 Key",
   OPENTALKING_GATEWAY_KEY: "OpenTalking 网关 Key",
@@ -33,13 +32,11 @@ export function ServiceSettings({
   onSaved: () => void;
   focusVoice?: boolean;
 }) {
-  const { message, modal } = App.useApp();
+  const { message } = App.useApp();
   const [tab, setTab] = useState("connections");
   const [config, setConfig] = useState<Item>();
   const [keys, setKeys] = useState<Item>({});
-  const [reuseQwen, setReuseQwen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [checking, setChecking] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -47,41 +44,6 @@ export function ServiceSettings({
       .then(setConfig)
       .catch((e) => setError(e.message));
   }, []);
-  useEffect(() => {
-    if (config?.bailianVideoCheck?.state !== "pending") return;
-    const timer = window.setInterval(() => {
-      void studioApi("/services/bailian-video-check")
-        .then((check) => {
-          setConfig((value: Item) => ({ ...value, bailianVideoCheck: check }));
-          if (check?.state === "succeeded") onSaved();
-        })
-        .catch((e) => message.error(e.message));
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, [config?.bailianVideoCheck?.state]);
-  const checkVideo = () =>
-    modal.confirm({
-      title: "生成 4 秒 H3 连接测试",
-      content:
-        "将创建一条 768P、4 秒的纯文字测试视频，不使用业务素材。刊例约 2 元，无免费额度，实际以百炼账单为准。",
-      okText: "开始测试",
-      cancelText: "取消",
-      onOk: async () => {
-        setChecking(true);
-        try {
-          const check = await studioApi(
-            "/services/bailian-video-check",
-            "POST",
-            { confirmPaid: true },
-          );
-          setConfig((value: Item) => ({ ...value, bailianVideoCheck: check }));
-        } catch (e: any) {
-          message.error(e.message);
-        } finally {
-          setChecking(false);
-        }
-      },
-    });
   if (error) return <Alert type="error" title={error} />;
   if (!config) return <Spin />;
   const save = async () => {
@@ -91,7 +53,6 @@ export function ServiceSettings({
         await studioApi("/services", "PUT", {
           revision: config.revision,
           bailianWorkspaceId: config.bailianWorkspaceId || "",
-          useSavedQwenConnection: reuseQwen,
           opentalkingBaseUrl: config.opentalkingBaseUrl || "",
           cozyclayBaseUrl: config.cozyclayBaseUrl || "",
           runninghubWorkflowId: config.runninghubWorkflowId || "",
@@ -99,7 +60,6 @@ export function ServiceSettings({
         }),
       );
       setKeys({});
-      setReuseQwen(false);
       setDirty(false);
       message.success("连接配置已加密保存");
       onSaved();
@@ -133,7 +93,6 @@ export function ServiceSettings({
         aria-label={secretLabels[key]}
         autoComplete="new-password"
         value={keys[key] || ""}
-        disabled={key === "BAILIAN_VIDEO_API_KEY" && reuseQwen}
         onChange={(e) => {
           setDirty(true);
           setKeys({ ...keys, [key]: e.target.value });
@@ -185,7 +144,6 @@ export function ServiceSettings({
       </Tag>
     );
   };
-  const check = config.bailianVideoCheck;
   return (
     <div className="aigc-service-settings">
       <Tabs
@@ -198,162 +156,20 @@ export function ServiceSettings({
             children: (
               <Form layout="vertical" className="aigc-connections-form">
                 <div className="aigc-connections-intro">
-                  <p>按用途管理连接，展开需要配置的服务即可。</p>
+                  <p>
+                    按用途管理连接。阿里云百炼 / 百炼北京在本模块仅接入服装口播复刻配音
+                    （qwen-audio-3.1-tts-plus / cosyvoice-v3.5-plus / cosyvoice-v3.5-flash）。
+                  </p>
                   <span>
-                    已有密钥留空保留；默认模型在{" "}
-                    <Link to="/settings/ai">AI 模型管理</Link> 中选择。
+                    视频生成与默认模型请前往{" "}
+                    <Link to="/settings/ai">AI 模型管理（AgentAI / 三宝影像工坊）</Link>{" "}
+                    配置；已有密钥留空保留。
                   </span>
                 </div>
                 <Collapse
                   className="aigc-connections-groups"
-                  defaultActiveKey={focusVoice ? ["bailian-voice"] : ["video"]}
+                  defaultActiveKey={focusVoice ? ["bailian-voice"] : ["bailian-voice"]}
                   items={[
-                    {
-                      key: "video",
-                      label: label("视频生成", "百炼 · MiniMax H3"),
-                      extra: (
-                        <Tag
-                          color={
-                            !dirty && check?.state === "succeeded"
-                              ? "success"
-                              : "default"
-                          }
-                        >
-                          {dirty
-                            ? "待保存"
-                            : check?.state === "succeeded"
-                              ? "已验证"
-                              : config.secrets?.BAILIAN_VIDEO_API_KEY
-                                ? "已配置"
-                                : "待配置"}
-                        </Tag>
-                      ),
-                      children: (
-                        <>
-                          <p className="aigc-connection-model">
-                            视频生成：MiniMax/MiniMax-H3
-                          </p>
-                          <p className="aigc-connection-note">
-                            用于调用 MiniMax H3 的北京业务空间。
-                          </p>
-                          {config.bailianReuseAvailable && (
-                            <div className="aigc-connection-reuse">
-                              <Checkbox
-                                checked={reuseQwen}
-                                onChange={(event) => {
-                                  setDirty(true);
-                                  setReuseQwen(event.target.checked);
-                                  if (event.target.checked)
-                                    setConfig({
-                                      ...config,
-                                      bailianWorkspaceId:
-                                        config.bailianReuseWorkspaceId,
-                                    });
-                                }}
-                              >
-                                使用已保存的百炼语音连接
-                              </Checkbox>
-                              <small>
-                                保存时复制业务空间和密钥，之后独立配置。
-                              </small>
-                            </div>
-                          )}
-                          <Form.Item label="百炼北京业务空间 ID">
-                            <Input
-                              aria-label="百炼北京业务空间 ID"
-                              placeholder="ws-…"
-                              value={config.bailianWorkspaceId || ""}
-                              disabled={reuseQwen}
-                              onChange={(event) => {
-                                setDirty(true);
-                                setConfig({
-                                  ...config,
-                                  bailianWorkspaceId: event.target.value,
-                                });
-                              }}
-                            />
-                          </Form.Item>
-                          {secretField("BAILIAN_VIDEO_API_KEY")}
-                          {config.secrets?.BAILIAN_VIDEO_API_KEY && (
-                            <div className="aigc-connection-check">
-                              <Button
-                                loading={
-                                  checking ||
-                                  ["submitting", "pending"].includes(
-                                    check?.state,
-                                  )
-                                }
-                                disabled={
-                                  dirty ||
-                                  reuseQwen ||
-                                  Object.values(keys).some(Boolean) ||
-                                  [
-                                    "submitting",
-                                    "pending",
-                                    "uncertain",
-                                  ].includes(check?.state)
-                                }
-                                onClick={checkVideo}
-                              >
-                                验证 H3 视频连接
-                              </Button>
-                              <span className="aigc-connection-note">
-                                {dirty
-                                  ? "请先保存修改，再验证连接。"
-                                  : "创建 4 秒测试视频，刊例约 2 元。"}
-                              </span>
-                              {!dirty && check && (
-                                <Alert
-                                  showIcon
-                                  type={
-                                    check.state === "succeeded"
-                                      ? "success"
-                                      : check.state === "pending"
-                                        ? "info"
-                                        : "warning"
-                                  }
-                                  title={
-                                    {
-                                      submitting: "测试提交中，请勿重复操作",
-                                      pending:
-                                        "测试视频生成中，页面每 15 秒查询一次",
-                                      succeeded: "H3 视频生成已验证",
-                                      failed: "测试生成失败",
-                                      uncertain:
-                                        "测试结果待核实，已阻止重复提交",
-                                    }[String(check.state)]
-                                  }
-                                  description={check.message || undefined}
-                                />
-                              )}
-                              {!dirty && check?.videoUrl && (
-                                <a
-                                  href={check.videoUrl}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  查看 4 秒测试视频
-                                </a>
-                              )}
-                              {!dirty && check?.taskId && (
-                                <details className="aigc-connection-details">
-                                  <summary>测试详情</summary>
-                                  <p>任务编号：{check.taskId}</p>
-                                </details>
-                              )}
-                            </div>
-                          )}
-                          <details className="aigc-connection-details">
-                            <summary>规格与费用</summary>
-                            <p>
-                              H3 无免费额度。768P 刊例 0.50 元/秒，2K 为 0.80
-                              元/秒；输入视频及超过 5
-                              张的图片另计。实际以百炼账单为准。
-                            </p>
-                          </details>
-                        </>
-                      ),
-                    },
                     {
                       key: "bailian-voice",
                       label: label("百炼音色连接", "服装口播 · 音色复刻与配音"),

@@ -182,7 +182,7 @@ export function BailianVoiceConnection({
         {ready &&
           (voiceIsDedicated
             ? "当前使用专用音色连接。"
-            : "当前沿用已保存的百炼视频连接。")}
+            : "当前沿用历史已保存的百炼北京连接（建议另存为专用音色连接）。")}
       </p>
       {config.bailianReuseAvailable && (
         <div className="aigc-connection-reuse">

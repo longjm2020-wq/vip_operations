@@ -52,4 +52,16 @@ export async function installAiManagementSchema(database: PGlite) {
       "utf8",
     ),
   );
+  await database.exec(
+    await readFile(
+      "packages/database/migrations/137_runware_connection.sql",
+      "utf8",
+    ),
+  );
+  await database.exec(
+    await readFile(
+      "packages/database/migrations/138_sanbao_connection.sql",
+      "utf8",
+    ),
+  );
 }

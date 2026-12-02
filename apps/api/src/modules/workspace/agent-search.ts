@@ -1,4 +1,3 @@
-import { bailianChatModel } from "../../../../../packages/contracts/src/bailian-chat.js";
 import { aiFetch } from "../../ai-metering.js";
 import {
   isQuotaOrAccessExhausted,
@@ -73,7 +72,7 @@ export async function searchAgentWeb(
   matchesModel?: (returnedModel: unknown) => boolean,
   independentConnection = false,
 ) {
-  const independent = model === bailianChatModel || independentConnection;
+  const independent = independentConnection;
   const configured = await featureModelRef("assistant_search");
   if (configured || independent) {
     const selected = await resolveAgentModel(
@@ -161,7 +160,7 @@ export async function searchAgentWeb(
             },
           ],
           toolChoice: "auto",
-          allowProviders: new Set(["agentai", "relay", "bailian"]),
+          allowProviders: new Set(["agentai", "relay"]),
           validateResponse: (p, c) => matchesRoutedModel(c, p.model),
         });
         const routedMsg = routed.payload.choices?.[0]?.message;

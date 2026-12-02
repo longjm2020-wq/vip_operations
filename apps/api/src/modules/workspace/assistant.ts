@@ -1,5 +1,4 @@
 import { folderAttachmentIntent, validateFolderAttachmentFiles, validateFolderAttachmentSelection } from "./desktop-attachment.js";
-import { bailianChatReady, bailianChatConnection } from "./bailian-chat.js";
 import {
   agentaiConnection,
   agentaiReady,
@@ -94,20 +93,19 @@ function publicConversation(
 }
 export async function readAssistant(c: Context) {
   requireAssistant(c);
-  const [row, s, bailian, agentai] = await Promise.all([
+  const [row, s, agentai] = await Promise.all([
     one(
       db,
       "SELECT * FROM public.personal_assistant_conversations WHERE user_id=$1::bigint",
       c.actor.id,
     ),
     settings(),
-    one(db, "SELECT * FROM public.bailian_chat_settings WHERE id=1"),
     readAgentAiConnection(),
   ]);
   const view = publicConversation(
     row,
     s,
-    bailianChatReady(bailian) || agentaiReady(agentai),
+    agentaiReady(agentai),
   );
   view.messages = await hydrateTeamMessages(c.actor.id, view.messages);
   const actionIds = view.messages.flatMap(
@@ -325,8 +323,7 @@ export async function sendAssistant(
     const selection = await resolveChatModel(body.model, {
       vision: attachments.some((file) => /^(image|video)\//.test(file.mime)),
     });
-    if (selection.model.provider === "bailian") await bailianChatConnection();
-    else if (selection.model.provider === "agentai") await agentaiConnection();
+    if (selection.model.provider === "agentai") await agentaiConnection();
     else if (!ready(s))
       fail("AI_NOT_READY", "请管理员先启用并验证 AI 模型连接", 503);
     return selection;

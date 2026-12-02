@@ -1,4 +1,3 @@
-import { bailianChatModel } from "../../../packages/contracts/src/bailian-chat.js";
 import type { AiFeatureId } from "../../../packages/contracts/src/ai-management.js";
 import { db, one, rows, type Row } from "../../../packages/database/src/index.js";
 import { agentAiChatError } from "./agentai-chat-error.js";
@@ -19,24 +18,28 @@ import {
   modelRef,
   type AgentInternalModel,
 } from "./modules/workspace/agent-models.js";
-import { canonicalAgentAiModel } from "../../../packages/contracts/src/agentai-policy.js";
 import {
   agentaiChatBody,
-  agentaiEndpoint,
-  agentaiReady,
 } from "./modules/workspace/agentai-connection.js";
-import {
-  bailianChatBody,
-  bailianChatEndpoint,
-  bailianChatReady,
-  readBailianChatCatalogModels,
-} from "./modules/workspace/bailian-chat.js";
 import {
   assertPublicRelayHost,
   normalizeRelayBaseUrl,
 } from "./modules/workspace/smart-models.js";
+import {
+  readRunwareConnection,
+  runwareChatBody,
+  runwareChatEndpoint,
+  runwareReady,
+} from "./modules/workspace/runware-connection.js";
+import { evaluateFrontierChatModel } from "../../../packages/contracts/src/frontier-chat-models.js";
+import { matchRunwareAllowedModel } from "../../../packages/contracts/src/runware.js";
 
-export type ChatProviderKind = "openrouter" | "agentai" | "relay" | "bailian";
+export type ChatProviderKind =
+  | "openrouter"
+  | "agentai"
+  | "relay"
+  | "bailian"
+  | "runware";
 
 /** 统一的全站可用聊天/多模态模型候选描述 */
 export interface QuotaChatCandidate {
@@ -120,29 +123,26 @@ export function matchesRoutedModel(
   return matchesAgentModel(candidate.internalModel, returnedModel);
 }
 
-/** 判断系统中是否至少配置并启用了任意一条可用聊天模型渠道 */
+/** 判断系统中是否至少配置并启用了任意一条可用聊天模型渠道（AgentAI/百炼聊天均已停用，不计入） */
 export async function hasAnyReadyChatChannel(): Promise<boolean> {
   if (!encryptionReady()) return false;
-  const [openrouter, agentai, bailian, relay] = await Promise.all([
+  const [openrouter, relay, runware] = await Promise.all([
     safeOne(
       "SELECT 1 FROM public.compass_ai_settings WHERE id=1 AND enabled AND api_key_encrypted IS NOT NULL AND verified_at IS NOT NULL",
     ),
     safeOne(
-      "SELECT 1 FROM public.agentai_settings WHERE id=1 AND enabled AND api_key_encrypted IS NOT NULL AND verified_at IS NOT NULL",
-    ),
-    safeOne(
-      "SELECT 1 FROM public.bailian_chat_settings WHERE id=1 AND enabled AND workspace_id IS NOT NULL AND api_key_encrypted IS NOT NULL AND verified_at IS NOT NULL",
-    ),
-    safeOne(
       "SELECT 1 FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL LIMIT 1",
     ),
+    safeOne(
+      "SELECT 1 FROM public.runware_settings WHERE id=1 AND enabled AND api_key_encrypted IS NOT NULL AND verified_at IS NOT NULL",
+    ),
   ]);
-  return Boolean(openrouter || agentai || bailian || relay);
+  return Boolean(openrouter || relay || runware);
 }
 
 /**
- * 收集全站当前所有已连接且未禁用的聊天/多模态模型候选（OpenRouter / AgentAI / Relay / 百炼）。
- * 严格排除任何 AgentAI 音频模型；同一渠道冷却期降权至未冷却渠道之后。
+ * 收集全站当前所有已连接且未禁用的聊天/多模态模型候选（OpenRouter / Relay / Runware）。
+ * AgentAI 聊天/音频及百炼聊天均已停用，此处不再收集对应候选。
  */
 export async function collectAllChatCandidates(options: {
   preferredModel?: AgentInternalModel;
@@ -160,22 +160,19 @@ export async function collectAllChatCandidates(options: {
   const exhaustedProviders = new Set(options.exhaustedProviders || []);
   const candidates: QuotaChatCandidate[] = [];
 
-  const [openrouterRow, agentaiRow, bailianRow, relayRows] =
+  const [openrouterRow, relayRows, runwareRow] =
     await Promise.all([
       !allow || allow.has("openrouter")
         ? safeOne("SELECT * FROM public.compass_ai_settings WHERE id=1")
-        : Promise.resolve(undefined),
-      !allow || allow.has("agentai")
-        ? safeOne("SELECT * FROM public.agentai_settings WHERE id=1")
-        : Promise.resolve(undefined),
-      !allow || allow.has("bailian")
-        ? safeOne("SELECT * FROM public.bailian_chat_settings WHERE id=1")
         : Promise.resolve(undefined),
       !allow || allow.has("relay")
         ? safeRows(
             "SELECT *, id::text AS id FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL",
           )
         : Promise.resolve([]),
+      !allow || allow.has("runware")
+        ? readRunwareConnection()
+        : Promise.resolve(undefined),
     ]);
   const cachedOrModels = cachedOpenRouterChatModels();
 
@@ -233,80 +230,7 @@ export async function collectAllChatCandidates(options: {
     }
   }
 
-  // 2. AgentAI 渠道（仅收集 chat 模态，绝不接入 audio 模态）
-  if (agentaiReady(agentaiRow)) {
-    const apiKey = decryptSecret(String(agentaiRow!.api_key_encrypted));
-    const cooling = isProviderCoolingDown("agentai", agentaiRow!.updated_at);
-    const verifications = await safeRows(
-      "SELECT model, chat_verified_at, tools_verified_at, structured_verified_at FROM public.agentai_model_verifications WHERE settings_version=$1",
-      agentaiRow!.version,
-    );
-    const verifyMap = new Map(verifications.map((v) => [String(v.model), v]));
-    const rawCatalog =
-      agentaiRow!.catalog_at && Array.isArray(agentaiRow!.model_catalog)
-        ? (agentaiRow!.model_catalog as Row[])
-        : [];
-    const agentaiCatalog =
-      rawCatalog.length > 0
-        ? rawCatalog
-        : options.preferredModel?.provider === "agentai"
-          ? [
-              {
-                model: options.preferredModel.actual,
-                name:
-                  options.preferredModel.displayName ||
-                  options.preferredModel.name,
-                type: "chat",
-                vision: options.preferredModel.vision,
-                available: true,
-              },
-            ]
-          : [];
-
-    for (const m of agentaiCatalog) {
-      if (m.type !== "chat" || m.available === false) continue;
-      const modelId = canonicalAgentAiModel(m.model);
-      if (!modelId) continue;
-      const check = verifyMap.get(modelId);
-      const hasTools = Boolean(check?.tools_verified_at);
-      const hasStructured = Boolean(check?.structured_verified_at);
-      const parameters = [
-        ...(hasTools ? ["tools", "tool_choice"] : []),
-        ...(hasStructured ? ["structured_outputs", "response_format"] : []),
-      ];
-      const internalModel: AgentInternalModel = {
-        id: "agentai/" + modelId,
-        actual: modelId,
-        provider: "agentai",
-        name: String(m.name || modelId),
-        displayName: String(m.name || modelId),
-        vision: Boolean(m.vision),
-        pdf: false,
-        structured: hasStructured,
-        parameters,
-        chatOnly: !hasTools || !hasStructured,
-        chatVerifiedAt: check?.chat_verified_at
-          ? new Date(check.chat_verified_at).toISOString()
-          : null,
-      };
-      candidates.push({
-        id: internalModel.id,
-        provider: "agentai",
-        providerKey: "agentai",
-        modelId,
-        label: `${internalModel.displayName}（AgentAI）`,
-        endpoint: agentaiEndpoint,
-        apiKey,
-        vision: internalModel.vision,
-        structured: internalModel.structured,
-        tools: hasTools,
-        parameters,
-        coolingDown: cooling,
-        verified: Boolean(check?.chat_verified_at),
-        internalModel,
-      });
-    }
-  }
+  // 2. AgentAI 聊天与音频模型均已移除，仅保留图片与视频模型，此处不再收集聊天候选。
 
   // 3. 算力中转站 Relay 渠道（仅收集 chat 分类）
   for (const st of relayRows) {
@@ -375,54 +299,77 @@ export async function collectAllChatCandidates(options: {
     }
   }
 
-  // 4. 阿里云百炼 Bailian 渠道
-  if (bailianChatReady(bailianRow)) {
-    const apiKey = decryptSecret(String(bailianRow!.api_key_encrypted));
-    const cooling = isProviderCoolingDown("bailian", bailianRow!.updated_at);
-    const endpoint = bailianChatEndpoint(String(bailianRow!.workspace_id));
-    const catalog = await readBailianChatCatalogModels().catch(() => []);
-    const list = catalog.length
-      ? catalog.filter((m) => m.available)
-      : [
-          {
-            model: bailianChatModel,
-            name: "DeepSeek V4.1 Flash",
-            vision: false,
-            available: true,
-            verifiedAt: bailianRow!.verified_at
-              ? new Date(bailianRow!.verified_at).toISOString()
-              : null,
-          },
-        ];
-    for (const m of list) {
-      const id = modelRef("bailian/" + m.model);
+  // 4. 阿里云百炼聊天模型已停用（百炼/百炼北京仅保留实时语音与复刻配音）
+
+  // 5. Runware 渠道（覆盖聊天与编程强能力模型）
+  if (runwareReady(runwareRow)) {
+    const apiKey = decryptSecret(String(runwareRow!.api_key_encrypted));
+    const cooling = isProviderCoolingDown("runware", runwareRow!.updated_at);
+    const verifiedMap =
+      runwareRow!.verified_models && typeof runwareRow!.verified_models === "object"
+        ? (runwareRow!.verified_models as Record<string, { verifiedAt?: string | null }>)
+        : {};
+    const catalog = Array.isArray(runwareRow!.model_catalog)
+      ? (runwareRow!.model_catalog as Row[])
+      : [];
+    const rwList = catalog.length
+      ? catalog
+      : options.preferredModel?.provider === "runware"
+        ? [
+            {
+              model: options.preferredModel.actual,
+              name:
+                options.preferredModel.displayName || options.preferredModel.name,
+              type: "chat",
+              vision: options.preferredModel.vision,
+              tools: options.preferredModel.parameters.includes("tools"),
+              structured: options.preferredModel.structured,
+              available: true,
+            },
+          ]
+        : [];
+    for (const m of rwList) {
+      if (m.type !== "chat" || m.available === false) continue;
+      const modelId = String(m.model || "").trim();
+      if (!modelId) continue;
+      const spec = matchRunwareAllowedModel(modelId, String(m.name || ""));
+      if (!spec) continue;
+      const hasTools = m.tools !== false;
+      const hasStructured = m.structured !== false;
+      const parameters = [
+        ...(hasTools ? ["tools", "tool_choice"] : []),
+        ...(hasStructured ? ["structured_outputs", "response_format"] : []),
+      ];
+      const verifiedAt =
+        verifiedMap[modelId]?.verifiedAt ||
+        (runwareRow!.verified_at ? new Date(runwareRow!.verified_at).toISOString() : null);
       const internalModel: AgentInternalModel = {
-        id,
-        actual: m.model,
-        provider: "bailian",
-        name: m.name,
-        displayName: `${m.name} · 百炼`,
-        chatOnly: true,
-        vision: Boolean(m.vision),
+        id: `runware/${modelId}`,
+        actual: modelId,
+        provider: "runware",
+        name: `${spec.name} · Runware`,
+        displayName: `${spec.name} · Runware`,
+        vision: Boolean(m.vision ?? spec.vision),
         pdf: false,
-        structured: false,
-        parameters: ["tools", "tool_choice", "response_format"],
-        chatVerifiedAt: m.verifiedAt ?? null,
+        structured: hasStructured,
+        parameters,
+        chatOnly: !hasTools || !hasStructured,
+        chatVerifiedAt: verifiedAt,
       };
       candidates.push({
-        id,
-        provider: "bailian",
-        providerKey: "bailian",
-        modelId: m.model,
-        label: `${m.name}（阿里云百炼）`,
-        endpoint,
+        id: internalModel.id,
+        provider: "runware",
+        providerKey: "runware",
+        modelId,
+        label: `${spec.name}（Runware）`,
+        endpoint: runwareChatEndpoint,
         apiKey,
-        vision: Boolean(m.vision),
-        structured: false,
-        tools: true,
-        parameters: internalModel.parameters,
+        vision: internalModel.vision,
+        structured: internalModel.structured,
+        tools: hasTools,
+        parameters,
         coolingDown: cooling,
-        verified: Boolean(m.verifiedAt || m.model === bailianChatModel),
+        verified: Boolean(verifiedAt),
         internalModel,
       });
     }
@@ -453,12 +400,26 @@ export async function collectAllChatCandidates(options: {
     (options.needsStructured && c.structured ? 2 : 0) +
     (c.verified ? 1 : 0);
 
-  // 未冷却渠道优先，能力匹配度高优先
+  // 未冷却渠道优先，能力匹配度高优先，其次按近 1 个月前沿强能力评分排序
   remaining.sort((a, b) => {
     if (a.coolingDown !== b.coolingDown) return a.coolingDown ? 1 : -1;
     const diff = capabilityScore(b) - capabilityScore(a);
     if (diff !== 0) return diff;
-    return 0;
+    const fA = evaluateFrontierChatModel({
+      modelId: a.modelId,
+      name: a.label,
+      vision: a.vision,
+      tools: a.tools,
+      structured: a.structured,
+    }).frontierScore;
+    const fB = evaluateFrontierChatModel({
+      modelId: b.modelId,
+      name: b.label,
+      vision: b.vision,
+      tools: b.tools,
+      structured: b.structured,
+    }).frontierScore;
+    return fB - fA;
   });
 
   // 按渠道分桶交织轮询，确保一个渠道失败后立即切换另一条不同渠道
@@ -555,8 +516,8 @@ function buildCandidateBody(
   if (candidate.provider === "agentai") {
     return agentaiChatBody(base);
   }
-  if (candidate.provider === "bailian") {
-    return bailianChatBody(base, candidate.modelId);
+  if (candidate.provider === "runware") {
+    return runwareChatBody(base);
   }
   return {
     ...Object.fromEntries(

@@ -619,64 +619,10 @@ describe("OpenRouter GPT voice", () => {
   });
 });
 
-describe("Qwen segmented speech and dictation", () => {
-  const saveQwen = () =>
-    saveVoiceSettings(actor(true), {
-      version: 0,
-      enabled: true,
-      provider: "qwen",
-      model: "qwen3.8-omni-flash",
-      voice: "Serena",
-      useRealtimeCredentials: true,
-    });
-  it("copies the existing Beijing credential on the server and preserves the other profile", async () => {
-    const status = await saveQwen();
-    expect(status).toMatchObject({
-      provider: "qwen",
-      model: "qwen3.8-omni-flash",
-      speechModel: "qwen3-tts-flash",
-      workspaceId: "ws-test",
-      apiKeyConfigured: true,
-      verifiedAt: null,
-      ready: false,
-    });
-    expect(JSON.stringify(status)).not.toMatch(
-      /existing-qwen-key|encrypted|test-secret/,
-    );
-    const row = (
-      await fixture.database!.query("SELECT * FROM assistant_voice_settings")
-    ).rows[0] as Record<string, unknown>;
-    expect(row.api_key_encrypted).toBe("encrypted");
-    expect(row.qwen_api_key_encrypted).toBe("existing-qwen-key");
-    expect(fetch).not.toHaveBeenCalled();
-    const restored = await saveVoiceSettings(actor(true), {
-      version: 1,
-      enabled: true,
-      model: "openai/gpt-audio",
-      voice: "coral",
-    });
-    expect(restored).toMatchObject({ provider: "openrouter", ready: true });
-  });
-  it("rejects a mismatched provider credential or unsupported voice before making requests", async () => {
-    for (const change of [
-      { apiKey: "sk-or-this-key-is-for-openrouter" },
-      { voice: "coral" },
-      { workspaceId: "https://evil.example" },
-    ]) {
-      await expect(
-        saveVoiceSettings(actor(true), {
-          version: 0,
-          enabled: true,
-          provider: "qwen",
-          model: "qwen3.8-omni-flash",
-          voice: "Serena",
-          workspaceId: "ws-test",
-          ...change,
-        }),
-      ).rejects.toThrow();
-    }
+describe("Qwen segmented speech and dictation (disabled)", () => {
+  it("blocks saving qwen as segmented voice provider without touching existing profiles", async () => {
     await expect(
-      saveVoiceSettings(actor(), {
+      saveVoiceSettings(actor(true), {
         version: 0,
         enabled: true,
         provider: "qwen",
@@ -684,141 +630,59 @@ describe("Qwen segmented speech and dictation", () => {
         voice: "Serena",
         useRealtimeCredentials: true,
       }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({
+      status: 409,
+    });
     expect(fetch).not.toHaveBeenCalled();
+
+    const row = (
+      await fixture.database!.query("SELECT * FROM assistant_voice_settings")
+    ).rows[0] as Record<string, unknown>;
+    expect(row.provider).toBe("openrouter");
+    expect(row.api_key_encrypted).toBe("encrypted");
   });
-  it("routes unsent dictation to the exact Omni model, without thinking or business tools", async () => {
-    await saveQwen();
+
+  it("marks legacy qwen segmented voice rows not ready and rejects dictation, verification, and speech calls", async () => {
     await fixture.database!.exec(
-      "UPDATE assistant_voice_settings SET qwen_verified_at=now()",
+      "UPDATE assistant_voice_settings SET provider='qwen',qwen_api_key_encrypted='existing-qwen-key',qwen_workspace_id='ws-test',qwen_verified_at=now(),enabled=true",
     );
-    vi.mocked(fetch).mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          model: "qwen3.8-omni-flash",
-          choices: [
-            {
-              finish_reason: "stop",
-              message: { content: "查询商品 A123 库存" },
-            },
-          ],
-          usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 },
-        }),
-      ),
-    );
-    expect(
-      await runVoiceDictation(
+
+    const status = await readVoiceStatus(actor(true));
+    expect(status).toMatchObject({
+      provider: "qwen",
+      enabled: false,
+      verifiedAt: null,
+      ready: false,
+    });
+    expect(status.error).toContain("已停用");
+
+    expect(await readDictationStatus(actor())).toMatchObject({
+      ready: false,
+      maxSeconds: 25,
+    });
+
+    await expect(verifyVoiceSettings(actor(true))).rejects.toMatchObject({
+      status: 409,
+    });
+    await expect(
+      runVoiceDictation(
         actor(),
         { id: randomUUID(), audio: audio() },
         new AbortController().signal,
       ),
-    ).toEqual({ text: "查询商品 A123 库存" });
-    const [url, init] = vi.mocked(fetch).mock.calls[0];
-    expect(url).toBe(
-      "https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions",
-    );
-    const body = JSON.parse(String(init?.body));
-    expect(body).toMatchObject({
-      model: "qwen3.8-omni-flash",
-      stream: false,
-      modalities: ["text"],
-      reasoning_effort: "none",
+    ).rejects.toMatchObject({
+      status: 409,
     });
-    expect(body.provider).toBeUndefined();
-    expect(body.messages[1].content[0].input_audio.data).toBe(
-      "data:audio/wav;base64," + audio(),
-    );
-    expect(fixture.send).not.toHaveBeenCalled();
-    const rows = await fixture.database!.query(
-      "SELECT source,model,total_tokens FROM ai_model_usage WHERE feature_id='browser_dictation' ORDER BY started_at DESC LIMIT 1",
-    );
-    expect(rows.rows[0]).toMatchObject({
-      source: "ws-test.cn-beijing.maas.aliyuncs.com",
-      model: "qwen3.8-omni-flash",
-      total_tokens: "25",
+    await expect(
+      runVoiceSpeech(
+        actor(),
+        { id: randomUUID(), messageId: randomUUID() },
+        new AbortController().signal,
+        () => {},
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
     });
-  });
-  it("streams fragmented PCM and records actual characters without inventing a returned model or money", async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(qwenSpeech());
-    const events: VoiceEvent[] = [];
-    await streamVoiceSpeech(
-      qwenConfig,
-      "你好，我是小序。",
-      new AbortController().signal,
-      (e) => events.push(e),
-    );
-    expect(events.some((e) => e.type === "audio")).toBe(true);
-    const [url, init] = vi.mocked(fetch).mock.calls[0];
-    expect(url).toBe(
-      "https://ws-test.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
-    );
-    expect(JSON.parse(String(init?.body))).toEqual({
-      model: "qwen3-tts-flash",
-      input: {
-        text: "你好，我是小序。",
-        voice: "Serena",
-        language_type: "Auto",
-      },
-    });
-    const receipt = (
-      await fixture.database!.query(
-        "SELECT input_characters,amount,response_model,status FROM ai_model_usage WHERE provider_request_id='qwen-tts-test'",
-      )
-    ).rows[0];
-    expect(receipt).toMatchObject({
-      input_characters: "8",
-      amount: null,
-      response_model: null,
-      status: "responded",
-    });
-  });
-  it("verifies both synthesis and recognition before enabling the connection", async () => {
-    await saveQwen();
-    vi.mocked(fetch)
-      .mockResolvedValueOnce(qwenSpeech())
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            model: "qwen3.8-omni-flash",
-            choices: [
-              {
-                finish_reason: "stop",
-                message: { content: "你好，我是小序。" },
-              },
-            ],
-          }),
-        ),
-      );
-    const result = await verifyVoiceSettings(actor(true));
-    expect(result.ready).toBe(true);
-    expect(result.verifiedAt).toBeTruthy();
-    expect(result.sample).toBeTruthy();
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(fixture.send).not.toHaveBeenCalled();
-  });
-  it("leaves the connection unverified when recognition fails after successful synthesis", async () => {
-    await saveQwen();
-    vi.mocked(fetch)
-      .mockResolvedValueOnce(qwenSpeech())
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            code: "AllocationQuota.FreeTierOnly",
-            message: "secret provider detail",
-          }),
-          { status: 403 },
-        ),
-      );
-    const result = await verifyVoiceSettings(actor(true));
-    expect(result.ready).toBe(false);
-    expect(result.verifiedAt).toBeNull();
-    expect(result.sample).toBeNull();
-    expect(result.error).toContain("免费额度");
-    expect(JSON.stringify(result)).not.toContain("secret provider detail");
-    expect(fetch).toHaveBeenCalledTimes(2);
-  });
-  it("rejects truncated audio and honors cancellation without switching providers", async () => {
-    vi.mocked(fetch).mockResolvedValueOnce(qwenSpeech(false));
     await expect(
       streamVoiceSpeech(
         qwenConfig,
@@ -826,12 +690,9 @@ describe("Qwen segmented speech and dictation", () => {
         new AbortController().signal,
         () => {},
       ),
-    ).rejects.toThrow();
-    const cancel = new AbortController();
-    cancel.abort();
-    await expect(
-      streamVoiceSpeech(qwenConfig, "你好", cancel.signal, () => {}),
-    ).rejects.toThrow();
-    expect(fetch).toHaveBeenCalledTimes(1);
+    ).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

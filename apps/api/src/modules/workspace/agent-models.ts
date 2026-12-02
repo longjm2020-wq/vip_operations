@@ -1,4 +1,3 @@
-import { bailianChatModel } from "../../../../../packages/contracts/src/bailian-chat.js";
 import { createHash } from "node:crypto";
 import type {
   AgentCatalog,
@@ -19,8 +18,12 @@ import {
   safeConnectedModelRefs,
 } from "./model-fallback.js";
 import { isProviderCoolingDown } from "../../ai-quota-cooldown.js";
+import {
+  evaluateFrontierChatModel,
+  isLegacyOrWeakChatModel,
+} from "../../../../../packages/contracts/src/frontier-chat-models.js";
 import { agentaiModelCandidates } from "./agentai-connection.js";
-import { readBailianChatCatalogModels } from "./bailian-chat.js";
+import { runwareModelCandidates } from "./runware-connection.js";
 import { relayModelCandidates } from "./smart-models.js";
 
 export const modelRef = (id: string) =>
@@ -29,7 +32,7 @@ const flashModel = "deepseek/deepseek-v4.1-flash-1017";
 const flashCanonicalModel = "deepseek/deepseek-v4.1-flash-20261017";
 export type AgentInternalModel = AgentModel & {
   actual: string;
-  provider?: "bailian" | "agentai" | "relay";
+  provider?: "bailian" | "agentai" | "relay" | "runware";
   stationId?: string;
   stationName?: string;
   chatVerifiedAt?: string | null;
@@ -50,18 +53,6 @@ const primary: Model = {
   pdf: true,
   structured: true,
   parameters: ["tools", "structured_outputs", "reasoning"],
-};
-const bailian: Model = {
-  id: modelRef("bailian/" + bailianChatModel),
-  actual: bailianChatModel,
-  provider: "bailian",
-  name: "快速问答",
-  displayName: "DeepSeek V4.1 Flash · 百炼",
-  chatOnly: true,
-  vision: true,
-  pdf: false,
-  structured: false,
-  parameters: ["tools", "tool_choice", "response_format"],
 };
 let cached:
   { until: number; models: Model[]; imageModels: ImageModel[] } | undefined;
@@ -109,7 +100,7 @@ async function catalog() {
         discover("models"),
         discover("images/models"),
       ]);
-      const models: Model[] = [primary, bailian];
+      const models: Model[] = [primary];
       if (chat.status === "fulfilled") {
         const current = chat.value.find((m) => m.id === primary.actual);
         if (current)
@@ -125,17 +116,42 @@ async function catalog() {
               m.architecture.input_modalities.includes("image") &&
               Array.isArray(m.architecture?.output_modalities) &&
               m.architecture.output_modalities.includes("text") &&
-              !/(?:^|:)(?:batch|async|asynchronous)(?=:|$)/i.test(m.id) &&
-              !/(:free|:extended|:thinking|:online)$/.test(m.id),
+              !isLegacyOrWeakChatModel(m.id, String(m.name || "")) &&
+              !/:online$/.test(m.id) &&
+              !/:thinking$/.test(m.id),
           )
-          .sort((a, b) => (b.created || 0) - (a.created || 0));
+          .sort((a, b) => {
+            const evA = evaluateFrontierChatModel({
+              modelId: a.id,
+              name: String(a.name || ""),
+              createdAt: a.created,
+              vision: true,
+              tools: true,
+              structured: a.supported_parameters.includes("structured_outputs"),
+            });
+            const evB = evaluateFrontierChatModel({
+              modelId: b.id,
+              name: String(b.name || ""),
+              createdAt: b.created,
+              vision: true,
+              tools: true,
+              structured: b.supported_parameters.includes("structured_outputs"),
+            });
+            if (evA.isRecentActive !== evB.isRecentActive) {
+              return Number(evB.isRecentActive) - Number(evA.isRecentActive);
+            }
+            if (evA.frontierScore !== evB.frontierScore) {
+              return evB.frontierScore - evA.frontierScore;
+            }
+            return (b.created || 0) - (a.created || 0);
+          });
         // Only multimodal chat models enter the shared chat, team and management catalog.
         const groups = [
-          { prefix: "deepseek/", label: "深度思考", count: 2 },
-          { prefix: "openai/", label: "全能助手", count: 2 },
-          { prefix: "google/", label: "视觉理解", count: 2 },
-          { prefix: "anthropic/", label: "长文协作", count: 1 },
-          { prefix: "qwen/", label: "中文助手", count: 1 },
+          { prefix: "deepseek/", label: "深度思考", count: 3 },
+          { prefix: "openai/", label: "全能助手", count: 3 },
+          { prefix: "google/", label: "视觉理解", count: 3 },
+          { prefix: "anthropic/", label: "长文协作", count: 3 },
+          { prefix: "qwen/", label: "中文助手", count: 2 },
         ];
         for (const group of groups) {
           const list = candidates
@@ -209,7 +225,9 @@ export async function publicAgentCatalog(): Promise<AgentCatalog> {
   const models = data.models.filter((model) => connected.has(model.id));
   const configured = (await featureModelRef("assistant_chat")) || primary.id;
   const fallback =
-    configured.startsWith("agentai/") || configured.startsWith("relay/")
+    configured.startsWith("agentai/") ||
+    configured.startsWith("relay/") ||
+    configured.startsWith("runware/")
       ? undefined
       : firstEligibleConnected(
           models,
@@ -217,7 +235,8 @@ export async function publicAgentCatalog(): Promise<AgentCatalog> {
           (model) =>
             model.vision === true &&
             model.provider !== "agentai" &&
-            model.provider !== "relay",
+            model.provider !== "relay" &&
+            model.provider !== "runware",
         );
   const defaultModel = models.some((model) => model.id === configured)
     ? configured
@@ -255,7 +274,8 @@ export async function publicAgentCatalog(): Promise<AgentCatalog> {
 async function chatModelPool(requested?: string): Promise<Model[]> {
   if (requested?.startsWith("agentai/")) return agentaiModelCandidates();
   if (requested?.startsWith("relay/")) return relayModelCandidates();
-  const baseline: Model[] = [primary, bailian];
+  if (requested?.startsWith("runware/")) return runwareModelCandidates();
+  const baseline: Model[] = [primary];
   if (!requested || baseline.some((model) => model.id === requested))
     return baseline;
   try {
@@ -277,6 +297,13 @@ export async function resolveChatModel(
   const connected = await safeConnectedModelRefs(pool);
   const eligible = (model: Model) =>
     (!needs.vision || model.vision) && (!needs.pdf || model.pdf);
+  if (requested?.startsWith("bailian/")) {
+    fail(
+      "BAILIAN_CHAT_DISABLED",
+      "阿里云百炼聊天模型已停用，请在模型管理中改选其他已接通聊天模型",
+      409,
+    );
+  }
   if (requested?.startsWith("agentai/")) {
     if (!preferred || preferred.provider !== "agentai")
       fail(
@@ -319,6 +346,27 @@ export async function resolveChatModel(
       );
     return { model: preferred, notice: "" };
   }
+  if (requested?.startsWith("runware/")) {
+    if (!preferred || preferred.provider !== "runware")
+      fail(
+        "RUNWARE_MODEL_UNAVAILABLE",
+        "此 Runware 型号已不在当前可用目录；未自动切换线路",
+        409,
+      );
+    if (!preferred.chatVerifiedAt || !connected.has(preferred.id))
+      fail(
+        "RUNWARE_MODEL_UNVERIFIED",
+        "此 Runware 型号尚未验证通过或最近调用失败，请在 Runware 连接中验证；未自动切换线路",
+        409,
+      );
+    if (!eligible(preferred))
+      fail(
+        "AI_MODEL_CAPABILITY",
+        "此 Runware 型号不支持本次附件类型，请选择匹配型号",
+        409,
+      );
+    return { model: preferred, notice: "" };
+  }
   if (
     preferred &&
     eligible(preferred) &&
@@ -331,6 +379,7 @@ export async function resolveChatModel(
     (model) =>
       model.provider !== "agentai" &&
       model.provider !== "relay" &&
+      model.provider !== "runware" &&
       eligible(model),
     preferred ? [preferred.id] : [],
   );
@@ -408,29 +457,6 @@ export async function fallbackChatModel(
     : undefined;
 }
 
-/** 将百炼聊天目录项转为统一的内部模型描述 */
-function toBailianInternalModel(m: {
-  model: string;
-  name: string;
-  vision: boolean;
-  verifiedAt?: string | null;
-}): Model {
-  const isDefault = m.model === bailianChatModel;
-  return {
-    id: modelRef("bailian/" + m.model),
-    actual: m.model,
-    provider: "bailian",
-    name: isDefault ? "快速问答" : "百炼聊天",
-    displayName: isDefault ? "DeepSeek V4.1 Flash · 百炼" : `${m.name} · 百炼`,
-    chatOnly: true,
-    vision: m.vision,
-    pdf: false,
-    structured: false,
-    parameters: ["tools", "tool_choice", "response_format"],
-    chatVerifiedAt: m.verifiedAt ?? null,
-  };
-}
-
 /** 查询当前 OpenRouter 多模态聊天与图像创作模型目录（支持强制刷新缓存） */
 export async function readOpenRouterModels(options?: {
   forceRefresh?: boolean;
@@ -467,14 +493,11 @@ export async function readOpenRouterModels(options?: {
 export async function agentModelCandidates() {
   const data = await catalog();
   // A missing/unavailable independent connection cannot break existing providers.
-  const [bailianList, agentai, relay] = await Promise.all([
-    readBailianChatCatalogModels().catch(() => []),
+  const [agentai, relay, runware] = await Promise.all([
     agentaiModelCandidates().catch(() => []),
     relayModelCandidates().catch(() => []),
+    runwareModelCandidates().catch(() => []),
   ]);
-  const bailianCandidates = bailianList.length
-    ? bailianList.filter((m) => m.available).map(toBailianInternalModel)
-    : [bailian];
   const openrouterPrimary =
     data.models.find((m) => m.id === primary.id) || primary;
   const openrouterOthers = data.models.filter(
@@ -483,10 +506,10 @@ export async function agentModelCandidates() {
   return {
     models: [
       { ...openrouterPrimary },
-      ...bailianCandidates,
       ...openrouterOthers.map((model) => ({ ...model })),
       ...agentai,
       ...relay,
+      ...runware,
     ] as Model[],
     imageModels: data.imageModels.map((model) => ({ ...model })),
     defaultModel: primary.id,
@@ -498,14 +521,26 @@ export async function resolveAgentModel(
 ): Promise<Model> {
   ref ||= await featureModelRef(feature);
   if (!ref || ref === primary.id) return primary;
+  if (ref.startsWith("bailian/")) {
+    fail(
+      "BAILIAN_CHAT_DISABLED",
+      "阿里云百炼聊天模型已停用，请在模型管理中改选其他已接通聊天模型",
+      409,
+    );
+  }
   const model = (
     ref.startsWith("agentai/")
       ? await agentaiModelCandidates()
       : ref.startsWith("relay/")
         ? await relayModelCandidates()
-        : (await agentModelCandidates()).models.filter(
-            (m) => m.provider !== "agentai" && m.provider !== "relay",
-          )
+        : ref.startsWith("runware/")
+          ? await runwareModelCandidates()
+          : (await agentModelCandidates()).models.filter(
+              (m) =>
+                m.provider !== "agentai" &&
+                m.provider !== "relay" &&
+                m.provider !== "runware",
+            )
   ).find((m) => m.id === ref);
   if (!model)
     fail(

@@ -21,6 +21,17 @@ import {
   refreshAgentAiPrices,
 } from "./modules/workspace/agentai-connection.js";
 import {
+  readRunware,
+  saveRunware,
+  syncRunwareModels,
+  testRunwareModel,
+} from "./modules/workspace/runware-connection.js";
+import {
+  readSanbao,
+  saveSanbao,
+  syncSanbaoModels,
+} from "./modules/workspace/sanbao-connection.js";
+import {
   applySmartAllocations,
   deleteRelayStation,
   probeRelayStationModel,
@@ -148,6 +159,48 @@ export class AiModelManagementController {
     @Body() body?: unknown,
   ) {
     return testBailianChat(context(req), body);
+  }
+  @Get("runware") @Permission("analytics.manage") readRunware(
+    @Req() req: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return readRunware(context(req));
+  }
+  @Post("runware") @Permission("analytics.manage") saveRunware(
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    return saveRunware(context(req), body);
+  }
+  @Post("runware/sync") @Permission("analytics.manage") syncRunware(
+    @Req() req: AuthRequest,
+  ) {
+    return syncRunwareModels(context(req));
+  }
+  @Post("runware/test") @Permission("analytics.manage") testRunware(
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    return testRunwareModel(context(req), body);
+  }
+  @Get("sanbao") @Permission("analytics.manage") readSanbao(
+    @Req() req: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return readSanbao(context(req));
+  }
+  @Post("sanbao") @Permission("analytics.manage") saveSanbao(
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    return saveSanbao(context(req), body);
+  }
+  @Post("sanbao/sync") @Permission("analytics.manage") syncSanbao(
+    @Req() req: AuthRequest,
+  ) {
+    return syncSanbaoModels(context(req));
   }
   @Get() @Permission("analytics.manage") read(
     @Req() req: AuthRequest,

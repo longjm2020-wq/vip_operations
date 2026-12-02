@@ -691,6 +691,7 @@ describe("relay stations and smart routing DB integration", () => {
     expect(summary.openrouter.attempted).toBe(false);
     expect(summary.bailianChat.attempted).toBe(false);
     expect(summary.agentai.attempted).toBe(false);
+    expect(summary.sanbao.attempted).toBe(false);
     expect(summary.stations).toHaveLength(2);
     expect(summary.stations.find((s) => s.id === okStation.id)).toMatchObject({
       ok: true,

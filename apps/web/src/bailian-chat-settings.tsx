@@ -160,8 +160,8 @@ function Connection({
           </label>
         </div>
         <p className="ai-conn-sub">
-          默认 DeepSeek V4.1 Flash，已验证型号自动进入小序聊天菜单与模型管理；公开搜索仍使用
-          OpenRouter。
+          默认 DeepSeek V4.1 Flash，已验证型号自动进入小序聊天菜单与模型管理，并与
+          Runware 等可用渠道协同自动路由。
         </p>
 
         {!value.encryptionReady && (

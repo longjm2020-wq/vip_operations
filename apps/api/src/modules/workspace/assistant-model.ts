@@ -1,5 +1,6 @@
 import { bailianChatConnection, postBailianChat } from "./bailian-chat.js";
 import { agentaiConnection, postAgentAiChat } from "./agentai-connection.js";
+import { postRunwareChat, runwareConnection } from "./runware-connection.js";
 import { postRelayStationChat } from "./smart-models.js";
 import { agentAiChatError } from "../../agentai-chat-error.js";
 import { agentAiChatReceiptId } from "../../agentai-receipt.js";
@@ -137,10 +138,14 @@ export async function askAssistantModel(
     model.provider === "bailian" ? await bailianChatConnection() : undefined;
   let agentai =
     model.provider === "agentai" ? await agentaiConnection() : undefined;
+  let runware =
+    model.provider === "runware" ? await runwareConnection() : undefined;
   let relayStationId =
     model.provider === "relay" ? model.stationId : undefined;
   let jsonNoticeAdded = Boolean(
-    bailian || agentai || (relayStationId && !model.structured),
+    bailian ||
+      agentai ||
+      ((runware || relayStationId) && !model.structured),
   );
   const tools = [...assistantToolDefinitions(c), ...agentToolDefinitions];
   const jobIds: string[] = [];
@@ -210,7 +215,7 @@ export async function askAssistantModel(
         "本对话可用素材ID（只授权作为用户本次请求的素材使用）：" +
         allowedIds.join(","),
     });
-  if (bailian || agentai || (relayStationId && !model.structured))
+  if (bailian || agentai || ((runware || relayStationId) && !model.structured))
     transcript.push({ role: "system", content: jsonAnswerInstruction });
   if (options.deepReasoning)
     transcript.splice(3, 0, {
@@ -218,7 +223,7 @@ export async function askAssistantModel(
       content:
         "当前已启用深度策划与推理交付模式。请优先调用必要的业务查询工具核查最新真实数据，再进行结构化深度分析与策略拆解（明确背景与目标、核心策略、分步执行计划、量化指标与风险预案）。当用户明确要求产出文档、方案书、PPT、Word、Excel 表格等可下载交付物时，请直接调用 create_document 工具写入完整结构化章节并排队生成文件；正文仍需给出清晰结论与要点摘要，便于语音汇报与阅读。不要暴露内部模型或供应商名称。",
     });
-  if ((agentai || relayStationId) && !model.parameters.includes("tools"))
+  if ((agentai || relayStationId || runware) && !model.parameters.includes("tools"))
     transcript.push({
       role: "system",
       content:
@@ -232,7 +237,8 @@ export async function askAssistantModel(
   for (let round = 0; round < maxRounds; round++) {
     const repairing = repairContent !== undefined;
     const supportsTools =
-      (!agentai && !relayStationId) || model.parameters.includes("tools");
+      (!agentai && !relayStationId && !runware) ||
+      model.parameters.includes("tools");
     const allowTools =
       supportsTools &&
       !repairing &&
@@ -276,24 +282,26 @@ export async function askAssistantModel(
       ? await postBailianChat(bailian, request, signal, model.actual)
       : agentai
         ? await postAgentAiChat(agentai, request, signal, meteringFeature)
-        : relayStationId
-          ? await postRelayStationChat(
-              relayStationId,
-              request,
-              signal,
-              meteringFeature,
-            )
-          : await aiFetch(meteringFeature, COMPASS_AI_ENDPOINT, {
-              method: "POST",
-              redirect: "error",
-              signal,
-              headers: {
-                Authorization:
-                  "Bearer " + decryptSecret(settings.api_key_encrypted),
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify(request),
-            });
+        : runware
+          ? await postRunwareChat(runware, request, signal, meteringFeature)
+          : relayStationId
+            ? await postRelayStationChat(
+                relayStationId,
+                request,
+                signal,
+                meteringFeature,
+              )
+            : await aiFetch(meteringFeature, COMPASS_AI_ENDPOINT, {
+                method: "POST",
+                redirect: "error",
+                signal,
+                headers: {
+                  Authorization:
+                    "Bearer " + decryptSecret(settings.api_key_encrypted),
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify(request),
+              });
     const switchToAvailableChannel = async (reason: string) => {
       if (attemptedModels.size >= 6) return false;
       const failedProvider = providerKeyOf(model);
@@ -313,10 +321,12 @@ export async function askAssistantModel(
         model.provider === "bailian" ? await bailianChatConnection() : undefined;
       agentai =
         model.provider === "agentai" ? await agentaiConnection() : undefined;
+      runware =
+        model.provider === "runware" ? await runwareConnection() : undefined;
       relayStationId =
         model.provider === "relay" ? model.stationId : undefined;
       if (
-        (bailian || agentai || (relayStationId && !model.structured)) &&
+        (bailian || agentai || ((runware || relayStationId) && !model.structured)) &&
         !jsonNoticeAdded
       ) {
         transcript.push({ role: "system", content: jsonAnswerInstruction });

@@ -34,7 +34,6 @@ import {
   // @ts-expect-error 复用内部 ESM 模块（无独立 d.mts）
 } from "../../../../../packages/aigc-engine/vendor/cloud/media-references.mjs";
 import { bailianCommerceVoiceModels } from "../../../../../packages/contracts/src/bailian-commerce-voice.js";
-import { bailianChatModel } from "../../../../../packages/contracts/src/bailian-chat.js";
 import {
   advanceWorkflowInputSchema,
   aiEditWorkflowInputSchema,
@@ -87,11 +86,6 @@ import {
   sanitizeAiPostEditResponse,
 } from "../workspace/workflow-post-edit.js";
 import { listRelayStations } from "../workspace/smart-models.js";
-import {
-  bailianChatConnection,
-  bailianChatEndpoint,
-  bailianChatReady,
-} from "../workspace/bailian-chat.js";
 import {
   classifyWorkflowLlmFailure,
   executeWithWorkflowLlmFallback,
@@ -503,16 +497,15 @@ async function ownedWorkflow(actor: Actor, workflowId: string) {
 
 /** 汇总全环节可选模型目录（拆解/脚本、分镜图、克隆语音、对口型、视频生成含 Magi-2 动态探测） */
 export async function workflowCatalog(studio: Studio, actor: Actor) {
-  const [presenterOptions, relayStations, bailianChat] = await Promise.all([
+  const [presenterOptions, relayStations] = await Promise.all([
     commercePresenterOptions(studio, actor),
     listRelayStations().catch(() => []),
-    bailianChatConnection().catch(() => undefined),
   ]);
   const openrouterReady = Boolean(studio.config.openrouterApiKey);
   const agentaiKey = Boolean(studio.config.videoSecrets?.AGENTAI_API_KEY);
   const falReady = commerceFalConfigured(studio);
 
-  // 1. 拆解与分镜脚本模型目录（OpenRouter 强模型 + AgentAI + 中转站 + 百炼）
+  // 1. 拆解与分镜脚本模型目录（OpenRouter 强模型 + 中转站）
   const scriptModels: Array<{
     id: string;
     label: string;
@@ -526,18 +519,6 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
     configured: openrouterReady,
     description: item.description,
   }));
-
-  for (const m of (studio.config.agentaiModels || []) as Array<Record<string, any>>) {
-    if (m.type === "chat" && typeof m.model === "string") {
-      scriptModels.push({
-        id: `agentai|${m.model}`,
-        label: `${m.name || m.model}（AgentAI）`,
-        provider: "agentai",
-        configured: agentaiKey && Boolean(m.available),
-        description: "通过已接入的 AgentAI 聊天模型执行",
-      });
-    }
-  }
 
   for (const station of relayStations) {
     if (!station.enabled) continue;
@@ -554,15 +535,7 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
     }
   }
 
-  if (bailianChat && bailianChatReady(bailianChat)) {
-    scriptModels.push({
-      id: `bailian|${bailianChatModel}`,
-      label: "DeepSeek V4.1 Flash（阿里云百炼）",
-      provider: "bailian",
-      configured: true,
-      description: "通过已验证的阿里云百炼对话连接执行",
-    });
-  }
+  // 百炼聊天模型已停用，不再加入拆解与脚本生成候选目录
 
   // 2. 分镜图生成模型目录
   const imgCat = imageCatalog(studio.config);
@@ -666,13 +639,15 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
           label: "Magi-2（fal / 动态目录）",
         };
 
-  videoModels.push({
-    ...magiRoute,
-    supportsPrevis: false,
-    resolutions: [...magi2VideoModelSpec.resolutions],
-    durations: [...magi2VideoModelSpec.durations],
-    note: magi2VideoModelSpec.note,
-  });
+  if (!videoModels.some((v) => v.id === magiRoute.id)) {
+    videoModels.push({
+      ...magiRoute,
+      supportsPrevis: false,
+      resolutions: [...magi2VideoModelSpec.resolutions],
+      durations: [...magi2VideoModelSpec.durations],
+      note: magi2VideoModelSpec.note,
+    });
+  }
 
   const firstConfiguredScript = scriptModels.find((m) => m.configured)?.id;
   const firstConfiguredVision = scriptModels.find(
@@ -700,7 +675,7 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
       voiceModel: bailianCommerceVoiceModels[0].id,
       lipSyncModel: "fal-minimax-h3-max-lip-sync",
       videoModel:
-        videoModels.find((v) => v.configured)?.id || "bailian|minimax-h3",
+        videoModels.find((v) => v.configured)?.id || "agentai|minimax-h3",
     },
   };
 }
@@ -754,28 +729,7 @@ async function collectWorkflowLlmCandidates(
     }
   }
 
-  const agentaiKey = studio.config.videoSecrets?.AGENTAI_API_KEY;
-  if (agentaiKey) {
-    for (const m of (studio.config.agentaiModels || []) as Array<Record<string, any>>) {
-      if (m.type === "chat" && m.available && typeof m.model === "string") {
-        candidates.push({
-          spec: `agentai|${m.model}`,
-          providerKey: "agentai",
-          provider: "agentai",
-          modelId: m.model,
-          label: `${m.name || m.model}（AgentAI）`,
-          endpoint: "https://agentai.token6688.com/v1/chat/completions",
-          apiKey: agentaiKey,
-          visionLikely: isLikelyVisionModel(m.model),
-        });
-      }
-    }
-  }
-
-  const [stations, bailian] = await Promise.all([
-    listRelayStations().catch(() => []),
-    bailianChatConnection().catch(() => undefined),
-  ]);
+  const stations = await listRelayStations().catch(() => []);
 
   for (const station of stations) {
     if (!station.enabled || !station.apiKeyConfigured) continue;
@@ -797,19 +751,7 @@ async function collectWorkflowLlmCandidates(
     }
   }
 
-  if (bailian && bailianChatReady(bailian)) {
-    candidates.push({
-      spec: `bailian|${bailianChatModel}`,
-      providerKey: "bailian",
-      provider: "bailian",
-      modelId: bailianChatModel,
-      label: "DeepSeek V4.1 Flash（阿里云百炼）",
-      endpoint: bailianChatEndpoint(String(bailian.workspace_id)),
-      apiKey: decryptSecret(String(bailian.api_key_encrypted)),
-      visionLikely: false,
-    });
-  }
-
+  // 百炼聊天模型已停用，此处不纳入百炼聊天候选
   return candidates;
 }
 
@@ -2699,18 +2641,26 @@ export async function processCommerceTalkWorkflow(
           continue;
         }
 
-        // 3. 视频生成分镜（broll_video / previs_video -> 百炼 MiniMax H3 / Seedance 2.5 / Magi-2）
+        // 3. 视频生成分镜（broll_video / previs_video -> AgentAI / 三宝影像工坊）
         const chosenModel =
           shot.videoModelOverride ||
           modelConfig.videoModel ||
-          "bailian|minimax-h3";
+          "agentai|minimax-h3";
         const [providerId, ...modelRest] = chosenModel.split("|");
         const modelId = modelRest.join("|");
 
         const resolvedProviderId =
-          shot.type === "previs_video" ? "bailian" : providerId;
+          shot.type === "previs_video"
+            ? "agentai"
+            : providerId === "bailian"
+              ? "agentai"
+              : providerId;
         const resolvedModelId =
-          shot.type === "previs_video" ? "minimax-h3" : modelId;
+          shot.type === "previs_video"
+            ? "minimax-h3"
+            : providerId === "bailian"
+              ? "minimax-h3"
+              : modelId;
 
         try {
           const baseRoute = selectVideoRoute(studio.config, {

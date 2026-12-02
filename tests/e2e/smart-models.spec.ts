@@ -159,21 +159,24 @@ async function setupSmartMock(page: Page) {
         pricesAt: "2026-11-18T00:00:00Z",
         errorNote: "",
         strategy: "balanced",
-        models: agentaiAllowedModels.map((m) => ({
-          ...m,
-          id: "agentai/" + m.model,
-          vision: m.type === "chat",
-          available: true,
-          parameters: [],
-          pdf: false,
-          chatVerifiedAt: null,
-          toolsVerifiedAt: null,
-          structuredVerifiedAt: null,
-          pricing: {
-            currency: "CNY",
-            generatedAt: "2026-11-18T00:00:00Z",
-            channels:
-              m.model === "gpt-6.1-sol"
+        models: agentaiAllowedModels.map((m) => {
+          const modelType: string = m.type;
+          const modelId: string = m.model;
+          return {
+            ...m,
+            id: "agentai/" + m.model,
+            vision: modelType === "chat",
+            available: true,
+            parameters: [],
+            pdf: false,
+            chatVerifiedAt: null,
+            toolsVerifiedAt: null,
+            structuredVerifiedAt: null,
+            pricing: {
+              currency: "CNY",
+              generatedAt: "2026-11-18T00:00:00Z",
+              channels:
+                modelId === "gpt-6.1-sol"
                 ? [
                     {
                       vendor: "channel-good",
@@ -203,8 +206,9 @@ async function setupSmartMock(page: Page) {
                     },
                   ]
                 : [],
-          },
-        })),
+            },
+          };
+        }),
       };
     } else if (path === "/ai-model-management/smart") {
       data = overview();

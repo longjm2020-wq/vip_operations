@@ -57,7 +57,7 @@ export async function safeConnectedModelRefs(
   models: {
     id: string;
     actual: string;
-    provider?: "bailian" | "agentai" | "relay";
+    provider?: "bailian" | "agentai" | "relay" | "runware";
     stationId?: string;
   }[],
 ) {

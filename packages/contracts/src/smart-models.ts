@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AgentAiPriceChannel } from "./agentai.js";
+import { evaluateFrontierChatModel } from "./frontier-chat-models.js";
 
 export const smartModelCategories = [
   "chat",
@@ -85,7 +86,7 @@ export const smartRoleMeta: Record<
     category: "chat",
     defaultPreset: "quality_first",
     description:
-      "负责规划任务、做出设计决策与审查验收结果，优先匹配强推理与高稳定模型。",
+      "负责规划任务、编程开发、复杂推理与审查验收结果，优先匹配强能力前沿模型。",
   },
   executor: {
     label: "执行与检索智能体",
@@ -251,7 +252,14 @@ export type EvaluatedChannel = {
   channelKey: string;
   stationId: string;
   stationName: string;
-  stationKind: "agentai" | "openrouter" | "bailian" | "relay" | "aigc";
+  stationKind:
+    | "agentai"
+    | "openrouter"
+    | "bailian"
+    | "relay"
+    | "runware"
+    | "sanbao"
+    | "aigc";
   modelId: string;
   modelRef: string;
   modelName: string;
@@ -398,7 +406,7 @@ export function classifySmartModel(
   )
     return "audio";
   if (
-    /(?:seedance|minimax-h|hailuo|kling|runway|sora|veo|vidu|muse-video|mu-video|grok-imagine|video-enhance|wanx|cogvideo)/.test(
+    /(?:seedance|minimax-h|hailuo|kling|runway|sora|veo|vidu|muse-video|mu-video|grok-imagine|gk-imagine|wan-3|wan30|wan_30|magi-2|magi_2|omni-flash|flux-3-video|fx-3-video|happyhorse|vo-4|vo-3|sd2_5|sd_2_5|sd25|sd_25|sd2_0|sd_2_0|sd2_|sd_20|video-enhance|wanx|cogvideo)/.test(
       id,
     )
   )
@@ -418,7 +426,13 @@ export function inferModelQualityMeta(
   modelId: string,
   name: string,
   category: SmartModelCategory,
-  caps: { vision?: boolean; tools?: boolean; structured?: boolean; verified?: boolean } = {},
+  caps: {
+    vision?: boolean;
+    tools?: boolean;
+    structured?: boolean;
+    verified?: boolean;
+    createdAt?: string | number | null;
+  } = {},
 ): {
   qualityScore: number;
   tier: "flagship" | "standard" | "fast";
@@ -455,17 +469,44 @@ export function inferModelQualityMeta(
   if (category === "video") {
     let score = 74;
     let tier: "flagship" | "standard" | "fast" = "standard";
-    if (/seedance-2[-.]5/.test(id)) {
-      score = id.includes("official") || id.includes("直连") ? 95 : 90;
+    const isRealFace = /过真人|过人脸|支持真人|真人/.test(id);
+    if (/seedance-2[-.]5|sd_?2_?5|sd25|sd 2\.5/.test(id)) {
+      score = id.includes("official") || id.includes("直连") || id.includes("满血") ? 95 : 91;
       tier = "flagship";
       highlights.push("Seedance 2.5 高质量视频");
-    } else if (/(?:seedance-2[-.]0|sora-2|veo-3|kling-2|grok-imagine-1[-.]5)/.test(id)) {
-      score = id.includes("official") || id.includes("直连") ? 90 : 86;
+    } else if (/kling-v4|可灵 4\.0/.test(id)) {
+      score = 93;
+      tier = "flagship";
+      highlights.push("可灵 4.0 高清视频");
+    } else if (/wan[-_]?3[-._]?0|wan30/.test(id)) {
+      score = id.includes("special") || id.includes("特价") ? 88 : 92;
+      tier = "flagship";
+      highlights.push("Wan 3.0 多图视频");
+    } else if (/(?:omni-flash-1[-.]2|veo-4|vo-4)/.test(id)) {
+      score = 92;
+      tier = "flagship";
+      highlights.push("新一代旗舰视频生成");
+    } else if (/magi[-_]?2/.test(id)) {
+      score = id.includes("special") || id.includes("特价") ? 87 : 91;
+      tier = "flagship";
+      highlights.push("MAGI-2 1080P 多图参考");
+    } else if (/(?:seedance-2[-.]0|sd_?2_?0|sd2_|sd 2\.0|sora-2|veo-3|kling-2|grok-imagine-1[-.]5|gk-imagine-1[-.]5)/.test(id)) {
+      score = id.includes("official") || id.includes("直连") || id.includes("满血") ? 90 : 86;
       tier = "flagship";
       highlights.push("旗舰视频生成");
-    } else if (/(?:minimax-h3|hailuo|muse-video|mu-video|vidu)/.test(id)) {
-      score = 85;
+    } else if (/flux-3-video|fx-3-video/.test(id)) {
+      score = 88;
       tier = "standard";
+      highlights.push("FX-3 精细可控视频");
+    } else if (/(?:minimax-h3|hailuo|muse-video|mu-video|vidu|happyhorse-1[-.]1)/.test(id)) {
+      score = 86;
+      tier = "standard";
+      if (/muse-video|mu-video/.test(id)) highlights.push("MU Video 多镜头参考");
+      if (/minimax-h3|hailuo[-_]?h3/.test(id)) highlights.push("Hailuo H3 角色动作一致");
+    }
+    if (isRealFace) {
+      score += 2;
+      highlights.push("过真人/过人脸");
     }
     return { qualityScore: clampScore(score), tier, highlights };
   }
@@ -488,33 +529,23 @@ export function inferModelQualityMeta(
     return { qualityScore: 76, tier: "standard", highlights };
   }
 
-  // Chat / reasoning models
-  let score = 78;
-  let tier: "flagship" | "standard" | "fast" = "standard";
-  if (
-    /(?:flash|mini|nano|haiku|lite|small|argon|turbo|8b|7b|9b)(?:[-/:.\s]|$)/.test(
-      id,
-    )
-  ) {
-    score = 74;
-    tier = "fast";
+  // Chat / reasoning models：融合近 1 个月活跃与编程/强推理评估
+  const frontier = evaluateFrontierChatModel({
+    modelId,
+    name,
+    createdAt: caps.createdAt,
+    vision: caps.vision,
+    tools: caps.tools,
+    structured: caps.structured,
+  });
+  let score = frontier.frontierScore;
+  let tier: "flagship" | "standard" | "fast" = frontier.tier;
+  if (frontier.isRecentActive) highlights.push("近1个月活跃");
+  if (frontier.isCodingStrong && tier !== "fast") {
+    highlights.push("强推理与编程能力");
+  } else if (tier === "fast") {
     highlights.push("轻量高速低成本");
-  } else if (
-    /(?:gpt-6\.1|gpt-6|astra|claude-opus-5|claude-fable-5|opus-4|sonnet-4|gpt-5\.[1-9]|o3|o4|gemini-4-pro|gemini-3-pro|gemini-2\.5-pro|deepseek-r1|qwen[^/]*max)/.test(
-      id,
-    )
-  ) {
-    score = 93;
-    tier = "flagship";
-    highlights.push("强推理与复杂规划能力");
-  } else if (/(?:gpt-5|claude|deepseek-v[4-9]|gemini|qwen)/.test(id)) {
-    score = 83;
-    tier = "standard";
   }
-
-  if (caps.vision) score += 2;
-  if (caps.tools) score += 2;
-  if (caps.structured) score += 2;
   if (caps.verified) score += 1;
 
   return { qualityScore: clampScore(score), tier, highlights };
@@ -673,6 +704,7 @@ export type RawChannelCandidate = {
   avgResponseSeconds: number | null;
   statsSource: "live" | "estimate" | "unknown";
   localTelemetry: SmartLocalTelemetry | null;
+  createdAt?: string | number | null;
 };
 
 export function evaluateChannelCandidates(

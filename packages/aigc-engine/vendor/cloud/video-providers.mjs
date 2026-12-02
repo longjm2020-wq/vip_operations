@@ -15,6 +15,14 @@ import {
   submitAgentAi,
   pollAgentAi,
 } from "./agentai-media.mjs";
+import {
+  SANBAO_ORIGIN,
+  sanbaoVideoModels,
+  sanbaoConfigured,
+  sanbaoVideoBody,
+  submitSanbaoVideo,
+  pollSanbaoVideo,
+} from "./sanbao-video.mjs";
 import { modelFetch, modelReceipt } from "./ai-accounting.mjs";
 import { jobRequestSignal } from "./job-request.mjs";
 import { videoRoleProfile } from "../shared/video-role-profile.mjs";
@@ -22,7 +30,7 @@ import { validateRoleBindingPayload } from "./video-role-binding.mjs";
 
 const range = (a, b) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
 const ratios = ["16:9", "9:16", "1:1", "4:3", "3:4"];
-const activeVideoProtocols = new Set(["xai", "bailian", "agentai"]);
+const activeVideoProtocols = new Set(["xai", "bailian", "agentai", "sanbao"]);
 
 function retiredVideoRoute(route) {
   if (
@@ -96,6 +104,7 @@ export function videoProviders(config) {
       ],
     },
   ];
+  const sanbaoModels = sanbaoVideoModels(config);
   const providers = [
     ...builtins,
     bailianVideoProvider(config),
@@ -107,6 +116,18 @@ export function videoProviders(config) {
       keyEnv: "AGENTAI_API_KEY",
       models: agentaiVideoModels(config),
     },
+    ...(sanbaoModels.length
+      ? [
+          {
+            id: "sanbao",
+            label: "三宝影像工坊",
+            protocol: "sanbao",
+            baseUrl: SANBAO_ORIGIN,
+            keyEnv: "SANBAO_API_KEY",
+            models: sanbaoModels,
+          },
+        ]
+      : []),
   ];
   for (const item of config.videoProviders || []) {
     if (retiredVideoRoute(item)) continue;
@@ -198,6 +219,11 @@ export function videoKey(config, route) {
   if (
     route.protocol === "agentai-image" &&
     !agentaiConfigured(config, route.providerModel)
+  )
+    return "";
+  if (
+    route.protocol === "sanbao" &&
+    !sanbaoConfigured(config, route.model?.model)
   )
     return "";
   if (
@@ -409,6 +435,7 @@ export function videoRequestBody(route, input) {
       },
     };
   if (route.protocol === "bailian") return bailianVideoBody(route, input);
+  if (route.protocol === "sanbao") return sanbaoVideoBody(route, input);
   if (route.protocol === "xai")
     return {
       model: m.model,
@@ -473,6 +500,8 @@ export async function submitVideo(config, route, input, preflight) {
   }
   if (route.protocol === "bailian")
     return submitBailianVideo(config, route, input);
+  if (route.protocol === "sanbao")
+    return submitSanbaoVideo(config, route, input);
   const result = await callXaiVideo(config, route, "/videos/generations", body);
   const id = result.request_id;
   if (id === undefined || id === null || !String(id))
@@ -491,6 +520,7 @@ export async function pollVideo(config, route, id) {
     }
   }
   if (route.protocol === "bailian") return pollBailianVideo(config, route, id);
+  if (route.protocol === "sanbao") return pollSanbaoVideo(config, route, id);
   const result = await callXaiVideo(
     config,
     route,

@@ -78,11 +78,18 @@ it("offers only the exact Bailian H3 route while retaining old submitted routes 
       modelId: "grok",
     }),
   ).toThrow(/移出可选列表/);
-  expect(selectionForSave({ role: "operator" }, config, {})).toMatchObject({
+  expect(
+    selectionForSave({ role: "operator" }, config, {}),
+  ).toMatchObject({
     providerId: "bailian",
     modelId: "minimax-h3",
     resolution: "768P",
   });
+  const activeOnlyCatalog = videoCatalog({
+    ...config,
+    enabledVideoProviders: ["agentai", "sanbao"],
+  });
+  expect(activeOnlyCatalog.some((p: any) => p.id === "bailian")).toBe(false);
   expect(JSON.stringify(catalog)).not.toContain("sk-fixture");
 });
 it("requires a workspace and never permits arbitrary credential destinations", () => {

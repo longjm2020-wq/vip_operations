@@ -17,6 +17,7 @@ import {
   smartRankTeamModels,
 } from "./smart-models.js";
 import { isProviderCoolingDown } from "../../ai-quota-cooldown.js";
+import { evaluateFrontierChatModel } from "../../../../../packages/contracts/src/frontier-chat-models.js";
 
 export type TeamModelTier = "fast" | "standard" | "strong";
 
@@ -28,6 +29,8 @@ function supportsSynchronousTeamChat(model: AgentInternalModel): boolean {
       (model.structured && model.parameters.includes("tools"))) &&
     (model.provider !== "relay" ||
       (model.structured && model.parameters.includes("tools"))) &&
+    (model.provider !== "runware" ||
+      (model.structured && model.parameters.includes("tools"))) &&
     !/(?:^|:)(?:batch|async|asynchronous)(?=:|$)/i.test(model.actual)
   );
 }
@@ -36,13 +39,22 @@ function supportsSynchronousTeamChat(model: AgentInternalModel): boolean {
 export function teamModelTier(model: AgentInternalModel): TeamModelTier {
   if (
     model.reasoningEffort === "none" ||
-    /(?:flash|mini|nano|haiku|lite|small)(?:[-/:.]|$)/i.test(model.actual)
+    /(?:flash|mini|nano|haiku|lite|small|argon|turbo)(?:[-/:.@]|$)/i.test(
+      model.actual,
+    )
   )
     return "fast";
   if (
-    /(?:gpt-6|gpt-5|opus|(?:^|[-/])pro(?:[-/.]|$)|qwen[^/]*max|deepseek-v[4-9])/i.test(
+    /(?:gpt-6|gpt-5|opus|(?:^|[-/:])pro(?:[-/.:]|$)|qwen[^/]*max|deepseek-v[4-9])/i.test(
       model.actual,
-    )
+    ) ||
+    evaluateFrontierChatModel({
+      modelId: model.actual,
+      name: model.displayName || model.name,
+      vision: model.vision,
+      tools: model.parameters.includes("tools"),
+      structured: model.structured,
+    }).tier === "flagship"
   )
     return "strong";
   return "standard";
@@ -133,7 +145,9 @@ export async function resolveTeamModel(options: {
         409,
       );
     if (
-      (model.provider === "agentai" || model.provider === "relay") &&
+      (model.provider === "agentai" ||
+        model.provider === "relay" ||
+        model.provider === "runware") &&
       !connected.has(model.id)
     )
       fail(
@@ -193,7 +207,8 @@ export async function resolveTeamModel(options: {
         (connected.has(model.id) ||
           (!connected.size &&
             model.provider !== "agentai" &&
-            model.provider !== "relay")),
+            model.provider !== "relay" &&
+            model.provider !== "runware")),
     )
     .sort(
       (left, right) =>
