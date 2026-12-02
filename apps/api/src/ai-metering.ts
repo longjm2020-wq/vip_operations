@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { db, one } from "../../../packages/database/src/index.js";
+import { isCompatibleModelId } from "./ai-chat-response.js";
 import {
   aiFeatures,
   type AiFeatureId,
@@ -267,10 +268,11 @@ async function finish(
     (!value.pending &&
       value.model &&
       (!requestedModel ||
-        value.model === requestedModel ||
-        value.model.startsWith(requestedModel + "-20") ||
-        (requestedModel === "deepseek/deepseek-v4.1-flash-1017" &&
-          value.model === "deepseek/deepseek-v4.1-flash-20261017")));
+        isCompatibleModelId(
+          requestedModel,
+          value.model,
+          source === "api.runware.ai" ? "runware" : undefined,
+        )));
   await db.$queryRawUnsafe(
     `UPDATE public.ai_model_usage SET status=$2,response_model=$3,
     input_tokens=COALESCE($4,input_tokens),output_tokens=COALESCE($5,output_tokens),total_tokens=COALESCE($6,total_tokens),amount=COALESCE($7,amount),amount_unit=COALESCE($8,amount_unit),credits=COALESCE($9,credits),credit_unit=COALESCE($10,credit_unit),

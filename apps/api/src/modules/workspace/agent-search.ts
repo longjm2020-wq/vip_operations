@@ -1,3 +1,4 @@
+import { extractMessageText } from "../../ai-chat-response.js";
 import { aiFetch } from "../../ai-metering.js";
 import {
   isQuotaOrAccessExhausted,
@@ -136,9 +137,10 @@ export async function searchAgentWeb(
           publicCitations(routedMsg?.annotations).map((item) => [item.url, item]),
         ).values(),
       ];
+      const routedMsgText = extractMessageText(routedMsg);
       const routedText =
-        typeof routedMsg?.content === "string"
-          ? assistantPublicText(routedMsg.content.slice(0, 10000)).trim()
+        typeof routedMsgText === "string"
+          ? assistantPublicText(routedMsgText.slice(0, 10000)).trim()
           : "";
       if (routedCitations.length && routedText) {
         return { text: routedText, citations: routedCitations };
@@ -191,9 +193,10 @@ export async function searchAgentWeb(
             publicCitations(routedMsg?.annotations).map((item) => [item.url, item]),
           ).values(),
         ];
+        const routedMsgText = extractMessageText(routedMsg);
         const routedText =
-          typeof routedMsg?.content === "string"
-            ? assistantPublicText(routedMsg.content.slice(0, 10000)).trim()
+          typeof routedMsgText === "string"
+            ? assistantPublicText(routedMsgText.slice(0, 10000)).trim()
             : "";
         if (routedCitations.length && routedText) {
           return { text: routedText, citations: routedCitations };

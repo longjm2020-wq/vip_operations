@@ -42,6 +42,10 @@ import {
   isQuotaOrAccessExhausted,
   markProviderQuotaExhausted,
 } from "../../ai-quota-cooldown.js";
+import {
+  extractMessageText,
+  isTruncatedFinishReason,
+} from "../../ai-chat-response.js";
 import { matchesAgentModel } from "./agent-models.js";
 import {
   agentFileView,
@@ -768,30 +772,23 @@ function completionStats(payload: Row) {
     .join("，");
 }
 function checkCompletionLength(payload: Row, purpose: TeamPurpose) {
-  if (payload.choices?.[0]?.finish_reason !== "length") return;
+  if (!isTruncatedFinishReason(payload.choices?.[0]?.finish_reason)) return;
   const counts = completionStats(payload);
   throw new TeamNeedsUser(
     `${purposeLabels[purpose]}达到模型输出额度，未取得完整结果（finish_reason=length${counts ? "，" + counts : ""}）；未自动重试`,
   );
 }
 function completionText(payload: Row, purpose: TeamPurpose): string {
-  const raw = payload.choices?.[0]?.message?.content;
-  const text =
-    typeof raw === "string"
-      ? raw
-      : Array.isArray(raw) &&
-          raw.every(
-            (part) => part?.type === "text" && typeof part.text === "string",
-          )
-        ? raw.map((part) => part.text).join("")
-        : undefined;
-  if (raw == null || text?.trim() === "") {
+  const message = payload.choices?.[0]?.message;
+  const raw = message?.content;
+  const text = extractMessageText(message);
+  if (raw == null || text === null || text.trim() === "") {
     const counts = completionStats(payload);
     throw new TeamNeedsUser(
       `${purposeLabels[purpose]}未返回可用正文${counts ? "（" + counts + "）" : ""}；无法据此确认原因，未自动重试`,
     );
   }
-  if (typeof text !== "string" || text.length > 200000)
+  if (text.length > 200000)
     throw new TeamNeedsUser(
       `${purposeLabels[purpose]}返回的正文类型或长度无效，未采用该结果`,
     );

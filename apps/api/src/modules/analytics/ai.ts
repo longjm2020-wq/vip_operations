@@ -1,4 +1,11 @@
 import { resolveFeatureModel, matchesAgentModel, type AgentInternalModel } from "../workspace/agent-models.js";
+import {
+  extractChatReceiptId,
+  extractJsonObject,
+  extractMessageText,
+  isCompleteFinishReason,
+  isRefusalFinishReason,
+} from "../../ai-chat-response.js";
 import { clearProviderQuotaCooldown, parseJsonContent } from "../../ai-quota-cooldown.js";
 import { aiFetch } from "../../ai-metering.js";
 import { randomUUID } from "node:crypto";
@@ -138,15 +145,15 @@ const errorMessage = (e: unknown) =>
     ? e.message
     : "模型服务请求未完成，请检查网络或稍后重试；未生成 AI 分析";
 const responseSchema = z.object({
-  id: z.string().min(1).max(300),
-  model: z.string(),
+  id: z.string().max(300).optional(),
+  model: z.string().optional(),
   provider: z.string().max(120).optional(),
   choices: z
     .array(
       z.object({
-        finish_reason: z.string(),
+        finish_reason: z.string().nullish(),
         message: z.object({
-          content: z.string(),
+          content: z.union([z.string(), z.array(z.any())]),
           refusal: z.string().nullish(),
         }),
       }),
@@ -213,22 +220,30 @@ async function callOpenRouter(settings: Row, data: unknown, test = false, model?
           if (!parsed.success || !matchesRoutedModel(candidate, parsed.data.model))
             return false;
           const choice = parsed.data.choices[0];
-          if (choice.finish_reason !== "stop" || choice.message.refusal)
+          const text = extractMessageText(choice.message);
+          if (
+            text === null ||
+            !isCompleteFinishReason(choice.finish_reason, Boolean(text.trim())) ||
+            choice.message.refusal ||
+            isRefusalFinishReason(choice.finish_reason)
+          )
             return false;
-          const content = parseJsonContent(choice.message.content);
+          const content = extractJsonObject(text) ?? parseJsonContent(text);
           return aiContentSchema.safeParse(content).success;
         },
       });
       const parsed = responseSchema.parse(routed.payload);
-      const content = parseJsonContent(parsed.choices[0].message.content);
+      const rawMsg = extractMessageText(parsed.choices[0].message) || "";
+      const content = extractJsonObject(rawMsg) ?? parseJsonContent(rawMsg);
       return {
         content,
-        responseModel: parsed.model,
+        responseModel: parsed.model || routed.candidate.modelId,
         provider:
           routed.candidate.provider === "openrouter"
             ? parsed.provider || "共享通道"
             : routed.candidate.label,
-        responseId: parsed.id,
+        responseId:
+          extractChatReceiptId(routed.payload) || `analysis-${randomUUID()}`,
         usage: parsed.usage || {},
         switched: Boolean(routed.switchedFrom),
       };
@@ -299,9 +314,15 @@ async function callOpenRouter(settings: Row, data: unknown, test = false, model?
     throw new AIError("AI 返回的模型标识或数据格式不符合要求，未采用此结果");
   const result = parsed.data,
     choice = result.choices[0];
-  if (choice.finish_reason !== "stop" || choice.message.refusal)
+  const choiceText = extractMessageText(choice.message);
+  if (
+    choiceText === null ||
+    !isCompleteFinishReason(choice.finish_reason, Boolean(choiceText.trim())) ||
+    choice.message.refusal ||
+    isRefusalFinishReason(choice.finish_reason)
+  )
     throw new AIError("AI 分析未完整完成，未采用截断或拒绝的结果");
-  const content = JSON.parse(choice.message.content);
+  const content = extractJsonObject(choiceText) ?? JSON.parse(choiceText);
   if (test) {
     if (
       !z
@@ -314,9 +335,9 @@ async function callOpenRouter(settings: Row, data: unknown, test = false, model?
     throw new AIError("AI 分析内容不完整，未采用此结果");
   return {
     content,
-    responseModel: result.model,
+    responseModel: result.model || selected.actual,
     provider: result.provider || "OpenRouter 自动路由",
-    responseId: result.id,
+    responseId: result.id || `analysis-${randomUUID()}`,
     usage: result.usage || {},
     switched: false,
   };

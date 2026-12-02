@@ -540,9 +540,9 @@ export async function executeChatWithQuotaFallback(
       if (!response.ok) {
         errText = (await response.text().catch(() => "")).slice(0, 4096);
         if (
-          response.status === 400 &&
+          (response.status === 400 || response.status === 422) &&
           options.responseFormat &&
-          /response_format|json_schema|json_object/i.test(errText)
+          /response_format|json_schema|json_object|structured/i.test(errText)
         ) {
           response = await invokeOnce("none");
           if (!response.ok) {

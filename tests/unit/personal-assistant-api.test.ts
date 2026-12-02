@@ -2700,4 +2700,120 @@ describe("private personal assistant", () => {
       response: { error: { code: "VERSION_CONFLICT" } },
     });
   });
+  it("accepts Runware alias models, missing id, array content, plain text fallback, and length recovery while still rejecting mismatched models", async () => {
+    await fixture.database!.query(
+      `UPDATE runware_settings
+       SET model_catalog=$1::jsonb
+       WHERE id=1`,
+      [
+        JSON.stringify([
+          {
+            model: "google-gemini-4-argon",
+            name: "Gemini 4 Argon",
+            type: "chat",
+            vision: true,
+            tools: true,
+            structured: true,
+            available: true,
+          },
+        ]),
+      ],
+    );
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              model: "google:gemini@4-argon",
+              choices: [
+                {
+                  finish_reason: "STOP",
+                  message: {
+                    content: [
+                      { type: "thinking", text: "hidden thought" },
+                      {
+                        type: "text",
+                        text: "分镜1：产品展示\n分镜2：人物上身试穿演绎",
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+      ),
+    );
+
+    const aliasResult = await sendAssistant(actor(), {
+      ...input(),
+      model: "runware/google-gemini-4-argon",
+    });
+    expect(aliasResult.state).toBe("IDLE");
+    expect(aliasResult.messages.at(-1)?.text).toContain("分镜1：产品展示");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              model: "google/gemini-4-argon",
+              choices: [
+                {
+                  finish_reason: "length",
+                  message: {
+                    content: '{"text":"开场3秒钩子画面：高亮展现领口工艺',
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+      ),
+    );
+
+    const truncatedResult = await sendAssistant(actor(), {
+      ...input(aliasResult.version),
+      model: "runware/google-gemini-4-argon",
+    });
+    expect(truncatedResult.state).toBe("IDLE");
+    expect(truncatedResult.messages.at(-1)?.text).toContain("开场3秒钩子画面");
+    expect(truncatedResult.messages.at(-1)?.text).toContain("输出上限");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              id: "bad-id",
+              model: "different-model",
+              choices: [
+                {
+                  finish_reason: "stop",
+                  message: {
+                    content: JSON.stringify({
+                      text: "spoofed",
+                      schedules: [],
+                      tools: [],
+                    }),
+                  },
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+      ),
+    );
+
+    const mismatched = await sendAssistant(actor(), {
+      ...input(truncatedResult.version),
+      model: "runware/google-gemini-4-argon",
+    });
+    expect(mismatched.state).toBe("FAILED");
+    expect(mismatched.error).toContain("模型标识不符");
+  });
 });

@@ -1,4 +1,5 @@
 import { db, rows } from "../../../packages/database/src/index.js";
+import { isCompatibleModelId } from "./ai-chat-response.js";
 import { encryptionReady } from "./modules/analytics/secrets.js";
 
 // Only these features use the shared OpenRouter credential. Audio and AIGC
@@ -76,7 +77,7 @@ export async function connectedModelRefs(
           (receipt) =>
             receipt.model === model.actual &&
             receipt.status === "success" &&
-            receipt.response_model === model.actual,
+            isCompatibleModelId(model.actual, receipt.response_model, "bailian"),
         )
       )
         result.add(model.id);
@@ -100,7 +101,7 @@ export async function connectedModelRefs(
           (r) =>
             r.model === model.actual &&
             r.status === "success" &&
-            r.response_model === model.actual,
+            isCompatibleModelId(model.actual, r.response_model, "agentai"),
         )
       )
         result.add(model.id);

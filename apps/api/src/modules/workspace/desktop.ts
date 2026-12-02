@@ -1,4 +1,8 @@
 import {
+  extractJsonObject,
+  extractMessageText,
+} from "../../ai-chat-response.js";
+import {
   executeChatWithQuotaFallback,
   hasAnyReadyChatChannel,
   matchesRoutedModel,
@@ -2861,10 +2865,13 @@ export async function planDesktop(
       payload.choices?.[0]?.message?.refusal
     )
       fail("DESKTOP_AI_ERROR", "智能服务返回异常，任务已暂停", 502);
-    const raw = payload.choices?.[0]?.message?.content;
+    const raw = extractMessageText(payload.choices?.[0]?.message);
     if (typeof raw !== "string" || raw.length > 12000)
       fail("DESKTOP_AI_ERROR", "操作指令格式无效", 502);
-    const decoded = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, ""));
+    const decoded = extractJsonObject(raw) as Row | undefined;
+    if (!decoded || typeof decoded !== "object") {
+      fail("DESKTOP_AI_ERROR", "操作指令格式无效", 502);
+    }
     let wecomInput: "search" | "draft" | undefined;
     if (wecom && decoded?.kind === "type") {
       wecomInput = parse(z.enum(["search","draft"]), decoded.wecomInput);

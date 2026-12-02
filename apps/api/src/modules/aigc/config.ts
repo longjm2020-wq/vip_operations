@@ -8,6 +8,7 @@ import {
 import { maxAssetBytes } from "./persistence.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { extractMessageText } from "../../ai-chat-response.js";
 import { aiFetch, recordAiReceipt } from "../../ai-metering.js";
 import { executeChatWithQuotaFallback } from "../../ai-quota-router.js";
 import { featureModelRef } from "../../ai-model-routing.js";
@@ -404,9 +405,7 @@ export async function engineConfig() {
         ]),
         messages: [{ role: "user", content }],
       });
-      const text = String(
-        routed.payload.choices?.[0]?.message?.content || "",
-      );
+      const text = extractMessageText(routed.payload.choices?.[0]?.message) || "";
       return {
         id: String(routed.payload.id || `quota-fallback-${Date.now()}`),
         status: "completed",

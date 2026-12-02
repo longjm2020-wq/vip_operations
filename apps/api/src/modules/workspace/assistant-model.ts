@@ -4,6 +4,15 @@ import { postRunwareChat, runwareConnection } from "./runware-connection.js";
 import { postRelayStationChat } from "./smart-models.js";
 import { agentAiChatError } from "../../agentai-chat-error.js";
 import { agentAiChatReceiptId } from "../../agentai-receipt.js";
+import {
+  extractJsonObject,
+  extractMessageText,
+  isCompleteFinishReason,
+  isRefusalFinishReason,
+  isTruncatedFinishReason,
+  normalizeFinishReason,
+  recoverTruncatedAssistantText,
+} from "../../ai-chat-response.js";
 import { aiFetch } from "../../ai-metering.js";
 import { randomUUID } from "node:crypto";
 import type { Row } from "../../../../../packages/database/src/index.js";
@@ -232,6 +241,7 @@ export async function askAssistantModel(
   const signal = AbortSignal.timeout(options.deepReasoning ? 180000 : 135000);
   let used = 0;
   let repairContent: string | undefined;
+  let disableResponseFormat = false;
   const maxRounds = options.deepReasoning ? 6 : bailian ? 5 : 4;
   // Reserve one extra call for a final JSON repair, never a replay of tools.
   for (let round = 0; round < maxRounds; round++) {
@@ -244,10 +254,10 @@ export async function askAssistantModel(
       !repairing &&
       round < (options.deepReasoning ? 4 : 3) &&
       used < (options.deepReasoning ? 8 : 6);
-    const request = {
+    const request: Row = {
       model: model.actual,
       stream: false,
-      max_tokens: options.deepReasoning ? 8192 : 5000,
+      max_tokens: options.deepReasoning ? 16384 : 8192,
       ...(model.parameters.includes("reasoning")
         ? {
             reasoning: {
@@ -269,11 +279,13 @@ export async function askAssistantModel(
             { role: "user", content: JSON.stringify({ draft: repairContent }) },
           ]
         : transcript,
-      ...(model.structured
-        ? { response_format: responseFormat }
-        : model.parameters.includes("response_format")
-          ? { response_format: { type: "json_object" } }
-          : {}),
+      ...(disableResponseFormat
+        ? {}
+        : model.structured
+          ? { response_format: responseFormat }
+          : model.parameters.includes("response_format")
+            ? { response_format: { type: "json_object" } }
+            : {}),
       ...(!repairing && supportsTools
         ? { tools, tool_choice: allowTools ? "auto" : "none" }
         : {}),
@@ -325,6 +337,7 @@ export async function askAssistantModel(
         model.provider === "runware" ? await runwareConnection() : undefined;
       relayStationId =
         model.provider === "relay" ? model.stationId : undefined;
+      disableResponseFormat = false;
       if (
         (bailian || agentai || ((runware || relayStationId) && !model.structured)) &&
         !jsonNoticeAdded
@@ -340,6 +353,24 @@ export async function askAssistantModel(
         rawErrorText = (await response.clone().text()).slice(0, 8192);
       } catch {
         /* 仅用于识别配额与余额不足错误 */
+      }
+      if (
+        (runware || relayStationId) &&
+        (response.status === 400 || response.status === 422) &&
+        !disableResponseFormat &&
+        request.response_format &&
+        /response_format|json_schema|json_object|structured|schema|tool/i.test(
+          rawErrorText,
+        )
+      ) {
+        disableResponseFormat = true;
+        if (!jsonNoticeAdded) {
+          transcript.push({ role: "system", content: jsonAnswerInstruction });
+          jsonNoticeAdded = true;
+        }
+        await response.body?.cancel();
+        round -= 1;
+        continue;
       }
       if (isQuotaOrAccessExhausted(response.status, rawErrorText)) {
         if (
@@ -376,7 +407,7 @@ export async function askAssistantModel(
       );
     }
     const raw = await response.text();
-    if (raw.length > (options.deepReasoning ? 240000 : 120000))
+    if (raw.length > (options.deepReasoning ? 360000 : 240000))
       fail("AI_RESPONSE_INVALID", "AI 返回内容过大，未采用此结果", 502);
     let payload: Row;
     try {
@@ -428,17 +459,25 @@ export async function askAssistantModel(
     ) {
       round -= 1;
       continue;
-    } else if (
-      !matchesAgentModel(model, payload.model) ||
-      !payload.id ||
-      msg?.refusal
-    )
+    } else if (!matchesAgentModel(model, payload.model)) {
       fail(
         "AI_RESPONSE_INVALID",
-        "AI 模型标识不符或结果不完整，未采用此结果",
+        "AI 返回的模型标识不符，请联系管理员核对当前型号",
         502,
       );
-    if (choice?.finish_reason === "tool_calls" && allowTools) {
+    } else if (msg?.refusal || isRefusalFinishReason(choice?.finish_reason)) {
+      fail(
+        "AI_RESPONSE_INVALID",
+        "AI 拒绝了本次请求，请调整内容或要求后重试",
+        502,
+      );
+    }
+    const finishNorm = normalizeFinishReason(choice?.finish_reason);
+    if (
+      allowTools &&
+      (finishNorm === "tool_calls" ||
+        (Array.isArray(msg?.tool_calls) && msg.tool_calls.length > 0))
+    ) {
       if (
         !Array.isArray(msg?.tool_calls) ||
         !msg.tool_calls.length ||
@@ -503,29 +542,91 @@ export async function askAssistantModel(
       }
       continue;
     }
-    if (choice?.finish_reason !== "stop" || typeof msg?.content !== "string")
+    const msgText = extractMessageText(msg);
+    if (isTruncatedFinishReason(choice?.finish_reason)) {
+      if (agentai) {
+        fail(
+          "AI_RESPONSE_INVALID",
+          "AI 回复达到输出上限，请缩短要求后重试",
+          502,
+        );
+      }
+      const recoveredParsed =
+        typeof msgText === "string" ? extractJsonObject(msgText) : undefined;
+      const recoveredObj =
+        recoveredParsed &&
+        typeof recoveredParsed === "object" &&
+        !Array.isArray(recoveredParsed) &&
+        typeof (recoveredParsed as Row).text === "string"
+          ? ((recoveredParsed as Row).text as string).trim()
+          : "";
+      const recoveredText =
+        recoveredObj ||
+        (typeof msgText === "string"
+          ? recoverTruncatedAssistantText(msgText)
+          : null);
+      if (recoveredText) {
+        const answer = parseAssistantAnswer(
+          {
+            text:
+              recoveredText +
+              "\n\n（注：本次回复较长已达单次输出上限，如需继续可回复“继续补充”。）",
+            schedules: [],
+            tools: [],
+          },
+          available.map((item) => item.id),
+        );
+        return {
+          ...answer,
+          text: assistantPublicText(answer.text),
+          responseModel: (typeof payload.model === "string" &&
+          payload.model.trim()
+            ? payload.model
+            : model.actual) as string | undefined,
+          ...(notice ? { notice } : {}),
+          jobIds,
+          citations: [],
+          ...session,
+        };
+      }
       fail(
         "AI_RESPONSE_INVALID",
-        agentai
-          ? "AI 未返回完整回复，请稍后重试"
-          : "AI 模型标识不符或结果不完整，未采用此结果",
+        "AI 回复达到输出上限，请缩短要求或分段提问后重试",
         502,
       );
-    let content: unknown;
-    try {
-      content = JSON.parse(
-        msg.content
-          .replace(/^\s*```(?:json)?\s*/, "")
-          .replace(/\s*```\s*$/, ""),
-      );
-    } catch {
-      if (agentai && !model.structured && msg.content.trim()) {
-        content = { text: msg.content, schedules: [], tools: [] };
+    }
+    if (
+      msgText === null ||
+      !isCompleteFinishReason(choice?.finish_reason, Boolean(msgText.trim()))
+    ) {
+      fail("AI_RESPONSE_INVALID", "AI 未返回完整回复，请稍后重试", 502);
+    }
+    let content: unknown = extractJsonObject(msgText);
+    if (
+      content &&
+      typeof content === "object" &&
+      !Array.isArray(content) &&
+      typeof (content as Row).text === "string"
+    ) {
+      const obj = content as Row;
+      if (obj.schedules === undefined || obj.tools === undefined) {
+        content = {
+          ...obj,
+          schedules: obj.schedules === undefined ? [] : obj.schedules,
+          tools: obj.tools === undefined ? [] : obj.tools,
+        };
+      }
+    }
+    if (content === undefined) {
+      if (
+        (runware || relayStationId || (agentai && !model.structured)) &&
+        msgText.trim()
+      ) {
+        content = { text: msgText.trim(), schedules: [], tools: [] };
+      } else if (bailian && !repairing && msgText.trim()) {
+        repairContent = msgText;
+        continue;
       } else {
-        if (bailian && !repairing && msg.content.trim()) {
-          repairContent = msg.content;
-          continue;
-        }
         fail("AI_RESPONSE_INVALID", "AI 返回格式无效，未采用此结果", 502);
       }
     }
@@ -536,7 +637,9 @@ export async function askAssistantModel(
     return {
       ...answer,
       text: assistantPublicText(answer.text),
-      responseModel: payload.model,
+      responseModel: (typeof payload.model === "string" && payload.model.trim()
+        ? payload.model
+        : model.actual) as string | undefined,
       ...(notice ? { notice } : {}),
       jobIds,
       citations: [],

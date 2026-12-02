@@ -3,7 +3,9 @@ import type {
   AgentCatalog,
   AgentModel,
 } from "../../../../../packages/contracts/src/assistant-agent.js";
+import { matchRunwareAllowedModel } from "../../../../../packages/contracts/src/runware.js";
 import type { Row } from "../../../../../packages/database/src/index.js";
+import { matchesModelOrOmitted } from "../../ai-chat-response.js";
 import { fail } from "../../core.js";
 import { featureModelRef } from "../../ai-model-routing.js";
 import {
@@ -86,26 +88,40 @@ function agentaiImageCandidates(agentaiRow?: Row): ImageModel[] {
 }
 
 export function matchesAgentModel(model: Model, returnedModel: unknown) {
-  return (
-    returnedModel === model.actual ||
-    (model.actual === flashModel && returnedModel === flashCanonicalModel)
-  );
+  return matchesModelOrOmitted(model.actual, returnedModel, model.provider);
 }
+
+function findPoolModel(pool: Model[], ref?: string): Model | undefined {
+  if (!ref) return undefined;
+  const direct = pool.find((m) => m.id === ref || m.actual === ref);
+  if (direct) return direct;
+  if (ref.startsWith("runware/")) {
+    const spec = matchRunwareAllowedModel(ref.slice("runware/".length));
+    if (spec) {
+      return pool.find(
+        (m) =>
+          m.provider === "runware" &&
+          matchRunwareAllowedModel(m.actual)?.key === spec.key,
+      );
+    }
+  }
+  return undefined;
+}
+
 export async function publicAgentCatalog(): Promise<AgentCatalog> {
   const data = await agentModelCandidates();
   const connected = await safeConnectedModelRefs(data.models);
   const models = data.models.filter((model) => connected.has(model.id));
   const configured =
     (await featureModelRef("assistant_chat")) || data.defaultModel;
+  const matchedConfigured = findPoolModel(models, configured);
   const fallback = firstEligibleConnected(
     models,
     connected,
     (model) => model.vision === true,
   );
-  const defaultModel = models.some((model) => model.id === configured)
-    ? configured
-    : fallback?.id || configured;
-  const switched = defaultModel !== configured && fallback;
+  const defaultModel = matchedConfigured?.id || fallback?.id || configured;
+  const switched = !matchedConfigured && defaultModel !== configured && fallback;
   return {
     models: models.map(
       ({
@@ -156,8 +172,7 @@ export async function resolveChatModel(
   }
   const pool = (await agentModelCandidates()).models;
   const preferred =
-    pool.find((model) => model.id === (requested || pool[0]?.id)) ||
-    (!requested ? pool[0] : undefined);
+    findPoolModel(pool, requested) || (!requested ? pool[0] : undefined);
   const connected = await safeConnectedModelRefs(pool);
   const eligible = (model: Model) =>
     (!needs.vision || model.vision) && (!needs.pdf || model.pdf);
@@ -366,7 +381,7 @@ export async function resolveAgentModel(
     return model;
   }
 
-  model = data.models.find((m) => m.id === ref || m.actual === ref);
+  model = findPoolModel(data.models, ref);
   if (!model || !supportsKind(model))
     fail(
       "MODEL_UNAVAILABLE",
@@ -430,7 +445,7 @@ export async function resolveDeepReasoningModel(
     if (employeeRef) {
       const data = await agentModelCandidates();
       const connected = await safeConnectedModelRefs(data.models);
-      const preferred = data.models.find((m) => m.id === employeeRef);
+      const preferred = findPoolModel(data.models, employeeRef);
       if (
         preferred &&
         eligible(preferred) &&

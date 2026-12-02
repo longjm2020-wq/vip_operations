@@ -413,6 +413,8 @@ function Connection({
                     已验证
                     {m.lastLatencyMs ? ` · ${m.lastLatencyMs}ms` : ""}
                   </span>
+                ) : m.badges?.includes("预置接入") ? (
+                  <span className="ai-status-dot">预置待验证</span>
                 ) : (
                   <span className="ai-status-dot">随目录可用</span>
                 ),

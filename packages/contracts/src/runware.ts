@@ -43,7 +43,7 @@ export const runwareAllowedModels: readonly RunwareAllowedSpec[] = [
     platform: "gemini",
     vision: true,
     isCodingStrong: true,
-    matches: (t) => /\bgemini\s+4\s+carbon\b/.test(t),
+    matches: (t) => /\bgemini\s*4(?:\s+0)?\s+carbon\b/.test(t),
   },
   {
     key: "gemini-4-argon",
@@ -52,7 +52,7 @@ export const runwareAllowedModels: readonly RunwareAllowedSpec[] = [
     platform: "gemini",
     vision: true,
     isCodingStrong: true,
-    matches: (t) => /\bgemini\s+4\s+argon\b/.test(t),
+    matches: (t) => /\bgemini\s*4(?:\s+0)?\s+argon\b/.test(t),
   },
   {
     key: "gemini-4-neon",
@@ -61,7 +61,7 @@ export const runwareAllowedModels: readonly RunwareAllowedSpec[] = [
     platform: "gemini",
     vision: true,
     isCodingStrong: true,
-    matches: (t) => /\bgemini\s+4\s+neon\b/.test(t),
+    matches: (t) => /\bgemini\s*4(?:\s+0)?\s+neon\b/.test(t),
   },
   {
     key: "gemini-4-hydrogen",
@@ -70,7 +70,7 @@ export const runwareAllowedModels: readonly RunwareAllowedSpec[] = [
     platform: "gemini",
     vision: true,
     isCodingStrong: false,
-    matches: (t) => /\bgemini\s+4\s+hydrogen\b/.test(t),
+    matches: (t) => /\bgemini\s*4(?:\s+0)?\s+hydrogen\b/.test(t),
   },
   {
     key: "claude-fable-5-2",
@@ -154,6 +154,64 @@ export function matchRunwareAllowedModel(
   const combinedNorm = normalizeRunwareToken(`${modelId} ${name}`);
   if (!combinedNorm) return undefined;
   return runwareAllowedModels.find((spec) => spec.matches(combinedNorm));
+}
+
+function toDashRunwareId(defaultModel: string): string {
+  return defaultModel
+    .toLowerCase()
+    .replace(/[:/@.\s]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+function isDashStyleRunwareId(modelId: string): boolean {
+  return !modelId.includes(":") && !modelId.includes("@") && modelId.includes("-");
+}
+
+/**
+ * 当 Runware `/v1/models` 仅返回部分白名单模型时，结合同平台或全局已匹配型号的命名风格，
+ * 为缺失的白名单规格推导一致的预置接入 ID。
+ */
+export function deriveRunwareFallbackModelId(
+  spec: RunwareAllowedSpec,
+  existingModels: readonly Pick<RunwareCatalogModel, "model" | "platform">[],
+): string {
+  const samePlatform = existingModels.filter((m) => m.platform === spec.platform);
+  const sample = samePlatform.length ? samePlatform : existingModels;
+  const dashCount = sample.filter((m) => isDashStyleRunwareId(m.model)).length;
+  if (sample.length > 0 && dashCount >= Math.ceil(sample.length / 2)) {
+    return toDashRunwareId(spec.defaultModel);
+  }
+  return spec.defaultModel;
+}
+
+/**
+ * 生成 Runware 模型在验证或调用时可顺序回退的兼容 ID 别名列表（去重，最多 4 个）。
+ */
+export function runwareModelIdAliases(
+  modelId: string,
+  spec?: RunwareAllowedSpec,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (id?: string) => {
+    const clean = (id || "").trim();
+    if (!clean || seen.has(clean) || out.length >= 4) return;
+    seen.add(clean);
+    out.push(clean);
+  };
+
+  push(modelId);
+  if (spec) {
+    push(spec.defaultModel);
+    push(toDashRunwareId(spec.defaultModel));
+    if (spec.defaultModel.includes(":")) {
+      push(spec.defaultModel.replace(":", "/").replace("@", "-"));
+    }
+    const bare = spec.key;
+    if (bare) push(bare);
+  }
+  return out;
 }
 
 export type RunwareCatalogModel = {

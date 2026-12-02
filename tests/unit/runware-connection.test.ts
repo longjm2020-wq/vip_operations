@@ -338,4 +338,76 @@ describe("Runware 渠道 11 模型白名单接入 (runware-connection)", () => {
     expect(hitUrls[0]).toContain("relay-exhausted.example.test");
     expect(hitUrls[1]).toBe("https://api.runware.ai/v1/chat/completions");
   });
+
+  it("auto-fills missing Gemini 4 Neon in dash style and falls back to AIR alias on 404 verify", async () => {
+    await saveRunware(admin(), {
+      version: 0,
+      enabled: true,
+      apiKey: "rw_live_neon_fill_secret_123456",
+    });
+
+    const partialUpstreamModels = [
+      { id: "google-gemini-4-carbon", name: "Gemini 4 Carbon" },
+      { id: "google-gemini-4-argon", name: "Gemini 4 Argon" },
+      { id: "google-gemini-4-hydrogen", name: "Gemini 4 Hydrogen" },
+      { id: "anthropic-claude-fable-5-2", name: "Claude Fable 5.2" },
+      { id: "anthropic-claude-opus-5-5", name: "Claude Opus 5.5" },
+      { id: "anthropic-claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+      { id: "openai-gpt-6-2-astra", name: "GPT-6.2 Astra" },
+      { id: "openai-gpt-6-2-sol", name: "GPT-6.2 Sol" },
+      { id: "deepseek-v4-1-flash-1017", name: "DeepSeek V4.1 Flash 1017" },
+      { id: "deepseek-v4-pro", name: "DeepSeek V4 Pro" },
+    ];
+
+    const verifyModels: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (url === "https://api.runware.ai/v1/models") {
+          return Response.json({ data: partialUpstreamModels });
+        }
+        if (url === "https://api.runware.ai/v1/chat/completions") {
+          const body = JSON.parse(String(init?.body || "{}"));
+          verifyModels.push(String(body.model));
+          if (body.model === "google-gemini-4-neon") {
+            return new Response("Not Found", { status: 404 });
+          }
+          const prompt = String(body.messages?.[0]?.content || "");
+          const token = prompt.split(": ").pop() || "";
+          return Response.json({
+            model: body.model,
+            choices: [
+              {
+                finish_reason: "STOP",
+                message: { content: [{ type: "text", text: token }] },
+              },
+            ],
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      }),
+    );
+
+    const synced = await syncRunwareModels(admin());
+    expect(synced.models).toHaveLength(11);
+    const googleModels = synced.models.filter((m) => m.platform === "gemini");
+    expect(googleModels).toHaveLength(4);
+    const neon = googleModels.find((m) => m.specKey === "gemini-4-neon");
+    expect(neon?.model).toBe("google-gemini-4-neon");
+    expect(neon?.badges).toContain("预置接入");
+
+    const tested = await testRunwareModel(admin(), {
+      model: "google-gemini-4-neon",
+    });
+    expect(verifyModels).toEqual([
+      "google-gemini-4-neon",
+      "google:gemini@4-neon",
+    ]);
+    const verifiedNeon = tested.models.find(
+      (m) => m.specKey === "gemini-4-neon",
+    );
+    expect(verifiedNeon?.model).toBe("google:gemini@4-neon");
+    expect(verifiedNeon?.verifiedAt).toBeTruthy();
+    expect(verifiedNeon?.badges).not.toContain("预置接入");
+  });
 });

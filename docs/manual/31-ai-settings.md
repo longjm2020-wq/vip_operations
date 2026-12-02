@@ -10,8 +10,9 @@
 
 ## Runware 渠道接入与近 1 个月前沿模型策略
 
-1. **Runware 连接配置**：在抽屉页签打开 **「Runware 连接」**（API Key 获取地址：`https://runware.ai/api-keys`），填写并加密保存 API Key 后点击「同步目录」。Runware 渠道严格限定只接入以下 11 个指定聊天与编程模型（其余模型不接入）：Google（`gemini 4 carbon`、`gemini 4 argon`、`gemini 4 neon`、`gemini 4 hydrogen`）、Anthropic（`claude fable 5.2`、`claude opus 5.5`、`claude sonnet 5.5`）、OpenAI（`gpt-6.2 astra`、`gpt-6.2 sol`）、DeepSeek（`deepseek-v4.1-flash-1017`、`deepseek-v4-pro`），作为全站默认文字/视觉/结构化/员工/脚本/编译底座，并参与全站额度不足自动路由兜底。
-2. **近 1 个月活跃前沿强能力模型优先**：其余通用聊天与编程模型目录及智选榜单持续优先接入并置顶 Gemini、OpenAI、Anthropic、DeepSeek 等平台近 30 天活跃且受欢迎的强能力/强编程推理模型，自动过滤过时旧版，同时保证任意核心平台不断档。
+1. **Runware 连接配置**：在抽屉页签打开 **「Runware 连接」**（API Key 获取地址：`https://runware.ai/api-keys`），填写并加密保存 API Key 后点击「同步目录」。Runware 渠道严格限定只接入以下 11 个指定聊天与编程模型（其余模型不接入）：Google（`gemini 4 carbon`、`gemini 4 argon`、`gemini 4 neon`、`gemini 4 hydrogen`）、Anthropic（`claude fable 5.2`、`claude opus 5.5`、`claude sonnet 5.5`）、OpenAI（`gpt-6.2 astra`、`gpt-6.2 sol`）、DeepSeek（`deepseek-v4.1-flash-1017`、`deepseek-v4-pro`），作为全站默认文字/视觉/结构化/员工/脚本/编译底座，并参与全站额度不足自动路由兜底。当上游 `/v1/models` 仅返回其中部分型号时，系统会按同平台命名风格自动补齐缺失的预置白名单型号并在验证或调用时自动适配 Runware AIR 与短横线别名格式。
+2. **全站统一响应兼容校验（2026-12-02）**：全站所有聊天、多模态对话、意图识别、网站识别、公开检索、电脑识屏、独立浏览器、AI 员工、经营分析及商品资料模块共享统一的同源模型与响应校验规则，兼容上游不同格式厂商前缀/别名、缺省请求 ID、分段文本数组、大小写结束原因，并在长对话触发输出上限截断或返回纯文本时自动恢复完整可读内容；同时仍严格拦截明显跨型号或错版本的异常响应。
+3. **近 1 个月活跃前沿强能力模型优先**：其余通用聊天与编程模型目录及智选榜单持续优先接入并置顶 Gemini、OpenAI、Anthropic、DeepSeek 等平台近 30 天活跃且受欢迎的强能力/强编程推理模型，自动过滤过时旧版，同时保证任意核心平台不断档。
 
 1. **接入算力中转站**：输入中转站链接（仅接受公开网络且不含凭据的 HTTPS 地址）与 API Key，选择自动识别或指定 AgentAI 计费协议 / OpenAI 兼容协议后点击「接入并智能解析」。密钥在服务器使用 `COMPASS_MAIL_KEY` 加密保存，不回显。
 2. **自动分类与 4 维度评估**：同步目录后自动将模型划分为「聊天」「图片」「视频」「音频」「其他」五类，并联合 Runware、AgentAI 渠道表现及近 7 天本站实际调用回执（`ai_model_usage`），从**稳定、价格、速度、质量**四个维度计算 0～100 综合分。未提供实测数据时如实标为「估测」或「待实测」，不把估测或目录列出冒充实测成功。

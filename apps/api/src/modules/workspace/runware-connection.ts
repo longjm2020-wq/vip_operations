@@ -5,11 +5,13 @@ import {
   parseModelTimestampMs,
 } from "../../../../../packages/contracts/src/frontier-chat-models.js";
 import {
+  deriveRunwareFallbackModelId,
   matchRunwareAllowedModel,
   runwareAllowedModels,
   runwareApiKeysUrl,
   runwareBaseUrl,
   runwareChatEndpoint,
+  runwareModelIdAliases,
   runwareSaveSchema,
   runwareTestSchema,
   type RunwareCatalogModel,
@@ -20,6 +22,7 @@ import {
   one,
   type Row,
 } from "../../../../../packages/database/src/index.js";
+import { extractMessageText } from "../../ai-chat-response.js";
 import { aiFetch } from "../../ai-metering.js";
 import { clearProviderQuotaCooldown } from "../../ai-quota-cooldown.js";
 import { audit, command, fail, parse, type Context } from "../../core.js";
@@ -134,9 +137,14 @@ function normalizeModelListFromRow(s?: Row): RunwareCatalogModel[] {
     if (!matched || byKey.has(matched.key)) continue;
 
     const ver = verifiedMap[model];
+    const verifiedAt = enabled && ver?.verifiedAt ? ver.verifiedAt : null;
+    const rawBadges = Array.isArray(item.badges)
+      ? item.badges.map((b) => String(b))
+      : [];
     const badges: string[] = [];
     if (matched.isCodingStrong) badges.push("强推理/编程");
     if (item.isRecentActive) badges.push("近1个月活跃");
+    if (rawBadges.includes("预置接入") && !verifiedAt) badges.push("预置接入");
 
     byKey.set(matched.key, {
       model,
@@ -153,7 +161,7 @@ function normalizeModelListFromRow(s?: Row): RunwareCatalogModel[] {
       frontierScore:
         typeof item.frontierScore === "number" ? item.frontierScore : undefined,
       createdAt: typeof item.createdAt === "string" ? item.createdAt : null,
-      verifiedAt: enabled && ver?.verifiedAt ? ver.verifiedAt : null,
+      verifiedAt,
       lastLatencyMs:
         enabled && typeof ver?.lastLatencyMs === "number"
           ? ver.lastLatencyMs
@@ -346,6 +354,42 @@ export function normalizeRunwareOpenAiModels(
     });
   });
 
+  if (matchedByKey.size > 0) {
+    const existingList = [...matchedByKey.values()];
+    for (const spec of runwareAllowedModels) {
+      if (matchedByKey.has(spec.key)) continue;
+      const fallbackModel = deriveRunwareFallbackModelId(spec, existingList);
+      const ev = evaluateFrontierChatModel({
+        modelId: fallbackModel,
+        name: spec.name,
+        popularityRank: runwareAllowedModels.indexOf(spec),
+        vision: spec.vision,
+        tools: true,
+        structured: true,
+        nowMs,
+      });
+      const badges: string[] = [];
+      if (spec.isCodingStrong) badges.push("强推理/编程");
+      badges.push("近1个月活跃", "预置接入");
+      matchedByKey.set(spec.key, {
+        model: fallbackModel,
+        name: spec.name,
+        type: "chat",
+        vision: spec.vision,
+        tools: true,
+        structured: true,
+        available: true,
+        specKey: spec.key,
+        platform: spec.platform,
+        isCodingStrong: spec.isCodingStrong,
+        isRecentActive: true,
+        frontierScore: ev.frontierScore,
+        createdAt: null,
+        badges,
+      });
+    }
+  }
+
   return runwareAllowedModels.flatMap((spec) => {
     const entry = matchedByKey.get(spec.key);
     return entry ? [entry] : [];
@@ -466,39 +510,70 @@ export async function testRunwareModel(
   const signal = AbortSignal.timeout(45000);
 
   try {
-    const nonce = randomUUID().slice(0, 8);
-    const res = await aiFetch("assistant_chat", runwareChatEndpoint, {
-      method: "POST",
-      redirect: "error",
-      signal,
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: target.model,
-        max_tokens: 32,
-        stream: false,
-        messages: [
-          {
-            role: "user",
-            content: `Reply with exactly this token: ${nonce}`,
-          },
-        ],
-      }),
-    });
-    if (!res.ok) {
-      void res.body?.cancel().catch(() => {});
+    const spec = matchRunwareAllowedModel(target.model, target.name);
+    const candidateIds = runwareModelIdAliases(target.model, spec).slice(0, 2);
+    let effectiveModel = target.model;
+    let passed = false;
+    let lastStatus = 0;
+
+    for (let i = 0; i < candidateIds.length; i++) {
+      const candidateId = candidateIds[i];
+      const nonce = randomUUID().slice(0, 8);
+      const res = await aiFetch("assistant_chat", runwareChatEndpoint, {
+        method: "POST",
+        redirect: "error",
+        signal,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: candidateId,
+          max_tokens: 64,
+          stream: false,
+          messages: [
+            {
+              role: "user",
+              content: `Reply with exactly this token: ${nonce}`,
+            },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        lastStatus = res.status;
+        void res.body?.cancel().catch(() => {});
+        if ((res.status === 400 || res.status === 404) && i + 1 < candidateIds.length) {
+          continue;
+        }
+        if (res.status === 404) {
+          fail(
+            "RUNWARE_TEST_FAILED",
+            `Runware 上游暂未开放此型号（${target.name}，HTTP 404），请等待 Runware 开放后再试`,
+            502,
+          );
+        }
+        fail(
+          "RUNWARE_TEST_FAILED",
+          `Runware 验证失败（HTTP ${res.status}），请核对密钥权限与额度`,
+          502,
+        );
+      }
+      const payload = await readBoundedJson(res, signal, 256 * 1024);
+      const content = extractMessageText(payload?.choices?.[0]?.message);
+      if (typeof content !== "string" || !content.includes(nonce)) {
+        fail("RUNWARE_TEST_FAILED", "模型返回内容未通过校验，未标记已验证", 502);
+      }
+      effectiveModel = candidateId;
+      passed = true;
+      break;
+    }
+
+    if (!passed) {
       fail(
         "RUNWARE_TEST_FAILED",
-        `Runware 验证失败（HTTP ${res.status}），请核对密钥权限与额度`,
+        `Runware 上游暂未开放此型号（${target.name}，HTTP ${lastStatus || 404}），请等待 Runware 开放后再试`,
         502,
       );
-    }
-    const payload = await readBoundedJson(res, signal, 256 * 1024);
-    const content = payload?.choices?.[0]?.message?.content;
-    if (typeof content !== "string" || !content.includes(nonce)) {
-      fail("RUNWARE_TEST_FAILED", "模型返回内容未通过校验，未标记已验证", 502);
     }
 
     const latencyMs = Math.max(1, Date.now() - startedAt);
@@ -506,21 +581,36 @@ export async function testRunwareModel(
       s.verified_models && typeof s.verified_models === "object"
         ? { ...(s.verified_models as Record<string, unknown>) }
         : {};
-    verifiedModels[target.model] = {
+    if (effectiveModel !== target.model) {
+      delete verifiedModels[target.model];
+    }
+    verifiedModels[effectiveModel] = {
       verifiedAt: new Date().toISOString(),
       latencyMs,
     };
+
+    const nextCatalog = catalogList.map((entry) =>
+      entry.model === target.model || (spec && entry.specKey === spec.key)
+        ? {
+            ...entry,
+            model: effectiveModel,
+            badges: (entry.badges || []).filter((badge) => badge !== "预置接入"),
+          }
+        : entry,
+    );
 
     const updated = await one(
       db,
       `UPDATE public.runware_settings
        SET verified_at=COALESCE(verified_at, now()),
            verified_models=$2::jsonb,
+           model_catalog=$3::jsonb,
            error_note=''
        WHERE id=1 AND version=$1
        RETURNING *`,
       s.version,
       JSON.stringify(verifiedModels),
+      JSON.stringify(nextCatalog),
     );
     if (!updated) {
       fail("VERSION_CONFLICT", "配置已变更，请重新验证", 409);
@@ -546,7 +636,14 @@ export function runwareCatalogCandidates(s?: Row): AgentInternalModel[] {
   const normalized = s ? normalizeModelListFromRow(s) : [];
   const items = normalized.filter((m) => m.available);
   if (items.length) {
-    return items.map((m) => ({
+    const sorted = [...items].sort((a, b) => {
+      const aPresetOnly =
+        Boolean(a.badges?.includes("预置接入")) && !a.verifiedAt ? 1 : 0;
+      const bPresetOnly =
+        Boolean(b.badges?.includes("预置接入")) && !b.verifiedAt ? 1 : 0;
+      return aPresetOnly - bPresetOnly;
+    });
+    return sorted.map((m) => ({
       id: "runware/" + m.model,
       actual: m.model,
       provider: "runware" as const,
@@ -634,14 +731,35 @@ export async function postRunwareChat(
   if (!allowed && !matchRunwareAllowedModel(requested)) {
     fail("RUNWARE_MODEL_UNAVAILABLE", "该型号不在 Runware 允许的白名单内", 409);
   }
-  return aiFetch(feature, runwareChatEndpoint, {
+  const apiKey = decryptSecret(String(current.api_key_encrypted));
+  const res = await aiFetch(feature, runwareChatEndpoint, {
     method: "POST",
     redirect: "error",
     signal,
     headers: {
-      Authorization: "Bearer " + decryptSecret(String(current.api_key_encrypted)),
+      Authorization: "Bearer " + apiKey,
       "Content-Type": "application/json",
     },
     body: JSON.stringify(runwareChatBody(body)),
   });
+  if (!res.ok && res.status === 404 && allowed?.badges?.includes("预置接入")) {
+    const spec = matchRunwareAllowedModel(requested);
+    const fallbackAlias = spec
+      ? runwareModelIdAliases(requested, spec).find((id) => id !== requested)
+      : undefined;
+    if (fallbackAlias) {
+      void res.body?.cancel().catch(() => {});
+      return aiFetch(feature, runwareChatEndpoint, {
+        method: "POST",
+        redirect: "error",
+        signal,
+        headers: {
+          Authorization: "Bearer " + apiKey,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(runwareChatBody({ ...body, model: fallbackAlias })),
+      });
+    }
+  }
+  return res;
 }

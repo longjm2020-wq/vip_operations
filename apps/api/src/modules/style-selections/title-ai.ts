@@ -1,4 +1,9 @@
 import { resolveFeatureModel, type AgentInternalModel } from "../workspace/agent-models.js";
+import {
+  extractMessageText,
+  isCompleteFinishReason,
+  isRefusalFinishReason,
+} from "../../ai-chat-response.js";
 import { executeChatWithQuotaFallback, hasAnyReadyChatChannel, matchesRoutedModel } from "../../ai-quota-router.js";
 import { parseJsonContent } from "../../ai-quota-cooldown.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
@@ -166,13 +171,27 @@ async function callTitleModel(selected: AgentInternalModel, products: Row[], exa
     } } },
     validateResponse: (payload, candidate) => {
       const choice = payload.choices?.[0];
-      return matchesRoutedModel(candidate, payload.model) && !!payload.id && choice?.finish_reason === "stop" && !choice?.message?.refusal && typeof choice?.message?.content === "string";
+      const text = extractMessageText(choice?.message);
+      return (
+        matchesRoutedModel(candidate, payload.model) &&
+        text !== null &&
+        isCompleteFinishReason(choice?.finish_reason, Boolean(text.trim())) &&
+        !choice?.message?.refusal &&
+        !isRefusalFinishReason(choice?.finish_reason)
+      );
     },
   });
   const choice = routed.payload.choices?.[0];
-  if (!matchesRoutedModel(routed.candidate, routed.payload.model) || !routed.payload.id || choice?.finish_reason !== "stop" || choice?.message?.refusal || typeof choice?.message?.content !== "string")
-    fail("AI_RESPONSE_INVALID", "AI 模型标识或结果不完整，未采用此结果", 502);
-  const parsed = parseJsonContent(choice.message.content);
+  const msgText = extractMessageText(choice?.message);
+  if (
+    !matchesRoutedModel(routed.candidate, routed.payload.model) ||
+    msgText === null ||
+    !isCompleteFinishReason(choice?.finish_reason, Boolean(msgText.trim())) ||
+    choice?.message?.refusal ||
+    isRefusalFinishReason(choice?.finish_reason)
+  )
+    fail("AI_RESPONSE_INVALID", "AI 标题结果未完整返回，请稍后重试", 502);
+  const parsed = parseJsonContent(msgText);
   if (!parsed) fail("AI_RESPONSE_INVALID", "AI 标题格式无效，未采用此结果", 502);
   return { data: parsed, modelId: routed.candidate.modelId, switchedFrom: routed.switchedFrom };
 }

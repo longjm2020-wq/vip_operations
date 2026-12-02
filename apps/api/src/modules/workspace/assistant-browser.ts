@@ -48,6 +48,10 @@ import { encryptionReady } from "../analytics/secrets.js";
 import { resolveAgentModel } from "./agent-models.js";
 import { desktopProviderDiagnostic } from "./desktop.js";
 import {
+  extractJsonObject,
+  extractMessageText,
+} from "../../ai-chat-response.js";
+import {
   executeChatWithQuotaFallback,
   hasAnyReadyChatChannel,
   matchesRoutedModel,
@@ -1619,13 +1623,11 @@ export async function planBrowserStep(
     payload.choices?.[0]?.message?.refusal
   )
     fail("BROWSER_AI_RESULT", "智能服务未返回有效浏览器操作，任务已暂停", 502);
-  const raw = payload.choices?.[0]?.message?.content;
+  const raw = extractMessageText(payload.choices?.[0]?.message);
   if (typeof raw !== "string" || raw.length > 12000)
     fail("BROWSER_AI_RESULT", "智能服务未返回有效浏览器操作，任务已暂停", 502);
-  let value: unknown;
-  try {
-    value = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, ""));
-  } catch {
+  const value = extractJsonObject(raw);
+  if (value === undefined) {
     fail("BROWSER_AI_RESULT", "智能服务操作格式无效，任务已暂停", 502);
   }
   const action = parse(browserActionSchema, value);

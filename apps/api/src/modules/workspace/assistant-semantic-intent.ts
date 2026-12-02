@@ -1,5 +1,10 @@
 import type { Context } from "../../core.js";
 import {
+  extractMessageText,
+  isCompleteFinishReason,
+  isRefusalFinishReason,
+} from "../../ai-chat-response.js";
+import {
   executeChatWithQuotaFallback,
   hasAnyReadyChatChannel,
   matchesRoutedModel,
@@ -59,25 +64,29 @@ export async function resolveSemanticFollowup(
       },
       validateResponse: (payload, candidate) => {
         const choice = payload.choices?.[0];
+        const text = extractMessageText(choice?.message);
         return (
           matchesRoutedModel(candidate, payload.model) &&
-          choice?.finish_reason === "stop" &&
-          !choice.message?.refusal &&
-          typeof choice.message?.content === "string" &&
-          choice.message.content.length <= 120
+          text !== null &&
+          text.length <= 120 &&
+          isCompleteFinishReason(choice?.finish_reason, Boolean(text.trim())) &&
+          !choice?.message?.refusal &&
+          !isRefusalFinishReason(choice?.finish_reason)
         );
       },
     });
     const choice = routed.payload.choices?.[0];
+    const msgText = extractMessageText(choice?.message);
     if (
       !matchesRoutedModel(routed.candidate, routed.payload.model) ||
-      choice?.finish_reason !== "stop" ||
-      choice.message?.refusal ||
-      typeof choice.message?.content !== "string" ||
-      choice.message.content.length > 120
+      msgText === null ||
+      msgText.length > 120 ||
+      !isCompleteFinishReason(choice?.finish_reason, Boolean(msgText.trim())) ||
+      choice?.message?.refusal ||
+      isRefusalFinishReason(choice?.finish_reason)
     )
       return;
-    const answer = parseJsonContent(choice.message.content) as
+    const answer = parseJsonContent(msgText) as
       | Record<string, unknown>
       | undefined;
     if (!answer || Object.keys(answer).length !== 1) return;

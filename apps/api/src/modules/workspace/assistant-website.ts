@@ -1,3 +1,9 @@
+import {
+  extractJsonObject,
+  extractMessageText,
+  isCompleteFinishReason,
+  isRefusalFinishReason,
+} from "../../ai-chat-response.js";
 import { aiFetch } from "../../ai-metering.js";
 import {
   isQuotaOrAccessExhausted,
@@ -165,13 +171,18 @@ export async function resolveAssistantWebsite(
   try {
     payload = JSON.parse(raw);
     const choice = payload.choices?.[0];
+    const msgText = extractMessageText(choice?.message);
     if (
       !matchesAgentModel(model, payload.model) ||
-      choice?.finish_reason !== "stop" ||
-      choice.message?.refusal
+      msgText === null ||
+      !isCompleteFinishReason(choice?.finish_reason, Boolean(msgText.trim())) ||
+      choice?.message?.refusal ||
+      isRefusalFinishReason(choice?.finish_reason)
     )
       throw Error();
-    answer = answerSchema.parse(JSON.parse(choice.message.content));
+    const parsedJson = extractJsonObject(msgText);
+    if (!parsedJson) throw Error();
+    answer = answerSchema.parse(parsedJson);
   } catch {
     fail(
       "WEBSITE_LOOKUP_FAILED",

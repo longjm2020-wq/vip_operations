@@ -1,4 +1,9 @@
 import { resolveFeatureModel, type AgentInternalModel } from "../workspace/agent-models.js";
+import {
+  extractMessageText,
+  isCompleteFinishReason,
+  isRefusalFinishReason,
+} from "../../ai-chat-response.js";
 import { executeChatWithQuotaFallback, hasAnyReadyChatChannel, matchesRoutedModel } from "../../ai-quota-router.js";
 import { parseJsonContent } from "../../ai-quota-cooldown.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
@@ -135,12 +140,26 @@ async function callModel(selected: AgentInternalModel, products: Row[]) {
     } } },
     validateResponse: (payload, candidate) => {
       const choice = payload.choices?.[0];
-      return matchesRoutedModel(candidate, payload.model) && !!payload.id && choice?.finish_reason === "stop" && !choice?.message?.refusal && typeof choice?.message?.content === "string";
+      const text = extractMessageText(choice?.message);
+      return (
+        matchesRoutedModel(candidate, payload.model) &&
+        text !== null &&
+        isCompleteFinishReason(choice?.finish_reason, Boolean(text.trim())) &&
+        !choice?.message?.refusal &&
+        !isRefusalFinishReason(choice?.finish_reason)
+      );
     },
   });
   const choice = routed.payload.choices?.[0];
-  if (!matchesRoutedModel(routed.candidate, routed.payload.model) || !routed.payload.id || choice?.finish_reason !== "stop" || choice?.message?.refusal || typeof choice?.message?.content !== "string") fail("AI_RESPONSE_INVALID", "AI 返回不完整，未采用此结果", 502);
-  const result = parseJsonContent(choice.message.content);
+  const msgText = extractMessageText(choice?.message);
+  if (
+    !matchesRoutedModel(routed.candidate, routed.payload.model) ||
+    msgText === null ||
+    !isCompleteFinishReason(choice?.finish_reason, Boolean(msgText.trim())) ||
+    choice?.message?.refusal ||
+    isRefusalFinishReason(choice?.finish_reason)
+  ) fail("AI_RESPONSE_INVALID", "AI 返回不完整，未采用此结果", 502);
+  const result = parseJsonContent(msgText);
   if (!result) fail("AI_RESPONSE_INVALID", "AI 适配格式错误", 502);
   const parsed = responseSchema.safeParse(result);
   if (!parsed.success || parsed.data.rows.length !== products.length || new Set(parsed.data.rows.map(row => row.id)).size !== products.length) fail("AI_RESPONSE_INVALID", "AI 返回款式不完整或重复", 502);
