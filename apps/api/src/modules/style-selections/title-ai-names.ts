@@ -34,7 +34,7 @@ export async function readTitleNames(tx: Tx, c: Context, fields: SelectionField[
     records.push({ ...raw, names: [item.name], titles: [] });
     visible.push({ ...shown, names: [item.name], titles: [] });
   }
-  const usedNames = [...new Set(visible.flatMap(record => record.names))].slice(0, 1500);
+  const usedNames = [...new Set(visible.flatMap(record => record.names))].slice(0, 200);
   const endings: Record<string, number> = {};
   for (const name of [...new Set(visible.slice(0, 100).flatMap(record => record.names))]) {
     const last = Array.from(name).at(-1)!; endings[last] = (endings[last] || 0) + 1;

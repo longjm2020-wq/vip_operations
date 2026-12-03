@@ -265,7 +265,7 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
     expect(triedModels.some((x) => x.includes("aliyuncs.com"))).toBe(false);
   });
 
-  it("passes reasoningEffort to Runware and strips optional params on 400 retry", async () => {
+  it("passes reasoningEffort to Runware, keeps response_format on first 400 retry, then strips response_format on second 400", async () => {
     await fixture.db!.query(
       `INSERT INTO runware_settings (id,enabled,api_key_encrypted,verified_at,catalog_at,model_catalog)
        VALUES (1,true,$1,now(),now(),$2::jsonb)`,
@@ -297,6 +297,12 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
             { status: 400, headers: { "Content-Type": "application/json" } },
           );
         }
+        if (requestBodies.length === 2) {
+          return new Response(
+            JSON.stringify({ error: { message: "Unsupported response_format" } }),
+            { status: 400, headers: { "Content-Type": "application/json" } },
+          );
+        }
         return new Response(
           JSON.stringify({
             id: "resp-rw-ok",
@@ -312,7 +318,7 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
       feature: "product_titles",
       needsVision: true,
       needsStructured: true,
-      reasoningEffort: "low",
+      reasoningEffort: "none",
       responseFormat: {
         type: "json_schema",
         json_schema: { name: "test_schema", strict: true, schema: { type: "object" } },
@@ -322,11 +328,13 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
     });
 
     expect(res.candidate.modelId).toBe("google-gemini-4-carbon");
-    expect(requestBodies).toHaveLength(2);
-    expect(requestBodies[0].reasoning_effort).toBe("low");
+    expect(requestBodies).toHaveLength(3);
+    expect(requestBodies[0].reasoning_effort).toBe("none");
     expect(requestBodies[0].response_format).toBeTruthy();
     expect(requestBodies[1].reasoning_effort).toBeUndefined();
-    expect(requestBodies[1].response_format).toBeUndefined();
+    expect(requestBodies[1].response_format).toBeTruthy();
+    expect(requestBodies[2].reasoning_effort).toBeUndefined();
+    expect(requestBodies[2].response_format).toBeUndefined();
   });
 
   it("stops fallback attempts when remaining totalBudgetMs drops below threshold", async () => {

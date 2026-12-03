@@ -158,7 +158,7 @@ async function callTitleModel(selected: AgentInternalModel, products: Row[], exa
     preferredModel: selected,
     needsVision,
     needsStructured: true,
-    reasoningEffort: "low",
+    reasoningEffort: "none",
     maxTokens: 8000,
     timeoutMs: 90000,
     totalBudgetMs: 180000,
@@ -246,7 +246,7 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
     const pictureData = (url: string) => {
       let pending = imageReads.get(url);
       if (!pending) {
-        pending = titleImageData(c, url, { maxDimension: 640, quality: 72 }).catch(() => null);
+        pending = titleImageData(c, url, { maxDimension: 512, quality: 68 }).catch(() => null);
         imageReads.set(url, pending);
       }
       return pending;
@@ -274,15 +274,21 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
         if (policyFingerprint(currentPolicy, c) !== initial.digest) fail("AI_SOURCE_CHANGED", "生成前字段或权限已变化，请刷新后重新生成", 409);
         const sample = await rows(tx, "SELECT * FROM style_selections WHERE id<>ALL($1::bigint[]) ORDER BY updated_at DESC,id DESC LIMIT 250", body.rowIds);
         const selected: Row[] = [];
+        let longCount = 0, shortCount = 0;
         for (const raw of sample) {
           const row = protection.project(currentPolicy, c.actor, raw);
-          for (const field of initial.fields) if (titleKind(field) && !field.deleted && row.cellAccess?.[field.key] !== "deny" && !blank(cell(row, field.key))) {
+          for (const field of initial.fields) {
+            const kind = titleKind(field);
+            if (!kind || field.deleted || row.cellAccess?.[field.key] === "deny" || blank(cell(row, field.key))) continue;
+            if ((kind === "long" && longCount >= 5) || (kind === "short" && shortCount >= 5)) continue;
             const value = String(cell(row, field.key)).slice(0, 500);
             // Learn compatible format and rhythm without encouraging older
             // color labels or composition tags in new titles.
             if (selectionTitleWordingIssue(value)) continue;
-            selected.push({ kind: titleKind(field), value });
-            if (selected.length >= 24) return selected;
+            selected.push({ kind, value });
+            if (kind === "long") longCount++;
+            else shortCount++;
+            if (selected.length >= 10) return selected;
           }
         }
         return selected;
@@ -319,11 +325,54 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
         fail("AI_SOURCE_CHANGED", "生成前产品资料或权限已变化，请刷新后重新生成", 409);
       let response: unknown;
       try {
-        const called = await callTitleModel(selected, products, examples, body.preferences || { usePoeticName: true, instruction: "" }, naming.context, signal);
-        response = called.data;
-        activeModelId = called.modelId;
-        if (called.switchedFrom) {
-          warnings.push(`${called.switchedFrom.reason}，已自动切换到 ${called.modelId} 生成。`);
+        const subBatches: Row[][] = [];
+        const maxModelSubBatch = 4;
+        if (products.length <= maxModelSubBatch) {
+          subBatches.push(products);
+        } else {
+          const groupCount = Math.ceil(products.length / maxModelSubBatch);
+          const base = Math.floor(products.length / groupCount);
+          const remainder = products.length % groupCount;
+          let offset = 0;
+          for (let index = 0; index < groupCount; index++) {
+            const size = base + (index < remainder ? 1 : 0);
+            subBatches.push(products.slice(offset, offset + size));
+            offset += size;
+          }
+        }
+        const preferencesPayload = body.preferences || { usePoeticName: true, instruction: "" };
+        if (subBatches.length === 1) {
+          const called = await callTitleModel(selected, subBatches[0], examples, preferencesPayload, naming.context, signal);
+          response = called.data;
+          activeModelId = called.modelId;
+          if (called.switchedFrom) {
+            warnings.push(`${called.switchedFrom.reason}，已自动切换到 ${called.modelId} 生成。`);
+          }
+        } else {
+          // 大于 4 款时后端均分并行调用，压缩整批等待耗时，再统一汇入严格服务端命名校验
+          const calls = await Promise.all(
+            subBatches.map(chunk => callTitleModel(selected, chunk, examples, preferencesPayload, naming.context, signal)),
+          );
+          const mergedRows: unknown[] = [];
+          const seenSwitches = new Set<string>();
+          for (const called of calls) {
+            const batchRows = called.data && typeof called.data === "object" && !Array.isArray(called.data)
+              ? (called.data as Row).rows
+              : undefined;
+            if (!Array.isArray(batchRows)) {
+              fail("AI_RESPONSE_INVALID", "AI 标题格式无效，未采用此结果", 502);
+            }
+            mergedRows.push(...batchRows);
+            activeModelId = called.modelId;
+            if (called.switchedFrom) {
+              const notice = `${called.switchedFrom.reason}，已自动切换到 ${called.modelId} 生成。`;
+              if (!seenSwitches.has(notice)) {
+                seenSwitches.add(notice);
+                warnings.push(notice);
+              }
+            }
+          }
+          response = { rows: mergedRows };
         }
       }
       catch (error) {

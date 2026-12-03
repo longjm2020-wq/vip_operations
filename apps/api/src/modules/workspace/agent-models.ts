@@ -345,6 +345,46 @@ export async function agentModelCandidates() {
     defaultModel: runwareCandidates[0]?.id || defaultRunwareModelRef,
   };
 }
+function featureSupportsKind(kind: string | undefined, m: Model) {
+  return (
+    (!["vision", "vision_structured", "aigc_compile"].includes(kind || "") ||
+      m.vision) &&
+    (!["structured", "vision_structured"].includes(kind || "") || m.structured)
+  );
+}
+
+/** 根据功能场景选择默认模型（未显式固定型号时）；标题生成优先使用高速多模态型号 */
+export function defaultFeatureModel(
+  models: Model[],
+  feature: AiFeatureId,
+  connected?: ReadonlySet<string>,
+): Model | undefined {
+  const kind = aiFeatures.find((item) => item.id === feature)?.kind;
+  const eligible = (m: Model) => featureSupportsKind(kind, m);
+  if (feature === "product_titles") {
+    const fast =
+      models.find(
+        (m) =>
+          m.provider === "runware" &&
+          matchRunwareAllowedModel(m.actual)?.key === "gemini-4-hydrogen" &&
+          eligible(m) &&
+          (!connected || connected.has(m.id)),
+      ) ||
+      models.find(
+        (m) =>
+          m.provider === "runware" &&
+          matchRunwareAllowedModel(m.actual)?.key === "gemini-4-hydrogen" &&
+          eligible(m),
+      );
+    if (fast) return fast;
+  }
+  return (
+    models.find((m) => eligible(m) && (!connected || connected.has(m.id))) ||
+    models.find((m) => eligible(m)) ||
+    models[0]
+  );
+}
+
 export async function resolveAgentModel(
   ref?: string,
   feature: AiFeatureId = "assistant_chat",
@@ -359,18 +399,12 @@ export async function resolveAgentModel(
   }
   const data = await agentModelCandidates();
   const kind = aiFeatures.find((item) => item.id === feature)?.kind;
-  const supportsKind = (m: Model) =>
-    (!["vision", "vision_structured", "aigc_compile"].includes(kind || "") ||
-      m.vision) &&
-    (!["structured", "vision_structured"].includes(kind || "") || m.structured);
+  const supportsKind = (m: Model) => featureSupportsKind(kind, m);
 
   let model: Model | undefined;
   if (!ref) {
     const connected = await safeConnectedModelRefs(data.models);
-    model =
-      data.models.find((m) => supportsKind(m) && connected.has(m.id)) ||
-      data.models.find((m) => supportsKind(m)) ||
-      data.models[0];
+    model = defaultFeatureModel(data.models, feature, connected);
     if (!model) {
       fail(
         "MODEL_UNAVAILABLE",

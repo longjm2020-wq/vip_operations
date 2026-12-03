@@ -590,20 +590,31 @@ export async function executeChatWithQuotaFallback(
       let errText = "";
       if (!response.ok) {
         errText = (await response.text().catch(() => "")).slice(0, 4096);
-        const hasOptionalParams = Boolean(
-          options.responseFormat ||
-            options.reasoningEffort ||
-            candidate.reasoningEffort,
+        const hasReasoning = Boolean(
+          options.reasoningEffort || candidate.reasoningEffort,
         );
-        const hasDowngradeBudget = !deadline || deadline - Date.now() >= 3_000;
+        const hasDowngradeBudget = () => !deadline || deadline - Date.now() >= 3_000;
         if (
           (response.status === 400 || response.status === 422) &&
-          hasOptionalParams &&
-          hasDowngradeBudget
+          hasReasoning &&
+          hasDowngradeBudget()
+        ) {
+          void response.body?.cancel().catch(() => {});
+          // 优先仅剥离 reasoning_effort 而保留 json_schema 约束，避免不必要地放弃结构化校验
+          response = await invokeOnce({ omitReasoning: true });
+          if (!response.ok) {
+            errText = (await response.text().catch(() => "")).slice(0, 4096);
+          }
+        }
+        if (
+          !response.ok &&
+          (response.status === 400 || response.status === 422) &&
+          options.responseFormat &&
+          hasDowngradeBudget()
         ) {
           void response.body?.cancel().catch(() => {});
           response = await invokeOnce({
-            ...(options.responseFormat ? { format: "none" as const } : {}),
+            format: "none" as const,
             omitReasoning: true,
           });
           if (!response.ok) {

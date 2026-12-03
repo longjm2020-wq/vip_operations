@@ -25,6 +25,7 @@ import { requireAIConfiguration } from "./modules/analytics/ai.js";
 import { encryptionReady } from "./modules/analytics/secrets.js";
 import {
   agentModelCandidates,
+  defaultFeatureModel,
   type AgentInternalModel,
 } from "./modules/workspace/agent-models.js";
 import { engineConfig } from "./modules/aigc/config.js";
@@ -518,9 +519,9 @@ export async function aiModelManagement(
         });
       const automatic = feature.kind === "team";
       const followsChat = feature.id === "assistant_website";
-      const selected = catalog.models.find(
-        (model) => model.id === (row.selection || catalog.defaultModel),
-      );
+      const selected = row.selection
+        ? catalog.models.find((model) => model.id === row.selection)
+        : defaultFeatureModel(catalog.models, feature.id);
       row.model =
         !row.selection && automatic
           ? "按任务难度与输入能力自动选型"
@@ -609,9 +610,9 @@ export async function aiModelManagement(
       (feature.kind === "team" || feature.id === "assistant_website");
     const usingImageAgentai = feature.kind === "image";
     const selectedModel = !usingImageAgentai
-      ? catalog.models.find(
-          (model) => model.id === (row.selection || catalog.defaultModel),
-        )
+      ? row.selection
+        ? catalog.models.find((model) => model.id === row.selection)
+        : defaultFeatureModel(catalog.models, feature.id)
       : undefined;
     const usingRunware =
       !usingImageAgentai &&
