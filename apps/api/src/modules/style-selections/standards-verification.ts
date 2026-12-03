@@ -12,7 +12,15 @@ const inFlight = new Map<string, Promise<StandardVerification>>();
 const beijingDate = (time: number) => new Date(time + 8 * 3600000).toISOString().slice(0, 10);
 const clean = (html: string) => html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "")
   .replace(/<[^>]*>/g, " ").replace(/&nbsp;|&#160;/gi, " ").replace(/&amp;/gi, "&").replace(/\s+/g, " ").trim();
-export const normalizeStandard = (value: string) => value.replace(/[—–－]/g, "-").replace(/\s+/g, " ").trim();
+export const normalizeStandard = (value: string) =>
+  value
+    .replace(/[—–－]/g, "-")
+    .replace(/\s*\/\s*/g, "/")
+    .replace(/(\d)\s*-\s*(\d)/g, "$1-$2")
+    .replace(/^([A-Z]{2,4}(?:\/T)?)(\d)/u, "$1 $2")
+    .replace(/\s+([ABC])\s+类$/u, " $1类")
+    .replace(/\s+/g, " ")
+    .trim();
 export function standardCode(value: string, kind: "safety" | "standard") {
   const normalized = normalizeStandard(value);
   const pattern = kind === "safety" ? /^(GB \d{2,6}(?:\.\d{1,3})?-\d{4}) [ABC]类$/u : /^([A-Z]{2,4}(?:\/T)? \d{2,6}(?:\.\d{1,3})?-\d{4})$/u;
@@ -24,7 +32,9 @@ export function standardDetailUrl(html: string, code: string): string | undefine
     const tid = attribute(match[1], "tid"), id = attribute(match[1], "pid");
     if (!id || !/^[A-F0-9]{32}$/iu.test(id) || !["BV_GB", "BV_HB"].includes(tid || "")) continue;
     const displayedCode = match[2].match(/<span\b[^>]*class=["'][^"']*\ben-code\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i)?.[1];
-    if (!displayedCode || normalizeStandard(clean(displayedCode).replace(/\s*\/\s*/g, "/").replace(/(\d)\s*-\s*(\d)/g, "$1-$2")) !== code) continue;
+    if (!displayedCode) continue;
+    const normalizedDisplayed = normalizeStandard(clean(displayedCode)).replace(/\s*\.\s*/g, ".");
+    if (normalizedDisplayed !== code) continue;
     return `${origin}/${tid === "BV_HB" ? "hb/search/stdHBDetailed" : "gb/search/gbDetailed"}?id=${id}`;
   }
 }
@@ -79,10 +89,20 @@ export async function verifyStandard(value: string, kind: "safety" | "standard",
     let result: StandardVerification;
     try {
       const signal = AbortSignal.timeout(8000);
-      const search = await officialHtml(`${origin}/search/stdPage?q=${encodeURIComponent(code)}&tid=`, signal);
-      const url = standardDetailUrl(search, code);
+      const isSearchPage = (html: string) => /为您找到相关结果约|class=["'][^"']*\ben-code\b/u.test(html);
+      let search = await officialHtml(`${origin}/search/stdPage?q=${encodeURIComponent(code)}&tid=`, signal);
+      let url = standardDetailUrl(search, code);
+      const parts = code.match(/^([A-Z]{2,4})(?:\/T)? (\d{2,6}(?:\.\d{1,3})?-\d{4})$/u);
+      if (!url && parts && isSearchPage(search)) {
+        const fallbackTid = parts[1] === "GB" ? "BV_GB" : "BV_HB";
+        const fallbackQuery = parts[2].replace(/-/g, " ");
+        if (fallbackQuery !== code) {
+          search = await officialHtml(`${origin}/search/stdPage?q=${encodeURIComponent(fallbackQuery)}&tid=${fallbackTid}`, signal);
+          url = standardDetailUrl(search, code);
+        }
+      }
       result = url ? inspectStandardDetail(await officialHtml(url, signal), code, url, now)
-        : /class=["'][^"']*\ben-code\b/u.test(search)
+        : isSearchPage(search)
           ? { status: "not_found", checkedAt, message: "官方检索未核验到此完整编号；保留 AI 分析供核对，暂不允许自动填入" }
           : { status: "unavailable", checkedAt, message: "官方检索未返回可核验的条目，已保留 AI 分析；请稍后重试" };
       if (result.status === "verified" && ((kind === "safety" && !/安全|有害物质/u.test(result.source!.name)) || (kind === "standard" && /安全技术|有害物质限量|试验方法|测定|测试方法/u.test(result.source!.name))))

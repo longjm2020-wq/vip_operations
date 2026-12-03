@@ -80,7 +80,8 @@ export function SelectionStandardsAi({ rows, fields, scope, apiRequest: request,
       rows: batch.rows.map(row => ({ id: row.id, values: row.values.filter(value => value.checked && value.value).map(({ key, value }) => ({ key, value })) })).filter(row => row.values.length),
     })).filter(item => item.rows.length);
     running.current = true; stop.current = false; setBusy("apply"); setStopping(false); setError(""); setResult(""); setSaveProgress({ done: 0, total: selected.length });
-    let saved = 0;
+    let saved = 0, savedCells = 0;
+    const savedLabels = new Set<string>();
     try {
       for (const [index, item] of selected.entries()) {
         if (stop.current) break;
@@ -90,9 +91,17 @@ export function SelectionStandardsAi({ rows, fields, scope, apiRequest: request,
         const response = await request("/style-selections/ai-standards/apply", "POST", body, key);
         if (response.data?.updatedCount !== item.rows.length || !Array.isArray(response.data?.ids)) throw Error("保存结果暂时无法确认，请刷新核对；重试会复用本次保存请求");
         saved += response.data.updatedCount;
+        for (const r of item.rows) {
+          savedCells += r.values.length;
+          for (const v of r.values) {
+            const matched = fields.find(field => field.key === v.key);
+            if (matched) savedLabels.add(matched.label);
+          }
+        }
         if (!alive.current) break;
         setBatches(current => current.filter(batch => batch.planToken !== item.batch.planToken));
-        setSaveProgress({ done: index + 1, total: selected.length }); setResult(`已保存 ${saved} 款的安全类别 / 执行标准`);
+        const labelSummary = [...savedLabels].join(" / ") || "安全类别 / 执行标准";
+        setSaveProgress({ done: index + 1, total: selected.length }); setResult(`已保存 ${saved} 款的${labelSummary}（共 ${savedCells} 个单元格）`);
       }
     } catch (error) { if (alive.current) setError(`${errorLead(error)}。已成功保存的批次保留，未保存的候选可核对后重试。`); }
     finally {

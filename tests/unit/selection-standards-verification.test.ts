@@ -19,8 +19,16 @@ describe("official standard verification", () => {
     expect(standardDetailUrl(search().replace("BV_HB", "BV_GB_PLAN"), "QB/T 1615-2018")).toBeUndefined();
     expect(standardDetailUrl(search("QB/T 1615-2006"), "QB/T 1615-2018")).toBeUndefined();
     expect(standardDetailUrl(search().replace("QB/T 1615-2018", "QB</sacinfo>/<sacinfo>T</sacinfo> <sacinfo>1615-2018"), "QB/T 1615-2018")).toBe(url);
+    expect(
+      standardDetailUrl(
+        `<a href="#" tid="BV_HB" pid="${id}"><span class="en-code">FZ/T <sacinfo>81007</sacinfo>—<sacinfo>2022</sacinfo></span>&nbsp;&nbsp;单、夹服装</a>`,
+        "FZ/T 81007-2022",
+      ),
+    ).toBe(url);
     expect(standardCode("QB/T 1615—2018", "standard")).toBe("QB/T 1615-2018");
+    expect(standardCode("FZ/T81007 - 2022", "standard")).toBe("FZ/T 81007-2022");
     expect(standardCode("GB 20400-2006 B类", "safety")).toBe("GB 20400-2006");
+    expect(standardCode("GB18401-2010 C 类", "safety")).toBe("GB 18401-2010");
     expect(standardCode("https://localhost/", "standard")).toBeUndefined();
   });
   it.each([["废止", "2019-07-01"], ["即将实施", "2027-04-01"], ["现行", "2027-04-01"]])("rejects %s and future dates despite current related standards", (state, start) => {
@@ -84,5 +92,24 @@ describe("official standard verification", () => {
     // 2 hours later on the same Beijing calendar day: still served from memory cache
     expect((await verifyStandard(code, "standard", { now: date + 2 * 3600_000 })).status).toBe("verified");
     expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("falls back to slash-free number-and-year lookup when official search returns zero results for slashed standard codes", async () => {
+    const emptySearchHtml = "<html><body>国家标准检索 - 全国标准信息公共服务平台 为您找到相关结果约&nbsp;0&nbsp;个</body></html>";
+    const furSearchHtml = `<a href="#" tid="BV_HB" pid="${id}"><span class="en-code">QB/T <sacinfo>2822-2018</sacinfo></span>&nbsp;&nbsp;毛皮服装</a>`;
+    const furDetailHtml = detail("QB/T 2822-2018", "现行", "2018-09-01", "毛皮服装");
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (destination: URL) => {
+      urls.push(String(destination));
+      if (urls.length === 1) return response(emptySearchHtml);
+      if (urls.length === 2) return response(furSearchHtml);
+      return response(furDetailHtml);
+    }));
+    const verified = await verifyStandard("QB/T 2822-2018", "standard", { fresh: true, now: date });
+    expect(verified).toMatchObject({ status: "verified", source: { name: "毛皮服装", url } });
+    expect(urls).toEqual([
+      "https://std.samr.gov.cn/search/stdPage?q=QB%2FT%202822-2018&tid=",
+      "https://std.samr.gov.cn/search/stdPage?q=2822%202018&tid=BV_HB",
+      url,
+    ]);
   });
 });
