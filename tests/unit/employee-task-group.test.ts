@@ -547,4 +547,107 @@ describe("AI 员工任务执行群核心逻辑", () => {
     expect(card.title).toContain("马甲主图交付群");
     expect(card.href).toBe(okResult.href);
   });
+
+  it("纯思考耗尽输出额度（finish_reason=length 且无正文/工具）时免费扩容额度重试 1 次且总配额不多扣", async () => {
+    const writer = await seedEmployee("writing", "文案师");
+    const reviewer = await seedEmployee("review", "质检员");
+    const runId = randomUUID();
+    const lease = randomUUID();
+    const employeeContext = {
+      origin: "dispatch" as const,
+      employees: [writer, reviewer],
+      maxModelCalls: 40,
+    };
+    const input = {
+      id: runId,
+      engine: "native" as const,
+      goal: "给序缇做一张2027年新春海报规划方案",
+      groupName: "新春海报筹备群",
+      attachmentIds: [],
+      useKnowledge: false,
+      model: "engine/fixed",
+      settings: employeeTeamSettings(employeeContext),
+      employeeContext,
+      settingsVersion: 1,
+    };
+
+    await f.db!.query(
+      "INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,status,lease_id,heartbeat_at) VALUES($1,1,'hash-len-retry',$2::jsonb,'PLANNING',$3,now())",
+      [runId, JSON.stringify(input), lease],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_ids,origin,max_model_calls) VALUES($1,1,$2::uuid[],'dispatch',40)",
+      [runId, [writer.id, reviewer.id]],
+    );
+
+    // 第 1 次 plan：模拟纯思考耗尽输出额度（无正文、无工具调用、finish_reason=length）
+    f.fetch
+      .mockResolvedValueOnce(
+        Response.json({
+          id: "fixture-truncated-plan",
+          created: 1,
+          model: "gpt-6.1-sol",
+          choices: [
+            {
+              index: 0,
+              finish_reason: "length",
+              message: { role: "assistant", content: "" },
+            },
+          ],
+          usage: {
+            completion_tokens: 8192,
+            completion_tokens_details: { reasoning_tokens: 8192 },
+          },
+        }),
+      )
+      // 第 2 次 plan（自动扩容到 16384 并重试）：返回完整规划
+      .mockResolvedValueOnce(
+        jsonResponse({
+          summary: "按品牌新春主视觉输出完整文案与构图脚本。",
+          steps: [
+            {
+              id: "poster-brief",
+              title: "撰写海报主题与版式脚本",
+              memberId: employeeMemberId(writer.id),
+              instruction: "输出2027新春海报文案和主视觉规范",
+              dependencies: [],
+              difficulty: "simple",
+              deliverable: "text",
+              acceptance: ["主标语醒目且符合序缇风格"],
+            },
+          ],
+        }),
+      )
+      // 执行交付
+      .mockResolvedValueOnce(
+        jsonResponse({
+          status: "completed",
+          content: "2027序缇新春海报脚本：红金暖调、羊绒质感、新春焕新主题。",
+        }),
+      )
+      // 质检通过
+      .mockResolvedValueOnce(
+        jsonResponse({ accepted: true, review: "主视觉文案与风格完整通过。" }),
+      );
+
+    const done = await runTeamExecution(
+      authorizedCtx,
+      { id: runId, user_id: "1", input },
+      lease,
+      new AbortController().signal,
+    );
+    expect(done.status).toBe("DONE");
+
+    const maxTokensHistory = f.fetch.mock.calls.map((call) => {
+      const init = call[1] as { body?: string };
+      return JSON.parse(String(init?.body || "{}")).max_tokens;
+    });
+    expect(maxTokensHistory).toEqual([8192, 16384, 12288, 4096]);
+
+    // 扩容重试免费，不额外扣除模型调用配额：plan(1) + execute(1) + review(1) = 3
+    const task = (await listEmployeeTasks(authorizedCtx)).find(
+      (t) => t.id === runId,
+    );
+    expect(task?.modelCalls).toBe(3);
+  });
 });

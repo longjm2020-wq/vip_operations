@@ -1175,6 +1175,12 @@ function completionStats(payload: Row) {
     .map(([key, value]) => `${key}=${value}`)
     .join("，");
 }
+/** 按任务用途返回输出额度（涵盖思考模型内部 reasoning_tokens 与最终 JSON 正文） */
+function teamCompletionMaxTokens(purpose: TeamPurpose, expanded: boolean) {
+  if (purpose === "execute") return expanded ? 16384 : 12288;
+  if (purpose === "plan") return expanded ? 16384 : 8192;
+  return expanded ? 12288 : 4096;
+}
 function checkCompletionLength(payload: Row, purpose: TeamPurpose) {
   if (!isTruncatedFinishReason(payload.choices?.[0]?.finish_reason)) return;
   const counts = completionStats(payload);
@@ -1645,6 +1651,7 @@ export async function runTeamExecution(
     let disableResponseFormat = false;
     let omitToolsWhenFinal = false;
     let skipReserveOnce = false;
+    let expandedTokenBudget = false;
     // When both sources apply, allow a public lookup before any private excerpts
     // enter the conversation. Subsequent calls cannot invoke public search.
     const publicFirst = searchAllowed && notes.length > 0;
@@ -1699,10 +1706,19 @@ export async function runTeamExecution(
               },
             ]
           : messages;
-      const effort =
-        request.purpose === "execute" && request.difficulty === "complex"
+      const effort = expandedTokenBudget
+        ? model.reasoningEffort === "none"
+          ? "none"
+          : "low"
+        : request.purpose === "execute" && request.difficulty === "complex"
           ? "medium"
-          : (model.reasoningEffort || "low");
+          : request.purpose === "plan" ||
+              request.purpose === "review" ||
+              request.purpose === "knowledge"
+            ? model.reasoningEffort === "none"
+              ? "none"
+              : "low"
+            : model.reasoningEffort || "low";
       const strictSchema = sanitizeStrictJsonSchema(
         z.toJSONSchema(request.schema),
       );
@@ -1723,12 +1739,10 @@ export async function runTeamExecution(
       const modelBody = {
         model: model.actual,
         stream: false,
-        max_tokens:
-          request.purpose === "execute"
-            ? 6000
-            : request.purpose === "plan"
-              ? 2500
-              : 1800,
+        max_tokens: teamCompletionMaxTokens(
+          request.purpose,
+          expandedTokenBudget,
+        ),
         provider: { require_parameters: true, data_collection: "deny" },
         ...(model.parameters.includes("reasoning")
           ? { reasoning: { effort } }
@@ -1912,6 +1926,35 @@ export async function runTeamExecution(
       }
       if (!matchesAgentModel(model, payload.model))
         throw new TeamNeedsUser("模型服务返回了非指定型号，未继续使用该结果");
+      const truncatedMessage = payload.choices?.[0]?.message;
+      const truncatedReasoningTokens = Number(
+        payload.usage?.completion_tokens_details?.reasoning_tokens || 0,
+      );
+      const truncatedHasTools =
+        Array.isArray(truncatedMessage?.tool_calls) &&
+        truncatedMessage.tool_calls.length > 0;
+      const truncatedHasText = Boolean(
+        extractMessageText(truncatedMessage)?.trim(),
+      );
+      // 仅当纯思考耗尽输出额度（无正文、无工具调用、且尚未使用扩容额度）时，免费扩容并降思考深度重试 1 次
+      if (
+        !expandedTokenBudget &&
+        isTruncatedFinishReason(payload.choices?.[0]?.finish_reason) &&
+        !truncatedHasTools &&
+        !truncatedHasText &&
+        truncatedReasoningTokens > 0
+      ) {
+        console.warn("team_model_reasoning_truncated_retry", {
+          purpose: request.purpose,
+          model: model.actual,
+          completionTokens: payload.usage?.completion_tokens,
+          reasoningTokens: truncatedReasoningTokens,
+        });
+        expandedTokenBudget = true;
+        skipReserveOnce = true;
+        round -= 1;
+        continue;
+      }
       checkCompletionLength(payload, request.purpose);
       const message = payload.choices?.[0]?.message;
       if (!message || message.refusal)
