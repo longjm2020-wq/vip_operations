@@ -67,4 +67,22 @@ describe("official standard verification", () => {
     expect((await verifyStandard(safetyCode + " B类", "safety", { fresh: true, now: date })).status).toBe("verified");
     expect((await verifyStandard("QB/T 1615-2018 B类", "safety", { fresh: true, now: date })).status).toBe("invalid");
   });
+  it("keeps verified entries cached for the same Beijing day and deduplicates concurrent lookups of the same standard code", async () => {
+    const code = "FZ/T 81007-2022";
+    const fetcher = vi.fn(async (destination: URL) =>
+      response(destination.pathname === "/search/stdPage" ? search(code) : detail(code, "现行", "2022-10-01", "单、夹服装")),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const [first, second] = await Promise.all([
+      verifyStandard(code, "standard", { now: date }),
+      verifyStandard(code, "standard", { now: date }),
+    ]);
+    expect(first.status).toBe("verified");
+    expect(second.status).toBe("verified");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    fetcher.mockClear();
+    // 2 hours later on the same Beijing calendar day: still served from memory cache
+    expect((await verifyStandard(code, "standard", { now: date + 2 * 3600_000 })).status).toBe("verified");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
 });

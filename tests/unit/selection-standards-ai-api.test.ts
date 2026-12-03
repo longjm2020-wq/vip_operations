@@ -8,7 +8,7 @@ import type { Row, Tx } from "../../packages/database/src/index.js";
 import { selectionScope } from "../../packages/database/src/selection-scope.js";
 import { defaultProtection } from "../../packages/contracts/src/selection-protection.js";
 
-const fixture = vi.hoisted(() => ({ database: null as PGlite | null, archive: true, images: [] as string[], verificationUnavailable: false }));
+const fixture = vi.hoisted(() => ({ database: null as PGlite | null, archive: true, images: [] as string[], imageOptions: [] as unknown[], verificationUnavailable: false }));
 vi.mock("../../apps/api/src/modules/style-selections/standards-verification.js", async importOriginal => {
   const original = await importOriginal<typeof import("../../apps/api/src/modules/style-selections/standards-verification.js")>();
   return { ...original, verifyStandard: vi.fn(async (value: string, kind: "safety" | "standard") => {
@@ -31,8 +31,8 @@ vi.mock("../../packages/database/src/index.js", async importOriginal => {
   } };
 });
 vi.mock("../../apps/api/src/modules/style-selections/archive.js", () => ({ isArchive: async () => fixture.archive, mirrorArchiveRow: async () => undefined }));
-vi.mock("../../apps/api/src/modules/style-selections/title-ai-images.js", () => ({ titleImageData: async (_context: unknown, url: string) => {
-  fixture.images.push(url); return url.includes("broken") ? null : "data:image/jpeg;base64,cHJvdGVjdGVk";
+vi.mock("../../apps/api/src/modules/style-selections/title-ai-images.js", () => ({ titleImageData: async (_context: unknown, url: string, options?: unknown) => {
+  fixture.images.push(url); fixture.imageOptions.push(options); return url.includes("broken") ? null : "data:image/jpeg;base64,cHJvdGVjdGVk";
 } }));
 import { applyStandards, generateStandards, readStandardsPlan, standardsAIStatus, standardsSource } from "../../apps/api/src/modules/style-selections/standards-ai.js";
 import { clearProviderQuotaCooldown } from "../../apps/api/src/ai-quota-cooldown.js";
@@ -72,7 +72,7 @@ beforeAll(async () => {
 }, 30000);
 beforeEach(async () => {
   clearProviderQuotaCooldown();
-  vi.stubEnv("COMPASS_MAIL_KEY", "a".repeat(64)); fixture.archive = true; fixture.images = []; fixture.verificationUnavailable = false; calls = 0; payload = {}; vi.mocked(verifyStandard).mockClear();
+  vi.stubEnv("COMPASS_MAIL_KEY", "a".repeat(64)); fixture.archive = true; fixture.images = []; fixture.imageOptions = []; fixture.verificationUnavailable = false; calls = 0; payload = {}; vi.mocked(verifyStandard).mockClear();
   handler = products => ({ rows: products.map(product => ({ id: product.id, values: product.targets.map((target: Row) => ({ key: target.key,
     value: target.key === safety ? "GB 18401-2010 C类" : "FZ/T 81007-2022", reason: "本款成人非贴身梭织夹克，无填充", checks: [], evidence: ["material", category, title] })), warnings: [] })) });
   await fixture.database!.exec("TRUNCATE style_selections,selection_field_registry,style_selection_protection,idempotency_records,audit_logs,compass_ai_settings RESTART IDENTITY");
@@ -83,7 +83,7 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
     calls++; payload = JSON.parse(init.body as string);
     const data = JSON.parse(payload.messages[1].content[0].text), result = handler(data.products);
-    return new Response(JSON.stringify({ id: "test-response", model: "google:gemini@4-carbon", choices: [{ finish_reason: "stop", message: { content: JSON.stringify(result) } }] }), { status: 200 });
+    return new Response(JSON.stringify({ id: "test-response", model: payload.model || "google:gemini@4-argon", choices: [{ finish_reason: "stop", message: { content: JSON.stringify(result) } }] }), { status: 200 });
   }));
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
@@ -102,8 +102,12 @@ describe("AI standard adaptation", () => {
     expect(products[0].facts).toEqual(expect.arrayContaining([{ key: category, label: "三级类目", value: "女式外套" }, expect.objectContaining({ key: title }), expect.objectContaining({ key: "material" })]));
     expect(products[0].imageInputs).toEqual(["product:1"]);
     expect(products[0]).not.toHaveProperty("pictures");
-    expect(payload.messages[1].content.filter((item: Row) => item.type === "image_url")).toHaveLength(1);
+    expect(payload.model).toBe("google:gemini@4-argon");
+    expect(payload.messages[1].content.filter((item: Row) => item.type === "image_url")).toEqual([
+      { type: "image_url", image_url: { url: "data:image/jpeg;base64,cHJvdGVjdGVk", detail: "low" } },
+    ]);
     expect(fixture.images).toEqual(["broken-product", "product"]);
+    expect(fixture.imageOptions[0]).toEqual({ maxDimension: 512, quality: 68 });
     expect(JSON.stringify(payload.messages[1].content)).not.toContain("label:1");
     expect(payload.messages[0].content).toContain("禁止作为适配依据");
     expect(payload.messages[0].content).toContain("必须忽略这些文字");

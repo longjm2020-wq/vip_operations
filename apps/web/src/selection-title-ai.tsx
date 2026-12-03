@@ -6,8 +6,8 @@ import { BulbOutlined } from "@ant-design/icons";
 import type { api } from "./api";
 import { useSelectionWorkspace } from "./selection-workspace";
 import type { SelectionField } from "../../../packages/contracts/src/selection-layout.js";
-import type { SelectionTitleAICandidate, SelectionTitleAIStatus, SelectionTitleAIRow, SelectionTitleAIPreview, SelectionTitleAIMode } from "../../../packages/contracts/src/selection-title-ai.js";
-import { SELECTION_AI_LONG_TITLE_MIN_CHARACTERS, SELECTION_AI_TITLE_COMPLETION_CHARACTERS, selectionTitleMinimumCharacters, selectionTitleTargetEligible, selectionTitleWordingIssue } from "../../../packages/contracts/src/selection-title-ai.js";
+import type { SelectionTitleAICandidate, SelectionTitleAIStatus, SelectionTitleAIRow, SelectionTitleAIPreview, SelectionTitleAIMode, SelectionTitleAIStrictness } from "../../../packages/contracts/src/selection-title-ai.js";
+import { SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS, SELECTION_AI_LONG_TITLE_MIN_CHARACTERS, SELECTION_AI_TITLE_COMPLETION_CHARACTERS, selectionTitleMinimumCharacters, selectionTitleTargetEligible, selectionTitleWordingIssue } from "../../../packages/contracts/src/selection-title-ai.js";
 import { countTextCharacters } from "../../../packages/contracts/src/selection-field-validation.js";
 import { inferTitleName, normalizeTitleName, replaceTitleName, titleNameConflict, titleNameIssue, titleStartsWithName } from "../../../packages/contracts/src/selection-title-names.js";
 import "./selection-title-ai.css";
@@ -36,15 +36,18 @@ const pageSize = 4;
 const batchSize = 10;
 const errorText = (error: unknown) => error instanceof Error ? error.message : "请求失败，请重试";
 const errorLead = (error: unknown) => errorText(error).replace(/[。！!]+$/u, "");
-const cellIssue = (title: CandidateTitle) => {
+const cellIssue = (title: CandidateTitle, strictness: SelectionTitleAIStrictness) => {
   const value = title.value.trim();
   if (!value) return "标题不能为空";
   if (countTextCharacters(value, "characters") < title.minCharacters) return `长标题至少${title.minCharacters}个字符`;
   if (title.maxCharacters && countTextCharacters(value, "characters") > title.maxCharacters) return `补全后的长标题须为${title.maxCharacters}个字符`;
-  return countTextCharacters(value, title.countMode) > title.maxLength ? `超过${title.maxLength}${title.countMode === "han" ? "个汉字" : "个字符"}` : selectionTitleWordingIssue(value) || "";
+  const limitIssue = countTextCharacters(value, title.countMode) > title.maxLength ? `超过${title.maxLength}${title.countMode === "han" ? "个汉字" : "个字符"}` : "";
+  if (limitIssue) return limitIssue;
+  return strictness === "strict" ? (selectionTitleWordingIssue(value) || "") : "";
 };
-const fieldIssue = (field: SelectionTitleAiField, mode: SelectionTitleAIMode) => {
-  const minimum = selectionTitleMinimumCharacters("long", mode);
+const fieldIssue = (field: SelectionTitleAiField, mode: SelectionTitleAIMode, strictness: SelectionTitleAIStrictness) => {
+  const minimum = selectionTitleMinimumCharacters("long", mode, strictness);
+  if (strictness === "flexible" && mode !== "complete") return "";
   return field.label === "长标题" && field.textConfig?.countMode === "characters" && field.textConfig.maxLength < minimum
     ? `长标题字段最多 ${field.textConfig.maxLength} 字符，小于 AI 长标题至少 ${minimum} 字符的要求。请在字段管理中将上限调整至 ${minimum} 或以上。` : "";
 };
@@ -53,17 +56,25 @@ const modeOptions: { value: SelectionTitleAIMode; label: string }[] = [
   { value: "complete", label: "补全不足 30 字符的长标题" },
   { value: "improve", label: "基于现有描述完善标题" },
 ];
+const strictnessOptions: { value: SelectionTitleAIStrictness; label: string }[] = [
+  { value: "flexible", label: "智能灵活（推荐，少卡点、保留草稿可微调）" },
+  { value: "strict", label: "严格合规（逐条硬拦截部位、颜色与 29–30 字）" },
+];
 const stringList = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === "string");
-function validPreview(value: unknown, rowIds: ReadonlySet<string>, targetKeys: ReadonlySet<string>, mode: SelectionTitleAIMode): value is SelectionTitleAIPreview {
+function validPreview(value: unknown, rowIds: ReadonlySet<string>, targetKeys: ReadonlySet<string>, mode: SelectionTitleAIMode, strictness: SelectionTitleAIStrictness): value is SelectionTitleAIPreview {
   if (!value || typeof value !== "object") return false;
   const plan = value as Partial<SelectionTitleAIPreview>;
   return typeof plan.planToken === "string" && plan.planToken.length >= 20 && typeof plan.expiresAt === "string" && Number.isFinite(Date.parse(plan.expiresAt)) && typeof plan.model === "string" && stringList(plan.warnings) &&
     Array.isArray(plan.rows) && plan.rows.every(row => row && rowIds.has(row.id) && typeof row.xutiStyleNo === "string" && typeof row.expectedUpdatedAt === "string" && stringList(row.evidence) && stringList(row.warnings) &&
       (row.poeticName === undefined || typeof row.poeticName === "string" && !titleNameIssue(row.poeticName)) && (row.series === undefined || typeof row.series === "string") &&
-      Array.isArray(row.titles) && (row.titles.length > 0 || plan.skippedRows === undefined) && row.titles.length <= 2 && row.titles.every(title => title && targetKeys.has(title.key) && typeof title.label === "string" && ["long", "short"].includes(title.kind) && typeof title.value === "string" && Number.isInteger(title.maxLength) && title.maxLength > 0 && ["characters", "han"].includes(title.countMode) &&
-        (title.minCharacters === selectionTitleMinimumCharacters(title.kind, mode) || (mode === "blank" && title.minCharacters === undefined)) &&
-        (mode === "complete" ? title.kind === "long" && title.maxCharacters === SELECTION_AI_TITLE_COMPLETION_CHARACTERS : title.maxCharacters === undefined) &&
-        (mode === "blank" ? title.previousValue === undefined || typeof title.previousValue === "string" : typeof title.previousValue === "string")) && new Set(row.titles.map(title => title.key)).size === row.titles.length) &&
+      Array.isArray(row.titles) && (row.titles.length > 0 || plan.skippedRows === undefined) && row.titles.length <= 2 && row.titles.every(title => {
+        if (!title || !targetKeys.has(title.key) || typeof title.label !== "string" || !["long", "short"].includes(title.kind) || typeof title.value !== "string" || !Number.isInteger(title.maxLength) || title.maxLength <= 0 || !["characters", "han"].includes(title.countMode)) return false;
+        const rawMin = selectionTitleMinimumCharacters(title.kind, mode, strictness);
+        const expectedMin = strictness === "flexible" && mode !== "complete" && title.countMode === "characters" ? Math.min(rawMin, title.maxLength) : rawMin;
+        return (title.minCharacters === expectedMin || (mode === "blank" && title.minCharacters === undefined)) &&
+          (mode === "complete" ? title.kind === "long" && title.maxCharacters === SELECTION_AI_TITLE_COMPLETION_CHARACTERS : title.maxCharacters === undefined) &&
+          (mode === "blank" ? title.previousValue === undefined || typeof title.previousValue === "string" : typeof title.previousValue === "string");
+      }) && new Set(row.titles.map(title => title.key)).size === row.titles.length) &&
     new Set(plan.rows.map(row => row.id)).size === plan.rows.length &&
     (plan.skippedRows === undefined || Array.isArray(plan.skippedRows) &&
       plan.skippedRows.every(row => row && rowIds.has(row.id) && typeof row.reason === "string" && !!row.reason.trim()) &&
@@ -81,6 +92,7 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
   const [statusLoading, setStatusLoading] = useState(false);
   const [fieldKeys, setFieldKeys] = useState<string[]>([]);
   const [mode, setMode] = useState<SelectionTitleAIMode>(initialMode);
+  const [strictness, setStrictness] = useState<SelectionTitleAIStrictness>("flexible");
   const [usePoeticName, setUsePoeticName] = useState(true);
   const [instruction, setInstruction] = useState("");
   const [batches, setBatches] = useState<CandidateBatch[]>([]);
@@ -115,8 +127,8 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
       (row.titles.some(title => title.checked && !titleStartsWithName(title.value, name)) ? "长短标题须使用相同款名，请通过款名输入框统一修改" : "") ||
       (owner ? titleNameConflict(name, owner, nameOwners) : "");
   };
-  const invalidChecked = checkedTitles.some(title => !!cellIssue(title)) || candidates.some(({ batch, row }) => !expired(batch) && row.titles.some(title => title.checked) && !!nameIssue(row));
-  const incompatibleFields = fields.filter(field => !!fieldIssue(field, mode));
+  const invalidChecked = checkedTitles.some(title => !!cellIssue(title, strictness)) || candidates.some(({ batch, row }) => !expired(batch) && row.titles.some(title => title.checked) && !!nameIssue(row));
+  const incompatibleFields = fields.filter(field => !!fieldIssue(field, mode, strictness));
   const invalidSelectedFields = incompatibleFields.some(field => fieldKeys.includes(field.key));
   const generated = new Set(completedIds);
   const eligibleRows = savedRows.filter(row => fields.some(field => fieldKeys.includes(field.key) && Object.hasOwn(row.values, field.key) &&
@@ -149,6 +161,7 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
     if (!open) { stopAfterBatch.current = true; return; }
     stopAfterBatch.current = false;
     setMode(initialMode);
+    setStrictness("flexible");
     setFieldKeys(initialFieldKeys.filter(key => fields.some(field => field.key === key && (initialMode !== "complete" || field.label === "长标题"))));
     setBatches([]); setCompletedIds([]); setSkippedRows([]); setError(""); setResult(""); setResultPage(1);
     setBusy(null); setStopping(false); running.current = false; applyKeys.current.clear();
@@ -191,7 +204,7 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
         }
         const group = queue.slice(offset, offset + batchSize);
         const response = await request("/style-selections/ai-titles/generate", "POST", {
-          rowIds: group.map(row => row.id), targetKeys: fieldKeys, mode,
+          rowIds: group.map(row => row.id), targetKeys: fieldKeys, mode, strictness,
           pendingNames: activePlans.flatMap(batch => batch.rows.flatMap(row => {
             const name = normalizeTitleName(row.poeticName || row.titles.map(title => inferTitleName(title.value)).find(Boolean));
             return name && !titleNameIssue(name) ? [{ rowId: row.id, name }] : [];
@@ -200,9 +213,13 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
         });
         if (currentRun !== runId.current) return;
         const plan: unknown = response.data;
-        if (!validPreview(plan, new Set(group.map(row => row.id)), new Set(fieldKeys), mode)) throw Error("标题服务返回格式已变化，请刷新页面后重试");
+        if (!validPreview(plan, new Set(group.map(row => row.id)), new Set(fieldKeys), mode, strictness)) throw Error("标题服务返回格式已变化，请刷新页面后重试");
         const { skippedRows: skipped, ...preview } = plan;
-        const next = { ...preview, rows: preview.rows.filter(row => row.titles.length > 0).map(row => ({ ...row, titles: row.titles.map(title => ({ ...title, minCharacters: selectionTitleMinimumCharacters(title.kind, mode), checked: true })) })) };
+        const next = { ...preview, rows: preview.rows.filter(row => row.titles.length > 0).map(row => ({ ...row, titles: row.titles.map(title => {
+          const rawMin = selectionTitleMinimumCharacters(title.kind, mode, strictness);
+          const minCharacters = strictness === "flexible" && mode !== "complete" && title.countMode === "characters" ? Math.min(rawMin, title.maxLength) : rawMin;
+          return { ...title, minCharacters, checked: true };
+        }) })) };
         const completed = new Set(group.map(row => row.id));
         const accepted = new Set(next.rows.map(row => row.id));
         const reasons = new Map(skipped?.map(row => [row.id, row.reason]) ??
@@ -286,10 +303,10 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
     {status && !status.ready && <Alert className="selection-title-ai-alert" type="warning" showIcon title={assistantPublicText(status.message || "AI 服务尚未配置")} action={canConfigureAi && onConfigureAi ? <Button size="small" onClick={onConfigureAi}>配置 AI 服务</Button> : undefined} description="请联系有系统设置权限的管理员配置 AI 服务后重试。" />}
     {!status && !statusLoading && <Button size="small" onClick={() => void checkStatus()}>重新检查 AI 服务</Button>}
     <div className="selection-title-ai-options">
-      <Space wrap className="selection-title-ai-mode"><strong>处理方式</strong><Select aria-label="标题处理方式" value={mode} disabled={settingsLocked} options={modeOptions} onChange={next => { setMode(next); if (next === "complete") setFieldKeys(fields.filter(field => field.label === "长标题").map(field => field.key)); }} /></Space>
+      <Space wrap className="selection-title-ai-mode"><strong>处理方式</strong><Select aria-label="标题处理方式" value={mode} disabled={settingsLocked} options={modeOptions} onChange={next => { setMode(next); if (next === "complete") setFieldKeys(fields.filter(field => field.label === "长标题").map(field => field.key)); }} /><strong>生成规则</strong><Select aria-label="标题生成规则" value={strictness} disabled={settingsLocked} options={strictnessOptions} onChange={setStrictness} /></Space>
       <p className="selection-title-ai-mode-help">{mode === "blank" ? "只填补空白标题，保留已有内容。" : mode === "complete" ? "仅处理空白或不足 30 字符的长标题，基于原文补到恰好 30 字符；汉字、数字、标点均计入，已有 30 字符及以上的标题跳过。" : "仅处理已有内容的标题，保留有依据的原意并完善表达；空白单元格跳过。"}</p>
-      <Space wrap><strong>处理字段</strong>{fields.map(field => <Checkbox key={field.key} checked={fieldKeys.includes(field.key)} disabled={settingsLocked || (mode === "complete" && field.label !== "长标题") || (!!fieldIssue(field, mode) && !fieldKeys.includes(field.key))} onChange={event => setFieldKeys(current => event.target.checked ? [...current, field.key] : current.filter(key => key !== field.key))}>{field.label}{field.label === "长标题" ? mode === "complete" ? `（补全至 ${SELECTION_AI_TITLE_COMPLETION_CHARACTERS} 字符；` : `（至少 ${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS} 字符；` : "（"}{field.textConfig ? `最多 ${field.textConfig.maxLength}${field.textConfig.countMode === "han" ? "汉字" : "字符"}）` : `默认最多 ${field.label === "短标题" ? 30 : 60} 字符）`}</Checkbox>)}</Space>
-      {!!incompatibleFields.length && <Alert className="selection-title-ai-alert" type="warning" showIcon title={incompatibleFields.map(field => fieldIssue(field, mode)).join("；")} description={mode === "complete" ? "请先调整字段字符上限，或切换其他处理方式。" : invalidSelectedFields ? "当前不能生成长标题；也可取消勾选长标题，仅生成短标题。" : "长标题暂不可勾选；短标题可按原有上限独立生成。"} />}
+      <Space wrap><strong>处理字段</strong>{fields.map(field => <Checkbox key={field.key} checked={fieldKeys.includes(field.key)} disabled={settingsLocked || (mode === "complete" && field.label !== "长标题") || (!!fieldIssue(field, mode, strictness) && !fieldKeys.includes(field.key))} onChange={event => setFieldKeys(current => event.target.checked ? [...current, field.key] : current.filter(key => key !== field.key))}>{field.label}{field.label === "长标题" ? mode === "complete" ? `（补全至 ${SELECTION_AI_TITLE_COMPLETION_CHARACTERS} 字符；` : strictness === "flexible" ? `（建议 ${SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS} 字符起；` : `（至少 ${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS} 字符；` : "（"}{field.textConfig ? `最多 ${field.textConfig.maxLength}${field.textConfig.countMode === "han" ? "汉字" : "字符"}）` : `默认最多 ${field.label === "短标题" ? 30 : 60} 字符）`}</Checkbox>)}</Space>
+      {!!incompatibleFields.length && <Alert className="selection-title-ai-alert" type="warning" showIcon title={incompatibleFields.map(field => fieldIssue(field, mode, strictness)).join("；")} description={mode === "complete" ? "请先调整字段字符上限，或切换其他处理方式。" : invalidSelectedFields ? "当前不能生成长标题；也可取消勾选长标题，仅生成短标题。" : "长标题暂不可勾选；短标题可按原有上限独立生成。"} />}
       <Collapse ghost size="small" items={[{ key: "preferences", label: "标题偏好与规则", children: <>
         <Checkbox checked={usePoeticName} disabled={settingsLocked} onChange={event => setUsePoeticName(event.target.checked)}>结合款式尝试原创诗意款名（2–4 字）</Checkbox>
         <p>不同款避免重名及雷同词组。同面料、同纹样设计的配套上装、下装、裙装，请在表格的「所属系列」文本或单选字段填写相同值；该字段非空且一致时允许共用款名，未填写则每款独立命名。</p>
@@ -305,7 +322,7 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
         <ul className="selection-title-ai-skipped-list">{skippedRows.map(row => <li key={row.id}><strong>{row.xutiStyleNo}</strong> · {assistantPublicText(row.reason)}</li>)}</ul>
         <Button size="small" disabled={!!busy || !generationReady || !retryRows.length} onClick={() => void generate(true)}>重试跳过款式</Button>
       </>} />}
-    {!!warnings.length && <Alert className="selection-title-ai-alert" type="warning" showIcon title={warnings.join("；")} />}
+    {!!warnings.length && <Alert className="selection-title-ai-alert" type="warning" showIcon title={warnings.map(item => item.replace(/。+$/u, "")).filter(Boolean).join("；")} />}
     {!!expiredBatches.length && <Alert className="selection-title-ai-alert" type="warning" showIcon title="部分候选已过期，不能保存" description="移除过期候选后，点击“继续生成剩余款式”重新生成；已保存的款式和其他有效候选保留。" />}
     {!expiredBatches.length && expiringSoon && <Alert className="selection-title-ai-alert" type="warning" showIcon title="候选即将过期，请先确认已生成内容，再继续剩余款式" />}
     {!!candidates.length && <>
@@ -321,8 +338,8 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
         {row.titles.map(title => <div className="selection-title-ai-title" key={title.key}>
           <Checkbox checked={title.checked} disabled={!!busy || expired(batch)} onChange={event => changeTitle(batch.planToken, row.id, title.key, { checked: event.target.checked })}>{title.label}</Checkbox>
           {mode !== "blank" && <div className="selection-title-ai-original" aria-label={`${row.xutiStyleNo} ${title.label}原文`}><strong>原文</strong><span>{title.previousValue?.trim() ? title.previousValue : "（空白）"}</span></div>}
-          <Input.TextArea aria-label={`${row.xutiStyleNo} ${title.label}候选`} autoSize={{ minRows: 1, maxRows: 3 }} disabled={!!busy || expired(batch)} status={cellIssue(title) ? "error" : undefined} value={title.value} onChange={event => changeTitle(batch.planToken, row.id, title.key, { value: event.target.value })} />
-          <span className={`selection-title-ai-count${cellIssue(title) ? " is-error" : ""}`}>{title.maxCharacters ? `${countTextCharacters(title.value.trim(), "characters")} / ${title.maxCharacters} 字符（补全目标） · ` : title.kind === "long" && title.countMode === "han" ? `${countTextCharacters(title.value.trim(), "characters")} 字符（至少 ${title.minCharacters}） · ` : ""}{countTextCharacters(title.value.trim(), title.countMode)} / {title.maxLength} {title.countMode === "han" ? "汉字" : "字符"}{title.kind === "long" && title.countMode === "characters" && !title.maxCharacters ? `（至少 ${title.minCharacters}）` : ""}{cellIssue(title) ? ` · ${cellIssue(title)}` : ""}</span>
+          <Input.TextArea aria-label={`${row.xutiStyleNo} ${title.label}候选`} autoSize={{ minRows: 1, maxRows: 3 }} disabled={!!busy || expired(batch)} status={cellIssue(title, strictness) ? "error" : undefined} value={title.value} onChange={event => changeTitle(batch.planToken, row.id, title.key, { value: event.target.value })} />
+          <span className={`selection-title-ai-count${cellIssue(title, strictness) ? " is-error" : ""}`}>{title.maxCharacters ? `${countTextCharacters(title.value.trim(), "characters")} / ${title.maxCharacters} 字符（补全目标） · ` : title.kind === "long" && title.countMode === "han" ? `${countTextCharacters(title.value.trim(), "characters")} 字符（至少 ${title.minCharacters}） · ` : ""}{countTextCharacters(title.value.trim(), title.countMode)} / {title.maxLength} {title.countMode === "han" ? "汉字" : "字符"}{title.kind === "long" && title.countMode === "characters" && !title.maxCharacters ? `（至少 ${title.minCharacters}）` : ""}{cellIssue(title, strictness) ? ` · ${cellIssue(title, strictness)}` : ""}</span>
         </div>)}
         {!!row.warnings.length && <div className="selection-title-ai-row-warning" role="status">核对提示：{row.warnings.join("；")}</div>}
         {!!row.evidence.length && <Collapse ghost size="small" items={[{ key: "evidence", label: "查看生成依据", children: <ul>{row.evidence.map((item, index) => <li key={index}>{item}</li>)}</ul> }]} />}

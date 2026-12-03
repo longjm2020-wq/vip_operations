@@ -670,4 +670,47 @@ describe("server-authoritative AI product titles", () => {
     expect(preview.model).toBe("google:gemini@4-carbon");
     expect(providerPayload.model).toBe("google:gemini@4-carbon");
   });
+
+  it("retains and saves candidates with advisories in flexible mode instead of skipping on trim placement or shorter length", async () => {
+    const row = await style("XFW28X32233L", { [seriesKey]: "" }, "配料：水貂毛皮\n面料：100%聚酯纤维");
+    const flexLongTitle = "【水貂毛】清月轩秋冬优雅V领短款皮草外套女士百搭";
+    const flexShortTitle = "清月轩V领皮草外套";
+    providerHandler = products => ({
+      rows: products.map(product => ({
+        id: product.id,
+        poeticName: "清月轩",
+        titles: product.targets.map((target: Row) => ({
+          key: target.key,
+          value: target.kind === "long" ? flexLongTitle : flexShortTitle,
+        })),
+        evidence: ["配料含水貂毛皮"],
+        warnings: [],
+      })),
+    });
+
+    // 严格模式下会因配料部位/不足29字跳过
+    const strictPreview = await generateTitles(actor(), { ...input([String(row.id)]), strictness: "strict" });
+    expect(strictPreview.rows).toEqual([]);
+    expect(strictPreview.skippedRows).toHaveLength(1);
+
+    // 灵活模式下直接返回候选、附带温和核对提示，并且 applyTitles 允许保存入库
+    const flexPreview = await generateTitles(actor(), { ...input([String(row.id)]), strictness: "flexible" });
+    expect(flexPreview.strictness).toBe("flexible");
+    expect(flexPreview.rows).toHaveLength(1);
+    expect(flexPreview.skippedRows).toEqual([]);
+    expect(flexPreview.rows[0].warnings.some(w => w.includes("对应部位"))).toBe(true);
+
+    const saved = await applyTitles(actor(), {
+      planToken: flexPreview.planToken,
+      rows: flexPreview.rows.map(item => ({
+        id: item.id,
+        poeticName: item.poeticName,
+        titles: item.titles.map(({ key, value }) => ({ key, value })),
+      })),
+    });
+    expect(saved).toEqual({ updatedCount: 1, ids: [String(row.id)] });
+    const stored = (await read("SELECT extra_fields FROM style_selections WHERE id=$1", [row.id]))[0].extra_fields;
+    expect(stored[longKey]).toBe(flexLongTitle);
+    expect(stored[shortKey]).toBe(flexShortTitle);
+  });
 });

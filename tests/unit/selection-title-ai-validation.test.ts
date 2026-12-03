@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SelectionField } from "../../packages/contracts/src/selection-layout.js";
-import { productTitleSystemPrompt, titleLimit, titleValueIssue } from "../../apps/api/src/modules/style-selections/title-ai-validation.js";
+import { productTitleSystemPrompt, titleLimit, titleValueAdvisories, titleValueIssue } from "../../apps/api/src/modules/style-selections/title-ai-validation.js";
 import { SELECTION_AI_LONG_TITLE_MIN_CHARACTERS, selectionTitleTargetEligible, selectionTitleWordingIssue } from "../../packages/contracts/src/selection-title-ai.js";
 import { countTextCharacters } from "../../packages/contracts/src/selection-field-validation.js";
 
@@ -316,5 +316,33 @@ describe("AI product title validation", () => {
     expect(issue("庭春漾秋冬新中式提花盘扣圆领背心马甲女士外搭单品款")).toContain("长标题");
     expect(issue("【100桑蚕丝】庭春漾圆领马甲", material, short)).toContain("短标题");
     expect(issue("庭春漾秋冬新中式提花盘扣圆领背心马甲女士外搭单品款", "", short, "", false)).toContain("足够");
+  });
+
+  it("recognizes extended garment main parts, collar/hem trims, down garments, and non-color words even in strict mode", () => {
+    expect(issue("【100桑蚕丝】庭春漾秋冬新中式提花盘扣圆领背心马甲女士外搭单品款", "大身：100%桑蚕丝\n里料：100%聚酯纤维")).toBeNull();
+    expect(issue("【100桑蚕丝】庭春漾秋冬新中式提花盘扣圆领背心马甲女士外搭单品款", "衣身：100%桑蚕丝")).toBeNull();
+    expect(issue("【100水貂毛】庭春漾秋冬皮毛一体翻领女士短款皮草外套单品款", "毛皮：100%水貂毛")).toBeNull();
+    expect(issue("【水貂毛翻领100桑蚕丝】庭春漾秋冬新中式盘扣背心马甲女士单品", "面料：100%桑蚕丝\n毛领：水貂毛皮")).toBeNull();
+    expect(issue("【含鹅绒】秋冬季新中式花卉翻领长袖女士短款加厚羽绒轻奢潮款", "填充物：白鹅绒（绒子含量90%）\n小部分填充物：100%聚酯纤维")).toBeNull();
+    expect(selectionTitleWordingIssue("【100桑蚕丝】常青白领优雅圆领外套")).toBeNull();
+  });
+
+  it("relaxes non-critical bottlenecks in flexible mode with advisories while still blocking false claims and limits", () => {
+    const flexLong = { ...long, textConfig: { maxLength: 30, countMode: "characters" as const } };
+    const flexOpts = { mode: "blank" as const, strictness: "flexible" as const };
+    // 1. 配料部位词不再硬拦截，转为核对提示
+    const trimTitle = "【水貂毛】轻奢气质长袖短款皮草外套日常通勤百搭款式";
+    expect(titleValueIssue(flexLong, trimTitle, "配料：水貂毛皮\n面料：100%聚酯纤维", "三级类目：皮草外套", true, flexOpts)).toBeNull();
+    expect(titleValueAdvisories(flexLong, trimTitle, "配料：水貂毛皮\n面料：100%聚酯纤维", "三级类目：皮草外套", true).some(n => n.includes("对应部位"))).toBe(true);
+    // 2. 18-28 字、无【】、保暖与颜色字在灵活模式下放行并提示
+    const cozyTitle = "清月轩秋冬保暖白色翻领女士通勤外套日常百搭穿搭单品";
+    expect(titleValueIssue(flexLong, cozyTitle, "", "三级类目：外套", false, flexOpts)).toBeNull();
+    expect(titleValueAdvisories(flexLong, cozyTitle, "", "三级类目：外套", false).length).toBeGreaterThan(0);
+    // 3. 底线红线依然硬拦截：违禁词、已知 IP、虚构成分、错误比例、超上限与少于18字
+    expect(titleValueIssue(flexLong, "【全网第一】清月轩秋冬优雅短款外套女士百搭外搭单品", "", "", false, flexOpts)).toContain("不允许使用");
+    expect(titleValueIssue(flexLong, "【100桑蚕丝】清月轩香奈儿风格圆领短款马甲女外套单品", "面料：100%桑蚕丝", "", false, flexOpts)).toContain("品牌名称");
+    expect(titleValueIssue(flexLong, "【100山羊绒】清月轩秋冬优雅圆领短款外套女士百搭单品", "面料：100%聚酯纤维", "", false, flexOpts)).toContain("成分依据");
+    expect(titleValueIssue(flexLong, "【100桑蚕丝】清月轩", "面料：100%桑蚕丝", "", false, flexOpts)).toContain("至少需要18个字符");
+    expect(titleValueIssue(flexLong, "【100桑蚕丝】".padEnd(32, "款"), "面料：100%桑蚕丝", "", false, flexOpts)).toContain("超过30个字符");
   });
 });

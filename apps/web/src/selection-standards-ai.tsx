@@ -31,6 +31,7 @@ export function SelectionStandardsAi({ rows, fields, scope, apiRequest: request,
   const [now, setNow] = useState(Date.now());
   const [page, setPage] = useState(1);
   const [saveProgress, setSaveProgress] = useState({ done: 0, total: 0 });
+  const [activeBatchSize, setActiveBatchSize] = useState(0);
   const alive = useRef(true), running = useRef(false), stop = useRef(false);
   const applyKeys = useRef(new Map<string, { payload: string; key: string }>());
   const eligible = rows.filter(row => keys.some(key => Object.hasOwn(row.values, key) && standardsTargetEligible(mode, row.values[key])));
@@ -41,7 +42,7 @@ export function SelectionStandardsAi({ rows, fields, scope, apiRequest: request,
   const checkedCount = candidates.filter(({ batch }) => !expired(batch)).reduce((sum, { row }) => sum + row.values.filter(value => value.checked && value.value).length, 0);
   const proposedCount = candidates.reduce((sum, { row }) => sum + row.values.filter(value => value.value).length, 0);
   const pendingCount = candidates.reduce((sum, { row }) => sum + row.values.filter(value => !value.value).length, 0);
-  const warnings = [...new Set(batches.flatMap(batch => batch.warnings))];
+  const warnings = [...new Set(batches.flatMap(batch => batch.warnings).map(item => item.replace(/[。；;]+$/u, "").trim()).filter(Boolean))];
   const checkStatus = async () => {
     setStatusLoading(true);
     try {
@@ -61,6 +62,7 @@ export function SelectionStandardsAi({ rows, fields, scope, apiRequest: request,
       for (let offset = 0; offset < queue.length && !stop.current; offset += 5) {
         if (plans.some(batch => batch.rows.length && Date.parse(batch.expiresAt) - Date.now() <= 3 * 60000)) throw Error("候选即将过期，请先确认已生成的内容，再继续剩余款式");
         const group = queue.slice(offset, offset + 5);
+        setActiveBatchSize(group.length);
         const response = await request("/style-selections/ai-standards/generate", "POST", { rowIds: group.map(row => row.id), targetKeys: keys, mode });
         if (!alive.current) return;
         const parsed = selectionStandardsAIPreviewSchema.safeParse(response.data);
@@ -70,7 +72,7 @@ export function SelectionStandardsAi({ rows, fields, scope, apiRequest: request,
         plans.push(batch); setBatches(current => [...current, batch]); setCompleted(current => [...current, ...group.map(row => row.id)]); setNow(Date.now());
       }
     } catch (error) { if (alive.current) setError(`${errorLead(error)}。已生成的候选保留。`); }
-    finally { running.current = false; if (alive.current) { setBusy(null); setStopping(false); } }
+    finally { running.current = false; if (alive.current) { setBusy(null); setStopping(false); setActiveBatchSize(0); } }
   };
   const apply = async () => {
     if (running.current || !checkedCount) return;
@@ -125,7 +127,7 @@ export function SelectionStandardsAi({ rows, fields, scope, apiRequest: request,
     {mode === "replace" && <p>逐格对照原值；只有勾选的建议值会在确认后替换，相同值默认不勾选。</p>}
     {status && !status.ready && <Alert type="warning" showIcon title={assistantPublicText(status.message)} />}
     {!statusLoading && !status?.ready && <Button onClick={() => void checkStatus()}>重新检查 AI 服务</Button>}
-    {busy && <div role="status"><p>{busy === "generate" ? "正在适配款式" : "正在保存批次"} · {progress.done} / {progress.total}</p><Progress percent={progress.total ? Math.round(progress.done / progress.total * 100) : 0} size="small" /></div>}
+    {busy && <div role="status"><p>{busy === "generate" ? `正在适配款式 · ${progress.done} / ${progress.total}${activeBatchSize ? `（当前批次 ${activeBatchSize} 款分析中…）` : ""}` : `正在保存批次 · ${progress.done} / ${progress.total}`}</p><Progress percent={progress.total ? Math.round(progress.done / progress.total * 100) : 0} status="active" size="small" /></div>}
     {error && <Alert type="error" showIcon title={error} />}{result && <Alert type="success" showIcon title={result} />}
     {!!warnings.length && <Alert type="warning" showIcon title={warnings.join("；")} />}
     {!!expiredBatches.length && <Alert type="warning" title="部分候选已过期，请移除后重新适配" />}

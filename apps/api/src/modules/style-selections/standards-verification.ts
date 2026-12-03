@@ -8,6 +8,7 @@ export type StandardVerification = {
 };
 const origin = "https://std.samr.gov.cn";
 const cache = new Map<string, { until: number; result: StandardVerification }>();
+const inFlight = new Map<string, Promise<StandardVerification>>();
 const beijingDate = (time: number) => new Date(time + 8 * 3600000).toISOString().slice(0, 10);
 const clean = (html: string) => html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, "")
   .replace(/<[^>]*>/g, " ").replace(/&nbsp;|&#160;/gi, " ").replace(/&amp;/gi, "&").replace(/\s+/g, " ").trim();
@@ -70,21 +71,32 @@ export async function verifyStandard(value: string, kind: "safety" | "standard",
   if (!code) return { status: "invalid", checkedAt, message: "AI 候选编号或安全类别格式不规范，未通过标准核验" };
   const key = `${kind}:${code}`, cached = cache.get(key);
   if (!options.fresh && cached && cached.until > now && beijingDate(Date.parse(cached.result.checkedAt)) === beijingDate(now)) return cached.result;
-  let result: StandardVerification;
-  try {
-    const signal = AbortSignal.timeout(15000);
-    const search = await officialHtml(`${origin}/search/stdPage?q=${encodeURIComponent(code)}&tid=`, signal);
-    const url = standardDetailUrl(search, code);
-    result = url ? inspectStandardDetail(await officialHtml(url, signal), code, url, now)
-      : /class=["'][^"']*\ben-code\b/u.test(search)
-        ? { status: "not_found", checkedAt, message: "官方检索未核验到此完整编号；保留 AI 分析供核对，暂不允许自动填入" }
-        : { status: "unavailable", checkedAt, message: "官方检索未返回可核验的条目，已保留 AI 分析；请稍后重试" };
-    if (result.status === "verified" && ((kind === "safety" && !/安全|有害物质/u.test(result.source!.name)) || (kind === "standard" && /安全技术|有害物质限量|试验方法|测定|测试方法/u.test(result.source!.name))))
-      result = { ...result, status: "invalid", message: "此标准的用途与目标字段不符，不能作为该字段的适配结果" };
-  } catch {
-    result = { status: "unavailable", checkedAt, message: "官方标准核验服务暂不可用，已保留 AI 分析；请稍后重新适配，无需补填商品资料" };
+  if (!options.fresh) {
+    const existing = inFlight.get(key);
+    if (existing) return existing;
   }
-  if (cache.size >= 250) cache.delete(cache.keys().next().value!);
-  cache.set(key, { until: now + (result.status === "verified" ? 10 * 60000 : 30000), result });
-  return result;
+  const lookup = async (): Promise<StandardVerification> => {
+    let result: StandardVerification;
+    try {
+      const signal = AbortSignal.timeout(8000);
+      const search = await officialHtml(`${origin}/search/stdPage?q=${encodeURIComponent(code)}&tid=`, signal);
+      const url = standardDetailUrl(search, code);
+      result = url ? inspectStandardDetail(await officialHtml(url, signal), code, url, now)
+        : /class=["'][^"']*\ben-code\b/u.test(search)
+          ? { status: "not_found", checkedAt, message: "官方检索未核验到此完整编号；保留 AI 分析供核对，暂不允许自动填入" }
+          : { status: "unavailable", checkedAt, message: "官方检索未返回可核验的条目，已保留 AI 分析；请稍后重试" };
+      if (result.status === "verified" && ((kind === "safety" && !/安全|有害物质/u.test(result.source!.name)) || (kind === "standard" && /安全技术|有害物质限量|试验方法|测定|测试方法/u.test(result.source!.name))))
+        result = { ...result, status: "invalid", message: "此标准的用途与目标字段不符，不能作为该字段的适配结果" };
+    } catch {
+      result = { status: "unavailable", checkedAt, message: "官方标准核验服务暂不可用，已保留 AI 分析；请稍后重新适配，无需补填商品资料" };
+    }
+    if (cache.size >= 250) cache.delete(cache.keys().next().value!);
+    const ttlMs = result.status === "unavailable" ? 60_000 : 12 * 3600_000;
+    cache.set(key, { until: now + ttlMs, result });
+    return result;
+  };
+  if (options.fresh) return lookup();
+  const promise = lookup().finally(() => { inFlight.delete(key); });
+  inFlight.set(key, promise);
+  return promise;
 }

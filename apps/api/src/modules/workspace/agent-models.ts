@@ -353,7 +353,7 @@ function featureSupportsKind(kind: string | undefined, m: Model) {
   );
 }
 
-/** 根据功能场景选择默认模型（未显式固定型号时）；标题生成优先使用高速多模态型号 */
+/** 根据功能场景选择默认模型（未显式固定型号时）；标题生成与执行标准适配优先使用高速多模态型号 */
 export function defaultFeatureModel(
   models: Model[],
   feature: AiFeatureId,
@@ -361,7 +361,7 @@ export function defaultFeatureModel(
 ): Model | undefined {
   const kind = aiFeatures.find((item) => item.id === feature)?.kind;
   const eligible = (m: Model) => featureSupportsKind(kind, m);
-  if (feature === "product_titles") {
+  if (feature === "product_titles" || feature === "product_standards") {
     const fast =
       models.find(
         (m) =>

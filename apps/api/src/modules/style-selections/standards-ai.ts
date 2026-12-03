@@ -4,6 +4,7 @@ import {
   extractMessageText,
   isCompleteFinishReason,
   isRefusalFinishReason,
+  isTruncatedFinishReason,
 } from "../../ai-chat-response.js";
 import { executeChatWithQuotaFallback, hasAnyReadyChatChannel, matchesRoutedModel } from "../../ai-quota-router.js";
 import { parseJsonContent } from "../../ai-quota-cooldown.js";
@@ -115,10 +116,14 @@ const responseSchema = z.object({ rows: z.array(z.object({
   id: z.string(), values: z.array(z.object({ key: z.string(), value: z.string().trim().max(100), reason: z.string().trim().min(1).max(600), checks: z.array(z.string().trim().min(1).max(300)).max(6), evidence: z.array(z.string().max(100)).max(10) }).strict()).max(2),
   warnings: z.array(z.string().max(600)).max(6),
 }).strict()).max(5) }).strict();
+function normalizeStandardsPayload(raw: unknown): unknown {
+  if (Array.isArray(raw)) return { rows: raw };
+  return raw;
+}
 async function callModel(selected: AgentInternalModel, products: Row[], signal?: AbortSignal) {
   const content: Row[] = [{ type: "text", text: JSON.stringify({ asOf: new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
     products: products.map(({ pictures, ...product }) => ({ ...product, imageInputs: pictures.map((image: Row) => image.id) })) }) }];
-  for (const product of products) for (const image of product.pictures) content.push({ type: "text", text: `本款ID ${product.id}，图片依据 ${image.id}（商品图）` }, { type: "image_url", image_url: { url: image.data, detail: "high" } });
+  for (const product of products) for (const image of product.pictures) content.push({ type: "text", text: `本款ID ${product.id}，图片依据 ${image.id}（商品图）` }, { type: "image_url", image_url: { url: image.data, detail: "low" } });
   const needsVision = products.some(product => Array.isArray(product.pictures) && product.pictures.length > 0);
   const routed = await executeChatWithQuotaFallback({
     feature: "product_standards",
@@ -126,8 +131,8 @@ async function callModel(selected: AgentInternalModel, products: Row[], signal?:
     needsVision,
     needsStructured: true,
     reasoningEffort: "low",
-    maxTokens: 7000,
-    timeoutMs: 90000,
+    maxTokens: 4096,
+    timeoutMs: 50000,
     totalBudgetMs: 180000,
     maxAttempts: 4,
     signal,
@@ -149,18 +154,22 @@ async function callModel(selected: AgentInternalModel, products: Row[], signal?:
       if (
         !matchesRoutedModel(candidate, payload.model) ||
         text === null ||
-        !isCompleteFinishReason(choice?.finish_reason, Boolean(text.trim())) ||
         choice?.message?.refusal ||
         isRefusalFinishReason(choice?.finish_reason)
       ) {
         return false;
       }
-      const parsed = extractJsonObject(text) ?? parseJsonContent(text);
+      const complete = isCompleteFinishReason(choice?.finish_reason, Boolean(text.trim()));
+      if (!complete && !isTruncatedFinishReason(choice?.finish_reason)) {
+        return false;
+      }
+      const parsed = normalizeStandardsPayload(extractJsonObject(text) ?? parseJsonContent(text));
       return Boolean(
         parsed &&
         typeof parsed === "object" &&
         !Array.isArray(parsed) &&
-        Array.isArray((parsed as Row).rows),
+        Array.isArray((parsed as Row).rows) &&
+        (complete || (parsed as { rows: unknown[] }).rows.length === products.length),
       );
     },
   });
@@ -169,11 +178,12 @@ async function callModel(selected: AgentInternalModel, products: Row[], signal?:
   if (
     !matchesRoutedModel(routed.candidate, routed.payload.model) ||
     msgText === null ||
-    !isCompleteFinishReason(choice?.finish_reason, Boolean(msgText.trim())) ||
+    (!isCompleteFinishReason(choice?.finish_reason, Boolean(msgText.trim())) &&
+      !isTruncatedFinishReason(choice?.finish_reason)) ||
     choice?.message?.refusal ||
     isRefusalFinishReason(choice?.finish_reason)
   ) fail("AI_RESPONSE_INVALID", "AI 返回不完整，未采用此结果", 502);
-  const result = extractJsonObject(msgText) ?? parseJsonContent(msgText);
+  const result = normalizeStandardsPayload(extractJsonObject(msgText) ?? parseJsonContent(msgText));
   if (!result) fail("AI_RESPONSE_INVALID", "AI 适配格式错误", 502);
   const parsed = responseSchema.safeParse(result);
   if (!parsed.success || parsed.data.rows.length !== products.length || new Set(parsed.data.rows.map(row => row.id)).size !== products.length) fail("AI_RESPONSE_INVALID", "AI 返回款式不完整或重复", 502);
@@ -202,7 +212,7 @@ export async function generateStandards(c: Context, input: unknown, signal?: Abo
       if (targets.length) products.push({ id: String(row.id), xutiStyleNo: row.xutiStyleNo, facts: standardsSource(row, initial.fields).facts,
         targets: targets.map(field => ({ key: field.key, label: field.label, previousValue: String(cell(row, field.key) ?? "") })), pictures: [], inputWarnings: [] });
     }
-    const deadline = Date.now() + 25000, cache = new Map<string, Promise<string | null>>(); let cursor = 0;
+    const deadline = Date.now() + 15000, cache = new Map<string, Promise<string | null>>(); let cursor = 0;
     const readImages = async () => {
       while (cursor < products.length && !signal?.aborted) {
         const product = products[cursor++], source = initial.projected.find(row => String(row.id) === product.id)!;
@@ -210,14 +220,17 @@ export async function generateStandards(c: Context, input: unknown, signal?: Abo
         for (const image of candidates.slice(0, 6)) {
           if (signal?.aborted || Date.now() >= deadline || product.pictures.length >= 2) break;
           let pending = cache.get(image.url);
-          if (!pending) { pending = titleImageData(c, image.url).catch(() => null); cache.set(image.url, pending); }
+          if (!pending) {
+            pending = titleImageData(c, image.url, { maxDimension: 512, quality: 68 }).catch(() => null);
+            cache.set(image.url, pending);
+          }
           const data = await pending;
           if (data) product.pictures.push({ id: `product:${product.pictures.length + 1}`, data });
         }
         if (!product.pictures.length) product.inputWarnings.push("本次未读取到商品图片，仅使用其他可读资料");
       }
     };
-    const imageWorkers = Math.min(4, Math.max(1, products.length));
+    const imageWorkers = Math.min(5, Math.max(1, products.length));
     await Promise.all(Array.from({ length: imageWorkers }, () => readImages()));
     if (signal?.aborted) fail("REQUEST_ABORTED", "请求已取消", 499);
     const unchanged = async () => {
@@ -258,7 +271,8 @@ export async function generateStandards(c: Context, input: unknown, signal?: Abo
         verified.set(key, await verifyStandard(proposal.value, proposal.kind));
       }
     };
-    await Promise.all([verifyNext(), verifyNext(), verifyNext()]);
+    const verifyWorkers = Math.min(6, Math.max(1, proposals.length));
+    await Promise.all(Array.from({ length: verifyWorkers }, () => verifyNext()));
     const result: SelectionStandardsAIPreview["rows"] = products.map(product => {
       const candidate = generated.find(row => row.id === product.id);
       const outsideScope = product.facts.some((fact: Fact) => /^(?:三级类目|三级分类|品类|商品类目|适用年龄|适用人群)$/u.test(fact.label) && /婴幼儿|婴儿|幼儿|儿童|童装|小童|中童|大童|防护服|消防服|防弹/u.test(fact.value));
