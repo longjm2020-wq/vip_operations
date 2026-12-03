@@ -208,7 +208,7 @@ export function AssistantEmployeeBoard({
       <div className="employee-board-toolbar">
         <div className="employee-board-toolbar-row">
           <div className="employee-board-title">
-            <strong>AI 员工与小序派单看板</strong>
+            <strong>任务状态总览</strong>
             <small>共 {summary.total} 项任务</small>
           </div>
           <div className="employee-board-actions">
@@ -218,7 +218,7 @@ export function AssistantEmployeeBoard({
               type="primary"
               onClick={onDispatchNew}
             >
-              新建派单
+              新建群
             </Button>
             <Button
               size="small"
@@ -388,7 +388,7 @@ export function AssistantEmployeeBoard({
                           <span
                             className={`employee-board-origin origin-${task.origin}`}
                           >
-                            {task.origin === "dispatch" ? "小序派单" : "直接交办"}
+                            {task.origin === "dispatch" ? "执行群" : "直接交办"}
                           </span>
                           <Tag color={taskTagColor(task)}>
                             {taskStatusText(task)}
@@ -540,7 +540,7 @@ export function AssistantEmployeeBoard({
                 {taskStatusText(detailTask)}
               </Tag>
               <span>
-                来源：{detailTask.origin === "dispatch" ? "小序派单" : "直接交办"}
+                来源：{detailTask.origin === "dispatch" ? "执行群" : "直接交办"}
               </span>
               <span>
                 模型调用：{detailTask.modelCalls}/{detailTask.maxModelCalls}

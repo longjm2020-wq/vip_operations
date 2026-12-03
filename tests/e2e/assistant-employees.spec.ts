@@ -822,15 +822,16 @@ test("紧凑员工栏保留切换、配置返回与新增，长称呼在手机�
   await expect(
     panel.getByRole("textbox", { name: "交办员工任务" }),
   ).toHaveValue("");
-  await chooseEmployee("小序派单");
+  await chooseEmployee("任务执行群");
   await heading.getByRole("button", { name: "员工管理", exact: true }).click();
   await expect(
     panel.getByRole("button", { name: "配齐岗位技能", exact: true }),
   ).toBeVisible();
   await heading
-    .getByRole("button", { name: "返回小序派单", exact: true })
+    .getByRole("button", { name: "返回任务执行群", exact: true })
     .click();
-  await expect(panel.getByRole("combobox", { name: "协作员工" })).toBeVisible();
+  await panel.getByRole("button", { name: "新建群" }).click();
+  await expect(panel.getByRole("combobox", { name: "指定入群员工" })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(rail).toBeHidden();
   await chooseEmployee(longName);
@@ -870,10 +871,10 @@ test("紧凑员工栏保留切换、配置返回与新增，长称呼在手机�
   await heading.getByRole("button", { name: "新建员工", exact: true }).click();
   await expect(panel.getByRole("textbox", { name: "员工称呼" })).toBeVisible();
   await heading
-    .getByRole("button", { name: "返回小序派单", exact: true })
+    .getByRole("button", { name: "返回任务执行群", exact: true })
     .click();
   await expect(
-    panel.getByRole("textbox", { name: "交办员工任务" }),
+    panel.getByRole("button", { name: "收起新建" }),
   ).toBeVisible();
   expect(f.employees).toHaveLength(2);
   expect(f.submissions).toHaveLength(0);
@@ -1144,17 +1145,16 @@ test("小序派单独立提交，员工网格整齐展示，右栏不展示普�
     .getByRole("button", { name: "关闭浏览器面板", exact: true })
     .click();
 
-  await page.getByRole("button", { name: "小序派单", exact: true }).click();
+  await page.getByRole("button", { name: "执行群", exact: true }).click();
   await expect(page.locator(".workspace-execution-controls")).not.toBeVisible();
+  await page.getByRole("button", { name: "新建群" }).click();
   await page
-    .getByRole("textbox", { name: "交办员工任务" })
+    .getByRole("textbox", { name: "执行群任务描述" })
     .fill("根据商品素材修图，通过验收后制作视频");
-  await page.getByRole("button", { name: "发送员工任务", exact: true }).click();
+  await page.getByRole("button", { name: "自动建群并开工" }).click();
   expect(f.submissions[0].employeeId).toBeUndefined();
   await expect(
-    page.getByRole("article", {
-      name: "员工任务：根据商品素材修图，通过验收后制作视频",
-    }),
+    page.getByRole("button", { name: "返回执行群列表" }),
   ).toBeVisible();
   await page.screenshot({ path: ".local/employees-dispatch.png" });
 });
@@ -1198,9 +1198,10 @@ test("120 位在职员工可分页查找和派单，工作台场景保留 18 个
     panel.getByRole("textbox", { name: "交办员工任务" }),
   ).toHaveAttribute("placeholder", "交给员工119的任务…");
   await switcher.click();
-  await switcher.fill("小序派单");
-  await popup.getByText("小序派单", { exact: true }).click();
-  const dispatch = panel.getByRole("combobox", { name: "协作员工" });
+  await switcher.fill("任务执行群");
+  await popup.getByText("任务执行群", { exact: true }).click();
+  await panel.getByRole("button", { name: "新建群" }).click();
+  const dispatch = panel.getByRole("combobox", { name: "指定入群员工" });
   await dispatch.click();
   await dispatch.fill("员工120");
   await popup.getByText("员工120", { exact: true }).click();
@@ -1213,15 +1214,15 @@ test("120 位在职员工可分页查找和派单，工作台场景保留 18 个
     )
     .toBe(true);
   await panel
-    .getByRole("textbox", { name: "交办员工任务" })
+    .getByRole("textbox", { name: "执行群任务描述" })
     .fill("请指定员工处理商品图片");
-  await panel.getByRole("button", { name: "发送员工任务" }).click();
+  await panel.getByRole("button", { name: "自动建群并开工" }).click();
   await expect
     .poll(() => f.submissions[0]?.employeeIds)
     .toEqual([f.employees[119].id]);
 });
 
-test("150 个未结束任务可筛选分页定位并停止最早的一项", async ({ page }) => {
+test("150 个未结束任务可筛选定位并停止最早的一项", async ({ page }) => {
   const f = await setup(page);
   const now = new Date().toISOString();
   f.tasks.push(
@@ -1249,34 +1250,13 @@ test("150 个未结束任务可筛选分页定位并停止最早的一项", asyn
     })),
   );
   await page.goto("/my-workspace");
-  await page.getByRole("button", { name: "小序派单", exact: true }).click();
+  await page.getByRole("button", { name: "执行群", exact: true }).click();
   const panel = page.getByRole("region", { name: "AI 员工工作台" });
-  await expect(panel.getByRole("article", { name: /员工任务：/ })).toHaveCount(
-    30,
-  );
-  await expect(
-    panel.getByRole("article", {
-      name: "员工任务：已结束任务 30",
-      exact: true,
-    }),
-  ).toBeVisible();
-  await panel.getByRole("checkbox", { name: "仅未结束（150）" }).check();
-  await expect(
-    panel.getByRole("article", { name: /员工任务：已结束任务/ }),
-  ).toHaveCount(0);
-  const pager = panel.getByRole("group", { name: "员工任务分页" });
-  await expect(pager).toContainText("1 / 5");
-  const next = pager.getByRole("button", { name: "下一页" });
-  for (let pageNumber = 2; pageNumber <= 5; pageNumber++) {
-    await next.click();
-    await expect(pager).toContainText(`${pageNumber} / 5`);
-  }
-  const oldest = panel.getByRole("article", {
-    name: "员工任务：未结束任务 1",
-    exact: true,
-  });
-  await oldest.getByRole("button", { name: "停止任务" }).click();
-  await expect(oldest).toHaveCount(0);
+  await expect(panel.locator(".task-group-card")).toHaveCount(180);
+  await panel.getByText("进行中 (150)").click();
+  await expect(panel.locator(".task-group-card")).toHaveCount(150);
+  await panel.getByText("未结束任务 1").click();
+  await panel.getByRole("button", { name: "停止任务" }).click();
   expect(f.controls).toEqual(["stop"]);
   expect(f.tasks.at(-1)?.status).toBe("CANCELED");
 });

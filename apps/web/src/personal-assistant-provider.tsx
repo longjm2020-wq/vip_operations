@@ -1082,6 +1082,63 @@ export function PersonalAssistantProvider({
       return;
     }
     const requestId = crypto.randomUUID();
+    const epoch = desktopSetupLifecycle.current.epoch;
+    const isCurrent = () =>
+      desktopSetupLifecycle.current.mounted &&
+      desktopSetupLifecycle.current.epoch === epoch &&
+      currentOwner.current === user.id;
+    if (docked && draftOverride?.mode === "employees") {
+      const goalText = value.trim();
+      if (goalText.length < 2) {
+        setError("请至少输入 2 个字描述需要团队协作的任务目标");
+        return;
+      }
+      const attachmentIds = agent.attachments.map((f) => f.id);
+      activeSend.current = requestId;
+      setSending(true);
+      setError("");
+      voice.stop();
+      speech.stop();
+      try {
+        const res = await api(
+          "/my-workspace/assistant/employees/tasks",
+          "POST",
+          {
+            id: requestId,
+            goal: goalText,
+            employeeIds: [],
+            attachmentIds,
+          },
+          requestId,
+        );
+        const createdId = (res.data as { id?: string } | undefined)?.id;
+        setText((current) => (current.trim() === goalText ? "" : current));
+        setDraftOverride(undefined);
+        stagedPagePrefix.current = undefined;
+        setAgent((previous) => ({
+          ...previous,
+          attachments: previous.attachments.filter(
+            (file) => !attachmentIds.includes(file.id),
+          ),
+        }));
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["employee-tasks", user.id] }),
+          queryClient.invalidateQueries({ queryKey: ["assistant-employees", user.id] }),
+        ]);
+        if (createdId) {
+          setSelectedEmployee(`group:${createdId}`);
+          setSection("employees");
+          if (!docked) setOpen(true);
+        }
+        message.success("已自动拉群开工");
+      } catch (e) {
+        if (isCurrent()) setError((e as Error).message);
+      } finally {
+        if (activeSend.current === requestId) activeSend.current = "";
+        setSending(false);
+      }
+      return;
+    }
     if (!data) return;
     const publicSearch = shouldSearch(value);
     const execution = docked && !publicSearch ? resolveDraft(value) : undefined;
@@ -1118,11 +1175,6 @@ export function PersonalAssistantProvider({
     voice.stop();
     speech.stop();
     if (voiceReply && voiceStatus.data?.ready) speech.prepare();
-    const epoch = desktopSetupLifecycle.current.epoch;
-    const isCurrent = () =>
-      desktopSetupLifecycle.current.mounted &&
-      desktopSetupLifecycle.current.epoch === epoch &&
-      currentOwner.current === user.id;
     try {
       if (
         draftStart.current && draftStart.current.anchor !== anchorRequest && (
@@ -1315,6 +1367,30 @@ export function PersonalAssistantProvider({
         setSection("desktop");
       }
       if (conversationIdle && latest?.role === "assistant") {
+        const matchedGroupHref = latest.evidence
+          ?.find(
+            (item) =>
+              item.ok !== false &&
+              typeof item.href === "string" &&
+              /[?&]group=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(
+                item.href,
+              ),
+          )
+          ?.href;
+        const groupIdMatch = matchedGroupHref?.match(
+          /[?&]group=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
+        );
+        if (groupIdMatch?.[1]) {
+          void queryClient.invalidateQueries({
+            queryKey: ["employee-tasks", user.id],
+          });
+          void queryClient.invalidateQueries({
+            queryKey: ["assistant-employees", user.id],
+          });
+          setSelectedEmployee(`group:${groupIdMatch[1]}`);
+          setSection("employees");
+          if (!docked) setOpen(true);
+        }
         const tool = available.find((entry) => entry.id === latest.navigation);
         if (tool) {
           navigate(tool.path);
@@ -1762,7 +1838,8 @@ export function PersonalAssistantProvider({
     stagedPagePrefix.current = undefined;
     if (key === "desktop" && desktopTarget)
       setDraftOverride({ mode: "desktop", deviceId: desktopTarget.id });
-    else if (key === "chat" || key === "cloud") setDraftOverride({ mode: key });
+    else if (key === "chat" || key === "cloud" || key === "employees")
+      setDraftOverride({ mode: key });
     else setDraftOverride(undefined);
   };
   const targetPicker = docked && draftRoute && (
@@ -1775,6 +1852,7 @@ export function PersonalAssistantProvider({
         onClick: ({ key }) => chooseDraftTarget(key),
         items: [
           { key: "auto", label: "自动识别" },
+          { key: "employees", label: "AI 员工执行群" },
           { key: "chat", label: "普通对话" },
           { key: "desktop", label: "操作我的电脑" },
           { key: "local", label: "操作本地网页" },

@@ -116,6 +116,7 @@ import {
   executeAssistantTool,
   type AssistantToolSession,
 } from "../../apps/api/src/modules/workspace/assistant-tools.js";
+import { workbenchDraftTarget } from "../../apps/web/src/assistant-draft-target.js";
 import { claimAssistantRun } from "../../apps/api/src/modules/workspace/employee-runtime.js";
 
 const authorizedCtx: Context = {
@@ -649,5 +650,18 @@ describe("AI 员工任务执行群核心逻辑", () => {
       (t) => t.id === runId,
     );
     expect(task?.modelCalls).toBe(3);
+  });
+
+  it("主输入框切换为 AI 员工执行群模式时能正确路由至执行群发令通道", () => {
+    const route = workbenchDraftTarget("帮我精修这批冬装主图", {
+      target: { mode: "employees" },
+      messages: [],
+      native: false,
+      attachments: false,
+    });
+    expect(route).toEqual({
+      kind: "employees",
+      label: "AI 员工执行群",
+    });
   });
 });

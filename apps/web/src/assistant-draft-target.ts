@@ -7,21 +7,22 @@ import {
   classifyAssistantFollowup,
   isNativeDesktopAppCommand,
   shouldSearchAssistantPublicWeb,
-} from "../../../packages/contracts/src/assistant-execution";
-import { looksLikeDesktopFolderAttachment, looksLikeDesktopFolderBatchAttachment } from "../../../packages/contracts/src/desktop-folder-creation";
-import type { AssistantMessage } from "../../../packages/contracts/src/personal-assistant";
-import type { BrowserState } from "../../../packages/contracts/src/assistant-browser";
-import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop";
-import { parseAssistantWebsiteRequest } from "../../../packages/contracts/src/assistant-web-command";
-import { parseVoiceCommand } from "../../../packages/contracts/src/assistant-voice-commands";
+} from "../../../packages/contracts/src/assistant-execution.js";
+import { looksLikeDesktopFolderAttachment, looksLikeDesktopFolderBatchAttachment } from "../../../packages/contracts/src/desktop-folder-creation.js";
+import type { AssistantMessage } from "../../../packages/contracts/src/personal-assistant.js";
+import type { BrowserState } from "../../../packages/contracts/src/assistant-browser.js";
+import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop.js";
+import { parseAssistantWebsiteRequest } from "../../../packages/contracts/src/assistant-web-command.js";
+import { parseVoiceCommand } from "../../../packages/contracts/src/assistant-voice-commands.js";
 
 export type DraftTarget =
-  | { mode: "chat" | "cloud" }
+  | { mode: "chat" | "cloud" | "employees" }
   | { mode: "desktop"; deviceId?: string }
   | { mode: "local"; deviceId: string };
 
 type DraftRoute = (
-  ReturnType<typeof classifyAssistantExecution> | { kind: "pending" }
+  | ReturnType<typeof classifyAssistantExecution>
+  | { kind: "pending" | "employees" }
 ) & { label: string };
 
 /** Preview the current draft. The server independently checks the receipt and target at dispatch. */
@@ -51,6 +52,8 @@ export function workbenchDraftTarget(
     return { kind: "desktop", label: "操作网页 · 本地" } as const;
   if (target?.mode === "cloud")
     return { kind: "browser", label: "操作网页 · 云端" } as const;
+  if (target?.mode === "employees")
+    return { kind: "employees", label: "AI 员工执行群" } as const;
   const search = !attachments && shouldSearchAssistantPublicWeb(text);
   const chat = {
     kind: "site",
