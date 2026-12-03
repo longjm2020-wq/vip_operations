@@ -232,10 +232,13 @@ export async function resolveTeamModel(options: {
     );
     const pool = unshielded.length ? unshielded : smart.ranked;
     const rankIndex = new Map(smart.ranked.map((m, i) => [m.id, i]));
+    const expensiveFlagship = (m: AgentInternalModel) =>
+      /(?:opus|fable)/i.test(m.actual) ? 1 : 0;
     available = [...pool].sort(
       (left, right) =>
         priorities.indexOf(teamModelTier(left)) -
           priorities.indexOf(teamModelTier(right)) ||
+        expensiveFlagship(left) - expensiveFlagship(right) ||
         (rankIndex.get(left.id) ?? 0) - (rankIndex.get(right.id) ?? 0),
     );
     if (available[0]) {

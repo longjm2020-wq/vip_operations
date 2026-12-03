@@ -1009,3 +1009,171 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   min-width: 200px;
   margin-right: 12px;
 }
+
+/* 小序 AI 对话推理步骤清单与执行轨迹卡片（对齐图 1 视觉规范，自适应明暗主题） */
+.assistant-message-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.assistant-trace-live,
+.assistant-trace-finished {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 560px;
+}
+.assistant-trace-card {
+  border: 1px solid var(--app-border, rgba(128, 128, 128, 0.22));
+  background: var(--app-surface, rgba(128, 128, 128, 0.06));
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+.assistant-trace-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.assistant-trace-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.assistant-trace-icon {
+  flex: 0 0 15px;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.assistant-trace-icon-pending {
+  border: 1.4px solid var(--app-secondary, #8c8c8c);
+  border-radius: 50%;
+  opacity: 0.65;
+}
+.assistant-trace-icon-done {
+  color: var(--app-accent, #4f7cff);
+}
+.assistant-trace-icon-active {
+  display: grid;
+  grid-template-columns: repeat(2, 4px);
+  grid-template-rows: repeat(2, 4px);
+  gap: 3px;
+  align-content: center;
+  justify-content: center;
+  animation: assistantTraceSpin 2.2s linear infinite;
+}
+.assistant-trace-icon-active > i {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--app-text, currentColor);
+  opacity: 0.78;
+}
+.assistant-trace-icon-active > i:nth-child(1),
+.assistant-trace-icon-active > i:nth-child(4) {
+  opacity: 1;
+}
+@keyframes assistantTraceSpin {
+  0% {
+    transform: rotate(0deg) scale(0.96);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.06);
+  }
+  100% {
+    transform: rotate(360deg) scale(0.96);
+  }
+}
+.assistant-trace-step-body {
+  flex: 1;
+  min-width: 0;
+}
+.assistant-trace-step-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.assistant-trace-step-title {
+  color: var(--app-text, inherit);
+}
+.assistant-trace-step-pending .assistant-trace-step-title {
+  color: var(--app-secondary, #8c8c8c);
+}
+.assistant-trace-step-time {
+  font-size: 11px;
+  color: var(--app-secondary, #8c8c8c);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.assistant-trace-step-detail {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--app-secondary, #8c8c8c);
+}
+.assistant-trace-reasoning {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--app-border, rgba(128, 128, 128, 0.22));
+  font-size: 12px;
+  color: var(--app-secondary, #8c8c8c);
+}
+.assistant-trace-reasoning-label {
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.assistant-trace-reasoning-body {
+  white-space: pre-wrap;
+  line-height: 1.65;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.assistant-trace-toggle {
+  appearance: none;
+  border: none;
+  background: transparent;
+  padding: 2px 0;
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  color: var(--app-secondary, #8c8c8c);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  width: fit-content;
+  max-width: 100%;
+  transition: color 0.15s ease;
+}
+.assistant-trace-toggle:hover {
+  color: var(--app-text, inherit);
+}
+.assistant-trace-toggle-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.assistant-trace-toggle-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+.assistant-trace-arrow {
+  font-size: 10px;
+  transition: transform 0.18s ease;
+}
+.assistant-trace-arrow.is-open {
+  transform: rotate(90deg);
+}

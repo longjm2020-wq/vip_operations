@@ -63,6 +63,11 @@ import {
   type AssistantSection,
   type AssistantToolSection,
 } from "./assistant-hub-context";
+import {
+  AssistantLiveTrace,
+  AssistantMessageTrace,
+  type LiveProgressSnapshot,
+} from "./assistant-trace-view";
 import { AssistantActivityPanel } from "./assistant-activity-panel";
 import type { AssistantActivityFeed } from "../../../packages/contracts/src/assistant-activity";
 import type { WorkspaceSchedule } from "../../../packages/contracts/src/personal-workspace";
@@ -2453,15 +2458,20 @@ export function PersonalAssistantProvider({
                           : "")
                     }
                     content={
-                      <div className="assistant-message-text">
-                        {item.role === "assistant"
-                          ? assistantPublicText(item.text)
-                          : item.text}
-                        {item.role === "assistant" && item.notice ? (
-                          <div className="assistant-model-hint">
-                            {item.notice}
-                          </div>
+                      <div className="assistant-message-body">
+                        {item.role === "assistant" && item.trace ? (
+                          <AssistantMessageTrace trace={item.trace} />
                         ) : null}
+                        <div className="assistant-message-text">
+                          {item.role === "assistant"
+                            ? assistantPublicText(item.text)
+                            : item.text}
+                          {item.role === "assistant" && item.notice ? (
+                            <div className="assistant-model-hint">
+                              {item.notice}
+                            </div>
+                          ) : null}
+                        </div>
                       </div>
                     }
                   />
@@ -2643,10 +2653,30 @@ export function PersonalAssistantProvider({
               </div>
             ) : busy && !gptVoice.active ? (
               <Bubble
-                loading
-                content=""
-                header="助理正在回复…"
+                placement="start"
                 variant="borderless"
+                header="小序"
+                content={
+                  <AssistantLiveTrace
+                    hasAttachments={
+                      agent.attachments.length > 0 ||
+                      Boolean(messages.at(-1)?.attachments?.length)
+                    }
+                    isPublicSearch={Boolean(
+                      messages.at(-1)?.role === "user" &&
+                        !messages.at(-1)?.attachments?.length &&
+                        shouldSearchAssistantPublicWeb(messages.at(-1)!.text),
+                    )}
+                    isTaskDispatch={browserMode || desktopMode}
+                    fetchProgress={() =>
+                      api("/my-workspace/assistant/progress")
+                        .then(
+                          (res: { data?: LiveProgressSnapshot }) => res.data,
+                        )
+                        .catch(() => undefined)
+                    }
+                  />
+                }
               />
             ) : null}
             {!checkingSend && (error || data?.error) && (

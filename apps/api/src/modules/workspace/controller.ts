@@ -23,6 +23,7 @@ import { libraryKindSchema } from "../../../../../packages/contracts/src/project
 import { libraryConfig, contentSummary } from "../projects/library.js";
 import { AuthRequest, context } from "../../http.js";
 import { clearAssistant, readAssistant, sendAssistant } from "./assistant.js";
+import { readLiveAssistantProgress } from "./assistant-trace.js";
 import { publicAgentCatalog } from "./agent-models.js";
 import { requireAssistant } from "./assistant-memory.js";
 import {
@@ -352,6 +353,16 @@ export class PersonalWorkspaceController {
   ) {
     response.setHeader("Cache-Control", "private, no-store");
     return readAssistant(context(request));
+  }
+  @Get("assistant/progress")
+  async assistantProgress(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const c = context(request);
+    requireAssistant(c);
+    response.setHeader("Cache-Control", "private, no-store");
+    return readLiveAssistantProgress(c.actor.id);
   }
   @Post("assistant")
   async assistantSend(@Req() request: AuthRequest, @Body() input: unknown) {

@@ -171,8 +171,9 @@ async function callTitleModel(selected: AgentInternalModel, products: Row[], exa
     preferredModel: selected,
     needsVision,
     needsStructured: true,
+    preferCostEffective: true,
     reasoningEffort: "low",
-    maxTokens: 8000,
+    maxTokens: 3600,
     timeoutMs: 50000,
     totalBudgetMs: 180000,
     maxAttempts: 4,
@@ -258,7 +259,7 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
     const pictureData = (url: string) => {
       let pending = imageReads.get(url);
       if (!pending) {
-        pending = titleImageData(c, url, { maxDimension: 512, quality: 68 }).catch(() => null);
+        pending = titleImageData(c, url, { maxDimension: 384, quality: 60 }).catch(() => null);
         imageReads.set(url, pending);
       }
       return pending;
@@ -284,7 +285,7 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
       return db.$transaction(async tx => {
         const currentPolicy = await protection.policy(tx);
         if (policyFingerprint(currentPolicy, c) !== initial.digest) fail("AI_SOURCE_CHANGED", "生成前字段或权限已变化，请刷新后重新生成", 409);
-        const sample = await rows(tx, "SELECT * FROM style_selections WHERE id<>ALL($1::bigint[]) ORDER BY updated_at DESC,id DESC LIMIT 250", body.rowIds);
+        const sample = await rows(tx, "SELECT * FROM style_selections WHERE id<>ALL($1::bigint[]) ORDER BY updated_at DESC,id DESC LIMIT 120", body.rowIds);
         const selected: Row[] = [];
         let longCount = 0, shortCount = 0;
         for (const raw of sample) {
@@ -292,15 +293,15 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
           for (const field of initial.fields) {
             const kind = titleKind(field);
             if (!kind || field.deleted || row.cellAccess?.[field.key] === "deny" || blank(cell(row, field.key))) continue;
-            if ((kind === "long" && longCount >= 5) || (kind === "short" && shortCount >= 5)) continue;
-            const value = String(cell(row, field.key)).slice(0, 500);
+            if ((kind === "long" && longCount >= 2) || (kind === "short" && shortCount >= 2)) continue;
+            const value = String(cell(row, field.key)).slice(0, 80);
             // Learn compatible format and rhythm without encouraging older
             // color labels or composition tags in new titles.
             if (selectionTitleWordingIssue(value)) continue;
             selected.push({ kind, value });
             if (kind === "long") longCount++;
             else shortCount++;
-            if (selected.length >= 10) return selected;
+            if (selected.length >= 4) return selected;
           }
         }
         return selected;

@@ -60,6 +60,12 @@ import {
 import { resolveSemanticFollowup } from "./assistant-semantic-intent.js";
 import { resolveAssistantWebsite } from "./assistant-website.js";
 import { hydrateTeamMessages } from "./assistant-shared-context.js";
+import {
+  clearLiveAssistantProgress,
+  sanitizeExecutionTrace,
+  setLiveAssistantProgress,
+} from "./assistant-trace.js";
+import type { AssistantExecutionTrace } from "../../../../../packages/contracts/src/personal-assistant.js";
 export { parseAssistantAnswer } from "./assistant-model.js";
 
 async function settings() {
@@ -94,6 +100,7 @@ function publicConversation(
       ...m,
       responseModel: undefined,
       text: m.role === "assistant" ? assistantPublicText(m.text) : m.text,
+      ...(m.trace ? { trace: sanitizeExecutionTrace(m.trace) } : {}),
     })),
   };
 }
@@ -401,6 +408,27 @@ export async function sendAssistant(
   );
   if (!reserved)
     fail("VERSION_CONFLICT", "对话已在其他页面更新，请刷新后继续", 409);
+  const turnStartedAtMs = Date.now();
+  setLiveAssistantProgress(c.actor.id, {
+    startedAtMs: turnStartedAtMs,
+    focus: publicSearch
+      ? "正在检索公开网页资料并核验引用来源"
+      : "正在解析对话意图与上下文",
+    steps: [
+      {
+        title: "解析对话意图与上下文",
+        status: "in_progress",
+      },
+      {
+        title: publicSearch
+          ? "检索公开网页来源并整理回答"
+          : execution && execution.kind !== "site"
+            ? "派发执行任务并生成回执"
+            : "分析问题并推理生成回复",
+        status: "pending",
+      },
+    ],
+  });
   try {
     if (followup?.kind === "semantic") {
       // Only the successful optimistic reservation may consume an intent call.
@@ -549,9 +577,49 @@ export async function sendAssistant(
                 requestId: body.requestId,
                 autoExecution,
                 explicitChat: body.explicitChat,
+                startedAtMs: turnStartedAtMs,
                 ...(body.screenContext ? { screenContext: body.screenContext } : {}),
               },
             );
+    const totalDurationMs = Math.max(1, Date.now() - turnStartedAtMs);
+    const builtTrace: AssistantExecutionTrace =
+      "trace" in answer && answer.trace
+        ? answer.trace
+        : sanitizeExecutionTrace({
+            summary: publicSearch
+              ? `已完成公开网页检索与来源核验`
+              : desktopTask
+                ? "已核对电脑连接并提交桌面任务"
+                : browserTask
+                  ? "已核对运行环境并提交独立浏览器任务"
+                  : website
+                    ? "已解析目标网站并准备打开指令"
+                    : command
+                      ? "已识别快捷指令并执行站内操作"
+                      : "已完成意图解析与回复",
+            durationMs: totalDurationMs,
+            steps: [
+              {
+                title: "解析指令意图与执行范围",
+                status: "done",
+              },
+              {
+                title: publicSearch
+                  ? `检索公开网页来源（命中 ${citations.length} 条引用）`
+                  : desktopTask
+                    ? "派发任务至已连接电脑"
+                    : browserTask
+                      ? "创建服务端独立浏览器任务"
+                      : website
+                        ? "核验并匹配目标站点地址"
+                        : command
+                          ? "执行工作台快捷操作指令"
+                          : "整理补充说明与回复",
+                status: "done",
+                durationMs: totalDurationMs,
+              },
+            ],
+          });
     const reply: AssistantMessage = {
       id: randomUUID(),
       role: "assistant",
@@ -563,6 +631,7 @@ export async function sendAssistant(
       evidence: answer.evidence,
       actions: answer.actions,
       memorySuggestions: answer.memorySuggestions,
+      trace: builtTrace,
       responseModel:
         typeof answer.responseModel === "string"
           ? answer.responseModel
@@ -616,6 +685,8 @@ export async function sendAssistant(
       body.requestId,
       reason,
     );
+  } finally {
+    clearLiveAssistantProgress(c.actor.id);
   }
   return readAssistant(c);
 }

@@ -130,8 +130,9 @@ async function callModel(selected: AgentInternalModel, products: Row[], signal?:
     preferredModel: selected,
     needsVision,
     needsStructured: true,
+    preferCostEffective: true,
     reasoningEffort: "low",
-    maxTokens: 4096,
+    maxTokens: 2400,
     timeoutMs: 50000,
     totalBudgetMs: 180000,
     maxAttempts: 4,
@@ -221,7 +222,7 @@ export async function generateStandards(c: Context, input: unknown, signal?: Abo
           if (signal?.aborted || Date.now() >= deadline || product.pictures.length >= 2) break;
           let pending = cache.get(image.url);
           if (!pending) {
-            pending = titleImageData(c, image.url, { maxDimension: 512, quality: 68 }).catch(() => null);
+            pending = titleImageData(c, image.url, { maxDimension: 384, quality: 60 }).catch(() => null);
             cache.set(image.url, pending);
           }
           const data = await pending;

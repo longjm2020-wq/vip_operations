@@ -72,6 +72,8 @@ export interface ExecuteChatFallbackOptions {
   toolChoice?: unknown;
   plugins?: unknown[];
   reasoningEffort?: "none" | "low" | "medium" | "high";
+  /** 优先选择高性价比模型回退（将 Claude Opus / Fable 等超昂贵旗舰置于队尾兜底） */
+  preferCostEffective?: boolean;
   timeoutMs?: number;
   totalBudgetMs?: number;
   signal?: AbortSignal;
@@ -147,6 +149,7 @@ export async function collectAllChatCandidates(options: {
   needsVision?: boolean;
   needsTools?: boolean;
   needsStructured?: boolean;
+  preferCostEffective?: boolean;
   excludedModelIds?: Iterable<string>;
   exhaustedProviders?: Iterable<string>;
   allowProviders?: Set<ChatProviderKind>;
@@ -355,7 +358,15 @@ export async function collectAllChatCandidates(options: {
     (options.needsStructured && c.structured ? 2 : 0) +
     (c.verified ? 1 : 0);
 
-  // 未冷却渠道优先，正式验证/目录可用型号优先于未验证预置接入，能力匹配度高优先，其次按前沿评分排序
+  const costTier = (modelId: string): number => {
+    const lower = modelId.toLowerCase();
+    if (/(?:argon|hydrogen|flash|mini|nano|haiku|lite)/i.test(lower)) return 0;
+    if (/(?:sol|sonnet|neon|deepseek)/i.test(lower)) return 1;
+    if (/(?:opus|fable)/i.test(lower)) return 3;
+    return 2;
+  };
+
+  // 未冷却渠道优先，正式验证/目录可用型号优先于未验证预置接入，能力匹配度高优先；开启性价比优先时规避高价旗舰抢占前排
   remaining.sort((a, b) => {
     if (a.coolingDown !== b.coolingDown) return a.coolingDown ? 1 : -1;
     const aPreset = Boolean(a.presetOnly);
@@ -363,6 +374,10 @@ export async function collectAllChatCandidates(options: {
     if (aPreset !== bPreset) return aPreset ? 1 : -1;
     const diff = capabilityScore(b) - capabilityScore(a);
     if (diff !== 0) return diff;
+    if (options.preferCostEffective) {
+      const tierDiff = costTier(a.modelId) - costTier(b.modelId);
+      if (tierDiff !== 0) return tierDiff;
+    }
     const fA = evaluateFrontierChatModel({
       modelId: a.modelId,
       name: a.label,
@@ -520,6 +535,7 @@ export async function executeChatWithQuotaFallback(
     needsVision: options.needsVision,
     needsTools: options.needsTools,
     needsStructured: options.needsStructured,
+    preferCostEffective: options.preferCostEffective,
     excludedModelIds: options.excludedModelIds,
     allowProviders: options.allowProviders,
   });

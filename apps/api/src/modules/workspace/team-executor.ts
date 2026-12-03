@@ -1194,19 +1194,24 @@ export async function runTeamExecution(
               },
             ]
           : messages;
+      const effort =
+        request.purpose === "execute" && request.difficulty === "complex"
+          ? "medium"
+          : (model.reasoningEffort || "low");
       const modelBody = {
         model: model.actual,
         stream: false,
         max_tokens:
           request.purpose === "execute"
-            ? 7500
+            ? 6000
             : request.purpose === "plan"
-              ? 4000
-              : 2500,
+              ? 2500
+              : 1800,
         provider: { require_parameters: true, data_collection: "deny" },
         ...(model.parameters.includes("reasoning")
-          ? { reasoning: { effort: model.reasoningEffort || "low" } }
+          ? { reasoning: { effort } }
           : {}),
+        ...((runware || relayStationId) ? { reasoning_effort: effort } : {}),
         messages: contextMessages,
         ...(!toolsEnabled
           ? {

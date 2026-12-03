@@ -68,6 +68,24 @@ export const assistantAnswerSchema = z
     tools: z.array(z.string().max(50)).max(6),
   })
   .strict();
+export type AssistantTraceStepStatus =
+  | "pending"
+  | "in_progress"
+  | "done"
+  | "skipped";
+export type AssistantTraceStep = {
+  title: string;
+  detail?: string;
+  status: AssistantTraceStepStatus;
+  durationMs?: number;
+};
+export type AssistantExecutionTrace = {
+  summary: string;
+  focus?: string;
+  durationMs: number;
+  reasoning?: string;
+  steps: AssistantTraceStep[];
+};
 export type AssistantMessage = {
   id: string;
   /** Latest submission when a failed desktop copy resumes the original user turn. */
@@ -92,6 +110,7 @@ export type AssistantMessage = {
   evidence?: AssistantEvidence[];
   actions?: AssistantAction[];
   memorySuggestions?: { title: string; content: string }[];
+  trace?: AssistantExecutionTrace;
 };
 export const assistantMemoryEntrySchema = z
   .object({

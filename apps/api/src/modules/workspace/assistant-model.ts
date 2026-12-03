@@ -48,6 +48,16 @@ import {
   executeAssistantTool,
   type AssistantToolSession,
 } from "./assistant-tools.js";
+import {
+  assistantToolStepTitle,
+  extractModelReasoning,
+  sanitizeExecutionTrace,
+  setLiveAssistantProgress,
+} from "./assistant-trace.js";
+import type {
+  AssistantExecutionTrace,
+  AssistantTraceStep,
+} from "../../../../../packages/contracts/src/personal-assistant.js";
 
 export function parseAssistantAnswer(
   content: unknown,
@@ -122,8 +132,46 @@ export async function askAssistantModel(
     explicitChat?: boolean;
     deepReasoning?: boolean;
     screenContext?: ScreenContext;
+    startedAtMs?: number;
   } = {},
 ) {
+  const startedAtMs = options.startedAtMs ?? Date.now();
+  const contextHints: string[] = [];
+  if (options.attachmentIds?.length)
+    contextHints.push(`读取 ${options.attachmentIds.length} 个对话附件`);
+  if (options.screenContext) contextHints.push("结合当前页面可见内容");
+  if (includePersonalContext && personalContext)
+    contextHints.push("载入已保存日程与待办");
+  if (Array.isArray(memories) && memories.length)
+    contextHints.push("载入个人偏好记忆");
+  const traceSteps: AssistantTraceStep[] = [
+    {
+      title: "解析对话意图与上下文",
+      ...(contextHints.length ? { detail: contextHints.join(" · ") } : {}),
+      status: "done",
+      durationMs: Math.max(1, Date.now() - startedAtMs),
+    },
+    {
+      title: options.deepReasoning
+        ? "深度分析需求并规划执行路径"
+        : "分析问题并推理生成回复",
+      status: "in_progress",
+    },
+  ];
+  const reasoningSnippets: string[] = [];
+  const pushLive = (focus: string) => {
+    setLiveAssistantProgress(c.actor.id, {
+      startedAtMs,
+      focus,
+      reasoning: reasoningSnippets.join("\n\n"),
+      steps: traceSteps,
+    });
+  };
+  pushLive(
+    options.deepReasoning
+      ? "正在深度分析需求并规划执行路径"
+      : "正在理解上下文并进行模型推理",
+  );
   const available = availableWorkspaceTools(c.actor);
   const needs = {
     vision: messages.some((message) =>
@@ -194,13 +242,23 @@ export async function askAssistantModel(
         ...(options.screenContext ? { currentScreen: options.screenContext } : {}),
       }),
     },
-    ...messages.slice(-16).map(({ role, text }) => ({
-      role,
-      content:
-        bailian && role === "assistant"
-          ? JSON.stringify({ text, schedules: [], tools: [] })
-          : text,
-    })),
+    ...(() => {
+      const recent = messages.slice(-14);
+      return recent.map(({ role, text }, idx) => {
+        const isOlder = idx < recent.length - 4;
+        const compactText =
+          isOlder && text.length > 1000
+            ? `${text.slice(0, 600)}\n…[历史长文已精简]…\n${text.slice(-250)}`
+            : text;
+        return {
+          role,
+          content:
+            bailian && role === "assistant"
+              ? JSON.stringify({ text: compactText, schedules: [], tools: [] })
+              : compactText,
+        };
+      });
+    })(),
   ];
   // Latest system contract supersedes older capability copy without exposing a provider.
   if (options.explicitChat) transcript.splice(2, 0, {
@@ -242,9 +300,34 @@ export async function askAssistantModel(
   let used = 0;
   let repairContent: string | undefined;
   let disableResponseFormat = false;
+  let disableReasoningEffort = false;
+  const finalizeTrace = (): AssistantExecutionTrace => {
+    for (const step of traceSteps) {
+      if (step.status === "in_progress") {
+        step.status = "done";
+      }
+    }
+    const totalMs = Math.max(1, Date.now() - startedAtMs);
+    const toolCount = used;
+    const summary =
+      toolCount > 0
+        ? `已完成 ${traceSteps.length} 步推理与工具执行（调用 ${toolCount} 项工具）`
+        : options.attachmentIds?.length
+          ? "已结合对话附件完成分析与推理"
+          : "已完成意图解析与推理生成";
+    return sanitizeExecutionTrace({
+      summary,
+      durationMs: totalMs,
+      ...(reasoningSnippets.length
+        ? { reasoning: reasoningSnippets.join("\n\n") }
+        : {}),
+      steps: traceSteps,
+    });
+  };
   const maxRounds = options.deepReasoning ? 6 : bailian ? 5 : 4;
   // Reserve one extra call for a final JSON repair, never a replay of tools.
   for (let round = 0; round < maxRounds; round++) {
+    const roundStartMs = Date.now();
     const repairing = repairContent !== undefined;
     const supportsTools =
       (!agentai && !relayStationId && !runware) ||
@@ -254,10 +337,13 @@ export async function askAssistantModel(
       !repairing &&
       round < (options.deepReasoning ? 4 : 3) &&
       used < (options.deepReasoning ? 8 : 6);
+    const desiredEffort = options.deepReasoning
+      ? "medium"
+      : (model.reasoningEffort ?? "low");
     const request: Row = {
       model: model.actual,
       stream: false,
-      max_tokens: options.deepReasoning ? 16384 : 8192,
+      max_tokens: options.deepReasoning ? 10240 : 4096,
       ...(model.parameters.includes("reasoning")
         ? {
             reasoning: {
@@ -266,6 +352,9 @@ export async function askAssistantModel(
                 : (model.reasoningEffort ?? "low"),
             },
           }
+        : {}),
+      ...(!disableReasoningEffort && runware
+        ? { reasoning_effort: desiredEffort }
         : {}),
       provider: { require_parameters: true, data_collection: "deny" },
       messages: repairing
@@ -353,6 +442,17 @@ export async function askAssistantModel(
         rawErrorText = (await response.clone().text()).slice(0, 8192);
       } catch {
         /* 仅用于识别配额与余额不足错误 */
+      }
+      if (
+        (runware || relayStationId) &&
+        (response.status === 400 || response.status === 422) &&
+        !disableReasoningEffort &&
+        request.reasoning_effort !== undefined
+      ) {
+        disableReasoningEffort = true;
+        await response.body?.cancel();
+        round -= 1;
+        continue;
       }
       if (
         (runware || relayStationId) &&
@@ -473,6 +573,10 @@ export async function askAssistantModel(
       );
     }
     const finishNorm = normalizeFinishReason(choice?.finish_reason);
+    const roundReasoning = extractModelReasoning(msg);
+    if (roundReasoning && !reasoningSnippets.includes(roundReasoning)) {
+      reasoningSnippets.push(roundReasoning);
+    }
     if (
       allowTools &&
       (finishNorm === "tool_calls" ||
@@ -494,6 +598,12 @@ export async function askAssistantModel(
           msg.tool_calls.length
       )
         fail("AI_RESPONSE_INVALID", "助理工具调用格式无效或超过单次上限", 502);
+      const activeStep = traceSteps.at(-1);
+      if (activeStep && activeStep.status === "in_progress") {
+        activeStep.status = "done";
+        activeStep.durationMs = Math.max(1, Date.now() - roundStartMs);
+        if (round === 0) activeStep.title = "分析问题并规划工具调用";
+      }
       transcript.push({
         role: "assistant",
         content: msg.content || null,
@@ -505,6 +615,14 @@ export async function askAssistantModel(
       });
       for (const call of msg.tool_calls) {
         used++;
+        const toolLabel = assistantToolStepTitle(call.function.name);
+        const toolStep: AssistantTraceStep = {
+          title: toolLabel,
+          status: "in_progress",
+        };
+        traceSteps.push(toolStep);
+        pushLive(`正在${toolLabel}`);
+        const toolStartMs = Date.now();
         let result: unknown;
         if (
           agentToolDefinitions.some(
@@ -523,8 +641,10 @@ export async function askAssistantModel(
             );
             jobIds.push(job.id);
             result = job;
+            toolStep.detail = "已排队提交后台创作任务";
           } catch (e) {
             result = { error: safeAgentError(e) };
+            toolStep.detail = "参数或素材需补充确认";
           }
         } else
           result = await executeAssistantTool(
@@ -534,12 +654,19 @@ export async function askAssistantModel(
             session,
             includePersonalContext,
           );
+        toolStep.status = "done";
+        toolStep.durationMs = Math.max(1, Date.now() - toolStartMs);
         transcript.push({
           role: "tool",
           tool_call_id: call.id,
           content: JSON.stringify(result),
         });
       }
+      traceSteps.push({
+        title: "综合工具结果并生成最终回复",
+        status: "in_progress",
+      });
+      pushLive("正在综合工具结果生成最终回复");
       continue;
     }
     const msgText = extractMessageText(msg);
@@ -576,6 +703,10 @@ export async function askAssistantModel(
           },
           available.map((item) => item.id),
         );
+        const lastStep = traceSteps.at(-1);
+        if (lastStep && lastStep.status === "in_progress") {
+          lastStep.durationMs = Math.max(1, Date.now() - roundStartMs);
+        }
         return {
           ...answer,
           text: assistantPublicText(answer.text),
@@ -586,6 +717,7 @@ export async function askAssistantModel(
           ...(notice ? { notice } : {}),
           jobIds,
           citations: [],
+          trace: finalizeTrace() as AssistantExecutionTrace | undefined,
           ...session,
         };
       }
@@ -634,6 +766,10 @@ export async function askAssistantModel(
       content,
       available.map((item) => item.id),
     );
+    const lastStep = traceSteps.at(-1);
+    if (lastStep && lastStep.status === "in_progress") {
+      lastStep.durationMs = Math.max(1, Date.now() - roundStartMs);
+    }
     return {
       ...answer,
       text: assistantPublicText(answer.text),
@@ -643,6 +779,7 @@ export async function askAssistantModel(
       ...(notice ? { notice } : {}),
       jobIds,
       citations: [],
+      trace: finalizeTrace() as AssistantExecutionTrace | undefined,
       ...session,
     };
   }

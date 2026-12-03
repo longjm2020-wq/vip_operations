@@ -27,6 +27,7 @@ export async function runAssistantVoiceCommand(
     responseModel: undefined,
     jobIds: [],
     citations: [],
+    trace: undefined,
   };
   if (command.kind === "navigate") {
     if (

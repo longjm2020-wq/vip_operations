@@ -336,7 +336,7 @@ describe("server-authoritative AI product titles", () => {
     expect(fixture.imageCalls).toEqual(urls);
     expect(providerCalls).toBe(1);
     expect(providerPayload.model).toBe("google:gemini@4-argon");
-    expect(providerPayload.max_tokens).toBe(8000);
+    expect(providerPayload.max_tokens).toBe(3600);
     expect(providerPayload.messages[1].content.filter((value: Row) => value.type === "image_url")).toHaveLength(4);
     expect(providerPayload.messages[1].content[0].text).toContain("旧款名马夹");
     expect(providerPayload.messages[1].content[0].text).not.toContain("暖橙面料旧标题");

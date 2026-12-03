@@ -742,6 +742,24 @@ export async function postRunwareChat(
     },
     body: JSON.stringify(runwareChatBody(body)),
   });
+  if (
+    !res.ok &&
+    (res.status === 400 || res.status === 422) &&
+    body.reasoning_effort !== undefined
+  ) {
+    void res.body?.cancel().catch(() => {});
+    const { reasoning_effort: _ignored, ...withoutReasoning } = body;
+    return aiFetch(feature, runwareChatEndpoint, {
+      method: "POST",
+      redirect: "error",
+      signal,
+      headers: {
+        Authorization: "Bearer " + apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(runwareChatBody(withoutReasoning)),
+    });
+  }
   if (!res.ok && res.status === 404 && allowed?.badges?.includes("预置接入")) {
     const spec = matchRunwareAllowedModel(requested);
     const fallbackAlias = spec

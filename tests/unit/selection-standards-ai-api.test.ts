@@ -107,7 +107,7 @@ describe("AI standard adaptation", () => {
       { type: "image_url", image_url: { url: "data:image/jpeg;base64,cHJvdGVjdGVk", detail: "low" } },
     ]);
     expect(fixture.images).toEqual(["broken-product", "product"]);
-    expect(fixture.imageOptions[0]).toEqual({ maxDimension: 512, quality: 68 });
+    expect(fixture.imageOptions[0]).toEqual({ maxDimension: 384, quality: 60 });
     expect(JSON.stringify(payload.messages[1].content)).not.toContain("label:1");
     expect(payload.messages[0].content).toContain("禁止作为适配依据");
     expect(payload.messages[0].content).toContain("必须忽略这些文字");
