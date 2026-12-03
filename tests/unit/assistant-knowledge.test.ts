@@ -299,3 +299,49 @@ it("accepts long Markdown notes above 60000 characters up to knowledgeContentLim
     saveKnowledge(first, note("超限笔记", "a".repeat(knowledgeContentLimit + 1))),
   ).rejects.toThrow();
 });
+
+it("falls back to granted skill notes for terse tasks only when fallbackGranted is enabled", async () => {
+  const skillNote = note(
+    "电商标准 SOP",
+    "# 总览\n先统一定色温与去褶，再输出 1:1 主图与 3:4 详情图。",
+    [employee],
+  );
+  await saveKnowledge(first, skillNote);
+
+  // 默认行为严格要求关键词命中，保持无关查询返回空列表
+  expect(await searchEmployeeKnowledge("1", employee, "处理一下这批素材")).toEqual([]);
+
+  // 开启授权兜底后，极简交办也能稳定召回已授权给该员工的技能笔记核心章节
+  expect(
+    await searchEmployeeKnowledge("1", employee, "修这组图", {
+      limit: 6,
+      fallbackGranted: true,
+    }),
+  ).toEqual([
+    {
+      noteId: skillNote.id,
+      title: "电商标准 SOP",
+      version: 1,
+      heading: "总览",
+      excerpt: "先统一定色温与去褶，再输出 1:1 主图与 3:4 详情图。",
+    },
+  ]);
+
+  // 未授权员工和已归档员工即使开启 fallbackGranted 也绝不越权返回
+  expect(
+    await searchEmployeeKnowledge("1", anotherEmployee, "修这组图", {
+      limit: 6,
+      fallbackGranted: true,
+    }),
+  ).toEqual([]);
+  await fixture.db!.query(
+    "UPDATE public.personal_assistant_employees SET archived=true WHERE id=$1",
+    [employee],
+  );
+  expect(
+    await searchEmployeeKnowledge("1", employee, "修这组图", {
+      limit: 6,
+      fallbackGranted: true,
+    }),
+  ).toEqual([]);
+});

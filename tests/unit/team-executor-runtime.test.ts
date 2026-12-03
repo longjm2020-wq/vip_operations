@@ -1345,4 +1345,159 @@ describe("production team adapter", () => {
     // 1 plan retry (didn't double-reserve) + 2 execute calls + 5 image tool calls + 1 review = 9 calls (not 10)
     expect(taskRow.model_calls).toBe(9);
   });
+
+  it("retrieves and cites granted retouching skill notes even on a terse goal without leaking them during planning", async () => {
+    const { run, lease } = await runRow();
+    const id = randomUUID();
+    const retoucherId = randomUUID();
+    const retoucherProfile = {
+      ...employeeTemplate("image"),
+      name: "修图师",
+      workModel: { mode: "fixed" as const, modelIds: ["engine/fixed"] },
+    };
+    const owner = {
+      ...c,
+      actor: { ...c.actor, permissions: ["product.read", "product.update"] },
+    };
+    const memberId = employeeMemberId(retoucherId);
+    const settingsWithRetoucher = {
+      ...run.input.settings,
+      allowWeb: false,
+      members: run.input.settings.members.map((m) =>
+        m.id === "writing"
+          ? {
+              ...m,
+              id: memberId,
+              name: "修图师",
+              role: "designer" as const,
+              modelMode: "fixed" as const,
+              modelId: "engine/fixed",
+            }
+          : m,
+      ),
+    };
+    const input = {
+      id,
+      engine: "native" as const,
+      goal: "修这组图",
+      attachmentIds: [],
+      useKnowledge: true,
+      model: "engine/fixed",
+      settings: settingsWithRetoucher,
+      employeeContext: {
+        origin: "direct" as const,
+        employeeId: retoucherId,
+        employees: [{ id: retoucherId, version: 1, profile: retoucherProfile }],
+        maxModelCalls: 40,
+      },
+      settingsVersion: 1,
+    };
+    await f.db!.query(
+      "INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,status,lease_id,heartbeat_at) VALUES($1,1,'hash',$2::jsonb,'PLANNING',$3,now())",
+      [id, JSON.stringify(input), lease],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employees(id,user_id,profile) VALUES($1,1,$2::jsonb)",
+      [retoucherId, JSON.stringify(retoucherProfile)],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_id,employee_ids,origin,max_model_calls) VALUES($1,1,$2,$3::uuid[],'direct',40)",
+      [id, retoucherId, [retoucherId]],
+    );
+    const skillNote = await saveKnowledge(owner, {
+      id: randomUUID(),
+      version: 0,
+      title: "修图技能_v2",
+      content:
+        "## 视觉工艺与调色规范\n保密技能规则 GAMMA-92：先按影棚参考保持织锦纹理与真实色温，再去褶清背景输出主图。",
+      employeeIds: [retoucherId],
+    });
+    const terseRun = { id, user_id: "1", input };
+
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    f.queue.mockImplementationOnce(async () => {
+      const jobId = randomUUID(),
+        fileId = randomUUID();
+      await f.db!.query(
+        "INSERT INTO personal_assistant_files(id,user_id,name,mime,size,source,metadata,created_at,content,extracted_text) VALUES($1,1,$2,'image/png',$3,'generated','{}',now(),$4,'ok')",
+        [fileId, `${jobId}.png`, tinyPng.length, tinyPng],
+      );
+      await f.db!.query(
+        "INSERT INTO personal_assistant_jobs(id,user_id,request_id,status,output_ids,error_note,stage,title,kind,model) VALUES($1,1,$2,'DONE',$3::jsonb,'','已完成','修图','image','engine/image')",
+        [jobId, id, JSON.stringify([fileId])],
+      );
+      return { id: jobId, status: "QUEUED", title: "修图" };
+    });
+
+    startDocumentScenario("image", memberId);
+    f.fetch
+      .mockResolvedValueOnce(
+        Response.json({
+          id: "retouch-tool",
+          model: "gpt-6.1-sol",
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "img-skill-1",
+                    type: "function",
+                    function: {
+                      name: "generate_image",
+                      arguments: JSON.stringify({
+                        title: "主图精修成品",
+                        prompt: "keep brocade texture, clean studio background",
+                        referenceIds: [],
+                        aspectRatio: "1:1",
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          status: "completed",
+          content: "已严格按技能规范完成纹理保真与清背景修图。[K1]",
+        }),
+      );
+    finishDocumentScenario();
+
+    const result = await runTeamExecution(
+      c,
+      terseRun,
+      lease,
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("DONE");
+
+    const requests = f.fetch.mock.calls.map(([, init]) =>
+      JSON.parse(init.body),
+    );
+    const prompts = requests.map((body) => JSON.stringify(body.messages));
+    // plan 阶段绝不泄露私有知识库正文，execute 阶段准确注入《修图技能_v2》
+    expect(prompts[0]).not.toContain("GAMMA-92");
+    expect(prompts.slice(1).some((text) => text.includes("GAMMA-92"))).toBe(true);
+
+    const saved = (await readTeamRun(c, id, "employee")).artifacts[0];
+    expect(saved.content).toContain("修图技能_v2（v1）");
+    expect(saved.citations).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          title: "执行引用 [K1] · 修图技能_v2（v1） · 视觉工艺与调色规范",
+          url: `/my-workspace?assistant=knowledge&note=${skillNote.id}&version=1`,
+          consultedOnly: false,
+        }),
+      ]),
+    );
+  });
 });

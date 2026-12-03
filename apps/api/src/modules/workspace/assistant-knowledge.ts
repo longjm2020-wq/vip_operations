@@ -251,13 +251,15 @@ export async function searchEmployeeKnowledge(
   userId: string,
   employeeId: string,
   query: string,
+  options?: { limit?: number; fallbackGranted?: boolean },
 ): Promise<KnowledgeHit[]> {
+  const limit = Math.max(1, Math.min(8, Math.trunc(options?.limit ?? 4)));
   const terms = teamKnowledgeTerms(query);
-  if (!terms.length) return [];
   // Normalize each allowed section once, even when a Chinese query has many overlapping terms.
-  const found = await rows(
-    db,
-    `WITH terms AS (
+  let found: Row[] = terms.length
+    ? await rows(
+        db,
+        `WITH terms AS (
       SELECT word,least(length(word),4) AS weight FROM unnest($3::text[]) word
     ), candidates AS MATERIALIZED (
       SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
@@ -275,11 +277,29 @@ export async function searchEmployeeKnowledge(
         CASE WHEN position(word in c.normalized_heading)>0 THEN 4 ELSE 0 END +
         CASE WHEN position(word in c.normalized_excerpt)>0 THEN 2 ELSE 0 END
       )) AS score FROM terms) rank
-    WHERE rank.score>0 ORDER BY rank.score DESC,c.updated_at DESC,c.id,c.ordinal LIMIT 4`,
-    userId,
-    employeeId,
-    terms,
-  );
+    WHERE rank.score>0 ORDER BY rank.score DESC,c.updated_at DESC,c.id,c.ordinal LIMIT $4::int`,
+        userId,
+        employeeId,
+        terms,
+        limit,
+      )
+    : [];
+  // 当员工仅收到极简交办（如"修这组图"）未命中字面关键词时，兜底读取已明确授权给该员工的技能笔记核心章节
+  if (!found.length && options?.fallbackGranted) {
+    found = await rows(
+      db,
+      `SELECT n.id,n.title,n.version,s.heading,s.excerpt
+      FROM public.assistant_knowledge_grants g
+      JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
+      JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(g.user_id,g.note_id)
+      JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
+      WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid
+      ORDER BY n.updated_at DESC,n.id,s.ordinal ASC LIMIT $3::int`,
+      userId,
+      employeeId,
+      limit,
+    );
+  }
   return found.map((r) => ({
     noteId: r.id,
     title: r.title,

@@ -28,6 +28,7 @@ import {
   runwareChatBody,
   runwareChatEndpoint,
   runwareReady,
+  usesMaxCompletionTokens,
 } from "./modules/workspace/runware-connection.js";
 import { evaluateFrontierChatModel } from "../../../packages/contracts/src/frontier-chat-models.js";
 import { matchRunwareAllowedModel } from "../../../packages/contracts/src/runware.js";
@@ -425,6 +426,7 @@ const RELAY_FIELDS = [
   "model",
   "messages",
   "max_tokens",
+  "max_completion_tokens",
   "temperature",
   "top_p",
   "stop",
@@ -438,10 +440,26 @@ const RELAY_FIELDS = [
   "enable_thinking",
 ] as const;
 
+function withCompletionTokenField(payload: Row): Row {
+  if (payload.max_tokens === undefined) return payload;
+  const { max_tokens: maxTokensValue, ...rest } = payload;
+  return {
+    ...rest,
+    max_completion_tokens:
+      payload.max_completion_tokens !== undefined
+        ? payload.max_completion_tokens
+        : maxTokensValue,
+  };
+}
+
 function buildCandidateBody(
   candidate: QuotaChatCandidate,
   options: ExecuteChatFallbackOptions,
-  override?: { format?: "json_object" | "none"; omitReasoning?: boolean },
+  override?: {
+    format?: "json_object" | "none";
+    omitReasoning?: boolean;
+    useMaxCompletionTokens?: boolean;
+  },
 ): Row {
   let responseFormat = options.responseFormat;
   if (override?.format === "none") {
@@ -472,10 +490,17 @@ function buildCandidateBody(
     ? undefined
     : (options.reasoningEffort ?? candidate.reasoningEffort);
 
+  const convertToCompletionTokens =
+    Boolean(override?.useMaxCompletionTokens) ||
+    ((candidate.provider === "relay" || candidate.provider === "runware") &&
+      usesMaxCompletionTokens(candidate.modelId));
+
   const base: Row = {
     model: candidate.modelId,
     stream: false,
-    max_tokens: options.maxTokens,
+    ...(convertToCompletionTokens
+      ? { max_completion_tokens: options.maxTokens }
+      : { max_tokens: options.maxTokens }),
     messages,
     ...(responseFormat ? { response_format: responseFormat } : {}),
     ...(options.tools?.length && candidate.tools
@@ -489,7 +514,7 @@ function buildCandidateBody(
   };
 
   if (candidate.provider === "openrouter") {
-    return {
+    const openrouterBody: Row = {
       ...base,
       ...(!override?.omitReasoning && candidate.parameters.includes("reasoning")
         ? {
@@ -501,9 +526,15 @@ function buildCandidateBody(
       provider: { require_parameters: true, data_collection: "deny" },
       ...(options.plugins?.length ? { plugins: options.plugins } : {}),
     };
+    return convertToCompletionTokens
+      ? withCompletionTokenField(openrouterBody)
+      : openrouterBody;
   }
   if (candidate.provider === "agentai") {
-    return agentaiChatBody(base);
+    const agentaiBody = agentaiChatBody(base);
+    return convertToCompletionTokens
+      ? withCompletionTokenField(agentaiBody)
+      : agentaiBody;
   }
   if (candidate.provider === "runware") {
     return runwareChatBody({
@@ -590,6 +621,7 @@ export async function executeChatWithQuotaFallback(
     const invokeOnce = async (override?: {
       format?: "json_object" | "none";
       omitReasoning?: boolean;
+      useMaxCompletionTokens?: boolean;
     }) => {
       const attemptTimeoutMs = deadline
         ? Math.max(1_000, Math.min(perAttemptTimeoutMs, deadline - Date.now()))
@@ -620,14 +652,36 @@ export async function executeChatWithQuotaFallback(
           options.reasoningEffort || candidate.reasoningEffort,
         );
         const hasDowngradeBudget = () => !deadline || deadline - Date.now() >= 3_000;
+        let usedMaxCompletionTokens = usesMaxCompletionTokens(candidate.modelId);
+        const needsMaxCompletionTokens =
+          !usedMaxCompletionTokens &&
+          /max_completion_tokens|unsupported parameter:\s*['"]?max_tokens['"]?/i.test(
+            errText,
+          );
         if (
+          (response.status === 400 || response.status === 422) &&
+          needsMaxCompletionTokens &&
+          hasDowngradeBudget()
+        ) {
+          void response.body?.cancel().catch(() => {});
+          usedMaxCompletionTokens = true;
+          response = await invokeOnce({ useMaxCompletionTokens: true });
+          if (!response.ok) {
+            errText = (await response.text().catch(() => "")).slice(0, 4096);
+          }
+        }
+        if (
+          !response.ok &&
           (response.status === 400 || response.status === 422) &&
           hasReasoning &&
           hasDowngradeBudget()
         ) {
           void response.body?.cancel().catch(() => {});
           // 优先仅剥离 reasoning_effort 而保留 json_schema 约束，避免不必要地放弃结构化校验
-          response = await invokeOnce({ omitReasoning: true });
+          response = await invokeOnce({
+            omitReasoning: true,
+            useMaxCompletionTokens: usedMaxCompletionTokens,
+          });
           if (!response.ok) {
             errText = (await response.text().catch(() => "")).slice(0, 4096);
           }
@@ -642,6 +696,7 @@ export async function executeChatWithQuotaFallback(
           response = await invokeOnce({
             format: "none" as const,
             omitReasoning: true,
+            useMaxCompletionTokens: usedMaxCompletionTokens,
           });
           if (!response.ok) {
             errText = (await response.text().catch(() => "")).slice(0, 4096);

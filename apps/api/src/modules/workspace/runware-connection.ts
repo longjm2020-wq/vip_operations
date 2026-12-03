@@ -527,17 +527,18 @@ export async function testRunwareModel(
           Authorization: `Bearer ${apiKey}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({
-          model: candidateId,
-          max_tokens: 64,
-          stream: false,
-          messages: [
-            {
-              role: "user",
-              content: `Reply with exactly this token: ${nonce}`,
-            },
-          ],
-        }),
+        body: JSON.stringify(
+          runwareChatBody({
+            model: candidateId,
+            max_tokens: 64,
+            messages: [
+              {
+                role: "user",
+                content: `Reply with exactly this token: ${nonce}`,
+              },
+            ],
+          }),
+        ),
       });
       if (!res.ok) {
         lastStatus = res.status;
@@ -686,10 +687,20 @@ export async function runwareModelCandidates(): Promise<AgentInternalModel[]> {
   return runwareCatalogCandidates(s);
 }
 
+/** 判断模型是否需要使用 max_completion_tokens 替代 max_tokens（OpenAI GPT-5/GPT-6 与 o1/o3/o4 推理系列） */
+export function usesMaxCompletionTokens(modelId: string): boolean {
+  const normalized = String(modelId || "").trim().toLowerCase();
+  if (!normalized) return false;
+  return /(?:^|[:/._-])(?:openai[:/._@-]?(?:gpt[:/._@-]?[56]\b|o[134])|gpt[:/._@-]?[56]\b|o[134](?:[:/._@-]|$))/i.test(
+    normalized,
+  );
+}
+
 const RUNWARE_CHAT_FIELDS = [
   "model",
   "messages",
   "max_tokens",
+  "max_completion_tokens",
   "temperature",
   "top_p",
   "stop",
@@ -703,7 +714,7 @@ const RUNWARE_CHAT_FIELDS = [
 ] as const;
 
 export function runwareChatBody(body: Row): Row {
-  return {
+  const result: Row = {
     ...Object.fromEntries(
       RUNWARE_CHAT_FIELDS.filter((k) => body[k] !== undefined).map((k) => [
         k,
@@ -712,6 +723,16 @@ export function runwareChatBody(body: Row): Row {
     ),
     stream: false,
   };
+  if (result.max_completion_tokens !== undefined) {
+    delete result.max_tokens;
+  } else if (
+    result.max_tokens !== undefined &&
+    usesMaxCompletionTokens(String(result.model || ""))
+  ) {
+    result.max_completion_tokens = result.max_tokens;
+    delete result.max_tokens;
+  }
+  return result;
 }
 
 export async function postRunwareChat(
@@ -732,24 +753,8 @@ export async function postRunwareChat(
     fail("RUNWARE_MODEL_UNAVAILABLE", "该型号不在 Runware 允许的白名单内", 409);
   }
   const apiKey = decryptSecret(String(current.api_key_encrypted));
-  const res = await aiFetch(feature, runwareChatEndpoint, {
-    method: "POST",
-    redirect: "error",
-    signal,
-    headers: {
-      Authorization: "Bearer " + apiKey,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(runwareChatBody(body)),
-  });
-  if (
-    !res.ok &&
-    (res.status === 400 || res.status === 422) &&
-    body.reasoning_effort !== undefined
-  ) {
-    void res.body?.cancel().catch(() => {});
-    const { reasoning_effort: _ignored, ...withoutReasoning } = body;
-    return aiFetch(feature, runwareChatEndpoint, {
+  const sendChat = (payload: Row) =>
+    aiFetch(feature, runwareChatEndpoint, {
       method: "POST",
       redirect: "error",
       signal,
@@ -757,8 +762,40 @@ export async function postRunwareChat(
         Authorization: "Bearer " + apiKey,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(runwareChatBody(withoutReasoning)),
+      body: JSON.stringify(runwareChatBody(payload)),
     });
+
+  let currentBody: Row = body;
+  let res = await sendChat(currentBody);
+  if (!res.ok && (res.status === 400 || res.status === 422)) {
+    const errPreview =
+      typeof res.clone === "function"
+        ? (await res.clone().text().catch(() => "")).slice(0, 1024)
+        : "";
+    const needsCompletionTokens =
+      /max_completion_tokens|unsupported parameter:\s*['"]?max_tokens['"]?/i.test(
+        errPreview,
+      );
+    if (
+      needsCompletionTokens &&
+      currentBody.max_tokens !== undefined &&
+      currentBody.max_completion_tokens === undefined
+    ) {
+      void res.body?.cancel().catch(() => {});
+      const { max_tokens: maxTokensValue, ...rest } = currentBody;
+      currentBody = { ...rest, max_completion_tokens: maxTokensValue };
+      res = await sendChat(currentBody);
+    }
+    if (
+      !res.ok &&
+      (res.status === 400 || res.status === 422) &&
+      currentBody.reasoning_effort !== undefined
+    ) {
+      void res.body?.cancel().catch(() => {});
+      const { reasoning_effort: _ignored, ...withoutReasoning } = currentBody;
+      currentBody = withoutReasoning;
+      res = await sendChat(currentBody);
+    }
   }
   if (!res.ok && res.status === 404 && allowed?.badges?.includes("预置接入")) {
     const spec = matchRunwareAllowedModel(requested);
@@ -767,16 +804,7 @@ export async function postRunwareChat(
       : undefined;
     if (fallbackAlias) {
       void res.body?.cancel().catch(() => {});
-      return aiFetch(feature, runwareChatEndpoint, {
-        method: "POST",
-        redirect: "error",
-        signal,
-        headers: {
-          Authorization: "Bearer " + apiKey,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(runwareChatBody({ ...body, model: fallbackAlias })),
-      });
+      return sendChat({ ...currentBody, model: fallbackAlias });
     }
   }
   return res;

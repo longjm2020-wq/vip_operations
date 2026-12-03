@@ -50,11 +50,14 @@ import { executeChatWithQuotaFallback } from "../../apps/api/src/ai-quota-router
 import { encryptSecret } from "../../apps/api/src/modules/analytics/secrets.js";
 import { runwareAllowedModels } from "../../packages/contracts/src/runware.js";
 import {
+  postRunwareChat,
   readRunware,
+  runwareChatBody,
   runwareModelCandidates,
   saveRunware,
   syncRunwareModels,
   testRunwareModel,
+  usesMaxCompletionTokens,
 } from "../../apps/api/src/modules/workspace/runware-connection.js";
 import {
   readSmartModelsOverview,
@@ -409,5 +412,102 @@ describe("Runware 渠道 11 模型白名单接入 (runware-connection)", () => {
     expect(verifiedNeon?.model).toBe("google:gemini@4-neon");
     expect(verifiedNeon?.verifiedAt).toBeTruthy();
     expect(verifiedNeon?.badges).not.toContain("预置接入");
+  });
+
+  it("uses max_completion_tokens for OpenAI GPT-5/GPT-6/o-series models and retries 400 max_tokens errors", async () => {
+    expect(usesMaxCompletionTokens("openai-gpt-6-2-astra")).toBe(true);
+    expect(usesMaxCompletionTokens("openai:gpt@6.2-astra")).toBe(true);
+    expect(usesMaxCompletionTokens("openai:gpt@6.2-sol")).toBe(true);
+    expect(usesMaxCompletionTokens("openai/gpt-5")).toBe(true);
+    expect(usesMaxCompletionTokens("o3-mini")).toBe(true);
+    expect(usesMaxCompletionTokens("google:gemini@4-argon")).toBe(false);
+    expect(usesMaxCompletionTokens("anthropic:claude@sonnet-5.5")).toBe(false);
+    expect(usesMaxCompletionTokens("deepseek:v4.1@flash-1017")).toBe(false);
+    expect(usesMaxCompletionTokens("openai/gpt-4o")).toBe(false);
+
+    const astraBody = runwareChatBody({
+      model: "openai-gpt-6-2-astra",
+      max_tokens: 2500,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(astraBody.max_completion_tokens).toBe(2500);
+    expect("max_tokens" in astraBody).toBe(false);
+
+    const geminiBody = runwareChatBody({
+      model: "google:gemini@4-argon",
+      max_tokens: 2500,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(geminiBody.max_tokens).toBe(2500);
+    expect("max_completion_tokens" in geminiBody).toBe(false);
+
+    await fixture.db!.query(
+      `UPDATE runware_settings
+       SET enabled=true,
+           api_key_encrypted=$1,
+           verified_at=now(),
+           catalog_at=now(),
+           model_catalog=$2::jsonb`,
+      [
+        encryptSecret("runware-key-max-completion"),
+        JSON.stringify([
+          {
+            model: "google:gemini@4-argon",
+            name: "Gemini 4 Argon",
+            type: "chat",
+            vision: true,
+            tools: true,
+            structured: true,
+            available: true,
+          },
+        ]),
+      ],
+    );
+
+    const row = (
+      await fixture.db!.query<Row>("SELECT * FROM runware_settings WHERE id=1")
+    ).rows[0];
+    const sentPayloads: Row[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || "{}"));
+        sentPayloads.push(body);
+        if ("max_tokens" in body) {
+          return Response.json(
+            {
+              error: {
+                message:
+                  "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+              },
+            },
+            { status: 400 },
+          );
+        }
+        return Response.json({
+          id: "rw-retry-ok",
+          model: body.model,
+          choices: [
+            { finish_reason: "stop", message: { content: "ok" } },
+          ],
+        });
+      }),
+    );
+
+    const res = await postRunwareChat(
+      row,
+      {
+        model: "google:gemini@4-argon",
+        max_tokens: 1800,
+        messages: [{ role: "user", content: "hello" }],
+      },
+      new AbortController().signal,
+      "assistant_employee",
+    );
+    expect(res.ok).toBe(true);
+    expect(sentPayloads).toHaveLength(2);
+    expect(sentPayloads[0].max_tokens).toBe(1800);
+    expect(sentPayloads[1].max_completion_tokens).toBe(1800);
+    expect("max_tokens" in sentPayloads[1]).toBe(false);
   });
 });
