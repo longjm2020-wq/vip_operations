@@ -2,13 +2,20 @@ import { z } from "zod";
 import { qwenWorkspaceIdSchema } from "./assistant-realtime.js";
 export const qwenDictationModel = "qwen3.8-omni-flash";
 export const qwenSpeechModel = "qwen3-tts-flash";
+export const bailianSpeechModel = "qwen-audio-3.1-tts-plus";
+export const bailianSystemSpeechVoices = [
+  "longanhuan",
+  "longanyang",
+  "longhuhu_v3",
+  "longpaopao_v3",
+] as const;
 export const qwenSpeechVoices = [
   "Serena",
   "Cherry",
   "Ethan",
   "Chelsie",
 ] as const;
-export type VoiceProvider = "openrouter" | "qwen";
+export type VoiceProvider = "bailian" | "openrouter" | "qwen";
 export const voiceModels = [
   "openai/gpt-audio",
   "openai/gpt-audio-mini",
@@ -27,8 +34,12 @@ export const voiceSettingsSchema = z
   .object({
     version: z.number().int().min(0),
     enabled: z.boolean(),
-    provider: z.enum(["openrouter", "qwen"]).default("openrouter"),
-    model: z.enum([...voiceModels, qwenDictationModel]),
+    provider: z.enum(["bailian", "openrouter", "qwen"]).default("openrouter"),
+    model: z.enum([
+      ...voiceModels,
+      qwenDictationModel,
+      bailianSpeechModel,
+    ]),
     voice: z.string().min(1).max(100),
     workspaceId: qwenWorkspaceIdSchema.optional(),
     useRealtimeCredentials: z.boolean().default(false),
@@ -44,26 +55,31 @@ export const voiceSettingsSchema = z
   .strict()
   .refine(
     (v) =>
-      v.provider === "qwen"
-        ? v.model === qwenDictationModel &&
-          (qwenSpeechVoices as readonly string[]).includes(v.voice)
-        : (voiceModels as readonly string[]).includes(v.model) &&
-          (voiceNames as readonly string[]).includes(v.voice),
+      v.provider === "bailian"
+        ? v.model === bailianSpeechModel &&
+          (bailianSystemSpeechVoices as readonly string[]).includes(v.voice)
+        : v.provider === "qwen"
+          ? v.model === qwenDictationModel &&
+            (qwenSpeechVoices as readonly string[]).includes(v.voice)
+          : (voiceModels as readonly string[]).includes(v.model) &&
+            (voiceNames as readonly string[]).includes(v.voice),
     "请选择当前服务支持的模型和声音",
   )
   .refine(
     (v) =>
       !v.apiKey ||
-      (v.provider === "qwen"
+      (v.provider === "qwen" || v.provider === "bailian"
         ? /^sk-(?!or-)/.test(v.apiKey)
         : /^sk-or-/.test(v.apiKey)),
     "请填写当前服务的专用密钥",
   )
   .refine(
     (v) =>
-      v.provider === "qwen"
-        ? !!v.workspaceId || v.useRealtimeCredentials
-        : !v.workspaceId && !v.useRealtimeCredentials,
+      v.provider === "bailian"
+        ? true
+        : v.provider === "qwen"
+          ? !!v.workspaceId || v.useRealtimeCredentials
+          : !v.workspaceId && !v.useRealtimeCredentials,
     "请填写千问北京地域的业务空间 ID",
   )
   .refine(

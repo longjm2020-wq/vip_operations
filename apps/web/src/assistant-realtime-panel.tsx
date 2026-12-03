@@ -6,8 +6,10 @@ import {
   Checkbox,
   Collapse,
   Popconfirm,
+  Select,
   Space,
   Spin,
+  Switch,
   Tag,
 } from "antd";
 import {
@@ -17,13 +19,28 @@ import {
 } from "@ant-design/icons";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { api } from "./api";
-import type { AssistantVoiceStatus } from "../../../packages/contracts/src/assistant-voice";
+import {
+  bailianSpeechModel,
+  bailianSystemSpeechVoices,
+  type AssistantVoiceStatus,
+} from "../../../packages/contracts/src/assistant-voice";
+import { pcmBuffer } from "./voice-pcm";
 
 import "./assistant-realtime.css";
 import { RealtimeVoiceSettings } from "./realtime-voice-settings";
 import type { RealtimeStatus } from "../../../packages/contracts/src/assistant-realtime";
 
 const endpoint = "/my-workspace/assistant/voice";
+
+const BAILIAN_VOICE_LABELS: Record<
+  (typeof bailianSystemSpeechVoices)[number],
+  string
+> = {
+  longanhuan: "longanhuan（活力女声）",
+  longanyang: "longanyang（阳光男声）",
+  longhuhu_v3: "longhuhu_v3（童声）",
+  longpaopao_v3: "longpaopao_v3（故事播报）",
+};
 
 export function VoiceSettings({
   value,
@@ -34,44 +51,149 @@ export function VoiceSettings({
   realtime?: RealtimeStatus;
 }) {
   const { message } = App.useApp();
-  const [busy, setBusy] = useState(false);
-  const hasLegacyKey = Boolean(
-    value.apiKeyConfigured || value.profiles?.openrouter?.apiKeyConfigured,
+  const [busy, setBusy] = useState<"save" | "verify" | "clear" | "">("");
+  const [enabled, setEnabled] = useState(
+    value.provider === "bailian" ? value.enabled : true,
   );
+  const [voice, setVoice] = useState<string>(
+    (bailianSystemSpeechVoices as readonly string[]).includes(value.voice)
+      ? value.voice
+      : bailianSystemSpeechVoices[0],
+  );
+  const hasLegacyOpenRouterKey = Boolean(
+    value.profiles?.openrouter?.apiKeyConfigured,
+  );
+
+  const playPcmBase64 = (base64?: string | null) => {
+    if (!base64 || typeof AudioContext === "undefined") return;
+    try {
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      const ctx = new AudioContext();
+      const source = ctx.createBufferSource();
+      source.buffer = pcmBuffer(ctx, bytes);
+      source.connect(ctx.destination);
+      source.onended = () => {
+        void ctx.close().catch(() => {});
+      };
+      source.start();
+    } catch {
+      /* 仅试听样例，失败不阻断保存状态提示 */
+    }
+  };
+
+  const saveBailianSpeech = async () => {
+    setBusy("save");
+    try {
+      await api(endpoint + "/settings", "POST", {
+        version: value.version,
+        enabled,
+        provider: "bailian",
+        model: bailianSpeechModel,
+        voice,
+      });
+      await saved();
+      message.success("已切换至百炼北京 qwen-audio-3.1-tts-plus 朗读并保存");
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const verifySpeech = async () => {
+    setBusy("verify");
+    try {
+      const res = (await api(endpoint + "/verify", "POST", {})).data as
+        | (AssistantVoiceStatus & { sample?: string | null })
+        | undefined;
+      await saved();
+      if (res?.verifiedAt && !res.error) {
+        playPcmBase64(res.sample);
+        message.success("百炼 qwen-audio-3.1-tts-plus 朗读验证通过");
+      } else {
+        message.error(res?.error || "朗读测试未通过，请检查百炼北京密钥");
+      }
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setBusy("");
+    }
+  };
+
   const clearLegacy = async () => {
-    setBusy(true);
+    setBusy("clear");
     try {
       await api(endpoint + "/settings", "POST", {
         version: value.version,
         enabled: false,
-        model: value.model,
-        voice: value.voice,
+        model: "openai/gpt-audio",
+        voice: "coral",
         provider: "openrouter",
         clearKey: true,
       });
       await saved();
-      message.success("已停用并清除原分段语音密钥");
+      message.success("已停用并清除原 OpenRouter 分段语音遗留密钥");
     } catch (e) {
       message.error((e as Error).message);
     } finally {
-      setBusy(false);
+      setBusy("");
     }
   };
+
   return (
     <Space orientation="vertical" className="realtime-settings" size="middle">
       <Alert
-        type="info"
+        type={value.apiKeyConfigured ? "success" : "info"}
         showIcon
-        title="原有分段语音与听写渠道已移除停用"
-        description="原 OpenRouter 与百炼分段语音（qwen3.8-omni-flash / qwen3-tts-flash）已停止接入。请直接在上方配置并启用「小序实时语音通话」（阿里云百炼 qwen3.8-omni-flash-realtime），历史分段语音用量仍可在 AI 模型管理中查看。"
+        title="小序分段朗读与转写已切换为百炼 + Runware"
+        description={
+          value.apiKeyConfigured
+            ? `朗读模型固定使用阿里云百炼北京 ${bailianSpeechModel}（自动复用已配置业务空间${value.workspaceId ? ` ${value.workspaceId}` : ""}），分段录音转写使用 Runware / 算力中转站多模态模型。`
+            : `朗读使用阿里云百炼北京 ${bailianSpeechModel}，转写使用 Runware 多模态模型。请先在上方「小序实时语音通话」或「AIGC 百炼音色连接」填写百炼北京密钥。`
+        }
       />
-      {hasLegacyKey && (
+      <Space wrap align="center">
+        <span>启用分段朗读：</span>
+        <Switch checked={enabled} onChange={setEnabled} />
+        <span>系统音色：</span>
+        <Select
+          style={{ width: 220 }}
+          value={voice}
+          onChange={setVoice}
+          options={bailianSystemSpeechVoices.map((v) => ({
+            value: v,
+            label: BAILIAN_VOICE_LABELS[v],
+          }))}
+        />
+        <Button
+          type="primary"
+          loading={busy === "save"}
+          disabled={Boolean(busy && busy !== "save")}
+          onClick={() => void saveBailianSpeech()}
+        >
+          保存配置
+        </Button>
+        <Button
+          loading={busy === "verify"}
+          disabled={Boolean(busy && busy !== "verify")}
+          onClick={() => void verifySpeech()}
+        >
+          测试朗读
+        </Button>
+      </Space>
+      {hasLegacyOpenRouterKey && (
         <Popconfirm
-          title="清除原分段语音遗留密钥并关闭开关？"
+          title="清除原 OpenRouter 分段语音遗留密钥？"
           onConfirm={() => void clearLegacy()}
         >
-          <Button danger loading={busy}>
-            清除原分段语音遗留密钥
+          <Button
+            danger
+            loading={busy === "clear"}
+            disabled={Boolean(busy && busy !== "clear")}
+          >
+            清除原 OpenRouter 遗留密钥
           </Button>
         </Popconfirm>
       )}
@@ -170,7 +292,7 @@ export function AssistantVoiceSettingsPanel({
           items={[
             {
               key: "legacy",
-              label: "原有分段语音与朗读设置",
+              label: "分段朗读与音频转写设置（百炼 + Runware）",
               children: (
                 <VoiceSettings
                   key={s.version}

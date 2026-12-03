@@ -94,7 +94,9 @@ export function providerUsage(
   const taskState = text(task.task_status);
   const voiceEnrollment =
     bailian && feature === "commerce_bailian_voice_enrollment";
-  const voiceSynthesis = bailian && feature === "commerce_bailian_speech";
+  const voiceSynthesis =
+    bailian &&
+    (feature === "commerce_bailian_speech" || feature === "voice_audio");
   const voiceCount = voiceEnrollment ? number(usage.count) : null;
   const voiceOutput = text(task.voice_id, 128);
   let audioHost: string | undefined;

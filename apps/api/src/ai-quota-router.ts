@@ -1,6 +1,7 @@
 import type { AiFeatureId } from "../../../packages/contracts/src/ai-management.js";
 import { db, one, rows, type Row } from "../../../packages/database/src/index.js";
 import { agentAiChatError } from "./agentai-chat-error.js";
+import { isCompatibleModelId } from "./ai-chat-response.js";
 import {
   classifyQuotaChatFailure,
   isProviderCoolingDown,
@@ -94,7 +95,7 @@ export interface ExecuteChatFallbackResult {
   };
 }
 
-const MAX_RESPONSE_BYTES = 240_000;
+const MAX_RESPONSE_BYTES = 360_000;
 
 async function safeOne(sql: string, ...params: unknown[]): Promise<Row | undefined> {
   try {
@@ -323,7 +324,16 @@ export async function collectAllChatCandidates(options: {
 
   const ordered: QuotaChatCandidate[] = [];
   const preferred = options.preferredModel
-    ? deduped.find((c) => c.id === options.preferredModel!.id)
+    ? deduped.find((c) => c.id === options.preferredModel!.id) ||
+      deduped.find(
+        (c) =>
+          c.provider === options.preferredModel!.provider &&
+          isCompatibleModelId(
+            options.preferredModel!.actual,
+            c.modelId,
+            c.provider,
+          ),
+      )
     : undefined;
   if (preferred && !preferred.coolingDown) {
     ordered.push(preferred);
@@ -419,11 +429,23 @@ function buildCandidateBody(
     responseFormat = responseFormat ? { type: "json_object" } : undefined;
   }
 
+  const messages =
+    formatOverride === "none" && options.responseFormat
+      ? [
+          ...options.messages,
+          {
+            role: "system",
+            content:
+              "请严格只输出符合要求的纯 JSON 对象，不要包含额外说明或代码围栏。",
+          },
+        ]
+      : options.messages;
+
   const base: Row = {
     model: candidate.modelId,
     stream: false,
     max_tokens: options.maxTokens,
-    messages: options.messages,
+    messages,
     ...(responseFormat ? { response_format: responseFormat } : {}),
     ...(options.tools?.length && candidate.tools
       ? {
@@ -541,9 +563,9 @@ export async function executeChatWithQuotaFallback(
         errText = (await response.text().catch(() => "")).slice(0, 4096);
         if (
           (response.status === 400 || response.status === 422) &&
-          options.responseFormat &&
-          /response_format|json_schema|json_object|structured/i.test(errText)
+          options.responseFormat
         ) {
+          void response.body?.cancel().catch(() => {});
           response = await invokeOnce("none");
           if (!response.ok) {
             errText = (await response.text().catch(() => "")).slice(0, 4096);

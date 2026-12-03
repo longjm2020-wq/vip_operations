@@ -234,6 +234,12 @@ beforeAll(async () => {
       "utf8",
     ),
   );
+  await fixture.db.exec(
+    await readFile(
+      "packages/database/migrations/139_bailian_segmented_speech.sql",
+      "utf8",
+    ),
+  );
 }, 30000);
 beforeEach(async () => {
   await fixture.db!.exec(
@@ -639,15 +645,23 @@ describe("AI model administration and real routing", () => {
     expect(JSON.stringify(view)).not.toMatch(
       /fixture-secret|fixture-xai|fixture-image|shared-key|runware-key|media-keys/,
     );
-    expect(view.features.find((f) => f.id === "browser_dictation")?.mode).toBe(
-      "voice",
+    const dictation = view.features.find((f) => f.id === "browser_dictation")!;
+    expect(dictation.mode).toBe("select");
+    expect(dictation.choices.map((c) => c.value)).toContain(runwareRef(vision));
+    expect(dictation.choices.map((c) => c.value)).not.toContain(
+      runwareRef(plain),
     );
+    expect(dictation.status).toBe("configured");
+    expect(view.features.find((f) => f.id === "agentai_speech")).toMatchObject({
+      mode: "aigc",
+      model: "qwen-audio-3.1-tts-plus / cosyvoice-v3.5-plus / cosyvoice-v3.5-flash",
+    });
     expect(
-      view.features.find((f) => f.id === "browser_dictation"),
+      view.features.find((f) => f.id === "agentai_voice_clone"),
     ).toMatchObject({
-      model: "已停用（请改用实时语音 qwen3.8-omni-flash-realtime）",
-      source: "原分段语音渠道（OpenRouter / 百炼分段）已移除",
-      status: "disabled",
+      mode: "aigc",
+      model:
+        "voice-enrollment（qwen-audio-3.1-tts-plus / cosyvoice-v3.5-plus / cosyvoice-v3.5-flash）",
     });
     await expect(
       saveAiFeatureModel(admin(), {
@@ -664,31 +678,48 @@ describe("AI model administration and real routing", () => {
       }),
     ).rejects.toMatchObject(errorCode("AI_MODEL_UNAVAILABLE"));
   });
-  it("marks legacy Qwen segmented speech and dictation disabled while preserving historical character usage", async () => {
+  it("switches segmented voice_audio and speech/clone rows to Bailian + Runware while preserving historical character usage and avoiding stale failure stickiness on product_titles", async () => {
     await fixture.db!.exec(
-      "UPDATE assistant_voice_settings SET enabled=true,provider='qwen',qwen_api_key_encrypted='qwen-key',qwen_workspace_id='ws-test',qwen_verified_at=now()",
+      `UPDATE assistant_voice_settings SET enabled=true,provider='bailian',model='qwen-audio-3.1-tts-plus'; UPDATE aigc_settings SET config='{"bailianWorkspaceId":"ws-voicefixture"}'::jsonb,updated_at=now()-interval '1 minute' WHERE id=1`,
     );
     await fixture.db!.query(
-      "INSERT INTO ai_model_usage(id,feature_id,source,model,status,input_characters) VALUES($1::uuid,'voice_audio','ws-test.cn-beijing.maas.aliyuncs.com','qwen3-tts-flash','responded',8)",
+      "INSERT INTO ai_model_usage(id,feature_id,source,model,status,input_characters) VALUES($1::uuid,'voice_audio','ws-voicefixture.cn-beijing.maas.aliyuncs.com','qwen3-tts-flash','responded',8)",
+      [randomUUID()],
+    );
+    await fixture.db!.query(
+      "INSERT INTO ai_model_usage(id,feature_id,source,model,status,error_code,completed_at) VALUES($1::uuid,'product_titles','api.runware.ai','google:gemini@4-carbon','failed','AI_RESPONSE_INVALID',now()-interval '2 hours')",
       [randomUUID()],
     );
     const view = await aiModelManagement(admin());
-    expect(
-      view.features.find((f) => f.id === "browser_dictation"),
-    ).toMatchObject({
-      model: "已停用（请改用实时语音 qwen3.8-omni-flash-realtime）",
-      status: "disabled",
+    expect(view.features.find((f) => f.id === "browser_dictation")).toMatchObject({
+      mode: "select",
+      model: runwareDefault,
+      status: "configured",
     });
     const voice = view.features.find((f) => f.id === "voice_audio")!;
-    expect(voice.model).toBe("已停用（请改用实时语音 qwen3.8-omni-flash-realtime）");
-    expect(voice.status).toBe("disabled");
-    expect(voice.source).toContain("已移除");
+    expect(voice.model).toBe("qwen-audio-3.1-tts-plus（朗读） + Runware 多模态（转写）");
+    expect(voice.status).toBe("configured");
+    expect(voice.source).toContain("ws-voicefixture.cn-beijing.maas.aliyuncs.com");
     expect(voice.usage).toMatchObject({
       inputCharacters: 8,
       unknown: 0,
       amounts: [],
     });
-    expect(JSON.stringify(view)).not.toContain("qwen-key");
+    expect(view.features.find((f) => f.id === "agentai_speech")?.status).not.toBe("disabled");
+    expect(view.features.find((f) => f.id === "agentai_voice_clone")?.status).not.toBe("disabled");
+    expect(view.features.find((f) => f.id === "product_titles")?.statusText).not.toContain("最近调用失败");
+    expect(JSON.stringify(view)).not.toMatch(/sk-voice-fixture|qwen-key/);
+
+    await fixture.db!.query(
+      "INSERT INTO ai_model_usage(id,feature_id,source,model,response_model,status,completed_at) VALUES($1::uuid,'product_titles','api.runware.ai',$2,'google:gemini@4-carbon','success',now()+interval '1 minute')",
+      [randomUUID(), runwareDefault],
+    );
+    const afterSuccess = await aiModelManagement(admin());
+    expect(afterSuccess.features.find((f) => f.id === "product_titles")).toMatchObject({
+      status: "ready",
+      statusText: "最近调用成功",
+    });
+    await fixture.db!.exec("UPDATE aigc_settings SET config='{}'::jsonb WHERE id=1");
   });
   it("changes persisted defaults, enforces compare-and-save, and does not rewrite other functions", async () => {
     const c = admin();

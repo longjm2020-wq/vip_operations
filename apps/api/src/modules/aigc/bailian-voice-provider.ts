@@ -5,6 +5,10 @@ import {
   bailianProviderRequestId,
   type BailianCommerceVoiceModel,
 } from "../../../../../packages/contracts/src/bailian-commerce-voice.js";
+import {
+  bailianSpeechModel,
+  bailianSystemSpeechVoices,
+} from "../../../../../packages/contracts/src/assistant-voice.js";
 import { aiFetch } from "../../ai-metering.js";
 import { inspectAudio } from "../workspace/agent-media.js";
 import {
@@ -32,7 +36,9 @@ type BailianVoiceStatus = "pending" | "ready" | "failed";
 type SampleMime = "audio/wav" | "audio/mpeg" | "audio/mp4";
 type ProviderObject = Record<string, unknown>;
 type VoiceMeter =
-  "commerce_bailian_voice_enrollment" | "commerce_bailian_speech";
+  | "commerce_bailian_voice_enrollment"
+  | "commerce_bailian_speech"
+  | "voice_audio";
 
 export type BailianVoiceDiagnostic = {
   action: string;
@@ -595,6 +601,52 @@ async function fetchMp3(url: URL) {
   return bytes;
 }
 
+export async function synthesizeBailianSystemSpeech(
+  connection: BailianVoiceConnection,
+  input: {
+    voice: string;
+    text: string;
+    feature?: "voice_audio" | "commerce_bailian_speech";
+  },
+) {
+  const { voice, text, feature } = input;
+  if (
+    !(bailianSystemSpeechVoices as readonly string[]).includes(voice) ||
+    !text.trim()
+  ) {
+    throw invalidInput();
+  }
+  const { payload, output, diagnostic } = await providerRequest(
+    connection,
+    synthesis,
+    bailianSpeechModel,
+    {
+      text,
+      voice,
+      format: "mp3",
+      sample_rate: 24000,
+    },
+    feature || "voice_audio",
+  );
+  if (output.finish_reason !== "stop") throw invalidResponse(diagnostic);
+  let bytes: Buffer;
+  try {
+    bytes = await fetchMp3(mediaUrl(plainObject(output.audio)?.url));
+  } catch {
+    throw invalidResponse(diagnostic);
+  }
+  const characters = plainObject(payload.usage)?.characters;
+  return {
+    bytes,
+    providerRequestId: diagnostic.providerRequestId,
+    characters:
+      typeof characters === "number" &&
+      Number.isSafeInteger(characters) &&
+      characters >= 0
+        ? characters
+        : null,
+  };
+}
 export async function synthesizeBailianVoice(
   connection: BailianVoiceConnection,
   input: { model: BailianCommerceVoiceModel; voiceId: string; text: string },

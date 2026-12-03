@@ -1,5 +1,6 @@
 import { resolveFeatureModel, type AgentInternalModel } from "../workspace/agent-models.js";
 import {
+  extractJsonObject,
   extractMessageText,
   isCompleteFinishReason,
   isRefusalFinishReason,
@@ -172,12 +173,21 @@ async function callTitleModel(selected: AgentInternalModel, products: Row[], exa
     validateResponse: (payload, candidate) => {
       const choice = payload.choices?.[0];
       const text = extractMessageText(choice?.message);
-      return (
-        matchesRoutedModel(candidate, payload.model) &&
-        text !== null &&
-        isCompleteFinishReason(choice?.finish_reason, Boolean(text.trim())) &&
-        !choice?.message?.refusal &&
-        !isRefusalFinishReason(choice?.finish_reason)
+      if (
+        !matchesRoutedModel(candidate, payload.model) ||
+        text === null ||
+        !isCompleteFinishReason(choice?.finish_reason, Boolean(text.trim())) ||
+        choice?.message?.refusal ||
+        isRefusalFinishReason(choice?.finish_reason)
+      ) {
+        return false;
+      }
+      const parsed = extractJsonObject(text) ?? parseJsonContent(text);
+      return Boolean(
+        parsed &&
+        typeof parsed === "object" &&
+        !Array.isArray(parsed) &&
+        Array.isArray((parsed as Row).rows),
       );
     },
   });
@@ -191,7 +201,7 @@ async function callTitleModel(selected: AgentInternalModel, products: Row[], exa
     isRefusalFinishReason(choice?.finish_reason)
   )
     fail("AI_RESPONSE_INVALID", "AI 标题结果未完整返回，请稍后重试", 502);
-  const parsed = parseJsonContent(msgText);
+  const parsed = extractJsonObject(msgText) ?? parseJsonContent(msgText);
   if (!parsed) fail("AI_RESPONSE_INVALID", "AI 标题格式无效，未采用此结果", 502);
   return { data: parsed, modelId: routed.candidate.modelId, switchedFrom: routed.switchedFrom };
 }

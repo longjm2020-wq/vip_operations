@@ -185,7 +185,7 @@ export const aiFeatures = [
     group: "语音",
     href: "/my-workspace?assistant=voice",
     boundary:
-      "原分段语音渠道（OpenRouter / 百炼分段）已移除停用，请改用小序实时语音通话（qwen3.8-omni-flash-realtime）；此处仅保留历史用量查询。",
+      "朗读使用阿里云百炼北京 qwen-audio-3.1-tts-plus（支持内置音色），分段录音转写使用 Runware / 算力中转站多模态模型；自动复用已配置的百炼北京与 Runware 连接。",
     kind: "audio",
   },
   {
@@ -194,25 +194,25 @@ export const aiFeatures = [
     group: "语音",
     href: "/my-workspace?assistant=chat",
     boundary:
-      "原分段听写渠道已移除停用；请使用实时语音通话（qwen3.8-omni-flash-realtime），此处仅保留历史用量查询。",
-    kind: "audio",
+      "使用已启用的 Runware 或算力中转站多模态模型（默认优先 Gemini 4）对麦克风录音进行逐字转写，只返回可编辑文字，不直接发送或执行操作。",
+    kind: "vision",
   },
   {
     id: "agentai_speech",
-    name: "AgentAI 语音制作",
+    name: "语音制作与配音",
     group: "语音制作",
-    href: "/settings/ai?agentai=audio",
+    href: "/aigc?view=talk-video",
     boundary:
-      "使用指定的海螺 2.8 或豆包 2.0 音色合成语音，每次最多5000字符。语音制作须确认报价；AIGC 服装口播使用本人已就绪的海螺克隆音色时核验该条语音费用上限。两处均提交持久任务，按供应商实际回执计量。",
+      "已切换至阿里云百炼北京复刻配音模型（qwen-audio-3.1-tts-plus / cosyvoice-v3.5-plus / cosyvoice-v3.5-flash），按实际回传字符数计量；原高价 AgentAI 音频通道已停用，历史用量保留查询。",
     kind: "external",
   },
   {
     id: "agentai_voice_clone",
-    name: "AgentAI 音色克隆",
+    name: "音色克隆与复刻",
     group: "语音制作",
-    href: "/settings/ai?agentai=audio",
+    href: "/aigc?view=talk-video",
     boundary:
-      "通过海螺 2.8 创建本人有权使用的音色；需上传合规录音并主动确认音色授权声明。音色及任务按账号隔离，保存配置不自动克隆，费用以供应商回执为准。",
+      "已切换至阿里云百炼北京 voice-enrollment 音色复刻服务（支持 qwen-audio-3.1-tts-plus / cosyvoice-v3.5-plus / cosyvoice-v3.5-flash），需上传合规授权录音；原高价 AgentAI 音频克隆已停用，历史用量保留查询。",
     kind: "external",
   },
   {

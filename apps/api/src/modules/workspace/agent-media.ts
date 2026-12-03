@@ -65,6 +65,43 @@ export async function inspectAudio(content: Buffer, ext: string) {
   }
 }
 
+export async function mp3ToPcm24k(
+  content: Buffer,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  const dir = await mkdtemp(join(tmpdir(), "xuti-tts-pcm-"));
+  try {
+    const input = join(dir, "speech.mp3");
+    const output = join(dir, "speech.pcm");
+    await writeFile(input, content);
+    await runMedia(
+      [
+        "-y",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-f",
+        "mp3",
+        "-i",
+        input,
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "-ac",
+        "1",
+        "-ar",
+        "24000",
+        output,
+      ],
+      signal,
+      30000,
+    );
+    return await readFile(output);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function inspectVideo(content: Buffer) {
   const dir = await mkdtemp(join(tmpdir(), "xuti-inspect-"));
   try {

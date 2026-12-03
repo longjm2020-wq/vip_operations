@@ -50,7 +50,10 @@ vi.mock("../../apps/api/src/modules/workspace/assistant.js", () => ({
 vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
   encryptionReady: () => fixture.encrypted,
   encryptSecret: (v: string) => "encrypted:" + v,
-  decryptSecret: () => "test-secret-never-return",
+  decryptSecret: (v?: string) =>
+    typeof v === "string" && v.startsWith("encrypted:sk-")
+      ? v.slice("encrypted:".length)
+      : "test-secret-never-return",
 }));
 import {
   readVoiceStatus,
@@ -157,7 +160,13 @@ beforeAll(async () => {
     ),
   );
   await fixture.database.exec(
-    "CREATE TABLE assistant_realtime_settings(id int PRIMARY KEY,qwen_api_key_encrypted text,qwen_workspace_id text); INSERT INTO assistant_realtime_settings VALUES(1,'existing-qwen-key','ws-test')",
+    await readFile(
+      "packages/database/migrations/139_bailian_segmented_speech.sql",
+      "utf8",
+    ),
+  );
+  await fixture.database.exec(
+    "CREATE TABLE assistant_realtime_settings(id int PRIMARY KEY,qwen_api_key_encrypted text,qwen_workspace_id text,updated_at timestamptz DEFAULT now()); INSERT INTO assistant_realtime_settings(id,qwen_api_key_encrypted,qwen_workspace_id) VALUES(1,'existing-qwen-key','ws-test')",
   );
 });
 beforeEach(async () => {
@@ -694,5 +703,66 @@ describe("Qwen segmented speech and dictation (disabled)", () => {
       status: 409,
     });
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("supports Bailian qwen-audio-3.1-tts-plus speech configuration and Runware multimodal dictation when ready", async () => {
+    await fixture.database!.exec(
+      "UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='encrypted:sk-bailian-test-key-123456',qwen_workspace_id='ws-voicefixture' WHERE id=1",
+    );
+    const saved = await saveVoiceSettings(actor(true), {
+      version: 0,
+      enabled: true,
+      provider: "bailian",
+      model: "qwen-audio-3.1-tts-plus",
+      voice: "longanhuan",
+      useRealtimeCredentials: true,
+    });
+    expect(saved).toMatchObject({
+      provider: "bailian",
+      enabled: true,
+      model: "qwen-audio-3.1-tts-plus",
+      voice: "longanhuan",
+      ready: true,
+    });
+
+    await fixture.database!.exec(`
+      UPDATE runware_settings
+      SET enabled=true,
+          api_key_encrypted='encrypted:rw-dictation-key',
+          verified_at=now(),
+          catalog_at=now(),
+          model_catalog='[{"model":"google-gemini-4-carbon","name":"Gemini 4 Carbon","type":"chat","vision":true,"tools":true,"structured":true,"available":true}]'::jsonb
+      WHERE id=1
+    `);
+
+    const dictationState = await readDictationStatus(actor());
+    expect(dictationState.ready).toBe(true);
+    expect(dictationState.message).toContain("Runware");
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: "rw-dictation-1",
+          model: "google:gemini@4-carbon",
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { content: "帮我查一下今天的销量" },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const transcribed = await runVoiceDictation(
+      actor(),
+      { id: randomUUID(), audio: audio() },
+      new AbortController().signal,
+    );
+    expect(transcribed).toEqual({ text: "帮我查一下今天的销量" });
+
+    await fixture.database!.exec(
+      "UPDATE runware_settings SET enabled=false WHERE id=1; UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='existing-qwen-key',qwen_workspace_id='ws-test' WHERE id=1",
+    );
   });
 });

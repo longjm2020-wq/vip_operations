@@ -10,6 +10,8 @@ import {
   realtimeModel,
   qwenRealtimeModel,
 } from "../../../packages/contracts/src/assistant-realtime.js";
+import { bailianSpeechModel } from "../../../packages/contracts/src/assistant-voice.js";
+import { isCompatibleModelId } from "./ai-chat-response.js";
 import { aigcModelManagement } from "../../../packages/aigc-engine/model-management.mjs";
 import {
   audit,
@@ -171,7 +173,11 @@ export async function aiModelManagement(
     listRelayStations(),
   ]);
   const aigc = aigcModelManagement(config, state?.compiler);
-  const bailianVoice = await getBailianVoiceConnection();
+  const [bailianVoice, savedBailianVoice] = await Promise.all([
+    getBailianVoiceConnection("configured"),
+    getBailianVoiceConnection("saved"),
+  ]);
+  const effectiveBailianVoice = bailianVoice || savedBailianVoice;
   const hasReadyRunware = runwareReady(runware);
   const defaultChannelStatus: AiManagementRow["status"] = !runware?.enabled
     ? "disabled"
@@ -241,13 +247,45 @@ export async function aiModelManagement(
       feature.id === "agentai_speech" ||
       feature.id === "agentai_voice_clone"
     ) {
-      row.mode = "agentai";
-      row.source = agentaiSource;
-      row.model = "已停用（费用过高，不接入）";
-      row.status = "disabled";
-      row.statusText = "已停用（AgentAI 音频费用过高，不接入）";
-      row.usageNote +=
-        " AgentAI 音频模型已停用，不再发起新的语音合成或克隆调用，仅保留历史用量查询。";
+      const clone = feature.id === "agentai_voice_clone";
+      const modelList = bailianCommerceVoiceModels.map((m) => m.id).join(" / ");
+      row.mode = "aigc";
+      row.model = clone ? `voice-enrollment（${modelList}）` : modelList;
+      row.source = effectiveBailianVoice
+        ? `百炼北京 · ${effectiveBailianVoice.workspaceId}.cn-beijing.maas.aliyuncs.com`
+        : "阿里云百炼 · 华北 2（北京）";
+      row.status = effectiveBailianVoice ? "configured" : "unconfigured";
+      row.statusText = bailianVoice
+        ? "百炼北京已接通；按调用回执验证"
+        : savedBailianVoice
+          ? "已配置百炼实时语音，可在 AIGC 一键复用"
+          : "请配置百炼北京业务空间及密钥";
+      const bailianLast = latest.find(
+        (item) =>
+          item.feature_id ===
+            (clone
+              ? "commerce_bailian_voice_enrollment"
+              : "commerce_bailian_speech") || item.feature_id === feature.id,
+      );
+      if (
+        bailianVoice &&
+        bailianLast?.source ===
+          bailianVoice.workspaceId + ".cn-beijing.maas.aliyuncs.com" &&
+        new Date(bailianLast.completed_at).getTime() >=
+          new Date(bailianVoice.updatedAt || 0).getTime()
+      ) {
+        if (bailianLast.status === "success") {
+          row.status = "ready";
+          row.statusText = clone
+            ? "最近音色复刻请求已受理"
+            : `最近成功返回音频 · ${bailianLast.model}`;
+        } else if (bailianLast.status === "failed") {
+          row.statusText = "最近请求失败；请检查业务空间的模型权限与额度";
+        }
+      }
+      row.usageNote += clone
+        ? " 已切换至百炼北京复刻音色服务；原 AgentAI 音频克隆历史用量保留查询。"
+        : " 已切换至百炼北京复刻配音模型；原 AgentAI 语音合成历史用量保留查询。";
       return row;
     }
     if (feature.id === "commerce_bailian_voice_enrollment" || feature.id === "commerce_bailian_speech") {
@@ -287,12 +325,32 @@ export async function aiModelManagement(
     }
     if (feature.kind === "audio") {
       row.mode = "voice";
-      row.model = "已停用（请改用实时语音 qwen3.8-omni-flash-realtime）";
-      row.source = "原分段语音渠道（OpenRouter / 百炼分段）已移除";
-      row.status = "disabled";
-      row.statusText = "已停用（请改用实时语音通话）";
+      row.model = `${bailianSpeechModel}（朗读） + Runware 多模态（转写）`;
+      row.source = effectiveBailianVoice
+        ? `百炼北京 · ${effectiveBailianVoice.workspaceId}.cn-beijing.maas.aliyuncs.com + Runware`
+        : "阿里云百炼北京 + Runware";
+      const bailianReadyNow = Boolean(effectiveBailianVoice);
+      if (bailianReadyNow && hasReadyRunware) {
+        const recentOk =
+          last?.status === "success" &&
+          new Date(last.completed_at).getTime() >
+            new Date(effectiveBailianVoice?.updatedAt || 0).getTime();
+        row.status = recentOk ? "ready" : "configured";
+        row.statusText = recentOk
+          ? "最近调用成功"
+          : "百炼朗读与 Runware 转写已就绪";
+      } else if (bailianReadyNow) {
+        row.status = "configured";
+        row.statusText = "百炼朗读已就绪；请接通 Runware 以启用转写";
+      } else if (hasReadyRunware) {
+        row.status = "unconfigured";
+        row.statusText = "Runware 转写已就绪；请配置百炼北京密钥以启用朗读";
+      } else {
+        row.status = "unconfigured";
+        row.statusText = "请配置百炼北京密钥与 Runware 连接";
+      }
       row.usageNote +=
-        " 原 OpenRouter 分段语音与百炼分段语音已移除，仅保留实时语音通话与历史用量查询。";
+        " 朗读已切换至百炼北京 qwen-audio-3.1-tts-plus，转写已切换至 Runware 多模态模型；原分段语音历史用量保留查询。";
       return row;
     }
     if (feature.kind === "realtime") {
@@ -587,6 +645,16 @@ export async function aiModelManagement(
             : selectedRelay
               ? Boolean(relayHostname && last?.source === relayHostname)
               : feature.group === "AIGC";
+    const rwVerifiedMap =
+      usingRunware &&
+      runware?.verified_models &&
+      typeof runware.verified_models === "object"
+        ? (runware.verified_models as Record<string, { verifiedAt?: string }>)
+        : {};
+    const runwareModelVerifiedAt =
+      usingRunware && rwVerifiedMap[row.model]?.verifiedAt
+        ? new Date(rwVerifiedMap[row.model].verifiedAt!).getTime()
+        : 0;
     const after = Math.max(
       new Date(binding?.updated_at || 0).getTime(),
       feature.group === "AIGC"
@@ -594,10 +662,30 @@ export async function aiModelManagement(
         : selectedRelay
           ? new Date(selectedRelay.catalogAt || 0).getTime()
           : new Date(activeConnection?.updated_at || 0).getTime(),
+      usingRunware
+        ? Math.max(
+            new Date(runware?.catalog_at || 0).getTime(),
+            runwareModelVerifiedAt,
+          )
+        : 0,
       ["aigc_compile", "aigc_commerce_script"].includes(feature.id)
         ? new Date(runware?.updated_at || 0).getTime()
         : 0,
     );
+    const sameActiveModel =
+      automatic ||
+      isCompatibleModelId(
+        row.model,
+        last?.response_model || last?.model,
+        usingRunware ? "runware" : undefined,
+      );
+    const sameRequestedModel =
+      automatic ||
+      isCompatibleModelId(
+        row.model,
+        last?.model,
+        usingRunware ? "runware" : undefined,
+      );
     if (
       row.status === "configured" &&
       (feature.group === "AIGC" ||
@@ -615,9 +703,7 @@ export async function aiModelManagement(
       matchingSource &&
       last?.status === "success" &&
       new Date(last.completed_at).getTime() > after &&
-      (automatic ||
-        last.model === row.model ||
-        last.response_model === row.model)
+      sameActiveModel
     ) {
       row.status = "ready";
       row.statusText = "最近调用成功";
@@ -625,14 +711,16 @@ export async function aiModelManagement(
       row.status === "configured" &&
       matchingSource &&
       last?.status === "failed" &&
-      new Date(last.completed_at).getTime() > after
+      new Date(last.completed_at).getTime() > after &&
+      sameRequestedModel
     ) {
       row.statusText = "最近调用失败；可检查连接与额度";
     } else if (
       row.status === "configured" &&
       matchingSource &&
       last?.status === "responded" &&
-      new Date(last.completed_at).getTime() > after
+      new Date(last.completed_at).getTime() > after &&
+      sameRequestedModel
     ) {
       row.statusText = "已收到响应，具体型号待核实";
     }
