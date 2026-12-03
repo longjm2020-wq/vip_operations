@@ -406,7 +406,7 @@ function EmployeeEditor({
     await client.invalidateQueries({ queryKey: directoryKey(user.id) });
   };
   const save = async () => {
-    const parsed = employeeProfileSchema.safeParse(draft);
+    const parsed = employeeProfileSchema.safeParse({ ...draft, knowledge: "" });
     if (!parsed.success) {
       setError(parsed.error.issues[0]?.message || "请检查员工配置");
       return;
@@ -571,7 +571,7 @@ function EmployeeEditor({
                   >
                     打开公司知识库
                   </Link>
-                  ，设置这位员工可查阅的笔记。
+                  ，统一管理并授权这位员工可查阅的业务笔记与参考资料；下方仅配置岗位作业流程与交付格式。
                 </p>
                 <div className="employee-skill-controls">
                   <strong>岗位技能 · SKILL.md</strong>
@@ -690,17 +690,6 @@ function EmployeeEditor({
                   填入模板或导入只修改当前草稿，点击“保存员工”后对新任务生效。执行时最多读取前
                   4000 字符，内置技能均可完整读取。
                 </p>
-                <label>
-                  专属知识
-                  <Input.TextArea
-                    aria-label="员工知识"
-                    maxLength={6000}
-                    autoSize={{ minRows: 4, maxRows: 12 }}
-                    value={draft.knowledge}
-                    onChange={(e) => update("knowledge", e.target.value)}
-                    placeholder="填写长期参考资料；任务素材请在聊天中上传"
-                  />
-                </label>
               </>
             ),
           },
