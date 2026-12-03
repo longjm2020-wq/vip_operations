@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import type { Context } from "../../apps/api/src/core.js";
 import { videoGenerationSchema } from "../../packages/contracts/src/assistant-agent.js";
@@ -118,6 +119,8 @@ import {
   publicVideoAddress,
   downloadTeamVideo,
   generateTeamVideo,
+  signTeamVideoRefUrl,
+  readSignedTeamVideoRef,
 } from "../../apps/api/src/modules/workspace/team-video.js";
 const context: Context = {
   actor: {
@@ -140,6 +143,7 @@ beforeEach(() => {
   fixture.save.mockResolvedValue({ id: "job", status: "RUNNING" });
   fixture.poll.mockResolvedValue({ pending: false, state: "failed" });
 });
+afterEach(() => vi.unstubAllEnvs());
 describe("team video model adapter", () => {
   it("only exposes configured video models to permitted users without credentials", async () => {
     const result = await publicTeamVideoCatalog(context);
@@ -384,5 +388,68 @@ describe("team video model adapter", () => {
         new AbortController().signal,
       ),
     ).rejects.toThrow("超过100MB");
+  });
+
+  it("signs and verifies time-limited bailian video reference URLs strictly", async () => {
+    const secret = "test-video-ref-secret-value";
+    vi.stubEnv("COMPASS_MAIL_KEY", secret);
+    const fileId = randomUUID();
+    const jobId = randomUUID();
+    const signedUrl = signTeamVideoRefUrl(
+      { publicBaseUrl: "https://vip.example.com", sessionSecret: secret },
+      fileId,
+      jobId,
+      3600,
+    );
+    const parsed = new URL(signedUrl);
+    expect(parsed.pathname).toBe(
+      `/api/v1/my-workspace/assistant/employees/video-ref/${fileId}`,
+    );
+    const expires = parsed.searchParams.get("expires")!;
+    const sig = parsed.searchParams.get("signature")!;
+
+    const pngBuf = await sharp({
+      create: {
+        width: 320,
+        height: 480,
+        channels: 3,
+        background: { r: 210, g: 90, b: 60 },
+      },
+    })
+      .png()
+      .toBuffer();
+
+    fixture.save
+      .mockResolvedValueOnce({
+        user_id: "1",
+        kind: "video",
+        status: "RUNNING",
+        input: { referenceIds: [fileId] },
+      })
+      .mockResolvedValueOnce({ mime: "image/png", content: pngBuf });
+
+    const fetched = await readSignedTeamVideoRef(fileId, jobId, expires, sig);
+    expect(fetched.mime).toBe("image/jpeg");
+    expect((await sharp(fetched.buffer).metadata()).format).toBe("jpeg");
+
+    // 篡改签名或跨任务引用其他 fileId 均被拒绝
+    await expect(
+      readSignedTeamVideoRef(
+        fileId,
+        jobId,
+        expires,
+        "a".repeat(64),
+      ),
+    ).rejects.toMatchObject({ status: 403 });
+
+    fixture.save.mockResolvedValueOnce({
+      user_id: "1",
+      kind: "video",
+      status: "RUNNING",
+      input: { referenceIds: [randomUUID()] },
+    });
+    await expect(
+      readSignedTeamVideoRef(fileId, jobId, expires, sig),
+    ).rejects.toMatchObject({ status: 404 });
   });
 });

@@ -1,3 +1,4 @@
+import { HttpException } from "@nestjs/common";
 import { aiFetch } from "../../ai-metering.js";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -1369,10 +1370,14 @@ export async function runTeamExecution(
           throw new TeamNeedsUser("文件任务已结束但没有可用文件，尚未交付");
         return files.map(agentFileView);
       }
-      if (["FAILED", "CANCELED"].includes(job.status))
+      if (["FAILED", "CANCELED"].includes(job.status)) {
+        const detail = clean(String(job.error_note || "")).trim();
         throw new TeamNeedsUser(
-          "文件任务未完成，请在任务与文件中检查结果；未自动重新调用生成服务",
+          detail
+            ? `文件任务未完成：${detail}（未自动重新调用生成服务）`
+            : "文件任务未完成，请在任务与文件中检查结果；未自动重新调用生成服务",
         );
+      }
       await teamDelay(
         Math.min(pollDelay, Math.max(0, deadline - Date.now())),
         signal,
@@ -2000,6 +2005,7 @@ export async function runTeamExecution(
           await check();
           if (!publicPass) await confirmNotes();
           let result: unknown;
+          let toolCompleted = true;
           if (name === "search_web") {
             await reserveCall();
             const found = await searchAgentWeb(
@@ -2084,41 +2090,86 @@ export async function runTeamExecution(
                       videoArgs.referenceIds.length <= m.maxImages,
                   )
                 : undefined;
-            if (videoArgs && employee && !videoModel)
-              throw new TeamNeedsUser(
-                "员工限定的视频型号不支持本次素材、时长或画幅，请调整参数后重新交办",
-              );
-            if (name === "generate_image" || name === "generate_video")
-              await reserveCall();
-            const job = await queueAgentJob(
-              c,
-              name,
-              args,
-              run.id,
-              `${request.step!.id}:${request.step!.attempts}:${executed.size}`,
-              distinct([...request.fileIds, ...outputFiles.map((f) => f.id)]),
-              imageModel?.id || request.member.imageModelId,
-              videoModel?.id || request.member.videoModelId,
-              lease,
-            );
-            try {
-              await check();
-              await request.onJob?.(job.id);
-            } catch (error) {
-              await db.$executeRawUnsafe(
-                "UPDATE public.personal_assistant_jobs SET status='CANCELED',stage='团队任务已停止',updated_at=now() WHERE id=$1::uuid AND user_id=$2::bigint AND request_id=$3::uuid AND status='QUEUED'",
-                job.id,
-                c.actor.id,
-                run.id,
-              );
-              throw error;
+            if (videoArgs && employee && !videoModel) {
+              if (!selectedVideoCatalog.length) {
+                throw new TeamNeedsUser(
+                  "员工限定的视频型号尚未配置或不支持生成，请检查 AIGC 视频模型设置",
+                );
+              }
+              const capHints = selectedVideoCatalog
+                .map(
+                  (m) =>
+                    `${m.name}（时长 ${m.durations.join("/")}秒，画幅 ${m.aspects.join("/")}，参考图 ${m.minImages}-${m.maxImages}张${m.maxPromptChars ? `，提示词≤${m.maxPromptChars}字` : ""}）`,
+                )
+                .join("；");
+              result = {
+                ok: false,
+                error: `所选参数与限定视频型号能力不匹配。当前可用型号约束：${capHints}`,
+                instruction:
+                  "尚未提交生成（未计费）。请按上述可用时长、画幅、参考图张数或提示词字数调整参数后重新调用 generate_video。",
+              };
+              toolCompleted = false;
+            } else {
+              if (name === "generate_image") await reserveCall();
+              let queuedJob: { id: string; status: string } | undefined;
+              let videoPreflightErr: string | undefined;
+              try {
+                queuedJob = await queueAgentJob(
+                  c,
+                  name,
+                  args,
+                  run.id,
+                  `${request.step!.id}:${request.step!.attempts}:${executed.size}`,
+                  distinct([...request.fileIds, ...outputFiles.map((f) => f.id)]),
+                  imageModel?.id || request.member.imageModelId,
+                  videoModel?.id || request.member.videoModelId,
+                  lease,
+                );
+              } catch (err) {
+                if (
+                  name === "generate_video" &&
+                  err instanceof HttpException &&
+                  err.getStatus() === 400
+                ) {
+                  const resObj = err.getResponse() as Row;
+                  videoPreflightErr =
+                    clean(String(resObj?.error?.message || err.message || "")).trim() ||
+                    "视频生成参数未通过模型预检";
+                } else {
+                  throw err;
+                }
+              }
+              if (videoPreflightErr || !queuedJob) {
+                result = {
+                  ok: false,
+                  error: videoPreflightErr,
+                  instruction:
+                    "参数未通过视频模型预检，尚未提交生成（未计费）。请按错误说明调整 referenceIds 数量/尺寸、提示词长度、duration 或 aspectRatio 后重新调用 generate_video。",
+                };
+                toolCompleted = false;
+              } else {
+                const job = queuedJob;
+                try {
+                  if (name === "generate_video") await reserveCall();
+                  await check();
+                  await request.onJob?.(job.id);
+                } catch (error) {
+                  await db.$executeRawUnsafe(
+                    "UPDATE public.personal_assistant_jobs SET status='CANCELED',stage='团队任务已停止',updated_at=now() WHERE id=$1::uuid AND user_id=$2::bigint AND request_id=$3::uuid AND status='QUEUED'",
+                    job.id,
+                    c.actor.id,
+                    run.id,
+                  );
+                  throw error;
+                }
+                const generated = await waitJob(job.id);
+                outputFiles.push(...generated);
+                result = { status: "DONE", files: generated };
+              }
             }
-            const generated = await waitJob(job.id);
-            outputFiles.push(...generated);
-            result = { status: "DONE", files: generated };
           }
           await check();
-          successfulTools.add(name);
+          if (toolCompleted) successfulTools.add(name);
           messages.push({
             role: "tool",
             tool_call_id: tool.id,

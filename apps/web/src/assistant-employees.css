@@ -730,6 +730,7 @@
   min-width: 0;
 }
 .task-group-room-topbar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -741,9 +742,11 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  align-items: flex-start;
+  gap: 3px;
 }
 .task-group-room-title strong {
+  max-width: 100%;
   font-size: 13px;
   line-height: 1.35;
   overflow: hidden;
@@ -754,6 +757,9 @@
   font-size: 11px;
   color: var(--text-secondary, #939caf);
 }
+.task-group-room-title .ant-tag {
+  margin: 0;
+}
 .task-group-room-controls {
   display: flex;
   align-items: center;
@@ -761,6 +767,7 @@
   flex-shrink: 0;
 }
 .task-group-member-strip {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -786,42 +793,63 @@
   color: var(--text-secondary, #939caf);
 }
 .task-group-steps-strip {
+  flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 4px;
+  max-height: 120px;
+  overflow-y: auto;
   scrollbar-width: thin;
 }
 .task-group-step-pill {
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 5px;
-  padding: 3px 9px;
+  padding: 4px 10px;
   border-radius: 8px;
   font-size: 11px;
+  line-height: 1.4;
   background: rgba(128, 138, 169, 0.08);
   border: 1px solid rgba(139, 157, 205, 0.16);
 }
+.task-group-step-pill > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.task-group-step-pill > small {
+  opacity: 0.85;
+  white-space: nowrap;
+}
+.task-group-step-pill.is-done,
 .task-group-step-pill.status-DONE {
   border-color: rgba(138, 207, 195, 0.45);
   color: #8acfc3;
 }
+.task-group-step-pill.is-running,
+.task-group-step-pill.is-reviewing,
 .task-group-step-pill.status-RUNNING,
 .task-group-step-pill.status-REVIEWING {
   border-color: rgba(155, 170, 255, 0.55);
   color: #9baaff;
 }
+.task-group-step-pill.is-rework,
+.task-group-step-pill.is-needs_user,
 .task-group-step-pill.status-REWORK,
 .task-group-step-pill.status-NEEDS_USER {
   border-color: rgba(221, 193, 142, 0.55);
   color: #ddc18e;
 }
+.task-group-step-pill.is-failed,
 .task-group-step-pill.status-FAILED {
   border-color: rgba(222, 165, 187, 0.55);
   color: #dea5bb;
 }
 .task-group-deliverables-drawer {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -969,6 +997,7 @@
   color: var(--text-secondary, #9aa4b8);
 }
 .task-group-reply-box {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -976,6 +1005,7 @@
   border-top: 1px solid rgba(139, 157, 205, 0.16);
 }
 .task-group-followup-bar {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;

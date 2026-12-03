@@ -6,9 +6,12 @@ import {
   Post,
   Query,
   Req,
+  Res,
   Header,
 } from "@nestjs/common";
-import { AuthRequest, context } from "../../http.js";
+import type { Response } from "express";
+import { AuthRequest, Public, context } from "../../http.js";
+import { readSignedTeamVideoRef } from "./team-video.js";
 import {
   readEmployeeSkillDocuments,
   applyEmployeeSkillDocuments,
@@ -87,5 +90,25 @@ export class AssistantEmployeeController {
     @Body() body: unknown,
   ) {
     return supplementEmployeeTask(context(request), id, body);
+  }
+  @Public()
+  @Get("video-ref/:fileId")
+  async videoRef(
+    @Param("fileId") fileId: string,
+    @Query("job") job: string,
+    @Query("expires") expires: string,
+    @Query("signature") signature: string,
+    @Res() res: Response,
+  ) {
+    const { buffer, mime } = await readSignedTeamVideoRef(
+      fileId,
+      job,
+      expires,
+      signature,
+    );
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Type", mime);
+    res.send(buffer);
   }
 }

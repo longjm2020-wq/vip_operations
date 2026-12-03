@@ -11,6 +11,8 @@ export type VideoModel = {
   resolutions: string[];
   inputMode?: string;
   minImageSide?: number;
+  maxPromptChars?: number;
+  params?: Record<string, unknown>;
 };
 export type VideoProvider = {
   id: string;
@@ -37,6 +39,8 @@ export function selectVideoRoute(
   selection: { providerId: string; modelId: string; resolution?: string },
 ): VideoRoute;
 export function validateVideoInput(route: VideoRoute, input: VideoInput): void;
+export function videoRequestBody(route: VideoRoute, input: VideoInput): unknown;
+export function validateAgentAiParams(config: unknown, body: unknown): unknown;
 export function preflightAgentAiVideo(
   config: unknown,
   route: VideoRoute,
@@ -54,7 +58,7 @@ export function pollVideo(
     Omit<VideoRoute, "model">
   >,
   id: string,
-): Promise<{ pending: boolean; url?: string; state: string }>;
+): Promise<{ pending: boolean; url?: string; state: string; errorHint?: string }>;
 export function withJobSignal<T>(
   signal: AbortSignal,
   work: () => Promise<T>,

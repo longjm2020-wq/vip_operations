@@ -1,18 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 import { request } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
-import {
-  videoProviders,
-  videoKey,
-  selectVideoRoute,
-  validateVideoInput,
-  preflightAgentAiVideo,
-  submitVideo,
-  pollVideo,
-  withJobSignal,
-} from "../../../../../packages/aigc-engine/team-video.mjs";
+import * as teamEngineVideo from "../../../../../packages/aigc-engine/team-video.mjs";
+import { z } from "zod";
 import {
   db,
   one,
@@ -25,6 +17,166 @@ import { engineConfig } from "../aigc/config.js";
 import { openAgentImage, ownedAgentFiles } from "./agent-files.js";
 import { modelRef } from "./agent-models.js";
 import { smartRankVideoModels } from "./smart-models.js";
+
+const {
+  videoProviders,
+  videoKey,
+  selectVideoRoute,
+  validateVideoInput,
+  preflightAgentAiVideo,
+  submitVideo,
+  pollVideo,
+  withJobSignal,
+} = teamEngineVideo;
+
+const uuidSchema = z.string().uuid();
+
+function validBailianPublicBase(config: {
+  publicBaseUrl?: unknown;
+  sessionSecret?: unknown;
+}) {
+  if (
+    typeof config.sessionSecret !== "string" ||
+    !config.sessionSecret.trim() ||
+    typeof config.publicBaseUrl !== "string" ||
+    !config.publicBaseUrl.trim()
+  ) {
+    return undefined;
+  }
+  try {
+    const u = new URL(config.publicBaseUrl);
+    if (u.protocol !== "https:" || u.username || u.password) return undefined;
+    return u.href.replace(/\/+$/, "");
+  } catch {
+    return undefined;
+  }
+}
+
+function teamVideoRefSignature(
+  secret: string,
+  fileId: string,
+  jobId: string,
+  expires: string,
+) {
+  return createHmac("sha256", secret)
+    .update(`team-video-ref:${fileId}:${jobId}:${expires}`)
+    .digest("hex");
+}
+
+/** 为百炼等公网回调视频供应商签发有时效、任务绑定的参考图只读地址 */
+export function signTeamVideoRefUrl(
+  config: { publicBaseUrl?: unknown; sessionSecret?: unknown },
+  fileId: string,
+  jobId: string,
+  expiresInSeconds = 2 * 3600,
+) {
+  const base = validBailianPublicBase(config);
+  const secret =
+    typeof config.sessionSecret === "string" ? config.sessionSecret : "";
+  if (!base || !secret) {
+    throw Error(
+      "请配置 APP_ORIGIN 网站 HTTPS 地址与加密密钥后再使用百炼视频参考图",
+    );
+  }
+  const expires = String(Math.floor(Date.now() / 1000) + expiresInSeconds);
+  const sig = teamVideoRefSignature(secret, fileId, jobId, expires);
+  return `${base}/api/v1/my-workspace/assistant/employees/video-ref/${encodeURIComponent(fileId)}?job=${encodeURIComponent(jobId)}&expires=${expires}&signature=${sig}`;
+}
+
+/** 校验并读取已签名的视频参考图（转为最长边 1800px JPEG 供云端视频供应商拉取） */
+export async function readSignedTeamVideoRef(
+  fileId: string,
+  jobId: string,
+  expiresRaw: string,
+  sigRaw: string,
+) {
+  parse(uuidSchema, fileId);
+  parse(uuidSchema, jobId);
+  if (
+    !/^\d{1,12}$/.test(String(expiresRaw || "")) ||
+    !/^[a-f0-9]{64}$/i.test(String(sigRaw || ""))
+  ) {
+    fail("FORBIDDEN", "参考图访问签名无效", 403);
+  }
+  if (Number(expiresRaw) * 1000 < Date.now()) {
+    fail("FORBIDDEN", "参考图访问授权已过期", 403);
+  }
+  const secret = process.env.COMPASS_MAIL_KEY || "";
+  if (!secret) fail("UNAVAILABLE", "服务器加密配置未就绪", 503);
+  const expected = teamVideoRefSignature(secret, fileId, jobId, expiresRaw);
+  const actualBuf = Buffer.from(sigRaw.toLowerCase(), "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (
+    actualBuf.length !== expectedBuf.length ||
+    !timingSafeEqual(actualBuf, expectedBuf)
+  ) {
+    fail("FORBIDDEN", "参考图访问签名验证失败", 403);
+  }
+  const job = await one(
+    db,
+    "SELECT user_id::text AS user_id,kind,status,input FROM public.personal_assistant_jobs WHERE id=$1::uuid",
+    jobId,
+  );
+  if (
+    !job ||
+    job.kind !== "video" ||
+    ["FAILED", "CANCELED"].includes(String(job.status)) ||
+    !Array.isArray(job.input?.referenceIds) ||
+    !job.input.referenceIds.includes(fileId)
+  ) {
+    fail("NOT_FOUND", "参考图授权任务不存在或已结束", 404);
+  }
+  const file = await one(
+    db,
+    "SELECT mime,content FROM public.personal_assistant_files WHERE id=$1::uuid AND user_id=$2::bigint",
+    fileId,
+    job.user_id,
+  );
+  if (!file || !String(file.mime || "").startsWith("image/") || !file.content) {
+    fail("NOT_FOUND", "视频参考图不存在", 404);
+  }
+  const buffer = await openAgentImage(Buffer.from(file.content))
+    .resize({
+      width: 1800,
+      height: 1800,
+      fit: "inside",
+      withoutEnlargement: true,
+    })
+    .jpeg({ quality: 90 })
+    .toBuffer();
+  return { buffer, mime: "image/jpeg" };
+}
+
+function resolveEffectiveMaxImages(
+  config: Row,
+  providerProtocol: string,
+  model: Row,
+) {
+  let rawMax = Number(model.maxImages) || 4;
+  if (providerProtocol === "agentai" && Array.isArray(config.agentaiModels)) {
+    const schemaEntry = config.agentaiModels.find(
+      (item: Row) =>
+        item && (item.model === model.model || item.publicId === model.id),
+    );
+    const imgRule = schemaEntry?.paramSchema?.images;
+    if (imgRule) {
+      const modeName = String(model.params?.mode || "reference");
+      const modeLimit = imgRule.max_items_by_mode?.[modeName];
+      const qualityName = model.params?.quality
+        ? String(model.params.quality)
+        : undefined;
+      const qualityLimit = qualityName
+        ? imgRule.max_items_by_quality?.[qualityName]
+        : undefined;
+      for (const candidate of [modeLimit, qualityLimit, imgRule.max_items]) {
+        if (typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 1) {
+          rawMax = Math.min(rawMax, candidate);
+        }
+      }
+    }
+  }
+  return Math.max(1, Math.min(4, rawMax));
+}
 
 const signature = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -39,15 +191,35 @@ async function catalog(c: Context) {
         modelId: model.id,
       });
       if (!videoKey(config, route)) return [];
+      if (
+        provider.protocol === "bailian" &&
+        !validBailianPublicBase(config as Row)
+      ) {
+        return [];
+      }
+      const maxImages = resolveEffectiveMaxImages(
+        config as Row,
+        provider.protocol,
+        model as Row,
+      );
+      const minImages = Math.min(
+        maxImages,
+        model.inputMode === "first-frame" ? 1 : 2,
+      );
+      const maxPromptChars =
+        typeof model.maxPromptChars === "number" && model.maxPromptChars > 0
+          ? model.maxPromptChars
+          : undefined;
       const info: TeamVideoModel = {
         id: modelRef(`video/${provider.id}/${model.id}`),
         name: `${provider.label} · ${model.label}`,
         model: model.model,
         durations: route.model.durations.filter((n) => n <= 30),
         aspects: model.aspects,
-        minImages: model.inputMode === "first-frame" ? 1 : 2,
-        maxImages: Math.min(4, model.maxImages),
+        minImages,
+        maxImages,
         resolution: route.resolution,
+        ...(maxPromptChars ? { maxPromptChars } : {}),
       };
       return info.durations.length
         ? [
@@ -102,6 +274,86 @@ export async function resolveTeamVideoModel(
       400,
     );
   return found;
+}
+
+/** 纯本地、零计费的视频生成入队前预检（验证参数规则、参考图尺寸与协议限制） */
+export async function preflightTeamVideoArgs(
+  c: Context,
+  selected: Awaited<ReturnType<typeof resolveTeamVideoModel>>,
+  input: {
+    prompt: string;
+    duration: number;
+    aspectRatio: string;
+    referenceIds: string[];
+  },
+) {
+  const files = await ownedAgentFiles(c, input.referenceIds, true);
+  const { config, route } = selected;
+  for (const file of files) {
+    if (!file.mime.startsWith("image/")) {
+      fail("VIDEO_PARAM_INVALID", "视频生成参考素材必须为图片", 400);
+    }
+    const meta = await openAgentImage(Buffer.from(file.content)).metadata();
+    if (
+      route.model.minImageSide &&
+      Math.min(meta.width || 0, meta.height || 0) < route.model.minImageSide
+    ) {
+      fail(
+        "VIDEO_PARAM_INVALID",
+        `${route.model.label} 要求参考图最短边至少 ${route.model.minImageSide}px`,
+        400,
+      );
+    }
+    if (route.protocol === "bailian") {
+      const ratio = meta.width && meta.height ? meta.width / meta.height : 0;
+      if (
+        !meta.width ||
+        !meta.height ||
+        Math.min(meta.width, meta.height) < 256 ||
+        Math.max(meta.width, meta.height) > 5760 ||
+        ratio < 0.4 ||
+        ratio > 2.5
+      ) {
+        fail(
+          "VIDEO_PARAM_INVALID",
+          "百炼参考图须为 256～5760 像素且宽高比 0.4～2.5",
+          400,
+        );
+      }
+    }
+  }
+  const placeholderRefs = input.referenceIds.map((_, idx) =>
+    route.protocol === "bailian"
+      ? `https://example.com/ref-${idx + 1}.jpg`
+      : "data:image/jpeg;base64,AA==",
+  );
+  const dummyPayload = {
+    prompt: input.prompt,
+    duration: input.duration,
+    aspectRatio: input.aspectRatio,
+    referenceImages: placeholderRefs,
+  };
+  try {
+    validateVideoInput(route, dummyPayload);
+    const engineMod = teamEngineVideo as {
+      videoRequestBody?: (r: unknown, p: unknown) => unknown;
+      validateAgentAiParams?: (cfg: unknown, body: unknown) => unknown;
+    };
+    if (
+      route.protocol === "agentai" &&
+      typeof engineMod.videoRequestBody === "function" &&
+      typeof engineMod.validateAgentAiParams === "function"
+    ) {
+      const body = engineMod.videoRequestBody(route, dummyPayload);
+      engineMod.validateAgentAiParams(config, body);
+    }
+  } catch (err) {
+    fail(
+      "VIDEO_PARAM_INVALID",
+      err instanceof Error ? err.message : "视频参数不符合所选模型要求",
+      400,
+    );
+  }
 }
 
 export const videoGenerationTool = {
@@ -274,7 +526,11 @@ async function waitForTeamVideo(
     }
     if (!result.pending) {
       if (!result.url)
-        throw Error("视频服务未生成可下载成片，已停止；未自动重试");
+        throw Error(
+          result.errorHint
+            ? `视频生成失败：${result.errorHint}`
+            : "视频服务未生成可下载成片，已停止；未自动重试",
+        );
       await progress(90, "下载视频成片");
       return downloadTeamVideo(result.url, deadline);
     }
@@ -347,7 +603,22 @@ export async function generateTeamVideo(
       .jpeg({ quality: 90 })
       .toBuffer();
     if (buffer.length > 5 * 1024 * 1024) throw Error("视频参考图压缩后超过5MB");
-    references.push("data:image/jpeg;base64," + buffer.toString("base64"));
+    if (route.protocol === "bailian") {
+      const ratio = meta.width && meta.height ? meta.width / meta.height : 0;
+      if (
+        !meta.width ||
+        !meta.height ||
+        Math.min(meta.width, meta.height) < 256 ||
+        Math.max(meta.width, meta.height) > 5760 ||
+        ratio < 0.4 ||
+        ratio > 2.5
+      ) {
+        throw Error("百炼参考图须为 256～5760 像素且宽高比 0.4～2.5");
+      }
+      references.push(signTeamVideoRefUrl(config, file.id, String(job.id)));
+    } else {
+      references.push("data:image/jpeg;base64," + buffer.toString("base64"));
+    }
   }
   const pollMinutes = route.protocol === "agentai" ? 65 : 20;
   const deadline = AbortSignal.any([

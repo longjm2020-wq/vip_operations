@@ -19,8 +19,10 @@ import {
 import { PGlite } from "@electric-sql/pglite";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import sharp from "sharp";
 import type { Tx } from "../../packages/database/src/index.js";
-import type { Context } from "../../apps/api/src/core.js";
+import { fail, type Context } from "../../apps/api/src/core.js";
+import { safeAgentError } from "../../apps/api/src/modules/workspace/agent-jobs.js";
 import {
   employeeMemberId,
   employeeTemplate,
@@ -34,6 +36,7 @@ const f = vi.hoisted(() => ({
   route: vi.fn(),
   queue: vi.fn(),
   fetch: vi.fn(),
+  videoCatalog: [] as unknown[],
 }));
 
 vi.mock("../../packages/database/src/index.js", async (original) => {
@@ -76,7 +79,7 @@ vi.mock(
 );
 
 vi.mock("../../apps/api/src/modules/workspace/team-video.js", () => ({
-  publicTeamVideoCatalog: async () => [],
+  publicTeamVideoCatalog: async () => f.videoCatalog,
   videoGenerationTool: {
     type: "function",
     function: { name: "generate_video" },
@@ -90,6 +93,16 @@ vi.mock(
       typeof import("../../apps/api/src/modules/workspace/agent-jobs.js")
     >()),
     queueAgentJob: f.queue,
+  }),
+);
+
+vi.mock(
+  "../../apps/api/src/modules/workspace/agent-media.js",
+  async (original) => ({
+    ...(await original<
+      typeof import("../../apps/api/src/modules/workspace/agent-media.js")
+    >()),
+    videoFrames: async () => [],
   }),
 );
 
@@ -202,6 +215,7 @@ beforeEach(async () => {
   );
   f.queue.mockReset();
   f.fetch.mockReset();
+  f.videoCatalog = [];
   vi.stubGlobal("fetch", f.fetch);
 });
 
@@ -663,5 +677,239 @@ describe("AI 员工任务执行群核心逻辑", () => {
       kind: "employees",
       label: "AI 员工执行群",
     });
+  });
+
+  it("safeAgentError 透传多供应商业务错误并严格脱敏密钥，屏蔽 SQL/堆栈内部错误", () => {
+    const scrubbed = safeAgentError(
+      new Error("百炼参考图须为 256～5760 像素，key=sk-secret-123 Bearer tok-456"),
+    );
+    expect(scrubbed).not.toContain("sk-secret-123");
+    expect(scrubbed).not.toContain("tok-456");
+    expect(scrubbed).toContain("百炼参考图须为 256～5760 像素");
+    expect(scrubbed).toContain("[密钥已隐藏]");
+    expect(scrubbed).toContain("Bearer [已隐藏]");
+    expect(
+      safeAgentError(new Error("三宝影像工坊账号积分不足，请充值后重试")),
+    ).toBe("三宝影像工坊账号积分不足，请充值后重试");
+    expect(
+      safeAgentError(new Error("AgentAI 提示词为空或超过当前模型限制")),
+    ).toBe("AgentAI 提示词为空或超过当前模型限制");
+    expect(
+      safeAgentError(new Error("MiniMax-H3 不支持 15 秒；支持 4、5、10 秒")),
+    ).toBe("MiniMax-H3 不支持 15 秒；支持 4、5、10 秒");
+    expect(
+      safeAgentError(new Error("SELECT * FROM users WHERE id=1 failed at foo.ts:10")),
+    ).toBe("任务处理失败，请检查素材与参数后重新发起；未自动重试");
+  });
+
+  it("后台视频任务 FAILED 时透传真实 error_note 到群聊；入队前 400 参数预检错误会交还视频师自动修正重试", async () => {
+    await f.db!.exec(
+      "INSERT INTO permissions VALUES(3,'aigc.use') ON CONFLICT DO NOTHING; INSERT INTO role_permissions VALUES(1,3) ON CONFLICT DO NOTHING;",
+    );
+    const videographer = await seedEmployee("video", "视频师");
+    const reviewer = await seedEmployee("review", "质检员");
+
+    f.videoCatalog = [
+      {
+        id: "engine/video-bailian-minimax-h3",
+        name: "阿里云百炼 · MiniMax-H3",
+        model: "MiniMax/MiniMax-H3",
+        durations: [4, 5, 10],
+        aspects: ["9:16"],
+        minImages: 1,
+        maxImages: 3,
+        resolution: "768P",
+        maxPromptChars: 7000,
+      },
+    ];
+
+    const refImageId = randomUUID();
+    const validJpg = await sharp({
+      create: {
+        width: 320,
+        height: 480,
+        channels: 3,
+        background: { r: 210, g: 90, b: 60 },
+      },
+    })
+      .jpeg()
+      .toBuffer();
+    await f.db!.query(
+      "INSERT INTO personal_assistant_files VALUES($1,1,'ref.jpg','image/jpeg',$2,'uploaded','{}',now(),$3,'')",
+      [refImageId, validJpg.length, validJpg],
+    );
+
+    // 场景 A：入队前 400 预检（如不支持 15 秒）交还视频师 LLM 自动改为 10 秒后提交成功
+    const runIdA = randomUUID();
+    const leaseA = randomUUID();
+    const employeeContext = {
+      origin: "dispatch" as const,
+      employees: [videographer, reviewer],
+      maxModelCalls: 40,
+    };
+    const inputA = {
+      id: runIdA,
+      engine: "native" as const,
+      goal: "制作竖屏宣传视频",
+      groupName: "视频自纠群",
+      attachmentIds: [refImageId],
+      useKnowledge: false,
+      model: "engine/fixed",
+      settings: employeeTeamSettings(employeeContext),
+      employeeContext,
+      settingsVersion: 1,
+    };
+    await f.db!.query(
+      "INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,status,lease_id,heartbeat_at) VALUES($1,1,'hash-vid-retry',$2::jsonb,'PLANNING',$3,now())",
+      [runIdA, JSON.stringify(inputA), leaseA],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_ids,origin,max_model_calls) VALUES($1,1,$2::uuid[],'dispatch',40)",
+      [runIdA, [videographer.id, reviewer.id]],
+    );
+
+    const outVideoId = randomUUID();
+    const jobIdA = randomUUID();
+    f.queue.mockImplementationOnce(async () => {
+      await f.db!.query(
+        "INSERT INTO personal_assistant_files VALUES($1,1,'成片.mp4','video/mp4',256,'generated','{\"duration\":10}'::jsonb,now(),$2,'')",
+        [outVideoId, Buffer.from("mp4-bytes")],
+      );
+      await f.db!.query(
+        "INSERT INTO personal_assistant_jobs(id,user_id,request_id,status,output_ids) VALUES($1,1,$2,'DONE',$3::jsonb)",
+        [jobIdA, runIdA, JSON.stringify([outVideoId])],
+      );
+      return { id: jobIdA, status: "QUEUED" };
+    });
+
+    const videoToolCall = (callId: string, duration: number) =>
+      Response.json({
+        id: `tool-${callId}`,
+        created: 1,
+        model: "gpt-6.1-sol",
+        choices: [
+          {
+            index: 0,
+            finish_reason: "tool_calls",
+            message: {
+              role: "assistant",
+              content: null,
+              tool_calls: [
+                {
+                  id: callId,
+                  type: "function",
+                  function: {
+                    name: "generate_video",
+                    arguments: JSON.stringify({
+                      title: "竖屏宣传视频",
+                      prompt: "庭院模特展示成片",
+                      referenceIds: [refImageId],
+                      duration,
+                      aspectRatio: "9:16",
+                    }),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      });
+
+    f.fetch
+      // 1) 规划
+      .mockResolvedValueOnce(
+        jsonResponse({
+          summary: "制作竖屏视频并质检验收。",
+          steps: [
+            {
+              id: "make-video",
+              title: "生成竖屏宣传视频",
+              memberId: employeeMemberId(videographer.id),
+              instruction: "使用参考图制作 9:16 视频",
+              dependencies: [],
+              difficulty: "simple",
+              deliverable: "video",
+              acceptance: ["交付可播放的视频文件"],
+            },
+          ],
+        }),
+      )
+      // 2) 第1次视频师调用 15 秒 -> 命中本地目录不匹配并返回工具自纠提示，不消耗队列/计费
+      .mockResolvedValueOnce(videoToolCall("call-bad-15s", 15))
+      // 3) 视频师收到提示后改用 10 秒再次调用 generate_video -> 成功入队交付
+      .mockResolvedValueOnce(videoToolCall("call-ok-10s", 10))
+      // 4) 视频师收尾总结
+      .mockResolvedValueOnce(
+        jsonResponse({ status: "completed", content: "已改用 10 秒完成视频生成。" }),
+      )
+      // 5) 质检员验收通过
+      .mockResolvedValueOnce(
+        jsonResponse({ accepted: true, review: "成片画幅和内容符合要求。" }),
+      );
+
+    const doneA = await runTeamExecution(
+      { ...authorizedCtx, actor: { ...authorizedCtx.actor, permissions: ["product.read", "product.update", "aigc.use"] } },
+      { id: runIdA, user_id: "1", input: inputA },
+      leaseA,
+      new AbortController().signal,
+    );
+    expect(doneA.state.steps[0].status).toBe("DONE");
+    expect(doneA.status).toBe("DONE");
+    expect(f.queue).toHaveBeenCalledTimes(1);
+    // 验证视频师工具消息收到了自纠提示
+    const thirdCallBody = JSON.stringify(f.fetch.mock.calls[2]);
+    expect(thirdCallBody).toContain("4/5/10秒");
+
+    // 场景 B：若后台文件任务入队后在 Worker 中失败（FAILED），waitJob 必须把 error_note 透传出来
+    const runIdB = randomUUID();
+    const leaseB = randomUUID();
+    const inputB = { ...inputA, id: runIdB, goal: "测试真实失败提示透传" };
+    await f.db!.query(
+      "INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,status,lease_id,heartbeat_at) VALUES($1,1,'hash-vid-fail',$2::jsonb,'PLANNING',$3,now())",
+      [runIdB, JSON.stringify(inputB), leaseB],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_ids,origin,max_model_calls) VALUES($1,1,$2::uuid[],'dispatch',40)",
+      [runIdB, [videographer.id, reviewer.id]],
+    );
+    const jobIdB = randomUUID();
+    f.queue.mockImplementationOnce(async () => {
+      await f.db!.query(
+        "INSERT INTO personal_assistant_jobs(id,user_id,request_id,status,output_ids,error_note) VALUES($1,1,$2,'FAILED','[]'::jsonb,'三宝影像工坊账号积分不足，请充值后重试')",
+        [jobIdB, runIdB],
+      );
+      return { id: jobIdB, status: "QUEUED" };
+    });
+    f.fetch
+      .mockResolvedValueOnce(
+        jsonResponse({
+          summary: "制作视频",
+          steps: [
+            {
+              id: "make-video-b",
+              title: "生成视频",
+              memberId: employeeMemberId(videographer.id),
+              instruction: "生成10秒视频",
+              dependencies: [],
+              difficulty: "simple",
+              deliverable: "video",
+              acceptance: ["成功交付"],
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(videoToolCall("call-fail-b", 10));
+
+    const waitingB = await runTeamExecution(
+      { ...authorizedCtx, actor: { ...authorizedCtx.actor, permissions: ["product.read", "product.update", "aigc.use"] } },
+      { id: runIdB, user_id: "1", input: inputB },
+      leaseB,
+      new AbortController().signal,
+    );
+    expect(waitingB.status).toBe("NEEDS_USER");
+    const viewB = await readTeamRun(authorizedCtx, runIdB, "employee");
+    expect(viewB.groupMessages?.at(-1)?.text).toContain(
+      "三宝影像工坊账号积分不足，请充值后重试",
+    );
   });
 });

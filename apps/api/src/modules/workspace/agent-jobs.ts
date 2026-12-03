@@ -30,7 +30,7 @@ import { createAgentDocument } from "./agent-documents.js";
 import { editVideo } from "./agent-media.js";
 import { decryptSecret, encryptionReady } from "../analytics/secrets.js";
 import sharp from "sharp";
-import { generateTeamVideo, resolveTeamVideoModel } from "./team-video.js";
+import * as teamVideo from "./team-video.js";
 import {
   isQuotaOrAccessExhausted,
   markProviderQuotaExhausted,
@@ -209,11 +209,23 @@ export async function queueAgentJob(
   if (name === "generate_video") {
     if (files.some((f) => !f.mime.startsWith("image/")))
       fail("FILE_TYPE", "视频生成参考素材必须为图片", 400);
-    const selected = await resolveTeamVideoModel(
+    const selected = await teamVideo.resolveTeamVideoModel(
       c,
       videoRef,
       body as { duration: number; aspectRatio: string; referenceIds: string[] },
     );
+    if (typeof teamVideo.preflightTeamVideoArgs === "function") {
+      await teamVideo.preflightTeamVideoArgs(
+        c,
+        selected,
+        body as {
+          prompt: string;
+          duration: number;
+          aspectRatio: string;
+          referenceIds: string[];
+        },
+      );
+    }
     body.generation = true;
     body.videoSelection = selected.selection;
     body.model = selected.info.model;
@@ -325,15 +337,39 @@ export async function cancelAgentJob(c: Context, id: string) {
   if (!row) fail("JOB_STATE", "任务已开始或结束，无法取消排队", 409);
   return { canceled: true };
 }
-export const safeAgentError = (e: unknown) =>
-  assistantPublicText(
-    e instanceof HttpException
-      ? (e.getResponse() as Row).error?.message || "任务服务暂不可用"
-      : e instanceof Error &&
-          /^(媒体|视频|裁切|成片|图像|文档|任务|个人|所选)/.test(e.message)
-        ? e.message.slice(0, 220)
-        : "任务处理失败，请检查素材与参数后重新发起；未自动重试",
-  );
+function scrubAgentSecretText(text: string) {
+  return text
+    .replace(/Bearer\s+\S+/gi, "Bearer [已隐藏]")
+    .replace(/sk-[A-Za-z0-9._-]+/gi, "[密钥已隐藏]")
+    .replace(/https?:\/\/[^\s"'<>]+/gi, "[链接已隐藏]");
+}
+const safeBusinessErrorPrefix =
+  /^(媒体|视频|裁切|成片|图像|文档|任务|个人|所选|AgentAI|三宝|百炼|xAI|供应商|远端|请先|请配置|参考|当前模型|MiniMax|Grok|Kling|Seedance|Vidu|Hailuo|Veo|Sora)/;
+const safeBusinessErrorHint = /(提示词超过|不支持|参考图须为|HTTP \d{3})/;
+export const safeAgentError = (e: unknown) => {
+  if (e instanceof HttpException) {
+    const raw = String((e.getResponse() as Row).error?.message || "");
+    return assistantPublicText(
+      scrubAgentSecretText(raw).slice(0, 220) || "任务服务暂不可用",
+    );
+  }
+  if (e instanceof Error) {
+    const cleaned = scrubAgentSecretText(e.message).trim();
+    const looksLikeInternal =
+      /(?:\bat\s+\S+\(|\b(?:SELECT|INSERT|UPDATE|DELETE|FROM|WHERE)\b|ECONNREFUSED|ENOTFOUND|stack)/i.test(
+        cleaned,
+      );
+    if (
+      cleaned &&
+      !looksLikeInternal &&
+      (safeBusinessErrorPrefix.test(cleaned) ||
+        safeBusinessErrorHint.test(cleaned))
+    ) {
+      return assistantPublicText(cleaned.slice(0, 220));
+    }
+  }
+  return assistantPublicText("任务处理失败，请检查素材与参数后重新发起；未自动重试");
+};
 export async function runAgentJob(
   c: Context,
   job: Row,
@@ -352,7 +388,7 @@ export async function runAgentJob(
       ? input.title
       : input.title + extension;
   } else if (job.kind === "video" && job.input.generation) {
-    content = await generateTeamVideo(c, job, progress, signal);
+    content = await teamVideo.generateTeamVideo(c, job, progress, signal);
     mime = "video/mp4";
     name = job.input.title + ".mp4";
   } else if (job.kind === "video") {

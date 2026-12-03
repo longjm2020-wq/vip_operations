@@ -93,11 +93,19 @@ async function runAssistantJob(job: Row, lease: string, signal: AbortSignal) {
       JSON.stringify(output),
     );
   } catch (e) {
+    const note = safeAgentError(e);
+    console.warn("assistant_job_failed", {
+      jobId: job.id,
+      kind: job.kind,
+      model: job.input?.model,
+      note,
+      errorType: e instanceof Error ? e.constructor.name : typeof e,
+    });
     await db.$executeRawUnsafe(
       "UPDATE public.personal_assistant_jobs SET status='FAILED',stage='未完成',error_note=$3,updated_at=now() WHERE id=$1::uuid AND lease_id=$2::uuid AND status='RUNNING'",
       job.id,
       lease,
-      safeAgentError(e),
+      note,
     );
   } finally {
     clearInterval(heartbeat);

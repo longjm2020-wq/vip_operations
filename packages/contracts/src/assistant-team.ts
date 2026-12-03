@@ -346,6 +346,7 @@ export type TeamVideoModel = {
   minImages: number;
   maxImages: number;
   resolution: string;
+  maxPromptChars?: number;
 };
 export const teamRunCreateSchema = z
   .object({
