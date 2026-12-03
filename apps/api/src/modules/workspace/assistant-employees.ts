@@ -25,6 +25,7 @@ import {
   type EmployeeProfile,
 } from "../../../../../packages/contracts/src/assistant-employees.js";
 import {
+  defaultTaskGroupName,
   defaultTeamSettings,
   type TeamMember,
   type TeamSettings,
@@ -113,33 +114,108 @@ export async function listEmployees(c: Context): Promise<EmployeeDirectory> {
   };
 }
 
-async function automaticDispatchCandidates(
-  tx: Tx,
-  userId: string,
+const dispatchKindPatterns: Record<
+  Exclude<EmployeeProfile["kind"], "review" | "custom">,
+  RegExp
+> = {
+  image:
+    /修图|精修|抠图|白底|主图|详情图|去褶|调色|换背景|美化|p图|生图|出图|海报|视觉|摄影|这组图|商品图|照片|原图|image|photo|retouch/i,
+  video:
+    /视频|剪辑|剪片|混剪|成片|短视频|分镜|口播|9:16|16:9|画面|配音|字幕|video|clip|ffmpeg/i,
+  writing:
+    /文案|标题|卖点|种草|小红书|抖音文案|话术|方案|总结|报告|稿件|剧本|脚本|推文|描述|详情文案|article|copy|write/i,
+  research:
+    /调研|竞品|趋势|资料|行业|对比|情报|热点|分析|数据|市场|研究|复盘|search|research/i,
+};
+
+/** 零 Token 本地预筛：按任务描述、点名与附件 MIME 精准挑选必需员工，并自动配齐 1 位在职质检员。 */
+export function selectDispatchEmployeesForGoal(
   eligible: Row[],
-) {
-  if (eligible.length <= maxEmployeesPerTask) return eligible;
-  const counts = await employeeTaskCounts(tx, userId);
+  goal: string,
+  attachmentMimes: string[],
+  counts: Map<string, Row>,
+): Row[] {
+  if (eligible.length <= 4) return eligible;
   const load = (id: string) => {
     const count = counts.get(id);
     return count ? count.active_tasks + count.queued_tasks : 0;
   };
-  const byKind = new Map<EmployeeProfile["kind"], Row[]>();
-  for (const row of eligible) {
-    const kind = row.profile.kind as EmployeeProfile["kind"];
-    const group = byKind.get(kind) ?? [];
-    group.push(row);
-    byKind.set(kind, group);
-  }
-  const candidates = [...byKind.values()].flatMap((group) =>
-    group
-      .sort((a, b) => load(a.id) - load(b.id))
-      .map((row, rank) => ({ row, rank })),
+  const lowerGoal = String(goal || "").toLowerCase();
+  const hasImageAttachment = attachmentMimes.some((m) => m.startsWith("image/"));
+  const hasVideoAttachment = attachmentMimes.some((m) => m.startsWith("video/"));
+  const hasDocAttachment = attachmentMimes.some(
+    (m) => !m.startsWith("image/") && !m.startsWith("video/"),
   );
-  return candidates
-    .sort((a, b) => a.rank - b.rank || load(a.row.id) - load(b.row.id))
-    .slice(0, maxEmployeesPerTask)
-    .map(({ row }) => row);
+
+  const reviewers = eligible
+    .filter((row) => row.profile.kind === "review")
+    .sort((a, b) => load(a.id) - load(b.id));
+  const workers = eligible.filter((row) => row.profile.kind !== "review");
+
+  const scoredWorkers = workers
+    .map((row) => {
+      const profile = row.profile as EmployeeProfile;
+      let score = 0;
+      const lowerName = profile.name.trim().toLowerCase();
+      if (lowerName && lowerGoal.includes(lowerName)) {
+        score += 40;
+      }
+      if (profile.kind === "image") {
+        if (dispatchKindPatterns.image.test(goal)) score += 22;
+        if (hasImageAttachment) score += 26;
+      } else if (profile.kind === "video") {
+        if (dispatchKindPatterns.video.test(goal)) score += 22;
+        if (hasVideoAttachment) score += 26;
+      } else if (profile.kind === "writing") {
+        if (dispatchKindPatterns.writing.test(goal)) score += 22;
+        if (hasDocAttachment) score += 10;
+      } else if (profile.kind === "research") {
+        if (dispatchKindPatterns.research.test(goal)) score += 22;
+      } else {
+        const chineseWords =
+          `${profile.name} ${profile.instructions}`.match(/\p{Script=Han}{2,4}/gu) ||
+          [];
+        let overlap = 0;
+        for (const w of new Set(chineseWords)) {
+          if (goal.includes(w)) overlap += 10;
+        }
+        score += Math.min(30, overlap);
+      }
+      return { row, score, load: load(row.id) };
+    })
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        a.load - b.load ||
+        (b.row.profile.priority ?? 5) - (a.row.profile.priority ?? 5),
+    );
+
+  const workerLimit = Math.max(
+    1,
+    maxEmployeesPerTask - (reviewers.length ? 1 : 0),
+  );
+  const matchedWorkers = scoredWorkers.filter((item) => item.score > 0);
+  const chosenWorkers = (
+    matchedWorkers.length
+      ? matchedWorkers.slice(0, workerLimit)
+      : scoredWorkers.slice(0, workerLimit)
+  ).map((item) => item.row);
+
+  const result = reviewers.length
+    ? [reviewers[0], ...chosenWorkers]
+    : chosenWorkers;
+  return result.slice(0, maxEmployeesPerTask);
+}
+
+async function automaticDispatchCandidates(
+  tx: Tx,
+  userId: string,
+  eligible: Row[],
+  goal: string,
+  attachmentMimes: string[],
+) {
+  const counts = await employeeTaskCounts(tx, userId);
+  return selectDispatchEmployeesForGoal(eligible, goal, attachmentMimes, counts);
 }
 export async function employeeCatalog(c: Context): Promise<EmployeeCatalog> {
   requireAssistant(c);
@@ -421,6 +497,10 @@ export async function listEmployeeTasks(
       jsonb_build_object('engine',r.input->'engine','goal',r.input->'goal','attachmentIds',r.input->'attachmentIds',
         'settings',jsonb_build_object('members','[]'::jsonb)) AS input,
       jsonb_build_object('phase',r.state->'phase','inputRequestId',r.state->'inputRequestId') AS state,
+      r.state->>'groupName' AS group_name,
+      r.state->'activeEmployeeIds' AS active_employee_ids,
+      CASE WHEN jsonb_typeof(r.state->'groupMessages')='array' AND jsonb_array_length(r.state->'groupMessages')>0
+        THEN r.state->'groupMessages'->-1 ELSE NULL END AS latest_group_message,
       step_counts.total AS step_count,step_counts.completed AS completed_steps,
       t.employee_id,t.employee_ids,t.origin,t.paused,t.model_calls,t.max_model_calls,
       (SELECT jsonb_agg(jsonb_build_object('id',snapshot->'id','version',snapshot->'version',
@@ -475,6 +555,13 @@ export async function listEmployeeTasks(
     attachments: selectFiles(row.input.attachmentIds),
     resultFiles: selectFiles(row.result_file_ids),
     profiles: row.profiles,
+    ...(row.group_name ? { groupName: String(row.group_name) } : {}),
+    ...(Array.isArray(row.active_employee_ids)
+      ? { activeEmployeeIds: row.active_employee_ids.map(String) }
+      : {}),
+    ...(row.latest_group_message && typeof row.latest_group_message === "object"
+      ? { latestGroupMessage: row.latest_group_message }
+      : {}),
   }));
 }
 export async function createEmployeeTask(
@@ -502,7 +589,11 @@ export async function createEmployeeTask(
       "员工创作服务尚未启用或验证，请检查 AI 模型管理",
       409,
     );
-  await ownedAgentFiles(c, body.attachmentIds);
+  const ownedFiles = body.attachmentIds.length
+    ? await ownedAgentFiles(c, body.attachmentIds)
+    : [];
+  const resolvedGroupName =
+    body.groupName || (!body.employeeId ? defaultTaskGroupName(body.goal) : undefined);
   await db.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(
       "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -551,7 +642,13 @@ export async function createEmployeeTask(
     await requireQueueSpace(tx, c.actor.id);
     const candidates = requested.length
       ? selected
-      : await automaticDispatchCandidates(tx, c.actor.id, selected);
+      : await automaticDispatchCandidates(
+          tx,
+          c.actor.id,
+          selected,
+          body.goal,
+          ownedFiles.map((f) => String(f.mime || "")),
+        );
     const snapshots = candidates.map((row) => ({
       id: row.id,
       version: row.version,
@@ -617,8 +714,15 @@ export async function createEmployeeTask(
         settingsVersion: 1,
         employeeContext,
         conversationContext,
+        ...(resolvedGroupName ? { groupName: resolvedGroupName } : {}),
       }),
-      JSON.stringify({ plan: "", steps: [], members: settings.members }),
+      JSON.stringify({
+        plan: "",
+        steps: [],
+        members: settings.members,
+        ...(resolvedGroupName ? { groupName: resolvedGroupName } : {}),
+        groupMessages: [],
+      }),
       "等待员工调度",
     );
     await tx.$executeRawUnsafe(
@@ -715,11 +819,26 @@ export async function supplementEmployeeTask(
         "原任务与补充说明合计最多8000字，请缩短补充说明",
         400,
       );
+    const prevMessages = Array.isArray(run.state?.groupMessages)
+      ? run.state.groupMessages
+      : [];
+    const replyMsg = {
+      id: hash(`user-reply:${id}:${body.requestId}`).slice(0, 32),
+      at: new Date().toISOString(),
+      kind: "user_reply",
+      senderRole: "user",
+      senderName: "你",
+      text: body.text
+        ? body.text
+        : `补充了 ${body.attachmentIds.length} 份素材，请继续执行`,
+      ...(body.attachmentIds.length ? { fileIds: body.attachmentIds } : {}),
+    };
     const state = {
       ...run.state,
       inputRequestId: undefined,
       phase: steps.length ? "execute" : "plan",
       employeePaused: steps.length > 0,
+      groupMessages: [...prevMessages, replyMsg].slice(-120),
       steps: steps.map((s) =>
         s.status === "DONE"
           ? s

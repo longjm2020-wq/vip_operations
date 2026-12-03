@@ -7,6 +7,7 @@ import {
 } from "../../../../../packages/database/src/index.js";
 import type {
   TeamArtifact,
+  TeamGroupMessage,
   TeamRun,
   TeamStep,
 } from "../../../../../packages/contracts/src/assistant-team.js";
@@ -122,7 +123,69 @@ export async function teamArtifactViews(
   });
 }
 
+function safeGroupMessages(input: unknown): TeamGroupMessage[] | undefined {
+  if (!Array.isArray(input) || !input.length) return undefined;
+  return input.slice(-120).flatMap((raw): TeamGroupMessage[] => {
+    if (!raw || typeof raw !== "object") return [];
+    const item = raw as Row;
+    const kind = String(item.kind || "");
+    const senderRole = String(item.senderRole || "");
+    if (!kind || !senderRole || typeof item.id !== "string") return [];
+    const fileIds = Array.isArray(item.fileIds)
+      ? item.fileIds.filter(
+          (fid: unknown): fid is string =>
+            typeof fid === "string" && identifier.safeParse(fid).success,
+        )
+      : undefined;
+    const mentions = Array.isArray(item.mentions)
+      ? item.mentions
+          .filter((m: unknown): m is string => typeof m === "string")
+          .slice(0, 12)
+          .map((m) => safeText(m, 40))
+      : undefined;
+    return [
+      {
+        id: safeText(item.id, 64),
+        at:
+          typeof item.at === "string"
+            ? item.at
+            : new Date().toISOString(),
+        kind: kind as TeamGroupMessage["kind"],
+        senderRole: senderRole as TeamGroupMessage["senderRole"],
+        ...(typeof item.senderId === "string"
+          ? { senderId: safeText(item.senderId, 80) }
+          : {}),
+        senderName: safeText(item.senderName, 60) || "小序",
+        ...(typeof item.senderKind === "string"
+          ? { senderKind: safeText(item.senderKind, 30) }
+          : {}),
+        ...(mentions?.length ? { mentions } : {}),
+        ...(typeof item.stepId === "string"
+          ? { stepId: safeText(item.stepId, 80) }
+          : {}),
+        ...(typeof item.stepTitle === "string"
+          ? { stepTitle: safeText(item.stepTitle, 120) }
+          : {}),
+        ...(typeof item.attempt === "number" ? { attempt: item.attempt } : {}),
+        text: safeText(item.text, 6000),
+        ...(fileIds?.length ? { fileIds } : {}),
+        ...(Array.isArray(item.citations) && item.citations.length
+          ? { citations: safeCitations(item.citations) }
+          : {}),
+      },
+    ];
+  });
+}
+
 export function runView(run: Row, artifacts: TeamArtifact[]): TeamRun {
+  const groupMessages = safeGroupMessages(run.state?.groupMessages);
+  const activeEmployeeIds = Array.isArray(run.state?.activeEmployeeIds)
+    ? run.state.activeEmployeeIds.filter(
+        (eid: unknown): eid is string =>
+          typeof eid === "string" && identifier.safeParse(eid).success,
+      )
+    : undefined;
+  const groupName = safeText(run.state?.groupName, 60);
   return {
     engine:
       run.input.engine === "deerflow"
@@ -163,6 +226,9 @@ export function runView(run: Row, artifacts: TeamArtifact[]): TeamRun {
     createdAt: new Date(run.created_at).toISOString(),
     updatedAt: new Date(run.updated_at).toISOString(),
     members: run.input.settings.members,
+    ...(groupName ? { groupName } : {}),
+    ...(activeEmployeeIds?.length ? { activeEmployeeIds } : {}),
+    ...(groupMessages?.length ? { groupMessages } : {}),
   };
 }
 

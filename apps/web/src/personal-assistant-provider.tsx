@@ -1612,8 +1612,14 @@ export function PersonalAssistantProvider({
       params.delete("note");
       params.delete("version");
     }
+    const groupParam = params.get("group") || "";
+    const validGroupUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        groupParam,
+      );
     params.delete("assistant");
     params.delete("connect");
+    params.delete("group");
     navigate(
       {
         pathname: location.pathname,
@@ -1640,7 +1646,13 @@ export function PersonalAssistantProvider({
       } else selectSection("desktop");
     } else if (target === "browser") selectSection("browser");
     else if (target === "team" || target === "employees") {
-      setSelectedEmployee(undefined);
+      setSelectedEmployee(
+        validGroupUuid
+          ? `group:${groupParam}`
+          : groupParam === "groups"
+            ? "groups"
+            : undefined,
+      );
       selectSection("employees");
     } else if (target === "knowledge") selectSection("knowledge");
     else if (target === "tasks") selectSection("tasks");

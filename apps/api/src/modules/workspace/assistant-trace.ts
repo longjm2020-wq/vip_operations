@@ -31,6 +31,7 @@ const TOOL_LABELS: Record<string, string> = {
   query_assistant_activity: "读取近期任务与日程反馈",
   query_activity: "读取近期任务与日程反馈",
   prepare_sync: "准备数据同步确认卡片",
+  create_employee_task_group: "自动组建 AI 员工任务执行群",
   propose_memory: "整理个人工作偏好记忆草稿",
   create_document: "提交办公文档生成任务",
   generate_image: "提交画面生成任务",

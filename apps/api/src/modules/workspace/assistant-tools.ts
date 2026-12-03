@@ -10,9 +10,13 @@ import {
   assistantActionLabels,
   assistantSyncKinds,
   canRunAssistantSync,
+  canUsePersonalAssistant,
   type AssistantAction,
   type AssistantEvidence,
 } from "../../../../../packages/contracts/src/personal-assistant.js";
+import { defaultTaskGroupName } from "../../../../../packages/contracts/src/assistant-team.js";
+import { employeeKindLabels } from "../../../../../packages/contracts/src/assistant-employees.js";
+import { createEmployeeTask } from "./assistant-employees.js";
 import { fail, parse, requirePermission, type Context } from "../../core.js";
 import { inventorySummary } from "../inventory/summary.js";
 import { libraryAdmin, readableSql } from "../projects/library.js";
@@ -125,6 +129,33 @@ export function assistantToolDefinitions(c: Context) {
           ),
         ]
       : []),
+    ...(canUsePersonalAssistant(c.actor)
+      ? [
+          tool(
+            "create_employee_task_group",
+            "当用户向小序下达需要 AI 员工团队执行与验收的生产交付任务（如精修商品图/本机修图、视频剪辑、撰写全套文案或策划方案、竞品/行业深度调研、多岗位联动制作文件等）时，立即调用本工具自动创建「任务执行群」，智能拉入必需的 AI 员工与质检员入群并行执行并验收。普通问答、单纯查罗盘/库存/项目进度时不要调用。",
+            {
+              goal: {
+                type: "string",
+                description:
+                  "完整清晰的任务目标，包含用户指定的本机文件夹路径或素材要求",
+              },
+              groupName: {
+                type: "string",
+                description:
+                  "简短直观的执行群名称（不超过 20 字）；可传空字符串由系统自动命名",
+              },
+              preferredEmployeeNames: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "用户明确点名的员工称呼列表；未点名时传空数组 []，由系统按需智能匹配",
+              },
+            },
+            ["goal", "groupName", "preferredEmployeeNames"],
+          ),
+        ]
+      : []),
     tool(
       "propose_memory",
       "用户明确要求记住个人工作偏好时，提取一条待保存记忆。不能保存密码、密钥或他人资料，不自动写入，用户核对后保存。",
@@ -152,6 +183,7 @@ export async function executeAssistantTool(
   raw: string,
   session: AssistantToolSession,
   includePersonalContext: boolean,
+  attachmentIds: string[] = [],
 ) {
   const evidence: AssistantEvidence = {
     id: randomUUID(),
@@ -387,6 +419,79 @@ export async function executeAssistantTool(
         ok: true,
         action,
         instruction: "已准备操作卡片，尚未执行。请用户点击开始执行。",
+      };
+    } else if (name === "create_employee_task_group") {
+      if (!canUsePersonalAssistant(c.actor))
+        fail("FORBIDDEN", "当前账号没有 AI 员工使用权限", 403);
+      const { goal, groupName, preferredEmployeeNames } = parse(
+        z
+          .object({
+            goal: z.string().trim().min(2).max(4000),
+            groupName: z.string().trim().max(40).default(""),
+            preferredEmployeeNames: z
+              .array(z.string().trim().min(1).max(30))
+              .max(8)
+              .default([]),
+          })
+          .strict(),
+        input,
+      );
+      let employeeIds: string[] = [];
+      if (preferredEmployeeNames.length) {
+        const candidates = await rows(
+          db,
+          "SELECT id, profile FROM public.personal_assistant_employees WHERE user_id=$1::bigint AND NOT archived ORDER BY created_at, id",
+          c.actor.id,
+        );
+        const dispatchable = candidates.filter(
+          (row) => row.profile?.allowDispatch && row.profile?.accepting,
+        );
+        const wanted = dispatchable.filter((row) =>
+          preferredEmployeeNames.some((wantedName) =>
+            String(row.profile?.name || "")
+              .toLowerCase()
+              .includes(wantedName.toLowerCase()),
+          ),
+        );
+        if (wanted.length) {
+          const reviewer = dispatchable.find(
+            (row) => row.profile?.kind === "review",
+          );
+          employeeIds = [
+            ...new Set([
+              ...wanted.map((row) => String(row.id)),
+              ...(reviewer ? [String(reviewer.id)] : []),
+            ]),
+          ];
+        }
+      }
+      const created = await createEmployeeTask(c, {
+        id: randomUUID(),
+        goal,
+        ...(groupName ? { groupName } : {}),
+        employeeIds,
+        attachmentIds: attachmentIds.slice(0, 6),
+      });
+      const resolvedGroupName =
+        created.groupName || defaultTaskGroupName(goal);
+      const groupHref = `/my-workspace?assistant=employees&group=${created.id}`;
+      evidence.title = `任务执行群 · ${resolvedGroupName}`;
+      evidence.href = groupHref;
+      evidence.summary = `已自动拉入 ${created.profiles.map((p) => p.profile.name).join("、")} 入群开工，质检员将全程独立验收。点击卡片直接进群查看实时协作与交付物。`;
+      evidence.rows = created.profiles.map((p) => ({
+        label: p.profile.name,
+        value: `${employeeKindLabels[p.profile.kind]} · ${p.profile.kind === "review" ? "独立质检验收" : "执行成员"}`,
+        href: groupHref,
+      }));
+      session.evidence.push(evidence);
+      return {
+        ok: true,
+        taskId: created.id,
+        groupName: resolvedGroupName,
+        members: created.profiles.map((p) => p.profile.name),
+        href: groupHref,
+        instruction:
+          "已自动创建 AI 员工任务执行群并开始调度成员执行，请简短告知用户群名称、参群成员与可在群里查看进度与成品。",
       };
     } else if (name === "propose_memory") {
       const memory = parse(

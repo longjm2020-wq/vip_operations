@@ -8,6 +8,7 @@ import {
   type Row,
 } from "../../../../../packages/database/src/index.js";
 import {
+  defaultTaskGroupName,
   teamMemberSkillPrompt,
   teamPlanSchema,
   teamPlanStepSchema,
@@ -22,6 +23,7 @@ import {
   type TeamArtifact,
   type TeamCitation,
   type TeamDifficulty,
+  type TeamGroupMessage,
 } from "../../../../../packages/contracts/src/assistant-team.js";
 import type { AgentFile } from "../../../../../packages/contracts/src/assistant-agent.js";
 import { assistantPublicText } from "../../../../../packages/contracts/src/ai-presentation.js";
@@ -234,6 +236,7 @@ export type TeamExecutionInput = TeamRunCreate & {
   settings: TeamSettings;
   settingsVersion: number;
   employeeContext?: EmployeeTaskContext;
+  groupName?: string;
 };
 export type TeamExecutionState = {
   plan: string;
@@ -243,6 +246,9 @@ export type TeamExecutionState = {
   brief?: string;
   employeePaused?: boolean;
   inputRequestId?: string;
+  groupName?: string;
+  activeEmployeeIds?: string[];
+  groupMessages?: TeamGroupMessage[];
 };
 type TeamPurpose = "plan" | "knowledge" | "execute" | "review";
 export type TeamModelRequest = {
@@ -448,6 +454,12 @@ export async function executeTeamRun(
     steps: [],
     members: settings.members,
     phase: "plan",
+    ...(input.groupName
+      ? { groupName: input.groupName }
+      : input.employeeContext?.origin === "dispatch"
+        ? { groupName: defaultTaskGroupName(input.goal) }
+        : {}),
+    ...(input.employeeContext ? { groupMessages: [] } : {}),
   };
   const artifacts: TeamArtifact[] = deps.resume
     ? structuredClone(deps.resume.artifacts)
@@ -477,6 +489,26 @@ export async function executeTeamRun(
   }
   const member = (role: TeamMember["role"]) =>
     settings.members.find((m) => m.role === role && m.enabled)!;
+  const coordinatorMember = member("coordinator");
+  const reviewerSnapshot = input.employeeContext?.employees.find(
+    (e) => employeeMemberId(e.id) === coordinatorMember.id,
+  );
+  const reviewerName = reviewerSnapshot?.profile.name || "小序（质检）";
+  const reviewerId = reviewerSnapshot?.id;
+  const appendGroupMsg = (
+    msg: Omit<TeamGroupMessage, "id" | "at">,
+  ) => {
+    if (!input.employeeContext) return;
+    if (!Array.isArray(state.groupMessages)) state.groupMessages = [];
+    state.groupMessages.push({
+      id: randomUUID(),
+      at: new Date().toISOString(),
+      ...msg,
+    });
+    if (state.groupMessages.length > 120) {
+      state.groupMessages = state.groupMessages.slice(-120);
+    }
+  };
   const guard = async () => {
     signal.throwIfAborted();
     await deps.check();
@@ -536,6 +568,12 @@ export async function executeTeamRun(
       state.phase = "awaiting_input";
       state.inputRequestId = randomUUID();
       const summary = clean(plan.summary);
+      appendGroupMsg({
+        kind: "needs_input",
+        senderRole: "orchestrator",
+        senderName: "小序",
+        text: summary || "任务需要你补充必要素材或细节后再启动执行。",
+      });
       await save("NEEDS_USER", "待补充资料", summary);
       return { state, status: "NEEDS_USER" as const, summary, artifacts };
     }
@@ -596,6 +634,43 @@ export async function executeTeamRun(
     brief = state.plan;
     state.brief = brief;
     state.phase = "execute";
+    if (input.employeeContext) {
+      const assignedIds = distinct(
+        state.steps
+          .map(
+            (s) =>
+              input.employeeContext!.employees.find(
+                (e) => employeeMemberId(e.id) === s.memberId,
+              )?.id,
+          )
+          .filter((id): id is string => Boolean(id)),
+      );
+      const activeIds = distinct([
+        ...assignedIds,
+        ...(reviewerId ? [reviewerId] : []),
+      ]);
+      if (activeIds.length) state.activeEmployeeIds = activeIds;
+      const memberNames = activeIds
+        .map(
+          (eid) =>
+            input.employeeContext!.employees.find((e) => e.id === eid)?.profile
+              .name,
+        )
+        .filter((n): n is string => Boolean(n));
+      const planLines = state.steps.map((s, idx) => {
+        const mName =
+          settings.members.find((m) => m.id === s.memberId)?.name || s.memberId;
+        const depNote = s.dependencies.length ? "（等前置验收后启动）" : "（立即并行）";
+        return `${idx + 1}. @${mName}：${s.title}${depNote}`;
+      });
+      appendGroupMsg({
+        kind: "group_created",
+        senderRole: "orchestrator",
+        senderName: "小序",
+        mentions: memberNames,
+        text: `已组建「${state.groupName || defaultTaskGroupName(input.goal)}」，拉入 ${memberNames.join("、") || "执行成员"}（验收：${reviewerName}）。\n排期分工：\n${planLines.join("\n")}`,
+      });
+    }
   }
   await save("RUNNING", "开始分发独立步骤");
   const runStep = async (step: TeamStep) => {
@@ -610,6 +685,19 @@ export async function executeTeamRun(
         await guard();
         step.status = "RUNNING";
         step.attempts = attempt;
+        appendGroupMsg({
+          kind: "step_assigned",
+          senderRole: "orchestrator",
+          senderName: "小序",
+          mentions: [executor.name],
+          stepId: step.id,
+          stepTitle: step.title,
+          attempt,
+          text:
+            attempt === 1
+              ? `@${executor.name} 请执行「${step.title}」：${step.instruction.slice(0, 220)}${step.acceptance.length ? `\n验收要求：${step.acceptance.join("；")}` : ""}`
+              : `@${executor.name} 请按验收意见进行第 ${attempt} 轮修改「${step.title}」。`,
+        });
         await save("RUNNING", `执行：${step.title}`);
         const predecessors = artifacts.filter(
           (a) =>
@@ -689,6 +777,17 @@ export async function executeTeamRun(
             !step.jobIds.length &&
             !step.artifactIds.length &&
             !result.files.length;
+          appendGroupMsg({
+            kind: "needs_input",
+            senderRole: "employee",
+            senderId: employee?.id || executor.id,
+            senderName: executor.name,
+            senderKind: employee?.profile.kind || executor.role,
+            stepId: step.id,
+            stepTitle: step.title,
+            attempt,
+            text: step.error,
+          });
           break;
         }
         const expected = step.deliverable;
@@ -718,6 +817,20 @@ export async function executeTeamRun(
         artifacts.push(artifact);
         step.artifactIds.push(artifact.id);
         await deps.artifact(artifact);
+        appendGroupMsg({
+          kind: "step_delivered",
+          senderRole: "employee",
+          senderId: employee?.id || executor.id,
+          senderName: executor.name,
+          senderKind: employee?.profile.kind || executor.role,
+          mentions: [reviewerName],
+          stepId: step.id,
+          stepTitle: step.title,
+          attempt,
+          text: `${artifact.content.slice(0, 600)}${artifact.content.length > 600 ? "…" : ""}\n@${reviewerName} 请验收「${step.title}」。`,
+          ...(artifact.fileIds.length ? { fileIds: artifact.fileIds } : {}),
+          ...(artifact.citations.length ? { citations: artifact.citations } : {}),
+        });
         step.status = "REVIEWING";
         await save("RUNNING", `独立验收：${step.title}`);
         const reviewFiles = distinct([...allowedIds, ...artifact.fileIds]);
@@ -764,6 +877,21 @@ export async function executeTeamRun(
           step.status = attempt <= maxRevisions ? "REWORK" : "NEEDS_USER";
           if (step.status === "NEEDS_USER")
             step.error = "达到修改次数上限，仍未通过验收：" + artifact.review;
+          appendGroupMsg({
+            kind: "review_rejected",
+            senderRole: "reviewer",
+            senderId: reviewerId || coordinatorMember.id,
+            senderName: reviewerName,
+            senderKind: reviewerSnapshot ? "review" : "coordinator",
+            mentions: [executor.name],
+            stepId: step.id,
+            stepTitle: step.title,
+            attempt,
+            text:
+              step.status === "REWORK"
+                ? `驳回返工：@${executor.name} 「${step.title}」未通过验收：${artifact.review}`
+                : `「${step.title}」第 ${attempt} 次验收仍未通过（已达返工上限），请老板拍板处理：${artifact.review}`,
+          });
           await save(
             "RUNNING",
             step.status === "REWORK"
@@ -779,6 +907,30 @@ export async function executeTeamRun(
         artifact.status = "ACCEPTED";
         step.status = "DONE";
         step.result = artifact.content;
+        const downstreamNames = state.steps
+          .filter(
+            (nextStep) =>
+              nextStep.status === "PENDING" &&
+              nextStep.dependencies.includes(step.id),
+          )
+          .map(
+            (nextStep) =>
+              settings.members.find((m) => m.id === nextStep.memberId)?.name ||
+              "",
+          )
+          .filter(Boolean);
+        appendGroupMsg({
+          kind: "review_passed",
+          senderRole: "reviewer",
+          senderId: reviewerId || coordinatorMember.id,
+          senderName: reviewerName,
+          senderKind: reviewerSnapshot ? "review" : "coordinator",
+          ...(downstreamNames.length ? { mentions: distinct(downstreamNames) } : {}),
+          stepId: step.id,
+          stepTitle: step.title,
+          attempt,
+          text: `验收通过：@${executor.name} 「${step.title}」合格。${artifact.review}${downstreamNames.length ? `\n已放行后续工作：${distinct(downstreamNames).map((n) => "@" + n).join(" ")}` : ""}`,
+        });
         await save("RUNNING", `已验收并归档：${step.title}`);
         break;
       }
@@ -786,6 +938,16 @@ export async function executeTeamRun(
       if (signal.aborted) throw error;
       step.status = "NEEDS_USER";
       step.error = safeTeamError(error);
+      appendGroupMsg({
+        kind: "needs_input",
+        senderRole: "employee",
+        senderId: employee?.id || executor.id,
+        senderName: executor.name,
+        senderKind: employee?.profile.kind || executor.role,
+        stepId: step.id,
+        stepTitle: step.title,
+        text: `步骤「${step.title}」暂未完成：${step.error}`,
+      });
       await save("RUNNING", `等待用户处理：${step.title}`);
     }
   };
@@ -839,6 +1001,20 @@ export async function executeTeamRun(
   state.phase = awaitingInput ? "awaiting_input" : "finished";
   if (awaitingInput) state.inputRequestId = randomUUID();
   const summary = employeeResultSummary(state.steps, artifacts);
+  if (status === "DONE") {
+    const acceptedFileIds = distinct(
+      artifacts
+        .filter((a) => a.status === "ACCEPTED")
+        .flatMap((a) => a.fileIds),
+    );
+    appendGroupMsg({
+      kind: "group_completed",
+      senderRole: "orchestrator",
+      senderName: "小序",
+      text: `本群全部 ${state.steps.length} 项任务已完成并通过独立验收。\n${summary.slice(0, 1200)}`,
+      ...(acceptedFileIds.length ? { fileIds: acceptedFileIds } : {}),
+    });
+  }
   await save(
     status,
     awaitingInput
@@ -1037,6 +1213,7 @@ export async function runTeamExecution(
     supplementReceipts: _supplementReceipts,
     engine,
     employeeContext: storedEmployeeContext,
+    groupName: storedGroupName,
     ...body
   } = run.input;
   if (!storedEmployeeContext || (engine !== undefined && engine !== "native"))
@@ -1048,6 +1225,9 @@ export async function runTeamExecution(
     settings: teamSettingsSchema.parse(storedSettings),
     settingsVersion,
     employeeContext: employeeTaskContextSchema.parse(storedEmployeeContext),
+    ...(typeof storedGroupName === "string" && storedGroupName.trim()
+      ? { groupName: storedGroupName.trim() }
+      : {}),
   };
   // Parse the public body separately: stored snapshots contain extra internal fields.
   const check = async () => {
@@ -1087,6 +1267,7 @@ export async function runTeamExecution(
     return value;
   };
   let writes: Promise<unknown> = Promise.resolve();
+  let syncedActiveMembers = false;
   const save: TeamExecutionDependencies["save"] = (
     state,
     status,
@@ -1109,6 +1290,20 @@ export async function runTeamExecution(
         error,
       );
       if (!saved) throw new TeamNeedsUser("团队任务已停止，未写入过期结果");
+      if (
+        !syncedActiveMembers &&
+        input.employeeContext?.origin === "dispatch" &&
+        Array.isArray(state.activeEmployeeIds) &&
+        state.activeEmployeeIds.length > 0
+      ) {
+        syncedActiveMembers = true;
+        await db.$executeRawUnsafe(
+          "UPDATE public.personal_assistant_employee_tasks SET employee_ids=$3::uuid[] WHERE run_id=$1::uuid AND user_id=$2::bigint",
+          run.id,
+          c.actor.id,
+          state.activeEmployeeIds,
+        );
+      }
     });
     writes = task.catch(() => {});
     return task;

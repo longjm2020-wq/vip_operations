@@ -1,5 +1,10 @@
 import { z } from "zod";
-import type { TeamModel, TeamVideoModel, TeamRun } from "./assistant-team.js";
+import type {
+  TeamGroupMessage,
+  TeamModel,
+  TeamVideoModel,
+  TeamRun,
+} from "./assistant-team.js";
 
 export const maxEmployees = 120;
 export const maxEmployeesPerTask = 18;
@@ -108,6 +113,7 @@ export const employeeTaskCreateSchema = z
       .max(maxEmployeesPerTask)
       .default([]),
     goal: z.string().trim().min(2).max(8000),
+    groupName: z.string().trim().max(40).optional(),
     attachmentIds: z.array(z.string().uuid()).max(6).default([]),
   })
   .strict()
@@ -179,6 +185,7 @@ export type EmployeeTask = TeamRun & {
     status: string;
     stage: string;
   }[];
+  latestGroupMessage?: TeamGroupMessage;
 };
 export type EmployeeDirectory = { employees: Employee[]; maxEmployees: number };
 export type EmployeeSkillDocument = {

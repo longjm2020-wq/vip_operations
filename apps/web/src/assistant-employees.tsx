@@ -52,6 +52,7 @@ import {
 } from "./assistant-agent-panel";
 import { ArtifactCard, teamActive } from "./assistant-team-panel";
 import { AssistantEmployeeBoard } from "./assistant-employee-board";
+import { TaskGroupListView, TaskGroupRoomView } from "./assistant-task-group";
 import { SkillMarkdownView } from "./skill-markdown-view";
 import {
   employeeKindLabels,
@@ -74,6 +75,8 @@ import "./assistant-employees.css";
 const root = "/my-workspace/assistant/employees";
 const directoryEntry = "directory";
 const boardEntry = "board";
+const groupsEntry = "groups";
+const groupRoomPrefix = "group:";
 const sceneAvatarLimit = 18;
 const directoryPageSize = 15;
 const taskPageSize = 30;
@@ -213,6 +216,13 @@ export function EmployeeStrip() {
             全部员工
           </button>
         )}
+        <button
+          className="employee-strip-dispatch"
+          type="button"
+          onClick={() => hub.workbench?.openEmployee(groupsEntry)}
+        >
+          任务执行群
+        </button>
         <button
           className="employee-strip-dispatch"
           type="button"
@@ -766,12 +776,14 @@ function TaskCard({
   reuse,
   onSupplement,
   onCopyRequest,
+  onOpenGroup,
 }: {
   task: EmployeeTask;
   control: (id: string, action: "pause" | "resume" | "stop") => Promise<void>;
   reuse: (files: AgentFile[]) => void;
   onSupplement?: () => void;
   onCopyRequest?: () => void;
+  onOpenGroup?: () => void;
 }) {
   const user = useUser(),
     [expanded, setExpanded] = useState(false);
@@ -946,6 +958,11 @@ function TaskCard({
               </Button>
             </>
           )}
+          {onOpenGroup && (
+            <Button size="small" icon={<TeamOutlined />} onClick={onOpenGroup}>
+              进入执行群
+            </Button>
+          )}
           {files.length > 0 && (
             <Button type="text" size="small" onClick={() => reuse(files)}>
               将产物用于下一次任务
@@ -995,7 +1012,13 @@ export function AssistantEmployeesPanel({
   });
   const inDirectory = selection === directoryEntry;
   const inBoard = selection === boardEntry;
-  const selected = inDirectory || inBoard ? undefined : selection;
+  const inGroups = selection === groupsEntry;
+  const inGroupRoom = Boolean(selection?.startsWith(groupRoomPrefix));
+  const groupTaskId = inGroupRoom
+    ? selection!.slice(groupRoomPrefix.length)
+    : undefined;
+  const selected =
+    inDirectory || inBoard || inGroups || inGroupRoom ? undefined : selection;
   const employees = directory.data?.employees || [],
     employee = employees.find((e) => e.id === selected),
     creating = selected === "new";
@@ -1030,7 +1053,8 @@ export function AssistantEmployeesPanel({
     visibleDirectoryPage * directoryPageSize,
   );
   const chatHistory = useRef<HTMLDivElement>(null);
-  const scope = user.id + ":" + (selected || "dispatch"),
+  const scope =
+      user.id + ":" + (inGroups ? groupsEntry : selected || "dispatch"),
     draft: EmployeeDraft = drafts[scope] || {
       goal: "",
       attachments: { attachments: [] },
@@ -1063,9 +1087,11 @@ export function AssistantEmployeesPanel({
       : task.origin === "dispatch";
   const emptyDraft = !draft.goal && !draft.attachments.attachments.length;
   const replyTo =
-    draft.replyTo === undefined && emptyDraft
-      ? employeeReplyTarget(history.find(sameConversation))
-      : draft.replyTo;
+    inGroups || inGroupRoom
+      ? null
+      : draft.replyTo === undefined && emptyDraft
+        ? employeeReplyTarget(history.find(sameConversation))
+        : draft.replyTo;
   const updateDraft = (change: Partial<EmployeeDraft>) =>
     setDrafts((all) => ({
       ...all,
@@ -1121,6 +1147,7 @@ export function AssistantEmployeesPanel({
     await Promise.all([
       client.invalidateQueries({ queryKey: tasksKey(user.id) }),
       client.invalidateQueries({ queryKey: directoryKey(user.id) }),
+      client.invalidateQueries({ queryKey: ["employee-task"] }),
     ]);
   };
   const changeEmployee = (id?: string) => {
@@ -1151,7 +1178,7 @@ export function AssistantEmployeesPanel({
           id,
         );
       } else {
-        await api(
+        const res = await api(
           `${root}/tasks`,
           "POST",
           {
@@ -1163,6 +1190,21 @@ export function AssistantEmployeesPanel({
           },
           id,
         );
+        const created = res.data as EmployeeTask | undefined;
+        setDrafts((all) => ({
+          ...all,
+          [scope]: {
+            goal: "",
+            attachments: { attachments: [] },
+            employeeIds: draft.employeeIds,
+          },
+        }));
+        setTaskPage(1);
+        await refresh();
+        if (inGroups && created?.id) {
+          changeEmployee(groupRoomPrefix + created.id);
+        }
+        return;
       }
       setDrafts((all) => ({
         ...all,
@@ -1243,11 +1285,12 @@ export function AssistantEmployeesPanel({
           size="small"
           aria-label="选择员工"
           showSearch={employeeOptionSearch}
-          value={selected || "dispatch"}
+          value={inGroups || inGroupRoom ? groupsEntry : selected || "dispatch"}
           disabled={sending || uploading}
           onChange={(v) => changeEmployee(v === "dispatch" ? undefined : v)}
           options={[
             { value: "dispatch", label: "小序派单" },
+            { value: groupsEntry, label: "任务执行群" },
             ...employees
               .filter((e) => !e.archived || e.id === selected)
               .map((e) => ({
@@ -1267,6 +1310,17 @@ export function AssistantEmployeesPanel({
             {employeeStatus}
           </span>
         )}
+        <Button
+          type="text"
+          size="small"
+          icon={inGroups || inGroupRoom ? <LeftOutlined /> : <TeamOutlined />}
+          aria-label={inGroups || inGroupRoom ? "回到小序派单" : "任务执行群"}
+          title={inGroups || inGroupRoom ? "回到小序派单" : "AI 员工任务执行群"}
+          disabled={sending || uploading}
+          onClick={() =>
+            changeEmployee(inGroups || inGroupRoom ? undefined : groupsEntry)
+          }
+        />
         <Button
           type="text"
           size="small"
@@ -1440,6 +1494,81 @@ export function AssistantEmployeesPanel({
                 新建员工
               </Button>
             </div>
+          ) : inGroups ? (
+            <TaskGroupListView
+              employees={employees}
+              tasks={history.filter(
+                (t) =>
+                  t.origin === "dispatch" ||
+                  t.employeeIds.length > 1 ||
+                  !!t.groupName,
+              )}
+              loading={tasks.isLoading}
+              error={tasks.error}
+              catalog={catalog.data}
+              goal={draft.goal}
+              attachments={draft.attachments}
+              employeeIds={draft.employeeIds}
+              sending={sending}
+              submitError={error}
+              onGoalChange={(goal) => updateDraft({ goal })}
+              onAttachmentsChange={(attachments) =>
+                updateDraft({ attachments })
+              }
+              onEmployeeIdsChange={(employeeIds) =>
+                updateDraft({ employeeIds })
+              }
+              onCreateGroup={() => void send()}
+              onOpenGroup={(id) => changeEmployee(groupRoomPrefix + id)}
+              onRetryLoad={() => void tasks.refetch()}
+              onApplyPreset={(presetGoal) => updateDraft({ goal: presetGoal })}
+            />
+          ) : inGroupRoom && groupTaskId ? (
+            <TaskGroupRoomView
+              taskId={groupTaskId}
+              employees={employees}
+              summaryTask={history.find((t) => t.id === groupTaskId)}
+              onBack={() => changeEmployee(groupsEntry)}
+              onControl={control}
+              onReuseFiles={(files) => {
+                const targetScope = user.id + ":" + groupsEntry;
+                setDrafts((all) => ({
+                  ...all,
+                  [targetScope]: {
+                    goal: all[targetScope]?.goal || "",
+                    employeeIds: all[targetScope]?.employeeIds || [],
+                    attachments: {
+                      attachments: [
+                        ...new Map(
+                          [
+                            ...(all[targetScope]?.attachments.attachments || []),
+                            ...files,
+                          ].map((f) => [f.id, f]),
+                        ).values(),
+                      ].slice(0, 6),
+                    },
+                    replyTo: null,
+                  },
+                }));
+                changeEmployee(groupsEntry);
+                message.success("已附加产物到建群面板");
+              }}
+              onQuickCreateInGroup={(presetGoal, empIds, seedFiles) => {
+                const targetScope = user.id + ":" + groupsEntry;
+                setDrafts((all) => ({
+                  ...all,
+                  [targetScope]: {
+                    goal: presetGoal,
+                    employeeIds: empIds.slice(0, maxEmployeesPerTask),
+                    attachments: {
+                      attachments: seedFiles.slice(0, 6),
+                    },
+                    replyTo: null,
+                  },
+                }));
+                changeEmployee(groupsEntry);
+              }}
+            />
           ) : inBoard ? (
             <AssistantEmployeeBoard
               employees={employees}
@@ -1450,6 +1579,15 @@ export function AssistantEmployeesPanel({
               control={control}
               reuse={reuse}
               onOpenTask={(task, supplement) => {
+                if (
+                  !supplement &&
+                  (task.origin === "dispatch" ||
+                    task.employeeIds.length > 1 ||
+                    !!task.groupName)
+                ) {
+                  changeEmployee(groupRoomPrefix + task.id);
+                  return;
+                }
                 const target =
                   task.origin === "direct" ? task.employeeId : undefined;
                 if (supplement && task.inputRequestId) {
@@ -1532,6 +1670,13 @@ export function AssistantEmployeesPanel({
                       task={task}
                       control={control}
                       reuse={reuse}
+                      onOpenGroup={
+                        task.origin === "dispatch" ||
+                        task.employeeIds.length > 1 ||
+                        !!task.groupName
+                          ? () => changeEmployee(groupRoomPrefix + task.id)
+                          : undefined
+                      }
                       onSupplement={
                         !employee?.archived &&
                         sameConversation(task) &&

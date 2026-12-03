@@ -459,6 +459,46 @@ export type TeamStep = TeamPlanStep & {
   jobIds: string[];
   artifactIds: string[];
 };
+export type TeamGroupMessageKind =
+  | "group_created"
+  | "step_assigned"
+  | "step_progress"
+  | "step_delivered"
+  | "review_passed"
+  | "review_rejected"
+  | "needs_input"
+  | "user_reply"
+  | "group_completed";
+export type TeamGroupMessage = {
+  id: string;
+  at: string;
+  kind: TeamGroupMessageKind;
+  senderRole: "orchestrator" | "employee" | "reviewer" | "user" | "system";
+  senderId?: string;
+  senderName: string;
+  senderKind?: string;
+  mentions?: string[];
+  stepId?: string;
+  stepTitle?: string;
+  attempt?: number;
+  text: string;
+  fileIds?: string[];
+  citations?: TeamCitation[];
+  meta?: Record<string, string | number | boolean>;
+};
+/** 根据任务描述生成精简的任务执行群名称，过滤引号与路径噪音。 */
+export function defaultTaskGroupName(goal: string): string {
+  const cleaned = String(goal || "")
+    .replace(/[A-Za-z]:\\[^\s"'，。；,;]+/g, "")
+    .replace(/\/Users\/[^\s"'，。；,;]+/g, "")
+    .replace(/^(?:小序|请帮我|帮我|麻烦)?[,，、\s]*/u, "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const base = cleaned.slice(0, 18) || "协作任务";
+  const suffix = cleaned.length > 18 ? "…" : "";
+  return `「${base}${suffix}」执行群`;
+}
 export type TeamRun = {
   engine?: TeamEngine;
   id: string;
@@ -473,4 +513,7 @@ export type TeamRun = {
   createdAt: string;
   updatedAt: string;
   members: TeamMember[];
+  groupName?: string;
+  activeEmployeeIds?: string[];
+  groupMessages?: TeamGroupMessage[];
 };

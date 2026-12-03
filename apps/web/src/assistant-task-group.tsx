@@ -1,0 +1,1106 @@
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Alert,
+  App,
+  Button,
+  Empty,
+  Input,
+  Segmented,
+  Select,
+  Spin,
+  Tag,
+  Tooltip,
+} from "antd";
+import {
+  AuditOutlined,
+  CameraOutlined,
+  CheckCircleOutlined,
+  CloseCircleOutlined,
+  EditOutlined,
+  EyeInvisibleOutlined,
+  FolderOpenOutlined,
+  LeftOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
+  RobotOutlined,
+  SearchOutlined,
+  SendOutlined,
+  StopOutlined,
+  TeamOutlined,
+  UserOutlined,
+  VideoCameraOutlined,
+} from "@ant-design/icons";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "./api";
+import { useUser } from "./shared";
+import {
+  AgentComposer,
+  AgentFileLink,
+  useAgentAttachmentUpload,
+  type AgentOptions,
+} from "./assistant-agent-panel";
+import { teamActive } from "./assistant-team-panel";
+import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop";
+import type { AgentFile } from "../../../packages/contracts/src/assistant-agent";
+import {
+  employeeKindLabels,
+  maxEmployeesPerTask,
+  type Employee,
+  type EmployeeCatalog,
+  type EmployeeProfile,
+  type EmployeeTask,
+} from "../../../packages/contracts/src/assistant-employees";
+import {
+  defaultTaskGroupName,
+  isKnowledgeCitationUrl,
+  type TeamArtifact,
+  type TeamGroupMessage,
+  type TeamStep,
+} from "../../../packages/contracts/src/assistant-team";
+
+const root = "/my-workspace/assistant/employees";
+
+const kindIcons: Record<EmployeeProfile["kind"], ReactNode> = {
+  image: <CameraOutlined />,
+  video: <VideoCameraOutlined />,
+  review: <AuditOutlined />,
+  writing: <EditOutlined />,
+  research: <SearchOutlined />,
+  custom: <UserOutlined />,
+};
+
+const kindColors = {
+  blue: "#9baaff",
+  purple: "#c5a3ed",
+  teal: "#8acfc3",
+  amber: "#ddc18e",
+  rose: "#dea5bb",
+  gray: "#aeb5c5",
+};
+
+const stepStatusLabels: Record<string, string> = {
+  QUEUED: "排队中",
+  PLANNING: "规划中",
+  RUNNING: "执行中",
+  REVIEWING: "验收中",
+  DONE: "已通过",
+  NEEDS_USER: "待处理",
+  FAILED: "失败",
+  CANCELED: "已停止",
+  PENDING: "待启动",
+  REWORK: "返工中",
+};
+
+const roleBadgeLabels: Record<TeamGroupMessage["kind"], string> = {
+  group_created: "建群排期",
+  step_assigned: "派发工单",
+  step_progress: "执行进度",
+  step_delivered: "提交交付",
+  review_passed: "验收通过",
+  review_rejected: "驳回返工",
+  needs_input: "待补充资料",
+  user_reply: "你回复",
+  group_completed: "结项交付",
+};
+
+/** 向下兼容：若任务已有真实群消息直接返回，否则按步骤与产物合成可回放的群聊流。 */
+export function resolveGroupMessages(task: EmployeeTask): TeamGroupMessage[] {
+  if (Array.isArray(task.groupMessages) && task.groupMessages.length > 0) {
+    return task.groupMessages;
+  }
+  const messages: TeamGroupMessage[] = [];
+  const memberName = (memberId: string) =>
+    task.members.find((m) => m.id === memberId)?.name ||
+    task.profiles.find((p) => `employee_${p.id}` === memberId)?.profile.name ||
+    "执行成员";
+  const reviewer =
+    task.profiles.find((p) => p.profile.kind === "review")?.profile.name ||
+    "小序（质检）";
+
+  if (task.plan || task.steps.length > 0) {
+    const names = task.profiles.map((p) => p.profile.name).join("、");
+    messages.push({
+      id: `${task.id}-created`,
+      at: task.createdAt,
+      kind: "group_created",
+      senderRole: "orchestrator",
+      senderName: "小序",
+      text: `已组建「${task.groupName || defaultTaskGroupName(task.goal)}」，参群成员：${names || "协作员工"}（验收：${reviewer}）。\n${task.plan || ""}`,
+    });
+  }
+
+  for (const step of task.steps) {
+    const name = memberName(step.memberId);
+    messages.push({
+      id: `${task.id}-assign-${step.id}`,
+      at: task.createdAt,
+      kind: "step_assigned",
+      senderRole: "orchestrator",
+      senderName: "小序",
+      mentions: [name],
+      stepId: step.id,
+      stepTitle: step.title,
+      text: `@${name} 请执行「${step.title}」：${step.instruction}`,
+    });
+    const stepArtifacts = task.artifacts.filter((a) => a.stepId === step.id);
+    for (const art of stepArtifacts) {
+      messages.push({
+        id: `${task.id}-art-${art.id}`,
+        at: art.createdAt,
+        kind: "step_delivered",
+        senderRole: "employee",
+        senderId: art.memberId,
+        senderName: name,
+        mentions: [reviewer],
+        stepId: step.id,
+        stepTitle: step.title,
+        attempt: art.attempt,
+        text: `${art.content}\n@${reviewer} 请验收。`,
+        ...(art.fileIds.length ? { fileIds: art.fileIds } : {}),
+        ...(art.citations.length ? { citations: art.citations } : {}),
+      });
+      if (art.review) {
+        messages.push({
+          id: `${task.id}-rev-${art.id}`,
+          at: art.createdAt,
+          kind: art.status === "REJECTED" ? "review_rejected" : "review_passed",
+          senderRole: "reviewer",
+          senderName: reviewer,
+          mentions: [name],
+          stepId: step.id,
+          stepTitle: step.title,
+          attempt: art.attempt,
+          text:
+            art.status === "REJECTED"
+              ? `驳回返工：@${name} ${art.review}`
+              : `验收通过：@${name} ${art.review}`,
+        });
+      }
+    }
+    if (step.status === "NEEDS_USER" && step.error) {
+      messages.push({
+        id: `${task.id}-err-${step.id}`,
+        at: task.updatedAt,
+        kind: "needs_input",
+        senderRole: "employee",
+        senderName: name,
+        stepId: step.id,
+        stepTitle: step.title,
+        text: step.error,
+      });
+    }
+  }
+
+  if (task.status === "DONE" && task.summary) {
+    const acceptedFiles = [
+      ...new Set(
+        task.artifacts
+          .filter((a) => a.status === "ACCEPTED")
+          .flatMap((a) => a.fileIds),
+      ),
+    ];
+    messages.push({
+      id: `${task.id}-done`,
+      at: task.updatedAt,
+      kind: "group_completed",
+      senderRole: "orchestrator",
+      senderName: "小序",
+      text: `本群任务已全部完成并通过验收。\n${task.summary}`,
+      ...(acceptedFiles.length ? { fileIds: acceptedFiles } : {}),
+    });
+  }
+  return messages;
+}
+
+function renderMessageText(text: string): ReactNode {
+  const parts = text.split(/(@[\p{L}\p{N}_（）()-]{1,32})/gu);
+  return parts.map((part, idx) =>
+    part.startsWith("@") && part.length > 1 ? (
+      <span key={idx} className="task-group-mention">
+        {part}
+      </span>
+    ) : (
+      <span key={idx}>{part}</span>
+    ),
+  );
+}
+
+function readHiddenGroupIds(userId: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(`xuti-hidden-task-groups:${userId}`);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHiddenGroupIds(userId: string, ids: string[]): void {
+  try {
+    window.localStorage.setItem(
+      `xuti-hidden-task-groups:${userId}`,
+      JSON.stringify(ids.slice(-80)),
+    );
+  } catch {}
+}
+
+export function TaskGroupListView({
+  employees,
+  tasks,
+  loading,
+  error,
+  catalog,
+  goal,
+  attachments,
+  employeeIds,
+  sending,
+  submitError,
+  onGoalChange,
+  onAttachmentsChange,
+  onEmployeeIdsChange,
+  onCreateGroup,
+  onOpenGroup,
+  onRetryLoad,
+  onApplyPreset,
+}: {
+  employees: Employee[];
+  tasks: EmployeeTask[];
+  loading: boolean;
+  error: Error | null;
+  catalog?: EmployeeCatalog;
+  goal: string;
+  attachments: AgentOptions;
+  employeeIds: string[];
+  sending: boolean;
+  submitError: string;
+  onGoalChange: (value: string) => void;
+  onAttachmentsChange: (value: AgentOptions) => void;
+  onEmployeeIdsChange: (value: string[]) => void;
+  onCreateGroup: () => void;
+  onOpenGroup: (taskId: string) => void;
+  onRetryLoad: () => void;
+  onApplyPreset?: (presetGoal: string) => void;
+}) {
+  const user = useUser();
+  const [filter, setFilter] = useState<"all" | "active" | "done">("all");
+  const [hiddenIds, setHiddenIds] = useState<string[]>(() =>
+    readHiddenGroupIds(user.id),
+  );
+  const [showHidden, setShowHidden] = useState(false);
+
+  const composerRef = useRef<React.ComponentRef<typeof Input.TextArea>>(null);
+  const folderUploadTrigger = useRef<HTMLButtonElement | null>(null);
+  const attachmentUploads = useAgentAttachmentUpload(
+    attachments,
+    onAttachmentsChange,
+  );
+  const { uploading } = attachmentUploads;
+
+  const mentionsLocalPath =
+    attachments.attachments.length === 0 &&
+    /(?:[A-Za-z]:\\[^\n"']+|\/Users\/[^\n"']+)/u.test(goal);
+
+  const desktopStatusQuery = useQuery({
+    queryKey: ["employee-desktop-python", user.id],
+    enabled: mentionsLocalPath,
+    queryFn: async () => {
+      try {
+        return (await api("/my-workspace/assistant/desktop"))
+          .data as DesktopState;
+      } catch {
+        return undefined;
+      }
+    },
+    staleTime: 10000,
+  });
+
+  const readyLocalPythonDevice = desktopStatusQuery.data?.devices.find(
+    (d) =>
+      d.platform === "windows" &&
+      d.online &&
+      d.crossWindowAuthorized &&
+      d.localPythonWorker,
+  );
+
+  const activeEmployees = employees.filter((e) => !e.archived);
+  const dispatchableEmployees = activeEmployees.filter(
+    (e) => e.allowDispatch && e.accepting,
+  );
+  const canCreate =
+    goal.trim().length >= 2 &&
+    !!catalog?.ready &&
+    dispatchableEmployees.length > 0 &&
+    !uploading &&
+    !sending;
+
+  const groupTasks = useMemo(
+    () =>
+      tasks.filter(
+        (t) =>
+          t.origin === "dispatch" ||
+          Boolean(t.groupName) ||
+          t.profiles.length > 1,
+      ),
+    [tasks],
+  );
+
+  const activeCount = groupTasks.filter((t) => teamActive(t.status)).length;
+  const visibleGroups = groupTasks.filter((t) => {
+    if (!showHidden && hiddenIds.includes(t.id) && !teamActive(t.status)) {
+      return false;
+    }
+    if (filter === "active") return teamActive(t.status);
+    if (filter === "done") return !teamActive(t.status);
+    return true;
+  });
+
+  const hideGroup = (e: React.MouseEvent, id: string) => {
+    e.stopPropagation();
+    const next = [...new Set([...hiddenIds, id])];
+    setHiddenIds(next);
+    saveHiddenGroupIds(user.id, next);
+  };
+
+  return (
+    <div className="task-group-list-shell">
+      <div className="task-group-create-box">
+        <div className="task-group-create-header">
+          <strong>
+            <TeamOutlined /> 新建任务执行群
+          </strong>
+          <span>
+            小序将自动匹配必需员工与质检员入群，并行执行、独立验收后汇总交付
+          </span>
+        </div>
+
+        <Select
+          mode="multiple"
+          aria-label="指定入群员工"
+          placeholder="默认由小序按需自动挑选必需员工 + 质检员（也可手动指定）"
+          value={employeeIds}
+          disabled={sending}
+          maxCount={maxEmployeesPerTask}
+          maxTagCount="responsive"
+          options={dispatchableEmployees.map((e) => ({
+            value: e.id,
+            label: `${e.name}（${employeeKindLabels[e.kind]}）`,
+          }))}
+          onChange={onEmployeeIdsChange}
+        />
+
+        {!groupTasks.length &&
+          activeEmployees.some((e) => e.kind === "image") &&
+          activeEmployees.some((e) => e.kind === "video") &&
+          onApplyPreset && (
+            <button
+              type="button"
+              className="employee-chain-preset"
+              onClick={() =>
+                onApplyPreset(
+                  "根据我提供的商品图片：先请修图师按知识库精修并经质检员验收，通过后再请视频师制作展示视频并验收，最终汇总图文成片交付。",
+                )
+              }
+            >
+              修图 → 质检 → 视频 → 质检
+            </button>
+          )}
+
+        <Input.TextArea
+          ref={composerRef}
+          aria-label="执行群任务描述"
+          placeholder="描述要团队协作完成的任务目标（也可附上本地文件夹路径如 D:\Desktop\修图测试）…"
+          value={goal}
+          maxLength={8000}
+          disabled={sending}
+          autoSize={{ minRows: 2, maxRows: 6 }}
+          onChange={(e) => onGoalChange(e.target.value)}
+          onPaste={sending ? undefined : attachmentUploads.paste}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && canCreate) {
+              e.preventDefault();
+              onCreateGroup();
+            }
+          }}
+        />
+
+        {mentionsLocalPath && (
+          <Alert
+            type={readyLocalPythonDevice ? "success" : "info"}
+            showIcon
+            title={
+              readyLocalPythonDevice
+                ? `已连接本机桌面助手（${readyLocalPythonDevice.name}），本群将直连本机运行 Python 原片/视频脚本`
+                : "检测到本机磁盘路径"
+            }
+            description={
+              readyLocalPythonDevice
+                ? "执行群内的修图师/剪辑师将直接处理本地原片并保留高清成品在本机，仅自动回传压缩预览图供质检与查看。"
+                : "请先打开最新版「小序桌面端」连接本机；或点右侧「选择文件夹上传」走云端处理。"
+            }
+            action={
+              <Button
+                size="small"
+                disabled={sending || uploading}
+                onClick={() => folderUploadTrigger.current?.click()}
+              >
+                选择文件夹上传
+              </Button>
+            }
+          />
+        )}
+
+        <AgentComposer
+          value={attachments}
+          change={onAttachmentsChange}
+          disabled={sending}
+          uploads={attachmentUploads}
+          folderTriggerRef={folderUploadTrigger}
+          actions={
+            <Button
+              type="primary"
+              size="small"
+              icon={<SendOutlined />}
+              loading={sending}
+              disabled={!canCreate}
+              onClick={onCreateGroup}
+            >
+              自动建群并开工
+            </Button>
+          }
+        />
+
+        {submitError && <Alert type="error" title={submitError} />}
+        {catalog && !catalog.ready && (
+          <p className="employee-note">
+            智能服务尚未启用或验证，请在 AI 模型管理中配置后即可建群。
+          </p>
+        )}
+      </div>
+
+      <div className="task-group-filter-bar">
+        <Segmented
+          size="small"
+          value={filter}
+          onChange={(val) => setFilter(val as "all" | "active" | "done")}
+          options={[
+            { value: "all", label: `全部执行群 (${groupTasks.length})` },
+            { value: "active", label: `进行中 (${activeCount})` },
+            {
+              value: "done",
+              label: `已完结 (${Math.max(0, groupTasks.length - activeCount)})`,
+            },
+          ]}
+        />
+        {hiddenIds.length > 0 && (
+          <Button
+            type="link"
+            size="small"
+            onClick={() => setShowHidden(!showHidden)}
+          >
+            {showHidden ? "收起已隐藏" : `查看已隐藏 (${hiddenIds.length})`}
+          </Button>
+        )}
+      </div>
+
+      <div className="task-group-cards">
+        {loading && !tasks.length && <Spin />}
+        {error && (
+          <Alert
+            type="error"
+            title={error.message}
+            action={
+              <Button size="small" onClick={onRetryLoad}>
+                重试
+              </Button>
+            }
+          />
+        )}
+        {!visibleGroups.length && !loading && (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description="暂无任务执行群；你可以直接在上方建群，或在主对话对小序下达复杂任务自动建群"
+          />
+        )}
+        {visibleGroups.map((task) => {
+          const activeIds = task.activeEmployeeIds?.length
+            ? task.activeEmployeeIds
+            : task.employeeIds;
+          const groupProfiles = task.profiles.filter((p) =>
+            activeIds.includes(p.id),
+          );
+          const shownProfiles = groupProfiles.length ? groupProfiles : task.profiles;
+          const running = teamActive(task.status);
+          const doneSteps = task.completedSteps ?? 0;
+          const totalSteps = task.stepCount ?? 0;
+          const latest = task.latestGroupMessage;
+          const previewText = latest
+            ? `${latest.senderName}：${latest.text}`
+            : task.stage || task.summary || task.goal;
+
+          return (
+            <div
+              key={task.id}
+              className={`task-group-card${running ? " is-active" : ""}`}
+              role="button"
+              tabIndex={0}
+              onClick={() => onOpenGroup(task.id)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onOpenGroup(task.id);
+                }
+              }}
+            >
+              <div className="task-group-card-top">
+                <div className="task-group-card-title">
+                  <strong>
+                    {task.groupName || defaultTaskGroupName(task.goal)}
+                  </strong>
+                  <Tag
+                    color={
+                      task.status === "DONE"
+                        ? "success"
+                        : task.status === "NEEDS_USER"
+                          ? "warning"
+                          : running
+                            ? "processing"
+                            : undefined
+                    }
+                  >
+                    {stepStatusLabels[task.status] || task.status}
+                  </Tag>
+                </div>
+                <div className="task-group-card-meta">
+                  {totalSteps > 0 && (
+                    <span>
+                      {doneSteps}/{totalSteps} 步
+                    </span>
+                  )}
+                  {!running && !hiddenIds.includes(task.id) && (
+                    <Tooltip title="从列表隐藏（保留历史记录）">
+                      <Button
+                        type="text"
+                        size="small"
+                        icon={<EyeInvisibleOutlined />}
+                        aria-label="隐藏执行群"
+                        onClick={(ev) => hideGroup(ev, task.id)}
+                      />
+                    </Tooltip>
+                  )}
+                </div>
+              </div>
+
+              <div className="task-group-card-members">
+                <span className="task-group-mini-avatar is-orchestrator">
+                  <RobotOutlined />
+                </span>
+                {shownProfiles.slice(0, 6).map((p) => (
+                  <Tooltip
+                    key={p.id}
+                    title={`${p.profile.name} · ${employeeKindLabels[p.profile.kind]}`}
+                  >
+                    <span className="task-group-mini-avatar">
+                      {kindIcons[p.profile.kind]}
+                    </span>
+                  </Tooltip>
+                ))}
+                <span className="task-group-member-names">
+                  小序、{shownProfiles.map((p) => p.profile.name).join("、")}
+                </span>
+              </div>
+
+              <p className="task-group-card-preview">{previewText}</p>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function TaskGroupRoomView({
+  taskId,
+  employees,
+  summaryTask,
+  onBack,
+  onControl,
+  onReuseFiles,
+  onQuickCreateInGroup,
+}: {
+  taskId: string;
+  employees: Employee[];
+  summaryTask?: EmployeeTask;
+  onBack: () => void;
+  onControl: (id: string, action: "pause" | "resume" | "stop") => Promise<void>;
+  onReuseFiles: (files: AgentFile[]) => void;
+  onQuickCreateInGroup: (goal: string, employeeIds: string[], seedFiles: AgentFile[]) => void;
+}) {
+  const { message } = App.useApp();
+  const [busyAction, setBusyAction] = useState("");
+  const [showDeliverables, setShowDeliverables] = useState(false);
+  const [replyText, setReplyText] = useState("");
+  const [replyAttachments, setReplyAttachments] = useState<AgentOptions>({
+    attachments: [],
+  });
+  const [sendingReply, setSendingReply] = useState(false);
+  const [replyError, setReplyError] = useState("");
+  const folderUploadTrigger = useRef<HTMLButtonElement | null>(null);
+  const attachmentUploads = useAgentAttachmentUpload(
+    replyAttachments,
+    setReplyAttachments,
+  );
+
+  const detail = useQuery({
+    queryKey: ["employee-task", taskId],
+    queryFn: async () =>
+      (await api(`${root}/tasks/${taskId}`)).data as EmployeeTask,
+    refetchInterval: (q) => {
+      const status = q.state.data?.status ?? summaryTask?.status;
+      return status && teamActive(status) ? 2500 : false;
+    },
+  });
+
+  const task = detail.data || summaryTask;
+
+  const fileMap = useMemo(() => {
+    const map = new Map<string, AgentFile>();
+    if (!task) return map;
+    for (const f of task.attachments || []) map.set(f.id, f);
+    for (const f of task.resultFiles || []) map.set(f.id, f);
+    for (const art of task.artifacts || []) {
+      for (const f of art.files || []) map.set(f.id, f);
+    }
+    return map;
+  }, [task]);
+
+  const acceptedArtifacts: TeamArtifact[] = useMemo(
+    () => (task?.artifacts || []).filter((a) => a.status === "ACCEPTED"),
+    [task?.artifacts],
+  );
+  const acceptedFiles = useMemo(() => {
+    const list: AgentFile[] = [];
+    const seen = new Set<string>();
+    for (const art of acceptedArtifacts) {
+      for (const f of art.files) {
+        if (!seen.has(f.id)) {
+          seen.add(f.id);
+          list.push(f);
+        }
+      }
+    }
+    return list;
+  }, [acceptedArtifacts]);
+
+  if (!task && detail.isLoading) {
+    return (
+      <div className="task-group-loading">
+        <Spin />
+      </div>
+    );
+  }
+
+  if (!task) {
+    return (
+      <div className="task-group-loading">
+        <Alert
+          type="error"
+          title={detail.error?.message || "未找到该任务执行群"}
+          action={
+            <Button size="small" onClick={onBack}>
+              返回群列表
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
+  const running = teamActive(task.status);
+  const activeIds = task.activeEmployeeIds?.length
+    ? task.activeEmployeeIds
+    : task.employeeIds;
+  const groupProfiles = task.profiles.filter((p) => activeIds.includes(p.id));
+  const shownProfiles = groupProfiles.length ? groupProfiles : task.profiles;
+  const messages = resolveGroupMessages(task);
+
+  const memberColor = (senderId?: string) => {
+    const profile =
+      employees.find(
+        (e) => e.id === senderId || `employee_${e.id}` === senderId,
+      ) ||
+      task.profiles.find(
+        (p) => p.id === senderId || `employee_${p.id}` === senderId,
+      );
+    const colorName =
+      profile && "color" in profile ? profile.color : "blue";
+    return kindColors[colorName] || kindColors.blue;
+  };
+
+  const runControl = async (action: "pause" | "resume" | "stop") => {
+    setBusyAction(action);
+    try {
+      await onControl(task.id, action);
+      await detail.refetch();
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const sendSupplement = async () => {
+    if (
+      !task.inputRequestId ||
+      (!replyText.trim() && !replyAttachments.attachments.length) ||
+      sendingReply
+    ) {
+      return;
+    }
+    setSendingReply(true);
+    setReplyError("");
+    try {
+      await api(`${root}/tasks/${task.id}/supplement`, "POST", {
+        requestId: task.inputRequestId,
+        text: replyText.trim(),
+        attachmentIds: replyAttachments.attachments.map((f) => f.id),
+      });
+      setReplyText("");
+      setReplyAttachments({ attachments: [] });
+      await detail.refetch();
+      message.success("已提交补充资料，执行群继续推进");
+    } catch (e) {
+      setReplyError((e as Error).message);
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  return (
+    <div className="task-group-room">
+      <div className="task-group-room-topbar">
+        <Button
+          type="text"
+          size="small"
+          icon={<LeftOutlined />}
+          onClick={onBack}
+        >
+          群列表
+        </Button>
+        <div className="task-group-room-title">
+          <strong>{task.groupName || defaultTaskGroupName(task.goal)}</strong>
+          <Tag
+            color={
+              task.status === "DONE"
+                ? "success"
+                : task.status === "NEEDS_USER"
+                  ? "warning"
+                  : running
+                    ? "processing"
+                    : undefined
+            }
+          >
+            {task.inputRequestId
+              ? "待补充资料"
+              : stepStatusLabels[task.status] || task.status}
+          </Tag>
+        </div>
+        <div className="task-group-room-controls">
+          <Button
+            size="small"
+            icon={<FolderOpenOutlined />}
+            onClick={() => setShowDeliverables(!showDeliverables)}
+          >
+            交付汇总 ({acceptedFiles.length})
+          </Button>
+          {running && (
+            <>
+              <Button
+                size="small"
+                icon={
+                  task.paused ? (
+                    <PlayCircleOutlined />
+                  ) : (
+                    <PauseCircleOutlined />
+                  )
+                }
+                loading={busyAction === "pause" || busyAction === "resume"}
+                onClick={() =>
+                  void runControl(task.paused ? "resume" : "pause")
+                }
+              >
+                {task.paused ? "继续" : "暂停"}
+              </Button>
+              <Button
+                size="small"
+                danger
+                icon={<StopOutlined />}
+                loading={busyAction === "stop"}
+                onClick={() => void runControl("stop")}
+              >
+                停止
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="task-group-member-strip">
+        <span className="task-group-member-chip is-orchestrator">
+          <RobotOutlined /> 小序 · 群主调度
+        </span>
+        {shownProfiles.map((p) => (
+          <span key={p.id} className="task-group-member-chip">
+            {kindIcons[p.profile.kind]}
+            <span>{p.profile.name}</span>
+            {p.profile.kind === "review" && (
+              <small className="task-group-reviewer-badge">验收</small>
+            )}
+          </span>
+        ))}
+        <span className="task-group-call-counter">
+          模型调用 {task.modelCalls}/{task.maxModelCalls}
+        </span>
+      </div>
+
+      {task.steps.length > 0 && (
+        <div className="task-group-steps-strip">
+          {task.steps.map((s: TeamStep, idx: number) => {
+            const mName =
+              task.members.find((m) => m.id === s.memberId)?.name || "";
+            return (
+              <div
+                key={s.id}
+                className={`task-group-step-pill is-${s.status.toLowerCase()}`}
+              >
+                <span>
+                  {idx + 1}. {s.title}
+                </span>
+                <small>
+                  {mName} · {stepStatusLabels[s.status] || s.status}
+                </small>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {showDeliverables && (
+        <div className="task-group-deliverables-drawer">
+          <div className="task-group-deliverables-head">
+            <strong>已验收交付物 ({acceptedArtifacts.length} 项)</strong>
+            {acceptedFiles.length > 0 && (
+              <Button
+                size="small"
+                onClick={() => onReuseFiles(acceptedFiles)}
+              >
+                带入新任务
+              </Button>
+            )}
+          </div>
+          {!acceptedArtifacts.length ? (
+            <p className="employee-note">暂无通过质检验收的交付产物。</p>
+          ) : (
+            acceptedArtifacts.map((art) => (
+              <div key={art.id} className="task-group-deliverable-item">
+                <div>
+                  <strong>{art.title}</strong>
+                  <Tag color="success">已验收</Tag>
+                </div>
+                <p>{art.content.slice(0, 320)}{art.content.length > 320 ? "…" : ""}</p>
+                {art.files.map((f) => (
+                  <AgentFileLink key={f.id} file={f} />
+                ))}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      <div className="task-group-feed">
+        <div className="task-group-bubble-row is-user">
+          <div className="task-group-bubble is-user">
+            <div className="task-group-bubble-meta">
+              <strong>你 · 发起需求</strong>
+            </div>
+            <div className="task-group-bubble-body">{task.goal}</div>
+            {task.attachments.length > 0 && (
+              <div className="task-group-bubble-files">
+                {task.attachments.map((f) => (
+                  <AgentFileLink key={f.id} file={f} />
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {messages.map((msg) => {
+          const isUser = msg.senderRole === "user";
+          const files = (msg.fileIds || [])
+            .map((fid) => fileMap.get(fid))
+            .filter((f): f is AgentFile => Boolean(f));
+          const avatarBg =
+            msg.senderRole === "orchestrator"
+              ? "#6f86ec"
+              : msg.senderRole === "reviewer"
+                ? "#3aa696"
+                : memberColor(msg.senderId);
+
+          return (
+            <div
+              key={msg.id}
+              className={`task-group-bubble-row${isUser ? " is-user" : ""}`}
+            >
+              {!isUser && (
+                <span
+                  className="task-group-sender-avatar"
+                  style={{ background: avatarBg }}
+                  aria-hidden
+                >
+                  {msg.senderRole === "orchestrator" ? (
+                    <RobotOutlined />
+                  ) : msg.senderRole === "reviewer" ? (
+                    <AuditOutlined />
+                  ) : (
+                    kindIcons[(msg.senderKind as EmployeeProfile["kind"]) || "custom"] || (
+                      <UserOutlined />
+                    )
+                  )}
+                </span>
+              )}
+              <div
+                className={`task-group-bubble${isUser ? " is-user" : ""} kind-${msg.kind}`}
+              >
+                <div className="task-group-bubble-meta">
+                  <strong>{msg.senderName}</strong>
+                  <Tag
+                    color={
+                      msg.kind === "review_passed" || msg.kind === "group_completed"
+                        ? "success"
+                        : msg.kind === "review_rejected" || msg.kind === "needs_input"
+                          ? "warning"
+                          : msg.kind === "step_assigned"
+                            ? "processing"
+                            : undefined
+                    }
+                    icon={
+                      msg.kind === "review_passed" ? (
+                        <CheckCircleOutlined />
+                      ) : msg.kind === "review_rejected" ? (
+                        <CloseCircleOutlined />
+                      ) : undefined
+                    }
+                  >
+                    {roleBadgeLabels[msg.kind]}
+                    {msg.attempt && msg.attempt > 1 ? ` · 第${msg.attempt}轮` : ""}
+                  </Tag>
+                  <time>{new Date(msg.at).toLocaleTimeString()}</time>
+                </div>
+                <div className="task-group-bubble-body">
+                  {renderMessageText(msg.text)}
+                </div>
+                {files.length > 0 && (
+                  <div className="task-group-bubble-files">
+                    {files.map((f) => (
+                      <AgentFileLink key={f.id} file={f} />
+                    ))}
+                  </div>
+                )}
+                {msg.citations && msg.citations.length > 0 && (
+                  <div className="task-group-bubble-citations">
+                    {msg.citations.map((cite, idx) => (
+                      <a
+                        key={`${cite.url}-${idx}`}
+                        href={cite.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {cite.consultedOnly ? "查阅：" : "引用："}
+                        {cite.title ||
+                          (isKnowledgeCitationUrl(cite.url)
+                            ? "公司知识库"
+                            : cite.url)}
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+
+        {running && (
+          <div className="task-group-live-status" role="status">
+            <Spin size="small" />
+            <span>{task.stage || "成员正在群内协作执行…"}</span>
+          </div>
+        )}
+      </div>
+
+      {task.inputRequestId ? (
+        <div className="task-group-reply-box">
+          <Input.TextArea
+            aria-label="群内补充资料"
+            placeholder="在群内补充说明或上传缺失素材，小序将通知对应员工接力继续…"
+            value={replyText}
+            maxLength={8000}
+            autoSize={{ minRows: 2, maxRows: 5 }}
+            disabled={sendingReply}
+            onChange={(e) => setReplyText(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                void sendSupplement();
+              }
+            }}
+          />
+          <AgentComposer
+            value={replyAttachments}
+            change={setReplyAttachments}
+            disabled={sendingReply}
+            uploads={attachmentUploads}
+            folderTriggerRef={folderUploadTrigger}
+            actions={
+              <Button
+                type="primary"
+                size="small"
+                icon={<SendOutlined />}
+                loading={sendingReply}
+                disabled={
+                  attachmentUploads.uploading ||
+                  (!replyText.trim() && !replyAttachments.attachments.length)
+                }
+                onClick={() => void sendSupplement()}
+              >
+                发送并续跑
+              </Button>
+            }
+          />
+          {replyError && <Alert type="error" title={replyError} />}
+        </div>
+      ) : (
+        !running && (
+          <div className="task-group-followup-bar">
+            <span>
+              本群已{stepStatusLabels[task.status] || "结束"}
+              {task.error ? `（${task.error}）` : ""}
+            </span>
+            <Button
+              size="small"
+              type="primary"
+              ghost
+              onClick={() =>
+                onQuickCreateInGroup(
+                  task.goal,
+                  shownProfiles.map((p) => p.id),
+                  acceptedFiles,
+                )
+              }
+            >
+              原班人马追派任务
+            </Button>
+          </div>
+        )
+      )}
+    </div>
+  );
+}
