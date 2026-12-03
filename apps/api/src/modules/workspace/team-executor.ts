@@ -43,6 +43,7 @@ import {
   markProviderQuotaExhausted,
 } from "../../ai-quota-cooldown.js";
 import {
+  extractJsonObject,
   extractMessageText,
   isTruncatedFinishReason,
 } from "../../ai-chat-response.js";
@@ -151,6 +152,69 @@ const knowledgeSchema = z
     summary: z.string().max(8000),
   })
   .strict();
+/**
+ * 清洗 Zod 生成的 JSON Schema，剥离 OpenAI / Gemini / Runware strict json_schema 不支持的约束元字段
+ * （如 $schema、minLength、maxLength、minItems、maxItems、pattern、format 等），避免模型端点返回 HTTP 400。
+ * 返回结果仍由服务端完整 Zod Schema 严格校验。
+ */
+export function sanitizeStrictJsonSchema(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map((item) => sanitizeStrictJsonSchema(item));
+  }
+  if (!node || typeof node !== "object") {
+    return node;
+  }
+  const source = node as Record<string, unknown>;
+  const cleaned: Record<string, unknown> = {};
+  const unsupported = new Set([
+    "$schema",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+    "pattern",
+    "format",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "uniqueItems",
+    "propertyNames",
+    "default",
+  ]);
+  for (const [key, value] of Object.entries(source)) {
+    if (unsupported.has(key)) continue;
+    if (
+      key === "properties" &&
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value)
+    ) {
+      const nextProps: Record<string, unknown> = {};
+      for (const [propKey, propVal] of Object.entries(
+        value as Record<string, unknown>,
+      )) {
+        nextProps[propKey] = sanitizeStrictJsonSchema(propVal);
+      }
+      cleaned.properties = nextProps;
+    } else {
+      cleaned[key] = sanitizeStrictJsonSchema(value);
+    }
+  }
+  if (
+    cleaned.type === "object" &&
+    cleaned.properties &&
+    typeof cleaned.properties === "object"
+  ) {
+    cleaned.additionalProperties = false;
+    cleaned.required = Object.keys(
+      cleaned.properties as Record<string, unknown>,
+    );
+  }
+  return cleaned;
+}
+
 const clean = (text: string) => assistantPublicText(text);
 const distinct = <T>(items: T[]) => [...new Set(items)];
 const uniqueCitations = (items: TeamCitation[]) => [
@@ -1140,6 +1204,9 @@ export async function runTeamExecution(
     let finalOutput = request.purpose !== "execute" || !workTools.length;
     let evidenceCorrection = false;
     let forcedTool: string | undefined;
+    let disableResponseFormat = false;
+    let omitToolsWhenFinal = false;
+    let skipReserveOnce = false;
     // When both sources apply, allow a public lookup before any private excerpts
     // enter the conversation. Subsequent calls cannot invoke public search.
     const publicFirst = searchAllowed && notes.length > 0;
@@ -1198,6 +1265,23 @@ export async function runTeamExecution(
         request.purpose === "execute" && request.difficulty === "complex"
           ? "medium"
           : (model.reasoningEffort || "low");
+      const strictSchema = sanitizeStrictJsonSchema(
+        z.toJSONSchema(request.schema),
+      );
+      const effectiveMessages =
+        disableResponseFormat && !toolsEnabled
+          ? [
+              ...contextMessages,
+              {
+                role: "system",
+                content:
+                  "请严格只输出符合以下 JSON Schema 的纯 JSON 对象，不要附加额外说明或代码围栏：" +
+                  JSON.stringify(strictSchema),
+              },
+            ]
+          : contextMessages;
+      const includeTools =
+        definitions.length > 0 && (toolsEnabled || !omitToolsWhenFinal);
       const modelBody = {
         model: model.actual,
         stream: false,
@@ -1212,20 +1296,20 @@ export async function runTeamExecution(
           ? { reasoning: { effort } }
           : {}),
         ...((runware || relayStationId) ? { reasoning_effort: effort } : {}),
-        messages: contextMessages,
-        ...(!toolsEnabled
+        messages: effectiveMessages,
+        ...(!toolsEnabled && !disableResponseFormat
           ? {
               response_format: {
                 type: "json_schema",
                 json_schema: {
                   name: "team_" + request.purpose,
                   strict: true,
-                  schema: z.toJSONSchema(request.schema),
+                  schema: strictSchema,
                 },
               },
             }
           : {}),
-        ...(definitions.length
+        ...(includeTools
           ? {
               tools: definitions,
               tool_choice: toolsEnabled
@@ -1244,7 +1328,11 @@ export async function runTeamExecution(
           ? decryptSecret(current.api_key_encrypted)
           : "";
       if (!publicPass) await confirmNotes();
-      await reserveCall();
+      if (skipReserveOnce) {
+        skipReserveOnce = false;
+      } else {
+        await reserveCall();
+      }
       await check();
       const response = relayStationId
         ? await postRelayStationChat(
@@ -1287,6 +1375,36 @@ export async function runTeamExecution(
           );
         } catch {
           requestSignal.throwIfAborted();
+        }
+        console.warn("team_model_http_error", {
+          purpose: request.purpose,
+          model: model.actual,
+          provider: model.provider,
+          status: response.status,
+          hasResponseFormat: Boolean((modelBody as Row).response_format),
+          hasTools: Boolean((modelBody as Row).tools),
+          errorMessage:
+            payload &&
+            typeof payload === "object" &&
+            typeof ((payload as Row).error as Row | undefined)?.message ===
+              "string"
+              ? String(((payload as Row).error as Row).message).slice(0, 240)
+              : undefined,
+        });
+        // 当端点因结构化 schema 或终态冗余 tools 返回 400/422 时，自动降级参数并免费重试一次，不额外消耗调用配额
+        if (response.status === 400 || response.status === 422) {
+          if (!toolsEnabled && includeTools && !omitToolsWhenFinal) {
+            omitToolsWhenFinal = true;
+            skipReserveOnce = true;
+            round -= 1;
+            continue;
+          }
+          if (!toolsEnabled && !disableResponseFormat) {
+            disableResponseFormat = true;
+            skipReserveOnce = true;
+            round -= 1;
+            continue;
+          }
         }
         if (
           attemptedModels.size < fallbackLimit &&
@@ -1372,8 +1490,8 @@ export async function runTeamExecution(
           );
         if (
           !toolsEnabled ||
-          message.tool_calls.length > 3 ||
-          executed.size + message.tool_calls.length > 6
+          message.tool_calls.length > 6 ||
+          executed.size + message.tool_calls.length > 10
         )
           throw new TeamNeedsUser(
             "此步骤达到工具调用上限，已停止自动执行，请缩小任务",
@@ -1494,7 +1612,10 @@ export async function runTeamExecution(
       const content = completionText(payload, request.purpose);
       let data: unknown;
       try {
-        data = request.schema.parse(JSON.parse(content));
+        const extracted = extractJsonObject(content);
+        data = request.schema.parse(
+          extracted !== undefined ? extracted : JSON.parse(content),
+        );
       } catch {
         if (toolsEnabled) {
           messages.push({ role: "assistant", content });
@@ -1543,9 +1664,11 @@ export async function runTeamExecution(
       const correctiveTool =
         request.step?.deliverable === "document"
           ? "create_document"
-          : request.step?.deliverable === "research"
-            ? "search_web"
-            : undefined;
+          : request.step?.deliverable === "image"
+            ? "generate_image"
+            : request.step?.deliverable === "research"
+              ? "search_web"
+              : undefined;
       if (
         completed &&
         request.step &&
@@ -1555,7 +1678,7 @@ export async function runTeamExecution(
         ]) &&
         !evidenceCorrection &&
         round < 3 &&
-        executed.size < 6 &&
+        executed.size < 10 &&
         correctiveTool &&
         !successfulTools.has(correctiveTool) &&
         definitions.some((d) => d.function.name === correctiveTool)
@@ -1566,7 +1689,7 @@ export async function runTeamExecution(
         messages.push({ role: "assistant", content });
         messages.push({
           role: "system",
-          content: `执行器核验：你报告 completed，但本步骤尚无要求的${request.step.deliverable === "document" ? "真实文件" : "可核验公开来源"}。${correctiveTool} 已提供且可调用，请基于现有目标与已写正文调用此工具，得到成功结果后再报告完成。本次只纠正一次未执行工具的遗漏，不重试失败请求，不伪造用户确认，不重复已有交付。`,
+          content: `执行器核验：你报告 completed，但本步骤尚无要求的${request.step.deliverable === "document" ? "真实文件" : request.step.deliverable === "image" ? "真实图片文件" : "可核验公开来源"}。${correctiveTool} 已提供且可调用，请基于现有目标与已写正文调用此工具，得到成功结果后再报告完成。本次只纠正一次未执行工具的遗漏，不重试失败请求，不伪造用户确认，不重复已有交付。`,
         });
         continue;
       }

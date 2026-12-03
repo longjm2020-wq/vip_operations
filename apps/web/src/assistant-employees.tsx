@@ -1092,6 +1092,10 @@ export function AssistantEmployeesPanel({
   );
   const { uploading } = attachmentUploads;
   const composerInput = useRef<React.ComponentRef<typeof Input.TextArea>>(null);
+  const folderUploadTrigger = useRef<HTMLButtonElement | null>(null);
+  const mentionsLocalPath =
+    draft.attachments.attachments.length === 0 &&
+    /(?:[A-Za-z]:\\[^\n"']+|\/Users\/[^\n"']+)/u.test(draft.goal);
   const canSend = replyTo
     ? !!draft.goal.trim() || draft.attachments.attachments.length > 0
     : draft.goal.trim().length >= 2 &&
@@ -1637,11 +1641,31 @@ export function AssistantEmployeesPanel({
                       }
                     }}
                   />
+                  {mentionsLocalPath && (
+                    <Alert
+                      type="info"
+                      showIcon
+                      style={{ marginTop: 8 }}
+                      title="云端 AI 员工无法直接读取本机磁盘路径"
+                      description="请直接点击右侧「选择文件夹上传」按钮上传原图作为附件（支持 17MB+ 大图自动无损压缩极速上传，每批最多 6 张）。"
+                      action={
+                        <Button
+                          size="small"
+                          type="primary"
+                          disabled={sending || uploading}
+                          onClick={() => folderUploadTrigger.current?.click()}
+                        >
+                          选择文件夹上传
+                        </Button>
+                      }
+                    />
+                  )}
                   <AgentComposer
                     value={draft.attachments}
                     change={(attachments) => updateDraft({ attachments })}
                     disabled={sending}
                     uploads={attachmentUploads}
+                    folderTriggerRef={folderUploadTrigger}
                     actions={
                       <Button
                         type="primary"

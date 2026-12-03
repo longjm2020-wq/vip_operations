@@ -12,9 +12,14 @@ import {
 import { PGlite } from "@electric-sql/pglite";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import type { Tx } from "../../packages/database/src/index.js";
 import type { Context } from "../../apps/api/src/core.js";
-import { defaultTeamSettings } from "../../packages/contracts/src/assistant-team.js";
+import {
+  defaultTeamSettings,
+  teamPlanSchema,
+  teamPlanStepSchema,
+} from "../../packages/contracts/src/assistant-team.js";
 import {
   employeeMemberId,
   employeeTemplate,
@@ -71,7 +76,10 @@ vi.mock(
     queueAgentJob: f.queue,
   }),
 );
-import { runTeamExecution } from "../../apps/api/src/modules/workspace/team-executor.js";
+import {
+  runTeamExecution,
+  sanitizeStrictJsonSchema,
+} from "../../apps/api/src/modules/workspace/team-executor.js";
 import { saveKnowledge } from "../../apps/api/src/modules/workspace/assistant-knowledge.js";
 import { readTeamRun } from "../../apps/api/src/modules/workspace/assistant-team.js";
 import {
@@ -1168,5 +1176,173 @@ describe("production team adapter", () => {
     );
     expect(JSON.stringify(result)).not.toContain("private-key-or-request");
     expect(f.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("strips unsupported strict JSON schema keywords before sending requests", () => {
+    const schema = teamPlanSchema.safeExtend({
+      steps: z.array(teamPlanStepSchema).max(12),
+    });
+    const sanitized = sanitizeStrictJsonSchema(z.toJSONSchema(schema)) as Record<
+      string,
+      unknown
+    >;
+    const serialized = JSON.stringify(sanitized);
+    expect(sanitized.$schema).toBeUndefined();
+    expect(serialized).not.toMatch(
+      /"(?:minLength|maxLength|minItems|maxItems|pattern|format|\$schema)"/,
+    );
+    expect(sanitized.additionalProperties).toBe(false);
+    expect(sanitized.required).toEqual(["summary", "steps"]);
+  });
+
+  it("downgrades HTTP 400 caused by response_format without consuming extra model calls and supports 5 concurrent image tools", async () => {
+    const id = randomUUID(),
+      lease = randomUUID(),
+      employeeId = randomUUID();
+    const profile = employeeTemplate("image");
+    const teamSettings = defaultTeamSettings();
+    const settingsWithDesigner = {
+      ...teamSettings,
+      members: teamSettings.members.map((m) =>
+        m.role === "designer" ? { ...m, id: employeeMemberId(employeeId) } : m,
+      ),
+    };
+    const input = {
+      id,
+      engine: "native" as const,
+      goal: "批量修图 5 张商品图",
+      attachmentIds: [],
+      useKnowledge: false,
+      model: "engine/fixed",
+      settings: settingsWithDesigner,
+      employeeContext: {
+        origin: "direct" as const,
+        employeeId,
+        employees: [{ id: employeeId, version: 1, profile }],
+        maxModelCalls: 120,
+      },
+      settingsVersion: 1,
+    };
+    await f.db!.query(
+      "INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,status,lease_id,heartbeat_at) VALUES($1,1,'hash',$2::jsonb,'PLANNING',$3,now())",
+      [id, JSON.stringify(input), lease],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employees(id,user_id,profile) VALUES($1,1,$2::jsonb)",
+      [employeeId, JSON.stringify(profile)],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_id,employee_ids,origin,max_model_calls) VALUES($1,1,$2,$3::uuid[],'direct',120)",
+      [id, employeeId, [employeeId]],
+    );
+    const run = { id, user_id: "1", input };
+
+    // 1. Plan call: first rejects response_format with 400, then succeeds with pure prompt JSON
+    f.fetch
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { message: "response_format not supported" } },
+          { status: 400 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: "plan-fallback",
+          model: "gpt-6.1-sol",
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                role: "assistant",
+                content:
+                  "```json\n" +
+                  JSON.stringify({
+                    summary: "批量精修 5 张商品图",
+                    steps: [
+                      {
+                        id: "retouch",
+                        title: "批量精修图片",
+                        memberId: employeeMemberId(employeeId),
+                        instruction: "精修 5 张商品主图",
+                        dependencies: [],
+                        difficulty: "standard",
+                        deliverable: "image",
+                        acceptance: ["共交付 5 张成图"],
+                      },
+                    ],
+                  }) +
+                  "\n```",
+              },
+            },
+          ],
+        }),
+      );
+
+    // 2. Execute call: invokes 5 generate_image tools in one round
+    const toolCalls = Array.from({ length: 5 }, (_, idx) => ({
+      id: `img-${idx + 1}`,
+      type: "function",
+      function: {
+        name: "generate_image",
+        arguments: JSON.stringify({
+          title: `精修图-${idx + 1}`,
+          prompt: "clean studio background",
+          referenceIds: [],
+          aspectRatio: "1:1",
+        }),
+      },
+    }));
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    f.queue.mockImplementation(async () => {
+      const jobId = randomUUID(),
+        fileId = randomUUID();
+      await f.db!.query(
+        "INSERT INTO personal_assistant_files(id,user_id,name,mime,size,source,metadata,created_at,content,extracted_text) VALUES($1,1,$2,'image/png',$3,'generated','{}',now(),$4,'ok')",
+        [fileId, `${jobId}.png`, tinyPng.length, tinyPng],
+      );
+      await f.db!.query(
+        "INSERT INTO personal_assistant_jobs(id,user_id,request_id,status,output_ids,error_note,stage,title,kind,model) VALUES($1,1,$2,'DONE',$3::jsonb,'','已完成','修图','image','engine/image')",
+        [jobId, id, JSON.stringify([fileId])],
+      );
+      return { id: jobId, status: "QUEUED", title: "修图" };
+    });
+    f.fetch.mockResolvedValueOnce(
+      Response.json({
+        id: "exec-tools",
+        model: "gpt-6.1-sol",
+        choices: [
+          {
+            finish_reason: "tool_calls",
+            message: { role: "assistant", content: null, tool_calls: toolCalls },
+          },
+        ],
+      }),
+    );
+    f.fetch.mockResolvedValueOnce(
+      response({ status: "completed", content: "已完成 5 张商品图精修。" }),
+    );
+    finishDocumentScenario();
+
+    const result = await runTeamExecution(
+      c,
+      run,
+      lease,
+      new AbortController().signal,
+    );
+    expect(result.status).toBe("DONE");
+    expect(f.queue).toHaveBeenCalledTimes(5);
+    expect(result.artifacts[0].fileIds).toHaveLength(5);
+
+    const taskRow = (
+      await f.db!.query<{ model_calls: number }>(
+        "SELECT model_calls FROM personal_assistant_employee_tasks WHERE run_id=$1",
+        [id],
+      )
+    ).rows[0];
+    // 1 plan retry (didn't double-reserve) + 2 execute calls + 5 image tool calls + 1 review = 9 calls (not 10)
+    expect(taskRow.model_calls).toBe(9);
   });
 });

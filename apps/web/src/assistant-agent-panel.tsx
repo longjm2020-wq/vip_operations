@@ -5,6 +5,7 @@ import {
   useState,
   type ClipboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
   App,
@@ -20,6 +21,7 @@ import {
 } from "antd";
 import {
   PlusOutlined,
+  FolderOpenOutlined,
   DownloadOutlined,
   EyeOutlined,
   FileOutlined,
@@ -50,6 +52,77 @@ const sizeLabel = (size: number) =>
   size < MiB
     ? `${Math.ceil(size / 1024)} KB`
     : `${(size / MiB).toFixed(1)} MB`;
+
+const ALLOWED_UPLOAD_EXT_RE =
+  /\.(png|jpe?g|webp|pdf|txt|srt|md|csv|json|docx|xlsx|pptx|mp4|mov|webm|wav|mp3|m4a)$/i;
+
+/** 前端大图上传前自动高质量等比缩放（仅针对 >4MB 图片，长边限制 2400px，大幅缩短多张单反原图上传时间） */
+async function prepareUploadFile(file: File): Promise<File> {
+  const lower = file.name.toLowerCase();
+  const isImage =
+    /^image\/(jpeg|png|webp)$/.test(file.type) ||
+    /\.(jpe?g|png|webp)$/i.test(lower);
+  if (!isImage || file.size <= 4 * MiB || typeof document === "undefined") {
+    return file;
+  }
+  try {
+    let width = 0;
+    let height = 0;
+    let drawSource: CanvasImageSource | null = null;
+    let cleanup: (() => void) | undefined;
+
+    if (typeof createImageBitmap === "function") {
+      const bitmap = await createImageBitmap(file);
+      width = bitmap.width;
+      height = bitmap.height;
+      drawSource = bitmap;
+      cleanup = () => bitmap.close();
+    } else {
+      const url = URL.createObjectURL(file);
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new window.Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("image decode failed"));
+        el.src = url;
+      });
+      width = img.naturalWidth;
+      height = img.naturalHeight;
+      drawSource = img;
+      cleanup = () => URL.revokeObjectURL(url);
+    }
+
+    try {
+      const maxEdge = 2400;
+      const scale = Math.min(1, maxEdge / Math.max(width, height, 1));
+      const targetW = Math.max(1, Math.round(width * scale));
+      const targetH = Math.max(1, Math.round(height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx || !drawSource) return file;
+      ctx.drawImage(drawSource, 0, 0, targetW, targetH);
+
+      const isJpeg = file.type === "image/jpeg" || /\.jpe?g$/i.test(lower);
+      const outputMime = isJpeg ? "image/jpeg" : "image/jpeg";
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, outputMime, 0.92),
+      );
+      if (!blob || blob.size >= file.size) return file;
+      const nextName = isJpeg
+        ? file.name
+        : file.name.replace(/\.[^.]+$/, ".jpg");
+      return new File([blob], nextName, {
+        type: outputMime,
+        lastModified: file.lastModified,
+      });
+    } finally {
+      cleanup?.();
+    }
+  } catch {
+    return file;
+  }
+}
 
 /** 按素材类型计算目标存储上限与允许自动压缩的原始上传上限。 */
 function uploadLimits(file: File): {
@@ -109,9 +182,10 @@ export function useAgentAttachmentUpload(
     const uploaded = [...value.attachments];
     const progressKey = "agent-file-upload-compress";
     try {
-      for (const file of chosen) {
-        const limits = uploadLimits(file);
-        if (file.size > limits.raw) throw Error(limits.overflowMessage);
+      for (const rawFile of chosen) {
+        const limits = uploadLimits(rawFile);
+        if (rawFile.size > limits.raw) throw Error(limits.overflowMessage);
+        const file = await prepareUploadFile(rawFile);
         const willCompress = file.size > limits.target;
         if (willCompress) {
           message.loading({
@@ -179,6 +253,7 @@ export function AgentComposer({
   uploads,
   targetPicker,
   actions,
+  folderTriggerRef,
 }: {
   value: AgentOptions;
   change: (v: AgentOptions) => void;
@@ -186,9 +261,33 @@ export function AgentComposer({
   uploads: ReturnType<typeof useAgentAttachmentUpload>;
   targetPicker?: ReactNode;
   actions?: ReactNode;
+  folderTriggerRef?: RefObject<HTMLButtonElement | null>;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
+  const { message } = App.useApp();
   const { uploading, upload } = uploads;
+  const pickFromFolder = (files: FileList | null) => {
+    const valid = Array.from(files || [])
+      .filter((f) => ALLOWED_UPLOAD_EXT_RE.test(f.name) && f.size > 0)
+      .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+    if (!valid.length) {
+      message.warning("所选文件夹中未发现支持的图片或文档文件");
+      return;
+    }
+    const capacity = Math.max(0, 6 - value.attachments.length);
+    if (capacity <= 0) {
+      message.warning("每次最多附加6个文件");
+      return;
+    }
+    const sliced = valid.slice(0, capacity);
+    if (valid.length > capacity) {
+      message.info(
+        `文件夹共含 ${valid.length} 个文件，已按文件名选取前 ${capacity} 个（每次最多 6 个）`,
+      );
+    }
+    void upload(sliced);
+  };
   return (
     <div className="agent-composer">
       <div className="agent-composer-tools">
@@ -206,6 +305,19 @@ export function AgentComposer({
             }}
             aria-label="上传助理附件"
           />
+          <input
+            ref={folderInput}
+            type="file"
+            hidden
+            multiple
+            {...({ webkitdirectory: "" } as Record<string, string>)}
+            onChange={(e) => {
+              const chosen = e.currentTarget.files;
+              if (!disabled) pickFromFolder(chosen);
+              e.currentTarget.value = "";
+            }}
+            aria-label="从文件夹选择附件"
+          />
           <Button
             size="small"
             type="text"
@@ -216,6 +328,17 @@ export function AgentComposer({
             loading={uploading}
             disabled={disabled || uploading}
             onClick={() => input.current?.click()}
+          />
+          <Button
+            ref={folderTriggerRef}
+            size="small"
+            type="text"
+            shape="circle"
+            icon={<FolderOpenOutlined />}
+            title="选择文件夹批量上传图片"
+            aria-label="选择文件夹上传"
+            disabled={disabled || uploading}
+            onClick={() => folderInput.current?.click()}
           />
           {targetPicker}
         </div>

@@ -394,20 +394,24 @@ export async function runAgentJob(
       const apiKey = decryptSecret(String(agentai.api_key_encrypted));
       const uploadedUrls: string[] = [];
       for (const file of files) {
-        const pngBuf = await openAgentImage(Buffer.from(file.content))
-          .resize({
-            width: 1800,
-            height: 1800,
-            fit: "inside",
-            withoutEnlargement: true,
-          })
-          .png()
-          .toBuffer();
+        const resized = openAgentImage(Buffer.from(file.content)).resize({
+          width: 1800,
+          height: 1800,
+          fit: "inside",
+          withoutEnlargement: true,
+        });
+        const meta = await resized.metadata().catch(() => undefined);
+        const keepPng = Boolean(meta?.hasAlpha);
+        const uploadBuf = keepPng
+          ? await resized.png().toBuffer()
+          : await resized.jpeg({ quality: 92 }).toBuffer();
         const form = new FormData();
         form.set(
           "file",
-          new Blob([new Uint8Array(pngBuf)], { type: "image/png" }),
-          "reference.png",
+          new Blob([new Uint8Array(uploadBuf)], {
+            type: keepPng ? "image/png" : "image/jpeg",
+          }),
+          keepPng ? "reference.png" : "reference.jpg",
         );
         const upResp = await fetch(new URL("/v1/files", agentaiBaseUrl), {
           method: "POST",
@@ -434,38 +438,56 @@ export async function runAgentJob(
           : uploadedUrls.length === 1
             ? "image-edit"
             : "multi-reference";
-      const invokeResp = await aiFetch(
-        "assistant_image",
-        new URL("/api/v1/model-runtime/invoke", agentaiBaseUrl).toString(),
-        {
-          method: "POST",
-          redirect: "error",
-          signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-            "X-Schedule-Strategy": "balanced",
-          },
-          body: JSON.stringify({
-            model_id: model,
-            modality: "image",
-            client_request_id: randomUUID(),
-            params: {
-              prompt: input.prompt,
-              aspect_ratio: input.aspectRatio,
-              count: 1,
-              output_format: "png",
-              mode,
-              ...(uploadedUrls.length ? { images: uploadedUrls } : {}),
+      const invokeAgentAiImage = (useMode: string) =>
+        aiFetch(
+          "assistant_image",
+          new URL("/api/v1/model-runtime/invoke", agentaiBaseUrl).toString(),
+          {
+            method: "POST",
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+              "X-Schedule-Strategy": "balanced",
             },
-          }),
-        },
-      );
+            body: JSON.stringify({
+              model_id: model,
+              modality: "image",
+              client_request_id: randomUUID(),
+              params: {
+                prompt: input.prompt,
+                aspect_ratio: input.aspectRatio,
+                count: 1,
+                output_format: "png",
+                mode: useMode,
+                ...(uploadedUrls.length ? { images: uploadedUrls } : {}),
+              },
+            }),
+          },
+        );
+      let effectiveMode = mode;
+      let invokeResp = await invokeAgentAiImage(effectiveMode);
+      if (
+        !invokeResp.ok &&
+        (invokeResp.status === 400 || invokeResp.status === 422) &&
+        effectiveMode === "multi-reference"
+      ) {
+        void invokeResp.body?.cancel().catch(() => {});
+        effectiveMode = "image-edit";
+        invokeResp = await invokeAgentAiImage(effectiveMode);
+      }
       if (!invokeResp.ok) {
         const errText = (await invokeResp.text().catch(() => "")).slice(
           0,
           2048,
         );
+        console.warn("agent_image_invoke_failed", {
+          model,
+          mode: effectiveMode,
+          status: invokeResp.status,
+          err: errText.slice(0, 300),
+        });
         if (isQuotaOrAccessExhausted(invokeResp.status, errText)) {
           markProviderQuotaExhausted(
             "agentai",
