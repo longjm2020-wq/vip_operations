@@ -262,6 +262,27 @@ export function AssistantDesktopPanel({
               ? d.crossWindowAuthorized ? "已授权 Finder" : "等待 Finder 授权"
               : d.crossWindowAuthorized ? "已记住跨窗口授权" : "逐次允许"}
           </Tag>
+          {d.localPythonWorker && (
+            <Tag
+              color={
+                d.localPythonEnv?.ready
+                  ? "green"
+                  : d.localPythonEnv?.status === "installing"
+                    ? "processing"
+                    : d.localPythonEnv?.status === "error"
+                      ? "error"
+                      : "gold"
+              }
+            >
+              {d.localPythonEnv?.ready
+                ? `Python 修图/剪辑已就绪${d.localPythonEnv.pythonVersion ? ` (${d.localPythonEnv.pythonVersion})` : ""}`
+                : d.localPythonEnv?.status === "installing"
+                  ? "正在自动配置 Python 环境…"
+                  : d.localPythonEnv?.status === "error"
+                    ? "Python 环境配置失败"
+                    : "Python 环境待配置"}
+            </Tag>
+          )}
           {selectedId === d.id && (
             <Tag color="blue">
               {automatic && preferredId === d.id ? "常用电脑" : "当前执行电脑"}
@@ -316,7 +337,33 @@ export function AssistantDesktopPanel({
                   {d.platform === "macos" ? "撤销 Finder 授权" : "撤销跨窗口授权"}
                 </Button>
               )}
+              {d.localPythonWorker && d.online && !d.localPythonEnv?.ready && (
+                <Button
+                  size="small"
+                  loading={busy === `setup-python-${d.id}`}
+                  disabled={!!busy || connecting}
+                  onClick={() =>
+                    void run(`setup-python-${d.id}`, async () => {
+                      await api(
+                        `/my-workspace/assistant/desktop/devices/${d.id}/setup-python`,
+                        "POST",
+                      );
+                      message.success(
+                        "已向桌面端发送自动配置指令，将在后台安装 Python / OpenCV / FFmpeg 运行环境",
+                      );
+                    })
+                  }
+                >
+                  一键自动配置 Python 环境
+                </Button>
+              )}
             </Space>
+            {d.localPythonWorker && d.localPythonEnv?.stage && (
+              <div style={{ marginTop: 6, fontSize: 12, color: "#666" }}>
+                {d.localPythonEnv.stage}
+                {d.localPythonEnv.error ? `（${d.localPythonEnv.error}）` : ""}
+              </div>
+            )}
           </details>
         </div>
       ))}
@@ -342,6 +389,35 @@ export function AssistantDesktopPanel({
               登录、付款、对外发送和删除等操作由你接手。
             </p>
           )}
+        </details>
+      )}
+      {!!data?.scriptJobs?.length && (
+        <details className="assistant-desktop-task-list" style={{ marginTop: 12 }}>
+          <summary>本机 Python 修图 / 剪辑作业（{data.scriptJobs.length}）</summary>
+          {data.scriptJobs.map((job) => (
+            <div className="assistant-desktop-item" key={job.id}>
+              <div>
+                <strong>{job.title}</strong>{" "}
+                <Tag
+                  color={
+                    job.status === "DONE"
+                      ? "green"
+                      : job.status === "FAILED" || job.status === "CANCELED"
+                        ? "red"
+                        : "processing"
+                  }
+                >
+                  {job.status} · {job.progress}%
+                </Tag>
+              </div>
+              <div style={{ fontSize: 12, marginTop: 4 }}>{job.stage}</div>
+              {job.localOutputDir && (
+                <div style={{ fontSize: 12, marginTop: 2, color: "#666" }}>
+                  本机输出目录：{job.localOutputDir}
+                </div>
+              )}
+            </div>
+          ))}
         </details>
       )}
     </div>

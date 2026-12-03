@@ -1,0 +1,763 @@
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { PGlite } from "@electric-sql/pglite";
+import sharp from "sharp";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { installAiManagementSchema } from "../fixtures/ai-management-schema.js";
+import { hash, type Context } from "../../apps/api/src/core.js";
+import type { Row, Tx } from "../../packages/database/src/index.js";
+
+const f = vi.hoisted(() => ({
+  db: null as PGlite | null,
+  route: vi.fn(),
+  queue: vi.fn(),
+  fetch: vi.fn(),
+}));
+
+vi.mock("../../packages/database/src/index.js", async (original) => {
+  const real =
+    await original<typeof import("../../packages/database/src/index.js")>();
+  const wrap = (c: Pick<PGlite, "query">) => ({
+    $queryRawUnsafe: async (sql: string, ...p: unknown[]) =>
+      (await c.query(sql, p)).rows,
+    $executeRawUnsafe: async (sql: string, ...p: unknown[]) =>
+      sql.includes("pg_advisory_xact_lock")
+        ? 0
+        : (await c.query(sql, p)).affectedRows || 0,
+  });
+  return {
+    ...real,
+    db: {
+      $queryRawUnsafe: async (sql: string, ...p: unknown[]) =>
+        (await f.db!.query(sql, p)).rows,
+      $executeRawUnsafe: async (sql: string, ...p: unknown[]) =>
+        sql.includes("pg_advisory_xact_lock")
+          ? 0
+          : (await f.db!.query(sql, p)).affectedRows || 0,
+      $transaction: (fn: (tx: Tx) => Promise<unknown>) =>
+        f.db!.transaction((tx) => fn(wrap(tx) as unknown as Tx)),
+    },
+  };
+});
+
+vi.mock("../../apps/api/src/modules/auth/service.js", () => ({
+  actorForSessionHash: async (h: string) => {
+    if (h !== hash("owner-session")) throw Error("会话已失效");
+    return owner("1").actor;
+  },
+}));
+
+vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
+  encryptionReady: () => true,
+  decryptSecret: () => "test-only",
+}));
+
+vi.mock("../../apps/api/src/modules/analytics/ai.js", () => ({
+  COMPASS_AI_MODEL: "openai/gpt-6.1-sol",
+  COMPASS_AI_ENDPOINT: "https://example.invalid/completion",
+}));
+
+vi.mock("../../apps/api/src/modules/workspace/team-models.js", () => ({
+  resolveTeamModel: f.route,
+  fallbackTeamModel: async () => undefined,
+  resolveTeamImageModel: async () => ({ id: "engine/image" }),
+}));
+
+vi.mock("../../apps/api/src/modules/workspace/team-video.js", () => ({
+  publicTeamVideoCatalog: async () => [],
+  videoGenerationTool: {
+    type: "function",
+    function: { name: "generate_video" },
+  },
+}));
+
+vi.mock(
+  "../../apps/api/src/modules/workspace/agent-jobs.js",
+  async (original) => ({
+    ...(await original<
+      typeof import("../../apps/api/src/modules/workspace/agent-jobs.js")
+    >()),
+    queueAgentJob: f.queue,
+  }),
+);
+
+import {
+  isValidLocalWindowsDir,
+  localRetouchParamsSchema,
+  localVideoEditParamsSchema,
+} from "../../packages/contracts/src/desktop-local-script.js";
+import {
+  createDesktopPair,
+  desktopState,
+  pairDesktop,
+  pollDesktop,
+  setDesktopAuthorization,
+} from "../../apps/api/src/modules/workspace/desktop.js";
+import {
+  cancelLocalScriptJobsForRun,
+  completeLocalScriptJob,
+  findReadyLocalPythonDevice,
+  queueLocalScriptJob,
+  reportLocalScriptProgress,
+  requestDesktopPythonSetup,
+  uploadLocalScriptPreview,
+} from "../../apps/api/src/modules/workspace/desktop-local-script.js";
+import {
+  employeeMemberId,
+  employeeTemplate,
+} from "../../packages/contracts/src/assistant-employees.js";
+import { defaultTeamSettings } from "../../packages/contracts/src/assistant-team.js";
+import { runTeamExecution } from "../../apps/api/src/modules/workspace/team-executor.js";
+import { readTeamRun } from "../../apps/api/src/modules/workspace/assistant-team.js";
+
+const owner = (id = "1"): Context => ({
+  actor: {
+    id,
+    username: "owner-" + id,
+    displayName: "测试账号",
+    permissions: ["analytics.read", "analytics.manage", "product.read"],
+    roleCodes: [],
+  },
+  requestId: randomUUID(),
+});
+
+const model = {
+  id: "engine/fixed",
+  name: "Test",
+  actual: "gpt-6.1-sol",
+  vision: true,
+  pdf: true,
+  structured: true,
+  parameters: ["tools", "response_format"],
+  tier: "strong",
+  selectionReason: "固定测试模型",
+};
+
+const jsonResp = (data: unknown) =>
+  Response.json({
+    id: "resp-" + randomUUID().slice(0, 8),
+    created: 1,
+    model: "gpt-6.1-sol",
+    choices: [
+      {
+        index: 0,
+        finish_reason: "stop",
+        message: { role: "assistant", content: JSON.stringify(data) },
+      },
+    ],
+  });
+
+async function registerReadyWindowsDevice(userId = "1", name = "我的主力电脑") {
+  const pair = await createDesktopPair(owner(userId), "owner-session");
+  const paired = await pairDesktop({
+    code: pair.code,
+    name,
+    platform: "windows",
+  });
+  await setDesktopAuthorization(owner(userId), paired.deviceId, true);
+  await pollDesktop(owner(userId), paired.deviceId, true, {
+    nativeActions: true,
+    windowContinuations: true,
+    localPythonWorker: true,
+    localPythonEnv: {
+      ready: true,
+      status: "ready",
+      pythonVersion: "3.12.8",
+      ffmpegReady: true,
+      packages: ["numpy", "opencv-python-headless", "Pillow", "imageio-ffmpeg"],
+      stage: "本机 Python 修图/剪辑环境已就绪",
+    },
+  });
+  return paired.deviceId;
+}
+
+describe("本机 Python 修图与剪辑受控执行闭环", () => {
+  beforeAll(async () => {
+    f.db = new PGlite();
+    await f.db.exec(`
+      CREATE TABLE users(id bigint PRIMARY KEY, username text, display_name text, status text);
+      INSERT INTO users VALUES(1, 'owner1', 'Owner 1', 'ACTIVE'), (2, 'owner2', 'Owner 2', 'ACTIVE');
+      CREATE TABLE permissions(id bigint PRIMARY KEY, code text);
+      INSERT INTO permissions VALUES(1, 'product.read'), (2, 'product.update');
+      CREATE TABLE roles(id bigint PRIMARY KEY, code text);
+      INSERT INTO roles VALUES(1, 'USER');
+      CREATE TABLE user_roles(user_id bigint, role_id bigint);
+      INSERT INTO user_roles VALUES(1, 1);
+      CREATE TABLE role_permissions(role_id bigint, permission_id bigint);
+      INSERT INTO role_permissions VALUES(1, 1), (1, 2);
+      CREATE TABLE compass_ai_settings(id int PRIMARY KEY, enabled boolean, api_key_encrypted text, verified_at timestamptz);
+      INSERT INTO compass_ai_settings VALUES(1, true, 'fixture', now());
+    `);
+    await installAiManagementSchema(f.db);
+    for (const m of [
+      "083_assistant_agent.sql",
+      "084_assistant_desktop.sql",
+      "088_desktop_authorization.sql",
+      "090_assistant_team.sql",
+      "098_desktop_device_purpose.sql",
+      "101_assistant_employees.sql",
+      "109_assistant_local_browser.sql",
+      "110_assistant_knowledge.sql",
+      "114_desktop_execution_readiness.sql",
+      "115_desktop_window_continuations.sql",
+      "117_desktop_file_shortcuts.sql",
+      "118_desktop_folder_copy.sql",
+      "119_desktop_file_copy_verification.sql",
+      "120_desktop_wecom.sql",
+      "121_desktop_folder_creation.sql",
+      "122_desktop_folder_notes.sql",
+      "123_desktop_folder_batch_notes.sql",
+      "124_desktop_folder_attachment.sql",
+      "125_desktop_folder_attachments.sql",
+      "126_desktop_attachment_directory_repair.sql",
+      "140_desktop_local_script_jobs.sql",
+    ]) {
+      await f.db.exec(
+        await readFile(`packages/database/migrations/${m}`, "utf8"),
+      );
+    }
+  }, 30000);
+
+  beforeEach(async () => {
+    await f.db!.exec(
+      "TRUNCATE assistant_desktop_script_jobs, personal_assistant_team_artifacts, personal_assistant_team_runs, personal_assistant_files, assistant_desktop_tasks, assistant_desktop_devices CASCADE",
+    );
+    f.route.mockReset().mockResolvedValue(model);
+    f.queue.mockReset();
+    f.fetch.mockReset();
+    vi.stubGlobal("fetch", f.fetch);
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  afterAll(async () => {
+    await f.db?.close();
+  });
+
+  it("严格校验本机目录白名单并拦截敏感系统路径与越权路径", () => {
+    expect(isValidLocalWindowsDir("D:\\Desktop\\修图测试")).toBe(true);
+    expect(isValidLocalWindowsDir("E:\\素材\\2026冬装\\")).toBe(true);
+    expect(isValidLocalWindowsDir("C:\\Windows\\System32")).toBe(false);
+    expect(isValidLocalWindowsDir("C:\\Program Files\\App")).toBe(false);
+    expect(isValidLocalWindowsDir("\\\\192.168.1.2\\share\\img")).toBe(false);
+    expect(isValidLocalWindowsDir("D:\\Desktop\\..\\Windows")).toBe(false);
+    expect(isValidLocalWindowsDir("D:\\")).toBe(false);
+
+    const parsedRetouch = localRetouchParamsSchema.parse({
+      title: "冬装精修",
+      inputDir: "\"D:\\Desktop\\修图测试\\\"",
+    });
+    expect(parsedRetouch.inputDir).toBe("D:\\Desktop\\修图测试");
+    expect(parsedRetouch.outputs).toEqual(["original", "1:1"]);
+
+    expect(() =>
+      localVideoEditParamsSchema.parse({
+        title: "视频剪辑",
+        inputDir: "C:\\Windows",
+      }),
+    ).toThrow();
+  });
+
+  it("支持环境配置触发、排队领取、进度上报、压缩预览入库与跨账号隔离", async () => {
+    const deviceId = await registerReadyWindowsDevice("1", "修图主机");
+    const ready = await findReadyLocalPythonDevice("1");
+    expect(ready?.id).toBe(deviceId);
+    expect(ready?.localPythonEnv.ready).toBe(true);
+
+    // 1. 网页端触发一键自动配置 Python 环境
+    await requestDesktopPythonSetup(owner("1"), deviceId);
+    const setupPoll = await pollDesktop(owner("1"), deviceId, true, {
+      localPythonWorker: true,
+      localPythonEnv: { ready: false, status: "uninitialized" },
+    });
+    expect((setupPoll as Row).setupPythonRequested).toBe(true);
+
+    // 第二次轮询应自动消费标记
+    const secondPoll = await pollDesktop(owner("1"), deviceId, true, {
+      localPythonWorker: true,
+    });
+    expect((secondPoll as Row).setupPythonRequested).toBeUndefined();
+
+    // 2. 修图任务入队并由桌面端领取
+    const job = await queueLocalScriptJob(owner("1"), {
+      employeeKind: "image",
+      scriptKind: "retouch_batch",
+      params: {
+        title: "雨晴冬装精修",
+        inputDir: "D:\\Desktop\\修图测试",
+        outputs: ["original", "1:1"],
+      },
+    });
+    expect(job.status).toBe("QUEUED");
+
+    const jobPoll = (await pollDesktop(owner("1"), deviceId, true, {
+      localPythonWorker: true,
+    })) as Row;
+    expect(jobPoll.scriptJob).toMatchObject({
+      id: job.id,
+      scriptKind: "retouch_batch",
+      title: "雨晴冬装精修",
+    });
+
+    const attemptId = jobPoll.scriptJob.attemptId as string;
+
+    // 3. 跨账号绝不可越权上报进度
+    await expect(
+      reportLocalScriptProgress(owner("2"), deviceId, job.id, {
+        attemptId,
+        status: "RUNNING",
+        stage: "越权尝试",
+        progress: 50,
+      }),
+    ).rejects.toThrow();
+
+    expect(
+      await reportLocalScriptProgress(owner("1"), deviceId, job.id, {
+        attemptId,
+        status: "RUNNING",
+        stage: "正在精修第 1/5 张：雨晴0066.JPG",
+        progress: 30,
+      }),
+    ).toEqual({ ok: true });
+
+    // 4. 上传合法的预览图并在服务端压成 JPEG 入库
+    const samplePng = await sharp({
+      create: {
+        width: 1800,
+        height: 1800,
+        channels: 3,
+        background: { r: 210, g: 195, b: 185 },
+      },
+    })
+      .png()
+      .toBuffer();
+
+    const previewRes = await uploadLocalScriptPreview(owner("1"), deviceId, job.id, {
+      attemptId,
+      fileName: "preview_01.png",
+      mime: "image/png",
+      base64: samplePng.toString("base64"),
+      originalName: "雨晴0066_1x1.jpg",
+      width: 4000,
+      height: 6000,
+      originalBytes: 17_000_000,
+    });
+    expect(previewRes.file?.mime).toBe("image/jpeg");
+    expect(previewRes.file?.name).toBe("preview_01.jpg");
+
+    // 5. 完成上报并核验 desktopState 返回完整作业视图
+    const done = await completeLocalScriptJob(owner("1"), deviceId, job.id, {
+      attemptId,
+      ok: true,
+      localOutputDir: "D:\\Desktop\\修图测试\\小序精修_20261203",
+      summary: { sourceCount: 5, outputCount: 10 },
+    });
+    expect(done.job.status).toBe("DONE");
+    expect(done.job.previewFileIds).toEqual([previewRes.file!.id]);
+    expect(done.job.localOutputDir).toBe(
+      "D:\\Desktop\\修图测试\\小序精修_20261203",
+    );
+
+    const state = await desktopState(owner("1"));
+    expect(state.devices[0].localPythonWorker).toBe(true);
+    expect(state.scriptJobs?.[0]?.id).toBe(job.id);
+  });
+
+  it("支持上级任务取消时级联停止本机脚本队列并返回 canceled 信号", async () => {
+    const deviceId = await registerReadyWindowsDevice("1", "取消测试机");
+    const runId = randomUUID();
+    const job = await queueLocalScriptJob(owner("1"), {
+      teamRunId: runId,
+      employeeKind: "video",
+      scriptKind: "video_edit_batch",
+      params: {
+        title: "短视频批量剪辑",
+        inputDir: "D:\\Desktop\\视频素材",
+        aspectRatio: "9:16",
+      },
+    });
+    const polled = (await pollDesktop(owner("1"), deviceId, true, {
+      localPythonWorker: true,
+    })) as Row;
+    await cancelLocalScriptJobsForRun("1", runId);
+    const prog = await reportLocalScriptProgress(owner("1"), deviceId, job.id, {
+      attemptId: polled.scriptJob.attemptId,
+      status: "RUNNING",
+      stage: "准备继续",
+      progress: 40,
+    });
+    expect(prog).toEqual({ ok: false, canceled: true });
+  });
+
+  it("打通修图师与剪辑师在检测到本机助手在线时调用本地 Python 脚本并回传预览交付", async () => {
+    const deviceId = await registerReadyWindowsDevice("1", "工作站电脑");
+
+    // 场景 1：修图师本机批量修图
+    const runId = randomUUID(),
+      lease = randomUUID(),
+      retoucherId = randomUUID();
+    const retoucherProfile = {
+      ...employeeTemplate("image"),
+      name: "修图师",
+      workModel: { mode: "fixed" as const, modelIds: ["engine/fixed"] },
+    };
+    const memberId = employeeMemberId(retoucherId);
+    const baseSettings = defaultTeamSettings();
+    const settings = {
+      ...baseSettings,
+      allowWeb: false,
+      members: baseSettings.members.map((m) =>
+        m.id === "writing"
+          ? {
+              ...m,
+              id: memberId,
+              name: "修图师",
+              role: "designer" as const,
+              modelMode: "fixed" as const,
+              modelId: "engine/fixed",
+            }
+          : m,
+      ),
+    };
+    const input = {
+      id: runId,
+      engine: "native" as const,
+      goal: "用本地 Python 修这组图：D:\\Desktop\\修图测试",
+      attachmentIds: [],
+      useKnowledge: false,
+      model: "engine/fixed",
+      settings,
+      employeeContext: {
+        origin: "direct" as const,
+        employeeId: retoucherId,
+        employees: [{ id: retoucherId, version: 1, profile: retoucherProfile }],
+        maxModelCalls: 40,
+      },
+      settingsVersion: 1,
+    };
+    await f.db!.query(
+      "INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,status,lease_id,heartbeat_at) VALUES($1,1,'hash',$2::jsonb,'PLANNING',$3,now())",
+      [runId, JSON.stringify(input), lease],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employees(id,user_id,profile) VALUES($1,1,$2::jsonb)",
+      [retoucherId, JSON.stringify(retoucherProfile)],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_id,employee_ids,origin,max_model_calls) VALUES($1,1,$2,$3::uuid[],'direct',40)",
+      [runId, retoucherId, [retoucherId]],
+    );
+
+    const previewImg = await sharp({
+      create: {
+        width: 400,
+        height: 400,
+        channels: 3,
+        background: { r: 245, g: 245, b: 245 },
+      },
+    })
+      .jpeg()
+      .toBuffer();
+
+    // 模拟本机桌面端在后台领取并完成脚本作业
+    let simulatorStop = false;
+    const simulator = (async () => {
+      while (!simulatorStop) {
+        const polled = (await pollDesktop(owner("1"), deviceId, true, {
+          localPythonWorker: true,
+        })) as Row;
+        if (polled.scriptJob) {
+          const sj = polled.scriptJob as Row;
+          await uploadLocalScriptPreview(owner("1"), deviceId, sj.id, {
+            attemptId: sj.attemptId,
+            fileName: "preview_retouch_01.jpg",
+            mime: "image/jpeg",
+            base64: previewImg.toString("base64"),
+            originalName: "雨晴0066_1x1.jpg",
+          });
+          await completeLocalScriptJob(owner("1"), deviceId, sj.id, {
+            attemptId: sj.attemptId,
+            ok: true,
+            localOutputDir: "D:\\Desktop\\修图测试\\小序精修_20261203",
+            summary: { sourceCount: 5, outputCount: 10 },
+          });
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    })();
+
+    f.fetch
+      .mockResolvedValueOnce(
+        jsonResp({
+          summary: "本机执行 Python 修图",
+          steps: [
+            {
+              id: "retouch-local",
+              title: "本机批量修图",
+              memberId,
+              instruction: "对 D:\\Desktop\\修图测试 执行本地 Python 精修",
+              dependencies: [],
+              difficulty: "standard",
+              deliverable: "image",
+              acceptance: ["本机生成高清成品并回传压缩预览图"],
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: "exec-local-tool",
+          model: "gpt-6.1-sol",
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "local-py-1",
+                    type: "function",
+                    function: {
+                      name: "run_local_retouch_python",
+                      arguments: JSON.stringify({
+                        title: "本机批量精修",
+                        inputDir: "D:\\Desktop\\修图测试",
+                        outputSubdir: "",
+                        outputs: ["original", "1:1"],
+                        targetSize: 1600,
+                        exposure: 0.04,
+                        gamma: 1.0,
+                        contrast: 1.06,
+                        saturation: 1.04,
+                        warmth: 0,
+                        wrinkleSmooth: 0.35,
+                        sharpen: 0.25,
+                        backgroundMode: "keep",
+                        maxPreviewCount: 8,
+                        note: "影棚保真调色+去褶",
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResp({
+          status: "completed",
+          content:
+            "已在本机完成 5 张原图批量精修，高清成品保存在 D:\\Desktop\\修图测试\\小序精修_20261203，并已回传压缩预览图。",
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResp({
+          accepted: true,
+          review: "本机出图预览清晰、构图合理，通过验收。",
+        }),
+      );
+
+    try {
+      const result = await runTeamExecution(
+        owner("1"),
+        { id: runId, user_id: "1", input },
+        lease,
+        new AbortController().signal,
+      );
+      expect(result.status).toBe("DONE");
+      expect(f.queue).not.toHaveBeenCalled();
+      expect(result.artifacts[0].fileIds).toHaveLength(1);
+      expect(result.artifacts[0].content).toContain("小序精修_20261203");
+      const savedRun = await readTeamRun(owner("1"), runId, "employee");
+      expect(savedRun.artifacts[0].files[0].mime).toBe("image/jpeg");
+    } finally {
+      simulatorStop = true;
+      await simulator;
+    }
+
+    // 场景 2：视频师/剪辑师调用 run_local_video_python 并通过关键帧压缩预览完成交付验收
+    const vRunId = randomUUID(),
+      vLease = randomUUID(),
+      editorId = randomUUID();
+    const editorProfile = {
+      ...employeeTemplate("video"),
+      name: "剪辑师",
+      workModel: { mode: "fixed" as const, modelIds: ["engine/fixed"] },
+    };
+    const vMemberId = employeeMemberId(editorId);
+    const vSettings = {
+      ...baseSettings,
+      allowWeb: false,
+      members: baseSettings.members.map((m) =>
+        m.id === "writing"
+          ? {
+              ...m,
+              id: vMemberId,
+              name: "剪辑师",
+              role: "video" as const,
+              modelMode: "fixed" as const,
+              modelId: "engine/fixed",
+            }
+          : m,
+      ),
+    };
+    const vInput = {
+      id: vRunId,
+      engine: "native" as const,
+      goal: "本机 Python 剪辑 D:\\Desktop\\拍摄素材 成 9:16",
+      attachmentIds: [],
+      useKnowledge: false,
+      model: "engine/fixed",
+      settings: vSettings,
+      employeeContext: {
+        origin: "direct" as const,
+        employeeId: editorId,
+        employees: [{ id: editorId, version: 1, profile: editorProfile }],
+        maxModelCalls: 40,
+      },
+      settingsVersion: 1,
+    };
+    await f.db!.query(
+      "INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,status,lease_id,heartbeat_at) VALUES($1,1,'hash',$2::jsonb,'PLANNING',$3,now())",
+      [vRunId, JSON.stringify(vInput), vLease],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employees(id,user_id,profile) VALUES($1,1,$2::jsonb)",
+      [editorId, JSON.stringify(editorProfile)],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_id,employee_ids,origin,max_model_calls) VALUES($1,1,$2,$3::uuid[],'direct',40)",
+      [vRunId, editorId, [editorId]],
+    );
+
+    let vStop = false;
+    const vSim = (async () => {
+      while (!vStop) {
+        const polled = (await pollDesktop(owner("1"), deviceId, true, {
+          localPythonWorker: true,
+        })) as Row;
+        if (polled.scriptJob) {
+          const sj = polled.scriptJob as Row;
+          await uploadLocalScriptPreview(owner("1"), deviceId, sj.id, {
+            attemptId: sj.attemptId,
+            fileName: "video_preview_01.jpg",
+            mime: "image/jpeg",
+            base64: previewImg.toString("base64"),
+            originalName: "合成成片.mp4",
+          });
+          await completeLocalScriptJob(owner("1"), deviceId, sj.id, {
+            attemptId: sj.attemptId,
+            ok: true,
+            localOutputDir: "D:\\Desktop\\拍摄素材\\小序剪辑_20261203",
+            summary: { sourceCount: 3, outputCount: 1 },
+          });
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    })();
+
+    f.fetch
+      .mockResolvedValueOnce(
+        jsonResp({
+          summary: "本机执行 Python 视频剪辑",
+          steps: [
+            {
+              id: "video-local",
+              title: "本机批量剪辑",
+              memberId: vMemberId,
+              instruction: "剪辑 D:\\Desktop\\拍摄素材 为 9:16 竖屏",
+              dependencies: [],
+              difficulty: "standard",
+              deliverable: "video",
+              acceptance: ["本机生成高清 MP4 并回传关键帧预览图"],
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: "exec-local-video",
+          model: "gpt-6.1-sol",
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "local-py-v1",
+                    type: "function",
+                    function: {
+                      name: "run_local_video_python",
+                      arguments: JSON.stringify({
+                        title: "9比16批量竖屏剪辑",
+                        inputDir: "D:\\Desktop\\拍摄素材",
+                        outputSubdir: "",
+                        aspectRatio: "9:16",
+                        fitMode: "crop",
+                        clips: [],
+                        mergeClips: true,
+                        brightness: 0,
+                        contrast: 1.04,
+                        saturation: 1.05,
+                        mute: false,
+                        fadeSec: 0,
+                        maxDurationSec: 60,
+                        maxPreviewCount: 4,
+                        note: "9:16 竖屏成片合并",
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResp({
+          status: "completed",
+          content:
+            "已在本机剪辑并合并完成 9:16 成片，保存在 D:\\Desktop\\拍摄素材\\小序剪辑_20261203。",
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResp({
+          accepted: true,
+          review: "关键帧预览画幅准确，验收通过。",
+        }),
+      );
+
+    try {
+      const vResult = await runTeamExecution(
+        owner("1"),
+        { id: vRunId, user_id: "1", input: vInput },
+        vLease,
+        new AbortController().signal,
+      );
+      expect(vResult.state.steps[0]?.error).toBeUndefined();
+      expect(vResult.status).toBe("DONE");
+      expect(vResult.artifacts[0].fileIds).toHaveLength(1);
+      expect(vResult.artifacts[0].content).toContain("小序剪辑_20261203");
+    } finally {
+      vStop = true;
+      await vSim;
+    }
+  });
+});

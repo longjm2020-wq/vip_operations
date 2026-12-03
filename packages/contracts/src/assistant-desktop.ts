@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { DesktopFileCopy, DesktopPlatform } from "./desktop-file-copy.js";
 import { maxDesktopFolderAttachments, type DesktopFolderAttachment, type DesktopFolderAttachmentItem, type DesktopFolderCreationPlan, type DesktopFolderStep } from "./desktop-folder-creation.js";
+import type { LocalPythonEnvState, LocalScriptJobView } from "./desktop-local-script.js";
 
 export const desktopDevicePurposes = ["personal", "dedicated"] as const;
 export type DesktopDevicePurpose = (typeof desktopDevicePurposes)[number];
@@ -180,6 +181,8 @@ export type DesktopDevice = {
   crossWindowAuthorized: boolean;
   /** User-declared use, not a claim that virtualization was detected. */
   purpose?: DesktopDevicePurpose;
+  localPythonWorker?: boolean;
+  localPythonEnv?: LocalPythonEnvState;
 };
 export type DesktopTask = {
   id: string;
@@ -233,4 +236,5 @@ export type DesktopState = {
   tasks: DesktopTask[];
   /** Missing on older servers; null/missing means no independent environment. */
   preferredDedicatedDeviceId?: string | null;
+  scriptJobs?: LocalScriptJobView[];
 };

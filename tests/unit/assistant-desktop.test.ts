@@ -157,12 +157,13 @@ beforeAll(async () => {
   await fixture.db.exec(await readFile("packages/database/migrations/124_desktop_folder_attachment.sql", "utf8"));
   await fixture.db.exec(await readFile("packages/database/migrations/125_desktop_folder_attachments.sql", "utf8"));
   await fixture.db.exec(await readFile("packages/database/migrations/126_desktop_attachment_directory_repair.sql", "utf8"));
+  await fixture.db.exec(await readFile("packages/database/migrations/140_desktop_local_script_jobs.sql", "utf8"));
 });
 beforeEach(async () => {
   fixture.session = true;
   fixture.beforeControlUpdate = undefined;
   await fixture.db!.exec(
-    "TRUNCATE assistant_desktop_tasks,assistant_desktop_devices; UPDATE runware_settings SET enabled=true,api_key_encrypted='fixture',verified_at=now(),updated_at=now() WHERE id=1;",
+    "TRUNCATE assistant_desktop_script_jobs,personal_assistant_files,assistant_desktop_tasks,assistant_desktop_devices; UPDATE runware_settings SET enabled=true,api_key_encrypted='fixture',verified_at=now(),updated_at=now() WHERE id=1;",
   );
   vi.stubGlobal(
     "fetch",

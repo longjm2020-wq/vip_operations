@@ -75,6 +75,160 @@ import {
   reserveEmployeeCall,
 } from "./employee-runtime.js";
 import { readTeamRun } from "./assistant-team.js";
+import {
+  cancelLocalScriptJobsForRun,
+  findReadyLocalPythonDevice,
+  queueLocalScriptJob,
+  readLocalScriptJob,
+} from "./desktop-local-script.js";
+
+const localRetouchPythonTool = {
+  type: "function",
+  function: {
+    name: "run_local_retouch_python",
+    description:
+      "在用户已连接的小序 Windows 桌面端本机直接执行受控 Python + OpenCV 批量修图脚本。高清原片与修图成品保留在用户本机输出文件夹中，并自动上传压缩预览图到网页展示与验收。",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "本次本机批量修图任务标题" },
+        inputDir: {
+          type: "string",
+          description: "用户指定的本机图片文件夹绝对路径，例如 D:\\Desktop\\修图测试",
+        },
+        outputSubdir: {
+          type: "string",
+          description: "可选输出子目录名；传空字符串则自动创建 小序精修_时间戳 目录",
+        },
+        outputs: {
+          type: "array",
+          items: { type: "string", enum: ["original", "1:1", "3:4", "white_bg"] },
+          description: "输出的规格列表，例如 [\"original\", \"1:1\"]",
+        },
+        targetSize: { type: "integer", description: "输出标准图边长像素，建议 1600（800-4000）" },
+        exposure: { type: "number", description: "曝光微调 (-0.5 到 0.5，建议 0.04)" },
+        gamma: { type: "number", description: "伽马校正 (0.6 到 1.6，建议 1.0)" },
+        contrast: { type: "number", description: "对比度增益 (0.7 到 1.5，建议 1.06)" },
+        saturation: { type: "number", description: "饱和度增益 (0.6 到 1.5，建议 1.04)" },
+        warmth: { type: "number", description: "色温偏移 (-0.3 到 0.3，建议 0)" },
+        wrinkleSmooth: {
+          type: "number",
+          description: "保高频面料纹理的去褶平滑强度 (0 到 1，建议 0.35)",
+        },
+        sharpen: { type: "number", description: "轻度锐化强度 (0 到 1，建议 0.25)" },
+        backgroundMode: {
+          type: "string",
+          enum: ["keep", "clean_light", "pure_white"],
+          description: "背景处理模式：keep 保留、clean_light 提纯浅背景、pure_white 白底化",
+        },
+        maxPreviewCount: {
+          type: "integer",
+          description: "最多回传网页展示的压缩预览图数量 (1 到 12，建议 8)",
+        },
+        note: { type: "string", description: "本次采用的视觉/修图规范说明" },
+      },
+      required: [
+        "title",
+        "inputDir",
+        "outputSubdir",
+        "outputs",
+        "targetSize",
+        "exposure",
+        "gamma",
+        "contrast",
+        "saturation",
+        "warmth",
+        "wrinkleSmooth",
+        "sharpen",
+        "backgroundMode",
+        "maxPreviewCount",
+        "note",
+      ],
+      additionalProperties: false,
+    },
+  },
+};
+
+const localVideoPythonTool = {
+  type: "function",
+  function: {
+    name: "run_local_video_python",
+    description:
+      "在用户已连接的小序 Windows 桌面端本机直接执行受控 Python + FFmpeg 批量视频剪辑脚本。成片保留在用户本机输出文件夹中，并自动抽帧拼接压缩预览图回传网页展示。",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string", description: "本次本机批量剪辑任务标题" },
+        inputDir: {
+          type: "string",
+          description: "用户指定的本机视频文件夹绝对路径，例如 D:\\Desktop\\拍摄素材",
+        },
+        outputSubdir: {
+          type: "string",
+          description: "可选输出子目录名；传空字符串则自动创建 小序剪辑_时间戳 目录",
+        },
+        aspectRatio: {
+          type: "string",
+          enum: ["original", "9:16", "16:9", "1:1", "3:4"],
+          description: "目标成片画幅比例",
+        },
+        fitMode: {
+          type: "string",
+          enum: ["crop", "pad_blur", "pad_black"],
+          description: "画幅适配方式：crop 居中裁切、pad_blur 模糊背景、pad_black 黑边填充",
+        },
+        clips: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              fileName: { type: "string", description: "目录内单个视频文件名" },
+              startSec: { type: "number", description: "起始秒数 (>=0)" },
+              endSec: { type: "number", description: "结束秒数 (>startSec)" },
+              speed: { type: "number", description: "倍速 (0.5 到 2.0，默认 1.0)" },
+            },
+            required: ["fileName", "startSec", "endSec", "speed"],
+            additionalProperties: false,
+          },
+          description: "可选指定剪辑片段；传空数组 [] 则处理目录内全部视频",
+        },
+        mergeClips: {
+          type: "boolean",
+          description: "多段视频是否合并为一个成片",
+        },
+        brightness: { type: "number", description: "亮度微调 (-0.4 到 0.4，默认 0)" },
+        contrast: { type: "number", description: "对比度增益 (0.7 到 1.5，默认 1.04)" },
+        saturation: { type: "number", description: "饱和度增益 (0.6 到 1.6，默认 1.05)" },
+        mute: { type: "boolean", description: "是否静音输出" },
+        fadeSec: { type: "number", description: "淡入淡出秒数 (0 到 2，默认 0)" },
+        maxDurationSec: { type: "number", description: "单个成片最大时长秒数 (3 到 600)" },
+        maxPreviewCount: {
+          type: "integer",
+          description: "最多回传网页展示的关键帧拼图预览数 (1 到 8，建议 4)",
+        },
+        note: { type: "string", description: "本次采用的剪辑节奏/画幅规范说明" },
+      },
+      required: [
+        "title",
+        "inputDir",
+        "outputSubdir",
+        "aspectRatio",
+        "fitMode",
+        "clips",
+        "mergeClips",
+        "brightness",
+        "contrast",
+        "saturation",
+        "mute",
+        "fadeSec",
+        "maxDurationSec",
+        "maxPreviewCount",
+        "note",
+      ],
+      additionalProperties: false,
+    },
+  },
+};
 
 export type TeamExecutionInput = TeamRunCreate & {
   settings: TeamSettings;
@@ -248,8 +402,16 @@ export function hasTeamDeliverableEvidence(
 ) {
   if (kind === "document")
     return files.some((f) => !/^(image|video)\//.test(f.mime));
-  if (kind === "image" || kind === "video")
-    return files.some((f) => f.mime.startsWith(kind + "/"));
+  if (kind === "image")
+    return files.some((f) => f.mime.startsWith("image/"));
+  if (kind === "video")
+    return files.some(
+      (f) =>
+        f.mime.startsWith("video/") ||
+        (f.mime.startsWith("image/") &&
+          typeof f.note === "string" &&
+          f.note.startsWith("本机 Python 脚本处理完成")),
+    );
   return (
     kind !== "research" || citations.some((source) => !source.consultedOnly)
   );
@@ -1074,6 +1236,45 @@ export async function runTeamExecution(
         );
     };
     const files = await ownedAgentFiles(c, request.fileIds);
+    const localPythonDevice = ["plan", "execute"].includes(request.purpose)
+      ? await findReadyLocalPythonDevice(c.actor.id)
+      : null;
+    const waitLocalScriptJob = async (jobId: string) => {
+      const deadline = Date.now() + 45 * 60 * 1000;
+      let pollDelay = 1500;
+      while (Date.now() < deadline) {
+        try {
+          await check();
+        } catch (error) {
+          await cancelLocalScriptJobsForRun(c.actor.id, run.id).catch(() => {});
+          throw error;
+        }
+        const job = await readLocalScriptJob(c.actor.id, jobId);
+        if (!job) {
+          throw new TeamNeedsUser("本机 Python 脚本任务不存在，未生成交付结果");
+        }
+        if (job.status === "DONE") {
+          const previews = job.previewFileIds.length
+            ? (await ownedAgentFiles(c, job.previewFileIds)).map(agentFileView)
+            : [];
+          return { job, previews };
+        }
+        if (job.status === "FAILED" || job.status === "CANCELED") {
+          throw new TeamNeedsUser(
+            job.errorNote || job.stage || "本机 Python 脚本执行失败或已停止",
+          );
+        }
+        await teamDelay(
+          Math.min(pollDelay, Math.max(0, deadline - Date.now())),
+          signal,
+        );
+        pollDelay = Math.min(pollDelay + 500, 3000);
+      }
+      await cancelLocalScriptJobsForRun(c.actor.id, run.id).catch(() => {});
+      throw new TeamNeedsUser(
+        "等待本机桌面助手执行 Python 脚本超过 45 分钟，已取消等待",
+      );
+    };
     const modelOptions = {
       policy: employee?.workModel,
       taskModel: input.model,
@@ -1136,8 +1337,20 @@ export async function runTeamExecution(
       input.settings.allowWeb &&
       employee?.kind !== "review" &&
       ["researcher", "custom"].includes(request.member.role);
+    const canRunLocalRetouch =
+      Boolean(localPythonDevice) &&
+      request.purpose === "execute" &&
+      employee?.kind !== "review" &&
+      ["designer", "custom"].includes(request.member.role);
+    const canRunLocalVideo =
+      Boolean(localPythonDevice) &&
+      request.purpose === "execute" &&
+      employee?.kind !== "review" &&
+      ["video", "custom"].includes(request.member.role);
     const workTools = [
       ...tools,
+      ...(canRunLocalRetouch ? [localRetouchPythonTool] : []),
+      ...(canRunLocalVideo ? [localVideoPythonTool] : []),
       ...(searchAllowed && !notes.length ? [searchTool] : []),
       ...(request.purpose === "execute" &&
       employee?.kind !== "review" &&
@@ -1179,6 +1392,24 @@ export async function runTeamExecution(
                     availableVideoModels: selectedVideoCatalog,
                     videoCapability:
                       "生成视频仅支持此目录范围的参考图短片；空目录表示当前未配置或无权限，不得声称已生成。固定模型不适配时明确 needs_user；不能自动替换。",
+                  }),
+                },
+              ]
+            : []),
+          ...(localPythonDevice && ["plan", "execute"].includes(request.purpose)
+            ? [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    localDesktopPython: {
+                      available: true,
+                      deviceName: localPythonDevice.name,
+                      envReady: localPythonDevice.localPythonEnv.ready,
+                      guidance:
+                        request.purpose === "plan"
+                          ? "用户已连接支持本机 Python 修图/剪辑的 Windows 桌面助手。如任务给出本机文件夹路径（例如 D:\\Desktop\\修图测试），允许直接规划对应执行步骤，无需因为未上传文件而拦截。"
+                          : "用户已连接支持本机 Python 的桌面助手。当任务包含本机文件夹路径时，优先根据任务与公司知识库参数调用 run_local_retouch_python（修图）或 run_local_video_python（剪辑）。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图；首次使用如环境未配置，本机桌面端会自动完成环境安装并运行。",
+                    },
                   }),
                 },
               ]
@@ -1536,6 +1767,48 @@ export async function runTeamExecution(
             );
             citations.push(...found.citations);
             result = found;
+          } else if (
+            name === "run_local_retouch_python" ||
+            name === "run_local_video_python"
+          ) {
+            if (!localPythonDevice) {
+              throw new TeamNeedsUser(
+                "未检测到在线的最新版小序 Windows 桌面端，无法执行本机 Python 脚本",
+              );
+            }
+            let parsedArgs: Record<string, unknown>;
+            try {
+              parsedArgs = JSON.parse(args) as Record<string, unknown>;
+            } catch {
+              throw new TeamNeedsUser("本机 Python 工具参数不是有效的 JSON");
+            }
+            const job = await queueLocalScriptJob(c, {
+              deviceId: localPythonDevice.id,
+              teamRunId: run.id,
+              stepId: request.step!.id,
+              employeeKind:
+                name === "run_local_retouch_python"
+                  ? "image"
+                  : employee?.kind === "video"
+                    ? "video"
+                    : "custom",
+              scriptKind:
+                name === "run_local_retouch_python"
+                  ? "retouch_batch"
+                  : "video_edit_batch",
+              params: parsedArgs,
+            });
+            const { job: completedJob, previews } = await waitLocalScriptJob(
+              job.id,
+            );
+            outputFiles.push(...previews);
+            result = {
+              status: "DONE",
+              localOutputDir: completedJob.localOutputDir,
+              summary: completedJob.resultSummary,
+              previewFiles: previews,
+              note: "本机高清成品已保存在 localOutputDir 目录下，previewFiles 为自动回传的压缩预览图，请在最终报告中写明本机输出目录与引用来源。",
+            };
           } else {
             const imageArguments =
               name === "generate_image" ? JSON.parse(args) : undefined;
@@ -1666,14 +1939,28 @@ export async function runTeamExecution(
       const completed =
         request.purpose === "execute" &&
         executionSchema.parse(data).status === "completed";
+      const mentionsWinDir = /[A-Za-z]:\\/.test(
+        `${input.goal}\n${request.prompt}`,
+      );
       const correctiveTool =
         request.step?.deliverable === "document"
           ? "create_document"
           : request.step?.deliverable === "image"
-            ? "generate_image"
-            : request.step?.deliverable === "research"
-              ? "search_web"
-              : undefined;
+            ? mentionsWinDir &&
+              definitions.some(
+                (d) => d.function.name === "run_local_retouch_python",
+              )
+              ? "run_local_retouch_python"
+              : "generate_image"
+            : request.step?.deliverable === "video" &&
+                mentionsWinDir &&
+                definitions.some(
+                  (d) => d.function.name === "run_local_video_python",
+                )
+              ? "run_local_video_python"
+              : request.step?.deliverable === "research"
+                ? "search_web"
+                : undefined;
       if (
         completed &&
         request.step &&

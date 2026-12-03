@@ -43,6 +43,7 @@ import { Link } from "react-router-dom";
 import { api } from "./api";
 import { useUser } from "./shared";
 import { useAssistantHub } from "./assistant-hub-context";
+import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop";
 import {
   AgentComposer,
   AgentFileLink,
@@ -1096,6 +1097,26 @@ export function AssistantEmployeesPanel({
   const mentionsLocalPath =
     draft.attachments.attachments.length === 0 &&
     /(?:[A-Za-z]:\\[^\n"']+|\/Users\/[^\n"']+)/u.test(draft.goal);
+  const desktopStatusQuery = useQuery({
+    queryKey: ["employee-desktop-python", user.id],
+    enabled: mentionsLocalPath,
+    queryFn: async () => {
+      try {
+        return (await api("/my-workspace/assistant/desktop"))
+          .data as DesktopState;
+      } catch {
+        return undefined;
+      }
+    },
+    staleTime: 10000,
+  });
+  const readyLocalPythonDevice = desktopStatusQuery.data?.devices.find(
+    (d) =>
+      d.platform === "windows" &&
+      d.online &&
+      d.crossWindowAuthorized &&
+      d.localPythonWorker,
+  );
   const canSend = replyTo
     ? !!draft.goal.trim() || draft.attachments.attachments.length > 0
     : draft.goal.trim().length >= 2 &&
@@ -1643,15 +1664,25 @@ export function AssistantEmployeesPanel({
                   />
                   {mentionsLocalPath && (
                     <Alert
-                      type="info"
+                      type={readyLocalPythonDevice ? "success" : "info"}
                       showIcon
                       style={{ marginTop: 8 }}
-                      title="云端 AI 员工无法直接读取本机磁盘路径"
-                      description="请直接点击右侧「选择文件夹上传」按钮上传原图作为附件（支持 17MB+ 大图自动无损压缩极速上传，每批最多 6 张）。"
+                      title={
+                        readyLocalPythonDevice
+                          ? `已连接本机桌面助手（${readyLocalPythonDevice.name}），支持直接在本机运行 Python 修图 / 剪辑脚本`
+                          : "云端 AI 员工默认无法直接读取本机磁盘路径"
+                      }
+                      description={
+                        readyLocalPythonDevice
+                          ? readyLocalPythonDevice.localPythonEnv?.ready
+                            ? "发送后将直接读取你本机文件夹中的原片或视频执行处理，高清成品保留在本机目录，并自动回传压缩预览图到网页端展示（也可用右侧「选择文件夹上传」走云端）。"
+                            : "检测到你的本机 Python 修图/剪辑环境尚未初始化，首次下发任务时桌面端会自动配置独立 Python / OpenCV / FFmpeg 环境并完成执行，高清成品保留在本机，仅上传压缩预览图。"
+                          : "请打开并连接最新版「小序桌面端」直跑本机 Python 原片处理；或直接点击右侧「选择文件夹上传」上传原图走云端处理（每批最多 6 张）。"
+                      }
                       action={
                         <Button
                           size="small"
-                          type="primary"
+                          type={readyLocalPythonDevice ? "default" : "primary"}
                           disabled={sending || uploading}
                           onClick={() => folderUploadTrigger.current?.click()}
                         >

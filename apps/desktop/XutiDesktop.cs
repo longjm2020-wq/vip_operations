@@ -24,7 +24,7 @@ static class Program {
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         if(args.Length==1 && args[0]=="--run-file-plan")return FilePlanRunner.ChildMain(false);
         if(args.Length==1 && args[0]=="--self-test-file-plan")return FilePlanRunner.ChildMain(true);
-        if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + AssistantForm.ConnectionSelfTest();
+        if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + LocalPythonRunner.SelfTest() + AssistantForm.ConnectionSelfTest();
         if (args.Length == 1 && args[0] == "--runtime-check") return DesktopShell.CheckRuntime();
         if (args.Length == 2 && args[0] == "--ui-preview") { Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); return AssistantForm.Preview(args[1]); }
         bool first;
@@ -192,6 +192,9 @@ sealed class AssistantForm : Form {
     Func<Dictionary<string,object>,Func<Task>,string,Task<int>> executeFolderBatch=Native.CreateDesktopFolders;
     Func<Dictionary<string,object>,string[],Func<Task>,System.Threading.CancellationToken,Native.FolderAttachment[],Task<int>> executeFileScript=(plan,steps,check,stop,sources)=>FilePlanRunner.Run(plan,steps,check,stop,null,sources);
     System.Threading.CancellationTokenSource folderPlanStop;
+    bool localScriptRunning, localPythonSetupRunning;
+    string activeLocalScriptJobId = "";
+    System.Threading.CancellationTokenSource localScriptStop;
     long epoch;
     Dictionary<string, object> task;
     bool BrowserOnly { get { return task!=null&&task.ContainsKey("localBrowser")&&Object.Equals(task["localBrowser"],true); } }
@@ -329,6 +332,7 @@ sealed class AssistantForm : Form {
     public void Shutdown() {
         if(closing) return;
         closing=true; LocalPause(); timer.Stop();
+        if(localScriptStop!=null) { try { localScriptStop.Cancel(); } catch {} }
         ForgetWindow();
         ReleaseProtection();
     }
@@ -784,11 +788,18 @@ sealed class AssistantForm : Form {
         string connectionToken=token; long permissionVersion=permissionEpoch, pollVersion=epoch;
         try {
             string retainedTaskId=continuation==null?null:continuation.RetainedTaskId(authorizationId);
-            var result = await Request("poll", new { localBrowser=true, nativeActions=true, windowContinuations=true, desktopExplorer=true, fileCopyShortcuts=true, desktopFolderCopy=true, fileCopyVerification=true, backgroundFileCopy=true, folderCreation=true, folderNotes=true, folderBatchNotes=true, folderAttachment=true, folderAttachments=true, wecomApp=true, retainedTaskId });
+            var result = await Request("poll", new { localBrowser=true, nativeActions=true, windowContinuations=true, desktopExplorer=true, fileCopyShortcuts=true, desktopFolderCopy=true, fileCopyVerification=true, backgroundFileCopy=true, folderCreation=true, folderNotes=true, folderBatchNotes=true, folderAttachment=true, folderAttachments=true, wecomApp=true, localPythonWorker=true, localPythonEnv=LocalPythonRunner.CurrentEnvSnapshot(), retainedTaskId });
             if(token!=connectionToken || permissionVersion!=permissionEpoch || pollVersion!=epoch || closing) return;
             if(!await ReconcileAuthorization(result)) return;
+            if(result.ContainsKey("setupPythonRequested") && Object.Equals(result["setupPythonRequested"], true) && !localPythonSetupRunning && !localScriptRunning) {
+                BeginLocalPythonSetup();
+            }
+            var polledScriptJob = D(result.ContainsKey("scriptJob") ? result["scriptJob"] : null);
+            if(polledScriptJob.Count > 0 && authorizationId.Length > 0 && !localScriptRunning && S(polledScriptJob,"id") != activeLocalScriptJobId) {
+                BeginLocalScriptJob(polledScriptJob, connectionToken);
+            }
             task = D(result.ContainsKey("task") ? result["task"] : null);
-            if (task.Count == 0) { taskId = ""; state = ""; allow.Enabled = false; LocalPause(); if (!working) status.Text = "暂无进行中的电脑任务；结果可在网站查看。"; return; }
+            if (task.Count == 0) { taskId = ""; state = ""; allow.Enabled = false; LocalPause(); if (!working && !localScriptRunning && !localPythonSetupRunning) status.Text = "暂无进行中的电脑任务；结果可在网站查看。"; return; }
             string id = S(task,"id"); state = S(task,"status");
             if (taskId != id) { LocalPause(); approvedId = ""; autoAttemptedId="";startFailureNote="";nativeAttemptId="";manualPauseSent=false;manualPausePending=false; if(BrowserOnly)RefreshWindows(); }
             taskId = id; instruction.Text = S(task,"instruction"); if(!manualPausePending || !new[]{"WAITING","RUNNING"}.Contains(state))status.Text = TaskStage(task);
@@ -990,6 +1001,84 @@ sealed class AssistantForm : Form {
     }
     async Task Ack(string id,string commandId,string outcome,string note) { await Request("tasks/"+id+"/ack",new {commandId,outcome,note}); }
     async void BeginFolderCreation() { await Safe(RunFolderCreation); }
+    async void BeginLocalPythonSetup() {
+        if(localPythonSetupRunning || closing) return;
+        localPythonSetupRunning = true;
+        try {
+            status.Text = "正在自动配置本机 Python 修图/剪辑环境...";
+            using(var cts = new System.Threading.CancellationTokenSource()) {
+                await LocalPythonRunner.EnsureEnvironmentAsync((pct, stage) => {
+                    if(!closing && !InvokeRequired) status.Text = stage + " (" + pct + "%)";
+                    else if(!closing && IsHandleCreated) {
+                        try { BeginInvoke(new Action(() => { if(!closing) status.Text = stage + " (" + pct + "%)"; })); } catch {}
+                    }
+                }, cts.Token);
+            }
+            if(!closing) status.Text = "本机 Python 修图/剪辑环境已就绪，随时可接收本机修图/剪辑任务。";
+        } catch(Exception ex) {
+            if(!closing) status.Text = "自动配置 Python 环境失败：" + FailureText(ex);
+        } finally {
+            localPythonSetupRunning = false;
+            if(!closing && Changed != null) Changed();
+        }
+    }
+    void UpdateLocalStatusText(string text) {
+        if(closing) return;
+        if(!InvokeRequired) {
+            status.Text = text;
+        } else if(IsHandleCreated) {
+            try { BeginInvoke(new Action(() => { if(!closing) status.Text = text; })); } catch {}
+        }
+    }
+    async void BeginLocalScriptJob(Dictionary<string,object> job, string connectionToken) {
+        if(localScriptRunning || closing) return;
+        string jobId = S(job, "id");
+        string attemptId = S(job, "attemptId");
+        if(jobId.Length == 0 || attemptId.Length == 0) return;
+        localScriptRunning = true;
+        activeLocalScriptJobId = jobId;
+        var cts = new System.Threading.CancellationTokenSource();
+        localScriptStop = cts;
+        Action ensureToken = () => {
+            if(closing || token != connectionToken || authorizationId.Length == 0) {
+                try { cts.Cancel(); } catch {}
+                throw new OperationCanceledException("本机连接或授权状态已变化");
+            }
+        };
+        try {
+            UpdateLocalStatusText("本机执行 Python 任务：" + S(job, "title"));
+            await LocalPythonRunner.RunJobAsync(
+                job,
+                async (nextStatus, stage, progress) => {
+                    ensureToken();
+                    UpdateLocalStatusText(stage + " (" + progress + "%)");
+                    var res = await Request("script-jobs/" + jobId + "/progress", new { attemptId, status = nextStatus, stage, progress });
+                    return res.ContainsKey("canceled") && Object.Equals(res["canceled"], true);
+                },
+                async previewPayload => {
+                    ensureToken();
+                    previewPayload["attemptId"] = attemptId;
+                    await Request("script-jobs/" + jobId + "/preview", previewPayload);
+                },
+                async (ok, localOutputDir, summary, errorNote) => {
+                    if(token != connectionToken) return;
+                    await Request("script-jobs/" + jobId + "/complete", new { attemptId, ok, localOutputDir, summary, errorNote });
+                    if(!closing) {
+                        UpdateLocalStatusText(ok ? ("本机完成，成品已保存于：" + localOutputDir) : ("本机任务未完成：" + errorNote));
+                    }
+                },
+                cts.Token
+            );
+        } catch(Exception ex) {
+            if(!closing) UpdateLocalStatusText("本机 Python 执行中断：" + FailureText(ex));
+        } finally {
+            localScriptRunning = false;
+            activeLocalScriptJobId = "";
+            if(localScriptStop == cts) localScriptStop = null;
+            cts.Dispose();
+            if(!closing && Changed != null) Changed();
+        }
+    }
     async Task DownloadTaskAttachment(Native.FolderAttachment attachment,string id,string attempt,string grant,string connectionToken,Func<Task> check,System.Threading.CancellationToken stop) {
         Guid taskGuid,attemptGuid,grantGuid;
         if(!Guid.TryParse(id,out taskGuid) || !Guid.TryParse(attempt,out attemptGuid) || !Guid.TryParse(grant,out grantGuid))

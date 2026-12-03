@@ -4,6 +4,13 @@ import { z } from "zod";
 import { AuthRequest, Public, context } from "../../http.js";
 import { fail, parse } from "../../core.js";
 import { downloadFolderAttachment } from "./desktop-attachment.js";
+import { localPythonEnvSchema } from "../../../../../packages/contracts/src/desktop-local-script.js";
+import {
+  completeLocalScriptJob,
+  reportLocalScriptProgress,
+  requestDesktopPythonSetup,
+  uploadLocalScriptPreview,
+} from "./desktop-local-script.js";
 import {
   acknowledgeDesktop,
   createDesktopPair,
@@ -63,6 +70,12 @@ export class AssistantDesktopController {
     await setDesktopAuthorization(context(r), id, false);
     return { revoked: true };
   }
+  @Post("devices/:id/setup-python") async setupPython(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+  ) {
+    return requestDesktopPythonSetup(context(r), id);
+  }
   @Post("tasks/:id/control") async control(
     @Req() r: AuthRequest,
     @Param("id") id: string,
@@ -108,6 +121,8 @@ export class AssistantDesktopController {
             folderAttachment: z.literal(true).optional(),
             folderAttachments: z.literal(true).optional(),
             desktopFolderCopy: z.literal(true).optional(),
+            localPythonWorker: z.literal(true).optional(),
+            localPythonEnv: localPythonEnvSchema.optional(),
             retainedTaskId: z.string().uuid().nullable().optional(),
           })
           .strict(),
@@ -130,6 +145,8 @@ export class AssistantDesktopController {
           folderAttachment: b.folderAttachment,
           folderAttachments: b.folderAttachments,
           desktopFolderCopy: b.desktopFolderCopy,
+          localPythonWorker: b.localPythonWorker,
+          localPythonEnv: b.localPythonEnv,
           platform: b.platform,
           retainedTaskId: b.retainedTaskId,
         });
@@ -209,5 +226,29 @@ export class AssistantDesktopController {
   ) {
     const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
     return acknowledgeDesktop(d.c, d.deviceId, id, input);
+  }
+  @Public() @Post("client/script-jobs/:id/progress") async scriptProgress(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return reportLocalScriptProgress(d.c, d.deviceId, id, input);
+  }
+  @Public() @Post("client/script-jobs/:id/preview") async scriptPreview(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return uploadLocalScriptPreview(d.c, d.deviceId, id, input);
+  }
+  @Public() @Post("client/script-jobs/:id/complete") async scriptComplete(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return completeLocalScriptJob(d.c, d.deviceId, id, input);
   }
 }

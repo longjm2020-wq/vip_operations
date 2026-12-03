@@ -56,6 +56,11 @@ import { requireAssistant } from "./assistant-memory.js";
 import { resolveAgentModel } from "./agent-models.js";
 import { verifiedFolderSource, type FolderSourceAnchor } from "./folder-notes.js";
 import { bindFolderAttachments, folderAttachmentIntent, isAttachmentManifest, validateFolderAttachmentSelection } from "./desktop-attachment.js";
+import { listLocalScriptJobs, pollLocalScriptForDevice } from "./desktop-local-script.js";
+import {
+  localPythonEnvSchema,
+  type LocalPythonEnvState,
+} from "../../../../../packages/contracts/src/desktop-local-script.js";
 
 function isFolderBatch(action: unknown) {
   return action === "create_desktop_folders" || action === "create_folder_notes" || action === "create_folders_with_notes" || action === "copy_folder_attachment" || isAttachmentManifest(action);
@@ -495,36 +500,72 @@ export function desktopTaskView(row: Row): DesktopTask {
 export async function desktopState(c: Context) {
   requireAssistant(c);
   await expireWaiting(db, c.actor.id);
-  const [devices, tasks] = await Promise.all([
-    rows(
-      db,
-      "SELECT id,name,platform,last_seen_at,expires_at,authorization_id,purpose,assistant_default,native_actions,coalesce(engine_seen_at>now()-interval '20 seconds',false) AS engine_ready FROM assistant_desktop_devices WHERE user_id=$1::bigint AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now() ORDER BY created_at DESC",
-      c.actor.id,
-    ),
+  const queryDevices = async () => {
+    try {
+      return await rows(
+        db,
+        `SELECT id,name,platform,last_seen_at,expires_at,authorization_id,purpose,assistant_default,native_actions,
+           coalesce(engine_seen_at>now()-interval '20 seconds',false) AS engine_ready,
+           coalesce(local_python_worker,false) AS local_python_worker,
+           coalesce(local_python_env,'{}'::jsonb) AS local_python_env
+         FROM assistant_desktop_devices WHERE user_id=$1::bigint AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now() ORDER BY created_at DESC`,
+        c.actor.id,
+      );
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error || "");
+      const code =
+        typeof error === "object" && error !== null && "code" in error
+          ? String((error as { code?: unknown }).code || "")
+          : "";
+      if (code === "42703" || /local_python_(?:worker|env)/i.test(msg)) {
+        return rows(
+          db,
+          "SELECT id,name,platform,last_seen_at,expires_at,authorization_id,purpose,assistant_default,native_actions,coalesce(engine_seen_at>now()-interval '20 seconds',false) AS engine_ready FROM assistant_desktop_devices WHERE user_id=$1::bigint AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now() ORDER BY created_at DESC",
+          c.actor.id,
+        );
+      }
+      throw error;
+    }
+  };
+  const [devices, tasks, scriptJobs] = await Promise.all([
+    queryDevices(),
     rows(
       db,
       "SELECT t.*,d.name AS device_name,(t.status='DONE' AND t.window_id IS NOT NULL AND t.authorization_id=d.authorization_id AND d.window_continuations AND d.retained_task_id=t.id AND d.engine_seen_at>now()-interval '20 seconds' AND t.updated_at>now()-interval '10 minutes' AND d.token_hash IS NOT NULL AND d.revoked_at IS NULL AND d.expires_at>now() AND NOT EXISTS(SELECT 1 FROM assistant_desktop_tasks newer WHERE newer.device_id=t.device_id AND newer.created_at>t.created_at)) AS can_continue_typing FROM assistant_desktop_tasks t JOIN assistant_desktop_devices d ON d.id=t.device_id WHERE t.user_id=$1::bigint ORDER BY t.created_at DESC LIMIT 30",
       c.actor.id,
     ),
+    listLocalScriptJobs(c.actor.id, 10),
   ]);
   return {
     preferredDedicatedDeviceId:
       devices.find((d) => d.purpose === "dedicated" && d.assistant_default)
         ?.id || null,
-    devices: devices.map((d) => ({
-      id: d.id,
-      name: d.name,
-      platform: d.platform,
-      online:
-        !!d.last_seen_at &&
-        Date.now() - new Date(d.last_seen_at).getTime() < 20000,
-      lastSeenAt: d.last_seen_at,
-      ...(d.native_actions !== null ? { engineReady: !!d.engine_ready } : {}),
-      expiresAt: d.expires_at,
-      crossWindowAuthorized: !!d.authorization_id,
-      purpose: d.purpose,
-    })),
+    devices: devices.map((d) => {
+      const parsedEnv = localPythonEnvSchema.safeParse(d.local_python_env);
+      return {
+        id: d.id,
+        name: d.name,
+        platform: d.platform,
+        online:
+          !!d.last_seen_at &&
+          Date.now() - new Date(d.last_seen_at).getTime() < 20000,
+        lastSeenAt: d.last_seen_at,
+        ...(d.native_actions !== null ? { engineReady: !!d.engine_ready } : {}),
+        expiresAt: d.expires_at,
+        crossWindowAuthorized: !!d.authorization_id,
+        purpose: d.purpose,
+        ...(d.local_python_worker
+          ? {
+              localPythonWorker: true,
+              localPythonEnv: parsedEnv.success
+                ? parsedEnv.data
+                : { ready: false },
+            }
+          : {}),
+      };
+    }),
     tasks: tasks.map(desktopTaskView),
+    ...(scriptJobs.length ? { scriptJobs } : {}),
   };
 }
 export async function setDesktopPurpose(
@@ -1717,6 +1758,8 @@ export async function pollDesktop(
     folderBatchNotes?: boolean;
     folderAttachment?: boolean;
     folderAttachments?: boolean;
+    localPythonWorker?: boolean;
+    localPythonEnv?: LocalPythonEnvState;
     retainedTaskId?: string | null;
     statusOnly?: boolean;
   } = {},
@@ -1803,6 +1846,13 @@ export async function pollDesktop(
     );
     if (!d || options.statusOnly)
       return { task: null, authorizationId: d?.authorization_id ?? null };
+    const localScriptPoll = options.localPythonWorker
+      ? await pollLocalScriptForDevice(tx, c.actor.id, deviceId, {
+          localPythonEnv: options.localPythonEnv,
+        })
+      : null;
+    const withLocalScript = <T extends Record<string, unknown>>(payload: T) =>
+      localScriptPoll ? { ...payload, ...localScriptPoll } : payload;
     await expireWaiting(tx, c.actor.id, deviceId);
     let row = await one(
       tx,
@@ -1853,14 +1903,14 @@ export async function pollDesktop(
       );
     const wecom = row && wecomTask(row);
     if (wecom && (!options.wecomApp || !d.authorization_id || (row!.authorization_id && row!.authorization_id !== d.authorization_id)))
-      return {task:null,authorizationId:d.authorization_id ?? null};
+      return withLocalScript({task:null,authorizationId:d.authorization_id ?? null});
     if (row && isFolderBatch(row.native_action) && ["WAITING", "RUNNING"].includes(row.status)) {
       if (!d.authorization_id || d.authorization_id !== row.authorization_id)
-        return { task: null, authorizationId: d.authorization_id ?? null };
+        return withLocalScript({ task: null, authorizationId: d.authorization_id ?? null });
       if (row.status === "WAITING")
         row = await one(tx, `UPDATE assistant_desktop_tasks SET delivered_at=now(),planning_id=coalesce(planning_id,$2::uuid)
           WHERE id=$1::uuid AND status='WAITING' RETURNING *`, row.id, randomUUID());
-      return { task: row ? folderCreationDelivery(row) : null, authorizationId: d.authorization_id };
+      return withLocalScript({ task: row ? folderCreationDelivery(row) : null, authorizationId: d.authorization_id });
     }
     if (confirmedPoll && row?.status === "WAITING")
       await tx.$executeRawUnsafe(
@@ -1917,10 +1967,10 @@ export async function pollDesktop(
       desktopExplorerIntent(task.instruction)
     )
       task.startLocation = "desktopExplorer";
-    return {
+    return withLocalScript({
       task,
       authorizationId: d.authorization_id || null,
-    };
+    });
   });
 }
 async function deviceTask(c: Context, deviceId: string, id: string) {

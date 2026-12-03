@@ -103,6 +103,8 @@ const args = [
     "System.Security.dll",
     "System.Drawing.dll",
     "System.Windows.Forms.dll",
+    "System.IO.Compression.dll",
+    "System.IO.Compression.FileSystem.dll",
     ...[
       "WindowsBase.dll",
       "UIAutomationClient.dll",
@@ -118,6 +120,7 @@ const args = [
   path.join(root, "apps/desktop/FolderAttachment.cs"),
   path.join(root, "apps/desktop/FilePlanRunner.cs"),
   path.join(root, "apps/desktop/LocalMediaIndex.cs"),
+  path.join(root, "apps/desktop/LocalPythonRunner.cs"),
   path.join(root, "apps/desktop/WeCom.cs"),
   path.join(root, "apps/desktop/DesktopShell.cs"),
   versionSource,
@@ -128,6 +131,13 @@ const result = spawnSync(path.join(framework, "csc.exe"), args, {
 });
 if (result.error || result.status !== 0)
   throw new Error("Desktop compilation failed");
+await fs.mkdir(path.join(build, "scripts"), { recursive: true });
+for (const pyName of ["retouch_batch.py", "video_edit_batch.py"]) {
+  await fs.copyFile(
+    path.join(root, "apps/desktop/scripts", pyName),
+    path.join(build, "scripts", pyName),
+  );
+}
 const test = spawnSync(exe, ["--self-test"], {
   stdio: "inherit",
   windowsHide: true,
@@ -143,6 +153,11 @@ for (const name of [
   ...libraries.filter((n) => n.endsWith(".dll")).map((n) => path.basename(n)),
 ])
   add(name, await fs.readFile(path.join(build, name)));
+for (const pyName of ["retouch_batch.py", "video_edit_batch.py"])
+  add(
+    "scripts/" + pyName,
+    await fs.readFile(path.join(root, "apps/desktop/scripts", pyName)),
+  );
 add(
   "licenses/Microsoft.Web.WebView2.txt",
   await fs.readFile(path.join(build, "LICENSE.txt")),
