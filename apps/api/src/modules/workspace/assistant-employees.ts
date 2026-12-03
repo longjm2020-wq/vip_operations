@@ -119,16 +119,49 @@ const dispatchKindPatterns: Record<
   RegExp
 > = {
   image:
-    /修图|精修|抠图|白底|主图|详情图|去褶|调色|换背景|美化|p图|生图|出图|海报|视觉|摄影|这组图|商品图|照片|原图|image|photo|retouch/i,
+    /修图|精修|抠图|白底|主图|详情图|去褶|调色|换背景|美化|p图|生图|出图|海报|视觉|摄影|这组图|商品图|照片|原图|封面|配图|分镜图|关键帧|渲染|制图|设计|构图|排版|image|photo|retouch/i,
   video:
-    /视频|剪辑|剪片|混剪|成片|短视频|分镜|口播|9:16|16:9|画面|配音|字幕|video|clip|ffmpeg/i,
+    /视频|剪辑|剪片|混剪|成片|短视频|短片|宣传片|广告片|大片|演示片|产品片|片子|动画|动态|分镜|运镜|转场|口播|配音|字幕|9:16|16:9|画面|\d+\s*秒|tvc|promo|mv|vlog|reel|film|movie|video|clip|ffmpeg/i,
   writing:
-    /文案|标题|卖点|种草|小红书|抖音文案|话术|方案|总结|报告|稿件|剧本|脚本|推文|描述|详情文案|article|copy|write/i,
+    /文案|策划|创意|企划|宣传|推广|标题|卖点|种草|小红书|抖音文案|话术|方案|总结|报告|稿件|剧本|脚本|台词|旁白|解说|大纲|提纲|规划|推文|描述|详情文案|编写|撰写|创作|故事|article|copy|write|script|plan/i,
   research:
-    /调研|竞品|趋势|资料|行业|对比|情报|热点|分析|数据|市场|研究|复盘|search|research/i,
+    /调研|竞品|趋势|资料|行业|对比|情报|热点|分析|数据|市场|研究|复盘|盘点|洞察|拆解|评测|评估|search|research/i,
 };
 
-/** 零 Token 本地预筛：按任务描述、点名与附件 MIME 精准挑选必需员工，并自动配齐 1 位在职质检员。 */
+const customRoleSuffixRe = /(?:师|员|官|助手|专员|专家|总监|经理|顾问|管家)$/u;
+const customInstructionStopWords = new Set([
+  "工作",
+  "负责",
+  "协助",
+  "处理",
+  "完成",
+  "进行",
+  "用户",
+  "任务",
+  "内容",
+  "支持",
+  "提供",
+  "可以",
+  "需要",
+  "按照",
+  "要求",
+  "标准",
+  "质量",
+  "生成",
+  "输出",
+  "文件",
+  "图片",
+  "视频",
+  "文案",
+  "资料",
+  "信息",
+  "产品",
+  "功能",
+  "过程",
+  "执行",
+]);
+
+/** 零 Token 本地预筛：按任务描述、点名与附件 MIME 精准挑选必需员工，并保底核心职能与 1 位在职质检员。 */
 export function selectDispatchEmployeesForGoal(
   eligible: Row[],
   goal: string,
@@ -149,7 +182,11 @@ export function selectDispatchEmployeesForGoal(
 
   const reviewers = eligible
     .filter((row) => row.profile.kind === "review")
-    .sort((a, b) => load(a.id) - load(b.id));
+    .sort(
+      (a, b) =>
+        load(a.id) - load(b.id) ||
+        (b.profile.priority ?? 5) - (a.profile.priority ?? 5),
+    );
   const workers = eligible.filter((row) => row.profile.kind !== "review");
 
   const scoredWorkers = workers
@@ -162,7 +199,7 @@ export function selectDispatchEmployeesForGoal(
       }
       if (profile.kind === "image") {
         if (dispatchKindPatterns.image.test(goal)) score += 22;
-        if (hasImageAttachment) score += 26;
+        if (hasImageAttachment) score += 10;
       } else if (profile.kind === "video") {
         if (dispatchKindPatterns.video.test(goal)) score += 22;
         if (hasVideoAttachment) score += 26;
@@ -171,15 +208,29 @@ export function selectDispatchEmployeesForGoal(
         if (hasDocAttachment) score += 10;
       } else if (profile.kind === "research") {
         if (dispatchKindPatterns.research.test(goal)) score += 22;
+        if (hasDocAttachment) score += 10;
       } else {
-        const chineseWords =
-          `${profile.name} ${profile.instructions}`.match(/\p{Script=Han}{2,4}/gu) ||
-          [];
-        let overlap = 0;
-        for (const w of new Set(chineseWords)) {
-          if (goal.includes(w)) overlap += 10;
+        const stem = lowerName.replace(customRoleSuffixRe, "");
+        if (stem.length >= 2 && lowerGoal.includes(stem)) {
+          score += 30;
         }
-        score += Math.min(30, overlap);
+        const hanChunks =
+          String(profile.instructions || "").match(/\p{Script=Han}{2,}/gu) ||
+          [];
+        const twoCharWords = new Set<string>();
+        for (const chunk of hanChunks) {
+          for (let i = 0; i <= chunk.length - 2; i += 1) {
+            const word = chunk.slice(i, i + 2);
+            if (!customInstructionStopWords.has(word)) {
+              twoCharWords.add(word);
+            }
+          }
+        }
+        let overlap = 0;
+        for (const w of twoCharWords) {
+          if (goal.includes(w)) overlap += 8;
+        }
+        score += Math.min(24, overlap);
       }
       return { row, score, load: load(row.id) };
     })
@@ -194,12 +245,47 @@ export function selectDispatchEmployeesForGoal(
     1,
     maxEmployeesPerTask - (reviewers.length ? 1 : 0),
   );
+  const coreWorkerKinds: EmployeeProfile["kind"][] = [
+    "image",
+    "video",
+    "writing",
+    "research",
+  ];
+  const coreFallbackWorkers = coreWorkerKinds
+    .map((kind) =>
+      [...scoredWorkers]
+        .filter((item) => item.row.profile.kind === kind)
+        .sort(
+          (a, b) =>
+            a.load - b.load ||
+            (b.row.profile.priority ?? 5) - (a.row.profile.priority ?? 5),
+        )[0],
+    )
+    .filter((item): item is (typeof scoredWorkers)[number] => Boolean(item));
+
   const matchedWorkers = scoredWorkers.filter((item) => item.score > 0);
-  const chosenWorkers = (
-    matchedWorkers.length
-      ? matchedWorkers.slice(0, workerLimit)
-      : scoredWorkers.slice(0, workerLimit)
-  ).map((item) => item.row);
+  const explicitNamed = matchedWorkers.filter((item) => item.score >= 40);
+  const picked = new Map<string, (typeof scoredWorkers)[number]>();
+  const addItem = (item: (typeof scoredWorkers)[number]) => {
+    if (picked.size < workerLimit && !picked.has(item.row.id)) {
+      picked.set(item.row.id, item);
+    }
+  };
+  for (const item of explicitNamed) addItem(item);
+  for (const fallback of coreFallbackWorkers) {
+    const kind = fallback.row.profile.kind;
+    if (![...picked.values()].some((p) => p.row.profile.kind === kind)) {
+      const bestMatchedForKind = matchedWorkers.find(
+        (m) => m.row.profile.kind === kind,
+      );
+      addItem(bestMatchedForKind || fallback);
+    }
+  }
+  for (const item of matchedWorkers) addItem(item);
+  if (!picked.size) {
+    for (const item of scoredWorkers) addItem(item);
+  }
+  const chosenWorkers = [...picked.values()].map((item) => item.row);
 
   const result = reviewers.length
     ? [reviewers[0], ...chosenWorkers]

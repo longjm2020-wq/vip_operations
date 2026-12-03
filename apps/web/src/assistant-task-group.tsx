@@ -577,6 +577,10 @@ export function TaskGroupListView({
           );
           const shownProfiles = groupProfiles.length ? groupProfiles : task.profiles;
           const running = teamActive(task.status);
+          const dispatching =
+            task.origin === "dispatch" &&
+            !task.activeEmployeeIds?.length &&
+            (task.status === "QUEUED" || task.status === "PLANNING");
           const doneSteps = task.completedSteps ?? 0;
           const totalSteps = task.stepCount ?? 0;
           const latest = task.latestGroupMessage;
@@ -641,19 +645,27 @@ export function TaskGroupListView({
                 <span className="task-group-mini-avatar is-orchestrator">
                   <RobotOutlined />
                 </span>
-                {shownProfiles.slice(0, 6).map((p) => (
-                  <Tooltip
-                    key={p.id}
-                    title={`${p.profile.name} · ${employeeKindLabels[p.profile.kind]}`}
-                  >
-                    <span className="task-group-mini-avatar">
-                      {kindIcons[p.profile.kind]}
+                {dispatching ? (
+                  <span className="task-group-member-names">
+                    小序正在按需拉人…
+                  </span>
+                ) : (
+                  <>
+                    {shownProfiles.slice(0, 6).map((p) => (
+                      <Tooltip
+                        key={p.id}
+                        title={`${p.profile.name} · ${employeeKindLabels[p.profile.kind]}`}
+                      >
+                        <span className="task-group-mini-avatar">
+                          {kindIcons[p.profile.kind]}
+                        </span>
+                      </Tooltip>
+                    ))}
+                    <span className="task-group-member-names">
+                      小序、{shownProfiles.map((p) => p.profile.name).join("、")}
                     </span>
-                  </Tooltip>
-                ))}
-                <span className="task-group-member-names">
-                  小序、{shownProfiles.map((p) => p.profile.name).join("、")}
-                </span>
+                  </>
+                )}
               </div>
 
               <p className="task-group-card-preview">{previewText}</p>
@@ -765,6 +777,10 @@ export function TaskGroupRoomView({
   }
 
   const running = teamActive(task.status);
+  const dispatching =
+    task.origin === "dispatch" &&
+    !task.activeEmployeeIds?.length &&
+    (task.status === "QUEUED" || task.status === "PLANNING");
   const activeIds = task.activeEmployeeIds?.length
     ? task.activeEmployeeIds
     : task.employeeIds;
@@ -897,15 +913,19 @@ export function TaskGroupRoomView({
         <span className="task-group-member-chip is-orchestrator">
           <RobotOutlined /> 小序 · 群主调度
         </span>
-        {shownProfiles.map((p) => (
-          <span key={p.id} className="task-group-member-chip">
-            {kindIcons[p.profile.kind]}
-            <span>{p.profile.name}</span>
-            {p.profile.kind === "review" && (
-              <small className="task-group-reviewer-badge">验收</small>
-            )}
-          </span>
-        ))}
+        {dispatching ? (
+          <span className="task-group-member-chip">正在按需点将拉群…</span>
+        ) : (
+          shownProfiles.map((p) => (
+            <span key={p.id} className="task-group-member-chip">
+              {kindIcons[p.profile.kind]}
+              <span>{p.profile.name}</span>
+              {p.profile.kind === "review" && (
+                <small className="task-group-reviewer-badge">验收</small>
+              )}
+            </span>
+          ))
+        )}
         <span className="task-group-call-counter">
           模型调用 {task.modelCalls}/{task.maxModelCalls}
         </span>

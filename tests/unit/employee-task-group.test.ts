@@ -912,4 +912,100 @@ describe("AI 员工任务执行群核心逻辑", () => {
       "三宝影像工坊账号积分不足，请充值后重试",
     );
   });
+
+  it("宣传片与策划需求附加截图时不错杀视频师与文案师，且支持自定义岗词干与保底标准四岗", async () => {
+    const mkRow = (
+      id: string,
+      kind: EmployeeKind,
+      name: string,
+      instructions?: string,
+      priority = 5,
+    ) => ({
+      id,
+      profile: {
+        ...employeeTemplate(kind),
+        name,
+        ...(instructions ? { instructions } : {}),
+        priority,
+        allowDispatch: true,
+        accepting: true,
+      },
+    });
+
+    const fullTeam = [
+      mkRow("img", "image", "修图师"),
+      mkRow("vid", "video", "视频师"),
+      mkRow("wrt", "writing", "文案师"),
+      mkRow("res", "research", "研究员"),
+      mkRow("rev", "review", "质检员"),
+      mkRow("ast", "custom", "资产管理员", "负责管理品牌资产档案与台账目录"),
+      mkRow("org", "custom", "整理师", "负责整理归档各类散落素材文件"),
+      mkRow("pub", "custom", "发布师", "负责多渠道上架排期与发布操作"),
+      mkRow("drw", "custom", "制图师", "负责生成产品尺寸示意图与规格图", 8),
+      mkRow("dat", "custom", "数据分析师", "负责汇总每日成交与转化报表", 8),
+    ];
+
+    // 1) 宣传片 + 30秒 + 策划 + 截图：必须包含质检员、视频师、文案师、修图师、研究员，且排除无关 custom 岗
+    const promoIds = selectDispatchEmployeesForGoal(
+      fullTeam,
+      "给刚才AI员工拉群执行任务的过程策划制作一条30秒的产品功能宣传片",
+      ["image/png"],
+      new Map(),
+    ).map((r) => r.id);
+    expect(promoIds).toEqual(expect.arrayContaining(["rev", "vid", "wrt", "img", "res"]));
+    expect(promoIds).not.toContain("ast");
+    expect(promoIds).not.toContain("org");
+    expect(promoIds).not.toContain("pub");
+    expect(promoIds).not.toContain("drw");
+    expect(promoIds).not.toContain("dat");
+
+    // 2) 极端口语化且无显式关键词的需求 + 图片附件：四核心职能仍全部保底留给规划模型定编
+    const vagueIds = selectDispatchEmployeesForGoal(
+      fullTeam,
+      "把刚才的新功能包装一下对外亮相",
+      ["image/png"],
+      new Map(),
+    ).map((r) => r.id);
+    expect(vagueIds).toEqual(expect.arrayContaining(["rev", "img", "vid", "wrt", "res"]));
+
+    // 3) 自定义岗词干命中："整理"、"发布" 命中 "整理师"、"发布师"
+    const customIds = selectDispatchEmployeesForGoal(
+      fullTeam,
+      "帮我整理并发布这些素材",
+      [],
+      new Map(),
+    ).map((r) => r.id);
+    expect(customIds).toEqual(expect.arrayContaining(["rev", "org", "pub"]));
+
+    // 4) 主对话 create_employee_task_group 传入单个 preferredEmployeeNames 时，不把跨岗位需求锁死成单人
+    await seedEmployee("image", "修图师");
+    await seedEmployee("video", "视频师");
+    await seedEmployee("writing", "文案师");
+    await seedEmployee("research", "研究员");
+    await seedEmployee("review", "质检员");
+    await seedEmployee("custom", "资产管理员");
+
+    const session: AssistantToolSession = {
+      evidence: [],
+      actions: [],
+      memorySuggestions: [],
+    };
+    const res = (await executeAssistantTool(
+      authorizedCtx,
+      "create_employee_task_group",
+      JSON.stringify({
+        goal: "给刚才AI员工拉群执行任务的过程策划制作一条30秒的产品功能宣传片",
+        groupName: "功能宣传片群",
+        preferredEmployeeNames: ["修图师"],
+      }),
+      session,
+      true,
+      [],
+    )) as { ok: boolean; members: string[] };
+
+    expect(res.ok).toBe(true);
+    expect(res.members).toEqual(
+      expect.arrayContaining(["修图师", "视频师", "文案师", "质检员"]),
+    );
+  });
 });

@@ -15,8 +15,14 @@ import {
   type AssistantEvidence,
 } from "../../../../../packages/contracts/src/personal-assistant.js";
 import { defaultTaskGroupName } from "../../../../../packages/contracts/src/assistant-team.js";
-import { employeeKindLabels } from "../../../../../packages/contracts/src/assistant-employees.js";
-import { createEmployeeTask } from "./assistant-employees.js";
+import {
+  employeeKindLabels,
+  maxEmployeesPerTask,
+} from "../../../../../packages/contracts/src/assistant-employees.js";
+import {
+  createEmployeeTask,
+  selectDispatchEmployeesForGoal,
+} from "./assistant-employees.js";
 import { fail, parse, requirePermission, type Context } from "../../core.js";
 import { inventorySummary } from "../inventory/summary.js";
 import { libraryAdmin, readableSql } from "../projects/library.js";
@@ -149,7 +155,7 @@ export function assistantToolDefinitions(c: Context) {
                 type: "array",
                 items: { type: "string" },
                 description:
-                  "用户明确点名的员工称呼列表；未点名时传空数组 []，由系统按需智能匹配",
+                  "仅当用户明确点名特定员工时填写其称呼；未明确点名或涉及跨岗位协作时传空数组 []，由系统自动配齐所需岗位",
               },
             },
             ["goal", "groupName", "preferredEmployeeNames"],
@@ -454,6 +460,12 @@ export async function executeAssistantTool(
           ),
         );
         if (wanted.length) {
+          const autoCandidates = selectDispatchEmployeesForGoal(
+            dispatchable,
+            goal,
+            [],
+            new Map(),
+          );
           const reviewer = dispatchable.find(
             (row) => row.profile?.kind === "review",
           );
@@ -461,8 +473,9 @@ export async function executeAssistantTool(
             ...new Set([
               ...wanted.map((row) => String(row.id)),
               ...(reviewer ? [String(reviewer.id)] : []),
+              ...autoCandidates.map((row) => String(row.id)),
             ]),
-          ];
+          ].slice(0, maxEmployeesPerTask);
         }
       }
       const created = await createEmployeeTask(c, {
