@@ -264,4 +264,114 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
     expect(triedModels.filter((x) => x.includes("relay-empty.example.test"))).toHaveLength(1);
     expect(triedModels.some((x) => x.includes("aliyuncs.com"))).toBe(false);
   });
+
+  it("passes reasoningEffort to Runware and strips optional params on 400 retry", async () => {
+    await fixture.db!.query(
+      `INSERT INTO runware_settings (id,enabled,api_key_encrypted,verified_at,catalog_at,model_catalog)
+       VALUES (1,true,$1,now(),now(),$2::jsonb)`,
+      [
+        encryptSecret("runware-key"),
+        JSON.stringify([
+          {
+            model: "google-gemini-4-carbon",
+            name: "Gemini 4 Carbon",
+            type: "chat",
+            vision: true,
+            tools: true,
+            structured: true,
+            available: true,
+          },
+        ]),
+      ],
+    );
+
+    const requestBodies: Row[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || "{}"));
+        requestBodies.push(body);
+        if (requestBodies.length === 1) {
+          return new Response(
+            JSON.stringify({ error: { message: "Unsupported reasoning_effort" } }),
+            { status: 400, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: "resp-rw-ok",
+            model: body.model,
+            choices: [{ finish_reason: "stop", message: { content: "{\"ok\":true}" } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+    );
+
+    const res = await executeChatWithQuotaFallback({
+      feature: "product_titles",
+      needsVision: true,
+      needsStructured: true,
+      reasoningEffort: "low",
+      responseFormat: {
+        type: "json_schema",
+        json_schema: { name: "test_schema", strict: true, schema: { type: "object" } },
+      },
+      maxTokens: 1000,
+      messages: [{ role: "user", content: "生成标题" }],
+    });
+
+    expect(res.candidate.modelId).toBe("google-gemini-4-carbon");
+    expect(requestBodies).toHaveLength(2);
+    expect(requestBodies[0].reasoning_effort).toBe("low");
+    expect(requestBodies[0].response_format).toBeTruthy();
+    expect(requestBodies[1].reasoning_effort).toBeUndefined();
+    expect(requestBodies[1].response_format).toBeUndefined();
+  });
+
+  it("stops fallback attempts when remaining totalBudgetMs drops below threshold", async () => {
+    await fixture.db!.query(
+      `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
+       VALUES ('44444444-4444-4444-8444-444444444444','中转站A','https://relay-a.example.test/v1',true,$1,$2::jsonb,$3::jsonb),
+              ('55555555-5555-4555-8555-555555555555','中转站B','https://relay-b.example.test/v1',true,$4,$5::jsonb,$6::jsonb)`,
+      [
+        encryptSecret("key-a"),
+        JSON.stringify([
+          { model: "model-a", name: "Model A", category: "chat", available: true, vision: true, structured: true },
+        ]),
+        JSON.stringify({ "model-a": { verifiedAt: new Date().toISOString() } }),
+        encryptSecret("key-b"),
+        JSON.stringify([
+          { model: "model-b", name: "Model B", category: "chat", available: true, vision: true, structured: true },
+        ]),
+        JSON.stringify({ "model-b": { verifiedAt: new Date().toISOString() } }),
+      ],
+    );
+
+    const calledUrls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calledUrls.push(url);
+        return new Response("gateway error", { status: 502 });
+      }),
+    );
+
+    try {
+      await executeChatWithQuotaFallback({
+        feature: "product_titles",
+        needsVision: true,
+        needsStructured: true,
+        totalBudgetMs: 1000,
+        maxTokens: 1000,
+        messages: [{ role: "user", content: "测试总预算" }],
+      });
+      expect.unreachable("should reject when totalBudgetMs exhausted");
+    } catch (error) {
+      const err = error as { status?: number; getResponse?: () => unknown; response?: unknown };
+      expect(err.status).toBe(502);
+      expect(JSON.stringify(err.getResponse?.() ?? err.response)).toContain("已达到时间上限");
+    }
+    expect(calledUrls).toHaveLength(1);
+  });
 });

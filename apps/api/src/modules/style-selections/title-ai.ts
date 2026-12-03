@@ -147,7 +147,7 @@ export function parseTitleAIResponse(content: unknown, expected: { id: string; k
   }
   return { candidates, skippedRows };
 }
-async function callTitleModel(selected: AgentInternalModel, products: Row[], examples: Row[], preferences: unknown, namingContext: unknown) {
+async function callTitleModel(selected: AgentInternalModel, products: Row[], examples: Row[], preferences: unknown, namingContext: unknown, signal?: AbortSignal) {
   const content: Row[] = [{ type: "text", text: JSON.stringify({ products: products.map(({ pictures: _pictures, ...product }) => product), styleExamples: examples, preferences, namingContext }) }];
   for (const product of products) for (const [index, image] of product.pictures.entries()) {
     content.push({ type: "text", text: `以下是商品 ID ${product.id} 的第 ${index + 1} 张图片；只分析这件产品的可见设计。` }, { type: "image_url", image_url: { url: image, detail: "low" } });
@@ -158,8 +158,12 @@ async function callTitleModel(selected: AgentInternalModel, products: Row[], exa
     preferredModel: selected,
     needsVision,
     needsStructured: true,
+    reasoningEffort: "low",
     maxTokens: 8000,
     timeoutMs: 90000,
+    totalBudgetMs: 180000,
+    maxAttempts: 4,
+    signal,
     messages: [{ role: "system", content: productTitleSystemPrompt }, { role: "user", content }],
     responseFormat: { type: "json_schema", json_schema: { name: "selection_product_titles", strict: true, schema: {
       type: "object", additionalProperties: false, required: ["rows"], properties: { rows: { type: "array", items: {
@@ -206,8 +210,9 @@ async function callTitleModel(selected: AgentInternalModel, products: Row[], exa
   return { data: parsed, modelId: routed.candidate.modelId, switchedFrom: routed.switchedFrom };
 }
 
-export async function generateTitles(c: Context, input: unknown): Promise<SelectionTitleAIPreview> {
+export async function generateTitles(c: Context, input: unknown, signal?: AbortSignal): Promise<SelectionTitleAIPreview> {
   requirePermission(c.actor, "selection.manage");
+  if (signal?.aborted) fail("REQUEST_ABORTED", "请求已取消", 499);
   const body = parse(selectionTitleAIGenerateSchema, input), caller = `${c.actor.id}:${scopeKey()}`;
   if (active.has(caller) || activeRequests >= 2) fail("AI_BUSY", "AI 标题正在生成，请稍后重试", 429);
   // Reserve before the first await; simultaneous clicks must not race the
@@ -233,27 +238,27 @@ export async function generateTitles(c: Context, input: unknown): Promise<Select
       });
       signedRows.push({ id: String(row.id), expectedUpdatedAt: String(row.updatedAt), keys: targets.map(field => field.key), fingerprint: sourceFingerprint(row, initial.fields), visual: false });
     }
-    // At most two image reads run at once; a 25-second batch budget prevents slow links delaying every row.
-    const imageDeadline = Date.now() + 25000; let imageCursor = 0;
+    // At most four image reads run at once; a 20-second batch budget prevents slow links delaying every row.
+    const imageDeadline = Date.now() + 20000; let imageCursor = 0;
     // Batch-local only: no authorized pixels or stale permissions are cached
     // across requests. Repeated photo URLs need only one download/resize.
     const imageReads = new Map<string, Promise<string | null>>();
     const pictureData = (url: string) => {
       let pending = imageReads.get(url);
       if (!pending) {
-        pending = titleImageData(c, url).catch(() => null);
+        pending = titleImageData(c, url, { maxDimension: 640, quality: 72 }).catch(() => null);
         imageReads.set(url, pending);
       }
       return pending;
     };
     const readPictures = async () => {
-      while (imageCursor < products.length) {
+      while (imageCursor < products.length && !signal?.aborted) {
         const product = products[imageCursor++], row = initial.projected.find(row => String(row.id) === product.id)!;
         const urls = [...new Set<string>((Array.isArray(row.images) ? row.images : []).map((image: Row) => String(image.url || "")).filter(Boolean))];
         // A broken first link must not hide later usable product photographs.
         // Keep preparation bounded and send at most two successfully read images.
         for (const url of urls.slice(0, 6)) {
-          if (Date.now() >= imageDeadline || product.pictures.length >= 2) break;
+          if (signal?.aborted || Date.now() >= imageDeadline || product.pictures.length >= 2) break;
           const data = await pictureData(url); if (data) product.pictures.push(data);
         }
         product.inputWarnings = product.pictures.length ? [] : [urls.length
@@ -285,7 +290,8 @@ export async function generateTitles(c: Context, input: unknown): Promise<Select
     };
     // Permission-projected examples and authorized image loading are independent.
     // Await both and retain the existing latest-source check before any paid call.
-    const prepared = await Promise.allSettled([readExamples(), Promise.all([readPictures(), readPictures()]),
+    const pictureWorkers = Math.min(4, Math.max(1, products.length));
+    const prepared = await Promise.allSettled([readExamples(), Promise.all(Array.from({ length: pictureWorkers }, () => readPictures())),
       db.$transaction(tx => readTitleNames(tx, c, initial.fields, initial.policy, body.pendingNames), { isolationLevel: "RepeatableRead" })]);
     for (const outcome of prepared) if (outcome.status === "rejected") throw outcome.reason;
     const examples = (prepared[0] as PromiseFulfilledResult<Row[]>).value;
@@ -307,19 +313,24 @@ export async function generateTitles(c: Context, input: unknown): Promise<Select
     const result: SelectionTitleAIRow[] = [];
     let activeModelId = selected.actual;
     if (products.length) {
+      if (signal?.aborted) fail("REQUEST_ABORTED", "请求已取消", 499);
       const beforeProvider = await snapshot(c, body.rowIds, body.targetKeys);
       if (beforeProvider.digest !== initial.digest || signedRows.some(row => sourceFingerprint(beforeProvider.projected.find(value => String(value.id) === row.id)!, beforeProvider.fields) !== row.fingerprint))
         fail("AI_SOURCE_CHANGED", "生成前产品资料或权限已变化，请刷新后重新生成", 409);
       let response: unknown;
       try {
-        const called = await callTitleModel(selected, products, examples, body.preferences || { usePoeticName: true, instruction: "" }, naming.context);
+        const called = await callTitleModel(selected, products, examples, body.preferences || { usePoeticName: true, instruction: "" }, naming.context, signal);
         response = called.data;
         activeModelId = called.modelId;
         if (called.switchedFrom) {
           warnings.push(`${called.switchedFrom.reason}，已自动切换到 ${called.modelId} 生成。`);
         }
       }
-      catch (error) { if ((error as { getStatus?: unknown }).getStatus) throw error; fail("AI_PROVIDER_ERROR", "AI 请求未完成，请检查网络或稍后重试；本次没有填入标题", 502); }
+      catch (error) {
+        if (signal?.aborted) fail("REQUEST_ABORTED", "请求已取消", 499);
+        if ((error as { getStatus?: unknown }).getStatus) throw error;
+        fail("AI_PROVIDER_ERROR", "AI 请求未完成，请检查网络或稍后重试；本次没有填入标题", 502);
+      }
       const generated = parseTitleAIResponse(response, signedRows.map(row => ({ id: row.id, keys: row.keys })));
       skippedRows.push(...generated.skippedRows);
       for (const candidate of generated.candidates) {

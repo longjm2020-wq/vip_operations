@@ -81,4 +81,15 @@ describe("authorized bounded product image evidence", () => {
     expect(cancel).toHaveBeenCalledOnce();
     expect(read).toHaveBeenCalledTimes(mode === "declared" ? 0 : 1);
   });
+
+  it("supports custom maxDimension and quality options for low-detail visual prompts", async () => {
+    const bytes = await sharp({ create: { width: 1200, height: 900, channels: 3, background: "white" } }).png().toBuffer();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(bytes, { headers: { "content-type": "image/png" } })));
+    const result = await titleImageData(context, "https://images.sursung.com/prod/item/123/photo.png", { maxDimension: 640, quality: 72 });
+    expect(result).toMatch(/^data:image\/jpeg;base64,/u);
+    const meta = await sharp(Buffer.from(result!.split(",")[1], "base64")).metadata();
+    expect(meta.format).toBe("jpeg");
+    expect(meta.width).toBe(640);
+    expect(meta.height).toBe(480);
+  });
 });

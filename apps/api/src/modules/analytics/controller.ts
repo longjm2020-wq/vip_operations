@@ -113,10 +113,18 @@ export class CompassAnalyticsController {
   @Get("ai-report") @Permission("analytics.read") aiReport() {
     return ai.getAIReport();
   }
-  @Post("ai-generate") @Permission("analytics.manage") generateAI(
+  @Post("ai-generate") @Permission("analytics.manage") async generateAI(
     @Req() r: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
   ) {
-    return ai.generateAIReport(context(r));
+    const abort = new AbortController();
+    const onClose = () => { if (!res.writableEnded) abort.abort(); };
+    res.on("close", onClose);
+    try {
+      return await ai.generateAIReport(context(r), abort.signal);
+    } finally {
+      res.off("close", onClose);
+    }
   }
 }
 @Module({ controllers: [CompassAnalyticsController] })

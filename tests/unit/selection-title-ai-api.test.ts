@@ -597,4 +597,31 @@ describe("server-authoritative AI product titles", () => {
     expect(parseTitleAIResponse({ rows: [] }, expected).skippedRows).toHaveLength(expected.length);
     expect(() => parseTitleAIResponse({ rows: {} }, expected)).toThrow();
   });
+
+  it("sends reasoning_effort low and releases concurrency lock promptly on signal abort", async () => {
+    const first = await style("ABORT-ONE");
+    const second = await style("ABORT-TWO");
+    await generateTitles(actor(), input([String(first.id)], [shortKey]));
+    expect(providerPayload.reasoning_effort).toBe("low");
+
+    const controller = new AbortController();
+    vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        const s = init.signal!;
+        if (s.aborted) {
+          reject(s.reason || new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        s.addEventListener("abort", () => reject(s.reason || new DOMException("Aborted", "AbortError")), { once: true });
+      });
+    }));
+
+    const abortedCall = generateTitles(actor("abort-user"), input([String(second.id)], [shortKey]), controller.signal);
+    setTimeout(() => controller.abort(), 30);
+    await expect(abortedCall).rejects.toMatchObject({ status: 499 });
+
+    installProvider();
+    const afterAbort = await generateTitles(actor("abort-user"), input([String(second.id)], [shortKey]));
+    expect(afterAbort.rows).toHaveLength(1);
+  });
 });

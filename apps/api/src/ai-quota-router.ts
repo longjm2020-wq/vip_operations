@@ -70,7 +70,9 @@ export interface ExecuteChatFallbackOptions {
   tools?: unknown[];
   toolChoice?: unknown;
   plugins?: unknown[];
+  reasoningEffort?: "none" | "low" | "medium" | "high";
   timeoutMs?: number;
+  totalBudgetMs?: number;
   signal?: AbortSignal;
   maxAttempts?: number;
   allowProviders?: Set<ChatProviderKind>;
@@ -414,13 +416,13 @@ const RELAY_FIELDS = [
 function buildCandidateBody(
   candidate: QuotaChatCandidate,
   options: ExecuteChatFallbackOptions,
-  formatOverride?: "json_object" | "none",
+  override?: { format?: "json_object" | "none"; omitReasoning?: boolean },
 ): Row {
   let responseFormat = options.responseFormat;
-  if (formatOverride === "none") {
+  if (override?.format === "none") {
     responseFormat = undefined;
   } else if (
-    formatOverride === "json_object" ||
+    override?.format === "json_object" ||
     (responseFormat &&
       typeof responseFormat === "object" &&
       (responseFormat as Row).type === "json_schema" &&
@@ -430,7 +432,7 @@ function buildCandidateBody(
   }
 
   const messages =
-    formatOverride === "none" && options.responseFormat
+    override?.format === "none" && options.responseFormat
       ? [
           ...options.messages,
           {
@@ -440,6 +442,10 @@ function buildCandidateBody(
           },
         ]
       : options.messages;
+
+  const reasoningEffort = override?.omitReasoning
+    ? undefined
+    : (options.reasoningEffort ?? candidate.reasoningEffort);
 
   const base: Row = {
     model: candidate.modelId,
@@ -460,10 +466,10 @@ function buildCandidateBody(
   if (candidate.provider === "openrouter") {
     return {
       ...base,
-      ...(candidate.parameters.includes("reasoning")
+      ...(!override?.omitReasoning && candidate.parameters.includes("reasoning")
         ? {
             reasoning: {
-              effort: candidate.reasoningEffort ?? "low",
+              effort: reasoningEffort ?? "low",
             },
           }
         : {}),
@@ -475,12 +481,16 @@ function buildCandidateBody(
     return agentaiChatBody(base);
   }
   if (candidate.provider === "runware") {
-    return runwareChatBody(base);
+    return runwareChatBody({
+      ...base,
+      ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+    });
   }
   return {
     ...Object.fromEntries(
       RELAY_FIELDS.filter((k) => base[k] !== undefined).map((k) => [k, base[k]]),
     ),
+    ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
     stream: false,
   };
 }
@@ -513,6 +523,11 @@ export async function executeChatWithQuotaFallback(
   }
 
   const maxAttempts = options.maxAttempts ?? 8;
+  const perAttemptTimeoutMs = options.timeoutMs ?? 90_000;
+  const deadline =
+    options.totalBudgetMs && options.totalBudgetMs > 0
+      ? Date.now() + options.totalBudgetMs
+      : undefined;
   const exhaustedChannels = new Set<string>();
   const failureSummaries: string[] = [];
   let firstFailure:
@@ -528,6 +543,7 @@ export async function executeChatWithQuotaFallback(
   let attempts = 0;
 
   for (const candidate of candidates) {
+    if (options.signal?.aborted) break;
     if (exhaustedChannels.has(candidate.providerKey)) continue;
     if (options.needsVision && !candidate.vision && attempts > 0) {
       // 多模态图片任务尽量优先选视觉模型，仅在无可替代视觉模型时允许尝试
@@ -536,14 +552,27 @@ export async function executeChatWithQuotaFallback(
       }
     }
     if (attempts >= maxAttempts) break;
+    if (deadline) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs < 5_000 && attempts > 0) {
+        failureSummaries.push("请求已达到时间上限，已停止继续切换模型");
+        break;
+      }
+    }
     attempts += 1;
 
-    const invokeOnce = async (formatOverride?: "json_object" | "none") => {
-      const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? 90_000);
+    const invokeOnce = async (override?: {
+      format?: "json_object" | "none";
+      omitReasoning?: boolean;
+    }) => {
+      const attemptTimeoutMs = deadline
+        ? Math.max(1_000, Math.min(perAttemptTimeoutMs, deadline - Date.now()))
+        : perAttemptTimeoutMs;
+      const timeoutSignal = AbortSignal.timeout(attemptTimeoutMs);
       const signal = options.signal
         ? AbortSignal.any([options.signal, timeoutSignal])
         : timeoutSignal;
-      const body = buildCandidateBody(candidate, options, formatOverride);
+      const body = buildCandidateBody(candidate, options, override);
       return aiFetch(options.feature, candidate.endpoint, {
         method: "POST",
         redirect: "error",
@@ -561,12 +590,22 @@ export async function executeChatWithQuotaFallback(
       let errText = "";
       if (!response.ok) {
         errText = (await response.text().catch(() => "")).slice(0, 4096);
+        const hasOptionalParams = Boolean(
+          options.responseFormat ||
+            options.reasoningEffort ||
+            candidate.reasoningEffort,
+        );
+        const hasDowngradeBudget = !deadline || deadline - Date.now() >= 3_000;
         if (
           (response.status === 400 || response.status === 422) &&
-          options.responseFormat
+          hasOptionalParams &&
+          hasDowngradeBudget
         ) {
           void response.body?.cancel().catch(() => {});
-          response = await invokeOnce("none");
+          response = await invokeOnce({
+            ...(options.responseFormat ? { format: "none" as const } : {}),
+            omitReasoning: true,
+          });
           if (!response.ok) {
             errText = (await response.text().catch(() => "")).slice(0, 4096);
           }
@@ -663,13 +702,24 @@ export async function executeChatWithQuotaFallback(
       };
     } catch (error) {
       if (options.signal?.aborted) throw error;
-      const msg = error instanceof Error ? error.message : "网络请求失败";
+      const isTimeout =
+        error instanceof DOMException
+          ? error.name === "TimeoutError" || error.name === "AbortError"
+          : error instanceof Error &&
+            (error.name === "TimeoutError" ||
+              error.name === "AbortError" ||
+              /timed out|aborted/i.test(error.message));
+      const msg = isTimeout
+        ? "模型响应超时"
+        : error instanceof Error
+          ? error.message
+          : "网络请求失败";
       if (!firstFailure) {
         firstFailure = {
           modelId: candidate.modelId,
           label: candidate.label,
           reason: msg.slice(0, 60),
-          status: 502,
+          status: isTimeout ? 504 : 502,
           rawBody: "",
         };
       }

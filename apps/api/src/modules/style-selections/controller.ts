@@ -44,10 +44,22 @@ class StyleSelectionsController {
   @Permission("selection.manage") @Post("fixed-order/preview") fixedOrderPreview(@Req() request:AuthRequest,@Body() body:unknown) { return previewFixedOrder(context(request),body); }
   @Permission("selection.manage") @Post("fixed-order/apply") fixedOrderApply(@Req() request:AuthRequest,@Body() body:unknown) { return applyFixedOrder(context(request),body); }
   @Permission("selection.manage") @Get("ai-titles/status") titleAIStatus(@Req() request:AuthRequest) { return titleAIStatus(context(request)); }
-  @Permission("selection.manage") @Post("ai-titles/generate") generateTitles(@Req() request:AuthRequest,@Body() body:unknown) { return generateTitles(context(request),body); }
+  @Permission("selection.manage") @Post("ai-titles/generate") async generateTitles(@Req() request:AuthRequest,@Body() body:unknown,@Res({ passthrough: true }) response:Response) {
+    const abort = new AbortController();
+    const onClose = () => { if (!response.writableEnded) abort.abort(); };
+    response.on("close", onClose);
+    try { return await generateTitles(context(request), body, abort.signal); }
+    finally { response.off("close", onClose); }
+  }
   @Permission("selection.manage") @Post("ai-titles/apply") applyTitles(@Req() request:AuthRequest,@Body() body:unknown) { return applyTitles(context(request),body); }
   @Permission("selection.manage") @Get("ai-standards/status") standardsAIStatus(@Req() request:AuthRequest) { return standardsAIStatus(context(request)); }
-  @Permission("selection.manage") @Post("ai-standards/generate") generateStandards(@Req() request:AuthRequest,@Body() body:unknown) { return generateStandards(context(request),body); }
+  @Permission("selection.manage") @Post("ai-standards/generate") async generateStandards(@Req() request:AuthRequest,@Body() body:unknown,@Res({ passthrough: true }) response:Response) {
+    const abort = new AbortController();
+    const onClose = () => { if (!response.writableEnded) abort.abort(); };
+    response.on("close", onClose);
+    try { return await generateStandards(context(request), body, abort.signal); }
+    finally { response.off("close", onClose); }
+  }
   @Permission("selection.manage") @Post("ai-standards/apply") applyStandards(@Req() request:AuthRequest,@Body() body:unknown) { return applyStandards(context(request),body); }
   @Permission("selection.read") @Get("events") events(@Req() request:AuthRequest,@Res() response:Response) { return this.realtime.open(request,response); }
   @Permission("selection.manage") @Get("migration/targets") migrationTargets(@Req() request:AuthRequest) { return migration.targets(transferContext(request)); }

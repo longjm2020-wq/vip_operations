@@ -115,7 +115,7 @@ const responseSchema = z.object({ rows: z.array(z.object({
   id: z.string(), values: z.array(z.object({ key: z.string(), value: z.string().trim().max(100), reason: z.string().trim().min(1).max(600), checks: z.array(z.string().trim().min(1).max(300)).max(6), evidence: z.array(z.string().max(100)).max(10) }).strict()).max(2),
   warnings: z.array(z.string().max(600)).max(6),
 }).strict()).max(5) }).strict();
-async function callModel(selected: AgentInternalModel, products: Row[]) {
+async function callModel(selected: AgentInternalModel, products: Row[], signal?: AbortSignal) {
   const content: Row[] = [{ type: "text", text: JSON.stringify({ asOf: new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
     products: products.map(({ pictures, ...product }) => ({ ...product, imageInputs: pictures.map((image: Row) => image.id) })) }) }];
   for (const product of products) for (const image of product.pictures) content.push({ type: "text", text: `本款ID ${product.id}，图片依据 ${image.id}（商品图）` }, { type: "image_url", image_url: { url: image.data, detail: "high" } });
@@ -125,8 +125,12 @@ async function callModel(selected: AgentInternalModel, products: Row[]) {
     preferredModel: selected,
     needsVision,
     needsStructured: true,
+    reasoningEffort: "low",
     maxTokens: 7000,
     timeoutMs: 90000,
+    totalBudgetMs: 180000,
+    maxAttempts: 4,
+    signal,
     messages: [{ role: "system", content: standardsSystemPrompt }, { role: "user", content }],
     responseFormat: { type: "json_schema", json_schema: { name: "product_standards", strict: true, schema: {
       type: "object", additionalProperties: false, required: ["rows"], properties: { rows: { type: "array", items: {
@@ -181,8 +185,9 @@ async function callModel(selected: AgentInternalModel, products: Row[]) {
   return { rows: parsed.data.rows, modelId: routed.candidate.modelId, switchedFrom: routed.switchedFrom };
 }
 
-export async function generateStandards(c: Context, input: unknown): Promise<SelectionStandardsAIPreview> {
+export async function generateStandards(c: Context, input: unknown, signal?: AbortSignal): Promise<SelectionStandardsAIPreview> {
   await requireArchive(c);
+  if (signal?.aborted) fail("REQUEST_ABORTED", "请求已取消", 499);
   const body = parse(selectionStandardsAIGenerateSchema, input), caller = `${c.actor.id}:${scopeKey()}`;
   if (active.has(caller) || active.size >= 2) fail("AI_BUSY", "AI 适配正在生成，请稍后重试", 429);
   active.add(caller);
@@ -199,11 +204,11 @@ export async function generateStandards(c: Context, input: unknown): Promise<Sel
     }
     const deadline = Date.now() + 25000, cache = new Map<string, Promise<string | null>>(); let cursor = 0;
     const readImages = async () => {
-      while (cursor < products.length) {
+      while (cursor < products.length && !signal?.aborted) {
         const product = products[cursor++], source = initial.projected.find(row => String(row.id) === product.id)!;
         const candidates = standardsSource(source, initial.fields).pictures;
         for (const image of candidates.slice(0, 6)) {
-          if (Date.now() >= deadline || product.pictures.length >= 2) break;
+          if (signal?.aborted || Date.now() >= deadline || product.pictures.length >= 2) break;
           let pending = cache.get(image.url);
           if (!pending) { pending = titleImageData(c, image.url).catch(() => null); cache.set(image.url, pending); }
           const data = await pending;
@@ -212,7 +217,9 @@ export async function generateStandards(c: Context, input: unknown): Promise<Sel
         if (!product.pictures.length) product.inputWarnings.push("本次未读取到商品图片，仅使用其他可读资料");
       }
     };
-    await Promise.all([readImages(), readImages()]);
+    const imageWorkers = Math.min(4, Math.max(1, products.length));
+    await Promise.all(Array.from({ length: imageWorkers }, () => readImages()));
+    if (signal?.aborted) fail("REQUEST_ABORTED", "请求已取消", 499);
     const unchanged = async () => {
       const latest = await snapshot(c, body.rowIds, body.targetKeys);
       if (latest.digest !== initial.digest || products.some(product => fingerprint(latest.projected.find(row => String(row.id) === product.id)!, latest.fields) !== fingerprint(initial.projected.find(row => String(row.id) === product.id)!, initial.fields)))
@@ -225,7 +232,7 @@ export async function generateStandards(c: Context, input: unknown): Promise<Sel
     let routeNotice = "";
     try {
       if (withFacts.length) {
-        const called = await callModel(selected, withFacts);
+        const called = await callModel(selected, withFacts, signal);
         generated = called.rows;
         activeModelId = called.modelId;
         if (called.switchedFrom) {
@@ -233,7 +240,11 @@ export async function generateStandards(c: Context, input: unknown): Promise<Sel
         }
       }
     }
-    catch (error) { if ((error as { getStatus?: unknown }).getStatus) throw error; fail("AI_PROVIDER_ERROR", "AI 适配请求未完成，请稍后重试；本次没有填入资料", 502); }
+    catch (error) {
+      if (signal?.aborted) fail("REQUEST_ABORTED", "请求已取消", 499);
+      if ((error as { getStatus?: unknown }).getStatus) throw error;
+      fail("AI_PROVIDER_ERROR", "AI 适配请求未完成，请稍后重试；本次没有填入资料", 502);
+    }
     const verified = new Map<string, StandardVerification>();
     const proposals = [...new Map(generated.flatMap(row => row.values.filter(value => value.value).map(value => {
       const kind = standardsFieldKind(initial.targets.find(field => field.key === value.key)!.label)!;

@@ -168,7 +168,7 @@ const responseSchema = z.object({
     })
     .optional(),
 });
-async function callOpenRouter(settings: Row, data: unknown, test = false, model?: AgentInternalModel) {
+async function callOpenRouter(settings: Row, data: unknown, test = false, model?: AgentInternalModel, signal?: AbortSignal) {
   const selected = model || await resolveFeatureModel("compass_analysis");
   const schema = test
     ? {
@@ -197,8 +197,12 @@ async function callOpenRouter(settings: Row, data: unknown, test = false, model?
         feature: "compass_analysis",
         preferredModel: selected,
         needsStructured: true,
+        reasoningEffort: "low",
         maxTokens: 4096,
         timeoutMs: 90000,
+        totalBudgetMs: 180000,
+        maxAttempts: 4,
+        signal,
         messages: [
           {
             role: "system",
@@ -538,6 +542,7 @@ export async function getAIReport(): Promise<CompassAIResult> {
 }
 export async function ensureAIAnalysis(
   bundle: CompassBundle,
+  signal?: AbortSignal,
 ): Promise<CompassAIResult> {
   const selected = await resolveFeatureModel("compass_analysis");
   const promptVersion = selected.reasoningEffort === "none" ? PROMPT_VERSION + ":quick" : PROMPT_VERSION;
@@ -610,7 +615,7 @@ export async function ensureAIAnalysis(
   });
   if (claim.existing) return claim.existing;
   try {
-    const result = await callOpenRouter(settings, payload, false, selected);
+    const result = await callOpenRouter(settings, payload, false, selected, signal);
     const current = (await one(
       db,
       "SELECT * FROM compass_ai_settings WHERE id=1",
@@ -651,7 +656,7 @@ export async function ensureAIAnalysis(
     };
   }
 }
-export async function generateAIReport(c: Context) {
+export async function generateAIReport(c: Context, signal?: AbortSignal) {
   requirePermission(c.actor, "analytics.manage");
   const selected = await resolveFeatureModel("compass_analysis");
   const bundle = await collectCompassBundle();
@@ -661,7 +666,7 @@ export async function generateAIReport(c: Context) {
       model: selected.actual,
       message: "等待同一截止日期的三张完整近30天报表",
     };
-  const result = await ensureAIAnalysis(bundle);
+  const result = await ensureAIAnalysis(bundle, signal);
   await audit(
     db,
     c,

@@ -35,6 +35,7 @@ export type SelectionTitleAiProps = {
 const pageSize = 4;
 const batchSize = 10;
 const errorText = (error: unknown) => error instanceof Error ? error.message : "请求失败，请重试";
+const errorLead = (error: unknown) => errorText(error).replace(/[。！!]+$/u, "");
 const cellIssue = (title: CandidateTitle) => {
   const value = title.value.trim();
   if (!value) return "标题不能为空";
@@ -216,7 +217,7 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
         setGenerateProgress({ done: completedBefore + offset + group.length, total });
         setNow(Date.now());
       }
-    } catch (error) { if (currentRun === runId.current) setError(`${errorText(error)}。已生成的候选已保留。${retrySkipped ? "可重试跳过款式。" : "可继续生成剩余款式。"}`); }
+    } catch (error) { if (currentRun === runId.current) setError(`${errorLead(error)}。已生成的候选已保留。${retrySkipped ? "可重试跳过款式。" : "可继续生成剩余款式。"}`); }
     finally {
       if (currentRun === runId.current) { running.current = false; setBusy(null); setStopping(false); }
     }
@@ -258,7 +259,7 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
         setApplyProgress({ done: index + 1, total: selected.length });
         setResult(mode === "blank" ? `已填补 ${savedCount} 款的空白标题。` : `已更新 ${savedCount} 款的标题。`);
       }
-    } catch (error) { setError(`${errorText(error)}。未保存批次的候选已保留；如资料或权限已变化，请清空候选后重新生成。`); }
+    } catch (error) { setError(`${errorLead(error)}。未保存批次的候选已保留；如资料或权限已变化，请清空候选后重新生成。`); }
     finally {
       if (savedCount > 0) {
         try { await onApplied(); }

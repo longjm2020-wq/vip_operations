@@ -15,6 +15,7 @@ type Props = {
   apiRequest: typeof api; onClose: () => void; onApplied: () => Promise<void>;
 };
 const errorText = (error: unknown) => error instanceof Error ? error.message : "请求失败，请重试";
+const errorLead = (error: unknown) => errorText(error).replace(/[。！!]+$/u, "");
 export function SelectionStandardsAi({ rows, fields, scope, apiRequest: request, onClose, onApplied }: Props) {
   const { message } = App.useApp();
   const [mode, setMode] = useState<SelectionStandardsAIMode>("blank");
@@ -68,7 +69,7 @@ export function SelectionStandardsAi({ rows, fields, scope, apiRequest: request,
         const batch: Batch = { ...parsed.data, rows: parsed.data.rows.map(row => ({ ...row, values: row.values.map(value => ({ ...value, checked: !!value.value && value.value !== value.previousValue })) })) };
         plans.push(batch); setBatches(current => [...current, batch]); setCompleted(current => [...current, ...group.map(row => row.id)]); setNow(Date.now());
       }
-    } catch (error) { if (alive.current) setError(`${errorText(error)}。已生成的候选保留。`); }
+    } catch (error) { if (alive.current) setError(`${errorLead(error)}。已生成的候选保留。`); }
     finally { running.current = false; if (alive.current) { setBusy(null); setStopping(false); } }
   };
   const apply = async () => {
@@ -91,7 +92,7 @@ export function SelectionStandardsAi({ rows, fields, scope, apiRequest: request,
         setBatches(current => current.filter(batch => batch.planToken !== item.batch.planToken));
         setSaveProgress({ done: index + 1, total: selected.length }); setResult(`已保存 ${saved} 款的安全类别 / 执行标准`);
       }
-    } catch (error) { if (alive.current) setError(`${errorText(error)}。已成功保存的批次保留，未保存的候选可核对后重试。`); }
+    } catch (error) { if (alive.current) setError(`${errorLead(error)}。已成功保存的批次保留，未保存的候选可核对后重试。`); }
     finally {
       if (saved) { try { await onApplied(); } catch { void message.warning("资料已保存，表格刷新失败，请手动刷新核对"); } }
       running.current = false; if (alive.current) { setBusy(null); setStopping(false); }

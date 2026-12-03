@@ -63,14 +63,20 @@ export async function readSelectionImageBytes(c: Context, url: string, limits: {
   return bytes;
 }
 
-export async function titleImageData(c: Context, url: string) {
+export async function titleImageData(
+  c: Context,
+  url: string,
+  options: { maxDimension?: number; quality?: number } = {},
+) {
   const bytes = await readSelectionImageBytes(c, url);
   if (!bytes) return null;
+  const maxDim = options.maxDimension ?? 1000;
+  const quality = options.quality ?? 75;
   const image = sharp(bytes, { limitInputPixels: 20_000_000, animated: false, failOn: "error" });
   const metadata = await image.metadata();
   if (!["jpeg", "png", "webp"].includes(metadata.format || "")) return null;
-  const compressed = await image.rotate().resize({ width: 1000, height: 1000, fit: "inside", withoutEnlargement: true })
-    .flatten({ background: "#ffffff" }).jpeg({ quality: 75 }).toBuffer();
+  const compressed = await image.rotate().resize({ width: maxDim, height: maxDim, fit: "inside", withoutEnlargement: true })
+    .flatten({ background: "#ffffff" }).jpeg({ quality }).toBuffer();
   if (compressed.length > 500 * 1024) return null;
   return "data:image/jpeg;base64," + compressed.toString("base64");
 }
