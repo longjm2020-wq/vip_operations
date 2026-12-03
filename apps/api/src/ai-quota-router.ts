@@ -55,6 +55,7 @@ export interface QuotaChatCandidate {
   reasoningEffort?: "none" | "low" | "medium" | "high";
   coolingDown: boolean;
   verified: boolean;
+  presetOnly?: boolean;
   internalModel: AgentInternalModel;
 }
 
@@ -282,6 +283,11 @@ export async function collectAllChatCandidates(options: {
       const verifiedAt =
         verifiedMap[modelId]?.verifiedAt ||
         (runwareRow!.verified_at ? new Date(runwareRow!.verified_at).toISOString() : null);
+      const presetOnly = Boolean(
+        Array.isArray(m.badges) &&
+          m.badges.includes("预置接入") &&
+          !verifiedMap[modelId]?.verifiedAt,
+      );
       const internalModel: AgentInternalModel = {
         id: `runware/${modelId}`,
         actual: modelId,
@@ -309,6 +315,7 @@ export async function collectAllChatCandidates(options: {
         parameters,
         coolingDown: cooling,
         verified: Boolean(verifiedAt),
+        presetOnly,
         internalModel,
       });
     }
@@ -348,9 +355,12 @@ export async function collectAllChatCandidates(options: {
     (options.needsStructured && c.structured ? 2 : 0) +
     (c.verified ? 1 : 0);
 
-  // 未冷却渠道优先，能力匹配度高优先，其次按近 1 个月前沿强能力评分排序
+  // 未冷却渠道优先，正式验证/目录可用型号优先于未验证预置接入，能力匹配度高优先，其次按前沿评分排序
   remaining.sort((a, b) => {
     if (a.coolingDown !== b.coolingDown) return a.coolingDown ? 1 : -1;
+    const aPreset = Boolean(a.presetOnly);
+    const bPreset = Boolean(b.presetOnly);
+    if (aPreset !== bPreset) return aPreset ? 1 : -1;
     const diff = capabilityScore(b) - capabilityScore(a);
     if (diff !== 0) return diff;
     const fA = evaluateFrontierChatModel({
@@ -694,6 +704,21 @@ export async function executeChatWithQuotaFallback(
       }
 
       if (options.validateResponse && !options.validateResponse(payload, candidate)) {
+        const choice = Array.isArray(payload.choices) ? (payload.choices[0] as Row | undefined) : undefined;
+        const msg = choice?.message as Row | undefined;
+        const rawContent = msg?.content;
+        console.warn("ai_router_validation_failed", {
+          feature: options.feature,
+          requestedModel: candidate.modelId,
+          returnedModel: typeof payload.model === "string" ? payload.model : null,
+          finishReason: choice?.finish_reason ?? null,
+          hasRefusal: Boolean(msg?.refusal),
+          textLength: typeof rawContent === "string"
+            ? rawContent.length
+            : Array.isArray(rawContent)
+              ? rawContent.length
+              : 0,
+        });
         failureSummaries.push(`${candidate.label}: 响应校验未通过`);
         continue;
       }

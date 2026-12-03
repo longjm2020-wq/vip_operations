@@ -4,6 +4,7 @@ import {
   extractMessageText,
   isCompleteFinishReason,
   isRefusalFinishReason,
+  isTruncatedFinishReason,
 } from "../../ai-chat-response.js";
 import { executeChatWithQuotaFallback, hasAnyReadyChatChannel, matchesRoutedModel } from "../../ai-quota-router.js";
 import { parseJsonContent } from "../../ai-quota-cooldown.js";
@@ -147,6 +148,18 @@ export function parseTitleAIResponse(content: unknown, expected: { id: string; k
   }
   return { candidates, skippedRows };
 }
+function extractTitleBatchPayload(text: string): { rows: unknown[] } | null {
+  const parsed = extractJsonObject(text) ?? parseJsonContent(text);
+  if (!parsed) return null;
+  if (Array.isArray(parsed)) {
+    return { rows: parsed };
+  }
+  if (typeof parsed === "object" && Array.isArray((parsed as Row).rows)) {
+    return { rows: (parsed as Row).rows };
+  }
+  return null;
+}
+
 async function callTitleModel(selected: AgentInternalModel, products: Row[], examples: Row[], preferences: unknown, namingContext: unknown, signal?: AbortSignal) {
   const content: Row[] = [{ type: "text", text: JSON.stringify({ products: products.map(({ pictures: _pictures, ...product }) => product), styleExamples: examples, preferences, namingContext }) }];
   for (const product of products) for (const [index, image] of product.pictures.entries()) {
@@ -158,7 +171,7 @@ async function callTitleModel(selected: AgentInternalModel, products: Row[], exa
     preferredModel: selected,
     needsVision,
     needsStructured: true,
-    reasoningEffort: "none",
+    reasoningEffort: "low",
     maxTokens: 8000,
     timeoutMs: 90000,
     totalBudgetMs: 180000,
@@ -180,33 +193,30 @@ async function callTitleModel(selected: AgentInternalModel, products: Row[], exa
       if (
         !matchesRoutedModel(candidate, payload.model) ||
         text === null ||
-        !isCompleteFinishReason(choice?.finish_reason, Boolean(text.trim())) ||
         choice?.message?.refusal ||
         isRefusalFinishReason(choice?.finish_reason)
       ) {
         return false;
       }
-      const parsed = extractJsonObject(text) ?? parseJsonContent(text);
-      return Boolean(
-        parsed &&
-        typeof parsed === "object" &&
-        !Array.isArray(parsed) &&
-        Array.isArray((parsed as Row).rows),
-      );
+      const batch = extractTitleBatchPayload(text);
+      if (!batch) return false;
+      return isCompleteFinishReason(choice?.finish_reason, Boolean(text.trim())) ||
+        (isTruncatedFinishReason(choice?.finish_reason) && batch.rows.length > 0);
     },
   });
   const choice = routed.payload.choices?.[0];
   const msgText = extractMessageText(choice?.message);
+  const parsed = msgText !== null ? extractTitleBatchPayload(msgText) : null;
   if (
     !matchesRoutedModel(routed.candidate, routed.payload.model) ||
     msgText === null ||
-    !isCompleteFinishReason(choice?.finish_reason, Boolean(msgText.trim())) ||
+    !parsed ||
     choice?.message?.refusal ||
-    isRefusalFinishReason(choice?.finish_reason)
+    isRefusalFinishReason(choice?.finish_reason) ||
+    (!isCompleteFinishReason(choice?.finish_reason, Boolean(msgText.trim())) &&
+      !(isTruncatedFinishReason(choice?.finish_reason) && parsed.rows.length > 0))
   )
     fail("AI_RESPONSE_INVALID", "AI 标题结果未完整返回，请稍后重试", 502);
-  const parsed = extractJsonObject(msgText) ?? parseJsonContent(msgText);
-  if (!parsed) fail("AI_RESPONSE_INVALID", "AI 标题格式无效，未采用此结果", 502);
   return { data: parsed, modelId: routed.candidate.modelId, switchedFrom: routed.switchedFrom };
 }
 
@@ -325,54 +335,18 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
         fail("AI_SOURCE_CHANGED", "生成前产品资料或权限已变化，请刷新后重新生成", 409);
       let response: unknown;
       try {
-        const subBatches: Row[][] = [];
-        const maxModelSubBatch = 4;
-        if (products.length <= maxModelSubBatch) {
-          subBatches.push(products);
-        } else {
-          const groupCount = Math.ceil(products.length / maxModelSubBatch);
-          const base = Math.floor(products.length / groupCount);
-          const remainder = products.length % groupCount;
-          let offset = 0;
-          for (let index = 0; index < groupCount; index++) {
-            const size = base + (index < remainder ? 1 : 0);
-            subBatches.push(products.slice(offset, offset + size));
-            offset += size;
-          }
-        }
-        const preferencesPayload = body.preferences || { usePoeticName: true, instruction: "" };
-        if (subBatches.length === 1) {
-          const called = await callTitleModel(selected, subBatches[0], examples, preferencesPayload, naming.context, signal);
-          response = called.data;
-          activeModelId = called.modelId;
-          if (called.switchedFrom) {
-            warnings.push(`${called.switchedFrom.reason}，已自动切换到 ${called.modelId} 生成。`);
-          }
-        } else {
-          // 大于 4 款时后端均分并行调用，压缩整批等待耗时，再统一汇入严格服务端命名校验
-          const calls = await Promise.all(
-            subBatches.map(chunk => callTitleModel(selected, chunk, examples, preferencesPayload, naming.context, signal)),
-          );
-          const mergedRows: unknown[] = [];
-          const seenSwitches = new Set<string>();
-          for (const called of calls) {
-            const batchRows = called.data && typeof called.data === "object" && !Array.isArray(called.data)
-              ? (called.data as Row).rows
-              : undefined;
-            if (!Array.isArray(batchRows)) {
-              fail("AI_RESPONSE_INVALID", "AI 标题格式无效，未采用此结果", 502);
-            }
-            mergedRows.push(...batchRows);
-            activeModelId = called.modelId;
-            if (called.switchedFrom) {
-              const notice = `${called.switchedFrom.reason}，已自动切换到 ${called.modelId} 生成。`;
-              if (!seenSwitches.has(notice)) {
-                seenSwitches.add(notice);
-                warnings.push(notice);
-              }
-            }
-          }
-          response = { rows: mergedRows };
+        const called = await callTitleModel(
+          selected,
+          products,
+          examples,
+          body.preferences || { usePoeticName: true, instruction: "" },
+          naming.context,
+          signal,
+        );
+        response = called.data;
+        activeModelId = called.modelId;
+        if (called.switchedFrom) {
+          warnings.push(`${called.switchedFrom.reason}，已自动切换到 ${called.modelId} 生成。`);
         }
       }
       catch (error) {

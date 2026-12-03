@@ -366,14 +366,14 @@ export function defaultFeatureModel(
       models.find(
         (m) =>
           m.provider === "runware" &&
-          matchRunwareAllowedModel(m.actual)?.key === "gemini-4-hydrogen" &&
+          matchRunwareAllowedModel(m.actual)?.key === "gemini-4-argon" &&
           eligible(m) &&
           (!connected || connected.has(m.id)),
       ) ||
       models.find(
         (m) =>
           m.provider === "runware" &&
-          matchRunwareAllowedModel(m.actual)?.key === "gemini-4-hydrogen" &&
+          matchRunwareAllowedModel(m.actual)?.key === "gemini-4-argon" &&
           eligible(m),
       );
     if (fast) return fast;

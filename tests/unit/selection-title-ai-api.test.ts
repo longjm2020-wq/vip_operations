@@ -48,7 +48,7 @@ function installProvider(receipt?: { id: string; usage: { prompt_tokens: number;
   vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
     providerCalls++; providerPayload = JSON.parse(init.body as string);
     const data = JSON.parse(providerPayload.messages[1].content[0].text), result = providerHandler(data.products);
-    return new Response(JSON.stringify({ id: "test-response", ...receipt, model: providerPayload.model || "google:gemini@4-hydrogen", choices: [{ finish_reason: "stop", message: { content: JSON.stringify(result) } }] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify({ id: "test-response", ...receipt, model: providerPayload.model || "google:gemini@4-argon", choices: [{ finish_reason: "stop", message: { content: JSON.stringify(result) } }] }), { status: 200, headers: { "Content-Type": "application/json" } });
   }));
 }
 beforeAll(async () => {
@@ -335,7 +335,7 @@ describe("server-authoritative AI product titles", () => {
     expect(preview.rows).toHaveLength(2);
     expect(fixture.imageCalls).toEqual(urls);
     expect(providerCalls).toBe(1);
-    expect(providerPayload.model).toBe("google:gemini@4-hydrogen");
+    expect(providerPayload.model).toBe("google:gemini@4-argon");
     expect(providerPayload.max_tokens).toBe(8000);
     expect(providerPayload.messages[1].content.filter((value: Row) => value.type === "image_url")).toHaveLength(4);
     expect(providerPayload.messages[1].content[0].text).toContain("旧款名马夹");
@@ -538,7 +538,7 @@ describe("server-authoritative AI product titles", () => {
       const payload = JSON.parse(init.body as string);
       const data = JSON.parse(payload.messages[1].content[0].text);
       await fixture.database!.query("UPDATE style_selections SET material='面料：100%棉',updated_at=now() WHERE id=$1", [row.id]);
-      return new Response(JSON.stringify({ id: "test", model: payload.model || "google:gemini@4-hydrogen", choices: [{ finish_reason: "stop", message: { content: JSON.stringify(ordinary(data.products)) } }] }));
+      return new Response(JSON.stringify({ id: "test", model: payload.model || "google:gemini@4-argon", choices: [{ finish_reason: "stop", message: { content: JSON.stringify(ordinary(data.products)) } }] }));
     }));
     await expect(generateTitles(actor(), input([String(row.id)]))).rejects.toMatchObject({ status: 409 });
   });
@@ -599,11 +599,11 @@ describe("server-authoritative AI product titles", () => {
     expect(() => parseTitleAIResponse({ rows: {} }, expected)).toThrow();
   });
 
-  it("sends reasoning_effort none and releases concurrency lock promptly on signal abort", async () => {
+  it("sends reasoning_effort low and releases concurrency lock promptly on signal abort", async () => {
     const first = await style("ABORT-ONE");
     const second = await style("ABORT-TWO");
     await generateTitles(actor(), input([String(first.id)], [shortKey]));
-    expect(providerPayload.reasoning_effort).toBe("none");
+    expect(providerPayload.reasoning_effort).toBe("low");
 
     const controller = new AbortController();
     vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => {
@@ -626,19 +626,17 @@ describe("server-authoritative AI product titles", () => {
     expect(afterAbort.rows).toHaveLength(1);
   });
 
-  it("splits a 10-style batch into parallel sub-batches (4+3+3) while enforcing unique poetic names", async () => {
+  it("processes a 10-style batch in one stable call and accepts top-level array payloads", async () => {
     const created: Row[] = [];
     for (let i = 1; i <= 10; i++) {
       created.push(await style(`BATCH-${String(i).padStart(2, "0")}`, { [seriesKey]: "" }));
     }
     const candidateNames = ["花间序", "听风吟", "松间月", "山水歌", "溪上舟", "星河赋", "庭前雨", "流泉音", "云岫行", "远山曲"];
-    const subBatchSizes: number[] = [];
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => {
-      const payload = JSON.parse(String(init.body || "{}"));
-      const data = JSON.parse(payload.messages[1].content[0].text);
-      subBatchSizes.push(data.products.length);
-      const rowsResult = data.products.map((product: Row) => {
-        const idx = created.findIndex(item => String(item.id) === product.id);
+      providerCalls++;
+      providerPayload = JSON.parse(String(init.body || "{}"));
+      const data = JSON.parse(providerPayload.messages[1].content[0].text);
+      const rowsResult = data.products.map((product: Row, idx: number) => {
         const name = candidateNames[idx] || "锦纨春";
         return {
           id: product.id,
@@ -648,21 +646,22 @@ describe("server-authoritative AI product titles", () => {
           warnings: [],
         };
       });
+      // 模拟某些模型省略外层 { rows }、直接返回顶层 JSON 数组
       return new Response(JSON.stringify({
-        id: `sub-${subBatchSizes.length}`,
-        model: payload.model,
-        choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ rows: rowsResult }) } }],
+        id: "batch-array-1",
+        model: providerPayload.model,
+        choices: [{ finish_reason: "stop", message: { content: JSON.stringify(rowsResult) } }],
       }), { status: 200, headers: { "Content-Type": "application/json" } });
     }));
 
     const preview = await generateTitles(actor(), input(created.map(r => String(r.id)), [shortKey]));
-    expect(subBatchSizes.sort((a, b) => b - a)).toEqual([4, 3, 3]);
+    expect(providerCalls).toBe(1);
     expect(preview.rows).toHaveLength(10);
-    expect(preview.model).toBe("google:gemini@4-hydrogen");
+    expect(preview.model).toBe("google:gemini@4-argon");
     expect(new Set(preview.rows.map(r => r.poeticName)).size).toBe(10);
   });
 
-  it("respects an explicit admin feature binding over the fast Hydrogen default", async () => {
+  it("respects an explicit admin feature binding over the fast Argon default", async () => {
     await fixture.database!.query(
       "INSERT INTO ai_feature_models(feature_id,model_ref,revision) VALUES('product_titles','runware/google:gemini@4-carbon',1) ON CONFLICT(feature_id) DO UPDATE SET model_ref=excluded.model_ref",
     );

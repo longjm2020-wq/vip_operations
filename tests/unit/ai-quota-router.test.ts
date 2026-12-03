@@ -382,4 +382,46 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
     }
     expect(calledUrls).toHaveLength(1);
   });
+
+  it("ranks unverified preset Runware models after live catalog models", async () => {
+    await fixture.db!.query(
+      `INSERT INTO runware_settings (id,enabled,api_key_encrypted,verified_at,catalog_at,model_catalog,verified_models)
+       VALUES (1,true,$1,now(),now(),$2::jsonb,$3::jsonb)`,
+      [
+        encryptSecret("runware-key"),
+        JSON.stringify([
+          {
+            model: "google:gemini@4-neon",
+            name: "Gemini 4 Neon",
+            type: "chat",
+            vision: true,
+            tools: true,
+            structured: true,
+            available: true,
+            badges: ["强推理/编程", "近1个月活跃", "预置接入"],
+          },
+          {
+            model: "google:gemini@4-argon",
+            name: "Gemini 4 Argon",
+            type: "chat",
+            vision: true,
+            tools: true,
+            structured: true,
+            available: true,
+            badges: ["强推理/编程", "近1个月活跃"],
+          },
+        ]),
+        JSON.stringify({}),
+      ],
+    );
+
+    const candidates = await collectAllChatCandidates({
+      needsVision: true,
+      needsStructured: true,
+    });
+    expect(candidates.map((c) => c.modelId)).toEqual([
+      "google:gemini@4-argon",
+      "google:gemini@4-neon",
+    ]);
+  });
 });
