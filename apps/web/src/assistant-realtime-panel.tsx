@@ -305,9 +305,9 @@ export function AssistantVoiceSettingsPanel({
                 全站所有 AI 模型、实时通话与分段朗读连接均在「系统设置 → AI
                 模型管理」统一配置，不再分散维护。
               </span>
-              <Link to="/settings/ai?tab=connections&provider=voice">
+              <Link to="/settings/ai?tab=connections&provider=bailian">
                 <Button size="small" type="primary" icon={<SettingOutlined />}>
-                  前往 AI 模型管理配置语音
+                  前往 AI 模型管理配置语音渠道
                 </Button>
               </Link>
             </Space>

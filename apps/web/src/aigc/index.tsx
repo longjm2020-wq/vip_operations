@@ -123,7 +123,7 @@ function AigcStudio() {
       params.get("settings") === "bailian-voice" &&
       canOpenUnifiedAiSettings
     ) {
-      routerNavigate("/settings/ai?tab=connections&provider=aigc", {
+      routerNavigate("/settings/ai?tab=connections&provider=bailian", {
         replace: true,
       });
     }
@@ -400,7 +400,7 @@ function AigcStudio() {
               icon={<SettingOutlined />}
               onClick={() => {
                 if (canOpenUnifiedAiSettings) {
-                  routerNavigate("/settings/ai?tab=connections&provider=aigc");
+                  routerNavigate("/settings/ai?tab=connections&provider=specialized");
                 } else {
                   setSettings(true);
                 }

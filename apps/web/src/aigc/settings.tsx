@@ -20,7 +20,6 @@ import { studioApi, type Item } from "./api";
 import { BailianVoiceConnection } from "./bailian-voice-connection";
 import "./settings.css";
 const secretLabels: Record<string, string> = {
-  XAI_API_KEY: "xAI 官方视频 Key",
   RUNNINGHUB_API_KEY: "RunningHub 深度参考 Key",
   OPENTALKING_GATEWAY_KEY: "OpenTalking 网关 Key",
   FAL_LIP_SYNC_API_KEY: "fal API Key",
@@ -28,9 +27,11 @@ const secretLabels: Record<string, string> = {
 export function ServiceSettings({
   onSaved,
   focusVoice = false,
+  mode = "all",
 }: {
   onSaved: () => void;
   focusVoice?: boolean;
+  mode?: "all" | "specialized";
 }) {
   const { message } = App.useApp();
   const [tab, setTab] = useState("connections");
@@ -155,121 +156,89 @@ export function ServiceSettings({
             label: "模型连接",
             children: (
               <Form layout="vertical" className="aigc-connections-form">
-                <div className="aigc-connections-intro">
-                  <p>
-                    按用途管理连接。阿里云百炼 / 百炼北京在本模块仅接入服装口播复刻配音
-                    （qwen-audio-3.1-tts-plus / cosyvoice-v3.5-plus / cosyvoice-v3.5-flash）。
-                  </p>
-                  <span>
-                    视频生成与默认模型请前往{" "}
-                    <Link to="/settings/ai">AI 模型管理（AgentAI / 三宝影像工坊）</Link>{" "}
-                    配置；已有密钥留空保留。
-                  </span>
-                </div>
+                {mode === "all" && (
+                  <div className="aigc-connections-intro">
+                    <p>
+                      按用途管理连接。阿里云百炼 / 百炼北京在本模块仅接入服装口播复刻配音
+                      （qwen-audio-3.1-tts-plus / cosyvoice-v3.5-plus / cosyvoice-v3.5-flash）。
+                    </p>
+                    <span>
+                      视频生成与默认模型请前往{" "}
+                      <Link to="/settings/ai">AI 模型管理（AgentAI / 三宝影像工坊）</Link>{" "}
+                      配置；已有密钥留空保留。
+                    </span>
+                  </div>
+                )}
                 <Collapse
                   className="aigc-connections-groups"
-                  defaultActiveKey={focusVoice ? ["bailian-voice"] : ["bailian-voice"]}
+                  defaultActiveKey={
+                    mode === "specialized"
+                      ? ["lip-sync", "depth", "digital"]
+                      : focusVoice
+                        ? ["bailian-voice"]
+                        : ["bailian-voice"]
+                  }
                   items={[
-                    {
-                      key: "bailian-voice",
-                      label: label("百炼音色连接", "服装口播 · 音色复刻与配音"),
-                      extra: (
-                        <Tag
-                          color={
-                            config.bailianVoiceSource === "voice"
-                              ? "blue"
-                              : "default"
-                          }
-                        >
-                          {config.bailianVoiceSource === "voice"
-                            ? "专用连接"
-                            : "待核验"}
-                        </Tag>
-                      ),
-                      children: (
-                        <BailianVoiceConnection
-                          config={config}
-                          disabled={busy}
-                          onSaved={(updated) => {
-                            setConfig(
-                              (current) =>
-                                current && {
-                                  ...current,
-                                  revision: updated.revision,
-                                  bailianVoiceWorkspaceId:
-                                    updated.bailianVoiceWorkspaceId,
-                                  bailianVoiceSource:
-                                    updated.bailianVoiceSource,
-                                  secrets: {
-                                    ...current.secrets,
-                                    BAILIAN_VOICE_API_KEY:
-                                      updated.secrets?.BAILIAN_VOICE_API_KEY,
-                                  },
-                                },
-                            );
-                            message.success("百炼音色连接已加密保存");
-                            onSaved();
-                          }}
-                        />
-                      ),
-                    },
-                    {
-                      key: "images",
-                      label: label("图片生成", "AgentAI"),
-                      children: (
-                        <p className="aigc-connection-note">
-                          在 <Link to="/settings/ai">AI 模型管理</Link> 保存 AgentAI 连接并同步模型目录。
-                        </p>
-                      ),
-                    },
-                    {
-                      key: "depth",
-                      label: label("深度参考", "RunningHub 工作流"),
-                      extra: keyStatus(["RUNNINGHUB_API_KEY"]),
-                      children: (
-                        <>
-                          {field("runninghubWorkflowId", "RunningHub 工作流 ID", "选填")}
-                          {secretField("RUNNINGHUB_API_KEY")}
-                        </>
-                      ),
-                    },
-                    {
-                      key: "cozyclay",
-                      label: label("CozyClay 三维预演", "AI 视频创作前 3D 机位与走位预演"),
-                      extra: (
-                        <Tag color={config.cozyclayBaseUrl ? "blue" : "default"}>
-                          {config.cozyclayBaseUrl ? "已配置" : "选配"}
-                        </Tag>
-                      ),
-                      children: (
-                        <>
-                          {field(
-                            "cozyclayBaseUrl",
-                            "CozyClay 独立部署 Web 地址",
-                            "例如 https://cozyclay.example.com 或 http://localhost:5173",
-                          )}
-                          <p className="aigc-connection-note">
-                            配置后可在「服装口播 → 爆款复刻工作流」中内嵌打开 CozyClay 进行三维预演与工程联动（支持 HTTPS 或本机 localhost）。
-                          </p>
-                        </>
-                      ),
-                    },
-                    {
-                      key: "scripts",
-                      label: label("脚本与视觉分析", "Runware"),
-                      children: (
-                        <p className="aigc-connection-note">在 <Link to="/settings/ai">AI 模型管理</Link> 配置 Runware 或算力中转站及默认模型。</p>
-                      ),
-                    },
+                    ...(mode === "all"
+                      ? [
+                          {
+                            key: "bailian-voice",
+                            label: label(
+                              "百炼音色连接",
+                              "服装口播 · 音色复刻与配音",
+                            ),
+                            extra: (
+                              <Tag
+                                color={
+                                  config.bailianVoiceSource === "voice"
+                                    ? "blue"
+                                    : "default"
+                                }
+                              >
+                                {config.bailianVoiceSource === "voice"
+                                  ? "专用连接"
+                                  : "待核验"}
+                              </Tag>
+                            ),
+                            children: (
+                              <BailianVoiceConnection
+                                config={config}
+                                disabled={busy}
+                                onSaved={(updated) => {
+                                  setConfig(
+                                    (current) =>
+                                      current && {
+                                        ...current,
+                                        revision: updated.revision,
+                                        bailianVoiceWorkspaceId:
+                                          updated.bailianVoiceWorkspaceId,
+                                        bailianVoiceSource:
+                                          updated.bailianVoiceSource,
+                                        secrets: {
+                                          ...current.secrets,
+                                          BAILIAN_VOICE_API_KEY:
+                                            updated.secrets
+                                              ?.BAILIAN_VOICE_API_KEY,
+                                        },
+                                      },
+                                  );
+                                  message.success("百炼音色连接已加密保存");
+                                  onSaved();
+                                }}
+                              />
+                            ),
+                          },
+                        ]
+                      : []),
                     {
                       key: "lip-sync",
-                      label: label("原声对口型", "MiniMax H3 Max Lip Sync"),
+                      label: label("fal.ai", "原声对口型 · MiniMax H3 Max Lip Sync"),
                       extra: keyStatus(["FAL_LIP_SYNC_API_KEY"]),
                       children: (
                         <>
                           <p className="aigc-connection-note">
                             使用 fal 云端服务生成 768P
-                            口播。保存后可在口播页提交照片和录音。仅实际生成按
+                            口播。保存后可在口播页提交照片和录音，仅实际生成按
                             fal 计费。{" "}
                             <a
                               href="https://fal.ai/dashboard/keys"
@@ -284,8 +253,19 @@ export function ServiceSettings({
                       ),
                     },
                     {
+                      key: "depth",
+                      label: label("RunningHub", "深度参考工作流"),
+                      extra: keyStatus(["RUNNINGHUB_API_KEY"]),
+                      children: (
+                        <>
+                          {field("runninghubWorkflowId", "RunningHub 工作流 ID", "选填")}
+                          {secretField("RUNNINGHUB_API_KEY")}
+                        </>
+                      ),
+                    },
+                    {
                       key: "digital",
-                      label: label("数字人服务", "OpenTalking 推理网关"),
+                      label: label("OpenTalking 推理网关", "数字人服务与形象驱动"),
                       extra: keyStatus(["OPENTALKING_GATEWAY_KEY"]),
                       children: (
                         <>
@@ -305,10 +285,25 @@ export function ServiceSettings({
                       ),
                     },
                     {
-                      key: "legacy",
-                      label: label("历史 xAI 视频", "用于已提交的 xAI 任务"),
-                      extra: keyStatus(["XAI_API_KEY"]),
-                      children: secretField("XAI_API_KEY"),
+                      key: "cozyclay",
+                      label: label("CozyClay", "AI 视频创作前 3D 机位与走位预演"),
+                      extra: (
+                        <Tag color={config.cozyclayBaseUrl ? "blue" : "default"}>
+                          {config.cozyclayBaseUrl ? "已配置" : "选配"}
+                        </Tag>
+                      ),
+                      children: (
+                        <>
+                          {field(
+                            "cozyclayBaseUrl",
+                            "CozyClay 独立部署 Web 地址",
+                            "例如 https://cozyclay.example.com 或 http://localhost:5173",
+                          )}
+                          <p className="aigc-connection-note">
+                            配置后可在「服装口播 → 爆款复刻工作流」中内嵌打开 CozyClay 进行三维预演与工程联动（支持 HTTPS 或本机 localhost）。
+                          </p>
+                        </>
+                      ),
                     },
                   ]}
                 />

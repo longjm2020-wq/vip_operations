@@ -12,6 +12,7 @@ import {
   Input,
   Select,
   Space,
+  Spin,
   Switch,
   Table,
   Tabs,
@@ -45,6 +46,8 @@ import type { RealtimeStatus } from "../../../packages/contracts/src/assistant-r
 import { api } from "./api";
 import { Header, QueryState, useUser } from "./shared";
 import { ServiceSettings } from "./aigc/settings";
+import { BailianVoiceConnection } from "./aigc/bailian-voice-connection";
+import { studioApi, type Item } from "./aigc/api";
 import { RealtimeVoiceSettings } from "./realtime-voice-settings";
 import { VoiceSettings } from "./assistant-realtime-panel";
 import "./ai-model-management.css";
@@ -74,8 +77,8 @@ const statusShortLabel: Record<AiManagementRow["status"], string> = {
   local: "本地",
 };
 
-/** 历史已停用、纯本地免配置或已合并重复占位的功能项 */
-const ARCHIVED_OR_LOCAL_IDS = new Set<AiFeatureId>([
+/** 已停用、已迁移或纯本地免配置项：不在功能模型配置中显示（历史用量仍保留在「用量」页） */
+const RETIRED_OR_LOCAL_IDS = new Set<AiFeatureId>([
   "assistant_browser",
   "product_ocr",
   "agentai_speech",
@@ -83,7 +86,23 @@ const ARCHIVED_OR_LOCAL_IDS = new Set<AiFeatureId>([
 ]);
 
 type MainTab = "models" | "connections" | "usage";
-type ProviderKey = "runware" | "smart" | "agentai" | "sanbao" | "voice" | "aigc";
+type ChannelKey =
+  | "runware"
+  | "bailian"
+  | "agentai"
+  | "sanbao"
+  | "smart"
+  | "specialized";
+
+function normalizeChannel(raw: string | null): ChannelKey {
+  if (raw === "runware") return "runware";
+  if (raw === "bailian" || raw === "voice") return "bailian";
+  if (raw === "agentai") return "agentai";
+  if (raw === "sanbao") return "sanbao";
+  if (raw === "smart") return "smart";
+  if (raw === "specialized" || raw === "aigc") return "specialized";
+  return "runware";
+}
 
 type UnifiedScenario = {
   key: string;
@@ -92,8 +111,8 @@ type UnifiedScenario = {
   icon: ReactNode;
   primaryId: AiFeatureId;
   featureIds: AiFeatureId[];
-  provider: ProviderKey;
-  providerLabel: string;
+  channel: ChannelKey;
+  channelLabel: string;
   kind: "select" | "voice";
 };
 
@@ -112,8 +131,8 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
       "assistant_intent",
       "assistant_website",
     ],
-    provider: "runware",
-    providerLabel: "Runware / 中转站",
+    channel: "runware",
+    channelLabel: "Runware / 自定义中转站",
     kind: "select",
   },
   {
@@ -129,8 +148,8 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
       "aigc_compile",
       "browser_dictation",
     ],
-    provider: "runware",
-    providerLabel: "Runware / 中转站",
+    channel: "runware",
+    channelLabel: "Runware / 自定义中转站",
     kind: "select",
   },
   {
@@ -140,8 +159,8 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
     icon: <PictureOutlined />,
     primaryId: "assistant_image",
     featureIds: ["assistant_image", "aigc_image"],
-    provider: "agentai",
-    providerLabel: "AgentAI 连接",
+    channel: "agentai",
+    channelLabel: "AgentAI",
     kind: "select",
   },
   {
@@ -151,14 +170,14 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
     icon: <VideoCameraOutlined />,
     primaryId: "aigc_video",
     featureIds: ["aigc_video"],
-    provider: "sanbao",
-    providerLabel: "AgentAI / 三宝",
+    channel: "sanbao",
+    channelLabel: "AgentAI / 三宝影像工坊",
     kind: "select",
   },
   {
     key: "voice",
     title: "语音与配音",
-    desc: "小序实时通话 · 分段朗读 · 百炼复刻配音",
+    desc: "小序实时通话 · 分段朗读 · 音色复刻配音",
     icon: <AudioOutlined />,
     primaryId: "voice_realtime",
     featureIds: [
@@ -167,8 +186,8 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
       "commerce_bailian_speech",
       "commerce_bailian_voice_enrollment",
     ],
-    provider: "voice",
-    providerLabel: "语音连接",
+    channel: "bailian",
+    channelLabel: "阿里云百炼",
     kind: "voice",
   },
 ];
@@ -181,8 +200,16 @@ type DetailState = Pick<AiManagementRow, "name" | "usage" | "usageNote"> &
     >
   >;
 
-function VoiceConnectionsHub({ saved }: { saved: () => void }) {
+/** 阿里云百炼统一渠道面板：整合实时语音通话、分段朗读与服装口播音色复刻配音 */
+function BailianChannelHub({
+  canAigc,
+  saved,
+}: {
+  canAigc: boolean;
+  saved: () => void;
+}) {
   const user = useUser();
+  const { message } = App.useApp();
   const realtime = useQuery({
     queryKey: ["assistant-realtime", user.id],
     enabled: true,
@@ -195,14 +222,58 @@ function VoiceConnectionsHub({ saved }: { saved: () => void }) {
     queryFn: async () =>
       (await api("/my-workspace/assistant/voice")).data as AssistantVoiceStatus,
   });
+  const [aigcConfig, setAigcConfig] = useState<Item>();
+  const [aigcError, setAigcError] = useState("");
+  useEffect(() => {
+    if (!canAigc) return;
+    void studioApi("/services")
+      .then(setAigcConfig)
+      .catch((e) => setAigcError((e as Error).message));
+  }, [canAigc]);
+
   return (
     <div className="ai-mgmt-voice-hub">
       <div className="ai-mgmt-subblock">
-        <h4>实时语音通话</h4>
+        <h4>实时语音通话（支持阿里云百炼 Qwen 实时语音 / 其他实时通道）</h4>
         <RealtimeVoiceSettings query={realtime} />
       </div>
+
+      {canAigc && (
+        <div className="ai-mgmt-subblock">
+          <h4>百炼北京 · 音色复刻与服装口播配音</h4>
+          {aigcError ? (
+            <Alert type="error" title={aigcError} />
+          ) : !aigcConfig ? (
+            <Spin size="small" />
+          ) : (
+            <BailianVoiceConnection
+              config={aigcConfig}
+              disabled={false}
+              onSaved={(updated) => {
+                setAigcConfig(
+                  (current) =>
+                    current && {
+                      ...current,
+                      revision: updated.revision,
+                      bailianVoiceWorkspaceId: updated.bailianVoiceWorkspaceId,
+                      bailianVoiceSource: updated.bailianVoiceSource,
+                      secrets: {
+                        ...current.secrets,
+                        BAILIAN_VOICE_API_KEY:
+                          updated.secrets?.BAILIAN_VOICE_API_KEY,
+                      },
+                    },
+                );
+                message.success("百炼音色连接已加密保存");
+                saved();
+              }}
+            />
+          )}
+        </div>
+      )}
+
       <div className="ai-mgmt-subblock">
-        <h4>分段朗读与音频转写</h4>
+        <h4>百炼分段朗读与音频转写</h4>
         <QueryState error={audio.error} reload={() => audio.refetch()} />
         {audio.data && (
           <VoiceSettings
@@ -233,32 +304,21 @@ export function AiModelManagementPage({
   const paramTab = params.get("tab");
   const paramProvider = params.get("provider");
 
-  const validProviders: ProviderKey[] = [
-    "runware",
-    "smart",
-    "agentai",
-    "sanbao",
-    "voice",
-    "aigc",
-  ];
   const initialTab: MainTab = audioEntry
     ? "connections"
     : paramTab === "connections" || paramTab === "usage"
       ? paramTab
       : "models";
-  const initialProvider: ProviderKey = audioEntry
+  const initialChannel: ChannelKey = audioEntry
     ? "agentai"
-    : paramProvider && (validProviders as string[]).includes(paramProvider)
-      ? (paramProvider as ProviderKey)
-      : "runware";
+    : normalizeChannel(paramProvider);
 
   const [activeTab, setActiveTab] = useState<MainTab>(initialTab);
-  const [activeProvider, setActiveProvider] =
-    useState<ProviderKey>(initialProvider);
+  const [activeChannel, setActiveChannel] =
+    useState<ChannelKey>(initialChannel);
   const [days, setDays] = useState(30);
   const [search, setSearch] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [showArchived, setShowArchived] = useState(false);
   const [showZeroUsage, setShowZeroUsage] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [detail, setDetail] = useState<DetailState>();
@@ -266,7 +326,7 @@ export function AiModelManagementPage({
   useEffect(() => {
     if (audioEntry) {
       setActiveTab("connections");
-      setActiveProvider("agentai");
+      setActiveChannel("agentai");
       return;
     }
     if (
@@ -276,14 +336,14 @@ export function AiModelManagementPage({
     ) {
       setActiveTab(paramTab);
     }
-    if (paramProvider && (validProviders as string[]).includes(paramProvider)) {
-      setActiveProvider(paramProvider as ProviderKey);
+    if (paramProvider) {
+      setActiveChannel(normalizeChannel(paramProvider));
     }
   }, [audioEntry, paramTab, paramProvider]);
 
-  const navigateTab = (tab: MainTab, provider?: ProviderKey) => {
+  const navigateTab = (tab: MainTab, channel?: ChannelKey) => {
     setActiveTab(tab);
-    if (provider) setActiveProvider(provider);
+    if (channel) setActiveChannel(channel);
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev);
@@ -293,8 +353,8 @@ export function AiModelManagementPage({
           next.delete("provider");
         } else {
           next.set("tab", tab);
-          if (tab === "connections" && (provider || activeProvider)) {
-            next.set("provider", provider || activeProvider);
+          if (tab === "connections" && (channel || activeChannel)) {
+            next.set("provider", channel || activeChannel);
           } else {
             next.delete("provider");
           }
@@ -383,7 +443,7 @@ export function AiModelManagementPage({
         })),
       ];
       if (!sources.length) {
-        message.warning("请先在「API 连接」中启用至少一个渠道");
+        message.warning("请先在「算力渠道」中启用至少一个渠道");
         return;
       }
       const okSources = sources.filter((s) => s.ok).length;
@@ -400,7 +460,7 @@ export function AiModelManagementPage({
       }
       if (failed.length) {
         message.warning(
-          `已同步 ${okSources}/${sources.length} 个来源（${totalModels} 个模型），部分失败：${failed.join("；")}`,
+          `已同步 ${okSources}/${sources.length} 个渠道（${totalModels} 个模型），部分失败：${failed.join("；")}`,
         );
         return;
       }
@@ -419,7 +479,7 @@ export function AiModelManagementPage({
     [all],
   );
   const activeFeatures = useMemo(
-    () => all.filter((row) => !ARCHIVED_OR_LOCAL_IDS.has(row.id)),
+    () => all.filter((row) => !RETIRED_OR_LOCAL_IDS.has(row.id)),
     [all],
   );
   const canAigc =
@@ -479,11 +539,22 @@ export function AiModelManagementPage({
     }
   };
 
-  const configureRow = (row: AiManagementRow) => {
-    if (row.mode === "voice") navigateTab("connections", "voice");
-    else if (row.mode === "agentai") navigateTab("connections", "agentai");
-    else if (row.group === "AIGC") navigateTab("connections", "aigc");
-    else navigateTab("connections", "runware");
+  const configureRowChannel = (row: AiManagementRow) => {
+    if (
+      row.mode === "voice" ||
+      row.id === "commerce_bailian_speech" ||
+      row.id === "commerce_bailian_voice_enrollment"
+    ) {
+      navigateTab("connections", "bailian");
+    } else if (row.mode === "agentai" || row.id === "assistant_image" || row.id === "aigc_image") {
+      navigateTab("connections", "agentai");
+    } else if (row.id === "aigc_video") {
+      navigateTab("connections", "sanbao");
+    } else if (row.group === "AIGC") {
+      navigateTab("connections", "specialized");
+    } else {
+      navigateTab("connections", "runware");
+    }
   };
 
   const unavailableCount = activeFeatures.filter(
@@ -491,15 +562,14 @@ export function AiModelManagementPage({
   ).length;
 
   const filteredFeatures = useMemo(() => {
-    const base = showArchived ? all : activeFeatures;
     const keyword = search.trim().toLowerCase();
-    if (!keyword) return base;
-    return base.filter((row) =>
+    if (!keyword) return activeFeatures;
+    return activeFeatures.filter((row) =>
       `${row.name} ${row.model} ${row.source} ${row.group}`
         .toLowerCase()
         .includes(keyword),
     );
-  }, [all, activeFeatures, showArchived, search]);
+  }, [activeFeatures, search]);
 
   const usageSummary = useMemo(() => {
     let requests = 0;
@@ -539,28 +609,62 @@ export function AiModelManagementPage({
     );
   }, [all, showZeroUsage]);
 
-  const providerNavItems: {
-    key: ProviderKey;
+  /** 纯粹按算力供应商/渠道归类，不混入业务功能名 */
+  const channelNavItems: {
+    key: ChannelKey;
     label: string;
+    role: string;
     dot: "ok" | "warn" | "idle";
   }[] = useMemo(() => {
-    const dotOf = (id: AiFeatureId): "ok" | "warn" | "idle" => {
-      const row = rowById.get(id);
-      if (!row) return "idle";
-      if (row.status === "ready" || row.status === "configured") return "ok";
-      if (row.status === "unavailable") return "warn";
+    const dotOfIds = (ids: AiFeatureId[]): "ok" | "warn" | "idle" => {
+      const rows = ids
+        .map((id) => rowById.get(id))
+        .filter((r): r is AiManagementRow => Boolean(r));
+      if (rows.some((r) => r.status === "unavailable")) return "warn";
+      if (rows.some((r) => r.status === "ready" || r.status === "configured"))
+        return "ok";
       return "idle";
     };
     return [
-      { key: "runware", label: "Runware", dot: dotOf("assistant_chat") },
-      { key: "smart", label: "中转站与智选", dot: "idle" },
-      { key: "agentai", label: "AgentAI", dot: dotOf("assistant_image") },
-      { key: "sanbao", label: "三宝影像", dot: dotOf("aigc_video") },
-      { key: "voice", label: "小序语音", dot: dotOf("voice_realtime") },
       {
-        key: "aigc",
-        label: "AIGC 扩展",
-        dot: dotOf("commerce_bailian_speech"),
+        key: "runware",
+        label: "Runware",
+        role: "对话 · 识图",
+        dot: dotOfIds(["assistant_chat", "product_titles"]),
+      },
+      {
+        key: "bailian",
+        label: "阿里云百炼",
+        role: "实时语音 · 配音",
+        dot: dotOfIds([
+          "voice_realtime",
+          "voice_audio",
+          "commerce_bailian_speech",
+        ]),
+      },
+      {
+        key: "agentai",
+        label: "AgentAI",
+        role: "图像 · 视频",
+        dot: dotOfIds(["assistant_image", "aigc_image"]),
+      },
+      {
+        key: "sanbao",
+        label: "三宝影像工坊",
+        role: "真人视频",
+        dot: dotOfIds(["aigc_video"]),
+      },
+      {
+        key: "smart",
+        label: "自定义中转站",
+        role: "中转 · 智选",
+        dot: "idle",
+      },
+      {
+        key: "specialized",
+        label: "专项扩展渠道",
+        role: "fal · 数字人",
+        dot: dotOfIds(["aigc_lip_sync", "aigc_depth", "aigc_digitalhuman"]),
       },
     ];
   }, [rowById]);
@@ -603,9 +707,9 @@ export function AiModelManagementPage({
             </span>
             <Button
               size="middle"
-              onClick={() => navigateTab("connections", "voice")}
+              onClick={() => navigateTab("connections", "bailian")}
             >
-              配置语音
+              配置百炼渠道
             </Button>
           </div>
         </div>
@@ -646,7 +750,7 @@ export function AiModelManagementPage({
                     : hasReady
                       ? "已接通"
                       : allUnconfigured
-                        ? "待配置连接"
+                        ? "待配置渠道"
                         : "已配置"
                 }
               />
@@ -678,13 +782,13 @@ export function AiModelManagementPage({
               disabled: !choice.available,
             }))}
           />
-          <Tooltip title={`管理 ${scenario.providerLabel}`}>
+          <Tooltip title={`前往算力渠道：${scenario.channelLabel}`}>
             <Button
               type="text"
               className="ai-clean-link-btn"
               icon={<LinkOutlined />}
-              aria-label={`配置${scenario.providerLabel}`}
-              onClick={() => navigateTab("connections", scenario.provider)}
+              aria-label={`配置${scenario.channelLabel}`}
+              onClick={() => navigateTab("connections", scenario.channel)}
             />
           </Tooltip>
         </div>
@@ -727,9 +831,6 @@ export function AiModelManagementPage({
         />
       );
     }
-    if (row.mode === "fixed") {
-      return <span className="ai-clean-muted">本地运行</span>;
-    }
     return (
       <Space size={8}>
         <span className="ai-clean-muted">{row.model}</span>
@@ -737,10 +838,10 @@ export function AiModelManagementPage({
           size="small"
           type="link"
           style={{ padding: 0 }}
-          onClick={() => configureRow(row)}
+          onClick={() => configureRowChannel(row)}
           disabled={row.mode === "aigc" && !canAigc}
         >
-          配置
+          配置渠道
         </Button>
       </Space>
     );
@@ -750,7 +851,7 @@ export function AiModelManagementPage({
     <div className="ai-management">
       <Header
         title="AI 模型管理"
-        subtitle="全站模型与 API 连接"
+        subtitle="功能模型配置、算力渠道与用量"
         extra={
           <Space size={8}>
             <Button
@@ -781,7 +882,7 @@ export function AiModelManagementPage({
         items={[
           {
             key: "models",
-            label: "模型配置",
+            label: "功能模型配置",
             children: (
               <div className="ai-clean-workspace">
                 <div className="ai-clean-main">
@@ -824,14 +925,6 @@ export function AiModelManagementPage({
                             onChange={(e) => setSearch(e.target.value)}
                             style={{ width: 220 }}
                           />
-                          <label className="ai-clean-switch-label">
-                            <Switch
-                              size="small"
-                              checked={showArchived}
-                              onChange={setShowArchived}
-                            />
-                            <span>含已停用/本地项</span>
-                          </label>
                         </div>
                         <Table<AiManagementRow>
                           className="ai-clean-table"
@@ -893,7 +986,7 @@ export function AiModelManagementPage({
                 <aside className="ai-clean-aside">
                   <div className="ai-clean-side-card">
                     <div className="ai-clean-side-head">
-                      <strong>API 渠道状态</strong>
+                      <strong>算力渠道</strong>
                       <button
                         type="button"
                         className="ai-clean-side-more"
@@ -903,7 +996,7 @@ export function AiModelManagementPage({
                       </button>
                     </div>
                     <div className="ai-clean-channel-list">
-                      {providerNavItems.map((item) => (
+                      {channelNavItems.map((item) => (
                         <button
                           key={item.key}
                           type="button"
@@ -923,11 +1016,7 @@ export function AiModelManagementPage({
                             {item.label}
                           </span>
                           <span className="ai-clean-channel-state">
-                            {item.dot === "ok"
-                              ? "已接通"
-                              : item.dot === "warn"
-                                ? "需处理"
-                                : "去配置"}
+                            {item.role}
                           </span>
                         </button>
                       ))}
@@ -996,18 +1085,18 @@ export function AiModelManagementPage({
           },
           {
             key: "connections",
-            label: "API 连接",
+            label: "算力渠道",
             children: (
               <div className="ai-mgmt-connections-layout">
                 <nav
                   className="ai-mgmt-provider-nav"
-                  aria-label="API 服务商列表"
+                  aria-label="算力渠道列表"
                 >
-                  {providerNavItems.map((item) => (
+                  {channelNavItems.map((item) => (
                     <button
                       key={item.key}
                       type="button"
-                      className={`ai-mgmt-provider-item${activeProvider === item.key ? " is-active" : ""}`}
+                      className={`ai-mgmt-provider-item${activeChannel === item.key ? " is-active" : ""}`}
                       onClick={() => navigateTab("connections", item.key)}
                     >
                       <span>{item.label}</span>
@@ -1024,7 +1113,7 @@ export function AiModelManagementPage({
                   ))}
                 </nav>
                 <div className="ai-mgmt-provider-body">
-                  {activeProvider === "runware" ? (
+                  {activeChannel === "runware" ? (
                     <RunwareSettings
                       saved={() => {
                         void refresh();
@@ -1033,13 +1122,14 @@ export function AiModelManagementPage({
                         });
                       }}
                     />
-                  ) : activeProvider === "smart" ? (
-                    <SmartModelPanel
-                      onApplied={() => {
+                  ) : activeChannel === "bailian" ? (
+                    <BailianChannelHub
+                      canAigc={canAigc}
+                      saved={() => {
                         void refresh();
                       }}
                     />
-                  ) : activeProvider === "agentai" ? (
+                  ) : activeChannel === "agentai" ? (
                     <AgentAiSettings
                       initialAudio={audioEntry}
                       onOpenSmart={() => navigateTab("connections", "smart")}
@@ -1050,7 +1140,7 @@ export function AiModelManagementPage({
                         });
                       }}
                     />
-                  ) : activeProvider === "sanbao" ? (
+                  ) : activeChannel === "sanbao" ? (
                     <SanbaoSettings
                       saved={() => {
                         void refresh();
@@ -1059,14 +1149,15 @@ export function AiModelManagementPage({
                         });
                       }}
                     />
-                  ) : activeProvider === "voice" ? (
-                    <VoiceConnectionsHub
-                      saved={() => {
+                  ) : activeChannel === "smart" ? (
+                    <SmartModelPanel
+                      onApplied={() => {
                         void refresh();
                       }}
                     />
                   ) : canAigc ? (
                     <ServiceSettings
+                      mode="specialized"
                       onSaved={() => {
                         void refresh();
                       }}
@@ -1074,7 +1165,7 @@ export function AiModelManagementPage({
                   ) : (
                     <Alert
                       type="warning"
-                      title="需要 AIGC 使用与管理权限方可配置"
+                      title="需要 AIGC 使用与管理权限方可配置专项扩展渠道"
                     />
                   )}
                 </div>
@@ -1216,7 +1307,7 @@ export function AiModelManagementPage({
               )}
               {detail.source && (
                 <>
-                  <dt>来源</dt>
+                  <dt>算力渠道</dt>
                   <dd>{detail.source}</dd>
                 </>
               )}
