@@ -1,4 +1,4 @@
-import { mkdtemp, lstat, open, rm } from "node:fs/promises";
+import { mkdtemp, lstat, open, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, relative, resolve } from "node:path";
 import {
@@ -10,6 +10,7 @@ import {
 import {
   type CompassDimension,
   compassDimensions,
+  compassLabels,
 } from "../../../packages/contracts/src/compass-analytics.js";
 import { isCompassBrowserOrigin } from "../../../packages/contracts/src/compass-update.js";
 
@@ -777,9 +778,9 @@ async function saveReport(
   cancelled(signal);
   const transportName = basename(download.suggestedFilename()).slice(0, 255);
   const transportExtension = extname(transportName).toLowerCase();
-  const fileName = [".xlsx", ".csv"].includes(transportExtension) ? transportName : visibleFileName ?? transportName;
-  const extension = extname(fileName).toLowerCase();
-  if (![".xlsx", ".csv"].includes(extension)) {
+  let fileName = [".xlsx", ".csv"].includes(transportExtension) ? transportName : visibleFileName ?? transportName;
+  let extension = extname(fileName).toLowerCase();
+  if (extension !== "" && ![".xlsx", ".csv"].includes(extension)) {
     await download.cancel();
     throw new CompassBrowserError(
       "DOWNLOAD_FAILED",
@@ -787,11 +788,14 @@ async function saveReport(
       { operation: "VALIDATE_FILE" },
     );
   }
-  const path = resolve(directory, `${dimension}${extension}`);
+  const savePath = resolve(
+    directory,
+    extension ? `${dimension}${extension}` : `${dimension}.download`,
+  );
   const abort = () => void download.cancel().catch(() => {});
   signal?.addEventListener("abort", abort, { once: true });
   try {
-    await download.saveAs(path);
+    await download.saveAs(savePath);
     cancelled(signal);
     const failure = await download.failure();
     if (failure)
@@ -800,14 +804,17 @@ async function saveReport(
         `「${compassReportTitles[dimension]}」文件下载未完成`,
         { cause: new Error(failure), operation: "SAVE_FILE" },
       );
-    const info = await lstat(path);
+    const info = await lstat(savePath);
     if (!info.isFile() || info.size === 0 || info.size > maxFileSize)
       throw new CompassBrowserError(
         "DOWNLOAD_FAILED",
         "罗盘报表为空或超过100MB，已停止导入",
         { operation: "VALIDATE_FILE" },
       );
-    const handle = await open(path, "r");
+    let isZip = false;
+    let isErrorPayload = false;
+    let isCompassCsv = false;
+    const handle = await open(savePath, "r");
     try {
       const buffer = Buffer.alloc(2048),
         { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
@@ -816,23 +823,55 @@ async function saveReport(
         .toString("utf8")
         .replace(/^\uFEFF/, "")
         .trimStart();
-      console.warn(JSON.stringify({ event: "compass_download_format", dimension, browserFormat: [".xlsx", ".csv", ".xls", ".zip", ".json", ".html", ".htm", ".bin", ".txt"].includes(transportExtension) ? transportExtension : transportExtension ? "OTHER" : "NONE", usedVisibleName: fileName !== transportName, content: buffer[0] === 0x50 && buffer[1] === 0x4b ? "ZIP" : /^(?:<!doctype\s+html|<html|<head|<script)/i.test(text) ? "HTML" : /^[{[]/.test(text) ? "JSON" : "TEXT" }));
-      if (
-        extension === ".xlsx"
-          ? buffer[0] !== 0x50 || buffer[1] !== 0x4b
-          : /^(?:<!doctype\s+html|<html|<head|<script|\{\s*"(?:error|code|message)")/i.test(
-              text,
-            )
-      )
+      isZip = bytesRead >= 2 && buffer[0] === 0x50 && buffer[1] === 0x4b;
+      isErrorPayload = /^(?:<!doctype\s+html|<html|<head|<script|\{\s*"(?:error|code|message)")/i.test(
+        text,
+      );
+      const firstLine = text.split(/\r?\n/, 1)[0] ?? "";
+      isCompassCsv =
+        firstLine.includes(",") &&
+        firstLine.includes("日期") &&
+        firstLine.includes(compassLabels[dimension]);
+      console.warn(JSON.stringify({ event: "compass_download_format", dimension, browserFormat: [".xlsx", ".csv", ".xls", ".zip", ".json", ".html", ".htm", ".bin", ".txt"].includes(transportExtension) ? transportExtension : transportExtension ? "OTHER" : "NONE", usedVisibleName: fileName !== transportName, content: isZip ? "ZIP" : /^(?:<!doctype\s+html|<html|<head|<script)/i.test(text) ? "HTML" : /^[{[]/.test(text) ? "JSON" : "TEXT" }));
+    } finally {
+      await handle.close();
+    }
+
+    let finalPath = savePath;
+    if (extension === "") {
+      if (isZip) {
+        extension = ".xlsx";
+        fileName = `${compassReportTitles[dimension]}.xlsx`;
+        finalPath = resolve(directory, `${dimension}.xlsx`);
+        await rename(savePath, finalPath);
+      } else if (isErrorPayload) {
+        await rm(savePath, { force: true });
         throw new CompassBrowserError(
           "DOWNLOAD_FAILED",
           "罗盘返回登录页或错误响应，未取得有效原始报表",
           { operation: "VALIDATE_FILE" },
         );
-    } finally {
-      await handle.close();
+      } else if (isCompassCsv) {
+        extension = ".csv";
+        fileName = `${compassReportTitles[dimension]}.csv`;
+        finalPath = resolve(directory, `${dimension}.csv`);
+        await rename(savePath, finalPath);
+      } else {
+        await rm(savePath, { force: true });
+        throw new CompassBrowserError(
+          "DOWNLOAD_FAILED",
+          `「${compassReportTitles[dimension]}」返回的文件不是原始 XLSX 或 CSV 报表`,
+          { operation: "VALIDATE_FILE" },
+        );
+      }
+    } else if (extension === ".xlsx" ? !isZip : isErrorPayload) {
+      throw new CompassBrowserError(
+        "DOWNLOAD_FAILED",
+        "罗盘返回登录页或错误响应，未取得有效原始报表",
+        { operation: "VALIDATE_FILE" },
+      );
     }
-    return { dimension, fileName, path, tempDirectory: directory };
+    return { dimension, fileName, path: finalPath, tempDirectory: directory };
   } finally {
     signal?.removeEventListener("abort", abort);
   }
@@ -860,6 +899,18 @@ async function originalReportFileName(
     .catch(() => []);
   const titledName = matchingName(titles);
   return titledName ? basename(titledName).slice(0, 255) : undefined;
+}
+
+/** 仅当当前视图已包含带 .xlsx/.csv 原始文件名的下载中心行时，才跳过切换「下载中心」菜单 */
+async function hasDownloadCenterRow(
+  page: Page,
+  dimension: CompassDimension,
+): Promise<boolean> {
+  for (const row of await reportRows(page, dimension)) {
+    const rowText = await row.innerText().catch(() => "");
+    if (await originalReportFileName(row, rowText, dimension)) return true;
+  }
+  return false;
 }
 
 /** Original downloads only. The caller must still validate every sheet/date/row. */
@@ -913,7 +964,7 @@ export async function downloadCompassReports(
           "平台提示需本人确认，请在服务器登录画面处理后重新更新",
         );
       if (notice === "WAITING") throwState(await settledState(target, signal));
-      if (!(await reportRows(target, dimension)).length) {
+      if (!(await hasDownloadCenterRow(target, dimension))) {
         target = await menu(target, "下载中心", signal);
       }
       let generated = false;

@@ -75,15 +75,22 @@ export async function compassWorkerActor(actorId: unknown, tx: Tx = db) {
   return { id: String(actor.id), username: actor.username, displayName: actor.display_name, permissions: ["analytics.manage"] };
 }
 
-export async function configureCompassPage(page: Page) {
+export async function configureCompassPage(
+  page: Page,
+  options?: { blockHeavyAssets?: boolean },
+) {
   observeCompassLoads(page.context());
   await page.context().route("**/*", async route => {
     const request = route.request();
     if (request.isNavigationRequest() && !isCompassBrowserOrigin(request.url())) {
       try { rejectedCompassHosts.set(page.context(), new URL(request.url()).hostname); } catch { /* Never log the raw URL. */ }
       await route.abort();
-    }
-    else await route.fallback();
+    } else if (
+      options?.blockHeavyAssets &&
+      ["image", "media", "ping"].includes(request.resourceType())
+    ) {
+      await route.abort();
+    } else await route.fallback();
   });
   // SSO/report menus may normally open a new official tab. Keep it inside
   // the same authenticated context; reject unrelated top-level destinations.
@@ -257,13 +264,13 @@ export async function processCompassLogin(browserLaunch: () => Promise<Browser> 
         frameId = randomUUID(); lastFrame = 0;
       }
       if (page.url() !== lastUrl) { lastUrl = page.url(); frameId = randomUUID(); }
-      if (Date.now() - lastFrame >= 2500) {
+      if (Date.now() - lastFrame >= 1200) {
         stage = "CAPTURE_FRAME";
         // SSO often places its login form inside an iframe. Mask editable
         // content in every frame so password-manager values never leave it.
         let frame: Buffer;
         try {
-          frame = await page.screenshot({ type: "jpeg", quality: 65, mask: page.frames().map(child =>
+          frame = await page.screenshot({ type: "jpeg", quality: 55, mask: page.frames().map(child =>
             child.locator('input:not([type="checkbox"]):not([type="radio"]),textarea,[contenteditable="true"]')) });
         } catch (error) {
           // Never publish a partially masked frame. Rebuild the full mask after
@@ -378,7 +385,7 @@ export async function processCompassUpdate(browserLaunch: () => Promise<Browser>
     const context = await browser.newContext({ locale: "zh-CN", timezoneId: "Asia/Shanghai", viewport: compassBrowserViewport, acceptDownloads: true, storageState: compassPlaywrightState(storageState) });
     diagnosticContext = context;
     await restoreCompassBrowserState(context, storageState);
-    const entry = await context.newPage(); await configureCompassPage(entry);
+    const entry = await context.newPage(); await configureCompassPage(entry, { blockHeavyAssets: true });
     diagnosticPage = entry;
     const page = await openCompassReports(entry, signal);
     diagnosticPage = page;

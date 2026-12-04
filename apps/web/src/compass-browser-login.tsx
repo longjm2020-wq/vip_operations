@@ -35,7 +35,7 @@ export function CompassBrowserLogin({
       (await api(endpoint + "/browser-login/" + loginId)).data,
     refetchInterval: (query) =>
       compassBrowserLoginActive.includes(query.state.data?.status || "")
-        ? 2000
+        ? 1000
         : false,
   });
   const view = login.data,

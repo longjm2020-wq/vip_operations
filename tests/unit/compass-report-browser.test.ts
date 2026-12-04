@@ -45,7 +45,7 @@ function reportPage(
   <table>${compassDimensions.map((dimension) => `<tr id="${dimension}"><td>${compassReportTitles[dimension]}</td><td class="range">${options.range ?? `${targetStart} — ${targetEnd}`}</td><td class="state">${options.pending ? "生成中" : "已完成"}</td><td>${options.pending ? "" : `<a download href="/${dimension}.csv">下载</a>`}${options.generate ? `<button onclick="document.querySelector('#${dimension} .range').textContent='${targetStart} — ${targetEnd}'">生成报表</button>` : ""}</td></tr>`).join("")}</table>
   </body></html>`;
 }
-async function fixture(html: string, download = originalCsv, transportFileName?: string) {
+async function fixture(html: string, download: string | Buffer = originalCsv, transportFileName?: string) {
   // Chromium downloads can bypass Playwright routing. These fixtures serve
   // synthetic file bytes locally and never contact a real report endpoint.
   const server = createServer((request, response) => {
@@ -161,7 +161,10 @@ describe("Compass official browser reports", () => {
     }
   }, 25000);
   it("never bypasses an unrecognized modal dialog that intercepts the download click", async () => {
-    const html = `${reportPage()}<div class="el-dialog" role="dialog" style="position:fixed;inset:0;z-index:99;background:white"><h2>未识别弹窗</h2><button>同意并继续</button></div>`;
+    const html = `${reportPage().replace(
+      compassReportTitles.style,
+      `我的报表_${compassReportTitles.style}_20260911-20261010.csv`,
+    )}<div class="el-dialog" role="dialog" style="position:fixed;inset:0;z-index:99;background:white"><h2>未识别弹窗</h2><button>同意并继续</button></div>`;
     const page = await fixture(html);
     await expect(
       downloadCompassReports(page, ["style"], targetStart, targetEnd, () => {}, undefined, { maxWaitMs: 15000 }),
@@ -169,10 +172,16 @@ describe("Compass official browser reports", () => {
   }, 20000);
   it("reuses the visible download-centre table across dimensions without redundant navigation", async () => {
     let navClicks = 0;
-    const html = reportPage().replace(
+    let html = reportPage().replace(
       "<button>下载中心</button>",
       `<button onclick="window.__navClicks=(window.__navClicks||0)+1">下载中心</button>`,
     );
+    for (const dimension of compassDimensions) {
+      html = html.replace(
+        compassReportTitles[dimension],
+        `我的报表_${compassReportTitles[dimension]}_20260911-20261010.csv`,
+      );
+    }
     const page = await fixture(html);
     const files = await downloadCompassReports(page, compassDimensions, targetStart, targetEnd, () => {});
     try {
@@ -182,6 +191,52 @@ describe("Compass official browser reports", () => {
     } finally {
       await cleanupCompassDownloads(files);
     }
+  }, 20000);
+  it("switches to the download centre when the initial self-service report table has no original filenames", async () => {
+    const selfServiceHtml = `<!doctype html><html lang="zh"><body>
+      <link data-dl href="/style.csv">
+      <button>自助报表</button>
+      <a href="https://compass.vip.com/fixture-download-center">下载中心</a>
+      <table>${compassDimensions.map((dimension) => `<tr id="self-${dimension}"><td>${compassReportTitles[dimension]}</td><td>${targetStart} — ${targetEnd}</td><td><button>生成报表</button></td></tr>`).join("")}</table>
+    </body></html>`;
+    const page = await fixture(selfServiceHtml, originalCsv, "transport.data");
+    const dlOrigin = new URL((await page.locator("link[data-dl]").getAttribute("href"))!).origin;
+    const downloadCenterHtml = reportPage()
+      .replaceAll('href="/', `href="${dlOrigin}/`)
+      .replace(
+        compassReportTitles.style,
+        `<span title="我的报表_${compassReportTitles.style}_20260911-20261010.csv">我的报表_按款...</span>`,
+      );
+    await page.context().route("https://compass.vip.com/fixture-download-center", (route) =>
+      route.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: downloadCenterHtml }),
+    );
+    const files = await downloadCompassReports(page, ["style"], targetStart, targetEnd, () => {}, undefined, { maxWaitMs: 8000 });
+    try {
+      expect(files).toHaveLength(1);
+      expect(new URL(page.url()).pathname).toBe("/fixture-download-center");
+      expect(files[0].fileName).toBe(`我的报表_${compassReportTitles.style}_20260911-20261010.csv`);
+      expect(await readFile(files[0].path, "utf8")).toBe(originalCsv);
+    } finally {
+      await cleanupCompassDownloads(files);
+    }
+  }, 20000);
+  it("sniffs valid ZIP xlsx bytes when both transport and row lack an extension, and rejects HTML payloads", async () => {
+    const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+    const zipPage = await fixture(reportPage(), zipBytes, "download-blob");
+    const files = await downloadCompassReports(zipPage, ["style"], targetStart, targetEnd, () => {}, undefined, { maxWaitMs: 8000 });
+    try {
+      expect(files).toHaveLength(1);
+      expect(files[0].fileName).toBe(`${compassReportTitles.style}.xlsx`);
+      expect(files[0].path.endsWith("style.xlsx")).toBe(true);
+      expect(await readFile(files[0].path)).toEqual(zipBytes);
+    } finally {
+      await cleanupCompassDownloads(files);
+    }
+
+    const htmlPage = await fixture(reportPage(), "<!doctype html><html><body>请登录</body></html>", "download-blob");
+    await expect(
+      downloadCompassReports(htmlPage, ["style"], targetStart, targetEnd, () => {}, undefined, { maxWaitMs: 8000 }),
+    ).rejects.toMatchObject({ code: "DOWNLOAD_FAILED", operation: "VALIDATE_FILE" });
   }, 20000);
   it("recognizes the compact date range in the platform's original Excel filename", () => {
     expect(compassVisibleRange("我的报表_按款号（近30天）_20260913-20261012_202610130800.xlsx")).toEqual({ start: "2026-09-13", end: "2026-10-12" });
