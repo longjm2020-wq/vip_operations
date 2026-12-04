@@ -11,13 +11,17 @@ import {
   parseExtensionFrameKey,
 } from "../../packages/contracts/src/browser-extension.js";
 import {
+  BROWSER_EMBED_PREF_EVENT,
   actOnExtensionFrame,
   captureExtensionViewport,
   controlExtensionFrame,
+  getBrowserEmbedPreference,
+  getExtensionInstallOption,
   inspectExtensionFrame,
   isBrowserExtensionDetected,
   openExtensionBrowserTab,
   pingBrowserExtension,
+  setBrowserEmbedPreference,
   subscribeExtensionEvents,
 } from "../../apps/web/src/browser-extension-client.js";
 
@@ -25,12 +29,19 @@ const root = path.resolve(import.meta.dirname, "../..");
 
 function setupExtensionBridgeFixture(version = "1.0.0") {
   const listeners = new Set<(event: MessageEvent) => void>();
+  const customListeners = new Map<string, Set<(event: Event) => void>>();
   const posted: unknown[] = [];
+  const storageMap = new Map<string, string>();
 
   type MockExtensionWindow = {
     location: { origin: string };
+    localStorage: {
+      getItem: (key: string) => string | null;
+      setItem: (key: string, value: string) => void;
+    };
     addEventListener: (type: string, fn: (event: MessageEvent) => void) => void;
     removeEventListener: (type: string, fn: (event: MessageEvent) => void) => void;
+    dispatchEvent: (event: Event) => boolean;
     setTimeout: typeof globalThis.setTimeout;
     clearTimeout: typeof globalThis.clearTimeout;
     postMessage: (data: unknown, targetOrigin: string) => void;
@@ -43,11 +54,30 @@ function setupExtensionBridgeFixture(version = "1.0.0") {
 
   const mockWindow: MockExtensionWindow = {
     location: { origin: "https://vip-web-production.up.railway.app" },
+    localStorage: {
+      getItem: (key: string) => storageMap.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        storageMap.set(key, value);
+      },
+    },
     addEventListener: (type: string, fn: (event: MessageEvent) => void) => {
       if (type === "message") listeners.add(fn);
+      else {
+        let set = customListeners.get(type);
+        if (!set) {
+          set = new Set();
+          customListeners.set(type, set);
+        }
+        set.add(fn as unknown as (event: Event) => void);
+      }
     },
     removeEventListener: (type: string, fn: (event: MessageEvent) => void) => {
       if (type === "message") listeners.delete(fn);
+      else customListeners.get(type)?.delete(fn as unknown as (event: Event) => void);
+    },
+    dispatchEvent: (event: Event) => {
+      customListeners.get(event.type)?.forEach((fn) => fn(event));
+      return true;
     },
     setTimeout: globalThis.setTimeout.bind(globalThis),
     clearTimeout: globalThis.clearTimeout.bind(globalThis),
@@ -215,6 +245,15 @@ describe("browser extension protocol and package", () => {
     expect(archive.file("bridge-host.js")).toBeTruthy();
     expect(archive.file("bridge-frame.js")).toBeTruthy();
     expect(archive.file("rules.json")).toBeTruthy();
+    expect(archive.file("STORE_SUBMISSION.md")).toBeNull();
+
+    const privacyStat = await fs.stat(
+      path.join(
+        root,
+        "apps/web/public/downloads/browser-extension-privacy.html",
+      ),
+    );
+    expect(privacyStat.size).toBeGreaterThan(500);
   });
 });
 
@@ -331,5 +370,67 @@ describe("browser extension web client bridge", () => {
     expect(states).toHaveLength(1);
     expect(opened).toEqual([{ frameKey: "ext-1", url: "https://github.com/" }]);
     unsub();
+  });
+
+  it("persists per-user embed toggle preference and resolves store install options", () => {
+    const f = setupExtensionBridgeFixture("1.0.0");
+    let eventCount = 0;
+    f.mockWindow.addEventListener(BROWSER_EMBED_PREF_EVENT, () => {
+      eventCount += 1;
+    });
+
+    expect(getBrowserEmbedPreference("u1")).toBe(true);
+    setBrowserEmbedPreference(false, "u1");
+    expect(getBrowserEmbedPreference("u1")).toBe(false);
+    expect(getBrowserEmbedPreference("u2")).toBe(true);
+    expect(eventCount).toBe(1);
+
+    expect(
+      getExtensionInstallOption({
+        userAgent: "Mozilla/5.0 Edg/131.0.0.0",
+        edgeStoreUrl: "https://microsoftedge.microsoft.com/addons/detail/abc",
+        chromeStoreUrl: "https://chromewebstore.google.com/detail/xyz",
+      }),
+    ).toEqual({
+      href: "https://microsoftedge.microsoft.com/addons/detail/abc",
+      label: "前往 Edge 商店一键添加",
+      isStore: true,
+      storeName: "Edge",
+    });
+
+    expect(
+      getExtensionInstallOption({
+        userAgent: "Mozilla/5.0 Chrome/131.0.0.0",
+        edgeStoreUrl: "https://microsoftedge.microsoft.com/addons/detail/abc",
+        chromeStoreUrl: "https://chromewebstore.google.com/detail/xyz",
+      }),
+    ).toEqual({
+      href: "https://chromewebstore.google.com/detail/xyz",
+      label: "前往 Chrome 商店一键添加",
+      isStore: true,
+      storeName: "Chrome",
+    });
+
+    expect(
+      getExtensionInstallOption({
+        userAgent: "Mozilla/5.0 Chrome/131.0.0.0",
+        edgeStoreUrl: "https://microsoftedge.microsoft.com/addons/detail/abc",
+      }),
+    ).toEqual({
+      href: "https://microsoftedge.microsoft.com/addons/detail/abc",
+      label: "前往 Edge 商店一键添加",
+      isStore: true,
+      storeName: "Edge",
+    });
+
+    expect(
+      getExtensionInstallOption({
+        userAgent: "Mozilla/5.0 Chrome/131.0.0.0",
+      }),
+    ).toEqual({
+      href: "/downloads/xuti-browser-extension.zip",
+      label: "下载 Chrome / Edge 扩展包",
+      isStore: false,
+    });
   });
 });

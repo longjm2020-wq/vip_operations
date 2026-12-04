@@ -46,8 +46,10 @@ import { api } from "./api";
 import { openAssistantWebsite } from "./assistant-open-website";
 import {
   controlExtensionFrame,
+  getExtensionInstallOption,
   openExtensionBrowserTab,
   subscribeExtensionEvents,
+  useBrowserEmbedPreference,
   useBrowserExtension,
 } from "./browser-extension-client";
 import {
@@ -340,13 +342,16 @@ function LocalBrowserAddress({
   choose,
   disabled,
   actions,
+  embedEnabled = true,
 }: {
   native: boolean;
   choose?: () => void;
   disabled: boolean;
   actions: ReactNode;
+  embedEnabled?: boolean;
 }) {
   const embeddedNative = canEmbedLocalBrowser();
+  const installOption = getExtensionInstallOption();
   const [address, setAddress] = useState("");
   const [opening, setOpening] = useState(false);
   const [opened, setOpened] = useState<"opened" | "requested">();
@@ -541,18 +546,37 @@ function LocalBrowserAddress({
         <div className="assistant-browser-local-placeholder">
           <div className="assistant-browser-local-card">
             <h4>在工作台内直接内嵌浏览外部网站</h4>
-            <p>
-              安装 XUTI 浏览器扩展即可在当前 Chrome / Edge 右栏直接高速内嵌浏览网页，并为后续网页自动化提供本地桥接；也可使用小序 Windows 桌面端原生内嵌。
-            </p>
-            <ol className="assistant-browser-extension-steps">
-              <li>下载并解压扩展压缩包到固定目录</li>
-              <li>打开 chrome://extensions 或 edge://extensions</li>
-              <li>开启右上角「开发者模式」开关</li>
-              <li>点击「加载已解压的扩展程序」选择目录并刷新页面</li>
-            </ol>
+            {!embedEnabled ? (
+              <p>
+                已在「助理设置 → 对话设置」中关闭框架内嵌，当前改为新标签页打开；如需恢复框架内多标签浏览，请前往设置重新勾选「在工作台右栏内嵌浏览外部网页」。
+              </p>
+            ) : installOption.isStore ? (
+              <p>
+                从官方扩展商店一键添加「XUTI 小序浏览器助手」后刷新页面，即可在当前浏览器右栏直接高速内嵌浏览网页，并支持后续网页自动化；也可使用小序桌面端。
+              </p>
+            ) : (
+              <>
+                <p>
+                  安装 XUTI 浏览器扩展即可在当前 Chrome / Edge 右栏直接高速内嵌浏览网页，并为后续网页自动化提供本地桥接；也可使用小序 Windows 桌面端原生内嵌。
+                </p>
+                <ol className="assistant-browser-extension-steps">
+                  <li>下载并解压扩展压缩包到固定目录</li>
+                  <li>打开 chrome://extensions 或 edge://extensions</li>
+                  <li>开启右上角「开发者模式」开关</li>
+                  <li>点击「加载已解压的扩展程序」选择目录并刷新页面</li>
+                </ol>
+              </>
+            )}
             <div className="assistant-browser-local-card-actions">
-              <Button type="primary" size="small" href="/downloads/xuti-browser-extension.zip">
-                下载 Chrome / Edge 扩展包
+              <Button
+                type="primary"
+                size="small"
+                href={installOption.href}
+                {...(installOption.isStore
+                  ? { target: "_blank", rel: "noopener noreferrer" }
+                  : {})}
+              >
+                {installOption.label}
               </Button>
               <Button size="small" href="/downloads/xuti-desktop.zip">
                 下载小序桌面端
@@ -877,6 +901,7 @@ function ExtensionEmbeddedBrowser({
 
 export function AssistantBrowserPanel({
   open,
+  owner,
   disabled,
   returnToChat,
   expanded,
@@ -906,7 +931,8 @@ export function AssistantBrowserPanel({
   const [fullscreen, setFullscreen] = useState(false);
   const [pageFullscreen, setPageFullscreen] = useState(false);
   const nativeLocal = canOpenLocalBrowser();
-  const extension = useBrowserExtension(!nativeLocal && open);
+  const [browserEmbedEnabled] = useBrowserEmbedPreference(owner);
+  const extension = useBrowserExtension(!nativeLocal && open && browserEmbedEnabled);
   const mounted = useRef(true);
   const embeddedActionRef = useRef<{
     toggleFullscreen: () => Promise<void>;
@@ -1022,7 +1048,7 @@ export function AssistantBrowserPanel({
     >
       <div className="assistant-browser-content">
         {open &&
-          (!nativeLocal && extension.ready && extension.info ? (
+          (!nativeLocal && browserEmbedEnabled && extension.ready && extension.info ? (
             <ExtensionEmbeddedBrowser
               extensionInfo={extension.info}
               actions={windowActions}
@@ -1033,6 +1059,7 @@ export function AssistantBrowserPanel({
               choose={chooseLocal}
               disabled={disabled}
               actions={windowActions}
+              embedEnabled={browserEmbedEnabled}
             />
           ))}
       </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   XUTI_EXTENSION_CHANNEL,
   isValidExtensionAutomationAction,
@@ -13,6 +13,162 @@ import {
 import { assistantWebsiteUrl } from "../../../packages/contracts/src/assistant-web-command.js";
 
 const DEFAULT_TIMEOUT = 10000;
+const EMBED_PREF_KEY_PREFIX = "xuti:browser-embed-enabled:";
+export const BROWSER_EMBED_PREF_EVENT = "xuti-browser-embed-pref-changed";
+
+function embedPrefStorageKey(userId?: string) {
+  return `${EMBED_PREF_KEY_PREFIX}${userId?.trim() || "default"}`;
+}
+
+/** 读取当前账号是否允许在工作台右栏启用浏览器扩展框架内嵌（默认开启）。 */
+export function getBrowserEmbedPreference(userId?: string): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const raw = window.localStorage?.getItem(embedPrefStorageKey(userId));
+    if (raw === "0" || raw === "false") return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+/** 保存当前账号的框架内嵌偏好并通知同页所有组件立即生效。 */
+export function setBrowserEmbedPreference(
+  enabled: boolean,
+  userId?: string,
+): void {
+  if (typeof window === "undefined") return;
+  const key = embedPrefStorageKey(userId);
+  try {
+    window.localStorage?.setItem(key, enabled ? "1" : "0");
+  } catch {
+    // 隐私模式或禁用存储时仍通过事件维持当前页状态
+  }
+  window.dispatchEvent(
+    new CustomEvent(BROWSER_EMBED_PREF_EVENT, {
+      detail: { userId: userId?.trim() || "default", enabled },
+    }),
+  );
+}
+
+/** React Hook：实时订阅工作台「浏览器内嵌」偏好开关变化。 */
+export function useBrowserEmbedPreference(
+  userId?: string,
+): [boolean, (enabled: boolean) => void] {
+  const [enabled, setEnabled] = useState<boolean>(() =>
+    getBrowserEmbedPreference(userId),
+  );
+
+  useEffect(() => {
+    setEnabled(getBrowserEmbedPreference(userId));
+    if (typeof window === "undefined") return;
+    const targetKey = embedPrefStorageKey(userId);
+    const onCustom = () => setEnabled(getBrowserEmbedPreference(userId));
+    const onStorage = (event: StorageEvent) => {
+      if (!event.key || event.key === targetKey) {
+        setEnabled(getBrowserEmbedPreference(userId));
+      }
+    };
+    window.addEventListener(BROWSER_EMBED_PREF_EVENT, onCustom);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(BROWSER_EMBED_PREF_EVENT, onCustom);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, [userId]);
+
+  const update = useCallback(
+    (next: boolean) => {
+      setEnabled(next);
+      setBrowserEmbedPreference(next, userId);
+    },
+    [userId],
+  );
+
+  return [enabled, update];
+}
+
+export type ExtensionInstallOption = {
+  href: string;
+  label: string;
+  isStore: boolean;
+  storeName?: "Edge" | "Chrome";
+};
+
+function validHttpsStoreUrl(raw?: string): string | undefined {
+  const value = raw?.trim();
+  if (!value) return undefined;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
+      return parsed.href;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/** 解析当前浏览器的扩展安装入口：已配商店链接优先一键商店安装，未配置则回退站内 ZIP 安装包。 */
+export function getExtensionInstallOption(options?: {
+  userAgent?: string;
+  edgeStoreUrl?: string;
+  chromeStoreUrl?: string;
+}): ExtensionInstallOption {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const ua =
+    options?.userAgent ??
+    (typeof navigator !== "undefined" ? navigator.userAgent : "");
+  const isEdge = /\bEdg\//.test(ua);
+  const edgeUrl = validHttpsStoreUrl(
+    options?.edgeStoreUrl ?? env?.VITE_EDGE_EXTENSION_STORE_URL,
+  );
+  const chromeUrl = validHttpsStoreUrl(
+    options?.chromeStoreUrl ?? env?.VITE_CHROME_EXTENSION_STORE_URL,
+  );
+
+  if (isEdge) {
+    if (edgeUrl) {
+      return {
+        href: edgeUrl,
+        label: "前往 Edge 商店一键添加",
+        isStore: true,
+        storeName: "Edge",
+      };
+    }
+    if (chromeUrl) {
+      return {
+        href: chromeUrl,
+        label: "前往 Chrome 商店一键添加",
+        isStore: true,
+        storeName: "Chrome",
+      };
+    }
+  } else {
+    if (chromeUrl) {
+      return {
+        href: chromeUrl,
+        label: "前往 Chrome 商店一键添加",
+        isStore: true,
+        storeName: "Chrome",
+      };
+    }
+    if (edgeUrl) {
+      return {
+        href: edgeUrl,
+        label: "前往 Edge 商店一键添加",
+        isStore: true,
+        storeName: "Edge",
+      };
+    }
+  }
+
+  return {
+    href: "/downloads/xuti-browser-extension.zip",
+    label: "下载 Chrome / Edge 扩展包",
+    isStore: false,
+  };
+}
 
 /** 检查页面 DOM 标记，判断浏览器是否已注入 XUTI 小序浏览器助手扩展。 */
 export function isBrowserExtensionDetected(): boolean {

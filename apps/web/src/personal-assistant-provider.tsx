@@ -121,6 +121,11 @@ import {
   isActiveBrowserTask,
 } from "./assistant-browser-panel";
 import type { BrowserState } from "../../../packages/contracts/src/assistant-browser";
+import {
+  getExtensionInstallOption,
+  useBrowserEmbedPreference,
+  useBrowserExtension,
+} from "./browser-extension-client";
 import { desktopClientRequest, isDesktopClient } from "./desktop-client";
 import {
   AssistantDesktopTaskCard,
@@ -1740,6 +1745,12 @@ export function PersonalAssistantProvider({
         ...workspaceMoreTools,
       ];
   const panelGroup = allowed ? assistantToolGroup(panelSection) : panelSection;
+  const [browserEmbedEnabled, setBrowserEmbedEnabled] =
+    useBrowserEmbedPreference(user?.id);
+  const extensionStatus = useBrowserExtension(
+    !nativeDesktop && allowed && panelGroup === "settings",
+  );
+  const extensionInstall = getExtensionInstallOption();
   const switchGroupTab = (key: string) => {
     if (docked) setSection(key as AssistantSection);
     else selectSection(key as AssistantSection);
@@ -1794,6 +1805,39 @@ export function PersonalAssistantProvider({
             ? ` · ${voiceStatus.data.voice}`
             : " · 尚未就绪"}
         </p>
+        <strong>浏览器内嵌</strong>
+        {nativeDesktop ? (
+          <p>
+            当前正在使用小序 Windows 桌面端，已内置原生 60fps 内嵌浏览器，无需安装扩展。
+          </p>
+        ) : (
+          <>
+            <Checkbox
+              checked={browserEmbedEnabled}
+              onChange={(e) => setBrowserEmbedEnabled(e.target.checked)}
+            >
+              在工作台右栏内嵌浏览外部网页
+            </Checkbox>
+            {extensionStatus.ready ? (
+              <p>
+                已连接 XUTI 小序浏览器助手 v{extensionStatus.info?.version}
+                （支持框架内多标签浏览与本地自动化桥接）。关闭后将改为在新标签页打开。
+              </p>
+            ) : (
+              <p>
+                尚未检测到浏览器扩展（受浏览器安全策略限制，需先添加扩展后才能在网页框架内打开外部站点）。{" "}
+                <a
+                  href={extensionInstall.href}
+                  {...(extensionInstall.isStore
+                    ? { target: "_blank", rel: "noopener noreferrer" }
+                    : {})}
+                >
+                  {extensionInstall.label}
+                </a>
+              </p>
+            )}
+          </>
+        )}
       </div>
       <Button style={{ marginTop: 20 }} onClick={() => selectSection("chat")}>
         返回对话

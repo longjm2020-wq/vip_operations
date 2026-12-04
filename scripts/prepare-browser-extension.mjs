@@ -25,6 +25,8 @@ const REQUIRED_FILES = [
   "icons/icon-128.png",
 ];
 
+const EXCLUDED_FILES = new Set(["STORE_SUBMISSION.md", "README.md"]);
+
 async function collectFiles(dir, base = dir) {
   const entries = await fs.readdir(dir, { withFileTypes: true });
   const results = [];
@@ -33,7 +35,10 @@ async function collectFiles(dir, base = dir) {
     if (entry.isDirectory()) {
       results.push(...(await collectFiles(full, base)));
     } else if (entry.isFile()) {
-      results.push(path.relative(base, full).replace(/\\/g, "/"));
+      const rel = path.relative(base, full).replace(/\\/g, "/");
+      if (!EXCLUDED_FILES.has(rel)) {
+        results.push(rel);
+      }
     }
   }
   return results.sort();

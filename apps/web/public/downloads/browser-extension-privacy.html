@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>XUTI 小序浏览器助手 · 隐私政策 / Privacy Policy</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        padding: 40px 20px;
+        background: #0d1017;
+        color: #e6ebf8;
+        font-family: "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        line-height: 1.75;
+      }
+      main {
+        max-width: 780px;
+        margin: 0 auto;
+        padding: 32px;
+        border: 1px solid #22283a;
+        border-radius: 16px;
+        background: #141824;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 22px;
+        color: #ffffff;
+      }
+      h2 {
+        margin: 28px 0 10px;
+        font-size: 16px;
+        color: #93a7ff;
+      }
+      p,
+      li {
+        color: #bcc6e0;
+        font-size: 14px;
+      }
+      .meta {
+        margin-bottom: 24px;
+        font-size: 13px;
+        color: #8490ad;
+      }
+      hr {
+        margin: 32px 0;
+        border: 0;
+        border-top: 1px solid #242b3f;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>XUTI 小序浏览器助手 隐私政策</h1>
+      <div class="meta">生效日期 / Effective Date: 2026-12-04 · 适用版本 / Extension: XUTI 小序浏览器助手</div>
+
+      <h2>1. 适用范围与核心原则</h2>
+      <p>
+        「XUTI 小序浏览器助手」（以下简称“本扩展”）仅用于配合 XUTI 经营管理工作台，为用户提供本机浏览器右栏框架内浏览外部网页、标签导航同步以及经用户主动发起的本地页面辅助操作。
+      </p>
+
+      <h2>2. 我们如何处理数据</h2>
+      <ul>
+        <li><strong>不收集个人隐私数据</strong>：本扩展不收集、不读取、不存储，也不向任何外部服务器上传或出售用户的浏览历史、搜索记录、表单密码、登录凭据或 Cookie。</li>
+        <li><strong>仅在工作台标签页内局部生效</strong>：本扩展使用 <code>declarativeNetRequest</code> 仅针对已授权的 XUTI 工作台所在标签页内的内嵌子框架调整响应头，不会修改您日常访问的其他网站页面或网络请求。</li>
+        <li><strong>本地通信链路</strong>：网址、页面标题与用户主动触发的页面元素交互均仅在您当前浏览器的受管标签页之间通过浏览器内部消息传递，不经由第三方中转服务器。</li>
+        <li><strong>本地偏好存储</strong>：功能开关状态仅保存在浏览器本地存储中，您随时可以在工作台「助理设置 → 对话设置」关闭或直接卸载本扩展。</li>
+      </ul>
+
+      <h2>3. 权限使用说明</h2>
+      <ul>
+        <li><code>declarativeNetRequest</code>：在工作台右栏内嵌外部网页时移除子框架响应头限制。</li>
+        <li><code>tabs</code>：在用户点击“在新标签页打开”兜底时创建浏览器标签页，以及追踪工作台自身标签页生命周期。</li>
+        <li><code>scripting</code> / <code>host_permissions</code>：仅在工作台右栏主动打开的内嵌子框架（<code>window.name</code> 以 <code>xuti-embed-tab:</code> 标识）中同步地址与标题，并响应用户发起的自动化操作。</li>
+        <li><code>storage</code>：仅保存扩展基础运行状态。</li>
+      </ul>
+
+      <hr />
+
+      <h1>Privacy Policy (English)</h1>
+      <h2>1. Scope &amp; Core Commitments</h2>
+      <p>
+        The <strong>XUTI Browser Assistant</strong> extension is designed exclusively for the XUTI workspace to enable multi-tab embedded browsing inside the workspace side panel and user-initiated local DOM automation.
+      </p>
+      <h2>2. Data Collection &amp; Handling</h2>
+      <ul>
+        <li><strong>No Personal Data Collection</strong>: This extension does not collect, store, transmit, or sell user browsing history, passwords, form credentials, cookies, or personally identifiable information to any third party.</li>
+        <li><strong>Workspace-Scoped Execution</strong>: Header modifications via <code>declarativeNetRequest</code> apply solely to sub-frames initiated within active XUTI workspace tabs and never affect unrelated tabs or general browsing.</li>
+        <li><strong>On-Device Messaging</strong>: Frame state updates (URL/title) and user-triggered automation commands are exchanged strictly within the local browser context.</li>
+      </ul>
+      <h2>3. Permission Justifications</h2>
+      <ul>
+        <li><strong>declarativeNetRequest</strong>: Removes framing restriction headers only for sub-frames hosted inside XUTI workspace tabs.</li>
+        <li><strong>tabs</strong>: Opens fallback tabs when requested by the user and cleans up session rules when workspace tabs close.</li>
+        <li><strong>scripting &amp; Host Permissions</strong>: Synchronizes navigation state and executes user-initiated DOM actions exclusively within managed frames marked with <code>xuti-embed-tab:</code>.</li>
+        <li><strong>storage</strong>: Persists minimal extension state locally.</li>
+      </ul>
+    </main>
+  </body>
+</html>
