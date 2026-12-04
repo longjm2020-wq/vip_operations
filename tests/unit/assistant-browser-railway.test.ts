@@ -2,7 +2,8 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Sandbox, SandboxCheckpointInfo } from "railway";
 import type { BrowserRun } from "../../apps/api/src/modules/workspace/assistant-browser.js";
@@ -708,5 +709,62 @@ describe("Railway independent browser lifecycle (no real resources)", () => {
     expect(f.release).not.toHaveBeenCalled();
     expect(f.connect).not.toHaveBeenCalled();
     expect(f.write).not.toHaveBeenCalled();
+  });
+  it("bundles the full local runtime dependency closure of the VM entrypoint", async () => {
+    const repoRoot = resolve(process.cwd());
+    const entryJs = "apps/worker/src/assistant-browser-vm-main.js";
+    const visited = new Set<string>();
+    const externalPackages = new Set<string>();
+    const queue = [entryJs];
+
+    while (queue.length) {
+      const relJs = queue.shift()!;
+      if (visited.has(relJs)) continue;
+      visited.add(relJs);
+
+      const relTs = relJs.replace(/\.js$/, ".ts");
+      const fullTs = resolve(repoRoot, relTs);
+      const source = ts.createSourceFile(
+        fullTs,
+        await readFile(fullTs, "utf8"),
+        ts.ScriptTarget.Latest,
+        true,
+      );
+      const specifiers: string[] = [];
+      const visit = (node: ts.Node) => {
+        if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+          const clause = node.importClause;
+          const isTypeOnly =
+            !!clause?.isTypeOnly ||
+            (!!clause?.namedBindings &&
+              ts.isNamedImports(clause.namedBindings) &&
+              clause.namedBindings.elements.length > 0 &&
+              clause.namedBindings.elements.every((el) => el.isTypeOnly));
+          if (!isTypeOnly) specifiers.push(node.moduleSpecifier.text);
+        } else if (
+          ts.isCallExpression(node) &&
+          node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+          node.arguments.length === 1 &&
+          ts.isStringLiteral(node.arguments[0])
+        ) {
+          specifiers.push(node.arguments[0].text);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+
+      for (const spec of specifiers) {
+        if (spec.startsWith(".")) {
+          const targetRel = relative(repoRoot, resolve(dirname(fullTs), spec)).replaceAll("\\", "/");
+          queue.push(targetRel);
+        } else if (!spec.startsWith("node:")) {
+          externalPackages.add(spec);
+        }
+      }
+    }
+
+    const expected = new Set<string>(browserRuntimeFiles);
+    for (const file of visited) expect(expected.has(file)).toBe(true);
+    expect([...externalPackages].sort()).toEqual(["@playwright/test", "zod"]);
   });
 });

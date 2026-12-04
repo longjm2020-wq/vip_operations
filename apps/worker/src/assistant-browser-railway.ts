@@ -76,6 +76,7 @@ export const browserRuntimeFiles = [
   "apps/worker/src/assistant-browser-diagnostics.js",
   "apps/worker/src/assistant-browser-isolation.js",
   "packages/contracts/src/assistant-browser.js",
+  "packages/contracts/src/public-network.js",
 ] as const;
 const runtimeBundleFile = "runtime-bundle.json";
 const runtimePackage = '{"type":"module","private":true}';
