@@ -6,35 +6,31 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Alert,
   App,
-  Badge,
   Button,
-  Card,
-  Collapse,
   Drawer,
   Empty,
   Input,
-  Segmented,
   Select,
   Space,
+  Switch,
   Table,
   Tabs,
   Tag,
   Tooltip,
 } from "antd";
 import {
-  ApiOutlined,
-  ArrowRightOutlined,
   AudioOutlined,
-  BarChartOutlined,
+  DownOutlined,
   EyeOutlined,
   InfoCircleOutlined,
+  LinkOutlined,
   MessageOutlined,
   PictureOutlined,
   ReloadOutlined,
+  RightOutlined,
   SearchOutlined,
   SettingOutlined,
-  SlidersOutlined,
-  ThunderboltOutlined,
+  SyncOutlined,
   VideoCameraOutlined,
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -54,7 +50,7 @@ import { VoiceSettings } from "./assistant-realtime-panel";
 import "./ai-model-management.css";
 
 const count = (n: number | null) =>
-  n === null ? "未知" : n.toLocaleString("zh-CN", { maximumFractionDigits: 0 });
+  n === null ? "—" : n.toLocaleString("zh-CN", { maximumFractionDigits: 0 });
 const money = (n: number) =>
   n.toLocaleString("zh-CN", { maximumSignificantDigits: 10 });
 const time = (date: string | null) =>
@@ -70,15 +66,15 @@ const statusColor: Record<AiManagementRow["status"], string> = {
 };
 
 const statusShortLabel: Record<AiManagementRow["status"], string> = {
-  ready: "已接通",
+  ready: "正常",
   configured: "已配置",
   unconfigured: "未配置",
   disabled: "已关闭",
   unavailable: "需重选",
-  local: "本地运行",
+  local: "本地",
 };
 
-/** 历史已停用、纯本地免配置或已合并重复占位的功能项，默认收进底部折叠区，不干扰主配置视图 */
+/** 历史已停用、纯本地免配置或已合并重复占位的功能项 */
 const ARCHIVED_OR_LOCAL_IDS = new Set<AiFeatureId>([
   "assistant_browser",
   "product_ocr",
@@ -105,7 +101,7 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
   {
     key: "chat",
     title: "对话与分析",
-    desc: "小序互动对话、经营分析、AI 员工、网页检索与意图识别",
+    desc: "小序对话 · 经营分析 · AI 员工 · 检索",
     icon: <MessageOutlined />,
     primaryId: "assistant_chat",
     featureIds: [
@@ -123,7 +119,7 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
   {
     key: "vision",
     title: "识图与多模态",
-    desc: "电脑识屏、商品标题与标准适配、AIGC 视觉分镜、语音听写",
+    desc: "电脑识屏 · 商品标题与标准 · 视觉分镜 · 听写",
     icon: <EyeOutlined />,
     primaryId: "product_titles",
     featureIds: [
@@ -140,7 +136,7 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
   {
     key: "image",
     title: "图像生成",
-    desc: "小序图像创作与 AIGC 商品图、视频关键帧",
+    desc: "小序图像创作 · AIGC 商品图与关键帧",
     icon: <PictureOutlined />,
     primaryId: "assistant_image",
     featureIds: ["assistant_image", "aigc_image"],
@@ -151,18 +147,18 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
   {
     key: "video",
     title: "视频生成",
-    desc: "AIGC 智能成片与服装口播视频生成",
+    desc: "AIGC 智能成片 · 服装口播视频",
     icon: <VideoCameraOutlined />,
     primaryId: "aigc_video",
     featureIds: ["aigc_video"],
     provider: "sanbao",
-    providerLabel: "AgentAI / 三宝连接",
+    providerLabel: "AgentAI / 三宝",
     kind: "select",
   },
   {
     key: "voice",
-    title: "语音通话与配音",
-    desc: "小序实时语音通话、分段朗读与百炼音色复刻配音",
+    title: "语音与配音",
+    desc: "小序实时通话 · 分段朗读 · 百炼复刻配音",
     icon: <AudioOutlined />,
     primaryId: "voice_realtime",
     featureIds: [
@@ -172,7 +168,7 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
       "commerce_bailian_voice_enrollment",
     ],
     provider: "voice",
-    providerLabel: "语音与配音连接",
+    providerLabel: "语音连接",
     kind: "voice",
   },
 ];
@@ -202,11 +198,11 @@ function VoiceConnectionsHub({ saved }: { saved: () => void }) {
   return (
     <div className="ai-mgmt-voice-hub">
       <div className="ai-mgmt-subblock">
-        <h4>实时语音通话（小序语音对话）</h4>
+        <h4>实时语音通话</h4>
         <RealtimeVoiceSettings query={realtime} />
       </div>
       <div className="ai-mgmt-subblock">
-        <h4>分段朗读与音频转写（百炼 + Runware）</h4>
+        <h4>分段朗读与音频转写</h4>
         <QueryState error={audio.error} reload={() => audio.refetch()} />
         {audio.data && (
           <VoiceSettings
@@ -237,11 +233,6 @@ export function AiModelManagementPage({
   const paramTab = params.get("tab");
   const paramProvider = params.get("provider");
 
-  const initialTab: MainTab = audioEntry
-    ? "connections"
-    : paramTab === "connections" || paramTab === "usage"
-      ? paramTab
-      : "models";
   const validProviders: ProviderKey[] = [
     "runware",
     "smart",
@@ -250,6 +241,11 @@ export function AiModelManagementPage({
     "voice",
     "aigc",
   ];
+  const initialTab: MainTab = audioEntry
+    ? "connections"
+    : paramTab === "connections" || paramTab === "usage"
+      ? paramTab
+      : "models";
   const initialProvider: ProviderKey = audioEntry
     ? "agentai"
     : paramProvider && (validProviders as string[]).includes(paramProvider)
@@ -261,7 +257,9 @@ export function AiModelManagementPage({
     useState<ProviderKey>(initialProvider);
   const [days, setDays] = useState(30);
   const [search, setSearch] = useState("");
-  const [group, setGroup] = useState("全部");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+  const [showZeroUsage, setShowZeroUsage] = useState(false);
   const [busy, setBusy] = useState<string>();
   const [detail, setDetail] = useState<DetailState>();
 
@@ -271,7 +269,11 @@ export function AiModelManagementPage({
       setActiveProvider("agentai");
       return;
     }
-    if (paramTab === "models" || paramTab === "connections" || paramTab === "usage") {
+    if (
+      paramTab === "models" ||
+      paramTab === "connections" ||
+      paramTab === "usage"
+    ) {
       setActiveTab(paramTab);
     }
     if (paramProvider && (validProviders as string[]).includes(paramProvider)) {
@@ -381,7 +383,7 @@ export function AiModelManagementPage({
         })),
       ];
       if (!sources.length) {
-        message.warning("尚未启用任何模型连接或中转站，请先在「API 连接与智选」中接入");
+        message.warning("请先在「API 连接」中启用至少一个渠道");
         return;
       }
       const okSources = sources.filter((s) => s.ok).length;
@@ -393,18 +395,16 @@ export function AiModelManagementPage({
         0,
       );
       if (failed.length && !okSources) {
-        message.error(`模型目录同步失败：${failed.join("；")}`);
+        message.error(`目录同步失败：${failed.join("；")}`);
         return;
       }
       if (failed.length) {
         message.warning(
-          `已同步 ${okSources}/${sources.length} 个来源（共 ${totalModels} 个模型），部分失败：${failed.join("；")}`,
+          `已同步 ${okSources}/${sources.length} 个来源（${totalModels} 个模型），部分失败：${failed.join("；")}`,
         );
         return;
       }
-      message.success(
-        `已更新全部 ${okSources} 个已启用来源的目录（共 ${totalModels} 个模型）`,
-      );
+      message.success(`已同步 ${okSources} 个渠道，共 ${totalModels} 个模型`);
     } catch (e) {
       message.error((e as Error).message);
     } finally {
@@ -422,11 +422,6 @@ export function AiModelManagementPage({
     () => all.filter((row) => !ARCHIVED_OR_LOCAL_IDS.has(row.id)),
     [all],
   );
-  const archivedFeatures = useMemo(
-    () => all.filter((row) => ARCHIVED_OR_LOCAL_IDS.has(row.id)),
-    [all],
-  );
-
   const canAigc =
     user.permissions.includes("aigc.manage") &&
     user.permissions.includes("aigc.use");
@@ -441,9 +436,7 @@ export function AiModelManagementPage({
         revision: row.revision,
       });
       await refresh();
-      message.success(
-        `${row.name} 已更新${row.group === "AIGC" ? "（约 10 秒内生效）" : ""}`,
-      );
+      message.success(`${row.name} 已更新`);
     } catch (e) {
       message.error((e as Error).message);
       await refresh();
@@ -452,7 +445,10 @@ export function AiModelManagementPage({
     }
   };
 
-  const changeScenarioBatch = async (scenario: UnifiedScenario, model: string) => {
+  const changeScenarioBatch = async (
+    scenario: UnifiedScenario,
+    model: string,
+  ) => {
     const selectableIds = scenario.featureIds.filter((id) => {
       const row = rowById.get(id);
       return row && row.mode === "select" && (row.group !== "AIGC" || canAigc);
@@ -470,15 +466,11 @@ export function AiModelManagementPage({
         skipped: { feature: string; reason: string }[];
       };
       await refresh();
-      if (res.skipped.length) {
-        message.success(
-          `「${scenario.title}」已统一更新 ${res.updated.length} 项功能（${res.skipped.length} 项因能力限制保持原配置）`,
-        );
-      } else {
-        message.success(
-          `「${scenario.title}」全部 ${res.updated.length} 项功能已统一切换完成`,
-        );
-      }
+      message.success(
+        res.skipped.length
+          ? `「${scenario.title}」已更新 ${res.updated.length} 项（${res.skipped.length} 项保持原配置）`
+          : `「${scenario.title}」已统一切换完成`,
+      );
     } catch (e) {
       message.error((e as Error).message);
       await refresh();
@@ -488,40 +480,27 @@ export function AiModelManagementPage({
   };
 
   const configureRow = (row: AiManagementRow) => {
-    if (row.mode === "voice") {
-      navigateTab("connections", "voice");
-    } else if (row.mode === "agentai") {
-      navigateTab("connections", "agentai");
-    } else if (row.group === "AIGC") {
-      navigateTab("connections", "aigc");
-    } else {
-      navigateTab("connections", "runware");
-    }
+    if (row.mode === "voice") navigateTab("connections", "voice");
+    else if (row.mode === "agentai") navigateTab("connections", "agentai");
+    else if (row.group === "AIGC") navigateTab("connections", "aigc");
+    else navigateTab("connections", "runware");
   };
 
-  const readyCount = activeFeatures.filter(
-    (r) => r.status === "ready" || r.status === "configured",
-  ).length;
-  const issueFeatures = activeFeatures.filter((r) =>
-    ["unavailable", "unconfigured", "disabled"].includes(r.status),
-  );
-  const unavailableFeatures = activeFeatures.filter(
+  const unavailableCount = activeFeatures.filter(
     (r) => r.status === "unavailable",
-  );
+  ).length;
 
   const filteredFeatures = useMemo(() => {
+    const base = showArchived ? all : activeFeatures;
     const keyword = search.trim().toLowerCase();
-    return activeFeatures.filter(
-      (row) =>
-        (group === "全部" || row.group === group) &&
-        (!keyword ||
-          `${row.name} ${row.model} ${row.source} ${row.group}`
-            .toLowerCase()
-            .includes(keyword)),
+    if (!keyword) return base;
+    return base.filter((row) =>
+      `${row.name} ${row.model} ${row.source} ${row.group}`
+        .toLowerCase()
+        .includes(keyword),
     );
-  }, [activeFeatures, group, search]);
+  }, [all, activeFeatures, showArchived, search]);
 
-  // 用量汇总统计
   const usageSummary = useMemo(() => {
     let requests = 0;
     let succeeded = 0;
@@ -541,79 +520,52 @@ export function AiModelManagementPage({
     }));
     const successRate =
       requests > 0 ? `${((succeeded / requests) * 100).toFixed(1)}%` : "—";
-    return { requests, succeeded, successRate, totalTokens, amounts };
+    return { requests, successRate, totalTokens, amounts };
   }, [all]);
 
-  const usageRows = useMemo(
-    () =>
-      [...all].sort(
-        (a, b) =>
-          (b.usage.totalTokens ?? 0) - (a.usage.totalTokens ?? 0) ||
-          b.usage.requests - a.usage.requests,
-      ),
-    [all],
-  );
+  const usageRows = useMemo(() => {
+    const list = showZeroUsage
+      ? all
+      : all.filter(
+          (r) =>
+            r.usage.requests > 0 ||
+            (r.usage.totalTokens ?? 0) > 0 ||
+            r.usage.amounts.length > 0,
+        );
+    return [...list].sort(
+      (a, b) =>
+        (b.usage.totalTokens ?? 0) - (a.usage.totalTokens ?? 0) ||
+        b.usage.requests - a.usage.requests,
+    );
+  }, [all, showZeroUsage]);
 
   const providerNavItems: {
     key: ProviderKey;
     label: string;
-    desc: string;
-    status: "ok" | "warn" | "idle";
+    dot: "ok" | "warn" | "idle";
   }[] = useMemo(() => {
-    const chatRow = rowById.get("assistant_chat");
-    const imgRow = rowById.get("assistant_image");
-    const videoRow = rowById.get("aigc_video");
-    const voiceRow = rowById.get("voice_realtime");
-    const bailianSpeech = rowById.get("commerce_bailian_speech");
-    const statusOf = (row?: AiManagementRow): "ok" | "warn" | "idle" =>
-      !row
-        ? "idle"
-        : row.status === "ready" || row.status === "configured"
-          ? "ok"
-          : row.status === "unavailable"
-            ? "warn"
-            : "idle";
+    const dotOf = (id: AiFeatureId): "ok" | "warn" | "idle" => {
+      const row = rowById.get(id);
+      if (!row) return "idle";
+      if (row.status === "ready" || row.status === "configured") return "ok";
+      if (row.status === "unavailable") return "warn";
+      return "idle";
+    };
     return [
-      {
-        key: "runware",
-        label: "Runware 连接",
-        desc: "对话、分析、识图主力线路",
-        status: statusOf(chatRow),
-      },
-      {
-        key: "smart",
-        label: "算力中转站与智选",
-        desc: "自定义中转站与多模型测速优选",
-        status: "idle",
-      },
-      {
-        key: "agentai",
-        label: "AgentAI 连接",
-        desc: "图像生成与视频生成目录",
-        status: statusOf(imgRow),
-      },
-      {
-        key: "sanbao",
-        label: "三宝影像工坊",
-        desc: "真人视频生成线路",
-        status: statusOf(videoRow),
-      },
-      {
-        key: "voice",
-        label: "小序语音连接",
-        desc: "实时通话与分段朗读",
-        status: statusOf(voiceRow),
-      },
+      { key: "runware", label: "Runware", dot: dotOf("assistant_chat") },
+      { key: "smart", label: "中转站与智选", dot: "idle" },
+      { key: "agentai", label: "AgentAI", dot: dotOf("assistant_image") },
+      { key: "sanbao", label: "三宝影像", dot: dotOf("aigc_video") },
+      { key: "voice", label: "小序语音", dot: dotOf("voice_realtime") },
       {
         key: "aigc",
-        label: "AIGC 扩展服务",
-        desc: "百炼复刻配音、对口型、数字人",
-        status: statusOf(bailianSpeech),
+        label: "AIGC 扩展",
+        dot: dotOf("commerce_bailian_speech"),
       },
     ];
   }, [rowById]);
 
-  const renderUnifiedCard = (scenario: UnifiedScenario) => {
+  const renderScenarioRow = (scenario: UnifiedScenario) => {
     const rows = scenario.featureIds
       .map((id) => rowById.get(id))
       .filter((r): r is AiManagementRow => Boolean(r));
@@ -623,62 +575,38 @@ export function AiModelManagementPage({
     const allUnconfigured =
       rows.length > 0 &&
       rows.every((r) => ["unconfigured", "disabled"].includes(r.status));
-    const badgeStatus: "error" | "success" | "warning" | "default" =
-      hasUnavailable
-        ? "error"
-        : hasReady
-          ? "success"
-          : allUnconfigured
-            ? "default"
-            : "warning";
-    const badgeText = hasUnavailable
-      ? "存在失效配置"
+    const dotClass = hasUnavailable
+      ? "is-error"
       : hasReady
-        ? "已接通"
+        ? "is-ok"
         : allUnconfigured
-          ? "待配置连接"
-          : "已配置";
+          ? "is-idle"
+          : "is-warn";
 
     if (scenario.kind === "voice") {
       const rt = rowById.get("voice_realtime");
-      const tts = rowById.get("commerce_bailian_speech");
       return (
-        <div key={scenario.key} className="ai-mgmt-scenario-card">
-          <div className="ai-mgmt-scenario-head">
-            <span className="ai-mgmt-scenario-icon">{scenario.icon}</span>
-            <div className="ai-mgmt-scenario-title">
-              <strong>{scenario.title}</strong>
-              <span>{scenario.desc}</span>
-            </div>
-            <Badge status={badgeStatus} text={badgeText} />
-          </div>
-          <div className="ai-mgmt-voice-summary">
-            <div>
-              <span className="ai-mgmt-kv-label">实时通话</span>
-              <code>{rt?.model || "未配置"}</code>
-            </div>
-            <div>
-              <span className="ai-mgmt-kv-label">口播配音</span>
-              <code>{tts?.model || "未配置"}</code>
+        <div key={scenario.key} className="ai-clean-row">
+          <div className="ai-clean-row-left">
+            <span className="ai-clean-icon">{scenario.icon}</span>
+            <div className="ai-clean-meta">
+              <div className="ai-clean-title">
+                <strong>{scenario.title}</strong>
+                <span className={`ai-clean-dot ${dotClass}`} />
+              </div>
+              <span className="ai-clean-desc">{scenario.desc}</span>
             </div>
           </div>
-          <div className="ai-mgmt-scenario-foot">
+          <div className="ai-clean-row-right">
+            <span className="ai-clean-voice-val">
+              {rt?.model || "未配置"}
+            </span>
             <Button
-              size="small"
-              type="link"
+              size="middle"
               onClick={() => navigateTab("connections", "voice")}
             >
-              配置实时通话与朗读 <ArrowRightOutlined />
+              配置语音
             </Button>
-            {canAigc && (
-              <Button
-                size="small"
-                type="link"
-                onClick={() => navigateTab("connections", "aigc")}
-              >
-                百炼配音连接
-              </Button>
-            )}
           </div>
         </div>
       );
@@ -698,33 +626,44 @@ export function AiModelManagementPage({
       unifiedSelection !== "" &&
       !choices.some((c) => c.value === unifiedSelection);
     const selectDisabled =
-      !!busy ||
-      !selectableRows.length ||
-      (scenario.key === "video" && !canAigc);
+      !!busy || !selectableRows.length || (scenario.key === "video" && !canAigc);
 
     return (
       <div
         key={scenario.key}
-        className={`ai-mgmt-scenario-card${hasUnavailable ? " is-alert" : ""}`}
+        className={`ai-clean-row${hasUnavailable ? " is-alert" : ""}`}
       >
-        <div className="ai-mgmt-scenario-head">
-          <span className="ai-mgmt-scenario-icon">{scenario.icon}</span>
-          <div className="ai-mgmt-scenario-title">
-            <strong>{scenario.title}</strong>
-            <span>{scenario.desc}</span>
+        <div className="ai-clean-row-left">
+          <span className="ai-clean-icon">{scenario.icon}</span>
+          <div className="ai-clean-meta">
+            <div className="ai-clean-title">
+              <strong>{scenario.title}</strong>
+              <span
+                className={`ai-clean-dot ${dotClass}`}
+                title={
+                  hasUnavailable
+                    ? "部分配置已失效，请重新选择"
+                    : hasReady
+                      ? "已接通"
+                      : allUnconfigured
+                        ? "待配置连接"
+                        : "已配置"
+                }
+              />
+            </div>
+            <span className="ai-clean-desc">{scenario.desc}</span>
           </div>
-          <Badge status={badgeStatus} text={badgeText} />
         </div>
-        <div className="ai-mgmt-scenario-control">
+        <div className="ai-clean-row-right">
           <Select
-            style={{ width: "100%" }}
+            className="ai-clean-select"
             aria-label={`${scenario.title}默认模型`}
             value={isBrokenSelection ? undefined : unifiedSelection}
             placeholder={
               isBrokenSelection
-                ? "原模型已失效，请重新选择统一模型"
+                ? "原模型已失效，请重选"
                 : distinctSelections.size > 1
-                  ? `已按功能自定义（${selectableRows.length} 项，选择可一键统一）`
+                  ? "已按功能自定义（选择可统一）"
                   : "选择默认模型"
             }
             loading={busy === `scenario:${scenario.key}`}
@@ -739,23 +678,15 @@ export function AiModelManagementPage({
               disabled: !choice.available,
             }))}
           />
-          {primary?.model && (
-            <div className="ai-mgmt-scenario-current">
-              当前生效：<code>{primary.model}</code>
-            </div>
-          )}
-        </div>
-        <div className="ai-mgmt-scenario-foot">
-          <span className="ai-mgmt-scenario-count">
-            同步覆盖 {rows.length} 项功能
-          </span>
-          <Button
-            size="small"
-            type="link"
-            onClick={() => navigateTab("connections", scenario.provider)}
-          >
-            {scenario.providerLabel} <ArrowRightOutlined />
-          </Button>
+          <Tooltip title={`管理 ${scenario.providerLabel}`}>
+            <Button
+              type="text"
+              className="ai-clean-link-btn"
+              icon={<LinkOutlined />}
+              aria-label={`配置${scenario.providerLabel}`}
+              onClick={() => navigateTab("connections", scenario.provider)}
+            />
+          </Tooltip>
         </div>
       </div>
     );
@@ -767,52 +698,51 @@ export function AiModelManagementPage({
         (choice) => choice.value === row.selection,
       );
       return (
-        <div className="ai-mgmt-inline-model">
-          <Select
-            size="middle"
-            style={{ width: "100%" }}
-            aria-label={`${row.name}的默认模型`}
-            value={row.selection}
-            loading={busy === row.id}
-            disabled={!!busy || (row.group === "AIGC" && !canAigc)}
-            showSearch
-            optionFilterProp="label"
-            onChange={(model) => void changeSingle(row, model)}
-            options={[
-              ...(missingChoice
-                ? [
-                    {
-                      value: row.selection,
-                      label: `${row.model}（当前配置已失效）`,
-                      disabled: true,
-                    },
-                  ]
-                : []),
-              ...row.choices.map((choice) => ({
-                value: choice.value,
-                label:
-                  choice.label + (choice.available ? "" : " · 未配置密钥"),
-                disabled: !choice.available,
-              })),
-            ]}
-          />
-        </div>
+        <Select
+          size="small"
+          style={{ width: "100%", maxWidth: 300 }}
+          aria-label={`${row.name}的默认模型`}
+          value={row.selection}
+          loading={busy === row.id}
+          disabled={!!busy || (row.group === "AIGC" && !canAigc)}
+          showSearch
+          optionFilterProp="label"
+          onChange={(model) => void changeSingle(row, model)}
+          options={[
+            ...(missingChoice
+              ? [
+                  {
+                    value: row.selection,
+                    label: `${row.model}（已失效）`,
+                    disabled: true,
+                  },
+                ]
+              : []),
+            ...row.choices.map((choice) => ({
+              value: choice.value,
+              label: choice.label + (choice.available ? "" : " · 未配置密钥"),
+              disabled: !choice.available,
+            })),
+          ]}
+        />
       );
     }
     if (row.mode === "fixed") {
-      return <span className="secondary">本地 / 浏览器内置，无需 API</span>;
+      return <span className="ai-clean-muted">本地运行</span>;
     }
     return (
-      <div className="ai-mgmt-inline-action">
-        <code>{row.model}</code>
+      <Space size={8}>
+        <span className="ai-clean-muted">{row.model}</span>
         <Button
           size="small"
+          type="link"
+          style={{ padding: 0 }}
           onClick={() => configureRow(row)}
           disabled={row.mode === "aigc" && !canAigc}
         >
-          去配置连接
+          配置
         </Button>
-      </div>
+      </Space>
     );
   };
 
@@ -820,32 +750,25 @@ export function AiModelManagementPage({
     <div className="ai-management">
       <Header
         title="AI 模型管理"
-        subtitle="全站模型分配、API 连接与用量统一配置中心"
+        subtitle="全站模型与 API 连接"
         extra={
-          <Space size={8} wrap>
+          <Space size={8}>
             <Button
-              type="primary"
-              icon={<ThunderboltOutlined />}
-              onClick={() => navigateTab("connections", "smart")}
-            >
-              智选与连接配置
-            </Button>
-            <Button
-              icon={<ReloadOutlined />}
+              icon={<SyncOutlined spin={busy === "__sync_all__"} />}
               loading={busy === "__sync_all__"}
               disabled={!!busy}
               onClick={() => void syncAllModels()}
             >
-              一键更新全部模型
+              同步目录
             </Button>
-            <Button
-              icon={<ReloadOutlined />}
-              aria-label="刷新模型管理"
-              loading={q.isFetching}
-              onClick={() => q.refetch()}
-            >
-              刷新
-            </Button>
+            <Tooltip title="刷新">
+              <Button
+                icon={<ReloadOutlined />}
+                aria-label="刷新模型管理"
+                loading={q.isFetching}
+                onClick={() => q.refetch()}
+              />
+            </Tooltip>
           </Space>
         }
       />
@@ -855,206 +778,127 @@ export function AiModelManagementPage({
         className="ai-mgmt-main-tabs"
         activeKey={activeTab}
         onChange={(key) => navigateTab(key as MainTab)}
-        tabBarExtraContent={
-          <div className="ai-mgmt-top-pills">
-            <Tag color="green">正常 {readyCount}</Tag>
-            {issueFeatures.length > 0 && (
-              <Tag color={unavailableFeatures.length > 0 ? "red" : "gold"}>
-                待处理 {issueFeatures.length}
-              </Tag>
-            )}
-          </div>
-        }
         items={[
           {
             key: "models",
-            label: (
-              <span>
-                <SlidersOutlined /> 模型分配
-              </span>
-            ),
+            label: "模型配置",
             children: (
-              <div className="ai-mgmt-section-stack">
-                {unavailableFeatures.length > 0 && (
+              <div className="ai-clean-container">
+                {unavailableCount > 0 && (
                   <Alert
                     type="error"
                     showIcon
-                    title={`发现 ${unavailableFeatures.length} 项功能的模型配置已失效（原渠道已下线）`}
-                    description="在下方「全站统一默认模型」中重新选择一次模型，即可一键覆盖并修复对应场景的全部功能。"
+                    title={`${unavailableCount} 项功能的模型配置已失效，在下方重新选择即可一键修复`}
                   />
                 )}
 
-                <section className="ai-mgmt-block">
-                  <div className="ai-mgmt-block-header">
-                    <div>
-                      <h3>全站统一默认模型</h3>
-                      <p>
-                        按能力场景一键配置，修改后自动同步到该场景下的所有关联功能，无需逐条重复设置
-                      </p>
-                    </div>
-                  </div>
-                  <div className="ai-mgmt-scenario-grid">
-                    {UNIFIED_SCENARIOS.map(renderUnifiedCard)}
-                  </div>
-                </section>
+                <div className="ai-clean-panel">
+                  {UNIFIED_SCENARIOS.map(renderScenarioRow)}
+                </div>
 
-                <section className="ai-mgmt-block">
-                  <Card className="ai-management-card">
-                    <div className="ai-mgmt-table-header">
-                      <div>
-                        <h3>按功能微调（高级）</h3>
-                        <p>
-                          仅在某个具体功能需要独立指定不同模型时调整；日常使用上方统一配置即可
-                        </p>
-                      </div>
-                      <div className="ai-mgmt-table-filters">
+                <div className="ai-clean-advanced">
+                  <button
+                    type="button"
+                    className="ai-clean-advanced-toggle"
+                    onClick={() => setAdvancedOpen((v) => !v)}
+                    aria-expanded={advancedOpen}
+                  >
+                    {advancedOpen ? <DownOutlined /> : <RightOutlined />}
+                    <span>按功能单独微调</span>
+                    <span className="ai-clean-advanced-count">
+                      {activeFeatures.length} 项
+                    </span>
+                  </button>
+
+                  {advancedOpen && (
+                    <div className="ai-clean-advanced-body">
+                      <div className="ai-clean-advanced-bar">
                         <Input
                           allowClear
+                          size="small"
                           prefix={<SearchOutlined />}
-                          placeholder="搜索功能或模型"
+                          placeholder="筛选功能或模型"
                           aria-label="搜索 AI 功能"
                           value={search}
                           onChange={(e) => setSearch(e.target.value)}
                           style={{ width: 220 }}
                         />
-                        <Segmented
-                          value={group}
-                          onChange={(val) => setGroup(String(val))}
-                          options={[
-                            "全部",
-                            ...new Set(activeFeatures.map((r) => r.group)),
-                          ]}
-                        />
+                        <label className="ai-clean-switch-label">
+                          <Switch
+                            size="small"
+                            checked={showArchived}
+                            onChange={setShowArchived}
+                          />
+                          <span>含已停用/本地项</span>
+                        </label>
                       </div>
-                    </div>
-                    <Table<AiManagementRow>
-                      className="ai-mgmt-clean-table"
-                      rowKey="id"
-                      loading={q.isLoading}
-                      dataSource={filteredFeatures}
-                      pagination={false}
-                      size="middle"
-                      locale={{
-                        emptyText: <Empty description="没有匹配的 AI 功能" />,
-                      }}
-                      columns={[
-                        {
-                          title: "功能",
-                          dataIndex: "name",
-                          width: 240,
-                          render: (_, row) => (
-                            <div className="ai-mgmt-feat-cell">
-                              <div className="ai-mgmt-feat-top">
-                                <strong>{row.name}</strong>
-                                <Tooltip title={`前往${row.name}`}>
-                                  <Link
-                                    to={row.href}
-                                    aria-label={`打开${row.name}`}
-                                    className="ai-mgmt-feat-link"
-                                  >
-                                    <ArrowRightOutlined />
-                                  </Link>
-                                </Tooltip>
-                              </div>
-                              <span className="ai-mgmt-feat-sub">
-                                {row.group} · {row.source.split(" · ")[0]}
+                      <Table<AiManagementRow>
+                        className="ai-clean-table"
+                        rowKey="id"
+                        loading={q.isLoading}
+                        dataSource={filteredFeatures}
+                        pagination={false}
+                        size="small"
+                        locale={{
+                          emptyText: <Empty description="无匹配项" />,
+                        }}
+                        columns={[
+                          {
+                            title: "功能",
+                            dataIndex: "name",
+                            width: 220,
+                            render: (_, row) => (
+                              <span className="ai-clean-feat-name">
+                                {row.name}
                               </span>
-                            </div>
-                          ),
-                        },
-                        {
-                          title: "正在使用的模型",
-                          width: 340,
-                          render: (_, row) => renderFeatureRowModel(row),
-                        },
-                        {
-                          title: "状态",
-                          width: 150,
-                          render: (_, row) => (
-                            <div className="ai-mgmt-status-cell">
+                            ),
+                          },
+                          {
+                            title: "模型",
+                            render: (_, row) => renderFeatureRowModel(row),
+                          },
+                          {
+                            title: "状态",
+                            width: 96,
+                            render: (_, row) => (
                               <Tooltip title={row.statusText}>
                                 <Tag color={statusColor[row.status]}>
                                   {statusShortLabel[row.status]}
                                 </Tag>
                               </Tooltip>
-                              {row.usage.lastSuccessAt && (
-                                <span className="ai-mgmt-tiny-time">
-                                  {time(row.usage.lastSuccessAt)}
-                                </span>
-                              )}
-                            </div>
-                          ),
-                        },
-                        {
-                          title: "说明与用量",
-                          width: 130,
-                          align: "right",
-                          render: (_, row) => (
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={<InfoCircleOutlined />}
-                              onClick={() => setDetail(row)}
-                            >
-                              详情
-                            </Button>
-                          ),
-                        },
-                      ]}
-                    />
-                  </Card>
-                </section>
-
-                {archivedFeatures.length > 0 && (
-                  <Collapse
-                    ghost
-                    className="ai-mgmt-archived-collapse"
-                    items={[
-                      {
-                        key: "archived",
-                        label: `已停用、已合并或本地免配置项（${archivedFeatures.length} 项）`,
-                        children: (
-                          <Table<AiManagementRow>
-                            rowKey="id"
-                            size="small"
-                            pagination={false}
-                            dataSource={archivedFeatures}
-                            columns={[
-                              { title: "功能", dataIndex: "name", width: 220 },
-                              { title: "当前状态", dataIndex: "statusText" },
-                              {
-                                title: "详情",
-                                width: 90,
-                                render: (_, row) => (
-                                  <Button
-                                    type="link"
-                                    size="small"
-                                    onClick={() => setDetail(row)}
-                                  >
-                                    查看
-                                  </Button>
-                                ),
-                              },
-                            ]}
-                          />
-                        ),
-                      },
-                    ]}
-                  />
-                )}
+                            ),
+                          },
+                          {
+                            title: "",
+                            width: 48,
+                            align: "right",
+                            render: (_, row) => (
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<InfoCircleOutlined />}
+                                aria-label={`查看${row.name}详情`}
+                                onClick={() => setDetail(row)}
+                              />
+                            ),
+                          },
+                        ]}
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
             ),
           },
           {
             key: "connections",
-            label: (
-              <span>
-                <ApiOutlined /> API 连接与智选
-              </span>
-            ),
+            label: "API 连接",
             children: (
               <div className="ai-mgmt-connections-layout">
-                <aside className="ai-mgmt-provider-nav" aria-label="API 服务商列表">
+                <nav
+                  className="ai-mgmt-provider-nav"
+                  aria-label="API 服务商列表"
+                >
                   {providerNavItems.map((item) => (
                     <button
                       key={item.key}
@@ -1062,23 +906,20 @@ export function AiModelManagementPage({
                       className={`ai-mgmt-provider-item${activeProvider === item.key ? " is-active" : ""}`}
                       onClick={() => navigateTab("connections", item.key)}
                     >
-                      <div className="ai-mgmt-provider-item-top">
-                        <strong>{item.label}</strong>
-                        <Badge
-                          status={
-                            item.status === "ok"
-                              ? "success"
-                              : item.status === "warn"
-                                ? "error"
-                                : "default"
-                          }
-                        />
-                      </div>
-                      <span>{item.desc}</span>
+                      <span>{item.label}</span>
+                      <span
+                        className={`ai-clean-dot ${
+                          item.dot === "ok"
+                            ? "is-ok"
+                            : item.dot === "warn"
+                              ? "is-error"
+                              : "is-idle"
+                        }`}
+                      />
                     </button>
                   ))}
-                </aside>
-                <Card className="ai-mgmt-provider-body">
+                </nav>
+                <div className="ai-mgmt-provider-body">
                   {activeProvider === "runware" ? (
                     <RunwareSettings
                       saved={() => {
@@ -1129,188 +970,122 @@ export function AiModelManagementPage({
                   ) : (
                     <Alert
                       type="warning"
-                      title="需要 AIGC 使用与管理权限方可配置 AIGC 扩展服务"
+                      title="需要 AIGC 使用与管理权限方可配置"
                     />
                   )}
-                </Card>
+                </div>
               </div>
             ),
           },
           {
             key: "usage",
-            label: (
-              <span>
-                <BarChartOutlined /> 用量与账单
-              </span>
-            ),
+            label: "用量",
             children: (
-              <div className="ai-mgmt-section-stack">
-                <div className="ai-mgmt-usage-bar">
-                  <div className="ai-mgmt-usage-kpis">
-                    <div className="ai-mgmt-kpi">
-                      <span>调用总次数</span>
+              <div className="ai-clean-container">
+                <div className="ai-clean-usage-head">
+                  <div className="ai-clean-stats">
+                    <div>
+                      <span>调用</span>
                       <strong>{count(usageSummary.requests)}</strong>
                     </div>
-                    <div className="ai-mgmt-kpi">
+                    <div>
                       <span>成功率</span>
                       <strong>{usageSummary.successRate}</strong>
                     </div>
-                    <div className="ai-mgmt-kpi">
-                      <span>累计 Token</span>
+                    <div>
+                      <span>Token</span>
                       <strong>{count(usageSummary.totalTokens)}</strong>
                     </div>
-                    <div className="ai-mgmt-kpi">
-                      <span>已回传计费汇总</span>
+                    <div>
+                      <span>计费</span>
                       <strong>
                         {usageSummary.amounts.length
                           ? usageSummary.amounts
                               .map((a) => `${money(a.amount)} ${a.unit}`)
                               .join(" · ")
-                          : "暂无"}
+                          : "—"}
                       </strong>
                     </div>
                   </div>
-                  <Select
-                    aria-label="用量统计周期"
-                    value={days}
-                    onChange={setDays}
-                    style={{ width: 140 }}
-                    options={[
-                      { value: 1, label: "近 24 小时" },
-                      { value: 7, label: "近 7 天" },
-                      { value: 30, label: "近 30 天" },
-                      { value: 90, label: "近 90 天" },
-                      { value: 0, label: "全部已记录" },
-                    ]}
-                  />
+                  <Space size={12}>
+                    <label className="ai-clean-switch-label">
+                      <Switch
+                        size="small"
+                        checked={showZeroUsage}
+                        onChange={setShowZeroUsage}
+                      />
+                      <span>含无调用项</span>
+                    </label>
+                    <Select
+                      aria-label="用量统计周期"
+                      size="small"
+                      value={days}
+                      onChange={setDays}
+                      style={{ width: 112 }}
+                      options={[
+                        { value: 1, label: "近 24 小时" },
+                        { value: 7, label: "近 7 天" },
+                        { value: 30, label: "近 30 天" },
+                        { value: 90, label: "近 90 天" },
+                        { value: 0, label: "全部" },
+                      ]}
+                    />
+                  </Space>
                 </div>
 
-                <Card className="ai-management-card">
+                <div className="ai-clean-panel">
                   <Table<AiManagementRow>
+                    className="ai-clean-table"
                     rowKey="id"
-                    size="middle"
+                    size="small"
                     pagination={false}
                     dataSource={usageRows}
+                    locale={{
+                      emptyText: <Empty description="所选周期内暂无调用记录" />,
+                    }}
                     columns={[
                       {
                         title: "功能",
                         dataIndex: "name",
                         width: 210,
-                        render: (_, row) => (
-                          <div className="ai-mgmt-feat-cell">
-                            <strong>{row.name}</strong>
-                            <span className="ai-mgmt-feat-sub">{row.group}</span>
-                          </div>
-                        ),
                       },
                       {
-                        title: "请求次数",
+                        title: "请求 / 成功",
                         width: 120,
                         render: (_, row) =>
-                          row.usage.requests
-                            ? `${count(row.usage.requests)}（成功 ${count(row.usage.succeeded)}）`
-                            : "0",
+                          `${count(row.usage.requests)} / ${count(row.usage.succeeded)}`,
                       },
                       {
-                        title: "总 Token",
-                        width: 130,
+                        title: "Token",
+                        width: 120,
                         render: (_, row) => count(row.usage.totalTokens),
                       },
                       {
-                        title: "积分 / 金额",
+                        title: "计费",
                         render: (_, row) =>
                           row.usage.amounts.length
                             ? row.usage.amounts
                                 .map((a) => `${money(a.amount)} ${a.unit}`)
-                                .join("；")
-                            : row.id === "product_ocr"
-                              ? "0（本地）"
-                              : "未知",
+                                .join(" · ")
+                            : "—",
                       },
                       {
-                        title: "最近成功时间",
-                        width: 170,
-                        render: (_, row) => time(row.usage.lastSuccessAt),
-                      },
-                      {
-                        title: "明细",
-                        width: 90,
+                        title: "",
+                        width: 48,
+                        align: "right",
                         render: (_, row) => (
                           <Button
-                            type="link"
                             size="small"
+                            type="text"
+                            icon={<InfoCircleOutlined />}
+                            aria-label={`查看${row.name}用量明细`}
                             onClick={() => setDetail(row)}
-                          >
-                            查看
-                          </Button>
-                        ),
-                      },
-                    ]}
-                  />
-                </Card>
-
-                {!!data?.historicalUsage?.length && (
-                  <Collapse
-                    ghost
-                    items={[
-                      {
-                        key: "history",
-                        label: `历史功能用量（${data.historicalUsage.length} 项）`,
-                        children: (
-                          <Table
-                            rowKey="id"
-                            size="small"
-                            pagination={false}
-                            dataSource={data.historicalUsage}
-                            columns={[
-                              { title: "历史功能", dataIndex: "name" },
-                              {
-                                title: "请求次数",
-                                render: (_, row) => count(row.usage.requests),
-                              },
-                              {
-                                title: "总 Token",
-                                render: (_, row) => count(row.usage.totalTokens),
-                              },
-                              {
-                                title: "积分 / 金额",
-                                render: (_, row) =>
-                                  row.usage.amounts
-                                    .map((a) => `${money(a.amount)} ${a.unit}`)
-                                    .join("、") || "未知",
-                              },
-                              {
-                                title: "明细",
-                                render: (_, row) => (
-                                  <Button
-                                    type="link"
-                                    size="small"
-                                    onClick={() =>
-                                      setDetail({
-                                        ...row,
-                                        usageNote:
-                                          "按所选统计周期展示此历史功能的供应商回执。",
-                                      })
-                                    }
-                                  >
-                                    查看
-                                  </Button>
-                                ),
-                              },
-                            ]}
                           />
                         ),
                       },
                     ]}
                   />
-                )}
-
-                {data?.recordingSince && (
-                  <p className="ai-management-note">
-                    统一计量自 {time(data.recordingSince)}{" "}
-                    开始；不同币种与供应商积分分别统计，不折算为估算账单。
-                  </p>
-                )}
+                </div>
               </div>
             ),
           },
@@ -1320,117 +1095,85 @@ export function AiModelManagementPage({
       <Drawer
         title={detail?.name}
         open={!!detail}
-        width={520}
+        width={480}
         destroyOnHidden
         onClose={() => setDetail(undefined)}
       >
         {detail && (
           <div className="ai-management-detail">
-            {(detail.group ||
-              detail.model ||
-              detail.boundary ||
-              detail.source ||
-              detail.statusText) && (
-              <dl className="ai-management-detail-meta">
-                {detail.group && (
-                  <>
-                    <dt>所属分类</dt>
-                    <dd>{detail.group}</dd>
-                  </>
-                )}
-                {detail.model && (
-                  <>
-                    <dt>正在使用的模型</dt>
-                    <dd>
-                      <code>{detail.model}</code>
-                    </dd>
-                  </>
-                )}
-                {detail.source && (
-                  <>
-                    <dt>API 来源</dt>
-                    <dd>{detail.source}</dd>
-                  </>
-                )}
-                {detail.statusText && (
-                  <>
-                    <dt>接通状态</dt>
-                    <dd>
-                      <Tag
-                        color={
-                          detail.status ? statusColor[detail.status] : "default"
-                        }
-                      >
-                        {detail.statusText}
-                      </Tag>
-                    </dd>
-                  </>
-                )}
-                {detail.boundary && (
-                  <>
-                    <dt>能力说明与边界</dt>
-                    <dd>{detail.boundary}</dd>
-                  </>
-                )}
-              </dl>
-            )}
-            <dl>
-              <dt>请求与成功次数</dt>
-              <dd>
-                总计 {count(detail.usage.requests)} 次，成功{" "}
-                {count(detail.usage.succeeded)} 次，失败{" "}
-                {count(detail.usage.failed)} 次
-              </dd>
-              <dt>Token 消耗</dt>
-              <dd>
-                输入 {count(detail.usage.inputTokens)} · 输出{" "}
-                {count(detail.usage.outputTokens)} · 合计{" "}
-                {count(detail.usage.totalTokens)}
-              </dd>
-              {detail.usage.inputCharacters != null && (
+            <dl className="ai-management-detail-meta">
+              {detail.model && (
                 <>
-                  <dt>配音输入字符数</dt>
-                  <dd>{count(detail.usage.inputCharacters)} 字符</dd>
-                </>
-              )}
-              {(detail.usage.inputVideoSeconds != null ||
-                detail.usage.outputVideoSeconds != null) && (
-                <>
-                  <dt>视频生成秒数</dt>
+                  <dt>当前模型</dt>
                   <dd>
-                    参考输入 {count(detail.usage.inputVideoSeconds ?? null)} 秒 ·
-                    成片输出 {count(detail.usage.outputVideoSeconds ?? null)} 秒
+                    <code>{detail.model}</code>
                   </dd>
                 </>
               )}
+              {detail.source && (
+                <>
+                  <dt>来源</dt>
+                  <dd>{detail.source}</dd>
+                </>
+              )}
+              {detail.statusText && (
+                <>
+                  <dt>状态</dt>
+                  <dd>
+                    <Tag
+                      color={
+                        detail.status ? statusColor[detail.status] : "default"
+                      }
+                    >
+                      {detail.statusText}
+                    </Tag>
+                  </dd>
+                </>
+              )}
+              {detail.boundary && (
+                <>
+                  <dt>说明</dt>
+                  <dd>{detail.boundary}</dd>
+                </>
+              )}
+            </dl>
+            <dl>
+              <dt>请求 / 成功 / 失败</dt>
+              <dd>
+                {count(detail.usage.requests)} / {count(detail.usage.succeeded)}{" "}
+                / {count(detail.usage.failed)}
+              </dd>
+              <dt>Token（输入 / 输出 / 合计）</dt>
+              <dd>
+                {count(detail.usage.inputTokens)} /{" "}
+                {count(detail.usage.outputTokens)} /{" "}
+                {count(detail.usage.totalTokens)}
+              </dd>
               <dt>积分 / 金额</dt>
               <dd>
                 {detail.usage.amounts.length
                   ? detail.usage.amounts
                       .map((a) => `${money(a.amount)} ${a.unit}`)
-                      .join("；")
-                  : "未知"}
+                      .join(" · ")
+                  : "—"}
               </dd>
-              <dt>最近成功调用</dt>
-              <dd>
-                {time(detail.usage.lastSuccessAt)}
-                {detail.usage.lastModel ? `（${detail.usage.lastModel}）` : ""}
-              </dd>
+              <dt>最近成功</dt>
+              <dd>{time(detail.usage.lastSuccessAt)}</dd>
               {detail.usage.lastError && (
                 <>
-                  <dt>最近失败码</dt>
+                  <dt>最近错误</dt>
                   <dd>
                     <code>{detail.usage.lastError}</code>
                   </dd>
                 </>
               )}
-              <dt>计量说明</dt>
-              <dd>{detail.usageNote}</dd>
             </dl>
             {detail.href && (
-              <div style={{ marginTop: 20 }}>
+              <div style={{ marginTop: 18 }}>
                 <Link to={detail.href}>
-                  <Button icon={<SettingOutlined />}>前往该功能页面</Button>
+                  <Button size="small" icon={<SettingOutlined />}>
+                    打开功能页
+                  </Button>
                 </Link>
               </div>
             )}
