@@ -272,11 +272,20 @@ export function defaultSlideSeconds(slide: {
 export type PresentationParseResult =
   { ok: true; command: PresentationCommand } | { ok: false; error: string };
 
+export function deckHasChartVisual(deck: PresentationDeck): boolean {
+  return deck.slides.some((slide) => slide.visual?.type === "chart");
+}
+
 /** Validate one model tool call. Arguments arrive as the provider's JSON string. */
 export function parsePresentationCall(
   name: string,
   args: unknown,
-  options: { origin?: string; id?: string } = {},
+  options: {
+    origin?: string;
+    id?: string;
+    requireGroundedChart?: boolean;
+    hasGroundedData?: boolean;
+  } = {},
 ): PresentationParseResult {
   if (!isPresentationToolName(name))
     return { ok: false, error: "未知的演示工具" };
@@ -337,17 +346,29 @@ export function parsePresentationCall(
       cue: presentationText(raw.cue ?? "", 30) || title,
     });
   }
+  const deck: PresentationDeck = {
+    id: options.id ?? randomId(),
+    title:
+      presentationText(parsed.data.title ?? "", presentationLimits.title) ||
+      slides[0].title,
+    slides,
+  };
+  if (
+    options.requireGroundedChart &&
+    !options.hasGroundedData &&
+    deckHasChartVisual(deck)
+  ) {
+    return {
+      ok: false,
+      error:
+        "当前尚未获取真实业务或页面数据，禁止编造图表数值。请先调用 workspace_request（或 page_observe）获取真实数据后，再使用返回的准确数值调用 present_slides 展示图表。",
+    };
+  }
   return {
     ok: true,
     command: {
       kind: "open",
-      deck: {
-        id: options.id ?? randomId(),
-        title:
-          presentationText(parsed.data.title ?? "", presentationLimits.title) ||
-          slides[0].title,
-        slides,
-      },
+      deck,
     },
   };
 }
@@ -428,7 +449,7 @@ export const presentationToolDefinitions = [
     type: "function",
     name: "present_slides",
     description:
-      "在用户屏幕上弹出半透明演示面板，像讲PPT一样边讲边播放。用于讲解需要看图、看趋势或对比、看视频、或指出页面位置的内容（如经营数据走势、商品图片、操作步骤）。普通寒暄或一句话能说清的问题不要使用。每次讲解只调用一次，2至6页为宜，最多12页；页面文字要短（标题≤20字，每页≤4条要点），具体解释用语音说。",
+      "在用户屏幕上弹出半透明演示面板，像讲PPT一样边讲边播放。用于讲解需要看图、看趋势或对比、看视频、或指出页面位置的内容（如经营数据走势、商品图片、操作步骤）。普通寒暄或一句话能说清的问题不要使用。涉及销售、经营、库存等数据汇报或图表时，必须先调用 workspace_request（或 page_observe）获取真实数据，严禁跳过查询直接编造示例数值。每次讲解只调用一次，2至6页为宜，最多12页；页面文字要短（标题≤20字，每页≤4条要点），具体解释用语音说。",
     parameters: {
       type: "object",
       properties: {
@@ -483,4 +504,4 @@ export const presentationToolDefinitions = [
 ] as const;
 
 export const presentationInstructions =
-  "需要讲解图文、数据走势或对比、商品图片、视频素材，或指出当前页面某个位置时，调用 present_slides 弹出演示面板，再像讲PPT一样逐页口头讲解：每页先说出该页标题或 cue，面板会随讲解自动翻页；也可按用户要求调用 next_slide、goto_slide、close_presentation。图表数值只能来自工具返回或页面上真实看到的数据，没有数据时先用业务或页面工具获取，不编造；图片和视频只用本站或唯品会商品图片地址，没有合适素材就只用文字、highlight 或 spotlight。面板文字简短，详细解释用语音。普通聊天不要打开演示。";
+  "需要讲解图文、数据走势或对比、商品图片、视频素材，或指出当前页面某个位置时，调用 present_slides 弹出演示面板，再像讲PPT一样逐页口头讲解：每页先说出该页标题或 cue，面板会随讲解自动翻页；也可按用户要求调用 next_slide、goto_slide、close_presentation。凡涉及销售汇报、经营分析、库存或业务数据展示，必须先调用 workspace_request（或 page_observe）获取真实数据，收到返回的真实数值（如 evidence 中的 summary、dailyTrend 与 rows）后再调用 present_slides 绘制图表；严禁在未查询数据时直接调用 present_slides 编造示例数字或等差数列，系统会拦截未核验来源的图表。图片和视频只用本站或唯品会商品图片地址，没有合适素材就只用文字、highlight 或 spotlight。面板文字简短，详细解释用语音。普通聊天不要打开演示。";

@@ -269,6 +269,29 @@ export async function executeAssistantTool(
           .join(" · "),
         value: `销售额 ${fmtMoney(item.salesAmount)} · 净额 ${fmtMoney(item.netSalesAmount)} · 销量 ${fmtInt(item.salesQty)} · 退货率 ${fmtPct(item.returnRate)} · 转化率 ${fmtPct(item.conversionRate)} · 可售 ${fmtInt(item.saleableStock)}`,
       }));
+      const dailyTrend = (result.daily as Row[]).slice(-30).map((d: Row) => ({
+        date: String(d.date ?? ""),
+        salesAmount:
+          typeof d.salesAmount === "number" && Number.isFinite(d.salesAmount)
+            ? Math.round(d.salesAmount * 100) / 100
+            : 0,
+        netSalesAmount:
+          typeof d.netSalesAmount === "number" &&
+          Number.isFinite(d.netSalesAmount)
+            ? Math.round(d.netSalesAmount * 100) / 100
+            : 0,
+        salesQty:
+          typeof d.salesQty === "number" && Number.isFinite(d.salesQty)
+            ? Math.round(d.salesQty)
+            : 0,
+        returnsQty:
+          typeof d.returnsQty === "number" && Number.isFinite(d.returnsQty)
+            ? Math.round(d.returnsQty)
+            : 0,
+      }));
+      if (dailyTrend.length) {
+        evidence.dailyTrend = dailyTrend;
+      }
       session.evidence.push(evidence);
       return {
         ...evidence,

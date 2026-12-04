@@ -137,6 +137,7 @@ export class QwenRealtimeVoiceSession {
   private toolIds = new Set<string>();
   private eventIds = new Set<string>();
   private businessUsers = new Set<string>();
+  private hasGroundedData = false;
   private autoExecution = false;
   private nativeAppShortcuts = false;
   private spokenTurns = new RealtimeSpokenTurns();
@@ -513,6 +514,10 @@ export class QwenRealtimeVoiceSession {
               String(tool.args),
               this.id,
               () => this.cb.result(),
+              {
+                requireGroundedChart: true,
+                hasGroundedData: this.hasGroundedData,
+              },
             ),
           });
           continue;
@@ -804,7 +809,9 @@ export class QwenRealtimeVoiceSession {
               await this.preparePage(id, response);
               if (tool.name === "page_observe") {
                 const query = (parsed.data as PageObserveInput).query;
-                result = await this.observeReady(id, response, query);
+                const observed = await this.observeReady(id, response, query);
+                if (observed.ready !== false) this.hasGroundedData = true;
+                result = observed;
               } else {
                 pageActionAttempted = true;
                 const action = await this.page.action(
@@ -865,6 +872,14 @@ export class QwenRealtimeVoiceSession {
               )
             ).data as RealtimeToolResult;
             result = business;
+            if (
+              tool.name === "workspace_request" &&
+              !business.deepTaskId &&
+              !business.desktopTaskId &&
+              !business.browserTaskId
+            ) {
+              this.hasGroundedData = true;
+            }
             navigation = business.navigation;
             if (
               business.deepTaskId &&

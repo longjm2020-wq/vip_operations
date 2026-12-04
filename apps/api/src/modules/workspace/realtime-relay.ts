@@ -451,6 +451,7 @@ function runRelay(
         const spokenTurns = new RealtimeSpokenTurns();
         let spokenItem: unknown;
         let spokenQuestion: unknown;
+        let hasGroundedData = false;
         unregister = registerRealtimeRelay(id, () => stop());
         if (config.provider === "qwen")
           qwen = new QwenRealtimeProtocol((e, valid) =>
@@ -671,7 +672,11 @@ function runRelay(
                         const parsed = parsePresentationCall(
                           item.name,
                           item.arguments,
-                          { origin: process.env.APP_ORIGIN },
+                          {
+                            origin: process.env.APP_ORIGIN,
+                            requireGroundedChart: true,
+                            hasGroundedData,
+                          },
                         );
                         const output = parsed.ok
                           ? presentationToolResult(parsed.command)
@@ -732,6 +737,14 @@ function runRelay(
                         ...(spokenTurn ? { spokenTurn } : {}),
                       });
                       if (closed) return;
+                      if (
+                        item.name === "workspace_request" &&
+                        !result.deepTaskId &&
+                        !result.desktopTaskId &&
+                        !result.browserTaskId
+                      ) {
+                        hasGroundedData = true;
+                      }
                       qwenResults.push({
                         call_id: item.call_id,
                         output: JSON.stringify(result),

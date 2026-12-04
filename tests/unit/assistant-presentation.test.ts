@@ -16,6 +16,7 @@ import {
   presentationReducer,
   type PresentationState,
 } from "../../apps/web/src/voice-presentation-state.js";
+import { usePresentationStore } from "../../apps/web/src/voice-presentation-store.js";
 
 const origin = "https://erp.example.com";
 const open = (args: unknown) => {
@@ -298,5 +299,75 @@ describe("voice presentation panel state", () => {
     expect(s.minimized).toBe(true);
     s = presentationReducer(s, { type: "next" });
     expect(s).toMatchObject({ index: 2, minimized: false });
+  });
+
+  it("blocks ungrounded chart slides until real business or page data is queried", () => {
+    const chartArgs = JSON.stringify({
+      title: "近15天销售情况汇报",
+      slides: [
+        {
+          title: "整体销售概览",
+          visual: {
+            type: "chart",
+            chart: "bar",
+            labels: ["第1-5天", "第6-10天", "第11-15天"],
+            series: [{ name: "销售额", values: [12000, 15000, 18000] }],
+            unit: "元",
+          },
+        },
+      ],
+    });
+    expect(
+      parsePresentationCall("present_slides", chartArgs, {
+        origin,
+        requireGroundedChart: true,
+        hasGroundedData: false,
+      }),
+    ).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("workspace_request"),
+    });
+    expect(
+      parsePresentationCall(
+        "present_slides",
+        JSON.stringify({ slides: [{ title: "纯文字说明", bullets: ["步骤一"] }] }),
+        {
+          origin,
+          requireGroundedChart: true,
+          hasGroundedData: false,
+        },
+      ),
+    ).toMatchObject({ ok: true });
+    expect(
+      parsePresentationCall("present_slides", chartArgs, {
+        origin,
+        requireGroundedChart: true,
+        hasGroundedData: true,
+      }),
+    ).toMatchObject({ ok: true });
+  });
+
+  it("clears deck in zustand store when closing the presentation panel", () => {
+    const deck = open({
+      title: "测试关闭",
+      slides: [{ title: "第一页" }],
+    });
+    usePresentationStore
+      .getState()
+      .dispatch({ type: "command", command: { kind: "open", deck } });
+    expect(usePresentationStore.getState().deck?.title).toBe("测试关闭");
+
+    usePresentationStore.getState().dispatch({ type: "close" });
+    expect(usePresentationStore.getState().deck).toBeUndefined();
+
+    usePresentationStore
+      .getState()
+      .dispatch({ type: "command", command: { kind: "open", deck } });
+    expect(usePresentationStore.getState().deck?.title).toBe("测试关闭");
+
+    usePresentationStore
+      .getState()
+      .dispatch({ type: "command", command: { kind: "close" } });
+    expect(usePresentationStore.getState().deck).toBeUndefined();
   });
 });

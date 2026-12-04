@@ -97,6 +97,7 @@ export class RealtimeVoiceSession {
   private lastUser = "";
   private items: CaptionItem[] = [];
   private handledUsers = new Set<string>();
+  private hasGroundedData = false;
   private autoExecution = false;
   private spokenTurns = new RealtimeSpokenTurns();
   private responseUsers = new Map<string, string>();
@@ -272,6 +273,7 @@ export class RealtimeVoiceSession {
       return;
     }
     let result: RealtimeToolResult;
+    let toolOk = false;
     try {
       const value = JSON.parse(args) as { request?: unknown; mode?: unknown };
       if (typeof value.request !== "string")
@@ -298,6 +300,7 @@ export class RealtimeVoiceSession {
           { signal: AbortSignal.timeout(180000) },
         )
       ).data as RealtimeToolResult;
+      toolOk = true;
       if (result.deepTaskId && result.deepTaskStatus === "RUNNING") {
         this.trackDeepTask(result.deepTaskId);
       }
@@ -324,7 +327,16 @@ export class RealtimeVoiceSession {
     });
     this.pendingTools--;
     this.followup = true;
-    this.followupAllowTools = false;
+    const isSyncWorkspaceData =
+      toolOk &&
+      tool === "workspace_request" &&
+      !result.deepTaskId &&
+      !result.desktopTaskId &&
+      !result.browserTaskId;
+    if (isSyncWorkspaceData) {
+      this.hasGroundedData = true;
+    }
+    this.followupAllowTools = isSyncWorkspaceData && !result.navigation;
     this.resumeToolResponse();
   }
   private async executePageTool(
@@ -437,6 +449,7 @@ export class RealtimeVoiceSession {
           const query = (parsed.data as PageObserveInput).query;
           const observation = this.page.observe(query);
           this.latestObservation = observation;
+          if (observation.ready !== false) this.hasGroundedData = true;
           output = observation;
         } else {
           const actionResult = await this.page.action(
@@ -609,6 +622,10 @@ export class RealtimeVoiceSession {
             String(e.arguments),
             this.id,
             () => this.cb.result(),
+            {
+              requireGroundedChart: true,
+              hasGroundedData: this.hasGroundedData,
+            },
           );
           this.sendEvent({
             type: "conversation.item.create",
@@ -619,6 +636,7 @@ export class RealtimeVoiceSession {
             },
           });
           this.followup = true;
+          if (!output.ok) this.followupAllowTools = true;
           this.resumeToolResponse();
           return;
         }

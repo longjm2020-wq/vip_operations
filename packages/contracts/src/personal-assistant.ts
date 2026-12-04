@@ -153,6 +153,13 @@ export type AssistantAction = {
   jobId?: string;
   canExecute?: boolean;
 };
+export type AssistantEvidenceDailyPoint = {
+  date: string;
+  salesAmount: number;
+  netSalesAmount: number;
+  salesQty: number;
+  returnsQty: number;
+};
 export type AssistantEvidence = {
   id: string;
   title: string;
@@ -161,6 +168,7 @@ export type AssistantEvidence = {
   at: string;
   href?: string;
   rows?: { label: string; value: string; href?: string }[];
+  dailyTrend?: AssistantEvidenceDailyPoint[];
 };
 export function canRunAssistantSync(
   actor: WorkspaceActor,

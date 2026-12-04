@@ -878,12 +878,31 @@ export async function runRealtimeTool(c: Context, id: string, input: unknown) {
         response.error || "操作未完成，请查看完整对话",
         409,
       );
+    const compactEvidence = (latest.evidence ?? [])
+      .filter((item) => item && item.ok !== false && item.summary)
+      .slice(0, 3)
+      .map((item) => ({
+        title: assistantPublicText(item.title).slice(0, 120),
+        summary: assistantPublicText(item.summary).slice(0, 800),
+        ...(item.rows?.length
+          ? {
+              rows: item.rows.slice(0, 10).map((r) => ({
+                label: assistantPublicText(r.label).slice(0, 80),
+                value: assistantPublicText(r.value).slice(0, 200),
+              })),
+            }
+          : {}),
+        ...(item.dailyTrend?.length
+          ? { dailyTrend: item.dailyTrend.slice(-30) }
+          : {}),
+      }));
     result = {
       text: assistantPublicText(latest.text),
       navigation: latest.navigation,
       messageId: latest.id,
       desktopTaskId: latest.desktopTaskId,
       browserTaskId: latest.browserTaskId,
+      ...(compactEvidence.length ? { evidence: compactEvidence } : {}),
     };
     await db.$executeRawUnsafe(
       "UPDATE public.assistant_realtime_tools SET state='DONE',result=$3::jsonb WHERE session_id=$1::uuid AND call_id=$2",

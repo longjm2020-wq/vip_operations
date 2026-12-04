@@ -641,4 +641,140 @@ describe("realtime media ownership and event handling", () => {
     expect(preparePage).toHaveBeenCalledOnce();
     expect(dc.sent.at(-1)).toEqual({ type: "response.create" });
   });
+  it("blocks chart presentations before workspace_request and allows presenting after real data returns", async () => {
+    usePresentationStore.getState().dispatch({ type: "close" });
+    const cb = callbacks();
+    session = new RealtimeVoiceSession(cb);
+    await session.start(options);
+    ready();
+    const dc = Peer.last.dc;
+    const chartArgs = JSON.stringify({
+      title: "近15天销售情况汇报",
+      slides: [
+        {
+          title: "整体销售概览",
+          visual: {
+            type: "chart",
+            chart: "bar",
+            labels: ["第1-5天", "第6-10天", "第11-15天"],
+            series: [{ name: "销售额", values: [12000, 15000, 18000] }],
+            unit: "元",
+          },
+        },
+      ],
+    });
+    // 1. 未查真实数据前直接调用含图表的 present_slides 应被拦截，且放行后续工具调用
+    dc.emit({ type: "response.created", response: { id: "r-fake" } });
+    dc.emit({
+      type: "response.function_call_arguments.done",
+      name: "present_slides",
+      call_id: "fake-chart",
+      response_id: "r-fake",
+      arguments: chartArgs,
+    });
+    expect(usePresentationStore.getState().deck?.title).not.toBe(
+      "近15天销售情况汇报",
+    );
+    dc.emit({
+      type: "response.done",
+      response: { id: "r-fake", status: "completed" },
+    });
+    expect(dc.sent.at(-1)).toEqual({ type: "response.create" });
+    expect(
+      JSON.stringify(
+        dc.sent.find(
+          (event) =>
+            event.type === "conversation.item.create" &&
+            (event.item as { call_id?: string } | undefined)?.call_id ===
+              "fake-chart",
+        ),
+      ),
+    ).toContain("禁止编造图表数值");
+
+    // 2. 模型调用 workspace_request 获取真实经营数据后，允许继续调用工具展示图表
+    const normal = f.api.getMockImplementation()!;
+    f.api.mockImplementation((...args) =>
+      args[0].endsWith("/tool")
+        ? Promise.resolve({
+            data: {
+              text: "近15天总销售额为 112340 元。",
+              evidence: [
+                {
+                  title: "经营分析 · 近15天",
+                  summary: "销售额 ¥112340.00",
+                  dailyTrend: [
+                    {
+                      date: "2026-12-01",
+                      salesAmount: 8200,
+                      netSalesAmount: 7600,
+                      salesQty: 42,
+                      returnsQty: 3,
+                    },
+                    {
+                      date: "2026-12-02",
+                      salesAmount: 9450,
+                      netSalesAmount: 8900,
+                      salesQty: 51,
+                      returnsQty: 2,
+                    },
+                  ],
+                },
+              ],
+            },
+          })
+        : normal(...args),
+    );
+    dc.emit({ type: "response.created", response: { id: "r-query" } });
+    dc.emit({
+      type: "response.function_call_arguments.done",
+      name: "workspace_request",
+      call_id: "real-query",
+      response_id: "r-query",
+      arguments: JSON.stringify({ request: "汇报近15天销售情况" }),
+    });
+    dc.emit({
+      type: "response.done",
+      response: { id: "r-query", status: "completed" },
+    });
+    await vi.waitFor(() =>
+      expect(
+        dc.sent.some(
+          (event) =>
+            event.type === "conversation.item.create" &&
+            (event.item as { call_id?: string } | undefined)?.call_id ===
+              "real-query",
+        ),
+      ).toBe(true),
+    );
+    // 查询到同步真实数据后，必须允许模型继续调用 present_slides（而不是 tool_choice: none）
+    expect(dc.sent.at(-1)).toEqual({ type: "response.create" });
+
+    // 3. 现在调用含图表的 present_slides 应成功打开演示面板
+    dc.emit({ type: "response.created", response: { id: "r-real-chart" } });
+    dc.emit({
+      type: "response.function_call_arguments.done",
+      name: "present_slides",
+      call_id: "real-chart",
+      response_id: "r-real-chart",
+      arguments: JSON.stringify({
+        title: "近15天销售情况汇报",
+        slides: [
+          {
+            title: "每日销售趋势",
+            visual: {
+              type: "chart",
+              chart: "line",
+              labels: ["12-01", "12-02"],
+              series: [{ name: "销售额", values: [8200, 9450] }],
+              unit: "元",
+            },
+          },
+        ],
+      }),
+    });
+    expect(usePresentationStore.getState().deck?.title).toBe(
+      "近15天销售情况汇报",
+    );
+    usePresentationStore.getState().dispatch({ type: "close" });
+  });
 });

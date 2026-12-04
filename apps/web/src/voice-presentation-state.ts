@@ -30,6 +30,7 @@ export type PresentationAction =
   | { type: "call-ended" };
 
 export const initialPresentationState: PresentationState = {
+  deck: undefined,
   index: 0,
   elapsed: 0,
   paused: false,

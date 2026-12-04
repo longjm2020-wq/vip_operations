@@ -61,9 +61,16 @@ export function runPresentationTool(
   args: unknown,
   sessionId?: string,
   onSaved?: () => void,
+  options: { requireGroundedChart?: boolean; hasGroundedData?: boolean } = {},
 ) {
   const parsed = parsePresentationCall(name, args, {
     origin: globalThis.location?.origin,
+    ...(options.requireGroundedChart
+      ? {
+          requireGroundedChart: true,
+          hasGroundedData: options.hasGroundedData,
+        }
+      : {}),
   });
   if (!parsed.ok) return { ok: false, text: parsed.error };
   const command = parsed.command;

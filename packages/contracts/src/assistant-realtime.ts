@@ -190,6 +190,18 @@ export type RealtimeStatus = {
   canManage: boolean;
   version: number;
 };
+export type RealtimeToolEvidence = {
+  title: string;
+  summary: string;
+  rows?: { label: string; value: string }[];
+  dailyTrend?: {
+    date: string;
+    salesAmount: number;
+    netSalesAmount: number;
+    salesQty: number;
+    returnsQty: number;
+  }[];
+};
 export type RealtimeToolResult = {
   text: string;
   navigation?: string;
@@ -198,4 +210,5 @@ export type RealtimeToolResult = {
   browserTaskId?: string;
   deepTaskId?: string;
   deepTaskStatus?: "RUNNING" | "DONE" | "FAILED";
+  evidence?: RealtimeToolEvidence[];
 };
