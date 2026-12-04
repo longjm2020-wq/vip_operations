@@ -73,6 +73,7 @@ vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
 import {
   aiModelManagement,
   saveAiFeatureModel,
+  saveAiFeatureModelsBatch,
 } from "../../apps/api/src/ai-model-management.js";
 import {
   aiFetch,
@@ -1111,5 +1112,36 @@ describe("Bailian DeepSeek chat (disabled)", () => {
       orCatalog.chatModels.every((m) => !m.model.startsWith("bailian")),
     ).toBe(true);
     expect(orCatalog.imageModels.length).toBeGreaterThan(0);
+  });
+
+  it("saves unified default model in batch across multiple compatible features", async () => {
+    const overview = await aiModelManagement(admin());
+    const chat = overview.features.find((f) => f.id === "assistant_chat")!;
+    const availableChoice = chat.choices.find(
+      (c) => c.value === "" && c.available,
+    );
+    expect(availableChoice).toBeDefined();
+
+    const batchRes = await saveAiFeatureModelsBatch(admin(), {
+      features: [
+        "assistant_chat",
+        "compass_analysis",
+        "assistant_intent",
+        "product_ocr",
+      ],
+      model: "",
+    });
+    expect(batchRes.updated).toEqual(
+      expect.arrayContaining([
+        "assistant_chat",
+        "compass_analysis",
+        "assistant_intent",
+      ]),
+    );
+    expect(batchRes.skipped).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ feature: "product_ocr" }),
+      ]),
+    );
   });
 });

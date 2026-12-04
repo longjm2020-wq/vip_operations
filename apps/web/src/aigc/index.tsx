@@ -30,7 +30,7 @@ import {
   StarOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useUser } from "../shared";
 import { PermissionAccessNotice } from "../permission-access-notice";
 import {
@@ -108,10 +108,26 @@ function AigcStudio() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState("");
+  const routerNavigate = useNavigate();
+  const canOpenUnifiedAiSettings = Boolean(
+    user.roleCodes?.includes("SUPER_ADMIN") &&
+      user.permissions.includes("analytics.manage"),
+  );
   const [settings, setSettings] = useState(false);
   const focusVoiceSettings =
     params.get("settings") === "bailian-voice" &&
-    user.permissions.includes("aigc.manage");
+    user.permissions.includes("aigc.manage") &&
+    !canOpenUnifiedAiSettings;
+  useEffect(() => {
+    if (
+      params.get("settings") === "bailian-voice" &&
+      canOpenUnifiedAiSettings
+    ) {
+      routerNavigate("/settings/ai?tab=connections&provider=aigc", {
+        replace: true,
+      });
+    }
+  }, [params, canOpenUnifiedAiSettings, routerNavigate]);
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [trash, setTrash] = useState(false);
@@ -382,9 +398,15 @@ function AigcStudio() {
             <Button
               type="text"
               icon={<SettingOutlined />}
-              onClick={() => setSettings(true)}
+              onClick={() => {
+                if (canOpenUnifiedAiSettings) {
+                  routerNavigate("/settings/ai?tab=connections&provider=aigc");
+                } else {
+                  setSettings(true);
+                }
+              }}
             >
-              服务设置
+              {canOpenUnifiedAiSettings ? "AI 模型与连接" : "服务设置"}
             </Button>
           )}
         </Space>

@@ -16,9 +16,12 @@ import {
   AudioOutlined,
   CustomerServiceOutlined,
   ReloadOutlined,
+  SettingOutlined,
 } from "@ant-design/icons";
+import { Link } from "react-router-dom";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { api } from "./api";
+import { useUser } from "./shared";
 import {
   bailianSpeechModel,
   bailianSystemSpeechVoices,
@@ -220,9 +223,14 @@ export function AssistantVoiceSettingsPanel({
   setMemory: (value: boolean) => void;
   startVoice: () => void;
 }) {
+  const user = useUser();
   const s = status.data;
   const native = realtime.data?.enabled;
   const ready = native ? realtime.data?.ready : s?.ready;
+  const canOpenUnifiedAiSettings = Boolean(
+    user.roleCodes?.includes("SUPER_ADMIN") &&
+      user.permissions.includes("analytics.manage"),
+  );
   return (
     <div className="realtime-panel">
       <div className="realtime-heading">
@@ -286,24 +294,47 @@ export function AssistantVoiceSettingsPanel({
           使用个人记忆
         </Checkbox>
       </div>
-      <RealtimeVoiceSettings query={realtime} />
-      {s?.canManage && (
-        <Collapse
-          items={[
-            {
-              key: "legacy",
-              label: "分段朗读与音频转写设置（百炼 + Runware）",
-              children: (
-                <VoiceSettings
-                  key={s.version}
-                  value={s}
-                  realtime={realtime.data}
-                  saved={() => status.refetch()}
-                />
-              ),
-            },
-          ]}
+      {canOpenUnifiedAiSettings ? (
+        <Alert
+          type="info"
+          showIcon
+          title="语音通道与 API 密钥已统一至「AI 模型管理」"
+          description={
+            <Space direction="vertical" size={8} style={{ width: "100%" }}>
+              <span>
+                全站所有 AI 模型、实时通话与分段朗读连接均在「系统设置 → AI
+                模型管理」统一配置，不再分散维护。
+              </span>
+              <Link to="/settings/ai?tab=connections&provider=voice">
+                <Button size="small" type="primary" icon={<SettingOutlined />}>
+                  前往 AI 模型管理配置语音
+                </Button>
+              </Link>
+            </Space>
+          }
         />
+      ) : (
+        <>
+          <RealtimeVoiceSettings query={realtime} />
+          {s?.canManage && (
+            <Collapse
+              items={[
+                {
+                  key: "legacy",
+                  label: "分段朗读与音频转写设置（百炼 + Runware）",
+                  children: (
+                    <VoiceSettings
+                      key={s.version}
+                      value={s}
+                      realtime={realtime.data}
+                      saved={() => status.refetch()}
+                    />
+                  ),
+                },
+              ]}
+            />
+          )}
+        </>
       )}
       <p className="realtime-footnote">
         {native

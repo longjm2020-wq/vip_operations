@@ -12,6 +12,7 @@ import { AuthRequest, context, Permission } from "./http.js";
 import {
   aiModelManagement,
   saveAiFeatureModel,
+  saveAiFeatureModelsBatch,
 } from "./ai-model-management.js";
 import {
   readAgentAi,
@@ -215,5 +216,11 @@ export class AiModelManagementController {
     @Body() body: unknown,
   ) {
     return saveAiFeatureModel(context(req), body);
+  }
+  @Post("batch") @Permission("analytics.manage") saveBatch(
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    return saveAiFeatureModelsBatch(context(req), body);
   }
 }

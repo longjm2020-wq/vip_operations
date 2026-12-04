@@ -814,3 +814,131 @@ export async function saveAiFeatureModel(c: Context, input: unknown) {
     return { feature: b.feature, model: b.model, revision: saved.revision };
   });
 }
+
+/** 批量将同一能力场景下的多个功能统一设置为同一模型（不支持或无权限项自动跳过并返回原因）。 */
+export async function saveAiFeatureModelsBatch(c: Context, input: unknown) {
+  requireAIConfiguration(c);
+  const featureIdEnum = z.enum(
+    aiFeatures.map((f) => f.id) as [
+      (typeof aiFeatures)[number]["id"],
+      ...(typeof aiFeatures)[number]["id"][],
+    ],
+  );
+  const b = parse(
+    z
+      .object({
+        features: z.array(featureIdEnum).min(1).max(30),
+        model: z.string().max(300),
+      })
+      .strict(),
+    input,
+  );
+  const overview = await aiModelManagement(c);
+  const canAigc =
+    c.actor.permissions.includes("aigc.use") &&
+    c.actor.permissions.includes("aigc.manage");
+  const updated: string[] = [];
+  const skipped: { feature: string; reason: string }[] = [];
+  const uniqueFeatures = [...new Set(b.features)];
+
+  // 预筛选每个目标功能对应可用选项（兼容 aigc_compile 的 runware|<actual> 编码与标准 model.id）
+  const targets: {
+    feature: (typeof aiFeatures)[number]["id"];
+    modelValue: string;
+    label: string;
+  }[] = [];
+  for (const featureId of uniqueFeatures) {
+    const row = overview.features.find((f) => f.id === featureId);
+    if (!row || row.mode !== "select") {
+      skipped.push({ feature: featureId, reason: "该功能不支持下拉选型" });
+      continue;
+    }
+    if (row.group === "AIGC" && !canAigc) {
+      skipped.push({ feature: featureId, reason: "缺少 AIGC 管理权限" });
+      continue;
+    }
+    let matched = row.choices.find(
+      (choice) => choice.value === b.model && choice.available,
+    );
+    if (!matched && b.model && featureId === "aigc_compile") {
+      // 标准模型 ID（如 runware:google/gemini-4-carbon 或 actual）映射到 aigc_compile 的 runware|<actual>
+      const suffix = b.model.replace(/^runware:/, "");
+      matched = row.choices.find(
+        (choice) =>
+          choice.available &&
+          (choice.value === `runware|${suffix}` ||
+            choice.value.endsWith(`|${suffix}`) ||
+            choice.label === b.model),
+      );
+    }
+    if (!matched && b.model && featureId === "aigc_image") {
+      // 兼容 assistant_image（agentai:<actual>）与 aigc_image（<actual> 或 label）的跨表映射
+      const stripped = b.model.replace(/^agentai:/i, "").toLowerCase();
+      matched = row.choices.find(
+        (choice) =>
+          choice.available &&
+          (choice.value.toLowerCase() === stripped ||
+            choice.value.replace(/^agentai:/i, "").toLowerCase() === stripped ||
+            choice.label.toLowerCase().includes(stripped)),
+      );
+    }
+    if (!matched) {
+      skipped.push({
+        feature: featureId,
+        reason: "所选模型不满足该功能能力要求或线路未就绪",
+      });
+      continue;
+    }
+    targets.push({
+      feature: featureId,
+      modelValue: matched.value,
+      label: matched.label,
+    });
+  }
+
+  if (!targets.length) {
+    fail(
+      "AI_MODEL_UNAVAILABLE",
+      "所选模型暂不适用于目标功能或对应线路尚未接通，请先检查连接配置",
+      400,
+    );
+  }
+
+  await command(c, "ai-management.model-batch", b, async (tx) => {
+    for (const target of targets) {
+      await tx.$executeRawUnsafe(
+        "INSERT INTO public.ai_feature_models(feature_id,revision) VALUES($1,1) ON CONFLICT DO NOTHING",
+        target.feature,
+      );
+      const old = (await one(
+        tx,
+        "SELECT model_ref FROM public.ai_feature_models WHERE feature_id=$1 FOR UPDATE",
+        target.feature,
+      ))!;
+      await tx.$executeRawUnsafe(
+        "UPDATE public.ai_feature_models SET model_ref=$2,revision=revision+1,updated_by=$3::bigint,updated_at=now() WHERE feature_id=$1",
+        target.feature,
+        target.modelValue,
+        c.actor.id,
+      );
+      await audit(
+        tx,
+        c,
+        "AI_FEATURE_MODEL",
+        "ai_feature_models",
+        null,
+        { feature: target.feature, model: old.model_ref },
+        {
+          feature: target.feature,
+          model: target.modelValue,
+          label: target.label,
+          batch: true,
+        },
+      );
+      updated.push(target.feature);
+    }
+    return { updated, skipped };
+  });
+
+  return { updated, skipped };
+}
