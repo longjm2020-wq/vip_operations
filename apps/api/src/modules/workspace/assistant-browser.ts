@@ -1472,7 +1472,7 @@ async function browserActor(userId: string): Promise<Context> {
   requireAssistant(c);
   return c;
 }
-async function browserModelPayload(
+async function _browserModelPayload(
   response: Response,
   signal: AbortSignal,
 ): Promise<unknown> {

@@ -126,7 +126,6 @@ import {
   estimateAgentAiAudio,
   inspectVoiceSample,
   readAgentAiAudio,
-  refreshAgentAiAudio,
   safeAudioUrl,
   syncAgentAiVoices,
 } from "../../apps/api/src/modules/workspace/agentai-audio.js";
@@ -153,8 +152,6 @@ const json = (body: unknown, status = 200) =>
     status,
     headers: { "content-type": "application/json" },
   });
-const query = async (sql: string, args: unknown[] = []) =>
-  (await fixture.db!.query<Record<string, any>>(sql, args)).rows;
 let calls: { url: string; init: RequestInit }[];
 let quoteResponse: Record<string, any>;
 let submit: (url: string, init: RequestInit) => Promise<Response>;

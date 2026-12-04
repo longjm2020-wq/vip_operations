@@ -1,4 +1,4 @@
-import { one, rows, db } from "../../../../../packages/database/src/index.js";
+import { rows, db } from "../../../../../packages/database/src/index.js";
 import {
   bailianVideoProvider,
   pollBailianVideo,
@@ -6,8 +6,6 @@ import {
 } from "../../../../../packages/aigc-engine/vendor/cloud/bailian-video.mjs";
 import { engineConfig, storedSettings } from "./config.js";
 
-const conflict = (message: string) =>
-  Object.assign(new Error(message), { statusCode: 409 });
 async function persistCheck(revision: number, check: Record<string, unknown>) {
   await rows(
     db,

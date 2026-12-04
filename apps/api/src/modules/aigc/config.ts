@@ -12,7 +12,6 @@ import { extractMessageText } from "../../ai-chat-response.js";
 import { aiFetch, recordAiReceipt } from "../../ai-metering.js";
 import { executeChatWithQuotaFallback } from "../../ai-quota-router.js";
 import { featureModelRef } from "../../ai-model-routing.js";
-import { isAllowedAgentAiModel } from "../../../../../packages/contracts/src/agentai-policy.js";
 import {
   readAgentAiConnection,
   agentaiReady,

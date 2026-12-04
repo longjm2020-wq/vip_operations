@@ -100,7 +100,7 @@ const qwenConfig = {
   api_key_encrypted: "qwen-encrypted",
   qwen_workspace_id: "ws-test",
 };
-const qwenSpeech = (finish = true) =>
+const _qwenSpeech = (finish = true) =>
   new Response(
     new ReadableStream({
       start(controller) {
