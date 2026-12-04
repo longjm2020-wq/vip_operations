@@ -783,110 +783,214 @@ export function AiModelManagementPage({
             key: "models",
             label: "模型配置",
             children: (
-              <div className="ai-clean-container">
-                {unavailableCount > 0 && (
-                  <Alert
-                    type="error"
-                    showIcon
-                    title={`${unavailableCount} 项功能的模型配置已失效，在下方重新选择即可一键修复`}
-                  />
-                )}
-
-                <div className="ai-clean-panel">
-                  {UNIFIED_SCENARIOS.map(renderScenarioRow)}
-                </div>
-
-                <div className="ai-clean-advanced">
-                  <button
-                    type="button"
-                    className="ai-clean-advanced-toggle"
-                    onClick={() => setAdvancedOpen((v) => !v)}
-                    aria-expanded={advancedOpen}
-                  >
-                    {advancedOpen ? <DownOutlined /> : <RightOutlined />}
-                    <span>按功能单独微调</span>
-                    <span className="ai-clean-advanced-count">
-                      {activeFeatures.length} 项
-                    </span>
-                  </button>
-
-                  {advancedOpen && (
-                    <div className="ai-clean-advanced-body">
-                      <div className="ai-clean-advanced-bar">
-                        <Input
-                          allowClear
-                          size="small"
-                          prefix={<SearchOutlined />}
-                          placeholder="筛选功能或模型"
-                          aria-label="搜索 AI 功能"
-                          value={search}
-                          onChange={(e) => setSearch(e.target.value)}
-                          style={{ width: 220 }}
-                        />
-                        <label className="ai-clean-switch-label">
-                          <Switch
-                            size="small"
-                            checked={showArchived}
-                            onChange={setShowArchived}
-                          />
-                          <span>含已停用/本地项</span>
-                        </label>
-                      </div>
-                      <Table<AiManagementRow>
-                        className="ai-clean-table"
-                        rowKey="id"
-                        loading={q.isLoading}
-                        dataSource={filteredFeatures}
-                        pagination={false}
-                        size="small"
-                        locale={{
-                          emptyText: <Empty description="无匹配项" />,
-                        }}
-                        columns={[
-                          {
-                            title: "功能",
-                            dataIndex: "name",
-                            width: 220,
-                            render: (_, row) => (
-                              <span className="ai-clean-feat-name">
-                                {row.name}
-                              </span>
-                            ),
-                          },
-                          {
-                            title: "模型",
-                            render: (_, row) => renderFeatureRowModel(row),
-                          },
-                          {
-                            title: "状态",
-                            width: 96,
-                            render: (_, row) => (
-                              <Tooltip title={row.statusText}>
-                                <Tag color={statusColor[row.status]}>
-                                  {statusShortLabel[row.status]}
-                                </Tag>
-                              </Tooltip>
-                            ),
-                          },
-                          {
-                            title: "",
-                            width: 48,
-                            align: "right",
-                            render: (_, row) => (
-                              <Button
-                                size="small"
-                                type="text"
-                                icon={<InfoCircleOutlined />}
-                                aria-label={`查看${row.name}详情`}
-                                onClick={() => setDetail(row)}
-                              />
-                            ),
-                          },
-                        ]}
-                      />
-                    </div>
+              <div className="ai-clean-workspace">
+                <div className="ai-clean-main">
+                  {unavailableCount > 0 && (
+                    <Alert
+                      type="error"
+                      showIcon
+                      title={`${unavailableCount} 项功能的模型配置已失效，在下方重新选择即可一键修复`}
+                    />
                   )}
+
+                  <div className="ai-clean-panel">
+                    {UNIFIED_SCENARIOS.map(renderScenarioRow)}
+                  </div>
+
+                  <div className="ai-clean-advanced">
+                    <button
+                      type="button"
+                      className="ai-clean-advanced-toggle"
+                      onClick={() => setAdvancedOpen((v) => !v)}
+                      aria-expanded={advancedOpen}
+                    >
+                      {advancedOpen ? <DownOutlined /> : <RightOutlined />}
+                      <span>按功能单独微调</span>
+                      <span className="ai-clean-advanced-count">
+                        {activeFeatures.length} 项
+                      </span>
+                    </button>
+
+                    {advancedOpen && (
+                      <div className="ai-clean-advanced-body">
+                        <div className="ai-clean-advanced-bar">
+                          <Input
+                            allowClear
+                            size="small"
+                            prefix={<SearchOutlined />}
+                            placeholder="筛选功能或模型"
+                            aria-label="搜索 AI 功能"
+                            value={search}
+                            onChange={(e) => setSearch(e.target.value)}
+                            style={{ width: 220 }}
+                          />
+                          <label className="ai-clean-switch-label">
+                            <Switch
+                              size="small"
+                              checked={showArchived}
+                              onChange={setShowArchived}
+                            />
+                            <span>含已停用/本地项</span>
+                          </label>
+                        </div>
+                        <Table<AiManagementRow>
+                          className="ai-clean-table"
+                          rowKey="id"
+                          loading={q.isLoading}
+                          dataSource={filteredFeatures}
+                          pagination={false}
+                          size="small"
+                          locale={{
+                            emptyText: <Empty description="无匹配项" />,
+                          }}
+                          columns={[
+                            {
+                              title: "功能",
+                              dataIndex: "name",
+                              width: 220,
+                              render: (_, row) => (
+                                <span className="ai-clean-feat-name">
+                                  {row.name}
+                                </span>
+                              ),
+                            },
+                            {
+                              title: "模型",
+                              render: (_, row) => renderFeatureRowModel(row),
+                            },
+                            {
+                              title: "状态",
+                              width: 96,
+                              render: (_, row) => (
+                                <Tooltip title={row.statusText}>
+                                  <Tag color={statusColor[row.status]}>
+                                    {statusShortLabel[row.status]}
+                                  </Tag>
+                                </Tooltip>
+                              ),
+                            },
+                            {
+                              title: "",
+                              width: 48,
+                              align: "right",
+                              render: (_, row) => (
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  icon={<InfoCircleOutlined />}
+                                  aria-label={`查看${row.name}详情`}
+                                  onClick={() => setDetail(row)}
+                                />
+                              ),
+                            },
+                          ]}
+                        />
+                      </div>
+                    )}
+                  </div>
                 </div>
+
+                <aside className="ai-clean-aside">
+                  <div className="ai-clean-side-card">
+                    <div className="ai-clean-side-head">
+                      <strong>API 渠道状态</strong>
+                      <button
+                        type="button"
+                        className="ai-clean-side-more"
+                        onClick={() => navigateTab("connections", "runware")}
+                      >
+                        管理 <RightOutlined />
+                      </button>
+                    </div>
+                    <div className="ai-clean-channel-list">
+                      {providerNavItems.map((item) => (
+                        <button
+                          key={item.key}
+                          type="button"
+                          className="ai-clean-channel-row"
+                          onClick={() => navigateTab("connections", item.key)}
+                        >
+                          <span className="ai-clean-channel-name">
+                            <span
+                              className={`ai-clean-dot ${
+                                item.dot === "ok"
+                                  ? "is-ok"
+                                  : item.dot === "warn"
+                                    ? "is-error"
+                                    : "is-idle"
+                              }`}
+                            />
+                            {item.label}
+                          </span>
+                          <span className="ai-clean-channel-state">
+                            {item.dot === "ok"
+                              ? "已接通"
+                              : item.dot === "warn"
+                                ? "需处理"
+                                : "去配置"}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="ai-clean-side-card">
+                    <div className="ai-clean-side-head">
+                      <strong>近 {days || "全部"} 天用量</strong>
+                      <button
+                        type="button"
+                        className="ai-clean-side-more"
+                        onClick={() => navigateTab("usage")}
+                      >
+                        明细 <RightOutlined />
+                      </button>
+                    </div>
+                    <div className="ai-clean-side-metrics">
+                      <div>
+                        <span>总调用</span>
+                        <strong>{count(usageSummary.requests)}</strong>
+                      </div>
+                      <div>
+                        <span>成功率</span>
+                        <strong>{usageSummary.successRate}</strong>
+                      </div>
+                      <div>
+                        <span>Token</span>
+                        <strong>{count(usageSummary.totalTokens)}</strong>
+                      </div>
+                    </div>
+                    {usageSummary.amounts.length > 0 && (
+                      <div className="ai-clean-side-amount">
+                        <span>已回传计费</span>
+                        <strong>
+                          {usageSummary.amounts
+                            .map((a) => `${money(a.amount)} ${a.unit}`)
+                            .join(" · ")}
+                        </strong>
+                      </div>
+                    )}
+                    {usageRows.length > 0 && (
+                      <div className="ai-clean-top-usage">
+                        <span className="ai-clean-top-label">主要消耗</span>
+                        {usageRows.slice(0, 4).map((row) => (
+                          <button
+                            key={row.id}
+                            type="button"
+                            className="ai-clean-top-row"
+                            onClick={() => setDetail(row)}
+                          >
+                            <span>{row.name}</span>
+                            <code>
+                              {row.usage.totalTokens
+                                ? `${count(row.usage.totalTokens)} tok`
+                                : `${count(row.usage.requests)} 次`}
+                            </code>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </aside>
               </div>
             ),
           },
