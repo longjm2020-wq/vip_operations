@@ -18,6 +18,7 @@ import {
 import { PlusOutlined } from "@ant-design/icons";
 import { api, queryClient } from "./api";
 import { Header, QueryState, useCan, useUser, type Row } from "./shared";
+import { PermissionAccessNotice } from "./permission-access-notice";
 import { StyleSelectionsPage } from "./style-selections";
 import { SelectionWorkspace } from "./selection-workspace";
 import { LibraryActions, LibraryToolbar, LibraryScope, VisibilityTag, useLibraryView } from "./project-library";
@@ -26,7 +27,8 @@ import { visibilityOptions } from "../../../packages/contracts/src/project-libra
 export function ProjectTablesPage() {
   const library=useLibraryView("table","list");
   const user=useUser(),[scope,setScope]=useState("all");
-  const canCreate = useCan("project.create"),
+  const canRead = useCan("project.read"),
+    canCreate = useCan("project.create"),
     navigate = useNavigate(),
     { message } = App.useApp();
   const [open, setOpen] = useState(false),
@@ -35,8 +37,18 @@ export function ProjectTablesPage() {
   const tables = useQuery({
     queryKey: ["project-tables"],
     queryFn: () => api("/project-tables"),
+    enabled: canRead,
   });
   const [form] = Form.useForm();
+  if (!canRead) {
+    return (
+      <PermissionAccessNotice
+        title="新建表格"
+        description="创建自定义协作表格，支持录入、字段配置与团队协作。"
+        permissionLabel="项目协作权限"
+      />
+    );
+  }
   const displayed=(tables.data?.data||[]).filter((row:Row)=>scope==="all" || scope==="public" && row.visibility==="PUBLIC" || scope==="mine" && String(row.createdBy)===String(user.id));
   return (
     <>

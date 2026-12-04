@@ -1,0 +1,529 @@
+import { createHash } from "node:crypto";
+import type {
+  AgentCatalog,
+  AgentModel,
+} from "../../../../../packages/contracts/src/assistant-agent.js";
+import { matchRunwareAllowedModel } from "../../../../../packages/contracts/src/runware.js";
+import type { Row } from "../../../../../packages/database/src/index.js";
+import { matchesModelOrOmitted } from "../../ai-chat-response.js";
+import { fail } from "../../core.js";
+import { featureModelRef } from "../../ai-model-routing.js";
+import {
+  aiFeatures,
+  type AiFeatureId,
+} from "../../../../../packages/contracts/src/ai-management.js";
+import {
+  firstEligibleConnected,
+  modelFallbackNotice,
+  publicModelLabel,
+  safeConnectedModelRefs,
+} from "./model-fallback.js";
+import { isProviderCoolingDown } from "../../ai-quota-cooldown.js";
+import { readAgentAiConnection } from "./agentai-connection.js";
+import {
+  defaultRunwareChatModel,
+  defaultRunwareModelRef,
+  readRunwareConnection,
+  runwareCatalogCandidates,
+} from "./runware-connection.js";
+import { relayModelCandidates } from "./smart-models.js";
+// @ts-expect-error 复用 AgentAI 图片模型默认列表（ESM 模块）
+import { AGENTAI_IMAGES } from "../../../../../packages/aigc-engine/vendor/cloud/agentai-media.mjs";
+
+export const modelRef = (id: string) =>
+  "engine/" + createHash("sha256").update(id).digest("hex").slice(0, 24);
+const flashModel = "deepseek/deepseek-v4.1-flash-1017";
+const flashCanonicalModel = "deepseek/deepseek-v4.1-flash-20261017";
+export type AgentInternalModel = AgentModel & {
+  actual: string;
+  provider?: "bailian" | "agentai" | "relay" | "runware";
+  stationId?: string;
+  stationName?: string;
+  chatVerifiedAt?: string | null;
+  reasoningEffort?: "none" | "low" | "medium" | "high";
+};
+type Model = AgentInternalModel;
+export type AgentInternalImageModel = AgentCatalog["imageModels"][number] & {
+  actual: string;
+  aspects: string[];
+};
+type ImageModel = AgentInternalImageModel;
+
+const defaultImageAspects = ["1:1", "16:9", "9:16", "4:3", "3:4"];
+
+function agentaiImageCandidates(agentaiRow?: Row): ImageModel[] {
+  const rawCatalog =
+    agentaiRow?.catalog_at && Array.isArray(agentaiRow.model_catalog)
+      ? (agentaiRow.model_catalog as Row[])
+      : [];
+  const catalogImages = rawCatalog
+    .filter(
+      (m) =>
+        m?.type === "image" &&
+        m.available !== false &&
+        typeof m.model === "string",
+    )
+    .map(
+      (m): ImageModel => ({
+        id: `agentai/${m.model}`,
+        actual: String(m.model),
+        name: String(m.name || m.model),
+        reference: true,
+        aspects:
+          Array.isArray(m.aspects) && m.aspects.length
+            ? (m.aspects as string[])
+            : defaultImageAspects,
+      }),
+    );
+  if (catalogImages.length) return catalogImages;
+  return (AGENTAI_IMAGES as Array<{ model: string; label: string; aspects?: string[] }>).map(
+    (m): ImageModel => ({
+      id: `agentai/${m.model}`,
+      actual: m.model,
+      name: m.label,
+      reference: true,
+      aspects: m.aspects?.length ? m.aspects : defaultImageAspects,
+    }),
+  );
+}
+
+export function matchesAgentModel(model: Model, returnedModel: unknown) {
+  return matchesModelOrOmitted(model.actual, returnedModel, model.provider);
+}
+
+function findPoolModel(pool: Model[], ref?: string): Model | undefined {
+  if (!ref) return undefined;
+  const direct = pool.find((m) => m.id === ref || m.actual === ref);
+  if (direct) return direct;
+  if (ref.startsWith("runware/")) {
+    const spec = matchRunwareAllowedModel(ref.slice("runware/".length));
+    if (spec) {
+      return pool.find(
+        (m) =>
+          m.provider === "runware" &&
+          matchRunwareAllowedModel(m.actual)?.key === spec.key,
+      );
+    }
+  }
+  return undefined;
+}
+
+export async function publicAgentCatalog(): Promise<AgentCatalog> {
+  const data = await agentModelCandidates();
+  const connected = await safeConnectedModelRefs(data.models);
+  const models = data.models.filter((model) => connected.has(model.id));
+  const configured =
+    (await featureModelRef("assistant_chat")) || data.defaultModel;
+  const matchedConfigured = findPoolModel(models, configured);
+  const fallback = firstEligibleConnected(
+    models,
+    connected,
+    (model) => model.vision === true,
+  );
+  const defaultModel = matchedConfigured?.id || fallback?.id || configured;
+  const switched = !matchedConfigured && defaultModel !== configured && fallback;
+  return {
+    models: models.map(
+      ({
+        actual: _actual,
+        provider: _provider,
+        stationId: _stationId,
+        stationName: _stationName,
+        reasoningEffort: _reasoningEffort,
+        ...m
+      }) => m,
+    ),
+    imageModels: data.imageModels.map(
+      ({ actual: _actual, aspects: _aspects, ...m }) => m,
+    ),
+    defaultModel,
+    notice: models.length
+      ? "仅显示当前连接已验证的 Runware 与算力中转站聊天模型，图片能力按型号标明。"
+      : "暂无已接通的聊天模型，请在 AI 模型管理中配置 Runware 或算力中转站。",
+    ...(switched
+      ? {
+          fallbackNotice: modelFallbackNotice(
+            publicModelLabel(fallback),
+            "原默认模型未接通或最近一次调用未成功",
+          ),
+        }
+      : {}),
+  };
+}
+
+export async function resolveChatModel(
+  ref?: string,
+  needs: { vision?: boolean; pdf?: boolean } = {},
+) {
+  const requested = ref || (await featureModelRef("assistant_chat"));
+  if (requested?.startsWith("bailian/")) {
+    fail(
+      "BAILIAN_CHAT_DISABLED",
+      "阿里云百炼聊天模型已停用，请在模型管理中改选 Runware 或算力中转站模型",
+      409,
+    );
+  }
+  if (requested?.startsWith("agentai/")) {
+    fail(
+      "AGENTAI_CHAT_DISABLED",
+      "AgentAI 聊天模型已移除，请在模型管理中改选 Runware 或算力中转站模型",
+      409,
+    );
+  }
+  const pool = (await agentModelCandidates()).models;
+  const preferred =
+    findPoolModel(pool, requested) || (!requested ? pool[0] : undefined);
+  const connected = await safeConnectedModelRefs(pool);
+  const eligible = (model: Model) =>
+    (!needs.vision || model.vision) && (!needs.pdf || model.pdf);
+
+  if (preferred && eligible(preferred) && connected.has(preferred.id)) {
+    return { model: preferred, notice: "" };
+  }
+
+  const fallback = firstEligibleConnected(
+    pool,
+    connected,
+    (model) => eligible(model),
+    preferred ? [preferred.id] : [],
+  );
+  if (fallback) {
+    return {
+      model: fallback,
+      notice: preferred
+        ? modelFallbackNotice(
+            publicModelLabel(fallback),
+            connected.has(preferred.id)
+              ? "原选型不满足本次输入能力"
+              : "原默认或所选模型尚未验证或最近调用失败",
+          )
+        : "",
+    };
+  }
+
+  if (requested?.startsWith("relay/")) {
+    if (!preferred || preferred.provider !== "relay")
+      fail(
+        "RELAY_MODEL_UNAVAILABLE",
+        "此算力中转站型号已不在当前可用目录；未自动切换线路",
+        409,
+      );
+    if (!preferred.chatVerifiedAt || !connected.has(preferred.id))
+      fail(
+        "RELAY_MODEL_UNVERIFIED",
+        "此算力中转站型号尚未测速验证或最近调用失败，请在智选模型中测速验证；未自动切换线路",
+        409,
+      );
+    if (!eligible(preferred))
+      fail(
+        "AI_MODEL_CAPABILITY",
+        "此中转站型号不支持本次附件类型，请选择匹配型号",
+        409,
+      );
+    return { model: preferred, notice: "" };
+  }
+  if (requested?.startsWith("runware/") || !requested) {
+    if (!preferred || preferred.provider !== "runware")
+      fail(
+        "RUNWARE_MODEL_UNAVAILABLE",
+        "此 Runware 型号已不在当前可用目录，请先同步 Runware 目录",
+        409,
+      );
+    if (!preferred.chatVerifiedAt || !connected.has(preferred.id))
+      fail(
+        "RUNWARE_MODEL_UNVERIFIED",
+        "请先在「Runware 连接」中启用、填写密钥并验证聊天模型",
+        409,
+      );
+    if (!eligible(preferred))
+      fail(
+        "AI_MODEL_CAPABILITY",
+        "此 Runware 型号不支持本次附件类型，请选择匹配型号",
+        409,
+      );
+    return { model: preferred, notice: "" };
+  }
+  return { model: await resolveAgentModel(ref), notice: "" };
+}
+
+const modelProviderKey = (model: Pick<Model, "provider" | "stationId">) =>
+  model.provider === "relay"
+    ? `relay:${model.stationId || ""}`
+    : model.provider || "runware";
+
+/** 保留导出签名以兼容已有模块引用；已移除的 OpenRouter 缓存列表固定返回空数组 */
+export function cachedOpenRouterChatModels(): AgentInternalModel[] {
+  return [];
+}
+
+export async function fallbackChatModel(
+  current: Model,
+  needs: { vision?: boolean; pdf?: boolean } = {},
+  excludedIds: Iterable<string> = [],
+  exhaustedProviders: Iterable<string> = [],
+) {
+  const skipIds = new Set([current.id, ...excludedIds]);
+  const skipProviders = new Set(exhaustedProviders);
+  const currentProviderKey = modelProviderKey(current);
+  const { collectAllChatCandidates } = await import("../../ai-quota-router.js");
+  const candidates = await collectAllChatCandidates({
+    needsVision: needs.vision,
+    excludedModelIds: skipIds,
+    exhaustedProviders: skipProviders,
+  });
+  const eligible = candidates.filter((c) => {
+    if (isProviderCoolingDown(c.providerKey)) return false;
+    if (needs.vision && !c.vision) return false;
+    if (needs.pdf && !c.internalModel.pdf) return false;
+    if (
+      (c.provider === "agentai" || c.provider === "relay") &&
+      !c.verified
+    ) {
+      return false;
+    }
+    return true;
+  });
+  eligible.sort((a, b) => {
+    const aDiff = a.providerKey !== currentProviderKey ? 0 : 1;
+    const bDiff = b.providerKey !== currentProviderKey ? 0 : 1;
+    if (aDiff !== bDiff) return aDiff - bDiff;
+    return Number(b.verified) - Number(a.verified);
+  });
+  const picked = eligible[0];
+  return picked
+    ? {
+        model: picked.internalModel,
+        notice: modelFallbackNotice(
+          publicModelLabel(picked.internalModel),
+          "原模型访问被拒绝或额度不足",
+        ),
+      }
+    : undefined;
+}
+
+/** 查询当前活跃渠道（Runware + 算力中转站聊天 / AgentAI 图像）模型目录（零已移除渠道请求） */
+export async function readOpenRouterModels(_options?: {
+  forceRefresh?: boolean;
+}) {
+  const data = await agentModelCandidates();
+  const chatModels = data.models;
+  const connected = await safeConnectedModelRefs(chatModels);
+  return {
+    fetchedAt: new Date().toISOString(),
+    chatModels: chatModels.map((m) => ({
+      id: m.id,
+      model: m.actual,
+      name: m.displayName || m.name,
+      roleLabel: m.name,
+      vision: m.vision,
+      pdf: m.pdf,
+      structured: m.structured,
+      connected: connected.has(m.id),
+    })),
+    imageModels: data.imageModels.map((m) => ({
+      id: m.id,
+      model: m.actual,
+      name: m.name,
+      reference: m.reference,
+      aspects: m.aspects,
+    })),
+  };
+}
+
+/** Full routing metadata remains available to administrators for configuration. */
+export async function agentModelCandidates() {
+  const [runwareRow, relay, agentaiRow] = await Promise.all([
+    readRunwareConnection().catch(() => undefined),
+    relayModelCandidates().catch(() => []),
+    readAgentAiConnection().catch(() => undefined),
+  ]);
+  const runwareCandidates = runwareCatalogCandidates(runwareRow);
+  const imageModels = agentaiImageCandidates(agentaiRow);
+  return {
+    models: [...runwareCandidates, ...relay] as Model[],
+    imageModels,
+    defaultModel: runwareCandidates[0]?.id || defaultRunwareModelRef,
+  };
+}
+function featureSupportsKind(kind: string | undefined, m: Model) {
+  return (
+    (!["vision", "vision_structured", "aigc_compile"].includes(kind || "") ||
+      m.vision) &&
+    (!["structured", "vision_structured"].includes(kind || "") || m.structured)
+  );
+}
+
+/** 根据功能场景选择默认模型（未显式固定型号时）；标题生成与执行标准适配优先使用高速多模态型号 */
+export function defaultFeatureModel(
+  models: Model[],
+  feature: AiFeatureId,
+  connected?: ReadonlySet<string>,
+): Model | undefined {
+  const kind = aiFeatures.find((item) => item.id === feature)?.kind;
+  const eligible = (m: Model) => featureSupportsKind(kind, m);
+  if (feature === "product_titles" || feature === "product_standards") {
+    const fast =
+      models.find(
+        (m) =>
+          m.provider === "runware" &&
+          matchRunwareAllowedModel(m.actual)?.key === "gemini-4-argon" &&
+          eligible(m) &&
+          (!connected || connected.has(m.id)),
+      ) ||
+      models.find(
+        (m) =>
+          m.provider === "runware" &&
+          matchRunwareAllowedModel(m.actual)?.key === "gemini-4-argon" &&
+          eligible(m),
+      );
+    if (fast) return fast;
+  }
+  return (
+    models.find((m) => eligible(m) && (!connected || connected.has(m.id))) ||
+    models.find((m) => eligible(m)) ||
+    models[0]
+  );
+}
+
+export async function resolveAgentModel(
+  ref?: string,
+  feature: AiFeatureId = "assistant_chat",
+): Promise<Model> {
+  ref ||= await featureModelRef(feature);
+  if (ref?.startsWith("bailian/")) {
+    fail(
+      "BAILIAN_CHAT_DISABLED",
+      "阿里云百炼聊天模型已停用，请在模型管理中改选 Runware 或算力中转站模型",
+      409,
+    );
+  }
+  const data = await agentModelCandidates();
+  const kind = aiFeatures.find((item) => item.id === feature)?.kind;
+  const supportsKind = (m: Model) => featureSupportsKind(kind, m);
+
+  let model: Model | undefined;
+  if (!ref) {
+    const connected = await safeConnectedModelRefs(data.models);
+    model = defaultFeatureModel(data.models, feature, connected);
+    if (!model) {
+      fail(
+        "MODEL_UNAVAILABLE",
+        "暂无可用的 Runware 或算力中转站模型，请在 AI 模型管理中配置连接",
+        400,
+      );
+    }
+    return model;
+  }
+
+  model = findPoolModel(data.models, ref);
+  if (!model || !supportsKind(model))
+    fail(
+      "MODEL_UNAVAILABLE",
+      `所选模型已不可用、不满足功能能力要求或所属渠道已移除（默认参考 ${defaultRunwareChatModel}），请刷新 AI 模型管理后重新选择`,
+      400,
+    );
+  return model;
+}
+export async function resolveFeatureModel(feature: AiFeatureId) {
+  const model = await resolveAgentModel(undefined, feature);
+  const kind = aiFeatures.find((item) => item.id === feature)?.kind;
+  if (
+    (kind === "vision" ||
+      kind === "vision_structured" ||
+      kind === "aigc_compile") &&
+    !model.vision
+  )
+    fail(
+      "AI_MODEL_CAPABILITY",
+      "当前功能需要支持图片输入的模型，请在 AI 模型管理中重新选择",
+      409,
+    );
+  if (
+    (kind === "structured" || kind === "vision_structured") &&
+    !model.structured
+  )
+    fail(
+      "AI_MODEL_CAPABILITY",
+      "当前功能需要结构化输出，请在 AI 模型管理中重新选择",
+      409,
+    );
+  return model;
+}
+/**
+ * 为深度策划、复杂推理与交付物生成解析最强可用模型。
+ * 优先使用用户指定 ref，其次读取「工作台 AI 员工」(`assistant_employee`) 配置，
+ * 再尝试智选最强编排模型 (`orchestrator` + `complex`)，最后平滑回退到默认对话模型。
+ */
+export async function resolveDeepReasoningModel(
+  ref?: string,
+  needs: { vision?: boolean; pdf?: boolean } = {},
+): Promise<{
+  model: Model;
+  notice: string;
+  sourceFeature: "assistant_employee" | "assistant_chat";
+}> {
+  if (ref) {
+    const chosen = await resolveChatModel(ref, needs);
+    return { ...chosen, sourceFeature: "assistant_chat" };
+  }
+  const eligible = (model: Model) =>
+    model.provider !== "bailian" &&
+    model.parameters.includes("tools") &&
+    (!needs.vision || model.vision) &&
+    (!needs.pdf || model.pdf) &&
+    ((model.provider !== "agentai" && model.provider !== "relay") ||
+      (model.structured && !!model.chatVerifiedAt));
+
+  try {
+    const employeeRef = await featureModelRef("assistant_employee");
+    if (employeeRef) {
+      const data = await agentModelCandidates();
+      const connected = await safeConnectedModelRefs(data.models);
+      const preferred = findPoolModel(data.models, employeeRef);
+      if (
+        preferred &&
+        eligible(preferred) &&
+        (!connected.size || connected.has(preferred.id))
+      ) {
+        return {
+          model: preferred,
+          notice: "",
+          sourceFeature: "assistant_employee",
+        };
+      }
+    }
+  } catch {
+    // 若员工槽位解析失败，继续尝试智选强推理模型或回退到聊天默认模型。
+  }
+
+  try {
+    const { resolveTeamModel } = await import("./team-models.js");
+    const teamModel = await resolveTeamModel({
+      orchestrator: true,
+      difficulty: "complex",
+      vision: needs.vision,
+      pdf: needs.pdf,
+    });
+    if (eligible(teamModel)) {
+      return {
+        model: teamModel,
+        notice: "",
+        sourceFeature: "assistant_employee",
+      };
+    }
+  } catch {
+    // 团队编排模型不可用时平滑降级到日常对话模型，保证通话业务不中断。
+  }
+
+  const fallback = await resolveChatModel(undefined, needs);
+  return { ...fallback, sourceFeature: "assistant_chat" };
+}
+
+export async function resolveImageModel(ref?: string) {
+  ref ||= await featureModelRef("assistant_image");
+  const list = (await agentModelCandidates()).imageModels;
+  const model = list.find((m) => (ref ? m.id === ref || m.actual === ref : true));
+  if (!model)
+    fail("IMAGE_UNAVAILABLE", "图像服务暂不可用，请检查 AgentAI 图像模型目录", 503);
+  return model;
+}

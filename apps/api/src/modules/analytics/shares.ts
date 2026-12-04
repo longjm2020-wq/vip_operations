@@ -72,7 +72,7 @@ export async function listShares(c: Context) {
   requirePermission(c.actor, "analytics.manage");
   return rows(
     db,
-    "SELECT id::text,report_date::text,expires_at,revoked_at,created_at FROM compass_report_shares WHERE created_by=$1::bigint ORDER BY id DESC LIMIT 30",
+    "SELECT id::text,report_date::text,expires_at,revoked_at,created_at FROM compass_report_shares WHERE created_by=$1::bigint ORDER BY compass_report_shares.id DESC LIMIT 30",
     c.actor.id,
   );
 }

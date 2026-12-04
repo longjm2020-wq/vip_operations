@@ -1,3 +1,5 @@
+import { CopyableCode } from "./copyable-code";
+import { Table } from "./code-table";
 import { PageSearch, PageSearchInput } from "./page-search";
 import { PurchaseDrawer } from "./supply-orders";
 import { downloadSheet } from "./download-sheet";
@@ -25,7 +27,6 @@ import {
   Modal,
   Select,
   Space,
-  Table,
   Tabs,
   Tag,
   Typography,
@@ -466,7 +467,7 @@ export function QualificationFields({
             label={label}
             extra={
               ocr.warning(k) ? (
-                <span style={{ color: "#cf1322" }}>{ocr.warning(k)}</span>
+                <span style={{ color: "var(--app-danger)" }}>{ocr.warning(k)}</span>
               ) : undefined
             }
             rules={fieldRules(k)}
@@ -519,7 +520,7 @@ export function QualificationFields({
             company &&
             String(payee).replace(/\s/g, "") !==
               String(company).replace(/\s/g, "") ? (
-              <span style={{ color: "#cf1322" }}>
+              <span style={{ color: "var(--app-danger)" }}>
                 对公收款户名与入驻公司名称不同，请核对。此提示不代表银行账号归属核验结果。
               </span>
             ) : undefined
@@ -1600,7 +1601,7 @@ export function SupplyProducts({ internal = false }: { internal?: boolean }) {
               dataIndex: "xutiStyle",
               render: (v, r) => (
                 <>
-                  {v || "待补充"}
+                  <CopyableCode value={v} label="序缇款号" fallback="待补充" />
                   {internal && (
                     <Button
                       type="link"
@@ -1774,7 +1775,7 @@ export function SupplyProducts({ internal = false }: { internal?: boolean }) {
                 {
                   key: "style",
                   label: "序缇款号",
-                  children: detail.xutiStyle || "待补充",
+                  children: <CopyableCode value={detail.xutiStyle} label="序缇款号" fallback="待补充" />,
                 },
                 {
                   key: "name",

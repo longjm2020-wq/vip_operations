@@ -118,7 +118,7 @@ export async function applyFixedOrder(c: Context, input: unknown) {
         // commit together; an audit/verification failure rolls back both.
         await audit(tx, c, "BACKUP_FIXED_ORDER", "product-archive-table", scope, snapshot, null,
           "建立固定排序前保存原行顺序、版本和创建时间快照，供管理员复核与恢复");
-        const backup = await one(tx, "SELECT id::text FROM public.audit_logs WHERE request_id=$1 AND actor_id=$2::bigint AND action='BACKUP_FIXED_ORDER' AND selection_table_id=$3::bigint ORDER BY id DESC LIMIT 1",
+        const backup = await one(tx, "SELECT id::text FROM public.audit_logs WHERE request_id=$1 AND actor_id=$2::bigint AND action='BACKUP_FIXED_ORDER' AND selection_table_id=$3::bigint ORDER BY public.audit_logs.id DESC LIMIT 1",
           c.requestId, c.actor.id, scope);
         if (!backup) throw Error("Fixed-order backup was not saved");
         backupId = backup.id;

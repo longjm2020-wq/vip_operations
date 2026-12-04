@@ -1,0 +1,585 @@
+.voice-presentation {
+  position: fixed;
+  z-index: 1090;
+  top: 50%;
+  right: clamp(12px, 3vw, 48px);
+  /* Width comes from presentationPanelWidth(); the frame is always 21:9. */
+  width: min(72vw, 1100px, calc(60vh * 21 / 9));
+  aspect-ratio: 21 / 9;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  color: var(--app-text);
+  background:
+    radial-gradient(
+      ellipse 70% 55% at 85% 0%,
+      color-mix(in srgb, var(--app-accent) 10%, transparent),
+      transparent 68%
+    ),
+    linear-gradient(
+      165deg,
+      color-mix(in srgb, var(--app-surface) 92%, transparent),
+      color-mix(in srgb, var(--app-bg) 90%, transparent)
+    );
+  border: 1px solid color-mix(in srgb, var(--app-text) 10%, transparent);
+  border-radius: 22px;
+  box-shadow:
+    0 24px 64px rgb(0 0 0 / 0.42),
+    0 4px 16px rgb(0 0 0 / 0.22),
+    inset 0 1px 0 rgb(255 255 255 / 0.1);
+  backdrop-filter: blur(28px) saturate(1.35);
+  -webkit-backdrop-filter: blur(28px) saturate(1.35);
+  outline: none;
+  animation: voice-presentation-in 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+:root[data-theme="light"] .voice-presentation {
+  background:
+    radial-gradient(
+      ellipse 70% 55% at 85% 0%,
+      color-mix(in srgb, var(--app-accent) 8%, transparent),
+      transparent 68%
+    ),
+    rgba(255, 255, 255, 0.92);
+  border-color: rgba(39, 44, 61, 0.09);
+  box-shadow:
+    0 24px 60px rgba(32, 48, 76, 0.14),
+    0 4px 16px rgba(32, 48, 76, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+.voice-presentation * {
+  box-sizing: border-box;
+}
+.voice-presentation:focus-visible {
+  box-shadow:
+    0 0 0 2px var(--app-accent-border, var(--app-accent)),
+    0 18px 50px rgb(0 0 0 / 0.22);
+}
+@keyframes voice-presentation-in {
+  from {
+    opacity: 0;
+  }
+}
+.voice-presentation-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px 14px 4px 26px;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.voice-presentation-header:active {
+  cursor: grabbing;
+}
+.voice-presentation-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--app-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  letter-spacing: 0.03em;
+}
+.voice-presentation-live-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--app-accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--app-accent) 75%, transparent);
+}
+.voice-presentation-live-dot.is-ended {
+  background: var(--app-secondary);
+  box-shadow: none;
+  opacity: 0.55;
+}
+.voice-presentation-count {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-text) 6%, transparent);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--app-secondary);
+}
+.voice-presentation button {
+  display: inline-grid;
+  place-items: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  color: var(--app-secondary);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  transition:
+    color 160ms ease,
+    background-color 160ms ease;
+}
+.voice-presentation button:hover:not(:disabled) {
+  color: var(--app-text);
+  background: color-mix(in srgb, var(--app-text) 8%, transparent);
+}
+.voice-presentation button:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 1px;
+}
+.voice-presentation button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.voice-presentation-stage {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 8px 32px 10px;
+  container-type: size;
+  animation: voice-presentation-slide 320ms ease-out;
+}
+@keyframes voice-presentation-slide {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+  }
+}
+@keyframes voice-presentation-bullet {
+  from {
+    opacity: 0;
+  }
+}
+.voice-presentation-grid {
+  stroke: color-mix(in srgb, var(--app-text) 28%, transparent);
+  stroke-width: 0.75;
+  opacity: 0.32;
+}
+.voice-presentation-grid.is-base {
+  opacity: 0.55;
+}
+.voice-presentation-chart-label {
+  font-size: 10px;
+  fill: var(--app-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.voice-presentation-chart-value {
+  font-size: 9.5px;
+  font-weight: 600;
+  fill: color-mix(in srgb, var(--app-text) 86%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.voice-presentation-donut-value {
+  font-size: 15px;
+  font-weight: 650;
+  fill: var(--app-text);
+  font-variant-numeric: tabular-nums;
+}
+.voice-presentation-donut-label {
+  font-size: 9.5px;
+  fill: var(--app-secondary);
+}
+.voice-presentation-area {
+  animation: voice-presentation-fade 650ms ease-out both;
+}
+.voice-presentation-line {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: voice-presentation-draw 900ms ease-out forwards;
+}
+@keyframes voice-presentation-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.voice-presentation-bar {
+  transform-box: fill-box;
+  transform-origin: bottom;
+  animation: voice-presentation-grow 520ms both cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes voice-presentation-grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+.voice-presentation-pie {
+  transform-box: view-box;
+  animation: voice-presentation-fade 480ms both;
+}
+@keyframes voice-presentation-fade {
+  from {
+    opacity: 0;
+  }
+}
+.voice-presentation-highlight.effect-pulse strong {
+  animation: voice-presentation-pulse 1.8s ease-in-out infinite;
+}
+.voice-presentation-highlight.effect-zoom strong {
+  animation: voice-presentation-zoom 600ms both cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+.voice-presentation-highlight.effect-reveal strong {
+  animation: voice-presentation-reveal 900ms both ease-out;
+}
+@keyframes voice-presentation-pulse {
+  50% {
+    transform: scale(1.06);
+    text-shadow: 0 0 22px color-mix(in srgb, var(--app-accent) 45%, transparent);
+  }
+}
+@keyframes voice-presentation-zoom {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+@keyframes voice-presentation-reveal {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+.voice-presentation-spot-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  background: var(--app-accent);
+  border-radius: 50%;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--app-accent) 25%, transparent);
+}
+.voice-presentation-spotlight {
+  position: fixed;
+  z-index: 1085;
+  pointer-events: none;
+  border: 2px solid var(--app-accent);
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 9999px rgb(0 0 0 / 0.18),
+    0 0 24px color-mix(in srgb, var(--app-accent) 55%, transparent);
+  transition:
+    left 200ms,
+    top 200ms,
+    width 200ms,
+    height 200ms;
+  animation: voice-presentation-ring 1.6s ease-in-out infinite;
+}
+@keyframes voice-presentation-ring {
+  50% {
+    border-color: color-mix(in srgb, var(--app-accent) 55%, transparent);
+  }
+}
+.voice-presentation-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 14px 12px 20px;
+  overflow: hidden;
+}
+.voice-presentation-dots {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  justify-content: center;
+  align-items: center;
+}
+.voice-presentation .voice-presentation-dots button {
+  position: relative;
+  min-width: 0;
+  width: 6px;
+  height: 5px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--app-text) 20%, transparent);
+  border-radius: 99px;
+  transition: width 220ms ease;
+}
+.voice-presentation .voice-presentation-dots button.seen {
+  background: color-mix(in srgb, var(--app-accent) 48%, transparent);
+}
+.voice-presentation .voice-presentation-dots button.active {
+  width: 28px;
+  background: color-mix(in srgb, var(--app-accent) 30%, transparent);
+}
+.voice-presentation-dots i {
+  position: absolute;
+  inset: 0;
+  background: var(--app-accent);
+  transform-origin: left;
+  transition: transform 250ms linear;
+}
+.voice-presentation-dots button.active:not(:has(i)) {
+  background: var(--app-accent);
+}
+.voice-presentation-pill {
+  top: auto;
+  bottom: 96px;
+  min-width: 0;
+  min-height: 0;
+  width: auto;
+  height: auto;
+  aspect-ratio: auto;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  resize: none;
+  font-size: 13px;
+  cursor: pointer;
+  border-radius: 99px;
+}
+.voice-presentation-pill-dot {
+  width: 8px;
+  height: 8px;
+  background: var(--app-accent);
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .voice-presentation,
+  .voice-presentation *,
+  .voice-presentation-spotlight {
+    animation: none !important;
+    transition: none !important;
+  }
+  .voice-presentation-line {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* 21:9 slide layout: text left (~40%), visual right (~60%), nothing scrolls. */
+.voice-presentation-slide {
+  --fit: 1;
+  --density: 1;
+  display: grid;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  gap: 3.2cqw;
+  align-items: center;
+}
+.voice-presentation-slide.with-visual {
+  grid-template-columns: minmax(0, 40fr) minmax(0, 60fr);
+}
+.voice-presentation-slide.text-only {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: center;
+  text-align: center;
+}
+.voice-presentation-text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  max-height: 100%;
+  overflow: hidden;
+}
+.voice-presentation-slide.text-only .voice-presentation-text {
+  max-width: 78cqw;
+}
+.voice-presentation-text h3 {
+  position: relative;
+  padding-top: 10px;
+  margin: 0 0 calc(3cqh * min(var(--fit), 1));
+  font-size: calc(
+    clamp(15px, min(2.9cqw, 10.6cqh), 38px) * min(var(--fit), 1.1) *
+      (0.6 + 0.4 * var(--density))
+  );
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--app-text);
+  overflow-wrap: anywhere;
+}
+.voice-presentation-text h3::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 24px;
+  height: 2.5px;
+  border-radius: 99px;
+  background: var(--app-accent);
+  opacity: 0.9;
+}
+.voice-presentation-slide.text-only .voice-presentation-text h3::before {
+  left: 50%;
+  transform: translateX(-50%);
+}
+.voice-presentation-text ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.voice-presentation-slide.text-only ul {
+  display: inline-block;
+  text-align: left;
+}
+.voice-presentation-text li {
+  position: relative;
+  margin: calc(1.7cqh * var(--fit) * var(--density)) 0 0;
+  padding-left: 1.15em;
+  font-size: calc(
+    clamp(12px, min(1.7cqw, 6.4cqh), 21px) * var(--density) * var(--fit)
+  );
+  line-height: 1.5;
+  color: color-mix(in srgb, var(--app-text) 80%, transparent);
+  overflow-wrap: anywhere;
+  animation: voice-presentation-bullet 360ms both;
+}
+.voice-presentation-text li::before {
+  position: absolute;
+  top: 0.62em;
+  left: 0.15em;
+  width: 0.36em;
+  height: 0.36em;
+  content: "";
+  background: var(--app-accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--app-accent) 45%, transparent);
+  border-radius: 50%;
+}
+.voice-presentation-metric {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--app-text);
+  font-variant-numeric: tabular-nums;
+}
+/* Last resort when even the smallest scale cannot fit. */
+.voice-presentation-slide[data-clamped="true"] h3,
+.voice-presentation-slide[data-clamped="true"] li {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.voice-presentation-visual {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.voice-presentation-visual.visual-chart {
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--app-text) 3%, transparent);
+  border: 1px solid color-mix(in srgb, var(--app-text) 6%, transparent);
+}
+.voice-presentation-media {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  overflow: hidden;
+}
+.voice-presentation-media img,
+.voice-presentation-media video {
+  display: block;
+  flex: 1 1 0;
+  width: 100%;
+  min-height: 0;
+  object-fit: contain;
+  background: color-mix(in srgb, var(--app-bg) 40%, transparent);
+  border-radius: 12px;
+}
+.voice-presentation-media figcaption,
+.voice-presentation-media-missing {
+  flex: none;
+  max-width: 100%;
+  margin-top: 1.2cqh;
+  overflow: hidden;
+  font-size: clamp(10px, min(1.2cqw, 4.4cqh), 14px);
+  line-height: 1.3;
+  color: var(--app-secondary);
+  text-align: center;
+  white-space: nowrap;
+  text-overflow: clip;
+}
+.voice-presentation-chart {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.voice-presentation-highlight {
+  display: flex;
+  flex-direction: column;
+  gap: 2cqh;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  text-align: center;
+}
+.voice-presentation-highlight strong {
+  font-size: clamp(28px, min(10cqw, 34cqh), 140px);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+  background: linear-gradient(
+    135deg,
+    var(--app-text) 15%,
+    var(--app-accent) 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  white-space: nowrap;
+}
+.voice-presentation-highlight span {
+  max-width: 100%;
+  font-size: clamp(11px, min(1.5cqw, 5.4cqh), 18px);
+  color: var(--app-secondary);
+  overflow-wrap: anywhere;
+}
+.voice-presentation-spot-note {
+  display: flex;
+  align-items: center;
+  gap: 0.6em;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: clamp(11px, min(1.6cqw, 6cqh), 20px);
+  color: var(--app-secondary);
+  overflow-wrap: anywhere;
+}
+.voice-presentation-ended {
+  font-style: normal;
+  color: var(--app-secondary);
+}
+.voice-presentation-resize {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nesw-resize;
+  touch-action: none;
+  opacity: 0;
+  transition: opacity 180ms ease;
+  background: linear-gradient(
+    45deg,
+    transparent 0 40%,
+    color-mix(in srgb, var(--app-text) 35%, transparent) 40% 48%,
+    transparent 48% 62%,
+    color-mix(in srgb, var(--app-text) 35%, transparent) 62% 70%,
+    transparent 70%
+  );
+  transform: scaleX(-1);
+  border-bottom-left-radius: 22px;
+}
+.voice-presentation:hover .voice-presentation-resize,
+.voice-presentation-resize:focus-visible {
+  opacity: 0.45;
+}

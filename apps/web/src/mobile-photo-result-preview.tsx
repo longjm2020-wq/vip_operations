@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, 
 import { type Row } from "./shared";
 import { readableSelectionCell } from "./selection-protection";
 import { invalidSelectionImage } from "./selection-image-links";
+import { SelectionSafeImage } from "./selection-safe-image";
 import "./mobile-photo-result-preview.css";
 
 const readable = (row: Row, key: string) =>
@@ -156,7 +157,7 @@ export function MobilePhotoResultPreview({ row }: { row: Row }) {
       setIndex(0);
       setOpen(true);
     }}>
-      <Image src={images[0].url} referrerPolicy="no-referrer" alt="" loading="lazy" decoding="async" fallback={invalidSelectionImage} preview={false} width={64} height={64} />
+      <SelectionSafeImage src={images[0].url} alt="" loading="lazy" decoding="async" fallback={invalidSelectionImage} width={64} height={64} />
       {images.length > 1 && <span className="mobile-photo-result-image-total" aria-hidden="true">{images.length} 张</span>}
     </button>
     {previewOpen && <Image.PreviewGroup

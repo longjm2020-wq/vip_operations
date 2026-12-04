@@ -1,0 +1,1018 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace XutiDesktop {
+static partial class ShellPolicy {
+    public const string Origin = "https://vip-web-production.up.railway.app";
+    public const string SetupPath = "/my-workspace?assistant=desktop&connect=1";
+    public static bool Trusted(string value) {
+        Uri uri;
+        return Uri.TryCreate(value,UriKind.Absolute,out uri) && uri.Scheme=="https" &&
+            uri.Host==new Uri(Origin).Host && uri.Port==443 && uri.UserInfo.Length==0;
+    }
+    public static bool WebAddress(string value) {
+        Uri uri;
+        return value!=null && value.Length<=4096 && !value.Any(Char.IsControl) &&
+            Uri.TryCreate(value,UriKind.Absolute,out uri) && uri.Scheme=="https" &&
+            uri.Host.Length>0 && uri.UserInfo.Length==0;
+    }
+    public static bool IsFiniteNumber(object value) {
+        if(value is int || value is long || value is double || value is float || value is decimal) {
+            double num=Convert.ToDouble(value);
+            return !Double.IsNaN(num) && !Double.IsInfinity(num);
+        }
+        return false;
+    }
+    public static Dictionary<string,object> Message(string source,string current,string raw) {
+        if(!Trusted(source)||!Trusted(current)||raw==null||raw.Length>4096) throw new Exception("不支持的客户端请求");
+        var parser=new JavaScriptSerializer { MaxJsonLength=4096, RecursionLimit=16 };
+        var d=AssistantForm.D(parser.DeserializeObject(raw));
+        string channel=AssistantForm.S(d,"channel"), action=AssistantForm.S(d,"action");
+        bool localMedia=new[]{"media-index-open","media-index-page","media-index-preview","media-index-file","media-index-excerpt"}.Contains(action);
+        bool embedded=new[]{"embedded-browser-sync","embedded-browser-navigate","embedded-browser-hide"}.Contains(action);
+        if(channel!="xuti-desktop"||(!localMedia&&!embedded&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","theme"}.Contains(action))) throw new Exception("不支持的客户端请求");
+        if(localMedia) {
+            Guid mediaRequest;
+            if(!Guid.TryParseExact(AssistantForm.S(d,"id"),"D",out mediaRequest))throw new Exception("请求无效");
+            LocalMediaIndex.ValidateAction(d,action,source,current);
+            return d;
+        }
+        if(embedded) {
+            Guid reqId;
+            if(!Guid.TryParse(AssistantForm.S(d,"id"),out reqId)) throw new Exception("请求无效");
+            if(action=="embedded-browser-hide") {
+                if(d.Keys.Any(k=>!new[]{"channel","action","id"}.Contains(k))) throw new Exception("请求无效");
+                return d;
+            }
+            if(action=="embedded-browser-sync") {
+                if(d.Keys.Any(k=>!new[]{"channel","action","id","visible","x","y","width","height","url"}.Contains(k))) throw new Exception("请求无效");
+                if(!d.ContainsKey("visible")||!(d["visible"] is bool)) throw new Exception("显示状态无效");
+                bool vis=(bool)d["visible"];
+                if(vis) {
+                    foreach(string coord in new[]{"x","y","width","height"}) {
+                        if(!d.ContainsKey(coord)||!IsFiniteNumber(d[coord])) throw new Exception("区域坐标无效");
+                    }
+                    double x=Convert.ToDouble(d["x"]), y=Convert.ToDouble(d["y"]), w=Convert.ToDouble(d["width"]), h=Convert.ToDouble(d["height"]);
+                    if(x<-4096||x>8192||y<-4096||y>8192||w<100||w>8192||h<100||h>8192) throw new Exception("内嵌区域尺寸超出范围");
+                }
+                if(d.ContainsKey("url") && (!(d["url"] is string) || !WebAddress((string)d["url"]))) throw new Exception("仅支持 HTTPS 网页地址。");
+                return d;
+            }
+            if(d.Keys.Any(k=>!new[]{"channel","action","id","url","command"}.Contains(k))) throw new Exception("请求无效");
+            if(!d.ContainsKey("url") && !d.ContainsKey("command")) throw new Exception("导航请求无效");
+            if(d.ContainsKey("url") && (!(d["url"] is string) || !WebAddress((string)d["url"]))) throw new Exception("仅支持 HTTPS 网页地址。");
+            if(d.ContainsKey("command") && !new[]{"back","forward","reload","new-tab","popout"}.Contains(AssistantForm.S(d,"command"))) throw new Exception("不支持的浏览器指令");
+            return d;
+        }
+        if(action=="theme") {
+            if(d.Keys.Any(k=>!new[]{"channel","action","value"}.Contains(k))||!new[]{"light","dark"}.Contains(AssistantForm.S(d,"value"))) throw new Exception("主题无效");
+        } else {
+            Guid id;
+            if(!Guid.TryParse(AssistantForm.S(d,"id"),out id)||d.Keys.Any(k=>!new[]{"channel","action","id","code","deviceId","url"}.Contains(k))) throw new Exception("请求无效");
+            if(action=="pair"&&!Regex.IsMatch(AssistantForm.S(d,"code"),"^[a-f0-9]{32}$")) throw new Exception("配对码无效");
+            if(action!="pair"&&d.ContainsKey("code")) throw new Exception("请求无效");
+            if(action=="authorize"&&!Guid.TryParse(AssistantForm.S(d,"deviceId"),out id)) throw new Exception("设备无效");
+            if(action!="authorize"&&d.ContainsKey("deviceId")) throw new Exception("请求无效");
+            if(d.ContainsKey("url")&&(action!="open-local-browser"||!(d["url"] is string)||!WebAddress((string)d["url"]))) throw new Exception("仅支持 HTTPS 网页地址。");
+        }
+        return d;
+    }
+    public static int SelfTest() {
+        try {
+            if(!Trusted(Origin+"/my-workspace")||!WebAddress("https://www.erp321.com/epaas"))throw new Exception("Expected valid origin");
+            foreach(string uri in new[]{"http://vip-web-production.up.railway.app","https://vip-web-production.up.railway.app.evil.test","https://vip-web-production.up.railway.app:444","https://evil@vip-web-production.up.railway.app","file:///C:/private","javascript:alert(1)"})if(Trusted(uri))throw new Exception("Invalid origin accepted");
+            foreach(string uri in new[]{"file:///C:/private","javascript:alert(1)","data:text/html,hello","http://localhost/","https://a:b@example.com"})if(WebAddress(uri))throw new Exception("Invalid navigation accepted");
+            var j=new JavaScriptSerializer();
+            string valid=j.Serialize(new{channel="xuti-desktop",action="status",id=Guid.NewGuid().ToString()});
+            Message(Origin,Origin,valid);
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="authorize",id=Guid.NewGuid().ToString(),deviceId=Guid.NewGuid().ToString()}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="open-local-browser",id=Guid.NewGuid().ToString()}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="open-local-browser",id=Guid.NewGuid().ToString(),url="https://example.com/"}));
+            foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="open-local-browser",id=Guid.NewGuid().ToString(),url="file:///C:/private"}),j.Serialize(new{channel="xuti-desktop",action="status",id=Guid.NewGuid().ToString(),url="https://example.com/"})}) {
+                bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid local browser request accepted");
+            }
+            foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="authorize",id=Guid.NewGuid().ToString()}),j.Serialize(new{channel="xuti-desktop",action="authorize",id=Guid.NewGuid().ToString(),deviceId="wrong"}),j.Serialize(new{channel="xuti-desktop",action="status",id=Guid.NewGuid().ToString(),deviceId=Guid.NewGuid().ToString()})}) {
+                bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid authorization request accepted");
+            }
+            foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="shell",id=Guid.NewGuid().ToString()}),j.Serialize(new{channel="xuti-desktop",action="pair",id=Guid.NewGuid().ToString(),code="bad"}),j.Serialize(new{channel="xuti-desktop",action="status",id=Guid.NewGuid().ToString(),token="private"})}) {
+                bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid bridge message accepted");
+            }
+            bool denied=false;try{Message("https://example.com",Origin,valid);}catch{denied=true;}if(!denied)throw new Exception("External page bridge accepted");
+            DesktopRelease.SelfTest();
+            var media=j.Serialize(new{channel="xuti-desktop",action="media-index-open",id=Guid.NewGuid().ToString()});
+            Message(Origin+"/aigc",Origin+"/aigc?view=video",media);
+            denied=false;try{Message(Origin+"/aigc",Origin+"/my-workspace",media);}catch{denied=true;}
+            if(!denied)throw new Exception("Local media bridge escaped AIGC.");
+            var rawPath=j.Serialize(new{channel="xuti-desktop",action="media-index-open",id=Guid.NewGuid().ToString(),path="C:\\private"});
+            denied=false;try{Message(Origin+"/aigc",Origin+"/aigc",rawPath);}catch{denied=true;}
+            if(!denied)throw new Exception("Local media accepted a raw path.");
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="embedded-browser-sync",id=Guid.NewGuid().ToString(),visible=true,x=120,y=80,width=640,height=480,url="https://example.com/"}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="embedded-browser-navigate",id=Guid.NewGuid().ToString(),command="new-tab"}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="embedded-browser-hide",id=Guid.NewGuid().ToString()}));
+            foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="embedded-browser-sync",id=Guid.NewGuid().ToString(),visible=true,x=0,y=0,width=10,height=10}),j.Serialize(new{channel="xuti-desktop",action="embedded-browser-navigate",id=Guid.NewGuid().ToString(),url="file:///C:/a"}),j.Serialize(new{channel="xuti-desktop",action="embedded-browser-navigate",id=Guid.NewGuid().ToString(),command="eval"})}) {
+                bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid embedded browser message accepted");
+            }
+            LocalMediaIndex.SelfTest();
+            Console.WriteLine("Desktop origin, navigation, bridge and release validation: passed");return 0;
+        } catch(Exception e){Console.WriteLine(e.Message);return 1;}
+    }
+}
+
+static class DesktopRelease {
+    public const string FeedUrl = ShellPolicy.Origin + "/downloads/xuti-desktop-release.json";
+    public const string DownloadUrl = ShellPolicy.Origin + "/downloads/xuti-desktop.zip";
+    const int MaxFeedBytes = 4096;
+
+    public static HttpClient CreateClient() {
+        return new HttpClient(new HttpClientHandler { AllowAutoRedirect=false, UseCookies=false }) {
+            Timeout=TimeSpan.FromSeconds(10), MaxResponseContentBufferSize=MaxFeedBytes
+        };
+    }
+    public static async Task<Version> ReadLatestAsync(HttpClient client,CancellationToken cancellation) {
+        using(var request=new HttpRequestMessage(HttpMethod.Get,FeedUrl)) {
+            request.Headers.CacheControl=new System.Net.Http.Headers.CacheControlHeaderValue { NoCache=true };
+            using(var response=await client.SendAsync(request,HttpCompletionOption.ResponseContentRead,cancellation).ConfigureAwait(false)) {
+                if(response.StatusCode!=HttpStatusCode.OK || response.Content==null)return null;
+                var bytes=await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                if(bytes.Length>MaxFeedBytes)return null;
+                return ParseFeed(System.Text.Encoding.UTF8.GetString(bytes));
+            }
+        }
+    }
+    static Version ParseFeed(string body) {
+        try {
+            var data=new JavaScriptSerializer { MaxJsonLength=MaxFeedBytes, RecursionLimit=8 }.DeserializeObject(body) as Dictionary<string,object>;
+            object field;
+            if(data==null || !data.TryGetValue("version",out field))return null;
+            string text=field as string;
+            Version version;
+            if(text==null || !Regex.IsMatch(text,@"\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z") || !Version.TryParse(text,out version))return null;
+            return version;
+        } catch(ArgumentException) { return null; } catch(InvalidOperationException) { return null; }
+    }
+    public static void SelfTest() {
+        var actual=ParseFeed("{\"version\":\"1.10.0\",\"url\":\"https://example.com/ignored\"}");
+        if(actual==null || actual.CompareTo(new Version(1,9,99))<=0)throw new Exception("Invalid desktop release ordering");
+        foreach(string invalid in new[]{"{}","[]","<html>","{\"version\":1}","{\"version\":\"1.2\"}","{\"version\":\"01.2.3\"}","{\"version\":\"1.2.3-beta\"}","{\"version\":\"1.2.3.4\"}"})
+            if(ParseFeed(invalid)!=null)throw new Exception("Malformed desktop release accepted");
+    }
+}
+
+static class ShellStyle {
+    public static Button Button(string text,Action click) {
+        var b=new Button{Text=text,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,FlatStyle=FlatStyle.Flat,Padding=new Padding(12,7,12,7),Margin=new Padding(3,0,3,0),Cursor=Cursors.Hand};
+        b.FlatAppearance.BorderSize=0;b.Click+=(s,e)=>click();return b;
+    }
+    public static void Apply(Control c,bool dark) {
+        c.BackColor=dark?Color.FromArgb(25,27,34):Color.FromArgb(248,249,253);
+        c.ForeColor=dark?Color.FromArgb(224,229,247):Color.FromArgb(40,48,72);
+        if(c is TextBox || c is ComboBox) c.BackColor=dark?Color.FromArgb(35,39,50):Color.White;
+        if(c is Button){var b=(Button)c;b.FlatStyle=FlatStyle.Flat;b.FlatAppearance.BorderColor=dark?Color.FromArgb(60,66,92):Color.FromArgb(221,225,244);}
+        foreach(Control child in c.Controls) if(!(child is WebView2)) Apply(child,dark);
+    }
+}
+
+static class WindowCaption {
+    const int ImmersiveDarkMode=20, LegacyImmersiveDarkMode=19, CaptionColor=35, TextColor=36;
+    const int InvalidArgument=unchecked((int)0x80070057), DefaultColor=-1;
+    [DllImport("dwmapi.dll",ExactSpelling=true)]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
+    [DllImport("user32.dll",ExactSpelling=true)] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll",ExactSpelling=true)] static extern IntPtr GetActiveWindow();
+    [DllImport("user32.dll",ExactSpelling=true)] static extern IntPtr DefWindowProcW(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
+
+    // Query Windows directly: the .NET Framework HighContrast property caches its last result.
+    [StructLayout(LayoutKind.Sequential)]
+    struct HighContrastSettings { public int Size,Flags; public IntPtr DefaultScheme; }
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern bool SystemParametersInfo(uint action,uint size,ref HighContrastSettings settings,uint flags);
+    public static bool HighContrast() {
+        var settings=new HighContrastSettings { Size=Marshal.SizeOf(typeof(HighContrastSettings)) };
+        const uint GetHighContrast=0x0042;
+        return !SystemParametersInfo(GetHighContrast,(uint)settings.Size,ref settings,0) || (settings.Flags&1)!=0;
+    }
+    public static void Apply(IntPtr hwnd,bool? dark) {
+        int immersive=dark==true?1:0;
+        // Match the website header and text. A null theme restores the user's system palette.
+        int background=dark.HasValue?ColorTranslator.ToWin32(dark.Value?Color.FromArgb(18,19,23):Color.White):DefaultColor;
+        int foreground=dark.HasValue?ColorTranslator.ToWin32(dark.Value?Color.FromArgb(244,247,255):Color.FromArgb(39,44,61)):DefaultColor;
+        try {
+            int applied=DwmSetWindowAttribute(hwnd,ImmersiveDarkMode,ref immersive,sizeof(int));
+            if(applied==InvalidArgument)applied=DwmSetWindowAttribute(hwnd,LegacyImmersiveDarkMode,ref immersive,sizeof(int));
+            // Windows 11 supports explicit caption colors even when the OS theme differs.
+            int captionResult=DwmSetWindowAttribute(hwnd,CaptionColor,ref background,sizeof(int));
+            DwmSetWindowAttribute(hwnd,TextColor,ref foreground,sizeof(int));
+            if(applied>=0 && captionResult==InvalidArgument && IsWindowVisible(hwnd)) {
+                // Windows 10 can keep drawing the previous caption until its active appearance changes.
+                // Repaint the non-client frame and restore its appearance without changing focus.
+                const int NonClientActivate=0x0086;
+                bool active=GetActiveWindow()==hwnd;
+                DefWindowProcW(hwnd,NonClientActivate,new IntPtr(active?0:1),IntPtr.Zero);
+                DefWindowProcW(hwnd,NonClientActivate,new IntPtr(active?1:0),IntPtr.Zero);
+            }
+        } catch(DllNotFoundException) {} catch(EntryPointNotFoundException) {}
+    }
+}
+
+sealed class DesktopShell : Form {
+    readonly WebView2 workspace=new WebView2{Dock=DockStyle.Fill,DefaultBackgroundColor=Color.FromArgb(247,248,253)};
+    readonly AssistantForm assistant=new AssistantForm{TopLevel=false,FormBorderStyle=FormBorderStyle.None,Dock=DockStyle.Fill};
+    readonly Panel workPanel=new Panel{Dock=DockStyle.Fill};
+    readonly Panel taskPanel=new Panel{Dock=DockStyle.Fill,Visible=false,Padding=new Padding(30,12,30,12)};
+    readonly FlowLayoutPanel updateNotice=new FlowLayoutPanel { AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,WrapContents=false,Padding=new Padding(8),BorderStyle=BorderStyle.FixedSingle,Visible=false,AccessibleName="桌面端更新" };
+    readonly Label releaseLabel=new Label { AutoSize=true,Anchor=AnchorStyles.Left,Margin=new Padding(5,0,8,0) };
+    readonly System.Windows.Forms.Timer updateTimer=new System.Windows.Forms.Timer { Interval=30*60*1000 };
+    readonly CancellationTokenSource releaseLifetime=new CancellationTokenSource();
+    readonly HttpClient releaseClient=DesktopRelease.CreateClient();
+    readonly string reminderPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XutiDesktopAssistant","release-reminder.txt");
+    Version availableRelease,deferredRelease;
+    long deferredUntil;
+    bool reminderLoaded,checkingRelease,releaseDisposed;
+    readonly ToolTip actionError=new ToolTip();
+    readonly Panel notice=new Panel{Dock=DockStyle.Fill,Visible=false,Padding=new Padding(36)};
+    readonly Label noticeText=new Label{Dock=DockStyle.Top,Height=100,Font=new Font("Microsoft YaHei UI",12)};
+    readonly JavaScriptSerializer json=new JavaScriptSerializer();
+    readonly List<BrowserWindow> browsers=new List<BrowserWindow>();
+    readonly Dictionary<string,LocalMediaIndex.Delivery> mediaDeliveries=new Dictionary<string,LocalMediaIndex.Delivery>();
+    readonly System.Windows.Forms.Timer mediaExpiry=new System.Windows.Forms.Timer { Interval=15000 };
+    LocalMediaIndex mediaIndex;
+    CancellationTokenSource mediaLifetime=new CancellationTokenSource();
+    bool mediaBusy;
+    CoreWebView2Environment environment;
+    Task<CoreWebView2Environment> localBrowserEnvironment;
+    BrowserWindow localBrowser;
+    readonly EmbeddedBrowserHost embeddedBrowser=new EmbeddedBrowserHost();
+    bool ready,initializing,exiting,closePending,dark;
+    bool websiteThemeKnown;
+    bool? appliedCaptionTheme;
+    long navigation;
+    string pendingUrl=ShellPolicy.Origin+"/my-workspace";
+
+    public DesktopShell() {
+        Text="XUTI DESKTOP";Width=1340;Height=900;MinimumSize=new Size(980,650);
+        StartPosition=FormStartPosition.CenterScreen;Font=new Font("Microsoft YaHei UI",10);
+        AutoScaleMode=AutoScaleMode.Dpi;
+        workspace.KeyDown+=(s,e)=>{
+            Action action=Shortcut(e.KeyData);if(action==null)return;
+            e.Handled=true;e.SuppressKeyPress=true;BeginInvoke(action);
+        };
+        try{Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}catch{}
+        embeddedBrowser.PopoutRequested+=url=>OpenBrowser(url ?? ShellPolicy.Origin);
+        workPanel.Controls.Add(embeddedBrowser);workPanel.Controls.Add(workspace);workPanel.Controls.Add(notice);
+        embeddedBrowser.BringToFront();
+        notice.Controls.Add(noticeText);
+        var actions=new FlowLayoutPanel{Dock=DockStyle.Top,Height=52};
+        actions.Controls.Add(ShellStyle.Button("重新连接",()=>{if(ready)workspace.CoreWebView2.Navigate(pendingUrl);else{var ignored=Initialize();}}));
+        actions.Controls.Add(ShellStyle.Button("打开电脑任务",ShowTasks));
+        actions.Controls.Add(ShellStyle.Button("在浏览器中打开",()=>OpenSystem(ShellPolicy.Origin+"/my-workspace")));
+        actions.Controls.Add(ShellStyle.Button("安装网页运行环境",()=>OpenSystem("https://developer.microsoft.com/microsoft-edge/webview2/")));
+        notice.Controls.Add(actions);actions.BringToFront();
+        taskPanel.Controls.Add(assistant);
+        Controls.Add(workPanel);Controls.Add(taskPanel);
+        updateNotice.Controls.Add(releaseLabel);
+        updateNotice.Controls.Add(ShellStyle.Button("下载新版",()=>{if(availableRelease!=null && assistant.CanShowReleaseNotice && OpenSystem(DesktopRelease.DownloadUrl))DeferRelease();}));
+        updateNotice.Controls.Add(ShellStyle.Button("稍后",DeferRelease));
+        Controls.Add(updateNotice);
+        ClientSizeChanged+=(s,e)=>PositionUpdateNotice();
+        updateNotice.SizeChanged+=(s,e)=>PositionUpdateNotice();
+        assistant.Changed+=RefreshUpdateNotice;
+        updateTimer.Tick+=async(s,e)=>await CheckForReleaseAsync();
+        mediaExpiry.Tick+=(s,e)=>PurgeMediaDeliveries();
+        assistant.SetupRequested+=()=>{var ignored=RequestSetup();};
+        assistant.WorkspaceRequested+=()=>ShowWorkspace(null);
+        Shown+=async(s,e)=>{assistant.Show();assistant.StartEngine();await Initialize();};
+        Shown+=async(s,e)=>{updateTimer.Start();await CheckForReleaseAsync();};
+        FormClosing+=async(s,e)=>{
+            if(exiting)return;
+            e.Cancel=true;if(closePending)return;closePending=true;
+            updateTimer.Stop();releaseLifetime.Cancel();
+            await Task.WhenAny(assistant.EndSession(),Task.Delay(3000));
+            assistant.Shutdown();exiting=true;BeginInvoke(new Action(Close));
+        };
+        FormClosed+=(s,e)=>{foreach(var b in browsers.ToArray())b.Close();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();assistant.Dispose();workspace.Dispose();};
+        ShellStyle.Apply(this,false);
+    }
+    public static int CheckRuntime() {
+        try{Console.WriteLine("WebView2 runtime: "+CoreWebView2Environment.GetAvailableBrowserVersionString());return 0;}
+        catch{Console.WriteLine("WebView2 runtime missing");return 1;}
+    }
+    protected override void Dispose(bool disposing) {
+        if(disposing && !releaseDisposed) {
+            releaseDisposed=true;
+            updateTimer.Dispose();releaseLifetime.Cancel();releaseClient.Dispose();releaseLifetime.Dispose();
+            actionError.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+    async Task CheckForReleaseAsync() {
+        if(checkingRelease || closePending || releaseDisposed)return;
+        checkingRelease=true;
+        try {
+            var cancellation=releaseLifetime.Token;
+            var version=await Task.Run(()=>DesktopRelease.ReadLatestAsync(releaseClient,cancellation));
+            if(!closePending && !releaseDisposed)ApplyReleaseVersion(version);
+        } catch(HttpRequestException) { /* Offline clients retry on the next tick. */ }
+          catch(OperationCanceledException) { /* Timeout or shutdown. */ }
+          catch(ObjectDisposedException) { /* The window closed during the request. */ }
+        finally { checkingRelease=false; }
+    }
+    void ApplyReleaseVersion(Version version) {
+        availableRelease=version!=null && version.CompareTo(new Version(ShellPolicy.Version))>0 ? version : null;
+        if(availableRelease!=null && !reminderLoaded) {
+            reminderLoaded=true;
+            try {
+                var file=new FileInfo(reminderPath);
+                if(file.Exists && file.Length<=128) {
+                    var parts=File.ReadAllText(reminderPath).Split(' ');
+                    if(parts.Length==2 && Version.TryParse(parts[0],out deferredRelease))Int64.TryParse(parts[1],System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out deferredUntil);
+                }
+            } catch(IOException) {} catch(UnauthorizedAccessException) {} catch(System.Security.SecurityException) {}
+        }
+        if(availableRelease!=null)releaseLabel.Text="桌面端 "+availableRelease+" 已发布";
+        RefreshUpdateNotice();
+    }
+    void RefreshUpdateNotice() {
+        if(closePending || releaseDisposed)return;
+        bool show=availableRelease!=null && assistant.CanShowReleaseNotice && !(availableRelease.Equals(deferredRelease) && DateTime.UtcNow.Ticks<deferredUntil);
+        if(updateNotice.Visible==show)return;
+        updateNotice.Visible=show;
+        if(show){updateNotice.BringToFront();PositionUpdateNotice();}
+    }
+    void PositionUpdateNotice() {
+        updateNotice.Location=new Point(Math.Max(0,ClientSize.Width-updateNotice.Width-16),Math.Max(0,ClientSize.Height-updateNotice.Height-16));
+    }
+    void DeferRelease() {
+        if(availableRelease==null)return;
+        deferredRelease=availableRelease;deferredUntil=DateTime.UtcNow.AddDays(1).Ticks;
+        RefreshUpdateNotice();
+        try {
+            Directory.CreateDirectory(Path.GetDirectoryName(reminderPath));
+            File.WriteAllText(reminderPath,deferredRelease+" "+deferredUntil.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        } catch(IOException) {} catch(UnauthorizedAccessException) {} catch(System.Security.SecurityException) {}
+    }
+    void ShowActionError(string text) {
+        if(!exiting&&!IsDisposed&&Visible)actionError.Show(text,this,18,18,8000);
+    }
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        appliedCaptionTheme=null;
+        UpdateCaptionTheme();
+    }
+    protected override void WndProc(ref Message message) {
+        base.WndProc(ref message);
+        const int SettingChange=0x001a, SystemColorChange=0x0015, ThemeChanged=0x031a;
+        if(message.Msg==SettingChange || message.Msg==SystemColorChange || message.Msg==ThemeChanged)UpdateCaptionTheme();
+    }
+    void UpdateCaptionTheme() {
+        if(!websiteThemeKnown || !IsHandleCreated || Disposing || IsDisposed)return;
+        bool? requested=WindowCaption.HighContrast()? (bool?)null : dark;
+        if(requested==appliedCaptionTheme)return;
+        appliedCaptionTheme=requested;
+        WindowCaption.Apply(Handle,requested);
+    }
+    void ApplyTheme(bool value) {
+        if(websiteThemeKnown && dark==value)return;
+        websiteThemeKnown=true;dark=value;
+        UpdateCaptionTheme();
+        ShellStyle.Apply(this,dark);
+        workspace.DefaultBackgroundColor=dark?Color.FromArgb(17,18,23):Color.FromArgb(247,248,253);
+        embeddedBrowser.Theme(dark);
+        foreach(var b in browsers)b.Theme(dark);
+    }
+    void ShowTasks(){embeddedBrowser.HidePanel();taskPanel.Visible=true;workPanel.Visible=false;}
+    Action Shortcut(Keys keyData) {
+        if(keyData==(Keys.Control|Keys.D1))return ()=>ShowWorkspace(null);
+        if(keyData==(Keys.Control|Keys.D2))return ShowLocalBrowser;
+        if(keyData==(Keys.Control|Keys.D3))return ShowTasks;
+        if(keyData==(Keys.Control|Keys.Shift|Keys.L))return ()=>{var ignored=RequestSetup();};
+        if(keyData==Keys.F1)return ()=>ShowWorkspace("/help?chapter=39-assistant-desktop.md");
+        if(keyData==Keys.F5||keyData==(Keys.Control|Keys.R))return ()=>{
+            ShowWorkspace(null);if(ready)workspace.Reload();else{var ignored=Initialize();}
+        };
+        return null;
+    }
+    protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
+        Action action=Shortcut(keyData);if(action!=null){action();return true;}
+        return base.ProcessCmdKey(ref msg,keyData);
+    }
+    void ShowWorkspace(string path) {
+        workPanel.Visible=true;taskPanel.Visible=false;
+        if(path!=null){pendingUrl=ShellPolicy.Origin+path;if(ready)workspace.CoreWebView2.Navigate(pendingUrl);}
+    }
+    async Task RequestSetup() {
+        ShowWorkspace(null);
+        if(ready && ShellPolicy.Trusted(workspace.CoreWebView2.Source)) {
+            long version=navigation;
+            try {
+                string handled=await workspace.CoreWebView2.ExecuteScriptAsync("(() => { if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return false; return !window.dispatchEvent(new Event('xuti-desktop-setup', {cancelable:true})); })()");
+                if(version!=navigation || exiting) return;
+                if(handled=="true") return;
+            } catch {
+                ShowActionError("页面暂时无法响应，请稍后从「我的电脑」重试。");
+                return;
+            }
+        }
+        ShowWorkspace(ShellPolicy.SetupPath);
+    }
+    void ShowNotice(string text){noticeText.Text=text;notice.Visible=true;notice.BringToFront();}
+    bool OpenSystem(string url) {
+        if(!ShellPolicy.WebAddress(url))return false;
+        try{Process.Start(new ProcessStartInfo(url){UseShellExecute=true});return true;}catch{ShowActionError("无法打开系统浏览器，请检查默认浏览器设置。");return false;}
+    }
+    void OpenBrowser(string url) {
+        if(environment==null){ShowNotice("网页环境尚未准备好，请稍后重试。");return;}
+        if(BrowserWindow.WindowCount>=8){MessageBox.Show(this,"请先关闭不需要的网页窗口，最多同时打开8个。","小序");return;}
+        var window=new BrowserWindow(environment,url,dark);
+        browsers.Add(window);window.FormClosed+=(s,e)=>browsers.Remove(window);window.Show();
+    }
+    async void ShowLocalBrowser() {
+        try { await OpenLocalBrowser(null, navigation); }
+        catch { ShowActionError("本地浏览器未能启动。请检查 WebView2 Runtime 后重试。"); }
+    }
+    async Task<CoreWebView2Environment> EnsureLocalEnvironmentAsync() {
+        if(localBrowserEnvironment==null) {
+            string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XutiDesktopAssistant","LocalBrowserProfile");
+            localBrowserEnvironment=CoreWebView2Environment.CreateAsync(null,profile);
+        }
+        try { return await localBrowserEnvironment; }
+        catch { localBrowserEnvironment=null;throw; }
+    }
+    async Task OpenLocalBrowser(string url,long version) {
+        CoreWebView2Environment localEnvironment=await EnsureLocalEnvironmentAsync();
+        if(exiting||version!=navigation)return;
+        if(localBrowser==null||localBrowser.IsDisposed) {
+            if(BrowserWindow.WindowCount>=8)throw new InvalidOperationException("请先关闭一个网页窗口。");
+            var window=new BrowserWindow(localEnvironment,url,dark,true);
+            localBrowser=window;browsers.Add(window);
+            window.FormClosed+=(s,e)=>{browsers.Remove(window);if(localBrowser==window)localBrowser=null;};
+            window.Show(this);
+        } else {
+            if(localBrowser.WindowState==FormWindowState.Minimized)localBrowser.WindowState=FormWindowState.Normal;
+            if(url!=null)localBrowser.OpenAddress(url);
+            localBrowser.Activate();
+        }
+        await localBrowser.EnsureReady();
+    }
+    async Task Initialize() {
+        if(initializing||ready)return;initializing=true;ShowNotice("正在连接你的工作台…");
+        try {
+            // Dedicated local browser profile. Never read or copy an existing browser's cookies.
+            string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XutiDesktopAssistant","WebProfile");
+            environment=await CoreWebView2Environment.CreateAsync(null,profile);
+            await workspace.EnsureCoreWebView2Async(environment);
+            var core=workspace.CoreWebView2;
+            core.Settings.AreHostObjectsAllowed=false;core.Settings.AreDevToolsEnabled=false;
+            core.Settings.IsWebMessageEnabled=true;core.Settings.IsPasswordAutosaveEnabled=false;
+            core.Settings.IsGeneralAutofillEnabled=false;
+            core.NavigationStarting+=(s,e)=>{
+                navigation++;
+                ClearLocalMedia();
+                embeddedBrowser.HidePanel();
+                if(!ShellPolicy.Trusted(e.Uri)){e.Cancel=true;if(e.IsUserInitiated&&ShellPolicy.WebAddress(e.Uri))OpenBrowser(e.Uri);return;}
+                pendingUrl=e.Uri;
+            };
+            core.NavigationCompleted+=(s,e)=>{if(e.IsSuccess)notice.Visible=false;else ShowNotice("暂时无法连接工作台。请检查网络，再点击「重新连接」。");};
+            core.NewWindowRequested+=(s,e)=>{e.Handled=true;if(e.IsUserInitiated&&ShellPolicy.WebAddress(e.Uri))OpenBrowser(e.Uri);};
+            core.PermissionRequested+=(s,e)=>BrowserWindow.Permission(this,e,true);
+            core.DownloadStarting+=(s,e)=>BrowserWindow.Download(this,e);
+            core.ProcessFailed+=(s,e)=>ShowNotice("网页进程已停止，请关闭并重新打开小序。需要暂停或停止电脑任务时，点击「打开电脑任务」。");
+            core.WebMessageReceived+=OnMessage;
+            core.SourceChanged+=(s,e)=>{if(!LocalMediaIndex.IsStudio(core.Source))ClearLocalMedia();};
+            core.AddWebResourceRequestedFilter(ShellPolicy.Origin+LocalMediaIndex.Route+"*",CoreWebView2WebResourceContext.All,CoreWebView2WebResourceRequestSourceKinds.Document);
+            core.WebResourceRequested+=OnLocalMediaResource;
+            core.WebResourceResponseReceived+=async(s,e)=>{
+                Uri u;if(!Uri.TryCreate(e.Request.Uri,UriKind.Absolute,out u)||!ShellPolicy.Trusted(e.Request.Uri))return;
+                if((u.AbsolutePath=="/api/v1/auth/logout"&&e.Response.StatusCode<300)||(u.AbsolutePath=="/api/v1/auth/me"&&e.Response.StatusCode==401)) {
+                    ClearLocalMedia();
+                    try{await assistant.Disconnect();}catch{}
+                }
+            };
+            // No native object, token, filesystem or execution API is injected into any page.
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
+                if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,localMediaIndex:true}), writable:false});
+                let lastTheme;
+                const theme = () => {
+                    const value=document.documentElement.dataset.theme;
+                    if ((value==='light' || value==='dark') && value!==lastTheme) {
+                        lastTheme=value;
+                        window.chrome.webview.postMessage({channel:'xuti-desktop',action:'theme',value});
+                    }
+                };
+                addEventListener('DOMContentLoaded', () => {new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});theme();});
+            })();");
+            ready=true;core.Navigate(pendingUrl);
+        } catch {ShowNotice("网页环境未能启动。请确认电脑已安装 Microsoft Edge WebView2 Runtime，然后重新打开小序。可点击下方按钮前往微软官网。");}
+        finally{initializing=false;}
+    }
+    async void OnMessage(object sender,CoreWebView2WebMessageReceivedEventArgs e) {
+        long version=navigation;string id="";
+        try {
+            var data=ShellPolicy.Message(e.Source,workspace.CoreWebView2.Source,e.WebMessageAsJson);
+            string action=AssistantForm.S(data,"action");id=AssistantForm.S(data,"id");
+            if(action=="theme"){ApplyTheme(AssistantForm.S(data,"value")=="dark");return;}
+            if(action.StartsWith("media-index-",StringComparison.Ordinal)) {
+                var mediaResult=await HandleLocalMedia(action,data);
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=mediaResult});
+                return;
+            }
+            if(action=="status") await assistant.RefreshStatus();
+            if(action=="pair") {
+                await assistant.PairCode(AssistantForm.S(data,"code"));
+                if(version!=navigation){await assistant.Disconnect();return;}
+            }
+            if(action=="authorize") {
+                await assistant.RequestAuthorization(AssistantForm.S(data,"deviceId"));
+                if(version!=navigation){await assistant.Disconnect();return;}
+            }
+            if(action=="show-tasks")ShowTasks();
+            if(action=="open-local-browser")await OpenLocalBrowser(data.ContainsKey("url")?(string)data["url"]:null,version);
+            if(action=="embedded-browser-hide") {
+                embeddedBrowser.HidePanel();
+            }
+            if(action=="embedded-browser-sync") {
+                bool vis=(bool)data["visible"];
+                string targetUrl=data.ContainsKey("url")?(string)data["url"]:null;
+                if(!vis) embeddedBrowser.HidePanel();
+                else {
+                    CoreWebView2Environment env=await EnsureLocalEnvironmentAsync();
+                    if(version!=navigation||exiting)return;
+                    int ex=Convert.ToInt32(Math.Round(Convert.ToDouble(data["x"])));
+                    int ey=Convert.ToInt32(Math.Round(Convert.ToDouble(data["y"])));
+                    int ew=Convert.ToInt32(Math.Round(Convert.ToDouble(data["width"])));
+                    int eh=Convert.ToInt32(Math.Round(Convert.ToDouble(data["height"])));
+                    await embeddedBrowser.SyncBoundsAsync(env,workPanel.ClientSize,ex,ey,ew,eh,targetUrl);
+                }
+            }
+            if(action=="embedded-browser-navigate") {
+                CoreWebView2Environment env=await EnsureLocalEnvironmentAsync();
+                if(version!=navigation||exiting)return;
+                string targetUrl=data.ContainsKey("url")?(string)data["url"]:null;
+                string cmd=data.ContainsKey("command")?AssistantForm.S(data,"command"):null;
+                await embeddedBrowser.NavigateAsync(env,targetUrl,cmd);
+            }
+            Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{version=ShellPolicy.Version,connected=assistant.Connected,deviceId=assistant.DeviceId,authorized=assistant.Authorized,engineReady=assistant.EngineReady,engineError=assistant.EngineError??"",stopShortcut=assistant.StopShortcut}});
+        } catch(Exception ex) {
+            if(id.Length>0)Reply(version,new{channel="xuti-desktop",id,ok=false,error=ex is ApiFailure||ex is InvalidOperationException?ex.Message:"客户端未能完成请求，请检查本机状态后重试。"});
+        }
+    }
+    void Reply(long version,object value) {
+        if(!exiting&&version==navigation&&ready&&ShellPolicy.Trusted(workspace.CoreWebView2.Source))workspace.CoreWebView2.PostWebMessageAsJson(json.Serialize(value));
+    }
+
+    void ClearLocalMedia() {
+        mediaLifetime.Cancel();mediaLifetime.Dispose();mediaLifetime=new CancellationTokenSource();mediaIndex=null;
+        foreach(var item in mediaDeliveries.Values)item.Dispose();
+        mediaDeliveries.Clear();mediaExpiry.Stop();
+    }
+
+    void PurgeMediaDeliveries() {
+        foreach(string key in mediaDeliveries.Where(pair=>pair.Value.Expires<DateTime.UtcNow).Select(pair=>pair.Key).ToArray()) {
+            mediaDeliveries[key].Dispose();mediaDeliveries.Remove(key);
+        }
+        if(mediaDeliveries.Count==0)mediaExpiry.Stop();
+    }
+
+    async Task<object> HandleLocalMedia(string action,Dictionary<string,object> data) {
+        if(action=="media-index-page") {
+            if(mediaIndex==null||!mediaIndex.Matches(AssistantForm.S(data,"indexId")))throw new InvalidOperationException("本机素材目录已关闭，请重新选择文件夹。");
+            return mediaIndex.Page(LocalMediaIndex.Integer(data,"offset",0,20000),AssistantForm.S(data,"search"));
+        }
+        if(mediaBusy)throw new InvalidOperationException("本机正在处理上一项素材，请稍后再试。");
+        mediaBusy=true;
+        var cancel=mediaLifetime.Token;
+        try {
+            if(action=="media-index-open") {
+                using(var picker=new FolderBrowserDialog { Description="选择 AIGC 素材文件夹。索引和预览留在本机。", ShowNewFolderButton=false }) {
+                    if(picker.ShowDialog(this)!=DialogResult.OK)return null;
+                    string selected=picker.SelectedPath;
+                    cancel.ThrowIfCancellationRequested();
+                    ClearLocalMedia();cancel=mediaLifetime.Token;
+                    var scanned=await Task.Run(()=>LocalMediaIndex.Scan(selected,cancel),cancel);
+                    cancel.ThrowIfCancellationRequested();mediaIndex=scanned;
+                    return mediaIndex.Page(0,"");
+                }
+            }
+            if(mediaIndex==null||!mediaIndex.Matches(AssistantForm.S(data,"indexId")))throw new InvalidOperationException("本机素材目录已关闭，请重新选择文件夹。");
+            var entry=mediaIndex.Find(AssistantForm.S(data,"assetId"));
+            bool original=action=="media-index-file", excerpt=action=="media-index-excerpt";
+            int maxBytes=original||excerpt?LocalMediaIndex.Integer(data,"maxBytes",1,LocalMediaIndex.MaxFileBytes):LocalMediaIndex.MaxFileBytes;
+            if(original&&entry.Bytes>maxBytes)throw new InvalidOperationException("该原片超过上传大小，请改用视频片段或选择更小的素材。");
+            if((original||excerpt)&&MessageBox.Show(this,
+                "将所选"+(excerpt?"视频片段":"文件")+"交给 AIGC 使用？\n\n"+entry.Name,
+                "确认选用本机素材",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return null;
+            int start=original?0:LocalMediaIndex.Integer(data,"startSeconds",0,86400);
+            var delivery=await Task.Run(()=>original?LocalMediaIndex.Original(entry,maxBytes):LocalMediaIndex.Prepare(entry,start,excerpt,maxBytes,cancel),cancel);
+            if(cancel.IsCancellationRequested){delivery.Dispose();cancel.ThrowIfCancellationRequested();}
+            PurgeMediaDeliveries();
+            if(mediaDeliveries.Count>=6){delivery.Dispose();throw new InvalidOperationException("本机已有待读取的预览或素材，请稍后再试。");}
+            mediaDeliveries.Add(delivery.Token,delivery);mediaExpiry.Start();
+            return new { url=LocalMediaIndex.Route+delivery.Token, name=delivery.Name, mime=delivery.Mime, bytes=delivery.Length };
+        } finally {mediaBusy=false;}
+    }
+
+    void OnLocalMediaResource(object sender,CoreWebView2WebResourceRequestedEventArgs args) {
+        Uri address;
+        if(!ShellPolicy.Trusted(args.Request.Uri) || !Uri.TryCreate(args.Request.Uri,UriKind.Absolute,out address) ||
+           !address.AbsolutePath.StartsWith(LocalMediaIndex.Route,StringComparison.Ordinal))return;
+        string token=address.AbsolutePath.Substring(LocalMediaIndex.Route.Length);
+        var core=workspace.CoreWebView2;
+        PurgeMediaDeliveries();
+        LocalMediaIndex.Delivery item;
+        if(args.Request.Method!="GET" || address.Query.Length>0 || !LocalMediaIndex.IsStudio(core.Source) || !mediaDeliveries.TryGetValue(token,out item)) {
+            args.Response=environment.CreateWebResourceResponse(new MemoryStream(),404,"Not Found","Cache-Control: no-store\r\n");return;
+        }
+        mediaDeliveries.Remove(token);
+        using(item) {
+            long size=item.Length;
+            Stream stream=item.Take();
+            try {
+                args.Response=environment.CreateWebResourceResponse(stream,200,"OK","Content-Type: "+item.Mime+"\r\nContent-Length: "+size+"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n");
+            } catch{stream.Dispose();throw;}
+        }
+    }
+}
+
+sealed class BrowserWindow : Form {
+    public static int WindowCount { get; private set; }
+    readonly CoreWebView2Environment environment;
+    readonly WebView2 web=new WebView2{Dock=DockStyle.Fill};
+    readonly TextBox address=new TextBox{Width=660,Font=new Font("Microsoft YaHei UI",11),Margin=new Padding(6,8,6,0)};
+    readonly Label progress=new Label{Dock=DockStyle.Bottom,Height=28,Padding=new Padding(12,5,0,0),Text="此网页窗口可在「电脑任务」中选择。"};
+    readonly Label welcome=new Label{Dock=DockStyle.Fill,Padding=new Padding(60,90,40,0),Font=new Font("Microsoft YaHei UI",16),Text="在网页与工作之间，自由切换。\n\n在上方输入网址，打开聚水潭、罗盘或其他工作页面。\n\n登录由你完成；网页会话仅保存在这台电脑。"};
+    readonly bool dedicatedLocal;
+    public long PageRevision { get; private set; }
+    bool pageReady;
+    string initial;
+    public BrowserWindow(CoreWebView2Environment env,string url,bool dark,bool dedicatedLocal=false) {
+        WindowCount++;
+        this.dedicatedLocal=dedicatedLocal;
+        environment=env;initial=url;Text=dedicatedLocal?"小序本地浏览器":"小序网页";Width=1180;Height=810;MinimumSize=new Size(900,600);StartPosition=FormStartPosition.CenterScreen;
+        Font=new Font("Microsoft YaHei UI",10);
+        web.KeyDown+=(s,e)=>{
+            if(e.KeyData!=(Keys.Control|Keys.L))return;
+            e.Handled=true;e.SuppressKeyPress=true;BeginInvoke(new Action(()=>{address.Focus();address.SelectAll();}));
+        };
+        try{Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}catch{}
+        var bar=new FlowLayoutPanel{Dock=DockStyle.Top,Height=58,Padding=new Padding(8,6,8,5),WrapContents=false};
+        bar.Controls.Add(ShellStyle.Button("后退",()=>{if(web.CoreWebView2!=null&&web.CanGoBack)web.GoBack();}));
+        bar.Controls.Add(ShellStyle.Button("前进",()=>{if(web.CoreWebView2!=null&&web.CanGoForward)web.GoForward();}));
+        bar.Controls.Add(address);bar.Controls.Add(ShellStyle.Button("打开",Navigate));bar.Controls.Add(ShellStyle.Button("刷新",()=>{if(web.CoreWebView2!=null)web.Reload();}));
+        bar.Resize+=(s,e)=>address.Width=Math.Max(300,bar.ClientSize.Width-360);
+        address.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;Navigate();}};
+        Controls.Add(web);Controls.Add(welcome);Controls.Add(progress);Controls.Add(bar);welcome.BringToFront();Theme(dark);
+        Shown+=async(s,e)=>{
+            try {
+                await web.EnsureCoreWebView2Async(environment);var core=web.CoreWebView2;
+                core.Settings.AreHostObjectsAllowed=false;core.Settings.IsWebMessageEnabled=false;core.Settings.AreDevToolsEnabled=false;
+                core.Settings.IsPasswordAutosaveEnabled=false;core.Settings.IsGeneralAutofillEnabled=false;
+                core.NavigationStarting+=(o,a)=>{PageRevision++;if(!ShellPolicy.WebAddress(a.Uri)&&a.Uri!="about:blank"){a.Cancel=true;progress.Text="仅支持 HTTPS 网页地址。";}else {pageReady=false;welcome.Visible=false;}};
+                core.SourceChanged+=(o,a)=>{PageRevision++;if(ShellPolicy.WebAddress(core.Source))address.Text=core.Source;};
+                core.DocumentTitleChanged+=(o,a)=>{Text=(dedicatedLocal?"小序本地浏览器 · ":"小序网页 · ")+core.DocumentTitle;};
+                core.NavigationCompleted+=(o,a)=>{pageReady=a.IsSuccess;progress.Text=a.IsSuccess?(dedicatedLocal?"可对小序说「在本地浏览器中…」；登录和敏感操作请亲自处理。":"在「电脑任务」允许此窗口，或记住跨窗口授权后，小序可以按任务操作网页。"):"网页加载失败，请检查地址或网络后重试。";};
+                core.NewWindowRequested+=async(o,a)=>{
+                    if(!a.IsUserInitiated||!ShellPolicy.WebAddress(a.Uri)||WindowCount>=8){a.Handled=true;return;}
+                    using(var deferred=a.GetDeferral()) {
+                        // Preserve window.opener for user-initiated login popups without exposing any bridge.
+                        var child=new BrowserWindow(environment,null,dark);child.Show(this);
+                        try{await child.EnsureReady();a.NewWindow=child.web.CoreWebView2;}catch{child.Close();}finally{a.Handled=true;}
+                    }
+                };
+                core.PermissionRequested+=(o,a)=>Permission(this,a,false);
+                core.DownloadStarting+=(o,a)=>Download(this,a);
+                core.WindowCloseRequested+=(o,a)=>Close();
+                Native.BrowserWindows.TryAdd(Handle,0);
+                if(dedicatedLocal)Native.LocalBrowserWindows.TryAdd(Handle,this);
+                if(initial!=null){address.Text=initial;Navigate();}
+                else {welcome.Visible=true;welcome.BringToFront();address.Focus();}
+            }catch{progress.Text="网页环境未能启动，请重启小序后再试。";}
+        };
+        FormClosed+=(s,e)=>{WindowCount--;byte ignored;BrowserWindow local;Native.LocalBrowserWindows.TryRemove(Handle,out local);Native.BrowserWindows.TryRemove(Handle,out ignored);web.Dispose();};
+    }
+    public async Task EnsureReady(){for(int i=0;i<100&&!IsDisposed;i++){if(web.CoreWebView2!=null)return;await Task.Delay(100);}throw new InvalidOperationException("本地网页启动超时，请重试。");}
+    public void OpenAddress(string url) {
+        if(!ShellPolicy.WebAddress(url))throw new InvalidOperationException("仅支持 HTTPS 网页地址。");
+        if(web.CoreWebView2==null)initial=url;
+        else {address.Text=url;Navigate();}
+    }
+    public void ValidateLocalPage() {
+        if(!dedicatedLocal||IsDisposed||web.CoreWebView2==null||!pageReady||!ShellPolicy.WebAddress(web.CoreWebView2.Source)||welcome.Visible)
+            throw new Exception("请在小序本地浏览器打开要操作的 HTTPS 网页，再继续。");
+    }
+    public Rectangle ContentBounds() {
+        ValidateLocalPage();
+        return web.RectangleToScreen(web.ClientRectangle);
+    }
+    public void ValidateLocalAction(string kind,string detail,int x,int y) {
+        ValidateLocalPage();
+        if(kind=="click"||kind=="scroll") {
+            if(!ContentBounds().Contains(x,y)||(kind=="click"&&detail!="left"))
+                throw new Exception("本地浏览器任务只能在网页内容区点击或滚动。");
+        } else if(kind!="wait"&&(!web.ContainsFocus||detail.StartsWith("CTRL_"))) {
+            throw new Exception("请先在网页内容区定位输入框；浏览器工具栏和快捷键由你操作。");
+        }
+    }
+    public void Theme(bool dark){ShellStyle.Apply(this,dark);web.DefaultBackgroundColor=dark?Color.FromArgb(17,18,23):Color.White;}
+    protected override bool ProcessCmdKey(ref Message msg,Keys keyData) {
+        if(keyData==(Keys.Control|Keys.L)){address.Focus();address.SelectAll();return true;}
+        return base.ProcessCmdKey(ref msg,keyData);
+    }
+    void Navigate(){string value=address.Text.Trim();if(!value.Contains("://"))value="https://"+value;if(!ShellPolicy.WebAddress(value)){progress.Text="请输入完整的 HTTPS 网址。";return;}if(web.CoreWebView2!=null)web.CoreWebView2.Navigate(value);}
+    public static void Permission(Form owner,CoreWebView2PermissionRequestedEventArgs e,bool workspace) {
+        e.State=CoreWebView2PermissionState.Deny;e.SavesInProfile=false;
+        if(!ShellPolicy.WebAddress(e.Uri)||(workspace&&!ShellPolicy.Trusted(e.Uri)))return;
+        if(e.PermissionKind!=CoreWebView2PermissionKind.Microphone&&e.PermissionKind!=CoreWebView2PermissionKind.Camera)return;
+        string kind=e.PermissionKind==CoreWebView2PermissionKind.Microphone?"麦克风":"摄像头";
+        if(MessageBox.Show(owner,new Uri(e.Uri).Host+" 请求使用"+kind+"。是否允许本次使用？","网页权限",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)e.State=CoreWebView2PermissionState.Allow;
+    }
+    public static void Download(Form owner,CoreWebView2DownloadStartingEventArgs e) {
+        using(var deferred=e.GetDeferral())using(var dialog=new SaveFileDialog()) {
+            string name=Path.GetFileName(e.ResultFilePath);if(String.IsNullOrWhiteSpace(name))name="download";
+            dialog.FileName=name;dialog.Title="保存下载文件";dialog.OverwritePrompt=true;
+            if(dialog.ShowDialog(owner)==DialogResult.OK){e.ResultFilePath=dialog.FileName;e.Handled=false;}
+            else e.Cancel=true;
+        }
+    }
+}
+
+sealed class EmbeddedBrowserHost : Panel {
+    sealed class EmbeddedTab {
+        public WebView2 Web;
+        public Panel Pill;
+        public Button SelectBtn;
+        public Button CloseBtn;
+        public string Title;
+        public string Url;
+        public bool Ready;
+        public bool Disposed;
+    }
+
+    public event Action<string> PopoutRequested;
+
+    readonly Panel chrome = new Panel { Dock = DockStyle.Top, Height = 68 };
+    readonly FlowLayoutPanel tabStrip = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 32, WrapContents = false, AutoScroll = true, Padding = new Padding(6, 4, 6, 0) };
+    readonly FlowLayoutPanel navStrip = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Padding = new Padding(6, 4, 6, 4) };
+    readonly Panel contentArea = new Panel { Dock = DockStyle.Fill };
+    readonly TextBox addressBar = new TextBox { Width = 320, Margin = new Padding(4, 3, 4, 0), Font = new Font("Microsoft YaHei UI", 10) };
+    readonly Label hintLabel = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Microsoft YaHei UI", 11), Text = "原生 60fps 浏览器已就绪：在上方输入 HTTPS 网址，或点击「＋」新建标签页" };
+    readonly Button newTabBtn;
+    readonly List<EmbeddedTab> tabs = new List<EmbeddedTab>();
+    CoreWebView2Environment environment;
+    EmbeddedTab activeTab;
+    bool darkTheme;
+
+    public EmbeddedBrowserHost() {
+        Visible = false;
+        BorderStyle = BorderStyle.FixedSingle;
+        newTabBtn = ShellStyle.Button("+", () => {
+            if(environment!=null) { var ignored = OpenTabAsync(environment, null); }
+        });
+        newTabBtn.Padding = new Padding(6, 2, 6, 2);
+        tabStrip.Controls.Add(newTabBtn);
+
+        var backBtn = ShellStyle.Button("<", () => { if(activeTab!=null && activeTab.Web.CoreWebView2!=null && activeTab.Web.CanGoBack) activeTab.Web.GoBack(); });
+        var fwdBtn = ShellStyle.Button(">", () => { if(activeTab!=null && activeTab.Web.CoreWebView2!=null && activeTab.Web.CanGoForward) activeTab.Web.GoForward(); });
+        var reloadBtn = ShellStyle.Button("刷新", () => { if(activeTab!=null && activeTab.Web.CoreWebView2!=null) activeTab.Web.Reload(); });
+        var goBtn = ShellStyle.Button("打开", NavigateFromBar);
+        var popoutBtn = ShellStyle.Button("弹出窗口", () => {
+            string current = activeTab!=null && ShellPolicy.WebAddress(activeTab.Url) ? activeTab.Url : ShellPolicy.Origin;
+            var handler = PopoutRequested;
+            if(handler!=null) handler(current);
+        });
+        foreach(Button b in new[]{backBtn, fwdBtn, reloadBtn, goBtn, popoutBtn}) b.Padding = new Padding(8, 3, 8, 3);
+
+        addressBar.KeyDown += (s, e) => {
+            if(e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; NavigateFromBar(); }
+        };
+        navStrip.Resize += (s, e) => {
+            addressBar.Width = Math.Max(140, navStrip.ClientSize.Width - 290);
+        };
+        navStrip.Controls.Add(backBtn);
+        navStrip.Controls.Add(fwdBtn);
+        navStrip.Controls.Add(reloadBtn);
+        navStrip.Controls.Add(addressBar);
+        navStrip.Controls.Add(goBtn);
+        navStrip.Controls.Add(popoutBtn);
+
+        chrome.Controls.Add(navStrip);
+        chrome.Controls.Add(tabStrip);
+        contentArea.Controls.Add(hintLabel);
+        Controls.Add(contentArea);
+        Controls.Add(chrome);
+        Theme(false);
+    }
+
+    public void Theme(bool dark) {
+        darkTheme = dark;
+        ShellStyle.Apply(this, dark);
+        chrome.BackColor = dark ? Color.FromArgb(20, 23, 31) : Color.FromArgb(241, 244, 250);
+        contentArea.BackColor = dark ? Color.FromArgb(16, 18, 24) : Color.White;
+        hintLabel.ForeColor = dark ? Color.FromArgb(160, 170, 194) : Color.FromArgb(100, 108, 128);
+        foreach(var tab in tabs) {
+            tab.Web.DefaultBackgroundColor = dark ? Color.FromArgb(16, 18, 24) : Color.White;
+            RefreshTabStyle(tab);
+        }
+    }
+
+    void RefreshTabStyle(EmbeddedTab tab) {
+        bool selected = tab == activeTab;
+        if(darkTheme) {
+            tab.Pill.BackColor = selected ? Color.FromArgb(46, 56, 82) : Color.FromArgb(28, 32, 43);
+            tab.SelectBtn.ForeColor = selected ? Color.White : Color.FromArgb(180, 188, 208);
+            tab.CloseBtn.ForeColor = Color.FromArgb(150, 160, 180);
+        } else {
+            tab.Pill.BackColor = selected ? Color.White : Color.FromArgb(228, 232, 242);
+            tab.SelectBtn.ForeColor = selected ? Color.FromArgb(25, 32, 48) : Color.FromArgb(90, 98, 120);
+            tab.CloseBtn.ForeColor = Color.FromArgb(120, 128, 146);
+        }
+    }
+
+    public void HidePanel() {
+        if(Visible) Visible = false;
+    }
+
+    public async Task SyncBoundsAsync(CoreWebView2Environment env, Size hostSize, int x, int y, int width, int height, string url) {
+        environment = env;
+        int cx = Math.Max(0, x);
+        int cy = Math.Max(0, y);
+        int cw = Math.Max(100, Math.Min(width, Math.Max(100, hostSize.Width - cx)));
+        int ch = Math.Max(100, Math.Min(height, Math.Max(100, hostSize.Height - cy)));
+        Rectangle next = new Rectangle(cx, cy, cw, ch);
+        if(Bounds != next) Bounds = next;
+        if(!Visible) { Visible = true; BringToFront(); }
+        if(tabs.Count == 0) {
+            await OpenTabAsync(env, url);
+        } else if(url != null && ShellPolicy.WebAddress(url)) {
+            await NavigateActiveAsync(env, url);
+        }
+    }
+
+    public async Task NavigateAsync(CoreWebView2Environment env, string url, string command) {
+        environment = env;
+        if(command == "popout") {
+            string current = activeTab != null && ShellPolicy.WebAddress(activeTab.Url) ? activeTab.Url : ShellPolicy.Origin;
+            var handler = PopoutRequested;
+            if(handler != null) handler(current);
+            return;
+        }
+        if(command == "new-tab") {
+            await OpenTabAsync(env, url);
+            return;
+        }
+        if(activeTab == null) {
+            await OpenTabAsync(env, url);
+            return;
+        }
+        if(url != null && ShellPolicy.WebAddress(url)) {
+            await NavigateActiveAsync(env, url);
+            return;
+        }
+        if(activeTab.Web.CoreWebView2 == null) return;
+        if(command == "back" && activeTab.Web.CanGoBack) activeTab.Web.GoBack();
+        else if(command == "forward" && activeTab.Web.CanGoForward) activeTab.Web.GoForward();
+        else if(command == "reload") activeTab.Web.Reload();
+    }
+
+    void NavigateFromBar() {
+        string value = addressBar.Text.Trim();
+        if(value.Length == 0) return;
+        if(!value.Contains("://")) value = "https://" + value;
+        if(!ShellPolicy.WebAddress(value)) return;
+        if(environment != null) {
+            var ignored = NavigateAsync(environment, value, null);
+        }
+    }
+
+    async Task OpenTabAsync(CoreWebView2Environment env, string initialUrl) {
+        environment = env;
+        if(tabs.Count >= 8) {
+            if(initialUrl != null && ShellPolicy.WebAddress(initialUrl)) await NavigateActiveAsync(env, initialUrl);
+            return;
+        }
+        var tab = new EmbeddedTab { Title = "新网页", Url = initialUrl ?? "" };
+        tab.Web = new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = darkTheme ? Color.FromArgb(16, 18, 24) : Color.White };
+        tab.Pill = new Panel { Height = 24, Width = 148, Margin = new Padding(0, 0, 4, 0) };
+        tab.SelectBtn = new Button { Text = "新网页", Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.Hand };
+        tab.SelectBtn.FlatAppearance.BorderSize = 0;
+        tab.CloseBtn = new Button { Text = "×", Dock = DockStyle.Right, Width = 24, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
+        tab.CloseBtn.FlatAppearance.BorderSize = 0;
+        tab.SelectBtn.Click += (s, e) => ActivateTab(tab);
+        tab.CloseBtn.Click += (s, e) => CloseTab(tab);
+        tab.Pill.Controls.Add(tab.SelectBtn);
+        tab.Pill.Controls.Add(tab.CloseBtn);
+
+        tabs.Add(tab);
+        tabStrip.Controls.Add(tab.Pill);
+        tabStrip.Controls.SetChildIndex(newTabBtn, tabStrip.Controls.Count - 1);
+        contentArea.Controls.Add(tab.Web);
+        ActivateTab(tab);
+
+        try {
+            await tab.Web.EnsureCoreWebView2Async(env);
+            if(tab.Disposed || IsDisposed) return;
+            var core = tab.Web.CoreWebView2;
+            core.Settings.AreHostObjectsAllowed = false;
+            core.Settings.IsWebMessageEnabled = false;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.IsPasswordAutosaveEnabled = false;
+            core.Settings.IsGeneralAutofillEnabled = false;
+            core.NavigationStarting += (o, a) => {
+                if(!ShellPolicy.WebAddress(a.Uri) && a.Uri != "about:blank") { a.Cancel = true; }
+            };
+            core.SourceChanged += (o, a) => {
+                if(ShellPolicy.WebAddress(core.Source)) {
+                    tab.Url = core.Source;
+                    if(tab == activeTab && !addressBar.Focused) addressBar.Text = tab.Url;
+                }
+            };
+            core.DocumentTitleChanged += (o, a) => {
+                string t = core.DocumentTitle ?? "";
+                tab.Title = t.Length > 0 ? t : "网页";
+                tab.SelectBtn.Text = tab.Title.Length > 10 ? tab.Title.Substring(0, 9) + "…" : tab.Title;
+            };
+            core.NewWindowRequested += (o, a) => {
+                a.Handled = true;
+                if(a.IsUserInitiated && ShellPolicy.WebAddress(a.Uri)) {
+                    var ignored = OpenTabAsync(env, a.Uri);
+                }
+            };
+            Form owner = FindForm();
+            core.PermissionRequested += (o, a) => { if(owner!=null) BrowserWindow.Permission(owner, a, false); else a.State = CoreWebView2PermissionState.Deny; };
+            core.DownloadStarting += (o, a) => { if(owner!=null) BrowserWindow.Download(owner, a); else a.Cancel = true; };
+            core.WindowCloseRequested += (o, a) => CloseTab(tab);
+            tab.Ready = true;
+            if(!String.IsNullOrEmpty(tab.Url) && ShellPolicy.WebAddress(tab.Url)) {
+                core.Navigate(tab.Url);
+            }
+        } catch {
+            tab.SelectBtn.Text = "启动失败";
+        }
+    }
+
+    async Task NavigateActiveAsync(CoreWebView2Environment env, string url) {
+        if(!ShellPolicy.WebAddress(url)) return;
+        if(activeTab == null) {
+            await OpenTabAsync(env, url);
+            return;
+        }
+        activeTab.Url = url;
+        addressBar.Text = url;
+        if(activeTab.Ready && activeTab.Web.CoreWebView2 != null) {
+            activeTab.Web.CoreWebView2.Navigate(url);
+        }
+    }
+
+    void ActivateTab(EmbeddedTab target) {
+        activeTab = target;
+        hintLabel.Visible = target == null;
+        foreach(var tab in tabs) {
+            bool on = tab == target;
+            tab.Web.Visible = on;
+            if(on) tab.Web.BringToFront();
+            RefreshTabStyle(tab);
+        }
+        if(target != null) {
+            addressBar.Text = target.Url ?? "";
+        } else {
+            addressBar.Text = "";
+        }
+    }
+
+    void CloseTab(EmbeddedTab target) {
+        if(!tabs.Remove(target)) return;
+        target.Disposed = true;
+        tabStrip.Controls.Remove(target.Pill);
+        contentArea.Controls.Remove(target.Web);
+        target.Pill.Dispose();
+        target.Web.Dispose();
+        if(activeTab == target) {
+            ActivateTab(tabs.Count > 0 ? tabs[tabs.Count - 1] : null);
+        }
+    }
+
+    protected override void Dispose(bool disposing) {
+        if(disposing) {
+            foreach(var tab in tabs.ToArray()) {
+                tab.Disposed = true;
+                tab.Web.Dispose();
+            }
+            tabs.Clear();
+        }
+        base.Dispose(disposing);
+    }
+}
+}

@@ -1,8 +1,13 @@
+import { CopyCodeButton, productCodeLabel } from "./copyable-code";
 import { SelectionMigration } from "./selection-migration";
 import { ArchiveReferenceCell, archiveReferenceKey } from "./selection-archive-fields";
+import { ProductOperatingDecisions } from "./product-operating-decisions";
 import { PageSearch, PageSearchInput } from "./page-search";
 import { SelectionImageSearch } from "./selection-image-search";
 import { SelectionTitleAi, type SelectionTitleAiRow } from "./selection-title-ai";
+import { SelectionStandardsAi } from "./selection-standards-ai";
+import { standardsFieldKind } from "../../../packages/contracts/src/selection-standards-ai.js";
+import { selectionTitleTargetEligible, type SelectionTitleAIMode } from "../../../packages/contracts/src/selection-title-ai.js";
 import {SelectionFieldManager,SelectionFieldInput} from "./selection-field-manager";
 import { SelectionProtectionControl, editableSelectionCell, readableSelectionCell } from "./selection-protection";
 import { SelectionOrganization } from "./selection-organization";
@@ -18,6 +23,8 @@ import { SelectionTextDetail } from "./selection-text-detail";
 import { SelectionTextLengthStatus } from "./selection-text-length";
 import { fieldTextLengthError } from "../../../packages/contracts/src/selection-field-validation";
 import { selectionImageColorValues } from "../../../packages/contracts/src/selection-image-colors";
+import { standardImageColors, type StandardImageColors } from "./selection-image-color-cleanup-plan";
+import { SelectionImageColorCleanup } from "./selection-image-color-cleanup";
 import { useSelectionDrag } from "./selection-drag";
 import { reorderSelectionItems } from "./selection-reorder";
 import { columnPinMenuEntries, dragColumnSelection, nextColumnSelection } from "./table-column-selection";
@@ -37,11 +44,13 @@ import { SelectionCollaborators, collaboratorColor } from "./selection-collabora
 import { SelectionCollections } from "./selection-collections";
 import { CollectionStockEditor } from "./selection-collection-stock";
 import { SelectionPhotoQr } from "./selection-photo-qr";
+import { SelectionToolbox } from "./selection-toolbox";
 import { SelectionFilterPanel } from "./selection-filter-panel";
 import { shouldAdoptSharedView } from "./selection-shared-view";
 import type { SelectionView } from "../../../packages/contracts/src/selection-view";
 import type { CollectionStock } from "../../../packages/contracts/src/selection-collection";
-import { selectionImageLinks, invalidSelectionImage } from "./selection-image-links";
+import { selectionImageLinks } from "./selection-image-links";
+import { SelectionSafeImage } from "./selection-safe-image";
 import { copySelectionImage, copySelectionImageAddress, downloadSelectionImage } from "./selection-image-actions";
 import { copySelectionRangeImage } from "./selection-range-image";
 import { buildSelectionRangeImageTable, selectionRangeHeaderText } from "./selection-range-image-model";
@@ -51,21 +60,25 @@ import { joinChoiceValues, splitChoiceValues, isEncodedChoiceValue } from "./sel
 import { SelectionChoiceCell } from "./selection-choice-tags";
 import { SelectionInlineTags } from "./selection-inline-tags";
 import { parseSelectionClipboard } from "./selection-clipboard";
+import { officeClipboardHtml, type OfficeClipboardCell } from "./selection-office-clipboard";
+import { SelectionOfficeCopy, type OfficeCopyRequest } from "./selection-office-copy";
 import { selectionClipboardImages, selectionTextPasteTarget } from "./selection-image-clipboard";
 import { duplicateStyleCounts, selectionStyleKey } from "./selection-duplicates";
 import { SelectionFormatModal, type FormatPatch } from "./selection-format-modal";
 import { formatSelectionValue } from "../../../packages/contracts/src/selection-format";
 import { memo, useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Alert, App, Button, Card, Checkbox, Empty, Image, Input, Modal, Pagination, Popover, Dropdown, Select, Space, Tooltip } from "antd";
-import { UndoOutlined, RedoOutlined, BulbOutlined, ExpandAltOutlined, CompressOutlined, EditOutlined, BgColorsOutlined, FontColorsOutlined, VerticalAlignTopOutlined, VerticalAlignMiddleOutlined, VerticalAlignBottomOutlined, AlignLeftOutlined, AlignCenterOutlined, AlignRightOutlined, DeleteOutlined, FilterOutlined, LinkOutlined, PlusOutlined, PushpinOutlined, SettingOutlined, UnorderedListOutlined, UploadOutlined } from "@ant-design/icons";
+import { Alert, App, Button, Card, Checkbox, Empty, Input, Modal, Pagination, Popover, Dropdown, Select, Space, Spin, Tooltip } from "antd";
+import { UndoOutlined, RedoOutlined, BulbOutlined, ExpandAltOutlined, CompressOutlined, EditOutlined, LockOutlined, BgColorsOutlined, FontColorsOutlined, VerticalAlignTopOutlined, VerticalAlignMiddleOutlined, VerticalAlignBottomOutlined, AlignLeftOutlined, AlignCenterOutlined, AlignRightOutlined, DeleteOutlined, FilterOutlined, LinkOutlined, PlusOutlined, PushpinOutlined, SettingOutlined, UnorderedListOutlined, UploadOutlined } from "@ant-design/icons";
 import { useSelectionWorkspace } from "./selection-workspace";
 import { prepareUpload, readUpload } from "./upload-file";
 import { QueryState, Row, useCan, useUser } from "./shared";
+import { PermissionAccessNotice } from "./permission-access-notice";
+import { Link } from "react-router-dom";
 import { mergeSelectionRemote, mergeSelectionSave, normalizeSelection, selectionDelta, SelectionSaveAttempts } from "./selection-autosave";
 import { useSelectionRealtime } from "./selection-realtime";
 import { fetchSelectionRows, SelectionTransfer } from "./selection-transfer";
-import { matchesSelectionFilters, sortSelectionRows, selectionAllCells, clearSelectionCells, type SelectionFilters } from "./selection-filters";
+import { activeSelectionFilterKeys, matchesSelectionFilters, normalizeSelectionFilter, sortSelectionRows, selectionAllCells, clearSelectionCells, type SelectionFilters } from "./selection-filters";
 import { retainSelectionResults, type RetainedSelectionResults } from "./selection-retained-results";
 import { selectionSizes as sizes, sortSelectionSizes } from "../../../packages/contracts/src/selection-sizes";
 import { selectionLastRow } from "../../../packages/contracts/src/selection-trailing-row";
@@ -173,7 +186,7 @@ function SizeEditor({ value, disabled, onChange }: { value: string; disabled: bo
   }} />{customOpen && <Space.Compact><Input autoFocus aria-label="补充尺码" value={customValue} disabled={disabled} placeholder="输入尺码，按回车添加" onChange={event => setCustomValue(event.target.value)} onPressEnter={addCustom} /><Button disabled={disabled || !customValue.trim()} onClick={addCustom}>添加</Button><Button onClick={() => { setCustomOpen(false); setCustomValue(""); }}>取消</Button></Space.Compact>}</div>;
 }
 
-function ImageCell({ images, colors, linkedColors, disabled, onChange, mobileId, labelImages = false,field, previewing, onPreview, pasteKey, pasteHandlers }: {field?:Column; mobileId?: string; images: SelectionImage[]; colors: string[]; linkedColors?: Record<string, string[]>; disabled: boolean; onChange: (images: SelectionImage[]) => void; labelImages?: boolean; previewing: boolean; onPreview: (index: number) => void; pasteKey: string; pasteHandlers: ImagePasteHandlers }) {
+function ImageCell({ images, colors, linkedColors, standardColors, disabled, onChange, mobileId, labelImages = false,field, previewing, onPreview, pasteKey, pasteHandlers }: {field?:Column; mobileId?: string; images: SelectionImage[]; colors: string[]; linkedColors?: Record<string, string[]>; standardColors?: StandardImageColors; disabled: boolean; onChange: (images: SelectionImage[]) => void; labelImages?: boolean; previewing: boolean; onPreview: (index: number) => void; pasteKey: string; pasteHandlers: ImagePasteHandlers }) {
   const { api } = useSelectionWorkspace();
 
   const { message } = App.useApp();
@@ -181,6 +194,12 @@ function ImageCell({ images, colors, linkedColors, disabled, onChange, mobileId,
   const [url, setUrl] = useState("");
   const [failedImages, setFailedImages] = useState<Set<string>>(new Set());
   const imageError = (url: string) => setFailedImages(current => new Set([...current, url]));
+  const imageLoaded = (url: string) => setFailedImages(current => {
+    if (!current.has(url)) return current;
+    const next = new Set(current);
+    next.delete(url);
+    return next;
+  });
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -190,6 +209,7 @@ function ImageCell({ images, colors, linkedColors, disabled, onChange, mobileId,
   const [onScreen, setOnScreen] = useState(false);
   const [hasBeenVisible, setHasBeenVisible] = useState(false);
   const summaryRef = useRef<HTMLDivElement>(null);
+  const thumbnailPress = useRef<{ id: string; x: number; y: number } | null>(null);
   const currentImageIndex = Math.min(imageIndex, Math.max(0, images.length - 1));
   useEffect(() => summaryRef.current ? observeImageVisibility(summaryRef.current, visible => { setOnScreen(visible); if (visible) setHasBeenVisible(true); }) : undefined, [images.length > 0]);
   useEffect(() => {
@@ -247,7 +267,7 @@ function ImageCell({ images, colors, linkedColors, disabled, onChange, mobileId,
   const editor = <div className="selection-images selection-image-editor" tabIndex={disabled ? -1 : 0} aria-label="图片，支持粘贴" onPaste={paste}>
     <div className="selection-image-list">{images.map((image, index) => <div className="selection-image-item" key={image.id}>
       <i className="selection-image-badge">{index + 1}/{images.length}</i>
-      <Image loading="lazy" referrerPolicy="no-referrer" src={image.url} fallback={invalidSelectionImage} onError={() => imageError(image.url)} alt={failedImages.has(image.url) ? "无效图片，链接无法加载" : labelImages ? "洗唛/吊牌图" : image.color || "款式图片"} width="100%" height="100%" preview={false} onClick={event => { event.stopPropagation(); if (!failedImages.has(image.url)) { setAllOpen(false); onPreview(index); } }} />
+      <SelectionSafeImage loading="lazy" src={image.url} onError={() => imageError(image.url)} onLoadSuccess={() => imageLoaded(image.url)} alt={failedImages.has(image.url) ? "无效图片，链接无法加载" : labelImages ? "洗唛/吊牌图" : image.color || "款式图片"} width="100%" height="100%" onClick={event => { event.stopPropagation(); setAllOpen(false); onPreview(index); }} />
       {image.color && <span className="selection-image-color">{image.color}</span>}
       {!disabled && <Button className="selection-image-remove" type="text" size="small" aria-label="移除图片" icon={<DeleteOutlined />} onClick={() => onChange(images.filter((item) => item.id !== image.id))} />}
       {config.colors && <Select className="selection-image-color-select" size="small" aria-label={image.colorFieldKey ? "图片标准颜色" : "图片供应商颜色"} disabled={disabled || !!image.colorFieldKey && !linkedColors?.[image.colorFieldKey]} allowClear value={image.color || undefined} placeholder={image.colorFieldKey ? "标准颜色" : "命名颜色"} options={(image.colorFieldKey ? linkedColors?.[image.colorFieldKey] || [] : colors).map((color) => ({ value: color, label: color }))} onChange={(color) => onChange(images.map((item) => item.id === image.id ? { ...item, color: color || "" } : item))} />}
@@ -263,11 +283,34 @@ function ImageCell({ images, colors, linkedColors, disabled, onChange, mobileId,
       <input ref={uploadInput} hidden type="file" multiple accept="image/jpeg,image/png,image/webp" onChange={(event) => { const files = Array.from(event.target.files || []); event.currentTarget.value = ""; void addFiles(files); }} />
     </div>}
   </div>;
-  const gallery = allOpen && <Modal title={`${labelImages ? "洗唛/吊牌图" : "全部图片"} · ${images.length} 张`} open={allOpen} onCancel={() => setAllOpen(false)} footer={null} width={560}><div className="selection-image-gallery">{editor}{!images.length && <Empty description="暂无图片，可添加链接、上传或粘贴图片" />}</div></Modal>;
+  const gallery = allOpen && <Modal title={`${labelImages ? "洗唛/吊牌图" : "全部图片"} · ${images.length} 张`} open={allOpen} onCancel={() => setAllOpen(false)} footer={null} width={560}>
+    {field?.key === "images" && <SelectionImageColorCleanup images={images} basis={standardColors} disabled={disabled || busy} onChange={onChange} />}
+    <div className="selection-image-gallery">{editor}{!images.length && <Empty description="暂无图片，可添加链接、上传或粘贴图片" />}</div></Modal>;
   const all = <><Button className="selection-mini-tag" size="small" onClick={() => setAllOpen(true)}>全部</Button>{gallery}</>;
   if (!images.length) return <div className="selection-image-empty" tabIndex={0} aria-label={`${labelImages ? "洗唛/吊牌图" : "图片"}，支持粘贴链接或图片`} onPaste={paste}><button className="selection-image-placeholder" type="button" disabled={disabled} onClick={() => setAllOpen(true)}>+ 图片</button>{gallery}</div>;
-  return <div ref={summaryRef} className="selection-image-summary" data-selection-image-url={images[currentImageIndex].url} data-selection-image-index={currentImageIndex + 1} tabIndex={0} aria-label="图片轮播，点击图片放大" onMouseEnter={() => setCarouselPaused(true)} onMouseLeave={() => setCarouselPaused(false)} onFocus={() => setCarouselPaused(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setCarouselPaused(false); }} onPaste={paste} onKeyDown={event => { if (event.target === event.currentTarget && ["Enter", " "].includes(event.key) && !failedImages.has(images[currentImageIndex].url)) { event.preventDefault(); event.stopPropagation(); onPreview(currentImageIndex); } }}>
-    <div className="selection-image-slide">{hasBeenVisible && <Image loading="lazy" referrerPolicy="no-referrer" src={images[currentImageIndex].url} fallback={invalidSelectionImage} onError={() => imageError(images[currentImageIndex].url)} alt={failedImages.has(images[currentImageIndex].url) ? "无效图片，链接无法加载" : labelImages ? "洗唛/吊牌图" : images[currentImageIndex].color || "款式图片"} width="100%" height="100%" preview={false} onClick={event => { event.stopPropagation(); if (!failedImages.has(images[currentImageIndex].url)) onPreview(currentImageIndex); }} />}
+  const thumbnail = images[currentImageIndex];
+  const thumbnailFailed = failedImages.has(thumbnail.url);
+  return <div ref={summaryRef} className="selection-image-summary" data-selection-image-url={thumbnail.url} data-selection-image-index={currentImageIndex + 1} tabIndex={0} aria-label="图片轮播，点击图片放大，或按回车键" onMouseEnter={() => setCarouselPaused(true)} onMouseLeave={() => setCarouselPaused(false)} onFocus={() => setCarouselPaused(true)} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setCarouselPaused(false); }} onPaste={paste} onKeyDown={event => { if (event.target === event.currentTarget && ["Enter", " "].includes(event.key)) { event.preventDefault(); event.stopPropagation(); onPreview(currentImageIndex); } }}>
+    <div className="selection-image-slide">{hasBeenVisible && <SelectionSafeImage loading="lazy" src={thumbnail.url} onError={() => imageError(thumbnail.url)} onLoadSuccess={() => imageLoaded(thumbnail.url)} alt={thumbnailFailed ? "无效图片，链接无法加载" : labelImages ? "洗唛/吊牌图" : thumbnail.color || "款式图片"} width="100%" height="100%" draggable={false}
+      onMouseDown={event => {
+        // The enclosing cell updates the selection on this same mousedown.
+        const canPreview = event.button === 0 && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
+        thumbnailPress.current = canPreview ? { id: thumbnail.id, x: event.clientX, y: event.clientY } : null;
+      }}
+      onMouseMove={event => {
+        const press = thumbnailPress.current;
+        if (press && Math.hypot(event.clientX - press.x, event.clientY - press.y) >= 4) thumbnailPress.current = null;
+      }}
+      onMouseLeave={() => { thumbnailPress.current = null; }}
+      onClick={event => {
+        event.stopPropagation();
+        const press = thumbnailPress.current;
+        thumbnailPress.current = null;
+        const touch = "pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch";
+        if (touch || event.detail === 0 || press?.id === thumbnail.id) onPreview(currentImageIndex);
+      }}
+      onDoubleClick={event => event.stopPropagation()}
+    />}
       <i className="selection-image-badge">{currentImageIndex + 1}/{images.length}</i>
       {images[currentImageIndex].color && <span className="selection-slide-color">{images[currentImageIndex].color}</span>}
       {images.length > 1 && <div className="selection-carousel-controls"><button type="button" aria-label="上一张图片" onClick={() => setImageIndex((currentImageIndex + images.length - 1) % images.length)}>‹</button><button type="button" aria-label="下一张图片" onClick={() => setImageIndex((currentImageIndex + 1) % images.length)}>›</button></div>}
@@ -278,7 +321,7 @@ function ImageCell({ images, colors, linkedColors, disabled, onChange, mobileId,
 
 // These callbacks bind a row/field identity and use state updaters. Selection changes
 // do not change their behavior or require rebuilding image controls in every cell.
-const MemoImageCell = memo(ImageCell, (before, after) => before.field === after.field && before.mobileId === after.mobileId && before.disabled === after.disabled && before.labelImages === after.labelImages && before.previewing === after.previewing && before.pasteKey === after.pasteKey && before.pasteHandlers === after.pasteHandlers && comparable(before.images) === comparable(after.images) && comparable(before.colors) === comparable(after.colors) && comparable(before.linkedColors) === comparable(after.linkedColors));
+const MemoImageCell = memo(ImageCell, (before, after) => before.field === after.field && before.mobileId === after.mobileId && before.disabled === after.disabled && before.labelImages === after.labelImages && before.previewing === after.previewing && before.pasteKey === after.pasteKey && before.pasteHandlers === after.pasteHandlers && comparable(before.images) === comparable(after.images) && comparable(before.colors) === comparable(after.colors) && comparable(before.linkedColors) === comparable(after.linkedColors) && comparable(before.standardColors) === comparable(after.standardColors));
 const ReadOnlyStockCell = memo(({ inventory }: { inventory: CollectionStock[] }) => <CollectionStockEditor readOnly inventory={inventory} onChange={()=>{}}/>, (before, after) => comparable(before.inventory) === comparable(after.inventory));
 // Cache row output by its data and local visual state. Event handlers read the
 // live interaction ref below so skipped rows still act on the current selection.
@@ -291,6 +334,18 @@ const cellsByRow = (cells: Set<string>) => {
 
 export function StyleSelectionsPage() {
   const { tableId } = useSelectionWorkspace(), user = useUser();
+  const canRead = useCan("selection.read");
+  if (!tableId && !canRead) {
+    return (
+      <PermissionAccessNotice
+        title="选款登记"
+        description="进行选款资料登记、字段配置与团队协作。"
+        permissionLabel="选款登记查看权限"
+        backTo="/operations?platform=vip"
+        backLabel="返回运营中心"
+      />
+    );
+  }
   return <StyleSelectionsLayout key={`${user.id}:${tableId || "default"}`} />;
 }
 
@@ -315,6 +370,7 @@ function StyleSelectionsLayout() {
 }
 
 function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController }) {
+  const [operatingDecisions, setOperatingDecisions] = useState(false);
   const { api, queryClient, title, blankLayout, archive, archiveReferences, tableId } = useSelectionWorkspace();
   const valueAt = (row: Row, column: Column) => selectionValueAt(row, column, archiveReferences);
   const canCreateProduct = useCan("product.create");
@@ -362,7 +418,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       // Keep the accepted structural result until a fresh read arrives. Replaying
       // the old cached list here would drop restored client keys before refetch.
       appliedSnapshot.current = snapshot;
-      void queryClient.invalidateQueries({ queryKey: ["style-selections"] }); void styleCounts.refetch();
+      void queryClient.invalidateQueries({ queryKey: ["style-selections"] });
     },
     onApplied: () => { setCopiedCells(new Set()); setCellTextEditing(false); setFocusedCell(null); setEditSession(null); setSelectedRows([]); setSelectedCells(new Set()); setErrors({}); },
     notify: (text, error) => { if (error) message.error(text); else message.info(text); },
@@ -380,7 +436,9 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   const [selectedColumnKeys, setSelectedColumnKeys] = useState<string[]>([]);
   const [rangeCopyBusy, setRangeCopyBusy] = useState(false);
   const rangeCopyLock = useRef(false);
-  const [titleAi, setTitleAi] = useState<{ rows: SelectionTitleAiRow[]; keys: string[]; scope: string } | null>(null);
+  const [titleAi, setTitleAi] = useState<{ rows: SelectionTitleAiRow[]; keys: string[]; scope: string; mode: SelectionTitleAIMode } | null>(null);
+  const [standardsAi, setStandardsAi] = useState<{ rows: SelectionTitleAiRow[]; scope: string } | null>(null);
+  const [collectionsOpen, setCollectionsOpen] = useState(false);
   const [fixedOrderOpen, setFixedOrderOpen] = useState(false);
   const columnSelectionAnchor = useRef<string | null>(null);
   const [columnWidthTarget, setColumnWidthTarget] = useState<Column[] | null>(null);
@@ -422,12 +480,11 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   const saveLock = useRef(false);
   const [retryVersion, setRetryVersion] = useState(0);
   const original = useRef(new Map<string, Row>());
-  const appliedSnapshot = useRef("");
+  const appliedSnapshot = useRef<Row[] | undefined>(undefined);
   const connected = useSelectionRealtime(queryClient, tableId, () => setAccessLost(true), layout.refresh);
   const queryString = new URLSearchParams({ page: "1", pageSize: "100", sort, direction }).toString();
   const loadedSortScope = useRef(queryString);
   const data = useQuery({ queryKey: ["style-selections", queryString], queryFn: ({signal}) => fetchSelectionRows(search, sort, direction, queryClient.getQueryData(["style-selections", queryString]), api, signal), enabled: !accessLost, refetchInterval: connected ? 30000 : 10000, refetchOnWindowFocus: true });
-  const styleCounts = useQuery({ queryKey: ["style-selection-style-counts"], queryFn: () => api("/style-selections/style-counts"), refetchInterval: 30000 });
   const presence = useQuery({ queryKey: ["style-selection-presence"], queryFn: () => api("/style-selections/presence"), refetchInterval: 2000 });
 
   const collaborators = useMemo<Row[]>(() => (presence.data?.data || []).filter((person: Row) => String(person.userId) !== String(user.id || "")), [presence.data, user.id]);
@@ -457,7 +514,9 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     layout.update("sharedFilterOptOutRevision", Math.max(revision, sharedView.data?.data?.revision || 0));
     setFollowShared(false);
   };
-  const snapshot = useMemo(() => JSON.stringify(data.data?.data || []), [data.data]);
+  // React Query retains the array identity when a snapshot is unchanged.
+  // Avoid serializing every image and cell just to compare subsequent reads.
+  const snapshot = data.data?.data;
   useEffect(() => {
     if ([401,403,404,410].includes((data.error as { status?:number } | null)?.status || 0)) setAccessLost(true);
   }, [data.error]);
@@ -611,7 +670,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       ...(fixedColumns.length ? [{ key: "unfix-all", label: "取消所有固定列" }] : []),
       { type: "divider" as const },
       { key: "column-width", label: "设置列宽" },
-      ...(canEdit && ["长标题", "短标题"].includes(column.label) && (column.type || column.fallbackType || "text") === "text" ? [{ key: "ai-title", label: "AI 填补空白标题", icon: <BulbOutlined /> }] : []),
+      ...(canEdit && ["长标题", "短标题"].includes(column.label) && (column.type || column.fallbackType || "text") === "text" ? [{ key: "ai-title", label: "AI 商品标题", icon: <BulbOutlined /> }] : []),
     ];
   };
   const handleColumnAction = (columnKey: string, action: string) => {
@@ -625,7 +684,9 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     setSelectedCells(cellAnchor ? new Set([cellId(cellAnchor.rowKey, cellAnchor.columnKey)]) : new Set());
     setFixedColumns(current => action === "unfix-all" ? [] : action === "fix-selected" ? [...new Set([...current, ...keys])] : action === "unfix-selected" ? current.filter(key => !keys.includes(key)) : current.includes(columnKey) ? current.filter(key => key !== columnKey) : [...current, columnKey]);
   };
-  const repeatedStyles = useMemo(() => duplicateStyleCounts(rows, styleCounts.data?.data, original.current), [rows, styleCounts.data]);
+  // This table holds the complete permission-projected snapshot before applying
+  // personal filters. Duplicate counts can share it, including unsaved edits.
+  const repeatedStyles = useMemo(() => duplicateStyleCounts(rows), [rows]);
   const colorSuggestions = useMemo(() => [...new Set(rows.flatMap((row) => splitTags(row.color)))], [rows]);
   const fieldViewRows=useMemo<Row[]>(()=>rows.map(row=>{
     const systemValues=Object.fromEntries(columns.filter(systemField).map(column=>[column.key,readableSelectionCell(row,column.key)?selectionSystemValue(row,column,archiveReferences):""]));
@@ -674,17 +735,32 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       window.removeEventListener("blur",windowBlur);
     };
   },[editSession]);
+  const activeFilterKeys = useMemo(() => activeSelectionFilterKeys(fieldViewRows, columnFilters), [fieldViewRows, columnFilters]);
+  const columnFiltersPaused = imageSearchRowId !== null || searchTerms.length > 0;
+  const columnFilterButtonProps = (column: Column) => {
+    const active = !columnFiltersPaused && activeFilterKeys.has(column.key);
+    const saved = !!normalizeSelectionFilter(columnFilters[column.key]);
+    return {
+      "data-filter-active": active,
+      title: `筛选${column.label}${saved && columnFiltersPaused ? "（已保存，搜索期间暂不应用）" : active ? "（已筛选）" : saved ? "（当前范围全选，保留已保存条件）" : ""}`,
+      style: { color: active ? "var(--app-accent)" : undefined },
+    };
+  };
   const matchingRows = useMemo(() => {
     const originalRows=new Map(rows.map(row=>[row._key,row]));
-    return sortSelectionRows(fieldViewRows.filter(row => imageSearchRowId !== null
-      ? String(row.id) === imageSearchRowId && readableSelectionCell(row,"images")
-      : Object.keys(columnFilters).every(key=>readableSelectionCell(row,key)) && matchesSelectionSearch({...row,extraFields:{...(row.extraFields || {}),...row.selectionChoiceTexts}},searchTerms,visibleColumns.filter(column=>column.custom && column.type!=="image").map(column=>column.key)) && matchesSelectionFilters(row, columnFilters)), columnSort, columns).map(row=>originalRows.get(row._key)!);
+    const searchableKeys=visibleColumns.filter(column=>column.custom && column.type!=="image").map(column=>column.key);
+    return sortSelectionRows(fieldViewRows.filter(row => {
+      if (imageSearchRowId !== null) return String(row.id) === imageSearchRowId && readableSelectionCell(row,"images");
+      // Search the complete permission-projected table without changing saved column filters.
+      if (searchTerms.length) return matchesSelectionSearch({...row,extraFields:{...(row.extraFields || {}),...row.selectionChoiceTexts}},searchTerms,searchableKeys);
+      return Object.keys(columnFilters).every(key=>readableSelectionCell(row,key)) && matchesSelectionFilters(row, columnFilters);
+    }), columnSort, columns).map(row=>originalRows.get(row._key)!);
   }, [rows, fieldViewRows, columnFilters, columnSort, searchTerms, imageSearchRowId, columns, visibleColumns]);
   const creationGroupUnit = groupBy === "batch" ? "day" : groupBy.startsWith("createdTime:") ? groupBy.slice(12) as SelectionCreatedTimeGroupUnit : null;
   const groupKey=creationGroupUnit?"registrationBatch":groupBy==="supplier"?"supplierCode":groupBy.slice(6);
   const groupColumn=columns.find(column=>column.key===groupKey);
   const groupLabel=(row:Row)=>!readableSelectionCell(row,groupKey)?"受保护内容":creationGroupUnit ? selectionCreatedTimeGroupLabel(row.createdAt,creationGroupUnit) || "未填写创建时间" : String(groupColumn?choiceDisplayText(groupColumn,valueAt(row,groupColumn)):row[groupKey] || "") || `未填写${groupColumn?.label || "字段"}`;
-  const filterScope=imageSearchRowId===null && Object.keys(columnFilters).length ? JSON.stringify([
+  const filterScope=imageSearchRowId===null && !searchTerms.length && Object.keys(columnFilters).length ? JSON.stringify([
     filterRefresh,searchText,columnFilters,columnSort,groupBy,sort,direction,
     followShared?sharedView.data?.data?.revision:0,
     [...availableColumns].sort((left,right)=>left.key.localeCompare(right.key)).map(column=>[column.key,column.type,column.fallbackType]),
@@ -701,6 +777,19 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     retained.splice(Math.min(heldEdit.index,retained.length),0,editingRow);
     return retained;
   }, [rows, matchingRows, retainedResults, heldEdit, editingRow]);
+  const operatingDecisionRows = useMemo(() => {
+    if (!operatingDecisions) return [];
+    const hasImageField = availableColumns.some(column => column.key === "images");
+    return filteredRows
+      .filter(row => row.id && row.xutiStyleNo && readableSelectionCell(row, "xutiStyleNo"))
+      .map(row => ({
+        rowId: String(row.id),
+        rowKey: row._key,
+        imageUrl: hasImageField && readableSelectionCell(row, "images") && !row.hiddenCells?.includes("images")
+          ? rowImages(row)[0]?.url
+          : undefined,
+      }));
+  }, [availableColumns, filteredRows, operatingDecisions]);
   const allGrouped = useMemo(() => {
     const label = (row: Row) => !readableSelectionCell(row, groupKey) ? "受保护内容" : retainedGroupLabels.get(row._key) ?? (heldEdit && heldEdit.rowKey===row._key ? heldEdit.groupLabel : groupLabel(row));
     if (groupBy === "none") return [{ label: "", rows: filteredRows }];
@@ -713,6 +802,10 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     return [...groups.values()];
   }, [groupBy, filteredRows, columns, heldEdit, retainedGroupLabels]);
   const allDisplayedRows = useMemo(() => allGrouped.flatMap(group => group.rows), [allGrouped]);
+  const retainedCount = useMemo(() => {
+    const matching = new Set(matchingRows.map(row => row._key));
+    return allDisplayedRows.filter(row => !matching.has(row._key)).length;
+  }, [allDisplayedRows, matchingRows]);
   const pageCount = Math.max(1, Math.ceil(allDisplayedRows.length / pageSize));
   const currentPage = Math.min(page, pageCount);
   const pageStart = (currentPage - 1) * pageSize;
@@ -734,8 +827,31 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   }, [filteredRows, pageRowKeys, visible]);
   const dirtyRows = useMemo(() => new Set(rows.filter((row) => !row.id || !sameRow(row, original.current.get(row._key) || {})).map(row => row._key)), [rows, saving]);
   const dirtyCount = dirtyRows.size;
+  const registrationSelectedIds = async () => {
+    const chosen = selectedRows.length ? selectedRowKeys
+      : selectedColumnKeys.length ? new Set<string>()
+      : new Set([...selectedCells].map(id => id.slice(0, id.indexOf("::"))));
+    const records = filteredRows.filter(row => chosen.has(row._key));
+    if (!records.length) throw Error("请关闭工具箱，勾选款式行或选中款号单元格后再打开");
+    if (accessLost || saving || deleting || transferring || releasing || records.some(row => !row.id || dirtyRows.has(row._key)))
+      throw Error("请先完成所选款式的保存，再生成建档资料");
+    if (!(await layout.ensureSaved())) throw Error("请先处理未保存的字段设置，再生成建档资料");
+    return records.map(row => String(row.id));
+  };
 
   const titleFields = columns.filter(column => visible.includes(column.key) && !column.deleted && !systemField(column) && ["长标题", "短标题"].includes(column.label) && (column.type || column.fallbackType || "text") === "text");
+  const standardsFields = columns.filter(column => !column.deleted && !systemField(column) && standardsFieldKind(column.label) && (column.type || column.fallbackType || "text") === "text");
+  const openStandardsAi = async () => {
+    if (!archive || !canEdit || dirtyCount || saving || deleting || transferring || releasing) { message.warning("请先完成表格保存，再适配标准"); return; }
+    if (!(await layout.ensureSaved())) { message.error("请先保存字段设置，再适配标准"); return; }
+    if (!standardsFields.length) { message.info("请先添加安全类别、执行标准文本字段"); return; }
+    const chosen = selectedRows.length ? selectedRowKeys : !selectedColumnKeys.length && selectedCells.size ? new Set([...selectedCells].map(id => id.slice(0, id.indexOf("::")))) : null;
+    const editable = (row: Row, key: string) => readableSelectionCell(row, key) && !(row.hiddenCells || []).includes(key) && editableSelectionCell(row, key);
+    const selected = filteredRows.filter(row => row.id && String(row.xutiStyleNo || "").trim() && !row.migrationLocked && (!chosen || chosen.has(row._key)) && standardsFields.some(field => editable(row, field.key)));
+    if (!selected.length) { message.info("此范围没有可编辑的安全类别或执行标准；请核对款号与权限"); return; }
+    selectionDrag.stop(); setContextCell(null); setCellTextEditing(false); setFocusedCell(null);
+    setStandardsAi({ rows: selected.map(row => ({ id: String(row.id), rowKey: row._key, xutiStyleNo: String(row.xutiStyleNo), values: Object.fromEntries(standardsFields.filter(field => editable(row, field.key)).map(field => [field.key, String(valueAt(row, field) ?? "")])) })), scope: chosen ? "选中款式" : "当前筛选结果（含其他页）" });
+  };
   const openTitleAi = async (requestedKeys?: string[], contextRowKey?: string) => {
     if (!canEdit || dirtyCount || saving || deleting || transferring || releasing) { message.warning("请先完成表格保存，再生成标题"); return; }
     if (!(await layout.ensureSaved())) { message.error("请先保存字段设置，再生成标题"); return; }
@@ -745,17 +861,19 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     const regionRows = new Set([...selectedCells].map(id => id.slice(0, id.indexOf("::"))));
     const titleCellSelected = [...selectedCells].some(id => keys.includes(id.slice(id.indexOf("::") + 2)));
     const chosenRows = selectedRows.length ? selectedRowKeys : !selectedColumnKeys.length && (selectedCells.size > 1 || titleCellSelected) ? regionRows : contextRowKey ? new Set([contextRowKey]) : null;
-    const eligible = filteredRows.filter(row => row.id && String(row.xutiStyleNo || "").trim() && !row.migrationLocked && (!chosenRows || chosenRows.has(row._key)) && keys.some(key => {
-      const field = titleFields.find(column => column.key === key)!;
-      return readableSelectionCell(row, key) && !(row.hiddenCells || []).includes(key) && editableSelectionCell(row, key) && !String(valueAt(row, field) ?? "").trim();
-    }));
-    if (!eligible.length) { message.info("此范围没有可填补的空白标题；仅处理已保存、有款号且可编辑的空白单元格"); return; }
+    const readableEditable = (row: Row, key: string) => readableSelectionCell(row, key) && !(row.hiddenCells || []).includes(key) && editableSelectionCell(row, key);
+    const eligible = filteredRows.filter(row => row.id && String(row.xutiStyleNo || "").trim() && !row.migrationLocked && (!chosenRows || chosenRows.has(row._key)) && titleFields.some(field => readableEditable(row, field.key)));
+    if (!eligible.length) { message.info("此范围没有可处理的标题；仅处理已保存、有款号且可编辑的标题单元格"); return; }
+    const aiRows = eligible.map(row => ({ id: String(row.id), rowKey: row._key, xutiStyleNo: String(row.xutiStyleNo),
+      values: Object.fromEntries(titleFields.filter(field => readableEditable(row, field.key)).map(field => [field.key, String(valueAt(row, field) ?? "")])) }));
+    const hasTargets = (mode: SelectionTitleAIMode) => aiRows.some(row => titleFields.some(field => keys.includes(field.key) && Object.hasOwn(row.values, field.key) && selectionTitleTargetEligible(mode, field.label === "长标题" ? "long" : "short", row.values[field.key])));
+    const mode: SelectionTitleAIMode = hasTargets("blank") ? "blank" : hasTargets("complete") ? "complete" : "improve";
     selectionDrag.stop(); setContextCell(null); setCellTextEditing(false); setFocusedCell(null);
-    setTitleAi({ rows: eligible.map(row => ({ id: String(row.id), rowKey: row._key, xutiStyleNo: String(row.xutiStyleNo) })), keys, scope: `${chosenRows ? "选中范围" : "当前筛选结果（含其他页）"} · ${eligible.length} 款有空白标题` });
+    setTitleAi({ rows: aiRows, keys, mode, scope: chosenRows ? "选中范围" : "当前筛选结果（含其他页）" });
   };
   const refreshTitles = async () => {
     tableHistory.clear();
-    appliedSnapshot.current = "";
+    appliedSnapshot.current = undefined;
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ["style-selections"] }),
       ...(archive ? [rootQueryClient.invalidateQueries({ queryKey: ["product-archive-table"] })] : []),
@@ -847,7 +965,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       const colors = selectionImageColorValues(field, row.extraFields?.[change.columnKey]);
       if (linked.some(image => !colors.includes(image.color))) errorAt(change, "替换后会使图片标准颜色关联失效，请先处理对应图片");
     }
-    const duplicates = duplicateStyleCounts(next, styleCounts.data?.data, original.current);
+    const duplicates = duplicateStyleCounts(next);
     for (const key of styleRows) if (duplicates.has(selectionStyleKey(byKey.get(key)?.xutiStyleNo))) throw Error("替换后的序缇款号与其他记录重复；本次替换未应用");
     setRows(next); setCopiedCells(new Set());
     setErrors(current => Object.fromEntries(Object.entries(current).filter(([key]) => !touched.has(key.slice(0, key.indexOf(":"))))));
@@ -884,7 +1002,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     try {
       const count = selectedRows.length;
       await tableHistory.deleteRows(selectedRowKeys);
-      await Promise.all([queryClient.invalidateQueries({ queryKey: ["style-selections"] }), queryClient.invalidateQueries({ queryKey: ["style-selection-style-counts"] })]); message.success(`已删除 ${count} 行`);
+      await queryClient.invalidateQueries({ queryKey: ["style-selections"] }); message.success(`已删除 ${count} 行`);
     } catch (error) { message.error((error as Error).message); }
   };
   const applyColor = (color: string) => {
@@ -985,6 +1103,12 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     setSelectedColumnKeys(current => current.length === columnKeys.length && current.every((key, index) => key === columnKeys[index]) ? current : columnKeys);
     setSelectedRows([]);
     setCellAnchor(displayedRows.length && chosenColumns.length ? { rowKey: displayedRows[0]._key, columnKey: chosenColumns[0].key } : null);
+  };
+  const changeCheckedRows = (next: (current: string[]) => string[]) => {
+    selectionDrag.stop();
+    setSelectedColumnKeys([]); columnSelectionAnchor.current = null;
+    setSelectedCells(new Set()); setCellAnchor(null); setFocusedCell(null); setCellTextEditing(false);
+    setSelectedRows(next);
   };
   const dragAxis = (axis: { type: "row" | "column"; key: string; base?: string[]; toggled?: string[] }, key: string) => {
     if (axis.type === "column" && axis.base) selectColumns(key === axis.key ? axis.toggled || [] : dragColumnSelection(activeColumns.map(column => column.key), axis.base, axis.key, key, true));
@@ -1101,6 +1225,16 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     const row = displayedRows.find(row => row._key === cellAnchor?.rowKey);
     const column = activeColumns.find(column => column.key === cellAnchor?.columnKey);
     if (!row || !column) return;
+    // Extend the whole selected band, keeping the original anchor on the moving axis.
+    const bandRowKeys = new Set([row._key]), bandColumnKeys = new Set([column.key]);
+    for (const id of selectedCells) {
+      const [rowKey, columnKey] = id.split("::");
+      if (rectangleLookup.rows.has(rowKey) && rectangleLookup.columns.has(columnKey)) {
+        bandRowKeys.add(rowKey); bandColumnKeys.add(columnKey);
+      }
+    }
+    const bandRows = displayedRows.filter(row => bandRowKeys.has(row._key));
+    const bandColumns = activeColumns.filter(column => bandColumnKeys.has(column.key));
     const hasContent = (row: Row, column: Column) => {
       if (!readableSelectionCell(row, column.key)) return false;
       if (column.key === "images") return rowImages(row).length > 0;
@@ -1113,12 +1247,13 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     const length = vertical ? displayedRows.length : activeColumns.length;
     let boundary = -1;
     for (let index = towardEnd ? length - 1 : 0; towardEnd ? index >= start : index <= start; index += towardEnd ? -1 : 1) {
-      if (vertical ? hasContent(displayedRows[index], column) : hasContent(row, activeColumns[index])) { boundary = index; break; }
+      if (vertical ? bandColumns.some(column => hasContent(displayedRows[index], column))
+        : bandRows.some(row => hasContent(row, activeColumns[index]))) { boundary = index; break; }
     }
     if (boundary < 0) return;
     const from = Math.min(start, boundary), to = Math.max(start, boundary) + 1;
-    const chosenRows = vertical ? displayedRows.slice(from, to) : [row];
-    const chosenColumns = vertical ? [column] : activeColumns.slice(from, to);
+    const chosenRows = vertical ? displayedRows.slice(from, to) : bandRows;
+    const chosenColumns = vertical ? bandColumns : activeColumns.slice(from, to);
     const origin = { rowKey: row._key, columnKey: column.key };
     const end = { rowKey: vertical ? displayedRows[boundary]._key : row._key, columnKey: vertical ? column.key : activeColumns[boundary].key };
     const elementAt = (point: typeof origin) => sheetRef.current?.querySelector<HTMLElement>(`td[data-selection-row="${CSS.escape(point.rowKey)}"][data-selection-column="${CSS.escape(point.columnKey)}"]`);
@@ -1132,9 +1267,10 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   };
   const copyValue = (row: Row, column: Column) => {
     if(!readableSelectionCell(row,column.key))return "••••";
-    const value = imageKeys.has(column.key) ? (column.key === "images" ? rowImages(row) : rowLabelImages(row)).map(image => image.url).join("; ") : column.key === "collectionInventory" ? (row.collectionInventory || []).reduce((sum:number,item:Row)=>sum+item.available+item.production,0) : valueAt(row,column);
+    const value = imageKeys.has(column.key) ? (column.key === "images" ? rowImages(row) : rowLabelImages(row)).map(image => image.url).join("; ") : column.custom && column.type === "image" ? fieldImages(valueAt(row,column)).map(image => image.url).join("; ") : column.key === "collectionInventory" ? (row.collectionInventory || []).reduce((sum:number,item:Row)=>sum+item.available+item.production,0) : valueAt(row,column);
     return choiceClipboardText(column,value);
   };
+  const [officeCopyRequest, setOfficeCopyRequest] = useState<OfficeCopyRequest | null>(null);
   const copyCells = (event: ClipboardEvent<HTMLElement>, rowKey: string, columnKey: string) => {
     if (!event.currentTarget.contains(event.target as Node) || (cellTextEditing && selectedCells.size <= 1)) return;
     const selected = selectedCells.size ? selectedCells : new Set([cellId(rowKey, columnKey)]);
@@ -1150,14 +1286,31 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     const product = chosenRows.length * chosenCols.length === positions.length;
     const rowIndexes = product ? chosenRows : Array.from({ length: maxRow - minRow + 1 }, (_, r) => minRow + r);
     const colIndexes = product ? chosenCols : Array.from({ length: maxCol - minCol + 1 }, (_, c) => minCol + c);
-    const text = positions.length === 1
-      ? copyValue(displayedRows[minRow], activeColumns[minCol])
-      : rowIndexes.map((r) => colIndexes.map((c) => {
-        const value = copyValue(displayedRows[r], activeColumns[c]);
+    const cells: OfficeClipboardCell[][] = rowIndexes.map(r => colIndexes.map(c => {
+      const row = displayedRows[r], column = activeColumns[c];
+      if (!selected.has(cellId(row._key, column.key))) return { text: "" };
+      const text = copyValue(row, column);
+      if (!readableSelectionCell(row, column.key)) return { text };
+      const images = column.key === "images" ? rowImages(row) : column.key === "labelImages" ? rowLabelImages(row)
+        : column.custom && column.type === "image" ? fieldImages(valueAt(row, column)) : [];
+      const image = images[0];
+      return { text, ...(image ? { image: { rowId: String(row.id || ""), columnKey: column.key, imageId: image.id },
+        imageLabel: `${readableSelectionCell(row, "xutiStyleNo") && row.xutiStyleNo ? row.xutiStyleNo : `第 ${rowNumberByKey.get(row._key)} 行`} · ${column.label}` } : {}) };
+    }));
+    const text = positions.length === 1 ? cells[0][0].text
+      : cells.map(row => row.map(({ text: value }) => {
         return /[\t\n\r"]/.test(value) ? '"' + value.replace(/"/g, '""') + '"' : value;
       }).join("\t")).join("\n");
-    copiedSingleValue.current = positions.length === 1 ? text : null;
-    event.preventDefault(); event.clipboardData.setData("text/plain", text); setCopiedCells(new Set(selected));
+    event.preventDefault(); event.clipboardData.clearData();
+    if (!cells.some(row => row.some(cell => cell.image))) {
+      copiedSingleValue.current = positions.length === 1 ? text : null;
+      event.clipboardData.setData("text/plain", text); setCopiedCells(new Set(selected));
+      event.clipboardData.setData("text/html", officeClipboardHtml(cells));
+      return;
+    }
+    // Never leave URL-only text available while pictures are still loading.
+    event.clipboardData.setData("text/plain", ""); copiedSingleValue.current = null; setCopiedCells(new Set());
+    setOfficeCopyRequest({ cells, headers: colIndexes.map(index => activeColumns[index].label), text, selected: new Set(selected) });
   };
   const pasteCells = (event: ClipboardEvent<HTMLTableCellElement>, rowKey: string, columnKey: string) => {
     if (!canEdit || event.defaultPrevented) return;
@@ -1267,7 +1420,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
         setServerRows((current) => current.map((row) => savedRows[row._key] ? mergeSelectionSave(row, savedRows[row._key].sent, savedRows[row._key].saved) : row));
         // Ignore the old cached list until a new read completes.
         appliedSnapshot.current = snapshot;
-        await Promise.all([queryClient.invalidateQueries({ queryKey: ["style-selections"] }), queryClient.invalidateQueries({ queryKey: ["style-selection-style-counts"] })]);
+        await queryClient.invalidateQueries({ queryKey: ["style-selections"] });
       }
     } finally { saveLock.current = false; setSaving(false); }
   };
@@ -1297,9 +1450,9 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   const interactions = {
     mouseDown: (event: React.MouseEvent<HTMLElement>, rowKey: string, columnKey: string) => {
       if (event.button === 0) cellMouseDown(event, rowKey, columnKey);
-      else if (event.button === 2) { event.preventDefault(); if (!selectedCells.has(cellId(rowKey, columnKey))) { setSelectedColumnKeys([]); columnSelectionAnchor.current = null; setSelectedCells(new Set([cellId(rowKey, columnKey)])); setCellAnchor({ rowKey, columnKey }); } }
+      else if (event.button === 2) { event.preventDefault(); if (!selectedCells.has(cellId(rowKey, columnKey))) { setSelectedRows([]); setSelectedColumnKeys([]); columnSelectionAnchor.current = null; setSelectedCells(new Set([cellId(rowKey, columnKey)])); setCellAnchor({ rowKey, columnKey }); } }
     },
-    focus: (rowKey: string, columnKey: string) => { setCellAnchor({ rowKey, columnKey }); if (!selectedCells.has(cellId(rowKey, columnKey))) { setSelectedColumnKeys([]); columnSelectionAnchor.current = null; setSelectedCells(new Set([cellId(rowKey, columnKey)])); } },
+    focus: (rowKey: string, columnKey: string) => { setCellAnchor({ rowKey, columnKey }); if (!selectedCells.has(cellId(rowKey, columnKey))) { setSelectedRows([]); setSelectedColumnKeys([]); columnSelectionAnchor.current = null; setSelectedCells(new Set([cellId(rowKey, columnKey)])); } },
     mouseEnter: cellMouseEnter,
     paste: pasteCells,
     dragStart: (event: React.DragEvent) => { if (selectingCells || nativeTextDragCleanup.current) event.preventDefault(); },
@@ -1346,14 +1499,18 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     const observerNames = observers.map(person => person.displayName || "协作者").join("、");
     const disabled = !canEdit || !editableSelectionCell(row,column.key) || readonlySystemField(column) || collectionKeys.has(column.key), error = readableSelectionCell(row,column.key) && (editableCreationTime(column) ? selectionCreationTimeError(row) : fieldTextLengthError(column,valueAt(row,column))) || errors[`${row._key}:${column.key}`] || errors[`${row._key}:save`], selected = selectedCells.has(cellId(row._key, column.key));
     const duplicateCount = column.key === "xutiStyleNo" ? repeatedStyles.get(selectionStyleKey(row.xutiStyleNo)) || 0 : 0;
-    const common = { "data-selection-row": row._key, "data-selection-column": column.key, "data-table-find-cell": cellId(row._key, column.key), "data-selection-edges": cellEdges(selectedCells,row._key,column.key), "data-copy-edges": cellEdges(copiedCells,row._key,column.key), "data-duplicate-count": duplicateCount || undefined, tabIndex: 0, onDoubleClick: () => liveInteractions.current.doubleClick(), onFocusCapture: () => liveInteractions.current.focus(row._key, column.key), className: `${error ? "selection-cell-error " : ""}${duplicateCount ? "selection-cell-duplicate " : ""}${selected ? "selection-cell-active" : ""}${copiedCells.has(cellId(row._key, column.key)) ? " selection-cell-copied" : ""}`, title: error || (duplicateCount ? `序缇款号重复，共 ${duplicateCount} 行` : undefined), onMouseDown: (event: React.MouseEvent<HTMLElement>) => liveInteractions.current.mouseDown(event, row._key, column.key), onDragStart: (event: React.DragEvent) => liveInteractions.current.dragStart(event), onMouseEnter: () => liveInteractions.current.mouseEnter(row._key, column.key), onPaste: (event: ClipboardEvent<HTMLTableCellElement>) => liveInteractions.current.paste(event, row._key, column.key) };
+    const common = { "data-selection-row": row._key, "data-selection-column": column.key, "data-table-find-cell": cellId(row._key, column.key), "data-selection-edges": cellEdges(selectedCells,row._key,column.key), "data-copy-edges": cellEdges(copiedCells,row._key,column.key), "data-duplicate-count": duplicateCount || undefined, tabIndex: 0, onDoubleClick: () => liveInteractions.current.doubleClick(), onFocusCapture: (event: React.FocusEvent<HTMLElement>) => { if (!(event.target as HTMLElement).closest("[data-code-copy]")) liveInteractions.current.focus(row._key, column.key); }, className: `${productCodeLabel(column.label, column.key) && column.type !== "image" && readableSelectionCell(row,column.key) ? "selection-code-cell " : ""}${error ? "selection-cell-error " : ""}${duplicateCount ? "selection-cell-duplicate " : ""}${selected ? "selection-cell-active" : ""}${copiedCells.has(cellId(row._key, column.key)) ? " selection-cell-copied" : ""}`, title: error || (duplicateCount ? `序缇款号重复，共 ${duplicateCount} 行` : undefined), onMouseDown: (event: React.MouseEvent<HTMLElement>) => liveInteractions.current.mouseDown(event, row._key, column.key), onDragStart: (event: React.DragEvent) => liveInteractions.current.dragStart(event), onMouseEnter: () => liveInteractions.current.mouseEnter(row._key, column.key), onPaste: (event: ClipboardEvent<HTMLTableCellElement>) => liveInteractions.current.paste(event, row._key, column.key) };
+    const fill = colorOptions.find(option => option.value !== "NONE" && option.value === (row.cellColors?.[column.key] || row.rowColor))?.color;
+    const textColor = row.cellTextColors?.[column.key];
+    const textRgb = /^#[0-9a-f]{6}$/i.test(textColor || "") ? [1,3,5].map(index => parseInt(textColor.slice(index,index+2),16)) : null;
+    const textCanvas = textRgb ? (textRgb[0]*.299 + textRgb[1]*.587 + textRgb[2]*.114 > 160 ? "#24262d" : "#ffffff") : undefined;
     const imagePreviewProps = { previewing: imagePreview?.rowKey === row._key && imagePreview?.columnKey === column.key, onPreview: (index: number) => setImagePreview({ rowKey: row._key, columnKey: column.key, index }), pasteKey: cellId(row._key, column.key), pasteHandlers: imagePasteHandlers };
     const cell = (content: React.ReactNode) => <td key={column.key} {...common} onContextMenu={event => {
       event.preventDefault();
       const summary = event.currentTarget.querySelector<HTMLElement>("[data-selection-image-url]");
       contextImage.current = summary?.dataset.selectionImageUrl ? { url: summary.dataset.selectionImageUrl, name: `${row.xutiStyleNo || row.supplierStyleNo || "选款"}-${column.label}-${summary.dataset.selectionImageIndex || "1"}` } : null;
       setContextCell({ rowKey: row._key, columnKey: column.key, x: event.clientX, y: event.clientY });
-    }} data-fixed-column={fixedOffsets.has(column.key) || undefined} data-fixed-last={lastFixedColumn === column.key || undefined} data-cell-access={row.cellAccess?.[column.key] || "edit"} data-vertical-align={row.cellVerticalAlignments?.[column.key] || "middle"} data-text-color={row.cellTextColors?.[column.key]} style={{ left: fixedOffsets.get(column.key), color: row.cellTextColors?.[column.key], textAlign: row.cellAlignments?.[column.key] || "center", backgroundColor: colorOptions.find(option => option.value === (row.cellColors?.[column.key] || row.rowColor))?.color }}><div className="selection-cell-content">{content}</div>{!!observers.length && <span className="selection-remote-cell" style={{ borderColor: collaboratorColor(String(observers[0].userId)) }} aria-label={`${observerNames}正在选中此单元格`}><span className="selection-remote-names" style={{ backgroundColor: collaboratorColor(String(observers[0].userId)) }}>{observerNames}</span></span>}</td>;
+    }} data-fixed-column={fixedOffsets.has(column.key) || undefined} data-fixed-last={lastFixedColumn === column.key || undefined} data-cell-access={row.cellAccess?.[column.key] || "edit"} data-vertical-align={row.cellVerticalAlignments?.[column.key] || "middle"} data-text-color={row.cellTextColors?.[column.key]} data-custom-fill={!!fill || undefined} style={{ left: fixedOffsets.get(column.key), color: row.cellTextColors?.[column.key], textAlign: row.cellAlignments?.[column.key] || "center", backgroundColor: fill || textCanvas }}><div className="selection-cell-content">{content}</div>{productCodeLabel(column.label, column.key) && column.type !== "image" && readableSelectionCell(row,column.key) && <CopyCodeButton value={valueAt(row,column)} label={column.label} />}{!!observers.length && <span className="selection-remote-cell" style={{ borderColor: collaboratorColor(String(observers[0].userId)) }} aria-label={`${observerNames}正在选中此单元格`}><span className="selection-remote-names" style={{ backgroundColor: collaboratorColor(String(observers[0].userId)) }}>{observerNames}</span></span>}</td>;
     if(!readableSelectionCell(row,column.key))return cell(<span className="selection-hidden-value" aria-label="受保护内容">••••</span>);
     if(archive && (archiveReferences?.[archiveReferenceKey(column.key)] || archiveReferenceKey(column.key)==="status"))return cell(<ArchiveReferenceCell columnKey={column.key} label={column.label} value={String(valueAt(row,column) || "")} disabled={disabled} onChange={value=>liveInteractions.current.update(row._key,column,value)}/>);
     if(editableCreationTime(column))return cell(<input className="selection-date-input" aria-label={column.label} title="北京时间，输入 YYYY-MM-DD 或 YYYY-MM-DD HH:mm:ss；支持多行粘贴" placeholder="YYYY-MM-DD HH:mm:ss" readOnly={disabled} value={selectionCreationTimeValue(row, column.timeDisplay)} onChange={event => liveInteractions.current.update(row._key, column, event.target.value)} />);
@@ -1362,7 +1519,12 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     if(column.type==="single" || column.type==="multiple")return cell(<SelectionChoiceCell field={column} value={String(valueAt(row,column) ?? "")} disabled={disabled} active={selected && selectedCells.size===1} alignment={row.cellAlignments?.[column.key]} verticalAlignment={row.cellVerticalAlignments?.[column.key]} onChange={value=>liveInteractions.current.update(row._key,column,value)}/>);
     if(column.type==="tags")return cell(<SelectionInlineTags field={column} value={String(valueAt(row,column) ?? "")} disabled={disabled} active={selected && selectedCells.size===1} onChange={(value,rename)=>liveInteractions.current.updateTags(row,column,value,rename)}/>);
     if(column.type && !imageKeys.has(column.key) && !collectionKeys.has(column.key))return cell(<SelectionFieldInput field={column} value={String(valueAt(row,column) ?? "")} disabled={disabled} onChange={value=>liveInteractions.current.update(row._key,column,value)}/>);
-    if (column.key === "images") return cell(<MemoImageCell {...imagePreviewProps} field={column} mobileId={row.id && !dirtyRows.has(row._key) ? String(row.id) : undefined} images={rowImages(row)} colors={splitTags(row.color)} linkedColors={Object.fromEntries([...new Set(rowImages(row).flatMap(image => image.colorFieldKey ? [image.colorFieldKey] : []))].filter(key => readableSelectionCell(row, key) && columns.some(field => field.key === key && !field.deleted)).map(key => [key, selectionImageColorValues(columns.find(field => field.key === key), row.extraFields?.[key])]))} disabled={disabled} onChange={(value) => liveInteractions.current.update(row._key, column, value)} />);
+    if (column.key === "images") return cell(<MemoImageCell {...imagePreviewProps} field={column}
+      mobileId={row.id && !dirtyRows.has(row._key) ? String(row.id) : undefined} images={rowImages(row)} colors={splitTags(row.color)}
+      standardColors={standardImageColors(columns, key => !row.hiddenCells?.includes(key) && (!row.cellAccess ||
+        (row.cellAccess[key] || row.defaultCellAccess) !== "deny" && (!key.startsWith("custom:") || Object.hasOwn(row.cellAccess, key))), field => valueAt(row, field))}
+      linkedColors={Object.fromEntries([...new Set(rowImages(row).flatMap(image => image.colorFieldKey ? [image.colorFieldKey] : []))].filter(key => readableSelectionCell(row, key) && columns.some(field => field.key === key && !field.deleted)).map(key => [key, selectionImageColorValues(columns.find(field => field.key === key), row.extraFields?.[key])]))}
+      disabled={disabled} onChange={(value) => liveInteractions.current.update(row._key, column, value)} />);
     if (column.key === "labelImages") return cell(<MemoImageCell {...imagePreviewProps} field={column} labelImages mobileId={row.id && !dirtyRows.has(row._key) ? String(row.id) : undefined} images={rowLabelImages(row)} colors={[]} disabled={disabled} onChange={(value) => liveInteractions.current.update(row._key, column, value)} />);
     if (column.key === "color" || column.key === "sizeRange") return cell(<SelectionInlineTags field={column} value={String(valueAt(row,column) ?? "")} disabled={disabled} active={selected && selectedCells.size===1} onChange={(value,rename)=>liveInteractions.current.updateTags(row,column,value,rename)}/>);
     const numberFormat = row.cellNumberFormats?.[column.key];
@@ -1404,7 +1566,13 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     setColumnFilters(view.filters); setColumnSort(view.sort); setFilterColumn(null);
     setEditSession(null); setFilterRefresh(value=>value+1);
   };
-  const columnFilterEditor = (column: Column) => <SelectionFilterPanel key={`${column.key}:${filterSession}`} column={column} columns={columns} rows={fieldViewRows} view={{ filters: columnFilters, sort: columnSort }} shared={followShared && (sharedView.data?.data?.revision || 0) > 0} canShare={canEdit && !!sharedView.data?.data && !sharedView.data.data.restricted} shareRestricted={!!sharedView.data?.data?.restricted} onCancel={() => setFilterColumn(null)} onApply={applyView} />;
+  const resultCountLabel = (total: number) => !data.data ? data.isFetching ? "加载中…" : "尚未加载" : <span className="selection-result-count">
+    <span>共 {total} 条</span>{retainedCount > 0 && <>
+      <span title="资料修改后暂留原筛选行，方便连续填写；匹配数按当前完整资料计算。">（匹配 {total - retainedCount} 条，暂留 {retainedCount} 条）</span>
+      {retainedResults && <Button type="link" size="small" disabled={saving || !!dirtyCount || deleting || tableHistory.busy} onClick={() => { setEditSession(null); setFilterColumn(null); setFilterRefresh(value => value + 1); }}>重新筛选</Button>}
+    </>}
+  </span>;
+  const columnFilterEditor = (column: Column) => <SelectionFilterPanel key={`${column.key}:${filterSession}`} column={column} columns={columns} rows={fieldViewRows} view={{ filters: columnFilters, sort: columnSort }} paused={columnFiltersPaused} retainedCount={retainedCount} shared={followShared && (sharedView.data?.data?.revision || 0) > 0} canShare={canEdit && !!sharedView.data?.data && !sharedView.data.data.restricted} shareRestricted={!!sharedView.data?.data?.restricted} onCancel={() => setFilterColumn(null)} onApply={applyView} />;
   const editorRow = filteredRows.find((row) => row._key === cellAnchor?.rowKey);
   const editorColumn = activeColumns.find((column) => column.key === cellAnchor?.columnKey);
   const editorEnabled = !!editorRow && !!editorColumn && !imageKeys.has(editorColumn.key) && editorColumn.type!=="image";
@@ -1426,8 +1594,12 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   const editorError = editorRow && editorColumn ? (editableCreationTime(editorColumn) ? selectionCreationTimeError(editorRow) : undefined) || errors[`${editorRow._key}:${editorColumn.key}`] || errors[`${editorRow._key}:save`] : undefined;
   const editorDuplicateCount = editorColumn?.key === "xutiStyleNo" ? repeatedStyles.get(selectionStyleKey(editorRow?.xutiStyleNo)) || 0 : 0;
   const previewRow = rows.find(row => row._key === imagePreview?.rowKey);
-  const previewColumn = activeColumns.find(column => column.key === imagePreview?.columnKey);
-  const previewImages = previewRow && previewColumn && readableSelectionCell(previewRow, previewColumn.key) ? previewColumn.key === "images" ? rowImages(previewRow) : previewColumn.key === "labelImages" ? rowLabelImages(previewRow) : fieldImages(valueAt(previewRow, previewColumn)) : [];
+  const decisionPreview = operatingDecisions && imagePreview?.columnKey === "images";
+  const previewColumn = (decisionPreview ? availableColumns : activeColumns).find(column => column.key === imagePreview?.columnKey);
+  const previewImages = previewRow && previewColumn && readableSelectionCell(previewRow, previewColumn.key) && !previewRow.hiddenCells?.includes(previewColumn.key) ? previewColumn.key === "images" ? rowImages(previewRow) : previewColumn.key === "labelImages" ? rowLabelImages(previewRow) : fieldImages(valueAt(previewRow, previewColumn)) : [];
+  const previewName = decisionPreview && previewRow?.xutiStyleNo && readableSelectionCell(previewRow, "xutiStyleNo") && !previewRow.hiddenCells?.includes("xutiStyleNo")
+    ? `${previewRow.xutiStyleNo} 商品`
+    : previewColumn?.label || "商品";
   useEffect(() => { if (imagePreview && !previewImages.length) setImagePreview(null); }, [imagePreview, previewImages.length]);
   const statisticsValues=displayedRows.flatMap(row=>activeColumns.filter(column=>selectedCells.has(cellId(row._key,column.key))).map(column=>imageKeys.has(column.key)?((column.key==="images"?rowImages(row):rowLabelImages(row)).length?"图片":null):column.custom && column.type==="image"?(fieldImages(row.extraFields?.[column.key]).length?"图片":null):valueAt(row,column)));
   const editor = <div className="selection-editor-bar" data-table-find-editor={editorRow && editorColumn && findReadable(editorRow, editorColumn.key) ? cellId(editorRow._key, editorColumn.key) : undefined} role="group" aria-label="单元格编辑栏">
@@ -1446,7 +1618,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
 
   const releaseRow = async (row:Row) => {
     setReleasing(row._key);
-    try {const saved=normalizeSelection((await api(`/style-selections/${row.id}/release-migration`,"POST",{expectedUpdatedAt:row.updatedAt})).data);const next={...saved,_key:row._key};original.current.set(row._key,next);tableHistory.clear();setServerRows(current=>current.map(item=>item._key===row._key?next:item));appliedSnapshot.current="";void data.refetch();message.success("原行已恢复编辑，目标表记录仍保留");}
+    try {const saved=normalizeSelection((await api(`/style-selections/${row.id}/release-migration`,"POST",{expectedUpdatedAt:row.updatedAt})).data);const next={...saved,_key:row._key};original.current.set(row._key,next);tableHistory.clear();setServerRows(current=>current.map(item=>item._key===row._key?next:item));appliedSnapshot.current=undefined;void data.refetch();message.success("原行已恢复编辑，目标表记录仍保留");}
     catch(error){message.error((error as Error).message);void data.refetch();}finally{setReleasing(null);}
   };
   const applyFormat = (patch: FormatPatch) => {
@@ -1467,11 +1639,13 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     setFormatTarget(null);
   };
   if(accessLost)return <Alert type="error" showIcon message="表格访问权限已失效，请重新登录或联系管理员" />;
-  return <>{titleAi && <SelectionTitleAi open onClose={() => setTitleAi(null)} rows={titleAi.rows} fields={titleFields} initialFieldKeys={titleAi.keys} scopeLabel={titleAi.scope} apiRequest={api} onApplied={refreshTitles} canConfigureAi={canConfigureAi} onConfigureAi={() => { window.location.assign("/settings/ai"); }} />}{columnWidthTarget && <SelectionColumnWidthModal columns={columnWidthTarget} onCancel={() => setColumnWidthTarget(null)} onApply={width => { const keys = new Set(columnWidthTarget.map(column => column.key)); setColumns(current => current.map(column => keys.has(column.key) ? { ...column, width } : column)); setColumnWidthTarget(null); }}/>} {imagePreview && previewImages.length > 0 && <SelectionImagePreview key={cellId(imagePreview.rowKey, imagePreview.columnKey)} images={previewImages} index={Math.min(imagePreview.index, previewImages.length - 1)} name={previewColumn!.label} alongsideDetails={detailVisible} onTextCopied={text => { copiedSingleValue.current = text; setCopiedCells(new Set()); }} onIndexChange={index => setImagePreview(current => current ? { ...current, index } : null)} onClose={() => setImagePreview(null)} />}{formatTarget && <SelectionFormatModal count={formatTarget.ids.size} sample={formatTarget.sample} initial={formatTarget.initial} onCancel={() => setFormatTarget(null)} onApply={applyFormat} />}<PageSearch><PageSearchInput multiline aria-label="搜索选款" placeholder="搜索款号、供应商、颜色、材质…" allowClear value={searchText} onChange={event=>{setImageSearchRowId(null);setSearchText(event.target.value);}} suffix={<SelectionImageSearch disabled={!!dirtyCount || saving || deleting || transferring} onSelect={row=>{setImageSearchRowId(String(row.id));setPage(1);setCellAnchor(null);setFocusedCell(null);setCellTextEditing(false);setSelectedRows([]);setSelectedCells(new Set());}}/>} /></PageSearch>
+  return <>{standardsAi && <SelectionStandardsAi rows={standardsAi.rows} fields={standardsFields} scope={standardsAi.scope} apiRequest={api} onClose={() => setStandardsAi(null)} onApplied={refreshTitles} />}{titleAi && <SelectionTitleAi open onClose={() => setTitleAi(null)} rows={titleAi.rows} fields={titleFields} initialFieldKeys={titleAi.keys} initialMode={titleAi.mode} scopeLabel={titleAi.scope} apiRequest={api} onApplied={refreshTitles} canConfigureAi={canConfigureAi} onConfigureAi={() => { window.location.assign("/settings/ai"); }} />}{columnWidthTarget && <SelectionColumnWidthModal columns={columnWidthTarget} onCancel={() => setColumnWidthTarget(null)} onApply={width => { const keys = new Set(columnWidthTarget.map(column => column.key)); setColumns(current => current.map(column => keys.has(column.key) ? { ...column, width } : column)); setColumnWidthTarget(null); }}/>} {imagePreview && previewImages.length > 0 && <SelectionImagePreview key={cellId(imagePreview.rowKey, imagePreview.columnKey)} images={previewImages} index={Math.min(imagePreview.index, previewImages.length - 1)} name={previewName} alongsideDetails={!operatingDecisions && detailVisible} onTextCopied={text => { copiedSingleValue.current = text; setCopiedCells(new Set()); }} onIndexChange={index => setImagePreview(current => current ? { ...current, index } : null)} onClose={() => setImagePreview(null)} />}{formatTarget && <SelectionFormatModal count={formatTarget.ids.size} sample={formatTarget.sample} initial={formatTarget.initial} onCancel={() => setFormatTarget(null)} onApply={applyFormat} />}<PageSearch><PageSearchInput multiline aria-label="搜索选款" placeholder="搜索款号、供应商、颜色、材质…" allowClear value={searchText} onChange={event=>{setImageSearchRowId(null);setSearchText(event.target.value);}} suffix={<SelectionImageSearch disabled={!!dirtyCount || saving || deleting || transferring} onSelect={row=>{setImageSearchRowId(String(row.id));setPage(1);setCellAnchor(null);setFocusedCell(null);setCellTextEditing(false);setSelectedRows([]);setSelectedCells(new Set());}}/>} /></PageSearch>
     <Dropdown trigger={["contextMenu"]} open={!!contextRow && !!contextColumn} onOpenChange={open => { if (!open) setContextCell(null); }} overlayStyle={{ zIndex: 1201 }} menu={cellContextMenu}><span aria-hidden="true" style={{ position: "fixed", left: contextCell?.x || 0, top: contextCell?.y || 0, width: 1, height: 1, pointerEvents: "none" }}/></Dropdown>
-    <Card ref={findRoot} data-table-find-context className="selection-card" aria-busy={tableHistory.busy} onPointerDownCapture={event => { if (tableHistory.busy) { event.preventDefault(); event.stopPropagation(); } }} onKeyDownCapture={event => {
+    <Card ref={findRoot} data-table-find-context className={`selection-card${operatingDecisions ? " product-decisions-active" : ""}`} aria-busy={tableHistory.busy} onPointerDownCapture={event => { if (event.currentTarget.contains(event.target as Node) && tableHistory.busy) { event.preventDefault(); event.stopPropagation(); } }} onKeyDownCapture={event => {
+      if (!event.currentTarget.contains(event.target as Node)) return;
       if (tableHistory.busy) { event.preventDefault(); event.stopPropagation(); return; }
       const target = event.target as HTMLElement;
+      if (target.closest("[data-code-copy]")) return;
       if (!(event.ctrlKey || event.metaKey) || event.altKey || target.closest("input:not([type=checkbox]),textarea,[contenteditable=true],.ant-select")) return;
       const key = event.key.toLowerCase();
       if (key === "z" || key === "y") { event.preventDefault(); event.stopPropagation(); void tableHistory.replay(key === "y" || event.shiftKey ? "redo" : "undo"); }
@@ -1480,30 +1654,41 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
         <Tooltip title={`撤销，最多 10 步 · 当前 ${tableHistory.undoCount} 步（Ctrl+Z）`}><Button aria-label="撤销" disabled={!tableHistory.undoCount || saving || deleting || transferring || !!releasing || tableHistory.busy} icon={<UndoOutlined/>} onClick={() => void tableHistory.replay("undo")}/></Tooltip>
         <Tooltip title={`重做 · 当前 ${tableHistory.redoCount} 步（Ctrl+Y / Ctrl+Shift+Z）`}><Button aria-label="重做" disabled={!tableHistory.redoCount || saving || deleting || transferring || !!releasing || tableHistory.busy} icon={<RedoOutlined/>} onClick={() => void tableHistory.replay("redo")}/></Tooltip>
       </Space.Compact>
-      {canEdit && titleFields.length > 0 && <Button aria-label="AI 商品标题" icon={<BulbOutlined aria-hidden="true" />} disabled={!!dirtyCount || saving || deleting || transferring || !!releasing} onClick={() => void openTitleAi()}>AI 商品标题</Button>}
-      {canEdit && <SelectionCollections selectedRows={filteredRows.filter(row => selectedRowKeys.has(row._key))} blocked={!!dirtyCount || saving || deleting}/>}
+      <SelectionOfficeCopy request={officeCopyRequest} onClose={() => setOfficeCopyRequest(null)}
+        onCopied={request => { setCopiedCells(request.selected); copiedSingleValue.current = request.selected.size === 1 ? request.text : null; }}
+        prepare={async (images, signal) => {
+          const result = await api("/style-selections/clipboard-images", "POST", { images }, undefined, { signal });
+          return result.data.images;
+        }} />
+      {canEdit && <SelectionCollections open={collectionsOpen} onClose={() => setCollectionsOpen(false)} selectedRows={filteredRows.filter(row => selectedRowKeys.has(row._key))} blocked={!!dirtyCount || saving || deleting}/>}
       {canEdit && <SelectionPhotoQr />}
+      <SelectionToolbox getSelectedIds={registrationSelectedIds} onStandardsAi={archive && canEdit ? () => void openStandardsAi() : undefined}
+        onTitleAi={canEdit && titleFields.length > 0 ? () => void openTitleAi() : undefined} titleAiDisabled={!!dirtyCount || saving || deleting || transferring || !!releasing}
+        onCollections={canEdit ? () => setCollectionsOpen(true) : undefined} />
       <TableFindReplace rootRef={findRoot} cells={findCells} selectedIds={selectedFindIds} activeId={activeFindId} blocked={saving || deleting || transferring || !!releasing} saveHint="修改将逐行自动保存，保存失败请修正后重试。" onNavigate={navigateFind} onReplace={replaceFind}/>
       <Button type="link" icon={<PlusOutlined />} disabled={!canAdd} onClick={() => add()}>添加一行</Button><Button type="link" danger icon={<DeleteOutlined />} disabled={!canEdit || !selectedRows.length || saving} loading={deleting} onClick={deleteRows}>删除行</Button>
-      {canEdit && <SelectionMigration rows={filteredRows.filter(row=>selectedRowKeys.has(row._key))} fields={availableColumns} blocked={!!dirtyCount || saving || deleting || transferring || !!releasing} layout={layout} onBusy={setTransferring} onComplete={()=>{tableHistory.clear();setSelectedRows([]);appliedSnapshot.current="";void data.refetch();void styleCounts.refetch();}}/>}
+      {archive && user.permissions.includes("aigc.use") && !accessLost && !dirtyCount && !saving && selectedRows.length === 1 &&
+        rows.some((row) => String(row.id) === selectedRows[0] && row.xutiStyleNo) && (
+          <Link className="ant-btn ant-btn-link" to={`/aigc?view=talk-video&product=${encodeURIComponent(selectedRows[0])}`}>用小序拍视频</Link>
+        )}
+      {canEdit && <SelectionMigration rows={filteredRows.filter(row=>selectedRowKeys.has(row._key))} fields={availableColumns} blocked={!!dirtyCount || saving || deleting || transferring || !!releasing} layout={layout} onBusy={setTransferring} onComplete={()=>{tableHistory.clear();setSelectedRows([]);appliedSnapshot.current=undefined;void data.refetch();}}/>}
       <SelectionFieldManager addFieldRef={addFieldRef} columns={columns} visible={visible} canEdit={canEdit} canAdd={canAddField} userId={String(user.id)} isSuperAdmin={user.roleCodes?.includes("SUPER_ADMIN")} onVisibilityChange={layout.setFieldVisibility} blocked={!!dirtyCount || saving || deleting} onDelete={key=>{setColumns(current=>current.map(column=>column.key===key?{...column,deleted:true}:column));setVisible(current=>current.filter(item=>item!==key));setColumnFilters(current=>Object.fromEntries(Object.entries(current).filter(([fieldKey])=>fieldKey!==key)));if(columnSort?.key===key)setColumnSort(null);if(groupBy===`field:${key}`)setGroupBy("none");setFilterColumn(null);setCellAnchor(null);setFocusedCell(null);setSelectedColumnKeys([]);columnSelectionAnchor.current=null;setSelectedCells(new Set());setCopiedCells(new Set());setCellTextEditing(false);setFormatTarget(null);}} catalog={layout.preferences!.typeCatalog} onCatalogChange={value => layout.update("typeCatalog", value)} onVisible={key=>setVisible(current=>current.includes(key)?current.filter(item=>item!==key):[...current,key])} onMove={moveColumn} onSave={field=>{const previous=columns.find(column=>column.key===field.key);if((previous?.type || previous?.fallbackType)==="multiple" && (field.type || field.fallbackType)!=="multiple" && rows.some(row=>isEncodedChoiceValue(valueAt(row,previous!)))){message.error("已有含 / 的多选内容，请先调整内容后再修改字段类型");return false;}if(imageKeys.has(field.key) && rows.some(row=>(row[field.key]?.length || 0)>(field.imageConfig?.max || 30))){message.error("已有图片超过新上限，请先移除部分图片");return false;}if((field.type || field.fallbackType || field.textConfig) && !systemField(field)){const issue=rows.map(row=>fieldValueError(field,imageKeys.has(field.key)?JSON.stringify(row[field.key] || []):valueAt(row,field))).find(Boolean);if(issue){message.error("现有内容与设置不兼容："+issue);return false;}}const exists=columns.some(column=>column.key===field.key);setColumns(current=>exists?current.map(column=>column.key===field.key?field:column):[...current,field]);if(!exists)setVisible(current=>[...current,field.key]);}}/>
       <SelectionColumnGroupManager columns={columns} visible={visible} groups={columnGroups} onSave={async groups => { if(layout.conflict)throw new Error("表格设置有并发冲突，请先核对云端设置；本次分组草稿已保留");if(!layout.canEditShared && restrictSelectionReadonlyLayout(layout.preferences!,{...layout.preferences!,columnGroups:groups},String(user.id),!!user.roleCodes?.includes("SUPER_ADMIN")).blocked)throw new Error("公开分组调序或修改需要表格编辑权限；本次分组草稿已保留");setColumnGroups(groups);if(layout.error)layout.retry();if(!(await layout.ensureSaved()))throw new Error("分组保存失败或存在设置冲突；本次草稿已保留，请重试或核对表格设置");changeColumnGroup(columnGroupId);return true; }}/>
-      <SelectionProtectionControl rows={rows} columns={availableColumns} selectedCells={selectedCells} selectedRows={selectedRows} currentRow={editorRow} blocked={!!dirtyCount || saving || deleting} onRefresh={()=>{appliedSnapshot.current="";void data.refetch();}}/>
+      <SelectionProtectionControl rows={rows} columns={availableColumns} selectedCells={selectedCells} selectedRows={selectedRows} selectedColumnKeys={selectedColumnKeys} currentRow={editorRow} blocked={!!dirtyCount || saving || deleting} onRefresh={()=>{appliedSnapshot.current=undefined;void data.refetch();}}/>
       <SelectionOrganization columns={availableColumns} configured={layout.preferences!.organization} onConfigure={value => layout.update("organization", value)} group={groupBy} sort={columnSort?`field:${columnSort.key}:${columnSort.direction}`:`${sort}:${direction}`} onGroup={setGroupBy} onBuildFixedOrder={archive && canEdit ? ()=>{if(dirtyCount || saving || deleting){message.info("请先保存商品修改并处理错误，再建立固定排序");return;}setFixedOrderOpen(true);} : undefined} onSort={value=>{setFollowShared(false);if(value.startsWith("field:")){setColumnSort({key:value.slice(6,value.lastIndexOf(":")),direction:value.endsWith(":asc")?"asc":"desc"});return;}setColumnSort(null);const [nextSort,nextDirection]=value.split(":");setSort(nextSort);setDirection(nextDirection as "asc"|"desc");}}/>
       <Select className="selection-tool-select" popupMatchSelectWidth={false} value={rowHeight} suffixIcon={<UnorderedListOutlined />} options={[{ value: "compact", label: "紧凑行高" }, { value: "normal", label: "标准行高" }, { value: "loose", label: "宽松行高" }, { value: "extra", label: "超宽行高" }]} onChange={setRowHeight} />
 
     <Space.Compact>{([{ value: "left", label: "左对齐", icon: <AlignLeftOutlined /> }, { value: "center", label: "居中对齐", icon: <AlignCenterOutlined /> }, { value: "right", label: "右对齐", icon: <AlignRightOutlined /> }] as const).map(item => <Tooltip key={item.value} title={item.label}><Button aria-label={item.label} disabled={!canEdit || !selectedCells.size} icon={item.icon} onClick={() => applyAlignment(item.value)} /></Tooltip>)}</Space.Compact>
     <Dropdown trigger={["click"]} menu={{ selectable: true, selectedKeys: editorRow && editorColumn ? [editorRow.cellVerticalAlignments?.[editorColumn.key] || "middle"] : [], items: [{ key: "top", label: "顶端对齐", icon: <VerticalAlignTopOutlined /> }, { key: "middle", label: "垂直居中", icon: <VerticalAlignMiddleOutlined /> }, { key: "bottom", label: "底端对齐", icon: <VerticalAlignBottomOutlined /> }], onClick: ({ key }) => applyAlignment(key as "top" | "middle" | "bottom", true) }}><Button aria-label="垂直对齐" title="垂直对齐" disabled={!canEdit || !selectedCells.size} icon={<VerticalAlignMiddleOutlined />} /></Dropdown>
       <Popover trigger="click" content={<div className="selection-color-menu">{colorOptions.map((option) => <Button key={option.value} type="text" onClick={() => applyColor(option.value)}><span className="selection-color-dot" style={{ background: option.color }} />{option.label}</Button>)}</div>}><Button aria-label="填色" title="填色" disabled={!canEdit || !selectedCells.size} icon={<BgColorsOutlined />} /></Popover>
-    <Dropdown trigger={["click"]} menu={{ selectable: true, selectedKeys: editorRow && editorColumn ? [editorRow.cellTextColors?.[editorColumn.key] || "default"] : [], items: textColorOptions.map(option => ({ key: option.value || "default", label: option.label, icon: <span className="selection-color-dot" style={{ background: option.value || "#46352a" }} /> })), onClick: ({ key }) => applyTextColor(key === "default" ? "" : key) }}><Button aria-label="字体颜色" title="字体颜色" disabled={!canEdit || !selectedCells.size} icon={<FontColorsOutlined />} /></Dropdown>
+    <Dropdown trigger={["click"]} menu={{ selectable: true, selectedKeys: editorRow && editorColumn ? [editorRow.cellTextColors?.[editorColumn.key] || "default"] : [], items: textColorOptions.map(option => ({ key: option.value || "default", label: option.label, icon: <span className="selection-color-dot" style={{ background: option.value || "var(--app-text)" }} /> })), onClick: ({ key }) => applyTextColor(key === "default" ? "" : key) }}><Button aria-label="字体颜色" title="字体颜色" disabled={!canEdit || !selectedCells.size} icon={<FontColorsOutlined />} /></Dropdown>
     <SelectionLayoutStatus layout={layout} />
     <SelectionTransfer columns={activeColumns} ensureLayoutSaved={layout.ensureSaved} filteredRows={imageSearchRowId !== null || searchTerms.length || Object.keys(columnFilters).length || columnSort ? filteredRows : undefined} canEdit={canEdit} blocked={!!dirtyCount || saving || deleting} selectedRows={filteredRows.filter(row => selectedRowKeys.has(row._key))} query={search} onImported={async () => {
       tableHistory.clear();
-      appliedSnapshot.current = "";
+      appliedSnapshot.current = undefined;
       await Promise.all([
         layout.refresh(),
         queryClient.invalidateQueries({ queryKey: ["style-selections"] }),
-        queryClient.invalidateQueries({ queryKey: ["style-selection-style-counts"] }),
         ...(archive ? [rootQueryClient.invalidateQueries({ queryKey: ["product-archive-table"] })] : []),
       ]);
     }} />
@@ -1513,13 +1698,17 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       tableHistory.clear();
       leaveSharedView();setColumnSort(null);setGroupBy("none");setSort("sortOrder");setDirection("asc");setPage(1);
       setSelectedRows([]);setSelectedCells(new Set());setCellAnchor(null);setFocusedCell(null);
-      appliedSnapshot.current="";
+      appliedSnapshot.current=undefined;
       await queryClient.invalidateQueries({queryKey:["style-selections"]});
       if(!(await layout.ensureSaved()))throw Error("个人排序设置未保存，请刷新后选择手动排序");
     }}/>}
-      <SelectionColumnGroupTabs groups={columnGroups} visibleKeys={visibleColumns.map(column => column.key)} activeKey={selectedColumnGroup?.id || ""} onChange={changeColumnGroup}/>
+      <SelectionColumnGroupTabs groups={columnGroups} visibleKeys={visibleColumns.map(column => column.key)} activeKey={operatingDecisions ? "system:operating-decisions" : selectedColumnGroup?.id || ""} extraItems={archive ? [{ key: "system:operating-decisions", label: "经营决策" }] : []} onChange={key => {
+        if (key === "system:operating-decisions") { if (dirtyCount || saving || deleting || transferring || releasing) { message.info("请先完成商品档案保存，再查看经营决策"); return; } setOperatingDecisions(true); }
+        else { setOperatingDecisions(false); changeColumnGroup(key); }
+      }}/>
+      {archive && operatingDecisions ? <ProductOperatingDecisions rows={operatingDecisionRows} blocked={!!dirtyCount || saving || deleting || transferring || !!releasing || data.isLoading || !!data.error} onPreviewImage={rowKey => setImagePreview({ rowKey, columnKey: "images", index: 0 })} /> : <>
     {editor}
-      <QueryState error={data.error || presence.error || sharedView.error} reload={() => { data.refetch(); presence.refetch(); sharedView.refetch(); }} /><div ref={sheetRef} data-realtime-connected={connected ? "true" : "false"} data-windowed={rowWindow.enabled || undefined} className={`selection-sheet row-${rowHeight}${blankLayout?" selection-blank-sheet":""}`}><table aria-rowcount={displayedRows.length + 1} tabIndex={0} onCopy={event => {
+      {data.isLoading && <div className="selection-loading-status" role="status"><Spin size="small" /><span>正在加载表格资料…</span></div>}{!data.data && !!data.error && <div className="selection-loading-status" role="status">表格资料加载失败，请点击重试。</div>}<QueryState error={data.error || presence.error || sharedView.error} reload={() => { data.refetch(); presence.refetch(); sharedView.refetch(); }} /><div ref={sheetRef} aria-busy={data.isLoading || undefined} data-realtime-connected={connected ? "true" : "false"} data-windowed={rowWindow.enabled || undefined} className={`selection-sheet row-${rowHeight}${blankLayout?" selection-blank-sheet":""}`}><table aria-rowcount={displayedRows.length + 1} tabIndex={0} onCopy={event => {
         if (!displayedRows.length && selectedColumnKeys.length) {
           const text = selectionRangeHeaderText(activeColumns, selectedColumnKeys);
           if (text) { event.preventDefault(); event.clipboardData.setData("text/plain", text); }
@@ -1553,13 +1742,13 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
           setSelectedCells(selectionAllCells(displayedRows, activeColumns)); setCellTextEditing(false); setSelectedColumnKeys([]); columnSelectionAnchor.current = null;
           setSelectingCells(false);
         }
-      }} aria-label={`${title || "选款登记"}在线智能表格`} style={{ width: activeColumns.reduce((width, column) => width + column.width, blankLayout?148:96) }}><colgroup><col style={{ width: 48 }} /><col style={{ width: 48 }} />{activeColumns.map((column) => <col key={column.key} style={{ width: column.width }} />)}{blankLayout && <col style={{width:52}}/>}</colgroup><thead><tr><th className="selection-check"><Checkbox aria-label="选择全部可见行" checked={!!displayedRows.length && displayedRows.every(row => selectedRowKeys.has(row._key))} indeterminate={displayedRows.some(row => selectedRowKeys.has(row._key)) && !displayedRows.every(row => selectedRowKeys.has(row._key))} onChange={(event) => setSelectedRows(current => event.target.checked ? [...new Set([...current, ...displayedRows.map(row => row._key)])] : current.filter(key => !pageRowKeys.has(key)))} /></th><th className="selection-index">#</th>{activeColumns.map((column) => <Dropdown key={column.key} trigger={["contextMenu"]} overlayStyle={{ zIndex: 1201 }} menu={{ "aria-label": `列操作：${column.label}`, items: columnMenuItems(column), onClick: ({ key }) => handleColumnAction(column.key, key) }}><th data-selection-column={column.key} data-column-group-active={selectedColumnGroup?.columnKeys.includes(column.key) || undefined} data-reorder-axis="column" data-reorder-key={column.key} data-reorder-target={shiftTarget==="column:"+column.key || undefined} data-column-selected={selectedColumnKeys.includes(column.key) || undefined} aria-selected={selectedColumnKeys.includes(column.key)} title="单击或拖动选列，Shift 点选连续列，Ctrl（Mac 为 ⌘）点选跳选；拖动已选多列可整组调序，Shift 拖动也可调序" tabIndex={0} aria-label={`选择整列：${column.label}`} onMouseDown={event => axisMouseDown(event, "column", column.key)} onMouseEnter={() => axisMouseEnter("column", column.key)} data-fixed-column={fixedOffsets.has(column.key) || undefined} data-fixed-last={lastFixedColumn === column.key || undefined} style={{ width: column.width, minWidth: column.width, left: fixedOffsets.get(column.key) }}><span>{blankLayout && column.type==="text" && <i className="selection-field-kind" aria-hidden="true">A</i>}{fixedOffsets.has(column.key) && <PushpinOutlined className="selection-column-pin" />}{column.label}{columnSort?.key === column.key ? columnSort.direction === "asc" ? " ↑" : " ↓" : ""}</span><Popover destroyOnHidden trigger="click" open={filterColumn === column.key} onOpenChange={open => { setFilterColumn(open ? column.key : null); if (open) { setFilterRevision(sharedView.data?.data?.revision || 0); setFilterSession(value => value + 1); } }} content={columnFilterEditor(column)}><Button className="selection-column-filter-button" type="text" size="small" aria-label={`筛选${column.label}`} title={`筛选${column.label}`} icon={<FilterOutlined />} style={{ color: columnFilters[column.key] ? "#d3540b" : undefined }} onMouseDown={event => event.stopPropagation()} /></Popover><i className="selection-column-resize" aria-label={`调整 ${column.label} 列宽`} onMouseDown={(event) => { event.preventDefault(); event.stopPropagation(); setResizingColumn({ key: column.key, startX: event.clientX, startWidth: column.width }); }} /></th></Dropdown>)}{blankLayout && <th className="selection-add-field"><Button type="text" aria-label="添加字段" icon={<PlusOutlined/>} disabled={!canAddField} onClick={()=>addFieldRef.current?.add()}/></th>}</tr></thead><tbody>
-        {data.isLoading && <tr><td colSpan={activeColumns.length + (blankLayout ? 3 : 2)} className="selection-placeholder">正在读取选款登记…</td></tr>}{!data.isLoading && !filteredRows.length && <tr><td colSpan={activeColumns.length + (blankLayout ? 3 : 2)} className="selection-placeholder"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={imageSearchRowId !== null ? "图片查找的款式已删除或查看权限已变化，请重新查找" : title ? "暂无数据，点击添加一行开始录入" : "暂无选款登记，点击添加一行开始录入"} /></td></tr>}
+      }} aria-label={`${title || "选款登记"}在线智能表格`} style={{ width: activeColumns.reduce((width, column) => width + column.width, blankLayout?148:96) }}><colgroup><col style={{ width: 48 }} /><col style={{ width: 48 }} />{activeColumns.map((column) => <col key={column.key} style={{ width: column.width }} />)}{blankLayout && <col style={{width:52}}/>}</colgroup><thead><tr><th className="selection-check"><Checkbox aria-label="选择全部可见行" checked={!!displayedRows.length && displayedRows.every(row => selectedRowKeys.has(row._key))} indeterminate={displayedRows.some(row => selectedRowKeys.has(row._key)) && !displayedRows.every(row => selectedRowKeys.has(row._key))} onChange={(event) => changeCheckedRows(current => event.target.checked ? [...new Set([...current, ...displayedRows.map(row => row._key)])] : current.filter(key => !pageRowKeys.has(key)))} /></th><th className="selection-index">#</th>{activeColumns.map((column) => <Dropdown key={column.key} trigger={["contextMenu"]} overlayStyle={{ zIndex: 1201 }} menu={{ "aria-label": `列操作：${column.label}`, items: columnMenuItems(column), onClick: ({ key }) => handleColumnAction(column.key, key) }}><th data-selection-column={column.key} data-column-group-active={selectedColumnGroup?.columnKeys.includes(column.key) || undefined} data-reorder-axis="column" data-reorder-key={column.key} data-reorder-target={shiftTarget==="column:"+column.key || undefined} data-column-selected={selectedColumnKeys.includes(column.key) || undefined} aria-selected={selectedColumnKeys.includes(column.key)} title="单击或拖动选列，Shift 点选连续列，Ctrl（Mac 为 ⌘）点选跳选；拖动已选多列可整组调序，Shift 拖动也可调序" tabIndex={0} aria-label={`选择整列：${column.label}`} onMouseDown={event => axisMouseDown(event, "column", column.key)} onMouseEnter={() => axisMouseEnter("column", column.key)} data-fixed-column={fixedOffsets.has(column.key) || undefined} data-fixed-last={lastFixedColumn === column.key || undefined} style={{ width: column.width, minWidth: column.width, left: fixedOffsets.get(column.key) }}><span>{blankLayout && column.type==="text" && <i className="selection-field-kind" aria-hidden="true">A</i>}{fixedOffsets.has(column.key) && <PushpinOutlined className="selection-column-pin" />}{column.label}{columnSort?.key === column.key ? columnSort.direction === "asc" ? " ↑" : " ↓" : ""}</span><Popover destroyOnHidden trigger="click" open={filterColumn === column.key} onOpenChange={open => { setFilterColumn(open ? column.key : null); if (open) { setFilterRevision(sharedView.data?.data?.revision || 0); setFilterSession(value => value + 1); } }} content={columnFilterEditor(column)}><Button className="selection-column-filter-button" type="text" size="small" aria-label={`筛选${column.label}`} {...columnFilterButtonProps(column)} icon={<FilterOutlined />} onMouseDown={event => event.stopPropagation()} /></Popover><i className="selection-column-resize" aria-label={`调整 ${column.label} 列宽`} onMouseDown={(event) => { event.preventDefault(); event.stopPropagation(); setResizingColumn({ key: column.key, startX: event.clientX, startWidth: column.width }); }} /></th></Dropdown>)}{blankLayout && <th className="selection-add-field"><Button type="text" aria-label="添加字段" icon={<PlusOutlined/>} disabled={!canAddField} onClick={()=>addFieldRef.current?.add()}/></th>}</tr></thead><tbody>
+        {!!data.data && !filteredRows.length && <tr><td colSpan={activeColumns.length + (blankLayout ? 3 : 2)} className="selection-placeholder"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={imageSearchRowId !== null ? "图片查找的款式已删除或查看权限已变化，请重新查找" : title ? "暂无数据，点击添加一行开始录入" : "暂无选款登记，点击添加一行开始录入"} /></td></tr>}
         {rowWindow.entries.map(entry => {
           if (entry.kind === "spacer") return <tr key={entry.key} className="selection-viewport-spacer" aria-hidden="true" role="presentation" style={{ height: entry.height }}><td colSpan={activeColumns.length + (blankLayout ? 3 : 2)} style={{ height: entry.height }}/></tr>;
           if (entry.kind === "group") return <tr key={entry.key} className="selection-group-row" role="presentation"><td colSpan={activeColumns.length + (blankLayout ? 3 : 2)}>{entry.label}<span>{entry.count} 条</span></td></tr>;
           const row = entry.row;
-          return <CachedSelectionRow key={row._key} dependencies={rowRenderDependencies(row)} render={() => <tr key={row._key} data-selection-row={row._key} aria-rowindex={(rowPositions.get(row._key) || 0) + 2} className={row.migrationLocked ? "selection-transfer-locked" : undefined}><td className="selection-check"><Checkbox aria-label={`选择 ${row.xutiStyleNo || "未填写序缇款号"}`} checked={selectedRowKeys.has(row._key)} onChange={(event) => setSelectedRows((current) => event.target.checked ? [...current, row._key] : current.filter((key) => key !== row._key))} /></td><td data-reorder-axis="row" data-reorder-key={row._key} data-reorder-target={shiftTarget==="row:"+row._key || undefined} title="拖动已选多行可整组调序；Shift 拖动可调整行顺序" className={`selection-index selection-row-drag ${selectedRowKeys.has(row._key) ? "selection-axis-active" : ""}`} tabIndex={0} aria-label={`选择第${rowNumberByKey.get(row._key)}行`} onMouseDown={event => liveInteractions.current.axisMouseDown(event, "row", row._key)} onMouseEnter={() => liveInteractions.current.axisMouseEnter("row", row._key)} onDragOver={(event: DragEvent) => event.preventDefault()} onDrop={() => { liveInteractions.current.dropRow(row._key); }}><span className="selection-row-number">{rowNumberByKey.get(row._key)}</span><span className="selection-row-tools">{row.migrationLocked && <Button type="text" size="small" icon={<EditOutlined/>} aria-label={`恢复编辑 ${row.xutiStyleNo || "此行"}`} title="释放原行编辑，目标表记录仍保留" disabled={!canEdit || saving || !!dirtyCount || transferring || !!releasing} loading={releasing===row._key} onMouseDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();void liveInteractions.current.releaseRow(row);}}/>}{archive && row.productId && <a className="selection-product-detail" href={`/products/${row.productId}`} title="查看商品详情及 SKU" onMouseDown={event=>event.stopPropagation()}>↗</a>}<span className="selection-row-reorder" title="拖动调整行顺序" draggable={!row.migrationLocked} onMouseDown={event => event.stopPropagation()} onDragStart={() => setDraggedRow(row._key)} onDragEnd={() => setDraggedRow(null)}>⋮⋮</span></span></td>{activeColumns.map((column) => renderCell(row, column))}{blankLayout && <td className="selection-add-field-space"/>}</tr>}/>;
+          return <CachedSelectionRow key={row._key} dependencies={rowRenderDependencies(row)} render={() => <tr key={row._key} data-selection-row={row._key} aria-rowindex={(rowPositions.get(row._key) || 0) + 2} className={row.migrationLocked ? "selection-transfer-locked" : undefined}><td className="selection-check"><Checkbox aria-label={`选择 ${row.xutiStyleNo || "未填写序缇款号"}`} checked={selectedRowKeys.has(row._key)} onChange={(event) => changeCheckedRows((current) => event.target.checked ? [...current, row._key] : current.filter((key) => key !== row._key))} /></td><td data-reorder-axis="row" data-reorder-key={row._key} data-reorder-target={shiftTarget==="row:"+row._key || undefined} title="拖动已选多行可整组调序；Shift 拖动可调整行顺序" className={`selection-index selection-row-drag ${selectedRowKeys.has(row._key) ? "selection-axis-active" : ""}`} tabIndex={0} aria-label={`选择第${rowNumberByKey.get(row._key)}行`} onMouseDown={event => liveInteractions.current.axisMouseDown(event, "row", row._key)} onMouseEnter={() => liveInteractions.current.axisMouseEnter("row", row._key)} onDragOver={(event: DragEvent) => event.preventDefault()} onDrop={() => { liveInteractions.current.dropRow(row._key); }}><span className="selection-row-number">{rowNumberByKey.get(row._key)}{row.migrationLocked && <LockOutlined className="selection-transfer-indicator" aria-label="已跨表传送，原行已锁定" title="已跨表传送，原行已锁定" />}</span><span className="selection-row-tools">{row.migrationLocked && <Button type="text" size="small" icon={<EditOutlined/>} aria-label={`恢复编辑 ${row.xutiStyleNo || "此行"}`} title="释放原行编辑，目标表记录仍保留" disabled={!canEdit || saving || !!dirtyCount || transferring || !!releasing} loading={releasing===row._key} onMouseDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();void liveInteractions.current.releaseRow(row);}}/>}{archive && row.productId && <a className="selection-product-detail" href={`/products/${row.productId}`} title="查看商品详情及 SKU" onMouseDown={event=>event.stopPropagation()}>↗</a>}<span className="selection-row-reorder" title="拖动调整行顺序" draggable={!row.migrationLocked} onMouseDown={event => event.stopPropagation()} onDragStart={() => setDraggedRow(row._key)} onDragEnd={() => setDraggedRow(null)}>⋮⋮</span></span></td>{activeColumns.map((column) => renderCell(row, column))}{blankLayout && <td className="selection-add-field-space"/>}</tr>}/>;
         })}
-      {blankLayout && <tr className="selection-add-record"><td className="selection-check"><Button type="text" aria-label="添加一行" icon={<PlusOutlined/>} disabled={!canAdd} onClick={()=>add()}/></td><td className="selection-index"/><td colSpan={activeColumns.length+1}/></tr>}</tbody></table>{blankLayout && rows.length===3 && activeColumns.length===1 && rows.every(row=>!valueAt(row,activeColumns[0])) && <div className="selection-blank-hint">点击单元格开始录入<br/>通过「＋」添加字段和行</div>}</div><div className="selection-bulk-add"><Select aria-label="批量添加行数" value={addCount} onChange={setAddCount} options={[10, 20, 50, 100, 200].map(value => ({ value, label: `${value} 行` }))} /><Button icon={<PlusOutlined />} disabled={!canAdd} onClick={() => add(addCount)}>添加 {addCount} 行</Button><SelectionOperationHints canEdit={canEdit}/><Pagination className="selection-pagination" current={currentPage} pageSize={pageSize} total={allDisplayedRows.length} pageSizeOptions={pageSizes} showSizeChanger showTotal={total => `共 ${total} 条`} onChange={(nextPage, nextPageSize) => { if (nextPageSize !== pageSize) { setPageSize(nextPageSize); setPage(1); } else setPage(nextPage); }} /><SelectionStatistics values={statisticsValues} settings={layout.preferences!.statistics} onChange={value => layout.update("statistics", value)}/></div></Card></>;
+      {blankLayout && <tr className="selection-add-record"><td className="selection-check"><Button type="text" aria-label="添加一行" icon={<PlusOutlined/>} disabled={!canAdd} onClick={()=>add()}/></td><td className="selection-index"/><td colSpan={activeColumns.length+1}/></tr>}</tbody></table>{blankLayout && rows.length===3 && activeColumns.length===1 && rows.every(row=>!valueAt(row,activeColumns[0])) && <div className="selection-blank-hint">点击单元格开始录入<br/>通过「＋」添加字段和行</div>}</div><div className="selection-bulk-add"><Select aria-label="批量添加行数" value={addCount} onChange={setAddCount} options={[10, 20, 50, 100, 200].map(value => ({ value, label: `${value} 行` }))} /><Button icon={<PlusOutlined />} disabled={!canAdd} onClick={() => add(addCount)}>添加 {addCount} 行</Button><SelectionOperationHints canEdit={canEdit}/><Pagination className="selection-pagination" current={currentPage} pageSize={pageSize} total={allDisplayedRows.length} pageSizeOptions={pageSizes} showSizeChanger showTotal={resultCountLabel} onChange={(nextPage, nextPageSize) => { if (nextPageSize !== pageSize) { setPageSize(nextPageSize); setPage(1); } else setPage(nextPage); }} /><SelectionStatistics values={statisticsValues} settings={layout.preferences!.statistics} onChange={value => layout.update("statistics", value)}/></div></>}</Card></>;
 }

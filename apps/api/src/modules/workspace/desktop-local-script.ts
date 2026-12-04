@@ -1,0 +1,625 @@
+import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
+import { z } from "zod";
+import {
+  db,
+  one,
+  rows,
+  type Row,
+  type Tx,
+} from "../../../../../packages/database/src/index.js";
+import {
+  localPythonEnvSchema,
+  localRetouchParamsSchema,
+  localScriptCompleteSchema,
+  localScriptPreviewUploadSchema,
+  localScriptProgressSchema,
+  localVideoEditParamsSchema,
+  type DesktopPolledScriptJob,
+  type LocalPythonEnvState,
+  type LocalScriptJobView,
+  type LocalScriptKind,
+} from "../../../../../packages/contracts/src/desktop-local-script.js";
+import { fail, parse, type Context } from "../../core.js";
+import { requireAssistant } from "./assistant-memory.js";
+import { openAgentImage, saveAgentFile } from "./agent-files.js";
+
+function isMissingSchemaError(error: unknown): boolean {
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code || "")
+      : "";
+  if (code === "42P01" || code === "42703") return true;
+  const msg = error instanceof Error ? error.message : String(error || "");
+  return /does not exist|assistant_desktop_script_jobs|local_python_worker|setup_python_requested_at/i.test(
+    msg,
+  );
+}
+
+export function localScriptJobView(row: Row): LocalScriptJobView {
+  return {
+    id: String(row.id),
+    deviceId: String(row.device_id),
+    teamRunId: row.team_run_id ? String(row.team_run_id) : null,
+    employeeKind: row.employee_kind as LocalScriptJobView["employeeKind"],
+    scriptKind: row.script_kind as LocalScriptKind,
+    title: String(row.title || ""),
+    status: row.status as LocalScriptJobView["status"],
+    stage: String(row.stage || ""),
+    progress: Number(row.progress || 0),
+    localOutputDir: String(row.local_output_dir || ""),
+    resultSummary:
+      row.result_summary && typeof row.result_summary === "object"
+        ? (row.result_summary as Record<string, unknown>)
+        : {},
+    previewFileIds: Array.isArray(row.preview_file_ids)
+      ? row.preview_file_ids.map(String)
+      : [],
+    errorNote: String(row.error_note || ""),
+    createdAt: new Date(row.created_at).toISOString(),
+    updatedAt: new Date(row.updated_at).toISOString(),
+  };
+}
+
+export type ReadyLocalPythonDevice = {
+  id: string;
+  name: string;
+  localPythonEnv: LocalPythonEnvState;
+};
+
+/** 查找当前账号在线、已记住授权且具备本机 Python 执行能力的 Windows 桌面设备 */
+export async function findReadyLocalPythonDevice(
+  userId: string,
+): Promise<ReadyLocalPythonDevice | null> {
+  try {
+    const row = await one(
+      db,
+      `SELECT id, name, local_python_env
+       FROM public.assistant_desktop_devices
+       WHERE user_id = $1::bigint
+         AND platform = 'windows'
+         AND token_hash IS NOT NULL
+         AND revoked_at IS NULL
+         AND expires_at > now()
+         AND authorization_id IS NOT NULL
+         AND local_python_worker = true
+         AND last_seen_at > now() - interval '25 seconds'
+       ORDER BY assistant_default DESC, last_seen_at DESC
+       LIMIT 1`,
+      userId,
+    );
+    if (!row) return null;
+    const parsedEnv = localPythonEnvSchema.safeParse(row.local_python_env);
+    return {
+      id: String(row.id),
+      name: String(row.name || "Windows 电脑"),
+      localPythonEnv: parsedEnv.success ? parsedEnv.data : { ready: false },
+    };
+  } catch (error) {
+    if (isMissingSchemaError(error)) return null;
+    throw error;
+  }
+}
+
+/** 网页端触发已连接桌面端立即自动配置本机 Python/OpenCV/FFmpeg 运行环境 */
+export async function requestDesktopPythonSetup(
+  c: Context,
+  deviceId: string,
+): Promise<{ requested: boolean }> {
+  requireAssistant(c);
+  parse(z.string().uuid(), deviceId);
+  const updated = await one(
+    db,
+    `UPDATE public.assistant_desktop_devices
+     SET setup_python_requested_at = now()
+     WHERE id = $1::uuid
+       AND user_id = $2::bigint
+       AND platform = 'windows'
+       AND token_hash IS NOT NULL
+       AND revoked_at IS NULL
+       AND expires_at > now()
+       AND local_python_worker = true
+       AND last_seen_at > now() - interval '25 seconds'
+     RETURNING id`,
+    deviceId,
+    c.actor.id,
+  );
+  if (!updated) {
+    fail(
+      "DEVICE_OFFLINE",
+      "该电脑当前未连接最新版 Windows 桌面助手，请启动桌面端后重试",
+      409,
+    );
+  }
+  return { requested: true };
+}
+
+/** 将一条受控本机 Python 脚本任务（修图或剪辑）入队到用户在线的 Windows 桌面助手 */
+export async function queueLocalScriptJob(
+  c: Context,
+  input: {
+    deviceId?: string;
+    teamRunId?: string | null;
+    stepId?: string;
+    employeeKind: "image" | "video" | "custom";
+    scriptKind: LocalScriptKind;
+    params: unknown;
+  },
+): Promise<LocalScriptJobView> {
+  requireAssistant(c);
+  const validatedParams =
+    input.scriptKind === "retouch_batch"
+      ? parse(localRetouchParamsSchema, input.params)
+      : parse(localVideoEditParamsSchema, input.params);
+
+  let device: ReadyLocalPythonDevice | null = null;
+  if (input.deviceId) {
+    parse(z.string().uuid(), input.deviceId);
+    const row = await one(
+      db,
+      `SELECT id, name, local_python_env
+       FROM public.assistant_desktop_devices
+       WHERE id = $1::uuid
+         AND user_id = $2::bigint
+         AND platform = 'windows'
+         AND token_hash IS NOT NULL
+         AND revoked_at IS NULL
+         AND expires_at > now()
+         AND authorization_id IS NOT NULL
+         AND local_python_worker = true
+         AND last_seen_at > now() - interval '25 seconds'`,
+      input.deviceId,
+      c.actor.id,
+    );
+    if (row) {
+      const parsedEnv = localPythonEnvSchema.safeParse(row.local_python_env);
+      device = {
+        id: String(row.id),
+        name: String(row.name || "Windows 电脑"),
+        localPythonEnv: parsedEnv.success ? parsedEnv.data : { ready: false },
+      };
+    }
+  } else {
+    device = await findReadyLocalPythonDevice(c.actor.id);
+  }
+
+  if (!device) {
+    fail(
+      "LOCAL_PYTHON_DEVICE_UNAVAILABLE",
+      "未检测到在线且已授权的最新版小序 Windows 桌面端，无法执行本机 Python 脚本",
+      409,
+    );
+  }
+
+  const jobId = randomUUID();
+  const attemptId = randomUUID();
+  const row = await one(
+    db,
+    `INSERT INTO public.assistant_desktop_script_jobs(
+      id, user_id, device_id, team_run_id, step_id, employee_kind,
+      script_kind, title, params, status, stage, progress, attempt_id
+    ) VALUES (
+      $1::uuid, $2::bigint, $3::uuid, $4::uuid, $5, $6,
+      $7, $8, $9::jsonb, 'QUEUED', '已发送至本机桌面助手，等待启动', 0, $10::uuid
+    )
+    RETURNING *`,
+    jobId,
+    c.actor.id,
+    device.id,
+    input.teamRunId || null,
+    input.stepId || "",
+    input.employeeKind,
+    input.scriptKind,
+    validatedParams.title,
+    JSON.stringify(validatedParams),
+    attemptId,
+  );
+  if (!row) fail("INTERNAL_ERROR", "创建本机脚本任务失败", 500);
+  return localScriptJobView(row);
+}
+
+/** 在桌面端常规 poll 事务内同步本机 Python 环境状态并领取下一条排队脚本作业 */
+export async function pollLocalScriptForDevice(
+  tx: Tx,
+  userId: string,
+  deviceId: string,
+  options: { localPythonEnv?: LocalPythonEnvState },
+): Promise<{
+  setupPythonRequested?: true;
+  scriptJob: DesktopPolledScriptJob | null;
+}> {
+  try {
+    const envJson = options.localPythonEnv
+      ? JSON.stringify(options.localPythonEnv)
+      : null;
+    const deviceState = await one(
+      tx,
+      `WITH current_dev AS (
+         SELECT authorization_id,
+           (setup_python_requested_at IS NOT NULL AND setup_python_requested_at > now() - interval '2 minutes') AS setup_requested
+         FROM public.assistant_desktop_devices
+         WHERE id = $1::uuid AND user_id = $2::bigint
+       )
+       UPDATE public.assistant_desktop_devices d
+       SET local_python_worker = true,
+           local_python_env = COALESCE($3::jsonb, d.local_python_env),
+           setup_python_requested_at = NULL
+       FROM current_dev c
+       WHERE d.id = $1::uuid AND d.user_id = $2::bigint
+       RETURNING c.authorization_id, c.setup_requested`,
+      deviceId,
+      userId,
+      envJson,
+    );
+
+    if (!deviceState) {
+      return { scriptJob: null };
+    }
+
+    // 超时未更新的僵尸运行态自动失败，避免永久阻塞队列
+    await tx.$executeRawUnsafe(
+      `UPDATE public.assistant_desktop_script_jobs
+       SET status = 'FAILED',
+           stage = '本机执行超时或桌面端连接断开',
+           error_note = '超过 45 分钟未收到本机脚本进度上报，已自动结束任务',
+           finished_at = now(),
+           updated_at = now()
+       WHERE device_id = $1::uuid
+         AND user_id = $2::bigint
+         AND status IN ('PREPARING_ENV', 'RUNNING', 'UPLOADING_PREVIEWS')
+         AND updated_at < now() - interval '45 minutes'`,
+      deviceId,
+      userId,
+    );
+
+    const setupFlag = deviceState.setup_requested
+      ? ({ setupPythonRequested: true } as const)
+      : {};
+
+    if (!deviceState.authorization_id) {
+      return { ...setupFlag, scriptJob: null };
+    }
+
+    const activeJob = await one(
+      tx,
+      `SELECT id FROM public.assistant_desktop_script_jobs
+       WHERE device_id = $1::uuid
+         AND user_id = $2::bigint
+         AND status IN ('PREPARING_ENV', 'RUNNING', 'UPLOADING_PREVIEWS')
+       LIMIT 1`,
+      deviceId,
+      userId,
+    );
+    if (activeJob) {
+      return { ...setupFlag, scriptJob: null };
+    }
+
+    const queued = await one(
+      tx,
+      `SELECT * FROM public.assistant_desktop_script_jobs
+       WHERE device_id = $1::uuid
+         AND user_id = $2::bigint
+         AND status = 'QUEUED'
+       ORDER BY created_at ASC
+       LIMIT 1
+       FOR UPDATE SKIP LOCKED`,
+      deviceId,
+      userId,
+    );
+    if (!queued) {
+      return { ...setupFlag, scriptJob: null };
+    }
+
+    const claimed = await one(
+      tx,
+      `UPDATE public.assistant_desktop_script_jobs
+       SET status = 'PREPARING_ENV',
+           stage = '本机桌面助手已领取，正在核对运行环境',
+           started_at = COALESCE(started_at, now()),
+           updated_at = now()
+       WHERE id = $1::uuid
+         AND status = 'QUEUED'
+       RETURNING *`,
+      queued.id,
+    );
+
+    if (!claimed) {
+      return { ...setupFlag, scriptJob: null };
+    }
+
+    return {
+      ...setupFlag,
+      scriptJob: {
+        id: String(claimed.id),
+        attemptId: String(claimed.attempt_id),
+        scriptKind: claimed.script_kind as LocalScriptKind,
+        title: String(claimed.title),
+        params:
+          claimed.params && typeof claimed.params === "object"
+            ? (claimed.params as Record<string, unknown>)
+            : {},
+      },
+    };
+  } catch (error) {
+    if (isMissingSchemaError(error)) return { scriptJob: null };
+    throw error;
+  }
+}
+
+/** 桌面端上报本机 Python 脚本执行或配环境进度；若网页端已停止任务则返回 canceled: true */
+export async function reportLocalScriptProgress(
+  c: Context,
+  deviceId: string,
+  jobId: string,
+  input: unknown,
+): Promise<{ ok: boolean; canceled?: true }> {
+  requireAssistant(c);
+  parse(z.string().uuid(), jobId);
+  const body = parse(localScriptProgressSchema, input);
+
+  const row = await one(
+    db,
+    `SELECT status, attempt_id FROM public.assistant_desktop_script_jobs
+     WHERE id = $1::uuid AND device_id = $2::uuid AND user_id = $3::bigint`,
+    jobId,
+    deviceId,
+    c.actor.id,
+  );
+  if (!row) fail("NOT_FOUND", "本机脚本任务不存在", 404);
+  if (String(row.attempt_id) !== body.attemptId) {
+    fail("TASK_CONFLICT", "任务执行批次已变更", 409);
+  }
+  if (row.status === "CANCELED") {
+    return { ok: false, canceled: true };
+  }
+  if (row.status === "DONE" || row.status === "FAILED") {
+    return { ok: false };
+  }
+
+  await one(
+    db,
+    `UPDATE public.assistant_desktop_script_jobs
+     SET status = $2,
+         stage = $3,
+         progress = $4::int,
+         started_at = COALESCE(started_at, now()),
+         updated_at = now()
+     WHERE id = $1::uuid
+       AND status IN ('QUEUED', 'PREPARING_ENV', 'RUNNING', 'UPLOADING_PREVIEWS')
+     RETURNING id`,
+    jobId,
+    body.status,
+    body.stage,
+    body.progress,
+  );
+  return { ok: true };
+}
+
+/** 桌面端将本机跑完的成品压缩预览图回传网页展示与 AI 验收，原图保留在用户本机目录 */
+export async function uploadLocalScriptPreview(
+  c: Context,
+  deviceId: string,
+  jobId: string,
+  input: unknown,
+) {
+  requireAssistant(c);
+  parse(z.string().uuid(), jobId);
+  const body = parse(localScriptPreviewUploadSchema, input);
+
+  const job = await one(
+    db,
+    `SELECT status, attempt_id, title, preview_file_ids
+     FROM public.assistant_desktop_script_jobs
+     WHERE id = $1::uuid AND device_id = $2::uuid AND user_id = $3::bigint`,
+    jobId,
+    deviceId,
+    c.actor.id,
+  );
+  if (!job) fail("NOT_FOUND", "本机脚本任务不存在", 404);
+  if (String(job.attempt_id) !== body.attemptId) {
+    fail("TASK_CONFLICT", "任务执行批次已变更", 409);
+  }
+  if (job.status === "CANCELED") {
+    return { skipped: true, canceled: true as const };
+  }
+  if (!["QUEUED", "PREPARING_ENV", "RUNNING", "UPLOADING_PREVIEWS"].includes(job.status)) {
+    fail("INVALID_STATE", "任务已结束，不可再上传预览图", 409);
+  }
+
+  const existingIds = Array.isArray(job.preview_file_ids)
+    ? job.preview_file_ids
+    : [];
+  if (existingIds.length >= 12) {
+    fail("PREVIEW_LIMIT", "单次本机任务最多回传 12 张压缩预览图", 400);
+  }
+
+  const rawBuffer = Buffer.from(body.base64, "base64");
+  if (!rawBuffer.length || rawBuffer.length > 4 * 1024 * 1024) {
+    fail("PREVIEW_SIZE", "压缩预览图大小无效或超过 4MB", 400);
+  }
+
+  let jpegBuffer: Buffer;
+  try {
+    jpegBuffer = await openAgentImage(rawBuffer)
+      .rotate()
+      .resize({
+        width: 1280,
+        height: 1280,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .jpeg({ quality: 82, mozjpeg: true })
+      .toBuffer();
+  } catch {
+    fail("INVALID_IMAGE", "上传的预览图不是有效的图片内容", 400);
+  }
+
+  const rawBaseName = basename(body.fileName.replace(/\\/g, "/"))
+    .replace(/\.[^.]+$/, "")
+    .slice(0, 120);
+  const safeName = `${rawBaseName || "预览图"}.jpg`;
+  const noteText = [
+    "本机 Python 脚本处理完成的压缩预览图（高清原图保存在本机输出文件夹）",
+    body.originalName ? `对应文件：${body.originalName}` : "",
+    body.width && body.height ? `原图尺寸：${body.width}x${body.height}` : "",
+  ]
+    .filter(Boolean)
+    .join("；");
+
+  const savedFile = await saveAgentFile(
+    c,
+    safeName,
+    "image/jpeg",
+    jpegBuffer,
+    "generated",
+    noteText,
+    {
+      note: noteText,
+      localScriptJobId: jobId,
+      localPreview: true,
+      originalName: body.originalName || body.fileName,
+      originalWidth: body.width,
+      originalHeight: body.height,
+      originalBytes: body.originalBytes,
+    },
+  );
+
+  await one(
+    db,
+    `UPDATE public.assistant_desktop_script_jobs
+     SET status = 'UPLOADING_PREVIEWS',
+         preview_file_ids = preview_file_ids || $2::jsonb,
+         updated_at = now()
+     WHERE id = $1::uuid
+       AND user_id = $3::bigint
+       AND status IN ('QUEUED', 'PREPARING_ENV', 'RUNNING', 'UPLOADING_PREVIEWS')
+     RETURNING id`,
+    jobId,
+    JSON.stringify([savedFile.id]),
+    c.actor.id,
+  );
+
+  return { file: savedFile };
+}
+
+/** 桌面端上报本机 Python 脚本最终完成结果（含本地输出文件夹路径与统计摘要） */
+export async function completeLocalScriptJob(
+  c: Context,
+  deviceId: string,
+  jobId: string,
+  input: unknown,
+): Promise<{ ok: boolean; job: LocalScriptJobView }> {
+  requireAssistant(c);
+  parse(z.string().uuid(), jobId);
+  const body = parse(localScriptCompleteSchema, input);
+
+  const existing = await one(
+    db,
+    `SELECT * FROM public.assistant_desktop_script_jobs
+     WHERE id = $1::uuid AND device_id = $2::uuid AND user_id = $3::bigint`,
+    jobId,
+    deviceId,
+    c.actor.id,
+  );
+  if (!existing) fail("NOT_FOUND", "本机脚本任务不存在", 404);
+  if (String(existing.attempt_id) !== body.attemptId) {
+    fail("TASK_CONFLICT", "任务执行批次已变更", 409);
+  }
+  if (existing.status === "CANCELED") {
+    return { ok: false, job: localScriptJobView(existing) };
+  }
+
+  const nextStatus = body.ok ? "DONE" : "FAILED";
+  const nextStage = body.ok
+    ? `本机已完成处理，成品保存于 ${body.localOutputDir || "输出文件夹"}`
+    : body.errorNote || "本机 Python 脚本执行失败";
+
+  const updated = await one(
+    db,
+    `UPDATE public.assistant_desktop_script_jobs
+     SET status = $2,
+         stage = $3,
+         progress = CASE WHEN $2 = 'DONE' THEN 100 ELSE progress END,
+         local_output_dir = COALESCE(NULLIF($4, ''), local_output_dir),
+         result_summary = $5::jsonb,
+         error_note = $6,
+         finished_at = now(),
+         updated_at = now()
+     WHERE id = $1::uuid
+       AND user_id = $7::bigint
+       AND status IN ('QUEUED', 'PREPARING_ENV', 'RUNNING', 'UPLOADING_PREVIEWS')
+     RETURNING *`,
+    jobId,
+    nextStatus,
+    nextStage,
+    body.localOutputDir,
+    JSON.stringify(body.summary || {}),
+    body.ok ? "" : body.errorNote || "本机脚本执行失败",
+    c.actor.id,
+  );
+
+  return { ok: true, job: localScriptJobView(updated || existing) };
+}
+
+export async function readLocalScriptJob(
+  userId: string,
+  jobId: string,
+): Promise<LocalScriptJobView | null> {
+  try {
+    const row = await one(
+      db,
+      `SELECT * FROM public.assistant_desktop_script_jobs
+       WHERE id = $1::uuid AND user_id = $2::bigint`,
+      jobId,
+      userId,
+    );
+    return row ? localScriptJobView(row) : null;
+  } catch (error) {
+    if (isMissingSchemaError(error)) return null;
+    throw error;
+  }
+}
+
+export async function listLocalScriptJobs(
+  userId: string,
+  limit = 10,
+): Promise<LocalScriptJobView[]> {
+  try {
+    const found = await rows(
+      db,
+      `SELECT * FROM public.assistant_desktop_script_jobs
+       WHERE user_id = $1::bigint
+       ORDER BY created_at DESC
+       LIMIT $2::int`,
+      userId,
+      Math.max(1, Math.min(30, limit)),
+    );
+    return found.map(localScriptJobView);
+  } catch (error) {
+    if (isMissingSchemaError(error)) return [];
+    throw error;
+  }
+}
+
+export async function cancelLocalScriptJobsForRun(
+  userId: string,
+  teamRunId: string,
+): Promise<void> {
+  try {
+    await db.$executeRawUnsafe(
+      `UPDATE public.assistant_desktop_script_jobs
+       SET status = 'CANCELED',
+           stage = '上级任务已停止，已取消本机执行',
+           finished_at = now(),
+           updated_at = now()
+       WHERE user_id = $1::bigint
+         AND team_run_id = $2::uuid
+         AND status IN ('QUEUED', 'PREPARING_ENV', 'RUNNING', 'UPLOADING_PREVIEWS')`,
+      userId,
+      teamRunId,
+    );
+  } catch (error) {
+    if (isMissingSchemaError(error)) return;
+    throw error;
+  }
+}

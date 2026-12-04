@@ -3,11 +3,13 @@ import {
   Controller,
   Get,
   Module,
+  Param,
   Post,
   Query,
   Req,
   Res,
 } from "@nestjs/common";
+import { ApiExcludeEndpoint } from "@nestjs/swagger";
 import { Response } from "express";
 import { db, one, rows } from "../../../../../packages/database/src/index.js";
 import { z } from "zod";
@@ -20,10 +22,375 @@ import { command, fail, parse, requirePermission } from "../../core.js";
 import { libraryKindSchema } from "../../../../../packages/contracts/src/project-library.js";
 import { libraryConfig, contentSummary } from "../projects/library.js";
 import { AuthRequest, context } from "../../http.js";
+import { clearAssistant, readAssistant, sendAssistant } from "./assistant.js";
+import { readLiveAssistantProgress } from "./assistant-trace.js";
+import { publicAgentCatalog } from "./agent-models.js";
+import { requireAssistant } from "./assistant-memory.js";
+import {
+  uploadAgentFile,
+  downloadAgentFile,
+  listAgentFiles,
+  deleteAgentFile,
+} from "./agent-files.js";
+import { listAgentJobs, cancelAgentJob } from "./agent-jobs.js";
+import {
+  retiredTeamEntry,
+  listTeamRuns,
+  readTeamRun,
+  cancelTeamRun,
+  readTeamLibrary,
+} from "./assistant-team.js";
+import { readAppearance, saveAppearance } from "./appearance.js";
+import { assistantActivity } from "./activity.js";
+import {
+  readAssistantMemory,
+  saveAssistantMemory,
+} from "./assistant-memory.js";
+import { executeAssistantAction } from "./assistant-actions.js";
+import { AssistantDesktopController } from "./desktop-controller.js";
+import { AssistantBrowserController } from "./browser-controller.js";
+import { AssistantEmployeeController } from "./employee-controller.js";
+import { AssistantKnowledgeController } from "./knowledge-controller.js";
+import {
+  readRealtimeStatus,
+  saveRealtimeSettings,
+  verifyRealtimeSettings,
+  startRealtime,
+  closeRealtime,
+  checkRealtime,
+  runRealtimeTool,
+  saveRealtimeCaptions,
+} from "./assistant-realtime.js";
+import {
+  readVoiceStatus,
+  saveVoiceSettings,
+  verifyVoiceSettings,
+  runVoiceTurn,
+  runVoiceSpeech,
+  voiceErrorEvent,
+  readDictationStatus,
+  runVoiceDictation,
+} from "./assistant-voice.js";
 
 // The owner always comes from the authenticated session; there is no user-id route.
 @Controller("api/v1/my-workspace")
 export class PersonalWorkspaceController {
+  @ApiExcludeEndpoint()
+  @Get("assistant/team")
+  async teamConfiguration(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return retiredTeamEntry(context(request));
+  }
+  @ApiExcludeEndpoint()
+  @Post("assistant/team")
+  async teamSave(@Req() request: AuthRequest) {
+    return retiredTeamEntry(context(request));
+  }
+  @Get("assistant/team/runs")
+  async teamRuns(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return listTeamRuns(context(request));
+  }
+  @ApiExcludeEndpoint()
+  @Post("assistant/team/runs")
+  async teamStart(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return retiredTeamEntry(context(request));
+  }
+  @Get("assistant/team/runs/:id")
+  async teamRun(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return readTeamRun(context(request), id);
+  }
+  @Post("assistant/team/runs/:id/cancel")
+  async teamCancel(@Req() request: AuthRequest, @Param("id") id: string) {
+    return cancelTeamRun(context(request), id);
+  }
+  @Get("assistant/team/library")
+  async teamLibrary(
+    @Req() request: AuthRequest,
+    @Query("q") query: string | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return readTeamLibrary(context(request), query);
+  }
+  @Get("assistant/realtime")
+  async realtimeStatus(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return readRealtimeStatus(context(request));
+  }
+  @Post("assistant/realtime/settings")
+  async realtimeSettings(@Req() request: AuthRequest, @Body() input: unknown) {
+    return saveRealtimeSettings(context(request), input);
+  }
+  @Post("assistant/realtime/verify")
+  async realtimeVerify(@Req() request: AuthRequest) {
+    return verifyRealtimeSettings(context(request));
+  }
+  @Post("assistant/realtime/sessions")
+  async realtimeStart(
+    @Req() request: AuthRequest,
+    @Body() input: unknown,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    const c = context(request);
+    const result = await startRealtime(c, input);
+    // The request can disappear while the provider creates the call. Close that
+    // orphan even when the browser never receives the answer SDP.
+    if (response.destroyed) await closeRealtime(c, result.id);
+    return result;
+  }
+  @Post("assistant/realtime/sessions/:id/close")
+  async realtimeClose(@Req() request: AuthRequest, @Param("id") id: string) {
+    return closeRealtime(context(request), id);
+  }
+  @Get("assistant/realtime/sessions/:id")
+  async realtimeCheck(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return checkRealtime(context(request), id);
+  }
+  @Post("assistant/realtime/sessions/:id/tool")
+  async realtimeTool(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    return runRealtimeTool(context(request), id, input);
+  }
+  @Post("assistant/realtime/sessions/:id/captions")
+  async realtimeCaptions(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    return saveRealtimeCaptions(context(request), id, input);
+  }
+  @Get("assistant/capabilities")
+  async agentCapabilities(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    requireAssistant(context(request));
+    response.setHeader("Cache-Control", "private, no-store");
+    return publicAgentCatalog();
+  }
+  @Get("assistant/files")
+  async agentFiles(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return listAgentFiles(context(request));
+  }
+  @Post("assistant/files")
+  async agentUpload(@Req() request: AuthRequest) {
+    return uploadAgentFile(context(request), request);
+  }
+  @Post("assistant/files/:id/delete")
+  async agentDelete(@Req() request: AuthRequest, @Param("id") id: string) {
+    return deleteAgentFile(context(request), id);
+  }
+  @Get("assistant/files/:id/content")
+  async agentDownload(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Res() response: Response,
+  ) {
+    return downloadAgentFile(context(request), id, request, response);
+  }
+  @Get("assistant/jobs")
+  async agentJobs(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return listAgentJobs(context(request));
+  }
+  @Post("assistant/jobs/:id/cancel")
+  async agentCancel(@Req() request: AuthRequest, @Param("id") id: string) {
+    return cancelAgentJob(context(request), id);
+  }
+  @Get("assistant/voice")
+  async voiceStatus(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return readVoiceStatus(context(request));
+  }
+  @Post("assistant/voice/settings")
+  async voiceSettings(@Req() request: AuthRequest, @Body() input: unknown) {
+    return saveVoiceSettings(context(request), input);
+  }
+  @Get("assistant/dictation")
+  async dictationStatus(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return readDictationStatus(context(request));
+  }
+  @Post("assistant/dictation")
+  async dictate(
+    @Req() request: AuthRequest,
+    @Body() input: unknown,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    const controller = new AbortController();
+    const closed = () => controller.abort();
+    response.on("close", closed);
+    try {
+      return await runVoiceDictation(
+        context(request),
+        input,
+        controller.signal,
+      );
+    } finally {
+      response.off("close", closed);
+    }
+  }
+  @Post("assistant/voice/verify")
+  async voiceVerify(@Req() request: AuthRequest) {
+    return verifyVoiceSettings(context(request));
+  }
+  @Post("assistant/voice/turn")
+  async voiceTurn(
+    @Req() request: AuthRequest,
+    @Body() input: unknown,
+    @Res() response: Response,
+  ) {
+    return this.streamVoice(request, input, response, runVoiceTurn);
+  }
+  @Post("assistant/voice/speech")
+  async voiceSpeech(
+    @Req() request: AuthRequest,
+    @Body() input: unknown,
+    @Res() response: Response,
+  ) {
+    return this.streamVoice(request, input, response, runVoiceSpeech);
+  }
+  private async streamVoice(
+    request: AuthRequest,
+    input: unknown,
+    response: Response,
+    run: typeof runVoiceTurn,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    response.setHeader("Content-Type", "application/x-ndjson; charset=utf-8");
+    response.setHeader("X-Accel-Buffering", "no");
+    const controller = new AbortController();
+    const closed = () => controller.abort();
+    response.on("close", closed);
+    const emit = (event: unknown) => {
+      if (!response.destroyed) response.write(JSON.stringify(event) + "\n");
+    };
+    // Keep proxies alive during business queries without persisting streamed audio.
+    const timer = setInterval(() => {
+      if (!response.destroyed) response.write("\n");
+    }, 15000);
+    try {
+      await run(
+        context(request),
+        input,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(235000)]),
+        emit,
+      );
+    } catch (e) {
+      emit(voiceErrorEvent(e));
+    } finally {
+      clearInterval(timer);
+      response.off("close", closed);
+      response.end();
+    }
+  }
+  @Get("activity")
+  async activity(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return assistantActivity(context(request));
+  }
+  @Get("appearance")
+  async appearance(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return readAppearance(context(request));
+  }
+  @Post("appearance")
+  async appearanceSave(@Req() request: AuthRequest, @Body() input: unknown) {
+    return saveAppearance(context(request), input);
+  }
+  @Get("assistant")
+  async assistant(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return readAssistant(context(request));
+  }
+  @Get("assistant/progress")
+  async assistantProgress(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const c = context(request);
+    requireAssistant(c);
+    response.setHeader("Cache-Control", "private, no-store");
+    return readLiveAssistantProgress(c.actor.id);
+  }
+  @Post("assistant")
+  async assistantSend(@Req() request: AuthRequest, @Body() input: unknown) {
+    return sendAssistant(context(request), input);
+  }
+  @Post("assistant/clear")
+  async assistantClear(@Req() request: AuthRequest, @Body() input: unknown) {
+    return clearAssistant(context(request), input);
+  }
+  @Get("assistant/memory")
+  async assistantMemory(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return readAssistantMemory(context(request));
+  }
+  @Post("assistant/memory")
+  async assistantMemorySave(
+    @Req() request: AuthRequest,
+    @Body() input: unknown,
+  ) {
+    return saveAssistantMemory(context(request), input);
+  }
+  @Post("assistant/actions")
+  async assistantAction(@Req() request: AuthRequest, @Body() input: unknown) {
+    return executeAssistantAction(context(request), input);
+  }
   @Get("content")
   async content(
     @Req() request: AuthRequest,
@@ -49,14 +416,12 @@ export class PersonalWorkspaceController {
       (page - 1) * 20,
     );
     return {
-      items: data
-        .slice(0, 20)
-        .map((row) =>
-          contentSummary(request.actor, kind, {
-            ...row,
-            [config.owner]: request.actor.id,
-          }),
-        ),
+      items: data.slice(0, 20).map((row) =>
+        contentSummary(request.actor, kind, {
+          ...row,
+          [config.owner]: request.actor.id,
+        }),
+      ),
       hasMore: data.length > 20,
     };
   }
@@ -81,6 +446,7 @@ export class PersonalWorkspaceController {
     };
     return {
       ...config,
+      schedule: config.schedule || [],
       shortcuts: config.shortcuts.filter((id: string) =>
         available.some((t) => t.id === id),
       ),
@@ -98,7 +464,7 @@ export class PersonalWorkspaceController {
     if (body.shortcuts.some((id) => !available.some((t) => t.id === id)))
       fail("FORBIDDEN", "常用工具不存在或当前账号无权访问", 403);
     const { version, ...config } = body;
-    // Private notes/todos are deliberately excluded from shared audit logs.
+    // Private notes, todos and schedules are excluded from shared audit logs.
     return command(context(request), "workspace.save", body, async (tx) => {
       await tx.$executeRawUnsafe(
         "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -106,7 +472,7 @@ export class PersonalWorkspaceController {
       );
       const old = await one(
         tx,
-        "SELECT version FROM personal_workspaces WHERE user_id=$1::bigint",
+        "SELECT version,config FROM personal_workspaces WHERE user_id=$1::bigint",
         actor.id,
       );
       if ((old?.version || 0) !== version)
@@ -119,11 +485,23 @@ export class PersonalWorkspaceController {
         tx,
         "INSERT INTO personal_workspaces(user_id,config) VALUES($1::bigint,$2::jsonb) ON CONFLICT(user_id) DO UPDATE SET config=excluded.config,version=personal_workspaces.version+1,updated_at=now() RETURNING version,updated_at",
         actor.id,
-        JSON.stringify(config),
+        // Older tabs do not send schedule. Preserve it instead of erasing it.
+        JSON.stringify({
+          ...config,
+          schedule: config.schedule ?? old?.config?.schedule ?? [],
+        }),
       );
       return { version: saved!.version, updatedAt: saved!.updated_at };
     });
   }
 }
-@Module({ controllers: [PersonalWorkspaceController] })
+@Module({
+  controllers: [
+    PersonalWorkspaceController,
+    AssistantDesktopController,
+    AssistantBrowserController,
+    AssistantEmployeeController,
+    AssistantKnowledgeController,
+  ],
+})
 export class PersonalWorkspaceModule {}

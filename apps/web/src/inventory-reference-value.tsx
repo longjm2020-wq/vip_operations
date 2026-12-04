@@ -1,3 +1,4 @@
+import { CopyableCode } from "./copyable-code";
 import { Tooltip } from "antd";
 import { inventoryReferencePeriods } from "../../../packages/contracts/src/inventory-summary";
 import type { Row } from "./shared";
@@ -26,8 +27,8 @@ export function InventoryEstimateValue({ row, field }: {
   const value = row[field], zeroMedianSales = inventoryHasZeroMedianSales(row);
   const text = value == null
     ? field === "coverageDays" && row.dailySales != null && Number(row.dailySales) === 0
-      ? zeroMedianSales ? "中位数为0" : "日销参考为0"
-      : "暂无数据"
+      ? zeroMedianSales ? "暂不估算" : "日销参考为0"
+      : "暂不估算"
     : format(value) + (field === "coverageDays" ? "天" : "件");
   if (!zeroMedianSales || (field === "coverageDays" ? value != null : value == null || Number(value) !== 0)) return <>{text}</>;
   return <Tooltip trigger={["hover", "focus"]} title={<div>
@@ -42,9 +43,11 @@ export function InventoryEstimateValue({ row, field }: {
 export function InventoryReferenceValue({
   row,
   field,
+  onTrend,
 }: {
   row: Row;
   field: ReferenceField;
+  onTrend?: () => void;
 }) {
   const reference = row.channelReference;
   const result = reference?.[field];
@@ -99,7 +102,7 @@ export function InventoryReferenceValue({
         {window?.endDate ?? reference?.source?.endDate ?? "—"}
       </div>
       {coverage}
-      {reference?.barcode && <div>条码：{reference.barcode}</div>}
+      {reference?.barcode && <div>条码：<CopyableCode value={reference.barcode} label="条码" /></div>}
     </>
   );
   const title = fromReport ? (
@@ -154,12 +157,13 @@ export function InventoryReferenceValue({
   );
   return (
     <Tooltip title={title} trigger={["hover", "focus"]}>
-      <span tabIndex={0}>
+      {isPeriodSales && onTrend ? <button className="inventory-period-sales" type="button" onClick={onTrend}
+        aria-label={`查看${row.skuCode}每日销量与库存趋势`}>{value == null ? missingLabel : format(value)}</button> : <span tabIndex={0}>
         {value == null
           ? missingLabel
           : format(value, field === "returnRate")}
-        {zeroMedianSales && <span style={{ marginLeft: 6, fontSize: 12, color: "#ad6800" }}>期间有销量</span>}
-      </span>
+        {zeroMedianSales && <span style={{ marginLeft: 6, fontSize: 12, color: "var(--app-warning)" }}>期间有销量</span>}
+      </span>}
     </Tooltip>
   );
 }

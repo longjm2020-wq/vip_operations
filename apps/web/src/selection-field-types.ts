@@ -7,15 +7,18 @@ export type { SelectionField };
 import {splitFieldTags} from "../../../packages/contracts/src/selection-field-validation.js";
 export {defaultTagConfig,splitFieldTags,fieldValueError,splitChoiceValues,joinChoiceValues,supportsSlashChoices,isEncodedChoiceValue} from "../../../packages/contracts/src/selection-field-validation.js";
 export const selectionOptionPalette = [
-  { key: "orange", label: "暖橙", background: "#ad4c0c" },
-  { key: "green", label: "松绿", background: "#527761" },
-  { key: "blue", label: "雾蓝", background: "#557399" },
-  { key: "teal", label: "青色", background: "#427b80" },
-  { key: "purple", label: "灰紫", background: "#80658b" },
-  { key: "brown", label: "棕色", background: "#886447" },
-  { key: "red", label: "陶红", background: "#aa5b4c" },
-  { key: "gray", label: "暖灰", background: "#77736f" },
+  { key: "blue", label: "靛蓝", background: "#eff2ff", color: "#435ee5", darkBackground: "#222a48", darkColor: "#8fa4ff" },
+  { key: "teal", label: "青蓝", background: "#e5f3f5", color: "#23616c", darkBackground: "#203d46", darkColor: "#9ed9e3" },
+  { key: "purple", label: "雾紫", background: "#f1edf8", color: "#66558f", darkBackground: "#302e46", darkColor: "#c2bae6" },
+  { key: "green", label: "薄荷", background: "#eff8ef", color: "#347449", darkBackground: "#1d3025", darkColor: "#8dc8a1" },
+  { key: "orange", label: "琥珀", background: "#fff8df", color: "#906417", darkBackground: "#352b1b", darkColor: "#e6bd72" },
+  { key: "red", label: "玫瑰", background: "#faeaef", color: "#944c65", darkBackground: "#402c38", darkColor: "#e1b0c1" },
+  { key: "brown", label: "岩褐", background: "#f0ece8", color: "#6d5f55", darkBackground: "#39322f", darkColor: "#d3c2b6" },
+  { key: "gray", label: "银灰", background: "#f5f6fb", color: "#626b80", darkBackground: "#212329", darkColor: "#b1b6c6" },
 ];
+export function selectionOptionStyle(color: (typeof selectionOptionPalette)[number]) {
+  return { "--choice-light-bg": color.background, "--choice-light-text": color.color, "--choice-dark-bg": color.darkBackground, "--choice-dark-text": color.darkColor };
+}
 export function selectionOptionColor(field: SelectionField, value: string) {
   const configured = selectionOptionPalette.find(color => color.key === field.optionColors?.[value]);
   const index = Math.max(0, field.options?.indexOf(value) ?? 0);

@@ -1,6 +1,28 @@
 .operations-workspace .ant-tabs {
   margin-top: 18px;
 }
+.operations-integration-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-left: 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  background: var(--app-surface);
+  color: var(--app-secondary);
+  font-size: 18px;
+}
+.operations-integration-link:hover {
+  color: var(--app-accent);
+  background: var(--app-muted);
+  border-color: var(--app-accent-border);
+}
+.operations-integration-link:focus-visible {
+  outline: 2px solid var(--app-accent-border);
+  outline-offset: 3px;
+}
 .operations-entry-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 340px));
@@ -12,7 +34,7 @@
   border-radius: 8px;
 }
 .operations-entry-link:focus-visible {
-  outline: 2px solid #d3540b;
+  outline: 2px solid var(--app-accent-border);
   outline-offset: 3px;
 }
 .operations-entry-link .ant-card-body {
@@ -20,6 +42,12 @@
   align-items: center;
   gap: 14px;
   padding: 18px;
+  height: 88px;
+  box-sizing: border-box;
+}
+.operations-entry-copy {
+  flex: 1;
+  min-width: 0;
 }
 .operations-entry-icon {
   display: flex;
@@ -29,29 +57,52 @@
   height: 42px;
   flex-shrink: 0;
   border-radius: 10px;
-  background: #fff1e3;
-  color: #d3540b;
+  background: var(--app-muted);
+  color: var(--app-accent);
   font-size: 22px;
+}
+.operations-entry-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-bottom: 6px;
 }
 .operations-entry-link h3 {
   font-size: 16px;
-  margin: 0 0 6px;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.operations-entry-lock-tag {
+  margin-inline-end: 0;
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 18px;
+}
+.operations-entry-link--locked .operations-entry-icon {
+  color: var(--app-secondary);
 }
 .operations-entry-link p {
   font-size: 12px;
   line-height: 1.7;
   margin: 0;
-  color: #927c70;
+  color: var(--app-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .operations-entry-arrow {
   margin-left: auto;
-  color: #ae9686;
+  flex-shrink: 0;
+  color: var(--app-subtle);
 }
 .operations-platform-empty {
   margin: 28px 0;
   padding: 36px;
-  background: #fff;
-  border: 1px solid #ecdccf;
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
   border-radius: 8px;
 }
 @media (max-width: 400px) {

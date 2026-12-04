@@ -1,0 +1,543 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import {
+  db,
+  rows,
+  snake,
+  type Row,
+} from "../../../../../packages/database/src/index.js";
+import {
+  assistantActionLabels,
+  assistantSyncKinds,
+  canRunAssistantSync,
+  canUsePersonalAssistant,
+  type AssistantAction,
+  type AssistantEvidence,
+} from "../../../../../packages/contracts/src/personal-assistant.js";
+import { defaultTaskGroupName } from "../../../../../packages/contracts/src/assistant-team.js";
+import {
+  employeeKindLabels,
+  maxEmployeesPerTask,
+} from "../../../../../packages/contracts/src/assistant-employees.js";
+import {
+  createEmployeeTask,
+  selectDispatchEmployeesForGoal,
+} from "./assistant-employees.js";
+import { fail, parse, requirePermission, type Context } from "../../core.js";
+import { inventorySummary } from "../inventory/summary.js";
+import { libraryAdmin, readableSql } from "../projects/library.js";
+import { assistantActivity } from "./activity.js";
+import {
+  assistantActionHref,
+  assistantSafeError,
+} from "./assistant-actions.js";
+
+type ToolDefinition = {
+  type: "function";
+  function: { name: string; description: string; parameters: Row };
+};
+const tool = (
+  name: string,
+  description: string,
+  properties: Row,
+  required: string[],
+): ToolDefinition => ({
+  type: "function",
+  function: {
+    name,
+    description,
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties,
+      required,
+    },
+  },
+});
+export function assistantToolDefinitions(c: Context) {
+  return [
+    ...(c.actor.permissions.includes("analytics.read")
+      ? [
+          tool(
+            "query_compass_analytics",
+            "查询经营分析（魔方罗盘）真实销售汇总、每日销售趋势及 TOP 10 商品排行。支持近 1/3/7/15/30 天及按款号/货号/条码维度，也可按款号、货号或品类关键词筛选。凡涉及销售概况、趋势分析、经营复盘或制作汇报文档，优先调用本工具获取真实数据，不要向用户索要导出表格或截图。",
+            {
+              days: {
+                type: "integer",
+                enum: [1, 3, 7, 15, 30],
+                description: "统计天数窗口：1、3、7、15 或 30（默认 15）",
+              },
+              dimension: {
+                type: "string",
+                enum: ["style", "article", "barcode"],
+                description:
+                  "统计维度：style（按款号）、article（按货号）、barcode（按条码），默认 style",
+              },
+              q: {
+                type: "string",
+                description: "可选筛选关键词（款号、货号或品类），大盘全量传空字符串",
+              },
+            },
+            ["days", "dimension", "q"],
+          ),
+        ]
+      : []),
+    ...(c.actor.permissions.includes("inventory.read")
+      ? [
+          tool(
+            "query_inventory",
+            "查询聚水潭杭州总仓库存快照。用户须提供具体款号、货号、条码或商品名。返回最多12条和所有匹配行的汇总，缺失不当作0；说明来源时间。",
+            {
+              query: {
+                type: "string",
+                description: "用户给出的具体商品标识，不使用通配符",
+              },
+            },
+            ["query"],
+          ),
+        ]
+      : []),
+    ...(c.actor.permissions.includes("project.read")
+      ? [
+          tool(
+            "query_projects",
+            "查询本人有权查看的项目进度，空查询只返回本人创建或参与的最近项目。",
+            {
+              query: {
+                type: "string",
+                description: "项目名称关键词，无指定名称时为空",
+              },
+            },
+            ["query"],
+          ),
+        ]
+      : []),
+    tool(
+      "query_activity",
+      "查看真实任务执行反馈、项目动态；日程仅在本次勾选附带个人日程时返回。此工具不会启动或重试任务。",
+      {},
+      [],
+    ),
+    ...(assistantSyncKinds.some((kind) => canRunAssistantSync(c.actor, kind))
+      ? [
+          tool(
+            "prepare_sync",
+            "用户明确要求同步或更新时，准备一个可点击执行的操作。这里只提供操作卡片，不能声称已经开始同步。",
+            {
+              kind: {
+                type: "string",
+                enum: assistantSyncKinds.filter((kind) =>
+                  canRunAssistantSync(c.actor, kind),
+                ),
+              },
+            },
+            ["kind"],
+          ),
+        ]
+      : []),
+    ...(canUsePersonalAssistant(c.actor)
+      ? [
+          tool(
+            "create_employee_task_group",
+            "当用户向小序下达需要 AI 员工团队执行与验收的生产交付任务（如精修商品图/本机修图、视频剪辑、撰写全套文案或策划方案、竞品/行业深度调研、多岗位联动制作文件等）时，立即调用本工具自动创建「任务执行群」，智能拉入必需的 AI 员工与质检员入群并行执行并验收。普通问答、单纯查罗盘/库存/项目进度时不要调用。",
+            {
+              goal: {
+                type: "string",
+                description:
+                  "完整清晰的任务目标，包含用户指定的本机文件夹路径或素材要求",
+              },
+              groupName: {
+                type: "string",
+                description:
+                  "简短直观的执行群名称（不超过 20 字）；可传空字符串由系统自动命名",
+              },
+              preferredEmployeeNames: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "仅当用户明确点名特定员工时填写其称呼；未明确点名或涉及跨岗位协作时传空数组 []，由系统自动配齐所需岗位",
+              },
+            },
+            ["goal", "groupName", "preferredEmployeeNames"],
+          ),
+        ]
+      : []),
+    tool(
+      "propose_memory",
+      "用户明确要求记住个人工作偏好时，提取一条待保存记忆。不能保存密码、密钥或他人资料，不自动写入，用户核对后保存。",
+      { title: { type: "string" }, content: { type: "string" } },
+      ["title", "content"],
+    ),
+  ];
+}
+export type AssistantToolSession = {
+  evidence: AssistantEvidence[];
+  actions: AssistantAction[];
+  memorySuggestions: { title: string; content: string }[];
+};
+const searchText = z
+  .string()
+  .trim()
+  .min(2)
+  .max(80)
+  .refine((value) => !/[%_\\]/.test(value), "请提供具体商品标识");
+const quantity = (value: unknown) =>
+  value == null ? "数据不完整" : String(value);
+export async function executeAssistantTool(
+  c: Context,
+  name: string,
+  raw: string,
+  session: AssistantToolSession,
+  includePersonalContext: boolean,
+  attachmentIds: string[] = [],
+) {
+  const evidence: AssistantEvidence = {
+    id: randomUUID(),
+    title: "查询结果",
+    summary: "",
+    ok: true,
+    at: new Date().toISOString(),
+  };
+  try {
+    if (
+      !assistantToolDefinitions(c).some((item) => item.function.name === name)
+    )
+      fail("FORBIDDEN", "该能力不可用或无权访问", 403);
+    if (raw.length > 6000) fail("VALIDATION_ERROR", "查询内容过长", 400);
+    const input = JSON.parse(raw);
+    if (name === "query_compass_analytics") {
+      requirePermission(c.actor, "analytics.read");
+      const { days, dimension, q } = parse(
+        z
+          .object({
+            days: z
+              .union([
+                z.literal(1),
+                z.literal(3),
+                z.literal(7),
+                z.literal(15),
+                z.literal(30),
+              ])
+              .default(15),
+            dimension: z.enum(["style", "article", "barcode"]).default("style"),
+            q: z.string().trim().max(120).default(""),
+          })
+          .strict(),
+        input,
+      );
+      const { dashboard } = await import("../analytics/service.js");
+      const result = await dashboard(
+        { dimension, days, q, page: 1, pageSize: 10 },
+        db,
+        10,
+      );
+      evidence.title = q
+        ? `经营分析查询 · ${q}`
+        : `经营分析汇总 · 近 ${days} 天`;
+      evidence.href = "/analytics/compass";
+      if (result.empty || !result.summary) {
+        evidence.summary =
+          "经营分析暂未导入该维度的有效报表数据，请先在经营分析页面更新罗盘数据。";
+        session.evidence.push(evidence);
+        return evidence;
+      }
+      const fmtMoney = (v: unknown) =>
+        typeof v === "number" && Number.isFinite(v)
+          ? `¥${v.toFixed(2)}`
+          : "缺失";
+      const fmtInt = (v: unknown) =>
+        typeof v === "number" && Number.isFinite(v)
+          ? String(Math.round(v))
+          : "缺失";
+      const fmtPct = (v: unknown) =>
+        typeof v === "number" && Number.isFinite(v)
+          ? `${(v * 100).toFixed(2)}%`
+          : "缺失";
+      const s = result.summary as Row;
+      evidence.title = `经营分析 · 近${result.days}天（${result.startDate} 至 ${result.endDate}）${q ? ` · ${q}` : ""}`;
+      evidence.summary =
+        `销售额 ${fmtMoney(s.salesAmount)}，净销售额 ${fmtMoney(s.netSalesAmount)}，` +
+        `销售量 ${fmtInt(s.salesQty)}，退货 ${fmtInt(s.returnsQty)}（退货率 ${fmtPct(s.returnRate)}），` +
+        `曝光UV ${fmtInt(s.exposure)}，商详UV ${fmtInt(s.detailViews)}，点击率 ${fmtPct(s.clickRate)}，` +
+        `购买转化率 ${fmtPct(s.conversionRate)}，客户数 ${fmtInt(s.customers)}，` +
+        `在售库存 ${fmtInt(s.onSaleStock)}，可售库存 ${fmtInt(s.saleableStock)}。` +
+        `覆盖 ${fmtInt(s.covered_days)}/${result.days} 天（款/货/码数 ${fmtInt(s.entities)}）` +
+        `${result.stale ? "；提示：报表尚未更新至昨日。" : "。"}`;
+      evidence.rows = (result.top as Row[]).slice(0, 10).map((item: Row) => ({
+        label: [item.style_no || item.code, item.article_no]
+          .filter(Boolean)
+          .join(" · "),
+        value: `销售额 ${fmtMoney(item.salesAmount)} · 净额 ${fmtMoney(item.netSalesAmount)} · 销量 ${fmtInt(item.salesQty)} · 退货率 ${fmtPct(item.returnRate)} · 转化率 ${fmtPct(item.conversionRate)} · 可售 ${fmtInt(item.saleableStock)}`,
+      }));
+      session.evidence.push(evidence);
+      return {
+        ...evidence,
+        period: {
+          dimension: result.dimension,
+          startDate: result.startDate,
+          endDate: result.endDate,
+          days: result.days,
+          complete: result.complete,
+          stale: result.stale,
+        },
+        summaryMetrics: s,
+        dailyTrend: (result.daily as Row[]).slice(-30).map((d: Row) => ({
+          date: d.date,
+          salesAmount: d.salesAmount,
+          netSalesAmount: d.netSalesAmount,
+          salesQty: d.salesQty,
+          returnsQty: d.returnsQty,
+          detailViews: d.detailViews,
+          customers: d.customers,
+        })),
+        topItems: (result.top as Row[]).slice(0, 10).map((item: Row) => ({
+          code: item.code,
+          styleNo: item.style_no,
+          articleNo: item.article_no,
+          salesAmount: item.salesAmount,
+          netSalesAmount: item.netSalesAmount,
+          salesQty: item.salesQty,
+          returnRate: item.returnRate,
+          conversionRate: item.conversionRate,
+          saleableStock: item.saleableStock,
+        })),
+        metricNotes: result.metricNotes,
+      };
+    }
+    if (name === "query_inventory") {
+      requirePermission(c.actor, "inventory.read");
+      const { query } = parse(z.object({ query: searchText }).strict(), input);
+      const result = await inventorySummary(
+        {
+          stockSource: "jushuitan",
+          dimension: "sku",
+          q: query,
+          page: 1,
+          pageSize: 12,
+          referencePeriod: "30d",
+        },
+        db,
+        c.actor.id,
+      );
+      const source = result.stock_source_info;
+      const fields = result.calculation_fields || [];
+      const labelFields = [
+        ...fields
+          .slice(0, 4)
+          .map((field: Row) => [snake(field.key), field.name]),
+        ["physical_qty", "实际库存"],
+        ["return_qty", "销退仓"],
+        ["incoming_qty", "进货仓"],
+        ["reserved_qty", "订单占有"],
+        ["in_transit_qty", "采购在途"],
+        ["transfer_transit_qty", "调拨在途"],
+      ];
+      evidence.title = `库存查询 · ${query}`;
+      evidence.href =
+        "/operations/vip/inventory?q=" + encodeURIComponent(query);
+      evidence.summary = `${source?.warehouse_name || "杭州总仓"} · 同步时间 ${source?.finished_at ? new Date(source.finished_at).toISOString() : "未知"} · 共匹配 ${result.total} 条，展示前 ${result.data.length} 条。匹配汇总：${labelFields.map(([key, label]) => `${label} ${quantity(result.totals[key])}`).join("；")}。数量不代表实时库存，缺失不视为0。`;
+      if (fields.length > 4)
+        evidence.summary += `本次显示前4个计算字段，其余${fields.length - 4}个请在库存明细查看。`;
+      evidence.rows = result.data.map((row: Row) => ({
+        label: `${row.style_no} · ${row.barcode || row.sku_code} · ${row.color_name || ""} ${row.size_name || ""}`,
+        value: labelFields
+          .map(([key, label]) => `${label} ${quantity(row[key])}`)
+          .join(" · "),
+      }));
+    } else if (name === "query_projects") {
+      requirePermission(c.actor, "project.read");
+      const { query } = parse(
+        z
+          .object({
+            query: z
+              .string()
+              .trim()
+              .max(80)
+              .refine((value) => !/[%_\\]/.test(value)),
+          })
+          .strict(),
+        input,
+      );
+      const projects = await rows(
+        db,
+        `SELECT p.id::text,p.name,p.status,p.updated_at,
+        (SELECT count(*)::int FROM jsonb_array_elements(COALESCE(p.document->'tasks','[]'))) AS total,
+        (SELECT count(*)::int FROM jsonb_array_elements(COALESCE(p.document->'tasks','[]')) t WHERE t->>'status'='DONE') AS done
+        FROM public.projects p WHERE p.deleted_at IS NULL AND ${readableSql("project", "p")}
+        AND (($3='' AND (p.owner_id=$2::bigint OR EXISTS(SELECT 1 FROM project_members m WHERE m.project_id=p.id AND m.user_id=$2::bigint))) OR ($3<>'' AND p.name ILIKE $4))
+        ORDER BY p.updated_at DESC LIMIT 11`,
+        libraryAdmin(c.actor),
+        c.actor.id,
+        query,
+        `%${query}%`,
+      );
+      evidence.title = "项目进度";
+      evidence.summary = projects.length
+        ? `已查询有权访问的项目，展示 ${Math.min(10, projects.length)} 项${projects.length > 10 ? "，请缩小关键词查看其余项目" : ""}；进度按已验收任务计算。`
+        : "未找到匹配且有权查看的项目。";
+      const statuses: Record<string, string> = {
+        DRAFT: "草稿",
+        ACTIVE: "进行中",
+        DONE: "已完成",
+        VOID: "已作废",
+      };
+      evidence.rows = projects.slice(0, 10).map((row) => ({
+        label: row.name,
+        value: `已验收 ${row.done} / ${row.total} 项 · ${statuses[row.status] || "状态待核对"}`,
+        href: `/projects/${row.id}`,
+      }));
+    } else if (name === "query_activity") {
+      parse(z.object({}).strict(), input);
+      const feed = await assistantActivity(c);
+      const items = feed.items
+        .filter((item) => includePersonalContext || item.kind !== "schedule")
+        .slice(0, 15);
+      evidence.title = "任务与日程反馈";
+      evidence.summary = items.length
+        ? `已读取 ${items.length} 条最近动态，查询不会启动任务。`
+        : "当前没有符合范围的动态。";
+      evidence.rows = items.map((item) => ({
+        label: item.title,
+        value: item.detail,
+        href: item.href,
+      }));
+    } else if (name === "prepare_sync") {
+      const { kind } = parse(
+        z.object({ kind: z.enum(assistantSyncKinds) }).strict(),
+        input,
+      );
+      if (!canRunAssistantSync(c.actor, kind))
+        fail("FORBIDDEN", "没有该同步操作权限", 403);
+      let action = session.actions.find((item) => item.kind === kind);
+      if (!action) {
+        action = {
+          id: randomUUID(),
+          kind,
+          title: assistantActionLabels[kind],
+          status: "PROPOSED",
+          note: "尚未执行，点击开始执行后提交后台任务",
+          href: assistantActionHref(kind),
+          canExecute: true,
+        };
+        session.actions.push(action);
+      }
+      return {
+        ok: true,
+        action,
+        instruction: "已准备操作卡片，尚未执行。请用户点击开始执行。",
+      };
+    } else if (name === "create_employee_task_group") {
+      if (!canUsePersonalAssistant(c.actor))
+        fail("FORBIDDEN", "当前账号没有 AI 员工使用权限", 403);
+      const { goal, groupName, preferredEmployeeNames } = parse(
+        z
+          .object({
+            goal: z.string().trim().min(2).max(4000),
+            groupName: z.string().trim().max(40).default(""),
+            preferredEmployeeNames: z
+              .array(z.string().trim().min(1).max(30))
+              .max(8)
+              .default([]),
+          })
+          .strict(),
+        input,
+      );
+      let employeeIds: string[] = [];
+      if (preferredEmployeeNames.length) {
+        const candidates = await rows(
+          db,
+          "SELECT id, profile FROM public.personal_assistant_employees WHERE user_id=$1::bigint AND NOT archived ORDER BY created_at, id",
+          c.actor.id,
+        );
+        const dispatchable = candidates.filter(
+          (row) => row.profile?.allowDispatch && row.profile?.accepting,
+        );
+        const wanted = dispatchable.filter((row) =>
+          preferredEmployeeNames.some((wantedName) =>
+            String(row.profile?.name || "")
+              .toLowerCase()
+              .includes(wantedName.toLowerCase()),
+          ),
+        );
+        if (wanted.length) {
+          const autoCandidates = selectDispatchEmployeesForGoal(
+            dispatchable,
+            goal,
+            [],
+            new Map(),
+          );
+          const reviewer = dispatchable.find(
+            (row) => row.profile?.kind === "review",
+          );
+          employeeIds = [
+            ...new Set([
+              ...wanted.map((row) => String(row.id)),
+              ...(reviewer ? [String(reviewer.id)] : []),
+              ...autoCandidates.map((row) => String(row.id)),
+            ]),
+          ].slice(0, maxEmployeesPerTask);
+        }
+      }
+      const created = await createEmployeeTask(c, {
+        id: randomUUID(),
+        goal,
+        ...(groupName ? { groupName } : {}),
+        employeeIds,
+        attachmentIds: attachmentIds.slice(0, 6),
+      });
+      const resolvedGroupName =
+        created.groupName || defaultTaskGroupName(goal);
+      const groupHref = `/my-workspace?assistant=employees&group=${created.id}`;
+      evidence.title = `任务执行群 · ${resolvedGroupName}`;
+      evidence.href = groupHref;
+      evidence.summary = `已自动拉入 ${created.profiles.map((p) => p.profile.name).join("、")} 入群开工，质检员将全程独立验收。点击卡片直接进群查看实时协作与交付物。`;
+      evidence.rows = created.profiles.map((p) => ({
+        label: p.profile.name,
+        value: `${employeeKindLabels[p.profile.kind]} · ${p.profile.kind === "review" ? "独立质检验收" : "执行成员"}`,
+        href: groupHref,
+      }));
+      session.evidence.push(evidence);
+      return {
+        ok: true,
+        taskId: created.id,
+        groupName: resolvedGroupName,
+        members: created.profiles.map((p) => p.profile.name),
+        href: groupHref,
+        instruction:
+          "已自动创建 AI 员工任务执行群并开始调度成员执行，请简短告知用户群名称、参群成员与可在群里查看进度与成品。",
+      };
+    } else if (name === "propose_memory") {
+      const memory = parse(
+        z
+          .object({
+            title: z.string().trim().min(1).max(40),
+            content: z.string().trim().min(1).max(500),
+          })
+          .strict(),
+        input,
+      );
+      if (
+        !session.memorySuggestions.some(
+          (item) => item.content === memory.content,
+        )
+      )
+        session.memorySuggestions.push(memory);
+      return {
+        ok: true,
+        instruction: "已生成记忆草稿，用户核对保存后才能成为长期记忆。",
+        memory,
+      };
+    }
+    session.evidence.push(evidence);
+    return evidence;
+  } catch (error) {
+    evidence.ok = false;
+    evidence.title = "查询未完成";
+    evidence.summary =
+      error instanceof SyntaxError
+        ? "查询参数格式无效"
+        : assistantSafeError(error);
+    session.evidence.push(evidence);
+    return evidence;
+  }
+}

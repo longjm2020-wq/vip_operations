@@ -1,0 +1,408 @@
+.workspace-ai {
+  --core-blue: var(--app-accent);
+  --core-cyan: #6bd4ec;
+  --core-line: color-mix(in srgb, var(--core-blue) 38%, transparent);
+  --core-turn: 42s;
+  position: relative;
+  isolation: isolate;
+  min-width: 0;
+  padding: 16px 22px 24px;
+  background: radial-gradient(
+    ellipse 45% 38% at 50% 39%,
+    color-mix(in srgb, var(--app-accent) 5%, transparent),
+    transparent 85%
+  );
+}
+.workspace-ai-start {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.workspace-ai-core-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 286px;
+  margin: 16px 0 4px;
+}
+.workspace-ai-orbit-slot {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + var(--hub-nudge-y, 0px));
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.workspace-ai-core-stage > .workspace-ai-core {
+  margin-top: var(--hub-nudge-y, 0px);
+}
+.workspace-ai-core {
+  --core-pitch: -14deg;
+  --core-yaw: 18deg;
+  position: relative;
+  flex: none;
+  width: var(--nest-size, 286px);
+  aspect-ratio: 1;
+  margin: 0;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+.workspace-ai-core[data-view-dragging="true"] {
+  cursor: grabbing;
+}
+.workspace-ai-core:focus-visible {
+  outline: 1px solid var(--core-blue);
+  outline-offset: 6px;
+  border-radius: 50%;
+}
+.workspace-ai-core-perspective,
+.workspace-ai-core-scene {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.workspace-ai-core-perspective {
+  perspective: 760px;
+  perspective-origin: 50% 48%;
+}
+.workspace-ai-core-scene {
+  transform-style: preserve-3d;
+  transform: rotateX(var(--core-pitch)) rotateY(var(--core-yaw));
+}
+.workspace-ai-core-depth {
+  position: absolute;
+  inset: 9%;
+  border: 1px solid color-mix(in srgb, var(--core-cyan) 32%, transparent);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.workspace-ai-core-depth-back {
+  transform: translateZ(-25px);
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--core-blue) 5%, transparent),
+    inset 0 0 18px color-mix(in srgb, var(--core-blue) 9%, transparent);
+}
+.workspace-ai-core-depth-cross {
+  inset: 5%;
+  border-color: color-mix(in srgb, var(--core-blue) 30%, transparent);
+  border-top-color: color-mix(in srgb, var(--core-cyan) 80%, transparent);
+  transform: rotateX(64deg);
+  animation: workspace-core-gyroscope 28s linear infinite;
+}
+.workspace-ai-view-reset {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  bottom: 0;
+  transform: translateX(-50%);
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: var(--app-secondary);
+  background: color-mix(in srgb, var(--app-bg) 78%, transparent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.workspace-ai-view-reset:hover {
+  color: var(--core-blue);
+  background: var(--app-accent-soft);
+}
+.workspace-ai-view-reset:focus-visible {
+  outline: 2px solid var(--core-blue);
+  outline-offset: 2px;
+}
+.workspace-ai-core-scene::before {
+  content: "";
+  position: absolute;
+  inset: 21%;
+  border: 1px solid color-mix(in srgb, var(--core-cyan) 36%, transparent);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--core-cyan) 8%, transparent),
+    transparent 72%
+  );
+  box-shadow: inset 0 0 22px
+    color-mix(in srgb, var(--core-blue) 12%, transparent);
+  opacity: 0;
+  pointer-events: none;
+}
+.workspace-ai-core[data-nest-state="away"] {
+  --core-turn: 64s;
+}
+.workspace-ai-core[data-nest-state="away"] .workspace-ai-core-scene::before {
+  opacity: 0.65;
+}
+.workspace-ai-core[data-nest-state="departing"]
+  .workspace-ai-core-scene::before {
+  animation: workspace-nest-depart 420ms ease-out both;
+}
+.workspace-ai-core[data-nest-state="arriving"]
+  .workspace-ai-core-scene::before {
+  animation: workspace-nest-arrive 420ms ease-out both;
+}
+.workspace-ai-core:is(
+    [data-nest-state="departing"],
+    [data-nest-state="arriving"]
+  )
+  .workspace-ai-core-scene::before {
+  box-shadow:
+    inset 0 0 22px color-mix(in srgb, var(--core-cyan) 20%, transparent),
+    0 0 26px color-mix(in srgb, var(--core-cyan) 20%, transparent);
+}
+.workspace-ai-summon {
+  display: none;
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  appearance: none;
+  padding: 8px 12px;
+  border: 1px solid var(--core-line);
+  border-radius: 999px;
+  color: var(--core-blue);
+  background: color-mix(in srgb, var(--app-bg) 85%, transparent);
+  font: inherit;
+  font-size: 11px;
+  letter-spacing: 1px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease;
+}
+.workspace-ai-core[data-nest-state="away"] .workspace-ai-summon {
+  display: block;
+}
+.workspace-ai-summon:hover {
+  border-color: var(--core-cyan);
+  box-shadow: 0 0 20px color-mix(in srgb, var(--core-cyan) 15%, transparent);
+}
+.workspace-ai-summon:focus-visible {
+  outline: 2px solid var(--core-blue);
+  outline-offset: 4px;
+}
+.workspace-ai-core-aura {
+  position: absolute;
+  inset: 6%;
+  pointer-events: none;
+  transform: translateZ(-32px);
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--core-cyan) 9%, transparent) 0%,
+    color-mix(in srgb, var(--core-blue) 7%, transparent) 40%,
+    transparent 70%
+  );
+  box-shadow: 0 0 70px color-mix(in srgb, var(--core-blue) 7%, transparent);
+  opacity: 0.65;
+  animation: workspace-core-breathe 6.8s ease-in-out infinite;
+}
+.workspace-ai-core-resonance {
+  position: absolute;
+  inset: 8%;
+  border: 1px solid color-mix(in srgb, var(--core-cyan) 55%, transparent);
+  border-radius: 50%;
+  box-shadow:
+    0 0 14px color-mix(in srgb, var(--core-cyan) 18%, transparent),
+    inset 0 0 14px color-mix(in srgb, var(--core-blue) 12%, transparent);
+  pointer-events: none;
+  opacity: 0.15;
+  transform: translateZ(14px);
+  animation: workspace-core-resonate 7.4s ease-in-out infinite;
+}
+.workspace-ai-core-orbits {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  stroke-linecap: round;
+  /* Front-face vectors stay flat and sharp; rear depth and aura keep their motion. */
+}
+.workspace-ai-core-orbits :is(circle, ellipse, line, path) {
+  vector-effect: non-scaling-stroke;
+}
+.workspace-ai-core-guides {
+  stroke: color-mix(in srgb, var(--core-blue) 50%, transparent);
+  stroke-width: 1;
+}
+.workspace-ai-core-ticks {
+  stroke: color-mix(in srgb, var(--core-blue) 58%, transparent);
+  stroke-width: 1;
+}
+.workspace-ai-core-ticks .is-major {
+  stroke: color-mix(in srgb, var(--core-cyan) 65%, transparent);
+  stroke-width: 1;
+}
+.workspace-ai-core-outer,
+.workspace-ai-core-middle,
+.workspace-ai-core-inner,
+.workspace-ai-core-orbit-plane {
+  transform-origin: 160px 160px;
+  animation: workspace-core-turn var(--core-turn) linear infinite;
+}
+.workspace-ai-core-outer {
+  stroke: color-mix(in srgb, var(--core-blue) 70%, transparent);
+  stroke-width: 1.1;
+}
+.workspace-ai-core-outer .is-node {
+  fill: var(--core-cyan);
+  stroke: none;
+}
+.workspace-ai-core-middle {
+  stroke: var(--core-cyan);
+  stroke-width: 2;
+  animation-duration: calc(var(--core-turn) * 0.72);
+  animation-direction: reverse;
+}
+.workspace-ai-core-middle .is-trace {
+  stroke: var(--core-blue);
+  stroke-width: 1;
+}
+.workspace-ai-core-orbit-plane {
+  stroke: color-mix(in srgb, var(--core-blue) 38%, transparent);
+  stroke-width: 1;
+  animation-duration: calc(var(--core-turn) * 1.6);
+}
+.workspace-ai-core-inner {
+  stroke: color-mix(in srgb, var(--core-blue) 65%, transparent);
+  stroke-width: 1.2;
+  animation-duration: calc(var(--core-turn) * 1.2);
+}
+.workspace-ai-core-inner .is-inner-guide {
+  stroke: var(--core-line);
+  stroke-width: 1;
+}
+.workspace-ai-companion-slot {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  top: 50%;
+  width: 58.74%;
+  height: 52.45%;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  overflow: visible;
+}
+.workspace-ai-start > .assistant-compose {
+  align-self: stretch;
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+}
+.workspace-ai-core:hover .workspace-ai-core-aura,
+.workspace-ai-core:focus-within .workspace-ai-core-aura,
+.workspace-ai:has(.assistant-compose:focus-within) .workspace-ai-core-aura {
+  box-shadow: 0 0 70px color-mix(in srgb, var(--core-cyan) 18%, transparent);
+}
+.workspace-ai[data-core-state="thinking"],
+.workspace-ai[data-core-state="working"],
+.workspace-ai[data-core-state="connecting"] {
+  --core-turn: 15s;
+}
+.workspace-ai[data-core-state="listening"] {
+  --core-turn: 32s;
+}
+.workspace-ai[data-core-state="listening"] .workspace-ai-core-aura,
+.workspace-ai[data-core-state="speaking"] .workspace-ai-core-aura {
+  animation-duration: 2.8s;
+}
+.workspace-ai[data-core-state="listening"] .workspace-ai-core-middle {
+  stroke-width: 2.8;
+}
+.workspace-ai[data-core-state="speaking"] .workspace-ai-core-aura {
+  animation-duration: 1.8s;
+}
+.workspace-ai[data-core-state="unavailable"] .workspace-ai-core-orbits {
+  opacity: 0.52;
+}
+:root[data-theme="light"] .workspace-ai {
+  --core-cyan: #1591b2;
+  --core-line: color-mix(in srgb, var(--core-blue) 20%, transparent);
+}
+@keyframes workspace-core-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes workspace-core-breathe {
+  0%,
+  100% {
+    opacity: 0.42;
+    transform: translateZ(-32px) scale(0.96);
+  }
+  50% {
+    opacity: 0.84;
+    transform: translateZ(-32px) scale(1.045);
+  }
+}
+@keyframes workspace-core-resonate {
+  0%,
+  100% {
+    opacity: 0.1;
+    transform: translateZ(14px) scale(0.985);
+  }
+  50% {
+    opacity: 0.36;
+    transform: translateZ(14px) scale(1.035);
+  }
+}
+@keyframes workspace-core-gyroscope {
+  from {
+    transform: rotateX(64deg) rotateY(0deg);
+  }
+  to {
+    transform: rotateX(64deg) rotateY(360deg);
+  }
+}
+@keyframes workspace-nest-depart {
+  0% {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  35% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
+}
+@keyframes workspace-nest-arrive {
+  0% {
+    opacity: 0;
+    transform: scale(1.5);
+  }
+  45% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.8);
+  }
+}
+@media (max-width: 767px) {
+  .workspace-ai {
+    padding: 12px 2px 18px;
+  }
+  .workspace-ai-core-stage {
+    min-height: 0;
+  }
+}

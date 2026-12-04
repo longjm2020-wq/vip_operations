@@ -1,0 +1,704 @@
+import { aiFetch } from "../../ai-metering.js";
+import { randomUUID } from "node:crypto";
+import { HttpException } from "@nestjs/common";
+import { z } from "zod";
+import {
+  db,
+  one,
+  rows,
+  type Row,
+} from "../../../../../packages/database/src/index.js";
+import {
+  documentJobSchema,
+  imageJobSchema,
+  videoJobSchema,
+  videoGenerationSchema,
+  type AgentJob,
+} from "../../../../../packages/contracts/src/assistant-agent.js";
+import { assistantPublicText } from "../../../../../packages/contracts/src/ai-presentation.js";
+import { fail, parse, type Context } from "../../core.js";
+import { requireAssistant } from "./assistant-memory.js";
+import {
+  agentFileView,
+  openAgentImage,
+  ownedAgentFiles,
+  saveAgentFile,
+  inspectAgentUpload,
+} from "./agent-files.js";
+import { resolveImageModel } from "./agent-models.js";
+import { createAgentDocument } from "./agent-documents.js";
+import { editVideo } from "./agent-media.js";
+import { decryptSecret, encryptionReady } from "../analytics/secrets.js";
+import sharp from "sharp";
+import * as teamVideo from "./team-video.js";
+import {
+  isQuotaOrAccessExhausted,
+  markProviderQuotaExhausted,
+} from "../../ai-quota-cooldown.js";
+import { assertPublicRelayHost, normalizeRelayBaseUrl } from "./smart-models.js";
+import {
+  agentaiBaseUrl,
+  agentaiReady,
+  readAgentAiConnection,
+} from "./agentai-connection.js";
+
+const common = {
+  title: { type: "string", description: "简短的文件/任务名称" },
+};
+export const agentToolDefinitions = [
+  {
+    type: "function",
+    function: {
+      name: "create_document",
+      description:
+        "按用户要求创建或根据附件内容整理可下载的办公文件。将实际内容写入sections；不执行代码、宏或公式，不覆盖原文件。返回后台任务ID，任务完成后才有文件。",
+      parameters: {
+        type: "object",
+        properties: {
+          ...common,
+          format: {
+            type: "string",
+            enum: ["docx", "xlsx", "pptx", "md", "txt", "csv"],
+          },
+          sections: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                heading: { type: "string" },
+                text: { type: "string" },
+                rows: {
+                  type: "array",
+                  items: {
+                    type: "array",
+                    items: { type: ["string", "number", "boolean", "null"] },
+                  },
+                },
+              },
+              required: ["heading", "text", "rows"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: ["title", "format", "sections"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "generate_image",
+      description:
+        "根据用户明确要求生图或参考图片编辑，使用界面选择的图像创作服务，每次一张。原始图片保持不变。仅能引用本次/历史对话的附件ID，返回后台任务。",
+      parameters: {
+        type: "object",
+        properties: {
+          ...common,
+          prompt: { type: "string" },
+          referenceIds: { type: "array", items: { type: "string" } },
+          aspectRatio: {
+            type: "string",
+            enum: ["1:1", "16:9", "9:16", "4:3", "3:4"],
+          },
+        },
+        required: ["title", "prompt", "referenceIds", "aspectRatio"],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "edit_video",
+      description:
+        "真实剪辑已上传视频：按clips顺序裁切和拼接，可0.5~2倍速、静音、调整画幅（等比缩放留边），成片最长10分钟。时间以秒为单位，不支持无素材文生视频、音轨识别、字幕或自动精确镜头定位。返回后台任务，成功才可下载MP4。",
+      parameters: {
+        type: "object",
+        properties: {
+          ...common,
+          clips: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                fileId: { type: "string" },
+                start: { type: "number" },
+                end: { type: "number" },
+                speed: { type: "number" },
+              },
+              required: ["fileId", "start", "end", "speed"],
+              additionalProperties: false,
+            },
+          },
+          aspectRatio: {
+            type: "string",
+            enum: ["original", "16:9", "9:16", "1:1"],
+          },
+          mute: { type: "boolean" },
+        },
+        required: ["title", "clips", "aspectRatio", "mute"],
+        additionalProperties: false,
+      },
+    },
+  },
+];
+export async function queueAgentJob(
+  c: Context,
+  name: string,
+  args: string,
+  requestId: string,
+  callId: string,
+  allowedIds: string[],
+  imageRef?: string,
+  videoRef?: string,
+  teamLease?: string,
+) {
+  requireAssistant(c);
+  if (args.length > 100000)
+    fail("TOOL_INVALID", "任务内容过大，请分段处理", 400);
+  let value: unknown;
+  try {
+    value = JSON.parse(args);
+  } catch {
+    fail("TOOL_INVALID", "任务参数无效", 400);
+  }
+  const kind =
+    name === "create_document"
+      ? "document"
+      : name === "generate_image"
+        ? "image"
+        : name === "edit_video" || name === "generate_video"
+          ? "video"
+          : null;
+  if (!kind) fail("TOOL_INVALID", "工具不可用", 400);
+  const parsed =
+    kind === "document"
+      ? parse(documentJobSchema, value)
+      : kind === "image"
+        ? parse(imageJobSchema, value)
+        : name === "generate_video"
+          ? parse(videoGenerationSchema, value)
+          : parse(videoJobSchema, value);
+  const body: Row = { ...parsed };
+  body.title = assistantPublicText(body.title);
+  const refs: string[] =
+    kind === "image" || name === "generate_video"
+      ? body.referenceIds
+      : kind === "video"
+        ? body.clips.map((clip: Row) => clip.fileId)
+        : [];
+  if (refs.some((id) => !allowedIds.includes(id)))
+    fail("FILE_SCOPE", "请先将所需素材附加到本次对话", 400);
+  const files = await ownedAgentFiles(c, refs);
+  if (kind === "image") {
+    if (files.some((f) => !f.mime.startsWith("image/")))
+      fail("FILE_TYPE", "参考素材必须为图片", 400);
+    const model = await resolveImageModel(imageRef);
+    if (!model.aspects.includes(body.aspectRatio))
+      fail(
+        "IMAGE_ASPECT",
+        "所选图像能力不支持此画幅，可用比例：" +
+          model.aspects.filter((v) => v !== "auto").join("、"),
+        400,
+      );
+    if (refs.length && !model.reference)
+      fail("IMAGE_REFERENCE", "所选图像能力不支持参考图，请重新选择", 400);
+    body.model = model.actual;
+  }
+  if (name === "generate_video") {
+    if (files.some((f) => !f.mime.startsWith("image/")))
+      fail("FILE_TYPE", "视频生成参考素材必须为图片", 400);
+    const selected = await teamVideo.resolveTeamVideoModel(
+      c,
+      videoRef,
+      body as { duration: number; aspectRatio: string; referenceIds: string[] },
+    );
+    if (typeof teamVideo.preflightTeamVideoArgs === "function") {
+      await teamVideo.preflightTeamVideoArgs(
+        c,
+        selected,
+        body as {
+          prompt: string;
+          duration: number;
+          aspectRatio: string;
+          referenceIds: string[];
+        },
+      );
+    }
+    body.generation = true;
+    body.videoSelection = selected.selection;
+    body.model = selected.info.model;
+  }
+  if (kind === "video" && name !== "generate_video")
+    for (const clip of body.clips) {
+      const file = files.find((f) => f.id === clip.fileId);
+      if (
+        !file?.mime.startsWith("video/") ||
+        clip.end > Number(file.metadata?.duration) + 0.1
+      )
+        fail("VIDEO_RANGE", "素材类型或裁切时间无效，请核对视频时长", 400);
+    }
+  return db.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+      "assistant-jobs:" + c.actor.id,
+    );
+    if (teamLease) {
+      const parent = await one(
+        tx,
+        "SELECT id FROM public.personal_assistant_team_runs WHERE id=$1::uuid AND user_id=$2::bigint AND lease_id=$3::uuid AND status IN ('PLANNING','RUNNING','REVIEWING') FOR UPDATE",
+        requestId,
+        c.actor.id,
+        teamLease,
+      );
+      if (!parent)
+        fail("TEAM_STOPPED", "团队任务已停止，未提交新的创作任务", 409);
+    }
+    const previous = await one(
+      tx,
+      "SELECT id,status FROM public.personal_assistant_jobs WHERE user_id=$1::bigint AND request_id=$2::uuid AND call_id=$3",
+      c.actor.id,
+      requestId,
+      callId,
+    );
+    if (previous)
+      return { id: previous.id, status: previous.status, title: body.title };
+    const active = await one(
+      tx,
+      "SELECT count(*)::int AS n FROM public.personal_assistant_jobs WHERE user_id=$1::bigint AND status IN ('QUEUED','RUNNING')",
+      c.actor.id,
+    );
+    if (active!.n >= 24)
+      fail(
+        "JOBS_BUSY",
+        "已有24个文件任务在排队或处理中，请等待完成后继续",
+        409,
+      );
+    const id = randomUUID();
+    await tx.$executeRawUnsafe(
+      "INSERT INTO public.personal_assistant_jobs(id,user_id,request_id,call_id,kind,title,input,model) VALUES($1::uuid,$2::bigint,$3::uuid,$4,$5,$6,$7::jsonb,$8)",
+      id,
+      c.actor.id,
+      requestId,
+      callId,
+      kind,
+      body.title,
+      JSON.stringify(body),
+      body.model || null,
+    );
+    return {
+      id,
+      status: "QUEUED",
+      title: body.title,
+      note: "已加入后台任务，尚未完成。结果显示在任务与文件，不要声称已生成成功。",
+    };
+  });
+}
+export async function listAgentJobs(c: Context): Promise<AgentJob[]> {
+  requireAssistant(c);
+  const jobs = await rows(
+    db,
+    "SELECT id,request_id,kind,title,status,stage,progress,output_ids,error_note,created_at,updated_at FROM public.personal_assistant_jobs WHERE user_id=$1::bigint ORDER BY created_at DESC LIMIT 60",
+    c.actor.id,
+  );
+  const ids = jobs.flatMap((j) => j.output_ids);
+  const files = ids.length
+    ? await rows(
+        db,
+        "SELECT id,name,mime,size,source,metadata,created_at FROM public.personal_assistant_files WHERE user_id=$1::bigint AND id=ANY($2::uuid[])",
+        c.actor.id,
+        ids,
+      )
+    : [];
+  return jobs.map((j) => ({
+    id: j.id,
+    requestId: j.request_id,
+    kind: j.kind,
+    title: assistantPublicText(j.title),
+    status: j.status,
+    stage: assistantPublicText(j.stage),
+    progress: j.progress,
+    error: assistantPublicText(j.error_note),
+    files: files.filter((f) => j.output_ids.includes(f.id)).map(agentFileView),
+    createdAt: new Date(j.created_at).toISOString(),
+    updatedAt: new Date(j.updated_at).toISOString(),
+  }));
+}
+export async function cancelAgentJob(c: Context, id: string) {
+  requireAssistant(c);
+  parse(z.string().uuid(), id);
+  const row = await one(
+    db,
+    "UPDATE public.personal_assistant_jobs SET status='CANCELED',stage='已取消',updated_at=now() WHERE id=$1::uuid AND user_id=$2::bigint AND status='QUEUED' RETURNING id",
+    id,
+    c.actor.id,
+  );
+  if (!row) fail("JOB_STATE", "任务已开始或结束，无法取消排队", 409);
+  return { canceled: true };
+}
+function scrubAgentSecretText(text: string) {
+  return text
+    .replace(/Bearer\s+\S+/gi, "Bearer [已隐藏]")
+    .replace(/sk-[A-Za-z0-9._-]+/gi, "[密钥已隐藏]")
+    .replace(/https?:\/\/[^\s"'<>]+/gi, "[链接已隐藏]");
+}
+const safeBusinessErrorPrefix =
+  /^(媒体|视频|裁切|成片|图像|文档|任务|个人|所选|AgentAI|三宝|百炼|xAI|供应商|远端|请先|请配置|参考|当前模型|MiniMax|Grok|Kling|Seedance|Vidu|Hailuo|Veo|Sora)/;
+const safeBusinessErrorHint = /(提示词超过|不支持|参考图须为|HTTP \d{3})/;
+export const safeAgentError = (e: unknown) => {
+  if (e instanceof HttpException) {
+    const raw = String((e.getResponse() as Row).error?.message || "");
+    return assistantPublicText(
+      scrubAgentSecretText(raw).slice(0, 220) || "任务服务暂不可用",
+    );
+  }
+  if (e instanceof Error) {
+    const cleaned = scrubAgentSecretText(e.message).trim();
+    const looksLikeInternal =
+      /(?:\bat\s+\S+\(|\b(?:SELECT|INSERT|UPDATE|DELETE|FROM|WHERE)\b|ECONNREFUSED|ENOTFOUND|stack)/i.test(
+        cleaned,
+      );
+    if (
+      cleaned &&
+      !looksLikeInternal &&
+      (safeBusinessErrorPrefix.test(cleaned) ||
+        safeBusinessErrorHint.test(cleaned))
+    ) {
+      return assistantPublicText(cleaned.slice(0, 220));
+    }
+  }
+  return assistantPublicText("任务处理失败，请检查素材与参数后重新发起；未自动重试");
+};
+export async function runAgentJob(
+  c: Context,
+  job: Row,
+  progress: (n: number, stage: string) => Promise<void>,
+  signal: AbortSignal,
+) {
+  requireAssistant(c);
+  await progress(5, "准备素材");
+  let content: Buffer, mime: string, name: string;
+  if (job.kind === "document") {
+    const input = parse(documentJobSchema, job.input);
+    await progress(35, "整理文档内容");
+    ({ content, mime } = await createAgentDocument(input));
+    const extension = "." + input.format;
+    name = input.title.toLowerCase().endsWith(extension)
+      ? input.title
+      : input.title + extension;
+  } else if (job.kind === "video" && job.input.generation) {
+    content = await teamVideo.generateTeamVideo(c, job, progress, signal);
+    mime = "video/mp4";
+    name = job.input.title + ".mp4";
+  } else if (job.kind === "video") {
+    const input = parse(videoJobSchema, job.input);
+    const files = await ownedAgentFiles(
+      c,
+      input.clips.map((v) => v.fileId),
+      true,
+    );
+    content = await editVideo(
+      input,
+      new Map(
+        files.map((f) => [
+          f.id,
+          {
+            content: Buffer.from(f.content),
+            duration: f.metadata.duration,
+            audio: !!f.metadata.audio,
+          },
+        ]),
+      ),
+      progress,
+      signal,
+    );
+    mime = "video/mp4";
+    name = input.title + ".mp4";
+  } else if (job.kind === "image") {
+    const { model, ...raw } = job.input,
+      input = parse(imageJobSchema, raw);
+    const agentai = await readAgentAiConnection();
+    const hasAgentai = agentaiReady(agentai);
+    const files = await ownedAgentFiles(c, input.referenceIds, true);
+    await progress(20, "图像创作中");
+    let rawImageBuffer: Buffer | undefined;
+    let agentaiFailedMsg = "";
+    let tryRelayFallback = !hasAgentai;
+
+    if (hasAgentai && agentai?.api_key_encrypted) {
+      const apiKey = decryptSecret(String(agentai.api_key_encrypted));
+      const uploadedUrls: string[] = [];
+      for (const file of files) {
+        const resized = openAgentImage(Buffer.from(file.content)).resize({
+          width: 1800,
+          height: 1800,
+          fit: "inside",
+          withoutEnlargement: true,
+        });
+        const meta = await resized.metadata().catch(() => undefined);
+        const keepPng = Boolean(meta?.hasAlpha);
+        const uploadBuf = keepPng
+          ? await resized.png().toBuffer()
+          : await resized.jpeg({ quality: 92 }).toBuffer();
+        const form = new FormData();
+        form.set(
+          "file",
+          new Blob([new Uint8Array(uploadBuf)], {
+            type: keepPng ? "image/png" : "image/jpeg",
+          }),
+          keepPng ? "reference.png" : "reference.jpg",
+        );
+        const upResp = await fetch(new URL("/v1/files", agentaiBaseUrl), {
+          method: "POST",
+          redirect: "error",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+          headers: { Authorization: `Bearer ${apiKey}` },
+          body: form,
+        });
+        if (!upResp.ok) {
+          throw Error(`AgentAI 参考图上传失败 HTTP ${upResp.status}`);
+        }
+        const upJson = (await upResp.json()) as { url?: unknown };
+        const parsedUrl =
+          typeof upJson.url === "string" ? new URL(upJson.url) : null;
+        if (!parsedUrl || parsedUrl.protocol !== "https:") {
+          throw Error("AgentAI 参考图返回了无效链接");
+        }
+        uploadedUrls.push(parsedUrl.toString());
+      }
+
+      const mode =
+        uploadedUrls.length === 0
+          ? "text-to-image"
+          : uploadedUrls.length === 1
+            ? "image-edit"
+            : "multi-reference";
+      const invokeAgentAiImage = (useMode: string) =>
+        aiFetch(
+          "assistant_image",
+          new URL("/api/v1/model-runtime/invoke", agentaiBaseUrl).toString(),
+          {
+            method: "POST",
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+              "X-Schedule-Strategy": "balanced",
+            },
+            body: JSON.stringify({
+              model_id: model,
+              modality: "image",
+              client_request_id: randomUUID(),
+              params: {
+                prompt: input.prompt,
+                aspect_ratio: input.aspectRatio,
+                count: 1,
+                output_format: "png",
+                mode: useMode,
+                ...(uploadedUrls.length ? { images: uploadedUrls } : {}),
+              },
+            }),
+          },
+        );
+      let effectiveMode = mode;
+      let invokeResp = await invokeAgentAiImage(effectiveMode);
+      if (
+        !invokeResp.ok &&
+        (invokeResp.status === 400 || invokeResp.status === 422) &&
+        effectiveMode === "multi-reference"
+      ) {
+        void invokeResp.body?.cancel().catch(() => {});
+        effectiveMode = "image-edit";
+        invokeResp = await invokeAgentAiImage(effectiveMode);
+      }
+      if (!invokeResp.ok) {
+        const errText = (await invokeResp.text().catch(() => "")).slice(
+          0,
+          2048,
+        );
+        console.warn("agent_image_invoke_failed", {
+          model,
+          mode: effectiveMode,
+          status: invokeResp.status,
+          err: errText.slice(0, 300),
+        });
+        if (isQuotaOrAccessExhausted(invokeResp.status, errText)) {
+          markProviderQuotaExhausted(
+            "agentai",
+            `AgentAI 图像创作受限（HTTP ${invokeResp.status}）`,
+          );
+          tryRelayFallback = true;
+        }
+        agentaiFailedMsg = `AgentAI 图像服务返回 HTTP ${invokeResp.status}，请检查余额或稍后重试`;
+      } else {
+        const invokeJson = (await invokeResp.json()) as {
+          task_id?: unknown;
+          error?: unknown;
+          code?: unknown;
+        };
+        if (typeof invokeJson.task_id !== "string" || !invokeJson.task_id) {
+          throw Error("AgentAI 图像任务提交未返回任务编号");
+        }
+        const deadline = Date.now() + 300000;
+        let outputUrl = "";
+        while (Date.now() < deadline) {
+          signal.throwIfAborted();
+          const pollResp = await fetch(
+            new URL(
+              `/v1/tasks/${encodeURIComponent(invokeJson.task_id)}`,
+              agentaiBaseUrl,
+            ),
+            {
+              method: "GET",
+              redirect: "error",
+              signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+              headers: { Authorization: `Bearer ${apiKey}` },
+            },
+          );
+          if (!pollResp.ok) {
+            throw Error(`AgentAI 图像任务查询失败 HTTP ${pollResp.status}`);
+          }
+          const pollJson = (await pollResp.json()) as {
+            is_final?: unknown;
+            status?: unknown;
+            output_url?: unknown;
+          };
+          if (pollJson.is_final === true) {
+            if (
+              pollJson.status !== "completed" ||
+              typeof pollJson.output_url !== "string"
+            ) {
+              throw Error("AgentAI 图像生成失败，未返回有效图片");
+            }
+            const parsedOut = new URL(pollJson.output_url);
+            if (parsedOut.protocol !== "https:") {
+              throw Error("AgentAI 图像输出地址协议无效");
+            }
+            outputUrl = parsedOut.toString();
+            break;
+          }
+          await progress(55, "图像渲染中");
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => {
+              clearTimeout(timer);
+              reject(signal.reason || new Error("任务已取消"));
+            };
+            const timer = setTimeout(() => {
+              signal.removeEventListener("abort", onAbort);
+              resolve();
+            }, 2000);
+            signal.addEventListener("abort", onAbort, { once: true });
+          });
+        }
+        if (!outputUrl) throw Error("AgentAI 图像生成超时");
+        const imgResp = await fetch(outputUrl, {
+          redirect: "error",
+          signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+        });
+        if (!imgResp.ok || !imgResp.body) {
+          throw Error(`下载 AgentAI 生成图片失败 HTTP ${imgResp.status}`);
+        }
+        const reader = imgResp.body.getReader();
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        while (true) {
+          const r = await reader.read();
+          if (r.done) break;
+          size += r.value.length;
+          if (size > 40 * 1024 * 1024) {
+            await reader.cancel();
+            throw Error("图像返回文件过大");
+          }
+          chunks.push(r.value);
+        }
+        rawImageBuffer = Buffer.concat(chunks);
+      }
+    }
+
+    if (!rawImageBuffer && tryRelayFallback && encryptionReady()) {
+      const stations = await rows(
+        db,
+        "SELECT id::text AS id, base_url, api_key_encrypted, models_snapshot FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL",
+      ).catch(() => []);
+      for (const st of stations) {
+        const catalog = Array.isArray(st.models_snapshot)
+          ? (st.models_snapshot as Row[])
+          : [];
+        const imgModel = catalog.find(
+          (m) => m.category === "image" && m.available !== false,
+        );
+        if (!imgModel?.model) continue;
+        try {
+          const baseUrl = normalizeRelayBaseUrl(String(st.base_url));
+          await assertPublicRelayHost(baseUrl);
+          const relayResp = await aiFetch(
+            "assistant_image",
+            `${baseUrl}/images/generations`,
+            {
+              method: "POST",
+              redirect: "error",
+              signal: AbortSignal.any([signal, AbortSignal.timeout(300000)]),
+              headers: {
+                Authorization:
+                  "Bearer " + decryptSecret(String(st.api_key_encrypted)),
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                model: String(imgModel.model),
+                prompt: input.prompt,
+                n: 1,
+                response_format: "b64_json",
+              }),
+            },
+          );
+          if (!relayResp.ok) {
+            await relayResp.body?.cancel();
+            continue;
+          }
+          const relayJson = (await relayResp.json()) as Row;
+          if (typeof relayJson?.data?.[0]?.b64_json === "string") {
+            rawImageBuffer = Buffer.from(relayJson.data[0].b64_json, "base64");
+            break;
+          }
+        } catch {
+          continue;
+        }
+      }
+    }
+
+    if (!rawImageBuffer) {
+      throw Error(
+        agentaiFailedMsg ||
+          (hasAgentai
+            ? "图像服务没有返回图片，未采用结果"
+            : "AgentAI 图像服务未启用或未验证，且暂无可用算力中转站图像模型"),
+      );
+    }
+    content = await sharp(rawImageBuffer, {
+      limitInputPixels: 40000000,
+    })
+      .png()
+      .toBuffer();
+    mime = "image/png";
+    name = input.title + ".png";
+  } else throw Error("任务类型不受支持");
+  signal.throwIfAborted();
+  await progress(95, "保存处理结果");
+  const inspection = await inspectAgentUpload(name, content, true);
+  signal.throwIfAborted();
+  await progress(98, "核验任务并归档文件");
+  const file = await saveAgentFile(
+    c,
+    name,
+    mime,
+    content,
+    "generated",
+    inspection.text,
+    { ...inspection.metadata, jobId: job.id },
+    undefined,
+    { id: job.id, leaseId: job.lease_id },
+  );
+  return [file.id];
+}

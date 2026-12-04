@@ -8,7 +8,6 @@ import {
   Alert,
   App,
   Avatar,
-  Badge,
   Button,
   Card,
   Drawer,
@@ -28,9 +27,11 @@ import {
   Typography,
   Upload,
 } from "antd";
-import { BellOutlined, CommentOutlined, PlusOutlined } from "@ant-design/icons";
+import { CommentOutlined, PlusOutlined } from "@ant-design/icons";
 import { api, queryClient } from "./api";
+import { useLightWorkspace } from "./appearance";
 import { Header, Row, useCan, useUser, when, personLabel } from "./shared";
+import { PermissionAccessNotice } from "./permission-access-notice";
 import { Sheet } from "./sheet";
 import { SheetColumn, resolveCell, validateSheet } from "./sheet-data";
 import {
@@ -65,20 +66,22 @@ const taskColor = (s: string) =>
     : s === "DISPUTED"
       ? "red"
       : s === "SUBMITTED"
-        ? "gold"
+        ? "processing"
         : "default";
 const days = (a: string, b: string) =>
   a && b ? Math.round((Date.parse(b) - Date.parse(a)) / 86400000) + 1 : 0;
-function useProjectOptions() {
+function useProjectOptions(enabled = true) {
   return useQuery({
     queryKey: ["project-options"],
     queryFn: async () => (await api("/projects/options")).data,
+    enabled,
   });
 }
-function useSops() {
+function useSops(enabled = true) {
   return useQuery({
     queryKey: ["project-sops"],
     queryFn: async () => (await api("/projects/sops")).data,
+    enabled,
     refetchInterval:10000,
   });
 }
@@ -493,13 +496,14 @@ export function SopPage() {
   const { message } = App.useApp(),
     can = useCan("project.read"),
     user = useUser(),
-    list = useSops(),
-    options = useProjectOptions();
+    list = useSops(can),
+    options = useProjectOptions(can);
   const [dept, setDept] = useState<string>(),
     [view, setView] = useState<Row | null>(null),
     [edit, setEdit] = useState<Row | null>(null),
     [settingsOpen, setSettingsOpen] = useState(false),
     [busy, setBusy] = useState(false);
+  useLightWorkspace(!!view || !!edit);
   const opened=useRef<string>("");
   useEffect(()=>{const value=params.get("open") || "",selected=(list.data||[]).find((s:Row)=>String(s.id)===value);if(selected&&opened.current!==value){setView(selected);opened.current=value;}},[list.data,params]);
   useEffect(()=>{
@@ -527,7 +531,14 @@ export function SopPage() {
       setBusy(false);
     }
   };
-  if (!can) return <Alert title="需要项目协作权限" />;
+  if (!can)
+    return (
+      <PermissionAccessNotice
+        title="新建SOP"
+        description="梳理岗位标准流程，让每一次交付都有清晰的接收人和验收标准。"
+        permissionLabel="项目协作权限"
+      />
+    );
   return (
     <>
       <Header
@@ -583,7 +594,7 @@ export function SopPage() {
               hoverable
               onClick={() => setView(s)}
             >
-              <div className="library-card-heading"><Space wrap><Tag color="green">{s.department}</Tag><VisibilityTag value={s.visibility}/></Space><LibraryActions kind="sop" row={s}/></div>
+              <div className="library-card-heading"><Space wrap><Tag color="blue">{s.department}</Tag><VisibilityTag value={s.visibility}/></Space><LibraryActions kind="sop" row={s}/></div>
               <h2>{s.name}</h2>
               <p>{s.description}</p>
               <footer>
@@ -801,6 +812,7 @@ function ProjectEditor({
   onClose: () => void;
   onSaved: (r: Row) => void;
 }) {
+  useLightWorkspace();
   const user = useUser(),
     { message } = App.useApp();
   const [value, setValue] = useState<Row>(() =>
@@ -1203,8 +1215,8 @@ export function ProjectsPage() {
     create = useCan("project.create"),
     { message } = App.useApp(),
     nav = useNavigate(),
-    options = useProjectOptions(),
-    sops = useSops();
+    options = useProjectOptions(can),
+    sops = useSops(can);
   const [filters, setFilters] = useState<Row>({}),
     [editing, setEditing] = useState(false),
     [page, setPage] = useState(1);
@@ -1226,7 +1238,14 @@ export function ProjectsPage() {
     enabled: can,
     refetchInterval: 15000,
   });
-  if (!can) return <Alert title="需要项目协作权限" />;
+  if (!can)
+    return (
+      <PermissionAccessNotice
+        title="新建项目"
+        description="从计划到交付，协作推进每个项目节点与任务。"
+        permissionLabel="项目协作权限"
+      />
+    );
   return (
     <>
       <Header
@@ -1541,7 +1560,7 @@ export function ProjectDetailPage() {
                 {t.reason && (
                   <p
                     style={{
-                      color: t.status === "DISPUTED" ? "#be3838" : undefined,
+                      color: t.status === "DISPUTED" ? "var(--app-danger)" : undefined,
                     }}
                   >
                     反馈：{t.reason}
@@ -1996,50 +2015,5 @@ function ProjectChat({
         发送
       </Button>
     </Drawer>
-  );
-}
-export function ProjectNotifications() {
-  const can = useCan("project.read"),
-    [open, setOpen] = useState(false);
-  const result = useQuery({
-    queryKey: ["project-notifications"],
-    queryFn: async () => (await api("/projects/notifications")).data,
-    enabled: can,
-    refetchInterval: 15000,
-  });
-  if (!can) return null;
-  const notices = result.data || [];
-  return (
-    <>
-      <Badge count={notices.filter((n: Row) => !n.readAt).length}>
-        <Button
-          type="text"
-          aria-label="项目通知"
-          icon={<BellOutlined />}
-          onClick={() => setOpen(true)}
-        />
-      </Badge>
-      <Drawer title="项目通知" open={open} onClose={() => setOpen(false)}>
-        {result.error && <Alert type="error" title={result.error.message} />}{" "}
-        {!notices.length && <Empty description="暂无项目通知" />}
-        {notices.map((n: Row) => (
-          <Card key={n.id} size="small">
-            <Link
-              to={"/projects/" + n.projectId}
-              onClick={() => {
-                setOpen(false);
-                api(`/projects/${n.projectId}/read`, "POST", {})
-                  .then(refreshProjects)
-                  .catch(() => {});
-              }}
-            >
-              {!n.readAt && <Badge status="processing" />}
-              {n.body}
-            </Link>
-            <p>{when(n.createdAt)}</p>
-          </Card>
-        ))}
-      </Drawer>
-    </>
   );
 }

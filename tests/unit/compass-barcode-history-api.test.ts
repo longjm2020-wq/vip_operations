@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { PGlite } from "@electric-sql/pglite";
@@ -24,13 +24,22 @@ vi.mock("../../packages/database/src/index.js", async importOriginal => {
     fixture.transactions.push(options);
     return fixture.database!.transaction(async tx => work(wrap(tx)));
   };
-  return { ...original, db: { $transaction: transaction } };
+  return {
+    ...original,
+    db: {
+      $transaction: transaction,
+      $queryRawUnsafe: async (query: string, ...values: unknown[]) =>
+        wrap(fixture.database!).$queryRawUnsafe(query, ...values),
+      $executeRawUnsafe: async (query: string, ...values: unknown[]) =>
+        wrap(fixture.database!).$executeRawUnsafe(query, ...values),
+    },
+  };
 });
 
 import { inventorySummary } from "../../apps/api/src/modules/inventory/summary.js";
 import { replenishmentPolicy, saveReplenishmentPolicy } from "../../apps/api/src/modules/inventory/replenishment-policy.js";
 import { defaultReplenishmentPolicy } from "../../packages/contracts/src/inventory-replenishment.js";
-import { beginImport, finishImport } from "../../apps/api/src/modules/analytics/service.js";
+import { beginImport, dashboard, entityTrend, finishImport } from "../../apps/api/src/modules/analytics/service.js";
 import { camel, db } from "../../packages/database/src/index.js";
 
 const query = async (text: string, values: unknown[] = []) =>
@@ -67,6 +76,8 @@ const day = "2026-10-15";
 
 beforeAll(async () => {
   fixture.database = new PGlite();
+  for (const name of ["003_vop_sync.sql", "004_vop_details.sql", "042_vop_listing_status.sql"])
+    await fixture.database.exec(await readFile(new URL(`../../packages/database/migrations/${name}`, import.meta.url), "utf8"));
   await fixture.database.exec(`
     CREATE TABLE users(id bigint PRIMARY KEY); INSERT INTO users VALUES(1),(2);
     CREATE TABLE compass_imports(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,dimension text,file_name text,file_hash text,start_date date,end_date date,
@@ -88,6 +99,7 @@ beforeAll(async () => {
     CREATE TABLE inventory_shipment_items(shipment_id bigint,sku_id bigint,quantity int,qualified_qty int,putaway_qty int);
   `);
   await fixture.database.exec(await readFile(new URL("../../packages/database/migrations/067_inventory_replenishment_policies.sql", import.meta.url), "utf8"));
+  await fixture.database.exec(await readFile(new URL("../../packages/database/migrations/097_inventory_images.sql", import.meta.url), "utf8"));
   // Seed retained complete files before migration to test backfill independently
   // of the new finish hook. Distinct report days are verified before archiving.
   const old = await report("2026-01-01", "2026-01-02", { sales: 1 });
@@ -108,32 +120,84 @@ beforeAll(async () => {
 }, 30000);
 beforeEach(async () => {
   await fixture.database!.exec("TRUNCATE compass_active_imports,compass_records,compass_imports,compass_barcode_history_records,compass_barcode_history_days,compass_barcode_history_files,idempotency_records,audit_logs,inventory_replenishment_policies RESTART IDENTITY");
+  await fixture.database!.exec("TRUNCATE vop_catalog,vop_listing_states,vop_product_details");
   fixture.transactions = []; fixture.queries = [];
 });
 afterAll(async () => fixture.database?.close());
 
 describe("complete barcode daily history and inventory median windows", () => {
-  it("keeps the median reference and calculates replenishment from complete daily demand", async () => {
+  it("attaches platform images and full-style status without multiplying inventory totals across warehouses", async () => {
+    await query("INSERT INTO vop_connections(namespace,vendor_id,token_cipher,token_expires_at) VALUES('inventory-test',1,'test',now()) ON CONFLICT DO NOTHING");
+    await query(`INSERT INTO vop_catalog(namespace,external_key,barcode,style_no,product_name,cooperation_no,warehouse,source_updated_at,payload_hash)
+      VALUES('inventory-test','one','001234','STYLE','fixture',1,'one',1,'x'),('inventory-test','duplicate','001234','STYLE','fixture',1,'two',1,'x'),('inventory-test','two','UNMATCHED','STYLE','fixture',1,'one',1,'x')`);
+    await query(`INSERT INTO vop_listing_states(namespace,barcode_key,state,checked_at) VALUES('inventory-test','001234','LISTED',now()),('inventory-test','unmatched','UNLISTED',now())`);
+    const image = "https://a.vpimg4.com/sku.jpg";
+    await query("INSERT INTO vop_product_details(namespace,barcode,detail) VALUES('inventory-test','001234',$1::jsonb)", [JSON.stringify({ productImages: [image], images: [image] })]);
+    for (const dimension of ["sku", "article", "style"]) {
+      const result = await summary({ dimension });
+      expect(result.total).toBe(1);
+      expect(result.totals.physicalQty).toBe(15);
+      expect(result.data[0]).toMatchObject({ physicalQty: 15, styleListingState: "PARTIAL", styleBarcodeCount: 2, mainImageUrl: image, inventoryImage: { source: "vip" } });
+      expect(result.data[0]).not.toHaveProperty("inventoryBarcodeKeys");
+    }
+    const warehouse = await summary({ warehouseId: "1" });
+    expect(warehouse.totals.physicalQty).toBe(10);
+    expect(warehouse.data[0].styleListingState).toBe("PARTIAL");
+    expect((await query("SELECT main_image_url FROM products WHERE id=1"))[0].main_image_url).toBe("https://example.com/catalog.jpg");
+  });
+
+  it("retains exact report images through the summary pipeline while legacy platform galleries await resync", async () => {
+    await finish(await report(day, day));
+    await query("INSERT INTO vop_connections(namespace,vendor_id,token_cipher,token_expires_at) VALUES('inventory-test',1,'test',now()) ON CONFLICT DO NOTHING");
+    await query(`INSERT INTO vop_catalog(namespace,external_key,barcode,style_no,product_name,cooperation_no,warehouse,source_updated_at,payload_hash)
+      VALUES('inventory-test','one','001234','STYLE','fixture',1,'one',1,'x')`);
+    await query("INSERT INTO vop_product_details(namespace,barcode,detail) VALUES('inventory-test','001234',$1::jsonb)",
+      [JSON.stringify({ images: ["https://a.vpimg4.com/shared-style.jpg"] })]);
+    for (const dimension of ["sku", "article"]) {
+      const result = await summary({ dimension });
+      expect(result.data[0].mainImageUrl).toBe("https://example.com/current.jpg");
+      expect(result.data[0].inventoryImage.articleNo).toBe("ARTICLE");
+      expect(result.totals.physicalQty).toBe(15);
+    }
+    expect((await summary({ dimension: "style" })).data[0].mainImageUrl).toBe("https://a.vpimg4.com/shared-style.jpg");
+    expect((await query("SELECT main_image_url FROM products WHERE id=1"))[0].main_image_url).toBe("https://example.com/catalog.jpg");
+  });
+
+  it("keeps the median reference and calculates replenishment from weighted daily demand with spike capping", async () => {
     await finish(await report(shiftCompassDate(day, -29), day, { sales: 0 }));
     await finish(await report(day, day, { sales: 30 }));
     const row = (await summary()).data[0];
     expect(row.dailySales).toBe(0);
-    expect(row.planningDailySales).toBe(1);
-    expect(row.coverageDays).toBe(14);
-    expect(row.replenishmentQty).toBe(7);
-    expect(row.replenishmentPlan).toMatchObject({ demand: { source: "report_mean", salesQty: 30, days: 30 },
-      availableQty: 14, grossQuantity: 7, quantity: 7 });
+    // 29 zero-sale days + 1 spike day (30 capped to 3): windowMean = 3/30 = 0.1, recentMean = 3/7, weighted = 0.19857143
+    expect(row.planningDailySales).toBe(0.19857143);
+    expect(row.coverageDays).toBe(70.5);
+    expect(row.replenishmentQty).toBe(0);
+    expect(row.replenishmentPlan).toMatchObject({
+      demand: { source: "report_weighted", salesQty: 30, days: 30, validDays: 30, cap: 3 },
+      availableQty: 14,
+      quantity: 0,
+      status: "OK",
+    });
     expect((await query("SELECT daily_sales FROM inventory_sku_references WHERE sku_id=1"))[0].daily_sales).toBe("8");
   });
 
-  it("does not use a partially recorded SKU average as a complete planning window", async () => {
+  it("treats unrecorded pre-launch days as absent and falls back to manual when valid in-stock days are below minValidDays", async () => {
     await finish(await report(shiftCompassDate(day, -29), day));
     await finish(await report(day, day, { omitBarcode: true }));
     const row = (await summary()).data[0];
     expect(row.channelReference.recordedDays).toBe(29);
     expect(row.dailySales).toBe(3);
-    expect(row.planningDailySales).toBe(8);
-    expect(row.replenishmentPlan.demand.source).toBe("manual");
+    expect(row.planningDailySales).toBe(3);
+    expect(row.replenishmentPlan.demand).toMatchObject({
+      source: "report_weighted",
+      validDays: 29,
+      noRecordDays: 1,
+    });
+    // When valid days are fewer than minValidDays (7), falls back to manual daily sales (8)
+    await finish(await report(shiftCompassDate(day, -29), shiftCompassDate(day, -5), { omitBarcode: true }));
+    const scarce = (await summary()).data[0];
+    expect(scarce.planningDailySales).toBe(8);
+    expect(scarce.replenishmentPlan.demand.source).toBe("manual");
   });
 
   it("does not allocate a shared barcode's channel demand twice, even when filtering one SKU", async () => {
@@ -190,7 +254,7 @@ describe("complete barcode daily history and inventory median windows", () => {
     await finish(await report(day, day, { sales: 9, rate: 0.5 }));
     const c = context(); c.actor.permissions.push("inventory.read");
     await saveReplenishmentPolicy(c, { revision: 0, policy: { ...defaultReplenishmentPolicy,
-      referencePeriod: "3d", dailySalesMethod: "mean", returnRateMethod: "mode" } });
+      referencePeriod: "3d", dailySalesMethod: "mean", returnRateMethod: "mode", minValidDays: 3, capSpikes: false } });
     const result = await summary({}, "1"), row = result.data[0];
     expect(result.reportCoverage.window).toMatchObject({ period: "3d", days: 3, method: "mean" });
     expect(row.dailySales).toBe(5);
@@ -293,25 +357,126 @@ describe("complete barcode daily history and inventory median windows", () => {
     expect(result.reportCoverage.window.coveredDays).toBe(3);
   });
 
-  it("keeps copied history after 45-day raw import cleanup and prevents historical normalization downgrade", async () => {
+  it("retains previously imported reports beyond 45 days and prevents historical normalization downgrade", async () => {
     const hash = "a".repeat(64);
     const old = await report("2026-06-01", "2026-06-03", { hash }); await finish(old);
-    await query("UPDATE compass_imports SET created_at=now()-interval '46 days' WHERE id=$1", [old]);
+    await query("UPDATE compass_imports SET created_at=now()-interval '60 days' WHERE id=$1", [old]);
     await finish(await report("2026-10-13", day));
-    expect(await query("SELECT * FROM compass_imports WHERE id=$1", [old])).toEqual([]);
+    expect((await query("SELECT id FROM compass_imports WHERE id=$1", [old])).length).toBe(1);
     expect((await query("SELECT count(*)::int AS n FROM compass_barcode_history_records WHERE barcode='001234' AND business_date<'2026-10-01'"))[0].n).toBe(3);
-    // Another file can win every historical day; the old file's parser version
-    // still has to remain protected after its raw import and daily pointers go.
     await finish(await report("2026-06-01", "2026-06-03", { sales: 5 }));
     const downgrade = await report("2026-06-01", "2026-06-03", { hash, version: 1 });
     await expect(finish(downgrade)).rejects.toMatchObject({ response: { error: { code: "OLD_NORMALIZATION" } } });
     expect((await query("SELECT normalization_version FROM compass_barcode_history_days WHERE business_date='2026-06-01'"))[0].normalization_version).toBe(3);
   });
 
-  it("retains old-report rejection for non-barcode analytics and validates period inputs", async () => {
-    await finish(await report("2026-10-13", day, { dimension: "style" }));
-    await expect(finish(await report("2026-09-01", "2026-09-03", { dimension: "style" }))).rejects.toMatchObject({ response: { error: { code: "OLD_REPORT" } } });
+  it("supports >30-day lookback across retained historical style imports without double-counting overlaps or rolling back active source", async () => {
+    const firstBatch = await report("2026-08-01", "2026-08-30", { dimension: "style", sales: 2 });
+    await finish(firstBatch);
+    await query("UPDATE compass_imports SET created_at=now()-interval '70 days' WHERE id=$1", [firstBatch]);
+    const secondBatch = await report("2026-08-26", "2026-09-24", { dimension: "style", sales: 4 });
+    await finish(secondBatch);
+    const latestBatch = await report("2026-09-20", "2026-10-19", { dimension: "style", sales: 6 });
+    await finish(latestBatch);
+    // 导入更早区间的历史补导不应回退当前活跃来源，且可立即参与回看
+    const backfill = await report("2026-07-15", "2026-07-31", { dimension: "style", sales: 1 });
+    await finish(backfill);
+    expect(String((await query("SELECT import_id FROM compass_active_imports WHERE dimension='style'"))[0].import_id)).toBe(latestBatch);
+    expect((await query("SELECT id FROM compass_imports WHERE id=$1", [firstBatch])).length).toBe(1);
+
+    const view = await dashboard({ dimension: "style", startDate: "2026-07-15", endDate: "2026-10-19" }, db);
+    // 17 天(sales=1) + 25 天(08-01..08-25, sales=2) + 25 天(08-26..09-19, sales=4) + 30 天(09-20..10-19, sales=6) = 97 天
+    expect(view.complete).toBe(true);
+    expect(view.days).toBe(97);
+    expect(view.daily).toHaveLength(97);
+    expect(Number(view.summary.salesQty)).toBe(17 * 1 + 25 * 2 + 25 * 4 + 30 * 6);
+    expect(view.source?.history_start_date).toBe("2026-07-15");
+    expect(view.source?.history_end_date).toBe("2026-10-19");
+
+    const trend = await entityTrend({ dimension: "style", code: "STYLE", startDate: "2026-07-15", endDate: "2026-10-19" }, db);
+    expect(trend.daily).toHaveLength(97);
+    expect(Number(trend.daily[0].salesQty)).toBe(1);
+    expect(Number(trend.daily[trend.daily.length - 1].salesQty)).toBe(6);
     await expect(summary({ referencePeriod: "365d" })).rejects.toThrow();
+  }, 20000);
+
+  describe("inventory listing cards and filters", () => {
+    const cards = (extra: Row = {}) => summary({ skuId: undefined, q: "CARDS", ...extra });
+    const counts = {
+      barcode: { total: 10, LISTED: 2, UNLISTED: 2, UNPUBLISHED: 1, other: 5 },
+      style: { total: 9, LISTED: 1, UNLISTED: 1, PARTIAL: 1, UNPUBLISHED: 1, other: 5 },
+    };
+    beforeEach(async () => {
+      await query("INSERT INTO vop_connections(namespace,vendor_id,token_cipher,token_expires_at) VALUES('cards-a',1,'test',now()),('cards-b',2,'test',now()) ON CONFLICT DO NOTHING");
+      const styles = ["ON", "OFF", "MIXED", "UNPUBLISHED", "STALE", "ERROR", "AMBIGUOUS", "CONFLICT", "UNMATCHED"];
+      for (let i = 0; i < styles.length; i++)
+        await query("INSERT INTO products(id,style_no,name,custom_fields) VALUES($1,$2,'CARDS','{}')", [100 + i, styles[i]]);
+      const codes = [
+        [100, 100, "0001", 2], [101, 100, "0001", 7], [110, 101, "0002", 4],
+        [120, 102, "0003", 5], [121, 102, "0004", 6], [130, 103, "0005", 7],
+        [140, 104, "0006", 8], [150, 105, "0007", 9], [160, 106, "0008", 10],
+        [170, 107, "0009", 11], [180, 108, "0010", 12],
+      ];
+      for (const [id, product, barcode, qty] of codes) {
+        await query("INSERT INTO skus VALUES($1,$2,$3,$4,'black','M')", [id, product, `CODE-${id}`, barcode]);
+        await query("INSERT INTO inventory_balances VALUES($1,1,$2,0,0)", [id, qty]);
+        await query("INSERT INTO inventory_sku_references(sku_id,article_no) VALUES($1,'ARTICLE')", [id]);
+      }
+      await query("INSERT INTO inventory_balances VALUES(100,2,3,0,0)");
+      const states = ["LISTED", "UNLISTED", "LISTED", "UNLISTED", "UNPUBLISHED", "LISTED", "UNLISTED", "LISTED", "LISTED"];
+      for (let i = 0; i < states.length; i++) {
+        const barcode = `000${i + 1}`;
+        const style = i === 8 ? "OTHER-PLATFORM-STYLE" : styles[[0, 1, 2, 2, 3, 4, 5, 6][i]];
+        await query(`INSERT INTO vop_catalog(namespace,external_key,barcode,style_no,product_name,cooperation_no,warehouse,source_updated_at,payload_hash)
+          VALUES('cards-a',$1,$1,$2,'test',1,'one',1,'x')`, [barcode, style]);
+        await query(`INSERT INTO vop_listing_states(namespace,barcode_key,state,checked_at,last_error)
+          VALUES('cards-a',$1,$2,now()-($3::int * interval '1 hour'),$4)`, [barcode, states[i], i === 5 ? 3 : 0, i === 6 ? "NETWORK_FAILED" : null]);
+      }
+      await query(`INSERT INTO vop_catalog(namespace,external_key,barcode,style_no,product_name,cooperation_no,warehouse,source_updated_at,payload_hash)
+        VALUES('cards-a','repeat','0001','ON','test',1,'two',1,'x'),('cards-b','0008','0008','AMBIGUOUS','test',1,'one',1,'x')`);
+      await query("INSERT INTO vop_listing_states(namespace,barcode_key,state,checked_at) VALUES('cards-b','0008','UNLISTED',now())");
+    });
+    afterEach(async () => {
+      await fixture.database!.exec("DELETE FROM inventory_balances WHERE sku_id>=100; DELETE FROM inventory_sku_references WHERE sku_id>=100; DELETE FROM skus WHERE id>=100; DELETE FROM products WHERE id>=100");
+    });
+
+    it("counts the full scope once per barcode/style, independently of pages, duplicate SKUs, warehouses and platform records", async () => {
+      const first = await cards({ pageSize: 1 });
+      expect(first).toMatchObject({ total: 11, totals: { physicalQty: 84 }, listingCounts: counts });
+      expect(first.data).toHaveLength(1);
+      expect(first.data[0]).not.toHaveProperty("listingCounts");
+      expect((await cards({ page: 99, pageSize: 1 }))).toMatchObject({ data: [], total: 11, listingCounts: counts });
+      expect((await cards({ warehouseId: "1" }))).toMatchObject({ totals: { physicalQty: 81 }, listingCounts: counts });
+      const rows = (await cards()).data;
+      expect(rows.filter((row: Row) => row.barcodeListingState === "LISTED")).toHaveLength(3);
+      expect(new Set(rows.filter((row: Row) => row.styleListingState === "PARTIAL").map((row: Row) => row.styleNo)).size).toBe(1);
+    });
+
+    it("combines states before grouping and totals without changing full-platform style classification or card counts", async () => {
+      for (const dimension of ["sku", "article", "style"]) {
+        const filtered = await cards({ dimension, barcodeState: "LISTED", styleState: "PARTIAL" });
+        expect(filtered).toMatchObject({ total: 1, totals: { physicalQty: 5 }, listingCounts: counts });
+        expect(filtered.data[0]).toMatchObject({ styleNo: "MIXED", styleListingState: "PARTIAL", physicalQty: 5 });
+      }
+      expect(await cards({ barcodeState: "LISTED", pageSize: 1 })).toMatchObject({ total: 3, totals: { physicalQty: 17 }, listingCounts: counts });
+      expect(await cards({ styleState: "PARTIAL" })).toMatchObject({ total: 2, totals: { physicalQty: 11 }, listingCounts: counts });
+      expect(await cards({ barcodeState: "UNPUBLISHED", styleState: "UNLISTED" })).toMatchObject({ data: [], total: 0, totals: { physicalQty: 0 }, listingCounts: counts });
+      expect(await cards({ q: "nothing-matches" })).toMatchObject({ data: [], listingCounts: { barcode: { total: 0, other: 0, LISTED: 0 }, style: { total: 0, PARTIAL: 0 } } });
+    });
+
+    it("uses search/report scope for counts while retaining all platform members in the style state", async () => {
+      expect(await cards({ q: "0003" })).toMatchObject({ total: 1, listingCounts: { barcode: { total: 1, LISTED: 1 }, style: { total: 1, PARTIAL: 1 } } });
+      await finish(await report(day, day));
+      await query("UPDATE compass_barcode_history_records SET barcode='0001' WHERE barcode='001234'");
+      expect(await cards({ reportMatch: "matched" })).toMatchObject({ total: 2, listingCounts: { barcode: { total: 1, LISTED: 1 }, style: { total: 1, LISTED: 1 } } });
+      expect(await cards({ reportMatch: "unmatched" })).toMatchObject({ total: 9, listingCounts: { barcode: { total: 9, LISTED: 1 }, style: { total: 8, LISTED: 0 } } });
+      expect((await cards({ dimension: "style", reportMatch: "matched" })).listingCounts).toEqual(counts);
+    });
+
+    it("rejects unsupported states instead of silently returning all inventory", async () => {
+      await expect(cards({ barcodeState: "PARTIAL" })).rejects.toThrow();
+      await expect(cards({ styleState: "LISTED' OR true" })).rejects.toThrow();
+    });
   });
 
   it("keeps the original 90-day per-file gate while allowing historical barcode segments", async () => {

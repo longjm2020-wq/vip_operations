@@ -1,17 +1,31 @@
 import { useQuery } from "@tanstack/react-query";
 import { Spin } from "antd";
 import { api } from "./api";
-import { QueryState, useUser } from "./shared";
+import { QueryState, useCan, useUser } from "./shared";
+import { PermissionAccessNotice } from "./permission-access-notice";
 import { SelectionWorkspace } from "./selection-workspace";
 import { StyleSelectionsPage } from "./style-selections";
 
 export function ProductArchive() {
   const user = useUser();
+  const canRead = useCan("product.read");
   const query = useQuery({
     queryKey: ["product-archive-table", user.id],
     queryFn: async () => (await api("/product-archive-table")).data,
+    enabled: canRead,
     refetchInterval:10000,
   });
+  if (!canRead) {
+    return (
+      <PermissionAccessNotice
+        title="商品档案"
+        description="集中管理商品资料、字段配置与团队协作。"
+        permissionLabel="商品档案查看权限"
+        backTo="/operations?platform=vip"
+        backLabel="返回运营中心"
+      />
+    );
+  }
   if (query.error)
     return <QueryState error={query.error} reload={() => query.refetch()} />;
   if (!query.data) return <Spin />;

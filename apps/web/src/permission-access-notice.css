@@ -1,0 +1,48 @@
+.permission-access-notice {
+  display: flex;
+  justify-content: center;
+  padding: 28px 16px;
+}
+
+.permission-access-notice__card {
+  width: 100%;
+  max-width: 580px;
+  border-radius: 12px;
+}
+
+.permission-access-notice__header {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.permission-access-notice__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: var(--app-muted);
+  color: var(--app-accent);
+  font-size: 20px;
+}
+
+.permission-access-notice__meta h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  line-height: 1.4;
+}
+
+.permission-access-notice__meta p {
+  margin: 0;
+  color: var(--app-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.permission-access-notice__actions {
+  margin-top: 16px;
+}

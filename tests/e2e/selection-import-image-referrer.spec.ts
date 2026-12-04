@@ -65,3 +65,60 @@ test("imported supplier pictures render, preload and download without a blocked 
   expect(requests.length).toBeGreaterThanOrEqual(3);
   expect(requests.every(request => !request.referer)).toBe(true);
 });
+
+test("transiently failed external thumbnails auto-retry and remain clickable to enlarge", async ({ page, context }) => {
+  const origin = "http://127.0.0.1:5174";
+  await context.addCookies([{ name: "image-fixture-session", value: "authenticated", url: origin }]);
+  const preferences = selectionLayoutSchema.parse({ columns: [
+    { key: "images", label: "图片", width: 140, type: "image" },
+    { key: "xutiStyleNo", label: "序缇款号", width: 160, type: "text" },
+  ] });
+  const alwaysBrokenUrl = "https://images-erp.sursung.com/broken-photo.png";
+  const transientUrl = "https://images-erp.sursung.com/transient-photo.png";
+  const rows = [
+    {
+      id: "1", xutiStyleNo: "BROKEN-CLICK", sortOrder: 1,
+      createdAt: "2026-10-16T00:00:00Z", updatedAt: "2026-10-16T00:00:00Z",
+      images: [
+        { id: "broken-1", color: "米白色", url: alwaysBrokenUrl },
+        { id: "transient-1", color: "黑色", url: transientUrl },
+      ],
+      labelImages: [], extraFields: {},
+    },
+  ];
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6h70AAAAASUVORK5CYII=", "base64");
+  let transientAttempts = 0;
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    let data: unknown = [];
+    if (path.endsWith("/auth/me")) data = { id: "11", displayName: "图片测试", roleCodes: [], csrfToken: "fixture", permissions: ["selection.read"] };
+    if (path.endsWith("/layout-preferences")) data = { preferences, revision: 0, sharedPreferences: null, sharedRevision: 0, canEditShared: false };
+    if (path.endsWith("/revision")) data = { revision: "image-retry-fixture" };
+    if (path.endsWith("/sync")) data = { revision: "image-retry-fixture", index: [{ id: "1", token: rows[0].updatedAt }], data: rows };
+    if (path.endsWith("/shared-view")) data = { revision: 0, view: { filters: {}, sort: null } };
+    if (path.endsWith("/protection")) data = { settings: defaultProtection, revision: 0, canManage: false };
+    await route.fulfill({ json: { data } });
+  });
+  await page.route(/^https:\/\/images-erp\.sursung\.com\//u, async route => {
+    const reqUrl = route.request().url();
+    const referer = (await route.request().allHeaders()).referer;
+    if (referer) return route.fulfill({ status: 403, body: "" });
+    if (reqUrl === alwaysBrokenUrl) return route.fulfill({ status: 404, body: "" });
+    if (reqUrl === transientUrl) {
+      transientAttempts += 1;
+      if (transientAttempts === 1) return route.fulfill({ status: 503, body: "" });
+    }
+    await route.fulfill({ contentType: "image/png", body: png });
+  });
+  await page.goto("/style-selections");
+  const imageCell = page.locator('td[data-selection-row="1"][data-selection-column="images"]');
+  const thumb = imageCell.locator(".selection-image-slide img");
+  await expect(thumb).toHaveAttribute("src", /data:image\/svg\+xml/);
+  // Clicking an invalid/fallback thumbnail must still open the preview layer so the user can switch images or reload.
+  await thumb.click();
+  const preview = page.getByRole("dialog", { name: "图片图片预览", exact: true });
+  await expect(preview).toBeVisible();
+  await expect(preview.getByRole("button", { name: "重新加载图片", exact: true })).toBeVisible();
+  await preview.getByRole("button", { name: "下一张大图", exact: true }).click();
+  await expect(preview.locator(".selection-preview-image")).toHaveAttribute("src", transientUrl);
+});

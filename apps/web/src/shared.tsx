@@ -94,19 +94,20 @@ export function Header({
     </div>
   );
 }
-export function useList(path: string, filters: Row = {}) {
+export function useList(path: string, filters: Row = {}, pageSize = 20, method: "GET" | "POST" = "GET") {
   const [page, setPage] = useState(1);
   const query = useQuery({
-    queryKey: [path, page, filters],
-    queryFn: () =>
-      api(
+    queryKey: [path, page, filters, pageSize],
+    queryFn: ({ signal }) =>
+      method === "POST" ? api(path, "POST", { ...filters, page, pageSize }, undefined, { signal }) : api(
         path +
           "?" +
           new URLSearchParams({
             ...filters,
             page: String(page),
-            pageSize: "20",
+            pageSize: String(pageSize),
           }),
+        "GET", undefined, undefined, { signal },
       ),
   });
   return {

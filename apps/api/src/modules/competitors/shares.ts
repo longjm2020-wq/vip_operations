@@ -71,7 +71,7 @@ export async function listShares(c: Context) {
     FROM competitor_shares WHERE created_by=$1::bigint AND (
       (revoked_at IS NULL AND expires_at>now()) OR id IN (
         SELECT id FROM competitor_shares WHERE created_by=$1::bigint ORDER BY id DESC LIMIT 30))
-    ORDER BY id DESC`,
+    ORDER BY competitor_shares.id DESC`,
     c.actor.id,
   );
 }

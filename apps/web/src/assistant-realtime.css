@@ -1,0 +1,35 @@
+.realtime-panel {
+  display: grid;
+  gap: 16px;
+  color: var(--app-text);
+}
+.realtime-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+}
+.realtime-heading .anticon {
+  margin-right: 8px;
+  color: var(--app-accent);
+}
+.realtime-context {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.realtime-context .ant-checkbox-wrapper {
+  font-size: 12px;
+}
+.realtime-footnote {
+  color: var(--app-secondary);
+  font-size: 12px;
+  line-height: 1.8;
+  margin: 0;
+}
+.realtime-settings .ant-form-item {
+  margin-bottom: 18px;
+}
+.realtime-settings .realtime-footnote {
+  margin-top: 14px;
+}

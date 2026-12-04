@@ -1,16 +1,25 @@
 import {SelectionWorkspace} from "./selection-workspace";
 import { BrandVideo } from "./brand-video";
 import { FloatingPanels } from "./floating-panels";
+import { DesktopUpdateNotice } from "./desktop-update-notice";
+import {
+  resolveVipWorkspaceRoute,
+  useVipWorkspaceTabs,
+  VipWorkspaceRootDropdown,
+  VipWorkspaceTabBar,
+} from "./vip-workspace-tabs";
 import React, { useState } from "react";
-const CompassAnalyticsPage = React.lazy(() => import("./compass-analytics").then(module => ({ default: module.CompassAnalyticsPage })));
-const CompetitorAnalysisPage = React.lazy(() => import("./competitor-analysis").then(module => ({ default: module.CompetitorAnalysisPage })));
-const OperationsWorkspacePage = React.lazy(() => import("./operations-workspace").then(module => ({ default: module.OperationsWorkspacePage })));
-const PersonalWorkspacePage = React.lazy(() => import("./personal-workspace").then(module => ({ default: module.PersonalWorkspacePage })));
-const CompassAISettingsPage = React.lazy(() => import("./compass-ai-settings").then(module => ({ default: module.CompassAISettingsPage })));
-const PublicSelectionCollection = React.lazy(() => import("./selection-collections").then(module => ({ default: module.PublicSelectionCollection })));
-const PublicCompassReport = React.lazy(() => import("./public-compass-report").then(module => ({ default: module.PublicCompassReport })));
-const PublicCompetitorAnalysis = React.lazy(() => import("./public-competitor-analysis").then(module => ({ default: module.PublicCompetitorAnalysis })));
-const SelectionMobilePhotos = React.lazy(() => import("./selection-mobile-photos").then(module => ({ default: module.SelectionMobilePhotos })));
+import { lazyPage } from "./page-resource-loader";
+const CompassAnalyticsPage = lazyPage(() => import("./compass-analytics").then(module => ({ default: module.CompassAnalyticsPage })));
+const CompetitorAnalysisPage = lazyPage(() => import("./competitor-analysis").then(module => ({ default: module.CompetitorAnalysisPage })));
+const OperationsWorkspacePage = lazyPage(() => import("./operations-workspace").then(module => ({ default: module.OperationsWorkspacePage })));
+const PersonalWorkspacePage = lazyPage(() => import("./personal-workspace").then(module => ({ default: module.PersonalWorkspacePage })));
+const AigcPage = lazyPage(() => import("./aigc").then(module => ({ default: module.AigcPage })));
+const CompassAISettingsPage = lazyPage(() => import("./compass-ai-settings").then(module => ({ default: module.CompassAISettingsPage })));
+const PublicSelectionCollection = lazyPage(() => import("./selection-collections").then(module => ({ default: module.PublicSelectionCollection })));
+const PublicCompassReport = lazyPage(() => import("./public-compass-report").then(module => ({ default: module.PublicCompassReport })));
+const PublicCompetitorAnalysis = lazyPage(() => import("./public-competitor-analysis").then(module => ({ default: module.PublicCompetitorAnalysis })));
+const SelectionMobilePhotos = lazyPage(() => import("./selection-mobile-photos").then(module => ({ default: module.SelectionMobilePhotos })));
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
@@ -20,6 +29,7 @@ import {
   Route,
   Routes,
   useLocation,
+  useNavigate,
   useSearchParams,
 } from "react-router-dom";
 import { create } from "zustand";
@@ -28,63 +38,56 @@ import {
   Alert,
   Button,
   Checkbox,
-  ConfigProvider,
   Form,
+  Grid,
   Input,
   Layout,
   Menu,
   Space,
   Spin,
-  Tabs,
 } from "antd";
-import zhCN from "antd/locale/zh_CN";
+
 import {
   AppstoreOutlined,
   InboxOutlined,
-  ShoppingCartOutlined,
   DatabaseOutlined,
-  TeamOutlined,
+  ApartmentOutlined,
   SettingOutlined,
-  AuditOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   ArrowLeftOutlined,
   HomeOutlined,
+  ReadOutlined,
+  ThunderboltOutlined,
 } from "@ant-design/icons";
 import { api, queryClient, setCsrf } from "./api";
 import { UserContext, Row } from "./shared";
 import { PageSearchContext } from "./page-search";
 import { AccountMenu } from "./account-menu";
 import { WorkspaceMenuIcon } from "./workspace-menu-icon";
-const MasterPage = React.lazy(() => import("./master").then(module => ({ default: module.MasterPage })));
-const ProductArchive = React.lazy(() => import("./product-archive").then(module => ({ default: module.ProductArchive })));
-const InventoryPage = React.lazy(() => import("./operations").then(module => ({ default: module.InventoryPage })));
-const InventoryDetailsPage = React.lazy(() => import("./operations").then(module => ({ default: module.InventoryDetailsPage })));
-const TransactionsPage = React.lazy(() => import("./operations").then(module => ({ default: module.TransactionsPage })));
-const PurchaseList = React.lazy(() => import("./operations").then(module => ({ default: module.PurchaseList })));
-const PurchaseNew = React.lazy(() => import("./operations").then(module => ({ default: module.PurchaseNew })));
-const DocumentDetail = React.lazy(() => import("./operations").then(module => ({ default: module.DocumentDetail })));
-const SuggestionsPage = React.lazy(() => import("./operations").then(module => ({ default: module.SuggestionsPage })));
-const ProductDetail = React.lazy(() => import("./operations").then(module => ({ default: module.ProductDetail })));
-const AccessPage = React.lazy(() => import("./system").then(module => ({ default: module.AccessPage })));
-const AuditPage = React.lazy(() => import("./system").then(module => ({ default: module.AuditPage })));
-const VipPage = React.lazy(() => import("./vip").then(module => ({ default: module.VipPage })));
-const ProjectTablesPage = React.lazy(()=>import("./project-tables").then(module=>({default:module.ProjectTablesPage})));
-const ProjectTablePage = React.lazy(()=>import("./project-tables").then(module=>({default:module.ProjectTablePage})));
-const StyleSelectionsPage = React.lazy(() => import("./style-selections").then(module => ({ default: module.StyleSelectionsPage })));
+import { ProjectNotifications } from "./project-notifications";
+import { PageResourceBoundary } from "./page-resource-boundary";
+const ColorSizeMappings = lazyPage(() => import("./color-size-mappings").then(module => ({ default: module.ColorSizeMappings })));
+const ProductArchive = lazyPage(() => import("./product-archive").then(module => ({ default: module.ProductArchive })));
+const InventoryDetailsPage = lazyPage(() => import("./operations").then(module => ({ default: module.InventoryDetailsPage })));
+const ProductDetail = lazyPage(() => import("./operations").then(module => ({ default: module.ProductDetail })));
+const AccessPage = lazyPage(() => import("./system").then(module => ({ default: module.AccessPage })));
+const AuditPage = lazyPage(() => import("./system").then(module => ({ default: module.AuditPage })));
+const VipPage = lazyPage(() => import("./vip").then(module => ({ default: module.VipPage })));
+const ProjectTablesPage = lazyPage(()=>import("./project-tables").then(module=>({default:module.ProjectTablesPage})));
+const ProjectTablePage = lazyPage(()=>import("./project-tables").then(module=>({default:module.ProjectTablePage})));
+const StyleSelectionsPage = lazyPage(() => import("./style-selections").then(module => ({ default: module.StyleSelectionsPage })));
 import { ManualPage, manualHref } from "./manual";
-const SopPage = React.lazy(() => import("./projects").then(module => ({ default: module.SopPage })));
-const ProjectsPage = React.lazy(() => import("./projects").then(module => ({ default: module.ProjectsPage })));
-const ProjectDetailPage = React.lazy(() => import("./projects").then(module => ({ default: module.ProjectDetailPage })));
-const ProjectNotifications = React.lazy(() => import("./projects").then(module => ({ default: module.ProjectNotifications })));
+import { PersonalAssistantProvider } from "./personal-assistant-provider";
+import { AssistantWebsiteOpening } from "./assistant-website-opening";
+import { WorkspaceCompanion } from "./workspace-companion";
+const SopPage = lazyPage(() => import("./projects").then(module => ({ default: module.SopPage })));
+const ProjectsPage = lazyPage(() => import("./projects").then(module => ({ default: module.ProjectsPage })));
+const ProjectDetailPage = lazyPage(() => import("./projects").then(module => ({ default: module.ProjectDetailPage })));
 import "./style.css";
-const SupplierRegister = React.lazy(() => import("./supply").then(module => ({ default: module.SupplierRegister })));
-const SupplyProfile = React.lazy(() => import("./supply").then(module => ({ default: module.SupplyProfile })));
-const SupplyProducts = React.lazy(() => import("./supply").then(module => ({ default: module.SupplyProducts })));
-const SupplyReview = React.lazy(() => import("./supply").then(module => ({ default: module.SupplyReview })));
-const SupplyOrders = React.lazy(() => import("./supply-orders").then(module => ({ default: module.SupplyOrders })));
-const SupplyStatements = React.lazy(() => import("./supply-statements").then(module => ({ default: module.SupplyStatements })));
-const coreFeatureSummary = "经营分析与竞品采集分享 · 服务器报表更新 · 采购库存 · 协作表格与 AI 标题 · 订单对账";
+import "./workspace-shell.css";
+import { AppearanceProvider, ThemeToggle } from "./appearance";
+const coreFeatureSummary = "小序与 AI 员工 · 公司知识库 · 智选模型与用量 · 实时语音 · 网页搜索与电脑操作 · 文档与图片 · 批量服装口播与音色复刻 · 经营分析与商品决策 · 聚水潭库存 · 协作表格 · AIGC";
 const useUi = create<{ collapsed: boolean; toggle: () => void }>((set) => ({
   collapsed: false,
   toggle: () => set((s) => ({ collapsed: !s.collapsed })),
@@ -101,7 +104,6 @@ function BrandMark({ collapsed = false }: { collapsed?: boolean }) {
   );
 }
 function Login() {
-  const supplierLogin = useLocation().pathname.startsWith("/supply");
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   return (
@@ -124,12 +126,7 @@ function Login() {
           <span className="eyebrow">工作台登录</span>
           <h2>欢迎回来</h2>
           <p className="secondary">
-            {supplierLogin
-              ? "供应商登录序缇供应链后台。"
-              : "使用管理员为您建立的账户登录。"}
-          </p>
-          <p>
-            <Link to="/supply/register">供应商持邀请码注册入驻</Link>
+            使用管理员为您建立的账户登录。
           </p>
           {error && <Alert type="error" title={error} className="notice" />}
           <Form
@@ -185,23 +182,30 @@ function Login() {
 function ColorSizeMappingsPage() {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") === "size" ? "size" : "color";
-  return (
-    <>
-      <Tabs
-        activeKey={tab}
-        onChange={(key) => setParams({ tab: key })}
-        items={[
-          { key: "color", label: "颜色映射" },
-          { key: "size", label: "尺码映射" },
-        ]}
-      />
-      <MasterPage key={tab} resource={`${tab}-mappings`} />
-    </>
-  );
+  return <ColorSizeMappings tab={tab} onTabChange={tab => setParams({ tab })} />;
 }
 function Workspace({ user }: { user: Row }) {
   const location = useLocation(),
     ui = useUi();
+  const personalWorkspace = location.pathname === "/my-workspace";
+  const screens = Grid.useBreakpoint();
+  const mobileWorkspace = personalWorkspace && screens.md === false;
+  const [workspaceNavOpen, setWorkspaceNavOpen] = useState(false);
+  const [workspaceNavCollapsed, setWorkspaceNavCollapsed] = useState(() => {
+    try { return localStorage.getItem(`xuti-workspace-nav-collapsed:${user.id}`) === "true"; } catch { return false; }
+  });
+  React.useEffect(() => {
+    try { setWorkspaceNavCollapsed(localStorage.getItem(`xuti-workspace-nav-collapsed:${user.id}`) === "true"); } catch { setWorkspaceNavCollapsed(false); }
+  }, [user.id]);
+  const navCollapsed = mobileWorkspace ? !workspaceNavOpen : personalWorkspace ? workspaceNavCollapsed : ui.collapsed;
+  const toggleNavigation = () => {
+    if (mobileWorkspace) { setWorkspaceNavOpen(!workspaceNavOpen); return; }
+    if (!personalWorkspace) { ui.toggle(); return; }
+    const next = !workspaceNavCollapsed;
+    setWorkspaceNavCollapsed(next);
+    try { localStorage.setItem(`xuti-workspace-nav-collapsed:${user.id}`, String(next)); } catch { /* The layout still changes for this page. */ }
+  };
+  React.useEffect(() => setWorkspaceNavOpen(false), [location.pathname]);
   const [searchHost, setSearchHost] = useState<HTMLDivElement | null>(null);
   React.useEffect(() => {
     const header = searchHost?.closest<HTMLElement>(".topbar");
@@ -222,55 +226,19 @@ function Workspace({ user }: { user: Row }) {
       permission: "product.read",
     },
     {
-      key: "/inventory",
-      label: "库存管理",
-      icon: <InboxOutlined />,
-      permission: "inventory.read",
-    },
-    {
-      key: "/inventory/transactions",
-      label: "库存流水",
-      icon: <AuditOutlined />,
-      permission: "inventory.read",
-    },
-    {
-      key: "/purchase-suggestions",
-      label: "采购建议",
-      icon: <ShoppingCartOutlined />,
-      permission: "purchase.read",
-    },
-    {
       key: "/style-selections",
       label: "选款登记",
       icon: <DatabaseOutlined />,
       permission: "selection.read",
     },
     {
-      key: "/purchase-orders",
-      label: "采购订单",
-      icon: <ShoppingCartOutlined />,
-      permission: "purchase.read",
-    },
-    {
-      key: "/receipts",
-      label: "到货入库",
-      icon: <InboxOutlined />,
-      permission: "receipt.read",
-    },
-    {
-      key: "/suppliers",
-      label: "供应商",
-      icon: <TeamOutlined />,
-      permission: "supplier.read",
-    },
-    {
       key: "/project-management",
       label: "项目协作",
-      icon: <TeamOutlined />,
+      icon: <ApartmentOutlined />,
       children: [
-        { key: "/sops", label: "新建SOP", permission: "project.read" },
-        { key: "/projects", label: "新建项目", permission: "project.read" },
-        {key:"/project-tables",label:"新建表格",permission:"project.read"},
+        { key: "/sops", label: "新建SOP", permission: undefined },
+        { key: "/projects", label: "新建项目", permission: undefined },
+        { key: "/project-tables", label: "新建表格", permission: undefined },
       ],
     },
     {
@@ -278,102 +246,27 @@ function Workspace({ user }: { user: Row }) {
       label: "系统设置",
       icon: <SettingOutlined />,
       children: [
-        { key: "/warehouses", label: "仓库", permission: "warehouse.read" },
-        { key: "/categories", label: "品类", permission: "product.read" },
-        {
-          key: "/color-size-mappings",
-          label: "颜色尺码映射",
-          permission: "product.read",
-        },
-        { key: "/brands", label: "品牌", permission: "product.read" },
         { key: "/users", label: "用户", permission: "user.read" },
         { key: "/roles", label: "角色权限", permission: "role.read" },
         { key: "/audit-logs", label: "操作日志", permission: "audit.read" },
-        ...(user.roleCodes?.includes("SUPER_ADMIN") ? [{ key: "/settings/ai", label: "AI 模型设置", permission: "analytics.manage" }] : []),
-        { key: "/vip", label: "唯品会接入", permission: "vip.settings" },
+        ...(user.roleCodes?.includes("SUPER_ADMIN") ? [{ key: "/settings/ai", label: "AI 模型管理", permission: "analytics.manage" }] : []),
       ],
     },
   ];
+  originalItems.push({ key: "/operations/vip/integration", label: "唯品会接入", icon: <SettingOutlined />, permission: "vip.settings" });
   const settings = originalItems.find((i) => i.key === "/settings")!;
-  const adminKeys = ["/users", "/roles", "/audit-logs", "/settings/ai"];
-  const operationKeys = ["/analytics/compass", "/analytics/competitors", "/style-selections", "/products", "/operations/vip/inventory"];
+  const operationKeys = ["/analytics/compass", "/analytics/competitors", "/style-selections", "/products", "/operations/vip/inventory", "/operations/vip/integration"];
   const items = [
-    ...(operationKeys.some((key) =>
-      user.permissions.includes(originalItems.find((i) => i.key === key)!.permission!),
-    )
-      ? [{
-          key: "/operations",
-          label: "运营中心",
-          icon: <DatabaseOutlined />,
-          permission: undefined,
-          children: undefined,
-        }]
-      : []),
+    { key: "/aigc", label: "AIGC创作", icon: <ThunderboltOutlined />, permission: undefined, children: undefined },
+    {
+      key: "/operations",
+      label: "运营中心",
+      icon: <DatabaseOutlined />,
+      permission: undefined,
+      children: undefined,
+    },
     originalItems.find((i) => i.key === "/project-management")!,
-    {
-      key: "/erp",
-      label: "ERP系统",
-      icon: <AppstoreOutlined />,
-      children: [
-        ...originalItems.filter((i) => !i.children && !operationKeys.includes(i.key)),
-        ...settings.children!.filter((i) => !adminKeys.includes(i.key)),
-      ],
-    },
-    {
-      key: "/supply",
-      label: "供应链端",
-      icon: <TeamOutlined />,
-      children: [
-        ...(user.roleCodes?.includes("SUPPLIER")
-          ? [
-              {
-                key: "/supply/profile",
-                label: "企业资质管理",
-                permission: "supply.portal",
-              },
-              {
-                key: "/supply/products",
-                label: "供应商产品库",
-                permission: "supply.portal",
-              },
-              {
-                key: "/supply/orders",
-                label: "订单中心",
-                permission: "supply.portal",
-              },
-              {
-                key: "/supply/statements",
-                label: "对账中心",
-                permission: "supply.portal",
-              },
-            ]
-          : []),
-        {
-          key: "/supply/review",
-          label: "入驻审核 / 邀请码",
-          permission: "supply.review",
-        },
-        {
-          key: "/supply/catalog",
-          label: "供应链产品库",
-          permission: "supply.manage",
-        },
-        {
-          key: "/supply/procurement",
-          label: "订单中心",
-          permission: "supply.purchase",
-        },
-        {
-          key: "/supply/reconciliation",
-          label: "对账中心",
-          permission: "supply.reconcile",
-        },
-      ],
-    },
-    {
-      ...settings,
-      children: settings.children!.filter((i) => adminKeys.includes(i.key)),
-    },
+    settings,
   ];
   const visibleItems = items
     .filter((i) => !i.permission || user.permissions.includes(i.permission))
@@ -402,17 +295,14 @@ function Workspace({ user }: { user: Row }) {
   const activeWorkspace = visibleItems.find((i) => i.key === activeKey);
   const tableDetail = location.pathname.startsWith("/project-tables/");
   const collaborationTable = location.pathname.startsWith("/style-selections") || location.pathname === "/products" || tableDetail;
-  const operationTool = location.pathname.startsWith("/analytics/compass")
-    ? "经营分析"
-    : location.pathname.startsWith("/analytics/competitors")
-      ? "竞品分析"
-    : location.pathname.startsWith("/style-selections")
-      ? "选款登记"
-    : location.pathname.startsWith("/products")
-      ? "商品档案"
-    : location.pathname.startsWith("/operations/vip/inventory")
-      ? "库存明细"
-      : undefined;
+  const inventoryTable = location.pathname === "/operations/vip/inventory";
+  const vipWorkspaceRoute = resolveVipWorkspaceRoute(location.pathname);
+  const {
+    tabs: vipTabs,
+    activeTabKey: activeVipTabKey,
+    closeTab: closeVipTab,
+    reorderTabs: reorderVipTabs,
+  } = useVipWorkspaceTabs(user?.id);
   const menu = visibleItems.map((item) => {
     const children = item.children?.map((child) => ({
       key: child.key,
@@ -424,7 +314,7 @@ function Workspace({ user }: { user: Row }) {
     }));
     return {
       key: item.key,
-      icon: ui.collapsed ? (
+      icon: navCollapsed ? (
         <WorkspaceMenuIcon workspace={item.key} selected={item.key === activeKey} />
       ) : item.icon,
       popupClassName: item.children ? "workspace-menu-popup" : undefined,
@@ -432,11 +322,12 @@ function Workspace({ user }: { user: Row }) {
         <Link
           to={item.key === activeKey ? location.pathname + location.search : item.key}
           aria-current={item.key === activeKey ? "page" : undefined}
+          onClick={() => setWorkspaceNavOpen(false)}
         >
           {item.label}
         </Link>
       ),
-      children: ui.collapsed && children ? [{
+      children: navCollapsed && children ? [{
         key: `${item.key}-heading`,
         type: "group" as const,
         label: <span className="workspace-menu-popup-heading">{item.label}</span>,
@@ -444,53 +335,81 @@ function Workspace({ user }: { user: Row }) {
       }] : children,
     };
   });
+  const navigate = useNavigate();
+  const aigcParams = location.pathname === "/aigc" ? new URLSearchParams(location.search) : null;
+  const aigcTalkVideo = aigcParams?.get("view") === "talk-video";
+  const aigcProject = Boolean(aigcParams?.get("project"));
+  const aigcSubpageLabel = aigcTalkVideo
+    ? "AI智能成片"
+    : aigcProject
+      ? (aigcParams?.get("kind") === "detail"
+          ? "电商详情页制作"
+          : aigcParams?.get("kind") === "digital"
+            ? "数字人"
+            : "短视频制作")
+      : undefined;
   const routeBack=tableDetail ? {href:"/project-tables",label:"返回表格列表"}
     : location.pathname.startsWith("/projects/") ? {href:"/projects",label:"返回项目列表"}
     : selected && location.pathname!==selected && activeWorkspace?.children?.some(child=>child.key===selected)
       ? {href:selected,label:`返回${activeWorkspace.children.find(child=>child.key===selected)!.label}`}
       : undefined;
   return (
-    <PageSearchContext.Provider value={searchHost}><UserContext.Provider value={user}>
-      <Layout className="workspace">
-        <Layout.Sider width={200} collapsed={ui.collapsed} className="sidebar">
+    <PageSearchContext.Provider value={searchHost}><UserContext.Provider value={user}><PersonalAssistantProvider key={user.id}>
+      <Layout className={`workspace${personalWorkspace ? " workspace-future" : ""}`}>
+        {mobileWorkspace && workspaceNavOpen && <button type="button" className="workspace-nav-scrim" aria-label="关闭工作区导航" onClick={() => setWorkspaceNavOpen(false)} />}
+        <Layout.Sider width={216} collapsed={navCollapsed} collapsedWidth={mobileWorkspace ? 0 : 80} className="sidebar">
           <Link
             to={
               "/my-workspace"
             }
             className="brand"
           >
-            <BrandMark collapsed={ui.collapsed} />
+            <BrandMark collapsed={navCollapsed} />
           </Link>
-          {!ui.collapsed && <div className="sidebar-label">工作区</div>}
+          {!navCollapsed && (
+            <div className="sidebar-caption" title={coreFeatureSummary}>
+              AI智能工作台
+            </div>
+          )}
           <Menu
             mode="inline"
             theme="dark"
             aria-label="工作区导航"
-            selectedKeys={selected ? [selected] : []}
+            selectedKeys={personalWorkspace ? ["/my-workspace"] : selected ? [selected] : []}
             openKeys={openMenuKeys}
             onOpenChange={setOpenMenuKeys}
-            items={menu}
+            items={[
+              {
+                key: "/my-workspace",
+                icon: <HomeOutlined />,
+                label: <Link to="/my-workspace" aria-current={personalWorkspace ? "page" : undefined} onClick={() => setWorkspaceNavOpen(false)}>我的工作台</Link>,
+              },
+              ...menu,
+            ]}
           />
-          {!ui.collapsed && (
-            <div className="sidebar-footer">
-              <span className="status-dot" />{" "}
-              {user.roleCodes?.includes("SUPPLIER")
-                ? "序缇供应链后台"
-                : "内部管理系统"}
-              <br />
-              <small>{coreFeatureSummary}</small>
-            </div>
-          )}
+          <div className="sidebar-footer">
+            <Link
+              to={manualHref(location.pathname)}
+              className="sidebar-help"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="使用手册"
+              title="打开当前模块使用手册，保留当前页面"
+            >
+              <ReadOutlined aria-hidden="true" />
+              <span className="sidebar-help-label">使用手册</span>
+            </Link>
+          </div>
         </Layout.Sider>
         <Layout>
           <Layout.Header className="topbar">
             <div className="topbar-main">
               <Button
                 type="text"
-                aria-label={ui.collapsed ? "展开工作区导航" : "收起工作区导航"}
-                onClick={ui.toggle}
+                aria-label={navCollapsed ? "展开工作区导航" : "收起工作区导航"}
+                onClick={toggleNavigation}
                 icon={
-                  ui.collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />
+                  navCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />
                 }
               />
               <span className="workspace-title">
@@ -501,27 +420,42 @@ function Workspace({ user }: { user: Row }) {
               className="workspace-subnav"
               aria-label={`${activeWorkspace?.label || "工作台"}功能导航`}
             >
-              {routeBack ? <div className="workspace-path"><Link to={routeBack.href} aria-label={routeBack.label}><ArrowLeftOutlined/> {routeBack.label}</Link></div> : operationTool ? (
+              {aigcSubpageLabel ? (
                 <div className="workspace-path">
-                  <Link to="/operations?platform=vip">
-                    <ArrowLeftOutlined /> 唯品会工作区
-                  </Link>
+                  <Button
+                    type="text"
+                    size="small"
+                    className="workspace-back-button"
+                    icon={<ArrowLeftOutlined />}
+                    onClick={() => {
+                      const event = new CustomEvent("xuti:aigc-navigate-home", { cancelable: true });
+                      if (window.dispatchEvent(event)) {
+                        navigate("/aigc");
+                      }
+                    }}
+                  >
+                    返回创作空间
+                  </Button>
                   <span aria-hidden="true">/</span>
-                  <span aria-current="page">{operationTool}</span>
+                  <span aria-current="page">{aigcSubpageLabel}</span>
+                </div>
+              ) : routeBack ? <div className="workspace-path"><Link to={routeBack.href} aria-label={routeBack.label}><ArrowLeftOutlined/> {routeBack.label}</Link></div> : vipWorkspaceRoute ? (
+                <div className="workspace-path">
+                  <VipWorkspaceRootDropdown activeTabKey={activeVipTabKey} />
+                  <span aria-hidden="true">/</span>
+                  <VipWorkspaceTabBar
+                    tabs={vipTabs}
+                    activeTabKey={activeVipTabKey}
+                    onCloseTab={closeVipTab}
+                    onReorderTabs={reorderVipTabs}
+                  />
                 </div>
               ) : null}
             </nav>
             <div ref={setSearchHost} className="topbar-search-host" role="search" aria-label="当前页面搜索"/>
+            <DesktopUpdateNotice inHeader />
             <Space className="topbar-actions" size={10}>
-              <Link to="/my-workspace" className="personal-workspace-entry" aria-current={location.pathname === "/my-workspace" ? "page" : undefined}><HomeOutlined aria-hidden="true" /> 我的工作台</Link>
-              <Link
-                to={manualHref(location.pathname)}
-                target="_blank"
-                rel="noopener noreferrer"
-                title="打开当前模块使用手册，保留当前页面"
-              >
-                使用手册
-              </Link>
+              <ThemeToggle />
               <ProjectNotifications />
               <AccountMenu
                 user={user}
@@ -536,51 +470,22 @@ function Workspace({ user }: { user: Row }) {
               />
             </Space>
           </Layout.Header>
-          <Layout.Content className={`content${collaborationTable ? " selection-workspace-content" : ""}`}>
+          {/* Commit the route marker with its content, after lazy routes resolve. */}
+          <PageResourceBoundary routeContent>
+          <Layout.Content
+            className={`content${collaborationTable ? " selection-workspace-content" : ""}${inventoryTable ? " compact-table-content" : ""}`}
+            data-voice-page-root="true"
+            data-voice-page-path={location.pathname + location.search + location.hash}
+          >
             <Routes>
               <Route path="/my-workspace" element={<PersonalWorkspacePage key={user.id} />} />
+              <Route path="/aigc" element={<AigcPage key={user.id} />} />
               <Route path="/settings/ai" element={<CompassAISettingsPage />} />
-              <Route path="/supply/profile" element={<SupplyProfile />} />
-              <Route path="/supply/products" element={<SupplyProducts />} />
-              <Route path="/supply/orders" element={<SupplyOrders />} />
-              <Route path="/supply/statements" element={<SupplyStatements />} />
-              <Route
-                path="/supply/reconciliation"
-                element={<SupplyStatements internal />}
-              />
-              <Route
-                path="/supply/procurement"
-                element={<SupplyOrders internal />}
-              />
-              <Route path="/supply/review" element={<SupplyReview />} />
-              <Route
-                path="/supply/catalog"
-                element={<SupplyProducts internal />}
-              />
               <Route path="/help" element={<ManualPage />} />
               <Route path="/operations" element={<OperationsWorkspacePage />} />
               <Route path="/operations/vip/inventory" element={<InventoryDetailsPage />} />
               <Route path="/products/:id" element={<ProductDetail />} />
-              <Route path="/purchase-orders/new" element={<PurchaseNew />} />
-              <Route path="/purchase-orders/:id" element={<DocumentDetail />} />
-              <Route
-                path="/receipts/:id"
-                element={<DocumentDetail receipt />}
-              />
-              {[
-                "products",
-                "skus",
-                "suppliers",
-                "warehouses",
-                "categories",
-                "brands",
-              ].map((r) => (
-                <Route
-                  key={r}
-                  path={"/" + r}
-                  element={r === "products" ? <ProductArchive key={user.id}/> : <MasterPage resource={r} />}
-                />
-              ))}
+              <Route path="/products" element={<ProductArchive key={user.id}/>} />
               <Route
                 path="/color-size-mappings"
                 element={<ColorSizeMappingsPage />}
@@ -597,26 +502,16 @@ function Workspace({ user }: { user: Row }) {
                   <Navigate to="/color-size-mappings?tab=size" replace />
                 }
               />
-              <Route path="/inventory" element={<InventoryPage />} />
               <Route path="/analytics/compass" element={<CompassAnalyticsPage />} />
               <Route path="/analytics/competitors" element={<CompetitorAnalysisPage />} />
-              <Route
-                path="/inventory/transactions"
-                element={<TransactionsPage />}
-              />
-              <Route path="/purchase-orders" element={<PurchaseList />} />
-              <Route path="/receipts" element={<PurchaseList receipt />} />
-              <Route
-                path="/purchase-suggestions"
-                element={<SuggestionsPage />}
-              />
               <Route path="/style-selections" element={<StyleSelectionsPage />} />
               <Route path="/project-tables" element={<ProjectTablesPage/>}/>
               <Route path="/project-tables/:id" element={<ProjectTablePage/>}/>
               <Route path="/users" element={<AccessPage />} />
               <Route path="/roles" element={<AccessPage roles />} />
               <Route path="/audit-logs" element={<AuditPage />} />
-              <Route path="/vip" element={<VipPage />} />
+              <Route path="/operations/vip/integration" element={<VipPage />} />
+              <Route path="/vip" element={<Navigate to="/operations/vip/integration" replace />} />
               <Route path="/sops" element={<SopPage />} />
               <Route path="/projects" element={<ProjectsPage />} />
               <Route path="/projects/:id" element={<ProjectDetailPage />} />
@@ -632,13 +527,15 @@ function Workspace({ user }: { user: Row }) {
                 }
               />
             </Routes>
-            {!collaborationTable && <footer className="page-footer">
-              XUTI <span>{coreFeatureSummary}</span>
+            {!collaborationTable && !personalWorkspace && <footer className="page-footer" title={coreFeatureSummary}>
+              XUTI
             </footer>}
           </Layout.Content>
+          </PageResourceBoundary>
         </Layout>
       </Layout>
-    </UserContext.Provider></PageSearchContext.Provider>
+      <WorkspaceCompanion />
+    </PersonalAssistantProvider></UserContext.Provider></PageSearchContext.Provider>
   );
 }
 function Root() {
@@ -649,17 +546,22 @@ function Root() {
   const me = useQuery({
     queryKey: ["me"],
     enabled: !publicCollection && !publicReport && !publicCompetitors,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       try {
-        const r = await api("/auth/me");
+        const r = await api("/auth/me", "GET", undefined, undefined, { signal });
         setCsrf(r.data.csrfToken);
         return r.data;
-      } catch {
-        return null;
+      } catch (error) {
+        if ((error as { status?: number }).status === 401) {
+          setCsrf("");
+          return null;
+        }
+        throw error;
       }
     },
     retry: false,
   });
+  const renderContent = () => {
   if (publicCollection) return <PublicSelectionCollection />;
   if (publicReport) return <PublicCompassReport />;
   if (publicCompetitors) return <PublicCompetitorAnalysis />;
@@ -669,9 +571,21 @@ function Root() {
         <Spin size="large" />
       </div>
     );
+  if (me.isError && !me.data)
+    return (
+      <div className="loading" data-testid="session-loading-error">
+        <Alert
+          type="warning"
+          showIcon
+          title="暂时无法加载账号信息"
+          description={me.error.message}
+          action={<Button loading={me.isFetching} onClick={() => void me.refetch()}>重试加载</Button>}
+        />
+      </div>
+    );
+  if (me.data && location.pathname === "/assistant/open-website") return <AssistantWebsiteOpening />;
   if (
     me.data?.roleCodes?.includes("SUPPLIER") &&
-    !location.pathname.startsWith("/supply/") &&
     location.pathname !== "/my-workspace" &&
     location.pathname !== "/help"
   )
@@ -679,54 +593,34 @@ function Root() {
   if (me.data && location.pathname === "/mobile/style-photos") return <UserContext.Provider value={me.data}><SelectionWorkspace key={new URLSearchParams(location.search).get("tableId") || "default"} tableId={new URLSearchParams(location.search).get("tableId") || undefined} archive={new URLSearchParams(location.search).get("archive")==="1"}><SelectionMobilePhotos /></SelectionWorkspace></UserContext.Provider>;
   return me.data ? (
     <Workspace user={me.data} />
-  ) : location.pathname === "/supply/register" ? (
-    <SupplierRegister />
   ) : (
     <Login />
   );
+  };
+  const publicPage = publicCollection || publicReport || publicCompetitors;
+  const accountId = !publicPage && me.data ? String(me.data.id) : null;
+  const themePath = location.pathname.replace(/\/+$/, "").toLowerCase();
+  // Editing and inventory workspaces share the reference light palette.
+  const fixedLightPage = (me.isLoading || me.isError || !!accountId) &&
+    (["/sops", "/projects", "/project-tables"].some((root) => themePath.startsWith(`${root}/`)) ||
+      ["/products", "/style-selections", "/operations/vip/inventory"].some(
+        (root) => themePath === root || themePath.startsWith(`${root}/`),
+      ));
+  // Immersive and system sections keep their existing dark presentation.
+  const fixedDarkPage = (me.isLoading || me.isError || !!accountId) && (
+    ["/my-workspace", "/aigc", "/operations", "/sops", "/projects", "/project-tables"].includes(themePath) ||
+    ["/users", "/roles", "/audit-logs", "/settings"].some(
+      (root) => themePath === root || themePath.startsWith(`${root}/`),
+    )
+  );
+  return <AppearanceProvider key={accountId || "guest"} accountId={accountId} forcedMode={fixedLightPage ? "light" : fixedDarkPage ? "dark" : undefined}><App><FloatingPanels />{!publicPage && !me.isLoading && !me.data && <DesktopUpdateNotice />}{(publicPage || (!me.isLoading && !me.data) || location.pathname === "/mobile/style-photos") && <ThemeToggle standalone />}{renderContent()}</App></AppearanceProvider>;
 }
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <ConfigProvider
-      button={{ autoInsertSpace: false }}
-      locale={zhCN}
-      theme={{
-        token: {
-          colorPrimary: "#d3540b",
-          colorInfo: "#d3540b",
-          colorInfoBg: "#fff4e7",
-          colorInfoBorder: "#ecd3b9",
-          borderRadius: 6,
-          controlHeight: 30,
-          fontFamily: 'Inter, "Microsoft YaHei", sans-serif',
-          colorBgLayout: "#fff8f1",
-          colorText: "#362a22",
-        },
-        components: {
-          Table: {
-            headerBg: "#fff2e4",
-            headerColor: "#78604d",
-            cellPaddingBlock: 6,
-            cellPaddingBlockMD: 6,
-            cellPaddingBlockSM: 5,
-            cellPaddingInline: 10,
-            cellFontSize: 13,
-          },
-          Button: { controlHeight: 30 },
-          Card: { bodyPadding: 14, headerPadding: 14, headerHeight: 40 },
-          Form: { itemMarginBottom: 12, verticalLabelPadding: "0 0 4px" },
-          Menu: { itemHeight: 34, itemMarginBlock: 2 },
-        },
-      }}
-    >
-      <App>
-        <FloatingPanels />
-        <QueryClientProvider client={queryClient}>
-          <BrowserRouter>
-            <React.Suspense fallback={<div className="loading"><Spin size="large" /></div>}><Root /></React.Suspense>
-          </BrowserRouter>
-        </QueryClientProvider>
-      </App>
-    </ConfigProvider>
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <PageResourceBoundary><Root /></PageResourceBoundary>
+      </BrowserRouter>
+    </QueryClientProvider>
   </React.StrictMode>,
 );

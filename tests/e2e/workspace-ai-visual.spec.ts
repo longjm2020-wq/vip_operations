@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+
 async function fixture(
   page: Page,
   role = "ADMIN",
@@ -62,6 +63,8 @@ async function fixture(
         ],
         csrfToken: "fixture",
       };
+    if (path === "/my-workspace/appearance")
+      data = { mode: "dark", version: 0 };
     if (path === "/my-workspace") {
       if (route.request().method() === "POST")
         Object.assign(workspace, route.request().postDataJSON(), {
@@ -258,8 +261,7 @@ test("商品MINI图打开真实日期范围并按TAB分类，关闭保留滚动�
     .getByRole("button", { name: "查看STYLE-005每日趋势", exact: true })
     .click();
   const modal = page.getByRole("dialog", {
-    name: "款号 STYLE-005 · 每日数据趋势",
-    exact: true,
+    name: /^款号 STYLE-005 .*每日数据趋势$/,
   });
   await expect(modal.locator(".compass-entity-period")).toContainText(
     "2026-09-25 — 2026-10-01",
@@ -581,7 +583,7 @@ test("超级管理员从系统设置访问模型，侧栏收起图标及悬浮�
     ".sidebar .ant-menu-item-selected .ant-menu-item-icon",
   );
   await expect(icon).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await expect(icon).toHaveCSS("color", "rgb(240, 120, 53)");
+  await expect(icon).toHaveCSS("color", "rgb(143, 169, 255)");
   await expect(icon.locator("svg")).toHaveAttribute("fill", "currentColor");
   await expect(page.locator(".sidebar .ant-menu-item-selected")).toHaveCSS(
     "background-color",
@@ -605,22 +607,22 @@ test("超级管理员从系统设置访问模型，侧栏收起图标及悬浮�
     expect(Math.abs(center - sidebar!.x - sidebar!.width / 2)).toBeLessThan(1);
   await page
     .locator(".sidebar .ant-menu-submenu-title")
-    .filter({ hasText: "ERP系统" })
+    .filter({ hasText: "项目协作" })
     .hover();
   const popup = page.locator(".workspace-menu-popup:visible");
   await expect(
-    popup.getByRole("link", { name: "库存管理", exact: true }),
+    popup.getByRole("link", { name: "新建SOP", exact: true }),
   ).toBeVisible();
   await expect(popup.locator(".workspace-menu-popup-heading")).toHaveText(
-    "ERP系统",
+    "项目协作",
   );
   await expect(popup.locator(".ant-menu")).toHaveCSS(
     "background-color",
-    "rgb(255, 252, 248)",
+    "rgb(33, 35, 41)",
   );
   await expect(
-    popup.getByRole("link", { name: "库存管理", exact: true }),
-  ).toHaveCSS("color", "rgb(89, 69, 58)");
+    popup.getByRole("link", { name: "新建SOP", exact: true }),
+  ).toHaveCSS("color", "rgb(238, 240, 246)");
   await page.mouse.move(1000, 500);
   await page
     .locator(".sidebar .ant-menu-submenu-title")
@@ -648,49 +650,10 @@ test("超级管理员从系统设置访问模型，侧栏收起图标及悬浮�
   await expect(page).toHaveURL(/\/operations$/);
   await page
     .locator(".sidebar .ant-menu-submenu-title")
-    .filter({ hasText: "ERP系统" })
+    .filter({ hasText: "项目协作" })
     .hover();
   await expect(
-    popup.getByRole("link", { name: "库存管理", exact: true }),
-  ).toBeVisible();
-});
-test("个人工作台保存待办备忘，自己的表格可公开且显示创建者", async ({
-  page,
-}) => {
-  const state = await fixture(page);
-  await page.goto("/my-workspace");
-  await page.getByLabel("待办事项", { exact: true }).fill("核对经营日报");
-  await page.getByRole("button", { name: /添加$/ }).click();
-  await page
-    .getByLabel("私有备忘", { exact: true })
-    .fill("只在自己的工作台中显示");
-  await page.getByRole("button", { name: "保存工作台", exact: true }).click();
-  await expect(
-    page.getByText("个人工作台已保存", { exact: true }),
-  ).toBeVisible();
-  await page.reload();
-  await expect(page.getByLabel("私有备忘", { exact: true })).toHaveValue(
-    "只在自己的工作台中显示",
-  );
-  await expect(
-    page.getByRole("checkbox", { name: "核对经营日报", exact: true }),
-  ).toBeVisible();
-  expect(state.workspace.version).toBe(1);
-  await page.getByRole("tab", { name: "表格", exact: true }).click();
-  await expect(page.locator(".personal-content")).toContainText(
-    "创建者：测试用户",
-  );
-  await page
-    .getByRole("button", { name: "管理表格：我的表格", exact: true })
-    .click();
-  await page.getByRole("menuitem", { name: /设为公开$/ }).click();
-  await page
-    .getByRole("dialog")
-    .locator(".ant-modal-confirm-btns button")
-    .last()
-    .click();
-  await expect(
-    page.locator(".personal-content").getByText("公开", { exact: true }),
+    popup.getByRole("link", { name: "新建SOP", exact: true }),
   ).toBeVisible();
 });
 test("只读分析账号可打开侧面板，移动屏幕不溢出", async ({ page }) => {
@@ -756,10 +719,7 @@ test("明细内部滚动表头固定，分页条数与查询同步且切换后�
   await expect(page.locator(".compass-page > .compass-ai")).toHaveCount(0);
   const sortedHeader = detail.getByRole("columnheader", { name: /销售件数/ });
   await sortedHeader.click();
-  await expect(sortedHeader).toHaveCSS(
-    "background-color",
-    "rgb(255, 242, 228)",
-  );
+  await expect(sortedHeader).toHaveCSS("background-color", "rgb(33, 35, 41)");
   await page.mouse.move(0, 0);
   await expect(rows.first().locator(".ant-table-column-sort")).toHaveCSS(
     "background-color",

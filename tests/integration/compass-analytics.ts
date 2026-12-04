@@ -208,9 +208,9 @@ export async function testCompassAnalytics(h: Record<string, any>) {
     await ok(`${endpoint}/imports/${job.id}/finish`, "POST", {});
   }
   const sku = await ok(
-    endpoint + "?dimension=barcode&days=7&styleNo=CMP-ST-1&articleNo=CMP-AR-1",
+    endpoint + "?dimension=barcode&days=7&styleNo=%20cmp-st-1%20&articleNo=CMP-AR-1",
   );
-  const exactTrend = await ok(`${endpoint}/entity-trend?dimension=barcode&code=000012345&startDate=${shiftCompassDate(end,-2)}&endDate=${end}&styleNo=CMP-ST-1&articleNo=CMP-AR-1`);
+  const exactTrend = await ok(`${endpoint}/entity-trend?dimension=barcode&code=000012345&startDate=${shiftCompassDate(end,-2)}&endDate=${end}&styleNo=cmp-st-1&articleNo=CMP-AR-1`);
   assert.equal(exactTrend.daily.length,3);
   assert.equal(Number(exactTrend.daily[0].salesAmount),10,"entity trend uses daily values, not the period sum");
   assert.equal(Number(exactTrend.daily[0].saleableStock),8,"stock is each day's snapshot");
@@ -271,11 +271,12 @@ export async function testCompassAnalytics(h: Record<string, any>) {
     });
   }).flat();
   const sortingImport = await begin("style", sortingRecords, "sorting");
-  await ok(`${endpoint}/imports/${sortingImport.id}/chunks`, "POST", {
-    records: sortingRecords,
-  });
-  await ok(`${endpoint}/imports/${sortingImport.id}/finish`, "POST", {});
+  const sortingFixtureIds = [sortingImport.id];
   try {
+    await ok(`${endpoint}/imports/${sortingImport.id}/chunks`, "POST", {
+      records: sortingRecords,
+    });
+    await ok(`${endpoint}/imports/${sortingImport.id}/finish`, "POST", {});
     const batch=await ok(`${endpoint}?days=30&q=${encodeURIComponent(" sort-a，SORT-B\nSORT-A,missing ")}`);
     assert.equal(batch.total,2);assert.equal(Number(batch.summary.salesAmount),1500);assert.equal(batch.top.length,2);
     assert.equal((await ok(`${endpoint}?days=30&q=SORT`)).total,3,"single search remains fuzzy");
@@ -288,6 +289,7 @@ export async function testCompassAnalytics(h: Record<string, any>) {
     const hash=createHash("sha256").update(JSON.stringify(sortingRecords)+"sorting").digest("hex");
     const upgraded=await ok(`${endpoint}/imports`,"POST",{dimension:"style",fileName:"sorting.xlsx",fileHash:hash,startDate:start,endDate:end,expectedRows:enriched.length,normalizationVersion:2});
     assert.notEqual(upgraded.id,sortingImport.id);
+    sortingFixtureIds.push(upgraded.id);
     await ok(`${endpoint}/imports/${upgraded.id}/chunks`,"POST",{records:enriched});
     await ok(`${endpoint}/imports/${upgraded.id}/finish`,"POST",{});
     const meta=await ok(`${endpoint}?days=30&sort=saleAge`);
@@ -343,6 +345,7 @@ export async function testCompassAnalytics(h: Record<string, any>) {
       }),
     ).flat();
     const rankingImport = await begin("style", rankingRecords, "ranking");
+    sortingFixtureIds.push(rankingImport.id);
     await ok(`${endpoint}/imports/${rankingImport.id}/chunks`, "POST", {
       records: rankingRecords,
     });
@@ -364,10 +367,14 @@ export async function testCompassAnalytics(h: Record<string, any>) {
       "AI and email snapshots retain their TOP 10 scope",
     );
   } finally {
-    await db.$executeRawUnsafe(
-      "UPDATE compass_active_imports SET import_id=$1::bigint WHERE dimension='style'",
-      partial.id,
-    );
+    // Historical queries choose the latest completed import for each day.
+    await db.$transaction([
+      db.$executeRawUnsafe(
+        "UPDATE compass_active_imports SET import_id=$1::bigint WHERE dimension='style'",
+        partial.id,
+      ),
+      db.$executeRawUnsafe("DELETE FROM compass_imports WHERE id=ANY($1::bigint[])", sortingFixtureIds),
+    ]);
   }
   check(
     "Compass metric sorting uses cumulative ratios, stock snapshots, global pagination and null-last ordering",
@@ -512,7 +519,10 @@ export async function testCompassAnalytics(h: Record<string, any>) {
     );
     aiBundle = await collectCompassBundle(end);
     const first = ensureAIAnalysis(aiBundle);
-    await aiStarted;
+    await Promise.race([
+      aiStarted,
+      first.then((result) => assert.fail(`AI analysis finished before the mocked request reached its gate: ${JSON.stringify(result)}`)),
+    ]);
     assert.equal((await ensureAIAnalysis(aiBundle)).state, "PENDING");
     releaseAI();
     assert.equal((await first).state, "READY");
@@ -607,7 +617,9 @@ export async function testCompassAnalytics(h: Record<string, any>) {
     sendMail: async (options: any) => {
       sends++;
       assert.ok(options.html.includes("每日经营分析"));
-      assert.ok(options.html.includes(COMPASS_AI_MODEL));
+      assert.ok(options.html.includes("AI 经营分析"));
+      assert.ok(!options.html.includes(COMPASS_AI_MODEL));
+      assert.doesNotMatch(options.html, /OpenRouter|OpenAI|DeepSeek|ChatGPT/);
       assert.ok(!options.html.includes("<script>unsafe</script>"));
       assert.ok(options.html.includes("&lt;script&gt;unsafe&lt;/script&gt;"));
       return { accepted: [options.to], messageId: "test-" + sends };

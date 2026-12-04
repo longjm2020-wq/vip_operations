@@ -1,0 +1,1255 @@
+.sidebar-assistant {
+  flex: 0 0 auto;
+  margin: 12px 16px 0;
+  color: var(--app-text);
+  position: relative;
+}
+.companion-launch {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.companion-launch:focus-visible,
+.companion-feedback:focus-visible,
+.companion-interactions button:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 3px;
+  border-radius: 10px;
+}
+.companion-stage {
+  width: 160px;
+  height: 145px;
+  position: relative;
+  background: radial-gradient(
+    ellipse,
+    color-mix(in srgb, var(--app-accent-fill) 16%, transparent),
+    transparent 69%
+  );
+}
+.companion-grid {
+  position: absolute;
+  inset: 28% 5% 4%;
+  background-image:
+    linear-gradient(var(--app-border) 1px, transparent 1px),
+    linear-gradient(90deg, var(--app-border) 1px, transparent 1px);
+  background-size: 16px 16px;
+  transform: perspective(160px) rotateX(58deg);
+  opacity: 0.45;
+  mask-image: radial-gradient(ellipse, black, transparent 70%);
+}
+.companion-robot {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  overflow: visible;
+}
+.companion-body {
+  position: absolute;
+  inset: 0;
+  animation: companion-float 4s ease-in-out infinite;
+  transform-origin: 50% 62%;
+  container-type: size;
+  container-name: companion-body;
+}
+.companion-figure {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: min(100%, 100cqh);
+  height: min(100%, 100cqw);
+}
+.companion-pose {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+.companion-pose img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}
+.companion-pose-front {
+  opacity: 1;
+}
+.companion-eyes {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.companion-eye {
+  position: absolute;
+  display: block;
+  transform: translate(-50%, -50%)
+    translate(var(--companion-gaze-x, 0px), var(--companion-gaze-y, 0px));
+}
+:root,
+:root[data-theme="dark"] {
+  --companion-blue-core: #f4f7ff;
+  --companion-blue-inner: color-mix(in srgb, var(--app-accent) 60%, #ffffff);
+  --companion-blue-mid: color-mix(in srgb, var(--app-accent) 80%, #ffffff);
+  --companion-blue-edge: var(--app-accent);
+  --companion-blue-glow: color-mix(in srgb, var(--app-accent) 60%, #ffffff);
+  --companion-blue-halo: color-mix(in srgb, var(--app-accent) 88%, transparent);
+  --companion-blue-ambient: color-mix(
+    in srgb,
+    var(--app-accent-fill) 50%,
+    transparent
+  );
+  --companion-mouth-stroke: color-mix(in srgb, var(--app-accent) 60%, #ffffff);
+}
+:root[data-theme="light"] {
+  --companion-blue-core: #eef2ff;
+  --companion-blue-inner: #8e9eef;
+  --companion-blue-mid: #7286ec;
+  --companion-blue-edge: var(--app-accent);
+  --companion-blue-glow: #9fb0f5;
+  --companion-blue-halo: color-mix(in srgb, var(--app-accent) 88%, transparent);
+  --companion-blue-ambient: color-mix(
+    in srgb,
+    var(--app-accent) 50%,
+    transparent
+  );
+  --companion-mouth-stroke: #8e9eef;
+}
+.companion-eye-dot {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: radial-gradient(
+    circle at 38% 34%,
+    var(--companion-blue-core) 0%,
+    var(--companion-blue-inner) 38%,
+    var(--companion-blue-mid) 72%,
+    var(--companion-blue-edge) 100%
+  );
+  box-shadow:
+    0 0 0.8px var(--companion-blue-glow),
+    0 0 3px var(--companion-blue-halo),
+    0 0 6px var(--companion-blue-ambient);
+  transform-origin: 50% 50%;
+  animation: companion-blink 5.4s ease-in-out infinite;
+}
+.companion-eye-right .companion-eye-dot {
+  animation-delay: 0.06s;
+}
+.companion-pose-front .companion-eye-left {
+  left: 36.5625%;
+  top: 48.671875%;
+  width: 5.15625%;
+  height: 11.5625%;
+}
+.companion-pose-front .companion-eye-right {
+  left: 63.046875%;
+  top: 48.671875%;
+  width: 5.15625%;
+  height: 11.5625%;
+}
+.companion-pose-three-quarter-left .companion-eye-left {
+  left: 29.296875%;
+  top: 52.734375%;
+  width: 3.4375%;
+  height: 10.625%;
+}
+.companion-pose-three-quarter-left .companion-eye-right {
+  left: 47.1875%;
+  top: 53.046875%;
+  width: 3.90625%;
+  height: 10.625%;
+}
+.companion-pose-three-quarter-right .companion-eye-left {
+  left: 56.953125%;
+  top: 50.859375%;
+  width: 3.75%;
+  height: 10.625%;
+}
+.companion-pose-three-quarter-right .companion-eye-right {
+  left: 73.828125%;
+  top: 49.0625%;
+  width: 2.8125%;
+  height: 10.15625%;
+}
+@keyframes companion-blink {
+  0%,
+  86%,
+  94%,
+  100% {
+    transform: scaleY(1);
+  }
+  90%,
+  91.5% {
+    transform: scaleY(0.08);
+  }
+}
+.companion-mouth {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  transform: translate(
+    var(--companion-mouth-x, 0px),
+    var(--companion-mouth-y, 0px)
+  );
+  filter: drop-shadow(0 0 0.8px var(--companion-blue-glow))
+    drop-shadow(0 0 3px var(--companion-blue-halo))
+    drop-shadow(0 0 5px var(--companion-blue-ambient));
+}
+.companion-mouth-smile,
+.companion-mouth-open {
+  fill: none;
+  stroke: var(--companion-mouth-stroke);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.companion-pose-front .companion-mouth-smile,
+.companion-pose-front .companion-mouth-open {
+  stroke-width: 8;
+}
+.companion-pose-three-quarter-left .companion-mouth-smile,
+.companion-pose-three-quarter-left .companion-mouth-open,
+.companion-pose-three-quarter-right .companion-mouth-smile,
+.companion-pose-three-quarter-right .companion-mouth-open {
+  stroke-width: 7;
+}
+.companion-mouth-open {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+.companion-mouth-hitbox {
+  fill: transparent;
+  stroke: none;
+  pointer-events: none;
+}
+.sidebar-assistant:not([data-state="listening"]):not([data-state="thinking"])
+  .companion-pose-front
+  .companion-mouth-hitbox,
+.sidebar-assistant[data-state="listening"]
+  .companion-pose-three-quarter-right
+  .companion-mouth-hitbox,
+.sidebar-assistant[data-state="thinking"]
+  .companion-pose-three-quarter-left
+  .companion-mouth-hitbox,
+.workspace-companion[data-climb-side="left"]
+  .companion-pose-three-quarter-right
+  .companion-mouth-hitbox,
+.workspace-companion[data-climb-side="right"]
+  .companion-pose-three-quarter-left
+  .companion-mouth-hitbox {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.workspace-companion[data-climb-side]
+  .companion-pose-front
+  .companion-mouth-hitbox {
+  pointer-events: none;
+  cursor: default;
+}
+.companion-mouth:has(.companion-mouth-hitbox:hover) {
+  filter: drop-shadow(0 0 1.4px var(--companion-blue-glow))
+    drop-shadow(0 0 4.5px var(--companion-blue-halo))
+    drop-shadow(0 0 8px var(--companion-blue-ambient));
+}
+.sidebar-assistant[data-state="speaking"] .companion-mouth-smile {
+  opacity: 0;
+}
+.sidebar-assistant[data-state="speaking"] .companion-mouth-open {
+  opacity: 1;
+  animation: companion-talk-lips 0.22s ease-in-out infinite alternate;
+}
+@keyframes companion-talk-lips {
+  from {
+    transform: scaleY(0.3);
+  }
+  to {
+    transform: scaleY(1.08);
+  }
+}
+.companion-shadow {
+  position: absolute;
+  left: 22%;
+  right: 22%;
+  bottom: 2%;
+  height: 8%;
+  border-radius: 50%;
+  background: var(--app-accent-fill);
+  opacity: 0.22;
+  pointer-events: none;
+}
+.companion-launch:hover .companion-figure,
+[data-state="happy"] .companion-figure {
+  transform: scale(1.04);
+  transform-origin: 50% 70%;
+}
+.companion-sleep {
+  display: none;
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+}
+.companion-sleep {
+  top: 2%;
+  right: 4%;
+  color: var(--app-accent);
+  font-family: monospace;
+  font-size: 13px;
+  line-height: 1;
+  font-weight: 700;
+  text-shadow: 0 1px 4px var(--app-bg);
+}
+.companion-sleep span:last-child {
+  display: block;
+  margin: 0 0 0 9px;
+  font-size: 16px;
+  opacity: 0.85;
+}
+.sidebar-assistant[data-state="listening"] .companion-pose-front,
+.sidebar-assistant[data-state="thinking"] .companion-pose-front {
+  opacity: 0;
+}
+.sidebar-assistant[data-state="listening"] .companion-pose-three-quarter-right {
+  opacity: 1;
+}
+.sidebar-assistant[data-state="thinking"] .companion-pose-three-quarter-left {
+  opacity: 1;
+}
+.workspace-companion[data-climb-side="left"]
+  .companion-pose:not(.companion-pose-three-quarter-right),
+.workspace-companion[data-climb-side="right"]
+  .companion-pose:not(.companion-pose-three-quarter-left) {
+  opacity: 0;
+}
+.workspace-companion[data-climb-side="left"]
+  .companion-pose-three-quarter-right,
+.workspace-companion[data-climb-side="right"]
+  .companion-pose-three-quarter-left {
+  opacity: 1;
+}
+[data-state="working"] .companion-figure,
+[data-state="connecting"] .companion-figure {
+  animation: companion-pulse 1s ease-in-out infinite;
+}
+[data-state="slacking"] .companion-sleep {
+  display: block;
+}
+[data-state="slacking"] .companion-body {
+  transform: rotate(-7deg);
+  animation: companion-doze 5s ease-in-out infinite;
+}
+.sidebar-assistant[data-state="listening"] .companion-robot,
+.sidebar-assistant[data-state="speaking"] .companion-robot {
+  filter: drop-shadow(
+    0 0 8px color-mix(in srgb, var(--app-accent) 45%, transparent)
+  );
+}
+.companion-name {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 1px;
+}
+.companion-name small {
+  font-size: 10px;
+  font-weight: 400;
+  color: var(--app-secondary);
+  letter-spacing: 0;
+  margin-left: 4px;
+}
+.companion-state {
+  color: var(--app-accent);
+  font-size: 11px;
+  margin-top: 5px;
+}
+.companion-interactions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 10px;
+  color: var(--app-subtle);
+  font-size: 10px;
+  margin: 6px 0 10px;
+}
+.companion-interactions button {
+  color: var(--app-secondary);
+  background: transparent;
+  border: 0;
+  padding: 4px;
+  line-height: 1;
+  cursor: pointer;
+}
+.companion-feedback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--app-border);
+  background: var(--app-bg);
+  color: var(--app-secondary);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.companion-feedback > span:first-child {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.companion-feedback > .anticon {
+  flex: 0 0 auto;
+}
+.companion-feedback small {
+  display: block;
+  margin-top: 4px;
+  font-size: 10px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--app-subtle);
+}
+.sidebar.ant-layout-sider-collapsed .sidebar-assistant {
+  margin: 8px 10px 0;
+}
+.sidebar.ant-layout-sider-collapsed .companion-stage {
+  width: 60px;
+  height: 60px;
+}
+.sidebar.ant-layout-sider-collapsed .companion-name,
+.sidebar.ant-layout-sider-collapsed .companion-state,
+.sidebar.ant-layout-sider-collapsed .companion-interactions,
+.sidebar.ant-layout-sider-collapsed .companion-feedback,
+.sidebar.ant-layout-sider-collapsed .companion-grid {
+  display: none;
+}
+.assistant-activity-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.assistant-activity-caption {
+  color: var(--app-secondary);
+  font-size: 11px;
+  line-height: 1.8;
+}
+.assistant-event {
+  display: flex;
+  gap: 12px;
+  padding: 15px;
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: var(--app-surface);
+  margin: 12px 0;
+}
+.assistant-event.is-new {
+  border-color: color-mix(in srgb, var(--app-accent) 42%, var(--app-border));
+}
+.assistant-event-icon {
+  color: var(--app-accent);
+  font-size: 18px;
+  padding-top: 2px;
+}
+.assistant-event-content {
+  flex: 1;
+  min-width: 0;
+}
+.assistant-event-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+.assistant-event-heading strong {
+  overflow-wrap: anywhere;
+}
+.assistant-event-heading > span {
+  font-size: 10px;
+  color: var(--app-accent);
+  background: var(--app-accent-soft);
+  border-radius: 5px;
+  padding: 2px 6px;
+}
+.assistant-event-heading > [data-status="attention"] {
+  color: var(--app-warning);
+  background: color-mix(in srgb, var(--app-warning) 12%, transparent);
+}
+.assistant-event-content p {
+  margin: 9px 0;
+  font-size: 12px;
+  color: var(--app-secondary);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.assistant-event-actions {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 10px;
+  color: var(--app-subtle);
+}
+.assistant-event-progress {
+  height: 4px;
+  border-radius: 4px;
+  background: var(--app-muted);
+  overflow: hidden;
+}
+.assistant-event-progress i {
+  display: block;
+  height: 100%;
+  background: var(--app-accent);
+  border-radius: inherit;
+}
+@keyframes companion-float {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-5px);
+  }
+}
+@keyframes companion-blink {
+  0%,
+  44%,
+  48%,
+  100% {
+    transform: scaleY(1);
+  }
+  46% {
+    transform: scaleY(0.15);
+  }
+}
+@keyframes companion-wave {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  50% {
+    transform: rotate(-20deg);
+  }
+}
+@keyframes companion-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@keyframes companion-doze {
+  0%,
+  100% {
+    transform: rotate(-7deg) translateY(0);
+  }
+  50% {
+    transform: rotate(-7deg) translateY(3px);
+  }
+}
+@media (max-height: 760px) {
+  .companion-stage {
+    height: 105px;
+    width: 130px;
+  }
+  .companion-feedback {
+    padding: 7px;
+  }
+  .companion-interactions {
+    margin-bottom: 6px;
+  }
+}
+@media (max-height: 620px) {
+  .companion-feedback,
+  .companion-interactions {
+    display: none;
+  }
+  .companion-stage {
+    width: 90px;
+    height: 75px;
+  }
+  .sidebar-assistant {
+    margin-top: 6px;
+  }
+}
+@media (max-width: 767px) {
+  .workspace:not(.workspace-future) .sidebar-assistant {
+    margin-inline: 10px;
+  }
+  .workspace:not(.workspace-future) .companion-stage {
+    width: 60px;
+    height: 60px;
+  }
+  .workspace:not(.workspace-future) .companion-name,
+  .workspace:not(.workspace-future) .companion-state,
+  .workspace:not(.workspace-future) .companion-interactions,
+  .workspace:not(.workspace-future) .companion-feedback {
+    display: none;
+  }
+}
+/* The companion lives outside the card layout; only the character and actions accept clicks. */
+.workspace-companion-host {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  pointer-events: none;
+  background: transparent;
+  isolation: isolate;
+}
+.workspace-companion-host .companion-details-popover {
+  pointer-events: auto;
+}
+.workspace-companion {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 132px;
+  z-index: 1;
+  pointer-events: none;
+  background: transparent;
+  color: var(--app-text);
+}
+.workspace-companion.is-roaming .companion-launch {
+  pointer-events: none;
+}
+.workspace-companion.is-voicing {
+  z-index: 2;
+}
+.workspace-companion[data-passing="true"] {
+  visibility: hidden !important;
+}
+.workspace-companion.is-compact {
+  width: 64px;
+}
+.workspace-companion.is-compact .companion-stage {
+  width: 64px;
+  height: 58px;
+}
+.workspace-companion .sidebar-assistant {
+  margin: 0;
+}
+.workspace-companion .companion-launch {
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+.workspace-companion.is-dragging .companion-launch {
+  cursor: grabbing;
+}
+.workspace-companion .companion-stage {
+  width: 132px;
+  height: 118px;
+  background: none;
+}
+.companion-details {
+  width: 220px;
+  max-width: calc(100vw - 48px);
+}
+.companion-details-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.companion-details .companion-state {
+  margin: 0;
+}
+.companion-details .companion-interactions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  margin: 12px 0;
+}
+.companion-details .companion-interactions button {
+  font: inherit;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--app-muted);
+  color: var(--app-accent);
+}
+.companion-details .companion-feedback {
+  display: flex;
+}
+.workspace-companion.is-roaming .companion-body {
+  animation: companion-travel 0.7s ease-in-out infinite;
+}
+.workspace-companion.is-dragging .companion-body {
+  animation: none;
+  transform: rotate(-8deg);
+}
+.workspace-assistant-only {
+  min-height: 0;
+}
+@keyframes companion-travel {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-4deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(4deg);
+  }
+}
+
+.companion-reminder {
+  padding: 5px 3px;
+  color: var(--app-accent);
+  font-size: 11px;
+  line-height: 1.6;
+  text-align: center;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  text-shadow: 0 1px 4px var(--app-bg);
+}
+/* The workbench provides the same assistant a home inside its interactive core. */
+.workspace-companion[data-docked="true"] {
+  position: fixed;
+  width: var(--companion-dock-width, 168px);
+  height: var(--companion-dock-height, 150px);
+  z-index: 1;
+}
+
+/* The anchor stays in the 3D scene, but the interactive character is above masks. */
+.workspace-companion[data-motion="climbing"] .companion-launch {
+  cursor: grabbing;
+}
+.workspace-companion[data-motion="climbing"] .companion-launch {
+  pointer-events: none;
+}
+.workspace-companion[data-motion="climbing"] .companion-body {
+  animation: companion-climb 320ms ease-in-out infinite;
+}
+.workspace-companion[data-perched="true"] .companion-stage::after {
+  content: "";
+  position: absolute;
+  bottom: 5px;
+  left: 24%;
+  width: 52%;
+  height: 2px;
+  border-radius: 50%;
+  background: var(--app-accent);
+  opacity: 0.32;
+  pointer-events: none;
+}
+@keyframes companion-climb {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-4deg);
+  }
+  50% {
+    transform: translateY(-3px) rotate(4deg);
+  }
+}
+.workspace-companion[data-docked="true"] .companion-stage {
+  width: 100%;
+  height: 100%;
+}
+.workspace-companion[data-docked="true"] .sidebar-assistant,
+.workspace-companion[data-docked="true"] .companion-launch {
+  height: 100%;
+}
+.workspace-companion[data-docked="true"] .companion-launch {
+  cursor: pointer;
+  touch-action: none;
+}
+.workspace-companion[data-docked="true"] .companion-reminder {
+  position: absolute;
+  left: 50%;
+  top: auto;
+  bottom: calc(
+    100% + var(--orbit-radius, 217px) + var(--dock-node-size, 76px) / 2 -
+      var(--companion-dock-height, 150px) / 2 + var(--hub-toast-gap, 10px)
+  );
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(360px, calc(100vw - 40px));
+  padding: 8px 12px;
+  white-space: nowrap;
+  z-index: 2;
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  background: var(--app-surface);
+  box-shadow: 0 8px 28px #0002;
+}
+.sidebar-assistant[data-state="speaking"] .companion-body {
+  animation: companion-talk-nod 1.8s ease-in-out infinite;
+}
+.sidebar-assistant[data-state="listening"] .companion-body {
+  animation: companion-listen-lean 3s ease-in-out infinite;
+}
+.sidebar-assistant[data-state="thinking"] .companion-body {
+  /* Resting lean remains if motion is reduced; the animation only adds a soft sway. */
+  transform: rotate(-6deg) translateX(-2px);
+  animation: companion-think 2.4s ease-in-out infinite;
+}
+.sidebar-assistant[data-state="connecting"] .companion-figure {
+  animation: companion-pulse 0.7s ease-in-out infinite;
+}
+.sidebar-assistant[data-muted="true"] .companion-figure {
+  filter: grayscale(0.12) brightness(0.92);
+}
+@keyframes companion-talk-mouth {
+  0%,
+  35% {
+    transform: scaleY(0.3);
+  }
+  65%,
+  100% {
+    transform: scaleY(1.2);
+  }
+}
+@keyframes companion-talk-nod {
+  0%,
+  100% {
+    transform: translateY(0) rotate(-2deg);
+  }
+  40% {
+    transform: translateY(-3px) rotate(2deg);
+  }
+  70% {
+    transform: translateY(1px);
+  }
+}
+@keyframes companion-talk-hand {
+  0%,
+  100% {
+    transform: rotate(-5deg);
+  }
+  45% {
+    transform: rotate(-24deg);
+  }
+  70% {
+    transform: rotate(-12deg);
+  }
+}
+@keyframes companion-listen-lean {
+  0%,
+  100% {
+    transform: rotate(5deg);
+  }
+  50% {
+    transform: rotate(8deg) translateY(-2px);
+  }
+}
+@keyframes companion-think {
+  0%,
+  100% {
+    transform: rotate(-6deg) translateX(-2px);
+  }
+  50% {
+    transform: rotate(-10deg) translate(-3px, -3px);
+  }
+}
+@keyframes companion-think-eyes {
+  0%,
+  100% {
+    transform: translate(-2px, -2px);
+  }
+  50% {
+    transform: translate(1px, -3px) scaleY(0.85);
+  }
+}
+@keyframes assistant-listening-pulse {
+  from {
+    opacity: 0.4;
+  }
+  to {
+    opacity: 1;
+    filter: drop-shadow(0 0 5px var(--app-accent));
+  }
+}
+@keyframes assistant-speaking-pulse {
+  from {
+    opacity: 0.5;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Motion changes the visual stage; the controller owns the outer position. */
+.workspace-companion::before,
+.workspace-companion::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 78%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.workspace-companion::before {
+  border: 1px solid color-mix(in srgb, var(--app-accent) 75%, transparent);
+  background: radial-gradient(
+    circle,
+    transparent 50%,
+    color-mix(in srgb, var(--app-accent) 12%, transparent) 69%,
+    transparent 73%
+  );
+  box-shadow:
+    0 0 18px color-mix(in srgb, var(--app-accent) 25%, transparent),
+    inset 0 0 14px color-mix(in srgb, var(--app-accent) 18%, transparent);
+}
+.workspace-companion::after {
+  z-index: 2;
+  background: linear-gradient(
+    115deg,
+    transparent 32%,
+    color-mix(in srgb, var(--app-accent) 35%, transparent) 49%,
+    transparent 66%
+  );
+  filter: blur(6px);
+}
+.workspace-companion[data-docked="true"] .companion-stage {
+  clip-path: inset(0 0 0 0);
+  transition:
+    clip-path 240ms ease,
+    transform 240ms ease;
+}
+.workspace-companion[data-docked="true"][data-motion="peek"] .companion-stage {
+  clip-path: inset(0 0 35% 0 round 0 0 26% 26%);
+  transform: translateY(-6px);
+}
+.workspace-companion[data-docked="true"][data-motion="peek"]::before {
+  top: 62%;
+  opacity: 0.8;
+  transform: translate(-50%, -50%) scale(0.95, 0.2);
+}
+.workspace-companion[data-motion="departing"] .companion-stage {
+  animation: companion-phase-out 420ms cubic-bezier(0.55, 0, 0.85, 0.4) both;
+}
+.workspace-companion[data-motion="arriving"] .companion-stage {
+  animation: companion-phase-in 420ms cubic-bezier(0.15, 0.7, 0.3, 1) both;
+}
+.workspace-companion[data-motion="jumping"] .companion-stage {
+  animation: companion-nest-jump 520ms cubic-bezier(0.2, 0.7, 0.4, 1) both;
+}
+.workspace-companion[data-motion="departing"]::before {
+  animation: companion-portal-out 420ms ease-out both;
+}
+.workspace-companion[data-motion="arriving"]::before {
+  animation: companion-portal-in 420ms ease-out both;
+}
+.workspace-companion[data-motion="jumping"]::before {
+  animation: companion-portal-out 520ms ease-out both;
+}
+.workspace-companion[data-motion="departing"]::after,
+.workspace-companion[data-motion="arriving"]::after {
+  animation: companion-phase-trail 420ms ease-out both;
+}
+.workspace-companion[data-motion="arriving"]::after {
+  animation-direction: reverse;
+}
+.workspace-companion[data-motion="jumping"]::after {
+  animation: companion-phase-trail 520ms ease-out both;
+}
+.workspace-companion:is(
+    [data-motion="departing"],
+    [data-motion="arriving"],
+    [data-motion="jumping"]
+  )
+  .companion-launch {
+  pointer-events: none;
+}
+@keyframes companion-phase-out {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+  35% {
+    opacity: 0.95;
+    transform: translateY(-5px) scale(0.96);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.35);
+    filter: blur(5px);
+  }
+}
+@keyframes companion-phase-in {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.35);
+    filter: blur(5px);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.04);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+}
+@keyframes companion-nest-jump {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    filter: blur(0);
+  }
+  28% {
+    opacity: 1;
+    transform: translateY(5px) scale(1.04, 0.92);
+  }
+  66% {
+    opacity: 1;
+    transform: translateY(-18px) scale(0.94, 1.05);
+    filter: blur(0);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-30px) scale(0.4);
+    filter: blur(3px);
+  }
+}
+@keyframes companion-portal-out {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.45);
+  }
+  40% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.45);
+  }
+}
+@keyframes companion-portal-in {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.4);
+  }
+  45% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.6);
+  }
+}
+@keyframes companion-phase-trail {
+  0% {
+    opacity: 0;
+    transform: translate(-68%, -38%) scale(0.65);
+  }
+  45% {
+    opacity: 0.6;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-32%, -65%) scale(1.15);
+  }
+}
+
+/* The workspace starts with one quiet, explicit voice entry. */
+.companion-voice-prompt > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 32px;
+  padding: 5px 14px;
+  border: 0;
+  border-radius: 6px;
+  color: var(--app-secondary);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.companion-voice-prompt > button:hover {
+  color: var(--app-text);
+}
+.companion-voice-prompt.companion-voice-elevated {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.companion-voice-prompt > button:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 3px;
+}
+.companion-voice-prompt .companion-voice-wave {
+  color: color-mix(in srgb, var(--app-accent) 65%, #d8e9ff);
+}
+
+/* Only visibility edges animate. Caption text and recording-state changes do not. */
+.companion-voice-inline:not(.companion-voice-elevated) {
+  position: relative;
+}
+.companion-voice[data-caption-presence] {
+  isolation: isolate;
+}
+.companion-voice[data-caption-presence="entering"] {
+  animation: companion-caption-appear 340ms ease-out both;
+}
+.companion-voice[data-caption-presence="exiting"] {
+  animation: companion-caption-disappear 320ms ease-in both;
+  pointer-events: none;
+}
+.companion-voice[data-caption-presence="exiting"] * {
+  pointer-events: none;
+}
+.companion-voice::before,
+.companion-voice::after {
+  content: "";
+  display: none;
+  position: absolute;
+  z-index: -1;
+  inset: -10px -14px;
+  border-radius: 24px;
+  pointer-events: none;
+  opacity: 0;
+}
+.companion-voice::before {
+  background:
+    radial-gradient(
+      ellipse at 22% 62%,
+      color-mix(in srgb, var(--app-accent) 22%, transparent),
+      transparent 42%
+    ),
+    radial-gradient(
+      ellipse at 69% 40%,
+      color-mix(in srgb, var(--app-logo-highlight) 18%, transparent),
+      transparent 39%
+    ),
+    radial-gradient(
+      ellipse at 49% 61%,
+      color-mix(in srgb, var(--app-accent-fill) 14%, transparent),
+      transparent 58%
+    );
+}
+.companion-voice::after {
+  background:
+    radial-gradient(
+      circle at 5% 39%,
+      color-mix(in srgb, var(--app-logo-highlight) 80%, transparent) 0 1px,
+      transparent 1.8px
+    ),
+    radial-gradient(
+      circle at 15% 79%,
+      color-mix(in srgb, var(--app-accent) 68%, transparent) 0 1.2px,
+      transparent 2px
+    ),
+    radial-gradient(
+      circle at 24% 17%,
+      color-mix(in srgb, var(--app-logo-highlight) 75%, transparent) 0 0.8px,
+      transparent 1.6px
+    ),
+    radial-gradient(
+      circle at 36% 87%,
+      color-mix(in srgb, var(--app-accent) 65%, transparent) 0 1px,
+      transparent 1.8px
+    ),
+    radial-gradient(
+      circle at 47% 9%,
+      color-mix(in srgb, var(--app-logo-highlight) 75%, transparent) 0 0.8px,
+      transparent 1.6px
+    ),
+    radial-gradient(
+      circle at 60% 86%,
+      color-mix(in srgb, var(--app-accent) 65%, transparent) 0 1.2px,
+      transparent 2px
+    ),
+    radial-gradient(
+      circle at 71% 20%,
+      color-mix(in srgb, var(--app-logo-highlight) 70%, transparent) 0 1px,
+      transparent 1.8px
+    ),
+    radial-gradient(
+      circle at 83% 72%,
+      color-mix(in srgb, var(--app-accent) 70%, transparent) 0 1.2px,
+      transparent 2px
+    ),
+    radial-gradient(
+      circle at 96% 33%,
+      color-mix(in srgb, var(--app-logo-highlight) 80%, transparent) 0 0.8px,
+      transparent 1.6px
+    );
+}
+.companion-voice[data-caption-presence="entering"]::before,
+.companion-voice[data-caption-presence="entering"]::after,
+.companion-voice[data-caption-presence="exiting"]::before,
+.companion-voice[data-caption-presence="exiting"]::after {
+  display: block;
+  animation: companion-caption-nebula 340ms ease-out both;
+}
+.companion-voice[data-caption-presence="entering"]::after {
+  animation-name: companion-caption-particles;
+}
+.companion-voice[data-caption-presence="exiting"]::before,
+.companion-voice[data-caption-presence="exiting"]::after {
+  animation-duration: 320ms;
+  animation-direction: reverse;
+}
+.companion-voice[data-caption-presence="exiting"]::after {
+  animation-name: companion-caption-particles;
+}
+@keyframes companion-caption-appear {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes companion-caption-disappear {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes companion-caption-nebula {
+  0% {
+    opacity: 0;
+    transform: scale(1.08, 1.15);
+  }
+  40% {
+    opacity: 0.8;
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.98, 1);
+  }
+}
+@keyframes companion-caption-particles {
+  0% {
+    opacity: 0;
+    transform: translateY(7px) scale(1.04);
+  }
+  32% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}

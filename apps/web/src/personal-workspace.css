@@ -1,107 +1,594 @@
+/* Command deck: independent HUD styling; no external scripts or assets. */
 .personal-workspace {
-  max-width: 1600px;
+  position: relative;
+  isolation: isolate;
+  max-width: 1640px;
   margin: auto;
+  color: var(--app-text);
+}
+.personal-workspace::before {
+  content: "";
+  position: absolute;
+  inset: 60px 0 50px;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(var(--app-border) 1px, transparent 1px),
+    linear-gradient(90deg, var(--app-border) 1px, transparent 1px);
+  background-size: 52px 52px;
+  opacity: 0.16;
+  mask-image: radial-gradient(ellipse, #000 10%, transparent 70%);
+}
+:is(.personal-workspace, .personal-workspace-panel) .secondary {
+  color: var(--app-secondary);
 }
 .personal-welcome {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 24px;
-  padding: 26px;
-  margin: 16px 0;
-  border: 1px solid #ead8c9;
-  border-radius: 12px;
-  background: linear-gradient(120deg, #fff0df, #fffdfb);
+  justify-content: flex-end;
+  min-height: 24px;
 }
-.personal-welcome h2 {
-  margin: 12px 0 8px;
-  font-size: 25px;
+.workspace-date {
+  font-size: 11px;
+  color: var(--app-secondary);
 }
-.personal-welcome p,
-.personal-tool p {
-  color: #947c6d;
-  margin: 5px 0 0;
+.workspace-date .anticon {
+  margin-right: 6px;
 }
-.personal-counts {
+.personal-workspace-body {
   display: flex;
-  gap: 36px;
+  flex-direction: column;
+  gap: 22px;
+}
+.personal-workspace-main {
+  min-width: 0;
+}
+.workspace-ai-core-stage,
+.workspace-quiet {
+  /* Keep these in sync with apps/web/src/workspace-hub-layout.ts */
+  --nest-size-base: 286px;
+  --dock-node-size-base: 76px;
+  --dock-ring-gap-base: 36px;
+  --dock-node-pad-base: 16px;
+  --hub-toast-gap-base: 10px;
+  --hub-toast-band-base: 44px;
+  --orbit-radius-base: calc(
+    var(--nest-size-base) / 2 + var(--dock-node-size-base) / 2 +
+      var(--dock-ring-gap-base)
+  );
+  --hub-span-base: calc(
+    var(--orbit-radius-base) * 2 + var(--dock-node-size-base) +
+      var(--dock-node-pad-base) + var(--hub-toast-gap-base) +
+      var(--hub-toast-band-base)
+  );
+  /* Resolved by applyWorkspaceHubMetrics from the stage's used box.
+     100cqh/100cqw must not be set on this element: it is the size container,
+     and container query units only see an *ancestor* container. */
+  --hub-scale: 1;
+  --nest-size: calc(var(--nest-size-base) * var(--hub-scale));
+  --dock-node-size: calc(var(--dock-node-size-base) * var(--hub-scale));
+  --dock-node-pad: calc(var(--dock-node-pad-base) * var(--hub-scale));
+  --orbit-radius: calc(var(--orbit-radius-base) * var(--hub-scale));
+  --hub-toast-gap: calc(var(--hub-toast-gap-base) * var(--hub-scale));
+  --hub-toast-band: calc(var(--hub-toast-band-base) * var(--hub-scale));
+  --hub-nudge-y: calc((var(--hub-toast-gap) + var(--hub-toast-band)) / 2);
+  container-type: size;
+  container-name: workspace-hub;
+  overflow: visible;
+}
+.workspace-dock {
+  position: absolute;
+  width: calc(
+    var(--orbit-radius) * 2 + var(--dock-node-size) + var(--dock-node-pad)
+  );
+  height: calc(
+    var(--orbit-radius) * 2 + var(--dock-node-size) + var(--dock-node-pad)
+  );
+  left: 0;
+  top: 0;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.personal-workspace .workspace-ai-core-stage {
+  min-height: 0;
+}
+.workspace-dock::before {
+  content: "";
+  position: absolute;
+  inset: calc(50% - var(--orbit-radius));
+  border: 1px dashed color-mix(in srgb, var(--app-accent) 16%, transparent);
+  border-radius: 50%;
+}
+.workspace-dock-orbit {
+  position: absolute;
+  inset: 0;
+  animation: workspace-dock-ring 90s linear infinite;
+  pointer-events: none;
+}
+.workspace-dock-item {
+  appearance: none;
+  position: absolute;
+  left: calc(50% - var(--dock-node-size) / 2);
+  top: calc(50% - var(--dock-node-size) / 2);
+  width: var(--dock-node-size);
+  height: var(--dock-node-size);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  padding: 8px;
+  color: var(--app-text);
+  border: 1px solid var(--app-accent-border);
+  border-radius: 50%;
+  background: var(--app-surface);
+  box-shadow: 0 0 28px color-mix(in srgb, var(--app-accent) 8%, transparent);
+  cursor: pointer;
+  pointer-events: auto;
+  text-align: center;
+  font: inherit;
+  transform: rotate(var(--orbit-angle)) translateX(var(--orbit-radius))
+    rotate(var(--orbit-counter-angle));
+  transition:
+    background 0.2s,
+    border-color 0.2s;
+}
+.workspace-dock-item::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border: 1px solid transparent;
+  border-top-color: var(--app-accent);
+  border-bottom-color: color-mix(in srgb, var(--app-accent) 28%, transparent);
+  border-radius: inherit;
+  pointer-events: none;
+  animation: workspace-dock-ring 18s linear infinite;
+}
+.workspace-dock-item:nth-child(even)::before {
+  animation-direction: reverse;
+}
+.workspace-dock-item:hover,
+.workspace-dock-item[aria-expanded="true"] {
+  background: var(--app-accent-soft);
+  border-color: var(--app-accent-border);
+}
+.workspace-dock-item:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
+.workspace-dock-icon {
+  font-size: max(14px, calc(20px * var(--hub-scale, 1)));
+  color: var(--app-accent);
+}
+.workspace-dock-face {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  pointer-events: none;
+  animation: workspace-dock-ring 90s linear infinite reverse;
+}
+.workspace-dock-item strong {
+  display: block;
+  font-size: max(9px, calc(11px * var(--hub-scale, 1)));
+  font-weight: 550;
+}
+@keyframes workspace-dock-ring {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.workspace-quiet {
+  position: relative;
+  min-height: 500px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   text-align: center;
 }
-.personal-counts strong {
-  display: block;
-  font-size: 30px;
+.workspace-quiet > .anticon {
+  font-size: 72px;
+  color: var(--app-accent);
 }
-.personal-counts span {
+.workspace-quiet h2 {
+  font-size: 18px;
+  margin: 24px 0 10px;
+}
+.workspace-quiet p {
+  color: var(--app-secondary);
+  width: 180px;
   font-size: 12px;
-  color: #947c6d;
+}
+.workspace-quiet-orbit-slot {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + var(--hub-nudge-y, 0px));
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.personal-workspace-panel {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 250;
+  width: min(360px, var(--workspace-panel-width, 360px), calc(100vw - 48px));
+  max-height: min(520px, calc(100dvh - 48px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 24%, transparent);
+  border-radius: 14px;
+  background:
+    linear-gradient(145deg, #8aafe910, transparent 48%),
+    color-mix(in srgb, var(--app-bg) 72%, transparent);
+  backdrop-filter: blur(16px) saturate(112%);
+  -webkit-backdrop-filter: blur(16px) saturate(112%);
+  color: var(--app-text);
+  font-size: 12px;
+  box-shadow:
+    0 14px 40px color-mix(in srgb, var(--app-shadow) 48%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--app-text) 6%, transparent);
+}
+.personal-workspace-panel[hidden] {
+  display: none;
+}
+.personal-workspace-panel[data-panel-presence="entering"] {
+  animation: workspace-panel-reveal 340ms ease-out both;
+}
+.personal-workspace-panel[data-panel-presence="leaving"] {
+  pointer-events: none;
+  animation: workspace-panel-conceal 340ms ease-in both;
+}
+.personal-workspace-panel::before,
+.personal-workspace-panel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0;
+  border-radius: inherit;
+}
+.personal-workspace-panel::before {
+  background:
+    radial-gradient(ellipse at 16% 75%, #8dc7ff30, transparent 48%),
+    radial-gradient(ellipse at 86% 24%, #b4d9ff32, transparent 48%);
+}
+.personal-workspace-panel::after {
+  background:
+    radial-gradient(circle at 10% 70%, #d7edff 0 1px, transparent 2.5px),
+    radial-gradient(circle at 24% 30%, #9bc9ff 0 1px, transparent 2px),
+    radial-gradient(circle at 40% 86%, #cde8ff 0 1px, transparent 2px),
+    radial-gradient(circle at 62% 18%, #d7edff 0 1px, transparent 2.5px),
+    radial-gradient(circle at 82% 60%, #9bc9ff 0 1px, transparent 2px),
+    radial-gradient(circle at 92% 34%, #d7edff 0 1px, transparent 2px);
+}
+.personal-workspace-panel[data-panel-presence="entering"]::before,
+.personal-workspace-panel[data-panel-presence="entering"]::after {
+  animation: workspace-panel-nebula 340ms ease-out both;
+}
+.personal-workspace-panel[data-panel-presence="leaving"]::before,
+.personal-workspace-panel[data-panel-presence="leaving"]::after {
+  animation: workspace-panel-nebula 340ms ease-in reverse both;
+}
+@keyframes workspace-panel-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes workspace-panel-conceal {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes workspace-panel-nebula {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+  36% {
+    opacity: 0.8;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-8px) scale(1.04);
+  }
+}
+.workspace-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 14px;
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--app-border) 55%, transparent);
+  background: transparent;
+  flex: 0 0 auto;
+}
+.workspace-panel-handle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--app-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.workspace-panel-handle:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+  border-radius: 5px;
+}
+.personal-workspace-panel[data-dragging] .workspace-panel-handle {
+  cursor: grabbing;
+}
+.personal-workspace-panel[data-dragging] {
+  will-change: transform;
+}
+.workspace-panel-body {
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px;
+  min-height: 0;
+}
+.personal-workspace-panel > .workspace-panel-footer {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border-top: 1px solid color-mix(in srgb, var(--app-border) 55%, transparent);
+  background: transparent;
+}
+.personal-workspace-panel section[hidden] {
+  display: none;
+}
+.personal-workspace-panel .ant-card,
+.personal-workspace-panel .workspace-panel {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.personal-workspace-panel .ant-card-head {
+  border: 0;
+  min-height: 0;
+  padding: 0;
+  margin-bottom: 10px;
+}
+.personal-workspace-panel .ant-card-head-title,
+.personal-workspace-panel .workspace-panel-heading h2 {
+  display: none;
+}
+.personal-workspace-panel .workspace-panel-heading {
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+.personal-workspace-panel .personal-schedule,
+.personal-workspace-panel .ant-card-body {
+  padding: 0;
+}
+.personal-workspace-panel .personal-schedule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+}
+.personal-workspace-panel .personal-schedule > .workspace-panel-heading {
+  grid-column: 2;
+  grid-row: 1;
+  margin: 0 0 10px;
+}
+.personal-workspace-panel .schedule-month {
+  grid-column: 1;
+  grid-row: 1;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+.personal-workspace-panel .schedule-month > div {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+.personal-workspace-panel .schedule-month .ant-btn,
+.personal-workspace-panel .workspace-panel-heading .ant-btn,
+.personal-workspace-panel .schedule-day-heading .ant-btn {
+  min-width: 30px;
+  height: 30px;
+  font-size: 12px;
+}
+.personal-workspace-panel
+  .personal-schedule
+  > :is(
+    .schedule-weekdays,
+    .schedule-days,
+    .schedule-day-heading,
+    .schedule-agenda,
+    .schedule-timezone
+  ) {
+  grid-column: 1 / -1;
+}
+.personal-workspace-panel .schedule-weekdays {
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.personal-workspace-panel .schedule-days {
+  gap: 3px;
+}
+.personal-workspace-panel .schedule-days button {
+  min-height: 32px;
+  padding: 5px 0;
+  border-radius: 7px;
+}
+.personal-workspace-panel .schedule-day-heading {
+  margin-top: 10px;
+  padding-top: 10px;
+}
+.personal-workspace-panel .schedule-agenda {
+  max-height: 144px;
+  margin-top: 6px;
+}
+.personal-workspace-panel .schedule-empty {
+  padding: 4px 0;
+}
+.personal-workspace-panel .schedule-event {
+  gap: 10px;
+  margin-bottom: 6px;
+  padding: 9px 10px;
+}
+.personal-workspace-panel .schedule-event > span:last-child {
+  padding-left: 9px;
+}
+.personal-workspace-panel .schedule-timezone {
+  margin-top: 8px;
+}
+.personal-workspace-panel
+  :is(
+    .schedule-event small,
+    .schedule-day-heading small,
+    .schedule-timezone,
+    .personal-content-item p,
+    .personal-content-footer small,
+    .personal-content .ant-tabs-extra-content a,
+    .personal-todo-count,
+    .personal-todo .ant-tag
+  ) {
+  font-size: 12px;
+}
+.workspace-panel-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 12px;
+}
+.workspace-panel-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+.workspace-panel-footer > .ant-btn {
+  flex: 0 0 auto;
+}
+.workspace-panel-footer > span {
+  color: var(--app-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.personal-workspace-panel .ant-input-textarea-show-count {
+  margin-bottom: 18px;
+}
+.personal-workspace-panel small.secondary,
+.personal-workspace-panel p.secondary {
+  font-size: 12px;
+  line-height: 1.6;
+}
+.personal-tools-panel {
+  margin-top: 0;
+}
+.personal-tools-panel .workspace-panel-toolbar .ant-btn {
+  font-size: 12px;
+  color: var(--app-secondary);
 }
 .personal-tools {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 10px;
 }
 .personal-tool {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 18px;
-  border: 1px solid #eee0d4;
-  border-radius: 9px;
-  color: #35251f;
-  transition: background 0.15s;
-}
-.personal-tool:hover {
-  background: #fff8ef;
-}
-.personal-tool-group {
-  color: #d3540b;
-  background: #fff0df;
+  gap: 10px;
+  min-width: 0;
+  min-height: 46px;
+  padding: 8px;
   border-radius: 8px;
-  padding: 12px 8px;
-  flex-shrink: 0;
-  font-size: 12px;
+  color: var(--app-text);
+  background: transparent;
+  text-decoration: none;
+  transition:
+    background 0.18s,
+    color 0.18s;
+}
+.personal-tool:hover,
+.personal-tool:focus-visible {
+  background: var(--app-muted);
+  color: var(--app-text);
+  text-decoration: none;
+}
+.personal-tool:focus-visible {
+  outline: 2px solid var(--app-accent-border);
+  outline-offset: 3px;
+}
+.personal-tool-icon {
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--app-accent) 7%, transparent);
+  border-radius: 7px;
+  color: var(--app-accent);
+  font-size: 15px;
 }
 .personal-tool strong {
-  font-size: 16px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 500;
 }
-.personal-tool p {
-  font-size: 12px;
-}
-.personal-tool > .anticon {
+.personal-tool-arrow {
+  flex: 0 0 auto;
   margin-left: auto;
-  color: #b39989;
-}
-.personal-lower {
-  display: grid;
-  grid-template-columns: 1.4fr 1fr;
-  gap: 16px;
-  margin-top: 16px;
-  align-items: start;
+  color: var(--app-secondary);
+  opacity: 0.6;
+  font-size: 11px;
 }
 .personal-content {
-  margin-top: 16px;
+  margin-top: 0;
 }
 .personal-content-cards {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
 }
 .personal-content-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border: 1px solid #eee0d4;
-  border-radius: 8px;
-  padding: 16px;
+  border: 0;
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--app-border) 65%, transparent);
+  padding: 14px 0;
+  background: transparent;
 }
 .personal-content-item p {
-  font-size: 12px;
-  color: #947c6d;
+  font-size: 11px;
+  color: var(--app-secondary);
   margin: 8px 0 0;
 }
 .personal-content-item a {
   overflow-wrap: anywhere;
+}
+.personal-content-item > div {
+  min-width: 0;
 }
 .personal-content-list {
   display: grid;
@@ -109,31 +596,51 @@
 }
 .personal-content-footer {
   display: flex;
-  justify-content: space-between;
-  gap: 14px;
-  align-items: center;
+  flex-direction: column;
+  gap: 12px;
+  align-items: stretch;
   margin-top: 16px;
 }
 .personal-content-footer small {
-  color: #947c6d;
+  color: var(--app-secondary);
+  font-size: 11px;
 }
-@media (max-width: 900px) {
-  .personal-content-cards {
-    grid-template-columns: 1fr;
-  }
-  .personal-content-footer {
-    flex-wrap: wrap;
-  }
+.personal-content .ant-tabs {
+  margin-top: 0;
+}
+.personal-content-footer > .ant-space {
+  justify-content: flex-end;
+}
+.personal-content .ant-tabs-extra-content a {
+  font-size: 11px;
+}
+.personal-workspace-panel .personal-content .ant-tabs-nav {
+  flex-wrap: wrap;
+}
+.personal-workspace-panel .personal-content .ant-tabs-extra-content {
+  margin-bottom: 8px;
+}
+.personal-todo-count {
+  color: var(--app-secondary);
+  font-size: 10px;
+}
+.personal-todo-count em {
+  color: var(--app-accent);
+  font-style: normal;
 }
 .personal-todo-add {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
+.personal-todo-add > .ant-input:first-child {
+  flex-basis: 100%;
+}
 .personal-todo-add input[type="date"] {
-  max-width: 150px;
+  max-width: 153px;
 }
 .personal-todos {
-  max-height: 390px;
+  max-height: 290px;
   overflow: auto;
   margin: 12px 0;
 }
@@ -142,15 +649,34 @@
   align-items: center;
   gap: 6px;
   padding: 10px 0;
-  border-bottom: 1px solid #f0e8e1;
+  border-bottom: 1px solid var(--app-border);
 }
 .personal-todo .ant-checkbox-wrapper {
   flex: 1;
   overflow-wrap: anywhere;
+  font-size: 12px;
 }
 .personal-todo.done .ant-checkbox-label {
   text-decoration: line-through;
-  color: #a08f84;
+  color: var(--app-secondary);
+}
+.personal-todo .ant-tag {
+  font-size: 10px;
+  margin-inline-end: 0;
+}
+.personal-todo .ant-btn {
+  padding: 2px;
+  width: 24px;
+  min-width: 24px;
+}
+.personal-lower small.secondary,
+.personal-lower p.secondary {
+  color: var(--app-secondary);
+  font-size: 10px;
+  line-height: 1.8;
+}
+.personal-lower .ant-input-textarea-show-count {
+  margin-bottom: 18px;
 }
 .personal-tool-options {
   display: grid;
@@ -167,29 +693,92 @@
   align-items: center;
   justify-content: space-between;
   padding: 8px;
-  border-bottom: 1px solid #f0e8e1;
+  border-bottom: 1px solid var(--app-border);
 }
-@media (max-width: 1150px) {
-  .personal-tools {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .personal-lower {
-    grid-template-columns: 1fr;
-  }
-}
-@media (max-width: 700px) {
-  .personal-tools {
-    grid-template-columns: 1fr;
-  }
+
+@media (max-width: 767px) {
   .personal-welcome {
-    flex-direction: column;
-    align-items: start;
-    padding: 18px;
+    min-height: 20px;
   }
-  .personal-todo-add {
+  .personal-workspace-body {
+    gap: 14px;
+  }
+  .personal-workspace .workspace-ai-core-stage {
+    min-height: 0;
+  }
+  .workspace-dock-item {
+    gap: 5px;
+    padding: 5px;
+  }
+  .workspace-dock-orbit,
+  .workspace-dock-face {
+    animation: none;
+  }
+  .workspace-dock-face {
+    gap: 5px;
+  }
+  .workspace-dock-item strong {
+    font-size: 10px;
+  }
+  .workspace-dock-icon {
+    font-size: 18px;
+  }
+  .personal-workspace-panel {
+    width: min(var(--workspace-panel-width, 360px), calc(100vw - 24px));
+    max-height: calc(100dvh - 24px);
+    border-radius: 14px;
+  }
+  .workspace-panel-body {
+    padding: 12px;
+  }
+  .workspace-panel-handle {
+    min-height: 36px;
+  }
+  .workspace-panel-header > .ant-btn,
+  .workspace-panel-footer > .ant-btn {
+    min-height: 36px;
+  }
+  .personal-workspace-panel .schedule-days button {
+    min-height: 38px;
+  }
+  .personal-workspace-panel .schedule-month .ant-btn,
+  .personal-workspace-panel .workspace-panel-heading .ant-btn,
+  .personal-workspace-panel .schedule-day-heading .ant-btn {
+    min-width: 32px;
+    height: 32px;
+  }
+  .personal-tools,
+  .personal-content-cards {
+    grid-template-columns: 1fr;
+  }
+  .personal-tool {
+    padding: 8px;
+  }
+  .personal-content .ant-tabs-nav {
     flex-wrap: wrap;
   }
-  .personal-todo-add > .ant-input:first-child {
+  .personal-content .ant-tabs-extra-content {
     width: 100%;
+    margin-bottom: 10px;
+  }
+  .personal-content .ant-segmented {
+    font-size: 12px;
+  }
+  .personal-content-footer {
+    flex-wrap: wrap;
+  }
+  .workspace-quiet {
+    min-height: 360px;
+  }
+  .workspace-quiet > .anticon {
+    font-size: 42px;
+  }
+  .workspace-quiet h2 {
+    max-width: 140px;
+    font-size: 16px;
+    margin-top: 12px;
+  }
+  .workspace-quiet p {
+    max-width: 140px;
   }
 }

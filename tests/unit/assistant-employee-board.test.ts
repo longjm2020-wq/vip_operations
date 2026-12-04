@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+import {
+  boardColumnOf,
+  filterEmployeeBoardTasks,
+  groupTasksByBoardColumn,
+  summarizeEmployeeBoard,
+  taskProgressPercent,
+} from "../../apps/web/src/assistant-employee-board-model.js";
+import type { EmployeeTask } from "../../packages/contracts/src/assistant-employees.js";
+
+function makeTask(overrides: Partial<EmployeeTask> = {}): EmployeeTask {
+  return {
+    id: "task-1",
+    goal: "整理今日经营复盘",
+    status: "RUNNING",
+    stage: "正在汇总明细",
+    plan: "",
+    steps: [],
+    artifacts: [],
+    summary: "",
+    error: "",
+    createdAt: "2026-11-29T10:00:00.000Z",
+    updatedAt: "2026-11-29T10:05:00.000Z",
+    members: [],
+    origin: "dispatch",
+    employeeIds: ["emp-1"],
+    paused: false,
+    modelCalls: 2,
+    maxModelCalls: 40,
+    attachments: [],
+    profiles: [
+      { id: "emp-1", version: 1, profile: { name: "修图师", kind: "image" } },
+    ],
+    ...overrides,
+  };
+}
+
+describe("assistant-employee-board-model", () => {
+  it("classifies tasks across 4 Kanban lanes and summarizes KPIs accurately", () => {
+    const tasks = [
+      makeTask({ id: "t-q", status: "QUEUED" }),
+      makeTask({ id: "t-p", status: "PLANNING" }),
+      makeTask({ id: "t-r", status: "RUNNING", origin: "direct", employeeId: "emp-2", employeeIds: ["emp-2"] }),
+      makeTask({ id: "t-n", status: "RUNNING", inputRequestId: "req-1" }),
+      makeTask({ id: "t-d", status: "DONE", stepCount: 3, completedSteps: 3 }),
+      makeTask({ id: "t-f", status: "FAILED" }),
+    ];
+
+    expect(boardColumnOf(tasks[0])).toBe("queued");
+    expect(boardColumnOf(tasks[1])).toBe("queued");
+    expect(boardColumnOf(tasks[2])).toBe("running");
+    expect(boardColumnOf(tasks[3])).toBe("needs_user");
+    expect(boardColumnOf(tasks[4])).toBe("done");
+    expect(boardColumnOf(tasks[5])).toBe("done");
+
+    expect(summarizeEmployeeBoard(tasks)).toEqual({
+      total: 6,
+      running: 2,
+      queued: 1,
+      needsUser: 1,
+      done: 1,
+      failed: 1,
+    });
+
+    const lanes = groupTasksByBoardColumn(tasks);
+    expect(lanes.map((l) => l.key)).toEqual([
+      "queued",
+      "running",
+      "needs_user",
+      "done",
+    ]);
+    expect(lanes[0].items).toHaveLength(2);
+    expect(lanes[3].items).toHaveLength(2);
+  });
+
+  it("filters by origin, employee, status bucket, and search keyword", () => {
+    const t1 = makeTask({
+      id: "1",
+      goal: "主图精修与白底处理",
+      origin: "dispatch",
+      employeeIds: ["emp-1"],
+    });
+    const t2 = makeTask({
+      id: "2",
+      goal: "拍摄爆款短视频分镜",
+      origin: "direct",
+      employeeId: "emp-2",
+      employeeIds: ["emp-2"],
+      profiles: [
+        { id: "emp-2", version: 1, profile: { name: "视频师", kind: "video" } },
+      ],
+      status: "DONE",
+    });
+
+    expect(
+      filterEmployeeBoardTasks([t1, t2], {
+        search: "",
+        origin: "direct",
+      }).map((t) => t.id),
+    ).toEqual(["2"]);
+
+    expect(
+      filterEmployeeBoardTasks([t1, t2], {
+        search: "短视频",
+        origin: "all",
+        employeeId: "emp-2",
+        statusBucket: "done",
+      }).map((t) => t.id),
+    ).toEqual(["2"]);
+
+    expect(
+      filterEmployeeBoardTasks([t1, t2], {
+        search: "修图师",
+        origin: "all",
+      }).map((t) => t.id),
+    ).toEqual(["1"]);
+  });
+
+  it("computes progress percentages from steps or status fallbacks", () => {
+    expect(taskProgressPercent(makeTask({ status: "DONE" }))).toBe(100);
+    expect(
+      taskProgressPercent(
+        makeTask({ status: "RUNNING", stepCount: 4, completedSteps: 2 }),
+      ),
+    ).toBe(50);
+    expect(taskProgressPercent(makeTask({ status: "QUEUED" }))).toBe(8);
+  });
+});

@@ -13,6 +13,9 @@ export function WorkspaceMenuIcon({
 }) {
   let shape;
   switch (workspace) {
+    case "/aigc":
+      shape = <path d="m13.5 2-9 12h6L9.5 22l10-13h-6l0-7Z" />;
+      break;
     case "/operations":
       shape = selected ? (
         <path
@@ -26,13 +29,13 @@ export function WorkspaceMenuIcon({
         </>
       );
       break;
-    case "/erp":
+    case "/project-management":
       shape = (
         <>
-          <rect x="3" y="3" width="7" height="7" rx="1" />
-          <rect x="14" y="3" width="7" height="7" rx="1" />
-          <rect x="3" y="14" width="7" height="7" rx="1" />
-          <rect x="14" y="14" width="7" height="7" rx="1" />
+          <path fill="none" stroke="currentColor" d="M12 8v4M5 16v-4h14v4" />
+          <rect x="9" y="2" width="6" height="6" rx="1" />
+          <rect x="2" y="16" width="6" height="6" rx="1" />
+          <rect x="16" y="16" width="6" height="6" rx="1" />
         </>
       );
       break;

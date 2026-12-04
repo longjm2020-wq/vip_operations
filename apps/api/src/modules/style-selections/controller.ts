@@ -15,8 +15,11 @@ import { SelectionRealtime } from "./realtime.js";
 import { searchSelectionImages } from "./image-search.js";
 import { submitSelectionImageFeedback } from "./image-search-feedback.js";
 import { applyTitles, generateTitles, titleAIStatus } from "./title-ai.js";
+import { applyStandards, generateStandards, standardsAIStatus } from "./standards-ai.js";
 import { applyFixedOrder, previewFixedOrder } from "./fixed-order.js";
 import { deleteHistoryRows, restoreHistoryRows } from "./history-rows.js";
+import { createClipboardImages, readClipboardImage } from "./clipboard.js";
+import { queryOperatingDecisions, operatingDecisionDetail, saveOperatingDecision } from "./operating-decisions.js";
 
 const paramId = (value: string) => parse(id, value);
 const transferContext = (request:AuthRequest) => ({...context(request),actor:request.originalActor || request.actor});
@@ -30,13 +33,34 @@ class ProductArchiveTableController {
 @UseInterceptors(SelectionWorkspaceInterceptor)
 class StyleSelectionsController {
   constructor(@Inject(SelectionRealtime) private realtime: SelectionRealtime) {}
+  @Permission("selection.read") @Post("operating-decisions/query") operatingDecisions(@Req() request: AuthRequest, @Body() body: unknown) { return queryOperatingDecisions(context(request), body); }
+  @Permission("selection.read") @Get(":id/operating-decision") operatingDecision(@Req() request: AuthRequest, @Param("id") value: string) { return operatingDecisionDetail(context(request), paramId(value)); }
+  @Permission("selection.manage") @Post(":id/operating-decision") saveOperatingDecision(@Req() request: AuthRequest, @Param("id") value: string, @Body() body: unknown) { return saveOperatingDecision(context(request), paramId(value), body); }
+  @Permission("selection.read") @Post("clipboard-images") clipboardImages(@Req() request: AuthRequest, @Body() body: unknown) {
+    return createClipboardImages(context(request), request.cookies?.session, body);
+  }
   @Permission("selection.manage") @Post("history/delete-rows") deleteHistoryRows(@Req() request:AuthRequest,@Body() body:unknown) { return deleteHistoryRows(context(request),body); }
   @Permission("selection.manage") @Post("history/restore-rows") restoreHistoryRows(@Req() request:AuthRequest,@Body() body:unknown) { return restoreHistoryRows(context(request),body); }
   @Permission("selection.manage") @Post("fixed-order/preview") fixedOrderPreview(@Req() request:AuthRequest,@Body() body:unknown) { return previewFixedOrder(context(request),body); }
   @Permission("selection.manage") @Post("fixed-order/apply") fixedOrderApply(@Req() request:AuthRequest,@Body() body:unknown) { return applyFixedOrder(context(request),body); }
   @Permission("selection.manage") @Get("ai-titles/status") titleAIStatus(@Req() request:AuthRequest) { return titleAIStatus(context(request)); }
-  @Permission("selection.manage") @Post("ai-titles/generate") generateTitles(@Req() request:AuthRequest,@Body() body:unknown) { return generateTitles(context(request),body); }
+  @Permission("selection.manage") @Post("ai-titles/generate") async generateTitles(@Req() request:AuthRequest,@Body() body:unknown,@Res({ passthrough: true }) response:Response) {
+    const abort = new AbortController();
+    const onClose = () => { if (!response.writableEnded) abort.abort(); };
+    response.on("close", onClose);
+    try { return await generateTitles(context(request), body, abort.signal); }
+    finally { response.off("close", onClose); }
+  }
   @Permission("selection.manage") @Post("ai-titles/apply") applyTitles(@Req() request:AuthRequest,@Body() body:unknown) { return applyTitles(context(request),body); }
+  @Permission("selection.manage") @Get("ai-standards/status") standardsAIStatus(@Req() request:AuthRequest) { return standardsAIStatus(context(request)); }
+  @Permission("selection.manage") @Post("ai-standards/generate") async generateStandards(@Req() request:AuthRequest,@Body() body:unknown,@Res({ passthrough: true }) response:Response) {
+    const abort = new AbortController();
+    const onClose = () => { if (!response.writableEnded) abort.abort(); };
+    response.on("close", onClose);
+    try { return await generateStandards(context(request), body, abort.signal); }
+    finally { response.off("close", onClose); }
+  }
+  @Permission("selection.manage") @Post("ai-standards/apply") applyStandards(@Req() request:AuthRequest,@Body() body:unknown) { return applyStandards(context(request),body); }
   @Permission("selection.read") @Get("events") events(@Req() request:AuthRequest,@Res() response:Response) { return this.realtime.open(request,response); }
   @Permission("selection.manage") @Get("migration/targets") migrationTargets(@Req() request:AuthRequest) { return migration.targets(transferContext(request)); }
   @Permission("selection.manage") @Post("migration/preview") migrationPreview(@Req() request:AuthRequest,@Body() body:unknown) { return migration.preview(transferContext(request),body); }
@@ -158,5 +182,15 @@ class PublicSelectionCollectionController {
   }
 }
 
-@Module({ providers: [SelectionWorkspaceInterceptor, SelectionRealtime], controllers: [ProjectTablesController, ProductArchiveTableController, StyleSelectionsController, SelectionCollectionsController, PublicSelectionCollectionController] })
+@Controller("api/v1/selection-clipboard")
+class SelectionClipboardController {
+  @Public() @Get(":token/:index.jpg") async image(@Param("token") token: string, @Param("index") index: string, @Req() request: AuthRequest, @Res() response: Response) {
+    response.setHeader("Cache-Control", "private, no-store");
+    response.setHeader("Referrer-Policy", "no-referrer");
+    const image = await readClipboardImage(token, index, request.requestId);
+    response.type("image/jpeg").send(image);
+  }
+}
+
+@Module({ providers: [SelectionWorkspaceInterceptor, SelectionRealtime], controllers: [ProjectTablesController, ProductArchiveTableController, StyleSelectionsController, SelectionCollectionsController, PublicSelectionCollectionController, SelectionClipboardController] })
 export class StyleSelectionsModule {}

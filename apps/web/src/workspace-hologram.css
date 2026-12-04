@@ -1,0 +1,257 @@
+.workspace-hologram {
+  --hologram-pitch: 0deg;
+  --hologram-yaw: 0deg;
+  --hologram-zoom: 1;
+  position: absolute;
+  z-index: 8;
+  top: 60px;
+  left: 50%;
+  width: min(1440px, 78%);
+  transform: translateX(-50%);
+  color: var(--app-text);
+  cursor: default;
+  isolation: isolate;
+}
+.workspace-hologram[data-hologram-presence="entering"] {
+  animation: workspace-hologram-reveal 520ms ease-out both;
+}
+.workspace-hologram[data-hologram-presence="leaving"] {
+  animation: workspace-scene-conceal 520ms ease-in both;
+  pointer-events: none;
+}
+.workspace-hologram-header,
+.workspace-hologram-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.workspace-hologram-header {
+  padding: 4px 0 8px;
+}
+.workspace-hologram-grip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--app-text);
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.workspace-hologram-grip:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
+}
+.workspace-hologram[data-dragging="true"] .workspace-hologram-grip {
+  cursor: grabbing;
+}
+.workspace-hologram-name {
+  min-width: 0;
+  flex: 1;
+  text-align: right;
+  font-size: 11px;
+  color: var(--app-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-hologram-stage {
+  perspective: 1100px;
+  padding: 0;
+}
+.workspace-hologram-plane {
+  position: relative;
+  transform-style: preserve-3d;
+  transform: rotateX(var(--hologram-pitch)) rotateY(var(--hologram-yaw));
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.workspace-hologram-media {
+  height: var(--hologram-media-height, max(180px, calc(100dvh - 320px)));
+  overflow: auto;
+  display: block;
+  overscroll-behavior: contain;
+}
+.workspace-hologram-media > img,
+.workspace-hologram-media > video {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.workspace-hologram-media > img {
+  max-width: none;
+  max-height: none;
+  width: calc(100% * var(--hologram-zoom));
+  height: calc(100% * var(--hologram-zoom));
+  margin: auto;
+}
+.workspace-hologram-media > video {
+  background: transparent;
+}
+.workspace-hologram-empty {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 28px 16px;
+  color: var(--app-secondary);
+  font-size: 12px;
+}
+.workspace-hologram-empty > .anticon {
+  font-size: 28px;
+  color: var(--app-accent);
+}
+.workspace-hologram-empty > p {
+  color: var(--app-text);
+  margin: 20px 0 8px;
+}
+.workspace-hologram-controls {
+  padding: 6px 0;
+}
+.workspace-hologram-spacer {
+  flex: 1;
+}
+.workspace-hologram-controls output {
+  min-width: 38px;
+  text-align: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--app-secondary);
+}
+.workspace-hologram-error {
+  margin-bottom: 10px;
+}
+.personal-workspace[data-world-mode]:has(> .workspace-hologram) {
+  min-height: max(
+    calc(100dvh - var(--workspace-topbar-height, 48px)),
+    var(--hologram-reserved-height, 0px)
+  );
+}
+@media (max-width: 700px) {
+  .workspace-hologram {
+    top: 100px;
+    width: calc(100% - 32px);
+  }
+  .workspace-hologram-stage {
+    padding: 0;
+  }
+  .workspace-hologram-header {
+    gap: 4px;
+  }
+  .workspace-hologram-grip {
+    font-size: 12px;
+    padding-inline: 3px;
+  }
+  .workspace-hologram-controls {
+    gap: 3px;
+  }
+}
+
+/* The scene remains mounted so layout, drafts and orbit positions survive. */
+.personal-workspace[data-scene-presence="entering"]
+  :is(.workspace-ai-core-stage, .workspace-quiet) {
+  animation: workspace-scene-conceal 520ms ease-out both;
+}
+.personal-workspace[data-scene-presence="open"]
+  :is(.workspace-ai-core-stage, .workspace-quiet) {
+  visibility: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+.personal-workspace[data-scene-presence="leaving"]
+  :is(.workspace-ai-core-stage, .workspace-quiet) {
+  animation: workspace-hologram-reveal 520ms ease-out both;
+}
+.workspace-scene-nebula {
+  position: absolute;
+  z-index: 9;
+  inset: 60px 10% 190px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+}
+.workspace-scene-nebula::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 40% 48%, #6b96ff22, transparent 35%),
+    radial-gradient(ellipse at 62% 55%, #7bc8ff18, transparent 38%),
+    radial-gradient(ellipse at 48% 38%, #bdcaff16, transparent 30%);
+}
+.workspace-scene-nebula i {
+  position: absolute;
+  left: var(--star-x);
+  top: var(--star-y);
+  width: var(--star-size);
+  height: var(--star-size);
+  background: #b5d5ff;
+  border-radius: 50%;
+  box-shadow: 0 0 10px #91b9ff66;
+}
+.personal-workspace:is(
+    [data-scene-presence="entering"],
+    [data-scene-presence="leaving"]
+  )
+  .workspace-scene-nebula {
+  visibility: visible;
+  animation: workspace-nebula-pulse 520ms ease-out both;
+}
+.personal-workspace[data-scene-presence="entering"] .workspace-scene-nebula i {
+  animation: workspace-stars-disperse 520ms ease-out both;
+}
+.personal-workspace[data-scene-presence="leaving"] .workspace-scene-nebula i {
+  animation: workspace-stars-disperse 520ms ease-in reverse both;
+}
+@keyframes workspace-scene-conceal {
+  0% {
+    opacity: 1;
+    filter: blur(0);
+  }
+  50%,
+  100% {
+    opacity: 0;
+    filter: blur(5px);
+  }
+}
+@keyframes workspace-hologram-reveal {
+  0%,
+  50% {
+    opacity: 0;
+    filter: blur(5px);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+  }
+}
+@keyframes workspace-nebula-pulse {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  36% {
+    opacity: 0.8;
+  }
+}
+@keyframes workspace-stars-disperse {
+  from {
+    transform: translate(0, 0) scale(0.6);
+  }
+  to {
+    transform: translate(var(--star-dx), var(--star-dy)) scale(1.15);
+  }
+}

@@ -1,0 +1,711 @@
+/* The camera moves only the world objects; work cards and the composer stay still. */
+.workspace.workspace-future:has(.personal-workspace[data-world-mode]) {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+.workspace-future:has(.personal-workspace[data-world-mode]) > .ant-layout {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  overflow: hidden;
+}
+.workspace-future .content:has(> .personal-workspace[data-world-mode]) {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  background: var(--app-bg);
+}
+.personal-workspace[data-world-mode] {
+  --world-pitch: 0deg;
+  --world-yaw: 0deg;
+  --world-pan-x: 0px;
+  --world-pan-y: 0px;
+  --world-zoom: 1;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 18px 30px 24px;
+  overflow: clip;
+  cursor: grab;
+  background: radial-gradient(
+    ellipse at 50% 36%,
+    color-mix(in srgb, var(--app-accent) 5%, transparent),
+    transparent 62%
+  );
+}
+.personal-workspace[data-world-mode]::before {
+  content: none;
+}
+.personal-workspace[data-world-mode]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 9%, transparent);
+  border-radius: 16px;
+  box-shadow: inset 0 0 70px
+    color-mix(in srgb, var(--app-accent) 3%, transparent);
+  background:
+    radial-gradient(
+      ellipse at 0 0,
+      color-mix(in srgb, var(--app-accent) 10%, transparent),
+      transparent 32%
+    ),
+    radial-gradient(
+      ellipse at 100% 100%,
+      color-mix(in srgb, var(--app-accent) 7%, transparent),
+      transparent 32%
+    );
+}
+.personal-workspace[data-world-mode]:focus-visible {
+  outline: 1px solid var(--app-accent-border);
+  outline-offset: -2px;
+}
+.workspace-world-backdrop,
+.workspace-image-reveal {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.workspace-image-reveal {
+  border-radius: 16px;
+}
+.personal-workspace[data-world-mode] .personal-welcome {
+  position: relative;
+  z-index: 5;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 34px;
+  cursor: default;
+}
+/* Captions stay in screen space, independent of the world camera and robot. */
+.workspace-voice-slot {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: min(980px, calc(100% - 510px));
+  transform: translateX(-50%);
+  pointer-events: auto;
+}
+.workspace-voice-slot:empty {
+  display: none;
+}
+.personal-workspace[data-world-mode] .workspace-ai {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  padding: 0;
+  background: none;
+  isolation: auto;
+}
+.personal-workspace[data-world-mode] .workspace-ai-start {
+  z-index: auto;
+  flex: 1;
+  min-height: 0;
+}
+.personal-workspace[data-world-mode] .personal-workspace-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.personal-workspace[data-world-mode] .personal-workspace-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.personal-workspace[data-world-mode] .workspace-ai-core-stage,
+.personal-workspace[data-world-mode] .workspace-quiet {
+  flex: 1;
+  min-height: 0;
+  margin: 0 0 14px;
+  touch-action: none;
+}
+.workspace-world-camera {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  perspective: 1000px;
+  perspective-origin: 50% 50%;
+  transform-style: preserve-3d;
+  pointer-events: none;
+}
+.workspace-world-plane {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  transform-origin: 50% 50%;
+  transform-style: preserve-3d;
+  transform: translate3d(var(--world-pan-x), var(--world-pan-y), 0)
+    rotateX(var(--world-pitch)) rotateY(var(--world-yaw))
+    scale(var(--world-zoom));
+  pointer-events: none;
+}
+.workspace-world-plane > .workspace-ai-core {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + var(--hub-nudge-y, 0px));
+  /* Billboard the nest, rings and docked mascot so they stay flat-facing. */
+  transform: translate(-50%, -50%) rotateY(calc(-1 * var(--world-yaw)))
+    rotateX(calc(-1 * var(--world-pitch)));
+  transform-style: preserve-3d;
+  /* Its transparent corners must not intercept the smaller orbit controls. */
+  pointer-events: none;
+}
+.workspace-nest-handle {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--app-accent);
+  pointer-events: none;
+  touch-action: none;
+  cursor: ew-resize;
+}
+.workspace-nest-handle svg {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.workspace-nest-handle circle {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 24;
+  pointer-events: stroke;
+}
+.workspace-nest-handle:focus-visible {
+  outline: none;
+}
+.workspace-nest-handle:is(:focus-visible, [data-ready="true"]) circle {
+  stroke: color-mix(in srgb, var(--app-accent) 24%, transparent);
+}
+.workspace-branch-lines {
+  display: none;
+}
+.personal-workspace[data-nest-dragging="true"] .workspace-dock-orbit,
+.personal-workspace[data-nest-dragging="true"] .workspace-dock-face {
+  animation-play-state: paused;
+}
+/* The same nest and functional nodes unfold without replacing their DOM or drafts. */
+.personal-workspace[data-workspace-layout="branches"] {
+  --branch-root-x: 20%;
+  --branch-node-x: 49%;
+  --branch-core-size: clamp(160px, 16vw, 230px);
+  --branch-node-size: 76px;
+}
+.personal-workspace[data-workspace-layout="branches"]
+  :is(.workspace-ai-core-stage, .workspace-quiet) {
+  min-height: 520px;
+}
+.personal-workspace[data-workspace-layout="branches"]
+  :is(.workspace-ai-core, .workspace-quiet-center) {
+  position: absolute;
+  left: var(--branch-root-x);
+  top: 50%;
+  width: var(--branch-core-size);
+  margin: 0;
+  transform: translate(-50%, -50%);
+}
+.personal-workspace[data-workspace-layout="branches"]
+  :is(
+    .workspace-ai-orbit-slot,
+    .workspace-quiet-orbit-slot,
+    .workspace-dock,
+    .workspace-dock-orbit
+  ) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: none;
+  animation: none;
+}
+.personal-workspace[data-workspace-layout="branches"] .workspace-dock::before {
+  display: none;
+}
+.personal-workspace[data-workspace-layout="branches"] .workspace-dock-item {
+  left: var(--branch-node-x);
+  top: var(--branch-y);
+  width: var(--branch-node-size);
+  height: var(--branch-node-size);
+  transform: translate(-50%, -50%);
+}
+.personal-workspace[data-workspace-layout="branches"] .workspace-dock-face {
+  animation: none;
+  transform: none;
+}
+.personal-workspace[data-workspace-layout="branches"] .workspace-branch-lines {
+  position: absolute;
+  display: block;
+  left: calc(var(--branch-root-x) + var(--branch-core-size) / 2);
+  top: 0;
+  width: calc(
+    var(--branch-node-x) - var(--branch-root-x) - var(--branch-core-size) / 2 -
+      var(--branch-node-size) / 2
+  );
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+/* SVG strokes stay crisp; no blur filters or per-frame JavaScript are needed. */
+.workspace-flow-line {
+  --flow-duration: 7.6s;
+  --flow-width: 1px;
+  --flow-color: color-mix(in srgb, var(--app-accent) 42%, #c5edff);
+  pointer-events: none;
+}
+.workspace-flow-line path {
+  fill: none;
+  stroke-width: var(--flow-width);
+  stroke-linecap: butt;
+}
+.workspace-flow-track {
+  stroke: color-mix(in srgb, var(--app-accent) 18%, transparent);
+}
+.workspace-flow-line[data-active="true"] {
+  --flow-duration: 6.4s;
+  --flow-color: color-mix(in srgb, var(--app-accent) 30%, white);
+}
+.workspace-flow-trail {
+  /* Keep all strokes in the same geometry. Non-scaling-stroke would make the
+     base and pulse differ in width and break normalized dashes when zooming. */
+  stroke: var(--flow-color);
+  animation: workspace-line-flow var(--flow-duration) linear infinite;
+  animation-delay: var(--flow-delay, 0s);
+}
+[data-theme="light"] .workspace-flow-line,
+[data-theme="light"] .workspace-flow-line[data-active="true"] {
+  --flow-color: var(--app-accent);
+}
+@keyframes workspace-line-flow {
+  from {
+    stroke-dashoffset: calc(var(--flow-tail, 0px) + 8px);
+  }
+  to {
+    /* Clear the complete 30-unit tail before restarting. The 1000-unit gap
+       prevents another beam from appearing anywhere on the 100-unit path. */
+    stroke-dashoffset: calc(var(--flow-tail, 0px) - 140px);
+  }
+}
+.personal-workspace:is(
+    [data-world-dragging="true"],
+    [data-nest-dragging="true"]
+  )
+  .workspace-flow-trail {
+  animation-play-state: paused;
+}
+.workspace-branch-panel-link {
+  position: fixed;
+  inset: 0;
+  z-index: 249;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+.workspace-world-plane > .workspace-ai-core {
+  transition:
+    left 360ms ease,
+    width 360ms ease;
+}
+.workspace-dock-item {
+  transition:
+    left 360ms ease,
+    top 360ms ease,
+    transform 360ms ease;
+}
+@media (max-width: 767px) {
+  .personal-workspace[data-workspace-layout="branches"] {
+    --branch-root-x: 22%;
+    --branch-node-x: 72%;
+    --branch-core-size: 136px;
+    --branch-node-size: 64px;
+  }
+  .personal-workspace[data-workspace-layout="branches"]
+    :is(.workspace-ai-core-stage, .workspace-quiet) {
+    min-height: 460px;
+  }
+  .personal-workspace[data-workspace-layout="branches"]
+    .workspace-ai-companion-slot {
+    width: 108px;
+    height: 104px;
+  }
+}
+.workspace-world-plane
+  :is(
+    .workspace-ai-orbit-slot,
+    .workspace-quiet-orbit-slot,
+    .workspace-dock,
+    .workspace-dock-orbit,
+    .workspace-dock-item,
+    .workspace-dock-face
+  ) {
+  transform-style: preserve-3d;
+}
+.workspace-world-plane
+  :is(.workspace-ai-orbit-slot, .workspace-quiet-orbit-slot) {
+  transform: rotateY(calc(-1 * var(--world-yaw)))
+    rotateX(calc(-1 * var(--world-pitch)));
+}
+.workspace-world-plane .workspace-ai-companion-slot {
+  /* Parent core is already billboarded; do not re-apply the camera tilt. */
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+}
+.workspace-world-plane :is(.workspace-ai-summon, .workspace-ai-view-reset) {
+  pointer-events: auto;
+}
+.workspace-world-plane .workspace-ai-summon {
+  transform: translate(-50%, -50%);
+}
+.workspace-world-plane .workspace-dock-item {
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  transform: rotate(var(--orbit-angle)) translateX(var(--orbit-radius))
+    rotate(var(--orbit-counter-angle));
+}
+.workspace-world-plane .workspace-dock-item::before {
+  content: none;
+}
+.workspace-world-plane .workspace-dock-face {
+  width: 100%;
+  height: 100%;
+}
+.workspace-dock-label {
+  --dock-glint: #8ddde9;
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  gap: 7px;
+  padding: 5px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 34%, transparent);
+  border-radius: 50%;
+  background:
+    radial-gradient(
+      ellipse at 28% 12%,
+      color-mix(in srgb, var(--dock-glint) 11%, transparent),
+      transparent 65%
+    ),
+    linear-gradient(
+      155deg,
+      color-mix(in srgb, var(--app-accent) 8%, var(--app-surface)),
+      var(--app-bg)
+    );
+  box-shadow:
+    inset 0 1px 1px color-mix(in srgb, var(--dock-glint) 16%, transparent),
+    inset 0 -8px 18px color-mix(in srgb, var(--app-accent) 5%, transparent),
+    0 5px 18px color-mix(in srgb, var(--app-shadow) 48%, transparent),
+    0 0 24px color-mix(in srgb, var(--app-accent) 10%, transparent);
+  pointer-events: auto;
+  cursor: pointer;
+  transition:
+    border-color 180ms,
+    box-shadow 180ms;
+}
+.workspace-dock-label::before {
+  content: "";
+  position: absolute;
+  inset: -12px;
+  pointer-events: none;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    transparent 48%,
+    color-mix(in srgb, var(--app-accent) 12%, transparent) 62%,
+    transparent 72%
+  );
+  animation: workspace-dock-glow 5s ease-in-out infinite;
+}
+.workspace-dock-halo {
+  position: absolute;
+  inset: -9px;
+  width: calc(100% + 18px);
+  height: calc(100% + 18px);
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+}
+.workspace-dock-halo-track,
+.workspace-dock-halo-inner {
+  stroke: var(--app-accent);
+  stroke-width: 1;
+  opacity: 0.65;
+}
+.workspace-dock-halo-inner {
+  opacity: 0.42;
+}
+.workspace-dock-halo-ticks {
+  stroke: var(--dock-glint);
+  stroke-width: 1;
+  opacity: 0.72;
+}
+.workspace-dock-halo-sweep,
+.workspace-dock-halo-counter {
+  transform-origin: 50px 50px;
+  animation: workspace-dock-ring 24s linear infinite;
+}
+.workspace-dock-halo-counter {
+  animation: workspace-dock-ring 32s linear infinite reverse;
+}
+.workspace-dock-item:nth-child(even) .workspace-dock-halo-sweep {
+  animation-direction: reverse;
+}
+.workspace-dock-item:nth-child(3n) .workspace-dock-halo-sweep {
+  animation-delay: -8s;
+}
+.workspace-dock-halo-arc {
+  stroke: var(--app-accent);
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  opacity: 0.82;
+}
+.workspace-dock-halo-arc-inner {
+  stroke: var(--dock-glint);
+  stroke-width: 1;
+  stroke-linecap: round;
+  opacity: 0.65;
+}
+.workspace-dock-halo-beacon {
+  fill: var(--dock-glint);
+}
+.workspace-dock-halo-beacon-soft {
+  fill: var(--dock-glint);
+  opacity: 0.16;
+}
+.workspace-dock-label > :is(.workspace-dock-icon, strong) {
+  position: relative;
+}
+.workspace-dock-icon {
+  color: color-mix(in srgb, var(--app-accent) 72%, var(--dock-glint));
+  font-size: 22px;
+  line-height: 1;
+}
+.workspace-dock-item strong {
+  font-size: 12px;
+  line-height: 1.35;
+  font-weight: 600;
+  white-space: nowrap;
+  text-shadow: none;
+  letter-spacing: 0;
+}
+.workspace-dock-halo :is(circle, line, path) {
+  vector-effect: non-scaling-stroke;
+}
+/* The invisible projected buttons retain focus, hit testing and panel anchors. */
+.workspace-dock-copy {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.58em;
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+  color: var(--app-text);
+  text-align: center;
+}
+.workspace-dock-copy .workspace-dock-icon {
+  color: color-mix(in srgb, var(--app-accent) 72%, #8ddde9);
+  font-size: 1.833em;
+}
+[data-theme="light"] .workspace-dock-copy .workspace-dock-icon {
+  color: var(--app-accent);
+}
+.workspace-dock-copy strong {
+  font-size: inherit;
+  line-height: 1.35;
+  font-weight: 600;
+  white-space: nowrap;
+  letter-spacing: 0;
+}
+
+.workspace-dock-item:is(:hover, [aria-expanded="true"]) .workspace-dock-label {
+  border-color: color-mix(in srgb, var(--dock-glint) 65%, var(--app-accent));
+  box-shadow:
+    inset 0 0 22px color-mix(in srgb, var(--app-accent) 15%, transparent),
+    0 0 22px color-mix(in srgb, var(--app-accent) 20%, transparent),
+    0 0 40px color-mix(in srgb, var(--dock-glint) 9%, transparent);
+}
+.workspace-dock-item:is(:hover, :focus-visible, [aria-expanded="true"])
+  .workspace-dock-halo-track {
+  opacity: 0.75;
+}
+.workspace-dock-item:focus-visible .workspace-dock-label {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 3px;
+}
+[data-theme="light"] .workspace-dock-label {
+  --dock-glint: #167c9c;
+}
+@keyframes workspace-dock-glow {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+/* These rings are decoration, independent of paused orbital positioning. */
+.personal-workspace[data-world-mode] .assistant-compose {
+  position: relative;
+  z-index: 4;
+  flex: 0 0 auto;
+  margin-top: auto;
+  cursor: default;
+}
+.workspace-world-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--app-surface) 90%, transparent);
+  cursor: default;
+}
+.workspace-world-controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 30px;
+  min-height: 28px;
+  padding: 3px 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--app-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.workspace-world-controls button:is(:hover, [aria-pressed="true"]) {
+  border-color: var(--app-accent-border);
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+}
+.workspace-world-controls button:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: 1px;
+}
+.workspace-world-controls button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.workspace-world-controls output {
+  min-width: 42px;
+  color: var(--app-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.workspace-world-control-divider {
+  align-self: stretch;
+  width: 1px;
+  margin: 5px 3px;
+  background: var(--app-border);
+}
+.workspace-world-plane .workspace-quiet-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: rotateY(calc(-1 * var(--world-yaw)))
+    rotateX(calc(-1 * var(--world-pitch)));
+}
+.workspace-quiet-center > .anticon {
+  color: var(--app-accent);
+  font-size: 58px;
+}
+.personal-workspace[data-world-dragging="true"] {
+  cursor: grabbing;
+  user-select: none;
+}
+.personal-workspace[data-world-dragging="true"] .workspace-world-plane {
+  will-change: transform;
+}
+.personal-workspace:is(
+    [data-world-dragging="true"],
+    [data-nest-dragging="true"]
+  )
+  :is(
+    .workspace-dock-orbit,
+    .workspace-dock-face,
+    .workspace-ai-core-aura,
+    .workspace-ai-core-resonance,
+    .workspace-ai-core-orbits
+  ) {
+  animation-play-state: paused;
+}
+@media (max-width: 767px) {
+  .personal-workspace[data-world-mode] {
+    min-height: calc(100dvh - var(--workspace-topbar-height, 48px));
+    padding: 12px 12px 24px;
+  }
+  .personal-workspace[data-world-mode] .personal-welcome {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .personal-workspace[data-world-mode] .workspace-date {
+    margin-left: auto;
+  }
+  .personal-workspace[data-world-mode] .workspace-ai-core-stage,
+  .personal-workspace[data-world-mode] .workspace-quiet {
+    min-height: 0;
+    margin-bottom: 8px;
+  }
+  .workspace-dock-label {
+    gap: 5px;
+  }
+  .workspace-world-controls {
+    gap: 2px;
+  }
+  .workspace-world-controls button {
+    min-width: 30px;
+    padding-inline: 5px;
+  }
+}
+@media (max-width: 1199px) {
+  .workspace-voice-slot {
+    top: calc(100% + 12px);
+    width: min(760px, 100%);
+  }
+  .workspace-voice-slot .companion-voice-inline p {
+    max-height: 3.2em;
+    font-size: 13px;
+  }
+}
+.workspace-voice-slot:has(> .companion-voice-prompt) {
+  width: max-content;
+  max-width: 100%;
+}

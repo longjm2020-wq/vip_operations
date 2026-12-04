@@ -4,42 +4,39 @@ import { resolve } from "node:path";
 import { Response } from "express";
 import { AuthRequest } from "./http.js";
 import type { Actor } from "./core.js";
+import { canUsePersonalAssistant } from "../../../packages/contracts/src/personal-assistant.js";
 
 export const manualPermissions: Record<string, string | null> = {
+  "36-aigc": "aigc.use",
   "00-start": null,
   "01-sheet": null,
   "02-products": "product.read",
   "03-skus": "product.read",
   "04-inventory": "inventory.read",
-  "05-transactions": "inventory.read",
-  "06-suggestions": "purchase.read",
-  "07-purchases": "purchase.read",
-  "08-receipts": "receipt.read",
-  "09-suppliers": "supplier.read",
   "10-sop": "project.read",
   "11-projects": "project.read",
-  "12-warehouses": "warehouse.read",
-  "13-categories": "product.read",
   "14-mappings": "product.read",
-  "15-brands": "product.read",
   "16-users": "user.read",
   "17-roles": "role.read",
   "18-audit": "audit.read",
   "19-vip": "vip.settings",
-  "20-supply-portal": "supply.portal",
-  "21-supply-review": "supply.review",
-  "22-supply-products": "supply.manage",
-  "23-supply-orders": "supply.purchase",
-  "24-supplier-orders": "supply.portal",
-  "25-supply-statements": "supply.reconcile",
-  "26-supplier-statements": "supply.portal",
   "27-style-selections": "selection.read",
   "28-project-tables": "project.read",
-  "29-inventory-transfers": "inventory.read",
   "30-compass-analytics": "analytics.read",
   "31-ai-settings": "analytics.manage",
   "32-personal-workspace": null,
   "33-competitor-analysis": "analytics.read",
+  "34-jushuitan-products": "product.read",
+  "35-vip-product-registration": "product.read",
+  "37-image-batch-naming": null,
+  "38-jushuitan-inventory": "inventory.read",
+  "39-assistant-desktop": null,
+  "40-assistant-team": null,
+  "41-assistant-employees": null,
+  "42-product-operating-decisions": "product.read",
+  "43-agentai-audio": "analytics.manage",
+  "44-workspace-knowledge": null,
+  "45-commerce-video": "aigc.use",
 };
 export function canReadManual(
   actor: Actor,
@@ -48,7 +45,20 @@ export function canReadManual(
 ) {
   return (
     (!permission || actor.permissions.includes(permission)) &&
-    (id !== "31-ai-settings" || !!actor.roleCodes?.includes("SUPER_ADMIN"))
+    (![
+      "39-assistant-desktop",
+      "40-assistant-team",
+      "41-assistant-employees",
+      "44-workspace-knowledge",
+    ].includes(id) ||
+      canUsePersonalAssistant(actor)) &&
+    (id !== "37-image-batch-naming" ||
+      ["product.read", "selection.read", "project.read"].some((value) =>
+        actor.permissions.includes(value),
+      )) &&
+    (id !== "45-commerce-video" || actor.permissions.includes("product.read")) &&
+    (!["31-ai-settings", "43-agentai-audio"].includes(id) ||
+      !!actor.roleCodes?.includes("SUPER_ADMIN"))
   );
 }
 @Controller("api/v1/help")

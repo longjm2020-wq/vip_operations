@@ -1,0 +1,254 @@
+import { Body, Controller, Get, Param, Post, Req, Res } from "@nestjs/common";
+import { Response } from "express";
+import { z } from "zod";
+import { AuthRequest, Public, context } from "../../http.js";
+import { fail, parse } from "../../core.js";
+import { downloadFolderAttachment } from "./desktop-attachment.js";
+import { localPythonEnvSchema } from "../../../../../packages/contracts/src/desktop-local-script.js";
+import {
+  completeLocalScriptJob,
+  reportLocalScriptProgress,
+  requestDesktopPythonSetup,
+  uploadLocalScriptPreview,
+} from "./desktop-local-script.js";
+import {
+  acknowledgeDesktop,
+  createDesktopPair,
+  controlMacFileCopy,
+  controlBackgroundCopy,
+  controlFolderCreation,
+  desktopControl,
+  desktopIdentity,
+  desktopState,
+  pairDesktop,
+  permitDesktop,
+  planDesktop,
+  pollDesktop,
+  queueDesktopTask,
+  revokeDesktop,
+  setDesktopAuthorization,
+  setDesktopPurpose,
+  yieldDesktopObservation,
+} from "./desktop.js";
+
+@Controller("api/v1/my-workspace/assistant/desktop")
+export class AssistantDesktopController {
+  @Get() async state(
+    @Req() r: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return desktopState(context(r));
+  }
+  @Post("pair-code") async code(
+    @Req() r: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return createDesktopPair(context(r), r.cookies.session);
+  }
+  @Post("devices/:id/revoke") async revoke(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+  ) {
+    return revokeDesktop(context(r), id);
+  }
+  @Post("devices/:id/purpose") async purpose(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    return setDesktopPurpose(context(r), id, input);
+  }
+  @Post("tasks") async create(@Req() r: AuthRequest, @Body() input: unknown) {
+    return queueDesktopTask(context(r), input);
+  }
+  @Post("devices/:id/authorization/revoke") async revokeAuthorization(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+  ) {
+    await setDesktopAuthorization(context(r), id, false);
+    return { revoked: true };
+  }
+  @Post("devices/:id/setup-python") async setupPython(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+  ) {
+    return requestDesktopPythonSetup(context(r), id);
+  }
+  @Post("tasks/:id/control") async control(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    return desktopControl(context(r), id, input);
+  }
+  @Public() @Post("client/pair") async pair(
+    @Req() r: AuthRequest,
+    @Body() input: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "no-store");
+    if (r.get("Origin")) fail("FORBIDDEN", "请在本机助手配对", 403);
+    return pairDesktop(input);
+  }
+  @Public() @Post("client/poll") async poll(
+    @Req() r: AuthRequest,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(
+      r.get("Authorization"),
+      r.get("Origin"),
+      false,
+    );
+    const b = parse(
+      z.union([
+        z.object({ statusOnly: z.literal(true) }).strict(),
+        z
+          .object({
+            localBrowser: z.literal(true).optional(),
+            nativeActions: z.literal(true).optional(),
+            windowContinuations: z.literal(true).optional(),
+            desktopExplorer: z.literal(true).optional(),
+            wecomApp: z.literal(true).optional(),
+            platform: z.enum(["windows", "macos"]).optional(),
+            fileCopyShortcuts: z.literal(true).optional(),
+            fileCopyVerification: z.literal(true).optional(),
+            backgroundFileCopy: z.literal(true).optional(),
+            folderCreation: z.literal(true).optional(),
+            folderNotes: z.literal(true).optional(),
+            folderBatchNotes: z.literal(true).optional(),
+            folderAttachment: z.literal(true).optional(),
+            folderAttachments: z.literal(true).optional(),
+            desktopFolderCopy: z.literal(true).optional(),
+            localPythonWorker: z.literal(true).optional(),
+            localPythonEnv: localPythonEnvSchema.optional(),
+            retainedTaskId: z.string().uuid().nullable().optional(),
+          })
+          .strict(),
+      ]),
+      input ?? {},
+    );
+    return "statusOnly" in b
+      ? pollDesktop(d.c, d.deviceId, false, { statusOnly: true })
+      : pollDesktop(d.c, d.deviceId, b.localBrowser, {
+          nativeActions: b.nativeActions,
+          windowContinuations: b.windowContinuations,
+          desktopExplorer: b.desktopExplorer,
+          wecomApp: b.wecomApp,
+          fileCopyShortcuts: b.fileCopyShortcuts,
+          fileCopyVerification: b.fileCopyVerification,
+          backgroundFileCopy: b.backgroundFileCopy,
+          folderCreation: b.folderCreation,
+          folderNotes: b.folderNotes,
+          folderBatchNotes: b.folderBatchNotes,
+          folderAttachment: b.folderAttachment,
+          folderAttachments: b.folderAttachments,
+          desktopFolderCopy: b.desktopFolderCopy,
+          localPythonWorker: b.localPythonWorker,
+          localPythonEnv: b.localPythonEnv,
+          platform: b.platform,
+          retainedTaskId: b.retainedTaskId,
+        });
+  }
+  @Public() @Post("client/authorization") async authorization(
+    @Req() r: AuthRequest,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    const b = parse(z.object({ enabled: z.boolean() }).strict(), input);
+    return setDesktopAuthorization(d.c, d.deviceId, b.enabled);
+  }
+  @Public() @Post("client/tasks/:id/control") async clientControl(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return desktopControl(d.c, id, input, d.deviceId);
+  }
+  @Public() @Post("client/tasks/:id/file-copy") async fileCopy(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return controlMacFileCopy(d.c, d.deviceId, id, input);
+  }
+  @Public() @Post("client/tasks/:id/background-copy") async backgroundCopy(
+    @Req() r: AuthRequest, @Param("id") id: string, @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return controlBackgroundCopy(d.c, d.deviceId, id, input);
+  }
+  @Public() @Post("client/tasks/:id/folder-creation") async folderCreation(
+    @Req() r: AuthRequest, @Param("id") id: string, @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return controlFolderCreation(d.c, d.deviceId, id, input);
+  }
+  @Public() @Get("client/tasks/:id/folder-attachment") async attachment(
+    @Req() r: AuthRequest, @Res() res: Response, @Param("id") id: string,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    const content = await downloadFolderAttachment(d.c, d.deviceId, id, r.query);
+    res.set({ "Cache-Control": "private, no-store", "Content-Type": "application/octet-stream",
+      "Content-Disposition": "attachment", "Content-Length": String(content.length), "X-Content-Type-Options": "nosniff" }).end(content);
+  }
+  @Public() @Post("client/tasks/:id/plan") async plan(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return planDesktop(d.c, d.deviceId, id, input);
+  }
+  @Public() @Post("client/tasks/:id/permit") async permit(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return permitDesktop(d.c, d.deviceId, id, input);
+  }
+  @Public() @Post("client/tasks/:id/yield-observation") async yieldObservation(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return yieldDesktopObservation(d.c, d.deviceId, id, input);
+  }
+  @Public() @Post("client/tasks/:id/ack") async ack(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return acknowledgeDesktop(d.c, d.deviceId, id, input);
+  }
+  @Public() @Post("client/script-jobs/:id/progress") async scriptProgress(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return reportLocalScriptProgress(d.c, d.deviceId, id, input);
+  }
+  @Public() @Post("client/script-jobs/:id/preview") async scriptPreview(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return uploadLocalScriptPreview(d.c, d.deviceId, id, input);
+  }
+  @Public() @Post("client/script-jobs/:id/complete") async scriptComplete(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return completeLocalScriptJob(d.c, d.deviceId, id, input);
+  }
+}

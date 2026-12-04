@@ -2,6 +2,7 @@ import "dotenv/config";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { HttpException } from "@nestjs/common";
 import type { Tx } from "../../packages/database/src/index.js";
 import pg from "pg";
@@ -44,6 +45,17 @@ try {
   const [user] = await sql(
     "INSERT INTO users(username,display_name,password_hash) VALUES('summary-test','库存测试','test-only') RETURNING id",
   );
+  await check("Upgrade preserves existing formulas as private custom fields", async () => {
+    const [legacy] = await sql("INSERT INTO users(username,display_name,password_hash) VALUES('legacy-formula','旧配置','test-only') RETURNING id");
+    await sql("INSERT INTO inventory_calculation_policies(user_id,formula,revision) VALUES($1,'[实际库存数]-[订单占有数]',7)", [legacy.id]);
+    // Exercise the actual upgrade SQL against pre-upgrade data, only in this
+    // generated loopback database. No production connection is accepted above.
+    await sql("DROP TABLE inventory_calculation_field_views; DROP TABLE inventory_calculation_fields");
+    await sql(await readFile("packages/database/migrations/078_inventory_calculation_fields.sql", "utf8"));
+    const [field] = await sql("SELECT * FROM inventory_calculation_fields WHERE owner_id=$1", [legacy.id]);
+    assert.equal(field.name, "在仓总库存"); assert.equal(field.formula, "[实际库存数]-[订单占有数]");
+    assert.equal(field.is_public, false); assert.equal(field.revision, 7); assert.equal(field.legacy_user_id, legacy.id);
+  });
   const [supplier] = await sql(
     "INSERT INTO suppliers(supplier_code,name) VALUES('SUMMARY','测试供应商') RETURNING id",
   );
@@ -285,6 +297,17 @@ try {
     const result = await summary({ q: "0012345678901234567890" });
     assert.equal(result.total, 2);
     assert.equal(result.totals.physicalQty, 19);
+  });
+  await check("Exact normalized style scope excludes matching article codes and prefixes", async () => {
+    const exact = await summary({ styleNo: " sum-a " });
+    assert.equal(exact.total, 3);
+    assert.equal(exact.totals.physicalQty, 25);
+    assert.ok(exact.data.every((row: { styleNo: string }) => row.styleNo === "SUM-A"));
+    const combined = await summary({ dimension: "article", styleNo: "SUM-A", codes: ["ARTICLE-A-01"] });
+    assert.equal(combined.total, 1);
+    assert.equal(combined.totals.physicalQty, 19);
+    assert.equal((await summary({ styleNo: "ARTICLE-A-01" })).total, 0);
+    assert.equal((await summary({ styleNo: "SUM-" })).total, 0);
   });
   await check(
     "Article groups merge sizes and whitespace but not different styles",
@@ -741,7 +764,7 @@ try {
         ["https://example.com/black.jpg", "https://example.com/white.jpg"],
       );
       const unknown = (await summary({ skuId: skus[4] })).data[0];
-      assert.equal(unknown.mainImageUrl, "https://example.com/catalog.jpg");
+      assert.equal(unknown.mainImageUrl, null);
       assert.equal(unknown.inventoryImage, undefined);
       const [catalog] = await sql(
         "SELECT main_image_url FROM products WHERE id=$1",
@@ -766,7 +789,7 @@ try {
       ]);
       assert.equal(
         (await summary({ skuId: skus[1] })).data[0].mainImageUrl,
-        "https://example.com/catalog.jpg",
+        null,
       );
       const [barcodeSource] = await sql(
         "SELECT import_id FROM compass_active_imports WHERE dimension='barcode'",
@@ -800,6 +823,7 @@ try {
         await summary({ dimension: "article", productId: products[0] })
       ).data.find((r: any) => r.articleNo === "ARTICLE-A-01");
       assert.equal(multi.colorName, "多颜色");
+      assert.equal(multi.mainImageUrl, null);
       assert.equal(multi.inventoryImage, undefined);
       await sql("UPDATE skus SET color_name='黑色' WHERE id=$1", [skus[1]]);
       await sql("UPDATE compass_imports SET status='COMPLETE' WHERE id=$1", [
@@ -944,7 +968,7 @@ try {
         const wrapped = {
           $queryRawUnsafe: async (statement: string, ...values: unknown[]) => {
             const result = await read(statement, ...values);
-            if (!published && statement.includes("WITH compass_source AS")) {
+            if (!published && statement.includes("compass_source AS (")) {
               published = true;
               await finishImport({
                 actor: { id: user.id, username: "summary-test", displayName: "库存测试", permissions: ["analytics.manage"] },
@@ -966,6 +990,198 @@ try {
       assert.equal(after.data[0].estimatedReturns, 0);
     },
   );
+  await check("Inventory page sizes exceed 100 without truncation and preserve offsets and full totals", async () => {
+    const [product] = await sql(
+      "INSERT INTO products(style_no,name,category_id,default_supplier_id) VALUES('SUM-PAGING','分页验证',$1,$2) RETURNING id",
+      [category.id, supplier.id],
+    );
+    await sql(`INSERT INTO skus(product_id,sku_code,color_code,color_name,size_code,size_name)
+      SELECT $1,'SUM-PAGING-'||lpad(i::text,3,'0'),'01','黑色',i::text,i::text FROM generate_series(1,125) i`, [product.id]);
+    const query = { productId: product.id };
+    const first = await summary({ ...query, pageSize: 50 });
+    const last = await summary({ ...query, page: 3, pageSize: 50 });
+    assert.equal(first.data.length, 50);
+    assert.equal(last.data.length, 25);
+    assert.equal(last.data[0].skuCode, "SUM-PAGING-101");
+    for (const pageSize of [200, 5000]) {
+      const large = await summary({ ...query, pageSize });
+      assert.equal(large.total, 125);
+      assert.equal(large.pageSize, pageSize);
+      assert.equal(large.data.length, 125);
+      assert.deepEqual(large.totals, first.totals);
+      assert.deepEqual(last.totals, first.totals);
+      assert.equal((await summary({ ...query, page: 2, pageSize })).data.length, 0);
+    }
+    for (const invalid of [{ pageSize: 0 }, { pageSize: 5001 }, { pageSize: 1.5 }, { page: 0 }]) {
+      await assert.rejects(() => summary({ ...query, ...invalid }), (error: unknown) =>
+        error instanceof HttpException && error.getStatus() === 400);
+    }
+  });
+  await check("Jushuitan is explicitly unavailable before a complete snapshot", async()=>{
+    await assert.rejects(()=>summary({stockSource:"jushuitan"}), (e: unknown)=>e instanceof HttpException && e.getStatus()===422);
+    await assert.rejects(()=>summary({stockSource:"unknown"}), (e: unknown)=>e instanceof HttpException && e.getStatus()===400);
+  });
+  const jstRun=randomUUID();
+  await sql(`INSERT INTO jushuitan_inventory_runs(id,settings_version,warehouse_id,warehouse_name,trigger_type,status,requested_count,received_count,started_at,finished_at)
+    VALUES($1,1,456,'杭州总仓','MANUAL','COMPLETE',3,2,now(),now())`,[jstRun]);
+  await sql(`INSERT INTO jushuitan_inventory_snapshots(run_id,sku_code,physical_qty,reserved_qty,in_transit_qty,transfer_transit_qty,incoming_qty,return_qty,virtual_qty,available_qty)
+    VALUES($1,'0012345678901234567890',5,1,2,0,0,3,-1,3),($1,'SKU-A-BLACK-L',0,0,0,0,0,0,0,0)`,[jstRun]);
+  await sql("UPDATE jushuitan_inventory_settings SET active_run_id=$1,warehouse_id=456,warehouse_name='杭州总仓' WHERE id=1",[jstRun]);
+  await check("External inventory joins once per exact SKU and never multiplies by internal warehouses",async()=>{
+    const result=await summary({stockSource:"jushuitan",skuId:skus[0]});
+    assert.equal(result.data[0].physicalQty,5);
+    assert.equal(result.data[0].virtualQty,undefined);
+    assert.equal(result.data[0].returnQty,3);
+    assert.equal(result.data[0].availableQty,undefined);
+    assert.equal(result.data[0].warehouseTotalQty,null);
+    assert.equal(result.totals.physicalQty,5);
+    assert.equal(result.data[0].replenishmentQty,null);
+    assert.equal(result.stockSourceInfo.warehouseName,"杭州总仓");
+    assert.equal((await summary({skuId:skus[0]})).data[0].physicalQty,15);
+    await assert.rejects(()=>summary({stockSource:"jushuitan",warehouseId:warehouses[0].id}));
+  });
+  await check("Missing JST stock remains unknown in SKU, style and full totals",async()=>{
+    const result=await summary({stockSource:"jushuitan",productId:products[0]});
+    assert.equal(result.total,3);
+    assert.equal(result.data.find((r:any)=>r.skuCode==='SKU-A-WHITE-M').physicalQty,null);
+    assert.equal(result.totals.physicalQty,null);
+    const grouped=await summary({stockSource:"jushuitan",productId:products[0],dimension:"style"});
+    assert.equal(grouped.data[0].physicalQty,null);
+    const article=await summary({stockSource:"jushuitan",productId:products[0],dimension:"article"});
+    assert.equal(article.data.find((r:any)=>r.articleNo==='ARTICLE-A-01').physicalQty,5);
+    const noMatch=await summary({stockSource:"jushuitan",q:"no-such-code"});
+    assert.equal(noMatch.total,0);assert.equal(noMatch.totals.physicalQty,0);
+  });
+  const { inventoryCalculationPolicy, saveInventoryCalculation } = await import("../../apps/api/src/modules/inventory/calculation-policy.js");
+  const formulaContext = () => ({ actor: { id: user.id, username: "summary-test", displayName: "库存测试", permissions: ["inventory.read"] }, requestId: randomUUID(), key: randomUUID() });
+  const formulaSummary = (query: Record<string, unknown>) => inventorySummary({ stockSource: "jushuitan", ...query }, db, user.id).then(camel);
+  await check("Personal formula persists with revision checks, idempotency and permissions", async () => {
+    assert.deepEqual(await inventoryCalculationPolicy(user.id), { formula: null, revision: 0 });
+    const request = formulaContext(), body = { revision: 0, formula: "[实际库存数] + [销退仓库存] + [进货仓库存]" };
+    const saved = await saveInventoryCalculation(request, body);
+    assert.equal(saved.revision, 1);
+    assert.deepEqual(await saveInventoryCalculation(request, body), saved);
+    await assert.rejects(() => saveInventoryCalculation(formulaContext(), body), (e: unknown) => e instanceof HttpException && e.getStatus() === 409);
+    const denied = formulaContext(); denied.actor.permissions = [];
+    await assert.rejects(() => saveInventoryCalculation(denied, { revision: 1, formula: null }), (e: unknown) => e instanceof HttpException && e.getStatus() === 403);
+    await assert.rejects(() => saveInventoryCalculation(formulaContext(), { revision: 1, formula: "[实际库存数]+[可用数]" }), (e: unknown) => e instanceof HttpException && e.getStatus() === 400);
+    const personal = await formulaSummary({ skuId: skus[0] });
+    assert.equal(personal.data[0].warehouseTotalQty, 8);
+    assert.equal(personal.totals.warehouseTotalQty, 8);
+    assert.equal(personal.calculationPolicy.formula, body.formula);
+    const [other] = await sql("INSERT INTO users(username,display_name,password_hash) VALUES('formula-other','其他账号','test-only') RETURNING id");
+    assert.deepEqual(await inventoryCalculationPolicy(other.id), { formula: null, revision: 0 });
+    assert.equal(camel(await inventorySummary({ stockSource: "jushuitan", skuId: skus[0] }, db, other.id)).data[0].warehouseTotalQty, null);
+  });
+  await check("Formula evaluates each SKU before article/style aggregation, never multiplying aggregated fields", async () => {
+    await sql("UPDATE jushuitan_inventory_snapshots SET physical_qty=2,return_qty=4 WHERE run_id=$1 AND sku_code='SKU-A-BLACK-L'", [jstRun]);
+    await saveInventoryCalculation(formulaContext(), { revision: 1, formula: "[实际库存数] * [销退仓库存]" });
+    const rows = await formulaSummary({ productId: products[0] });
+    assert.equal(rows.data.find((r: any) => r.skuCode === '0012345678901234567890').warehouseTotalQty, 15);
+    assert.equal(rows.data.find((r: any) => r.skuCode === 'SKU-A-BLACK-L').warehouseTotalQty, 8);
+    const grouped = await formulaSummary({ productId: products[0], dimension: "article" });
+    assert.equal(grouped.data.find((r: any) => r.articleNo === 'ARTICLE-A-01').warehouseTotalQty, 23);
+    assert.equal(rows.totals.warehouseTotalQty, null);
+    assert.equal((await formulaSummary({ productId: products[0], dimension: "style" })).data[0].warehouseTotalQty, null);
+    await sql(`INSERT INTO jushuitan_inventory_snapshots(run_id,sku_code,physical_qty,reserved_qty,in_transit_qty,transfer_transit_qty,incoming_qty,return_qty)
+      VALUES($1,'SKU-A-WHITE-M',0,0,0,0,0,0)`, [jstRun]);
+    const complete = await formulaSummary({ productId: products[0], dimension: "style" });
+    assert.equal(complete.data[0].warehouseTotalQty, 23);
+    assert.equal(complete.totals.warehouseTotalQty, 23);
+    assert.equal((await formulaSummary({ productId: products[0], pageSize: 1 })).totals.warehouseTotalQty, 23);
+    assert.equal((await formulaSummary({ q: 'no-such-code' })).totals.warehouseTotalQty, 0);
+  });
+  await check("Formula rounds per SKU, propagates division by zero and can be disabled without changing stock", async () => {
+    await saveInventoryCalculation(formulaContext(), { revision: 2, formula: "[实际库存数]/3" });
+    assert.equal((await formulaSummary({ skuId: skus[0] })).data[0].warehouseTotalQty, 1.6667);
+    assert.equal((await formulaSummary({ productId: products[0], dimension: "style" })).data[0].warehouseTotalQty, 2.3334);
+    await saveInventoryCalculation(formulaContext(), { revision: 3, formula: "[实际库存数]/[订单占有数]" });
+    assert.equal((await formulaSummary({ skuId: skus[1] })).data[0].warehouseTotalQty, null);
+    assert.equal((await formulaSummary({ productId: products[0] })).totals.warehouseTotalQty, null);
+    await saveInventoryCalculation(formulaContext(), { revision: 4, formula: null });
+    assert.equal((await formulaSummary({ skuId: skus[0] })).data[0].warehouseTotalQty, null);
+    assert.equal((await formulaSummary({ skuId: skus[0] })).data[0].physicalQty, 5);
+    assert.equal((await summary({ skuId: skus[0] })).data[0].physicalQty, 15);
+  });
+  const { listInventoryCalculationFields, saveInventoryCalculationField, deleteInventoryCalculationField, setInventoryCalculationFieldView } = await import("../../apps/api/src/modules/inventory/calculation-fields.js");
+  const [fieldReader] = await sql("INSERT INTO users(username,display_name,password_hash) VALUES('field-reader','查看者','test-only') RETURNING id");
+  const readerContext = () => ({ ...formulaContext(), actor: { ...formulaContext().actor, id: fieldReader.id } });
+  const readerFields = () => listInventoryCalculationFields(readerContext().actor).then(camel);
+  const readerSummary = () => inventorySummary({ stockSource: "jushuitan", skuId: skus[0] }, db, fieldReader.id).then(camel);
+  const fieldPayload = { revision: 0, name: "在仓可用库存", formula: "[实际库存数]+[销退仓库存]+[进货仓库存]-[订单占有数]", isPublic: false };
+  let customId = "", customKey = "";
+  await check("Custom fields are private by default, permission checked and idempotent", async () => {
+    const c = formulaContext();
+    const saved = camel(await saveInventoryCalculationField(c, fieldPayload));
+    assert.deepEqual(camel(await saveInventoryCalculationField(c, fieldPayload)), saved);
+    customId = saved.id; customKey = `calculated${saved.id}`;
+    const owner = camel(await listInventoryCalculationFields(c.actor));
+    assert.equal(owner.find((f: any) => f.id === customId).canManage, true);
+    assert.equal((await readerFields()).length, 0);
+    assert.equal((await listInventoryCalculationFields({ ...readerContext().actor, roleCodes: ["SUPER_ADMIN"] })).length, 0);
+    const read = await readerSummary();
+    assert.equal(read.data[0][customKey], undefined); assert.equal(read.totals[customKey], undefined);
+    assert.equal(read.calculationFields.length, 0);
+    const own = await formulaSummary({ skuId: skus[0] });
+    assert.equal(own.data[0][customKey], 7); assert.equal(own.totals[customKey], 7);
+    const denied = formulaContext(); denied.actor.permissions = [];
+    await assert.rejects(() => saveInventoryCalculationField(denied, fieldPayload), (e: any) => e.getStatus() === 403);
+    await assert.rejects(() => saveInventoryCalculationField(formulaContext(), fieldPayload), (e: any) => e.getStatus() === 409);
+    await assert.rejects(() => saveInventoryCalculationField(formulaContext(), { ...fieldPayload, name: "实际库存数" }), (e: any) => e.getStatus() === 400);
+    await assert.rejects(() => saveInventoryCalculationField(formulaContext(), { ...fieldPayload, name: "错误公式", formula: "[在仓可用库存] + 1" }), (e: any) => e.getStatus() === 400);
+  });
+  await check("Public fields are readable but not editable by other readers; hide is per account", async () => {
+    await saveInventoryCalculationField(formulaContext(), { ...fieldPayload, id: customId, revision: 1, isPublic: true });
+    const published = (await readerFields())[0];
+    assert.equal(published.id, customId); assert.equal(published.canManage, false);
+    assert.equal((await readerSummary()).data[0][customKey], 7);
+    await assert.rejects(() => saveInventoryCalculationField(readerContext(), { ...fieldPayload, id: customId, revision: 2 }), (e: any) => e.getStatus() === 403);
+    await assert.rejects(() => deleteInventoryCalculationField(readerContext(), { id: customId, revision: 2 }), (e: any) => e.getStatus() === 403);
+    await setInventoryCalculationFieldView(readerContext(), { id: customId, revision: 0, hidden: true });
+    assert.equal((await readerFields())[0].hidden, true);
+    assert.equal((await readerSummary()).data[0][customKey], undefined);
+    assert.equal((await readerSummary()).totals[customKey], undefined);
+    assert.equal((await formulaSummary({ skuId: skus[0] })).data[0][customKey], 7);
+    await assert.rejects(() => setInventoryCalculationFieldView(readerContext(), { id: customId, revision: 0, hidden: false }), (e: any) => e.getStatus() === 409);
+    await setInventoryCalculationFieldView(readerContext(), { id: customId, revision: 1, hidden: false });
+    assert.equal((await readerSummary()).data[0][customKey], 7);
+  });
+  await check("Unpublishing revokes both metadata and values; concurrent edits never overwrite", async () => {
+    await saveInventoryCalculationField(formulaContext(), { ...fieldPayload, id: customId, revision: 2, formula: "[实际库存数]/3" });
+    assert.equal((await readerFields()).length, 0); assert.equal((await readerSummary()).data[0][customKey], undefined);
+    await assert.rejects(() => setInventoryCalculationFieldView(readerContext(), { id: customId, revision: 2, hidden: true }), (e: any) => e.getStatus() === 404);
+    await assert.rejects(() => saveInventoryCalculationField(formulaContext(), { ...fieldPayload, id: customId, revision: 2 }), (e: any) => e.getStatus() === 409);
+    const result = await formulaSummary({ productId: products[0], dimension: "article" });
+    assert.equal(result.data.find((r: any) => r.articleNo === "ARTICLE-A-01")[customKey], 2.3334);
+    assert.equal((await formulaSummary({ productId: products[0], pageSize: 1 })).totals[customKey], 2.3334);
+    const zero = camel(await saveInventoryCalculationField(formulaContext(), { ...fieldPayload, name: "除零预览", formula: "[实际库存数]/[订单占有数]" }));
+    assert.equal((await formulaSummary({ skuId: skus[1] })).data[0][`calculated${zero.id}`], null);
+    assert.equal((await formulaSummary({ productId: products[0] })).totals[`calculated${zero.id}`], null);
+    const large = camel(await saveInventoryCalculationField(formulaContext(), { ...fieldPayload, name: "大数汇总", formula: "[实际库存数]*1000000*1000000*1500" }));
+    assert.equal((await formulaSummary({ skuId: skus[0] })).data[0][`calculated${large.id}`], 7_500_000_000_000_000);
+    const total = await formulaSummary({ productId: products[0], dimension: "style" });
+    assert.equal(total.data[0][`calculated${large.id}`], null); assert.equal(total.totals[`calculated${large.id}`], null);
+    assert.equal(total.totals.physicalQty, 7);
+  });
+  await check("Deleting a public field removes it for all accounts without changing stock", async () => {
+    await saveInventoryCalculationField(formulaContext(), { ...fieldPayload, id: customId, revision: 3, isPublic: true });
+    const admin = { ...readerContext(), actor: { ...readerContext().actor, roleCodes: ["SUPER_ADMIN"] } };
+    assert.equal(camel(await listInventoryCalculationFields(admin.actor))[0].canManage, true);
+    await deleteInventoryCalculationField(admin, { id: customId, revision: 4 });
+    assert.equal((await readerFields()).length, 0);
+    const own = await formulaSummary({ skuId: skus[0] });
+    assert.equal(own.data[0][customKey], undefined); assert.equal(own.totals[customKey], undefined); assert.equal(own.data[0].physicalQty, 5);
+    await assert.rejects(() => saveInventoryCalculationField(formulaContext(), { ...fieldPayload, id: customId, revision: 5 }), (e: any) => e.getStatus() === 404);
+  });
+  await check("Migrated fields stay synchronized with older cached clients", async () => {
+    await saveInventoryCalculation(formulaContext(), { revision: 5, formula: "[实际库存数]+[销退仓库存]" });
+    const legacy = camel(await listInventoryCalculationFields(formulaContext().actor)).find((f: any) => f.name === "在仓总库存");
+    await saveInventoryCalculationField(formulaContext(), { id: legacy.id, revision: legacy.revision, name: "总量参考", formula: "[实际库存数]-[订单占有数]", isPublic: false });
+    assert.equal((await inventoryCalculationPolicy(user.id)).formula, "[实际库存数]-[订单占有数]");
+    await assert.rejects(() => saveInventoryCalculation(formulaContext(), { revision: 6, formula: null }), (e: any) => e.getStatus() === 409);
+    await deleteInventoryCalculationField(formulaContext(), { id: legacy.id, revision: legacy.revision + 1 });
+    assert.equal((await inventoryCalculationPolicy(user.id)).formula, null);
+  });
   console.log(`Inventory summary: ${passed} database scenarios passed`);
   if (process.argv.includes("--serve")) {
     const server = createServer(async (req, res) => {

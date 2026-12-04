@@ -1,3 +1,4 @@
+import { Table } from "./code-table";
 import { PageSearch, PageSearchInput } from "./page-search";
 import { useRef, useState } from "react";
 import { Decimal } from "decimal.js";
@@ -24,7 +25,6 @@ import {
   Modal,
   Select,
   Space,
-  Table,
   Tag,
   Timeline,
   Typography,
@@ -482,7 +482,7 @@ export function SupplyOrders({ internal = false }: { internal?: boolean }) {
                     {r.orderNo}
                   </Button>
                   {!(internal ? r.buyerReadAt : r.supplierReadAt) && (
-                    <Tag color="orange">新消息</Tag>
+                    <Tag color="blue">新消息</Tag>
                   )}
                 </Space>
               ),

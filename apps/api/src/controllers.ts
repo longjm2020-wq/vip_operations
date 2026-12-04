@@ -14,7 +14,7 @@ import {
 } from "@nestjs/common";
 import { ApiTags, ApiOperation } from "@nestjs/swagger";
 import { Response } from "express";
-import { db, rows, one } from "../../../packages/database/src/index.js";
+import { db, rows, one, type Row } from "../../../packages/database/src/index.js";
 import { context, AuthRequest, Permission, Public } from "./http.js";
 import {
   parse,
@@ -34,7 +34,22 @@ import {
 } from "./modules/master/product-fields.js";
 import * as inventory from "./modules/inventory/service.js";
 import { inventorySummary } from "./modules/inventory/summary.js";
+import { saveInventoryImage, deleteInventoryImage, importInventoryImages, readInventoryImage } from "./modules/inventory/images.js";
+import { inventoryTrend } from "./modules/inventory/trend.js";
+import {
+  jushuitanStatus,
+  saveJushuitan,
+  queueJushuitan,
+  openJushuitanLogin,
+  jushuitanLoginView,
+  jushuitanLoginAction,
+  cancelJushuitanLogin,
+  disconnectJushuitan,
+  jushuitanMatches,
+} from "./modules/inventory/jushuitan.js";
 import { replenishmentPolicy, saveReplenishmentPolicy } from "./modules/inventory/replenishment-policy.js";
+import { inventoryCalculationPolicy, saveInventoryCalculation } from "./modules/inventory/calculation-policy.js";
+import { listInventoryCalculationFields, saveInventoryCalculationField, deleteInventoryCalculationField, setInventoryCalculationFieldView } from "./modules/inventory/calculation-fields.js";
 import { InventoryFulfilmentController } from "./modules/inventory/controller.js";
 import * as purchase from "./modules/purchases/service.js";
 import * as suggestion from "./modules/suggestions/service.js";
@@ -42,6 +57,7 @@ import { list as auditLogs } from "./modules/audit/service.js";
 import { vipStatus } from "./integrations/vip/index.js";
 import { compassProbeRequestSchema } from "./integrations/vip/compass.js";
 import { platformCatalog } from "./integrations/vip/catalog.js";
+import { importVipControl, listVipControl } from "./integrations/vip/control.js";
 import { listingRequestSchema } from "./integrations/vip/listing.js";
 const paramId = (v: string) => parse(id, v);
 @ApiTags("登录与权限")
@@ -139,14 +155,105 @@ class AuthController {
 @ApiTags("库存")
 @Controller("api/v1/inventory")
 class InventoryController {
+  @Permission("inventory.read") @Get("jushuitan") jushuitan() {
+    return jushuitanStatus();
+  }
+  @Permission("inventory.read") @Get("jushuitan/matches") jushuitanMatches(
+    @Query() q: Row,
+  ) {
+    return jushuitanMatches(q);
+  }
+  @Permission("inventory.adjust") @Post("jushuitan/settings") jushuitanSave(
+    @Req() r: AuthRequest,
+    @Body() b: unknown,
+  ) {
+    return saveJushuitan(context(r), b);
+  }
+  @Permission("inventory.adjust") @Post("jushuitan/login") jushuitanLogin(
+    @Req() r: AuthRequest,
+  ) {
+    return openJushuitanLogin(context(r));
+  }
+  @Permission("inventory.adjust")
+  @Get("jushuitan/login/:id")
+  jushuitanLoginView(@Req() r: AuthRequest, @Param("id") id: string, @Res({ passthrough: true }) res: Response) {
+    res.setHeader("Cache-Control", "no-store");
+    return jushuitanLoginView(context(r), id);
+  }
+  @Permission("inventory.adjust")
+  @Post("jushuitan/login/:id/action")
+  jushuitanLoginAction(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Body() b: unknown,
+  ) {
+    return jushuitanLoginAction(context(r), id, b);
+  }
+  @Permission("inventory.adjust")
+  @Post("jushuitan/login/:id/cancel")
+  jushuitanLoginCancel(@Req() r: AuthRequest, @Param("id") id: string) {
+    return cancelJushuitanLogin(context(r), id);
+  }
+  @Permission("inventory.adjust")
+  @Post("jushuitan/disconnect")
+  jushuitanDisconnect(@Req() r: AuthRequest) {
+    return disconnectJushuitan(context(r));
+  }
+  @Permission("inventory.adjust") @Post("jushuitan/sync") jushuitanSync(
+    @Req() r: AuthRequest,
+  ) {
+    return queueJushuitan(context(r));
+  }
   @Permission("inventory.read") @Get() list(@Query() q: any) {
     return inventory.balances(q);
+  }
+  @Permission("inventory.read") @Get("images/:imageId") async image(@Param("imageId") v: string, @Res() res: Response) {
+    const file = await readInventoryImage(v);
+    // Identifiers change on every replacement, so the bytes are immutable.
+    res.setHeader("Content-Type", file.content_type);
+    res.setHeader("Cache-Control", "private, max-age=86400, immutable");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.send(Buffer.from(file.content));
+  }
+  @Permission("inventory.adjust") @Post("images") saveImage(@Req() r: AuthRequest, @Body() b: unknown) {
+    return saveInventoryImage(context(r), b);
+  }
+  @Permission("inventory.adjust") @Post("images/delete") deleteImage(@Req() r: AuthRequest, @Body() b: unknown) {
+    return deleteInventoryImage(context(r), b);
+  }
+  @Permission("inventory.adjust") @Post("images/batch") importImages(@Req() r: AuthRequest, @Body() b: unknown) {
+    return importInventoryImages(context(r), b);
   }
   @Permission("inventory.read") @Get("summary") summary(@Req() r: AuthRequest, @Query() q: any) {
     return inventorySummary(q, db, r.actor.id);
   }
+  @Permission("inventory.read") @Post("summary") searchSummary(@Req() r: AuthRequest, @Body() q: Record<string, unknown>) {
+    if (!q || typeof q !== "object" || Array.isArray(q)) fail("VALIDATION_ERROR", "请提供有效的库存查询条件", 400);
+    return inventorySummary(q, db, r.actor.id);
+  }
+  @Permission("inventory.read") @Get("trend") trend(@Req() r: AuthRequest, @Query() q: unknown) {
+    return inventoryTrend(r.actor, q);
+  }
   @Permission("inventory.read") @Get("replenishment-policy") policy(@Req() r: AuthRequest) {
     return replenishmentPolicy(r.actor.id);
+  }
+  @Permission("inventory.read") @Get("calculation-policy") calculation(@Req() r: AuthRequest) {
+    return inventoryCalculationPolicy(r.actor.id);
+  }
+  @Permission("inventory.read") @Post("calculation-policy") saveCalculation(@Req() r: AuthRequest, @Body() b: unknown) {
+    return saveInventoryCalculation(context(r), b);
+  }
+  @Permission("inventory.read") @Get("calculation-fields") calculationFields(@Req() r: AuthRequest) {
+    return listInventoryCalculationFields(r.actor);
+  }
+  @Permission("inventory.read") @Post("calculation-fields") saveCalculationField(@Req() r: AuthRequest, @Body() b: unknown) {
+    return saveInventoryCalculationField(context(r), b);
+  }
+  @Permission("inventory.read") @Post("calculation-fields/delete") deleteCalculationField(@Req() r: AuthRequest, @Body() b: unknown) {
+    return deleteInventoryCalculationField(context(r), b);
+  }
+  @Permission("inventory.read") @Post("calculation-fields/view") calculationFieldView(@Req() r: AuthRequest, @Body() b: unknown) {
+    return setInventoryCalculationFieldView(context(r), b);
   }
   @Permission("inventory.read") @Post("replenishment-policy") savePolicy(@Req() r: AuthRequest, @Body() b: unknown) {
     return saveReplenishmentPolicy(context(r), b);
@@ -305,6 +412,16 @@ class SuggestionController {
 @ApiTags("审计与接入")
 @Controller("api/v1")
 class SystemController {
+  @Permission("vip.settings") @Get("integrations/vip/control") control(
+    @Query() q: any,
+  ) {
+    return listVipControl(q);
+  }
+  @Permission("vip.settings") @Post("integrations/vip/control/import") @HttpCode(200) importControl(
+    @Req() r: AuthRequest, @Body() b: unknown,
+  ) {
+    return importVipControl(context(r), b);
+  }
   @Permission("vip.settings") @Get("integrations/vip/catalog") async catalog(
     @Query() q: any,
   ) {
@@ -327,8 +444,10 @@ class SystemController {
         tx,
         "UPDATE vop_detail_tasks SET next_run_at=now() RETURNING namespace",
       );
+      await rows(tx, `UPDATE vop_listing_jobs SET status='READY',next_run_at=now(),
+        run_id=gen_random_uuid(),run_started_at=NULL,run_finished_at=NULL,run_total=0,run_completed=0,run_failed=0
+        WHERE status NOT IN ('READY','RUNNING','CONTINUING') RETURNING namespace`);
       await rows(tx, "UPDATE vop_listing_states SET next_run_at=now() RETURNING namespace");
-      await rows(tx, "UPDATE vop_listing_jobs SET status='READY',next_run_at=now() RETURNING namespace");
       await audit(tx, context(r), "VIP_SYNC_REQUEST", "vip", null, null, {
         capability: "SCHEDULE_CATALOG",
       });
@@ -343,16 +462,19 @@ class SystemController {
   ) {
     const input = parse(listingRequestSchema, b);
     return command(context(r), "vip.listing.request", input, async (tx) => {
-      const connection = await one(tx, "SELECT namespace FROM vop_connections WHERE namespace=$1", input.namespace);
+      const connection = await one(tx, "SELECT namespace FROM vop_connections WHERE namespace=$1 FOR UPDATE", input.namespace);
       if (!connection) fail("NOT_CONFIGURED", "商品状态采集连接尚未配置", 409);
-      const job = await one(tx, "SELECT status,requested_at FROM vop_listing_jobs WHERE namespace=$1 FOR UPDATE", input.namespace);
-      if (job && ["READY","RUNNING","CONTINUING"].includes(job.status)) return { requested: true };
+      const job = await one(tx, "SELECT status,requested_at,run_id FROM vop_listing_jobs WHERE namespace=$1 FOR UPDATE", input.namespace);
+      if (job && ["READY","RUNNING","CONTINUING"].includes(job.status)) return { requested: true, runId: job.run_id, alreadyRunning: true };
       if (job?.requested_at && Date.now()-new Date(job.requested_at).getTime()<60000)
         fail("LISTING_REQUEST_RATE_LIMIT", "请等待一分钟再更新商品状态", 429);
-      await rows(tx, "INSERT INTO vop_listing_jobs(namespace,requested_at) VALUES($1,now()) ON CONFLICT(namespace) DO UPDATE SET status='READY',next_run_at=now(),requested_at=now(),last_error=NULL,updated_at=now() RETURNING namespace", input.namespace);
+      const scheduled = await one(tx, `INSERT INTO vop_listing_jobs(namespace,requested_at,run_id) VALUES($1,now(),gen_random_uuid())
+        ON CONFLICT(namespace) DO UPDATE SET status='READY',next_run_at=now(),requested_at=now(),last_error=NULL,
+        run_id=EXCLUDED.run_id,run_started_at=NULL,run_finished_at=NULL,run_total=0,run_completed=0,run_failed=0,full_run=false,updated_at=now()
+        RETURNING run_id`, input.namespace);
       await rows(tx, "UPDATE vop_listing_states SET next_run_at=now() WHERE namespace=$1 RETURNING barcode_key", input.namespace);
       await audit(tx, context(r), "VIP_LISTING_SYNC_REQUEST", "vip", null, null, { namespace: input.namespace, capability: "BARCODE_LISTING" });
-      return { requested: true };
+      return { requested: true, runId: scheduled!.run_id };
     });
   }
   @Permission("vip.settings") @Post("integrations/vip/compass/probe") async compassProbe(

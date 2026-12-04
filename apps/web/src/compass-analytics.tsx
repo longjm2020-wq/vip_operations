@@ -1,5 +1,6 @@
 import { PageSearch, PageSearchInput } from "./page-search";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { CopyableCode } from "./copyable-code";
 import {
   Alert,
   App,
@@ -9,7 +10,6 @@ import {
   Form,
   Input,
   Modal,
-  Progress,
   Select,
   Space,
   Spin,
@@ -22,10 +22,10 @@ import {
 import {
   MailOutlined,
   ReloadOutlined,
-  UploadOutlined,
   RobotOutlined,
 } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import { api, queryClient } from "./api";
 import { CompassAIReport } from "./compass-ai";
 import { CompassTrend } from "./compass-charts";
@@ -38,15 +38,14 @@ import {
   type CompassImageTarget,
 } from "./compass-product-image";
 import { Header, QueryState, Row, useCan } from "./shared";
+import { PermissionAccessNotice } from "./permission-access-notice";
 import {
   compassDimensions,
   CompassDimension,
   compassLabels,
-  CompassRecord,
   CompassPeriod,
   CompassDateRange,
   parseCompassSearch,
-  compassNormalizationVersion,
 } from "../../../packages/contracts/src/compass-analytics";
 import "./compass-analytics.css";
 const number = (value: any) =>
@@ -63,170 +62,6 @@ const mailState: Record<string, string> = {
   SENDING: "发送中",
 };
 
-function ImportReports({
-  open,
-  onClose,
-  onImported,
-}: {
-  open: boolean;
-  onClose: () => void;
-  onImported: () => void;
-}) {
-  const [busy, setBusy] = useState(false),
-    [progress, setProgress] = useState(0),
-    [phase, setPhase] = useState(""),
-    [error, setError] = useState(""),
-    [results, setResults] = useState<string[]>([]);
-  const workerRef = useRef<Worker | null>(null);
-  useEffect(() => () => workerRef.current?.terminate(), []);
-  async function read(file: File): Promise<{
-    fileHash: string;
-    report: {
-      dimension: CompassDimension;
-      startDate: string;
-      endDate: string;
-      records: CompassRecord[];
-    };
-  }> {
-    const worker = new Worker(
-      new URL("./compass-import-worker.ts", import.meta.url),
-      { type: "module" },
-    );
-    workerRef.current = worker;
-    return new Promise((resolve, reject) => {
-      worker.onmessage = (e) => {
-        worker.terminate();
-        workerRef.current = null;
-        if (e.data.error) reject(Error(e.data.error));
-        else resolve(e.data);
-      };
-      worker.onerror = () => {
-        worker.terminate();
-        workerRef.current = null;
-        reject(Error("报表解析未完成，请重试或关闭其他占用内存的页面"));
-      };
-      worker.postMessage(file);
-    });
-  }
-  const importFiles = async (files: File[]) => {
-    if (busy || !files.length) return;
-    setBusy(true);
-    setError("");
-    setResults([]);
-    setProgress(0);
-    try {
-      for (let index = 0; index < files.length; index++) {
-        const file = files[index];
-        setPhase(`解析 ${index + 1}/${files.length}：${file.name}`);
-        const { report, fileHash } = await read(file),
-          rows = report.records;
-        const task = (
-          await api("/analytics/compass/imports", "POST", {
-            dimension: report.dimension,
-            fileName: file.name,
-            fileHash,
-            startDate: report.startDate,
-            endDate: report.endDate,
-            expectedRows: rows.length,
-            normalizationVersion: compassNormalizationVersion,
-          })
-        ).data;
-        if (task.status !== "COMPLETE") {
-          for (let start = 0; start < rows.length; start += 1000) {
-            await api(
-              `/analytics/compass/imports/${task.id}/chunks`,
-              "POST",
-              { records: rows.slice(start, start + 1000) },
-              `compass-v${compassNormalizationVersion}-${fileHash}-${start}`,
-            );
-            setProgress(
-              Math.round(
-                (100 *
-                  (index + Math.min(rows.length, start + 1000) / rows.length)) /
-                  files.length,
-              ),
-            );
-            setPhase(
-              `上传${compassLabels[report.dimension]}报表：${number(Math.min(rows.length, start + 1000))} / ${number(rows.length)} 行`,
-            );
-          }
-          await api(
-            `/analytics/compass/imports/${task.id}/finish`,
-            "POST",
-            {},
-            `compass-finish-v${compassNormalizationVersion}-${fileHash}`,
-          );
-        }
-        setResults((old) => [
-          ...old,
-          `${compassLabels[report.dimension]}：${number(rows.length)} 行 · ${report.startDate} 至 ${report.endDate}`,
-        ]);
-        onImported();
-      }
-      setProgress(100);
-      setPhase("报表导入完成，面板已更新");
-    } catch (e) {
-      setError((e as Error).message);
-      setPhase("导入未完成，已上传批次保留，可重选原始文件继续");
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Modal
-      title="导入魔方罗盘报表"
-      open={open}
-      onCancel={() => !busy && onClose()}
-      closable={!busy}
-      maskClosable={!busy}
-      footer={
-        <Button disabled={busy} onClick={onClose}>
-          关闭
-        </Button>
-      }
-      width={680}
-    >
-      <p>
-        选择下载中心的「按款号（近30天）」「按货号（近30天）」「按条码（近30天）」原始
-        Excel，可一次选择三张。
-      </p>
-      <div
-        className="compass-upload"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
-          void importFiles(Array.from(e.dataTransfer.files));
-        }}
-      >
-        <UploadOutlined />
-        <p>选择或拖入报表</p>
-        <input
-          aria-label="选择罗盘报表文件"
-          type="file"
-          accept=".xlsx,.csv"
-          multiple
-          disabled={busy}
-          onChange={(e) => {
-            void importFiles(Array.from(e.target.files || []));
-            e.target.value = "";
-          }}
-        />
-        <p className="secondary">
-          每张最多 100MB / 200000 行；日期、编码和平台 ID 保留原始值。
-        </p>
-      </div>
-      {phase && <p aria-live="polite">{phase}</p>}
-      {busy && <Progress percent={progress} status="active" />}
-      {results.map((v) => (
-        <Alert key={v} type="success" title={v} style={{ marginTop: 8 }} />
-      ))}
-      {error && <Alert type="error" showIcon title={error} />}
-      <p className="secondary">
-        完整上传后才替换对应维度的报表。重复文件不会重复累计；未完成的上传不影响当前面板。平台数据不会修改内部库存。
-      </p>
-    </Modal>
-  );
-}
 function MailSettings({
   open,
   onClose,
@@ -434,6 +269,24 @@ function MailSettings({
   );
 }
 export function CompassAnalyticsPage() {
+  const canRead = useCan("analytics.read");
+  if (!canRead) {
+    return (
+      <PermissionAccessNotice
+        title="经营分析"
+        description="查看销售趋势、商品排行与每日经营报告。"
+        permissionLabel="经营分析查看权限"
+        backTo="/operations?platform=vip"
+        backLabel="返回运营中心"
+      />
+    );
+  }
+  return <CompassAnalyticsContent />;
+}
+
+function CompassAnalyticsContent() {
+  const [params, setParams] = useSearchParams();
+  const linkedStyleNo = params.get("styleNo")?.trim() || "";
   const manage = useCan("analytics.manage"),
     [dimension, setDimension] = useState<CompassDimension>("style"),
     [period, setPeriod] = useState<CompassPeriod>("recent:7"),
@@ -441,17 +294,32 @@ export function CompassAnalyticsPage() {
     [search, setSearch] = useState(""),
     [qText, setQText] = useState(""),
     [searchError, setSearchError] = useState(""),
-    [styleNo, setStyleNo] = useState(""),
+    [drilledStyleNo, setDrilledStyleNo] = useState(""),
     [articleNo, setArticleNo] = useState(""),
     [page, setPage] = useState(1),
     [pageSize, setPageSize] = useState(20),
     [sort, setSort] = useState("salesAmount"),
     [miniMetric,setMiniMetric] = useState("salesAmount"),
-    [importOpen, setImportOpen] = useState(false),
     [mailOpen, setMailOpen] = useState(false),
     [aiOpen, setAIOpen] = useState(false);
+  const styleNo = linkedStyleNo || drilledStyleNo;
   const [productPreview, setProductPreview] =
     useState<CompassImageTarget | null>(null);
+  useEffect(() => {
+    if (!linkedStyleNo) return;
+    setDrilledStyleNo("");
+    setArticleNo("");
+    setPage(1);
+  }, [linkedStyleNo]);
+  const clearStyleFilter = () => {
+    setDrilledStyleNo("");
+    setPage(1);
+    if (params.has("styleNo")) {
+      const next = new URLSearchParams(params);
+      next.delete("styleNo");
+      setParams(next, { replace: true });
+    }
+  };
   useEffect(() => {
     const timer = setTimeout(() => {
       try {
@@ -475,7 +343,7 @@ export function CompassAnalyticsPage() {
   const q = useQuery({
     enabled: !searchError,
     queryKey: [...queryScope, page, pageSize, sort, miniMetric],
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       api(
         "/analytics/compass?" +
           new URLSearchParams({
@@ -492,6 +360,7 @@ export function CompassAnalyticsPage() {
             sort,
             miniMetric,
           }),
+        "GET", undefined, undefined, { signal, readTimeoutMs: 60_000 },
       ),
     // Keep the dashboard mounted while sorting or paging so its scroll anchor survives.
     placeholderData: (previousData, previousQuery) =>
@@ -516,7 +385,7 @@ export function CompassAnalyticsPage() {
   };
   const drill = (row: Row) => {
     if (dimension === "style") {
-      setStyleNo(row.code);
+      setDrilledStyleNo(row.code);
       setArticleNo("");
       changeDimension("article");
     } else if (dimension === "article") {
@@ -545,16 +414,6 @@ export function CompassAnalyticsPage() {
             >
               刷新
             </Button>
-            {manage && (
-              <>
-                <Button
-                  icon={<UploadOutlined aria-hidden="true" />}
-                  onClick={() => setImportOpen(true)}
-                >
-                  导入报表
-                </Button>
-              </>
-            )}
             <Button
               icon={<RobotOutlined aria-hidden="true" />}
               onClick={() => setAIOpen(true)}
@@ -611,13 +470,10 @@ export function CompassAnalyticsPage() {
           <span>分析范围</span>
           {styleNo && (
             <Tag
-              closable
-              onClose={() => {
-                setStyleNo("");
-                setPage(1);
-              }}
+              closable={{ "aria-label": "清除款号筛选" }}
+              onClose={clearStyleFilter}
             >
-              款号 {styleNo}
+              款号 <CopyableCode value={styleNo} label="款号" />
             </Tag>
           )}
           {articleNo && (
@@ -628,13 +484,13 @@ export function CompassAnalyticsPage() {
                 setPage(1);
               }}
             >
-              货号 {articleNo}
+              货号 <CopyableCode value={articleNo} label="货号" />
             </Tag>
           )}
           <Button
             type="link"
             onClick={() => {
-              setStyleNo("");
+              clearStyleFilter();
               setArticleNo("");
               setSearch("");
               setPage(1);
@@ -649,13 +505,7 @@ export function CompassAnalyticsPage() {
         <Spin />
       ) : data?.empty ? (
         <Card>
-          <Empty description={`尚未导入${compassLabels[dimension]}报表`}>
-            {manage && (
-              <Button type="primary" onClick={() => setImportOpen(true)}>
-                导入罗盘报表
-              </Button>
-            )}
-          </Empty>
+          <Empty description={`尚无${compassLabels[dimension]}报表，${manage ? "请通过右上角「更新数据」获取" : "请联系有管理权限的同事更新"}`} />
         </Card>
       ) : (
         data && (
@@ -670,7 +520,9 @@ export function CompassAnalyticsPage() {
                     日期覆盖不足：{coverage || 0}/{data.days} 天
                   </Tag>
                   <span>
-                    报表覆盖 {data.source.startDate} — {data.source.endDate}
+                    报表覆盖{" "}
+                    {data.source.historyStartDate || data.source.startDate} —{" "}
+                    {data.source.historyEndDate || data.source.endDate}
                   </span>
                 </>
               )}
@@ -728,14 +580,17 @@ export function CompassAnalyticsPage() {
                           code={r.code}
                           onPreview={setProductPreview}
                         />
+                        <span className="compass-rank-identity"><CopyableCode value={r.code} label={compassLabels[dimension]}>
+                          <button type="button" className="compass-rank-code" onClick={() => drill(r)} title={`查看 ${r.code}`}>{r.code}</button>
+                        </CopyableCode></span>
                         <button
                           className="compass-rank-link"
                           type="button"
                           key={r.code}
                           onClick={() => drill(r)}
                           title={`查看 ${r.code}`}
+                          aria-label={`查看 ${r.code} 销售明细`}
                         >
-                          <span className="compass-rank-code">{r.code}</span>
                           <span className="compass-rank-bar">
                             <i
                               style={{
@@ -809,6 +664,12 @@ export function CompassAnalyticsPage() {
                   {compassLabels[s.dimension as CompassDimension]}：{s.fileName}{" "}
                   · {number(s.expectedRows)} 行 · 更新时间{" "}
                   {new Date(s.completedAt).toLocaleString("zh-CN")}
+                  {s.historyStartDate && s.historyEndDate && (
+                    <>
+                      {" "}
+                      · 历史回看覆盖 {s.historyStartDate} — {s.historyEndDate}
+                    </>
+                  )}
                 </p>
               ))}
             </details>
@@ -824,11 +685,6 @@ export function CompassAnalyticsPage() {
       <CompassImagePreview
         target={productPreview}
         onClose={() => setProductPreview(null)}
-      />
-      <ImportReports
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-        onImported={() => void q.refetch()}
       />
       {manage && (
         <>

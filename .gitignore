@@ -1,5 +1,7 @@
 node_modules/
 dist/
+__pycache__/
+*.pyc
 .env
 .env.*
 !.env.example
@@ -14,3 +16,7 @@ LOCAL_ACCESS.md
 
 apps/web/public/ocr/core/
 apps/web/public/ocr/worker.min.js
+apps/web/public/downloads/xuti-desktop.zip
+apps/web/public/downloads/xuti-desktop-release.json
+apps/web/public/downloads/xuti-finder-macos.zip
+apps/desktop/*.exe
