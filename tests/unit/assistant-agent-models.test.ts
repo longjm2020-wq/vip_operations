@@ -74,7 +74,6 @@ import {
   publicAgentCatalog,
   resolveAgentModel,
   resolveImageModel,
-  modelRef,
 } from "../../apps/api/src/modules/workspace/agent-models.js";
 import { assistantPublicText } from "../../packages/contracts/src/ai-presentation.js";
 afterEach(() => {

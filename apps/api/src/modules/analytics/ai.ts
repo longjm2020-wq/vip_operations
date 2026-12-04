@@ -168,8 +168,25 @@ const responseSchema = z.object({
     })
     .optional(),
 });
+
+function openRouterCompassModel(): AgentInternalModel {
+  return {
+    id: `openrouter/${COMPASS_AI_MODEL}`,
+    actual: COMPASS_AI_MODEL,
+    name: COMPASS_AI_MODEL,
+    vision: false,
+    pdf: false,
+    structured: true,
+    parameters: [],
+  };
+}
+
 async function callOpenRouter(settings: Row, data: unknown, test = false, model?: AgentInternalModel, signal?: AbortSignal) {
-  const selected = model || await resolveFeatureModel("compass_analysis");
+  // Connection tests always use the dedicated OpenRouter compass model.
+  // Analysis prefers feature-model routing, with OpenRouter as a settings fallback.
+  const selected = test
+    ? openRouterCompassModel()
+    : model || (await resolveFeatureModel("compass_analysis"));
   const schema = test
     ? {
         type: "object",
@@ -252,13 +269,17 @@ async function callOpenRouter(settings: Row, data: unknown, test = false, model?
         switched: Boolean(routed.switchedFrom),
       };
     } catch (error) {
-      const msg =
-        error instanceof Error && error.message
-          ? error.message
-          : "模型服务暂不可用，请稍后重试";
-      throw new AIError(msg);
+      if (!settings?.api_key_encrypted) {
+        const msg =
+          error instanceof Error && error.message
+            ? error.message
+            : "模型服务暂不可用，请稍后重试";
+        throw new AIError(msg);
+      }
+      // Fall through to the dedicated OpenRouter compass settings path below.
     }
   }
+  const openRouterModel = openRouterCompassModel();
   const response = await aiFetch("compass_analysis", COMPASS_AI_ENDPOINT, {
     method: "POST",
     redirect: "error",
@@ -268,10 +289,9 @@ async function callOpenRouter(settings: Row, data: unknown, test = false, model?
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      model: selected.actual,
+      model: openRouterModel.actual,
       stream: false,
       max_tokens: test ? 512 : 4096,
-      ...(selected.parameters.includes("reasoning") ? { reasoning: { effort: selected.reasoningEffort ?? "low" } } : {}),
       provider: { require_parameters: true, data_collection: "deny" },
       messages: [
         {
@@ -314,7 +334,7 @@ async function callOpenRouter(settings: Row, data: unknown, test = false, model?
   const text = await response.text();
   if (text.length > 200000) throw new AIError("AI 返回内容过大，未采用此结果");
   const parsed = responseSchema.safeParse(JSON.parse(text));
-  if (!parsed.success || !matchesAgentModel(selected, parsed.data.model))
+  if (!parsed.success || !matchesAgentModel(openRouterModel, parsed.data.model))
     throw new AIError("AI 返回的模型标识或数据格式不符合要求，未采用此结果");
   const result = parsed.data,
     choice = result.choices[0];
@@ -544,13 +564,19 @@ export async function ensureAIAnalysis(
   bundle: CompassBundle,
   signal?: AbortSignal,
 ): Promise<CompassAIResult> {
-  const selected = await resolveFeatureModel("compass_analysis");
-  const promptVersion = selected.reasoningEffort === "none" ? PROMPT_VERSION + ":quick" : PROMPT_VERSION;
   const settings = (await one(
       db,
       "SELECT * FROM compass_ai_settings WHERE id=1",
-    ))!,
-    unavailable = availability(settings, selected.actual);
+    ))!;
+  let selected: AgentInternalModel;
+  try {
+    selected = await resolveFeatureModel("compass_analysis");
+  } catch (error) {
+    if (!settings?.api_key_encrypted || !settings.verified_at) throw error;
+    selected = openRouterCompassModel();
+  }
+  const promptVersion = selected.reasoningEffort === "none" ? PROMPT_VERSION + ":quick" : PROMPT_VERSION;
+  const unavailable = availability(settings, selected.actual);
   if (unavailable) {
     const { hasAnyReadyChatChannel } = await import("../../ai-quota-router.js");
     if (!(await hasAnyReadyChatChannel())) return unavailable;

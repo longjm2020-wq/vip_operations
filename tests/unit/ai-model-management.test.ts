@@ -89,7 +89,6 @@ import { searchAgentWeb } from "../../apps/api/src/modules/workspace/agent-searc
 import { resolveTeamModel } from "../../apps/api/src/modules/workspace/team-models.js";
 import { engineConfig } from "../../apps/api/src/modules/aigc/config.js";
 import { teamServiceReady } from "../../apps/api/src/modules/workspace/assistant-team.js";
-import { resolveAssistantWebsite } from "../../apps/api/src/modules/workspace/assistant-website.js";
 import { resolveSemanticFollowup } from "../../apps/api/src/modules/workspace/assistant-semantic-intent.js";
 
 const admin = (): Context => ({

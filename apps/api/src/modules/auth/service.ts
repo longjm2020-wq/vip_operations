@@ -51,7 +51,7 @@ export async function activeActor(userId: string): Promise<Actor> {
 async function actorForUser(userId: string, csrfToken: string | undefined, u: NonNullable<Awaited<ReturnType<typeof one>>>): Promise<Actor> {
   const p = await rows(
     db,
-    "SELECT DISTINCT p.code FROM user_roles ur JOIN role_permissions rp ON rp.role_id=ur.role_id JOIN permissions p ON p.id=rp.permission_id WHERE ur.user_id=$1::bigint",
+    "SELECT DISTINCT p.code FROM user_roles ur JOIN role_permissions rp ON rp.role_id=ur.role_id JOIN permissions p ON p.id=rp.permission_id WHERE ur.user_id=$1::bigint ORDER BY p.code",
     userId,
   );
   const assignedRoles = await rows(
@@ -72,7 +72,9 @@ async function actorForUser(userId: string, csrfToken: string | undefined, u: No
     username: u.username,
     displayName: u.display_name,
     avatarId: u.avatar_id,
-    permissions: [...permissions],
+    // Sorted so per-actor digests (selection sync tokens/revisions) stay stable across requests;
+    // DISTINCT/heap order from Postgres is not guaranteed and changed tokens force full re-syncs.
+    permissions: [...permissions].sort(),
     roleCodes: assignedRoles.map((r) => r.code),
     roleNames: assignedRoles.map((r) => r.name),
     csrfToken,

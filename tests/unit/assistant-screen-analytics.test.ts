@@ -270,17 +270,17 @@ describe("RealtimePageController menu wrapper navigation", () => {
       }
       closest(selector: string): FakeElement | null {
         const parts = selector.split(",").map((s) => s.trim());
-        let cur: FakeElement | null = this;
-        while (cur) {
-          if (
-            parts.some((p) => {
-              if (p === "a[href]" || p === "a") return cur!.tagName === "A" && "href" in cur!.attrs;
-              if (p === "button") return cur!.tagName === "BUTTON";
-              return false;
-            })
-          )
-            return cur;
-          cur = cur.parentElement;
+        const matches = (el: FakeElement) =>
+          parts.some((p) => {
+            if (p === "a[href]" || p === "a") return el.tagName === "A" && "href" in el.attrs;
+            if (p === "button") return el.tagName === "BUTTON";
+            return false;
+          });
+        if (matches(this)) return this;
+        let parent = this.parentElement;
+        while (parent) {
+          if (matches(parent)) return parent;
+          parent = parent.parentElement;
         }
         return null;
       }

@@ -21,7 +21,7 @@ import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import type { Tx } from "../../packages/database/src/index.js";
-import { fail, type Context } from "../../apps/api/src/core.js";
+import { type Context } from "../../apps/api/src/core.js";
 import { safeAgentError } from "../../apps/api/src/modules/workspace/agent-jobs.js";
 import {
   employeeMemberId,

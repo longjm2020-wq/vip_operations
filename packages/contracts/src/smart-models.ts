@@ -539,7 +539,7 @@ export function inferModelQualityMeta(
     structured: caps.structured,
   });
   let score = frontier.frontierScore;
-  let tier: "flagship" | "standard" | "fast" = frontier.tier;
+  const tier: "flagship" | "standard" | "fast" = frontier.tier;
   if (frontier.isRecentActive) highlights.push("近1个月活跃");
   if (frontier.isCodingStrong && tier !== "fast") {
     highlights.push("强推理与编程能力");

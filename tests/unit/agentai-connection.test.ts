@@ -38,7 +38,6 @@ vi.mock("../../packages/database/src/index.js", async (original) => {
 });
 import {
   agentaiBaseUrl,
-  agentaiEndpoint,
   agentaiReady,
   agentaiConnection,
   readAgentAi,

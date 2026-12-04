@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { Request } from "express";
 import sharp from "sharp";
 import { z } from "zod";
@@ -491,12 +491,6 @@ export function commercePresenterEngine(
   return ownedPresenter(studio, actor, id).engine;
 }
 
-function speechRequestId(runId: string) {
-  const digest = createHash("sha256")
-    .update(`commerce-speech:${runId}`)
-    .digest("hex");
-  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
-}
 
 export async function startCommercePresenterVideo(
   studio: Studio,

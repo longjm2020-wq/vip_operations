@@ -32,8 +32,6 @@ import { AGENTAI_IMAGES } from "../../../../../packages/aigc-engine/vendor/cloud
 
 export const modelRef = (id: string) =>
   "engine/" + createHash("sha256").update(id).digest("hex").slice(0, 24);
-const flashModel = "deepseek/deepseek-v4.1-flash-1017";
-const flashCanonicalModel = "deepseek/deepseek-v4.1-flash-20261017";
 export type AgentInternalModel = AgentModel & {
   actual: string;
   provider?: "bailian" | "agentai" | "relay" | "runware";
