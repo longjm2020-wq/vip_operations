@@ -101,8 +101,8 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
           <Button
             type="text"
             icon={<GlobalOutlined />}
-            aria-label="展开独立浏览器"
-            title="独立浏览器"
+            aria-label="展开本地浏览器"
+            title="本地浏览器"
             aria-pressed={dock.toolsOpen && dock.tool === "browser"}
             onClick={() => dock.selectTool("browser")}
           />

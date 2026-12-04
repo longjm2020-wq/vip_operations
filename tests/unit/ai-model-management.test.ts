@@ -623,7 +623,8 @@ describe("AI model administration and real routing", () => {
     expect(browser.choices.map((choice) => choice.value)).not.toContain(
       runwareRef(plain),
     );
-    expect(browser.boundary).toContain("不占用你的鼠标键盘");
+    expect(browser.boundary).toContain("已移除「云端独立浏览器」");
+    expect(browser.boundary).toContain("本地浏览器");
     expect(
       view.features.filter((row) => row.group === "AI 员工"),
     ).toMatchObject([{ id: "assistant_employee", name: "工作台 AI 员工" }]);

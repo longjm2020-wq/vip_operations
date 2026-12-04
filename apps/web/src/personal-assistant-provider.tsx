@@ -530,7 +530,7 @@ export function PersonalAssistantProvider({
   const [browserStarting, setBrowserStarting] = useState(false);
   const browser = useQuery({
     queryKey: ["assistant-browser", user.id],
-    enabled: allowed,
+    enabled: false,
     queryFn: async ({ signal }) => {
       const state = (
         await api(
@@ -549,15 +549,6 @@ export function PersonalAssistantProvider({
         throw new Error("暂时无法核对独立浏览器，请刷新后重试。");
       return state;
     },
-    refetchInterval: (query) =>
-      browserMode ||
-      (toolsVisible && panelSection === "browser") ||
-      query.state.data?.tasks.some(isActiveBrowserTask)
-        ? 3000
-        : false,
-    refetchIntervalInBackground: true,
-    refetchOnWindowFocus: "always",
-    refetchOnReconnect: "always",
   });
   useEffect(() => {
     if (!browserMode || !browser.data || !revealBrowserAfter.current) return;
@@ -1856,7 +1847,6 @@ export function PersonalAssistantProvider({
           { key: "chat", label: "普通对话" },
           { key: "desktop", label: "操作我的电脑" },
           { key: "local", label: "操作本地网页" },
-          { key: "cloud", label: "操作云端网页" },
         ],
       }}
     >
@@ -1875,7 +1865,6 @@ export function PersonalAssistantProvider({
   );
   const executionOptions = [
     { value: "site", label: "网站内" },
-    { value: "browser", label: "小序独立浏览器" },
     { value: "computer", label: "我的电脑" },
   ];
   const executionSelector = (

@@ -343,6 +343,26 @@
     opacity: 0;
   }
 }
+.assistant-browser-embedded-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: nowrap;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-bottom: 1px solid
+    color-mix(in srgb, var(--app-secondary) 12%, transparent);
+}
+.assistant-browser-embedded-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--app-text);
+}
 .assistant-browser-embedded-host {
   flex: 1;
   min-width: 0;
