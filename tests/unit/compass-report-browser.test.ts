@@ -138,6 +138,51 @@ describe("Compass official browser reports", () => {
     expect(await readFile(files[0].path, "utf8")).toBe(originalCsv);
     await cleanupCompassDownloads(files);
   }, 15000);
+  it("downloads successfully after dismissing an ordinary announcement that intercepts the download click", async () => {
+    const html = `${reportPage()}<div class="vis-notice-force-read-dialog" style="position:fixed;inset:0;z-index:99;background:rgba(255,255,255,0.6)"><div class="el-dialog" role="dialog" style="display:none"><h2>本页面有1条关联的公告</h2><p>普通仓储通知</p><button onclick="document.querySelector('.vis-notice-force-read-dialog').remove()">关闭</button></div></div><script>setTimeout(()=>{const d=document.querySelector('.el-dialog');if(d)d.style.display='block';},300)</script>`;
+    const page = await fixture(html);
+    const files = await downloadCompassReports(page, ["style"], targetStart, targetEnd, () => {}, undefined, { maxWaitMs: 12000 });
+    try {
+      expect(files).toHaveLength(1);
+      expect(await readFile(files[0].path, "utf8")).toBe(originalCsv);
+    } finally {
+      await cleanupCompassDownloads(files);
+    }
+  }, 20000);
+  it("activates a download link blocked by a non-modal floating overlay when no dialog is present", async () => {
+    const html = `${reportPage()}<div id="floating-tip" style="position:fixed;inset:0;z-index:50;background:transparent">悬浮提示遮挡层</div>`;
+    const page = await fixture(html);
+    const files = await downloadCompassReports(page, ["style"], targetStart, targetEnd, () => {}, undefined, { maxWaitMs: 15000 });
+    try {
+      expect(files).toHaveLength(1);
+      expect(await readFile(files[0].path, "utf8")).toBe(originalCsv);
+    } finally {
+      await cleanupCompassDownloads(files);
+    }
+  }, 25000);
+  it("never bypasses an unrecognized modal dialog that intercepts the download click", async () => {
+    const html = `${reportPage()}<div class="el-dialog" role="dialog" style="position:fixed;inset:0;z-index:99;background:white"><h2>未识别弹窗</h2><button>同意并继续</button></div>`;
+    const page = await fixture(html);
+    await expect(
+      downloadCompassReports(page, ["style"], targetStart, targetEnd, () => {}, undefined, { maxWaitMs: 15000 }),
+    ).rejects.toMatchObject({ code: "DOWNLOAD_FAILED", operation: "CLICK" });
+  }, 20000);
+  it("reuses the visible download-centre table across dimensions without redundant navigation", async () => {
+    let navClicks = 0;
+    const html = reportPage().replace(
+      "<button>下载中心</button>",
+      `<button onclick="window.__navClicks=(window.__navClicks||0)+1">下载中心</button>`,
+    );
+    const page = await fixture(html);
+    const files = await downloadCompassReports(page, compassDimensions, targetStart, targetEnd, () => {});
+    try {
+      navClicks = await page.evaluate(() => (window as any).__navClicks ?? 0);
+      expect(files).toHaveLength(3);
+      expect(navClicks).toBe(0);
+    } finally {
+      await cleanupCompassDownloads(files);
+    }
+  }, 20000);
   it("recognizes the compact date range in the platform's original Excel filename", () => {
     expect(compassVisibleRange("我的报表_按款号（近30天）_20260913-20261012_202610130800.xlsx")).toEqual({ start: "2026-09-13", end: "2026-10-12" });
   });

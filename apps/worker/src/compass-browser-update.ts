@@ -15,6 +15,8 @@ import { readCompassDownload, StaleCompassReportError } from "./compass-report-i
 import { checkCompassLogin, openCompassReports, downloadCompassReports, cleanupCompassDownloads, CompassBrowserError, compassSourceUrl, compassPageDiagnostics } from "./compass-report-browser.js";
 
 const activeLogin = "('QUEUED','RUNNING','WAITING','CHECKING')";
+/** 后台 Worker 单批导入记录数 */
+export const compassImportBatchSize = 5000;
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const launch = () => chromium.launch({ headless: true });
 const rejectedCompassHosts = new WeakMap<BrowserContext, string>();
@@ -336,15 +338,25 @@ export async function processCompassUpdate(browserLaunch: () => Promise<Browser>
   };
   let measured = initialCompassUpdateProgress();
   let lastProgressKey = "";
-  const progress = async (note: string, dimension?: CompassDimension, patch: Partial<CompassUpdateDimensionProgress> = {}, phase: CompassUpdateProgress["phase"] = "PROCESSING_REPORTS") => {
-    await guard();
+  const progress = async (
+    note: string,
+    dimension?: CompassDimension,
+    patch: Partial<CompassUpdateDimensionProgress> = {},
+    phase: CompassUpdateProgress["phase"] = "PROCESSING_REPORTS",
+    options?: { skipGuard?: boolean },
+  ) => {
+    if (options?.skipGuard) {
+      if (signal?.aborted || Date.now() >= Number(job.deadline_ms)) throw Error("任务已停止或超时");
+    } else {
+      await guard();
+    }
     const key = JSON.stringify({ note, dimension, patch, phase });
     if (key === lastProgressKey) return;
     const updatedAt = new Date().toISOString();
     measured.phase = phase; measured.updatedAt = updatedAt;
     measured.activeDimension = dimension ?? null;
     if (dimension) Object.assign(measured.dimensions[dimension]!, patch, { note, updatedAt });
-    const updated = await db.$executeRawUnsafe("UPDATE compass_update_jobs SET note=$3,progress=$4::jsonb,heartbeat_at=now() WHERE id=$1::bigint AND claim_token=$2::uuid AND status='RUNNING'", job.id, token, note, JSON.stringify(measured));
+    const updated = await db.$executeRawUnsafe("UPDATE compass_update_jobs SET note=$3,progress=$4::jsonb,heartbeat_at=now() WHERE id=$1::bigint AND claim_token=$2::uuid AND status='RUNNING' AND deadline_at>now()", job.id, token, note, JSON.stringify(measured));
     if (updated !== 1) throw Error("任务已停止或由其他进程处理");
     lastProgressKey = key;
   };
@@ -399,15 +411,22 @@ export async function processCompassUpdate(browserLaunch: () => Promise<Browser>
       }
       const { report, fileHash } = parsed;
       updateStage = "IMPORT";
-      const totalRows = report.records.length, totalBatches = Math.ceil(totalRows / 1000);
+      const totalRows = report.records.length, totalBatches = Math.ceil(totalRows / compassImportBatchSize);
       await progress(`${compassLabels[dimension]}已解析 ${totalRows} 行，等待分批导入`, dimension, { stage: "IMPORTING", parsedRows: totalRows, totalRows, processedRows: 0, batch: 0, totalBatches });
       const contextFor = async (key: string): Promise<Context> => ({ actor: await guard(), requestId: `compass-update-${job.id}`, key });
       const task = await beginImport(await contextFor(`cu-${job.id}-${file.dimension}-${fileHash}`), { dimension: report.dimension, fileName: file.fileName, fileHash, startDate: report.startDate, endDate: report.endDate, expectedRows: report.records.length, normalizationVersion: compassNormalizationVersion });
       if (task.status !== "COMPLETE") {
-        for (let offset = 0; offset < report.records.length; offset += 1000) {
-          await appendImport(await contextFor(`cu-${job.id}-${file.dimension}-${fileHash}-${offset}`), String(task.id), { records: report.records.slice(offset, offset + 1000) });
-          const processedRows = Math.min(offset + 1000, totalRows), batch = Math.ceil(processedRows / 1000);
-          await progress(`${compassLabels[file.dimension]}已导入 ${processedRows} / ${totalRows} 行（${batch} / ${totalBatches} 批）`, dimension, { stage: "IMPORTING", processedRows, batch });
+        let receivedRows = Number(task.received_rows ?? 0);
+        for (let offset = 0; offset < report.records.length; offset += compassImportBatchSize) {
+          const chunk = await appendImport(
+            await contextFor(`cu-${job.id}-${file.dimension}-${fileHash}-${offset}`),
+            String(task.id),
+            { records: report.records.slice(offset, offset + compassImportBatchSize) },
+            { trusted: true, knownReceivedRows: receivedRows },
+          );
+          receivedRows = Number(chunk?.received_rows ?? Math.min(offset + compassImportBatchSize, totalRows));
+          const processedRows = Math.min(offset + compassImportBatchSize, totalRows), batch = Math.ceil(processedRows / compassImportBatchSize);
+          await progress(`${compassLabels[file.dimension]}已导入 ${processedRows} / ${totalRows} 行（${batch} / ${totalBatches} 批）`, dimension, { stage: "IMPORTING", processedRows, batch }, "PROCESSING_REPORTS", { skipGuard: true });
         }
         await progress(`正在校验${compassLabels[dimension]}导入完整性与连续30天覆盖`, dimension, { stage: "VERIFYING" });
         await finishImport(await contextFor(`cu-${job.id}-${file.dimension}-${fileHash}-finish`), String(task.id));
@@ -473,7 +492,7 @@ export function startCompassBrowserUpdate() {
       .catch(() => console.warn("Compass browser task unavailable")).finally(() => { busy = false; });
   };
   beat(); tick();
-  const heartbeat = setInterval(beat, 15000), timer = setInterval(tick, 2000);
+  const heartbeat = setInterval(beat, 15000), timer = setInterval(tick, 1000);
   heartbeat.unref(); timer.unref();
   return async () => { stopped = true; controller.abort(); clearInterval(heartbeat); clearInterval(timer); await current; };
 }

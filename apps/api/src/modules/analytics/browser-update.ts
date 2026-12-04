@@ -61,9 +61,14 @@ export async function verifyCompassUpdateSources(startDate: string, endDate: str
     fail("INVALID_PERIOD", "自动更新须覆盖连续近30天", 400);
   const sources = await rows(tx, `SELECT a.dimension,i.id::text AS id
     FROM compass_active_imports a JOIN compass_imports i ON i.id=a.import_id
-    JOIN compass_records r ON r.import_id=i.id AND r.business_date BETWEEN $1::date AND $2::date
     WHERE i.status='COMPLETE' AND i.start_date<=$1::date AND i.end_date>=$2::date
-    GROUP BY a.dimension,i.id HAVING count(DISTINCT r.business_date)=30`, startDate, endDate);
+      AND (
+        SELECT count(*) FROM generate_series($1::date::timestamp, $2::date::timestamp, interval '1 day') AS d(day)
+        WHERE EXISTS (
+          SELECT 1 FROM compass_records r
+          WHERE r.import_id=i.id AND r.business_date=d.day::date
+        )
+      )=30`, startDate, endDate);
   const sourceIds: Partial<Record<CompassDimension, string>> = {};
   for (const source of sources)
     if (compassDimensions.includes(source.dimension)) sourceIds[source.dimension as CompassDimension] = source.id;

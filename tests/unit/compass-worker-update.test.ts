@@ -25,7 +25,7 @@ vi.mock("../../apps/worker/src/compass-report-browser.js", async (original) => (
   checkCompassLogin: helpers.check, openCompassReports: helpers.open, downloadCompassReports: helpers.download,
   cleanupCompassDownloads: helpers.cleanup,
 }));
-import { processCompassLogin, processCompassUpdate, checkpointCompassLoginDraft, scopedCompassLoginDraft, compassLoginDiagnostic } from "../../apps/worker/src/compass-browser-update.js";
+import { processCompassLogin, processCompassUpdate, checkpointCompassLoginDraft, scopedCompassLoginDraft, compassLoginDiagnostic, compassImportBatchSize } from "../../apps/worker/src/compass-browser-update.js";
 import { CompassBrowserError } from "../../apps/worker/src/compass-report-browser.js";
 
 const state = { cookies: [], origins: [{ origin: "https://vis.vip.com", localStorage: [] }] };
@@ -129,11 +129,11 @@ beforeEach(() => {
   helpers.open.mockImplementation(async page => page);
   helpers.download.mockImplementation(async (_page, missing: CompassDimension[]) => missing.map(dimension => ({ dimension, fileName: dimension + ".xlsx", path: "/fixture/" + dimension + ".xlsx", tempDirectory: "/fixture" })));
   helpers.cleanup.mockResolvedValue(undefined);
-  helpers.read.mockImplementation(async file => ({ report: { dimension: file.dimension, startDate: "2026-09-11", endDate: "2026-10-10", records: Array.from({ length: file.dimension === "style" ? 1001 : 1 }, (_, index) => ({ fixture: index })) }, fileHash: "a".repeat(64) }));
+  helpers.read.mockImplementation(async file => ({ report: { dimension: file.dimension, startDate: "2026-09-11", endDate: "2026-10-10", records: Array.from({ length: file.dimension === "style" ? compassImportBatchSize + 1 : 1 }, (_, index) => ({ fixture: index })) }, fileHash: "a".repeat(64) }));
   helpers.begin.mockImplementation(async (_context, report) => {
     const id = String(101 + tasks.size); tasks.set(id, report.dimension); return { id, status: "STAGING" };
   });
-  helpers.append.mockResolvedValue({ received_rows: 1000 });
+  helpers.append.mockResolvedValue({ received_rows: compassImportBatchSize });
   helpers.importFinish.mockImplementation(async (_context, id) => { const dimension = tasks.get(id)!; dimensions = [...dimensions, dimension]; return { status: "COMPLETE" }; });
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
@@ -245,9 +245,9 @@ describe("background update orchestration", () => {
     let appends = 0;
     helpers.append.mockImplementation(async () => {
       const latest = progressSnapshots().at(-1);
-      if (appends < 2) expect(latest.dimensions.style.processedRows).toBe(appends === 0 ? 0 : 1000);
+      if (appends < 2) expect(latest.dimensions.style.processedRows).toBe(appends === 0 ? 0 : compassImportBatchSize);
       appends++;
-      return { received_rows: appends === 1 ? 1000 : 1001 };
+      return { received_rows: appends === 1 ? compassImportBatchSize : compassImportBatchSize + 1 };
     });
     await processCompassUpdate(createBrowser().launch);
     const snapshots = progressSnapshots();
@@ -255,8 +255,8 @@ describe("background update orchestration", () => {
     const styles = snapshots.filter(value => value.activeDimension === "style");
     expect(styles.map(value => value.dimensions.style.stage)).toEqual(expect.arrayContaining(["FINDING", "PREPARING", "DOWNLOADING", "PARSING", "IMPORTING", "VERIFYING", "COMPLETE"]));
     expect(styles.find(value => value.dimensions.style.stage === "PARSING").dimensions.style).toMatchObject({ parsedRows: null, totalRows: null, processedRows: 0 });
-    expect(styles.filter(value => value.dimensions.style.stage === "IMPORTING").map(value => value.dimensions.style.processedRows)).toEqual([0, 1000, 1001]);
-    expect(styles.at(-1).dimensions.style).toMatchObject({ parsedRows: 1001, totalRows: 1001, processedRows: 1001, batch: 2, totalBatches: 2 });
+    expect(styles.filter(value => value.dimensions.style.stage === "IMPORTING").map(value => value.dimensions.style.processedRows)).toEqual([0, compassImportBatchSize, compassImportBatchSize + 1]);
+    expect(styles.at(-1).dimensions.style).toMatchObject({ parsedRows: compassImportBatchSize + 1, totalRows: compassImportBatchSize + 1, processedRows: compassImportBatchSize + 1, batch: 2, totalBatches: 2 });
     expect(styles[0].dimensions.article.stage).toBe("QUEUED");
     expect(snapshots.at(-1)).toMatchObject({ phase: "VERIFYING_SOURCES", activeDimension: null });
     expect(helpers.finish).toHaveBeenCalledOnce();
@@ -264,10 +264,10 @@ describe("background update orchestration", () => {
   });
 
   it("leaves the failed batch uncounted and freezes measured progress without claiming completion", async () => {
-    helpers.append.mockResolvedValueOnce({ received_rows: 1000 }).mockRejectedValueOnce(Error("导入数据行失败"));
+    helpers.append.mockResolvedValueOnce({ received_rows: compassImportBatchSize }).mockRejectedValueOnce(Error("导入数据行失败"));
     await processCompassUpdate(createBrowser().launch);
     expect(progressSnapshots().at(-1)).toMatchObject({
-      activeDimension: "style", dimensions: { style: { stage: "IMPORTING", processedRows: 1000, totalRows: 1001, batch: 1, totalBatches: 2 }, article: { stage: "QUEUED" } },
+      activeDimension: "style", dimensions: { style: { stage: "IMPORTING", processedRows: compassImportBatchSize, totalRows: compassImportBatchSize + 1, batch: 1, totalBatches: 2 }, article: { stage: "QUEUED" } },
     });
     expect(jobStatus).toBe("FAILED");
     expect(helpers.importFinish).not.toHaveBeenCalled();
@@ -289,7 +289,7 @@ describe("background update orchestration", () => {
   it("does not mark a dimension complete when its imported source fails the final period gate", async () => {
     helpers.importFinish.mockResolvedValue({ status: "COMPLETE" });
     await processCompassUpdate(createBrowser().launch);
-    expect(progressSnapshots().at(-1).dimensions.style).toMatchObject({ stage: "VERIFYING", processedRows: 1001 });
+    expect(progressSnapshots().at(-1).dimensions.style).toMatchObject({ stage: "VERIFYING", processedRows: compassImportBatchSize + 1 });
     expect(progressSnapshots().some(value => value.dimensions.style.stage === "COMPLETE")).toBe(false);
     expect(helpers.finish).not.toHaveBeenCalled();
     expect(jobStatus).toBe("FAILED");
@@ -341,7 +341,9 @@ describe("background update orchestration", () => {
     await processCompassUpdate(browser.launch);
     expect(browser.browser.newContext).toHaveBeenCalledWith(expect.objectContaining({ storageState: state, acceptDownloads: true, timezoneId: "Asia/Shanghai" }));
     expect(helpers.decrypt).toHaveBeenCalledWith("fixture-cipher");
-    expect(helpers.append.mock.calls.map(([, , batch]) => batch.records.length)).toEqual([1000, 1, 1, 1]);
+    expect(helpers.append.mock.calls.map(([, , batch]) => batch.records.length)).toEqual([compassImportBatchSize, 1, 1, 1]);
+    expect(helpers.append.mock.calls[0][3]).toEqual({ trusted: true, knownReceivedRows: 0 });
+    expect(helpers.append.mock.calls[1][3]).toEqual({ trusted: true, knownReceivedRows: compassImportBatchSize });
     expect(helpers.importFinish).toHaveBeenCalledTimes(3);
     expect(helpers.finish).toHaveBeenCalledTimes(1);
     expect(jobStatus).toBe("COMPLETE");
@@ -371,7 +373,7 @@ describe("background update orchestration", () => {
 
   it("stops before another chunk if import permissions are revoked", async () => {
     dimensions = ["barcode"];
-    helpers.append.mockImplementationOnce(async () => { authorized = false; return { received_rows: 1000 }; });
+    helpers.append.mockImplementationOnce(async () => { authorized = false; return { received_rows: compassImportBatchSize }; });
     const browser = createBrowser();
     await processCompassUpdate(browser.launch);
     expect(helpers.append).toHaveBeenCalledTimes(1);

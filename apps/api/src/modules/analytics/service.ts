@@ -26,6 +26,9 @@ import {
   parseCompassSearch,
 } from "../../../../../packages/contracts/src/compass-analytics.js";
 
+/** 后台 Worker 单批直传导入的最大记录数，外部 HTTP 分片接口仍保持 1000 上限 */
+export const compassWorkerChunkLimit = 5000;
+
 const dimensionSchema = z.enum(compassDimensions);
 export const beginSchema = z
   .object({
@@ -86,70 +89,137 @@ export async function beginImport(c: Context, input: unknown) {
 export const chunkSchema = z
   .object({ records: z.array(compassRecordSchema).min(1).max(1000) })
   .strict();
-export async function appendImport(c: Context, value: string, input: unknown) {
-  requirePermission(c.actor, "analytics.manage");
-  const importId = parse(id, value),
-    b = parse(chunkSchema, input);
-  return command(c, "compass.chunk:" + importId, b, async (tx) => {
-    const task = await one(
-      tx,
-      "SELECT * FROM compass_imports WHERE id=$1::bigint FOR UPDATE",
-      importId,
+
+export type AppendImportOptions = {
+  trusted?: boolean;
+  knownReceivedRows?: number;
+};
+
+type ImportBatchRecord = z.infer<typeof compassRecordSchema>;
+
+/** 在已加锁事务内校验批次记录并通过单条 CTE 完成冲突检测与幂等写入 */
+async function writeImportBatch(
+  tx: Tx,
+  importId: string,
+  records: readonly ImportBatchRecord[],
+  options?: AppendImportOptions,
+) {
+  const task = await one(
+    tx,
+    "SELECT * FROM compass_imports WHERE id=$1::bigint FOR UPDATE",
+    importId,
+  );
+  if (!task) fail("NOT_FOUND", "导入任务不存在", 404);
+  if (task.status !== "STAGING")
+    return { receivedRows: task.expected_rows, complete: true };
+  const start = task.start_date.toISOString().slice(0, 10),
+    end = task.end_date.toISOString().slice(0, 10);
+  const keys = new Set<string>();
+  for (const row of records) {
+    const expectedKey = JSON.stringify(
+      task.dimension === "style"
+        ? [row.spuId, row.styleNo]
+        : task.dimension === "article"
+          ? [row.productId, row.articleNo]
+          : [row.productId, row.sizeId, row.barcode],
     );
-    if (!task) fail("NOT_FOUND", "导入任务不存在", 404);
-    if (task.status !== "STAGING")
-      return { receivedRows: task.expected_rows, complete: true };
-    const start = task.start_date.toISOString().slice(0, 10),
-      end = task.end_date.toISOString().slice(0, 10);
-    const keys = new Set<string>();
-    for (const row of b.records) {
-      const expectedKey = JSON.stringify(
-        task.dimension === "style"
-          ? [row.spuId, row.styleNo]
-          : task.dimension === "article"
-            ? [row.productId, row.articleNo]
-            : [row.productId, row.sizeId, row.barcode],
-      );
-      if (
-        row.date < start ||
-        row.date > end ||
-        expectedKey !== row.entityKey ||
-        !row.spuId ||
-        !(task.dimension === "style"
-          ? row.styleNo
-          : task.dimension === "article"
-            ? row.articleNo && row.productId
-            : row.barcode && row.sizeId && row.productId)
-      )
-        fail("INVALID_RECORD", "数据行的日期、维度或平台 ID 不正确", 400);
-      const key = row.date + row.entityKey;
-      if (keys.has(key)) fail("DUPLICATE_ROW", "数据批次存在重复平台记录", 400);
-      keys.add(key);
+    if (
+      row.date < start ||
+      row.date > end ||
+      expectedKey !== row.entityKey ||
+      !row.spuId ||
+      !(task.dimension === "style"
+        ? row.styleNo
+        : task.dimension === "article"
+          ? row.articleNo && row.productId
+          : row.barcode && row.sizeId && row.productId)
+    )
+      fail("INVALID_RECORD", "数据行的日期、维度或平台 ID 不正确", 400);
+    const key = row.date + row.entityKey;
+    if (keys.has(key)) fail("DUPLICATE_ROW", "数据批次存在重复平台记录", 400);
+    keys.add(key);
+  }
+  const encoded = JSON.stringify(records);
+  const batchResult = await one(
+    tx,
+    `WITH incoming AS (
+      SELECT (p->>'date')::date AS business_date, p->>'entityKey' AS entity_key,
+             p->>'styleNo' AS style_no, p->>'articleNo' AS article_no,
+             p->>'barcode' AS barcode, p AS payload
+      FROM jsonb_array_elements($2::jsonb) p
+    ),
+    conflict AS (
+      SELECT 1 FROM incoming i
+      JOIN compass_records r
+        ON r.import_id=$1::bigint AND r.business_date=i.business_date AND r.entity_key=i.entity_key
+      WHERE r.payload<>i.payload
+      LIMIT 1
+    ),
+    ins AS (
+      INSERT INTO compass_records(import_id,business_date,entity_key,style_no,article_no,barcode,payload)
+      SELECT $1::bigint, business_date, entity_key, style_no, article_no, barcode, payload
+      FROM incoming
+      WHERE NOT EXISTS (SELECT 1 FROM conflict)
+      ON CONFLICT DO NOTHING
+      RETURNING 1
+    )
+    SELECT EXISTS(SELECT 1 FROM conflict) AS has_conflict,
+           (SELECT count(*)::int FROM ins) AS inserted_rows`,
+    importId,
+    encoded,
+  );
+  if (batchResult?.has_conflict)
+    fail("IMPORT_CONFLICT", "已上传行内容不一致，请重新选择原始文件", 400);
+  if (
+    options?.knownReceivedRows !== undefined &&
+    Number.isInteger(options.knownReceivedRows) &&
+    options.knownReceivedRows >= 0
+  ) {
+    const candidateRows =
+      options.knownReceivedRows + Number(batchResult?.inserted_rows ?? 0);
+    if (candidateRows <= task.expected_rows) {
+      return { received_rows: candidateRows };
     }
-    const encoded = JSON.stringify(b.records);
-    const conflict = await one(
-      tx,
-      `SELECT 1 FROM jsonb_array_elements($2::jsonb) p JOIN compass_records r ON r.import_id=$1::bigint AND r.business_date=(p->>'date')::date AND r.entity_key=p->>'entityKey' WHERE r.payload<>p LIMIT 1`,
-      importId,
-      encoded,
+  }
+  const count = await one(
+    tx,
+    "SELECT count(*)::int AS received_rows FROM compass_records WHERE import_id=$1::bigint",
+    importId,
+  );
+  if (count!.received_rows > task.expected_rows)
+    fail("ROW_LIMIT", "上传行数超过申报行数", 400);
+  return count;
+}
+
+export async function appendImport(
+  c: Context,
+  value: string,
+  input: unknown,
+  options?: AppendImportOptions,
+) {
+  requirePermission(c.actor, "analytics.manage");
+  const importId = parse(id, value);
+  if (options?.trusted) {
+    const records = (input as { records?: ImportBatchRecord[] } | null)?.records;
+    if (
+      !Array.isArray(records) ||
+      records.length < 1 ||
+      records.length > compassWorkerChunkLimit
+    )
+      fail("VALIDATION_ERROR", "请检查输入字段", 400);
+    return db.$transaction(
+      (tx) => writeImportBatch(tx, importId, records, options),
+      { timeout: 30000, maxWait: 15000 },
     );
-    if (conflict)
-      fail("IMPORT_CONFLICT", "已上传行内容不一致，请重新选择原始文件", 400);
-    await tx.$executeRawUnsafe(
-      `INSERT INTO compass_records(import_id,business_date,entity_key,style_no,article_no,barcode,payload)
-      SELECT $1::bigint,(p->>'date')::date,p->>'entityKey',p->>'styleNo',p->>'articleNo',p->>'barcode',p FROM jsonb_array_elements($2::jsonb) p ON CONFLICT DO NOTHING`,
-      importId,
-      encoded,
-    );
-    const count = await one(
-      tx,
-      "SELECT count(*)::int AS received_rows FROM compass_records WHERE import_id=$1::bigint",
-      importId,
-    );
-    if (count!.received_rows > task.expected_rows)
-      fail("ROW_LIMIT", "上传行数超过申报行数", 400);
-    return count;
-  });
+  }
+  const b = parse(chunkSchema, input);
+  return command(
+    c,
+    "compass.chunk:" + importId,
+    b,
+    (tx) => writeImportBatch(tx, importId, b.records, options),
+    { timeout: 30000, maxWait: 15000 },
+  );
 }
 export async function finishImport(c: Context, value: string) {
   requirePermission(c.actor, "analytics.manage");
@@ -225,7 +295,7 @@ export async function finishImport(c: Context, value: string) {
       end: task.end_date,
     });
     return result;
-  });
+  }, { timeout: 60000, maxWait: 15000 });
 }
 export async function compassSources(tx: Tx = db) {
   return rows(

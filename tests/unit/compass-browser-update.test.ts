@@ -132,7 +132,9 @@ describe("real source gates and update lifecycle", () => {
     expect(verified).toEqual({ complete: false, completedDimensions: ["style", "article"], sourceIds: { style: "style-source", article: "article-source" } });
     const [, sql, ...params] = database.rows.mock.calls[0];
     expect(sql).toContain("i.status='COMPLETE'");
-    expect(sql).toContain("count(DISTINCT r.business_date)=30");
+    expect(sql).toContain("generate_series($1::date::timestamp, $2::date::timestamp, interval '1 day')");
+    expect(sql).toContain("WHERE EXISTS");
+    expect(sql).toContain(")=30");
     expect(params).toEqual(["2026-09-11", "2026-10-10"]);
     await expect(service.verifyCompassUpdateSources("2026-09-12", "2026-10-10")).rejects.toMatchObject({ status: 400 });
   });

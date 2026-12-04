@@ -118,13 +118,22 @@ export type CompassRecord = Omit<
 > & { metrics: Record<CompassMetric, number | null> };
 const heading = (v: string) =>
   v.trim().replace(/[（]/g, "(").replace(/[）]/g, ")").replace(/\s+/g, "");
+const slashRe = /\//g;
+const commaRe = /[,，]/g;
+const returnRateCleanRe = /[,，%％\s]/g;
+const listedMatchRe =
+  /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.000Z)?)?$/;
+const emptyDashValues = new Set(["-", "--", "—"]);
+
 export function normalizeCompassWorkbook(table: string[][], fileName: string) {
   if (table.length < 2) throw Error("报表没有数据行");
   if (table.length > 200001) throw Error("罗盘报表最多支持 200000 行");
   const headers = table[0].map(heading);
   if (new Set(headers).size !== headers.length)
     throw Error("报表列名重复，请使用罗盘原始报表");
-  const col = (name: string) => headers.indexOf(heading(name));
+  const headerIndex = new Map<string, number>();
+  for (let idx = 0; idx < headers.length; idx++) headerIndex.set(headers[idx], idx);
+  const col = (name: string) => headerIndex.get(heading(name)) ?? -1;
   const dimension: CompassDimension =
     col("条码") >= 0 ? "barcode" : col("货号") >= 0 ? "article" : "style";
   const required = [
@@ -143,26 +152,54 @@ export function normalizeCompassWorkbook(table: string[][], fileName: string) {
   if (dimension === "barcode") required.push("SIZE_ID");
   const missing = required.filter((v) => col(v) < 0);
   if (missing.length) throw Error(`缺少罗盘报表列：${missing.join("、")}`);
-  const read = (r: string[], name: string) => (r[col(name)] || "").trim();
+
+  // 循环前一次性解析所有固定列索引，避免在行循环中重复查找表头
+  const dateCol = col("日期"),
+    styleCol = col("款号"),
+    articleCol = col("货号"),
+    barcodeCol = col("条码"),
+    spuCol = col("P_SPU_ID"),
+    productCol = col("商品ID"),
+    sizeIdCol = col("SIZE_ID"),
+    sizeCol = col("尺码名称"),
+    categoryCol = col("三级分类名称"),
+    imageCol = col("商品图片"),
+    ageCol = col("售龄"),
+    listedCol = col("首次上架时间"),
+    returnRateCol = col("退货率(退货件数/销售量)");
+  const readAt = (r: string[], index: number) =>
+    index >= 0 ? (r[index] || "").trim() : "";
+
   const metricColumns = Object.entries(compassMetrics).map(
     ([key, name]) => [key, col(name)] as const,
   );
   const keys = new Set<string>();
   const dates = new Set<string>();
+  const validDates = new Set<string>();
+  const validListedAt = new Set<string>();
+  const returnRateCache = new Map<string, number>();
   const records: CompassRecord[] = [];
   for (let i = 1; i < table.length; i++) {
     const row = table[i];
     if (row.every((v) => !v.trim())) continue;
-    const date = read(row, "日期").replace(/\//g, "-");
-    if (!z.iso.date().safeParse(date).success)
-      throw Error(`第 ${i + 1} 行：日期格式应为 YYYY-MM-DD`);
-    const styleNo = read(row, "款号"),
-      articleNo = read(row, "货号"),
-      barcode = read(row, "条码"),
-      spuId = read(row, "P_SPU_ID"),
-      productId = read(row, "商品ID"),
-      sizeId = read(row, "SIZE_ID");
-    const code = { style: styleNo, article: articleNo, barcode }[dimension];
+    const date = readAt(row, dateCol).replace(slashRe, "-");
+    if (!validDates.has(date)) {
+      if (!z.iso.date().safeParse(date).success)
+        throw Error(`第 ${i + 1} 行：日期格式应为 YYYY-MM-DD`);
+      validDates.add(date);
+    }
+    const styleNo = readAt(row, styleCol),
+      articleNo = readAt(row, articleCol),
+      barcode = readAt(row, barcodeCol),
+      spuId = readAt(row, spuCol),
+      productId = readAt(row, productCol),
+      sizeId = readAt(row, sizeIdCol);
+    const code =
+      dimension === "style"
+        ? styleNo
+        : dimension === "article"
+          ? articleNo
+          : barcode;
     if (
       !code ||
       !spuId ||
@@ -184,60 +221,68 @@ export function normalizeCompassWorkbook(table: string[][], fileName: string) {
     dates.add(date);
     const metrics = {} as CompassRecord["metrics"];
     for (const [key, index] of metricColumns) {
-      const raw = (row[index] || "").trim();
+      const raw = readAt(row, index);
       const value =
-        !raw || ["-", "--", "—"].includes(raw)
+        !raw || emptyDashValues.has(raw)
           ? null
-          : Number(raw.replace(/[,，]/g, ""));
+          : Number(raw.replace(commaRe, ""));
       if (value !== null && (!Number.isFinite(value) || Math.abs(value) > 1e14))
         throw Error(
           `第 ${i + 1} 行：${compassMetrics[key as CompassMetric]}不是有效数值`,
         );
       metrics[key as CompassMetric] = value;
     }
-    const ageText = read(row, "售龄"),
-      listedText = read(row, "首次上架时间");
-    const returnRateColumn = col("退货率(退货件数/销售量)");
-    const returnRateText = returnRateColumn < 0
-      ? ""
-      : (row[returnRateColumn] || "").trim();
-    const returnRateRaw = returnRateText.replace(/[,，%％\s]/g, "");
-    const returnRateNumber = returnRateRaw ? Number(returnRateRaw) : NaN;
-    const reportedReturnRate =
-      !returnRateText || ["-", "--", "—"].includes(returnRateText)
-        ? null
-        : Number.isFinite(returnRateNumber)
+    const ageText = readAt(row, ageCol),
+      listedText = readAt(row, listedCol);
+    const returnRateText = readAt(row, returnRateCol);
+    let reportedReturnRate: number | null;
+    if (!returnRateText || emptyDashValues.has(returnRateText)) {
+      reportedReturnRate = null;
+    } else {
+      const returnRateRaw = returnRateText.replace(returnRateCleanRe, "");
+      const cached = returnRateCache.get(returnRateRaw);
+      if (cached !== undefined) {
+        reportedReturnRate = cached;
+      } else {
+        const returnRateNumber = returnRateRaw ? Number(returnRateRaw) : NaN;
+        reportedReturnRate = Number.isFinite(returnRateNumber)
           ? new Decimal(returnRateRaw).div(100).toNumber()
           : NaN;
-    if (reportedReturnRate !== null &&
-      (!Number.isFinite(reportedReturnRate) || reportedReturnRate < 0 || reportedReturnRate > 1e14))
-      throw Error(`第 ${i + 1} 行：退货率不是有效的非负百分数`);
+        if (
+          !Number.isFinite(reportedReturnRate) ||
+          reportedReturnRate < 0 ||
+          reportedReturnRate > 1e14
+        )
+          throw Error(`第 ${i + 1} 行：退货率不是有效的非负百分数`);
+        if (returnRateCache.size < 20000)
+          returnRateCache.set(returnRateRaw, reportedReturnRate);
+      }
+    }
     const saleAge =
-      !ageText || ["-", "--", "—"].includes(ageText)
+      !ageText || emptyDashValues.has(ageText)
         ? null
-        : Number(ageText.replace(/[,，]/g, ""));
+        : Number(ageText.replace(commaRe, ""));
     if (
       saleAge !== null &&
       (!Number.isInteger(saleAge) || saleAge < 0 || saleAge > 100000)
     )
       throw Error(`第 ${i + 1} 行：售龄不是有效天数`);
     let firstListedAt: string | null = null;
-    if (listedText && !["-", "--", "—"].includes(listedText)) {
-      const match = listedText.match(
-        /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.000Z)?)?$/,
-      );
+    if (listedText && !emptyDashValues.has(listedText)) {
+      const match = listedText.match(listedMatchRe);
       if (match)
         firstListedAt =
           `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}` +
           (match[4]
             ? ` ${match[4].padStart(2, "0")}:${match[5]}:${match[6] || "00"}`
             : "");
-      if (
-        !firstListedAt ||
-        !compassRecordSchema.shape.firstListedAt.safeParse(firstListedAt)
-          .success
-      )
+      if (!firstListedAt)
         throw Error(`第 ${i + 1} 行：首次上架时间格式不正确`);
+      if (!validListedAt.has(firstListedAt)) {
+        if (!compassRecordSchema.shape.firstListedAt.safeParse(firstListedAt).success)
+          throw Error(`第 ${i + 1} 行：首次上架时间格式不正确`);
+        if (validListedAt.size < 20000) validListedAt.add(firstListedAt);
+      }
     }
     records.push({
       date,
@@ -248,12 +293,12 @@ export function normalizeCompassWorkbook(table: string[][], fileName: string) {
       spuId,
       productId,
       sizeId,
-      size: read(row, "尺码名称"),
-      category: read(row, "三级分类名称"),
-      image: read(row, "商品图片"),
+      size: readAt(row, sizeCol),
+      category: readAt(row, categoryCol),
+      image: readAt(row, imageCol),
       saleAge,
       firstListedAt,
-      ...(returnRateColumn >= 0 ? { reportedReturnRate } : {}),
+      ...(returnRateCol >= 0 ? { reportedReturnRate } : {}),
       metrics,
     });
   }

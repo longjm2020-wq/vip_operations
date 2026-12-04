@@ -147,13 +147,14 @@ async function reportCatalog(page: Page) {
 async function visibleNavigation(page: Page, label: string): Promise<Locator | undefined> {
   const plain = await visibleText(page, label, true);
   if (plain) return plain;
+  const expected = label.replace(/\s/g, "");
   for (const frame of await visibleFrames(page)) {
     for (const role of ["menuitem", "link", "button"] as const) {
       const controls = frame.getByRole(role).filter({ visible: true });
-      for (let index = 0; index < Math.min(await controls.count(), 100); index++) {
-        const control = controls.nth(index);
-        const caption = (await control.innerText()).replace(/[\uE000-\uF8FF\s]/g, "");
-        if (caption === label.replace(/\s/g, "")) return control;
+      const texts = (await controls.allInnerTexts().catch(() => [])).slice(0, 100);
+      for (let index = 0; index < texts.length; index++) {
+        const caption = texts[index].replace(/[\uE000-\uF8FF\s]/g, "");
+        if (caption === expected) return controls.nth(index);
       }
     }
   }
@@ -310,6 +311,100 @@ function throwState(state: CompassLoginCheck) {
   )
     throw new CompassBrowserError(state.reason, state.note);
 }
+
+/** 检查当前可见帧内是否存在任意未关闭的模态对话框，防止误越过未知弹层或协议弹窗 */
+async function hasVisibleDialog(page: Page): Promise<boolean> {
+  for (const frame of await visibleFrames(page)) {
+    const count = await frame
+      .locator('[role="dialog"],[role="alertdialog"],.ant-modal,.el-dialog,.modal-dialog')
+      .filter({ visible: true })
+      .count()
+      .catch(() => 0);
+    if (count > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * 统一点击控件并处理遮挡恢复：
+ * 1. 先以较短超时尝试普通点击；
+ * 2. 若被拦截，优先识别并关闭平台普通公告/重要提醒（严守协议与人工验证边界）；
+ * 3. 若无已知公告且确认页面不存在任何模态对话框（仅悬浮气泡/表头等非模态遮挡），
+ *    尝试移开指针并滚动定位后点击，仍受遮挡则通过合规无障碍键盘焦点击活。
+ */
+async function clickWithRecovery(
+  page: Page,
+  control: Locator,
+  signal?: AbortSignal,
+  options?: { initialTimeout?: number; retryTimeout?: number },
+): Promise<void> {
+  cancelled(signal);
+  try {
+    await control.click({ timeout: options?.initialTimeout ?? 4000 });
+    return;
+  } catch (error) {
+    if (!(error instanceof Error) || !/intercepts pointer events/.test(error.message))
+      throw error;
+    const notice = await importantNotice(page, signal);
+    if (notice === "REQUIRES_USER")
+      throw new CompassBrowserError(
+        "HUMAN_VERIFICATION",
+        "平台提示需本人确认，请在服务器登录画面处理后重新更新",
+      );
+    if (notice === "WAITING") {
+      throwState(await settledState(page, signal));
+      const remaining = await importantNotice(page, signal);
+      if (remaining === "REQUIRES_USER")
+        throw new CompassBrowserError(
+          "HUMAN_VERIFICATION",
+          "平台提示需本人确认，请在服务器登录画面处理后重新更新",
+        );
+      if (remaining === "WAITING") throw error;
+      cancelled(signal);
+      await control.click({ timeout: options?.retryTimeout ?? 10000 });
+      return;
+    }
+    if (notice === "DISMISSED") {
+      cancelled(signal);
+      await control.click({ timeout: options?.retryTimeout ?? 10000 });
+      return;
+    }
+    // 非已知公告：检查登录/人工验证及是否存在未识别模态对话框，存在则绝不绕过
+    throwState(await currentState(page));
+    if (await hasVisibleDialog(page)) throw error;
+    await page.mouse.move(0, 0).catch(() => {});
+    await control.scrollIntoViewIfNeeded({ timeout: 3000 }).catch(() => {});
+    try {
+      cancelled(signal);
+      await control.click({ timeout: 4000 });
+      return;
+    } catch (retryError) {
+      if (
+        !(retryError instanceof Error) ||
+        !/intercepts pointer events/.test(retryError.message)
+      )
+        throw retryError;
+      throwState(await currentState(page));
+      if (await hasVisibleDialog(page)) throw retryError;
+      const activatable = control
+        .locator(
+          "xpath=ancestor-or-self::*[self::a or self::button or @role='button' or @role='link'][1]",
+        )
+        .first();
+      const targetControl =
+        (await activatable.count().catch(() => 0)) > 0 ? activatable : control;
+      if (
+        !(await targetControl.isVisible().catch(() => false)) ||
+        !(await targetControl.isEnabled().catch(() => false))
+      )
+        throw retryError;
+      cancelled(signal);
+      await targetControl.focus({ timeout: 2000 });
+      await targetControl.press("Enter", { timeout: 3000 });
+    }
+  }
+}
+
 async function clickNavigation(
   page: Page,
   control: Locator,
@@ -317,6 +412,7 @@ async function clickNavigation(
 ) {
   cancelled(signal);
   const link = await control.getAttribute("href");
+  let popupTimeout = 250;
   if (link && !link.startsWith("#") && !link.startsWith("javascript:")) {
     const url = new URL(link, page.url()).href;
     if (!isCompassBrowserOrigin(url))
@@ -324,35 +420,35 @@ async function clickNavigation(
         "UNSUPPORTED_PAGE",
         "页面导航链接不是唯品会官方站点",
       );
+    const currentHost = new URL(page.url()).hostname;
+    const linkHost = new URL(url).hostname;
+    if (linkHost !== currentHost) popupTimeout = 1200;
   }
-  const click = async () => {
-    const popupPromise = page.waitForEvent("popup", { timeout: 1200 }).catch(() => null);
-    await control.click({ timeout: 10000 });
-    return popupPromise;
+  const targetAttr = await control.getAttribute("target").catch(() => null);
+  if (targetAttr === "_blank") popupTimeout = 1200;
+  let popup: Page | null = null;
+  const onPopup = (candidate: Page) => {
+    if (!popup) popup = candidate;
   };
-  let popup: Page | null;
-  try { popup = await click(); }
-  catch (error) {
-    if (!(error instanceof Error) || !/intercepts pointer events/.test(error.message)) throw error;
-    // The portal may render its announcement after the menu was observed.
-    // Retry only after a recognized ordinary notice was handled, never by
-    // forcing a click through an unknown overlay or a verification dialog.
-    const notice = await importantNotice(page, signal);
-    if (notice === "REQUIRES_USER") throw new CompassBrowserError("HUMAN_VERIFICATION", "平台提示需本人确认，请在服务器登录画面处理后重新更新");
-    if (notice === "WAITING") {
-      throwState(await settledState(page, signal));
-      const remaining = await importantNotice(page, signal);
-      if (remaining === "REQUIRES_USER") throw new CompassBrowserError("HUMAN_VERIFICATION", "平台提示需本人确认，请在服务器登录画面处理后重新更新");
-      if (remaining === "WAITING") throw error;
-    } else if (notice !== "DISMISSED") throw error;
-    cancelled(signal);
-    popup = await click();
+  page.on("popup", onPopup);
+  try {
+    await clickWithRecovery(page, control, signal, {
+      initialTimeout: 4000,
+      retryTimeout: 10000,
+    });
+    if (!popup) {
+      popup = await page
+        .waitForEvent("popup", { timeout: popupTimeout })
+        .catch(() => null);
+    }
+  } finally {
+    page.off("popup", onPopup);
   }
   const target = popup ?? page;
   await target
     .waitForLoadState("domcontentloaded", { timeout: navTimeout })
     .catch(() => {});
-  await pause(350, signal);
+  await pause(popup ? 350 : 150, signal);
   officialPage(target);
   return target;
 }
@@ -479,9 +575,14 @@ async function reportRows(
       // Download-centre cells can render an abbreviated filename while their
       // visible hover tooltip still identifies the full original filename.
       const titled = frame.locator("[title]").filter({ visible: true });
-      for (let index = 0; index < Math.min(await titled.count(), 200) && names.length < 30; index++) {
-        const node = titled.nth(index);
-        if (reportName(dimension).test(await node.getAttribute("title") ?? "")) names.push(node);
+      const titles = await titled
+        .evaluateAll((nodes) =>
+          nodes.slice(0, 200).map((node) => node.getAttribute("title") || ""),
+        )
+        .catch(() => []);
+      const matcher = reportName(dimension);
+      for (let index = 0; index < titles.length && names.length < 30; index++) {
+        if (matcher.test(titles[index])) names.push(titled.nth(index));
       }
     }
     for (const name of names) {
@@ -584,7 +685,10 @@ async function generateReport(
       `未找到「${compassReportTitles[dimension]}」的生成控件，请查看罗盘报表页面`,
     );
   cancelled(signal);
-  await control.click({ timeout: 10000 });
+  await clickWithRecovery(target, control, signal, {
+    initialTimeout: 4000,
+    retryTimeout: 10000,
+  });
   await pause(500, signal);
   throwState(await currentState(target));
   // A confirmation is accepted only inside a dialog naming the same report.
@@ -600,7 +704,11 @@ async function generateReport(
         dialog,
         /^(?:确认|确定|生成报表|申请下载)$/,
       );
-      if (confirmation) await confirmation.click({ timeout: 10000 });
+      if (confirmation)
+        await clickWithRecovery(target, confirmation, signal, {
+          initialTimeout: 4000,
+          retryTimeout: 10000,
+        });
     }
   }
   return menu(target, "下载中心", signal);
@@ -643,7 +751,10 @@ async function downloadFrom(
   signal?.addEventListener("abort", abort, { once: true });
   try {
     // Attach listeners before clicking, including target=_blank downloads.
-    const clicking = control.click({ timeout: 10000 }).catch((error) => {
+    const clicking = clickWithRecovery(page, control, signal, {
+      initialTimeout: 4000,
+      retryTimeout: 10000,
+    }).catch((error) => {
       rejectDownload(error);
     });
     const result = await download;
@@ -778,7 +889,9 @@ export async function downloadCompassReports(
       "报表维度或目标日期不合法",
     );
   if (!dimensions.length) return [];
-  let target = await openCompassReports(page, signal);
+  let target = (await reportCatalog(page))
+    ? page
+    : await openCompassReports(page, signal);
   const directory = resolve(
     await mkdtemp(resolve(tmpdir(), "compass-reports-")),
   );
@@ -793,7 +906,16 @@ export async function downloadCompassReports(
         dimension,
         "FINDING",
       );
-      target = await menu(target, "下载中心", signal);
+      const notice = await importantNotice(target, signal);
+      if (notice === "REQUIRES_USER")
+        throw new CompassBrowserError(
+          "HUMAN_VERIFICATION",
+          "平台提示需本人确认，请在服务器登录画面处理后重新更新",
+        );
+      if (notice === "WAITING") throwState(await settledState(target, signal));
+      if (!(await reportRows(target, dimension)).length) {
+        target = await menu(target, "下载中心", signal);
+      }
       let generated = false;
       const existingRows = new Set<string>();
       const rememberReadyRows = async () => {
@@ -812,6 +934,7 @@ export async function downloadCompassReports(
         Date.now() +
         Math.min(Math.max(options.maxWaitMs ?? 120000, 1000), 180000);
       let lastRefresh = Date.now();
+      let retriedDetached = false;
       let file: CompassDownloadedReport | null = null;
       while (Date.now() < deadline) {
         cancelled(signal);
@@ -819,6 +942,7 @@ export async function downloadCompassReports(
         throwState(await currentState(target));
         const rows = await loadedReportRows(target, dimension, signal, deadline - Date.now());
         let pending = false;
+        let rescanRequested = false;
         for (const row of rows) {
           operation = "READ_REPORT_ROW";
           const text = await row.innerText();
@@ -840,7 +964,24 @@ export async function downloadCompassReports(
           const visibleFileName = await originalReportFileName(row, text, dimension);
           await onProgress(`正在下载「${compassReportTitles[dimension]}」原始文件`, dimension, "DOWNLOADING");
           operation = "CLICK";
-          const download = await downloadFrom(target, control, signal);
+          let download: Download;
+          try {
+            download = await downloadFrom(target, control, signal);
+          } catch (clickError) {
+            if (
+              clickError instanceof CompassBrowserError ||
+              retriedDetached ||
+              !(clickError instanceof Error) ||
+              !/frame.{0,30}detach|execution context.{0,30}destroy|cannot find context|Element is not attached|not attached to the DOM/i.test(
+                clickError.message,
+              )
+            )
+              throw clickError;
+            // 弹窗关闭或列表刷新导致当前行 DOM 脱离时，重新扫描一次行列表重试
+            retriedDetached = true;
+            rescanRequested = true;
+            break;
+          }
           operation = "SAVE_FILE";
           file = await saveReport(
             download,
@@ -861,6 +1002,7 @@ export async function downloadCompassReports(
           break;
         }
         if (file) break;
+        if (rescanRequested) continue;
         operation = "FIND_REPORT";
         if (!generated && !pending) {
           await onProgress(
@@ -873,9 +1015,13 @@ export async function downloadCompassReports(
           generated = true;
         } else {
           if (pending) await onProgress(`「${compassReportTitles[dimension]}」正在由平台生成，等待文件就绪`, dimension, "PREPARING");
-          if (Date.now() - lastRefresh >= 10000) {
+          if (Date.now() - lastRefresh >= 5000) {
             const refresh = await visibleText(target, /^(?:刷新|刷新列表)$/);
-            if (refresh) await refresh.click({ timeout: 10000 });
+            if (refresh)
+              await clickWithRecovery(target, refresh, signal, {
+                initialTimeout: 4000,
+                retryTimeout: 10000,
+              });
             else
               await target.reload({
                 waitUntil: "domcontentloaded",

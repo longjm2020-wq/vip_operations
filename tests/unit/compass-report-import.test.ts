@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ExcelJS from "exceljs";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   readCompassDownload,
@@ -136,5 +137,58 @@ describe("original Compass download date validation", () => {
     ).catch((error) => error);
     expect(result).not.toBeInstanceOf(StaleCompassReportError);
     expect(result.message).toContain("文件名统计区间");
+  });
+  it("reads xlsx workbooks with formatted dates, percentages, zero-padded numbers, and cached return rates", async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet("明细");
+    const xlsxHeaders = [
+      ...headers,
+      "首次上架时间",
+      "退货率(退货件数/销售量)",
+    ];
+    sheet.addRow(xlsxHeaders);
+    for (let i = 0; i < 30; i++) {
+      const dateStr = shiftCompassDate(targetStart, i);
+      const row = sheet.addRow([
+        new Date(`${dateStr}T00:00:00.000Z`),
+        "1287391390217097216",
+        123,
+        12.3,
+        2,
+        12.3,
+        2,
+        0,
+        0,
+        9,
+        new Date("2026-08-01T09:15:30.000Z"),
+        0.125,
+      ]);
+      row.getCell(3).numFmt = "000000";
+      row.getCell(12).numFmt = "0.0%";
+    }
+    const folder = await mkdtemp(join(tmpdir(), "compass-xlsx-fixture-"));
+    folders.push(folder);
+    const path = join(folder, "style.xlsx");
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    await writeFile(path, buffer);
+
+    const result = await readCompassDownload(
+      { path, fileName: "按款号（近30天）.xlsx", dimension: "style" },
+      targetStart,
+      targetEnd,
+    );
+    expect(result.report.records).toHaveLength(30);
+    expect(result.report.records[0]).toMatchObject({
+      date: targetStart,
+      styleNo: "000123",
+      firstListedAt: "2026-08-01 09:15:30",
+      reportedReturnRate: 0.125,
+    });
+    expect(result.report.records[29]).toMatchObject({
+      date: targetEnd,
+      styleNo: "000123",
+      firstListedAt: "2026-08-01 09:15:30",
+      reportedReturnRate: 0.125,
+    });
   });
 });

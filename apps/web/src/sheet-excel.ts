@@ -20,6 +20,16 @@ function cachedImageLink(result: unknown): string | null {
   }
 }
 export type EmbeddedImage = { type: string; bytes: Uint8Array };
+
+/** 对简单标量单元格直接转换文本，避免高频触发 ExcelJS 的 cell.text getter 开销 */
+function fastCellText(cell: { text: string }, value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number") return String(value);
+  if (typeof value === "boolean") return value ? "true" : "false";
+  return cell.text;
+}
+
 export async function readWorkbook(
   file: File,
   options: {
@@ -61,16 +71,33 @@ export async function readWorkbook(
       const columnCount = sheet.columnCount;
       if (sheet.rowCount > maxRows + 1 || columnCount > 100)
         throw Error(`表格超过 ${maxRows} 行或 100 列，请拆分并清除多余格式`);
-      const imageFormulaColumns = new Set(Array.from({ length: columnCount }, (_, index) => index + 1)
-        .filter((column) => allowedImageHeaders.has(normalizeHeader(sheet.getRow(1).getCell(column).text))));
+      // 预先读取首行表头并缓存列级标志，避免在百万级单元格循环内重复读取表头
+      const headerRow = sheet.getRow(1);
+      const headerTexts: string[] = new Array(columnCount + 1);
+      const normalizedHeaders: string[] = new Array(columnCount + 1);
+      const textOnlyColFlags: boolean[] = new Array(columnCount + 1);
+      const dateTimeColFlags: boolean[] = new Array(columnCount + 1);
+      const dateTimeHeaders = options.dateTimeColumns?.length
+        ? new Set(options.dateTimeColumns)
+        : null;
+      const imageFormulaColumns = new Set<number>();
+      for (let c = 1; c <= columnCount; c++) {
+        const headerText = headerRow.getCell(c).text.trim();
+        const normalized = normalizeHeader(headerText);
+        headerTexts[c] = headerText;
+        normalizedHeaders[c] = normalized;
+        textOnlyColFlags[c] = textOnlyHeaders.has(normalized);
+        dateTimeColFlags[c] = dateTimeHeaders ? dateTimeHeaders.has(headerText) : false;
+        if (allowedImageHeaders.has(normalized)) imageFormulaColumns.add(c);
+      }
       const rows: string[][] = [];
       sheet.eachRow({ includeEmpty: true }, (row) => {
-        const values: string[] = [];
+        const values: string[] = new Array(columnCount);
+        const isDataRow = row.number > 1;
         for (let c = 1; c <= columnCount; c++) {
           const cell = row.getCell(c),
             value = cell.value;
-          if (row.number > 1 && typeof value === "number" &&
-              textOnlyHeaders.has(normalizeHeader(sheet.getRow(1).getCell(c).text))) {
+          if (isDataRow && typeof value === "number" && textOnlyColFlags[c]) {
             throw Error(`工作表「${sheet.name}」${cell.address} 的编号被存成数字，请重新从平台导出并保留文本格式，避免长编号或前导零丢失`);
           }
           if (
@@ -83,7 +110,7 @@ export async function readWorkbook(
               // external workbooks. Do not coerce errors, numbers or empty caches.
               const link = cachedImageLink(value.result);
               if (link !== null) {
-                values.push(link);
+                values[c - 1] = link;
                 continue;
               }
               throw Error(`工作表「${sheet.name}」${cell.address} 的图片公式没有有效的 http/https 链接缓存，请将图片列粘贴为值或直接填写图片链接后导入`);
@@ -93,17 +120,25 @@ export async function readWorkbook(
             );
           }
           // Excel may store codes as numbers with a zero-padding display format.
-          values.push(
-            options.formattedCells && value instanceof Date
-              ? value.toISOString().slice(0, options.dateTimeColumns?.includes(sheet.getRow(1).getCell(c).text.trim()) ? 19 : 10).replace("T", " ")
-              : options.formattedCells &&
-                  typeof value === "number" &&
-                  /%/.test(cell.numFmt || "")
-                ? Number((value * 100).toPrecision(12)) + "%"
-                : typeof value === "number" && /^0+$/.test(cell.numFmt || "")
-                  ? String(value).padStart(cell.numFmt.length, "0")
-                  : cell.text,
-          );
+          if (options.formattedCells && value instanceof Date) {
+            values[c - 1] = value
+              .toISOString()
+              .slice(0, dateTimeColFlags[c] ? 19 : 10)
+              .replace("T", " ");
+          } else if (
+            options.formattedCells &&
+            typeof value === "number" &&
+            /%/.test(cell.numFmt || "")
+          ) {
+            values[c - 1] = Number((value * 100).toPrecision(12)) + "%";
+          } else if (
+            typeof value === "number" &&
+            /^0+$/.test(cell.numFmt || "")
+          ) {
+            values[c - 1] = String(value).padStart(cell.numFmt.length, "0");
+          } else {
+            values[c - 1] = fastCellText(cell, value);
+          }
         }
         rows.push(values);
       });
