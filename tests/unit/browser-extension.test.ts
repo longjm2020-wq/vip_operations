@@ -1,0 +1,335 @@
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import JSZip from "jszip";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  XUTI_EXTENSION_CHANNEL,
+  isValidExtensionAutomationAction,
+  makeExtensionFrameName,
+  parseExtensionFrameKey,
+} from "../../packages/contracts/src/browser-extension.js";
+import {
+  actOnExtensionFrame,
+  captureExtensionViewport,
+  controlExtensionFrame,
+  inspectExtensionFrame,
+  isBrowserExtensionDetected,
+  openExtensionBrowserTab,
+  pingBrowserExtension,
+  subscribeExtensionEvents,
+} from "../../apps/web/src/browser-extension-client.js";
+
+const root = path.resolve(import.meta.dirname, "../..");
+
+function setupExtensionBridgeFixture(version = "1.0.0") {
+  const listeners = new Set<(event: MessageEvent) => void>();
+  const posted: unknown[] = [];
+
+  type MockExtensionWindow = {
+    location: { origin: string };
+    addEventListener: (type: string, fn: (event: MessageEvent) => void) => void;
+    removeEventListener: (type: string, fn: (event: MessageEvent) => void) => void;
+    setTimeout: typeof globalThis.setTimeout;
+    clearTimeout: typeof globalThis.clearTimeout;
+    postMessage: (data: unknown, targetOrigin: string) => void;
+    dispatchMessage: (
+      data: unknown,
+      origin?: string,
+      source?: unknown,
+    ) => void;
+  };
+
+  const mockWindow: MockExtensionWindow = {
+    location: { origin: "https://vip-web-production.up.railway.app" },
+    addEventListener: (type: string, fn: (event: MessageEvent) => void) => {
+      if (type === "message") listeners.add(fn);
+    },
+    removeEventListener: (type: string, fn: (event: MessageEvent) => void) => {
+      if (type === "message") listeners.delete(fn);
+    },
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    postMessage: (data: unknown, targetOrigin: string) => {
+      posted.push({ data, targetOrigin });
+    },
+    dispatchMessage: (
+      data: unknown,
+      origin = "https://vip-web-production.up.railway.app",
+      source?: unknown,
+    ) => {
+      const resolvedSource = source === undefined ? mockWindow : source;
+      listeners.forEach((fn) =>
+        fn({
+          data,
+          origin,
+          source: resolvedSource,
+        } as MessageEvent),
+      );
+    },
+  };
+
+  vi.stubGlobal("window", mockWindow);
+  vi.stubGlobal("document", {
+    documentElement: {
+      dataset: version ? { xutiExtensionVersion: version } : {},
+    },
+  });
+
+  return {
+    posted,
+    mockWindow,
+    replyLast: (ok: boolean, data?: unknown, error?: string) => {
+      const last = posted.at(-1) as { data?: { id?: string } } | undefined;
+      mockWindow.dispatchMessage({
+        channel: XUTI_EXTENSION_CHANNEL,
+        direction: "ext-to-page",
+        id: last?.data?.id,
+        ok,
+        data,
+        error,
+      });
+    },
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("browser extension protocol and package", () => {
+  it("validates managed iframe names and automation actions strictly", () => {
+    expect(makeExtensionFrameName("ext-1")).toBe("xuti-embed-tab:ext-1");
+    expect(parseExtensionFrameKey("xuti-embed-tab:ext-1")).toBe("ext-1");
+    expect(parseExtensionFrameKey("other:ext-1")).toBeUndefined();
+    expect(parseExtensionFrameKey("xuti-embed-tab:bad/key")).toBeUndefined();
+    expect(() => makeExtensionFrameName("bad key")).toThrow();
+
+    expect(
+      isValidExtensionAutomationAction({ kind: "click", selector: "#submit" }),
+    ).toBe(true);
+    expect(
+      isValidExtensionAutomationAction({ kind: "click", x: 100, y: 200 }),
+    ).toBe(true);
+    expect(
+      isValidExtensionAutomationAction({
+        kind: "type",
+        selector: "input[name='q']",
+        text: "连衣裙",
+        submit: true,
+      }),
+    ).toBe(true);
+    expect(
+      isValidExtensionAutomationAction({
+        kind: "waitForSelector",
+        selector: ".result",
+        timeoutMs: 3000,
+      }),
+    ).toBe(true);
+
+    expect(isValidExtensionAutomationAction({ kind: "click" })).toBe(false);
+    expect(
+      isValidExtensionAutomationAction({
+        kind: "type",
+        selector: "#a",
+        text: "x".repeat(4001),
+      }),
+    ).toBe(false);
+    expect(
+      isValidExtensionAutomationAction({
+        kind: "waitForSelector",
+        selector: "#a",
+        timeoutMs: 90000,
+      }),
+    ).toBe(false);
+    expect(
+      isValidExtensionAutomationAction({ kind: "eval", code: "1+1" }),
+    ).toBe(false);
+  });
+
+  it("contains valid Manifest V3 config, DNR rules, scripts and PNG icons", async () => {
+    const extDir = path.join(root, "apps/browser-extension");
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(extDir, "manifest.json"), "utf8"),
+    );
+    expect(manifest.manifest_version).toBe(3);
+    expect(manifest.permissions).toEqual(
+      expect.arrayContaining(["declarativeNetRequest", "tabs", "scripting"]),
+    );
+    expect(manifest.content_scripts).toHaveLength(2);
+    expect(manifest.content_scripts[0].js).toContain("bridge-host.js");
+    expect(manifest.content_scripts[1].js).toContain("bridge-frame.js");
+    expect(manifest.content_scripts[1].all_frames).toBe(true);
+
+    const rules = JSON.parse(
+      await fs.readFile(path.join(extDir, "rules.json"), "utf8"),
+    );
+    expect(rules[0].condition.resourceTypes).toEqual(["sub_frame"]);
+    expect(rules[0].condition.initiatorDomains).toContain(
+      "vip-web-production.up.railway.app",
+    );
+
+    for (const rel of [
+      "background.js",
+      "bridge-host.js",
+      "bridge-frame.js",
+      "popup.html",
+      "popup.js",
+      "README.txt",
+      "icons/icon-16.png",
+      "icons/icon-48.png",
+      "icons/icon-128.png",
+    ]) {
+      const stat = await fs.stat(path.join(extDir, rel));
+      expect(stat.size).toBeGreaterThan(0);
+    }
+  });
+
+  it("packages xuti-browser-extension.zip cleanly with matching SHA-256", async () => {
+    const scriptPath = path.join(root, "scripts/prepare-browser-extension.mjs");
+    execFileSync(process.execPath, [scriptPath], { stdio: "pipe" });
+    const manifest = JSON.parse(
+      await fs.readFile(
+        path.join(root, "apps/browser-extension/manifest.json"),
+        "utf8",
+      ),
+    );
+    const downloads = path.join(root, "apps/web/public/downloads");
+    const zipBytes = await fs.readFile(
+      path.join(downloads, "xuti-browser-extension.zip"),
+    );
+    const release = JSON.parse(
+      await fs.readFile(
+        path.join(downloads, "xuti-browser-extension-release.json"),
+        "utf8",
+      ),
+    );
+    const digest = createHash("sha256").update(zipBytes).digest("hex");
+    expect(release.version).toBe(manifest.version);
+    expect(release.sha256).toBe(digest);
+
+    const archive = await JSZip.loadAsync(zipBytes);
+    expect(archive.file("manifest.json")).toBeTruthy();
+    expect(archive.file("background.js")).toBeTruthy();
+    expect(archive.file("bridge-host.js")).toBeTruthy();
+    expect(archive.file("bridge-frame.js")).toBeTruthy();
+    expect(archive.file("rules.json")).toBeTruthy();
+  });
+});
+
+describe("browser extension web client bridge", () => {
+  it("handles ping, frame commands, tab creation and automation RPC over same-origin postMessage", async () => {
+    const f = setupExtensionBridgeFixture("1.0.0");
+    expect(isBrowserExtensionDetected()).toBe(true);
+
+    const pingPromise = pingBrowserExtension();
+    f.replyLast(true, {
+      version: "1.0.0",
+      protocolVersion: 1,
+      capabilities: ["embed-frame", "frame-sync", "dom-automation-v1"],
+      tabId: 12,
+    });
+    await expect(pingPromise).resolves.toMatchObject({
+      version: "1.0.0",
+      tabId: 12,
+    });
+
+    const navPromise = controlExtensionFrame("ext-1", "reload");
+    expect(f.posted.at(-1)).toMatchObject({
+      targetOrigin: "https://vip-web-production.up.railway.app",
+      data: {
+        channel: XUTI_EXTENSION_CHANNEL,
+        direction: "page-to-ext",
+        action: "frame-navigate",
+        payload: { frameKey: "ext-1", command: "reload" },
+      },
+    });
+    f.replyLast(true, { ok: true });
+    await expect(navPromise).resolves.toEqual({ ok: true });
+
+    await expect(openExtensionBrowserTab("javascript:alert(1)")).rejects.toThrow(
+      "HTTPS",
+    );
+    const tabPromise = openExtensionBrowserTab("qq.com");
+    expect((f.posted.at(-1) as { data: { payload: { url: string } } }).data.payload.url).toBe(
+      "https://qq.com/",
+    );
+    f.replyLast(true, { ok: true });
+    await expect(tabPromise).resolves.toEqual({ ok: true });
+
+    const inspectPromise = inspectExtensionFrame("ext-1");
+    f.replyLast(true, {
+      frameKey: "ext-1",
+      url: "https://www.baidu.com/",
+      title: "百度一下",
+      viewport: { width: 800, height: 600, scrollX: 0, scrollY: 0 },
+      textExcerpt: "百度",
+      elements: [],
+    });
+    await expect(inspectPromise).resolves.toMatchObject({ title: "百度一下" });
+
+    const actPromise = actOnExtensionFrame("ext-1", {
+      kind: "click",
+      selector: "#su",
+    });
+    f.replyLast(true, {
+      ok: true,
+      frameKey: "ext-1",
+      action: "click",
+      url: "https://www.baidu.com/",
+      title: "百度一下",
+    });
+    await expect(actPromise).resolves.toMatchObject({ ok: true, action: "click" });
+
+    const capturePromise = captureExtensionViewport();
+    f.replyLast(true, { dataUrl: "data:image/jpeg;base64,abc", capturedAt: 1 });
+    await expect(capturePromise).resolves.toMatchObject({ capturedAt: 1 });
+  });
+
+  it("ignores cross-origin bridge messages and unsafe URLs in frame events", () => {
+    const f = setupExtensionBridgeFixture("1.0.0");
+    const states: unknown[] = [];
+    const opened: unknown[] = [];
+    const unsub = subscribeExtensionEvents({
+      onFrameState: (state) => states.push(state),
+      onOpenTab: (payload) => opened.push(payload),
+    });
+
+    // 跨源消息应被忽略
+    f.mockWindow.dispatchMessage(
+      {
+        channel: XUTI_EXTENSION_CHANNEL,
+        direction: "ext-event",
+        event: "xuti-frame-state",
+        payload: { frameKey: "ext-1", url: "https://evil.test/", title: "evil" },
+      },
+      "https://evil.test",
+    );
+    expect(states).toHaveLength(0);
+
+    // 同源合法消息被接收，而危险协议打开标签请求被过滤
+    f.mockWindow.dispatchMessage({
+      channel: XUTI_EXTENSION_CHANNEL,
+      direction: "ext-event",
+      event: "xuti-frame-state",
+      payload: { frameKey: "ext-1", url: "https://www.qq.com/", title: "腾讯网" },
+    });
+    f.mockWindow.dispatchMessage({
+      channel: XUTI_EXTENSION_CHANNEL,
+      direction: "ext-event",
+      event: "xuti-frame-open-tab",
+      payload: { frameKey: "ext-1", url: "file:///C:/secret" },
+    });
+    f.mockWindow.dispatchMessage({
+      channel: XUTI_EXTENSION_CHANNEL,
+      direction: "ext-event",
+      event: "xuti-frame-open-tab",
+      payload: { frameKey: "ext-1", url: "https://github.com/" },
+    });
+
+    expect(states).toHaveLength(1);
+    expect(opened).toEqual([{ frameKey: "ext-1", url: "https://github.com/" }]);
+    unsub();
+  });
+});

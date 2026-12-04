@@ -1,146 +1,296 @@
-/**
- * XUTI 浏览器插件后台服务（Manifest V3）
- * 负责在抖音、小红书页面注册右键菜单，捕获作品元数据与兜底视频直链，
- * 并通过复用浏览器已登录态打开 XUTI 服装口播工作台完成安全导入。
- */
+const ext = globalThis.chrome;
 
-const MENU_ASSISTED = "xuti-deconstruct-assisted";
-const MENU_AUTO = "xuti-deconstruct-auto";
+const PROTOCOL_VERSION = 1;
+const CAPABILITIES = ["embed-frame", "frame-sync", "dom-automation-v1"];
+const SESSION_RULE_ID = 10001;
+const FRAME_KEY_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
-const SUPPORTED_PATTERNS = [
-  "https://*.douyin.com/*",
-  "https://*.iesdouyin.com/*",
-  "https://*.xiaohongshu.com/*",
-  "https://*.rednote.com/*",
-  "https://*.xhslink.com/*",
-];
+const hostTabs = new Set();
+const tabFrames = new Map();
 
-chrome.runtime.onInstalled.addListener(() => {
-  chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({
-      id: MENU_ASSISTED,
-      title: "一键拆解复刻到 XUTI（人工介入修改）",
-      contexts: ["page", "video", "link", "image"],
-      documentUrlPatterns: SUPPORTED_PATTERNS,
-    });
-    chrome.contextMenus.create({
-      id: MENU_AUTO,
-      title: "一键拆解复刻到 XUTI（全自动模式）",
-      contexts: ["page", "video", "link", "image"],
-      documentUrlPatterns: SUPPORTED_PATTERNS,
-    });
-  });
-});
-
-/**
- * 注入到抖音/小红书当前标签页执行的纯函数，提取页面作品信息与已加载视频流直链（作为服务端反爬兜底）。
- */
-function captureSocialPagePayload() {
-  const url = window.location.href;
-  const host = window.location.hostname.toLowerCase();
-  const sourcePlatform = /douyin\.com|iesdouyin\.com/.test(host)
-    ? "douyin"
-    : /xiaohongshu\.com|rednote\.com|xhslink\.com/.test(host)
-      ? "xhs"
-      : "url";
-
-  const meta = (selector) =>
-    document.querySelector(selector)?.getAttribute("content")?.trim() || "";
-
-  const title =
-    meta('meta[property="og:title"]') ||
-    document.querySelector("h1")?.textContent?.trim() ||
-    document.title.replace(/\s*[-_|].*$/, "").trim();
-
-  const description =
-    meta('meta[name="description"]') ||
-    meta('meta[property="og:description"]') ||
-    "";
-
-  const coverUrl =
-    meta('meta[property="og:image"]') ||
-    document.querySelector("video")?.getAttribute("poster") ||
-    "";
-
-  const author =
-    document.querySelector('[data-e2e="video-author-name"]')?.textContent?.trim() ||
-    document.querySelector(".author-wrapper .username")?.textContent?.trim() ||
-    "";
-
-  // 提取当前页面可见 <video> 元素的公开直链（排除 blob: 协议）
-  let fallbackVideoUrl = "";
-  const videos = Array.from(document.querySelectorAll("video"));
-  for (const v of videos) {
-    const src =
-      v.currentSrc ||
-      v.getAttribute("src") ||
-      v.querySelector("source")?.getAttribute("src") ||
-      "";
-    if (/^https?:\/\//i.test(src)) {
-      fallbackVideoUrl = src;
-      break;
-    }
-  }
-
-  return {
-    sourcePlatform,
-    sourceUrl: url,
-    title: title.slice(0, 180),
-    author: author.slice(0, 80),
-    coverUrl: /^https?:\/\//i.test(coverUrl) ? coverUrl : "",
-    fallbackVideoUrl,
-    description: description.slice(0, 1500),
-  };
-}
-
-chrome.contextMenus.onClicked.addListener(async (info, tab) => {
-  if (
-    (info.menuItemId !== MENU_ASSISTED && info.menuItemId !== MENU_AUTO) ||
-    !tab?.id
-  ) {
-    return;
-  }
-
-  const stored = await chrome.storage.sync.get({
-    xutiOrigin: "https://vip-web-production.up.railway.app",
-  });
-  const xutiOrigin = String(stored.xutiOrigin || "").replace(/\/+$/, "");
-  if (!/^https?:\/\//i.test(xutiOrigin)) {
-    await chrome.runtime.openOptionsPage();
-    return;
-  }
-
-  let payload = {
-    sourcePlatform: "url",
-    sourceUrl: info.linkUrl || info.pageUrl || tab.url || "",
-    title: tab.title || "",
-    author: "",
-    coverUrl: "",
-    fallbackVideoUrl: "",
-    description: "",
-  };
-
+function isAllowedHostOrigin(origin) {
+  if (!origin || typeof origin !== "string") return false;
   try {
-    const results = await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: captureSocialPagePayload,
-    });
-    if (results?.[0]?.result?.sourceUrl) {
-      payload = { ...payload, ...results[0].result };
+    const parsed = new URL(origin);
+    if (
+      parsed.protocol === "https:" &&
+      parsed.hostname === "vip-web-production.up.railway.app"
+    ) {
+      return true;
+    }
+    if (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    ) {
+      return true;
     }
   } catch {
-    // 若页面脚本注入受限，保留右键上下文获取的链接继续导入
+    return false;
+  }
+  return false;
+}
+
+function isAllowedWebUrl(value) {
+  if (!value || typeof value !== "string" || value.length > 2048) return false;
+  try {
+    const parsed = new URL(value);
+    return (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      !parsed.username &&
+      !parsed.password
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function syncSessionUnlockRules() {
+  const tabIds = Array.from(hostTabs);
+  const addRules =
+    tabIds.length > 0
+      ? [
+          {
+            id: SESSION_RULE_ID,
+            priority: 2,
+            action: {
+              type: "modifyHeaders",
+              responseHeaders: [
+                { header: "x-frame-options", operation: "remove" },
+                { header: "content-security-policy", operation: "remove" },
+                {
+                  header: "content-security-policy-report-only",
+                  operation: "remove",
+                },
+              ],
+            },
+            condition: {
+              tabIds,
+              resourceTypes: ["sub_frame"],
+            },
+          },
+        ]
+      : [];
+  try {
+    await ext.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [SESSION_RULE_ID],
+      addRules,
+    });
+  } catch {
+    // 忽略瞬时会话规则更新失败，静态规则仍会兜底生效
+  }
+}
+
+function recordFrame(tabId, frameKey, frameId, url, title) {
+  if (typeof tabId !== "number" || !FRAME_KEY_RE.test(frameKey)) return;
+  let map = tabFrames.get(tabId);
+  if (!map) {
+    map = new Map();
+    tabFrames.set(tabId, map);
+  }
+  map.set(frameKey, {
+    frameId,
+    url: typeof url === "string" ? url : "",
+    title: typeof title === "string" ? title : "",
+    updatedAt: Date.now(),
+  });
+}
+
+async function sendToFrame(tabId, frameKey, payload) {
+  if (typeof tabId !== "number" || !FRAME_KEY_RE.test(frameKey)) {
+    throw new Error("无效的标签页上下文");
+  }
+  const cached = tabFrames.get(tabId)?.get(frameKey);
+  if (cached && typeof cached.frameId === "number") {
+    try {
+      return await ext.tabs.sendMessage(tabId, payload, {
+        frameId: cached.frameId,
+      });
+    } catch {
+      tabFrames.get(tabId)?.delete(frameKey);
+    }
+  }
+  const frames = await ext.webNavigation?.getAllFrames?.({ tabId }).catch(() => null);
+  if (Array.isArray(frames)) {
+    for (const frame of frames) {
+      if (frame.frameId === 0) continue;
+      try {
+        const res = await ext.tabs.sendMessage(tabId, payload, {
+          frameId: frame.frameId,
+        });
+        if (res && res.matched !== false) {
+          recordFrame(tabId, frameKey, frame.frameId, res.url || "", res.title || "");
+          return res;
+        }
+      } catch {
+        // 跳过未加载受管脚本的帧
+      }
+    }
+  }
+  const fallback = await ext.tabs.sendMessage(tabId, payload);
+  return fallback;
+}
+
+ext.tabs.onRemoved.addListener((tabId) => {
+  const removed = hostTabs.delete(tabId);
+  tabFrames.delete(tabId);
+  if (removed) {
+    void syncSessionUnlockRules();
+  }
+});
+
+ext.runtime.onInstalled.addListener(() => {
+  void syncSessionUnlockRules();
+});
+
+ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || typeof message !== "object") return false;
+
+  if (message.type === "popup-status") {
+    const manifest = ext.runtime.getManifest();
+    sendResponse({
+      version: manifest.version,
+      protocolVersion: PROTOCOL_VERSION,
+      activeHostCount: hostTabs.size,
+    });
+    return false;
   }
 
-  const runMode = info.menuItemId === MENU_AUTO ? "auto" : "assisted";
-  await chrome.storage.local.set({
-    pendingImport: {
-      ...payload,
-      runMode,
-      capturedAt: Date.now(),
-    },
-  });
+  if (message.source === "xuti-frame") {
+    const tabId = sender?.tab?.id;
+    const frameKey = message.frameKey;
+    if (
+      typeof tabId !== "number" ||
+      typeof frameKey !== "string" ||
+      !FRAME_KEY_RE.test(frameKey)
+    ) {
+      return false;
+    }
+    if (message.type === "frame-hello" || message.type === "frame-state") {
+      recordFrame(tabId, frameKey, sender.frameId, message.url, message.title);
+      void ext.tabs
+        .sendMessage(
+          tabId,
+          {
+            type: "xuti-frame-state",
+            payload: {
+              frameKey,
+              url: typeof message.url === "string" ? message.url : "",
+              title: typeof message.title === "string" ? message.title : "",
+              updatedAt: Date.now(),
+            },
+          },
+          { frameId: 0 },
+        )
+        .catch(() => {});
+    } else if (message.type === "frame-open-tab") {
+      if (isAllowedWebUrl(message.url)) {
+        void ext.tabs
+          .sendMessage(
+            tabId,
+            {
+              type: "xuti-frame-open-tab",
+              payload: { frameKey, url: message.url },
+            },
+            { frameId: 0 },
+          )
+          .catch(() => {});
+      }
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
 
-  const targetUrl = `${xutiOrigin}/aigc?view=talk-video&mode=workflow&extImport=1`;
-  await chrome.tabs.create({ url: targetUrl });
+  if (message.source !== "xuti-host") return false;
+
+  const senderOrigin =
+    sender?.origin ||
+    (sender?.url ? new URL(sender.url).origin : "");
+  const tabId = sender?.tab?.id;
+  if (
+    !isAllowedHostOrigin(senderOrigin) ||
+    sender?.frameId !== 0 ||
+    typeof tabId !== "number"
+  ) {
+    sendResponse({ ok: false, error: "当前页面无权调用 XUTI 浏览器扩展" });
+    return false;
+  }
+
+  const manifest = ext.runtime.getManifest();
+
+  (async () => {
+    switch (message.action) {
+      case "ping": {
+        hostTabs.add(tabId);
+        await syncSessionUnlockRules();
+        return {
+          version: manifest.version,
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: CAPABILITIES,
+          tabId,
+        };
+      }
+      case "register-host": {
+        hostTabs.add(tabId);
+        await syncSessionUnlockRules();
+        return { ok: true, tabId };
+      }
+      case "frame-navigate": {
+        const { frameKey, command } = message.payload || {};
+        if (!["back", "forward", "reload"].includes(command)) {
+          throw new Error("不支持的导航指令");
+        }
+        await sendToFrame(tabId, frameKey, {
+          type: "xuti-frame-command",
+          frameKey,
+          command,
+        });
+        return { ok: true };
+      }
+      case "open-tab": {
+        const url = message.payload?.url;
+        if (!isAllowedWebUrl(url)) {
+          throw new Error("仅支持打开合法的 HTTP/HTTPS 网址");
+        }
+        await ext.tabs.create({ url });
+        return { ok: true };
+      }
+      case "automation.inspect": {
+        const frameKey = message.payload?.frameKey;
+        return await sendToFrame(tabId, frameKey, {
+          type: "xuti-automation-inspect",
+          frameKey,
+        });
+      }
+      case "automation.act": {
+        const { frameKey, action } = message.payload || {};
+        if (!action || typeof action !== "object") {
+          throw new Error("缺少自动化操作指令");
+        }
+        return await sendToFrame(tabId, frameKey, {
+          type: "xuti-automation-act",
+          frameKey,
+          action,
+        });
+      }
+      case "automation.capture": {
+        const windowId = sender.tab.windowId;
+        const dataUrl = await ext.tabs.captureVisibleTab(windowId, {
+          format: "jpeg",
+          quality: 75,
+        });
+        return { dataUrl, capturedAt: Date.now() };
+      }
+      default:
+        throw new Error("不支持的扩展指令");
+    }
+  })()
+    .then((data) => sendResponse({ ok: true, data }))
+    .catch((cause) =>
+      sendResponse({
+        ok: false,
+        error: cause instanceof Error ? cause.message : "扩展执行失败",
+      }),
+    );
+
+  return true;
 });

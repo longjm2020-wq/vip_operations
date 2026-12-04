@@ -272,6 +272,11 @@ sealed class DesktopShell : Form {
         };
         try{Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}catch{}
         embeddedBrowser.PopoutRequested+=url=>OpenBrowser(url ?? ShellPolicy.Origin);
+        embeddedBrowser.WindowActionRequested+=action=>{
+            if(ready && !exiting && ShellPolicy.Trusted(workspace.CoreWebView2.Source) && (action=="toggle-fullscreen" || action=="close")) {
+                var ignored=workspace.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('xuti-embedded-action',{detail:'"+action+"'}));");
+            }
+        };
         workPanel.Controls.Add(embeddedBrowser);workPanel.Controls.Add(workspace);workPanel.Controls.Add(notice);
         embeddedBrowser.BringToFront();
         notice.Controls.Add(noticeText);
@@ -762,66 +767,169 @@ sealed class EmbeddedBrowserHost : Panel {
     }
 
     public event Action<string> PopoutRequested;
+    public event Action<string> WindowActionRequested;
 
-    readonly Panel chrome = new Panel { Dock = DockStyle.Top, Height = 68 };
-    readonly FlowLayoutPanel tabStrip = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 32, WrapContents = false, AutoScroll = true, Padding = new Padding(6, 4, 6, 0) };
-    readonly FlowLayoutPanel navStrip = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Padding = new Padding(6, 4, 6, 4) };
+    readonly ToolTip tips = new ToolTip();
+    readonly Panel chrome = new Panel { Dock = DockStyle.Top, Height = 73 };
+    readonly Panel tabBar = new Panel { Dock = DockStyle.Top, Height = 36, Padding = new Padding(6, 5, 6, 3) };
+    readonly Panel tabListHost = new Panel { Dock = DockStyle.Fill };
+    readonly Panel windowCtrl = new Panel { Dock = DockStyle.Right, Width = 92 };
+    readonly Panel navBar = new Panel { Dock = DockStyle.Top, Height = 36, Padding = new Padding(6, 4, 6, 5) };
+    readonly Panel navLeft = new Panel { Dock = DockStyle.Left, Width = 92 };
+    readonly Panel addressWrap = new Panel { Dock = DockStyle.Fill, Padding = new Padding(10, 5, 8, 4) };
+    readonly Panel divider = new Panel { Dock = DockStyle.Bottom, Height = 1 };
     readonly Panel contentArea = new Panel { Dock = DockStyle.Fill };
-    readonly TextBox addressBar = new TextBox { Width = 320, Margin = new Padding(4, 3, 4, 0), Font = new Font("Microsoft YaHei UI", 10) };
-    readonly Label hintLabel = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Microsoft YaHei UI", 11), Text = "原生 60fps 浏览器已就绪：在上方输入 HTTPS 网址，或点击「＋」新建标签页" };
+    readonly TextBox addressBar = new TextBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, Margin = Padding.Empty, Font = new Font("Microsoft YaHei UI", 9.5f) };
+    readonly Label hintLabel = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Microsoft YaHei UI", 11), Text = "原生 60fps 浏览器已就绪：在上方输入 HTTPS 网址，或点击「+」新建标签页" };
     readonly Button newTabBtn;
+    readonly Button backBtn;
+    readonly Button fwdBtn;
+    readonly Button reloadBtn;
+    readonly Button goBtn;
+    readonly Button popoutBtn;
+    readonly Button fullscreenBtn;
+    readonly Button closePanelBtn;
     readonly List<EmbeddedTab> tabs = new List<EmbeddedTab>();
     CoreWebView2Environment environment;
     EmbeddedTab activeTab;
     bool darkTheme;
 
+    static Button IconButton(string text, int x, int width, Action click) {
+        var b = new Button {
+            Text = text,
+            Location = new Point(x, 0),
+            Size = new Size(width, 26),
+            FlatStyle = FlatStyle.Flat,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Font = new Font("Microsoft YaHei UI", 9.5f),
+            Cursor = Cursors.Hand,
+            TabStop = false,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        b.FlatAppearance.BorderSize = 0;
+        b.Click += (s, e) => click();
+        return b;
+    }
+
     public EmbeddedBrowserHost() {
         Visible = false;
-        BorderStyle = BorderStyle.FixedSingle;
-        newTabBtn = ShellStyle.Button("+", () => {
-            if(environment!=null) { var ignored = OpenTabAsync(environment, null); }
-        });
-        newTabBtn.Padding = new Padding(6, 2, 6, 2);
-        tabStrip.Controls.Add(newTabBtn);
+        BorderStyle = BorderStyle.None;
 
-        var backBtn = ShellStyle.Button("<", () => { if(activeTab!=null && activeTab.Web.CoreWebView2!=null && activeTab.Web.CanGoBack) activeTab.Web.GoBack(); });
-        var fwdBtn = ShellStyle.Button(">", () => { if(activeTab!=null && activeTab.Web.CoreWebView2!=null && activeTab.Web.CanGoForward) activeTab.Web.GoForward(); });
-        var reloadBtn = ShellStyle.Button("刷新", () => { if(activeTab!=null && activeTab.Web.CoreWebView2!=null) activeTab.Web.Reload(); });
-        var goBtn = ShellStyle.Button("打开", NavigateFromBar);
-        var popoutBtn = ShellStyle.Button("弹出窗口", () => {
+        newTabBtn = new Button {
+            Text = "+",
+            Size = new Size(26, 26),
+            FlatStyle = FlatStyle.Flat,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Font = new Font("Microsoft YaHei UI", 10f),
+            Cursor = Cursors.Hand,
+            TabStop = false,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        newTabBtn.FlatAppearance.BorderSize = 0;
+        newTabBtn.Click += (s, e) => {
+            if(environment!=null) { var ignored = OpenTabAsync(environment, null); }
+        };
+        tips.SetToolTip(newTabBtn, "打开新标签页");
+        tabListHost.Controls.Add(newTabBtn);
+        tabListHost.Resize += (s, e) => LayoutTabs();
+
+        popoutBtn = IconButton("\u2197", 2, 28, () => {
             string current = activeTab!=null && ShellPolicy.WebAddress(activeTab.Url) ? activeTab.Url : ShellPolicy.Origin;
             var handler = PopoutRequested;
             if(handler!=null) handler(current);
         });
-        foreach(Button b in new[]{backBtn, fwdBtn, reloadBtn, goBtn, popoutBtn}) b.Padding = new Padding(8, 3, 8, 3);
+        fullscreenBtn = IconButton("\u25a1", 32, 28, () => {
+            var handler = WindowActionRequested;
+            if(handler!=null) handler("toggle-fullscreen");
+        });
+        closePanelBtn = IconButton("\u00bb", 62, 28, () => {
+            var handler = WindowActionRequested;
+            if(handler!=null) handler("close");
+        });
+        tips.SetToolTip(popoutBtn, "弹出独立窗口");
+        tips.SetToolTip(fullscreenBtn, "全屏查看 / 退出全屏");
+        tips.SetToolTip(closePanelBtn, "收起浏览器面板");
+        windowCtrl.Controls.Add(popoutBtn);
+        windowCtrl.Controls.Add(fullscreenBtn);
+        windowCtrl.Controls.Add(closePanelBtn);
+
+        tabBar.Controls.Add(tabListHost);
+        tabBar.Controls.Add(windowCtrl);
+
+        backBtn = IconButton("\u2190", 0, 28, () => { if(activeTab!=null && activeTab.Web.CoreWebView2!=null && activeTab.Web.CanGoBack) activeTab.Web.GoBack(); });
+        fwdBtn = IconButton("\u2192", 30, 28, () => { if(activeTab!=null && activeTab.Web.CoreWebView2!=null && activeTab.Web.CanGoForward) activeTab.Web.GoForward(); });
+        reloadBtn = IconButton("\u21bb", 60, 28, () => { if(activeTab!=null && activeTab.Web.CoreWebView2!=null) activeTab.Web.Reload(); });
+        tips.SetToolTip(backBtn, "后退");
+        tips.SetToolTip(fwdBtn, "前进");
+        tips.SetToolTip(reloadBtn, "刷新网页");
+        navLeft.Controls.Add(backBtn);
+        navLeft.Controls.Add(fwdBtn);
+        navLeft.Controls.Add(reloadBtn);
+
+        goBtn = IconButton("\u21b5", 0, 28, NavigateFromBar);
+        goBtn.Dock = DockStyle.Right;
+        goBtn.Width = 30;
+        goBtn.Height = 27;
+        tips.SetToolTip(goBtn, "打开网址");
 
         addressBar.KeyDown += (s, e) => {
             if(e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; NavigateFromBar(); }
         };
-        navStrip.Resize += (s, e) => {
-            addressBar.Width = Math.Max(140, navStrip.ClientSize.Width - 290);
-        };
-        navStrip.Controls.Add(backBtn);
-        navStrip.Controls.Add(fwdBtn);
-        navStrip.Controls.Add(reloadBtn);
-        navStrip.Controls.Add(addressBar);
-        navStrip.Controls.Add(goBtn);
-        navStrip.Controls.Add(popoutBtn);
+        addressWrap.Controls.Add(addressBar);
 
-        chrome.Controls.Add(navStrip);
-        chrome.Controls.Add(tabStrip);
+        navBar.Controls.Add(addressWrap);
+        navBar.Controls.Add(goBtn);
+        navBar.Controls.Add(navLeft);
+
+        chrome.Controls.Add(divider);
+        chrome.Controls.Add(navBar);
+        chrome.Controls.Add(tabBar);
         contentArea.Controls.Add(hintLabel);
         Controls.Add(contentArea);
         Controls.Add(chrome);
         Theme(false);
+        LayoutTabs();
+    }
+
+    void LayoutTabs() {
+        int avail = Math.Max(40, tabListHost.ClientSize.Width);
+        int count = tabs.Count;
+        int pillWidth = count > 0 ? Math.Max(68, Math.Min(156, (avail - 32) / count - 4)) : 120;
+        int x = 0;
+        foreach(var tab in tabs) {
+            tab.Pill.SetBounds(x, 0, pillWidth, 26);
+            x += pillWidth + 4;
+        }
+        newTabBtn.Location = new Point(Math.Min(x, Math.Max(0, avail - 26)), 0);
     }
 
     public void Theme(bool dark) {
         darkTheme = dark;
-        ShellStyle.Apply(this, dark);
-        chrome.BackColor = dark ? Color.FromArgb(20, 23, 31) : Color.FromArgb(241, 244, 250);
+        BackColor = dark ? Color.FromArgb(16, 18, 24) : Color.White;
+        chrome.BackColor = dark ? Color.FromArgb(18, 21, 29) : Color.FromArgb(241, 244, 250);
+        tabBar.BackColor = chrome.BackColor;
+        tabListHost.BackColor = chrome.BackColor;
+        windowCtrl.BackColor = chrome.BackColor;
+        navBar.BackColor = chrome.BackColor;
+        navLeft.BackColor = chrome.BackColor;
+        divider.BackColor = dark ? Color.FromArgb(34, 39, 52) : Color.FromArgb(222, 227, 238);
+        addressWrap.BackColor = dark ? Color.FromArgb(28, 32, 43) : Color.White;
+        addressBar.BackColor = addressWrap.BackColor;
+        addressBar.ForeColor = dark ? Color.FromArgb(232, 236, 248) : Color.FromArgb(32, 38, 56);
         contentArea.BackColor = dark ? Color.FromArgb(16, 18, 24) : Color.White;
+        hintLabel.BackColor = contentArea.BackColor;
         hintLabel.ForeColor = dark ? Color.FromArgb(160, 170, 194) : Color.FromArgb(100, 108, 128);
+
+        Color btnBg = chrome.BackColor;
+        Color btnFg = dark ? Color.FromArgb(186, 194, 214) : Color.FromArgb(72, 80, 102);
+        Color btnHover = dark ? Color.FromArgb(38, 44, 59) : Color.FromArgb(226, 231, 242);
+        foreach(Button b in new[]{newTabBtn, backBtn, fwdBtn, reloadBtn, goBtn, popoutBtn, fullscreenBtn, closePanelBtn}) {
+            b.BackColor = btnBg;
+            b.ForeColor = btnFg;
+            b.FlatAppearance.MouseOverBackColor = btnHover;
+        }
         foreach(var tab in tabs) {
             tab.Web.DefaultBackgroundColor = dark ? Color.FromArgb(16, 18, 24) : Color.White;
             RefreshTabStyle(tab);
@@ -831,13 +939,21 @@ sealed class EmbeddedBrowserHost : Panel {
     void RefreshTabStyle(EmbeddedTab tab) {
         bool selected = tab == activeTab;
         if(darkTheme) {
-            tab.Pill.BackColor = selected ? Color.FromArgb(46, 56, 82) : Color.FromArgb(28, 32, 43);
-            tab.SelectBtn.ForeColor = selected ? Color.White : Color.FromArgb(180, 188, 208);
-            tab.CloseBtn.ForeColor = Color.FromArgb(150, 160, 180);
+            tab.Pill.BackColor = selected ? Color.FromArgb(38, 46, 66) : Color.FromArgb(24, 27, 37);
+            tab.SelectBtn.BackColor = tab.Pill.BackColor;
+            tab.SelectBtn.ForeColor = selected ? Color.White : Color.FromArgb(168, 176, 198);
+            tab.SelectBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(46, 55, 78);
+            tab.CloseBtn.BackColor = tab.Pill.BackColor;
+            tab.CloseBtn.ForeColor = Color.FromArgb(148, 158, 180);
+            tab.CloseBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(58, 66, 90);
         } else {
             tab.Pill.BackColor = selected ? Color.White : Color.FromArgb(228, 232, 242);
+            tab.SelectBtn.BackColor = tab.Pill.BackColor;
             tab.SelectBtn.ForeColor = selected ? Color.FromArgb(25, 32, 48) : Color.FromArgb(90, 98, 120);
+            tab.SelectBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(236, 240, 248);
+            tab.CloseBtn.BackColor = tab.Pill.BackColor;
             tab.CloseBtn.ForeColor = Color.FromArgb(120, 128, 146);
+            tab.CloseBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(215, 220, 234);
         }
     }
 
@@ -854,6 +970,7 @@ sealed class EmbeddedBrowserHost : Panel {
         Rectangle next = new Rectangle(cx, cy, cw, ch);
         if(Bounds != next) Bounds = next;
         if(!Visible) { Visible = true; BringToFront(); }
+        LayoutTabs();
         if(tabs.Count == 0) {
             await OpenTabAsync(env, url);
         } else if(url != null && ShellPolicy.WebAddress(url)) {
@@ -905,10 +1022,10 @@ sealed class EmbeddedBrowserHost : Panel {
         }
         var tab = new EmbeddedTab { Title = "新网页", Url = initialUrl ?? "" };
         tab.Web = new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = darkTheme ? Color.FromArgb(16, 18, 24) : Color.White };
-        tab.Pill = new Panel { Height = 24, Width = 148, Margin = new Padding(0, 0, 4, 0) };
-        tab.SelectBtn = new Button { Text = "新网页", Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft, Cursor = Cursors.Hand };
+        tab.Pill = new Panel { Height = 26, Width = 148, Margin = Padding.Empty };
+        tab.SelectBtn = new Button { Text = "新网页", Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(8, 0, 0, 0), Font = new Font("Microsoft YaHei UI", 9f), Cursor = Cursors.Hand, TabStop = false };
         tab.SelectBtn.FlatAppearance.BorderSize = 0;
-        tab.CloseBtn = new Button { Text = "×", Dock = DockStyle.Right, Width = 24, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
+        tab.CloseBtn = new Button { Text = "\u00d7", Dock = DockStyle.Right, Width = 24, FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Microsoft YaHei UI", 9.5f), Cursor = Cursors.Hand, TabStop = false };
         tab.CloseBtn.FlatAppearance.BorderSize = 0;
         tab.SelectBtn.Click += (s, e) => ActivateTab(tab);
         tab.CloseBtn.Click += (s, e) => CloseTab(tab);
@@ -916,9 +1033,9 @@ sealed class EmbeddedBrowserHost : Panel {
         tab.Pill.Controls.Add(tab.CloseBtn);
 
         tabs.Add(tab);
-        tabStrip.Controls.Add(tab.Pill);
-        tabStrip.Controls.SetChildIndex(newTabBtn, tabStrip.Controls.Count - 1);
+        tabListHost.Controls.Add(tab.Pill);
         contentArea.Controls.Add(tab.Web);
+        LayoutTabs();
         ActivateTab(tab);
 
         try {
@@ -995,10 +1112,11 @@ sealed class EmbeddedBrowserHost : Panel {
     void CloseTab(EmbeddedTab target) {
         if(!tabs.Remove(target)) return;
         target.Disposed = true;
-        tabStrip.Controls.Remove(target.Pill);
+        tabListHost.Controls.Remove(target.Pill);
         contentArea.Controls.Remove(target.Web);
         target.Pill.Dispose();
         target.Web.Dispose();
+        LayoutTabs();
         if(activeTab == target) {
             ActivateTab(tabs.Count > 0 ? tabs[tabs.Count - 1] : null);
         }
@@ -1006,6 +1124,7 @@ sealed class EmbeddedBrowserHost : Panel {
 
     protected override void Dispose(bool disposing) {
         if(disposing) {
+            tips.Dispose();
             foreach(var tab in tabs.ToArray()) {
                 tab.Disposed = true;
                 tab.Web.Dispose();

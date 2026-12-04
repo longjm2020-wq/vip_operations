@@ -20,10 +20,12 @@ import {
   CloseOutlined,
   DesktopOutlined,
   ExpandOutlined,
+  ExportOutlined,
   CompressOutlined,
   DoubleRightOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
+  GlobalOutlined,
   PauseOutlined,
   PlayCircleOutlined,
   PlusOutlined,
@@ -35,9 +37,19 @@ import {
   type BrowserState,
   type BrowserTask,
 } from "../../../packages/contracts/src/assistant-browser";
+import {
+  makeExtensionFrameName,
+  type BrowserExtensionInfo,
+} from "../../../packages/contracts/src/browser-extension";
 import { assistantWebsiteUrl } from "../../../packages/contracts/src/assistant-web-command";
 import { api } from "./api";
 import { openAssistantWebsite } from "./assistant-open-website";
+import {
+  controlExtensionFrame,
+  openExtensionBrowserTab,
+  subscribeExtensionEvents,
+  useBrowserExtension,
+} from "./browser-extension-client";
 import {
   canEmbedLocalBrowser,
   canOpenLocalBrowser,
@@ -417,17 +429,10 @@ function LocalBrowserAddress({
     }
   };
 
-  // 小序桌面端下直接使用原生 WebView2 自带标签栏、地址栏与弹出窗口，顶部仅保留极简窗口控制栏。
+  // 小序桌面端下直接使用原生 WebView2 自带标题栏、地址栏与窗口控制，前端不叠加重复顶部行。
   if (embeddedNative) {
     return (
       <section className="assistant-browser-takeover" aria-label="本地原生内嵌浏览器">
-        <div className="assistant-browser-embedded-bar">
-          <div className="assistant-browser-embedded-title">
-            <DesktopOutlined aria-hidden />
-            <span>本地浏览器</span>
-          </div>
-          <div className="assistant-browser-window-actions">{actions}</div>
-        </div>
         <div
           className="assistant-browser-embedded-host"
           ref={hostRef}
@@ -535,18 +540,336 @@ function LocalBrowserAddress({
       {!native && (
         <div className="assistant-browser-local-placeholder">
           <div className="assistant-browser-local-card">
-            <h4>如何在工作台内直接内嵌外部网站？</h4>
+            <h4>在工作台内直接内嵌浏览外部网站</h4>
             <p>
-              普通网页受浏览器安全策略限制，无法直接用 iframe 内嵌外部站点。可在上方输入网址通过本机新标签页打开，或使用小序桌面端开启原生 60fps 内嵌本地浏览器（已停用卡慢的云端独立浏览器）。
+              安装 XUTI 浏览器扩展即可在当前 Chrome / Edge 右栏直接高速内嵌浏览网页，并为后续网页自动化提供本地桥接；也可使用小序 Windows 桌面端原生内嵌。
             </p>
+            <ol className="assistant-browser-extension-steps">
+              <li>下载并解压扩展压缩包到固定目录</li>
+              <li>打开 chrome://extensions 或 edge://extensions</li>
+              <li>开启右上角「开发者模式」开关</li>
+              <li>点击「加载已解压的扩展程序」选择目录并刷新页面</li>
+            </ol>
             <div className="assistant-browser-local-card-actions">
-              <Button type="primary" size="small" href="/downloads/xuti-desktop.zip">
-                下载小序桌面端（原生内嵌浏览）
+              <Button type="primary" size="small" href="/downloads/xuti-browser-extension.zip">
+                下载 Chrome / Edge 扩展包
+              </Button>
+              <Button size="small" href="/downloads/xuti-desktop.zip">
+                下载小序桌面端
               </Button>
             </div>
           </div>
         </div>
       )}
+    </section>
+  );
+}
+
+type ExtensionTab = {
+  key: string;
+  title: string;
+  src?: string;
+  url: string;
+  draft: string;
+};
+
+const EXTENSION_QUICK_SITES = [
+  { label: "百度", url: "https://www.baidu.com/" },
+  { label: "腾讯网", url: "https://www.qq.com/" },
+  { label: "唯品会商家", url: "https://vop.vip.com/" },
+  { label: "GitHub", url: "https://github.com/" },
+];
+
+let extensionTabSeq = 1;
+function createExtensionTab(url?: string, title = "新标签页"): ExtensionTab {
+  const safeUrl = url ? assistantWebsiteUrl(url) : undefined;
+  return {
+    key: `ext-${extensionTabSeq++}`,
+    title: safeUrl ? title : "新标签页",
+    src: safeUrl,
+    url: safeUrl || "",
+    draft: safeUrl || "",
+  };
+}
+
+function ExtensionEmbeddedBrowser({
+  extensionInfo,
+  actions,
+}: {
+  extensionInfo: BrowserExtensionInfo;
+  actions: ReactNode;
+}) {
+  const [tabs, setTabs] = useState<ExtensionTab[]>(() => [createExtensionTab()]);
+  const [activeKey, setActiveKey] = useState<string>(() => "");
+  const [editing, setEditing] = useState(false);
+  const [error, setError] = useState("");
+  const addressInput = useRef<InputRef>(null);
+
+  const resolvedActiveKey =
+    tabs.find((t) => t.key === activeKey)?.key ?? tabs[0].key;
+  const activeTab = tabs.find((t) => t.key === resolvedActiveKey) ?? tabs[0];
+
+  useEffect(() => {
+    return subscribeExtensionEvents({
+      onFrameState: (state) => {
+        setTabs((prev) =>
+          prev.map((tab) => {
+            if (tab.key !== state.frameKey) return tab;
+            const nextUrl = state.url || tab.url;
+            const nextTitle = state.title || tab.title;
+            return {
+              ...tab,
+              url: nextUrl,
+              title: nextTitle,
+              draft:
+                editing && tab.key === resolvedActiveKey ? tab.draft : nextUrl,
+            };
+          }),
+        );
+      },
+      onOpenTab: ({ url }) => {
+        setTabs((prev) => {
+          if (prev.length >= 8) {
+            return prev.map((tab) =>
+              tab.key === resolvedActiveKey
+                ? {
+                    ...tab,
+                    src: url,
+                    url,
+                    draft: url,
+                    title: new URL(url).hostname,
+                  }
+                : tab,
+            );
+          }
+          const created = createExtensionTab(url, new URL(url).hostname);
+          setActiveKey(created.key);
+          return [...prev, created];
+        });
+      },
+    });
+  }, [editing, resolvedActiveKey]);
+
+  const navigateCurrent = (rawUrl: string) => {
+    setError("");
+    const safeUrl = assistantWebsiteUrl(rawUrl.trim());
+    if (!safeUrl) {
+      setError("请输入不含账号和密码的 HTTPS 网址");
+      return;
+    }
+    const hostname = new URL(safeUrl).hostname;
+    setTabs((prev) =>
+      prev.map((tab) =>
+        tab.key === activeTab.key
+          ? {
+              ...tab,
+              src: safeUrl,
+              url: safeUrl,
+              draft: safeUrl,
+              title: hostname,
+            }
+          : tab,
+      ),
+    );
+    addressInput.current?.blur();
+  };
+
+  const addNewTab = (url?: string) => {
+    setError("");
+    if (tabs.length >= 8) {
+      if (url) navigateCurrent(url);
+      else {
+        addressInput.current?.focus();
+      }
+      return;
+    }
+    const created = createExtensionTab(
+      url,
+      url ? new URL(assistantWebsiteUrl(url) || url).hostname : "新标签页",
+    );
+    setTabs((prev) => [...prev, created]);
+    setActiveKey(created.key);
+    if (!url) {
+      window.setTimeout(() => addressInput.current?.focus(), 0);
+    }
+  };
+
+  const closeTab = (targetKey: string) => {
+    setTabs((prev) => {
+      if (prev.length === 1) {
+        const fresh = createExtensionTab();
+        setActiveKey(fresh.key);
+        return [fresh];
+      }
+      const index = prev.findIndex((t) => t.key === targetKey);
+      const next = prev.filter((t) => t.key !== targetKey);
+      if (targetKey === resolvedActiveKey) {
+        const fallback = next[Math.max(0, index - 1)] || next[0];
+        if (fallback) setActiveKey(fallback.key);
+      }
+      return next;
+    });
+  };
+
+  const control = (command: "back" | "forward" | "reload") => {
+    if (!activeTab.src) return;
+    void controlExtensionFrame(activeTab.key, command).catch((cause) =>
+      setError((cause as Error).message),
+    );
+  };
+
+  return (
+    <section
+      className="assistant-browser-takeover"
+      aria-label="扩展内嵌本地浏览器"
+    >
+      <div className="assistant-browser-tabbar assistant-browser-ext-tabbar">
+        <div className="assistant-browser-ext-tabs" role="tablist">
+          {tabs.map((tab) => {
+            const active = tab.key === activeTab.key;
+            return (
+              <div
+                key={tab.key}
+                role="tab"
+                aria-selected={active}
+                className={`assistant-browser-tab${active ? " assistant-browser-tab-active" : ""}`}
+              >
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<GlobalOutlined />}
+                  className="assistant-browser-tab-label"
+                  title={tab.title}
+                  onClick={() => {
+                    setActiveKey(tab.key);
+                    setError("");
+                  }}
+                >
+                  {tab.title}
+                </Button>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<CloseOutlined />}
+                  aria-label={`关闭 ${tab.title}`}
+                  onClick={() => closeTab(tab.key)}
+                />
+              </div>
+            );
+          })}
+          <Button
+            type="text"
+            size="small"
+            icon={<PlusOutlined />}
+            aria-label="打开新标签页"
+            title="打开新标签页"
+            onClick={() => addNewTab()}
+          />
+        </div>
+        <div className="assistant-browser-window-actions">{actions}</div>
+      </div>
+
+      <form
+        className="assistant-browser-navigation"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (activeTab.draft.trim()) navigateCurrent(activeTab.draft);
+        }}
+      >
+        <BrowserHistoryButtons
+          back={activeTab.src ? () => control("back") : undefined}
+          forward={activeTab.src ? () => control("forward") : undefined}
+          reload={activeTab.src ? () => control("reload") : undefined}
+        />
+        <div className="assistant-browser-address">
+          <GlobalOutlined aria-hidden />
+          <Input
+            ref={addressInput}
+            variant="borderless"
+            aria-label="网页地址"
+            placeholder="输入 HTTPS 网址，按回车在工作台内嵌打开"
+            value={activeTab.draft}
+            maxLength={2048}
+            onFocus={() => setEditing(true)}
+            onBlur={() => setEditing(false)}
+            onChange={(event) => {
+              const value = event.target.value;
+              setError("");
+              setTabs((prev) =>
+                prev.map((tab) =>
+                  tab.key === activeTab.key ? { ...tab, draft: value } : tab,
+                ),
+              );
+            }}
+          />
+          <Button
+            type="text"
+            size="small"
+            htmlType="submit"
+            icon={<ArrowUpOutlined />}
+            aria-label="在框架内打开"
+            disabled={!activeTab.draft.trim()}
+          />
+        </div>
+        {activeTab.src && (
+          <Button
+            type="text"
+            size="small"
+            icon={<ExportOutlined />}
+            aria-label="在新标签页打开当前网页"
+            title="在新标签页打开（用于极少数不支持内嵌的登录页）"
+            onClick={() =>
+              void openExtensionBrowserTab(activeTab.url || activeTab.src!)
+            }
+          />
+        )}
+      </form>
+
+      {error && (
+        <div className="assistant-browser-local">
+          <span role="alert">{error}</span>
+        </div>
+      )}
+
+      <div className="assistant-browser-ext-viewport">
+        {tabs.map((tab) =>
+          tab.src ? (
+            <iframe
+              key={tab.key}
+              name={makeExtensionFrameName(tab.key)}
+              src={tab.src}
+              title={tab.title}
+              className={`assistant-browser-ext-frame${tab.key === activeTab.key ? "" : " assistant-browser-ext-frame-hidden"}`}
+              referrerPolicy="no-referrer-when-downgrade"
+              allow="clipboard-read; clipboard-write"
+            />
+          ) : null,
+        )}
+        {!activeTab.src && (
+          <div className="assistant-browser-local-placeholder">
+            <div className="assistant-browser-local-card">
+              <h4>直接在工作台内浏览外部网站</h4>
+              <p>
+                请在上方输入任意 HTTPS 网址，或直接点击下方常用入口在当前面板打开：
+              </p>
+              <div className="assistant-browser-local-card-actions">
+                {EXTENSION_QUICK_SITES.map((site) => (
+                  <Button
+                    key={site.url}
+                    size="small"
+                    onClick={() => navigateCurrent(site.url)}
+                  >
+                    {site.label}
+                  </Button>
+                ))}
+              </div>
+              <span className="assistant-browser-ext-footnote">
+                已连接 XUTI 浏览器扩展 v{extensionInfo.version} · 支持后续网页自动化
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
     </section>
   );
 }
@@ -583,7 +906,15 @@ export function AssistantBrowserPanel({
   const [fullscreen, setFullscreen] = useState(false);
   const [pageFullscreen, setPageFullscreen] = useState(false);
   const nativeLocal = canOpenLocalBrowser();
+  const extension = useBrowserExtension(!nativeLocal && open);
   const mounted = useRef(true);
+  const embeddedActionRef = useRef<{
+    toggleFullscreen: () => Promise<void>;
+    close: () => void;
+  }>({
+    toggleFullscreen: async () => {},
+    close: () => {},
+  });
   useEffect(() => {
     const changed = () =>
       setFullscreen(document.fullscreenElement === panelRef.current);
@@ -621,6 +952,25 @@ export function AssistantBrowserPanel({
       if (mounted.current) setPageFullscreen(true);
     }
   };
+  embeddedActionRef.current = {
+    toggleFullscreen,
+    close: () => {
+      void leaveFullscreen().finally(returnToChat);
+    },
+  };
+  useEffect(() => {
+    const onEmbeddedAction = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail === "toggle-fullscreen") {
+        void embeddedActionRef.current.toggleFullscreen();
+      } else if (detail === "close") {
+        embeddedActionRef.current.close();
+      }
+    };
+    window.addEventListener("xuti-embedded-action", onEmbeddedAction);
+    return () =>
+      window.removeEventListener("xuti-embedded-action", onEmbeddedAction);
+  }, []);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -671,14 +1021,20 @@ export function AssistantBrowserPanel({
       data-browser-fullscreen={full}
     >
       <div className="assistant-browser-content">
-        {open && (
-          <LocalBrowserAddress
-            native={nativeLocal}
-            choose={chooseLocal}
-            disabled={disabled}
-            actions={windowActions}
-          />
-        )}
+        {open &&
+          (!nativeLocal && extension.ready && extension.info ? (
+            <ExtensionEmbeddedBrowser
+              extensionInfo={extension.info}
+              actions={windowActions}
+            />
+          ) : (
+            <LocalBrowserAddress
+              native={nativeLocal}
+              choose={chooseLocal}
+              disabled={disabled}
+              actions={windowActions}
+            />
+          ))}
       </div>
     </div>
   );

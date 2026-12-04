@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>XUTI 小序浏览器助手</title>
+    <style>
+      body {
+        margin: 0;
+        width: 280px;
+        padding: 14px;
+        background: #101218;
+        color: #eef2ff;
+        font-family: "Microsoft YaHei UI", system-ui, sans-serif;
+        font-size: 13px;
+      }
+      .head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 10px;
+      }
+      .title {
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .badge {
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(92, 216, 160, 0.16);
+        color: #5cd8a0;
+        font-size: 11px;
+      }
+      .desc {
+        margin: 0 0 12px;
+        color: #9ba6c4;
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      .btn {
+        width: 100%;
+        padding: 8px 12px;
+        border: 0;
+        border-radius: 8px;
+        background: #4658ef;
+        color: #fff;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .btn:hover {
+        background: #5869f6;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="head">
+      <span class="title">XUTI 小序浏览器助手</span>
+      <span class="badge" id="status-version">加载中</span>
+    </div>
+    <p class="desc" id="status-desc">正在检查工作台连接状态...</p>
+    <button class="btn" id="open-workspace" type="button">打开 XUTI 工作台</button>
+    <script src="popup.js"></script>
+  </body>
+</html>
