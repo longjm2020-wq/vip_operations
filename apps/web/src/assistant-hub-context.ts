@@ -55,7 +55,7 @@ export type AssistantHubState = {
   closeVoice: () => void;
   openVoiceSettings: () => void;
   announce?: (text: string) => void;
-  compose: () => ReactNode;
+  compose: (variant?: "floating" | "codex") => ReactNode;
   openPanel: (tab?: "chat" | "activity" | "voice") => void;
   previewArtifact?: (file: AgentFile) => void;
   feed?: AssistantActivityFeed;

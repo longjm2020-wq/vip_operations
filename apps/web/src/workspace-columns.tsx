@@ -336,10 +336,7 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
     "--browser-sidebar-width": `${browserRatio}%`,
   } as CSSProperties;
 
-  const composerHidden =
-    activeStage !== "ambient" &&
-    activeStage !== "chat" &&
-    activeStage !== "employees";
+  const composerHidden = activeStage !== "ambient";
 
   return (
     <div
@@ -402,7 +399,7 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
             data-stage={activeStage}
             data-composer-hidden={composerHidden ? "true" : undefined}
           >
-            {hub.compose()}
+            {hub.compose("floating")}
           </div>
         )}
       </section>

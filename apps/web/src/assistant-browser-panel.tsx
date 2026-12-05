@@ -9,6 +9,7 @@ import {
   App,
   Button,
   Input,
+  Modal,
   Select,
   Space,
   Tag,
@@ -357,6 +358,8 @@ function LocalBrowserAddress({
   const embeddedNative = canEmbedLocalBrowser();
   const installOption = getExtensionInstallOption();
   const [address, setAddress] = useState("");
+  const [searchEngine, setSearchEngine] = useState<BrowserSearchEngine>("google");
+  const [extensionModalOpen, setExtensionModalOpen] = useState(false);
   const [opening, setOpening] = useState(false);
   const [opened, setOpened] = useState<"opened" | "requested">();
   const [error, setError] = useState("");
@@ -412,9 +415,10 @@ function LocalBrowserAddress({
     if (launchInProgress.current) return;
     resetFeedback();
     if (!native) {
-      const url = assistantWebsiteUrl(value?.trim() || "");
+      const resolved = resolveBrowserInputUrl(value || "", searchEngine);
+      const url = resolved?.url || assistantWebsiteUrl(value?.trim() || "");
       if (!url) {
-        setError("请输入不含账号和密码的 HTTPS 网址");
+        setError("请输入搜索关键词，或不含账号和密码的 HTTPS 网址");
         return;
       }
       // Open before yielding so Enter/click still counts as a user gesture.
@@ -465,10 +469,10 @@ function LocalBrowserAddress({
     <section className="assistant-browser-takeover" aria-label="本地浏览器地址">
       <BrowserTabBar
         tab={
-          <div className="assistant-browser-tab">
+          <div className="assistant-browser-tab assistant-browser-tab-active">
             <span className="assistant-browser-local-tab-label">
-              <DesktopOutlined aria-hidden />
-              本地浏览器
+              <PlusOutlined aria-hidden />
+              新标签页
             </span>
             <Button
               type="text"
@@ -490,117 +494,176 @@ function LocalBrowserAddress({
         }}
       />
       <div className="assistant-browser-surface">
-        <form
-          className="assistant-browser-navigation"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (address.trim()) void launch(address);
-          }}
-        >
-          <BrowserHistoryButtons title={native ? "请在本地窗口操作" : "请在本地浏览器标签页操作"} />
-          <div className="assistant-browser-address">
-            <DesktopOutlined aria-hidden />
-            <Input
-              ref={addressInput}
-              variant="borderless"
-              aria-label="网页地址"
-              placeholder="输入 HTTPS 网址，按回车在本机打开"
-              value={address}
-              maxLength={2048}
-              disabled={opening}
-              onChange={(event) => {
-                setAddress(event.target.value);
-                resetFeedback();
+        <div className="assistant-browser-local-placeholder assistant-browser-newtab-stage">
+          <div className="assistant-browser-codex-newtab">
+            <form
+              className="assistant-browser-newtab-search"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (address.trim()) void launch(address);
               }}
-            />
-            <Button
-              type="text"
-              size="small"
-              htmlType="submit"
-              icon={<ArrowUpOutlined />}
-              aria-label="打开网址"
-              disabled={opening || !address.trim()}
-            />
-          </div>
-        </form>
-        <div className="assistant-browser-local">
-          {native && (
-            <Button size="small" loading={opening} onClick={() => void launch()}>
-              打开本地窗口
-            </Button>
-          )}
-          {native && choose && (
-            <Button size="small" disabled={disabled || opening} onClick={choose}>
-              让小序操作本地网页
-            </Button>
-          )}
-          {error ? (
-            <>
-              <span role="alert">{error}</span>
-              {blockedUrl && (
-                <a href={blockedUrl} target="_blank" rel="noopener noreferrer">
-                  在新标签页打开
-                </a>
-              )}
-            </>
-          ) : (
-            <span role="status">{status}</span>
-          )}
-        </div>
-        {!native && (
-          <div className="assistant-browser-local-placeholder">
-            <div className="assistant-browser-local-card">
-              <h4>在工作台内直接内嵌浏览外部网站</h4>
-              {!embedEnabled ? (
-                <p>
-                  已在「助理设置 → 对话设置」中关闭框架内嵌，当前改为新标签页打开；如需恢复框架内多标签浏览，请前往设置重新勾选「在工作台右栏内嵌浏览外部网页」。
-                </p>
-              ) : installOption.isStore ? (
-                <p>
-                  从官方扩展商店一键添加「XUTI 小序浏览器助手」后刷新页面，即可在当前浏览器右栏直接高速内嵌浏览网页，并支持后续网页自动化；也可使用小序桌面端。
-                </p>
-              ) : (
-                <>
-                  <p>
-                    安装 XUTI 浏览器扩展即可在当前 Chrome / Edge 右栏直接高速内嵌浏览网页，并为后续网页自动化提供本地桥接；也可使用小序 Windows 桌面端原生内嵌。
-                  </p>
-                  <ol className="assistant-browser-extension-steps">
-                    <li>下载并解压扩展压缩包到固定目录</li>
-                    <li>打开 chrome://extensions 或 edge://extensions</li>
-                    <li>开启右上角「开发者模式」开关</li>
-                    <li>点击「加载已解压的扩展程序」选择目录并刷新页面</li>
-                  </ol>
-                </>
-              )}
-              <div className="assistant-browser-local-card-actions">
-                <Button
-                  type="primary"
-                  size="small"
-                  href={installOption.href}
-                  {...(installOption.isStore
-                    ? { target: "_blank", rel: "noopener noreferrer" }
-                    : {})}
-                >
-                  {installOption.label}
-                </Button>
-                <Button size="small" href="/downloads/xuti-desktop.zip">
-                  下载小序桌面端
-                </Button>
-              </div>
-              {installOption.isStore &&
-                installOption.storeName === "Edge" &&
-                typeof navigator !== "undefined" &&
-                !/\bEdg\//.test(navigator.userAgent) && (
-                  <span className="assistant-browser-ext-footnote">
-                    Chrome 商店审核中，Chrome 用户也可{" "}
-                    <a href="/downloads/xuti-browser-extension.zip">
-                      下载离线扩展包
-                    </a>
-                  </span>
+            >
+              <SearchOutlined className="assistant-browser-search-lead" aria-hidden />
+              <Input
+                ref={addressInput}
+                variant="borderless"
+                aria-label="网页地址"
+                placeholder="搜索网页或输入 URL"
+                value={address}
+                maxLength={2048}
+                disabled={opening}
+                onChange={(event) => {
+                  setAddress(event.target.value);
+                  resetFeedback();
+                }}
+              />
+              <Select<BrowserSearchEngine>
+                aria-label="选择搜索引擎"
+                className="assistant-browser-engine-select"
+                variant="borderless"
+                size="small"
+                value={searchEngine}
+                onChange={setSearchEngine}
+                popupMatchSelectWidth={false}
+                options={[
+                  { value: "google", label: BROWSER_SEARCH_ENGINES.google.label },
+                  { value: "baidu", label: BROWSER_SEARCH_ENGINES.baidu.label },
+                ]}
+              />
+              <Button
+                type="text"
+                size="small"
+                htmlType="submit"
+                className={`assistant-browser-newtab-search-btn${address.trim() ? " is-ready" : ""}`}
+                icon={<ArrowUpOutlined />}
+                aria-label="打开网址"
+                disabled={opening || !address.trim()}
+              />
+            </form>
+            {(error || opened) && (
+              <div className="assistant-browser-newtab-feedback">
+                {error ? (
+                  <>
+                    <span role="alert">{error}</span>
+                    {blockedUrl && (
+                      <a href={blockedUrl} target="_blank" rel="noopener noreferrer">
+                        在新标签页打开
+                      </a>
+                    )}
+                  </>
+                ) : (
+                  <span role="status">{status}</span>
                 )}
+              </div>
+            )}
+            <div className="assistant-browser-open-section">
+              <div className="assistant-browser-open-head">
+                <span>打开</span>
+              </div>
+              <div className="assistant-browser-open-grid">
+                {native ? (
+                  <>
+                    <button
+                      type="button"
+                      className="assistant-browser-open-tile"
+                      disabled={opening}
+                      onClick={() => void launch()}
+                    >
+                      <GlobalOutlined />
+                      <span>本地窗口</span>
+                    </button>
+                    {choose && (
+                      <button
+                        type="button"
+                        className="assistant-browser-open-tile"
+                        disabled={disabled || opening}
+                        onClick={choose}
+                      >
+                        <DesktopOutlined />
+                        <span>操作网页</span>
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="assistant-browser-open-tile"
+                      onClick={() => setExtensionModalOpen(true)}
+                    >
+                      <GlobalOutlined />
+                      <span>内嵌助手</span>
+                    </button>
+                    <a
+                      className="assistant-browser-open-tile"
+                      href="/downloads/xuti-desktop.zip"
+                    >
+                      <DesktopOutlined />
+                      <span>桌面端</span>
+                    </a>
+                  </>
+                )}
+              </div>
             </div>
           </div>
-        )}
+        </div>
+        <Modal
+          open={extensionModalOpen}
+          title="在工作台右侧直接内嵌浏览外部网站"
+          footer={null}
+          onCancel={() => setExtensionModalOpen(false)}
+          width={520}
+        >
+          <div className="assistant-browser-local-card">
+            {!embedEnabled ? (
+              <p>
+                已在「助理设置 → 对话设置」中关闭框架内嵌，当前改为新标签页打开；如需恢复框架内多标签浏览，请前往设置重新勾选「在工作台右栏内嵌浏览外部网页」。
+              </p>
+            ) : installOption.isStore ? (
+              <p>
+                从官方扩展商店一键添加「XUTI 小序浏览器助手」后刷新页面，即可在当前浏览器右侧边栏直接高速内嵌浏览网页，并支持后续网页自动化；也可使用小序桌面端。
+              </p>
+            ) : (
+              <>
+                <p>
+                  安装 XUTI 浏览器扩展即可在当前 Chrome / Edge 右侧直接高速内嵌浏览网页，并为后续网页自动化提供本地桥接；也可使用小序 Windows 桌面端原生内嵌。
+                </p>
+                <ol className="assistant-browser-extension-steps">
+                  <li>下载并解压扩展压缩包到固定目录</li>
+                  <li>打开 chrome://extensions 或 edge://extensions</li>
+                  <li>开启右上角「开发者模式」开关</li>
+                  <li>点击「加载已解压的扩展程序」选择目录并刷新页面</li>
+                </ol>
+              </>
+            )}
+            <div className="assistant-browser-local-card-actions">
+              <Button
+                type="primary"
+                size="small"
+                href={installOption.href}
+                {...(installOption.isStore
+                  ? { target: "_blank", rel: "noopener noreferrer" }
+                  : {})}
+              >
+                {installOption.label}
+              </Button>
+              <Button size="small" href="/downloads/xuti-desktop.zip">
+                下载小序桌面端
+              </Button>
+            </div>
+            {installOption.isStore &&
+              installOption.storeName === "Edge" &&
+              typeof navigator !== "undefined" &&
+              !/\bEdg\//.test(navigator.userAgent) && (
+                <span className="assistant-browser-ext-footnote">
+                  Chrome 商店审核中，Chrome 用户也可{" "}
+                  <a href="/downloads/xuti-browser-extension.zip">
+                    下载离线扩展包
+                  </a>
+                </span>
+              )}
+          </div>
+        </Modal>
       </div>
     </section>
   );
@@ -811,49 +874,51 @@ function ExtensionEmbeddedBrowser({
       </div>
 
       <div className="assistant-browser-surface">
-        <form
-          className="assistant-browser-navigation"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (activeTab.draft.trim()) navigateCurrent(activeTab.draft);
-          }}
-        >
-          <BrowserHistoryButtons
-            back={activeTab.src ? () => control("back") : undefined}
-            forward={activeTab.src ? () => control("forward") : undefined}
-            reload={activeTab.src ? () => control("reload") : undefined}
-          />
-          <div className="assistant-browser-address">
-            <GlobalOutlined aria-hidden />
-            <Input
-              ref={addressInput}
-              variant="borderless"
-              aria-label="网页地址"
-              placeholder="搜索或输入 HTTPS 网址，按回车在工作台内嵌打开"
-              value={activeTab.draft}
-              maxLength={2048}
-              onFocus={() => setEditing(true)}
-              onBlur={() => setEditing(false)}
-              onChange={(event) => {
-                const value = event.target.value;
-                setError("");
-                setTabs((prev) =>
-                  prev.map((tab) =>
-                    tab.key === activeTab.key ? { ...tab, draft: value } : tab,
-                  ),
-                );
-              }}
+        {activeTab.src && (
+          <form
+            className="assistant-browser-navigation"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (activeTab.draft.trim()) navigateCurrent(activeTab.draft);
+            }}
+          >
+            <BrowserHistoryButtons
+              back={activeTab.src ? () => control("back") : undefined}
+              forward={activeTab.src ? () => control("forward") : undefined}
+              reload={activeTab.src ? () => control("reload") : undefined}
             />
-            <Button
-              type="text"
-              size="small"
-              htmlType="submit"
-              icon={<ArrowUpOutlined />}
-              aria-label="在框架内打开"
-              disabled={!activeTab.draft.trim()}
-            />
-          </div>
-          {activeTab.src && (
+            <div className="assistant-browser-address">
+              <GlobalOutlined aria-hidden />
+              <Input
+                ref={addressInput}
+                variant="borderless"
+                aria-label="网页地址"
+                placeholder="搜索或输入 HTTPS 网址，按回车在工作台内嵌打开"
+                value={activeTab.draft}
+                maxLength={2048}
+                onFocus={() => setEditing(true)}
+                onBlur={() => setEditing(false)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setError("");
+                  setTabs((prev) =>
+                    prev.map((tab) =>
+                      tab.key === activeTab.key
+                        ? { ...tab, draft: value }
+                        : tab,
+                    ),
+                  );
+                }}
+              />
+              <Button
+                type="text"
+                size="small"
+                htmlType="submit"
+                icon={<ArrowUpOutlined />}
+                aria-label="在框架内打开"
+                disabled={!activeTab.draft.trim()}
+              />
+            </div>
             <Button
               type="text"
               size="small"
@@ -864,8 +929,8 @@ function ExtensionEmbeddedBrowser({
                 void openExtensionBrowserTab(activeTab.url || activeTab.src!)
               }
             />
-          )}
-        </form>
+          </form>
+        )}
 
         {error && (
           <div className="assistant-browser-local">
@@ -889,48 +954,83 @@ function ExtensionEmbeddedBrowser({
           )}
           {!activeTab.src && (
             <div className="assistant-browser-local-placeholder assistant-browser-newtab-stage">
-              <form
-                className="assistant-browser-newtab-search"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (searchQuery.trim()) navigateCurrent(searchQuery);
-                }}
-              >
-                <Select<BrowserSearchEngine>
-                  aria-label="选择搜索引擎"
-                  className="assistant-browser-engine-select"
-                  variant="borderless"
-                  size="small"
-                  value={searchEngine}
-                  onChange={setSearchEngine}
-                  popupMatchSelectWidth={false}
-                  options={[
-                    { value: "google", label: BROWSER_SEARCH_ENGINES.google.label },
-                    { value: "baidu", label: BROWSER_SEARCH_ENGINES.baidu.label },
-                  ]}
-                />
-                <Input
-                  ref={newTabSearchInput}
-                  variant="borderless"
-                  aria-label="搜索网页或输入网址"
-                  placeholder={BROWSER_SEARCH_ENGINES[searchEngine].placeholder}
-                  value={searchQuery}
-                  maxLength={2048}
-                  onChange={(event) => {
-                    setSearchQuery(event.target.value);
-                    if (error) setError("");
+              <div className="assistant-browser-codex-newtab">
+                <form
+                  className="assistant-browser-newtab-search"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (searchQuery.trim()) navigateCurrent(searchQuery);
                   }}
-                />
-                <Button
-                  type="text"
-                  size="small"
-                  htmlType="submit"
-                  className={`assistant-browser-newtab-search-btn${searchQuery.trim() ? " is-ready" : ""}`}
-                  icon={<SearchOutlined />}
-                  aria-label="开始搜索"
-                  disabled={!searchQuery.trim()}
-                />
-              </form>
+                >
+                  <SearchOutlined
+                    className="assistant-browser-search-lead"
+                    aria-hidden
+                  />
+                  <Input
+                    ref={newTabSearchInput}
+                    variant="borderless"
+                    aria-label="搜索网页或输入网址"
+                    placeholder="搜索网页或输入 URL"
+                    value={searchQuery}
+                    maxLength={2048}
+                    onChange={(event) => {
+                      setSearchQuery(event.target.value);
+                      if (error) setError("");
+                    }}
+                  />
+                  <Select<BrowserSearchEngine>
+                    aria-label="选择搜索引擎"
+                    className="assistant-browser-engine-select"
+                    variant="borderless"
+                    size="small"
+                    value={searchEngine}
+                    onChange={setSearchEngine}
+                    popupMatchSelectWidth={false}
+                    options={[
+                      {
+                        value: "google",
+                        label: BROWSER_SEARCH_ENGINES.google.label,
+                      },
+                      {
+                        value: "baidu",
+                        label: BROWSER_SEARCH_ENGINES.baidu.label,
+                      },
+                    ]}
+                  />
+                  <Button
+                    type="text"
+                    size="small"
+                    htmlType="submit"
+                    className={`assistant-browser-newtab-search-btn${searchQuery.trim() ? " is-ready" : ""}`}
+                    icon={<ArrowUpOutlined />}
+                    aria-label="开始搜索"
+                    disabled={!searchQuery.trim()}
+                  />
+                </form>
+                <div className="assistant-browser-open-section">
+                  <div className="assistant-browser-open-head">
+                    <span>打开</span>
+                  </div>
+                  <div className="assistant-browser-open-grid">
+                    <button
+                      type="button"
+                      className="assistant-browser-open-tile"
+                      onClick={() => navigateCurrent("https://www.baidu.com")}
+                    >
+                      <GlobalOutlined />
+                      <span>百度搜索</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="assistant-browser-open-tile"
+                      onClick={() => navigateCurrent("https://www.google.com")}
+                    >
+                      <SearchOutlined />
+                      <span>Google</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           )}
         </div>

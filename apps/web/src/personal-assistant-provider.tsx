@@ -15,6 +15,7 @@ import {
   Checkbox,
   Drawer,
   Dropdown,
+  Input,
   Select,
   Spin,
   Tabs,
@@ -23,7 +24,10 @@ import {
   ArrowRightOutlined,
   CalendarOutlined,
   DeleteOutlined,
+  EditOutlined,
+  FolderOutlined,
   ReloadOutlined,
+  SearchOutlined,
   SoundOutlined,
   StopOutlined,
   EllipsisOutlined,
@@ -157,6 +161,17 @@ import {
   parseAssistantWebsiteRequest,
 } from "../../../packages/contracts/src/assistant-web-command";
 import { useAssistantChatScroll } from "./assistant-chat-scroll";
+import {
+  archiveAndStartNewThread,
+  filterSavedThreads,
+  loadSavedThreads,
+  removeSavedThread,
+  saveThreadsToStorage,
+  upsertActiveThread,
+  type SavedChatThread,
+} from "./assistant-chat-threads";
+import type { EmployeeTask } from "../../../packages/contracts/src/assistant-employees";
+import { defaultTaskGroupName } from "../../../packages/contracts/src/assistant-team";
 import { SidebarAssistant } from "./sidebar-assistant";
 
 const desktopSelectionKey = (userId: string) =>
@@ -231,6 +246,16 @@ export function PersonalAssistantProvider({
   const [employeeDrafts, setEmployeeDrafts] = useState<
     Record<string, EmployeeDraft>
   >({});
+  const [activeThreadId, setActiveThreadId] = useState<string>(() =>
+    crypto.randomUUID(),
+  );
+  const [savedThreads, setSavedThreads] = useState<SavedChatThread[]>(() =>
+    loadSavedThreads(user.id),
+  );
+  const [viewingThreadId, setViewingThreadId] = useState<string | null>(null);
+  const [optimisticBlankChat, setOptimisticBlankChat] = useState(false);
+  const [threadSearchOpen, setThreadSearchOpen] = useState(false);
+  const [threadSearch, setThreadSearch] = useState("");
   const draftOwner = useRef(user.id);
   useEffect(() => {
     if (draftOwner.current === user.id) return;
@@ -239,10 +264,19 @@ export function PersonalAssistantProvider({
     setEmployeeDrafts({});
     setWorkspaceToolsOpen(false);
     setBrowserSidebarOpen(false);
+    setActiveThreadId(crypto.randomUUID());
+    setSavedThreads(loadSavedThreads(user.id));
+    setViewingThreadId(null);
+    setOptimisticBlankChat(false);
+    setThreadSearch("");
+    setThreadSearchOpen(false);
   }, [user.id]);
   // 进入或刷新「我的工作台」时右侧工具栏与浏览器侧边栏默认保持收起状态。
   const [workspaceToolsOpen, setWorkspaceToolsOpen] = useState(false);
   const [browserSidebarOpen, setBrowserSidebarOpen] = useState(false);
+  const browserSidebarOpenRef = useRef(browserSidebarOpen);
+  browserSidebarOpenRef.current = browserSidebarOpen;
+  const autoBrowserInChat = useRef(false);
   const [stageTransitionSeq, setStageTransitionSeq] = useState(0);
   const [stageTransitionEffect, setStageTransitionEffect] =
     useState<WorkspaceStageTransitionEffect>("depth");
@@ -252,10 +286,14 @@ export function PersonalAssistantProvider({
     useState<HTMLDivElement | null>(null);
   const [workspaceBrowserHost, setWorkspaceBrowserHost] =
     useState<HTMLDivElement | null>(null);
-  const toggleBrowserSidebar = useCallback(
-    () => setBrowserSidebarOpen((prev) => !prev),
-    [],
-  );
+  const setBrowserSidebarOpenManual = useCallback((open: boolean) => {
+    autoBrowserInChat.current = false;
+    setBrowserSidebarOpen(open);
+  }, []);
+  const toggleBrowserSidebar = useCallback(() => {
+    autoBrowserInChat.current = false;
+    setBrowserSidebarOpen((prev) => !prev);
+  }, []);
   const activeStage: WorkspaceStage = !docked
     ? "ambient"
     : workspaceToolsOpen
@@ -275,10 +313,11 @@ export function PersonalAssistantProvider({
     ) => {
       // 浏览器在工作台以屏内右侧边栏独立展开，不影响左侧当前主屏（待命 / 对话 / AI 员工）。
       if (next === "browser") {
+        autoBrowserInChat.current = false;
         setBrowserSidebarOpen(true);
         return;
       }
-      // 公司知识库已并入「AI 员工」屏的星轨席位中，打开知识库时自动定位到知识库席位。
+      // 公司知识库已并入「AI 员工」屏，打开知识库时自动定位到知识库视图。
       const normalizedNext: WorkspaceStage =
         next === "knowledge" ? "employees" : next;
       if (next === "knowledge") {
@@ -296,6 +335,20 @@ export function PersonalAssistantProvider({
       if (normalizedNext !== current || effect === "ripple") {
         setStageTransitionEffect(effect);
         setStageTransitionSeq((seq) => seq + 1);
+      }
+      // 对话屏在宽屏下自动并排展示右侧本地浏览器（对齐 Codex 三栏布局）；切离时自动收起伴随展开的边栏。
+      if (normalizedNext === "chat") {
+        if (
+          !browserSidebarOpenRef.current &&
+          typeof window !== "undefined" &&
+          window.innerWidth > 960
+        ) {
+          autoBrowserInChat.current = true;
+          setBrowserSidebarOpen(true);
+        }
+      } else if (current === "chat" && autoBrowserInChat.current) {
+        autoBrowserInChat.current = false;
+        setBrowserSidebarOpen(false);
       }
       if (normalizedNext === "ambient") {
         setWorkspaceChatOpen(false);
@@ -1271,7 +1324,81 @@ export function PersonalAssistantProvider({
       voice.speak,
     ],
   );
-  const messages = data?.messages || [];
+  const serverMessages = data?.messages || [];
+  const viewedThread = viewingThreadId
+    ? savedThreads.find((item) => item.id === viewingThreadId)
+    : undefined;
+  const messages = optimisticBlankChat
+    ? []
+    : viewedThread
+      ? viewedThread.messages
+      : serverMessages;
+  useEffect(() => {
+    if (optimisticBlankChat || viewingThreadId || !serverMessages.length)
+      return;
+    setSavedThreads((prev) => {
+      const next = upsertActiveThread(prev, activeThreadId, serverMessages);
+      saveThreadsToStorage(user.id, next);
+      return next;
+    });
+  }, [
+    user.id,
+    activeThreadId,
+    serverMessages,
+    optimisticBlankChat,
+    viewingThreadId,
+  ]);
+  const chatEmployeeTasks = useQuery({
+    queryKey: ["employee-tasks", user.id],
+    enabled: docked && workspaceChatOpen,
+    staleTime: 15000,
+    queryFn: async () =>
+      (await api("/my-workspace/assistant/employees/tasks")).data as {
+        tasks: EmployeeTask[];
+      },
+  });
+  const recentProjectGroups = (chatEmployeeTasks.data?.tasks || [])
+    .filter(
+      (task) =>
+        task.origin === "dispatch" ||
+        task.employeeIds.length > 1 ||
+        !!task.groupName,
+    )
+    .slice(0, 6);
+  const filteredSavedThreads = filterSavedThreads(savedThreads, threadSearch);
+  const startNewChat = async () => {
+    if (sending || !!executing || data?.state === "PENDING") {
+      message.info("当前对话仍在回复，请稍候再新建聊天");
+      return;
+    }
+    setViewingThreadId(null);
+    setDraftOverride(undefined);
+    setError("");
+    if (serverMessages.length > 0 && data) {
+      const archived = archiveAndStartNewThread(
+        savedThreads,
+        activeThreadId,
+        serverMessages,
+      );
+      setSavedThreads(archived.threads);
+      saveThreadsToStorage(user.id, archived.threads);
+      setActiveThreadId(archived.nextActiveId);
+      setOptimisticBlankChat(true);
+      try {
+        await api("/my-workspace/assistant/clear", "POST", {
+          version: data.version,
+        });
+        await q.refetch();
+      } catch (cause) {
+        message.error((cause as Error).message);
+      } finally {
+        setOptimisticBlankChat(false);
+      }
+    } else {
+      setActiveThreadId(crypto.randomUUID());
+    }
+    focusWorkspaceSender();
+  };
   const liveCaptions = (voiceVisible ? gptVoice.captions : []).filter(
     (caption) =>
       !messages.some(
@@ -1309,6 +1436,8 @@ export function PersonalAssistantProvider({
       voice.listening
     )
       return;
+    if (viewingThreadId) setViewingThreadId(null);
+    if (optimisticBlankChat) setOptimisticBlankChat(false);
     if (
       (!draftOverride || draftOverride.mode === "local") && !agent.attachments.length &&
       user.permissions.includes("aigc.use") && user.permissions.includes("product.read") &&
@@ -2441,14 +2570,13 @@ export function PersonalAssistantProvider({
     }
     setText(next);
   };
-  const composerVisibleOnStage =
-    !docked ||
-    activeStage === "ambient" ||
-    activeStage === "chat" ||
-    (activeStage === "employees" && selectedEmployee !== "knowledge");
-  const sender = (inDrawer = false) => {
+  const composerVisibleOnStage = !docked || activeStage === "ambient";
+  const sender = (mode: boolean | "floating" | "codex" = false) => {
+    const inDrawer = mode === true;
+    const isCodex = mode === "codex";
     const isCompactCapsule =
       !inDrawer &&
+      !isCodex &&
       docked &&
       !composerFocused &&
       !targetMenuOpen &&
@@ -2460,18 +2588,105 @@ export function PersonalAssistantProvider({
       !replyBanner;
     const composerHidden =
       !inDrawer &&
+      !isCodex &&
       inWorkspace &&
       (docked ? !composerVisibleOnStage : sceneCovered);
+    const codexDeviceLabel =
+      desktopMode || draftOverride?.mode === "desktop"
+        ? desktopTarget?.name || "此计算机"
+        : "此计算机";
+    const codexProjectLabel =
+      draftOverride?.mode === "employee"
+        ? `@${draftOverride.employeeName}`
+        : draftOverride?.mode === "employees" ||
+            draftOverride?.mode === "group-reply"
+          ? "AI 员工执行群"
+          : "选择协作目标";
+    const codexTray = isCodex ? (
+      <div className="chat-codex-tray">
+        <Dropdown
+          trigger={["click"]}
+          disabled={busy || voice.listening}
+          menu={{
+            items: [
+              { key: "auto", label: "自动识别执行环境" },
+              { key: "chat", label: "仅站内普通对话" },
+              ...(desktopTarget
+                ? [
+                    {
+                      key: "desktop",
+                      label: `此计算机 · ${desktopTarget.name}`,
+                    },
+                  ]
+                : [{ key: "open-desktop", label: "连接此计算机…" }]),
+              ...(docked && localDesktopId
+                ? [{ key: "local", label: "操作本地网页" }]
+                : []),
+            ],
+            onClick: ({ key }) => {
+              if (key === "auto") setDraftOverride(undefined);
+              else if (key === "chat") setDraftOverride({ mode: "chat" });
+              else if (key === "desktop" && desktopTarget)
+                setDraftOverride({ mode: "desktop", deviceId: desktopTarget.id });
+              else if (key === "open-desktop") setStage("desktop");
+              else if (key === "local" && localDesktopId)
+                setDraftOverride({ mode: "local", deviceId: localDesktopId });
+            },
+          }}
+        >
+          <button type="button" className="chat-codex-tray-btn">
+            <DesktopOutlined />
+            <span>{codexDeviceLabel}</span>
+          </button>
+        </Dropdown>
+        <Dropdown
+          trigger={["click"]}
+          disabled={busy || voice.listening}
+          menu={{
+            items: [
+              { key: "group", label: "AI 员工执行群（自动派单）" },
+              ...(activeWorkspaceEmployees.length
+                ? [{ type: "divider" as const }]
+                : []),
+              ...activeWorkspaceEmployees.map((emp) => ({
+                key: `emp:${emp.id}`,
+                label: `@${emp.name}`,
+              })),
+            ],
+            onClick: ({ key }) => {
+              if (key === "group") {
+                setDraftOverride({ mode: "employees" });
+              } else if (key.startsWith("emp:")) {
+                const id = key.slice(4);
+                const emp = activeWorkspaceEmployees.find((e) => e.id === id);
+                if (emp) {
+                  setDraftOverride({
+                    mode: "employee",
+                    employeeId: emp.id,
+                    employeeName: emp.name,
+                  });
+                }
+              }
+            },
+          }}
+        >
+          <button type="button" className="chat-codex-tray-btn">
+            <FolderOutlined />
+            <span>{codexProjectLabel}</span>
+          </button>
+        </Dropdown>
+      </div>
+    ) : null;
     return (
     <div
       ref={!inDrawer ? composeRootRef : undefined}
-      className={`assistant-compose${isCompactCapsule ? " assistant-compose--compact" : ""}`}
+      className={`assistant-compose${isCompactCapsule ? " assistant-compose--compact" : ""}${isCodex ? " chat-codex-composer" : ""}`}
       data-compact={isCompactCapsule ? "true" : undefined}
       data-suppressed={composerHidden ? "true" : undefined}
       inert={composerHidden}
       aria-hidden={composerHidden ? true : undefined}
       onFocus={
-        !inDrawer && docked
+        !inDrawer && !isCodex && docked
           ? () => {
               window.clearTimeout(blurTimer.current);
               setComposerFocused(true);
@@ -2479,7 +2694,7 @@ export function PersonalAssistantProvider({
           : undefined
       }
       onBlur={
-        !inDrawer && docked
+        !inDrawer && !isCodex && docked
           ? (event) => {
               const root = event.currentTarget;
               const nextTarget = event.relatedTarget as Node | null;
@@ -2647,7 +2862,7 @@ export function PersonalAssistantProvider({
         </div>
       ) : (
       <div
-        className="assistant-sender-shell"
+        className={`assistant-sender-shell${isCodex ? " chat-codex-shell" : ""}`}
         onKeyDownCapture={(event) => {
           if (mentionOpen) {
             if (event.key === "ArrowDown") {
@@ -2695,6 +2910,7 @@ export function PersonalAssistantProvider({
           }
         }}
       >
+      {codexTray}
       <Sender
         ref={inDrawer ? chatSender : workspaceSender}
         value={text}
@@ -3248,38 +3464,71 @@ export function PersonalAssistantProvider({
             />
           )}
           {!messages.length && !liveCaptions.length && !voiceVisible && (
-            <div className="assistant-empty">
-              <span className="assistant-spark" aria-hidden>
-                ✦
-              </span>
-              <h3>你的工作，从一句话开始。</h3>
-              <p>
-                {desktopOnlyPrompt
-                  ? "在下方输入框描述要在电脑上执行的任务。"
-                  : "说出问题，查库存、跟项目、看任务，也能记住你的工作偏好。"}
-              </p>
-              {(desktopOnlyPrompt
-                ? [desktopExample]
-                : [
-                    "帮我安排明天下午3点的选款会",
-                    "查看我参与的项目进度",
-                    "查看最近的同步任务结果",
-                    "@修图师 帮我处理最新一批商品图",
-                  ]
-              ).map((prompt) => (
-                <button
-                  type="button"
-                  key={prompt}
-                  onClick={() => {
-                    setText(prompt);
-                    if (docked) focusWorkspaceSender();
-                  }}
-                  disabled={busy}
+            docked ? (
+              <div className="chat-codex-empty">
+                <svg
+                  className="chat-codex-emblem"
+                  viewBox="0 0 48 48"
+                  width="44"
+                  height="44"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
                 >
-                  {prompt}
-                  <ArrowRightOutlined />
-                </button>
-              ))}
+                  <path d="M16.5 34h15.2a7.3 7.3 0 0 0 1.4-14.4A9.8 9.8 0 0 0 14.3 18a6.8 6.8 0 0 0 2.2 16Z" />
+                  <path d="m19.5 23.2 3.3 2.8-3.3 2.8" />
+                  <path d="M25.5 28.8h4.2" />
+                </svg>
+                <h2>我们要构建什么？</h2>
+              </div>
+            ) : (
+              <div className="assistant-empty">
+                <span className="assistant-spark" aria-hidden>
+                  ✦
+                </span>
+                <h3>你的工作，从一句话开始。</h3>
+                <p>
+                  {desktopOnlyPrompt
+                    ? "在下方输入框描述要在电脑上执行的任务。"
+                    : "说出问题，查库存、跟项目、看任务，也能记住你的工作偏好。"}
+                </p>
+                {(desktopOnlyPrompt
+                  ? [desktopExample]
+                  : [
+                      "帮我安排明天下午3点的选款会",
+                      "查看我参与的项目进度",
+                      "查看最近的同步任务结果",
+                      "@修图师 帮我处理最新一批商品图",
+                    ]
+                ).map((prompt) => (
+                  <button
+                    type="button"
+                    key={prompt}
+                    onClick={() => {
+                      setText(prompt);
+                    }}
+                    disabled={busy}
+                  >
+                    {prompt}
+                    <ArrowRightOutlined />
+                  </button>
+                ))}
+              </div>
+            )
+          )}
+          {viewedThread && (
+            <div className="chat-codex-history-notice">
+              <span>正在查看历史会话 · {viewedThread.title}</span>
+              <Button
+                type="link"
+                size="small"
+                onClick={() => setViewingThreadId(null)}
+              >
+                返回当前对话
+              </Button>
             </div>
           )}
           <div className="assistant-messages" aria-label="助理对话记录">
@@ -3571,7 +3820,8 @@ export function PersonalAssistantProvider({
                 ? "speaking"
                 : undefined,
         announce,
-        compose: () => sender(),
+        compose: (variant?: "floating" | "codex") =>
+          sender(variant === "codex" ? "codex" : "floating"),
         openPanel,
         previewArtifact: allowed ? openArtifactPreview : undefined,
         feed: activity.data,
@@ -3646,7 +3896,7 @@ export function PersonalAssistantProvider({
                 if (payload.focus !== false) focusWorkspaceSender();
               },
               browserSidebarOpen,
-              setBrowserSidebarOpen,
+              setBrowserSidebarOpen: setBrowserSidebarOpenManual,
               toggleBrowserSidebar,
               registerTools: setWorkspaceToolsHost,
               registerChat: setWorkspaceChatHost,
@@ -3686,7 +3936,7 @@ export function PersonalAssistantProvider({
             disabled={busy || voice.listening}
             selection={browserSelection}
             selectTask={setSelectedBrowserTaskId}
-            returnToChat={() => setBrowserSidebarOpen(false)}
+            returnToChat={() => setBrowserSidebarOpenManual(false)}
             embedded
             expanded={browserExpanded}
             toggleExpanded={() => setBrowserExpanded((value) => !value)}
@@ -3699,40 +3949,150 @@ export function PersonalAssistantProvider({
         workspaceChatHost &&
         createPortal(
           <section
-            className="workspace-inline-chat assistant-screen"
+            className="workspace-inline-chat chat-codex-layout assistant-screen"
             role="dialog"
             aria-modal={false}
             aria-label="AI 个人助理"
           >
-            <header className="workspace-inline-chat-header">
-              <div className="workspace-inline-chat-actions">
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<ReloadOutlined />}
-                  aria-label="刷新助理状态"
-                  title="刷新状态"
-                  onClick={() => void q.refetch()}
-                  loading={q.isFetching}
-                />
-                {panelMenu}
-                <Button
-                  type="text"
-                  size="small"
-                  className="ant-drawer-close stage-close-btn"
-                  aria-label="收起文字对话"
-                  title="返回待命屏（Esc）"
-                  icon={<CloseOutlined />}
-                  onClick={() => {
-                    setStage("ambient", { effect: "depth" });
-                    voice.stop();
-                    speech.stop();
-                  }}
-                />
+            <aside className="chat-codex-sidebar" aria-label="对话会话列表">
+              <div className="chat-codex-sidebar-top">
+                <span className="chat-codex-brand">小序对话</span>
+                <div className="chat-codex-sidebar-tools">
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<SearchOutlined />}
+                    aria-label="搜索历史会话"
+                    title="搜索历史会话"
+                    onClick={() => {
+                      setThreadSearchOpen((prev) => !prev);
+                      if (threadSearchOpen) setThreadSearch("");
+                    }}
+                  />
+                  {panelMenu}
+                  <Button
+                    type="text"
+                    size="small"
+                    className="ant-drawer-close"
+                    aria-label="收起文字对话"
+                    title="返回待命屏（Esc）"
+                    icon={<CloseOutlined />}
+                    onClick={() => {
+                      setStage("ambient", { effect: "depth" });
+                      voice.stop();
+                      speech.stop();
+                    }}
+                  />
+                </div>
               </div>
-            </header>
-            <div className="workspace-inline-chat-scroll assistant-chat-body ant-drawer-body">
-              {chatContent}
+              {threadSearchOpen && (
+                <div className="chat-codex-search">
+                  <Input
+                    size="small"
+                    allowClear
+                    prefix={<SearchOutlined />}
+                    placeholder="搜索对话…"
+                    value={threadSearch}
+                    onChange={(event) => setThreadSearch(event.target.value)}
+                    autoFocus
+                  />
+                </div>
+              )}
+              <button
+                type="button"
+                className="chat-codex-new-btn"
+                onClick={() => void startNewChat()}
+              >
+                <EditOutlined />
+                <span>新聊天</span>
+              </button>
+              <div className="chat-codex-sidebar-scroll">
+                {recentProjectGroups.length > 0 && (
+                  <div className="chat-codex-group">
+                    <div className="chat-codex-group-label">项目</div>
+                    {recentProjectGroups.map((task) => (
+                      <button
+                        key={task.id}
+                        type="button"
+                        className="chat-codex-item"
+                        title={task.groupName || defaultTaskGroupName(task.goal)}
+                        onClick={() => {
+                          setSelectedEmployee(`group:${task.id}`);
+                          setStage("employees", { effect: "depth" });
+                        }}
+                      >
+                        <FolderOutlined className="chat-codex-item-icon" />
+                        <span>
+                          {task.groupName || defaultTaskGroupName(task.goal)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div className="chat-codex-group">
+                  <div className="chat-codex-group-label">最近</div>
+                  {filteredSavedThreads.length ? (
+                    filteredSavedThreads.map((thread) => {
+                      const isActive = viewingThreadId
+                        ? viewingThreadId === thread.id
+                        : !optimisticBlankChat &&
+                          serverMessages.length > 0 &&
+                          activeThreadId === thread.id;
+                      return (
+                        <div
+                          key={thread.id}
+                          className={`chat-codex-thread-row${isActive ? " is-active" : ""}`}
+                        >
+                          <button
+                            type="button"
+                            className="chat-codex-item"
+                            title={thread.title}
+                            onClick={() => {
+                              if (
+                                thread.id === activeThreadId &&
+                                serverMessages.length > 0
+                              ) {
+                                setViewingThreadId(null);
+                              } else {
+                                setViewingThreadId(thread.id);
+                              }
+                            }}
+                          >
+                            <span>{thread.title}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="chat-codex-thread-delete"
+                            aria-label={`删除会话 ${thread.title}`}
+                            title="删除会话记录"
+                            onClick={() => {
+                              setSavedThreads((prev) => {
+                                const next = removeSavedThread(prev, thread.id);
+                                saveThreadsToStorage(user.id, next);
+                                return next;
+                              });
+                              if (viewingThreadId === thread.id)
+                                setViewingThreadId(null);
+                            }}
+                          >
+                            <CloseOutlined />
+                          </button>
+                        </div>
+                      );
+                    })
+                  ) : (
+                    <div className="chat-codex-empty-hint">
+                      {threadSearch.trim() ? "未找到匹配会话" : "暂无历史会话"}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </aside>
+            <div className="chat-codex-main">
+              <div className="workspace-inline-chat-scroll chat-codex-scroll assistant-chat-body ant-drawer-body">
+                {chatContent}
+              </div>
+              <div className="chat-codex-composer-wrap">{sender("codex")}</div>
             </div>
           </section>,
           workspaceChatHost,

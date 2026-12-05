@@ -725,9 +725,82 @@ body:has(.assistant-browser-workspace.ant-drawer-open) .companion-voice-prompt {
   );
 }
 .workspace-browser-sidebar .assistant-browser-newtab-search {
-  border-color: rgba(164, 184, 232, 0.18);
-  background: rgba(16, 20, 30, 0.72);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 12px 32px rgba(2, 6, 18, 0.38);
+  border-color: rgba(255, 255, 255, 0.085);
+  background: rgba(34, 36, 42, 0.92);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.assistant-browser-codex-newtab {
+  width: min(460px, calc(100% - 48px));
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  padding-bottom: 12vh;
+}
+.assistant-browser-codex-newtab .assistant-browser-newtab-search {
+  width: 100%;
+  height: 44px;
+  padding: 0 8px 0 16px;
+  border-radius: 999px;
+}
+.assistant-browser-search-lead {
+  color: rgba(154, 164, 186, 0.72);
+  font-size: 14px;
+  flex-shrink: 0;
+}
+.assistant-browser-newtab-feedback {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: -16px;
+  padding-inline: 12px;
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+.assistant-browser-open-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.assistant-browser-open-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(156, 166, 188, 0.78);
+}
+.assistant-browser-open-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.assistant-browser-open-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 10px;
+  width: 108px;
+  height: 82px;
+  padding: 14px;
+  box-sizing: border-box;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(31, 33, 39, 0.88);
+  color: rgba(226, 232, 245, 0.9);
+  font: inherit;
+  font-size: 12.5px;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+.assistant-browser-open-tile:hover {
+  transform: translateY(-1px);
+  border-color: rgba(143, 169, 255, 0.3);
+  background: rgba(40, 43, 52, 0.95);
+  color: #ffffff;
+}
+.assistant-browser-open-tile .anticon {
+  font-size: 15px;
+  color: rgba(186, 196, 218, 0.82);
 }
