@@ -294,10 +294,6 @@ export function TaskGroupListView({
   onApplyPreset?: (presetGoal: string) => void;
 }) {
   const user = useUser();
-  const hub = useAssistantHub();
-  const usesUnifiedWorkbenchComposer = Boolean(
-    hub.workbench?.stageEmployeeInput,
-  );
   const [filter, setFilter] = useState<"all" | "active" | "done">("all");
   const [hiddenIds, setHiddenIds] = useState<string[]>(() =>
     readHiddenGroupIds(user.id),
@@ -380,164 +376,19 @@ export function TaskGroupListView({
   return (
     <div className="task-group-list-shell">
       <div className="task-group-top-toolbar">
-        {onViewModeChange ? (
-          <Segmented
-            size="small"
-            value={viewMode}
-            onChange={(val) => onViewModeChange(val as "groups" | "board")}
-            options={[
-              { value: "groups", label: "群列表" },
-              { value: "board", label: "看板" },
-            ]}
-          />
-        ) : (
-          <span />
-        )}
-        {onComposerOpenChange && (
-          <Button
-            size="small"
-            type={!usesUnifiedWorkbenchComposer && composerOpen ? "default" : "primary"}
-            icon={<PlusOutlined />}
-            onClick={() => {
-              if (usesUnifiedWorkbenchComposer) {
-                hub.workbench?.stageEmployeeInput?.({
-                  mode: "employees",
-                  focus: true,
-                });
-                return;
-              }
-              const next = !composerOpen;
-              onComposerOpenChange(next);
-              if (next && viewMode !== "groups" && onViewModeChange) {
-                onViewModeChange("groups");
-              }
-            }}
-          >
-            {!usesUnifiedWorkbenchComposer && composerOpen ? "收起新建" : "新建群"}
-          </Button>
-        )}
-      </div>
-
-      {viewMode === "board" && boardContent ? (
-        boardContent
-      ) : (
-        <>
-          {!usesUnifiedWorkbenchComposer &&
-            (composerOpen || !onComposerOpenChange) && (
-            <div className="task-group-create-box">
-              <div className="task-group-create-header">
-                <strong>
-                  <TeamOutlined /> 新建任务执行群
-                </strong>
-                <span>自动匹配必需员工与质检员入群验收交付</span>
-              </div>
-
-              <Select
-                mode="multiple"
-                aria-label="指定入群员工"
-                placeholder="默认由小序按需自动挑选必需员工 + 质检员（也可手动指定）"
-                value={employeeIds}
-                disabled={sending}
-                maxCount={maxEmployeesPerTask}
-                maxTagCount="responsive"
-                options={dispatchableEmployees.map((e) => ({
-                  value: e.id,
-                  label: `${e.name}（${employeeKindLabels[e.kind]}）`,
-                }))}
-                onChange={onEmployeeIdsChange}
-              />
-
-              {!groupTasks.length &&
-                activeEmployees.some((e) => e.kind === "image") &&
-                activeEmployees.some((e) => e.kind === "video") &&
-                onApplyPreset && (
-                  <button
-                    type="button"
-                    className="employee-chain-preset"
-                    onClick={() =>
-                      onApplyPreset(
-                        "根据我提供的商品图片：先请修图师按知识库精修并经质检员验收，通过后再请视频师制作展示视频并验收，最终汇总图文成片交付。",
-                      )
-                    }
-                  >
-                    修图 → 质检 → 视频 → 质检
-                  </button>
-                )}
-
-              <Input.TextArea
-                ref={composerRef}
-                aria-label="执行群任务描述"
-                placeholder="描述要团队协作完成的任务目标（也可附上本地文件夹路径如 D:\Desktop\修图测试）…"
-                value={goal}
-                maxLength={8000}
-                disabled={sending}
-                autoSize={{ minRows: 2, maxRows: 6 }}
-                onChange={(e) => onGoalChange(e.target.value)}
-                onPaste={sending ? undefined : attachmentUploads.paste}
-                onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && canCreate) {
-                    e.preventDefault();
-                    onCreateGroup();
-                  }
-                }}
-              />
-
-              {mentionsLocalPath && (
-                <Alert
-                  type={readyLocalPythonDevice ? "success" : "info"}
-                  showIcon
-                  title={
-                    readyLocalPythonDevice
-                      ? `已连接本机桌面助手（${readyLocalPythonDevice.name}），本群将直连本机运行 Python 原片/视频脚本`
-                      : "检测到本机磁盘路径"
-                  }
-                  description={
-                    readyLocalPythonDevice
-                      ? "执行群内的修图师/剪辑师将直接处理本地原片并保留高清成品在本机，仅自动回传压缩预览图供质检与查看。"
-                      : "请先打开最新版「小序桌面端」连接本机；或点右侧「选择文件夹上传」走云端处理。"
-                  }
-                  action={
-                    <Button
-                      size="small"
-                      disabled={sending || uploading}
-                      onClick={() => folderUploadTrigger.current?.click()}
-                    >
-                      选择文件夹上传
-                    </Button>
-                  }
-                />
-              )}
-
-              <AgentComposer
-                value={attachments}
-                change={onAttachmentsChange}
-                disabled={sending}
-                uploads={attachmentUploads}
-                folderTriggerRef={folderUploadTrigger}
-                actions={
-                  <Button
-                    type="primary"
-                    size="small"
-                    icon={<SendOutlined />}
-                    loading={sending}
-                    disabled={!canCreate}
-                    onClick={onCreateGroup}
-                  >
-                    自动建群并开工
-                  </Button>
-                }
-              />
-
-              {submitError && <Alert type="error" title={submitError} />}
-              {catalog && !catalog.ready && (
-                <p className="employee-note">
-                  智能服务尚未启用或验证，请在 AI 模型管理中配置后即可建群。
-                </p>
-              )}
-            </div>
+        <div className="task-group-top-toolbar-left">
+          {onViewModeChange && (
+            <Segmented
+              size="small"
+              value={viewMode}
+              onChange={(val) => onViewModeChange(val as "groups" | "board")}
+              options={[
+                { value: "groups", label: "群列表" },
+                { value: "board", label: "看板" },
+              ]}
+            />
           )}
-
-          <div className="task-group-filter-bar">
+          {viewMode === "groups" && (
             <Segmented
               size="small"
               value={filter}
@@ -551,17 +402,152 @@ export function TaskGroupListView({
                 },
               ]}
             />
-            {hiddenIds.length > 0 && (
-              <Button
-                type="link"
-                size="small"
-                onClick={() => setShowHidden(!showHidden)}
-              >
-                {showHidden ? "收起已隐藏" : `查看已隐藏 (${hiddenIds.length})`}
-              </Button>
-            )}
+          )}
+        </div>
+        <div className="task-group-top-toolbar-right">
+          {viewMode === "groups" && hiddenIds.length > 0 && (
+            <Button
+              type="text"
+              size="small"
+              onClick={() => setShowHidden(!showHidden)}
+            >
+              {showHidden ? "收起已隐藏" : `已隐藏 (${hiddenIds.length})`}
+            </Button>
+          )}
+          {onComposerOpenChange && (
+            <Button
+              size="small"
+              type={composerOpen ? "default" : "primary"}
+              icon={<PlusOutlined />}
+              onClick={() => {
+                const next = !composerOpen;
+                onComposerOpenChange(next);
+              }}
+            >
+              {composerOpen ? "收起新建" : "新建群"}
+            </Button>
+          )}
+        </div>
+      </div>
+
+      {(composerOpen || !onComposerOpenChange) && (
+        <div className="task-group-create-box">
+          <div className="task-group-create-header">
+            <strong>
+              <TeamOutlined /> 新建任务执行群
+            </strong>
+            <span>自动匹配必需员工与质检员入群验收交付</span>
           </div>
 
+          <Select
+            mode="multiple"
+            aria-label="指定入群员工"
+            placeholder="默认由小序按需自动挑选必需员工 + 质检员（也可手动指定）"
+            value={employeeIds}
+            disabled={sending}
+            maxCount={maxEmployeesPerTask}
+            maxTagCount="responsive"
+            options={dispatchableEmployees.map((e) => ({
+              value: e.id,
+              label: `${e.name}（${employeeKindLabels[e.kind]}）`,
+            }))}
+            onChange={onEmployeeIdsChange}
+          />
+
+          {!groupTasks.length &&
+            activeEmployees.some((e) => e.kind === "image") &&
+            activeEmployees.some((e) => e.kind === "video") &&
+            onApplyPreset && (
+              <button
+                type="button"
+                className="employee-chain-preset"
+                onClick={() =>
+                  onApplyPreset(
+                    "根据我提供的商品图片：先请修图师按知识库精修并经质检员验收，通过后再请视频师制作展示视频并验收，最终汇总图文成片交付。",
+                  )
+                }
+              >
+                修图 → 质检 → 视频 → 质检
+              </button>
+            )}
+
+          <Input.TextArea
+            ref={composerRef}
+            aria-label="执行群任务描述"
+            placeholder="描述要团队协作完成的任务目标（也可附上本地文件夹路径如 D:\Desktop\修图测试）…"
+            value={goal}
+            maxLength={8000}
+            disabled={sending}
+            autoSize={{ minRows: 2, maxRows: 6 }}
+            onChange={(e) => onGoalChange(e.target.value)}
+            onPaste={sending ? undefined : attachmentUploads.paste}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && canCreate) {
+                e.preventDefault();
+                onCreateGroup();
+              }
+            }}
+          />
+
+          {mentionsLocalPath && (
+            <Alert
+              type={readyLocalPythonDevice ? "success" : "info"}
+              showIcon
+              title={
+                readyLocalPythonDevice
+                  ? `已连接本机桌面助手（${readyLocalPythonDevice.name}），本群将直连本机运行 Python 原片/视频脚本`
+                  : "检测到本机磁盘路径"
+              }
+              description={
+                readyLocalPythonDevice
+                  ? "执行群内的修图师/剪辑师将直接处理本地原片并保留高清成品在本机，仅自动回传压缩预览图供质检与查看。"
+                  : "请先打开最新版「小序桌面端」连接本机；或点右侧「选择文件夹上传」走云端处理。"
+              }
+              action={
+                <Button
+                  size="small"
+                  disabled={sending || uploading}
+                  onClick={() => folderUploadTrigger.current?.click()}
+                >
+                  选择文件夹上传
+                </Button>
+              }
+            />
+          )}
+
+          <AgentComposer
+            value={attachments}
+            change={onAttachmentsChange}
+            disabled={sending}
+            uploads={attachmentUploads}
+            folderTriggerRef={folderUploadTrigger}
+            actions={
+              <Button
+                type="primary"
+                size="small"
+                icon={<SendOutlined />}
+                loading={sending}
+                disabled={!canCreate}
+                onClick={onCreateGroup}
+              >
+                自动建群并开工
+              </Button>
+            }
+          />
+
+          {submitError && <Alert type="error" title={submitError} />}
+          {catalog && !catalog.ready && (
+            <p className="employee-note">
+              智能服务尚未启用或验证，请在 AI 模型管理中配置后即可建群。
+            </p>
+          )}
+        </div>
+      )}
+
+      {viewMode === "board" && boardContent ? (
+        boardContent
+      ) : (
+        <>
           <div className="task-group-cards">
             {loading && !tasks.length && <Spin />}
             {error && (

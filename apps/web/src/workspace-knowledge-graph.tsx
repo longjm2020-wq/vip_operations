@@ -45,6 +45,9 @@ interface Props {
   employees: Employee[];
   selectedNoteId?: string;
   onSelectNote: (id: string) => void;
+  hideLocator?: boolean;
+  locateNodeId?: string;
+  onLocateNodeChange?: (id?: string) => void;
 }
 type Vertex = {
   id: string;
@@ -211,6 +214,9 @@ export function WorkspaceKnowledgeGraph({
   employees,
   selectedNoteId,
   onSelectNote,
+  hideLocator = false,
+  locateNodeId,
+  onLocateNodeChange,
 }: Props) {
   const preview = useMemo(
     () => (compact ? previewData(notes, links, employees) : undefined),
@@ -343,6 +349,7 @@ export function WorkspaceKnowledgeGraph({
 
   function locate(id?: string) {
     setPinned(id);
+    onLocateNodeChange?.(id);
     setHover(undefined);
     velocityRef.current = { yaw: 0, pitch: 0 };
     const node = id && graph.vertices.get(id);
@@ -355,6 +362,25 @@ export function WorkspaceKnowledgeGraph({
     setViewZoom(1.15);
     targetAnglesRef.current = targetAnglesForPoint(node.sphere);
   }
+
+  // 当顶栏外部定位选择器变更目标节点时，同步平滑旋转至该节点。
+  const lastExternalLocate = useRef<string | undefined>(locateNodeId);
+  useEffect(() => {
+    if (lastExternalLocate.current === locateNodeId) return;
+    lastExternalLocate.current = locateNodeId;
+    setPinned(locateNodeId);
+    setHover(undefined);
+    velocityRef.current = { yaw: 0, pitch: 0 };
+    const node = locateNodeId && graph.vertices.get(locateNodeId);
+    if (!node) {
+      setViewZoom(1);
+      targetAnglesRef.current = { ...DEFAULT_ANGLES };
+      setAutoRotate(true);
+      return;
+    }
+    setViewZoom(1.15);
+    targetAnglesRef.current = targetAnglesForPoint(node.sphere);
+  }, [locateNodeId, graph.vertices]);
 
   function zoom(factor: number) {
     setViewZoom((z) => Math.max(0.5, Math.min(3, Number((z * factor).toFixed(4)))));
@@ -372,7 +398,7 @@ export function WorkspaceKnowledgeGraph({
   const baseRadius = useMemo(() => {
     const minDim = Math.min(size.width, size.height);
     if (compact) return Math.max(38, Math.min(minDim * 0.34, 56));
-    return Math.max(88, Math.min(minDim * 0.33, 168));
+    return Math.max(108, Math.min(minDim * 0.37, 232));
   }, [size.width, size.height, compact]);
 
   const projectedMap = useMemo(() => {
@@ -430,7 +456,7 @@ export function WorkspaceKnowledgeGraph({
       className={`workspace-kgraph${compact ? " workspace-kgraph--compact" : ""}`}
       aria-label={compact ? "知识图谱速览" : "知识图谱"}
     >
-      {!compact && (
+      {!compact && !hideLocator && (
         <Select
           className="workspace-kgraph__locator"
           variant="borderless"
@@ -740,38 +766,50 @@ export function WorkspaceKnowledgeGraph({
           </g>
         </svg>
         {!compact && (
-          <div className="workspace-kgraph__tools">
-            <Button
-              aria-label={autoRotate ? "暂停球体旋转" : "开启球体旋转"}
-              title={autoRotate ? "暂停自转" : "开启自转"}
-              size="small"
-              icon={autoRotate ? <PauseOutlined /> : <CaretRightOutlined />}
-              onClick={() => setAutoRotate((prev) => !prev)}
-            />
-            <Button
-              aria-label="缩小图谱"
-              title="缩小"
-              size="small"
-              icon={<MinusOutlined />}
-              onClick={() => zoom(1 / 1.4)}
-            />
-            <Button
-              aria-label="放大图谱"
-              title="放大"
-              size="small"
-              icon={<PlusOutlined />}
-              onClick={() => zoom(1.4)}
-            />
-            <Button
-              aria-label="图谱全览"
-              title="图谱全览"
-              size="small"
-              icon={<AimOutlined />}
-              onClick={() => {
-                locate();
-              }}
-            />
-          </div>
+          <>
+            <div className="workspace-kgraph__legend workspace-kgraph__legend--floating">
+              <span>
+                <i aria-hidden="true" />
+                笔记引用
+              </span>
+              <span>
+                <i className="grant" aria-hidden="true" />
+                员工授权
+              </span>
+            </div>
+            <div className="workspace-kgraph__tools">
+              <Button
+                aria-label={autoRotate ? "暂停球体旋转" : "开启球体旋转"}
+                title={autoRotate ? "暂停自转" : "开启自转"}
+                size="small"
+                icon={autoRotate ? <PauseOutlined /> : <CaretRightOutlined />}
+                onClick={() => setAutoRotate((prev) => !prev)}
+              />
+              <Button
+                aria-label="缩小图谱"
+                title="缩小"
+                size="small"
+                icon={<MinusOutlined />}
+                onClick={() => zoom(1 / 1.4)}
+              />
+              <Button
+                aria-label="放大图谱"
+                title="放大"
+                size="small"
+                icon={<PlusOutlined />}
+                onClick={() => zoom(1.4)}
+              />
+              <Button
+                aria-label="图谱全览"
+                title="图谱全览"
+                size="small"
+                icon={<AimOutlined />}
+                onClick={() => {
+                  locate();
+                }}
+              />
+            </div>
+          </>
         )}
       </div>
       {preview &&
@@ -790,16 +828,18 @@ export function WorkspaceKnowledgeGraph({
             )}
           </div>
         )}
-      <div className="workspace-kgraph__legend">
-        <span>
-          <i aria-hidden="true" />
-          笔记引用
-        </span>
-        <span>
-          <i className="grant" aria-hidden="true" />
-          员工授权
-        </span>
-      </div>
+      {compact && (
+        <div className="workspace-kgraph__legend">
+          <span>
+            <i aria-hidden="true" />
+            笔记引用
+          </span>
+          <span>
+            <i className="grant" aria-hidden="true" />
+            员工授权
+          </span>
+        </div>
+      )}
       {selected?.kind === "employee" && (
         <div className="workspace-kgraph__grants">
           <strong>{selected.label}可查阅</strong>

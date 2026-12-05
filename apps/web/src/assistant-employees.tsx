@@ -1327,9 +1327,15 @@ export function AssistantEmployeesPanel({
     Boolean(hub.workbench) &&
     (inGroupRoom || (Boolean(employee) && !editingEmployee));
 
+  // 宽幅视图（子任务执行群/看板、全员管理、公司知识库）释放主区宽度并自带 44px 一体顶栏，避免与外层空壳顶栏重叠。
+  const wideSurface = inKnowledge || inGroupsHome || inDirectory;
+  const showStageTopbar = !wideSurface;
+
   const stageMainBody = (
     <>
-      <div className="employee-panel-surface">
+      <div
+        className={`employee-panel-surface${wideSurface ? " is-wide-surface" : ""}${inKnowledge ? " is-knowledge-surface" : ""}`}
+      >
         {(directory.error || catalog.error) && (
           <Alert
             type="error"
@@ -1386,69 +1392,81 @@ export function AssistantEmployeesPanel({
             />
           ) : inDirectory ? (
             <div className="employee-directory">
-              <div className="employee-list-navigation">
-                <Input
-                  className="employee-directory-search"
-                  aria-label="搜索员工"
-                  placeholder="按称呼或岗位搜索"
-                  prefix={<SearchOutlined />}
-                  allowClear
-                  size="small"
-                  value={employeeSearch}
-                  onChange={(event) => {
-                    setEmployeeSearch(event.target.value);
-                    setDirectoryPage(1);
-                  }}
-                />
-                {directory.data && (
-                  <span className="employee-note">
-                    在职 {activeEmployees.length} /{" "}
-                    {directory.data.maxEmployees}
-                  </span>
-                )}
-                <EmployeeListPager
-                  label="员工列表分页"
-                  page={visibleDirectoryPage}
-                  pages={directoryPages}
-                  onChange={setDirectoryPage}
-                />
+              <div className="employee-directory-topbar">
+                <div className="employee-directory-topbar-left">
+                  <Input
+                    className="employee-directory-search"
+                    aria-label="搜索员工"
+                    placeholder="按称呼或岗位搜索"
+                    prefix={<SearchOutlined />}
+                    allowClear
+                    size="small"
+                    value={employeeSearch}
+                    onChange={(event) => {
+                      setEmployeeSearch(event.target.value);
+                      setDirectoryPage(1);
+                    }}
+                  />
+                  {directory.data && (
+                    <span className="employee-note">
+                      在职 {activeEmployees.length} /{" "}
+                      {directory.data.maxEmployees}
+                    </span>
+                  )}
+                  <EmployeeListPager
+                    label="员工列表分页"
+                    page={visibleDirectoryPage}
+                    pages={directoryPages}
+                    onChange={setDirectoryPage}
+                  />
+                </div>
+                <div className="employee-directory-topbar-right">
+                  <Button
+                    size="small"
+                    loading={applyingSkills}
+                    disabled={!activeEmployees.length || directory.isFetching}
+                    title="按称呼或岗位匹配，仅填写空白技能；保留已有内容和模型配置"
+                    onClick={async () => {
+                      setApplyingSkills(true);
+                      try {
+                        const result = (
+                          await api(`${root}/skills/apply`, "POST", {
+                            employees: activeEmployees.map((e) => ({
+                              id: e.id,
+                              version: e.version,
+                            })),
+                          })
+                        ).data as EmployeeSkillsApplied;
+                        setSkillResult(result);
+                        await refresh();
+                        message.success(
+                          `已为 ${result.applied.length} 位员工配齐技能`,
+                        );
+                      } catch (e) {
+                        message.error((e as Error).message);
+                      } finally {
+                        setApplyingSkills(false);
+                      }
+                    }}
+                  >
+                    配齐岗位技能
+                  </Button>
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<PlusOutlined />}
+                    onClick={() => changeEmployee("new")}
+                  >
+                    新建员工
+                  </Button>
+                </div>
               </div>
-              <div>
-                <Button
-                  size="small"
-                  loading={applyingSkills}
-                  disabled={!activeEmployees.length || directory.isFetching}
-                  onClick={async () => {
-                    setApplyingSkills(true);
-                    try {
-                      const result = (
-                        await api(`${root}/skills/apply`, "POST", {
-                          employees: activeEmployees.map((e) => ({
-                            id: e.id,
-                            version: e.version,
-                          })),
-                        })
-                      ).data as EmployeeSkillsApplied;
-                      setSkillResult(result);
-                      await refresh();
-                      message.success(
-                        `已为 ${result.applied.length} 位员工配齐技能`,
-                      );
-                    } catch (e) {
-                      message.error((e as Error).message);
-                    } finally {
-                      setApplyingSkills(false);
-                    }
-                  }}
-                >
-                  配齐岗位技能
-                </Button>
-                <p className="employee-note">
-                  按称呼或岗位匹配，仅填写空白技能；保留已有内容和模型配置。
-                </p>
+              <div className="employee-directory-body">
                 {skillResult && (
                   <Alert
                     type="info"
+                    closable
+                    onClose={() => setSkillResult(undefined)}
                     title={`已配置 ${skillResult.applied.length} 位，保留已有技能 ${skillResult.kept.length} 位`}
                     description={
                       skillResult.unmatched.length
@@ -1457,28 +1475,35 @@ export function AssistantEmployeesPanel({
                     }
                   />
                 )}
+                {employeeSearch.trim() && !visibleEmployees.length && (
+                  <p className="employee-note">没有匹配的员工</p>
+                )}
+                <div className="employee-directory-grid">
+                  {visibleEmployees.map((e) => (
+                    <button
+                      key={e.id}
+                      type="button"
+                      className="employee-directory-card"
+                      onClick={() => changeEmployee(e.id)}
+                    >
+                      <EmployeeAvatar employee={e} />
+                      <span>
+                        <strong>{e.name}</strong>
+                        <small>
+                          {employeeKindLabels[e.kind]}
+                          {e.archived
+                            ? " · 已归档"
+                            : e.activeTasks
+                              ? ` · 执行中 ${e.activeTasks}`
+                              : !e.accepting
+                                ? " · 暂停接单"
+                                : " · 空闲"}
+                        </small>
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
-              {employeeSearch.trim() && !visibleEmployees.length && (
-                <p className="employee-note">没有匹配的员工</p>
-              )}
-              {visibleEmployees.map((e) => (
-                <button key={e.id} onClick={() => changeEmployee(e.id)}>
-                  <EmployeeAvatar employee={e} />
-                  <span>
-                    {e.name}
-                    <small>
-                      {employeeKindLabels[e.kind]}
-                      {e.archived ? " · 已归档" : ""}
-                    </small>
-                  </span>
-                </button>
-              ))}
-              <Button
-                icon={<PlusOutlined />}
-                onClick={() => changeEmployee("new")}
-              >
-                新建员工
-              </Button>
             </div>
           ) : inGroupsHome ? (
             <TaskGroupListView
@@ -1951,19 +1976,6 @@ export function AssistantEmployeesPanel({
                   </span>
                   <span className="workspace-sublist-row-text">知识星球全景</span>
                 </button>
-                <button
-                  type="button"
-                  className={`workspace-sublist-row${activeKnowledgeItem === "new" ? " is-active" : ""}`}
-                  onClick={() => {
-                    setActiveKnowledgeItem("new");
-                    hub.workbench?.openKnowledge("new");
-                  }}
-                >
-                  <span className="workspace-sublist-icon" data-tone="emerald">
-                    <EditOutlined />
-                  </span>
-                  <span className="workspace-sublist-row-text">新建知识笔记</span>
-                </button>
               </div>
               <div className="workspace-sublist-section">
                 <div className="workspace-sublist-group-label">
@@ -2105,40 +2117,40 @@ export function AssistantEmployeesPanel({
           )}
         </WorkspaceDualSidebar>
         <div className="employee-stage-main">
-          <header className="employee-panel-heading employee-stage-topbar">
-            <div className="employee-stage-topbar-title">
-              {employee ? (
-                <EmployeeAvatar employee={employee} />
-              ) : inKnowledge ? (
-                <ApartmentOutlined />
-              ) : (
-                <TeamOutlined />
-              )}
-              <strong>{stageHeadingTitle}</strong>
-              {employee && (
-                <span
-                  className="employee-current-status"
-                  role="status"
-                  title={employeeStatus}
-                >
-                  {employeeStatus}
-                </span>
-              )}
-            </div>
-            {!inKnowledge && employee && (
-              <div className="employee-constellation-actions">
-                <Button
-                  type="text"
-                  size="small"
-                  icon={editingEmployee ? <LeftOutlined /> : <SettingOutlined />}
-                  aria-label={settingsLabel}
-                  title={settingsLabel}
-                  disabled={sending || uploading}
-                  onClick={() => setEditingEmployee(!editingEmployee)}
-                />
+          {showStageTopbar && (
+            <header className="employee-panel-heading employee-stage-topbar">
+              <div className="employee-stage-topbar-title">
+                {employee ? (
+                  <EmployeeAvatar employee={employee} />
+                ) : (
+                  <TeamOutlined />
+                )}
+                <strong>{stageHeadingTitle}</strong>
+                {employee && (
+                  <span
+                    className="employee-current-status"
+                    role="status"
+                    title={employeeStatus}
+                  >
+                    {employeeStatus}
+                  </span>
+                )}
               </div>
-            )}
-          </header>
+              {employee && (
+                <div className="employee-constellation-actions">
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={editingEmployee ? <LeftOutlined /> : <SettingOutlined />}
+                    aria-label={settingsLabel}
+                    title={settingsLabel}
+                    disabled={sending || uploading}
+                    onClick={() => setEditingEmployee(!editingEmployee)}
+                  />
+                </div>
+              )}
+            </header>
+          )}
           {stageMainBody}
         </div>
       </section>

@@ -517,6 +517,7 @@ export function AssistantKnowledgePanel({
   const [view, setView] = useState<"graph" | "list">("graph");
   const [search, setSearch] = useState("");
   const [term, setTerm] = useState("");
+  const [graphLocateId, setGraphLocateId] = useState<string>();
   const [draft, setDraft] = useState<Draft>();
   const [deleting, setDeleting] = useState(false);
   const [readingFile, setReadingFile] = useState(false);
@@ -605,6 +606,19 @@ export function AssistantKnowledgePanel({
   const historical = !!displayed && displayed.version !== note.data?.version;
   const notes = directory.data?.notes || [];
   const links = directory.data?.links || [];
+  const graphLocatorOptions = useMemo(() => {
+    const opts = notes.map((n) => ({
+      value: n.id,
+      label: `笔记 · ${n.title}`,
+    }));
+    const grantedEmployeeIds = new Set(notes.flatMap((n) => n.employeeIds));
+    for (const emp of activeStaff) {
+      if (grantedEmployeeIds.has(emp.id)) {
+        opts.push({ value: `employee:${emp.id}`, label: `员工 · ${emp.name}` });
+      }
+    }
+    return opts;
+  }, [notes, activeStaff]);
   const importMarkdown = async (file?: File) => {
     if (!file) return;
     setReadingFile(true);
@@ -671,18 +685,21 @@ export function AssistantKnowledgePanel({
       aria-label="公司知识库"
     >
       {embeddedInEmployees && draft ? (
-        <KnowledgeEditor
-          initial={draft}
-          employees={staff}
-          inline
-          onCancel={() => setDraft(undefined)}
-          onSaved={saved}
-        />
+        <div className="knowledge-stage-scroll">
+          <KnowledgeEditor
+            initial={draft}
+            employees={staff}
+            inline
+            onCancel={() => setDraft(undefined)}
+            onSaved={saved}
+          />
+        </div>
       ) : selection ? (
         <>
           <div className="knowledge-toolbar">
             <Button
               type="text"
+              size="small"
               aria-label="返回知识库"
               icon={<ArrowLeftOutlined />}
               onClick={() => select(undefined)}
@@ -722,105 +739,122 @@ export function AssistantKnowledgePanel({
               {collapseTools}
             </div>
           </div>
-          {note.isPending && !displayed && <Spin />}
-          {((!displayed && note.error) ||
-            (requestedRevision !== note.data?.version && revision.error)) && (
-            <Alert
-              type="error"
-              showIcon
-              title={(revision.error || note.error)?.message}
-              action={
-                <Button
-                  size="small"
-                  onClick={() => {
-                    void note.refetch();
-                    if (requestedRevision) void revision.refetch();
-                  }}
-                >
-                  重试
-                </Button>
-              }
-            />
-          )}
-          {note.data && !displayed && revision.isLoading && <Spin />}
-          {displayed && (
-            <article className="knowledge-reader">
-              <h2>{displayed.title}</h2>
-              <div className="knowledge-metadata">
-                <span>第 {displayed.version} 版</span>
-                <time dateTime={displayed.updatedAt}>
-                  {formatTime(displayed.updatedAt)}
-                </time>
-                <a
-                  href={`/my-workspace?assistant=knowledge&note=${displayed.id}&version=${displayed.version}`}
-                  onClick={event => {
-                    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                    event.preventDefault();
-                    void copyTextToClipboard(event.currentTarget.href).then(
-                      () => message.success(`已复制第 ${displayed.version} 版链接`),
-                      () => message.warning("请使用链接菜单中的复制链接地址"),
-                    );
-                  }}
-                >
-                  <LinkOutlined aria-hidden /> 复制版本链接
-                </a>
+          <div className="knowledge-stage-scroll">
+            {note.isPending && !displayed && (
+              <div className="knowledge-stage-loading">
+                <Spin />
               </div>
-              {note.data && (
-                <div className="knowledge-readers">
-                  当前访问权限 ·{" "}
-                  {note.data.employeeIds
-                    .map(
-                      (id) =>
-                        staff.find((e) => e.id === id)?.name || "已授权员工",
-                    )
-                    .join("、") || "仅自己"}
+            )}
+            {((!displayed && note.error) ||
+              (requestedRevision !== note.data?.version && revision.error)) && (
+              <Alert
+                type="error"
+                showIcon
+                title={(revision.error || note.error)?.message}
+                action={
+                  <Button
+                    size="small"
+                    onClick={() => {
+                      void note.refetch();
+                      if (requestedRevision) void revision.refetch();
+                    }}
+                  >
+                    重试
+                  </Button>
+                }
+              />
+            )}
+            {note.data && !displayed && revision.isLoading && (
+              <div className="knowledge-stage-loading">
+                <Spin />
+              </div>
+            )}
+            {displayed && (
+              <article className="knowledge-reader">
+                <h2>{displayed.title}</h2>
+                <div className="knowledge-metadata">
+                  <span>第 {displayed.version} 版</span>
+                  <time dateTime={displayed.updatedAt}>
+                    {formatTime(displayed.updatedAt)}
+                  </time>
+                  <a
+                    href={`/my-workspace?assistant=knowledge&note=${displayed.id}&version=${displayed.version}`}
+                    onClick={(event) => {
+                      if (
+                        event.metaKey ||
+                        event.ctrlKey ||
+                        event.shiftKey ||
+                        event.altKey
+                      )
+                        return;
+                      event.preventDefault();
+                      void copyTextToClipboard(event.currentTarget.href).then(
+                        () =>
+                          message.success(`已复制第 ${displayed.version} 版链接`),
+                        () => message.warning("请使用链接菜单中的复制链接地址"),
+                      );
+                    }}
+                  >
+                    <LinkOutlined aria-hidden /> 复制版本链接
+                  </a>
                 </div>
-              )}
-              <SkillMarkdownView source={displayed.content} />
-              {note.data && note.data.version > 1 && (
-                <nav className="knowledge-history" aria-label="笔记版本">
-                  <Button
-                    size="small"
-                    icon={<LeftOutlined />}
-                    disabled={displayed.version <= 1}
-                    onClick={() =>
-                      select({
-                        id: displayed.id,
-                        version: displayed.version - 1,
-                      })
-                    }
-                  >
-                    上一版
-                  </Button>
-                  <span>
-                    第 {displayed.version} / {note.data.version} 版
-                  </span>
-                  <Button
-                    size="small"
-                    icon={<RightOutlined />}
-                    disabled={!historical}
-                    onClick={() =>
-                      select({
-                        id: displayed.id,
-                        version: displayed.version + 1,
-                      })
-                    }
-                  >
-                    下一版
-                  </Button>
-                  {historical && (
+                {note.data && (
+                  <div className="knowledge-readers">
+                    当前访问权限 ·{" "}
+                    {note.data.employeeIds
+                      .map(
+                        (id) =>
+                          staff.find((e) => e.id === id)?.name || "已授权员工",
+                      )
+                      .join("、") || "仅自己"}
+                  </div>
+                )}
+                <SkillMarkdownView source={displayed.content} />
+                {note.data && note.data.version > 1 && (
+                  <nav className="knowledge-history" aria-label="笔记版本">
                     <Button
                       size="small"
-                      type="link"
-                      onClick={() => select({ id: displayed.id })}
+                      icon={<LeftOutlined />}
+                      disabled={displayed.version <= 1}
+                      onClick={() =>
+                        select({
+                          id: displayed.id,
+                          version: displayed.version - 1,
+                        })
+                      }
                     >
-                      当前版本
+                      上一版
                     </Button>
-                  )}
-                </nav>
-              )}
-            </article>
-          )}
+                    <span>
+                      第 {displayed.version} / {note.data.version} 版
+                    </span>
+                    <Button
+                      size="small"
+                      icon={<RightOutlined />}
+                      disabled={!historical}
+                      onClick={() =>
+                        select({
+                          id: displayed.id,
+                          version: displayed.version + 1,
+                        })
+                      }
+                    >
+                      下一版
+                    </Button>
+                    {historical && (
+                      <Button
+                        size="small"
+                        type="link"
+                        onClick={() => select({ id: displayed.id })}
+                      >
+                        当前版本
+                      </Button>
+                    )}
+                  </nav>
+                )}
+              </article>
+            )}
+          </div>
         </>
       ) : (
         <>
@@ -838,8 +872,19 @@ export function AssistantKnowledgePanel({
                 options={[...knowledgeViews]}
                 onChange={setView}
               />
-            </div>
-            <div className="knowledge-actions">
+              {embeddedInEmployees && view === "graph" && notes.length > 0 && (
+                <Select
+                  className="knowledge-locator-select"
+                  size="small"
+                  aria-label="定位图谱节点"
+                  placeholder="定位笔记或员工"
+                  allowClear
+                  showSearch={{ optionFilterProp: "label" }}
+                  value={graphLocateId}
+                  options={graphLocatorOptions}
+                  onChange={(value) => setGraphLocateId(value)}
+                />
+              )}
               {view === "list" && (
                 <Input
                   className="knowledge-search-input"
@@ -853,6 +898,8 @@ export function AssistantKnowledgePanel({
                   onChange={(e) => setSearch(e.target.value)}
                 />
               )}
+            </div>
+            <div className="knowledge-actions">
               <Button
                 size="small"
                 type="text"
@@ -895,54 +942,67 @@ export function AssistantKnowledgePanel({
             </div>
           </header>
           {directory.error && (
-            <Alert
-              type="error"
-              showIcon
-              title={directory.error.message}
-              action={
-                <Button size="small" onClick={() => void directory.refetch()}>
-                  重新加载
-                </Button>
-              }
-            />
+            <div className="knowledge-stage-alert">
+              <Alert
+                type="error"
+                showIcon
+                title={directory.error.message}
+                action={
+                  <Button size="small" onClick={() => void directory.refetch()}>
+                    重新加载
+                  </Button>
+                }
+              />
+            </div>
           )}
-          {directory.isLoading && <Spin />}
+          {directory.isLoading && (
+            <div className="knowledge-stage-loading">
+              <Spin />
+            </div>
+          )}
           {directory.data && view === "graph" && (
             <WorkspaceKnowledgeGraph
               notes={notes}
               links={links}
               employees={activeStaff}
+              hideLocator={embeddedInEmployees}
+              locateNodeId={embeddedInEmployees ? graphLocateId : undefined}
+              onLocateNodeChange={
+                embeddedInEmployees ? setGraphLocateId : undefined
+              }
               onSelectNote={(id) => select({ id })}
             />
           )}
-          {view === "list" &&
-            directory.data &&
-            (notes.length ? (
-              <ul className="knowledge-notes">
-                {notes.map((n) => (
-                  <li key={n.id}>
-                    <button type="button" onClick={() => select({ id: n.id })}>
-                      <FileMarkdownOutlined />
-                      <span>
-                        {n.title}
-                        <small>
-                          第 {n.version} 版 ·{" "}
-                          {n.employeeIds.length
-                            ? `${n.employeeIds.length} 位员工可读`
-                            : "仅自己"}
-                        </small>
-                      </span>
-                      <RightOutlined />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={query ? "没有匹配的笔记" : "还没有笔记"}
-              />
-            ))}
+          {view === "list" && directory.data && (
+            <div className="knowledge-stage-scroll">
+              {notes.length ? (
+                <ul className="knowledge-notes">
+                  {notes.map((n) => (
+                    <li key={n.id}>
+                      <button type="button" onClick={() => select({ id: n.id })}>
+                        <FileMarkdownOutlined />
+                        <span>
+                          {n.title}
+                          <small>
+                            第 {n.version} 版 ·{" "}
+                            {n.employeeIds.length
+                              ? `${n.employeeIds.length} 位员工可读`
+                              : "仅自己"}
+                          </small>
+                        </span>
+                        <RightOutlined />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={query ? "没有匹配的笔记" : "还没有笔记"}
+                />
+              )}
+            </div>
+          )}
         </>
       )}
       {employees.error && (

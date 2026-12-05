@@ -227,37 +227,52 @@
   text-overflow: ellipsis;
 }
 
-/* 工作台深空沉浸屏：知识图谱彻底去框透明，三维线框星球直接悬浮于深空数字雨中央 */
+/* 工作台深空沉浸屏：知识图谱全幅铺满主舞台，左下角浮图例、右下角浮缩放控件 */
 .workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
 }
 .workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__locator {
-  max-width: 340px;
-  margin-bottom: 6px;
-  border: 1px solid rgba(164, 184, 232, 0.14);
-  border-radius: 999px;
-  background: rgba(15, 19, 29, 0.52);
+  max-width: 300px;
+  margin: 10px 20px 0;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: rgba(16, 18, 24, 0.78);
 }
 .workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__stage {
-  height: clamp(360px, calc(100dvh - 196px), 660px);
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 360px;
   background-color: transparent;
-  background-image: radial-gradient(
-    circle at 50% 48%,
-    rgba(179, 150, 255, 0.08) 0%,
-    rgba(82, 216, 202, 0.04) 40%,
-    transparent 70%
-  );
-  background-size: 100% 100%;
+  background-image: none;
 }
 .workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__tools {
-  border-radius: 999px;
-  border-color: rgba(164, 184, 232, 0.14);
-  background: rgba(15, 19, 29, 0.58);
+  right: 20px;
+  bottom: 16px;
+  border-radius: 8px;
+  border-color: var(--app-border);
+  background: rgba(16, 18, 24, 0.82);
 }
-.workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__legend,
-.workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__grants,
+.workspace-kgraph__legend--floating {
+  position: absolute;
+  left: 20px;
+  bottom: 16px;
+  padding: 6px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: rgba(16, 18, 24, 0.78);
+  backdrop-filter: blur(8px);
+}
+.workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__grants {
+  padding: 10px 20px;
+  border-top: 1px solid var(--app-border);
+  background: rgba(16, 18, 24, 0.72);
+}
 .workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__counts {
   border-top-color: rgba(164, 184, 232, 0.08);
   padding-inline: 2px;

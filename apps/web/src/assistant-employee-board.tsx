@@ -7,6 +7,7 @@ import {
   Modal,
   Progress,
   Segmented,
+  Select,
   Spin,
   Tag,
 } from "antd";
@@ -18,7 +19,6 @@ import {
   FullscreenExitOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
-  PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
   StopOutlined,
@@ -104,7 +104,6 @@ export function AssistantEmployeeBoard({
   control,
   reuse,
   onOpenTask,
-  onDispatchNew,
 }: {
   employees: Employee[];
   tasks: EmployeeTask[];
@@ -114,7 +113,7 @@ export function AssistantEmployeeBoard({
   control: (id: string, action: "pause" | "resume" | "stop") => Promise<void>;
   reuse: (files: AgentFile[]) => void;
   onOpenTask: (task: EmployeeTask, supplement?: boolean) => void;
-  onDispatchNew: () => void;
+  onDispatchNew?: () => void;
 }) {
   const user = useUser();
   const [fullscreen, setFullscreen] = useState(false);
@@ -187,152 +186,110 @@ export function AssistantEmployeeBoard({
     }));
   };
 
-  const kpiItems: {
-    key: NonNullable<EmployeeBoardFilters["statusBucket"]>;
-    label: string;
-    value: number;
-    tone: string;
-  }[] = [
-    { key: "active", label: "执行与验收", value: summary.running, tone: "blue" },
-    { key: "queued", label: "排队待办", value: summary.queued, tone: "slate" },
-    { key: "needs_user", label: "待我补充", value: summary.needsUser, tone: "amber" },
-    { key: "done", label: "已完成", value: summary.done, tone: "green" },
-    { key: "failed", label: "异常/已停止", value: summary.failed, tone: "red" },
-  ];
+  const staffOptions = useMemo(
+    () =>
+      activeEmployees.map((emp) => {
+        const loadText = emp.activeTasks
+          ? `执行 ${emp.activeTasks}`
+          : emp.queuedTasks
+            ? `排队 ${emp.queuedTasks}`
+            : emp.accepting
+              ? "空闲"
+              : "暂停";
+        return {
+          value: emp.id,
+          label: `${emp.name} · ${loadText}`,
+        };
+      }),
+    [activeEmployees],
+  );
 
   return (
     <div
       className={`employee-board${fullscreen ? " employee-board--fullscreen" : ""}`}
       aria-label="AI 员工任务可视化看板"
     >
-      <div className="employee-board-toolbar">
-        <div className="employee-board-toolbar-row">
-          <div className="employee-board-title">
-            <strong>任务状态总览</strong>
-            <small>共 {summary.total} 项任务</small>
-          </div>
-          <div className="employee-board-actions">
-            <Button
-              size="small"
-              icon={<PlusOutlined />}
-              type="primary"
-              onClick={onDispatchNew}
-            >
-              新建群
-            </Button>
-            <Button
-              size="small"
-              icon={<ReloadOutlined />}
-              loading={refreshing}
-              aria-label="刷新任务看板"
-              onClick={async () => {
-                setRefreshing(true);
-                try {
-                  await refresh();
-                } finally {
-                  setRefreshing(false);
-                }
-              }}
-            />
-            <Button
-              size="small"
-              icon={fullscreen ? <FullscreenExitOutlined /> : <ExpandOutlined />}
-              aria-label={fullscreen ? "退出全屏看板" : "全屏展开看板"}
-              title={fullscreen ? "退出全屏 (Esc)" : "全屏展开看板"}
-              onClick={() => setFullscreen((prev) => !prev)}
-            />
-          </div>
-        </div>
-
-        <div className="employee-board-filters">
-          <Input
+      {/* 单行紧凑筛选条：去除与泳道列标题重复的大指标卡、重复标题行与冗余新建按钮 */}
+      <div className="employee-board-filters">
+        <Input
+          className="employee-board-search"
+          size="small"
+          allowClear
+          prefix={<SearchOutlined />}
+          placeholder={`搜索 ${summary.total} 项任务目标、阶段或员工…`}
+          value={filters.search}
+          onChange={(event) =>
+            setFilters((prev) => ({ ...prev, search: event.target.value }))
+          }
+        />
+        {activeEmployees.length > 0 && (
+          <Select
+            className="employee-board-staff-select"
             size="small"
             allowClear
-            prefix={<SearchOutlined />}
-            placeholder="搜索任务目标、阶段或员工…"
-            value={filters.search}
-            onChange={(event) =>
-              setFilters((prev) => ({ ...prev, search: event.target.value }))
-            }
-          />
-          <Segmented
-            size="small"
-            value={filters.origin}
+            showSearch
+            optionFilterProp="label"
+            aria-label="按员工筛选"
+            placeholder={`全部员工 (${activeEmployees.length})`}
+            value={filters.employeeId}
+            options={staffOptions}
             onChange={(value) =>
-              setFilters((prev) => ({
-                ...prev,
-                origin: value as EmployeeBoardFilters["origin"],
-              }))
+              setFilters((prev) => ({ ...prev, employeeId: value }))
             }
-            options={[
-              { label: "全部", value: "all" },
-              { label: "小序派单", value: "dispatch" },
-              { label: "直接交办", value: "direct" },
-            ]}
+          />
+        )}
+        <Segmented
+          size="small"
+          value={filters.origin}
+          onChange={(value) =>
+            setFilters((prev) => ({
+              ...prev,
+              origin: value as EmployeeBoardFilters["origin"],
+            }))
+          }
+          options={[
+            { label: "全部", value: "all" },
+            { label: "小序派单", value: "dispatch" },
+            { label: "直接交办", value: "direct" },
+          ]}
+        />
+        {summary.failed > 0 && (
+          <Button
+            size="small"
+            type={filters.statusBucket === "failed" ? "primary" : "default"}
+            danger={filters.statusBucket === "failed"}
+            onClick={() => toggleBucket("failed")}
+          >
+            异常/停止 ({summary.failed})
+          </Button>
+        )}
+        <div className="employee-board-actions">
+          <Button
+            size="small"
+            type="text"
+            icon={<ReloadOutlined />}
+            loading={refreshing}
+            aria-label="刷新任务看板"
+            title="刷新任务看板"
+            onClick={async () => {
+              setRefreshing(true);
+              try {
+                await refresh();
+              } finally {
+                setRefreshing(false);
+              }
+            }}
+          />
+          <Button
+            size="small"
+            type="text"
+            icon={fullscreen ? <FullscreenExitOutlined /> : <ExpandOutlined />}
+            aria-label={fullscreen ? "退出全屏看板" : "全屏展开看板"}
+            title={fullscreen ? "退出全屏 (Esc)" : "全屏展开看板"}
+            onClick={() => setFullscreen((prev) => !prev)}
           />
         </div>
       </div>
-
-      <div className="employee-board-kpis" role="group" aria-label="任务状态统计">
-        {kpiItems.map((item) => {
-          const active = filters.statusBucket === item.key;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              className={`employee-board-kpi tone-${item.tone}${active ? " is-active" : ""}`}
-              aria-pressed={active}
-              onClick={() => toggleBucket(item.key)}
-            >
-              <span>{item.label}</span>
-              <strong>{item.value}</strong>
-            </button>
-          );
-        })}
-      </div>
-
-      {activeEmployees.length > 0 && (
-        <div className="employee-board-staff" aria-label="员工实时负载筛选">
-          <button
-            type="button"
-            className={`employee-board-staff-chip${!filters.employeeId ? " is-active" : ""}`}
-            onClick={() =>
-              setFilters((prev) => ({ ...prev, employeeId: undefined }))
-            }
-          >
-            全部员工 ({activeEmployees.length})
-          </button>
-          {activeEmployees.map((emp) => {
-            const active = filters.employeeId === emp.id;
-            const loadText = emp.activeTasks
-              ? `执行 ${emp.activeTasks}`
-              : emp.queuedTasks
-                ? `排队 ${emp.queuedTasks}`
-                : emp.accepting
-                  ? "空闲"
-                  : "暂停";
-            return (
-              <button
-                key={emp.id}
-                type="button"
-                className={`employee-board-staff-chip${active ? " is-active" : ""}`}
-                onClick={() =>
-                  setFilters((prev) => ({
-                    ...prev,
-                    employeeId: prev.employeeId === emp.id ? undefined : emp.id,
-                  }))
-                }
-              >
-                {kindIcons[emp.kind]}
-                <span>{emp.name}</span>
-                <small data-busy={emp.activeTasks > 0 ? "true" : undefined}>
-                  {loadText}
-                </small>
-              </button>
-            );
-          })}
-        </div>
-      )}
 
       {error && (
         <Alert
