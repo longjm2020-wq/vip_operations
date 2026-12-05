@@ -1,4 +1,10 @@
 import { useEffect, useRef } from "react";
+import {
+  getWorkspaceBackdropTheme,
+  readWorkspaceBackdropId,
+  subscribeWorkspaceBackdrop,
+  type WorkspaceBackdropTheme,
+} from "./workspace-backdrop-themes";
 
 type Trace = {
   x: number;
@@ -81,8 +87,9 @@ export function WorkspaceImageReveal() {
     const spotlight = document.createElement("canvas");
     const spotlightContext = spotlight.getContext("2d");
     if (!backdropContext || !spotlightContext) return;
-    /** 常驻微透透明度：极暗隐约微透轮廓（不至死黑、完全不抢前景），鼠标聚光时高亮点亮。 */
-    const ambientAlpha = 0.038;
+    let activeTheme: WorkspaceBackdropTheme = getWorkspaceBackdropTheme(
+      readWorkspaceBackdropId(),
+    );
     let brushes: HTMLCanvasElement[] = [];
     let traces: Trace[] = [];
     let frame = 0,
@@ -91,7 +98,7 @@ export function WorkspaceImageReveal() {
       height = 0,
       dpr = 1;
     let ready = false,
-      requested = false,
+      requestedSrc = "",
       failed = false,
       disposed = false,
       visible = true;
@@ -104,6 +111,17 @@ export function WorkspaceImageReveal() {
       backdropContext.clearRect(0, 0, width, height);
       const sourceWidth = photo.naturalWidth;
       const sourceHeight = photo.naturalHeight;
+      if (!sourceWidth || !sourceHeight) return;
+      if (activeTheme.fit === "cover") {
+        // 16:9 定制暗调底图采用标准 cover 居中满幅渲染，保证画面比例精准无拉伸
+        const scale = Math.max(width / sourceWidth, height / sourceHeight);
+        const imageWidth = sourceWidth * scale;
+        const imageHeight = sourceHeight * scale;
+        const left = (width - imageWidth) / 2;
+        const top = (height - imageHeight) / 2;
+        backdropContext.drawImage(photo, left, top, imageWidth, imageHeight);
+        return;
+      }
       // Keep the astronaut left and small, but never leave uncovered vertical edges.
       const scale = Math.max(
         height / sourceHeight,
@@ -156,16 +174,19 @@ export function WorkspaceImageReveal() {
       root.dataset.worldDragging !== "true" &&
       root.dataset.nestDragging !== "true";
     const ensurePhotoLoaded = () => {
-      if (requested || failed || disposed || !canShowBackdrop()) return;
-      requested = true;
+      if (failed || disposed || !canShowBackdrop()) return;
+      if (requestedSrc === activeTheme.src) return;
+      requestedSrc = activeTheme.src;
+      ready = false;
       element.dataset.state = "loading";
-      photo.src = "/brand/workspace-space-reveal.png";
+      element.dataset.theme = activeTheme.id;
+      photo.src = activeTheme.src;
     };
     const drawAmbientLayer = () => {
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
       context.clearRect(0, 0, width, height);
       context.globalCompositeOperation = "source-over";
-      context.globalAlpha = ambientAlpha;
+      context.globalAlpha = activeTheme.ambientAlpha;
       context.drawImage(backdrop, 0, 0, width, height);
       context.globalAlpha = 1;
     };
@@ -276,10 +297,23 @@ export function WorkspaceImageReveal() {
     photo.onload = () => {
       if (disposed) return;
       ready = true;
-      brushes = [cloudBrush(11), cloudBrush(37), cloudBrush(79)];
+      if (!brushes.length) {
+        brushes = [cloudBrush(11), cloudBrush(37), cloudBrush(79)];
+      }
       prepareBackdrop();
       syncState();
     };
+    const unsubscribeTheme = subscribeWorkspaceBackdrop((nextId) => {
+      const nextTheme = getWorkspaceBackdropTheme(nextId);
+      if (nextTheme.id === activeTheme.id) return;
+      activeTheme = nextTheme;
+      failed = false;
+      ready = false;
+      requestedSrc = "";
+      traces = [];
+      last = undefined;
+      syncState();
+    });
     photo.onerror = () => {
       failed = true;
       clear();
@@ -373,6 +407,7 @@ export function WorkspaceImageReveal() {
     measure();
     return () => {
       disposed = true;
+      unsubscribeTheme();
       cancelAnimationFrame(frame);
       photo.onload = photo.onerror = null;
       resize.disconnect();

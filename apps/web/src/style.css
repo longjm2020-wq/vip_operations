@@ -387,7 +387,7 @@ a {
   color: var(--app-secondary);
 }
 .account-dropdown {
-  width: 220px;
+  width: 256px;
   max-width: calc(100vw - 24px);
   padding: 4px;
   background: var(--app-surface);
@@ -405,6 +405,114 @@ a {
 }
 .account-dropdown-profile small {
   color: var(--app-secondary);
+}
+.account-backdrop-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 11px;
+  border-bottom: 1px solid var(--app-border);
+}
+.account-backdrop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--app-text);
+}
+.account-backdrop-head small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--app-secondary);
+}
+.account-backdrop-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.account-backdrop-card {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 7px;
+  border: 1px solid var(--app-border);
+  background: #0b0c0f;
+  cursor: pointer;
+  text-align: left;
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+.account-backdrop-card img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.88;
+  transition:
+    transform 220ms ease,
+    opacity 160ms ease;
+}
+.account-backdrop-card:hover {
+  border-color: var(--app-border-strong, rgba(255, 255, 255, 0.24));
+}
+.account-backdrop-card:hover img {
+  opacity: 1;
+  transform: scale(1.04);
+}
+.account-backdrop-card.is-selected {
+  border-color: var(--app-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-accent) 45%, transparent);
+}
+.account-backdrop-card:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 45%, transparent);
+}
+.account-backdrop-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(8, 10, 14, 0.08) 0%,
+    rgba(8, 10, 14, 0.72) 100%
+  );
+  pointer-events: none;
+}
+.account-backdrop-label {
+  position: absolute;
+  left: 6px;
+  right: 6px;
+  bottom: 4px;
+  font-size: 11px;
+  line-height: 1.25;
+  font-weight: 500;
+  color: rgba(245, 247, 252, 0.94);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.account-backdrop-check {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--app-accent);
+  color: #ffffff;
+  font-size: 9px;
+  pointer-events: none;
 }
 .account-dropdown .ant-dropdown-menu {
   box-shadow: none;

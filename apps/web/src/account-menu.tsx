@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { App, Avatar, Button, Dropdown, Modal } from "antd";
 import {
+  CheckOutlined,
   DownOutlined,
   LogoutOutlined,
   PictureOutlined,
@@ -10,6 +11,13 @@ import { Link } from "react-router-dom";
 import { api, queryClient } from "./api";
 import { Row, UserRoles } from "./shared";
 import { prepareUpload, readUpload } from "./upload-file";
+import {
+  WORKSPACE_BACKDROP_THEMES,
+  readWorkspaceBackdropId,
+  subscribeWorkspaceBackdrop,
+  writeWorkspaceBackdropId,
+  type WorkspaceBackdropThemeId,
+} from "./workspace-backdrop-themes";
 
 export function AccountMenu({
   user,
@@ -25,6 +33,10 @@ export function AccountMenu({
   const { message } = App.useApp();
   const [editing, setEditing] = useState(false),
     [busy, setBusy] = useState(false);
+  const [backdropId, setBackdropId] = useState<WorkspaceBackdropThemeId>(() =>
+    readWorkspaceBackdropId(),
+  );
+  useEffect(() => subscribeWorkspaceBackdrop(setBackdropId), []);
   const [preview, setPreview] = useState<{
     data: string;
     type: string;
@@ -157,18 +169,67 @@ export function AccountMenu({
             }
           },
         }}
-        popupRender={(menu) => (
-          <div className="account-dropdown">
-            <div className="account-dropdown-profile">
-              <strong>{name}</strong>
-              {user.username && user.username !== name && (
-                <small>@{user.username}</small>
-              )}
-              <UserRoles names={user.roleNames} />
+        popupRender={(menu) => {
+          const activeBackdrop = WORKSPACE_BACKDROP_THEMES.find(
+            (item) => item.id === backdropId,
+          );
+          return (
+            <div className="account-dropdown">
+              <div className="account-dropdown-profile">
+                <strong>{name}</strong>
+                {user.username && user.username !== name && (
+                  <small>@{user.username}</small>
+                )}
+                <UserRoles names={user.roleNames} />
+              </div>
+              <div
+                className="account-backdrop-section"
+                role="radiogroup"
+                aria-label="待命背景切换"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div className="account-backdrop-head">
+                  <span>待命背景</span>
+                  <small>{activeBackdrop?.label}</small>
+                </div>
+                <div className="account-backdrop-grid">
+                  {WORKSPACE_BACKDROP_THEMES.map((theme) => {
+                    const selected = theme.id === backdropId;
+                    return (
+                      <button
+                        key={theme.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        title={theme.description}
+                        className={`account-backdrop-card${selected ? " is-selected" : ""}`}
+                        onClick={() => {
+                          const next = writeWorkspaceBackdropId(theme.id);
+                          setBackdropId(next);
+                        }}
+                      >
+                        <img
+                          src={theme.src}
+                          alt={theme.label}
+                          loading="lazy"
+                          decoding="async"
+                        />
+                        <span className="account-backdrop-scrim" aria-hidden="true" />
+                        <span className="account-backdrop-label">{theme.label}</span>
+                        {selected && (
+                          <span className="account-backdrop-check" aria-hidden="true">
+                            <CheckOutlined />
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {menu}
             </div>
-            {menu}
-          </div>
-        )}
+          );
+        }}
       >
         <Button
           type="text"
