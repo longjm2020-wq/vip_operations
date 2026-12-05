@@ -238,7 +238,7 @@ export function PersonalAssistantProvider({
   const [section, setSectionState] = useState<AssistantSection>("chat");
   const [workspaceTool, setWorkspaceTool] =
     useState<AssistantToolSection>("browser");
-  const [workspaceChatOpen, setWorkspaceChatOpen] = useState(true);
+  const [workspaceChatOpen, setWorkspaceChatOpen] = useState(false);
   const [selectedEmployee, setSelectedEmployee] = useState<string>();
   const [knowledgeTarget, setKnowledgeTarget] = useState<KnowledgeTarget>();
   const consumeKnowledgeCreate = useCallback((key: string) => {
@@ -266,7 +266,7 @@ export function PersonalAssistantProvider({
     setSelectedEmployee(undefined);
     setEmployeeDrafts({});
     setWorkspaceToolsOpen(false);
-    setWorkspaceChatOpen(true);
+    setWorkspaceChatOpen(false);
     setBrowserSidebarOpen(false);
     setActiveThreadId(crypto.randomUUID());
     setSavedThreads(loadSavedThreads(user.id));
@@ -291,12 +291,14 @@ export function PersonalAssistantProvider({
     setBrowserSidebarOpen((prev) => !prev);
   }, []);
   const activeStage: WorkspaceStage = !docked
-    ? "chat"
+    ? "ambient"
     : workspaceToolsOpen
       ? workspaceTool === "employees" && selectedEmployee === "knowledge"
         ? "knowledge"
         : workspaceTool
-      : "chat";
+      : workspaceChatOpen
+        ? "chat"
+        : "ambient";
   const activeStageRef = useRef<WorkspaceStage>(activeStage);
   activeStageRef.current = activeStage;
   const setStage = useCallback(
@@ -312,14 +314,12 @@ export function PersonalAssistantProvider({
         setBrowserSidebarOpen(true);
         return;
       }
-      // 已移除独立待命屏：任何回到待命的请求统一回到「对话」默认主屏。
-      const resolvedNext: WorkspaceStage = next === "ambient" ? "chat" : next;
       // 公司知识库与 AI 员工共用舞台组件：切「知识库」定位至知识库，切「AI 员工」则从知识库回到员工视图。
       const normalizedNext: WorkspaceStage =
-        resolvedNext === "knowledge" ? "employees" : resolvedNext;
-      if (resolvedNext === "knowledge") {
+        next === "knowledge" ? "employees" : next;
+      if (next === "knowledge") {
         setSelectedEmployee("knowledge");
-      } else if (resolvedNext === "employees") {
+      } else if (next === "employees") {
         setSelectedEmployee((prev) => (prev === "knowledge" ? undefined : prev));
       }
       const effect = options?.effect ?? "depth";
@@ -334,6 +334,12 @@ export function PersonalAssistantProvider({
       if (normalizedNext !== current || effect === "ripple") {
         setStageTransitionEffect(effect);
         setStageTransitionSeq((seq) => seq + 1);
+      }
+      if (normalizedNext === "ambient") {
+        setWorkspaceChatOpen(false);
+        setWorkspaceToolsOpen(false);
+        setOpen(false);
+        return;
       }
       if (normalizedNext === "chat") {
         setSectionState("chat");
@@ -352,7 +358,7 @@ export function PersonalAssistantProvider({
     setStageTransitionEffect("depth");
     setStageTransitionSeq((seq) => seq + 1);
     setWorkspaceToolsOpen(value);
-    setWorkspaceChatOpen(!value);
+    if (value) setWorkspaceChatOpen(false);
   }, []);
   const setSection = useCallback(
     (next: AssistantSection) => {
@@ -2550,7 +2556,7 @@ export function PersonalAssistantProvider({
     }
     setText(next);
   };
-  const composerVisibleOnStage = !docked;
+  const composerVisibleOnStage = !docked || activeStage === "ambient";
   const sender = (mode: boolean | "floating" | "codex" = false) => {
     const inDrawer = mode === true;
     const isCodex = mode === "codex";
@@ -3172,8 +3178,8 @@ export function PersonalAssistantProvider({
       className="stage-close-btn"
       icon={<CloseOutlined />}
       aria-label="收起右侧工具栏"
-      title="返回对话（Esc）"
-      onClick={() => setStage("chat", { effect: "depth" })}
+      title="返回待命屏（Esc）"
+      onClick={() => setStage("ambient", { effect: "depth" })}
     />
   ) : undefined;
   const panels = (
@@ -3940,6 +3946,12 @@ export function PersonalAssistantProvider({
               title="小序对话"
               ariaLabel="对话会话列表"
               extraMenu={panelMenu}
+              closeLabel="收起文字对话"
+              onClose={() => {
+                setStage("ambient", { effect: "depth" });
+                voice.stop();
+                speech.stop();
+              }}
               headerActions={
                 <>
                   <Button

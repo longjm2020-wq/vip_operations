@@ -20,7 +20,7 @@ type WorkspaceDualSidebarProps = {
   /** 兼容保留的旧回调属性（顶栏已统一承担一级境域切换）。 */
   onSelectEmployees?: () => void;
   onSelectKnowledge?: () => void;
-  /** 返回对话主屏回调与无障碍标签（保留既有测试契约）。 */
+  /** 返回待命欢迎页回调与无障碍标签（保留既有测试契约）。 */
   onClose?: () => void;
   closeLabel?: string;
   /** 自定义左侧整体 aria-label。 */
@@ -40,7 +40,7 @@ export function WorkspaceDualSidebar({
   subheader,
   extraMenu,
   onClose,
-  closeLabel = "返回对话",
+  closeLabel = "返回待命屏",
   ariaLabel,
   children,
 }: WorkspaceDualSidebarProps) {
@@ -80,7 +80,7 @@ export function WorkspaceDualSidebar({
                 type="button"
                 className="workspace-sublist-close ant-drawer-close"
                 aria-label={closeLabel}
-                title="返回对话（Esc）"
+                title="返回待命屏（Esc）"
                 onClick={onClose}
               >
                 <CloseOutlined />

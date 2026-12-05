@@ -1310,11 +1310,11 @@ export function AssistantEmployeesPanel({
             ? currentGroupTask.groupName ||
               defaultTaskGroupName(currentGroupTask.goal)
             : "子任务执行群";
+  // 仅在真正需要对话互动或下达单人/群聊任务的视图中显示底部输入舱；
+  // 全员管理、子任务执行群列表/看板、新建/编辑员工、公司知识库均不显示多余对话框。
   const showStageComposer =
     Boolean(hub.workbench) &&
-    !inKnowledge &&
-    !creating &&
-    !(editingEmployee && employee);
+    (inGroupRoom || (Boolean(employee) && !editingEmployee));
 
   const stageMainBody = (
     <>
@@ -1888,7 +1888,7 @@ export function AssistantEmployeesPanel({
           title={inKnowledge ? "公司知识库" : "AI 员工"}
           ariaLabel="AI 员工与知识库导航"
           closeLabel="收起右侧工具栏"
-          onClose={() => hub.workbench?.setStage("chat", { effect: "depth" })}
+          onClose={() => hub.workbench?.setStage("ambient", { effect: "depth" })}
           onSelectEmployees={() => {
             if (inKnowledge) changeEmployee(undefined);
           }}
@@ -2037,10 +2037,8 @@ export function AssistantEmployeesPanel({
                     title="新建协作任务"
                     onClick={() => {
                       changeEmployee(undefined);
-                      hub.workbench?.stageEmployeeInput?.({
-                        mode: "employees",
-                        focus: true,
-                      });
+                      setHomeView("groups");
+                      setComposerOpen(true);
                     }}
                   />
                 </div>
