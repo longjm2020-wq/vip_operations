@@ -350,25 +350,36 @@
   transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-/* 中小屏幕收敛为规整居中网格，避免漂浮绝对定位拥挤 */
-@media (max-width: 900px) {
-  .welcome-cards-stage {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-content: center;
-    gap: 10px;
-    padding: 132px 20px 104px;
-  }
-  .welcome-hero-banner {
-    top: 64px;
-  }
-  .welcome-card-anchor {
-    position: static;
-    transform: none !important;
-  }
-  .welcome-card-chip {
-    width: 100%;
-    min-width: 0;
-    max-width: none;
+/* 首帧尚未完成容器测量时不暴露未定位卡片，彻底避免 (0, 0) 闪叠 */
+.welcome-cards-stage:not([data-layout]) .welcome-card-anchor,
+.welcome-cards-stage[data-layout="measuring"] .welcome-card-anchor {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* 舞台可用宽度不足时自动收敛为规整居中网格（由 ResizeObserver 精准驱动，与 JS 零死区） */
+.welcome-cards-stage[data-layout="grid"] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: center;
+  gap: 10px;
+  padding: 132px 20px 104px;
+}
+.welcome-cards-stage[data-layout="grid"] .welcome-hero-banner {
+  top: 64px;
+}
+.welcome-cards-stage[data-layout="grid"] .welcome-card-anchor {
+  position: static;
+  transform: none !important;
+}
+.welcome-cards-stage[data-layout="grid"] .welcome-card-chip {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+}
+@media (max-width: 520px) {
+  .welcome-cards-stage[data-layout="grid"] {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

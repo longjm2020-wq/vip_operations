@@ -426,6 +426,45 @@ export type SwarmArena = {
   cardHeight: number;
 };
 
+/** 温和位置级防穿插：确保任意两张卡片在空域内保持安全缝隙、零重叠。 */
+function resolveSwarmOverlaps(
+  bodies: SwarmBody[],
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  hardX: number,
+  hardY: number,
+  passes = 2,
+): void {
+  if (bodies.length <= 1) return;
+  for (let pass = 0; pass < passes; pass++) {
+    for (let i = 0; i < bodies.length; i++) {
+      for (let j = i + 1; j < bodies.length; j++) {
+        const a = bodies[i];
+        const b = bodies[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const penX = hardX - Math.abs(dx);
+        const penY = hardY - Math.abs(dy);
+        if (penX > 0 && penY > 0) {
+          if (penX < penY) {
+            const push = penX * 0.52;
+            const sign = dx === 0 ? 1 : Math.sign(dx);
+            a.x = Math.max(minX, Math.min(maxX, a.x - sign * push));
+            b.x = Math.max(minX, Math.min(maxX, b.x + sign * push));
+          } else {
+            const push = penY * 0.52;
+            const sign = dy === 0 ? 1 : Math.sign(dy);
+            a.y = Math.max(minY, Math.min(maxY, a.y - sign * push));
+            b.y = Math.max(minY, Math.min(maxY, b.y + sign * push));
+          }
+        }
+      }
+    }
+  }
+}
+
 /** 按当前物理空域初始化一批蜂群飞行体（从舞台外缘或错落位置切入巡航）。 */
 export function createSwarmBodies(
   items: ReadonlyArray<PlacedWelcomeFeature>,
@@ -440,7 +479,7 @@ export function createSwarmBodies(
     arena.height - arena.bottomSafe - arena.cardHeight / 2,
   );
 
-  return items.map((entry, idx) => {
+  const bodies = items.map((entry, idx) => {
     const targetX = minX + ((entry.slot.xPct - 12) / 76) * (maxX - minX);
     const targetY = minY + ((entry.slot.yPct - 28) / 48) * (maxY - minY);
     const angle = (idx / Math.max(1, items.length)) * Math.PI * 2 + 0.6;
@@ -460,6 +499,19 @@ export function createSwarmBodies(
       attracted: false,
     };
   });
+
+  // 首帧生成即做防重叠解穿插，杜绝换批边缘钳位时卡片贴叠
+  resolveSwarmOverlaps(
+    bodies,
+    minX,
+    maxX,
+    minY,
+    maxY,
+    arena.cardWidth + 16,
+    arena.cardHeight + 14,
+    4,
+  );
+  return bodies;
 }
 
 /**
@@ -643,32 +695,8 @@ export function stepSwarmBodies(
   }
 
   // 5. 位置级温和防穿插修正：在空域足够宽裕时确保任意两张卡片零边角贴靠重叠
-  if (!leaving && bodies.length > 1) {
-    for (let pass = 0; pass < 2; pass++) {
-      for (let i = 0; i < bodies.length; i++) {
-        for (let j = i + 1; j < bodies.length; j++) {
-          const a = bodies[i];
-          const b = bodies[j];
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const penX = hardX - Math.abs(dx);
-          const penY = hardY - Math.abs(dy);
-          if (penX > 0 && penY > 0) {
-            if (penX < penY) {
-              const push = penX * 0.52;
-              const sign = dx === 0 ? 1 : Math.sign(dx);
-              a.x = Math.max(minX, Math.min(maxX, a.x - sign * push));
-              b.x = Math.max(minX, Math.min(maxX, b.x + sign * push));
-            } else {
-              const push = penY * 0.52;
-              const sign = dy === 0 ? 1 : Math.sign(dy);
-              a.y = Math.max(minY, Math.min(maxY, a.y - sign * push));
-              b.y = Math.max(minY, Math.min(maxY, b.y + sign * push));
-            }
-          }
-        }
-      }
-    }
+  if (!leaving) {
+    resolveSwarmOverlaps(bodies, minX, maxX, minY, maxY, hardX, hardY, 2);
   }
 }
 

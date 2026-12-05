@@ -57,6 +57,9 @@ const FEATURE_ICONS: Record<string, ReactNode> = {
 };
 
 const BTN_MAGNET_MAX_SHIFT = 7;
+/** 蜂群自由飞行所需的最小舞台宽高；低于该阈值时自动切换为规整居中网格，杜绝绝对定位叠堆。 */
+const SWARM_MIN_STAGE_WIDTH = 680;
+const SWARM_MIN_STAGE_HEIGHT = 340;
 
 /** 标题机器码快速滚动 → 逐字打字机翻译为可读文字 + 待输入光标闪烁。 */
 function MachineDecodeTitle({
@@ -268,35 +271,93 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
     };
   }, [hidden, expanded]);
 
-  // 每批新卡片就绪时初始化对应的蜂群物理体位置与初速度。
-  useLayoutEffect(() => {
-    const stageEl = stageRef.current;
-    if (!stageEl || hidden) return;
-    const rect = stageEl.getBoundingClientRect();
-    if (rect.width < 900 || rect.height < 260) {
-      bodiesRef.current = [];
-      return;
-    }
-    bodiesRef.current = createSwarmBodies(
-      items,
-      {
+  // 监听舞台真实宽高（统一驱动 swarm 蜂群 / grid 网格模式，彻底消除侧边栏/窗口缩放导致的左上角叠堆）。
+  const syncStageLayout = useCallback(
+    (forceResetBodies: boolean) => {
+      const stageEl = stageRef.current;
+      if (!stageEl || hidden) return;
+      const rect = stageEl.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) {
+        stageEl.dataset.layout = "measuring";
+        bodiesRef.current = [];
+        return;
+      }
+      if (
+        rect.width < SWARM_MIN_STAGE_WIDTH ||
+        rect.height < SWARM_MIN_STAGE_HEIGHT
+      ) {
+        stageEl.dataset.layout = "grid";
+        bodiesRef.current = [];
+        anyMagnetActiveRef.current = false;
+        anchorRefs.current.forEach((anchor) => {
+          anchor.style.transform = "";
+        });
+        cardRefs.current.forEach((chip) => {
+          if (chip.hasAttribute("data-magnet")) {
+            chip.removeAttribute("data-magnet");
+          }
+        });
+        return;
+      }
+
+      const arena = {
         width: rect.width,
         height: rect.height,
         topSafe: 146,
         bottomSafe: 94,
         cardWidth: 236,
         cardHeight: 58,
-      },
-      batchSeq > 0,
-    );
-    // 首帧立即落位，避免未定位闪烁
-    for (const body of bodiesRef.current) {
-      const anchor = anchorRefs.current.get(body.id);
-      if (anchor) {
-        anchor.style.transform = `translate3d(${body.x.toFixed(1)}px, ${body.y.toFixed(1)}px, 0) translate(-50%, -50%) rotate(${body.bankDeg.toFixed(2)}deg)`;
+      };
+      const expectedIds = itemsRef.current.map((entry) => entry.feature.id);
+      const bodiesMatch =
+        bodiesRef.current.length === expectedIds.length &&
+        bodiesRef.current.every((b, idx) => b.id === expectedIds[idx]);
+
+      if (forceResetBodies || !bodiesMatch) {
+        bodiesRef.current = createSwarmBodies(
+          itemsRef.current,
+          arena,
+          batchSeq > 0,
+        );
+      } else {
+        // 窗口缩放时将现有飞行体平滑约束在新空域边界内
+        const minX = arena.cardWidth / 2 + 22;
+        const maxX = Math.max(minX + 10, arena.width - arena.cardWidth / 2 - 22);
+        const minY = arena.topSafe + arena.cardHeight / 2;
+        const maxY = Math.max(
+          minY + 10,
+          arena.height - arena.bottomSafe - arena.cardHeight / 2,
+        );
+        for (const body of bodiesRef.current) {
+          body.x = Math.max(minX, Math.min(maxX, body.x));
+          body.y = Math.max(minY, Math.min(maxY, body.y));
+        }
       }
-    }
-  }, [items, batchSeq, hidden]);
+
+      // 首帧同步写入每张卡片像素坐标后再暴露 swarm 可见态，绝不出现 (0,0) 闪叠
+      for (const body of bodiesRef.current) {
+        const anchor = anchorRefs.current.get(body.id);
+        if (anchor) {
+          anchor.style.transform = `translate3d(${body.x.toFixed(1)}px, ${body.y.toFixed(1)}px, 0) translate(-50%, -50%) rotate(${body.bankDeg.toFixed(2)}deg)`;
+        }
+      }
+      stageEl.dataset.layout = "swarm";
+    },
+    [batchSeq, hidden],
+  );
+
+  // 每批新卡片就绪或舞台尺寸变化时同步初始化落位。
+  useLayoutEffect(() => {
+    if (hidden) return;
+    syncStageLayout(true);
+    const stageEl = stageRef.current;
+    if (!stageEl || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      syncStageLayout(false);
+    });
+    observer.observe(stageEl);
+    return () => observer.disconnect();
+  }, [items, batchSeq, hidden, syncStageLayout]);
 
   // 驱动 60fps Boids 蜂群飞行循环（直写 GPU transform，零 React 重渲染）。
   useEffect(() => {
@@ -308,45 +369,56 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
       const dtSec = (now - lastTime) / 1000;
       lastTime = now;
       const stageEl = stageRef.current;
-      if (stageEl && bodiesRef.current.length) {
+      if (stageEl) {
         const rect = stageEl.getBoundingClientRect();
-        if (rect.width >= 900 && rect.height >= 260) {
-          const localPointer = pointerRef.current
-            ? {
-                x: pointerRef.current.x - rect.left,
-                y: pointerRef.current.y - rect.top,
+        if (
+          rect.width >= SWARM_MIN_STAGE_WIDTH &&
+          rect.height >= SWARM_MIN_STAGE_HEIGHT
+        ) {
+          if (bodiesRef.current.length !== itemsRef.current.length) {
+            syncStageLayout(true);
+          }
+          if (bodiesRef.current.length) {
+            const localPointer = pointerRef.current
+              ? {
+                  x: pointerRef.current.x - rect.left,
+                  y: pointerRef.current.y - rect.top,
+                }
+              : null;
+            stepSwarmBodies(
+              bodiesRef.current,
+              {
+                width: rect.width,
+                height: rect.height,
+                topSafe: 146,
+                bottomSafe: 94,
+                cardWidth: 236,
+                cardHeight: 58,
+              },
+              dtSec,
+              now / 1000,
+              localPointer,
+              batchLeavingRef.current,
+            );
+            let anyAttracted = false;
+            for (const body of bodiesRef.current) {
+              if (body.attracted) anyAttracted = true;
+              const anchor = anchorRefs.current.get(body.id);
+              if (anchor) {
+                anchor.style.transform = `translate3d(${body.x.toFixed(1)}px, ${body.y.toFixed(1)}px, 0) translate(-50%, -50%) rotate(${body.bankDeg.toFixed(2)}deg)`;
               }
-            : null;
-          stepSwarmBodies(
-            bodiesRef.current,
-            {
-              width: rect.width,
-              height: rect.height,
-              topSafe: 146,
-              bottomSafe: 94,
-              cardWidth: 236,
-              cardHeight: 58,
-            },
-            dtSec,
-            now / 1000,
-            localPointer,
-            batchLeavingRef.current,
-          );
-          let anyAttracted = false;
-          for (const body of bodiesRef.current) {
-            if (body.attracted) anyAttracted = true;
-            const anchor = anchorRefs.current.get(body.id);
-            if (anchor) {
-              anchor.style.transform = `translate3d(${body.x.toFixed(1)}px, ${body.y.toFixed(1)}px, 0) translate(-50%, -50%) rotate(${body.bankDeg.toFixed(2)}deg)`;
+              const chip = cardRefs.current.get(body.id);
+              if (chip) {
+                if (body.attracted) chip.setAttribute("data-magnet", "true");
+                else if (chip.hasAttribute("data-magnet"))
+                  chip.removeAttribute("data-magnet");
+              }
             }
-            const chip = cardRefs.current.get(body.id);
-            if (chip) {
-              if (body.attracted) chip.setAttribute("data-magnet", "true");
-              else if (chip.hasAttribute("data-magnet"))
-                chip.removeAttribute("data-magnet");
+            anyMagnetActiveRef.current = anyAttracted;
+            if (stageEl.dataset.layout !== "swarm") {
+              stageEl.dataset.layout = "swarm";
             }
           }
-          anyMagnetActiveRef.current = anyAttracted;
         }
       }
       rafId = window.requestAnimationFrame(tick);
@@ -354,7 +426,7 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [hidden, expanded, batchSeq]);
+  }, [hidden, expanded, batchSeq, syncStageLayout]);
 
   useEffect(() => {
     if (hidden) {
