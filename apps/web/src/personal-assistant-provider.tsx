@@ -475,7 +475,8 @@ export function PersonalAssistantProvider({
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (!target) return;
-      if (composeRootRef.current?.contains(target)) return;
+      // 多个场景同时挂载各自的 .assistant-compose 实例，直接按最近祖先判断，避免单一 ref 被隐藏实例覆盖。
+      if (target.closest(".assistant-compose")) return;
       if (
         target.closest(
           ".ant-dropdown, .ant-select-dropdown, .ant-popover, .ant-modal-root, .ant-tooltip",
@@ -488,7 +489,7 @@ export function PersonalAssistantProvider({
       setComposerFocused(false);
       if (
         document.activeElement instanceof HTMLElement &&
-        composeRootRef.current?.contains(document.activeElement)
+        document.activeElement.closest(".assistant-compose")
       ) {
         document.activeElement.blur();
       }
@@ -2695,8 +2696,15 @@ export function PersonalAssistantProvider({
       }}
       onBlur={(event) => {
         const root = event.currentTarget;
-        const nextTarget = event.relatedTarget as Node | null;
+        const nextTarget = event.relatedTarget as HTMLElement | null;
         if (nextTarget && root.contains(nextTarget)) return;
+        if (
+          nextTarget?.closest?.(
+            ".ant-dropdown, .ant-select-dropdown, .ant-popover, .ant-modal-root",
+          )
+        ) {
+          return;
+        }
         window.clearTimeout(blurTimer.current);
         blurTimer.current = window.setTimeout(() => {
           if (root.contains(document.activeElement)) return;
@@ -2705,7 +2713,7 @@ export function PersonalAssistantProvider({
           );
           if (openPopup) return;
           setComposerFocused(false);
-        }, 120);
+        }, 160);
       }}
     >
       {activeDesktopTask && (
