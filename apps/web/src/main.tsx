@@ -353,6 +353,16 @@ function Workspace({ user }: { user: Row }) {
     : selected && location.pathname!==selected && activeWorkspace?.children?.some(child=>child.key===selected)
       ? {href:selected,label:`返回${activeWorkspace.children.find(child=>child.key===selected)!.label}`}
       : undefined;
+  /** 桌面端常驻侧栏时，将通知与账号头像统一移至左侧栏底部，释放顶部空间。 */
+  const sidebarFooterAccount = screens.md !== false;
+  const handleLogout = async () => {
+    await api("/auth/logout", "POST", {});
+    queryClient.removeQueries({
+      predicate: (q) => q.queryKey[0] !== "me",
+    });
+    setCsrf("");
+    queryClient.setQueryData(["me"], null);
+  };
   return (
     <PageSearchContext.Provider value={searchHost}><UserContext.Provider value={user}><PersonalAssistantProvider key={user.id}>
       <Layout className={`workspace${personalWorkspace ? " workspace-future" : ""}`}>
@@ -388,6 +398,18 @@ function Workspace({ user }: { user: Row }) {
             ]}
           />
           <div className="sidebar-footer">
+            {sidebarFooterAccount && (
+              <div className="sidebar-footer-account">
+                <ProjectNotifications inSidebar collapsed={navCollapsed} />
+                <AccountMenu
+                  user={user}
+                  placement="topLeft"
+                  inSidebar
+                  collapsed={navCollapsed}
+                  onLogout={handleLogout}
+                />
+              </div>
+            )}
             <Link
               to={manualHref(location.pathname)}
               className="sidebar-help"
@@ -456,18 +478,12 @@ function Workspace({ user }: { user: Row }) {
             <DesktopUpdateNotice inHeader />
             <Space className="topbar-actions" size={10}>
               <ThemeToggle />
-              <ProjectNotifications />
-              <AccountMenu
-                user={user}
-                onLogout={async () => {
-                  await api("/auth/logout", "POST", {});
-                  queryClient.removeQueries({
-                    predicate: (q) => q.queryKey[0] !== "me",
-                  });
-                  setCsrf("");
-                  queryClient.setQueryData(["me"], null);
-                }}
-              />
+              {!sidebarFooterAccount && (
+                <>
+                  <ProjectNotifications />
+                  <AccountMenu user={user} onLogout={handleLogout} />
+                </>
+              )}
             </Space>
           </Layout.Header>
           {/* Commit the route marker with its content, after lazy routes resolve. */}
