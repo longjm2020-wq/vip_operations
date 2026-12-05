@@ -3883,6 +3883,8 @@ export function PersonalAssistantProvider({
                     requestId: payload.replyTo.requestId,
                     title: payload.replyTo.title,
                   });
+                } else if (payload.mode === "auto") {
+                  setDraftOverride(undefined);
                 } else {
                   setDraftOverride({ mode: "employees" });
                 }

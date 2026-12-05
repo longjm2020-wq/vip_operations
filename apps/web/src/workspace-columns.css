@@ -151,6 +151,9 @@
   z-index: 2;
   transition: opacity 0.46s ease;
 }
+.workspace-stage-backdrop-layer:has(.welcome-cards-stage.has-expanded) {
+  z-index: 70;
+}
 .workspace-stage-backdrop-layer[data-dimmed="true"] {
   opacity: 0.68;
   pointer-events: none;

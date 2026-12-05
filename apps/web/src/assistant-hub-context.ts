@@ -97,7 +97,7 @@ export type AssistantHubState = {
     openKnowledge: (destination?: "new" | { id: string }) => void;
     /** 由右侧 AI 员工/任务执行群桥接，将目标、补充资料上下文或产物附件注入中栏单一主输入框并聚焦展开。 */
     stageEmployeeInput?: (payload: {
-      mode: "employee" | "employees" | "group-reply";
+      mode: "auto" | "employee" | "employees" | "group-reply";
       employeeId?: string;
       employeeName?: string;
       replyTo?: { taskId: string; requestId: string; title: string };

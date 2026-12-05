@@ -1,4 +1,5 @@
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -58,6 +59,8 @@ import {
   type WorkspacePresence,
 } from "./workspace-scene-presence";
 import { WorkspacePanelLink } from "./workspace-panel-link";
+import { WorkspaceWelcomeCards } from "./workspace-welcome-cards";
+import { AssistantHubContext } from "./assistant-hub-context";
 import "./workspace-world.css";
 
 const PersonalWorkspaceContent = lazyPage(() =>
@@ -410,6 +413,7 @@ export function PersonalWorkspacePage() {
   const [hologramPresence, setHologramPresence] =
     useState<WorkspacePresence>("closed");
   const user = useUser(),
+    hub = useContext(AssistantHubContext),
     { message } = App.useApp(),
     [draft, setDraft] = useState<WorkspaceConfig | null>(null),
     [dirty, setDirty] = useState(false),
@@ -535,6 +539,14 @@ export function PersonalWorkspacePage() {
       >
         <WorkspaceImageReveal />
         <WorkspaceWorldBackdrop />
+        <WorkspaceWelcomeCards
+          hidden={
+            sceneCovered ||
+            hologramPresence !== "closed" ||
+            panelOpen ||
+            (hub?.workbench ? hub.workbench.activeStage !== "ambient" : false)
+          }
+        />
         <header className="personal-welcome" data-world-ui>
           <div className="workspace-voice-slot" data-world-ui />
           <div hidden aria-hidden="true">

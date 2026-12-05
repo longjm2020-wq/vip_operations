@@ -1,0 +1,366 @@
+/* 待命欢迎页：随机错落漂浮 AI 功能卡、鼠标磁吸吸附、机器码打字机标题与原位 FLIP 详情卡 */
+.welcome-cards-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  overflow: hidden;
+}
+.welcome-cards-stage.has-expanded {
+  z-index: 40;
+  pointer-events: auto;
+}
+/* 离开待命页或打开全息影像屏时柔和隐藏，不干扰其他场景 */
+.workspace-stage-backdrop-layer[data-hide-voice="true"] .welcome-cards-stage {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 220ms ease,
+    visibility 220ms ease;
+}
+
+.welcome-card-anchor {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  pointer-events: auto;
+  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.welcome-cards-stage.has-expanded .welcome-card-anchor {
+  opacity: 0.24;
+  pointer-events: none;
+}
+.welcome-card-anchor.is-origin-hidden {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.welcome-card-float {
+  will-change: transform;
+  animation: welcome-card-drift var(--float-dur, 9s) ease-in-out
+    var(--float-delay, 0s) infinite alternate;
+}
+.welcome-card-anchor:has(.welcome-card-chip[data-magnet="true"])
+  .welcome-card-float,
+.welcome-card-anchor:has(.welcome-card-chip:focus-visible) .welcome-card-float {
+  animation-play-state: paused;
+}
+
+@keyframes welcome-card-drift {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(
+      calc(var(--float-x, 8px) * 0.65),
+      var(--float-y, -9px),
+      0
+    );
+  }
+  100% {
+    transform: translate3d(
+      var(--float-x, 8px),
+      calc(var(--float-y, -9px) * -0.45),
+      0
+    );
+  }
+}
+
+.welcome-card-chip {
+  --mag-x: 0px;
+  --mag-y: 0px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 172px;
+  max-width: 248px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--app-border);
+  background: rgba(15, 18, 24, 0.82);
+  backdrop-filter: blur(10px);
+  color: var(--app-text);
+  text-align: left;
+  cursor: pointer;
+  transform: translate3d(var(--mag-x), var(--mag-y), 0);
+  transition:
+    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 160ms ease,
+    background-color 160ms ease;
+}
+.welcome-card-chip[data-magnet="true"],
+.welcome-card-chip:hover,
+.welcome-card-chip:focus-visible {
+  border-color: var(--app-accent-border);
+  background: rgba(20, 24, 34, 0.92);
+  outline: none;
+}
+.welcome-card-chip:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 28%, transparent);
+}
+
+.welcome-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--app-secondary);
+  font-size: 15px;
+  transition:
+    color 160ms ease,
+    border-color 160ms ease;
+}
+.welcome-card-chip[data-magnet="true"] .welcome-card-icon,
+.welcome-card-chip:hover .welcome-card-icon {
+  color: var(--app-accent);
+  border-color: var(--app-accent-border);
+}
+
+.welcome-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.welcome-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--app-text);
+  white-space: nowrap;
+}
+.welcome-card-tagline {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--app-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 机器码打字机标题：先等宽机器码高速滚动，再逐字解码翻译 + 闪烁输入光标 */
+.welcome-decode-title {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+}
+.welcome-decode-readable {
+  color: inherit;
+}
+.welcome-decode-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.92em;
+  letter-spacing: 0.04em;
+  color: var(--app-accent);
+  opacity: 0.9;
+}
+.welcome-decode-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 0.95em;
+  margin-left: 2px;
+  vertical-align: -0.1em;
+  border-radius: 1px;
+  background: var(--app-accent);
+}
+.welcome-decode-cursor.is-idle {
+  animation: welcome-cursor-blink 1.05s steps(2, start) infinite;
+}
+@keyframes welcome-cursor-blink {
+  0%,
+  49% {
+    opacity: 0.92;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+/* 原位 FLIP 放大展开后的详情面板与空白收回遮罩 */
+.welcome-detail-backdrop {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(7, 9, 13, 0.56);
+  backdrop-filter: blur(4px);
+  animation: welcome-backdrop-in 240ms ease both;
+}
+.welcome-detail-backdrop.is-closing {
+  background: rgba(7, 9, 13, 0);
+  backdrop-filter: blur(0px);
+  transition:
+    background-color 220ms ease,
+    backdrop-filter 220ms ease;
+}
+@keyframes welcome-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.welcome-detail-card {
+  width: min(520px, calc(100% - 16px));
+  padding: 22px 24px;
+  border-radius: 14px;
+  border: 1px solid var(--app-border-strong, rgba(255, 255, 255, 0.14));
+  background: #12151c;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  transform-origin: center center;
+  will-change: transform, opacity;
+}
+.welcome-detail-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.welcome-detail-title-group {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.welcome-detail-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  border: 1px solid var(--app-accent-border);
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+  font-size: 18px;
+}
+.welcome-detail-headings {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.welcome-detail-category {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--app-subtle);
+}
+.welcome-detail-headings h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--app-text);
+}
+.welcome-detail-summary {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--app-secondary);
+}
+.welcome-detail-highlights {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.welcome-detail-highlights li {
+  position: relative;
+  padding-left: 16px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--app-text);
+}
+.welcome-detail-highlights li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--app-accent);
+}
+.welcome-detail-example {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  background: rgba(255, 255, 255, 0.025);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.welcome-detail-example-label {
+  font-size: 11px;
+  color: var(--app-subtle);
+}
+.welcome-detail-example p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--app-secondary);
+}
+.welcome-detail-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 4px;
+}
+.welcome-magnetic-wrap {
+  --btn-mag-x: 0px;
+  --btn-mag-y: 0px;
+  display: inline-flex;
+  transform: translate3d(var(--btn-mag-x), var(--btn-mag-y), 0);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 中小屏幕收敛为规整居中网格，避免漂浮绝对定位拥挤 */
+@media (max-width: 900px) {
+  .welcome-cards-stage {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: center;
+    gap: 10px;
+    padding: 72px 20px 104px;
+  }
+  .welcome-card-anchor {
+    position: static;
+    transform: none;
+  }
+  .welcome-card-chip {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-card-float {
+    animation: none;
+  }
+  .welcome-decode-cursor.is-idle {
+    animation: none;
+    opacity: 0.7;
+  }
+  .welcome-card-chip,
+  .welcome-magnetic-wrap {
+    transition: none;
+  }
+}
