@@ -69,6 +69,8 @@ import {
   workspaceMoreTools,
   type AssistantSection,
   type AssistantToolSection,
+  type WorkspaceStage,
+  type WorkspaceStageTransitionEffect,
 } from "./assistant-hub-context";
 import {
   AssistantLiveTrace,
@@ -240,27 +242,64 @@ export function PersonalAssistantProvider({
   }, [user.id]);
   // 进入或刷新「我的工作台」时右侧工具栏默认保持收起状态，不再从本地存储自动展开。
   const [workspaceToolsOpen, setWorkspaceToolsOpen] = useState(false);
+  const [stageTransitionSeq, setStageTransitionSeq] = useState(0);
+  const [stageTransitionEffect, setStageTransitionEffect] =
+    useState<WorkspaceStageTransitionEffect>("depth");
   const [workspaceToolsHost, setWorkspaceToolsHost] =
     useState<HTMLDivElement | null>(null);
   const [workspaceChatHost, setWorkspaceChatHost] =
     useState<HTMLDivElement | null>(null);
+  const activeStage: WorkspaceStage = !docked
+    ? "ambient"
+    : workspaceToolsOpen
+      ? workspaceTool
+      : workspaceChatOpen
+        ? "chat"
+        : "ambient";
+  const activeStageRef = useRef<WorkspaceStage>(activeStage);
+  activeStageRef.current = activeStage;
+  const setStage = useCallback(
+    (
+      next: WorkspaceStage,
+      options?: { effect?: WorkspaceStageTransitionEffect },
+    ) => {
+      const effect = options?.effect ?? "depth";
+      if (next !== activeStageRef.current || effect === "ripple") {
+        setStageTransitionEffect(effect);
+        setStageTransitionSeq((seq) => seq + 1);
+      }
+      if (next === "ambient") {
+        setWorkspaceChatOpen(false);
+        setWorkspaceToolsOpen(false);
+        setOpen(false);
+        return;
+      }
+      if (next === "chat") {
+        setSectionState("chat");
+        setWorkspaceToolsOpen(false);
+        setWorkspaceChatOpen(true);
+        return;
+      }
+      setSectionState(next);
+      setWorkspaceChatOpen(false);
+      setWorkspaceTool(next);
+      setWorkspaceToolsOpen(true);
+    },
+    [],
+  );
   const setToolsOpen = useCallback((value: boolean) => {
+    setStageTransitionEffect("depth");
+    setStageTransitionSeq((seq) => seq + 1);
     setWorkspaceToolsOpen(value);
+    if (value) setWorkspaceChatOpen(false);
   }, []);
   const setSection = useCallback(
     (next: AssistantSection) => {
       setSectionState(next);
       if (!docked) return;
-      if (next === "chat") {
-        setWorkspaceChatOpen(true);
-        if (window.matchMedia("(max-width: 1050px)").matches)
-          setToolsOpen(false);
-      } else {
-        setWorkspaceTool(next);
-        setToolsOpen(true);
-      }
+      setStage(next, { effect: "depth" });
     },
-    [docked, setToolsOpen],
+    [docked, setStage],
   );
   const panelSection = docked ? workspaceTool : section;
   const [pendingSchedules, setPendingSchedules] = useState<WorkspaceSchedule[]>(
@@ -384,6 +423,8 @@ export function PersonalAssistantProvider({
           kind: string;
           archived?: boolean;
           accepting?: boolean;
+          activeTasks?: number;
+          queuedTasks?: number;
         }>;
       },
     enabled: docked && allowed,
@@ -392,6 +433,9 @@ export function PersonalAssistantProvider({
   const activeWorkspaceEmployees = (
     employeeDirectory.data?.employees || []
   ).filter((emp) => !emp.archived);
+  const hasRunningEmployees = activeWorkspaceEmployees.some(
+    (emp) => Boolean(emp.activeTasks) || Boolean(emp.queuedTasks),
+  );
   /** 右侧展开 AI 员工或任务执行群时，自动联动中栏唯一主输入框目标至当前员工/执行群；离开后自动恢复自动识别。 */
   useEffect(() => {
     if (!docked) return;
@@ -1348,11 +1392,16 @@ export function PersonalAssistantProvider({
           const createdId = (res.data as { id?: string } | undefined)?.id;
           if (effectiveEmployeeTarget.mode === "employees" && createdId) {
             setSelectedEmployee(`group:${createdId}`);
-            setSection("employees");
+            setStage("employees", { effect: "ripple" });
           } else if (effectiveEmployeeTarget.mode === "employee") {
             setSelectedEmployee(effectiveEmployeeTarget.employeeId);
-            setSection("employees");
+            setStage("employees", { effect: "ripple" });
+          } else {
+            setStage("employees", { effect: "ripple" });
           }
+        }
+        if (supplementInfo) {
+          setStage("employees", { effect: "ripple" });
         }
         setText((current) =>
           current.trim() === value.trim() || current.trim() === goalText
@@ -1651,8 +1700,11 @@ export function PersonalAssistantProvider({
             queryKey: ["assistant-employees", user.id],
           });
           setSelectedEmployee(`group:${groupIdMatch[1]}`);
-          setSection("employees");
-          if (!docked) setOpen(true);
+          if (docked) setStage("employees", { effect: "ripple" });
+          else {
+            setSection("employees");
+            setOpen(true);
+          }
         }
         const tool = available.find((entry) => entry.id === latest.navigation);
         if (tool) {
@@ -2359,6 +2411,11 @@ export function PersonalAssistantProvider({
     }
     setText(next);
   };
+  const composerVisibleOnStage =
+    !docked ||
+    activeStage === "ambient" ||
+    activeStage === "chat" ||
+    activeStage === "employees";
   const sender = (inDrawer = false) => {
     const isCompactCapsule =
       !inDrawer &&
@@ -2371,16 +2428,18 @@ export function PersonalAssistantProvider({
       !gptVoice.active &&
       !busy &&
       !replyBanner;
+    const composerHidden =
+      !inDrawer &&
+      inWorkspace &&
+      (docked ? !composerVisibleOnStage : sceneCovered);
     return (
     <div
       ref={!inDrawer ? composeRootRef : undefined}
       className={`assistant-compose${isCompactCapsule ? " assistant-compose--compact" : ""}`}
       data-compact={isCompactCapsule ? "true" : undefined}
-      data-suppressed={
-        !inDrawer && inWorkspace && sceneCovered ? "true" : undefined
-      }
-      inert={!inDrawer && inWorkspace && sceneCovered}
-      aria-hidden={!inDrawer && inWorkspace && sceneCovered ? true : undefined}
+      data-suppressed={composerHidden ? "true" : undefined}
+      inert={composerHidden}
+      aria-hidden={composerHidden ? true : undefined}
       onFocus={
         !inDrawer && docked
           ? () => {
@@ -3484,15 +3543,20 @@ export function PersonalAssistantProvider({
               toolsOpen: workspaceToolsOpen,
               chatOpen: workspaceChatOpen,
               tool: workspaceTool,
+              activeStage,
+              stageTransitionSeq,
+              stageTransitionEffect,
+              hasRunningEmployees,
+              setStage,
               setToolsOpen,
               selectTool: setSection,
               openEmployee: (id) => {
                 setSelectedEmployee(id);
-                setSection("employees");
+                setStage("employees", { effect: "depth" });
               },
               openKnowledge: (destination) => {
                 setKnowledgeTarget({ destination, key: crypto.randomUUID() });
-                setSection("knowledge");
+                setStage("knowledge", { effect: "depth" });
               },
               stageEmployeeInput: (payload) => {
                 autoEmployeeSynced.current = false;
@@ -3569,19 +3633,18 @@ export function PersonalAssistantProvider({
             <header className="workspace-inline-chat-header">
               <span className="assistant-panel-heading">
                 <SidebarAssistant compact />
-                <span>小序</span>
+                <span>小序对话</span>
               </span>
-              <div>
+              <div className="workspace-inline-chat-actions">
                 {panelMenu}
                 <Button
                   type="text"
                   className="ant-drawer-close"
                   aria-label="收起文字对话"
-                  title="返回工作台场景"
+                  title="返回待命屏"
                   icon={<CloseOutlined />}
                   onClick={() => {
-                    setWorkspaceChatOpen(false);
-                    setOpen(false);
+                    setStage("ambient", { effect: "depth" });
                     voice.stop();
                     speech.stop();
                   }}
@@ -3590,9 +3653,6 @@ export function PersonalAssistantProvider({
             </header>
             <div className="workspace-inline-chat-scroll assistant-chat-body ant-drawer-body">
               {chatContent}
-            </div>
-            <div className="workspace-inline-chat-footer ant-drawer-footer">
-              {sender(true)}
             </div>
           </section>,
           workspaceChatHost,

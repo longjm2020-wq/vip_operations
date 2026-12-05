@@ -32,5 +32,6 @@ export function PersonalAssistant({
     }
     hub.consumeSchedule(pending.id);
   }, [pending, schedule, onSchedule, hub, message]);
-  return hub.allowed ? hub.compose() : null;
+  // 工作台模式下主输入框由全屏剧场前景层统一承载，避免在切换场景时被遮挡或重复渲染。
+  return hub.allowed && !hub.workbench ? hub.compose() : null;
 }

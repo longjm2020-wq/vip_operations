@@ -461,6 +461,9 @@ function Workspace({ user }: { user: Row }) {
               ) : null}
             </nav>
             <div ref={setSearchHost} className="topbar-search-host" role="search" aria-label="当前页面搜索"/>
+            {personalWorkspace && (
+              <div className="topbar-stage-nav-host" aria-label="工作台场景切换" />
+            )}
             <DesktopUpdateNotice inHeader />
             <Space className="topbar-actions" size={10}>
               <ThemeToggle />

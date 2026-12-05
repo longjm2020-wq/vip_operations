@@ -1,30 +1,194 @@
-.workspace-columns {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 1px minmax(
-      0,
-      clamp(320px, var(--workspace-right-width, 42%), calc(100% - 381px))
-    );
+/* 一屏一境 · 无边框沉浸式互动剧场布局与电影级转场动效 */
+.workspace-columns.workspace-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   height: calc(100dvh - var(--workspace-topbar-height, 48px) - 8px);
   min-height: 0;
   width: 100%;
   overflow: hidden;
+  border-radius: 14px;
   background: var(--app-bg);
 }
-.workspace-columns[data-tools-open="false"] {
-  grid-template-columns: minmax(0, 1fr) 0 0;
+
+/* 顶部居中极简无框场景切换条（挂在顶栏正中） */
+.workspace-future > .ant-layout > .topbar {
+  position: relative;
 }
-.workspace-columns[data-tools-open="false"] .workspace-right {
+.topbar-stage-nav-host {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 10;
+  max-width: calc(100% - 260px);
+  pointer-events: auto;
+}
+.workspace-stage-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.workspace-stage-nav::-webkit-scrollbar {
   display: none;
 }
-.workspace-center {
+.workspace-stage-nav-item {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: color-mix(in srgb, var(--app-secondary) 86%, transparent);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 450;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.2s ease, background-color 0.2s ease;
+}
+.workspace-stage-nav-item:hover {
+  color: var(--app-text);
+  background: color-mix(in srgb, var(--app-surface) 42%, transparent);
+}
+.workspace-stage-nav-item:focus-visible {
+  outline: 1px solid var(--app-accent-border);
+  outline-offset: 1px;
+}
+.workspace-stage-nav-item.is-active {
+  color: var(--app-text);
+  font-weight: 550;
+}
+.workspace-stage-nav-item.is-active::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  width: 18px;
+  height: 2px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: var(--stage-accent, var(--app-accent, #6d83ff));
+  box-shadow: 0 0 10px var(--stage-accent, var(--app-accent, #6d83ff));
+  transition: background-color 0.45s ease, box-shadow 0.45s ease;
+}
+.workspace-stage-nav-item[data-stage-tab="employees"].is-active::after {
+  --stage-accent: #52d1c6;
+}
+.workspace-stage-nav-item[data-stage-tab="knowledge"].is-active::after {
+  --stage-accent: #a78bfa;
+}
+.workspace-stage-nav-item[data-stage-tab="browser"].is-active::after {
+  --stage-accent: #94a3b8;
+}
+.workspace-stage-nav-pulse {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #52d1c6;
+  box-shadow: 0 0 8px #52d1c6;
+  animation: stage-nav-pulse 1.8s ease-in-out infinite;
+}
+@keyframes stage-nav-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+.workspace-stage-nav-more.ant-btn {
+  color: color-mix(in srgb, var(--app-secondary) 82%, transparent);
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+}
+.workspace-stage-nav-more.is-active.ant-btn {
+  color: var(--app-accent);
+  background: color-mix(in srgb, var(--app-accent) 12%, transparent);
+}
+
+/* 动态环境光幕：随当前沉浸场景平滑切换光晕色调 */
+.workspace-stage-ambient {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0.9;
+  transition: background 0.65s ease, opacity 0.55s ease;
+  background: radial-gradient(
+    ellipse 62% 48% at 50% 24%,
+    color-mix(in srgb, #5b7cff 8%, transparent),
+    transparent 70%
+  );
+}
+.workspace-stage[data-stage="chat"] .workspace-stage-ambient {
+  background: radial-gradient(
+    ellipse 65% 50% at 50% 18%,
+    color-mix(in srgb, #4f7cff 11%, transparent),
+    transparent 72%
+  );
+}
+.workspace-stage[data-stage="employees"] .workspace-stage-ambient {
+  background: radial-gradient(
+    ellipse 68% 54% at 50% 16%,
+    color-mix(in srgb, #38bdf8 10%, transparent),
+    color-mix(in srgb, #6366f1 5%, transparent) 46%,
+    transparent 74%
+  );
+}
+.workspace-stage[data-stage="knowledge"] .workspace-stage-ambient {
+  background: radial-gradient(
+    ellipse 66% 54% at 50% 28%,
+    color-mix(in srgb, #9366ff 12%, transparent),
+    transparent 74%
+  );
+}
+.workspace-stage[data-stage="browser"] .workspace-stage-ambient {
+  opacity: 0.25;
+}
+
+.workspace-center.workspace-stage-shell {
+  position: relative;
+  z-index: 2;
+  flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
   container-type: inline-size;
   container-name: workspace-center;
 }
-.workspace-center > .personal-workspace[data-world-mode] {
+
+/* 底层三维数字雨待命舞台：切入其他沉浸屏时柔和景深后退并降暗，绝不突兀黑闪 */
+.workspace-stage-backdrop-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.45s ease,
+    filter 0.45s ease;
+  will-change: transform, opacity;
+}
+.workspace-stage-backdrop-layer[data-dimmed="true"] {
+  opacity: 0.24;
+  transform: scale(1.03);
+  filter: blur(2px);
+  pointer-events: none;
+}
+.workspace-stage[data-stage="browser"] .workspace-stage-backdrop-layer {
+  opacity: 0;
+}
+.workspace-stage-backdrop-layer > .personal-workspace[data-world-mode] {
   width: 100%;
   max-width: none;
   height: 100%;
@@ -32,94 +196,182 @@
   margin: 0;
   box-sizing: border-box;
 }
-.workspace-column-resizer {
-  position: relative;
-  z-index: 120;
-  cursor: col-resize;
-  touch-action: none;
-  outline: none;
-}
-/* 透明扩展 9px 拖拽热区，保持视觉 1px 极细线的同时兼顾易于拖动手感。 */
-.workspace-column-resizer::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -4px;
-  width: 9px;
-}
-.workspace-column-resizer::after {
-  content: "";
+
+/* A + B 融合电影级前景舞台层 */
+.workspace-stage-layer {
   position: absolute;
   inset: 0;
-  width: 1px;
-  background: color-mix(in srgb, var(--app-accent) 10%, var(--app-shell-border));
-  transition: background-color 0.16s ease;
-}
-.workspace-column-resizer:hover::after,
-.workspace-column-resizer:focus-visible::after,
-.workspace-column-resizer[data-dragging="true"]::after {
-  background: var(--app-accent);
-}
-.workspace-columns[data-tools-open="false"] .workspace-column-resizer {
-  visibility: hidden;
-}
-.workspace-right {
+  z-index: 20;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  border-left: 0;
-  background: var(--app-bg);
+  pointer-events: none;
 }
-.workspace-inline-chat-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-width: 0;
+.workspace-stage-layer[data-active="true"] {
+  pointer-events: auto;
 }
-.workspace-tools-rail {
+.workspace-stage-layer[data-active="true"].is-entering {
+  animation: workspace-stage-depth-in 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.workspace-stage-layer[data-active="true"][data-effect="ripple"].is-entering {
+  animation: workspace-stage-beam-in 0.56s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* A：电影景深推拉淡入 */
+@keyframes workspace-stage-depth-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.968) translateY(10px);
+    filter: blur(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    filter: blur(0);
+  }
+}
+
+/* B：AI 员工派单 / 开工光幕显影 */
+@keyframes workspace-stage-beam-in {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.985);
+    clip-path: inset(18% 0 0 0 round 16px);
+    filter: blur(8px);
+  }
+  55% {
+    opacity: 1;
+    filter: blur(1px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+    clip-path: inset(0 0 0 0 round 0);
+    filter: blur(0);
+  }
+}
+
+/* B：从底部主输入框向上席卷全屏的能量光幕涟漪 */
+.workspace-stage-ripple {
   position: absolute;
-  top: 48px;
-  right: 10px;
-  z-index: 35;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--app-bg) 80%, transparent);
-  backdrop-filter: blur(8px);
+  inset: 0;
+  z-index: 45;
+  pointer-events: none;
+  overflow: hidden;
 }
-.workspace-tools-rail .ant-btn {
-  flex-shrink: 0;
+.workspace-stage-ripple::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 26px;
+  width: 140px;
+  height: 140px;
+  border-radius: 50%;
+  transform: translate(-50%, 50%) scale(0.2);
+  background: radial-gradient(
+    circle,
+    rgba(82, 209, 198, 0.34) 0%,
+    rgba(109, 131, 255, 0.22) 38%,
+    transparent 70%
+  );
+  box-shadow: 0 0 40px 8px rgba(82, 209, 198, 0.28);
+  animation: workspace-ripple-wave 0.72s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
-.workspace-tools-rail [aria-pressed="true"] {
-  color: var(--app-accent);
-  background: var(--app-surface);
+.workspace-stage-ripple::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 42%;
+  background: linear-gradient(
+    to top,
+    rgba(82, 209, 198, 0.16),
+    rgba(109, 131, 255, 0.08) 45%,
+    transparent
+  );
+  animation: workspace-beam-sweep 0.68s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+@keyframes workspace-ripple-wave {
+  0% {
+    opacity: 0.95;
+    transform: translate(-50%, 50%) scale(0.25);
+  }
+  65% {
+    opacity: 0.55;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, 50%) scale(16);
+  }
+}
+@keyframes workspace-beam-sweep {
+  0% {
+    opacity: 0.9;
+    transform: translateY(35%);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-145%);
+  }
+}
+
 .workspace-columns [hidden] {
   display: none !important;
 }
-.workspace-tools-host,
+
+/* 无边框全屏对话境 */
+.workspace-inline-chat {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: color-mix(in srgb, var(--app-bg) 74%, transparent);
+  backdrop-filter: blur(10px);
+}
+.workspace-inline-chat-header {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: min(860px, 100%);
+  margin: 0 auto;
+  padding: 12px 24px 4px;
+  box-sizing: border-box;
+  border: 0;
+}
+.workspace-inline-chat-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.workspace-inline-chat-scroll {
+  flex: 1;
+  min-height: 0;
+  width: min(860px, 100%);
+  margin: 0 auto;
+  padding: 14px 24px 104px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+
+/* 全屏沉浸工具面板（去边框化 + 舒适阅读留白） */
 .workspace-tool-panels {
   flex: 1;
   min-height: 0;
   min-width: 0;
-}
-.workspace-tools-host {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.workspace-tool-panels {
   overflow: auto;
-  padding: 16px;
+  padding: 18px 28px 32px;
   box-sizing: border-box;
   overflow-wrap: anywhere;
   scrollbar-width: thin;
+  background: color-mix(in srgb, var(--app-bg) 78%, transparent);
+  backdrop-filter: blur(10px);
 }
 .workspace-tool-panels > * {
   min-width: 0;
@@ -128,6 +380,30 @@
 .workspace-tool-panels[data-tool="browser"] {
   padding: 0;
   overflow: hidden;
+  background: var(--app-bg);
+  backdrop-filter: none;
+}
+.workspace-tool-panels[data-tool="employees"] {
+  padding: 0;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--app-bg) 76%, transparent);
+}
+.workspace-tool-panels[data-tool="employees"] .employee-panel {
+  width: min(980px, 100%);
+  margin: 0 auto;
+  padding: 12px 24px 0;
+}
+.workspace-tool-panels[data-tool="employees"] .employee-panel-surface {
+  padding-bottom: 84px;
+}
+.workspace-tool-panels[data-tool="knowledge"] {
+  padding: 16px 28px;
+}
+.workspace-tool-panels[data-tool="desktop"] > *,
+.workspace-tool-panels[data-tool="tasks"] > *,
+.workspace-tool-panels[data-tool="settings"] > * {
+  width: min(920px, 100%);
+  margin-inline: auto;
 }
 .workspace-tool-panels .assistant-browser-panel {
   height: 100%;
@@ -135,59 +411,27 @@
 .workspace-tool-panels .assistant-desktop-panel {
   max-width: 100%;
 }
-.workspace-chat-host {
+
+/* 唯一前景底部主输入框悬浮槽（在待命 / 对话 / AI 员工三屏保持纹丝不动） */
+.workspace-stage-composer-dock {
   position: absolute;
-  inset: 0;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  z-index: 60;
+  width: min(740px, calc(100% - 48px));
   pointer-events: none;
-  z-index: 30;
+  transition: opacity 0.25s ease, transform 0.25s ease;
 }
-.workspace-chat-host:not(:empty) {
+.workspace-stage-composer-dock > .assistant-compose {
+  margin-top: 0;
   pointer-events: auto;
 }
-.workspace-inline-chat {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  min-height: 0;
-  border-radius: 14px;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--app-bg) 92%, transparent);
-}
-.workspace-inline-chat-header {
-  flex-shrink: 0;
-  padding: 6px 14px;
-}
-.workspace-inline-chat-header > div {
-  display: flex;
-}
-.workspace-inline-chat-scroll {
-  flex: 1;
-  min-height: 0;
-  padding: 18px;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scrollbar-width: thin;
-}
-.workspace-inline-chat-footer {
-  flex-shrink: 0;
-  max-height: 45%;
-  overflow-y: auto;
-  padding: 12px 16px;
-}
-.workspace-inline-chat-footer .assistant-compose {
-  margin-top: 0;
-}
-body:has(.workspace-columns[data-chat-open="true"])
-  .workspace-companion-host
-  .sidebar-assistant {
-  visibility: hidden;
+.workspace-stage-composer-dock > .assistant-compose[data-suppressed="true"] {
   pointer-events: none;
 }
-.workspace-columns .assistant-browser-start {
-  padding-inline: 0;
-}
-/* 个人工作台统一采用无底线通栏顶栏 + 底部/两侧等距 8px 外壳留白，双栏画布对称圆角融为整体。 */
+
+/* 个人工作台无底线通栏顶栏 + 极简外围留白 */
 .workspace-future:has(.workspace-columns) > .ant-layout > .topbar {
   border-bottom-color: transparent;
   padding-right: 14px;
@@ -198,201 +442,27 @@ body:has(.workspace-columns[data-chat-open="true"])
   padding: 0 8px 8px;
   background: var(--app-bg);
 }
-/* 宽屏展开右侧工具栏时，中右两栏无间隙拼接为一个统一的大圆角整体画布，中间以 1px 极细竖线分割。 */
-@media (min-width: 1051px) {
-  .workspace-future
-    > .ant-layout[data-workspace-right-docked="true"]
-    .workspace-center
-    > .personal-workspace[data-world-mode]::after {
-    border-radius: 14px 0 0 14px;
-    border-right: 0;
-  }
-  .workspace-future
-    > .ant-layout[data-workspace-right-docked="true"]
-    .workspace-center
-    .workspace-image-reveal,
-  .workspace-future
-    > .ant-layout[data-workspace-right-docked="true"]
-    .workspace-center
-    .workspace-inline-chat {
-    border-radius: 14px 0 0 14px;
-  }
-  .workspace-future
-    > .ant-layout[data-workspace-right-docked="true"]
-    .workspace-right
-    .workspace-tool-panels:not([data-tool="browser"]):not([data-tool="employees"]) {
-    border: 1px solid
-      color-mix(in srgb, var(--app-accent) 10%, var(--app-shell-border));
-    border-left: 0;
-    border-radius: 0 14px 14px 0;
-    background: color-mix(in srgb, var(--app-surface) 35%, var(--app-bg));
-  }
 
-  /* 仅当右栏工具（本地浏览器 / AI 员工）占用顶部 48px 通栏时，收缩顶栏宽度并将右栏标题/标签栏提升至顶部通栏。 */
-  .workspace-future > .ant-layout[data-workspace-right-header="true"] > .topbar {
-    width: calc(100% - var(--workspace-topbar-right-inset, 0px));
-    padding-right: 12px;
-    box-sizing: border-box;
-  }
-  .workspace-future > .ant-layout[data-workspace-right-header="true"] > .content {
-    overflow: visible;
-  }
-  .workspace-future
-    > .ant-layout[data-workspace-right-header="true"]
-    .workspace-columns[data-tools-open="true"] {
-    overflow: visible;
-  }
-  .workspace-future
-    > .ant-layout[data-workspace-right-header="true"]
-    .workspace-columns[data-tools-open="true"]
-    > .workspace-right {
-    margin-top: calc(-1 * var(--workspace-topbar-height, 48px));
-    height: calc(100% + var(--workspace-topbar-height, 48px));
-    position: relative;
-    z-index: 110;
-  }
-  .workspace-future
-    > .ant-layout[data-workspace-right-header="true"]
-    .workspace-right
-    .assistant-browser-tabbar {
-    height: var(--workspace-topbar-height, 48px);
-    min-height: var(--workspace-topbar-height, 48px);
-    padding: 0 6px;
-    border-bottom: 0;
-    box-sizing: border-box;
-    background: var(--app-bg);
-  }
-  .workspace-future
-    > .ant-layout[data-workspace-right-header="true"]
-    .workspace-right
-    .assistant-browser-surface,
-  .workspace-future
-    > .ant-layout[data-workspace-right-header="true"]
-    .workspace-right
-    .assistant-browser-embedded-host {
-    border: 1px solid
-      color-mix(in srgb, var(--app-accent) 10%, var(--app-shell-border));
-    border-left: 0;
-    border-radius: 0 14px 14px 0;
-    overflow: hidden;
-  }
-  .workspace-future
-    > .ant-layout[data-workspace-right-header="true"]
-    .workspace-right
-    .employee-panel {
-    padding: 0;
-    gap: 0;
-  }
-  .workspace-future
-    > .ant-layout[data-workspace-right-header="true"]
-    .workspace-right
-    .employee-panel-heading {
-    height: var(--workspace-topbar-height, 48px);
-    min-height: var(--workspace-topbar-height, 48px);
-    padding: 0 8px 0 12px;
-    box-sizing: border-box;
-    background: var(--app-bg);
-  }
-  .workspace-future
-    > .ant-layout[data-workspace-right-header="true"]
-    .workspace-right
-    .employee-panel-surface {
-    padding: 14px 16px 16px;
-    border: 1px solid
-      color-mix(in srgb, var(--app-accent) 10%, var(--app-shell-border));
-    border-left: 0;
-    border-radius: 0 14px 14px 0;
-    background: color-mix(in srgb, var(--app-surface) 35%, var(--app-bg));
-  }
+body:has(.workspace-columns[data-chat-open="true"])
+  .workspace-companion-host
+  .sidebar-assistant {
+  visibility: hidden;
+  pointer-events: none;
 }
-@container workspace-center (max-width: 850px) {
-  .personal-workspace[data-world-mode] {
-    padding: 12px;
-  }
-  .workspace-center .workspace-world-controls {
-    flex-wrap: wrap;
-    max-width: 100%;
-  }
-  .personal-workspace[data-world-mode] .personal-welcome {
-    flex-wrap: wrap;
-  }
-  .workspace-center .personal-welcome:has(> .workspace-team-shelf) {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-  }
-  .workspace-center .workspace-team-shelf {
-    position: relative;
-  }
-  /* In stacked layouts, keep room for the docked robot above the composer without
-     artificially clipping the cards on tall desktop split views. */
-  .workspace-center .personal-welcome:has(.workspace-kgraph--compact) {
-    max-height: max(50%, calc(100% - 200px));
-    flex-wrap: nowrap;
-  }
-  .workspace-center .workspace-team-shelf:has(.workspace-kgraph--compact) {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
-  .workspace-center .workspace-team-shelf:has(.workspace-kgraph--compact) .workspace-world-controls {
-    flex: none;
-  }
-  .workspace-center .workspace-shelf-cards:has(.workspace-kgraph--compact) {
-    min-height: 0;
-  }
-  .workspace-center .workspace-team-shelf .workspace-world-controls {
-    flex-wrap: wrap;
-  }
-  .workspace-center .personal-workspace .workspace-voice-slot {
-    position: relative;
-    width: 100%;
-    left: auto;
-    top: auto;
-    transform: none;
-    min-height: 24px;
-  }
-  .workspace-center
-    .personal-welcome:has(> .workspace-team-shelf)
-    .workspace-voice-slot {
-    width: min(344px, calc(100% - 40px));
-    min-width: 0;
-    flex: 0 0 auto;
-  }
+.workspace-columns .assistant-browser-start {
+  padding-inline: 0;
 }
-@media (max-width: 1050px) {
-  .workspace-columns {
-    grid-template-columns: minmax(0, 1fr);
+
+@media (max-width: 900px) {
+  .topbar-stage-nav-host {
+    max-width: calc(100% - 160px);
   }
-  .workspace-center {
-    grid-column: 1;
-    grid-row: 1;
+  .workspace-stage-nav-item {
+    padding: 0 8px;
+    font-size: 12px;
   }
-  .workspace-column-resizer {
-    display: none;
-  }
-  .workspace-right {
-    grid-column: 2;
-    grid-row: 1;
-  }
-  .workspace-columns[data-tools-open="true"] .workspace-center,
-  .workspace-columns[data-tools-open="true"] .workspace-center *,
-  body:has(.workspace-columns[data-tools-open="true"])
-    .workspace-companion-host,
-  body:has(.workspace-columns[data-tools-open="true"])
-    .workspace-companion-host
-    *,
-  body:has(.workspace-columns[data-tools-open="true"])
-    .personal-workspace-panel,
-  body:has(.workspace-columns[data-tools-open="true"])
-    .workspace-branch-panel-link {
-    visibility: hidden !important;
-    pointer-events: none !important;
-  }
-  .workspace-columns[data-tools-open="true"] .workspace-right {
-    grid-column: 1 / -1;
-  }
-  .workspace-columns[data-tools-open="false"] {
-    grid-template-columns: minmax(0, 1fr);
+  .workspace-stage-composer-dock {
+    width: calc(100% - 24px);
+    bottom: 14px;
   }
 }

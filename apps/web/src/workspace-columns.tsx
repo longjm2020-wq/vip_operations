@@ -1,34 +1,38 @@
 import {
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 import { Button, Dropdown } from "antd";
-import {
-  DesktopOutlined,
-  EllipsisOutlined,
-  GlobalOutlined,
-  LeftOutlined,
-  TeamOutlined,
-} from "@ant-design/icons";
+import { EllipsisOutlined } from "@ant-design/icons";
 import {
   assistantToolGroup,
   useAssistantHub,
   workspaceMoreTools,
   type AssistantToolSection,
+  type WorkspaceStage,
 } from "./assistant-hub-context";
-import { useUser } from "./shared";
 import "./workspace-columns.css";
+
+const PRIMARY_STAGES: { key: WorkspaceStage; label: string }[] = [
+  { key: "ambient", label: "待命" },
+  { key: "chat", label: "对话" },
+  { key: "employees", label: "AI 员工" },
+  { key: "knowledge", label: "知识库" },
+  { key: "browser", label: "浏览器" },
+];
 
 export function WorkspaceColumns({ children }: { children: ReactNode }) {
   const hub = useAssistantHub();
-  const user = useUser();
   const dock = hub.workbench;
   const container = useRef<HTMLDivElement>(null);
-  const dragging = useRef(false);
-  const [resizing, setResizing] = useState(false);
+  const chatLayerRef = useRef<HTMLDivElement | null>(null);
+  const toolsLayerRef = useRef<HTMLDivElement | null>(null);
+  const [navHost, setNavHost] = useState<HTMLElement | null>(null);
+
   useLayoutEffect(() => {
     const center = container.current?.querySelector(".workspace-center");
     if (!center) return;
@@ -38,208 +42,183 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
     resize.observe(center);
     return () => resize.disconnect();
   }, [!!dock]);
-  const toolsOpen = Boolean(dock?.toolsOpen);
-  const activeTool = dock?.tool;
-  const rightUsesTopbar =
-    toolsOpen && (activeTool === "browser" || activeTool === "employees");
-  const [width, setWidth] = useState(() => {
-    try {
-      const value = Number(
-        localStorage.getItem(`xuti-workspace-right-width:${user.id}`),
-      );
-      return value >= 26 && value <= 64 ? value : 42;
-    } catch {
-      return 42;
-    }
-  });
-  /** 宽屏展开右侧工具栏时拼合为统一大圆角画布；仅当右栏（浏览器/AI 员工）占用顶部 48px 通栏时收缩顶栏使头像停靠在中栏右端，否则顶栏保持全宽使头像靠最右侧。 */
+
+  /** 将顶部居中极简场景切换条挂载至顶栏中央插槽（含首帧兜底重试）。 */
   useLayoutEffect(() => {
-    const el = container.current;
-    const layout = el?.closest<HTMLElement>(".workspace-future > .ant-layout");
-    if (!layout) return;
-
-    const clearTopbarDock = () => {
-      delete layout.dataset.workspaceRightDocked;
-      delete layout.dataset.workspaceRightHeader;
-      layout.style.removeProperty("--workspace-topbar-right-inset");
-    };
-
-    const syncTopbarDock = () => {
-      const wide = typeof window !== "undefined" && window.innerWidth > 1050;
-      const rightEl = el?.querySelector<HTMLElement>(".workspace-right");
-      const resizerEl = el?.querySelector<HTMLElement>(
-        ".workspace-column-resizer",
-      );
-      if (!toolsOpen || !wide || !rightEl || !resizerEl) {
-        clearTopbarDock();
-        return;
-      }
-      layout.dataset.workspaceRightDocked = "true";
-      if (!rightUsesTopbar) {
-        delete layout.dataset.workspaceRightHeader;
-        layout.style.removeProperty("--workspace-topbar-right-inset");
-        return;
-      }
-      const layoutRect = layout.getBoundingClientRect();
-      const resizerRect = resizerEl.getBoundingClientRect();
-      const inset = Math.max(
-        0,
-        Math.round(layoutRect.right - resizerRect.left),
-      );
-      if (inset <= 0) {
-        delete layout.dataset.workspaceRightHeader;
-        layout.style.removeProperty("--workspace-topbar-right-inset");
-        return;
-      }
-      layout.dataset.workspaceRightHeader = "true";
-      layout.style.setProperty("--workspace-topbar-right-inset", `${inset}px`);
-    };
-
-    syncTopbarDock();
-    const observer = new ResizeObserver(syncTopbarDock);
-    if (el) observer.observe(el);
-    const rightEl = el?.querySelector<HTMLElement>(".workspace-right");
-    if (rightEl) observer.observe(rightEl);
-    window.addEventListener("resize", syncTopbarDock);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", syncTopbarDock);
-      clearTopbarDock();
-    };
-  }, [toolsOpen, rightUsesTopbar, width]);
-  const resize = (value: number) => {
-    const total = container.current?.clientWidth || 1200;
-    const min = Math.min(42, Math.max(26, (320 / total) * 100));
-    const max = Math.max(min, Math.min(64, ((total - 380) / total) * 100));
-    const next = Math.max(min, Math.min(max, value));
-    setWidth(next);
-    try {
-      localStorage.setItem(
-        `xuti-workspace-right-width:${user.id}`,
-        String(next),
-      );
-    } catch {
-      /* Retain the in-page width. */
+    if (!dock) {
+      setNavHost(null);
+      return;
     }
-  };
+    const host = document.querySelector<HTMLElement>(".topbar-stage-nav-host");
+    if (host) {
+      setNavHost(host);
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      setNavHost(document.querySelector<HTMLElement>(".topbar-stage-nav-host"));
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [!!dock]);
+
+  const activeStage: WorkspaceStage = dock?.activeStage ?? "ambient";
+  const stageEffect = dock?.stageTransitionEffect ?? "depth";
+  const stageSeq = dock?.stageTransitionSeq ?? 0;
+
+  /** 在不销毁重建 Portal 宿主的前提下，为每次真实切屏重播景深/光幕进场动画。 */
+  useLayoutEffect(() => {
+    if (!dock || activeStage === "ambient") return;
+    const target =
+      activeStage === "chat" ? chatLayerRef.current : toolsLayerRef.current;
+    if (!target) return;
+    target.classList.remove("is-entering");
+    void target.offsetWidth;
+    target.classList.add("is-entering");
+  }, [dock, activeStage, stageSeq]);
+
+  /** 未聚焦输入控件且无弹窗时，按 Esc 柔和退回纯净待命屏。 */
+  useEffect(() => {
+    if (!dock || activeStage === "ambient") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (
+        activeEl &&
+        (activeEl.tagName === "INPUT" ||
+          activeEl.tagName === "TEXTAREA" ||
+          activeEl.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        document.querySelector(
+          ".ant-modal-wrap:not([style*='display: none']), .ant-drawer-open, .ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden)",
+        )
+      ) {
+        return;
+      }
+      dock.setStage("ambient", { effect: "depth" });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dock, activeStage]);
+
   if (!dock) return children;
+
+  const groupedActive =
+    activeStage === "ambient" || activeStage === "chat"
+      ? activeStage
+      : assistantToolGroup(activeStage);
+  const moreActive =
+    groupedActive === "desktop" ||
+    groupedActive === "tasks" ||
+    groupedActive === "settings" ||
+    groupedActive === "artifact";
+
   const moreMenu = {
-    items: workspaceMoreTools,
-    selectedKeys: [assistantToolGroup(dock.tool)],
+    items: [
+      { key: "desktop", label: "我的电脑" },
+      ...workspaceMoreTools.filter((item) => item.key !== "knowledge"),
+    ],
+    selectedKeys: [groupedActive],
     onClick: ({ key }: { key: string }) =>
-      dock.selectTool(key as AssistantToolSection),
+      dock.setStage(key as AssistantToolSection, { effect: "depth" }),
   };
+
+  const stageNav = (
+    <nav
+      className="workspace-stage-nav"
+      aria-label="工作台沉浸场景切换"
+      role="tablist"
+    >
+      {PRIMARY_STAGES.map((item) => {
+        const selected = groupedActive === item.key;
+        const showPulse = item.key === "employees" && dock.hasRunningEmployees;
+        return (
+          <button
+            key={item.key}
+            type="button"
+            role="tab"
+            aria-selected={selected}
+            className={`workspace-stage-nav-item${selected ? " is-active" : ""}`}
+            data-stage-tab={item.key}
+            onClick={() => dock.setStage(item.key, { effect: "depth" })}
+          >
+            <span>{item.label}</span>
+            {showPulse && (
+              <i
+                className="workspace-stage-nav-pulse"
+                aria-label="有 AI 员工正在执行任务"
+              />
+            )}
+          </button>
+        );
+      })}
+      <Dropdown trigger={["click"]} menu={moreMenu}>
+        <Button
+          type="text"
+          size="small"
+          className={`workspace-stage-nav-more${moreActive ? " is-active" : ""}`}
+          icon={<EllipsisOutlined />}
+          aria-label="更多工作台场景"
+          title="我的电脑 · 任务与文件 · 助理设置"
+        />
+      </Dropdown>
+    </nav>
+  );
+
   return (
     <div
       ref={container}
-      className="workspace-columns"
+      className="workspace-columns workspace-stage"
+      data-stage={activeStage}
       data-tools-open={dock.toolsOpen}
       data-chat-open={dock.chatOpen}
-      style={{ "--workspace-right-width": `${width}%` } as CSSProperties}
+      data-transition-effect={stageEffect}
     >
-      <section className="workspace-center" aria-label="工作台中栏">
-        {children}
-        <div className="workspace-chat-host" ref={dock.registerChat} />
-        <nav className="workspace-tools-rail" aria-label="工作台工具入口">
-          {!dock.toolsOpen && (
-            <Button
-              type="text"
-              icon={<LeftOutlined />}
-              aria-label="展开右侧工具栏"
-              title="展开右侧工具栏"
-              onClick={() => dock.setToolsOpen(true)}
-            />
-          )}
-          <Button
-            type="text"
-            icon={<TeamOutlined />}
-            aria-label="展开 AI 员工"
-            title="AI 员工"
-            aria-pressed={dock.toolsOpen && dock.tool === "employees"}
-            onClick={() => dock.openEmployee()}
-          />
-          <Button
-            type="text"
-            icon={<GlobalOutlined />}
-            aria-label="展开本地浏览器"
-            title="本地浏览器"
-            aria-pressed={dock.toolsOpen && dock.tool === "browser"}
-            onClick={() => dock.selectTool("browser")}
-          />
-          <Button
-            type="text"
-            icon={<DesktopOutlined />}
-            aria-label="展开我的电脑"
-            title="我的电脑"
-            aria-pressed={dock.toolsOpen && dock.tool === "desktop"}
-            onClick={() => dock.selectTool("desktop")}
-          />
-          <Dropdown trigger={["click"]} menu={moreMenu}>
-            <Button
-              type="text"
-              icon={<EllipsisOutlined />}
-              aria-label="更多工作台工具"
-              title="更多工具"
-            />
-          </Dropdown>
-        </nav>
-      </section>
-      <div
-        className="workspace-column-resizer"
-        data-dragging={resizing ? "true" : undefined}
-        role="separator"
-        aria-label="调整中栏与右栏宽度"
-        aria-orientation="vertical"
-        aria-valuenow={Math.round(width)}
-        aria-valuemin={26}
-        aria-valuemax={64}
-        tabIndex={dock.toolsOpen ? 0 : -1}
-        onPointerDown={(event) => {
-          if (event.button !== 0) return;
-          dragging.current = true;
-          setResizing(true);
-          event.currentTarget.setPointerCapture(event.pointerId);
-          event.preventDefault();
-        }}
-        onPointerMove={(event) => {
-          if (!dragging.current || !container.current) return;
-          const rect = container.current.getBoundingClientRect();
-          resize(((rect.right - event.clientX) / rect.width) * 100);
-        }}
-        onPointerUp={(event) => {
-          dragging.current = false;
-          setResizing(false);
-          if (event.currentTarget.hasPointerCapture(event.pointerId))
-            event.currentTarget.releasePointerCapture(event.pointerId);
-        }}
-        onPointerCancel={() => {
-          dragging.current = false;
-          setResizing(false);
-        }}
-        onLostPointerCapture={() => {
-          dragging.current = false;
-          setResizing(false);
-        }}
-        onKeyDown={(event) => {
-          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
-            return;
-          event.preventDefault();
-          resize(
-            event.key === "Home"
-              ? 26
-              : event.key === "End"
-                ? 64
-                : width + (event.key === "ArrowLeft" ? 2 : -2),
-          );
-        }}
-      />
-      <aside className="workspace-right" aria-label="右侧工具栏">
+      {navHost && createPortal(stageNav, navHost)}
+      <div className="workspace-stage-ambient" aria-hidden="true" />
+      <section className="workspace-center workspace-stage-shell" aria-label="工作台沉浸舞台">
         <div
-          ref={dock.registerTools}
-          className="workspace-tools-host"
+          className="workspace-stage-backdrop-layer"
+          data-dimmed={activeStage !== "ambient" ? "true" : undefined}
+        >
+          {children}
+        </div>
+        <div
+          className="workspace-chat-host workspace-stage-layer"
+          data-active={dock.chatOpen ? "true" : undefined}
+          data-effect={stageEffect}
+          ref={(node) => {
+            chatLayerRef.current = node;
+            dock.registerChat(node);
+          }}
+        />
+        <div
+          className="workspace-tools-host workspace-stage-layer"
+          data-active={dock.toolsOpen ? "true" : undefined}
+          data-effect={stageEffect}
+          ref={(node) => {
+            toolsLayerRef.current = node;
+            dock.registerTools(node);
+          }}
           hidden={!dock.toolsOpen}
         />
-      </aside>
+        {stageEffect === "ripple" && stageSeq > 0 && (
+          <div
+            key={`ripple-${stageSeq}`}
+            className="workspace-stage-ripple"
+            aria-hidden="true"
+          />
+        )}
+        {hub.allowed && (
+          <div
+            className="workspace-stage-composer-dock"
+            data-stage={activeStage}
+          >
+            {hub.compose()}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

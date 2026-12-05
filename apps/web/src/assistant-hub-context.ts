@@ -19,6 +19,8 @@ export type AssistantSection =
   | "knowledge"
   | "settings";
 export type AssistantToolSection = Exclude<AssistantSection, "chat">;
+export type WorkspaceStage = "ambient" | "chat" | AssistantToolSection;
+export type WorkspaceStageTransitionEffect = "depth" | "ripple";
 
 export const workspaceMoreTools = [
   { key: "knowledge", label: "公司知识库" },
@@ -67,6 +69,18 @@ export type AssistantHubState = {
     toolsOpen: boolean;
     chatOpen: boolean;
     tool: AssistantToolSection;
+    /** 当前整屏沉浸剧场激活的场景（待命 / 对话 / AI 员工 / 知识库 / 浏览器等）。 */
+    activeStage: WorkspaceStage;
+    /** 每次切换场景递增的序号与转场特效类型（depth：电影景深推拉；ripple：派单光幕涟漪）。 */
+    stageTransitionSeq: number;
+    stageTransitionEffect: WorkspaceStageTransitionEffect;
+    /** 是否有 AI 员工正在运行或排队任务（用于顶栏呼吸光点提示）。 */
+    hasRunningEmployees: boolean;
+    /** 切换整屏沉浸场景，支持指定景深推拉或光幕涟漪转场。 */
+    setStage: (
+      stage: WorkspaceStage,
+      options?: { effect?: WorkspaceStageTransitionEffect },
+    ) => void;
     setToolsOpen: (open: boolean) => void;
     selectTool: (tool: AssistantToolSection) => void;
     openEmployee: (id?: string) => void;
