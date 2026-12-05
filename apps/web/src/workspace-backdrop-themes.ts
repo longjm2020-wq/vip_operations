@@ -1,6 +1,6 @@
-/** 待命页航天/时尚暗调底图主题配置与本地持久化同步工具。 */
+/** 待命页科幻暗调底图主题配置与本地持久化同步工具。 */
 
-export type WorkspaceBackdropThemeId = "space" | "silk" | "orbit" | "atelier";
+export type WorkspaceBackdropThemeId = "space" | "monolith" | "lattice" | "horizon";
 
 export type WorkspaceBackdropTheme = {
   id: WorkspaceBackdropThemeId;
@@ -21,7 +21,7 @@ export const WORKSPACE_BACKDROP_STORAGE_KEY = "xuti.workspace.backdrop.v1";
 export const WORKSPACE_BACKDROP_EVENT = "xuti:workspace-backdrop-change";
 export const DEFAULT_WORKSPACE_BACKDROP_ID: WorkspaceBackdropThemeId = "space";
 
-/** 全部可选待命底图主题（含原宇航员与 3 套定制暗调方案）。 */
+/** 全部可选待命底图主题（保留经典宇航员，新增 3 套未来科技与神秘感方案）。 */
 export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = [
   {
     id: "space",
@@ -32,28 +32,28 @@ export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = 
     ambientAlpha: 0.038,
   },
   {
-    id: "silk",
-    label: "暗夜丝绸",
-    description: "暗银缎面光波与经纬秩序",
-    src: "/brand/workspace-silk-reveal.jpg",
+    id: "monolith",
+    label: "黑曜石方尖碑",
+    description: "暗雾悬浮巨碑与冷蓝裂隙光束",
+    src: "/brand/workspace-monolith-reveal.jpg",
     fit: "cover",
     ambientAlpha: 0.068,
   },
   {
-    id: "orbit",
-    label: "深空星轨",
-    description: "极简行星弧线与微尘星环",
-    src: "/brand/workspace-orbit-reveal.jpg",
+    id: "lattice",
+    label: "量子神经织网",
+    description: "深渊青蓝光丝与量子微粒脉络",
+    src: "/brand/workspace-lattice-reveal.jpg",
     fit: "cover",
-    ambientAlpha: 0.075,
+    ambientAlpha: 0.052,
   },
   {
-    id: "atelier",
-    label: "立裁扫描",
-    description: "暗调人台廓形与激光结构线",
-    src: "/brand/workspace-atelier-reveal.jpg",
+    id: "horizon",
+    label: "事件视界",
+    description: "银蓝黑洞吸积盘与引力透镜光环",
+    src: "/brand/workspace-horizon-reveal.jpg",
     fit: "cover",
-    ambientAlpha: 0.085,
+    ambientAlpha: 0.048,
   },
 ];
 
