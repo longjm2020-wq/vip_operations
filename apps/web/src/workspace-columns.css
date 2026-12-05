@@ -155,10 +155,14 @@
   opacity: 0.68;
   pointer-events: none;
 }
-.workspace-stage-backdrop-layer[data-hide-voice="true"] .personal-welcome {
+.workspace-stage-backdrop-layer[data-hide-voice="true"] .personal-welcome,
+.workspace-stage-backdrop-layer[data-hide-voice="true"] .workspace-hologram {
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity 0.28s ease;
+  transition:
+    opacity 0.24s ease,
+    visibility 0.24s ease;
 }
 .workspace-stage-backdrop-layer > .personal-workspace[data-world-mode] {
   width: 100%;

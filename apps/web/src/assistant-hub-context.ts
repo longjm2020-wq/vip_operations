@@ -78,6 +78,8 @@ export type AssistantHubState = {
     hasRunningEmployees: boolean;
     /** 是否有独立浏览器任务正在运行（用于右侧折叠图标微光提示）。 */
     hasRunningBrowser?: boolean;
+    /** 当前工作台视图是否支持 AI 对话或下达浏览器操控指令（无对话页不显示右上角浏览器图标）。 */
+    showBrowserEdgeToggle?: boolean;
     /**
      * 切换整屏沉浸场景，支持指定景深推拉或光幕涟漪转场。
      * exclusive：显式独占切换（如顶栏切换条），会同时收起浏览器边栏或左侧对话。

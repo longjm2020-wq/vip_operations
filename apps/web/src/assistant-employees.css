@@ -575,7 +575,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 52px 0 20px;
+  padding: 0 20px;
   border-bottom: 1px solid var(--app-border);
   box-sizing: border-box;
   flex-wrap: wrap;
@@ -659,7 +659,7 @@
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 0 52px 0 20px;
+  padding: 0 20px;
   border-bottom: 1px solid var(--app-border);
   box-sizing: border-box;
 }
@@ -807,47 +807,78 @@
 .task-group-room {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
+  overflow: hidden;
 }
 .task-group-room-topbar {
-  flex-shrink: 0;
+  flex: 0 0 44px;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 52px 0 16px;
+  border-bottom: 1px solid var(--app-border);
+  box-sizing: border-box;
+}
+.task-group-room-topbar-left {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid rgba(139, 157, 205, 0.14);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.task-group-room-divider {
+  width: 1px;
+  height: 14px;
+  background: var(--app-border);
+  flex-shrink: 0;
 }
 .task-group-room-title {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
 }
 .task-group-room-title strong {
   max-width: 100%;
   font-size: 13px;
+  font-weight: 600;
   line-height: 1.35;
+  color: var(--app-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .task-group-room-title span {
   font-size: 11px;
-  color: var(--text-secondary, #939caf);
+  color: var(--app-secondary);
 }
 .task-group-room-title .ant-tag {
   margin: 0;
+  flex-shrink: 0;
 }
 .task-group-room-controls {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   flex-shrink: 0;
+}
+.task-group-room-meta {
+  flex-shrink: 0;
+  width: min(820px, calc(100% - 40px));
+  margin: 12px auto 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--app-border);
+  background: rgba(16, 18, 24, 0.86);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .task-group-member-strip {
   flex-shrink: 0;
@@ -861,19 +892,21 @@
   align-items: center;
   gap: 5px;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: 6px;
   font-size: 11px;
-  background: rgba(128, 138, 169, 0.1);
-  border: 1px solid rgba(139, 157, 205, 0.14);
+  color: var(--app-secondary);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--app-border);
 }
 .task-group-reviewer-badge {
-  color: #8acfc3;
-  font-weight: 600;
+  color: var(--app-chart-2);
+  font-weight: 500;
 }
 .task-group-call-counter {
-  margin-left: auto;
   font-size: 11px;
-  color: var(--text-secondary, #939caf);
+  color: var(--app-subtle);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .task-group-steps-strip {
   flex-shrink: 0;
@@ -881,7 +914,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  max-height: 120px;
+  max-height: 92px;
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -891,57 +924,59 @@
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 8px;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 6px;
   font-size: 11px;
   line-height: 1.4;
-  background: rgba(128, 138, 169, 0.08);
-  border: 1px solid rgba(139, 157, 205, 0.16);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--app-border);
 }
 .task-group-step-pill > span {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 .task-group-step-pill > small {
-  opacity: 0.85;
+  opacity: 0.78;
   white-space: nowrap;
 }
 .task-group-step-pill.is-done,
 .task-group-step-pill.status-DONE {
-  border-color: rgba(138, 207, 195, 0.45);
+  border-color: rgba(111, 207, 178, 0.3);
   color: #8acfc3;
 }
 .task-group-step-pill.is-running,
 .task-group-step-pill.is-reviewing,
 .task-group-step-pill.status-RUNNING,
 .task-group-step-pill.status-REVIEWING {
-  border-color: rgba(155, 170, 255, 0.55);
-  color: #9baaff;
+  border-color: var(--app-accent-border);
+  color: var(--app-accent);
 }
 .task-group-step-pill.is-rework,
 .task-group-step-pill.is-needs_user,
 .task-group-step-pill.status-REWORK,
 .task-group-step-pill.status-NEEDS_USER {
-  border-color: rgba(221, 193, 142, 0.55);
+  border-color: rgba(221, 193, 142, 0.4);
   color: #ddc18e;
 }
 .task-group-step-pill.is-failed,
 .task-group-step-pill.status-FAILED {
-  border-color: rgba(222, 165, 187, 0.55);
+  border-color: rgba(222, 165, 187, 0.4);
   color: #dea5bb;
 }
 .task-group-deliverables-drawer {
   flex-shrink: 0;
+  width: min(820px, calc(100% - 40px));
+  margin: 10px auto 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
   max-height: 220px;
   overflow-y: auto;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-radius: 10px;
-  background: rgba(128, 138, 169, 0.08);
-  border: 1px solid rgba(139, 157, 205, 0.2);
+  background: rgba(16, 18, 24, 0.92);
+  border: 1px solid var(--app-border);
 }
 .task-group-deliverables-head {
   display: flex;
@@ -955,18 +990,23 @@
   flex-direction: column;
   gap: 4px;
   padding-top: 6px;
-  border-top: 1px dashed rgba(139, 157, 205, 0.16);
+  border-top: 1px solid var(--app-border);
   font-size: 12px;
 }
 .task-group-feed {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   scrollbar-width: thin;
-  padding: 4px 2px;
+  padding: 16px max(20px, calc((100% - 820px) / 2)) 16px;
+}
+.task-group-room > .task-group-followup-bar,
+.task-group-room > .task-group-reply-box {
+  width: min(820px, calc(100% - 40px));
+  margin: 0 auto 10px;
 }
 .task-group-bubble-row {
   display: flex;
@@ -1278,37 +1318,52 @@
 }
 .workspace-stage .task-group-bubble {
   padding: 12px 15px;
-  border-radius: 16px;
-  border: 1px solid rgba(164, 184, 232, 0.11);
-  background: rgba(18, 22, 34, 0.5);
-  backdrop-filter: blur(12px);
+  border-radius: 10px;
+  border: 1px solid var(--app-border);
+  background: rgba(18, 21, 28, 0.92);
+  backdrop-filter: none;
+}
+.workspace-stage .task-group-bubble.is-user {
+  background: rgba(26, 30, 42, 0.92);
+  border-color: rgba(143, 169, 255, 0.22);
 }
 .workspace-stage .task-group-bubble.kind-step_assigned,
 .workspace-stage .task-group-bubble.kind-step_delivered {
-  border-left: 1px solid rgba(164, 184, 232, 0.16);
+  border-left: 1px solid var(--app-border);
 }
 .workspace-stage .task-group-bubble.kind-step_assigned {
-  border-color: rgba(134, 163, 255, 0.24);
+  border-color: rgba(134, 163, 255, 0.22);
 }
 .workspace-stage .task-group-bubble.kind-step_delivered,
 .workspace-stage .task-group-bubble.kind-review_passed,
 .workspace-stage .task-group-bubble.kind-group_completed {
-  border-color: rgba(82, 216, 202, 0.26);
-  background: rgba(82, 216, 202, 0.06);
+  border-color: rgba(111, 207, 178, 0.26);
+  background: rgba(18, 26, 26, 0.92);
 }
 .workspace-stage .task-group-bubble.kind-user_reply {
-  border-color: rgba(143, 169, 255, 0.28);
-  background: linear-gradient(
-    135deg,
-    rgba(88, 116, 240, 0.22) 0%,
-    rgba(54, 76, 184, 0.12) 100%
-  );
+  border-color: var(--app-accent-border);
+  background: rgba(24, 30, 48, 0.92);
+}
+.workspace-stage .task-group-bubble-files .agent-file {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  background: rgba(11, 13, 18, 0.72);
+  gap: 8px;
+}
+.workspace-stage .task-group-bubble-files .agent-file .ant-btn {
+  color: var(--app-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
+.workspace-stage .task-group-bubble-files .agent-file .ant-btn:hover {
+  color: var(--app-text);
 }
 .workspace-stage .task-group-step-pill,
 .workspace-stage .task-group-member-chip {
-  border-radius: 999px;
-  background: rgba(18, 23, 35, 0.52);
-  border-color: rgba(164, 184, 232, 0.14);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border-color: var(--app-border);
 }
 .workspace-stage .employee-task-request {
   border-radius: 18px 18px 4px 18px;

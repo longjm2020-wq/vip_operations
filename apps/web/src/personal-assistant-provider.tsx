@@ -167,9 +167,11 @@ import { useAssistantChatScroll } from "./assistant-chat-scroll";
 import {
   archiveAndStartNewThread,
   filterSavedThreads,
+  hasExplicitlyClearedThreads,
   loadSavedThreads,
   removeSavedThread,
   saveThreadsToStorage,
+  shouldSuppressResidualServerMessages,
   upsertActiveThread,
   type SavedChatThread,
 } from "./assistant-chat-threads";
@@ -257,6 +259,9 @@ export function PersonalAssistantProvider({
   const [savedThreads, setSavedThreads] = useState<SavedChatThread[]>(() =>
     loadSavedThreads(user.id),
   );
+  const [threadsExplicitlyCleared, setThreadsExplicitlyCleared] = useState<boolean>(
+    () => hasExplicitlyClearedThreads(user.id),
+  );
   const [viewingThreadId, setViewingThreadId] = useState<string | null>(null);
   const [optimisticBlankChat, setOptimisticBlankChat] = useState(false);
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
@@ -274,6 +279,7 @@ export function PersonalAssistantProvider({
     setBrowserSidebarOpen(false);
     setActiveThreadId(crypto.randomUUID());
     setSavedThreads(loadSavedThreads(user.id));
+    setThreadsExplicitlyCleared(hasExplicitlyClearedThreads(user.id));
     setViewingThreadId(null);
     setOptimisticBlankChat(false);
     setThreadSearch("");
@@ -1321,13 +1327,75 @@ export function PersonalAssistantProvider({
   const viewedThread = viewingThreadId
     ? savedThreads.find((item) => item.id === viewingThreadId)
     : undefined;
-  const messages = optimisticBlankChat
-    ? []
-    : viewedThread
-      ? viewedThread.messages
-      : serverMessages;
+  const suppressResidualServerMessages = shouldSuppressResidualServerMessages({
+    savedThreads,
+    explicitlyCleared: threadsExplicitlyCleared,
+    viewingThreadId,
+    busy: busy || sending || !!executing,
+  });
+  const messages =
+    optimisticBlankChat || suppressResidualServerMessages
+      ? []
+      : viewedThread
+        ? viewedThread.messages
+        : serverMessages;
+  // 清空服务端活跃会话（若版本落后则自动刷新一次版本号后重试，避免旧对话遗留复活）。
+  const clearServerConversation = useCallback(
+    async (versionHint?: number) => {
+      const tryClear = async (ver: number) => {
+        await api("/my-workspace/assistant/clear", "POST", { version: ver });
+      };
+      try {
+        if (typeof versionHint === "number") {
+          await tryClear(versionHint);
+        } else {
+          const latest = await q.refetch();
+          if (latest.data?.messages.length) {
+            await tryClear(latest.data.version);
+          }
+        }
+        await q.refetch();
+      } catch (cause) {
+        if ((cause as { status?: number })?.status === 409) {
+          const latest = await q.refetch();
+          if (latest.data?.messages.length) {
+            await tryClear(latest.data.version).catch(() => {});
+            await q.refetch();
+          }
+        }
+      }
+    },
+    [q],
+  );
+  const residualClearTriggered = useRef(false);
   useEffect(() => {
-    if (optimisticBlankChat || viewingThreadId || !serverMessages.length)
+    if (!suppressResidualServerMessages) {
+      residualClearTriggered.current = false;
+      return;
+    }
+    if (
+      !serverMessages.length ||
+      !data ||
+      data.state === "PENDING" ||
+      residualClearTriggered.current
+    ) {
+      return;
+    }
+    residualClearTriggered.current = true;
+    void clearServerConversation(data.version);
+  }, [
+    suppressResidualServerMessages,
+    serverMessages.length,
+    data,
+    clearServerConversation,
+  ]);
+  useEffect(() => {
+    if (
+      optimisticBlankChat ||
+      suppressResidualServerMessages ||
+      viewingThreadId ||
+      !serverMessages.length
+    )
       return;
     setSavedThreads((prev) => {
       const next = upsertActiveThread(prev, activeThreadId, serverMessages);
@@ -1339,6 +1407,7 @@ export function PersonalAssistantProvider({
     activeThreadId,
     serverMessages,
     optimisticBlankChat,
+    suppressResidualServerMessages,
     viewingThreadId,
   ]);
   const chatEmployeeTasks = useQuery({
@@ -1431,6 +1500,7 @@ export function PersonalAssistantProvider({
       return;
     if (viewingThreadId) setViewingThreadId(null);
     if (optimisticBlankChat) setOptimisticBlankChat(false);
+    if (threadsExplicitlyCleared) setThreadsExplicitlyCleared(false);
     if (
       (!draftOverride || draftOverride.mode === "local") && !agent.attachments.length &&
       user.permissions.includes("aigc.use") && user.permissions.includes("product.read") &&
@@ -3383,6 +3453,31 @@ export function PersonalAssistantProvider({
                   <path d="M13 16h14M13 21h9" />
                 </svg>
                 <h2>今天推进哪项业务</h2>
+                <p className="chat-codex-empty-sub">
+                  直接交代目标，支持查经营数据、跟进项目或 @AI 员工拉群执行
+                </p>
+                <div className="chat-codex-prompts">
+                  {[
+                    "查看今日经营分析与核心指标",
+                    "查看我参与的项目最新进度",
+                    "帮我安排明天下午 3 点的选款会",
+                    "@修图师 帮我处理最新一批商品图",
+                  ].map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      className="chat-codex-prompt-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        setText(prompt);
+                        focusWorkspaceSender();
+                      }}
+                    >
+                      <span>{prompt}</span>
+                      <ArrowRightOutlined aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
               </div>
             ) : (
               <div className="assistant-empty">
@@ -3740,6 +3835,16 @@ export function PersonalAssistantProvider({
               stageTransitionSeq,
               stageTransitionEffect,
               hasRunningEmployees,
+              showBrowserEdgeToggle:
+                activeStage === "ambient" ||
+                activeStage === "chat" ||
+                (activeStage === "employees" &&
+                  Boolean(selectedEmployee) &&
+                  selectedEmployee !== "directory" &&
+                  selectedEmployee !== "groups" &&
+                  selectedEmployee !== "board" &&
+                  selectedEmployee !== "new" &&
+                  selectedEmployee !== "knowledge"),
               setStage,
               setToolsOpen,
               selectTool: setSection,
@@ -3911,7 +4016,9 @@ export function PersonalAssistantProvider({
                   type="button"
                   className={`workspace-sublist-row${
                     !viewingThreadId &&
-                    (optimisticBlankChat || serverMessages.length === 0)
+                    (optimisticBlankChat ||
+                      suppressResidualServerMessages ||
+                      serverMessages.length === 0)
                       ? " is-active"
                       : ""
                   }`}
@@ -4003,13 +4110,36 @@ export function PersonalAssistantProvider({
                           aria-label={`删除会话 ${thread.title}`}
                           title="删除会话记录"
                           onClick={() => {
-                            setSavedThreads((prev) => {
-                              const next = removeSavedThread(prev, thread.id);
-                              saveThreadsToStorage(user.id, next);
-                              return next;
-                            });
-                            if (viewingThreadId === thread.id)
+                            const nextThreads = removeSavedThread(
+                              savedThreads,
+                              thread.id,
+                            );
+                            const isDeletingActive =
+                              thread.id === activeThreadId ||
+                              (Boolean(serverMessages[0]?.id) &&
+                                thread.messages[0]?.id ===
+                                  serverMessages[0]?.id);
+                            setSavedThreads(nextThreads);
+                            saveThreadsToStorage(user.id, nextThreads);
+                            if (viewingThreadId === thread.id) {
                               setViewingThreadId(null);
+                            }
+                            if (nextThreads.length === 0) {
+                              setThreadsExplicitlyCleared(true);
+                            }
+                            if (
+                              (isDeletingActive || nextThreads.length === 0) &&
+                              serverMessages.length > 0 &&
+                              !sending &&
+                              !executing &&
+                              data?.state !== "PENDING"
+                            ) {
+                              setActiveThreadId(crypto.randomUUID());
+                              setOptimisticBlankChat(true);
+                              void clearServerConversation(data?.version).finally(
+                                () => setOptimisticBlankChat(false),
+                              );
+                            }
                           }}
                         >
                           <CloseOutlined />

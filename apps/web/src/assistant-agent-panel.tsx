@@ -380,7 +380,8 @@ export function AgentFileLink({
 }) {
   const navigate = useNavigate(),
     location = useLocation();
-  const openPreview = useContext(AssistantHubContext)?.previewArtifact;
+  const hub = useContext(AssistantHubContext);
+  const openPreview = hub?.previewArtifact;
   const previewVideo = useRef<HTMLVideoElement | null>(null);
   const attachPreview = useCallback((element: HTMLVideoElement | null) => {
     if (previewVideo.current && previewVideo.current !== element)
@@ -424,11 +425,14 @@ export function AgentFileLink({
           onClick={() => {
             previewVideo.current?.pause();
             showWorkspaceHologram(file);
-            if (location.pathname !== "/my-workspace")
+            if (location.pathname !== "/my-workspace") {
               navigate("/my-workspace");
+            } else {
+              hub?.workbench?.setStage("ambient", { effect: "depth" });
+            }
           }}
         >
-          在全息屏展示
+          全息预览
         </Button>
       )}
       {file.note && <small>{file.note}</small>}

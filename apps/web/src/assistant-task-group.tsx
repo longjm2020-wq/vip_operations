@@ -846,33 +846,41 @@ export function TaskGroupRoomView({
   return (
     <div className="task-group-room">
       <div className="task-group-room-topbar">
-        <Button
-          type="text"
-          size="small"
-          icon={<LeftOutlined />}
-          onClick={onBack}
-        >
-          群列表
-        </Button>
-        <div className="task-group-room-title">
-          <strong>{task.groupName || defaultTaskGroupName(task.goal)}</strong>
-          <Tag
-            color={
-              task.status === "DONE"
-                ? "success"
-                : task.status === "NEEDS_USER"
-                  ? "warning"
-                  : running
-                    ? "processing"
-                    : undefined
-            }
+        <div className="task-group-room-topbar-left">
+          <Button
+            type="text"
+            size="small"
+            icon={<LeftOutlined />}
+            onClick={onBack}
           >
-            {task.inputRequestId
-              ? "待补充资料"
-              : stepStatusLabels[task.status] || task.status}
-          </Tag>
+            群列表
+          </Button>
+          <span className="task-group-room-divider" aria-hidden="true" />
+          <div className="task-group-room-title">
+            <strong title={task.groupName || defaultTaskGroupName(task.goal)}>
+              {task.groupName || defaultTaskGroupName(task.goal)}
+            </strong>
+            <Tag
+              color={
+                task.status === "DONE"
+                  ? "success"
+                  : task.status === "NEEDS_USER"
+                    ? "warning"
+                    : running
+                      ? "processing"
+                      : undefined
+              }
+            >
+              {task.inputRequestId
+                ? "待补充资料"
+                : stepStatusLabels[task.status] || task.status}
+            </Tag>
+          </div>
         </div>
         <div className="task-group-room-controls">
+          <span className="task-group-call-counter">
+            调用 {task.modelCalls}/{task.maxModelCalls}
+          </span>
           <Button
             size="small"
             icon={<FolderOpenOutlined />}
@@ -912,49 +920,48 @@ export function TaskGroupRoomView({
         </div>
       </div>
 
-      <div className="task-group-member-strip">
-        <span className="task-group-member-chip is-orchestrator">
-          <RobotOutlined /> 小序 · 群主调度
-        </span>
-        {dispatching ? (
-          <span className="task-group-member-chip">正在按需点将拉群…</span>
-        ) : (
-          shownProfiles.map((p) => (
-            <span key={p.id} className="task-group-member-chip">
-              {kindIcons[p.profile.kind]}
-              <span>{p.profile.name}</span>
-              {p.profile.kind === "review" && (
-                <small className="task-group-reviewer-badge">验收</small>
-              )}
-            </span>
-          ))
-        )}
-        <span className="task-group-call-counter">
-          模型调用 {task.modelCalls}/{task.maxModelCalls}
-        </span>
-      </div>
-
-      {task.steps.length > 0 && (
-        <div className="task-group-steps-strip">
-          {task.steps.map((s: TeamStep, idx: number) => {
-            const mName =
-              task.members.find((m) => m.id === s.memberId)?.name || "";
-            return (
-              <div
-                key={s.id}
-                className={`task-group-step-pill is-${s.status.toLowerCase()}`}
-              >
-                <span>
-                  {idx + 1}. {s.title}
-                </span>
-                <small>
-                  {mName} · {stepStatusLabels[s.status] || s.status}
-                </small>
-              </div>
-            );
-          })}
+      <div className="task-group-room-meta">
+        <div className="task-group-member-strip">
+          <span className="task-group-member-chip is-orchestrator">
+            <RobotOutlined /> 小序 · 群主调度
+          </span>
+          {dispatching ? (
+            <span className="task-group-member-chip">正在按需点将拉群…</span>
+          ) : (
+            shownProfiles.map((p) => (
+              <span key={p.id} className="task-group-member-chip">
+                {kindIcons[p.profile.kind]}
+                <span>{p.profile.name}</span>
+                {p.profile.kind === "review" && (
+                  <small className="task-group-reviewer-badge">验收</small>
+                )}
+              </span>
+            ))
+          )}
         </div>
-      )}
+
+        {task.steps.length > 0 && (
+          <div className="task-group-steps-strip">
+            {task.steps.map((s: TeamStep, idx: number) => {
+              const mName =
+                task.members.find((m) => m.id === s.memberId)?.name || "";
+              return (
+                <div
+                  key={s.id}
+                  className={`task-group-step-pill is-${s.status.toLowerCase()}`}
+                >
+                  <span>
+                    {idx + 1}. {s.title}
+                  </span>
+                  <small>
+                    {mName} · {stepStatusLabels[s.status] || s.status}
+                  </small>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       {showDeliverables && (
         <div className="task-group-deliverables-drawer">

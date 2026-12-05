@@ -25,7 +25,7 @@ export function deriveThreadTitle(messages: AssistantMessage[]): string {
   return compact.length > 28 ? `${compact.slice(0, 28)}…` : compact;
 }
 
-/** 将当前活跃会话的最新消息同步进历史会话列表并按时间倒序保留上限。 */
+/** 将当前活跃会话的最新消息同步进历史会话列表并按时间倒序保留上限（按首条消息 ID 自动去重）。 */
 export function upsertActiveThread(
   threads: SavedChatThread[],
   activeId: string,
@@ -33,15 +33,22 @@ export function upsertActiveThread(
   nowIso?: string,
 ): SavedChatThread[] {
   if (!messages.length) return threads;
+  const firstMsgId = messages[0]?.id;
+  const matchedExisting = threads.find(
+    (item) =>
+      item.id === activeId ||
+      (Boolean(firstMsgId) && item.messages[0]?.id === firstMsgId),
+  );
+  const resolvedId = matchedExisting?.id || activeId;
   const lastAt =
     messages.at(-1)?.createdAt || nowIso || new Date().toISOString();
   const entry: SavedChatThread = {
-    id: activeId,
+    id: resolvedId,
     title: deriveThreadTitle(messages),
     updatedAt: lastAt,
     messages,
   };
-  const rest = threads.filter((item) => item.id !== activeId);
+  const rest = threads.filter((item) => item.id !== resolvedId);
   return [entry, ...rest]
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
     .slice(0, MAX_SAVED_THREADS);
@@ -111,6 +118,34 @@ export function loadSavedThreads(userId: string): SavedChatThread[] {
   } catch {
     return [];
   }
+}
+
+/** 判断当前账号是否已显式清空全部本地历史会话（区分首次使用与已删空）。 */
+export function hasExplicitlyClearedThreads(userId: string): boolean {
+  if (!userId || typeof localStorage === "undefined") return false;
+  try {
+    const raw = localStorage.getItem(storageKey(userId));
+    if (raw === null) return false;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** 当本地历史会话已被清空且未处于查看旧会话或发送中时，屏蔽服务端残留旧消息以展示初始引导页。 */
+export function shouldSuppressResidualServerMessages(params: {
+  savedThreads: SavedChatThread[];
+  explicitlyCleared: boolean;
+  viewingThreadId: string | null;
+  busy: boolean;
+}): boolean {
+  return (
+    params.explicitlyCleared &&
+    params.savedThreads.length === 0 &&
+    !params.viewingThreadId &&
+    !params.busy
+  );
 }
 
 /** 将历史会话列表安全持久化至浏览器本地存储。 */

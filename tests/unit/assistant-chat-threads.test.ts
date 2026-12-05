@@ -5,6 +5,7 @@ import {
   deriveThreadTitle,
   filterSavedThreads,
   removeSavedThread,
+  shouldSuppressResidualServerMessages,
   upsertActiveThread,
   type SavedChatThread,
 } from "../../apps/web/src/assistant-chat-threads.js";
@@ -81,5 +82,32 @@ describe("多轮聊天会话历史归档逻辑", () => {
     ];
     expect(filterSavedThreads(list, "github").map((t) => t.id)).toEqual(["a"]);
     expect(removeSavedThread(list, "a").map((t) => t.id)).toEqual(["b"]);
+  });
+
+  test("刷新后首条消息一致时原地更新不产生重复会话，且清空后屏蔽残留旧消息", () => {
+    const first = msg("m-same", "user", "算不算？", "2026-12-06T00:00:00.000Z");
+    const reply = msg("m-reply", "assistant", "算了，那就不弄了。", "2026-12-06T00:00:05.000Z");
+    const initial = upsertActiveThread([], "old-tab-id", [first]);
+    const refreshed = upsertActiveThread(initial, "new-tab-id", [first, reply]);
+    expect(refreshed).toHaveLength(1);
+    expect(refreshed[0].id).toBe("old-tab-id");
+    expect(refreshed[0].messages).toHaveLength(2);
+
+    expect(
+      shouldSuppressResidualServerMessages({
+        savedThreads: [],
+        explicitlyCleared: true,
+        viewingThreadId: null,
+        busy: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSuppressResidualServerMessages({
+        savedThreads: [],
+        explicitlyCleared: true,
+        viewingThreadId: null,
+        busy: true,
+      }),
+    ).toBe(false);
   });
 });

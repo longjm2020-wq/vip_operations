@@ -364,7 +364,7 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
           </div>
         )}
       </section>
-      {!browserOpen && (
+      {!browserOpen && (dock.showBrowserEdgeToggle || dock.hasRunningBrowser) && (
         <button
           type="button"
           className="workspace-browser-edge-toggle"

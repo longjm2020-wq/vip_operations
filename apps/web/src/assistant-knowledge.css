@@ -125,7 +125,7 @@
 .knowledge-library.is-embedded-stage > .knowledge-toolbar {
   flex: 0 0 44px;
   min-height: 44px;
-  padding: 0 52px 0 20px;
+  padding: 0 20px;
   border-bottom: 1px solid var(--app-border);
   box-sizing: border-box;
 }

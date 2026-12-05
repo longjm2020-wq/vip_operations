@@ -1327,8 +1327,8 @@ export function AssistantEmployeesPanel({
     Boolean(hub.workbench) &&
     (inGroupRoom || (Boolean(employee) && !editingEmployee));
 
-  // 宽幅视图（子任务执行群/看板、全员管理、公司知识库）释放主区宽度并自带 44px 一体顶栏，避免与外层空壳顶栏重叠。
-  const wideSurface = inKnowledge || inGroupsHome || inDirectory;
+  // 宽幅与自带 44px 一体顶栏的视图（子任务执行群/看板、执行群房间、全员管理、公司知识库）避免与外层空壳顶栏重叠。
+  const wideSurface = inKnowledge || inGroupsHome || inDirectory || inGroupRoom;
   const showStageTopbar = !wideSurface;
 
   const stageMainBody = (
