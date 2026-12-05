@@ -24,7 +24,6 @@ const MIN_BROWSER_PX = 320;
 const MAX_BROWSER_RATIO = 64;
 
 const PRIMARY_STAGES: { key: WorkspaceStage; label: string }[] = [
-  { key: "ambient", label: "待命" },
   { key: "chat", label: "对话" },
   { key: "employees", label: "AI 员工" },
   { key: "knowledge", label: "知识库" },
@@ -113,7 +112,7 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
     return () => window.cancelAnimationFrame(raf);
   }, [!!dock]);
 
-  const activeStage: WorkspaceStage = dock?.activeStage ?? "ambient";
+  const activeStage: WorkspaceStage = dock?.activeStage ?? "chat";
   const stageEffect = dock?.stageTransitionEffect ?? "depth";
   const stageSeq = dock?.stageTransitionSeq ?? 0;
   const browserOpen = Boolean(dock?.browserSidebarOpen);
@@ -192,9 +191,9 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
     };
   }, [dock, browserOpen, browserRatio]);
 
-  /** 未聚焦输入控件且无弹窗时，按 Esc 柔和退回待命屏（若已在待命屏则收起浏览器侧边栏）。 */
+  /** 未聚焦输入控件且无弹窗时，按 Esc 从工具屏柔和返回对话主屏（已在对话主屏则收起浏览器侧边栏）。 */
   useEffect(() => {
-    if (!dock || (activeStage === "ambient" && !browserOpen)) return;
+    if (!dock || (activeStage === "chat" && !browserOpen)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const activeEl = document.activeElement as HTMLElement | null;
@@ -213,8 +212,8 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
       ) {
         return;
       }
-      if (activeStage !== "ambient") {
-        dock.setStage("ambient", { effect: "depth" });
+      if (activeStage !== "chat") {
+        dock.setStage("chat", { effect: "depth" });
       } else if (browserOpen) {
         dock.setBrowserSidebarOpen(false);
       }
@@ -297,8 +296,6 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
     "--browser-sidebar-width": `${browserRatio}%`,
   } as CSSProperties;
 
-  const composerHidden = activeStage !== "ambient";
-
   return (
     <div
       ref={container}
@@ -323,7 +320,7 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
               ? "true"
               : undefined
           }
-          data-hide-voice={activeStage !== "ambient" ? "true" : undefined}
+          data-hide-voice="true"
         >
           {children}
         </div>
@@ -354,15 +351,6 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
             dock.registerTools(node);
           }}
         />
-        {hub.allowed && (
-          <div
-            className="workspace-stage-composer-dock"
-            data-stage={activeStage}
-            data-composer-hidden={composerHidden ? "true" : undefined}
-          >
-            {hub.compose("floating")}
-          </div>
-        )}
       </section>
       {!browserOpen && (
         <button

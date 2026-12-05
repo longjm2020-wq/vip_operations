@@ -1888,7 +1888,7 @@ export function AssistantEmployeesPanel({
           title={inKnowledge ? "公司知识库" : "AI 员工"}
           ariaLabel="AI 员工与知识库导航"
           closeLabel="收起右侧工具栏"
-          onClose={() => hub.workbench?.setStage("ambient", { effect: "depth" })}
+          onClose={() => hub.workbench?.setStage("chat", { effect: "depth" })}
           onSelectEmployees={() => {
             if (inKnowledge) changeEmployee(undefined);
           }}
@@ -2092,42 +2092,6 @@ export function AssistantEmployeesPanel({
                   <div className="workspace-sublist-empty">暂无子任务执行群</div>
                 )}
               </div>
-              {activeEmployees.length > 0 && (
-                <div className="workspace-sublist-section">
-                  <div className="workspace-sublist-group-label">
-                    <span>在职员工</span>
-                    <span>{activeEmployees.length}</span>
-                  </div>
-                  {activeEmployees.map((item) => {
-                    const isPicked = selected === item.id;
-                    const status = item.activeTasks
-                      ? "busy"
-                      : !item.accepting
-                        ? "paused"
-                        : "idle";
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        className={`workspace-sublist-row${isPicked ? " is-active" : ""}`}
-                        title={`${item.name} · ${employeeKindLabels[item.kind]}`}
-                        disabled={sending || uploading}
-                        onClick={() => changeEmployee(item.id)}
-                      >
-                        <EmployeeAvatar employee={item} />
-                        <span className="workspace-sublist-row-text">
-                          {item.name}
-                        </span>
-                        <i
-                          className="employee-seat-dot"
-                          data-status={status}
-                          aria-hidden="true"
-                        />
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
             </>
           )}
         </WorkspaceDualSidebar>

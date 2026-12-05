@@ -20,13 +20,15 @@
   position: relative;
   display: flex;
   flex-direction: row;
-  height: calc(100dvh - var(--workspace-topbar-height, 48px));
+  height: calc(100dvh - var(--workspace-topbar-height, 48px) - 16px);
   min-height: 0;
   width: 100%;
   overflow: clip;
-  border-radius: 0;
-  border: 0;
-  box-shadow: none;
+  border-radius: 14px;
+  border: 1px solid rgba(143, 169, 255, 0.09);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.045),
+    0 14px 36px rgba(0, 0, 0, 0.34);
   background: var(--app-bg);
 }
 .workspace-columns.workspace-stage.is-resizing-browser {
@@ -60,17 +62,17 @@
   --stage-glow: rgba(148, 168, 200, 0.1);
 }
 
-/* 顶栏极简通透 + 主屏幕全幅无缝衔接（去除盒中盒多余边框与留白） */
+/* 顶栏极简通透 + 主屏幕四周严格对称 8px 呼吸留白与四角圆角 */
 .workspace-future:has(.workspace-columns) > .ant-layout > .topbar {
   position: relative;
   z-index: 40;
-  border-bottom: 1px solid rgba(164, 184, 232, 0.08);
+  border-bottom: 1px solid transparent;
   padding: 0 16px;
   background: var(--app-bg);
   backdrop-filter: none;
 }
 .workspace-future:has(.workspace-columns) > .ant-layout > .content {
-  padding: 0;
+  padding: 8px;
   background: var(--app-bg);
 }
 
@@ -506,61 +508,45 @@
   max-width: 100%;
 }
 
-/* 右侧浏览器侧边栏默认折叠态贴边展开图标 */
+/* 右侧浏览器侧边栏默认折叠态：右上角极简无框图标 */
 .workspace-browser-edge-toggle {
   position: absolute;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
+  top: 10px;
+  right: 12px;
   z-index: 55;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 28px;
-  height: 52px;
-  padding: 0 2px 0 4px;
-  border: 1px solid rgba(164, 184, 232, 0.14);
-  border-right: 0;
-  border-radius: 10px 0 0 10px;
-  background: rgba(15, 19, 29, 0.66);
-  color: rgba(182, 196, 224, 0.74);
-  backdrop-filter: blur(12px);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    -4px 0 18px rgba(2, 6, 18, 0.32);
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: rgba(176, 190, 218, 0.72);
+  box-shadow: none;
   cursor: pointer;
-  opacity: 0.78;
   transition:
-    width 0.22s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.2s ease,
-    color 0.2s ease,
-    background-color 0.2s ease,
-    border-color 0.2s ease,
-    box-shadow 0.22s ease;
+    color 0.18s ease,
+    background-color 0.18s ease;
 }
 .workspace-browser-edge-toggle:hover {
-  width: 34px;
-  opacity: 1;
-  color: #f4f7ff;
-  border-color: rgba(143, 169, 255, 0.4);
-  background: rgba(24, 30, 46, 0.86);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.1),
-    -6px 0 22px rgba(96, 134, 255, 0.22);
+  color: #f6f9ff;
+  background: rgba(255, 255, 255, 0.06);
 }
 .workspace-browser-edge-toggle:focus-visible {
   outline: 1px solid rgba(143, 169, 255, 0.62);
   outline-offset: 2px;
 }
 .workspace-browser-edge-icon {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
   flex-shrink: 0;
 }
 .workspace-browser-edge-pulse {
   position: absolute;
-  top: 7px;
-  left: 7px;
+  top: 3px;
+  right: 3px;
   width: 5px;
   height: 5px;
   border-radius: 50%;

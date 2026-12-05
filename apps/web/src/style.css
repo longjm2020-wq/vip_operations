@@ -99,11 +99,11 @@ a {
   display: flex;
   align-items: center;
   gap: 12px;
-  height: 90px;
+  height: 64px;
   color: var(--app-text) !important;
   font-size: 24px;
   font-weight: 600;
-  padding: 0 24px;
+  padding: 0 22px;
   white-space: nowrap;
 }
 .brand-mark {
@@ -808,11 +808,12 @@ pre {
 }
 .sidebar .brand {
   padding: 0 22px;
-  height: 88px;
+  height: 64px;
 }
 .sidebar.ant-layout-sider-collapsed .brand {
   padding: 0;
-  margin-bottom: 12px;
+  height: 64px;
+  margin-bottom: 6px;
   justify-content: center;
 }
 .sidebar.ant-layout-sider-collapsed .brand-wordmark {

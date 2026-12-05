@@ -1511,7 +1511,7 @@
   flex: 0 0 44px;
   height: 44px;
   justify-content: space-between;
-  padding: 0 22px;
+  padding: 0 48px 0 22px;
   box-sizing: border-box;
   border-bottom: 1px solid rgba(164, 184, 232, 0.075);
 }
