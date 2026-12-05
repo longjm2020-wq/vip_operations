@@ -27,6 +27,7 @@ const PRIMARY_STAGES: { key: WorkspaceStage; label: string }[] = [
   { key: "ambient", label: "待命" },
   { key: "chat", label: "对话" },
   { key: "employees", label: "AI 员工" },
+  { key: "knowledge", label: "知识库" },
 ];
 
 /** 管理前景沉浸层的四态存在生命周期，确保切入从屏幕深处破雾冒出、切出沉回屏幕消失。 */
@@ -253,11 +254,11 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
   if (!dock) return children;
 
   const groupedActive =
-    activeStage === "ambient" || activeStage === "chat"
+    activeStage === "ambient" ||
+    activeStage === "chat" ||
+    activeStage === "knowledge"
       ? activeStage
-      : activeStage === "knowledge"
-        ? "employees"
-        : assistantToolGroup(activeStage);
+      : assistantToolGroup(activeStage);
 
   const stageNav = (
     <nav

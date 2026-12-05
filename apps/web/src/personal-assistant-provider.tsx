@@ -292,7 +292,9 @@ export function PersonalAssistantProvider({
   const activeStage: WorkspaceStage = !docked
     ? "ambient"
     : workspaceToolsOpen
-      ? workspaceTool
+      ? workspaceTool === "employees" && selectedEmployee === "knowledge"
+        ? "knowledge"
+        : workspaceTool
       : workspaceChatOpen
         ? "chat"
         : "ambient";
@@ -311,11 +313,13 @@ export function PersonalAssistantProvider({
         setBrowserSidebarOpen(true);
         return;
       }
-      // 公司知识库已并入「AI 员工」屏，打开知识库时自动定位到知识库视图。
+      // 公司知识库与 AI 员工共用舞台组件：切「知识库」定位至知识库，切「AI 员工」则从知识库回到员工视图。
       const normalizedNext: WorkspaceStage =
         next === "knowledge" ? "employees" : next;
       if (next === "knowledge") {
         setSelectedEmployee("knowledge");
+      } else if (next === "employees") {
+        setSelectedEmployee((prev) => (prev === "knowledge" ? undefined : prev));
       }
       const effect = options?.effect ?? "depth";
       const current = activeStageRef.current;

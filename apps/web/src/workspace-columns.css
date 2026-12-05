@@ -20,15 +20,13 @@
   position: relative;
   display: flex;
   flex-direction: row;
-  height: calc(100dvh - var(--workspace-topbar-height, 48px) - 8px);
+  height: calc(100dvh - var(--workspace-topbar-height, 48px));
   min-height: 0;
   width: 100%;
   overflow: clip;
-  border-radius: 14px;
-  border: 1px solid rgba(143, 169, 255, 0.09);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.045),
-    0 16px 42px rgba(0, 0, 0, 0.36);
+  border-radius: 0;
+  border: 0;
+  box-shadow: none;
   background: var(--app-bg);
 }
 .workspace-columns.workspace-stage.is-resizing-browser {
@@ -62,21 +60,21 @@
   --stage-glow: rgba(148, 168, 200, 0.1);
 }
 
-/* 顶栏极简通透 + 主屏幕外围 8px 呼吸留白 */
+/* 顶栏极简通透 + 主屏幕全幅无缝衔接（去除盒中盒多余边框与留白） */
 .workspace-future:has(.workspace-columns) > .ant-layout > .topbar {
   position: relative;
   z-index: 40;
-  border-bottom-color: transparent;
-  padding-right: 16px;
+  border-bottom: 1px solid rgba(164, 184, 232, 0.08);
+  padding: 0 16px;
   background: var(--app-bg);
   backdrop-filter: none;
 }
 .workspace-future:has(.workspace-columns) > .ant-layout > .content {
-  padding: 0 8px 8px;
+  padding: 0;
   background: var(--app-bg);
 }
 
-/* 顶部居中极简无框星雾切换条：待命 · 对话 · AI 员工 */
+/* 顶部居中极简无框星雾切换条：待命 · 对话 · AI 员工 · 知识库 */
 .topbar-stage-nav-host {
   position: absolute;
   left: 50%;
@@ -125,6 +123,9 @@
 }
 .workspace-stage-nav-item[data-stage-tab="employees"] {
   --tab-accent: #52d8ca;
+}
+.workspace-stage-nav-item[data-stage-tab="knowledge"] {
+  --tab-accent: #b396ff;
 }
 .workspace-stage-nav-item:hover {
   color: rgba(240, 245, 255, 0.94);
