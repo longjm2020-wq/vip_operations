@@ -241,6 +241,8 @@ export function PersonalAssistantProvider({
   const [workspaceChatOpen, setWorkspaceChatOpen] = useState(false);
   const [selectedEmployee, setSelectedEmployee] = useState<string>();
   const [knowledgeTarget, setKnowledgeTarget] = useState<KnowledgeTarget>();
+  const [activeKnowledgeItem, setActiveKnowledgeItem] =
+    useState<string>("overview");
   const consumeKnowledgeCreate = useCallback((key: string) => {
     setKnowledgeTarget((current) =>
       current?.key === key && current.destination === "new" ? { key } : current,
@@ -264,6 +266,8 @@ export function PersonalAssistantProvider({
     if (draftOwner.current === user.id) return;
     draftOwner.current = user.id;
     setSelectedEmployee(undefined);
+    setKnowledgeTarget(undefined);
+    setActiveKnowledgeItem("overview");
     setEmployeeDrafts({});
     setWorkspaceToolsOpen(false);
     setWorkspaceChatOpen(false);
@@ -324,14 +328,17 @@ export function PersonalAssistantProvider({
       }
       const effect = options?.effect ?? "depth";
       const current = activeStageRef.current;
+      // 使用真实境域（区分 employees 与 knowledge）判断是否发生跨屏切换，
+      // 避免在知识库内切换笔记时误触发整屏沉降残影或重播切屏动效。
+      const stageChanged = next !== current;
       // 在 React 提交新场景前同步广播，供舞台容器为即将被替换的工具屏制作“沉入屏幕”的残影。
-      if (normalizedNext !== current && typeof window !== "undefined")
+      if (stageChanged && typeof window !== "undefined")
         window.dispatchEvent(
           new CustomEvent("xuti-stage-before-change", {
-            detail: { from: current, to: normalizedNext },
+            detail: { from: current, to: next },
           }),
         );
-      if (normalizedNext !== current || effect === "ripple") {
+      if (stageChanged || effect === "ripple") {
         setStageTransitionEffect(effect);
         setStageTransitionSeq((seq) => seq + 1);
       }
@@ -3106,12 +3113,15 @@ export function PersonalAssistantProvider({
           select={setSelectedEmployee}
           drafts={employeeDrafts}
           setDrafts={setEmployeeDrafts}
+          activeKnowledgeItem={activeKnowledgeItem}
+          onActiveKnowledgeItemChange={setActiveKnowledgeItem}
           knowledgeView={
             docked ? (
               <AssistantKnowledgePanel
-                key={`${user.id}:${knowledgeTarget?.key || ""}`}
+                key={user.id}
                 target={knowledgeTarget}
                 consumeCreate={consumeKnowledgeCreate}
+                onActiveItemChange={setActiveKnowledgeItem}
                 embeddedInEmployees
               />
             ) : undefined
@@ -3120,9 +3130,10 @@ export function PersonalAssistantProvider({
       )}
       {!docked && allowed && panelSection === "knowledge" && (
         <AssistantKnowledgePanel
-          key={`${user.id}:${knowledgeTarget?.key || ""}`}
+          key={user.id}
           target={knowledgeTarget}
           consumeCreate={consumeKnowledgeCreate}
+          onActiveItemChange={setActiveKnowledgeItem}
           collapseTools={collapseTools}
         />
       )}
@@ -3738,8 +3749,14 @@ export function PersonalAssistantProvider({
               },
               openKnowledge: (destination) => {
                 setKnowledgeTarget({ destination, key: crypto.randomUUID() });
-                setSelectedEmployee("knowledge");
-                setStage("employees", { effect: "depth" });
+                setActiveKnowledgeItem(
+                  destination === "new"
+                    ? "new"
+                    : typeof destination === "object"
+                      ? destination.id
+                      : "overview",
+                );
+                setStage("knowledge", { effect: "depth" });
               },
               stageEmployeeInput: (payload) => {
                 autoEmployeeSynced.current = false;

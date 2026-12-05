@@ -499,11 +499,13 @@ export function AssistantKnowledgePanel({
   consumeCreate,
   collapseTools,
   embeddedInEmployees = false,
+  onActiveItemChange,
 }: {
   target?: KnowledgeTarget;
   consumeCreate: (key: string) => void;
   collapseTools?: ReactNode;
   embeddedInEmployees?: boolean;
+  onActiveItemChange?: (item: string) => void;
 }) {
   const user = useUser();
   const client = useQueryClient();
@@ -519,17 +521,43 @@ export function AssistantKnowledgePanel({
   const [deleting, setDeleting] = useState(false);
   const [readingFile, setReadingFile] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const handledTargetKey = useRef<string | undefined>(target?.key);
   useEffect(() => {
     const timer = window.setTimeout(() => setTerm(search.trim()), 220);
     return () => window.clearTimeout(timer);
   }, [search]);
   const employees = useEmployeeDirectory();
+  // 响应左侧导航或快捷卡片的新目标，原位切换视图而不卸载组件。
+  useEffect(() => {
+    if (!target || handledTargetKey.current === target.key) return;
+    handledTargetKey.current = target.key;
+    if (target.destination === "new") {
+      select(undefined);
+      return;
+    }
+    setDraft(undefined);
+    select(
+      typeof target.destination === "object" ? target.destination : undefined,
+    );
+  }, [target]);
   useEffect(() => {
     if (target?.destination === "new" && employees.data && !employees.error) {
+      select(undefined);
       setDraft(blankDraft());
       consumeCreate(target.key);
     }
   }, [target, consumeCreate, employees.data, employees.error]);
+  // 实时同步当前展示项至左侧侧栏，确保图谱点击、返回全景、保存/删除后高亮一致。
+  useEffect(() => {
+    if (!onActiveItemChange) return;
+    if (draft) {
+      onActiveItemChange(draft.version ? draft.id : "new");
+    } else if (selection?.id) {
+      onActiveItemChange(selection.id);
+    } else {
+      onActiveItemChange("overview");
+    }
+  }, [draft, selection?.id, onActiveItemChange]);
   const staff = employees.data?.employees || [];
   const activeStaff = useMemo(
     () => employees.data?.employees.filter((e) => !e.archived) || [],

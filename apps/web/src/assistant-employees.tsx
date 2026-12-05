@@ -983,6 +983,8 @@ export function AssistantEmployeesPanel({
   drafts,
   setDrafts,
   knowledgeView,
+  activeKnowledgeItem: controlledKnowledgeItem,
+  onActiveKnowledgeItemChange,
 }: {
   selected?: string;
   select: (id?: string) => void;
@@ -991,6 +993,8 @@ export function AssistantEmployeesPanel({
     React.SetStateAction<Record<string, EmployeeDraft>>
   >;
   knowledgeView?: ReactNode;
+  activeKnowledgeItem?: string;
+  onActiveKnowledgeItemChange?: (item: string) => void;
 }) {
   const hub = useAssistantHub();
   const user = useUser(),
@@ -1003,7 +1007,14 @@ export function AssistantEmployeesPanel({
     staleTime: 30000,
   });
   const inKnowledge = selection === knowledgeEntry && Boolean(knowledgeView);
-  const [activeKnowledgeItem, setActiveKnowledgeItem] = useState<string>("overview");
+  const [uncontrolledKnowledgeItem, setUncontrolledKnowledgeItem] =
+    useState<string>("overview");
+  const activeKnowledgeItem =
+    controlledKnowledgeItem ?? uncontrolledKnowledgeItem;
+  const setActiveKnowledgeItem = (item: string) => {
+    setUncontrolledKnowledgeItem(item);
+    onActiveKnowledgeItemChange?.(item);
+  };
   const knowledgeDirectory = useQuery({
     queryKey: ["assistant-knowledge", user.id, "directory", ""],
     enabled: Boolean(hub.workbench && inKnowledge),
