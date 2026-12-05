@@ -1,4 +1,4 @@
-/* 工作台合并简化后的单一通栏二级列表栏（紧贴外层 60px 系统图标轨，共两列零套娃） */
+/* 工作台合并侧边栏：融入最外层统一左侧栏，彻底告别双侧栏与多重边框 */
 .workspace-dual-sidebar {
   --sublist-accent: #5d87ff;
   flex: 0 0 220px;
@@ -11,6 +11,11 @@
   border-right: 1px solid rgba(164, 184, 232, 0.09);
   overflow: hidden;
   user-select: none;
+}
+.workspace-dual-sidebar.is-merged-in-sider {
+  flex: 1 1 0;
+  width: 100%;
+  border-right: 0;
 }
 .workspace-dual-sidebar[data-rail="chat"] {
   --sublist-accent: #5d87ff;
@@ -32,16 +37,20 @@
   background: rgba(13, 16, 24, 0.56);
   backdrop-filter: blur(12px);
 }
+.workspace-dual-sidebar.is-merged-in-sider .workspace-sublist {
+  background: transparent;
+  backdrop-filter: none;
+}
 .workspace-sublist-head {
-  flex: 0 0 44px;
-  height: 44px;
+  flex: 0 0 42px;
+  height: 42px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
   padding: 0 10px 0 16px;
   box-sizing: border-box;
-  border-bottom: 1px solid rgba(164, 184, 232, 0.075);
+  border-bottom: 1px solid rgba(164, 184, 232, 0.065);
 }
 .workspace-sublist-title {
   font-size: 13px;
@@ -292,13 +301,13 @@
 }
 
 @media (max-width: 900px) {
-  .workspace-dual-sidebar {
+  .workspace-dual-sidebar:not(.is-merged-in-sider) {
     flex: 0 0 196px;
     width: 196px;
   }
 }
 @media (max-width: 720px) {
-  .workspace-dual-sidebar {
+  .workspace-dual-sidebar:not(.is-merged-in-sider) {
     display: none;
   }
 }

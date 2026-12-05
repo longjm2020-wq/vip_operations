@@ -193,18 +193,18 @@ function Workspace({ user }: { user: Row }) {
   const [workspaceNavOpen, setWorkspaceNavOpen] = useState(false);
   const [workspaceNavCollapsed, setWorkspaceNavCollapsed] = useState(() => {
     try {
-      const saved = localStorage.getItem(`xuti-workspace-nav-collapsed:${user.id}`);
-      return saved === null ? true : saved === "true";
+      return localStorage.getItem(`xuti-workspace-nav-collapsed:${user.id}`) === "true";
     } catch {
-      return true;
+      return false;
     }
   });
   React.useEffect(() => {
     try {
-      const saved = localStorage.getItem(`xuti-workspace-nav-collapsed:${user.id}`);
-      setWorkspaceNavCollapsed(saved === null ? true : saved === "true");
+      setWorkspaceNavCollapsed(
+        localStorage.getItem(`xuti-workspace-nav-collapsed:${user.id}`) === "true",
+      );
     } catch {
-      setWorkspaceNavCollapsed(true);
+      setWorkspaceNavCollapsed(false);
     }
   }, [user.id]);
   const navCollapsed = mobileWorkspace ? !workspaceNavOpen : personalWorkspace ? workspaceNavCollapsed : ui.collapsed;
@@ -375,7 +375,7 @@ function Workspace({ user }: { user: Row }) {
     <PageSearchContext.Provider value={searchHost}><UserContext.Provider value={user}><PersonalAssistantProvider key={user.id}>
       <Layout className={`workspace${personalWorkspace ? " workspace-future" : ""}`}>
         {mobileWorkspace && workspaceNavOpen && <button type="button" className="workspace-nav-scrim" aria-label="关闭工作区导航" onClick={() => setWorkspaceNavOpen(false)} />}
-        <Layout.Sider width={216} collapsed={navCollapsed} collapsedWidth={mobileWorkspace ? 0 : personalWorkspace ? 60 : 80} className="sidebar">
+        <Layout.Sider width={personalWorkspace ? 236 : 216} collapsed={navCollapsed} collapsedWidth={mobileWorkspace ? 0 : personalWorkspace ? 60 : 80} className="sidebar">
           <Link
             to={
               "/my-workspace"
@@ -384,10 +384,13 @@ function Workspace({ user }: { user: Row }) {
           >
             <BrandMark collapsed={navCollapsed} />
           </Link>
-          {!navCollapsed && (
+          {!navCollapsed && !personalWorkspace && (
             <div className="sidebar-caption" title={coreFeatureSummary}>
               AI智能工作台
             </div>
+          )}
+          {personalWorkspace && (
+            <div className="sidebar-workspace-slot" />
           )}
           <Menu
             mode="inline"

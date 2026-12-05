@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { CloseOutlined } from "@ant-design/icons";
+import { useAssistantHub } from "./assistant-hub-context";
 import "./workspace-dual-rail.css";
 
 export type WorkspaceRailKey = "chat" | "employees" | "knowledge";
@@ -27,9 +29,9 @@ type WorkspaceDualSidebarProps = {
 };
 
 /**
- * 工作台合并简化后的单一通栏二级列表栏：
- * 外层系统导航（60px 图标轨）作为第 1 列，本面板紧贴其右侧作为第 2 列，
- * 彻底消除双层图标轨与多重边框套娃。
+ * 工作台合并侧边栏：
+ * 直接通过 Portal 融合挂载至最外层系统侧栏 `.sidebar-workspace-slot`，
+ * 使整个界面左侧始终仅保留唯一一根统一侧边栏，彻底消除双栏并排与多层套框。
  */
 export function WorkspaceDualSidebar({
   activeRail,
@@ -42,9 +44,28 @@ export function WorkspaceDualSidebar({
   ariaLabel,
   children,
 }: WorkspaceDualSidebarProps) {
-  return (
+  const hub = useAssistantHub();
+  const activeStage = hub.workbench?.activeStage;
+  const isCurrentRail = activeStage === activeRail;
+  const [slotHost, setSlotHost] = useState<HTMLElement | null>(null);
+
+  useLayoutEffect(() => {
+    const findHost = () =>
+      document.querySelector<HTMLElement>(".sidebar-workspace-slot");
+    const host = findHost();
+    if (host) {
+      setSlotHost(host);
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => setSlotHost(findHost()));
+    return () => window.cancelAnimationFrame(raf);
+  }, []);
+
+  if (!isCurrentRail) return null;
+
+  const panel = (
     <aside
-      className="workspace-dual-sidebar"
+      className={`workspace-dual-sidebar${slotHost ? " is-merged-in-sider" : ""}`}
       data-rail={activeRail}
       aria-label={ariaLabel || `${title}导航面板`}
     >
@@ -74,4 +95,6 @@ export function WorkspaceDualSidebar({
       </div>
     </aside>
   );
+
+  return slotHost ? createPortal(panel, slotHost) : panel;
 }

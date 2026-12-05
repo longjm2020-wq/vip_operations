@@ -809,6 +809,9 @@
 
 body:has(.workspace-columns[data-chat-open="true"])
   .workspace-companion-host
+  .sidebar-assistant,
+body:has(.sidebar:not(.ant-layout-sider-collapsed) .sidebar-workspace-slot:not(:empty))
+  .workspace-companion-host
   .sidebar-assistant {
   visibility: hidden;
   pointer-events: none;
