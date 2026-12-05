@@ -33,6 +33,7 @@ import {
 } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
+import { useAssistantHub } from "./assistant-hub-context";
 import { useUser } from "./shared";
 import {
   AgentComposer,
@@ -293,6 +294,10 @@ export function TaskGroupListView({
   onApplyPreset?: (presetGoal: string) => void;
 }) {
   const user = useUser();
+  const hub = useAssistantHub();
+  const usesUnifiedWorkbenchComposer = Boolean(
+    hub.workbench?.stageEmployeeInput,
+  );
   const [filter, setFilter] = useState<"all" | "active" | "done">("all");
   const [hiddenIds, setHiddenIds] = useState<string[]>(() =>
     readHiddenGroupIds(user.id),
@@ -391,9 +396,16 @@ export function TaskGroupListView({
         {onComposerOpenChange && (
           <Button
             size="small"
-            type={composerOpen ? "default" : "primary"}
+            type={!usesUnifiedWorkbenchComposer && composerOpen ? "default" : "primary"}
             icon={<PlusOutlined />}
             onClick={() => {
+              if (usesUnifiedWorkbenchComposer) {
+                hub.workbench?.stageEmployeeInput?.({
+                  mode: "employees",
+                  focus: true,
+                });
+                return;
+              }
               const next = !composerOpen;
               onComposerOpenChange(next);
               if (next && viewMode !== "groups" && onViewModeChange) {
@@ -401,7 +413,7 @@ export function TaskGroupListView({
               }
             }}
           >
-            {composerOpen ? "收起新建" : "新建群"}
+            {!usesUnifiedWorkbenchComposer && composerOpen ? "收起新建" : "新建群"}
           </Button>
         )}
       </div>
@@ -410,7 +422,8 @@ export function TaskGroupListView({
         boardContent
       ) : (
         <>
-          {(composerOpen || !onComposerOpenChange) && (
+          {!usesUnifiedWorkbenchComposer &&
+            (composerOpen || !onComposerOpenChange) && (
             <div className="task-group-create-box">
               <div className="task-group-create-header">
                 <strong>
@@ -697,6 +710,10 @@ export function TaskGroupRoomView({
   onQuickCreateInGroup: (goal: string, employeeIds: string[], seedFiles: AgentFile[]) => void;
 }) {
   const { message } = App.useApp();
+  const hub = useAssistantHub();
+  const usesUnifiedWorkbenchComposer = Boolean(
+    hub.workbench?.stageEmployeeInput,
+  );
   const [busyAction, setBusyAction] = useState("");
   const [showDeliverables, setShowDeliverables] = useState(false);
   const [replyText, setReplyText] = useState("");
@@ -1106,6 +1123,28 @@ export function TaskGroupRoomView({
       </div>
 
       {task.inputRequestId ? (
+        usesUnifiedWorkbenchComposer ? (
+          <div className="task-group-followup-bar">
+            <span>当前任务等待你补充说明或素材，可在中栏输入框直接提交</span>
+            <Button
+              type="primary"
+              size="small"
+              onClick={() =>
+                hub.workbench?.stageEmployeeInput?.({
+                  mode: "group-reply",
+                  replyTo: {
+                    taskId: task.id,
+                    requestId: task.inputRequestId!,
+                    title: task.groupName || defaultTaskGroupName(task.goal),
+                  },
+                  focus: true,
+                })
+              }
+            >
+              在中栏补充资料
+            </Button>
+          </div>
+        ) : (
         <div className="task-group-reply-box">
           <Input.TextArea
             aria-label="群内补充资料"
@@ -1146,6 +1185,7 @@ export function TaskGroupRoomView({
           />
           {replyError && <Alert type="error" title={replyError} />}
         </div>
+        )
       ) : (
         !running && (
           <div className="task-group-followup-bar">

@@ -15,8 +15,26 @@ import type { DesktopState } from "../../../packages/contracts/src/assistant-des
 import { parseAssistantWebsiteRequest } from "../../../packages/contracts/src/assistant-web-command.js";
 import { parseVoiceCommand } from "../../../packages/contracts/src/assistant-voice-commands.js";
 
+export type DraftReplyTarget = {
+  taskId: string;
+  requestId: string;
+  title: string;
+};
+
 export type DraftTarget =
   | { mode: "chat" | "cloud" | "employees" }
+  | {
+      mode: "employee";
+      employeeId: string;
+      employeeName: string;
+      replyTo?: DraftReplyTarget;
+    }
+  | {
+      mode: "group-reply";
+      taskId: string;
+      requestId: string;
+      title: string;
+    }
   | { mode: "desktop"; deviceId?: string }
   | { mode: "local"; deviceId: string };
 
@@ -54,6 +72,15 @@ export function workbenchDraftTarget(
     return { kind: "browser", label: "操作网页 · 云端" } as const;
   if (target?.mode === "employees")
     return { kind: "employees", label: "AI 员工执行群" } as const;
+  if (target?.mode === "employee")
+    return {
+      kind: "employees",
+      label: target.replyTo
+        ? `@${target.employeeName} · 补充`
+        : `@${target.employeeName}`,
+    } as const;
+  if (target?.mode === "group-reply")
+    return { kind: "employees", label: "@执行群 · 补充" } as const;
   const search = !attachments && shouldSearchAssistantPublicWeb(text);
   const chat = {
     kind: "site",

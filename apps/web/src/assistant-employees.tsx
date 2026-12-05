@@ -1222,7 +1222,21 @@ export function AssistantEmployeesPanel({
       message.error((e as Error).message);
     }
   };
+  const usesUnifiedWorkbenchComposer = Boolean(
+    hub.workbench?.stageEmployeeInput,
+  );
   const reuse = (files: AgentFile[]) => {
+    if (usesUnifiedWorkbenchComposer) {
+      hub.workbench?.stageEmployeeInput?.({
+        mode: employee ? "employee" : "employees",
+        employeeId: employee?.id,
+        employeeName: employee?.name,
+        attachments: files,
+        focus: true,
+      });
+      message.success("已附加产物到中栏输入框，可继续填写任务；每次最多 6 个文件");
+      return;
+    }
     updateDraft({
       replyTo: null,
       attachments: {
@@ -1669,8 +1683,19 @@ export function AssistantEmployeesPanel({
                         sameConversation(task) &&
                         !sending &&
                         !uploading &&
-                        task.inputRequestId !== replyTo?.requestId
+                        (usesUnifiedWorkbenchComposer ||
+                          task.inputRequestId !== replyTo?.requestId)
                           ? () => {
+                              if (usesUnifiedWorkbenchComposer) {
+                                hub.workbench?.stageEmployeeInput?.({
+                                  mode: employee ? "employee" : "group-reply",
+                                  employeeId: employee?.id,
+                                  employeeName: employee?.name,
+                                  replyTo: employeeReplyTarget(task) || undefined,
+                                  focus: true,
+                                });
+                                return;
+                              }
                               updateDraft({
                                 replyTo: employeeReplyTarget(task),
                               });
@@ -1681,10 +1706,21 @@ export function AssistantEmployeesPanel({
                       onCopyRequest={
                         !employee?.archived &&
                         sameConversation(task) &&
-                        emptyDraft &&
+                        (usesUnifiedWorkbenchComposer || emptyDraft) &&
                         !sending &&
                         !uploading
                           ? () => {
+                              if (usesUnifiedWorkbenchComposer) {
+                                hub.workbench?.stageEmployeeInput?.({
+                                  mode: employee ? "employee" : "employees",
+                                  employeeId: employee?.id,
+                                  employeeName: employee?.name,
+                                  text: task.goal,
+                                  attachments: task.attachments,
+                                  focus: true,
+                                });
+                                return;
+                              }
                               updateDraft({
                                 replyTo: null,
                                 goal: task.goal,
@@ -1701,7 +1737,7 @@ export function AssistantEmployeesPanel({
                     />
                   ))}
               </div>
-              {!employee?.archived && (
+              {!employee?.archived && !usesUnifiedWorkbenchComposer && (
                 <div className="employee-composer">
                   {replyTo && (
                     <div className="employee-reply-target">

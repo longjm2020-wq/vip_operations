@@ -312,12 +312,109 @@ export function PersonalAssistantProvider({
   const [open, setOpen] = useState(false),
     [text, setText] = useState("");
   const [draftOverride, setDraftOverride] = useState<DraftTarget>();
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [targetMenuOpen, setTargetMenuOpen] = useState(false);
+  const autoEmployeeSynced = useRef(false);
+  const blurTimer = useRef<number | undefined>(undefined);
   const stagedPagePrefix = useRef<string | undefined>(undefined);
   useEffect(() => {
     setDraftOverride(undefined);
+    autoEmployeeSynced.current = false;
     stagedPagePrefix.current = undefined;
   }, [user.id, docked]);
   const chatSender = useRef<ComponentRef<typeof Sender>>(null);
+  const workspaceSender = useRef<ComponentRef<typeof Sender>>(null);
+  const composeRootRef = useRef<HTMLDivElement>(null);
+  const focusWorkspaceSender = useCallback(() => {
+    window.clearTimeout(blurTimer.current);
+    setComposerFocused(true);
+    window.setTimeout(() => {
+      workspaceSender.current?.focus({ cursor: "end" });
+      chatSender.current?.focus({ cursor: "end" });
+    }, 0);
+  }, []);
+  const employeeDirectory = useQuery({
+    queryKey: ["assistant-employees", user.id],
+    queryFn: async () =>
+      (await api("/my-workspace/assistant/employees")).data as {
+        employees: Array<{
+          id: string;
+          name: string;
+          kind: string;
+          archived?: boolean;
+          accepting?: boolean;
+        }>;
+      },
+    enabled: docked && allowed,
+    staleTime: 15000,
+  });
+  const activeWorkspaceEmployees = (
+    employeeDirectory.data?.employees || []
+  ).filter((emp) => !emp.archived);
+  /** 右侧展开 AI 员工或任务执行群时，自动联动中栏唯一主输入框目标至当前员工/执行群；离开后自动恢复自动识别。 */
+  useEffect(() => {
+    if (!docked) return;
+    if (workspaceToolsOpen && workspaceTool === "employees") {
+      if (
+        selectedEmployee &&
+        selectedEmployee !== "new" &&
+        selectedEmployee !== "all" &&
+        !selectedEmployee.startsWith("group:")
+      ) {
+        const matched = activeWorkspaceEmployees.find(
+          (emp) => emp.id === selectedEmployee,
+        );
+        if (matched) {
+          autoEmployeeSynced.current = true;
+          setDraftOverride((current) =>
+            current?.mode === "employee" &&
+            current.employeeId === matched.id &&
+            current.employeeName === matched.name
+              ? current
+              : {
+                  mode: "employee",
+                  employeeId: matched.id,
+                  employeeName: matched.name,
+                },
+          );
+          return;
+        }
+      }
+      if (!selectedEmployee) {
+        autoEmployeeSynced.current = true;
+        setDraftOverride((current) =>
+          current?.mode === "employees" ? current : { mode: "employees" },
+        );
+        return;
+      }
+      if (selectedEmployee.startsWith("group:")) {
+        const roomTaskId = selectedEmployee.slice("group:".length);
+        autoEmployeeSynced.current = true;
+        setDraftOverride((current) =>
+          current?.mode === "group-reply" && current.taskId === roomTaskId
+            ? current
+            : { mode: "employees" },
+        );
+        return;
+      }
+    } else if (autoEmployeeSynced.current) {
+      autoEmployeeSynced.current = false;
+      setDraftOverride((current) =>
+        current &&
+        (current.mode === "employee" ||
+          current.mode === "employees" ||
+          current.mode === "group-reply")
+          ? undefined
+          : current,
+      );
+    }
+  }, [
+    docked,
+    workspaceToolsOpen,
+    workspaceTool,
+    selectedEmployee,
+    employeeDirectory.data,
+  ]);
   const [artifactPreview, setArtifactPreview] = useState<{
     owner: string;
     file: AgentFile;
@@ -746,18 +843,29 @@ export function PersonalAssistantProvider({
   const desktopExample = desktopTarget?.platform === "macos"
     ? macCopyExample
     : "在我的电脑上打开记事本";
-  const composerReady = draftIsPublicSearch
+  const isEmployeeTarget =
+    docked &&
+    (draftOverride?.mode === "employee" ||
+      draftOverride?.mode === "employees" ||
+      draftOverride?.mode === "group-reply");
+  const isEmployeeSupplement =
+    docked &&
+    ((draftOverride?.mode === "employee" && Boolean(draftOverride.replyTo)) ||
+      draftOverride?.mode === "group-reply");
+  const composerReady = isEmployeeTarget
     ? !!data
-    : docked
-      ? !!data &&
-        !browserPagePrefixes.includes(text.trim()) &&
-        (draftOverride?.mode !== "desktop" || !!draftOverride.deviceId) &&
-        (!draftIsSite || (data.ready && !modelProblem))
-      : browserMode
-        ? !!data && browser.data?.ready && !browserProblem
-        : desktopMode
-          ? !!data && !desktopProblem
-          : data?.ready && !modelProblem;
+    : draftIsPublicSearch
+      ? !!data
+      : docked
+        ? !!data &&
+          !browserPagePrefixes.includes(text.trim()) &&
+          (draftOverride?.mode !== "desktop" || !!draftOverride.deviceId) &&
+          (!draftIsSite || (data.ready && !modelProblem))
+        : browserMode
+          ? !!data && browser.data?.ready && !browserProblem
+          : desktopMode
+            ? !!data && !desktopProblem
+            : data?.ready && !modelProblem;
   const canEditComposer = docked || !externalMode ? !!data : composerReady;
   const showVoiceTask = (result?: {
     browserTaskId?: string;
@@ -1068,7 +1176,14 @@ export function PersonalAssistantProvider({
     `${section}:${messages.length}:${Number(busy)}:${liveCaptions.at(-1)?.text || ""}:${Number(voiceVisible)}:${Number(q.isLoading)}`,
   );
   const send = async (value: string) => {
-    if (!value.trim() || !composerReady || busy || activeSend.current || voice.listening) return;
+    if (
+      (!value.trim() && !(isEmployeeSupplement && agent.attachments.length)) ||
+      !composerReady ||
+      busy ||
+      activeSend.current ||
+      voice.listening
+    )
+      return;
     if (
       (!draftOverride || draftOverride.mode === "local") && !agent.attachments.length &&
       user.permissions.includes("aigc.use") && user.permissions.includes("product.read") &&
@@ -1083,33 +1198,82 @@ export function PersonalAssistantProvider({
       desktopSetupLifecycle.current.mounted &&
       desktopSetupLifecycle.current.epoch === epoch &&
       currentOwner.current === user.id;
-    if (docked && draftOverride?.mode === "employees") {
+    if (
+      docked &&
+      (draftOverride?.mode === "employees" ||
+        draftOverride?.mode === "employee" ||
+        draftOverride?.mode === "group-reply")
+    ) {
       const goalText = value.trim();
-      if (goalText.length < 2) {
-        setError("请至少输入 2 个字描述需要团队协作的任务目标");
+      const attachmentIds = agent.attachments.map((f) => f.id);
+      const supplementInfo =
+        draftOverride.mode === "group-reply"
+          ? {
+              taskId: draftOverride.taskId,
+              requestId: draftOverride.requestId,
+            }
+          : draftOverride.mode === "employee" && draftOverride.replyTo
+            ? {
+                taskId: draftOverride.replyTo.taskId,
+                requestId: draftOverride.replyTo.requestId,
+              }
+            : undefined;
+      if (supplementInfo) {
+        if (!goalText && !attachmentIds.length) {
+          setError("请填写补充说明或上传缺少的素材");
+          return;
+        }
+      } else if (goalText.length < 2) {
+        setError(
+          draftOverride.mode === "employee"
+            ? `请至少输入 2 个字描述交给${draftOverride.employeeName}的任务`
+            : "请至少输入 2 个字描述需要团队协作的任务目标",
+        );
         return;
       }
-      const attachmentIds = agent.attachments.map((f) => f.id);
       activeSend.current = requestId;
       setSending(true);
       setError("");
       voice.stop();
       speech.stop();
       try {
-        const res = await api(
-          "/my-workspace/assistant/employees/tasks",
-          "POST",
-          {
-            id: requestId,
-            goal: goalText,
-            employeeIds: [],
-            attachmentIds,
-          },
-          requestId,
-        );
-        const createdId = (res.data as { id?: string } | undefined)?.id;
+        if (supplementInfo) {
+          await api(
+            `/my-workspace/assistant/employees/tasks/${supplementInfo.taskId}/supplement`,
+            "POST",
+            {
+              requestId: supplementInfo.requestId,
+              text: goalText,
+              attachmentIds,
+            },
+            requestId,
+          );
+        } else {
+          const res = await api(
+            "/my-workspace/assistant/employees/tasks",
+            "POST",
+            {
+              id: requestId,
+              employeeId:
+                draftOverride.mode === "employee"
+                  ? draftOverride.employeeId
+                  : undefined,
+              employeeIds: [],
+              goal: goalText,
+              attachmentIds,
+            },
+            requestId,
+          );
+          const createdId = (res.data as { id?: string } | undefined)?.id;
+          if (draftOverride.mode === "employees" && createdId) {
+            setSelectedEmployee(`group:${createdId}`);
+            setSection("employees");
+          } else if (draftOverride.mode === "employee") {
+            setSelectedEmployee(draftOverride.employeeId);
+            setSection("employees");
+          }
+        }
         setText((current) => (current.trim() === goalText ? "" : current));
-        setDraftOverride(undefined);
         stagedPagePrefix.current = undefined;
         setAgent((previous) => ({
           ...previous,
@@ -1117,16 +1281,29 @@ export function PersonalAssistantProvider({
             (file) => !attachmentIds.includes(file.id),
           ),
         }));
-        await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ["employee-tasks", user.id] }),
-          queryClient.invalidateQueries({ queryKey: ["assistant-employees", user.id] }),
-        ]);
-        if (createdId) {
-          setSelectedEmployee(`group:${createdId}`);
-          setSection("employees");
-          if (!docked) setOpen(true);
+        if (draftOverride.mode === "employee" && draftOverride.replyTo) {
+          setDraftOverride({
+            mode: "employee",
+            employeeId: draftOverride.employeeId,
+            employeeName: draftOverride.employeeName,
+          });
+        } else if (draftOverride.mode === "group-reply") {
+          setDraftOverride({ mode: "employees" });
         }
-        message.success("已自动拉群开工");
+        await Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: ["employee-tasks", user.id],
+          }),
+          queryClient.invalidateQueries({
+            queryKey: ["assistant-employees", user.id],
+          }),
+          queryClient.invalidateQueries({ queryKey: ["employee-task"] }),
+        ]);
+        if (supplementInfo) message.success("已提交补充资料并继续执行");
+        else if (draftOverride.mode === "employees")
+          message.success("已自动拉群开工");
+        else if (draftOverride.mode === "employee")
+          message.success(`已派发给 ${draftOverride.employeeName}`);
       } catch (e) {
         if (isCurrent()) setError((e as Error).message);
       } finally {
@@ -1869,6 +2046,22 @@ export function PersonalAssistantProvider({
   };
   const chooseDraftTarget = (key: string) => {
     if (busy || voice.listening) return;
+    autoEmployeeSynced.current = false;
+    if (key.startsWith("employee:")) {
+      const targetId = key.slice("employee:".length);
+      const matched = activeWorkspaceEmployees.find((e) => e.id === targetId);
+      if (matched) {
+        setDraftOverride({
+          mode: "employee",
+          employeeId: matched.id,
+          employeeName: matched.name,
+        });
+        setSelectedEmployee(matched.id);
+        setSection("employees");
+        focusWorkspaceSender();
+      }
+      return;
+    }
     if (key === "local") {
       chooseLocalBrowser();
       return;
@@ -1885,22 +2078,40 @@ export function PersonalAssistantProvider({
     stagedPagePrefix.current = undefined;
     if (key === "desktop" && desktopTarget)
       setDraftOverride({ mode: "desktop", deviceId: desktopTarget.id });
-    else if (key === "chat" || key === "cloud" || key === "employees")
+    else if (key === "employees") {
+      setDraftOverride({ mode: "employees" });
+      setSelectedEmployee(undefined);
+      setSection("employees");
+      focusWorkspaceSender();
+    } else if (key === "chat" || key === "cloud")
       setDraftOverride({ mode: key });
     else setDraftOverride(undefined);
   };
+  const selectedTargetKey =
+    draftOverride?.mode === "employee"
+      ? `employee:${draftOverride.employeeId}`
+      : draftOverride?.mode === "group-reply"
+        ? "employees"
+        : draftOverride?.mode || "auto";
   const targetPicker = docked && draftRoute && (
     <Dropdown
       trigger={["click"]}
       disabled={busy || voice.listening}
+      onOpenChange={setTargetMenuOpen}
       menu={{
         selectable: true,
-        selectedKeys: [draftOverride?.mode || "auto"],
+        selectedKeys: [selectedTargetKey],
         onClick: ({ key }) => chooseDraftTarget(key),
         items: [
           { key: "auto", label: "自动识别" },
-          { key: "employees", label: "AI 员工执行群" },
           { key: "chat", label: "普通对话" },
+          { type: "divider" },
+          { key: "employees", label: "AI 员工执行群" },
+          ...activeWorkspaceEmployees.map((emp) => ({
+            key: `employee:${emp.id}`,
+            label: `@${emp.name}`,
+          })),
+          { type: "divider" },
           { key: "desktop", label: "操作我的电脑" },
           { key: "local", label: "操作本地网页" },
         ],
@@ -1909,7 +2120,7 @@ export function PersonalAssistantProvider({
       <Button
         type="text"
         size="small"
-        className="assistant-draft-target"
+        className={`assistant-draft-target${isEmployeeTarget ? " is-employee" : ""}`}
         aria-label={`本条目标：${draftRoute.label}`}
         title={`本条目标：${draftRoute.label}。点击更改`}
         disabled={busy || voice.listening}
@@ -1935,14 +2146,97 @@ export function PersonalAssistantProvider({
       onChange={changeExecution}
     />
   );
-  const sender = (inDrawer = false) => (
+  const replyBanner =
+    docked && draftOverride?.mode === "employee" && draftOverride.replyTo
+      ? {
+          title: `补充原任务 · ${draftOverride.replyTo.title}`,
+          cancel: () =>
+            setDraftOverride({
+              mode: "employee",
+              employeeId: draftOverride.employeeId,
+              employeeName: draftOverride.employeeName,
+            }),
+        }
+      : docked && draftOverride?.mode === "group-reply"
+        ? {
+            title: `群内补充资料 · ${draftOverride.title}`,
+            cancel: () => setDraftOverride({ mode: "employees" }),
+          }
+        : undefined;
+  const composerPlaceholder =
+    docked && draftOverride?.mode === "employee"
+      ? draftOverride.replyTo
+        ? "填写补充说明，或点击＋上传缺少的素材…"
+        : `交给${draftOverride.employeeName}的任务…`
+      : docked && draftOverride?.mode === "group-reply"
+        ? "在群内补充说明或上传缺失素材，小序将通知对应员工接力继续…"
+        : docked && draftOverride?.mode === "employees"
+          ? "描述目标，小序将自动拉群安排 AI 员工协作…"
+          : desktopOnlyPrompt
+            ? `告诉我你想完成什么，例如：${desktopExample}…`
+            : data?.ready ||
+                desktopMode ||
+                draftIsPublicSearch ||
+                ((docked || browserMode) && browser.data?.ready)
+              ? browserMode
+                ? "描述网页目标，小序将在独立浏览器中连续操作…"
+                : desktopMode
+                  ? desktop.data?.devices?.find((d) => d.id === desktopDeviceId)
+                      ?.crossWindowAuthorized
+                    ? "描述电脑任务，小序将按设备授权执行…"
+                    : "描述电脑任务，发送后在所选电脑允许…"
+                  : "告诉我你想完成什么，例如：打开经营分析…"
+              : q.isLoading
+                ? "正在连接个人助理…"
+                : "AI 尚未就绪，可打开小序的文字对话查看原因";
+  const sender = (inDrawer = false) => {
+    const isCompactCapsule =
+      !inDrawer &&
+      docked &&
+      !composerFocused &&
+      !targetMenuOpen &&
+      !text.trim() &&
+      !agent.attachments.length &&
+      !voice.listening &&
+      !gptVoice.active &&
+      !busy &&
+      !replyBanner;
+    return (
     <div
-      className="assistant-compose"
+      ref={!inDrawer ? composeRootRef : undefined}
+      className={`assistant-compose${isCompactCapsule ? " assistant-compose--compact" : ""}`}
+      data-compact={isCompactCapsule ? "true" : undefined}
       data-suppressed={
         !inDrawer && inWorkspace && sceneCovered ? "true" : undefined
       }
       inert={!inDrawer && inWorkspace && sceneCovered}
       aria-hidden={!inDrawer && inWorkspace && sceneCovered ? true : undefined}
+      onFocus={
+        !inDrawer && docked
+          ? () => {
+              window.clearTimeout(blurTimer.current);
+              setComposerFocused(true);
+            }
+          : undefined
+      }
+      onBlur={
+        !inDrawer && docked
+          ? (event) => {
+              const root = event.currentTarget;
+              const nextTarget = event.relatedTarget as Node | null;
+              if (nextTarget && root.contains(nextTarget)) return;
+              window.clearTimeout(blurTimer.current);
+              blurTimer.current = window.setTimeout(() => {
+                if (root.contains(document.activeElement)) return;
+                const openPopup = document.querySelector(
+                  ".ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden)",
+                );
+                if (openPopup) return;
+                setComposerFocused(false);
+              }, 120);
+            }
+          : undefined
+      }
     >
       {activeDesktopTask && (
         <AssistantDesktopTaskCard
@@ -1991,8 +2285,78 @@ export function PersonalAssistantProvider({
           </Button>
         </div>
       )}
+      {replyBanner && (
+        <div className="assistant-compose-reply-banner">
+          <span title={replyBanner.title}>{replyBanner.title}</span>
+          <Button
+            type="text"
+            size="small"
+            disabled={busy}
+            onClick={replyBanner.cancel}
+          >
+            取消补充
+          </Button>
+        </div>
+      )}
+      {isCompactCapsule ? (
+        <div className="assistant-compose-pill">
+          <div className="assistant-compose-pill-leading">{targetPicker}</div>
+          <button
+            type="button"
+            className="assistant-compose-pill-trigger"
+            aria-label="展开输入框"
+            disabled={!canEditComposer}
+            onClick={focusWorkspaceSender}
+            onFocus={focusWorkspaceSender}
+          >
+            <span>{composerPlaceholder}</span>
+          </button>
+          <div className="assistant-compose-pill-actions">
+            <Button
+              type="text"
+              shape="circle"
+              size="small"
+              className="assistant-dictation-button"
+              icon={<AudioOutlined />}
+              aria-label="语音输入"
+              title="语音输入 · 转成文字后发送"
+              disabled={busy}
+              onClick={() => {
+                setComposerFocused(true);
+                speech.stop();
+                voice.start(text, 4000);
+              }}
+            />
+            <Button
+              type="primary"
+              shape="circle"
+              size="small"
+              className="assistant-voice-button assistant-voice-button--compact"
+              aria-label="开始语音对话"
+              title={useRealtime ? "实时语音对话" : "语音对话"}
+              disabled={
+                voice.listening || !!desktopProblem || !!browserProblem
+              }
+              onClick={startVoice}
+            >
+              <svg
+                viewBox="0 0 20 20"
+                width="16"
+                height="16"
+                aria-hidden="true"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              >
+                <path d="M3 8v4M6.5 5v10M10 3v14M13.5 6v8M17 8v4" />
+              </svg>
+            </Button>
+          </div>
+        </div>
+      ) : (
       <Sender
-        ref={inDrawer ? chatSender : undefined}
+        ref={inDrawer ? chatSender : workspaceSender}
         value={text}
         onPaste={
           canEditComposer && !busy && !voice.listening
@@ -2081,10 +2445,15 @@ export function PersonalAssistantProvider({
                     shape="circle"
                     aria-label="助理正在回复"
                   />
-                ) : text.trim() ? (
+                ) : text.trim() || (isEmployeeSupplement && agent.attachments.length) ? (
                   <components.SendButton
                     aria-label="发送给个人助理"
-                    disabled={!text.trim() || !composerReady || voice.listening}
+                    disabled={
+                      (!text.trim() &&
+                        !(isEmployeeSupplement && agent.attachments.length)) ||
+                      !composerReady ||
+                      voice.listening
+                    }
                   />
                 ) : (
                   <Button
@@ -2116,27 +2485,10 @@ export function PersonalAssistantProvider({
             }
           />
         )}
-        placeholder={
-          desktopOnlyPrompt
-            ? `告诉我你想完成什么，例如：${desktopExample}…`
-            : data?.ready ||
-                desktopMode ||
-                draftIsPublicSearch ||
-                ((docked || browserMode) && browser.data?.ready)
-              ? browserMode
-                ? "描述网页目标，小序将在独立浏览器中连续操作…"
-                : desktopMode
-                  ? desktop.data?.devices?.find((d) => d.id === desktopDeviceId)
-                      ?.crossWindowAuthorized
-                    ? "描述电脑任务，小序将按设备授权执行…"
-                    : "描述电脑任务，发送后在所选电脑允许…"
-                  : "告诉我你想完成什么，例如：打开经营分析…"
-              : q.isLoading
-                ? "正在连接个人助理…"
-                : "AI 尚未就绪，可打开小序的文字对话查看原因"
-        }
+        placeholder={composerPlaceholder}
         autoSize={{ minRows: 2, maxRows: 5 }}
       />
+      )}
       {voice.listening && (
         <div className="assistant-voice-status" role="status">
           <i />
@@ -2203,7 +2555,8 @@ export function PersonalAssistantProvider({
       )}
       {browserProblem && <Alert type="warning" title={browserProblem} />}
     </div>
-  );
+    );
+  };
   const panelMenu = (
     <Dropdown
       trigger={["click"]}
@@ -2888,6 +3241,46 @@ export function PersonalAssistantProvider({
               openKnowledge: (destination) => {
                 setKnowledgeTarget({ destination, key: crypto.randomUUID() });
                 setSection("knowledge");
+              },
+              stageEmployeeInput: (payload) => {
+                autoEmployeeSynced.current = false;
+                if (
+                  payload.mode === "employee" &&
+                  payload.employeeId &&
+                  payload.employeeName
+                ) {
+                  setDraftOverride({
+                    mode: "employee",
+                    employeeId: payload.employeeId,
+                    employeeName: payload.employeeName,
+                    replyTo: payload.replyTo,
+                  });
+                } else if (payload.mode === "group-reply" && payload.replyTo) {
+                  setDraftOverride({
+                    mode: "group-reply",
+                    taskId: payload.replyTo.taskId,
+                    requestId: payload.replyTo.requestId,
+                    title: payload.replyTo.title,
+                  });
+                } else {
+                  setDraftOverride({ mode: "employees" });
+                }
+                if (typeof payload.text === "string") {
+                  setText(payload.text.slice(0, 4000));
+                }
+                if (payload.attachments?.length) {
+                  setAgent((previous) => ({
+                    ...previous,
+                    attachments: [
+                      ...new Map(
+                        [...previous.attachments, ...payload.attachments!].map(
+                          (f) => [f.id, f],
+                        ),
+                      ).values(),
+                    ].slice(0, 6),
+                  }));
+                }
+                if (payload.focus !== false) focusWorkspaceSender();
               },
               registerTools: setWorkspaceToolsHost,
               registerChat: setWorkspaceChatHost,

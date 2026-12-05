@@ -666,16 +666,47 @@ describe("AI 员工任务执行群核心逻辑", () => {
     expect(task?.modelCalls).toBe(3);
   });
 
-  it("主输入框切换为 AI 员工执行群模式时能正确路由至执行群发令通道", () => {
-    const route = workbenchDraftTarget("帮我精修这批冬装主图", {
+  it("主输入框切换为 AI 员工执行群或单人 @员工 / 补充资料模式时能正确路由", () => {
+    const groupRoute = workbenchDraftTarget("帮我精修这批冬装主图", {
       target: { mode: "employees" },
       messages: [],
       native: false,
       attachments: false,
     });
-    expect(route).toEqual({
+    expect(groupRoute).toEqual({
       kind: "employees",
       label: "AI 员工执行群",
+    });
+
+    const singleRoute = workbenchDraftTarget("帮我剪一条 15 秒短视频", {
+      target: {
+        mode: "employee",
+        employeeId: "emp-video",
+        employeeName: "视频师",
+      },
+      messages: [],
+      native: false,
+      attachments: false,
+    });
+    expect(singleRoute).toEqual({
+      kind: "employees",
+      label: "@视频师",
+    });
+
+    const supplementRoute = workbenchDraftTarget("已补充新素材", {
+      target: {
+        mode: "employee",
+        employeeId: "emp-video",
+        employeeName: "视频师",
+        replyTo: { taskId: "t1", requestId: "r1", title: "生成宣传片" },
+      },
+      messages: [],
+      native: false,
+      attachments: true,
+    });
+    expect(supplementRoute).toEqual({
+      kind: "employees",
+      label: "@视频师 · 补充",
     });
   });
 
