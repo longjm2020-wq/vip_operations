@@ -191,12 +191,12 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid rgba(164, 184, 232, 0.1);
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--app-border);
 }
 .knowledge-inline-editor-head strong {
   font-size: 14px;
-  font-weight: 550;
-  color: #f4f7ff;
+  font-weight: 600;
+  color: var(--app-text);
 }

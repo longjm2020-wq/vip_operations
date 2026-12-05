@@ -1,22 +1,11 @@
-/* 同屏深空视窗 · 零背景虚化原屏三维浮现/沉没 + 屏内可拖拽浏览器侧边栏 */
+/* 同屏深空视窗 · 沉静石墨表面阶梯 + 零背景虚化原屏浮现 + 屏内可拖拽浏览器侧边栏 */
 .workspace-columns.workspace-stage {
-  --stage-accent: #8fa9ff;
-  --stage-accent-2: #6bd4ec;
-  --stage-glow: rgba(110, 142, 251, 0.14);
-  --stage-glass-bg: linear-gradient(
-    160deg,
-    rgba(20, 24, 35, 0.48) 0%,
-    rgba(12, 15, 22, 0.36) 100%
-  );
-  --stage-glass-bg-hover: linear-gradient(
-    160deg,
-    rgba(28, 34, 50, 0.6) 0%,
-    rgba(16, 20, 30, 0.48) 100%
-  );
-  --stage-glass-border: rgba(164, 184, 232, 0.12);
-  --stage-glass-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.065),
-    0 12px 32px rgba(2, 6, 18, 0.28);
+  --stage-accent: var(--app-accent, #8fa9ff);
+  --stage-surface: rgba(20, 22, 28, 0.88);
+  --stage-surface-raised: rgba(26, 29, 37, 0.92);
+  --stage-hairline: rgba(244, 247, 255, 0.08);
+  --stage-hairline-strong: rgba(244, 247, 255, 0.14);
+  --stage-ease: cubic-bezier(0.22, 1, 0.36, 1);
   position: relative;
   display: flex;
   flex-direction: row;
@@ -25,10 +14,8 @@
   width: 100%;
   overflow: clip;
   border-radius: 14px;
-  border: 1px solid rgba(143, 169, 255, 0.09);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.045),
-    0 14px 36px rgba(0, 0, 0, 0.34);
+  border: 1px solid var(--stage-hairline);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
   background: var(--app-bg);
 }
 .workspace-columns.workspace-stage.is-resizing-browser {
@@ -36,30 +23,6 @@
 }
 .workspace-columns.workspace-stage.is-resizing-browser iframe {
   pointer-events: none;
-}
-
-/* 各境域专属星雾色板 */
-.workspace-stage[data-stage="chat"] {
-  --stage-accent: #86a3ff;
-  --stage-accent-2: #a8bcff;
-  --stage-glow: rgba(112, 144, 255, 0.14);
-}
-.workspace-stage[data-stage="employees"],
-.workspace-stage[data-stage="knowledge"] {
-  --stage-accent: #52d8ca;
-  --stage-accent-2: #b396ff;
-  --stage-glow: rgba(82, 216, 202, 0.14);
-}
-.workspace-stage[data-stage="desktop"],
-.workspace-stage[data-stage="tasks"],
-.workspace-stage[data-stage="settings"],
-.workspace-stage[data-stage="activity"],
-.workspace-stage[data-stage="voice"],
-.workspace-stage[data-stage="memory"],
-.workspace-stage[data-stage="artifact"] {
-  --stage-accent: #9bb0cf;
-  --stage-accent-2: #80a4e8;
-  --stage-glow: rgba(148, 168, 200, 0.1);
 }
 
 /* 顶栏极简通透 + 主屏幕四周严格对称 8px 呼吸留白与四角圆角 */
@@ -76,7 +39,7 @@
   background: var(--app-bg);
 }
 
-/* 顶部居中极简无框星雾切换条：待命 · 对话 · AI 员工 · 知识库 */
+/* 顶部居中极简无框切换条：待命 · 对话 · AI 员工 · 知识库（去发光、单强调色、严格 4px 网格） */
 .topbar-stage-nav-host {
   position: absolute;
   left: 50%;
@@ -90,7 +53,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 34px;
+  height: 36px;
   padding: 0 4px;
   overflow-x: auto;
   scrollbar-width: none;
@@ -99,75 +62,51 @@
   display: none;
 }
 .workspace-stage-nav-item {
-  --tab-accent: #8fa9ff;
   position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 11px;
+  height: 32px;
+  padding: 0 12px;
   border: 0;
-  border-radius: 999px;
+  border-radius: 8px;
   background: transparent;
-  color: rgba(160, 173, 200, 0.72);
+  color: var(--app-subtle);
   font: inherit;
   font-size: 13px;
-  font-weight: 450;
-  letter-spacing: 0.4px;
+  font-weight: 400;
+  letter-spacing: 0;
   white-space: nowrap;
   cursor: pointer;
-  transition:
-    color 0.24s ease,
-    text-shadow 0.28s ease;
-}
-.workspace-stage-nav-item[data-stage-tab="chat"] {
-  --tab-accent: #86a3ff;
-}
-.workspace-stage-nav-item[data-stage-tab="employees"] {
-  --tab-accent: #52d8ca;
-}
-.workspace-stage-nav-item[data-stage-tab="knowledge"] {
-  --tab-accent: #b396ff;
+  transition: color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .workspace-stage-nav-item:hover {
-  color: rgba(240, 245, 255, 0.94);
-  text-shadow: 0 0 16px color-mix(in srgb, var(--tab-accent) 42%, transparent);
+  color: var(--app-text);
 }
 .workspace-stage-nav-item:focus-visible {
-  outline: 1px solid color-mix(in srgb, var(--tab-accent) 55%, transparent);
+  outline: 1px solid var(--stage-accent);
   outline-offset: 2px;
 }
 .workspace-stage-nav-item.is-active {
-  color: #f6f9ff;
-  font-weight: 550;
-  text-shadow: 0 0 18px color-mix(in srgb, var(--tab-accent) 55%, transparent);
+  color: var(--app-text);
+  font-weight: 500;
 }
 .workspace-stage-nav-item.is-active::after {
   content: "";
   position: absolute;
   left: 50%;
   bottom: 0;
-  width: 28px;
+  width: 24px;
   height: 2px;
   transform: translateX(-50%);
-  border-radius: 999px;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    var(--tab-accent) 50%,
-    transparent 100%
-  );
-  box-shadow: 0 0 12px 1px color-mix(in srgb, var(--tab-accent) 65%, transparent);
-  transition:
-    background 0.45s ease,
-    box-shadow 0.45s ease;
+  border-radius: 1px;
+  background: var(--stage-accent);
 }
 .workspace-stage-nav-pulse {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: #52d8ca;
-  box-shadow: 0 0 8px #52d8ca;
+  background: #4cc38a;
   animation: stage-nav-pulse 1.8s ease-in-out infinite;
 }
 @keyframes stage-nav-pulse {
@@ -178,28 +117,17 @@
   }
   50% {
     opacity: 1;
-    transform: scale(1.2);
+    transform: scale(1.15);
   }
 }
 
-/* 极轻柔的星雾环境光（不遮挡、不虚化背景数字雨） */
+/* 保留环境层容器占位但不叠加多余彩雾，让深空数字雨与内容成为唯一主角 */
 .workspace-stage-ambient {
   position: absolute;
   inset: 0;
   z-index: 1;
   pointer-events: none;
-  opacity: 0.78;
-}
-.workspace-stage-ambient::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(
-    ellipse 56% 42% at 50% 24%,
-    var(--stage-glow),
-    transparent 74%
-  );
-  transition: background 0.75s ease;
+  opacity: 0;
 }
 
 /* 左侧主屏幕舞台：开启真实三维透视，使所有内容从屏幕深处破雾冒出、沉回消失 */
@@ -303,25 +231,19 @@
   animation: stage-cloud-reveal-out 0.46s cubic-bezier(0.32, 0, 0.24, 1) forwards;
 }
 
-/* 从屏幕纵深处破雾冒出 */
+/* 从屏幕纵深处破雾冒出（仅动画 opacity/transform/mask，避免逐帧 blur 掉帧） */
 @keyframes stage-cloud-reveal-in {
   0% {
     opacity: 0;
-    transform: translate3d(0, 22px, -140px) scale(0.91);
-    -webkit-mask-size: 22% 22%;
-    mask-size: 22% 22%;
-    filter: blur(6px);
-  }
-  52% {
-    opacity: 0.92;
-    filter: blur(0.6px);
+    transform: translate3d(0, 16px, -120px) scale(0.94);
+    -webkit-mask-size: 24% 24%;
+    mask-size: 24% 24%;
   }
   100% {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
     -webkit-mask-size: 320% 320%;
     mask-size: 320% 320%;
-    filter: blur(0);
   }
 }
 
@@ -332,14 +254,12 @@
     transform: translate3d(0, 0, 0) scale(1);
     -webkit-mask-size: 290% 290%;
     mask-size: 290% 290%;
-    filter: blur(0);
   }
   100% {
     opacity: 0;
-    transform: translate3d(0, -8px, -160px) scale(0.89);
-    -webkit-mask-size: 18% 18%;
-    mask-size: 18% 18%;
-    filter: blur(7px);
+    transform: translate3d(0, -8px, -140px) scale(0.92);
+    -webkit-mask-size: 20% 20%;
+    mask-size: 20% 20%;
   }
 }
 
@@ -347,15 +267,11 @@
 @keyframes stage-cloud-ripple-in {
   0% {
     opacity: 0;
-    transform: translate3d(0, 34px, -120px) scale(0.92);
+    transform: translate3d(0, 24px, -100px) scale(0.94);
     -webkit-mask-position: 50% 92%;
     mask-position: 50% 92%;
     -webkit-mask-size: 20% 20%;
     mask-size: 20% 20%;
-    filter: blur(6px);
-  }
-  54% {
-    opacity: 0.94;
   }
   100% {
     opacity: 1;
@@ -364,24 +280,21 @@
     mask-position: 50% 50%;
     -webkit-mask-size: 325% 325%;
     mask-size: 325% 325%;
-    filter: blur(0);
   }
 }
 
 /* 子视图、知识星球与单条消息的原地纵深浮现动效 */
 .stage-emerge-item {
-  animation: stage-item-emerge 0.44s cubic-bezier(0.19, 1, 0.22, 1) both;
+  animation: stage-item-emerge 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 @keyframes stage-item-emerge {
   0% {
     opacity: 0;
-    transform: translate3d(0, 14px, -70px) scale(0.95);
-    filter: blur(3px);
+    transform: translate3d(0, 10px, -48px) scale(0.97);
   }
   100% {
     opacity: 1;
     transform: translate3d(0, 0, 0) scale(1);
-    filter: blur(0);
   }
 }
 
@@ -511,7 +424,7 @@
 /* 右侧浏览器侧边栏默认折叠态：右上角极简无框图标 */
 .workspace-browser-edge-toggle {
   position: absolute;
-  top: 10px;
+  top: 12px;
   right: 12px;
   z-index: 55;
   display: inline-flex;
@@ -521,46 +434,45 @@
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
-  color: rgba(176, 190, 218, 0.72);
+  color: var(--app-subtle);
   box-shadow: none;
   cursor: pointer;
   transition:
-    color 0.18s ease,
-    background-color 0.18s ease;
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .workspace-browser-edge-toggle:hover {
-  color: #f6f9ff;
+  color: var(--app-text);
   background: rgba(255, 255, 255, 0.06);
 }
 .workspace-browser-edge-toggle:focus-visible {
-  outline: 1px solid rgba(143, 169, 255, 0.62);
+  outline: 1px solid var(--stage-accent);
   outline-offset: 2px;
 }
 .workspace-browser-edge-icon {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
 }
 .workspace-browser-edge-pulse {
   position: absolute;
-  top: 3px;
-  right: 3px;
-  width: 5px;
-  height: 5px;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: #52d8ca;
-  box-shadow: 0 0 8px #52d8ca;
+  background: #4cc38a;
   animation: stage-nav-pulse 1.8s ease-in-out infinite;
 }
 
-/* 屏内右侧可拖拽浏览器侧边栏 + 1px 极细星雾分割线 */
+/* 屏内右侧可拖拽浏览器侧边栏 + 1px 极细发丝分割线 */
 .workspace-browser-resizer {
   position: relative;
   z-index: 35;
-  flex: 0 0 7px;
-  margin: 0 -3px;
+  flex: 0 0 8px;
+  margin: 0 -4px;
   cursor: col-resize;
   touch-action: none;
 }
@@ -569,17 +481,14 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 3px;
+  left: 4px;
   width: 1px;
-  background: rgba(143, 169, 255, 0.14);
-  transition:
-    background-color 0.2s ease,
-    box-shadow 0.2s ease;
+  background: var(--stage-hairline);
+  transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .workspace-browser-resizer:hover::before,
 .workspace-columns.is-resizing-browser .workspace-browser-resizer::before {
-  background: rgba(143, 169, 255, 0.48);
-  box-shadow: 0 0 10px rgba(143, 169, 255, 0.35);
+  background: var(--stage-accent);
 }
 .workspace-browser-sidebar {
   position: relative;
@@ -593,7 +502,7 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: rgba(11, 13, 19, 0.92);
+  background: rgba(11, 12, 15, 0.94);
 }
 .workspace-browser-sidebar > .assistant-browser-panel {
   height: 100%;
@@ -602,133 +511,132 @@
   display: none;
 }
 .workspace-browser-sidebar[data-presence="entering"] {
-  animation: browser-sidebar-in 0.38s cubic-bezier(0.19, 1, 0.22, 1) both;
+  animation: browser-sidebar-in 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 .workspace-browser-sidebar[data-presence="leaving"] {
   pointer-events: none;
-  animation: browser-sidebar-out 0.34s cubic-bezier(0.32, 0, 0.24, 1) forwards;
+  animation: browser-sidebar-out 260ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 @keyframes browser-sidebar-in {
   0% {
     opacity: 0;
-    transform: translateX(28px) scale(0.985);
+    transform: translateX(24px);
   }
   100% {
     opacity: 1;
-    transform: translateX(0) scale(1);
+    transform: translateX(0);
   }
 }
 @keyframes browser-sidebar-out {
   0% {
     opacity: 1;
-    transform: translateX(0) scale(1);
+    transform: translateX(0);
   }
   100% {
     opacity: 0;
-    transform: translateX(28px) scale(0.985);
+    transform: translateX(24px);
   }
 }
 
-/* 全境域统一星雾微晶控件：Segmented、Tabs、Input 与低饱和度 Tag */
+/* 全境域统一嵌套圆角与静谧表面控件（不再滥用全胶囊与彩色发光） */
 .workspace-stage .ant-segmented {
   padding: 2px;
-  border-radius: 999px;
-  border: 1px solid rgba(164, 184, 232, 0.12);
-  background: rgba(15, 19, 29, 0.56);
+  border-radius: 8px;
+  border: 1px solid var(--stage-hairline);
+  background: var(--stage-surface);
 }
 .workspace-stage .ant-segmented .ant-segmented-item {
-  border-radius: 999px;
-  color: rgba(172, 185, 212, 0.78);
-  transition: color 0.18s ease;
+  border-radius: 6px;
+  color: var(--app-secondary);
+  transition: color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .workspace-stage .ant-segmented .ant-segmented-item-selected {
-  color: #f6f9ff;
-  background: color-mix(in srgb, var(--stage-accent) 20%, rgba(255, 255, 255, 0.07));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  color: var(--app-text);
+  background: var(--app-accent-soft);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .workspace-stage .ant-segmented .ant-segmented-thumb {
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--stage-accent) 20%, rgba(255, 255, 255, 0.07));
+  border-radius: 6px;
+  background: var(--app-accent-soft);
 }
 .workspace-stage .workspace-tool-panels .ant-tabs-nav::before {
-  border-bottom-color: rgba(164, 184, 232, 0.1);
+  border-bottom-color: var(--stage-hairline);
 }
 .workspace-stage .workspace-tool-panels .ant-tabs-tab {
-  color: rgba(172, 185, 212, 0.8);
+  color: var(--app-secondary);
 }
 .workspace-stage .workspace-tool-panels .ant-tabs-tab-active .ant-tabs-tab-btn {
-  color: #f6f9ff !important;
+  color: var(--app-text) !important;
 }
 .workspace-stage .workspace-tool-panels .ant-tabs-ink-bar {
   background: var(--stage-accent);
-  box-shadow: 0 0 10px var(--stage-accent);
 }
 .workspace-stage .workspace-tool-panels .ant-input-affix-wrapper {
-  border-radius: 999px;
-  border-color: rgba(164, 184, 232, 0.13);
-  background: rgba(15, 19, 29, 0.54);
+  border-radius: 8px;
+  border-color: var(--stage-hairline);
+  background: var(--stage-surface);
 }
 .workspace-stage .workspace-tool-panels .ant-input-affix-wrapper:hover,
 .workspace-stage .workspace-tool-panels .ant-input-affix-wrapper-focused {
-  border-color: color-mix(in srgb, var(--stage-accent) 46%, rgba(255, 255, 255, 0.14));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--stage-accent) 14%, transparent);
+  border-color: var(--stage-hairline-strong);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--stage-accent) 16%, transparent);
 }
 .workspace-stage .ant-tag {
-  border-radius: 999px;
+  border-radius: 6px;
   padding-inline: 8px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 20px;
-  border-color: rgba(164, 184, 232, 0.16);
-  background: rgba(164, 184, 232, 0.08);
-  color: rgba(212, 222, 242, 0.88);
+  border-color: var(--stage-hairline);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--app-secondary);
 }
 .workspace-stage .ant-tag-success {
-  border-color: rgba(82, 216, 202, 0.3);
-  background: rgba(82, 216, 202, 0.1);
-  color: #7ee8dc;
+  border-color: rgba(76, 195, 138, 0.24);
+  background: rgba(76, 195, 138, 0.1);
+  color: #4cc38a;
 }
 .workspace-stage .ant-tag-processing {
-  border-color: rgba(134, 163, 255, 0.34);
-  background: rgba(134, 163, 255, 0.12);
-  color: #acc2ff;
+  border-color: rgba(143, 169, 255, 0.26);
+  background: rgba(143, 169, 255, 0.1);
+  color: var(--stage-accent);
 }
 .workspace-stage .ant-tag-warning {
-  border-color: rgba(235, 196, 128, 0.32);
+  border-color: rgba(235, 196, 128, 0.26);
   background: rgba(235, 196, 128, 0.1);
-  color: #ecd09c;
+  color: #e6c485;
 }
 .workspace-stage .ant-tag-error {
-  border-color: rgba(235, 142, 162, 0.32);
-  background: rgba(235, 142, 162, 0.1);
-  color: #f1adb9;
+  border-color: rgba(229, 72, 77, 0.28);
+  background: rgba(229, 72, 77, 0.1);
+  color: #e57a7e;
 }
 .workspace-stage .workspace-tool-panels .assistant-desktop-device,
 .workspace-stage .workspace-tool-panels .assistant-desktop-card,
 .workspace-stage .workspace-tool-panels .assistant-memory-entry,
 .workspace-stage .workspace-tool-panels .assistant-memory-editor {
-  border-radius: 16px;
-  border-color: var(--stage-glass-border);
-  background: var(--stage-glass-bg);
-  box-shadow: var(--stage-glass-shadow);
+  border-radius: 12px;
+  border-color: var(--stage-hairline);
+  background: var(--stage-surface);
+  box-shadow: none;
 }
 
-/* 唯一前景底部星曜微晶主输入框悬浮槽（自动居中于左侧主屏区域） */
+/* 唯一前景底部 44px 极简胶囊主输入框悬浮槽（去彩色外发光，沉稳发丝线与表面阶梯） */
 .workspace-stage-composer-dock {
   position: absolute;
   left: 50%;
-  bottom: 22px;
+  bottom: 20px;
   transform: translateX(-50%) translateY(0) scale(1);
   z-index: 60;
-  width: min(748px, calc(100% - 40px));
+  width: min(744px, calc(100% - 40px));
   pointer-events: none;
   opacity: 1;
   transition:
-    opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .workspace-stage-composer-dock[data-composer-hidden="true"] {
   opacity: 0;
-  transform: translateX(-50%) translateY(16px) scale(0.975);
+  transform: translateX(-50%) translateY(12px) scale(0.98);
   pointer-events: none;
 }
 .workspace-stage-composer-dock > .assistant-compose {
@@ -741,56 +649,31 @@
 }
 
 .workspace-stage .assistant-compose-pill {
-  border-color: color-mix(
-    in srgb,
-    var(--stage-accent) 22%,
-    rgba(164, 184, 232, 0.12)
-  );
-  background: linear-gradient(
-    180deg,
-    rgba(20, 24, 35, 0.8) 0%,
-    rgba(12, 15, 23, 0.76) 100%
-  );
-  backdrop-filter: blur(20px) saturate(140%);
+  border-color: var(--stage-hairline-strong);
+  background: var(--stage-surface);
+  backdrop-filter: blur(12px);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 12px 32px rgba(2, 6, 18, 0.42),
-    0 0 26px var(--stage-glow);
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 8px 24px rgba(0, 0, 0, 0.36);
 }
 .workspace-stage .assistant-compose-pill:hover {
-  border-color: color-mix(
-    in srgb,
-    var(--stage-accent) 44%,
-    rgba(164, 184, 232, 0.18)
-  );
+  border-color: rgba(244, 247, 255, 0.22);
+  background: var(--stage-surface-raised);
 }
 .workspace-stage .assistant-compose .ant-sender {
-  border-color: color-mix(
-    in srgb,
-    var(--stage-accent) 30%,
-    rgba(164, 184, 232, 0.14)
-  );
-  background: linear-gradient(
-    180deg,
-    rgba(20, 24, 35, 0.86) 0%,
-    rgba(12, 15, 23, 0.84) 100%
-  );
-  backdrop-filter: blur(22px) saturate(140%);
+  border-color: var(--stage-hairline-strong);
+  background: var(--stage-surface-raised);
+  backdrop-filter: blur(14px);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.095),
-    0 16px 44px rgba(2, 6, 20, 0.54),
-    0 0 32px var(--stage-glow);
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 12px 32px rgba(0, 0, 0, 0.44);
 }
 .workspace-stage .assistant-compose .ant-sender:focus-within {
-  border-color: color-mix(
-    in srgb,
-    var(--stage-accent) 54%,
-    rgba(255, 255, 255, 0.15)
-  );
+  border-color: color-mix(in srgb, var(--stage-accent) 52%, var(--stage-hairline-strong));
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 0 0 3px color-mix(in srgb, var(--stage-accent) 13%, transparent),
-    0 16px 46px rgba(2, 6, 20, 0.58);
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 0 0 2px color-mix(in srgb, var(--stage-accent) 16%, transparent),
+    0 12px 32px rgba(0, 0, 0, 0.46);
 }
 
 body:has(.workspace-columns[data-chat-open="true"])

@@ -40,7 +40,7 @@
   letter-spacing: 2px;
 }
 .workspace-future .sidebar .ant-menu {
-  padding: 4px 10px;
+  padding: 4px 12px;
 }
 .workspace-future .sidebar .ant-menu .ant-menu-sub {
   padding: 0;
@@ -61,8 +61,8 @@
   max-height: 224px;
   overflow-y: auto;
   scrollbar-width: thin;
-  padding: 6px 10px 4px;
-  border-top: 1px solid rgba(164, 184, 232, 0.08);
+  padding: 8px 12px 4px;
+  border-top: 1px solid var(--app-border);
 }
 .workspace-future
   .sidebar:not(.ant-layout-sider-collapsed):has(.sidebar-workspace-slot:not(:empty))
@@ -76,12 +76,12 @@
 .workspace-future
   .sidebar:not(.ant-layout-sider-collapsed):has(.sidebar-workspace-slot:not(:empty))
   .ant-menu-submenu-title {
-  height: 34px !important;
-  line-height: 34px !important;
+  height: 36px !important;
+  line-height: 36px !important;
   margin-block: 2px !important;
-  padding-inline: 10px !important;
-  font-size: 12.5px;
-  color: rgba(180, 192, 216, 0.78);
+  padding-inline: 12px !important;
+  font-size: 13px;
+  color: var(--app-secondary);
 }
 .workspace-future
   .sidebar:not(.ant-layout-sider-collapsed):has(.sidebar-workspace-slot:not(:empty))
@@ -89,7 +89,7 @@
 .workspace-future
   .sidebar:not(.ant-layout-sider-collapsed):has(.sidebar-workspace-slot:not(:empty))
   .ant-menu-submenu-title:hover {
-  color: #f3f6ff;
+  color: var(--app-text);
 }
 .workspace-future .sidebar.ant-layout-sider-collapsed .brand {
   height: 64px;
@@ -128,8 +128,7 @@
 }
 .workspace-future .content {
   padding: 8px;
-  background:
-    radial-gradient(ellipse at 80% 0%, var(--app-glow), transparent 42%), var(--app-bg);
+  background: var(--app-bg);
 }
 .workspace-future .workspace-subnav {
   display: none;

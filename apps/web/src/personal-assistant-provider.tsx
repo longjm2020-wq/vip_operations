@@ -2462,25 +2462,25 @@ export function PersonalAssistantProvider({
     docked && draftOverride?.mode === "employee"
       ? draftOverride.replyTo
         ? "填写补充说明，或点击＋上传缺少的素材…"
-        : `交给${draftOverride.employeeName}的任务…`
+        : `给 ${draftOverride.employeeName} 下达任务`
       : docked && draftOverride?.mode === "group-reply"
-        ? "在群内补充说明或上传缺失素材，小序将通知对应员工接力继续…"
+        ? "在群内补充说明或上传素材，小序将通知对应员工接力"
         : docked && draftOverride?.mode === "employees"
-          ? "描述目标，小序将自动拉群安排 AI 员工协作…"
+          ? "描述任务目标，小序将自动拉群安排 AI 员工协作"
           : desktopOnlyPrompt
-            ? `告诉我你想完成什么，例如：${desktopExample}…`
+            ? `输入电脑操作指令，如：${desktopExample}`
             : data?.ready ||
                 desktopMode ||
                 draftIsPublicSearch ||
                 ((docked || browserMode) && browser.data?.ready)
               ? browserMode
-                ? "描述网页目标，小序将在独立浏览器中连续操作…"
+                ? "描述网页目标，小序将在浏览器中执行"
                 : desktopMode
                   ? desktop.data?.devices?.find((d) => d.id === desktopDeviceId)
                       ?.crossWindowAuthorized
-                    ? "描述电脑任务，小序将按设备授权执行…"
-                    : "描述电脑任务，发送后在所选电脑允许…"
-                  : "告诉我你想完成什么，例如：打开经营分析…"
+                    ? "输入电脑任务，小序将按设备授权执行"
+                    : "输入电脑任务，发送后在所选电脑确认"
+                  : "输入任务或提问，如：查看经营分析"
               : q.isLoading
                 ? "正在连接个人助理…"
                 : "AI 尚未就绪，可打开小序的文字对话查看原因";
@@ -3357,32 +3357,29 @@ export function PersonalAssistantProvider({
               <div className="chat-codex-empty">
                 <svg
                   className="chat-codex-emblem"
-                  viewBox="0 0 48 48"
-                  width="44"
-                  height="44"
+                  viewBox="0 0 40 40"
+                  width="36"
+                  height="36"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="1.9"
+                  strokeWidth="1.5"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  <path d="M16.5 34h15.2a7.3 7.3 0 0 0 1.4-14.4A9.8 9.8 0 0 0 14.3 18a6.8 6.8 0 0 0 2.2 16Z" />
-                  <path d="m19.5 23.2 3.3 2.8-3.3 2.8" />
-                  <path d="M25.5 28.8h4.2" />
+                  <rect x="6" y="8" width="28" height="20" rx="5" />
+                  <path d="M14 28l-3 5 7-5" />
+                  <path d="M13 16h14M13 21h9" />
                 </svg>
-                <h2>我们要构建什么？</h2>
+                <h2>今天推进哪项业务</h2>
               </div>
             ) : (
               <div className="assistant-empty">
-                <span className="assistant-spark" aria-hidden>
-                  ✦
-                </span>
-                <h3>你的工作，从一句话开始。</h3>
+                <h3>从一句话开始处理业务</h3>
                 <p>
                   {desktopOnlyPrompt
                     ? "在下方输入框描述要在电脑上执行的任务。"
-                    : "说出问题，查库存、跟项目、看任务，也能记住你的工作偏好。"}
+                    : "查库存、看经营分析、跟进项目或派单给 AI 员工。"}
                 </p>
                 {(desktopOnlyPrompt
                   ? [desktopExample]

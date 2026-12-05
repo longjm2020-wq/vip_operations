@@ -1322,7 +1322,7 @@
   color: rgba(164, 174, 196, 0.76);
   font: inherit;
   font-size: 13px;
-  font-weight: 450;
+  font-weight: 400;
   cursor: pointer;
   transition: color 0.18s ease, background-color 0.18s ease;
 }
@@ -1520,11 +1520,11 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  color: #f3f6ff;
-  font-size: 13.5px;
+  color: var(--app-text);
+  font-size: 14px;
 }
 .employee-stage-topbar-title strong {
-  font-weight: 550;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
