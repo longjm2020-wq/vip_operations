@@ -26,6 +26,8 @@ import {
   DeleteOutlined,
   EditOutlined,
   FolderOutlined,
+  MessageOutlined,
+  PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
   SoundOutlined,
@@ -83,6 +85,7 @@ import {
 import { AssistantActivityPanel } from "./assistant-activity-panel";
 import type { AssistantActivityFeed } from "../../../packages/contracts/src/assistant-activity";
 import type { WorkspaceSchedule } from "../../../packages/contracts/src/personal-workspace";
+import { WorkspaceDualSidebar } from "./workspace-dual-rail";
 import "./personal-assistant.css";
 import { useAssistantVoice } from "./use-assistant-voice";
 import { AssistantMemoryPanel } from "./assistant-memory-panel";
@@ -3933,10 +3936,19 @@ export function PersonalAssistantProvider({
             aria-modal={false}
             aria-label="AI 个人助理"
           >
-            <aside className="chat-codex-sidebar" aria-label="对话会话列表">
-              <div className="chat-codex-sidebar-top">
-                <span className="chat-codex-brand">小序对话</span>
-                <div className="chat-codex-sidebar-tools">
+            <WorkspaceDualSidebar
+              activeRail="chat"
+              title="小序对话"
+              ariaLabel="对话会话列表"
+              extraMenu={panelMenu}
+              closeLabel="收起文字对话"
+              onClose={() => {
+                setStage("ambient", { effect: "depth" });
+                voice.stop();
+                speech.stop();
+              }}
+              headerActions={
+                <>
                   <Button
                     type="text"
                     size="small"
@@ -3948,24 +3960,18 @@ export function PersonalAssistantProvider({
                       if (threadSearchOpen) setThreadSearch("");
                     }}
                   />
-                  {panelMenu}
                   <Button
                     type="text"
                     size="small"
-                    className="ant-drawer-close"
-                    aria-label="收起文字对话"
-                    title="返回待命屏（Esc）"
-                    icon={<CloseOutlined />}
-                    onClick={() => {
-                      setStage("ambient", { effect: "depth" });
-                      voice.stop();
-                      speech.stop();
-                    }}
+                    icon={<PlusOutlined />}
+                    aria-label="发起新聊天"
+                    title="新聊天"
+                    onClick={() => void startNewChat()}
                   />
-                </div>
-              </div>
-              {threadSearchOpen && (
-                <div className="chat-codex-search">
+                </>
+              }
+              subheader={
+                threadSearchOpen ? (
                   <Input
                     size="small"
                     allowClear
@@ -3975,98 +3981,127 @@ export function PersonalAssistantProvider({
                     onChange={(event) => setThreadSearch(event.target.value)}
                     autoFocus
                   />
-                </div>
-              )}
-              <button
-                type="button"
-                className="chat-codex-new-btn"
-                onClick={() => void startNewChat()}
-              >
-                <EditOutlined />
-                <span>新聊天</span>
-              </button>
-              <div className="chat-codex-sidebar-scroll">
-                {recentProjectGroups.length > 0 && (
-                  <div className="chat-codex-group">
-                    <div className="chat-codex-group-label">项目</div>
-                    {recentProjectGroups.map((task) => (
+                ) : undefined
+              }
+            >
+              <div className="workspace-sublist-section">
+                <button
+                  type="button"
+                  className={`workspace-sublist-row${
+                    !viewingThreadId &&
+                    (optimisticBlankChat || serverMessages.length === 0)
+                      ? " is-active"
+                      : ""
+                  }`}
+                  onClick={() => void startNewChat()}
+                >
+                  <span className="workspace-sublist-icon" data-tone="blue">
+                    <EditOutlined />
+                  </span>
+                  <span className="workspace-sublist-row-text">新聊天</span>
+                </button>
+              </div>
+              {recentProjectGroups.length > 0 && (
+                <div className="workspace-sublist-section">
+                  <div className="workspace-sublist-group-label">
+                    <span>协作项目</span>
+                  </div>
+                  {recentProjectGroups.map((task) => {
+                    const groupTitle =
+                      task.groupName || defaultTaskGroupName(task.goal);
+                    return (
                       <button
                         key={task.id}
                         type="button"
-                        className="chat-codex-item"
-                        title={task.groupName || defaultTaskGroupName(task.goal)}
+                        className="workspace-sublist-row"
+                        title={groupTitle}
                         onClick={() => {
                           setSelectedEmployee(`group:${task.id}`);
                           setStage("employees", { effect: "depth" });
                         }}
                       >
-                        <FolderOutlined className="chat-codex-item-icon" />
-                        <span>
-                          {task.groupName || defaultTaskGroupName(task.goal)}
+                        <span
+                          className="workspace-sublist-icon"
+                          data-tone="amber"
+                        >
+                          <FolderOutlined />
+                        </span>
+                        <span className="workspace-sublist-row-text">
+                          {groupTitle}
                         </span>
                       </button>
-                    ))}
+                    );
+                  })}
+                </div>
+              )}
+              <div className="workspace-sublist-section">
+                <div className="workspace-sublist-group-label">
+                  <span>最近对话</span>
+                </div>
+                {filteredSavedThreads.length ? (
+                  filteredSavedThreads.map((thread) => {
+                    const isActive = viewingThreadId
+                      ? viewingThreadId === thread.id
+                      : !optimisticBlankChat &&
+                        serverMessages.length > 0 &&
+                        activeThreadId === thread.id;
+                    return (
+                      <div
+                        key={thread.id}
+                        className={`workspace-sublist-row-wrap${isActive ? " is-active" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          className={`workspace-sublist-row${isActive ? " is-active" : ""}`}
+                          title={thread.title}
+                          onClick={() => {
+                            if (
+                              thread.id === activeThreadId &&
+                              serverMessages.length > 0
+                            ) {
+                              setViewingThreadId(null);
+                            } else {
+                              setViewingThreadId(thread.id);
+                            }
+                          }}
+                        >
+                          <span
+                            className="workspace-sublist-icon"
+                            data-tone="teal"
+                          >
+                            <MessageOutlined />
+                          </span>
+                          <span className="workspace-sublist-row-text">
+                            {thread.title}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          className="workspace-sublist-row-action"
+                          aria-label={`删除会话 ${thread.title}`}
+                          title="删除会话记录"
+                          onClick={() => {
+                            setSavedThreads((prev) => {
+                              const next = removeSavedThread(prev, thread.id);
+                              saveThreadsToStorage(user.id, next);
+                              return next;
+                            });
+                            if (viewingThreadId === thread.id)
+                              setViewingThreadId(null);
+                          }}
+                        >
+                          <CloseOutlined />
+                        </button>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="workspace-sublist-empty">
+                    {threadSearch.trim() ? "未找到匹配会话" : "暂无历史会话"}
                   </div>
                 )}
-                <div className="chat-codex-group">
-                  <div className="chat-codex-group-label">最近</div>
-                  {filteredSavedThreads.length ? (
-                    filteredSavedThreads.map((thread) => {
-                      const isActive = viewingThreadId
-                        ? viewingThreadId === thread.id
-                        : !optimisticBlankChat &&
-                          serverMessages.length > 0 &&
-                          activeThreadId === thread.id;
-                      return (
-                        <div
-                          key={thread.id}
-                          className={`chat-codex-thread-row${isActive ? " is-active" : ""}`}
-                        >
-                          <button
-                            type="button"
-                            className="chat-codex-item"
-                            title={thread.title}
-                            onClick={() => {
-                              if (
-                                thread.id === activeThreadId &&
-                                serverMessages.length > 0
-                              ) {
-                                setViewingThreadId(null);
-                              } else {
-                                setViewingThreadId(thread.id);
-                              }
-                            }}
-                          >
-                            <span>{thread.title}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="chat-codex-thread-delete"
-                            aria-label={`删除会话 ${thread.title}`}
-                            title="删除会话记录"
-                            onClick={() => {
-                              setSavedThreads((prev) => {
-                                const next = removeSavedThread(prev, thread.id);
-                                saveThreadsToStorage(user.id, next);
-                                return next;
-                              });
-                              if (viewingThreadId === thread.id)
-                                setViewingThreadId(null);
-                            }}
-                          >
-                            <CloseOutlined />
-                          </button>
-                        </div>
-                      );
-                    })
-                  ) : (
-                    <div className="chat-codex-empty-hint">
-                      {threadSearch.trim() ? "未找到匹配会话" : "暂无历史会话"}
-                    </div>
-                  )}
-                </div>
               </div>
-            </aside>
+            </WorkspaceDualSidebar>
             <div className="chat-codex-main">
               <div className="workspace-inline-chat-scroll chat-codex-scroll assistant-chat-body ant-drawer-body">
                 {chatContent}

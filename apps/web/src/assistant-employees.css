@@ -1497,7 +1497,7 @@
   color: rgba(156, 168, 192, 0.78);
 }
 
-/* AI 员工右侧主工作区：顶部精简行 + 居中舒展主舞台 + 底部非遮挡输入舱 */
+/* AI 员工右侧主工作区：与左栏顶栏 46px 严格水平拉通 + 居中主舞台 + 底部非遮挡输入舱 */
 .employee-stage-main {
   flex: 1 1 0;
   min-width: 0;
@@ -1508,10 +1508,12 @@
   overflow: hidden;
 }
 .employee-stage-topbar {
-  flex-shrink: 0;
+  flex: 0 0 46px;
+  height: 46px;
   justify-content: space-between;
-  padding: 10px 22px 8px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+  padding: 0 22px;
+  box-sizing: border-box;
+  border-bottom: 1px solid rgba(164, 184, 232, 0.075);
 }
 .employee-stage-topbar-title {
   display: inline-flex;
@@ -1533,9 +1535,6 @@
   padding: 14px 24px 12px;
 }
 @media (max-width: 820px) {
-  .employee-stage-sidebar {
-    display: none;
-  }
   .employee-stage-main > .employee-panel-surface {
     padding-inline: 14px;
   }

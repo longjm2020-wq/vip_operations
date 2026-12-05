@@ -25,8 +25,8 @@ import {
   ApartmentOutlined,
   AuditOutlined,
   CameraOutlined,
-  CloseOutlined,
   EditOutlined,
+  FileMarkdownOutlined,
   LoadingOutlined,
   LeftOutlined,
   PlusOutlined,
@@ -43,6 +43,8 @@ import { Link } from "react-router-dom";
 import { api } from "./api";
 import { useUser } from "./shared";
 import { useAssistantHub } from "./assistant-hub-context";
+import { WorkspaceDualSidebar } from "./workspace-dual-rail";
+import type { KnowledgeDirectory } from "../../../packages/contracts/src/assistant-knowledge";
 import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop";
 import {
   AgentComposer,
@@ -1001,6 +1003,16 @@ export function AssistantEmployeesPanel({
     staleTime: 30000,
   });
   const inKnowledge = selection === knowledgeEntry && Boolean(knowledgeView);
+  const [activeKnowledgeItem, setActiveKnowledgeItem] = useState<string>("overview");
+  const knowledgeDirectory = useQuery({
+    queryKey: ["assistant-knowledge", user.id, "directory", ""],
+    enabled: Boolean(hub.workbench && inKnowledge),
+    queryFn: async () =>
+      (await api("/my-workspace/assistant/knowledge"))
+        .data as KnowledgeDirectory | null,
+    staleTime: 15000,
+  });
+  const knowledgeNotes = knowledgeDirectory.data?.notes || [];
   const inDirectory = selection === directoryEntry;
   const inGroupRoom = Boolean(selection?.startsWith(groupRoomPrefix));
   const inGroupsHome =
@@ -1871,173 +1883,254 @@ export function AssistantEmployeesPanel({
         className="employee-panel employee-stage-split"
         aria-label="AI 员工工作台"
       >
-        <aside className="employee-stage-sidebar" aria-label="AI 员工与知识库导航">
-          <div className="employee-sidebar-tabs" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={!inKnowledge}
-              className={`employee-sidebar-tab${!inKnowledge ? " is-active" : ""}`}
-              onClick={() => {
-                if (inKnowledge) changeEmployee(undefined);
-              }}
-            >
-              AI 员工
-            </button>
-            <span className="employee-sidebar-tab-sep" aria-hidden="true">
-              |
-            </span>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={inKnowledge}
-              className={`employee-sidebar-tab${inKnowledge ? " is-active" : ""}`}
-              disabled={!knowledgeView}
-              onClick={() => changeEmployee(knowledgeEntry)}
-            >
-              公司知识库
-            </button>
-          </div>
-          <div className="employee-sidebar-scroll">
-            {inKnowledge ? (
-              <div className="employee-sidebar-knowledge-guide">
-                <div className="employee-sidebar-section-head">
-                  <span>知识库导航</span>
-                </div>
-                <p>
-                  公司知识库供所有已授权 AI 员工在规划、修图、文案与质检中自动检索引用。
-                </p>
+        <WorkspaceDualSidebar
+          activeRail={inKnowledge ? "knowledge" : "employees"}
+          title={inKnowledge ? "公司知识库" : "AI 员工"}
+          ariaLabel="AI 员工与知识库导航"
+          closeLabel="收起右侧工具栏"
+          onClose={() => hub.workbench?.setStage("ambient", { effect: "depth" })}
+          onSelectEmployees={() => {
+            if (inKnowledge) changeEmployee(undefined);
+          }}
+          onSelectKnowledge={() => {
+            if (!knowledgeView) return;
+            setActiveKnowledgeItem("overview");
+            changeEmployee(knowledgeEntry);
+            hub.workbench?.openKnowledge();
+          }}
+          headerActions={
+            inKnowledge ? (
+              <Button
+                type="text"
+                size="small"
+                icon={<PlusOutlined />}
+                aria-label="新建知识笔记"
+                title="新建知识笔记"
+                onClick={() => {
+                  setActiveKnowledgeItem("new");
+                  hub.workbench?.openKnowledge("new");
+                }}
+              />
+            ) : (
+              <Button
+                type="text"
+                size="small"
+                icon={<PlusOutlined />}
+                aria-label="新建员工"
+                title="新建员工"
+                disabled={sending}
+                onClick={() => changeEmployee("new")}
+              />
+            )
+          }
+        >
+          {inKnowledge ? (
+            <>
+              <div className="workspace-sublist-section">
                 <button
                   type="button"
-                  className="employee-sidebar-item"
-                  onClick={() => changeEmployee(directoryEntry)}
+                  className={`workspace-sublist-row${activeKnowledgeItem === "overview" ? " is-active" : ""}`}
+                  onClick={() => {
+                    setActiveKnowledgeItem("overview");
+                    hub.workbench?.openKnowledge();
+                  }}
                 >
-                  <TeamOutlined className="employee-sidebar-icon" />
-                  <span>前往全员管理</span>
+                  <span className="workspace-sublist-icon" data-tone="violet">
+                    <ApartmentOutlined />
+                  </span>
+                  <span className="workspace-sublist-row-text">知识星球全景</span>
                 </button>
                 <button
                   type="button"
-                  className="employee-sidebar-item"
-                  onClick={() => changeEmployee(undefined)}
+                  className={`workspace-sublist-row${activeKnowledgeItem === "new" ? " is-active" : ""}`}
+                  onClick={() => {
+                    setActiveKnowledgeItem("new");
+                    hub.workbench?.openKnowledge("new");
+                  }}
                 >
-                  <ApartmentOutlined className="employee-sidebar-icon" />
-                  <span>返回子任务执行群</span>
+                  <span className="workspace-sublist-icon" data-tone="emerald">
+                    <EditOutlined />
+                  </span>
+                  <span className="workspace-sublist-row-text">新建知识笔记</span>
                 </button>
               </div>
-            ) : (
-              <>
-                <div className="employee-sidebar-group">
-                  <button
-                    type="button"
-                    className={`employee-sidebar-primary-btn${inDirectory || creating ? " is-active" : ""}`}
-                    disabled={sending || uploading}
-                    onClick={() => changeEmployee(directoryEntry)}
-                  >
-                    <TeamOutlined />
-                    <span>全员管理</span>
-                    {activeEmployees.length > 0 && (
-                      <small>{activeEmployees.length}</small>
-                    )}
-                  </button>
-                  {activeEmployees.length > 0 && (
-                    <div className="employee-sidebar-staff-list">
-                      {activeEmployees.map((item) => {
-                        const isPicked = selected === item.id;
-                        const status = item.activeTasks
-                          ? "busy"
-                          : !item.accepting
-                            ? "paused"
-                            : "idle";
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            className={`employee-sidebar-item employee-sidebar-staff${isPicked ? " is-active" : ""}`}
-                            title={`${item.name} · ${employeeKindLabels[item.kind]}`}
-                            disabled={sending || uploading}
-                            onClick={() => changeEmployee(item.id)}
-                          >
-                            <EmployeeAvatar employee={item} />
-                            <span>{item.name}</span>
-                            <i
-                              className="employee-seat-dot"
-                              data-status={status}
-                              aria-hidden="true"
-                            />
-                          </button>
-                        );
-                      })}
-                    </div>
+              <div className="workspace-sublist-section">
+                <div className="workspace-sublist-group-label">
+                  <span>知识笔记</span>
+                  {knowledgeNotes.length > 0 && (
+                    <span>{knowledgeNotes.length}</span>
                   )}
                 </div>
-                <div className="employee-sidebar-group">
-                  <div className="employee-sidebar-section-head">
+                {knowledgeNotes.length > 0 ? (
+                  knowledgeNotes.map((note) => (
                     <button
+                      key={note.id}
                       type="button"
-                      className={`employee-sidebar-section-btn${inGroupsHome ? " is-active" : ""}`}
-                      onClick={() => changeEmployee(undefined)}
-                    >
-                      子任务执行群
-                    </button>
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<PlusOutlined />}
-                      aria-label="新建协作任务"
-                      title="新建协作任务"
+                      className={`workspace-sublist-row${activeKnowledgeItem === note.id ? " is-active" : ""}`}
+                      title={note.title}
                       onClick={() => {
-                        changeEmployee(undefined);
-                        hub.workbench?.stageEmployeeInput?.({
-                          mode: "employees",
-                          focus: true,
-                        });
+                        setActiveKnowledgeItem(note.id);
+                        hub.workbench?.openKnowledge({ id: note.id });
                       }}
-                    />
+                    >
+                      <span className="workspace-sublist-icon" data-tone="violet">
+                        <FileMarkdownOutlined />
+                      </span>
+                      <span className="workspace-sublist-row-text">
+                        {note.title}
+                      </span>
+                    </button>
+                  ))
+                ) : (
+                  <div className="workspace-sublist-empty">
+                    {knowledgeDirectory.isPending
+                      ? "正在载入笔记目录…"
+                      : "暂无公司知识笔记"}
                   </div>
-                  {sidebarGroupTasks.length > 0 ? (
-                    <div className="employee-sidebar-group-list">
-                      {sidebarGroupTasks.map((task) => {
-                        const activeRoom =
-                          inGroupRoom && groupTaskId === task.id;
-                        const running = teamActive(task.status);
-                        const title =
-                          task.groupName || defaultTaskGroupName(task.goal);
-                        return (
-                          <button
-                            key={task.id}
-                            type="button"
-                            className={`employee-sidebar-item${activeRoom ? " is-active" : ""}`}
-                            title={title}
-                            onClick={() =>
-                              changeEmployee(groupRoomPrefix + task.id)
-                            }
-                          >
-                            <i
-                              className="employee-group-dot"
-                              data-status={
-                                running
-                                  ? "busy"
-                                  : task.status === "NEEDS_USER"
-                                    ? "warn"
-                                    : "done"
-                              }
-                              aria-hidden="true"
-                            />
-                            <span>{title}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="employee-sidebar-empty">
-                      暂无子任务执行群
-                    </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="workspace-sublist-section">
+                <button
+                  type="button"
+                  className={`workspace-sublist-row${inDirectory || creating ? " is-active" : ""}`}
+                  disabled={sending || uploading}
+                  onClick={() => changeEmployee(directoryEntry)}
+                >
+                  <span className="workspace-sublist-icon" data-tone="blue">
+                    <TeamOutlined />
+                  </span>
+                  <span className="workspace-sublist-row-text">全员管理</span>
+                  {activeEmployees.length > 0 && (
+                    <span className="workspace-sublist-row-meta">
+                      {activeEmployees.length}
+                    </span>
                   )}
+                </button>
+                <button
+                  type="button"
+                  className={`workspace-sublist-row${inGroupsHome ? " is-active" : ""}`}
+                  disabled={sending || uploading}
+                  onClick={() => changeEmployee(undefined)}
+                >
+                  <span className="workspace-sublist-icon" data-tone="teal">
+                    <ApartmentOutlined />
+                  </span>
+                  <span className="workspace-sublist-row-text">子任务执行群</span>
+                  {sidebarGroupTasks.length > 0 && (
+                    <span className="workspace-sublist-row-meta">
+                      {sidebarGroupTasks.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+              <div className="workspace-sublist-section">
+                <div className="workspace-sublist-group-label">
+                  <span>执行群列表</span>
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<PlusOutlined />}
+                    aria-label="新建协作任务"
+                    title="新建协作任务"
+                    onClick={() => {
+                      changeEmployee(undefined);
+                      hub.workbench?.stageEmployeeInput?.({
+                        mode: "employees",
+                        focus: true,
+                      });
+                    }}
+                  />
                 </div>
-              </>
-            )}
-          </div>
-        </aside>
+                {sidebarGroupTasks.length > 0 ? (
+                  sidebarGroupTasks.map((task) => {
+                    const activeRoom = inGroupRoom && groupTaskId === task.id;
+                    const running = teamActive(task.status);
+                    const title =
+                      task.groupName || defaultTaskGroupName(task.goal);
+                    return (
+                      <button
+                        key={task.id}
+                        type="button"
+                        className={`workspace-sublist-row${activeRoom ? " is-active" : ""}`}
+                        title={title}
+                        onClick={() =>
+                          changeEmployee(groupRoomPrefix + task.id)
+                        }
+                      >
+                        <span
+                          className="workspace-sublist-icon"
+                          data-tone={
+                            running
+                              ? "teal"
+                              : task.status === "NEEDS_USER"
+                                ? "amber"
+                                : "blue"
+                          }
+                        >
+                          <i
+                            className="employee-group-dot"
+                            data-status={
+                              running
+                                ? "busy"
+                                : task.status === "NEEDS_USER"
+                                  ? "warn"
+                                  : "done"
+                            }
+                            aria-hidden="true"
+                          />
+                        </span>
+                        <span className="workspace-sublist-row-text">
+                          {title}
+                        </span>
+                      </button>
+                    );
+                  })
+                ) : (
+                  <div className="workspace-sublist-empty">暂无子任务执行群</div>
+                )}
+              </div>
+              {activeEmployees.length > 0 && (
+                <div className="workspace-sublist-section">
+                  <div className="workspace-sublist-group-label">
+                    <span>在职员工</span>
+                    <span>{activeEmployees.length}</span>
+                  </div>
+                  {activeEmployees.map((item) => {
+                    const isPicked = selected === item.id;
+                    const status = item.activeTasks
+                      ? "busy"
+                      : !item.accepting
+                        ? "paused"
+                        : "idle";
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className={`workspace-sublist-row${isPicked ? " is-active" : ""}`}
+                        title={`${item.name} · ${employeeKindLabels[item.kind]}`}
+                        disabled={sending || uploading}
+                        onClick={() => changeEmployee(item.id)}
+                      >
+                        <EmployeeAvatar employee={item} />
+                        <span className="workspace-sublist-row-text">
+                          {item.name}
+                        </span>
+                        <i
+                          className="employee-seat-dot"
+                          data-status={status}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </WorkspaceDualSidebar>
         <div className="employee-stage-main">
           <header className="employee-panel-heading employee-stage-topbar">
             <div className="employee-stage-topbar-title">
@@ -2059,8 +2152,8 @@ export function AssistantEmployeesPanel({
                 </span>
               )}
             </div>
-            <div className="employee-constellation-actions">
-              {!inKnowledge && employee && (
+            {!inKnowledge && employee && (
+              <div className="employee-constellation-actions">
                 <Button
                   type="text"
                   size="small"
@@ -2070,30 +2163,8 @@ export function AssistantEmployeesPanel({
                   disabled={sending || uploading}
                   onClick={() => setEditingEmployee(!editingEmployee)}
                 />
-              )}
-              {!inKnowledge && (
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<PlusOutlined />}
-                  aria-label="新建员工"
-                  title="新建员工"
-                  onClick={() => changeEmployee("new")}
-                  disabled={sending}
-                />
-              )}
-              <Button
-                type="text"
-                size="small"
-                className="employee-panel-collapse stage-close-btn"
-                icon={<CloseOutlined />}
-                aria-label="收起右侧工具栏"
-                title="返回待命屏（Esc）"
-                onClick={() =>
-                  hub.workbench?.setStage("ambient", { effect: "depth" })
-                }
-              />
-            </div>
+              </div>
+            )}
           </header>
           {stageMainBody}
         </div>
