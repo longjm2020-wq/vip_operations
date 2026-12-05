@@ -76,6 +76,8 @@ export type AssistantHubState = {
     stageTransitionEffect: WorkspaceStageTransitionEffect;
     /** 是否有 AI 员工正在运行或排队任务（用于顶栏呼吸光点提示）。 */
     hasRunningEmployees: boolean;
+    /** 是否有独立浏览器任务正在运行（用于右侧折叠图标微光提示）。 */
+    hasRunningBrowser?: boolean;
     /**
      * 切换整屏沉浸场景，支持指定景深推拉或光幕涟漪转场。
      * exclusive：显式独占切换（如顶栏切换条），会同时收起浏览器边栏或左侧对话。

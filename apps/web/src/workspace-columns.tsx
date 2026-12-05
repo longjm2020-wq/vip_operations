@@ -9,13 +9,9 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Button, Dropdown } from "antd";
-import { EllipsisOutlined } from "@ant-design/icons";
 import {
   assistantToolGroup,
   useAssistantHub,
-  workspaceMoreTools,
-  type AssistantToolSection,
   type WorkspaceStage,
 } from "./assistant-hub-context";
 import { getOrganicCloudMaskCssValue } from "./workspace-cloud-mask";
@@ -262,21 +258,6 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
       : activeStage === "knowledge"
         ? "employees"
         : assistantToolGroup(activeStage);
-  const moreActive =
-    groupedActive === "desktop" ||
-    groupedActive === "tasks" ||
-    groupedActive === "settings" ||
-    groupedActive === "artifact";
-
-  const moreMenu = {
-    items: [
-      { key: "desktop", label: "我的电脑" },
-      ...workspaceMoreTools.filter((item) => item.key !== "knowledge"),
-    ],
-    selectedKeys: [groupedActive],
-    onClick: ({ key }: { key: string }) =>
-      dock.setStage(key as AssistantToolSection, { effect: "depth" }),
-  };
 
   const stageNav = (
     <nav
@@ -307,27 +288,6 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
           </button>
         );
       })}
-      <span className="workspace-stage-nav-divider" aria-hidden="true" />
-      <button
-        type="button"
-        aria-pressed={browserOpen}
-        className={`workspace-stage-nav-item workspace-stage-nav-browser${browserOpen ? " is-active" : ""}`}
-        data-stage-tab="browser"
-        title={browserOpen ? "收起右侧浏览器边栏" : "展开右侧浏览器边栏"}
-        onClick={() => dock.toggleBrowserSidebar()}
-      >
-        <span>浏览器</span>
-      </button>
-      <Dropdown trigger={["click"]} menu={moreMenu}>
-        <Button
-          type="text"
-          size="small"
-          className={`workspace-stage-nav-more${moreActive ? " is-active" : ""}`}
-          icon={<EllipsisOutlined />}
-          aria-label="更多工作台场景"
-          title="我的电脑 · 任务与文件 · 助理设置"
-        />
-      </Dropdown>
     </nav>
   );
 
@@ -403,6 +363,53 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
           </div>
         )}
       </section>
+      {!browserOpen && (
+        <button
+          type="button"
+          className="workspace-browser-edge-toggle"
+          aria-label="展开右侧浏览器"
+          title="展开右侧浏览器面板"
+          onClick={() => dock.setBrowserSidebarOpen(true)}
+        >
+          <svg
+            className="workspace-browser-edge-icon"
+            viewBox="0 0 20 20"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect
+              x="2.25"
+              y="3.25"
+              width="15.5"
+              height="13.5"
+              rx="2.6"
+              stroke="currentColor"
+              strokeWidth="1.35"
+            />
+            <line
+              x1="12.2"
+              y1="3.6"
+              x2="12.2"
+              y2="16.4"
+              stroke="currentColor"
+              strokeWidth="1.25"
+            />
+            <path
+              d="M9.4 8.2L7.6 10l1.8 1.8"
+              stroke="currentColor"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          {dock.hasRunningBrowser && (
+            <i
+              className="workspace-browser-edge-pulse"
+              aria-label="浏览器任务正在运行"
+            />
+          )}
+        </button>
+      )}
       {browserPresence !== "closed" && (
         <div
           className="workspace-browser-resizer"

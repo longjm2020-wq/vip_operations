@@ -271,12 +271,9 @@ export function PersonalAssistantProvider({
     setThreadSearch("");
     setThreadSearchOpen(false);
   }, [user.id]);
-  // 进入或刷新「我的工作台」时右侧工具栏与浏览器侧边栏默认保持收起状态。
+  // 进入或刷新「我的工作台」时右侧工具栏与浏览器侧边栏默认保持折叠收起状态。
   const [workspaceToolsOpen, setWorkspaceToolsOpen] = useState(false);
   const [browserSidebarOpen, setBrowserSidebarOpen] = useState(false);
-  const browserSidebarOpenRef = useRef(browserSidebarOpen);
-  browserSidebarOpenRef.current = browserSidebarOpen;
-  const autoBrowserInChat = useRef(false);
   const [stageTransitionSeq, setStageTransitionSeq] = useState(0);
   const [stageTransitionEffect, setStageTransitionEffect] =
     useState<WorkspaceStageTransitionEffect>("depth");
@@ -286,12 +283,7 @@ export function PersonalAssistantProvider({
     useState<HTMLDivElement | null>(null);
   const [workspaceBrowserHost, setWorkspaceBrowserHost] =
     useState<HTMLDivElement | null>(null);
-  const setBrowserSidebarOpenManual = useCallback((open: boolean) => {
-    autoBrowserInChat.current = false;
-    setBrowserSidebarOpen(open);
-  }, []);
   const toggleBrowserSidebar = useCallback(() => {
-    autoBrowserInChat.current = false;
     setBrowserSidebarOpen((prev) => !prev);
   }, []);
   const activeStage: WorkspaceStage = !docked
@@ -311,9 +303,8 @@ export function PersonalAssistantProvider({
         exclusive?: boolean;
       },
     ) => {
-      // 浏览器在工作台以屏内右侧边栏独立展开，不影响左侧当前主屏（待命 / 对话 / AI 员工）。
+      // 浏览器在工作台默认折叠，仅在用户点击右侧图标或被任务/指令主动调用时展开。
       if (next === "browser") {
-        autoBrowserInChat.current = false;
         setBrowserSidebarOpen(true);
         return;
       }
@@ -335,20 +326,6 @@ export function PersonalAssistantProvider({
       if (normalizedNext !== current || effect === "ripple") {
         setStageTransitionEffect(effect);
         setStageTransitionSeq((seq) => seq + 1);
-      }
-      // 对话屏在宽屏下自动并排展示右侧本地浏览器（对齐 Codex 三栏布局）；切离时自动收起伴随展开的边栏。
-      if (normalizedNext === "chat") {
-        if (
-          !browserSidebarOpenRef.current &&
-          typeof window !== "undefined" &&
-          window.innerWidth > 960
-        ) {
-          autoBrowserInChat.current = true;
-          setBrowserSidebarOpen(true);
-        }
-      } else if (current === "chat" && autoBrowserInChat.current) {
-        autoBrowserInChat.current = false;
-        setBrowserSidebarOpen(false);
       }
       if (normalizedNext === "ambient") {
         setWorkspaceChatOpen(false);
@@ -821,7 +798,8 @@ export function PersonalAssistantProvider({
     },
   });
   useEffect(() => {
-    if (!browserMode || !browser.data || !revealBrowserAfter.current) return;
+    if ((!browserMode && !docked) || !browser.data || !revealBrowserAfter.current)
+      return;
     const created = browser.data.tasks.find(
       (task) => !revealBrowserAfter.current!.has(task.id),
     );
@@ -832,7 +810,7 @@ export function PersonalAssistantProvider({
     setSelectedBrowserTaskId(created.id);
     setSection("browser");
     setOpen(true);
-  }, [browser.data, browserMode]);
+  }, [browser.data, browserMode, docked]);
   const activeBrowserTask = browser.data?.tasks.find(
     (task) => isActiveBrowserTask(task) && task.mode !== "BROWSE",
   );
@@ -2219,7 +2197,7 @@ export function PersonalAssistantProvider({
               { key: "desktop", label: "我的电脑" },
               { key: "browser", label: "浏览器" },
             ]
-          : []),
+          : [{ key: "desktop", label: "我的电脑" }]),
         ...workspaceMoreTools,
       ];
   const panelGroup = allowed ? assistantToolGroup(panelSection) : panelSection;
@@ -3895,8 +3873,9 @@ export function PersonalAssistantProvider({
                 }
                 if (payload.focus !== false) focusWorkspaceSender();
               },
+              hasRunningBrowser: Boolean(activeBrowserTask),
               browserSidebarOpen,
-              setBrowserSidebarOpen: setBrowserSidebarOpenManual,
+              setBrowserSidebarOpen,
               toggleBrowserSidebar,
               registerTools: setWorkspaceToolsHost,
               registerChat: setWorkspaceChatHost,
@@ -3936,7 +3915,7 @@ export function PersonalAssistantProvider({
             disabled={busy || voice.listening}
             selection={browserSelection}
             selectTask={setSelectedBrowserTaskId}
-            returnToChat={() => setBrowserSidebarOpenManual(false)}
+            returnToChat={() => setBrowserSidebarOpen(false)}
             embedded
             expanded={browserExpanded}
             toggleExpanded={() => setBrowserExpanded((value) => !value)}
