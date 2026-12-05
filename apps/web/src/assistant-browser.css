@@ -14,6 +14,12 @@
   max-width: none;
   background: var(--app-bg, #101115);
 }
+.assistant-browser-panel:fullscreen .assistant-browser-surface,
+.assistant-browser-panel.assistant-browser-page-fullscreen
+  .assistant-browser-surface {
+  border: 0 !important;
+  border-radius: 0 !important;
+}
 .assistant-browser-panel.assistant-browser-page-fullscreen {
   position: fixed;
   inset: 0;
@@ -177,21 +183,34 @@
   align-items: center;
   flex-shrink: 0;
   gap: 6px;
-  padding: 8px 10px;
+  padding: 6px 8px;
   border-bottom: 1px solid
     color-mix(in srgb, var(--app-secondary) 12%, transparent);
+}
+.assistant-browser-surface {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--app-bg);
 }
 .assistant-browser-tab {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   min-width: 0;
   width: min(240px, 55%);
-  padding: 3px 4px;
-  border: 1px solid color-mix(in srgb, var(--app-secondary) 16%, transparent);
-  border-radius: 9px;
-  background: var(--app-surface);
+  padding: 2px 4px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
   font-size: 12px;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+.assistant-browser-tab:hover {
+  background: color-mix(in srgb, var(--app-surface) 65%, transparent);
 }
 .assistant-browser-tab-label.ant-btn,
 .assistant-browser-local-tab-label {
@@ -242,10 +261,10 @@
   display: flex;
   align-items: center;
   flex-shrink: 0;
-  gap: 3px;
-  padding: 7px 8px;
+  gap: 4px;
+  padding: 7px 10px;
   border-bottom: 1px solid
-    color-mix(in srgb, var(--app-secondary) 12%, transparent);
+    color-mix(in srgb, var(--app-border) 35%, transparent);
 }
 .assistant-browser-navigation > .ant-btn {
   flex-shrink: 0;
@@ -372,8 +391,8 @@
   flex: 0 1 150px;
 }
 .assistant-browser-tab-active {
-  border-color: color-mix(in srgb, var(--app-accent, #4658ef) 60%, transparent);
-  background: color-mix(in srgb, var(--app-accent, #4658ef) 14%, var(--app-surface));
+  border-color: color-mix(in srgb, var(--app-border) 55%, transparent);
+  background: color-mix(in srgb, var(--app-surface) 92%, transparent);
 }
 .assistant-browser-ext-viewport {
   position: relative;
