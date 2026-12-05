@@ -61,7 +61,7 @@
   max-height: 224px;
   overflow-y: auto;
   scrollbar-width: thin;
-  padding: 6px 8px 4px;
+  padding: 6px 10px 4px;
   border-top: 1px solid rgba(164, 184, 232, 0.08);
 }
 .workspace-future

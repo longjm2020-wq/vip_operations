@@ -113,10 +113,12 @@
 .workspace-sublist-section {
   display: flex;
   flex-direction: column;
+  gap: 2px;
+  padding: 0 10px;
 }
 .workspace-sublist-section + .workspace-sublist-section {
   margin-top: 8px;
-  padding-top: 6px;
+  padding-top: 8px;
   border-top: 1px solid rgba(164, 184, 232, 0.06);
 }
 .workspace-sublist-group-label {
@@ -124,7 +126,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 6px 12px 6px 16px;
+  padding: 4px 8px 4px 12px;
   font-size: 11px;
   font-weight: 500;
   letter-spacing: 0.45px;
@@ -142,7 +144,7 @@
   background: rgba(255, 255, 255, 0.08);
 }
 
-/* 通栏列表项 + 精致彩标 + 整行饱满高光选中条 */
+/* 与全站主导航 100% 统一的圆角内嵌选中块（8px 圆角 + 同源星曜微晶底色与描边） */
 .workspace-sublist-row-wrap {
   position: relative;
   display: flex;
@@ -153,14 +155,14 @@
   position: relative;
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   width: 100%;
-  min-height: 42px;
-  padding: 8px 14px 8px 16px;
+  min-height: 38px;
+  padding: 7px 12px;
   border: 0;
-  border-radius: 0;
+  border-radius: 8px;
   background: transparent;
-  color: rgba(218, 226, 242, 0.88);
+  color: rgba(218, 226, 242, 0.86);
   font: inherit;
   font-size: 13px;
   font-weight: 450;
@@ -168,10 +170,11 @@
   cursor: pointer;
   transition:
     background-color 0.14s ease,
-    color 0.14s ease;
+    color 0.14s ease,
+    box-shadow 0.14s ease;
 }
 .workspace-sublist-row:hover {
-  background: rgba(255, 255, 255, 0.048);
+  background: rgba(255, 255, 255, 0.055);
   color: #f7f9ff;
 }
 .workspace-sublist-row:disabled {
@@ -180,25 +183,11 @@
 }
 .workspace-sublist-row.is-active,
 .workspace-sublist-row-wrap.is-active > .workspace-sublist-row {
-  color: #ffffff;
+  color: #f6f9ff;
   font-weight: 550;
-  background: linear-gradient(
-    90deg,
-    color-mix(in srgb, var(--sublist-accent) 34%, rgba(16, 22, 36, 0.96)) 0%,
-    color-mix(in srgb, var(--sublist-accent) 18%, rgba(16, 22, 36, 0.88)) 100%
-  );
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-.workspace-sublist-row.is-active::before,
-.workspace-sublist-row-wrap.is-active > .workspace-sublist-row::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  width: 3px;
-  background: var(--sublist-accent);
-  box-shadow: 0 0 12px var(--sublist-accent);
+  background: var(--app-accent-soft, #24355f);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--app-accent-border, #6c8fff) 22%, transparent);
 }
 .workspace-sublist-row-text {
   flex: 1 1 0;
@@ -214,10 +203,10 @@
   font-variant-numeric: tabular-nums;
 }
 .workspace-sublist-row.is-active .workspace-sublist-row-meta {
-  color: rgba(255, 255, 255, 0.86);
+  color: rgba(246, 249, 255, 0.86);
 }
 
-/* 左侧彩色精致小图标（选中整行时统一切换为纯白） */
+/* 左侧彩色精致小图标（选中时统一提亮为纯白，与主导航风格呼应） */
 .workspace-sublist-icon {
   flex-shrink: 0;
   width: 20px;
@@ -249,7 +238,7 @@
 }
 .workspace-sublist-row.is-active .workspace-sublist-icon,
 .workspace-sublist-row-wrap.is-active .workspace-sublist-icon {
-  color: #ffffff;
+  color: var(--app-accent, #9cb4ff);
 }
 .workspace-sublist-row .employee-avatar {
   width: 22px;
@@ -261,7 +250,7 @@
 /* 行尾悬浮动作（如删除历史对话） */
 .workspace-sublist-row-action {
   position: absolute;
-  right: 8px;
+  right: 6px;
   top: 50%;
   transform: translateY(-50%);
   width: 24px;
@@ -291,11 +280,11 @@
   background: rgba(255, 255, 255, 0.12);
 }
 .workspace-sublist-row-wrap .workspace-sublist-row {
-  padding-right: 34px;
+  padding-right: 32px;
 }
 
 .workspace-sublist-empty {
-  padding: 12px 16px;
+  padding: 10px 12px;
   font-size: 12px;
   color: rgba(146, 158, 184, 0.64);
 }
