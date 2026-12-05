@@ -71,10 +71,8 @@
 
       <h2>3. 权限使用说明</h2>
       <ul>
-        <li><code>declarativeNetRequest</code>：在工作台右栏内嵌外部网页时移除子框架响应头限制。</li>
-        <li><code>tabs</code>：在用户点击“在新标签页打开”兜底时创建浏览器标签页，以及追踪工作台自身标签页生命周期。</li>
-        <li><code>scripting</code> / <code>host_permissions</code>：仅在工作台右栏主动打开的内嵌子框架（<code>window.name</code> 以 <code>xuti-embed-tab:</code> 标识）中同步地址与标题，并响应用户发起的自动化操作。</li>
-        <li><code>storage</code>：仅保存扩展基础运行状态。</li>
+        <li><code>declarativeNetRequest</code>：在工作台右栏内嵌外部网页时，仅针对活跃的 XUTI 工作台标签页移除子框架响应头限制。</li>
+        <li><code>host_permissions</code>（<code>http://*/*</code>、<code>https://*/*</code>）：仅在工作台右栏主动打开的内嵌子框架（<code>window.name</code> 以 <code>xuti-embed-tab:</code> 标识）中同步地址与标题、响应用户发起的本地 DOM 自动化操作，以及按用户请求截取当前工作台可见区域。</li>
       </ul>
 
       <hr />
@@ -92,10 +90,8 @@
       </ul>
       <h2>3. Permission Justifications</h2>
       <ul>
-        <li><strong>declarativeNetRequest</strong>: Removes framing restriction headers only for sub-frames hosted inside XUTI workspace tabs.</li>
-        <li><strong>tabs</strong>: Opens fallback tabs when requested by the user and cleans up session rules when workspace tabs close.</li>
-        <li><strong>scripting &amp; Host Permissions</strong>: Synchronizes navigation state and executes user-initiated DOM actions exclusively within managed frames marked with <code>xuti-embed-tab:</code>.</li>
-        <li><strong>storage</strong>: Persists minimal extension state locally.</li>
+        <li><strong>declarativeNetRequest</strong>: Removes framing restriction headers only for sub-frames hosted inside active XUTI workspace tabs.</li>
+        <li><strong>Host Permissions (<code>http://*/*</code>, <code>https://*/*</code>)</strong>: Synchronizes navigation state, executes user-initiated DOM actions exclusively within managed frames marked with <code>xuti-embed-tab:</code>, and captures the visible workspace viewport on user request.</li>
       </ul>
     </main>
   </body>

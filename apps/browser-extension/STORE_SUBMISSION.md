@@ -29,12 +29,8 @@
 ### 3. 逐项权限说明（Permission Justifications，直接粘贴）
 - **`declarativeNetRequest`**
   `Used exclusively to strip X-Frame-Options and frame-ancestors CSP response headers for sub_frame requests initiated from active XUTI workspace tabs so users can browse authorized business sites inside the workspace side panel.`
-- **`tabs`**
-  `Used to manage session rule lifecycles when XUTI workspace tabs close, capture the visible workspace viewport on user request, and open fallback browser tabs when requested by the user.`
-- **`scripting` / `host_permissions` (`http://*/*`, `https://*/*`)**
-  `Broad host permissions allow the embedded frame script (bridge-frame.js) to synchronize navigation state and perform user-initiated DOM actions across arbitrary HTTPS sites that the user chooses to open inside the workspace. The script exits immediately unless window !== window.top and window.name starts with "xuti-embed-tab:".`
-- **`storage`**
-  `Used locally to persist minimal extension runtime state; no personal data or browsing history is stored or uploaded.`
+- **`host_permissions` (`http://*/*`, `https://*/*`)**
+  `Broad host permissions allow the declarative embedded frame script (bridge-frame.js) to synchronize navigation state and perform user-initiated DOM actions across arbitrary HTTP/HTTPS sites that the user chooses to open inside the workspace, as well as capture the visible workspace viewport on user request. The script exits immediately unless window !== window.top and window.name starts with "xuti-embed-tab:".`
 
 ### 4. 数据使用声明（Data Usage / Privacy Disclosures）
 - 勾选「本扩展**不收集或使用**任何用户个人数据（Does not collect user data）」，或说明所有 URL/DOM 信息仅保留在本机当前标签页内存通信，不向外部服务器上传。

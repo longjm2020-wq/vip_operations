@@ -187,9 +187,9 @@ describe("browser extension protocol and package", () => {
       await fs.readFile(path.join(extDir, "manifest.json"), "utf8"),
     );
     expect(manifest.manifest_version).toBe(3);
-    expect(manifest.permissions).toEqual(
-      expect.arrayContaining(["declarativeNetRequest", "tabs", "scripting"]),
-    );
+    expect(manifest.permissions).toEqual(["declarativeNetRequest"]);
+    expect(manifest.permissions).not.toContain("scripting");
+    expect(manifest.permissions).not.toContain("storage");
     expect(manifest.content_scripts).toHaveLength(2);
     expect(manifest.content_scripts[0].js).toContain("bridge-host.js");
     expect(manifest.content_scripts[1].js).toContain("bridge-frame.js");
@@ -249,6 +249,9 @@ describe("browser extension protocol and package", () => {
     expect(archive.file("bridge-frame.js")).toBeTruthy();
     expect(archive.file("rules.json")).toBeTruthy();
     expect(archive.file("STORE_SUBMISSION.md")).toBeNull();
+    expect(archive.file("content-xuti.js")).toBeNull();
+    expect(archive.file("options.html")).toBeNull();
+    expect(archive.file("options.js")).toBeNull();
 
     const privacyStat = await fs.stat(
       path.join(

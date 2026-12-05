@@ -25,7 +25,13 @@ const REQUIRED_FILES = [
   "icons/icon-128.png",
 ];
 
-const EXCLUDED_FILES = new Set(["STORE_SUBMISSION.md", "README.md"]);
+const EXCLUDED_FILES = new Set([
+  "STORE_SUBMISSION.md",
+  "README.md",
+  "content-xuti.js",
+  "options.html",
+  "options.js",
+]);
 
 async function collectFiles(dir, base = dir) {
   const entries = await fs.readdir(dir, { withFileTypes: true });
