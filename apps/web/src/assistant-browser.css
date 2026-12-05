@@ -434,33 +434,37 @@
   background: color-mix(in srgb, var(--app-surface) 88%, transparent);
   text-align: center;
 }
-.assistant-browser-newtab-card {
-  width: min(460px, 100%);
-  max-width: 460px;
-  gap: 14px;
-  padding: 22px 20px;
-}
 .assistant-browser-newtab-search {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 5px 4px 6px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 90%, transparent);
+  gap: 6px;
+  width: min(440px, 100%);
+  padding: 5px 6px 5px 10px;
+  border: 1px solid color-mix(in srgb, var(--app-border) 68%, transparent);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--app-bg) 82%, transparent);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  background: color-mix(in srgb, var(--app-surface) 74%, transparent);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
 }
 .assistant-browser-newtab-search:focus-within {
-  border-color: var(--app-accent, #4658ef);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent, #4658ef) 18%, transparent);
+  border-color: color-mix(in srgb, var(--app-accent, #4658ef) 75%, transparent);
+  background: color-mix(in srgb, var(--app-surface) 90%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent, #4658ef) 16%, transparent);
+}
+.assistant-browser-newtab-search .ant-input,
+.assistant-browser-newtab-search .ant-input-affix-wrapper,
+.assistant-browser-newtab-search .ant-select,
+.assistant-browser-newtab-search .ant-select-selector {
+  border: 0 !important;
+  outline: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
 }
 .assistant-browser-engine-select {
   flex-shrink: 0;
-  min-width: 82px;
-  border-right: 1px solid color-mix(in srgb, var(--app-border) 80%, transparent);
+  min-width: 76px;
 }
 .assistant-browser-engine-select .ant-select-selector {
-  padding-inline: 8px 6px !important;
+  padding-inline: 6px 4px !important;
   font-size: 12px;
   font-weight: 500;
 }
@@ -468,14 +472,27 @@
 .assistant-browser-newtab-search > .ant-input-affix-wrapper {
   flex: 1;
   min-width: 0;
+  padding-inline: 4px;
   font-size: 13px;
 }
 .assistant-browser-newtab-search-btn.ant-btn {
   flex-shrink: 0;
-  width: 28px;
-  height: 28px;
+  width: 30px;
+  height: 30px;
+  border: 0 !important;
   border-radius: 999px;
   padding: 0;
+  background: transparent !important;
+  box-shadow: none !important;
+  color: var(--app-secondary);
+}
+.assistant-browser-newtab-search-btn.ant-btn.is-ready {
+  background: var(--app-accent, #4658ef) !important;
+  color: #fff;
+}
+.assistant-browser-newtab-search-btn.ant-btn:disabled {
+  opacity: 0.45;
+  color: var(--app-secondary);
 }
 .assistant-browser-local-card h4 {
   font-size: 14px;

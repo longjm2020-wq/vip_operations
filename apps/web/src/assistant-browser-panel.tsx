@@ -613,14 +613,6 @@ type ExtensionTab = {
   draft: string;
 };
 
-const EXTENSION_QUICK_SITES = [
-  { label: "Google", url: "https://www.google.com/" },
-  { label: "百度", url: "https://www.baidu.com/" },
-  { label: "腾讯网", url: "https://www.qq.com/" },
-  { label: "唯品会商家", url: "https://vop.vip.com/" },
-  { label: "GitHub", url: "https://github.com/" },
-];
-
 let extensionTabSeq = 1;
 function createExtensionTab(url?: string, title = "新标签页"): ExtensionTab {
   const safeUrl = url ? assistantWebsiteUrl(url) : undefined;
@@ -769,6 +761,7 @@ function ExtensionEmbeddedBrowser({
     <section
       className="assistant-browser-takeover"
       aria-label="扩展内嵌本地浏览器"
+      data-extension-version={extensionInfo.version}
     >
       <div className="assistant-browser-tabbar assistant-browser-ext-tabbar">
         <div className="assistant-browser-ext-tabs" role="tablist">
@@ -894,66 +887,48 @@ function ExtensionEmbeddedBrowser({
         )}
         {!activeTab.src && (
           <div className="assistant-browser-local-placeholder assistant-browser-newtab-stage">
-            <div className="assistant-browser-local-card assistant-browser-newtab-card">
-              <h4>直接在工作台内浏览外部网站</h4>
-              <form
-                className="assistant-browser-newtab-search"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  if (searchQuery.trim()) navigateCurrent(searchQuery);
+            <form
+              className="assistant-browser-newtab-search"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (searchQuery.trim()) navigateCurrent(searchQuery);
+              }}
+            >
+              <Select<BrowserSearchEngine>
+                aria-label="选择搜索引擎"
+                className="assistant-browser-engine-select"
+                variant="borderless"
+                size="small"
+                value={searchEngine}
+                onChange={setSearchEngine}
+                popupMatchSelectWidth={false}
+                options={[
+                  { value: "google", label: BROWSER_SEARCH_ENGINES.google.label },
+                  { value: "baidu", label: BROWSER_SEARCH_ENGINES.baidu.label },
+                ]}
+              />
+              <Input
+                ref={newTabSearchInput}
+                variant="borderless"
+                aria-label="搜索网页或输入网址"
+                placeholder={BROWSER_SEARCH_ENGINES[searchEngine].placeholder}
+                value={searchQuery}
+                maxLength={2048}
+                onChange={(event) => {
+                  setSearchQuery(event.target.value);
+                  if (error) setError("");
                 }}
-              >
-                <Select<BrowserSearchEngine>
-                  aria-label="选择搜索引擎"
-                  className="assistant-browser-engine-select"
-                  variant="borderless"
-                  size="small"
-                  value={searchEngine}
-                  onChange={setSearchEngine}
-                  popupMatchSelectWidth={false}
-                  options={[
-                    { value: "google", label: BROWSER_SEARCH_ENGINES.google.label },
-                    { value: "baidu", label: BROWSER_SEARCH_ENGINES.baidu.label },
-                  ]}
-                />
-                <Input
-                  ref={newTabSearchInput}
-                  variant="borderless"
-                  aria-label="搜索网页或输入网址"
-                  placeholder={BROWSER_SEARCH_ENGINES[searchEngine].placeholder}
-                  value={searchQuery}
-                  maxLength={2048}
-                  allowClear
-                  onChange={(event) => {
-                    setSearchQuery(event.target.value);
-                    if (error) setError("");
-                  }}
-                />
-                <Button
-                  type="primary"
-                  size="small"
-                  htmlType="submit"
-                  className="assistant-browser-newtab-search-btn"
-                  icon={<SearchOutlined />}
-                  aria-label="开始搜索"
-                  disabled={!searchQuery.trim()}
-                />
-              </form>
-              <div className="assistant-browser-local-card-actions">
-                {EXTENSION_QUICK_SITES.map((site) => (
-                  <Button
-                    key={site.url}
-                    size="small"
-                    onClick={() => navigateCurrent(site.url)}
-                  >
-                    {site.label}
-                  </Button>
-                ))}
-              </div>
-              <span className="assistant-browser-ext-footnote">
-                已连接 XUTI 浏览器扩展 v{extensionInfo.version} · 支持后续网页自动化
-              </span>
-            </div>
+              />
+              <Button
+                type="text"
+                size="small"
+                htmlType="submit"
+                className={`assistant-browser-newtab-search-btn${searchQuery.trim() ? " is-ready" : ""}`}
+                icon={<SearchOutlined />}
+                aria-label="开始搜索"
+                disabled={!searchQuery.trim()}
+              />
+            </form>
           </div>
         )}
       </div>

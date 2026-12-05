@@ -28,6 +28,7 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
   const dock = hub.workbench;
   const container = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
+  const [resizing, setResizing] = useState(false);
   useLayoutEffect(() => {
     const center = container.current?.querySelector(".workspace-center");
     if (!center) return;
@@ -174,6 +175,7 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
       </section>
       <div
         className="workspace-column-resizer"
+        data-dragging={resizing ? "true" : undefined}
         role="separator"
         aria-label="调整中栏与右栏宽度"
         aria-orientation="vertical"
@@ -184,6 +186,7 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           dragging.current = true;
+          setResizing(true);
           event.currentTarget.setPointerCapture(event.pointerId);
           event.preventDefault();
         }}
@@ -194,14 +197,17 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
         }}
         onPointerUp={(event) => {
           dragging.current = false;
+          setResizing(false);
           if (event.currentTarget.hasPointerCapture(event.pointerId))
             event.currentTarget.releasePointerCapture(event.pointerId);
         }}
         onPointerCancel={() => {
           dragging.current = false;
+          setResizing(false);
         }}
         onLostPointerCapture={() => {
           dragging.current = false;
+          setResizing(false);
         }}
         onKeyDown={(event) => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key))
