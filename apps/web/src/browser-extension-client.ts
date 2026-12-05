@@ -95,6 +95,10 @@ export type ExtensionInstallOption = {
   storeName?: "Edge" | "Chrome";
 };
 
+/** 已审核上线的 Microsoft Edge 加载项商店直链（支持环境变量或参数覆盖）。 */
+export const DEFAULT_EDGE_EXTENSION_STORE_URL =
+  "https://microsoftedge.microsoft.com/addons/detail/hmdpliidpfflpdjbbgcfdngnjlfffahn";
+
 function validHttpsStoreUrl(raw?: string): string | undefined {
   const value = raw?.trim();
   if (!value) return undefined;
@@ -121,10 +125,14 @@ export function getExtensionInstallOption(options?: {
     (typeof navigator !== "undefined" ? navigator.userAgent : "");
   const isEdge = /\bEdg\//.test(ua);
   const edgeUrl = validHttpsStoreUrl(
-    options?.edgeStoreUrl ?? env?.VITE_EDGE_EXTENSION_STORE_URL,
+    options?.edgeStoreUrl !== undefined
+      ? options.edgeStoreUrl
+      : (env?.VITE_EDGE_EXTENSION_STORE_URL ?? DEFAULT_EDGE_EXTENSION_STORE_URL),
   );
   const chromeUrl = validHttpsStoreUrl(
-    options?.chromeStoreUrl ?? env?.VITE_CHROME_EXTENSION_STORE_URL,
+    options?.chromeStoreUrl !== undefined
+      ? options.chromeStoreUrl
+      : env?.VITE_CHROME_EXTENSION_STORE_URL,
   );
 
   if (isEdge) {

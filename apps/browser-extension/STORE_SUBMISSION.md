@@ -41,10 +41,10 @@
 - 三项承诺全部勾选确认（不出售数据、不用于无关用途、不用于信用评估）。
 
 ### 5. 审核通过后如何让工作台切换为「一键安装」
-1. 复制商店通过后分配的安装详情页 HTTPS 链接：
-   - Edge 加载项商店链接形如：`https://microsoftedge.microsoft.com/addons/detail/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`
-   - Chrome 应用商店链接形如：`https://chromewebstore.google.com/detail/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`
-2. 在 **Railway → `vip-web` 服务 → Variables** 中添加以下环境变量（配置哪一个就会为对应浏览器自动启用「前往商店一键添加」）：
+1. 已通过审核上线的商店安装详情页链接：
+   - **Microsoft Edge 加载项商店（已上线 v1.0.0，隐藏直链）**：`https://microsoftedge.microsoft.com/addons/detail/hmdpliidpfflpdjbbgcfdngnjlfffahn`（已写入 `apps/web/src/browser-extension-client.ts` 默认配置，直接生效）
+   - **Chrome 应用商店（待审核中）**：拓展 ID `hngbjefpjgaoiobaooggnjofbnnhkmii`，过审后链接形如 `https://chromewebstore.google.com/detail/hngbjefpjgaoiobaooggnjofbnnhkmii`
+2. 如需在不改代码的情况下覆盖商店链接，可在 **Railway → `vip-web` 服务 → Variables** 中添加以下环境变量（配置哪一个就会为对应浏览器自动启用「前往商店一键添加」）：
    - `VITE_EDGE_EXTENSION_STORE_URL=<你的 Edge 商店链接>`
    - `VITE_CHROME_EXTENSION_STORE_URL=<你的 Chrome 商店链接>`
 3. 触发一次 `vip-web` 重新构建（`Redeploy`）后，全站所有未安装扩展用户的右栏引导卡片与「助理设置」都将自动变成 **「前往 Edge/Chrome 商店一键添加」**，彻底免去解压和开发者模式操作。

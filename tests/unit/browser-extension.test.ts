@@ -12,6 +12,7 @@ import {
 } from "../../packages/contracts/src/browser-extension.js";
 import {
   BROWSER_EMBED_PREF_EVENT,
+  DEFAULT_EDGE_EXTENSION_STORE_URL,
   actOnExtensionFrame,
   captureExtensionViewport,
   controlExtensionFrame,
@@ -425,7 +426,20 @@ describe("browser extension web client bridge", () => {
 
     expect(
       getExtensionInstallOption({
+        userAgent: "Mozilla/5.0 Edg/131.0.0.0",
+      }),
+    ).toEqual({
+      href: DEFAULT_EDGE_EXTENSION_STORE_URL,
+      label: "前往 Edge 商店一键添加",
+      isStore: true,
+      storeName: "Edge",
+    });
+
+    expect(
+      getExtensionInstallOption({
         userAgent: "Mozilla/5.0 Chrome/131.0.0.0",
+        edgeStoreUrl: "",
+        chromeStoreUrl: "",
       }),
     ).toEqual({
       href: "/downloads/xuti-browser-extension.zip",

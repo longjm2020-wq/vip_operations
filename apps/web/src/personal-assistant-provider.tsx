@@ -1834,6 +1834,18 @@ export function PersonalAssistantProvider({
                 >
                   {extensionInstall.label}
                 </a>
+                {extensionInstall.isStore &&
+                  extensionInstall.storeName === "Edge" &&
+                  typeof navigator !== "undefined" &&
+                  !/\bEdg\//.test(navigator.userAgent) && (
+                    <>
+                      {" "}
+                      或{" "}
+                      <a href="/downloads/xuti-browser-extension.zip">
+                        下载离线扩展包
+                      </a>
+                    </>
+                  )}
               </p>
             )}
           </>

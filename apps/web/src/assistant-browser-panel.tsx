@@ -582,6 +582,17 @@ function LocalBrowserAddress({
                 下载小序桌面端
               </Button>
             </div>
+            {installOption.isStore &&
+              installOption.storeName === "Edge" &&
+              typeof navigator !== "undefined" &&
+              !/\bEdg\//.test(navigator.userAgent) && (
+                <span className="assistant-browser-ext-footnote">
+                  Chrome 商店审核中，Chrome 用户也可{" "}
+                  <a href="/downloads/xuti-browser-extension.zip">
+                    下载离线扩展包
+                  </a>
+                </span>
+              )}
           </div>
         </div>
       )}
