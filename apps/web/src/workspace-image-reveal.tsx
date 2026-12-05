@@ -81,8 +81,8 @@ export function WorkspaceImageReveal() {
     const spotlight = document.createElement("canvas");
     const spotlightContext = spotlight.getContext("2d");
     if (!backdropContext || !spotlightContext) return;
-    /** 常驻微透透明度：让深空土星环与宇航员轮廓柔和浮现，又不抢占前景文字与卡片对比度。 */
-    const ambientAlpha = 0.19;
+    /** 常驻微透透明度：保持极克制的深空微透轮廓（不至纯黑、不抢前景），鼠标聚光时再高亮点亮。 */
+    const ambientAlpha = 0.075;
     let brushes: HTMLCanvasElement[] = [];
     let traces: Trace[] = [];
     let frame = 0,
