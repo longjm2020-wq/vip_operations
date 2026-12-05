@@ -275,11 +275,33 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
             type="button"
             role="tab"
             aria-selected={selected}
+            aria-label={item.key === "ambient" ? "欢迎页" : undefined}
+            title={item.key === "ambient" ? "欢迎页" : undefined}
             className={`workspace-stage-nav-item${selected ? " is-active" : ""}`}
             data-stage-tab={item.key}
             onClick={() => dock.setStage(item.key, { effect: "depth" })}
           >
-            <span>{item.label}</span>
+            {item.key === "ambient" ? (
+              <svg
+                className="workspace-stage-nav-icon"
+                viewBox="0 0 18 18"
+                width="15"
+                height="15"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="2.5" y="2.5" width="5" height="5" rx="1.2" />
+                <rect x="10.5" y="2.5" width="5" height="5" rx="1.2" />
+                <rect x="2.5" y="10.5" width="5" height="5" rx="1.2" />
+                <rect x="10.5" y="10.5" width="5" height="5" rx="1.2" />
+              </svg>
+            ) : (
+              <span>{item.label}</span>
+            )}
             {showPulse && (
               <i
                 className="workspace-stage-nav-pulse"
