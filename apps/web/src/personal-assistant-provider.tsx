@@ -128,7 +128,10 @@ import { captureScreenContext } from "./realtime-page-controller";
 import type { RealtimeStatus } from "../../../packages/contracts/src/assistant-realtime";
 import { useGptSpeech } from "./use-gpt-speech";
 import type { AssistantVoiceStatus } from "../../../packages/contracts/src/assistant-voice";
-import { workspaceHologramEvent } from "./workspace-hologram";
+import {
+  workspaceHologramCloseEvent,
+  workspaceHologramEvent,
+} from "./workspace-hologram";
 import { AssistantDesktopPanel } from "./assistant-desktop-panel";
 import {
   AssistantBrowserPanel,
@@ -311,6 +314,7 @@ export function PersonalAssistantProvider({
         : "ambient";
   const activeStageRef = useRef<WorkspaceStage>(activeStage);
   activeStageRef.current = activeStage;
+  const hologramReturnStageRef = useRef<WorkspaceStage | null>(null);
   const setStage = useCallback(
     (
       next: WorkspaceStage,
@@ -319,6 +323,10 @@ export function PersonalAssistantProvider({
         exclusive?: boolean;
       },
     ) => {
+      // 用户主动切到非待命场景时，清空此前的全息预览回切记忆。
+      if (next !== "ambient" && next !== "browser") {
+        hologramReturnStageRef.current = null;
+      }
       // 浏览器在工作台默认折叠，仅在用户点击右侧图标或被任务/指令主动调用时展开。
       if (next === "browser") {
         setBrowserSidebarOpen(true);
@@ -889,6 +897,10 @@ export function PersonalAssistantProvider({
   const speech = useGptSpeech();
   useEffect(() => {
     const showMedia = () => {
+      // 记住打开全息预览前所在的场景，便于关闭全息预览后自动无缝回切。
+      if (activeStageRef.current !== "ambient") {
+        hologramReturnStageRef.current = activeStageRef.current;
+      }
       document
         .querySelectorAll<HTMLVideoElement>(
           ".personal-assistant-drawer video, .workspace-inline-chat video",
@@ -896,12 +908,31 @@ export function PersonalAssistantProvider({
         .forEach((element) => element.pause());
       setOpen(false);
       setWorkspaceChatOpen(false);
+      setWorkspaceToolsOpen(false);
       voice.stop();
       speech.stop();
     };
+    const handleHologramClosed = () => {
+      const returnStage = hologramReturnStageRef.current;
+      hologramReturnStageRef.current = null;
+      if (
+        returnStage &&
+        returnStage !== "ambient" &&
+        activeStageRef.current === "ambient"
+      ) {
+        setStage(returnStage, { effect: "depth" });
+      }
+    };
     window.addEventListener(workspaceHologramEvent, showMedia);
-    return () => window.removeEventListener(workspaceHologramEvent, showMedia);
-  }, [voice.stop, speech.stop]);
+    window.addEventListener(workspaceHologramCloseEvent, handleHologramClosed);
+    return () => {
+      window.removeEventListener(workspaceHologramEvent, showMedia);
+      window.removeEventListener(
+        workspaceHologramCloseEvent,
+        handleHologramClosed,
+      );
+    };
+  }, [voice.stop, speech.stop, setStage]);
   const [voiceVisible, setVoiceVisible] = useState(false);
   const voiceStatus = useQuery({
     queryKey: ["assistant-voice", user.id],

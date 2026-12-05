@@ -868,17 +868,42 @@
   gap: 8px;
   flex-shrink: 0;
 }
-.task-group-room-meta {
+.task-group-room-subbar {
   flex-shrink: 0;
-  width: min(820px, calc(100% - 40px));
-  margin: 12px auto 0;
-  padding: 10px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border);
-  background: rgba(16, 18, 24, 0.86);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  background: rgba(12, 14, 19, 0.45);
+}
+.task-group-room-subbar-inner {
+  width: min(760px, calc(100% - 40px));
+  margin: 0 auto;
+  min-height: 36px;
+  padding: 5px 0;
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.task-group-steps-toggle {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--app-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    color 150ms ease,
+    border-color 150ms ease,
+    background-color 150ms ease;
+}
+.task-group-steps-toggle:hover {
+  color: var(--app-text);
+  border-color: var(--app-border-strong, rgba(255, 255, 255, 0.16));
+  background: rgba(255, 255, 255, 0.04);
 }
 .task-group-member-strip {
   flex-shrink: 0;
@@ -891,12 +916,12 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: 6px;
   font-size: 11px;
   color: var(--app-secondary);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid var(--app-border);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
 }
 .task-group-reviewer-badge {
   color: var(--app-chart-2);
@@ -909,14 +934,13 @@
   white-space: nowrap;
 }
 .task-group-steps-strip {
-  flex-shrink: 0;
+  width: min(760px, calc(100% - 40px));
+  margin: 0 auto;
+  padding: 0 0 10px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  max-height: 92px;
-  overflow-y: auto;
-  scrollbar-width: thin;
 }
 .task-group-step-pill {
   flex: 0 1 auto;
@@ -964,34 +988,35 @@
   border-color: rgba(222, 165, 187, 0.4);
   color: #dea5bb;
 }
-.task-group-deliverables-drawer {
-  flex-shrink: 0;
-  width: min(820px, calc(100% - 40px));
-  margin: 10px auto 0;
+.task-group-deliverables-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.task-group-deliverable-card {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 220px;
-  overflow-y: auto;
   padding: 12px 14px;
   border-radius: 10px;
-  background: rgba(16, 18, 24, 0.92);
   border: 1px solid var(--app-border);
+  background: rgba(255, 255, 255, 0.02);
 }
-.task-group-deliverables-head {
+.task-group-deliverable-card-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12px;
 }
-.task-group-deliverable-item {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding-top: 6px;
-  border-top: 1px solid var(--app-border);
-  font-size: 12px;
+.task-group-deliverable-excerpt {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--app-secondary);
+  white-space: pre-wrap;
 }
 .task-group-feed {
   display: flex;
@@ -1000,12 +1025,29 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  padding: 16px max(20px, calc((100% - 760px) / 2)) 20px;
   scrollbar-width: thin;
-  padding: 16px max(20px, calc((100% - 820px) / 2)) 16px;
+  scrollbar-color: transparent transparent;
+}
+.task-group-feed:hover {
+  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+}
+.task-group-feed::-webkit-scrollbar {
+  width: 5px;
+}
+.task-group-feed::-webkit-scrollbar-track {
+  background: transparent;
+}
+.task-group-feed::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: transparent;
+}
+.task-group-feed:hover::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
 }
 .task-group-room > .task-group-followup-bar,
 .task-group-room > .task-group-reply-box {
-  width: min(820px, calc(100% - 40px));
+  width: min(760px, calc(100% - 40px));
   margin: 0 auto 10px;
 }
 .task-group-bubble-row {
@@ -1345,13 +1387,28 @@
   background: rgba(24, 30, 48, 0.92);
 }
 .workspace-stage .task-group-bubble-files .agent-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   padding: 6px 10px;
   border-radius: 8px;
   border: 1px solid var(--app-border);
   background: rgba(11, 13, 18, 0.72);
-  gap: 8px;
+}
+.workspace-stage .task-group-bubble-files .agent-file > a {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .workspace-stage .task-group-bubble-files .agent-file .ant-btn {
+  flex-shrink: 0;
+  margin-left: auto;
   color: var(--app-secondary);
   font-size: 12px;
   font-weight: 400;

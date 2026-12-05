@@ -34,6 +34,7 @@ type Media = {
 type View = { pitch: number; yaw: number; zoom: number };
 const initialView = (): View => ({ pitch: 0, yaw: 0, zoom: 1 });
 export const workspaceHologramEvent = "xuti-workspace-hologram";
+export const workspaceHologramCloseEvent = "xuti-workspace-hologram-close";
 // One-use, in-memory handoff survives navigation, without persisting a media URL or user file.
 let queuedMedia: Media | null = null;
 export function showWorkspaceHologram(
@@ -154,14 +155,28 @@ export function WorkspaceHologram({
     setError("");
     reset();
   };
-  const close = () => {
+  const close = useCallback(() => {
     stopDrag();
     video.current?.pause();
     view.current = initialView();
     releaseAfterExit.current = true;
     setOpen(false);
     trigger.current?.focus({ preventScroll: true });
-  };
+    window.dispatchEvent(new Event(workspaceHologramCloseEvent));
+  }, []);
+  // 全息屏打开时支持在任意焦点下按 Esc 快速关闭并回切原画面。
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, close]);
   useEffect(() => {
     // Only release an explicitly closed preview. The initial closed render can
     // accept a queued assistant file before its state update has committed.

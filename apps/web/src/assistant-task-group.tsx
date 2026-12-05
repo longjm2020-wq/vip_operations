@@ -5,6 +5,7 @@ import {
   Button,
   Empty,
   Input,
+  Modal,
   Segmented,
   Select,
   Spin,
@@ -16,6 +17,7 @@ import {
   CameraOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
+  DownOutlined,
   EditOutlined,
   EyeInvisibleOutlined,
   FolderOpenOutlined,
@@ -28,6 +30,7 @@ import {
   SendOutlined,
   StopOutlined,
   TeamOutlined,
+  UpOutlined,
   UserOutlined,
   VideoCameraOutlined,
 } from "@ant-design/icons";
@@ -702,6 +705,7 @@ export function TaskGroupRoomView({
   );
   const [busyAction, setBusyAction] = useState("");
   const [showDeliverables, setShowDeliverables] = useState(false);
+  const [stepsExpanded, setStepsExpanded] = useState(false);
   const [replyText, setReplyText] = useState("");
   const [replyAttachments, setReplyAttachments] = useState<AgentOptions>({
     attachments: [],
@@ -884,10 +888,24 @@ export function TaskGroupRoomView({
           <Button
             size="small"
             icon={<FolderOpenOutlined />}
-            onClick={() => setShowDeliverables(!showDeliverables)}
+            onClick={() => setShowDeliverables(true)}
           >
             交付汇总 ({acceptedFiles.length})
           </Button>
+          {!running && (
+            <Button
+              size="small"
+              onClick={() =>
+                onQuickCreateInGroup(
+                  task.goal,
+                  shownProfiles.map((p) => p.id),
+                  acceptedFiles,
+                )
+              }
+            >
+              原班追派
+            </Button>
+          )}
           {running && (
             <>
               <Button
@@ -920,27 +938,42 @@ export function TaskGroupRoomView({
         </div>
       </div>
 
-      <div className="task-group-room-meta">
-        <div className="task-group-member-strip">
-          <span className="task-group-member-chip is-orchestrator">
-            <RobotOutlined /> 小序 · 群主调度
-          </span>
-          {dispatching ? (
-            <span className="task-group-member-chip">正在按需点将拉群…</span>
-          ) : (
-            shownProfiles.map((p) => (
-              <span key={p.id} className="task-group-member-chip">
-                {kindIcons[p.profile.kind]}
-                <span>{p.profile.name}</span>
-                {p.profile.kind === "review" && (
-                  <small className="task-group-reviewer-badge">验收</small>
-                )}
+      <div className="task-group-room-subbar">
+        <div className="task-group-room-subbar-inner">
+          <div className="task-group-member-strip">
+            <span className="task-group-member-chip is-orchestrator">
+              <RobotOutlined /> 小序
+            </span>
+            {dispatching ? (
+              <span className="task-group-member-chip">正在按需点将拉群…</span>
+            ) : (
+              shownProfiles.map((p) => (
+                <span key={p.id} className="task-group-member-chip">
+                  {kindIcons[p.profile.kind]}
+                  <span>{p.profile.name}</span>
+                  {p.profile.kind === "review" && (
+                    <small className="task-group-reviewer-badge">验收</small>
+                  )}
+                </span>
+              ))
+            )}
+          </div>
+          {task.steps.length > 0 && (
+            <button
+              type="button"
+              className="task-group-steps-toggle"
+              aria-expanded={stepsExpanded}
+              onClick={() => setStepsExpanded((prev) => !prev)}
+            >
+              <span>
+                {task.steps.filter((s) => s.status === "DONE").length}/
+                {task.steps.length} 步
               </span>
-            ))
+              {stepsExpanded ? <UpOutlined /> : <DownOutlined />}
+            </button>
           )}
         </div>
-
-        {task.steps.length > 0 && (
+        {stepsExpanded && task.steps.length > 0 && (
           <div className="task-group-steps-strip">
             {task.steps.map((s: TeamStep, idx: number) => {
               const mName =
@@ -963,37 +996,60 @@ export function TaskGroupRoomView({
         )}
       </div>
 
-      {showDeliverables && (
-        <div className="task-group-deliverables-drawer">
-          <div className="task-group-deliverables-head">
-            <strong>已验收交付物 ({acceptedArtifacts.length} 项)</strong>
-            {acceptedFiles.length > 0 && (
-              <Button
-                size="small"
-                onClick={() => onReuseFiles(acceptedFiles)}
-              >
-                带入新任务
-              </Button>
-            )}
-          </div>
+      <Modal
+        open={showDeliverables}
+        onCancel={() => setShowDeliverables(false)}
+        title={`已验收交付物 (${acceptedArtifacts.length} 项)`}
+        width={680}
+        footer={
+          acceptedFiles.length > 0
+            ? [
+                <Button key="close" onClick={() => setShowDeliverables(false)}>
+                  关闭
+                </Button>,
+                <Button
+                  key="reuse"
+                  type="primary"
+                  onClick={() => {
+                    setShowDeliverables(false);
+                    onReuseFiles(acceptedFiles);
+                  }}
+                >
+                  带入新任务
+                </Button>,
+              ]
+            : null
+        }
+      >
+        <div className="task-group-deliverables-modal-body">
           {!acceptedArtifacts.length ? (
-            <p className="employee-note">暂无通过质检验收的交付产物。</p>
+            <Empty
+              image={Empty.PRESENTED_IMAGE_SIMPLE}
+              description="暂无通过质检验收的交付产物"
+            />
           ) : (
             acceptedArtifacts.map((art) => (
-              <div key={art.id} className="task-group-deliverable-item">
-                <div>
+              <div key={art.id} className="task-group-deliverable-card">
+                <div className="task-group-deliverable-card-head">
                   <strong>{art.title}</strong>
                   <Tag color="success">已验收</Tag>
                 </div>
-                <p>{art.content.slice(0, 320)}{art.content.length > 320 ? "…" : ""}</p>
-                {art.files.map((f) => (
-                  <AgentFileLink key={f.id} file={f} />
-                ))}
+                <p className="task-group-deliverable-excerpt">
+                  {art.content.slice(0, 360)}
+                  {art.content.length > 360 ? "…" : ""}
+                </p>
+                {art.files.length > 0 && (
+                  <div className="task-group-bubble-files">
+                    {art.files.map((f) => (
+                      <AgentFileLink key={f.id} file={f} />
+                    ))}
+                  </div>
+                )}
               </div>
             ))
           )}
         </div>
-      )}
+      </Modal>
 
       <div className="task-group-feed">
         <div className="task-group-bubble-row is-user">
@@ -1179,30 +1235,7 @@ export function TaskGroupRoomView({
           {replyError && <Alert type="error" title={replyError} />}
         </div>
         )
-      ) : (
-        !running && (
-          <div className="task-group-followup-bar">
-            <span>
-              本群已{stepStatusLabels[task.status] || "结束"}
-              {task.error ? `（${task.error}）` : ""}
-            </span>
-            <Button
-              size="small"
-              type="primary"
-              ghost
-              onClick={() =>
-                onQuickCreateInGroup(
-                  task.goal,
-                  shownProfiles.map((p) => p.id),
-                  acceptedFiles,
-                )
-              }
-            >
-              原班人马追派任务
-            </Button>
-          </div>
-        )
-      )}
+      ) : null}
     </div>
   );
 }
