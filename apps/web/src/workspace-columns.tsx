@@ -39,6 +39,9 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
     return () => resize.disconnect();
   }, [!!dock]);
   const toolsOpen = Boolean(dock?.toolsOpen);
+  const activeTool = dock?.tool;
+  const rightUsesTopbar =
+    toolsOpen && (activeTool === "browser" || activeTool === "employees");
   const [width, setWidth] = useState(() => {
     try {
       const value = Number(
@@ -49,7 +52,7 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
       return 42;
     }
   });
-  /** 右侧工具栏在宽屏展开时向上拓展至视口顶部，并同步收缩顶栏宽度使头像与通知停留在中栏右上角。 */
+  /** 宽屏展开右侧工具栏时拼合为统一大圆角画布；仅当右栏（浏览器/AI 员工）占用顶部 48px 通栏时收缩顶栏使头像停靠在中栏右端，否则顶栏保持全宽使头像靠最右侧。 */
   useLayoutEffect(() => {
     const el = container.current;
     const layout = el?.closest<HTMLElement>(".workspace-future > .ant-layout");
@@ -57,6 +60,7 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
 
     const clearTopbarDock = () => {
       delete layout.dataset.workspaceRightDocked;
+      delete layout.dataset.workspaceRightHeader;
       layout.style.removeProperty("--workspace-topbar-right-inset");
     };
 
@@ -70,6 +74,12 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
         clearTopbarDock();
         return;
       }
+      layout.dataset.workspaceRightDocked = "true";
+      if (!rightUsesTopbar) {
+        delete layout.dataset.workspaceRightHeader;
+        layout.style.removeProperty("--workspace-topbar-right-inset");
+        return;
+      }
       const layoutRect = layout.getBoundingClientRect();
       const resizerRect = resizerEl.getBoundingClientRect();
       const inset = Math.max(
@@ -77,10 +87,11 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
         Math.round(layoutRect.right - resizerRect.left),
       );
       if (inset <= 0) {
-        clearTopbarDock();
+        delete layout.dataset.workspaceRightHeader;
+        layout.style.removeProperty("--workspace-topbar-right-inset");
         return;
       }
-      layout.dataset.workspaceRightDocked = "true";
+      layout.dataset.workspaceRightHeader = "true";
       layout.style.setProperty("--workspace-topbar-right-inset", `${inset}px`);
     };
 
@@ -95,7 +106,7 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
       window.removeEventListener("resize", syncTopbarDock);
       clearTopbarDock();
     };
-  }, [toolsOpen, width]);
+  }, [toolsOpen, rightUsesTopbar, width]);
   const resize = (value: number) => {
     const total = container.current?.clientWidth || 1200;
     const min = Math.min(42, Math.max(26, (320 / total) * 100));

@@ -1339,7 +1339,8 @@ export function AssistantEmployeesPanel({
           />
         )}
       </header>
-      {(directory.error || catalog.error) && (
+      <div className="employee-panel-surface">
+        {(directory.error || catalog.error) && (
         <Alert
           type="error"
           title={(directory.error || catalog.error)?.message}
@@ -1846,6 +1847,7 @@ export function AssistantEmployeesPanel({
           )}
         </>
       )}
+      </div>
     </section>
   );
 }

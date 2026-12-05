@@ -190,6 +190,7 @@ body:has(.workspace-columns[data-chat-open="true"])
 /* 个人工作台统一采用无底线通栏顶栏 + 底部/两侧等距 8px 外壳留白，双栏画布对称圆角融为整体。 */
 .workspace-future:has(.workspace-columns) > .ant-layout > .topbar {
   border-bottom-color: transparent;
+  padding-right: 14px;
   background: var(--app-bg);
   backdrop-filter: none;
 }
@@ -199,19 +200,6 @@ body:has(.workspace-columns[data-chat-open="true"])
 }
 /* 宽屏展开右侧工具栏时，中右两栏无间隙拼接为一个统一的大圆角整体画布，中间以 1px 极细竖线分割。 */
 @media (min-width: 1051px) {
-  .workspace-future > .ant-layout[data-workspace-right-docked="true"] > .topbar {
-    width: calc(100% - var(--workspace-topbar-right-inset, 0px));
-    padding-right: 12px;
-    box-sizing: border-box;
-  }
-  .workspace-future > .ant-layout[data-workspace-right-docked="true"] > .content {
-    overflow: visible;
-  }
-  .workspace-future
-    > .ant-layout[data-workspace-right-docked="true"]
-    .workspace-columns[data-tools-open="true"] {
-    overflow: visible;
-  }
   .workspace-future
     > .ant-layout[data-workspace-right-docked="true"]
     .workspace-center
@@ -231,6 +219,31 @@ body:has(.workspace-columns[data-chat-open="true"])
   }
   .workspace-future
     > .ant-layout[data-workspace-right-docked="true"]
+    .workspace-right
+    .workspace-tool-panels:not([data-tool="browser"]):not([data-tool="employees"]) {
+    border: 1px solid
+      color-mix(in srgb, var(--app-accent) 10%, var(--app-shell-border));
+    border-left: 0;
+    border-radius: 0 14px 14px 0;
+    background: color-mix(in srgb, var(--app-surface) 35%, var(--app-bg));
+  }
+
+  /* 仅当右栏工具（本地浏览器 / AI 员工）占用顶部 48px 通栏时，收缩顶栏宽度并将右栏标题/标签栏提升至顶部通栏。 */
+  .workspace-future > .ant-layout[data-workspace-right-header="true"] > .topbar {
+    width: calc(100% - var(--workspace-topbar-right-inset, 0px));
+    padding-right: 12px;
+    box-sizing: border-box;
+  }
+  .workspace-future > .ant-layout[data-workspace-right-header="true"] > .content {
+    overflow: visible;
+  }
+  .workspace-future
+    > .ant-layout[data-workspace-right-header="true"]
+    .workspace-columns[data-tools-open="true"] {
+    overflow: visible;
+  }
+  .workspace-future
+    > .ant-layout[data-workspace-right-header="true"]
     .workspace-columns[data-tools-open="true"]
     > .workspace-right {
     margin-top: calc(-1 * var(--workspace-topbar-height, 48px));
@@ -239,7 +252,7 @@ body:has(.workspace-columns[data-chat-open="true"])
     z-index: 110;
   }
   .workspace-future
-    > .ant-layout[data-workspace-right-docked="true"]
+    > .ant-layout[data-workspace-right-header="true"]
     .workspace-right
     .assistant-browser-tabbar {
     height: var(--workspace-topbar-height, 48px);
@@ -250,17 +263,11 @@ body:has(.workspace-columns[data-chat-open="true"])
     background: var(--app-bg);
   }
   .workspace-future
-    > .ant-layout[data-workspace-right-docked="true"]
+    > .ant-layout[data-workspace-right-header="true"]
     .workspace-right
-    .assistant-browser-surface {
-    border: 1px solid
-      color-mix(in srgb, var(--app-accent) 10%, var(--app-shell-border));
-    border-left: 0;
-    border-radius: 0 14px 14px 0;
-    overflow: hidden;
-  }
+    .assistant-browser-surface,
   .workspace-future
-    > .ant-layout[data-workspace-right-docked="true"]
+    > .ant-layout[data-workspace-right-header="true"]
     .workspace-right
     .assistant-browser-embedded-host {
     border: 1px solid
@@ -270,10 +277,27 @@ body:has(.workspace-columns[data-chat-open="true"])
     overflow: hidden;
   }
   .workspace-future
-    > .ant-layout[data-workspace-right-docked="true"]
+    > .ant-layout[data-workspace-right-header="true"]
     .workspace-right
-    .workspace-tool-panels:not([data-tool="browser"]) {
-    margin-top: var(--workspace-topbar-height, 48px);
+    .employee-panel {
+    padding: 0;
+    gap: 0;
+  }
+  .workspace-future
+    > .ant-layout[data-workspace-right-header="true"]
+    .workspace-right
+    .employee-panel-heading {
+    height: var(--workspace-topbar-height, 48px);
+    min-height: var(--workspace-topbar-height, 48px);
+    padding: 0 8px 0 12px;
+    box-sizing: border-box;
+    background: var(--app-bg);
+  }
+  .workspace-future
+    > .ant-layout[data-workspace-right-header="true"]
+    .workspace-right
+    .employee-panel-surface {
+    padding: 14px 16px 16px;
     border: 1px solid
       color-mix(in srgb, var(--app-accent) 10%, var(--app-shell-border));
     border-left: 0;
