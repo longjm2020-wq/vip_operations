@@ -428,10 +428,10 @@
   max-width: 100%;
 }
 
-/* 右侧浏览器侧边栏默认折叠态：右上角极简无框图标 */
+/* 右侧浏览器侧边栏默认折叠态：右上角极简无框图标（中线 8 + 14 = 22px，与 44px 顶栏 0px 对齐） */
 .workspace-browser-edge-toggle {
   position: absolute;
-  top: 12px;
+  top: 8px;
   right: 12px;
   z-index: 55;
   display: inline-flex;
