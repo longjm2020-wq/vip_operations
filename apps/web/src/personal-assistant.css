@@ -318,6 +318,11 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   padding-inline: 9px;
   font-weight: 500;
 }
+.assistant-draft-target-submenu .ant-dropdown-menu {
+  max-height: min(320px, 60dvh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
 .assistant-compose-reply-banner {
   display: flex;
   align-items: center;

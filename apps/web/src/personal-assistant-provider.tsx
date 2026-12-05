@@ -333,6 +333,38 @@ export function PersonalAssistantProvider({
       chatSender.current?.focus({ cursor: "end" });
     }, 0);
   }, []);
+  /** 展开态下点击输入框及下拉菜单之外的任意空白处时，立即自动收起回 44px 单行胶囊。 */
+  useEffect(() => {
+    if (!docked || !composerFocused) return;
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (composeRootRef.current?.contains(target)) return;
+      if (
+        target.closest(
+          ".ant-dropdown, .ant-select-dropdown, .ant-popover, .ant-modal-root, .ant-tooltip",
+        )
+      ) {
+        return;
+      }
+      window.clearTimeout(blurTimer.current);
+      setTargetMenuOpen(false);
+      setComposerFocused(false);
+      if (
+        document.activeElement instanceof HTMLElement &&
+        composeRootRef.current?.contains(document.activeElement)
+      ) {
+        document.activeElement.blur();
+      }
+    };
+    document.addEventListener("pointerdown", handleOutsidePointerDown, true);
+    return () =>
+      document.removeEventListener(
+        "pointerdown",
+        handleOutsidePointerDown,
+        true,
+      );
+  }, [docked, composerFocused]);
   const employeeDirectory = useQuery({
     queryKey: ["assistant-employees", user.id],
     queryFn: async () =>
@@ -2105,13 +2137,21 @@ export function PersonalAssistantProvider({
         items: [
           { key: "auto", label: "自动识别" },
           { key: "chat", label: "普通对话" },
-          { type: "divider" },
-          { key: "employees", label: "AI 员工执行群" },
-          ...activeWorkspaceEmployees.map((emp) => ({
-            key: `employee:${emp.id}`,
-            label: `@${emp.name}`,
-          })),
-          { type: "divider" },
+          {
+            key: "employees-group",
+            label: "AI 员工",
+            popupClassName: "assistant-draft-target-submenu",
+            children: [
+              { key: "employees", label: "AI 员工执行群" },
+              ...(activeWorkspaceEmployees.length
+                ? [{ type: "divider" as const }]
+                : []),
+              ...activeWorkspaceEmployees.map((emp) => ({
+                key: `employee:${emp.id}`,
+                label: `@${emp.name}`,
+              })),
+            ],
+          },
           { key: "desktop", label: "操作我的电脑" },
           { key: "local", label: "操作本地网页" },
         ],
