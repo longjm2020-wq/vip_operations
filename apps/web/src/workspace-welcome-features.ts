@@ -484,15 +484,20 @@ export function stepSwarmBodies(
   );
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
-  const spanX = Math.max(120, (maxX - minX) * 0.34);
-  const spanY = Math.max(80, (maxY - minY) * 0.3);
+  const spanX = Math.max(150, (maxX - minX) * 0.36);
+  const spanY = Math.max(95, (maxY - minY) * 0.3);
 
   // 隐形蜂群领航点在空域内缓缓画 ∞ 字巡航
-  const leaderX = cx + Math.sin(timeSec * 0.34) * spanX;
-  const leaderY = cy + Math.sin(timeSec * 0.68) * spanY;
+  const leaderX = cx + Math.sin(timeSec * 0.3) * spanX * 0.55;
+  const leaderY = cy + Math.sin(timeSec * 0.6) * spanY * 0.45;
+  // 每张卡片各自围绕领航点保持舒展的蜂群编队半径，避免向同一点聚拢抱团
+  const orbitX = Math.max(arena.cardWidth * 0.95, (maxX - minX) * 0.33);
+  const orbitY = Math.max(arena.cardHeight * 1.9, (maxY - minY) * 0.34);
 
-  const sepX = arena.cardWidth * 1.12;
-  const sepY = arena.cardHeight * 1.48;
+  const safeX = arena.cardWidth + 36;
+  const safeY = arena.cardHeight + 30;
+  const hardX = arena.cardWidth + 14;
+  const hardY = arena.cardHeight + 12;
   const magnetRadius = 190;
 
   for (let i = 0; i < bodies.length; i++) {
@@ -509,7 +514,7 @@ export function stepSwarmBodies(
       ax += (outX / dist) * 320;
       ay += (outY / dist) * 260;
     } else {
-      // 1. 群体齐飞（Alignment）+ 分离防撞（Separation）
+      // 1. 群体齐飞（Alignment）+ 矩形安全盒防擦碰（Separation）
       let alignVx = 0;
       let alignVy = 0;
       let neighborCount = 0;
@@ -518,36 +523,52 @@ export function stepSwarmBodies(
         const other = bodies[j];
         const dx = b.x - other.x;
         const dy = b.y - other.y;
-        const normX = dx / sepX;
-        const normY = dy / sepY;
-        const ellipDist = Math.hypot(normX, normY);
-        if (ellipDist < 1.05 && ellipDist > 0.0001) {
-          const push = (1.05 - ellipDist) * 240;
-          ax += (normX / ellipDist) * push;
-          ay += (normY / ellipDist) * push * 0.85;
+        const absDx = Math.abs(dx);
+        const absDy = Math.abs(dy);
+        if (absDx < safeX && absDy < safeY) {
+          const overlapX = (safeX - absDx) / safeX;
+          const overlapY = (safeY - absDy) / safeY;
+          const signX = dx === 0 ? (i < j ? -1 : 1) : Math.sign(dx);
+          const signY = dy === 0 ? (i < j ? -1 : 1) : Math.sign(dy);
+          // 优先沿侵入更浅的轴柔和推开，同时保留轻微斜向分离，避免两张卡片迎头死锁
+          if (overlapX < overlapY) {
+            ax += signX * (260 + overlapX * 420);
+            ay += signY * overlapY * 140;
+          } else {
+            ax += signX * overlapX * 160;
+            ay += signY * (240 + overlapY * 380);
+          }
         }
         const rawDist = Math.hypot(dx, dy);
-        if (rawDist < 360) {
+        if (rawDist < 420) {
           alignVx += other.vx;
           alignVy += other.vy;
           neighborCount += 1;
         }
       }
       if (neighborCount > 0) {
-        ax += (alignVx / neighborCount - b.vx) * 0.55;
-        ay += (alignVy / neighborCount - b.vy) * 0.55;
+        ax += (alignVx / neighborCount - b.vx) * 0.45;
+        ay += (alignVy / neighborCount - b.vy) * 0.45;
       }
 
-      // 2. 蜂群向领航点盘旋靠拢 + 个体翼尖轻扰动
-      const toLeaderX = leaderX - b.x;
-      const toLeaderY = leaderY - b.y;
-      ax += toLeaderX * 0.14;
-      ay += toLeaderY * 0.16;
+      // 2. 蜂群编队环绕领航点巡航 + 个体翼尖轻扰动
+      const slotAngle =
+        (i / Math.max(1, bodies.length)) * Math.PI * 2 + timeSec * 0.16;
+      const anchorX = Math.max(
+        minX,
+        Math.min(maxX, leaderX + Math.cos(slotAngle) * orbitX),
+      );
+      const anchorY = Math.max(
+        minY,
+        Math.min(maxY, leaderY + Math.sin(slotAngle) * orbitY),
+      );
+      ax += (anchorX - b.x) * 0.1;
+      ay += (anchorY - b.y) * 0.11;
 
       // 切向轻旋力，营造蜂群环绕飞翔韵律
-      const swirlAngle = timeSec * 0.55 + b.phase;
-      ax += Math.cos(swirlAngle) * 28;
-      ay += Math.sin(swirlAngle * 1.25) * 22;
+      const swirlAngle = timeSec * 0.52 + b.phase;
+      ax += Math.cos(swirlAngle) * 26;
+      ay += Math.sin(swirlAngle * 1.25) * 20;
 
       // 3. 鼠标靠近时：主动平滑磁吸并温柔刹车，确保随时精准可点
       if (pointer) {
@@ -619,6 +640,35 @@ export function stepSwarmBodies(
       ? 0
       : Math.max(-2.6, Math.min(2.6, b.vx * 0.038));
     b.bankDeg += (targetBank - b.bankDeg) * Math.min(1, dt * 7);
+  }
+
+  // 5. 位置级温和防穿插修正：在空域足够宽裕时确保任意两张卡片零边角贴靠重叠
+  if (!leaving && bodies.length > 1) {
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < bodies.length; i++) {
+        for (let j = i + 1; j < bodies.length; j++) {
+          const a = bodies[i];
+          const b = bodies[j];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const penX = hardX - Math.abs(dx);
+          const penY = hardY - Math.abs(dy);
+          if (penX > 0 && penY > 0) {
+            if (penX < penY) {
+              const push = penX * 0.52;
+              const sign = dx === 0 ? 1 : Math.sign(dx);
+              a.x = Math.max(minX, Math.min(maxX, a.x - sign * push));
+              b.x = Math.max(minX, Math.min(maxX, b.x + sign * push));
+            } else {
+              const push = penY * 0.52;
+              const sign = dy === 0 ? 1 : Math.sign(dy);
+              a.y = Math.max(minY, Math.min(maxY, a.y - sign * push));
+              b.y = Math.max(minY, Math.min(maxY, b.y + sign * push));
+            }
+          }
+        }
+      }
+    }
   }
 }
 

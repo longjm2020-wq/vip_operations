@@ -62,7 +62,10 @@ function cloudBrush(seed: number) {
   return brush;
 }
 
-/** A stationary image is revealed only through short-lived, organic mouse masks. */
+/**
+ * 常驻微透航天背景 + 鼠标有机云雾聚光揭示。
+ * 静止待命态下以低透明度微透显示航天背景（不至于纯黑），鼠标划过时在离屏层叠加高光探照灯。
+ */
 export function WorkspaceImageReveal() {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -75,7 +78,11 @@ export function WorkspaceImageReveal() {
     photo.decoding = "async";
     const backdrop = document.createElement("canvas");
     const backdropContext = backdrop.getContext("2d");
-    if (!backdropContext) return;
+    const spotlight = document.createElement("canvas");
+    const spotlightContext = spotlight.getContext("2d");
+    if (!backdropContext || !spotlightContext) return;
+    /** 常驻微透透明度：让深空土星环与宇航员轮廓柔和浮现，又不抢占前景文字与卡片对比度。 */
+    const ambientAlpha = 0.19;
     let brushes: HTMLCanvasElement[] = [];
     let traces: Trace[] = [];
     let frame = 0,
@@ -94,6 +101,7 @@ export function WorkspaceImageReveal() {
       backdrop.width = element.width;
       backdrop.height = element.height;
       backdropContext.setTransform(dpr, 0, 0, dpr, 0, 0);
+      backdropContext.clearRect(0, 0, width, height);
       const sourceWidth = photo.naturalWidth;
       const sourceHeight = photo.naturalHeight;
       // Keep the astronaut left and small, but never leave uncovered vertical edges.
@@ -133,27 +141,63 @@ export function WorkspaceImageReveal() {
     };
     const blocked =
       "button,a,input,textarea,select,summary,[contenteditable=true],[role=dialog],.assistant-compose,.team-execution-rail,.personal-workspace-panel,.workspace-world-controls";
-    const allowed = () =>
-      pointer.matches &&
+    /** 是否允许渲染常驻微透航天背景（待命态可见且未被全息屏/对话场景覆盖）。 */
+    const canShowBackdrop = () =>
       !document.hidden &&
       visible &&
       (!root.dataset.scenePresence ||
         root.dataset.scenePresence === "closed") &&
       (!root.dataset.hologramPresence ||
-        root.dataset.hologramPresence === "closed") &&
+        root.dataset.hologramPresence === "closed");
+    /** 是否允许触发鼠标云雾聚光探照灯。 */
+    const canSpotlight = () =>
+      canShowBackdrop() &&
+      pointer.matches &&
       root.dataset.worldDragging !== "true" &&
       root.dataset.nestDragging !== "true";
+    const ensurePhotoLoaded = () => {
+      if (requested || failed || disposed || !canShowBackdrop()) return;
+      requested = true;
+      element.dataset.state = "loading";
+      photo.src = "/brand/workspace-space-reveal.png";
+    };
+    const drawAmbientLayer = () => {
+      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+      context.clearRect(0, 0, width, height);
+      context.globalCompositeOperation = "source-over";
+      context.globalAlpha = ambientAlpha;
+      context.drawImage(backdrop, 0, 0, width, height);
+      context.globalAlpha = 1;
+    };
     const clear = () => {
       cancelAnimationFrame(frame);
       frame = 0;
       traces = [];
       last = undefined;
+      context.setTransform(1, 0, 0, 1, 0, 0);
       context.clearRect(0, 0, element.width, element.height);
-      element.dataset.state = allowed() ? "idle" : "hidden";
+      element.dataset.state = canShowBackdrop() ? "idle" : "hidden";
+    };
+    /** 仅重置鼠标聚光轨迹，同时保持常驻微透航天底图不闪黑。 */
+    const resetSpotlight = () => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      traces = [];
+      last = undefined;
+      if (!canShowBackdrop()) {
+        clear();
+        return;
+      }
+      if (ready && width && height) {
+        drawAmbientLayer();
+        element.dataset.state = "ambient";
+      } else {
+        ensurePhotoLoaded();
+      }
     };
     const paint = (now: number) => {
       frame = 0;
-      if (!allowed()) {
+      if (!canShowBackdrop()) {
         clear();
         return;
       }
@@ -163,50 +207,78 @@ export function WorkspaceImageReveal() {
         return;
       }
       paintedAt = now;
-      traces = traces.filter((trace) => now - trace.born < lifetime);
-      context.setTransform(dpr, 0, 0, dpr, 0, 0);
-      context.clearRect(0, 0, width, height);
+      traces = canSpotlight()
+        ? traces.filter((trace) => now - trace.born < lifetime)
+        : [];
+      // 第 1 层：始终绘制常驻微透航天底图
+      drawAmbientLayer();
       if (!traces.length) {
-        element.dataset.state = "idle";
+        element.dataset.state = "ambient";
         return;
       }
+      // 第 2 层：在独立离屏画布绘制有机云雾聚光，再用 source-in 揭示高光航天细节并叠加回主画布
       element.dataset.state = "revealing";
-      context.globalCompositeOperation = "source-over";
+      spotlightContext.setTransform(dpr, 0, 0, dpr, 0, 0);
+      spotlightContext.clearRect(0, 0, width, height);
+      spotlightContext.globalCompositeOperation = "source-over";
       traces.forEach((trace) => {
         const age = now - trace.born;
         const fade =
           smooth(age / 150) * (1 - smooth((age - 380) / (lifetime - 380)));
-        context.save();
-        context.translate(trace.x, trace.y);
-        context.rotate(trace.angle);
-        context.globalAlpha = fade * 0.82;
-        context.drawImage(
+        spotlightContext.save();
+        spotlightContext.translate(trace.x, trace.y);
+        spotlightContext.rotate(trace.angle);
+        spotlightContext.globalAlpha = fade * 0.85;
+        spotlightContext.drawImage(
           brushes[trace.brush],
           -trace.radius,
           -trace.radius * 0.78,
           trace.radius * 2,
           trace.radius * 1.56,
         );
-        context.restore();
+        spotlightContext.restore();
       });
       // The full-coverage backdrop stays fixed; only the local mask moves.
-      context.globalCompositeOperation = "source-in";
-      context.globalAlpha = 0.76;
-      context.drawImage(backdrop, 0, 0, width, height);
+      spotlightContext.globalCompositeOperation = "source-in";
+      spotlightContext.globalAlpha = 0.82;
+      spotlightContext.drawImage(backdrop, 0, 0, width, height);
+      spotlightContext.globalCompositeOperation = "source-over";
+      spotlightContext.globalAlpha = 1;
+
       context.globalCompositeOperation = "source-over";
+      context.globalAlpha = 0.86;
+      context.drawImage(spotlight, 0, 0, width, height);
       context.globalAlpha = 1;
       schedule();
     };
     const schedule = () => {
-      if (!frame && !disposed && ready && allowed())
+      if (!frame && !disposed && ready && canShowBackdrop())
         frame = requestAnimationFrame(paint);
+    };
+    const syncState = () => {
+      if (!canShowBackdrop()) {
+        clear();
+        return;
+      }
+      ensurePhotoLoaded();
+      if (!ready || !width || !height) return;
+      if (!canSpotlight()) {
+        resetSpotlight();
+        return;
+      }
+      if (traces.length) {
+        schedule();
+      } else {
+        drawAmbientLayer();
+        element.dataset.state = "ambient";
+      }
     };
     photo.onload = () => {
       if (disposed) return;
       ready = true;
       brushes = [cloudBrush(11), cloudBrush(37), cloudBrush(79)];
       prepareBackdrop();
-      if (allowed()) schedule();
+      syncState();
     };
     photo.onerror = () => {
       failed = true;
@@ -215,6 +287,7 @@ export function WorkspaceImageReveal() {
     };
     const leave = () => {
       last = undefined;
+      if (!traces.length) return;
       const now = performance.now();
       traces.forEach((trace) => {
         trace.born = Math.min(trace.born, now - lifetime + 350);
@@ -223,7 +296,7 @@ export function WorkspaceImageReveal() {
     };
     const move = (event: PointerEvent) => {
       if (
-        !allowed() ||
+        !canSpotlight() ||
         event.pointerType === "touch" ||
         event.buttons ||
         failed
@@ -241,11 +314,7 @@ export function WorkspaceImageReveal() {
         leave();
         return;
       }
-      if (!requested) {
-        requested = true;
-        element.dataset.state = "loading";
-        photo.src = "/brand/workspace-space-reveal.png";
-      }
+      ensurePhotoLoaded();
       const distance = last ? Math.hypot(x - last.x, y - last.y) : 0;
       if (last && distance < 16 && now - last.time < 85) return;
       const radius = Math.max(150, Math.min(245, width * 0.15));
@@ -267,13 +336,15 @@ export function WorkspaceImageReveal() {
       dpr = Math.min(1.5, devicePixelRatio || 1);
       element.width = Math.max(1, Math.round(width * dpr));
       element.height = Math.max(1, Math.round(height * dpr));
+      spotlight.width = element.width;
+      spotlight.height = element.height;
       prepareBackdrop();
-      clear();
+      resetSpotlight();
     };
     const resize = new ResizeObserver(measure);
     resize.observe(root);
     const presence = new MutationObserver(() => {
-      if (!allowed()) clear();
+      syncState();
     });
     presence.observe(root, {
       attributes: true,
@@ -286,19 +357,19 @@ export function WorkspaceImageReveal() {
     });
     const intersection = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
-      if (!visible) clear();
+      syncState();
     });
     intersection.observe(root);
     const focus = (event: FocusEvent) => {
       if (event.target instanceof Element && event.target.closest(blocked))
-        clear();
+        leave();
     };
     root.addEventListener("pointermove", move, { passive: true });
     root.addEventListener("pointerleave", leave, { passive: true });
-    root.addEventListener("pointercancel", clear, { passive: true });
+    root.addEventListener("pointercancel", resetSpotlight, { passive: true });
     root.addEventListener("focusin", focus);
-    document.addEventListener("visibilitychange", clear);
-    pointer.addEventListener("change", clear);
+    document.addEventListener("visibilitychange", syncState);
+    pointer.addEventListener("change", syncState);
     measure();
     return () => {
       disposed = true;
@@ -309,10 +380,10 @@ export function WorkspaceImageReveal() {
       intersection.disconnect();
       root.removeEventListener("pointermove", move);
       root.removeEventListener("pointerleave", leave);
-      root.removeEventListener("pointercancel", clear);
+      root.removeEventListener("pointercancel", resetSpotlight);
       root.removeEventListener("focusin", focus);
-      document.removeEventListener("visibilitychange", clear);
-      pointer.removeEventListener("change", clear);
+      document.removeEventListener("visibilitychange", syncState);
+      pointer.removeEventListener("change", syncState);
     };
   }, []);
   return (

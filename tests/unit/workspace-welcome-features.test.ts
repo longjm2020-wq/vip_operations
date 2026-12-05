@@ -93,7 +93,7 @@ describe("待命欢迎页 AI 能力漂浮星场与机器码解码", () => {
     };
     const bodies = createSwarmBodies(placed, arena, false);
     const startX = bodies[0].x;
-    for (let step = 0; step < 30; step++) {
+    for (let step = 0; step < 240; step++) {
       stepSwarmBodies(bodies, arena, 0.016, step * 0.016, null, false);
     }
     expect(bodies[0].x).not.toBe(startX);
@@ -104,6 +104,14 @@ describe("待命欢迎页 AI 能力漂浮星场与机器码解码", () => {
       expect(b.y).toBeLessThanOrEqual(
         arena.height - arena.bottomSafe - arena.cardHeight / 2,
       );
+    }
+    // 连续多帧巡航后，任意两张卡片不应发生矩形边角重叠
+    for (let i = 0; i < bodies.length; i++) {
+      for (let j = i + 1; j < bodies.length; j++) {
+        const dx = Math.abs(bodies[i].x - bodies[j].x);
+        const dy = Math.abs(bodies[i].y - bodies[j].y);
+        expect(dx >= arena.cardWidth || dy >= arena.cardHeight).toBe(true);
+      }
     }
 
     // 鼠标贴近第 0 张卡片时触发磁吸标记并降低速度便于点击
