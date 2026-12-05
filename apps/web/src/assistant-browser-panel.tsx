@@ -9,6 +9,7 @@ import {
   App,
   Button,
   Input,
+  Select,
   Space,
   Tag,
   type InputRef,
@@ -30,6 +31,7 @@ import {
   PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SearchOutlined,
   StopOutlined,
 } from "@ant-design/icons";
 import {
@@ -45,12 +47,15 @@ import { assistantWebsiteUrl } from "../../../packages/contracts/src/assistant-w
 import { api } from "./api";
 import { openAssistantWebsite } from "./assistant-open-website";
 import {
+  BROWSER_SEARCH_ENGINES,
   controlExtensionFrame,
   getExtensionInstallOption,
   openExtensionBrowserTab,
+  resolveBrowserInputUrl,
   subscribeExtensionEvents,
   useBrowserEmbedPreference,
   useBrowserExtension,
+  type BrowserSearchEngine,
 } from "./browser-extension-client";
 import {
   canEmbedLocalBrowser,
@@ -609,6 +614,7 @@ type ExtensionTab = {
 };
 
 const EXTENSION_QUICK_SITES = [
+  { label: "Google", url: "https://www.google.com/" },
   { label: "百度", url: "https://www.baidu.com/" },
   { label: "腾讯网", url: "https://www.qq.com/" },
   { label: "唯品会商家", url: "https://vop.vip.com/" },
@@ -638,7 +644,11 @@ function ExtensionEmbeddedBrowser({
   const [activeKey, setActiveKey] = useState<string>(() => "");
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
+  const [searchEngine, setSearchEngine] =
+    useState<BrowserSearchEngine>("google");
+  const [searchQuery, setSearchQuery] = useState("");
   const addressInput = useRef<InputRef>(null);
+  const newTabSearchInput = useRef<InputRef>(null);
 
   const resolvedActiveKey =
     tabs.find((t) => t.key === activeKey)?.key ?? tabs[0].key;
@@ -685,28 +695,29 @@ function ExtensionEmbeddedBrowser({
     });
   }, [editing, resolvedActiveKey]);
 
-  const navigateCurrent = (rawUrl: string) => {
+  const navigateCurrent = (rawInput: string) => {
     setError("");
-    const safeUrl = assistantWebsiteUrl(rawUrl.trim());
-    if (!safeUrl) {
-      setError("请输入不含账号和密码的 HTTPS 网址");
+    const resolved = resolveBrowserInputUrl(rawInput, searchEngine);
+    if (!resolved) {
+      setError("请输入搜索关键词，或不含账号和密码的 HTTPS 网址");
       return;
     }
-    const hostname = new URL(safeUrl).hostname;
     setTabs((prev) =>
       prev.map((tab) =>
         tab.key === activeTab.key
           ? {
               ...tab,
-              src: safeUrl,
-              url: safeUrl,
-              draft: safeUrl,
-              title: hostname,
+              src: resolved.url,
+              url: resolved.url,
+              draft: resolved.url,
+              title: resolved.title,
             }
           : tab,
       ),
     );
+    setSearchQuery("");
     addressInput.current?.blur();
+    newTabSearchInput.current?.blur();
   };
 
   const addNewTab = (url?: string) => {
@@ -725,7 +736,8 @@ function ExtensionEmbeddedBrowser({
     setTabs((prev) => [...prev, created]);
     setActiveKey(created.key);
     if (!url) {
-      window.setTimeout(() => addressInput.current?.focus(), 0);
+      setSearchQuery("");
+      window.setTimeout(() => newTabSearchInput.current?.focus(), 0);
     }
   };
 
@@ -822,7 +834,7 @@ function ExtensionEmbeddedBrowser({
             ref={addressInput}
             variant="borderless"
             aria-label="网页地址"
-            placeholder="输入 HTTPS 网址，按回车在工作台内嵌打开"
+            placeholder="搜索或输入 HTTPS 网址，按回车在工作台内嵌打开"
             value={activeTab.draft}
             maxLength={2048}
             onFocus={() => setEditing(true)}
@@ -881,12 +893,52 @@ function ExtensionEmbeddedBrowser({
           ) : null,
         )}
         {!activeTab.src && (
-          <div className="assistant-browser-local-placeholder">
-            <div className="assistant-browser-local-card">
+          <div className="assistant-browser-local-placeholder assistant-browser-newtab-stage">
+            <div className="assistant-browser-local-card assistant-browser-newtab-card">
               <h4>直接在工作台内浏览外部网站</h4>
-              <p>
-                请在上方输入任意 HTTPS 网址，或直接点击下方常用入口在当前面板打开：
-              </p>
+              <form
+                className="assistant-browser-newtab-search"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (searchQuery.trim()) navigateCurrent(searchQuery);
+                }}
+              >
+                <Select<BrowserSearchEngine>
+                  aria-label="选择搜索引擎"
+                  className="assistant-browser-engine-select"
+                  variant="borderless"
+                  size="small"
+                  value={searchEngine}
+                  onChange={setSearchEngine}
+                  popupMatchSelectWidth={false}
+                  options={[
+                    { value: "google", label: BROWSER_SEARCH_ENGINES.google.label },
+                    { value: "baidu", label: BROWSER_SEARCH_ENGINES.baidu.label },
+                  ]}
+                />
+                <Input
+                  ref={newTabSearchInput}
+                  variant="borderless"
+                  aria-label="搜索网页或输入网址"
+                  placeholder={BROWSER_SEARCH_ENGINES[searchEngine].placeholder}
+                  value={searchQuery}
+                  maxLength={2048}
+                  allowClear
+                  onChange={(event) => {
+                    setSearchQuery(event.target.value);
+                    if (error) setError("");
+                  }}
+                />
+                <Button
+                  type="primary"
+                  size="small"
+                  htmlType="submit"
+                  className="assistant-browser-newtab-search-btn"
+                  icon={<SearchOutlined />}
+                  aria-label="开始搜索"
+                  disabled={!searchQuery.trim()}
+                />
+              </form>
               <div className="assistant-browser-local-card-actions">
                 {EXTENSION_QUICK_SITES.map((site) => (
                   <Button

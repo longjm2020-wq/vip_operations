@@ -37,6 +37,7 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
     resize.observe(center);
     return () => resize.disconnect();
   }, [!!dock]);
+  const toolsOpen = Boolean(dock?.toolsOpen);
   const [width, setWidth] = useState(() => {
     try {
       const value = Number(
@@ -47,6 +48,53 @@ export function WorkspaceColumns({ children }: { children: ReactNode }) {
       return 42;
     }
   });
+  /** 右侧工具栏在宽屏展开时向上拓展至视口顶部，并同步收缩顶栏宽度使头像与通知停留在中栏右上角。 */
+  useLayoutEffect(() => {
+    const el = container.current;
+    const layout = el?.closest<HTMLElement>(".workspace-future > .ant-layout");
+    if (!layout) return;
+
+    const clearTopbarDock = () => {
+      delete layout.dataset.workspaceRightDocked;
+      layout.style.removeProperty("--workspace-topbar-right-inset");
+    };
+
+    const syncTopbarDock = () => {
+      const wide = typeof window !== "undefined" && window.innerWidth > 1050;
+      const rightEl = el?.querySelector<HTMLElement>(".workspace-right");
+      const resizerEl = el?.querySelector<HTMLElement>(
+        ".workspace-column-resizer",
+      );
+      if (!toolsOpen || !wide || !rightEl || !resizerEl) {
+        clearTopbarDock();
+        return;
+      }
+      const layoutRect = layout.getBoundingClientRect();
+      const resizerRect = resizerEl.getBoundingClientRect();
+      const inset = Math.max(
+        0,
+        Math.round(layoutRect.right - resizerRect.left),
+      );
+      if (inset <= 0) {
+        clearTopbarDock();
+        return;
+      }
+      layout.dataset.workspaceRightDocked = "true";
+      layout.style.setProperty("--workspace-topbar-right-inset", `${inset}px`);
+    };
+
+    syncTopbarDock();
+    const observer = new ResizeObserver(syncTopbarDock);
+    if (el) observer.observe(el);
+    const rightEl = el?.querySelector<HTMLElement>(".workspace-right");
+    if (rightEl) observer.observe(rightEl);
+    window.addEventListener("resize", syncTopbarDock);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", syncTopbarDock);
+      clearTopbarDock();
+    };
+  }, [toolsOpen, width]);
   const resize = (value: number) => {
     const total = container.current?.clientWidth || 1200;
     const min = Math.min(42, Math.max(26, (320 / total) * 100));

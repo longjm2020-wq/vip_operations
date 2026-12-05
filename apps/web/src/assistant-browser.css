@@ -382,7 +382,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 240px;
-  background: #fff;
+  background: var(--app-bg);
 }
 .assistant-browser-ext-frame {
   width: 100%;
@@ -414,6 +414,15 @@
   justify-content: center;
   padding: 20px;
 }
+.assistant-browser-newtab-stage {
+  background:
+    radial-gradient(
+      ellipse at 50% 35%,
+      color-mix(in srgb, var(--app-accent, #4658ef) 10%, transparent),
+      transparent 62%
+    ),
+    var(--app-bg);
+}
 .assistant-browser-local-card {
   max-width: 360px;
   display: flex;
@@ -424,6 +433,49 @@
   border-radius: 14px;
   background: color-mix(in srgb, var(--app-surface) 88%, transparent);
   text-align: center;
+}
+.assistant-browser-newtab-card {
+  width: min(460px, 100%);
+  max-width: 460px;
+  gap: 14px;
+  padding: 22px 20px;
+}
+.assistant-browser-newtab-search {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 5px 4px 6px;
+  border: 1px solid color-mix(in srgb, var(--app-border) 90%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-bg) 82%, transparent);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.assistant-browser-newtab-search:focus-within {
+  border-color: var(--app-accent, #4658ef);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent, #4658ef) 18%, transparent);
+}
+.assistant-browser-engine-select {
+  flex-shrink: 0;
+  min-width: 82px;
+  border-right: 1px solid color-mix(in srgb, var(--app-border) 80%, transparent);
+}
+.assistant-browser-engine-select .ant-select-selector {
+  padding-inline: 8px 6px !important;
+  font-size: 12px;
+  font-weight: 500;
+}
+.assistant-browser-newtab-search > .ant-input,
+.assistant-browser-newtab-search > .ant-input-affix-wrapper {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+}
+.assistant-browser-newtab-search-btn.ant-btn {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  padding: 0;
 }
 .assistant-browser-local-card h4 {
   font-size: 14px;

@@ -12,6 +12,7 @@ import {
 } from "../../packages/contracts/src/browser-extension.js";
 import {
   BROWSER_EMBED_PREF_EVENT,
+  BROWSER_SEARCH_ENGINES,
   DEFAULT_EDGE_EXTENSION_STORE_URL,
   actOnExtensionFrame,
   captureExtensionViewport,
@@ -22,6 +23,7 @@ import {
   isBrowserExtensionDetected,
   openExtensionBrowserTab,
   pingBrowserExtension,
+  resolveBrowserInputUrl,
   setBrowserEmbedPreference,
   subscribeExtensionEvents,
 } from "../../apps/web/src/browser-extension-client.js";
@@ -446,5 +448,48 @@ describe("browser extension web client bridge", () => {
       label: "下载 Chrome / Edge 扩展包",
       isStore: false,
     });
+  });
+
+  it("resolves new-tab search queries with Google by default, supports Baidu switching, and rejects unsafe schemes", () => {
+    expect(BROWSER_SEARCH_ENGINES.google.label).toBe("Google");
+    expect(BROWSER_SEARCH_ENGINES.baidu.label).toBe("百度");
+
+    expect(resolveBrowserInputUrl("2026 女装趋势")).toEqual({
+      url: "https://www.google.com/search?q=2026%20%E5%A5%B3%E8%A3%85%E8%B6%8B%E5%8A%BF",
+      kind: "search",
+      title: "2026 女装趋势 - Google",
+    });
+
+    expect(resolveBrowserInputUrl("2026 女装趋势", "baidu")).toEqual({
+      url: "https://www.baidu.com/s?wd=2026%20%E5%A5%B3%E8%A3%85%E8%B6%8B%E5%8A%BF",
+      kind: "search",
+      title: "2026 女装趋势 - 百度",
+    });
+
+    expect(resolveBrowserInputUrl("React: hooks")).toEqual({
+      url: "https://www.google.com/search?q=React%3A%20hooks",
+      kind: "search",
+      title: "React: hooks - Google",
+    });
+
+    expect(resolveBrowserInputUrl("github.com/openai")).toEqual({
+      url: "https://github.com/openai",
+      kind: "url",
+      title: "github.com",
+    });
+
+    expect(resolveBrowserInputUrl("https://vop.vip.com/login")).toEqual({
+      url: "https://vop.vip.com/login",
+      kind: "url",
+      title: "vop.vip.com",
+    });
+
+    expect(resolveBrowserInputUrl("javascript:alert(1)")).toBeUndefined();
+    expect(resolveBrowserInputUrl("file:///C:/Windows")).toBeUndefined();
+    expect(resolveBrowserInputUrl("http://example.com")).toBeUndefined();
+    expect(
+      resolveBrowserInputUrl("https://user:pass@example.com"),
+    ).toBeUndefined();
+    expect(resolveBrowserInputUrl("   ")).toBeUndefined();
   });
 });

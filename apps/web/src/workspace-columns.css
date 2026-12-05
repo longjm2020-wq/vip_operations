@@ -173,6 +173,49 @@ body:has(.workspace-columns[data-chat-open="true"])
 .workspace-columns .assistant-browser-start {
   padding-inline: 0;
 }
+/* 宽屏展开右侧工具栏时，右栏与分隔线向上延伸至视口顶部，顶栏收缩至中栏范围使头像停留在中栏右上角。 */
+@media (min-width: 1051px) {
+  .workspace-future > .ant-layout[data-workspace-right-docked="true"] > .topbar {
+    width: calc(100% - var(--workspace-topbar-right-inset, 0px));
+    padding-right: 16px;
+    box-sizing: border-box;
+  }
+  .workspace-future > .ant-layout[data-workspace-right-docked="true"] > .content {
+    overflow: visible;
+  }
+  .workspace-future
+    > .ant-layout[data-workspace-right-docked="true"]
+    .workspace-columns[data-tools-open="true"] {
+    overflow: visible;
+  }
+  .workspace-future
+    > .ant-layout[data-workspace-right-docked="true"]
+    .workspace-columns[data-tools-open="true"]
+    > .workspace-column-resizer {
+    margin-top: calc(-1 * (var(--workspace-topbar-height, 48px) + 8px));
+    margin-bottom: -8px;
+    height: calc(100% + var(--workspace-topbar-height, 48px) + 16px);
+    z-index: 120;
+  }
+  .workspace-future
+    > .ant-layout[data-workspace-right-docked="true"]
+    .workspace-columns[data-tools-open="true"]
+    > .workspace-right {
+    margin-top: calc(-1 * (var(--workspace-topbar-height, 48px) + 8px));
+    margin-right: -8px;
+    margin-bottom: -8px;
+    height: calc(100% + var(--workspace-topbar-height, 48px) + 16px);
+    position: relative;
+    z-index: 110;
+  }
+  .workspace-future
+    > .ant-layout[data-workspace-right-docked="true"]
+    .workspace-right
+    .assistant-browser-tabbar {
+    min-height: var(--workspace-topbar-height, 48px);
+    box-sizing: border-box;
+  }
+}
 @container workspace-center (max-width: 850px) {
   .personal-workspace[data-world-mode] {
     padding: 12px;

@@ -99,6 +99,79 @@ export type ExtensionInstallOption = {
 export const DEFAULT_EDGE_EXTENSION_STORE_URL =
   "https://microsoftedge.microsoft.com/addons/detail/hmdpliidpfflpdjbbgcfdngnjlfffahn";
 
+export type BrowserSearchEngine = "google" | "baidu";
+
+export type BrowserSearchEngineOption = {
+  id: BrowserSearchEngine;
+  label: string;
+  placeholder: string;
+  homeUrl: string;
+  buildUrl: (query: string) => string;
+};
+
+/** 本地浏览器新标签页默认搜索引擎配置：默认谷歌，支持下拉切换为百度。 */
+export const BROWSER_SEARCH_ENGINES: Record<
+  BrowserSearchEngine,
+  BrowserSearchEngineOption
+> = {
+  google: {
+    id: "google",
+    label: "Google",
+    placeholder: "使用 Google 搜索，或输入网址…",
+    homeUrl: "https://www.google.com/",
+    buildUrl: (query: string) =>
+      `https://www.google.com/search?q=${encodeURIComponent(query)}`,
+  },
+  baidu: {
+    id: "baidu",
+    label: "百度",
+    placeholder: "使用百度搜索，或输入网址…",
+    homeUrl: "https://www.baidu.com/",
+    buildUrl: (query: string) =>
+      `https://www.baidu.com/s?wd=${encodeURIComponent(query)}`,
+  },
+};
+
+/** 将搜索框或地址栏输入解析为安全 HTTPS 目标：合法 HTTPS 网址直接打开，关键词使用选定搜索引擎检索，拒绝不安全协议或凭据地址。 */
+export function resolveBrowserInputUrl(
+  rawInput: string,
+  engine: BrowserSearchEngine = "google",
+): { url: string; kind: "url" | "search"; title: string } | undefined {
+  const trimmed = rawInput.trim();
+  if (!trimmed || trimmed.length > 2048) return undefined;
+
+  if (/^(?:javascript|data|vbscript|file|blob|about):/i.test(trimmed)) {
+    return undefined;
+  }
+
+  const explicitScheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
+  if (explicitScheme) {
+    if (explicitScheme[1].toLowerCase() !== "https") {
+      return undefined;
+    }
+    const safe = assistantWebsiteUrl(trimmed);
+    if (!safe) return undefined;
+    return { url: safe, kind: "url", title: new URL(safe).hostname };
+  }
+
+  const directUrl = assistantWebsiteUrl(trimmed);
+  if (directUrl) {
+    return {
+      url: directUrl,
+      kind: "url",
+      title: new URL(directUrl).hostname,
+    };
+  }
+
+  const targetEngine =
+    BROWSER_SEARCH_ENGINES[engine] ?? BROWSER_SEARCH_ENGINES.google;
+  return {
+    url: targetEngine.buildUrl(trimmed),
+    kind: "search",
+    title: `${trimmed} - ${targetEngine.label}`,
+  };
+}
+
 function validHttpsStoreUrl(raw?: string): string | undefined {
   const value = raw?.trim();
   if (!value) return undefined;
