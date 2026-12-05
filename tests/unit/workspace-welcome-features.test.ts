@@ -3,7 +3,9 @@ import {
   WELCOME_FEATURE_POOL,
   buildDecodeFrame,
   buildWelcomeHeadlines,
+  createSwarmBodies,
   pickWelcomeShowcase,
+  stepSwarmBodies,
 } from "../../apps/web/src/workspace-welcome-features.js";
 
 function seededRng(seed: number) {
@@ -77,5 +79,36 @@ describe("待命欢迎页 AI 能力漂浮星场与机器码解码", () => {
       scrambleText: "",
       done: true,
     });
+  });
+
+  test("蜂群飞行物理保持安全边界、自动齐飞巡航并在鼠标靠近时磁吸减速", () => {
+    const placed = pickWelcomeShowcase(WELCOME_FEATURE_POOL, 6, seededRng(7));
+    const arena = {
+      width: 1400,
+      height: 800,
+      topSafe: 146,
+      bottomSafe: 94,
+      cardWidth: 236,
+      cardHeight: 58,
+    };
+    const bodies = createSwarmBodies(placed, arena, false);
+    const startX = bodies[0].x;
+    for (let step = 0; step < 30; step++) {
+      stepSwarmBodies(bodies, arena, 0.016, step * 0.016, null, false);
+    }
+    expect(bodies[0].x).not.toBe(startX);
+    for (const b of bodies) {
+      expect(b.x).toBeGreaterThanOrEqual(arena.cardWidth / 2 + 22);
+      expect(b.x).toBeLessThanOrEqual(arena.width - arena.cardWidth / 2 - 22);
+      expect(b.y).toBeGreaterThanOrEqual(arena.topSafe + arena.cardHeight / 2);
+      expect(b.y).toBeLessThanOrEqual(
+        arena.height - arena.bottomSafe - arena.cardHeight / 2,
+      );
+    }
+
+    // 鼠标贴近第 0 张卡片时触发磁吸标记并降低速度便于点击
+    const nearPointer = { x: bodies[0].x + 30, y: bodies[0].y + 10 };
+    stepSwarmBodies(bodies, arena, 0.016, 1.0, nearPointer, false);
+    expect(bodies[0].attracted).toBe(true);
   });
 });

@@ -49,14 +49,16 @@
 
 .welcome-card-anchor {
   position: absolute;
-  transform: translate(-50%, -50%);
+  top: 0;
+  left: 0;
   pointer-events: auto;
+  will-change: transform, opacity;
   transition:
-    opacity 380ms cubic-bezier(0.22, 1, 0.36, 1),
-    filter 380ms ease;
+    opacity 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 420ms ease;
 }
-.welcome-card-anchor.is-batch-entering {
-  animation: welcome-batch-in 480ms cubic-bezier(0.22, 1, 0.36, 1)
+.welcome-card-anchor.is-batch-entering .welcome-card-chip {
+  animation: welcome-batch-chip-in 520ms cubic-bezier(0.22, 1, 0.36, 1)
     var(--enter-delay, 0ms) both;
 }
 .welcome-card-anchor.is-batch-leaving {
@@ -64,20 +66,20 @@
   filter: blur(2px);
   pointer-events: none;
 }
-@keyframes welcome-batch-in {
+@keyframes welcome-batch-chip-in {
   from {
     opacity: 0;
     filter: blur(2px);
-    transform: translate(-50%, calc(-50% + 10px)) scale(0.95);
+    transform: scale(0.92);
   }
   to {
     opacity: 1;
     filter: blur(0);
-    transform: translate(-50%, -50%) scale(1);
+    transform: scale(1);
   }
 }
 .welcome-cards-stage.has-expanded .welcome-card-anchor {
-  opacity: 0.24;
+  opacity: 0.22;
   pointer-events: none;
 }
 .welcome-card-anchor.is-origin-hidden {
@@ -85,40 +87,7 @@
   pointer-events: none !important;
 }
 
-.welcome-card-float {
-  will-change: transform;
-  animation: welcome-card-drift var(--float-dur, 9s) ease-in-out
-    var(--float-delay, 0s) infinite alternate;
-}
-.welcome-card-anchor:has(.welcome-card-chip[data-magnet="true"])
-  .welcome-card-float,
-.welcome-card-anchor:has(.welcome-card-chip:focus-visible) .welcome-card-float {
-  animation-play-state: paused;
-}
-
-@keyframes welcome-card-drift {
-  0% {
-    transform: translate3d(0, 0, 0);
-  }
-  50% {
-    transform: translate3d(
-      calc(var(--float-x, 8px) * 0.65),
-      var(--float-y, -9px),
-      0
-    );
-  }
-  100% {
-    transform: translate3d(
-      var(--float-x, 8px),
-      calc(var(--float-y, -9px) * -0.45),
-      0
-    );
-  }
-}
-
 .welcome-card-chip {
-  --mag-x: 0px;
-  --mag-y: 0px;
   display: inline-flex;
   align-items: center;
   gap: 10px;
@@ -132,17 +101,17 @@
   color: var(--app-text);
   text-align: left;
   cursor: pointer;
-  transform: translate3d(var(--mag-x), var(--mag-y), 0);
   transition:
-    transform 190ms cubic-bezier(0.22, 1, 0.36, 1),
     border-color 160ms ease,
-    background-color 160ms ease;
+    background-color 160ms ease,
+    box-shadow 180ms ease;
 }
 .welcome-card-chip[data-magnet="true"],
 .welcome-card-chip:hover,
 .welcome-card-chip:focus-visible {
   border-color: var(--app-accent-border);
-  background: rgba(20, 24, 34, 0.92);
+  background: rgba(20, 24, 34, 0.94);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
   outline: none;
 }
 .welcome-card-chip:focus-visible {
@@ -395,7 +364,7 @@
   }
   .welcome-card-anchor {
     position: static;
-    transform: none;
+    transform: none !important;
   }
   .welcome-card-chip {
     width: 100%;

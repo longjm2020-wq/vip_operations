@@ -32,8 +32,11 @@ import {
   WELCOME_FEATURE_POOL,
   buildDecodeFrame,
   buildWelcomeHeadlines,
+  createSwarmBodies,
   pickWelcomeShowcase,
+  stepSwarmBodies,
   type PlacedWelcomeFeature,
+  type SwarmBody,
   type WelcomeFeatureAction,
 } from "./workspace-welcome-features";
 import "./workspace-welcome-cards.css";
@@ -53,8 +56,6 @@ const FEATURE_ICONS: Record<string, ReactNode> = {
   "ai-voice-live": <SoundOutlined />,
 };
 
-const MAGNET_RADIUS = 200;
-const MAGNET_MAX_SHIFT = 22;
 const BTN_MAGNET_MAX_SHIFT = 7;
 
 /** 标题机器码快速滚动 → 逐字打字机翻译为可读文字 + 待输入光标闪烁。 */
@@ -187,20 +188,23 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
   const user = useUser();
   const hub = useContext(AssistantHubContext);
   const stageRef = useRef<HTMLDivElement>(null);
+  const anchorRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const cardRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const detailRef = useRef<HTMLElement>(null);
   const closeTimerRef = useRef<number | undefined>(undefined);
   const batchSwapTimerRef = useRef<number | undefined>(undefined);
-  const magnetRafRef = useRef<number>(0);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const anyMagnetActiveRef = useRef(false);
+  const bodiesRef = useRef<SwarmBody[]>([]);
+  const batchLeavingRef = useRef(false);
 
   const headlines = buildWelcomeHeadlines(user?.displayName || user?.username);
   const [headlineIndex, setHeadlineIndex] = useState(0);
 
-  // 每次进入待命欢迎页随机抽取 6 项代表性 AI 功能，并定时自动随机轮换批次与排列位置。
+  // 每次进入待命欢迎页随机抽取 6 项代表性 AI 功能，并定时自动随机轮换批次与蜂群飞行队列。
   const [batchSeq, setBatchSeq] = useState(0);
   const [batchLeaving, setBatchLeaving] = useState(false);
+  batchLeavingRef.current = batchLeaving;
   const [items, setItems] = useState<PlacedWelcomeFeature[]>(() =>
     pickWelcomeShowcase(WELCOME_FEATURE_POOL, 6),
   );
@@ -218,7 +222,7 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
     return () => window.clearInterval(timer);
   }, [hidden, expanded, headlines.length]);
 
-  // 定时自动随机切换下一批卡片（若用户正靠近某张卡交互或已展开详情，则顺延不打断）。
+  // 定时自动随机切换下一批蜂群卡片（若用户正靠近某张卡交互或已展开详情，则顺延不打断）。
   useEffect(() => {
     if (hidden || expanded) return;
     const interval = window.setInterval(() => {
@@ -230,8 +234,8 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
         setItems(pickWelcomeShowcase(WELCOME_FEATURE_POOL, 6, Math.random, prevIds));
         setBatchSeq((seq) => seq + 1);
         setBatchLeaving(false);
-      }, 420);
-    }, 10500);
+      }, 480);
+    }, 13500);
     return () => {
       window.clearInterval(interval);
       window.clearTimeout(batchSwapTimerRef.current);
@@ -239,80 +243,20 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
     };
   }, [hidden, expanded]);
 
-  const resetAllMagnets = useCallback(() => {
-    anyMagnetActiveRef.current = false;
-    for (const el of cardRefs.current.values()) {
-      el.style.setProperty("--mag-x", "0px");
-      el.style.setProperty("--mag-y", "0px");
-      el.removeAttribute("data-magnet");
-    }
-  }, []);
-
-  // 鼠标靠近小卡片时实时计算磁力吸附位移（通过 CSS 变量直写，零 React 重渲染）。
-  const updateMagnets = useCallback(() => {
-    magnetRafRef.current = 0;
-    const pointer = pointerRef.current;
-    if (!pointer || expanded || hidden) {
-      resetAllMagnets();
-      return;
-    }
-    let attracted = false;
-    for (const el of cardRefs.current.values()) {
-      const rect = el.getBoundingClientRect();
-      if (!rect.width || !rect.height) continue;
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      const dx = pointer.x - cx;
-      const dy = pointer.y - cy;
-      const dist = Math.hypot(dx, dy);
-      if (dist < MAGNET_RADIUS) {
-        attracted = true;
-        const strength = Math.pow(1 - dist / MAGNET_RADIUS, 1.2);
-        const tx = Math.max(
-          -MAGNET_MAX_SHIFT,
-          Math.min(MAGNET_MAX_SHIFT, dx * strength * 0.42),
-        );
-        const ty = Math.max(
-          -MAGNET_MAX_SHIFT,
-          Math.min(MAGNET_MAX_SHIFT, dy * strength * 0.42),
-        );
-        el.style.setProperty("--mag-x", `${tx.toFixed(1)}px`);
-        el.style.setProperty("--mag-y", `${ty.toFixed(1)}px`);
-        el.setAttribute("data-magnet", "true");
-      } else if (el.hasAttribute("data-magnet")) {
-        el.style.setProperty("--mag-x", "0px");
-        el.style.setProperty("--mag-y", "0px");
-        el.removeAttribute("data-magnet");
-      }
-    }
-    anyMagnetActiveRef.current = attracted;
-  }, [expanded, hidden, resetAllMagnets]);
-
-  // 在待命舞台开启时监听全局指针位置，确保鼠标靠近小卡片周围 200px 感应场即触发主动磁吸。
+  // 监听全局指针坐标，供蜂群物理引擎实时计算靠近刹车与磁吸牵引。
   useEffect(() => {
-    if (expanded || hidden) {
+    if (hidden || expanded) {
       pointerRef.current = null;
-      if (magnetRafRef.current) {
-        window.cancelAnimationFrame(magnetRafRef.current);
-        magnetRafRef.current = 0;
-      }
-      resetAllMagnets();
+      anyMagnetActiveRef.current = false;
       return;
     }
     const onPointerMove = (event: PointerEvent) => {
       if (event.pointerType === "touch") return;
       pointerRef.current = { x: event.clientX, y: event.clientY };
-      if (!magnetRafRef.current) {
-        magnetRafRef.current = window.requestAnimationFrame(updateMagnets);
-      }
     };
     const onPointerLeave = () => {
       pointerRef.current = null;
-      if (magnetRafRef.current) {
-        window.cancelAnimationFrame(magnetRafRef.current);
-        magnetRafRef.current = 0;
-      }
-      resetAllMagnets();
+      anyMagnetActiveRef.current = false;
     };
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("blur", onPointerLeave);
@@ -321,24 +265,109 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("blur", onPointerLeave);
       document.removeEventListener("mouseleave", onPointerLeave);
-      if (magnetRafRef.current) {
-        window.cancelAnimationFrame(magnetRafRef.current);
-        magnetRafRef.current = 0;
-      }
     };
-  }, [expanded, hidden, updateMagnets, resetAllMagnets]);
+  }, [hidden, expanded]);
+
+  // 每批新卡片就绪时初始化对应的蜂群物理体位置与初速度。
+  useLayoutEffect(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl || hidden) return;
+    const rect = stageEl.getBoundingClientRect();
+    if (rect.width < 900 || rect.height < 260) {
+      bodiesRef.current = [];
+      return;
+    }
+    bodiesRef.current = createSwarmBodies(
+      items,
+      {
+        width: rect.width,
+        height: rect.height,
+        topSafe: 146,
+        bottomSafe: 94,
+        cardWidth: 236,
+        cardHeight: 58,
+      },
+      batchSeq > 0,
+    );
+    // 首帧立即落位，避免未定位闪烁
+    for (const body of bodiesRef.current) {
+      const anchor = anchorRefs.current.get(body.id);
+      if (anchor) {
+        anchor.style.transform = `translate3d(${body.x.toFixed(1)}px, ${body.y.toFixed(1)}px, 0) translate(-50%, -50%) rotate(${body.bankDeg.toFixed(2)}deg)`;
+      }
+    }
+  }, [items, batchSeq, hidden]);
+
+  // 驱动 60fps Boids 蜂群飞行循环（直写 GPU transform，零 React 重渲染）。
+  useEffect(() => {
+    if (hidden || expanded) return;
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const tick = (now: number) => {
+      const dtSec = (now - lastTime) / 1000;
+      lastTime = now;
+      const stageEl = stageRef.current;
+      if (stageEl && bodiesRef.current.length) {
+        const rect = stageEl.getBoundingClientRect();
+        if (rect.width >= 900 && rect.height >= 260) {
+          const localPointer = pointerRef.current
+            ? {
+                x: pointerRef.current.x - rect.left,
+                y: pointerRef.current.y - rect.top,
+              }
+            : null;
+          stepSwarmBodies(
+            bodiesRef.current,
+            {
+              width: rect.width,
+              height: rect.height,
+              topSafe: 146,
+              bottomSafe: 94,
+              cardWidth: 236,
+              cardHeight: 58,
+            },
+            dtSec,
+            now / 1000,
+            localPointer,
+            batchLeavingRef.current,
+          );
+          let anyAttracted = false;
+          for (const body of bodiesRef.current) {
+            if (body.attracted) anyAttracted = true;
+            const anchor = anchorRefs.current.get(body.id);
+            if (anchor) {
+              anchor.style.transform = `translate3d(${body.x.toFixed(1)}px, ${body.y.toFixed(1)}px, 0) translate(-50%, -50%) rotate(${body.bankDeg.toFixed(2)}deg)`;
+            }
+            const chip = cardRefs.current.get(body.id);
+            if (chip) {
+              if (body.attracted) chip.setAttribute("data-magnet", "true");
+              else if (chip.hasAttribute("data-magnet"))
+                chip.removeAttribute("data-magnet");
+            }
+          }
+          anyMagnetActiveRef.current = anyAttracted;
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [hidden, expanded, batchSeq]);
 
   useEffect(() => {
     if (hidden) {
       setExpanded(null);
-      resetAllMagnets();
+      anyMagnetActiveRef.current = false;
     }
-  }, [hidden, resetAllMagnets]);
+  }, [hidden]);
 
   useEffect(() => {
     return () => {
-      if (magnetRafRef.current) window.cancelAnimationFrame(magnetRafRef.current);
       if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+      if (batchSwapTimerRef.current)
+        window.clearTimeout(batchSwapTimerRef.current);
     };
   }, []);
 
@@ -427,7 +456,7 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
   const openCard = (item: PlacedWelcomeFeature) => {
     const node = cardRefs.current.get(item.feature.id);
     if (!node) return;
-    resetAllMagnets();
+    anyMagnetActiveRef.current = false;
     window.clearTimeout(closeTimerRef.current);
     setExpanded({
       item,
@@ -477,54 +506,50 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
         const isOriginExpanded = expanded?.item.feature.id === item.feature.id;
         const { feature, slot } = item;
         const slotStyle = {
-          left: `${slot.xPct}%`,
-          top: `${slot.yPct}%`,
-          "--float-dur": `${slot.floatDurationSec}s`,
-          "--float-delay": `${slot.floatDelaySec}s`,
-          "--float-x": `${slot.floatAmpX}px`,
-          "--float-y": `${slot.floatAmpY}px`,
           "--enter-delay": `${idx * 75}ms`,
         } as CSSProperties;
 
         return (
           <div
             key={`${batchSeq}-${feature.id}`}
+            ref={(el) => {
+              if (el) anchorRefs.current.set(feature.id, el);
+              else anchorRefs.current.delete(feature.id);
+            }}
             className={`welcome-card-anchor${isOriginExpanded ? " is-origin-hidden" : ""}${batchLeaving ? " is-batch-leaving" : " is-batch-entering"}`}
             style={slotStyle}
             data-world-ui
           >
-            <div className="welcome-card-float">
-              <button
-                ref={(el) => {
-                  if (el) cardRefs.current.set(feature.id, el);
-                  else cardRefs.current.delete(feature.id);
-                }}
-                type="button"
-                className="welcome-card-chip"
-                data-world-ui
-                aria-haspopup="dialog"
-                aria-expanded={isOriginExpanded}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  openCard(item);
-                }}
-              >
-                <span className="welcome-card-icon" aria-hidden="true">
-                  {FEATURE_ICONS[feature.id] || <PictureOutlined />}
+            <button
+              ref={(el) => {
+                if (el) cardRefs.current.set(feature.id, el);
+                else cardRefs.current.delete(feature.id);
+              }}
+              type="button"
+              className="welcome-card-chip"
+              data-world-ui
+              aria-haspopup="dialog"
+              aria-expanded={isOriginExpanded}
+              onClick={(event) => {
+                event.stopPropagation();
+                openCard(item);
+              }}
+            >
+              <span className="welcome-card-icon" aria-hidden="true">
+                {FEATURE_ICONS[feature.id] || <PictureOutlined />}
+              </span>
+              <span className="welcome-card-body">
+                <span className="welcome-card-title">
+                  <MachineDecodeTitle
+                    text={feature.title}
+                    delayMs={slot.decodeDelayMs}
+                    replayKey={batchSeq}
+                    seed={idx + 3 + batchSeq * 11}
+                  />
                 </span>
-                <span className="welcome-card-body">
-                  <span className="welcome-card-title">
-                    <MachineDecodeTitle
-                      text={feature.title}
-                      delayMs={slot.decodeDelayMs}
-                      replayKey={batchSeq}
-                      seed={idx + 3 + batchSeq * 11}
-                    />
-                  </span>
-                  <span className="welcome-card-tagline">{feature.tagline}</span>
-                </span>
-              </button>
-            </div>
+                <span className="welcome-card-tagline">{feature.tagline}</span>
+              </span>
+            </button>
           </div>
         );
       })}

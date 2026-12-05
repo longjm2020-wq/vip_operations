@@ -405,6 +405,223 @@ export function pickWelcomeShowcase(
   });
 }
 
+export type SwarmBody = {
+  id: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  phase: number;
+  speedBias: number;
+  bankDeg: number;
+  attracted: boolean;
+};
+
+export type SwarmArena = {
+  width: number;
+  height: number;
+  topSafe: number;
+  bottomSafe: number;
+  cardWidth: number;
+  cardHeight: number;
+};
+
+/** 按当前物理空域初始化一批蜂群飞行体（从舞台外缘或错落位置切入巡航）。 */
+export function createSwarmBodies(
+  items: ReadonlyArray<PlacedWelcomeFeature>,
+  arena: SwarmArena,
+  fromEdge = false,
+): SwarmBody[] {
+  const minX = arena.cardWidth / 2 + 24;
+  const maxX = Math.max(minX + 10, arena.width - arena.cardWidth / 2 - 24);
+  const minY = arena.topSafe + arena.cardHeight / 2;
+  const maxY = Math.max(
+    minY + 10,
+    arena.height - arena.bottomSafe - arena.cardHeight / 2,
+  );
+
+  return items.map((entry, idx) => {
+    const targetX = minX + ((entry.slot.xPct - 12) / 76) * (maxX - minX);
+    const targetY = minY + ((entry.slot.yPct - 28) / 48) * (maxY - minY);
+    const angle = (idx / Math.max(1, items.length)) * Math.PI * 2 + 0.6;
+    const speed = 42 + (idx % 3) * 11;
+    // 切换新批次时从四面轻盈切入，首屏则在当前空域自然启航
+    const edgeOffsetX = fromEdge ? Math.cos(angle) * 140 : 0;
+    const edgeOffsetY = fromEdge ? Math.sin(angle) * 90 : 0;
+    return {
+      id: entry.feature.id,
+      x: Math.max(minX, Math.min(maxX, targetX + edgeOffsetX)),
+      y: Math.max(minY, Math.min(maxY, targetY + edgeOffsetY)),
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed * 0.72,
+      phase: idx * 1.37 + 0.5,
+      speedBias: 0.88 + (idx % 4) * 0.09,
+      bankDeg: 0,
+      attracted: false,
+    };
+  });
+}
+
+/**
+ * 推进一帧 Boids 蜂群飞行物理：
+ * 结合分离防撞、群体齐飞、有机巡航锚点、边界柔折以及鼠标靠近刹车磁吸。
+ */
+export function stepSwarmBodies(
+  bodies: SwarmBody[],
+  arena: SwarmArena,
+  dtSec: number,
+  timeSec: number,
+  pointer: { x: number; y: number } | null,
+  leaving = false,
+): void {
+  const dt = Math.min(0.04, Math.max(0.004, dtSec));
+  const minX = arena.cardWidth / 2 + 22;
+  const maxX = Math.max(minX + 10, arena.width - arena.cardWidth / 2 - 22);
+  const minY = arena.topSafe + arena.cardHeight / 2;
+  const maxY = Math.max(
+    minY + 10,
+    arena.height - arena.bottomSafe - arena.cardHeight / 2,
+  );
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const spanX = Math.max(120, (maxX - minX) * 0.34);
+  const spanY = Math.max(80, (maxY - minY) * 0.3);
+
+  // 隐形蜂群领航点在空域内缓缓画 ∞ 字巡航
+  const leaderX = cx + Math.sin(timeSec * 0.34) * spanX;
+  const leaderY = cy + Math.sin(timeSec * 0.68) * spanY;
+
+  const sepX = arena.cardWidth * 1.12;
+  const sepY = arena.cardHeight * 1.48;
+  const magnetRadius = 190;
+
+  for (let i = 0; i < bodies.length; i++) {
+    const b = bodies[i];
+    let ax = 0;
+    let ay = 0;
+    b.attracted = false;
+
+    if (leaving) {
+      // 换批离场：向外缘轻盈散开飞离
+      const outX = b.x - cx || 1;
+      const outY = b.y - cy || -1;
+      const dist = Math.hypot(outX, outY) || 1;
+      ax += (outX / dist) * 320;
+      ay += (outY / dist) * 260;
+    } else {
+      // 1. 群体齐飞（Alignment）+ 分离防撞（Separation）
+      let alignVx = 0;
+      let alignVy = 0;
+      let neighborCount = 0;
+      for (let j = 0; j < bodies.length; j++) {
+        if (i === j) continue;
+        const other = bodies[j];
+        const dx = b.x - other.x;
+        const dy = b.y - other.y;
+        const normX = dx / sepX;
+        const normY = dy / sepY;
+        const ellipDist = Math.hypot(normX, normY);
+        if (ellipDist < 1.05 && ellipDist > 0.0001) {
+          const push = (1.05 - ellipDist) * 240;
+          ax += (normX / ellipDist) * push;
+          ay += (normY / ellipDist) * push * 0.85;
+        }
+        const rawDist = Math.hypot(dx, dy);
+        if (rawDist < 360) {
+          alignVx += other.vx;
+          alignVy += other.vy;
+          neighborCount += 1;
+        }
+      }
+      if (neighborCount > 0) {
+        ax += (alignVx / neighborCount - b.vx) * 0.55;
+        ay += (alignVy / neighborCount - b.vy) * 0.55;
+      }
+
+      // 2. 蜂群向领航点盘旋靠拢 + 个体翼尖轻扰动
+      const toLeaderX = leaderX - b.x;
+      const toLeaderY = leaderY - b.y;
+      ax += toLeaderX * 0.14;
+      ay += toLeaderY * 0.16;
+
+      // 切向轻旋力，营造蜂群环绕飞翔韵律
+      const swirlAngle = timeSec * 0.55 + b.phase;
+      ax += Math.cos(swirlAngle) * 28;
+      ay += Math.sin(swirlAngle * 1.25) * 22;
+
+      // 3. 鼠标靠近时：主动平滑磁吸并温柔刹车，确保随时精准可点
+      if (pointer) {
+        const pdx = pointer.x - b.x;
+        const pdy = pointer.y - b.y;
+        const pdist = Math.hypot(pdx, pdy);
+        if (pdist < magnetRadius) {
+          b.attracted = true;
+          const strength = 1 - pdist / magnetRadius;
+          // 靠近后显著阻尼降速，同时向指针方向产生柔和磁吸牵引
+          const damping = Math.exp(-dt * (5.5 + strength * 5.5));
+          b.vx *= damping;
+          b.vy *= damping;
+          if (pdist > 26) {
+            ax += (pdx / pdist) * strength * 115;
+            ay += (pdy / pdist) * strength * 115;
+          }
+        }
+      }
+
+      // 4. 柔和空域边界围栏，提前顺滑转向不硬撞
+      const edgePadX = 68;
+      const edgePadY = 48;
+      if (b.x < minX + edgePadX) ax += (minX + edgePadX - b.x) * 3.2;
+      if (b.x > maxX - edgePadX) ax -= (b.x - (maxX - edgePadX)) * 3.2;
+      if (b.y < minY + edgePadY) ay += (minY + edgePadY - b.y) * 3.6;
+      if (b.y > maxY - edgePadY) ay -= (b.y - (maxY - edgePadY)) * 3.6;
+    }
+
+    b.vx += ax * dt;
+    b.vy += ay * dt;
+
+    // 速度柔和限幅：既像蜂群持续轻盈巡航，又不会飞太快晃眼
+    const speed = Math.hypot(b.vx, b.vy);
+    const maxSpeed = leaving ? 260 : b.attracted ? 46 : 68 * b.speedBias;
+    const minSpeed = leaving || b.attracted ? 0 : 24 * b.speedBias;
+    if (speed > maxSpeed && speed > 0.001) {
+      const k = maxSpeed / speed;
+      b.vx *= k;
+      b.vy *= k;
+    } else if (speed < minSpeed && speed > 0.001) {
+      const k = minSpeed / speed;
+      b.vx *= k;
+      b.vy *= k;
+    }
+
+    b.x += b.vx * dt;
+    b.y += b.vy * dt;
+
+    if (!leaving) {
+      if (b.x < minX) {
+        b.x = minX;
+        b.vx = Math.abs(b.vx) * 0.6;
+      } else if (b.x > maxX) {
+        b.x = maxX;
+        b.vx = -Math.abs(b.vx) * 0.6;
+      }
+      if (b.y < minY) {
+        b.y = minY;
+        b.vy = Math.abs(b.vy) * 0.6;
+      } else if (b.y > maxY) {
+        b.y = maxY;
+        b.vy = -Math.abs(b.vy) * 0.6;
+      }
+    }
+
+    // 根据横向巡航速度计算极克制的飞行微倾角（磁吸悬停时归零）
+    const targetBank = b.attracted
+      ? 0
+      : Math.max(-2.6, Math.min(2.6, b.vx * 0.038));
+    b.bankDeg += (targetBank - b.bankDeg) * Math.min(1, dt * 7);
+  }
+}
+
 const MACHINE_GLYPHS = "01011001010010110110010101#/:";
 
 /**
