@@ -450,7 +450,7 @@ export function PersonalAssistantProvider({
   }, []);
   /** 展开态下点击输入框及下拉菜单之外的任意空白处时，立即自动收起回 44px 单行胶囊。 */
   useEffect(() => {
-    if (!docked || !composerFocused) return;
+    if (!composerFocused) return;
     const handleOutsidePointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (!target) return;
@@ -2559,11 +2559,12 @@ export function PersonalAssistantProvider({
   const composerVisibleOnStage = !docked || activeStage === "ambient";
   const sender = (mode: boolean | "floating" | "codex" = false) => {
     const inDrawer = mode === true;
-    const isCodex = mode === "codex";
+    const isFloatingDock = mode === "floating" || mode === false;
+    const composerHidden =
+      isFloatingDock &&
+      inWorkspace &&
+      (docked ? !composerVisibleOnStage : sceneCovered);
     const isCompactCapsule =
-      !inDrawer &&
-      !isCodex &&
-      docked &&
       !composerFocused &&
       !targetMenuOpen &&
       !text.trim() &&
@@ -2572,131 +2573,32 @@ export function PersonalAssistantProvider({
       !gptVoice.active &&
       !busy &&
       !replyBanner;
-    const composerHidden =
-      !inDrawer &&
-      !isCodex &&
-      inWorkspace &&
-      (docked ? !composerVisibleOnStage : sceneCovered);
-    const codexDeviceLabel =
-      desktopMode || draftOverride?.mode === "desktop"
-        ? desktopTarget?.name || "此计算机"
-        : "此计算机";
-    const codexProjectLabel =
-      draftOverride?.mode === "employee"
-        ? `@${draftOverride.employeeName}`
-        : draftOverride?.mode === "employees" ||
-            draftOverride?.mode === "group-reply"
-          ? "AI 员工执行群"
-          : "选择协作目标";
-    const codexTray = isCodex ? (
-      <div className="chat-codex-tray">
-        <Dropdown
-          trigger={["click"]}
-          disabled={busy || voice.listening}
-          menu={{
-            items: [
-              { key: "auto", label: "自动识别执行环境" },
-              { key: "chat", label: "仅站内普通对话" },
-              ...(desktopTarget
-                ? [
-                    {
-                      key: "desktop",
-                      label: `此计算机 · ${desktopTarget.name}`,
-                    },
-                  ]
-                : [{ key: "open-desktop", label: "连接此计算机…" }]),
-              ...(docked && localDesktopId
-                ? [{ key: "local", label: "操作本地网页" }]
-                : []),
-            ],
-            onClick: ({ key }) => {
-              if (key === "auto") setDraftOverride(undefined);
-              else if (key === "chat") setDraftOverride({ mode: "chat" });
-              else if (key === "desktop" && desktopTarget)
-                setDraftOverride({ mode: "desktop", deviceId: desktopTarget.id });
-              else if (key === "open-desktop") setStage("desktop");
-              else if (key === "local" && localDesktopId)
-                setDraftOverride({ mode: "local", deviceId: localDesktopId });
-            },
-          }}
-        >
-          <button type="button" className="chat-codex-tray-btn">
-            <DesktopOutlined />
-            <span>{codexDeviceLabel}</span>
-          </button>
-        </Dropdown>
-        <Dropdown
-          trigger={["click"]}
-          disabled={busy || voice.listening}
-          menu={{
-            items: [
-              { key: "group", label: "AI 员工执行群（自动派单）" },
-              ...(activeWorkspaceEmployees.length
-                ? [{ type: "divider" as const }]
-                : []),
-              ...activeWorkspaceEmployees.map((emp) => ({
-                key: `emp:${emp.id}`,
-                label: `@${emp.name}`,
-              })),
-            ],
-            onClick: ({ key }) => {
-              if (key === "group") {
-                setDraftOverride({ mode: "employees" });
-              } else if (key.startsWith("emp:")) {
-                const id = key.slice(4);
-                const emp = activeWorkspaceEmployees.find((e) => e.id === id);
-                if (emp) {
-                  setDraftOverride({
-                    mode: "employee",
-                    employeeId: emp.id,
-                    employeeName: emp.name,
-                  });
-                }
-              }
-            },
-          }}
-        >
-          <button type="button" className="chat-codex-tray-btn">
-            <FolderOutlined />
-            <span>{codexProjectLabel}</span>
-          </button>
-        </Dropdown>
-      </div>
-    ) : null;
     return (
     <div
-      ref={!inDrawer ? composeRootRef : undefined}
-      className={`assistant-compose${isCompactCapsule ? " assistant-compose--compact" : ""}${isCodex ? " chat-codex-composer" : ""}`}
+      ref={!composerHidden ? composeRootRef : undefined}
+      className={`assistant-compose${isCompactCapsule ? " assistant-compose--compact" : ""}`}
       data-compact={isCompactCapsule ? "true" : undefined}
       data-suppressed={composerHidden ? "true" : undefined}
       inert={composerHidden}
       aria-hidden={composerHidden ? true : undefined}
-      onFocus={
-        !inDrawer && !isCodex && docked
-          ? () => {
-              window.clearTimeout(blurTimer.current);
-              setComposerFocused(true);
-            }
-          : undefined
-      }
-      onBlur={
-        !inDrawer && !isCodex && docked
-          ? (event) => {
-              const root = event.currentTarget;
-              const nextTarget = event.relatedTarget as Node | null;
-              if (nextTarget && root.contains(nextTarget)) return;
-              window.clearTimeout(blurTimer.current);
-              blurTimer.current = window.setTimeout(() => {
-                if (root.contains(document.activeElement)) return;
-                const openPopup = document.querySelector(
-                  ".ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden)",
-                );
-                if (openPopup) return;
-                setComposerFocused(false);
-              }, 120);
-            }
-          : undefined
-      }
+      onFocus={() => {
+        window.clearTimeout(blurTimer.current);
+        setComposerFocused(true);
+      }}
+      onBlur={(event) => {
+        const root = event.currentTarget;
+        const nextTarget = event.relatedTarget as Node | null;
+        if (nextTarget && root.contains(nextTarget)) return;
+        window.clearTimeout(blurTimer.current);
+        blurTimer.current = window.setTimeout(() => {
+          if (root.contains(document.activeElement)) return;
+          const openPopup = document.querySelector(
+            ".ant-dropdown:not(.ant-dropdown-hidden), .ant-select-dropdown:not(.ant-select-dropdown-hidden)",
+          );
+          if (openPopup) return;
+          setComposerFocused(false);
+        }, 120);
+      }}
     >
       {activeDesktopTask && (
         <AssistantDesktopTaskCard
@@ -2792,7 +2694,9 @@ export function PersonalAssistantProvider({
       )}
       {isCompactCapsule ? (
         <div className="assistant-compose-pill">
-          <div className="assistant-compose-pill-leading">{targetPicker}</div>
+          {targetPicker && (
+            <div className="assistant-compose-pill-leading">{targetPicker}</div>
+          )}
           <button
             type="button"
             className="assistant-compose-pill-trigger"
@@ -2848,7 +2752,7 @@ export function PersonalAssistantProvider({
         </div>
       ) : (
       <div
-        className={`assistant-sender-shell${isCodex ? " chat-codex-shell" : ""}`}
+        className="assistant-sender-shell"
         onKeyDownCapture={(event) => {
           if (mentionOpen) {
             if (event.key === "ArrowDown") {
@@ -2896,7 +2800,6 @@ export function PersonalAssistantProvider({
           }
         }}
       >
-      {codexTray}
       <Sender
         ref={inDrawer ? chatSender : workspaceSender}
         value={text}
