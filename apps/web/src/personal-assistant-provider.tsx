@@ -24,7 +24,6 @@ import {
   CalendarOutlined,
   DeleteOutlined,
   ReloadOutlined,
-  RightOutlined,
   SoundOutlined,
   StopOutlined,
   EllipsisOutlined,
@@ -239,9 +238,11 @@ export function PersonalAssistantProvider({
     setSelectedEmployee(undefined);
     setEmployeeDrafts({});
     setWorkspaceToolsOpen(false);
+    setBrowserSidebarOpen(false);
   }, [user.id]);
-  // 进入或刷新「我的工作台」时右侧工具栏默认保持收起状态，不再从本地存储自动展开。
+  // 进入或刷新「我的工作台」时右侧工具栏与浏览器侧边栏默认保持收起状态。
   const [workspaceToolsOpen, setWorkspaceToolsOpen] = useState(false);
+  const [browserSidebarOpen, setBrowserSidebarOpen] = useState(false);
   const [stageTransitionSeq, setStageTransitionSeq] = useState(0);
   const [stageTransitionEffect, setStageTransitionEffect] =
     useState<WorkspaceStageTransitionEffect>("depth");
@@ -249,6 +250,12 @@ export function PersonalAssistantProvider({
     useState<HTMLDivElement | null>(null);
   const [workspaceChatHost, setWorkspaceChatHost] =
     useState<HTMLDivElement | null>(null);
+  const [workspaceBrowserHost, setWorkspaceBrowserHost] =
+    useState<HTMLDivElement | null>(null);
+  const toggleBrowserSidebar = useCallback(
+    () => setBrowserSidebarOpen((prev) => !prev),
+    [],
+  );
   const activeStage: WorkspaceStage = !docked
     ? "ambient"
     : workspaceToolsOpen
@@ -261,28 +268,50 @@ export function PersonalAssistantProvider({
   const setStage = useCallback(
     (
       next: WorkspaceStage,
-      options?: { effect?: WorkspaceStageTransitionEffect },
+      options?: {
+        effect?: WorkspaceStageTransitionEffect;
+        exclusive?: boolean;
+      },
     ) => {
+      // 浏览器在工作台以屏内右侧边栏独立展开，不影响左侧当前主屏（待命 / 对话 / AI 员工）。
+      if (next === "browser") {
+        setBrowserSidebarOpen(true);
+        return;
+      }
+      // 公司知识库已并入「AI 员工」屏的星轨席位中，打开知识库时自动定位到知识库席位。
+      const normalizedNext: WorkspaceStage =
+        next === "knowledge" ? "employees" : next;
+      if (next === "knowledge") {
+        setSelectedEmployee("knowledge");
+      }
       const effect = options?.effect ?? "depth";
-      if (next !== activeStageRef.current || effect === "ripple") {
+      const current = activeStageRef.current;
+      // 在 React 提交新场景前同步广播，供舞台容器为即将被替换的工具屏制作“沉入屏幕”的残影。
+      if (normalizedNext !== current && typeof window !== "undefined")
+        window.dispatchEvent(
+          new CustomEvent("xuti-stage-before-change", {
+            detail: { from: current, to: normalizedNext },
+          }),
+        );
+      if (normalizedNext !== current || effect === "ripple") {
         setStageTransitionEffect(effect);
         setStageTransitionSeq((seq) => seq + 1);
       }
-      if (next === "ambient") {
+      if (normalizedNext === "ambient") {
         setWorkspaceChatOpen(false);
         setWorkspaceToolsOpen(false);
         setOpen(false);
         return;
       }
-      if (next === "chat") {
+      if (normalizedNext === "chat") {
         setSectionState("chat");
         setWorkspaceToolsOpen(false);
         setWorkspaceChatOpen(true);
         return;
       }
-      setSectionState(next);
+      setSectionState(normalizedNext);
       setWorkspaceChatOpen(false);
-      setWorkspaceTool(next);
+      setWorkspaceTool(normalizedNext);
       setWorkspaceToolsOpen(true);
     },
     [],
@@ -444,6 +473,7 @@ export function PersonalAssistantProvider({
         selectedEmployee &&
         selectedEmployee !== "new" &&
         selectedEmployee !== "all" &&
+        selectedEmployee !== "knowledge" &&
         !selectedEmployee.startsWith("group:")
       ) {
         const matched = activeWorkspaceEmployees.find(
@@ -2415,7 +2445,7 @@ export function PersonalAssistantProvider({
     !docked ||
     activeStage === "ambient" ||
     activeStage === "chat" ||
-    activeStage === "employees";
+    (activeStage === "employees" && selectedEmployee !== "knowledge");
   const sender = (inDrawer = false) => {
     const isCompactCapsule =
       !inDrawer &&
@@ -2942,10 +2972,12 @@ export function PersonalAssistantProvider({
   const collapseTools = docked ? (
     <Button
       type="text"
-      icon={<RightOutlined />}
+      size="small"
+      className="stage-close-btn"
+      icon={<CloseOutlined />}
       aria-label="收起右侧工具栏"
-      title="收起右侧工具栏"
-      onClick={() => setToolsOpen(false)}
+      title="返回待命屏（Esc）"
+      onClick={() => setStage("ambient", { effect: "depth" })}
     />
   ) : undefined;
   const panels = (
@@ -2969,9 +3001,19 @@ export function PersonalAssistantProvider({
           select={setSelectedEmployee}
           drafts={employeeDrafts}
           setDrafts={setEmployeeDrafts}
+          knowledgeView={
+            docked ? (
+              <AssistantKnowledgePanel
+                key={`${user.id}:${knowledgeTarget?.key || ""}`}
+                target={knowledgeTarget}
+                consumeCreate={consumeKnowledgeCreate}
+                embeddedInEmployees
+              />
+            ) : undefined
+          }
         />
       )}
-      {allowed && panelSection === "knowledge" && (
+      {!docked && allowed && panelSection === "knowledge" && (
         <AssistantKnowledgePanel
           key={`${user.id}:${knowledgeTarget?.key || ""}`}
           target={knowledgeTarget}
@@ -3099,23 +3141,21 @@ export function PersonalAssistantProvider({
           automatic={docked}
         />
       )}
-      {panelSection === "browser" && allowed && (
+      {!docked && panelSection === "browser" && allowed && (
         <AssistantBrowserPanel
           key={user.id}
-          open={toolsVisible && (docked || drawerSettled)}
+          open={toolsVisible && drawerSettled}
           owner={user.id}
           data={browser.data}
           error={browser.error?.message}
           refresh={() => browser.refetch()}
           choose={chooseBrowser}
-          chooseLocal={docked ? chooseLocalBrowser : undefined}
+          chooseLocal={undefined}
           disabled={busy || voice.listening}
           selection={browserSelection}
           selectTask={setSelectedBrowserTaskId}
-          returnToChat={() =>
-            docked ? setToolsOpen(false) : setSection("chat")
-          }
-          embedded={docked}
+          returnToChat={() => setSection("chat")}
+          embedded={false}
           expanded={browserExpanded}
           toggleExpanded={() => setBrowserExpanded((value) => !value)}
           onSubmitting={setBrowserStarting}
@@ -3172,29 +3212,31 @@ export function PersonalAssistantProvider({
               : undefined
           }
         >
-          <div className="assistant-status">
-            <span>
-              {browserMode
-                ? browser.data?.ready
-                  ? "独立浏览器已就绪"
-                  : "独立浏览器暂未就绪"
-                : desktopMode || desktopOnlyPrompt
-                  ? receiverReady
-                    ? `电脑可接收任务 · ${desktopTarget?.name}`
-                    : "我的电脑"
-                  : data?.ready
-                    ? "小序已就绪"
-                    : "普通对话暂未就绪"}
-            </span>
-            <Button
-              type="text"
-              size="small"
-              icon={<ReloadOutlined />}
-              aria-label="刷新助理状态"
-              onClick={() => void q.refetch()}
-              loading={q.isFetching}
-            />
-          </div>
+          {!docked && (
+            <div className="assistant-status">
+              <span>
+                {browserMode
+                  ? browser.data?.ready
+                    ? "独立浏览器已就绪"
+                    : "独立浏览器暂未就绪"
+                  : desktopMode || desktopOnlyPrompt
+                    ? receiverReady
+                      ? `电脑可接收任务 · ${desktopTarget?.name}`
+                      : "我的电脑"
+                    : data?.ready
+                      ? "小序已就绪"
+                      : "普通对话暂未就绪"}
+              </span>
+              <Button
+                type="text"
+                size="small"
+                icon={<ReloadOutlined />}
+                aria-label="刷新助理状态"
+                onClick={() => void q.refetch()}
+                loading={q.isFetching}
+              />
+            </div>
+          )}
           {q.isLoading && <Spin />}
           {q.error && <Alert type="error" title={(q.error as Error).message} />}
           {showChatModel && !q.isLoading && data && !data.ready && (
@@ -3222,12 +3264,16 @@ export function PersonalAssistantProvider({
                     "帮我安排明天下午3点的选款会",
                     "查看我参与的项目进度",
                     "查看最近的同步任务结果",
+                    "@修图师 帮我处理最新一批商品图",
                   ]
               ).map((prompt) => (
                 <button
                   type="button"
                   key={prompt}
-                  onClick={() => setText(prompt)}
+                  onClick={() => {
+                    setText(prompt);
+                    if (docked) focusWorkspaceSender();
+                  }}
                   disabled={busy}
                 >
                   {prompt}
@@ -3556,7 +3602,8 @@ export function PersonalAssistantProvider({
               },
               openKnowledge: (destination) => {
                 setKnowledgeTarget({ destination, key: crypto.randomUUID() });
-                setStage("knowledge", { effect: "depth" });
+                setSelectedEmployee("knowledge");
+                setStage("employees", { effect: "depth" });
               },
               stageEmployeeInput: (payload) => {
                 autoEmployeeSynced.current = false;
@@ -3598,8 +3645,12 @@ export function PersonalAssistantProvider({
                 }
                 if (payload.focus !== false) focusWorkspaceSender();
               },
+              browserSidebarOpen,
+              setBrowserSidebarOpen,
+              toggleBrowserSidebar,
               registerTools: setWorkspaceToolsHost,
               registerChat: setWorkspaceChatHost,
+              registerBrowserSidebar: setWorkspaceBrowserHost,
             }
           : undefined,
       }}
@@ -3621,8 +3672,31 @@ export function PersonalAssistantProvider({
           workspaceToolsHost,
         )}
       {docked &&
+        workspaceBrowserHost &&
+        createPortal(
+          <AssistantBrowserPanel
+            key={user.id}
+            open={browserSidebarOpen}
+            owner={user.id}
+            data={browser.data}
+            error={browser.error?.message}
+            refresh={() => browser.refetch()}
+            choose={chooseBrowser}
+            chooseLocal={chooseLocalBrowser}
+            disabled={busy || voice.listening}
+            selection={browserSelection}
+            selectTask={setSelectedBrowserTaskId}
+            returnToChat={() => setBrowserSidebarOpen(false)}
+            embedded
+            expanded={browserExpanded}
+            toggleExpanded={() => setBrowserExpanded((value) => !value)}
+            onSubmitting={setBrowserStarting}
+            onStarted={(task) => setSelectedBrowserTaskId(task.id)}
+          />,
+          workspaceBrowserHost,
+        )}
+      {docked &&
         workspaceChatHost &&
-        workspaceChatOpen &&
         createPortal(
           <section
             className="workspace-inline-chat assistant-screen"
@@ -3631,17 +3705,23 @@ export function PersonalAssistantProvider({
             aria-label="AI 个人助理"
           >
             <header className="workspace-inline-chat-header">
-              <span className="assistant-panel-heading">
-                <SidebarAssistant compact />
-                <span>小序对话</span>
-              </span>
               <div className="workspace-inline-chat-actions">
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<ReloadOutlined />}
+                  aria-label="刷新助理状态"
+                  title="刷新状态"
+                  onClick={() => void q.refetch()}
+                  loading={q.isFetching}
+                />
                 {panelMenu}
                 <Button
                   type="text"
-                  className="ant-drawer-close"
+                  size="small"
+                  className="ant-drawer-close stage-close-btn"
                   aria-label="收起文字对话"
-                  title="返回待命屏"
+                  title="返回待命屏（Esc）"
                   icon={<CloseOutlined />}
                   onClick={() => {
                     setStage("ambient", { effect: "depth" });

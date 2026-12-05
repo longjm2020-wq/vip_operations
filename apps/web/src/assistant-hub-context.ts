@@ -69,17 +69,23 @@ export type AssistantHubState = {
     toolsOpen: boolean;
     chatOpen: boolean;
     tool: AssistantToolSection;
-    /** 当前整屏沉浸剧场激活的场景（待命 / 对话 / AI 员工 / 知识库 / 浏览器等）。 */
+    /** 当前整屏沉浸剧场激活的场景（待命 / 对话 / AI 员工（含知识库）/ 浏览器边栏等）。 */
     activeStage: WorkspaceStage;
     /** 每次切换场景递增的序号与转场特效类型（depth：电影景深推拉；ripple：派单光幕涟漪）。 */
     stageTransitionSeq: number;
     stageTransitionEffect: WorkspaceStageTransitionEffect;
     /** 是否有 AI 员工正在运行或排队任务（用于顶栏呼吸光点提示）。 */
     hasRunningEmployees: boolean;
-    /** 切换整屏沉浸场景，支持指定景深推拉或光幕涟漪转场。 */
+    /**
+     * 切换整屏沉浸场景，支持指定景深推拉或光幕涟漪转场。
+     * exclusive：显式独占切换（如顶栏切换条），会同时收起浏览器边栏或左侧对话。
+     */
     setStage: (
       stage: WorkspaceStage,
-      options?: { effect?: WorkspaceStageTransitionEffect },
+      options?: {
+        effect?: WorkspaceStageTransitionEffect;
+        exclusive?: boolean;
+      },
     ) => void;
     setToolsOpen: (open: boolean) => void;
     selectTool: (tool: AssistantToolSection) => void;
@@ -95,8 +101,13 @@ export type AssistantHubState = {
       attachments?: AgentFile[];
       focus?: boolean;
     }) => void;
+    /** 右侧屏内浏览器侧边栏是否展开（可与左侧主屏待命/对话/AI 员工共存）。 */
+    browserSidebarOpen: boolean;
+    setBrowserSidebarOpen: (open: boolean) => void;
+    toggleBrowserSidebar: () => void;
     registerTools: (host: HTMLDivElement | null) => void;
     registerChat: (host: HTMLDivElement | null) => void;
+    registerBrowserSidebar: (host: HTMLDivElement | null) => void;
   };
 };
 export const AssistantHubContext = createContext<AssistantHubState | null>(

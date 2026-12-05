@@ -114,3 +114,89 @@
   max-height: 180px;
   white-space: pre-wrap;
 }
+
+/* 工作台 AI 员工屏内嵌知识库：单行清透工具条、双列星雾卡片矩阵、原位内联编辑器 */
+.knowledge-toolbar-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.knowledge-search-input {
+  width: min(230px, 42vw);
+}
+.workspace-stage .knowledge-notes {
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+.workspace-stage .knowledge-notes li + li {
+  border-top: 0;
+}
+.workspace-stage .knowledge-notes button {
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1px solid rgba(179, 150, 255, 0.14);
+  background: linear-gradient(
+    160deg,
+    rgba(22, 24, 38, 0.5) 0%,
+    rgba(13, 15, 24, 0.38) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 10px 26px rgba(2, 6, 18, 0.24);
+  transition:
+    transform 0.2s ease,
+    border-color 0.2s ease,
+    background 0.2s ease;
+}
+.workspace-stage .knowledge-notes button:hover,
+.workspace-stage .knowledge-notes button:focus-visible {
+  transform: translateY(-1px);
+  border-color: rgba(179, 150, 255, 0.42);
+  background: linear-gradient(
+    160deg,
+    rgba(30, 32, 52, 0.62) 0%,
+    rgba(17, 19, 32, 0.5) 100%
+  );
+}
+.workspace-stage .knowledge-notes button > .anticon:first-child {
+  color: #b396ff;
+}
+.workspace-stage .knowledge-reader {
+  width: min(860px, 100%);
+  margin: 0 auto;
+  padding: 18px 22px;
+  border-radius: 16px;
+  border: 1px solid rgba(164, 184, 232, 0.12);
+  background: rgba(15, 18, 28, 0.48);
+}
+.workspace-stage .knowledge-reader .skill-markdown {
+  border-block-color: rgba(164, 184, 232, 0.1);
+}
+.knowledge-inline-editor {
+  width: min(860px, 100%);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 20px;
+  border-radius: 16px;
+  border: 1px solid rgba(179, 150, 255, 0.18);
+  background: rgba(15, 18, 28, 0.56);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 14px 36px rgba(2, 6, 18, 0.34);
+}
+.knowledge-inline-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(164, 184, 232, 0.1);
+}
+.knowledge-inline-editor-head strong {
+  font-size: 14px;
+  font-weight: 550;
+  color: #f4f7ff;
+}

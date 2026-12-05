@@ -691,3 +691,43 @@ body:has(.assistant-browser-workspace.ant-drawer-open) .companion-voice-prompt {
     padding: 10px;
   }
 }
+
+/* 工作台屏内右侧浏览器侧边栏：星雾细边与深空统一样式 */
+.workspace-browser-sidebar .assistant-browser-tabbar {
+  padding: 6px 10px;
+  border-bottom-color: rgba(164, 184, 232, 0.1);
+  background: rgba(12, 15, 22, 0.72);
+}
+.workspace-browser-sidebar .assistant-browser-tab {
+  border-radius: 999px;
+  padding: 2px 6px;
+}
+.workspace-browser-sidebar .assistant-browser-tab-active {
+  border-color: rgba(143, 169, 255, 0.24);
+  background: rgba(143, 169, 255, 0.11);
+}
+.workspace-browser-sidebar .assistant-browser-surface {
+  background: transparent;
+}
+.workspace-browser-sidebar .assistant-browser-navigation {
+  border-bottom-color: rgba(164, 184, 232, 0.08);
+}
+.workspace-browser-sidebar .assistant-browser-address {
+  border-radius: 999px;
+  border-color: rgba(164, 184, 232, 0.14);
+  background: rgba(17, 21, 32, 0.62);
+}
+.workspace-browser-sidebar .assistant-browser-newtab-stage {
+  background: radial-gradient(
+    ellipse 64% 48% at 50% 42%,
+    rgba(112, 144, 255, 0.09),
+    transparent 74%
+  );
+}
+.workspace-browser-sidebar .assistant-browser-newtab-search {
+  border-color: rgba(164, 184, 232, 0.18);
+  background: rgba(16, 20, 30, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 12px 32px rgba(2, 6, 18, 0.38);
+}

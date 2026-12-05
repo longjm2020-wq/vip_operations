@@ -254,11 +254,13 @@ export function WorkspaceKnowledgeCard() {
 function KnowledgeEditor({
   initial,
   employees,
+  inline = false,
   onCancel,
   onSaved,
 }: {
   initial: Draft;
   employees: EmployeeChoice[];
+  inline?: boolean;
   onCancel: () => void;
   onSaved: (note: KnowledgeNote) => void;
 }) {
@@ -324,6 +326,145 @@ function KnowledgeEditor({
       setBusy(false);
     }
   };
+  const editorBody = (
+    <div className="knowledge-editor">
+      {failure && (
+        <Alert
+          showIcon
+          type="error"
+          title={failure}
+          action={
+            conflict &&
+            !online && (
+              <div className="knowledge-actions">
+                <Button size="small" loading={busy} onClick={loadOnline}>
+                  查看线上版本
+                </Button>
+                <Button
+                  size="small"
+                  disabled={busy}
+                  onClick={() => {
+                    setDraft({
+                      ...blankDraft(),
+                      title: draft.title,
+                      content: draft.content,
+                    });
+                    setConflict(false);
+                    setFailure("");
+                  }}
+                >
+                  转为新笔记草稿
+                </Button>
+              </div>
+            )
+          }
+        />
+      )}
+      {online && (
+        <section className="knowledge-compare">
+          <strong>
+            线上第 {online.version} 版 · {online.title}
+          </strong>
+          <p>
+            可读取的员工 ·{" "}
+            {online.employeeIds
+              .map(
+                (id) =>
+                  employees.find((e) => e.id === id)?.name || "已归档员工",
+              )
+              .join("、") || "无"}
+          </p>
+          <pre>{online.content}</pre>
+          <Button
+            size="small"
+            onClick={() => {
+              setDraft({
+                ...draft,
+                version: online.version,
+                employeeIds: online.employeeIds,
+              });
+              setOnline(undefined);
+              setConflict(false);
+              setFailure("");
+            }}
+          >
+            保留草稿，按线上权限继续编辑
+          </Button>
+        </section>
+      )}
+      <label htmlFor="knowledge-note-title">笔记标题</label>
+      <Input
+        id="knowledge-note-title"
+        maxLength={knowledgeTitleLimit}
+        value={draft.title}
+        disabled={busy}
+        onChange={(e) => setDraft({ ...draft, title: e.target.value })}
+        autoFocus
+      />
+      <label htmlFor="knowledge-note-content">正文 · Markdown</label>
+      <Input.TextArea
+        id="knowledge-note-content"
+        maxLength={knowledgeContentLimit}
+        autoSize={{ minRows: inline ? 8 : 6, maxRows: 18 }}
+        value={draft.content}
+        disabled={busy}
+        onChange={(e) => setDraft({ ...draft, content: e.target.value })}
+        placeholder="使用 [[笔记标题]] 关联其他笔记"
+      />
+      <label htmlFor="knowledge-note-grants">可读取此笔记的 AI 员工</label>
+      <Select
+        id="knowledge-note-grants"
+        mode="multiple"
+        maxTagCount="responsive"
+        optionFilterProp="label"
+        placeholder="选择员工，留空则仅自己可读"
+        value={employeeIds}
+        disabled={busy}
+        options={employees
+          .filter((e) => !e.archived)
+          .map((e) => ({ value: e.id, label: e.name }))}
+        onChange={(ids) => setDraft({ ...draft, employeeIds: ids })}
+      />
+    </div>
+  );
+
+  if (inline) {
+    return (
+      <section
+        className="knowledge-inline-editor stage-emerge-item"
+        aria-label={draft.version ? "编辑笔记" : "新建笔记"}
+      >
+        <div className="knowledge-inline-editor-head">
+          <Button
+            type="text"
+            size="small"
+            icon={<ArrowLeftOutlined />}
+            disabled={busy}
+            onClick={cancel}
+          >
+            返回知识库
+          </Button>
+          <strong>{draft.version ? "编辑笔记" : "新建笔记"}</strong>
+          <div className="knowledge-actions">
+            <Button size="small" disabled={busy} onClick={cancel}>
+              取消
+            </Button>
+            <Button
+              size="small"
+              type="primary"
+              loading={busy}
+              disabled={!draft.title.trim() || !draft.content.trim() || conflict}
+              onClick={save}
+            >
+              保存笔记
+            </Button>
+          </div>
+        </div>
+        {editorBody}
+      </section>
+    );
+  }
+
   return (
     <Modal
       open
@@ -348,105 +489,7 @@ function KnowledgeEditor({
         </Button>,
       ]}
     >
-      <div className="knowledge-editor">
-        {failure && (
-          <Alert
-            showIcon
-            type="error"
-            title={failure}
-            action={
-              conflict &&
-              !online && (
-                <div className="knowledge-actions">
-                  <Button size="small" loading={busy} onClick={loadOnline}>
-                    查看线上版本
-                  </Button>
-                  <Button
-                    size="small"
-                    disabled={busy}
-                    onClick={() => {
-                      setDraft({
-                        ...blankDraft(),
-                        title: draft.title,
-                        content: draft.content,
-                      });
-                      setConflict(false);
-                      setFailure("");
-                    }}
-                  >
-                    转为新笔记草稿
-                  </Button>
-                </div>
-              )
-            }
-          />
-        )}
-        {online && (
-          <section className="knowledge-compare">
-            <strong>
-              线上第 {online.version} 版 · {online.title}
-            </strong>
-            <p>
-              可读取的员工 ·{" "}
-              {online.employeeIds
-                .map(
-                  (id) =>
-                    employees.find((e) => e.id === id)?.name || "已归档员工",
-                )
-                .join("、") || "无"}
-            </p>
-            <pre>{online.content}</pre>
-            <Button
-              size="small"
-              onClick={() => {
-                setDraft({
-                  ...draft,
-                  version: online.version,
-                  employeeIds: online.employeeIds,
-                });
-                setOnline(undefined);
-                setConflict(false);
-                setFailure("");
-              }}
-            >
-              保留草稿，按线上权限继续编辑
-            </Button>
-          </section>
-        )}
-        <label htmlFor="knowledge-note-title">笔记标题</label>
-        <Input
-          id="knowledge-note-title"
-          maxLength={knowledgeTitleLimit}
-          value={draft.title}
-          disabled={busy}
-          onChange={(e) => setDraft({ ...draft, title: e.target.value })}
-          autoFocus
-        />
-        <label htmlFor="knowledge-note-content">正文 · Markdown</label>
-        <Input.TextArea
-          id="knowledge-note-content"
-          maxLength={knowledgeContentLimit}
-          autoSize={{ minRows: 6, maxRows: 15 }}
-          value={draft.content}
-          disabled={busy}
-          onChange={(e) => setDraft({ ...draft, content: e.target.value })}
-          placeholder="使用 [[笔记标题]] 关联其他笔记"
-        />
-        <label htmlFor="knowledge-note-grants">可读取此笔记的 AI 员工</label>
-        <Select
-          id="knowledge-note-grants"
-          mode="multiple"
-          maxTagCount="responsive"
-          optionFilterProp="label"
-          placeholder="选择员工，留空则仅自己可读"
-          value={employeeIds}
-          disabled={busy}
-          options={employees
-            .filter((e) => !e.archived)
-            .map((e) => ({ value: e.id, label: e.name }))}
-          onChange={(ids) => setDraft({ ...draft, employeeIds: ids })}
-        />
-      </div>
+      {editorBody}
     </Modal>
   );
 }
@@ -455,10 +498,12 @@ export function AssistantKnowledgePanel({
   target,
   consumeCreate,
   collapseTools,
+  embeddedInEmployees = false,
 }: {
   target?: KnowledgeTarget;
   consumeCreate: (key: string) => void;
   collapseTools?: ReactNode;
+  embeddedInEmployees?: boolean;
 }) {
   const user = useUser();
   const client = useQueryClient();
@@ -593,8 +638,19 @@ export function AssistantKnowledgePanel({
     }
   };
   return (
-    <section className="knowledge-library" aria-label="公司知识库">
-      {selection ? (
+    <section
+      className={`knowledge-library${embeddedInEmployees ? " is-embedded-stage" : ""}`}
+      aria-label="公司知识库"
+    >
+      {embeddedInEmployees && draft ? (
+        <KnowledgeEditor
+          initial={draft}
+          employees={staff}
+          inline
+          onCancel={() => setDraft(undefined)}
+          onSaved={saved}
+        />
+      ) : selection ? (
         <>
           <div className="knowledge-toolbar">
             <Button
@@ -741,12 +797,34 @@ export function AssistantKnowledgePanel({
       ) : (
         <>
           <header className="knowledge-toolbar">
-            <div>
-              <h2>
-                <BookOutlined /> 公司知识库
-              </h2>
+            <div className="knowledge-toolbar-lead">
+              {!embeddedInEmployees && (
+                <h2>
+                  <BookOutlined /> 公司知识库
+                </h2>
+              )}
+              <Segmented
+                size="small"
+                value={view}
+                aria-label="知识库视图"
+                options={[...knowledgeViews]}
+                onChange={setView}
+              />
             </div>
             <div className="knowledge-actions">
+              {view === "list" && (
+                <Input
+                  className="knowledge-search-input"
+                  size="small"
+                  aria-label="搜索笔记标题或正文"
+                  maxLength={200}
+                  allowClear
+                  prefix={<SearchOutlined />}
+                  placeholder="搜索标题或正文"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              )}
               <Button
                 size="small"
                 type="text"
@@ -788,23 +866,6 @@ export function AssistantKnowledgePanel({
               />
             </div>
           </header>
-          <Segmented
-            value={view}
-            aria-label="知识库视图"
-            options={[...knowledgeViews]}
-            onChange={setView}
-          />
-          {view === "list" && (
-            <Input
-              aria-label="搜索笔记标题或正文"
-              maxLength={200}
-              allowClear
-              prefix={<SearchOutlined />}
-              placeholder="搜索标题或正文"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          )}
           {directory.error && (
             <Alert
               type="error"
@@ -868,7 +929,7 @@ export function AssistantKnowledgePanel({
           }
         />
       )}
-      {draft && (
+      {!embeddedInEmployees && draft && (
         <KnowledgeEditor
           initial={draft}
           employees={staff}

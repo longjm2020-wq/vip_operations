@@ -23,7 +23,6 @@ import {
   ExpandOutlined,
   ExportOutlined,
   CompressOutlined,
-  DoubleRightOutlined,
   FullscreenOutlined,
   FullscreenExitOutlined,
   GlobalOutlined,
@@ -1050,9 +1049,10 @@ export function AssistantBrowserPanel({
     <Button
       type="text"
       size="small"
-      icon={<DoubleRightOutlined />}
+      className="stage-close-btn"
+      icon={<CloseOutlined />}
       aria-label={embedded ? "关闭浏览器面板" : "返回对话"}
-      title="收起浏览器面板"
+      title="收起浏览器侧边栏"
       onClick={() => {
         void leaveFullscreen().finally(returnToChat);
       }}

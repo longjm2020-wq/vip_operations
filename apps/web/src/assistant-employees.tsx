@@ -22,10 +22,11 @@ import {
   Tooltip,
 } from "antd";
 import {
+  ApartmentOutlined,
   AuditOutlined,
   CameraOutlined,
+  CloseOutlined,
   EditOutlined,
-  DoubleRightOutlined,
   LoadingOutlined,
   LeftOutlined,
   PlusOutlined,
@@ -75,6 +76,7 @@ const root = "/my-workspace/assistant/employees";
 const directoryEntry = "directory";
 const boardEntry = "board";
 const groupsEntry = "groups";
+const knowledgeEntry = "knowledge";
 const groupRoomPrefix = "group:";
 const sceneAvatarLimit = 18;
 const directoryPageSize = 15;
@@ -977,6 +979,7 @@ export function AssistantEmployeesPanel({
   select,
   drafts,
   setDrafts,
+  knowledgeView,
 }: {
   selected?: string;
   select: (id?: string) => void;
@@ -984,6 +987,7 @@ export function AssistantEmployeesPanel({
   setDrafts: React.Dispatch<
     React.SetStateAction<Record<string, EmployeeDraft>>
   >;
+  knowledgeView?: ReactNode;
 }) {
   const hub = useAssistantHub();
   const user = useUser(),
@@ -995,12 +999,15 @@ export function AssistantEmployeesPanel({
     queryFn: async () => (await api(`${root}/catalog`)).data as EmployeeCatalog,
     staleTime: 30000,
   });
+  const inKnowledge = selection === knowledgeEntry && Boolean(knowledgeView);
   const inDirectory = selection === directoryEntry;
   const inGroupRoom = Boolean(selection?.startsWith(groupRoomPrefix));
   const inGroupsHome =
     !selection || selection === groupsEntry || selection === boardEntry;
   const selected =
-    inDirectory || inGroupsHome || inGroupRoom ? undefined : selection;
+    inKnowledge || inDirectory || inGroupsHome || inGroupRoom
+      ? undefined
+      : selection;
   const employees = directory.data?.employees || [],
     employee = employees.find((e) => e.id === selected),
     creating = selected === "new";
@@ -1268,89 +1275,236 @@ export function AssistantEmployeesPanel({
     : employee
       ? "员工配置"
       : "员工管理";
+  const hasActiveGroupRun = history.some(
+    (item) =>
+      (item.origin === "dispatch" ||
+        item.employeeIds.length > 1 ||
+        !!item.groupName) &&
+      teamActive(item.status),
+  );
+  const constellationEmployees = activeEmployees.slice(0, 12);
+  const showConstellationSwitcher =
+    activeEmployees.length > constellationEmployees.length ||
+    Boolean(employee?.archived);
   return (
     <section className="employee-panel" aria-label="AI 员工工作台">
-      <header className="employee-panel-heading">
-        {employee ? (
-          <span
-            title={`${employeeKindLabels[employee.kind]} · ${employeeStatus}${employee.queuedTasks ? ` · 排队 ${employee.queuedTasks}` : ""}`}
-          >
-            <EmployeeAvatar employee={employee} />
-          </span>
+      <header
+        className={`employee-panel-heading${hub.workbench ? " is-stage-constellation" : ""}`}
+      >
+        {hub.workbench ? (
+          <>
+            <div
+              className="employee-constellation-bar"
+              role="tablist"
+              aria-label="AI 员工快速切换"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={inGroupsHome || inGroupRoom}
+                className={`employee-seat${inGroupsHome || inGroupRoom ? " is-active" : ""}`}
+                disabled={sending || uploading}
+                onClick={() => changeEmployee(undefined)}
+              >
+                <span className="employee-seat-avatar employee-dispatch-avatar" aria-hidden="true">
+                  <TeamOutlined />
+                </span>
+                <span className="employee-seat-name">协作执行群</span>
+                {hasActiveGroupRun && (
+                  <i className="employee-seat-dot" data-status="busy" aria-hidden="true" />
+                )}
+              </button>
+              {knowledgeView && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={inKnowledge}
+                  className={`employee-seat employee-seat-knowledge${inKnowledge ? " is-active" : ""}`}
+                  disabled={sending || uploading}
+                  onClick={() => changeEmployee(knowledgeEntry)}
+                >
+                  <span
+                    className="employee-seat-avatar employee-knowledge-avatar"
+                    aria-hidden="true"
+                  >
+                    <ApartmentOutlined />
+                  </span>
+                  <span className="employee-seat-name">公司知识库</span>
+                </button>
+              )}
+              {constellationEmployees.map((item) => {
+                const selectedSeat = selected === item.id;
+                const status = item.activeTasks
+                  ? "busy"
+                  : !item.accepting
+                    ? "paused"
+                    : "idle";
+                return (
+                  <Tooltip
+                    key={item.id}
+                    title={`${item.name} · ${employeeKindLabels[item.kind]} · ${item.activeTasks ? `执行中 ${item.activeTasks}` : !item.accepting ? "暂停接单" : "空闲"}`}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={selectedSeat}
+                      className={`employee-seat${selectedSeat ? " is-active" : ""}`}
+                      disabled={sending || uploading}
+                      onClick={() => changeEmployee(item.id)}
+                    >
+                      <EmployeeAvatar employee={item} />
+                      <span className="employee-seat-name">{item.name}</span>
+                      <i className="employee-seat-dot" data-status={status} aria-hidden="true" />
+                    </button>
+                  </Tooltip>
+                );
+              })}
+            </div>
+            <div className="employee-constellation-actions">
+              {showConstellationSwitcher && (
+                <Select
+                  className="employee-switcher employee-constellation-select"
+                  variant="borderless"
+                  size="small"
+                  aria-label="选择员工"
+                  showSearch={employeeOptionSearch}
+                  value={
+                    inKnowledge
+                      ? knowledgeEntry
+                      : inGroupsHome || inGroupRoom
+                        ? groupsEntry
+                        : selected || groupsEntry
+                  }
+                  disabled={sending || uploading}
+                  onChange={(v) =>
+                    changeEmployee(v === groupsEntry ? undefined : v)
+                  }
+                  options={[
+                    { value: groupsEntry, label: "任务执行群" },
+                    ...(knowledgeView
+                      ? [{ value: knowledgeEntry, label: "公司知识库" }]
+                      : []),
+                    ...employees
+                      .filter((e) => !e.archived || e.id === selected)
+                      .map((e) => ({
+                        value: e.id,
+                        label: e.name + (e.archived ? " · 已归档" : ""),
+                        kindLabel: employeeKindLabels[e.kind],
+                      })),
+                    ...(creating ? [{ value: "new", label: "新建员工" }] : []),
+                  ]}
+                />
+              )}
+              <Button
+                type="text"
+                size="small"
+                icon={editing ? <LeftOutlined /> : <SettingOutlined />}
+                aria-label={settingsLabel}
+                title={settingsLabel}
+                disabled={sending || uploading}
+                onClick={() => {
+                  if (creating || inDirectory) changeEmployee();
+                  else if (employee) setEditingEmployee(!editingEmployee);
+                  else changeEmployee(directoryEntry);
+                }}
+              />
+              <Button
+                type="text"
+                size="small"
+                icon={<PlusOutlined />}
+                aria-label="新建员工"
+                title="新建员工"
+                onClick={() => changeEmployee("new")}
+                disabled={sending}
+              />
+              <Button
+                type="text"
+                size="small"
+                className="employee-panel-collapse stage-close-btn"
+                icon={<CloseOutlined />}
+                aria-label="收起右侧工具栏"
+                title="返回待命屏（Esc）"
+                onClick={() =>
+                  hub.workbench?.setStage("ambient", { effect: "depth" })
+                }
+              />
+            </div>
+          </>
         ) : (
-          <span
-            className="employee-avatar employee-dispatch-avatar"
-            aria-hidden
-          >
-            {creating ? <UserOutlined /> : <TeamOutlined />}
-          </span>
-        )}
-        <Select
-          className="employee-switcher"
-          variant="borderless"
-          size="small"
-          aria-label="选择员工"
-          showSearch={employeeOptionSearch}
-          value={
-            inGroupsHome || inGroupRoom
-              ? groupsEntry
-              : selected || groupsEntry
-          }
-          disabled={sending || uploading}
-          onChange={(v) => changeEmployee(v === groupsEntry ? undefined : v)}
-          options={[
-            { value: groupsEntry, label: "任务执行群" },
-            ...employees
-              .filter((e) => !e.archived || e.id === selected)
-              .map((e) => ({
-                value: e.id,
-                label: e.name + (e.archived ? " · 已归档" : ""),
-                kindLabel: employeeKindLabels[e.kind],
-              })),
-            ...(creating ? [{ value: "new", label: "新建员工" }] : []),
-          ]}
-        />
-        {employee && (
-          <span
-            className="employee-current-status"
-            role="status"
-            title={employeeStatus}
-          >
-            {employeeStatus}
-          </span>
-        )}
-        <Button
-          type="text"
-          size="small"
-          icon={editing ? <LeftOutlined /> : <SettingOutlined />}
-          aria-label={settingsLabel}
-          title={settingsLabel}
-          disabled={sending || uploading}
-          onClick={() => {
-            if (creating || inDirectory) changeEmployee();
-            else if (employee) setEditingEmployee(!editingEmployee);
-            else changeEmployee(directoryEntry);
-          }}
-        />
-        <Button
-          type="text"
-          size="small"
-          icon={<PlusOutlined />}
-          aria-label="新建员工"
-          title="新建员工"
-          onClick={() => changeEmployee("new")}
-          disabled={sending}
-        />
-        {hub.workbench && (
-          <Button
-            type="text"
-            size="small"
-            className="employee-panel-collapse"
-            icon={<DoubleRightOutlined />}
-            aria-label="收起右侧工具栏"
-            title="收起员工窗口，任务继续保留"
-            onClick={() => hub.workbench?.setToolsOpen(false)}
-          />
+          <>
+            {employee ? (
+              <span
+                title={`${employeeKindLabels[employee.kind]} · ${employeeStatus}${employee.queuedTasks ? ` · 排队 ${employee.queuedTasks}` : ""}`}
+              >
+                <EmployeeAvatar employee={employee} />
+              </span>
+            ) : (
+              <span
+                className="employee-avatar employee-dispatch-avatar"
+                aria-hidden
+              >
+                {creating ? <UserOutlined /> : <TeamOutlined />}
+              </span>
+            )}
+            <Select
+              className="employee-switcher"
+              variant="borderless"
+              size="small"
+              aria-label="选择员工"
+              showSearch={employeeOptionSearch}
+              value={
+                inGroupsHome || inGroupRoom
+                  ? groupsEntry
+                  : selected || groupsEntry
+              }
+              disabled={sending || uploading}
+              onChange={(v) =>
+                changeEmployee(v === groupsEntry ? undefined : v)
+              }
+              options={[
+                { value: groupsEntry, label: "任务执行群" },
+                ...employees
+                  .filter((e) => !e.archived || e.id === selected)
+                  .map((e) => ({
+                    value: e.id,
+                    label: e.name + (e.archived ? " · 已归档" : ""),
+                    kindLabel: employeeKindLabels[e.kind],
+                  })),
+                ...(creating ? [{ value: "new", label: "新建员工" }] : []),
+              ]}
+            />
+            {employee && (
+              <span
+                className="employee-current-status"
+                role="status"
+                title={employeeStatus}
+              >
+                {employeeStatus}
+              </span>
+            )}
+            <Button
+              type="text"
+              size="small"
+              icon={editing ? <LeftOutlined /> : <SettingOutlined />}
+              aria-label={settingsLabel}
+              title={settingsLabel}
+              disabled={sending || uploading}
+              onClick={() => {
+                if (creating || inDirectory) changeEmployee();
+                else if (employee) setEditingEmployee(!editingEmployee);
+                else changeEmployee(directoryEntry);
+              }}
+            />
+            <Button
+              type="text"
+              size="small"
+              icon={<PlusOutlined />}
+              aria-label="新建员工"
+              title="新建员工"
+              onClick={() => changeEmployee("new")}
+              disabled={sending}
+            />
+          </>
         )}
       </header>
       <div className="employee-panel-surface">
@@ -1371,7 +1525,14 @@ export function AssistantEmployeesPanel({
           }
         />
       )}
-      {creating ? (
+      {inKnowledge && knowledgeView ? (
+        <div
+          key="employee-knowledge"
+          className="employee-knowledge-stage stage-emerge-item"
+        >
+          {knowledgeView}
+        </div>
+      ) : creating ? (
         <EmployeeEditor
           key="new"
           catalog={catalog.data}
@@ -1380,7 +1541,20 @@ export function AssistantEmployeesPanel({
       ) : selected && !employee ? (
         <Spin />
       ) : (
-        <>
+        <div
+          key={
+            editingEmployee && employee && !inDirectory
+              ? `edit-${employee.id}`
+              : inDirectory
+                ? "directory"
+                : inGroupsHome
+                  ? "groups-home"
+                  : inGroupRoom && groupTaskId
+                    ? `room-${groupTaskId}`
+                    : `emp-${selected || "none"}`
+          }
+          className="employee-view-emerge stage-emerge-item"
+        >
           {editingEmployee && employee && !inDirectory ? (
             <EmployeeEditor
               key={employee.id}
@@ -1881,7 +2055,7 @@ export function AssistantEmployeesPanel({
               )}
             </>
           )}
-        </>
+        </div>
       )}
       </div>
     </section>

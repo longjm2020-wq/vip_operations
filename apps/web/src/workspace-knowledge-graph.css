@@ -226,3 +226,39 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+
+/* 工作台深空沉浸屏：知识图谱彻底去框透明，三维线框星球直接悬浮于深空数字雨中央 */
+.workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__locator {
+  max-width: 340px;
+  margin-bottom: 6px;
+  border: 1px solid rgba(164, 184, 232, 0.14);
+  border-radius: 999px;
+  background: rgba(15, 19, 29, 0.52);
+}
+.workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__stage {
+  height: clamp(360px, calc(100dvh - 196px), 660px);
+  background-color: transparent;
+  background-image: radial-gradient(
+    circle at 50% 48%,
+    rgba(179, 150, 255, 0.08) 0%,
+    rgba(82, 216, 202, 0.04) 40%,
+    transparent 70%
+  );
+  background-size: 100% 100%;
+}
+.workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__tools {
+  border-radius: 999px;
+  border-color: rgba(164, 184, 232, 0.14);
+  background: rgba(15, 19, 29, 0.58);
+}
+.workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__legend,
+.workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__grants,
+.workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__counts {
+  border-top-color: rgba(164, 184, 232, 0.08);
+  padding-inline: 2px;
+}

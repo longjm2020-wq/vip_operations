@@ -1044,3 +1044,239 @@
     max-width: calc(100% - 36px);
   }
 }
+
+/* ==================== 工作台沉浸屏：星轨员工编队与星雾协作卡 ==================== */
+.employee-panel-heading.is-stage-constellation {
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(164, 184, 232, 0.08);
+}
+.employee-constellation-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px 0;
+  scrollbar-width: none;
+}
+.employee-constellation-bar::-webkit-scrollbar {
+  display: none;
+}
+.employee-seat {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 11px 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(164, 184, 232, 0.1);
+  background: rgba(16, 20, 31, 0.44);
+  backdrop-filter: blur(12px);
+  color: rgba(196, 208, 232, 0.84);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    color 0.2s ease,
+    border-color 0.2s ease,
+    background 0.2s ease,
+    box-shadow 0.2s ease;
+}
+.employee-seat:hover {
+  color: #f6f9ff;
+  border-color: rgba(130, 214, 208, 0.3);
+  background: rgba(24, 30, 44, 0.62);
+}
+.employee-seat.is-active {
+  color: #f7faff;
+  font-weight: 500;
+  border-color: rgba(82, 216, 202, 0.42);
+  background: linear-gradient(
+    180deg,
+    rgba(82, 216, 202, 0.16) 0%,
+    rgba(110, 142, 251, 0.1) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 4px 16px rgba(82, 216, 202, 0.14);
+}
+.employee-seat .employee-avatar,
+.employee-seat-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 12px;
+  color: var(--employee-color, #9baaff);
+  background: color-mix(in srgb, var(--employee-color, #9baaff) 14%, rgba(16, 20, 30, 0.9));
+  border: 1px solid color-mix(in srgb, var(--employee-color, #9baaff) 28%, transparent);
+}
+.employee-seat-name {
+  max-width: 96px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.employee-seat-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #67c4ad;
+}
+.employee-seat-dot[data-status="busy"] {
+  background: #52d8ca;
+  box-shadow: 0 0 8px #52d8ca;
+  animation: stage-nav-pulse 1.6s ease-in-out infinite;
+}
+.employee-seat-dot[data-status="paused"] {
+  background: #7c8497;
+}
+.employee-constellation-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.employee-constellation-select {
+  width: 118px;
+}
+.employee-knowledge-avatar {
+  --employee-color: #b396ff;
+}
+.employee-seat-knowledge.is-active {
+  border-color: rgba(179, 150, 255, 0.46);
+  background: linear-gradient(
+    180deg,
+    rgba(179, 150, 255, 0.18) 0%,
+    rgba(110, 142, 251, 0.1) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 4px 16px rgba(179, 150, 255, 0.16);
+}
+.employee-knowledge-stage,
+.employee-view-emerge {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.employee-knowledge-stage {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding-bottom: 24px;
+}
+
+/* 工作台沉浸屏下星雾微晶任务卡与群聊流（彻底清除旧后台左粗线与灰实底） */
+.workspace-stage .task-group-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 12px;
+}
+.workspace-stage .task-group-card {
+  padding: 15px 16px;
+  border-radius: 16px;
+  border: 1px solid rgba(164, 184, 232, 0.11);
+  background: linear-gradient(
+    160deg,
+    rgba(20, 25, 38, 0.5) 0%,
+    rgba(13, 16, 24, 0.4) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 10px 28px rgba(2, 6, 18, 0.24);
+  backdrop-filter: blur(14px);
+  transition:
+    border-color 0.22s ease,
+    background 0.22s ease,
+    transform 0.22s ease,
+    box-shadow 0.22s ease;
+}
+.workspace-stage .task-group-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(82, 216, 202, 0.34);
+  background: linear-gradient(
+    160deg,
+    rgba(26, 33, 49, 0.62) 0%,
+    rgba(16, 21, 32, 0.5) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 14px 32px rgba(2, 6, 18, 0.34);
+}
+.workspace-stage .task-group-card.is-active {
+  border-left: 1px solid rgba(82, 216, 202, 0.45);
+  border-color: rgba(82, 216, 202, 0.38);
+  box-shadow:
+    inset 0 1px 0 rgba(82, 216, 202, 0.14),
+    0 12px 30px rgba(82, 216, 202, 0.08);
+}
+.workspace-stage .task-group-bubble {
+  padding: 12px 15px;
+  border-radius: 16px;
+  border: 1px solid rgba(164, 184, 232, 0.11);
+  background: rgba(18, 22, 34, 0.5);
+  backdrop-filter: blur(12px);
+}
+.workspace-stage .task-group-bubble.kind-step_assigned,
+.workspace-stage .task-group-bubble.kind-step_delivered {
+  border-left: 1px solid rgba(164, 184, 232, 0.16);
+}
+.workspace-stage .task-group-bubble.kind-step_assigned {
+  border-color: rgba(134, 163, 255, 0.24);
+}
+.workspace-stage .task-group-bubble.kind-step_delivered,
+.workspace-stage .task-group-bubble.kind-review_passed,
+.workspace-stage .task-group-bubble.kind-group_completed {
+  border-color: rgba(82, 216, 202, 0.26);
+  background: rgba(82, 216, 202, 0.06);
+}
+.workspace-stage .task-group-bubble.kind-user_reply {
+  border-color: rgba(143, 169, 255, 0.28);
+  background: linear-gradient(
+    135deg,
+    rgba(88, 116, 240, 0.22) 0%,
+    rgba(54, 76, 184, 0.12) 100%
+  );
+}
+.workspace-stage .task-group-step-pill,
+.workspace-stage .task-group-member-chip {
+  border-radius: 999px;
+  background: rgba(18, 23, 35, 0.52);
+  border-color: rgba(164, 184, 232, 0.14);
+}
+.workspace-stage .employee-task-request {
+  border-radius: 18px 18px 4px 18px;
+  border: 1px solid rgba(143, 169, 255, 0.22);
+  background: linear-gradient(
+    135deg,
+    rgba(88, 116, 240, 0.22) 0%,
+    rgba(54, 76, 184, 0.12) 100%
+  );
+  backdrop-filter: blur(12px);
+}
+.workspace-stage .employee-directory > button:not(.ant-btn) {
+  border: 1px solid rgba(164, 184, 232, 0.1);
+  border-radius: 14px;
+  background: rgba(18, 22, 34, 0.48);
+  backdrop-filter: blur(12px);
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+.workspace-stage .employee-directory > button:not(.ant-btn):hover {
+  border-color: rgba(82, 216, 202, 0.34);
+  background: rgba(24, 30, 46, 0.62);
+}
+@media (max-width: 760px) {
+  .workspace-stage .task-group-cards {
+    grid-template-columns: 1fr;
+  }
+}
