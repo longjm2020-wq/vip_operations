@@ -1,8 +1,8 @@
 .workspace-columns {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 8px minmax(
+  grid-template-columns: minmax(0, 1fr) 1px minmax(
       0,
-      clamp(320px, var(--workspace-right-width, 42%), calc(100% - 388px))
+      clamp(320px, var(--workspace-right-width, 42%), calc(100% - 381px))
     );
   height: calc(100dvh - var(--workspace-topbar-height, 48px) - 8px);
   min-height: 0;
@@ -34,23 +34,32 @@
 }
 .workspace-column-resizer {
   position: relative;
-  z-index: 10;
+  z-index: 120;
   cursor: col-resize;
   touch-action: none;
   outline: none;
 }
+/* 透明扩展 9px 拖拽热区，保持视觉 1px 极细线的同时兼顾易于拖动手感。 */
+.workspace-column-resizer::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 9px;
+}
 .workspace-column-resizer::after {
   content: "";
   position: absolute;
-  inset: 14px 3px;
-  border-radius: 999px;
-  background: transparent;
-  transition: background-color 0.16s ease, opacity 0.16s ease;
+  inset: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--app-accent) 10%, var(--app-shell-border));
+  transition: background-color 0.16s ease;
 }
 .workspace-column-resizer:hover::after,
 .workspace-column-resizer:focus-visible::after,
 .workspace-column-resizer[data-dragging="true"]::after {
-  background: color-mix(in srgb, var(--app-accent) 82%, transparent);
+  background: var(--app-accent);
 }
 .workspace-columns[data-tools-open="false"] .workspace-column-resizer {
   visibility: hidden;
@@ -188,7 +197,7 @@ body:has(.workspace-columns[data-chat-open="true"])
   padding: 0 8px 8px;
   background: var(--app-bg);
 }
-/* 宽屏展开右侧工具栏时，顶栏收缩至中栏范围与右侧标签栏无缝连成一体，双栏主体呈对称圆角内嵌画布。 */
+/* 宽屏展开右侧工具栏时，中右两栏无间隙拼接为一个统一的大圆角整体画布，中间以 1px 极细竖线分割。 */
 @media (min-width: 1051px) {
   .workspace-future > .ant-layout[data-workspace-right-docked="true"] > .topbar {
     width: calc(100% - var(--workspace-topbar-right-inset, 0px));
@@ -205,6 +214,23 @@ body:has(.workspace-columns[data-chat-open="true"])
   }
   .workspace-future
     > .ant-layout[data-workspace-right-docked="true"]
+    .workspace-center
+    > .personal-workspace[data-world-mode]::after {
+    border-radius: 14px 0 0 14px;
+    border-right: 0;
+  }
+  .workspace-future
+    > .ant-layout[data-workspace-right-docked="true"]
+    .workspace-center
+    .workspace-image-reveal,
+  .workspace-future
+    > .ant-layout[data-workspace-right-docked="true"]
+    .workspace-center
+    .workspace-inline-chat {
+    border-radius: 14px 0 0 14px;
+  }
+  .workspace-future
+    > .ant-layout[data-workspace-right-docked="true"]
     .workspace-columns[data-tools-open="true"]
     > .workspace-right {
     margin-top: calc(-1 * var(--workspace-topbar-height, 48px));
@@ -218,7 +244,7 @@ body:has(.workspace-columns[data-chat-open="true"])
     .assistant-browser-tabbar {
     height: var(--workspace-topbar-height, 48px);
     min-height: var(--workspace-topbar-height, 48px);
-    padding: 0 4px;
+    padding: 0 6px;
     border-bottom: 0;
     box-sizing: border-box;
     background: var(--app-bg);
@@ -229,7 +255,8 @@ body:has(.workspace-columns[data-chat-open="true"])
     .assistant-browser-surface {
     border: 1px solid
       color-mix(in srgb, var(--app-accent) 10%, var(--app-shell-border));
-    border-radius: 14px;
+    border-left: 0;
+    border-radius: 0 14px 14px 0;
     overflow: hidden;
   }
   .workspace-future
@@ -238,7 +265,8 @@ body:has(.workspace-columns[data-chat-open="true"])
     .assistant-browser-embedded-host {
     border: 1px solid
       color-mix(in srgb, var(--app-accent) 10%, var(--app-shell-border));
-    border-radius: 14px;
+    border-left: 0;
+    border-radius: 0 14px 14px 0;
     overflow: hidden;
   }
   .workspace-future
@@ -248,7 +276,8 @@ body:has(.workspace-columns[data-chat-open="true"])
     margin-top: var(--workspace-topbar-height, 48px);
     border: 1px solid
       color-mix(in srgb, var(--app-accent) 10%, var(--app-shell-border));
-    border-radius: 14px;
+    border-left: 0;
+    border-radius: 0 14px 14px 0;
     background: color-mix(in srgb, var(--app-surface) 35%, var(--app-bg));
   }
 }
