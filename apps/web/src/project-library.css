@@ -9,7 +9,7 @@
 .library-card-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 18px;
+  gap: 16px;
 }
 .library-card-heading {
   display: flex;
@@ -21,13 +21,16 @@
   min-width: 0;
 }
 .library-card-grid h3 {
-  margin: 14px 0;
+  margin: 12px 0;
+  font-size: 16px;
+  font-weight: 600;
   overflow-wrap: anywhere;
 }
 .library-card-grid footer {
-  margin-top: 18px;
+  margin-top: 16px;
   color: var(--app-secondary);
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .library-trash-notice {
   margin-bottom: 16px;

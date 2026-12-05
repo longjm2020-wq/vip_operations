@@ -39,9 +39,9 @@
 
 .ai-clean-side-card {
   border-radius: 12px;
-  border: 1px solid var(--app-shell-border);
+  border: 1px solid var(--app-border);
   background: var(--app-surface);
-  padding: 16px 18px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -70,18 +70,18 @@
   color: var(--app-secondary);
   font-size: 12px;
   cursor: pointer;
-  transition: color 0.15s ease;
+  transition: color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .ai-clean-side-more:hover {
-  color: var(--app-accent, #3b82f6);
+  color: var(--app-accent);
 }
 
 .ai-clean-channel-list {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin: 0 -6px;
+  margin: 0 -8px;
 }
 
 .ai-clean-channel-row {
@@ -89,45 +89,47 @@
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  padding: 8px 8px;
+  padding: 8px;
   border: none;
   border-radius: 8px;
   background: transparent;
   color: var(--app-text);
   font-size: 13px;
   cursor: pointer;
-  transition: background-color 0.15s ease;
+  transition: background-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .ai-clean-channel-row:hover {
-  background: rgba(127, 127, 127, 0.08);
+  background: var(--app-hover);
 }
 
 .ai-clean-channel-name {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
 }
 
 .ai-clean-channel-state {
   font-size: 12px;
   color: var(--app-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
 .ai-clean-side-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
 }
 
 .ai-clean-side-metrics > div {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 
 .ai-clean-side-metrics span {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-secondary);
 }
 

@@ -17,23 +17,23 @@
   flex: 1;
 }
 .competitor-facet-line {
-  margin-top: 14px;
+  margin-top: 16px;
   border-top: 1px solid var(--app-border);
-  padding-top: 14px;
+  padding-top: 16px;
 }
 .competitor-facet-line > .ant-select {
-  width: 140px;
+  width: 144px;
 }
 .competitor-scope-note {
   color: var(--app-secondary);
   font-size: 12px;
-  line-height: 1.8;
+  line-height: 1.65;
   margin: 12px 0;
 }
 .competitor-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: 16px;
 }
 .competitor-metrics span,
 .competitor-metrics small {
@@ -43,8 +43,11 @@
 }
 .competitor-metrics strong {
   display: block;
-  font-size: 26px;
-  margin-block: 14px;
+  font-size: 28px;
+  font-weight: 600;
+  line-height: 1.15;
+  margin-block: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .competitor-charts {
   display: grid;
@@ -53,7 +56,7 @@
   margin-block: 16px;
 }
 .competitor-distribution .ant-card-body {
-  max-height: 350px;
+  max-height: 360px;
   overflow-y: auto;
 }
 .competitor-bar-group {
@@ -62,44 +65,47 @@
 .competitor-bar-group > strong {
   display: block;
   font-size: 12px;
-  margin-bottom: 6px;
+  font-weight: 500;
+  margin-bottom: 8px;
 }
 .competitor-bar-row {
   display: flex;
   width: 100%;
   border: 0;
-  padding: 3px 0;
+  padding: 4px 0;
   background: transparent;
   color: inherit;
   text-align: left;
   cursor: pointer;
   align-items: center;
-  gap: 10px;
-  font-size: 11px;
-  margin-block: 3px;
+  gap: 8px;
+  font-size: 12px;
+  margin-block: 2px;
 }
 .competitor-bar-row:disabled {
   cursor: default;
 }
 .competitor-bar-row:focus-visible {
-  outline: 2px solid var(--app-accent-border);
+  outline: 2px solid var(--app-accent);
   outline-offset: 2px;
   border-radius: 4px;
 }
 .competitor-bar-row > span:first-child {
-  width: 65px;
+  width: 68px;
   flex-shrink: 0;
   color: var(--app-secondary);
 }
 .competitor-bar-row > b {
-  width: 24px;
+  width: 28px;
   font-weight: 400;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .competitor-bar-track {
   display: block;
   flex: 1;
   border-radius: 3px;
-  height: 7px;
+  height: 6px;
   background: var(--app-muted);
   overflow: hidden;
 }

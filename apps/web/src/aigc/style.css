@@ -23,9 +23,10 @@
 }
 .aigc-page-header h1 {
   font-size: 22px;
-  font-weight: 650;
-  letter-spacing: -0.025em;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   line-height: 1.35;
+  text-wrap: balance;
   margin: 0;
 }
 .aigc-muted {
@@ -41,32 +42,26 @@
 .aigc-entry-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin: 14px 0;
+  gap: 16px;
+  margin: 16px 0;
 }
 .aigc-framework {
   position: relative;
   overflow: hidden;
   text-align: left;
-  padding: 30px;
-  background: linear-gradient(
-    145deg,
-    var(--app-hero-start),
-    var(--app-surface) 80%
-  );
+  padding: 24px;
+  background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 18px;
+  border-radius: 12px;
   color: var(--app-text);
   cursor: pointer;
   transition:
-    transform 0.2s,
-    border-color 0.2s,
-    box-shadow 0.2s;
+    background-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .aigc-framework:hover {
-  transform: translateY(-3px);
-  border-color: var(--app-accent-border);
-  box-shadow: 0 14px 30px var(--app-shadow);
+  background: var(--app-muted);
+  border-color: var(--app-border-strong);
 }
 .aigc-entry {
   position: relative;
@@ -74,26 +69,28 @@
   align-items: center;
   gap: 12px;
   min-width: 0;
-  min-height: 82px;
-  padding: 14px 15px;
+  min-height: 80px;
+  padding: 16px;
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 10px;
+  border-radius: 12px;
   color: var(--app-text);
   text-align: left;
   cursor: pointer;
   font: inherit;
-  transition: background-color 0.18s, border-color 0.18s;
+  transition:
+    background-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .aigc-entry:not(:disabled):hover {
   background: var(--app-muted);
-  border-color: var(--app-accent-border);
+  border-color: var(--app-border-strong);
 }
 .aigc-entry:focus-visible,
 .aigc-framework:focus-visible,
 .aigc-project-open:focus-visible {
   outline: 2px solid var(--app-accent);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 .aigc-entry:disabled {
   cursor: wait;
@@ -102,10 +99,10 @@
 .aigc-entry-icon {
   display: grid;
   place-items: center;
-  flex: 0 0 34px;
-  height: 34px;
+  flex: 0 0 36px;
+  height: 36px;
   border-radius: 8px;
-  font-size: 17px;
+  font-size: 16px;
   color: var(--app-accent);
   background: var(--app-accent-soft);
 }
@@ -115,7 +112,7 @@
 }
 .aigc-entry h2 {
   font-size: 15px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.45;
   margin: 0;
 }

@@ -1,5 +1,5 @@
 .operations-workspace .ant-tabs {
-  margin-top: 18px;
+  margin-top: 16px;
 }
 .operations-integration-link {
   display: inline-flex;
@@ -9,40 +9,44 @@
   height: 32px;
   margin-left: 12px;
   border: 1px solid var(--app-border);
-  border-radius: 6px;
+  border-radius: 8px;
   background: var(--app-surface);
   color: var(--app-secondary);
-  font-size: 18px;
+  font-size: 16px;
+  transition:
+    color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    background-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .operations-integration-link:hover {
   color: var(--app-accent);
   background: var(--app-muted);
-  border-color: var(--app-accent-border);
+  border-color: var(--app-border-strong);
 }
 .operations-integration-link:focus-visible {
-  outline: 2px solid var(--app-accent-border);
-  outline-offset: 3px;
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
 }
 .operations-entry-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 340px));
   gap: 16px;
-  margin-top: 6px;
+  margin-top: 8px;
 }
 .operations-entry-link {
   color: inherit;
-  border-radius: 8px;
+  border-radius: 12px;
 }
 .operations-entry-link:focus-visible {
-  outline: 2px solid var(--app-accent-border);
-  outline-offset: 3px;
+  outline: 2px solid var(--app-accent);
+  outline-offset: 2px;
 }
 .operations-entry-link .ant-card-body {
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 18px;
-  height: 88px;
+  gap: 12px;
+  padding: 16px;
+  height: 80px;
   box-sizing: border-box;
 }
 .operations-entry-copy {
@@ -53,23 +57,24 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 42px;
-  height: 42px;
+  width: 36px;
+  height: 36px;
   flex-shrink: 0;
-  border-radius: 10px;
-  background: var(--app-muted);
+  border-radius: 8px;
+  background: var(--app-accent-soft);
   color: var(--app-accent);
-  font-size: 22px;
+  font-size: 16px;
 }
 .operations-entry-title-row {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 .operations-entry-link h3 {
-  font-size: 16px;
+  font-size: 15px;
+  font-weight: 600;
   margin: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -78,15 +83,16 @@
 .operations-entry-lock-tag {
   margin-inline-end: 0;
   flex-shrink: 0;
-  font-size: 11px;
-  line-height: 18px;
+  font-size: 12px;
+  line-height: 20px;
 }
 .operations-entry-link--locked .operations-entry-icon {
   color: var(--app-secondary);
+  background: var(--app-muted);
 }
 .operations-entry-link p {
   font-size: 12px;
-  line-height: 1.7;
+  line-height: 1.6;
   margin: 0;
   color: var(--app-secondary);
   overflow: hidden;
@@ -99,11 +105,11 @@
   color: var(--app-subtle);
 }
 .operations-platform-empty {
-  margin: 28px 0;
-  padding: 36px;
+  margin: 24px 0;
+  padding: 32px;
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 8px;
+  border-radius: 12px;
 }
 @media (max-width: 400px) {
   .operations-entry-grid {

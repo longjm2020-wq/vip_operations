@@ -1,7 +1,7 @@
 .project-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-  gap: 22px;
+  grid-template-columns: repeat(auto-fill, minmax(288px, 1fr));
+  gap: 16px;
   align-items: start;
 }
 .entry-sheet .task-sheet-done input,
@@ -18,34 +18,36 @@
   color: var(--app-danger);
 }
 .project-card {
-  border-top: 3px solid var(--app-accent-border);
+  border-color: var(--app-border);
 }
 .project-card h2 {
-  font-size: 21px;
-  margin: 18px 0 12px;
+  font-size: 18px;
+  font-weight: 600;
+  margin: 12px 0 8px;
 }
 .project-card p {
   color: var(--app-secondary);
 }
 .project-card footer {
   border-top: 1px solid var(--app-border);
-  padding-top: 15px;
-  margin-top: 22px;
+  padding-top: 12px;
+  margin-top: 16px;
   font-size: 12px;
   color: var(--app-secondary);
+  font-variant-numeric: tabular-nums;
 }
 .project-filters {
-  margin: 18px 0 24px;
+  margin: 16px 0 20px;
 }
 .project-form-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 0 22px;
+  gap: 0 16px;
 }
 .project-rich {
   border: 1px solid var(--app-border);
   border-radius: 8px;
-  padding: 10px;
+  padding: 12px;
 }
 .project-rich textarea {
   display: block;
@@ -93,8 +95,9 @@
   max-width: calc(100% - 24px);
   padding: 8px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--app-surface) 93%, transparent);
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--app-accent-border) 9%, transparent);
+  border: 1px solid var(--app-border);
+  background: color-mix(in srgb, var(--app-surface) 94%, transparent);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
 }
 .flow-fullscreen {
   position: fixed;

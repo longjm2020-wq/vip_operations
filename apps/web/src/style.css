@@ -213,17 +213,21 @@ a {
 .vip-workspace-tab {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 8px 0 11px;
-  border-radius: 6px;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px 0 12px;
+  border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--app-subtle);
   flex-shrink: 0;
   cursor: grab;
   user-select: none;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+  transition:
+    background-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    border-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)),
+    opacity 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .vip-workspace-tab:active {
   cursor: grabbing;
@@ -232,17 +236,17 @@ a {
   opacity: 0.45;
 }
 .vip-workspace-tab.is-drag-over {
-  border-color: #1677ff;
-  box-shadow: inset 2px 0 0 #1677ff;
+  border-color: var(--app-accent-border);
+  box-shadow: inset 2px 0 0 var(--app-accent);
 }
 .vip-workspace-tab:hover {
-  background: var(--app-surface-2, #f5f7fa);
+  background: var(--app-hover);
   color: var(--app-text);
 }
 .vip-workspace-tab.is-active {
-  background: #edf4ff;
-  border-color: #bfd7ff;
-  color: #1677ff;
+  background: var(--app-accent-soft);
+  border-color: color-mix(in srgb, var(--app-accent-border) 32%, transparent);
+  color: var(--app-accent);
   font-weight: 500;
 }
 .vip-workspace-tab-link {
@@ -532,7 +536,7 @@ pre {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 55px 65px;
+  padding: 48px 64px;
   position: relative;
   overflow: hidden;
 }
@@ -552,39 +556,40 @@ pre {
 }
 .login-brand {
   font-size: 32px;
-  letter-spacing: 7px;
+  letter-spacing: 6px;
 }
 .login-brand span {
   font-size: 12px;
   color: var(--app-subtle);
-  letter-spacing: 4px;
-  margin-left: 15px;
+  letter-spacing: 2px;
+  margin-left: 16px;
 }
 .login-story h1 {
-  font-size: 42px;
-  font-weight: 400;
-  line-height: 1.7;
-  letter-spacing: 2px;
+  font-size: 40px;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
   margin: 20px 0;
 }
 .login-story p {
   font-size: 14px;
-  color: var(--app-subtle);
-  line-height: 2;
+  color: var(--app-secondary);
+  line-height: 1.7;
 }
 .story-line {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--app-subtle);
-  margin-top: 38px;
-  letter-spacing: 1px;
+  margin-top: 36px;
+  letter-spacing: 0;
 }
 .story-line span {
-  margin: 0 14px;
+  margin: 0 12px;
   color: var(--app-brand-accent);
 }
 .login-story small {
   color: var(--app-subtle);
-  font-size: 11px;
+  font-size: 12px;
 }
 .login-panel {
   display: grid;
@@ -598,19 +603,20 @@ pre {
   max-width: 420px;
 }
 .login-box h2 {
-  font-size: 32px;
-  font-weight: 500;
-  margin: 14px 0;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 16px 0;
 }
 .login-box .secondary {
   font-size: 13px;
-  margin: 8px 0 34px;
+  margin: 8px 0 32px;
 }
 .login-note {
-  font-size: 11px;
+  font-size: 12px;
   text-align: center;
   color: var(--app-secondary);
-  margin-top: 25px;
+  margin-top: 24px;
 }
 @media (max-width: 1000px) {
   .content {

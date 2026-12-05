@@ -434,23 +434,17 @@
   padding: 20px;
 }
 .assistant-browser-newtab-stage {
-  background:
-    radial-gradient(
-      ellipse at 50% 35%,
-      color-mix(in srgb, var(--app-accent, #4658ef) 10%, transparent),
-      transparent 62%
-    ),
-    var(--app-bg);
+  background: var(--app-bg);
 }
 .assistant-browser-local-card {
   max-width: 360px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 18px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 80%, transparent);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--app-surface) 88%, transparent);
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  background: var(--app-surface);
   text-align: center;
 }
 .assistant-browser-newtab-search {
@@ -710,24 +704,20 @@ body:has(.assistant-browser-workspace.ant-drawer-open) .companion-voice-prompt {
   background: transparent;
 }
 .workspace-browser-sidebar .assistant-browser-navigation {
-  border-bottom-color: rgba(164, 184, 232, 0.08);
+  border-bottom-color: var(--app-border);
 }
 .workspace-browser-sidebar .assistant-browser-address {
-  border-radius: 999px;
-  border-color: rgba(164, 184, 232, 0.14);
-  background: rgba(17, 21, 32, 0.62);
+  border-radius: 8px;
+  border-color: var(--app-border);
+  background: var(--app-surface);
 }
 .workspace-browser-sidebar .assistant-browser-newtab-stage {
-  background: radial-gradient(
-    ellipse 64% 48% at 50% 42%,
-    rgba(112, 144, 255, 0.09),
-    transparent 74%
-  );
+  background: transparent;
 }
 .workspace-browser-sidebar .assistant-browser-newtab-search {
-  border-color: rgba(255, 255, 255, 0.085);
-  background: rgba(34, 36, 42, 0.92);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  border-color: var(--app-border-strong);
+  background: var(--app-surface);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 .assistant-browser-codex-newtab {
   width: min(460px, calc(100% - 48px));
