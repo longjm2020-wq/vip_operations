@@ -7,13 +7,7 @@ import { api, queryClient } from "./api";
 import { type Row, useCan, when } from "./shared";
 
 /** Kept separate so the global bell never downloads the project editor or tables. */
-export function ProjectNotifications({
-  inSidebar = false,
-  collapsed = false,
-}: {
-  inSidebar?: boolean;
-  collapsed?: boolean;
-}) {
+export function ProjectNotifications() {
   const can = useCan("project.read"),
     [open, setOpen] = useState(false);
   const result = useQuery({
@@ -24,32 +18,16 @@ export function ProjectNotifications({
   });
   if (!can) return null;
   const notices = result.data || [];
-  const unreadCount = notices.filter((n: Row) => !n.readAt).length;
   return (
     <>
-      {inSidebar ? (
+      <Badge count={notices.filter((n: Row) => !n.readAt).length}>
         <Button
           type="text"
-          className={`sidebar-notice-trigger${collapsed ? " is-collapsed" : ""}`}
           aria-label="项目通知"
-          title={collapsed ? "项目通知" : undefined}
+          icon={<BellOutlined />}
           onClick={() => setOpen(true)}
-        >
-          <Badge count={unreadCount} size="small" offset={[2, -2]}>
-            <BellOutlined />
-          </Badge>
-          {!collapsed && <span className="sidebar-notice-label">消息通知</span>}
-        </Button>
-      ) : (
-        <Badge count={unreadCount}>
-          <Button
-            type="text"
-            aria-label="项目通知"
-            icon={<BellOutlined />}
-            onClick={() => setOpen(true)}
-          />
-        </Badge>
-      )}
+        />
+      </Badge>
       <Drawer title="项目通知" open={open} onClose={() => setOpen(false)}>
         {result.error && <Alert type="error" title={result.error.message} />}
         {!notices.length && <Empty description="暂无项目通知" />}

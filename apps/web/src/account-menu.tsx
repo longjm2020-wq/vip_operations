@@ -12,15 +12,11 @@ import { prepareUpload, readUpload } from "./upload-file";
 export function AccountMenu({
   user,
   onLogout,
-  placement = "bottomRight",
-  inSidebar = false,
-  collapsed = false,
+  avatarOnly = false,
 }: {
   user: Row;
   onLogout: () => Promise<void>;
-  placement?: "bottomRight" | "topLeft" | "top" | "rightBottom";
-  inSidebar?: boolean;
-  collapsed?: boolean;
+  avatarOnly?: boolean;
 }) {
   const { message } = App.useApp();
   const [editing, setEditing] = useState(false),
@@ -110,7 +106,7 @@ export function AccountMenu({
     <>
       <Dropdown
         trigger={["click"]}
-        placement={placement}
+        placement="bottomRight"
         menu={{
           items: [
             { key: "avatar", icon: <PictureOutlined />, label: "更换头像" },
@@ -153,15 +149,15 @@ export function AccountMenu({
       >
         <Button
           type="text"
-          className={`account-menu-trigger${inSidebar ? " account-menu-trigger--sidebar" : ""}${collapsed ? " is-collapsed" : ""}`}
+          className={`account-menu-trigger${avatarOnly ? " account-menu-trigger--avatar-only" : ""}`}
           aria-label={`账号菜单：${name}`}
-          title={inSidebar && collapsed ? name : undefined}
+          title={avatarOnly ? name : undefined}
           aria-haspopup="menu"
         >
           <Avatar size={28} src={src}>
             {name.slice(0, 1)}
           </Avatar>
-          {(!inSidebar || !collapsed) && (
+          {!avatarOnly && (
             <>
               <span className="account-menu-name">{name}</span>
               <DownOutlined className="account-menu-chevron" />
