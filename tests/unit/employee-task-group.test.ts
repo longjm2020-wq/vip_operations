@@ -129,7 +129,12 @@ import {
   executeAssistantTool,
   type AssistantToolSession,
 } from "../../apps/api/src/modules/workspace/assistant-tools.js";
-import { workbenchDraftTarget } from "../../apps/web/src/assistant-draft-target.js";
+import {
+  extractActiveAtMention,
+  filterMentionCandidates,
+  matchLeadingEmployeeMention,
+  workbenchDraftTarget,
+} from "../../apps/web/src/assistant-draft-target.js";
 import { claimAssistantRun } from "../../apps/api/src/modules/workspace/employee-runtime.js";
 
 const authorizedCtx: Context = {
@@ -707,6 +712,52 @@ describe("AI 员工任务执行群核心逻辑", () => {
     expect(supplementRoute).toEqual({
       kind: "employees",
       label: "@视频师 · 补充",
+    });
+
+    const employees = [
+      { id: "e1", name: "修图师", kind: "image" },
+      { id: "e2", name: "视频师", kind: "video" },
+      { id: "e3", name: "文案师", kind: "copy" },
+    ];
+
+    expect(extractActiveAtMention("@")).toEqual({ query: "", start: 0, end: 1 });
+    expect(extractActiveAtMention("@修")).toEqual({ query: "修", start: 0, end: 2 });
+    expect(extractActiveAtMention("帮我联系 test@example.com")).toBeUndefined();
+
+    expect(filterMentionCandidates("修", employees).map((c) => c.label)).toEqual([
+      "修图师",
+    ]);
+    expect(filterMentionCandidates("", employees).map((c) => c.label)).toEqual([
+      "AI 员工执行群",
+      "修图师",
+      "视频师",
+      "文案师",
+    ]);
+
+    expect(matchLeadingEmployeeMention("@修图师", employees)).toEqual({
+      mode: "employee",
+      employeeId: "e1",
+      employeeName: "修图师",
+      remainder: "",
+    });
+    expect(
+      matchLeadingEmployeeMention("@修图师 帮我把背景换白", employees),
+    ).toEqual({
+      mode: "employee",
+      employeeId: "e1",
+      employeeName: "修图师",
+      remainder: "帮我把背景换白",
+    });
+    expect(
+      workbenchDraftTarget("@修图师", {
+        messages: [],
+        native: false,
+        attachments: false,
+        employees,
+      }),
+    ).toEqual({
+      kind: "employees",
+      label: "@修图师",
     });
   });
 

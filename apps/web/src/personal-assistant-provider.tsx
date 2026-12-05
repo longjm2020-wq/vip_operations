@@ -55,7 +55,14 @@ import {
   shouldSearchAssistantPublicWeb,
 } from "../../../packages/contracts/src/assistant-execution";
 import { desktopFolderAttachmentFollowup } from "../../../packages/contracts/src/desktop-folder-creation";
-import { workbenchDraftTarget, type DraftTarget } from "./assistant-draft-target";
+import {
+  extractActiveAtMention,
+  filterMentionCandidates,
+  matchLeadingEmployeeMention,
+  workbenchDraftTarget,
+  type DraftTarget,
+  type MentionCandidate,
+} from "./assistant-draft-target";
 import {
   AssistantHubContext,
   assistantToolGroup,
@@ -314,6 +321,8 @@ export function PersonalAssistantProvider({
   const [draftOverride, setDraftOverride] = useState<DraftTarget>();
   const [composerFocused, setComposerFocused] = useState(false);
   const [targetMenuOpen, setTargetMenuOpen] = useState(false);
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [mentionDismissedFor, setMentionDismissedFor] = useState("");
   const autoEmployeeSynced = useRef(false);
   const blurTimer = useRef<number | undefined>(undefined);
   const stagedPagePrefix = useRef<string | undefined>(undefined);
@@ -853,9 +862,18 @@ export function PersonalAssistantProvider({
       deviceId: desktopTargetId,
       native: nativeDesktop,
       attachments: !!agent.attachments.length,
+      employees: activeWorkspaceEmployees,
     });
+  const leadingMention =
+    docked && !draftOverride
+      ? matchLeadingEmployeeMention(text, activeWorkspaceEmployees)
+      : undefined;
   const draftRoute = docked ? resolveDraft(text) : undefined;
-  const draftUsesNativeApp = !draftOverride && !agent.attachments.length && isNativeAppRequest(text);
+  const draftUsesNativeApp =
+    !draftOverride &&
+    !leadingMention &&
+    !agent.attachments.length &&
+    isNativeAppRequest(text);
   const draftIsSite =
     !draftIsPublicSearch &&
     (!docked || (!draftUsesNativeApp && draftRoute?.kind === "site"));
@@ -879,7 +897,8 @@ export function PersonalAssistantProvider({
     docked &&
     (draftOverride?.mode === "employee" ||
       draftOverride?.mode === "employees" ||
-      draftOverride?.mode === "group-reply");
+      draftOverride?.mode === "group-reply" ||
+      Boolean(leadingMention));
   const isEmployeeSupplement =
     docked &&
     ((draftOverride?.mode === "employee" && Boolean(draftOverride.replyTo)) ||
@@ -1230,26 +1249,56 @@ export function PersonalAssistantProvider({
       desktopSetupLifecycle.current.mounted &&
       desktopSetupLifecycle.current.epoch === epoch &&
       currentOwner.current === user.id;
-    if (
-      docked &&
-      (draftOverride?.mode === "employees" ||
-        draftOverride?.mode === "employee" ||
-        draftOverride?.mode === "group-reply")
-    ) {
-      const goalText = value.trim();
+    const inlineMention =
+      docked && !draftOverride
+        ? matchLeadingEmployeeMention(value, activeWorkspaceEmployees)
+        : undefined;
+    const effectiveEmployeeTarget: DraftTarget | undefined =
+      draftOverride?.mode === "employees" ||
+      draftOverride?.mode === "employee" ||
+      draftOverride?.mode === "group-reply"
+        ? draftOverride
+        : inlineMention?.mode === "employee"
+          ? {
+              mode: "employee",
+              employeeId: inlineMention.employeeId,
+              employeeName: inlineMention.employeeName,
+            }
+          : inlineMention?.mode === "employees"
+            ? { mode: "employees" }
+            : undefined;
+    if (docked && effectiveEmployeeTarget) {
+      const goalText = inlineMention ? inlineMention.remainder : value.trim();
       const attachmentIds = agent.attachments.map((f) => f.id);
       const supplementInfo =
-        draftOverride.mode === "group-reply"
+        effectiveEmployeeTarget.mode === "group-reply"
           ? {
-              taskId: draftOverride.taskId,
-              requestId: draftOverride.requestId,
+              taskId: effectiveEmployeeTarget.taskId,
+              requestId: effectiveEmployeeTarget.requestId,
             }
-          : draftOverride.mode === "employee" && draftOverride.replyTo
+          : effectiveEmployeeTarget.mode === "employee" &&
+              effectiveEmployeeTarget.replyTo
             ? {
-                taskId: draftOverride.replyTo.taskId,
-                requestId: draftOverride.replyTo.requestId,
+                taskId: effectiveEmployeeTarget.replyTo.taskId,
+                requestId: effectiveEmployeeTarget.replyTo.requestId,
               }
             : undefined;
+      if (inlineMention && !goalText) {
+        // 仅输入了 @员工名 且尚未填写任务内容：转为目标热点锁定并清空前缀，方便继续输入任务
+        autoEmployeeSynced.current = false;
+        setDraftOverride(effectiveEmployeeTarget);
+        setText("");
+        setMentionDismissedFor("");
+        if (effectiveEmployeeTarget.mode === "employee") {
+          setSelectedEmployee(effectiveEmployeeTarget.employeeId);
+          setSection("employees");
+        } else {
+          setSelectedEmployee(undefined);
+          setSection("employees");
+        }
+        focusWorkspaceSender();
+        return;
+      }
       if (supplementInfo) {
         if (!goalText && !attachmentIds.length) {
           setError("请填写补充说明或上传缺少的素材");
@@ -1257,8 +1306,8 @@ export function PersonalAssistantProvider({
         }
       } else if (goalText.length < 2) {
         setError(
-          draftOverride.mode === "employee"
-            ? `请至少输入 2 个字描述交给${draftOverride.employeeName}的任务`
+          effectiveEmployeeTarget.mode === "employee"
+            ? `请至少输入 2 个字描述交给${effectiveEmployeeTarget.employeeName}的任务`
             : "请至少输入 2 个字描述需要团队协作的任务目标",
         );
         return;
@@ -1287,8 +1336,8 @@ export function PersonalAssistantProvider({
             {
               id: requestId,
               employeeId:
-                draftOverride.mode === "employee"
-                  ? draftOverride.employeeId
+                effectiveEmployeeTarget.mode === "employee"
+                  ? effectiveEmployeeTarget.employeeId
                   : undefined,
               employeeIds: [],
               goal: goalText,
@@ -1297,15 +1346,19 @@ export function PersonalAssistantProvider({
             requestId,
           );
           const createdId = (res.data as { id?: string } | undefined)?.id;
-          if (draftOverride.mode === "employees" && createdId) {
+          if (effectiveEmployeeTarget.mode === "employees" && createdId) {
             setSelectedEmployee(`group:${createdId}`);
             setSection("employees");
-          } else if (draftOverride.mode === "employee") {
-            setSelectedEmployee(draftOverride.employeeId);
+          } else if (effectiveEmployeeTarget.mode === "employee") {
+            setSelectedEmployee(effectiveEmployeeTarget.employeeId);
             setSection("employees");
           }
         }
-        setText((current) => (current.trim() === goalText ? "" : current));
+        setText((current) =>
+          current.trim() === value.trim() || current.trim() === goalText
+            ? ""
+            : current,
+        );
         stagedPagePrefix.current = undefined;
         setAgent((previous) => ({
           ...previous,
@@ -1313,14 +1366,19 @@ export function PersonalAssistantProvider({
             (file) => !attachmentIds.includes(file.id),
           ),
         }));
-        if (draftOverride.mode === "employee" && draftOverride.replyTo) {
+        if (
+          effectiveEmployeeTarget.mode === "employee" &&
+          effectiveEmployeeTarget.replyTo
+        ) {
           setDraftOverride({
             mode: "employee",
-            employeeId: draftOverride.employeeId,
-            employeeName: draftOverride.employeeName,
+            employeeId: effectiveEmployeeTarget.employeeId,
+            employeeName: effectiveEmployeeTarget.employeeName,
           });
-        } else if (draftOverride.mode === "group-reply") {
+        } else if (effectiveEmployeeTarget.mode === "group-reply") {
           setDraftOverride({ mode: "employees" });
+        } else if (inlineMention) {
+          setDraftOverride(effectiveEmployeeTarget);
         }
         await Promise.all([
           queryClient.invalidateQueries({
@@ -1332,10 +1390,10 @@ export function PersonalAssistantProvider({
           queryClient.invalidateQueries({ queryKey: ["employee-task"] }),
         ]);
         if (supplementInfo) message.success("已提交补充资料并继续执行");
-        else if (draftOverride.mode === "employees")
+        else if (effectiveEmployeeTarget.mode === "employees")
           message.success("已自动拉群开工");
-        else if (draftOverride.mode === "employee")
-          message.success(`已派发给 ${draftOverride.employeeName}`);
+        else if (effectiveEmployeeTarget.mode === "employee")
+          message.success(`已派发给 ${effectiveEmployeeTarget.employeeName}`);
       } catch (e) {
         if (isCurrent()) setError((e as Error).message);
       } finally {
@@ -2229,6 +2287,78 @@ export function PersonalAssistantProvider({
               : q.isLoading
                 ? "正在连接个人助理…"
                 : "AI 尚未就绪，可打开小序的文字对话查看原因";
+  const activeMention =
+    docked && !busy && !voice.listening
+      ? extractActiveAtMention(text)
+      : undefined;
+  const mentionCandidates = activeMention
+    ? filterMentionCandidates(activeMention.query, activeWorkspaceEmployees)
+    : [];
+  const activeMentionKey = activeMention
+    ? `${activeMention.start}:${activeMention.query}`
+    : "";
+  const mentionOpen = Boolean(
+    activeMention &&
+      mentionCandidates.length > 0 &&
+      mentionDismissedFor !== activeMentionKey,
+  );
+  const safeMentionIndex = mentionCandidates.length
+    ? Math.max(0, Math.min(mentionIndex, mentionCandidates.length - 1))
+    : 0;
+  const applyMentionCandidate = (candidate: MentionCandidate) => {
+    autoEmployeeSynced.current = false;
+    setMentionDismissedFor("");
+    setMentionIndex(0);
+    if (activeMention) {
+      const nextText = (
+        text.slice(0, activeMention.start) + text.slice(activeMention.end)
+      ).replace(/^\s+/, "");
+      setText(nextText);
+    }
+    if (candidate.mode === "employee") {
+      setDraftOverride({
+        mode: "employee",
+        employeeId: candidate.employeeId,
+        employeeName: candidate.employeeName,
+      });
+      setSelectedEmployee(candidate.employeeId);
+      setSection("employees");
+    } else {
+      setDraftOverride({ mode: "employees" });
+      setSelectedEmployee(undefined);
+      setSection("employees");
+    }
+    focusWorkspaceSender();
+  };
+  const handleComposerTextChange = (raw: string) => {
+    const next = raw.slice(0, 4000);
+    setMentionIndex(0);
+    setMentionDismissedFor("");
+    // 输入完整 @员工名 后敲空格/逗号/冒号时，自动转化为热点目标胶囊并清理正文前缀
+    if (docked && !draftOverride && /^@[^\s@]+[\s,，:：]/.test(next.trimStart())) {
+      const matched = matchLeadingEmployeeMention(next, activeWorkspaceEmployees);
+      if (matched) {
+        autoEmployeeSynced.current = false;
+        if (matched.mode === "employee") {
+          setDraftOverride({
+            mode: "employee",
+            employeeId: matched.employeeId,
+            employeeName: matched.employeeName,
+          });
+          setSelectedEmployee(matched.employeeId);
+          setSection("employees");
+        } else {
+          setDraftOverride({ mode: "employees" });
+          setSelectedEmployee(undefined);
+          setSection("employees");
+        }
+        setText(matched.remainder);
+        focusWorkspaceSender();
+        return;
+      }
+    }
+    setText(next);
+  };
   const sender = (inDrawer = false) => {
     const isCompactCapsule =
       !inDrawer &&
@@ -2338,6 +2468,38 @@ export function PersonalAssistantProvider({
           </Button>
         </div>
       )}
+      {!isCompactCapsule && mentionOpen && (
+        <div
+          className="assistant-mention-popover"
+          role="listbox"
+          aria-label="选择 AI 员工"
+        >
+          <div className="assistant-mention-header">
+            <span>选择 @AI 员工</span>
+            <small>↑↓ 选择 · Enter 确认</small>
+          </div>
+          <div className="assistant-mention-list">
+            {mentionCandidates.map((item, idx) => (
+              <button
+                key={item.key}
+                type="button"
+                role="option"
+                aria-selected={idx === safeMentionIndex}
+                className={`assistant-mention-item${idx === safeMentionIndex ? " is-active" : ""}`}
+                onMouseEnter={() => setMentionIndex(idx)}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  applyMentionCandidate(item);
+                }}
+              >
+                <span className="assistant-mention-badge">@</span>
+                <span className="assistant-mention-name">{item.label}</span>
+                <span className="assistant-mention-sub">{item.subtitle}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {isCompactCapsule ? (
         <div className="assistant-compose-pill">
           <div className="assistant-compose-pill-leading">{targetPicker}</div>
@@ -2395,6 +2557,55 @@ export function PersonalAssistantProvider({
           </div>
         </div>
       ) : (
+      <div
+        className="assistant-sender-shell"
+        onKeyDownCapture={(event) => {
+          if (mentionOpen) {
+            if (event.key === "ArrowDown") {
+              event.preventDefault();
+              event.stopPropagation();
+              setMentionIndex((prev) => (prev + 1) % mentionCandidates.length);
+              return;
+            }
+            if (event.key === "ArrowUp") {
+              event.preventDefault();
+              event.stopPropagation();
+              setMentionIndex(
+                (prev) =>
+                  (prev - 1 + mentionCandidates.length) %
+                  mentionCandidates.length,
+              );
+              return;
+            }
+            if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+              const chosen = mentionCandidates[safeMentionIndex];
+              if (chosen) {
+                event.preventDefault();
+                event.stopPropagation();
+                applyMentionCandidate(chosen);
+                return;
+              }
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              setMentionDismissedFor(activeMentionKey);
+              return;
+            }
+          }
+          if (
+            event.key === "Backspace" &&
+            !text &&
+            docked &&
+            (draftOverride?.mode === "employee" ||
+              draftOverride?.mode === "employees" ||
+              draftOverride?.mode === "group-reply")
+          ) {
+            autoEmployeeSynced.current = false;
+            setDraftOverride(undefined);
+          }
+        }}
+      >
       <Sender
         ref={inDrawer ? chatSender : workspaceSender}
         value={text}
@@ -2403,7 +2614,7 @@ export function PersonalAssistantProvider({
             ? attachmentUploads.paste
             : undefined
         }
-        onChange={(value) => setText(value.slice(0, 4000))}
+        onChange={handleComposerTextChange}
         onSubmit={(value) => void send(value)}
         loading={busy}
         readOnly={busy || voice.listening}
@@ -2528,6 +2739,7 @@ export function PersonalAssistantProvider({
         placeholder={composerPlaceholder}
         autoSize={{ minRows: 2, maxRows: 5 }}
       />
+      </div>
       )}
       {voice.listening && (
         <div className="assistant-voice-status" role="status">

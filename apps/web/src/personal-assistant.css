@@ -323,6 +323,92 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   overflow-y: auto;
   scrollbar-width: thin;
 }
+.assistant-sender-shell {
+  width: 100%;
+}
+/* @AI员工 输入候选名单浮层，紧贴主输入框上方并支持键盘高亮选择。 */
+.assistant-mention-popover {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 60;
+  max-width: 340px;
+  border: 1px solid color-mix(in srgb, var(--app-accent) 24%, var(--app-border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--app-surface) 96%, var(--app-bg));
+  backdrop-filter: blur(18px);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--app-shadow) 85%, transparent);
+  overflow: hidden;
+  animation: assistant-compose-expand 0.14s ease-out;
+}
+.assistant-mention-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--app-border) 55%, transparent);
+  font-size: 11px;
+  color: var(--app-secondary);
+}
+.assistant-mention-header small {
+  font-size: 10px;
+  opacity: 0.8;
+}
+.assistant-mention-list {
+  display: flex;
+  flex-direction: column;
+  max-height: min(260px, 42dvh);
+  overflow-y: auto;
+  padding: 4px;
+  scrollbar-width: thin;
+}
+.assistant-mention-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--app-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.assistant-mention-item.is-active,
+.assistant-mention-item:hover {
+  background: color-mix(in srgb, var(--app-accent) 16%, transparent);
+}
+.assistant-mention-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-accent) 18%, transparent);
+  color: var(--app-accent);
+  font-size: 12px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.assistant-mention-name {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.assistant-mention-sub {
+  margin-left: auto;
+  color: var(--app-secondary);
+  font-size: 11px;
+  white-space: nowrap;
+}
 .assistant-compose-reply-banner {
   display: flex;
   align-items: center;
