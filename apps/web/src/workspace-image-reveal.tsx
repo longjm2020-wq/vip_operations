@@ -81,8 +81,8 @@ export function WorkspaceImageReveal() {
     const spotlight = document.createElement("canvas");
     const spotlightContext = spotlight.getContext("2d");
     if (!backdropContext || !spotlightContext) return;
-    /** 常驻微透透明度：保持极克制的深空微透轮廓（不至纯黑、不抢前景），鼠标聚光时再高亮点亮。 */
-    const ambientAlpha = 0.075;
+    /** 常驻微透透明度：极暗隐约微透轮廓（不至死黑、完全不抢前景），鼠标聚光时高亮点亮。 */
+    const ambientAlpha = 0.038;
     let brushes: HTMLCanvasElement[] = [];
     let traces: Trace[] = [];
     let frame = 0,
