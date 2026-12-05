@@ -10,6 +10,33 @@
   z-index: 40;
   pointer-events: auto;
 }
+/* 顶部居中打字机欢迎语（位于“想聊什么？”正下方、漂浮卡片群正上方） */
+.welcome-hero-banner {
+  position: absolute;
+  top: clamp(68px, 12.5vh, 118px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(760px, calc(100% - 48px));
+  text-align: center;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.welcome-cards-stage.has-expanded .welcome-hero-banner {
+  opacity: 0.16;
+}
+.welcome-hero-headline {
+  margin: 0;
+  font-size: clamp(18px, 2vw, 24px);
+  font-weight: 500;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  color: var(--app-text);
+}
+.welcome-hero-headline .welcome-decode-title {
+  white-space: normal;
+  display: inline;
+}
 /* 离开待命页或打开全息影像屏时柔和隐藏，不干扰其他场景 */
 .workspace-stage-backdrop-layer[data-hide-voice="true"] .welcome-cards-stage {
   opacity: 0;
@@ -24,7 +51,30 @@
   position: absolute;
   transform: translate(-50%, -50%);
   pointer-events: auto;
-  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    opacity 380ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 380ms ease;
+}
+.welcome-card-anchor.is-batch-entering {
+  animation: welcome-batch-in 480ms cubic-bezier(0.22, 1, 0.36, 1)
+    var(--enter-delay, 0ms) both;
+}
+.welcome-card-anchor.is-batch-leaving {
+  opacity: 0;
+  filter: blur(2px);
+  pointer-events: none;
+}
+@keyframes welcome-batch-in {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+    transform: translate(-50%, calc(-50% + 10px)) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate(-50%, -50%) scale(1);
+  }
 }
 .welcome-cards-stage.has-expanded .welcome-card-anchor {
   opacity: 0.24;
@@ -169,7 +219,7 @@
   background: var(--app-accent);
 }
 .welcome-decode-cursor.is-idle {
-  animation: welcome-cursor-blink 1.05s steps(2, start) infinite;
+  animation: welcome-cursor-blink 0.9s steps(2, start) infinite;
 }
 @keyframes welcome-cursor-blink {
   0%,
@@ -338,7 +388,10 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-content: center;
     gap: 10px;
-    padding: 72px 20px 104px;
+    padding: 132px 20px 104px;
+  }
+  .welcome-hero-banner {
+    top: 64px;
   }
   .welcome-card-anchor {
     position: static;
@@ -348,19 +401,5 @@
     width: 100%;
     min-width: 0;
     max-width: none;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .welcome-card-float {
-    animation: none;
-  }
-  .welcome-decode-cursor.is-idle {
-    animation: none;
-    opacity: 0.7;
-  }
-  .welcome-card-chip,
-  .welcome-magnetic-wrap {
-    transition: none;
   }
 }

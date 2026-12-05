@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import {
   WELCOME_FEATURE_POOL,
   buildDecodeFrame,
+  buildWelcomeHeadlines,
   pickWelcomeShowcase,
 } from "../../apps/web/src/workspace-welcome-features.js";
 
@@ -23,10 +24,25 @@ describe("待命欢迎页 AI 能力漂浮星场与机器码解码", () => {
     for (const { slot } of placed) {
       expect(slot.xPct).toBeGreaterThanOrEqual(12);
       expect(slot.xPct).toBeLessThanOrEqual(88);
-      expect(slot.yPct).toBeGreaterThanOrEqual(18);
+      expect(slot.yPct).toBeGreaterThanOrEqual(29);
       expect(slot.yPct).toBeLessThanOrEqual(76);
-      expect(slot.floatDurationSec).toBeGreaterThanOrEqual(7.5);
+      expect(slot.floatDurationSec).toBeGreaterThanOrEqual(4.5);
     }
+
+    const headlines = buildWelcomeHeadlines("Loong龙");
+    expect(headlines.length).toBeGreaterThanOrEqual(4);
+    expect(headlines[0]).toContain("Loong龙");
+
+    // 切换下一批时优先轮换上一批未出现的能力，并生成不同随机排列
+    const nextBatch = pickWelcomeShowcase(
+      WELCOME_FEATURE_POOL,
+      6,
+      seededRng(99),
+      placed.map((item) => item.feature.id),
+    );
+    expect(nextBatch).toHaveLength(6);
+    const overlap = nextBatch.filter((item) => ids.has(item.feature.id));
+    expect(overlap.length).toBeLessThan(6);
   });
 
   test("机器码解码严格经历待机 -> 机器码快速滚动 -> 逐字翻译 -> 完整可读文字", () => {

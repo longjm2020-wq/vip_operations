@@ -35,21 +35,37 @@ export type PlacedWelcomeFeature = {
   slot: WelcomeCardSlot;
 };
 
-/** 6 个与手绘草图一致的非重叠错落槽位（左上、中上、右上、中左、左下、右下）。 */
-const BASE_SLOTS: ReadonlyArray<{
-  xPct: number;
-  yPct: number;
-  jitterX: number;
-  jitterY: number;
-}> = [
-  { xPct: 24, yPct: 29, jitterX: 2.4, jitterY: 2.0 },
-  { xPct: 48, yPct: 25, jitterX: 2.2, jitterY: 1.8 },
-  { xPct: 76, yPct: 26, jitterX: 2.4, jitterY: 2.0 },
-  { xPct: 37, yPct: 48, jitterX: 2.2, jitterY: 2.0 },
-  { xPct: 65, yPct: 41, jitterX: 2.2, jitterY: 2.0 },
-  { xPct: 23, yPct: 67, jitterX: 2.4, jitterY: 2.0 },
-  { xPct: 74, yPct: 62, jitterX: 2.4, jitterY: 2.0 },
+/** 兜底防重叠槽位（已避开顶部“想聊什么？”与打字机欢迎语区域）。 */
+const FALLBACK_SLOTS: ReadonlyArray<{ xPct: number; yPct: number }> = [
+  { xPct: 22, yPct: 33 },
+  { xPct: 50, yPct: 35 },
+  { xPct: 78, yPct: 33 },
+  { xPct: 31, yPct: 54 },
+  { xPct: 69, yPct: 52 },
+  { xPct: 24, yPct: 72 },
+  { xPct: 74, yPct: 70 },
 ];
+
+/** 按当前本地时间返回简洁自然的中文时段问候。 */
+export function getWelcomeTimeGreeting(hour = new Date().getHours()): string {
+  if (hour < 6) return "夜深了";
+  if (hour < 11) return "早上好";
+  if (hour < 14) return "中午好";
+  if (hour < 18) return "下午好";
+  return "晚上好";
+}
+
+/** 生成待命欢迎页顶部轮播的打字机欢迎语序列。 */
+export function buildWelcomeHeadlines(displayName?: string): string[] {
+  const greeting = getWelcomeTimeGreeting();
+  const who = displayName?.trim() ? `${greeting}，${displayName.trim()}` : greeting;
+  return [
+    `${who}，XUTI 智能工作台已就绪`,
+    "一句话交代目标，AI 员工自动拉群协作交付",
+    "智能剪辑、保真修图、音色复刻与经营决策一站协同",
+    "点击下方漂浮能力卡片探索，或在底部直接告诉小序",
+  ];
+}
 
 /** 全站真实可用的 AI 代表性功能池。 */
 export const WELCOME_FEATURE_POOL: ReadonlyArray<WelcomeFeatureItem> = [
@@ -217,15 +233,140 @@ export const WELCOME_FEATURE_POOL: ReadonlyArray<WelcomeFeatureItem> = [
       label: "快速提炼亮点",
     },
   },
+  {
+    id: "ai-browser-pilot",
+    title: "本地浏览器操控",
+    category: "网页自动化",
+    tagline: "右栏多标签内嵌网页与 AI 自动填表操作",
+    summary:
+      "在工作台右栏直接内嵌浏览外部业务网站，结合本机浏览器扩展实现点击、输入、滚动与页面信息提取。",
+    highlights: [
+      "支持工作台内多标签无缝切换外部平台",
+      "由用户授权驱动 AI 自动完成重复网页检索与填表",
+      "所有登录态与浏览记录仅保留在本地浏览器内",
+    ],
+    promptExample: "帮我打开右侧浏览器，检索今年春季法式连衣裙热门趋势",
+    primaryAction: { kind: "stage", stage: "browser", label: "展开右侧浏览器" },
+    secondaryAction: {
+      kind: "prompt",
+      prompt: "帮我在右侧浏览器搜索 2026 春夏女装流行色彩与面料趋势",
+      label: "下达检索指令",
+    },
+  },
+  {
+    id: "ai-style-select",
+    title: "AI智能选款",
+    category: "商品企划",
+    tagline: "以图搜款、爆款筛选与协同评分决策",
+    summary:
+      "上传样衣或参考图即可在图库中快速匹配相似款式，结合多维度评分与批次管理提升选款评审效率。",
+    highlights: [
+      "支持以图搜图快速查重与关联历史畅销款",
+      "手机端随拍随传样衣图，团队实时协同打分",
+      "选款定稿后一键流转至商品档案与生产排期",
+    ],
+    promptExample: "查看最新一批待评审选款进度，汇总高分候选款式",
+    primaryAction: { kind: "route", to: "/selections", label: "进入选款协同" },
+    secondaryAction: {
+      kind: "prompt",
+      prompt: "帮我梳理近期选款项目进度和重点高分款式",
+      label: "问小序看选款",
+    },
+  },
+  {
+    id: "ai-talk-script",
+    title: "口播分镜脚本",
+    category: "AIGC 创作",
+    tagline: "服装卖点提炼、景别编排与口播对白生成",
+    summary:
+      "根据单款服装卖点与受众人群，自动生成含黄金前 3 秒钩子、镜头景别与时长节奏的完整口播分镜脚本。",
+    highlights: [
+      "精准突出面料质感、显瘦剪裁与穿搭场景卖点",
+      "自动匹配分镜画面描述，可直接送入视频生成",
+      "支持按抖音/小红书不同平台节奏一键改写",
+    ],
+    promptExample: "为新款醋酸缎面半身裙写一段 20 秒小红书穿搭口播分镜脚本",
+    primaryAction: { kind: "route", to: "/aigc?view=talk-video", label: "打开口播创作" },
+    secondaryAction: {
+      kind: "prompt",
+      prompt: "帮我写一段 20 秒春装新款口播分镜脚本，突出面料垂坠和显瘦版型",
+      label: "立即生成脚本",
+    },
+  },
+  {
+    id: "ai-voice-live",
+    title: "实时语音助手",
+    category: "多模态交互",
+    tagline: "自然语音实时对话、查数与任务调度",
+    summary:
+      "解放双手直接开口沟通，小序实时听懂你的业务指令，边对话边调取经营数据、记录日程或安排 AI 员工开工。",
+    highlights: [
+      "支持低延迟全双工语音对话与随时自然打断",
+      "口述灵感即刻转为待办、日程或执行群任务",
+      "完整保留上下文，随时切入图文会话继续深聊",
+    ],
+    promptExample: "打开小序对话，直接告诉我今天最紧急的 3 项待办",
+    primaryAction: { kind: "stage", stage: "chat", label: "进入小序对话" },
+    secondaryAction: {
+      kind: "prompt",
+      prompt: "帮我盘点今天最重要的 3 项待办事项并排好优先级",
+      label: "马上开始对话",
+    },
+  },
 ];
 
-/** 随机抽样并分配错落不重叠的漂浮槽位。 */
+/** 在安全可视区域内随机采样互不重叠的卡片坐标，确保每批排列独一无二。 */
+function sampleRandomSlots(
+  count: number,
+  rng: () => number,
+): Array<{ xPct: number; yPct: number }> {
+  const placed: Array<{ xPct: number; yPct: number }> = [];
+  const minDx = 21;
+  const minDy = 15;
+
+  const isValid = (x: number, y: number) => {
+    // 避开顶部中央「想聊什么？」与打字机欢迎语区域
+    if (y < 29) return false;
+    return placed.every(
+      (pt) => Math.abs(pt.xPct - x) >= minDx || Math.abs(pt.yPct - y) >= minDy,
+    );
+  };
+
+  for (let i = 0; i < count; i++) {
+    let found: { xPct: number; yPct: number } | null = null;
+    for (let attempt = 0; attempt < 160; attempt++) {
+      const x = 14 + rng() * 72;
+      const y = 30 + rng() * 44;
+      if (isValid(x, y)) {
+        found = { xPct: Number(x.toFixed(2)), yPct: Number(y.toFixed(2)) };
+        break;
+      }
+    }
+    if (!found) {
+      const candidate =
+        FALLBACK_SLOTS.find((slot) => isValid(slot.xPct, slot.yPct)) ||
+        FALLBACK_SLOTS[i % FALLBACK_SLOTS.length];
+      found = {
+        xPct: Number((candidate.xPct + (rng() * 2 - 1) * 2).toFixed(2)),
+        yPct: Number((candidate.yPct + (rng() * 2 - 1) * 1.5).toFixed(2)),
+      };
+    }
+    placed.push(found);
+  }
+  return placed;
+}
+
+/**
+ * 随机抽样一批 AI 代表性功能并生成全新随机防重叠排列。
+ * 传入 `previousIds` 时优先轮换上一批未展示的能力，确保批次切换总有新鲜感。
+ */
 export function pickWelcomeShowcase(
   pool: ReadonlyArray<WelcomeFeatureItem> = WELCOME_FEATURE_POOL,
   count = 6,
   rng: () => number = Math.random,
+  previousIds: ReadonlyArray<string> = [],
 ): PlacedWelcomeFeature[] {
-  const safeCount = Math.min(count, pool.length, BASE_SLOTS.length);
+  const safeCount = Math.min(count, pool.length);
   if (safeCount <= 0) return [];
 
   const shuffle = <T,>(items: T[]): T[] => {
@@ -237,37 +378,28 @@ export function pickWelcomeShowcase(
     return arr;
   };
 
-  // 确保优先展示的 4 项代表性能力大概率出现，同时每次进入都有自然随机变化。
-  const featured = shuffle(pool.filter((item) => item.featured));
-  const others = shuffle(pool.filter((item) => !item.featured));
-  const takeFeatured = Math.min(featured.length, Math.max(3, safeCount - 2));
-  const chosen = shuffle([
-    ...featured.slice(0, takeFeatured),
-    ...others.slice(0, safeCount - takeFeatured),
-  ]).slice(0, safeCount);
+  const prevSet = new Set(previousIds);
+  const freshPool = shuffle(pool.filter((item) => !prevSet.has(item.id)));
+  const repeatPool = shuffle(pool.filter((item) => prevSet.has(item.id)));
 
-  const chosenSlots = shuffle([...BASE_SLOTS]).slice(0, safeCount);
+  // 优先展示上一批未出现的能力，不足部分从余下池中随机补齐。
+  const chosen = shuffle([...freshPool, ...repeatPool].slice(0, safeCount));
+  const randomSlots = sampleRandomSlots(safeCount, rng);
 
   return chosen.map((feature, index) => {
-    const base = chosenSlots[index];
-    const xPct = Number(
-      (base.xPct + (rng() * 2 - 1) * base.jitterX).toFixed(2),
-    );
-    const yPct = Number(
-      (base.yPct + (rng() * 2 - 1) * base.jitterY).toFixed(2),
-    );
-    const dirX = index % 2 === 0 ? 1 : -1;
-    const dirY = index % 3 === 0 ? -1 : 1;
+    const base = randomSlots[index];
+    const dirX = rng() > 0.5 ? 1 : -1;
+    const dirY = rng() > 0.5 ? 1 : -1;
     return {
       feature,
       slot: {
-        xPct: Math.max(12, Math.min(88, xPct)),
-        yPct: Math.max(18, Math.min(76, yPct)),
-        floatDurationSec: Number((7.8 + rng() * 3.8).toFixed(2)),
-        floatDelaySec: Number((-rng() * 6).toFixed(2)),
-        floatAmpX: Number((dirX * (5 + rng() * 5)).toFixed(1)),
-        floatAmpY: Number((dirY * (6 + rng() * 5)).toFixed(1)),
-        decodeDelayMs: 140 + index * 210,
+        xPct: Math.max(12, Math.min(88, base.xPct)),
+        yPct: Math.max(18, Math.min(76, base.yPct)),
+        floatDurationSec: Number((4.8 + rng() * 2.6).toFixed(2)),
+        floatDelaySec: Number((-rng() * 4).toFixed(2)),
+        floatAmpX: Number((dirX * (9 + rng() * 6)).toFixed(1)),
+        floatAmpY: Number((dirY * (10 + rng() * 7)).toFixed(1)),
+        decodeDelayMs: 110 + index * 210,
       },
     };
   });

@@ -57,7 +57,6 @@ import {
   MenuUnfoldOutlined,
   ArrowLeftOutlined,
   HomeOutlined,
-  ReadOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import { api, queryClient, setCsrf } from "./api";
@@ -403,19 +402,6 @@ function Workspace({ user }: { user: Row }) {
               ...menu,
             ]}
           />
-          <div className="sidebar-footer">
-            <Link
-              to={manualHref(location.pathname)}
-              className="sidebar-help"
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="使用手册"
-              title="打开当前模块使用手册，保留当前页面"
-            >
-              <ReadOutlined aria-hidden="true" />
-              <span className="sidebar-help-label">使用手册</span>
-            </Link>
-          </div>
         </Layout.Sider>
         <Layout>
           <Layout.Header className="topbar">
@@ -479,6 +465,7 @@ function Workspace({ user }: { user: Row }) {
               <AccountMenu
                 user={user}
                 avatarOnly={personalWorkspace}
+                manualTo={manualHref(location.pathname)}
                 onLogout={handleLogout}
               />
             </Space>

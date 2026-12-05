@@ -3,7 +3,6 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -15,18 +14,24 @@ import {
   AudioOutlined,
   CameraOutlined,
   CloseOutlined,
+  CompassOutlined,
+  FileTextOutlined,
+  GlobalOutlined,
   LineChartOutlined,
   PictureOutlined,
   RadarChartOutlined,
+  SoundOutlined,
   TeamOutlined,
   VideoCameraOutlined,
 } from "@ant-design/icons";
 import { Button } from "antd";
 import { useNavigate } from "react-router-dom";
 import { AssistantHubContext } from "./assistant-hub-context";
+import { useUser } from "./shared";
 import {
   WELCOME_FEATURE_POOL,
   buildDecodeFrame,
+  buildWelcomeHeadlines,
   pickWelcomeShowcase,
   type PlacedWelcomeFeature,
   type WelcomeFeatureAction,
@@ -42,27 +47,24 @@ const FEATURE_ICONS: Record<string, ReactNode> = {
   "knowledge-sphere": <ApartmentOutlined />,
   "ai-analytics": <LineChartOutlined />,
   "competitor-decode": <RadarChartOutlined />,
+  "ai-browser-pilot": <GlobalOutlined />,
+  "ai-style-select": <CompassOutlined />,
+  "ai-talk-script": <FileTextOutlined />,
+  "ai-voice-live": <SoundOutlined />,
 };
 
-const MAGNET_RADIUS = 152;
-const MAGNET_MAX_SHIFT = 14;
-const BTN_MAGNET_MAX_SHIFT = 5;
-
-function prefersReducedMotion() {
-  return (
-    typeof window !== "undefined" &&
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
-}
+const MAGNET_RADIUS = 200;
+const MAGNET_MAX_SHIFT = 22;
+const BTN_MAGNET_MAX_SHIFT = 7;
 
 /** 标题机器码快速滚动 → 逐字打字机翻译为可读文字 + 待输入光标闪烁。 */
 function MachineDecodeTitle({
   text,
   delayMs = 0,
-  scrambleDurationMs = 420,
-  charIntervalMs = 92,
+  scrambleDurationMs = 520,
+  charIntervalMs = 105,
   seed = 7,
+  replayKey = 0,
   className = "",
 }: {
   text: string;
@@ -70,20 +72,17 @@ function MachineDecodeTitle({
   scrambleDurationMs?: number;
   charIntervalMs?: number;
   seed?: number;
+  replayKey?: number;
   className?: string;
 }) {
-  const reduced = prefersReducedMotion();
-  const [frame, setFrame] = useState(() =>
-    reduced
-      ? { decodedText: text, scrambleText: "", done: true }
-      : { decodedText: "", scrambleText: "", done: false },
-  );
+  const [frame, setFrame] = useState({
+    decodedText: "",
+    scrambleText: "",
+    done: false,
+  });
 
   useEffect(() => {
-    if (reduced) {
-      setFrame({ decodedText: text, scrambleText: "", done: true });
-      return;
-    }
+    setFrame({ decodedText: "", scrambleText: "", done: false });
     let rafId = 0;
     let lastPaint = 0;
     const startAt = performance.now() + delayMs;
@@ -99,7 +98,7 @@ function MachineDecodeTitle({
         const next = buildDecodeFrame(text, elapsed, {
           scrambleDurationMs,
           charIntervalMs,
-          seed,
+          seed: seed + replayKey * 5,
         });
         setFrame((prev) =>
           prev.decodedText === next.decodedText &&
@@ -115,7 +114,7 @@ function MachineDecodeTitle({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [text, delayMs, scrambleDurationMs, charIntervalMs, seed, reduced]);
+  }, [text, delayMs, scrambleDurationMs, charIntervalMs, seed, replayKey]);
 
   return (
     <span className={`welcome-decode-title ${className}`.trim()} aria-label={text}>
@@ -151,7 +150,7 @@ function MagneticButton({
       ref={wrapRef}
       className={`welcome-magnetic-wrap ${className}`.trim()}
       onPointerMove={(event) => {
-        if (event.pointerType === "touch" || prefersReducedMotion()) return;
+        if (event.pointerType === "touch") return;
         const el = wrapRef.current;
         if (!el) return;
         const rect = el.getBoundingClientRect();
@@ -185,23 +184,63 @@ type ExpandedCardState = {
 /** 待命欢迎页：随机漂浮 AI 能力星场、鼠标磁吸吸附与原位 FLIP 展开/收回详情面板。 */
 export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) {
   const navigate = useNavigate();
+  const user = useUser();
   const hub = useContext(AssistantHubContext);
   const stageRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const detailRef = useRef<HTMLElement>(null);
   const closeTimerRef = useRef<number | undefined>(undefined);
+  const batchSwapTimerRef = useRef<number | undefined>(undefined);
   const magnetRafRef = useRef<number>(0);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  const anyMagnetActiveRef = useRef(false);
 
-  // 每次进入待命欢迎页随机抽取 6 项代表性 AI 功能。
-  const items = useMemo(
-    () => pickWelcomeShowcase(WELCOME_FEATURE_POOL, 6),
-    [],
+  const headlines = buildWelcomeHeadlines(user?.displayName || user?.username);
+  const [headlineIndex, setHeadlineIndex] = useState(0);
+
+  // 每次进入待命欢迎页随机抽取 6 项代表性 AI 功能，并定时自动随机轮换批次与排列位置。
+  const [batchSeq, setBatchSeq] = useState(0);
+  const [batchLeaving, setBatchLeaving] = useState(false);
+  const [items, setItems] = useState<PlacedWelcomeFeature[]>(() =>
+    pickWelcomeShowcase(WELCOME_FEATURE_POOL, 6),
   );
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
 
   const [expanded, setExpanded] = useState<ExpandedCardState | null>(null);
 
+  // 顶部欢迎语定时切换，配合机器码打字机逐字解码轮播。
+  useEffect(() => {
+    if (hidden || expanded) return;
+    const timer = window.setInterval(() => {
+      setHeadlineIndex((prev) => (prev + 1) % headlines.length);
+    }, 6800);
+    return () => window.clearInterval(timer);
+  }, [hidden, expanded, headlines.length]);
+
+  // 定时自动随机切换下一批卡片（若用户正靠近某张卡交互或已展开详情，则顺延不打断）。
+  useEffect(() => {
+    if (hidden || expanded) return;
+    const interval = window.setInterval(() => {
+      if (anyMagnetActiveRef.current) return;
+      setBatchLeaving(true);
+      window.clearTimeout(batchSwapTimerRef.current);
+      batchSwapTimerRef.current = window.setTimeout(() => {
+        const prevIds = itemsRef.current.map((entry) => entry.feature.id);
+        setItems(pickWelcomeShowcase(WELCOME_FEATURE_POOL, 6, Math.random, prevIds));
+        setBatchSeq((seq) => seq + 1);
+        setBatchLeaving(false);
+      }, 420);
+    }, 10500);
+    return () => {
+      window.clearInterval(interval);
+      window.clearTimeout(batchSwapTimerRef.current);
+      setBatchLeaving(false);
+    };
+  }, [hidden, expanded]);
+
   const resetAllMagnets = useCallback(() => {
+    anyMagnetActiveRef.current = false;
     for (const el of cardRefs.current.values()) {
       el.style.setProperty("--mag-x", "0px");
       el.style.setProperty("--mag-y", "0px");
@@ -213,10 +252,11 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
   const updateMagnets = useCallback(() => {
     magnetRafRef.current = 0;
     const pointer = pointerRef.current;
-    if (!pointer || expanded || hidden || prefersReducedMotion()) {
+    if (!pointer || expanded || hidden) {
       resetAllMagnets();
       return;
     }
+    let attracted = false;
     for (const el of cardRefs.current.values()) {
       const rect = el.getBoundingClientRect();
       if (!rect.width || !rect.height) continue;
@@ -226,14 +266,15 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
       const dy = pointer.y - cy;
       const dist = Math.hypot(dx, dy);
       if (dist < MAGNET_RADIUS) {
-        const strength = Math.pow(1 - dist / MAGNET_RADIUS, 1.35);
+        attracted = true;
+        const strength = Math.pow(1 - dist / MAGNET_RADIUS, 1.2);
         const tx = Math.max(
           -MAGNET_MAX_SHIFT,
-          Math.min(MAGNET_MAX_SHIFT, dx * strength * 0.28),
+          Math.min(MAGNET_MAX_SHIFT, dx * strength * 0.42),
         );
         const ty = Math.max(
           -MAGNET_MAX_SHIFT,
-          Math.min(MAGNET_MAX_SHIFT, dy * strength * 0.28),
+          Math.min(MAGNET_MAX_SHIFT, dy * strength * 0.42),
         );
         el.style.setProperty("--mag-x", `${tx.toFixed(1)}px`);
         el.style.setProperty("--mag-y", `${ty.toFixed(1)}px`);
@@ -244,11 +285,12 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
         el.removeAttribute("data-magnet");
       }
     }
+    anyMagnetActiveRef.current = attracted;
   }, [expanded, hidden, resetAllMagnets]);
 
-  // 在待命舞台开启时监听全局指针位置，确保鼠标靠近小卡片周围 152px 感应场即触发主动磁吸。
+  // 在待命舞台开启时监听全局指针位置，确保鼠标靠近小卡片周围 200px 感应场即触发主动磁吸。
   useEffect(() => {
-    if (expanded || hidden || prefersReducedMotion()) {
+    if (expanded || hidden) {
       pointerRef.current = null;
       if (magnetRafRef.current) {
         window.cancelAnimationFrame(magnetRafRef.current);
@@ -324,7 +366,7 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
   useLayoutEffect(() => {
     if (!expanded || expanded.closing) return;
     const cardEl = detailRef.current;
-    if (!cardEl || prefersReducedMotion()) return;
+    if (!cardEl) return;
     const initialTransform = computeFlipTransform(cardEl, expanded.originRect);
     if (!initialTransform) return;
 
@@ -335,7 +377,7 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
 
     const raf = window.requestAnimationFrame(() => {
       cardEl.style.transition =
-        "transform 340ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease";
+        "transform 360ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease";
       cardEl.style.transform = "translate3d(0, 0, 0) scale(1)";
       cardEl.style.opacity = "1";
     });
@@ -349,7 +391,7 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
     const originNode = cardRefs.current.get(expanded.item.feature.id);
     const liveOriginRect = originNode?.getBoundingClientRect() || expanded.originRect;
 
-    if (!cardEl || prefersReducedMotion()) {
+    if (!cardEl) {
       setExpanded(null);
       return;
     }
@@ -419,6 +461,18 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
       className={`welcome-cards-stage${expanded ? " has-expanded" : ""}`}
       aria-label="站点 AI 代表性功能引导"
     >
+      <div className="welcome-hero-banner" aria-live="polite">
+        <h2 className="welcome-hero-headline">
+          <MachineDecodeTitle
+            key={headlineIndex}
+            text={headlines[headlineIndex] || headlines[0]}
+            delayMs={60}
+            scrambleDurationMs={360}
+            charIntervalMs={62}
+            seed={headlineIndex + 13}
+          />
+        </h2>
+      </div>
       {items.map((item, idx) => {
         const isOriginExpanded = expanded?.item.feature.id === item.feature.id;
         const { feature, slot } = item;
@@ -429,12 +483,13 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
           "--float-delay": `${slot.floatDelaySec}s`,
           "--float-x": `${slot.floatAmpX}px`,
           "--float-y": `${slot.floatAmpY}px`,
+          "--enter-delay": `${idx * 75}ms`,
         } as CSSProperties;
 
         return (
           <div
-            key={feature.id}
-            className={`welcome-card-anchor${isOriginExpanded ? " is-origin-hidden" : ""}`}
+            key={`${batchSeq}-${feature.id}`}
+            className={`welcome-card-anchor${isOriginExpanded ? " is-origin-hidden" : ""}${batchLeaving ? " is-batch-leaving" : " is-batch-entering"}`}
             style={slotStyle}
             data-world-ui
           >
@@ -462,7 +517,8 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
                     <MachineDecodeTitle
                       text={feature.title}
                       delayMs={slot.decodeDelayMs}
-                      seed={idx + 3}
+                      replayKey={batchSeq}
+                      seed={idx + 3 + batchSeq * 11}
                     />
                   </span>
                   <span className="welcome-card-tagline">{feature.tagline}</span>
