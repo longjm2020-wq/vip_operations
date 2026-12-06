@@ -413,7 +413,7 @@
   padding: 0;
 }
 .workspace-tool-panels[data-tool="employees"] .employee-panel-surface {
-  padding-bottom: 12px;
+  padding-bottom: 0;
 }
 .workspace-tool-panels[data-tool="desktop"] > *,
 .workspace-tool-panels[data-tool="tasks"] > *,

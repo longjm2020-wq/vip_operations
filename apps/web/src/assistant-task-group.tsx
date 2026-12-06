@@ -1169,10 +1169,8 @@ export function TaskGroupRoomView({
             <span>{task.stage || "成员正在群内协作执行…"}</span>
           </div>
         )}
-      </div>
 
-      {task.inputRequestId ? (
-        usesUnifiedWorkbenchComposer ? (
+        {task.inputRequestId && usesUnifiedWorkbenchComposer && (
           <div className="task-group-followup-bar">
             <span>当前任务等待你补充说明或素材，可在中栏输入框直接提交</span>
             <Button
@@ -1193,7 +1191,10 @@ export function TaskGroupRoomView({
               在中栏补充资料
             </Button>
           </div>
-        ) : (
+        )}
+      </div>
+
+      {task.inputRequestId && !usesUnifiedWorkbenchComposer ? (
         <div className="task-group-reply-box">
           <Input.TextArea
             aria-label="群内补充资料"
@@ -1234,7 +1235,6 @@ export function TaskGroupRoomView({
           />
           {replyError && <Alert type="error" title={replyError} />}
         </div>
-        )
       ) : null}
     </div>
   );

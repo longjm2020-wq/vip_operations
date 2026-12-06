@@ -1055,6 +1055,10 @@
   width: min(760px, calc(100% - 40px));
   margin: 0 auto 10px;
 }
+.task-group-feed > .task-group-followup-bar {
+  width: 100%;
+  margin: 4px 0 0;
+}
 .task-group-bubble-row {
   display: flex;
   align-items: flex-start;
@@ -1673,6 +1677,7 @@
 
 /* AI 员工右侧主工作区：与左栏顶栏 46px 严格水平拉通 + 居中主舞台 + 底部非遮挡输入舱 */
 .employee-stage-main {
+  position: relative;
   flex: 1 1 0;
   min-width: 0;
   height: 100%;
@@ -1715,6 +1720,14 @@
   box-sizing: border-box;
   padding: 14px max(24px, calc((100% - 872px) / 2)) 12px;
 }
+.employee-stage-main:has(> .employee-stage-composer-slot)
+  > .employee-panel-surface:not(.is-wide-surface)
+  .employee-chat-history {
+  padding-bottom: 224px;
+}
+.employee-stage-main:has(> .employee-stage-composer-slot) .task-group-feed {
+  padding-bottom: 200px;
+}
 .employee-stage-main > .employee-panel-surface:not(.is-wide-surface) .employee-list-navigation {
   width: 100%;
   box-sizing: border-box;
@@ -1740,6 +1753,12 @@
   .employee-stage-main > .employee-panel-surface:not(.is-wide-surface) .employee-editor,
   .employee-stage-main > .employee-panel-surface:not(.is-wide-surface) .employee-list-navigation {
     padding-inline: 14px;
+  }
+  .employee-stage-main:has(> .employee-stage-composer-slot)
+    > .employee-panel-surface:not(.is-wide-surface)
+    .employee-chat-history {
+    padding-inline: 14px;
+    padding-bottom: 204px;
   }
   .employee-stage-main > .employee-panel-surface:not(.is-wide-surface) > .ant-alert {
     width: calc(100% - 28px);
