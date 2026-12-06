@@ -12,6 +12,7 @@ import {
   employeeMemberId,
   employeeProfileSchema,
   employeeSaveSchema,
+  employeeTaskContinueSchema,
   employeeTaskCreateSchema,
   employeeTaskSupplementSchema,
   maxEmployees,
@@ -1184,5 +1185,180 @@ export async function controlEmployeeTask(
       "任务已结束或需要核对，不能直接重放；请核对已有结果后另行交办",
       409,
     );
+  return readEmployeeTask(c, id);
+}
+
+/**
+ * 断点继续推进（支持无附加资料一键续跑，或附带补充要求与素材续跑）：
+ * 保留所有已通过独立验收的 DONE 步骤与 ACCEPTED 产物，仅将未完成步骤重置为 PENDING 重新入队执行。
+ */
+export async function continueEmployeeTask(
+  c: Context,
+  id: string,
+  input: unknown,
+): Promise<EmployeeTask> {
+  requireAssistant(c);
+  parse(uuid, id);
+  const body = parse(employeeTaskContinueSchema, input ?? {});
+  await db.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(
+      "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+      "assistant-employees:" + c.actor.id,
+    );
+    const run = await one(
+      tx,
+      `SELECT r.input,r.state,r.status,t.employee_ids,t.paused,t.model_calls,t.max_model_calls
+       FROM public.personal_assistant_team_runs r
+       JOIN public.personal_assistant_employee_tasks t ON t.run_id=r.id AND t.user_id=r.user_id
+       WHERE r.id=$1::uuid AND r.user_id=$2::bigint FOR UPDATE OF r,t`,
+      id,
+      c.actor.id,
+    );
+    if (!run) fail("NOT_FOUND", "员工任务不存在", 404);
+    if (["QUEUED", "PLANNING", "RUNNING", "REVIEWING"].includes(run.status)) {
+      if (run.paused) {
+        await tx.$executeRawUnsafe(
+          "UPDATE public.personal_assistant_employee_tasks SET paused=false WHERE run_id=$1::uuid AND user_id=$2::bigint",
+          id,
+          c.actor.id,
+        );
+      }
+      return;
+    }
+    if (run.status === "DONE") {
+      fail("EMPLOYEE_TASK_DONE", "该任务全部步骤已完成并通过验收，无需继续推进", 409);
+    }
+
+    const pendingMediaJob = await one(
+      tx,
+      "SELECT id FROM public.personal_assistant_jobs WHERE request_id=$1::uuid AND user_id=$2::bigint AND status IN ('QUEUED','RUNNING') LIMIT 1",
+      id,
+      c.actor.id,
+    );
+    if (pendingMediaJob) {
+      fail(
+        "EMPLOYEE_JOB_RUNNING",
+        "当前仍有后台文件生成子任务正在处理中，请稍候刷新查看结果后再决定是否继续推进",
+        409,
+      );
+    }
+
+    const archived = await one(
+      tx,
+      "SELECT id FROM public.personal_assistant_employees WHERE user_id=$1::bigint AND id=ANY($2::uuid[]) AND archived LIMIT 1",
+      c.actor.id,
+      run.employee_ids,
+    );
+    if (archived) {
+      fail("EMPLOYEE_ARCHIVED", "参与任务的员工已归档，请先恢复员工", 409);
+    }
+    await requireQueueSpace(tx, c.actor.id);
+
+    const originalIds: string[] = Array.isArray(run.input?.attachmentIds)
+      ? run.input.attachmentIds
+      : [];
+    const attachmentIds = [...new Set([...originalIds, ...body.attachmentIds])];
+    if (attachmentIds.length > 6) {
+      fail("EMPLOYEE_FILES_LIMIT", "原任务与新增素材合计最多六份", 400);
+    }
+    if (attachmentIds.length > 0) {
+      const files = await rows(
+        tx,
+        "SELECT id FROM public.personal_assistant_files WHERE user_id=$1::bigint AND id=ANY($2::uuid[])",
+        c.actor.id,
+        attachmentIds,
+      );
+      if (files.length !== attachmentIds.length) {
+        fail("FILE_NOT_FOUND", "附件不存在或不属于当前账号", 404);
+      }
+    }
+
+    const goal = body.text
+      ? `${String(run.input.goal || "")}\n\n推进补充说明：${body.text}`
+      : String(run.input.goal || "");
+    if (goal.length > 8000) {
+      fail(
+        "EMPLOYEE_GOAL_LIMIT",
+        "原任务与补充说明合计最多8000字，请缩短补充说明",
+        400,
+      );
+    }
+
+    // 清理未验收通过的残余草稿产物，确保未完成步骤重跑 attempt=1 时写入全新产物，同时完整保留 ACCEPTED 成果
+    await tx.$executeRawUnsafe(
+      "DELETE FROM public.personal_assistant_team_artifacts WHERE run_id=$1::uuid AND user_id=$2::bigint AND status<>'ACCEPTED'",
+      id,
+      c.actor.id,
+    );
+
+    const steps: TeamStep[] = Array.isArray(run.state?.steps)
+      ? run.state.steps
+      : [];
+    const hasCheckpointSteps = steps.length > 0 && Boolean(run.state?.brief);
+    const prevMessages = Array.isArray(run.state?.groupMessages)
+      ? run.state.groupMessages
+      : [];
+    const replyMsg = {
+      id: randomUUID(),
+      at: new Date().toISOString(),
+      kind: "user_reply",
+      senderRole: "user",
+      senderName: "你",
+      text: body.text
+        ? body.text
+        : body.attachmentIds.length
+          ? `补充了 ${body.attachmentIds.length} 份素材并继续推进未完成步骤`
+          : "继续推进未完成步骤（保留已完成成果断点续跑）",
+      ...(body.attachmentIds.length ? { fileIds: body.attachmentIds } : {}),
+    };
+
+    const nextState = {
+      ...run.state,
+      inputRequestId: undefined,
+      phase: hasCheckpointSteps ? "execute" : "plan",
+      employeePaused: hasCheckpointSteps,
+      groupMessages: [...prevMessages, replyMsg].slice(-120),
+      steps: steps.map((s) =>
+        s.status === "DONE"
+          ? s
+          : {
+              ...s,
+              status: "PENDING",
+              needsInput: undefined,
+              error: undefined,
+              review: undefined,
+              attempts: 0,
+              jobIds: [],
+              artifactIds: [],
+            },
+      ),
+    };
+
+    const nextMaxCalls = Math.max(
+      Number(run.max_model_calls || 40),
+      Number(run.model_calls || 0) + 32,
+    );
+
+    await tx.$executeRawUnsafe(
+      `UPDATE public.personal_assistant_team_runs
+       SET input=$3::jsonb, state=$4::jsonb, status='QUEUED', stage='已恢复排队，继续推进未完成步骤',
+           summary='', error_note='', lease_id=NULL, heartbeat_at=NULL, updated_at=now()
+       WHERE id=$1::uuid AND user_id=$2::bigint`,
+      id,
+      c.actor.id,
+      JSON.stringify({
+        ...run.input,
+        goal,
+        attachmentIds,
+      }),
+      JSON.stringify(nextState),
+    );
+    await tx.$executeRawUnsafe(
+      "UPDATE public.personal_assistant_employee_tasks SET paused=false, max_model_calls=$3 WHERE run_id=$1::uuid AND user_id=$2::bigint",
+      id,
+      c.actor.id,
+      nextMaxCalls,
+    );
+  });
   return readEmployeeTask(c, id);
 }

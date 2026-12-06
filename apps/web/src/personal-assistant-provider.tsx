@@ -1646,16 +1646,28 @@ export function PersonalAssistantProvider({
       let escalatedToGroup = false;
       try {
         if (supplementInfo) {
-          await api(
-            `/my-workspace/assistant/employees/tasks/${supplementInfo.taskId}/supplement`,
-            "POST",
-            {
-              requestId: supplementInfo.requestId,
-              text: goalText,
-              attachmentIds,
-            },
-            requestId,
-          );
+          if (supplementInfo.requestId) {
+            await api(
+              `/my-workspace/assistant/employees/tasks/${supplementInfo.taskId}/supplement`,
+              "POST",
+              {
+                requestId: supplementInfo.requestId,
+                text: goalText,
+                attachmentIds,
+              },
+              requestId,
+            );
+          } else {
+            await api(
+              `/my-workspace/assistant/employees/tasks/${supplementInfo.taskId}/continue`,
+              "POST",
+              {
+                text: goalText,
+                attachmentIds,
+              },
+              requestId,
+            );
+          }
         } else {
           const targetEmp =
             effectiveEmployeeTarget.mode === "employee"
@@ -1764,7 +1776,12 @@ export function PersonalAssistantProvider({
           }),
           queryClient.invalidateQueries({ queryKey: ["employee-task"] }),
         ]);
-        if (supplementInfo) message.success("已提交补充资料并继续执行");
+        if (supplementInfo)
+          message.success(
+            supplementInfo.requestId
+              ? "已提交补充资料并继续执行"
+              : "已保留已完成成果，从断点继续推进",
+          );
         else if (recruitedTaskEmployeeNames.length > 0)
           message.success(
             `已自动新建「${recruitedTaskEmployeeNames.join("、")}」并组建执行群开工`,
@@ -2698,7 +2715,7 @@ export function PersonalAssistantProvider({
   const replyBanner =
     docked && draftOverride?.mode === "employee" && draftOverride.replyTo
       ? {
-          title: `补充原任务 · ${draftOverride.replyTo.title}`,
+          title: `${draftOverride.replyTo.requestId ? "补充原任务" : "断点继续推进"} · ${draftOverride.replyTo.title}`,
           cancel: () =>
             setDraftOverride({
               mode: "employee",
@@ -2708,17 +2725,21 @@ export function PersonalAssistantProvider({
         }
       : docked && draftOverride?.mode === "group-reply"
         ? {
-            title: `群内补充资料 · ${draftOverride.title}`,
+            title: `${draftOverride.requestId ? "群内补充资料" : "断点继续推进本群"} · ${draftOverride.title}`,
             cancel: () => setDraftOverride({ mode: "employees" }),
           }
         : undefined;
   const composerPlaceholder =
     docked && draftOverride?.mode === "employee"
       ? draftOverride.replyTo
-        ? "填写补充说明，或点击＋上传缺少的素材…"
+        ? draftOverride.replyTo.requestId
+          ? "填写补充说明，或点击＋上传缺少的素材…"
+          : "填写调整要求或上传参考素材，保留已完成成果继续推进…"
         : `给 ${draftOverride.employeeName} 下达任务`
       : docked && draftOverride?.mode === "group-reply"
-        ? "在群内补充说明或上传素材，小序将通知对应员工接力"
+        ? draftOverride.requestId
+          ? "在群内补充说明或上传素材，小序将通知对应员工接力"
+          : "填写补充调整要求或上传素材，保留已完成成果继续推进本群…"
         : docked && draftOverride?.mode === "employees"
           ? "描述任务目标，小序将自动拉群安排 AI 员工协作"
           : desktopOnlyPrompt

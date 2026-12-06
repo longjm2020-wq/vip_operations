@@ -104,7 +104,7 @@ export type AssistantHubState = {
       mode: "auto" | "employee" | "employees" | "group-reply";
       employeeId?: string;
       employeeName?: string;
-      replyTo?: { taskId: string; requestId: string; title: string };
+      replyTo?: { taskId: string; requestId?: string; title: string };
       text?: string;
       attachments?: AgentFile[];
       focus?: boolean;

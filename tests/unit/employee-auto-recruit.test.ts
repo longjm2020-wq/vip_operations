@@ -104,6 +104,7 @@ vi.mock(
 );
 
 import {
+  continueEmployeeTask,
   createEmployeeTask,
   listEmployees,
   readEmployeeTask,
@@ -297,7 +298,7 @@ describe("小序缺岗自动新建相关职能 AI 员工", () => {
     expect(writerEmp).toBeDefined();
     expect(directorEmp).toBeDefined();
     expect(writerEmp?.kind).toBe("writing");
-    expect(directorEmp?.kind).toBe("custom");
+    expect(directorEmp?.kind).toBe("writing");
 
     // 校验自动关联了对口公司知识库笔记
     const writerNotes = await f.db!.query<{ note_id: string }>(
@@ -462,5 +463,132 @@ describe("小序缺岗自动新建相关职能 AI 员工", () => {
     const allEmps = await listEmployees(ctx);
     expect(allEmps.employees.some((e) => e.name === "非遗策展师")).toBe(true);
     expect(reviewer.id).toBeTruthy();
+  });
+
+  it("步骤超时中断时记录 step_interrupted 明确提示无需额外资料，并支持 continueEmployeeTask 保留已通过成果一键断点续跑", async () => {
+    const task = await createEmployeeTask(ctx, {
+      id: randomUUID(),
+      goal: "编写制作一部现代打工人穿越明朝的短剧",
+      employeeIds: [],
+      attachmentIds: [],
+    });
+
+    const writerSnap = task.profiles.find((p) => p.profile.name === "编剧")!;
+    const directorSnap = task.profiles.find((p) => p.profile.name === "导演")!;
+
+    const lease1 = randomUUID();
+    await f.db!.query(
+      "UPDATE personal_assistant_team_runs SET status='PLANNING', lease_id=$2::uuid WHERE id=$1::uuid",
+      [task.id, lease1],
+    );
+    const runRow1 = (
+      await f.db!.query<Row>(
+        "SELECT * FROM personal_assistant_team_runs WHERE id=$1::uuid",
+        [task.id],
+      )
+    ).rows[0];
+
+    let phase1Call = 0;
+    f.fetch.mockImplementation(async () => {
+      phase1Call += 1;
+      if (phase1Call === 1) {
+        return jsonResponse({
+          summary: "先由编剧写剧本，再由导演拆解分镜",
+          newEmployees: [],
+          steps: [
+            {
+              id: "step_1",
+              title: "创作穿越明朝短剧剧本",
+              memberId: employeeMemberId(writerSnap.id),
+              instruction: "编写完整短剧第1集剧本",
+              dependencies: [],
+              difficulty: "standard",
+              deliverable: "text",
+              acceptance: ["包含人物与第1集台词"],
+            },
+            {
+              id: "step_2",
+              title: "制定导演视听规范与分镜脚本",
+              memberId: employeeMemberId(directorSnap.id),
+              instruction: "基于剧本拆解分镜",
+              dependencies: ["step_1"],
+              difficulty: "complex",
+              deliverable: "text",
+              acceptance: ["包含镜号与运镜"],
+            },
+          ],
+        });
+      }
+      if (phase1Call === 2) {
+        return jsonResponse({
+          status: "completed",
+          content: "第1集完整剧本：现代产品经理林远睁眼醒在洪武年间应天府街头。",
+        });
+      }
+      if (phase1Call === 3) {
+        return jsonResponse({
+          accepted: true,
+          review: "剧本冲突清晰，验收通过。",
+        });
+      }
+      // 第 4、5 次调用（含 1 次自动超时降级重试）均模拟 TimeoutError
+      const timeoutErr = new Error("The operation was aborted due to timeout");
+      timeoutErr.name = "TimeoutError";
+      throw timeoutErr;
+    });
+
+    await runTeamExecution(ctx, runRow1, lease1, new AbortController().signal);
+
+    const interrupted = await readEmployeeTask(ctx, task.id);
+    expect(interrupted.status).toBe("NEEDS_USER");
+    expect(interrupted.inputRequestId).toBeUndefined();
+    expect(interrupted.steps[0].status).toBe("DONE");
+    expect(interrupted.steps[1].status).toBe("NEEDS_USER");
+    // 验证触发了 1 次免费超时自愈重试（总请求 1 规划 + 1 编剧 + 1 验收 + 2 导演超时 = 5 次）
+    expect(phase1Call).toBe(5);
+    const lastMsg = interrupted.groupMessages?.at(-1);
+    expect(lastMsg?.kind).toBe("step_interrupted");
+    expect(lastMsg?.text).toContain("无需补充额外资料");
+    expect(lastMsg?.text).toContain("继续推进");
+
+    // 调用 continueEmployeeTask 一键断点续跑（不填任何资料，完整保留 step_1 已验收成果）
+    const continued = await continueEmployeeTask(ctx, task.id, {});
+    expect(continued.status).toBe("QUEUED");
+    expect(continued.steps[0].status).toBe("DONE");
+    expect(continued.steps[1].status).toBe("PENDING");
+
+    const lease2 = randomUUID();
+    await f.db!.query(
+      "UPDATE personal_assistant_team_runs SET status='RUNNING', lease_id=$2::uuid WHERE id=$1::uuid",
+      [task.id, lease2],
+    );
+    const runRow2 = (
+      await f.db!.query<Row>(
+        "SELECT * FROM personal_assistant_team_runs WHERE id=$1::uuid",
+        [task.id],
+      )
+    ).rows[0];
+
+    let phase2Call = 0;
+    f.fetch.mockReset().mockImplementation(async () => {
+      phase2Call += 1;
+      if (phase2Call === 1) {
+        return jsonResponse({
+          status: "completed",
+          content: "完整导演分镜总表：镜1 特写 2s 睁眼苏醒；镜2 全景 3s 应天府街市。",
+        });
+      }
+      return jsonResponse({
+        accepted: true,
+        review: "导演分镜表要素完整，验收通过。",
+      });
+    });
+
+    await runTeamExecution(ctx, runRow2, lease2, new AbortController().signal);
+
+    const doneTask = await readEmployeeTask(ctx, task.id);
+    expect(doneTask.status).toBe("DONE");
+    expect(phase2Call).toBe(2); // 仅跑了导演执行 + 导演验收，第 1 步编剧未重复重跑！
+    expect(doneTask.artifacts.filter((a) => a.status === "ACCEPTED")).toHaveLength(2);
   });
 });

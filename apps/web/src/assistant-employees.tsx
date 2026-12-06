@@ -770,6 +770,7 @@ function EmployeeEditor({
 function TaskCard({
   task: summary,
   control,
+  onContinue,
   reuse,
   onSupplement,
   onCopyRequest,
@@ -777,6 +778,7 @@ function TaskCard({
 }: {
   task: EmployeeTask;
   control: (id: string, action: "pause" | "resume" | "stop") => Promise<void>;
+  onContinue?: (id: string) => Promise<void>;
   reuse: (files: AgentFile[]) => void;
   onSupplement?: () => void;
   onCopyRequest?: () => void;
@@ -806,6 +808,15 @@ function TaskCard({
     setBusy(true);
     try {
       await control(task.id, action);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const runContinueCard = async () => {
+    if (!onContinue) return;
+    setBusy(true);
+    try {
+      await onContinue(task.id);
     } finally {
       setBusy(false);
     }
@@ -927,6 +938,18 @@ function TaskCard({
               补充这项任务
             </Button>
           )}
+          {(task.status === "NEEDS_USER" || task.status === "FAILED") &&
+            !summary.inputRequestId &&
+            onContinue && (
+              <Button
+                type="primary"
+                size="small"
+                loading={busy}
+                onClick={() => void runContinueCard()}
+              >
+                继续推进这项任务
+              </Button>
+            )}
           {task.status === "NEEDS_USER" &&
             !summary.inputRequestId &&
             onCopyRequest && (
@@ -1280,6 +1303,15 @@ export function AssistantEmployeesPanel({
     try {
       await api(`${root}/tasks/${id}/control`, "POST", { action });
       await refresh();
+    } catch (e) {
+      message.error((e as Error).message);
+    }
+  };
+  const continueTask = async (id: string) => {
+    try {
+      await api(`${root}/tasks/${id}/continue`, "POST", {});
+      await refresh();
+      message.success("已保留已完成成果，从断点继续推进");
     } catch (e) {
       message.error((e as Error).message);
     }
@@ -1722,6 +1754,7 @@ export function AssistantEmployeesPanel({
                       key={task.id}
                       task={task}
                       control={control}
+                      onContinue={!employee?.archived ? continueTask : undefined}
                       reuse={reuse}
                       onOpenGroup={
                         task.origin === "dispatch" ||

@@ -103,7 +103,7 @@ const ROLE_BLUEPRINTS: readonly RoleBlueprint[] = [
   {
     key: "director",
     name: "导演",
-    kind: "custom",
+    kind: "writing",
     color: "amber",
     triggerRe:
       /短剧|微短剧|连续剧|网剧|剧集|漫剧|穿越.{0,12}(?:剧|故事|短片)|微电影|剧情片|纪录片|电影级|TVC|导演|执导|镜头调度|视听语言|分镜执导/i,

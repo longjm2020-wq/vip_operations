@@ -157,6 +157,12 @@ export const employeeTaskSupplementSchema = z
     (v) => v.text.length > 0 || v.attachmentIds.length > 0,
     "请填写补充说明或上传素材",
   );
+export const employeeTaskContinueSchema = z
+  .object({
+    text: z.string().trim().max(8000).default(""),
+    attachmentIds: z.array(z.string().uuid()).max(6).default([]),
+  })
+  .strict();
 export const employeeTaskContextSchema = z
   .object({
     origin: z.enum(["direct", "dispatch"]),

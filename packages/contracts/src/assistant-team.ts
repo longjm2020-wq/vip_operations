@@ -468,6 +468,7 @@ export type TeamGroupMessageKind =
   | "step_assigned"
   | "step_progress"
   | "step_delivered"
+  | "step_interrupted"
   | "review_passed"
   | "review_rejected"
   | "needs_input"

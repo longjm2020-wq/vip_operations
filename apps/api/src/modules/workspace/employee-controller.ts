@@ -26,6 +26,7 @@ import {
   readEmployeeTask,
   controlEmployeeTask,
   supplementEmployeeTask,
+  continueEmployeeTask,
 } from "./assistant-employees.js";
 
 @Controller("api/v1/my-workspace/assistant/employees")
@@ -90,6 +91,14 @@ export class AssistantEmployeeController {
     @Body() body: unknown,
   ) {
     return supplementEmployeeTask(context(request), id, body);
+  }
+  @Post("tasks/:id/continue")
+  continueTask(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return continueEmployeeTask(context(request), id, body);
   }
   @Public()
   @Get("video-ref/:fileId")

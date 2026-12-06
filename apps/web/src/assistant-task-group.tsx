@@ -102,6 +102,7 @@ const roleBadgeLabels: Record<TeamGroupMessage["kind"], string> = {
   step_assigned: "派发工单",
   step_progress: "执行进度",
   step_delivered: "提交交付",
+  step_interrupted: "执行中断",
   review_passed: "验收通过",
   review_rejected: "驳回返工",
   needs_input: "待补充资料",
@@ -799,6 +800,16 @@ export function TaskGroupRoomView({
   }
 
   const running = teamActive(task.status);
+  const doneStepsCount = task.steps.filter((s) => s.status === "DONE").length;
+  const hasUnfinishedSteps =
+    task.steps.length === 0 || doneStepsCount < task.steps.length;
+  const canContinueInterrupted =
+    !running &&
+    !task.inputRequestId &&
+    hasUnfinishedSteps &&
+    (task.status === "NEEDS_USER" ||
+      task.status === "FAILED" ||
+      task.status === "CANCELED");
   const dispatching =
     task.origin === "dispatch" &&
     !task.activeEmployeeIds?.length &&
@@ -828,6 +839,23 @@ export function TaskGroupRoomView({
     try {
       await onControl(task.id, action);
       await detail.refetch();
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setBusyAction("");
+    }
+  };
+
+  const runContinue = async () => {
+    if (busyAction) return;
+    setBusyAction("continue");
+    try {
+      await api(`${root}/tasks/${task.id}/continue`, "POST", {});
+      await Promise.all([
+        detail.refetch(),
+        queryClient.invalidateQueries({ queryKey: ["employee-tasks", user.id] }),
+      ]);
+      message.success("已保留已完成成果，从断点继续推进未完成步骤");
     } catch (e) {
       message.error((e as Error).message);
     } finally {
@@ -907,6 +935,17 @@ export function TaskGroupRoomView({
           >
             交付汇总 ({acceptedFiles.length})
           </Button>
+          {canContinueInterrupted && (
+            <Button
+              type="primary"
+              size="small"
+              icon={<PlayCircleOutlined />}
+              loading={busyAction === "continue"}
+              onClick={() => void runContinue()}
+            >
+              继续推进
+            </Button>
+          )}
           {!running && (
             <Button
               size="small"
@@ -1126,7 +1165,9 @@ export function TaskGroupRoomView({
                     color={
                       msg.kind === "review_passed" || msg.kind === "group_completed"
                         ? "success"
-                        : msg.kind === "review_rejected" || msg.kind === "needs_input"
+                        : msg.kind === "review_rejected" ||
+                            msg.kind === "needs_input" ||
+                            msg.kind === "step_interrupted"
                           ? "warning"
                           : msg.kind === "step_assigned" ||
                               msg.kind === "employees_recruited"
@@ -1143,7 +1184,11 @@ export function TaskGroupRoomView({
                       ) : undefined
                     }
                   >
-                    {roleBadgeLabels[msg.kind]}
+                    {msg.kind === "needs_input" &&
+                    !task.inputRequestId &&
+                    msg.text.startsWith("步骤「")
+                      ? "执行中断"
+                      : roleBadgeLabels[msg.kind]}
                     {msg.attempt && msg.attempt > 1 ? ` · 第${msg.attempt}轮` : ""}
                   </Tag>
                   <time>{new Date(msg.at).toLocaleTimeString()}</time>
@@ -1185,6 +1230,46 @@ export function TaskGroupRoomView({
           <div className="task-group-live-status" role="status">
             <Spin size="small" />
             <span>{task.stage || "成员正在群内协作执行…"}</span>
+          </div>
+        )}
+
+        {canContinueInterrupted && (
+          <div className="task-group-followup-bar">
+            <span>
+              当前步骤因模型响应超时或服务中断暂停，<strong>无需额外提供资料</strong>
+              {doneStepsCount > 0
+                ? `（已完成 ${doneStepsCount}/${task.steps.length} 步成果已完整保留）`
+                : ""}
+              ，可直接断点继续推进，也可附补充说明后推进。
+            </span>
+            <div style={{ display: "inline-flex", gap: 8, flexShrink: 0 }}>
+              {usesUnifiedWorkbenchComposer && (
+                <Button
+                  size="small"
+                  onClick={() =>
+                    hub.workbench?.stageEmployeeInput?.({
+                      mode: "group-reply",
+                      replyTo: {
+                        taskId: task.id,
+                        title: task.groupName || defaultTaskGroupName(task.goal),
+                      },
+                      focus: true,
+                    })
+                  }
+                >
+                  附说明推进
+                </Button>
+              )}
+              <Button
+                type="primary"
+                size="small"
+                icon={<PlayCircleOutlined />}
+                loading={busyAction === "continue"}
+                onClick={() => void runContinue()}
+              >
+                继续推进未完成步骤
+              </Button>
+            </div>
           </div>
         )}
 

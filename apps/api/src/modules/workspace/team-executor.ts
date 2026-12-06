@@ -1106,17 +1106,20 @@ export async function executeTeamRun(
       if (signal.aborted) throw error;
       step.status = "NEEDS_USER";
       step.error = safeTeamError(error);
+      const hint = step.error.includes("继续推进")
+        ? ""
+        : "（无需重复上传已有素材，可直接点击「继续推进」保留已完成步骤成果并从当前步骤断点续跑）";
       appendGroupMsg({
-        kind: "needs_input",
+        kind: "step_interrupted",
         senderRole: "employee",
         senderId: employee?.id || executor.id,
         senderName: executor.name,
         senderKind: employee?.profile.kind || executor.role,
         stepId: step.id,
         stepTitle: step.title,
-        text: `步骤「${step.title}」暂未完成：${step.error}`,
+        text: `步骤「${step.title}」执行中断：${step.error}${hint}`,
       });
-      await save("RUNNING", `等待用户处理：${step.title}`);
+      await save("RUNNING", `等待处理：${step.title}`);
     }
   };
   while (state.steps.some((s) => s.status === "PENDING")) {
@@ -1755,10 +1758,16 @@ export async function runTeamExecution(
       routeReason: model.selectionReason,
     });
     const context = await attachmentContext(c, request.fileIds, model.vision);
+    const stepDeliverable = request.step?.deliverable;
+    const allowImageForStep =
+      !stepDeliverable || stepDeliverable === "image";
+    const allowVideoForStep =
+      !stepDeliverable || stepDeliverable === "video";
     const canUseVideo = (m: TeamMember) =>
       m.enabled && ["video", "custom"].includes(m.role);
     const includeVideoCatalog =
       (request.purpose === "execute" &&
+        allowVideoForStep &&
         employee?.kind !== "review" &&
         canUseVideo(request.member)) ||
       (request.purpose === "plan" && input.settings.members.some(canUseVideo));
@@ -1775,10 +1784,12 @@ export async function runTeamExecution(
         ? agentToolDefinitions.filter(
             (t) =>
               t.function.name === "create_document" ||
-              (employee?.kind !== "review" &&
+              (allowImageForStep &&
+                employee?.kind !== "review" &&
                 t.function.name === "generate_image" &&
                 ["designer", "custom"].includes(request.member.role)) ||
-              (employee?.kind !== "review" &&
+              (allowVideoForStep &&
+                employee?.kind !== "review" &&
                 t.function.name === "edit_video" &&
                 ["video", "custom"].includes(request.member.role)),
           )
@@ -1791,11 +1802,13 @@ export async function runTeamExecution(
       ["researcher", "custom"].includes(request.member.role);
     const canRunLocalRetouch =
       Boolean(localPythonDevice) &&
+      allowImageForStep &&
       request.purpose === "execute" &&
       employee?.kind !== "review" &&
       ["designer", "custom"].includes(request.member.role);
     const canRunLocalVideo =
       Boolean(localPythonDevice) &&
+      allowVideoForStep &&
       request.purpose === "execute" &&
       employee?.kind !== "review" &&
       ["video", "custom"].includes(request.member.role);
@@ -1805,6 +1818,7 @@ export async function runTeamExecution(
       ...(canRunLocalVideo ? [localVideoPythonTool] : []),
       ...(searchAllowed && !notes.length ? [searchTool] : []),
       ...(request.purpose === "execute" &&
+      allowVideoForStep &&
       employee?.kind !== "review" &&
       ["video", "custom"].includes(request.member.role) &&
       selectedVideoCatalog.length
@@ -1951,6 +1965,7 @@ export async function runTeamExecution(
     let omitToolsWhenFinal = false;
     let skipReserveOnce = false;
     let expandedTokenBudget = false;
+    let timeoutRetried = false;
     // When both sources apply, allow a public lookup before any private excerpts
     // enter the conversation. Subsequent calls cannot invoke public search.
     const publicFirst = searchAllowed && notes.length > 0;
@@ -1969,7 +1984,7 @@ export async function runTeamExecution(
             : await settings();
       const requestSignal = AbortSignal.any([
         signal,
-        AbortSignal.timeout(150000),
+        AbortSignal.timeout(240000),
       ]);
       const publicPass = round < 0;
       const definitions = publicPass ? [searchTool] : workTools;
@@ -2085,37 +2100,74 @@ export async function runTeamExecution(
         await reserveCall();
       }
       await check();
-      const response = relayStationId
-        ? await postRelayStationChat(
-            relayStationId,
-            modelBody,
-            requestSignal,
-            "assistant_employee",
-          )
-        : agentai
-          ? await postAgentAiChat(
-              current!,
+      let response: Response;
+      try {
+        response = relayStationId
+          ? await postRelayStationChat(
+              relayStationId,
               modelBody,
               requestSignal,
               "assistant_employee",
             )
-          : runware
-            ? await postRunwareChat(
+          : agentai
+            ? await postAgentAiChat(
                 current!,
                 modelBody,
                 requestSignal,
                 "assistant_employee",
               )
-            : await aiFetch("assistant_employee", COMPASS_AI_ENDPOINT, {
-              method: "POST",
-              redirect: "error",
-              signal: requestSignal,
-              headers: {
-                Authorization: "Bearer " + apiKey,
-                "Content-Type": "application/json",
-              },
-              body: JSON.stringify(modelBody),
-            });
+            : runware
+              ? await postRunwareChat(
+                  current!,
+                  modelBody,
+                  requestSignal,
+                  "assistant_employee",
+                )
+              : await aiFetch("assistant_employee", COMPASS_AI_ENDPOINT, {
+                  method: "POST",
+                  redirect: "error",
+                  signal: requestSignal,
+                  headers: {
+                    Authorization: "Bearer " + apiKey,
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify(modelBody),
+                });
+      } catch (fetchErr) {
+        if (
+          signal.aborted ||
+          fetchErr instanceof HttpException ||
+          fetchErr instanceof TeamNeedsUser
+        )
+          throw fetchErr;
+        const errName =
+          fetchErr && typeof fetchErr === "object" && "name" in fetchErr
+            ? String((fetchErr as { name?: unknown }).name)
+            : "";
+        const errMsg =
+          fetchErr instanceof Error ? fetchErr.message : String(fetchErr || "");
+        const isTimeout =
+          errName === "TimeoutError" ||
+          errName === "AbortError" ||
+          /timeout|timed out|aborted/i.test(errMsg);
+        if (!timeoutRetried && executed.size === 0) {
+          console.warn("team_model_timeout_or_network_retry", {
+            purpose: request.purpose,
+            model: model.actual,
+            isTimeout,
+          });
+          timeoutRetried = true;
+          expandedTokenBudget = true;
+          skipReserveOnce = true;
+          round -= 1;
+          continue;
+        }
+        throw new TeamNeedsUser(
+          isTimeout
+            ? "模型生成长内容响应超时（无需补充额外资料），可直接点击「继续推进」保留已完成成果并从当前步骤断点续跑"
+            : "模型服务网络连接中断（无需补充额外资料），可直接点击「继续推进」保留已完成成果并从当前步骤断点续跑",
+        );
+      }
       if (!response.ok) {
         let payload: unknown;
         try {
@@ -2190,7 +2242,22 @@ export async function runTeamExecution(
           teamModelErrorMessage(response.status, payload),
         );
       }
-      const payload = await readTeamModelResponse(response, requestSignal);
+      let payload: Row;
+      try {
+        payload = await readTeamModelResponse(response, requestSignal);
+      } catch (readErr) {
+        if (signal.aborted || readErr instanceof TeamNeedsUser) throw readErr;
+        if (!timeoutRetried && executed.size === 0) {
+          timeoutRetried = true;
+          expandedTokenBudget = true;
+          skipReserveOnce = true;
+          round -= 1;
+          continue;
+        }
+        throw new TeamNeedsUser(
+          "读取模型长篇响应超时（无需补充额外资料），可直接点击「继续推进」保留已完成成果并从当前步骤断点续跑",
+        );
+      }
       const providerError = payload.error || payload.choices?.[0]?.error;
       if (providerError) {
         if (

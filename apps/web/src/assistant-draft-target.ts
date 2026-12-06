@@ -17,7 +17,7 @@ import { parseVoiceCommand } from "../../../packages/contracts/src/assistant-voi
 
 export type DraftReplyTarget = {
   taskId: string;
-  requestId: string;
+  requestId?: string;
   title: string;
 };
 
@@ -184,7 +184,7 @@ export type DraftTarget =
   | {
       mode: "group-reply";
       taskId: string;
-      requestId: string;
+      requestId?: string;
       title: string;
     }
   | { mode: "desktop"; deviceId?: string }
