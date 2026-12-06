@@ -357,6 +357,206 @@ export async function resolveEmployeeCreativeAssets(
   };
 }
 
+/**
+ * 解析用户在任务发送前于输入框主动从「创作资产库」点选的形象、音色、服饰、道具与场景，
+ * 严格按当前账号隔离校验，并按需将参考图幂等桥接为 personal_assistant_files 标准 fileId。
+ */
+export async function resolveExplicitCreativeAssets(
+  c: Context,
+  selection: {
+    characterIds?: readonly string[];
+    voiceIds?: readonly string[];
+    assetIds?: readonly string[];
+  },
+  options?: { bridgeFiles?: boolean },
+): Promise<EmployeeCreativeAssetsBundle> {
+  const bridgeFiles = options?.bridgeFiles !== false;
+  const charIds = [
+    ...new Set(
+      (selection.characterIds || []).filter((id) => /^[0-9a-f-]{36}$/i.test(id)),
+    ),
+  ].slice(0, 6);
+  const voiceIds = [
+    ...new Set(
+      (selection.voiceIds || []).filter((id) => /^[0-9a-f-]{36}$/i.test(id)),
+    ),
+  ].slice(0, 4);
+  const assetIds = [
+    ...new Set(
+      (selection.assetIds || []).filter((id) => /^[0-9a-f-]{36}$/i.test(id)),
+    ),
+  ].slice(0, 12);
+
+  if (!charIds.length && !voiceIds.length && !assetIds.length) {
+    return { characters: [], voices: [], assets: [], referenceFileIds: [] };
+  }
+
+  let charRows: Row[] = [];
+  let voiceRows: Row[] = [];
+  let assetRows: Row[] = [];
+
+  if (charIds.length) {
+    try {
+      charRows = await rows(
+        db,
+        `SELECT id, name, persona, voice_name,
+                face_asset_id, front_asset_id, back_asset_id, side_asset_id
+         FROM public.digital_human_characters
+         WHERE user_id=$1::bigint AND id=ANY($2::uuid[])`,
+        c.actor.id,
+        charIds,
+      );
+    } catch (error) {
+      if (!isMissingTableError(error)) throw error;
+    }
+  }
+
+  if (voiceIds.length) {
+    try {
+      voiceRows = await rows(
+        db,
+        `SELECT id, name, model, status
+         FROM public.commerce_bailian_voices
+         WHERE user_id=$1::bigint AND id=ANY($2::uuid[])
+           AND deleted_at IS NULL AND deleting_at IS NULL`,
+        c.actor.id,
+        voiceIds,
+      );
+    } catch (error) {
+      if (!isMissingTableError(error)) throw error;
+    }
+  }
+
+  if (assetIds.length) {
+    try {
+      assetRows = await rows(
+        db,
+        `SELECT id, kind, name, description, tags, image_asset_id
+         FROM public.aigc_creative_assets
+         WHERE user_id=$1::bigint AND id=ANY($2::uuid[])`,
+        c.actor.id,
+        assetIds,
+      );
+    } catch (error) {
+      if (!isMissingTableError(error)) throw error;
+    }
+  }
+
+  const referenceFileIds: string[] = [];
+  const characters: GrantedCharacterRef[] = [];
+  for (const ch of charRows) {
+    const views: GrantedCharacterRef["views"] = {};
+    if (bridgeFiles) {
+      const slots: Array<{
+        key: keyof GrantedCharacterRef["views"];
+        col: string;
+        label: string;
+      }> = [
+        { key: "face", col: "face_asset_id", label: "面部特写" },
+        { key: "front", col: "front_asset_id", label: "正面视图" },
+        { key: "back", col: "back_asset_id", label: "背面视图" },
+        { key: "side", col: "side_asset_id", label: "侧面视图" },
+      ];
+      for (const slot of slots) {
+        const assetId = ch[slot.col] as string | null;
+        if (!assetId) continue;
+        try {
+          const fid = await bridgeAigcAssetToAgentFile(
+            c,
+            assetId,
+            `${String(ch.name)}-${slot.label}`,
+            { kind: "character", label: `${String(ch.name)}·${slot.label}` },
+          );
+          if (fid) {
+            views[slot.key] = fid;
+            referenceFileIds.push(fid);
+          }
+        } catch {
+          // 单张视图暂不可用时不阻断其余视图
+        }
+      }
+    }
+    characters.push({
+      id: String(ch.id),
+      name: String(ch.name),
+      persona: String(ch.persona || ""),
+      voiceName: String(ch.voice_name || ""),
+      views,
+    });
+  }
+
+  const voices: GrantedVoiceRef[] = voiceRows.map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    model: String(row.model || ""),
+    status: String(row.status || "ready"),
+  }));
+
+  const assets: GrantedCreativeAssetRef[] = [];
+  for (const row of assetRows) {
+    const kind = row.kind as "garment" | "prop" | "scene";
+    let fileId: string | undefined;
+    if (
+      bridgeFiles &&
+      typeof row.image_asset_id === "string" &&
+      row.image_asset_id
+    ) {
+      try {
+        fileId = await bridgeAigcAssetToAgentFile(
+          c,
+          row.image_asset_id,
+          `${kindLabels[kind]}-${String(row.name)}`,
+          { kind, label: String(row.name) },
+        );
+        if (fileId) referenceFileIds.push(fileId);
+      } catch {
+        // 单张素材参考图暂不可用时不阻断文本描述注入
+      }
+    }
+    assets.push({
+      id: String(row.id),
+      kind,
+      kindLabel: kindLabels[kind],
+      name: String(row.name),
+      description: String(row.description || ""),
+      tags: Array.isArray(row.tags) ? row.tags : [],
+      ...(fileId ? { fileId } : {}),
+    });
+  }
+
+  return {
+    characters,
+    voices,
+    assets,
+    referenceFileIds: [...new Set(referenceFileIds)],
+  };
+}
+
+/** 合并用户显式点选资产（置顶优先）与员工默认授权资产，自动按 id 去重。 */
+export function mergeCreativeAssetBundles(
+  primary: EmployeeCreativeAssetsBundle,
+  secondary: EmployeeCreativeAssetsBundle,
+): EmployeeCreativeAssetsBundle {
+  const dedupeById = <T extends { id: string }>(a: T[], b: T[]): T[] => {
+    const seen = new Set<string>();
+    const out: T[] = [];
+    for (const item of [...a, ...b]) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      out.push(item);
+    }
+    return out;
+  };
+  return {
+    characters: dedupeById(primary.characters, secondary.characters),
+    voices: dedupeById(primary.voices, secondary.voices),
+    assets: dedupeById(primary.assets, secondary.assets),
+    referenceFileIds: [
+      ...new Set([...primary.referenceFileIds, ...secondary.referenceFileIds]),
+    ],
+  };
+}
+
 /** 规划阶段摘要：汇总参与任务的 AI 员工已获授权的形象/音频/服饰/道具/场景清单，避免规划师误判缺少参考图。 */
 export async function listTeamGrantedCreativeOverview(
   userId: string,

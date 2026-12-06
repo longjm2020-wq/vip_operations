@@ -99,7 +99,22 @@ export const agentToolDefinitions = [
           referenceIds: { type: "array", items: { type: "string" } },
           aspectRatio: {
             type: "string",
-            enum: ["1:1", "16:9", "9:16", "4:3", "3:4"],
+            enum: [
+              "1:1",
+              "16:9",
+              "9:16",
+              "4:3",
+              "3:4",
+              "3:2",
+              "2:3",
+              "4:5",
+              "5:4",
+              "21:9",
+            ],
+          },
+          resolution: {
+            type: "string",
+            description: "可选分辨率档位，如 1K / 2K / 4K",
           },
         },
         required: ["title", "prompt", "referenceIds", "aspectRatio"],
@@ -212,7 +227,12 @@ export async function queueAgentJob(
     const selected = await teamVideo.resolveTeamVideoModel(
       c,
       videoRef,
-      body as { duration: number; aspectRatio: string; referenceIds: string[] },
+      body as {
+        duration: number;
+        aspectRatio: string;
+        referenceIds: string[];
+        resolution?: string;
+      },
     );
     if (typeof teamVideo.preflightTeamVideoArgs === "function") {
       await teamVideo.preflightTeamVideoArgs(
@@ -494,6 +514,7 @@ export async function runAgentJob(
               params: {
                 prompt: input.prompt,
                 aspect_ratio: input.aspectRatio,
+                ...(input.resolution ? { resolution: input.resolution } : {}),
                 count: 1,
                 output_format: "png",
                 mode: useMode,

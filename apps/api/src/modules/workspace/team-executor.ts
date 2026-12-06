@@ -70,7 +70,9 @@ import {
 } from "./assistant-knowledge.js";
 import {
   listTeamGrantedCreativeOverview,
+  mergeCreativeAssetBundles,
   resolveEmployeeCreativeAssets,
+  resolveExplicitCreativeAssets,
 } from "./assistant-creative-assets.js";
 import {
   employeeTaskContextSchema,
@@ -1421,7 +1423,23 @@ export async function runTeamExecution(
             { limit: 6, fallbackGranted: true },
           )
         : [];
-    const creativeAssets =
+    const creativeSpec = input.employeeContext?.creativeSpec;
+    const explicitCreativeAssets =
+      creativeSpec &&
+      (creativeSpec.characterIds.length ||
+        creativeSpec.voiceIds.length ||
+        creativeSpec.assetIds.length)
+        ? await resolveExplicitCreativeAssets(
+            c,
+            {
+              characterIds: creativeSpec.characterIds,
+              voiceIds: creativeSpec.voiceIds,
+              assetIds: creativeSpec.assetIds,
+            },
+            { bridgeFiles: request.purpose === "execute" },
+          )
+        : { characters: [], voices: [], assets: [], referenceFileIds: [] };
+    const grantedCreativeAssets =
       memberSnapshot &&
       request.step &&
       (request.purpose === "execute" || request.purpose === "review")
@@ -1432,6 +1450,10 @@ export async function runTeamExecution(
             { bridgeFiles: request.purpose === "execute" },
           )
         : { characters: [], voices: [], assets: [], referenceFileIds: [] };
+    const creativeAssets = mergeCreativeAssetBundles(
+      explicitCreativeAssets,
+      grantedCreativeAssets,
+    );
     const planCreativeOverview =
       request.purpose === "plan" && input.employeeContext?.employees.length
         ? await listTeamGrantedCreativeOverview(
@@ -1439,6 +1461,37 @@ export async function runTeamExecution(
             input.employeeContext.employees.map((e) => e.id),
           )
         : { characters: [], voices: [], assets: [] };
+    if (request.purpose === "plan") {
+      for (const ch of explicitCreativeAssets.characters) {
+        if (!planCreativeOverview.characters.some((x) => x.name === ch.name)) {
+          planCreativeOverview.characters.unshift({
+            name: ch.name,
+            persona: ch.persona,
+            voiceName: ch.voiceName,
+            viewCount: Object.keys(ch.views).length || 1,
+          });
+        }
+      }
+      for (const v of explicitCreativeAssets.voices) {
+        if (!planCreativeOverview.voices.some((x) => x.name === v.name)) {
+          planCreativeOverview.voices.unshift({
+            name: v.name,
+            model: v.model,
+            status: v.status,
+          });
+        }
+      }
+      for (const a of explicitCreativeAssets.assets) {
+        if (!planCreativeOverview.assets.some((x) => x.name === a.name)) {
+          planCreativeOverview.assets.unshift({
+            kindLabel: a.kindLabel,
+            name: a.name,
+            description: a.description,
+            hasImage: true,
+          });
+        }
+      }
+    }
     const hasCreativeAssets =
       creativeAssets.characters.length > 0 ||
       creativeAssets.voices.length > 0 ||
@@ -1653,6 +1706,27 @@ export async function runTeamExecution(
                           ? "用户已连接支持本机 Python 修图/剪辑的 Windows 桌面助手。如任务给出本机文件夹路径（例如 D:\\Desktop\\修图测试），允许直接规划对应执行步骤，无需因为未上传文件而拦截。"
                           : "用户已连接支持本机 Python 的桌面助手。当任务包含本机文件夹路径时，优先根据任务与公司知识库参数调用 run_local_retouch_python（修图）或 run_local_video_python（剪辑）。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图；首次使用如环境未配置，本机桌面端会自动完成环境安装并运行。",
                     },
+                  }),
+                },
+              ]
+            : []),
+          ...(creativeSpec &&
+          ["plan", "execute", "review"].includes(request.purpose)
+            ? [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    userCreativeSpec: {
+                      mediaKind: creativeSpec.mediaKind,
+                      modelName: creativeSpec.modelName || creativeSpec.modelId,
+                      mode: creativeSpec.mode,
+                      aspectRatio: creativeSpec.aspectRatio,
+                      resolution: creativeSpec.resolution,
+                      duration: creativeSpec.duration,
+                      count: creativeSpec.count,
+                    },
+                    instruction:
+                      "以上是用户在任务编排前自定义的模型与创作输出规格（画面比例、分辨率/清晰度、时长、模式、生成数量）。规划步骤、撰写提示词及调用 generate_image / generate_video 时必须严格遵守该规格，禁止擅自改换用户指定的画幅比例、分辨率或视频时长。",
                   }),
                 },
               ]
@@ -2120,13 +2194,71 @@ export async function runTeamExecution(
               note: "本机高清成品已保存在 localOutputDir 目录下，previewFiles 为自动回传的压缩预览图，请在最终报告中写明本机输出目录与引用来源。",
             };
           } else {
+            const rawToolArgs =
+              name === "generate_image" || name === "generate_video"
+                ? (JSON.parse(args) as Record<string, unknown>)
+                : undefined;
+            if (name === "generate_image" && rawToolArgs && creativeSpec) {
+              if (
+                creativeSpec.aspectRatio &&
+                (!creativeSpec.mediaKind || creativeSpec.mediaKind !== "video")
+              ) {
+                rawToolArgs.aspectRatio = creativeSpec.aspectRatio;
+              }
+              if (
+                creativeSpec.resolution &&
+                (!creativeSpec.mediaKind || creativeSpec.mediaKind !== "video") &&
+                !rawToolArgs.resolution
+              ) {
+                rawToolArgs.resolution = creativeSpec.resolution;
+              }
+              if (
+                creativeSpec.mode &&
+                (!creativeSpec.mediaKind || creativeSpec.mediaKind !== "video") &&
+                !rawToolArgs.mode
+              ) {
+                rawToolArgs.mode = creativeSpec.mode;
+              }
+            }
+            if (name === "generate_video" && rawToolArgs && creativeSpec) {
+              if (
+                creativeSpec.aspectRatio &&
+                (!creativeSpec.mediaKind || creativeSpec.mediaKind !== "image")
+              ) {
+                rawToolArgs.aspectRatio = creativeSpec.aspectRatio;
+              }
+              if (
+                typeof creativeSpec.duration === "number" &&
+                (!creativeSpec.mediaKind || creativeSpec.mediaKind !== "image")
+              ) {
+                rawToolArgs.duration = creativeSpec.duration;
+              }
+              if (
+                creativeSpec.resolution &&
+                (!creativeSpec.mediaKind || creativeSpec.mediaKind !== "image") &&
+                !rawToolArgs.resolution
+              ) {
+                rawToolArgs.resolution = creativeSpec.resolution;
+              }
+            }
+            const effectiveArgs = rawToolArgs
+              ? JSON.stringify(rawToolArgs)
+              : args;
             const imageArguments =
-              name === "generate_image" ? JSON.parse(args) : undefined;
+              name === "generate_image" ? rawToolArgs : undefined;
+            const userImageModelId =
+              creativeSpec?.modelId &&
+              (!creativeSpec.mediaKind || creativeSpec.mediaKind === "image")
+                ? creativeSpec.modelId
+                : undefined;
             const imageModel =
               name === "generate_image"
                 ? await resolveTeamImageModel({
-                    policy: employee?.imageModel,
-                    profileImageModel: request.member.imageModelId,
+                    policy: userImageModelId
+                      ? { mode: "fixed", modelIds: [userImageModelId] }
+                      : employee?.imageModel,
+                    profileImageModel:
+                      userImageModelId || request.member.imageModelId,
                     reference:
                       Array.isArray(imageArguments?.referenceIds) &&
                       imageArguments.referenceIds.length > 0,
@@ -2137,10 +2269,25 @@ export async function runTeamExecution(
                   })
                 : undefined;
             const videoArgs =
-              name === "generate_video" ? JSON.parse(args) : undefined;
+              name === "generate_video"
+                ? (rawToolArgs as {
+                    duration: number;
+                    aspectRatio: string;
+                    referenceIds: string[];
+                    resolution?: string;
+                  })
+                : undefined;
+            const userVideoModelId =
+              creativeSpec?.modelId &&
+              (!creativeSpec.mediaKind || creativeSpec.mediaKind === "video")
+                ? creativeSpec.modelId
+                : undefined;
+            const videoCandidatePool = userVideoModelId
+              ? videoCatalog.filter((m) => m.id === userVideoModelId)
+              : selectedVideoCatalog;
             const videoModel =
               videoArgs && employee
-                ? selectedVideoCatalog.find(
+                ? videoCandidatePool.find(
                     (m) =>
                       m.durations.includes(videoArgs.duration) &&
                       m.aspects.includes(videoArgs.aspectRatio) &&
@@ -2150,12 +2297,12 @@ export async function runTeamExecution(
                   )
                 : undefined;
             if (videoArgs && employee && !videoModel) {
-              if (!selectedVideoCatalog.length) {
+              if (!videoCandidatePool.length) {
                 throw new TeamNeedsUser(
                   "员工限定的视频型号尚未配置或不支持生成，请检查 AIGC 视频模型设置",
                 );
               }
-              const capHints = selectedVideoCatalog
+              const capHints = videoCandidatePool
                 .map(
                   (m) =>
                     `${m.name}（时长 ${m.durations.join("/")}秒，画幅 ${m.aspects.join("/")}，参考图 ${m.minImages}-${m.maxImages}张${m.maxPromptChars ? `，提示词≤${m.maxPromptChars}字` : ""}）`,
@@ -2176,7 +2323,7 @@ export async function runTeamExecution(
                 queuedJob = await queueAgentJob(
                   c,
                   name,
-                  args,
+                  effectiveArgs,
                   run.id,
                   `${request.step!.id}:${request.step!.attempts}:${executed.size}`,
                   distinct([
@@ -2184,8 +2331,8 @@ export async function runTeamExecution(
                     ...creativeAssets.referenceFileIds,
                     ...outputFiles.map((f) => f.id),
                   ]),
-                  imageModel?.id || request.member.imageModelId,
-                  videoModel?.id || request.member.videoModelId,
+                  imageModel?.id || userImageModelId || request.member.imageModelId,
+                  videoModel?.id || userVideoModelId || request.member.videoModelId,
                   lease,
                 );
               } catch (err) {

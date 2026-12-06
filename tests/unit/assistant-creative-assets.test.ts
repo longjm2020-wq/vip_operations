@@ -66,7 +66,9 @@ vi.mock("../../apps/api/src/modules/workspace/agent-files.js", () => ({
 
 import {
   listTeamGrantedCreativeOverview,
+  mergeCreativeAssetBundles,
   resolveEmployeeCreativeAssets,
+  resolveExplicitCreativeAssets,
 } from "../../apps/api/src/modules/workspace/assistant-creative-assets.js";
 
 const ctx = (id: string): Context => ({
@@ -290,4 +292,32 @@ it("resolves granted characters, cloned voices and creative assets with idempote
   expect(afterArchive.characters).toHaveLength(0);
   expect(afterArchive.voices).toHaveLength(0);
   expect(afterArchive.assets).toHaveLength(0);
+
+  // 用户发送前显式从创作资产库点选素材时，即便未事先授权也能按账号安全读取并幂等桥接参考图
+  const explicit = await resolveExplicitCreativeAssets(ownerA, {
+    characterIds: [charId],
+    voiceIds: [voiceId],
+    assetIds: [garmentId],
+  });
+  expect(explicit.characters).toHaveLength(1);
+  expect(explicit.voices).toHaveLength(1);
+  expect(explicit.assets).toHaveLength(1);
+  expect(explicit.referenceFileIds).toEqual(firstRun.referenceFileIds);
+
+  // 跨账号无法通过点选 ID 越权读取
+  const crossAccountExplicit = await resolveExplicitCreativeAssets(ownerB, {
+    characterIds: [charId],
+    voiceIds: [voiceId],
+    assetIds: [garmentId],
+  });
+  expect(crossAccountExplicit.characters).toHaveLength(0);
+  expect(crossAccountExplicit.voices).toHaveLength(0);
+  expect(crossAccountExplicit.assets).toHaveLength(0);
+
+  // 合并点选资产与授权资产时自动去重且保留点选置顶顺序
+  const merged = mergeCreativeAssetBundles(explicit, firstRun);
+  expect(merged.characters).toHaveLength(1);
+  expect(merged.voices).toHaveLength(1);
+  expect(merged.assets).toHaveLength(2);
+  expect(merged.assets[0].id).toBe(garmentId);
 });

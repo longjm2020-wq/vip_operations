@@ -82,8 +82,23 @@ export const imageJobSchema = z
   .object({
     title: z.string().trim().min(1).max(100),
     prompt: z.string().trim().min(1).max(6000),
-    referenceIds: z.array(z.string().uuid()).max(4).default([]),
-    aspectRatio: z.enum(["1:1", "16:9", "9:16", "4:3", "3:4"]).default("1:1"),
+    referenceIds: z.array(z.string().uuid()).max(8).default([]),
+    aspectRatio: z
+      .enum([
+        "1:1",
+        "16:9",
+        "9:16",
+        "4:3",
+        "3:4",
+        "3:2",
+        "2:3",
+        "4:5",
+        "5:4",
+        "21:9",
+      ])
+      .default("1:1"),
+    resolution: z.string().trim().max(20).optional(),
+    mode: z.string().trim().max(40).optional(),
   })
   .strict();
 export const videoJobSchema = z
@@ -118,8 +133,18 @@ export const videoGenerationSchema = z
   .object({
     title: z.string().trim().min(1).max(100),
     prompt: z.string().trim().min(1).max(6000),
-    referenceIds: z.array(z.string().uuid()).min(1).max(4),
+    referenceIds: z.array(z.string().uuid()).min(1).max(8),
     duration: z.number().int().min(1).max(30),
-    aspectRatio: z.enum(["16:9", "9:16", "1:1", "4:3", "3:4"]),
+    aspectRatio: z.enum([
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9",
+      "3:2",
+      "2:3",
+    ]),
+    resolution: z.string().trim().max(20).optional(),
   })
   .strict();

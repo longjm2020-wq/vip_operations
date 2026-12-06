@@ -104,6 +104,23 @@ export type Employee = EmployeeProfile & {
   activeTasks: number;
   queuedTasks: number;
 };
+export const employeeCreativeSpecSchema = z
+  .object({
+    mediaKind: z.enum(["image", "video", "auto"]).optional(),
+    modelId: z.string().trim().max(200).optional(),
+    modelName: z.string().trim().max(120).optional(),
+    mode: z.string().trim().max(40).optional(),
+    aspectRatio: z.string().trim().max(20).optional(),
+    resolution: z.string().trim().max(20).optional(),
+    duration: z.number().int().min(1).max(30).optional(),
+    count: z.number().int().min(1).max(4).optional(),
+    characterIds: z.array(z.string().uuid()).max(6).default([]),
+    voiceIds: z.array(z.string().uuid()).max(4).default([]),
+    assetIds: z.array(z.string().uuid()).max(12).default([]),
+  })
+  .strict();
+export type EmployeeCreativeSpec = z.infer<typeof employeeCreativeSpecSchema>;
+
 export const employeeTaskCreateSchema = z
   .object({
     id: z.string().uuid(),
@@ -115,6 +132,7 @@ export const employeeTaskCreateSchema = z
     goal: z.string().trim().min(2).max(8000),
     groupName: z.string().trim().max(40).optional(),
     attachmentIds: z.array(z.string().uuid()).max(6).default([]),
+    creativeSpec: employeeCreativeSpecSchema.optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -156,6 +174,7 @@ export const employeeTaskContextSchema = z
       .min(1)
       .max(maxEmployeesPerTask),
     maxModelCalls: z.number().int().min(6).max(120),
+    creativeSpec: employeeCreativeSpecSchema.optional(),
   })
   .strict();
 export type EmployeeTaskContext = z.infer<typeof employeeTaskContextSchema>;
@@ -207,6 +226,9 @@ export type EmployeeCatalog = {
     name: string;
     model: string;
     reference: boolean;
+    aspects?: string[];
+    resolutions?: string[];
+    maxImages?: number;
   }[];
   videoModels?: TeamVideoModel[];
 };

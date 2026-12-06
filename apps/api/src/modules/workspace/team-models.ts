@@ -83,6 +83,8 @@ export async function readTeamModelCatalog() {
       model: model.actual,
       reference: model.reference,
       aspects: model.aspects,
+      resolutions: model.resolutions,
+      maxImages: model.maxImages,
     })),
     defaultModel: catalog.defaultModel,
     notice:

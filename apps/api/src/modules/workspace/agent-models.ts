@@ -44,10 +44,13 @@ type Model = AgentInternalModel;
 export type AgentInternalImageModel = AgentCatalog["imageModels"][number] & {
   actual: string;
   aspects: string[];
+  resolutions: string[];
+  maxImages: number;
 };
 type ImageModel = AgentInternalImageModel;
 
 const defaultImageAspects = ["1:1", "16:9", "9:16", "4:3", "3:4"];
+const defaultImageResolutions = ["1K", "2K", "4K"];
 
 function agentaiImageCandidates(agentaiRow?: Row): ImageModel[] {
   const rawCatalog =
@@ -71,16 +74,33 @@ function agentaiImageCandidates(agentaiRow?: Row): ImageModel[] {
           Array.isArray(m.aspects) && m.aspects.length
             ? (m.aspects as string[])
             : defaultImageAspects,
+        resolutions:
+          Array.isArray(m.resolutions) && m.resolutions.length
+            ? (m.resolutions as string[])
+            : defaultImageResolutions,
+        maxImages:
+          typeof m.maxImages === "number" && m.maxImages > 0
+            ? Math.min(16, m.maxImages)
+            : 8,
       }),
     );
   if (catalogImages.length) return catalogImages;
-  return (AGENTAI_IMAGES as Array<{ model: string; label: string; aspects?: string[] }>).map(
+  return (
+    AGENTAI_IMAGES as Array<{
+      model: string;
+      label: string;
+      aspects?: string[];
+      maxImages?: number;
+    }>
+  ).map(
     (m): ImageModel => ({
       id: `agentai/${m.model}`,
       actual: m.model,
       name: m.label,
       reference: true,
       aspects: m.aspects?.length ? m.aspects : defaultImageAspects,
+      resolutions: defaultImageResolutions,
+      maxImages: m.maxImages || 8,
     }),
   );
 }
@@ -132,7 +152,13 @@ export async function publicAgentCatalog(): Promise<AgentCatalog> {
       }) => m,
     ),
     imageModels: data.imageModels.map(
-      ({ actual: _actual, aspects: _aspects, ...m }) => m,
+      ({
+        actual: _actual,
+        aspects: _aspects,
+        resolutions: _resolutions,
+        maxImages: _maxImages,
+        ...m
+      }) => m,
     ),
     defaultModel,
     notice: models.length
@@ -324,6 +350,8 @@ export async function readOpenRouterModels(_options?: {
       name: m.name,
       reference: m.reference,
       aspects: m.aspects,
+      resolutions: m.resolutions,
+      maxImages: m.maxImages,
     })),
   };
 }

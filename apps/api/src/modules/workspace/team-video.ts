@@ -210,6 +210,11 @@ async function catalog(c: Context) {
         typeof model.maxPromptChars === "number" && model.maxPromptChars > 0
           ? model.maxPromptChars
           : undefined;
+      const resolutions =
+        Array.isArray((model as Row).resolutions) &&
+        ((model as Row).resolutions as string[]).length
+          ? ((model as Row).resolutions as string[])
+          : [route.resolution];
       const info: TeamVideoModel = {
         id: modelRef(`video/${provider.id}/${model.id}`),
         name: `${provider.label} · ${model.label}`,
@@ -219,6 +224,8 @@ async function catalog(c: Context) {
         minImages,
         maxImages,
         resolution: route.resolution,
+        resolutions,
+        inputMode: model.inputMode || "reference",
         ...(maxPromptChars ? { maxPromptChars } : {}),
       };
       return info.durations.length
@@ -247,7 +254,12 @@ export async function publicTeamVideoCatalog(
 export async function resolveTeamVideoModel(
   c: Context,
   ref?: string,
-  input?: { duration: number; aspectRatio: string; referenceIds: string[] },
+  input?: {
+    duration: number;
+    aspectRatio: string;
+    referenceIds: string[];
+    resolution?: string;
+  },
 ) {
   requirePermission(c.actor, "aigc.use");
   const models = await catalog(c);
@@ -273,6 +285,30 @@ export async function resolveTeamVideoModel(
       "所选视频模型不支持本次参考图数量、时长或画幅；未替换模型，请调整参数",
       400,
     );
+  const desiredRes = input?.resolution?.trim().toLowerCase();
+  if (
+    desiredRes &&
+    found.info.resolutions?.some((r) => r.toLowerCase() === desiredRes)
+  ) {
+    const matchedRes = found.info.resolutions.find(
+      (r) => r.toLowerCase() === desiredRes,
+    )!;
+    const customRoute = selectVideoRoute(found.config, {
+      providerId: found.selection.providerId,
+      modelId: found.selection.modelId,
+      resolution: matchedRes,
+    });
+    return {
+      ...found,
+      route: customRoute,
+      info: { ...found.info, resolution: customRoute.resolution },
+      selection: {
+        ...found.selection,
+        resolution: customRoute.resolution,
+        signature: signature(customRoute),
+      },
+    };
+  }
   return found;
 }
 
@@ -373,7 +409,11 @@ export const videoGenerationTool = {
         duration: { type: "integer", minimum: 1, maximum: 30 },
         aspectRatio: {
           type: "string",
-          enum: ["16:9", "9:16", "1:1", "4:3", "3:4"],
+          enum: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "3:2", "2:3"],
+        },
+        resolution: {
+          type: "string",
+          description: "可选输出清晰度，如 480p / 720p / 1080p / 2k / 4k",
         },
       },
     },

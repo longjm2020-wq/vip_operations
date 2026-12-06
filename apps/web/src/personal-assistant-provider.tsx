@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentRef,
@@ -95,8 +96,22 @@ import {
 } from "./assistant-knowledge-panel";
 import {
   WorkspaceCreativeAssetsStage,
+  useWorkspaceCreativeAssets,
   type CreativeHubSection,
 } from "./workspace-creative-hub";
+import {
+  ComposerCreativeTriggers,
+  CreativeAssetPickerModal,
+  SelectedCreativeAssetChips,
+  WorkspaceMediaComposerBar,
+  buildCreativeSpecPayloadAndPrompt,
+  initialComposerCreativeDraft,
+  type ComposerCreativeDraft,
+} from "./workspace-media-composer-bar";
+import type {
+  Employee,
+  EmployeeCatalog,
+} from "../../../packages/contracts/src/assistant-employees";
 import {
   AgentComposer,
   AgentMessageResults,
@@ -297,6 +312,10 @@ export function PersonalAssistantProvider({
   const [browserSidebarOpen, setBrowserSidebarOpen] = useState(false);
   const [creativeAssetSection, setCreativeAssetSection] =
     useState<CreativeHubSection>("characters");
+  const [creativeDraft, setCreativeDraft] = useState<ComposerCreativeDraft>(
+    () => initialComposerCreativeDraft("video"),
+  );
+  const [assetPickerOpen, setAssetPickerOpen] = useState(false);
   const [stageTransitionSeq, setStageTransitionSeq] = useState(0);
   const [stageTransitionEffect, setStageTransitionEffect] =
     useState<WorkspaceStageTransitionEffect>("depth");
@@ -520,6 +539,8 @@ export function PersonalAssistantProvider({
           accepting?: boolean;
           activeTasks?: number;
           queuedTasks?: number;
+          imageModel?: Employee["imageModel"];
+          videoModel?: Employee["videoModel"];
         }>;
       },
     enabled: docked && allowed,
@@ -1634,6 +1655,21 @@ export function PersonalAssistantProvider({
             requestId,
           );
         } else {
+          const targetEmp =
+            effectiveEmployeeTarget.mode === "employee"
+              ? activeWorkspaceEmployees.find(
+                  (e) => e.id === effectiveEmployeeTarget.employeeId,
+                )
+              : undefined;
+          const forceMediaSpec =
+            targetEmp?.kind === "image" || targetEmp?.kind === "video";
+          const builtSpec = buildCreativeSpecPayloadAndPrompt(
+            creativeDraft,
+            composerCatalogQuery.data,
+            composerCreativeAssets,
+            { forceMediaSpec },
+          );
+          const finalGoal = (goalText + builtSpec.promptSuffix).slice(0, 8000);
           const res = await api(
             "/my-workspace/assistant/employees/tasks",
             "POST",
@@ -1644,11 +1680,22 @@ export function PersonalAssistantProvider({
                   ? effectiveEmployeeTarget.employeeId
                   : undefined,
               employeeIds: [],
-              goal: goalText,
+              goal: finalGoal,
               attachmentIds,
+              ...(builtSpec.creativeSpec
+                ? { creativeSpec: builtSpec.creativeSpec }
+                : {}),
             },
             requestId,
           );
+          if (selectedCreativeAssetCount > 0) {
+            setCreativeDraft((prev) => ({
+              ...prev,
+              characterIds: [],
+              voiceIds: [],
+              assetIds: [],
+            }));
+          }
           const createdId = (res.data as { id?: string } | undefined)?.id;
           if (effectiveEmployeeTarget.mode === "employees" && createdId) {
             setSelectedEmployee(`group:${createdId}`);
@@ -2556,6 +2603,72 @@ export function PersonalAssistantProvider({
       onChange={changeExecution}
     />
   );
+  const composerTargetEmployee =
+    docked && draftOverride?.mode === "employee"
+      ? activeWorkspaceEmployees.find((e) => e.id === draftOverride.employeeId)
+      : undefined;
+  const isComposerTeamDispatch =
+    docked && draftOverride?.mode === "employees";
+  const isComposerMediaEmployee =
+    composerTargetEmployee?.kind === "image" ||
+    composerTargetEmployee?.kind === "video";
+  const showComposerCreativeTools =
+    docked &&
+    (draftOverride?.mode === "employee" ||
+      draftOverride?.mode === "employees");
+  const composerCatalogQuery = useQuery({
+    queryKey: ["assistant-employees-catalog", user.id],
+    enabled: Boolean(
+      allowed &&
+        docked &&
+        (isComposerMediaEmployee || creativeDraft.enabled || assetPickerOpen),
+    ),
+    staleTime: 30_000,
+    queryFn: async () =>
+      (await api("/my-workspace/assistant/employees/catalog"))
+        .data as EmployeeCatalog,
+  });
+  const composerCreativeAssets = useWorkspaceCreativeAssets(
+    Boolean(
+      allowed &&
+        docked &&
+        (showComposerCreativeTools ||
+          assetPickerOpen ||
+          creativeDraft.characterIds.length > 0 ||
+          creativeDraft.voiceIds.length > 0 ||
+          creativeDraft.assetIds.length > 0),
+    ),
+  );
+  const selectedCreativeAssetCount =
+    creativeDraft.characterIds.length +
+    creativeDraft.voiceIds.length +
+    creativeDraft.assetIds.length;
+  const selectedCreativeImageCount = useMemo(() => {
+    const charImgs = composerCreativeAssets.characters
+      .filter((c) => creativeDraft.characterIds.includes(c.id))
+      .reduce(
+        (sum, c) =>
+          sum +
+          [c.faceUrl, c.frontUrl, c.backUrl, c.sideUrl].filter(Boolean).length,
+        0,
+      );
+    const assetImgs = [
+      ...composerCreativeAssets.garments,
+      ...composerCreativeAssets.props,
+      ...composerCreativeAssets.scenes,
+    ].filter(
+      (a) => creativeDraft.assetIds.includes(a.id) && Boolean(a.imageUrl),
+    ).length;
+    return charImgs + assetImgs;
+  }, [
+    composerCreativeAssets.characters,
+    composerCreativeAssets.garments,
+    composerCreativeAssets.props,
+    composerCreativeAssets.scenes,
+    creativeDraft.characterIds,
+    creativeDraft.assetIds,
+  ]);
+
   const replyBanner =
     docked && draftOverride?.mode === "employee" && draftOverride.replyTo
       ? {
@@ -2684,6 +2797,10 @@ export function PersonalAssistantProvider({
       !targetMenuOpen &&
       !text.trim() &&
       !agent.attachments.length &&
+      !selectedCreativeAssetCount &&
+      !isComposerMediaEmployee &&
+      !creativeDraft.enabled &&
+      !assetPickerOpen &&
       !voice.listening &&
       !gptVoice.active &&
       !busy &&
@@ -2922,6 +3039,26 @@ export function PersonalAssistantProvider({
           }
         }}
       >
+      {docked && showComposerCreativeTools && (
+        <>
+          <WorkspaceMediaComposerBar
+            targetEmployee={composerTargetEmployee}
+            isTeamDispatch={isComposerTeamDispatch}
+            catalog={composerCatalogQuery.data}
+            draft={creativeDraft}
+            attachmentCount={agent.attachments.length}
+            selectedCreativeImageCount={selectedCreativeImageCount}
+            disabled={busy || voice.listening}
+            onChange={setCreativeDraft}
+          />
+          <SelectedCreativeAssetChips
+            draft={creativeDraft}
+            creativeAssets={composerCreativeAssets}
+            disabled={busy || voice.listening}
+            onChange={setCreativeDraft}
+          />
+        </>
+      )}
       <Sender
         ref={inDrawer ? chatSender : workspaceSender}
         value={text}
@@ -2944,6 +3081,23 @@ export function PersonalAssistantProvider({
             disabled={busy || voice.listening}
             uploads={attachmentUploads}
             targetPicker={targetPicker}
+            extraLeading={
+              docked && showComposerCreativeTools ? (
+                <ComposerCreativeTriggers
+                  canToggleSpec={!isComposerMediaEmployee}
+                  specOpen={creativeDraft.enabled}
+                  selectedAssetCount={selectedCreativeAssetCount}
+                  disabled={busy || voice.listening}
+                  onOpenAssetPicker={() => setAssetPickerOpen(true)}
+                  onToggleSpec={() =>
+                    setCreativeDraft((prev) => ({
+                      ...prev,
+                      enabled: !prev.enabled,
+                    }))
+                  }
+                />
+              ) : undefined
+            }
             actions={
               <div className="assistant-send-actions">
                 {!externalMode && !desktopOnlyPrompt &&
@@ -4265,6 +4419,15 @@ export function PersonalAssistantProvider({
           {panels}
           {chatContent}
         </Drawer>
+      )}
+      {docked && (
+        <CreativeAssetPickerModal
+          open={assetPickerOpen}
+          draft={creativeDraft}
+          creativeAssets={composerCreativeAssets}
+          onChange={setCreativeDraft}
+          onClose={() => setAssetPickerOpen(false)}
+        />
       )}
     </AssistantHubContext.Provider>
   );

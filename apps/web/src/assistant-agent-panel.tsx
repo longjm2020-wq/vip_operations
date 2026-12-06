@@ -252,6 +252,7 @@ export function AgentComposer({
   disabled,
   uploads,
   targetPicker,
+  extraLeading,
   actions,
   folderTriggerRef,
 }: {
@@ -260,6 +261,7 @@ export function AgentComposer({
   disabled: boolean;
   uploads: ReturnType<typeof useAgentAttachmentUpload>;
   targetPicker?: ReactNode;
+  extraLeading?: ReactNode;
   actions?: ReactNode;
   folderTriggerRef?: RefObject<HTMLButtonElement | null>;
 }) {
@@ -340,6 +342,7 @@ export function AgentComposer({
             disabled={disabled || uploading}
             onClick={() => folderInput.current?.click()}
           />
+          {extraLeading}
           {targetPicker}
         </div>
         <div className="agent-composer-trailing">{actions}</div>

@@ -750,6 +750,7 @@ export async function createEmployeeTask(
           ? snapshots[0].profile.maxModelCalls
           : snapshots.reduce((n, e) => n + e.profile.maxModelCalls, 0),
       ),
+      ...(body.creativeSpec ? { creativeSpec: body.creativeSpec } : {}),
     };
     const settings = employeeTeamSettings(employeeContext);
     if (
