@@ -16,7 +16,7 @@ import {
 import { Button, Empty, Select } from "antd";
 import {
   buildSphereArcGeometry,
-  buildSphereStardustPoints,
+  buildSphereWireframePaths,
   fibonacciSpherePoint,
   projectSpherePoint,
   rotateSpherePoint,
@@ -439,32 +439,18 @@ export function WorkspaceKnowledgeGraph({
     return map;
   }, [graph.vertices, angles.yaw, angles.pitch, baseRadius]);
 
-  // 极稀疏微点阵列（替代繁杂经纬线与多重星环），安静暗示球体 3D 体积与自转
-  const stardustBase = useMemo(
-    () => buildSphereStardustPoints(compact ? 18 : 48),
-    [compact],
+  // 细密发丝级经纬网格（区分前后半球景深，纯净呈现三维球面结构）
+  const wireframe = useMemo(
+    () =>
+      buildSphereWireframePaths(
+        angles.yaw,
+        angles.pitch,
+        baseRadius,
+        3.2,
+        !compact,
+      ),
+    [angles.yaw, angles.pitch, baseRadius, compact],
   );
-  const stardust = useMemo(() => {
-    const front: Array<{ px: number; py: number; r: number; opacity: number }> =
-      [];
-    const back: Array<{ px: number; py: number; r: number; opacity: number }> =
-      [];
-    stardustBase.forEach((pt, idx) => {
-      const rotated = rotateSpherePoint(pt, angles.yaw, angles.pitch);
-      const proj = projectSpherePoint(rotated, baseRadius);
-      const item = {
-        px: Number(proj.px.toFixed(1)),
-        py: Number(proj.py.toFixed(1)),
-        r: Number(((idx % 6 === 0 ? 1.15 : 0.78) * proj.scale).toFixed(2)),
-        opacity: Number(
-          (proj.z >= 0 ? 0.1 + proj.depth * 0.24 : 0.03 + proj.depth * 0.08).toFixed(3),
-        ),
-      };
-      if (proj.z >= 0) front.push(item);
-      else back.push(item);
-    });
-    return { front, back };
-  }, [stardustBase, angles.yaw, angles.pitch, baseRadius]);
 
   const sortedNodes = useMemo(
     () => [...projectedMap.values()].sort((a, b) => a.z - b.z),
@@ -646,7 +632,7 @@ export function WorkspaceKnowledgeGraph({
           <g
             transform={`translate(${size.width / 2} ${size.height / 2}) scale(${viewZoom})`}
           >
-            {/* 极简暗色玻璃球体 + 稀疏球面微点（无繁杂经纬网格与多层外环） */}
+            {/* 极简暗色玻璃球体 + 发丝级细密经纬网格（前后半球分层景深） */}
             <g className="kgraph-sphere-shell" aria-hidden="true">
               <circle
                 className="kgraph-sphere-orb"
@@ -655,26 +641,26 @@ export function WorkspaceKnowledgeGraph({
               />
               <circle r={baseRadius} fill={`url(#${clipId}-sphere-rim)`} />
               <circle r={baseRadius} fill={`url(#${clipId}-sphere-sheen)`} />
-              {stardust.back.map((dot, idx) => (
-                <circle
-                  key={`sd-b-${idx}`}
-                  className="kgraph-stardust back"
-                  cx={dot.px}
-                  cy={dot.py}
-                  r={dot.r}
-                  opacity={dot.opacity}
+              {wireframe.back.map((d, idx) => (
+                <path
+                  key={`b-${idx}`}
+                  className="kgraph-sphere-wire back"
+                  d={d}
                 />
               ))}
-              {stardust.front.map((dot, idx) => (
-                <circle
-                  key={`sd-f-${idx}`}
-                  className="kgraph-stardust front"
-                  cx={dot.px}
-                  cy={dot.py}
-                  r={dot.r}
-                  opacity={dot.opacity}
+              {wireframe.front.map((d, idx) => (
+                <path
+                  key={`f-${idx}`}
+                  className="kgraph-sphere-wire front"
+                  d={d}
                 />
               ))}
+              {wireframe.equator && (
+                <path
+                  className="kgraph-sphere-wire equator"
+                  d={wireframe.equator}
+                />
+              )}
             </g>
 
             {/* 贴合球面的三维大圆弧线连线 + 细微流光星点 */}

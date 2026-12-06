@@ -60,11 +60,21 @@
   stroke: rgba(138, 168, 240, 0.24);
   stroke-width: 0.9;
 }
-.kgraph-stardust.back {
-  fill: #8aa6e8;
+.kgraph-sphere-wire {
+  fill: none;
+  vector-effect: non-scaling-stroke;
 }
-.kgraph-stardust.front {
-  fill: #c6dcff;
+.kgraph-sphere-wire.back {
+  stroke: rgba(126, 162, 245, 0.055);
+  stroke-width: 0.55;
+}
+.kgraph-sphere-wire.front {
+  stroke: rgba(142, 182, 255, 0.145);
+  stroke-width: 0.65;
+}
+.kgraph-sphere-wire.equator {
+  stroke: rgba(102, 224, 245, 0.25);
+  stroke-width: 0.8;
 }
 .kgraph-node {
   cursor: pointer;

@@ -71,17 +71,18 @@ export function targetAnglesForPoint(p: Vec3): SphereAngles {
   return { yaw, pitch };
 }
 
-/** 生成三维球体前/后半球的经纬线与赤道 SVG 路径字符串。 */
+/** 生成三维球体前/后半球的细密经纬线与赤道 SVG 路径字符串。 */
 export function buildSphereWireframePaths(
   yaw: number,
   pitch: number,
   radius: number,
   cameraDist = 3.2,
+  dense = true,
 ): { front: string[]; back: string[]; equator: string } {
   const frontSegments: string[] = [];
   const backSegments: string[] = [];
   const equatorSegments: string[] = [];
-  const steps = 36;
+  const steps = dense ? 48 : 36;
 
   const pushCircle = (
     sample: (t: number) => Vec3,
@@ -106,9 +107,13 @@ export function buildSphereWireframePaths(
       const bx = b.px.toFixed(2);
       const by = b.py.toFixed(2);
 
-      if (isEquator) {
-        if (!currentEquator) currentEquator = `M${ax} ${ay}L${bx} ${by}`;
-        else currentEquator += `L${bx} ${by}`;
+      if (isEquator && zMid >= 0) {
+        currentEquator = currentEquator
+          ? `${currentEquator}L${bx} ${by}`
+          : `M${ax} ${ay}L${bx} ${by}`;
+      } else if (isEquator && currentEquator) {
+        equatorSegments.push(currentEquator);
+        currentEquator = "";
       }
 
       if (zMid >= 0) {
@@ -134,8 +139,11 @@ export function buildSphereWireframePaths(
     if (isEquator && currentEquator) equatorSegments.push(currentEquator);
   };
 
-  // 3 条纬线（-40°, 0°, +40°）
-  for (const deg of [-40, 0, 40]) {
+  // 纬线：细密模式每 15° 一条（11 条），紧凑模式每 30° 一条（5 条）
+  const latitudes = dense
+    ? [-75, -60, -45, -30, -15, 0, 15, 30, 45, 60, 75]
+    : [-60, -30, 0, 30, 60];
+  for (const deg of latitudes) {
     const lat = (deg * Math.PI) / 180;
     const cosLat = Math.cos(lat);
     const sinLat = Math.sin(lat);
@@ -149,8 +157,9 @@ export function buildSphereWireframePaths(
     );
   }
 
-  // 4 条完整大圆经线（0°, 45°, 90°, 135°）
-  for (const deg of [0, 45, 90, 135]) {
+  // 经线：细密模式每 15° 一条大圆（12 条大圆 / 24 条半经线），紧凑模式每 30° 一条
+  const lonStep = dense ? 15 : 30;
+  for (let deg = 0; deg < 180; deg += lonStep) {
     const lon = (deg * Math.PI) / 180;
     const cosLon = Math.cos(lon);
     const sinLon = Math.sin(lon);
