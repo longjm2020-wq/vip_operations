@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   Alert,
   App,
@@ -86,17 +86,31 @@ export function CreativeAssetVaultPanel({
   kind,
   disabled,
   onQuickBindKeyword,
+  variant = "sidebar",
+  createSignal = 0,
+  searchQuery = "",
+  grantFilter = "all",
 }: {
   account: string;
   enabled: boolean;
   kind: CreativeAssetKind;
   disabled?: boolean;
   onQuickBindKeyword?: (keyword: string) => void;
+  variant?: "sidebar" | "stage";
+  createSignal?: number;
+  searchQuery?: string;
+  grantFilter?: "all" | "granted" | "ungranted";
 }) {
   const { message, modal } = App.useApp();
   const client = useQueryClient();
   const meta = kindMetaMap[kind];
   const [editing, setEditing] = useState<CreativeAsset | "new" | null>(null);
+
+  useEffect(() => {
+    if (createSignal > 0 && enabled && !disabled) {
+      setEditing("new");
+    }
+  }, [createSignal, enabled, disabled]);
 
   const listQuery = useQuery<{ assets: CreativeAsset[] }>({
     queryKey: ["creative-assets", account, kind],
@@ -115,7 +129,19 @@ export function CreativeAssetVaultPanel({
     activeEmployees.map((emp) => [emp.id, emp.name]),
   );
 
-  const assets = listQuery.data?.assets || [];
+  const allAssets = listQuery.data?.assets || [];
+  const queryLower = searchQuery.trim().toLowerCase();
+  const assets = allAssets.filter((asset) => {
+    const grantedCount = (asset.employeeIds || []).filter((id) =>
+      employeeNameMap.has(id),
+    ).length;
+    if (grantFilter === "granted" && grantedCount === 0) return false;
+    if (grantFilter === "ungranted" && grantedCount > 0) return false;
+    if (!queryLower) return true;
+    return `${asset.name} ${asset.description || ""} ${(asset.tags || []).join(" ")}`
+      .toLowerCase()
+      .includes(queryLower);
+  });
 
   const removeAsset = (asset: CreativeAsset) => {
     modal.confirm({
@@ -136,25 +162,28 @@ export function CreativeAssetVaultPanel({
     });
   };
 
-  return (
-    <div className="wf-section-card" aria-label={meta.title}>
-      <div className="wf-section-card-head">
-        <span>
-          {meta.icon} {meta.title}
-        </span>
-        <Button
-          size="small"
-          type="primary"
-          icon={<PlusOutlined />}
-          disabled={!enabled || disabled}
-          onClick={() => setEditing("new")}
-        >
-          新建{meta.singular}
-        </Button>
-      </div>
+  const isStage = variant === "stage";
+  const content = (
+    <>
+      {!isStage && (
+        <div className="wf-section-card-head">
+          <span>
+            {meta.icon} {meta.title}
+          </span>
+          <Button
+            size="small"
+            type="primary"
+            icon={<PlusOutlined />}
+            disabled={!enabled || disabled}
+            onClick={() => setEditing("new")}
+          >
+            新建{meta.singular}
+          </Button>
+        </div>
+      )}
 
       {assets.length ? (
-        <div className="wf-vault-list">
+        <div className={isStage ? "workspace-asset-grid" : "wf-vault-list"}>
           {assets.map((asset) => {
             const grantedIds = (asset.employeeIds || []).filter((id) =>
               employeeNameMap.has(id),
@@ -250,9 +279,13 @@ export function CreativeAssetVaultPanel({
           })}
         </div>
       ) : (
-        <p className="wf-muted">
-          暂无持久化{meta.singular}。点击右上角「新建{meta.singular}」上传参考图并授权给 AI 员工，生图与生视频任务即可自动引用。
-        </p>
+        <div className={isStage ? "workspace-asset-empty" : undefined}>
+          <p className="wf-muted">
+            {queryLower || grantFilter !== "all"
+              ? `没有匹配的${meta.singular}`
+              : `暂无持久化${meta.singular}。点击右上角「新建${meta.singular}」上传参考图并授权给 AI 员工，生图与生视频任务即可自动引用。`}
+          </p>
+        </div>
       )}
 
       {editing !== null && (
@@ -269,6 +302,13 @@ export function CreativeAssetVaultPanel({
           }}
         />
       )}
+    </>
+  );
+
+  if (isStage) return content;
+  return (
+    <div className="wf-section-card" aria-label={meta.title}>
+      {content}
     </div>
   );
 }

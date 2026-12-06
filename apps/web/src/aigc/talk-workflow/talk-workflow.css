@@ -1274,45 +1274,43 @@
   border-top: 1px solid var(--app-border);
 }
 
-/* 工作台知识库内嵌宽屏创作资产中心：自动切换为 2~3 列沉静石墨卡片网格 */
+/* 工作台「创作资产库」一级舞台：与「知识库 · 笔记列表」像素级对齐的满幅通透石墨卡片网格 */
 .workspace-creative-hub-stage {
   padding: 18px 24px 28px;
 }
 
-.workspace-creative-hub-grid {
-  width: min(1120px, 100%);
-  margin: 0 auto;
+.workspace-asset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  align-items: stretch;
+  gap: 12px;
 }
 
-.workspace-creative-hub-grid > .wf-section-card {
-  padding: 16px 18px;
+.workspace-asset-grid .wf-char-card,
+.workspace-asset-grid .wf-vault-card {
+  height: 100%;
+  box-sizing: border-box;
+  padding: 14px 16px;
   border-radius: 10px;
+  border: 1px solid var(--app-border);
   background: rgba(16, 18, 24, 0.78);
-  border-color: var(--app-border);
-  gap: 14px;
+  transition:
+    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.workspace-creative-hub-grid > .wf-section-card > .wf-section-card-head {
-  font-size: 13.5px;
+.workspace-asset-grid .wf-char-card:hover,
+.workspace-asset-grid .wf-vault-card:hover {
+  border-color: var(--app-border-strong, rgba(255, 255, 255, 0.16));
+  background: rgba(22, 25, 34, 0.88);
 }
 
-.workspace-creative-hub-grid .wf-char-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 12px;
-}
-
-.workspace-creative-hub-grid .wf-vault-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 12px;
-}
-
-.workspace-creative-hub-grid .wf-char-card,
-.workspace-creative-hub-grid .wf-vault-card {
-  padding: 12px;
+.workspace-asset-empty {
+  padding: 40px 20px;
   border-radius: 10px;
-  background: rgba(20, 23, 31, 0.86);
+  border: 1px dashed var(--app-border);
+  background: rgba(16, 18, 24, 0.56);
+  text-align: center;
 }
 
 /* 场景库 / 道具库 / 服饰库：分类筛选胶囊与 40 风格卡片网格 */

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Alert,
   App,
@@ -64,18 +64,32 @@ export function CharacterLibraryPanel({
   boundIds,
   disabled,
   onToggleBind,
+  variant = "sidebar",
+  createSignal = 0,
+  searchQuery = "",
+  grantFilter = "all",
 }: {
   account: string;
   enabled: boolean;
   boundIds: readonly string[];
   disabled?: boolean;
   onToggleBind?: (characterId: string, checked: boolean) => void;
+  variant?: "sidebar" | "stage";
+  createSignal?: number;
+  searchQuery?: string;
+  grantFilter?: "all" | "granted" | "ungranted";
 }) {
   const { message, modal } = App.useApp();
   const client = useQueryClient();
   const [editing, setEditing] = useState<DigitalHumanCharacter | "new" | null>(
     null,
   );
+
+  useEffect(() => {
+    if (createSignal > 0 && enabled && !disabled) {
+      setEditing("new");
+    }
+  }, [createSignal, enabled, disabled]);
 
   const listQuery = useQuery<{ characters: DigitalHumanCharacter[] }>({
     queryKey: ["digital-human-characters", account],
@@ -102,7 +116,19 @@ export function CharacterLibraryPanel({
     activeEmployees.map((emp) => [emp.id, emp.name]),
   );
 
-  const characters = listQuery.data?.characters || [];
+  const allCharacters = listQuery.data?.characters || [];
+  const queryLower = searchQuery.trim().toLowerCase();
+  const characters = allCharacters.filter((ch) => {
+    const grantedCount = (ch.employeeIds || []).filter((id) =>
+      employeeNameMap.has(id),
+    ).length;
+    if (grantFilter === "granted" && grantedCount === 0) return false;
+    if (grantFilter === "ungranted" && grantedCount > 0) return false;
+    if (!queryLower) return true;
+    return `${ch.name} ${ch.persona || ""} ${ch.voiceName || ""}`
+      .toLowerCase()
+      .includes(queryLower);
+  });
 
   const removeCharacter = (character: DigitalHumanCharacter) => {
     modal.confirm({
@@ -129,25 +155,28 @@ export function CharacterLibraryPanel({
     });
   };
 
-  return (
-    <div className="wf-section-card" aria-label="数字人角色库">
-      <div className="wf-section-card-head">
-        <span>
-          <UserOutlined /> 数字人角色库
-        </span>
-        <Button
-          size="small"
-          type="primary"
-          icon={<PlusOutlined />}
-          disabled={!enabled || disabled}
-          onClick={() => setEditing("new")}
-        >
-          新建角色
-        </Button>
-      </div>
+  const isStage = variant === "stage";
+  const content = (
+    <>
+      {!isStage && (
+        <div className="wf-section-card-head">
+          <span>
+            <UserOutlined /> 数字人角色库
+          </span>
+          <Button
+            size="small"
+            type="primary"
+            icon={<PlusOutlined />}
+            disabled={!enabled || disabled}
+            onClick={() => setEditing("new")}
+          >
+            新建角色
+          </Button>
+        </div>
+      )}
 
       {characters.length ? (
-        <div className="wf-char-list">
+        <div className={isStage ? "workspace-asset-grid" : "wf-char-list"}>
           {characters.map((ch) => {
             const bound = boundIds.includes(ch.id);
             const viewsCount = [
@@ -262,7 +291,13 @@ export function CharacterLibraryPanel({
           })}
         </div>
       ) : (
-        <p className="wf-muted">暂无角色</p>
+        <div className={isStage ? "workspace-asset-empty" : undefined}>
+          <p className="wf-muted">
+            {queryLower || grantFilter !== "all"
+              ? "没有匹配的数字人形象"
+              : "暂无数字人形象，点击右上角「新建角色」上传形象与多角度视图。"}
+          </p>
+        </div>
       )}
 
       {editing !== null && (
@@ -287,6 +322,13 @@ export function CharacterLibraryPanel({
           }}
         />
       )}
+    </>
+  );
+
+  if (isStage) return content;
+  return (
+    <div className="wf-section-card" aria-label="数字人角色库">
+      {content}
     </div>
   );
 }

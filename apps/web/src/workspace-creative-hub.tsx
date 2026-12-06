@@ -1,8 +1,9 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Alert,
   App,
   Button,
+  Input,
   Modal,
   Segmented,
   Select,
@@ -15,6 +16,7 @@ import {
   EnvironmentOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SearchOutlined,
   SkinOutlined,
   SoundOutlined,
   TeamOutlined,
@@ -57,6 +59,7 @@ export const creativeHubSections: Array<{
   key: CreativeHubSection;
   label: string;
   shortLabel: string;
+  createLabel: string;
   graphCategory: string;
   graphPrefix: string;
   tone: string;
@@ -66,6 +69,7 @@ export const creativeHubSections: Array<{
     key: "characters",
     label: "数字人形象库",
     shortLabel: "形象库",
+    createLabel: "新建角色",
     graphCategory: "数字人形象",
     graphPrefix: "形象",
     tone: "indigo",
@@ -75,6 +79,7 @@ export const creativeHubSections: Array<{
     key: "voices",
     label: "数字人音频库",
     shortLabel: "音频库",
+    createLabel: "克隆音色 / 试听",
     graphCategory: "数字人音频",
     graphPrefix: "音色",
     tone: "cyan",
@@ -84,6 +89,7 @@ export const creativeHubSections: Array<{
     key: "garments",
     label: "品牌服饰库",
     shortLabel: "服饰库",
+    createLabel: "新建服饰",
     graphCategory: "服饰库",
     graphPrefix: "服饰",
     tone: "amber",
@@ -93,6 +99,7 @@ export const creativeHubSections: Array<{
     key: "props",
     label: "品牌道具库",
     shortLabel: "道具库",
+    createLabel: "新建道具",
     graphCategory: "道具库",
     graphPrefix: "道具",
     tone: "violet",
@@ -102,6 +109,7 @@ export const creativeHubSections: Array<{
     key: "scenes",
     label: "品牌场景库",
     shortLabel: "场景库",
+    createLabel: "新建场景",
     graphCategory: "场景库",
     graphPrefix: "场景",
     tone: "emerald",
@@ -213,9 +221,17 @@ export function useWorkspaceCreativeAssets(enabled: boolean) {
 export function VoiceLibraryVaultPanel({
   account,
   enabled,
+  variant = "sidebar",
+  createSignal = 0,
+  searchQuery = "",
+  grantFilter = "all",
 }: {
   account: string;
   enabled: boolean;
+  variant?: "sidebar" | "stage";
+  createSignal?: number;
+  searchQuery?: string;
+  grantFilter?: "all" | "granted" | "ungranted";
 }) {
   const { message } = App.useApp();
   const client = useQueryClient();
@@ -223,6 +239,12 @@ export function VoiceLibraryVaultPanel({
   const [grantTarget, setGrantTarget] = useState<BailianCommerceVoice | null>(
     null,
   );
+
+  useEffect(() => {
+    if (createSignal > 0 && enabled) {
+      setShowCloneStudio(true);
+    }
+  }, [createSignal, enabled]);
 
   const voicesQuery = useQuery<{ voices: BailianCommerceVoice[] }>({
     queryKey: ["commerce-video", account, "bailian-voices"],
@@ -248,27 +270,42 @@ export function VoiceLibraryVaultPanel({
     [activeEmployees],
   );
 
-  const voices = voicesQuery.data?.voices || [];
+  const allVoices = voicesQuery.data?.voices || [];
+  const queryLower = searchQuery.trim().toLowerCase();
+  const voices = allVoices.filter((voice) => {
+    const grantedCount = (voice.employeeIds || []).filter((id) =>
+      employeeNameMap.has(id),
+    ).length;
+    if (grantFilter === "granted" && grantedCount === 0) return false;
+    if (grantFilter === "ungranted" && grantedCount > 0) return false;
+    if (!queryLower) return true;
+    return `${voice.name} ${voice.model} ${bailianVoiceModelLabel(voice.model) || ""} ${voice.note || ""}`
+      .toLowerCase()
+      .includes(queryLower);
+  });
 
-  return (
-    <div className="wf-section-card" aria-label="数字人音频库">
-      <div className="wf-section-card-head">
-        <span>
-          <AudioOutlined /> 数字人音频库（克隆音色 · 可授权 AI 员工）
-        </span>
-        <Button
-          size="small"
-          type={showCloneStudio ? "default" : "primary"}
-          icon={showCloneStudio ? <SoundOutlined /> : <PlusOutlined />}
-          disabled={!enabled}
-          onClick={() => setShowCloneStudio((v) => !v)}
-        >
-          {showCloneStudio ? "收起克隆与试听" : "克隆新音色 / 试听"}
-        </Button>
-      </div>
+  const isStage = variant === "stage";
+  const content = (
+    <>
+      {!isStage && (
+        <div className="wf-section-card-head">
+          <span>
+            <AudioOutlined /> 数字人音频库（克隆音色 · 可授权 AI 员工）
+          </span>
+          <Button
+            size="small"
+            type={showCloneStudio ? "default" : "primary"}
+            icon={showCloneStudio ? <SoundOutlined /> : <PlusOutlined />}
+            disabled={!enabled}
+            onClick={() => setShowCloneStudio((v) => !v)}
+          >
+            {showCloneStudio ? "收起克隆与试听" : "克隆新音色 / 试听"}
+          </Button>
+        </div>
+      )}
 
       {voices.length ? (
-        <div className="wf-vault-list">
+        <div className={isStage ? "workspace-asset-grid" : "wf-vault-list"}>
           {voices.map((voice) => {
             const grantedIds = (voice.employeeIds || []).filter((id) =>
               employeeNameMap.has(id),
@@ -330,12 +367,55 @@ export function VoiceLibraryVaultPanel({
           })}
         </div>
       ) : (
-        <p className="wf-muted">
-          暂无专属克隆音色。点击右上角「克隆新音色 / 试听」上传 10~20 秒清晰单人录音即可建立品牌专属音色，并随时授权给 AI 员工。
-        </p>
+        <div className={isStage ? "workspace-asset-empty" : undefined}>
+          <p className="wf-muted">
+            {queryLower || grantFilter !== "all"
+              ? "没有匹配的克隆音色"
+              : "暂无专属克隆音色。点击右上角「克隆音色 / 试听」上传 10~20 秒清晰单人录音即可建立品牌专属音色，并随时授权给 AI 员工。"}
+          </p>
+        </div>
       )}
 
-      {showCloneStudio && (
+      {showCloneStudio && isStage && (
+        <Modal
+          open
+          width={640}
+          title="克隆新音色与在线试听"
+          footer={null}
+          onCancel={() => setShowCloneStudio(false)}
+        >
+          {optionsQuery.data?.bailian ? (
+            <CommerceBailianVoice
+              account={account}
+              catalog={optionsQuery.data.bailian}
+              disabled={false}
+              onBusy={() => {}}
+              onRecheck={() =>
+                void client.invalidateQueries({
+                  queryKey: ["commerce-video", account, "options"],
+                })
+              }
+              onSelect={(v) => {
+                message.success(
+                  `音色「${v.name}」已就绪，可点击卡片授权给 AI 员工`,
+                );
+                void client.invalidateQueries({
+                  queryKey: ["commerce-video", account, "bailian-voices"],
+                });
+              }}
+              onRemoved={() => {
+                void client.invalidateQueries({
+                  queryKey: ["commerce-video", account, "bailian-voices"],
+                });
+              }}
+            />
+          ) : (
+            <p className="wf-muted">正在加载百炼音色连接配置…</p>
+          )}
+        </Modal>
+      )}
+
+      {showCloneStudio && !isStage && (
         <div className="wf-voice-studio-wrap">
           {optionsQuery.data?.bailian ? (
             <CommerceBailianVoice
@@ -379,6 +459,13 @@ export function VoiceLibraryVaultPanel({
           }}
         />
       )}
+    </>
+  );
+
+  if (isStage) return content;
+  return (
+    <div className="wf-section-card" aria-label="数字人音频库">
+      {content}
     </div>
   );
 }
@@ -516,6 +603,20 @@ export function WorkspaceCreativeAssetsStage({
   onClose?: () => void;
   collapseTools?: ReactNode;
 }) {
+  const [search, setSearch] = useState("");
+  const [grantFilter, setGrantFilter] = useState<
+    "all" | "granted" | "ungranted"
+  >("all");
+  const [createSignals, setCreateSignals] = useState<
+    Record<CreativeHubSection, number>
+  >({
+    characters: 0,
+    voices: 0,
+    garments: 0,
+    props: 0,
+    scenes: 0,
+  });
+
   const {
     account,
     ready,
@@ -541,6 +642,13 @@ export function WorkspaceCreativeAssetsStage({
     counts.garments +
     counts.props +
     counts.scenes;
+  const activeMeta =
+    creativeHubSections.find((item) => item.key === section) ||
+    creativeHubSections[0];
+
+  const triggerCreate = () => {
+    setCreateSignals((prev) => ({ ...prev, [section]: prev[section] + 1 }));
+  };
 
   return (
     <section
@@ -553,6 +661,17 @@ export function WorkspaceCreativeAssetsStage({
         ariaLabel="创作资产库导航"
         closeLabel="返回待命屏"
         onClose={onClose}
+        headerActions={
+          <Button
+            type="text"
+            size="small"
+            icon={<PlusOutlined />}
+            aria-label={activeMeta.createLabel}
+            title={activeMeta.createLabel}
+            disabled={!ready}
+            onClick={triggerCreate}
+          />
+        }
       >
         <div className="workspace-sublist-section">
           <div className="workspace-sublist-group-label">
@@ -604,6 +723,17 @@ export function WorkspaceCreativeAssetsStage({
                       onSectionChange(val as CreativeHubSection)
                     }
                   />
+                  <Input
+                    className="knowledge-search-input"
+                    size="small"
+                    aria-label="搜索资产名称、描述或标签"
+                    maxLength={120}
+                    allowClear
+                    prefix={<SearchOutlined />}
+                    placeholder="搜索名称、描述或标签"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
                 </div>
                 <div className="knowledge-actions">
                   <Button
@@ -615,6 +745,15 @@ export function WorkspaceCreativeAssetsStage({
                     loading={isFetching}
                     onClick={() => void refetchAll()}
                   />
+                  <Button
+                    size="small"
+                    type="primary"
+                    icon={<PlusOutlined />}
+                    disabled={!ready}
+                    onClick={triggerCreate}
+                  >
+                    {activeMeta.createLabel}
+                  </Button>
                   {collapseTools}
                 </div>
               </header>
@@ -626,18 +765,69 @@ export function WorkspaceCreativeAssetsStage({
                     title="当前账号尚未开启 AIGC 创作与商品资料权限，请联系管理员开通后使用形象、音频、服饰、道具与场景库。"
                   />
                 ) : (
-                  <div className="workspace-creative-hub-grid">
+                  <>
+                    <div
+                      className="knowledge-filter-bar"
+                      aria-label="按资产类型与授权状态筛选"
+                    >
+                      <div className="knowledge-category-pills" role="tablist">
+                        {creativeHubSections.map((item) => (
+                          <button
+                            key={item.key}
+                            type="button"
+                            role="tab"
+                            aria-selected={section === item.key}
+                            className={`knowledge-category-pill${section === item.key ? " is-active" : ""}`}
+                            data-tone={item.tone}
+                            onClick={() => onSectionChange(item.key)}
+                          >
+                            <span className="knowledge-tone-dot" aria-hidden />
+                            <span>{item.shortLabel}</span>
+                            <span className="knowledge-pill-count">
+                              {counts[item.key]}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="knowledge-tag-pills">
+                        {(
+                          [
+                            { key: "all", label: "#全部状态" },
+                            { key: "granted", label: "#已授权AI员工" },
+                            { key: "ungranted", label: "#暂未授权" },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            className={`knowledge-tag-pill${grantFilter === opt.key ? " is-active" : ""}`}
+                            onClick={() => setGrantFilter(opt.key)}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
                     {section === "characters" && (
                       <CharacterLibraryPanel
                         account={account}
                         enabled={ready}
                         boundIds={[]}
+                        variant="stage"
+                        createSignal={createSignals.characters}
+                        searchQuery={search}
+                        grantFilter={grantFilter}
                       />
                     )}
                     {section === "voices" && (
                       <VoiceLibraryVaultPanel
                         account={account}
                         enabled={ready}
+                        variant="stage"
+                        createSignal={createSignals.voices}
+                        searchQuery={search}
+                        grantFilter={grantFilter}
                       />
                     )}
                     {section === "garments" && (
@@ -645,6 +835,10 @@ export function WorkspaceCreativeAssetsStage({
                         account={account}
                         enabled={ready}
                         kind="garment"
+                        variant="stage"
+                        createSignal={createSignals.garments}
+                        searchQuery={search}
+                        grantFilter={grantFilter}
                       />
                     )}
                     {section === "props" && (
@@ -652,6 +846,10 @@ export function WorkspaceCreativeAssetsStage({
                         account={account}
                         enabled={ready}
                         kind="prop"
+                        variant="stage"
+                        createSignal={createSignals.props}
+                        searchQuery={search}
+                        grantFilter={grantFilter}
                       />
                     )}
                     {section === "scenes" && (
@@ -659,9 +857,13 @@ export function WorkspaceCreativeAssetsStage({
                         account={account}
                         enabled={ready}
                         kind="scene"
+                        variant="stage"
+                        createSignal={createSignals.scenes}
+                        searchQuery={search}
+                        grantFilter={grantFilter}
                       />
                     )}
-                  </div>
+                  </>
                 )}
               </div>
             </section>
