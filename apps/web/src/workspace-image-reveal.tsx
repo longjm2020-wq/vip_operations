@@ -276,7 +276,12 @@ export function WorkspaceImageReveal() {
     };
     const unsubscribeTheme = subscribeWorkspaceBackdrop((nextId) => {
       const nextTheme = getWorkspaceBackdropTheme(nextId);
-      if (nextTheme.id === activeTheme.id) return;
+      if (
+        nextTheme.id === activeTheme.id &&
+        nextTheme.src === activeTheme.src
+      ) {
+        return;
+      }
       activeTheme = nextTheme;
       failed = false;
       ready = false;

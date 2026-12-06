@@ -1,10 +1,6 @@
-/** 工作台科幻暗调底图主题配置与本地持久化同步工具。 */
+/** 工作台科幻暗调底图主题配置、自定义上传压缩与本地持久化同步工具。 */
 
-export type WorkspaceBackdropThemeId =
-  | "lattice"
-  | "horizon"
-  | "silicon"
-  | "cyber-heritage";
+export type WorkspaceBackdropThemeId = "lattice" | "horizon" | "custom";
 
 export type WorkspaceBackdropTheme = {
   id: WorkspaceBackdropThemeId;
@@ -16,10 +12,14 @@ export type WorkspaceBackdropTheme = {
 };
 
 export const WORKSPACE_BACKDROP_STORAGE_KEY = "xuti.workspace.backdrop.v1";
+export const WORKSPACE_CUSTOM_BACKDROP_STORAGE_KEY =
+  "xuti.workspace.backdrop.custom.v1";
 export const WORKSPACE_BACKDROP_EVENT = "xuti:workspace-backdrop-change";
 export const DEFAULT_WORKSPACE_BACKDROP_ID: WorkspaceBackdropThemeId = "lattice";
+const CUSTOM_BACKDROP_AMBIENT_ALPHA = 0.08;
+const MAX_CUSTOM_BACKDROP_DATA_URL_LEN = 1_800_000;
 
-/** 全部可选工作台背景方案（量子神经织网 / 事件视界 / 硅基晶圆 / 赛博非遗）。 */
+/** 内置工作台背景方案（量子神经织网 / 事件视界）。 */
 export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = [
   {
     id: "lattice",
@@ -35,41 +35,82 @@ export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = 
     src: "/brand/workspace-horizon-reveal.jpg",
     ambientAlpha: 0.068,
   },
-  {
-    id: "silicon",
-    label: "硅基晶圆",
-    description: "纳米蚀刻光子芯片与冰蓝光波导",
-    src: "/brand/workspace-silicon-reveal.jpg",
-    ambientAlpha: 0.082,
-  },
-  {
-    id: "cyber-heritage",
-    label: "赛博非遗",
-    description: "黑漆青玉浑天仪环与掐丝螺钿祥云",
-    src: "/brand/workspace-cyber-heritage-reveal.jpg",
-    ambientAlpha: 0.078,
-  },
 ];
 
-const THEME_MAP = new Map<WorkspaceBackdropThemeId, WorkspaceBackdropTheme>(
-  WORKSPACE_BACKDROP_THEMES.map((item) => [item.id, item]),
+const BUILTIN_THEME_MAP = new Map<
+  Exclude<WorkspaceBackdropThemeId, "custom">,
+  WorkspaceBackdropTheme
+>(
+  WORKSPACE_BACKDROP_THEMES.map((item) => [
+    item.id as Exclude<WorkspaceBackdropThemeId, "custom">,
+    item,
+  ]),
 );
 
-/** 校验并规范化底图主题 ID，旧值或异常值自动回退到默认方案。 */
+function isValidImageDataUrl(raw: unknown): raw is string {
+  return (
+    typeof raw === "string" &&
+    /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(raw)
+  );
+}
+
+function broadcastBackdropChange(id: WorkspaceBackdropThemeId) {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<WorkspaceBackdropThemeId>(WORKSPACE_BACKDROP_EVENT, {
+      detail: id,
+    }),
+  );
+}
+
+/** 读取本地已保存的自定义背景 DataURL（不存在或损坏时返回 null）。 */
+export function readCustomWorkspaceBackdrop(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(
+      WORKSPACE_CUSTOM_BACKDROP_STORAGE_KEY,
+    );
+    return isValidImageDataUrl(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 校验并规范化底图主题 ID；若选中自定义但无图或为旧版 ID，自动回退默认方案。 */
 export function resolveWorkspaceBackdropId(
   raw: unknown,
+  hasCustomBackdrop = Boolean(readCustomWorkspaceBackdrop()),
 ): WorkspaceBackdropThemeId {
-  if (typeof raw === "string" && THEME_MAP.has(raw as WorkspaceBackdropThemeId)) {
+  if (raw === "custom") {
+    return hasCustomBackdrop ? "custom" : DEFAULT_WORKSPACE_BACKDROP_ID;
+  }
+  if (
+    typeof raw === "string" &&
+    BUILTIN_THEME_MAP.has(raw as Exclude<WorkspaceBackdropThemeId, "custom">)
+  ) {
     return raw as WorkspaceBackdropThemeId;
   }
   return DEFAULT_WORKSPACE_BACKDROP_ID;
 }
 
-/** 按主题 ID 获取完整底图配置。 */
+/** 按主题 ID 获取完整底图配置（含自定义背景动态 DataURL）。 */
 export function getWorkspaceBackdropTheme(
   id: unknown,
+  customSrc: string | null = readCustomWorkspaceBackdrop(),
 ): WorkspaceBackdropTheme {
-  return THEME_MAP.get(resolveWorkspaceBackdropId(id))!;
+  const resolved = resolveWorkspaceBackdropId(id, Boolean(customSrc));
+  if (resolved === "custom" && customSrc) {
+    return {
+      id: "custom",
+      label: "自定义背景",
+      description: "已上传的本地个性化工作台背景",
+      src: customSrc,
+      ambientAlpha: CUSTOM_BACKDROP_AMBIENT_ALPHA,
+    };
+  }
+  return BUILTIN_THEME_MAP.get(
+    resolved as Exclude<WorkspaceBackdropThemeId, "custom">,
+  )!;
 }
 
 /** 从本地存储读取用户当前选中的工作台背景 ID。 */
@@ -93,17 +134,87 @@ export function writeWorkspaceBackdropId(
   try {
     window.localStorage.setItem(WORKSPACE_BACKDROP_STORAGE_KEY, resolved);
   } catch {
-    // 忽略无痕模式或受限存储写入异常，仍通过内存事件即时生效
+    // 忽略受限存储写入异常，仍通过内存事件即时生效
   }
-  window.dispatchEvent(
-    new CustomEvent<WorkspaceBackdropThemeId>(WORKSPACE_BACKDROP_EVENT, {
-      detail: resolved,
-    }),
-  );
+  broadcastBackdropChange(resolved);
   return resolved;
 }
 
-/** 订阅工作台背景切换事件（同时兼容同页即时切换与跨标签页 storage 同步）。 */
+/**
+ * 将用户选择的本地图片按高清宽屏比例压缩为 DataURL，并保存激活为自定义工作台背景。
+ */
+export async function saveCustomWorkspaceBackdropFile(
+  file: File,
+): Promise<{ id: WorkspaceBackdropThemeId; src: string }> {
+  if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
+    throw new Error("请选择 JPG、PNG 或 WebP 格式的图片");
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    throw new Error("图片不能超过 20 MB，请换一张再试");
+  }
+  const bitmap = await createImageBitmap(file);
+  try {
+    const encodeAt = (maxSide: number, quality: number): string => {
+      const ratio = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+      const targetW = Math.max(1, Math.round(bitmap.width * ratio));
+      const targetH = Math.max(1, Math.round(bitmap.height * ratio));
+      const canvas = document.createElement("canvas");
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("当前浏览器不支持图片处理");
+      ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+      const webp = canvas.toDataURL("image/webp", quality);
+      if (webp.startsWith("data:image/webp")) return webp;
+      return canvas.toDataURL("image/jpeg", quality);
+    };
+
+    let dataUrl = encodeAt(1920, 0.86);
+    if (dataUrl.length > MAX_CUSTOM_BACKDROP_DATA_URL_LEN) {
+      dataUrl = encodeAt(1600, 0.78);
+    }
+    if (dataUrl.length > MAX_CUSTOM_BACKDROP_DATA_URL_LEN) {
+      dataUrl = encodeAt(1280, 0.72);
+    }
+    if (!isValidImageDataUrl(dataUrl)) {
+      throw new Error("图片处理失败，请换一张图片重试");
+    }
+    try {
+      window.localStorage.setItem(
+        WORKSPACE_CUSTOM_BACKDROP_STORAGE_KEY,
+        dataUrl,
+      );
+      window.localStorage.setItem(WORKSPACE_BACKDROP_STORAGE_KEY, "custom");
+    } catch {
+      throw new Error("浏览器本地存储空间不足，请选择分辨率小一点的图片");
+    }
+    broadcastBackdropChange("custom");
+    return { id: "custom", src: dataUrl };
+  } finally {
+    bitmap.close();
+  }
+}
+
+/** 清除已上传的自定义背景，若当前正在使用则自动切回默认方案。 */
+export function clearCustomWorkspaceBackdrop(): WorkspaceBackdropThemeId {
+  if (typeof window === "undefined") return DEFAULT_WORKSPACE_BACKDROP_ID;
+  try {
+    window.localStorage.removeItem(WORKSPACE_CUSTOM_BACKDROP_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+  const current = readWorkspaceBackdropId();
+  const next = current === "custom" ? DEFAULT_WORKSPACE_BACKDROP_ID : current;
+  try {
+    window.localStorage.setItem(WORKSPACE_BACKDROP_STORAGE_KEY, next);
+  } catch {
+    // ignore
+  }
+  broadcastBackdropChange(next);
+  return next;
+}
+
+/** 订阅工作台背景切换事件（同时兼容同页即时切换、自定义重新上传与跨标签页 storage 同步）。 */
 export function subscribeWorkspaceBackdrop(
   listener: (id: WorkspaceBackdropThemeId) => void,
 ): () => void {
@@ -113,8 +224,11 @@ export function subscribeWorkspaceBackdrop(
     listener(resolveWorkspaceBackdropId(custom.detail));
   };
   const onStorage = (event: StorageEvent) => {
-    if (event.key === WORKSPACE_BACKDROP_STORAGE_KEY) {
-      listener(resolveWorkspaceBackdropId(event.newValue));
+    if (
+      event.key === WORKSPACE_BACKDROP_STORAGE_KEY ||
+      event.key === WORKSPACE_CUSTOM_BACKDROP_STORAGE_KEY
+    ) {
+      listener(readWorkspaceBackdropId());
     }
   };
   window.addEventListener(WORKSPACE_BACKDROP_EVENT, onCustom);

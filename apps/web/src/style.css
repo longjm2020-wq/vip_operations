@@ -514,6 +514,80 @@ a {
   font-size: 9px;
   pointer-events: none;
 }
+.account-backdrop-custom-slot {
+  position: relative;
+}
+.account-backdrop-remove {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 10, 14, 0.72);
+  color: rgba(240, 244, 252, 0.88);
+  font-size: 9px;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity 150ms ease,
+    background-color 150ms ease;
+}
+.account-backdrop-custom-slot:hover .account-backdrop-remove,
+.account-backdrop-remove:focus-visible {
+  opacity: 1;
+}
+.account-backdrop-remove:hover {
+  background: rgba(220, 68, 70, 0.9);
+  color: #ffffff;
+}
+.account-backdrop-upload-bar,
+.account-backdrop-upload-card {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px dashed var(--app-border-strong, rgba(255, 255, 255, 0.2));
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--app-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    border-color 160ms ease,
+    background-color 160ms ease,
+    color 160ms ease;
+}
+.account-backdrop-upload-bar {
+  grid-column: 1 / -1;
+  gap: 6px;
+  height: 32px;
+  width: 100%;
+  padding: 0 10px;
+}
+.account-backdrop-upload-card {
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0 6px;
+  font-size: 11px;
+}
+.account-backdrop-upload-bar:hover:not(:disabled),
+.account-backdrop-upload-card:hover:not(:disabled) {
+  border-color: var(--app-accent-border, var(--app-accent));
+  background: rgba(91, 124, 250, 0.08);
+  color: var(--app-text);
+}
+.account-backdrop-upload-bar:disabled,
+.account-backdrop-upload-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 .account-dropdown .ant-dropdown-menu {
   box-shadow: none;
 }
