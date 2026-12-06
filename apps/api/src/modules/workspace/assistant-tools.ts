@@ -17,11 +17,9 @@ import {
 import { defaultTaskGroupName } from "../../../../../packages/contracts/src/assistant-team.js";
 import {
   employeeKindLabels,
-  maxEmployeesPerTask,
 } from "../../../../../packages/contracts/src/assistant-employees.js";
 import {
-  createEmployeeTask,
-  selectDispatchEmployeesForGoal,
+  createDispatchedEmployeeTaskGroup,
 } from "./assistant-employees.js";
 import { fail, parse, requirePermission, type Context } from "../../core.js";
 import { inventorySummary } from "../inventory/summary.js";
@@ -139,7 +137,7 @@ export function assistantToolDefinitions(c: Context) {
       ? [
           tool(
             "create_employee_task_group",
-            "当用户向小序下达需要 AI 员工团队执行与验收的生产交付任务（如精修商品图/本机修图、视频剪辑、撰写全套文案或策划方案、竞品/行业深度调研、多岗位联动制作文件等）时，立即调用本工具自动创建「任务执行群」，智能拉入必需的 AI 员工与质检员入群并行执行并验收。普通问答、单纯查罗盘/库存/项目进度时不要调用。",
+            "当用户向小序下达需要 AI 员工团队执行与验收的生产交付任务（如编写制作短剧/微电影、精修商品图/本机修图、视频剪辑、撰写全套文案或策划方案、竞品/行业深度调研、多岗位联动制作文件等）时，立即调用本工具自动创建「任务执行群」。若当前团队缺少所需职能（如缺少编剧、导演等），系统会自动新建对应职能的 AI 员工并拉入群内协同执行与验收。普通问答、单纯查罗盘/库存/项目进度时不要调用。",
             {
               goal: {
                 type: "string",
@@ -465,58 +463,35 @@ export async function executeAssistantTool(
           .strict(),
         input,
       );
-      let employeeIds: string[] = [];
-      if (preferredEmployeeNames.length) {
-        const candidates = await rows(
-          db,
-          "SELECT id, profile FROM public.personal_assistant_employees WHERE user_id=$1::bigint AND NOT archived ORDER BY created_at, id",
-          c.actor.id,
-        );
-        const dispatchable = candidates.filter(
-          (row) => row.profile?.allowDispatch && row.profile?.accepting,
-        );
-        const wanted = dispatchable.filter((row) =>
-          preferredEmployeeNames.some((wantedName) =>
-            String(row.profile?.name || "")
-              .toLowerCase()
-              .includes(wantedName.toLowerCase()),
-          ),
-        );
-        if (wanted.length) {
-          const autoCandidates = selectDispatchEmployeesForGoal(
-            dispatchable,
-            goal,
-            [],
-            new Map(),
-          );
-          const reviewer = dispatchable.find(
-            (row) => row.profile?.kind === "review",
-          );
-          employeeIds = [
-            ...new Set([
-              ...wanted.map((row) => String(row.id)),
-              ...(reviewer ? [String(reviewer.id)] : []),
-              ...autoCandidates.map((row) => String(row.id)),
-            ]),
-          ].slice(0, maxEmployeesPerTask);
-        }
-      }
-      const created = await createEmployeeTask(c, {
-        id: randomUUID(),
+      const created = await createDispatchedEmployeeTaskGroup(c, {
         goal,
         ...(groupName ? { groupName } : {}),
-        employeeIds,
+        preferredEmployeeNames,
         attachmentIds: attachmentIds.slice(0, 6),
       });
       const resolvedGroupName =
         created.groupName || defaultTaskGroupName(goal);
       const groupHref = `/my-workspace?assistant=employees&group=${created.id}`;
+      const recruitedSet = new Set(
+        (created.recruitedEmployees || []).map((r) => r.id),
+      );
+      const recruitedNames = (created.recruitedEmployees || []).map(
+        (r) => r.name,
+      );
       evidence.title = `任务执行群 · ${resolvedGroupName}`;
       evidence.href = groupHref;
-      evidence.summary = `已自动拉入 ${created.profiles.map((p) => p.profile.name).join("、")} 入群开工，质检员将全程独立验收。点击卡片直接进群查看实时协作与交付物。`;
+      evidence.summary = recruitedNames.length
+        ? `检测到缺少对应职能，已自动新建 AI 员工「${recruitedNames.join("、")}」，并拉入 ${created.profiles.map((p) => p.profile.name).join("、")} 入群开工，质检员将全程独立验收。点击卡片直接进群查看实时协作与交付物。`
+        : `已自动拉入 ${created.profiles.map((p) => p.profile.name).join("、")} 入群开工，质检员将全程独立验收。点击卡片直接进群查看实时协作与交付物。`;
       evidence.rows = created.profiles.map((p) => ({
         label: p.profile.name,
-        value: `${employeeKindLabels[p.profile.kind]} · ${p.profile.kind === "review" ? "独立质检验收" : "执行成员"}`,
+        value: `${employeeKindLabels[p.profile.kind]} · ${
+          p.profile.kind === "review"
+            ? "独立质检验收"
+            : recruitedSet.has(p.id)
+              ? "新建入列 · 执行成员"
+              : "执行成员"
+        }`,
         href: groupHref,
       }));
       session.evidence.push(evidence);
@@ -525,9 +500,11 @@ export async function executeAssistantTool(
         taskId: created.id,
         groupName: resolvedGroupName,
         members: created.profiles.map((p) => p.profile.name),
+        ...(recruitedNames.length ? { recruitedEmployees: recruitedNames } : {}),
         href: groupHref,
-        instruction:
-          "已自动创建 AI 员工任务执行群并开始调度成员执行，请简短告知用户群名称、参群成员与可在群里查看进度与成品。",
+        instruction: recruitedNames.length
+          ? `已自动新建缺失职能的 AI 员工（${recruitedNames.join("、")}），创建任务执行群并开始调度成员执行；请明确告知用户已自动新建了哪些岗位员工、群名称、参群成员及可在群里查看进度与成品。`
+          : "已自动创建 AI 员工任务执行群并开始调度成员执行，请简短告知用户群名称、参群成员与可在群里查看进度与成品。",
       };
     } else if (name === "propose_memory") {
       const memory = parse(

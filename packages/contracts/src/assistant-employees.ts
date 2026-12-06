@@ -175,6 +175,10 @@ export const employeeTaskContextSchema = z
       .max(maxEmployeesPerTask),
     maxModelCalls: z.number().int().min(6).max(120),
     creativeSpec: employeeCreativeSpecSchema.optional(),
+    recruitedEmployeeIds: z
+      .array(z.string().uuid())
+      .max(maxEmployeesPerTask)
+      .optional(),
   })
   .strict();
 export type EmployeeTaskContext = z.infer<typeof employeeTaskContextSchema>;
@@ -192,6 +196,11 @@ export type EmployeeTask = TeamRun & {
     id: string;
     version: number;
     profile: Pick<EmployeeProfile, "name" | "kind">;
+  }[];
+  recruitedEmployees?: {
+    id: string;
+    name: string;
+    kind: EmployeeProfile["kind"];
   }[];
   summaryOnly?: boolean;
   stepCount?: number;

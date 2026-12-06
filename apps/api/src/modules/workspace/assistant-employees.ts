@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
   db,
@@ -41,6 +42,10 @@ import {
 } from "./assistant-team.js";
 import { readTeamModelCatalog } from "./team-models.js";
 import { publicTeamVideoCatalog } from "./team-video.js";
+import {
+  provisionMissingEmployeesForGoal,
+  shouldEscalateDirectTaskToTeam,
+} from "./employee-auto-recruit.js";
 
 const uuid = z.string().uuid();
 const active = "('QUEUED','PLANNING','RUNNING','REVIEWING')";
@@ -540,6 +545,20 @@ export async function readEmployeeTask(
     c.actor.id,
     stored!.input.attachmentIds || [],
   );
+  const profiles: EmployeeTask["profiles"] =
+    stored!.input.employeeContext.employees;
+  const recruitedIds = new Set<string>(
+    Array.isArray(stored!.input.employeeContext?.recruitedEmployeeIds)
+      ? stored!.input.employeeContext.recruitedEmployeeIds.map(String)
+      : [],
+  );
+  const recruitedEmployees = profiles
+    .filter((p) => recruitedIds.has(p.id))
+    .map((p) => ({
+      id: p.id,
+      name: p.profile.name,
+      kind: p.profile.kind,
+    }));
   return {
     ...run,
     ...employeeInputStatus({ ...meta, ...stored }),
@@ -557,7 +576,8 @@ export async function readEmployeeTask(
     paused: meta.paused,
     modelCalls: meta.model_calls,
     maxModelCalls: meta.max_model_calls,
-    profiles: stored!.input.employeeContext.employees,
+    profiles,
+    ...(recruitedEmployees.length ? { recruitedEmployees } : {}),
     attachments: files.map(agentFileView),
   };
 }
@@ -592,6 +612,7 @@ export async function listEmployeeTasks(
       (SELECT jsonb_agg(jsonb_build_object('id',snapshot->'id','version',snapshot->'version',
           'profile',jsonb_build_object('name',snapshot->'profile'->'name','kind',snapshot->'profile'->'kind')) ORDER BY position)
         FROM jsonb_array_elements(r.input->'employeeContext'->'employees') WITH ORDINALITY AS employees(snapshot,position)) AS profiles,
+      r.input->'employeeContext'->'recruitedEmployeeIds' AS recruited_employee_ids,
       ARRAY(SELECT DISTINCT jsonb_array_elements_text(a.file_ids) FROM public.personal_assistant_team_artifacts a
         WHERE a.run_id=r.id AND a.user_id=t.user_id AND a.status='ACCEPTED') AS result_file_ids
     FROM visible v JOIN public.personal_assistant_team_runs r ON r.id=v.id
@@ -626,33 +647,80 @@ export async function listEmployeeTasks(
       const file = fileById.get(id);
       return file ? [file] : [];
     });
-  return list.map((row) => ({
-    ...runView(row, []),
-    ...employeeInputStatus(row),
-    summaryOnly: true,
-    stepCount: row.step_count,
-    completedSteps: row.completed_steps,
-    origin: row.origin,
-    employeeId: row.employee_id || undefined,
-    employeeIds: row.employee_ids,
-    paused: row.paused,
-    modelCalls: row.model_calls,
-    maxModelCalls: row.max_model_calls,
-    attachments: selectFiles(row.input.attachmentIds),
-    resultFiles: selectFiles(row.result_file_ids),
-    profiles: row.profiles,
-    ...(row.group_name ? { groupName: String(row.group_name) } : {}),
-    ...(Array.isArray(row.active_employee_ids)
-      ? { activeEmployeeIds: row.active_employee_ids.map(String) }
-      : {}),
-    ...(row.latest_group_message && typeof row.latest_group_message === "object"
-      ? { latestGroupMessage: row.latest_group_message }
-      : {}),
-  }));
+  return list.map((row) => {
+    const profiles: EmployeeTask["profiles"] = Array.isArray(row.profiles)
+      ? row.profiles
+      : [];
+    const recruitedIds = new Set<string>(
+      Array.isArray(row.recruited_employee_ids)
+        ? row.recruited_employee_ids.map(String)
+        : [],
+    );
+    const recruitedEmployees = profiles
+      .filter((p) => recruitedIds.has(p.id))
+      .map((p) => ({
+        id: p.id,
+        name: p.profile.name,
+        kind: p.profile.kind,
+      }));
+    return {
+      ...runView(row, []),
+      ...employeeInputStatus(row),
+      summaryOnly: true,
+      stepCount: row.step_count,
+      completedSteps: row.completed_steps,
+      origin: row.origin,
+      employeeId: row.employee_id || undefined,
+      employeeIds: row.employee_ids,
+      paused: row.paused,
+      modelCalls: row.model_calls,
+      maxModelCalls: row.max_model_calls,
+      attachments: selectFiles(row.input.attachmentIds),
+      resultFiles: selectFiles(row.result_file_ids),
+      profiles,
+      ...(recruitedEmployees.length ? { recruitedEmployees } : {}),
+      ...(row.group_name ? { groupName: String(row.group_name) } : {}),
+      ...(Array.isArray(row.active_employee_ids)
+        ? { activeEmployeeIds: row.active_employee_ids.map(String) }
+        : {}),
+      ...(row.latest_group_message &&
+      typeof row.latest_group_message === "object"
+        ? { latestGroupMessage: row.latest_group_message }
+        : {}),
+    };
+  });
 }
+/** 合并保底优先成员（如刚自动新建的岗位、用户点名员工）与自动预筛成员，保留质检员且去重截断。 */
+function mergePriorityAndAutoCandidates(
+  priorityRows: Row[],
+  autoRows: Row[],
+): Row[] {
+  const seen = new Set<string>();
+  const out: Row[] = [];
+  const push = (row?: Row) => {
+    if (!row) return;
+    const id = String(row.id);
+    if (seen.has(id) || out.length >= maxEmployeesPerTask) return;
+    seen.add(id);
+    out.push(row);
+  };
+  const reviewer =
+    autoRows.find((r) => r.profile?.kind === "review") ||
+    priorityRows.find((r) => r.profile?.kind === "review");
+  if (reviewer) push(reviewer);
+  for (const r of priorityRows) {
+    if (r.profile?.kind !== "review") push(r);
+  }
+  for (const r of autoRows) {
+    push(r);
+  }
+  return out;
+}
+
 export async function createEmployeeTask(
   c: Context,
   input: unknown,
+  options?: { preferredEmployeeNames?: readonly string[] },
 ): Promise<EmployeeTask> {
   requireAssistant(c);
   const body = parse(employeeTaskCreateSchema, input),
@@ -678,8 +746,7 @@ export async function createEmployeeTask(
   const ownedFiles = body.attachmentIds.length
     ? await ownedAgentFiles(c, body.attachmentIds)
     : [];
-  const resolvedGroupName =
-    body.groupName || (!body.employeeId ? defaultTaskGroupName(body.goal) : undefined);
+  const attachmentMimes = ownedFiles.map((f) => String(f.mime || ""));
   await db.$transaction(async (tx) => {
     await tx.$executeRawUnsafe(
       "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
@@ -699,58 +766,158 @@ export async function createEmployeeTask(
         fail("IDEMPOTENCY_CONFLICT", "任务标识已被使用", 409);
       return;
     }
-    const requested = body.employeeId ? [body.employeeId] : body.employeeIds;
-    const found = await rows(
-      tx,
-      `SELECT * FROM public.personal_assistant_employees WHERE user_id=$1::bigint AND NOT archived
-      AND (cardinality($2::uuid[])=0 OR id=ANY($2::uuid[])) ORDER BY created_at,id`,
-      c.actor.id,
-      requested,
-    );
-    if (requested.length && found.length !== requested.length)
-      fail("NOT_FOUND", "所选员工不存在或已经归档", 404);
-    const selected = found.filter(
-      (row) =>
-        body.employeeId || (row.profile.allowDispatch && row.profile.accepting),
-    );
-    if (
-      requested.length &&
-      !body.employeeId &&
-      selected.length !== requested.length
-    )
-      fail(
-        "EMPLOYEE_DISPATCH_DISABLED",
-        "所选员工已暂停接单或关闭主控调度，请重新选择",
-        409,
+
+    let candidates: Row[] = [];
+    let recruitedEmployeeIds: string[] = [];
+    let effectiveOrigin: "direct" | "dispatch" = body.employeeId
+      ? "direct"
+      : "dispatch";
+
+    if (body.employeeIds.length > 0 && !body.employeeId) {
+      // 显式指定了固定协作成员 ID 列表：严格校验所选员工状态，不擅自塞入未选人员
+      const found = await rows(
+        tx,
+        `SELECT * FROM public.personal_assistant_employees WHERE user_id=$1::bigint AND NOT archived
+         AND id=ANY($2::uuid[]) ORDER BY created_at,id`,
+        c.actor.id,
+        body.employeeIds,
       );
-    if (!selected.length)
-      fail("EMPLOYEE_MISSING", "请先新建员工，并启用允许主控调度与接单", 409);
-    await requireQueueSpace(tx, c.actor.id);
-    const candidates = requested.length
-      ? selected
-      : await automaticDispatchCandidates(
+      if (found.length !== body.employeeIds.length)
+        fail("NOT_FOUND", "所选员工不存在或已经归档", 404);
+      const selected = found.filter(
+        (row) => row.profile.allowDispatch && row.profile.accepting,
+      );
+      if (selected.length !== body.employeeIds.length)
+        fail(
+          "EMPLOYEE_DISPATCH_DISABLED",
+          "所选员工已暂停接单或关闭主控调度，请重新选择",
+          409,
+        );
+      await requireQueueSpace(tx, c.actor.id);
+      candidates = selected;
+    } else if (body.employeeId) {
+      // 单员工空间入口：先校验目标员工存在，若任务属于明显跨职能复合工程（如编写制作短剧），自动扩编补岗升级拉群
+      const targetFound = await rows(
+        tx,
+        "SELECT * FROM public.personal_assistant_employees WHERE user_id=$1::bigint AND NOT archived AND id=$2::uuid",
+        c.actor.id,
+        body.employeeId,
+      );
+      if (!targetFound.length)
+        fail("NOT_FOUND", "所选员工不存在或已经归档", 404);
+      const targetRow = targetFound[0];
+      const targetProfile = employeeProfileSchema.parse(targetRow.profile);
+      await requireQueueSpace(tx, c.actor.id);
+
+      if (shouldEscalateDirectTaskToTeam(targetProfile, body.goal)) {
+        const allActive = await rows(
+          tx,
+          "SELECT * FROM public.personal_assistant_employees WHERE user_id=$1::bigint AND NOT archived ORDER BY created_at,id",
+          c.actor.id,
+        );
+        const provisioned = await provisionMissingEmployeesForGoal(
           tx,
           c.actor.id,
-          selected,
+          allActive,
           body.goal,
-          ownedFiles.map((f) => String(f.mime || "")),
+          { ensureReviewer: true },
         );
+        recruitedEmployeeIds = provisioned.newlyCreatedRows.map((r) =>
+          String(r.id),
+        );
+        const dispatchable = provisioned.allActiveRows.filter(
+          (row) =>
+            String(row.id) === body.employeeId ||
+            (row.profile.allowDispatch && row.profile.accepting),
+        );
+        const autoPicked = await automaticDispatchCandidates(
+          tx,
+          c.actor.id,
+          dispatchable,
+          body.goal,
+          attachmentMimes,
+        );
+        candidates = mergePriorityAndAutoCandidates(
+          [targetRow, ...provisioned.newlyCreatedRows],
+          autoPicked,
+        );
+        if (candidates.length > 1) {
+          effectiveOrigin = "dispatch";
+        }
+      } else {
+        candidates = [targetRow];
+      }
+    } else {
+      // 全自动团队派单（含主对话小序建群、执行群派单）：自动检测缺失职能并新建相关 AI 员工
+      await requireQueueSpace(tx, c.actor.id);
+      const allActive = await rows(
+        tx,
+        "SELECT * FROM public.personal_assistant_employees WHERE user_id=$1::bigint AND NOT archived ORDER BY created_at,id",
+        c.actor.id,
+      );
+      const provisioned = await provisionMissingEmployeesForGoal(
+        tx,
+        c.actor.id,
+        allActive,
+        body.goal,
+        { ensureReviewer: true },
+      );
+      recruitedEmployeeIds = provisioned.newlyCreatedRows.map((r) =>
+        String(r.id),
+      );
+      const dispatchable = provisioned.allActiveRows.filter(
+        (row) => row.profile.allowDispatch && row.profile.accepting,
+      );
+      if (!dispatchable.length)
+        fail("EMPLOYEE_MISSING", "请先新建员工，并启用允许主控调度与接单", 409);
+
+      const preferredNames = (options?.preferredEmployeeNames || [])
+        .map((n) => n.trim().toLowerCase())
+        .filter(Boolean);
+      const preferredRows = preferredNames.length
+        ? dispatchable.filter((row) =>
+            preferredNames.some((wantedName) =>
+              String(row.profile?.name || "")
+                .toLowerCase()
+                .includes(wantedName),
+            ),
+          )
+        : [];
+      const autoPicked = await automaticDispatchCandidates(
+        tx,
+        c.actor.id,
+        dispatchable,
+        body.goal,
+        attachmentMimes,
+      );
+      candidates = mergePriorityAndAutoCandidates(
+        [...preferredRows, ...provisioned.newlyCreatedRows],
+        autoPicked,
+      );
+    }
+
+    const resolvedGroupName =
+      body.groupName ||
+      (effectiveOrigin === "dispatch"
+        ? defaultTaskGroupName(body.goal)
+        : undefined);
     const snapshots = candidates.map((row) => ({
       id: row.id,
       version: row.version,
       profile: employeeProfileSchema.parse(row.profile),
     }));
     const employeeContext: EmployeeTaskContext = {
-      origin: body.employeeId ? "direct" : "dispatch",
+      origin: effectiveOrigin,
       employeeId: body.employeeId,
       employees: snapshots,
       maxModelCalls: Math.min(
         120,
-        body.employeeId
+        effectiveOrigin === "direct"
           ? snapshots[0].profile.maxModelCalls
           : snapshots.reduce((n, e) => n + e.profile.maxModelCalls, 0),
       ),
       ...(body.creativeSpec ? { creativeSpec: body.creativeSpec } : {}),
+      ...(recruitedEmployeeIds.length ? { recruitedEmployeeIds } : {}),
     };
     const settings = employeeTeamSettings(employeeContext);
     if (
@@ -766,20 +933,21 @@ export async function createEmployeeTask(
         409,
       );
     // Context is restricted to this employee's own previous deliveries; no main chat or other employees' private threads.
-    const history = body.employeeId
-      ? await rows(
-          tx,
-          `SELECT r.input->>'goal' AS goal,r.summary FROM public.personal_assistant_employee_tasks t
+    const history =
+      effectiveOrigin === "direct" && body.employeeId
+        ? await rows(
+            tx,
+            `SELECT r.input->>'goal' AS goal,r.summary FROM public.personal_assistant_employee_tasks t
       JOIN public.personal_assistant_team_runs r ON r.id=t.run_id WHERE t.user_id=$1::bigint AND t.employee_id=$2::uuid
       AND r.status='DONE' AND NOT EXISTS (
         SELECT 1 FROM public.personal_assistant_team_artifacts a,
           LATERAL jsonb_array_elements(a.citations) AS source
         WHERE a.run_id=r.id AND a.user_id=r.user_id AND source->>'url' LIKE '/my-workspace?assistant=knowledge&%'
       ) ORDER BY r.created_at DESC LIMIT 6`,
-          c.actor.id,
-          body.employeeId,
-        )
-      : [];
+            c.actor.id,
+            body.employeeId,
+          )
+        : [];
     const conversationContext = JSON.stringify(
       history.reverse().flatMap((row) => [
         { role: "user", text: String(row.goal).slice(0, 1200) },
@@ -810,7 +978,9 @@ export async function createEmployeeTask(
         ...(resolvedGroupName ? { groupName: resolvedGroupName } : {}),
         groupMessages: [],
       }),
-      "等待员工调度",
+      recruitedEmployeeIds.length
+        ? "已自动新建缺失岗位员工，准备调度"
+        : "等待员工调度",
     );
     await tx.$executeRawUnsafe(
       `INSERT INTO public.personal_assistant_employee_tasks(run_id,user_id,employee_id,employee_ids,origin,priority,max_model_calls)
@@ -825,6 +995,29 @@ export async function createEmployeeTask(
     );
   });
   return readEmployeeTask(c, body.id);
+}
+
+/** 供小序主对话工具创建任务执行群：一体支持点名员工偏好 + 缺岗自动新建 + 全自动团队编组。 */
+export async function createDispatchedEmployeeTaskGroup(
+  c: Context,
+  params: {
+    goal: string;
+    groupName?: string;
+    preferredEmployeeNames?: string[];
+    attachmentIds?: string[];
+  },
+): Promise<EmployeeTask> {
+  return createEmployeeTask(
+    c,
+    {
+      id: randomUUID(),
+      goal: params.goal,
+      ...(params.groupName ? { groupName: params.groupName } : {}),
+      employeeIds: [],
+      attachmentIds: (params.attachmentIds || []).slice(0, 6),
+    },
+    { preferredEmployeeNames: params.preferredEmployeeNames },
+  );
 }
 export async function supplementEmployeeTask(
   c: Context,

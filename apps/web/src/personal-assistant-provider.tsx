@@ -1642,6 +1642,8 @@ export function PersonalAssistantProvider({
       setError("");
       voice.stop();
       speech.stop();
+      let recruitedTaskEmployeeNames: string[] = [];
+      let escalatedToGroup = false;
       try {
         if (supplementInfo) {
           await api(
@@ -1696,8 +1698,22 @@ export function PersonalAssistantProvider({
               assetIds: [],
             }));
           }
-          const createdId = (res.data as { id?: string } | undefined)?.id;
-          if (effectiveEmployeeTarget.mode === "employees" && createdId) {
+          const createdData = res.data as
+            | {
+                id?: string;
+                origin?: "direct" | "dispatch";
+                recruitedEmployees?: Array<{ id: string; name: string }>;
+              }
+            | undefined;
+          const createdId = createdData?.id;
+          recruitedTaskEmployeeNames = (
+            createdData?.recruitedEmployees || []
+          ).map((item) => item.name);
+          escalatedToGroup = createdData?.origin === "dispatch";
+          if (
+            (effectiveEmployeeTarget.mode === "employees" || escalatedToGroup) &&
+            createdId
+          ) {
             setSelectedEmployee(`group:${createdId}`);
             setStage("employees", { effect: "ripple" });
           } else if (effectiveEmployeeTarget.mode === "employee") {
@@ -1731,7 +1747,10 @@ export function PersonalAssistantProvider({
             employeeId: effectiveEmployeeTarget.employeeId,
             employeeName: effectiveEmployeeTarget.employeeName,
           });
-        } else if (effectiveEmployeeTarget.mode === "group-reply") {
+        } else if (
+          effectiveEmployeeTarget.mode === "group-reply" ||
+          escalatedToGroup
+        ) {
           setDraftOverride({ mode: "employees" });
         } else if (inlineMention) {
           setDraftOverride(effectiveEmployeeTarget);
@@ -1746,7 +1765,14 @@ export function PersonalAssistantProvider({
           queryClient.invalidateQueries({ queryKey: ["employee-task"] }),
         ]);
         if (supplementInfo) message.success("已提交补充资料并继续执行");
-        else if (effectiveEmployeeTarget.mode === "employees")
+        else if (recruitedTaskEmployeeNames.length > 0)
+          message.success(
+            `已自动新建「${recruitedTaskEmployeeNames.join("、")}」并组建执行群开工`,
+          );
+        else if (
+          effectiveEmployeeTarget.mode === "employees" ||
+          escalatedToGroup
+        )
           message.success("已自动拉群开工");
         else if (effectiveEmployeeTarget.mode === "employee")
           message.success(`已派发给 ${effectiveEmployeeTarget.employeeName}`);

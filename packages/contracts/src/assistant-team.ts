@@ -463,6 +463,7 @@ export type TeamStep = TeamPlanStep & {
   artifactIds: string[];
 };
 export type TeamGroupMessageKind =
+  | "employees_recruited"
   | "group_created"
   | "step_assigned"
   | "step_progress"

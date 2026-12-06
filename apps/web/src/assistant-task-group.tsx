@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Alert,
   App,
@@ -34,7 +34,7 @@ import {
   UserOutlined,
   VideoCameraOutlined,
 } from "@ant-design/icons";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { useAssistantHub } from "./assistant-hub-context";
 import { useUser } from "./shared";
@@ -97,6 +97,7 @@ const stepStatusLabels: Record<string, string> = {
 };
 
 const roleBadgeLabels: Record<TeamGroupMessage["kind"], string> = {
+  employees_recruited: "自动建岗入列",
   group_created: "建群排期",
   step_assigned: "派发工单",
   step_progress: "执行进度",
@@ -699,6 +700,8 @@ export function TaskGroupRoomView({
   onQuickCreateInGroup: (goal: string, employeeIds: string[], seedFiles: AgentFile[]) => void;
 }) {
   const { message } = App.useApp();
+  const user = useUser();
+  const queryClient = useQueryClient();
   const hub = useAssistantHub();
   const usesUnifiedWorkbenchComposer = Boolean(
     hub.workbench?.stageEmployeeInput,
@@ -729,6 +732,18 @@ export function TaskGroupRoomView({
   });
 
   const task = detail.data || summaryTask;
+
+  // 若后台规划期动态招募了新岗位员工且本地花名册尚未同步，自动刷新员工目录
+  useEffect(() => {
+    if (!task) return;
+    const knownIds = new Set(employees.map((e) => e.id));
+    const hasUnseenProfile = task.profiles.some((p) => !knownIds.has(p.id));
+    if (hasUnseenProfile) {
+      void queryClient.invalidateQueries({
+        queryKey: ["assistant-employees", user.id],
+      });
+    }
+  }, [task, employees, queryClient, user.id]);
 
   const fileMap = useMemo(() => {
     const map = new Map<string, AgentFile>();
@@ -1113,7 +1128,8 @@ export function TaskGroupRoomView({
                         ? "success"
                         : msg.kind === "review_rejected" || msg.kind === "needs_input"
                           ? "warning"
-                          : msg.kind === "step_assigned"
+                          : msg.kind === "step_assigned" ||
+                              msg.kind === "employees_recruited"
                             ? "processing"
                             : undefined
                     }
@@ -1122,6 +1138,8 @@ export function TaskGroupRoomView({
                         <CheckCircleOutlined />
                       ) : msg.kind === "review_rejected" ? (
                         <CloseCircleOutlined />
+                      ) : msg.kind === "employees_recruited" ? (
+                        <PlusOutlined />
                       ) : undefined
                     }
                   >

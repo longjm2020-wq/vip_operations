@@ -75,10 +75,18 @@ import {
   resolveExplicitCreativeAssets,
 } from "./assistant-creative-assets.js";
 import {
+  employeeKindLabels,
   employeeTaskContextSchema,
   employeeMemberId,
+  maxEmployeesPerTask,
   type EmployeeTaskContext,
 } from "../../../../../packages/contracts/src/assistant-employees.js";
+import {
+  plannedNewEmployeeSchema,
+  recruitPlannedEmployeesInTx,
+  type PlannedNewEmployee,
+  type RecruitedEmployeeSummary,
+} from "./employee-auto-recruit.js";
 import {
   employeeMediaCandidates,
   reserveEmployeeCall,
@@ -295,6 +303,12 @@ export type TeamExecutionDependencies = {
   artifact: (artifact: TeamArtifact) => Promise<void>;
   resume?: { state: TeamExecutionState; artifacts: TeamArtifact[] };
   pause?: (state: TeamExecutionState) => Promise<boolean>;
+  recruit?: (
+    planned: PlannedNewEmployee[],
+  ) => Promise<{
+    byTempId: Map<string, RecruitedEmployeeSummary>;
+    newlyCreated: RecruitedEmployeeSummary[];
+  }>;
 };
 export class TeamNeedsUser extends Error {}
 export const safeTeamError = (error: unknown) =>
@@ -303,7 +317,66 @@ export const safeTeamError = (error: unknown) =>
     : safeAgentError(error);
 const employeePlanSchema = teamPlanSchema.safeExtend({
   steps: z.array(teamPlanStepSchema).max(12),
+  newEmployees: z.array(plannedNewEmployeeSchema).max(4).default([]),
 });
+
+/** 归一化模型输出的 newEmployees.tempId 为合法 ASCII memberId，并兼容模型直接用岗位中文名填 step.memberId 的情况。 */
+function normalizePlanNewEmployeeTempIds(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const obj = raw as Record<string, unknown>;
+  if (!Array.isArray(obj.newEmployees) || obj.newEmployees.length === 0) {
+    return raw;
+  }
+  const cloned = structuredClone(obj);
+  const aliasMap = new Map<string, string>();
+  const newEmps = cloned.newEmployees as Array<Record<string, unknown>>;
+  newEmps.forEach((emp, idx) => {
+    if (!emp || typeof emp !== "object") return;
+    const rawTemp = typeof emp.tempId === "string" ? emp.tempId.trim() : "";
+    const rawName = typeof emp.name === "string" ? emp.name.trim() : "";
+    const safeId = /^[a-zA-Z0-9_-]{1,40}$/.test(rawTemp)
+      ? rawTemp
+      : `new_emp_${idx + 1}`;
+    if (rawTemp) aliasMap.set(rawTemp, safeId);
+    if (rawName) aliasMap.set(rawName, safeId);
+    emp.tempId = safeId;
+  });
+  if (Array.isArray(cloned.steps)) {
+    for (const s of cloned.steps as Array<Record<string, unknown>>) {
+      if (s && typeof s === "object" && typeof s.memberId === "string") {
+        const mapped = aliasMap.get(s.memberId.trim());
+        if (mapped) s.memberId = mapped;
+      }
+    }
+  }
+  return cloned;
+}
+
+function recruitedSnapshotToTeamMember(
+  e: RecruitedEmployeeSummary,
+): TeamMember {
+  return {
+    id: employeeMemberId(e.id),
+    name: e.profile.name,
+    role: (
+      {
+        image: "designer",
+        video: "video",
+        writing: "writer",
+        research: "researcher",
+        review: "custom",
+        custom: "custom",
+      } as const
+    )[e.profile.kind],
+    instructions: e.profile.instructions,
+    skill: e.profile.skill,
+    enabled: true,
+    modelMode: e.profile.workModel.mode === "auto" ? "auto" : "fixed",
+    modelId: e.profile.workModel.modelIds[0],
+    imageModelId: e.profile.imageModel.modelIds[0],
+    videoModelId: e.profile.videoModel.modelIds[0],
+  };
+}
 const executionSchema = z
   .object({
     status: z.enum(["completed", "needs_input", "needs_user"]),
@@ -540,6 +613,7 @@ export async function executeTeamRun(
   if (!deps.resume) {
     await save("PLANNING", "核对任务与素材");
     const planner = member("orchestrator");
+    const canAutoRecruit = Boolean(deps.recruit && input.employeeContext);
     const planning = await call({
       purpose: "plan",
       member: { ...planner, skill: undefined },
@@ -549,6 +623,7 @@ export async function executeTeamRun(
       prompt: JSON.stringify({
         goal: input.goal,
         maxSteps: settings.maxSteps,
+        allowAutoRecruit: canAutoRecruit,
         members: settings.members
           .filter(
             (m) =>
@@ -567,10 +642,67 @@ export async function executeTeamRun(
           maxSteps: e.profile.maxSteps,
         })),
         rules:
-          "按最终交付物派单。单个成果通常只列一个执行步骤，把准备、构思、排版和自查写进同一步；只为不同交付、真正的依赖或用户明确要求的分阶段交付拆步。用户要求整合报告时须包含该成稿。summary 直接作为执行简报，写清用途和共同约束。最多 maxSteps 步，依赖必须指向前序步骤。acceptance 仅描述交付本身可核实的内容、事实、来源、文件要求，不得把已通过独立验收、已有归档证据、主脑已汇总写为交付前提。系统负责独立验收与保存。风格、构图、数量等可自行决定的细节按用途选合理默认值；用户已委托决定时直接执行。优先使用实际附件、可用工具和员工授权知识，原图足以辨认的商品不再询问品类或名称。只有所有工作都缺少必须由用户补充的素材或事实时才返回空 steps，并在 summary 一次列齐最少缺项。能先完成的交付继续安排；技术故障和服务不可用交给实际执行核验。勿虚构附件、来源或商品事实。图片、视频和文档成品必须有对应真实文件。",
+          "按最终交付物派单。单个成果通常只列一个执行步骤，把准备、构思、排版和自查写进同一步；只为不同交付、真正的依赖或用户明确要求的分阶段交付拆步。用户要求整合报告时须包含该成稿。summary 直接作为执行简报，写清用途和共同约束。最多 maxSteps 步，依赖必须指向前序步骤。acceptance 仅描述交付本身可核实的内容、事实、来源、文件要求，不得把已通过独立验收、已有归档证据、主脑已汇总写为交付前提。系统负责独立验收与保存。风格、构图、数量等可自行决定的细节按用途选合理默认值；用户已委托决定时直接执行。优先使用实际附件、可用工具和员工授权知识，原图足以辨认的商品不再询问品类或名称。" +
+          (canAutoRecruit
+            ? "【缺岗自动新建规则】若 allowAutoRecruit 为 true 且当前 members 中缺少完成本任务必需的专业职能角色（例如短剧/微电影缺少编剧或导演，或特定专业领域缺少对应专职角色，或当前单员工缺少文案/生图/视频等异构能力），禁止因缺少岗位员工而返回空 steps！请在 newEmployees 中自动新建最多 4 位缺失职能的 AI 员工（tempId 填英文标识如 new_screenwriter，name 填简短中文岗位称呼如“编剧”“导演”，kind 按需选 writing=文档剧本/image=生图视觉/video=视频制作/research=检索考据/custom=全能统筹导演，instructions/skill/acceptance 填写专业职责、SOP步骤与实质验收要求），并在 steps 的 memberId 中直接引用该 tempId 分派任务；若现有 members 已覆盖所需职能则必须返回 newEmployees: []，严禁重复创建已有岗位。"
+            : "newEmployees 返回空数组 []。") +
+          "只有所有工作都缺少必须由用户本人提供的原始私有素材或事实时才返回空 steps，并在 summary 一次列齐最少缺项。能先完成的交付继续安排；技术故障和服务不可用交给实际执行核验。勿虚构附件、来源或商品事实。图片、视频和文档成品必须有对应真实文件。",
       }),
     });
-    const plan = employeePlanSchema.parse(planning.data);
+    const plan = employeePlanSchema.parse(
+      normalizePlanNewEmployeeTempIds(planning.data),
+    );
+    let planRecruitedCreated: RecruitedEmployeeSummary[] = [];
+    if (
+      canAutoRecruit &&
+      plan.newEmployees.length > 0 &&
+      plan.steps.length > 0 &&
+      deps.recruit &&
+      input.employeeContext
+    ) {
+      const referencedTempIds = new Set(plan.steps.map((s) => s.memberId));
+      const neededSpecs = plan.newEmployees.filter((item) =>
+        referencedTempIds.has(item.tempId),
+      );
+      if (neededSpecs.length > 0) {
+        const recruited = await deps.recruit(neededSpecs);
+        planRecruitedCreated = recruited.newlyCreated;
+        for (const stepItem of plan.steps) {
+          const mapped = recruited.byTempId.get(stepItem.memberId);
+          if (mapped) {
+            stepItem.memberId = employeeMemberId(mapped.id);
+          }
+        }
+        for (const resolvedEmp of recruited.byTempId.values()) {
+          if (
+            input.employeeContext.employees.length < maxEmployeesPerTask &&
+            !input.employeeContext.employees.some(
+              (e) => e.id === resolvedEmp.id,
+            )
+          ) {
+            input.employeeContext.employees.push(resolvedEmp);
+          }
+          const teamMember = recruitedSnapshotToTeamMember(resolvedEmp);
+          if (!settings.members.some((m) => m.id === teamMember.id)) {
+            settings.members.push(teamMember);
+          }
+          if (!state.members.some((m) => m.id === teamMember.id)) {
+            state.members.push(teamMember);
+          }
+        }
+        if (input.employeeContext.employees.length > 1) {
+          input.employeeContext.origin = "dispatch";
+          if (!state.groupName) {
+            state.groupName =
+              input.groupName || defaultTaskGroupName(input.goal);
+          }
+        }
+        settings.maxSteps = Math.min(
+          12,
+          Math.max(settings.maxSteps, input.employeeContext.employees.length * 2),
+        );
+      }
+    }
     if (!plan.steps.length) {
       state.phase = "awaiting_input";
       state.inputRequestId = randomUUID();
@@ -657,6 +789,35 @@ export async function executeTeamRun(
         ...(reviewerId ? [reviewerId] : []),
       ]);
       if (activeIds.length) state.activeEmployeeIds = activeIds;
+
+      const preRecruitedSet = new Set(
+        input.employeeContext.recruitedEmployeeIds || [],
+      );
+      const allNewlyCreated = distinct([
+        ...input.employeeContext.employees
+          .filter((e) => preRecruitedSet.has(e.id))
+          .map((e) => e.id),
+        ...planRecruitedCreated.map((e) => e.id),
+      ])
+        .map((eid) =>
+          input.employeeContext!.employees.find((e) => e.id === eid),
+        )
+        .filter((e): e is NonNullable<typeof e> => Boolean(e));
+
+      if (allNewlyCreated.length > 0) {
+        const createdNames = allNewlyCreated.map((e) => e.profile.name);
+        const createdDetails = allNewlyCreated.map(
+          (e) => `${e.profile.name}（${employeeKindLabels[e.profile.kind]}）`,
+        );
+        appendGroupMsg({
+          kind: "employees_recruited",
+          senderRole: "orchestrator",
+          senderName: "小序",
+          mentions: createdNames,
+          text: `发现当前团队缺少对应职能，已自动新建 AI 员工：${createdDetails.join("、")}，并自动关联匹配的公司知识库技能与共享创作资产，现已入列协同执行。`,
+        });
+      }
+
       const memberNames = activeIds
         .map(
           (eid) =>
@@ -2397,8 +2558,12 @@ export async function runTeamExecution(
       let data: unknown;
       try {
         const extracted = extractJsonObject(content);
+        const rawJson =
+          extracted !== undefined ? extracted : JSON.parse(content);
         data = request.schema.parse(
-          extracted !== undefined ? extracted : JSON.parse(content),
+          request.purpose === "plan"
+            ? normalizePlanNewEmployeeTempIds(rawJson)
+            : rawJson,
         );
       } catch {
         if (toolsEnabled) {
@@ -2534,6 +2699,85 @@ export async function runTeamExecution(
               JSON.stringify({ ...state, employeePaused: true }),
             );
             return Boolean(paused);
+          }
+        : undefined,
+      recruit: input.employeeContext
+        ? async (planned) => {
+            await check();
+            return db.$transaction(async (tx) => {
+              const activeRun = await one(
+                tx,
+                "SELECT input FROM public.personal_assistant_team_runs WHERE id=$1::uuid AND user_id=$2::bigint AND lease_id=$3::uuid AND status IN ('PLANNING','RUNNING','REVIEWING') FOR UPDATE",
+                run.id,
+                c.actor.id,
+                lease,
+              );
+              if (!activeRun)
+                throw new TeamNeedsUser("团队任务已停止，未新建过期员工");
+              const res = await recruitPlannedEmployeesInTx(
+                tx,
+                c.actor.id,
+                planned,
+              );
+              if (res.byTempId.size > 0) {
+                const storedInput = structuredClone(activeRun.input);
+                const ctx: EmployeeTaskContext = storedInput.employeeContext;
+                for (const item of res.byTempId.values()) {
+                  if (
+                    ctx.employees.length < maxEmployeesPerTask &&
+                    !ctx.employees.some((e) => e.id === item.id)
+                  ) {
+                    ctx.employees.push(item);
+                  }
+                  const m = recruitedSnapshotToTeamMember(item);
+                  if (
+                    Array.isArray(storedInput.settings?.members) &&
+                    !storedInput.settings.members.some(
+                      (existing: TeamMember) => existing.id === m.id,
+                    )
+                  ) {
+                    storedInput.settings.members.push(m);
+                  }
+                }
+                if (res.newlyCreated.length > 0) {
+                  ctx.recruitedEmployeeIds = distinct([
+                    ...(ctx.recruitedEmployeeIds || []),
+                    ...res.newlyCreated.map((e) => e.id),
+                  ]);
+                }
+                if (ctx.employees.length > 1) {
+                  ctx.origin = "dispatch";
+                  if (!storedInput.groupName) {
+                    storedInput.groupName = defaultTaskGroupName(input.goal);
+                  }
+                }
+                ctx.maxModelCalls = Math.min(
+                  120,
+                  ctx.origin === "direct"
+                    ? ctx.employees[0].profile.maxModelCalls
+                    : ctx.employees.reduce(
+                        (sum, e) => sum + e.profile.maxModelCalls,
+                        0,
+                      ),
+                );
+                await tx.$executeRawUnsafe(
+                  "UPDATE public.personal_assistant_team_runs SET input=$4::jsonb, updated_at=now() WHERE id=$1::uuid AND user_id=$2::bigint AND lease_id=$3::uuid",
+                  run.id,
+                  c.actor.id,
+                  lease,
+                  JSON.stringify(storedInput),
+                );
+                await tx.$executeRawUnsafe(
+                  "UPDATE public.personal_assistant_employee_tasks SET employee_ids=$3::uuid[], origin=$4, max_model_calls=$5 WHERE run_id=$1::uuid AND user_id=$2::bigint",
+                  run.id,
+                  c.actor.id,
+                  ctx.employees.map((e) => e.id),
+                  ctx.origin,
+                  ctx.maxModelCalls,
+                );
+              }
+              return res;
+            });
           }
         : undefined,
       knowledge: async () => {
