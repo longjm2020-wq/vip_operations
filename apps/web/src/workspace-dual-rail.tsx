@@ -4,7 +4,7 @@ import { CloseOutlined } from "@ant-design/icons";
 import { useAssistantHub } from "./assistant-hub-context";
 import "./workspace-dual-rail.css";
 
-export type WorkspaceRailKey = "chat" | "employees" | "knowledge";
+export type WorkspaceRailKey = "chat" | "employees" | "knowledge" | "assets";
 
 type WorkspaceDualSidebarProps = {
   /** 当前主题色模块（对话 / AI 员工 / 公司知识库）。 */

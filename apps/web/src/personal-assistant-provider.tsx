@@ -94,6 +94,10 @@ import {
   type KnowledgeTarget,
 } from "./assistant-knowledge-panel";
 import {
+  WorkspaceCreativeAssetsStage,
+  type CreativeHubSection,
+} from "./workspace-creative-hub";
+import {
   AgentComposer,
   AgentMessageResults,
   AgentTasksPanel,
@@ -291,6 +295,8 @@ export function PersonalAssistantProvider({
   // 进入或刷新「我的工作台」时右侧工具栏与浏览器侧边栏默认保持折叠收起状态。
   const [workspaceToolsOpen, setWorkspaceToolsOpen] = useState(false);
   const [browserSidebarOpen, setBrowserSidebarOpen] = useState(false);
+  const [creativeAssetSection, setCreativeAssetSection] =
+    useState<CreativeHubSection>("characters");
   const [stageTransitionSeq, setStageTransitionSeq] = useState(0);
   const [stageTransitionEffect, setStageTransitionEffect] =
     useState<WorkspaceStageTransitionEffect>("depth");
@@ -3246,6 +3252,15 @@ export function PersonalAssistantProvider({
           collapseTools={collapseTools}
         />
       )}
+      {allowed && panelSection === "assets" && (
+        <WorkspaceCreativeAssetsStage
+          key={user.id}
+          section={creativeAssetSection}
+          onSectionChange={setCreativeAssetSection}
+          onClose={() => setStage("ambient", { effect: "depth" })}
+          collapseTools={docked ? undefined : collapseTools}
+        />
+      )}
       {allowed && panelGroup === "settings" && (
         <Tabs
           tabBarExtraContent={collapseTools}
@@ -3897,12 +3912,14 @@ export function PersonalAssistantProvider({
                   destination === "new"
                     ? "new"
                     : typeof destination === "object"
-                      ? "section" in destination
-                        ? `asset:${destination.section}`
-                        : destination.id
+                      ? destination.id
                       : "overview",
                 );
                 setStage("knowledge", { effect: "depth" });
+              },
+              openCreativeAssets: (nextSection) => {
+                if (nextSection) setCreativeAssetSection(nextSection);
+                setStage("assets", { effect: "depth" });
               },
               stageEmployeeInput: (payload) => {
                 autoEmployeeSynced.current = false;

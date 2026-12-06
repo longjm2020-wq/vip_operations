@@ -52,7 +52,6 @@ import { useUser } from "./shared";
 import { SkillMarkdownView } from "./skill-markdown-view";
 import { WorkspaceKnowledgeGraph } from "./workspace-knowledge-graph";
 import {
-  WorkspaceCreativeHub,
   creativeHubSections,
   useWorkspaceCreativeAssets,
   type CreativeHubSection,
@@ -63,7 +62,7 @@ const root = "/my-workspace/assistant/knowledge";
 type Selection = { id: string; version?: number };
 export type KnowledgeTarget = {
   key: string;
-  destination?: Selection | "new" | { section: CreativeHubSection };
+  destination?: Selection | "new";
 };
 type Draft = Pick<
   KnowledgeNote,
@@ -617,20 +616,12 @@ export function AssistantKnowledgePanel({
   onActiveItemChange?: (item: string) => void;
 }) {
   const user = useUser();
+  const { workbench } = useAssistantHub();
   const client = useQueryClient();
   const { message } = App.useApp();
   const destination = target?.destination;
   const [selection, select] = useState<Selection | undefined>(
-    typeof destination === "object" && "id" in destination
-      ? destination
-      : undefined,
-  );
-  const [assetSection, setAssetSection] = useState<
-    CreativeHubSection | undefined
-  >(
-    typeof destination === "object" && "section" in destination
-      ? destination.section
-      : undefined,
+    typeof destination === "object" ? destination : undefined,
   );
   const [view, setView] = useState<"graph" | "list">("graph");
   const [search, setSearch] = useState("");
@@ -653,58 +644,42 @@ export function AssistantKnowledgePanel({
     if (!target || handledTargetKey.current === target.key) return;
     handledTargetKey.current = target.key;
     if (target.destination === "new") {
-      setAssetSection(undefined);
       select(undefined);
       return;
     }
     setDraft(undefined);
-    if (typeof target.destination === "object" && "section" in target.destination) {
-      select(undefined);
-      setAssetSection(target.destination.section);
-      return;
-    }
-    setAssetSection(undefined);
     select(
-      typeof target.destination === "object" && "id" in target.destination
-        ? target.destination
-        : undefined,
+      typeof target.destination === "object" ? target.destination : undefined,
     );
   }, [target]);
   useEffect(() => {
     if (target?.destination === "new" && employees.data && !employees.error) {
-      setAssetSection(undefined);
       select(undefined);
       setDraft(blankDraft());
       consumeCreate(target.key);
     }
   }, [target, consumeCreate, employees.data, employees.error]);
-  // 实时同步当前展示项至左侧侧栏，确保图谱点击、返回全景、资产库切换、保存/删除后高亮一致。
+  // 实时同步当前展示项至左侧侧栏，确保图谱点击、返回全景、保存/删除后高亮一致。
   useEffect(() => {
     if (!onActiveItemChange) return;
     if (draft) {
       onActiveItemChange(draft.version ? draft.id : "new");
-    } else if (assetSection) {
-      onActiveItemChange(`asset:${assetSection}`);
     } else if (selection?.id) {
       onActiveItemChange(selection.id);
     } else {
       onActiveItemChange("overview");
     }
-  }, [draft, assetSection, selection?.id, onActiveItemChange]);
+  }, [draft, selection?.id, onActiveItemChange]);
   const staff = employees.data?.employees || [];
   const activeStaff = useMemo(
     () => employees.data?.employees.filter((e) => !e.archived) || [],
     [employees.data],
   );
   const scope = ["assistant-knowledge", user.id];
-  const query = view === "list" && !selection && !assetSection ? term : "";
-  const directory = useKnowledgeDirectory(
-    user.id,
-    query,
-    !selection && !assetSection,
-  );
+  const query = view === "list" && !selection ? term : "";
+  const directory = useKnowledgeDirectory(user.id, query, !selection);
   const creativeHub = useWorkspaceCreativeAssets(
-    Boolean(embeddedInEmployees && !selection && !assetSection),
+    Boolean(embeddedInEmployees && !selection),
   );
   const note = useQuery({
     queryKey: [...scope, "note", selection?.id],
@@ -920,12 +895,10 @@ export function AssistantKnowledgePanel({
     if (nodeId.startsWith("asset:")) {
       const sec = nodeId.split(":")[1] as CreativeHubSection | undefined;
       if (sec && creativeHubSections.some((item) => item.key === sec)) {
-        select(undefined);
-        setAssetSection(sec);
+        workbench?.openCreativeAssets(sec);
         return;
       }
     }
-    setAssetSection(undefined);
     select({ id: nodeId });
   };
   const importMarkdown = async (file?: File) => {
@@ -1003,13 +976,6 @@ export function AssistantKnowledgePanel({
             onSaved={saved}
           />
         </div>
-      ) : assetSection ? (
-        <WorkspaceCreativeHub
-          section={assetSection}
-          onSectionChange={(next) => setAssetSection(next)}
-          onBackToKnowledge={() => setAssetSection(undefined)}
-          collapseTools={collapseTools}
-        />
       ) : selection ? (
         <>
           <div className="knowledge-toolbar">

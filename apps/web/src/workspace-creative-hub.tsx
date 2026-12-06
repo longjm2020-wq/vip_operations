@@ -11,7 +11,6 @@ import {
   Tooltip,
 } from "antd";
 import {
-  ArrowLeftOutlined,
   AudioOutlined,
   EnvironmentOutlined,
   PlusOutlined,
@@ -36,6 +35,7 @@ import {
   type Employee,
 } from "../../../packages/contracts/src/assistant-employees";
 import { useEmployeeDirectory } from "./assistant-employees";
+import { WorkspaceDualSidebar } from "./workspace-dual-rail";
 import { useCan, useUser } from "./shared";
 import { studioApi } from "./aigc/api";
 import {
@@ -501,103 +501,173 @@ function VoiceGrantModal({
 }
 
 /**
- * 工作台公司知识库内嵌「创作资产中心」：
- * 与知识笔记同级打通形象库、音频库、服饰库、道具库、场景库，统一管理并实时授权 AI 员工引用。
+ * 工作台独立一级舞台「创作资产库」：
+ * 与「AI 员工」「知识库」并列呈现于顶栏导航；左侧通过统一合并侧栏切换
+ * 形象库 / 音频库 / 服饰库 / 道具库 / 场景库，右侧展示宽屏资产管理与 AI 员工授权。
  */
-export function WorkspaceCreativeHub({
+export function WorkspaceCreativeAssetsStage({
   section,
   onSectionChange,
-  onBackToKnowledge,
+  onClose,
   collapseTools,
 }: {
   section: CreativeHubSection;
   onSectionChange: (next: CreativeHubSection) => void;
-  onBackToKnowledge: () => void;
+  onClose?: () => void;
   collapseTools?: ReactNode;
 }) {
-  const { account, ready, isFetching, refetchAll } =
-    useWorkspaceCreativeAssets(true);
+  const {
+    account,
+    ready,
+    characters,
+    voices,
+    garments,
+    props,
+    scenes,
+    isFetching,
+    refetchAll,
+  } = useWorkspaceCreativeAssets(true);
+
+  const counts: Record<CreativeHubSection, number> = {
+    characters: characters.length,
+    voices: voices.length,
+    garments: garments.length,
+    props: props.length,
+    scenes: scenes.length,
+  };
+  const totalCount =
+    counts.characters +
+    counts.voices +
+    counts.garments +
+    counts.props +
+    counts.scenes;
 
   return (
-    <>
-      <header className="knowledge-toolbar">
-        <div className="knowledge-toolbar-lead">
-          <Button
-            type="text"
-            size="small"
-            icon={<ArrowLeftOutlined />}
-            onClick={onBackToKnowledge}
-          >
-            知识图谱
-          </Button>
-          <Segmented
-            size="small"
-            aria-label="切换创作资产库"
-            value={section}
-            options={creativeHubSections.map((item) => ({
-              value: item.key,
-              label: item.shortLabel,
-              icon: item.icon,
-            }))}
-            onChange={(val) => onSectionChange(val as CreativeHubSection)}
-          />
-        </div>
-        <div className="knowledge-actions">
-          <Button
-            size="small"
-            type="text"
-            icon={<ReloadOutlined />}
-            aria-label="刷新创作资产库"
-            title="刷新创作资产库"
-            loading={isFetching}
-            onClick={() => void refetchAll()}
-          />
-          {collapseTools}
-        </div>
-      </header>
-      <div className="knowledge-stage-scroll workspace-creative-hub-stage">
-        {!ready ? (
-          <Alert
-            type="info"
-            showIcon
-            title="当前账号尚未开启 AIGC 创作与商品资料权限，请联系管理员开通后使用形象、音频、服饰、道具与场景库。"
-          />
-        ) : (
-          <div className="workspace-creative-hub-grid">
-            {section === "characters" && (
-              <CharacterLibraryPanel
-                account={account}
-                enabled={ready}
-                boundIds={[]}
-              />
-            )}
-            {section === "voices" && (
-              <VoiceLibraryVaultPanel account={account} enabled={ready} />
-            )}
-            {section === "garments" && (
-              <CreativeAssetVaultPanel
-                account={account}
-                enabled={ready}
-                kind="garment"
-              />
-            )}
-            {section === "props" && (
-              <CreativeAssetVaultPanel
-                account={account}
-                enabled={ready}
-                kind="prop"
-              />
-            )}
-            {section === "scenes" && (
-              <CreativeAssetVaultPanel
-                account={account}
-                enabled={ready}
-                kind="scene"
-              />
-            )}
+    <section
+      className="employee-panel employee-stage-split"
+      aria-label="创作资产库"
+    >
+      <WorkspaceDualSidebar
+        activeRail="assets"
+        title="创作资产库"
+        ariaLabel="创作资产库导航"
+        closeLabel="返回待命屏"
+        onClose={onClose}
+      >
+        <div className="workspace-sublist-section">
+          <div className="workspace-sublist-group-label">
+            <span>素材与资产分类</span>
+            {totalCount > 0 && <span>{totalCount}</span>}
           </div>
-        )}
+          {creativeHubSections.map((item) => {
+            const count = counts[item.key];
+            return (
+              <button
+                key={item.key}
+                type="button"
+                className={`workspace-sublist-row${section === item.key ? " is-active" : ""}`}
+                onClick={() => onSectionChange(item.key)}
+              >
+                <span className="workspace-sublist-icon" data-tone={item.tone}>
+                  {item.icon}
+                </span>
+                <span className="workspace-sublist-row-text">
+                  {item.shortLabel}
+                </span>
+                {count > 0 && (
+                  <span className="workspace-sublist-row-meta">{count}</span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </WorkspaceDualSidebar>
+      <div className="employee-stage-main">
+        <div className="employee-panel-surface is-wide-surface is-knowledge-surface">
+          <div className="employee-knowledge-stage">
+            <section
+              className="knowledge-library is-embedded-stage"
+              aria-label="创作资产库工作台"
+            >
+              <header className="knowledge-toolbar">
+                <div className="knowledge-toolbar-lead">
+                  <Segmented
+                    size="small"
+                    aria-label="切换创作资产库"
+                    value={section}
+                    options={creativeHubSections.map((item) => ({
+                      value: item.key,
+                      label: item.shortLabel,
+                      icon: item.icon,
+                    }))}
+                    onChange={(val) =>
+                      onSectionChange(val as CreativeHubSection)
+                    }
+                  />
+                </div>
+                <div className="knowledge-actions">
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<ReloadOutlined />}
+                    aria-label="刷新创作资产库"
+                    title="刷新创作资产库"
+                    loading={isFetching}
+                    onClick={() => void refetchAll()}
+                  />
+                  {collapseTools}
+                </div>
+              </header>
+              <div className="knowledge-stage-scroll workspace-creative-hub-stage">
+                {!ready ? (
+                  <Alert
+                    type="info"
+                    showIcon
+                    title="当前账号尚未开启 AIGC 创作与商品资料权限，请联系管理员开通后使用形象、音频、服饰、道具与场景库。"
+                  />
+                ) : (
+                  <div className="workspace-creative-hub-grid">
+                    {section === "characters" && (
+                      <CharacterLibraryPanel
+                        account={account}
+                        enabled={ready}
+                        boundIds={[]}
+                      />
+                    )}
+                    {section === "voices" && (
+                      <VoiceLibraryVaultPanel
+                        account={account}
+                        enabled={ready}
+                      />
+                    )}
+                    {section === "garments" && (
+                      <CreativeAssetVaultPanel
+                        account={account}
+                        enabled={ready}
+                        kind="garment"
+                      />
+                    )}
+                    {section === "props" && (
+                      <CreativeAssetVaultPanel
+                        account={account}
+                        enabled={ready}
+                        kind="prop"
+                      />
+                    )}
+                    {section === "scenes" && (
+                      <CreativeAssetVaultPanel
+                        account={account}
+                        enabled={ready}
+                        kind="scene"
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
+        </div>
       </div>
-    </>
+    </section>
   );
 }

@@ -65,10 +65,6 @@ import { AssistantEmployeeBoard } from "./assistant-employee-board";
 import { TaskGroupListView, TaskGroupRoomView } from "./assistant-task-group";
 import { SkillMarkdownView } from "./skill-markdown-view";
 import {
-  creativeHubSections,
-  useWorkspaceCreativeAssets,
-} from "./workspace-creative-hub";
-import {
   employeeKindLabels,
   employeeKinds,
   employeeTemplate,
@@ -1034,22 +1030,6 @@ export function AssistantEmployeesPanel({
         .data as KnowledgeDirectory | null,
     staleTime: 15000,
   });
-  const knowledgeCreativeAssets = useWorkspaceCreativeAssets(
-    Boolean(hub.workbench && inKnowledge),
-  );
-  const creativeCounts = {
-    characters: knowledgeCreativeAssets.characters.length,
-    voices: knowledgeCreativeAssets.voices.length,
-    garments: knowledgeCreativeAssets.garments.length,
-    props: knowledgeCreativeAssets.props.length,
-    scenes: knowledgeCreativeAssets.scenes.length,
-  };
-  const creativeTotalCount =
-    creativeCounts.characters +
-    creativeCounts.voices +
-    creativeCounts.garments +
-    creativeCounts.props +
-    creativeCounts.scenes;
   const knowledgeNotes = knowledgeDirectory.data?.notes || [];
   const [collapsedCategories, setCollapsedCategories] = useState<
     Record<string, boolean>
@@ -2028,46 +2008,6 @@ export function AssistantEmployeesPanel({
                   <span className="workspace-sublist-row-text">知识星球全景</span>
                 </button>
               </div>
-              {knowledgeCreativeAssets.ready && (
-                <div className="workspace-sublist-section">
-                  <div className="workspace-sublist-group-label">
-                    <span>创作资产库</span>
-                    {creativeTotalCount > 0 && (
-                      <span>{creativeTotalCount}</span>
-                    )}
-                  </div>
-                  {creativeHubSections.map((item) => {
-                    const count = creativeCounts[item.key];
-                    const itemKey = `asset:${item.key}`;
-                    return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        className={`workspace-sublist-row${activeKnowledgeItem === itemKey ? " is-active" : ""}`}
-                        onClick={() => {
-                          setActiveKnowledgeItem(itemKey);
-                          hub.workbench?.openKnowledge({ section: item.key });
-                        }}
-                      >
-                        <span
-                          className="workspace-sublist-icon"
-                          data-tone={item.tone}
-                        >
-                          {item.icon}
-                        </span>
-                        <span className="workspace-sublist-row-text">
-                          {item.shortLabel}
-                        </span>
-                        {count > 0 && (
-                          <span className="workspace-sublist-row-meta">
-                            {count}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
               <div className="workspace-sublist-section">
                 <div className="workspace-sublist-group-label">
                   <span>知识笔记</span>
