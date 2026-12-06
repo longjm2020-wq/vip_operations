@@ -161,23 +161,24 @@
 .compass-period {
   color: var(--app-secondary);
   display: flex;
-  gap: 10px;
+  gap: 12px;
   align-items: center;
   flex-wrap: wrap;
 }
 .compass-kpis {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 14px;
+  gap: 16px;
   margin: 16px 0 20px;
 }
 .compass-kpis .ant-card-body {
-  padding: 18px;
+  padding: 20px;
 }
 .compass-kpis strong {
   display: block;
-  font-size: 26px;
-  line-height: 1.5;
+  font-size: 28px;
+  font-weight: 500;
+  line-height: 1.25;
   margin: 8px 0;
   color: var(--app-text);
   font-variant-numeric: tabular-nums;
@@ -185,15 +186,16 @@
 }
 .compass-kpis small {
   color: var(--app-secondary);
+  font-variant-numeric: tabular-nums;
 }
 .compass-charts {
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) minmax(380px, 1fr);
-  gap: 18px;
+  gap: 16px;
   margin-bottom: 20px;
 }
 .compass-charts .ant-card-body {
-  padding: 18px;
+  padding: 20px;
 }
 .compass-ranks {
   max-height: 360px;
@@ -201,7 +203,7 @@
   scrollbar-width: thin;
   scrollbar-color: var(--app-border-strong) var(--app-muted);
   overscroll-behavior-y: contain;
-  padding-right: 6px;
+  padding-right: 8px;
 }
 .compass-rank-row {
   display: flex;
@@ -216,20 +218,23 @@
   align-items: center;
   gap: 8px;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   text-align: left;
-  padding: 6px 0;
+  padding: 6px 4px;
   cursor: pointer;
   color: var(--app-text);
   font-size: 12px;
+  transition: background-color 150ms var(--app-ease);
 }
 .compass-rank-link:hover,
 .compass-rank-link:focus-visible {
-  background: var(--app-muted);
+  background: var(--app-hover);
 }
 .compass-rank-number {
   color: var(--app-subtle);
-  width: 18px;
+  width: 20px;
+  font-variant-numeric: tabular-nums;
 }
 .compass-rank-code {
   max-width: 125px;
@@ -250,7 +255,7 @@
 .compass-rank-bar {
   flex: 1;
   background: var(--app-muted);
-  height: 7px;
+  height: 6px;
   border-radius: 4px;
   overflow: hidden;
 }
@@ -264,16 +269,17 @@
   width: 92px;
   text-align: right;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 .compass-traffic {
   display: flex;
-  gap: 26px;
+  gap: 24px;
   flex-wrap: wrap;
-  padding: 14px 18px;
+  padding: 12px 20px;
   margin-bottom: 20px;
   background: var(--app-surface);
   border: 1px solid var(--app-border);
-  border-radius: 8px;
+  border-radius: 12px;
   color: var(--app-secondary);
   font-size: 13px;
 }

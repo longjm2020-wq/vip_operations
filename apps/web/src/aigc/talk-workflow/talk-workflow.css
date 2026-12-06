@@ -441,14 +441,16 @@
 
 .wf-director-composer {
   flex: none;
-  border-radius: 18px;
+  border-radius: 16px;
   background: color-mix(in srgb, var(--app-bg) 82%, var(--app-surface));
   border: 1px solid var(--app-border);
-  padding: 10px 10px 8px 12px;
+  padding: 12px 12px 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  transition: border-color 0.18s, box-shadow 0.18s;
+  gap: 8px;
+  transition:
+    border-color 150ms var(--app-ease),
+    box-shadow 150ms var(--app-ease);
 }
 
 .wf-director-composer:focus-within {
@@ -543,7 +545,7 @@
 }
 
 .wf-smart-bubble {
-  padding: 7px 10px;
+  padding: 8px 12px;
   border-radius: 10px;
   font-size: 12px;
   line-height: 1.55;
@@ -567,13 +569,13 @@
 }
 
 .wf-smart-intent-card {
-  padding: 9px 10px;
+  padding: 8px 12px;
   border-radius: 10px;
   background: color-mix(in srgb, var(--app-accent-soft) 24%, var(--app-bg));
   border: 1px solid var(--app-border);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .wf-smart-intent-row {
@@ -890,15 +892,15 @@
 
 .wf-tl-clip-badges {
   display: flex;
-  gap: 3px;
+  gap: 4px;
   overflow: hidden;
 }
 
 .wf-tl-clip-badge {
-  font-size: 9px;
-  line-height: 1.2;
-  padding: 1px 4px;
-  border-radius: 3px;
+  font-size: 10px;
+  line-height: 1.25;
+  padding: 2px 4px;
+  border-radius: 4px;
   background: color-mix(in srgb, var(--app-accent-soft) 75%, transparent);
   color: var(--app-accent);
   white-space: nowrap;

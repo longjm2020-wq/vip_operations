@@ -12,6 +12,14 @@
   --app-table-header-text: #9aa7bd;
   --app-hover: #1d2029;
   --app-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --app-duration-fast: 150ms;
+  --app-duration-base: 200ms;
+  --app-duration-slow: 320ms;
+  --app-radius-xs: 4px;
+  --app-radius-sm: 6px;
+  --app-radius-md: 8px;
+  --app-radius-lg: 12px;
+  --app-radius-xl: 16px;
   --app-text: #f4f7ff;
   --app-secondary: #9aa7bd;
   --app-subtle: #6e7b91;
@@ -325,6 +333,63 @@ body {
 .selection-sheet td[data-custom-fill="true"] a,
 .selection-sheet td[data-text-color] a {
   color: inherit;
+}
+/* 全站基础卡片与表格精密工艺规范：暗色靠表面阶跃与发丝细线、表格四态清晰区分、数值默认等宽。 */
+:root[data-theme="dark"] .ant-card {
+  background: var(--app-surface);
+  border-color: var(--app-border) !important;
+  border-radius: var(--app-radius-lg);
+  box-shadow: none;
+}
+:root[data-theme="light"] .ant-card {
+  border-radius: var(--app-radius-lg);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+.ant-table-wrapper .ant-table {
+  font-variant-numeric: tabular-nums;
+}
+.ant-table-wrapper .ant-table-thead > tr > th {
+  background: var(--app-table-header);
+  color: var(--app-table-header-text);
+  font-weight: 500;
+  border-bottom: 1px solid var(--app-border);
+}
+.ant-table-wrapper .ant-table-tbody > tr > td {
+  border-bottom-color: var(--app-shell-border);
+  transition: background-color var(--app-duration-fast) var(--app-ease);
+}
+.ant-table-wrapper .ant-table-tbody > tr:hover > td {
+  background: var(--app-hover);
+}
+.ant-table-wrapper .ant-table-tbody > tr.ant-table-row-selected > td {
+  background: var(--app-accent-soft);
+}
+.ant-table-wrapper .ant-table-tbody > tr.ant-table-row-selected > td:first-child {
+  box-shadow: inset 2px 0 0 var(--app-accent);
+}
+.ant-table-wrapper .ant-table-tbody > tr:focus-within > td {
+  background: color-mix(in srgb, var(--app-accent-soft) 55%, var(--app-hover));
+}
+.ant-statistic-content-value,
+.ant-progress-text,
+.ant-pagination-total-text,
+.ant-badge-count {
+  font-variant-numeric: tabular-nums;
+}
+.ant-btn {
+  border-radius: var(--app-radius-md);
+  transition:
+    color var(--app-duration-fast) var(--app-ease),
+    background-color var(--app-duration-fast) var(--app-ease),
+    border-color var(--app-duration-fast) var(--app-ease),
+    transform 120ms var(--app-ease);
+}
+.ant-btn:not(:disabled):not(.ant-btn-disabled):active {
+  transform: scale(0.98);
+}
+:where(.ant-btn, .ant-input, .ant-select-selector, .ant-segmented-item):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--app-accent) 48%, transparent);
+  outline-offset: 2px;
 }
 @media (max-width: 767px) {
   .workspace-future .topbar {

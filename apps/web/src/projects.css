@@ -94,10 +94,10 @@
   width: fit-content;
   max-width: calc(100% - 24px);
   padding: 8px;
-  border-radius: 8px;
-  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  border: 1px solid var(--app-overlay-border);
   background: color-mix(in srgb, var(--app-surface) 94%, transparent);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+  box-shadow: var(--app-overlay-shadow);
 }
 .flow-fullscreen {
   position: fixed;
@@ -149,25 +149,25 @@
 .flow-node-actions {
   position: absolute;
   right: 12px;
-  bottom: 10px;
+  bottom: 12px;
 }
 .project-flow-tools {
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 .project-flow-node {
   position: absolute;
   display: block;
-  width: 270px;
-  min-height: 210px;
+  width: 272px;
+  min-height: 212px;
   background: var(--app-surface);
   border: 1px solid var(--app-border);
   border-radius: 12px;
-  box-shadow: 0 5px 20px color-mix(in srgb, var(--app-accent-border) 5%, transparent);
   text-align: left;
-  padding: 22px;
+  padding: 20px;
   cursor: pointer;
   color: var(--app-text);
   font: inherit;
+  transition: border-color 150ms var(--app-ease);
 }
 .project-flow-node p {
   font-size: 13px;
@@ -187,7 +187,7 @@
   overflow: auto;
   border: 1px solid var(--app-border);
   border-radius: 8px;
-  margin: 15px 0 25px;
+  margin: 16px 0 24px;
 }
 .gantt-head,
 .gantt-row {

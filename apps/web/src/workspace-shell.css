@@ -9,7 +9,7 @@
 }
 .workspace-future .sidebar {
   background: var(--app-bg) !important;
-  border-right: 1px solid rgba(164, 184, 232, 0.09);
+  border-right: 1px solid var(--app-shell-border);
 }
 .workspace-future .sidebar .ant-layout-sider-children {
   display: flex;
@@ -20,7 +20,7 @@
 .workspace-future .brand {
   flex: 0 0 auto;
   height: 64px;
-  padding-inline: 22px;
+  padding-inline: 20px;
 }
 .workspace-future .sidebar-workspace-slot {
   flex: 1 1 0;
@@ -36,8 +36,8 @@
 .workspace-future .sidebar-caption {
   padding: 0 20px 16px;
   color: var(--app-secondary);
-  font-size: 11px;
-  letter-spacing: 2px;
+  font-size: 12px;
+  letter-spacing: 0;
 }
 .workspace-future .sidebar .ant-menu {
   padding: 4px 12px;

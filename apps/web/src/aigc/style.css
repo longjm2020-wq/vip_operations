@@ -133,7 +133,7 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 18px 20px 12px;
+  padding: 20px 20px 12px;
   background: var(--app-surface);
   border: 1px solid var(--app-border);
   border-radius: 12px;
@@ -150,7 +150,7 @@
   align-items: baseline;
   gap: 8px;
   font-size: 17px;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.4;
   margin: 0;
 }
@@ -213,23 +213,24 @@
   flex: 1;
   min-width: 0;
   min-height: 52px;
-  padding: 6px 10px;
+  padding: 8px 12px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: none;
   color: inherit;
   text-align: left;
   font: inherit;
+  transition: background-color 150ms var(--app-ease);
 }
 button.aigc-project-open { cursor: pointer; }
-button.aigc-project-open:hover { background: var(--app-muted); }
+button.aigc-project-open:hover { background: var(--app-hover); }
 .aigc-project-row .ant-tag { margin: 0; }
 .aigc-project-icon {
   display: grid;
   place-items: center;
-  width: 29px;
-  height: 29px;
-  border-radius: 6px;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
   background: var(--app-accent-soft);
   color: var(--app-accent);
 }
@@ -305,7 +306,7 @@ button.aigc-project-open:hover { background: var(--app-muted); }
   font-size: 13px;
 }
 .aigc-template-row {
-  padding: 18px;
+  padding: 16px;
   border-bottom: 1px solid var(--app-border);
   display: flex;
   justify-content: space-between;
@@ -338,19 +339,19 @@ button.aigc-project-open:hover { background: var(--app-muted); }
 .aigc-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 18px;
+  gap: 0 16px;
   margin-top: 20px;
 }
 .aigc-upload-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
+  gap: 16px;
   margin: 20px 0;
 }
 .aigc-asset-input {
   border: 1px dashed var(--app-border-strong);
   border-radius: 12px;
-  padding: 18px;
+  padding: 16px;
   margin-bottom: 12px;
   min-width: 0;
 }
@@ -361,8 +362,8 @@ button.aigc-project-open:hover { background: var(--app-muted); }
 .aigc-asset-input small {
   display: block;
   color: var(--app-subtle);
-  font-size: 11px;
-  margin-top: 10px;
+  font-size: 12px;
+  margin-top: 8px;
   line-height: 1.6;
 }
 .aigc-assets {
@@ -375,16 +376,16 @@ button.aigc-project-open:hover { background: var(--app-muted); }
   align-items: center;
   border: 1px solid var(--app-border);
   border-radius: 8px;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
   max-width: 100%;
   overflow: hidden;
 }
 .aigc-asset > a {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
-  padding: 5px;
+  padding: 4px 8px;
   color: var(--app-text);
 }
 .aigc-asset img {

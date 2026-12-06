@@ -104,7 +104,7 @@
 .competitor-bar-track {
   display: block;
   flex: 1;
-  border-radius: 3px;
+  border-radius: 4px;
   height: 6px;
   background: var(--app-muted);
   overflow: hidden;
@@ -128,7 +128,7 @@
   color: var(--app-secondary);
   font-size: 11px;
   line-height: 1.6;
-  margin-top: 5px;
+  margin-top: 4px;
 }
 .competitor-photo {
   width: 44px;
@@ -138,7 +138,7 @@
   justify-content: center;
   flex-shrink: 0;
   background: var(--app-muted);
-  border-radius: 5px;
+  border-radius: 6px;
   position: relative;
   color: var(--app-subtle);
 }
@@ -147,7 +147,7 @@
   width: 44px;
   height: 56px;
   object-fit: contain;
-  border-radius: 5px;
+  border-radius: 6px;
 }
 .competitor-bar-products {
   display: grid;

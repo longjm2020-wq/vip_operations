@@ -10,7 +10,8 @@
 .inventory-summary-table .inventory-total-row > td {
   background: var(--app-muted);
   color: var(--app-secondary);
-  font-weight: 700;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   border-bottom: 1px solid var(--app-border);
 }
 
@@ -61,7 +62,7 @@
 .inventory-status-card {
   border: 1px solid var(--app-border);
   border-radius: 8px;
-  padding: 10px 12px;
+  padding: 12px;
   background: var(--app-muted);
   min-width: 0;
 }
@@ -69,8 +70,8 @@
 .inventory-status-card-heading {
   display: flex;
   align-items: center;
-  gap: 7px;
-  margin-bottom: 6px;
+  gap: 8px;
+  margin-bottom: 8px;
   font-size: 12px;
 }
 
@@ -87,20 +88,21 @@
 .inventory-status-choice {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  min-height: 30px;
-  padding: 3px 12px;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 12px;
   border: 1px solid transparent;
-  border-radius: 5px;
+  border-radius: 6px;
   background: transparent;
   color: var(--app-secondary);
   cursor: pointer;
   font: inherit;
   font-size: 12px;
+  transition: background-color 150ms var(--app-ease);
 }
 
 .inventory-status-choice strong {
-  font-size: 17px;
+  font-size: 16px;
   font-variant-numeric: tabular-nums;
   line-height: 22px;
 }
