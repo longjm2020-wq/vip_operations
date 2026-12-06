@@ -263,6 +263,93 @@
   color: var(--app-subtle);
 }
 
+/* 知识库侧栏自动分类分组折叠头（严格 4px 网格 + 低饱和度分类色点） */
+.workspace-sublist-category-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.workspace-sublist-category-group + .workspace-sublist-category-group {
+  margin-top: 8px;
+}
+.workspace-sublist-category-toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--app-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+.workspace-sublist-category-toggle:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--app-text);
+}
+.workspace-sublist-category-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--k-tone-color, #8ea1bd);
+}
+.workspace-sublist-category-toggle[data-tone="amber"] {
+  --k-tone-color: #e0a76b;
+}
+.workspace-sublist-category-toggle[data-tone="indigo"] {
+  --k-tone-color: #8298ff;
+}
+.workspace-sublist-category-toggle[data-tone="cyan"] {
+  --k-tone-color: #4dc5d4;
+}
+.workspace-sublist-category-toggle[data-tone="violet"] {
+  --k-tone-color: #b48bf5;
+}
+.workspace-sublist-category-toggle[data-tone="emerald"] {
+  --k-tone-color: #58c099;
+}
+.workspace-sublist-category-toggle[data-tone="slate"] {
+  --k-tone-color: #8ea1bd;
+}
+.workspace-sublist-category-name {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-sublist-category-count {
+  font-size: 11px;
+  color: var(--app-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.workspace-sublist-category-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  color: var(--app-subtle);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.workspace-sublist-category-caret.is-collapsed {
+  transform: rotate(-90deg);
+}
+.workspace-sublist-row.workspace-sublist-row--indented {
+  min-height: 32px;
+  padding: 5px 10px 5px 18px;
+  font-size: 12.5px;
+}
+
 @media (max-width: 900px) {
   .workspace-dual-sidebar:not(.is-merged-in-sider) {
     flex: 0 0 200px;

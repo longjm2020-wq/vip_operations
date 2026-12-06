@@ -24,13 +24,21 @@ import {
   ReloadOutlined,
   RightOutlined,
   SearchOutlined,
+  TagOutlined,
   UnorderedListOutlined,
   UploadOutlined,
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  classifyKnowledgeNote,
+  defaultKnowledgeCategory,
+  getKnowledgeCategoryTone,
+  knowledgeCategories,
+  knowledgeCategoryNames,
   knowledgeContentLimit,
+  knowledgeMaxTags,
   knowledgeOverviewSchema,
+  knowledgeTagLimit,
   knowledgeTitleLimit,
   type KnowledgeDirectory,
   type KnowledgeNote,
@@ -54,7 +62,11 @@ export type KnowledgeTarget = {
 type Draft = Pick<
   KnowledgeNote,
   "id" | "title" | "content" | "version" | "employeeIds"
->;
+> & {
+  category?: string;
+  tags?: string[];
+  tagsLocked?: boolean;
+};
 type EmployeeChoice = { id: string; name: string; archived: boolean };
 const formatTime = (date: string) =>
   new Date(date).toLocaleString("zh-CN", { hour12: false });
@@ -64,6 +76,9 @@ const blankDraft = (): Draft => ({
   content: "",
   version: 0,
   employeeIds: [],
+  category: "",
+  tags: [],
+  tagsLocked: false,
 });
 
 const knowledgeViews = [
@@ -273,6 +288,18 @@ function KnowledgeEditor({
   const employeeIds = employees
     .filter((e) => !e.archived && draft.employeeIds.includes(e.id))
     .map((e) => e.id);
+  const autoClassified = useMemo(
+    () => classifyKnowledgeNote(draft.title, draft.content),
+    [draft.title, draft.content],
+  );
+  const effectiveCategory = draft.tagsLocked
+    ? draft.category || autoClassified.category
+    : autoClassified.category;
+  const effectiveTags = draft.tagsLocked
+    ? draft.tags?.length
+      ? draft.tags
+      : autoClassified.tags
+    : autoClassified.tags;
   const dirty = draft !== initial || (!draft.version && !!draft.content);
   useEffect(() => {
     if (!dirty) return;
@@ -297,7 +324,7 @@ function KnowledgeEditor({
     setBusy(true);
     setFailure("");
     try {
-      const { id, version, title, content } = draft;
+      const { id, version, title, content, tagsLocked } = draft;
       onSaved(
         (
           await api(root, "POST", {
@@ -306,6 +333,13 @@ function KnowledgeEditor({
             title: title.trim(),
             content,
             employeeIds,
+            ...(tagsLocked
+              ? {
+                  category: effectiveCategory,
+                  tags: effectiveTags,
+                  tagsLocked: true,
+                }
+              : { tagsLocked: false }),
           })
         ).data as KnowledgeNote,
       );
@@ -411,6 +445,75 @@ function KnowledgeEditor({
         onChange={(e) => setDraft({ ...draft, content: e.target.value })}
         placeholder="使用 [[笔记标题]] 关联其他笔记"
       />
+      <div className="knowledge-editor-taxonomy">
+        <div className="knowledge-editor-taxonomy-head">
+          <label htmlFor="knowledge-note-category">
+            分类与标签{" "}
+            <span className="knowledge-taxonomy-mode">
+              {draft.tagsLocked ? "已手动指定" : "随内容自动识别"}
+            </span>
+          </label>
+          {draft.tagsLocked && (
+            <Button
+              type="link"
+              size="small"
+              disabled={busy}
+              onClick={() =>
+                setDraft({
+                  ...draft,
+                  category: "",
+                  tags: [],
+                  tagsLocked: false,
+                })
+              }
+            >
+              恢复自动分类
+            </Button>
+          )}
+        </div>
+        <div className="knowledge-editor-taxonomy-fields">
+          <Select
+            id="knowledge-note-category"
+            aria-label="笔记主分类"
+            disabled={busy}
+            value={effectiveCategory}
+            options={knowledgeCategories.map((item) => ({
+              value: item.name,
+              label: item.name,
+            }))}
+            onChange={(value) =>
+              setDraft({
+                ...draft,
+                category: value,
+                tags: effectiveTags,
+                tagsLocked: true,
+              })
+            }
+          />
+          <Select
+            id="knowledge-note-tags"
+            mode="tags"
+            aria-label="笔记标签"
+            disabled={busy}
+            maxCount={knowledgeMaxTags}
+            maxTagCount="responsive"
+            tokenSeparators={[",", "，", " "]}
+            placeholder="输入回车添加自定义标签，或留空自动识别"
+            value={effectiveTags}
+            onChange={(values) => {
+              const cleaned = values
+                .map((item) => item.trim().replace(/^#+/, "").slice(0, knowledgeTagLimit))
+                .filter(Boolean);
+              setDraft({
+                ...draft,
+                category: effectiveCategory,
+                tags: cleaned,
+                tagsLocked: cleaned.length > 0,
+              });
+            }}
+          />
+        </div>
+      </div>
       <label htmlFor="knowledge-note-grants">可读取此笔记的 AI 员工</label>
       <Select
         id="knowledge-note-grants"
@@ -517,6 +620,8 @@ export function AssistantKnowledgePanel({
   const [view, setView] = useState<"graph" | "list">("graph");
   const [search, setSearch] = useState("");
   const [term, setTerm] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState<string>("all");
+  const [selectedTag, setSelectedTag] = useState<string>("");
   const [graphLocateId, setGraphLocateId] = useState<string>();
   const [draft, setDraft] = useState<Draft>();
   const [deleting, setDeleting] = useState(false);
@@ -604,12 +709,74 @@ export function AssistantKnowledgePanel({
       ? revision.data
       : note.data;
   const historical = !!displayed && displayed.version !== note.data?.version;
-  const notes = directory.data?.notes || [];
-  const links = directory.data?.links || [];
+  const allNotes = directory.data?.notes || [];
+  const allLinks = directory.data?.links || [];
+  const categoryStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of allNotes) {
+      const cat = item.category || defaultKnowledgeCategory;
+      counts.set(cat, (counts.get(cat) ?? 0) + 1);
+    }
+    const ordered: { name: string; count: number }[] = [];
+    for (const name of knowledgeCategoryNames) {
+      const count = counts.get(name);
+      if (count) {
+        ordered.push({ name, count });
+        counts.delete(name);
+      }
+    }
+    for (const [name, count] of counts.entries()) {
+      ordered.push({ name, count });
+    }
+    return ordered;
+  }, [allNotes]);
+  const activeCategory =
+    selectedCategory === "all" ||
+    categoryStats.some((item) => item.name === selectedCategory)
+      ? selectedCategory
+      : "all";
+  const categoryNotes = useMemo(
+    () =>
+      activeCategory === "all"
+        ? allNotes
+        : allNotes.filter(
+            (item) => (item.category || defaultKnowledgeCategory) === activeCategory,
+          ),
+    [allNotes, activeCategory],
+  );
+  const availableTags = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of categoryNotes) {
+      for (const tag of item.tags || []) {
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
+      .map(([name, count]) => ({ name, count }));
+  }, [categoryNotes]);
+  const activeTag =
+    selectedTag && availableTags.some((item) => item.name === selectedTag)
+      ? selectedTag
+      : "";
+  const notes = useMemo(
+    () =>
+      activeTag
+        ? categoryNotes.filter((item) => (item.tags || []).includes(activeTag))
+        : categoryNotes,
+    [categoryNotes, activeTag],
+  );
+  const links = useMemo(() => {
+    const visibleIds = new Set(notes.map((item) => item.id));
+    return allLinks.filter(
+      ({ sourceId, targetId }) =>
+        visibleIds.has(sourceId) && visibleIds.has(targetId),
+    );
+  }, [allLinks, notes]);
   const graphLocatorOptions = useMemo(() => {
     const opts = notes.map((n) => ({
       value: n.id,
-      label: `笔记 · ${n.title}`,
+      label: `笔记 · [${n.category || defaultKnowledgeCategory}] ${n.title}`,
     }));
     const grantedEmployeeIds = new Set(notes.flatMap((n) => n.employeeIds));
     for (const emp of activeStaff) {
@@ -799,6 +966,42 @@ export function AssistantKnowledgePanel({
                   </a>
                 </div>
                 {note.data && (
+                  <div className="knowledge-reader-tags">
+                    <button
+                      type="button"
+                      className="knowledge-category-badge"
+                      data-tone={getKnowledgeCategoryTone(note.data.category)}
+                      onClick={() => {
+                        setSelectedCategory(
+                          note.data?.category || defaultKnowledgeCategory,
+                        );
+                        setSelectedTag("");
+                        setView("list");
+                        select(undefined);
+                      }}
+                    >
+                      <span className="knowledge-tone-dot" aria-hidden />
+                      {note.data.category || defaultKnowledgeCategory}
+                    </button>
+                    {(note.data.tags || []).map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        className="knowledge-tag-chip"
+                        onClick={() => {
+                          setSelectedCategory("all");
+                          setSelectedTag(tag);
+                          setView("list");
+                          select(undefined);
+                        }}
+                      >
+                        <TagOutlined aria-hidden />
+                        {tag}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {note.data && (
                   <div className="knowledge-readers">
                     当前访问权限 ·{" "}
                     {note.data.employeeIds
@@ -872,28 +1075,50 @@ export function AssistantKnowledgePanel({
                 options={[...knowledgeViews]}
                 onChange={setView}
               />
-              {embeddedInEmployees && view === "graph" && notes.length > 0 && (
-                <Select
-                  className="knowledge-locator-select"
-                  size="small"
-                  aria-label="定位图谱节点"
-                  placeholder="定位笔记或员工"
-                  allowClear
-                  showSearch={{ optionFilterProp: "label" }}
-                  value={graphLocateId}
-                  options={graphLocatorOptions}
-                  onChange={(value) => setGraphLocateId(value)}
-                />
+              {embeddedInEmployees && view === "graph" && allNotes.length > 0 && (
+                <>
+                  {categoryStats.length > 1 && (
+                    <Select
+                      className="knowledge-category-select"
+                      size="small"
+                      aria-label="按分类筛选图谱"
+                      value={activeCategory}
+                      options={[
+                        { value: "all", label: `全部分类 (${allNotes.length})` },
+                        ...categoryStats.map((item) => ({
+                          value: item.name,
+                          label: `${item.name} (${item.count})`,
+                        })),
+                      ]}
+                      onChange={(value) => {
+                        setSelectedCategory(value);
+                        setSelectedTag("");
+                        setGraphLocateId(undefined);
+                      }}
+                    />
+                  )}
+                  <Select
+                    className="knowledge-locator-select"
+                    size="small"
+                    aria-label="定位图谱节点"
+                    placeholder="定位笔记或员工"
+                    allowClear
+                    showSearch={{ optionFilterProp: "label" }}
+                    value={graphLocateId}
+                    options={graphLocatorOptions}
+                    onChange={(value) => setGraphLocateId(value)}
+                  />
+                </>
               )}
               {view === "list" && (
                 <Input
                   className="knowledge-search-input"
                   size="small"
-                  aria-label="搜索笔记标题或正文"
+                  aria-label="搜索笔记标题、标签或正文"
                   maxLength={200}
                   allowClear
                   prefix={<SearchOutlined />}
-                  placeholder="搜索标题或正文"
+                  placeholder="搜索标题、标签或正文"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
@@ -975,36 +1200,113 @@ export function AssistantKnowledgePanel({
           )}
           {view === "list" && directory.data && (
             <div className="knowledge-stage-scroll">
+              {allNotes.length > 0 && (
+                <div className="knowledge-filter-bar" aria-label="按分类和标签筛选笔记">
+                  <div className="knowledge-category-pills" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeCategory === "all"}
+                      className={`knowledge-category-pill${activeCategory === "all" ? " is-active" : ""}`}
+                      onClick={() => {
+                        setSelectedCategory("all");
+                        setSelectedTag("");
+                      }}
+                    >
+                      <span>全部</span>
+                      <span className="knowledge-pill-count">{allNotes.length}</span>
+                    </button>
+                    {categoryStats.map((item) => (
+                      <button
+                        key={item.name}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeCategory === item.name}
+                        className={`knowledge-category-pill${activeCategory === item.name ? " is-active" : ""}`}
+                        data-tone={getKnowledgeCategoryTone(item.name)}
+                        onClick={() => {
+                          setSelectedCategory(item.name);
+                          setSelectedTag("");
+                        }}
+                      >
+                        <span className="knowledge-tone-dot" aria-hidden />
+                        <span>{item.name}</span>
+                        <span className="knowledge-pill-count">{item.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                  {availableTags.length > 0 && (
+                    <div className="knowledge-tag-pills">
+                      {availableTags.slice(0, 14).map((tag) => (
+                        <button
+                          key={tag.name}
+                          type="button"
+                          className={`knowledge-tag-pill${activeTag === tag.name ? " is-active" : ""}`}
+                          onClick={() =>
+                            setSelectedTag(activeTag === tag.name ? "" : tag.name)
+                          }
+                        >
+                          #{tag.name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               {notes.length ? (
                 <ul className="knowledge-notes">
-                  {notes.map((n) => (
-                    <li key={n.id}>
-                      <button
-                        type="button"
-                        title={n.title}
-                        onClick={() => select({ id: n.id })}
-                      >
-                        <FileMarkdownOutlined />
-                        <span className="knowledge-note-copy">
-                          <strong className="knowledge-note-title">
-                            {n.title}
-                          </strong>
-                          <small className="knowledge-note-meta">
-                            第 {n.version} 版 ·{" "}
-                            {n.employeeIds.length
-                              ? `${n.employeeIds.length} 位员工可读`
-                              : "仅自己"}
-                          </small>
-                        </span>
-                        <RightOutlined />
-                      </button>
-                    </li>
-                  ))}
+                  {notes.map((n) => {
+                    const noteCategory = n.category || defaultKnowledgeCategory;
+                    const visibleTags = (n.tags || [])
+                      .filter((t) => t !== noteCategory)
+                      .slice(0, 2);
+                    return (
+                      <li key={n.id}>
+                        <button
+                          type="button"
+                          title={`[${noteCategory}] ${n.title}`}
+                          onClick={() => select({ id: n.id })}
+                        >
+                          <FileMarkdownOutlined />
+                          <span className="knowledge-note-copy">
+                            <strong className="knowledge-note-title">
+                              {n.title}
+                            </strong>
+                            <span className="knowledge-note-tags">
+                              <span
+                                className="knowledge-category-badge is-compact"
+                                data-tone={getKnowledgeCategoryTone(noteCategory)}
+                              >
+                                <span className="knowledge-tone-dot" aria-hidden />
+                                {noteCategory}
+                              </span>
+                              {visibleTags.map((tag) => (
+                                <span key={tag} className="knowledge-note-tag">
+                                  #{tag}
+                                </span>
+                              ))}
+                            </span>
+                            <small className="knowledge-note-meta">
+                              第 {n.version} 版 ·{" "}
+                              {n.employeeIds.length
+                                ? `${n.employeeIds.length} 位员工可读`
+                                : "仅自己"}
+                            </small>
+                          </span>
+                          <RightOutlined />
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               ) : (
                 <Empty
                   image={Empty.PRESENTED_IMAGE_SIMPLE}
-                  description={query ? "没有匹配的笔记" : "还没有笔记"}
+                  description={
+                    query || activeCategory !== "all" || activeTag
+                      ? "没有匹配的笔记"
+                      : "还没有笔记"
+                  }
                 />
               )}
             </div>

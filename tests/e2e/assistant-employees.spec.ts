@@ -8,7 +8,10 @@ import {
   type EmployeeTaskCreate,
 } from "../../packages/contracts/src/assistant-employees.js";
 import { defaultTeamSettings } from "../../packages/contracts/src/assistant-team.js";
-import type { KnowledgeNote } from "../../packages/contracts/src/assistant-knowledge.js";
+import {
+  classifyKnowledgeNote,
+  type KnowledgeNote,
+} from "../../packages/contracts/src/assistant-knowledge.js";
 import { selectAssistantPanel } from "./assistant-controls.js";
 
 const root = "/my-workspace/assistant/employees";
@@ -291,14 +294,21 @@ async function overviewFixture(
   const { employees } = await setup(page, 10);
   if (archivedEmployee !== undefined)
     employees[archivedEmployee].archived = true;
-  const notes: KnowledgeNote[] = titles.map((title) => ({
-    id: randomUUID(),
-    title,
-    content: `正文：${title}`,
-    version: 1,
-    employeeIds: [],
-    updatedAt: new Date().toISOString(),
-  }));
+  const notes: KnowledgeNote[] = titles.map((title) => {
+    const content = `正文：${title}`;
+    const { category, tags } = classifyKnowledgeNote(title, content);
+    return {
+      id: randomUUID(),
+      title,
+      content,
+      version: 1,
+      employeeIds: [],
+      updatedAt: new Date().toISOString(),
+      category,
+      tags,
+      tagsLocked: false,
+    };
+  });
   const path = "/api/v1/my-workspace/assistant/knowledge";
   const links: { sourceId: string; targetId: string }[] = [];
   prepare?.({ notes, links, employees });
@@ -322,12 +332,24 @@ async function overviewFixture(
         json: {
           data: {
             notes: notes.map(
-              ({ id, title, version, updatedAt, employeeIds }) => ({
+              ({
                 id,
                 title,
                 version,
                 updatedAt,
                 employeeIds,
+                category,
+                tags,
+                tagsLocked,
+              }) => ({
+                id,
+                title,
+                version,
+                updatedAt,
+                employeeIds,
+                category,
+                tags,
+                tagsLocked,
               }),
             ),
             links,

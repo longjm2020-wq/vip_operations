@@ -141,6 +141,12 @@ beforeAll(async () => {
       "utf8",
     ),
   );
+  await f.db.exec(
+    await readFile(
+      "packages/database/migrations/141_assistant_knowledge_tags.sql",
+      "utf8",
+    ),
+  );
 });
 afterAll(async () => {
   await f.db?.close();

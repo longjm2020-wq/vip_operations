@@ -7,7 +7,11 @@ import {
   type Tx,
 } from "../../../../../packages/database/src/index.js";
 import {
+  classifyKnowledgeNote,
+  defaultKnowledgeCategory,
   knowledgeSaveSchema,
+  normalizeKnowledgeCategory,
+  normalizeKnowledgeTags,
   type KnowledgeDirectory,
   type KnowledgeHit,
   type KnowledgeNote,
@@ -33,13 +37,74 @@ const changed = () =>
   fail("VERSION_CONFLICT", "笔记已在其他页面更新或删除，请重新载入后核对", 409);
 
 function summary(row: Row): KnowledgeNoteSummary {
+  const category =
+    typeof row.category === "string" && row.category.trim()
+      ? row.category.trim()
+      : defaultKnowledgeCategory;
+  const tags = Array.isArray(row.tags)
+    ? row.tags.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    : [];
   return {
     id: row.id,
     title: row.title,
     version: row.version,
     updatedAt: new Date(row.updated_at).toISOString(),
     employeeIds: row.employee_ids,
+    category,
+    tags: tags.length ? tags : [category],
+    tagsLocked: row.tags_locked === true,
   };
+}
+
+/** 计算保存时应落库的分类与标签：未锁定手动标签时始终按标题与正文自动归类。 */
+function resolveSavedClassification(input: {
+  title: string;
+  content: string;
+  category?: string;
+  tags?: string[];
+  tagsLocked?: boolean;
+}) {
+  const auto = classifyKnowledgeNote(input.title, input.content);
+  if (!input.tagsLocked) {
+    return {
+      category: auto.category,
+      tags: auto.tags,
+      tagsLocked: false,
+    };
+  }
+  const manualCategory = normalizeKnowledgeCategory(input.category);
+  const manualTags = normalizeKnowledgeTags(input.tags ?? []);
+  const category = manualCategory || auto.category;
+  const tags = manualTags.length ? manualTags : auto.tags;
+  return { category, tags, tagsLocked: true };
+}
+
+/** 为历史存量未分类的笔记自动补齐分类与标签并回写数据库，确保老笔记与新笔记体验完全一致。 */
+async function backfillMissingClassifications(userId: string) {
+  const pending = await rows(
+    db,
+    `SELECT n.id, n.title, r.content
+     FROM public.assistant_knowledge_notes n
+     JOIN public.assistant_knowledge_revisions r
+       ON (r.user_id, r.note_id, r.version) = (n.user_id, n.id, n.version)
+     WHERE n.user_id=$1::bigint
+       AND (coalesce(btrim(n.category), '') = '' OR coalesce(array_length(n.tags, 1), 0) = 0)`,
+    userId,
+  );
+  if (!pending.length) return;
+  for (const item of pending) {
+    const classified = classifyKnowledgeNote(item.title, item.content);
+    await db.$queryRawUnsafe(
+      `UPDATE public.assistant_knowledge_notes
+       SET category=$3, tags=$4::text[]
+       WHERE user_id=$1::bigint AND id=$2::uuid
+         AND (coalesce(btrim(category), '') = '' OR coalesce(array_length(tags, 1), 0) = 0)`,
+      userId,
+      item.id,
+      classified.category,
+      classified.tags,
+    );
+  }
 }
 
 export async function knowledgeOverview(
@@ -64,6 +129,7 @@ export async function listKnowledge(
   q?: string,
 ): Promise<KnowledgeDirectory> {
   requireAssistant(c);
+  await backfillMissingClassifications(c.actor.id);
   const query = parse(
     z
       .string()
@@ -73,13 +139,16 @@ export async function listKnowledge(
     q ?? "",
   );
   const match = query
-    ? `(position(lower($2) in lower(n.title))>0 OR EXISTS (
-    SELECT 1 FROM public.assistant_knowledge_revisions r WHERE r.user_id=n.user_id
-      AND r.note_id=n.id AND r.version=n.version AND position(lower($2) in lower(r.content))>0))`
+    ? `(position(lower($2) in lower(n.title))>0
+      OR position(lower($2) in lower(n.category))>0
+      OR EXISTS (SELECT 1 FROM unnest(n.tags) t WHERE position(lower($2) in lower(t))>0)
+      OR EXISTS (
+        SELECT 1 FROM public.assistant_knowledge_revisions r WHERE r.user_id=n.user_id
+          AND r.note_id=n.id AND r.version=n.version AND position(lower($2) in lower(r.content))>0))`
     : "true";
   const records = await rows(
     db,
-    `SELECT n.id,n.title,n.version,n.updated_at,n.wiki_titles,${grants},${match} AS matched
+    `SELECT n.id,n.title,n.version,n.updated_at,n.wiki_titles,n.category,n.tags,n.tags_locked,${grants},${match} AS matched
      FROM public.assistant_knowledge_notes n WHERE n.user_id=$1::bigint ORDER BY n.updated_at DESC,n.id`,
     c.actor.id,
     ...(query ? [query] : []),
@@ -105,7 +174,7 @@ async function currentNote(
 ): Promise<KnowledgeNote> {
   const row = await one(
     tx,
-    `SELECT n.id,n.title,n.version,n.updated_at,r.content,${grants}
+    `SELECT n.id,n.title,n.version,n.updated_at,n.category,n.tags,n.tags_locked,r.content,${grants}
     FROM public.assistant_knowledge_notes n JOIN public.assistant_knowledge_revisions r
       ON (r.user_id,r.note_id,r.version)=(n.user_id,n.id,n.version)
     WHERE n.user_id=$1::bigint AND n.id=$2::uuid`,
@@ -113,6 +182,24 @@ async function currentNote(
     id,
   );
   if (!row) return missing();
+  if (
+    !row.category?.trim() ||
+    !Array.isArray(row.tags) ||
+    row.tags.length === 0
+  ) {
+    const classified = classifyKnowledgeNote(row.title, row.content);
+    row.category = classified.category;
+    row.tags = classified.tags;
+    await tx.$queryRawUnsafe(
+      `UPDATE public.assistant_knowledge_notes
+       SET category=$3, tags=$4::text[]
+       WHERE user_id=$1::bigint AND id=$2::uuid`,
+      userId,
+      id,
+      classified.category,
+      classified.tags,
+    );
+  }
   return { ...summary(row), content: row.content };
 }
 
@@ -150,34 +237,46 @@ export async function saveKnowledge(
   input: unknown,
 ): Promise<KnowledgeNote> {
   requireAssistant(c);
-  const { id, title, version, content, employeeIds } = parse(
-    knowledgeSaveSchema,
-    input,
-  );
+  const { id, title, version, content, employeeIds, category, tags, tagsLocked } =
+    parse(knowledgeSaveSchema, input);
   const user = c.actor.id;
   const unique = [...new Set(employeeIds.map((id) => id.toLowerCase()))];
   const { sections, wikiTitles } = indexKnowledgeMarkdown(content);
+  const classified = resolveSavedClassification({
+    title,
+    content,
+    category,
+    tags,
+    tagsLocked,
+  });
   return db.$transaction(async (tx) => {
     const head =
       version === 0
         ? await one(
             tx,
-            `INSERT INTO public.assistant_knowledge_notes(user_id,id,title,version,wiki_titles)
-          VALUES($1::bigint,$2::uuid,$3,1,$4::text[]) ON CONFLICT DO NOTHING RETURNING version`,
+            `INSERT INTO public.assistant_knowledge_notes(user_id,id,title,version,wiki_titles,category,tags,tags_locked)
+          VALUES($1::bigint,$2::uuid,$3,1,$4::text[],$5,$6::text[],$7::boolean) ON CONFLICT DO NOTHING RETURNING version`,
             user,
             id,
             title,
             wikiTitles,
+            classified.category,
+            classified.tags,
+            classified.tagsLocked,
           )
         : await one(
             tx,
             `UPDATE public.assistant_knowledge_notes SET title=$3,wiki_titles=$4::text[],
+          category=$6,tags=$7::text[],tags_locked=$8::boolean,
           version=version+1,updated_at=now() WHERE user_id=$1::bigint AND id=$2::uuid AND version=$5::int RETURNING version`,
             user,
             id,
             title,
             wikiTitles,
             version,
+            classified.category,
+            classified.tags,
+            classified.tagsLocked,
           );
     if (!head) return changed();
     if (unique.length) {

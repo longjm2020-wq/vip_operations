@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -25,6 +26,7 @@ import {
   ApartmentOutlined,
   AuditOutlined,
   CameraOutlined,
+  DownOutlined,
   EditOutlined,
   FileMarkdownOutlined,
   LoadingOutlined,
@@ -44,7 +46,12 @@ import { api } from "./api";
 import { useUser } from "./shared";
 import { useAssistantHub } from "./assistant-hub-context";
 import { WorkspaceDualSidebar } from "./workspace-dual-rail";
-import type { KnowledgeDirectory } from "../../../packages/contracts/src/assistant-knowledge";
+import {
+  defaultKnowledgeCategory,
+  getKnowledgeCategoryTone,
+  knowledgeCategoryNames,
+  type KnowledgeDirectory,
+} from "../../../packages/contracts/src/assistant-knowledge";
 import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop";
 import {
   AgentComposer,
@@ -1024,6 +1031,30 @@ export function AssistantEmployeesPanel({
     staleTime: 15000,
   });
   const knowledgeNotes = knowledgeDirectory.data?.notes || [];
+  const [collapsedCategories, setCollapsedCategories] = useState<
+    Record<string, boolean>
+  >({});
+  const groupedKnowledgeNotes = useMemo(() => {
+    const bucket = new Map<string, typeof knowledgeNotes>();
+    for (const note of knowledgeNotes) {
+      const cat = note.category || defaultKnowledgeCategory;
+      const list = bucket.get(cat);
+      if (list) list.push(note);
+      else bucket.set(cat, [note]);
+    }
+    const groups: { category: string; notes: typeof knowledgeNotes }[] = [];
+    for (const name of knowledgeCategoryNames) {
+      const list = bucket.get(name);
+      if (list?.length) {
+        groups.push({ category: name, notes: list });
+        bucket.delete(name);
+      }
+    }
+    for (const [category, list] of bucket.entries()) {
+      groups.push({ category, notes: list });
+    }
+    return groups;
+  }, [knowledgeNotes]);
   const inDirectory = selection === directoryEntry;
   const inGroupRoom = Boolean(selection?.startsWith(groupRoomPrefix));
   const inGroupsHome =
@@ -1984,26 +2015,76 @@ export function AssistantEmployeesPanel({
                     <span>{knowledgeNotes.length}</span>
                   )}
                 </div>
-                {knowledgeNotes.length > 0 ? (
-                  knowledgeNotes.map((note) => (
-                    <button
-                      key={note.id}
-                      type="button"
-                      className={`workspace-sublist-row${activeKnowledgeItem === note.id ? " is-active" : ""}`}
-                      title={note.title}
-                      onClick={() => {
-                        setActiveKnowledgeItem(note.id);
-                        hub.workbench?.openKnowledge({ id: note.id });
-                      }}
-                    >
-                      <span className="workspace-sublist-icon" data-tone="violet">
-                        <FileMarkdownOutlined />
-                      </span>
-                      <span className="workspace-sublist-row-text">
-                        {note.title}
-                      </span>
-                    </button>
-                  ))
+                {groupedKnowledgeNotes.length > 0 ? (
+                  groupedKnowledgeNotes.map((group) => {
+                    const collapsed = Boolean(
+                      collapsedCategories[group.category],
+                    );
+                    return (
+                      <div
+                        key={group.category}
+                        className="workspace-sublist-category-group"
+                      >
+                        <button
+                          type="button"
+                          className="workspace-sublist-category-toggle"
+                          aria-expanded={!collapsed}
+                          data-tone={getKnowledgeCategoryTone(group.category)}
+                          onClick={() =>
+                            setCollapsedCategories((prev) => ({
+                              ...prev,
+                              [group.category]: !prev[group.category],
+                            }))
+                          }
+                        >
+                          <span
+                            className="workspace-sublist-category-dot"
+                            aria-hidden
+                          />
+                          <span className="workspace-sublist-category-name">
+                            {group.category}
+                          </span>
+                          <span className="workspace-sublist-category-count">
+                            {group.notes.length}
+                          </span>
+                          <span
+                            className={`workspace-sublist-category-caret${collapsed ? " is-collapsed" : ""}`}
+                            aria-hidden
+                          >
+                            <DownOutlined />
+                          </span>
+                        </button>
+                        {!collapsed &&
+                          group.notes.map((note) => {
+                            const tagText = note.tags?.length
+                              ? ` · ${note.tags.map((t) => `#${t}`).join(" ")}`
+                              : "";
+                            return (
+                              <button
+                                key={note.id}
+                                type="button"
+                                className={`workspace-sublist-row workspace-sublist-row--indented${activeKnowledgeItem === note.id ? " is-active" : ""}`}
+                                title={`[${group.category}] ${note.title}${tagText}`}
+                                onClick={() => {
+                                  setActiveKnowledgeItem(note.id);
+                                  hub.workbench?.openKnowledge({ id: note.id });
+                                }}
+                              >
+                                <span
+                                  className="workspace-sublist-icon"
+                                  data-tone="violet"
+                                >
+                                  <FileMarkdownOutlined />
+                                </span>
+                                <span className="workspace-sublist-row-text">
+                                  {note.title}
+                                </span>
+                              </button>
+                            );
+                          })}
+                      </div>
+                    );
+                  })
                 ) : (
                   <div className="workspace-sublist-empty">
                     {knowledgeDirectory.isPending

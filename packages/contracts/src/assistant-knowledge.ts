@@ -1,5 +1,12 @@
 import { z } from "zod";
 import { maxEmployees } from "./assistant-employees.js";
+import {
+  knowledgeCategoryLimit,
+  knowledgeMaxTags,
+  knowledgeTagLimit,
+} from "./knowledge-taxonomy.js";
+
+export * from "./knowledge-taxonomy.js";
 
 export const knowledgeTitleLimit = 160;
 export const knowledgeContentLimit = 1_000_000;
@@ -18,6 +25,17 @@ export const knowledgeSaveSchema = z
       .pipe(textValue)
       .refine((value) => value.trim().length > 0, "正文不能为空"),
     employeeIds: z.array(z.string().uuid()).max(maxEmployees),
+    category: z
+      .string()
+      .trim()
+      .max(knowledgeCategoryLimit)
+      .pipe(textValue)
+      .optional(),
+    tags: z
+      .array(z.string().trim().min(1).max(knowledgeTagLimit).pipe(textValue))
+      .max(knowledgeMaxTags)
+      .optional(),
+    tagsLocked: z.boolean().optional(),
   })
   .strict();
 
@@ -27,6 +45,9 @@ export type KnowledgeNoteSummary = {
   version: number;
   updatedAt: string;
   employeeIds: string[];
+  category: string;
+  tags: string[];
+  tagsLocked: boolean;
 };
 export type KnowledgeNote = KnowledgeNoteSummary & { content: string };
 export const knowledgeOverviewSchema = z.object({
@@ -36,7 +57,10 @@ export const knowledgeOverviewSchema = z.object({
     .max(3),
 });
 export type KnowledgeOverview = z.infer<typeof knowledgeOverviewSchema>;
-export type KnowledgeRevision = Omit<KnowledgeNote, "employeeIds">;
+export type KnowledgeRevision = Omit<
+  KnowledgeNote,
+  "employeeIds" | "category" | "tags" | "tagsLocked"
+>;
 export type KnowledgeDirectory = {
   notes: KnowledgeNoteSummary[];
   links: { sourceId: string; targetId: string }[];

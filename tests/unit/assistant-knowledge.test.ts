@@ -47,7 +47,10 @@ import {
   employeeKnowledgeStillCurrent,
   searchEmployeeKnowledge,
 } from "../../apps/api/src/modules/workspace/assistant-knowledge.js";
-import { knowledgeContentLimit } from "../../packages/contracts/src/assistant-knowledge.js";
+import {
+  classifyKnowledgeNote,
+  knowledgeContentLimit,
+} from "../../packages/contracts/src/assistant-knowledge.js";
 import { indexKnowledgeMarkdown } from "../../apps/api/src/modules/workspace/knowledge-markdown.js";
 
 const owner = (id: string): Context => ({
@@ -87,6 +90,12 @@ beforeAll(async () => {
   await fixture.db.exec(
     await readFile(
       "packages/database/migrations/112_assistant_knowledge_content_limit.sql",
+      "utf8",
+    ),
+  );
+  await fixture.db.exec(
+    await readFile(
+      "packages/database/migrations/141_assistant_knowledge_tags.sql",
       "utf8",
     ),
   );
@@ -344,4 +353,75 @@ it("falls back to granted skill notes for terse tasks only when fallbackGranted 
       fallbackGranted: true,
     }),
   ).toEqual([]);
+});
+
+it("auto-classifies new notes, backfills legacy notes, supports tag search and optional manual lock", async () => {
+  // 1. 验证跨领域笔记自动分类不受 [[双链]] 推荐关联阅读串扰
+  const autoEdit = classifyKnowledgeNote(
+    "非破坏性自动化精剪、达芬奇套底与母版响度质检技能_v1",
+    "> 推荐关联阅读：[[商业级品牌视觉与 VI 规范执行技能_v1]]\n# 一、DaVinci Resolve 套底\n强制保留 Handle 余量帧与 EBU R128 -14 LUFS 响度校验。",
+  );
+  expect(autoEdit.category).toBe("后期与剪辑");
+  expect(autoEdit.tags).toContain("达芬奇套底");
+  expect(autoEdit.tags).toContain("响度质检");
+
+  const autoDrama = classifyKnowledgeNote(
+    "全品类短剧商业编剧、六大戏剧引擎与剧本医生技能_v1",
+    "# 短剧编剧\n覆盖红果短剧黄金前三集、DTG 理论、剧本医生砍水精修。",
+  );
+  expect(autoDrama.category).toBe("剧本与内容");
+  expect(autoDrama.tags).toContain("短剧编剧");
+
+  // 2. 新建笔记时自动持久化分类与标签，并支持按分类/标签搜索
+  const saved = await saveKnowledge(
+    first,
+    note(
+      "电商商品与人像商业精修及 AI 重打光技能_v1",
+      "# 高低频与中性灰精修\n结合 IC-Light 重打光统一服装质感。",
+      [employee],
+    ),
+  );
+  expect(saved.category).toBe("视觉与品牌");
+  expect(saved.tags).toContain("商业精修");
+  expect(saved.tags).toContain("AI重打光");
+  expect(saved.tagsLocked).toBe(false);
+
+  const byTag = await listKnowledge(first, "AI重打光");
+  expect(byTag.notes.map((n) => n.id)).toEqual([saved.id]);
+
+  // 3. 模拟历史存量笔记（category='' 且 tags='{}'），读取列表时自动回填并写回数据库
+  await fixture.db!.query(
+    "UPDATE public.assistant_knowledge_notes SET category='', tags='{}' WHERE id=$1",
+    [saved.id],
+  );
+  const backfilled = await listKnowledge(first);
+  expect(backfilled.notes[0].category).toBe("视觉与品牌");
+  expect(backfilled.notes[0].tags).toContain("商业精修");
+
+  // 4. 手动锁定自定义标签后，更新正文不会被覆盖；取消锁定后恢复自动重算
+  const locked = await saveKnowledge(first, {
+    id: saved.id,
+    title: saved.title,
+    content: saved.content,
+    employeeIds: saved.employeeIds,
+    version: 1,
+    category: "运营与增长",
+    tags: ["自定义精选", "主图规范"],
+    tagsLocked: true,
+  });
+  expect(locked.category).toBe("运营与增长");
+  expect(locked.tags).toEqual(["自定义精选", "主图规范"]);
+  expect(locked.tagsLocked).toBe(true);
+
+  const unlocked = await saveKnowledge(first, {
+    id: locked.id,
+    version: 2,
+    title: "爆款网文短剧扫榜拆书与选题基因建模技能_v1",
+    content: "# 扫榜拆书\n抓取番茄与红果榜单提炼黄金三章与选题基因。",
+    employeeIds: [employee],
+    tagsLocked: false,
+  });
+  expect(unlocked.category).toBe("剧本与内容");
+  expect(unlocked.tags).toContain("扫榜拆书");
+  expect(unlocked.tagsLocked).toBe(false);
 });
