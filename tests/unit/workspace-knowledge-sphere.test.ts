@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildOrbitalRingPaths,
+  buildSphereArcGeometry,
+  buildSphereStardustPoints,
   buildSphereWireframePaths,
   fibonacciSpherePoint,
   projectSpherePoint,
@@ -63,6 +66,31 @@ describe("workspace-knowledge-sphere 3D math", () => {
     expect(equator.startsWith("M")).toBe(true);
     for (const seg of [...front, ...back, equator]) {
       expect(seg).not.toContain("NaN");
+    }
+  });
+
+  it("generates tilted orbital rings, curved 3D arcs with pulse points, and unit stardust", () => {
+    const ring = buildOrbitalRingPaths(0.35, 0.24, 160);
+    expect(ring.front.length).toBeGreaterThan(0);
+    expect(ring.back.length).toBeGreaterThan(0);
+    for (const seg of [...ring.front, ...ring.back]) {
+      expect(seg.startsWith("M")).toBe(true);
+      expect(seg).not.toContain("NaN");
+    }
+
+    const a = fibonacciSpherePoint(0, 6);
+    const b = fibonacciSpherePoint(4, 6);
+    const arc = buildSphereArcGeometry(a, b, 0.35, 0.24, 160, 0.42);
+    expect(arc.path.startsWith("M")).toBe(true);
+    expect(arc.path).not.toContain("NaN");
+    expect(arc.pulse).toBeDefined();
+    expect(Number.isFinite(arc.pulse!.px)).toBe(true);
+    expect(Number.isFinite(arc.pulse!.py)).toBe(true);
+
+    const dust = buildSphereStardustPoints(40);
+    expect(dust).toHaveLength(40);
+    for (const p of dust) {
+      expect(Math.hypot(p.x, p.y, p.z)).toBeCloseTo(1, 6);
     }
   });
 });

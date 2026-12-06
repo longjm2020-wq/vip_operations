@@ -979,11 +979,17 @@ export function AssistantKnowledgePanel({
                 <ul className="knowledge-notes">
                   {notes.map((n) => (
                     <li key={n.id}>
-                      <button type="button" onClick={() => select({ id: n.id })}>
+                      <button
+                        type="button"
+                        title={n.title}
+                        onClick={() => select({ id: n.id })}
+                      >
                         <FileMarkdownOutlined />
-                        <span>
-                          {n.title}
-                          <small>
+                        <span className="knowledge-note-copy">
+                          <strong className="knowledge-note-title">
+                            {n.title}
+                          </strong>
+                          <small className="knowledge-note-meta">
                             第 {n.version} 版 ·{" "}
                             {n.employeeIds.length
                               ? `${n.employeeIds.length} 位员工可读`

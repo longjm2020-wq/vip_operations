@@ -15,6 +15,9 @@ import {
 } from "@ant-design/icons";
 import { Button, Empty, Select } from "antd";
 import {
+  buildOrbitalRingPaths,
+  buildSphereArcGeometry,
+  buildSphereStardustPoints,
   buildSphereWireframePaths,
   fibonacciSpherePoint,
   projectSpherePoint,
@@ -60,6 +63,16 @@ type Edge = { from: Vertex; to: Vertex; grant: boolean };
 
 const DEFAULT_ANGLES: SphereAngles = { yaw: 0.35, pitch: 0.24 };
 const PITCH_LIMIT = 1.25;
+
+/** 估算节点标签文本宽度（像素），用于精准贴合渲染 HUD 毛玻璃微胶囊背板。 */
+function estimateLabelWidth(label: string, compact: boolean): number {
+  const fontSize = compact ? 10.5 : 12;
+  let units = 0;
+  for (const ch of label) {
+    units += ch.charCodeAt(0) > 255 ? 1 : 0.58;
+  }
+  return Math.max(compact ? 38 : 48, Math.ceil(units * fontSize + (compact ? 14 : 20)));
+}
 
 function normalizeAngleDelta(target: number, current: number) {
   let diff = (target - current) % (Math.PI * 2);
@@ -234,10 +247,18 @@ export function WorkspaceKnowledgeGraph({
   const [size, setSize] = useState({ width: 640, height: 390 });
   const [viewZoom, setViewZoom] = useState(1);
   const [angles, setAngles] = useState<SphereAngles>(DEFAULT_ANGLES);
+  const [pulseClock, setPulseClock] = useState(0);
   const [autoRotate, setAutoRotate] = useState(() =>
     typeof window !== "undefined" && window.matchMedia
       ? !window.matchMedia("(prefers-reduced-motion: reduce)").matches
       : true,
+  );
+  const reducedMotion = useMemo(
+    () =>
+      typeof window !== "undefined" && window.matchMedia
+        ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        : false,
+    [],
   );
   const [pinned, setPinned] = useState<string>();
   const [hover, setHover] = useState<string>();
@@ -283,17 +304,23 @@ export function WorkspaceKnowledgeGraph({
     return () => observer.disconnect();
   }, [hasNotes, compact]);
 
-  // 驱动球体持续自旋转、拖拽惯性滑行及定位平滑插值动画
+  // 驱动球体持续自旋转、拖拽惯性滑行、定位平滑插值及弧线能量流光
   useEffect(() => {
     if (!hasNotes) return;
     let rafId = 0;
     let lastTime = performance.now();
+    let lastPulsePaint = lastTime;
 
     const tick = (now: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
 
       if (typeof document === "undefined" || !document.hidden) {
+        if (!compact && !reducedMotion && now - lastPulsePaint >= 33) {
+          const pulseDt = Math.min(0.1, (now - lastPulsePaint) / 1000);
+          lastPulsePaint = now;
+          setPulseClock((prev) => (prev + pulseDt * 0.28) % 1000);
+        }
         const target = targetAnglesRef.current;
         if (target) {
           const factor = 1 - Math.exp(-dt * 7);
@@ -316,7 +343,7 @@ export function WorkspaceKnowledgeGraph({
           const shouldSpin = autoRotateRef.current && !hoverRef.current;
 
           if (hasInertia || shouldSpin) {
-            const spinRate = compact ? 0.18 : 0.22;
+            const spinRate = compact ? 0.16 : 0.19;
             const dYaw =
               (shouldSpin ? spinRate : 0) * dt + vel.yaw * dt;
             const dPitch = vel.pitch * dt;
@@ -345,7 +372,7 @@ export function WorkspaceKnowledgeGraph({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [hasNotes, compact]);
+  }, [hasNotes, compact, reducedMotion]);
 
   function locate(id?: string) {
     setPinned(id);
@@ -419,6 +446,56 @@ export function WorkspaceKnowledgeGraph({
     [angles.yaw, angles.pitch, baseRadius],
   );
 
+  // 两道倾斜外环星轨（区分前后半球遮挡），赋予知识星球深空天体纵深感
+  const orbitalRings = useMemo(() => {
+    const primary = buildOrbitalRingPaths(
+      angles.yaw,
+      angles.pitch,
+      baseRadius,
+      compact ? 1.13 : 1.15,
+      0.38,
+      -0.24,
+    );
+    const secondary = compact
+      ? { front: [], back: [] }
+      : buildOrbitalRingPaths(
+          angles.yaw * 0.85,
+          angles.pitch,
+          baseRadius,
+          1.22,
+          -0.46,
+          0.32,
+        );
+    return { primary, secondary };
+  }, [angles.yaw, angles.pitch, baseRadius, compact]);
+
+  // 球面微尘星云点阵（随球体 3D 同步自转并按前后景深分层）
+  const stardustBase = useMemo(
+    () => buildSphereStardustPoints(compact ? 28 : 88),
+    [compact],
+  );
+  const stardust = useMemo(() => {
+    const front: Array<{ px: number; py: number; r: number; opacity: number }> =
+      [];
+    const back: Array<{ px: number; py: number; r: number; opacity: number }> =
+      [];
+    stardustBase.forEach((pt, idx) => {
+      const rotated = rotateSpherePoint(pt, angles.yaw, angles.pitch);
+      const proj = projectSpherePoint(rotated, baseRadius);
+      const item = {
+        px: Number(proj.px.toFixed(1)),
+        py: Number(proj.py.toFixed(1)),
+        r: Number(((idx % 5 === 0 ? 1.45 : 0.9) * proj.scale).toFixed(2)),
+        opacity: Number(
+          (proj.z >= 0 ? 0.16 + proj.depth * 0.44 : 0.06 + proj.depth * 0.14).toFixed(3),
+        ),
+      };
+      if (proj.z >= 0) front.push(item);
+      else back.push(item);
+    });
+    return { front, back };
+  }, [stardustBase, angles.yaw, angles.pitch, baseRadius]);
+
   const sortedNodes = useMemo(
     () => [...projectedMap.values()].sort((a, b) => a.z - b.z),
     [projectedMap],
@@ -427,18 +504,31 @@ export function WorkspaceKnowledgeGraph({
   const sortedEdges = useMemo(
     () =>
       graph.edges
-        .map((edge) => {
+        .map((edge, idx) => {
           const fromProj = projectedMap.get(edge.from.id)!;
           const toProj = projectedMap.get(edge.to.id)!;
+          const pulseT = compact
+            ? undefined
+            : (pulseClock + idx * 0.37) % 1;
+          const arc = buildSphereArcGeometry(
+            edge.from.sphere,
+            edge.to.sphere,
+            angles.yaw,
+            angles.pitch,
+            baseRadius,
+            pulseT,
+          );
           return {
             ...edge,
             fromProj,
             toProj,
-            zMid: (fromProj.z + toProj.z) / 2,
+            arcPath: arc.path,
+            zMid: arc.zMid,
+            pulse: arc.pulse,
           };
         })
         .sort((a, b) => a.zMid - b.zMid),
-    [graph.edges, projectedMap],
+    [graph.edges, projectedMap, angles.yaw, angles.pitch, baseRadius, pulseClock, compact],
   );
 
   if (!notes.length)
@@ -548,93 +638,144 @@ export function WorkspaceKnowledgeGraph({
             >
               <path d="M0 0 L8 4 L0 8z" fill="currentColor" />
             </marker>
+            <filter
+              id={clipId + "-soft-glow"}
+              x="-50%"
+              y="-50%"
+              width="200%"
+              height="200%"
+            >
+              <feGaussianBlur stdDeviation="3.2" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+            {/* 球体外围深空大气散射光晕 */}
+            <radialGradient
+              id={clipId + "-sphere-atmosphere"}
+              cx="50%"
+              cy="50%"
+              r="50%"
+            >
+              <stop offset="68%" stopColor="#4f74ff" stopOpacity="0" />
+              <stop offset="84%" stopColor="#4f74ff" stopOpacity="0.12" />
+              <stop offset="93%" stopColor="#38d9e8" stopOpacity="0.06" />
+              <stop offset="100%" stopColor="#38d9e8" stopOpacity="0" />
+            </radialGradient>
+            {/* 玻璃星体暗空深度本体 */}
             <radialGradient
               id={clipId + "-sphere-bg"}
-              cx="36%"
-              cy="30%"
-              r="70%"
+              cx="34%"
+              cy="28%"
+              r="72%"
             >
-              <stop
-                offset="0%"
-                stopColor="var(--app-accent)"
-                stopOpacity="0.06"
-              />
-              <stop
-                offset="55%"
-                stopColor="var(--app-accent)"
-                stopOpacity="0.015"
-              />
-              <stop
-                offset="86%"
-                stopColor="var(--app-accent)"
-                stopOpacity="0.05"
-              />
-              <stop
-                offset="100%"
-                stopColor="var(--app-accent)"
-                stopOpacity="0.11"
-              />
+              <stop offset="0%" stopColor="#6c8cff" stopOpacity="0.13" />
+              <stop offset="32%" stopColor="#1b2642" stopOpacity="0.22" />
+              <stop offset="72%" stopColor="#0d1324" stopOpacity="0.34" />
+              <stop offset="94%" stopColor="#4f74ff" stopOpacity="0.16" />
+              <stop offset="100%" stopColor="#64d2ff" stopOpacity="0.24" />
             </radialGradient>
+            {/* 球心若隐若现的量子星核微光 */}
+            <radialGradient
+              id={clipId + "-sphere-core"}
+              cx="50%"
+              cy="50%"
+              r="50%"
+            >
+              <stop offset="0%" stopColor="#64d2ff" stopOpacity="0.16" />
+              <stop offset="36%" stopColor="#5b7cfa" stopOpacity="0.07" />
+              <stop offset="100%" stopColor="#5b7cfa" stopOpacity="0" />
+            </radialGradient>
+            {/* 菲涅耳冷蓝青球缘轮廓辉光 */}
             <radialGradient
               id={clipId + "-sphere-rim"}
               cx="50%"
               cy="50%"
               r="50%"
             >
-              <stop
-                offset="80%"
-                stopColor="var(--app-accent)"
-                stopOpacity="0"
-              />
-              <stop
-                offset="94%"
-                stopColor="var(--app-accent)"
-                stopOpacity="0.06"
-              />
-              <stop
-                offset="100%"
-                stopColor="var(--app-accent)"
-                stopOpacity="0.14"
-              />
+              <stop offset="76%" stopColor="#5b7cfa" stopOpacity="0" />
+              <stop offset="91%" stopColor="#5b7cfa" stopOpacity="0.09" />
+              <stop offset="97%" stopColor="#64d2ff" stopOpacity="0.22" />
+              <stop offset="100%" stopColor="#a5d8ff" stopOpacity="0.34" />
             </radialGradient>
+            {/* 左上穹顶柔滑丝绸反射高光 */}
             <radialGradient
               id={clipId + "-sphere-sheen"}
-              cx="30%"
-              cy="24%"
-              r="38%"
+              cx="28%"
+              cy="22%"
+              r="40%"
             >
-              <stop
-                offset="0%"
-                stopColor="#ffffff"
-                stopOpacity="0.13"
-              />
-              <stop
-                offset="55%"
-                stopColor="#ffffff"
-                stopOpacity="0.03"
-              />
-              <stop
-                offset="100%"
-                stopColor="#ffffff"
-                stopOpacity="0"
-              />
+              <stop offset="0%" stopColor="#dbe8ff" stopOpacity="0.18" />
+              <stop offset="45%" stopColor="#8cb4ff" stopOpacity="0.045" />
+              <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+            </radialGradient>
+            {/* 节点星核内发光渐变 */}
+            <radialGradient id={clipId + "-node-note-glow"} cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#9db4ff" stopOpacity="0.48" />
+              <stop offset="55%" stopColor="#5b7cfa" stopOpacity="0.16" />
+              <stop offset="100%" stopColor="#5b7cfa" stopOpacity="0" />
+            </radialGradient>
+            <radialGradient id={clipId + "-node-emp-glow"} cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#7ce8f5" stopOpacity="0.52" />
+              <stop offset="55%" stopColor="#38c9d8" stopOpacity="0.18" />
+              <stop offset="100%" stopColor="#38c9d8" stopOpacity="0" />
             </radialGradient>
           </defs>
           <g
             transform={`translate(${size.width / 2} ${size.height / 2}) scale(${viewZoom})`}
           >
-            {/* 三维全息球体底圆及经纬网格 */}
+            {/* Layer 1: 外层倾斜星轨环（后半段，位于球体背后） */}
             <g className="kgraph-sphere-shell" aria-hidden="true">
+              {orbitalRings.secondary.back.map((d, idx) => (
+                <path
+                  key={`orb2-b-${idx}`}
+                  className="kgraph-sphere-ring secondary back"
+                  d={d}
+                />
+              ))}
+              {orbitalRings.primary.back.map((d, idx) => (
+                <path
+                  key={`orb1-b-${idx}`}
+                  className="kgraph-sphere-ring primary back"
+                  d={d}
+                />
+              ))}
+
+              {/* Layer 2: 大气辉光 + 全息深空玻璃球体 + 量子微光核心 */}
+              <circle
+                r={baseRadius * 1.18}
+                fill={`url(#${clipId}-sphere-atmosphere)`}
+              />
               <circle
                 className="kgraph-sphere-orb"
                 r={baseRadius}
                 fill={`url(#${clipId}-sphere-bg)`}
               />
+              <circle
+                className="kgraph-sphere-core-glow"
+                r={baseRadius * 0.54}
+                fill={`url(#${clipId}-sphere-core)`}
+              />
               <circle r={baseRadius} fill={`url(#${clipId}-sphere-rim)`} />
               <circle r={baseRadius} fill={`url(#${clipId}-sphere-sheen)`} />
+
+              {/* Layer 3: 后半球星尘与经纬网格 */}
+              {stardust.back.map((dot, idx) => (
+                <circle
+                  key={`sd-b-${idx}`}
+                  className="kgraph-stardust back"
+                  cx={dot.px}
+                  cy={dot.py}
+                  r={dot.r}
+                  opacity={dot.opacity}
+                />
+              ))}
               {wireframe.back.map((d, idx) => (
                 <path key={`b-${idx}`} className="kgraph-sphere-wire back" d={d} />
               ))}
+
+              {/* Layer 4: 前半球经纬网格、赤道刻线与微尘星辉 */}
               {wireframe.front.map((d, idx) => (
                 <path
                   key={`f-${idx}`}
@@ -648,65 +789,125 @@ export function WorkspaceKnowledgeGraph({
                   d={wireframe.equator}
                 />
               )}
+              {stardust.front.map((dot, idx) => (
+                <circle
+                  key={`sd-f-${idx}`}
+                  className="kgraph-stardust front"
+                  cx={dot.px}
+                  cy={dot.py}
+                  r={dot.r}
+                  opacity={dot.opacity}
+                />
+              ))}
               <circle
                 className="kgraph-sphere-orbit"
                 r={baseRadius * 1.07}
               />
+
+              {/* Layer 5: 外层倾斜星轨环（前半段，从球体正前方环抱掠过） */}
+              {orbitalRings.primary.front.map((d, idx) => (
+                <path
+                  key={`orb1-f-${idx}`}
+                  className="kgraph-sphere-ring primary front"
+                  d={d}
+                />
+              ))}
+              {orbitalRings.secondary.front.map((d, idx) => (
+                <path
+                  key={`orb2-f-${idx}`}
+                  className="kgraph-sphere-ring secondary front"
+                  d={d}
+                />
+              ))}
             </g>
 
-            {/* 连线按三维中点深度从后向前绘制 */}
-            {sortedEdges.map(({ from, to, grant, fromProj, toProj, zMid }) => {
-              const dx = toProj.px - fromProj.px;
-              const dy = toProj.py - fromProj.py;
-              const dist = Math.hypot(dx, dy) || 1;
+            {/* Layer 6: 贴合球面微微拱起的三维大圆弧线连线 + 能量流光脉冲微粒 */}
+            {sortedEdges.map(({ from, to, grant, arcPath, zMid, pulse }) => {
               const active = focus?.id === from.id || focus?.id === to.id;
-              const baseStart = (compact ? 9 : 14) * fromProj.scale;
-              const baseEnd = (compact ? 10 : 17) * toProj.scale;
-              const maxSpan = dist * 0.85;
-              const shrink =
-                baseStart + baseEnd > maxSpan && baseStart + baseEnd > 0
-                  ? maxSpan / (baseStart + baseEnd)
-                  : 1;
-              const rStart = baseStart * shrink;
-              const rEnd = baseEnd * shrink;
-              const depthFactor = Math.max(0.22, Math.min(1, 0.34 + ((zMid + 1) / 2) * 0.66));
+              const depthFactor = Math.max(
+                0.22,
+                Math.min(1, 0.34 + ((zMid + 1) / 2) * 0.66),
+              );
               const edgeOpacity = active
                 ? 1
                 : focus
-                  ? 0.24 * depthFactor
-                  : depthFactor;
+                  ? 0.2 * depthFactor
+                  : depthFactor * 0.92;
 
               return (
-                <line
+                <g
                   key={from.id + ":" + to.id}
                   className={
-                    "kgraph-edge" +
+                    "kgraph-edge-group" +
                     (grant ? " grant" : "") +
                     (active ? " active" : "")
                   }
-                  x1={fromProj.px + (dx * rStart) / dist}
-                  y1={fromProj.py + (dy * rStart) / dist}
-                  x2={toProj.px - (dx * rEnd) / dist}
-                  y2={toProj.py - (dy * rEnd) / dist}
-                  markerEnd={grant ? undefined : `url(#${clipId}-arrow)`}
                   opacity={Number(edgeOpacity.toFixed(3))}
-                />
+                >
+                  <path
+                    className={
+                      "kgraph-edge-glow" +
+                      (grant ? " grant" : "") +
+                      (active ? " active" : "")
+                    }
+                    d={arcPath}
+                  />
+                  <path
+                    className={
+                      "kgraph-edge" +
+                      (grant ? " grant" : "") +
+                      (active ? " active" : "")
+                    }
+                    d={arcPath}
+                    markerEnd={grant ? undefined : `url(#${clipId}-arrow)`}
+                  />
+                  {pulse && (
+                    <g
+                      className="kgraph-edge-pulse"
+                      transform={`translate(${pulse.px.toFixed(1)} ${pulse.py.toFixed(1)})`}
+                    >
+                      <circle
+                        className="kgraph-edge-pulse-halo"
+                        r={Number(((active ? 5.6 : 4) * pulse.scale).toFixed(2))}
+                      />
+                      <circle
+                        className="kgraph-edge-pulse-dot"
+                        r={Number(((active ? 2.3 : 1.7) * pulse.scale).toFixed(2))}
+                      />
+                    </g>
+                  )}
+                </g>
               );
             })}
 
-            {/* 节点按深度 z 从后向前绘制，营造真实三维前后景景深 */}
+            {/* Layer 7: 发光星核节点按深度 z 从后向前绘制，附 HUD 毛玻璃标签胶囊 */}
             {sortedNodes.map((proj) => {
               const v = proj.vertex;
+              const isSelected = selected?.id === v.id;
+              const isHovered = hover === v.id;
+              const isActive = isSelected || isHovered;
               const related =
                 !focus || focus.id === v.id || focus.neighbors.has(v.id);
               const short = Array.from(v.label);
-              const depthOpacity = 0.45 + 0.55 * proj.depth;
-              const nodeOpacity =
-                selected?.id === v.id || hover === v.id
-                  ? 1
-                  : related
-                    ? depthOpacity
-                    : depthOpacity * 0.45;
+              const displayLabel =
+                short.length > labelLimit
+                  ? short.slice(0, labelLimit - 1).join("") + "…"
+                  : v.label;
+              const pillWidth = estimateLabelWidth(displayLabel, compact);
+              const pillHeight = compact ? 18 : 22;
+              const labelY = compact ? 23 : 33;
+              const depthOpacity = 0.42 + 0.58 * proj.depth;
+              const nodeOpacity = isActive
+                ? 1
+                : related
+                  ? depthOpacity
+                  : depthOpacity * 0.36;
+              const outerR = compact ? 10 : v.kind === "note" ? 16 : 17.5;
+              const glowFill =
+                v.kind === "note"
+                  ? `url(#${clipId}-node-note-glow)`
+                  : `url(#${clipId}-node-emp-glow)`;
+
               return (
                 <g
                   key={v.id}
@@ -716,13 +917,14 @@ export function WorkspaceKnowledgeGraph({
                   className={
                     "kgraph-node " +
                     v.kind +
-                    (selected?.id === v.id ? " selected" : "") +
+                    (isSelected ? " selected" : "") +
+                    (isHovered ? " hovered" : "") +
                     (related ? "" : " muted")
                   }
                   role="button"
                   tabIndex={0}
                   aria-pressed={
-                    v.kind === "employee" ? selected?.id === v.id : undefined
+                    v.kind === "employee" ? isSelected : undefined
                   }
                   aria-label={
                     (v.kind === "note" ? "打开笔记 " : "查看授权员工 ") +
@@ -741,25 +943,72 @@ export function WorkspaceKnowledgeGraph({
                   onClick={() => choose(v)}
                 >
                   <title>{v.label}</title>
-                  <circle className="kgraph-hit" r={compact ? 18 : 23} />
+                  <circle className="kgraph-hit" r={compact ? 19 : 26} />
+                  {/* 节点柔和星辉底晕 */}
                   <circle
-                    className="kgraph-halo"
-                    r={compact ? 9 : v.kind === "note" ? 16 : 18}
+                    className="kgraph-node-aura"
+                    r={compact ? 15 : 26}
+                    fill={glowFill}
                   />
-                  {v.kind === "note" ? (
-                    <circle className="kgraph-core" r={compact ? 4 : 7} />
-                  ) : (
-                    <path
-                      className="kgraph-core"
-                      transform={compact ? "scale(.65)" : undefined}
-                      d="M0 -9 9 0 0 9 -9 0Z"
-                    />
+                  {/* 悬停/选中脉冲扩散雷达环 */}
+                  {isActive && !compact && (
+                    <circle className="kgraph-pulse-ring" r={outerR + 4} />
                   )}
-                  <text y={compact ? 23 : 33} textAnchor="middle">
-                    {short.length > labelLimit
-                      ? short.slice(0, labelLimit - 1).join("") + "…"
-                      : v.label}
-                  </text>
+                  {/* 外圈精密能量轨环 */}
+                  <circle
+                    className="kgraph-orbit-arc"
+                    r={outerR + (compact ? 2.5 : 4)}
+                  />
+                  <circle className="kgraph-halo" r={outerR} />
+                  {v.kind === "note" ? (
+                    <>
+                      <circle
+                        className="kgraph-core"
+                        r={compact ? 4 : 6.4}
+                        filter={
+                          isActive ? `url(#${clipId}-soft-glow)` : undefined
+                        }
+                      />
+                      <circle
+                        className="kgraph-core-spark"
+                        r={compact ? 1.5 : 2.3}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <path
+                        className="kgraph-emp-frame"
+                        transform={compact ? "scale(.62)" : undefined}
+                        d="M0 -11.5 11.5 0 0 11.5 -11.5 0Z"
+                      />
+                      <path
+                        className="kgraph-core"
+                        transform={compact ? "scale(.58)" : undefined}
+                        filter={
+                          isActive ? `url(#${clipId}-soft-glow)` : undefined
+                        }
+                        d="M0 -7.5 7.5 0 0 7.5 -7.5 0Z"
+                      />
+                      <circle
+                        className="kgraph-core-spark"
+                        r={compact ? 1.3 : 2}
+                      />
+                    </>
+                  )}
+                  {/* HUD 暗黑毛玻璃微胶囊标签背板 */}
+                  <g className="kgraph-label-group">
+                    <rect
+                      className="kgraph-label-bg"
+                      x={-pillWidth / 2}
+                      y={labelY - pillHeight + (compact ? 4 : 5.5)}
+                      width={pillWidth}
+                      height={pillHeight}
+                      rx={pillHeight / 2}
+                    />
+                    <text y={labelY} textAnchor="middle">
+                      {displayLabel}
+                    </text>
+                  </g>
                 </g>
               );
             })}
