@@ -125,133 +125,10 @@ function createStarFlareTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** 3. 生成有机云雾/烟雾团贴图（多团偏移叠画 + 极柔羽化，彻底替代硬圆圈与硬块）。 */
-function createNebulaSmokeTexture(): THREE.CanvasTexture {
-  const size = 256;
-  const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext("2d")!;
-  const rng = seededRand(20261206);
-  const half = size / 2;
-
-  ctx.clearRect(0, 0, size, size);
-  for (let i = 0; i < 18; i++) {
-    const ang = rng() * Math.PI * 2;
-    const dist = rng() * half * 0.34;
-    const cx = half + Math.cos(ang) * dist;
-    const cy = half + Math.sin(ang) * dist;
-    const r = half * (0.34 + rng() * 0.32);
-    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
-    const peak = 0.08 + rng() * 0.08;
-    g.addColorStop(0.0, `rgba(255, 255, 255, ${peak})`);
-    g.addColorStop(0.48, `rgba(255, 255, 255, ${peak * 0.36})`);
-    g.addColorStop(1.0, "rgba(255, 255, 255, 0)");
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  // 外缘软遮罩，确保贴图四角绝对为 0，绝无方框接缝
-  ctx.globalCompositeOperation = "destination-in";
-  const mask = ctx.createRadialGradient(half, half, half * 0.12, half, half, half);
-  mask.addColorStop(0.0, "rgba(255,255,255,1)");
-  mask.addColorStop(0.65, "rgba(255,255,255,0.65)");
-  mask.addColorStop(1.0, "rgba(255,255,255,0)");
-  ctx.fillStyle = mask;
-  ctx.fillRect(0, 0, size, size);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/** GLSL 程序化流动星云体积雾着色器（FBM 分形噪声，在星团与深空中形成缓缓翻涌的宇宙烟雾）。 */
-function createNebulaCloudMaterial(
-  colorHex: string,
-  secondaryHex: string,
-  seed: number,
-): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-    uniforms: {
-      uTime: { value: 0 },
-      uOpacity: { value: 0 },
-      uSeed: { value: seed },
-      uColorA: { value: new THREE.Color(colorHex) },
-      uColorB: { value: new THREE.Color(secondaryHex) },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform float uOpacity;
-      uniform float uSeed;
-      uniform vec3 uColorA;
-      uniform vec3 uColorB;
-      varying vec2 vUv;
-
-      float hash(vec2 p) {
-        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-      }
-      float noise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        vec2 u = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(hash(i + vec2(0.0, 0.0)), hash(i + vec2(1.0, 0.0)), u.x),
-          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
-          u.y
-        );
-      }
-      float fbm(vec2 p) {
-        float v = 0.0;
-        float a = 0.5;
-        mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
-        for (int i = 0; i < 4; i++) {
-          v += a * noise(p);
-          p = rot * p * 2.04 + vec2(1.7, 9.2);
-          a *= 0.5;
-        }
-        return v;
-      }
-
-      void main() {
-        vec2 centered = (vUv - 0.5) * 2.0;
-        float dist = length(centered);
-        if (dist > 1.0) discard;
-
-        // 柔和径向羽化，绝不产生硬圆形边缘
-        float radial = pow(clamp(1.0 - dist, 0.0, 1.0), 1.9);
-        vec2 q = centered * 2.3 + vec2(uSeed * 3.1, uSeed * 1.7);
-        float drift = uTime * 0.065;
-        float n1 = fbm(q + vec2(drift, -drift * 0.7));
-        float n2 = fbm(q * 1.65 + vec2(n1 * 1.4 - drift * 0.5, n1 * 1.1 + drift * 0.4));
-        float cloud = smoothstep(0.24, 0.86, n2) * radial;
-
-        // 中心微暖/微亮丝绸雾感，外围消散于深空
-        vec3 col = mix(uColorB, uColorA, clamp(n1 * 1.15, 0.0, 1.0));
-        float alpha = cloud * uOpacity;
-        if (alpha < 0.002) discard;
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-  });
-}
-
-/** 构造球体舞台：内部流动星云大气雾球 + 若隐若现全息细密经纬光丝 + 柔光赤道雾环。 */
+/** 构造球体舞台：清透暗色大气壳 + 疏朗 30° 细密经纬光丝 + 赤道细星粒子环。 */
 function buildAtmosphereSphereGroup(
   radius: number,
-  smokeTex: THREE.Texture,
+  orbTex: THREE.Texture,
 ): THREE.Group {
   const group = new THREE.Group();
 
@@ -365,14 +242,14 @@ function buildAtmosphereSphereGroup(
   wireLines.name = "sphere-wire";
   group.add(wireLines);
 
-  // 3. 赤道粒子星环（用密集发光微粒子代替生硬实线环）
-  const eqCount = 180;
+  // 3. 赤道细密微星粒子环
+  const eqCount = 160;
   const eqPos = new Float32Array(eqCount * 3);
   const rng = seededRand(88123);
   for (let i = 0; i < eqCount; i++) {
     const a = (i / eqCount) * Math.PI * 2;
-    const jitterR = radius * (1.01 + (rng() - 0.5) * 0.045);
-    const jitterY = (rng() - 0.5) * 5.5;
+    const jitterR = radius * (1.005 + (rng() - 0.5) * 0.025);
+    const jitterY = (rng() - 0.5) * 3.0;
     eqPos[i * 3] = Math.cos(a) * jitterR;
     eqPos[i * 3 + 1] = jitterY;
     eqPos[i * 3 + 2] = Math.sin(a) * jitterR;
@@ -380,11 +257,11 @@ function buildAtmosphereSphereGroup(
   const eqGeo = new THREE.BufferGeometry();
   eqGeo.setAttribute("position", new THREE.BufferAttribute(eqPos, 3));
   const eqMat = new THREE.PointsMaterial({
-    size: 5.8,
-    map: smokeTex,
-    color: new THREE.Color("#889bb8"),
+    size: 2.8,
+    map: orbTex,
+    color: new THREE.Color("#95aac8"),
     transparent: true,
-    opacity: 0.24,
+    opacity: 0.34,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -392,107 +269,43 @@ function buildAtmosphereSphereGroup(
   eqParticles.name = "sphere-equator-dust";
   group.add(eqParticles);
 
-  // 4. 球心内部纯粹深空银雾内核
-  const coreCloudMat = new THREE.SpriteMaterial({
-    map: smokeTex,
-    color: new THREE.Color("#222d44"),
-    transparent: true,
-    opacity: 0.14,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  const coreCloud = new THREE.Sprite(coreCloudMat);
-  coreCloud.scale.set(radius * 2.1, radius * 2.1, 1);
-  coreCloud.name = "sphere-core-smoke";
-  group.add(coreCloud);
-
   return group;
 }
 
-/** 构造深空双层星云粒子宇宙：900 颗细密远景星尘 + 180 团柔和星云烟雾气团粒子。 */
-function buildCosmicParticleField(
-  orbTex: THREE.Texture,
-  smokeTex: THREE.Texture,
-): { stars: THREE.Points; mist: THREE.Points } {
+/** 构造纯净深空远景微星（极细针尖星点，彻底移除所有模糊雾团斑块，保持背景绝对清透）。 */
+function buildStarfield(orbTex: THREE.Texture): THREE.Points {
   const rng = seededRand(992026);
-  // 单一冷银灰阶星尘（218° 统一色相，零杂色偏色）
-  const palette = [
-    new THREE.Color("#a8b8d0"),
-    new THREE.Color("#8e9fb8"),
-    new THREE.Color("#c0cce0"),
-    new THREE.Color("#73849e"),
-  ];
-
-  // 1. 远景璀璨微星尘（900 颗）
-  const starCount = 900;
+  const starCount = 220;
   const starPos = new Float32Array(starCount * 3);
   const starCol = new Float32Array(starCount * 3);
+  const baseStarColor = new THREE.Color("#b8c7de");
   for (let i = 0; i < starCount; i++) {
     const u = rng() * 2 - 1;
     const theta = rng() * Math.PI * 2;
     const s = Math.sqrt(Math.max(0, 1 - u * u));
-    const r = 175 + rng() * 440;
+    const r = 220 + rng() * 420;
     starPos[i * 3] = Math.cos(theta) * s * r;
     starPos[i * 3 + 1] = u * r * 0.85;
     starPos[i * 3 + 2] = Math.sin(theta) * s * r;
-    const c = palette[i % palette.length];
-    const br = 0.45 + rng() * 0.55;
-    starCol[i * 3] = c.r * br;
-    starCol[i * 3 + 1] = c.g * br;
-    starCol[i * 3 + 2] = c.b * br;
+    const br = 0.35 + rng() * 0.65;
+    starCol[i * 3] = baseStarColor.r * br;
+    starCol[i * 3 + 1] = baseStarColor.g * br;
+    starCol[i * 3 + 2] = baseStarColor.b * br;
   }
   const starGeo = new THREE.BufferGeometry();
   starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
   starGeo.setAttribute("color", new THREE.BufferAttribute(starCol, 3));
   const starMat = new THREE.PointsMaterial({
-    size: 3.8,
+    size: 2.4,
     map: orbTex,
     vertexColors: true,
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.3,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     sizeAttenuation: true,
   });
-
-  // 2. 体积感深空冷雾气团粒子（纯粹单一石墨银蓝雾，杜绝青绿/蓝紫混杂）
-  const mistCount = 140;
-  const mistPos = new Float32Array(mistCount * 3);
-  const mistCol = new Float32Array(mistCount * 3);
-  const mistPalette = [
-    new THREE.Color("#1d273b"),
-    new THREE.Color("#243047"),
-    new THREE.Color("#182030"),
-  ];
-  for (let i = 0; i < mistCount; i++) {
-    const angle = rng() * Math.PI * 2;
-    const r = 60 + rng() * 260;
-    mistPos[i * 3] = Math.cos(angle) * r;
-    mistPos[i * 3 + 1] = (rng() - 0.5) * 240;
-    mistPos[i * 3 + 2] = Math.sin(angle) * r - 40;
-    const c = mistPalette[i % mistPalette.length];
-    mistCol[i * 3] = c.r;
-    mistCol[i * 3 + 1] = c.g;
-    mistCol[i * 3 + 2] = c.b;
-  }
-  const mistGeo = new THREE.BufferGeometry();
-  mistGeo.setAttribute("position", new THREE.BufferAttribute(mistPos, 3));
-  mistGeo.setAttribute("color", new THREE.BufferAttribute(mistCol, 3));
-  const mistMat = new THREE.PointsMaterial({
-    size: 136,
-    map: smokeTex,
-    vertexColors: true,
-    transparent: true,
-    opacity: 0.14,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    sizeAttenuation: true,
-  });
-
-  return {
-    stars: new THREE.Points(starGeo, starMat),
-    mist: new THREE.Points(mistGeo, mistMat),
-  };
+  return new THREE.Points(starGeo, starMat);
 }
 
 /** 按容器宽高比自适应计算各模式最佳观赏相机位置，确保窄屏与宽屏均舒展不贴边。 */
@@ -552,8 +365,6 @@ export default function WorkspaceKnowledgeWebGL({
   const [focusCategory, setFocusCategory] = useState<string | undefined>(
     undefined,
   );
-  const [showAllLinks, setShowAllLinks] = useState(false);
-  const [showAllGrants, setShowAllGrants] = useState(false);
 
   const modeRef = useRef<KnowledgeGraphMode>(mode);
   const reducedMotionRef = useRef(reducedMotion);
@@ -567,10 +378,6 @@ export default function WorkspaceKnowledgeWebGL({
   hoverRef.current = hoverId;
   const focusCategoryRef = useRef<string | undefined>(focusCategory);
   focusCategoryRef.current = focusCategory;
-  const showAllLinksRef = useRef(showAllLinks);
-  showAllLinksRef.current = showAllLinks;
-  const showAllGrantsRef = useRef(showAllGrants);
-  showAllGrantsRef.current = showAllGrants;
   const selectedNoteRef = useRef<string | undefined>(selectedNoteId);
   selectedNoteRef.current = selectedNoteId;
   const onSelectNoteRef = useRef(onSelectNote);
@@ -709,84 +516,43 @@ export default function WorkspaceKnowledgeWebGL({
     controls.autoRotateSpeed = 0.55;
     controlsRef.current = controls;
 
-    // 程序化柔光贴图（彻底告别硬边界与硬线条）
+    // 程序化精密星核与微星贴图（彻底去除产生脏斑的模糊烟雾层）
     const orbTex = createSoftOrbTexture();
     const flareTex = createStarFlareTexture();
-    const smokeTex = createNebulaSmokeTexture();
 
-    // 1. 深空双层宇宙粒子场（远景微星尘 + 体积柔雾云团）
-    const { stars, mist } = buildCosmicParticleField(orbTex, smokeTex);
+    // 1. 纯净远景针尖微星背景（零雾斑污渍）
+    const stars = buildStarfield(orbTex);
     scene.add(stars);
-    scene.add(mist);
 
-    // 2. 科幻星云中央流动体积雾层（严格统一单一冷银灰蓝 218° 色相，沉静纯粹零杂色）
-    const nebulaBackdropGroup = new THREE.Group();
-    const nebulaBackdropSpecs = [
-      { pos: [0, 10, -55], size: 460, cA: "#2c3b57", cB: "#111724", seed: 1.2 },
-      { pos: [-72, -20, -24], size: 370, cA: "#243148", cB: "#0f1420", seed: 4.7 },
-      { pos: [78, 18, -32], size: 360, cA: "#283650", cB: "#101622", seed: 8.3 },
-    ] as const;
-    const nebulaBackdropMats: THREE.ShaderMaterial[] = [];
-    for (const spec of nebulaBackdropSpecs) {
-      const mat = createNebulaCloudMaterial(spec.cA, spec.cB, spec.seed);
-      const plane = new THREE.Mesh(
-        new THREE.PlaneGeometry(spec.size, spec.size),
-        mat,
-      );
-      plane.position.set(spec.pos[0], spec.pos[1], spec.pos[2]);
-      nebulaBackdropGroup.add(plane);
-      nebulaBackdropMats.push(mat);
-    }
-    scene.add(nebulaBackdropGroup);
-
-    // 3. 经纬球体舞台（流动大气球壳 + 极纤细全息经纬线 + 赤道星尘粒子环）
-    const sphereGroup = buildAtmosphereSphereGroup(SPHERE_RADIUS_3D, smokeTex);
+    // 2. 经纬球体舞台（清透大气球壳 + 疏朗全息经纬线 + 赤道微星环）
+    const sphereGroup = buildAtmosphereSphereGroup(SPHERE_RADIUS_3D, orbTex);
     scene.add(sphereGroup);
 
-    // 4. 分类星团有机烟雾气团 + 环绕星云微尘（彻底取代硬圆圈与硬线框！）
+    // 3. 分类星团细腻星尘环带（仅用精致针尖星尘轻描轮廓，绝不铺设模糊脏雾块）
     const clusterGroup = new THREE.Group();
     const clusterVisuals: {
       category: string;
-      cloudMat: THREE.ShaderMaterial;
-      cloudMesh: THREE.Mesh;
       dustPoints: THREE.Points;
       dustMat: THREE.PointsMaterial;
     }[] = [];
 
     const rngCluster = seededRand(512026);
-    graph.clusters.forEach((c, cIdx) => {
-      // 所有星团雾气统一使用单一纯净深空银灰蓝雾，杜绝多色彩雾叠加发脏
-      const uniformMistLight = "#344666";
-      const uniformMistDark = "#121826";
-      const uniformDustColor = new THREE.Color("#90a4c4");
-
-      const cloudMat = createNebulaCloudMaterial(
-        uniformMistLight,
-        uniformMistDark,
-        cIdx * 2.7 + 1.5,
-      );
-      const cloudPlane = new THREE.Mesh(
-        new THREE.PlaneGeometry(c.radius * 3.05, c.radius * 3.05),
-        cloudMat,
-      );
-      cloudPlane.position.set(c.center.x, c.center.y, c.center.z - 8);
-      clusterGroup.add(cloudPlane);
-
-      // 环绕该分类星团的 80 颗纯净银灰星尘粒子
-      const dustCount = 80;
+    graph.clusters.forEach((c) => {
+      const uniformDustColor = new THREE.Color("#9fb3d1");
+      const dustCount = 72;
       const dPos = new Float32Array(dustCount * 3);
       for (let i = 0; i < dustCount; i++) {
-        const ang = (i / dustCount) * Math.PI * 2 + rngCluster() * 0.4;
-        const radialMix = 0.35 + Math.pow(rngCluster(), 0.58) * 0.78;
+        const ang = (i / dustCount) * Math.PI * 2 + rngCluster() * 0.25;
+        const radialMix = 0.88 + (rngCluster() - 0.5) * 0.22;
         const r = c.radius * radialMix;
         dPos[i * 3] = Math.cos(ang) * r;
         dPos[i * 3 + 1] = Math.sin(ang) * r;
-        dPos[i * 3 + 2] = (rngCluster() - 0.5) * 18;
+        dPos[i * 3 + 2] = (rngCluster() - 0.5) * 10;
       }
       const dustGeo = new THREE.BufferGeometry();
       dustGeo.setAttribute("position", new THREE.BufferAttribute(dPos, 3));
       const dustMat = new THREE.PointsMaterial({
-        size: 9.0,
+        size: 3.2,
         map: orbTex,
         color: uniformDustColor,
         transparent: true,
@@ -796,20 +562,18 @@ export default function WorkspaceKnowledgeWebGL({
         sizeAttenuation: true,
       });
       const dustPoints = new THREE.Points(dustGeo, dustMat);
-      dustPoints.position.set(c.center.x, c.center.y, c.center.z - 4);
+      dustPoints.position.set(c.center.x, c.center.y, c.center.z - 2);
       clusterGroup.add(dustPoints);
 
       clusterVisuals.push({
         category: c.category,
-        cloudMat,
-        cloudMesh: cloudPlane,
         dustPoints,
         dustMat,
       });
     });
     scene.add(clusterGroup);
 
-    // 5. 柔光恒星/能量核节点（彻底移除硬棱角八面体与铁丝圆环，改用多层星芒 + 星雾 + 伴星粒子）
+    // 4. 精密恒星星核节点（去除了大范围模糊雾圈，只留清透亮芯 + 紧致微光晕 + 细密伴星）
     const nodeGroup = new THREE.Group();
     const hitMeshes: THREE.Object3D[] = [];
     const nodeObjects = new Map<
@@ -821,8 +585,6 @@ export default function WorkspaceKnowledgeWebGL({
         coreMat: THREE.SpriteMaterial;
         haloSprite: THREE.Sprite;
         haloMat: THREE.SpriteMaterial;
-        smokeSprite: THREE.Sprite;
-        smokeMat: THREE.SpriteMaterial;
         orbitDust: THREE.Points;
         orbitDustMat: THREE.PointsMaterial;
         current: THREE.Vector3;
@@ -844,7 +606,6 @@ export default function WorkspaceKnowledgeWebGL({
       const baseColor = new THREE.Color(node.color);
       const isEmp = node.kind === "employee";
 
-      // 透明大点击命中球（仅用于射线检测）
       const hitMesh = new THREE.Mesh(
         new THREE.SphereGeometry(14, 10, 10),
         new THREE.MeshBasicMaterial({ visible: false }),
@@ -853,66 +614,52 @@ export default function WorkspaceKnowledgeWebGL({
       group.add(hitMesh);
       hitMeshes.push(hitMesh);
 
-      // 层 A：外围极柔冷雾光晕（克制尺寸与透明度，杜绝发白灯泡过曝）
-      const smokeMat = new THREE.SpriteMaterial({
-        map: smokeTex,
-        color: baseColor,
-        transparent: true,
-        opacity: isEmp ? 0.18 : 0.14,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      });
-      const smokeSprite = new THREE.Sprite(smokeMat);
-      const smokeScale = isEmp ? 36 : 28;
-      smokeSprite.scale.set(smokeScale, smokeScale, 1);
-      group.add(smokeSprite);
-
-      // 层 B：中层精密柔光晕
+      // 层 A：紧致克制的微光晕（绝不扩散成脏斑）
       const haloMat = new THREE.SpriteMaterial({
         map: orbTex,
         color: baseColor,
         transparent: true,
-        opacity: isEmp ? 0.44 : 0.36,
+        opacity: isEmp ? 0.36 : 0.28,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
       const haloSprite = new THREE.Sprite(haloMat);
-      const haloScale = isEmp ? 19 : 14;
+      const haloScale = isEmp ? 15 : 11;
       haloSprite.scale.set(haloScale, haloScale, 1);
       group.add(haloSprite);
 
-      // 层 C：精密星核亮芯（柔和星芒，克制不刺眼）
+      // 层 B：清透星核亮芯
       const coreMat = new THREE.SpriteMaterial({
         map: isEmp ? flareTex : orbTex,
-        color: baseColor.clone().lerp(new THREE.Color("#e8f0ff"), isEmp ? 0.35 : 0.28),
+        color: baseColor.clone().lerp(new THREE.Color("#eef4ff"), isEmp ? 0.35 : 0.28),
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.92,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
       const coreSprite = new THREE.Sprite(coreMat);
-      const coreScale = isEmp ? 17 : 8.5;
+      const coreScale = isEmp ? 15 : 7.5;
       coreSprite.scale.set(coreScale, coreScale, 1);
       group.add(coreSprite);
 
-      // 层 D：环绕节点缓慢公转的微尘伴星粒子（员工 14 颗形成星尘光晕环，笔记 5 颗轻盈微尘）
-      const orbCount = isEmp ? 14 : 5;
+      // 层 C：极细密绕核微尘伴星
+      const orbCount = isEmp ? 10 : 4;
       const orbPos = new Float32Array(orbCount * 3);
       for (let k = 0; k < orbCount; k++) {
         const a = (k / orbCount) * Math.PI * 2 + rngNode() * 0.5;
-        const r = isEmp ? 9.5 + rngNode() * 4.5 : 7 + rngNode() * 3.5;
+        const r = isEmp ? 8.5 + rngNode() * 3.5 : 6 + rngNode() * 2.5;
         orbPos[k * 3] = Math.cos(a) * r;
-        orbPos[k * 3 + 1] = (rngNode() - 0.5) * (isEmp ? 6 : 5);
+        orbPos[k * 3 + 1] = (rngNode() - 0.5) * (isEmp ? 5 : 4);
         orbPos[k * 3 + 2] = Math.sin(a) * r;
       }
       const orbGeo = new THREE.BufferGeometry();
       orbGeo.setAttribute("position", new THREE.BufferAttribute(orbPos, 3));
       const orbitDustMat = new THREE.PointsMaterial({
-        size: isEmp ? 4.4 : 3.4,
+        size: isEmp ? 2.6 : 2.0,
         map: orbTex,
-        color: baseColor.clone().lerp(new THREE.Color("#ffffff"), 0.3),
+        color: baseColor.clone().lerp(new THREE.Color("#ffffff"), 0.25),
         transparent: true,
-        opacity: isEmp ? 0.65 : 0.42,
+        opacity: isEmp ? 0.48 : 0.3,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
@@ -928,8 +675,6 @@ export default function WorkspaceKnowledgeWebGL({
         coreMat,
         haloSprite,
         haloMat,
-        smokeSprite,
-        smokeMat,
         orbitDust,
         orbitDustMat,
         current: cur,
@@ -1124,12 +869,11 @@ export default function WorkspaceKnowledgeWebGL({
     const resizeObserver = new ResizeObserver(resize);
     resizeObserver.observe(host);
 
-    // ==================== 60fps 烟雾星云与三模丝滑形变主循环 ====================
+    // ==================== 60fps 清透深空与三模丝滑形变主循环 ====================
     let rafId = 0;
     let lastTime = performance.now();
     let elapsed = 0;
     let sphereOpacity = modeRef.current === "sphere" ? 1 : 0;
-    let nebulaOpacity = modeRef.current === "nebula" ? 1 : 0;
     let clusterOpacity = modeRef.current === "cluster" ? 1 : 0;
     const projVec = new THREE.Vector3();
     const tmpColor = new THREE.Color();
@@ -1172,24 +916,13 @@ export default function WorkspaceKnowledgeWebGL({
       }
       controls.update();
 
-      // 2. 深空星尘与烟雾背景缓慢漂浮旋转（弱动效模式下保持静止）
+      // 2. 远景微星缓慢漂移
       if (!isReduced) {
-        stars.rotation.y += dt * 0.016;
-        stars.rotation.x += dt * 0.005;
-        mist.rotation.y -= dt * 0.012;
-        mist.rotation.z += dt * 0.004;
+        stars.rotation.y += dt * 0.014;
+        stars.rotation.x += dt * 0.004;
       }
 
-      // 3. 科幻星云大尺度 FBM 流动烟雾层淡入淡出（始终朝向相机）
-      const targetNebOp = curMode === "nebula" ? 1 : curMode === "sphere" ? 0.32 : 0.25;
-      nebulaOpacity += (targetNebOp - nebulaOpacity) * morphLerp;
-      nebulaBackdropGroup.quaternion.copy(camera.quaternion);
-      for (const mat of nebulaBackdropMats) {
-        mat.uniforms.uTime.value = elapsed;
-        mat.uniforms.uOpacity.value = 0.28 * nebulaOpacity;
-      }
-
-      // 4. 经纬球体舞台（流动大气球 + 全息微光经纬 + 赤道粒子星环）
+      // 3. 经纬球体舞台（清透大气球 + 疏朗全息经纬 + 赤道微星环）
       const targetSphereOp = curMode === "sphere" ? 1 : 0;
       sphereOpacity += (targetSphereOp - sphereOpacity) * morphLerp;
       sphereGroup.visible = sphereOpacity > 0.01;
@@ -1213,19 +946,12 @@ export default function WorkspaceKnowledgeWebGL({
           | THREE.Points
           | undefined;
         if (eq) {
-          (eq.material as THREE.PointsMaterial).opacity = 0.28 * sphereOpacity;
-          if (!isReduced) eq.rotation.y += dt * 0.08;
-        }
-        const coreSmoke = sphereGroup.getObjectByName("sphere-core-smoke") as
-          | THREE.Sprite
-          | undefined;
-        if (coreSmoke) {
-          (coreSmoke.material as THREE.SpriteMaterial).opacity =
-            0.16 * sphereOpacity;
+          (eq.material as THREE.PointsMaterial).opacity = 0.32 * sphereOpacity;
+          if (!isReduced) eq.rotation.y += dt * 0.06;
         }
       }
 
-      // 5. 分类星团有机烟雾气团与环绕星尘（cluster 模式下沉静氤氲显现）
+      // 4. 分类星团细腻星尘环带（cluster 模式）
       const targetClusterOp = curMode === "cluster" ? 1 : 0;
       clusterOpacity += (targetClusterOp - clusterOpacity) * morphLerp;
       clusterGroup.visible = clusterOpacity > 0.01;
@@ -1234,11 +960,8 @@ export default function WorkspaceKnowledgeWebGL({
         for (const cv of clusterVisuals) {
           const catMatch = !activeCat || activeCat === cv.category;
           const mult = catMatch ? 1 : 0.14;
-          cv.cloudMat.uniforms.uTime.value = elapsed;
-          cv.cloudMat.uniforms.uOpacity.value = 0.34 * clusterOpacity * mult;
-          cv.cloudMesh.quaternion.copy(camera.quaternion);
-          cv.dustMat.opacity = 0.26 * clusterOpacity * mult;
-          if (!isReduced) cv.dustPoints.rotation.z += dt * 0.07;
+          cv.dustMat.opacity = 0.34 * clusterOpacity * mult;
+          if (!isReduced) cv.dustPoints.rotation.z += dt * 0.05;
         }
       }
 
@@ -1370,21 +1093,14 @@ export default function WorkspaceKnowledgeWebGL({
         obj.group.scale.setScalar(s);
 
         const isEmp = obj.node.kind === "employee";
-        obj.coreMat.opacity = isSelf ? 0.98 : related ? 0.88 : 0.2;
+        obj.coreMat.opacity = isSelf ? 0.98 : related ? 0.9 : 0.2;
         obj.haloMat.opacity = isSelf
-          ? 0.72
+          ? 0.62
           : related
             ? isEmp
-              ? 0.44
-              : 0.35
-            : 0.06;
-        obj.smokeMat.opacity = isSelf
-          ? 0.34
-          : related
-            ? isEmp
-              ? 0.18
-              : 0.14
-            : 0.03;
+              ? 0.36
+              : 0.28
+            : 0.05;
         obj.orbitDustMat.opacity = isSelf
           ? 0.72
           : related
@@ -1540,23 +1256,9 @@ export default function WorkspaceKnowledgeWebGL({
           : activeCat
             ? aObj.node.category === activeCat || bObj.node.category === activeCat
             : false;
-        const linksShown = showAllLinksRef.current;
-        const grantsShown = showAllGrantsRef.current;
 
-        // 未选中/未悬停默认全透明（0），仅在悬停/选中/定位节点、高亮分类或手动开启图例开关时平滑浮现
-        const targetEdgeOp = edgeActive
-          ? edge.grant
-            ? 0.56
-            : 0.68
-          : !focusNode && !activeCat
-            ? edge.grant
-              ? grantsShown
-                ? 0.22
-                : 0
-              : linksShown
-                ? 0.28
-                : 0
-            : 0;
+        // 未选中/未悬停默认完全透明（0），仅在悬停/选中/定位节点或高亮分类时平滑浮现
+        const targetEdgeOp = edgeActive ? (edge.grant ? 0.56 : 0.68) : 0;
 
         const edgeLerp = isReduced ? 1 : 1 - Math.exp(-dt * 11);
         edge.mat.opacity += (targetEdgeOp - edge.mat.opacity) * edgeLerp;
@@ -1648,7 +1350,6 @@ export default function WorkspaceKnowledgeWebGL({
       });
       orbTex.dispose();
       flareTex.dispose();
-      smokeTex.dispose();
       renderer.dispose();
       if (domEl.parentNode === host) host.removeChild(domEl);
       controlsRef.current = null;
@@ -1774,36 +1475,8 @@ export default function WorkspaceKnowledgeWebGL({
           </div>
         )}
 
-        <div className="workspace-kgraph__legend workspace-kgraph__legend--floating">
-          <button
-            type="button"
-            className={`workspace-kgraph__legend-toggle${showAllLinks ? " is-active" : ""}`}
-            aria-pressed={showAllLinks}
-            title={
-              showAllLinks
-                ? "点击隐藏常驻笔记引用线（悬停或选中节点时仍会自动显现）"
-                : "点击常驻显示全部笔记引用线"
-            }
-            onClick={() => setShowAllLinks((prev) => !prev)}
-          >
-            <i aria-hidden="true" />
-            笔记引用
-          </button>
-          <button
-            type="button"
-            className={`workspace-kgraph__legend-toggle${showAllGrants ? " is-active" : ""}`}
-            aria-pressed={showAllGrants}
-            title={
-              showAllGrants
-                ? "点击隐藏常驻员工授权线（悬停或选中员工时仍会自动显现）"
-                : "点击常驻显示全部员工授权线"
-            }
-            onClick={() => setShowAllGrants((prev) => !prev)}
-          >
-            <i className="grant" aria-hidden="true" />
-            员工授权
-          </button>
-          {graph.clusters.length > 1 && (
+        {graph.clusters.length > 1 && (
+          <div className="workspace-kgraph__legend workspace-kgraph__legend--floating">
             <div className="workspace-kgraph__legend-cats">
               {graph.clusters.map((c) => {
                 const active = focusCategory === c.category;
@@ -1829,8 +1502,8 @@ export default function WorkspaceKnowledgeWebGL({
                 );
               })}
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         <div className="workspace-kgraph__tools">
           <Button
