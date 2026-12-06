@@ -91,7 +91,6 @@ const resolutionLabels: Record<string, string> = {
   "4K": "4K 超清",
 };
 
-const imageModes = ["文生图", "图编辑", "多图融合"];
 const videoModes = ["参考图生视频", "首帧生视频", "首尾帧", "文生视频"];
 
 function labelAspect(ratio: string) {
@@ -164,15 +163,12 @@ export function buildCreativeSpecPayloadAndPrompt(
       if (draft.aspectRatio) parts.push(`画面比例：${draft.aspectRatio}`);
       if (draft.resolution) parts.push(`清晰度：${labelResolution(draft.resolution)}`);
       if (draft.duration) parts.push(`时长：${draft.duration}s`);
-      if (draft.count > 1) parts.push(`生成数量：${draft.count}条`);
     } else {
       modelId = activeImage?.id;
       modelName = activeImage?.name;
       if (modelName) parts.push(`生图模型：${modelName}`);
-      if (draft.mode) parts.push(`模式：${draft.mode}`);
       if (draft.aspectRatio) parts.push(`图片比例：${draft.aspectRatio}`);
       if (draft.resolution) parts.push(`分辨率：${labelResolution(draft.resolution)}`);
-      if (draft.count > 1) parts.push(`生成数量：${draft.count}张`);
     }
   }
 
@@ -199,13 +195,14 @@ export function buildCreativeSpecPayloadAndPrompt(
           mediaKind: draft.mediaKind,
           ...(modelId ? { modelId } : {}),
           ...(modelName ? { modelName } : {}),
-          ...(draft.mode ? { mode: draft.mode } : {}),
+          ...(draft.mediaKind === "video" && draft.mode
+            ? { mode: draft.mode }
+            : {}),
           ...(draft.aspectRatio ? { aspectRatio: draft.aspectRatio } : {}),
           ...(draft.resolution ? { resolution: draft.resolution } : {}),
           ...(draft.mediaKind === "video" && draft.duration
             ? { duration: draft.duration }
             : {}),
-          count: draft.count,
         }
       : { mediaKind: "auto" }),
     characterIds: selectedChars.map((c) => c.id),
@@ -709,16 +706,6 @@ export function WorkspaceMediaComposerBar({
                 onChange={(duration) => onChange({ ...draft, duration })}
               />
             )}
-            <Select
-              size="small"
-              className="composer-spec-pill composer-spec-pill--narrow"
-              aria-label="选择生成数量"
-              popupMatchSelectWidth={false}
-              value={draft.count}
-              disabled={disabled}
-              options={[1, 2, 3, 4].map((n) => ({ value: n, label: `${n}x` }))}
-              onChange={(count) => onChange({ ...draft, count })}
-            />
           </>
         ) : (
           <>
@@ -737,20 +724,6 @@ export function WorkspaceMediaComposerBar({
                 onChange={handleImageModelChange}
               />
             )}
-            <Select
-              size="small"
-              className="composer-spec-pill"
-              aria-label="选择生图模式"
-              popupMatchSelectWidth={false}
-              value={draft.mode}
-              disabled={disabled}
-              options={imageModes.map((m) => ({
-                value: m,
-                label: m,
-                disabled: activeImage && !activeImage.reference && m !== "文生图",
-              }))}
-              onChange={(mode) => onChange({ ...draft, mode })}
-            />
             <Select
               size="small"
               className="composer-spec-pill"
@@ -784,16 +757,6 @@ export function WorkspaceMediaComposerBar({
                 label: labelResolution(r),
               }))}
               onChange={(resolution) => onChange({ ...draft, resolution })}
-            />
-            <Select
-              size="small"
-              className="composer-spec-pill composer-spec-pill--narrow"
-              aria-label="选择生成数量"
-              popupMatchSelectWidth={false}
-              value={draft.count}
-              disabled={disabled}
-              options={[1, 2, 3, 4].map((n) => ({ value: n, label: `${n}x` }))}
-              onChange={(count) => onChange({ ...draft, count })}
             />
           </>
         )}
