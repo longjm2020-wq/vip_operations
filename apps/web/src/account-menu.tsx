@@ -185,11 +185,11 @@ export function AccountMenu({
               <div
                 className="account-backdrop-section"
                 role="radiogroup"
-                aria-label="待命背景切换"
+                aria-label="工作台背景切换"
                 onClick={(event) => event.stopPropagation()}
               >
                 <div className="account-backdrop-head">
-                  <span>待命背景</span>
+                  <span>工作台背景</span>
                   <small>{activeBackdrop?.label}</small>
                 </div>
                 <div className="account-backdrop-grid">

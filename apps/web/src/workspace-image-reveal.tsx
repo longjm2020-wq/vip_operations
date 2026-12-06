@@ -77,8 +77,11 @@ export function WorkspaceImageReveal() {
   useEffect(() => {
     const element = canvas.current;
     const root = element?.closest<HTMLElement>(".personal-workspace");
+    const stageShell =
+      root?.closest<HTMLElement>(".workspace-stage-shell") || root;
+    const stageContainer = root?.closest<HTMLElement>(".workspace-stage");
     const context = element?.getContext("2d");
-    if (!element || !root || !context) return;
+    if (!element || !root || !stageShell || !context) return;
     const pointer = matchMedia("(any-hover: hover) and (any-pointer: fine)");
     const photo = new Image();
     photo.decoding = "async";
@@ -112,67 +115,35 @@ export function WorkspaceImageReveal() {
       const sourceWidth = photo.naturalWidth;
       const sourceHeight = photo.naturalHeight;
       if (!sourceWidth || !sourceHeight) return;
-      if (activeTheme.fit === "cover") {
-        // 16:9 定制暗调底图采用标准 cover 居中满幅渲染，保证画面比例精准无拉伸
-        const scale = Math.max(width / sourceWidth, height / sourceHeight);
-        const imageWidth = sourceWidth * scale;
-        const imageHeight = sourceHeight * scale;
-        const left = (width - imageWidth) / 2;
-        const top = (height - imageHeight) / 2;
-        backdropContext.drawImage(photo, left, top, imageWidth, imageHeight);
-        return;
-      }
-      // Keep the astronaut left and small, but never leave uncovered vertical edges.
-      const scale = Math.max(
-        height / sourceHeight,
-        Math.max(width / sourceWidth, height / sourceHeight) * 0.9,
-      );
+      // 16:9 暗调底图采用标准 cover 居中满幅渲染，保证构图比例精准无拉伸
+      const scale = Math.max(width / sourceWidth, height / sourceHeight);
       const imageWidth = sourceWidth * scale;
       const imageHeight = sourceHeight * scale;
-      const left = (width - imageWidth) / 2 - width * 0.16;
+      const left = (width - imageWidth) / 2;
       const top = (height - imageHeight) / 2;
-      const extension = Math.max(0, width - left - imageWidth);
-      if (!extension) {
-        backdropContext.drawImage(photo, left, top, imageWidth, imageHeight);
-        return;
-      }
-      // Extend only the planet/space on the right, keeping continuous ring lines.
-      // Cache this on load/resize; the animation still draws just one bitmap.
-      const position = (x: number) =>
-        left + x * scale + extension * smooth((x / sourceWidth - 0.6) / 0.4);
-      for (let strip = 0; strip < 96; strip++) {
-        const start = (strip * sourceWidth) / 96;
-        const end = ((strip + 1) * sourceWidth) / 96;
-        const x = position(start);
-        backdropContext.drawImage(
-          photo,
-          start,
-          0,
-          end - start,
-          sourceHeight,
-          x,
-          top,
-          position(end) - x + 1 / dpr,
-          imageHeight,
-        );
-      }
+      backdropContext.drawImage(photo, left, top, imageWidth, imageHeight);
     };
     const blocked =
-      "button,a,input,textarea,select,summary,[contenteditable=true],[role=dialog],.assistant-compose,.team-execution-rail,.personal-workspace-panel,.workspace-world-controls";
-    /** 是否允许渲染常驻微透航天背景（待命态可见且未被全息屏/对话场景覆盖）。 */
+      "button,a,input,textarea,select,summary,[contenteditable=true],[role=dialog],.assistant-compose,.assistant-bubble,.assistant-message,.team-execution-rail,.personal-workspace-panel,.workspace-world-controls";
+    /** 是否允许渲染常驻微透工作台背景（在首页、对话页等非全息屏状态全程常驻）。 */
     const canShowBackdrop = () =>
       !document.hidden &&
       visible &&
-      (!root.dataset.scenePresence ||
-        root.dataset.scenePresence === "closed") &&
       (!root.dataset.hologramPresence ||
         root.dataset.hologramPresence === "closed");
-    /** 是否允许触发鼠标云雾聚光探照灯。 */
-    const canSpotlight = () =>
-      canShowBackdrop() &&
-      pointer.matches &&
-      root.dataset.worldDragging !== "true" &&
-      root.dataset.nestDragging !== "true";
+    /** 当前工作台场景是否允许触发鼠标云雾聚光探照灯（首页与对话页空白处均支持）。 */
+    const canSpotlight = () => {
+      if (
+        !canShowBackdrop() ||
+        !pointer.matches ||
+        root.dataset.worldDragging === "true" ||
+        root.dataset.nestDragging === "true"
+      ) {
+        return false;
+      }
+      const stage = stageContainer?.dataset.stage;
+      return !stage || stage === "ambient" || stage === "chat";
+    };
     const ensurePhotoLoaded = () => {
       if (failed || disposed || !canShowBackdrop()) return;
       if (requestedSrc === activeTheme.src) return;
@@ -389,6 +360,17 @@ export function WorkspaceImageReveal() {
         "data-nest-dragging",
       ],
     });
+    const stageObserver = stageContainer
+      ? new MutationObserver(() => {
+          syncState();
+        })
+      : null;
+    if (stageContainer && stageObserver) {
+      stageObserver.observe(stageContainer, {
+        attributes: true,
+        attributeFilter: ["data-stage"],
+      });
+    }
     const intersection = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
       syncState();
@@ -398,10 +380,12 @@ export function WorkspaceImageReveal() {
       if (event.target instanceof Element && event.target.closest(blocked))
         leave();
     };
-    root.addEventListener("pointermove", move, { passive: true });
-    root.addEventListener("pointerleave", leave, { passive: true });
-    root.addEventListener("pointercancel", resetSpotlight, { passive: true });
-    root.addEventListener("focusin", focus);
+    stageShell.addEventListener("pointermove", move, { passive: true });
+    stageShell.addEventListener("pointerleave", leave, { passive: true });
+    stageShell.addEventListener("pointercancel", resetSpotlight, {
+      passive: true,
+    });
+    stageShell.addEventListener("focusin", focus);
     document.addEventListener("visibilitychange", syncState);
     pointer.addEventListener("change", syncState);
     measure();
@@ -412,11 +396,12 @@ export function WorkspaceImageReveal() {
       photo.onload = photo.onerror = null;
       resize.disconnect();
       presence.disconnect();
+      stageObserver?.disconnect();
       intersection.disconnect();
-      root.removeEventListener("pointermove", move);
-      root.removeEventListener("pointerleave", leave);
-      root.removeEventListener("pointercancel", resetSpotlight);
-      root.removeEventListener("focusin", focus);
+      stageShell.removeEventListener("pointermove", move);
+      stageShell.removeEventListener("pointerleave", leave);
+      stageShell.removeEventListener("pointercancel", resetSpotlight);
+      stageShell.removeEventListener("focusin", focus);
       document.removeEventListener("visibilitychange", syncState);
       pointer.removeEventListener("change", syncState);
     };
