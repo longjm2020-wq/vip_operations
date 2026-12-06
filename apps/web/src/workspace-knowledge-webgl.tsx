@@ -270,9 +270,9 @@ function buildAtmosphereSphereGroup(
     uniforms: {
       uTime: { value: 0 },
       uOpacity: { value: 1.0 },
-      uDeepColor: { value: new THREE.Color("#0b1122") },
-      uNebulaColor: { value: new THREE.Color("#4f7cff") },
-      uRimColor: { value: new THREE.Color("#56d6e6") },
+      uDeepColor: { value: new THREE.Color("#090d17") },
+      uNebulaColor: { value: new THREE.Color("#2a3d66") },
+      uRimColor: { value: new THREE.Color("#6e8fc2") },
     },
     vertexShader: `
       varying vec3 vNormalView;
@@ -306,9 +306,9 @@ function buildAtmosphereSphereGroup(
         float ndotv = clamp(dot(N, V), 0.0, 1.0);
         float fresnel = pow(1.0 - ndotv, 2.6);
         float swirl = 0.5 + 0.5 * wave(vLocalPos + vec3(wave(vLocalPos * 1.9) * 0.25));
-        vec3 inner = mix(uDeepColor, uNebulaColor, swirl * 0.26);
-        vec3 col = mix(inner, uRimColor, fresnel * 0.72);
-        float alpha = (0.14 + swirl * 0.06 + fresnel * 0.34) * uOpacity;
+        vec3 inner = mix(uDeepColor, uNebulaColor, swirl * 0.2);
+        vec3 col = mix(inner, uRimColor, fresnel * 0.56);
+        float alpha = (0.12 + swirl * 0.045 + fresnel * 0.28) * uOpacity;
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -361,9 +361,9 @@ function buildAtmosphereSphereGroup(
     new THREE.Float32BufferAttribute(wirePoints, 3),
   );
   const wireMat = new THREE.LineBasicMaterial({
-    color: new THREE.Color("#7ca4ff"),
+    color: new THREE.Color("#869fc9"),
     transparent: true,
-    opacity: 0.085,
+    opacity: 0.075,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -386,11 +386,11 @@ function buildAtmosphereSphereGroup(
   const eqGeo = new THREE.BufferGeometry();
   eqGeo.setAttribute("position", new THREE.BufferAttribute(eqPos, 3));
   const eqMat = new THREE.PointsMaterial({
-    size: 7.5,
+    size: 6.2,
     map: smokeTex,
-    color: new THREE.Color("#56dfee"),
+    color: new THREE.Color("#88b7cc"),
     transparent: true,
-    opacity: 0.42,
+    opacity: 0.28,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -398,12 +398,12 @@ function buildAtmosphereSphereGroup(
   eqParticles.name = "sphere-equator-dust";
   group.add(eqParticles);
 
-  // 4. 球心内部柔软云雾内核（增强三维通透纵深）
+  // 4. 球心内部沉静灰蓝云雾内核（增强三维通透纵深）
   const coreCloudMat = new THREE.SpriteMaterial({
     map: smokeTex,
-    color: new THREE.Color("#4469c8"),
+    color: new THREE.Color("#293c63"),
     transparent: true,
-    opacity: 0.22,
+    opacity: 0.16,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -422,11 +422,11 @@ function buildCosmicParticleField(
 ): { stars: THREE.Points; mist: THREE.Points } {
   const rng = seededRand(992026);
   const palette = [
-    new THREE.Color("#7f9dff"),
-    new THREE.Color("#4fd6e8"),
-    new THREE.Color("#b086f5"),
-    new THREE.Color("#e0a76b"),
-    new THREE.Color("#c8daf8"),
+    new THREE.Color("#8ea7d1"),
+    new THREE.Color("#7ba8ba"),
+    new THREE.Color("#9aa9c4"),
+    new THREE.Color("#bcc9de"),
+    new THREE.Color("#6b7f9e"),
   ];
 
   // 1. 远景璀璨微星尘（900 颗）
@@ -451,25 +451,25 @@ function buildCosmicParticleField(
   starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
   starGeo.setAttribute("color", new THREE.BufferAttribute(starCol, 3));
   const starMat = new THREE.PointsMaterial({
-    size: 4.8,
+    size: 3.8,
     map: orbTex,
     vertexColors: true,
     transparent: true,
-    opacity: 0.52,
+    opacity: 0.42,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     sizeAttenuation: true,
   });
 
-  // 2. 体积感深空星云烟雾气团粒子（160 团巨型半透明柔雾，构筑星河氤氲背景）
-  const mistCount = 160;
+  // 2. 体积感深空冷雾气团粒子（纯冷靛炭灰单色系，沉静高级零杂色）
+  const mistCount = 150;
   const mistPos = new Float32Array(mistCount * 3);
   const mistCol = new Float32Array(mistCount * 3);
   const mistPalette = [
-    new THREE.Color("#3b5bdb"),
-    new THREE.Color("#2b8fa8"),
-    new THREE.Color("#7048c8"),
-    new THREE.Color("#263b7a"),
+    new THREE.Color("#1f3052"),
+    new THREE.Color("#1c3747"),
+    new THREE.Color("#25314d"),
+    new THREE.Color("#17233b"),
   ];
   for (let i = 0; i < mistCount; i++) {
     const angle = rng() * Math.PI * 2;
@@ -486,11 +486,11 @@ function buildCosmicParticleField(
   mistGeo.setAttribute("position", new THREE.BufferAttribute(mistPos, 3));
   mistGeo.setAttribute("color", new THREE.BufferAttribute(mistCol, 3));
   const mistMat = new THREE.PointsMaterial({
-    size: 130,
+    size: 136,
     map: smokeTex,
     vertexColors: true,
     transparent: true,
-    opacity: 0.16,
+    opacity: 0.14,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     sizeAttenuation: true,
@@ -706,12 +706,12 @@ export default function WorkspaceKnowledgeWebGL({
     scene.add(stars);
     scene.add(mist);
 
-    // 2. 科幻星云中央流动体积雾层（GLSL FBM 分形烟雾，nebula 模式下绽放）
+    // 2. 科幻星云中央流动体积雾层（统一冷深蓝银单色系，彻底移除杂色紫/橙）
     const nebulaBackdropGroup = new THREE.Group();
     const nebulaBackdropSpecs = [
-      { pos: [0, 12, -55], size: 460, cA: "#4d78ff", cB: "#253e96", seed: 1.2 },
-      { pos: [-75, -24, -20], size: 380, cA: "#9e72f5", cB: "#3a2575", seed: 4.7 },
-      { pos: [82, 20, -30], size: 370, cA: "#46cddf", cB: "#1a5b70", seed: 8.3 },
+      { pos: [0, 12, -55], size: 460, cA: "#354d7a", cB: "#151f36", seed: 1.2 },
+      { pos: [-75, -24, -20], size: 380, cA: "#2b4563", cB: "#111b2e", seed: 4.7 },
+      { pos: [82, 20, -30], size: 370, cA: "#2b5263", cB: "#101f2b", seed: 8.3 },
     ] as const;
     const nebulaBackdropMats: THREE.ShaderMaterial[] = [];
     for (const spec of nebulaBackdropSpecs) {
@@ -840,45 +840,45 @@ export default function WorkspaceKnowledgeWebGL({
       group.add(hitMesh);
       hitMeshes.push(hitMesh);
 
-      // 层 A：外围柔软星云烟雾光晕（营造“节点浸润在星雾里”的朦胧高级感）
+      // 层 A：外围极柔冷雾光晕（克制尺寸与透明度，杜绝发白灯泡过曝）
       const smokeMat = new THREE.SpriteMaterial({
         map: smokeTex,
         color: baseColor,
         transparent: true,
-        opacity: isEmp ? 0.34 : 0.24,
+        opacity: isEmp ? 0.18 : 0.14,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
       const smokeSprite = new THREE.Sprite(smokeMat);
-      const smokeScale = isEmp ? 54 : 42;
+      const smokeScale = isEmp ? 36 : 28;
       smokeSprite.scale.set(smokeScale, smokeScale, 1);
       group.add(smokeSprite);
 
-      // 层 B：中层柔和发光辉光球
+      // 层 B：中层精密柔光晕
       const haloMat = new THREE.SpriteMaterial({
         map: orbTex,
         color: baseColor,
         transparent: true,
-        opacity: isEmp ? 0.72 : 0.58,
+        opacity: isEmp ? 0.44 : 0.36,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
       const haloSprite = new THREE.Sprite(haloMat);
-      const haloScale = isEmp ? 28 : 21;
+      const haloScale = isEmp ? 19 : 14;
       haloSprite.scale.set(haloScale, haloScale, 1);
       group.add(haloSprite);
 
-      // 层 C：核心高亮恒星星芒（员工带明显璀璨星芒，笔记带温柔亮芯）
+      // 层 C：精密星核亮芯（柔和星芒，克制不刺眼）
       const coreMat = new THREE.SpriteMaterial({
         map: isEmp ? flareTex : orbTex,
-        color: baseColor.clone().lerp(new THREE.Color("#ffffff"), isEmp ? 0.58 : 0.45),
+        color: baseColor.clone().lerp(new THREE.Color("#e8f0ff"), isEmp ? 0.35 : 0.28),
         transparent: true,
-        opacity: 0.98,
+        opacity: 0.9,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
       const coreSprite = new THREE.Sprite(coreMat);
-      const coreScale = isEmp ? 24 : 11.5;
+      const coreScale = isEmp ? 17 : 8.5;
       coreSprite.scale.set(coreScale, coreScale, 1);
       group.add(coreSprite);
 
@@ -1011,11 +1011,11 @@ export default function WorkspaceKnowledgeWebGL({
       new THREE.BufferAttribute(particleColors, 3),
     );
     const particleMat = new THREE.PointsMaterial({
-      size: 7.2,
+      size: 5.4,
       map: orbTex,
       vertexColors: true,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.76,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       sizeAttenuation: true,
@@ -1197,7 +1197,7 @@ export default function WorkspaceKnowledgeWebGL({
           | THREE.Points
           | undefined;
         if (eq) {
-          (eq.material as THREE.PointsMaterial).opacity = 0.45 * sphereOpacity;
+          (eq.material as THREE.PointsMaterial).opacity = 0.28 * sphereOpacity;
           if (!isReduced) eq.rotation.y += dt * 0.08;
         }
         const coreSmoke = sphereGroup.getObjectByName("sphere-core-smoke") as
@@ -1205,11 +1205,11 @@ export default function WorkspaceKnowledgeWebGL({
           | undefined;
         if (coreSmoke) {
           (coreSmoke.material as THREE.SpriteMaterial).opacity =
-            0.22 * sphereOpacity;
+            0.16 * sphereOpacity;
         }
       }
 
-      // 5. 分类星团有机烟雾气团与环绕星尘（cluster 模式下绚丽显现）
+      // 5. 分类星团有机烟雾气团与环绕星尘（cluster 模式下沉静氤氲显现）
       const targetClusterOp = curMode === "cluster" ? 1 : 0;
       clusterOpacity += (targetClusterOp - clusterOpacity) * morphLerp;
       clusterGroup.visible = clusterOpacity > 0.01;
@@ -1217,11 +1217,11 @@ export default function WorkspaceKnowledgeWebGL({
         const activeCat = focusCategoryRef.current;
         for (const cv of clusterVisuals) {
           const catMatch = !activeCat || activeCat === cv.category;
-          const mult = catMatch ? 1 : 0.16;
+          const mult = catMatch ? 1 : 0.14;
           cv.cloudMat.uniforms.uTime.value = elapsed;
-          cv.cloudMat.uniforms.uOpacity.value = 0.46 * clusterOpacity * mult;
+          cv.cloudMat.uniforms.uOpacity.value = 0.34 * clusterOpacity * mult;
           cv.cloudMesh.quaternion.copy(camera.quaternion);
-          cv.dustMat.opacity = 0.36 * clusterOpacity * mult;
+          cv.dustMat.opacity = 0.26 * clusterOpacity * mult;
           if (!isReduced) cv.dustPoints.rotation.z += dt * 0.07;
         }
       }
@@ -1352,28 +1352,28 @@ export default function WorkspaceKnowledgeWebGL({
         obj.group.scale.setScalar(s);
 
         const isEmp = obj.node.kind === "employee";
-        obj.coreMat.opacity = isSelf ? 1.0 : related ? 0.96 : 0.22;
+        obj.coreMat.opacity = isSelf ? 0.98 : related ? 0.88 : 0.2;
         obj.haloMat.opacity = isSelf
-          ? 0.95
+          ? 0.72
           : related
             ? isEmp
-              ? 0.72
-              : 0.58
-            : 0.08;
-        obj.smokeMat.opacity = isSelf
-          ? 0.52
-          : related
-            ? isEmp
-              ? 0.34
-              : 0.25
-            : 0.04;
-        obj.orbitDustMat.opacity = isSelf
-          ? 0.92
-          : related
-            ? isEmp
-              ? 0.68
-              : 0.42
+              ? 0.44
+              : 0.35
             : 0.06;
+        obj.smokeMat.opacity = isSelf
+          ? 0.34
+          : related
+            ? isEmp
+              ? 0.18
+              : 0.14
+            : 0.03;
+        obj.orbitDustMat.opacity = isSelf
+          ? 0.72
+          : related
+            ? isEmp
+              ? 0.48
+              : 0.3
+            : 0.05;
 
         const labelEl = labelRefs.current.get(obj.node.id);
         if (labelEl) {

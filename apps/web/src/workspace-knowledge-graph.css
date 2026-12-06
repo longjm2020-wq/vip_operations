@@ -238,10 +238,10 @@
 }
 .workspace-kgraph__legend i {
   width: 17px;
-  border-top: 2px solid var(--app-accent);
+  border-top: 1.5px solid #8fa8da;
 }
 .workspace-kgraph__legend i.grant {
-  border-top: 2px dashed var(--app-chart-2);
+  border-top: 1.5px dashed #82c4d4;
 }
 .workspace-kgraph__grants button {
   background: transparent;
@@ -404,9 +404,9 @@
     background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .kgraph-hud-label--employee {
-  border-color: rgba(75, 226, 238, 0.24);
-  background: rgba(10, 19, 27, 0.78);
-  color: #cef7fa;
+  border-color: rgba(146, 220, 232, 0.2);
+  background: rgba(11, 17, 25, 0.78);
+  color: #d6edf2;
   font-weight: 600;
 }
 .kgraph-hud-label[data-active="true"] {

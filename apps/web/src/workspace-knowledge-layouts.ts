@@ -71,17 +71,17 @@ export interface ComputedKnowledgeGraph3D {
   sphereRadius: number;
 }
 
-/** 与知识库暗色石墨体系 100% 对齐的低饱和度高质感分类色盘。 */
+/** 极简高定单色系冷银蓝阶梯（色相严格锁死在 200°~228° 窄区间，杜绝彩虹撞色与廉价霓虹感）。 */
 export const KNOWLEDGE_TONE_HEX: Record<KnowledgeCategoryTone, string> = {
-  amber: "#e0a76b",
-  indigo: "#8298ff",
-  cyan: "#4dc5d4",
-  violet: "#b48bf5",
-  emerald: "#58c099",
-  slate: "#8ea1bd",
+  amber: "#cbd6ea",   // 视觉与品牌 · 月光冷银
+  indigo: "#8fa8da",  // 视频与导演 · 星际钢蓝
+  cyan: "#7cb5c9",    // 后期与剪辑 · 冰川雾青
+  violet: "#9aa5c4",  // 剧本与内容 · 冷岩灰蓝
+  emerald: "#84a9b8", // 运营与增长 · 寒海灰青
+  slate: "#75849e",   // 业务与规范 · 深铅蓝灰
 };
 
-export const EMPLOYEE_NODE_HEX = "#4be2ee";
+export const EMPLOYEE_NODE_HEX = "#92dce8";
 export const SPHERE_RADIUS_3D = 132;
 
 /** 简单确定性伪随机数（Mulberry32），确保同一组数据每次生成稳定美观的星云布局。 */

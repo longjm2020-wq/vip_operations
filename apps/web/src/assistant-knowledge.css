@@ -281,22 +281,22 @@
   background: var(--k-tone-color, #8ea1bd);
 }
 [data-tone="amber"] {
-  --k-tone-color: #e0a76b;
+  --k-tone-color: #cbd6ea;
 }
 [data-tone="indigo"] {
-  --k-tone-color: #8298ff;
+  --k-tone-color: #8fa8da;
 }
 [data-tone="cyan"] {
-  --k-tone-color: #4dc5d4;
+  --k-tone-color: #7cb5c9;
 }
 [data-tone="violet"] {
-  --k-tone-color: #b48bf5;
+  --k-tone-color: #9aa5c4;
 }
 [data-tone="emerald"] {
-  --k-tone-color: #58c099;
+  --k-tone-color: #84a9b8;
 }
 [data-tone="slate"] {
-  --k-tone-color: #8ea1bd;
+  --k-tone-color: #75849e;
 }
 
 .knowledge-filter-bar {
