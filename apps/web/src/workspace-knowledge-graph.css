@@ -57,73 +57,14 @@
   pointer-events: none;
 }
 .kgraph-sphere-orb {
-  stroke: rgba(124, 174, 255, 0.34);
-  stroke-width: 1;
-}
-.kgraph-sphere-core-glow {
-  animation: kgraph-core-breathe 5.6s ease-in-out infinite;
-}
-@keyframes kgraph-core-breathe {
-  0%,
-  100% {
-    opacity: 0.72;
-  }
-  50% {
-    opacity: 1;
-  }
-}
-.kgraph-sphere-wire {
-  fill: none;
-  vector-effect: non-scaling-stroke;
-}
-.kgraph-sphere-wire.back {
-  stroke: rgba(114, 148, 255, 0.11);
-  stroke-width: 0.65;
-}
-.kgraph-sphere-wire.front {
-  stroke: rgba(124, 166, 255, 0.24);
-  stroke-width: 0.8;
-}
-.kgraph-sphere-wire.equator {
-  stroke: rgba(94, 224, 240, 0.38);
-  stroke-width: 1;
-  stroke-dasharray: 2.5 5.5;
-}
-.kgraph-sphere-orbit {
-  fill: none;
-  stroke: rgba(124, 164, 255, 0.15);
-  stroke-width: 0.75;
-  stroke-dasharray: 1.5 6.5;
-}
-.kgraph-sphere-ring {
-  fill: none;
-  vector-effect: non-scaling-stroke;
-}
-.kgraph-sphere-ring.primary.back {
-  stroke: rgba(102, 214, 245, 0.12);
-  stroke-width: 0.85;
-  stroke-dasharray: 4 6;
-}
-.kgraph-sphere-ring.primary.front {
-  stroke: rgba(110, 226, 255, 0.44);
-  stroke-width: 1.15;
-  stroke-dasharray: 18 5 3 5;
-}
-.kgraph-sphere-ring.secondary.back {
-  stroke: rgba(122, 148, 255, 0.08);
-  stroke-width: 0.7;
-  stroke-dasharray: 2 7;
-}
-.kgraph-sphere-ring.secondary.front {
-  stroke: rgba(138, 166, 255, 0.24);
-  stroke-width: 0.85;
-  stroke-dasharray: 2 7;
+  stroke: rgba(138, 168, 240, 0.24);
+  stroke-width: 0.9;
 }
 .kgraph-stardust.back {
-  fill: #89a8ff;
+  fill: #8aa6e8;
 }
 .kgraph-stardust.front {
-  fill: #bfe9ff;
+  fill: #c6dcff;
 }
 .kgraph-node {
   cursor: pointer;
@@ -140,84 +81,47 @@
 .kgraph-hit {
   fill: transparent;
 }
-.kgraph-node-aura {
-  pointer-events: none;
-  opacity: 0.75;
-  transition: opacity 0.22s ease;
-}
-.kgraph-node.selected .kgraph-node-aura,
-.kgraph-node:hover .kgraph-node-aura,
-.kgraph-node:focus-visible .kgraph-node-aura {
-  opacity: 1;
-}
-.kgraph-orbit-arc {
-  fill: none;
-  stroke: currentColor;
-  stroke-opacity: 0.34;
-  stroke-width: 0.9;
-  stroke-dasharray: 14 7 4 7;
-  transition:
-    stroke-opacity 0.2s ease,
-    stroke-width 0.2s ease;
-}
-.kgraph-node.selected .kgraph-orbit-arc,
-.kgraph-node:hover .kgraph-orbit-arc,
-.kgraph-node:focus-visible .kgraph-orbit-arc {
-  stroke-opacity: 0.85;
-  stroke-width: 1.2;
-}
 .kgraph-pulse-ring {
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.4;
+  stroke-width: 1.2;
   pointer-events: none;
   transform-origin: 0 0;
-  animation: kgraph-node-pulse 1.8s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+  animation: kgraph-node-pulse 1.9s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
 }
 @keyframes kgraph-node-pulse {
   0% {
-    opacity: 0.72;
+    opacity: 0.62;
     transform: scale(0.95);
   }
   100% {
     opacity: 0;
-    transform: scale(1.68);
+    transform: scale(1.62);
   }
 }
 .kgraph-halo {
-  fill: rgba(12, 16, 26, 0.86);
+  fill: rgba(11, 14, 22, 0.84);
   stroke: currentColor;
-  stroke-width: 1.4;
+  stroke-width: 1.35;
   transition:
     stroke-width 0.2s ease,
     fill 0.2s ease,
     filter 0.2s ease;
 }
-.kgraph-emp-frame {
-  fill: none;
-  stroke: currentColor;
-  stroke-opacity: 0.48;
-  stroke-width: 1;
-}
 .kgraph-core {
   fill: currentColor;
-}
-.kgraph-core-spark {
-  fill: #ffffff;
-  opacity: 0.88;
-  pointer-events: none;
 }
 .kgraph-node.selected .kgraph-halo,
 .kgraph-node:focus-visible .kgraph-halo,
 .kgraph-node:hover .kgraph-halo {
-  fill: rgba(18, 25, 42, 0.95);
-  stroke-width: 2.2;
-  filter: drop-shadow(0 0 8px currentColor);
+  fill: rgba(16, 22, 36, 0.94);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 7px currentColor);
 }
 .kgraph-label-bg {
-  fill: rgba(10, 13, 21, 0.78);
-  stroke: rgba(148, 174, 232, 0.2);
-  stroke-width: 0.8;
+  fill: rgba(9, 12, 19, 0.56);
+  stroke: transparent;
+  stroke-width: 0.75;
   transition:
     fill 0.2s ease,
     stroke 0.2s ease;
@@ -225,14 +129,14 @@
 .kgraph-node.selected .kgraph-label-bg,
 .kgraph-node:hover .kgraph-label-bg,
 .kgraph-node:focus-visible .kgraph-label-bg {
-  fill: rgba(14, 20, 34, 0.94);
-  stroke: currentColor;
+  fill: rgba(12, 16, 28, 0.88);
+  stroke: color-mix(in srgb, currentColor 55%, transparent);
 }
 .kgraph-node text {
   font:
     500 12px "Inter", "Noto Sans SC", system-ui,
     sans-serif;
-  fill: rgba(238, 243, 255, 0.94);
+  fill: rgba(238, 243, 255, 0.92);
   letter-spacing: 0.01em;
 }
 .workspace-kgraph--compact .kgraph-node text {
@@ -248,54 +152,44 @@
 .kgraph-edge-glow {
   fill: none;
   stroke: currentColor;
-  stroke-opacity: 0.14;
+  stroke-opacity: 0.22;
   stroke-width: 4.5;
   stroke-linecap: round;
-}
-.kgraph-edge-glow.active {
-  stroke-opacity: 0.34;
-  stroke-width: 6;
 }
 .kgraph-edge {
   fill: none;
   stroke: currentColor;
-  stroke-opacity: 0.72;
-  stroke-width: 1.35;
+  stroke-opacity: 0.65;
+  stroke-width: 1.25;
   stroke-linecap: round;
 }
 .kgraph-edge.active {
-  stroke-opacity: 1;
-  stroke-width: 1.9;
+  stroke-opacity: 0.96;
+  stroke-width: 1.75;
 }
 .kgraph-edge.grant {
-  stroke-dasharray: 5 5;
-  animation: kgraph-edge-flow 1.6s linear infinite;
-}
-.kgraph-edge-pulse-halo {
-  fill: currentColor;
-  opacity: 0.32;
+  stroke-dasharray: 4 5;
+  animation: kgraph-edge-flow 1.8s linear infinite;
 }
 .kgraph-edge-pulse-dot {
-  fill: #ffffff;
-  opacity: 0.95;
+  fill: #eef6ff;
+  opacity: 0.88;
 }
 @keyframes kgraph-edge-flow {
   from {
     stroke-dashoffset: 0;
   }
   to {
-    stroke-dashoffset: -20;
+    stroke-dashoffset: -18;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   .kgraph-edge.grant,
-  .kgraph-sphere-core-glow,
   .kgraph-pulse-ring {
     animation: none;
   }
   .kgraph-node,
   .kgraph-halo,
-  .kgraph-orbit-arc,
   .kgraph-label-bg {
     transition: none;
   }

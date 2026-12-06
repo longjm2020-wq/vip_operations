@@ -15,10 +15,8 @@ import {
 } from "@ant-design/icons";
 import { Button, Empty, Select } from "antd";
 import {
-  buildOrbitalRingPaths,
   buildSphereArcGeometry,
   buildSphereStardustPoints,
-  buildSphereWireframePaths,
   fibonacciSpherePoint,
   projectSpherePoint,
   rotateSpherePoint,
@@ -441,37 +439,9 @@ export function WorkspaceKnowledgeGraph({
     return map;
   }, [graph.vertices, angles.yaw, angles.pitch, baseRadius]);
 
-  const wireframe = useMemo(
-    () => buildSphereWireframePaths(angles.yaw, angles.pitch, baseRadius),
-    [angles.yaw, angles.pitch, baseRadius],
-  );
-
-  // 两道倾斜外环星轨（区分前后半球遮挡），赋予知识星球深空天体纵深感
-  const orbitalRings = useMemo(() => {
-    const primary = buildOrbitalRingPaths(
-      angles.yaw,
-      angles.pitch,
-      baseRadius,
-      compact ? 1.13 : 1.15,
-      0.38,
-      -0.24,
-    );
-    const secondary = compact
-      ? { front: [], back: [] }
-      : buildOrbitalRingPaths(
-          angles.yaw * 0.85,
-          angles.pitch,
-          baseRadius,
-          1.22,
-          -0.46,
-          0.32,
-        );
-    return { primary, secondary };
-  }, [angles.yaw, angles.pitch, baseRadius, compact]);
-
-  // 球面微尘星云点阵（随球体 3D 同步自转并按前后景深分层）
+  // 极稀疏微点阵列（替代繁杂经纬线与多重星环），安静暗示球体 3D 体积与自转
   const stardustBase = useMemo(
-    () => buildSphereStardustPoints(compact ? 28 : 88),
+    () => buildSphereStardustPoints(compact ? 18 : 48),
     [compact],
   );
   const stardust = useMemo(() => {
@@ -485,9 +455,9 @@ export function WorkspaceKnowledgeGraph({
       const item = {
         px: Number(proj.px.toFixed(1)),
         py: Number(proj.py.toFixed(1)),
-        r: Number(((idx % 5 === 0 ? 1.45 : 0.9) * proj.scale).toFixed(2)),
+        r: Number(((idx % 6 === 0 ? 1.15 : 0.78) * proj.scale).toFixed(2)),
         opacity: Number(
-          (proj.z >= 0 ? 0.16 + proj.depth * 0.44 : 0.06 + proj.depth * 0.14).toFixed(3),
+          (proj.z >= 0 ? 0.1 + proj.depth * 0.24 : 0.03 + proj.depth * 0.08).toFixed(3),
         ),
       };
       if (proj.z >= 0) front.push(item);
@@ -632,135 +602,59 @@ export function WorkspaceKnowledgeGraph({
               viewBox="0 0 8 8"
               refX="7"
               refY="4"
-              markerWidth="6"
-              markerHeight="6"
+              markerWidth="5.5"
+              markerHeight="5.5"
               orient="auto"
             >
               <path d="M0 0 L8 4 L0 8z" fill="currentColor" />
             </marker>
-            <filter
-              id={clipId + "-soft-glow"}
-              x="-50%"
-              y="-50%"
-              width="200%"
-              height="200%"
-            >
-              <feGaussianBlur stdDeviation="3.2" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
-            {/* 球体外围深空大气散射光晕 */}
-            <radialGradient
-              id={clipId + "-sphere-atmosphere"}
-              cx="50%"
-              cy="50%"
-              r="50%"
-            >
-              <stop offset="68%" stopColor="#4f74ff" stopOpacity="0" />
-              <stop offset="84%" stopColor="#4f74ff" stopOpacity="0.12" />
-              <stop offset="93%" stopColor="#38d9e8" stopOpacity="0.06" />
-              <stop offset="100%" stopColor="#38d9e8" stopOpacity="0" />
-            </radialGradient>
-            {/* 玻璃星体暗空深度本体 */}
+            {/* 纯净暗色玻璃球体基底 */}
             <radialGradient
               id={clipId + "-sphere-bg"}
               cx="34%"
               cy="28%"
               r="72%"
             >
-              <stop offset="0%" stopColor="#6c8cff" stopOpacity="0.13" />
-              <stop offset="32%" stopColor="#1b2642" stopOpacity="0.22" />
-              <stop offset="72%" stopColor="#0d1324" stopOpacity="0.34" />
-              <stop offset="94%" stopColor="#4f74ff" stopOpacity="0.16" />
-              <stop offset="100%" stopColor="#64d2ff" stopOpacity="0.24" />
+              <stop offset="0%" stopColor="#8ba6ff" stopOpacity="0.065" />
+              <stop offset="48%" stopColor="#121828" stopOpacity="0.16" />
+              <stop offset="88%" stopColor="#0c1120" stopOpacity="0.24" />
+              <stop offset="100%" stopColor="#6c8cff" stopOpacity="0.14" />
             </radialGradient>
-            {/* 球心若隐若现的量子星核微光 */}
-            <radialGradient
-              id={clipId + "-sphere-core"}
-              cx="50%"
-              cy="50%"
-              r="50%"
-            >
-              <stop offset="0%" stopColor="#64d2ff" stopOpacity="0.16" />
-              <stop offset="36%" stopColor="#5b7cfa" stopOpacity="0.07" />
-              <stop offset="100%" stopColor="#5b7cfa" stopOpacity="0" />
-            </radialGradient>
-            {/* 菲涅耳冷蓝青球缘轮廓辉光 */}
+            {/* 克制的菲涅耳球缘微光 */}
             <radialGradient
               id={clipId + "-sphere-rim"}
               cx="50%"
               cy="50%"
               r="50%"
             >
-              <stop offset="76%" stopColor="#5b7cfa" stopOpacity="0" />
-              <stop offset="91%" stopColor="#5b7cfa" stopOpacity="0.09" />
-              <stop offset="97%" stopColor="#64d2ff" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="#a5d8ff" stopOpacity="0.34" />
+              <stop offset="84%" stopColor="#6c8cff" stopOpacity="0" />
+              <stop offset="95%" stopColor="#6c8cff" stopOpacity="0.07" />
+              <stop offset="100%" stopColor="#9ec5ff" stopOpacity="0.18" />
             </radialGradient>
-            {/* 左上穹顶柔滑丝绸反射高光 */}
+            {/* 极克制的左上柔滑反射高光 */}
             <radialGradient
               id={clipId + "-sphere-sheen"}
               cx="28%"
               cy="22%"
-              r="40%"
+              r="36%"
             >
-              <stop offset="0%" stopColor="#dbe8ff" stopOpacity="0.18" />
-              <stop offset="45%" stopColor="#8cb4ff" stopOpacity="0.045" />
+              <stop offset="0%" stopColor="#e6f0ff" stopOpacity="0.11" />
+              <stop offset="50%" stopColor="#9ab8ff" stopOpacity="0.025" />
               <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-            </radialGradient>
-            {/* 节点星核内发光渐变 */}
-            <radialGradient id={clipId + "-node-note-glow"} cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#9db4ff" stopOpacity="0.48" />
-              <stop offset="55%" stopColor="#5b7cfa" stopOpacity="0.16" />
-              <stop offset="100%" stopColor="#5b7cfa" stopOpacity="0" />
-            </radialGradient>
-            <radialGradient id={clipId + "-node-emp-glow"} cx="50%" cy="50%" r="50%">
-              <stop offset="0%" stopColor="#7ce8f5" stopOpacity="0.52" />
-              <stop offset="55%" stopColor="#38c9d8" stopOpacity="0.18" />
-              <stop offset="100%" stopColor="#38c9d8" stopOpacity="0" />
             </radialGradient>
           </defs>
           <g
             transform={`translate(${size.width / 2} ${size.height / 2}) scale(${viewZoom})`}
           >
-            {/* Layer 1: 外层倾斜星轨环（后半段，位于球体背后） */}
+            {/* 极简暗色玻璃球体 + 稀疏球面微点（无繁杂经纬网格与多层外环） */}
             <g className="kgraph-sphere-shell" aria-hidden="true">
-              {orbitalRings.secondary.back.map((d, idx) => (
-                <path
-                  key={`orb2-b-${idx}`}
-                  className="kgraph-sphere-ring secondary back"
-                  d={d}
-                />
-              ))}
-              {orbitalRings.primary.back.map((d, idx) => (
-                <path
-                  key={`orb1-b-${idx}`}
-                  className="kgraph-sphere-ring primary back"
-                  d={d}
-                />
-              ))}
-
-              {/* Layer 2: 大气辉光 + 全息深空玻璃球体 + 量子微光核心 */}
-              <circle
-                r={baseRadius * 1.18}
-                fill={`url(#${clipId}-sphere-atmosphere)`}
-              />
               <circle
                 className="kgraph-sphere-orb"
                 r={baseRadius}
                 fill={`url(#${clipId}-sphere-bg)`}
               />
-              <circle
-                className="kgraph-sphere-core-glow"
-                r={baseRadius * 0.54}
-                fill={`url(#${clipId}-sphere-core)`}
-              />
               <circle r={baseRadius} fill={`url(#${clipId}-sphere-rim)`} />
               <circle r={baseRadius} fill={`url(#${clipId}-sphere-sheen)`} />
-
-              {/* Layer 3: 后半球星尘与经纬网格 */}
               {stardust.back.map((dot, idx) => (
                 <circle
                   key={`sd-b-${idx}`}
@@ -771,24 +665,6 @@ export function WorkspaceKnowledgeGraph({
                   opacity={dot.opacity}
                 />
               ))}
-              {wireframe.back.map((d, idx) => (
-                <path key={`b-${idx}`} className="kgraph-sphere-wire back" d={d} />
-              ))}
-
-              {/* Layer 4: 前半球经纬网格、赤道刻线与微尘星辉 */}
-              {wireframe.front.map((d, idx) => (
-                <path
-                  key={`f-${idx}`}
-                  className="kgraph-sphere-wire front"
-                  d={d}
-                />
-              ))}
-              {wireframe.equator && (
-                <path
-                  className="kgraph-sphere-wire equator"
-                  d={wireframe.equator}
-                />
-              )}
               {stardust.front.map((dot, idx) => (
                 <circle
                   key={`sd-f-${idx}`}
@@ -799,29 +675,9 @@ export function WorkspaceKnowledgeGraph({
                   opacity={dot.opacity}
                 />
               ))}
-              <circle
-                className="kgraph-sphere-orbit"
-                r={baseRadius * 1.07}
-              />
-
-              {/* Layer 5: 外层倾斜星轨环（前半段，从球体正前方环抱掠过） */}
-              {orbitalRings.primary.front.map((d, idx) => (
-                <path
-                  key={`orb1-f-${idx}`}
-                  className="kgraph-sphere-ring primary front"
-                  d={d}
-                />
-              ))}
-              {orbitalRings.secondary.front.map((d, idx) => (
-                <path
-                  key={`orb2-f-${idx}`}
-                  className="kgraph-sphere-ring secondary front"
-                  d={d}
-                />
-              ))}
             </g>
 
-            {/* Layer 6: 贴合球面微微拱起的三维大圆弧线连线 + 能量流光脉冲微粒 */}
+            {/* 贴合球面的三维大圆弧线连线 + 细微流光星点 */}
             {sortedEdges.map(({ from, to, grant, arcPath, zMid, pulse }) => {
               const active = focus?.id === from.id || focus?.id === to.id;
               const depthFactor = Math.max(
@@ -831,8 +687,8 @@ export function WorkspaceKnowledgeGraph({
               const edgeOpacity = active
                 ? 1
                 : focus
-                  ? 0.2 * depthFactor
-                  : depthFactor * 0.92;
+                  ? 0.18 * depthFactor
+                  : depthFactor * 0.85;
 
               return (
                 <g
@@ -844,14 +700,12 @@ export function WorkspaceKnowledgeGraph({
                   }
                   opacity={Number(edgeOpacity.toFixed(3))}
                 >
-                  <path
-                    className={
-                      "kgraph-edge-glow" +
-                      (grant ? " grant" : "") +
-                      (active ? " active" : "")
-                    }
-                    d={arcPath}
-                  />
+                  {active && (
+                    <path
+                      className={"kgraph-edge-glow" + (grant ? " grant" : "")}
+                      d={arcPath}
+                    />
+                  )}
                   <path
                     className={
                       "kgraph-edge" +
@@ -862,25 +716,18 @@ export function WorkspaceKnowledgeGraph({
                     markerEnd={grant ? undefined : `url(#${clipId}-arrow)`}
                   />
                   {pulse && (
-                    <g
-                      className="kgraph-edge-pulse"
-                      transform={`translate(${pulse.px.toFixed(1)} ${pulse.py.toFixed(1)})`}
-                    >
-                      <circle
-                        className="kgraph-edge-pulse-halo"
-                        r={Number(((active ? 5.6 : 4) * pulse.scale).toFixed(2))}
-                      />
-                      <circle
-                        className="kgraph-edge-pulse-dot"
-                        r={Number(((active ? 2.3 : 1.7) * pulse.scale).toFixed(2))}
-                      />
-                    </g>
+                    <circle
+                      className="kgraph-edge-pulse-dot"
+                      cx={Number(pulse.px.toFixed(1))}
+                      cy={Number(pulse.py.toFixed(1))}
+                      r={Number(((active ? 2.2 : 1.55) * pulse.scale).toFixed(2))}
+                    />
                   )}
                 </g>
               );
             })}
 
-            {/* Layer 7: 发光星核节点按深度 z 从后向前绘制，附 HUD 毛玻璃标签胶囊 */}
+            {/* 节点按深度 z 从后向前绘制，精炼克制、主次分明 */}
             {sortedNodes.map((proj) => {
               const v = proj.vertex;
               const isSelected = selected?.id === v.id;
@@ -894,19 +741,15 @@ export function WorkspaceKnowledgeGraph({
                   ? short.slice(0, labelLimit - 1).join("") + "…"
                   : v.label;
               const pillWidth = estimateLabelWidth(displayLabel, compact);
-              const pillHeight = compact ? 18 : 22;
-              const labelY = compact ? 23 : 33;
+              const pillHeight = compact ? 18 : 21;
+              const labelY = compact ? 22 : 31;
               const depthOpacity = 0.42 + 0.58 * proj.depth;
               const nodeOpacity = isActive
                 ? 1
                 : related
                   ? depthOpacity
-                  : depthOpacity * 0.36;
-              const outerR = compact ? 10 : v.kind === "note" ? 16 : 17.5;
-              const glowFill =
-                v.kind === "note"
-                  ? `url(#${clipId}-node-note-glow)`
-                  : `url(#${clipId}-node-emp-glow)`;
+                  : depthOpacity * 0.34;
+              const outerR = compact ? 9 : v.kind === "note" ? 13.5 : 14.5;
 
               return (
                 <g
@@ -943,64 +786,25 @@ export function WorkspaceKnowledgeGraph({
                   onClick={() => choose(v)}
                 >
                   <title>{v.label}</title>
-                  <circle className="kgraph-hit" r={compact ? 19 : 26} />
-                  {/* 节点柔和星辉底晕 */}
-                  <circle
-                    className="kgraph-node-aura"
-                    r={compact ? 15 : 26}
-                    fill={glowFill}
-                  />
-                  {/* 悬停/选中脉冲扩散雷达环 */}
+                  <circle className="kgraph-hit" r={compact ? 18 : 24} />
                   {isActive && !compact && (
-                    <circle className="kgraph-pulse-ring" r={outerR + 4} />
+                    <circle className="kgraph-pulse-ring" r={outerR + 3} />
                   )}
-                  {/* 外圈精密能量轨环 */}
-                  <circle
-                    className="kgraph-orbit-arc"
-                    r={outerR + (compact ? 2.5 : 4)}
-                  />
                   <circle className="kgraph-halo" r={outerR} />
                   {v.kind === "note" ? (
-                    <>
-                      <circle
-                        className="kgraph-core"
-                        r={compact ? 4 : 6.4}
-                        filter={
-                          isActive ? `url(#${clipId}-soft-glow)` : undefined
-                        }
-                      />
-                      <circle
-                        className="kgraph-core-spark"
-                        r={compact ? 1.5 : 2.3}
-                      />
-                    </>
+                    <circle className="kgraph-core" r={compact ? 3.8 : 5.5} />
                   ) : (
-                    <>
-                      <path
-                        className="kgraph-emp-frame"
-                        transform={compact ? "scale(.62)" : undefined}
-                        d="M0 -11.5 11.5 0 0 11.5 -11.5 0Z"
-                      />
-                      <path
-                        className="kgraph-core"
-                        transform={compact ? "scale(.58)" : undefined}
-                        filter={
-                          isActive ? `url(#${clipId}-soft-glow)` : undefined
-                        }
-                        d="M0 -7.5 7.5 0 0 7.5 -7.5 0Z"
-                      />
-                      <circle
-                        className="kgraph-core-spark"
-                        r={compact ? 1.3 : 2}
-                      />
-                    </>
+                    <path
+                      className="kgraph-core"
+                      transform={compact ? "scale(.6)" : undefined}
+                      d="M0 -7.2 7.2 0 0 7.2 -7.2 0Z"
+                    />
                   )}
-                  {/* HUD 暗黑毛玻璃微胶囊标签背板 */}
                   <g className="kgraph-label-group">
                     <rect
                       className="kgraph-label-bg"
                       x={-pillWidth / 2}
-                      y={labelY - pillHeight + (compact ? 4 : 5.5)}
+                      y={labelY - pillHeight + (compact ? 4 : 5)}
                       width={pillWidth}
                       height={pillHeight}
                       rx={pillHeight / 2}
