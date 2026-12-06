@@ -94,7 +94,14 @@ export type AssistantHubState = {
     setToolsOpen: (open: boolean) => void;
     selectTool: (tool: AssistantToolSection) => void;
     openEmployee: (id?: string) => void;
-    openKnowledge: (destination?: "new" | { id: string }) => void;
+    openKnowledge: (
+      destination?:
+        | "new"
+        | { id: string }
+        | {
+            section: "characters" | "voices" | "garments" | "props" | "scenes";
+          },
+    ) => void;
     /** 由右侧 AI 员工/任务执行群桥接，将目标、补充资料上下文或产物附件注入中栏单一主输入框并聚焦展开。 */
     stageEmployeeInput?: (payload: {
       mode: "auto" | "employee" | "employees" | "group-reply";

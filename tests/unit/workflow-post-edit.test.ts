@@ -169,6 +169,7 @@ describe("AI 代码自动化智能剪辑与 AE 后期引擎", () => {
       voiceProvider: "bailian",
       voiceModel: "cosyvoice-v3.5-flash",
       authorized: true,
+      employeeIds: [],
       createdAt: "2026-11-28T00:00:00.000Z",
       updatedAt: "2026-11-28T00:00:00.000Z",
     };

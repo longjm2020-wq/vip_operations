@@ -50,12 +50,14 @@ import {
   listBailianCommerceVoices,
   previewBailianCommerceVoice,
   readBailianCommerceVoice,
+  updateBailianCommerceVoiceGrants,
 } from "./bailian-commerce-voice.js";
 import {
   handleCommerceTalkWorkflow,
   type WorkflowAssetTransfer,
 } from "./commerce-talk-workflow.js";
 import { handleDigitalHumanCharacters } from "./digital-human-characters.js";
+import { handleCreativeAssets } from "./creative-assets.js";
 
 const prefix = "/api/v1/aigc/commerce-video";
 const photoId = z.string().min(1).max(100);
@@ -294,6 +296,12 @@ export async function handleCommerceVideo(
   if (suffix === "/characters" || suffix.startsWith("/characters/")) {
     return handleDigitalHumanCharacters(studio, actor, suffix, req, res, readBody);
   }
+  if (
+    suffix === "/creative-assets" ||
+    suffix.startsWith("/creative-assets/")
+  ) {
+    return handleCreativeAssets(studio, actor, suffix, req, res, readBody);
+  }
   if (suffix === "/options" && req.method === "GET") {
     const options = await commercePresenterOptions(studio, actor);
     const scriptReady = Boolean(studio.config.runwareApiKey) || (await hasAnyReadyChatChannel());
@@ -321,10 +329,10 @@ export async function handleCommerceVideo(
       return res.json({ voices: await listBailianCommerceVoices(actor) });
     if (suffix === "/voices" && req.method === "POST")
       return res.status(201).json(await createBailianCommerceVoice(c, req));
-    const match = /^\/voices\/([a-f0-9-]{36})(\/preview)?$/i.exec(suffix);
+    const match = /^\/voices\/([a-f0-9-]{36})(\/preview|\/grants)?$/i.exec(suffix);
     if (match) {
-      const [, voiceId, preview] = match;
-      if (preview && req.method === "POST") {
+      const [, voiceId, sub] = match;
+      if (sub === "/preview" && req.method === "POST") {
         const audio = await previewBailianCommerceVoice(
           c,
           voiceId,
@@ -332,9 +340,18 @@ export async function handleCommerceVideo(
         );
         return res.type("audio/mpeg").send(audio);
       }
-      if (!preview && req.method === "GET")
+      if (sub === "/grants" && req.method === "PATCH") {
+        return res.json(
+          await updateBailianCommerceVoiceGrants(
+            actor,
+            voiceId,
+            await readBody(),
+          ),
+        );
+      }
+      if (!sub && req.method === "GET")
         return res.json(await readBailianCommerceVoice(c, voiceId));
-      if (!preview && req.method === "DELETE")
+      if (!sub && req.method === "DELETE")
         return res.json(await deleteBailianCommerceVoice(c, voiceId));
     }
     fail("NOT_FOUND", "找不到该口播音色接口", 404);

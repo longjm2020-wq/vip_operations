@@ -405,7 +405,9 @@ export default function WorkspaceKnowledgeWebGL({
         label:
           n.kind === "employee"
             ? `员工 · ${n.label}`
-            : `笔记 · [${n.category}] ${n.label}`,
+            : n.id.startsWith("asset:")
+              ? n.label
+              : `笔记 · [${n.category}] ${n.label}`,
       })),
     [graph.nodes],
   );
@@ -1490,7 +1492,7 @@ export default function WorkspaceKnowledgeWebGL({
                         prev === c.category ? undefined : c.category,
                       )
                     }
-                    title={`高亮「${c.category}」分类 (${c.count} 篇)`}
+                    title={`高亮「${c.category}」(${c.count} 项)`}
                   >
                     <span
                       className="workspace-kgraph__cat-dot"

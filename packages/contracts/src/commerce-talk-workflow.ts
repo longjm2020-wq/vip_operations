@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { maxEmployees } from "./assistant-employees.js";
 
 /** 服装口播工作流运行模式：全自动 / 人工介入修改 */
 export const workflowRunModes = ["auto", "assisted"] as const;
@@ -83,6 +84,7 @@ export const digitalHumanCharacterSchema = z
     voiceProvider: z.string().trim().max(40).default(""),
     voiceModel: z.string().trim().max(80).default(""),
     authorized: z.boolean().default(false),
+    employeeIds: z.array(z.string().uuid()).max(maxEmployees).default([]),
     createdAt: z.string(),
     updatedAt: z.string(),
   })
@@ -99,11 +101,43 @@ export const upsertDigitalHumanCharacterSchema = z
     voiceProvider: z.string().trim().max(40).default(""),
     voiceModel: z.string().trim().max(80).default(""),
     authorized: z.boolean().default(true),
+    employeeIds: z.array(z.string().uuid()).max(maxEmployees).optional(),
   })
   .strict();
 export type UpsertDigitalHumanCharacterInput = z.infer<
   typeof upsertDigitalHumanCharacterSchema
 >;
+
+/** 账号级可复用创作素材库类型（服饰 / 道具 / 场景，可像知识库一样授权给 AI 员工引用） */
+export const creativeAssetKinds = ["garment", "prop", "scene"] as const;
+export type CreativeAssetKind = (typeof creativeAssetKinds)[number];
+
+export const creativeAssetSchema = z
+  .object({
+    id: z.string().uuid(),
+    kind: z.enum(creativeAssetKinds),
+    name: z.string().trim().min(1).max(80),
+    description: z.string().trim().max(600).default(""),
+    tags: z.array(z.string().trim().min(1).max(24)).max(8).default([]),
+    imageAssetId: z.string().uuid().optional(),
+    imageUrl: z.string().max(500).optional(),
+    employeeIds: z.array(z.string().uuid()).max(maxEmployees).default([]),
+    createdAt: z.string(),
+    updatedAt: z.string(),
+  })
+  .strict();
+export type CreativeAsset = z.infer<typeof creativeAssetSchema>;
+
+export const upsertCreativeAssetSchema = z
+  .object({
+    kind: z.enum(creativeAssetKinds),
+    name: z.string().trim().min(1).max(80),
+    description: z.string().trim().max(600).default(""),
+    tags: z.array(z.string().trim().min(1).max(24)).max(8).default([]),
+    employeeIds: z.array(z.string().uuid()).max(maxEmployees).optional(),
+  })
+  .strict();
+export type UpsertCreativeAssetInput = z.infer<typeof upsertCreativeAssetSchema>;
 
 /** 镜头转场预设（对应 FFmpeg xfade 与 AE 转场关键帧） */
 export const workflowTransitions = [

@@ -26,6 +26,7 @@ export type BailianCommerceVoice = {
   note?: string;
   providerCode?: string;
   providerRequestId?: string;
+  employeeIds?: string[];
 };
 
 const bailianDiagnosticCodes = new Set([

@@ -9,18 +9,25 @@ import {
   Select,
   Space,
   Tag,
+  Tooltip,
 } from "antd";
 import {
   AudioOutlined,
   DeleteOutlined,
   EditOutlined,
   PlusOutlined,
+  TeamOutlined,
   UploadOutlined,
   UserOutlined,
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { BailianCommerceVoiceCatalog } from "../../../../../packages/contracts/src/bailian-commerce-voice";
 import type { DigitalHumanCharacter } from "../../../../../packages/contracts/src/commerce-talk-workflow";
+import {
+  employeeKindLabels,
+  type Employee,
+} from "../../../../../packages/contracts/src/assistant-employees";
+import { useEmployeeDirectory } from "../../assistant-employees";
 import { studioApi } from "../api";
 import {
   CommerceBailianVoice,
@@ -86,6 +93,14 @@ export function CharacterLibraryPanel({
     queryFn: ({ signal }) =>
       studioApi(optionsPath, "GET", undefined, { signal }),
   });
+
+  const employeeDir = useEmployeeDirectory(enabled, false);
+  const activeEmployees = (employeeDir.data?.employees || []).filter(
+    (emp) => !emp.archived,
+  );
+  const employeeNameMap = new Map(
+    activeEmployees.map((emp) => [emp.id, emp.name]),
+  );
 
   const characters = listQuery.data?.characters || [];
 
@@ -207,6 +222,40 @@ export function CharacterLibraryPanel({
                     <AudioOutlined /> {ch.voiceName || "未绑定音色"}
                   </span>
                   {ch.persona && <span className="wf-char-persona">{ch.persona}</span>}
+                  {(() => {
+                    const grantedIds = (ch.employeeIds || []).filter((id) =>
+                      employeeNameMap.has(id),
+                    );
+                    const grantedNames = grantedIds
+                      .map((id) => employeeNameMap.get(id))
+                      .filter(Boolean)
+                      .join("、");
+                    return (
+                      <div className="wf-grant-row">
+                        <Tooltip
+                          title={
+                            grantedIds.length
+                              ? `已授权 AI 员工（生图/生视频可引用）：${grantedNames}`
+                              : "暂未授权任何 AI 员工，点击配置"
+                          }
+                        >
+                          <button
+                            type="button"
+                            className={`wf-grant-pill${grantedIds.length ? " is-granted" : ""}`}
+                            disabled={disabled}
+                            onClick={() => setEditing(ch)}
+                          >
+                            <TeamOutlined />
+                            <span>
+                              {grantedIds.length
+                                ? `${grantedIds.length} 位 AI 员工可引用`
+                                : "授权 AI 员工引用"}
+                            </span>
+                          </button>
+                        </Tooltip>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             );
@@ -222,6 +271,7 @@ export function CharacterLibraryPanel({
           initial={editing === "new" ? null : editing}
           voices={optionsQuery.data?.voices || []}
           bailian={optionsQuery.data?.bailian}
+          employees={activeEmployees}
           onClose={() => setEditing(null)}
           onSaved={(saved) => {
             void client.invalidateQueries({
@@ -246,6 +296,7 @@ function CharacterEditorModal({
   initial,
   voices,
   bailian,
+  employees,
   onClose,
   onSaved,
 }: {
@@ -253,6 +304,7 @@ function CharacterEditorModal({
   initial: DigitalHumanCharacter | null;
   voices: VoiceOption[];
   bailian?: BailianCommerceVoiceCatalog;
+  employees: readonly Employee[];
   onClose: () => void;
   onSaved: (character: DigitalHumanCharacter) => void;
 }) {
@@ -265,6 +317,9 @@ function CharacterEditorModal({
   const [voiceProvider, setVoiceProvider] = useState(initial?.voiceProvider || "");
   const [voiceModel, setVoiceModel] = useState(initial?.voiceModel || "");
   const [authorized, setAuthorized] = useState(initial?.authorized ?? true);
+  const [employeeIds, setEmployeeIds] = useState<string[]>(
+    initial?.employeeIds || [],
+  );
   const [pendingFiles, setPendingFiles] = useState<Partial<Record<ViewSlot, File>>>({});
   const [previewUrls, setPreviewUrls] = useState<Partial<Record<ViewSlot, string>>>({
     face: initial?.faceUrl,
@@ -308,6 +363,7 @@ function CharacterEditorModal({
         voiceProvider,
         voiceModel,
         authorized,
+        employeeIds,
       };
       const res: { character: DigitalHumanCharacter } = initial
         ? await studioApi(
@@ -484,6 +540,69 @@ function CharacterEditorModal({
               />
             </div>
           )}
+        </div>
+
+        <div className="wf-grant-box">
+          <div className="wf-grant-box-head">
+            <span className="wf-char-modal-subtitle" style={{ marginBottom: 0 }}>
+              <TeamOutlined /> 可引用此角色的 AI 员工
+            </span>
+            {employees.length > 0 && (
+              <Space size={4}>
+                <Button
+                  size="small"
+                  type="link"
+                  style={{ padding: "0 4px", height: "auto", fontSize: 11 }}
+                  disabled={saving}
+                  onClick={() => {
+                    const mediaIds = employees
+                      .filter((emp) =>
+                        ["image", "video", "writing", "review"].includes(emp.kind),
+                      )
+                      .map((emp) => emp.id);
+                    setEmployeeIds(
+                      mediaIds.length ? mediaIds : employees.map((emp) => emp.id),
+                    );
+                  }}
+                >
+                  生图/视频常用
+                </Button>
+                <Button
+                  size="small"
+                  type="link"
+                  style={{ padding: "0 4px", height: "auto", fontSize: 11 }}
+                  disabled={saving}
+                  onClick={() =>
+                    setEmployeeIds(
+                      employeeIds.length === employees.length
+                        ? []
+                        : employees.map((emp) => emp.id),
+                    )
+                  }
+                >
+                  {employeeIds.length === employees.length ? "清空" : "全选"}
+                </Button>
+              </Space>
+            )}
+          </div>
+          <Select
+            mode="multiple"
+            allowClear
+            style={{ width: "100%" }}
+            aria-label="可引用此角色的 AI 员工"
+            placeholder="选择可引用此角色视图、人设与音色的 AI 员工（同知识库授权）"
+            value={employeeIds}
+            disabled={saving}
+            optionFilterProp="label"
+            options={employees.map((emp) => ({
+              value: emp.id,
+              label: `${emp.name} · ${employeeKindLabels[emp.kind] || emp.kind}`,
+            }))}
+            onChange={(vals) => setEmployeeIds(vals)}
+          />
+          <div className="wf-grant-hint">
+            授权后，对应 AI 员工在生图、生视频或写脚本时会自动调用此角色的面部/三视图参考图与人设信息。
+          </div>
         </div>
 
         <Checkbox

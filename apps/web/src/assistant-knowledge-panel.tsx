@@ -51,13 +51,19 @@ import { copyTextToClipboard } from "./copyable-code";
 import { useUser } from "./shared";
 import { SkillMarkdownView } from "./skill-markdown-view";
 import { WorkspaceKnowledgeGraph } from "./workspace-knowledge-graph";
+import {
+  WorkspaceCreativeHub,
+  creativeHubSections,
+  useWorkspaceCreativeAssets,
+  type CreativeHubSection,
+} from "./workspace-creative-hub";
 import "./assistant-knowledge.css";
 
 const root = "/my-workspace/assistant/knowledge";
 type Selection = { id: string; version?: number };
 export type KnowledgeTarget = {
   key: string;
-  destination?: Selection | "new";
+  destination?: Selection | "new" | { section: CreativeHubSection };
 };
 type Draft = Pick<
   KnowledgeNote,
@@ -615,7 +621,16 @@ export function AssistantKnowledgePanel({
   const { message } = App.useApp();
   const destination = target?.destination;
   const [selection, select] = useState<Selection | undefined>(
-    typeof destination === "object" ? destination : undefined,
+    typeof destination === "object" && "id" in destination
+      ? destination
+      : undefined,
+  );
+  const [assetSection, setAssetSection] = useState<
+    CreativeHubSection | undefined
+  >(
+    typeof destination === "object" && "section" in destination
+      ? destination.section
+      : undefined,
   );
   const [view, setView] = useState<"graph" | "list">("graph");
   const [search, setSearch] = useState("");
@@ -638,40 +653,59 @@ export function AssistantKnowledgePanel({
     if (!target || handledTargetKey.current === target.key) return;
     handledTargetKey.current = target.key;
     if (target.destination === "new") {
+      setAssetSection(undefined);
       select(undefined);
       return;
     }
     setDraft(undefined);
+    if (typeof target.destination === "object" && "section" in target.destination) {
+      select(undefined);
+      setAssetSection(target.destination.section);
+      return;
+    }
+    setAssetSection(undefined);
     select(
-      typeof target.destination === "object" ? target.destination : undefined,
+      typeof target.destination === "object" && "id" in target.destination
+        ? target.destination
+        : undefined,
     );
   }, [target]);
   useEffect(() => {
     if (target?.destination === "new" && employees.data && !employees.error) {
+      setAssetSection(undefined);
       select(undefined);
       setDraft(blankDraft());
       consumeCreate(target.key);
     }
   }, [target, consumeCreate, employees.data, employees.error]);
-  // 实时同步当前展示项至左侧侧栏，确保图谱点击、返回全景、保存/删除后高亮一致。
+  // 实时同步当前展示项至左侧侧栏，确保图谱点击、返回全景、资产库切换、保存/删除后高亮一致。
   useEffect(() => {
     if (!onActiveItemChange) return;
     if (draft) {
       onActiveItemChange(draft.version ? draft.id : "new");
+    } else if (assetSection) {
+      onActiveItemChange(`asset:${assetSection}`);
     } else if (selection?.id) {
       onActiveItemChange(selection.id);
     } else {
       onActiveItemChange("overview");
     }
-  }, [draft, selection?.id, onActiveItemChange]);
+  }, [draft, assetSection, selection?.id, onActiveItemChange]);
   const staff = employees.data?.employees || [];
   const activeStaff = useMemo(
     () => employees.data?.employees.filter((e) => !e.archived) || [],
     [employees.data],
   );
   const scope = ["assistant-knowledge", user.id];
-  const query = view === "list" && !selection ? term : "";
-  const directory = useKnowledgeDirectory(user.id, query, !selection);
+  const query = view === "list" && !selection && !assetSection ? term : "";
+  const directory = useKnowledgeDirectory(
+    user.id,
+    query,
+    !selection && !assetSection,
+  );
+  const creativeHub = useWorkspaceCreativeAssets(
+    Boolean(embeddedInEmployees && !selection && !assetSection),
+  );
   const note = useQuery({
     queryKey: [...scope, "note", selection?.id],
     enabled: !!selection,
@@ -773,19 +807,127 @@ export function AssistantKnowledgePanel({
         visibleIds.has(sourceId) && visibleIds.has(targetId),
     );
   }, [allLinks, notes]);
+  const graphCreativeNodes = useMemo(() => {
+    if (!embeddedInEmployees || !creativeHub.ready) return [];
+    const items: Array<{
+      id: string;
+      title: string;
+      employeeIds: string[];
+      category: string;
+      tags: string[];
+    }> = [];
+    for (const ch of creativeHub.characters) {
+      items.push({
+        id: `asset:characters:${ch.id}`,
+        title: `形象 · ${ch.name}`,
+        employeeIds: ch.employeeIds || [],
+        category: "数字人形象",
+        tags: ["形象库"],
+      });
+    }
+    for (const v of creativeHub.voices) {
+      items.push({
+        id: `asset:voices:${v.id}`,
+        title: `音色 · ${v.name}`,
+        employeeIds: v.employeeIds || [],
+        category: "数字人音频",
+        tags: ["音频库"],
+      });
+    }
+    for (const g of creativeHub.garments) {
+      items.push({
+        id: `asset:garments:${g.id}`,
+        title: `服饰 · ${g.name}`,
+        employeeIds: g.employeeIds || [],
+        category: "服饰库",
+        tags: g.tags || [],
+      });
+    }
+    for (const p of creativeHub.props) {
+      items.push({
+        id: `asset:props:${p.id}`,
+        title: `道具 · ${p.name}`,
+        employeeIds: p.employeeIds || [],
+        category: "道具库",
+        tags: p.tags || [],
+      });
+    }
+    for (const s of creativeHub.scenes) {
+      items.push({
+        id: `asset:scenes:${s.id}`,
+        title: `场景 · ${s.name}`,
+        employeeIds: s.employeeIds || [],
+        category: "场景库",
+        tags: s.tags || [],
+      });
+    }
+    return items;
+  }, [
+    embeddedInEmployees,
+    creativeHub.ready,
+    creativeHub.characters,
+    creativeHub.voices,
+    creativeHub.garments,
+    creativeHub.props,
+    creativeHub.scenes,
+  ]);
+
+  const graphNodes = useMemo(() => {
+    if (
+      creativeHubSections.some((sec) => sec.graphCategory === selectedCategory)
+    ) {
+      return graphCreativeNodes.filter(
+        (item) => item.category === selectedCategory,
+      );
+    }
+    if (activeCategory === "all" && !activeTag) {
+      return [...notes, ...graphCreativeNodes];
+    }
+    return notes;
+  }, [notes, graphCreativeNodes, selectedCategory, activeCategory, activeTag]);
+
+  const graphCategoryStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of graphCreativeNodes) {
+      counts.set(item.category, (counts.get(item.category) ?? 0) + 1);
+    }
+    const extra = creativeHubSections
+      .map((sec) => ({
+        name: sec.graphCategory,
+        count: counts.get(sec.graphCategory) ?? 0,
+      }))
+      .filter((item) => item.count > 0);
+    return [...categoryStats, ...extra];
+  }, [categoryStats, graphCreativeNodes]);
+
   const graphLocatorOptions = useMemo(() => {
-    const opts = notes.map((n) => ({
+    const opts = graphNodes.map((n) => ({
       value: n.id,
-      label: `笔记 · [${n.category || defaultKnowledgeCategory}] ${n.title}`,
+      label: n.id.startsWith("asset:")
+        ? n.title
+        : `笔记 · [${n.category || defaultKnowledgeCategory}] ${n.title}`,
     }));
-    const grantedEmployeeIds = new Set(notes.flatMap((n) => n.employeeIds));
+    const grantedEmployeeIds = new Set(graphNodes.flatMap((n) => n.employeeIds));
     for (const emp of activeStaff) {
       if (grantedEmployeeIds.has(emp.id)) {
         opts.push({ value: `employee:${emp.id}`, label: `员工 · ${emp.name}` });
       }
     }
     return opts;
-  }, [notes, activeStaff]);
+  }, [graphNodes, activeStaff]);
+
+  const handleGraphSelectNode = (nodeId: string) => {
+    if (nodeId.startsWith("asset:")) {
+      const sec = nodeId.split(":")[1] as CreativeHubSection | undefined;
+      if (sec && creativeHubSections.some((item) => item.key === sec)) {
+        select(undefined);
+        setAssetSection(sec);
+        return;
+      }
+    }
+    setAssetSection(undefined);
+    select({ id: nodeId });
+  };
   const importMarkdown = async (file?: File) => {
     if (!file) return;
     setReadingFile(true);
@@ -861,6 +1003,13 @@ export function AssistantKnowledgePanel({
             onSaved={saved}
           />
         </div>
+      ) : assetSection ? (
+        <WorkspaceCreativeHub
+          section={assetSection}
+          onSectionChange={(next) => setAssetSection(next)}
+          onBackToKnowledge={() => setAssetSection(undefined)}
+          collapseTools={collapseTools}
+        />
       ) : selection ? (
         <>
           <div className="knowledge-toolbar">
@@ -1075,17 +1224,26 @@ export function AssistantKnowledgePanel({
                 options={[...knowledgeViews]}
                 onChange={setView}
               />
-              {embeddedInEmployees && view === "graph" && allNotes.length > 0 && (
+              {embeddedInEmployees &&
+                view === "graph" &&
+                (allNotes.length > 0 || graphCreativeNodes.length > 0) && (
                 <>
-                  {categoryStats.length > 1 && (
+                  {graphCategoryStats.length > 1 && (
                     <Select
                       className="knowledge-category-select"
                       size="small"
                       aria-label="按分类筛选图谱"
-                      value={activeCategory}
+                      value={
+                        selectedCategory === "all" ||
+                        graphCategoryStats.some(
+                          (item) => item.name === selectedCategory,
+                        )
+                          ? selectedCategory
+                          : "all"
+                      }
                       options={[
                         { value: "all", label: "全部分类" },
-                        ...categoryStats.map((item) => ({
+                        ...graphCategoryStats.map((item) => ({
                           value: item.name,
                           label: `${item.name} · ${item.count}`,
                         })),
@@ -1101,7 +1259,7 @@ export function AssistantKnowledgePanel({
                     className="knowledge-locator-select"
                     size="small"
                     aria-label="定位图谱节点"
-                    placeholder="定位笔记或员工"
+                    placeholder="定位笔记、资产或员工"
                     allowClear
                     showSearch={{ optionFilterProp: "label" }}
                     value={graphLocateId}
@@ -1187,7 +1345,7 @@ export function AssistantKnowledgePanel({
           )}
           {directory.data && view === "graph" && (
             <WorkspaceKnowledgeGraph
-              notes={notes}
+              notes={graphNodes}
               links={links}
               employees={activeStaff}
               hideLocator={embeddedInEmployees}
@@ -1195,7 +1353,7 @@ export function AssistantKnowledgePanel({
               onLocateNodeChange={
                 embeddedInEmployees ? setGraphLocateId : undefined
               }
-              onSelectNote={(id) => select({ id })}
+              onSelectNote={handleGraphSelectNode}
             />
           )}
           {view === "list" && directory.data && (

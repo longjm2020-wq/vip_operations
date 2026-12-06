@@ -69,6 +69,10 @@ import {
   searchEmployeeKnowledge,
 } from "./assistant-knowledge.js";
 import {
+  listTeamGrantedCreativeOverview,
+  resolveEmployeeCreativeAssets,
+} from "./assistant-creative-assets.js";
+import {
   employeeTaskContextSchema,
   employeeMemberId,
   type EmployeeTaskContext,
@@ -1417,6 +1421,32 @@ export async function runTeamExecution(
             { limit: 6, fallbackGranted: true },
           )
         : [];
+    const creativeAssets =
+      memberSnapshot &&
+      request.step &&
+      (request.purpose === "execute" || request.purpose === "review")
+        ? await resolveEmployeeCreativeAssets(
+            c,
+            memberSnapshot.id,
+            knowledgeQuery || input.goal,
+            { bridgeFiles: request.purpose === "execute" },
+          )
+        : { characters: [], voices: [], assets: [], referenceFileIds: [] };
+    const planCreativeOverview =
+      request.purpose === "plan" && input.employeeContext?.employees.length
+        ? await listTeamGrantedCreativeOverview(
+            c.actor.id,
+            input.employeeContext.employees.map((e) => e.id),
+          )
+        : { characters: [], voices: [], assets: [] };
+    const hasCreativeAssets =
+      creativeAssets.characters.length > 0 ||
+      creativeAssets.voices.length > 0 ||
+      creativeAssets.assets.length > 0;
+    const hasPlanCreativeOverview =
+      planCreativeOverview.characters.length > 0 ||
+      planCreativeOverview.voices.length > 0 ||
+      planCreativeOverview.assets.length > 0;
     const noteLabels = notes.map(
       (n) => `${n.title}（v${n.version}） · ${n.heading || "正文"}`,
     );
@@ -1623,6 +1653,35 @@ export async function runTeamExecution(
                           ? "用户已连接支持本机 Python 修图/剪辑的 Windows 桌面助手。如任务给出本机文件夹路径（例如 D:\\Desktop\\修图测试），允许直接规划对应执行步骤，无需因为未上传文件而拦截。"
                           : "用户已连接支持本机 Python 的桌面助手。当任务包含本机文件夹路径时，优先根据任务与公司知识库参数调用 run_local_retouch_python（修图）或 run_local_video_python（剪辑）。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图；首次使用如环境未配置，本机桌面端会自动完成环境安装并运行。",
                     },
+                  }),
+                },
+              ]
+            : []),
+          ...(hasPlanCreativeOverview && request.purpose === "plan"
+            ? [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    companyCreativeAssetsOverview: planCreativeOverview,
+                    guidance:
+                      "团队员工已获授权使用上述公司创作资产库（数字人角色库多角度视图/音色、服饰库、道具库、场景库）。当用户提及这些角色、服饰、道具或场景生图/生视频时，执行阶段服务器会自动为员工注入参考图 fileId，无需因为用户未重复上传图片而拦停规划。",
+                  }),
+                },
+              ]
+            : []),
+          ...(hasCreativeAssets &&
+          ["execute", "review"].includes(request.purpose)
+            ? [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    companyCreativeAssets: {
+                      characters: creativeAssets.characters,
+                      voices: creativeAssets.voices,
+                      assets: creativeAssets.assets,
+                    },
+                    instruction:
+                      "以上是已明确授权给本员工的公司创作资产库（形象库/音频库/服饰库/道具库/场景库）。生图（generate_image）或生视频（generate_video）需要对应人物形象、配音音色、穿搭、道具或场景参考时，可直接把上述角色 views（face/front/back/side）或素材中的真实 fileId 填入 referenceIds，并在提示词或口播脚本中结合人设、克隆音色、服装材质与场景描述以保持高度一致。",
                   }),
                 },
               ]
@@ -2120,7 +2179,11 @@ export async function runTeamExecution(
                   args,
                   run.id,
                   `${request.step!.id}:${request.step!.attempts}:${executed.size}`,
-                  distinct([...request.fileIds, ...outputFiles.map((f) => f.id)]),
+                  distinct([
+                    ...request.fileIds,
+                    ...creativeAssets.referenceFileIds,
+                    ...outputFiles.map((f) => f.id),
+                  ]),
                   imageModel?.id || request.member.imageModelId,
                   videoModel?.id || request.member.videoModelId,
                   lease,

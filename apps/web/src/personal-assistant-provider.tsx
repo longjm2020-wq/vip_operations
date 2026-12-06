@@ -3897,7 +3897,9 @@ export function PersonalAssistantProvider({
                   destination === "new"
                     ? "new"
                     : typeof destination === "object"
-                      ? destination.id
+                      ? "section" in destination
+                        ? `asset:${destination.section}`
+                        : destination.id
                       : "overview",
                 );
                 setStage("knowledge", { effect: "depth" });

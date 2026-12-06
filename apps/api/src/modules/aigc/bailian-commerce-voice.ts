@@ -55,6 +55,9 @@ const previewInput = z.strictObject({
   requestId: z.uuid(),
   text: z.string().trim().min(1).max(120),
 });
+const grantsInput = z.strictObject({
+  employeeIds: z.array(z.uuid()).max(100),
+});
 const speechInput = z.strictObject({
   runId: z.uuid(),
   voiceId: z.uuid(),
@@ -82,6 +85,7 @@ function requireVoiceAccess(actor: Actor) {
 function snapshot(
   voice: Row,
   connection: Connection | undefined,
+  employeeIds?: string[],
 ): VoiceSnapshot {
   const matched = connection?.workspaceId === voice.workspace_id;
   const pendingExpired =
@@ -107,7 +111,42 @@ function snapshot(
     note,
     providerCode: bailianProviderCode(voice.provider_error_code),
     providerRequestId: bailianProviderRequestId(voice.provider_request_id),
+    ...(employeeIds !== undefined ? { employeeIds } : {}),
   };
+}
+
+/** 批量读取音色已授权的在职 AI 员工名单（缺表时静默容错返回空表）。 */
+async function loadVoiceGrantsMap(
+  userId: string,
+  voiceIds: readonly string[],
+): Promise<Map<string, string[]>> {
+  const map = new Map<string, string[]>();
+  if (!voiceIds.length) return map;
+  try {
+    const granted = await rows(
+      db,
+      `SELECT g.voice_id, g.employee_id
+       FROM public.commerce_bailian_voice_grants g
+       JOIN public.personal_assistant_employees e
+         ON (e.user_id, e.id) = (g.user_id, g.employee_id) AND NOT e.archived
+       WHERE g.user_id=$1::bigint AND g.voice_id=ANY($2::uuid[])
+       ORDER BY g.employee_id`,
+      userId,
+      voiceIds,
+    );
+    for (const row of granted) {
+      const vid = String(row.voice_id);
+      const list = map.get(vid) || [];
+      list.push(String(row.employee_id));
+      map.set(vid, list);
+    }
+  } catch (error) {
+    const err = error as { code?: string; message?: string } | undefined;
+    if (err?.code !== "42P01" && !/does not exist/i.test(String(err?.message || ""))) {
+      throw error;
+    }
+  }
+  return map;
 }
 
 export async function bailianCommerceVoiceCatalog(): Promise<BailianCommerceVoiceCatalog> {
@@ -150,7 +189,60 @@ export async function listBailianCommerceVoices(
     ),
     getBailianVoiceConnection(),
   ]);
-  return own.map((voice) => snapshot(voice, connection));
+  const grantsMap = await loadVoiceGrantsMap(
+    actor.id,
+    own.map((v) => String(v.id)),
+  );
+  return own.map((voice) =>
+    snapshot(voice, connection, grantsMap.get(String(voice.id)) || []),
+  );
+}
+
+/** 更新单条百炼克隆音色可被引用的 AI 员工授权列表。 */
+export async function updateBailianCommerceVoiceGrants(
+  actor: Actor,
+  rawId: string,
+  body: unknown,
+): Promise<VoiceSnapshot> {
+  requireVoiceAccess(actor);
+  const voiceId = parse(z.uuid(), rawId);
+  const input = parse(grantsInput, body);
+  const unique = [...new Set(input.employeeIds.map((id) => id.toLowerCase()))];
+  const [voice, connection] = await Promise.all([
+    ownedVoice(actor, voiceId),
+    getBailianVoiceConnection(),
+  ]);
+  await db.$transaction(async (tx) => {
+    if (unique.length) {
+      const valid = await rows(
+        tx,
+        `SELECT id FROM public.personal_assistant_employees
+         WHERE user_id=$1::bigint AND id=ANY($2::uuid[]) AND NOT archived
+         ORDER BY id FOR SHARE`,
+        actor.id,
+        unique,
+      );
+      if (valid.length !== unique.length) {
+        fail("INVALID_EMPLOYEES", "请选择当前账号下的在职 AI 员工", 400);
+      }
+    }
+    await tx.$executeRawUnsafe(
+      `DELETE FROM public.commerce_bailian_voice_grants
+       WHERE user_id=$1::bigint AND voice_id=$2::uuid`,
+      actor.id,
+      voiceId,
+    );
+    if (unique.length) {
+      await tx.$executeRawUnsafe(
+        `INSERT INTO public.commerce_bailian_voice_grants(user_id, voice_id, employee_id)
+         SELECT $1::bigint, $2::uuid, e FROM unnest($3::uuid[]) e`,
+        actor.id,
+        voiceId,
+        unique,
+      );
+    }
+  });
+  return snapshot(voice, connection, unique);
 }
 
 async function ownedVoice(actor: Actor, id: string, tx: Tx = db, lock = false) {

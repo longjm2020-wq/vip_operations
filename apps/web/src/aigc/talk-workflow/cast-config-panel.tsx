@@ -21,6 +21,7 @@ import {
   SceneLibraryPanel,
 } from "./asset-library-panels";
 import { CharacterLibraryPanel } from "./character-library";
+import { CreativeAssetVaultPanel } from "./creative-asset-vault";
 import type { WorkflowView } from "./types";
 
 export type CastSubTab =
@@ -478,39 +479,72 @@ export function CastConfigPanel({
         )}
 
         {subTab === "garments" && (
-          <GarmentLibraryPanel
-            draft={draft}
-            disabled={disabled}
-            productOptions={productOptions}
-            selectedProduct={selectedProduct}
-            onProductSearch={onProductSearch}
-            onSelectProduct={onSelectProduct}
-            onUploadGarment={(file) => onUploadAsset("garment", file)}
-            onToggleKeyword={(kw) => onToggleKeyword("garmentKeywords", kw)}
-            onApplyRecommended={(kws) =>
-              onApplyRecommended("garmentKeywords", kws)
-            }
-          />
+          <>
+            <CreativeAssetVaultPanel
+              account={account}
+              enabled={canUseCommerce}
+              kind="garment"
+              disabled={disabled}
+              onQuickBindKeyword={
+                draft ? (kw) => onToggleKeyword("garmentKeywords", kw) : undefined
+              }
+            />
+            <GarmentLibraryPanel
+              draft={draft}
+              disabled={disabled}
+              productOptions={productOptions}
+              selectedProduct={selectedProduct}
+              onProductSearch={onProductSearch}
+              onSelectProduct={onSelectProduct}
+              onUploadGarment={(file) => onUploadAsset("garment", file)}
+              onToggleKeyword={(kw) => onToggleKeyword("garmentKeywords", kw)}
+              onApplyRecommended={(kws) =>
+                onApplyRecommended("garmentKeywords", kws)
+              }
+            />
+          </>
         )}
 
         {subTab === "props" && (
-          <PropLibraryPanel
-            draft={draft}
-            disabled={disabled}
-            onUploadProp={(file) => onUploadAsset("prop", file)}
-            onToggleKeyword={(kw) => onToggleKeyword("propKeywords", kw)}
-            onApplyRecommended={(kws) => onApplyRecommended("propKeywords", kws)}
-          />
+          <>
+            <CreativeAssetVaultPanel
+              account={account}
+              enabled={canUseCommerce}
+              kind="prop"
+              disabled={disabled}
+              onQuickBindKeyword={
+                draft ? (kw) => onToggleKeyword("propKeywords", kw) : undefined
+              }
+            />
+            <PropLibraryPanel
+              draft={draft}
+              disabled={disabled}
+              onUploadProp={(file) => onUploadAsset("prop", file)}
+              onToggleKeyword={(kw) => onToggleKeyword("propKeywords", kw)}
+              onApplyRecommended={(kws) => onApplyRecommended("propKeywords", kws)}
+            />
+          </>
         )}
 
         {subTab === "scenes" && (
-          <SceneLibraryPanel
-            draft={draft}
-            disabled={disabled}
-            onUploadScene={(file) => onUploadAsset("scene", file)}
-            onToggleKeyword={(kw) => onToggleKeyword("sceneKeywords", kw)}
-            onAddCustomKeyword={(kw) => onToggleKeyword("sceneKeywords", kw)}
-          />
+          <>
+            <CreativeAssetVaultPanel
+              account={account}
+              enabled={canUseCommerce}
+              kind="scene"
+              disabled={disabled}
+              onQuickBindKeyword={
+                draft ? (kw) => onToggleKeyword("sceneKeywords", kw) : undefined
+              }
+            />
+            <SceneLibraryPanel
+              draft={draft}
+              disabled={disabled}
+              onUploadScene={(file) => onUploadAsset("scene", file)}
+              onToggleKeyword={(kw) => onToggleKeyword("sceneKeywords", kw)}
+              onAddCustomKeyword={(kw) => onToggleKeyword("sceneKeywords", kw)}
+            />
+          </>
         )}
       </div>
     </div>

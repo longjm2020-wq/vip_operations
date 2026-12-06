@@ -13,6 +13,7 @@ import {
   one,
   rows,
   type Row,
+  type Tx,
 } from "../../../../../packages/database/src/index.js";
 import { fail, parse, type Actor } from "../../core.js";
 import { maxAssetBytes } from "./persistence.js";
@@ -23,12 +24,62 @@ const assetUrl = (assetId?: string | null) =>
 const validViewSlots = ["face", "front", "back", "side"] as const;
 type ViewSlot = (typeof validViewSlots)[number];
 
+const characterGrantsSubquery = `ARRAY(
+  SELECT g.employee_id
+  FROM public.digital_human_character_grants g
+  JOIN public.personal_assistant_employees e
+    ON (e.user_id, e.id) = (g.user_id, g.employee_id) AND NOT e.archived
+  WHERE g.user_id = c.user_id AND g.character_id = c.id
+  ORDER BY g.employee_id
+) AS employee_ids`;
+
+/** 校验并同步保存数字人角色的 AI 员工授权清单（与知识库同款零越权校验）。 */
+async function syncCharacterEmployeeGrants(
+  tx: Tx,
+  userId: string,
+  characterId: string,
+  employeeIds: readonly string[],
+) {
+  const unique = [...new Set(employeeIds.map((id) => id.toLowerCase()))];
+  if (unique.length) {
+    const valid = await rows(
+      tx,
+      `SELECT id FROM public.personal_assistant_employees
+       WHERE user_id=$1::bigint AND id=ANY($2::uuid[]) AND NOT archived
+       ORDER BY id FOR SHARE`,
+      userId,
+      unique,
+    );
+    if (valid.length !== unique.length) {
+      fail("INVALID_EMPLOYEES", "请选择当前账号下的在职 AI 员工", 400);
+    }
+  }
+  await tx.$executeRawUnsafe(
+    `DELETE FROM public.digital_human_character_grants
+     WHERE user_id=$1::bigint AND character_id=$2::uuid`,
+    userId,
+    characterId,
+  );
+  if (unique.length) {
+    await tx.$executeRawUnsafe(
+      `INSERT INTO public.digital_human_character_grants(user_id, character_id, employee_id)
+       SELECT $1::bigint, $2::uuid, e FROM unnest($3::uuid[]) e`,
+      userId,
+      characterId,
+      unique,
+    );
+  }
+}
+
 /** 将数据库行转换为前端安全视图 */
 export function characterView(row: Row): DigitalHumanCharacter {
   const faceAssetId = (row.face_asset_id as string) || undefined;
   const frontAssetId = (row.front_asset_id as string) || undefined;
   const backAssetId = (row.back_asset_id as string) || undefined;
   const sideAssetId = (row.side_asset_id as string) || undefined;
+  const employeeIds = Array.isArray(row.employee_ids)
+    ? row.employee_ids.filter((x): x is string => typeof x === "string")
+    : [];
   return {
     id: String(row.id),
     name: String(row.name),
@@ -46,6 +97,7 @@ export function characterView(row: Row): DigitalHumanCharacter {
     voiceProvider: String(row.voice_provider || ""),
     voiceModel: String(row.voice_model || ""),
     authorized: Boolean(row.authorized),
+    employeeIds,
     createdAt: new Date(row.created_at).toISOString(),
     updatedAt: new Date(row.updated_at).toISOString(),
   };
@@ -57,9 +109,10 @@ export async function listDigitalHumanCharacters(
 ): Promise<DigitalHumanCharacter[]> {
   const list = await rows(
     db,
-    `SELECT * FROM public.digital_human_characters
-     WHERE user_id=$1::bigint
-     ORDER BY updated_at DESC
+    `SELECT c.*, ${characterGrantsSubquery}
+     FROM public.digital_human_characters c
+     WHERE c.user_id=$1::bigint
+     ORDER BY c.updated_at DESC
      LIMIT 50`,
     actor.id,
   );
@@ -75,8 +128,9 @@ export async function loadDigitalHumanCharactersByIds(
   if (!clean.length) return [];
   const list = await rows(
     db,
-    `SELECT * FROM public.digital_human_characters
-     WHERE user_id=$1::bigint AND id = ANY($2::uuid[])`,
+    `SELECT c.*, ${characterGrantsSubquery}
+     FROM public.digital_human_characters c
+     WHERE c.user_id=$1::bigint AND c.id = ANY($2::uuid[])`,
     actor.id,
     clean,
   );
@@ -251,9 +305,10 @@ async function uploadCharacterView(
 
   const updated = await one(
     db,
-    `UPDATE public.digital_human_characters
+    `UPDATE public.digital_human_characters c
      SET ${column}=$2::uuid, updated_at=now()
-     WHERE id=$1::uuid RETURNING *`,
+     WHERE c.id=$1::uuid
+     RETURNING c.*, ${characterGrantsSubquery}`,
     character.id,
     asset.path,
   );
@@ -277,22 +332,33 @@ export async function handleDigitalHumanCharacters(
   if (suffix === "/characters" && req.method === "POST") {
     const input = parse(upsertDigitalHumanCharacterSchema, await readBody());
     const id = randomUUID();
-    const created = await one(
-      db,
-      `INSERT INTO public.digital_human_characters
-       (id, user_id, name, persona, voice_id, voice_name, voice_provider, voice_model, authorized)
-       VALUES ($1::uuid, $2::bigint, $3, $4, $5, $6, $7, $8, $9)
-       RETURNING *`,
-      id,
-      actor.id,
-      input.name,
-      input.persona,
-      input.voiceId,
-      input.voiceName,
-      input.voiceProvider,
-      input.voiceModel,
-      input.authorized,
-    );
+    const created = await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        `INSERT INTO public.digital_human_characters
+         (id, user_id, name, persona, voice_id, voice_name, voice_provider, voice_model, authorized)
+         VALUES ($1::uuid, $2::bigint, $3, $4, $5, $6, $7, $8, $9)`,
+        id,
+        actor.id,
+        input.name,
+        input.persona,
+        input.voiceId,
+        input.voiceName,
+        input.voiceProvider,
+        input.voiceModel,
+        input.authorized,
+      );
+      if (input.employeeIds?.length) {
+        await syncCharacterEmployeeGrants(tx, actor.id, id, input.employeeIds);
+      }
+      return one(
+        tx,
+        `SELECT c.*, ${characterGrantsSubquery}
+         FROM public.digital_human_characters c
+         WHERE c.id=$1::uuid AND c.user_id=$2::bigint`,
+        id,
+        actor.id,
+      );
+    });
     return res.status(201).json({ character: characterView(created!) });
   }
 
@@ -313,27 +379,44 @@ export async function handleDigitalHumanCharacters(
       upsertDigitalHumanCharacterSchema.partial(),
       await readBody(),
     );
-    const updated = await one(
-      db,
-      `UPDATE public.digital_human_characters
-       SET name=COALESCE($2, name),
-           persona=COALESCE($3, persona),
-           voice_id=COALESCE($4, voice_id),
-           voice_name=COALESCE($5, voice_name),
-           voice_provider=COALESCE($6, voice_provider),
-           voice_model=COALESCE($7, voice_model),
-           authorized=COALESCE($8, authorized),
-           updated_at=now()
-       WHERE id=$1::uuid RETURNING *`,
-      character.id,
-      input.name ?? null,
-      input.persona ?? null,
-      input.voiceId ?? null,
-      input.voiceName ?? null,
-      input.voiceProvider ?? null,
-      input.voiceModel ?? null,
-      input.authorized ?? null,
-    );
+    const updated = await db.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(
+        `UPDATE public.digital_human_characters
+         SET name=COALESCE($2, name),
+             persona=COALESCE($3, persona),
+             voice_id=COALESCE($4, voice_id),
+             voice_name=COALESCE($5, voice_name),
+             voice_provider=COALESCE($6, voice_provider),
+             voice_model=COALESCE($7, voice_model),
+             authorized=COALESCE($8, authorized),
+             updated_at=now()
+         WHERE id=$1::uuid`,
+        character.id,
+        input.name ?? null,
+        input.persona ?? null,
+        input.voiceId ?? null,
+        input.voiceName ?? null,
+        input.voiceProvider ?? null,
+        input.voiceModel ?? null,
+        input.authorized ?? null,
+      );
+      if (input.employeeIds !== undefined) {
+        await syncCharacterEmployeeGrants(
+          tx,
+          actor.id,
+          String(character.id),
+          input.employeeIds,
+        );
+      }
+      return one(
+        tx,
+        `SELECT c.*, ${characterGrantsSubquery}
+         FROM public.digital_human_characters c
+         WHERE c.id=$1::uuid AND c.user_id=$2::bigint`,
+        character.id,
+        actor.id,
+      );
+    });
     return res.json({ character: characterView(updated!) });
   }
 
