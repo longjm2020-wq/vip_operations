@@ -327,6 +327,7 @@
   position: absolute;
   left: 20px;
   bottom: 16px;
+  max-width: calc(100% - 176px);
   min-height: 36px;
   box-sizing: border-box;
   padding: 4px 12px;
