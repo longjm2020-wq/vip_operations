@@ -452,54 +452,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 左上角三模式静默切换胶囊（4px 网格 + 嵌套圆角 12 - 4 = 8） */
-.workspace-kgraph__mode-switch {
-  position: absolute;
-  top: 16px;
-  left: 20px;
-  z-index: 5;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 10px;
-  border: 1px solid rgba(238, 240, 245, 0.08);
-  background: rgba(13, 16, 24, 0.84);
-  backdrop-filter: blur(10px);
-}
-.workspace-kgraph__mode-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--app-secondary);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0;
-  cursor: pointer;
-  transition:
-    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
-    color 150ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-.workspace-kgraph__mode-btn:hover {
-  color: var(--app-text);
-  background: rgba(255, 255, 255, 0.05);
-}
-.workspace-kgraph__mode-btn:focus-visible {
-  outline: 2px solid var(--app-accent);
-  outline-offset: 2px;
-}
-.workspace-kgraph__mode-btn.is-active {
-  color: var(--app-text);
-  background: rgba(255, 255, 255, 0.09);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
-}
-
 /* 右上角悬停/选中节点详情速览卡（Quiet Chrome 中性暗色阶梯 + 4px 网格） */
 .workspace-kgraph__inspector {
   position: absolute;
@@ -644,14 +596,6 @@
 }
 
 @media (max-width: 720px) {
-  .workspace-kgraph__mode-switch {
-    top: 12px;
-    left: 12px;
-  }
-  .workspace-kgraph__mode-btn {
-    padding: 0 8px;
-    font-size: 11px;
-  }
   .workspace-kgraph__inspector {
     display: none;
   }

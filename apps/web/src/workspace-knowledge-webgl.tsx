@@ -3,10 +3,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import {
   AimOutlined,
-  ApartmentOutlined,
   CaretRightOutlined,
-  ClusterOutlined,
-  GlobalOutlined,
   MinusOutlined,
   PauseOutlined,
   PlusOutlined,
@@ -30,8 +27,6 @@ export interface WorkspaceKnowledgeWebGLProps {
   notes: KnowledgeGraphNoteInput[];
   links: KnowledgeGraphLinkInput[];
   employees: KnowledgeGraphEmployeeInput[];
-  mode: KnowledgeGraphMode;
-  onModeChange: (mode: KnowledgeGraphMode) => void;
   selectedNoteId?: string;
   onSelectNote: (id: string) => void;
   hideLocator?: boolean;
@@ -40,15 +35,14 @@ export interface WorkspaceKnowledgeWebGLProps {
   onFallback?: () => void;
 }
 
-const MODE_OPTIONS: {
-  value: KnowledgeGraphMode;
-  label: string;
-  icon: typeof GlobalOutlined;
-}[] = [
-  { value: "sphere", label: "经纬球体", icon: GlobalOutlined },
-  { value: "nebula", label: "科幻星云", icon: ApartmentOutlined },
-  { value: "cluster", label: "分类星团", icon: ClusterOutlined },
-];
+const ALL_MODES: readonly KnowledgeGraphMode[] = ["sphere", "nebula", "cluster"];
+const AUTO_MORPH_INTERVAL_MS = 14000;
+
+/** 从三种形态中随机挑选下一个目标形态（避免连续重复同一形态）。 */
+function pickRandomMode(exclude?: KnowledgeGraphMode): KnowledgeGraphMode {
+  const pool = exclude ? ALL_MODES.filter((m) => m !== exclude) : ALL_MODES;
+  return pool[Math.floor(Math.random() * pool.length)] ?? "sphere";
+}
 
 const EDGE_SEGMENTS = 24;
 const PARTICLES_PER_EDGE = 3;
@@ -270,9 +264,9 @@ function buildAtmosphereSphereGroup(
     uniforms: {
       uTime: { value: 0 },
       uOpacity: { value: 1.0 },
-      uDeepColor: { value: new THREE.Color("#090d17") },
-      uNebulaColor: { value: new THREE.Color("#2a3d66") },
-      uRimColor: { value: new THREE.Color("#6e8fc2") },
+      uDeepColor: { value: new THREE.Color("#090c14") },
+      uNebulaColor: { value: new THREE.Color("#222d44") },
+      uRimColor: { value: new THREE.Color("#7388ab") },
     },
     vertexShader: `
       varying vec3 vNormalView;
@@ -386,11 +380,11 @@ function buildAtmosphereSphereGroup(
   const eqGeo = new THREE.BufferGeometry();
   eqGeo.setAttribute("position", new THREE.BufferAttribute(eqPos, 3));
   const eqMat = new THREE.PointsMaterial({
-    size: 6.2,
+    size: 5.8,
     map: smokeTex,
-    color: new THREE.Color("#88b7cc"),
+    color: new THREE.Color("#889bb8"),
     transparent: true,
-    opacity: 0.28,
+    opacity: 0.24,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -398,12 +392,12 @@ function buildAtmosphereSphereGroup(
   eqParticles.name = "sphere-equator-dust";
   group.add(eqParticles);
 
-  // 4. 球心内部沉静灰蓝云雾内核（增强三维通透纵深）
+  // 4. 球心内部纯粹深空银雾内核
   const coreCloudMat = new THREE.SpriteMaterial({
     map: smokeTex,
-    color: new THREE.Color("#293c63"),
+    color: new THREE.Color("#222d44"),
     transparent: true,
-    opacity: 0.16,
+    opacity: 0.14,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -421,12 +415,12 @@ function buildCosmicParticleField(
   smokeTex: THREE.Texture,
 ): { stars: THREE.Points; mist: THREE.Points } {
   const rng = seededRand(992026);
+  // 单一冷银灰阶星尘（218° 统一色相，零杂色偏色）
   const palette = [
-    new THREE.Color("#8ea7d1"),
-    new THREE.Color("#7ba8ba"),
-    new THREE.Color("#9aa9c4"),
-    new THREE.Color("#bcc9de"),
-    new THREE.Color("#6b7f9e"),
+    new THREE.Color("#a8b8d0"),
+    new THREE.Color("#8e9fb8"),
+    new THREE.Color("#c0cce0"),
+    new THREE.Color("#73849e"),
   ];
 
   // 1. 远景璀璨微星尘（900 颗）
@@ -461,15 +455,14 @@ function buildCosmicParticleField(
     sizeAttenuation: true,
   });
 
-  // 2. 体积感深空冷雾气团粒子（纯冷靛炭灰单色系，沉静高级零杂色）
-  const mistCount = 150;
+  // 2. 体积感深空冷雾气团粒子（纯粹单一石墨银蓝雾，杜绝青绿/蓝紫混杂）
+  const mistCount = 140;
   const mistPos = new Float32Array(mistCount * 3);
   const mistCol = new Float32Array(mistCount * 3);
   const mistPalette = [
-    new THREE.Color("#1f3052"),
-    new THREE.Color("#1c3747"),
-    new THREE.Color("#25314d"),
-    new THREE.Color("#17233b"),
+    new THREE.Color("#1d273b"),
+    new THREE.Color("#243047"),
+    new THREE.Color("#182030"),
   ];
   for (let i = 0; i < mistCount; i++) {
     const angle = rng() * Math.PI * 2;
@@ -528,8 +521,6 @@ export default function WorkspaceKnowledgeWebGL({
   notes,
   links,
   employees,
-  mode,
-  onModeChange,
   selectedNoteId,
   onSelectNote,
   hideLocator = false,
@@ -554,7 +545,8 @@ export default function WorkspaceKnowledgeWebGL({
         : false,
     [],
   );
-  const [autoRotate, setAutoRotate] = useState(() => !reducedMotion);
+  const [mode, setMode] = useState<KnowledgeGraphMode>(() => pickRandomMode());
+  const [autoPlay, setAutoPlay] = useState(() => !reducedMotion);
   const [pinnedId, setPinnedId] = useState<string | undefined>(undefined);
   const [hoverId, setHoverId] = useState<string | undefined>(undefined);
   const [focusCategory, setFocusCategory] = useState<string | undefined>(
@@ -566,8 +558,9 @@ export default function WorkspaceKnowledgeWebGL({
   const modeRef = useRef<KnowledgeGraphMode>(mode);
   const reducedMotionRef = useRef(reducedMotion);
   reducedMotionRef.current = reducedMotion;
-  const autoRotateRef = useRef(autoRotate);
-  autoRotateRef.current = autoRotate;
+  const autoPlayRef = useRef(autoPlay);
+  autoPlayRef.current = autoPlay;
+  const isDraggingRef = useRef(false);
   const pinnedRef = useRef<string | undefined>(pinnedId);
   pinnedRef.current = pinnedId;
   const hoverRef = useRef<string | undefined>(hoverId);
@@ -642,12 +635,26 @@ export default function WorkspaceKnowledgeWebGL({
 
   useEffect(() => {
     modeRef.current = mode;
-    setFocusCategory(undefined);
     flyToNode(pinnedRef.current, mode);
-    if (mode === "cluster") {
-      setAutoRotate(false);
-    }
   }, [mode]);
+
+  // 自动在「经纬球体 / 科幻星云 / 分类星团」三种形态间随机平滑形变播放；用户交互聚焦或暂停时静默等待
+  useEffect(() => {
+    if (!autoPlay || reducedMotion || pinnedId || focusCategory) return;
+    const timer = window.setInterval(() => {
+      if (
+        document.hidden ||
+        hoverRef.current ||
+        isDraggingRef.current ||
+        pinnedRef.current ||
+        focusCategoryRef.current
+      ) {
+        return;
+      }
+      setMode((prev) => pickRandomMode(prev));
+    }, AUTO_MORPH_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [autoPlay, reducedMotion, pinnedId, focusCategory]);
 
   const lastExternalLocate = useRef<string | undefined>(locateNodeId);
   useEffect(() => {
@@ -712,12 +719,12 @@ export default function WorkspaceKnowledgeWebGL({
     scene.add(stars);
     scene.add(mist);
 
-    // 2. 科幻星云中央流动体积雾层（统一冷深蓝银单色系，彻底移除杂色紫/橙）
+    // 2. 科幻星云中央流动体积雾层（严格统一单一冷银灰蓝 218° 色相，沉静纯粹零杂色）
     const nebulaBackdropGroup = new THREE.Group();
     const nebulaBackdropSpecs = [
-      { pos: [0, 12, -55], size: 460, cA: "#354d7a", cB: "#151f36", seed: 1.2 },
-      { pos: [-75, -24, -20], size: 380, cA: "#2b4563", cB: "#111b2e", seed: 4.7 },
-      { pos: [82, 20, -30], size: 370, cA: "#2b5263", cB: "#101f2b", seed: 8.3 },
+      { pos: [0, 10, -55], size: 460, cA: "#2c3b57", cB: "#111724", seed: 1.2 },
+      { pos: [-72, -20, -24], size: 370, cA: "#243148", cB: "#0f1420", seed: 4.7 },
+      { pos: [78, 18, -32], size: 360, cA: "#283650", cB: "#101622", seed: 8.3 },
     ] as const;
     const nebulaBackdropMats: THREE.ShaderMaterial[] = [];
     for (const spec of nebulaBackdropSpecs) {
@@ -748,13 +755,14 @@ export default function WorkspaceKnowledgeWebGL({
 
     const rngCluster = seededRand(512026);
     graph.clusters.forEach((c, cIdx) => {
-      const baseColor = new THREE.Color(c.color);
-      const darkerColor = baseColor.clone().multiplyScalar(0.38);
+      // 所有星团雾气统一使用单一纯净深空银灰蓝雾，杜绝多色彩雾叠加发脏
+      const uniformMistLight = "#344666";
+      const uniformMistDark = "#121826";
+      const uniformDustColor = new THREE.Color("#90a4c4");
 
-      // FBM 流动有机星云雾团（尺寸为星团半径 2.9 倍并做极柔径向羽化，毫无硬边界）
       const cloudMat = createNebulaCloudMaterial(
-        c.color,
-        `#${darkerColor.getHexString()}`,
+        uniformMistLight,
+        uniformMistDark,
         cIdx * 2.7 + 1.5,
       );
       const cloudPlane = new THREE.Mesh(
@@ -764,12 +772,11 @@ export default function WorkspaceKnowledgeWebGL({
       cloudPlane.position.set(c.center.x, c.center.y, c.center.z - 8);
       clusterGroup.add(cloudPlane);
 
-      // 环绕该分类星团的 85 颗彩色星云粒子（呈螺旋星雾散开，自然勾勒出星团疆域）
-      const dustCount = 85;
+      // 环绕该分类星团的 80 颗纯净银灰星尘粒子
+      const dustCount = 80;
       const dPos = new Float32Array(dustCount * 3);
       for (let i = 0; i < dustCount; i++) {
         const ang = (i / dustCount) * Math.PI * 2 + rngCluster() * 0.4;
-        // 高斯偏向星团外缘形成柔和光晕环带，而非生硬单线圆
         const radialMix = 0.35 + Math.pow(rngCluster(), 0.58) * 0.78;
         const r = c.radius * radialMix;
         dPos[i * 3] = Math.cos(ang) * r;
@@ -779,9 +786,9 @@ export default function WorkspaceKnowledgeWebGL({
       const dustGeo = new THREE.BufferGeometry();
       dustGeo.setAttribute("position", new THREE.BufferAttribute(dPos, 3));
       const dustMat = new THREE.PointsMaterial({
-        size: 10.5,
+        size: 9.0,
         map: orbTex,
-        color: baseColor,
+        color: uniformDustColor,
         transparent: true,
         opacity: 0,
         depthWrite: false,
@@ -1048,6 +1055,7 @@ export default function WorkspaceKnowledgeWebGL({
 
     const onPointerDown = (event: PointerEvent) => {
       flyTargetRef.current = null;
+      isDraggingRef.current = true;
       pointerDownPos = { x: event.clientX, y: event.clientY };
       updatePointer(event);
     };
@@ -1063,11 +1071,13 @@ export default function WorkspaceKnowledgeWebGL({
     };
 
     const onPointerLeave = () => {
+      isDraggingRef.current = false;
       pointerDownPos = null;
       if (hoverRef.current !== undefined) setHoverId(undefined);
     };
 
     const onPointerUp = (event: PointerEvent) => {
+      isDraggingRef.current = false;
       if (!pointerDownPos) return;
       const moved = Math.hypot(
         event.clientX - pointerDownPos.x,
@@ -1156,7 +1166,7 @@ export default function WorkspaceKnowledgeWebGL({
       } else {
         controls.autoRotate =
           !isReduced &&
-          autoRotateRef.current &&
+          autoPlayRef.current &&
           !hoverRef.current &&
           curMode !== "cluster";
       }
@@ -1665,7 +1675,7 @@ export default function WorkspaceKnowledgeWebGL({
     setFocusCategory(undefined);
     onLocateNodeChange?.(undefined);
     flyToNode(undefined, mode);
-    if (mode !== "cluster") setAutoRotate(true);
+    if (!reducedMotion) setAutoPlay(true);
   };
 
   return (
@@ -1726,30 +1736,6 @@ export default function WorkspaceKnowledgeWebGL({
               {truncateLabel(node.label, node.kind === "employee" ? 8 : 11)}
             </div>
           ))}
-        </div>
-
-        <div
-          className="workspace-kgraph__mode-switch"
-          role="tablist"
-          aria-label="图谱可视化模式"
-        >
-          {MODE_OPTIONS.map((item) => {
-            const Icon = item.icon;
-            const active = mode === item.value;
-            return (
-              <button
-                key={item.value}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                className={`workspace-kgraph__mode-btn${active ? " is-active" : ""}`}
-                onClick={() => onModeChange(item.value)}
-              >
-                <Icon aria-hidden />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
         </div>
 
         {(hoveredNode || selectedNode) && (
@@ -1848,11 +1834,11 @@ export default function WorkspaceKnowledgeWebGL({
 
         <div className="workspace-kgraph__tools">
           <Button
-            aria-label={autoRotate ? "暂停自转" : "开启自转"}
-            title={autoRotate ? "暂停自转" : "开启自转"}
+            aria-label={autoPlay ? "暂停自动演进" : "开启自动演进"}
+            title={autoPlay ? "暂停自动演进" : "开启自动演进"}
             size="small"
-            icon={autoRotate ? <PauseOutlined /> : <CaretRightOutlined />}
-            onClick={() => setAutoRotate((prev) => !prev)}
+            icon={autoPlay ? <PauseOutlined /> : <CaretRightOutlined />}
+            onClick={() => setAutoPlay((prev) => !prev)}
           />
           <Button
             aria-label="缩小图谱"

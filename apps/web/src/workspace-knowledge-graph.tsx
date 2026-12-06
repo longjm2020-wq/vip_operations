@@ -16,7 +16,6 @@ import {
   PlusOutlined,
 } from "@ant-design/icons";
 import { Button, Empty, Select } from "antd";
-import type { KnowledgeGraphMode } from "./workspace-knowledge-layouts";
 import {
   buildSphereArcGeometry,
   buildSphereWireframePaths,
@@ -32,20 +31,6 @@ import "./workspace-knowledge-graph.css";
 const WorkspaceKnowledgeWebGL = lazy(
   () => import("./workspace-knowledge-webgl"),
 );
-const GRAPH_MODE_STORAGE_KEY = "xuti.knowledge.graphMode";
-
-function readInitialGraphMode(): KnowledgeGraphMode {
-  if (typeof window === "undefined") return "sphere";
-  try {
-    const saved = window.localStorage.getItem(GRAPH_MODE_STORAGE_KEY);
-    if (saved === "sphere" || saved === "nebula" || saved === "cluster") {
-      return saved;
-    }
-  } catch {
-    // 忽略无痕模式或存储不可用异常
-  }
-  return "sphere";
-}
 
 interface GraphNote {
   id: string;
@@ -283,20 +268,8 @@ export function WorkspaceKnowledgeGraph({
   );
   const [pinned, setPinned] = useState<string>();
   const [hover, setHover] = useState<string>();
-  const [graphMode, setGraphMode] = useState<KnowledgeGraphMode>(
-    readInitialGraphMode,
-  );
   const [webglFallback, setWebglFallback] = useState(false);
   const useWebGL = !compact && !webglFallback;
-
-  const handleModeChange = (nextMode: KnowledgeGraphMode) => {
-    setGraphMode(nextMode);
-    try {
-      window.localStorage.setItem(GRAPH_MODE_STORAGE_KEY, nextMode);
-    } catch {
-      // 忽略存储写入异常
-    }
-  };
 
   const hoverRef = useRef<string | undefined>(undefined);
   hoverRef.current = hover;
@@ -551,8 +524,6 @@ export function WorkspaceKnowledgeGraph({
           notes={notes}
           links={links}
           employees={employees}
-          mode={graphMode}
-          onModeChange={handleModeChange}
           selectedNoteId={selectedNoteId}
           onSelectNote={onSelectNote}
           hideLocator={hideLocator}
