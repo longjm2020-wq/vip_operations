@@ -1084,10 +1084,10 @@ export function AssistantKnowledgePanel({
                       aria-label="按分类筛选图谱"
                       value={activeCategory}
                       options={[
-                        { value: "all", label: `全部分类 (${allNotes.length})` },
+                        { value: "all", label: "全部分类" },
                         ...categoryStats.map((item) => ({
                           value: item.name,
-                          label: `${item.name} (${item.count})`,
+                          label: `${item.name} · ${item.count}`,
                         })),
                       ]}
                       onChange={(value) => {

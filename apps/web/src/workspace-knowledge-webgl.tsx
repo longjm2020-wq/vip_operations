@@ -547,11 +547,14 @@ export default function WorkspaceKnowledgeWebGL({
   const labelRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const clusterLabelRefs = useRef<Map<string, HTMLDivElement>>(new Map());
 
-  const [autoRotate, setAutoRotate] = useState(() =>
-    typeof window !== "undefined" && window.matchMedia
-      ? !window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      : true,
+  const reducedMotion = useMemo(
+    () =>
+      typeof window !== "undefined" && window.matchMedia
+        ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        : false,
+    [],
   );
+  const [autoRotate, setAutoRotate] = useState(() => !reducedMotion);
   const [pinnedId, setPinnedId] = useState<string | undefined>(undefined);
   const [hoverId, setHoverId] = useState<string | undefined>(undefined);
   const [focusCategory, setFocusCategory] = useState<string | undefined>(
@@ -559,6 +562,8 @@ export default function WorkspaceKnowledgeWebGL({
   );
 
   const modeRef = useRef<KnowledgeGraphMode>(mode);
+  const reducedMotionRef = useRef(reducedMotion);
+  reducedMotionRef.current = reducedMotion;
   const autoRotateRef = useRef(autoRotate);
   autoRotateRef.current = autoRotate;
   const pinnedRef = useRef<string | undefined>(pinnedId);
@@ -1121,16 +1126,17 @@ export default function WorkspaceKnowledgeWebGL({
       }
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
-      elapsed += dt;
+      const isReduced = reducedMotionRef.current;
+      elapsed += isReduced ? 0 : dt;
 
       const curMode = modeRef.current;
-      const morphLerp = 1 - Math.exp(-dt * 6.0);
+      const morphLerp = isReduced ? 1 : 1 - Math.exp(-dt * 6.0);
 
       // 1. 相机平滑飞入 / 自动旋转
       const fly = flyTargetRef.current;
       if (fly) {
         controls.autoRotate = false;
-        const camLerp = 1 - Math.exp(-dt * 5.0);
+        const camLerp = isReduced ? 1 : 1 - Math.exp(-dt * 5.0);
         camera.position.lerp(fly.camPos, camLerp);
         controls.target.lerp(fly.lookAt, camLerp);
         if (
@@ -1143,15 +1149,20 @@ export default function WorkspaceKnowledgeWebGL({
         }
       } else {
         controls.autoRotate =
-          autoRotateRef.current && !hoverRef.current && curMode !== "cluster";
+          !isReduced &&
+          autoRotateRef.current &&
+          !hoverRef.current &&
+          curMode !== "cluster";
       }
       controls.update();
 
-      // 2. 深空星尘与烟雾背景缓慢漂浮旋转
-      stars.rotation.y += dt * 0.016;
-      stars.rotation.x += dt * 0.005;
-      mist.rotation.y -= dt * 0.012;
-      mist.rotation.z += dt * 0.004;
+      // 2. 深空星尘与烟雾背景缓慢漂浮旋转（弱动效模式下保持静止）
+      if (!isReduced) {
+        stars.rotation.y += dt * 0.016;
+        stars.rotation.x += dt * 0.005;
+        mist.rotation.y -= dt * 0.012;
+        mist.rotation.z += dt * 0.004;
+      }
 
       // 3. 科幻星云大尺度 FBM 流动烟雾层淡入淡出（始终朝向相机）
       const targetNebOp = curMode === "nebula" ? 1 : curMode === "sphere" ? 0.32 : 0.25;
@@ -1187,7 +1198,7 @@ export default function WorkspaceKnowledgeWebGL({
           | undefined;
         if (eq) {
           (eq.material as THREE.PointsMaterial).opacity = 0.45 * sphereOpacity;
-          eq.rotation.y += dt * 0.08;
+          if (!isReduced) eq.rotation.y += dt * 0.08;
         }
         const coreSmoke = sphereGroup.getObjectByName("sphere-core-smoke") as
           | THREE.Sprite
@@ -1211,7 +1222,7 @@ export default function WorkspaceKnowledgeWebGL({
           cv.cloudMat.uniforms.uOpacity.value = 0.46 * clusterOpacity * mult;
           cv.cloudMesh.quaternion.copy(camera.quaternion);
           cv.dustMat.opacity = 0.36 * clusterOpacity * mult;
-          cv.dustPoints.rotation.z += dt * 0.07;
+          if (!isReduced) cv.dustPoints.rotation.z += dt * 0.07;
         }
       }
 
@@ -1226,7 +1237,73 @@ export default function WorkspaceKnowledgeWebGL({
       const canvasW = host.clientWidth || 720;
       const canvasH = host.clientHeight || 460;
 
-      // 7. 节点位置形变 + 星芒呼吸 + 伴星粒子公转 + 2D 锐利 HUD 投影
+      // 7. 节点位置形变 + 星芒呼吸 + 伴星粒子公转，收集 2D HUD 候选以执行防碰撞避让
+      type LabelCandidate = {
+        el: HTMLDivElement;
+        sx: number;
+        sy: number;
+        halfW: number;
+        halfH: number;
+        priority: number;
+        desiredOpacity: number;
+        isSelf: boolean;
+        forceVisible: boolean;
+      };
+      const labelCandidates: LabelCandidate[] = [];
+      const occupiedBoxes: { x0: number; y0: number; x1: number; y1: number }[] = [];
+
+      // 7.1 先为分类星团标题浮标沿径向外置定位并占位（彻底避免下方星团标题遮挡中央员工群）
+      for (const c of graph.clusters) {
+        const el = clusterLabelRefs.current.get(c.category);
+        if (!el) continue;
+        if (clusterOpacity < 0.05) {
+          el.style.opacity = "0";
+          continue;
+        }
+        const radialLen = Math.hypot(c.center.x, c.center.y);
+        // 上方星团放顶外侧、下方星团放底外侧、左右星团偏向外缘上方，绝不侵入中心枢纽区
+        let lx = c.center.x;
+        let ly = c.center.y + c.radius + 14;
+        if (radialLen > 10) {
+          if (c.center.y < -40) {
+            // 下方星团（如“视觉与品牌”）放到星团底外侧，彻底避开中心 AI 员工区
+            lx = c.center.x;
+            ly = c.center.y - c.radius - 20;
+          } else if (Math.abs(c.center.y) <= 40) {
+            // 左右两侧星团偏外缘上方，避开向中心汇聚的连线
+            lx = c.center.x + Math.sign(c.center.x) * (c.radius * 0.25);
+            ly = c.center.y + c.radius + 10;
+          }
+        }
+        projVec.set(lx, ly, c.center.z);
+        projVec.project(camera);
+        if (projVec.z > 1 || projVec.z < -1) {
+          el.style.opacity = "0";
+        } else {
+          const sx = THREE.MathUtils.clamp(
+            (projVec.x * 0.5 + 0.5) * canvasW,
+            64,
+            canvasW - 64,
+          );
+          const sy = THREE.MathUtils.clamp(
+            (-projVec.y * 0.5 + 0.5) * canvasH,
+            56,
+            canvasH - 64,
+          );
+          const catMatch = !activeCat || activeCat === c.category;
+          el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+          el.style.opacity = (clusterOpacity * (catMatch ? 0.94 : 0.2)).toFixed(3);
+          if (clusterOpacity > 0.4) {
+            occupiedBoxes.push({
+              x0: sx - 54,
+              y0: sy - 14,
+              x1: sx + 54,
+              y1: sy + 14,
+            });
+          }
+        }
+      }
+
       for (const obj of nodeObjects.values()) {
         const targetPos = obj.node.positions[curMode];
         obj.current.x += (targetPos.x - obj.current.x) * morphLerp;
@@ -1234,7 +1311,13 @@ export default function WorkspaceKnowledgeWebGL({
         obj.current.z += (targetPos.z - obj.current.z) * morphLerp;
         currentPosRef.current.set(obj.node.id, obj.current.clone());
 
-        const driftAmp = curMode === "nebula" ? 2.2 : curMode === "cluster" ? 1.1 : 0.4;
+        const driftAmp = isReduced
+          ? 0
+          : curMode === "nebula"
+            ? 2.0
+            : curMode === "cluster"
+              ? 0.9
+              : 0.35;
         const bobY = Math.sin(elapsed * 1.15 + obj.phase) * driftAmp;
         const bobX = Math.cos(elapsed * 0.85 + obj.phase) * driftAmp * 0.5;
         obj.group.position.set(
@@ -1243,12 +1326,15 @@ export default function WorkspaceKnowledgeWebGL({
           obj.current.z,
         );
 
-        // 伴星粒子温柔旋转
-        obj.orbitDust.rotation.y += dt * (obj.node.kind === "employee" ? 0.55 : 0.32);
-        obj.orbitDust.rotation.x += dt * 0.14;
+        if (!isReduced) {
+          obj.orbitDust.rotation.y +=
+            dt * (obj.node.kind === "employee" ? 0.55 : 0.32);
+          obj.orbitDust.rotation.x += dt * 0.14;
+        }
 
-        // 恒星光晕呼吸律动
-        const pulse = 1 + Math.sin(elapsed * 2.1 + obj.phase) * 0.08;
+        const pulse = isReduced
+          ? 1
+          : 1 + Math.sin(elapsed * 2.1 + obj.phase) * 0.06;
 
         const isSelf = activeFocusId === obj.node.id;
         const isNeighbor = focusNode?.neighbors.has(obj.node.id) ?? false;
@@ -1261,7 +1347,7 @@ export default function WorkspaceKnowledgeWebGL({
             ));
         const related = focusNode ? isSelf || isNeighbor : matchesCat;
 
-        const targetScale = (isSelf ? 1.48 : related ? 1.0 : 0.72) * pulse;
+        const targetScale = (isSelf ? 1.44 : related ? 1.0 : 0.72) * pulse;
         const s = obj.group.scale.x + (targetScale - obj.group.scale.x) * morphLerp;
         obj.group.scale.setScalar(s);
 
@@ -1297,45 +1383,98 @@ export default function WorkspaceKnowledgeWebGL({
             labelEl.style.opacity = "0";
           } else {
             const sx = (projVec.x * 0.5 + 0.5) * canvasW;
-            const sy = (-projVec.y * 0.5 + 0.5) * canvasH;
+            const sy = (-projVec.y * 0.5 + 0.5) * canvasH + (isEmp ? 16 : 14);
             const distToCam = camera.position.distanceTo(obj.group.position);
             const depthNorm = THREE.MathUtils.clamp(
               1 - (distToCam - 200) / 480,
               0.28,
               1,
             );
-            const finalOp = isSelf
+            const desiredOpacity = isSelf
               ? 1
               : related
                 ? curMode === "cluster"
                   ? 0.92
                   : 0.34 + depthNorm * 0.66
                 : 0.14;
-            labelEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${(sy + (isEmp ? 16 : 14)).toFixed(1)}px, 0) translate(-50%, 0)`;
-            labelEl.style.opacity = finalOp.toFixed(3);
-            labelEl.dataset.active = isSelf ? "true" : "false";
+            const charUnits = Math.min(isEmp ? 8 : 11, obj.node.label.length);
+            const halfW = Math.max(26, charUnits * 5.8 + 10);
+            const priority =
+              (isSelf ? 1000 : 0) +
+              (isNeighbor ? 400 : 0) +
+              (isEmp ? 160 : 0) +
+              obj.node.degree * 6 +
+              depthNorm * 50;
+            labelCandidates.push({
+              el: labelEl,
+              sx,
+              sy,
+              halfW,
+              halfH: 11,
+              priority,
+              desiredOpacity,
+              isSelf,
+              forceVisible: isSelf,
+            });
           }
         }
       }
 
-      // 8. 分类星团顶部标题浮标同步
-      for (const c of graph.clusters) {
-        const el = clusterLabelRefs.current.get(c.category);
-        if (!el) continue;
-        if (clusterOpacity < 0.05) {
-          el.style.opacity = "0";
+      // 7.2 2D 屏幕空间标签防碰撞排布：优先保留焦点/员工/高连接度节点，避免重叠字压字
+      labelCandidates.sort((a, b) => b.priority - a.priority);
+      const padX = 4;
+      const padY = 3;
+      const overlaps = (
+        cx: number,
+        cy: number,
+        hw: number,
+        hh: number,
+      ): boolean => {
+        const x0 = cx - hw - padX;
+        const y0 = cy - hh - padY;
+        const x1 = cx + hw + padX;
+        const y1 = cy + hh + padY;
+        for (const b of occupiedBoxes) {
+          if (x0 < b.x1 && x1 > b.x0 && y0 < b.y1 && y1 > b.y0) return true;
+        }
+        return false;
+      };
+
+      for (const item of labelCandidates) {
+        // 避开左上角模式切换栏与底部图例/工具栏边缘
+        const outOfSafeBounds =
+          item.sx < 24 ||
+          item.sx > canvasW - 24 ||
+          item.sy < 54 ||
+          item.sy > canvasH - 58;
+        if (outOfSafeBounds && !item.forceVisible) {
+          item.el.style.opacity = "0";
           continue;
         }
-        projVec.set(c.center.x, c.center.y + c.radius + 14, c.center.z);
-        projVec.project(camera);
-        if (projVec.z > 1 || projVec.z < -1) {
-          el.style.opacity = "0";
+        // 尝试原位、上移、下移三个候补锚点，最大限度既展示完整又绝不叠字
+        const offsets = [0, -28, 16];
+        let placedY: number | null = null;
+        for (const dy of offsets) {
+          const cy = item.sy + dy;
+          if (cy < 54 || cy > canvasH - 58) continue;
+          if (item.forceVisible || !overlaps(item.sx, cy, item.halfW, item.halfH)) {
+            placedY = cy;
+            break;
+          }
+        }
+        if (placedY === null) {
+          item.el.style.opacity = "0";
+          item.el.dataset.active = "false";
         } else {
-          const sx = (projVec.x * 0.5 + 0.5) * canvasW;
-          const sy = (-projVec.y * 0.5 + 0.5) * canvasH;
-          const catMatch = !activeCat || activeCat === c.category;
-          el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -100%)`;
-          el.style.opacity = (clusterOpacity * (catMatch ? 0.94 : 0.22)).toFixed(3);
+          occupiedBoxes.push({
+            x0: item.sx - item.halfW,
+            y0: placedY - item.halfH,
+            x1: item.sx + item.halfW,
+            y1: placedY + item.halfH,
+          });
+          item.el.style.transform = `translate3d(${item.sx.toFixed(1)}px, ${placedY.toFixed(1)}px, 0) translate(-50%, -50%)`;
+          item.el.style.opacity = item.desiredOpacity.toFixed(3);
+          item.el.dataset.active = item.isSelf ? "true" : "false";
         }
       }
 
@@ -1637,7 +1776,11 @@ export default function WorkspaceKnowledgeWebGL({
                     }
                     title={`高亮「${c.category}」分类 (${c.count} 篇)`}
                   >
-                    <em style={{ background: c.color }} />
+                    <span
+                      className="workspace-kgraph__cat-dot"
+                      style={{ background: c.color }}
+                      aria-hidden="true"
+                    />
                     <span>{c.category}</span>
                   </button>
                 );

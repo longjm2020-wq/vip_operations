@@ -164,13 +164,13 @@
   flex-wrap: wrap;
 }
 .knowledge-category-select {
-  width: 128px;
-  min-width: 104px;
-  flex-shrink: 1;
+  width: 112px;
+  min-width: 96px;
+  flex-shrink: 0;
 }
 .knowledge-locator-select {
-  width: 168px;
-  min-width: 120px;
+  width: 180px;
+  min-width: 128px;
   flex-shrink: 1;
 }
 .knowledge-search-input {
