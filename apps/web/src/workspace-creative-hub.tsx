@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Alert,
   App,
@@ -14,6 +14,8 @@ import {
 import {
   AudioOutlined,
   EnvironmentOutlined,
+  LoadingOutlined,
+  PauseOutlined,
   PlusOutlined,
   ReloadOutlined,
   SearchOutlined,
@@ -36,6 +38,8 @@ import {
   employeeKindLabels,
   type Employee,
 } from "../../../packages/contracts/src/assistant-employees";
+import { assistantPublicText } from "../../../packages/contracts/src/ai-presentation";
+import { csrf, queryClient } from "./api";
 import { useEmployeeDirectory } from "./assistant-employees";
 import { WorkspaceDualSidebar } from "./workspace-dual-rail";
 import { useCan, useUser } from "./shared";
@@ -123,6 +127,39 @@ const voiceStatusLabels: Record<BailianCommerceVoice["status"], string> = {
   failed: "创建失败",
   unknown: "待核对",
 };
+
+const defaultVoicePreviewText = "这件外套是日常通勤款，看看它的版型和袖口。";
+
+/** 请求百炼音色试听音频（后端已按 voice_id + 文案摘要自动缓存，不重复计费）。 */
+async function fetchVoicePreviewBlob(voiceId: string, text: string) {
+  const response = await fetch(
+    `/api/v1/aigc/commerce-video/voices/${encodeURIComponent(voiceId)}/preview`,
+    {
+      method: "POST",
+      credentials: "same-origin",
+      signal: AbortSignal.timeout(60_000),
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({ requestId: crypto.randomUUID(), text }),
+    },
+  );
+  if (
+    response.ok &&
+    response.headers.get("content-type")?.includes("audio/mpeg")
+  ) {
+    return response.blob();
+  }
+  if (response.status === 401) queryClient.setQueryData(["me"], null);
+  const failure = await response.json().catch(() => null);
+  const detail = failure?.error;
+  throw new Error(
+    assistantPublicText(
+      (typeof detail === "string" ? detail : detail?.message) ||
+        (response.status === 401
+          ? "登录状态已失效，请重新登录。"
+          : "暂未能获取试听音频，请稍后重试。"),
+    ),
+  );
+}
 
 /**
  * 统一读取当前账号下的数字人形象库、克隆音频库及服饰/道具/场景持久化素材库。
@@ -239,6 +276,83 @@ export function VoiceLibraryVaultPanel({
   const [grantTarget, setGrantTarget] = useState<BailianCommerceVoice | null>(
     null,
   );
+  const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
+  const [loadingVoiceId, setLoadingVoiceId] = useState<string | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const previewUrlCacheRef = useRef<Map<string, string>>(new Map());
+  const previewPlayTokenRef = useRef(0);
+
+  const stopPreview = () => {
+    previewPlayTokenRef.current += 1;
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      audioRef.current = null;
+    }
+    setPlayingVoiceId(null);
+    setLoadingVoiceId(null);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+      for (const url of previewUrlCacheRef.current.values()) {
+        URL.revokeObjectURL(url);
+      }
+      previewUrlCacheRef.current.clear();
+    };
+  }, []);
+
+  const handleTogglePreview = async (voice: BailianCommerceVoice) => {
+    if (voice.status !== "ready" || voice.available === false) return;
+    if (playingVoiceId === voice.id || loadingVoiceId === voice.id) {
+      stopPreview();
+      return;
+    }
+    stopPreview();
+    const token = previewPlayTokenRef.current;
+    try {
+      let url = previewUrlCacheRef.current.get(voice.id);
+      if (!url) {
+        setLoadingVoiceId(voice.id);
+        const blob = await fetchVoicePreviewBlob(
+          voice.id,
+          defaultVoicePreviewText,
+        );
+        if (previewPlayTokenRef.current !== token) return;
+        url = URL.createObjectURL(blob);
+        previewUrlCacheRef.current.set(voice.id, url);
+        setLoadingVoiceId(null);
+      }
+      const audio = new Audio(url);
+      audioRef.current = audio;
+      audio.onended = () => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+          setPlayingVoiceId(null);
+        }
+      };
+      audio.onerror = () => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+          setPlayingVoiceId(null);
+          message.error("音频播放失败，请重试");
+        }
+      };
+      setPlayingVoiceId(voice.id);
+      await audio.play();
+    } catch (err) {
+      if (previewPlayTokenRef.current !== token) return;
+      setLoadingVoiceId(null);
+      setPlayingVoiceId(null);
+      message.error(
+        err instanceof Error ? err.message : "试听音色失败，请稍后重试",
+      );
+    }
+  };
 
   useEffect(() => {
     if (createSignal > 0 && enabled) {
@@ -314,11 +428,43 @@ export function VoiceLibraryVaultPanel({
               .map((id) => employeeNameMap.get(id))
               .filter(Boolean)
               .join("、");
+            const canPlay =
+              voice.status === "ready" && voice.available !== false;
+            const isPlaying = playingVoiceId === voice.id;
+            const isLoading = loadingVoiceId === voice.id;
             return (
               <div key={voice.id} className="wf-vault-card">
-                <div className="wf-vault-thumb wf-voice-thumb">
-                  <SoundOutlined />
-                </div>
+                <Tooltip
+                  title={
+                    !canPlay
+                      ? voice.note || "当前音色暂不可试听"
+                      : isLoading
+                        ? "正在合成试听音频…"
+                        : isPlaying
+                          ? "正在试听，点击停止"
+                          : "点击试听音色"
+                  }
+                >
+                  <button
+                    type="button"
+                    className={`wf-vault-thumb wf-voice-thumb wf-voice-play-btn${canPlay ? " is-playable" : ""}${isPlaying ? " is-playing" : ""}${isLoading ? " is-loading" : ""}`}
+                    aria-label={
+                      isPlaying
+                        ? `停止试听 ${voice.name}`
+                        : `试听音色 ${voice.name}`
+                    }
+                    disabled={!canPlay}
+                    onClick={() => void handleTogglePreview(voice)}
+                  >
+                    {isLoading ? (
+                      <LoadingOutlined />
+                    ) : isPlaying ? (
+                      <PauseOutlined />
+                    ) : (
+                      <SoundOutlined />
+                    )}
+                  </button>
+                </Tooltip>
                 <div className="wf-vault-body">
                   <div className="wf-vault-top">
                     <strong className="wf-vault-name">{voice.name}</strong>

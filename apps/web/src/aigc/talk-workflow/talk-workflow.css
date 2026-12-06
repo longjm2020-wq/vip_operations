@@ -1168,6 +1168,42 @@
   background: rgba(143, 168, 218, 0.08);
 }
 
+.wf-voice-play-btn {
+  padding: 0;
+  font: inherit;
+  cursor: not-allowed;
+  transition:
+    border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 120ms ease;
+}
+
+.wf-voice-play-btn.is-playable {
+  cursor: pointer;
+}
+
+.wf-voice-play-btn.is-playable:hover {
+  border-color: rgba(143, 168, 218, 0.56);
+  background: rgba(143, 168, 218, 0.18);
+  color: #dce8ff;
+}
+
+.wf-voice-play-btn.is-playable:active {
+  transform: scale(0.96);
+}
+
+.wf-voice-play-btn.is-playing,
+.wf-voice-play-btn.is-loading {
+  border-color: rgba(130, 152, 255, 0.68);
+  background: rgba(130, 152, 255, 0.22);
+  color: #eef4ff;
+}
+
+.wf-voice-play-btn:disabled {
+  opacity: 0.45;
+}
+
 .wf-vault-body {
   flex: 1;
   min-width: 0;
