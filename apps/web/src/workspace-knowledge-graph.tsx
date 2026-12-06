@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useId,
   useLayoutEffect,
@@ -14,6 +16,7 @@ import {
   PlusOutlined,
 } from "@ant-design/icons";
 import { Button, Empty, Select } from "antd";
+import type { KnowledgeGraphMode } from "./workspace-knowledge-layouts";
 import {
   buildSphereArcGeometry,
   buildSphereWireframePaths,
@@ -26,10 +29,30 @@ import {
 } from "./workspace-knowledge-sphere";
 import "./workspace-knowledge-graph.css";
 
+const WorkspaceKnowledgeWebGL = lazy(
+  () => import("./workspace-knowledge-webgl"),
+);
+const GRAPH_MODE_STORAGE_KEY = "xuti.knowledge.graphMode";
+
+function readInitialGraphMode(): KnowledgeGraphMode {
+  if (typeof window === "undefined") return "sphere";
+  try {
+    const saved = window.localStorage.getItem(GRAPH_MODE_STORAGE_KEY);
+    if (saved === "sphere" || saved === "nebula" || saved === "cluster") {
+      return saved;
+    }
+  } catch {
+    // 忽略无痕模式或存储不可用异常
+  }
+  return "sphere";
+}
+
 interface GraphNote {
   id: string;
   title: string;
   employeeIds: string[];
+  category?: string;
+  tags?: string[];
 }
 interface Employee {
   id: string;
@@ -260,6 +283,20 @@ export function WorkspaceKnowledgeGraph({
   );
   const [pinned, setPinned] = useState<string>();
   const [hover, setHover] = useState<string>();
+  const [graphMode, setGraphMode] = useState<KnowledgeGraphMode>(
+    readInitialGraphMode,
+  );
+  const [webglFallback, setWebglFallback] = useState(false);
+  const useWebGL = !compact && !webglFallback;
+
+  const handleModeChange = (nextMode: KnowledgeGraphMode) => {
+    setGraphMode(nextMode);
+    try {
+      window.localStorage.setItem(GRAPH_MODE_STORAGE_KEY, nextMode);
+    } catch {
+      // 忽略存储写入异常
+    }
+  };
 
   const hoverRef = useRef<string | undefined>(undefined);
   hoverRef.current = hover;
@@ -302,9 +339,9 @@ export function WorkspaceKnowledgeGraph({
     return () => observer.disconnect();
   }, [hasNotes, compact]);
 
-  // 驱动球体持续自旋转、拖拽惯性滑行、定位平滑插值及弧线能量流光
+  // 驱动球体持续自旋转、拖拽惯性滑行、定位平滑插值及弧线能量流光（仅 SVG 预览/降级模式运行）
   useEffect(() => {
-    if (!hasNotes) return;
+    if (!hasNotes || useWebGL) return;
     let rafId = 0;
     let lastTime = performance.now();
     let lastPulsePaint = lastTime;
@@ -370,7 +407,7 @@ export function WorkspaceKnowledgeGraph({
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [hasNotes, compact, reducedMotion]);
+  }, [hasNotes, compact, reducedMotion, useWebGL]);
 
   function locate(id?: string) {
     setPinned(id);
@@ -494,6 +531,38 @@ export function WorkspaceKnowledgeGraph({
         description="添加第一篇笔记后即可查看知识图谱"
       />
     );
+
+  // 全屏工作台图谱启用 Three.js 真 3D WebGL 引擎（支持经纬球体 / 科幻星云 / 分类星团三模无缝切换）
+  if (useWebGL) {
+    return (
+      <Suspense
+        fallback={
+          <section
+            className="workspace-kgraph workspace-kgraph--webgl"
+            aria-label="知识关系 3D WebGL 图谱加载中"
+          >
+            <div className="workspace-kgraph__stage workspace-kgraph__stage--webgl workspace-kgraph__loading">
+              正在初始化 3D 知识星图…
+            </div>
+          </section>
+        }
+      >
+        <WorkspaceKnowledgeWebGL
+          notes={notes}
+          links={links}
+          employees={employees}
+          mode={graphMode}
+          onModeChange={handleModeChange}
+          selectedNoteId={selectedNoteId}
+          onSelectNote={onSelectNote}
+          hideLocator={hideLocator}
+          locateNodeId={locateNodeId}
+          onLocateNodeChange={onLocateNodeChange}
+          onFallback={() => setWebglFallback(true)}
+        />
+      </Suspense>
+    );
+  }
 
   const labelLimit = compact ? 6 : 10;
 
