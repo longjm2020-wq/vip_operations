@@ -51,7 +51,7 @@ const MODE_OPTIONS: {
 ];
 
 const EDGE_SEGMENTS = 24;
-const PARTICLES_PER_EDGE = 7;
+const PARTICLES_PER_EDGE = 3;
 
 /** 确定性哈希，用于生成不闪烁、每次加载一致的有机星云微尘。 */
 function seededRand(seed: number): () => number {
@@ -317,10 +317,10 @@ function buildAtmosphereSphereGroup(
   atmoMesh.name = "sphere-atmo";
   group.add(atmoMesh);
 
-  // 2. 极纤细全息经纬光丝（克制柔化，若隐若现不生硬）
+  // 2. 疏朗克制 30° 经纬光丝（6 条经线 + 5 条纬线，清晰勾勒球体轮廓但不与关系线打架）
   const wirePoints: number[] = [];
-  const stepRad = Math.PI / 12;
-  for (let i = -5; i <= 5; i++) {
+  const stepRad = Math.PI / 6; // 30° 疏朗优雅间距
+  for (let i = -2; i <= 2; i++) {
     if (i === 0) continue;
     const lat = i * stepRad;
     const r = Math.cos(lat) * radius;
@@ -338,7 +338,7 @@ function buildAtmosphereSphereGroup(
       );
     }
   }
-  for (let m = 0; m < 12; m++) {
+  for (let m = 0; m < 6; m++) {
     const lon = m * stepRad;
     const cosL = Math.cos(lon);
     const sinL = Math.sin(lon);
@@ -363,7 +363,7 @@ function buildAtmosphereSphereGroup(
   const wireMat = new THREE.LineBasicMaterial({
     color: new THREE.Color("#869fc9"),
     transparent: true,
-    opacity: 0.075,
+    opacity: 0.055,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   });
@@ -560,6 +560,8 @@ export default function WorkspaceKnowledgeWebGL({
   const [focusCategory, setFocusCategory] = useState<string | undefined>(
     undefined,
   );
+  const [showAllLinks, setShowAllLinks] = useState(false);
+  const [showAllGrants, setShowAllGrants] = useState(false);
 
   const modeRef = useRef<KnowledgeGraphMode>(mode);
   const reducedMotionRef = useRef(reducedMotion);
@@ -572,6 +574,10 @@ export default function WorkspaceKnowledgeWebGL({
   hoverRef.current = hoverId;
   const focusCategoryRef = useRef<string | undefined>(focusCategory);
   focusCategoryRef.current = focusCategory;
+  const showAllLinksRef = useRef(showAllLinks);
+  showAllLinksRef.current = showAllLinks;
+  const showAllGrantsRef = useRef(showAllGrants);
+  showAllGrantsRef.current = showAllGrants;
   const selectedNoteRef = useRef<string | undefined>(selectedNoteId);
   selectedNoteRef.current = selectedNoteId;
   const onSelectNoteRef = useRef(onSelectNote);
@@ -967,7 +973,7 @@ export default function WorkspaceKnowledgeWebGL({
       const mat = new THREE.LineBasicMaterial({
         vertexColors: true,
         transparent: true,
-        opacity: edge.grant ? 0.12 : 0.2,
+        opacity: 0,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
@@ -1191,7 +1197,7 @@ export default function WorkspaceKnowledgeWebGL({
           | undefined;
         if (wire) {
           (wire.material as THREE.LineBasicMaterial).opacity =
-            0.082 * sphereOpacity;
+            0.055 * sphereOpacity;
         }
         const eq = sphereGroup.getObjectByName("sphere-equator-dust") as
           | THREE.Points
@@ -1291,14 +1297,16 @@ export default function WorkspaceKnowledgeWebGL({
             canvasH - 64,
           );
           const catMatch = !activeCat || activeCat === c.category;
-          el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
-          el.style.opacity = (clusterOpacity * (catMatch ? 0.94 : 0.2)).toFixed(3);
+          const bw = el.offsetWidth || 100;
+          const bh = el.offsetHeight || 26;
+          el.style.transform = `translate3d(${Math.round(sx - bw / 2)}px, ${Math.round(sy - bh / 2)}px, 0)`;
+          el.style.opacity = (clusterOpacity * (catMatch ? 0.96 : 0.24)).toFixed(3);
           if (clusterOpacity > 0.4) {
             occupiedBoxes.push({
-              x0: sx - 54,
-              y0: sy - 14,
-              x1: sx + 54,
-              y1: sy + 14,
+              x0: sx - bw / 2 - 4,
+              y0: sy - bh / 2 - 4,
+              x1: sx + bw / 2 + 4,
+              y1: sy + bh / 2 + 4,
             });
           }
         }
@@ -1387,18 +1395,21 @@ export default function WorkspaceKnowledgeWebGL({
             const distToCam = camera.position.distanceTo(obj.group.position);
             const depthNorm = THREE.MathUtils.clamp(
               1 - (distToCam - 200) / 480,
-              0.28,
+              0.3,
               1,
             );
+            // 前半球保持高清晰可读性（0.90~1.0），后半球适度退景（0.52~0.76），避免半透明发灰糊字
             const desiredOpacity = isSelf
               ? 1
               : related
                 ? curMode === "cluster"
-                  ? 0.92
-                  : 0.34 + depthNorm * 0.66
-                : 0.14;
-            const charUnits = Math.min(isEmp ? 8 : 11, obj.node.label.length);
-            const halfW = Math.max(26, charUnits * 5.8 + 10);
+                  ? 0.98
+                  : 0.52 + depthNorm * 0.48
+                : 0.18;
+            const measuredW = labelEl.offsetWidth || Math.max(56, Math.min(isEmp ? 8 : 11, obj.node.label.length) * 12 + 18);
+            const measuredH = labelEl.offsetHeight || 24;
+            const halfW = measuredW * 0.5;
+            const halfH = measuredH * 0.5;
             const priority =
               (isSelf ? 1000 : 0) +
               (isNeighbor ? 400 : 0) +
@@ -1410,7 +1421,7 @@ export default function WorkspaceKnowledgeWebGL({
               sx,
               sy,
               halfW,
-              halfH: 11,
+              halfH,
               priority,
               desiredOpacity,
               isSelf,
@@ -1472,7 +1483,10 @@ export default function WorkspaceKnowledgeWebGL({
             x1: item.sx + item.halfW,
             y1: placedY + item.halfH,
           });
-          item.el.style.transform = `translate3d(${item.sx.toFixed(1)}px, ${placedY.toFixed(1)}px, 0) translate(-50%, -50%)`;
+          // 严格对齐整数物理像素坐标，彻底消除 translate(-50%,-50%) 与小数像素导致的文字亚像素发糊
+          const pxLeft = Math.round(item.sx - item.halfW);
+          const pxTop = Math.round(placedY - item.halfH);
+          item.el.style.transform = `translate3d(${pxLeft}px, ${pxTop}px, 0)`;
           item.el.style.opacity = item.desiredOpacity.toFixed(3);
           item.el.dataset.active = item.isSelf ? "true" : "false";
         }
@@ -1516,24 +1530,47 @@ export default function WorkspaceKnowledgeWebGL({
           : activeCat
             ? aObj.node.category === activeCat || bObj.node.category === activeCat
             : false;
-        const edgeDimmed = (Boolean(focusNode) || Boolean(activeCat)) && !edgeActive;
+        const linksShown = showAllLinksRef.current;
+        const grantsShown = showAllGrantsRef.current;
 
-        // 线条克制柔化，仅做底层轻盈雾丝，视觉主角交给流动粒子带
-        edge.mat.opacity = edgeActive
-          ? 0.44
-          : edgeDimmed
-            ? 0.025
-            : edge.grant
-              ? 0.1
-              : 0.17;
+        // 未选中/未悬停默认全透明（0），仅在悬停/选中/定位节点、高亮分类或手动开启图例开关时平滑浮现
+        const targetEdgeOp = edgeActive
+          ? edge.grant
+            ? 0.56
+            : 0.68
+          : !focusNode && !activeCat
+            ? edge.grant
+              ? grantsShown
+                ? 0.22
+                : 0
+              : linksShown
+                ? 0.28
+                : 0
+            : 0;
 
-        const speed = edgeActive ? 0.34 : edge.grant ? 0.14 : 0.18;
+        const edgeLerp = isReduced ? 1 : 1 - Math.exp(-dt * 11);
+        edge.mat.opacity += (targetEdgeOp - edge.mat.opacity) * edgeLerp;
+        edge.line.visible = edge.mat.opacity > 0.008;
+
+        const showEdgeParticles = edge.mat.opacity > 0.04;
+        const speed = edgeActive ? 0.3 : edge.grant ? 0.14 : 0.16;
         for (let k = 0; k < PARTICLES_PER_EDGE; k++) {
+          const pBase = pIdx * 3;
+          if (!showEdgeParticles) {
+            particlePositions[pBase] = 99999;
+            particlePositions[pBase + 1] = 99999;
+            particlePositions[pBase + 2] = 99999;
+            particleColors[pBase] = 0;
+            particleColors[pBase + 1] = 0;
+            particleColors[pBase + 2] = 0;
+            pIdx += 1;
+            continue;
+          }
           const t = (elapsed * speed + edge.phaseOffset + k / PARTICLES_PER_EDGE) % 1;
           const inv = 1 - t;
-          const archFade = Math.sin(t * Math.PI); // 两端出生与融入节点时柔和渐显渐隐
+          const archFade = Math.sin(t * Math.PI);
           const jBase = k * 3;
-          const spread = archFade * (edgeActive ? 0.7 : 1.0);
+          const spread = archFade * (edgeActive ? 0.45 : 0.7);
           const px =
             inv * inv * a.x +
             2 * inv * t * ctrl.x +
@@ -1550,16 +1587,16 @@ export default function WorkspaceKnowledgeWebGL({
             t * t * b.z +
             edge.particleJitter[jBase + 2] * spread;
 
-          const pBase = pIdx * 3;
           particlePositions[pBase] = px;
           particlePositions[pBase + 1] = py;
           particlePositions[pBase + 2] = pz;
 
+          const visFactor = Math.min(1, edge.mat.opacity / 0.25);
           const brightness =
-            (edgeActive ? 1.15 : edgeDimmed ? 0.05 : 0.62) * (0.25 + archFade * 0.85);
+            (edgeActive ? 1.0 : 0.55) * (0.25 + archFade * 0.8) * visFactor;
           tmpColor
             .copy(edge.baseColor)
-            .lerp(new THREE.Color("#ffffff"), edgeActive ? 0.52 : 0.24);
+            .lerp(new THREE.Color("#e8f2ff"), edgeActive ? 0.45 : 0.2);
           particleColors[pBase] = tmpColor.r * brightness;
           particleColors[pBase + 1] = tmpColor.g * brightness;
           particleColors[pBase + 2] = tmpColor.b * brightness;
@@ -1752,14 +1789,34 @@ export default function WorkspaceKnowledgeWebGL({
         )}
 
         <div className="workspace-kgraph__legend workspace-kgraph__legend--floating">
-          <span>
+          <button
+            type="button"
+            className={`workspace-kgraph__legend-toggle${showAllLinks ? " is-active" : ""}`}
+            aria-pressed={showAllLinks}
+            title={
+              showAllLinks
+                ? "点击隐藏常驻笔记引用线（悬停或选中节点时仍会自动显现）"
+                : "点击常驻显示全部笔记引用线"
+            }
+            onClick={() => setShowAllLinks((prev) => !prev)}
+          >
             <i aria-hidden="true" />
             笔记引用
-          </span>
-          <span>
+          </button>
+          <button
+            type="button"
+            className={`workspace-kgraph__legend-toggle${showAllGrants ? " is-active" : ""}`}
+            aria-pressed={showAllGrants}
+            title={
+              showAllGrants
+                ? "点击隐藏常驻员工授权线（悬停或选中员工时仍会自动显现）"
+                : "点击常驻显示全部员工授权线"
+            }
+            onClick={() => setShowAllGrants((prev) => !prev)}
+          >
             <i className="grant" aria-hidden="true" />
             员工授权
-          </span>
+          </button>
           {graph.clusters.length > 1 && (
             <div className="workspace-kgraph__legend-cats">
               {graph.clusters.map((c) => {
