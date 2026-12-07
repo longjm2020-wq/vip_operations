@@ -94,6 +94,8 @@ import {
 import { readTeamRun } from "./assistant-team.js";
 import {
   cancelLocalScriptJobsForRun,
+  diagnoseLocalPythonDeviceGap,
+  extractLocalWindowsDirFromGoal,
   findReadyLocalPythonDevice,
   queueLocalScriptJob,
   readLocalScriptJob,
@@ -306,6 +308,9 @@ export type TeamExecutionDependencies = {
   knowledge: () => Promise<TeamArtifact[]>;
   call: (request: TeamModelRequest) => Promise<TeamModelResult>;
   artifact: (artifact: TeamArtifact) => Promise<void>;
+  diagnoseLocalPython?: (
+    detectedDir: string,
+  ) => Promise<{ ready: true } | { ready: false; message: string }>;
   resume?: { state: TeamExecutionState; artifacts: TeamArtifact[] };
   pause?: (state: TeamExecutionState) => Promise<boolean>;
   recruit?: (
@@ -617,6 +622,29 @@ export async function executeTeamRun(
   };
   if (!deps.resume) {
     await save("PLANNING", "核对任务与素材");
+    const detectedLocalDir = extractLocalWindowsDirFromGoal(input.goal);
+    let localDirVerifiedReady = false;
+    if (
+      detectedLocalDir &&
+      input.attachmentIds.length === 0 &&
+      deps.diagnoseLocalPython
+    ) {
+      const diag = await deps.diagnoseLocalPython(detectedLocalDir);
+      if (!diag.ready) {
+        state.phase = "awaiting_input";
+        state.inputRequestId = randomUUID();
+        const summary = clean(diag.message);
+        appendGroupMsg({
+          kind: "needs_input",
+          senderRole: "orchestrator",
+          senderName: "小序",
+          text: summary,
+        });
+        await save("NEEDS_USER", "待连接本机桌面助手", summary);
+        return { state, status: "NEEDS_USER" as const, summary, artifacts };
+      }
+      localDirVerifiedReady = true;
+    }
     const planner = member("orchestrator");
     const canAutoRecruit = Boolean(deps.recruit && input.employeeContext);
     const planning = await call({
@@ -651,6 +679,9 @@ export async function executeTeamRun(
           (canAutoRecruit
             ? "【缺岗自动新建规则】若 allowAutoRecruit 为 true 且当前 members 中缺少完成本任务必需的专业职能角色（例如短剧/微电影缺少编剧或导演，或特定专业领域缺少对应专职角色，或当前单员工缺少文案/生图/视频等异构能力），禁止因缺少岗位员工而返回空 steps！请在 newEmployees 中自动新建最多 4 位缺失职能的 AI 员工（tempId 填英文标识如 new_screenwriter，name 填简短中文岗位称呼如“编剧”“导演”，kind 按需选 writing=文档剧本/image=生图视觉/video=视频制作/research=检索考据/custom=全能统筹导演，instructions/skill/acceptance 填写专业职责、SOP步骤与实质验收要求），并在 steps 的 memberId 中直接引用该 tempId 分派任务；若现有 members 已覆盖所需职能则必须返回 newEmployees: []，严禁重复创建已有岗位。"
             : "newEmployees 返回空数组 []。") +
+          (localDirVerifiedReady && detectedLocalDir
+            ? `【本机文件夹直连规则】用户已连接就绪的小序 Windows 桌面助手，且明确指定了本机素材目录「${detectedLocalDir}」。执行阶段修图师（run_local_retouch_python）与视频师（run_local_video_python）可直接在本机读写该目录并回传压缩预览图验收，因此严禁要求用户上传图片或视频附件，严禁因未上传附件返回空 steps，必须直接向对应员工派发本机处理步骤！`
+            : "") +
           "只有所有工作都缺少必须由用户本人提供的原始私有素材或事实时才返回空 steps，并在 summary 一次列齐最少缺项。能先完成的交付继续安排；技术故障和服务不可用交给实际执行核验。勿虚构附件、来源或商品事实。图片、视频和文档成品必须有对应真实文件。",
       }),
     });
@@ -2896,6 +2927,12 @@ export async function runTeamExecution(
           tags: a.tags || [],
           createdAt: new Date(a.created_at).toISOString(),
         }));
+      },
+      diagnoseLocalPython: async (detectedDir: string) => {
+        const ready = await findReadyLocalPythonDevice(c.actor.id);
+        if (ready) return { ready: true as const };
+        const gap = await diagnoseLocalPythonDeviceGap(c.actor.id, detectedDir);
+        return { ready: false as const, message: gap.message };
       },
     },
     signal,

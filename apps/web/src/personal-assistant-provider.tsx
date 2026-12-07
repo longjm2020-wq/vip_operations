@@ -20,6 +20,7 @@ import {
   Select,
   Spin,
   Tabs,
+  Tooltip,
 } from "antd";
 import {
   ArrowRightOutlined,
@@ -163,7 +164,14 @@ import {
   useBrowserEmbedPreference,
   useBrowserExtension,
 } from "./browser-extension-client";
-import { desktopClientRequest, isDesktopClient } from "./desktop-client";
+import {
+  canPickLocalFolder,
+  desktopClientRequest,
+  formatLocalAccelSummary,
+  injectPickedLocalFolder,
+  isDesktopClient,
+  pickDesktopLocalFolder,
+} from "./desktop-client";
 import {
   AssistantDesktopTaskCard,
   isActiveDesktopTask,
@@ -2659,6 +2667,96 @@ export function PersonalAssistantProvider({
     docked &&
     (draftOverride?.mode === "employee" ||
       draftOverride?.mode === "employees");
+  const showComposerLocalFolderTool =
+    docked &&
+    (draftOverride?.mode === "employee" ||
+      draftOverride?.mode === "employees" ||
+      draftOverride?.mode === "group-reply");
+  const [composerPickingFolder, setComposerPickingFolder] = useState(false);
+  const composerMentionsLocalPath =
+    showComposerLocalFolderTool &&
+    /(?:[A-Za-z]:\\[^\n"']+|\/Users\/[^\n"']+)/u.test(text);
+  const readyComposerPythonDevice = desktop.data?.devices.find(
+    (d) =>
+      d.platform === "windows" &&
+      d.online &&
+      d.crossWindowAuthorized &&
+      d.localPythonWorker,
+  );
+  const onlineUnauthComposerWin = desktop.data?.devices.find(
+    (d) => d.platform === "windows" && d.online && !d.crossWindowAuthorized,
+  );
+  const handleComposerPickLocalFolder = async () => {
+    if (composerPickingFolder || busy || voice.listening) return;
+    setComposerPickingFolder(true);
+    const loadingKey = "global-composer-pick-folder";
+    try {
+      let targetDeviceId: string | undefined;
+      if (nativeDesktop) {
+        // 若用户正在小序桌面端窗口内但尚未一键连接/授权本机，先自动协助完成连接授权
+        if (!readyComposerPythonDevice) {
+          await setupDesktop();
+          await desktop.refetch();
+        }
+        if (!canPickLocalFolder()) {
+          message.warning(
+            "当前小序桌面端版本较旧，请在「我的电脑」面板下载更新至 v1.5.2+ 以一键选择本机文件夹",
+          );
+          selectSection("desktop");
+          return;
+        }
+      } else {
+        const latest =
+          desktop.data ?? (await desktop.refetch()).data;
+        const onlineWin = latest?.devices.find(
+          (d) => d.platform === "windows" && d.online,
+        );
+        if (!onlineWin) {
+          message.info(
+            "尚未检测到运行中的「小序 Windows 桌面端」：已为你打开右侧连接面板，请先下载并启动小序桌面端（v1.5.2）连接本机，即可零上传极速修图/剪辑",
+          );
+          selectSection("desktop");
+          return;
+        }
+        if (!onlineWin.localFolderPicker) {
+          message.warning(
+            "检测到你的小序桌面端版本较旧，请在右侧「我的电脑」下载更新至 v1.5.2+ 最新版（也可直接在输入框粘贴路径）",
+          );
+          selectSection("desktop");
+          return;
+        }
+        targetDeviceId = onlineWin.id;
+        message.open({
+          key: loadingKey,
+          type: "loading",
+          content: "已在本机桌面弹出文件夹选择窗口，请在桌面弹窗中选择素材目录…",
+          duration: 0,
+        });
+      }
+      const picked = await pickDesktopLocalFolder({
+        apiCall: (path, method = "GET") => api(path, method),
+        deviceId: targetDeviceId,
+      });
+      message.destroy(loadingKey);
+      if (picked.canceled || !picked.path) return;
+      const nextText = injectPickedLocalFolder(text, picked.path, (dir) =>
+        composerTargetEmployee?.kind === "image"
+          ? `按知识库修图规范批量精修本机文件夹 "${dir}"，高清成品留在本机并回传预览验收`
+          : composerTargetEmployee?.kind === "video"
+            ? `按知识库剪辑规范批量剪辑本机文件夹 "${dir}"，高清成片留在本机并回传关键帧验收`
+            : `处理本机素材文件夹 "${dir}"：`,
+      );
+      setText(nextText);
+      focusWorkspaceSender();
+    } catch (err) {
+      message.destroy(loadingKey);
+      message.error(
+        err instanceof Error ? err.message : "未能打开本机文件夹选择器",
+      );
+    } finally {
+      setComposerPickingFolder(false);
+    }
+  };
   const composerCatalogQuery = useQuery({
     queryKey: ["assistant-employees-catalog", user.id],
     enabled: Boolean(
@@ -3106,6 +3204,51 @@ export function PersonalAssistantProvider({
           />
         </>
       )}
+      {docked && composerMentionsLocalPath && (
+        <Alert
+          style={{ margin: "0 0 8px", borderRadius: 10 }}
+          type={readyComposerPythonDevice ? "success" : "warning"}
+          showIcon
+          title={
+            readyComposerPythonDevice
+              ? `本机零上传极速通道已就绪（${readyComposerPythonDevice.name} · ${formatLocalAccelSummary(readyComposerPythonDevice.localPythonEnv)}）`
+              : onlineUnauthComposerWin
+                ? `检测到小序桌面端（${onlineUnauthComposerWin.name}）在线，但尚未开启本机执行授权`
+                : "检测到本机文件夹路径，但当前未连接在线的「小序 Windows 桌面端」"
+          }
+          description={
+            readyComposerPythonDevice
+              ? "发送后 AI 员工将直接读取你本机文件夹执行多核/显卡加速处理，高清成品保存在本机，仅自动回传压缩预览图验收。"
+              : nativeDesktop
+                ? "点击右侧「一键连接本机」完成授权后发送，即可零上传直接在本机极速处理。"
+                : onlineUnauthComposerWin
+                  ? "请在桌面上的小序客户端点击允许授权（或打开右侧电脑面板核对），授权后再发送任务。"
+                  : "云端网页无法直接读取本机磁盘：请先打开并连接「小序 Windows 桌面端 v1.5.2」，连好后再发送即可零上传极速执行。"
+          }
+          action={
+            !readyComposerPythonDevice ? (
+              nativeDesktop ? (
+                <Button
+                  size="small"
+                  type="primary"
+                  loading={desktopConnecting}
+                  onClick={() => void setupDesktop()}
+                >
+                  一键连接本机
+                </Button>
+              ) : (
+                <Button
+                  size="small"
+                  type="primary"
+                  onClick={() => selectSection("desktop")}
+                >
+                  连接 / 下载桌面端
+                </Button>
+              )
+            ) : undefined
+          }
+        />
+      )}
       <Sender
         ref={inDrawer ? chatSender : workspaceSender}
         value={text}
@@ -3135,6 +3278,8 @@ export function PersonalAssistantProvider({
                   specOpen={creativeDraft.enabled}
                   selectedAssetCount={selectedCreativeAssetCount}
                   disabled={busy || voice.listening}
+                  pickingLocalFolder={composerPickingFolder}
+                  onPickLocalFolder={() => void handleComposerPickLocalFolder()}
                   onOpenAssetPicker={() => setAssetPickerOpen(true)}
                   onToggleSpec={() =>
                     setCreativeDraft((prev) => ({
@@ -3143,6 +3288,19 @@ export function PersonalAssistantProvider({
                     }))
                   }
                 />
+              ) : docked && draftOverride?.mode === "group-reply" ? (
+                <Tooltip title="直接选择本机原片/视频文件夹补充进本群任务">
+                  <Button
+                    size="small"
+                    type="text"
+                    className="composer-creative-btn"
+                    loading={composerPickingFolder}
+                    disabled={busy || voice.listening}
+                    onClick={() => void handleComposerPickLocalFolder()}
+                  >
+                    <span>⚡ 本机文件夹</span>
+                  </Button>
+                </Tooltip>
               ) : undefined
             }
             actions={

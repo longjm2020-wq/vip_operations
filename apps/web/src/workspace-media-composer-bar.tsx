@@ -17,6 +17,7 @@ import {
   SkinOutlined,
   SlidersOutlined,
   SoundOutlined,
+  ThunderboltOutlined,
   ToolOutlined,
   UserOutlined,
   VideoCameraOutlined,
@@ -781,18 +782,38 @@ export function ComposerCreativeTriggers({
   specOpen,
   selectedAssetCount,
   disabled,
+  pickingLocalFolder,
   onOpenAssetPicker,
   onToggleSpec,
+  onPickLocalFolder,
 }: {
   canToggleSpec: boolean;
   specOpen: boolean;
   selectedAssetCount: number;
   disabled?: boolean;
+  pickingLocalFolder?: boolean;
   onOpenAssetPicker: () => void;
   onToggleSpec: () => void;
+  onPickLocalFolder?: () => void;
 }) {
   return (
     <>
+      {onPickLocalFolder && (
+        <Tooltip title="直接选择本机原片/视频文件夹（零上传极速运行本机多核/显卡加速脚本，高清成品留在本机）">
+          <Button
+            size="small"
+            type="text"
+            className="composer-creative-btn"
+            icon={<ThunderboltOutlined />}
+            aria-label="选择本机文件夹"
+            loading={pickingLocalFolder}
+            disabled={disabled}
+            onClick={onPickLocalFolder}
+          >
+            <span>本机文件夹</span>
+          </Button>
+        </Tooltip>
+      )}
       <Tooltip title="从创作资产库选用形象、音频、服饰、道具或场景">
         <Button
           size="small"

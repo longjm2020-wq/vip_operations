@@ -106,6 +106,8 @@ import {
   cancelLocalScriptJobsForRun,
   completeDesktopFolderPick,
   completeLocalScriptJob,
+  diagnoseLocalPythonDeviceGap,
+  extractLocalWindowsDirFromGoal,
   findReadyLocalPythonDevice,
   queueLocalScriptJob,
   readDesktopFolderPick,
@@ -864,5 +866,29 @@ describe("本机 Python 修图与剪辑受控执行闭环", () => {
       maxFileKb: 480,
     });
     expect(parsedParams.maxFileKb).toBe(480);
+
+    // 4) 带引号的本机文件夹路径提取与离线/未授权精准诊断（防大模型误导用户上传原图）
+    const extracted = extractLocalWindowsDirFromGoal(
+      '修这组图，按 3:4 比例输出，本机图片文件夹路径："D:\\Desktop\\新建文件夹"',
+    );
+    expect(extracted).toBe("D:\\Desktop\\新建文件夹");
+
+    // 账号 2 无在线桌面端 -> 精准返回 OFFLINE 连接小序桌面端指引
+    const offlineGap = await diagnoseLocalPythonDeviceGap(
+      "2",
+      "D:\\Desktop\\新建文件夹",
+    );
+    expect(offlineGap.code).toBe("OFFLINE");
+    expect(offlineGap.message).toContain("小序 Windows 桌面端");
+    expect(offlineGap.message).toContain("D:\\Desktop\\新建文件夹");
+
+    // 账号 1 撤销跨窗口授权但仍在线 -> 精准返回 NEEDS_AUTH 授权指引
+    await setDesktopAuthorization(owner("1"), legacyDeviceId, false);
+    const unauthGap = await diagnoseLocalPythonDeviceGap(
+      "1",
+      "D:\\Desktop\\新建文件夹",
+    );
+    expect(unauthGap.code).toBe("NEEDS_AUTH");
+    expect(unauthGap.message).toContain("尚未开启本机执行授权");
   });
 });

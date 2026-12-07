@@ -72,6 +72,66 @@ export type ReadyLocalPythonDevice = {
   localFolderPicker?: boolean;
 };
 
+/** 从任务指令文本中提取用户提供的本机 Windows 文件夹绝对路径（忽略引号包裹） */
+export function extractLocalWindowsDirFromGoal(goal: string): string | null {
+  if (typeof goal !== "string" || !goal.trim()) return null;
+  const quotedMatch = goal.match(/["'「『]([A-Za-z]:\\[^"'」』\r\n]+)["'」』]/u);
+  const candidateRaw = quotedMatch
+    ? quotedMatch[1]
+    : goal.match(/([A-Za-z]:\\[^\s"'，。；,;）)\r\n]+)/u)?.[1];
+  if (!candidateRaw) return null;
+  const cleaned = candidateRaw.trim().replace(/\\+$/, "");
+  return isValidLocalWindowsDir(cleaned) ? cleaned : null;
+}
+
+/** 当任务包含本机路径但未找到就绪桌面助手时，精准诊断原因（离线 / 未授权 / 旧版本）并生成明确操作指引 */
+export async function diagnoseLocalPythonDeviceGap(
+  userId: string,
+  detectedDir: string,
+): Promise<{
+  code: "OFFLINE" | "NEEDS_AUTH" | "NEEDS_UPDATE";
+  message: string;
+}> {
+  try {
+    const onlineWin = await one(
+      db,
+      `SELECT id, name, authorization_id, coalesce(local_python_worker, false) AS local_python_worker
+       FROM public.assistant_desktop_devices
+       WHERE user_id = $1::bigint
+         AND platform = 'windows'
+         AND token_hash IS NOT NULL
+         AND revoked_at IS NULL
+         AND expires_at > now()
+         AND last_seen_at > now() - interval '25 seconds'
+       ORDER BY assistant_default DESC, last_seen_at DESC
+       LIMIT 1`,
+      userId,
+    );
+    if (onlineWin) {
+      const devName = String(onlineWin.name || "Windows 电脑");
+      if (!onlineWin.local_python_worker) {
+        return {
+          code: "NEEDS_UPDATE",
+          message: `已识别到本机文件夹路径「${detectedDir}」，但当前在线的小序桌面端（${devName}）版本较旧，尚未支持本机 Python 多核极速修图/剪辑。请在工作台「我的电脑」面板下载更新最新版小序桌面端（v1.5.2+）并重新打开，随后点击下方「在中栏补充资料」回复「继续」即可直接在本机零上传处理。`,
+        };
+      }
+      if (!onlineWin.authorization_id) {
+        return {
+          code: "NEEDS_AUTH",
+          message: `已识别到本机文件夹路径「${detectedDir}」，且检测到你的小序桌面端（${devName}）已在线，但尚未开启本机执行授权。请在小序桌面端（或工作台右上角「我的电脑」）点击一次允许本机操作授权，完成后点击下方「在中栏补充资料」回复「继续」，即可直接在本机零上传极速处理（无需上传图片附件）。`,
+        };
+      }
+    }
+  } catch (error) {
+    if (!isMissingSchemaError(error)) throw error;
+  }
+
+  return {
+    code: "OFFLINE",
+    message: `已识别到本机文件夹路径「${detectedDir}」，但当前未检测到在线的「小序 Windows 桌面端」。本系统支持原片零上传、直接在本机多核/显卡加速修图与剪辑：请先打开电脑上的「小序桌面端」并登录连接本机（如尚未安装，可在工作台「我的电脑」下载最新版 xuti-desktop.zip v1.5.2 并开启授权），连接成功后直接点击下方「在中栏补充资料」回复「已连接，继续」即可立即在本机执行（若当前不便运行桌面端，也可直接上传原图附件走云端处理）。`,
+  };
+}
+
 /** 查找当前账号在线、已记住授权且具备本机 Python 执行能力的 Windows 桌面设备 */
 export async function findReadyLocalPythonDevice(
   userId: string,
