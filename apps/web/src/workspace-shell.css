@@ -60,9 +60,17 @@
   flex: 0 0 auto;
   max-height: 224px;
   overflow-y: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 8px 12px 4px;
   border-top: 1px solid var(--app-border);
+}
+.workspace-future
+  .sidebar:not(.ant-layout-sider-collapsed):has(.sidebar-workspace-slot:not(:empty))
+  .ant-menu::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 .workspace-future
   .sidebar:not(.ant-layout-sider-collapsed):has(.sidebar-workspace-slot:not(:empty))

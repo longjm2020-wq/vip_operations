@@ -70,6 +70,13 @@ a {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.sidebar .ant-menu-root::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 .sidebar-footer {
   flex-shrink: 0;
@@ -983,11 +990,16 @@ pre {
   position: absolute;
   inset: 0;
   background: linear-gradient(
-    112deg,
-    var(--app-logo-highlight) 0%,
-    var(--app-logo-mid) 52%,
-    var(--app-logo-base) 100%
+    108deg,
+    var(--app-logo-mid) 0%,
+    var(--app-logo-base) 16%,
+    var(--app-logo-mid) 34%,
+    var(--app-logo-highlight) 48%,
+    var(--app-logo-base) 62%,
+    var(--app-logo-highlight) 78%,
+    var(--app-logo-mid) 100%
   );
+  background-size: 280% 100%;
   -webkit-mask-image: url("/xuti-logo2.png");
   mask-image: url("/xuti-logo2.png");
   -webkit-mask-position: center;
@@ -996,6 +1008,8 @@ pre {
   mask-repeat: no-repeat;
   -webkit-mask-size: contain;
   mask-size: contain;
+  filter: drop-shadow(0 0 7px var(--app-logo-shadow));
+  animation: brand-gradient-flow 6s ease-in-out infinite;
 }
 .sidebar .brand {
   padding: 0 20px;

@@ -94,7 +94,13 @@
   overflow-y: auto;
   overflow-x: hidden;
   padding: 8px 0 16px;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.workspace-sublist-scroll::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* 二级列表分组（组内 2px，组间 16px + 12px，严格呈现层级归属） */
