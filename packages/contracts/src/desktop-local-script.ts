@@ -120,7 +120,7 @@ export const localRetouchParamsSchema = z
       .enum(["keep", "clean_light", "pure_white"])
       .default("keep"),
     maxFileKb: z.number().int().min(0).max(20480).default(0),
-    maxPreviewCount: z.number().int().min(1).max(12).default(8),
+    maxPreviewCount: z.number().int().min(1).max(12).default(4),
     note: z.string().trim().max(500).default(""),
   })
   .strict();

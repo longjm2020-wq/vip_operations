@@ -534,18 +534,18 @@ export async function pollLocalScriptForDevice(
       }
     }
 
-    // 超时未更新的僵尸运行态自动失败，避免永久阻塞队列
+    // 超时未更新或桌面端断线的僵尸运行态自动释放，避免阻塞队列
     await tx.$executeRawUnsafe(
       `UPDATE public.assistant_desktop_script_jobs
        SET status = 'FAILED',
-           stage = '本机执行超时或桌面端连接断开',
-           error_note = '超过 45 分钟未收到本机脚本进度上报，已自动结束任务',
+           stage = '本机执行超时或桌面端曾断开连接',
+           error_note = '超过 10 分钟未收到本机脚本进度上报，已自动结束旧任务',
            finished_at = now(),
            updated_at = now()
        WHERE device_id = $1::uuid
          AND user_id = $2::bigint
          AND status IN ('PREPARING_ENV', 'RUNNING', 'UPLOADING_PREVIEWS')
-         AND updated_at < now() - interval '45 minutes'`,
+         AND updated_at < now() - interval '10 minutes'`,
       deviceId,
       userId,
     );
@@ -657,7 +657,12 @@ export async function reportLocalScriptProgress(
 
   await one(
     db,
-    `UPDATE public.assistant_desktop_script_jobs
+    `WITH touch_dev AS (
+       UPDATE public.assistant_desktop_devices
+       SET last_seen_at = now()
+       WHERE id = $5::uuid AND user_id = $6::bigint
+     )
+     UPDATE public.assistant_desktop_script_jobs
      SET status = $2,
          stage = $3,
          progress = $4::int,
@@ -670,6 +675,8 @@ export async function reportLocalScriptProgress(
     body.status,
     body.stage,
     body.progress,
+    deviceId,
+    c.actor.id,
   );
   return { ok: true };
 }
@@ -765,7 +772,12 @@ export async function uploadLocalScriptPreview(
 
   await one(
     db,
-    `UPDATE public.assistant_desktop_script_jobs
+    `WITH touch_dev AS (
+       UPDATE public.assistant_desktop_devices
+       SET last_seen_at = now()
+       WHERE id = $4::uuid AND user_id = $3::bigint
+     )
+     UPDATE public.assistant_desktop_script_jobs
      SET status = 'UPLOADING_PREVIEWS',
          preview_file_ids = preview_file_ids || $2::jsonb,
          updated_at = now()
@@ -776,6 +788,7 @@ export async function uploadLocalScriptPreview(
     jobId,
     JSON.stringify([savedFile.id]),
     c.actor.id,
+    deviceId,
   );
 
   return { file: savedFile };
@@ -847,12 +860,43 @@ export async function readLocalScriptJob(
   try {
     const row = await one(
       db,
-      `SELECT * FROM public.assistant_desktop_script_jobs
-       WHERE id = $1::uuid AND user_id = $2::bigint`,
+      `SELECT j.*,
+         COALESCE(d.last_seen_at > now() - interval '50 seconds', false) AS device_alive,
+         (j.updated_at < now() - interval '50 seconds') AS job_stalled,
+         (j.status = 'QUEUED' AND j.created_at < now() - interval '30 seconds' AND NOT COALESCE(d.last_seen_at > now() - interval '25 seconds', false)) AS queue_orphaned
+       FROM public.assistant_desktop_script_jobs j
+       LEFT JOIN public.assistant_desktop_devices d ON d.id = j.device_id
+       WHERE j.id = $1::uuid AND j.user_id = $2::bigint`,
       jobId,
       userId,
     );
-    return row ? localScriptJobView(row) : null;
+    if (!row) return null;
+
+    if (
+      ["QUEUED", "PREPARING_ENV", "RUNNING", "UPLOADING_PREVIEWS"].includes(
+        String(row.status),
+      ) &&
+      (row.queue_orphaned || (!row.device_alive && row.job_stalled))
+    ) {
+      const failedRow = await one(
+        db,
+        `UPDATE public.assistant_desktop_script_jobs
+         SET status = 'FAILED',
+             stage = '本机桌面助手连接已中断或未响应',
+             error_note = '本机桌面助手连接已断开或未响应，请打开最新版小序桌面端（v1.5.3+）连接本机后点击「继续推进」恢复极速执行',
+             finished_at = now(),
+             updated_at = now()
+         WHERE id = $1::uuid
+           AND user_id = $2::bigint
+           AND status IN ('QUEUED', 'PREPARING_ENV', 'RUNNING', 'UPLOADING_PREVIEWS')
+         RETURNING *`,
+        jobId,
+        userId,
+      );
+      if (failedRow) return localScriptJobView(failedRow);
+    }
+
+    return localScriptJobView(row);
   } catch (error) {
     if (isMissingSchemaError(error)) return null;
     throw error;

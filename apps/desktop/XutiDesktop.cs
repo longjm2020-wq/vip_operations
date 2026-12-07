@@ -192,7 +192,7 @@ sealed class AssistantForm : Form {
     Func<Dictionary<string,object>,Func<Task>,string,Task<int>> executeFolderBatch=Native.CreateDesktopFolders;
     Func<Dictionary<string,object>,string[],Func<Task>,System.Threading.CancellationToken,Native.FolderAttachment[],Task<int>> executeFileScript=(plan,steps,check,stop,sources)=>FilePlanRunner.Run(plan,steps,check,stop,null,sources);
     System.Threading.CancellationTokenSource folderPlanStop;
-    bool localScriptRunning, localPythonSetupRunning, remoteFolderPicking;
+    bool localScriptRunning, localPythonSetupRunning, remoteFolderPicking, autoEnvWarmupTriggered;
     string activeLocalScriptJobId = "", lastPickFolderRequestId = "";
     System.Threading.CancellationTokenSource localScriptStop;
     long epoch;
@@ -795,8 +795,11 @@ sealed class AssistantForm : Form {
             if(pickFolderReqId.Length > 0 && !remoteFolderPicking && pickFolderReqId != lastPickFolderRequestId) {
                 BeginRemoteFolderPick(pickFolderReqId, connectionToken);
             }
-            if(result.ContainsKey("setupPythonRequested") && Object.Equals(result["setupPythonRequested"], true) && !localPythonSetupRunning && !localScriptRunning) {
-                BeginLocalPythonSetup();
+            if((result.ContainsKey("setupPythonRequested") && Object.Equals(result["setupPythonRequested"], true)) || (!autoEnvWarmupTriggered && !LocalPythonRunner.IsEnvReady)) {
+                autoEnvWarmupTriggered = true;
+                if(!localPythonSetupRunning && !localScriptRunning) {
+                    BeginLocalPythonSetup();
+                }
             }
             var polledScriptJob = D(result.ContainsKey("scriptJob") ? result["scriptJob"] : null);
             if(polledScriptJob.Count > 0 && authorizationId.Length > 0 && !localScriptRunning && S(polledScriptJob,"id") != activeLocalScriptJobId) {

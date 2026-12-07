@@ -147,7 +147,7 @@ const localRetouchPythonTool = {
         },
         maxPreviewCount: {
           type: "integer",
-          description: "最多回传网页展示的压缩预览图数量 (1 到 12，建议 8)",
+          description: "最多回传网页展示的压缩预览图数量 (1 到 12，默认建议 4 以加快回传与验收)",
         },
         note: { type: "string", description: "本次采用的视觉/修图规范说明" },
       },
@@ -1731,8 +1731,8 @@ export async function runTeamExecution(
       ? await findReadyLocalPythonDevice(c.actor.id)
       : null;
     const waitLocalScriptJob = async (jobId: string) => {
-      const deadline = Date.now() + 45 * 60 * 1000;
-      let pollDelay = 1500;
+      const deadline = Date.now() + 20 * 60 * 1000;
+      let pollDelay = 350;
       while (Date.now() < deadline) {
         try {
           await check();
@@ -1759,11 +1759,11 @@ export async function runTeamExecution(
           Math.min(pollDelay, Math.max(0, deadline - Date.now())),
           signal,
         );
-        pollDelay = Math.min(pollDelay + 500, 3000);
+        pollDelay = Math.min(pollDelay + 150, 1000);
       }
       await cancelLocalScriptJobsForRun(c.actor.id, run.id).catch(() => {});
       throw new TeamNeedsUser(
-        "等待本机桌面助手执行 Python 脚本超过 45 分钟，已取消等待",
+        "等待本机桌面助手执行 Python 脚本超时，请确认桌面端正常运行后重试",
       );
     };
     const modelOptions = {
@@ -1915,7 +1915,7 @@ export async function runTeamExecution(
                       guidance:
                         request.purpose === "plan"
                           ? "用户已连接支持本机 Python 修图/剪辑的 Windows 桌面助手。如任务给出本机文件夹路径（例如 D:\\Desktop\\修图测试），允许直接规划对应执行步骤，无需因为未上传文件而拦截。"
-                          : "用户已连接支持本机 Python 的桌面助手。当任务包含本机文件夹路径时，优先根据任务与公司知识库参数调用 run_local_retouch_python（修图）或 run_local_video_python（剪辑）。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图；首次使用如环境未配置，本机桌面端会自动完成环境安装并运行。",
+                          : "用户已连接支持本机 Python 的桌面助手。当任务包含本机文件夹路径时，立即直接调用 run_local_retouch_python（修图，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑），无需长篇前置说明。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图；拿到结果后简明汇总本机输出目录与处理统计即可。",
                     },
                   }),
                 },

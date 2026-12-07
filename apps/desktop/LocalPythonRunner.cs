@@ -182,6 +182,13 @@ static class LocalPythonRunner {
         get { return Interlocked.CompareExchange(ref envSyncInProgress, 0, 0) == 1; }
     }
 
+    public static bool IsEnvReady {
+        get {
+            var snap = CurrentEnvSnapshot();
+            return snap != null && snap.ContainsKey("ready") && object.Equals(snap["ready"], true);
+        }
+    }
+
     static string VenvPythonPath {
         get { return Path.Combine(RuntimeRoot, "venv", "Scripts", "python.exe"); }
     }
@@ -274,15 +281,15 @@ static class LocalPythonRunner {
             client.DefaultRequestHeaders.UserAgent.ParseAdd("XutiDesktopAssistant/1.5");
             foreach (string url in urls) {
                 try {
-                    using (var resp = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct)) {
+                    using (var resp = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false)) {
                         if (!resp.IsSuccessStatusCode) {
                             lastErr = new IOException("HTTP " + (int)resp.StatusCode + " @ " + url);
                             continue;
                         }
                         string tmp = targetFile + ".downloading";
-                        using (var src = await resp.Content.ReadAsStreamAsync())
+                        using (var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
                         using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true)) {
-                            await src.CopyToAsync(dst, 65536, ct);
+                            await src.CopyToAsync(dst, 65536, ct).ConfigureAwait(false);
                         }
                         if (File.Exists(targetFile)) File.Delete(targetFile);
                         File.Move(tmp, targetFile);
@@ -329,7 +336,7 @@ static class LocalPythonRunner {
             var args = new List<string> { "-m", "pip", "install", "--no-warn-script-location", "--prefer-binary", "--disable-pip-version-check" };
             args.AddRange(mirrorOrders[i]);
             args.AddRange(packages);
-            var res = await RunProcessAsync(pythonExe, args.ToArray(), null, null, ct, 600000);
+            var res = await RunProcessAsync(pythonExe, args.ToArray(), null, null, ct, 600000).ConfigureAwait(false);
             if (res.ExitCode == 0) {
                 return;
             }
@@ -338,258 +345,300 @@ static class LocalPythonRunner {
         throw new InvalidOperationException("安装 Python 图像处理组件失败：" + (lastErr ?? "").Trim());
     }
 
-    public static async Task<string> EnsureEnvironmentAsync(Action<int, string> onProgress, CancellationToken ct) {
-        Action<int, string> report = (pct, msg) => {
-            UpdateEnvSnapshot(false, "installing", msg, null, false, null);
-            if (onProgress != null) onProgress(pct, msg);
-        };
-
-        if (Interlocked.CompareExchange(ref envSyncInProgress, 1, 0) != 0) {
-            for (int wait = 0; wait < 240; wait++) {
-                ct.ThrowIfCancellationRequested();
-                await Task.Delay(1000, ct);
-                if (Interlocked.CompareExchange(ref envSyncInProgress, 0, 0) == 0) break;
-            }
-            string readyPy = FindExistingIsolatedPython();
-            string verReady;
-            string encReady;
-            if (!string.IsNullOrEmpty(readyPy) && ProbePythonPackages(readyPy, out verReady, out encReady) == null) {
-                UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", verReady, true, null, encReady);
-                return readyPy;
-            }
-            throw new InvalidOperationException("正在配置本机 Python 环境，请稍后再试。");
-        }
-
-        try {
-            Directory.CreateDirectory(RuntimeRoot);
-            string existing = FindExistingIsolatedPython();
-            string ver;
-            string encExisting;
-            if (!string.IsNullOrEmpty(existing) && ProbePythonPackages(existing, out ver, out encExisting) == null) {
-                UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", ver, true, null, encExisting);
-                if (onProgress != null) onProgress(100, "本机 Python 环境校验通过");
-                return existing;
-            }
-
-            report(10, "首次使用或新电脑检测中：查找本地 Python 或准备便携版运行时...");
-            string targetPy = null;
-            string sysPy = FindSystemPython3();
-            if (!string.IsNullOrEmpty(sysPy)) {
-                string venvDir = Path.Combine(RuntimeRoot, "venv");
-                report(25, "已找到系统 Python，正在创建独立隔离运行环境...");
-                var venvRes = await RunProcessAsync(sysPy, new[] { "-m", "venv", venvDir }, null, null, ct, 120000);
-                if (venvRes.ExitCode == 0 && File.Exists(VenvPythonPath)) {
-                    targetPy = VenvPythonPath;
+    public static Task<string> EnsureEnvironmentAsync(Action<int, string> onProgress, CancellationToken ct) {
+        // 强制在后台线程池执行环境探测与包安装，彻底脱离 WinForms UI SynchronizationContext 防止死锁
+        return Task.Run(async () => {
+            Action<int, string> report = (pct, msg) => {
+                UpdateEnvSnapshot(false, "installing", msg, null, false, null);
+                if (onProgress != null) {
+                    try { onProgress(pct, msg); } catch {}
                 }
+            };
+
+            if (Interlocked.CompareExchange(ref envSyncInProgress, 1, 0) != 0) {
+                for (int wait = 0; wait < 240; wait++) {
+                    ct.ThrowIfCancellationRequested();
+                    await Task.Delay(1000, ct).ConfigureAwait(false);
+                    if (Interlocked.CompareExchange(ref envSyncInProgress, 0, 0) == 0) break;
+                }
+                string readyPy = FindExistingIsolatedPython();
+                string verReady;
+                string encReady;
+                if (!string.IsNullOrEmpty(readyPy) && ProbePythonPackages(readyPy, out verReady, out encReady) == null) {
+                    UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", verReady, true, null, encReady);
+                    return readyPy;
+                }
+                throw new InvalidOperationException("正在配置本机 Python 环境，请稍后再试。");
             }
 
-            if (string.IsNullOrEmpty(targetPy)) {
-                string embedDir = Path.Combine(RuntimeRoot, "python");
-                if (!File.Exists(EmbedPythonPath)) {
-                    report(20, "未检测到本机 Python 3.10+，正在自动下载便携版 Python 3.12 运行时...");
-                    string zipFile = Path.Combine(RuntimeRoot, "python-embed.zip");
-                    await DownloadFileWithFallbackAsync(
-                        new[] {
-                            "https://registry.npmmirror.com/-/binary/python/3.12.8/python-3.12.8-embed-amd64.zip",
-                            "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip"
-                        },
-                        zipFile,
-                        ct
-                    );
-                    if (Directory.Exists(embedDir)) Directory.Delete(embedDir, true);
-                    Directory.CreateDirectory(embedDir);
-                    ZipFile.ExtractToDirectory(zipFile, embedDir);
-                    try { File.Delete(zipFile); } catch {}
-                    ConfigureEmbedPthFile(embedDir);
-                }
-
-                string pipProbeVer = "";
-                var pipCheck = await RunProcessAsync(EmbedPythonPath, new[] { "-m", "pip", "--version" }, null, null, ct, 15000);
-                if (pipCheck.ExitCode != 0) {
-                    report(35, "正在初始化包管理器 pip...");
-                    string getPip = Path.Combine(RuntimeRoot, "get-pip.py");
-                    await DownloadFileWithFallbackAsync(
-                        new[] {
-                            "https://mirrors.aliyun.com/pypi/get-pip.py",
-                            "https://bootstrap.pypa.io/get-pip.py"
-                        },
-                        getPip,
-                        ct
-                    );
-                    var pipInstall = await RunProcessAsync(
-                        EmbedPythonPath,
-                        new[] { getPip, "--no-warn-script-location", "-i", "https://mirrors.aliyun.com/pypi/simple/", "--trusted-host", "mirrors.aliyun.com" },
-                        null,
-                        null,
-                        ct,
-                        180000
-                    );
-                    if (pipInstall.ExitCode != 0) {
-                        var pipFallback = await RunProcessAsync(EmbedPythonPath, new[] { getPip, "--no-warn-script-location" }, null, null, ct, 180000);
-                        if (pipFallback.ExitCode != 0) {
-                            throw new InvalidOperationException("初始化 pip 失败：" + pipFallback.Stderr);
-                        }
+            try {
+                Directory.CreateDirectory(RuntimeRoot);
+                string existing = FindExistingIsolatedPython();
+                string ver;
+                string encExisting;
+                if (!string.IsNullOrEmpty(existing) && ProbePythonPackages(existing, out ver, out encExisting) == null) {
+                    UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", ver, true, null, encExisting);
+                    if (onProgress != null) {
+                        try { onProgress(100, "本机 Python 环境校验通过"); } catch {}
                     }
-                    try { File.Delete(getPip); } catch {}
+                    return existing;
                 }
-                GC.KeepAlive(pipProbeVer);
-                targetPy = EmbedPythonPath;
+
+                report(10, "首次使用或新电脑检测中：查找本地 Python 或准备便携版运行时...");
+                string targetPy = null;
+                string sysPy = FindSystemPython3();
+                if (!string.IsNullOrEmpty(sysPy)) {
+                    string venvDir = Path.Combine(RuntimeRoot, "venv");
+                    report(25, "已找到系统 Python，正在创建独立隔离运行环境...");
+                    var venvRes = await RunProcessAsync(sysPy, new[] { "-m", "venv", venvDir }, null, null, ct, 120000).ConfigureAwait(false);
+                    if (venvRes.ExitCode == 0 && File.Exists(VenvPythonPath)) {
+                        targetPy = VenvPythonPath;
+                    }
+                }
+
+                if (string.IsNullOrEmpty(targetPy)) {
+                    string embedDir = Path.Combine(RuntimeRoot, "python");
+                    if (!File.Exists(EmbedPythonPath)) {
+                        report(20, "未检测到本机 Python 3.10+，正在自动下载便携版 Python 3.12 运行时...");
+                        string zipFile = Path.Combine(RuntimeRoot, "python-embed.zip");
+                        await DownloadFileWithFallbackAsync(
+                            new[] {
+                                "https://registry.npmmirror.com/-/binary/python/3.12.8/python-3.12.8-embed-amd64.zip",
+                                "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip"
+                            },
+                            zipFile,
+                            ct
+                        ).ConfigureAwait(false);
+                        if (Directory.Exists(embedDir)) Directory.Delete(embedDir, true);
+                        Directory.CreateDirectory(embedDir);
+                        ZipFile.ExtractToDirectory(zipFile, embedDir);
+                        try { File.Delete(zipFile); } catch {}
+                        ConfigureEmbedPthFile(embedDir);
+                    }
+
+                    string pipProbeVer = "";
+                    var pipCheck = await RunProcessAsync(EmbedPythonPath, new[] { "-m", "pip", "--version" }, null, null, ct, 15000).ConfigureAwait(false);
+                    if (pipCheck.ExitCode != 0) {
+                        report(35, "正在初始化包管理器 pip...");
+                        string getPip = Path.Combine(RuntimeRoot, "get-pip.py");
+                        await DownloadFileWithFallbackAsync(
+                            new[] {
+                                "https://mirrors.aliyun.com/pypi/get-pip.py",
+                                "https://bootstrap.pypa.io/get-pip.py"
+                            },
+                            getPip,
+                            ct
+                        ).ConfigureAwait(false);
+                        var pipInstall = await RunProcessAsync(
+                            EmbedPythonPath,
+                            new[] { getPip, "--no-warn-script-location", "-i", "https://mirrors.aliyun.com/pypi/simple/", "--trusted-host", "mirrors.aliyun.com" },
+                            null,
+                            null,
+                            ct,
+                            180000
+                        ).ConfigureAwait(false);
+                        if (pipInstall.ExitCode != 0) {
+                            var pipFallback = await RunProcessAsync(EmbedPythonPath, new[] { getPip, "--no-warn-script-location" }, null, null, ct, 180000).ConfigureAwait(false);
+                            if (pipFallback.ExitCode != 0) {
+                                throw new InvalidOperationException("初始化 pip 失败：" + pipFallback.Stderr);
+                            }
+                        }
+                        try { File.Delete(getPip); } catch {}
+                    }
+                    GC.KeepAlive(pipProbeVer);
+                    targetPy = EmbedPythonPath;
+                }
+
+                await InstallPackagesWithMirrorsAsync(targetPy, report, ct).ConfigureAwait(false);
+
+                report(92, "正在核验 OpenCV / Pillow / FFmpeg 模块与硬件编码器...");
+                string hwEnc;
+                string probeErr = ProbePythonPackages(targetPy, out ver, out hwEnc);
+                if (probeErr != null) {
+                    throw new InvalidOperationException("环境安装后校验未通过：" + probeErr);
+                }
+
+                UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", ver, true, null, hwEnc);
+                if (onProgress != null) {
+                    try { onProgress(100, "本机 Python 修图/剪辑环境已就绪"); } catch {}
+                }
+                return targetPy;
+            } catch (Exception ex) {
+                UpdateEnvSnapshot(false, "error", "环境自动配置失败", null, false, ex.Message);
+                throw;
+            } finally {
+                Interlocked.Exchange(ref envSyncInProgress, 0);
             }
-
-            await InstallPackagesWithMirrorsAsync(targetPy, report, ct);
-
-            report(92, "正在核验 OpenCV / Pillow / FFmpeg 模块与硬件编码器...");
-            string hwEnc;
-            string probeErr = ProbePythonPackages(targetPy, out ver, out hwEnc);
-            if (probeErr != null) {
-                throw new InvalidOperationException("环境安装后校验未通过：" + probeErr);
-            }
-
-            UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", ver, true, null, hwEnc);
-            if (onProgress != null) onProgress(100, "本机 Python 修图/剪辑环境已就绪");
-            return targetPy;
-        } catch (Exception ex) {
-            UpdateEnvSnapshot(false, "error", "环境自动配置失败", null, false, ex.Message);
-            throw;
-        } finally {
-            Interlocked.Exchange(ref envSyncInProgress, 0);
-        }
+        }, ct);
     }
 
-    public static async Task RunJobAsync(
+    public static Task RunJobAsync(
         Dictionary<string, object> job,
         Func<string, string, int, Task<bool>> reportProgressAsync,
         Func<Dictionary<string, object>, Task> uploadPreviewAsync,
         Func<bool, string, Dictionary<string, object>, string, Task> completeAsync,
         CancellationToken ct
     ) {
-        string scriptKind = AssistantForm.S(job, "scriptKind");
-        string title = AssistantForm.S(job, "title");
-        var rawParams = AssistantForm.D(job.ContainsKey("params") ? job["params"] : null);
-        string tempDir = Path.Combine(Path.GetTempPath(), "xuti-py-job-" + Guid.NewGuid().ToString("N"));
-        string localOutputDir = "";
-        bool completedOk = false;
-        Dictionary<string, object> summaryOut = new Dictionary<string, object>();
-        string failureMessage = "";
+        // 全程在后台线程池运行，绝不阻塞 WinForms UI 主线程或同步等待 HTTP 进度上报
+        return Task.Run(async () => {
+            string scriptKind = AssistantForm.S(job, "scriptKind");
+            string title = AssistantForm.S(job, "title");
+            var rawParams = AssistantForm.D(job.ContainsKey("params") ? job["params"] : null);
+            string tempDir = Path.Combine(Path.GetTempPath(), "xuti-py-job-" + Guid.NewGuid().ToString("N"));
+            string localOutputDir = "";
+            bool completedOk = false;
+            Dictionary<string, object> summaryOut = new Dictionary<string, object>();
+            string failureMessage = "";
+            int canceledFlag = 0;
+            long lastProgressReportTick = 0;
+            int progressInFlight = 0;
 
-        try {
-            string inputDir = ValidateLocalDir(AssistantForm.S(rawParams, "inputDir"));
-            if (!Directory.Exists(inputDir)) {
-                throw new DirectoryNotFoundException("本机找不到指定文件夹：" + inputDir);
-            }
-            rawParams["inputDir"] = inputDir;
-            string scriptPath = ResolveScriptPath(scriptKind);
-
-            string pythonExe = await EnsureEnvironmentAsync((pct, stage) => {
-                // Fire and forget non-fatal progress updates on best effort
-                try {
-                    reportProgressAsync("PREPARING_ENV", stage, Math.Min(25, Math.Max(2, pct / 4))).GetAwaiter().GetResult();
-                } catch {}
-            }, ct);
-
-            if (await reportProgressAsync("RUNNING", "正在启动本机 Python：" + title, 10)) {
-                throw new OperationCanceledException("任务已在网页端停止");
-            }
-
-            string previewDir = Path.Combine(tempDir, "previews");
-            Directory.CreateDirectory(previewDir);
-            string manifestPath = Path.Combine(tempDir, "manifest.json");
-            string configPath = Path.Combine(tempDir, "config.json");
-
-            var serializer = new JavaScriptSerializer { MaxJsonLength = 2000000 };
-            var configObj = new Dictionary<string, object> {
-                { "jobId", AssistantForm.S(job, "id") },
-                { "previewDir", previewDir },
-                { "manifestPath", manifestPath },
-                { "params", rawParams }
-            };
-            File.WriteAllText(configPath, serializer.Serialize(configObj), Utf8NoBom);
-
-            bool canceledByRemote = false;
-            var procRes = await RunProcessAsync(
-                pythonExe,
-                new[] { "-u", scriptPath, "--config", configPath },
-                inputDir,
-                line => {
-                    if (line.StartsWith("PROGRESS ")) {
-                        string rest = line.Substring(9).Trim();
-                        int spaceIdx = rest.IndexOf(' ');
-                        int pct = 20;
-                        string stage = rest;
-                        if (spaceIdx > 0) {
-                            int parsedPct;
-                            if (int.TryParse(rest.Substring(0, spaceIdx), out parsedPct)) {
-                                pct = Math.Max(5, Math.Min(95, parsedPct));
-                                stage = rest.Substring(spaceIdx + 1).Trim();
-                            }
-                        }
-                        try {
-                            bool canceled = reportProgressAsync("RUNNING", stage, pct).GetAwaiter().GetResult();
-                            if (canceled) canceledByRemote = true;
-                        } catch {}
-                        return !canceledByRemote;
+            Action<string, string, int, bool> fireProgress = (st, msg, pct, force) => {
+                long nowMs = Environment.TickCount & int.MaxValue;
+                if (!force && (nowMs - Interlocked.Read(ref lastProgressReportTick) < 550 || Interlocked.CompareExchange(ref progressInFlight, 1, 0) != 0)) {
+                    return;
+                }
+                if (force) {
+                    Interlocked.Exchange(ref progressInFlight, 1);
+                }
+                Interlocked.Exchange(ref lastProgressReportTick, nowMs);
+                Task.Run(async () => {
+                    try {
+                        bool c = await reportProgressAsync(st, msg, pct).ConfigureAwait(false);
+                        if (c) Interlocked.Exchange(ref canceledFlag, 1);
+                    } catch {
+                    } finally {
+                        Interlocked.Exchange(ref progressInFlight, 0);
                     }
-                    return !canceledByRemote;
-                },
-                ct,
-                2700000
-            );
+                });
+            };
 
-            if (canceledByRemote || ct.IsCancellationRequested) {
-                throw new OperationCanceledException("任务已在网页端停止");
-            }
-            if (procRes.ExitCode != 0 || !File.Exists(manifestPath)) {
-                string errMsg = string.IsNullOrWhiteSpace(procRes.Stderr) ? procRes.Stdout : procRes.Stderr;
-                throw new InvalidOperationException("本机脚本执行未完成：" + (string.IsNullOrWhiteSpace(errMsg) ? "未知错误" : errMsg.Trim()));
-            }
+            try {
+                string inputDir = ValidateLocalDir(AssistantForm.S(rawParams, "inputDir"));
+                if (!Directory.Exists(inputDir)) {
+                    throw new DirectoryNotFoundException("本机找不到指定文件夹：" + inputDir);
+                }
+                rawParams["inputDir"] = inputDir;
+                string scriptPath = ResolveScriptPath(scriptKind);
 
-            var manifest = AssistantForm.D(serializer.DeserializeObject(File.ReadAllText(manifestPath, Utf8NoBom)));
-            localOutputDir = AssistantForm.S(manifest, "localOutputDir");
-            var previews = manifest.ContainsKey("previews") ? manifest["previews"] as object[] : null;
+                string pythonExe = await EnsureEnvironmentAsync((pct, stage) => {
+                    fireProgress("PREPARING_ENV", stage, Math.Min(25, Math.Max(2, pct / 4)), true);
+                }, ct).ConfigureAwait(false);
 
-            if (previews != null && previews.Length > 0) {
-                if (await reportProgressAsync("UPLOADING_PREVIEWS", "正在回传 " + previews.Length + " 张压缩预览图至网页", 96)) {
+                if (await reportProgressAsync("RUNNING", "正在启动本机极速引擎：" + title, 10).ConfigureAwait(false)) {
                     throw new OperationCanceledException("任务已在网页端停止");
                 }
-                for (int i = 0; i < previews.Length; i++) {
-                    ct.ThrowIfCancellationRequested();
-                    var p = AssistantForm.D(previews[i]);
-                    string prevPath = AssistantForm.S(p, "previewPath");
-                    if (!File.Exists(prevPath)) continue;
-                    byte[] bytes = File.ReadAllBytes(prevPath);
-                    var uploadPayload = new Dictionary<string, object> {
-                        { "fileName", AssistantForm.S(p, "fileName") },
-                        { "mime", "image/jpeg" },
-                        { "base64", Convert.ToBase64String(bytes) },
-                        { "originalName", AssistantForm.S(p, "originalName") },
-                    };
-                    if (p.ContainsKey("width")) uploadPayload["width"] = Convert.ToInt32(p["width"]);
-                    if (p.ContainsKey("height")) uploadPayload["height"] = Convert.ToInt32(p["height"]);
-                    if (p.ContainsKey("originalBytes")) uploadPayload["originalBytes"] = Convert.ToInt64(p["originalBytes"]);
-                    await uploadPreviewAsync(uploadPayload);
-                }
-            }
 
-            summaryOut = new Dictionary<string, object> {
-                { "sourceCount", manifest.ContainsKey("sourceCount") ? manifest["sourceCount"] : 0 },
-                { "outputCount", manifest.ContainsKey("outputCount") ? manifest["outputCount"] : 0 },
-                { "durationSec", manifest.ContainsKey("durationSec") ? manifest["durationSec"] : 0 },
-                { "note", AssistantForm.S(manifest, "note") },
-                { "outputs", manifest.ContainsKey("outputs") ? manifest["outputs"] : new object[0] }
-            };
-            completedOk = true;
-        } catch (OperationCanceledException) {
-            failureMessage = "本机任务已取消";
-        } catch (Exception ex) {
-            failureMessage = ex.Message;
-        } finally {
+                string previewDir = Path.Combine(tempDir, "previews");
+                Directory.CreateDirectory(previewDir);
+                string manifestPath = Path.Combine(tempDir, "manifest.json");
+                string configPath = Path.Combine(tempDir, "config.json");
+
+                var serializer = new JavaScriptSerializer { MaxJsonLength = 2000000 };
+                var configObj = new Dictionary<string, object> {
+                    { "jobId", AssistantForm.S(job, "id") },
+                    { "previewDir", previewDir },
+                    { "manifestPath", manifestPath },
+                    { "params", rawParams }
+                };
+                File.WriteAllText(configPath, serializer.Serialize(configObj), Utf8NoBom);
+
+                var procRes = await RunProcessAsync(
+                    pythonExe,
+                    new[] { "-u", scriptPath, "--config", configPath },
+                    inputDir,
+                    line => {
+                        if (line.StartsWith("PROGRESS ")) {
+                            string rest = line.Substring(9).Trim();
+                            int spaceIdx = rest.IndexOf(' ');
+                            int pct = 20;
+                            string stage = rest;
+                            if (spaceIdx > 0) {
+                                int parsedPct;
+                                if (int.TryParse(rest.Substring(0, spaceIdx), out parsedPct)) {
+                                    pct = Math.Max(5, Math.Min(95, parsedPct));
+                                    stage = rest.Substring(spaceIdx + 1).Trim();
+                                }
+                            }
+                            fireProgress("RUNNING", stage, pct, pct >= 94);
+                        }
+                        return Interlocked.CompareExchange(ref canceledFlag, 0, 0) == 0;
+                    },
+                    ct,
+                    2700000
+                ).ConfigureAwait(false);
+
+                if (Interlocked.CompareExchange(ref canceledFlag, 0, 0) == 1 || ct.IsCancellationRequested) {
+                    throw new OperationCanceledException("任务已在网页端停止");
+                }
+                if (procRes.ExitCode != 0 || !File.Exists(manifestPath)) {
+                    string errMsg = string.IsNullOrWhiteSpace(procRes.Stderr) ? procRes.Stdout : procRes.Stderr;
+                    throw new InvalidOperationException("本机脚本执行未完成：" + (string.IsNullOrWhiteSpace(errMsg) ? "未知错误" : errMsg.Trim()));
+                }
+
+                var manifest = AssistantForm.D(serializer.DeserializeObject(File.ReadAllText(manifestPath, Utf8NoBom)));
+                localOutputDir = AssistantForm.S(manifest, "localOutputDir");
+                var previews = manifest.ContainsKey("previews") ? manifest["previews"] as object[] : null;
+
+                if (previews != null && previews.Length > 0) {
+                    if (await reportProgressAsync("UPLOADING_PREVIEWS", "正在并发回传 " + previews.Length + " 张压缩预览图至网页", 96).ConfigureAwait(false)) {
+                        throw new OperationCanceledException("任务已在网页端停止");
+                    }
+                    // 4 路并发高速上传压缩预览图，避免单张串行跨网往返延迟
+                    using (var sem = new SemaphoreSlim(4, 4)) {
+                        var uploadTasks = new List<Task>();
+                        for (int i = 0; i < previews.Length; i++) {
+                            ct.ThrowIfCancellationRequested();
+                            var p = AssistantForm.D(previews[i]);
+                            string prevPath = AssistantForm.S(p, "previewPath");
+                            if (!File.Exists(prevPath)) continue;
+                            byte[] bytes = File.ReadAllBytes(prevPath);
+                            var uploadPayload = new Dictionary<string, object> {
+                                { "fileName", AssistantForm.S(p, "fileName") },
+                                { "mime", "image/jpeg" },
+                                { "base64", Convert.ToBase64String(bytes) },
+                                { "originalName", AssistantForm.S(p, "originalName") },
+                            };
+                            if (p.ContainsKey("width")) uploadPayload["width"] = Convert.ToInt32(p["width"]);
+                            if (p.ContainsKey("height")) uploadPayload["height"] = Convert.ToInt32(p["height"]);
+                            if (p.ContainsKey("originalBytes")) uploadPayload["originalBytes"] = Convert.ToInt64(p["originalBytes"]);
+                            uploadTasks.Add(Task.Run(async () => {
+                                await sem.WaitAsync(ct).ConfigureAwait(false);
+                                try {
+                                    await uploadPreviewAsync(uploadPayload).ConfigureAwait(false);
+                                } finally {
+                                    sem.Release();
+                                }
+                            }, ct));
+                        }
+                        await Task.WhenAll(uploadTasks.ToArray()).ConfigureAwait(false);
+                    }
+                }
+
+                summaryOut = new Dictionary<string, object> {
+                    { "sourceCount", manifest.ContainsKey("sourceCount") ? manifest["sourceCount"] : 0 },
+                    { "outputCount", manifest.ContainsKey("outputCount") ? manifest["outputCount"] : 0 },
+                    { "durationSec", manifest.ContainsKey("durationSec") ? manifest["durationSec"] : 0 },
+                    { "note", AssistantForm.S(manifest, "note") },
+                    { "outputs", manifest.ContainsKey("outputs") ? manifest["outputs"] : new object[0] }
+                };
+                if (manifest.ContainsKey("parallelWorkers")) summaryOut["parallelWorkers"] = manifest["parallelWorkers"];
+                if (manifest.ContainsKey("avgMsPerImage")) summaryOut["avgMsPerImage"] = manifest["avgMsPerImage"];
+                if (manifest.ContainsKey("videoEncoder")) summaryOut["videoEncoder"] = manifest["videoEncoder"];
+                completedOk = true;
+            } catch (OperationCanceledException) {
+                failureMessage = "本机任务已取消";
+            } catch (Exception ex) {
+                failureMessage = ex.Message;
+            } finally {
+                try {
+                    if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+                } catch {}
+            }
             try {
-                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+                await completeAsync(completedOk, localOutputDir, summaryOut, failureMessage).ConfigureAwait(false);
             } catch {}
-        }
-        try {
-            await completeAsync(completedOk, localOutputDir, summaryOut, failureMessage);
-        } catch {}
+        });
     }
 
     sealed class ProcessResult {
