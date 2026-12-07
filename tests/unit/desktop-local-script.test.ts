@@ -1161,6 +1161,32 @@ describe("本机 Python 修图与剪辑受控执行闭环", () => {
       maxAiImages: 15,
     });
     expect(() => localRetouchParamsSchema.parse(aiCloudNorm)).not.toThrow();
+
+    // 智能混合模式 hybrid + 渠道预设 + 零跳色 + 对比图归一化
+    const hybridNorm = normalizeLocalScriptToolArgs(
+      "retouch_batch",
+      {
+        title: "混合模式旗舰精修",
+        outputs: ["3:4", "1:1", "white_bg"],
+        engine: "hybrid",
+        hybridHeroCount: "3",
+        channelPreset: "vipshop",
+        seriesLock: true,
+        includeBeforeAfter: true,
+      },
+      "D:\\Desktop\\修图测试",
+    );
+    expect(hybridNorm).toEqual({
+      title: "混合模式旗舰精修",
+      inputDir: "D:\\Desktop\\修图测试",
+      outputs: ["3:4", "1:1", "white_bg"],
+      engine: "hybrid",
+      hybridHeroCount: 3,
+      channelPreset: "vipshop",
+      seriesLock: true,
+      includeBeforeAfter: true,
+    });
+    expect(() => localRetouchParamsSchema.parse(hybridNorm)).not.toThrow();
   });
 
   it("桌面端流式下载 AI 精修成品接口严格校白名单防越权", async () => {

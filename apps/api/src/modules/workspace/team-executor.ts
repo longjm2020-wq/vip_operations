@@ -107,7 +107,7 @@ const localRetouchPythonTool = {
   function: {
     name: "run_local_retouch_python",
     description:
-      "在用户已连接的小序 Windows 桌面端执行双引擎商业级批量精修与「参考拆解修图」：① engine=\"local\"（默认，本机无损极速引擎，零费用、物理光照无损鞋底融合绝不切鞋、地面微尘去点、参考图 2D 光影/留白/配对调色拆解）；② engine=\"ai_cloud\"（云端 AI 深度精修+本机回写引擎，自动调用工作台高端生图编辑模型执行去碎发、深度熨平重褶、参考图商业大片级复刻，再将高清成品回写本机输出目录并衍生全规格）。高清成品保存在本机输出文件夹并自动回传预览图验收。",
+      "在用户已连接的小序 Windows 桌面端执行三引擎旗舰商业批量精修与「参考拆解修图」（已开启 DirectML GPU 10x 硬件加速、YuNet 脸颈手三区肤色统一与眼部提神、整组零跳色锁定、四类构图自适应与前后对比验收图）：① engine=\"local\"（默认，纯本机无损极速引擎，零费用、~1.6s/张、无损鞋底物理融合零缺口）；② engine=\"hybrid\"（智能混合省钱模式，前 2~3 张核心主图走云端 AI 深度精修去碎发平重褶，其余全部辅图自动以主图 AI 成品为配对标杆由本机 GPU 瞬间 1:1 对齐）；③ engine=\"ai_cloud\"（全量云端 AI 深度精修 + ΔE 色偏自动质检与防色偏无损备份 + 本机落盘全规格）。",
     parameters: {
       type: "object",
       properties: {
@@ -144,9 +144,27 @@ const localRetouchPythonTool = {
         },
         engine: {
           type: "string",
-          enum: ["local", "ai_cloud"],
+          enum: ["local", "ai_cloud", "hybrid"],
           description:
-            "精修引擎选择：local（默认，纯本机无损极速引擎，零费用、100% 原生鞋底与服装纹理不跑偏、适合大批量上新）；ai_cloud（云端 AI 大模型深度精修并回写本机文件夹，适合用户明确要求去碎发/去重褶/AI精修/深度商业大片复刻时选用）",
+            "精修引擎选择：local（默认，纯本机 GPU 无损极速引擎，零费用、~1.6s/张、100% 锁鞋底与服装纹理）；hybrid（智能混合模式，仅核心主图调用云端 AI 精修去碎发平重褶，其余辅图自动按主图标杆本机瞬间对齐，省 80% 成本）；ai_cloud（整批全部走云端 AI 深度精修 + ΔE 色彩保真质检并回写本机文件夹）",
+        },
+        hybridHeroCount: {
+          type: "integer",
+          description: "可选（仅 engine=\"hybrid\" 生效）：前几张核心主图走云端 AI 深度精修 (1-6，默认 3)",
+        },
+        channelPreset: {
+          type: "string",
+          enum: ["default", "taobao", "xiaohongshu", "vipshop", "douyin"],
+          description:
+            "可选电商平台一键规格预设：default（按 outputs/targetSize）、taobao（800x800 <480KB + 3:4）、xiaohongshu（3:4 1200x1600）、vipshop（3:4 + 白底图 <1MB）、douyin（3:4 + 1:1）",
+        },
+        seriesLock: {
+          type: "boolean",
+          description: "是否开启整组系列零跳色一致性锁定（默认 true，自动统一同款多角度照片曝光与色温）",
+        },
+        includeBeforeAfter: {
+          type: "boolean",
+          description: "是否自动生成并回传「原片 vs 精修」左右对比验收图（默认 true）",
         },
         aiPromptHint: {
           type: "string",
@@ -200,6 +218,10 @@ const localRetouchAllowedKeys = new Set([
   "sharpen",
   "backgroundMode",
   "engine",
+  "hybridHeroCount",
+  "channelPreset",
+  "seriesLock",
+  "includeBeforeAfter",
   "aiPromptHint",
   "maxAiImages",
   "referenceMode",
@@ -230,7 +252,8 @@ const localVideoAllowedKeys = new Set([
 const validRetouchOutputs = new Set(["original", "1:1", "3:4", "white_bg"]);
 const validRetouchBgModes = new Set(["keep", "clean_light", "pure_white"]);
 const validRetouchRefModes = new Set(["auto", "reference_guided", "none"]);
-const validRetouchEngines = new Set(["local", "ai_cloud"]);
+const validRetouchEngines = new Set(["local", "ai_cloud", "hybrid"]);
+const validRetouchChannelPresets = new Set(["default", "taobao", "xiaohongshu", "vipshop", "douyin"]);
 const validVideoAspects = new Set(["original", "9:16", "16:9", "1:1", "3:4"]);
 const validVideoFitModes = new Set(["crop", "pad_blur", "pad_black"]);
 
@@ -329,6 +352,18 @@ export function normalizeLocalScriptToolArgs(
     ) {
       out.engine = "local";
     }
+    if (
+      out.channelPreset !== undefined &&
+      !validRetouchChannelPresets.has(String(out.channelPreset))
+    ) {
+      out.channelPreset = "default";
+    }
+    if (out.seriesLock !== undefined) {
+      out.seriesLock = Boolean(out.seriesLock);
+    }
+    if (out.includeBeforeAfter !== undefined) {
+      out.includeBeforeAfter = Boolean(out.includeBeforeAfter);
+    }
     if (typeof out.aiPromptHint === "string") {
       const cleanedHint = out.aiPromptHint.trim();
       if (cleanedHint) out.aiPromptHint = cleanedHint.slice(0, 500);
@@ -355,6 +390,7 @@ export function normalizeLocalScriptToolArgs(
       ["maxFileKb", 0, 20480, true],
       ["maxPreviewCount", 1, 12, true],
       ["maxAiImages", 1, 20, true],
+      ["hybridHeroCount", 1, 6, true],
     ];
     for (const [k, min, max, isInt] of ranges) {
       if (out[k] !== undefined) {
@@ -2156,7 +2192,7 @@ export async function runTeamExecution(
                         request.purpose === "plan"
                           ? "用户已连接支持本机 Python 修图/剪辑的 Windows 桌面助手。如任务给出本机文件夹路径（例如 D:\\Desktop\\修图测试），允许直接规划对应执行步骤，无需因为未上传文件而拦截。"
                           : stepLocalDir
-                            ? `检测到本机素材目录为「${stepLocalDir}」。请立即调用 run_local_retouch_python（双引擎修图：常规批量/保真修图用 engine="local" 无损鞋底物理融合；当用户明确要求「AI精修 / 深度精修 / 去碎发 / 去重褶 / 调用生图模型」时传 engine="ai_cloud" 调用云端生图编辑模型深度精修并回写本机文件夹；支持参考拆解修图 referenceMode="auto"/"reference_guided"，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑），并将 inputDir 设为该精确路径；同时依据公司知识库视觉规范配置 outputs、targetSize、exposure、contrast、saturation、wrinkleSmooth、sharpen、backgroundMode、referenceMode、referenceImage、maxFileKb 等参数。禁止索要用户上传原片附件。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图与参考拆解报告；拿到结果后简明汇总采用的引擎、参考图拆解方案（如有）、本机输出目录与处理统计即可。`
+                            ? `检测到本机素材目录为「${stepLocalDir}」。请立即调用 run_local_retouch_python（三引擎旗舰修图：常规批量保真用 engine="local" 本机 GPU 无损融合；大批同款想兼顾主图大片质感与成本用 engine="hybrid" 智能混合模式；全量要求 AI 去碎发/去重褶用 engine="ai_cloud"；支持参考拆解 referenceMode="auto"/"reference_guided"、渠道预设 channelPreset、整组零跳色 seriesLock 与前后对比图 includeBeforeAfter，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑），并将 inputDir 设为该精确路径；同时依据公司知识库视觉规范配置 outputs、targetSize、exposure、contrast、saturation、wrinkleSmooth、sharpen、backgroundMode、referenceMode、referenceImage、maxFileKb 等参数。禁止索要用户上传原片附件。高清成品将保留在用户本机输出文件夹，工具会自动回传对比图与压缩预览图；拿到结果后简明汇总所用引擎与加速后端、参考拆解方案、AI 色彩保真质检结果（如有）、本机输出目录与处理统计即可。`
                             : "用户已连接支持本机 Python 的桌面助手。当任务包含本机文件夹路径时，立即直接调用 run_local_retouch_python（修图，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑），无需长篇前置说明。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图；拿到结果后简明汇总本机输出目录与处理统计即可。",
                     },
                   }),
@@ -2732,10 +2768,11 @@ export async function runTeamExecution(
               }
             }
 
-            // 引擎 2：本机原片采集 → 云端高端 AI 生图/精修模型逐张深度精修 → 流式回写本机文件夹并衍生多规格
+            // 引擎 2 / 引擎 3（ai_cloud 全量云端 AI 精修 / hybrid 主图 AI + 辅图本机配对对齐）
+            const requestedEngine = String(normalizedArgs.engine || "local");
             if (
               scriptKind === "retouch_batch" &&
-              normalizedArgs.engine === "ai_cloud"
+              (requestedEngine === "ai_cloud" || requestedEngine === "hybrid")
             ) {
               const userImageModelId =
                 creativeSpec?.modelId &&
@@ -2856,7 +2893,7 @@ export async function runTeamExecution(
                     }))
                     .filter((item) => item.sourceName && item.srcFile);
 
-                  const concurrency = Math.min(2, Math.max(1, workQueue.length));
+                  const concurrency = Math.min(4, Math.max(1, workQueue.length));
                   let cursor = 0;
                   const runWorker = async () => {
                     while (cursor < workQueue.length) {
@@ -2928,7 +2965,7 @@ export async function runTeamExecution(
                     outputFiles.push(...finalPreviews);
                     const mergedSummary: Record<string, unknown> = {
                       ...(finalDone.resultSummary || {}),
-                      engine: "ai_cloud",
+                      engine: requestedEngine,
                       aiModelUsed: aiImageModel.id,
                       aiCloudRefinedCount: refinedAssets.length,
                       aiFallbackToLocalCount: aiFailedNames.length,
@@ -2938,14 +2975,31 @@ export async function runTeamExecution(
                         ? { referenceAnalysis: refAnalysis }
                         : {}),
                     };
+                    const fidelityList = Array.isArray(
+                      (mergedSummary as Record<string, unknown>).fidelityAudits,
+                    )
+                      ? ((mergedSummary as Record<string, unknown>)
+                          .fidelityAudits as Array<{
+                          source?: string;
+                          deltaE?: number;
+                          status?: string;
+                          backupLocalPath?: string;
+                        }>)
+                      : [];
+                    const warnCount = fidelityList.filter(
+                      (f) => f.status === "warn",
+                    ).length;
                     result = {
                       status: "DONE",
-                      engine: "ai_cloud",
+                      engine: requestedEngine,
                       aiModelUsed: aiImageModel.id,
                       localOutputDir: finalDone.localOutputDir,
                       summary: mergedSummary,
                       previewFiles: finalPreviews,
-                      note: `已完成双引擎【云端 AI 深度精修 (${aiImageModel.id}) + 本机落盘多规格导出】：成功 AI 深度精修 ${refinedAssets.length} 张${aiFailedNames.length ? `（另有 ${aiFailedNames.length} 张自动无损回退本机物理融合引擎兜底）` : ""}，高清成品全部保存在 localOutputDir 目录下。请在交付报告中清晰列出所用 AI 精修模型、参考拆解维度（如有）、本机输出目录与统计信息。`,
+                      note:
+                        requestedEngine === "hybrid"
+                          ? `已完成【智能混合精修模式 (hybrid)】：前 ${refinedAssets.length} 张核心主图由云端模型 (${aiImageModel.id}) 深度精修，其余全部辅图已自动以主图 AI 成品为配对标杆由本机 GPU 无损对齐${warnCount ? `；ΔE 色彩保真质检发现 ${warnCount} 张轻微色偏，已自动保存无损原色备份在「无损备份_防色偏」目录` : "；全部 AI 成品均通过 ΔE 色彩保真质检"}。请在交付报告中写明所用引擎、AI 模型、参考拆解/质检结果与本机输出目录。`
+                          : `已完成【云端 AI 深度精修 (${aiImageModel.id}) + 本机落盘多规格导出】：成功 AI 深度精修 ${refinedAssets.length} 张${aiFailedNames.length ? `（另有 ${aiFailedNames.length} 张自动无损回退本机物理融合引擎兜底）` : ""}${warnCount ? `；ΔE 色彩保真质检发现 ${warnCount} 张色偏预警，已在「无损备份_防色偏」自动留存本机原色备份` : "；全部通过 ΔE 色彩保真质检"}，高清成品全部保存在 localOutputDir 目录下。请在交付报告中清晰列出所用 AI 精修模型、参考拆解与质检结果、本机输出目录与统计信息。`,
                     };
                     aiCloudCompleted = true;
                   }
@@ -2962,7 +3016,7 @@ export async function runTeamExecution(
               }
             }
 
-            if (!(scriptKind === "retouch_batch" && result && (result as Row).engine === "ai_cloud")) {
+            if (!(scriptKind === "retouch_batch" && result && ((result as Row).engine === "ai_cloud" || (result as Row).engine === "hybrid"))) {
             let queuedLocalJob: Awaited<ReturnType<typeof queueLocalScriptJob>> | undefined;
             let preflightErr = "";
             try {

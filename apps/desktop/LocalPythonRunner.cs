@@ -201,33 +201,84 @@ static class LocalPythonRunner {
         get { return Path.Combine(RuntimeRoot, "models", "rmbg-1.4.onnx"); }
     }
 
-    static bool IsSegmentationModelReady() {
+    static string RmbgFp16ModelPath {
+        get { return Path.Combine(RuntimeRoot, "models", "rmbg-1.4-fp16.onnx"); }
+    }
+
+    static string FaceModelPath {
+        get { return Path.Combine(RuntimeRoot, "models", "yunet-face.onnx"); }
+    }
+
+    static bool IsFileAtLeast(string path, long minBytes) {
         try {
-            if (!File.Exists(RmbgModelPath)) return false;
-            return new FileInfo(RmbgModelPath).Length > 10L * 1024L * 1024L;
+            if (!File.Exists(path)) return false;
+            return new FileInfo(path).Length >= minBytes;
         } catch {
             return false;
         }
     }
 
+    static bool IsSegmentationModelReady() {
+        return IsFileAtLeast(RmbgModelPath, 10L * 1024L * 1024L)
+            || IsFileAtLeast(RmbgFp16ModelPath, 30L * 1024L * 1024L);
+    }
+
+    static bool IsAllVisionModelsReady() {
+        return IsFileAtLeast(RmbgModelPath, 10L * 1024L * 1024L)
+            && IsFileAtLeast(RmbgFp16ModelPath, 30L * 1024L * 1024L)
+            && IsFileAtLeast(FaceModelPath, 100L * 1024L);
+    }
+
     static async Task EnsureSegmentationModelAsync(Action<int, string> onProgress, CancellationToken ct) {
-        if (IsSegmentationModelReady()) return;
-        try {
-            string modelDir = Path.GetDirectoryName(RmbgModelPath);
-            if (!string.IsNullOrEmpty(modelDir)) Directory.CreateDirectory(modelDir);
-            if (onProgress != null) {
-                try { onProgress(88, "首次配置本机 AI 商业级抠图与棚拍精修模型 (RMBG-1.4, ~42MB)..."); } catch {}
-            }
-            await DownloadFileWithFallbackAsync(
-                new[] {
-                    "https://modelscope.cn/models/AI-ModelScope/RMBG-1.4/resolve/master/onnx/model_quantized.onnx",
-                    "https://hf-mirror.com/briaai/RMBG-1.4/resolve/main/onnx/model_quantized.onnx"
-                },
-                RmbgModelPath,
-                ct
-            ).ConfigureAwait(false);
-        } catch {
-            // 若极少数离线环境模型暂未下载成功，保留优雅降级能力，不阻塞常规修图与剪辑任务
+        string modelDir = Path.GetDirectoryName(RmbgModelPath);
+        if (!string.IsNullOrEmpty(modelDir)) Directory.CreateDirectory(modelDir);
+
+        if (!IsFileAtLeast(RmbgFp16ModelPath, 30L * 1024L * 1024L)) {
+            try {
+                if (onProgress != null) {
+                    try { onProgress(82, "正在配置 GPU 加速版商业精修模型 (RMBG-1.4 FP16, ~84MB)..."); } catch {}
+                }
+                await DownloadFileWithFallbackAsync(
+                    new[] {
+                        "https://modelscope.cn/models/AI-ModelScope/RMBG-1.4/resolve/master/onnx/model_fp16.onnx",
+                        "https://hf-mirror.com/briaai/RMBG-1.4/resolve/main/onnx/model_fp16.onnx"
+                    },
+                    RmbgFp16ModelPath,
+                    ct
+                ).ConfigureAwait(false);
+            } catch {}
+        }
+
+        if (!IsFileAtLeast(RmbgModelPath, 10L * 1024L * 1024L)) {
+            try {
+                if (onProgress != null) {
+                    try { onProgress(88, "正在配置 CPU 兜底商业精修模型 (RMBG-1.4 INT8, ~42MB)..."); } catch {}
+                }
+                await DownloadFileWithFallbackAsync(
+                    new[] {
+                        "https://modelscope.cn/models/AI-ModelScope/RMBG-1.4/resolve/master/onnx/model_quantized.onnx",
+                        "https://hf-mirror.com/briaai/RMBG-1.4/resolve/main/onnx/model_quantized.onnx"
+                    },
+                    RmbgModelPath,
+                    ct
+                ).ConfigureAwait(false);
+            } catch {}
+        }
+
+        if (!IsFileAtLeast(FaceModelPath, 100L * 1024L)) {
+            try {
+                if (onProgress != null) {
+                    try { onProgress(92, "正在配置轻量化人脸关键点精修模型 (YuNet, 227KB)..."); } catch {}
+                }
+                await DownloadFileWithFallbackAsync(
+                    new[] {
+                        "https://hf-mirror.com/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx",
+                        "https://raw.githubusercontent.com/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+                    },
+                    FaceModelPath,
+                    ct
+                ).ConfigureAwait(false);
+            } catch {}
         }
     }
 
@@ -376,21 +427,30 @@ static class LocalPythonRunner {
             new[] { "-i", "https://pypi.tuna.tsinghua.edu.cn/simple", "--trusted-host", "pypi.tuna.tsinghua.edu.cn" },
             new string[0]
         };
-        string[] packages = new[] { "numpy", "opencv-python-headless", "Pillow", "imageio-ffmpeg", "onnxruntime==1.20.1" };
+        string[] dmlPackages = new[] { "numpy", "opencv-python-headless", "Pillow", "imageio-ffmpeg", "onnxruntime-directml==1.20.1" };
+        string[] cpuPackages = new[] { "numpy", "opencv-python-headless", "Pillow", "imageio-ffmpeg", "onnxruntime==1.20.1" };
         string lastErr = "";
 
         for (int i = 0; i < mirrorOrders.Length; i++) {
             ct.ThrowIfCancellationRequested();
             string label = i == 0 ? "阿里云镜像" : i == 1 ? "清华镜像" : "官方 PyPI 源";
-            onProgress(50 + i * 10, "正在通过" + label + "安装商业精修与剪辑组件 (OpenCV / ONNX AI / Pillow / FFmpeg)...");
+            onProgress(50 + i * 10, "正在通过" + label + "安装 GPU 加速商业精修与剪辑组件 (DirectML / OpenCV / FFmpeg)...");
             var args = new List<string> { "-m", "pip", "install", "--no-warn-script-location", "--prefer-binary", "--disable-pip-version-check" };
             args.AddRange(mirrorOrders[i]);
-            args.AddRange(packages);
+            args.AddRange(dmlPackages);
             var res = await RunProcessAsync(pythonExe, args.ToArray(), null, null, ct, 600000).ConfigureAwait(false);
             if (res.ExitCode == 0) {
                 return;
             }
-            lastErr = string.IsNullOrWhiteSpace(res.Stderr) ? res.Stdout : res.Stderr;
+            // 若 DirectML 包在少数系统不兼容，回退纯 CPU 稳定版 onnxruntime==1.20.1
+            var fallbackArgs = new List<string> { "-m", "pip", "install", "--no-warn-script-location", "--prefer-binary", "--disable-pip-version-check" };
+            fallbackArgs.AddRange(mirrorOrders[i]);
+            fallbackArgs.AddRange(cpuPackages);
+            var resFallback = await RunProcessAsync(pythonExe, fallbackArgs.ToArray(), null, null, ct, 600000).ConfigureAwait(false);
+            if (resFallback.ExitCode == 0) {
+                return;
+            }
+            lastErr = string.IsNullOrWhiteSpace(resFallback.Stderr) ? resFallback.Stdout : resFallback.Stderr;
         }
         throw new InvalidOperationException("安装 Python 图像处理组件失败：" + (lastErr ?? "").Trim());
     }
@@ -427,12 +487,12 @@ static class LocalPythonRunner {
                 string ver;
                 string encExisting;
                 if (!string.IsNullOrEmpty(existing) && ProbePythonPackages(existing, out ver, out encExisting) == null) {
-                    if (!IsSegmentationModelReady()) {
+                    if (!IsAllVisionModelsReady()) {
                         await EnsureSegmentationModelAsync(report, ct).ConfigureAwait(false);
                     }
-                    UpdateEnvSnapshot(true, "ready", "本机 AI 商业精修与剪辑环境已就绪", ver, true, null, encExisting);
+                    UpdateEnvSnapshot(true, "ready", "本机 GPU 加速 AI 商业精修与剪辑环境已就绪", ver, true, null, encExisting);
                     if (onProgress != null) {
-                        try { onProgress(100, "本机 AI 商业精修与剪辑环境校验通过"); } catch {}
+                        try { onProgress(100, "本机 GPU 加速 AI 商业精修与剪辑环境校验通过"); } catch {}
                     }
                     return existing;
                 }
@@ -681,8 +741,14 @@ static class LocalPythonRunner {
                 if (!string.IsNullOrEmpty(referenceImagePath)) {
                     configObj["referenceImagePath"] = referenceImagePath;
                 }
-                if (IsSegmentationModelReady()) {
+                if (IsFileAtLeast(RmbgFp16ModelPath, 30L * 1024L * 1024L)) {
+                    configObj["gpuModelPath"] = RmbgFp16ModelPath;
+                }
+                if (IsFileAtLeast(RmbgModelPath, 10L * 1024L * 1024L)) {
                     configObj["modelPath"] = RmbgModelPath;
+                }
+                if (IsFileAtLeast(FaceModelPath, 100L * 1024L)) {
+                    configObj["faceModelPath"] = FaceModelPath;
                 }
                 File.WriteAllText(configPath, serializer.Serialize(configObj), Utf8NoBom);
 
@@ -774,6 +840,12 @@ static class LocalPythonRunner {
                 if (manifest.ContainsKey("aiPreparedReference")) summaryOut["aiPreparedReference"] = manifest["aiPreparedReference"];
                 if (manifest.ContainsKey("aiCloudRefinedCount")) summaryOut["aiCloudRefinedCount"] = manifest["aiCloudRefinedCount"];
                 if (manifest.ContainsKey("totalDetectedCount")) summaryOut["totalDetectedCount"] = manifest["totalDetectedCount"];
+                if (manifest.ContainsKey("inferenceBackend")) summaryOut["inferenceBackend"] = manifest["inferenceBackend"];
+                if (manifest.ContainsKey("faceRefinementEnabled")) summaryOut["faceRefinementEnabled"] = manifest["faceRefinementEnabled"];
+                if (manifest.ContainsKey("seriesLockEnabled")) summaryOut["seriesLockEnabled"] = manifest["seriesLockEnabled"];
+                if (manifest.ContainsKey("channelPreset")) summaryOut["channelPreset"] = manifest["channelPreset"];
+                if (manifest.ContainsKey("beforeAfterPath")) summaryOut["beforeAfterPath"] = manifest["beforeAfterPath"];
+                if (manifest.ContainsKey("fidelityAudits")) summaryOut["fidelityAudits"] = manifest["fidelityAudits"];
                 completedOk = true;
             } catch (OperationCanceledException) {
                 failureMessage = "本机任务已取消";

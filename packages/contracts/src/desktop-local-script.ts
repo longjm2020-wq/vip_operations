@@ -119,7 +119,13 @@ export const localRetouchParamsSchema = z
     backgroundMode: z
       .enum(["keep", "clean_light", "pure_white"])
       .default("clean_light"),
-    engine: z.enum(["local", "ai_cloud"]).default("local"),
+    engine: z.enum(["local", "ai_cloud", "hybrid"]).default("local"),
+    hybridHeroCount: z.number().int().min(1).max(6).optional(),
+    channelPreset: z
+      .enum(["default", "taobao", "xiaohongshu", "vipshop", "douyin"])
+      .default("default"),
+    seriesLock: z.boolean().optional(),
+    includeBeforeAfter: z.boolean().optional(),
     aiStage: z.enum(["prepare_sources", "finalize_ai_outputs"]).optional(),
     maxAiImages: z.number().int().min(1).max(20).optional(),
     aiPromptHint: z.string().trim().max(500).optional(),
