@@ -1323,6 +1323,218 @@ def fallback_clean_white_no_ai(rgb_u8: np.ndarray) -> np.ndarray:
     return np.clip(np.round(out), 0, 255).astype(np.uint8)
 
 
+def build_nondestructive_studio_master(
+    raw_rgb: np.ndarray,
+    fg_clean: np.ndarray,
+    alpha_f32: np.ndarray,
+    bg_rgb: np.ndarray,
+    ref_profile: dict | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    核心无损棚拍融合（根治鞋底被抠融/缺口/锯齿）：
+    1. 不再用抠图 Alpha 去硬切鞋底！在主体底部 16%（裤脚 + 鞋履 + 真实接地投影）构建物理光照保护罩；
+    2. 估算原片扣除主体与鞋影后的干净背景场 raw_bg_full，构造物理光照比率迁移层
+       ratio_layer = raw_rgb * clamp(target_bg / raw_bg_full, 0.55, 1.65)；
+    3. 仅在保护罩内的浅灰干净地面区做选择性 5x5 中值去微尘（绝不碰暗色鞋底与裤脚一像素）；
+    4. 远离脚部 100% 使用纯净无缝棚拍幕布 target_bg，鞋底及真实地影 100% 保留原相机原生像素，
+       放大 400% 看鞋底依然刀锋锐利、零缺口零毛边！
+    """
+    h, w = raw_rgb.shape[:2]
+    fh = 320
+    fw = max(180, int(round(fh * w / float(max(1, h)))))
+    small_rgb = cv2.resize(raw_rgb, (fw, fh), interpolation=cv2.INTER_AREA)
+    small_a = cv2.resize(alpha_f32, (fw, fh), interpolation=cv2.INTER_AREA)
+
+    # 1. 估算原片扣除主体与鞋底阴影后的平滑参考背景场 raw_bg_full
+    fg_dil = cv2.dilate((small_a > 0.05).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (23, 23)))
+    ys_s, xs_s = np.where(small_a > 0.35)
+    if len(ys_s) > 20:
+        fy_max = int(ys_s.max())
+        fx_min, fx_max = int(xs_s.min()), int(xs_s.max())
+        pad_x = max(10, int((fx_max - fx_min) * 0.28))
+        cv2.rectangle(
+            fg_dil,
+            (max(0, fx_min - pad_x), max(0, fy_max - 10)),
+            (min(fw - 1, fx_max + pad_x), min(fh - 1, fy_max + 18)),
+            1,
+            -1,
+        )
+    raw_bg_inp = cv2.inpaint(small_rgb, (fg_dil * 255).astype(np.uint8), inpaintRadius=14, flags=cv2.INPAINT_TELEA)
+    raw_bg_smooth = cv2.GaussianBlur(raw_bg_inp.astype(np.float32), (0, 0), sigmaX=max(10.0, min(fw, fh) * 0.045))
+    raw_bg_full = cv2.resize(raw_bg_smooth, (w, h), interpolation=cv2.INTER_CUBIC)
+
+    # 2. 渲染与原片同尺寸的目标商业棚拍背景 target_bg
+    target_bg = render_seamless_studio_backdrop(h, w, bg_rgb, pure_white=False, ref_profile=ref_profile).astype(np.float32)
+
+    # 3. 物理光照比率迁移层（保留原生鞋底 + 原生真实接地投影）
+    gain = np.clip(target_bg / np.maximum(raw_bg_full, 25.0), 0.55, 1.65)
+    ratio_layer = np.clip(raw_rgb.astype(np.float32) * gain, 0.0, 255.0)
+
+    # 4. 构建鞋底与接地投影柔顺保护罩 foot_preserve
+    ys, xs = np.where(alpha_f32 > 0.35)
+    if len(ys) < 40:
+        a3 = alpha_f32[:, :, None]
+        comp = np.clip(np.round(fg_clean.astype(np.float32) * a3 + target_bg * (1.0 - a3)), 0, 255).astype(np.uint8)
+        return comp, np.zeros((h, w), dtype=np.float32)
+
+    y_min, y_max = int(ys.min()), int(ys.max())
+    sub_h = max(1, y_max - y_min)
+    foot_start_y = y_min + int(sub_h * 0.84)
+
+    # 在小分辨率构建鞋底保护罩再平滑放大
+    foot_seed_s = ((small_a > 0.20) & (np.arange(fh)[:, None] >= int(foot_start_y * fh / float(h)))).astype(np.uint8)
+    fs_inner = cv2.dilate(foot_seed_s, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
+    kernel_dn = np.zeros((21, 21), np.uint8)
+    kernel_dn[10:, 4:17] = 1
+    fs_shadow = cv2.dilate(fs_inner, kernel_dn)
+    foot_preserve_s = cv2.GaussianBlur(fs_shadow.astype(np.float32), (0, 0), sigmaX=7.0)
+    foot_preserve = np.clip(cv2.resize(foot_preserve_s, (w, h), interpolation=cv2.INTER_LINEAR) * 1.15, 0.0, 1.0)
+
+    # 5. 对保护罩内“干净浅灰地面”做选择性中值滤波抹除微尘黑点（绝不触碰暗色鞋底或裤脚）
+    bot_y1 = max(0, foot_start_y - 16)
+    bot_y2 = min(h, y_max + max(40, int(sub_h * 0.12)))
+    if bot_y2 > bot_y1 + 8:
+        sub_ratio_u8 = np.round(ratio_layer[bot_y1:bot_y2]).astype(np.uint8)
+        sub_a = alpha_f32[bot_y1:bot_y2]
+        sub_tbg_lum = target_bg[bot_y1:bot_y2].mean(axis=2)
+        sub_rat_lum = sub_ratio_u8.astype(np.float32).mean(axis=2)
+        # 仅在明显不属于前景且亮度接近干净地面的浅灰区去微小黑点（如地灰/鞋印碎点）
+        dust_clean = cv2.medianBlur(sub_ratio_u8, 5).astype(np.float32)
+        # 如果中值滤波结果比原像素亮且位于干净地面区，则柔和抹平该微尘点
+        dust_mask = (
+            (sub_a < 0.06)
+            & (sub_rat_lum > sub_tbg_lum * 0.66)
+            & ((dust_clean.mean(axis=2) - sub_rat_lum) > 4.0)
+        ).astype(np.float32)
+        dust_mask = cv2.GaussianBlur(dust_mask, (0, 0), sigmaX=1.2)[:, :, None]
+        ratio_layer[bot_y1:bot_y2] = ratio_layer[bot_y1:bot_y2] * (1.0 - dust_mask) + dust_clean * dust_mask
+
+    # 6. 合并背景层（远离脚底=丝滑 target_bg；脚底保护罩=无损原生鞋底与真实地影）
+    bg_with_real_foot = target_bg * (1.0 - foot_preserve[:, :, None]) + ratio_layer * foot_preserve[:, :, None]
+
+    # 7. 上半身（头发/羽绒服/包包）精细混合，鞋底保护区内仅确信内部叠加调色前景，过渡边交给原片无损像素
+    solid_core = np.clip((alpha_f32 - 0.55) / 0.35, 0.0, 1.0)
+    eff_alpha = alpha_f32 * (1.0 - foot_preserve) + solid_core * foot_preserve
+    a3 = eff_alpha[:, :, None]
+    master = np.clip(np.round(fg_clean.astype(np.float32) * a3 + bg_with_real_foot * (1.0 - a3)), 0, 255).astype(np.uint8)
+    return master, foot_preserve
+
+
+def place_nondestructive_master_on_canvas(
+    master_rgb: np.ndarray,
+    alpha_f32: np.ndarray,
+    foot_preserve: np.ndarray,
+    out_w: int,
+    out_h: int,
+    bg_rgb: np.ndarray,
+    ref_profile: dict | None = None,
+) -> np.ndarray:
+    """
+    将已完成无损鞋底融合的棚拍母版精准排版到目标 3:4 / 1:1 满幅无缝画布：
+    - 1:1 主图左右满幅无缝延展，0 硬灰条；
+    - 3:4 详情图精准复刻参考图头顶与脚底黄金留白；
+    - 人物与鞋底保护罩内 100% 完整保留原生无损像素，四周通过宽羽化 + 边缘亮度微对齐实现 0 接缝融合！
+    """
+    src_h, src_w = master_rgb.shape[:2]
+    canvas = render_seamless_studio_backdrop(out_h, out_w, bg_rgb, pure_white=False, ref_profile=ref_profile)
+
+    ys, xs = np.where(alpha_f32 > 0.25)
+    if len(ys) < 30:
+        return cv2.resize(master_rgb, (out_w, out_h), interpolation=cv2.INTER_AREA)
+
+    subj_y1, subj_y2 = int(ys.min()), int(ys.max())
+    subj_x1, subj_x2 = int(xs.min()), int(xs.max())
+    sub_h_raw = max(1, subj_y2 - subj_y1)
+    sub_w_raw = max(1, subj_x2 - subj_x1)
+
+    if ref_profile and ref_profile.get("enabled"):
+        top_margin = float(ref_profile.get("top_margin", 0.085))
+        bot_margin = float(ref_profile.get("bot_margin", 0.045))
+        side_margin = float(ref_profile.get("side_margin", 0.045))
+    else:
+        top_margin, bot_margin, side_margin = 0.085, 0.045, 0.045
+
+    max_h = out_h * (1.0 - top_margin - bot_margin)
+    max_w = out_w * (1.0 - 2.0 * side_margin)
+    scale = min(max_w / float(sub_w_raw), max_h / float(sub_h_raw))
+    interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
+
+    subj_nw = max(1, int(round(sub_w_raw * scale)))
+    subj_nh = max(1, int(round(sub_h_raw * scale)))
+    target_subj_x = (out_w - subj_nw) // 2
+    avail_h = max(0, out_h - subj_nh)
+    target_subj_y = int(round(avail_h * (top_margin / max(top_margin + bot_margin, 1e-4))))
+    target_subj_y = max(0, min(out_h - subj_nh, target_subj_y))
+
+    # 扩展裁剪框包含主体 + 完整脚底真实投影 + 宽羽化边缘带
+    pad_top = max(24, int(round(sub_h_raw * 0.04)))
+    pad_side = max(40, int(round(sub_w_raw * 0.14)))
+    pad_bot = max(36, int(round(sub_h_raw * 0.085)))
+    ext_y1 = max(0, subj_y1 - pad_top)
+    ext_y2 = min(src_h, subj_y2 + pad_bot)
+    ext_x1 = max(0, subj_x1 - pad_side)
+    ext_x2 = min(src_w, subj_x2 + pad_side)
+
+    crop_master = master_rgb[ext_y1:ext_y2, ext_x1:ext_x2]
+    crop_a = alpha_f32[ext_y1:ext_y2, ext_x1:ext_x2]
+    crop_fp = foot_preserve[ext_y1:ext_y2, ext_x1:ext_x2]
+
+    ew_r = max(1, int(round(crop_master.shape[1] * scale)))
+    eh_r = max(1, int(round(crop_master.shape[0] * scale)))
+    m_r = cv2.resize(crop_master, (ew_r, eh_r), interpolation=interp).astype(np.float32)
+    a_r = np.clip(cv2.resize(crop_a, (ew_r, eh_r), interpolation=interp), 0.0, 1.0)
+    fp_r = np.clip(cv2.resize(crop_fp, (ew_r, eh_r), interpolation=interp), 0.0, 1.0)
+
+    ox = target_subj_x - int(round((subj_x1 - ext_x1) * scale))
+    oy = target_subj_y - int(round((subj_y1 - ext_y1) * scale))
+
+    dst_x1 = max(0, ox)
+    dst_y1 = max(0, oy)
+    dst_x2 = min(out_w, ox + ew_r)
+    dst_y2 = min(out_h, oy + eh_r)
+    src_x1 = dst_x1 - ox
+    src_y1 = dst_y1 - oy
+    src_x2 = src_x1 + (dst_x2 - dst_x1)
+    src_y2 = src_y1 + (dst_y2 - dst_y1)
+
+    if dst_x2 > dst_x1 and dst_y2 > dst_y1:
+        sub_m = m_r[src_y1:src_y2, src_x1:src_x2]
+        sub_a = a_r[src_y1:src_y2, src_x1:src_x2]
+        sub_fp = fp_r[src_y1:src_y2, src_x1:src_x2]
+        sub_c = canvas[dst_y1:dst_y2, dst_x1:dst_x2].astype(np.float32)
+
+        # 构造融合蒙版：人物主体与脚底保护罩 100% 保持原样，外圈自然柔顺淡出至目标画布
+        # 同时在贴片最外边界强制平滑归零，绝不产生任何矩形边界线！
+        blend_mask = np.maximum(sub_a, sub_fp)
+        rh_s, rw_s = blend_mask.shape[:2]
+        edge_f = max(10, min(32, min(rh_s, rw_s) // 16))
+        win = np.ones((rh_s, rw_s), dtype=np.float32)
+        ramp = np.linspace(0.0, 1.0, edge_f, dtype=np.float32)
+        if dst_x1 > 0:
+            win[:, :edge_f] *= ramp[None, :]
+        if dst_x2 < out_w:
+            win[:, -edge_f:] *= ramp[::-1][None, :]
+        if dst_y1 > 0:
+            win[:edge_f, :] *= ramp[:, None]
+        if dst_y2 < out_h:
+            win[-edge_f:, :] *= ramp[::-1, None]
+        # 只对背景过渡区（非人物核心）施加边界渐隐，人物像素始终 100% 保真
+        blend_mask = np.maximum(sub_a, blend_mask * win)
+
+        # 对脚底外圈背景带做极微量的局部底色对齐，抵消上下微移带来的 1~3 级地面亮度差
+        ring = (sub_fp > 0.08) & (sub_fp < 0.70) & (sub_a < 0.05)
+        if int(ring.sum()) > 80:
+            diff_med = np.median(sub_c[ring] - sub_m[ring], axis=0).astype(np.float32)
+            diff_med = np.clip(diff_med, -12.0, 12.0)
+            bg_shift_w = (1.0 - sub_a)[:, :, None] * sub_fp[:, :, None]
+            sub_m = np.clip(sub_m + diff_med.reshape((1, 1, 3)) * bg_shift_w, 0.0, 255.0)
+
+        b3 = np.clip(blend_mask, 0.0, 1.0)[:, :, None]
+        canvas[dst_y1:dst_y2, dst_x1:dst_x2] = np.clip(np.round(sub_m * b3 + sub_c * (1.0 - b3)), 0, 255).astype(np.uint8)
+
+    return canvas
+
+
 def build_compressed_preview(rgb: np.ndarray, dest: Path) -> None:
     h, w = rgb.shape[:2]
     scale = min(1.0, 960.0 / float(max(h, w)))
@@ -1395,6 +1607,23 @@ def process_single_image(
         else retouched_raw
     )
 
+    # 棚拍非纯白模式：构建“无损鞋底物理光照融合母版”（零鞋底缺口 + 地面微尘去点）
+    use_nondestructive_studio = bool(
+        alpha is not None
+        and not studio_pure_white
+        and (use_seamless_studio or (is_studio and "1:1" in outputs_spec))
+    )
+    studio_master_rgb: np.ndarray | None = None
+    studio_foot_preserve: np.ndarray | None = None
+    if use_nondestructive_studio and alpha is not None:
+        studio_master_rgb, studio_foot_preserve = build_nondestructive_studio_master(
+            rgb,
+            fg_clean,
+            alpha,
+            bg_rgb=bg_rgb,
+            ref_profile=ref_profile,
+        )
+
     stem = src.stem
     primary_preview_rgb = None
     primary_preview_name = ""
@@ -1403,7 +1632,9 @@ def process_single_image(
     for kind in outputs_spec:
         if kind == "original":
             out_file = output_dir / "高清精修原寸" / f"{stem}_精修.jpg"
-            if use_seamless_studio and alpha is not None:
+            if use_seamless_studio and studio_master_rgb is not None:
+                out_img = studio_master_rgb
+            elif use_seamless_studio and alpha is not None:
                 out_img = compose_studio_canvas(
                     fg_clean,
                     alpha,
@@ -1419,7 +1650,17 @@ def process_single_image(
                 out_img = kept_scene_img
         elif kind == "1:1":
             out_file = output_dir / "1比1主图" / f"{stem}_1x1.jpg"
-            if use_seamless_studio and alpha is not None:
+            if (use_seamless_studio or is_studio) and studio_master_rgb is not None and studio_foot_preserve is not None and alpha is not None:
+                out_img = place_nondestructive_master_on_canvas(
+                    studio_master_rgb,
+                    alpha,
+                    studio_foot_preserve,
+                    out_w=target_size,
+                    out_h=target_size,
+                    bg_rgb=bg_rgb,
+                    ref_profile=ref_profile,
+                )
+            elif use_seamless_studio and alpha is not None:
                 out_img = compose_studio_canvas(
                     fg_clean,
                     alpha,
@@ -1431,24 +1672,22 @@ def process_single_image(
                     preserve_exact_layout=False,
                     ref_profile=ref_profile,
                 )
-            elif alpha is not None and is_studio:
-                out_img = compose_studio_canvas(
-                    fg_clean,
-                    alpha,
-                    shadow_map,
-                    out_w=target_size,
-                    out_h=target_size,
-                    bg_rgb=bg_rgb,
-                    pure_white=False,
-                    preserve_exact_layout=False,
-                    ref_profile=ref_profile,
-                )
             else:
                 out_img = fit_canvas_real_scene(kept_scene_img, alpha, target_size, target_size)
         elif kind == "3:4":
             out_w = int(round(target_size * 0.75))
             out_file = output_dir / "3比4详情图" / f"{stem}_3x4.jpg"
-            if use_seamless_studio and alpha is not None:
+            if use_seamless_studio and studio_master_rgb is not None and studio_foot_preserve is not None and alpha is not None:
+                out_img = place_nondestructive_master_on_canvas(
+                    studio_master_rgb,
+                    alpha,
+                    studio_foot_preserve,
+                    out_w=out_w,
+                    out_h=target_size,
+                    bg_rgb=bg_rgb,
+                    ref_profile=ref_profile,
+                )
+            elif use_seamless_studio and alpha is not None:
                 out_img = compose_studio_canvas(
                     fg_clean,
                     alpha,
@@ -1515,6 +1754,220 @@ def process_single_image(
     return idx, item_outputs, preview_item, used_ai
 
 
+def process_ai_refined_single_image(
+    idx: int,
+    src: Path,
+    ai_refined_path: Path,
+    params: dict,
+    model_path: Path | None,
+    ort_threads: int,
+    ref_profile: dict | None,
+    output_dir: Path,
+    preview_dir: Path,
+    outputs_spec: list[str],
+    target_size: int,
+    max_file_kb: int,
+    need_preview: bool,
+) -> tuple[int, list[dict], dict | None, bool]:
+    """
+    引擎 2 阶段 3：读取云端 AI 深度精修成品作为母图，保存原寸并衍生 3:4 / 1:1 / 白底全规格。
+    - 同比例直接保真缩放导出，不重复二次损毁画质；
+    - 跨比例（如 3:4 AI 精修图扩成 1:1 主图）通过无损鞋底物理融合满幅无缝延展；
+    - 白底图通过本地 RMBG-1.4 高精度分割导出纯净 #FFFFFF 白底。
+    """
+    ai_rgb, orig_w, orig_h = load_rgb_image(ai_refined_path, max_working_dim=None)
+    need_alpha = any(k in ("white_bg", "1:1", "3:4") for k in outputs_spec)
+    alpha = predict_foreground_alpha(ai_rgb, model_path, ort_threads=ort_threads) if need_alpha else None
+    used_ai_mat = alpha is not None
+    bg_info = (
+        analyze_backdrop(ai_rgb, alpha)
+        if alpha is not None
+        else {"is_studio": True, "bg_rgb": np.array([168.0, 166.0, 170.0], dtype=np.float32)}
+    )
+    is_studio = bool(bg_info.get("is_studio", True))
+    bg_rgb = bg_info["bg_rgb"]
+    shadow_map = extract_real_ground_shadow_map(ai_rgb, alpha) if (alpha is not None and is_studio) else None
+    fg_clean = decontaminate_foreground_edges(ai_rgb, alpha) if alpha is not None else ai_rgb
+
+    stem = src.stem
+    primary_preview_rgb = None
+    primary_preview_name = ""
+    item_outputs: list[dict] = []
+
+    for kind in outputs_spec:
+        if kind == "original":
+            out_file = output_dir / "高清精修原寸" / f"{stem}_AI精修.jpg"
+            out_img = ai_rgb
+        elif kind == "3:4":
+            out_w = int(round(target_size * 0.75))
+            out_file = output_dir / "3比4详情图" / f"{stem}_3x4.jpg"
+            src_ratio = ai_rgb.shape[1] / float(max(1, ai_rgb.shape[0]))
+            dst_ratio = out_w / float(max(1, target_size))
+            if abs(src_ratio - dst_ratio) / max(dst_ratio, 1e-4) <= 0.08:
+                out_img = fit_canvas_real_scene(ai_rgb, alpha, out_w, target_size)
+            elif alpha is not None and is_studio:
+                master_rgb, fp = build_nondestructive_studio_master(ai_rgb, fg_clean, alpha, bg_rgb=bg_rgb, ref_profile=ref_profile)
+                out_img = place_nondestructive_master_on_canvas(master_rgb, alpha, fp, out_w, target_size, bg_rgb=bg_rgb, ref_profile=ref_profile)
+            else:
+                out_img = fit_canvas_real_scene(ai_rgb, alpha, out_w, target_size)
+        elif kind == "1:1":
+            out_file = output_dir / "1比1主图" / f"{stem}_1x1.jpg"
+            src_ratio = ai_rgb.shape[1] / float(max(1, ai_rgb.shape[0]))
+            if abs(src_ratio - 1.0) <= 0.08:
+                out_img = fit_canvas_real_scene(ai_rgb, alpha, target_size, target_size)
+            elif alpha is not None and is_studio:
+                master_rgb, fp = build_nondestructive_studio_master(ai_rgb, fg_clean, alpha, bg_rgb=bg_rgb, ref_profile=ref_profile)
+                out_img = place_nondestructive_master_on_canvas(master_rgb, alpha, fp, target_size, target_size, bg_rgb=bg_rgb, ref_profile=ref_profile)
+            else:
+                out_img = fit_canvas_real_scene(ai_rgb, alpha, target_size, target_size)
+        elif kind == "white_bg":
+            out_file = output_dir / "白底图" / f"{stem}_白底.jpg"
+            if alpha is not None:
+                out_img = compose_studio_canvas(
+                    fg_clean,
+                    alpha,
+                    shadow_map,
+                    out_w=target_size,
+                    out_h=target_size,
+                    bg_rgb=bg_rgb,
+                    pure_white=True,
+                    preserve_exact_layout=False,
+                    ref_profile=None,
+                )
+            else:
+                out_img = fit_canvas_real_scene(fallback_clean_white_no_ai(ai_rgb), None, target_size, target_size)
+        else:
+            continue
+
+        kb_limit = 0 if kind == "original" else max_file_kb
+        written_bytes = save_jpeg_rgb(out_img, out_file, quality=94, max_file_kb=kb_limit)
+        item_outputs.append(
+            {
+                "kind": kind,
+                "source": src.name,
+                "refinedBy": "ai_cloud",
+                "outputPath": str(out_file),
+                "width": int(out_img.shape[1]),
+                "height": int(out_img.shape[0]),
+                "bytes": written_bytes,
+            }
+        )
+        if primary_preview_rgb is None or kind in ("3:4", "1:1", "original"):
+            primary_preview_rgb = out_img
+            primary_preview_name = out_file.name
+
+    preview_item = None
+    if need_preview and primary_preview_rgb is not None:
+        clean_stem = safe_preview_stem(stem)
+        prev_file = preview_dir / f"preview_{idx + 1:02d}_{clean_stem}.jpg"
+        build_compressed_preview(primary_preview_rgb, prev_file)
+        preview_item = {
+            "previewPath": str(prev_file),
+            "fileName": prev_file.name,
+            "originalName": (primary_preview_name or src.name)[:180],
+            "width": orig_w,
+            "height": orig_h,
+            "originalBytes": ai_refined_path.stat().st_size,
+        }
+
+    return idx, item_outputs, preview_item, used_ai_mat
+
+
+def run_prepare_sources_stage(
+    started: float,
+    config: dict,
+    params: dict,
+    sources: list[Path],
+    ref_path: Path | None,
+    preview_dir: Path,
+    manifest_path: Path,
+    model_path: Path | None,
+    has_ai: bool,
+) -> None:
+    """
+    引擎 2 阶段 1：为云端 AI 深度精修准备高保真待修原片与参考标杆图（长边 <= 1600px JPEG），
+    同时产出参考拆解报告，经由预览通道并发回传服务端，供云端生图编辑模型逐张精修。
+    """
+    max_ai_images = max(1, min(20, int(params.get("maxAiImages", 12) or 12)))
+    selected = sources[:max_ai_images]
+    previews: list[dict] = []
+    prepared_sources: list[dict] = []
+    prepared_ref: dict | None = None
+
+    ref_profile: dict | None = None
+    if has_ai and ref_path is not None:
+        paired_raw = find_paired_raw_for_reference(ref_path, selected)
+        report_progress(15, f"正在拆解参考标杆图：{ref_path.name}")
+        ref_profile = deconstruct_reference_image(ref_path, paired_raw, model_path, ort_threads=6)
+
+    # 若存在本机目录内参考图（而非网页已上传的），一并打包上传供云端生图模型作为风格参考图
+    cfg_ref_str = str(config.get("referenceImagePath") or "").strip()
+    if ref_path is not None and (not cfg_ref_str or Path(cfg_ref_str).resolve() != ref_path.resolve()):
+        ref_rgb, r_ow, r_oh = load_rgb_image(ref_path, max_working_dim=1400)
+        ref_fname = f"airef_00_{safe_preview_stem(ref_path.stem)}.jpg"
+        ref_out = preview_dir / ref_fname
+        save_jpeg_rgb(ref_rgb, ref_out, quality=90, max_file_kb=900)
+        previews.append(
+            {
+                "previewPath": str(ref_out),
+                "fileName": ref_fname,
+                "originalName": f"__AI_REF__:{ref_path.name}"[:180],
+                "width": r_ow,
+                "height": r_oh,
+                "originalBytes": ref_path.stat().st_size,
+            }
+        )
+        prepared_ref = {"sourceName": ref_path.name, "previewFileName": ref_fname}
+
+    total = len(selected)
+    for idx, src in enumerate(selected):
+        rgb, ow, oh = load_rgb_image(src, max_working_dim=1600)
+        fname = f"aisrc_{idx + 1:02d}_{safe_preview_stem(src.stem)}.jpg"
+        out_p = preview_dir / fname
+        save_jpeg_rgb(rgb, out_p, quality=92, max_file_kb=1200)
+        previews.append(
+            {
+                "previewPath": str(out_p),
+                "fileName": fname,
+                "originalName": f"__AI_SRC__:{src.name}"[:180],
+                "width": ow,
+                "height": oh,
+                "originalBytes": src.stat().st_size,
+            }
+        )
+        prepared_sources.append(
+            {
+                "sourceName": src.name,
+                "previewFileName": fname,
+                "width": ow,
+                "height": oh,
+            }
+        )
+        pct = 20 + int(((idx + 1) / max(1, total)) * 70)
+        report_progress(pct, f"已采集待 AI 深度精修原片 {idx + 1}/{total} 张：{src.name}")
+
+    elapsed = round(max(0.01, time.time() - started), 2)
+    manifest: dict = {
+        "localOutputDir": str(Path(params["inputDir"])),
+        "sourceCount": total,
+        "totalDetectedCount": len(sources),
+        "outputCount": len(prepared_sources),
+        "aiStage": "prepare_sources",
+        "aiPreparedSources": prepared_sources,
+        "previews": previews,
+        "outputs": [],
+        "durationSec": elapsed,
+        "note": str(params.get("note") or ""),
+    }
+    if prepared_ref:
+        manifest["aiPreparedReference"] = prepared_ref
+    if ref_profile and ref_profile.get("enabled") and ref_profile.get("summary"):
+        manifest["referenceAnalysis"] = ref_profile["summary"]
+
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    report_progress(95, f"原片采集完成（{total} 张），准备送往云端 AI 精修模型")
+
+
 def choose_parallel_config(total_images: int, has_ai_model: bool) -> tuple[int, int]:
     """协调外层图片并发路数与 ONNX 算子线程数，避免线程池争抢。"""
     cpu = os.cpu_count() or 4
@@ -1554,6 +2007,20 @@ def run(config_path: Path) -> None:
 
     model_path = resolve_rmbg_model_path(config)
     has_ai = (ort is not None) and (model_path is not None)
+    ai_stage = str(params.get("aiStage") or "").strip().lower()
+
+    if ai_stage == "prepare_sources":
+        run_prepare_sources_stage(started, config, params, sources, ref_path, preview_dir, manifest_path, model_path, has_ai)
+        return
+
+    # 阶段 3（finalize_ai_outputs）：读取桌面端流式下载回本机的 AI 精修成品映射
+    ai_refined_map_raw = config.get("aiRefinedMap") or {}
+    ai_refined_map: dict[str, Path] = {}
+    if isinstance(ai_refined_map_raw, dict):
+        for k, v in ai_refined_map_raw.items():
+            if isinstance(k, str) and isinstance(v, str) and Path(v).is_file():
+                ai_refined_map[k] = Path(v)
+
     total = len(sources)
     workers, ort_threads = choose_parallel_config(total, has_ai)
     if workers > 1:
@@ -1574,11 +2041,14 @@ def run(config_path: Path) -> None:
         report_progress(9, f"正在拆解参考标杆图：{ref_path.name}{pair_hint}")
         ref_profile = deconstruct_reference_image(ref_path, paired_raw, model_path, ort_threads=max(4, ort_threads))
 
-    mode_desc = (
-        f"参考拆解精修引擎（标杆：{ref_path.name}，{workers} 路并行）"
-        if (ref_profile and ref_profile.get("enabled") and ref_path is not None)
-        else (f"AI 商业精修引擎（{workers} 路并行）" if has_ai else f"{workers} 核精修引擎")
-    )
+    if ai_stage == "finalize_ai_outputs" and ai_refined_map:
+        mode_desc = f"AI 大模型深度精修落盘与多规格引擎（命中 {len(ai_refined_map)}/{total} 张 AI 成品，{workers} 路并行）"
+    elif ref_profile and ref_profile.get("enabled") and ref_path is not None:
+        mode_desc = f"本机无损参考拆解精修引擎（标杆：{ref_path.name}，{workers} 路并行）"
+    elif has_ai:
+        mode_desc = f"本机无损 AI 商业精修引擎（{workers} 路并行）"
+    else:
+        mode_desc = f"{workers} 核精修引擎"
     report_progress(12, f"已启动{mode_desc}（共 {total} 张原片）")
 
     ordered_results: list[tuple[list[dict], dict | None] | None] = [None] * total
@@ -1586,25 +2056,44 @@ def run(config_path: Path) -> None:
     ai_used_any = False
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        future_map = {
-            pool.submit(
-                process_single_image,
-                idx,
-                src,
-                params,
-                model_path,
-                ort_threads,
-                ref_profile,
-                output_dir,
-                preview_dir,
-                outputs_spec,
-                target_size,
-                max_working_dim,
-                max_file_kb,
-                idx < max_preview,
-            ): src
-            for idx, src in enumerate(sources)
-        }
+        future_map = {}
+        for idx, src in enumerate(sources):
+            refined_file = ai_refined_map.get(src.name) if ai_stage == "finalize_ai_outputs" else None
+            if refined_file is not None and refined_file.is_file():
+                fut = pool.submit(
+                    process_ai_refined_single_image,
+                    idx,
+                    src,
+                    refined_file,
+                    params,
+                    model_path,
+                    ort_threads,
+                    ref_profile,
+                    output_dir,
+                    preview_dir,
+                    outputs_spec,
+                    target_size,
+                    max_file_kb,
+                    idx < max_preview,
+                )
+            else:
+                fut = pool.submit(
+                    process_single_image,
+                    idx,
+                    src,
+                    params,
+                    model_path,
+                    ort_threads,
+                    ref_profile,
+                    output_dir,
+                    preview_dir,
+                    outputs_spec,
+                    target_size,
+                    max_working_dim,
+                    max_file_kb,
+                    idx < max_preview,
+                )
+            future_map[fut] = src
         for fut in concurrent.futures.as_completed(future_map):
             src = future_map[fut]
             idx, item_outputs, preview_item, used_ai = fut.result()
@@ -1639,6 +2128,7 @@ def run(config_path: Path) -> None:
         "avgMsPerImage": avg_ms,
         "maxFileKb": max_file_kb,
         "aiMattingEnabled": ai_used_any,
+        "aiCloudRefinedCount": len(ai_refined_map),
         "outputs": written_outputs,
         "previews": previews,
         "durationSec": duration,

@@ -8,6 +8,7 @@ import { localPythonEnvSchema } from "../../../../../packages/contracts/src/desk
 import {
   completeDesktopFolderPick,
   completeLocalScriptJob,
+  downloadLocalScriptJobAsset,
   readDesktopFolderPick,
   reportLocalScriptProgress,
   requestDesktopFolderPick,
@@ -261,6 +262,19 @@ export class AssistantDesktopController {
   ) {
     const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
     return uploadLocalScriptPreview(d.c, d.deviceId, id, input);
+  }
+  @Public() @Get("client/script-jobs/:id/assets/:fileId") async scriptAsset(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Param("fileId") fileId: string,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    const asset = await downloadLocalScriptJobAsset(d.c, d.deviceId, id, fileId);
+    resNoStore(r);
+    r.res?.setHeader("Content-Type", asset.mime);
+    r.res?.setHeader("X-Content-Type-Options", "nosniff");
+    r.res?.setHeader("Content-Length", String(asset.buffer.length));
+    r.res?.end(asset.buffer);
   }
   @Public() @Post("client/script-jobs/:id/complete") async scriptComplete(
     @Req() r: AuthRequest,

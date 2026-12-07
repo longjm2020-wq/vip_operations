@@ -1112,7 +1112,22 @@ sealed class AssistantForm : Form {
                         UpdateLocalStatusText(ok ? ("本机完成，成品已保存于：" + localOutputDir) : ("本机任务未完成：" + errorNote));
                     }
                 },
-                cts.Token
+                cts.Token,
+                async (fileId, targetFile, dlCt) => {
+                    ensureToken();
+                    string url = Base + "script-jobs/" + jobId + "/assets/" + fileId;
+                    using(var req = new HttpRequestMessage(HttpMethod.Get, url)) {
+                        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", connectionToken);
+                        using(var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, dlCt).ConfigureAwait(false)) {
+                            if(!resp.IsSuccessStatusCode) return false;
+                            using(var srcStream = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
+                            using(var dstStream = new FileStream(targetFile, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true)) {
+                                await srcStream.CopyToAsync(dstStream, 65536, dlCt).ConfigureAwait(false);
+                            }
+                            return true;
+                        }
+                    }
+                }
             );
         } catch(Exception ex) {
             if(!closing) UpdateLocalStatusText("本机 Python 执行中断：" + FailureText(ex));

@@ -531,7 +531,8 @@ static class LocalPythonRunner {
         Func<string, string, int, Task<bool>> reportProgressAsync,
         Func<Dictionary<string, object>, Task> uploadPreviewAsync,
         Func<bool, string, Dictionary<string, object>, string, Task> completeAsync,
-        CancellationToken ct
+        CancellationToken ct,
+        Func<string, string, CancellationToken, Task<bool>> downloadJobAssetAsync = null
     ) {
         // 全程在后台线程池运行，绝不阻塞 WinForms UI 主线程或同步等待 HTTP 进度上报
         return Task.Run(async () => {
@@ -627,12 +628,56 @@ static class LocalPythonRunner {
                     }
                 }
 
+                var aiRefinedMap = new Dictionary<string, string>();
+                if (rawParams.ContainsKey("aiRefinedAssets")) {
+                    var assetsRaw = rawParams["aiRefinedAssets"] as object[];
+                    rawParams.Remove("aiRefinedAssets");
+                    if (assetsRaw != null && assetsRaw.Length > 0 && downloadJobAssetAsync != null) {
+                        string refinedDir = Path.Combine(tempDir, "ai_refined");
+                        Directory.CreateDirectory(refinedDir);
+                        int dlDone = 0;
+                        int dlTotal = assetsRaw.Length;
+                        fireProgress("RUNNING", "正在流式拉回云端 AI 深度精修成品 (0/" + dlTotal + ")...", 12, true);
+                        using (var dlSem = new SemaphoreSlim(4, 4)) {
+                            var dlTasks = new List<Task>();
+                            var mapLock = new object();
+                            for (int aiIdx = 0; aiIdx < assetsRaw.Length; aiIdx++) {
+                                var item = AssistantForm.D(assetsRaw[aiIdx]);
+                                string srcName = AssistantForm.S(item, "sourceName");
+                                string fileId = AssistantForm.S(item, "fileId");
+                                if (string.IsNullOrEmpty(srcName) || string.IsNullOrEmpty(fileId)) continue;
+                                int capturedIdx = aiIdx;
+                                dlTasks.Add(Task.Run(async () => {
+                                    await dlSem.WaitAsync(ct).ConfigureAwait(false);
+                                    try {
+                                        string localTarget = Path.Combine(refinedDir, "ai_" + (capturedIdx + 1).ToString("D2") + ".jpg");
+                                        bool dlOk = await downloadJobAssetAsync(fileId, localTarget, ct).ConfigureAwait(false);
+                                        if (dlOk && File.Exists(localTarget)) {
+                                            lock (mapLock) {
+                                                aiRefinedMap[srcName] = localTarget;
+                                            }
+                                        }
+                                        int cur = Interlocked.Increment(ref dlDone);
+                                        fireProgress("RUNNING", "已拉回云端 AI 深度精修成品 (" + cur + "/" + dlTotal + ")", 12 + (cur * 12 / Math.Max(1, dlTotal)), cur == dlTotal);
+                                    } finally {
+                                        dlSem.Release();
+                                    }
+                                }, ct));
+                            }
+                            await Task.WhenAll(dlTasks.ToArray()).ConfigureAwait(false);
+                        }
+                    }
+                }
+
                 var configObj = new Dictionary<string, object> {
                     { "jobId", AssistantForm.S(job, "id") },
                     { "previewDir", previewDir },
                     { "manifestPath", manifestPath },
                     { "params", rawParams }
                 };
+                if (aiRefinedMap.Count > 0) {
+                    configObj["aiRefinedMap"] = aiRefinedMap;
+                }
                 if (!string.IsNullOrEmpty(referenceImagePath)) {
                     configObj["referenceImagePath"] = referenceImagePath;
                 }
@@ -724,6 +769,11 @@ static class LocalPythonRunner {
                 if (manifest.ContainsKey("avgMsPerImage")) summaryOut["avgMsPerImage"] = manifest["avgMsPerImage"];
                 if (manifest.ContainsKey("videoEncoder")) summaryOut["videoEncoder"] = manifest["videoEncoder"];
                 if (manifest.ContainsKey("referenceAnalysis")) summaryOut["referenceAnalysis"] = manifest["referenceAnalysis"];
+                if (manifest.ContainsKey("aiStage")) summaryOut["aiStage"] = manifest["aiStage"];
+                if (manifest.ContainsKey("aiPreparedSources")) summaryOut["aiPreparedSources"] = manifest["aiPreparedSources"];
+                if (manifest.ContainsKey("aiPreparedReference")) summaryOut["aiPreparedReference"] = manifest["aiPreparedReference"];
+                if (manifest.ContainsKey("aiCloudRefinedCount")) summaryOut["aiCloudRefinedCount"] = manifest["aiCloudRefinedCount"];
+                if (manifest.ContainsKey("totalDetectedCount")) summaryOut["totalDetectedCount"] = manifest["totalDetectedCount"];
                 completedOk = true;
             } catch (OperationCanceledException) {
                 failureMessage = "本机任务已取消";

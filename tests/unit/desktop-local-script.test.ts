@@ -107,6 +107,7 @@ import {
   completeDesktopFolderPick,
   completeLocalScriptJob,
   diagnoseLocalPythonDeviceGap,
+  downloadLocalScriptJobAsset,
   extractLocalWindowsDirFromGoal,
   findReadyLocalPythonDevice,
   queueLocalScriptJob,
@@ -1132,9 +1133,109 @@ describe("本机 Python 修图与剪辑受控执行闭环", () => {
         title: "默认参考拆解",
         outputs: ["3:4"],
         referenceMode: "invalid_mode",
+        engine: "invalid_engine",
       },
       "D:\\Desktop\\修图测试",
     );
     expect(fallbackNorm.referenceMode).toBe("auto");
+    expect(fallbackNorm.engine).toBe("local");
+
+    // 双引擎 ai_cloud 参数归一化
+    const aiCloudNorm = normalizeLocalScriptToolArgs(
+      "retouch_batch",
+      {
+        title: "AI深度商业精修",
+        outputs: ["3:4", "1:1"],
+        engine: "ai_cloud",
+        aiPromptHint: "收顺耳后碎发并平整羽绒服大褶皱",
+        maxAiImages: "15",
+      },
+      "D:\\Desktop\\修图测试",
+    );
+    expect(aiCloudNorm).toEqual({
+      title: "AI深度商业精修",
+      inputDir: "D:\\Desktop\\修图测试",
+      outputs: ["3:4", "1:1"],
+      engine: "ai_cloud",
+      aiPromptHint: "收顺耳后碎发并平整羽绒服大褶皱",
+      maxAiImages: 15,
+    });
+    expect(() => localRetouchParamsSchema.parse(aiCloudNorm)).not.toThrow();
+  });
+
+  it("桌面端流式下载 AI 精修成品接口严格校白名单防越权", async () => {
+    const deviceId = await registerReadyWindowsDevice("1", "双引擎修图机");
+    const pngBuf = await sharp({
+      create: { width: 64, height: 64, channels: 3, background: { r: 165, g: 162, b: 168 } },
+    })
+      .jpeg({ quality: 90 })
+      .toBuffer();
+
+    const prepJob = await queueLocalScriptJob(owner("1"), {
+      deviceId,
+      employeeKind: "image",
+      scriptKind: "retouch_batch",
+      params: {
+        title: "采集原片",
+        inputDir: "D:\\Desktop\\修图测试",
+        outputs: ["3:4"],
+        engine: "ai_cloud",
+        aiStage: "prepare_sources",
+      },
+    });
+    const polledPrep = (await pollDesktop(owner("1"), deviceId, true, {
+      localPythonWorker: true,
+    })) as Row;
+    const attemptId = String((polledPrep.scriptJob as Row).attemptId);
+    const uploaded = await uploadLocalScriptPreview(owner("1"), deviceId, prepJob.id, {
+      attemptId,
+      fileName: "aisrc_01_0066.jpg",
+      mime: "image/jpeg",
+      base64: pngBuf.toString("base64"),
+      originalName: "__AI_SRC__:雨晴0066.JPG",
+    });
+    const allowedFileId = (uploaded as { fileId?: string; file?: { id?: string } }).fileId || (uploaded as { file?: { id?: string } }).file?.id;
+    expect(allowedFileId).toBeTruthy();
+
+    await completeLocalScriptJob(owner("1"), deviceId, prepJob.id, {
+      attemptId,
+      ok: true,
+      localOutputDir: "D:\\Desktop\\修图测试",
+      summary: { aiStage: "prepare_sources" },
+    });
+
+    const finalJob = await queueLocalScriptJob(owner("1"), {
+      deviceId,
+      employeeKind: "image",
+      scriptKind: "retouch_batch",
+      params: {
+        title: "AI精修回写本机",
+        inputDir: "D:\\Desktop\\修图测试",
+        outputs: ["3:4"],
+        engine: "ai_cloud",
+        aiStage: "finalize_ai_outputs",
+        aiRefinedAssets: [{ sourceName: "雨晴0066.JPG", fileId: allowedFileId! }],
+      },
+    });
+
+    const asset = await downloadLocalScriptJobAsset(
+      owner("1"),
+      deviceId,
+      finalJob.id,
+      allowedFileId!,
+    );
+    expect(asset.buffer.length).toBeGreaterThan(100);
+    expect(asset.mime).toBe("image/jpeg");
+
+    // 非白名单 fileId 必须拒绝 403
+    let rejectedErr: unknown;
+    try {
+      await downloadLocalScriptJobAsset(owner("1"), deviceId, finalJob.id, randomUUID());
+    } catch (e) {
+      rejectedErr = e;
+    }
+    expect(rejectedErr).toBeTruthy();
+    expect((rejectedErr as { getStatus?: () => number }).getStatus?.()).toBe(403);
+    expect(JSON.stringify((rejectedErr as { getResponse?: () => unknown }).getResponse?.())).toContain("白名单");
   });
 });

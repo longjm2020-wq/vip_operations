@@ -26,7 +26,7 @@ import {
 } from "../../../../../packages/contracts/src/desktop-local-script.js";
 import { fail, parse, type Context } from "../../core.js";
 import { requireAssistant } from "./assistant-memory.js";
-import { openAgentImage, saveAgentFile } from "./agent-files.js";
+import { openAgentImage, ownedAgentFiles, saveAgentFile } from "./agent-files.js";
 
 function isMissingSchemaError(error: unknown): boolean {
   const code =
@@ -694,7 +694,7 @@ export async function uploadLocalScriptPreview(
 
   const job = await one(
     db,
-    `SELECT status, attempt_id, title, preview_file_ids
+    `SELECT status, attempt_id, title, preview_file_ids, params
      FROM public.assistant_desktop_script_jobs
      WHERE id = $1::uuid AND device_id = $2::uuid AND user_id = $3::bigint`,
     jobId,
@@ -712,11 +712,18 @@ export async function uploadLocalScriptPreview(
     fail("INVALID_STATE", "任务已结束，不可再上传预览图", 409);
   }
 
+  const jobParams =
+    job.params && typeof job.params === "object"
+      ? (job.params as Record<string, unknown>)
+      : {};
+  const isAiSourcePrep = jobParams.aiStage === "prepare_sources";
+  const maxUploads = isAiSourcePrep ? 24 : 12;
+
   const existingIds = Array.isArray(job.preview_file_ids)
     ? job.preview_file_ids
     : [];
-  if (existingIds.length >= 12) {
-    fail("PREVIEW_LIMIT", "单次本机任务最多回传 12 张压缩预览图", 400);
+  if (existingIds.length >= maxUploads) {
+    fail("PREVIEW_LIMIT", `单次本机任务最多回传 ${maxUploads} 张图片`, 400);
   }
 
   const rawBuffer = Buffer.from(body.base64, "base64");
@@ -726,15 +733,17 @@ export async function uploadLocalScriptPreview(
 
   let jpegBuffer: Buffer;
   try {
+    const maxDim = isAiSourcePrep ? 1600 : 1280;
+    const quality = isAiSourcePrep ? 90 : 82;
     jpegBuffer = await openAgentImage(rawBuffer)
       .rotate()
       .resize({
-        width: 1280,
-        height: 1280,
+        width: maxDim,
+        height: maxDim,
         fit: "inside",
         withoutEnlargement: true,
       })
-      .jpeg({ quality: 82, mozjpeg: true })
+      .jpeg({ quality, mozjpeg: true })
       .toBuffer();
   } catch {
     fail("INVALID_IMAGE", "上传的预览图不是有效的图片内容", 400);
@@ -795,6 +804,50 @@ export async function uploadLocalScriptPreview(
 }
 
 /** 桌面端上报本机 Python 脚本最终完成结果（含本地输出文件夹路径与统计摘要） */
+export async function downloadLocalScriptJobAsset(
+  c: Context,
+  deviceId: string,
+  jobId: string,
+  fileId: string,
+): Promise<{ buffer: Buffer; mime: string; name: string }> {
+  requireAssistant(c);
+  parse(z.string().uuid(), jobId);
+  parse(z.string().uuid(), fileId);
+
+  const job = await one(
+    db,
+    `SELECT status, params
+     FROM public.assistant_desktop_script_jobs
+     WHERE id = $1::uuid AND device_id = $2::uuid AND user_id = $3::bigint`,
+    jobId,
+    deviceId,
+    c.actor.id,
+  );
+  if (!job) fail("NOT_FOUND", "本机脚本任务不存在", 404);
+  if (!["QUEUED", "PREPARING_ENV", "RUNNING"].includes(String(job.status || ""))) {
+    fail("INVALID_STATE", "任务已结束，不可拉取任务资产", 409);
+  }
+  const jobParams =
+    job.params && typeof job.params === "object"
+      ? (job.params as Record<string, unknown>)
+      : {};
+  const assets = Array.isArray(jobParams.aiRefinedAssets)
+    ? (jobParams.aiRefinedAssets as Array<{ fileId?: unknown }>)
+    : [];
+  if (!assets.some((a) => String(a?.fileId || "") === fileId)) {
+    fail("FORBIDDEN", "请求的文件不在当前本机任务白名单内", 403);
+  }
+  const files = await ownedAgentFiles(c, [fileId], true);
+  if (!files.length || !files[0].content) {
+    fail("NOT_FOUND", "云端精修成品文件不存在", 404);
+  }
+  return {
+    buffer: Buffer.from(files[0].content),
+    mime: String(files[0].mime || "image/jpeg"),
+    name: String(files[0].name || "refined.jpg"),
+  };
+}
+
 export async function completeLocalScriptJob(
   c: Context,
   deviceId: string,

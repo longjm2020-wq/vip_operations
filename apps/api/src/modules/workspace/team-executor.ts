@@ -107,7 +107,7 @@ const localRetouchPythonTool = {
   function: {
     name: "run_local_retouch_python",
     description:
-      "在用户已连接的小序 Windows 桌面端本机直接执行受控 AI 商业级批量精修与「参考拆解修图」脚本（内置 RMBG-1.4 高精度人像/商品分割、裤脚/鞋底刀锋级修边与原片真实接地影保留、参考图 2D 棚拍光影场/构图留白/配对影调与肤色拆解校准、零拼缝多规格裁切）。高清原片与精修成品保留在用户本机输出文件夹中，并自动上传压缩预览图与参考拆解报告到网页验收。",
+      "在用户已连接的小序 Windows 桌面端执行双引擎商业级批量精修与「参考拆解修图」：① engine=\"local\"（默认，本机无损极速引擎，零费用、物理光照无损鞋底融合绝不切鞋、地面微尘去点、参考图 2D 光影/留白/配对调色拆解）；② engine=\"ai_cloud\"（云端 AI 深度精修+本机回写引擎，自动调用工作台高端生图编辑模型执行去碎发、深度熨平重褶、参考图商业大片级复刻，再将高清成品回写本机输出目录并衍生全规格）。高清成品保存在本机输出文件夹并自动回传预览图验收。",
     parameters: {
       type: "object",
       properties: {
@@ -140,7 +140,22 @@ const localRetouchPythonTool = {
           type: "string",
           enum: ["keep", "clean_light", "pure_white"],
           description:
-            "背景处理模式：棚拍模特/商品图默认优先使用 clean_light（本机 AI 自动识别棚拍灰/米色幕布并重塑为商业级无接缝柔光弧形幕布与原片真实接地影，户外实景会自动保留原背景）；仅明确要求保留原始背景杂斑纹理时传 keep；需要全部规格纯白底传 pure_white（如需单独白底图请在 outputs 中加入 white_bg）",
+            "背景处理模式：棚拍模特/商品图默认优先使用 clean_light（无损鞋底物理光照融合 + 商业无接缝柔光弧形幕布 + 地面微尘去点，户外实景会自动保留原背景）；仅明确要求保留原始背景杂斑纹理时传 keep；需要全部规格纯白底传 pure_white（如需单独白底图请在 outputs 中加入 white_bg）",
+        },
+        engine: {
+          type: "string",
+          enum: ["local", "ai_cloud"],
+          description:
+            "精修引擎选择：local（默认，纯本机无损极速引擎，零费用、100% 原生鞋底与服装纹理不跑偏、适合大批量上新）；ai_cloud（云端 AI 大模型深度精修并回写本机文件夹，适合用户明确要求去碎发/去重褶/AI精修/深度商业大片复刻时选用）",
+        },
+        aiPromptHint: {
+          type: "string",
+          description:
+            "可选（仅 engine=\"ai_cloud\" 时生效）：额外传递给 AI 精修大模型的具体商业精修要求（如收顺耳后碎发、抚平羽绒服重褶、保持深咖色原色与金属扣不变）",
+        },
+        maxAiImages: {
+          type: "integer",
+          description: "可选（仅 engine=\"ai_cloud\" 时生效）：单批最多调用 AI 深度精修的原片张数 (1-20，默认 12)",
         },
         referenceMode: {
           type: "string",
@@ -184,6 +199,9 @@ const localRetouchAllowedKeys = new Set([
   "wrinkleSmooth",
   "sharpen",
   "backgroundMode",
+  "engine",
+  "aiPromptHint",
+  "maxAiImages",
   "referenceMode",
   "referenceImage",
   "maxFileKb",
@@ -212,6 +230,7 @@ const localVideoAllowedKeys = new Set([
 const validRetouchOutputs = new Set(["original", "1:1", "3:4", "white_bg"]);
 const validRetouchBgModes = new Set(["keep", "clean_light", "pure_white"]);
 const validRetouchRefModes = new Set(["auto", "reference_guided", "none"]);
+const validRetouchEngines = new Set(["local", "ai_cloud"]);
 const validVideoAspects = new Set(["original", "9:16", "16:9", "1:1", "3:4"]);
 const validVideoFitModes = new Set(["crop", "pad_blur", "pad_black"]);
 
@@ -304,6 +323,19 @@ export function normalizeLocalScriptToolArgs(
     ) {
       out.referenceMode = "auto";
     }
+    if (
+      out.engine !== undefined &&
+      !validRetouchEngines.has(String(out.engine))
+    ) {
+      out.engine = "local";
+    }
+    if (typeof out.aiPromptHint === "string") {
+      const cleanedHint = out.aiPromptHint.trim();
+      if (cleanedHint) out.aiPromptHint = cleanedHint.slice(0, 500);
+      else delete out.aiPromptHint;
+    } else if (out.aiPromptHint !== undefined) {
+      delete out.aiPromptHint;
+    }
     if (typeof out.referenceImage === "string") {
       const cleanedRef = out.referenceImage.trim().replace(/^["']|["']$/g, "");
       if (cleanedRef) out.referenceImage = cleanedRef.slice(0, 260);
@@ -322,6 +354,7 @@ export function normalizeLocalScriptToolArgs(
       ["sharpen", 0, 1, false],
       ["maxFileKb", 0, 20480, true],
       ["maxPreviewCount", 1, 12, true],
+      ["maxAiImages", 1, 20, true],
     ];
     for (const [k, min, max, isInt] of ranges) {
       if (out[k] !== undefined) {
@@ -2123,7 +2156,7 @@ export async function runTeamExecution(
                         request.purpose === "plan"
                           ? "用户已连接支持本机 Python 修图/剪辑的 Windows 桌面助手。如任务给出本机文件夹路径（例如 D:\\Desktop\\修图测试），允许直接规划对应执行步骤，无需因为未上传文件而拦截。"
                           : stepLocalDir
-                            ? `检测到本机素材目录为「${stepLocalDir}」。请立即调用 run_local_retouch_python（修图，maxPreviewCount 默认填 4；支持「参考拆解修图」，目录内有 精修_*/参考_* 标杆图或用户上传了参考图附件时自动按 referenceMode="auto"/"reference_guided" 拆解复刻光影、构图与肤色影调）或 run_local_video_python（剪辑），并将 inputDir 设为该精确路径；同时依据公司知识库视觉规范配置 outputs、targetSize、exposure、contrast、saturation、wrinkleSmooth、sharpen、backgroundMode、referenceMode、referenceImage、maxFileKb 等参数。禁止索要用户上传原片附件。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图与参考拆解报告；拿到结果后简明汇总参考图拆解方案（如有）、本机输出目录与处理统计即可。`
+                            ? `检测到本机素材目录为「${stepLocalDir}」。请立即调用 run_local_retouch_python（双引擎修图：常规批量/保真修图用 engine="local" 无损鞋底物理融合；当用户明确要求「AI精修 / 深度精修 / 去碎发 / 去重褶 / 调用生图模型」时传 engine="ai_cloud" 调用云端生图编辑模型深度精修并回写本机文件夹；支持参考拆解修图 referenceMode="auto"/"reference_guided"，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑），并将 inputDir 设为该精确路径；同时依据公司知识库视觉规范配置 outputs、targetSize、exposure、contrast、saturation、wrinkleSmooth、sharpen、backgroundMode、referenceMode、referenceImage、maxFileKb 等参数。禁止索要用户上传原片附件。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图与参考拆解报告；拿到结果后简明汇总采用的引擎、参考图拆解方案（如有）、本机输出目录与处理统计即可。`
                             : "用户已连接支持本机 Python 的桌面助手。当任务包含本机文件夹路径时，立即直接调用 run_local_retouch_python（修图，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑），无需长篇前置说明。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图；拿到结果后简明汇总本机输出目录与处理统计即可。",
                     },
                   }),
@@ -2651,6 +2684,7 @@ export async function runTeamExecution(
               stepLocalDir,
             );
             // 若用户在本任务对话中上传了参考图附件，自动压缩并注入给本机引擎执行「参考拆解修图」
+            let uploadedRefFileId = "";
             if (
               scriptKind === "retouch_batch" &&
               normalizedArgs.referenceMode !== "none" &&
@@ -2661,6 +2695,7 @@ export async function runTeamExecution(
                 String(f.mime || "").toLowerCase().startsWith("image/"),
               );
               if (refImgFile) {
+                uploadedRefFileId = refImgFile.id;
                 try {
                   const [fullRef] = await ownedAgentFiles(
                     c,
@@ -2696,6 +2731,238 @@ export async function runTeamExecution(
                 }
               }
             }
+
+            // 引擎 2：本机原片采集 → 云端高端 AI 生图/精修模型逐张深度精修 → 流式回写本机文件夹并衍生多规格
+            if (
+              scriptKind === "retouch_batch" &&
+              normalizedArgs.engine === "ai_cloud"
+            ) {
+              const userImageModelId =
+                creativeSpec?.modelId &&
+                (!creativeSpec.mediaKind || creativeSpec.mediaKind === "image")
+                  ? creativeSpec.modelId
+                  : undefined;
+              const outputsList = Array.isArray(normalizedArgs.outputs)
+                ? (normalizedArgs.outputs as string[])
+                : ["3:4"];
+              const primaryAspect =
+                outputsList.includes("3:4")
+                  ? "3:4"
+                  : outputsList.includes("1:1")
+                    ? "1:1"
+                    : "3:4";
+              const aiResolution =
+                creativeSpec?.resolution &&
+                (!creativeSpec.mediaKind || creativeSpec.mediaKind === "image")
+                  ? creativeSpec.resolution
+                  : "2K";
+              const aiImageModel = await resolveTeamImageModel({
+                policy: userImageModelId
+                  ? { mode: "fixed", modelIds: [userImageModelId] }
+                  : employee?.imageModel,
+                profileImageModel:
+                  userImageModelId || request.member.imageModelId,
+                reference: true,
+                aspectRatio: primaryAspect,
+              });
+
+              let aiCloudCompleted = false;
+              if (aiImageModel) {
+                try {
+                  // 阶段 1：让本机桌面端扫描并采集压缩待修原片 + 目录参考图 + 参考拆解分析
+                  const prepJob = await queueLocalScriptJob(c, {
+                    deviceId: localPythonDevice.id,
+                    teamRunId: run.id,
+                    stepId: request.step!.id,
+                    employeeKind: "image",
+                    scriptKind: "retouch_batch",
+                    params: {
+                      ...normalizedArgs,
+                      aiStage: "prepare_sources",
+                      maxAiImages:
+                        typeof normalizedArgs.maxAiImages === "number"
+                          ? normalizedArgs.maxAiImages
+                          : 12,
+                    },
+                  });
+                  const { job: prepDone, previews: prepFiles } =
+                    await waitLocalScriptJob(prepJob.id);
+                  const prepSummary = (prepDone.resultSummary || {}) as Record<
+                    string,
+                    unknown
+                  >;
+                  const prepSources = Array.isArray(
+                    prepSummary.aiPreparedSources,
+                  )
+                    ? (prepSummary.aiPreparedSources as Array<{
+                        sourceName?: string;
+                        previewFileName?: string;
+                      }>)
+                    : [];
+                  const prepRefMeta = prepSummary.aiPreparedReference as
+                    | { sourceName?: string; previewFileName?: string }
+                    | undefined;
+
+                  const fileByBaseName = new Map<string, AgentFile>();
+                  for (const pf of prepFiles) {
+                    fileByBaseName.set(pf.name, pf);
+                  }
+                  const dirRefFile = prepRefMeta?.previewFileName
+                    ? fileByBaseName.get(prepRefMeta.previewFileName)
+                    : undefined;
+                  const activeRefFileId =
+                    uploadedRefFileId || dirRefFile?.id || "";
+
+                  const refAnalysis = prepSummary.referenceAnalysis as
+                    | Record<string, unknown>
+                    | undefined;
+                  const extraHint = String(
+                    normalizedArgs.aiPromptHint || "",
+                  ).trim();
+                  const bgHint =
+                    normalizedArgs.backgroundMode === "pure_white"
+                      ? "背景彻底净化为纯净无瑕电商纯白 #FFFFFF 画布，脚底仅保留极淡自然定心影。"
+                      : normalizedArgs.backgroundMode === "keep"
+                        ? "保留原背景基调但去除杂斑污点与噪点，使背景整洁柔和。"
+                        : activeRefFileId
+                          ? "背景 1:1 复刻图2参考标杆图的商业无缝弧形棚拍幕布质感、冷暖色相与顶暗脚亮柔光梯度，消除原片扎染脏斑与地面微尘，完整保留真实自然的脚底接地阴影。"
+                          : "将棚拍背景净化重塑为高级商业无缝弧形柔光幕布（顶部微暗稳重、中部柔光、底部地面通透洁净），彻底清理地面黑点杂斑并保留自然真实的脚底接触影。";
+
+                  const buildAiRetouchPrompt = (sourceName: string) =>
+                    [
+                      activeRefFileId
+                        ? `商业级服装电商精修任务（待修原片：${sourceName}）：以图1为待修原片主体，以图2为商业精修风格标杆参考。`
+                        : `商业级服装电商精修任务（待修原片：${sourceName}）：以图1为待修原片进行高端商业棚拍精修。`,
+                      "【最高红线·100%商品保真】严格保持图1模特面部五官身份、姿势构图、服装版型结构、面料材质纹理（针织纹/牛仔斜纹/羽绒绗缝/毛领绒毛）、服装真实本色、金属纽扣/拉链/皮包造型与鞋履款式100%不变，严禁篡改或变形商品细节。",
+                      "【深度商业精修】自动收顺耳后及头顶炸飞的凌乱杂毛碎发；自然熨平服装表面生硬大死褶但保留正常垂坠与高频织纹；人物肤色通透均匀去暗沉并保留真实皮肤微纹理绝不塑料磨皮；鞋底轮廓锐利清晰不溶蚀。",
+                      `【背景与光影】${bgHint}`,
+                      extraHint ? `【额外精修指令】${extraHint}` : "",
+                    ]
+                      .filter(Boolean)
+                      .join("\n");
+
+                  // 阶段 2：2 路并发调用云端高端 AI 图像编辑模型逐张精修
+                  const refinedAssets: Array<{
+                    sourceName: string;
+                    fileId: string;
+                  }> = [];
+                  const aiFailedNames: string[] = [];
+                  const workQueue = prepSources
+                    .map((s) => ({
+                      sourceName: String(s.sourceName || ""),
+                      srcFile: s.previewFileName
+                        ? fileByBaseName.get(s.previewFileName)
+                        : undefined,
+                    }))
+                    .filter((item) => item.sourceName && item.srcFile);
+
+                  const concurrency = Math.min(2, Math.max(1, workQueue.length));
+                  let cursor = 0;
+                  const runWorker = async () => {
+                    while (cursor < workQueue.length) {
+                      const idx = cursor++;
+                      const item = workQueue[idx];
+                      if (!item?.srcFile) continue;
+                      try {
+                        await reserveCall();
+                        const refIds = activeRefFileId
+                          ? [item.srcFile.id, activeRefFileId]
+                          : [item.srcFile.id];
+                        const imgJob = await queueAgentJob(
+                          c,
+                          "generate_image",
+                          JSON.stringify({
+                            title: `AI深度精修_${item.sourceName}`,
+                            prompt: buildAiRetouchPrompt(item.sourceName),
+                            referenceIds: refIds,
+                            aspectRatio: primaryAspect,
+                            resolution: aiResolution,
+                          }),
+                          run.id,
+                          `${request.step!.id}:airetouch:${request.step!.attempts}:${idx}`,
+                          distinct([
+                            ...request.fileIds,
+                            ...refIds,
+                            ...outputFiles.map((f) => f.id),
+                          ]),
+                          aiImageModel.id,
+                          undefined,
+                          lease,
+                        );
+                        const generated = await waitJob(imgJob.id);
+                        if (generated[0]?.id) {
+                          refinedAssets.push({
+                            sourceName: item.sourceName,
+                            fileId: generated[0].id,
+                          });
+                        } else {
+                          aiFailedNames.push(item.sourceName);
+                        }
+                      } catch {
+                        aiFailedNames.push(item.sourceName);
+                      }
+                    }
+                  };
+                  await Promise.all(
+                    Array.from({ length: concurrency }, () => runWorker()),
+                  );
+
+                  if (refinedAssets.length > 0) {
+                    // 阶段 3：把高清 AI 精修成品流式拉回本机输出文件夹，并极速衍生全部规格 + 预览图
+                    const finalizeParams: Record<string, unknown> = {
+                      ...normalizedArgs,
+                      aiStage: "finalize_ai_outputs",
+                      aiRefinedAssets: refinedAssets,
+                    };
+                    delete finalizeParams.referenceImageBase64;
+                    const finalJob = await queueLocalScriptJob(c, {
+                      deviceId: localPythonDevice.id,
+                      teamRunId: run.id,
+                      stepId: request.step!.id,
+                      employeeKind: "image",
+                      scriptKind: "retouch_batch",
+                      params: finalizeParams,
+                    });
+                    const { job: finalDone, previews: finalPreviews } =
+                      await waitLocalScriptJob(finalJob.id);
+                    outputFiles.push(...finalPreviews);
+                    const mergedSummary: Record<string, unknown> = {
+                      ...(finalDone.resultSummary || {}),
+                      engine: "ai_cloud",
+                      aiModelUsed: aiImageModel.id,
+                      aiCloudRefinedCount: refinedAssets.length,
+                      aiFallbackToLocalCount: aiFailedNames.length,
+                      ...(refAnalysis &&
+                      !(finalDone.resultSummary as Record<string, unknown>)
+                        ?.referenceAnalysis
+                        ? { referenceAnalysis: refAnalysis }
+                        : {}),
+                    };
+                    result = {
+                      status: "DONE",
+                      engine: "ai_cloud",
+                      aiModelUsed: aiImageModel.id,
+                      localOutputDir: finalDone.localOutputDir,
+                      summary: mergedSummary,
+                      previewFiles: finalPreviews,
+                      note: `已完成双引擎【云端 AI 深度精修 (${aiImageModel.id}) + 本机落盘多规格导出】：成功 AI 深度精修 ${refinedAssets.length} 张${aiFailedNames.length ? `（另有 ${aiFailedNames.length} 张自动无损回退本机物理融合引擎兜底）` : ""}，高清成品全部保存在 localOutputDir 目录下。请在交付报告中清晰列出所用 AI 精修模型、参考拆解维度（如有）、本机输出目录与统计信息。`,
+                    };
+                    aiCloudCompleted = true;
+                  }
+                } catch {
+                  // 若阶段 1/2 整体异常，自动无缝回退引擎 1（本机无损物理融合）确保不中断交付
+                  aiCloudCompleted = false;
+                }
+              }
+              if (aiCloudCompleted) {
+                toolCompleted = true;
+              } else {
+                // 自动无损回退引擎 1
+                normalizedArgs.engine = "local";
+              }
+            }
+
+            if (!(scriptKind === "retouch_batch" && result && (result as Row).engine === "ai_cloud")) {
             let queuedLocalJob: Awaited<ReturnType<typeof queueLocalScriptJob>> | undefined;
             let preflightErr = "";
             try {
@@ -2747,9 +3014,10 @@ export async function runTeamExecution(
                 summary: completedJob.resultSummary,
                 previewFiles: previews,
                 note: hasRefAnalysis
-                  ? "本机高清成品已保存在 localOutputDir 目录下，previewFiles 为自动回传的压缩预览图。本次已执行「参考拆解修图」，请在最终交付报告中清晰列出 summary.referenceAnalysis 的拆解维度（参考标杆图、配对原片校准情况、背景光影色域、头脚留白比例、影调与肤色校准增量）以及本机输出目录与引用来源。"
+                  ? "本机高清成品已保存在 localOutputDir 目录下，previewFiles 为自动回传的压缩预览图。本次已执行「本机无损物理融合 + 参考拆解修图」，请在最终交付报告中清晰列出 summary.referenceAnalysis 的拆解维度（参考标杆图、配对原片校准情况、背景光影色域、头脚留白比例、影调与肤色校准增量）以及本机输出目录与引用来源。"
                   : "本机高清成品已保存在 localOutputDir 目录下，previewFiles 为自动回传的压缩预览图，请在最终报告中写明本机输出目录与引用来源。",
               };
+            }
             }
           } else {
             const rawToolArgs =

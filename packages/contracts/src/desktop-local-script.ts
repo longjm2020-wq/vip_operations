@@ -119,6 +119,21 @@ export const localRetouchParamsSchema = z
     backgroundMode: z
       .enum(["keep", "clean_light", "pure_white"])
       .default("clean_light"),
+    engine: z.enum(["local", "ai_cloud"]).default("local"),
+    aiStage: z.enum(["prepare_sources", "finalize_ai_outputs"]).optional(),
+    maxAiImages: z.number().int().min(1).max(20).optional(),
+    aiPromptHint: z.string().trim().max(500).optional(),
+    aiRefinedAssets: z
+      .array(
+        z
+          .object({
+            sourceName: z.string().trim().min(1).max(180),
+            fileId: z.string().uuid(),
+          })
+          .strict(),
+      )
+      .max(24)
+      .optional(),
     referenceMode: z
       .enum(["auto", "reference_guided", "none"])
       .default("auto"),
