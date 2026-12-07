@@ -106,7 +106,7 @@ const localRetouchPythonTool = {
   function: {
     name: "run_local_retouch_python",
     description:
-      "在用户已连接的小序 Windows 桌面端本机直接执行受控 Python + OpenCV 批量修图脚本。高清原片与修图成品保留在用户本机输出文件夹中，并自动上传压缩预览图到网页展示与验收。",
+      "在用户已连接的小序 Windows 桌面端本机直接执行受控 AI 商业级批量精修脚本（内置 RMBG-1.4 高精度人像/商品分割、商业无缝棚拍弧形幕布重塑、肤色高低频匀净提亮、保纹去褶与零拼缝多规格裁切）。高清原片与精修成品保留在用户本机输出文件夹中，并自动上传压缩预览图到网页展示与验收。",
     parameters: {
       type: "object",
       properties: {
@@ -125,20 +125,21 @@ const localRetouchPythonTool = {
           description: "输出的规格列表，例如 [\"original\", \"1:1\"]",
         },
         targetSize: { type: "integer", description: "输出标准图边长像素，建议 1600（800-4000）" },
-        exposure: { type: "number", description: "曝光微调 (-0.5 到 0.5，建议 0.04)" },
+        exposure: { type: "number", description: "曝光微调 (-0.5 到 0.5，建议 0.03)" },
         gamma: { type: "number", description: "伽马校正 (0.6 到 1.6，建议 1.0)" },
-        contrast: { type: "number", description: "对比度增益 (0.7 到 1.5，建议 1.06)" },
-        saturation: { type: "number", description: "饱和度增益 (0.6 到 1.5，建议 1.04)" },
+        contrast: { type: "number", description: "温和影调 S 曲线增益 (0.7 到 1.5，建议 1.04)" },
+        saturation: { type: "number", description: "饱和度增益 (0.6 到 1.5，严守服装原色建议 1.01)" },
         warmth: { type: "number", description: "色温偏移 (-0.3 到 0.3，建议 0)" },
         wrinkleSmooth: {
           type: "number",
-          description: "保高频面料纹理的去褶平滑强度 (0 到 1，建议 0.35)",
+          description: "保高频面料纹理的服装中低频去褶强度 (0 到 1，建议 0.30)",
         },
-        sharpen: { type: "number", description: "轻度锐化强度 (0 到 1，建议 0.25)" },
+        sharpen: { type: "number", description: "前景专属轻度细节锐化强度 (0 到 1，建议 0.25)" },
         backgroundMode: {
           type: "string",
           enum: ["keep", "clean_light", "pure_white"],
-          description: "背景处理模式：keep 保留、clean_light 提纯浅背景、pure_white 白底化",
+          description:
+            "背景处理模式：棚拍模特/商品图默认优先使用 clean_light（本机 AI 自动识别棚拍灰/米色幕布并重塑为商业级无接缝柔光弧形幕布与自然落地影，户外实景会自动保留原背景）；仅明确要求保留原始背景杂斑纹理时传 keep；需要全部规格纯白底传 pure_white（如需单独白底图请在 outputs 中加入 white_bg）",
         },
         maxFileKb: {
           type: "integer",

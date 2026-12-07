@@ -161,7 +161,7 @@ static class LocalPythonRunner {
             next["hwEncoder"] = hwEncoder;
         }
         if (ready) {
-            next["packages"] = new[] { "numpy", "opencv-python-headless", "Pillow", "imageio-ffmpeg" };
+            next["packages"] = new[] { "numpy", "opencv-python-headless", "Pillow", "imageio-ffmpeg", "onnxruntime" };
         }
         if (!string.IsNullOrEmpty(error)) {
             next["error"] = error.Length > 360 ? error.Substring(0, 360) : error;
@@ -197,6 +197,40 @@ static class LocalPythonRunner {
         get { return Path.Combine(RuntimeRoot, "python", "python.exe"); }
     }
 
+    static string RmbgModelPath {
+        get { return Path.Combine(RuntimeRoot, "models", "rmbg-1.4.onnx"); }
+    }
+
+    static bool IsSegmentationModelReady() {
+        try {
+            if (!File.Exists(RmbgModelPath)) return false;
+            return new FileInfo(RmbgModelPath).Length > 10L * 1024L * 1024L;
+        } catch {
+            return false;
+        }
+    }
+
+    static async Task EnsureSegmentationModelAsync(Action<int, string> onProgress, CancellationToken ct) {
+        if (IsSegmentationModelReady()) return;
+        try {
+            string modelDir = Path.GetDirectoryName(RmbgModelPath);
+            if (!string.IsNullOrEmpty(modelDir)) Directory.CreateDirectory(modelDir);
+            if (onProgress != null) {
+                try { onProgress(88, "首次配置本机 AI 商业级抠图与棚拍精修模型 (RMBG-1.4, ~42MB)..."); } catch {}
+            }
+            await DownloadFileWithFallbackAsync(
+                new[] {
+                    "https://modelscope.cn/models/AI-ModelScope/RMBG-1.4/resolve/master/onnx/model_quantized.onnx",
+                    "https://hf-mirror.com/briaai/RMBG-1.4/resolve/main/onnx/model_quantized.onnx"
+                },
+                RmbgModelPath,
+                ct
+            ).ConfigureAwait(false);
+        } catch {
+            // 若极少数离线环境模型暂未下载成功，保留优雅降级能力，不阻塞常规修图与剪辑任务
+        }
+    }
+
     static string FindExistingIsolatedPython() {
         if (File.Exists(VenvPythonPath)) return VenvPythonPath;
         if (File.Exists(EmbedPythonPath)) return EmbedPythonPath;
@@ -212,7 +246,7 @@ static class LocalPythonRunner {
             string probeScript = Path.Combine(RuntimeRoot, "_probe_env.py");
             string code = string.Join("\n", new[] {
                 "import os, sys, subprocess",
-                "import numpy, cv2, PIL, imageio_ffmpeg",
+                "import numpy, cv2, PIL, imageio_ffmpeg, onnxruntime",
                 "exe = imageio_ffmpeg.get_ffmpeg_exe()",
                 "assert os.path.isfile(exe), 'ffmpeg executable missing'",
                 "enc = 'libx264'",
@@ -294,7 +328,7 @@ static class LocalPythonRunner {
     static async Task DownloadFileWithFallbackAsync(string[] urls, string targetFile, CancellationToken ct) {
         Exception lastErr = null;
         using (var client = new HttpClient { Timeout = TimeSpan.FromMinutes(3) }) {
-            client.DefaultRequestHeaders.UserAgent.ParseAdd("XutiDesktopAssistant/1.5");
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("XutiDesktopAssistant/1.6");
             foreach (string url in urls) {
                 try {
                     using (var resp = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false)) {
@@ -342,13 +376,13 @@ static class LocalPythonRunner {
             new[] { "-i", "https://pypi.tuna.tsinghua.edu.cn/simple", "--trusted-host", "pypi.tuna.tsinghua.edu.cn" },
             new string[0]
         };
-        string[] packages = new[] { "numpy", "opencv-python-headless", "Pillow", "imageio-ffmpeg" };
+        string[] packages = new[] { "numpy", "opencv-python-headless", "Pillow", "imageio-ffmpeg", "onnxruntime==1.20.1" };
         string lastErr = "";
 
         for (int i = 0; i < mirrorOrders.Length; i++) {
             ct.ThrowIfCancellationRequested();
             string label = i == 0 ? "阿里云镜像" : i == 1 ? "清华镜像" : "官方 PyPI 源";
-            onProgress(50 + i * 10, "正在通过" + label + "安装修图与剪辑组件 (OpenCV / Pillow / FFmpeg)...");
+            onProgress(50 + i * 10, "正在通过" + label + "安装商业精修与剪辑组件 (OpenCV / ONNX AI / Pillow / FFmpeg)...");
             var args = new List<string> { "-m", "pip", "install", "--no-warn-script-location", "--prefer-binary", "--disable-pip-version-check" };
             args.AddRange(mirrorOrders[i]);
             args.AddRange(packages);
@@ -393,9 +427,12 @@ static class LocalPythonRunner {
                 string ver;
                 string encExisting;
                 if (!string.IsNullOrEmpty(existing) && ProbePythonPackages(existing, out ver, out encExisting) == null) {
-                    UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", ver, true, null, encExisting);
+                    if (!IsSegmentationModelReady()) {
+                        await EnsureSegmentationModelAsync(report, ct).ConfigureAwait(false);
+                    }
+                    UpdateEnvSnapshot(true, "ready", "本机 AI 商业精修与剪辑环境已就绪", ver, true, null, encExisting);
                     if (onProgress != null) {
-                        try { onProgress(100, "本机 Python 环境校验通过"); } catch {}
+                        try { onProgress(100, "本机 AI 商业精修与剪辑环境校验通过"); } catch {}
                     }
                     return existing;
                 }
@@ -466,17 +503,18 @@ static class LocalPythonRunner {
                 }
 
                 await InstallPackagesWithMirrorsAsync(targetPy, report, ct).ConfigureAwait(false);
+                await EnsureSegmentationModelAsync(report, ct).ConfigureAwait(false);
 
-                report(92, "正在核验 OpenCV / Pillow / FFmpeg 模块与硬件编码器...");
+                report(94, "正在核验 OpenCV / ONNX AI / Pillow / FFmpeg 模块与硬件编码器...");
                 string hwEnc;
                 string probeErr = ProbePythonPackages(targetPy, out ver, out hwEnc);
                 if (probeErr != null) {
                     throw new InvalidOperationException("环境安装后校验未通过：" + probeErr);
                 }
 
-                UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", ver, true, null, hwEnc);
+                UpdateEnvSnapshot(true, "ready", "本机 AI 商业精修与剪辑环境已就绪", ver, true, null, hwEnc);
                 if (onProgress != null) {
-                    try { onProgress(100, "本机 Python 修图/剪辑环境已就绪"); } catch {}
+                    try { onProgress(100, "本机 AI 商业精修与剪辑环境已就绪"); } catch {}
                 }
                 return targetPy;
             } catch (Exception ex) {
@@ -559,6 +597,9 @@ static class LocalPythonRunner {
                     { "manifestPath", manifestPath },
                     { "params", rawParams }
                 };
+                if (IsSegmentationModelReady()) {
+                    configObj["modelPath"] = RmbgModelPath;
+                }
                 File.WriteAllText(configPath, serializer.Serialize(configObj), Utf8NoBom);
 
                 var procRes = await RunProcessAsync(

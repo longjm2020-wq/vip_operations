@@ -109,16 +109,16 @@ export const localRetouchParamsSchema = z
       .max(4)
       .default(["original", "1:1"]),
     targetSize: z.number().int().min(800).max(4000).default(1600),
-    exposure: z.number().min(-0.5).max(0.5).default(0.04),
+    exposure: z.number().min(-0.5).max(0.5).default(0.03),
     gamma: z.number().min(0.6).max(1.6).default(1.0),
-    contrast: z.number().min(0.7).max(1.5).default(1.06),
-    saturation: z.number().min(0.6).max(1.5).default(1.04),
+    contrast: z.number().min(0.7).max(1.5).default(1.04),
+    saturation: z.number().min(0.6).max(1.5).default(1.01),
     warmth: z.number().min(-0.3).max(0.3).default(0),
-    wrinkleSmooth: z.number().min(0).max(1).default(0.35),
+    wrinkleSmooth: z.number().min(0).max(1).default(0.3),
     sharpen: z.number().min(0).max(1).default(0.25),
     backgroundMode: z
       .enum(["keep", "clean_light", "pure_white"])
-      .default("keep"),
+      .default("clean_light"),
     maxFileKb: z.number().int().min(0).max(20480).default(0),
     maxPreviewCount: z.number().int().min(1).max(12).default(4),
     note: z.string().trim().max(500).default(""),
