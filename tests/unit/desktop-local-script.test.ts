@@ -1095,4 +1095,46 @@ describe("本机 Python 修图与剪辑受控执行闭环", () => {
       await sim;
     }
   });
+
+  it("支持参考拆解修图参数归一化与参考图元数据 Schema 校验", () => {
+    const normalized = normalizeLocalScriptToolArgs(
+      "retouch_batch",
+      {
+        title: "参考拆解批量精修",
+        outputs: ["3:4", "1:1", "white_bg"],
+        backgroundMode: "clean_light",
+        referenceMode: "reference_guided",
+        referenceImage: "  \"精修_雨晴0066.JPG.png\"  ",
+      },
+      "D:\\Users\\Administrator\\Desktop\\修图测试",
+    );
+    expect(normalized).toEqual({
+      title: "参考拆解批量精修",
+      inputDir: "D:\\Users\\Administrator\\Desktop\\修图测试",
+      outputs: ["3:4", "1:1", "white_bg"],
+      backgroundMode: "clean_light",
+      referenceMode: "reference_guided",
+      referenceImage: "精修_雨晴0066.JPG.png",
+    });
+    const parsed = localRetouchParamsSchema.parse({
+      ...normalized,
+      referenceImageBase64: "AAAA",
+      referenceImageName: "标杆样张.png",
+    });
+    expect(parsed.referenceMode).toBe("reference_guided");
+    expect(parsed.referenceImage).toBe("精修_雨晴0066.JPG.png");
+    expect(parsed.referenceImageName).toBe("标杆样张.png");
+
+    // 非法 referenceMode 自动回退 auto
+    const fallbackNorm = normalizeLocalScriptToolArgs(
+      "retouch_batch",
+      {
+        title: "默认参考拆解",
+        outputs: ["3:4"],
+        referenceMode: "invalid_mode",
+      },
+      "D:\\Desktop\\修图测试",
+    );
+    expect(fallbackNorm.referenceMode).toBe("auto");
+  });
 });

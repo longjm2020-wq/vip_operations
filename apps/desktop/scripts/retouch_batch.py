@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-小序桌面助手商业级本机批量精修脚本（v2.0）：
-1. 基于本地 ONNX RMBG-1.4 人像/商品高精度前景分割 + 导向滤波边缘细化 + 边缘色彩去溢（Color Decontamination）；
-2. 自动识别商业棚拍背景与户外实景：棚拍模式下重塑高级无缝弧形柔光幕布（自适应原片冷/暖中性基调）并合成自然双层落地影；
-3. 零拼缝满幅 1:1 主图、3:4 详情图、高清原寸精修与发丝级纯白底图，彻底消除左右硬灰条与背景脏斑；
-4. 分区商业精修：严守服装原色红线、肤色高低频分离匀净提亮保纹理、服装中低频去褶保织纹、前景专属微锐化。
-仅接受 --config <config.json> 结构化参数，只读原始素材并输出至独立子目录，同时生成压缩预览图供网页端展示与验收。
+小序桌面助手商业级本机批量精修脚本（v3.0 - 精细边缘 + 真实落地影保真 + 参考图拆解修图）：
+1. 本地 ONNX RMBG-1.4 高精度分割 + 分区边缘精修（顶部发丝柔细吸附，下部服装/裤脚/鞋底高精实边防溶蚀）；
+2. 原片真实脚底接触影物理保留（Ground Contact Shadow Recovery）：不再糊成毛边或贴假椭圆，鞋底轮廓锐利、物理紧贴地面；
+3. 参考拆解修图（Reference-Guided Retouching）：
+   - 自动发现或指定参考标杆图（含网页上传参考图 / 目录内 精修_* / 参考_* 样张）；
+   - 拆解参考图 2D 空间背景光影场与微颗粒质感、头脚黄金留白构图、接地阴影强度、前景影调与肤色标准；
+   - 若命中同目录配对原片（如 精修_雨晴0066.JPG.png ↔ 雨晴0066.JPG），自动启动配对精准差分校准，1:1 复刻商业修图师风格；
+4. 零拼缝满幅 1:1 主图、3:4 详情图、高清原寸精修与刀锋级纯白底图。
 """
 
 import argparse
@@ -28,11 +30,11 @@ from PIL import Image, ImageCms, ImageOps
 try:
     import onnxruntime as ort
 except Exception:
-    ort = None  # 无 onnxruntime 时优雅降级
+    ort = None
 
 SUPPORTED_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 SKIP_DIR_PREFIXES = ("小序精修_", "小序剪辑_", "精修成品_")
-SKIP_FILE_PREFIXES = ("精修_", "小序精修_")
+REF_FILE_PREFIXES = ("精修_", "参考_", "样片_", "标杆_", "ref_", "reference_", "style_")
 PROGRESS_LOCK = threading.Lock()
 SRGB_ICC_LOCK = threading.Lock()
 _SRGB_ICC_CACHE: bytes | None = None
@@ -73,8 +75,12 @@ def safe_subdir_name(raw: str, prefix: str) -> str:
     return f"{prefix}_{stamp}"
 
 
-def collect_source_images(input_dir: Path) -> list[Path]:
-    """扫描待精修原片；当目录中存在普通原片时自动跳过参考样张（精修_* 前缀），避免重复二次精修。"""
+def is_reference_file_name(name: str) -> bool:
+    low = name.lower()
+    return any(low.startswith(p.lower()) for p in REF_FILE_PREFIXES)
+
+
+def collect_all_images(input_dir: Path) -> list[Path]:
     if not input_dir.exists() or not input_dir.is_dir():
         raise FileNotFoundError(f"输入目录不存在：{input_dir}")
     all_found: list[Path] = []
@@ -87,9 +93,100 @@ def collect_source_images(input_dir: Path) -> list[Path]:
                     all_found.append(sub)
         elif entry.is_file() and entry.suffix.lower() in SUPPORTED_EXTS:
             all_found.append(entry)
+    return all_found
 
-    non_retouched = [p for p in all_found if not p.name.startswith(SKIP_FILE_PREFIXES)]
-    return non_retouched if non_retouched else all_found
+
+def resolve_reference_and_sources(
+    input_dir: Path,
+    config: dict,
+    params: dict,
+) -> tuple[list[Path], Path | None]:
+    """
+    解析本次任务的待修原片列表与参考拆解图：
+    1. 优先采用网页上传下发的 config.referenceImagePath；
+    2. 其次采用 params.referenceImage（绝对路径或输入目录内文件名）；
+    3. 当 referenceMode != 'none' 时，自动探测目录内 精修_* / 参考_* 标杆样张；
+    4. 待修原片列表自动排除参考样张，避免把标杆图重复二次精修。
+    """
+    all_imgs = collect_all_images(input_dir)
+    ref_mode = str(params.get("referenceMode") or "auto").strip().lower()
+    ref_path: Path | None = None
+
+    if ref_mode != "none":
+        explicit_cfg = str(config.get("referenceImagePath") or "").strip()
+        if explicit_cfg:
+            p = Path(explicit_cfg)
+            if p.is_file():
+                ref_path = p
+
+        if ref_path is None:
+            raw_param_ref = str(params.get("referenceImage") or "").strip().strip('"').strip("'")
+            if raw_param_ref:
+                cand = Path(raw_param_ref)
+                if cand.is_file():
+                    ref_path = cand
+                else:
+                    in_dir_cand = input_dir / raw_param_ref
+                    if in_dir_cand.is_file():
+                        ref_path = in_dir_cand
+                    else:
+                        # 模糊按文件名匹配目录内文件
+                        low_target = Path(raw_param_ref).name.lower()
+                        for item in all_imgs:
+                            if item.name.lower() == low_target:
+                                ref_path = item
+                                break
+
+        if ref_path is None:
+            for item in all_imgs:
+                if is_reference_file_name(item.name):
+                    ref_path = item
+                    break
+
+    ref_resolved = ref_path.resolve() if ref_path is not None else None
+    sources = [
+        p
+        for p in all_imgs
+        if not is_reference_file_name(p.name)
+        and (ref_resolved is None or p.resolve() != ref_resolved)
+    ]
+    if not sources:
+        # 若整个目录都是精修前缀文件，则退回处理非参考图的全部图片
+        sources = [p for p in all_imgs if ref_resolved is None or p.resolve() != ref_resolved] or all_imgs
+
+    return sources, ref_path
+
+
+def find_paired_raw_for_reference(ref_path: Path, sources: list[Path]) -> Path | None:
+    """
+    判断目录内是否存在参考图对应的同款未修原片（例如 精修_雨晴0066.JPG.png ↔ 雨晴0066.JPG）。
+    命中配对后可做精确的「原片→参考精修」差分校准。
+    """
+    ref_name = ref_path.name
+    cleaned = ref_name
+    for prefix in REF_FILE_PREFIXES:
+        if cleaned.lower().startswith(prefix.lower()):
+            cleaned = cleaned[len(prefix) :]
+            break
+    # 剥离多重扩展名得到核心词干（如 雨晴0066.JPG.png -> 雨晴0066）
+    stem_core = cleaned
+    while True:
+        p = Path(stem_core)
+        if p.suffix.lower() in SUPPORTED_EXTS:
+            stem_core = p.stem
+        else:
+            break
+    stem_core = stem_core.strip(" _-").lower()
+    if len(stem_core) < 2:
+        return None
+
+    for src in sources:
+        if src.stem.lower() == stem_core:
+            return src
+    for src in sources:
+        if stem_core in src.stem.lower() or src.stem.lower() in stem_core:
+            return src
+    return None
 
 
 def resolve_rmbg_model_path(config: dict) -> Path | None:
@@ -139,7 +236,7 @@ def get_rmbg_session(model_path: Path | None, threads: int = 8):
 
 
 def fast_guided_filter(guide_gray_f32: np.ndarray, src_f32: np.ndarray, radius: int, eps: float) -> np.ndarray:
-    """快速盒式导向滤波（He et al.），将 AI 低分辨率 Alpha 精准吸附到高分辨率发丝与服装轮廓边缘。"""
+    """快速盒式导向滤波，将 AI Alpha 精准吸附到高分辨率原图轮廓边缘。"""
     ksize = (2 * radius + 1, 2 * radius + 1)
     mean_i = cv2.boxFilter(guide_gray_f32, cv2.CV_32F, ksize)
     mean_p = cv2.boxFilter(src_f32, cv2.CV_32F, ksize)
@@ -154,11 +251,103 @@ def fast_guided_filter(guide_gray_f32: np.ndarray, src_f32: np.ndarray, radius: 
     return np.clip(mean_a * guide_gray_f32 + mean_b, 0.0, 1.0)
 
 
+def refine_lower_solid_and_shoe_alpha(
+    rgb_g: np.ndarray,
+    gray_g: np.ndarray,
+    alpha_g: np.ndarray,
+) -> np.ndarray:
+    """
+    核心细节精修（根治鞋底与裤脚毛边/虚化溶蚀）：
+    1. 对主体顶部 24%（头部/发丝区）保持细腻半透明发丝过渡；
+    2. 对主体下部 76%（服装、裤脚、皮包、高跟鞋）收紧半透明雾带，避免鞋底与地面阴影混淆形成毛茸茸半透明云雾；
+    3. 针对最底部 14% 的鞋履接地带，结合原图与局部干净地面的色差与亮度差：
+       - 明确是深色实心鞋体（与干净地面色差显著且位于 AI 鞋底候选区内）→ 强力拉实为 1.0 锐利轮廓；
+       - 属于地面柔和灰影（浅灰且低饱和，与地面色相接近但微暗）→ 从前景 Alpha 中彻底剥离（交由专门的物理接触影通道还原），
+         确保鞋底边缘像钢笔精抠一样清晰硬朗、零毛边！
+    """
+    gh, gw = alpha_g.shape[:2]
+    ys, xs = np.where(alpha_g > 0.30)
+    if len(ys) < 60:
+        return alpha_g
+
+    y_min, y_max = int(ys.min()), int(ys.max())
+    sub_h = max(1, y_max - y_min)
+    hair_cut_y = y_min + int(sub_h * 0.24)
+    shoe_start_y = y_min + int(sub_h * 0.85)
+
+    out = alpha_g.copy()
+
+    # 1. 服装与鞋履实心区域（y > hair_cut_y）：使用紧致小半径导向滤波 + 锐化半透明过渡带
+    if hair_cut_y < gh - 4:
+        tight_refined = fast_guided_filter(gray_g, alpha_g, radius=max(2, min(4, min(gw, gh) // 320)), eps=2e-5)
+        # 在过渡带收紧软雾（把 0.0~0.18 脏雾归零、0.78~1.0 拉实），保留 2~3px 抗锯齿平滑边
+        solid_alpha = np.clip((tight_refined - 0.14) / 0.68, 0.0, 1.0)
+        # 在 hair_cut_y 附近平滑垂直融合 3% 高度，避免接缝
+        trans_h = max(8, int(sub_h * 0.04))
+        y_coords = np.arange(gh, dtype=np.float32)[:, None]
+        solid_weight = np.clip((y_coords - hair_cut_y) / float(trans_h), 0.0, 1.0)
+        out = out * (1.0 - solid_weight) + solid_alpha * solid_weight
+
+    # 2. 鞋底/最底部接地精细化（消除“毛茸茸半透明鞋底”）：
+    if shoe_start_y < gh - 4:
+        band_y1 = max(0, shoe_start_y)
+        band_y2 = min(gh, y_max + max(16, int(sub_h * 0.04)))
+        band_rgb = rgb_g[band_y1:band_y2].astype(np.float32)
+        band_gray = gray_g[band_y1:band_y2]
+        band_a_raw = alpha_g[band_y1:band_y2]
+        band_a_cur = out[band_y1:band_y2]
+
+        # 估计该水平带左右两侧干净地面的真实颜色（远离前景像素）
+        pure_floor_mask = band_a_raw < 0.04
+        if int(pure_floor_mask.sum()) > 80:
+            floor_pixels = band_rgb[pure_floor_mask]
+            # 取 65 分位亮度代表无阴影的干净地面色
+            floor_rgb = np.percentile(floor_pixels, 65, axis=0).astype(np.float32)
+            floor_lum = float(floor_rgb.mean())
+            if floor_lum > 85.0:
+                # 计算每个像素相对干净地面的亮度比与非灰度色度差
+                pix_lum = band_rgb.mean(axis=2)
+                lum_ratio = pix_lum / max(floor_lum, 1.0)
+                # 地面投影只是亮度下降、RGB 比例与地面几乎相同；鞋子/牛仔裤则要么极暗（<0.46 地面亮度）要么有明显色偏
+                scaled_floor = floor_rgb.reshape(1, 1, 3) * np.clip(lum_ratio[:, :, None], 0.15, 1.15)
+                chroma_diff = np.linalg.norm(band_rgb - scaled_floor, axis=2)
+
+                # 在 AI 识别到鞋底附近（raw alpha 膨胀候选区内）区分「实心鞋体/裤脚」与「地面柔和阴影」
+                cand_zone = cv2.dilate(
+                    (band_a_raw > 0.12).astype(np.uint8),
+                    cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)),
+                ) > 0
+                is_shoe_dark = (lum_ratio < 0.44) & (band_a_raw > 0.08)
+                is_garment_color = (chroma_diff > 18.0) & (band_a_raw > 0.12)
+                is_shadow_mist = (lum_ratio >= 0.48) & (chroma_diff < 14.0) & (band_a_raw < 0.78)
+
+                shoe_hard = band_a_cur.copy()
+                # 实心深色鞋体（如黑/深棕皮鞋底）补实至 1.0，杜绝边缘发虚，并用 3x3 闭运算抹平 2px 鞋底微齿
+                shoe_hard = np.where(cand_zone & (is_shoe_dark | is_garment_color), np.maximum(shoe_hard, 0.96), shoe_hard)
+                # 把混进 Alpha 的半透明地面灰影雾气干净剔除
+                shoe_hard = np.where(is_shadow_mist, shoe_hard * 0.05, shoe_hard)
+                shoe_hard = cv2.morphologyEx(
+                    shoe_hard.astype(np.float32),
+                    cv2.MORPH_CLOSE,
+                    cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)),
+                )
+
+                # 用极小半径导向滤波（r=2）贴合原图鞋底刀锋边界，既有 1~2px 自然抗锯齿又极度清晰锐利
+                shoe_refined = fast_guided_filter(band_gray, shoe_hard.astype(np.float32), radius=2, eps=1.5e-5)
+                shoe_refined = np.clip((shoe_refined - 0.18) / 0.66, 0.0, 1.0)
+
+                # 垂直平滑过渡，只在鞋底接触区生效
+                bh = band_y2 - band_y1
+                ramp = np.clip(np.linspace(0.0, 1.0, max(6, bh // 4), dtype=np.float32), 0.0, 1.0)
+                v_w = np.ones((bh, 1), dtype=np.float32)
+                v_w[: len(ramp), 0] = ramp
+                out[band_y1:band_y2] = band_a_cur * (1.0 - v_w) + shoe_refined * v_w
+
+    return np.clip(out, 0.0, 1.0)
+
+
 def predict_foreground_alpha(rgb_u8: np.ndarray, model_path: Path | None, ort_threads: int = 8) -> np.ndarray | None:
-    """
-    运行本地 RMBG-1.4 ONNX 模型获取人像/服装高精度前景 Alpha（float32, [0, 1]）。
-    在 1600px 工作分辨率下通过导向滤波吸附发丝与肩带细节，并清除背景残余杂点。
-    """
+    """运行本地 RMBG-1.4 ONNX 模型 + 分区精修（发丝柔细、裤脚/鞋底刀锋锐利）获取高精度前景 Alpha。"""
     sess, input_name = get_rmbg_session(model_path, threads=ort_threads)
     if sess is None:
         return None
@@ -175,25 +364,23 @@ def predict_foreground_alpha(rgb_u8: np.ndarray, model_path: Path | None, ort_th
         return None
     norm_mask = (raw_mask - mi) / (ma - mi)
 
-    # 限制导向滤波在 <= 1600px 空间进行，兼顾发丝精度与毫秒级耗时
     guide_scale = min(1.0, 1600.0 / float(max(h, w)))
     gw = max(64, int(round(w * guide_scale)))
     gh = max(64, int(round(h * guide_scale)))
     rgb_g = cv2.resize(rgb_u8, (gw, gh), interpolation=cv2.INTER_AREA) if guide_scale < 1.0 else rgb_u8
     gray_g = cv2.cvtColor(rgb_g, cv2.COLOR_RGB2GRAY).astype(np.float32) * (1.0 / 255.0)
-    mask_g = cv2.resize(norm_mask, (gw, gh), interpolation=cv2.INTER_CUBIC)
-    mask_g = np.clip(mask_g, 0.0, 1.0)
+    mask_g = np.clip(cv2.resize(norm_mask, (gw, gh), interpolation=cv2.INTER_CUBIC), 0.0, 1.0)
 
-    # 仅对过渡边缘带施加导向滤波细化，核心主体与纯背景保持纯净
-    refined_g = fast_guided_filter(gray_g, mask_g, radius=max(4, min(10, min(gw, gh) // 160)), eps=1e-4)
+    refined_g = fast_guided_filter(gray_g, mask_g, radius=max(4, min(8, min(gw, gh) // 180)), eps=8e-5)
     edge_band = ((mask_g > 0.02) & (mask_g < 0.98)).astype(np.float32)
-    edge_band = cv2.GaussianBlur(edge_band, (0, 0), sigmaX=2.0)
+    edge_band = cv2.GaussianBlur(edge_band, (0, 0), sigmaX=1.8)
     alpha_g = mask_g * (1.0 - 0.65 * edge_band) + refined_g * (0.65 * edge_band)
-
-    # 轻微压实极低背景残余噪点（< 0.025 归零）与极高主体（> 0.985 归 1），保持边缘顺滑抗锯齿
     alpha_g = np.clip((alpha_g - 0.025) / 0.96, 0.0, 1.0)
 
-    # 清理极小的游离背景噪点（保留面积 >= 主连通域 0.5% 的部件如包包垂带/饰品）
+    # 分区精修：锁住顶部发丝，同时将下部服装与鞋底轮廓修成刀锋锐利实边
+    alpha_g = refine_lower_solid_and_shoe_alpha(rgb_g, gray_g, alpha_g)
+
+    # 清除极小背景噪点（保留包带、垂饰等主体部件）
     bin_mask = (alpha_g > 0.25).astype(np.uint8)
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(bin_mask, connectivity=8)
     if num_labels > 2:
@@ -204,8 +391,8 @@ def predict_foreground_alpha(rgb_u8: np.ndarray, model_path: Path | None, ort_th
         for lbl in range(1, num_labels):
             if stats[lbl, cv2.CC_STAT_AREA] >= min_keep:
                 keep_mask[labels == lbl] = 1
-        keep_soft = cv2.dilate(keep_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-        keep_soft_f = cv2.GaussianBlur(keep_soft.astype(np.float32), (0, 0), sigmaX=2.0)
+        keep_soft = cv2.dilate(keep_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+        keep_soft_f = cv2.GaussianBlur(keep_soft.astype(np.float32), (0, 0), sigmaX=1.5)
         alpha_g = alpha_g * np.clip(keep_soft_f, 0.0, 1.0)
 
     if guide_scale < 1.0:
@@ -215,14 +402,92 @@ def predict_foreground_alpha(rgb_u8: np.ndarray, model_path: Path | None, ort_th
     return np.clip(alpha_full, 0.0, 1.0).astype(np.float32)
 
 
-def decontaminate_foreground_edges(rgb_u8: np.ndarray, alpha_f32: np.ndarray) -> np.ndarray:
+def extract_real_ground_shadow_map(rgb_u8: np.ndarray, alpha_f32: np.ndarray) -> np.ndarray | None:
     """
-    边缘色彩去溢（Foreground Color Estimation）：
-    将半透明过渡带（0.02 < alpha < 0.94）混入的旧背景灰边替换为临近纯前景真实色彩，
-    使发丝、毛领、包带在纯白底和浅灰棚拍幕布上均无灰边或暗晕。
+    从原片物理提取鞋底/脚部真实接地阴影衰减图（值域 [0.42, 1.0]，1.0 表示无阴影）：
+    - 仅在主体底部接触带及其紧邻地面区域提取真实自然投影；
+    - 消除假椭圆贴片感，使鞋子与棚拍地面实现 100% 物理咬合！
     """
     h, w = rgb_u8.shape[:2]
-    scale = min(1.0, 1400.0 / float(max(h, w)))
+    scale = min(1.0, 1200.0 / float(max(h, w)))
+    sw, sh = max(64, int(round(w * scale))), max(64, int(round(h * scale)))
+    rgb_s = cv2.resize(rgb_u8, (sw, sh), interpolation=cv2.INTER_AREA) if scale < 1.0 else rgb_u8
+    a_s = cv2.resize(alpha_f32, (sw, sh), interpolation=cv2.INTER_AREA) if scale < 1.0 else alpha_f32
+
+    ys, xs = np.where(a_s > 0.45)
+    if len(ys) < 50:
+        return None
+    y_min, y_max = int(ys.min()), int(ys.max())
+    sub_h = max(1, y_max - y_min)
+    if y_max < int(sh * 0.50):
+        return None
+
+    # 定位鞋底接触带水平范围
+    foot_top = max(y_min, y_max - max(6, int(sub_h * 0.05)))
+    foot_xs = xs[ys >= foot_top]
+    if len(foot_xs) < 8:
+        return None
+    fx1 = float(np.percentile(foot_xs, 3))
+    fx2 = float(np.percentile(foot_xs, 97))
+    f_span = max(float(sw) * 0.12, fx2 - fx1)
+    fx_mid = 0.5 * (fx1 + fx2)
+
+    # 估算下半区干净地面局部亮度（沿每行取非前景区域 72 分位亮度，滤除阴影和地面脚印脏点）
+    gray_s = cv2.cvtColor(rgb_s, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    bg_mask = a_s < 0.06
+    row_ref = np.full(sh, -1.0, dtype=np.float32)
+    band_start = max(0, y_max - int(sub_h * 0.12))
+    band_end = min(sh, y_max + int(sub_h * 0.10))
+    for r in range(band_start, band_end):
+        row_bg = gray_s[r][bg_mask[r]]
+        if len(row_bg) > 24:
+            row_ref[r] = float(np.percentile(row_bg, 72))
+
+    valid_rows = row_ref > 40.0
+    if int(valid_rows.sum()) < 5:
+        return None
+    valid_idx = np.where(valid_rows)[0]
+    interp_ref = np.interp(np.arange(sh), valid_idx, row_ref[valid_idx]).astype(np.float32)
+    # 平滑每行参考地面亮度
+    interp_ref = cv2.GaussianBlur(interp_ref[:, None], (1, 15), 0)[:, 0]
+
+    # 计算物理光照比率（仅保留暗于干净地面的真实投影部分）
+    ratio = np.clip(gray_s / np.maximum(interp_ref[:, None], 30.0), 0.42, 1.0)
+    # 轻微平滑去除地面原本的细微灰尘斑点，同时保留紧贴鞋底的清晰软阴影
+    ratio_smooth = cv2.bilateralFilter(ratio.astype(np.float32), d=7, sigmaColor=0.08, sigmaSpace=8)
+    # 滤除极微弱地面亮度波动（> 0.96 归 1.0，保持四周地面 100% 纯净无脏块）
+    shadow_depth = np.clip((0.96 - ratio_smooth) / 0.54, 0.0, 1.0)
+
+    # 构建脚底物理空间衰减窗口：只在鞋底周边椭圆范围内保留真实地影，远离脚部自然归零
+    yy, xx = np.ogrid[:sh, :sw]
+    rx = f_span * 1.15
+    ry_up = max(10.0, sub_h * 0.045)
+    ry_dn = max(14.0, sub_h * 0.060)
+    cy = float(y_max) - sub_h * 0.005
+    dy = yy - cy
+    ry_map = np.where(dy < 0, ry_up, ry_dn)
+    dist2 = ((xx - fx_mid) / max(rx, 1.0)) ** 2 + (dy / np.maximum(ry_map, 1.0)) ** 2
+    spatial_window = np.exp(-np.maximum(0.0, dist2 - 0.18) * 1.85).astype(np.float32)
+
+    # 在鞋底像素正下方再补充极轻微平滑，避免硬截断
+    shadow_map_s = 1.0 - np.clip(shadow_depth * spatial_window * 0.72, 0.0, 0.52)
+    shadow_map_s = cv2.GaussianBlur(shadow_map_s.astype(np.float32), (0, 0), sigmaX=max(1.2, min(sw, sh) * 0.0022))
+
+    if scale < 1.0:
+        shadow_map = cv2.resize(shadow_map_s, (w, h), interpolation=cv2.INTER_LINEAR)
+    else:
+        shadow_map = shadow_map_s
+    return np.clip(shadow_map, 0.45, 1.0).astype(np.float32)
+
+
+def decontaminate_foreground_edges(rgb_u8: np.ndarray, alpha_f32: np.ndarray) -> np.ndarray:
+    """
+    紧致边缘色彩去溢（Tight Foreground Color Estimation）：
+    仅作用于真正半透明过渡像素（0.02 < alpha < 0.88），半径紧致（sigma=2.4），
+    彻底消除白底/浅灰幕布上的灰边与色溢，同时绝不把牛仔裤脚或鞋底抹糊！
+    """
+    h, w = rgb_u8.shape[:2]
+    scale = min(1.0, 1600.0 / float(max(h, w)))
     if scale < 1.0:
         sw, sh = max(64, int(round(w * scale))), max(64, int(round(h * scale)))
         rgb_s = cv2.resize(rgb_u8, (sw, sh), interpolation=cv2.INTER_AREA).astype(np.float32)
@@ -231,14 +496,12 @@ def decontaminate_foreground_edges(rgb_u8: np.ndarray, alpha_f32: np.ndarray) ->
         rgb_s = rgb_u8.astype(np.float32)
         a_s = alpha_f32
 
-    sure_fg = (a_s > 0.94).astype(np.float32)
-    # 用高斯加权归一化卷积把纯前景颜色平滑外推至半透明边缘
-    num = cv2.GaussianBlur(rgb_s * sure_fg[:, :, None], (0, 0), sigmaX=4.5)
-    den = cv2.GaussianBlur(sure_fg, (0, 0), sigmaX=4.5)[:, :, None]
+    sure_fg = (a_s > 0.92).astype(np.float32)
+    num = cv2.GaussianBlur(rgb_s * sure_fg[:, :, None], (0, 0), sigmaX=2.4)
+    den = cv2.GaussianBlur(sure_fg, (0, 0), sigmaX=2.4)[:, :, None]
     est_fg = np.where(den > 1e-3, num / np.maximum(den, 1e-3), rgb_s)
 
-    # 仅在半透明边缘带按权重混合外推纯前景色，不碰内部主体一像素
-    edge_weight = np.clip((0.94 - a_s) / 0.72, 0.0, 1.0) * (a_s > 0.02).astype(np.float32) * 0.85
+    edge_weight = np.clip((0.88 - a_s) / 0.68, 0.0, 1.0) * (a_s > 0.02).astype(np.float32) * 0.80
     if scale < 1.0:
         est_fg_full = cv2.resize(est_fg, (w, h), interpolation=cv2.INTER_LINEAR)
         ew_full = cv2.resize(edge_weight, (w, h), interpolation=cv2.INTER_LINEAR)[:, :, None]
@@ -251,11 +514,7 @@ def decontaminate_foreground_edges(rgb_u8: np.ndarray, alpha_f32: np.ndarray) ->
 
 
 def analyze_backdrop(rgb_u8: np.ndarray, alpha_f32: np.ndarray) -> dict:
-    """
-    分析背景区域特征，自动区分「棚拍纯色/扎染/弧形幕布」与「复杂户外/室内实景」：
-    - 避免把户外街拍、咖啡厅或丰富场景误替换成棚拍灰幕布；
-    - 棚拍模式下精准提取原片背景的冷暖色相与明度基调。
-    """
+    """区分「棚拍纯色/扎染/弧形幕布」与「复杂户外/室内实景」，并提取原片背景中位色。"""
     h, w = rgb_u8.shape[:2]
     scale = min(1.0, 480.0 / float(max(h, w)))
     sw, sh = max(48, int(round(w * scale))), max(48, int(round(h * scale)))
@@ -263,8 +522,7 @@ def analyze_backdrop(rgb_u8: np.ndarray, alpha_f32: np.ndarray) -> dict:
     small_a = cv2.resize(alpha_f32, (sw, sh), interpolation=cv2.INTER_AREA)
 
     bg_mask = small_a < 0.08
-    bg_ratio = float(bg_mask.mean())
-    if bg_ratio < 0.08:
+    if float(bg_mask.mean()) < 0.08:
         return {"is_studio": False, "bg_rgb": np.array([170.0, 168.0, 172.0], dtype=np.float32)}
 
     hsv = cv2.cvtColor(small_rgb, cv2.COLOR_RGB2HSV)
@@ -274,13 +532,11 @@ def analyze_backdrop(rgb_u8: np.ndarray, alpha_f32: np.ndarray) -> dict:
     sat_p85 = float(np.percentile(bg_s, 85))
     val_med = float(np.median(bg_v))
 
-    # 计算背景强边缘占比（排除背景布自然褶皱/扎染云纹，识别建筑线条/树叶/货架等实景高频结构）
     gray = cv2.cvtColor(small_rgb, cv2.COLOR_RGB2GRAY)
     blur = cv2.GaussianBlur(gray, (3, 3), 0)
     gx = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3)
     grad = np.sqrt(gx * gx + gy * gy)
-    # 避开前景边界 6px 以外再统计背景边缘复杂度
     bg_eroded = cv2.erode(bg_mask.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
     if int(bg_eroded.sum()) > 100:
         strong_edge_ratio = float((grad[bg_eroded] > 42.0).mean())
@@ -290,7 +546,6 @@ def analyze_backdrop(rgb_u8: np.ndarray, alpha_f32: np.ndarray) -> dict:
         bg_pixels = small_rgb[bg_mask].astype(np.float32)
 
     bg_rgb_med = np.median(bg_pixels, axis=0).astype(np.float32)
-    # 低饱和 + 无密集实景硬结构 + 亮度在正常影棚区间 → 判定为棚拍幕布/墙面背景
     is_studio = (sat_med < 0.22 and sat_p85 < 0.34 and strong_edge_ratio < 0.085 and 0.16 <= val_med <= 0.99)
     return {
         "is_studio": is_studio,
@@ -375,10 +630,7 @@ def save_jpeg_rgb(rgb: np.ndarray, target: Path, quality: int = 94, max_file_kb:
 
 
 def build_skin_soft_mask(rgb_u8: np.ndarray, alpha_f32: np.ndarray | None) -> np.ndarray:
-    """
-    在前景主体内识别自然人像肤色柔和遮罩（YCrCb 空间），并自动避开眼睛/眉毛/嘴唇等高梯度五官边缘，
-    防止任何塑料磨皮或五官模糊。
-    """
+    """在前景主体内识别自然人像肤色柔和遮罩，并避开眼睛/眉毛/嘴唇等高梯度五官边缘。"""
     h, w = rgb_u8.shape[:2]
     scale = min(1.0, 960.0 / float(max(h, w)))
     sw, sh = max(64, int(round(w * scale))), max(64, int(round(h * scale)))
@@ -389,13 +641,11 @@ def build_skin_soft_mask(rgb_u8: np.ndarray, alpha_f32: np.ndarray | None) -> np
     cr = ycrcb[:, :, 1].astype(np.float32)
     cb = ycrcb[:, :, 2].astype(np.float32)
 
-    # 柔和连续概率肤色判断（避免硬边界）
     cr_prob = np.clip(1.0 - np.abs(cr - 151.0) / 21.0, 0.0, 1.0)
     cb_prob = np.clip(1.0 - np.abs(cb - 109.0) / 20.0, 0.0, 1.0)
     lum_prob = np.clip((y_c - 65.0) / 40.0, 0.0, 1.0) * np.clip((248.0 - y_c) / 18.0, 0.0, 1.0)
     skin = np.power(cr_prob * cb_prob, 0.7) * lum_prob
 
-    # 排除眼睛/睫毛/唇线/头发丝等高局部方差细节区
     gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY).astype(np.float32)
     gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
     gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
@@ -413,88 +663,279 @@ def build_skin_soft_mask(rgb_u8: np.ndarray, alpha_f32: np.ndarray | None) -> np
     return np.clip(skin, 0.0, 1.0)
 
 
+def deconstruct_reference_image(
+    ref_path: Path,
+    paired_raw_path: Path | None,
+    model_path: Path | None,
+    ort_threads: int = 8,
+) -> dict:
+    """
+    参考图商业级像素拆解引擎（Reference Deconstruction）：
+    1. 拆解 2D 商业棚拍背景光影场（真实顶暗/中柔光/底亮弧形纸梯度 + 胶片微颗粒度）；
+    2. 拆解人物构图留白规范（头顶留白、脚底留白、占画幅高度比）；
+    3. 拆解前景影调与肤色目标；若存在配对原片（如 精修_雨晴0066 ↔ 雨晴0066），
+       执行原片-精修配对精准差分校准，1:1 复刻标杆图的影调曲线、色温微调与通透肤色！
+    """
+    ref_rgb, ref_orig_w, ref_orig_h = load_rgb_image(ref_path, max_working_dim=1400)
+    rh, rw = ref_rgb.shape[:2]
+    ref_alpha = predict_foreground_alpha(ref_rgb, model_path, ort_threads=ort_threads)
+    if ref_alpha is None:
+        return {"enabled": False, "reason": "no_ai_model"}
+
+    bg_info = analyze_backdrop(ref_rgb, ref_alpha)
+    is_studio = bool(bg_info.get("is_studio", False))
+
+    # 1. 拆解构图留白规范
+    ys, xs = np.where(ref_alpha > 0.30)
+    if len(ys) > 50:
+        top_margin = float(np.clip(ys.min() / float(rh), 0.035, 0.16))
+        bot_margin = float(np.clip((rh - 1 - ys.max()) / float(rh), 0.025, 0.14))
+        side_margin = float(np.clip(min(xs.min(), rw - 1 - xs.max()) / float(rw), 0.035, 0.16))
+    else:
+        top_margin, bot_margin, side_margin = 0.085, 0.045, 0.045
+
+    # 2. 重建参考图 2D 纯净棚拍背景光影场（扣除人物后 Inpaint + 平滑拟合真实布光场）
+    backdrop_field: np.ndarray | None = None
+    grain_std = 1.0
+    bg_palette = {"top": [152, 148, 154], "mid": [165, 161, 167], "bottom": [198, 196, 202]}
+    if is_studio:
+        fh = 320
+        fw = max(180, int(round(fh * rw / float(max(1, rh)))))
+        small_ref = cv2.resize(ref_rgb, (fw, fh), interpolation=cv2.INTER_AREA)
+        small_a = cv2.resize(ref_alpha, (fw, fh), interpolation=cv2.INTER_AREA)
+
+        # 估计背景微颗粒质感（防止合成背景过于塑料平滑）
+        bg_only = small_a < 0.05
+        if int(bg_only.sum()) > 200:
+            g_gray = cv2.cvtColor(small_ref, cv2.COLOR_RGB2GRAY).astype(np.float32)
+            g_hp = g_gray - cv2.GaussianBlur(g_gray, (0, 0), sigmaX=1.6)
+            grain_std = float(np.clip(np.std(g_hp[bg_only]), 0.4, 2.0))
+
+        # 膨胀前景并连同脚底阴影区一起标记为待修复区，得到完全纯净的 2D 棚拍光影幕布
+        fg_dil = cv2.dilate((small_a > 0.05).astype(np.uint8), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (23, 23)))
+        # 也把人物脚底正下方极窄的阴影带纳入修复，确保拟合出的 2D 幕布本身不带上一个人的旧鞋影
+        ys_s, xs_s = np.where(small_a > 0.35)
+        if len(ys_s) > 20:
+            fy_max = int(ys_s.max())
+            fx_min, fx_max = int(xs_s.min()), int(xs_s.max())
+            pad_x = max(8, int((fx_max - fx_min) * 0.25))
+            pad_y = max(8, int(fh * 0.05))
+            cv2.rectangle(
+                fg_dil,
+                (max(0, fx_min - pad_x), max(0, fy_max - pad_y)),
+                (min(fw - 1, fx_max + pad_x), min(fh - 1, fy_max + pad_y)),
+                1,
+                -1,
+            )
+
+        inpainted = cv2.inpaint(small_ref, (fg_dil * 255).astype(np.uint8), inpaintRadius=14, flags=cv2.INPAINT_TELEA)
+        # 大尺度低通平滑得到丝滑无瑕的参考图 2D 光影场（完整保留顶部暗角、中部柔光与底部亮地面梯度）
+        backdrop_field = cv2.GaussianBlur(inpainted.astype(np.float32), (0, 0), sigmaX=max(14.0, min(fw, fh) * 0.08))
+        bg_palette = {
+            "top": [int(round(v)) for v in backdrop_field[:16, :].mean(axis=(0, 1))],
+            "mid": [int(round(v)) for v in backdrop_field[fh // 2 - 12 : fh // 2 + 12, :].mean(axis=(0, 1))],
+            "bottom": [int(round(v)) for v in backdrop_field[-16:, :].mean(axis=(0, 1))],
+        }
+
+    # 3. 前景影调与肤色拆解（优先执行配对原片差分校准！）
+    ref_lab = cv2.cvtColor(ref_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    ref_fg_mask = ref_alpha > 0.70
+    ref_skin_mask = build_skin_soft_mask(ref_rgb, ref_alpha) > 0.35
+
+    paired_calibrated = False
+    tone_deltas = {
+        "l_shadow_delta": 0.0,
+        "l_mid_delta": 0.0,
+        "l_high_delta": 0.0,
+        "a_delta": 0.0,
+        "b_delta": 0.0,
+        "skin_l_delta": 5.2,
+        "skin_a_delta": 0.6,
+        "skin_b_delta": -0.8,
+    }
+    paired_name = ""
+
+    if paired_raw_path is not None and paired_raw_path.is_file():
+        raw_rgb, _, _ = load_rgb_image(paired_raw_path, max_working_dim=1400)
+        raw_alpha = predict_foreground_alpha(raw_rgb, model_path, ort_threads=ort_threads)
+        if raw_alpha is not None:
+            raw_lab = cv2.cvtColor(raw_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+            raw_fg_mask = raw_alpha > 0.70
+            raw_skin_mask = build_skin_soft_mask(raw_rgb, raw_alpha) > 0.35
+
+            if int(ref_fg_mask.sum()) > 500 and int(raw_fg_mask.sum()) > 500:
+                ref_l = ref_lab[:, :, 0][ref_fg_mask]
+                raw_l = raw_lab[:, :, 0][raw_fg_mask]
+                # 暗部(P12)、中灰(P50)、高光(P88) 三点精准影调差分（限幅保守，防过曝或死黑）
+                dl_sh = float(np.clip(np.percentile(ref_l, 12) - np.percentile(raw_l, 12), -8.0, 12.0))
+                dl_mid = float(np.clip(np.percentile(ref_l, 50) - np.percentile(raw_l, 50), -8.0, 14.0))
+                dl_hi = float(np.clip(np.percentile(ref_l, 88) - np.percentile(raw_l, 88), -8.0, 10.0))
+                # 色相/色温克制差分（限幅 ±3.5，严守其他款式服装原色）
+                da = float(np.clip(np.median(ref_lab[:, :, 1][ref_fg_mask]) - np.median(raw_lab[:, :, 1][raw_fg_mask]), -3.5, 3.5))
+                db = float(np.clip(np.median(ref_lab[:, :, 2][ref_fg_mask]) - np.median(raw_lab[:, :, 2][raw_fg_mask]), -3.5, 3.5))
+                tone_deltas["l_shadow_delta"] = dl_sh
+                tone_deltas["l_mid_delta"] = dl_mid
+                tone_deltas["l_high_delta"] = dl_hi
+                tone_deltas["a_delta"] = da
+                tone_deltas["b_delta"] = db
+                paired_calibrated = True
+                paired_name = paired_raw_path.name
+
+            if int(ref_skin_mask.sum()) > 120 and int(raw_skin_mask.sum()) > 120:
+                # 精准算出标杆图对人像肤色的提亮与去黄气增量
+                d_sl = float(np.clip(np.median(ref_lab[:, :, 0][ref_skin_mask]) - np.median(raw_lab[:, :, 0][raw_skin_mask]), -2.0, 14.0))
+                d_sa = float(np.clip(np.median(ref_lab[:, :, 1][ref_skin_mask]) - np.median(raw_lab[:, :, 1][raw_skin_mask]), -3.0, 4.0))
+                d_sb = float(np.clip(np.median(ref_lab[:, :, 2][ref_skin_mask]) - np.median(raw_lab[:, :, 2][raw_skin_mask]), -5.0, 2.5))
+                tone_deltas["skin_l_delta"] = d_sl
+                tone_deltas["skin_a_delta"] = d_sa
+                tone_deltas["skin_b_delta"] = d_sb
+    else:
+        # 非配对外部参考图：温和对齐肤色明度目标
+        if int(ref_skin_mask.sum()) > 120:
+            ref_skin_l = float(np.median(ref_lab[:, :, 0][ref_skin_mask]))
+            tone_deltas["target_skin_l"] = ref_skin_l
+
+    summary = {
+        "referenceFile": ref_path.name,
+        "referenceResolution": f"{ref_orig_w}x{ref_orig_h}",
+        "pairedCalibration": paired_calibrated,
+        "pairedRawFile": paired_name,
+        "backdropType": "commercial_studio_2d_field" if is_studio else "real_scene",
+        "backdropPaletteRgb": bg_palette,
+        "backdropGrainStd": round(grain_std, 2),
+        "framing": {
+            "topMarginPct": round(top_margin * 100.0, 1),
+            "bottomMarginPct": round(bot_margin * 100.0, 1),
+            "sideMarginPct": round(side_margin * 100.0, 1),
+        },
+        "toneCalibration": {k: round(float(v), 2) for k, v in tone_deltas.items()},
+    }
+
+    return {
+        "enabled": True,
+        "is_studio": is_studio,
+        "backdrop_field": backdrop_field,
+        "bg_rgb": bg_info["bg_rgb"],
+        "grain_std": grain_std,
+        "top_margin": top_margin,
+        "bot_margin": bot_margin,
+        "side_margin": side_margin,
+        "tone_deltas": tone_deltas,
+        "paired_calibrated": paired_calibrated,
+        "summary": summary,
+    }
+
+
 def retouch_foreground_commercial(
     rgb_u8: np.ndarray,
     alpha_f32: np.ndarray | None,
     params: dict,
+    ref_profile: dict | None = None,
 ) -> np.ndarray:
     """
-    商业级服饰与人像精修核心（严守服装原色、拒绝塑料磨皮、保高频织纹）：
-    1. 克制影调 S 曲线与色彩还原（仅按色温/曝光/对比度/饱和度温和精修，不破坏服装本色）；
-    2. 肤色区域高低频分离匀净提亮（提气色去灰暗，100% 保留五官与真实皮肤质感）；
-    3. 非肤色服装区域中低频去褶（保留针织/牛仔/皮具/毛领高频纹理）；
-    4. 前景专属轻度边缘质感锐化。
+    商业级服饰与人像精修核心（支持参考图配对校准 + 严守服装原色 + 高低频自然肤色 + 保纹去褶）：
     """
     h, w = rgb_u8.shape[:2]
 
-    # 1. 构建温和商业级 3x256 LUT（保留黑位层次与浅色针织高光，不做破坏性过曝）
+    # 1. 构建温和商业级 3x256 LUT
     warmth = max(-0.3, min(0.3, float(params.get("warmth", 0.0))))
     warm_gains = np.array([1.0 + warmth * 0.16, 1.0, 1.0 - warmth * 0.16], dtype=np.float64)
     exposure = max(-0.5, min(0.5, float(params.get("exposure", 0.03))))
-    # 柔和收敛曝光幅度，避免电商单反图过曝发灰
-    exp_gain = float(2.0 ** (exposure * 0.72)) if abs(exposure) > 1e-4 else 1.0
+    exp_gain = float(2.0 ** (exposure * 0.68)) if abs(exposure) > 1e-4 else 1.0
     gamma = max(0.6, min(1.6, float(params.get("gamma", 1.0))))
     inv_gamma = 1.0 / gamma
     contrast = max(0.7, min(1.5, float(params.get("contrast", 1.04))))
-    s_strength = (contrast - 1.0) * 0.65
+    s_strength = (contrast - 1.0) * 0.60
 
     x = np.arange(256, dtype=np.float64) / 255.0
     lut = np.empty((1, 256, 3), dtype=np.uint8)
     for c in range(3):
-        # 温和暗部细节轻提（避免深咖/黑色羽绒服死黑一片）+ 高光柔顺滚降防溢出
         v = np.clip(x * (warm_gains[c] * exp_gain), 0.0, 1.0)
-        v = np.clip(v + 0.022 * v * (1.0 - v) * (1.0 - v), 0.0, 1.0)
+        v = np.clip(v + 0.018 * v * (1.0 - v) * (1.0 - v), 0.0, 1.0)
         if abs(gamma - 1.0) > 1e-3:
             v = np.power(v, inv_gamma)
         if abs(s_strength) > 1e-3:
-            # 平滑 S 曲线：中间调提立体感，两端黑位白位平滑收敛不死白死黑
-            s_curve = v - s_strength * 0.28 * np.sin(2.0 * np.pi * v)
+            s_curve = v - s_strength * 0.25 * np.sin(2.0 * np.pi * v)
             v = np.clip(s_curve, 0.0, 1.0)
         lut[0, :, c] = np.clip(np.round(v * 255.0), 0, 255).astype(np.uint8)
 
     out = cv2.LUT(rgb_u8, lut)
 
-    # 2. 极克制饱和度微调（默认贴近 1.0 严守原色）
-    saturation = max(0.6, min(1.5, float(params.get("saturation", 1.02))))
+    # 2. 若启用了参考图配对校准，在 Lab 空间施加丝滑三点影调校准（精准复刻标杆图的明暗与冷暖氛围）
+    td = (ref_profile or {}).get("tone_deltas") if (ref_profile and ref_profile.get("enabled")) else None
+    if td and ref_profile.get("paired_calibrated"):
+        lab = cv2.cvtColor(out, cv2.COLOR_RGB2LAB)
+        # 构建平滑 L 通道三点校准 LUT（暗部 P12 / 中灰 P50 / 高光 P88）
+        l_pts_x = np.array([0.0, 32.0, 128.0, 224.0, 255.0], dtype=np.float64)
+        l_pts_y = np.array(
+            [
+                0.0,
+                np.clip(32.0 + td.get("l_shadow_delta", 0.0) * 0.80, 12.0, 64.0),
+                np.clip(128.0 + td.get("l_mid_delta", 0.0) * 0.80, 100.0, 158.0),
+                np.clip(224.0 + td.get("l_high_delta", 0.0) * 0.75, 198.0, 245.0),
+                255.0,
+            ],
+            dtype=np.float64,
+        )
+        l_lut = np.clip(np.round(np.interp(np.arange(256, dtype=np.float64), l_pts_x, l_pts_y)), 0, 255).astype(np.uint8)
+        lab[:, :, 0] = cv2.LUT(lab[:, :, 0], l_lut)
+        da = float(td.get("a_delta", 0.0)) * 0.65
+        db = float(td.get("b_delta", 0.0)) * 0.65
+        if abs(da) > 0.15:
+            a_lut = np.clip(np.round(np.arange(256, dtype=np.float64) + da), 0, 255).astype(np.uint8)
+            lab[:, :, 1] = cv2.LUT(lab[:, :, 1], a_lut)
+        if abs(db) > 0.15:
+            b_lut = np.clip(np.round(np.arange(256, dtype=np.float64) + db), 0, 255).astype(np.uint8)
+            lab[:, :, 2] = cv2.LUT(lab[:, :, 2], b_lut)
+        out = cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)
+
+    # 3. 极克制饱和度微调（默认贴近 1.0 严守原色）
+    saturation = max(0.6, min(1.5, float(params.get("saturation", 1.01))))
     if abs(saturation - 1.0) > 1e-3:
         hsv = cv2.cvtColor(out, cv2.COLOR_RGB2HSV)
         s_lut = np.clip(np.round(np.arange(256, dtype=np.float64) * saturation), 0, 255).astype(np.uint8)
         hsv[:, :, 1] = cv2.LUT(hsv[:, :, 1], s_lut)
         out = cv2.cvtColor(hsv, cv2.COLOR_HSV2RGB)
 
-    # 3. 肤色区域高低频分离精修（低频匀净去灰提亮 + 高频皮肤肌理 100% 保留）
+    # 4. 肤色区域高低频分离精修（对齐参考图肤色通透度 + 100% 保留五官与真实皮肤纹理）
     skin_mask = build_skin_soft_mask(out, alpha_f32)
     if float(skin_mask.max()) > 0.15:
         skin_scale = min(1.0, 1100.0 / float(max(h, w)))
         sw, sh = max(64, int(round(w * skin_scale))), max(64, int(round(h * skin_scale)))
         work_skin = cv2.resize(out, (sw, sh), interpolation=cv2.INTER_AREA) if skin_scale < 1.0 else out
-        # 低频匀净层（轻柔抚平暗沉斑驳，不伤五官）
-        low_smooth = cv2.bilateralFilter(work_skin, d=9, sigmaColor=24, sigmaSpace=14)
-        # 计算仅含低频平滑 + 柔和通透提亮（去灰黄气）的增量层
-        diff_f = (low_smooth.astype(np.float32) - work_skin.astype(np.float32)) * 0.42
-        # 温和提亮肤色通透感（轻微提亮 + 微微去暗黄，红润自然）
-        lift = np.array([5.5, 4.8, 5.2], dtype=np.float32).reshape((1, 1, 3))
-        delta_skin = diff_f + lift
+        low_smooth = cv2.bilateralFilter(work_skin, d=9, sigmaColor=22, sigmaSpace=14)
+        diff_f = (low_smooth.astype(np.float32) - work_skin.astype(np.float32)) * 0.40
+
+        # 结合参考图拆解结果微调肤色提亮与去黄气
+        if td and "skin_l_delta" in td:
+            sl = float(np.clip(td["skin_l_delta"], 1.5, 11.0))
+            sa = float(np.clip(td.get("skin_a_delta", 0.5), -2.0, 3.0))
+            sb = float(np.clip(td.get("skin_b_delta", -0.6), -3.5, 1.5))
+            # Lab 近似映射到 RGB 提亮增量（保持红润通透、轻去暗黄）
+            lift = np.array([sl * 0.88 + sa * 0.65, sl * 0.82 - sa * 0.25, sl * 0.85 - sb * 0.70], dtype=np.float32)
+        else:
+            lift = np.array([5.0, 4.4, 4.8], dtype=np.float32)
+
+        delta_skin = diff_f + lift.reshape((1, 1, 3))
         if skin_scale < 1.0:
             delta_skin = cv2.resize(delta_skin, (w, h), interpolation=cv2.INTER_LINEAR)
         out = np.clip(
-            out.astype(np.float32) + delta_skin * (skin_mask[:, :, None] * 0.85),
+            out.astype(np.float32) + delta_skin * (skin_mask[:, :, None] * 0.82),
             0.0,
             255.0,
         ).astype(np.uint8)
 
-    # 4. 服装区中低频轻度去褶（严格保留高频面料织纹，且避开肤色区与背景区）
+    # 5. 服装区中低频轻度去褶（严格保留针织/牛仔/毛领高频织纹）
     wrinkle = max(0.0, min(1.0, float(params.get("wrinkleSmooth", 0.30))))
     if wrinkle > 0.02:
         w_scale = min(1.0, 960.0 / float(max(h, w)))
         ww, wh = max(64, int(round(w * w_scale))), max(64, int(round(h * w_scale)))
         work_u8 = cv2.resize(out, (ww, wh), interpolation=cv2.INTER_AREA) if w_scale < 1.0 else out
-        smooth_low = cv2.bilateralFilter(work_u8, d=7, sigmaColor=18 + int(16 * wrinkle), sigmaSpace=10)
-        # 使用高频边缘抑制，只平大褶皱不糊针织/牛仔细纹
+        smooth_low = cv2.bilateralFilter(work_u8, d=7, sigmaColor=18 + int(15 * wrinkle), sigmaSpace=10)
         gray_w = cv2.cvtColor(work_u8, cv2.COLOR_RGB2GRAY).astype(np.float32)
         lap = np.abs(cv2.Laplacian(gray_w, cv2.CV_32F, ksize=3))
         tex_guard = 1.0 - np.clip((lap - 9.0) / 24.0, 0.0, 0.88)
-        garment_w = tex_guard * (0.36 * wrinkle)
+        garment_w = tex_guard * (0.34 * wrinkle)
         if alpha_f32 is not None:
             a_w = cv2.resize(alpha_f32, (ww, wh), interpolation=cv2.INTER_AREA) if w_scale < 1.0 else alpha_f32
             garment_w = garment_w * np.clip(a_w, 0.0, 1.0)
@@ -506,13 +947,13 @@ def retouch_foreground_commercial(
             delta_g = cv2.resize(delta_g, (w, h), interpolation=cv2.INTER_LINEAR)
         out = np.clip(out.astype(np.float32) + delta_g, 0.0, 255.0).astype(np.uint8)
 
-    # 5. 前景专属轻度细节锐化（不锐化背景、不锐化皮肤斑点，仅提亮服装与五官清晰度）
+    # 6. 前景专属轻度细节锐化（锁住布料质感与鞋履/五官锐度，绝不锐化背景）
     sharpen = max(0.0, min(1.0, float(params.get("sharpen", 0.25))))
     if sharpen > 0.02:
         amount = 0.42 * sharpen
         blur = cv2.GaussianBlur(out, (0, 0), sigmaX=1.05)
         usm_diff = out.astype(np.float32) - blur.astype(np.float32)
-        sharp_mask = (1.0 - 0.55 * skin_mask)
+        sharp_mask = 1.0 - 0.55 * skin_mask
         if alpha_f32 is not None:
             sharp_mask = sharp_mask * np.clip(alpha_f32, 0.0, 1.0)
         out = np.clip(out.astype(np.float32) + usm_diff * (amount * sharp_mask[:, :, None]), 0.0, 255.0).astype(
@@ -527,39 +968,45 @@ def render_seamless_studio_backdrop(
     out_w: int,
     base_rgb: np.ndarray,
     pure_white: bool = False,
+    ref_profile: dict | None = None,
 ) -> np.ndarray:
     """
-    渲染商业影棚无接缝弧形背景纸（Cyclorama）：
-    - 纯白模式：输出纯净 #FFFFFF 电商白底画布；
-    - 棚拍净化模式：自适应原片棚拍底色（冷莫兰迪灰 / 暖米灰 / 浅亮灰），构造
-      「顶部稳重微暗 + 中央柔光主光晕 + 底部弧形地面通透接光」商业级渐变，
-      并叠加极轻微防色带微抖动，彻底消除 8-bit 渐变断层。
+    渲染商业影棚无接缝弧形背景纸：
+    - 若存在参考拆解的 2D 棚拍光影场（ref_profile.backdrop_field），直接 1:1 复刻参考图的
+      真实棚拍布光梯度、冷暖色调与柔和棚拍微颗粒质感；
+    - 否则自适应原片背景基调生成顶部稳重、中部柔光、底部弧形地面通透的高级棚拍幕布。
     """
     if pure_white:
         return np.full((out_h, out_w, 3), 255, dtype=np.uint8)
 
-    # 以原片背景中位色为基因，轻微脱色偏并提亮至商业级通透高级灰/浅米灰区间
+    # 优先复刻参考图拆解出来的 2D 商业棚拍背景光影场！
+    if ref_profile and ref_profile.get("enabled") and ref_profile.get("backdrop_field") is not None:
+        ref_field = ref_profile["backdrop_field"]  # float32 (fh, fw, 3)
+        canvas = cv2.resize(ref_field, (out_w, out_h), interpolation=cv2.INTER_CUBIC)
+        grain = float(np.clip(ref_profile.get("grain_std", 1.0), 0.5, 1.6))
+        rng = np.random.default_rng(20261207)
+        tile = rng.normal(0.0, grain * 0.55, size=(128, 128, 1)).astype(np.float32)
+        dither = np.tile(tile, (out_h // 128 + 1, out_w // 128 + 1, 1))[:out_h, :out_w, :]
+        canvas += dither
+        np.clip(canvas, 0.0, 255.0, out=canvas)
+        return np.round(canvas).astype(np.uint8)
+
     base = np.asarray(base_rgb, dtype=np.float32).reshape(3)
     lum = float(base.mean())
-    # 保留 55% 原冷暖色相倾向（如冷灰微带淡紫调或暖灰微带米色调），45% 向中性灰收敛防止脏偏色
     neutral = np.array([lum, lum, lum], dtype=np.float32)
     toned = base * 0.55 + neutral * 0.45
 
     if lum >= 225.0:
-        # 原本就是亮白/极浅灰背景，提纯为干净柔白棚拍纸
         top_rgb = np.clip(toned * 0.96, 224.0, 246.0)
         mid_rgb = np.clip(toned * 1.00, 234.0, 251.0)
         bot_rgb = np.clip(toned * 1.02 + 4.0, 242.0, 254.0)
     else:
-        # 棚拍浅/中灰/莫兰迪背景布 → 精准对标商业精修无缝弧形灰幕布：
-        # 顶部稳重柔灰 ~152，中部柔光托人 ~166，底部弧形地面通透亮灰 ~199
         target_mid = max(158.0, min(205.0, lum + 22.0))
         ratio = target_mid / max(lum, 20.0)
         mid_rgb = np.clip(toned * ratio, 145.0, 220.0)
         top_rgb = np.clip(mid_rgb - 13.0, 130.0, 208.0)
         bot_rgb = np.clip(mid_rgb + 33.0, 178.0, 238.0)
 
-    # 在超高分辨率（如 4672x6224 单反原寸）下，平滑弧形渐变先在 <=1200px 渲染再双线性放大，画质完全一致且提速 20 倍
     max_grad_dim = 1200
     if max(out_h, out_w) > max_grad_dim:
         g_scale = max_grad_dim / float(max(out_h, out_w))
@@ -568,7 +1015,6 @@ def render_seamless_studio_backdrop(
     else:
         gh, gw = out_h, out_w
 
-    # 生成垂直弧形纸光线梯度（0~0.58 墙面柔和过渡，0.58~1.0 地面自然提亮）
     y = np.linspace(0.0, 1.0, gh, dtype=np.float32)[:, None]
     x = np.linspace(-1.0, 1.0, gw, dtype=np.float32)[None, :]
 
@@ -585,89 +1031,60 @@ def render_seamless_studio_backdrop(
         + bot_rgb[None, None, :] * floor_smooth[:, :, None]
     )
 
-    # 中心柔光主灯（位于人物中上部）+ 极柔和四角暗角收边，层次立体自然
     dist_center = np.sqrt((x * 0.85) ** 2 + ((y - 0.40) * 1.15) ** 2)
     spotlight = np.exp(-dist_center * dist_center * 1.35) * 9.5
     vignette = -np.clip((dist_center - 0.55) / 0.95, 0.0, 1.0) ** 1.6 * 12.0
 
     canvas_small = vert_col + (spotlight + vignette)[:, :, None]
-    if gh != out_h or gw != out_w:
-        canvas = cv2.resize(canvas_small, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
-    else:
-        canvas = canvas_small
+    canvas = cv2.resize(canvas_small, (out_w, out_h), interpolation=cv2.INTER_LINEAR) if (gh != out_h or gw != out_w) else canvas_small
 
-    # 极细微确定性周期防色带抖动（±0.6 级，平铺 64x64 蓝噪表，零耗时且消除 8-bit 渐变横纹）
     rng = np.random.default_rng(20261207)
-    tile = rng.uniform(-0.65, 0.65, size=(64, 64, 1)).astype(np.float32)
-    dither = np.tile(tile, (out_h // 64 + 1, out_w // 64 + 1, 1))[:out_h, :out_w, :]
+    tile = rng.normal(0.0, 0.55, size=(128, 128, 1)).astype(np.float32)
+    dither = np.tile(tile, (out_h // 128 + 1, out_w // 128 + 1, 1))[:out_h, :out_w, :]
     canvas += dither
     np.clip(canvas, 0.0, 255.0, out=canvas)
     return np.round(canvas).astype(np.uint8)
 
 
-def add_ground_contact_shadow(
+def apply_real_or_soft_shadow(
     canvas_u8: np.ndarray,
     placed_alpha: np.ndarray,
+    placed_shadow_map: np.ndarray | None,
     pure_white: bool = False,
 ) -> np.ndarray:
     """
-    依据前景主体真实脚底/底部轮廓，合成自然柔和的双层接地投影（近底接触影 + 广域漫射柔影），
-    使人物或服装单品自然“站立”在棚拍地面上，绝不漂浮生硬。
+    优先将原片物理提取的真实鞋底接触影无损乘回干净无缝地面（物理咬合零穿帮）；
+    仅在无法提取原片地影时退回极柔和的微妙稳重心底影。
     """
+    if placed_shadow_map is not None:
+        if pure_white:
+            # 白底图保持极致纯净，只保留 18% 极淡自然定心接触影
+            eff_map = 1.0 - (1.0 - placed_shadow_map) * 0.18
+        else:
+            eff_map = placed_shadow_map
+        darkened = canvas_u8.astype(np.float32)
+        darkened *= eff_map[:, :, None]
+        return np.clip(np.round(darkened), 0, 255).astype(np.uint8)
+
+    # 兜底：当原片本身无可见地面时补一抹极淡柔和接地影
     h, w = placed_alpha.shape[:2]
     ys, xs = np.where(placed_alpha > 0.35)
-    if len(ys) < 30:
+    if len(ys) < 30 or int(ys.max()) < int(h * 0.52):
         return canvas_u8
-
     y_min, y_max = int(ys.min()), int(ys.max())
     sub_h = max(1, y_max - y_min)
-    # 仅在主体底部接近完整站姿/放置高度（底部在画布下半区）时生成落地影
-    if y_max < int(h * 0.52):
-        return canvas_u8
-
-    # 取主体最底部 3.5% 高度的像素定位脚底/商品接触面横向范围
-    foot_band_top = max(y_min, y_max - max(6, int(sub_h * 0.035)))
-    foot_xs = xs[ys >= foot_band_top]
+    foot_xs = xs[ys >= max(y_min, y_max - max(6, int(sub_h * 0.035)))]
     if len(foot_xs) < 8:
         return canvas_u8
-
-    fx_min = float(np.percentile(foot_xs, 5))
-    fx_max = float(np.percentile(foot_xs, 95))
-    fx_center = 0.5 * (fx_min + fx_max)
-    foot_span = max(float(w) * 0.08, fx_max - fx_min)
-
-    # 在 <=1000px 空间计算柔和阴影贴图再上采样叠加，3000 万像素原图提速 15 倍且边缘更丝滑
+    fx_center = 0.5 * (float(np.percentile(foot_xs, 5)) + float(np.percentile(foot_xs, 95)))
+    foot_span = max(float(w) * 0.08, float(np.percentile(foot_xs, 95)) - float(np.percentile(foot_xs, 5)))
     s_scale = min(1.0, 1000.0 / float(max(h, w)))
     sh, sw = max(64, int(round(h * s_scale))), max(64, int(round(w * s_scale)))
     yy, xx = np.ogrid[:sh, :sw]
-
-    # 1. 近底接触影（紧贴鞋底，细腻柔和）
-    rx1 = foot_span * 0.55 * s_scale
-    ry1 = max(3.0, sub_h * 0.010 * s_scale)
-    cy1 = min(float(sh - 2), float(y_max) * s_scale + ry1 * 0.15)
-    cx1 = (fx_center + foot_span * 0.03) * s_scale
-    d1 = ((xx - cx1) / max(rx1, 1.0)) ** 2 + ((yy - cy1) / max(ry1, 1.0)) ** 2
-    contact_shadow = np.exp(-d1 * 1.55).astype(np.float32)
-
-    # 2. 广域环境漫射落地影（更自然大面积晕散，绝不显死板椭圆）
-    rx2 = foot_span * 1.12 * s_scale
-    ry2 = max(8.0, sub_h * 0.034 * s_scale)
-    cy2 = min(float(sh - 2), float(y_max) * s_scale + ry2 * 0.18)
-    cx2 = (fx_center + foot_span * 0.12) * s_scale
-    d2 = ((xx - cx2) / max(rx2, 1.0)) ** 2 + ((yy - cy2) / max(ry2, 1.0)) ** 2
-    ambient_shadow = np.exp(-d2 * 1.05).astype(np.float32)
-
-    if pure_white:
-        strength_s = np.clip(contact_shadow * 0.09 + ambient_shadow * 0.035, 0.0, 0.12)
-    else:
-        strength_s = np.clip(contact_shadow * 0.21 + ambient_shadow * 0.095, 0.0, 0.28)
-
-    if s_scale < 1.0:
-        strength = cv2.resize(strength_s, (w, h), interpolation=cv2.INTER_LINEAR)
-    else:
-        strength = strength_s
-
-    # 投影只落在背景画布层（前景叠加后会自然压在影子上）
+    rx1, ry1 = foot_span * 0.52 * s_scale, max(3.0, sub_h * 0.009 * s_scale)
+    d1 = ((xx - fx_center * s_scale) / max(rx1, 1.0)) ** 2 + ((yy - (y_max * s_scale + ry1 * 0.12)) / max(ry1, 1.0)) ** 2
+    strength_s = np.exp(-d1 * 1.65).astype(np.float32) * (0.08 if pure_white else 0.16)
+    strength = cv2.resize(strength_s, (w, h), interpolation=cv2.INTER_LINEAR) if s_scale < 1.0 else strength_s
     darkened = canvas_u8.astype(np.float32)
     darkened *= (1.0 - strength[:, :, None])
     return np.clip(np.round(darkened), 0, 255).astype(np.uint8)
@@ -676,90 +1093,132 @@ def add_ground_contact_shadow(
 def compose_studio_canvas(
     fg_rgb: np.ndarray,
     alpha_f32: np.ndarray,
+    shadow_map: np.ndarray | None,
     out_w: int,
     out_h: int,
     bg_rgb: np.ndarray,
     pure_white: bool = False,
     preserve_exact_layout: bool = False,
+    ref_profile: dict | None = None,
 ) -> np.ndarray:
     """
-    在目标画布上直接渲染满幅无缝商业背景 + 自然落地影，并将高清精修前景精准居中排版 Alpha 混合：
-    - 彻底消灭 1:1 主图左右两道死灰硬竖条！
-    - 彻底消灭白底图发霉云朵白斑！
+    在目标画布上渲染无缝商业背景（优先复刻参考图 2D 棚拍光影场）+ 物理还原原片真实鞋底接触影，
+    并按参考图黄金留白规范精准排版合成高清前景，彻底消灭 1:1 硬灰条、白底灰斑与鞋底毛边。
     """
     src_h, src_w = fg_rgb.shape[:2]
-    canvas = render_seamless_studio_backdrop(out_h, out_w, bg_rgb, pure_white=pure_white)
+    canvas = render_seamless_studio_backdrop(
+        out_h,
+        out_w,
+        bg_rgb,
+        pure_white=pure_white,
+        ref_profile=None if pure_white else ref_profile,
+    )
 
     if preserve_exact_layout and src_w == out_w and src_h == out_h:
-        canvas = add_ground_contact_shadow(canvas, alpha_f32, pure_white=pure_white)
+        canvas = apply_real_or_soft_shadow(canvas, alpha_f32, shadow_map, pure_white=pure_white)
         a3 = alpha_f32[:, :, None]
         comp = fg_rgb.astype(np.float32) * a3 + canvas.astype(np.float32) * (1.0 - a3)
         return np.clip(np.round(comp), 0, 255).astype(np.uint8)
 
-    # 提取前景紧凑边界框，按商业电商标准留白居中构图（人物不顶天、不切脚、左右居中平衡）
-    ys, xs = np.where(alpha_f32 > 0.20)
+    ys, xs = np.where(alpha_f32 > 0.25)
     if len(ys) < 30:
-        # 无明显前景时安全回退整图等比缩放
         scale = min(out_w / float(src_w), out_h / float(src_h))
         nw, nh = max(1, int(round(src_w * scale))), max(1, int(round(src_h * scale)))
         interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
         fg_r = cv2.resize(fg_rgb, (nw, nh), interpolation=interp)
         al_r = cv2.resize(alpha_f32, (nw, nh), interpolation=interp)
         x0, y0 = (out_w - nw) // 2, (out_h - nh) // 2
-        placed_a = np.zeros((out_h, out_w), dtype=np.float32)
-        placed_a[y0 : y0 + nh, x0 : x0 + nw] = al_r
-        canvas = add_ground_contact_shadow(canvas, placed_a, pure_white=pure_white)
         sub_c = canvas[y0 : y0 + nh, x0 : x0 + nw].astype(np.float32)
         a3 = al_r[:, :, None]
-        canvas[y0 : y0 + nh, x0 : x0 + nw] = np.clip(np.round(fg_r.astype(np.float32) * a3 + sub_c * (1.0 - a3)), 0, 255).astype(np.uint8)
+        canvas[y0 : y0 + nh, x0 : x0 + nw] = np.clip(
+            np.round(fg_r.astype(np.float32) * a3 + sub_c * (1.0 - a3)), 0, 255
+        ).astype(np.uint8)
         return canvas
 
-    pad_px = max(6, int(round(min(src_h, src_w) * 0.01)))
-    y1 = max(0, int(ys.min()) - pad_px)
-    y2 = min(src_h, int(ys.max()) + pad_px)
-    x1 = max(0, int(xs.min()) - pad_px)
-    x2 = min(src_w, int(xs.max()) + pad_px)
+    # 前景主体紧凑框（同时保留脚底下方 5% 阴影延伸带，以便把真实接触影随人物等比无损迁移过去！）
+    sub_h_raw = max(1, int(ys.max()) - int(ys.min()))
+    sub_w_raw = max(1, int(xs.max()) - int(xs.min()))
+    pad_top = max(6, int(round(sub_h_raw * 0.01)))
+    pad_side = max(10, int(round(sub_w_raw * 0.08)))
+    pad_bot = max(12, int(round(sub_h_raw * 0.055)))
 
-    crop_fg = fg_rgb[y1:y2, x1:x2]
-    crop_a = alpha_f32[y1:y2, x1:x2]
-    ch, cw = crop_fg.shape[:2]
+    # 人物主体实际几何边界
+    subj_y1, subj_y2 = int(ys.min()), int(ys.max())
+    subj_x1, subj_x2 = int(xs.min()), int(xs.max())
 
-    # 商业留白规范：顶部留出舒展呼吸空间（~8.5%），底部自然落地留白（~4.5%），人物修长大气
-    top_margin = 0.070 if pure_white else 0.085
-    bot_margin = 0.055 if pure_white else 0.045
-    side_margin = 0.055 if pure_white else 0.045
+    # 扩展裁剪框用于一并搬运脚底真实接触影
+    ext_y1 = max(0, subj_y1 - pad_top)
+    ext_y2 = min(src_h, subj_y2 + pad_bot)
+    ext_x1 = max(0, subj_x1 - pad_side)
+    ext_x2 = min(src_w, subj_x2 + pad_side)
+
+    # 复用参考图拆解出来的头脚留白比例（若无参考图则采用商业默认留白）
+    if ref_profile and ref_profile.get("enabled") and not pure_white:
+        top_margin = float(ref_profile.get("top_margin", 0.085))
+        bot_margin = float(ref_profile.get("bot_margin", 0.045))
+        side_margin = float(ref_profile.get("side_margin", 0.045))
+    else:
+        top_margin = 0.070 if pure_white else 0.085
+        bot_margin = 0.055 if pure_white else 0.045
+        side_margin = 0.055 if pure_white else 0.045
 
     max_h = out_h * (1.0 - top_margin - bot_margin)
     max_w = out_w * (1.0 - 2.0 * side_margin)
-    scale = min(max_w / float(cw), max_h / float(ch))
-    nw = max(1, min(out_w, int(round(cw * scale))))
-    nh = max(1, min(out_h, int(round(ch * scale))))
+    scale = min(max_w / float(sub_w_raw), max_h / float(sub_h_raw))
     interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
 
-    fg_r = cv2.resize(crop_fg, (nw, nh), interpolation=interp)
-    al_r = np.clip(cv2.resize(crop_a, (nw, nh), interpolation=interp), 0.0, 1.0)
+    # 将主体实际位置精准锚定到目标画布的商业留白坐标
+    subj_nw = max(1, int(round(sub_w_raw * scale)))
+    subj_nh = max(1, int(round(sub_h_raw * scale)))
+    target_subj_x = (out_w - subj_nw) // 2
+    avail_h = max(0, out_h - subj_nh)
+    target_subj_y = int(round(avail_h * (top_margin / max(top_margin + bot_margin, 1e-4))))
+    target_subj_y = max(0, min(out_h - subj_nh, target_subj_y))
 
-    # 水平以主体质心微微校正居中，视觉重心更稳
-    x0 = (out_w - nw) // 2
-    avail_h = out_h - nh
-    y0 = int(round(avail_h * (top_margin / max(top_margin + bot_margin, 1e-4))))
-    y0 = max(0, min(out_h - nh, y0))
+    # 换算扩展框（含脚底真实接触影）在目标画布上的精确坐标
+    crop_fg = fg_rgb[ext_y1:ext_y2, ext_x1:ext_x2]
+    crop_a = alpha_f32[ext_y1:ext_y2, ext_x1:ext_x2]
+    crop_sh = shadow_map[ext_y1:ext_y2, ext_x1:ext_x2] if shadow_map is not None else None
 
-    placed_a = np.zeros((out_h, out_w), dtype=np.float32)
-    placed_a[y0 : y0 + nh, x0 : x0 + nw] = al_r
-    canvas = add_ground_contact_shadow(canvas, placed_a, pure_white=pure_white)
+    ew_r = max(1, int(round(crop_fg.shape[1] * scale)))
+    eh_r = max(1, int(round(crop_fg.shape[0] * scale)))
+    fg_r = cv2.resize(crop_fg, (ew_r, eh_r), interpolation=interp)
+    al_r = np.clip(cv2.resize(crop_a, (ew_r, eh_r), interpolation=interp), 0.0, 1.0)
+    sh_r = np.clip(cv2.resize(crop_sh, (ew_r, eh_r), interpolation=interp), 0.45, 1.0) if crop_sh is not None else None
 
-    sub_c = canvas[y0 : y0 + nh, x0 : x0 + nw].astype(np.float32)
-    a3 = al_r[:, :, None]
-    blended = fg_r.astype(np.float32) * a3 + sub_c * (1.0 - a3)
-    canvas[y0 : y0 + nh, x0 : x0 + nw] = np.clip(np.round(blended), 0, 255).astype(np.uint8)
+    ox = target_subj_x - int(round((subj_x1 - ext_x1) * scale))
+    oy = target_subj_y - int(round((subj_y1 - ext_y1) * scale))
+
+    # 安全裁切到目标画布交集区域
+    dst_x1 = max(0, ox)
+    dst_y1 = max(0, oy)
+    dst_x2 = min(out_w, ox + ew_r)
+    dst_y2 = min(out_h, oy + eh_r)
+    src_x1 = dst_x1 - ox
+    src_y1 = dst_y1 - oy
+    src_x2 = src_x1 + (dst_x2 - dst_x1)
+    src_y2 = src_y1 + (dst_y2 - dst_y1)
+
+    if dst_x2 > dst_x1 and dst_y2 > dst_y1:
+        placed_a = np.zeros((out_h, out_w), dtype=np.float32)
+        placed_a[dst_y1:dst_y2, dst_x1:dst_x2] = al_r[src_y1:src_y2, src_x1:src_x2]
+        placed_sh = None
+        if sh_r is not None:
+            placed_sh = np.ones((out_h, out_w), dtype=np.float32)
+            placed_sh[dst_y1:dst_y2, dst_x1:dst_x2] = sh_r[src_y1:src_y2, src_x1:src_x2]
+
+        canvas = apply_real_or_soft_shadow(canvas, placed_a, placed_sh, pure_white=pure_white)
+
+        sub_c = canvas[dst_y1:dst_y2, dst_x1:dst_x2].astype(np.float32)
+        sub_fg = fg_r[src_y1:src_y2, src_x1:src_x2].astype(np.float32)
+        a3 = al_r[src_y1:src_y2, src_x1:src_x2, None]
+        canvas[dst_y1:dst_y2, dst_x1:dst_x2] = np.clip(np.round(sub_fg * a3 + sub_c * (1.0 - a3)), 0, 255).astype(np.uint8)
+
     return canvas
 
 
 def soften_original_background_keep(rgb_u8: np.ndarray, alpha_f32: np.ndarray, is_studio: bool) -> np.ndarray:
-    """
-    keep 模式下对背景区域做温和去噪/去杂斑（仅柔化背景，绝不伤前景人物与服装一毫）。
-    """
+    """keep 模式下对背景区域做温和去噪/去杂斑（仅柔化背景，绝不伤前景人物与服装一毫）。"""
     if alpha_f32 is None:
         return rgb_u8
     h, w = rgb_u8.shape[:2]
@@ -767,11 +1226,9 @@ def soften_original_background_keep(rgb_u8: np.ndarray, alpha_f32: np.ndarray, i
     sw, sh = max(48, int(round(w * scale))), max(48, int(round(h * scale)))
     small = cv2.resize(rgb_u8, (sw, sh), interpolation=cv2.INTER_AREA) if scale < 1.0 else rgb_u8
     if is_studio:
-        # 棚拍背景保留原调同时大半径柔化扎染脏斑
         bg_soft = cv2.GaussianBlur(small, (0, 0), sigmaX=max(8.0, min(sw, sh) * 0.028))
-        strength = 0.72
+        strength = 0.70
     else:
-        # 户外/实景仅极轻度降噪，保留原实景细节
         bg_soft = cv2.bilateralFilter(small, d=7, sigmaColor=22, sigmaSpace=12)
         strength = 0.35
     if scale < 1.0:
@@ -788,12 +1245,7 @@ def fit_canvas_real_scene(
     out_w: int,
     out_h: int,
 ) -> np.ndarray:
-    """
-    户外实景 / 非换底模式下的智能比例适配：
-    1. 比例差异 <= 8%：按前景主体重心智能居中裁切满幅；
-    2. 比例差异较大（如 3:4 实景转 1:1 主图）：采用柔和虚化背景镜像延展（消除生硬死灰竖条），
-       并无缝羽化融合原画面。
-    """
+    """户外实景 / 非换底模式下的智能比例适配（杜绝丑陋纯色硬竖条）。"""
     src_h, src_w = rgb.shape[:2]
     src_ratio = src_w / float(max(1, src_h))
     dst_ratio = out_w / float(max(1, out_h))
@@ -814,7 +1266,6 @@ def fit_canvas_real_scene(
         y0 = max(0, min(sh - out_h, cy - out_h // 2))
         return resized[y0 : y0 + out_h, x0 : x0 + out_w].copy()
 
-    # 比例差异大时：使用满幅柔焦大气虚化底图 + 原图羽化融合，杜绝丑陋纯色硬竖条
     cover_scale = max(out_w / float(src_w), out_h / float(src_h))
     cw = max(out_w, int(round(src_w * cover_scale)))
     ch = max(out_h, int(round(src_h * cover_scale)))
@@ -831,7 +1282,6 @@ def fit_canvas_real_scene(
 
     x0 = (out_w - nw) // 2
     y0 = (out_h - nh) // 2
-    # 边缘平滑羽化 18px 融合进虚化底，彻底隐藏接缝
     feather = max(8, min(28, min(nw, nh) // 30))
     mask = np.ones((nh, nw), dtype=np.float32)
     if x0 > 0:
@@ -851,7 +1301,7 @@ def fit_canvas_real_scene(
 
 
 def fallback_clean_white_no_ai(rgb_u8: np.ndarray) -> np.ndarray:
-    """无 AI 分割模型时的极端离线兜底白底（温和提亮边框，不乱漂白主体）。"""
+    """无 AI 分割模型时的极端离线兜底白底。"""
     h, w = rgb_u8.shape[:2]
     border = max(6, min(h, w) // 24)
     samples = np.concatenate(
@@ -890,6 +1340,7 @@ def process_single_image(
     params: dict,
     model_path: Path | None,
     ort_threads: int,
+    ref_profile: dict | None,
     output_dir: Path,
     preview_dir: Path,
     outputs_spec: list[str],
@@ -904,32 +1355,40 @@ def process_single_image(
     if bg_mode not in ("keep", "clean_light", "pure_white"):
         bg_mode = "clean_light"
 
-    # 1. 本地 AI 人像/商品前景分割（RMBG-1.4 ONNX）
+    # 1. 本地 AI 人像/商品分割 + 服装/鞋底刀锋级边缘精修
     alpha = predict_foreground_alpha(rgb, model_path, ort_threads=ort_threads)
     used_ai = alpha is not None
 
-    # 2. 背景特征分析（区分棚拍幕布与复杂户外实景）
-    bg_info = analyze_backdrop(rgb, alpha) if alpha is not None else {"is_studio": False, "bg_rgb": np.array([168.0, 166.0, 170.0], dtype=np.float32)}
+    # 2. 背景特征分析与原片真实鞋底接触影物理提取
+    bg_info = (
+        analyze_backdrop(rgb, alpha)
+        if alpha is not None
+        else {"is_studio": False, "bg_rgb": np.array([168.0, 166.0, 170.0], dtype=np.float32)}
+    )
     is_studio = bool(bg_info.get("is_studio", False))
     bg_rgb = bg_info["bg_rgb"]
+    shadow_map = extract_real_ground_shadow_map(rgb, alpha) if (alpha is not None and is_studio) else None
 
-    # 3. 商业级前景主体精修（严守服装原色 + 肤色高低频匀净 + 服装保纹去褶 + 前景轻锐化）
-    retouched_raw = retouch_foreground_commercial(rgb, alpha, params)
+    # 3. 商业级前景主体精修（融合参考图配对影调/肤色校准 + 严守服装原色 + 保纹去褶）
+    retouched_raw = retouch_foreground_commercial(rgb, alpha, params, ref_profile=ref_profile)
 
-    # 若拥有 AI 前景 Alpha，为换底/白底准备边缘色彩去溢的纯净前景
+    # 紧致边缘色彩去溢（避免灰边又不糊实心鞋底与牛仔裤脚）
     fg_clean = decontaminate_foreground_edges(retouched_raw, alpha) if alpha is not None else retouched_raw
 
-    # 判断常规规格（original / 1:1 / 3:4）是否使用商业无缝棚拍重构
-    use_seamless_studio = (
-        alpha is not None
-        and (
-            bg_mode == "pure_white"
-            or (bg_mode == "clean_light" and is_studio)
-        )
+    # 若参考图提供了商业棚拍 2D 背景场，且当前图也是棚拍原片（或明确要求 reference_guided / clean_light），启用商业无缝棚拍重构
+    ref_forces_studio = bool(
+        ref_profile
+        and ref_profile.get("enabled")
+        and ref_profile.get("backdrop_field") is not None
+        and str(params.get("referenceMode") or "auto") == "reference_guided"
+    )
+    use_seamless_studio = alpha is not None and (
+        bg_mode == "pure_white"
+        or (bg_mode == "clean_light" and is_studio)
+        or (ref_forces_studio and bg_mode != "keep")
     )
     studio_pure_white = bg_mode == "pure_white"
 
-    # 若不换底（例如户外实景或显式 keep），对背景做温和降噪去杂斑
     kept_scene_img = (
         soften_original_background_keep(retouched_raw, alpha, is_studio=is_studio)
         if not use_seamless_studio
@@ -948,11 +1407,13 @@ def process_single_image(
                 out_img = compose_studio_canvas(
                     fg_clean,
                     alpha,
+                    shadow_map,
                     out_w=rgb.shape[1],
                     out_h=rgb.shape[0],
                     bg_rgb=bg_rgb,
                     pure_white=studio_pure_white,
                     preserve_exact_layout=True,
+                    ref_profile=ref_profile,
                 )
             else:
                 out_img = kept_scene_img
@@ -962,22 +1423,25 @@ def process_single_image(
                 out_img = compose_studio_canvas(
                     fg_clean,
                     alpha,
+                    shadow_map,
                     out_w=target_size,
                     out_h=target_size,
                     bg_rgb=bg_rgb,
                     pure_white=studio_pure_white,
                     preserve_exact_layout=False,
+                    ref_profile=ref_profile,
                 )
             elif alpha is not None and is_studio:
-                # 即便是 keep 模式下的棚拍图，转 1:1 时也直接无缝延展棚拍幕布，绝不贴硬灰条
                 out_img = compose_studio_canvas(
                     fg_clean,
                     alpha,
+                    shadow_map,
                     out_w=target_size,
                     out_h=target_size,
                     bg_rgb=bg_rgb,
                     pure_white=False,
                     preserve_exact_layout=False,
+                    ref_profile=ref_profile,
                 )
             else:
                 out_img = fit_canvas_real_scene(kept_scene_img, alpha, target_size, target_size)
@@ -988,11 +1452,13 @@ def process_single_image(
                 out_img = compose_studio_canvas(
                     fg_clean,
                     alpha,
+                    shadow_map,
                     out_w=out_w,
                     out_h=target_size,
                     bg_rgb=bg_rgb,
                     pure_white=studio_pure_white,
                     preserve_exact_layout=False,
+                    ref_profile=ref_profile,
                 )
             else:
                 out_img = fit_canvas_real_scene(kept_scene_img, alpha, out_w, target_size)
@@ -1002,11 +1468,13 @@ def process_single_image(
                 out_img = compose_studio_canvas(
                     fg_clean,
                     alpha,
+                    shadow_map,
                     out_w=target_size,
                     out_h=target_size,
                     bg_rgb=bg_rgb,
                     pure_white=True,
                     preserve_exact_layout=False,
+                    ref_profile=None,
                 )
             else:
                 whitened = fallback_clean_white_no_ai(retouched_raw)
@@ -1048,7 +1516,7 @@ def process_single_image(
 
 
 def choose_parallel_config(total_images: int, has_ai_model: bool) -> tuple[int, int]:
-    """协调外层图片并发路数与 ONNX 算子线程数，避免多路推理线程池争抢。"""
+    """协调外层图片并发路数与 ONNX 算子线程数，避免线程池争抢。"""
     cpu = os.cpu_count() or 4
     if has_ai_model:
         workers = max(1, min(total_images, 2 if cpu >= 8 else 1))
@@ -1067,8 +1535,8 @@ def run(config_path: Path) -> None:
     manifest_path = Path(config["manifestPath"])
     preview_dir.mkdir(parents=True, exist_ok=True)
 
-    report_progress(5, "正在扫描本机输入文件夹")
-    sources = collect_source_images(input_dir)
+    report_progress(5, "正在扫描本机输入文件夹并识别参考标杆图")
+    sources, ref_path = resolve_reference_and_sources(input_dir, config, params)
     if not sources:
         raise RuntimeError(f"文件夹中未找到可处理的图片文件（支持 jpg/png/webp/bmp）：{input_dir}")
 
@@ -1095,13 +1563,23 @@ def run(config_path: Path) -> None:
             pass
 
     if has_ai:
-        report_progress(7, "正在预热本地 AI 高精度人像/商品分割引擎 (RMBG-1.4)")
+        report_progress(7, "正在预热本地 AI 高精度分割与边缘精修引擎 (RMBG-1.4)")
         get_rmbg_session(model_path, threads=ort_threads)
-        engine_label = f"AI 商业精修引擎 ({workers} 路并行)"
-    else:
-        engine_label = f"{workers} 核精修引擎"
 
-    report_progress(10, f"已启动{engine_label}（共 {total} 张原片）")
+    # 参考拆解阶段（若存在参考标杆图）
+    ref_profile: dict | None = None
+    if has_ai and ref_path is not None:
+        paired_raw = find_paired_raw_for_reference(ref_path, sources)
+        pair_hint = f"（命中原片 {paired_raw.name} 配对精准校准）" if paired_raw else ""
+        report_progress(9, f"正在拆解参考标杆图：{ref_path.name}{pair_hint}")
+        ref_profile = deconstruct_reference_image(ref_path, paired_raw, model_path, ort_threads=max(4, ort_threads))
+
+    mode_desc = (
+        f"参考拆解精修引擎（标杆：{ref_path.name}，{workers} 路并行）"
+        if (ref_profile and ref_profile.get("enabled") and ref_path is not None)
+        else (f"AI 商业精修引擎（{workers} 路并行）" if has_ai else f"{workers} 核精修引擎")
+    )
+    report_progress(12, f"已启动{mode_desc}（共 {total} 张原片）")
 
     ordered_results: list[tuple[list[dict], dict | None] | None] = [None] * total
     completed_count = 0
@@ -1116,6 +1594,7 @@ def run(config_path: Path) -> None:
                 params,
                 model_path,
                 ort_threads,
+                ref_profile,
                 output_dir,
                 preview_dir,
                 outputs_spec,
@@ -1133,7 +1612,7 @@ def run(config_path: Path) -> None:
                 ai_used_any = True
             ordered_results[idx] = (item_outputs, preview_item)
             completed_count += 1
-            pct = 12 + int((completed_count / total) * 80)
+            pct = 14 + int((completed_count / total) * 78)
             report_progress(
                 pct,
                 f"商业级精修已完成 {completed_count}/{total} 张：{src.name}",
@@ -1152,7 +1631,7 @@ def run(config_path: Path) -> None:
     elapsed = max(0.01, time.time() - started)
     duration = round(elapsed, 2)
     avg_ms = int(round((elapsed * 1000.0) / max(1, total)))
-    manifest = {
+    manifest: dict = {
         "localOutputDir": str(output_dir),
         "sourceCount": total,
         "outputCount": len(written_outputs),
@@ -1165,12 +1644,15 @@ def run(config_path: Path) -> None:
         "durationSec": duration,
         "note": str(params.get("note") or ""),
     }
+    if ref_profile and ref_profile.get("enabled") and ref_profile.get("summary"):
+        manifest["referenceAnalysis"] = ref_profile["summary"]
+
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     report_progress(95, f"本机商业精修完成（{len(written_outputs)} 张，耗时 {duration}s），准备回传预览图")
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="小序受控本机商业级批量精修")
+    parser = argparse.ArgumentParser(description="小序受控本机商业级批量精修与参考拆解引擎")
     parser.add_argument("--config", required=True, help="JSON 配置文件路径")
     args = parser.parse_args()
     run(Path(args.config))

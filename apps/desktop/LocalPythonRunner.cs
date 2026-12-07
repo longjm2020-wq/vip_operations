@@ -590,13 +590,52 @@ static class LocalPythonRunner {
                 string manifestPath = Path.Combine(tempDir, "manifest.json");
                 string configPath = Path.Combine(tempDir, "config.json");
 
-                var serializer = new JavaScriptSerializer { MaxJsonLength = 2000000 };
+                var serializer = new JavaScriptSerializer { MaxJsonLength = 4000000 };
+                string referenceImagePath = "";
+                if (rawParams.ContainsKey("referenceImageBase64")) {
+                    string refB64 = AssistantForm.S(rawParams, "referenceImageBase64");
+                    string refOrigName = AssistantForm.S(rawParams, "referenceImageName");
+                    rawParams.Remove("referenceImageBase64");
+                    if (!string.IsNullOrWhiteSpace(refB64)) {
+                        try {
+                            byte[] refBytes = Convert.FromBase64String(refB64);
+                            string safeRefName = string.IsNullOrWhiteSpace(refOrigName)
+                                ? "reference_guide.jpg"
+                                : Regex.Replace(Path.GetFileName(refOrigName), @"[^\w\u4e00-\u9fff\.\-]+", "_");
+                            if (safeRefName.Length > 80) safeRefName = safeRefName.Substring(0, 80);
+                            if (!safeRefName.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase)
+                                && !safeRefName.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase)
+                                && !safeRefName.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+                                && !safeRefName.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)) {
+                                safeRefName = safeRefName + ".jpg";
+                            }
+                            string refLocalFile = Path.Combine(tempDir, safeRefName);
+                            File.WriteAllBytes(refLocalFile, refBytes);
+                            referenceImagePath = refLocalFile;
+                        } catch {
+                            referenceImagePath = "";
+                        }
+                    }
+                }
+                if (string.IsNullOrEmpty(referenceImagePath) && rawParams.ContainsKey("referenceImage")) {
+                    string rawRefImg = AssistantForm.S(rawParams, "referenceImage").Trim().Trim('"', '\'');
+                    if (Regex.IsMatch(rawRefImg, @"^[A-Za-z]:\\")) {
+                        string refParent = Path.GetDirectoryName(rawRefImg);
+                        if (!string.IsNullOrEmpty(refParent)) {
+                            ValidateLocalDir(refParent);
+                        }
+                    }
+                }
+
                 var configObj = new Dictionary<string, object> {
                     { "jobId", AssistantForm.S(job, "id") },
                     { "previewDir", previewDir },
                     { "manifestPath", manifestPath },
                     { "params", rawParams }
                 };
+                if (!string.IsNullOrEmpty(referenceImagePath)) {
+                    configObj["referenceImagePath"] = referenceImagePath;
+                }
                 if (IsSegmentationModelReady()) {
                     configObj["modelPath"] = RmbgModelPath;
                 }
@@ -684,6 +723,7 @@ static class LocalPythonRunner {
                 if (manifest.ContainsKey("parallelWorkers")) summaryOut["parallelWorkers"] = manifest["parallelWorkers"];
                 if (manifest.ContainsKey("avgMsPerImage")) summaryOut["avgMsPerImage"] = manifest["avgMsPerImage"];
                 if (manifest.ContainsKey("videoEncoder")) summaryOut["videoEncoder"] = manifest["videoEncoder"];
+                if (manifest.ContainsKey("referenceAnalysis")) summaryOut["referenceAnalysis"] = manifest["referenceAnalysis"];
                 completedOk = true;
             } catch (OperationCanceledException) {
                 failureMessage = "本机任务已取消";

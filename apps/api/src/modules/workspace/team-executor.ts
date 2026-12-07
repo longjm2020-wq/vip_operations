@@ -1,6 +1,7 @@
 import { HttpException } from "@nestjs/common";
 import { aiFetch } from "../../ai-metering.js";
 import { randomUUID } from "node:crypto";
+import sharp from "sharp";
 import { z } from "zod";
 import {
   db,
@@ -106,7 +107,7 @@ const localRetouchPythonTool = {
   function: {
     name: "run_local_retouch_python",
     description:
-      "在用户已连接的小序 Windows 桌面端本机直接执行受控 AI 商业级批量精修脚本（内置 RMBG-1.4 高精度人像/商品分割、商业无缝棚拍弧形幕布重塑、肤色高低频匀净提亮、保纹去褶与零拼缝多规格裁切）。高清原片与精修成品保留在用户本机输出文件夹中，并自动上传压缩预览图到网页展示与验收。",
+      "在用户已连接的小序 Windows 桌面端本机直接执行受控 AI 商业级批量精修与「参考拆解修图」脚本（内置 RMBG-1.4 高精度人像/商品分割、裤脚/鞋底刀锋级修边与原片真实接地影保留、参考图 2D 棚拍光影场/构图留白/配对影调与肤色拆解校准、零拼缝多规格裁切）。高清原片与精修成品保留在用户本机输出文件夹中，并自动上传压缩预览图与参考拆解报告到网页验收。",
     parameters: {
       type: "object",
       properties: {
@@ -139,7 +140,18 @@ const localRetouchPythonTool = {
           type: "string",
           enum: ["keep", "clean_light", "pure_white"],
           description:
-            "背景处理模式：棚拍模特/商品图默认优先使用 clean_light（本机 AI 自动识别棚拍灰/米色幕布并重塑为商业级无接缝柔光弧形幕布与自然落地影，户外实景会自动保留原背景）；仅明确要求保留原始背景杂斑纹理时传 keep；需要全部规格纯白底传 pure_white（如需单独白底图请在 outputs 中加入 white_bg）",
+            "背景处理模式：棚拍模特/商品图默认优先使用 clean_light（本机 AI 自动识别棚拍灰/米色幕布并重塑为商业级无接缝柔光弧形幕布与原片真实接地影，户外实景会自动保留原背景）；仅明确要求保留原始背景杂斑纹理时传 keep；需要全部规格纯白底传 pure_white（如需单独白底图请在 outputs 中加入 white_bg）",
+        },
+        referenceMode: {
+          type: "string",
+          enum: ["auto", "reference_guided", "none"],
+          description:
+            "参考拆解修图模式：auto（默认）自动识别本机目录内的参考标杆图（如 精修_*、参考_*）或用户上传的参考图附件执行参考拆解；reference_guided 强制按参考图拆解复刻光影/构图/影调/肤色；none 关闭参考拆解",
+        },
+        referenceImage: {
+          type: "string",
+          description:
+            "可选：指定参考标杆图的本机绝对路径或输入目录内文件名（例如 精修_雨晴0066.JPG.png）。若用户已在对话框上传参考图附件，系统会自动注入给本机引擎，无需手动填写路径",
         },
         maxFileKb: {
           type: "integer",
@@ -172,6 +184,8 @@ const localRetouchAllowedKeys = new Set([
   "wrinkleSmooth",
   "sharpen",
   "backgroundMode",
+  "referenceMode",
+  "referenceImage",
   "maxFileKb",
   "maxPreviewCount",
   "note",
@@ -197,6 +211,7 @@ const localVideoAllowedKeys = new Set([
 
 const validRetouchOutputs = new Set(["original", "1:1", "3:4", "white_bg"]);
 const validRetouchBgModes = new Set(["keep", "clean_light", "pure_white"]);
+const validRetouchRefModes = new Set(["auto", "reference_guided", "none"]);
 const validVideoAspects = new Set(["original", "9:16", "16:9", "1:1", "3:4"]);
 const validVideoFitModes = new Set(["crop", "pad_blur", "pad_black"]);
 
@@ -281,7 +296,20 @@ export function normalizeLocalScriptToolArgs(
       out.backgroundMode !== undefined &&
       !validRetouchBgModes.has(String(out.backgroundMode))
     ) {
-      out.backgroundMode = "keep";
+      out.backgroundMode = "clean_light";
+    }
+    if (
+      out.referenceMode !== undefined &&
+      !validRetouchRefModes.has(String(out.referenceMode))
+    ) {
+      out.referenceMode = "auto";
+    }
+    if (typeof out.referenceImage === "string") {
+      const cleanedRef = out.referenceImage.trim().replace(/^["']|["']$/g, "");
+      if (cleanedRef) out.referenceImage = cleanedRef.slice(0, 260);
+      else delete out.referenceImage;
+    } else if (out.referenceImage !== undefined) {
+      delete out.referenceImage;
     }
     const ranges: Array<[string, number, number, boolean]> = [
       ["targetSize", 800, 4000, true],
@@ -2095,7 +2123,7 @@ export async function runTeamExecution(
                         request.purpose === "plan"
                           ? "用户已连接支持本机 Python 修图/剪辑的 Windows 桌面助手。如任务给出本机文件夹路径（例如 D:\\Desktop\\修图测试），允许直接规划对应执行步骤，无需因为未上传文件而拦截。"
                           : stepLocalDir
-                            ? `检测到本机素材目录为「${stepLocalDir}」。请立即调用 run_local_retouch_python（修图，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑），并将 inputDir 设为该精确路径；同时依据公司知识库视觉规范配置 outputs、targetSize、exposure、contrast、saturation、wrinkleSmooth、sharpen、backgroundMode、maxFileKb 等参数。禁止索要用户上传附件。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图；拿到结果后简明汇总本机输出目录与处理统计即可。`
+                            ? `检测到本机素材目录为「${stepLocalDir}」。请立即调用 run_local_retouch_python（修图，maxPreviewCount 默认填 4；支持「参考拆解修图」，目录内有 精修_*/参考_* 标杆图或用户上传了参考图附件时自动按 referenceMode="auto"/"reference_guided" 拆解复刻光影、构图与肤色影调）或 run_local_video_python（剪辑），并将 inputDir 设为该精确路径；同时依据公司知识库视觉规范配置 outputs、targetSize、exposure、contrast、saturation、wrinkleSmooth、sharpen、backgroundMode、referenceMode、referenceImage、maxFileKb 等参数。禁止索要用户上传原片附件。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图与参考拆解报告；拿到结果后简明汇总参考图拆解方案（如有）、本机输出目录与处理统计即可。`
                             : "用户已连接支持本机 Python 的桌面助手。当任务包含本机文件夹路径时，立即直接调用 run_local_retouch_python（修图，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑），无需长篇前置说明。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图；拿到结果后简明汇总本机输出目录与处理统计即可。",
                     },
                   }),
@@ -2622,6 +2650,52 @@ export async function runTeamExecution(
               parsedArgs,
               stepLocalDir,
             );
+            // 若用户在本任务对话中上传了参考图附件，自动压缩并注入给本机引擎执行「参考拆解修图」
+            if (
+              scriptKind === "retouch_batch" &&
+              normalizedArgs.referenceMode !== "none" &&
+              !normalizedArgs.referenceImage &&
+              files.length > 0
+            ) {
+              const refImgFile = files.find((f) =>
+                String(f.mime || "").toLowerCase().startsWith("image/"),
+              );
+              if (refImgFile) {
+                try {
+                  const [fullRef] = await ownedAgentFiles(
+                    c,
+                    [refImgFile.id],
+                    true,
+                  );
+                  if (fullRef?.content) {
+                    const compressedRef = await sharp(
+                      Buffer.from(fullRef.content),
+                    )
+                      .rotate()
+                      .resize({
+                        width: 1280,
+                        height: 1280,
+                        fit: "inside",
+                        withoutEnlargement: true,
+                      })
+                      .jpeg({ quality: 86, mozjpeg: true })
+                      .toBuffer();
+                    if (compressedRef.length > 0 && compressedRef.length <= 1_100_000) {
+                      normalizedArgs.referenceImageBase64 =
+                        compressedRef.toString("base64");
+                      normalizedArgs.referenceImageName = String(
+                        refImgFile.name || "reference.jpg",
+                      ).slice(0, 180);
+                      if (!normalizedArgs.referenceMode) {
+                        normalizedArgs.referenceMode = "reference_guided";
+                      }
+                    }
+                  }
+                } catch {
+                  // 附件读取失败时仍允许继续按目录内自动探测执行
+                }
+              }
+            }
             let queuedLocalJob: Awaited<ReturnType<typeof queueLocalScriptJob>> | undefined;
             let preflightErr = "";
             try {
@@ -2661,12 +2735,20 @@ export async function runTeamExecution(
                 queuedLocalJob.id,
               );
               outputFiles.push(...previews);
+              const hasRefAnalysis = Boolean(
+                completedJob.resultSummary &&
+                  typeof completedJob.resultSummary === "object" &&
+                  "referenceAnalysis" in completedJob.resultSummary &&
+                  completedJob.resultSummary.referenceAnalysis,
+              );
               result = {
                 status: "DONE",
                 localOutputDir: completedJob.localOutputDir,
                 summary: completedJob.resultSummary,
                 previewFiles: previews,
-                note: "本机高清成品已保存在 localOutputDir 目录下，previewFiles 为自动回传的压缩预览图，请在最终报告中写明本机输出目录与引用来源。",
+                note: hasRefAnalysis
+                  ? "本机高清成品已保存在 localOutputDir 目录下，previewFiles 为自动回传的压缩预览图。本次已执行「参考拆解修图」，请在最终交付报告中清晰列出 summary.referenceAnalysis 的拆解维度（参考标杆图、配对原片校准情况、背景光影色域、头脚留白比例、影调与肤色校准增量）以及本机输出目录与引用来源。"
+                  : "本机高清成品已保存在 localOutputDir 目录下，previewFiles 为自动回传的压缩预览图，请在最终报告中写明本机输出目录与引用来源。",
               };
             }
           } else {

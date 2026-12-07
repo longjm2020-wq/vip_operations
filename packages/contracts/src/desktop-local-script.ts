@@ -119,6 +119,12 @@ export const localRetouchParamsSchema = z
     backgroundMode: z
       .enum(["keep", "clean_light", "pure_white"])
       .default("clean_light"),
+    referenceMode: z
+      .enum(["auto", "reference_guided", "none"])
+      .default("auto"),
+    referenceImage: z.string().trim().max(260).optional(),
+    referenceImageBase64: z.string().max(1_600_000).optional(),
+    referenceImageName: z.string().trim().max(180).optional(),
     maxFileKb: z.number().int().min(0).max(20480).default(0),
     maxPreviewCount: z.number().int().min(1).max(12).default(4),
     note: z.string().trim().max(500).default(""),
