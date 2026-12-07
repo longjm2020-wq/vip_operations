@@ -584,7 +584,16 @@ describe("小序缺岗自动新建相关职能 AI 员工", () => {
       });
     });
 
-    await runTeamExecution(ctx, runRow2, lease2, new AbortController().signal);
+    const workerCtx = {
+      ...ctx,
+      actor: { ...ctx.actor, permissions: [] as string[] },
+    };
+    await runTeamExecution(
+      workerCtx,
+      runRow2,
+      lease2,
+      new AbortController().signal,
+    );
 
     const doneTask = await readEmployeeTask(ctx, task.id);
     expect(doneTask.status).toBe("DONE");

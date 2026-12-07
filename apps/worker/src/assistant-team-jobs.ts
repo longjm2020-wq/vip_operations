@@ -58,12 +58,17 @@ async function runAssistantTeamJob(run: Row, signal: AbortSignal) {
       "SELECT r.code FROM public.roles r JOIN public.user_roles ur ON ur.role_id=r.id WHERE ur.user_id=$1::bigint",
       user.id,
     );
+    const perms = await rows(
+      db,
+      "SELECT DISTINCT p.code FROM public.permissions p WHERE EXISTS(SELECT 1 FROM public.user_roles ur JOIN public.role_permissions rp ON rp.role_id=ur.role_id WHERE ur.user_id=$1::bigint AND rp.permission_id=p.id) OR EXISTS(SELECT 1 FROM public.user_roles ur JOIN public.roles r ON r.id=ur.role_id WHERE ur.user_id=$1::bigint AND r.code='SUPER_ADMIN')",
+      user.id,
+    );
     const c: Context = {
       actor: {
         id: user.id,
         username: user.username,
         displayName: user.display_name,
-        permissions: [],
+        permissions: perms.map((p) => p.code),
         roleCodes: roles.map((r) => r.code),
       },
       requestId: run.id,
@@ -74,10 +79,40 @@ async function runAssistantTeamJob(run: Row, signal: AbortSignal) {
     const note = combined.aborted
       ? "团队执行已中断，已保留实际成果；未自动重试付费调用，请检查结果后重新发起"
       : safeTeamError(error);
+    console.error("assistant_team_job_failed", {
+      runId: run.id,
+      aborted: combined.aborted,
+      note,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    const interruptMessage = JSON.stringify([
+      {
+        id: randomUUID(),
+        at: new Date().toISOString(),
+        kind: "step_interrupted",
+        senderRole: "orchestrator",
+        senderName: "小序",
+        text: `执行中断：${note}`,
+      },
+    ]);
     // A late failure from an expired lease cannot cancel a resumed task's children.
     await db.$executeRawUnsafe(
       `WITH stopped AS (
-         UPDATE public.personal_assistant_team_runs SET status='NEEDS_USER',stage='等待用户处理',error_note=$3,lease_id=NULL,updated_at=now()
+         UPDATE public.personal_assistant_team_runs
+         SET status='NEEDS_USER',
+             stage='等待用户处理',
+             error_note=$3,
+             state=CASE
+               WHEN input ? 'employeeContext' THEN jsonb_set(
+                 COALESCE(state, '{}'::jsonb),
+                 '{groupMessages}',
+                 COALESCE(state->'groupMessages', '[]'::jsonb) || $4::jsonb,
+                 true
+               )
+               ELSE state
+             END,
+             lease_id=NULL,
+             updated_at=now()
          WHERE id=$1::uuid AND lease_id=$2::uuid AND status IN ('PLANNING','RUNNING','REVIEWING') RETURNING id,user_id
        )
        UPDATE public.personal_assistant_jobs j SET status='CANCELED',stage='所属任务已停止',updated_at=now()
@@ -85,6 +120,7 @@ async function runAssistantTeamJob(run: Row, signal: AbortSignal) {
       run.id,
       lease,
       note,
+      interruptMessage,
     );
   } finally {
     clearInterval(heartbeat);

@@ -2735,6 +2735,16 @@ export async function runTeamExecution(
     }
     throw new TeamNeedsUser("此步骤没有在限制内返回完整结果");
   };
+  const shouldResume = Boolean(
+    input.employeeContext && run.state?.employeePaused,
+  );
+  const resumeData = shouldResume
+    ? (await check(),
+      {
+        state: run.state,
+        artifacts: (await readTeamRun(c, run.id, "employee")).artifacts,
+      })
+    : undefined;
   return executeTeamRun(
     input,
     {
@@ -2742,13 +2752,7 @@ export async function runTeamExecution(
       save,
       call,
       artifact,
-      resume:
-        input.employeeContext && run.state?.employeePaused
-          ? {
-              state: run.state,
-              artifacts: (await readTeamRun(c, run.id, "employee")).artifacts,
-            }
-          : undefined,
+      resume: resumeData,
       pause: input.employeeContext
         ? async (state) => {
             await check();

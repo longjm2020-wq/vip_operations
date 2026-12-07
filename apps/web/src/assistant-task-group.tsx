@@ -1236,11 +1236,23 @@ export function TaskGroupRoomView({
         {canContinueInterrupted && (
           <div className="task-group-followup-bar">
             <span>
-              当前步骤因模型响应超时或服务中断暂停，<strong>无需额外提供资料</strong>
-              {doneStepsCount > 0
-                ? `（已完成 ${doneStepsCount}/${task.steps.length} 步成果已完整保留）`
-                : ""}
-              ，可直接断点继续推进，也可附补充说明后推进。
+              {task.error ? (
+                <>
+                  执行中断：{task.error}
+                  {doneStepsCount > 0
+                    ? `（已完成 ${doneStepsCount}/${task.steps.length} 步成果已完整保留）`
+                    : ""}
+                </>
+              ) : (
+                <>
+                  当前步骤因模型响应超时或服务中断暂停，
+                  <strong>无需额外提供资料</strong>
+                  {doneStepsCount > 0
+                    ? `（已完成 ${doneStepsCount}/${task.steps.length} 步成果已完整保留）`
+                    : ""}
+                  ，可直接断点继续推进，也可附补充说明后推进。
+                </>
+              )}
             </span>
             <div style={{ display: "inline-flex", gap: 8, flexShrink: 0 }}>
               {usesUnifiedWorkbenchComposer && (
