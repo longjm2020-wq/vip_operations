@@ -12,7 +12,15 @@ import { startCompetitorCrawler } from "./competitor-crawler.js";
 import { startCompetitorCloudLogin } from "./competitor-cloud-login.js";
 import { startCompassBrowserUpdate } from "./compass-browser-update.js";
 import { startRecycleCleanup } from "../../api/src/modules/projects/recycle.js";
+import { runScheduledAutonomousEvolutionPass } from "../../api/src/modules/workspace/ambition-visionary.js";
 const stopRecycleCleanup = startRecycleCleanup();
+const evolutionTimer = setInterval(() => {
+  void runScheduledAutonomousEvolutionPass();
+}, 30 * 60 * 1000);
+evolutionTimer.unref?.();
+const stopEvolutionScheduler = async () => {
+  clearInterval(evolutionTimer);
+};
 const stopAssistantJobs = startAssistantJobs();
 const stopAssistantTeamJobs = startAssistantTeamJobs();
 const stopCompassMail = startCompassMail();
@@ -69,6 +77,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
       stopCompetitorCloudLogin(),
       stopCompassBrowserUpdate(),
       stopRecycleCleanup(),
+      stopEvolutionScheduler(),
     ]).then(() => process.exit(0));
   });
 console.log(

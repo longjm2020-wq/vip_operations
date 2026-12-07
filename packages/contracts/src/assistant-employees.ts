@@ -88,6 +88,26 @@ export type EmployeeGrowthStats = {
   lastActiveAt: string | null;
 };
 
+/** 终极版 MAP-Elites 三血统精英基因槽（按任务复杂度/成本路由动态召唤最佳血统）。 */
+export const employeeGeneLineageSchema = z
+  .object({
+    promptOverlay: z.string().trim().max(1200).default(""),
+    score: z.number().min(0).max(100).default(0),
+    generation: z.number().int().min(1).default(1),
+    updatedAt: z.string().trim().max(64).default(""),
+  })
+  .strict();
+export type EmployeeGeneLineage = z.infer<typeof employeeGeneLineageSchema>;
+
+export const employeeGeneLineagesSchema = z
+  .object({
+    speed: employeeGeneLineageSchema.optional(),
+    quality: employeeGeneLineageSchema.optional(),
+    balanced: employeeGeneLineageSchema.optional(),
+  })
+  .strict();
+export type EmployeeGeneLineages = z.infer<typeof employeeGeneLineagesSchema>;
+
 /** 终极版：高频任务固化的本机零 Token 静默脚本技能。 */
 export const employeeLocalSkillSchema = z
   .object({
@@ -190,6 +210,8 @@ export const employeeProfileSchema = z
     acceptance: z.string().trim().max(3000).default(""),
     lessons: z.array(employeeLessonSchema).max(30).default([]),
     localSkills: z.array(employeeLocalSkillSchema).max(20).default([]),
+    generation: z.number().int().min(1).max(999).default(1),
+    geneLineages: employeeGeneLineagesSchema.default({}),
     taskBudgetRmb: z.number().min(0.5).max(200).default(8),
     workModel: employeeModelPolicySchema.default({
       mode: "auto",

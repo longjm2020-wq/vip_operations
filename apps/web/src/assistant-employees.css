@@ -2039,3 +2039,190 @@
     grid-column: auto;
   }
 }
+
+/* AI 野心幻想家 · 达尔文-哥德尔递归进化实验室 */
+.employee-gen-badge {
+  margin-left: 6px;
+  font-size: 10px;
+  line-height: 15px;
+  padding: 0 5px;
+}
+.evolution-modal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.evolution-lab-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.evolution-command-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--app-border);
+  background: rgba(155, 170, 255, 0.05);
+}
+.evolution-autonomy-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+.evolution-action-buttons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.evolution-northstar-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--app-border);
+  background: rgba(255, 255, 255, 0.02);
+}
+.evolution-northstar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13px;
+}
+.evolution-northstar-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--app-subtle);
+}
+.evolution-manifesto {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-secondary);
+}
+.evolution-northstar-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.evolution-northstar-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+.evolution-northstar-inputs label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--app-secondary);
+}
+.evolution-gap-tag {
+  font-size: 10px;
+  opacity: 0.85;
+}
+.evolution-gap-tag.is-on_track {
+  color: #8acfc3;
+}
+.evolution-gap-tag.is-gap {
+  color: #ddc18e;
+}
+.evolution-gap-tag.is-critical {
+  color: #dea5bb;
+}
+.evolution-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 400px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.evolution-proposal-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 9px;
+  border: 1px solid var(--app-border);
+  background: rgba(255, 255, 255, 0.02);
+}
+.evolution-proposal-card h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.evolution-proposal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.evolution-proposal-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.evolution-hypothesis {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--app-secondary);
+}
+.evolution-referees {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 11px;
+  color: var(--app-subtle);
+}
+.evolution-rfc-box {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.25);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.evolution-proposal-actions,
+.evolution-arena-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.evolution-arena-pane,
+.evolution-meta-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.evolution-weight-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+}
+.evolution-weight-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}

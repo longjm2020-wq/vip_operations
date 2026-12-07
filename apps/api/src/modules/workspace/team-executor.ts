@@ -127,6 +127,10 @@ import {
   runZeroTokenCodeReferee,
   type UsageSample,
 } from "./token-actuary.js";
+import {
+  evaluatePostEvolutionHealth,
+  selectEmployeeLineageOverlay,
+} from "./ambition-visionary.js";
 
 const localRetouchPythonTool = {
   type: "function",
@@ -738,6 +742,9 @@ export type TeamExecutionDependencies = {
     source: "review_reject" | "owner_feedback" | "manual",
     pinned?: boolean,
   ) => Promise<boolean>;
+  evaluateEvolutionHealth?: (
+    outcomes: Array<{ memberId: string; hadReworkOrFail: boolean }>,
+  ) => Promise<Array<{ employeeName: string; snapshotId: string }>>;
 };
 export class TeamNeedsUser extends Error {}
 export const safeTeamError = (error: unknown) =>
@@ -1461,6 +1468,12 @@ export async function executeTeamRun(
           step.escalatedModel = true;
           ledger.cascadeEscalations += 1;
         }
+        // 终极版 MAP-Elites 三血统召唤：按难度与精算路由自动召唤最匹配精英血统
+        const activeLineage = selectEmployeeLineageOverlay(
+          employee?.profile,
+          cascadeDecision.difficulty,
+          step.routeMode,
+        );
         const result = await call({
           purpose: "execute",
           member: executor,
@@ -1497,6 +1510,14 @@ export async function executeTeamRun(
               : {}),
             ...(upstreamHandoffPackets.length
               ? { upstreamHandoffPackets }
+              : {}),
+            ...(activeLineage
+              ? {
+                  activeGeneLineage: {
+                    lineage: activeLineage.lineage,
+                    directive: activeLineage.overlay,
+                  },
+                }
               : {}),
             knowledge: knowledge.map((a) => knowledgeRecord(a, 6000)),
             serverEvidence: knowledgeAuthority,
@@ -1892,6 +1913,25 @@ export async function executeTeamRun(
   state.phase = awaitingInput ? "awaiting_input" : "finished";
   if (awaitingInput) state.inputRequestId = randomUUID();
   const summary = employeeResultSummary(state.steps, artifacts);
+  if (deps.evaluateEvolutionHealth && state.steps.length > 0) {
+    const outcomes = state.steps
+      .filter((s) => s.attempts > 0)
+      .map((s) => ({
+        memberId: s.memberId,
+        hadReworkOrFail: s.attempts > 1 || s.status !== "DONE",
+      }));
+    if (outcomes.length) {
+      const rolled = await deps.evaluateEvolutionHealth(outcomes);
+      if (rolled.length > 0) {
+        appendGroupMsg({
+          kind: "actuary_report",
+          senderRole: "system",
+          senderName: "野心幻想家 · 退化熔断器",
+          text: `检测到新晋级基因在生产灰度中连续退化，已自动触发基因时光机秒级回滚：${rolled.map((r) => r.employeeName).join("、")} 已恢复至上一代稳定基因，并写入反模式元记忆。`,
+        });
+      }
+    }
+  }
   if (status === "DONE") {
     const acceptedFileIds = distinct(
       artifacts
@@ -4027,6 +4067,12 @@ export async function runTeamExecution(
               pinned,
             );
             return Boolean(saved);
+          }
+        : undefined,
+      evaluateEvolutionHealth: input.employeeContext
+        ? async (outcomes) => {
+            const res = await evaluatePostEvolutionHealth(c.actor.id, outcomes);
+            return res.autoRolledBack;
           }
         : undefined,
       knowledge: async () => {

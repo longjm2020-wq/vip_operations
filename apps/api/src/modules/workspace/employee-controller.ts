@@ -26,6 +26,16 @@ import {
   buildActuaryAuditReport,
   deleteEmployeeLocalSkill,
 } from "./token-actuary.js";
+import {
+  applyEvolutionProposal,
+  readVisionaryLabState,
+  rejectEvolutionProposal,
+  rollbackGeneSnapshot,
+  runAmbitionDreamCycle,
+  runGodelMetaEvolution,
+  runSelfPlayArena,
+  updateVisionaryConfig,
+} from "./ambition-visionary.js";
 import { db } from "../../../../../packages/database/src/index.js";
 import {
   listEmployees,
@@ -62,6 +72,58 @@ export class AssistantEmployeeController {
       c.actor.id,
       Number.isFinite(parsedDays) ? parsedDays : 30,
     );
+  }
+  @Get("evolution")
+  @Header("Cache-Control", "private, no-store")
+  evolutionLab(@Req() request: AuthRequest) {
+    return readVisionaryLabState(context(request));
+  }
+  @Post("evolution/config")
+  updateEvolutionConfig(@Req() request: AuthRequest, @Body() body: unknown) {
+    return updateVisionaryConfig(context(request), body);
+  }
+  @Post("evolution/dream")
+  triggerEvolutionDream(@Req() request: AuthRequest) {
+    return runAmbitionDreamCycle(context(request).actor.id, {
+      allowAutoApply: true,
+    });
+  }
+  @Post("evolution/arena")
+  triggerEvolutionArena(
+    @Req() request: AuthRequest,
+    @Body() body?: { employeeId?: string },
+  ) {
+    return runSelfPlayArena(
+      context(request).actor.id,
+      typeof body?.employeeId === "string" && body.employeeId.trim()
+        ? body.employeeId.trim()
+        : undefined,
+    );
+  }
+  @Post("evolution/proposals/:proposalId/apply")
+  applyProposal(
+    @Req() request: AuthRequest,
+    @Param("proposalId") proposalId: string,
+  ) {
+    return applyEvolutionProposal(context(request), proposalId);
+  }
+  @Post("evolution/proposals/:proposalId/reject")
+  rejectProposal(
+    @Req() request: AuthRequest,
+    @Param("proposalId") proposalId: string,
+  ) {
+    return rejectEvolutionProposal(context(request), proposalId);
+  }
+  @Post("evolution/snapshots/:snapshotId/rollback")
+  rollbackSnapshot(
+    @Req() request: AuthRequest,
+    @Param("snapshotId") snapshotId: string,
+  ) {
+    return rollbackGeneSnapshot(context(request).actor.id, snapshotId);
+  }
+  @Post("evolution/meta-evolve")
+  triggerGodelMeta(@Req() request: AuthRequest) {
+    return runGodelMetaEvolution(context(request).actor.id);
   }
   @Get("skills")
   @Header("Cache-Control", "private, no-store")

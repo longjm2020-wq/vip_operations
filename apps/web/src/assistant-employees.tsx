@@ -34,6 +34,7 @@ import {
   LeftOutlined,
   PlusOutlined,
   RightOutlined,
+  RocketOutlined,
   SearchOutlined,
   SendOutlined,
   SettingOutlined,
@@ -71,6 +72,7 @@ import { ArtifactCard, teamActive } from "./assistant-team-panel";
 import { defaultTaskGroupName } from "../../../packages/contracts/src/assistant-team";
 import { AssistantEmployeeBoard } from "./assistant-employee-board";
 import { TaskGroupListView, TaskGroupRoomView } from "./assistant-task-group";
+import { EvolutionLabModal } from "./assistant-evolution-lab";
 import { SkillMarkdownView } from "./skill-markdown-view";
 import {
   employeeKindLabels,
@@ -1505,6 +1507,7 @@ export function AssistantEmployeesPanel({
       employeeIds: [],
     };
   const [actuaryOpen, setActuaryOpen] = useState(false);
+  const [evolutionOpen, setEvolutionOpen] = useState(false);
   const [actuaryDays, setActuaryDays] = useState<number>(30);
   const actuaryAudit = useQuery({
     queryKey: ["employee-actuary-audit", user.id, actuaryDays],
@@ -1920,6 +1923,13 @@ export function AssistantEmployeesPanel({
                 <div className="employee-directory-topbar-right">
                   <Button
                     size="small"
+                    icon={<RocketOutlined />}
+                    onClick={() => setEvolutionOpen(true)}
+                  >
+                    野心进化实验室
+                  </Button>
+                  <Button
+                    size="small"
                     icon={<ThunderboltOutlined />}
                     onClick={() => setActuaryOpen(true)}
                   >
@@ -1992,7 +2002,14 @@ export function AssistantEmployeesPanel({
                     >
                       <EmployeeAvatar employee={e} />
                       <span>
-                        <strong>{e.name}</strong>
+                        <strong>
+                          {e.name}
+                          {(e.generation || 1) > 1 && (
+                            <Tag color="purple" className="employee-gen-badge">
+                              Gen-{e.generation}
+                            </Tag>
+                          )}
+                        </strong>
                         <small>
                           {employeeKindLabels[e.kind]}
                           {e.archived
@@ -2168,6 +2185,12 @@ export function AssistantEmployeesPanel({
                   )}
                 </div>
               </Modal>
+              <EvolutionLabModal
+                open={evolutionOpen}
+                onClose={() => setEvolutionOpen(false)}
+                employees={employees}
+                onMutated={() => void refresh()}
+              />
             </div>
           ) : inGroupsHome ? (
             <TaskGroupListView
