@@ -192,8 +192,8 @@ sealed class AssistantForm : Form {
     Func<Dictionary<string,object>,Func<Task>,string,Task<int>> executeFolderBatch=Native.CreateDesktopFolders;
     Func<Dictionary<string,object>,string[],Func<Task>,System.Threading.CancellationToken,Native.FolderAttachment[],Task<int>> executeFileScript=(plan,steps,check,stop,sources)=>FilePlanRunner.Run(plan,steps,check,stop,null,sources);
     System.Threading.CancellationTokenSource folderPlanStop;
-    bool localScriptRunning, localPythonSetupRunning;
-    string activeLocalScriptJobId = "";
+    bool localScriptRunning, localPythonSetupRunning, remoteFolderPicking;
+    string activeLocalScriptJobId = "", lastPickFolderRequestId = "";
     System.Threading.CancellationTokenSource localScriptStop;
     long epoch;
     Dictionary<string, object> task;
@@ -788,9 +788,13 @@ sealed class AssistantForm : Form {
         string connectionToken=token; long permissionVersion=permissionEpoch, pollVersion=epoch;
         try {
             string retainedTaskId=continuation==null?null:continuation.RetainedTaskId(authorizationId);
-            var result = await Request("poll", new { localBrowser=true, nativeActions=true, windowContinuations=true, desktopExplorer=true, fileCopyShortcuts=true, desktopFolderCopy=true, fileCopyVerification=true, backgroundFileCopy=true, folderCreation=true, folderNotes=true, folderBatchNotes=true, folderAttachment=true, folderAttachments=true, wecomApp=true, localPythonWorker=true, localPythonEnv=LocalPythonRunner.CurrentEnvSnapshot(), retainedTaskId });
+            var result = await Request("poll", new { localBrowser=true, nativeActions=true, windowContinuations=true, desktopExplorer=true, fileCopyShortcuts=true, desktopFolderCopy=true, fileCopyVerification=true, backgroundFileCopy=true, folderCreation=true, folderNotes=true, folderBatchNotes=true, folderAttachment=true, folderAttachments=true, wecomApp=true, localPythonWorker=true, localFolderPicker=true, localPythonEnv=LocalPythonRunner.CurrentEnvSnapshot(), retainedTaskId });
             if(token!=connectionToken || permissionVersion!=permissionEpoch || pollVersion!=epoch || closing) return;
             if(!await ReconcileAuthorization(result)) return;
+            string pickFolderReqId = S(result, "pickFolderRequestId");
+            if(pickFolderReqId.Length > 0 && !remoteFolderPicking && pickFolderReqId != lastPickFolderRequestId) {
+                BeginRemoteFolderPick(pickFolderReqId, connectionToken);
+            }
             if(result.ContainsKey("setupPythonRequested") && Object.Equals(result["setupPythonRequested"], true) && !localPythonSetupRunning && !localScriptRunning) {
                 BeginLocalPythonSetup();
             }
@@ -1001,6 +1005,44 @@ sealed class AssistantForm : Form {
     }
     async Task Ack(string id,string commandId,string outcome,string note) { await Request("tasks/"+id+"/ack",new {commandId,outcome,note}); }
     async void BeginFolderCreation() { await Safe(RunFolderCreation); }
+    async void BeginRemoteFolderPick(string requestId, string connectionToken) {
+        if(remoteFolderPicking || closing || string.IsNullOrEmpty(requestId)) return;
+        remoteFolderPicking = true;
+        lastPickFolderRequestId = requestId;
+        bool canceled = false;
+        string pickedPath = "";
+        string errText = "";
+        try {
+            UpdateLocalStatusText("请在弹出的窗口中选择需要本机极速处理的素材文件夹...");
+            bool chosen = LocalPythonRunner.PickLocalFolderDialog(
+                null,
+                "选择本机原片或视频文件夹（原片留在本机零上传，极速修图/剪辑）",
+                out pickedPath
+            );
+            canceled = !chosen;
+        } catch(Exception ex) {
+            errText = ex is InvalidOperationException ? ex.Message : FailureText(ex);
+        }
+        try {
+            if(!closing && token == connectionToken) {
+                await Request("pick-folder", new {
+                    requestId = requestId,
+                    canceled = canceled,
+                    path = pickedPath ?? "",
+                    error = errText ?? ""
+                });
+            }
+            if(!closing && !localScriptRunning && !localPythonSetupRunning) {
+                if(errText.Length > 0) UpdateLocalStatusText("选择文件夹未成功：" + errText);
+                else if(!canceled && pickedPath.Length > 0) UpdateLocalStatusText("已选定本机素材目录：" + pickedPath);
+                else UpdateLocalStatusText("已取消选择本机文件夹。");
+            }
+        } catch {
+            // Best effort report back to web polling loop
+        } finally {
+            remoteFolderPicking = false;
+        }
+    }
     async void BeginLocalPythonSetup() {
         if(localPythonSetupRunning || closing) return;
         localPythonSetupRunning = true;

@@ -104,10 +104,13 @@ import {
 } from "../../apps/api/src/modules/workspace/desktop.js";
 import {
   cancelLocalScriptJobsForRun,
+  completeDesktopFolderPick,
   completeLocalScriptJob,
   findReadyLocalPythonDevice,
   queueLocalScriptJob,
+  readDesktopFolderPick,
   reportLocalScriptProgress,
+  requestDesktopFolderPick,
   requestDesktopPythonSetup,
   uploadLocalScriptPreview,
 } from "../../apps/api/src/modules/workspace/desktop-local-script.js";
@@ -221,6 +224,7 @@ describe("本机 Python 修图与剪辑受控执行闭环", () => {
       "126_desktop_attachment_directory_repair.sql",
       "140_desktop_local_script_jobs.sql",
       "141_assistant_knowledge_tags.sql",
+      "143_desktop_folder_picker.sql",
     ]) {
       await f.db.exec(
         await readFile(`packages/database/migrations/${m}`, "utf8"),
@@ -760,5 +764,105 @@ describe("本机 Python 修图与剪辑受控执行闭环", () => {
       vStop = true;
       await vSim;
     }
+  });
+
+  it("支持网页远程唤醒桌面原生文件夹选择器、拦截敏感路径并上报 CPU/GPU 加速环境", async () => {
+    const legacyDeviceId = await registerReadyWindowsDevice("1", "旧版电脑");
+    await expect(
+      requestDesktopFolderPick(owner("1"), legacyDeviceId),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: {
+        error: {
+          code: "DESKTOP_PICKER_UPDATE_REQUIRED",
+        },
+      },
+    });
+
+    // 升级至 1.5.2+ 的客户端在 poll 中上报 localFolderPicker 与 cpuCores / hwEncoder
+    await pollDesktop(owner("1"), legacyDeviceId, true, {
+      nativeActions: true,
+      windowContinuations: true,
+      localPythonWorker: true,
+      localFolderPicker: true,
+      localPythonEnv: {
+        ready: true,
+        status: "ready",
+        pythonVersion: "3.12.8",
+        ffmpegReady: true,
+        cpuCores: 12,
+        hwEncoder: "h264_nvenc",
+        packages: ["numpy", "opencv-python-headless", "Pillow", "imageio-ffmpeg"],
+        stage: "本机 Python 修图/剪辑环境已就绪",
+      },
+    });
+
+    const stateSnapshot = await desktopState(owner("1"));
+    const devView = stateSnapshot.devices.find((d) => d.id === legacyDeviceId);
+    expect(devView?.localFolderPicker).toBe(true);
+    expect(devView?.localPythonEnv?.cpuCores).toBe(12);
+    expect(devView?.localPythonEnv?.hwEncoder).toBe("h264_nvenc");
+
+    // 1) 正常选择合法本机目录
+    const req1 = await requestDesktopFolderPick(owner("1"), legacyDeviceId);
+    const pending1 = await readDesktopFolderPick(
+      owner("1"),
+      legacyDeviceId,
+      req1.requestId,
+    );
+    expect(pending1.status).toBe("PENDING");
+
+    const polled1 = (await pollDesktop(owner("1"), legacyDeviceId, true, {
+      nativeActions: true,
+      windowContinuations: true,
+      localPythonWorker: true,
+      localFolderPicker: true,
+    })) as Record<string, unknown>;
+    expect(polled1.pickFolderRequestId).toBe(req1.requestId);
+
+    const opening1 = await readDesktopFolderPick(
+      owner("1"),
+      legacyDeviceId,
+      req1.requestId,
+    );
+    expect(opening1.status).toBe("OPENING");
+
+    await completeDesktopFolderPick(owner("1"), legacyDeviceId, {
+      requestId: req1.requestId,
+      canceled: false,
+      path: "D:\\Desktop\\秋冬新品原片\\",
+      error: "",
+    });
+    const done1 = await readDesktopFolderPick(
+      owner("1"),
+      legacyDeviceId,
+      req1.requestId,
+    );
+    expect(done1.status).toBe("DONE");
+    expect(done1.path).toBe("D:\\Desktop\\秋冬新品原片");
+
+    // 2) 选择敏感系统目录被后端二次拦截
+    const req2 = await requestDesktopFolderPick(owner("1"), legacyDeviceId);
+    await completeDesktopFolderPick(owner("1"), legacyDeviceId, {
+      requestId: req2.requestId,
+      canceled: false,
+      path: "C:\\Windows\\System32",
+      error: "",
+    });
+    const failed2 = await readDesktopFolderPick(
+      owner("1"),
+      legacyDeviceId,
+      req2.requestId,
+    );
+    expect(failed2.status).toBe("FAILED");
+    expect(failed2.path).toBe("");
+
+    // 3) 控体积参数 maxFileKb 契约校验
+    const parsedParams = localRetouchParamsSchema.parse({
+      title: "唯品会主图控体积精修",
+      inputDir: "D:\\Desktop\\秋冬新品原片",
+      maxFileKb: 480,
+    });
+    expect(parsedParams.maxFileKb).toBe(480);
   });
 });

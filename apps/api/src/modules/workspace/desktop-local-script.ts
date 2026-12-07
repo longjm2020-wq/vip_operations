@@ -9,12 +9,16 @@ import {
   type Tx,
 } from "../../../../../packages/database/src/index.js";
 import {
+  desktopFolderPickReportSchema,
+  desktopFolderPickStateSchema,
+  isValidLocalWindowsDir,
   localPythonEnvSchema,
   localRetouchParamsSchema,
   localScriptCompleteSchema,
   localScriptPreviewUploadSchema,
   localScriptProgressSchema,
   localVideoEditParamsSchema,
+  type DesktopFolderPickState,
   type DesktopPolledScriptJob,
   type LocalPythonEnvState,
   type LocalScriptJobView,
@@ -31,7 +35,7 @@ function isMissingSchemaError(error: unknown): boolean {
       : "";
   if (code === "42P01" || code === "42703") return true;
   const msg = error instanceof Error ? error.message : String(error || "");
-  return /does not exist|assistant_desktop_script_jobs|local_python_worker|setup_python_requested_at/i.test(
+  return /does not exist|assistant_desktop_script_jobs|local_python_worker|setup_python_requested_at|local_folder_picker|folder_pick_state/i.test(
     msg,
   );
 }
@@ -65,6 +69,7 @@ export type ReadyLocalPythonDevice = {
   id: string;
   name: string;
   localPythonEnv: LocalPythonEnvState;
+  localFolderPicker?: boolean;
 };
 
 /** 查找当前账号在线、已记住授权且具备本机 Python 执行能力的 Windows 桌面设备 */
@@ -132,6 +137,184 @@ export async function requestDesktopPythonSetup(
     );
   }
   return { requested: true };
+}
+
+/** 网页端请求已连接 Windows 桌面端在桌面上置顶弹出原生文件夹选择对话框 */
+export async function requestDesktopFolderPick(
+  c: Context,
+  deviceId: string,
+): Promise<{ requestId: string }> {
+  requireAssistant(c);
+  parse(z.string().uuid(), deviceId);
+  const row = await one(
+    db,
+    `SELECT id, coalesce(local_folder_picker, false) AS local_folder_picker
+     FROM public.assistant_desktop_devices
+     WHERE id = $1::uuid
+       AND user_id = $2::bigint
+       AND platform = 'windows'
+       AND token_hash IS NOT NULL
+       AND revoked_at IS NULL
+       AND expires_at > now()
+       AND last_seen_at > now() - interval '25 seconds'`,
+    deviceId,
+    c.actor.id,
+  );
+  if (!row) {
+    fail(
+      "DEVICE_OFFLINE",
+      "该电脑当前未连接在线的 Windows 桌面助手，请启动小序桌面端后重试",
+      409,
+    );
+  }
+  if (!row.local_folder_picker) {
+    fail(
+      "DESKTOP_PICKER_UPDATE_REQUIRED",
+      "当前桌面端版本较旧，请更新至最新版小序桌面端（1.5.2+）以一键弹出本机文件夹选择器",
+      409,
+    );
+  }
+  const requestId = randomUUID();
+  const nowIso = new Date().toISOString();
+  const nextState: DesktopFolderPickState = {
+    requestId,
+    status: "PENDING",
+    path: "",
+    error: "",
+    requestedAt: nowIso,
+    updatedAt: nowIso,
+  };
+  await one(
+    db,
+    `UPDATE public.assistant_desktop_devices
+     SET folder_pick_state = $3::jsonb
+     WHERE id = $1::uuid AND user_id = $2::bigint
+     RETURNING id`,
+    deviceId,
+    c.actor.id,
+    JSON.stringify(nextState),
+  );
+  return { requestId };
+}
+
+/** 网页端轮询查询某次本机文件夹选择结果 */
+export async function readDesktopFolderPick(
+  c: Context,
+  deviceId: string,
+  requestId: string,
+): Promise<DesktopFolderPickState> {
+  requireAssistant(c);
+  parse(z.string().uuid(), deviceId);
+  parse(z.string().uuid(), requestId);
+  const row = await one(
+    db,
+    `SELECT folder_pick_state
+     FROM public.assistant_desktop_devices
+     WHERE id = $1::uuid
+       AND user_id = $2::bigint
+       AND token_hash IS NOT NULL
+       AND revoked_at IS NULL
+       AND expires_at > now()`,
+    deviceId,
+    c.actor.id,
+  );
+  if (!row) fail("NOT_FOUND", "电脑连接不存在或已失效", 404);
+  const parsed = desktopFolderPickStateSchema.safeParse(row.folder_pick_state);
+  if (!parsed.success || parsed.data.requestId !== requestId) {
+    fail("NOT_FOUND", "文件夹选择请求不存在或已被新请求覆盖", 404);
+  }
+  const state = parsed.data;
+  if (
+    (state.status === "PENDING" || state.status === "OPENING") &&
+    state.requestedAt &&
+    Date.now() - new Date(state.requestedAt).getTime() > 120_000
+  ) {
+    return {
+      ...state,
+      status: "FAILED",
+      error: "本机选择文件夹已超时，请确认桌面弹窗未被遮挡后重试",
+    };
+  }
+  return state;
+}
+
+/** 桌面客户端回传用户在 Windows 原生对话框中选择的本机文件夹路径 */
+export async function completeDesktopFolderPick(
+  c: Context,
+  deviceId: string,
+  input: unknown,
+): Promise<{ ok: boolean }> {
+  parse(z.string().uuid(), deviceId);
+  const body = parse(desktopFolderPickReportSchema, input);
+  const row = await one(
+    db,
+    `SELECT folder_pick_state
+     FROM public.assistant_desktop_devices
+     WHERE id = $1::uuid
+       AND user_id = $2::bigint
+       AND token_hash IS NOT NULL
+       AND revoked_at IS NULL
+       AND expires_at > now()`,
+    deviceId,
+    c.actor.id,
+  );
+  if (!row) fail("NOT_FOUND", "电脑连接不存在或已失效", 404);
+  const parsed = desktopFolderPickStateSchema.safeParse(row.folder_pick_state);
+  if (!parsed.success || parsed.data.requestId !== body.requestId) {
+    return { ok: false };
+  }
+
+  const nowIso = new Date().toISOString();
+  let nextState: DesktopFolderPickState;
+  if (body.canceled) {
+    nextState = {
+      ...parsed.data,
+      status: "CANCELED",
+      path: "",
+      error: "",
+      updatedAt: nowIso,
+    };
+  } else if (body.error) {
+    nextState = {
+      ...parsed.data,
+      status: "FAILED",
+      path: "",
+      error: body.error,
+      updatedAt: nowIso,
+    };
+  } else {
+    const cleaned = body.path.trim().replace(/^["']|["']$/g, "").replace(/\\+$/, "");
+    if (!isValidLocalWindowsDir(cleaned)) {
+      nextState = {
+        ...parsed.data,
+        status: "FAILED",
+        path: "",
+        error:
+          "请选择本机固定或移动磁盘内的普通文件夹（不支持系统敏感目录、磁盘根目录或网络共享盘）",
+        updatedAt: nowIso,
+      };
+    } else {
+      nextState = {
+        ...parsed.data,
+        status: "DONE",
+        path: cleaned,
+        error: "",
+        updatedAt: nowIso,
+      };
+    }
+  }
+
+  await one(
+    db,
+    `UPDATE public.assistant_desktop_devices
+     SET folder_pick_state = $3::jsonb
+     WHERE id = $1::uuid AND user_id = $2::bigint
+     RETURNING id`,
+    deviceId,
+    c.actor.id,
+    JSON.stringify(nextState),
+  );
+  return { ok: true };
 }
 
 /** 将一条受控本机 Python 脚本任务（修图或剪辑）入队到用户在线的 Windows 桌面助手 */
@@ -223,9 +406,10 @@ export async function pollLocalScriptForDevice(
   tx: Tx,
   userId: string,
   deviceId: string,
-  options: { localPythonEnv?: LocalPythonEnvState },
+  options: { localPythonEnv?: LocalPythonEnvState; localFolderPicker?: boolean },
 ): Promise<{
   setupPythonRequested?: true;
+  pickFolderRequestId?: string;
   scriptJob: DesktopPolledScriptJob | null;
 }> {
   try {
@@ -236,6 +420,7 @@ export async function pollLocalScriptForDevice(
       tx,
       `WITH current_dev AS (
          SELECT authorization_id,
+           folder_pick_state,
            (setup_python_requested_at IS NOT NULL AND setup_python_requested_at > now() - interval '2 minutes') AS setup_requested
          FROM public.assistant_desktop_devices
          WHERE id = $1::uuid AND user_id = $2::bigint
@@ -243,17 +428,50 @@ export async function pollLocalScriptForDevice(
        UPDATE public.assistant_desktop_devices d
        SET local_python_worker = true,
            local_python_env = COALESCE($3::jsonb, d.local_python_env),
+           local_folder_picker = COALESCE($4::boolean, d.local_folder_picker),
            setup_python_requested_at = NULL
        FROM current_dev c
        WHERE d.id = $1::uuid AND d.user_id = $2::bigint
-       RETURNING c.authorization_id, c.setup_requested`,
+       RETURNING c.authorization_id, c.setup_requested, c.folder_pick_state`,
       deviceId,
       userId,
       envJson,
+      options.localFolderPicker === true ? true : null,
     );
 
     if (!deviceState) {
       return { scriptJob: null };
+    }
+
+    let pickFlag: { pickFolderRequestId?: string } = {};
+    if (options.localFolderPicker) {
+      const parsedPick = desktopFolderPickStateSchema.safeParse(
+        deviceState.folder_pick_state,
+      );
+      if (
+        parsedPick.success &&
+        parsedPick.data.status === "PENDING" &&
+        parsedPick.data.requestId &&
+        (!parsedPick.data.requestedAt ||
+          Date.now() - new Date(parsedPick.data.requestedAt).getTime() < 90_000)
+      ) {
+        const openingState: DesktopFolderPickState = {
+          ...parsedPick.data,
+          status: "OPENING",
+          updatedAt: new Date().toISOString(),
+        };
+        await one(
+          tx,
+          `UPDATE public.assistant_desktop_devices
+           SET folder_pick_state = $3::jsonb
+           WHERE id = $1::uuid AND user_id = $2::bigint
+           RETURNING id`,
+          deviceId,
+          userId,
+          JSON.stringify(openingState),
+        );
+        pickFlag = { pickFolderRequestId: parsedPick.data.requestId };
+      }
     }
 
     // 超时未更新的僵尸运行态自动失败，避免永久阻塞队列
@@ -272,9 +490,10 @@ export async function pollLocalScriptForDevice(
       userId,
     );
 
-    const setupFlag = deviceState.setup_requested
-      ? ({ setupPythonRequested: true } as const)
-      : {};
+    const setupFlag = {
+      ...(deviceState.setup_requested ? ({ setupPythonRequested: true } as const) : {}),
+      ...pickFlag,
+    };
 
     if (!deviceState.authorization_id) {
       return { ...setupFlag, scriptJob: null };

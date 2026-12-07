@@ -275,7 +275,7 @@ export function AssistantDesktopPanel({
               }
             >
               {d.localPythonEnv?.ready
-                ? `Python 修图/剪辑已就绪${d.localPythonEnv.pythonVersion ? ` (${d.localPythonEnv.pythonVersion})` : ""}`
+                ? `Python 修图/剪辑已就绪${d.localPythonEnv.pythonVersion ? ` (${d.localPythonEnv.pythonVersion})` : ""}${d.localPythonEnv.cpuCores ? ` · ${Math.min(8, d.localPythonEnv.cpuCores)}核并行` : ""}${d.localPythonEnv.hwEncoder && d.localPythonEnv.hwEncoder !== "libx264" ? ` · ${d.localPythonEnv.hwEncoder.toUpperCase()}` : ""}`
                 : d.localPythonEnv?.status === "installing"
                   ? "正在自动配置 Python 环境…"
                   : d.localPythonEnv?.status === "error"

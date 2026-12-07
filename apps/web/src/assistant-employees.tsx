@@ -37,6 +37,7 @@ import {
   SendOutlined,
   SettingOutlined,
   TeamOutlined,
+  ThunderboltOutlined,
   UserOutlined,
   VideoCameraOutlined,
 } from "@ant-design/icons";
@@ -53,6 +54,12 @@ import {
   type KnowledgeDirectory,
 } from "../../../packages/contracts/src/assistant-knowledge";
 import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop";
+import {
+  canPickLocalFolder,
+  formatLocalAccelSummary,
+  injectPickedLocalFolder,
+  pickDesktopLocalFolder,
+} from "./desktop-client";
 import {
   AgentComposer,
   AgentFileLink,
@@ -1185,12 +1192,12 @@ export function AssistantEmployeesPanel({
   const { uploading } = attachmentUploads;
   const composerInput = useRef<React.ComponentRef<typeof Input.TextArea>>(null);
   const folderUploadTrigger = useRef<HTMLButtonElement | null>(null);
+  const [pickingLocalFolder, setPickingLocalFolder] = useState(false);
   const mentionsLocalPath =
-    draft.attachments.attachments.length === 0 &&
     /(?:[A-Za-z]:\\[^\n"']+|\/Users\/[^\n"']+)/u.test(draft.goal);
   const desktopStatusQuery = useQuery({
     queryKey: ["employee-desktop-python", user.id],
-    enabled: mentionsLocalPath,
+    enabled: Boolean(selected || mentionsLocalPath),
     queryFn: async () => {
       try {
         return (await api("/my-workspace/assistant/desktop"))
@@ -1199,7 +1206,7 @@ export function AssistantEmployeesPanel({
         return undefined;
       }
     },
-    staleTime: 10000,
+    staleTime: 12000,
   });
   const readyLocalPythonDevice = desktopStatusQuery.data?.devices.find(
     (d) =>
@@ -1208,6 +1215,62 @@ export function AssistantEmployeesPanel({
       d.crossWindowAuthorized &&
       d.localPythonWorker,
   );
+  const handlePickLocalFolder = async () => {
+    if (pickingLocalFolder || sending || uploading) return;
+    setPickingLocalFolder(true);
+    const loadingKey = "employee-pick-local-folder";
+    try {
+      let targetDeviceId: string | undefined;
+      if (!canPickLocalFolder()) {
+        const latest =
+          desktopStatusQuery.data ?? (await desktopStatusQuery.refetch()).data;
+        const onlineWin = latest?.devices.find(
+          (d) => d.platform === "windows" && d.online,
+        );
+        if (!onlineWin) {
+          message.info(
+            "请先打开并连接最新版「小序桌面端」（可在助理设置下载 xuti-desktop.zip），即可零上传直接选择本机文件夹极速修图/剪辑",
+          );
+          return;
+        }
+        if (!onlineWin.localFolderPicker) {
+          message.warning(
+            "当前连接的小序桌面端版本较旧，请更新至 1.5.2+ 最新版即可一键弹窗选文件夹（也可直接在输入框粘贴如 D:\\Desktop\\素材 路径）",
+          );
+          return;
+        }
+        targetDeviceId = onlineWin.id;
+        message.open({
+          key: loadingKey,
+          type: "loading",
+          content: "已在本机桌面弹出文件夹选择窗口，请在桌面弹窗中选择素材目录…",
+          duration: 0,
+        });
+      }
+      const picked = await pickDesktopLocalFolder({
+        apiCall: (path, method = "GET") => api(path, method),
+        deviceId: targetDeviceId,
+      });
+      message.destroy(loadingKey);
+      if (picked.canceled || !picked.path) return;
+      const nextGoal = injectPickedLocalFolder(draft.goal, picked.path, (dir) =>
+        employee?.kind === "image"
+          ? `按知识库修图规范批量精修本机文件夹 ${dir}，高清成品保留在本机并回传预览验收`
+          : employee?.kind === "video"
+            ? `按知识库剪辑规范批量剪辑本机文件夹 ${dir}，高清成片保留在本机并回传关键帧验收`
+            : `处理本机素材文件夹 ${dir}：`,
+      );
+      updateDraft({ goal: nextGoal });
+      composerInput.current?.focus();
+    } catch (err) {
+      message.destroy(loadingKey);
+      message.error(
+        err instanceof Error ? err.message : "未能打开本机文件夹选择器",
+      );
+    } finally {
+      setPickingLocalFolder(false);
+    }
+  };
   const canSend = replyTo
     ? !!draft.goal.trim() || draft.attachments.attachments.length > 0
     : draft.goal.trim().length >= 2 &&
@@ -1911,15 +1974,15 @@ export function AssistantEmployeesPanel({
                       style={{ marginTop: 8 }}
                       title={
                         readyLocalPythonDevice
-                          ? `已连接本机桌面助手（${readyLocalPythonDevice.name}），支持直接在本机运行 Python 修图 / 剪辑脚本`
+                          ? `已连接本机桌面助手（${readyLocalPythonDevice.name} · ${formatLocalAccelSummary(readyLocalPythonDevice.localPythonEnv)}）`
                           : "云端 AI 员工默认无法直接读取本机磁盘路径"
                       }
                       description={
                         readyLocalPythonDevice
                           ? readyLocalPythonDevice.localPythonEnv?.ready
-                            ? "发送后将直接读取你本机文件夹中的原片或视频执行处理，高清成品保留在本机目录，并自动回传压缩预览图到网页端展示（也可用右侧「选择文件夹上传」走云端）。"
-                            : "检测到你的本机 Python 修图/剪辑环境尚未初始化，首次下发任务时桌面端会自动配置独立 Python / OpenCV / FFmpeg 环境并完成执行，高清成品保留在本机，仅上传压缩预览图。"
-                          : "请打开并连接最新版「小序桌面端」直跑本机 Python 原片处理；或直接点击右侧「选择文件夹上传」上传原图走云端处理（每批最多 6 张）。"
+                            ? "零上传极速模式已就绪：发送后将按公司知识库规范直接在本机多核/显卡加速处理原片或视频，高清成品留在本机，仅自动回传压缩预览图供质检与展示。"
+                            : "检测到你的本机 Python 修图/剪辑环境尚未初始化，首次下发任务时桌面端会自动配置独立 Python / OpenCV / FFmpeg 环境并开启多核/显卡加速处理，高清成品保留在本机。"
+                          : "请打开并连接最新版「小序桌面端」（并开启跨窗口操作授权）直跑本机极速原片处理；或点击右侧「选择文件夹上传」走云端处理（每批最多 6 张）。"
                       }
                       action={
                         <Button
@@ -1939,6 +2002,19 @@ export function AssistantEmployeesPanel({
                     disabled={sending}
                     uploads={attachmentUploads}
                     folderTriggerRef={folderUploadTrigger}
+                    extraLeading={
+                      <Tooltip title="直接选择本机原片/视频文件夹（零上传极速运行本机多核/显卡加速脚本，高清成品留在本机）">
+                        <Button
+                          size="small"
+                          icon={<ThunderboltOutlined />}
+                          loading={pickingLocalFolder}
+                          disabled={sending || uploading}
+                          onClick={() => void handlePickLocalFolder()}
+                        >
+                          选择本机文件夹
+                        </Button>
+                      </Tooltip>
+                    }
                     actions={
                       <Button
                         type="primary"

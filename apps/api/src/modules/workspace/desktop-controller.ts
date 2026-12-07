@@ -6,8 +6,11 @@ import { fail, parse } from "../../core.js";
 import { downloadFolderAttachment } from "./desktop-attachment.js";
 import { localPythonEnvSchema } from "../../../../../packages/contracts/src/desktop-local-script.js";
 import {
+  completeDesktopFolderPick,
   completeLocalScriptJob,
+  readDesktopFolderPick,
   reportLocalScriptProgress,
+  requestDesktopFolderPick,
   requestDesktopPythonSetup,
   uploadLocalScriptPreview,
 } from "./desktop-local-script.js";
@@ -76,6 +79,20 @@ export class AssistantDesktopController {
   ) {
     return requestDesktopPythonSetup(context(r), id);
   }
+  @Post("devices/:id/pick-folder") async requestPickFolder(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+  ) {
+    return requestDesktopFolderPick(context(r), id);
+  }
+  @Get("devices/:id/pick-folder/:requestId") async getPickedFolder(
+    @Req() r: AuthRequest,
+    @Param("id") id: string,
+    @Param("requestId") requestId: string,
+  ) {
+    resNoStore(r);
+    return readDesktopFolderPick(context(r), id, requestId);
+  }
   @Post("tasks/:id/control") async control(
     @Req() r: AuthRequest,
     @Param("id") id: string,
@@ -123,6 +140,7 @@ export class AssistantDesktopController {
             desktopFolderCopy: z.literal(true).optional(),
             localPythonWorker: z.literal(true).optional(),
             localPythonEnv: localPythonEnvSchema.optional(),
+            localFolderPicker: z.literal(true).optional(),
             retainedTaskId: z.string().uuid().nullable().optional(),
           })
           .strict(),
@@ -147,6 +165,7 @@ export class AssistantDesktopController {
           desktopFolderCopy: b.desktopFolderCopy,
           localPythonWorker: b.localPythonWorker,
           localPythonEnv: b.localPythonEnv,
+          localFolderPicker: b.localFolderPicker,
           platform: b.platform,
           retainedTaskId: b.retainedTaskId,
         });
@@ -251,4 +270,15 @@ export class AssistantDesktopController {
     const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
     return completeLocalScriptJob(d.c, d.deviceId, id, input);
   }
+  @Public() @Post("client/pick-folder") async clientPickFolder(
+    @Req() r: AuthRequest,
+    @Body() input: unknown,
+  ) {
+    const d = await desktopIdentity(r.get("Authorization"), r.get("Origin"));
+    return completeDesktopFolderPick(d.c, d.deviceId, input);
+  }
+}
+
+function resNoStore(r: AuthRequest) {
+  r.res?.setHeader("Cache-Control", "private, no-store");
 }

@@ -81,6 +81,8 @@ export const localPythonEnvSchema = z
     pythonVersion: z.string().trim().max(40).optional(),
     packages: z.array(z.string().trim().max(40)).max(12).optional(),
     ffmpegReady: z.boolean().optional(),
+    hwEncoder: z.string().trim().max(40).optional(),
+    cpuCores: z.number().int().min(1).max(256).optional(),
     stage: z.string().trim().max(240).optional(),
     error: z.string().trim().max(400).optional(),
     updatedAt: z.string().trim().max(64).optional(),
@@ -117,6 +119,7 @@ export const localRetouchParamsSchema = z
     backgroundMode: z
       .enum(["keep", "clean_light", "pure_white"])
       .default("keep"),
+    maxFileKb: z.number().int().min(0).max(20480).default(0),
     maxPreviewCount: z.number().int().min(1).max(12).default(8),
     note: z.string().trim().max(500).default(""),
   })
@@ -231,3 +234,38 @@ export type DesktopPolledScriptJob = {
   title: string;
   params: Record<string, unknown>;
 };
+
+export const desktopFolderPickStatuses = [
+  "IDLE",
+  "PENDING",
+  "OPENING",
+  "DONE",
+  "CANCELED",
+  "FAILED",
+] as const;
+export type DesktopFolderPickStatus =
+  (typeof desktopFolderPickStatuses)[number];
+
+export const desktopFolderPickStateSchema = z
+  .object({
+    requestId: z.string().uuid().optional(),
+    status: z.enum(desktopFolderPickStatuses).default("IDLE"),
+    path: z.string().trim().max(260).default(""),
+    error: z.string().trim().max(300).default(""),
+    requestedAt: z.string().trim().max(64).optional(),
+    updatedAt: z.string().trim().max(64).optional(),
+  })
+  .strict();
+
+export type DesktopFolderPickState = z.infer<
+  typeof desktopFolderPickStateSchema
+>;
+
+export const desktopFolderPickReportSchema = z
+  .object({
+    requestId: z.string().uuid(),
+    canceled: z.boolean().default(false),
+    path: z.string().trim().max(260).default(""),
+    error: z.string().trim().max(300).default(""),
+  })
+  .strict();

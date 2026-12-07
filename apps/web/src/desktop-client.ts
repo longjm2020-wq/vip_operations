@@ -35,6 +35,7 @@ declare global {
       embeddedBrowser?: true;
       nativeUpdates?: true;
       localMediaIndex?: true;
+      localFolderPicker?: true;
     }>;
     chrome?: { webview?: WebViewBridge };
   }
@@ -54,6 +55,10 @@ export function canOpenLocalBrowser() {
 
 export function canEmbedLocalBrowser() {
   return isDesktopClient() && window.xutiDesktop?.embeddedBrowser === true;
+}
+
+export function canPickLocalFolder() {
+  return isDesktopClient() && window.xutiDesktop?.localFolderPicker === true;
 }
 
 export function openLocalBrowser(url?: string) {
@@ -529,4 +534,125 @@ export function prepareLocalMediaExcerpt(
     maxBytes,
     signal,
   );
+}
+
+export type PickedLocalFolderResult = {
+  canceled: boolean;
+  path: string;
+};
+
+/** 在小序桌面端 WebView2 窗口内直调原生文件夹选择器（零网络延迟）。 */
+export function pickLocalFolderViaBridge(
+  signal?: AbortSignal,
+): Promise<PickedLocalFolderResult> {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canPickLocalFolder() || !bridge) {
+    return Promise.reject(
+      new Error("请更新至最新版小序桌面端（1.5.2+）以一键选择本机文件夹"),
+    );
+  }
+  return requestDesktopBridge<PickedLocalFolderResult>(
+    bridge,
+    { action: "pick-local-folder" },
+    {
+      timeout: 120000,
+      timeoutMessage: "选择本机文件夹超时，请重试",
+      failureMessage: "未能打开本机文件夹选择器",
+      valid: (val): val is PickedLocalFolderResult =>
+        typeof val === "object" &&
+        val !== null &&
+        typeof (val as PickedLocalFolderResult).canceled === "boolean" &&
+        typeof (val as PickedLocalFolderResult).path === "string",
+    },
+    signal,
+  );
+}
+
+/** 双通道选择本机文件夹：桌面端窗口内走原生桥接，外部浏览器走已连接在线桌面端远程置顶弹窗。 */
+export async function pickDesktopLocalFolder(options: {
+  apiCall: (
+    path: string,
+    method?: "GET" | "POST",
+  ) => Promise<{ data: unknown }>;
+  deviceId?: string;
+  signal?: AbortSignal;
+}): Promise<PickedLocalFolderResult> {
+  if (canPickLocalFolder()) {
+    return pickLocalFolderViaBridge(options.signal);
+  }
+  if (!options.deviceId) {
+    throw new Error("未检测到在线的小序 Windows 桌面端");
+  }
+  const startResp = await options.apiCall(
+    `/my-workspace/assistant/desktop/devices/${options.deviceId}/pick-folder`,
+    "POST",
+  );
+  const requestId = (startResp.data as { requestId?: string } | undefined)
+    ?.requestId;
+  if (!requestId) {
+    throw new Error("发起本机文件夹选择请求失败");
+  }
+
+  const deadline = Date.now() + 120_000;
+  while (Date.now() < deadline) {
+    if (options.signal?.aborted) {
+      throw new Error("已取消选择文件夹");
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 700));
+    const pollResp = await options.apiCall(
+      `/my-workspace/assistant/desktop/devices/${options.deviceId}/pick-folder/${requestId}`,
+      "GET",
+    );
+    const state = pollResp.data as
+      | { status?: string; path?: string; error?: string }
+      | undefined;
+    if (!state?.status || state.status === "PENDING" || state.status === "OPENING") {
+      continue;
+    }
+    if (state.status === "CANCELED") {
+      return { canceled: true, path: "" };
+    }
+    if (state.status === "DONE" && state.path) {
+      return { canceled: false, path: state.path };
+    }
+    throw new Error(state.error || "选择本机文件夹未完成");
+  }
+  throw new Error("等待桌面窗口选择文件夹超时，请确认桌面弹窗未被遮挡");
+}
+
+/** 将选中的本机文件夹绝对路径无损写入或替换进派单描述框，保留用户已有任务要求。 */
+export function injectPickedLocalFolder(
+  currentText: string,
+  folderPath: string,
+  emptyTemplate?: (dir: string) => string,
+): string {
+  const cleanedPath = folderPath.trim();
+  if (!cleanedPath) return currentText;
+  const trimmed = currentText.trim();
+  if (!trimmed) {
+    return emptyTemplate ? emptyTemplate(cleanedPath) : `${cleanedPath} `;
+  }
+  const existingWinPathRe = /[A-Za-z]:\\[^\n"'，。；,;）)]+/u;
+  if (existingWinPathRe.test(currentText)) {
+    return currentText.replace(existingWinPathRe, cleanedPath);
+  }
+  return `${trimmed}\n本机素材文件夹：${cleanedPath}`;
+}
+
+/** 格式化本机多核 CPU 与显卡硬件编码加速标签。 */
+export function formatLocalAccelSummary(env?: {
+  cpuCores?: number;
+  hwEncoder?: string;
+}): string {
+  if (!env) return "本机多核/GPU 加速";
+  const parts: string[] = [];
+  if (typeof env.cpuCores === "number" && env.cpuCores > 1) {
+    parts.push(`${Math.min(8, env.cpuCores)} 核并行修图`);
+  }
+  const enc = (env.hwEncoder || "").toLowerCase();
+  if (enc === "h264_nvenc") parts.push("NVIDIA NVENC 显卡加速剪辑");
+  else if (enc === "h264_qsv") parts.push("Intel QSV 硬件加速剪辑");
+  else if (enc === "h264_amf") parts.push("AMD AMF 显卡加速剪辑");
+  return parts.length ? parts.join(" · ") : "本机多核并行与硬件加速";
 }

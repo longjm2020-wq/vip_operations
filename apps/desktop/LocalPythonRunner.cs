@@ -7,11 +7,14 @@ using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Drawing;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using System.Windows.Forms;
 
 namespace XutiDesktop {
 static class LocalPythonRunner {
@@ -101,8 +104,11 @@ static class LocalPythonRunner {
 
     public static Dictionary<string, object> CurrentEnvSnapshot() {
         lock (EnvLock) {
+            int cores = Math.Max(1, Environment.ProcessorCount);
             if (cachedEnvState != null) {
-                return new Dictionary<string, object>(cachedEnvState);
+                var copy = new Dictionary<string, object>(cachedEnvState);
+                copy["cpuCores"] = cores;
+                return copy;
             }
             try {
                 if (File.Exists(EnvStateFile)) {
@@ -112,6 +118,7 @@ static class LocalPythonRunner {
                         bool isReady = parsed.ContainsKey("ready") && object.Equals(parsed["ready"], true);
                         string py = FindExistingIsolatedPython();
                         if (isReady && !string.IsNullOrEmpty(py)) {
+                            parsed["cpuCores"] = cores;
                             cachedEnvState = parsed;
                             return new Dictionary<string, object>(cachedEnvState);
                         }
@@ -125,27 +132,33 @@ static class LocalPythonRunner {
                 return new Dictionary<string, object> {
                     { "ready", false },
                     { "status", "uninitialized" },
+                    { "cpuCores", cores },
                     { "stage", "检测到局部运行时，首次任务将自动校验组件" }
                 };
             }
             return new Dictionary<string, object> {
                 { "ready", false },
                 { "status", "uninitialized" },
+                { "cpuCores", cores },
                 { "stage", "换新电脑或首次执行时会自动配置独立 Python 修图/剪辑环境" }
             };
         }
     }
 
-    static void UpdateEnvSnapshot(bool ready, string status, string stage, string pythonVersion, bool ffmpegReady, string error) {
+    static void UpdateEnvSnapshot(bool ready, string status, string stage, string pythonVersion, bool ffmpegReady, string error, string hwEncoder = null) {
         var next = new Dictionary<string, object> {
             { "ready", ready },
             { "status", status },
             { "stage", string.IsNullOrEmpty(stage) ? "" : (stage.Length > 220 ? stage.Substring(0, 220) : stage) },
             { "ffmpegReady", ffmpegReady },
+            { "cpuCores", Math.Max(1, Environment.ProcessorCount) },
             { "updatedAt", DateTime.UtcNow.ToString("o") }
         };
         if (!string.IsNullOrEmpty(pythonVersion)) {
             next["pythonVersion"] = pythonVersion;
+        }
+        if (!string.IsNullOrEmpty(hwEncoder)) {
+            next["hwEncoder"] = hwEncoder;
         }
         if (ready) {
             next["packages"] = new[] { "numpy", "opencv-python-headless", "Pillow", "imageio-ffmpeg" };
@@ -183,18 +196,36 @@ static class LocalPythonRunner {
         return null;
     }
 
-    static string ProbePythonPackages(string pythonExe, out string versionOut) {
+    static string ProbePythonPackages(string pythonExe, out string versionOut, out string hwEncoderOut) {
         versionOut = "";
+        hwEncoderOut = "libx264";
         if (string.IsNullOrEmpty(pythonExe) || !File.Exists(pythonExe)) return "未找到 Python 可执行文件";
         try {
-            string code = "import sys, numpy, cv2, PIL, imageio_ffmpeg; exe=imageio_ffmpeg.get_ffmpeg_exe(); import os; assert os.path.isfile(exe); print('OK|' + sys.version.split()[0])";
+            string code =
+                "import sys, os, subprocess, numpy, cv2, PIL, imageio_ffmpeg; " +
+                "exe=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(exe); " +
+                "enc='libx264'; " +
+                "listed=subprocess.run([exe,'-hide_banner','-encoders'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,errors='ignore').stdout or ''; " +
+                "cands=[('h264_nvenc',['-c:v','h264_nvenc','-preset','fast','-qp','21']),('h264_qsv',['-c:v','h264_qsv','-preset','veryfast','-global_quality','21']),('h264_amf',['-c:v','h264_amf','-quality','balanced','-rc','cqp','-qp_i','21','-qp_p','21'])]; " +
+                "for n,a in cands:\n" +
+                "  if n in listed:\n" +
+                "    try:\n" +
+                "      r=subprocess.run([exe,'-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=black:s=256x256:r=30:d=0.1','-frames:v','1','-pix_fmt','yuv420p']+a+['-f','null','-'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=3)\n" +
+                "      if r.returncode==0: enc=n; break\n" +
+                "    except Exception: pass\n" +
+                "print('OK|' + sys.version.split()[0] + '|' + enc)";
             var res = RunProcessSync(pythonExe, new[] { "-c", code }, null, 30000);
             if (res.ExitCode != 0) {
                 return string.IsNullOrWhiteSpace(res.Stderr) ? "依赖检查失败" : res.Stderr.Trim();
             }
             string stdout = (res.Stdout ?? "").Trim();
-            if (!stdout.StartsWith("OK|")) return "环境响应异常";
-            versionOut = stdout.Substring(3).Trim();
+            string lastLine = stdout.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? "";
+            if (!lastLine.StartsWith("OK|")) return "环境响应异常";
+            string[] parts = lastLine.Split('|');
+            versionOut = parts.Length > 1 ? parts[1].Trim() : "";
+            if (parts.Length > 2 && !string.IsNullOrEmpty(parts[2].Trim())) {
+                hwEncoderOut = parts[2].Trim();
+            }
             return null;
         } catch (Exception ex) {
             return ex.Message;
@@ -321,8 +352,9 @@ static class LocalPythonRunner {
             }
             string readyPy = FindExistingIsolatedPython();
             string verReady;
-            if (!string.IsNullOrEmpty(readyPy) && ProbePythonPackages(readyPy, out verReady) == null) {
-                UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", verReady, true, null);
+            string encReady;
+            if (!string.IsNullOrEmpty(readyPy) && ProbePythonPackages(readyPy, out verReady, out encReady) == null) {
+                UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", verReady, true, null, encReady);
                 return readyPy;
             }
             throw new InvalidOperationException("正在配置本机 Python 环境，请稍后再试。");
@@ -332,8 +364,9 @@ static class LocalPythonRunner {
             Directory.CreateDirectory(RuntimeRoot);
             string existing = FindExistingIsolatedPython();
             string ver;
-            if (!string.IsNullOrEmpty(existing) && ProbePythonPackages(existing, out ver) == null) {
-                UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", ver, true, null);
+            string encExisting;
+            if (!string.IsNullOrEmpty(existing) && ProbePythonPackages(existing, out ver, out encExisting) == null) {
+                UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", ver, true, null, encExisting);
                 if (onProgress != null) onProgress(100, "本机 Python 环境校验通过");
                 return existing;
             }
@@ -405,13 +438,14 @@ static class LocalPythonRunner {
 
             await InstallPackagesWithMirrorsAsync(targetPy, report, ct);
 
-            report(92, "正在核验 OpenCV / Pillow / FFmpeg 模块可用性...");
-            string probeErr = ProbePythonPackages(targetPy, out ver);
+            report(92, "正在核验 OpenCV / Pillow / FFmpeg 模块与硬件编码器...");
+            string hwEnc;
+            string probeErr = ProbePythonPackages(targetPy, out ver, out hwEnc);
             if (probeErr != null) {
                 throw new InvalidOperationException("环境安装后校验未通过：" + probeErr);
             }
 
-            UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", ver, true, null);
+            UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", ver, true, null, hwEnc);
             if (onProgress != null) onProgress(100, "本机 Python 修图/剪辑环境已就绪");
             return targetPy;
         } catch (Exception ex) {
@@ -687,6 +721,133 @@ static class LocalPythonRunner {
             throw new Exception("Missing packaged Python runner scripts");
         }
         return 0;
+    }
+
+    [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
+    class VistaFileOpenDialogCom {}
+
+    [ComImport, Guid("d57c7288-d4ad-4768-be02-9d969532d960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IFileOpenDialogCom {
+        [PreserveSig] int Show([In] IntPtr parent);
+        void SetFileTypes(uint cFileTypes, [In] IntPtr rgFilterSpec);
+        void SetFileTypeIndex(uint iFileType);
+        void GetFileTypeIndex(out uint piFileType);
+        void Advise([In, MarshalAs(UnmanagedType.Interface)] object pfde, out uint pdwCookie);
+        void Unadvise(uint dwCookie);
+        void SetOptions(uint fos);
+        void GetOptions(out uint pfos);
+        void SetDefaultFolder([In, MarshalAs(UnmanagedType.Interface)] IShellItemCom psi);
+        void SetFolder([In, MarshalAs(UnmanagedType.Interface)] IShellItemCom psi);
+        void GetFolder([MarshalAs(UnmanagedType.Interface)] out IShellItemCom ppsi);
+        void GetCurrentSelection([MarshalAs(UnmanagedType.Interface)] out IShellItemCom ppsi);
+        void SetFileName([In, MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+        void SetTitle([In, MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+        void SetOkButtonLabel([In, MarshalAs(UnmanagedType.LPWStr)] string pszText);
+        void SetFileNameLabel([In, MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+        void GetResult([MarshalAs(UnmanagedType.Interface)] out IShellItemCom ppsi);
+        void AddPlace([In, MarshalAs(UnmanagedType.Interface)] IShellItemCom psi, int fdap);
+        void SetDefaultExtension([In, MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
+        void Close([MarshalAs(UnmanagedType.Error)] int hr);
+        void SetClientGuid([In] ref Guid guid);
+        void ClearClientData();
+        void SetFilter([MarshalAs(UnmanagedType.Interface)] IntPtr pFilter);
+        void GetResults([MarshalAs(UnmanagedType.Interface)] out IntPtr ppenum);
+        void GetSelectedItems([MarshalAs(UnmanagedType.Interface)] out IntPtr ppsai);
+    }
+
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItemCom {
+        void BindToHandler(IntPtr pbc, [In] ref Guid bhid, [In] ref Guid riid, out IntPtr ppv);
+        void GetParent([MarshalAs(UnmanagedType.Interface)] out IShellItemCom ppsi);
+        void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
+        void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        void Compare([In, MarshalAs(UnmanagedType.Interface)] IShellItemCom psi, uint hint, out int piOrder);
+    }
+
+    public static bool PickLocalFolderDialog(IWin32Window owner, string title, out string selectedPath) {
+        selectedPath = "";
+        Form topOwner = null;
+        IWin32Window effectiveOwner = owner;
+        try {
+            if (effectiveOwner == null) {
+                var screen = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.WorkingArea : new Rectangle(100, 100, 800, 600);
+                topOwner = new Form {
+                    TopMost = true,
+                    ShowInTaskbar = false,
+                    FormBorderStyle = FormBorderStyle.FixedToolWindow,
+                    StartPosition = FormStartPosition.Manual,
+                    Opacity = 0.01,
+                    Size = new Size(1, 1),
+                    Location = new Point(screen.Left + screen.Width / 2, screen.Top + screen.Height / 2)
+                };
+                topOwner.Show();
+                topOwner.Activate();
+                effectiveOwner = topOwner;
+            }
+
+            string rawPicked = null;
+            bool handledByModern = false;
+            IFileOpenDialogCom dialog = null;
+            try {
+                dialog = (IFileOpenDialogCom)(new VistaFileOpenDialogCom());
+                uint options;
+                dialog.GetOptions(out options);
+                // FOS_PICKFOLDERS(0x20) | FOS_FORCEFILESYSTEM(0x40) | FOS_PATHMUSTEXIST(0x800) | FOS_DONTADDTORECENT(0x2000000)
+                dialog.SetOptions(options | 0x20u | 0x40u | 0x800u | 0x2000000u);
+                if (!string.IsNullOrEmpty(title)) {
+                    dialog.SetTitle(title);
+                }
+                dialog.SetOkButtonLabel("选择此素材文件夹");
+                int hr = dialog.Show(effectiveOwner != null ? effectiveOwner.Handle : IntPtr.Zero);
+                const int ERROR_CANCELLED = unchecked((int)0x800704C7);
+                if (hr == ERROR_CANCELLED) {
+                    return false;
+                }
+                if (hr == 0) {
+                    IShellItemCom item;
+                    dialog.GetResult(out item);
+                    if (item != null) {
+                        try {
+                            string fsPath;
+                            item.GetDisplayName(0x80058000u, out fsPath);
+                            rawPicked = fsPath;
+                            handledByModern = true;
+                        } finally {
+                            Marshal.ReleaseComObject(item);
+                        }
+                    }
+                }
+            } catch {
+                handledByModern = false;
+            } finally {
+                if (dialog != null) {
+                    try { Marshal.ReleaseComObject(dialog); } catch {}
+                }
+            }
+
+            if (!handledByModern) {
+                using (var fallback = new FolderBrowserDialog {
+                    Description = string.IsNullOrEmpty(title) ? "选择需要本机极速处理的原片或视频文件夹" : title,
+                    ShowNewFolderButton = false
+                }) {
+                    if (fallback.ShowDialog(effectiveOwner) != DialogResult.OK) {
+                        return false;
+                    }
+                    rawPicked = fallback.SelectedPath;
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(rawPicked)) {
+                return false;
+            }
+            selectedPath = ValidateLocalDir(rawPicked);
+            return true;
+        } finally {
+            if (topOwner != null) {
+                try { topOwner.Close(); topOwner.Dispose(); } catch {}
+            }
+        }
     }
 }
 }

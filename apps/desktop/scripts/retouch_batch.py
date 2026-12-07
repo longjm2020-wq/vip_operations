@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-小序桌面助手受控批量修图脚本。
+小序桌面助手受控批量修图脚本（多核并行加速版）。
 仅接受 --config <config.json> 结构化参数，只读原始素材并输出至独立子目录，同时生成压缩预览图供网页端展示与验收。
 """
 
 import argparse
+import concurrent.futures
 import datetime
+import io
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -19,12 +22,14 @@ from PIL import Image, ImageOps
 
 SUPPORTED_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 SKIP_DIR_PREFIXES = ("小序精修_", "小序剪辑_")
+PROGRESS_LOCK = threading.Lock()
 
 
 def report_progress(pct: int, stage: str) -> None:
     pct_clamped = max(0, min(100, int(pct)))
     clean_stage = stage.replace("\r", " ").replace("\n", " ").strip()
-    print(f"PROGRESS {pct_clamped} {clean_stage}", flush=True)
+    with PROGRESS_LOCK:
+        print(f"PROGRESS {pct_clamped} {clean_stage}", flush=True)
 
 
 def safe_subdir_name(raw: str, prefix: str) -> str:
@@ -65,26 +70,49 @@ def load_rgb_image(path: Path) -> np.ndarray:
         return np.array(transposed.convert("RGB"), dtype=np.uint8)
 
 
-def save_jpeg_rgb(rgb: np.ndarray, target: Path, quality: int = 95) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
+def encode_jpeg_bytes(rgb: np.ndarray, quality: int) -> bytes:
+    buf = io.BytesIO()
     Image.fromarray(rgb, mode="RGB").save(
-        target,
+        buf,
         format="JPEG",
         quality=quality,
         subsampling=0 if quality >= 94 else 2,
         optimize=True,
     )
+    return buf.getvalue()
+
+
+def save_jpeg_rgb(rgb: np.ndarray, target: Path, quality: int = 95, max_file_kb: int = 0) -> int:
+    """保存 RGB 图像为 JPEG；若指定 max_file_kb > 0，自动递减质量控制单张文件体积符合平台要求。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data = encode_jpeg_bytes(rgb, quality)
+    if max_file_kb and max_file_kb > 0:
+        limit_bytes = max_file_kb * 1024
+        if len(data) > limit_bytes:
+            low_q, high_q = 52, min(quality - 2, 92)
+            best = data
+            while low_q <= high_q:
+                mid_q = (low_q + high_q) // 2
+                candidate = encode_jpeg_bytes(rgb, mid_q)
+                best = candidate
+                if len(candidate) <= limit_bytes:
+                    low_q = mid_q + 1
+                else:
+                    high_q = mid_q - 1
+            data = best
+    target.write_bytes(data)
+    return len(data)
 
 
 def apply_retouch_pipeline(rgb: np.ndarray, params: dict) -> np.ndarray:
-    img = rgb.astype(np.float32) / 255.0
+    img = rgb.astype(np.float32) * (1.0 / 255.0)
 
     # 1. 温和灰世界自动白平衡（保留 70% 原片影棚氛围，防止服饰偏色）
     means = img.mean(axis=(0, 1))
     gray = float(means.mean())
     if gray > 0.05:
         gains = np.clip(gray / np.maximum(means, 0.05), 0.85, 1.18)
-        blended_gains = 0.70 + 0.30 * gains
+        blended_gains = (0.70 + 0.30 * gains).astype(np.float32)
         img = np.clip(img * blended_gains.reshape((1, 1, 3)), 0.0, 1.0)
 
     # 2. 色温偏移与曝光/伽马调节
@@ -95,7 +123,7 @@ def apply_retouch_pipeline(rgb: np.ndarray, params: dict) -> np.ndarray:
 
     exposure = float(params.get("exposure", 0.04))
     if abs(exposure) > 1e-4:
-        img = np.clip(img * (2.0 ** exposure), 0.0, 1.0)
+        img = np.clip(img * float(2.0 ** exposure), 0.0, 1.0)
 
     gamma = max(0.6, min(1.6, float(params.get("gamma", 1.0))))
     if abs(gamma - 1.0) > 1e-3:
@@ -111,7 +139,7 @@ def apply_retouch_pipeline(rgb: np.ndarray, params: dict) -> np.ndarray:
     if abs(saturation - 1.0) > 1e-3:
         hsv = cv2.cvtColor((img * 255.0).astype(np.uint8), cv2.COLOR_RGB2HSV).astype(np.float32)
         hsv[:, :, 1] = np.clip(hsv[:, :, 1] * saturation, 0.0, 255.0)
-        img = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB).astype(np.float32) / 255.0
+        img = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2RGB).astype(np.float32) * (1.0 / 255.0)
 
     # 5. 保面料高频纹理的轻度去褶（在较小工作图计算平滑层再映射回原图，兼顾速度与原画质）
     wrinkle = max(0.0, min(1.0, float(params.get("wrinkleSmooth", 0.35))))
@@ -131,7 +159,7 @@ def apply_retouch_pipeline(rgb: np.ndarray, params: dict) -> np.ndarray:
         low_diff = smooth_low.astype(np.float32) - work_u8.astype(np.float32)
         if scale < 1.0:
             low_diff = cv2.resize(low_diff, (w, h), interpolation=cv2.INTER_LINEAR)
-        img = np.clip(img + (low_diff / 255.0) * (0.48 * wrinkle), 0.0, 1.0)
+        img = np.clip(img + (low_diff * (1.0 / 255.0)) * (0.48 * wrinkle), 0.0, 1.0)
 
     # 6. 棚拍背景提纯（clean_light / pure_white）
     bg_mode = str(params.get("backgroundMode", "keep"))
@@ -159,13 +187,14 @@ def clean_studio_background(img: np.ndarray, pure_white: bool) -> np.ndarray:
         ],
         axis=0,
     )
-    bg_color = np.median(samples, axis=0)
+    bg_color = np.median(samples, axis=0).astype(np.float32)
     bg_luma = float(bg_color.mean())
     if bg_luma < 0.45:
         # 深色背景或实景街拍不强行漂白，避免误伤人物与服饰
         return img
 
-    dist = np.linalg.norm(img - bg_color.reshape((1, 1, 3)), axis=2)
+    diff = img - bg_color.reshape((1, 1, 3))
+    dist = np.sqrt(np.sum(diff * diff, axis=2))
     threshold = 0.16 if pure_white else 0.13
     mask = np.clip((threshold - dist) / max(threshold, 1e-4), 0.0, 1.0)
     # 中心 40% 核心区域降低背景替换权重，保护浅色米白/象牙白服装主体
@@ -182,10 +211,17 @@ def clean_studio_background(img: np.ndarray, pure_white: bool) -> np.ndarray:
 
 def fit_canvas(rgb: np.ndarray, out_w: int, out_h: int, white_bg: bool = False) -> np.ndarray:
     src_h, src_w = rgb.shape[:2]
-    fill = (255, 255, 255) if white_bg else tuple(int(v) for v in np.median(
-        np.concatenate([rgb[:6, :6].reshape(-1, 3), rgb[-6:, -6:].reshape(-1, 3)], axis=0),
-        axis=0,
-    ))
+    fill = (
+        (255, 255, 255)
+        if white_bg
+        else tuple(
+            int(v)
+            for v in np.median(
+                np.concatenate([rgb[:6, :6].reshape(-1, 3), rgb[-6:, -6:].reshape(-1, 3)], axis=0),
+                axis=0,
+            )
+        )
+    )
     pad_ratio = 0.94 if white_bg else 1.0
     scale = min((out_w * pad_ratio) / src_w, (out_h * pad_ratio) / src_h)
     new_w = max(1, int(round(src_w * scale)))
@@ -207,8 +243,90 @@ def build_compressed_preview(rgb: np.ndarray, dest: Path) -> tuple[int, int]:
         if scale < 1.0
         else rgb
     )
-    save_jpeg_rgb(preview, dest, quality=82)
+    save_jpeg_rgb(preview, dest, quality=82, max_file_kb=0)
     return w, h
+
+
+def process_single_image(
+    idx: int,
+    src: Path,
+    params: dict,
+    output_dir: Path,
+    preview_dir: Path,
+    outputs_spec: list[str],
+    target_size: int,
+    max_file_kb: int,
+    need_preview: bool,
+) -> tuple[int, list[dict], dict | None]:
+    """单张图片完整精修与多规格导出任务，供线程池多核并行调用。"""
+    rgb = load_rgb_image(src)
+    retouched = apply_retouch_pipeline(rgb, params)
+    orig_h, orig_w = retouched.shape[:2]
+    stem = src.stem
+    primary_preview_rgb = None
+    primary_preview_name = ""
+    item_outputs: list[dict] = []
+
+    for kind in outputs_spec:
+        if kind == "original":
+            out_file = output_dir / "高清精修原寸" / f"{stem}_精修.jpg"
+            out_img = retouched
+        elif kind == "1:1":
+            out_file = output_dir / "1比1主图" / f"{stem}_1x1.jpg"
+            out_img = fit_canvas(retouched, target_size, target_size, white_bg=False)
+        elif kind == "3:4":
+            out_w = int(round(target_size * 0.75))
+            out_file = output_dir / "3比4详情图" / f"{stem}_3x4.jpg"
+            out_img = fit_canvas(retouched, out_w, target_size, white_bg=False)
+        elif kind == "white_bg":
+            bg_already_white = str(params.get("backgroundMode", "keep")) == "pure_white"
+            if bg_already_white:
+                whitened_u8 = retouched
+            else:
+                whitened = clean_studio_background(retouched.astype(np.float32) * (1.0 / 255.0), pure_white=True)
+                whitened_u8 = np.clip(np.round(whitened * 255.0), 0, 255).astype(np.uint8)
+            out_img = fit_canvas(whitened_u8, target_size, target_size, white_bg=True)
+            out_file = output_dir / "白底图" / f"{stem}_白底.jpg"
+        else:
+            continue
+
+        # 高清原寸默认保持原画质，标准主图/详情图/白底图应用 maxFileKb 平台控体积限制
+        kb_limit = 0 if kind == "original" else max_file_kb
+        written_bytes = save_jpeg_rgb(out_img, out_file, quality=95, max_file_kb=kb_limit)
+        item_outputs.append(
+            {
+                "kind": kind,
+                "source": src.name,
+                "outputPath": str(out_file),
+                "width": int(out_img.shape[1]),
+                "height": int(out_img.shape[0]),
+                "bytes": written_bytes,
+            }
+        )
+        if primary_preview_rgb is None or kind == "1:1":
+            primary_preview_rgb = out_img
+            primary_preview_name = out_file.name
+
+    preview_item = None
+    if need_preview and primary_preview_rgb is not None:
+        prev_file = preview_dir / f"preview_{idx + 1:02d}_{stem}.jpg"
+        build_compressed_preview(primary_preview_rgb, prev_file)
+        preview_item = {
+            "previewPath": str(prev_file),
+            "fileName": prev_file.name,
+            "originalName": primary_preview_name or src.name,
+            "width": orig_w,
+            "height": orig_h,
+            "originalBytes": src.stat().st_size,
+        }
+
+    return idx, item_outputs, preview_item
+
+
+def choose_parallel_workers(total_images: int) -> int:
+    cpu = os.cpu_count() or 4
+    ideal = max(2, min(8, cpu))
+    return max(1, min(total_images, ideal))
 
 
 def run(config_path: Path) -> None:
@@ -231,86 +349,77 @@ def run(config_path: Path) -> None:
 
     outputs_spec = list(params.get("outputs") or ["original", "1:1"])
     target_size = max(800, min(4000, int(params.get("targetSize", 1600))))
+    max_file_kb = max(0, min(20480, int(params.get("maxFileKb", 0) or 0)))
     max_preview = max(1, min(12, int(params.get("maxPreviewCount", 8))))
+
+    total = len(sources)
+    workers = choose_parallel_workers(total)
+    # 多线程并行处理不同图片时限制单次 OpenCV 内部线程数，避免多核争抢开销
+    if workers > 1:
+        try:
+            cv2.setNumThreads(1)
+        except Exception:
+            pass
+
+    report_progress(8, f"已启动本机 {workers} 核并行精修通道（共 {total} 张原片）")
+
+    ordered_results: list[tuple[list[dict], dict | None] | None] = [None] * total
+    completed_count = 0
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        future_map = {
+            pool.submit(
+                process_single_image,
+                idx,
+                src,
+                params,
+                output_dir,
+                preview_dir,
+                outputs_spec,
+                target_size,
+                max_file_kb,
+                idx < max_preview,
+            ): src
+            for idx, src in enumerate(sources)
+        }
+        for fut in concurrent.futures.as_completed(future_map):
+            src = future_map[fut]
+            idx, item_outputs, preview_item = fut.result()
+            ordered_results[idx] = (item_outputs, preview_item)
+            completed_count += 1
+            pct = 10 + int((completed_count / total) * 82)
+            report_progress(
+                pct,
+                f"并行精修已完成 {completed_count}/{total} 张（{workers} 核加速）：{src.name}",
+            )
 
     written_outputs: list[dict] = []
     previews: list[dict] = []
-    total = len(sources)
+    for entry in ordered_results:
+        if entry is None:
+            continue
+        item_outputs, preview_item = entry
+        written_outputs.extend(item_outputs)
+        if preview_item is not None and len(previews) < max_preview:
+            previews.append(preview_item)
 
-    for idx, src in enumerate(sources):
-        base_pct = 10 + int((idx / total) * 82)
-        report_progress(base_pct, f"正在精修第 {idx + 1}/{total} 张：{src.name}")
-        rgb = load_rgb_image(src)
-        retouched = apply_retouch_pipeline(rgb, params)
-        orig_h, orig_w = retouched.shape[:2]
-        stem = src.stem
-        primary_preview_rgb = None
-        primary_preview_name = ""
-
-        for kind in outputs_spec:
-            if kind == "original":
-                out_file = output_dir / "高清精修原寸" / f"{stem}_精修.jpg"
-                out_img = retouched
-            elif kind == "1:1":
-                out_file = output_dir / "1比1主图" / f"{stem}_1x1.jpg"
-                out_img = fit_canvas(retouched, target_size, target_size, white_bg=False)
-            elif kind == "3:4":
-                out_w = int(round(target_size * 0.75))
-                out_file = output_dir / "3比4详情图" / f"{stem}_3x4.jpg"
-                out_img = fit_canvas(retouched, out_w, target_size, white_bg=False)
-            elif kind == "white_bg":
-                whitened = clean_studio_background(retouched.astype(np.float32) / 255.0, pure_white=True)
-                out_img = fit_canvas(
-                    np.clip(np.round(whitened * 255.0), 0, 255).astype(np.uint8),
-                    target_size,
-                    target_size,
-                    white_bg=True,
-                )
-                out_file = output_dir / "白底图" / f"{stem}_白底.jpg"
-            else:
-                continue
-
-            save_jpeg_rgb(out_img, out_file, quality=95)
-            written_outputs.append(
-                {
-                    "kind": kind,
-                    "source": src.name,
-                    "outputPath": str(out_file),
-                    "width": int(out_img.shape[1]),
-                    "height": int(out_img.shape[0]),
-                    "bytes": out_file.stat().st_size,
-                }
-            )
-            if primary_preview_rgb is None or kind == "1:1":
-                primary_preview_rgb = out_img
-                primary_preview_name = out_file.name
-
-        if primary_preview_rgb is not None and len(previews) < max_preview:
-            prev_file = preview_dir / f"preview_{idx + 1:02d}_{stem}.jpg"
-            pw, ph = build_compressed_preview(primary_preview_rgb, prev_file)
-            previews.append(
-                {
-                    "previewPath": str(prev_file),
-                    "fileName": prev_file.name,
-                    "originalName": primary_preview_name or src.name,
-                    "width": orig_w,
-                    "height": orig_h,
-                    "originalBytes": src.stat().st_size,
-                }
-            )
-
-    duration = round(time.time() - started, 2)
+    elapsed = max(0.01, time.time() - started)
+    duration = round(elapsed, 2)
+    avg_ms = int(round((elapsed * 1000.0) / max(1, total)))
     manifest = {
         "localOutputDir": str(output_dir),
         "sourceCount": total,
         "outputCount": len(written_outputs),
+        "parallelWorkers": workers,
+        "avgMsPerImage": avg_ms,
+        "maxFileKb": max_file_kb,
         "outputs": written_outputs,
         "previews": previews,
         "durationSec": duration,
         "note": str(params.get("note") or ""),
     }
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
-    report_progress(95, f"本机修图完成（{len(written_outputs)} 张），准备回传压缩预览图")
+    report_progress(95, f"本机 {workers} 核并行修图完成（{len(written_outputs)} 张，耗时 {duration}s），准备回传预览图")
 
 
 def main() -> None:

@@ -507,7 +507,8 @@ export async function desktopState(c: Context) {
         `SELECT id,name,platform,last_seen_at,expires_at,authorization_id,purpose,assistant_default,native_actions,
            coalesce(engine_seen_at>now()-interval '20 seconds',false) AS engine_ready,
            coalesce(local_python_worker,false) AS local_python_worker,
-           coalesce(local_python_env,'{}'::jsonb) AS local_python_env
+           coalesce(local_python_env,'{}'::jsonb) AS local_python_env,
+           coalesce(local_folder_picker,false) AS local_folder_picker
          FROM assistant_desktop_devices WHERE user_id=$1::bigint AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now() ORDER BY created_at DESC`,
         c.actor.id,
       );
@@ -517,7 +518,10 @@ export async function desktopState(c: Context) {
         typeof error === "object" && error !== null && "code" in error
           ? String((error as { code?: unknown }).code || "")
           : "";
-      if (code === "42703" || /local_python_(?:worker|env)/i.test(msg)) {
+      if (
+        code === "42703" ||
+        /local_python_(?:worker|env)|local_folder_picker/i.test(msg)
+      ) {
         return rows(
           db,
           "SELECT id,name,platform,last_seen_at,expires_at,authorization_id,purpose,assistant_default,native_actions,coalesce(engine_seen_at>now()-interval '20 seconds',false) AS engine_ready FROM assistant_desktop_devices WHERE user_id=$1::bigint AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now() ORDER BY created_at DESC",
@@ -562,6 +566,7 @@ export async function desktopState(c: Context) {
                 : { ready: false },
             }
           : {}),
+        ...(d.local_folder_picker ? { localFolderPicker: true } : {}),
       };
     }),
     tasks: tasks.map(desktopTaskView),
@@ -1760,6 +1765,7 @@ export async function pollDesktop(
     folderAttachments?: boolean;
     localPythonWorker?: boolean;
     localPythonEnv?: LocalPythonEnvState;
+    localFolderPicker?: boolean;
     retainedTaskId?: string | null;
     statusOnly?: boolean;
   } = {},
@@ -1849,6 +1855,7 @@ export async function pollDesktop(
     const localScriptPoll = options.localPythonWorker
       ? await pollLocalScriptForDevice(tx, c.actor.id, deviceId, {
           localPythonEnv: options.localPythonEnv,
+          localFolderPicker: options.localFolderPicker,
         })
       : null;
     const withLocalScript = <T extends Record<string, unknown>>(payload: T) =>

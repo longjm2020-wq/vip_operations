@@ -183,6 +183,7 @@ export type DesktopDevice = {
   purpose?: DesktopDevicePurpose;
   localPythonWorker?: boolean;
   localPythonEnv?: LocalPythonEnvState;
+  localFolderPicker?: boolean;
 };
 export type DesktopTask = {
   id: string;

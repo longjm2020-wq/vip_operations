@@ -138,6 +138,11 @@ const localRetouchPythonTool = {
           enum: ["keep", "clean_light", "pure_white"],
           description: "背景处理模式：keep 保留、clean_light 提纯浅背景、pure_white 白底化",
         },
+        maxFileKb: {
+          type: "integer",
+          description:
+            "可选单张标准图文件体积上限 KB（如平台规范要求 <500KB 则填 500；无体积限制请填 0 保持原画质）",
+        },
         maxPreviewCount: {
           type: "integer",
           description: "最多回传网页展示的压缩预览图数量 (1 到 12，建议 8)",

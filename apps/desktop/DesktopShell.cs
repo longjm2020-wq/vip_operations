@@ -44,7 +44,7 @@ static partial class ShellPolicy {
         string channel=AssistantForm.S(d,"channel"), action=AssistantForm.S(d,"action");
         bool localMedia=new[]{"media-index-open","media-index-page","media-index-preview","media-index-file","media-index-excerpt"}.Contains(action);
         bool embedded=new[]{"embedded-browser-sync","embedded-browser-navigate","embedded-browser-hide"}.Contains(action);
-        if(channel!="xuti-desktop"||(!localMedia&&!embedded&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","theme"}.Contains(action))) throw new Exception("不支持的客户端请求");
+        if(channel!="xuti-desktop"||(!localMedia&&!embedded&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","pick-local-folder","theme"}.Contains(action))) throw new Exception("不支持的客户端请求");
         if(localMedia) {
             Guid mediaRequest;
             if(!Guid.TryParseExact(AssistantForm.S(d,"id"),"D",out mediaRequest))throw new Exception("请求无效");
@@ -87,6 +87,7 @@ static partial class ShellPolicy {
             if(action!="pair"&&d.ContainsKey("code")) throw new Exception("请求无效");
             if(action=="authorize"&&!Guid.TryParse(AssistantForm.S(d,"deviceId"),out id)) throw new Exception("设备无效");
             if(action!="authorize"&&d.ContainsKey("deviceId")) throw new Exception("请求无效");
+            if(action=="pick-local-folder"&&d.Keys.Any(k=>!new[]{"channel","action","id"}.Contains(k))) throw new Exception("请求无效");
             if(d.ContainsKey("url")&&(action!="open-local-browser"||!(d["url"] is string)||!WebAddress((string)d["url"]))) throw new Exception("仅支持 HTTPS 网页地址。");
         }
         return d;
@@ -102,6 +103,10 @@ static partial class ShellPolicy {
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="authorize",id=Guid.NewGuid().ToString(),deviceId=Guid.NewGuid().ToString()}));
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="open-local-browser",id=Guid.NewGuid().ToString()}));
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="open-local-browser",id=Guid.NewGuid().ToString(),url="https://example.com/"}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="pick-local-folder",id=Guid.NewGuid().ToString()}));
+            foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="pick-local-folder",id=Guid.NewGuid().ToString(),url="https://example.com/"})}) {
+                bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid folder picker request accepted");
+            }
             foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="open-local-browser",id=Guid.NewGuid().ToString(),url="file:///C:/private"}),j.Serialize(new{channel="xuti-desktop",action="status",id=Guid.NewGuid().ToString(),url="https://example.com/"})}) {
                 bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid local browser request accepted");
             }
@@ -509,7 +514,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,localMediaIndex:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,localMediaIndex:true,localFolderPicker:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -546,6 +551,12 @@ sealed class DesktopShell : Form {
             }
             if(action=="show-tasks")ShowTasks();
             if(action=="open-local-browser")await OpenLocalBrowser(data.ContainsKey("url")?(string)data["url"]:null,version);
+            if(action=="pick-local-folder") {
+                string pickedPath;
+                bool chosen=LocalPythonRunner.PickLocalFolderDialog(this,"选择本机原片或视频文件夹（原片留在本机零上传，极速修图/剪辑）",out pickedPath);
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{canceled=!chosen,path=chosen?pickedPath:""}});
+                return;
+            }
             if(action=="embedded-browser-hide") {
                 embeddedBrowser.HidePanel();
             }

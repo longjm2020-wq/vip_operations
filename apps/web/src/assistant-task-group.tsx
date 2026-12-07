@@ -30,6 +30,7 @@ import {
   SendOutlined,
   StopOutlined,
   TeamOutlined,
+  ThunderboltOutlined,
   UpOutlined,
   UserOutlined,
   VideoCameraOutlined,
@@ -46,6 +47,12 @@ import {
 } from "./assistant-agent-panel";
 import { teamActive } from "./assistant-team-panel";
 import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop";
+import {
+  canPickLocalFolder,
+  formatLocalAccelSummary,
+  injectPickedLocalFolder,
+  pickDesktopLocalFolder,
+} from "./desktop-client";
 import type { AgentFile } from "../../../packages/contracts/src/assistant-agent";
 import {
   employeeKindLabels,
@@ -299,7 +306,9 @@ export function TaskGroupListView({
   onApplyPreset?: (presetGoal: string) => void;
 }) {
   const user = useUser();
+  const { message } = App.useApp();
   const [filter, setFilter] = useState<"all" | "active" | "done">("all");
+  const [pickingLocalFolder, setPickingLocalFolder] = useState(false);
   const [hiddenIds, setHiddenIds] = useState<string[]>(() =>
     readHiddenGroupIds(user.id),
   );
@@ -314,12 +323,11 @@ export function TaskGroupListView({
   const { uploading } = attachmentUploads;
 
   const mentionsLocalPath =
-    attachments.attachments.length === 0 &&
     /(?:[A-Za-z]:\\[^\n"']+|\/Users\/[^\n"']+)/u.test(goal);
 
   const desktopStatusQuery = useQuery({
     queryKey: ["employee-desktop-python", user.id],
-    enabled: mentionsLocalPath,
+    enabled: Boolean(composerOpen || mentionsLocalPath),
     queryFn: async () => {
       try {
         return (await api("/my-workspace/assistant/desktop"))
@@ -328,7 +336,7 @@ export function TaskGroupListView({
         return undefined;
       }
     },
-    staleTime: 10000,
+    staleTime: 12000,
   });
 
   const readyLocalPythonDevice = desktopStatusQuery.data?.devices.find(
@@ -338,6 +346,62 @@ export function TaskGroupListView({
       d.crossWindowAuthorized &&
       d.localPythonWorker,
   );
+
+  const handlePickLocalFolder = async () => {
+    if (pickingLocalFolder || sending || uploading) return;
+    setPickingLocalFolder(true);
+    const loadingKey = "group-pick-local-folder";
+    try {
+      let targetDeviceId: string | undefined;
+      if (!canPickLocalFolder()) {
+        const latest =
+          desktopStatusQuery.data ?? (await desktopStatusQuery.refetch()).data;
+        const onlineWin = latest?.devices.find(
+          (d) => d.platform === "windows" && d.online,
+        );
+        if (!onlineWin) {
+          message.info(
+            "请先打开并连接最新版「小序桌面端」（可在助理设置下载 xuti-desktop.zip），即可零上传直接选择本机文件夹极速修图/剪辑",
+          );
+          return;
+        }
+        if (!onlineWin.localFolderPicker) {
+          message.warning(
+            "当前连接的小序桌面端版本较旧，请更新至 1.5.2+ 最新版即可一键弹窗选文件夹（也可直接在输入框粘贴如 D:\\Desktop\\素材 路径）",
+          );
+          return;
+        }
+        targetDeviceId = onlineWin.id;
+        message.open({
+          key: loadingKey,
+          type: "loading",
+          content: "已在本机桌面弹出文件夹选择窗口，请在桌面弹窗中选择素材目录…",
+          duration: 0,
+        });
+      }
+      const picked = await pickDesktopLocalFolder({
+        apiCall: (path, method = "GET") => api(path, method),
+        deviceId: targetDeviceId,
+      });
+      message.destroy(loadingKey);
+      if (picked.canceled || !picked.path) return;
+      const nextGoal = injectPickedLocalFolder(
+        goal,
+        picked.path,
+        (dir) =>
+          `围绕本机素材文件夹 ${dir}，请按公司知识库规范完成批量修图/剪辑并由质检员验收交付`,
+      );
+      onGoalChange(nextGoal);
+      composerRef.current?.focus();
+    } catch (err) {
+      message.destroy(loadingKey);
+      message.error(
+        err instanceof Error ? err.message : "未能打开本机文件夹选择器",
+      );
+    } finally {
+      setPickingLocalFolder(false);
+    }
+  };
 
   const activeEmployees = employees.filter((e) => !e.archived);
   const dispatchableEmployees = activeEmployees.filter(
@@ -500,13 +564,13 @@ export function TaskGroupListView({
               showIcon
               title={
                 readyLocalPythonDevice
-                  ? `已连接本机桌面助手（${readyLocalPythonDevice.name}），本群将直连本机运行 Python 原片/视频脚本`
+                  ? `已连接本机桌面助手（${readyLocalPythonDevice.name} · ${formatLocalAccelSummary(readyLocalPythonDevice.localPythonEnv)}）`
                   : "检测到本机磁盘路径"
               }
               description={
                 readyLocalPythonDevice
-                  ? "执行群内的修图师/剪辑师将直接处理本地原片并保留高清成品在本机，仅自动回传压缩预览图供质检与查看。"
-                  : "请先打开最新版「小序桌面端」连接本机；或点右侧「选择文件夹上传」走云端处理。"
+                  ? "零上传极速模式：执行群内的修图师/剪辑师将按知识库规范直接在本机多核/显卡加速处理原片，高清成品保留在本机，仅自动回传压缩预览图供质检与查看。"
+                  : "请先打开最新版「小序桌面端」连接本机并开启跨窗口授权；或点右侧「选择文件夹上传」走云端处理。"
               }
               action={
                 <Button
@@ -526,6 +590,19 @@ export function TaskGroupListView({
             disabled={sending}
             uploads={attachmentUploads}
             folderTriggerRef={folderUploadTrigger}
+            extraLeading={
+              <Tooltip title="直接选择本机原片/视频文件夹（零上传极速运行本机多核/显卡加速脚本，高清成品留在本机）">
+                <Button
+                  size="small"
+                  icon={<ThunderboltOutlined />}
+                  loading={pickingLocalFolder}
+                  disabled={sending || uploading}
+                  onClick={() => void handlePickLocalFolder()}
+                >
+                  选择本机文件夹
+                </Button>
+              </Tooltip>
+            }
             actions={
               <Button
                 type="primary"

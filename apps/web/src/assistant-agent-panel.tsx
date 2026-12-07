@@ -337,7 +337,7 @@ export function AgentComposer({
             type="text"
             shape="circle"
             icon={<FolderOpenOutlined />}
-            title="选择文件夹批量上传图片"
+            title="选择文件夹上传至云端（最多6个文件，走云端大模型）"
             aria-label="选择文件夹上传"
             disabled={disabled || uploading}
             onClick={() => folderInput.current?.click()}
