@@ -11,6 +11,7 @@ import datetime
 import io
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -18,11 +19,29 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageCms, ImageOps
 
 SUPPORTED_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
-SKIP_DIR_PREFIXES = ("小序精修_", "小序剪辑_")
+SKIP_DIR_PREFIXES = ("小序精修_", "小序剪辑_", "精修成品_")
 PROGRESS_LOCK = threading.Lock()
+SRGB_ICC_LOCK = threading.Lock()
+_SRGB_ICC_CACHE: bytes | None = None
+
+
+def get_srgb_icc_bytes() -> bytes:
+    """生成并缓存标准 sRGB ICC 配置字节流，供全部导出 JPEG 嵌入色彩管理信息。"""
+    global _SRGB_ICC_CACHE
+    if _SRGB_ICC_CACHE is None:
+        with SRGB_ICC_LOCK:
+            if _SRGB_ICC_CACHE is None:
+                _SRGB_ICC_CACHE = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    return _SRGB_ICC_CACHE
+
+
+def safe_preview_stem(stem: str) -> str:
+    """清洗超长或含全角符号的文件名，避免触发预览上传 fileName 长度或字符限制。"""
+    cleaned = re.sub(r"[^\w\u4e00-\u9fff-]+", "_", stem or "").strip("_")
+    return (cleaned[:48] or "image")
 
 
 def report_progress(pct: int, stage: str) -> None:
@@ -97,30 +116,29 @@ def load_rgb_image(path: Path, max_working_dim: int | None = None) -> tuple[np.n
         return arr, orig_w, orig_h
 
 
-def encode_jpeg_bytes(rgb: np.ndarray, quality: int, optimize: bool = False) -> bytes:
+def encode_jpeg_bytes(rgb: np.ndarray, quality: int, optimize: bool = False, progressive: bool = True) -> bytes:
     buf = io.BytesIO()
     Image.fromarray(rgb, mode="RGB").save(
         buf,
         format="JPEG",
         quality=quality,
-        subsampling=0 if quality >= 94 else 2,
+        subsampling=0 if quality >= 88 else 2,
         optimize=optimize,
+        progressive=progressive,
+        icc_profile=get_srgb_icc_bytes(),
     )
     return buf.getvalue()
 
 
-def save_jpeg_rgb(rgb: np.ndarray, target: Path, quality: int = 94, max_file_kb: int = 0) -> int:
-    """高速保存 JPEG；仅在指定 max_file_kb > 0 且超限时才启动二分质量控体积。"""
+def save_jpeg_rgb(rgb: np.ndarray, target: Path, quality: int = 93, max_file_kb: int = 0) -> int:
+    """保存渐进式 sRGB JPEG；指定 max_file_kb > 0 且超限时启动二分质量控体积。"""
     target.parent.mkdir(parents=True, exist_ok=True)
-    if not max_file_kb or max_file_kb <= 0:
-        # 使用 OpenCV libjpeg-turbo C++ 原生高速编码写盘（支持中文路径 imencode + write_bytes）
-        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-        ok, encoded = cv2.imencode(".jpg", bgr, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
-        if ok:
-            raw_bytes = encoded.tobytes()
-            target.write_bytes(raw_bytes)
-            return len(raw_bytes)
-    data = encode_jpeg_bytes(rgb, quality, optimize=bool(max_file_kb and max_file_kb > 0))
+    data = encode_jpeg_bytes(
+        rgb,
+        quality,
+        optimize=True,
+        progressive=True,
+    )
     if max_file_kb and max_file_kb > 0:
         limit_bytes = max_file_kb * 1024
         if len(data) > limit_bytes:
@@ -128,7 +146,7 @@ def save_jpeg_rgb(rgb: np.ndarray, target: Path, quality: int = 94, max_file_kb:
             best = data
             while low_q <= high_q:
                 mid_q = (low_q + high_q) // 2
-                candidate = encode_jpeg_bytes(rgb, mid_q, optimize=True)
+                candidate = encode_jpeg_bytes(rgb, mid_q, optimize=True, progressive=True)
                 best = candidate
                 if len(candidate) <= limit_bytes:
                     low_q = mid_q + 1
@@ -270,6 +288,19 @@ def clean_studio_background_fast(rgb_u8: np.ndarray, pure_white: bool) -> np.nda
 
 def fit_canvas(rgb: np.ndarray, out_w: int, out_h: int, white_bg: bool = False) -> np.ndarray:
     src_h, src_w = rgb.shape[:2]
+    src_ratio = src_w / float(max(1, src_h))
+    dst_ratio = out_w / float(max(1, out_h))
+    # 当非白底模式且源图比例与目标比例接近（差异 <= 6%）时，采用居中微裁满幅填充，避免留出多余灰边
+    if not white_bg and abs(src_ratio - dst_ratio) / max(dst_ratio, 1e-4) <= 0.06:
+        scale = max(out_w / src_w, out_h / src_h)
+        scaled_w = max(out_w, int(round(src_w * scale)))
+        scaled_h = max(out_h, int(round(src_h * scale)))
+        interp = cv2.INTER_AREA if scale < 1.0 else cv2.INTER_CUBIC
+        resized = cv2.resize(rgb, (scaled_w, scaled_h), interpolation=interp)
+        x0 = (scaled_w - out_w) // 2
+        y0 = (scaled_h - out_h) // 2
+        return resized[y0 : y0 + out_h, x0 : x0 + out_w].copy()
+
     fill = (
         (255, 255, 255)
         if white_bg
@@ -364,12 +395,13 @@ def process_single_image(
 
     preview_item = None
     if need_preview and primary_preview_rgb is not None:
-        prev_file = preview_dir / f"preview_{idx + 1:02d}_{stem}.jpg"
+        clean_stem = safe_preview_stem(stem)
+        prev_file = preview_dir / f"preview_{idx + 1:02d}_{clean_stem}.jpg"
         build_compressed_preview(primary_preview_rgb, prev_file)
         preview_item = {
             "previewPath": str(prev_file),
             "fileName": prev_file.name,
-            "originalName": primary_preview_name or src.name,
+            "originalName": (primary_preview_name or src.name)[:180],
             "width": orig_w,
             "height": orig_h,
             "originalBytes": src.stat().st_size,

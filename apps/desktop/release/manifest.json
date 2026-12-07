@@ -1,7 +1,7 @@
 {
-  "version": "1.5.3",
+  "version": "1.5.4",
   "platform": "win-x64",
-  "sha256": "fda20dd78b1609f5f6a33fdc55e84d949ef757d2981e1762605859eef225877e",
+  "sha256": "22f40bebce704aad3d2cca9e0522f84c44215463482ffe8abbbe4f594106a75c",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "8436f7c010bb0e0e6ea8329e475f57c42e380759c413e8abf8812db9bef8905e",
     "apps/desktop/DesktopExplorer.cs": "36c1b7afd22364f0d810315ce8d6486991dc9759b808ef1bae6b2840dad8f156",
@@ -11,14 +11,14 @@
     "apps/desktop/FilePlanRunner.cs": "d111c702340a3e5f7c595fe2f65d7ee38295480db61d7fd54d57753686790c73",
     "apps/desktop/LocalMediaIndex.cs": "58bd597654c0901db93eaf4889e368190bdb77a2caa03b52546e7e4c879f3322",
     "apps/desktop/LocalPythonRunner.cs": "1d538b4a86094aff6305f00ee776e94b92b9d30e1f0c539b610ba08c195ec5c3",
-    "apps/desktop/scripts/retouch_batch.py": "ffff8977abe9d62910bd67e51df0d36e0284e4149fd42571dbb64b3446ece377",
+    "apps/desktop/scripts/retouch_batch.py": "7e463cea8e5a7af3fa7184554432b6d94cef61879f9b139b081c60fa8a64edca",
     "apps/desktop/scripts/video_edit_batch.py": "1325b706fcd61a2ed79a06dbc6c2f8213bf586848e038de315f4c6b3223aa328",
     "apps/desktop/WeCom.cs": "fbf8f1f75a494dd258e3cce1096d168074ecc0b6770c5354829075ced69f1e87",
     "apps/desktop/DesktopShell.cs": "a6ca803eac2381fca5dfc7c29ea178e24187d8742c6e6244f96733fa6df0933f",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
     "apps/desktop/README.txt": "e3bf718b5cb0c95c81e0cf1455399300de3e38bccbecf484f349d01aa703f080",
-    "apps/desktop/version.json": "81f74874aa03d23c9c7e60d47c625936fc6cc88786eae3cddfd55c364ea1d068",
+    "apps/desktop/version.json": "19f2facf7b3ec56ba1c0e724006b87c07fb147b7562d5ef1cb156fe6536048dc",
     "scripts/build-desktop.mjs": "19c0810433946ba66f8a5f356c14592db1a1dfa2466961ba303ee80f3af77051",
     "scripts/desktop-artifact.mjs": "aab9ebc1544a7bbfc3a5e62b5c5b74f2fe76bd0bd7480c9080155bcc8c3a6f86"
   }

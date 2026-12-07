@@ -8,6 +8,7 @@ import {
   assistantFollowupText,
   classifyAssistantFollowup,
   canConsiderAssistantFollowup,
+  isLocalMediaBatchRequest,
   isNativeDesktopAppCommand,
   shouldSearchAssistantPublicWeb,
 } from "../../packages/contracts/src/assistant-execution.js";
@@ -374,5 +375,32 @@ describe("public search from ordinary text", () => {
         inferExternalTargets: false,
       }),
     ).toEqual({ kind: "desktop", localBrowser: true, deviceName: undefined });
+  });
+
+  it.each([
+    '精修这组图3:4宽高比输出。图片路径D:\\Desktop\\新建文件夹',
+    '修这组图，3:4输出。图片路径"D:\\Desktop\\新建文件夹"',
+    '读取 D:\\Desktop\\新建文件夹 里的图片精修3:4',
+    '在我的电脑上精修 D:\\Desktop\\新建文件夹',
+    '帮我把 D:\\Desktop\\拍摄素材 里的视频剪辑成 9:16 成片',
+  ])(
+    "routes local disk media batch requests to site/employee orchestration instead of foreground GUI: %s",
+    (message) => {
+      expect(isLocalMediaBatchRequest(message)).toBe(true);
+      expect(classifyAssistantExecution(message)).toEqual({ kind: "site" });
+    },
+  );
+
+  it("keeps foreground GUI and file copy commands out of media batch bypass", () => {
+    expect(isLocalMediaBatchRequest("在我的电脑上打开记事本")).toBe(false);
+    expect(classifyAssistantExecution("在我的电脑上打开记事本")).toEqual({
+      kind: "desktop",
+    });
+    expect(
+      classifyAssistantExecution(String.raw`把「D:\样品\说明.txt」复制到「D:\归档」`),
+    ).toEqual({ kind: "desktop" });
+    expect(
+      isLocalMediaBatchRequest("在我的电脑上打开 Photoshop 修 D:\\Desktop\\新建文件夹"),
+    ).toBe(false);
   });
 });

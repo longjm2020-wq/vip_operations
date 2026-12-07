@@ -121,7 +121,10 @@ import {
   employeeTemplate,
 } from "../../packages/contracts/src/assistant-employees.js";
 import { defaultTeamSettings } from "../../packages/contracts/src/assistant-team.js";
-import { runTeamExecution } from "../../apps/api/src/modules/workspace/team-executor.js";
+import {
+  normalizeLocalScriptToolArgs,
+  runTeamExecution,
+} from "../../apps/api/src/modules/workspace/team-executor.js";
 import { readTeamRun } from "../../apps/api/src/modules/workspace/assistant-team.js";
 
 const owner = (id = "1"): Context => ({
@@ -890,5 +893,206 @@ describe("本机 Python 修图与剪辑受控执行闭环", () => {
     );
     expect(unauthGap.code).toBe("NEEDS_AUTH");
     expect(unauthGap.message).toContain("尚未开启本机执行授权");
+  });
+
+  it("支持宽容归一化工具参数并在本机目录修图步骤屏蔽云端 generate_image 干扰", async () => {
+    const normalized = normalizeLocalScriptToolArgs(
+      "retouch_batch",
+      {
+        title: "3比4电商精修",
+        outputs: "3:4",
+        targetSize: "1200",
+        exposure: "0.04",
+        unknownField: "ignored",
+      },
+      "D:\\Desktop\\新建文件夹",
+    );
+    expect(normalized).toEqual({
+      title: "3比4电商精修",
+      inputDir: "D:\\Desktop\\新建文件夹",
+      outputs: ["3:4"],
+      targetSize: 1200,
+      exposure: 0.04,
+    });
+    expect(() => localRetouchParamsSchema.parse(normalized)).not.toThrow();
+
+    const deviceId = await registerReadyWindowsDevice("1", "主修图机");
+    const runId = randomUUID(),
+      lease = randomUUID(),
+      designerId = randomUUID();
+    const designerProfile = {
+      ...employeeTemplate("image"),
+      name: "修图师",
+      workModel: { mode: "fixed" as const, modelIds: ["engine/fixed"] },
+    };
+    const memberId = employeeMemberId(designerId);
+    const baseSettings = defaultTeamSettings();
+    const settings = {
+      ...baseSettings,
+      allowWeb: false,
+      members: baseSettings.members.map((m) =>
+        m.id === "writing"
+          ? {
+              ...m,
+              id: memberId,
+              name: "修图师",
+              role: "designer" as const,
+              modelMode: "fixed" as const,
+              modelId: "engine/fixed",
+            }
+          : m,
+      ),
+    };
+    const input = {
+      id: runId,
+      engine: "native" as const,
+      goal: '按知识库修图规范精修本机目录 "D:\\Desktop\\新建文件夹"，按 3:4 输出',
+      attachmentIds: [],
+      useKnowledge: false,
+      model: "engine/fixed",
+      settings,
+      employeeContext: {
+        origin: "direct" as const,
+        employeeId: designerId,
+        employees: [{ id: designerId, version: 1, profile: designerProfile }],
+        maxModelCalls: 40,
+      },
+      settingsVersion: 1,
+    };
+    await f.db!.query(
+      "INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,status,lease_id,heartbeat_at) VALUES($1,1,'hash2',$2::jsonb,'PLANNING',$3,now())",
+      [runId, JSON.stringify(input), lease],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employees(id,user_id,profile) VALUES($1,1,$2::jsonb)",
+      [designerId, JSON.stringify(designerProfile)],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_id,employee_ids,origin,max_model_calls) VALUES($1,1,$2,$3::uuid[],'direct',40)",
+      [runId, designerId, [designerId]],
+    );
+
+    const previewImg = await sharp({
+      create: {
+        width: 900,
+        height: 1200,
+        channels: 3,
+        background: { r: 210, g: 208, b: 205 },
+      },
+    })
+      .jpeg()
+      .toBuffer();
+
+    let stopSim = false;
+    const sim = (async () => {
+      while (!stopSim) {
+        const polled = (await pollDesktop(owner("1"), deviceId, true, {
+          localPythonWorker: true,
+        })) as Row;
+        if (polled.scriptJob) {
+          const sj = polled.scriptJob as Row;
+          await uploadLocalScriptPreview(owner("1"), deviceId, sj.id, {
+            attemptId: sj.attemptId,
+            fileName: "preview_01_0126.jpg",
+            mime: "image/jpeg",
+            base64: previewImg.toString("base64"),
+            originalName: "0126_3x4.jpg",
+          });
+          await completeLocalScriptJob(owner("1"), deviceId, sj.id, {
+            attemptId: sj.attemptId,
+            ok: true,
+            localOutputDir: "D:\\Desktop\\新建文件夹\\小序精修_3比4",
+            summary: { sourceCount: 20, outputCount: 20 },
+          });
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    })();
+
+    let executeToolsObserved: string[] = [];
+    f.fetch
+      .mockImplementationOnce(async () =>
+        jsonResp({
+          summary: "本机执行 3:4 批量精修",
+          steps: [
+            {
+              id: "retouch-3x4",
+              title: "本机3比4精修",
+              memberId,
+              instruction: "对 D:\\Desktop\\新建文件夹 执行 3:4 精修",
+              dependencies: [],
+              difficulty: "standard",
+              deliverable: "image",
+              acceptance: ["本机生成 3:4 成品并回传预览图"],
+            },
+          ],
+        }),
+      )
+      .mockImplementationOnce(async (_url, init) => {
+        const body = JSON.parse(String((init as RequestInit)?.body || "{}")) as {
+          tools?: Array<{ function?: { name?: string } }>;
+        };
+        executeToolsObserved = (body.tools || []).map((t) =>
+          String(t.function?.name || ""),
+        );
+        return Response.json({
+          id: "exec-local-retouch-min",
+          model: "gpt-6.1-sol",
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "local-py-min",
+                    type: "function",
+                    function: {
+                      name: "run_local_retouch_python",
+                      // 故意省略部分可选参数并传入冗余字段，验证归一化逻辑
+                      arguments: JSON.stringify({
+                        title: "新建文件夹 3:4 精修",
+                        outputs: ["3:4"],
+                        extraUnused: true,
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      })
+      .mockImplementationOnce(async () =>
+        jsonResp({
+          status: "completed",
+          content:
+            "已完成 D:\\Desktop\\新建文件夹 的 20 张图片 3:4 精修，成品保存在 D:\\Desktop\\新建文件夹\\小序精修_3比4。",
+        }),
+      )
+      .mockImplementationOnce(async () =>
+        jsonResp({
+          accepted: true,
+          review: "抽样预览图 3:4 构图准确、面料清晰，验收通过。",
+        }),
+      );
+
+    try {
+      const result = await runTeamExecution(
+        owner("1"),
+        { id: runId, user_id: "1", input },
+        lease,
+        new AbortController().signal,
+      );
+      expect(result.status).toBe("DONE");
+      expect(executeToolsObserved).toContain("run_local_retouch_python");
+      expect(executeToolsObserved).not.toContain("generate_image");
+      expect(result.artifacts[0].content).toContain("小序精修_3比4");
+    } finally {
+      stopSim = true;
+      await sim;
+    }
   });
 });

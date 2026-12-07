@@ -386,6 +386,30 @@ export function isNativeDesktopAppCommand(text: string): boolean {
   );
 }
 
+/**
+ * 判断输入是否为针对本机盘符目录的批量修图或剪辑指令：
+ * 此类任务应走工作台 AI 员工（修图师 / 视频师）调度本机受控 Python 脚本（run_local_retouch_python / run_local_video_python），
+ * 禁止被前台 GUI 桌面操控（打开窗口/模拟键鼠）抢单。
+ */
+export function isLocalMediaBatchRequest(text: string): boolean {
+  if (typeof text !== "string") return false;
+  if (!/[A-Za-z]:\\/u.test(text)) return false;
+  const hasMediaIntent =
+    /(?:修图|精修|批量修|P图|调色|磨皮|去褶|抠图|白底图|主图|详情图|宽高比|剪辑|混剪|切条|加字幕|成片|3\s*[:：]\s*4|1\s*[:：]\s*1|9\s*[:：]\s*16)/iu.test(
+      text,
+    );
+  if (!hasMediaIntent) return false;
+  // 先剥离磁盘路径文本，防止路径本身含有“新建文件夹”“桌面”等字样被误判为新建文件夹或 GUI 操控
+  const outsidePaths = text
+    .replace(/["'「『][A-Za-z]:\\[^"'」』\r\n]+["'」』]/gu, " ")
+    .replace(/[A-Za-z]:\\[^\s"'，。；,;）)\r\n]+/gu, " ");
+  const hasExplicitGuiOrCopyIntent =
+    /(?:记事本|企业微信|WeCom|Photoshop|Excel|PowerPoint|Outlook|点击|双击|右键|按键|快捷键|复制到|移动到|桌面建|(?:新建|创建)(?:一?个)?(?:空白|子)?(?:文件夹|目录))/iu.test(
+      outsidePaths,
+    );
+  return !hasExplicitGuiOrCopyIntent;
+}
+
 /** Evaluate only the current user utterance, before any model or page text is available. */
 export function classifyAssistantExecution(
   text: string,
@@ -399,6 +423,7 @@ export function classifyAssistantExecution(
     const deviceName = desktopFileCopyDeviceName(text);
     return deviceName ? { kind: "desktop", deviceName } : { kind: "desktop" };
   }
+  if (isLocalMediaBatchRequest(text)) return { kind: "site" };
   // A literal may name a device or URL. It belongs to the previous target,
   // and cannot grant a new destination by appearing inside text to enter.
   if (classifyAssistantFollowup(text)) return { kind: "site" };

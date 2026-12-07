@@ -58,6 +58,7 @@ import {
   canConsiderAssistantFollowup,
   classifyAssistantExecution,
   classifyAssistantFollowup,
+  isLocalMediaBatchRequest,
   isNativeDesktopAppCommand,
   shouldSearchAssistantPublicWeb,
 } from "../../../packages/contracts/src/assistant-execution";
@@ -1814,12 +1815,14 @@ export function PersonalAssistantProvider({
     const execution = docked && !publicSearch ? resolveDraft(value) : undefined;
     const target = execution?.kind;
     const selected = docked ? draftOverride : undefined;
+    const localMediaBatchBypassDesktop =
+      !selected && isLocalMediaBatchRequest(value);
     const automatic = docked && (!selected || selected.mode === "local");
     const sendToBrowser = browserMode || selected?.mode === "cloud";
     const selectedDeviceId =
       selected?.mode === "desktop" || selected?.mode === "local"
         ? selected.deviceId
-        : desktopMode
+        : desktopMode && !localMediaBatchBypassDesktop
           ? desktopDeviceId
           : undefined;
     const nativeAppRequest = !selected && !agent.attachments.length && isNativeAppRequest(value);
@@ -1954,6 +1957,11 @@ export function PersonalAssistantProvider({
             "请在「我的电脑」检查本机连接和授权。已选择其他常用电脑时，请在指令中写明目标电脑。",
         );
       const screenContext = siteRequest ? captureScreenContext() : undefined;
+      const desktopExecutionDeviceId = localMediaBatchBypassDesktop
+        ? undefined
+        : selected?.mode === "chat" || sendToBrowser
+          ? undefined
+          : selectedDeviceId ?? (docked ? desktopTargetId : desktopDeviceId);
       const input = {
         message: value.trim(),
         version: data.version,
@@ -1963,10 +1971,7 @@ export function PersonalAssistantProvider({
         attachmentIds: agent.attachments.map((f) => f.id),
         ...(siteRequest && chatModel ? { model: chatModel } : {}),
         ...(screenContext ? { screenContext } : {}),
-        desktopDeviceId:
-          selected?.mode === "chat" || sendToBrowser
-            ? undefined
-            : selectedDeviceId ?? (docked ? desktopTargetId : desktopDeviceId),
+        desktopDeviceId: desktopExecutionDeviceId,
         ...(nativeDesktopDeviceId ? { nativeDesktopDeviceId } : {}),
         ...(automatic ? { autoExecution: true } : {}),
         ...(selected?.mode === "chat" ? { explicitChat: true } : {}),
@@ -2673,8 +2678,16 @@ export function PersonalAssistantProvider({
       draftOverride?.mode === "employees" ||
       draftOverride?.mode === "group-reply");
   const [composerPickingFolder, setComposerPickingFolder] = useState(false);
+  const isBrowserOrGuiDraftTarget =
+    browserMode ||
+    draftOverride?.mode === "cloud" ||
+    draftOverride?.mode === "local" ||
+    draftOverride?.mode === "desktop" ||
+    draftOverride?.mode === "chat";
+  const showDefaultComposerLocalFolderTool =
+    docked && !showComposerCreativeTools && draftOverride?.mode !== "group-reply" && !isBrowserOrGuiDraftTarget;
   const composerMentionsLocalPath =
-    showComposerLocalFolderTool &&
+    (showComposerLocalFolderTool || showDefaultComposerLocalFolderTool) &&
     /(?:[A-Za-z]:\\[^\n"']+|\/Users\/[^\n"']+)/u.test(text);
   const readyComposerPythonDevice = desktop.data?.devices.find(
     (d) =>
@@ -2739,13 +2752,48 @@ export function PersonalAssistantProvider({
       });
       message.destroy(loadingKey);
       if (picked.canceled || !picked.path) return;
+      const autoPickedEmployee =
+        !draftOverride && docked
+          ? (() => {
+              const wantsVideo = /(?:视频|剪辑|混剪|切条|加字幕|成片)/u.test(text);
+              const preferred =
+                activeWorkspaceEmployees.find((e) =>
+                  wantsVideo ? e.kind === "video" : e.kind === "image",
+                ) ??
+                activeWorkspaceEmployees.find(
+                  (e) => e.kind === "image" || e.kind === "video",
+                );
+              if (preferred) {
+                return {
+                  mode: "employee" as const,
+                  employeeId: preferred.id,
+                  employeeName: preferred.name,
+                };
+              }
+              return activeWorkspaceEmployees.length > 0
+                ? ({ mode: "employees" } as const)
+                : undefined;
+            })()
+          : undefined;
+      const targetKind =
+        autoPickedEmployee?.mode === "employee"
+          ? activeWorkspaceEmployees.find((e) => e.id === autoPickedEmployee.employeeId)?.kind
+          : composerTargetEmployee?.kind;
       const nextText = injectPickedLocalFolder(text, picked.path, (dir) =>
-        composerTargetEmployee?.kind === "image"
+        targetKind === "image"
           ? `按知识库修图规范批量精修本机文件夹 "${dir}"，高清成品留在本机并回传预览验收`
-          : composerTargetEmployee?.kind === "video"
+          : targetKind === "video"
             ? `按知识库剪辑规范批量剪辑本机文件夹 "${dir}"，高清成片留在本机并回传关键帧验收`
             : `处理本机素材文件夹 "${dir}"：`,
       );
+      if (autoPickedEmployee) {
+        autoEmployeeSynced.current = false;
+        setDraftOverride(autoPickedEmployee);
+        if (autoPickedEmployee.mode === "employee") {
+          setSelectedEmployee(autoPickedEmployee.employeeId);
+        }
+        setSection("employees");
+      }
       setText(nextText);
       focusWorkspaceSender();
     } catch (err) {
@@ -3288,8 +3336,16 @@ export function PersonalAssistantProvider({
                     }))
                   }
                 />
-              ) : docked && draftOverride?.mode === "group-reply" ? (
-                <Tooltip title="直接选择本机原片/视频文件夹补充进本群任务">
+              ) : docked &&
+                (draftOverride?.mode === "group-reply" ||
+                  showDefaultComposerLocalFolderTool) ? (
+                <Tooltip
+                  title={
+                    draftOverride?.mode === "group-reply"
+                      ? "直接选择本机原片/视频文件夹补充进本群任务"
+                      : "选择本机原片/视频文件夹，自动匹配修图师/剪辑师在本机零上传极速处理"
+                  }
+                >
                   <Button
                     size="small"
                     type="text"
