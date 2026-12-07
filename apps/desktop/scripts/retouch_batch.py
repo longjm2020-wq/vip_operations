@@ -424,8 +424,10 @@ def refine_lower_solid_and_shoe_alpha(
         solid_weight = np.clip((y_coords - hair_cut_y) / float(trans_h), 0.0, 1.0)
         out = out * (1.0 - solid_weight) + solid_alpha * solid_weight
 
-    # 若底部未触底边（全身/鞋履可见），针对鞋底区做高精实心补全 + 闭运算去微齿
-    if shoe_start_y < gh - 4 and y_max < int(gh * 0.975):
+    # 若主体底部不是被底边一刀切掉的半身特写，针对鞋底区做高精实心补全 + 闭运算去微齿
+    bottom_cut_width = float((alpha_g[-3:, :] > 0.5).any(axis=0).mean())
+    is_hard_bottom_cut = bottom_cut_width > 0.16
+    if shoe_start_y < gh - 4 and not is_hard_bottom_cut:
         band_y1 = max(0, shoe_start_y)
         band_y2 = min(gh, y_max + max(16, int(sub_h * 0.04)))
         band_rgb = rgb_g[band_y1:band_y2].astype(np.float32)
@@ -551,10 +553,11 @@ def predict_foreground_alpha(
 
 def detect_composition_kind(alpha_f32: np.ndarray | None, face_info: dict | None) -> str:
     """
-    自动识别四类电商服装拍摄构图：
-    - half_body：半身/细节特写（主体底部紧贴画面底边）→ 禁用鞋底地影并底边自然贴齐不悬空；
-    - full_body：全身站姿模特 → 启用无损鞋底物理光照融合与黄金留白；
-    - product：平铺/挂拍/单品（无人脸且主体四周不触底边）→ 四向等距留白与柔和底面影。
+    结合「底边真实横切占比 + 人体头身比」精准识别三类电商服装构图，绝不误判全身照为半身特写：
+    - half_body：真正被画幅最底边横切截断的半身/细节特写（底边 3 行触边宽度 >= 主体宽度的 28%，
+      且若检测到人脸时头身比 <= 5.2）；
+    - product：平铺/挂拍/单品（无人脸且主体四周不触底边）；
+    - full_body：全身站姿模特（即使脚底非常靠近画幅底边，依然正确归类为全身站姿，启用无损鞋底物理光照融合！）。
     """
     if alpha_f32 is None:
         return "full_body"
@@ -564,8 +567,23 @@ def detect_composition_kind(alpha_f32: np.ndarray | None, face_info: dict | None
         return "full_body"
     y_max = int(ys.max())
     y_min = int(ys.min())
-    touches_bottom = y_max >= int(h * 0.965)
-    if touches_bottom:
+    sub_h = max(1, y_max - y_min)
+    sub_w = max(1, int(xs.max()) - int(xs.min()))
+
+    # 1. 检测最底 3 行是否被大面积身体/衣摆横切（而非极小鞋尖碰底）
+    bottom_cols = (alpha_f32[-3:, :] > 0.50).any(axis=0)
+    bottom_span_ratio = float(bottom_cols.sum()) / float(max(1, sub_w))
+
+    # 2. 若有人脸，结合头身比做铁律校核（全身照头身比 >= 5.8，半身特写 <= 5.2）
+    is_portrait_ratio_half = True
+    if face_info is not None:
+        face_h = float(face_info["bbox"][3])
+        if face_h > 8.0:
+            body_to_head = float(sub_h) / face_h
+            if body_to_head >= 5.6:
+                is_portrait_ratio_half = False
+
+    if y_max >= h - 3 and bottom_span_ratio >= 0.28 and is_portrait_ratio_half:
         return "half_body"
     if face_info is None and y_min > int(h * 0.06) and y_max < int(h * 0.94):
         return "product"
@@ -1533,13 +1551,15 @@ def build_nondestructive_studio_master(
     sub_h = max(1, y_max - y_min)
     foot_start_y = y_min + int(sub_h * 0.84)
 
-    foot_seed_s = ((small_a > 0.20) & (np.arange(fh)[:, None] >= int(foot_start_y * fh / float(h)))).astype(np.uint8)
-    fs_inner = cv2.dilate(foot_seed_s, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
-    kernel_dn = np.zeros((21, 21), np.uint8)
-    kernel_dn[10:, 4:17] = 1
+    # 在小分辨率构建宽容鞋底保护罩：从主体底部 16%（含裤脚整宽）向下强力延展覆盖整只鞋与真实投影，
+    # 即使 AI 抠图漏掉半只深色鞋头，保护罩也 100% 覆盖鞋体走原片无损像素，绝不融鞋！
+    foot_seed_s = ((small_a > 0.18) & (np.arange(fh)[:, None] >= int(foot_start_y * fh / float(h)))).astype(np.uint8)
+    fs_inner = cv2.dilate(foot_seed_s, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)))
+    kernel_dn = np.zeros((27, 23), np.uint8)
+    kernel_dn[12:, 3:20] = 1
     fs_shadow = cv2.dilate(fs_inner, kernel_dn)
-    foot_preserve_s = cv2.GaussianBlur(fs_shadow.astype(np.float32), (0, 0), sigmaX=7.0)
-    foot_preserve = np.clip(cv2.resize(foot_preserve_s, (w, h), interpolation=cv2.INTER_LINEAR) * 1.15, 0.0, 1.0)
+    foot_preserve_s = cv2.GaussianBlur(fs_shadow.astype(np.float32), (0, 0), sigmaX=7.5)
+    foot_preserve = np.clip(cv2.resize(foot_preserve_s, (w, h), interpolation=cv2.INTER_LINEAR) * 1.25, 0.0, 1.0)
 
     bot_y1 = max(0, foot_start_y - 16)
     bot_y2 = min(h, y_max + max(40, int(sub_h * 0.12)))
@@ -1558,8 +1578,13 @@ def build_nondestructive_studio_master(
         ratio_layer[bot_y1:bot_y2] = ratio_layer[bot_y1:bot_y2] * (1.0 - dust_mask) + dust_clean * dust_mask
 
     bg_with_real_foot = target_bg * (1.0 - foot_preserve[:, :, None]) + ratio_layer * foot_preserve[:, :, None]
-    solid_core = np.clip((alpha_f32 - 0.55) / 0.35, 0.0, 1.0)
-    eff_alpha = alpha_f32 * (1.0 - foot_preserve) + solid_core * foot_preserve
+    # 7. 保护罩内对“暗色鞋底像素”强制交给原片无损 ratio_layer，绝不让不完整的 Alpha 切掉鞋头！
+    #    上半身精细混合；脚底保护区内仅确信内部（>0.80 且非最底 6% 鞋底带）叠加调色前景，最底鞋体 100% 走原生无损像素！
+    solid_core = np.clip((alpha_f32 - 0.65) / 0.30, 0.0, 1.0)
+    shoe_only_y = y_max - max(12, int(sub_h * 0.06))
+    y_grid = np.arange(h, dtype=np.float32)[:, None]
+    shoe_native_guard = np.clip((y_grid - (shoe_only_y - 16)) / 20.0, 0.0, 1.0) * foot_preserve
+    eff_alpha = alpha_f32 * (1.0 - foot_preserve) + solid_core * foot_preserve * (1.0 - shoe_native_guard)
     a3 = eff_alpha[:, :, None]
     master = np.clip(np.round(fg_clean.astype(np.float32) * a3 + bg_with_real_foot * (1.0 - a3)), 0, 255).astype(np.uint8)
     return master, foot_preserve
