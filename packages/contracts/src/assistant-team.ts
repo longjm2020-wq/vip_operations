@@ -449,6 +449,56 @@ export type TeamArtifact = {
   tags: string[];
   createdAt: string;
 };
+export type TeamExecutionRouteMode =
+  | "local_silent"
+  | "hybrid"
+  | "cloud_tiered";
+
+export type TeamTokenUsageBucket = {
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costRmb: number;
+  exactCostCalls: number;
+};
+
+export type TeamTokenModelBreakdown = TeamTokenUsageBucket & {
+  model: string;
+  provider?: string;
+};
+
+export type TeamTokenEmployeeBreakdown = TeamTokenUsageBucket & {
+  memberId: string;
+  memberName: string;
+  reworkTokens: number;
+  reworkCostRmb: number;
+};
+
+export type TeamTokenLedger = TeamTokenUsageBucket & {
+  cacheHitRate: number;
+  reworkTokens: number;
+  reworkCostRmb: number;
+  estimatedSavedRmb: number;
+  localSilentJobs: number;
+  codeRefereeBlocked: number;
+  cascadeEscalations: number;
+  contextFoldedChars: number;
+  budgetLimitRmb: number;
+  budgetWarned: boolean;
+  budgetExceeded: boolean;
+  recommendedRoute: TeamExecutionRouteMode;
+  routeReason: string;
+  byPurpose: Record<
+    "plan" | "knowledge" | "execute" | "review" | "rework",
+    TeamTokenUsageBucket
+  >;
+  byModel: TeamTokenModelBreakdown[];
+  byEmployee: TeamTokenEmployeeBreakdown[];
+};
+
 export type TeamStep = TeamPlanStep & {
   status: TeamStepStatus;
   needsInput?: boolean;
@@ -456,6 +506,9 @@ export type TeamStep = TeamPlanStep & {
   model?: string;
   modelId?: string;
   routeReason?: string;
+  routeMode?: TeamExecutionRouteMode;
+  escalatedModel?: boolean;
+  tokenUsage?: TeamTokenUsageBucket;
   result?: string;
   review?: string;
   error?: string;
@@ -473,6 +526,8 @@ export type TeamGroupMessageKind =
   | "review_rejected"
   | "needs_input"
   | "user_reply"
+  | "budget_warning"
+  | "actuary_report"
   | "group_completed";
 export type TeamGroupMessage = {
   id: string;
@@ -521,4 +576,5 @@ export type TeamRun = {
   groupName?: string;
   activeEmployeeIds?: string[];
   groupMessages?: TeamGroupMessage[];
+  tokenLedger?: TeamTokenLedger;
 };

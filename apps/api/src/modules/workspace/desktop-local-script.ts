@@ -17,6 +17,7 @@ import {
   localScriptCompleteSchema,
   localScriptPreviewUploadSchema,
   localScriptProgressSchema,
+  localSilentDataParamsSchema,
   localVideoEditParamsSchema,
   type DesktopFolderPickState,
   type DesktopPolledScriptJob,
@@ -377,14 +378,20 @@ export async function completeDesktopFolderPick(
   return { ok: true };
 }
 
-/** 将一条受控本机 Python 脚本任务（修图或剪辑）入队到用户在线的 Windows 桌面助手 */
+/** 将一条受控本机 Python 脚本任务（修图、剪辑或通用静默数据/文件批处理）入队到用户在线的 Windows 桌面助手 */
 export async function queueLocalScriptJob(
   c: Context,
   input: {
     deviceId?: string;
     teamRunId?: string | null;
     stepId?: string;
-    employeeKind: "image" | "video" | "custom";
+    employeeKind:
+      | "image"
+      | "video"
+      | "writing"
+      | "research"
+      | "review"
+      | "custom";
     scriptKind: LocalScriptKind;
     params: unknown;
   },
@@ -393,7 +400,9 @@ export async function queueLocalScriptJob(
   const validatedParams =
     input.scriptKind === "retouch_batch"
       ? parse(localRetouchParamsSchema, input.params)
-      : parse(localVideoEditParamsSchema, input.params);
+      : input.scriptKind === "video_edit_batch"
+        ? parse(localVideoEditParamsSchema, input.params)
+        : parse(localSilentDataParamsSchema, input.params);
 
   let device: ReadyLocalPythonDevice | null = null;
   if (input.deviceId) {
@@ -559,17 +568,40 @@ export async function pollLocalScriptForDevice(
       return { ...setupFlag, scriptJob: null };
     }
 
-    const activeJob = await one(
+    // 终极版三通道物理隔离并发调度池：
+    // v1.9.0+ 桌面端支持 multiChannelReady，轻 I/O 数据脚本(4并发)、图像精修(2并发)、视频渲染(1并发)互相隔离不阻塞；
+    // 旧版桌面端自动回退单路兼容。
+    const multiChannel = options.localPythonEnv?.multiChannelReady === true;
+    const activeRows = await rows(
       tx,
-      `SELECT id FROM public.assistant_desktop_script_jobs
+      `SELECT script_kind FROM public.assistant_desktop_script_jobs
        WHERE device_id = $1::uuid
          AND user_id = $2::bigint
-         AND status IN ('PREPARING_ENV', 'RUNNING', 'UPLOADING_PREVIEWS')
-       LIMIT 1`,
+         AND status IN ('PREPARING_ENV', 'RUNNING', 'UPLOADING_PREVIEWS')`,
       deviceId,
       userId,
     );
-    if (activeJob) {
+
+    if (!multiChannel) {
+      if (activeRows.length > 0) {
+        return { ...setupFlag, scriptJob: null };
+      }
+    }
+
+    const activeCountByKind = {
+      silent_data_batch: activeRows.filter((r) => r.script_kind === "silent_data_batch").length,
+      retouch_batch: activeRows.filter((r) => r.script_kind === "retouch_batch").length,
+      video_edit_batch: activeRows.filter((r) => r.script_kind === "video_edit_batch").length,
+    };
+    const eligibleKinds: LocalScriptKind[] = [];
+    if (multiChannel) {
+      if (activeCountByKind.silent_data_batch < 4) eligibleKinds.push("silent_data_batch");
+      if (activeCountByKind.retouch_batch < 2) eligibleKinds.push("retouch_batch");
+      if (activeCountByKind.video_edit_batch < 1) eligibleKinds.push("video_edit_batch");
+    } else {
+      eligibleKinds.push("retouch_batch", "video_edit_batch", "silent_data_batch");
+    }
+    if (!eligibleKinds.length) {
       return { ...setupFlag, scriptJob: null };
     }
 
@@ -579,11 +611,15 @@ export async function pollLocalScriptForDevice(
        WHERE device_id = $1::uuid
          AND user_id = $2::bigint
          AND status = 'QUEUED'
-       ORDER BY created_at ASC
+         AND script_kind = ANY($3::text[])
+       ORDER BY
+         CASE WHEN script_kind = 'silent_data_batch' THEN 0 ELSE 1 END ASC,
+         created_at ASC
        LIMIT 1
        FOR UPDATE SKIP LOCKED`,
       deviceId,
       userId,
+      eligibleKinds,
     );
     if (!queued) {
       return { ...setupFlag, scriptJob: null };

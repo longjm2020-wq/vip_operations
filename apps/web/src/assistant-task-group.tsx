@@ -6,6 +6,7 @@ import {
   Empty,
   Input,
   Modal,
+  Progress,
   Segmented,
   Select,
   Spin,
@@ -114,7 +115,29 @@ const roleBadgeLabels: Record<TeamGroupMessage["kind"], string> = {
   review_rejected: "驳回返工",
   needs_input: "待补充资料",
   user_reply: "你回复",
+  budget_warning: "预算预警",
+  actuary_report: "精算报告",
   group_completed: "结项交付",
+};
+
+function formatCompactTokensUi(tokens: number): string {
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2)}M`;
+  if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(1)}k`;
+  return String(Math.round(tokens || 0));
+}
+
+const routeModeLabels: Record<string, string> = {
+  local_silent: "本机静默优先 · 0 执行 Token",
+  hybrid: "智能混合省钱 · 主图云端+辅图本机",
+  cloud_tiered: "云端分级级联 · Fast探路+返工升档",
+};
+
+const purposeLabelsUi: Record<string, string> = {
+  plan: "规划调度",
+  knowledge: "知识检索",
+  execute: "成员执行",
+  review: "独立质检",
+  rework: "返工重做",
 };
 
 /** 向下兼容：若任务已有真实群消息直接返回，否则按步骤与产物合成可回放的群聊流。 */
@@ -786,6 +809,7 @@ export function TaskGroupRoomView({
   );
   const [busyAction, setBusyAction] = useState("");
   const [showDeliverables, setShowDeliverables] = useState(false);
+  const [showActuaryModal, setShowActuaryModal] = useState(false);
   const [stepsExpanded, setStepsExpanded] = useState(false);
   const [replyText, setReplyText] = useState("");
   const [replyAttachments, setReplyAttachments] = useState<AgentOptions>({
@@ -1005,6 +1029,24 @@ export function TaskGroupRoomView({
           <span className="task-group-call-counter">
             调用 {task.modelCalls}/{task.maxModelCalls}
           </span>
+          {task.tokenLedger && (
+            <Tooltip title="点击查看实时 Token 消耗精算账单与降本明细">
+              <button
+                type="button"
+                className={`task-group-actuary-pill${task.tokenLedger.budgetExceeded ? " is-danger" : task.tokenLedger.budgetWarned ? " is-warn" : ""}`}
+                onClick={() => setShowActuaryModal(true)}
+              >
+                <ThunderboltOutlined />
+                <span>
+                  {formatCompactTokensUi(task.tokenLedger.totalTokens)} · ¥
+                  {task.tokenLedger.costRmb.toFixed(2)}
+                </span>
+                {task.tokenLedger.cacheHitRate > 0 && (
+                  <small>缓存 {task.tokenLedger.cacheHitRate}%</small>
+                )}
+              </button>
+            </Tooltip>
+          )}
           <Button
             size="small"
             icon={<FolderOpenOutlined />}
@@ -1428,6 +1470,148 @@ export function TaskGroupRoomView({
           {replyError && <Alert type="error" title={replyError} />}
         </div>
       ) : null}
+      {task.tokenLedger && (
+        <Modal
+          open={showActuaryModal}
+          onCancel={() => setShowActuaryModal(false)}
+          footer={null}
+          width={680}
+          title="Token 消耗精算账单 · 实时监控"
+        >
+          <div className="actuary-modal-body">
+            <div className="actuary-route-banner">
+              <Tag color="geekblue">
+                {routeModeLabels[task.tokenLedger.recommendedRoute] ||
+                  "智能分级路由"}
+              </Tag>
+              <span>{task.tokenLedger.routeReason}</span>
+            </div>
+            <div className="employee-growth-metrics">
+              <div className="employee-growth-metric">
+                <span>总消耗 Tokens</span>
+                <strong>{formatCompactTokensUi(task.tokenLedger.totalTokens)}</strong>
+              </div>
+              <div className="employee-growth-metric">
+                <span>估算 / 实付费用</span>
+                <strong>¥{task.tokenLedger.costRmb.toFixed(3)}</strong>
+              </div>
+              <div className="employee-growth-metric">
+                <span>Prompt Cache 命中</span>
+                <strong>{task.tokenLedger.cacheHitRate}%</strong>
+              </div>
+              <div className="employee-growth-metric">
+                <span>精算策略已省</span>
+                <strong>¥{task.tokenLedger.estimatedSavedRmb.toFixed(2)}</strong>
+              </div>
+            </div>
+            <div className="actuary-budget-bar">
+              <div className="actuary-budget-head">
+                <span>任务预算护栏</span>
+                <small>
+                  ¥{task.tokenLedger.costRmb.toFixed(3)} / ¥
+                  {task.tokenLedger.budgetLimitRmb.toFixed(2)}
+                </small>
+              </div>
+              <Progress
+                percent={Math.min(
+                  100,
+                  Math.round(
+                    (task.tokenLedger.costRmb /
+                      Math.max(0.01, task.tokenLedger.budgetLimitRmb)) *
+                      100,
+                  ),
+                )}
+                size="small"
+                status={
+                  task.tokenLedger.budgetExceeded
+                    ? "exception"
+                    : task.tokenLedger.budgetWarned
+                      ? "active"
+                      : "normal"
+                }
+              />
+            </div>
+            <div className="actuary-saving-pills">
+              <Tag>本机静默执行 {task.tokenLedger.localSilentJobs} 次</Tag>
+              <Tag>0 Token 代码初审拦截 {task.tokenLedger.codeRefereeBlocked} 次</Tag>
+              <Tag>级联自动升档 {task.tokenLedger.cascadeEscalations} 次</Tag>
+              <Tag>
+                上下文折叠{" "}
+                {formatCompactTokensUi(task.tokenLedger.contextFoldedChars)} 字
+              </Tag>
+              <Tag color={task.tokenLedger.reworkCostRmb > 0 ? "orange" : "green"}>
+                返工耗费 ¥{task.tokenLedger.reworkCostRmb.toFixed(3)}
+              </Tag>
+            </div>
+            <div className="actuary-section">
+              <h4>分环节拆解</h4>
+              <div className="actuary-breakdown-grid">
+                {(
+                  ["plan", "knowledge", "execute", "review", "rework"] as const
+                ).map((k) => {
+                  const b = task.tokenLedger!.byPurpose[k];
+                  const pct =
+                    task.tokenLedger!.totalTokens > 0
+                      ? Math.round(
+                          (b.totalTokens / task.tokenLedger!.totalTokens) * 100,
+                        )
+                      : 0;
+                  return (
+                    <div key={k} className="actuary-breakdown-row">
+                      <span>{purposeLabelsUi[k]}</span>
+                      <strong>
+                        {formatCompactTokensUi(b.totalTokens)} ({pct}%)
+                      </strong>
+                      <small>
+                        ¥{b.costRmb.toFixed(3)} · {b.calls}次
+                      </small>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            {task.tokenLedger.byModel.length > 0 && (
+              <div className="actuary-section">
+                <h4>分模型明细</h4>
+                <div className="actuary-table">
+                  {task.tokenLedger.byModel.map((m) => (
+                    <div key={m.model} className="actuary-table-row">
+                      <span title={m.model}>{m.model}</span>
+                      <small>
+                        入 {formatCompactTokensUi(m.inputTokens)} / 出{" "}
+                        {formatCompactTokensUi(m.outputTokens)}
+                        {m.reasoningTokens > 0
+                          ? `（思 ${formatCompactTokensUi(m.reasoningTokens)}）`
+                          : ""}
+                      </small>
+                      <strong>¥{m.costRmb.toFixed(3)}</strong>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {task.tokenLedger.byEmployee.length > 0 && (
+              <div className="actuary-section">
+                <h4>分员工消耗</h4>
+                <div className="actuary-table">
+                  {task.tokenLedger.byEmployee.map((e) => (
+                    <div key={e.memberId} className="actuary-table-row">
+                      <span>{e.memberName}</span>
+                      <small>
+                        {formatCompactTokensUi(e.totalTokens)} Tokens · {e.calls}次
+                        {e.reworkCostRmb > 0
+                          ? `（返工 ¥${e.reworkCostRmb.toFixed(3)}）`
+                          : ""}
+                      </small>
+                      <strong>¥{e.costRmb.toFixed(3)}</strong>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }

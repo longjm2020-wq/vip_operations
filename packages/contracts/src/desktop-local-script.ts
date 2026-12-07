@@ -1,7 +1,19 @@
 import { z } from "zod";
 
-export const localScriptKinds = ["retouch_batch", "video_edit_batch"] as const;
+export const localScriptKinds = [
+  "retouch_batch",
+  "video_edit_batch",
+  "silent_data_batch",
+] as const;
 export type LocalScriptKind = (typeof localScriptKinds)[number];
+
+export const silentDataOperations = [
+  "folder_inventory",
+  "table_clean_merge",
+  "batch_rename",
+  "doc_extract_merge",
+] as const;
+export type SilentDataOperation = (typeof silentDataOperations)[number];
 
 export const localScriptJobStatuses = [
   "QUEUED",
@@ -83,6 +95,8 @@ export const localPythonEnvSchema = z
     ffmpegReady: z.boolean().optional(),
     hwEncoder: z.string().trim().max(40).optional(),
     cpuCores: z.number().int().min(1).max(256).optional(),
+    multiChannelReady: z.boolean().optional(),
+    desktopVersion: z.string().trim().max(32).optional(),
     stage: z.string().trim().max(240).optional(),
     error: z.string().trim().max(400).optional(),
     updatedAt: z.string().trim().max(64).optional(),
@@ -200,6 +214,29 @@ export const localVideoEditParamsSchema = z
 
 export type LocalVideoEditParams = z.infer<typeof localVideoEditParamsSchema>;
 
+/** 通用本机静默数据/文件批处理参数（0 Token、后台无窗、绝不抢占前台键鼠，只读原目录 + 独立输出目录）。 */
+export const localSilentDataParamsSchema = z
+  .object({
+    title: z.string().trim().min(1).max(120),
+    inputDir: localWindowsDirSchema,
+    outputSubdir: safeSubdirNameSchema.default(""),
+    operation: z.enum(silentDataOperations).default("folder_inventory"),
+    extensions: z.array(z.string().trim().max(16)).max(24).default([]),
+    recursive: z.boolean().default(true),
+    renamePrefix: z.string().trim().max(40).default(""),
+    renameSuffix: z.string().trim().max(40).default(""),
+    renameFind: z.string().max(80).default(""),
+    renameReplace: z.string().max(80).default(""),
+    dedupeByColumns: z.array(z.string().trim().max(60)).max(8).default([]),
+    groupByColumn: z.string().trim().max(60).default(""),
+    sumColumns: z.array(z.string().trim().max(60)).max(12).default([]),
+    maxSummaryChars: z.number().int().min(500).max(24000).default(8000),
+    note: z.string().trim().max(500).default(""),
+  })
+  .strict();
+
+export type LocalSilentDataParams = z.infer<typeof localSilentDataParamsSchema>;
+
 export const localScriptProgressSchema = z
   .object({
     attemptId: z.string().uuid(),
@@ -255,7 +292,7 @@ export type LocalScriptJobView = {
   id: string;
   deviceId: string;
   teamRunId: string | null;
-  employeeKind: "image" | "video" | "custom";
+  employeeKind: "image" | "video" | "writing" | "research" | "review" | "custom";
   scriptKind: LocalScriptKind;
   title: string;
   status: LocalScriptJobStatus;

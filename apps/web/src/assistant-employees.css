@@ -1866,3 +1866,176 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Token 消耗精算师 · 实时精算胶囊、账单弹窗、帕累托提示与本机零费技能 */
+.task-group-actuary-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(138, 207, 195, 0.35);
+  background: rgba(138, 207, 195, 0.1);
+  color: #8acfc3;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease;
+}
+.task-group-actuary-pill:hover {
+  background: rgba(138, 207, 195, 0.18);
+  border-color: rgba(138, 207, 195, 0.55);
+}
+.task-group-actuary-pill.is-warn {
+  border-color: rgba(221, 193, 142, 0.5);
+  background: rgba(221, 193, 142, 0.12);
+  color: #ddc18e;
+}
+.task-group-actuary-pill.is-danger {
+  border-color: rgba(222, 165, 187, 0.6);
+  background: rgba(222, 165, 187, 0.14);
+  color: #dea5bb;
+}
+.task-group-actuary-pill small {
+  opacity: 0.85;
+  padding-left: 4px;
+  border-left: 1px solid currentColor;
+}
+.actuary-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.actuary-audit-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+.actuary-route-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  background: rgba(155, 170, 255, 0.06);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.actuary-budget-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.actuary-budget-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+}
+.actuary-saving-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.actuary-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.actuary-section h4 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--app-secondary);
+}
+.actuary-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+.actuary-breakdown-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 11px;
+}
+.actuary-breakdown-row strong {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.actuary-breakdown-row small {
+  color: var(--app-subtle);
+}
+.actuary-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.actuary-table-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.4fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--app-border);
+  font-size: 12px;
+}
+.actuary-table-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.actuary-table-row > small {
+  color: var(--app-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.actuary-table-row > strong {
+  font-variant-numeric: tabular-nums;
+}
+.actuary-pareto-tip {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(138, 207, 195, 0.3);
+  background: rgba(138, 207, 195, 0.07);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.actuary-local-skill-form {
+  display: grid;
+  grid-template-columns: 1fr 150px;
+  gap: 8px;
+}
+.actuary-local-skill-form > :nth-child(3) {
+  grid-column: 1 / 2;
+}
+.actuary-local-skill-form > :nth-child(4) {
+  grid-column: 2 / 3;
+}
+@media (max-width: 640px) {
+  .actuary-breakdown-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .actuary-local-skill-form {
+    grid-template-columns: 1fr;
+  }
+  .actuary-local-skill-form > :nth-child(3),
+  .actuary-local-skill-form > :nth-child(4) {
+    grid-column: auto;
+  }
+}

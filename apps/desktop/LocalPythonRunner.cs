@@ -44,6 +44,7 @@ static class LocalPythonRunner {
         string fileName;
         if (scriptKind == "retouch_batch") fileName = "retouch_batch.py";
         else if (scriptKind == "video_edit_batch") fileName = "video_edit_batch.py";
+        else if (scriptKind == "silent_data_batch") fileName = "silent_data_batch.py";
         else throw new InvalidOperationException("不支持的本机脚本类型：" + scriptKind);
 
         string baseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -108,6 +109,8 @@ static class LocalPythonRunner {
             if (cachedEnvState != null) {
                 var copy = new Dictionary<string, object>(cachedEnvState);
                 copy["cpuCores"] = cores;
+                copy["multiChannelReady"] = true;
+                copy["desktopVersion"] = ShellPolicy.Version;
                 return copy;
             }
             try {
@@ -119,6 +122,8 @@ static class LocalPythonRunner {
                         string py = FindExistingIsolatedPython();
                         if (isReady && !string.IsNullOrEmpty(py)) {
                             parsed["cpuCores"] = cores;
+                            parsed["multiChannelReady"] = true;
+                            parsed["desktopVersion"] = ShellPolicy.Version;
                             cachedEnvState = parsed;
                             return new Dictionary<string, object>(cachedEnvState);
                         }
@@ -133,6 +138,8 @@ static class LocalPythonRunner {
                     { "ready", false },
                     { "status", "uninitialized" },
                     { "cpuCores", cores },
+                    { "multiChannelReady", true },
+                    { "desktopVersion", ShellPolicy.Version },
                     { "stage", "检测到局部运行时，首次任务将自动校验组件" }
                 };
             }
@@ -140,6 +147,8 @@ static class LocalPythonRunner {
                 { "ready", false },
                 { "status", "uninitialized" },
                 { "cpuCores", cores },
+                { "multiChannelReady", true },
+                { "desktopVersion", ShellPolicy.Version },
                 { "stage", "换新电脑或首次执行时会自动配置独立 Python 修图/剪辑环境" }
             };
         }
@@ -152,6 +161,8 @@ static class LocalPythonRunner {
             { "stage", string.IsNullOrEmpty(stage) ? "" : (stage.Length > 220 ? stage.Substring(0, 220) : stage) },
             { "ffmpegReady", ffmpegReady },
             { "cpuCores", Math.Max(1, Environment.ProcessorCount) },
+            { "multiChannelReady", true },
+            { "desktopVersion", ShellPolicy.Version },
             { "updatedAt", DateTime.UtcNow.ToString("o") }
         };
         if (!string.IsNullOrEmpty(pythonVersion)) {
@@ -899,6 +910,41 @@ static class LocalPythonRunner {
         return RunProcessAsync(fileName, args, workingDir, null, CancellationToken.None, timeoutMs).GetAwaiter().GetResult();
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct LASTINPUTINFO {
+        public uint cbSize;
+        public uint dwTime;
+    }
+
+    [DllImport("user32.dll")]
+    static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
+    /** 检测用户最近一次物理键鼠输入距今毫秒数，用于实现前台人机零冲突自动让路。 */
+    static uint GetUserIdleMs() {
+        try {
+            var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO)) };
+            if (!GetLastInputInfo(ref info)) return 60000;
+            uint nowTick = unchecked((uint)Environment.TickCount);
+            return unchecked(nowTick - info.dwTime);
+        } catch {
+            return 60000;
+        }
+    }
+
+    static void AdjustProcessPriorityForUser(Process proc) {
+        try {
+            if (proc == null || proc.HasExited) return;
+            uint idleMs = GetUserIdleMs();
+            // 用户近 15 秒内在前台操作时自动降为 BelowNormal 绝不卡顿；空闲超过 20 秒恢复 Normal 满血跑
+            ProcessPriorityClass desired = idleMs < 15000 ? ProcessPriorityClass.BelowNormal : ProcessPriorityClass.Normal;
+            if (proc.PriorityClass != desired) {
+                proc.PriorityClass = desired;
+            }
+        } catch {
+            // 进程可能刚退出，忽略
+        }
+    }
+
     static Task<ProcessResult> RunProcessAsync(
         string fileName,
         string[] args,
@@ -933,6 +979,7 @@ static class LocalPythonRunner {
                 } catch {
                     // Best-effort job assignment; process may already exit immediately on fast probes
                 }
+                AdjustProcessPriorityForUser(proc);
                 var stdoutBuf = new StringBuilder();
                 var stderrBuf = new StringBuilder();
                 var outDone = new ManualResetEventSlim(false);
@@ -955,10 +1002,15 @@ static class LocalPythonRunner {
                 proc.BeginErrorReadLine();
 
                 var sw = Stopwatch.StartNew();
+                long lastPriorityTick = 0;
                 while (!proc.WaitForExit(200)) {
                     if (ct.IsCancellationRequested) {
                         try { proc.Kill(); } catch {}
                         throw new OperationCanceledException(ct);
+                    }
+                    if (sw.ElapsedMilliseconds - lastPriorityTick >= 3000) {
+                        lastPriorityTick = sw.ElapsedMilliseconds;
+                        AdjustProcessPriorityForUser(proc);
                     }
                     if (sw.ElapsedMilliseconds > timeoutMs) {
                         try { proc.Kill(); } catch {}
@@ -1004,7 +1056,8 @@ static class LocalPythonRunner {
 
         string retouchScript = ResolveScriptPath("retouch_batch");
         string videoScript = ResolveScriptPath("video_edit_batch");
-        if (!File.Exists(retouchScript) || !File.Exists(videoScript)) {
+        string silentScript = ResolveScriptPath("silent_data_batch");
+        if (!File.Exists(retouchScript) || !File.Exists(videoScript) || !File.Exists(silentScript)) {
             throw new Exception("Missing packaged Python runner scripts");
         }
         return 0;

@@ -88,6 +88,91 @@ export type EmployeeGrowthStats = {
   lastActiveAt: string | null;
 };
 
+/** 终极版：高频任务固化的本机零 Token 静默脚本技能。 */
+export const employeeLocalSkillSchema = z
+  .object({
+    id: z.string().trim().min(1).max(40),
+    name: z.string().trim().min(2, "请填写至少两个字的技能名称").max(60),
+    scriptKind: z.enum(["retouch_batch", "video_edit_batch", "silent_data_batch"]),
+    triggerHint: z.string().trim().min(2).max(160),
+    params: z.record(z.string(), z.unknown()).default({}),
+    runCount: z.number().int().min(0).default(0),
+    savedRmbTotal: z.number().min(0).default(0),
+    createdAt: z.string().trim().max(64),
+  })
+  .strict();
+export type EmployeeLocalSkill = z.infer<typeof employeeLocalSkillSchema>;
+
+export const employeeLocalSkillCreateSchema = z
+  .object({
+    name: z.string().trim().min(2, "请填写至少两个字的技能名称").max(60),
+    scriptKind: z.enum(["retouch_batch", "video_edit_batch", "silent_data_batch"]),
+    triggerHint: z.string().trim().min(2, "请说明触发场景").max(160),
+    params: z.record(z.string(), z.unknown()).default({}),
+  })
+  .strict();
+
+export type EmployeeCostStats = {
+  totalCalls: number;
+  totalTokens: number;
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  cachedTokens: number;
+  cacheHitRate: number;
+  totalCostRmb: number;
+  avgCostPerRunRmb: number;
+  reworkCostRmb: number;
+  reworkWasteRate: number;
+  localSilentJobs: number;
+  estimatedSavedRmb: number;
+  topModel: string | null;
+  paretoTip: string;
+};
+
+export type ActuaryRecommendation = {
+  id: string;
+  severity: "high" | "medium" | "low";
+  title: string;
+  detail: string;
+  estimatedMonthlySaveRmb: number;
+  employeeId?: string;
+};
+
+export type ActuaryAuditReport = {
+  days: number;
+  totalRuns: number;
+  totalCalls: number;
+  totalTokens: number;
+  cachedTokens: number;
+  cacheHitRate: number;
+  totalCostRmb: number;
+  reworkCostRmb: number;
+  reworkWasteRate: number;
+  localSilentJobs: number;
+  codeRefereeBlocked: number;
+  cascadeEscalations: number;
+  estimatedSavedRmb: number;
+  byModel: Array<{
+    model: string;
+    calls: number;
+    totalTokens: number;
+    costRmb: number;
+    cacheHitRate: number;
+  }>;
+  topRuns: Array<{
+    runId: string;
+    groupName: string;
+    status: string;
+    totalTokens: number;
+    costRmb: number;
+    reworkCostRmb: number;
+    localSilentJobs: number;
+    createdAt: string;
+  }>;
+  recommendations: ActuaryRecommendation[];
+};
+
 export const employeeProfileSchema = z
   .object({
     name: z.string().trim().min(1, "请填写员工称呼").max(30),
@@ -104,6 +189,8 @@ export const employeeProfileSchema = z
     knowledge: z.string().max(6000).default(""),
     acceptance: z.string().trim().max(3000).default(""),
     lessons: z.array(employeeLessonSchema).max(30).default([]),
+    localSkills: z.array(employeeLocalSkillSchema).max(20).default([]),
+    taskBudgetRmb: z.number().min(0.5).max(200).default(8),
     workModel: employeeModelPolicySchema.default({
       mode: "auto",
       modelIds: [],
@@ -142,6 +229,7 @@ export type Employee = EmployeeProfile & {
   activeTasks: number;
   queuedTasks: number;
   growthStats?: EmployeeGrowthStats;
+  costStats?: EmployeeCostStats;
 };
 export const employeeCreativeSpecSchema = z
   .object({

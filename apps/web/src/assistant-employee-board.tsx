@@ -388,6 +388,13 @@ export function AssistantEmployeeBoard({
                           <small>
                             {stepTotal > 0 ? `步骤 ${stepDone}/${stepTotal} · ` : ""}
                             调用 {task.modelCalls}/{task.maxModelCalls}
+                            {task.tokenLedger && task.tokenLedger.totalTokens > 0
+                              ? ` · ${
+                                  task.tokenLedger.totalTokens >= 1000
+                                    ? `${(task.tokenLedger.totalTokens / 1000).toFixed(1)}k`
+                                    : task.tokenLedger.totalTokens
+                                } · ¥${task.tokenLedger.costRmb.toFixed(2)}`
+                              : ""}
                             {resultCount > 0 ? ` · 产物 ${resultCount}` : ""}
                             {" · "}
                             {relativeTime(task.updatedAt)}

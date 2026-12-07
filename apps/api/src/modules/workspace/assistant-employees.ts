@@ -53,6 +53,10 @@ import {
   extractOwnerCorrectionLesson,
   loadEmployeeGrowthStats,
 } from "./employee-cultivation.js";
+import {
+  buildCostStatsView,
+  loadEmployeeCostStats,
+} from "./token-actuary.js";
 
 const uuid = z.string().uuid();
 const active = "('QUEUED','PLANNING','RUNNING','REVIEWING')";
@@ -85,6 +89,7 @@ async function requireQueueSpace(tx: Tx, userId: string) {
 const profileView = (
   row: Row,
   growthMap?: Awaited<ReturnType<typeof loadEmployeeGrowthStats>>,
+  costMap?: Awaited<ReturnType<typeof loadEmployeeCostStats>>,
 ): Employee => {
   const parsed = employeeProfileSchema.parse(row.profile);
   return {
@@ -101,6 +106,7 @@ const profileView = (
       parsed.lessons?.length || 0,
       growthMap,
     ),
+    costStats: buildCostStatsView(row.id, costMap || new Map()),
   };
 };
 async function employeeTaskCounts(tx: Tx, userId: string) {
@@ -121,7 +127,7 @@ async function employeeTaskCounts(tx: Tx, userId: string) {
 
 export async function listEmployees(c: Context): Promise<EmployeeDirectory> {
   requireAssistant(c);
-  const [found, counts, growthMap] = await Promise.all([
+  const [found, counts, growthMap, costMap] = await Promise.all([
     rows(
       db,
       "SELECT * FROM public.personal_assistant_employees WHERE user_id=$1::bigint ORDER BY created_at,id",
@@ -129,10 +135,11 @@ export async function listEmployees(c: Context): Promise<EmployeeDirectory> {
     ),
     employeeTaskCounts(db, c.actor.id),
     loadEmployeeGrowthStats(db, c.actor.id),
+    loadEmployeeCostStats(db, c.actor.id, 30),
   ]);
   return {
     employees: found.map((row) =>
-      profileView({ ...row, ...counts.get(row.id) }, growthMap),
+      profileView({ ...row, ...counts.get(row.id) }, growthMap, costMap),
     ),
     maxEmployees,
   };
@@ -621,7 +628,7 @@ export async function listEmployeeTasks(
     SELECT r.id,r.status,r.stage,r.summary,r.error_note,r.created_at,r.updated_at,
       jsonb_build_object('engine',r.input->'engine','goal',r.input->'goal','attachmentIds',r.input->'attachmentIds',
         'settings',jsonb_build_object('members','[]'::jsonb)) AS input,
-      jsonb_build_object('phase',r.state->'phase','inputRequestId',r.state->'inputRequestId') AS state,
+      jsonb_build_object('phase',r.state->'phase','inputRequestId',r.state->'inputRequestId','tokenLedger',r.state->'tokenLedger') AS state,
       r.state->>'groupName' AS group_name,
       r.state->'activeEmployeeIds' AS active_employee_ids,
       CASE WHEN jsonb_typeof(r.state->'groupMessages')='array' AND jsonb_array_length(r.state->'groupMessages')>0

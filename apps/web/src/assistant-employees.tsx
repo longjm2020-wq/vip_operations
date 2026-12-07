@@ -15,6 +15,7 @@ import {
   Empty,
   Input,
   InputNumber,
+  Modal,
   Select,
   Segmented,
   Spin,
@@ -77,10 +78,12 @@ import {
   employeeTemplate,
   employeeProfileSchema,
   maxEmployeesPerTask,
+  type ActuaryAuditReport,
   type Employee,
   type EmployeeDirectory,
   type EmployeeCatalog,
   type EmployeeLesson,
+  type EmployeeLocalSkill,
   type EmployeeModelPolicy,
   type EmployeeProfile,
   type EmployeeTask,
@@ -395,6 +398,66 @@ function EmployeeEditor({
     [skillId, setSkillId] = useState<string>();
   const [newLessonRule, setNewLessonRule] = useState(""),
     [lessonBusy, setLessonBusy] = useState(false);
+  const [newSkillName, setNewSkillName] = useState(""),
+    [newSkillKind, setNewSkillKind] = useState<
+      "silent_data_batch" | "retouch_batch" | "video_edit_batch"
+    >("silent_data_batch"),
+    [newSkillHint, setNewSkillHint] = useState(""),
+    [localSkillBusy, setLocalSkillBusy] = useState(false);
+  const localSkillKindLabels: Record<EmployeeLocalSkill["scriptKind"], string> = {
+    silent_data_batch: "本机静默表格/文件",
+    retouch_batch: "本机批量精修",
+    video_edit_batch: "本机批量剪辑",
+  };
+  const submitLocalSkill = async () => {
+    if (!employee) return;
+    if (newSkillName.trim().length < 2 || newSkillHint.trim().length < 2) {
+      message.warning("请填写技能名称与触发场景说明");
+      return;
+    }
+    setLocalSkillBusy(true);
+    try {
+      const res = await api(`${root}/${employee.id}/local-skills`, "POST", {
+        name: newSkillName.trim(),
+        scriptKind: newSkillKind,
+        triggerHint: newSkillHint.trim(),
+        params: {},
+      });
+      const updated = (res.data as { localSkills: EmployeeLocalSkill[] })
+        .localSkills;
+      version.current += 1;
+      update("localSkills", updated);
+      setNewSkillName("");
+      setNewSkillHint("");
+      message.success("已固化为本机零 Token 静默技能");
+      await refresh();
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : "固化本机技能失败");
+    } finally {
+      setLocalSkillBusy(false);
+    }
+  };
+  const removeLocalSkill = async (skillId: string) => {
+    if (!employee) return;
+    setLocalSkillBusy(true);
+    try {
+      const res = await api(
+        `${root}/${employee.id}/local-skills/${encodeURIComponent(skillId)}/delete`,
+        "POST",
+        {},
+      );
+      const updated = (res.data as { localSkills: EmployeeLocalSkill[] })
+        .localSkills;
+      version.current += 1;
+      update("localSkills", updated);
+      message.success("已移除该本机技能");
+      await refresh();
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : "移除本机技能失败");
+    } finally {
+      setLocalSkillBusy(false);
+    }
+  };
   const lessonSourceLabels: Record<EmployeeLesson["source"], string> = {
     owner_feedback: "老板纠偏",
     review_reject: "质检复盘",
@@ -410,9 +473,10 @@ function EmployeeEditor({
     }
     setLessonBusy(true);
     try {
-      const res = await api(`${root}/${employee.id}/lessons`, {
-        method: "POST",
-        body: JSON.stringify({ rule: cleaned, pinned: true, source: "manual" }),
+      const res = await api(`${root}/${employee.id}/lessons`, "POST", {
+        rule: cleaned,
+        pinned: true,
+        source: "manual",
       });
       const updated = (res.data as { lessons: EmployeeLesson[] }).lessons;
       version.current += 1;
@@ -432,7 +496,8 @@ function EmployeeEditor({
     try {
       const res = await api(
         `${root}/${employee.id}/lessons/${encodeURIComponent(lessonId)}/toggle-pin`,
-        { method: "POST" },
+        "POST",
+        {},
       );
       const updated = (res.data as { lessons: EmployeeLesson[] }).lessons;
       version.current += 1;
@@ -450,7 +515,8 @@ function EmployeeEditor({
     try {
       const res = await api(
         `${root}/${employee.id}/lessons/${encodeURIComponent(lessonId)}/delete`,
-        { method: "POST" },
+        "POST",
+        {},
       );
       const updated = (res.data as { lessons: EmployeeLesson[] }).lessons;
       version.current += 1;
@@ -716,6 +782,120 @@ function EmployeeEditor({
                     </div>
                   ),
                 },
+                {
+                  key: "actuary",
+                  label: `Token 精算 · ROI 与本机零费技能 (${draft.localSkills?.length || 0})`,
+                  children: (
+                    <div className="employee-cultivation-panel">
+                      <div className="employee-growth-metrics">
+                        <div className="employee-growth-metric">
+                          <span>30天总花费</span>
+                          <strong>
+                            ¥{(employee.costStats?.totalCostRmb ?? 0).toFixed(2)}
+                          </strong>
+                        </div>
+                        <div className="employee-growth-metric">
+                          <span>单次均价</span>
+                          <strong>
+                            ¥{(employee.costStats?.avgCostPerRunRmb ?? 0).toFixed(2)}
+                          </strong>
+                        </div>
+                        <div className="employee-growth-metric">
+                          <span>缓存命中率</span>
+                          <strong>
+                            {employee.costStats?.totalTokens
+                              ? `${employee.costStats.cacheHitRate}%`
+                              : "—"}
+                          </strong>
+                        </div>
+                        <div className="employee-growth-metric">
+                          <span>返工浪费占比</span>
+                          <strong>
+                            {employee.costStats?.totalCostRmb
+                              ? `${employee.costStats.reworkWasteRate}%`
+                              : "0%"}
+                          </strong>
+                        </div>
+                      </div>
+                      {employee.costStats?.paretoTip && (
+                        <div className="actuary-pareto-tip">
+                          <ThunderboltOutlined />
+                          <span>{employee.costStats.paretoTip}</span>
+                        </div>
+                      )}
+                      <div className="actuary-local-skill-form">
+                        <Input
+                          size="small"
+                          maxLength={60}
+                          disabled={localSkillBusy}
+                          value={newSkillName}
+                          onChange={(e) => setNewSkillName(e.target.value)}
+                          placeholder="固化高频本机零费技能名（如：每日销售表合并去重）"
+                        />
+                        <Select
+                          size="small"
+                          disabled={localSkillBusy}
+                          value={newSkillKind}
+                          onChange={(v) => setNewSkillKind(v)}
+                          options={[
+                            { value: "silent_data_batch", label: "本机静默表格/文件" },
+                            { value: "retouch_batch", label: "本机批量精修" },
+                            { value: "video_edit_batch", label: "本机批量剪辑" },
+                          ]}
+                        />
+                        <Input
+                          size="small"
+                          maxLength={160}
+                          disabled={localSkillBusy}
+                          value={newSkillHint}
+                          onChange={(e) => setNewSkillHint(e.target.value)}
+                          placeholder="触发场景说明（如：收到本机销售报表文件夹时直接零Token去重汇总）"
+                        />
+                        <Button
+                          size="small"
+                          type="primary"
+                          loading={localSkillBusy}
+                          disabled={!newSkillName.trim() || !newSkillHint.trim()}
+                          onClick={() => void submitLocalSkill()}
+                        >
+                          固化本机技能
+                        </Button>
+                      </div>
+                      {draft.localSkills && draft.localSkills.length > 0 ? (
+                        <div className="employee-lesson-list">
+                          {draft.localSkills.map((sk) => (
+                            <div key={sk.id} className="employee-lesson-item">
+                              <div className="employee-lesson-body">
+                                <div className="employee-lesson-meta">
+                                  <Tag color="cyan" className="employee-lesson-tag">
+                                    {localSkillKindLabels[sk.scriptKind] || sk.scriptKind}
+                                  </Tag>
+                                  <strong>{sk.name}</strong>
+                                </div>
+                                <p>{sk.triggerHint}</p>
+                              </div>
+                              <div className="employee-lesson-actions">
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  danger
+                                  disabled={localSkillBusy}
+                                  onClick={() => void removeLocalSkill(sk.id)}
+                                >
+                                  删除
+                                </Button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="employee-note">
+                          可将高频批处理（表格清洗、目录盘点、固定规格精修/剪辑）固化为本机零 Token 静默技能，小序派单时优先直跑。
+                        </p>
+                      )}
+                    </div>
+                  ),
+                },
               ]
             : []),
           {
@@ -899,6 +1079,7 @@ function EmployeeEditor({
                       ["maxSteps", "单任务步骤", 1, 8],
                       ["maxRevisions", "最多返工", 0, 2],
                       ["maxModelCalls", "调用上限", 6, 120],
+                      ["taskBudgetRmb", "预算护栏(元)", 0.5, 200],
                     ] as const
                   ).map(([key, label, min, max]) => (
                     <label key={key}>
@@ -907,6 +1088,7 @@ function EmployeeEditor({
                         aria-label={`员工${label}`}
                         min={min}
                         max={max}
+                        step={key === "taskBudgetRmb" ? 1 : 1}
                         value={draft[key]}
                         onChange={(v) => v !== null && update(key, v)}
                       />
@@ -914,7 +1096,7 @@ function EmployeeEditor({
                   ))}
                 </div>
                 <p className="employee-note">
-                  优先级越大越先接单；关闭接单会让排队任务等待，正在执行的任务继续。调用上限包含规划、验收和生成任务预留，不是金额预算。
+                  优先级越大越先接单；关闭接单会让排队任务等待，正在执行的任务继续。预算护栏触发 80% 群聊提醒、100% 软熔断暂停待拍板，杜绝失控烧钱。
                 </p>
                 <label>
                   头像颜色
@@ -1322,6 +1504,16 @@ export function AssistantEmployeesPanel({
       attachments: { attachments: [] },
       employeeIds: [],
     };
+  const [actuaryOpen, setActuaryOpen] = useState(false);
+  const [actuaryDays, setActuaryDays] = useState<number>(30);
+  const actuaryAudit = useQuery({
+    queryKey: ["employee-actuary-audit", user.id, actuaryDays],
+    enabled: actuaryOpen,
+    queryFn: async () =>
+      (await api(`${root}/actuary-audit?days=${actuaryDays}`))
+        .data as ActuaryAuditReport,
+    staleTime: 15000,
+  });
   const tasks = useQuery({
     queryKey: [...tasksKey(user.id), selected || "dispatch"],
     enabled: !inDirectory && !creating && (!selected || !!employee),
@@ -1728,6 +1920,13 @@ export function AssistantEmployeesPanel({
                 <div className="employee-directory-topbar-right">
                   <Button
                     size="small"
+                    icon={<ThunderboltOutlined />}
+                    onClick={() => setActuaryOpen(true)}
+                  >
+                    Token 精算审计
+                  </Button>
+                  <Button
+                    size="small"
                     loading={applyingSkills}
                     disabled={!activeEmployees.length || directory.isFetching}
                     title="按称呼或岗位匹配，仅填写空白技能；保留已有内容和模型配置"
@@ -1809,12 +2008,166 @@ export function AssistantEmployeesPanel({
                           {(e.lessons?.length || 0) > 0
                             ? ` · ${e.lessons.length} 条守则`
                             : ""}
+                          {e.costStats && e.costStats.totalCostRmb > 0
+                            ? ` · 30天 ¥${e.costStats.totalCostRmb.toFixed(2)}`
+                            : ""}
                         </small>
                       </span>
                     </button>
                   ))}
                 </div>
               </div>
+              <Modal
+                open={actuaryOpen}
+                onCancel={() => setActuaryOpen(false)}
+                footer={null}
+                width={760}
+                title="Token 消耗精算师 · 全局成本审计与降本处方"
+              >
+                <div className="actuary-modal-body">
+                  <div className="actuary-audit-toolbar">
+                    <span>统计周期</span>
+                    <Segmented
+                      size="small"
+                      value={actuaryDays}
+                      onChange={(v) => setActuaryDays(Number(v))}
+                      options={[
+                        { label: "近 7 天", value: 7 },
+                        { label: "近 30 天", value: 30 },
+                        { label: "近 90 天", value: 90 },
+                      ]}
+                    />
+                  </div>
+                  {actuaryAudit.isLoading ? (
+                    <div style={{ padding: 28, textAlign: "center" }}>
+                      <Spin />
+                    </div>
+                  ) : actuaryAudit.data ? (
+                    <>
+                      <div className="employee-growth-metrics">
+                        <div className="employee-growth-metric">
+                          <span>累计消耗费用</span>
+                          <strong>
+                            ¥{actuaryAudit.data.totalCostRmb.toFixed(2)}
+                          </strong>
+                        </div>
+                        <div className="employee-growth-metric">
+                          <span>精算已省费用</span>
+                          <strong>
+                            ¥{actuaryAudit.data.estimatedSavedRmb.toFixed(2)}
+                          </strong>
+                        </div>
+                        <div className="employee-growth-metric">
+                          <span>缓存命中率</span>
+                          <strong>{actuaryAudit.data.cacheHitRate}%</strong>
+                        </div>
+                        <div className="employee-growth-metric">
+                          <span>返工浪费占比</span>
+                          <strong>{actuaryAudit.data.reworkWasteRate}%</strong>
+                        </div>
+                      </div>
+                      <div className="actuary-saving-pills">
+                        <Tag>统计任务 {actuaryAudit.data.totalRuns} 场</Tag>
+                        <Tag>模型调用 {actuaryAudit.data.totalCalls} 次</Tag>
+                        <Tag color="cyan">
+                          本机静默执行 {actuaryAudit.data.localSilentJobs} 次
+                        </Tag>
+                        <Tag color="geekblue">
+                          0 Token 代码初审拦截{" "}
+                          {actuaryAudit.data.codeRefereeBlocked} 次
+                        </Tag>
+                        <Tag>
+                          级联升档 {actuaryAudit.data.cascadeEscalations} 次
+                        </Tag>
+                      </div>
+                      <div className="actuary-section">
+                        <h4>精算师降本处方</h4>
+                        <div className="employee-lesson-list">
+                          {actuaryAudit.data.recommendations.map((rec) => (
+                            <div key={rec.id} className="employee-lesson-item">
+                              <div className="employee-lesson-body">
+                                <div className="employee-lesson-meta">
+                                  <Tag
+                                    color={
+                                      rec.severity === "high"
+                                        ? "red"
+                                        : rec.severity === "medium"
+                                          ? "orange"
+                                          : "green"
+                                    }
+                                    className="employee-lesson-tag"
+                                  >
+                                    {rec.severity === "high"
+                                      ? "高优降本"
+                                      : rec.severity === "medium"
+                                        ? "建议调优"
+                                        : "运行良好"}
+                                  </Tag>
+                                  <strong>{rec.title}</strong>
+                                  {rec.estimatedMonthlySaveRmb > 0 && (
+                                    <small>
+                                      预计月省 ¥
+                                      {rec.estimatedMonthlySaveRmb.toFixed(2)}
+                                    </small>
+                                  )}
+                                </div>
+                                <p>{rec.detail}</p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                      {actuaryAudit.data.byModel.length > 0 && (
+                        <div className="actuary-section">
+                          <h4>模型消耗排行</h4>
+                          <div className="actuary-table">
+                            {actuaryAudit.data.byModel.map((m) => (
+                              <div key={m.model} className="actuary-table-row">
+                                <span title={m.model}>{m.model}</span>
+                                <small>
+                                  {m.calls}次 ·{" "}
+                                  {m.totalTokens >= 1000
+                                    ? `${(m.totalTokens / 1000).toFixed(1)}k`
+                                    : m.totalTokens}{" "}
+                                  Tokens · 缓存 {m.cacheHitRate}%
+                                </small>
+                                <strong>¥{m.costRmb.toFixed(3)}</strong>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {actuaryAudit.data.topRuns.length > 0 && (
+                        <div className="actuary-section">
+                          <h4>高耗任务 Top 6</h4>
+                          <div className="actuary-table">
+                            {actuaryAudit.data.topRuns.map((run) => (
+                              <div key={run.runId} className="actuary-table-row">
+                                <span title={run.groupName}>{run.groupName}</span>
+                                <small>
+                                  {run.totalTokens >= 1000
+                                    ? `${(run.totalTokens / 1000).toFixed(1)}k`
+                                    : run.totalTokens}{" "}
+                                  Tokens
+                                  {run.reworkCostRmb > 0
+                                    ? ` · 返工 ¥${run.reworkCostRmb.toFixed(2)}`
+                                    : ""}
+                                  {run.localSilentJobs > 0
+                                    ? ` · 本机静默 ${run.localSilentJobs}次`
+                                    : ""}
+                                </small>
+                                <strong>¥{run.costRmb.toFixed(3)}</strong>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <Empty description="暂无计费审计记录，发起协作任务后精算师会自动生成报告" />
+                  )}
+                </div>
+              </Modal>
             </div>
           ) : inGroupsHome ? (
             <TaskGroupListView

@@ -22,6 +22,12 @@ import {
   toggleEmployeeLessonPin,
 } from "./employee-cultivation.js";
 import {
+  addEmployeeLocalSkill,
+  buildActuaryAuditReport,
+  deleteEmployeeLocalSkill,
+} from "./token-actuary.js";
+import { db } from "../../../../../packages/database/src/index.js";
+import {
   listEmployees,
   employeeCatalog,
   saveEmployee,
@@ -45,6 +51,17 @@ export class AssistantEmployeeController {
   @Header("Cache-Control", "private, no-store")
   catalog(@Req() request: AuthRequest) {
     return employeeCatalog(context(request));
+  }
+  @Get("actuary-audit")
+  @Header("Cache-Control", "private, no-store")
+  actuaryAudit(@Req() request: AuthRequest, @Query("days") days?: string) {
+    const c = context(request);
+    const parsedDays = Number(days || 30);
+    return buildActuaryAuditReport(
+      db,
+      c.actor.id,
+      Number.isFinite(parsedDays) ? parsedDays : 30,
+    );
   }
   @Get("skills")
   @Header("Cache-Control", "private, no-store")
@@ -90,6 +107,22 @@ export class AssistantEmployeeController {
     @Param("lessonId") lessonId: string,
   ) {
     return deleteEmployeeLesson(context(request), id, lessonId);
+  }
+  @Post(":id/local-skills")
+  addLocalSkill(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return addEmployeeLocalSkill(context(request), id, body);
+  }
+  @Post(":id/local-skills/:skillId/delete")
+  removeLocalSkill(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Param("skillId") skillId: string,
+  ) {
+    return deleteEmployeeLocalSkill(context(request), id, skillId);
   }
   @Get("tasks")
   @Header("Cache-Control", "private, no-store")

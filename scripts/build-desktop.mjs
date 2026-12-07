@@ -132,7 +132,7 @@ const result = spawnSync(path.join(framework, "csc.exe"), args, {
 if (result.error || result.status !== 0)
   throw new Error("Desktop compilation failed");
 await fs.mkdir(path.join(build, "scripts"), { recursive: true });
-for (const pyName of ["retouch_batch.py", "video_edit_batch.py"]) {
+for (const pyName of ["retouch_batch.py", "video_edit_batch.py", "silent_data_batch.py"]) {
   await fs.copyFile(
     path.join(root, "apps/desktop/scripts", pyName),
     path.join(build, "scripts", pyName),
@@ -153,7 +153,7 @@ for (const name of [
   ...libraries.filter((n) => n.endsWith(".dll")).map((n) => path.basename(n)),
 ])
   add(name, await fs.readFile(path.join(build, name)));
-for (const pyName of ["retouch_batch.py", "video_edit_batch.py"])
+for (const pyName of ["retouch_batch.py", "video_edit_batch.py", "silent_data_batch.py"])
   add(
     "scripts/" + pyName,
     await fs.readFile(path.join(root, "apps/desktop/scripts", pyName)),
