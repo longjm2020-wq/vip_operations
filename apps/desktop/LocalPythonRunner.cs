@@ -208,20 +208,36 @@ static class LocalPythonRunner {
         hwEncoderOut = "libx264";
         if (string.IsNullOrEmpty(pythonExe) || !File.Exists(pythonExe)) return "未找到 Python 可执行文件";
         try {
-            string code =
-                "import sys, os, subprocess, numpy, cv2, PIL, imageio_ffmpeg; " +
-                "exe=imageio_ffmpeg.get_ffmpeg_exe(); assert os.path.isfile(exe); " +
-                "enc='libx264'; " +
-                "listed=subprocess.run([exe,'-hide_banner','-encoders'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,errors='ignore').stdout or ''; " +
-                "cands=[('h264_nvenc',['-c:v','h264_nvenc','-preset','fast','-qp','21']),('h264_qsv',['-c:v','h264_qsv','-preset','veryfast','-global_quality','21']),('h264_amf',['-c:v','h264_amf','-quality','balanced','-rc','cqp','-qp_i','21','-qp_p','21'])]; " +
-                "for n,a in cands:\n" +
-                "  if n in listed:\n" +
-                "    try:\n" +
-                "      r=subprocess.run([exe,'-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=black:s=256x256:r=30:d=0.1','-frames:v','1','-pix_fmt','yuv420p']+a+['-f','null','-'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=3)\n" +
-                "      if r.returncode==0: enc=n; break\n" +
-                "    except Exception: pass\n" +
-                "print('OK|' + sys.version.split()[0] + '|' + enc)";
-            var res = RunProcessSync(pythonExe, new[] { "-c", code }, null, 30000);
+            Directory.CreateDirectory(RuntimeRoot);
+            string probeScript = Path.Combine(RuntimeRoot, "_probe_env.py");
+            string code = string.Join("\n", new[] {
+                "import os, sys, subprocess",
+                "import numpy, cv2, PIL, imageio_ffmpeg",
+                "exe = imageio_ffmpeg.get_ffmpeg_exe()",
+                "assert os.path.isfile(exe), 'ffmpeg executable missing'",
+                "enc = 'libx264'",
+                "try:",
+                "    listed = subprocess.run([exe, '-hide_banner', '-encoders'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='ignore', timeout=8).stdout or ''",
+                "    cands = [",
+                "        ('h264_nvenc', ['-c:v', 'h264_nvenc', '-preset', 'fast', '-qp', '21']),",
+                "        ('h264_qsv', ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-global_quality', '21']),",
+                "        ('h264_amf', ['-c:v', 'h264_amf', '-quality', 'balanced', '-rc', 'cqp', '-qp_i', '21', '-qp_p', '21']),",
+                "    ]",
+                "    for name, args in cands:",
+                "        if name in listed:",
+                "            try:",
+                "                r = subprocess.run([exe, '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=256x256:r=30:d=0.1', '-frames:v', '1', '-pix_fmt', 'yuv420p'] + args + ['-f', 'null', '-'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=4)",
+                "                if r.returncode == 0:",
+                "                    enc = name",
+                "                    break",
+                "            except Exception:",
+                "                pass",
+                "except Exception:",
+                "    pass",
+                "print('OK|' + sys.version.split()[0] + '|' + enc)"
+            }) + "\n";
+            File.WriteAllText(probeScript, code, Utf8NoBom);
+            var res = RunProcessSync(pythonExe, new[] { probeScript }, null, 30000);
             if (res.ExitCode != 0) {
                 return string.IsNullOrWhiteSpace(res.Stderr) ? "依赖检查失败" : res.Stderr.Trim();
             }
@@ -504,7 +520,9 @@ static class LocalPythonRunner {
                 Interlocked.Exchange(ref lastProgressReportTick, nowMs);
                 Task.Run(async () => {
                     try {
-                        bool c = await reportProgressAsync(st, msg, pct).ConfigureAwait(false);
+                        string safeStage = string.IsNullOrWhiteSpace(msg) ? "本机处理中" : msg.Replace("\r", " ").Replace("\n", " ").Trim();
+                        if (safeStage.Length > 220) safeStage = safeStage.Substring(0, 220);
+                        bool c = await reportProgressAsync(st, safeStage, pct).ConfigureAwait(false);
                         if (c) Interlocked.Exchange(ref canceledFlag, 1);
                     } catch {
                     } finally {
@@ -635,9 +653,26 @@ static class LocalPythonRunner {
                     if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
                 } catch {}
             }
+            string safeOutputDir = (localOutputDir ?? "").Trim();
+            if (safeOutputDir.Length > 250) safeOutputDir = safeOutputDir.Substring(0, 250);
+            string safeError = (failureMessage ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+            if (safeError.Length > 460) safeError = safeError.Substring(0, 460);
+            bool completeReported = false;
             try {
-                await completeAsync(completedOk, localOutputDir, summaryOut, failureMessage).ConfigureAwait(false);
+                await completeAsync(completedOk, safeOutputDir, summaryOut, safeError).ConfigureAwait(false);
+                completeReported = true;
             } catch {}
+            if (!completeReported) {
+                // 若因网络抖动或附加字段异常导致回执失败，用最简错误载荷兜底重传一次，避免网页端长期空等超时
+                try {
+                    await completeAsync(
+                        false,
+                        "",
+                        new Dictionary<string, object>(),
+                        string.IsNullOrEmpty(safeError) ? "本机脚本执行回执上报失败，请重试" : safeError.Substring(0, Math.Min(safeError.Length, 240))
+                    ).ConfigureAwait(false);
+                } catch {}
+            }
         });
     }
 

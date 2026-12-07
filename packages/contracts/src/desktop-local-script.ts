@@ -177,7 +177,12 @@ export const localScriptProgressSchema = z
   .object({
     attemptId: z.string().uuid(),
     status: z.enum(["PREPARING_ENV", "RUNNING", "UPLOADING_PREVIEWS"]),
-    stage: z.string().trim().min(1).max(240),
+    stage: z
+      .string()
+      .trim()
+      .min(1)
+      .max(600)
+      .transform((v) => v.slice(0, 240)),
     progress: z.number().int().min(0).max(100),
   })
   .strict();
@@ -203,9 +208,19 @@ export const localScriptCompleteSchema = z
   .object({
     attemptId: z.string().uuid(),
     ok: z.boolean(),
-    localOutputDir: z.string().trim().max(260).default(""),
+    localOutputDir: z
+      .string()
+      .trim()
+      .max(520)
+      .transform((v) => v.slice(0, 260))
+      .default(""),
     summary: z.record(z.string(), z.unknown()).default({}),
-    errorNote: z.string().trim().max(500).default(""),
+    errorNote: z
+      .string()
+      .trim()
+      .max(2000)
+      .transform((v) => v.slice(0, 500))
+      .default(""),
   })
   .strict();
 

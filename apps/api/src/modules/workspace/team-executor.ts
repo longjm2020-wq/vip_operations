@@ -1884,6 +1884,7 @@ export async function runTeamExecution(
     const waitLocalScriptJob = async (jobId: string) => {
       const deadline = Date.now() + 20 * 60 * 1000;
       let pollDelay = 350;
+      let lastStageNote = "";
       while (Date.now() < deadline) {
         try {
           await check();
@@ -1905,6 +1906,21 @@ export async function runTeamExecution(
           throw new TeamNeedsUser(
             job.errorNote || job.stage || "本机 Python 脚本执行失败或已停止",
           );
+        }
+        const stageText = job.stage
+          ? `本机处理（${job.progress}%）：${job.stage}`.slice(0, 180)
+          : "";
+        if (stageText && stageText !== lastStageNote) {
+          lastStageNote = stageText;
+          await db
+            .$executeRawUnsafe(
+              "UPDATE public.personal_assistant_team_runs SET stage=$4, heartbeat_at=now(), updated_at=now() WHERE id=$1::uuid AND user_id=$2::bigint AND lease_id=$3::uuid AND status IN ('PLANNING','RUNNING','REVIEWING')",
+              run.id,
+              c.actor.id,
+              lease,
+              stageText,
+            )
+            .catch(() => {});
         }
         await teamDelay(
           Math.min(pollDelay, Math.max(0, deadline - Date.now())),
