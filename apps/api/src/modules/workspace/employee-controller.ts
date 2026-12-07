@@ -17,6 +17,11 @@ import {
   applyEmployeeSkillDocuments,
 } from "./employee-skills.js";
 import {
+  addEmployeeLessonManual,
+  deleteEmployeeLesson,
+  toggleEmployeeLessonPin,
+} from "./employee-cultivation.js";
+import {
   listEmployees,
   employeeCatalog,
   saveEmployee,
@@ -61,6 +66,30 @@ export class AssistantEmployeeController {
     @Body() body: unknown,
   ) {
     return archiveEmployee(context(request), id, body);
+  }
+  @Post(":id/lessons")
+  addLesson(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return addEmployeeLessonManual(context(request), id, body);
+  }
+  @Post(":id/lessons/:lessonId/toggle-pin")
+  toggleLessonPin(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Param("lessonId") lessonId: string,
+  ) {
+    return toggleEmployeeLessonPin(context(request), id, lessonId);
+  }
+  @Post(":id/lessons/:lessonId/delete")
+  removeLesson(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Param("lessonId") lessonId: string,
+  ) {
+    return deleteEmployeeLesson(context(request), id, lessonId);
   }
   @Get("tasks")
   @Header("Cache-Control", "private, no-store")

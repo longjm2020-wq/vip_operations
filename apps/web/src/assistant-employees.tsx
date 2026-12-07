@@ -80,6 +80,7 @@ import {
   type Employee,
   type EmployeeDirectory,
   type EmployeeCatalog,
+  type EmployeeLesson,
   type EmployeeModelPolicy,
   type EmployeeProfile,
   type EmployeeTask,
@@ -392,6 +393,76 @@ function EmployeeEditor({
   const [skillOpen, setSkillOpen] = useState(false),
     [skillPreview, setSkillPreview] = useState(false),
     [skillId, setSkillId] = useState<string>();
+  const [newLessonRule, setNewLessonRule] = useState(""),
+    [lessonBusy, setLessonBusy] = useState(false);
+  const lessonSourceLabels: Record<EmployeeLesson["source"], string> = {
+    owner_feedback: "老板纠偏",
+    review_reject: "质检复盘",
+    manual: "人工带教",
+    benchmark: "标杆固化",
+  };
+  const submitLesson = async () => {
+    if (!employee) return;
+    const cleaned = newLessonRule.trim();
+    if (cleaned.length < 2) {
+      message.warning("请至少输入两个字的规范或避坑要求");
+      return;
+    }
+    setLessonBusy(true);
+    try {
+      const res = await api(`${root}/${employee.id}/lessons`, {
+        method: "POST",
+        body: JSON.stringify({ rule: cleaned, pinned: true, source: "manual" }),
+      });
+      const updated = (res.data as { lessons: EmployeeLesson[] }).lessons;
+      version.current += 1;
+      update("lessons", updated);
+      setNewLessonRule("");
+      message.success("已记为该员工永久红线，新任务自动生效");
+      await refresh();
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : "添加带教规范失败");
+    } finally {
+      setLessonBusy(false);
+    }
+  };
+  const togglePinLesson = async (lessonId: string) => {
+    if (!employee) return;
+    setLessonBusy(true);
+    try {
+      const res = await api(
+        `${root}/${employee.id}/lessons/${encodeURIComponent(lessonId)}/toggle-pin`,
+        { method: "POST" },
+      );
+      const updated = (res.data as { lessons: EmployeeLesson[] }).lessons;
+      version.current += 1;
+      update("lessons", updated);
+      await refresh();
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : "更新置顶状态失败");
+    } finally {
+      setLessonBusy(false);
+    }
+  };
+  const removeLesson = async (lessonId: string) => {
+    if (!employee) return;
+    setLessonBusy(true);
+    try {
+      const res = await api(
+        `${root}/${employee.id}/lessons/${encodeURIComponent(lessonId)}/delete`,
+        { method: "POST" },
+      );
+      const updated = (res.data as { lessons: EmployeeLesson[] }).lessons;
+      version.current += 1;
+      update("lessons", updated);
+      message.success("已移除该条错题本守则");
+      await refresh();
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : "移除守则失败");
+    } finally {
+      setLessonBusy(false);
+    }
+  };
   const skillInput = useRef<HTMLInputElement>(null);
   const skills = useQuery({
     queryKey: ["employee-skills", user.id],
@@ -537,8 +608,116 @@ function EmployeeEditor({
       </div>
       <Collapse
         ghost
+        defaultActiveKey={employee ? ["cultivation"] : []}
         onChange={(keys) => setSkillOpen(keys.includes("knowledge"))}
         items={[
+          ...(employee
+            ? [
+                {
+                  key: "cultivation",
+                  label: `自我修养 · 成长与错题本 (${draft.lessons?.length || 0})`,
+                  children: (
+                    <div className="employee-cultivation-panel">
+                      <div className="employee-growth-metrics">
+                        <div className="employee-growth-metric">
+                          <span>累计通过</span>
+                          <strong>{employee.growthStats?.completedSteps ?? 0}</strong>
+                        </div>
+                        <div className="employee-growth-metric">
+                          <span>一次通过率</span>
+                          <strong>
+                            {employee.growthStats?.completedSteps
+                              ? `${employee.growthStats.firstPassRate}%`
+                              : "—"}
+                          </strong>
+                        </div>
+                        <div className="employee-growth-metric">
+                          <span>质检返工</span>
+                          <strong>{employee.growthStats?.reworkCount ?? 0}</strong>
+                        </div>
+                        <div className="employee-growth-metric">
+                          <span>沉淀守则</span>
+                          <strong>{draft.lessons?.length || 0}</strong>
+                        </div>
+                      </div>
+                      <div className="employee-lesson-composer">
+                        <Input
+                          size="small"
+                          maxLength={240}
+                          disabled={lessonBusy}
+                          value={newLessonRule}
+                          onChange={(e) => setNewLessonRule(e.target.value)}
+                          onPressEnter={() => void submitLesson()}
+                          placeholder="一键带教：输入永久红线或避坑规范（如：棚拍深色鞋必须走无损融合，严禁切鞋底）"
+                        />
+                        <Button
+                          size="small"
+                          type="primary"
+                          loading={lessonBusy}
+                          disabled={!newLessonRule.trim()}
+                          onClick={() => void submitLesson()}
+                        >
+                          记为红线
+                        </Button>
+                      </div>
+                      <p className="employee-note">
+                        老板在任务中纠偏或质检打回后成功修改，系统会自动沉淀经验到此处；每次接单自动召回最相关的置顶红线与避坑守则。
+                      </p>
+                      {draft.lessons && draft.lessons.length > 0 ? (
+                        <div className="employee-lesson-list">
+                          {draft.lessons.map((lesson) => (
+                            <div
+                              key={lesson.id}
+                              className={`employee-lesson-item${lesson.pinned ? " is-pinned" : ""}`}
+                            >
+                              <div className="employee-lesson-body">
+                                <div className="employee-lesson-meta">
+                                  {lesson.pinned && (
+                                    <Tag color="gold" className="employee-lesson-tag">
+                                      置顶红线
+                                    </Tag>
+                                  )}
+                                  <Tag className="employee-lesson-tag">
+                                    {lessonSourceLabels[lesson.source] || "经验"}
+                                  </Tag>
+                                  {lesson.hitCount > 0 && (
+                                    <small>已生效 {lesson.hitCount} 次</small>
+                                  )}
+                                </div>
+                                <p>{lesson.rule}</p>
+                              </div>
+                              <div className="employee-lesson-actions">
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  disabled={lessonBusy}
+                                  onClick={() => void togglePinLesson(lesson.id)}
+                                >
+                                  {lesson.pinned ? "取消置顶" : "置顶"}
+                                </Button>
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  danger
+                                  disabled={lessonBusy}
+                                  onClick={() => void removeLesson(lesson.id)}
+                                >
+                                  删除
+                                </Button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="employee-note">
+                          暂无沉淀守则。可通过上方输入框直接带教，或在任务协作中通过纠偏/质检复盘自动积累。
+                        </p>
+                      )}
+                    </div>
+                  ),
+                },
+              ]
+            : []),
           {
             key: "models",
             label: "模型",
@@ -1624,6 +1803,12 @@ export function AssistantEmployeesPanel({
                               : !e.accepting
                                 ? " · 暂停接单"
                                 : " · 空闲"}
+                          {e.growthStats && e.growthStats.completedSteps > 0
+                            ? ` · 通过率 ${e.growthStats.firstPassRate}%`
+                            : ""}
+                          {(e.lessons?.length || 0) > 0
+                            ? ` · ${e.lessons.length} 条守则`
+                            : ""}
                         </small>
                       </span>
                     </button>

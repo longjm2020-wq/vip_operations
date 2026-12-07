@@ -94,6 +94,17 @@ import {
 } from "./employee-runtime.js";
 import { readTeamRun } from "./assistant-team.js";
 import {
+  appendEmployeeLesson,
+  buildCoordinatorReworkDiagnosis,
+  buildHardAuditHintsForReview,
+  buildSelfCheckProtocol,
+  buildStrictReviewProtocol,
+  distillLessonFromReviewRejection,
+  extractHandoffPacket,
+  recordEmployeeLessonHits,
+  selectRelevantLessons,
+} from "./employee-cultivation.js";
+import {
   cancelLocalScriptJobsForRun,
   diagnoseLocalPythonDeviceGap,
   extractLocalWindowsDirFromGoal,
@@ -568,6 +579,13 @@ export type TeamExecutionDependencies = {
     byTempId: Map<string, RecruitedEmployeeSummary>;
     newlyCreated: RecruitedEmployeeSummary[];
   }>;
+  recordLessonHits?: (employeeId: string, lessonIds: string[]) => Promise<void>;
+  appendLesson?: (
+    employeeId: string,
+    rule: string,
+    source: "review_reject" | "owner_feedback" | "manual",
+    pinned?: boolean,
+  ) => Promise<boolean>;
 };
 export class TeamNeedsUser extends Error {}
 export const safeTeamError = (error: unknown) =>
@@ -1175,6 +1193,31 @@ export async function executeTeamRun(
           throw new TeamNeedsUser(
             "本步骤涉及的授权素材超过30份，请减少附件或知识资料后重新发起；未静默忽略素材",
           );
+        // 第一期 + 第二期 + 第三期：召回员工个人错题本、构造跨岗位交接契约包与主动自检清单
+        const recalledLessons = employee
+          ? selectRelevantLessons(employee.profile.lessons, input.goal, step.title, 5)
+          : [];
+        if (employee && recalledLessons.length && deps.recordLessonHits) {
+          void deps.recordLessonHits(
+            employee.id,
+            recalledLessons.map((l) => l.id),
+          );
+        }
+        const upstreamHandoffPackets = predecessors.map((a) => {
+          const prodName =
+            settings.members.find((m) => m.id === a.memberId)?.name || "上游岗位";
+          return extractHandoffPacket(a, prodName);
+        });
+        const stepHasLocalWinDir = Boolean(
+          extractLocalWindowsDirFromGoal(
+            [input.goal, step.title, step.instruction].join("\n"),
+          ),
+        );
+        const selfCheckProtocol = buildSelfCheckProtocol(
+          step.deliverable,
+          employee?.profile.kind || executor.role,
+          stepHasLocalWinDir,
+        );
         const result = await call({
           purpose: "execute",
           member: executor,
@@ -1197,6 +1240,18 @@ export async function executeTeamRun(
             goal: input.goal,
             brief,
             step,
+            ...(recalledLessons.length
+              ? {
+                  employeeLessons: recalledLessons.map((l) => ({
+                    pinned: l.pinned,
+                    source: l.source,
+                    rule: l.rule,
+                  })),
+                }
+              : {}),
+            ...(upstreamHandoffPackets.length
+              ? { upstreamHandoffPackets }
+              : {}),
             knowledge: knowledge.map((a) => knowledgeRecord(a, 6000)),
             serverEvidence: knowledgeAuthority,
             dependencyResults: predecessors.map((a) => ({
@@ -1212,8 +1267,9 @@ export async function executeTeamRun(
                   citations: previousDeliverable.citations,
                 }
               : null,
+            selfCheckProtocol,
             instruction:
-              "交付完整实际正文。按用途自行决定用户已交由你决定的细节。需要文件时必须调用对应工具并等待成功。确实缺少用户才能提供的资料时返回 needs_input，简短列齐必需项；服务不可用等其他阻塞返回 needs_user。仅真实搜索结果可作公开来源。",
+              "交付完整实际正文。必须严格遵守 employeeLessons（个人错题本红线）、upstreamHandoffPackets（上游交接锚点）与 selfCheckProtocol（交付前主动自检与高素养汇报规范）。按用途自行决定用户已交由你决定的细节。需要文件时必须调用对应工具并等待成功。确实缺少用户才能提供的资料时返回 needs_input，简短列齐必需项并给出若不补充时的默认商业方案；服务不可用等其他阻塞返回 needs_user。仅真实搜索结果可作公开来源。",
           }),
         });
         step.model = result.model;
@@ -1291,6 +1347,15 @@ export async function executeTeamRun(
           throw new TeamNeedsUser(
             "验收需要对照的原始素材和产物超过30份，请减少素材；未省略原始证据后宣称验收通过",
           );
+        const hardAuditHints = buildHardAuditHintsForReview(
+          artifact.content,
+          step.deliverable,
+          artifact.fileIds.length,
+        );
+        const strictReviewInstruction = buildStrictReviewProtocol(
+          step.deliverable,
+          stepHasLocalWinDir,
+        );
         const reviewed = await call({
           purpose: "review",
           step,
@@ -1302,6 +1367,17 @@ export async function executeTeamRun(
             goal: input.goal,
             step,
             artifact,
+            ...(hardAuditHints.length ? { hardAuditHints } : {}),
+            ...(recalledLessons.length
+              ? {
+                  employeeRedLines: recalledLessons
+                    .filter((l) => l.pinned || l.source === "owner_feedback")
+                    .map((l) => l.rule),
+                }
+              : {}),
+            ...(upstreamHandoffPackets.length
+              ? { upstreamHandoffPackets }
+              : {}),
             employeeAcceptance: employee?.profile.acceptance,
             ...(employee?.profile.knowledge?.trim()
               ? { employeeKnowledge: employee.profile.knowledge }
@@ -1313,8 +1389,7 @@ export async function executeTeamRun(
               content: a.content,
               citations: a.citations,
             })),
-            instruction:
-              "你是 coordinator，当前调用就是系统的独立验收，作者或主脑的自评不能代替它。根据实际正文、来源和附带真实文件检查 acceptance 中交付本身的实质要求。若计划误把已通过验收、已归档或主脑已汇总列为标准，这些是系统后置流程，不作为本次拒收原因：本次通过后系统才会归档，全部步骤结束后才汇总；不要谎称后置流程已经完成。其他内容、事实、来源和文件要求仍须逐项核实，不得降低质量标准。计划/排队/提示词不是成品。发现实质缺失请拒收并说明具体修改；不要迁就。图片已作为视觉输入；视频仅抽样画面和元数据，不能声称检查完整视频画质、连续动作、音轨或精确镜头。若实质验收要求超出能观察的证据，拒收并说明需要人工检查。若交付物由本机桌面助手脚本（run_local_retouch_python / run_local_video_python）批量处理生成，高清全量成品保存在用户本机输出文件夹，附带的压缩预览图即为合规抽样验收凭证；请重点核验预览图的构图比例、色调一致性、面料纹理清晰度以及正文是否写明本机输出目录与处理统计，严禁以「仅看到抽样预览图/未看到全部本机高清原片」为由拒收。",
+            instruction: strictReviewInstruction,
           }),
         });
         const review = reviewSchema.parse(reviewed.data);
@@ -1328,8 +1403,19 @@ export async function executeTeamRun(
           artifact.status = "REJECTED";
           await deps.artifact(artifact);
           step.status = attempt <= maxRevisions ? "REWORK" : "NEEDS_USER";
-          if (step.status === "NEEDS_USER")
-            step.error = "达到修改次数上限，仍未通过验收：" + artifact.review;
+          if (step.status === "NEEDS_USER") {
+            const diagnosis = buildCoordinatorReworkDiagnosis(
+              step.title,
+              executor.name,
+              artifact.review,
+              step.deliverable,
+            );
+            step.error =
+              "达到修改次数上限，仍未通过验收：" +
+              artifact.review +
+              "\n\n" +
+              diagnosis;
+          }
           appendGroupMsg({
             kind: "review_rejected",
             senderRole: "reviewer",
@@ -1343,7 +1429,7 @@ export async function executeTeamRun(
             text:
               step.status === "REWORK"
                 ? `驳回返工：@${executor.name} 「${step.title}」未通过验收：${artifact.review}`
-                : `「${step.title}」第 ${attempt} 次验收仍未通过（已达返工上限），请老板拍板处理：${artifact.review}`,
+                : `「${step.title}」第 ${attempt} 次验收仍未通过（已达返工上限），请老板拍板处理：${artifact.review}\n\n${buildCoordinatorReworkDiagnosis(step.title, executor.name, artifact.review, step.deliverable)}`,
           });
           await save(
             "RUNNING",
@@ -1372,6 +1458,39 @@ export async function executeTeamRun(
               "",
           )
           .filter(Boolean);
+        // 第二期（P1）：凡经历质检驳回并成功改过的步骤，自动复盘提炼 1 条避坑守则沉淀进该员工错题本
+        let distilledNote = "";
+        if (attempt > 1 && employee && previousDeliverable?.review) {
+          const candidateLesson = distillLessonFromReviewRejection(
+            previousDeliverable.review,
+            step.title,
+          );
+          if (candidateLesson && deps.appendLesson) {
+            try {
+              const savedLesson = await deps.appendLesson(
+                employee.id,
+                candidateLesson,
+                "review_reject",
+                false,
+              );
+              if (savedLesson) {
+                distilledNote = `\n【自我修养复盘】@${executor.name} 已自动沉淀 1 条错题本守则，后续任务自动避坑。`;
+              }
+            } catch {
+              // 沉淀失败不阻断已通过的交付
+            }
+          }
+        }
+        // 第三期（P2）：存在下游岗位时，在放行消息中附带结构化交接锚点摘要
+        const handoffSummaryNote =
+          downstreamNames.length > 0
+            ? (() => {
+                const pkt = extractHandoffPacket(artifact, executor.name);
+                return pkt.keyAnchors.length
+                  ? `\n交接锚点：${pkt.keyAnchors.slice(0, 3).join("；")}`
+                  : "";
+              })()
+            : "";
         appendGroupMsg({
           kind: "review_passed",
           senderRole: "reviewer",
@@ -1382,7 +1501,7 @@ export async function executeTeamRun(
           stepId: step.id,
           stepTitle: step.title,
           attempt,
-          text: `验收通过：@${executor.name} 「${step.title}」合格。${artifact.review}${downstreamNames.length ? `\n已放行后续工作：${distinct(downstreamNames).map((n) => "@" + n).join(" ")}` : ""}`,
+          text: `验收通过：@${executor.name} 「${step.title}」合格。${artifact.review}${handoffSummaryNote}${distilledNote}${downstreamNames.length ? `\n已放行后续工作：${distinct(downstreamNames).map((n) => "@" + n).join(" ")}` : ""}`,
         });
         await save("RUNNING", `已验收并归档：${step.title}`);
         break;
@@ -3501,6 +3620,24 @@ export async function runTeamExecution(
               }
               return res;
             });
+          }
+        : undefined,
+      recordLessonHits: input.employeeContext
+        ? async (employeeId, lessonIds) => {
+            await recordEmployeeLessonHits(c.actor.id, employeeId, lessonIds);
+          }
+        : undefined,
+      appendLesson: input.employeeContext
+        ? async (employeeId, rule, source, pinned = false) => {
+            const saved = await appendEmployeeLesson(
+              db,
+              c.actor.id,
+              employeeId,
+              rule,
+              source,
+              pinned,
+            );
+            return Boolean(saved);
           }
         : undefined,
       knowledge: async () => {

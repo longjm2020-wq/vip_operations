@@ -47,6 +47,12 @@ import {
   provisionMissingEmployeesForGoal,
   shouldEscalateDirectTaskToTeam,
 } from "./employee-auto-recruit.js";
+import {
+  appendEmployeeLesson,
+  buildGrowthStatsView,
+  extractOwnerCorrectionLesson,
+  loadEmployeeGrowthStats,
+} from "./employee-cultivation.js";
 
 const uuid = z.string().uuid();
 const active = "('QUEUED','PLANNING','RUNNING','REVIEWING')";
@@ -76,16 +82,27 @@ async function requireQueueSpace(tx: Tx, userId: string) {
       409,
     );
 }
-const profileView = (row: Row): Employee => ({
-  ...employeeProfileSchema.parse(row.profile),
-  id: row.id,
-  version: row.version,
-  archived: row.archived,
-  createdAt: new Date(row.created_at).toISOString(),
-  updatedAt: new Date(row.updated_at).toISOString(),
-  activeTasks: Number(row.active_tasks || 0),
-  queuedTasks: Number(row.queued_tasks || 0),
-});
+const profileView = (
+  row: Row,
+  growthMap?: Awaited<ReturnType<typeof loadEmployeeGrowthStats>>,
+): Employee => {
+  const parsed = employeeProfileSchema.parse(row.profile);
+  return {
+    ...parsed,
+    id: row.id,
+    version: row.version,
+    archived: row.archived,
+    createdAt: new Date(row.created_at).toISOString(),
+    updatedAt: new Date(row.updated_at).toISOString(),
+    activeTasks: Number(row.active_tasks || 0),
+    queuedTasks: Number(row.queued_tasks || 0),
+    growthStats: buildGrowthStatsView(
+      row.id,
+      parsed.lessons?.length || 0,
+      growthMap,
+    ),
+  };
+};
 async function employeeTaskCounts(tx: Tx, userId: string) {
   const counts = await rows(
     tx,
@@ -104,17 +121,18 @@ async function employeeTaskCounts(tx: Tx, userId: string) {
 
 export async function listEmployees(c: Context): Promise<EmployeeDirectory> {
   requireAssistant(c);
-  const [found, counts] = await Promise.all([
+  const [found, counts, growthMap] = await Promise.all([
     rows(
       db,
       "SELECT * FROM public.personal_assistant_employees WHERE user_id=$1::bigint ORDER BY created_at,id",
       c.actor.id,
     ),
     employeeTaskCounts(db, c.actor.id),
+    loadEmployeeGrowthStats(db, c.actor.id),
   ]);
   return {
     employees: found.map((row) =>
-      profileView({ ...row, ...counts.get(row.id) }),
+      profileView({ ...row, ...counts.get(row.id) }, growthMap),
     ),
     maxEmployees,
   };
@@ -1151,6 +1169,29 @@ export async function supplementEmployeeTask(
       id,
       c.actor.id,
     );
+    // 第二期（P1）：若老板补充说明包含明确纠偏/工艺要求，自动提炼沉淀至对应主责员工错题本
+    if (body.text) {
+      const ownerLesson = extractOwnerCorrectionLesson(body.text);
+      if (ownerLesson) {
+        const pendingStep = steps.find((s) => s.status !== "DONE");
+        const memberIdStr = String(pendingStep?.memberId || "");
+        const targetEmpId = memberIdStr.startsWith("emp:")
+          ? memberIdStr.slice(4)
+          : Array.isArray(run.employee_ids) && run.employee_ids.length
+            ? String(run.employee_ids[0])
+            : "";
+        if (targetEmpId) {
+          await appendEmployeeLesson(
+            tx,
+            c.actor.id,
+            targetEmpId,
+            ownerLesson,
+            "owner_feedback",
+            false,
+          );
+        }
+      }
+    }
   });
   return readEmployeeTask(c, id);
 }
@@ -1359,6 +1400,28 @@ export async function continueEmployeeTask(
       c.actor.id,
       nextMaxCalls,
     );
+    if (body.text) {
+      const ownerLesson = extractOwnerCorrectionLesson(body.text);
+      if (ownerLesson) {
+        const pendingStep = steps.find((s) => s.status !== "DONE");
+        const memberIdStr = String(pendingStep?.memberId || "");
+        const targetEmpId = memberIdStr.startsWith("emp:")
+          ? memberIdStr.slice(4)
+          : Array.isArray(run.employee_ids) && run.employee_ids.length
+            ? String(run.employee_ids[0])
+            : "";
+        if (targetEmpId) {
+          await appendEmployeeLesson(
+            tx,
+            c.actor.id,
+            targetEmpId,
+            ownerLesson,
+            "owner_feedback",
+            false,
+          );
+        }
+      }
+    }
   });
   return readEmployeeTask(c, id);
 }

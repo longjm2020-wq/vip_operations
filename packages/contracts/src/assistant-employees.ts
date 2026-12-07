@@ -51,6 +51,43 @@ export const employeeModelPolicySchema = z
       });
   });
 export type EmployeeModelPolicy = z.infer<typeof employeeModelPolicySchema>;
+export const employeeLessonSources = [
+  "owner_feedback",
+  "review_reject",
+  "manual",
+  "benchmark",
+] as const;
+export type EmployeeLessonSource = (typeof employeeLessonSources)[number];
+
+export const employeeLessonSchema = z
+  .object({
+    id: z.string().trim().min(1).max(64),
+    rule: z.string().trim().min(2, "请填写至少两个字的守则内容").max(240),
+    source: z.enum(employeeLessonSources).default("manual"),
+    pinned: z.boolean().default(false),
+    hitCount: z.number().int().min(0).default(0),
+    createdAt: z.string().trim().max(64),
+  })
+  .strict();
+export type EmployeeLesson = z.infer<typeof employeeLessonSchema>;
+
+export const employeeLessonCreateSchema = z
+  .object({
+    rule: z.string().trim().min(2, "请填写至少两个字的带教规范").max(240),
+    pinned: z.boolean().default(true),
+    source: z.enum(employeeLessonSources).default("manual"),
+  })
+  .strict();
+
+export type EmployeeGrowthStats = {
+  completedSteps: number;
+  firstPassCount: number;
+  reworkCount: number;
+  firstPassRate: number;
+  lessonsCount: number;
+  lastActiveAt: string | null;
+};
+
 export const employeeProfileSchema = z
   .object({
     name: z.string().trim().min(1, "请填写员工称呼").max(30),
@@ -66,6 +103,7 @@ export const employeeProfileSchema = z
     skill: z.string().max(6000).default(""),
     knowledge: z.string().max(6000).default(""),
     acceptance: z.string().trim().max(3000).default(""),
+    lessons: z.array(employeeLessonSchema).max(30).default([]),
     workModel: employeeModelPolicySchema.default({
       mode: "auto",
       modelIds: [],
@@ -103,6 +141,7 @@ export type Employee = EmployeeProfile & {
   updatedAt: string;
   activeTasks: number;
   queuedTasks: number;
+  growthStats?: EmployeeGrowthStats;
 };
 export const employeeCreativeSpecSchema = z
   .object({

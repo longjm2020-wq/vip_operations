@@ -1767,3 +1767,102 @@
     padding: 0;
   }
 }
+
+/* AI 员工自我修养：成长绩效与个人错题本面板 */
+.employee-cultivation-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.employee-growth-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.employee-growth-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.employee-growth-metric span {
+  font-size: 11px;
+  color: var(--app-subtle);
+}
+.employee-growth-metric strong {
+  font-size: 16px;
+  line-height: 1.25;
+  color: var(--app-text);
+  font-variant-numeric: tabular-nums;
+}
+.employee-lesson-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.employee-lesson-composer .ant-input {
+  flex: 1 1 auto;
+}
+.employee-lesson-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.employee-lesson-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.employee-lesson-item.is-pinned {
+  border-color: rgba(221, 193, 142, 0.38);
+  background: rgba(221, 193, 142, 0.06);
+}
+.employee-lesson-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.employee-lesson-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.employee-lesson-meta small {
+  font-size: 11px;
+  color: var(--app-subtle);
+}
+.employee-lesson-tag {
+  margin-inline-end: 0 !important;
+  font-size: 11px;
+  line-height: 18px;
+}
+.employee-lesson-body p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--app-text);
+  overflow-wrap: anywhere;
+}
+.employee-lesson-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+@media (max-width: 640px) {
+  .employee-growth-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
