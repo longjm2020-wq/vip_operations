@@ -1,7 +1,7 @@
 {
   "version": "1.9.0",
   "platform": "win-x64",
-  "sha256": "9ff8cead48350485630c8666ca8ccb19abc4e1cc0da48b2aa3631ae0b97c4884",
+  "sha256": "edad2ca329014cc847e831dc0e1f6017b90257c076aa72b2156b723b0a212ea5",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "f300c389391bf64119dd9fa70f29114b018c17e4b9504dd87dbd3439385ba26e",
     "apps/desktop/DesktopExplorer.cs": "36c1b7afd22364f0d810315ce8d6486991dc9759b808ef1bae6b2840dad8f156",
@@ -10,9 +10,9 @@
     "apps/desktop/FolderAttachment.cs": "77b7752514d0fffa4077cff706019bd95fee7a2c885968ed68e4de038c4df26c",
     "apps/desktop/FilePlanRunner.cs": "d111c702340a3e5f7c595fe2f65d7ee38295480db61d7fd54d57753686790c73",
     "apps/desktop/LocalMediaIndex.cs": "58bd597654c0901db93eaf4889e368190bdb77a2caa03b52546e7e4c879f3322",
-    "apps/desktop/LocalPythonRunner.cs": "dbf0783a213a48fcfa9d9dcb508aff296d1e82d9fa22de2e698fe047cef84eb7",
+    "apps/desktop/LocalPythonRunner.cs": "b5d2ddedb8bcb8975b748bb2cbb95ddc0ee6e2a611311ae335ed8fb7ba61accc",
     "apps/desktop/scripts/retouch_batch.py": "4e0906eb52f9d46d70b26f2f2fee8141263ab45e3a40d2910e326dab5a058517",
-    "apps/desktop/scripts/video_edit_batch.py": "6df6afb88106b238c55c5cc1f18e0e17e6f836d35ed1fe523e3ecc2f0f2ed20e",
+    "apps/desktop/scripts/video_edit_batch.py": "d8cf5748c4468cdc873f1eb2ff15d148ad54b07dc801e03a5befee6e98933ec2",
     "apps/desktop/scripts/silent_data_batch.py": "b88c194bf6d2d5f5037dab4ee4bed64d4e023bea1331dc84639f2290770014fc",
     "apps/desktop/WeCom.cs": "fbf8f1f75a494dd258e3cce1096d168074ecc0b6770c5354829075ced69f1e87",
     "apps/desktop/DesktopShell.cs": "a6ca803eac2381fca5dfc7c29ea178e24187d8742c6e6244f96733fa6df0933f",

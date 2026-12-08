@@ -63,6 +63,16 @@ import {
   queueAgentJob,
   safeAgentError,
 } from "./agent-jobs.js";
+import {
+  localVideoBgmStyles,
+  localVideoEditModes,
+  localVideoEffects,
+  localVideoFilters,
+  localVideoHdrModes,
+  localVideoMotions,
+  localVideoSubtitleStyles,
+  localVideoTransitions,
+} from "../../../../../packages/contracts/src/desktop-local-script.js";
 import { searchAgentWeb, searchTool } from "./agent-search.js";
 import { publicTeamVideoCatalog, videoGenerationTool } from "./team-video.js";
 import { searchTeamKnowledge } from "./team-knowledge.js";
@@ -267,6 +277,8 @@ const localVideoAllowedKeys = new Set([
   "inputDir",
   "outputSubdir",
   "editMode",
+  "hdrMode",
+  "beatSync",
   "outputCount",
   "targetDurationSec",
   "shotsPerVideo",
@@ -274,10 +286,16 @@ const localVideoAllowedKeys = new Set([
   "transitionSec",
   "motionStyle",
   "colorPreset",
+  "filterIntensity",
+  "effect",
+  "subtitleStyle",
+  "subtitles",
+  "adjust",
   "bgmStyle",
   "bgmPath",
   "bgmVolume",
   "keepOriginalAudio",
+  "originalAudioVolume",
   "titleText",
   "hdrTonemap",
   "aspectRatio",
@@ -291,6 +309,7 @@ const localVideoAllowedKeys = new Set([
   "fadeSec",
   "maxDurationSec",
   "maxPreviewCount",
+  "editPlan",
   "note",
 ]);
 
@@ -301,29 +320,15 @@ const validRetouchEngines = new Set(["local", "ai_cloud", "hybrid"]);
 const validRetouchChannelPresets = new Set(["default", "taobao", "xiaohongshu", "vipshop", "douyin"]);
 const validVideoAspects = new Set(["original", "9:16", "16:9", "1:1", "3:4"]);
 const validVideoFitModes = new Set(["crop", "pad_blur", "pad_black"]);
-const validVideoEditModes = new Set(["montage", "single"]);
-const validVideoTransitions = new Set([
-  "fashion_mix",
-  "fadewhite",
-  "dissolve",
-  "smoothleft",
-  "zoomin",
-  "none",
-]);
-const validVideoMotions = new Set(["dynamic_zoom", "subtle_zoom", "none"]);
-const validVideoColors = new Set([
-  "fashion_editorial",
-  "clean_bright",
-  "warm_film",
-  "neutral",
-]);
-const validVideoBgms = new Set([
-  "fashion_house",
-  "runway_chic",
-  "luxury_minimal",
-  "upbeat_pop",
-  "none",
-]);
+const validVideoEditModes = new Set<string>(localVideoEditModes);
+const validVideoHdrModes = new Set<string>(localVideoHdrModes);
+const validVideoTransitions = new Set<string>(localVideoTransitions);
+const validVideoMotions = new Set<string>(localVideoMotions);
+const validVideoColors = new Set<string>(localVideoFilters);
+const validVideoEffects = new Set<string>(localVideoEffects);
+const validVideoSubtitleStyles = new Set<string>(localVideoSubtitleStyles);
+const validVideoBgms = new Set<string>(localVideoBgmStyles);
+const validVideoSubtitlePositions = new Set(["bottom", "center", "top"]);
 const validSilentDataOps = new Set([
   "folder_inventory",
   "table_clean_merge",
@@ -499,11 +504,236 @@ export function normalizeLocalScriptToolArgs(
       }
     }
   } else if (scriptKind === "video_edit_batch") {
+    const sanitizeVideoAdjust = (
+      rawObj: unknown,
+    ): Record<string, number> | undefined => {
+      if (!rawObj || typeof rawObj !== "object" || Array.isArray(rawObj)) {
+        return undefined;
+      }
+      const src = rawObj as Record<string, unknown>;
+      const adjRanges: Array<[string, number, number]> = [
+        ["exposure", -0.4, 0.4],
+        ["contrast", 0.6, 1.6],
+        ["saturation", 0.0, 1.8],
+        ["temperature", -1.0, 1.0],
+        ["tint", -1.0, 1.0],
+        ["highlights", -1.0, 1.0],
+        ["shadows", -1.0, 1.0],
+        ["sharpen", 0.0, 1.0],
+        ["vignette", 0.0, 1.0],
+        ["fade", 0.0, 0.5],
+        ["grain", 0.0, 1.0],
+      ];
+      const cleaned: Record<string, number> = {};
+      for (const [k, min, max] of adjRanges) {
+        const parsed = toNumberClamped(src[k], min, max, false);
+        if (parsed !== undefined) cleaned[k] = parsed;
+      }
+      return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+    };
+
+    const sanitizeVideoSubtitles = (
+      rawArr: unknown,
+    ): Array<Record<string, unknown>> | undefined => {
+      if (!Array.isArray(rawArr)) return undefined;
+      const items: Array<Record<string, unknown>> = [];
+      for (const rawItem of rawArr.slice(0, 40)) {
+        if (!rawItem || typeof rawItem !== "object" || Array.isArray(rawItem)) {
+          continue;
+        }
+        const obj = rawItem as Record<string, unknown>;
+        const startSec = toNumberClamped(obj.startSec, 0, 36000, false);
+        const endSec = toNumberClamped(obj.endSec, 0.05, 36000, false);
+        const text =
+          typeof obj.text === "string" ? obj.text.trim().slice(0, 80) : "";
+        if (
+          startSec === undefined ||
+          endSec === undefined ||
+          endSec <= startSec ||
+          !text
+        ) {
+          continue;
+        }
+        const item: Record<string, unknown> = { startSec, endSec, text };
+        if (
+          obj.style !== undefined &&
+          validVideoSubtitleStyles.has(String(obj.style))
+        ) {
+          item.style = String(obj.style);
+        }
+        if (
+          obj.position !== undefined &&
+          validVideoSubtitlePositions.has(String(obj.position))
+        ) {
+          item.position = String(obj.position);
+        }
+        items.push(item);
+      }
+      return items;
+    };
+
+    const sanitizeVideoEditPlan = (
+      rawPlan: unknown,
+    ): Record<string, unknown> | undefined => {
+      if (!rawPlan || typeof rawPlan !== "object" || Array.isArray(rawPlan)) {
+        return undefined;
+      }
+      const p = rawPlan as Record<string, unknown>;
+      const rawVideos = Array.isArray(p.videos) ? p.videos : [];
+      const videos: Array<Record<string, unknown>> = [];
+      for (const rawVid of rawVideos.slice(0, 30)) {
+        if (!rawVid || typeof rawVid !== "object" || Array.isArray(rawVid)) {
+          continue;
+        }
+        const v = rawVid as Record<string, unknown>;
+        const rawShots = Array.isArray(v.shots) ? v.shots : [];
+        const shots: Array<Record<string, unknown>> = [];
+        for (const rawShot of rawShots.slice(0, 24)) {
+          if (
+            !rawShot ||
+            typeof rawShot !== "object" ||
+            Array.isArray(rawShot)
+          ) {
+            continue;
+          }
+          const s = rawShot as Record<string, unknown>;
+          const fileName =
+            typeof s.fileName === "string"
+              ? s.fileName.trim().slice(0, 180)
+              : "";
+          const durationSec = toNumberClamped(s.durationSec, 0.4, 120, false);
+          if (!fileName || durationSec === undefined) continue;
+          const shotOut: Record<string, unknown> = {
+            fileName,
+            startSec: toNumberClamped(s.startSec, 0, 36000, false) ?? 0,
+            durationSec,
+            speed: toNumberClamped(s.speed, 0.5, 2.0, false) ?? 1.0,
+          };
+          if (s.motion !== undefined && validVideoMotions.has(String(s.motion))) {
+            shotOut.motion = String(s.motion);
+          }
+          if (s.effect !== undefined && validVideoEffects.has(String(s.effect))) {
+            shotOut.effect = String(s.effect);
+          }
+          if (Array.isArray(s.effects)) {
+            const effs = s.effects
+              .map((e) => String(e || ""))
+              .filter((e) => validVideoEffects.has(e))
+              .slice(0, 3);
+            if (effs.length > 0) shotOut.effects = effs;
+          }
+          if (
+            s.transition !== undefined &&
+            validVideoTransitions.has(String(s.transition))
+          ) {
+            shotOut.transition = String(s.transition);
+          }
+          const tSec = toNumberClamped(s.transitionSec, 0, 1.2, false);
+          if (tSec !== undefined) shotOut.transitionSec = tSec;
+          if (s.filter !== undefined && validVideoColors.has(String(s.filter))) {
+            shotOut.filter = String(s.filter);
+          }
+          const fInt = toNumberClamped(s.filterIntensity, 0, 1, false);
+          if (fInt !== undefined) shotOut.filterIntensity = fInt;
+          const sAdj = sanitizeVideoAdjust(s.adjust);
+          if (sAdj) shotOut.adjust = sAdj;
+          if (typeof s.subtitle === "string" && s.subtitle.trim()) {
+            shotOut.subtitle = s.subtitle.trim().slice(0, 80);
+          }
+          if (
+            s.subtitleStyle !== undefined &&
+            validVideoSubtitleStyles.has(String(s.subtitleStyle))
+          ) {
+            shotOut.subtitleStyle = String(s.subtitleStyle);
+          }
+          if (typeof s.titleOverlay === "string" && s.titleOverlay.trim()) {
+            shotOut.titleOverlay = s.titleOverlay.trim().slice(0, 32);
+          }
+          if (typeof s.note === "string" && s.note.trim()) {
+            shotOut.note = s.note.trim().slice(0, 120);
+          }
+          shots.push(shotOut);
+        }
+        if (shots.length === 0) continue;
+        const vidOut: Record<string, unknown> = { shots };
+        if (typeof v.outputName === "string" && v.outputName.trim()) {
+          vidOut.outputName = v.outputName
+            .trim()
+            .replace(/[\\/:*?"<>|\x00-\x1f]/g, "_")
+            .replace(/\.\./g, "")
+            .slice(0, 80);
+        }
+        if (typeof v.titleText === "string" && v.titleText.trim()) {
+          vidOut.titleText = v.titleText.trim().slice(0, 60);
+        }
+        const vDur = toNumberClamped(v.targetDurationSec, 3, 180, false);
+        if (vDur !== undefined) vidOut.targetDurationSec = vDur;
+        if (v.bgmStyle !== undefined && validVideoBgms.has(String(v.bgmStyle))) {
+          vidOut.bgmStyle = String(v.bgmStyle);
+        }
+        const vBgmVol = toNumberClamped(v.bgmVolume, 0, 1.5, false);
+        if (vBgmVol !== undefined) vidOut.bgmVolume = vBgmVol;
+        if (v.filter !== undefined && validVideoColors.has(String(v.filter))) {
+          vidOut.filter = String(v.filter);
+        }
+        const vFInt = toNumberClamped(v.filterIntensity, 0, 1, false);
+        if (vFInt !== undefined) vidOut.filterIntensity = vFInt;
+        const vAdj = sanitizeVideoAdjust(v.adjust);
+        if (vAdj) vidOut.adjust = vAdj;
+        if (
+          v.subtitleStyle !== undefined &&
+          validVideoSubtitleStyles.has(String(v.subtitleStyle))
+        ) {
+          vidOut.subtitleStyle = String(v.subtitleStyle);
+        }
+        const vSubs = sanitizeVideoSubtitles(v.subtitles);
+        if (vSubs && vSubs.length > 0) vidOut.subtitles = vSubs;
+        videos.push(vidOut);
+      }
+      if (videos.length === 0) return undefined;
+      const planOut: Record<string, unknown> = { videos };
+      if (typeof p.concept === "string" && p.concept.trim()) {
+        planOut.concept = p.concept.trim().slice(0, 300);
+      }
+      const bpm = toNumberClamped(p.bpm, 60, 180, false);
+      if (bpm !== undefined) planOut.bpm = bpm;
+      if (typeof p.beatSync === "boolean") planOut.beatSync = p.beatSync;
+      if (
+        p.globalFilter !== undefined &&
+        validVideoColors.has(String(p.globalFilter))
+      ) {
+        planOut.globalFilter = String(p.globalFilter);
+      }
+      const gFInt = toNumberClamped(p.filterIntensity, 0, 1, false);
+      if (gFInt !== undefined) planOut.filterIntensity = gFInt;
+      if (
+        p.globalEffect !== undefined &&
+        validVideoEffects.has(String(p.globalEffect))
+      ) {
+        planOut.globalEffect = String(p.globalEffect);
+      }
+      const gAdj = sanitizeVideoAdjust(p.globalAdjust);
+      if (gAdj) planOut.globalAdjust = gAdj;
+      if (
+        p.subtitleStyle !== undefined &&
+        validVideoSubtitleStyles.has(String(p.subtitleStyle))
+      ) {
+        planOut.subtitleStyle = String(p.subtitleStyle);
+      }
+      return planOut;
+    };
+
     if (
       out.editMode !== undefined &&
       !validVideoEditModes.has(String(out.editMode))
     ) {
       out.editMode = "montage";
+    }
+    if (
+      out.hdrMode !== undefined &&
+      !validVideoHdrModes.has(String(out.hdrMode))
+    ) {
+      out.hdrMode = "fast";
     }
     if (
       out.transitionStyle !== undefined &&
@@ -522,6 +752,18 @@ export function normalizeLocalScriptToolArgs(
       !validVideoColors.has(String(out.colorPreset))
     ) {
       out.colorPreset = "fashion_editorial";
+    }
+    if (
+      out.effect !== undefined &&
+      !validVideoEffects.has(String(out.effect))
+    ) {
+      out.effect = "none";
+    }
+    if (
+      out.subtitleStyle !== undefined &&
+      !validVideoSubtitleStyles.has(String(out.subtitleStyle))
+    ) {
+      out.subtitleStyle = "hormozi_pop";
     }
     if (
       out.bgmStyle !== undefined &&
@@ -550,7 +792,13 @@ export function normalizeLocalScriptToolArgs(
         delete out[sKey];
       }
     }
-    for (const bKey of ["mergeClips", "mute", "keepOriginalAudio", "hdrTonemap"]) {
+    for (const bKey of [
+      "mergeClips",
+      "mute",
+      "keepOriginalAudio",
+      "hdrTonemap",
+      "beatSync",
+    ]) {
       if (typeof out[bKey] === "string") {
         out[bKey] = out[bKey].toLowerCase() === "true";
       } else if (out[bKey] !== undefined && typeof out[bKey] !== "boolean") {
@@ -559,13 +807,15 @@ export function normalizeLocalScriptToolArgs(
     }
     const ranges: Array<[string, number, number, boolean]> = [
       ["outputCount", 1, 30, true],
-      ["targetDurationSec", 5, 120, false],
-      ["shotsPerVideo", 2, 12, true],
-      ["transitionSec", 0, 1, false],
+      ["targetDurationSec", 3, 180, false],
+      ["shotsPerVideo", 2, 16, true],
+      ["transitionSec", 0, 1.2, false],
+      ["filterIntensity", 0, 1, false],
       ["bgmVolume", 0, 1.5, false],
+      ["originalAudioVolume", 0, 1.0, false],
       ["brightness", -0.4, 0.4, false],
-      ["contrast", 0.7, 1.5, false],
-      ["saturation", 0.6, 1.6, false],
+      ["contrast", 0.6, 1.6, false],
+      ["saturation", 0.0, 1.8, false],
       ["fadeSec", 0, 2, false],
       ["maxDurationSec", 3, 600, false],
       ["maxPreviewCount", 1, 10, true],
@@ -576,6 +826,21 @@ export function normalizeLocalScriptToolArgs(
         if (parsed !== undefined) out[k] = parsed;
         else delete out[k];
       }
+    }
+    if (out.adjust !== undefined) {
+      const cleanedAdj = sanitizeVideoAdjust(out.adjust);
+      if (cleanedAdj) out.adjust = cleanedAdj;
+      else delete out.adjust;
+    }
+    if (out.subtitles !== undefined) {
+      const cleanedSubs = sanitizeVideoSubtitles(out.subtitles);
+      if (cleanedSubs) out.subtitles = cleanedSubs;
+      else delete out.subtitles;
+    }
+    if (out.editPlan !== undefined) {
+      const cleanedPlan = sanitizeVideoEditPlan(out.editPlan);
+      if (cleanedPlan) out.editPlan = cleanedPlan;
+      else delete out.editPlan;
     }
   } else {
     if (
@@ -617,14 +882,14 @@ const localVideoPythonTool = {
   function: {
     name: "run_local_video_python",
     description:
-      "在用户已连接的小序 Windows 桌面端本机执行商业级 Python + FFmpeg 批量混剪与精剪脚本。默认启用 montage 多镜头混剪模式：从本机素材库智能避开废镜抽取高光片段，自动进行 HDR->Rec.709 色彩映射、防裁头主体构图、动态推镜运镜、杂志质感调色锐化、xfade 多风格转场拼接，并自动混入时尚电子节拍 BGM（或指定本地音乐），精确生成指定数量（outputCount）与时长（targetDurationSec）的高清竖屏成片并回传 2x2 关键帧预览。需要批量产出 N 条混剪成片时务必设置 editMode=\"montage\"、outputCount=N、targetDurationSec=15、bgmStyle=\"fashion_house\"。",
+      "在用户已连接的小序 Windows 桌面端本机执行商业级 GPU/多核 Python + FFmpeg 智能剪辑引擎（原片零上传）。支持【两阶段方案驱动工作流】：① 先传 editMode=\"probe_only\" 在 1~3 秒内高速侦察本机视频目录素材清单（返回文件名、时长、分辨率、方向、HDR、推荐高光锚点与拼图预览）；② 结合素材清单策划专业《商业剪辑方案》（含逐分镜时间轴、特效、转场、动态字幕与花字、商业滤镜、色温/高光/阴影/暗角/锐化精细调节、BPM 卡点 BGM）；③ 传 editMode=\"plan_driven\" 与结构化 editPlan 严格由代码驱动本地显卡/多核极速渲染成片。也支持直接传 editMode=\"montage\" 自动混剪或 editMode=\"single\" 单片精剪。",
     parameters: {
       type: "object",
       properties: {
-        title: { type: "string", description: "本次本机批量剪辑任务标题" },
+        title: { type: "string", description: "本次本机剪辑任务标题" },
         inputDir: {
           type: "string",
-          description: "用户指定的本机视频文件夹绝对路径，例如 D:\\Desktop\\拍摄素材",
+          description: "用户指定的本机视频文件夹绝对路径，例如 D:\\Desktop\\手机视频",
         },
         outputSubdir: {
           type: "string",
@@ -632,49 +897,107 @@ const localVideoPythonTool = {
         },
         editMode: {
           type: "string",
-          enum: ["montage", "single"],
+          enum: [...localVideoEditModes],
           description:
-            "剪辑模式：montage（默认，从目录素材智能抽高光多镜头快切+转场+调色+配乐生成 outputCount 条商业混剪成片）；single（仅逐条精剪或按 clips 顺序合并）",
+            "执行模式：probe_only（极速侦察目录素材并返回 mediaInventory，不渲染成片）；plan_driven（推荐：严格按 editPlan 剪辑方案代码驱动渲染成片）；montage（自动多镜头混剪）；single（单段精剪/合并）",
+        },
+        hdrMode: {
+          type: "string",
+          enum: [...localVideoHdrModes],
+          description: "HDR 转 Rec.709 速度/精度模式：fast（默认，高光压制+色域还原提速 2~3 倍）；accurate（精确浮点 Mobius 色调映射）",
+        },
+        beatSync: {
+          type: "boolean",
+          description: "是否按 BGM BPM 节拍网格自动卡点对齐分镜时长（默认 true）",
         },
         outputCount: {
           type: "integer",
-          description: "montage 模式下期望产出的差异化成片数量（1 到 30，如用户要 10 条视频则填 10）",
+          description: "montage 模式下期望产出的差异化成片数量（1 到 30）",
         },
         targetDurationSec: {
           type: "number",
-          description: "montage 模式下每条成片的目标精准时长秒数（5 到 120，如 15 秒短视频填 15）",
+          description: "每条成片的目标精准时长秒数（3 到 180，如 15 秒短视频填 15）",
         },
         shotsPerVideo: {
           type: "integer",
-          description: "montage 模式下每条成片包含的快切高光镜头数（2 到 12，15s 短视频推荐 5~6）",
+          description: "montage 模式下每条成片包含的快切高光镜头数（2 到 16，15s 推荐 5~6）",
         },
         transitionStyle: {
           type: "string",
-          enum: ["fashion_mix", "fadewhite", "dissolve", "smoothleft", "zoomin", "none"],
-          description: "镜头转场风格（推荐 fashion_mix 在闪白/滑切/叠化/推进间自动轮换）",
+          enum: [...localVideoTransitions],
+          description: "默认转场风格（fashion_mix 自动轮换闪白/滑切/叠化/推进，或指定 cut 硬切、fadewhite、fadeblack、dissolve、smoothleft/right/up/down、slideleft/right、zoomin、wipeleft/right、diagtl、circleopen、radial、pixelize）",
         },
-        transitionSec: { type: "number", description: "转场过渡时长秒数（0 到 1.0，默认 0.32）" },
+        transitionSec: { type: "number", description: "转场过渡时长秒数（0 到 1.2，默认 0.32）" },
         motionStyle: {
           type: "string",
-          enum: ["dynamic_zoom", "subtle_zoom", "none"],
-          description: "运镜动感模式（dynamic_zoom 推拉运镜增强呼吸感，subtle_zoom 轻柔微动，none 固定）",
+          enum: [...localVideoMotions],
+          description: "默认运镜动感（zoom_in/zoom_out/pop_in/pan_left/pan_right/sway/breathe/dynamic_zoom/subtle_zoom/none）",
         },
         colorPreset: {
           type: "string",
-          enum: ["fashion_editorial", "clean_bright", "warm_film", "neutral"],
-          description: "商业调色滤镜（fashion_editorial 杂志高级感+锐化+轻暗角，clean_bright 清透高光）",
+          enum: [...localVideoFilters],
+          description: "商业调色滤镜（fashion_editorial 杂志高级、warm_film 暖调胶片、teal_orange 青橙电影、clean_bright 清透亮白、cream_soft 奶油日系、vintage_hongkong 复古港风、high_contrast_pop 强对比潮流、bw_cinema 黑白影调、neutral 原色）",
+        },
+        filterIntensity: {
+          type: "number",
+          description: "全局滤镜混合强度（0.0 到 1.0，默认 0.85）",
+        },
+        effect: {
+          type: "string",
+          enum: [...localVideoEffects],
+          description: "默认画面特效（flash_in 闪白、flash_black 闪黑、focus_in 拉焦清晰、rgb_shake 卡点色散微震、glitch_pulse 故障脉冲、glow_soft 柔光辉光、dreamy_sparkle 梦幻星芒柔光、vignette_cinema 电影暗角、film_grain 胶片颗粒、sharpen_pop 锐化质感、cinema_bars 2.35:1黑边、split_blur_bg 竖屏虚化背景、stutter_frame 抽帧拖影、none）",
+        },
+        subtitleStyle: {
+          type: "string",
+          enum: [...localVideoSubtitleStyles],
+          description: "动态字幕样式（hormozi_pop 爆款弹跳黄字、karaoke_glow 逐字扫光、editorial_luxury 杂志极简、minimal_bar 黑底胶囊、neon_pink 霓虹粉紫、cinema_sub 电影字幕）",
+        },
+        subtitles: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              startSec: { type: "number" },
+              endSec: { type: "number" },
+              text: { type: "string" },
+              style: { type: "string", enum: [...localVideoSubtitleStyles] },
+              position: { type: "string", enum: ["bottom", "center", "top"] },
+            },
+            required: ["startSec", "endSec", "text"],
+            additionalProperties: false,
+          },
+          description: "可选全局时间轴分段字幕列表",
+        },
+        adjust: {
+          type: "object",
+          properties: {
+            exposure: { type: "number", description: "曝光/亮度 (-0.4~0.4)" },
+            contrast: { type: "number", description: "对比度 (0.6~1.6)" },
+            saturation: { type: "number", description: "饱和度 (0.0~1.8)" },
+            temperature: { type: "number", description: "色温 (-1.0冷~1.0暖)" },
+            tint: { type: "number", description: "色调 (-1.0绿~1.0洋红)" },
+            highlights: { type: "number", description: "高光 (-1.0~1.0)" },
+            shadows: { type: "number", description: "阴影 (-1.0~1.0)" },
+            sharpen: { type: "number", description: "锐化清晰度 (0.0~1.0)" },
+            vignette: { type: "number", description: "暗角强度 (0.0~1.0)" },
+            fade: { type: "number", description: "胶片褪色黑位抬升 (0.0~0.5)" },
+            grain: { type: "number", description: "胶片颗粒 (0.0~1.0)" },
+          },
+          additionalProperties: false,
+          description: "可选专业参数精细调节面板",
         },
         bgmStyle: {
           type: "string",
-          enum: ["fashion_house", "runway_chic", "luxury_minimal", "upbeat_pop", "none"],
+          enum: [...localVideoBgmStyles],
           description:
-            "BGM 配乐风格（默认 fashion_house 时尚电子节拍，runway_chic 秀场高冷踩点，luxury_minimal 静奢质感，upbeat_pop 轻快种草）",
+            "BGM 配乐风格（fashion_house 120BPM时尚电子、runway_chic 124BPM秀场踩点、luxury_minimal 116BPM静奢、upbeat_pop 126BPM轻快种草、none 无）",
         },
-        bgmPath: { type: "string", description: "可选本机 BGM 音乐文件或音乐目录绝对路径；留空则使用内置时尚节拍合成" },
+        bgmPath: { type: "string", description: "可选本机 BGM 音乐文件或音乐目录绝对路径；留空使用内置时尚节拍合成" },
         bgmVolume: { type: "number", description: "BGM 音量系数（0.0 到 1.5，默认 0.85）" },
-        keepOriginalAudio: { type: "boolean", description: "混剪模式是否保留微弱环境原声（默认 false 专配 BGM）" },
-        titleText: { type: "string", description: "可选片头开场花字标题（不传则保持画面纯净）" },
-        hdrTonemap: { type: "boolean", description: "是否自动把 iPhone HLG/HDR 10-bit 映射为标准 Rec.709 色彩（默认 true）" },
+        keepOriginalAudio: { type: "boolean", description: "混剪模式是否保留环境原声（默认 false）" },
+        originalAudioVolume: { type: "number", description: "保留原声时的音量比例（0.0 到 1.0，默认 0.18）" },
+        titleText: { type: "string", description: "可选片头开场花字标题" },
+        hdrTonemap: { type: "boolean", description: "是否自动把 iPhone HLG/HDR 10-bit 映射为 Rec.709（默认 true）" },
         aspectRatio: {
           type: "string",
           enum: ["original", "9:16", "16:9", "1:1", "3:4"],
@@ -698,15 +1021,15 @@ const localVideoPythonTool = {
             required: ["fileName", "startSec", "endSec", "speed"],
             additionalProperties: false,
           },
-          description: "仅 single 模式或指定素材列表时填写；montage 模式留空 [] 由脚本自动从目录精选高光片段",
+          description: "仅 single 模式填写",
         },
         mergeClips: {
           type: "boolean",
           description: "仅 single 模式下多段视频是否合并为一个成片",
         },
         brightness: { type: "number", description: "亮度微调 (-0.4 到 0.4，默认 0)" },
-        contrast: { type: "number", description: "对比度增益 (0.7 到 1.5，默认 1.04)" },
-        saturation: { type: "number", description: "饱和度增益 (0.6 到 1.6，默认 1.05)" },
+        contrast: { type: "number", description: "对比度增益 (0.6 到 1.6，默认 1.04)" },
+        saturation: { type: "number", description: "饱和度增益 (0.0 到 1.8，默认 1.05)" },
         mute: { type: "boolean", description: "是否静音输出" },
         fadeSec: { type: "number", description: "淡入淡出秒数 (0 到 2，默认 0)" },
         maxDurationSec: { type: "number", description: "单个成片最大时长秒数 (3 到 600)" },
@@ -714,7 +1037,66 @@ const localVideoPythonTool = {
           type: "integer",
           description: "最多回传网页展示的关键帧拼图预览数 (1 到 10，建议 4~6)",
         },
-        note: { type: "string", description: "本次采用的剪辑节奏/画幅/音乐规范说明" },
+        editPlan: {
+          type: "object",
+          description: "plan_driven 模式必填：结构化商业剪辑方案，逐条成片与逐分镜指定素材起止、变速、运镜、特效、转场、滤镜、调节与字幕花字",
+          properties: {
+            concept: { type: "string", description: "剪辑创意方向与节奏总纲" },
+            bpm: { type: "number" },
+            beatSync: { type: "boolean" },
+            globalFilter: { type: "string", enum: [...localVideoFilters] },
+            filterIntensity: { type: "number" },
+            globalEffect: { type: "string", enum: [...localVideoEffects] },
+            globalAdjust: { type: "object" },
+            subtitleStyle: { type: "string", enum: [...localVideoSubtitleStyles] },
+            videos: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  outputName: { type: "string" },
+                  titleText: { type: "string" },
+                  targetDurationSec: { type: "number" },
+                  bgmStyle: { type: "string", enum: [...localVideoBgmStyles] },
+                  bgmVolume: { type: "number" },
+                  filter: { type: "string", enum: [...localVideoFilters] },
+                  filterIntensity: { type: "number" },
+                  adjust: { type: "object" },
+                  subtitleStyle: { type: "string", enum: [...localVideoSubtitleStyles] },
+                  subtitles: { type: "array", items: { type: "object" } },
+                  shots: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      properties: {
+                        fileName: { type: "string" },
+                        startSec: { type: "number" },
+                        durationSec: { type: "number" },
+                        speed: { type: "number" },
+                        motion: { type: "string", enum: [...localVideoMotions] },
+                        effect: { type: "string", enum: [...localVideoEffects] },
+                        effects: { type: "array", items: { type: "string", enum: [...localVideoEffects] } },
+                        transition: { type: "string", enum: [...localVideoTransitions] },
+                        transitionSec: { type: "number" },
+                        filter: { type: "string", enum: [...localVideoFilters] },
+                        filterIntensity: { type: "number" },
+                        adjust: { type: "object" },
+                        subtitle: { type: "string" },
+                        subtitleStyle: { type: "string", enum: [...localVideoSubtitleStyles] },
+                        titleOverlay: { type: "string" },
+                        note: { type: "string" },
+                      },
+                      required: ["fileName", "startSec", "durationSec"],
+                    },
+                  },
+                },
+                required: ["shots"],
+              },
+            },
+          },
+          required: ["videos"],
+        },
+        note: { type: "string", description: "本次采用的剪辑方案/节奏/画幅/音乐规范说明" },
       },
       required: ["title", "inputDir"],
       additionalProperties: false,
@@ -2841,8 +3223,8 @@ export async function runTeamExecution(
                         request.purpose === "plan"
                           ? "用户已连接支持本机 Python 修图/剪辑的 Windows 桌面助手。如任务给出本机文件夹路径（例如 D:\\Desktop\\修图测试），允许直接规划对应执行步骤，无需因为未上传文件而拦截。"
                           : stepLocalDir
-                            ? `检测到本机素材目录为「${stepLocalDir}」。请立即调用 run_local_retouch_python（三引擎旗舰修图：常规批量保真用 engine="local" 本机 GPU 无损融合；大批同款想兼顾主图大片质感与成本用 engine="hybrid" 智能混合模式；全量要求 AI 去碎发/去重褶用 engine="ai_cloud"；支持参考拆解 referenceMode="auto"/"reference_guided"、渠道预设 channelPreset、整组零跳色 seriesLock 与前后对比图 includeBeforeAfter，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑），并将 inputDir 设为该精确路径；同时依据公司知识库视觉规范配置 outputs、targetSize、exposure、contrast、saturation、wrinkleSmooth、sharpen、backgroundMode、referenceMode、referenceImage、maxFileKb 等参数。禁止索要用户上传原片附件。高清成品将保留在用户本机输出文件夹，工具会自动回传对比图与压缩预览图；拿到结果后简明汇总所用引擎与加速后端、参考拆解方案、AI 色彩保真质检结果（如有）、本机输出目录与处理统计即可。`
-                            : "用户已连接支持本机 Python 的桌面助手。当任务包含本机文件夹路径时，立即直接调用 run_local_retouch_python（修图，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑），无需长篇前置说明。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图；拿到结果后简明汇总本机输出目录与处理统计即可。",
+                            ? `检测到本机素材目录为「${stepLocalDir}」。请立即调用 run_local_retouch_python（三引擎旗舰修图：常规批量保真用 engine="local" 本机 GPU 无损融合；大批同款想兼顾主图大片质感与成本用 engine="hybrid" 智能混合模式；全量要求 AI 去碎发/去重褶用 engine="ai_cloud"；支持参考拆解 referenceMode="auto"/"reference_guided"、渠道预设 channelPreset、整组零跳色 seriesLock 与前后对比图 includeBeforeAfter，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑：推荐两阶段工作流——先调用 editMode="probe_only" 秒级获取本机真实素材清单 mediaInventory，再基于真实素材策划含特效/转场/字幕花字/滤镜/精细调节的完整 editPlan，随后调用 editMode="plan_driven" 驱动脚本极速剪辑；若用户明确要求先看方案确认再剪，则在 probe_only 后先输出完整剪辑方案等待确认），并将 inputDir 设为该精确路径；同时依据公司知识库视觉规范配置相关参数。禁止索要用户上传原片附件。高清成品将保留在用户本机输出文件夹，工具会自动回传对比图与压缩预览图；拿到结果后简明汇总剪辑方案亮点、所用硬件编码器与耗时、本机输出目录与处理统计即可。`
+                            : "用户已连接支持本机 Python 的桌面助手。当任务包含本机文件夹路径时，立即直接调用 run_local_retouch_python（修图，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑，推荐先 probe_only 侦察素材再 plan_driven 方案驱动执行），无需长篇前置说明。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图；拿到结果后简明汇总本机输出目录与处理统计即可。",
                     },
                   }),
                 },
@@ -3752,17 +4134,26 @@ export async function runTeamExecution(
                   "referenceAnalysis" in completedJob.resultSummary &&
                   completedJob.resultSummary.referenceAnalysis,
               );
+              const summaryObj = (completedJob.resultSummary || {}) as Record<string, unknown>;
+              const hasMediaInventory = Boolean(
+                Array.isArray(summaryObj.mediaInventory) &&
+                  summaryObj.mediaInventory.length > 0,
+              );
+              const isProbeOnly =
+                scriptKind === "video_edit_batch" &&
+                (summaryObj.editMode === "probe_only" || hasMediaInventory);
               result = {
                 status: "DONE",
                 localOutputDir: completedJob.localOutputDir,
                 summary: completedJob.resultSummary,
                 previewFiles: previews,
-                note:
-                  scriptKind === "silent_data_batch"
+                note: isProbeOnly
+                  ? "本机素材侦察（probe_only）已完成！summary.mediaInventory 中已列出目录下所有视频的真实文件名、时长、分辨率、方向、HDR 状态与高光锚点，previewFiles 为素材拼图预览。请立即基于这些真实素材策划专业《剪辑方案》（包含分镜时间轴、特效、转场、动态字幕与花字、商业滤镜、精细调节与 BPM 卡点 BGM），然后调用 run_local_video_python(editMode=\"plan_driven\", editPlan=...) 严格代码驱动渲染出片（若用户明确要求先审方案再剪，则先呈报完整剪辑方案）。"
+                  : scriptKind === "silent_data_batch"
                     ? "本机后台静默批处理已完成（0 执行 Token、零前台冲突），完整结果文件已保存于 localOutputDir，核心统计摘要见 summary。请直接基于 summary 撰写最终交付报告，勿重复读原文件。"
                     : hasRefAnalysis
                       ? "本机高清成品已保存在 localOutputDir 目录下，previewFiles 为自动回传的压缩预览图。本次已执行「本机无损物理融合 + 参考拆解修图」，请在最终交付报告中清晰列出 summary.referenceAnalysis 的拆解维度（参考标杆图、配对原片校准情况、背景光影色域、头脚留白比例、影调与肤色校准增量）以及本机输出目录与引用来源。"
-                      : "本机高清成品已保存在 localOutputDir 目录下，previewFiles 为自动回传的压缩预览图，请在最终报告中写明本机输出目录与引用来源。",
+                      : "本机高清成品已保存在 localOutputDir 目录下，previewFiles 为自动回传的压缩预览图，请在最终报告中写明剪辑方案亮点、硬件编码器/耗时、本机输出目录与引用来源。",
               };
             }
             }

@@ -99,6 +99,10 @@ export type ExtensionInstallOption = {
 export const DEFAULT_EDGE_EXTENSION_STORE_URL =
   "https://microsoftedge.microsoft.com/addons/detail/hmdpliidpfflpdjbbgcfdngnjlfffahn";
 
+/** 已审核上线的 Google Chrome 应用商店直链（支持环境变量或参数覆盖）。 */
+export const DEFAULT_CHROME_EXTENSION_STORE_URL =
+  "https://chromewebstore.google.com/detail/hngbjefpjgaoiobaooggnjofbnnhkmii";
+
 export type BrowserSearchEngine = "google" | "baidu";
 
 export type BrowserSearchEngineOption = {
@@ -205,7 +209,8 @@ export function getExtensionInstallOption(options?: {
   const chromeUrl = validHttpsStoreUrl(
     options?.chromeStoreUrl !== undefined
       ? options.chromeStoreUrl
-      : env?.VITE_CHROME_EXTENSION_STORE_URL,
+      : (env?.VITE_CHROME_EXTENSION_STORE_URL ??
+          DEFAULT_CHROME_EXTENSION_STORE_URL),
   );
 
   if (isEdge) {

@@ -220,6 +220,10 @@ static class LocalPythonRunner {
         get { return Path.Combine(RuntimeRoot, "models", "yunet-face.onnx"); }
     }
 
+    static string HwFfmpegPath {
+        get { return Path.Combine(RuntimeRoot, "ffmpeg-hw", "ffmpeg.exe"); }
+    }
+
     static bool IsFileAtLeast(string path, long minBytes) {
         try {
             if (!File.Exists(path)) return false;
@@ -299,38 +303,51 @@ static class LocalPythonRunner {
         return null;
     }
 
-    static string ProbePythonPackages(string pythonExe, out string versionOut, out string hwEncoderOut) {
+    static string ProbePythonPackages(string pythonExe, out string versionOut, out string hwEncoderOut, out bool needsCompatHwFfmpeg) {
         versionOut = "";
         hwEncoderOut = "libx264";
+        needsCompatHwFfmpeg = false;
         if (string.IsNullOrEmpty(pythonExe) || !File.Exists(pythonExe)) return "未找到 Python 可执行文件";
         try {
             Directory.CreateDirectory(RuntimeRoot);
             string probeScript = Path.Combine(RuntimeRoot, "_probe_env.py");
+            string hwPathLiteral = HwFfmpegPath.Replace("\\", "\\\\");
             string code = string.Join("\n", new[] {
                 "import os, sys, subprocess",
                 "import numpy, cv2, PIL, imageio_ffmpeg, onnxruntime",
-                "exe = imageio_ffmpeg.get_ffmpeg_exe()",
-                "assert os.path.isfile(exe), 'ffmpeg executable missing'",
+                "exes = []",
+                "hw_exe = r'" + hwPathLiteral + "'",
+                "if os.path.isfile(hw_exe): exes.append(hw_exe)",
+                "img_exe = imageio_ffmpeg.get_ffmpeg_exe()",
+                "assert os.path.isfile(img_exe), 'ffmpeg executable missing'",
+                "if img_exe not in exes: exes.append(img_exe)",
                 "enc = 'libx264'",
-                "try:",
-                "    listed = subprocess.run([exe, '-hide_banner', '-encoders'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='ignore', timeout=8).stdout or ''",
-                "    cands = [",
-                "        ('h264_nvenc', ['-c:v', 'h264_nvenc', '-preset', 'fast', '-qp', '21']),",
-                "        ('h264_qsv', ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-global_quality', '21']),",
-                "        ('h264_amf', ['-c:v', 'h264_amf', '-quality', 'balanced', '-rc', 'cqp', '-qp_i', '21', '-qp_p', '21']),",
-                "    ]",
-                "    for name, args in cands:",
-                "        if name in listed:",
-                "            try:",
-                "                r = subprocess.run([exe, '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=256x256:r=30:d=0.1', '-frames:v', '1', '-pix_fmt', 'yuv420p'] + args + ['-f', 'null', '-'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=4)",
-                "                if r.returncode == 0:",
-                "                    enc = name",
-                "                    break",
-                "            except Exception:",
-                "                pass",
-                "except Exception:",
-                "    pass",
-                "print('OK|' + sys.version.split()[0] + '|' + enc)"
+                "nvenc_api_mismatch = False",
+                "cands = [",
+                "    ('h264_nvenc', ['-c:v', 'h264_nvenc', '-preset', 'fast', '-qp', '21']),",
+                "    ('h264_qsv', ['-c:v', 'h264_qsv', '-preset', 'veryfast', '-global_quality', '21']),",
+                "    ('h264_amf', ['-c:v', 'h264_amf', '-quality', 'balanced', '-rc', 'cqp', '-qp_i', '21', '-qp_p', '21']),",
+                "]",
+                "for exe in exes:",
+                "    try:",
+                "        listed = subprocess.run([exe, '-hide_banner', '-encoders'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='ignore', timeout=8).stdout or ''",
+                "        for name, args in cands:",
+                "            if name in listed:",
+                "                try:",
+                "                    r = subprocess.run([exe, '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=256x256:r=30:d=0.1', '-frames:v', '1', '-pix_fmt', 'yuv420p'] + args + ['-f', 'null', '-'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors='ignore', timeout=4)",
+                "                    if r.returncode == 0:",
+                "                        enc = name",
+                "                        break",
+                "                    if name == 'h264_nvenc' and 'nvenc API version' in (r.stderr or ''):",
+                "                        nvenc_api_mismatch = True",
+                "                except Exception:",
+                "                    pass",
+                "        if enc != 'libx264':",
+                "            break",
+                "    except Exception:",
+                "        pass",
+                "need_compat = '1' if (enc == 'libx264' and nvenc_api_mismatch and not os.path.isfile(hw_exe)) else '0'",
+                "print('OK|' + sys.version.split()[0] + '|' + enc + '|' + need_compat)"
             }) + "\n";
             File.WriteAllText(probeScript, code, Utf8NoBom);
             var res = RunProcessSync(pythonExe, new[] { probeScript }, null, 30000);
@@ -345,9 +362,49 @@ static class LocalPythonRunner {
             if (parts.Length > 2 && !string.IsNullOrEmpty(parts[2].Trim())) {
                 hwEncoderOut = parts[2].Trim();
             }
+            if (parts.Length > 3 && parts[3].Trim() == "1") {
+                needsCompatHwFfmpeg = true;
+            }
             return null;
         } catch (Exception ex) {
             return ex.Message;
+        }
+    }
+
+    static async Task EnsureCompatHwFfmpegAsync(Action<int, string> onProgress, CancellationToken ct) {
+        if (File.Exists(HwFfmpegPath)) return;
+        string hwDir = Path.GetDirectoryName(HwFfmpegPath);
+        if (string.IsNullOrEmpty(hwDir)) return;
+        try {
+            Directory.CreateDirectory(hwDir);
+            if (onProgress != null) {
+                try { onProgress(93, "检测到 NVIDIA 驱动与内置 FFmpeg NVENC API 版本不匹配，正在配置硬件兼容版 FFmpeg..."); } catch {}
+            }
+            string zipPath = Path.Combine(hwDir, "ffmpeg-compat.zip");
+            await DownloadFileWithFallbackAsync(
+                new[] {
+                    "https://registry.npmmirror.com/-/binary/ffmpeg-static/b6.1.1/win32-x64.zip",
+                    "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-win32-x64.gz"
+                },
+                zipPath,
+                ct
+            ).ConfigureAwait(false);
+            if (File.Exists(zipPath)) {
+                try {
+                    string extractDir = Path.Combine(hwDir, "_tmp_extract");
+                    if (Directory.Exists(extractDir)) Directory.Delete(extractDir, true);
+                    ZipFile.ExtractToDirectory(zipPath, extractDir);
+                    string foundExe = Directory.GetFiles(extractDir, "ffmpeg*.exe", SearchOption.AllDirectories).FirstOrDefault();
+                    if (!string.IsNullOrEmpty(foundExe) && File.Exists(foundExe)) {
+                        if (File.Exists(HwFfmpegPath)) File.Delete(HwFfmpegPath);
+                        File.Move(foundExe, HwFfmpegPath);
+                    }
+                    Directory.Delete(extractDir, true);
+                } catch {}
+                try { File.Delete(zipPath); } catch {}
+            }
+        } catch {
+            // 兼容版 FFmpeg 配置失败不阻断流程，自动平滑降级 CPU 多核
         }
     }
 
@@ -485,7 +542,8 @@ static class LocalPythonRunner {
                 string readyPy = FindExistingIsolatedPython();
                 string verReady;
                 string encReady;
-                if (!string.IsNullOrEmpty(readyPy) && ProbePythonPackages(readyPy, out verReady, out encReady) == null) {
+                bool needCompatReady;
+                if (!string.IsNullOrEmpty(readyPy) && ProbePythonPackages(readyPy, out verReady, out encReady, out needCompatReady) == null) {
                     UpdateEnvSnapshot(true, "ready", "本机 Python 修图/剪辑环境已就绪", verReady, true, null, encReady);
                     return readyPy;
                 }
@@ -497,7 +555,12 @@ static class LocalPythonRunner {
                 string existing = FindExistingIsolatedPython();
                 string ver;
                 string encExisting;
-                if (!string.IsNullOrEmpty(existing) && ProbePythonPackages(existing, out ver, out encExisting) == null) {
+                bool needCompatExisting;
+                if (!string.IsNullOrEmpty(existing) && ProbePythonPackages(existing, out ver, out encExisting, out needCompatExisting) == null) {
+                    if (needCompatExisting) {
+                        await EnsureCompatHwFfmpegAsync(report, ct).ConfigureAwait(false);
+                        ProbePythonPackages(existing, out ver, out encExisting, out needCompatExisting);
+                    }
                     if (!IsAllVisionModelsReady()) {
                         await EnsureSegmentationModelAsync(report, ct).ConfigureAwait(false);
                     }
@@ -578,9 +641,14 @@ static class LocalPythonRunner {
 
                 report(94, "正在核验 OpenCV / ONNX AI / Pillow / FFmpeg 模块与硬件编码器...");
                 string hwEnc;
-                string probeErr = ProbePythonPackages(targetPy, out ver, out hwEnc);
+                bool needCompatAfter;
+                string probeErr = ProbePythonPackages(targetPy, out ver, out hwEnc, out needCompatAfter);
                 if (probeErr != null) {
                     throw new InvalidOperationException("环境安装后校验未通过：" + probeErr);
+                }
+                if (needCompatAfter) {
+                    await EnsureCompatHwFfmpegAsync(report, ct).ConfigureAwait(false);
+                    ProbePythonPackages(targetPy, out ver, out hwEnc, out needCompatAfter);
                 }
 
                 UpdateEnvSnapshot(true, "ready", "本机 AI 商业精修与剪辑环境已就绪", ver, true, null, hwEnc);
@@ -761,6 +829,9 @@ static class LocalPythonRunner {
                 if (IsFileAtLeast(FaceModelPath, 100L * 1024L)) {
                     configObj["faceModelPath"] = FaceModelPath;
                 }
+                if (File.Exists(HwFfmpegPath)) {
+                    configObj["ffmpegPath"] = HwFfmpegPath;
+                }
                 File.WriteAllText(configPath, serializer.Serialize(configObj), Utf8NoBom);
 
                 var procRes = await RunProcessAsync(
@@ -845,6 +916,11 @@ static class LocalPythonRunner {
                 if (manifest.ContainsKey("parallelWorkers")) summaryOut["parallelWorkers"] = manifest["parallelWorkers"];
                 if (manifest.ContainsKey("avgMsPerImage")) summaryOut["avgMsPerImage"] = manifest["avgMsPerImage"];
                 if (manifest.ContainsKey("videoEncoder")) summaryOut["videoEncoder"] = manifest["videoEncoder"];
+                if (manifest.ContainsKey("hardwareAccelerated")) summaryOut["hardwareAccelerated"] = manifest["hardwareAccelerated"];
+                if (manifest.ContainsKey("editMode")) summaryOut["editMode"] = manifest["editMode"];
+                if (manifest.ContainsKey("hdrMode")) summaryOut["hdrMode"] = manifest["hdrMode"];
+                if (manifest.ContainsKey("editPlanSummary")) summaryOut["editPlanSummary"] = manifest["editPlanSummary"];
+                if (manifest.ContainsKey("mediaInventory")) summaryOut["mediaInventory"] = manifest["mediaInventory"];
                 if (manifest.ContainsKey("referenceAnalysis")) summaryOut["referenceAnalysis"] = manifest["referenceAnalysis"];
                 if (manifest.ContainsKey("aiStage")) summaryOut["aiStage"] = manifest["aiStage"];
                 if (manifest.ContainsKey("aiPreparedSources")) summaryOut["aiPreparedSources"] = manifest["aiPreparedSources"];

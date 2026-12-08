@@ -168,18 +168,151 @@ export const localRetouchParamsSchema = z
 
 export type LocalRetouchParams = z.infer<typeof localRetouchParamsSchema>;
 
+export const localVideoEditModes = [
+  "probe_only",
+  "plan_driven",
+  "montage",
+  "single",
+] as const;
+export type LocalVideoEditMode = (typeof localVideoEditModes)[number];
+
+export const localVideoHdrModes = ["fast", "accurate"] as const;
+export type LocalVideoHdrMode = (typeof localVideoHdrModes)[number];
+
+export const localVideoFilters = [
+  "fashion_editorial",
+  "warm_film",
+  "teal_orange",
+  "clean_bright",
+  "cream_soft",
+  "vintage_hongkong",
+  "high_contrast_pop",
+  "bw_cinema",
+  "neutral",
+] as const;
+export type LocalVideoFilter = (typeof localVideoFilters)[number];
+
+export const localVideoEffects = [
+  "none",
+  "flash_in",
+  "flash_black",
+  "focus_in",
+  "rgb_shake",
+  "glitch_pulse",
+  "glow_soft",
+  "dreamy_sparkle",
+  "vignette_cinema",
+  "film_grain",
+  "sharpen_pop",
+  "cinema_bars",
+  "split_blur_bg",
+  "stutter_frame",
+] as const;
+export type LocalVideoEffect = (typeof localVideoEffects)[number];
+
+export const localVideoMotions = [
+  "none",
+  "zoom_in",
+  "zoom_out",
+  "pop_in",
+  "pan_left",
+  "pan_right",
+  "sway",
+  "breathe",
+  "dynamic_zoom",
+  "subtle_zoom",
+] as const;
+export type LocalVideoMotion = (typeof localVideoMotions)[number];
+
+export const localVideoTransitions = [
+  "fashion_mix",
+  "cut",
+  "fadewhite",
+  "fadeblack",
+  "dissolve",
+  "smoothleft",
+  "smoothright",
+  "smoothup",
+  "smoothdown",
+  "slideleft",
+  "slideright",
+  "zoomin",
+  "wipeleft",
+  "wiperight",
+  "diagtl",
+  "circleopen",
+  "radial",
+  "pixelize",
+  "none",
+] as const;
+export type LocalVideoTransition = (typeof localVideoTransitions)[number];
+
+export const localVideoSubtitleStyles = [
+  "hormozi_pop",
+  "karaoke_glow",
+  "editorial_luxury",
+  "minimal_bar",
+  "neon_pink",
+  "cinema_sub",
+] as const;
+export type LocalVideoSubtitleStyle = (typeof localVideoSubtitleStyles)[number];
+
+export const localVideoBgmStyles = [
+  "fashion_house",
+  "runway_chic",
+  "luxury_minimal",
+  "upbeat_pop",
+  "none",
+] as const;
+export type LocalVideoBgmStyle = (typeof localVideoBgmStyles)[number];
+
+/** 剪辑精细调节参数（曝光、对比度、饱和度、色温、色调、高光、阴影、锐化、暗角、褪色、颗粒） */
+export const localVideoAdjustSchema = z
+  .object({
+    exposure: z.number().min(-0.4).max(0.4).optional(),
+    contrast: z.number().min(0.6).max(1.6).optional(),
+    saturation: z.number().min(0.0).max(1.8).optional(),
+    temperature: z.number().min(-1.0).max(1.0).optional(),
+    tint: z.number().min(-1.0).max(1.0).optional(),
+    highlights: z.number().min(-1.0).max(1.0).optional(),
+    shadows: z.number().min(-1.0).max(1.0).optional(),
+    sharpen: z.number().min(0.0).max(1.0).optional(),
+    vignette: z.number().min(0.0).max(1.0).optional(),
+    fade: z.number().min(0.0).max(0.5).optional(),
+    grain: z.number().min(0.0).max(1.0).optional(),
+  })
+  .strict();
+
+export type LocalVideoAdjust = z.infer<typeof localVideoAdjustSchema>;
+
+/** 独立时间轴字幕片段定义 */
+export const localVideoSubtitleItemSchema = z
+  .object({
+    startSec: z.number().min(0).max(36000),
+    endSec: z.number().positive().max(36000),
+    text: z.string().trim().min(1).max(80),
+    style: z.enum(localVideoSubtitleStyles).optional(),
+    position: z.enum(["bottom", "center", "top"]).default("bottom"),
+  })
+  .strict()
+  .refine((v) => v.endSec > v.startSec, "字幕结束时间必须大于开始时间");
+
+export type LocalVideoSubtitleItem = z.infer<typeof localVideoSubtitleItemSchema>;
+
+const safeSingleVideoFileName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(180)
+  .refine(
+    (v) =>
+      !/[\\/:\x00-\x1f]/.test(v) && v !== "." && v !== ".." && !v.includes(".."),
+    "片段文件名仅填写当前目录内文件名，不可包含路径或上级目录",
+  );
+
 export const localVideoClipSpecSchema = z
   .object({
-    fileName: z
-      .string()
-      .trim()
-      .min(1)
-      .max(180)
-      .refine(
-        (v) =>
-          !/[\\/:\x00-\x1f]/.test(v) && v !== "." && v !== ".." && !v.includes(".."),
-        "片段文件名仅填写当前目录内文件名，不可包含路径或上级目录",
-      ),
+    fileName: safeSingleVideoFileName,
     startSec: z.number().min(0).max(36000),
     endSec: z.number().positive().max(36000).optional(),
     speed: z.number().min(0.5).max(2.0).default(1.0),
@@ -190,44 +323,104 @@ export const localVideoClipSpecSchema = z
     "片段结束时间必须大于开始时间",
   );
 
+/** 方案驱动模式下单个分镜的完整指令（特效、转场、字幕/花字、滤镜、精细调节） */
+export const localVideoPlanShotSchema = z
+  .object({
+    fileName: safeSingleVideoFileName,
+    startSec: z.number().min(0).max(36000).default(0),
+    durationSec: z.number().min(0.4).max(120),
+    speed: z.number().min(0.5).max(2.0).default(1.0),
+    motion: z.enum(localVideoMotions).optional(),
+    effect: z.enum(localVideoEffects).optional(),
+    effects: z.array(z.enum(localVideoEffects)).max(3).optional(),
+    transition: z.enum(localVideoTransitions).optional(),
+    transitionSec: z.number().min(0).max(1.2).optional(),
+    filter: z.enum(localVideoFilters).optional(),
+    filterIntensity: z.number().min(0).max(1).optional(),
+    adjust: localVideoAdjustSchema.optional(),
+    subtitle: z.string().trim().max(80).optional(),
+    subtitleStyle: z.enum(localVideoSubtitleStyles).optional(),
+    titleOverlay: z.string().trim().max(32).optional(),
+    note: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+export type LocalVideoPlanShot = z.infer<typeof localVideoPlanShotSchema>;
+
+/** 方案驱动模式下单条成片的完整编排脚本 */
+export const localVideoPlanVideoSchema = z
+  .object({
+    outputName: z
+      .string()
+      .trim()
+      .max(80)
+      .refine(
+        (v) =>
+          v === "" ||
+          (!/[\\/:*?"<>|\x00-\x1f]/.test(v) &&
+            v !== "." &&
+            v !== ".." &&
+            !v.includes("..")),
+        "输出文件名包含非法字符",
+      )
+      .optional(),
+    titleText: z.string().trim().max(60).optional(),
+    targetDurationSec: z.number().min(3).max(180).optional(),
+    bgmStyle: z.enum(localVideoBgmStyles).optional(),
+    bgmVolume: z.number().min(0).max(1.5).optional(),
+    filter: z.enum(localVideoFilters).optional(),
+    filterIntensity: z.number().min(0).max(1).optional(),
+    adjust: localVideoAdjustSchema.optional(),
+    subtitleStyle: z.enum(localVideoSubtitleStyles).optional(),
+    subtitles: z.array(localVideoSubtitleItemSchema).max(40).optional(),
+    shots: z.array(localVideoPlanShotSchema).min(1).max(24),
+  })
+  .strict();
+
+export type LocalVideoPlanVideo = z.infer<typeof localVideoPlanVideoSchema>;
+
+/** 结构化视频剪辑方案（由 AI 策划或用户审定后，严格交由本地脚本驱动执行） */
+export const localVideoEditPlanSchema = z
+  .object({
+    concept: z.string().trim().max(300).optional(),
+    bpm: z.number().min(60).max(180).optional(),
+    beatSync: z.boolean().optional(),
+    globalFilter: z.enum(localVideoFilters).optional(),
+    filterIntensity: z.number().min(0).max(1).optional(),
+    globalEffect: z.enum(localVideoEffects).optional(),
+    globalAdjust: localVideoAdjustSchema.optional(),
+    subtitleStyle: z.enum(localVideoSubtitleStyles).optional(),
+    videos: z.array(localVideoPlanVideoSchema).min(1).max(30),
+  })
+  .strict();
+
+export type LocalVideoEditPlan = z.infer<typeof localVideoEditPlanSchema>;
+
 export const localVideoEditParamsSchema = z
   .object({
     title: z.string().trim().min(1).max(120),
     inputDir: localWindowsDirSchema,
     outputSubdir: safeSubdirNameSchema.default(""),
-    editMode: z.enum(["montage", "single"]).default("montage"),
+    editMode: z.enum(localVideoEditModes).default("montage"),
+    hdrMode: z.enum(localVideoHdrModes).default("fast"),
+    beatSync: z.boolean().default(true),
     outputCount: z.number().int().min(1).max(30).default(1),
-    targetDurationSec: z.number().min(5).max(120).optional(),
-    shotsPerVideo: z.number().int().min(2).max(12).default(6),
-    transitionStyle: z
-      .enum([
-        "fashion_mix",
-        "fadewhite",
-        "dissolve",
-        "smoothleft",
-        "zoomin",
-        "none",
-      ])
-      .default("fashion_mix"),
-    transitionSec: z.number().min(0).max(1).default(0.32),
-    motionStyle: z
-      .enum(["dynamic_zoom", "subtle_zoom", "none"])
-      .default("dynamic_zoom"),
-    colorPreset: z
-      .enum(["fashion_editorial", "clean_bright", "warm_film", "neutral"])
-      .default("fashion_editorial"),
-    bgmStyle: z
-      .enum([
-        "fashion_house",
-        "runway_chic",
-        "luxury_minimal",
-        "upbeat_pop",
-        "none",
-      ])
-      .default("fashion_house"),
+    targetDurationSec: z.number().min(3).max(180).optional(),
+    shotsPerVideo: z.number().int().min(2).max(16).default(6),
+    transitionStyle: z.enum(localVideoTransitions).default("fashion_mix"),
+    transitionSec: z.number().min(0).max(1.2).default(0.32),
+    motionStyle: z.enum(localVideoMotions).default("dynamic_zoom"),
+    colorPreset: z.enum(localVideoFilters).default("fashion_editorial"),
+    filterIntensity: z.number().min(0).max(1).default(0.85),
+    effect: z.enum(localVideoEffects).default("none"),
+    subtitleStyle: z.enum(localVideoSubtitleStyles).default("hormozi_pop"),
+    subtitles: z.array(localVideoSubtitleItemSchema).max(40).default([]),
+    adjust: localVideoAdjustSchema.optional(),
+    bgmStyle: z.enum(localVideoBgmStyles).default("fashion_house"),
     bgmPath: z.string().trim().max(260).optional(),
     bgmVolume: z.number().min(0).max(1.5).default(0.85),
     keepOriginalAudio: z.boolean().default(false),
+    originalAudioVolume: z.number().min(0).max(1.0).default(0.18),
     titleText: z.string().trim().max(60).optional(),
     hdrTonemap: z.boolean().default(true),
     aspectRatio: z
@@ -237,12 +430,13 @@ export const localVideoEditParamsSchema = z
     clips: z.array(localVideoClipSpecSchema).max(60).default([]),
     mergeClips: z.boolean().default(false),
     brightness: z.number().min(-0.4).max(0.4).default(0),
-    contrast: z.number().min(0.7).max(1.5).default(1.04),
-    saturation: z.number().min(0.6).max(1.6).default(1.05),
+    contrast: z.number().min(0.6).max(1.6).default(1.04),
+    saturation: z.number().min(0.0).max(1.8).default(1.05),
     mute: z.boolean().default(false),
     fadeSec: z.number().min(0).max(2).default(0),
     maxDurationSec: z.number().min(3).max(600).default(60),
     maxPreviewCount: z.number().int().min(1).max(10).default(4),
+    editPlan: localVideoEditPlanSchema.optional(),
     note: z.string().trim().max(500).default(""),
   })
   .strict();

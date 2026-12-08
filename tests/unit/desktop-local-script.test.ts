@@ -1264,4 +1264,353 @@ describe("本机 Python 修图与剪辑受控执行闭环", () => {
     expect((rejectedErr as { getStatus?: () => number }).getStatus?.()).toBe(403);
     expect(JSON.stringify((rejectedErr as { getResponse?: () => unknown }).getResponse?.())).toContain("白名单");
   });
+
+  it("严格校验方案驱动视频剪辑参数并支持宽容归一化与越界钳位", () => {
+    // 1. 拦截分镜中的非法穿越路径
+    expect(() =>
+      localVideoEditParamsSchema.parse({
+        title: "越权分镜测试",
+        inputDir: "D:\\Desktop\\手机视频",
+        editMode: "plan_driven",
+        editPlan: {
+          videos: [
+            {
+              shots: [
+                { fileName: "..\\secret.mp4", startSec: 0, durationSec: 2.5 },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toThrow();
+
+    // 2. 归一化清洗新增 5 大剪辑能力参数与越界钳位
+    const normPlan = normalizeLocalScriptToolArgs(
+      "video_edit_batch",
+      {
+        title: "秋冬大衣方案驱动剪辑",
+        editMode: "plan_driven",
+        hdrMode: "fast",
+        beatSync: "true",
+        colorPreset: "teal_orange",
+        filterIntensity: 1.8, // 应钳位至 1.0
+        effect: "focus_in",
+        subtitleStyle: "hormozi_pop",
+        adjust: {
+          exposure: 0.9, // 应钳位至 0.4
+          temperature: 0.35,
+          highlights: -0.25,
+          shadows: 0.2,
+          sharpen: 0.4,
+          extraNoiseKey: "ignored",
+        },
+        subtitles: [
+          { startSec: 0.2, endSec: 2.8, text: "秋冬高定大衣实拍", style: "hormozi_pop", position: "bottom" },
+          { startSec: 3.0, endSec: 2.0, text: "非法时间倒置字幕" }, // 应过滤
+        ],
+        editPlan: {
+          concept: "6镜头快节奏开场拉焦+BGM踩点切换",
+          bpm: 120,
+          beatSync: true,
+          globalFilter: "fashion_editorial",
+          videos: [
+            {
+              outputName: "大片01.mp4",
+              titleText: "高定显瘦大衣",
+              bgmStyle: "fashion_house",
+              shots: [
+                {
+                  fileName: "IMG_0554.MOV",
+                  startSec: 2.0,
+                  durationSec: 2.5,
+                  speed: 1.05,
+                  motion: "pop_in",
+                  effect: "focus_in",
+                  transition: "fadewhite",
+                  transitionSec: 0.32,
+                  subtitle: "版型超挺括",
+                  titleOverlay: "必入经典款",
+                  unusedField: 123,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      "D:\\Desktop\\手机视频",
+    );
+
+    expect(normPlan.filterIntensity).toBe(1);
+    expect((normPlan.adjust as Record<string, number>).exposure).toBe(0.4);
+    expect((normPlan.adjust as Record<string, unknown>).extraNoiseKey).toBeUndefined();
+    expect(normPlan.subtitles as unknown[]).toHaveLength(1);
+    const parsed = localVideoEditParamsSchema.parse(normPlan);
+    expect(parsed.editMode).toBe("plan_driven");
+    expect(parsed.editPlan?.videos[0]?.shots[0]?.effect).toBe("focus_in");
+    expect(parsed.editPlan?.videos[0]?.shots[0]?.titleOverlay).toBe("必入经典款");
+  });
+
+  it("支持视频师先 probe_only 侦察素材再 plan_driven 方案驱动剪辑两阶段交付", async () => {
+    const deviceId = await registerReadyWindowsDevice("1", "剪辑工作站");
+    const runId = randomUUID();
+    const lease = randomUUID();
+    const editorId = randomUUID();
+    const editorProfile = {
+      ...employeeTemplate("video"),
+      name: "视频师",
+      workModel: { mode: "fixed" as const, modelIds: ["engine/fixed"] },
+    };
+    const vMemberId = employeeMemberId(editorId);
+    const baseSettings = defaultTeamSettings();
+    const settings = {
+      ...baseSettings,
+      allowWeb: false,
+      members: baseSettings.members.map((m) =>
+        m.id === "writing"
+          ? {
+              ...m,
+              id: vMemberId,
+              name: "视频师",
+              role: "video" as const,
+              modelMode: "fixed" as const,
+              modelId: "engine/fixed",
+            }
+          : m,
+      ),
+    };
+    const input = {
+      id: runId,
+      engine: "native" as const,
+      goal: "先出剪辑方案，再按方案剪辑 D:\\Desktop\\手机视频",
+      attachmentIds: [],
+      useKnowledge: false,
+      model: "engine/fixed",
+      settings,
+      employeeContext: {
+        origin: "direct" as const,
+        employeeId: editorId,
+        employees: [{ id: editorId, version: 1, profile: editorProfile }],
+        maxModelCalls: 40,
+      },
+      settingsVersion: 1,
+    };
+    await f.db!.query(
+      "INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,status,lease_id,heartbeat_at) VALUES($1,1,'hash',$2::jsonb,'PLANNING',$3,now())",
+      [runId, JSON.stringify(input), lease],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employees(id,user_id,profile) VALUES($1,1,$2::jsonb)",
+      [editorId, JSON.stringify(editorProfile)],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_id,employee_ids,origin,max_model_calls) VALUES($1,1,$2,$3::uuid[],'direct',40)",
+      [runId, editorId, [editorId]],
+    );
+
+    const previewImg = await sharp({
+      create: { width: 320, height: 320, channels: 3, background: { r: 220, g: 210, b: 205 } },
+    })
+      .jpeg()
+      .toBuffer();
+
+    const observedModes: string[] = [];
+    let stopSim = false;
+    const sim = (async () => {
+      while (!stopSim) {
+        const polled = (await pollDesktop(owner("1"), deviceId, true, {
+          localPythonWorker: true,
+        })) as Row;
+        if (polled.scriptJob) {
+          const sj = polled.scriptJob as Row;
+          const p = (sj.params || {}) as Record<string, unknown>;
+          const mode = String(p.editMode || "montage");
+          observedModes.push(mode);
+          if (mode === "probe_only") {
+            await uploadLocalScriptPreview(owner("1"), deviceId, sj.id, {
+              attemptId: sj.attemptId,
+              fileName: "media_overview.jpg",
+              mime: "image/jpeg",
+              base64: previewImg.toString("base64"),
+              originalName: "素材总览.jpg",
+            });
+            await completeLocalScriptJob(owner("1"), deviceId, sj.id, {
+              attemptId: sj.attemptId,
+              ok: true,
+              localOutputDir: "D:\\Desktop\\手机视频",
+              summary: {
+                editMode: "probe_only",
+                sourceCount: 2,
+                outputCount: 0,
+                videoEncoder: "h264_nvenc",
+                hardwareAccelerated: true,
+                mediaInventory: [
+                  { fileName: "IMG_0554.MOV", durationSec: 16.6, width: 2160, height: 3840, isHdr: true },
+                  { fileName: "IMG_0553.MOV", durationSec: 22.0, width: 2160, height: 3840, isHdr: true },
+                ],
+              },
+            });
+          } else {
+            await uploadLocalScriptPreview(owner("1"), deviceId, sj.id, {
+              attemptId: sj.attemptId,
+              fileName: "video_preview_01.jpg",
+              mime: "image/jpeg",
+              base64: previewImg.toString("base64"),
+              originalName: "时尚大片_01.mp4",
+            });
+            await completeLocalScriptJob(owner("1"), deviceId, sj.id, {
+              attemptId: sj.attemptId,
+              ok: true,
+              localOutputDir: "D:\\Desktop\\手机视频\\小序剪辑_方案驱动",
+              summary: {
+                editMode: "plan_driven",
+                sourceCount: 2,
+                outputCount: 1,
+                videoEncoder: "h264_nvenc",
+                hardwareAccelerated: true,
+                editPlanSummary: "2镜头卡点成片",
+              },
+            });
+          }
+        }
+        await new Promise((r) => setTimeout(r, 35));
+      }
+    })();
+
+    f.fetch
+      .mockResolvedValueOnce(
+        jsonResp({
+          summary: "先侦察素材并制定方案，再驱动本机剪辑",
+          steps: [
+            {
+              id: "video-plan-driven",
+              title: "方案驱动剪辑",
+              memberId: vMemberId,
+              instruction: "先探测 D:\\Desktop\\手机视频 素材再按方案剪辑",
+              dependencies: [],
+              difficulty: "standard",
+              deliverable: "video",
+              acceptance: ["输出剪辑方案并完成高清成片渲染"],
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: "round-0-probe",
+          model: "gpt-6.1-sol",
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "call-probe",
+                    type: "function",
+                    function: {
+                      name: "run_local_video_python",
+                      arguments: JSON.stringify({
+                        title: "侦察手机视频目录",
+                        inputDir: "D:\\Desktop\\手机视频",
+                        editMode: "probe_only",
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: "round-1-plan",
+          model: "gpt-6.1-sol",
+          choices: [
+            {
+              finish_reason: "tool_calls",
+              message: {
+                role: "assistant",
+                content: null,
+                tool_calls: [
+                  {
+                    id: "call-plan",
+                    type: "function",
+                    function: {
+                      name: "run_local_video_python",
+                      arguments: JSON.stringify({
+                        title: "执行方案驱动剪辑",
+                        inputDir: "D:\\Desktop\\手机视频",
+                        editMode: "plan_driven",
+                        editPlan: {
+                          concept: "高级冷暖杂志风+动态花字",
+                          bpm: 120,
+                          beatSync: true,
+                          globalFilter: "fashion_editorial",
+                          videos: [
+                            {
+                              outputName: "时尚大片_01.mp4",
+                              titleText: "2026 秋冬新品",
+                              bgmStyle: "fashion_house",
+                              shots: [
+                                {
+                                  fileName: "IMG_0554.MOV",
+                                  startSec: 2.0,
+                                  durationSec: 2.5,
+                                  motion: "pop_in",
+                                  effect: "focus_in",
+                                  subtitle: "开场拉焦特写",
+                                },
+                                {
+                                  fileName: "IMG_0553.MOV",
+                                  startSec: 1.5,
+                                  durationSec: 2.5,
+                                  motion: "zoom_in",
+                                  effect: "sharpen_pop",
+                                  transition: "fadewhite",
+                                  transitionSec: 0.32,
+                                  subtitle: "全身走秀展示",
+                                },
+                              ],
+                            },
+                          ],
+                        },
+                      }),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResp({
+          status: "completed",
+          content: "已完成素材侦察与方案驱动剪辑，输出目录 D:\\Desktop\\手机视频\\小序剪辑_方案驱动，硬件编码器 h264_nvenc。",
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResp({
+          accepted: true,
+          review: "先侦察再按方案驱动剪辑完成，验收通过。",
+        }),
+      );
+
+    try {
+      const res = await runTeamExecution(
+        owner("1"),
+        { id: runId, user_id: "1", input },
+        lease,
+        new AbortController().signal,
+      );
+      expect(res.status).toBe("DONE");
+      expect(observedModes).toEqual(["probe_only", "plan_driven"]);
+      expect(res.artifacts[0].content).toContain("h264_nvenc");
+    } finally {
+      stopSim = true;
+      await sim;
+    }
+  });
 });
