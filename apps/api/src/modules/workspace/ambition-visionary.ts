@@ -173,7 +173,8 @@ const defaultProdLlmRuntime: VisionaryLlmRuntime = {
       maxTokens: input.maxTokens,
       responseFormat: input.responseFormat,
       reasoningEffort: input.reasoningEffort ?? "low",
-      timeoutMs: input.timeoutMs ?? 60_000,
+      maxAttempts: 3,
+      timeoutMs: input.timeoutMs ?? 45_000,
       validateResponse: (payload) => {
         const msg = payload.choices?.[0]?.message;
         const txt = (extractMessageText(msg) || "").trim();
@@ -977,58 +978,103 @@ function synthesizeHeuristicProposals(
     .sort((a, b) => b.compositeScore - a.compositeScore);
 }
 
-const llmDivergeProposalItemSchema = z.object({
-  category: z.enum(evolutionProposalCategories),
-  title: clipStr(140, 2),
-  hypothesis: clipStr(500, 4),
-  rationale: clipStr(400, 2),
-  targetEmployeeId: optClipStr(120),
-  riskLevel: z.enum(["low", "medium", "high"]).catch("medium"),
-  estimatedMonthlySaveRmb: z.coerce
-    .number()
-    .transform((n) => (Number.isFinite(n) ? Math.min(500, Math.max(0, n)) : 0))
-    .catch(0),
-  payload: z.preprocess(
-    (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {}),
+const payloadKeys = [
+  "skillPatch",
+  "instructionsPatch",
+  "acceptancePatch",
+  "newLessonRule",
+  "localSkill",
+  "newEmployee",
+  "rfcSpec",
+] as const;
+
+const llmDivergeProposalItemSchema = z
+  .preprocess(
+    (raw) => {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+      const obj = { ...(raw as Record<string, unknown>) };
+      const existingPayload =
+        obj.payload && typeof obj.payload === "object" && !Array.isArray(obj.payload)
+          ? { ...(obj.payload as Record<string, unknown>) }
+          : {};
+      // 若模型把字段平铺在提案顶层，自动收拢进 payload
+      for (const k of payloadKeys) {
+        if (obj[k] !== undefined && existingPayload[k] === undefined) {
+          existingPayload[k] = obj[k];
+        }
+      }
+      obj.payload = existingPayload;
+      return obj;
+    },
     z.object({
-      skillPatch: optClipStr(2400),
-      instructionsPatch: optClipStr(2400),
-      acceptancePatch: optClipStr(2000),
-      newLessonRule: optClipStr(240),
-      localSkill: z
-        .object({
-          name: clipStr(60, 2),
-          scriptKind: z.enum([
-            "retouch_batch",
-            "video_edit_batch",
-            "silent_data_batch",
-          ]),
-          triggerHint: clipStr(160, 2),
-          params: z.record(z.string(), z.unknown()).nullish().transform((v) => v || undefined),
-        })
-        .nullish()
-        .transform((v) => v || undefined),
-      newEmployee: z
-        .object({
-          name: clipStr(40, 2),
-          kind: z.enum([
-            "image",
-            "video",
-            "writing",
-            "research",
-            "review",
-            "custom",
-          ]),
-          instructions: clipStr(2000, 6),
-          skill: clipStr(3000, 6),
-          acceptance: clipStr(1500, 4),
-        })
-        .nullish()
-        .transform((v) => v || undefined),
-      rfcSpec: optClipStr(3000),
+      category: z.enum(evolutionProposalCategories),
+      title: clipStr(140, 2),
+      hypothesis: optClipStr(500),
+      description: optClipStr(500),
+      rationale: optClipStr(400),
+      targetEmployeeId: optClipStr(120),
+      targetEmployeeName: optClipStr(60),
+      riskLevel: z.enum(["low", "medium", "high"]).catch("medium"),
+      estimatedMonthlySaveRmb: z.coerce
+        .number()
+        .transform((n) => (Number.isFinite(n) ? Math.min(500, Math.max(0, n)) : 0))
+        .catch(0),
+      payload: z.object({
+        skillPatch: optClipStr(2400),
+        instructionsPatch: optClipStr(2400),
+        acceptancePatch: optClipStr(2000),
+        newLessonRule: optClipStr(240),
+        localSkill: z
+          .object({
+            name: clipStr(60, 2),
+            scriptKind: z.enum([
+              "retouch_batch",
+              "video_edit_batch",
+              "silent_data_batch",
+            ]),
+            triggerHint: clipStr(160, 2),
+            params: z
+              .record(z.string(), z.unknown())
+              .nullish()
+              .transform((v) => v || undefined),
+          })
+          .nullish()
+          .transform((v) => v || undefined),
+        newEmployee: z
+          .object({
+            name: clipStr(40, 2),
+            kind: z.enum([
+              "image",
+              "video",
+              "writing",
+              "research",
+              "review",
+              "custom",
+            ]),
+            instructions: clipStr(2000, 6),
+            skill: clipStr(3000, 6),
+            acceptance: clipStr(1500, 4),
+          })
+          .nullish()
+          .transform((v) => v || undefined),
+        rfcSpec: optClipStr(3000),
+      }),
     }),
-  ),
-});
+  )
+  .transform((item) => ({
+    ...item,
+    hypothesis:
+      item.hypothesis ||
+      item.description ||
+      item.rationale ||
+      item.title,
+    rationale:
+      item.rationale ||
+      item.hypothesis ||
+      item.description ||
+      "基于近 30 天团队遥测与北极星目标推导",
+    targetEmployeeId: item.targetEmployeeId || item.targetEmployeeName,
+  }));
 
 const llmDualRefereeSchema = z.object({
   reviews: z
@@ -1100,8 +1146,8 @@ async function synthesizeProposalsWithLlm(
 
   const divergeOut = await runtime.call({
     purpose: "dream_diverge",
-    preferCostEffective: false,
-    maxTokens: 4000,
+    preferCostEffective: true,
+    maxTokens: 3200,
     responseFormat: { type: "json_object" },
     reasoningEffort: "low",
     messages: [
@@ -1115,7 +1161,7 @@ async function synthesizeProposalsWithLlm(
           ),
           "反模式元记忆（禁止重犯）：",
           ...state.metaGenome.metaLessons.slice(0, 6).map((m) => `- ${m}`),
-          "约束：1) targetEmployeeId 必须是传入员工列表中真实存在的 id；2) 禁止生成与 existingPendingTitles 重复的标题；3) localSkill.scriptKind 只能是 retouch_batch / video_edit_batch / silent_data_batch；4) 仅输出严格 JSON 对象：{\"proposals\":[...]}，不要输出 Markdown 代码块以外的多余文字。",
+          "约束：1) 每条提案必须包含 category、title、hypothesis、rationale、riskLevel、estimatedMonthlySaveRmb 与 payload 对象；2) targetEmployeeId 必须是传入员工列表中真实存在的 id；3) 禁止生成与 existingPendingTitles 重复的标题；4) localSkill.scriptKind 只能是 retouch_batch / video_edit_batch / silent_data_batch；5) 仅输出严格 JSON 对象：{\"proposals\":[...]}，不要输出多余文字。",
         ].join("\n"),
       },
       {
@@ -1150,15 +1196,21 @@ async function synthesizeProposalsWithLlm(
       ? ((parsedRaw as Record<string, unknown>).proposals as unknown[])
       : [];
 
-  const parsedItems = rawItems
-    .map((entry) => llmDivergeProposalItemSchema.safeParse(entry))
-    .filter((r): r is { success: true; data: z.infer<typeof llmDivergeProposalItemSchema> } => r.success)
+  const rawResults = rawItems.map((entry) =>
+    llmDivergeProposalItemSchema.safeParse(entry),
+  );
+  const parsedItems = rawResults
+    .filter((r) => r.success)
     .map((r) => r.data);
 
   if (!parsedItems.length) {
+    const firstErr = rawResults.find((r) => !r.success);
     console.warn("visionary_dream_parse_failed", {
       model: divergeOut.model,
       rawCount: rawItems.length,
+      firstIssues: firstErr && !firstErr.success
+        ? firstErr.error.issues.slice(0, 4).map((i) => `${i.path.join(".")}:${i.message}`)
+        : [],
       preview: divergeOut.text.slice(0, 300),
     });
     return null;
@@ -1883,8 +1935,8 @@ export async function runSelfPlayArena(
   );
   const redTeamOut = await runtime.call({
     purpose: "arena_red_team",
-    preferCostEffective: false,
-    maxTokens: 3200,
+    preferCostEffective: true,
+    maxTokens: 2800,
     responseFormat: { type: "json_object" },
     reasoningEffort: "low",
     messages: [
@@ -2066,8 +2118,8 @@ export async function runSelfPlayArena(
 
   const judgeOut = await runtime.call({
     purpose: "arena_blind_judge",
-    preferCostEffective: false,
-    maxTokens: 2000,
+    preferCostEffective: true,
+    maxTokens: 1800,
     responseFormat: { type: "json_object" },
     reasoningEffort: "low",
     messages: [

@@ -653,12 +653,23 @@ describe("AI 野心幻想家 · 达尔文-哥德尔递归进化母巢 (Apex RSI)
         "rfcSpec": "# RFC-Color\\n本地预检 sRGB。",
       },
     },
+    {
+      "category": "local_skill_forge",
+      "title": "容错缺hypothesis且平铺localSkill：本机图片比例裁剪",
+      "targetEmployeeName": "修图师",
+      "rationale": "将高频3:4/9:16裁剪与拼图固化到本机执行以省费用。",
+      "localSkill": {
+        "name": "本机3比4自动裁剪拼图",
+        "scriptKind": "retouch_batch",
+        "triggerHint": "批量处理本地服装棚拍图并裁剪3:4比例",
+      },
+    },
   ],
 }
 \`\`\`
 请查收。`;
     const parsed = extractRobustJson(noisyText) as { proposals?: unknown[] };
-    expect(parsed?.proposals).toHaveLength(2);
+    expect(parsed?.proposals).toHaveLength(3);
 
     setVisionaryLlmRuntimeForTest({
       isAvailable: async () => true,

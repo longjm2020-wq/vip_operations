@@ -123,7 +123,9 @@ export function EvolutionLabModal({
   const triggerDream = async () => {
     setBusyAction("dream");
     try {
-      const res = await api(`${root}/evolution/dream`, "POST", {});
+      const res = await api(`${root}/evolution/dream`, "POST", {}, undefined, {
+        readTimeoutMs: 240_000,
+      });
       const data = res.data as {
         state: VisionaryLabState;
         newProposals: EvolutionProposal[];
@@ -147,9 +149,15 @@ export function EvolutionLabModal({
   const triggerArena = async () => {
     setBusyAction("arena");
     try {
-      const res = await api(`${root}/evolution/arena`, "POST", {
-        ...(arenaTargetId ? { employeeId: arenaTargetId } : {}),
-      });
+      const res = await api(
+        `${root}/evolution/arena`,
+        "POST",
+        {
+          ...(arenaTargetId ? { employeeId: arenaTargetId } : {}),
+        },
+        undefined,
+        { readTimeoutMs: 240_000 },
+      );
       const data = res.data as {
         state: VisionaryLabState;
         match: ArenaMatchResult;
@@ -180,7 +188,13 @@ export function EvolutionLabModal({
   const triggerMetaEvolve = async () => {
     setBusyAction("meta");
     try {
-      const res = await api(`${root}/evolution/meta-evolve`, "POST", {});
+      const res = await api(
+        `${root}/evolution/meta-evolve`,
+        "POST",
+        {},
+        undefined,
+        { readTimeoutMs: 240_000 },
+      );
       const next = res.data as VisionaryLabState;
       syncState(next);
       message.success(
