@@ -47,6 +47,7 @@ vi.mock("../../packages/database/src/index.js", async (original) => {
 import {
   applyEvolutionProposal,
   evaluatePostEvolutionHealth,
+  extractRobustJson,
   readVisionaryLabState,
   rejectEvolutionProposal,
   rollbackGeneSnapshot,
@@ -619,5 +620,160 @@ describe("AI 野心幻想家 · 达尔文-哥德尔递归进化母巢 (Apex RSI)
     expect((updatedAgain.match(/<!-- RSI:ARENA:START -->/g) || []).length).toBe(1);
     expect(updatedAgain).not.toContain("Gen-6 杂交冠军");
     expect(updatedAgain).toContain("Gen-7 杂交冠军");
+  });
+
+  it("强容错 JSON 抽取与 Zod 解析：支持前言后语、代码块、尾逗号、null 字段与员工中文名映射", async () => {
+    const noisyText = `好的，以下是本次分析结果：
+\`\`\`json
+{
+  "proposals": [
+    {
+      "category": "skill_mutation",
+      "title": "容错测试：为修图师植入边角防锯齿规则",
+      "hypothesis": "解决复杂鞋履轮廓被硬抠导致返工的问题。",
+      "rationale": "真实返工样本显示鞋底边界最易扣分。",
+      "targetEmployeeId": "修图师",
+      "riskLevel": "low",
+      "estimatedMonthlySaveRmb": "6.5",
+      "payload": {
+        "skillPatch": "## 容错补丁\\n严禁硬抠深色鞋底。",
+        "localSkill": null,
+        "newEmployee": null,
+      },
+    },
+    {
+      "category": "system_rfc",
+      "title": "容错 RFC：增加本机色彩空间预校验",
+      "hypothesis": "提交云端前先本地核验 sRGB 配置文件。",
+      "rationale": "杜绝 CMYK 原图导致色偏返工。",
+      "targetEmployeeId": null,
+      "riskLevel": "high",
+      "estimatedMonthlySaveRmb": 14,
+      "payload": {
+        "rfcSpec": "# RFC-Color\\n本地预检 sRGB。",
+      },
+    },
+  ],
+}
+\`\`\`
+请查收。`;
+    const parsed = extractRobustJson(noisyText) as { proposals?: unknown[] };
+    expect(parsed?.proposals).toHaveLength(2);
+
+    setVisionaryLlmRuntimeForTest({
+      isAvailable: async () => true,
+      call: async (input) => {
+        if (input.purpose === "dream_diverge") {
+          return {
+            text: noisyText,
+            model: "gemini-2.5-pro",
+            provider: "relay",
+            inputTokens: 200,
+            outputTokens: 200,
+            cachedTokens: 0,
+            totalTokens: 400,
+            costRmb: 0.005,
+            latencyMs: 180,
+          };
+        }
+        if (input.purpose === "dream_referee") {
+          return {
+            text: '评审结论：[{"index":0,"qualityScore":89,"qualityVerdict":"通过","roiScore":88,"roiVerdict":"划算","estimatedMonthlySaveRmb":null,}]',
+            model: "gpt-4o-mini",
+            provider: "relay",
+            inputTokens: 150,
+            outputTokens: 90,
+            cachedTokens: 0,
+            totalTokens: 240,
+            costRmb: 0.002,
+            latencyMs: 120,
+          };
+        }
+        if (input.purpose === "arena_red_team") {
+          return {
+            text: `已出题如下：
+{
+  "challengeTitle": "容错红队挑战",
+  "challengePrompt": "请在不破坏深色鞋底的前提下完成整组修图参数设计与质检说明。",
+  "rubrics": ["保护鞋底", "参数清晰",],
+  "mutations": {
+    "mut_speed": { "strategyNote": "极速", "promptSnippet": "优先本机 DirectML 极速模式处理。" },
+    "mut_quality": { "strategyNote": "品质", "promptSnippet": "强化鞋底原生阴影保护与色准核验。" },
+    "mut_balanced": { "strategyNote": "均衡", "promptSnippet": "主图精细打磨，辅图本机批处理对齐。" },
+    "crossover_champ": { "strategyNote": "杂交", "promptSnippet": "融合本机极速与鞋底保护红线，输出四段式结果。" }
+  }
+}`,
+            model: "gemini-2.5-flash",
+            provider: "relay",
+            inputTokens: 180,
+            outputTokens: 160,
+            cachedTokens: 0,
+            totalTokens: 340,
+            costRmb: 0.003,
+            latencyMs: 160,
+          };
+        }
+        if (input.purpose === "arena_contestant") {
+          return {
+            text: "1. 结论：已严格保留深色鞋底与接地影。\n2. 参数：engine=local, seriesLock=true。\n3. 自检：无占位符与色偏。\n4. 下一步：输出预览图。",
+            model: "gemini-2.5-flash",
+            provider: "relay",
+            inputTokens: 120,
+            outputTokens: 80,
+            cachedTokens: 0,
+            totalTokens: 200,
+            costRmb: 0.001,
+            latencyMs: 110,
+          };
+        }
+        if (input.purpose === "arena_blind_judge") {
+          const userPayload = JSON.parse(input.messages[1]!.content) as {
+            submissions: Array<{ alias: string }>;
+          };
+          return {
+            text: JSON.stringify(
+              userPayload.submissions.map((s) => ({
+                alias: s.alias,
+                qualityScore: 84,
+                judgeNote: "稳定交付",
+              })),
+            ),
+            model: "gemini-2.5-pro",
+            provider: "relay",
+            inputTokens: 220,
+            outputTokens: 90,
+            cachedTokens: 0,
+            totalTokens: 310,
+            costRmb: 0.004,
+            latencyMs: 140,
+          };
+        }
+        return {
+          text: '自审结果：{"metaPromptDirectives":["优先输出纯 JSON 并严格绑定真实员工ID"],"newMetaLesson":null,"summary":"已完成第N代容错元自审"}',
+          model: "gemini-2.5-pro",
+          provider: "relay",
+          inputTokens: 160,
+          outputTokens: 70,
+          cachedTokens: 0,
+          totalTokens: 230,
+          costRmb: 0.003,
+          latencyMs: 130,
+        };
+      },
+    });
+
+    const dream = await runAmbitionDreamCycle("1", { allowAutoApply: false });
+    expect(dream.state.lastEngineMode).toBe("llm");
+    expect(dream.newProposals.length).toBeGreaterThanOrEqual(2);
+    expect(dream.newProposals[0]!.targetEmployeeId).toBe(retoucherId);
+
+    const arena = await runSelfPlayArena("1", retoucherId);
+    expect(arena.match.engineMode).toBe("llm");
+    expect(arena.match.competitors).toHaveLength(5);
+
+    const meta = await runGodelMetaEvolution("1");
+    expect(meta.metaGenome.metaPromptDirectives).toEqual([
+      "优先输出纯 JSON 并严格绑定真实员工ID",
+    ]);
   });
 });

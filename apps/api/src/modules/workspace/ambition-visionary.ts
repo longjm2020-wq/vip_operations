@@ -55,6 +55,70 @@ const todayKey = () => new Date().toISOString().slice(0, 10);
 const round2 = (n: number) => Math.round(Math.max(0, n) * 100) / 100;
 const round4 = (n: number) => Math.round(Math.max(0, n) * 10000) / 10000;
 
+/** 强容错 JSON 抽取器：兼容思考模型前后附带解释、任意 Markdown 代码围栏以及 JSON 尾部多余逗号。 */
+export function extractRobustJson(rawText: string): unknown {
+  const direct = parseJsonContent(rawText);
+  if (direct !== undefined) return direct;
+
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) return undefined;
+
+  const tryParse = (candidate: string): unknown => {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      try {
+        // 清理 JSON 对象或数组末尾常见的多余逗号
+        return JSON.parse(candidate.replace(/,\s*([}\]])/g, "$1"));
+      } catch {
+        return undefined;
+      }
+    }
+  };
+
+  // 1. 提取任意位置的 ```json ... ``` 或 ``` ... ``` 代码块
+  const fenceMatches = trimmed.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi);
+  for (const m of fenceMatches) {
+    if (m[1]) {
+      const parsed = tryParse(m[1].trim());
+      if (parsed !== undefined) return parsed;
+    }
+  }
+
+  // 2. 提取最外层 {...} 或 [...]
+  const firstObj = trimmed.indexOf("{");
+  const lastObj = trimmed.lastIndexOf("}");
+  if (firstObj >= 0 && lastObj > firstObj) {
+    const parsed = tryParse(trimmed.slice(firstObj, lastObj + 1));
+    if (parsed !== undefined) return parsed;
+  }
+
+  const firstArr = trimmed.indexOf("[");
+  const lastArr = trimmed.lastIndexOf("]");
+  if (firstArr >= 0 && lastArr > firstArr) {
+    const parsed = tryParse(trimmed.slice(firstArr, lastArr + 1));
+    if (parsed !== undefined) return parsed;
+  }
+
+  return undefined;
+}
+
+const clipStr = (maxLen: number, minLen = 1) =>
+  z.coerce
+    .string()
+    .transform((s) => s.trim().slice(0, maxLen))
+    .refine((s) => s.length >= minLen);
+
+const optClipStr = (maxLen: number) =>
+  z
+    .union([z.string(), z.null()])
+    .optional()
+    .transform((v) => {
+      if (typeof v !== "string") return undefined;
+      const t = v.trim();
+      return t ? t.slice(0, maxLen) : undefined;
+    });
+
 export type VisionaryLlmCallInput = {
   purpose:
     | "dream_diverge"
@@ -66,6 +130,7 @@ export type VisionaryLlmCallInput = {
   messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
   maxTokens: number;
   responseFormat?: unknown;
+  reasoningEffort?: "none" | "low" | "medium" | "high";
   preferCostEffective?: boolean;
   timeoutMs?: number;
 };
@@ -107,7 +172,17 @@ const defaultProdLlmRuntime: VisionaryLlmRuntime = {
       messages: input.messages,
       maxTokens: input.maxTokens,
       responseFormat: input.responseFormat,
-      timeoutMs: input.timeoutMs ?? 45_000,
+      reasoningEffort: input.reasoningEffort ?? "low",
+      timeoutMs: input.timeoutMs ?? 60_000,
+      validateResponse: (payload) => {
+        const msg = payload.choices?.[0]?.message;
+        const txt = (extractMessageText(msg) || "").trim();
+        if (!txt) return false;
+        if (input.responseFormat) {
+          return extractRobustJson(txt) !== undefined;
+        }
+        return true;
+      },
     });
     const latencyMs = Math.max(1, Date.now() - startMs);
     const msg = routed.payload.choices?.[0]?.message;
@@ -902,68 +977,80 @@ function synthesizeHeuristicProposals(
     .sort((a, b) => b.compositeScore - a.compositeScore);
 }
 
-const llmDivergeProposalsSchema = z.object({
-  proposals: z
-    .array(
-      z.object({
-        category: z.enum(evolutionProposalCategories),
-        title: z.string().trim().min(4).max(140),
-        hypothesis: z.string().trim().min(6).max(500),
-        rationale: z.string().trim().min(4).max(400),
-        targetEmployeeId: z.string().trim().optional(),
-        riskLevel: z.enum(["low", "medium", "high"]),
-        estimatedMonthlySaveRmb: z.number().min(0).max(500),
-        payload: z.object({
-          skillPatch: z.string().trim().max(2400).optional(),
-          instructionsPatch: z.string().trim().max(2400).optional(),
-          acceptancePatch: z.string().trim().max(2000).optional(),
-          newLessonRule: z.string().trim().max(240).optional(),
-          localSkill: z
-            .object({
-              name: z.string().trim().min(2).max(60),
-              scriptKind: z.enum([
-                "retouch_batch",
-                "video_edit_batch",
-                "silent_data_batch",
-              ]),
-              triggerHint: z.string().trim().min(4).max(160),
-              params: z.record(z.string(), z.unknown()).optional(),
-            })
-            .optional(),
-          newEmployee: z
-            .object({
-              name: z.string().trim().min(2).max(40),
-              kind: z.enum([
-                "image",
-                "video",
-                "writing",
-                "research",
-                "review",
-                "custom",
-              ]),
-              instructions: z.string().trim().min(10).max(2000),
-              skill: z.string().trim().min(10).max(3000),
-              acceptance: z.string().trim().min(6).max(1500),
-            })
-            .optional(),
-          rfcSpec: z.string().trim().max(3000).optional(),
-        }),
-      }),
-    )
-    .min(1)
-    .max(6),
+const llmDivergeProposalItemSchema = z.object({
+  category: z.enum(evolutionProposalCategories),
+  title: clipStr(140, 2),
+  hypothesis: clipStr(500, 4),
+  rationale: clipStr(400, 2),
+  targetEmployeeId: optClipStr(120),
+  riskLevel: z.enum(["low", "medium", "high"]).catch("medium"),
+  estimatedMonthlySaveRmb: z.coerce
+    .number()
+    .transform((n) => (Number.isFinite(n) ? Math.min(500, Math.max(0, n)) : 0))
+    .catch(0),
+  payload: z.preprocess(
+    (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {}),
+    z.object({
+      skillPatch: optClipStr(2400),
+      instructionsPatch: optClipStr(2400),
+      acceptancePatch: optClipStr(2000),
+      newLessonRule: optClipStr(240),
+      localSkill: z
+        .object({
+          name: clipStr(60, 2),
+          scriptKind: z.enum([
+            "retouch_batch",
+            "video_edit_batch",
+            "silent_data_batch",
+          ]),
+          triggerHint: clipStr(160, 2),
+          params: z.record(z.string(), z.unknown()).nullish().transform((v) => v || undefined),
+        })
+        .nullish()
+        .transform((v) => v || undefined),
+      newEmployee: z
+        .object({
+          name: clipStr(40, 2),
+          kind: z.enum([
+            "image",
+            "video",
+            "writing",
+            "research",
+            "review",
+            "custom",
+          ]),
+          instructions: clipStr(2000, 6),
+          skill: clipStr(3000, 6),
+          acceptance: clipStr(1500, 4),
+        })
+        .nullish()
+        .transform((v) => v || undefined),
+      rfcSpec: optClipStr(3000),
+    }),
+  ),
 });
 
 const llmDualRefereeSchema = z.object({
   reviews: z
     .array(
       z.object({
-        index: z.number().int().min(0),
-        qualityScore: z.number().min(0).max(100),
-        qualityVerdict: z.string().trim().min(2).max(240),
-        roiScore: z.number().min(0).max(100),
-        roiVerdict: z.string().trim().min(2).max(240),
-        estimatedMonthlySaveRmb: z.number().min(0).max(500).optional(),
+        index: z.coerce.number().int().min(0),
+        qualityScore: z.coerce
+          .number()
+          .transform((n) => (Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 75)),
+        qualityVerdict: clipStr(240, 1),
+        roiScore: z.coerce
+          .number()
+          .transform((n) => (Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 75)),
+        roiVerdict: clipStr(240, 1),
+        estimatedMonthlySaveRmb: z
+          .union([z.number(), z.string(), z.null()])
+          .optional()
+          .transform((v) => {
+            if (v === null || v === undefined || v === "") return undefined;
+            const n = Number(v);
+            return Number.isFinite(n) ? Math.min(500, Math.max(0, n)) : undefined;
+          }),
       }),
     )
     .min(1),
@@ -1014,7 +1101,9 @@ async function synthesizeProposalsWithLlm(
   const divergeOut = await runtime.call({
     purpose: "dream_diverge",
     preferCostEffective: false,
-    maxTokens: 2200,
+    maxTokens: 4000,
+    responseFormat: { type: "json_object" },
+    reasoningEffort: "low",
     messages: [
       {
         role: "system",
@@ -1052,18 +1141,38 @@ async function synthesizeProposalsWithLlm(
   totalCostRmb += divergeOut.costRmb;
   totalTokens += divergeOut.totalTokens;
 
-  const parsedRaw = parseJsonContent(divergeOut.text);
-  const parsed = llmDivergeProposalsSchema.safeParse(parsedRaw);
-  if (!parsed.success) return null;
+  const parsedRaw = extractRobustJson(divergeOut.text);
+  const rawItems: unknown[] = Array.isArray(parsedRaw)
+    ? parsedRaw
+    : parsedRaw &&
+        typeof parsedRaw === "object" &&
+        Array.isArray((parsedRaw as Record<string, unknown>).proposals)
+      ? ((parsedRaw as Record<string, unknown>).proposals as unknown[])
+      : [];
+
+  const parsedItems = rawItems
+    .map((entry) => llmDivergeProposalItemSchema.safeParse(entry))
+    .filter((r): r is { success: true; data: z.infer<typeof llmDivergeProposalItemSchema> } => r.success)
+    .map((r) => r.data);
+
+  if (!parsedItems.length) {
+    console.warn("visionary_dream_parse_failed", {
+      model: divergeOut.model,
+      rawCount: rawItems.length,
+      preview: divergeOut.text.slice(0, 300),
+    });
+    return null;
+  }
 
   const validEmpMap = new Map(employees.map((e) => [e.id, e]));
+  const empByName = new Map(employees.map((e) => [e.profile.name.trim(), e]));
   const nowIso = new Date().toISOString();
 
   const drafts: ProposalDraft[] = [];
-  for (const item of parsed.data.proposals) {
+  for (const item of parsedItems.slice(0, 6)) {
     if (existingTitles.has(item.title)) continue;
     const matchedEmp = item.targetEmployeeId
-      ? validEmpMap.get(item.targetEmployeeId)
+      ? validEmpMap.get(item.targetEmployeeId) || empByName.get(item.targetEmployeeId)
       : undefined;
     // 需要指向具体员工的提案，若 targetEmployeeId 无效则跳过，防止写库孤立引用
     if (
@@ -1100,7 +1209,9 @@ async function synthesizeProposalsWithLlm(
   const refereeOut = await runtime.call({
     purpose: "dream_referee",
     preferCostEffective: true,
-    maxTokens: 1400,
+    maxTokens: 2400,
+    responseFormat: { type: "json_object" },
+    reasoningEffort: "low",
     messages: [
       {
         role: "system",
@@ -1133,7 +1244,11 @@ async function synthesizeProposalsWithLlm(
   totalCostRmb += refereeOut.costRmb;
   totalTokens += refereeOut.totalTokens;
 
-  const parsedRef = llmDualRefereeSchema.safeParse(parseJsonContent(refereeOut.text));
+  const parsedRefRaw = extractRobustJson(refereeOut.text);
+  const normalizedRefRaw = Array.isArray(parsedRefRaw)
+    ? { reviews: parsedRefRaw }
+    : parsedRefRaw;
+  const parsedRef = llmDualRefereeSchema.safeParse(normalizedRefRaw);
   const reviewByIdx = new Map(
     (parsedRef.success ? parsedRef.data.reviews : []).map((r) => [r.index, r]),
   );
@@ -1594,37 +1709,45 @@ export async function rejectEvolutionProposal(
   return state;
 }
 
+const redTeamMutationEntrySchema = z.object({
+  strategyNote: clipStr(160, 2),
+  promptSnippet: clipStr(1100, 6),
+});
+
 const redTeamSchema = z.object({
-  challengeTitle: z.string().trim().min(4).max(120),
-  challengePrompt: z.string().trim().min(20).max(1500),
-  rubrics: z.array(z.string().trim().min(4).max(180)).min(2).max(5),
-  mutations: z.object({
-    speed: z.object({
-      strategyNote: z.string().trim().min(4).max(160),
-      promptSnippet: z.string().trim().min(20).max(1100),
-    }),
-    quality: z.object({
-      strategyNote: z.string().trim().min(4).max(160),
-      promptSnippet: z.string().trim().min(20).max(1100),
-    }),
-    balanced: z.object({
-      strategyNote: z.string().trim().min(4).max(160),
-      promptSnippet: z.string().trim().min(20).max(1100),
-    }),
-    crossover: z.object({
-      strategyNote: z.string().trim().min(4).max(160),
-      promptSnippet: z.string().trim().min(20).max(1200),
-    }),
-  }),
+  challengeTitle: clipStr(120, 2),
+  challengePrompt: clipStr(1500, 10),
+  rubrics: z
+    .array(clipStr(180, 2))
+    .min(1)
+    .transform((arr) => arr.slice(0, 5)),
+  mutations: z
+    .record(z.string(), z.unknown())
+    .transform((rec) => ({
+      speed: rec.speed ?? rec.mut_speed,
+      quality: rec.quality ?? rec.mut_quality,
+      balanced: rec.balanced ?? rec.mut_balanced,
+      crossover: rec.crossover ?? rec.crossover_champ,
+    }))
+    .pipe(
+      z.object({
+        speed: redTeamMutationEntrySchema,
+        quality: redTeamMutationEntrySchema,
+        balanced: redTeamMutationEntrySchema,
+        crossover: redTeamMutationEntrySchema,
+      }),
+    ),
 });
 
 const blindJudgeSchema = z.object({
   evaluations: z
     .array(
       z.object({
-        alias: z.string().trim().min(1).max(10),
-        qualityScore: z.number().min(0).max(100),
-        judgeNote: z.string().trim().min(2).max(200),
+        alias: clipStr(10, 1),
+        qualityScore: z.coerce
+          .number()
+          .transform((n) => (Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : 70)),
+        judgeNote: clipStr(200, 1),
       }),
     )
     .min(1),
@@ -1761,7 +1884,9 @@ export async function runSelfPlayArena(
   const redTeamOut = await runtime.call({
     purpose: "arena_red_team",
     preferCostEffective: false,
-    maxTokens: 1800,
+    maxTokens: 3200,
+    responseFormat: { type: "json_object" },
+    reasoningEffort: "low",
     messages: [
       {
         role: "system",
@@ -1802,8 +1927,13 @@ export async function runSelfPlayArena(
   matchCostRmb += redTeamOut.costRmb;
   matchTokens += redTeamOut.totalTokens;
 
-  const parsedRed = redTeamSchema.safeParse(parseJsonContent(redTeamOut.text));
+  const parsedRed = redTeamSchema.safeParse(extractRobustJson(redTeamOut.text));
   if (!parsedRed.success) {
+    console.warn("visionary_red_team_parse_failed", {
+      model: redTeamOut.model,
+      issues: parsedRed.error.issues.slice(0, 3).map((i) => `${i.path.join(".")}:${i.message}`),
+      preview: redTeamOut.text.slice(0, 300),
+    });
     fail(
       "ARENA_RED_TEAM_FAILED",
       "红队出题器返回格式异常，已安全中止本场盲测以避免无效扣费",
@@ -1884,7 +2014,8 @@ export async function runSelfPlayArena(
         const out = await runtime.call({
           purpose: "arena_contestant",
           preferCostEffective: true,
-          maxTokens: 700,
+          maxTokens: 1000,
+          reasoningEffort: "low",
           messages: [
             { role: "system", content: sysPrompt },
             { role: "user", content: redSpec.challengePrompt },
@@ -1936,7 +2067,9 @@ export async function runSelfPlayArena(
   const judgeOut = await runtime.call({
     purpose: "arena_blind_judge",
     preferCostEffective: false,
-    maxTokens: 1200,
+    maxTokens: 2000,
+    responseFormat: { type: "json_object" },
+    reasoningEffort: "low",
     messages: [
       {
         role: "system",
@@ -1961,7 +2094,12 @@ export async function runSelfPlayArena(
   matchCostRmb += judgeOut.costRmb;
   matchTokens += judgeOut.totalTokens;
 
-  const parsedJudge = blindJudgeSchema.safeParse(parseJsonContent(judgeOut.text));
+  const parsedJudgeRaw = extractRobustJson(judgeOut.text);
+  const parsedJudge = blindJudgeSchema.safeParse(
+    Array.isArray(parsedJudgeRaw)
+      ? { evaluations: parsedJudgeRaw }
+      : parsedJudgeRaw,
+  );
   const judgeByOrigIdx = new Map<number, { qualityScore: number; judgeNote: string }>();
   if (parsedJudge.success) {
     for (const ev of parsedJudge.data.evaluations) {
@@ -2265,9 +2403,12 @@ export async function evaluatePostEvolutionHealth(
 }
 
 const godelMetaSchema = z.object({
-  metaPromptDirectives: z.array(z.string().trim().min(6).max(240)).min(2).max(5),
-  newMetaLesson: z.string().trim().min(6).max(240).optional(),
-  summary: z.string().trim().min(6).max(300),
+  metaPromptDirectives: z
+    .array(clipStr(240, 2))
+    .min(1)
+    .transform((arr) => arr.slice(0, 5)),
+  newMetaLesson: optClipStr(240),
+  summary: clipStr(300, 2),
 });
 
 /**
@@ -2331,7 +2472,9 @@ export async function runGodelMetaEvolution(
       const metaOut = await runtime.call({
         purpose: "godel_meta",
         preferCostEffective: true,
-        maxTokens: 900,
+        maxTokens: 1800,
+        responseFormat: { type: "json_object" },
+        reasoningEffort: "low",
         messages: [
           {
             role: "system",
@@ -2369,7 +2512,9 @@ export async function runGodelMetaEvolution(
       state.tokensToday = Math.max(0, (state.tokensToday || 0) + metaOut.totalTokens);
       state.lastEngineMode = "llm";
 
-      const parsedMeta = godelMetaSchema.safeParse(parseJsonContent(metaOut.text));
+      const parsedMeta = godelMetaSchema.safeParse(
+        extractRobustJson(metaOut.text),
+      );
       if (parsedMeta.success) {
         meta.metaPromptDirectives = parsedMeta.data.metaPromptDirectives;
         summary = parsedMeta.data.summary;
@@ -2382,6 +2527,12 @@ export async function runGodelMetaEvolution(
             ...meta.metaLessons,
           ].slice(0, 20);
         }
+      } else {
+        console.warn("visionary_godel_meta_parse_failed", {
+          model: metaOut.model,
+          issues: parsedMeta.error.issues.slice(0, 3).map((i) => `${i.path.join(".")}:${i.message}`),
+          preview: metaOut.text.slice(0, 300),
+        });
       }
     } catch {
       // 模型异常时不阻断确定性元调优结果保存
