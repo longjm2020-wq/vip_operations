@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export type EvolutionEngineMode = "llm" | "heuristic_fallback";
+
 export const ambitionAutonomyModes = [
   "advisor",
   "hybrid",
@@ -82,6 +84,8 @@ export type VisionaryMetaGenome = {
   winRate: number;
   /** 反模式与高胜率元认知记忆 */
   metaLessons: string[];
+  /** 哥德尔元自审生成的真实元策略指令（直接注入下一轮发散与红队出题） */
+  metaPromptDirectives?: string[];
   metaHistory: Array<{
     generation: number;
     at: string;
@@ -111,6 +115,10 @@ export type EvolutionProposal = {
   /** 双裁判综合得分 (0-100) */
   compositeScore: number;
   status: "PENDING" | "APPLIED" | "REJECTED" | "AUTO_APPLIED";
+  engineMode?: EvolutionEngineMode;
+  judgeModel?: string;
+  costRmb?: number;
+  tokensUsed?: number;
   /** 具体可执行突变载荷 */
   payload: {
     skillPatch?: string;
@@ -131,6 +139,7 @@ export type EvolutionProposal = {
       acceptance: string;
     };
     rfcSpec?: string;
+    rfcNoteId?: string;
   };
   createdAt: string;
   appliedAt?: string;
@@ -146,6 +155,11 @@ export type ArenaCompetitorScore = {
   costSpeedScore: number;
   hardAuditScore: number;
   totalScore: number;
+  tokensUsed?: number;
+  latencyMs?: number;
+  costRmb?: number;
+  judgeNote?: string;
+  sampleOutputPreview?: string;
 };
 
 export type ArenaMatchResult = {
@@ -162,6 +176,11 @@ export type ArenaMatchResult = {
   scoreGain: number;
   promoted: boolean;
   costRmb: number;
+  engineMode?: EvolutionEngineMode;
+  judgeModel?: string;
+  rubrics?: string[];
+  totalTokens?: number;
+  summaryNote?: string;
   at: string;
 };
 
@@ -204,6 +223,8 @@ export type VisionaryLabState = {
   metaGenome: VisionaryMetaGenome;
   budgetDayKey: string;
   spentTodayRmb: number;
+  tokensToday?: number;
+  lastEngineMode?: EvolutionEngineMode;
   lastCycleAt: string | null;
   gaps: AmbitionGapMetric[];
   proposals: EvolutionProposal[];

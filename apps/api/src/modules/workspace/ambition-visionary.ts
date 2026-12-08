@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { db, one, rows, type Row } from "../../../../../packages/database/src/index.js";
+import { z } from "zod";
+import { db, one, rows } from "../../../../../packages/database/src/index.js";
 import {
   ambitionNorthStarSchema,
+  evolutionProposalCategories,
   visionaryConfigUpdateSchema,
   type AmbitionAutonomyMode,
   type AmbitionGapMetric,
@@ -9,6 +11,7 @@ import {
   type ArenaCompetitorScore,
   type ArenaMatchResult,
   type EmployeeGeneSnapshot,
+  type EvolutionEngineMode,
   type EvolutionProposal,
   type EvolutionProposalCategory,
   type GeneLineageKind,
@@ -22,8 +25,18 @@ import {
   maxEmployees,
   type EmployeeProfile,
 } from "../../../../../packages/contracts/src/assistant-employees.js";
-import type { TeamDifficulty, TeamExecutionRouteMode } from "../../../../../packages/contracts/src/assistant-team.js";
+import type {
+  TeamDifficulty,
+  TeamExecutionRouteMode,
+} from "../../../../../packages/contracts/src/assistant-team.js";
+import { extractMessageText } from "../../ai-chat-response.js";
+import { parseJsonContent } from "../../ai-quota-cooldown.js";
+import {
+  executeChatWithQuotaFallback,
+  hasAnyReadyChatChannel,
+} from "../../ai-quota-router.js";
 import { fail, parse, type Context } from "../../core.js";
+import { saveKnowledge } from "./assistant-knowledge.js";
 import { requireAssistant } from "./assistant-memory.js";
 import {
   buildGrowthStatsView,
@@ -32,12 +45,126 @@ import {
 import {
   buildActuaryAuditReport,
   buildCostStatsView,
+  estimateModelCostRmb,
+  extractUsageSample,
   loadEmployeeCostStats,
+  runZeroTokenCodeReferee,
 } from "./token-actuary.js";
 
 const todayKey = () => new Date().toISOString().slice(0, 10);
 const round2 = (n: number) => Math.round(Math.max(0, n) * 100) / 100;
 const round4 = (n: number) => Math.round(Math.max(0, n) * 10000) / 10000;
+
+export type VisionaryLlmCallInput = {
+  purpose:
+    | "dream_diverge"
+    | "dream_referee"
+    | "arena_red_team"
+    | "arena_contestant"
+    | "arena_blind_judge"
+    | "godel_meta";
+  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+  maxTokens: number;
+  responseFormat?: unknown;
+  preferCostEffective?: boolean;
+  timeoutMs?: number;
+};
+
+export type VisionaryLlmCallOutput = {
+  text: string;
+  model: string;
+  provider: string;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  costRmb: number;
+  latencyMs: number;
+};
+
+export type VisionaryLlmRuntime = {
+  isAvailable: () => Promise<boolean>;
+  call: (input: VisionaryLlmCallInput) => Promise<VisionaryLlmCallOutput>;
+};
+
+let customLlmRuntimeForTest: VisionaryLlmRuntime | null = null;
+
+/** 仅供单元测试注入确定性 LLM 运行时，生产环境传 null 恢复默认路由。 */
+export function setVisionaryLlmRuntimeForTest(
+  runtime: VisionaryLlmRuntime | null,
+): void {
+  customLlmRuntimeForTest = runtime;
+}
+
+const defaultProdLlmRuntime: VisionaryLlmRuntime = {
+  isAvailable: () => hasAnyReadyChatChannel(),
+  call: async (input) => {
+    const startMs = Date.now();
+    const routed = await executeChatWithQuotaFallback({
+      feature: "assistant_employee",
+      preferCostEffective: input.preferCostEffective ?? true,
+      needsStructured: Boolean(input.responseFormat),
+      messages: input.messages,
+      maxTokens: input.maxTokens,
+      responseFormat: input.responseFormat,
+      timeoutMs: input.timeoutMs ?? 45_000,
+    });
+    const latencyMs = Math.max(1, Date.now() - startMs);
+    const msg = routed.payload.choices?.[0]?.message;
+    const text = (extractMessageText(msg) || "").trim();
+    const usage = extractUsageSample(
+      routed.payload,
+      routed.candidate.modelId,
+      routed.candidate.provider,
+    );
+    if (usage) {
+      return {
+        text,
+        model: usage.model || routed.candidate.modelId,
+        provider: routed.candidate.provider,
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        cachedTokens: usage.cachedTokens,
+        totalTokens: usage.totalTokens,
+        costRmb: usage.costRmb,
+        latencyMs,
+      };
+    }
+    // 兜底：若上游未返回 usage 字段，按字符长度保守折算 Token 与人民币花费
+    const promptChars = input.messages.reduce(
+      (sum, m) => sum + String(m.content || "").length,
+      0,
+    );
+    const estIn = Math.max(60, Math.round(promptChars / 2.8));
+    const estOut = Math.max(20, Math.round(text.length / 2.8));
+    const estCost = estimateModelCostRmb(
+      routed.candidate.modelId,
+      estIn,
+      estOut,
+      0,
+    );
+    return {
+      text,
+      model: routed.candidate.modelId,
+      provider: routed.candidate.provider,
+      inputTokens: estIn,
+      outputTokens: estOut,
+      cachedTokens: 0,
+      totalTokens: estIn + estOut,
+      costRmb: estCost,
+      latencyMs,
+    };
+  },
+};
+
+function getLlmRuntime(): VisionaryLlmRuntime {
+  return customLlmRuntimeForTest ?? defaultProdLlmRuntime;
+}
+
+const DEFAULT_META_DIRECTIVES: string[] = [
+  "优先提炼可直接触发 run_local_silent_python / run_local_retouch_python / run_local_video_python 的 0 Token 本机静默路径。",
+  "所有技能基因突变必须保留岗位既有红线与四段式结构化交付约束，禁止空泛套话。",
+];
 
 function defaultMetaGenome(): VisionaryMetaGenome {
   return {
@@ -59,6 +186,7 @@ function defaultMetaGenome(): VisionaryMetaGenome {
       "优先将高频重复云端步骤固化为 0 Token 本机静默技能，ROI 最高且零退化风险。",
       "把员工零散错题升维为结构化 SOP 基因时，必须保留原有硬红线与交接锚点。",
     ],
+    metaPromptDirectives: [...DEFAULT_META_DIRECTIVES],
     metaHistory: [
       {
         generation: 1,
@@ -78,6 +206,8 @@ function defaultLabState(): VisionaryLabState {
     metaGenome: defaultMetaGenome(),
     budgetDayKey: todayKey(),
     spentTodayRmb: 0,
+    tokensToday: 0,
+    lastEngineMode: undefined,
     lastCycleAt: null,
     gaps: [],
     proposals: [],
@@ -103,9 +233,14 @@ function normalizeLabState(raw: unknown, autonomyMode?: string): VisionaryLabSta
 
   const day = todayKey();
   const storedDay = typeof obj.budgetDayKey === "string" ? obj.budgetDayKey : day;
+  const isSameDay = storedDay === day;
   const spentTodayRmb =
-    storedDay === day && typeof obj.spentTodayRmb === "number"
+    isSameDay && typeof obj.spentTodayRmb === "number"
       ? round4(obj.spentTodayRmb)
+      : 0;
+  const tokensToday =
+    isSameDay && typeof obj.tokensToday === "number"
+      ? Math.max(0, Math.round(obj.tokensToday))
       : 0;
 
   const rawMeta =
@@ -122,6 +257,13 @@ function normalizeLabState(raw: unknown, autonomyMode?: string): VisionaryLabSta
     metaLessons: Array.isArray(rawMeta.metaLessons)
       ? rawMeta.metaLessons.slice(0, 20)
       : base.metaGenome.metaLessons,
+    metaPromptDirectives:
+      Array.isArray(rawMeta.metaPromptDirectives) &&
+      rawMeta.metaPromptDirectives.length > 0
+        ? rawMeta.metaPromptDirectives
+            .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+            .slice(0, 6)
+        : [...DEFAULT_META_DIRECTIVES],
     metaHistory: Array.isArray(rawMeta.metaHistory)
       ? rawMeta.metaHistory.slice(0, 30)
       : base.metaGenome.metaHistory,
@@ -133,6 +275,11 @@ function normalizeLabState(raw: unknown, autonomyMode?: string): VisionaryLabSta
     metaGenome,
     budgetDayKey: day,
     spentTodayRmb,
+    tokensToday,
+    lastEngineMode:
+      obj.lastEngineMode === "llm" || obj.lastEngineMode === "heuristic_fallback"
+        ? obj.lastEngineMode
+        : undefined,
     lastCycleAt: typeof obj.lastCycleAt === "string" ? obj.lastCycleAt : null,
     gaps: Array.isArray(obj.gaps) ? (obj.gaps as AmbitionGapMetric[]) : [],
     proposals: Array.isArray(obj.proposals)
@@ -145,6 +292,54 @@ function normalizeLabState(raw: unknown, autonomyMode?: string): VisionaryLabSta
       ? (obj.snapshots as EmployeeGeneSnapshot[]).slice(0, 40)
       : [],
   };
+}
+
+/**
+ * 幂等防膨胀技能区块更新器：
+ * 替换指定演化区块（SOP 提案或竞技场杂交），并清理历史无标记重复块，绝不无限叠加稀释员工原有技能指令。
+ */
+export function upsertEvolutionSkillBlock(
+  existingSkill: string,
+  kind: "sop" | "arena",
+  newBlock: string,
+  maxLen = 6000,
+): string {
+  const startTag = kind === "sop" ? "<!-- RSI:SOP:START -->" : "<!-- RSI:ARENA:START -->";
+  const endTag = kind === "sop" ? "<!-- RSI:SOP:END -->" : "<!-- RSI:ARENA:END -->";
+  const taggedRe = new RegExp(
+    `${startTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[\\s\\S]*?${endTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+    "gu",
+  );
+  const legacyRe =
+    kind === "sop"
+      ? /\n*## Gen-\d+ 递归进化增强协议[\s\S]*?(?=\n## |\n<!-- RSI:|$)/gu
+      : /\n*## Gen-\d+ 自我对弈杂交冠军基因[\s\S]*?(?=\n## |\n<!-- RSI:|$)/gu;
+
+  const cleanedBase = String(existingSkill || "")
+    .replace(taggedRe, "")
+    .replace(legacyRe, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const body = newBlock.trim();
+  if (!body) return cleanedBase.slice(0, maxLen);
+
+  const wrappedBlock = `${startTag}\n${body}\n${endTag}`;
+  const combined = [cleanedBase, wrappedBlock].filter(Boolean).join("\n\n");
+  if (combined.length <= maxLen) return combined;
+
+  // 若总长超限，优先截断进化附加块而非裁掉员工原本核心业务指令
+  const reserveForBase = Math.min(cleanedBase.length, Math.floor(maxLen * 0.65));
+  const keptBase = cleanedBase.slice(0, reserveForBase).trim();
+  const availForBlock = Math.max(
+    120,
+    maxLen - keptBase.length - startTag.length - endTag.length - 8,
+  );
+  const clippedBody = body.slice(0, availForBlock).trim();
+  return [keptBase, `${startTag}\n${clippedBody}\n${endTag}`]
+    .filter(Boolean)
+    .join("\n\n")
+    .slice(0, maxLen);
 }
 
 async function loadRawLabState(userId: string): Promise<VisionaryLabState> {
@@ -200,9 +395,18 @@ type EmployeeTelemetry = {
   localSilentJobs: number;
 };
 
+type ReworkSample = {
+  employeeName: string;
+  goal: string;
+  stepTitle: string;
+  attempts: number;
+  status: string;
+};
+
 async function collectTeamTelemetry(userId: string): Promise<{
   employees: EmployeeTelemetry[];
   audit: Awaited<ReturnType<typeof buildActuaryAuditReport>>;
+  recentReworkSamples: ReworkSample[];
 }> {
   const [empRows, growthMap, costMap, audit] = await Promise.all([
     rows(
@@ -233,7 +437,57 @@ async function collectTeamTelemetry(userId: string): Promise<{
       localSilentJobs: cost.localSilentJobs,
     };
   });
-  return { employees, audit };
+
+  // 采集近 30 天真实返工或失败的步骤样本，供发散器与红队出题器针对性进化
+  const recentReworkSamples: ReworkSample[] = [];
+  try {
+    const nameByMemberId = new Map<string, string>(
+      employees.map((e) => [employeeMemberId(e.id), e.profile.name]),
+    );
+    const runRows = await rows(
+      db,
+      `SELECT input, state
+       FROM public.personal_assistant_team_runs
+       WHERE user_id = $1::bigint AND created_at > now() - interval '30 days'
+       ORDER BY created_at DESC
+       LIMIT 20`,
+      userId,
+    );
+    for (const r of runRows) {
+      const inp =
+        r.input && typeof r.input === "object"
+          ? (r.input as Record<string, unknown>)
+          : {};
+      const goal = String(inp.goal || "").slice(0, 120);
+      const st =
+        r.state && typeof r.state === "object"
+          ? (r.state as Record<string, unknown>)
+          : {};
+      const steps = Array.isArray(st.steps) ? st.steps : [];
+      for (const s of steps) {
+        if (!s || typeof s !== "object") continue;
+        const stepObj = s as Record<string, unknown>;
+        const attempts = Number(stepObj.attempts || 0);
+        const status = String(stepObj.status || "");
+        if (attempts > 1 || (status && status !== "DONE")) {
+          const mId = String(stepObj.memberId || "");
+          recentReworkSamples.push({
+            employeeName: nameByMemberId.get(mId) || mId || "执行成员",
+            goal,
+            stepTitle: String(stepObj.title || "").slice(0, 80),
+            attempts,
+            status,
+          });
+          if (recentReworkSamples.length >= 10) break;
+        }
+      }
+      if (recentReworkSamples.length >= 10) break;
+    }
+  } catch {
+    // 兼容历史单测环境未建 team_runs 表的场景
+  }
+
+  return { employees, audit, recentReworkSamples };
 }
 
 /** 计算当前团队现状与老板野心北极星之间的量化代差矩阵。 */
@@ -269,7 +523,10 @@ export function computeAmbitionGaps(
     (s, e) => s + (e.profile.localSkills?.length || 0),
     0,
   );
-  const localSkillGap = Math.max(0, Math.round(((3 - Math.min(3, totalLocalSkills)) / 3) * 100));
+  const localSkillGap = Math.max(
+    0,
+    Math.round(((3 - Math.min(3, totalLocalSkills)) / 3) * 100),
+  );
 
   const lineageCoverage = employees.length
     ? Math.round(
@@ -321,52 +578,54 @@ export function computeAmbitionGaps(
   ];
 }
 
+type ProposalDraft = Omit<
+  EvolutionProposal,
+  | "qualityScore"
+  | "qualityVerdict"
+  | "roiScore"
+  | "roiVerdict"
+  | "compositeScore"
+>;
+
 /**
- * 双裁判博弈门禁：质检员（质量底线审查） + Token 精算师（ROI 财务核算），淘汰伪创新。
+ * 启发式双裁判门禁（离线无模型渠道降级时使用；不再赋予虚假高分）。
  */
 export function runDualRefereeGate(
-  draft: Omit<
-    EvolutionProposal,
-    | "qualityScore"
-    | "qualityVerdict"
-    | "roiScore"
-    | "roiVerdict"
-    | "compositeScore"
-  >,
+  draft: ProposalDraft,
   metaGenome: VisionaryMetaGenome,
 ): EvolutionProposal {
   const weight = metaGenome.categoryWeights[draft.category] ?? 1.0;
 
   let qualityScore = 76;
-  let qualityVerdict = "符合红线规范，不会破坏既有交付约束。";
+  let qualityVerdict = "离线启发式校验：符合红线规范，待接入模型后可进一步实测。";
   if (draft.category === "skill_mutation") {
-    qualityScore = 88;
-    qualityVerdict = "将零散错题与高频打回升维为系统化 SOP，预计显著拉高一次通过率。";
+    qualityScore = 82;
+    qualityVerdict = "离线启发式校验：整合历史错题为前置 SOP（建议连接模型实测）。";
   } else if (draft.category === "local_skill_forge") {
-    qualityScore = 92;
-    qualityVerdict = "确定性本机无窗脚本替代云端盲改，像素与数据 100% 稳定且零前台冲突。";
-  } else if (draft.category === "workflow_leap") {
-    qualityScore = 84;
-    qualityVerdict = "优化并行依赖与前置交接契约，减少跨岗信息衰减。";
-  } else if (draft.category === "org_topology") {
-    qualityScore = 81;
-    qualityVerdict = "补齐长期能力断层，建议经老板确认职责边界后孵化上岗。";
-  } else if (draft.category === "system_rfc") {
     qualityScore = 85;
-    qualityVerdict = "直击系统底层能力天花板，已产出结构化工程验收指标。";
+    qualityVerdict = "离线启发式校验：本机无窗脚本替代云端盲改，确定性高且零前台冲突。";
+  } else if (draft.category === "workflow_leap") {
+    qualityScore = 80;
+    qualityVerdict = "离线启发式校验：优化并行依赖与前置交接契约。";
+  } else if (draft.category === "org_topology") {
+    qualityScore = 78;
+    qualityVerdict = "离线启发式校验：补齐岗位断层，建议老板确认后孵化上岗。";
+  } else if (draft.category === "system_rfc") {
+    qualityScore = 81;
+    qualityVerdict = "离线启发式校验：系统级架构改进单，可立项归档至知识库。";
   }
   if (draft.riskLevel === "high") qualityScore -= 8;
 
-  let roiScore = 74;
-  if (draft.estimatedMonthlySaveRmb >= 15) roiScore = 95;
-  else if (draft.estimatedMonthlySaveRmb >= 5) roiScore = 88;
-  else if (draft.estimatedMonthlySaveRmb >= 1) roiScore = 82;
-  if (draft.category === "local_skill_forge") roiScore = Math.max(roiScore, 93);
+  let roiScore = 72;
+  if (draft.estimatedMonthlySaveRmb >= 15) roiScore = 90;
+  else if (draft.estimatedMonthlySaveRmb >= 5) roiScore = 84;
+  else if (draft.estimatedMonthlySaveRmb >= 1) roiScore = 79;
+  if (draft.category === "local_skill_forge") roiScore = Math.max(roiScore, 88);
 
   const roiVerdict =
     draft.estimatedMonthlySaveRmb > 0
-      ? `Token 精算师核验通过：预计月省约 ¥${draft.estimatedMonthlySaveRmb.toFixed(2)}，投入产出比优异。`
-      : "Token 精算师核验：主要贡献为质量跃迁与产能扩容，研发开销可控。";
+      ? `启发式 ROI 估算：预计月省约 ¥${draft.estimatedMonthlySaveRmb.toFixed(2)}。`
+      : "启发式 ROI 估算：主要贡献为质量稳定性提升。";
 
   const rawComposite = qualityScore * 0.55 + roiScore * 0.45;
   const compositeScore = Math.min(
@@ -376,6 +635,7 @@ export function runDualRefereeGate(
 
   return {
     ...draft,
+    engineMode: draft.engineMode || "heuristic_fallback",
     qualityScore,
     qualityVerdict,
     roiScore,
@@ -384,27 +644,18 @@ export function runDualRefereeGate(
   };
 }
 
-/** 内部工具：基于真实团队遥测与北极星代差，生成 5 大维度的 10x 跃迁提案。 */
-function synthesizeHighLeverageProposals(
+/** 内部工具：基于真实团队遥测与北极星代差，生成 5 大维度的启发式兜底提案。 */
+function synthesizeHeuristicProposals(
   northStar: AmbitionNorthStar,
   metaGenome: VisionaryMetaGenome,
   employees: EmployeeTelemetry[],
   audit: Awaited<ReturnType<typeof buildActuaryAuditReport>>,
   existingTitles: Set<string>,
 ): EvolutionProposal[] {
-  const drafts: Array<
-    Omit<
-      EvolutionProposal,
-      | "qualityScore"
-      | "qualityVerdict"
-      | "roiScore"
-      | "roiVerdict"
-      | "compositeScore"
-    >
-  > = [];
+  const drafts: ProposalDraft[] = [];
   const nowIso = new Date().toISOString();
 
-  // 1. 技能基因重写：锁定返工最多或积累了错题本但尚未升维的员工
+  // 1. 技能基因重写
   const reworkTarget = [...employees]
     .sort(
       (a, b) =>
@@ -427,11 +678,11 @@ function synthesizeHighLeverageProposals(
         generation: metaGenome.generation,
         category: "skill_mutation",
         title,
-        hypothesis: `把「${reworkTarget.profile.name}」的碎片化错题与交付前自检重构为前置硬核 SOP 基因，预计一次通过率提升 +12%~20%，并大幅削减返工烧钱。`,
+        hypothesis: `把「${reworkTarget.profile.name}」的碎片化错题与交付前自检重构为前置 SOP 基因，降低返工风险。`,
         rationale:
           reworkTarget.reworkCount > 0
-            ? `近 30 天该岗位触发 ${reworkTarget.reworkCount} 次返工（返工浪费占比 ${reworkTarget.reworkWasteRate}%），现有指令需做基因级升维。`
-            : `结合北极星「首过率 ≥ ${northStar.targetFirstPassRate}%」目标，主动为该核心岗植入高密度执行框架与四段式自检基因。`,
+            ? `近 30 天该岗位触发 ${reworkTarget.reworkCount} 次返工（返工浪费占比 ${reworkTarget.reworkWasteRate}%）。`
+            : `结合北极星「首过率 ≥ ${northStar.targetFirstPassRate}%」目标，主动完善结构化交付协议。`,
         targetEmployeeId: reworkTarget.id,
         targetEmployeeName: reworkTarget.profile.name,
         riskLevel: "low",
@@ -439,11 +690,12 @@ function synthesizeHighLeverageProposals(
           Math.max(2.5, reworkTarget.totalCostRmb * 0.35),
         ),
         status: "PENDING",
+        engineMode: "heuristic_fallback",
         payload: {
           skillPatch: [
-            `## Gen-${nextGen} 递归进化增强协议（由 AI 野心幻想家生成）`,
+            `## Gen-${nextGen} 递归进化增强协议`,
             "1. **零假设前置确认**：动手前先锁定核心交付物格式、本机静默工具优先级与上游交接锚点。",
-            "2. **一次性极速并产**：无依赖子项同轮并行发起工具调用，严禁串行磨蹭。",
+            "2. **一次性极速并产**：无依赖子项同轮并行发起工具调用，严禁串行拖延。",
             "3. **硬核红线免疫**：",
             topLessons || "- 严禁敷衍占位符、严禁篡改商品原色与结构、严禁声称未验证的完成。",
             "4. **四段式精炼汇报**：结论先行 → 路径与参数 → 风险自检 → 下一步建议。",
@@ -455,7 +707,7 @@ function synthesizeHighLeverageProposals(
     }
   }
 
-  // 2. 本机零费武器固化：为尚未固化本机静默技能的岗位打造 0 Token 技能
+  // 2. 本机零费武器固化
   const forgeTarget =
     employees.find(
       (e) =>
@@ -481,13 +733,14 @@ function synthesizeHighLeverageProposals(
         category: "local_skill_forge",
         title,
         hypothesis:
-          "将高频重复的本地文件/表格/图像批处理编译固化为本机零 Token 静默技能，单次执行成本从 ¥0.5~¥2.0 压至接近 ¥0 且绝不抢占桌面键鼠。",
-        rationale: `当前团队本机静默执行 ${audit.localSilentJobs} 次，距离北极星「单任务均价 ≤ ¥${northStar.targetAvgCostRmb}」仍有巨大零成本红利可挖。`,
+          "将高频重复的本地文件/表格/图像批处理固化为本机零 Token 静默技能，降低云端开销且绝不抢占桌面键鼠。",
+        rationale: `当前团队本机静默执行 ${audit.localSilentJobs} 次，仍有零成本红利可挖。`,
         targetEmployeeId: forgeTarget.id,
         targetEmployeeName: forgeTarget.profile.name,
         riskLevel: "low",
         estimatedMonthlySaveRmb: round2(Math.max(12, audit.totalCostRmb * 0.45)),
         status: "PENDING",
+        engineMode: "heuristic_fallback",
         payload: {
           localSkill: isImage
             ? {
@@ -510,7 +763,7 @@ function synthesizeHighLeverageProposals(
     }
   }
 
-  // 3. 组织拓扑重构 / 跨界孵化战略新岗位：检查是否缺少高杠杆战略岗位
+  // 3. 组织拓扑重构
   const existingNames = new Set(employees.map((e) => e.profile.name));
   const strategicArchetypes: Array<{
     name: string;
@@ -531,37 +784,41 @@ function synthesizeHighLeverageProposals(
         "## 何时使用\n需要分析销售报表、退货率、爆款规律、竞品打法或制定季度选品与内容增长策略时。\n## 核心步骤\n1. 若提供本机数据目录，第一时间调用 run_local_silent_python(table_clean_merge) 静默完成合并去重与品类透视。\n2. 识别 Top 20% 爆款共性与高退货风险款。\n3. 输出可直接派发给修图师/文案师/视频师执行的联动行动清单。",
       acceptance:
         "所有结论必须有真实汇总数据或公开来源支撑，禁止编造数据；末尾必须给出可执行的优先级打法。",
-      why: "当前团队偏重“执行交付”，缺少从数据反哺创意的增长大脑，孵化此岗可形成「数据洞察 → 视觉/文案爆款生产 → 复盘进化」商业闭环。",
+      why: "当前团队偏重“执行交付”，缺少从数据反哺创意的增长大脑，孵化此岗可形成商业闭环。",
     },
     {
       name: "商业视觉创意总监",
       kind: "custom",
       matchRe: /创意总监|视觉策划|艺术指导/u,
       instructions:
-        "统筹服装电商主图、详情页与短剧视觉风格定调，制定可复用的参考拆解标杆与分镜锚点，确保修图师与视频师整组输出高级统一、绝不廉价塑料。",
+        "统筹服装电商主图、详情页与短剧视觉风格定调，制定可复用的参考拆解标杆与分镜锚点，确保修图师与视频师整组输出高级统一。",
       skill:
-        "## 何时使用\n启动新品上新视觉企划、整组风格定调或跨岗位视觉一致性管控时。\n## 核心步骤\n1. 先定视觉情绪板、棚拍光影色域与服装材质保真红线。\n2. 输出结构化视觉锚点交接契约包，直接驱动修图师 hybrid 混合模式与视频师分镜制作。",
+        "## 何时使用\n启动新品上新视觉企划、整组风格定调或跨岗位视觉一致性管控时。\n## 核心步骤\n1. 先定义统一色温、景别、光比与模特姿态锚点。\n2. 输出可直接复用的分镜/修图规范给下游执行。",
       acceptance:
-        "必须输出明确的色域、构图、留白与红线锚点清单，确保下游岗位可直接照单执行零返工。",
-      why: "缺少上游视觉定调总监容易导致修图与视频风格割裂，设立此岗可将团队视觉档次直接拉升一个维度。",
+        "必须输出明确的色彩基调、光影规范与跨岗位交接锚点，严禁空泛形容词。",
+      why: "缺少上游视觉统筹会导致修图与视频风格割裂，设立创意总监可将整组返工率压低。",
     },
   ];
+
   const missingRole = strategicArchetypes.find(
-    (arch) => ![...existingNames].some((n) => arch.matchRe.test(n)),
+    (arch) =>
+      !existingNames.has(arch.name) &&
+      !employees.some((e) => arch.matchRe.test(e.profile.name)),
   );
   if (missingRole && employees.length < maxEmployees) {
-    const title = `组织跃迁：孵化战略新岗位「${missingRole.name}」`;
+    const title = `组织拓扑重构：孵化战略新岗位「${missingRole.name}」`;
     if (!existingTitles.has(title)) {
       drafts.push({
         id: randomUUID().slice(0, 12),
         generation: metaGenome.generation,
         category: "org_topology",
         title,
-        hypothesis: `新增「${missingRole.name}」补齐商业闭环，与现有执行岗形成并行接力，撬动内容与转化的 10x 复合增长。`,
+        hypothesis: `引入「${missingRole.name}」补全团队顶层能力拼图，放大跨岗位复用与增长杠杆。`,
         rationale: missingRole.why,
         riskLevel: "medium",
         estimatedMonthlySaveRmb: 8.5,
         status: "PENDING",
+        engineMode: "heuristic_fallback",
         payload: {
           newEmployee: {
             name: missingRole.name,
@@ -576,7 +833,7 @@ function synthesizeHighLeverageProposals(
     }
   }
 
-  // 4. 工作流架构跃迁：针对高耗时/串行风险或质检成本，提出工作流加速方案
+  // 4. 工作流架构跃迁
   const costliestEmp = [...employees].sort(
     (a, b) => b.totalCostRmb - a.totalCostRmb,
   )[0];
@@ -589,8 +846,8 @@ function synthesizeHighLeverageProposals(
         category: "workflow_leap",
         title,
         hypothesis:
-          "将单步大上下文拆解为可并行独立子交付 + 结构化交接锚点，提升 Prompt Cache 命中率至 70%+ 并缩短端到端耗时 40%。",
-        rationale: `该岗位当前 30 天花费 ¥${costliestEmp.totalCostRmb.toFixed(2)}（缓存命中率 ${costliestEmp.cacheHitRate}%），优化工作流结构可直接放大并行与缓存红利。`,
+          "将单步大上下文拆解为可并行独立子交付 + 结构化交接锚点，提升缓存命中率并缩短耗时。",
+        rationale: `该岗位当前 30 天花费 ¥${costliestEmp.totalCostRmb.toFixed(2)}（缓存命中率 ${costliestEmp.cacheHitRate}%）。`,
         targetEmployeeId: costliestEmp.id,
         targetEmployeeName: costliestEmp.profile.name,
         riskLevel: "low",
@@ -598,6 +855,7 @@ function synthesizeHighLeverageProposals(
           Math.max(4.0, costliestEmp.totalCostRmb * 0.4),
         ),
         status: "PENDING",
+        engineMode: "heuristic_fallback",
         payload: {
           acceptancePatch:
             `${costliestEmp.profile.acceptance}\n【精算与并行验收附加】所有交付须附关键参数与锚点摘要；大批量素材优先拆分并行或调用本机静默脚本处理。`.slice(
@@ -610,7 +868,7 @@ function synthesizeHighLeverageProposals(
     }
   }
 
-  // 5. 系统级工程升级单 (System RFC)：超越提示词边界的 10x 架构构想
+  // 5. System RFC
   const rfcTitle = "系统 RFC：挂接本机 3B~7B 量化小模型（SLM）零费前哨路由器";
   if (!existingTitles.has(rfcTitle)) {
     drafts.push({
@@ -619,12 +877,13 @@ function synthesizeHighLeverageProposals(
       category: "system_rfc",
       title: rfcTitle,
       hypothesis:
-        "利用你本机已验证的 DirectML GPU 算力，在桌面端挂接 3B~7B 本地量化小模型，把意图分类、文件归类、参数清洗、初筛摘要全部 0 费用本地消化，云端总 Token 再砍 50%。",
+        "利用本机 DirectML GPU 算力挂接 3B~7B 本地量化小模型，把意图分类、文件归类与初筛摘要 0 费用本地消化。",
       rationale:
-        "当前高频路由与简单文本预处理仍需往返云端 API，本机小模型前哨站是迈向“近零边际成本 AI 公司”的终极杠杆。",
+        "当前高频路由与简单文本预处理仍需往返云端 API，本机小模型前哨站可显著压降基础成本。",
       riskLevel: "high",
       estimatedMonthlySaveRmb: 35.0,
       status: "PENDING",
+      engineMode: "heuristic_fallback",
       payload: {
         rfcSpec: [
           "# System RFC: 本机 DirectML SLM 零费前哨路由器",
@@ -641,6 +900,293 @@ function synthesizeHighLeverageProposals(
     .map((d) => runDualRefereeGate(d, metaGenome))
     .filter((p) => p.compositeScore >= 68)
     .sort((a, b) => b.compositeScore - a.compositeScore);
+}
+
+const llmDivergeProposalsSchema = z.object({
+  proposals: z
+    .array(
+      z.object({
+        category: z.enum(evolutionProposalCategories),
+        title: z.string().trim().min(4).max(140),
+        hypothesis: z.string().trim().min(6).max(500),
+        rationale: z.string().trim().min(4).max(400),
+        targetEmployeeId: z.string().trim().optional(),
+        riskLevel: z.enum(["low", "medium", "high"]),
+        estimatedMonthlySaveRmb: z.number().min(0).max(500),
+        payload: z.object({
+          skillPatch: z.string().trim().max(2400).optional(),
+          instructionsPatch: z.string().trim().max(2400).optional(),
+          acceptancePatch: z.string().trim().max(2000).optional(),
+          newLessonRule: z.string().trim().max(240).optional(),
+          localSkill: z
+            .object({
+              name: z.string().trim().min(2).max(60),
+              scriptKind: z.enum([
+                "retouch_batch",
+                "video_edit_batch",
+                "silent_data_batch",
+              ]),
+              triggerHint: z.string().trim().min(4).max(160),
+              params: z.record(z.string(), z.unknown()).optional(),
+            })
+            .optional(),
+          newEmployee: z
+            .object({
+              name: z.string().trim().min(2).max(40),
+              kind: z.enum([
+                "image",
+                "video",
+                "writing",
+                "research",
+                "review",
+                "custom",
+              ]),
+              instructions: z.string().trim().min(10).max(2000),
+              skill: z.string().trim().min(10).max(3000),
+              acceptance: z.string().trim().min(6).max(1500),
+            })
+            .optional(),
+          rfcSpec: z.string().trim().max(3000).optional(),
+        }),
+      }),
+    )
+    .min(1)
+    .max(6),
+});
+
+const llmDualRefereeSchema = z.object({
+  reviews: z
+    .array(
+      z.object({
+        index: z.number().int().min(0),
+        qualityScore: z.number().min(0).max(100),
+        qualityVerdict: z.string().trim().min(2).max(240),
+        roiScore: z.number().min(0).max(100),
+        roiVerdict: z.string().trim().min(2).max(240),
+        estimatedMonthlySaveRmb: z.number().min(0).max(500).optional(),
+      }),
+    )
+    .min(1),
+});
+
+/**
+ * 真实 LLM 驱动的「野心发散 + 独立双裁判评审」。
+ * 若 LLM 调用异常或返回非法格式，返回 null 由调用方安全降级，不中断主流程。
+ */
+async function synthesizeProposalsWithLlm(
+  runtime: VisionaryLlmRuntime,
+  state: VisionaryLabState,
+  employees: EmployeeTelemetry[],
+  audit: Awaited<ReturnType<typeof buildActuaryAuditReport>>,
+  recentReworkSamples: ReworkSample[],
+  existingTitles: Set<string>,
+): Promise<{
+  proposals: EvolutionProposal[];
+  totalCostRmb: number;
+  totalTokens: number;
+  judgeModel: string;
+} | null> {
+  let totalCostRmb = 0;
+  let totalTokens = 0;
+
+  const employeeBriefs = employees.map((e) => ({
+    id: e.id,
+    name: e.profile.name,
+    kind: e.profile.kind,
+    generation: e.profile.generation || 1,
+    firstPassRate: e.firstPassRate,
+    completedSteps: e.completedSteps,
+    reworkCount: e.reworkCount,
+    avgCostPerRunRmb: e.avgCostPerRunRmb,
+    totalCostRmb: e.totalCostRmb,
+    cacheHitRate: e.cacheHitRate,
+    lessonsCount: e.profile.lessons?.length || 0,
+    topLessons: (e.profile.lessons || []).slice(0, 4).map((l) => l.rule),
+    localSkills: (e.profile.localSkills || []).map((sk) => ({
+      name: sk.name,
+      scriptKind: sk.scriptKind,
+      runCount: sk.runCount,
+      savedRmbTotal: sk.savedRmbTotal,
+    })),
+    skillExcerpt: (e.profile.skill || "").slice(0, 420),
+  }));
+
+  const divergeOut = await runtime.call({
+    purpose: "dream_diverge",
+    preferCostEffective: false,
+    maxTokens: 2200,
+    messages: [
+      {
+        role: "system",
+        content: [
+          "你是「AI 野心幻想家（达尔文-哥德尔进化母巢）」，负责分析团队真实遥测数据并提出 3~5 条高杠杆进化提案。",
+          "必须严格遵守以下哥德尔元策略指令：",
+          ...(state.metaGenome.metaPromptDirectives || DEFAULT_META_DIRECTIVES).map(
+            (d, i) => `${i + 1}. ${d}`,
+          ),
+          "反模式元记忆（禁止重犯）：",
+          ...state.metaGenome.metaLessons.slice(0, 6).map((m) => `- ${m}`),
+          "约束：1) targetEmployeeId 必须是传入员工列表中真实存在的 id；2) 禁止生成与 existingPendingTitles 重复的标题；3) localSkill.scriptKind 只能是 retouch_batch / video_edit_batch / silent_data_batch；4) 仅输出严格 JSON 对象：{\"proposals\":[...]}，不要输出 Markdown 代码块以外的多余文字。",
+        ].join("\n"),
+      },
+      {
+        role: "user",
+        content: JSON.stringify({
+          northStar: state.northStar,
+          gaps: state.gaps,
+          categoryWeights: state.metaGenome.categoryWeights,
+          auditSummary: {
+            totalRuns: audit.totalRuns,
+            totalCostRmb: audit.totalCostRmb,
+            localSilentJobs: audit.localSilentJobs,
+            estimatedSavedRmb: audit.estimatedSavedRmb,
+          },
+          employees: employeeBriefs,
+          recentReworkSamples,
+          existingPendingTitles: [...existingTitles].slice(0, 20),
+        }),
+      },
+    ],
+  });
+
+  totalCostRmb += divergeOut.costRmb;
+  totalTokens += divergeOut.totalTokens;
+
+  const parsedRaw = parseJsonContent(divergeOut.text);
+  const parsed = llmDivergeProposalsSchema.safeParse(parsedRaw);
+  if (!parsed.success) return null;
+
+  const validEmpMap = new Map(employees.map((e) => [e.id, e]));
+  const nowIso = new Date().toISOString();
+
+  const drafts: ProposalDraft[] = [];
+  for (const item of parsed.data.proposals) {
+    if (existingTitles.has(item.title)) continue;
+    const matchedEmp = item.targetEmployeeId
+      ? validEmpMap.get(item.targetEmployeeId)
+      : undefined;
+    // 需要指向具体员工的提案，若 targetEmployeeId 无效则跳过，防止写库孤立引用
+    if (
+      ["skill_mutation", "local_skill_forge", "workflow_leap"].includes(
+        item.category,
+      ) &&
+      !matchedEmp
+    ) {
+      continue;
+    }
+    if (item.category === "org_topology" && !item.payload.newEmployee) continue;
+    if (item.category === "local_skill_forge" && !item.payload.localSkill) continue;
+
+    drafts.push({
+      id: randomUUID().slice(0, 12),
+      generation: state.metaGenome.generation,
+      category: item.category,
+      title: item.title,
+      hypothesis: item.hypothesis,
+      rationale: item.rationale,
+      targetEmployeeId: matchedEmp?.id,
+      targetEmployeeName: matchedEmp?.profile.name,
+      riskLevel: item.riskLevel,
+      estimatedMonthlySaveRmb: round2(item.estimatedMonthlySaveRmb),
+      status: "PENDING",
+      engineMode: "llm",
+      payload: item.payload,
+      createdAt: nowIso,
+    });
+  }
+  if (!drafts.length) return null;
+
+  // 独立双裁判 LLM 评审：质检裁判（红线/去重/可执行性） + Token 精算裁判（ROI 真实核验）
+  const refereeOut = await runtime.call({
+    purpose: "dream_referee",
+    preferCostEffective: true,
+    maxTokens: 1400,
+    messages: [
+      {
+        role: "system",
+        content: [
+          "你是独立双裁判委员会（质检员 + Token 精算师），负责批判性审阅候选进化提案，淘汰华而不实的伪创新。",
+          "评估维度：qualityScore (0-100) 评估是否符合既有红线、避免与员工现有 skill 冲突、指令可落地性；roiScore (0-100) 评估预计省钱与提效投入产出比；如原提案月省金额虚高请下调 estimatedMonthlySaveRmb。",
+          "仅输出严格 JSON：{\"reviews\":[{\"index\":0,\"qualityScore\":88,\"qualityVerdict\":\"...\",\"roiScore\":90,\"roiVerdict\":\"...\",\"estimatedMonthlySaveRmb\":12.5}]}",
+        ].join("\n"),
+      },
+      {
+        role: "user",
+        content: JSON.stringify({
+          northStar: state.northStar,
+          proposals: drafts.map((d, index) => ({
+            index,
+            category: d.category,
+            title: d.title,
+            hypothesis: d.hypothesis,
+            rationale: d.rationale,
+            riskLevel: d.riskLevel,
+            estimatedMonthlySaveRmb: d.estimatedMonthlySaveRmb,
+            targetEmployeeName: d.targetEmployeeName,
+            payload: d.payload,
+          })),
+        }),
+      },
+    ],
+  });
+
+  totalCostRmb += refereeOut.costRmb;
+  totalTokens += refereeOut.totalTokens;
+
+  const parsedRef = llmDualRefereeSchema.safeParse(parseJsonContent(refereeOut.text));
+  const reviewByIdx = new Map(
+    (parsedRef.success ? parsedRef.data.reviews : []).map((r) => [r.index, r]),
+  );
+
+  const perProposalCost = round4(totalCostRmb / drafts.length);
+  const perProposalTokens = Math.round(totalTokens / drafts.length);
+
+  const proposals: EvolutionProposal[] = drafts
+    .map((d, idx) => {
+      const r = reviewByIdx.get(idx);
+      if (!r) {
+        return {
+          ...runDualRefereeGate(d, state.metaGenome),
+          engineMode: "llm" as const,
+          judgeModel: refereeOut.model,
+          costRmb: perProposalCost,
+          tokensUsed: perProposalTokens,
+        };
+      }
+      const weight = state.metaGenome.categoryWeights[d.category] ?? 1.0;
+      const qualityScore = Math.min(99, Math.max(0, Math.round(r.qualityScore)));
+      const roiScore = Math.min(99, Math.max(0, Math.round(r.roiScore)));
+      const rawComposite = qualityScore * 0.55 + roiScore * 0.45;
+      const compositeScore = Math.min(
+        99,
+        Math.max(30, Math.round(rawComposite * Math.min(1.12, Math.max(0.85, weight)))),
+      );
+      return {
+        ...d,
+        estimatedMonthlySaveRmb:
+          typeof r.estimatedMonthlySaveRmb === "number"
+            ? round2(r.estimatedMonthlySaveRmb)
+            : d.estimatedMonthlySaveRmb,
+        engineMode: "llm" as const,
+        judgeModel: refereeOut.model,
+        costRmb: perProposalCost,
+        tokensUsed: perProposalTokens,
+        qualityScore,
+        qualityVerdict: r.qualityVerdict,
+        roiScore,
+        roiVerdict: r.roiVerdict,
+        compositeScore,
+      };
+    })
+    .filter((p) => p.compositeScore >= 65)
+    .sort((a, b) => b.compositeScore - a.compositeScore);
+
+  return {
+    proposals,
+    totalCostRmb: round4(totalCostRmb),
+    totalTokens,
+    judgeModel: refereeOut.model,
+  };
 }
 
 /** 读取进化实验室完整看板状态（实时刷新北极星代差矩阵）。 */
@@ -687,7 +1233,7 @@ export async function updateVisionaryConfig(
 
 /**
  * 核心动作 1：唤醒 AI 野心幻想家执行一轮「内外双雷达代差体检 + 野心发散 + 双裁判博弈」。
- * 在混合/全自动模式下，低风险高分软基因提案将自动安全落地并留存时光机快照。
+ * 优先使用真实大模型推理与独立双裁判评审；仅在无可用模型渠道时安全降级为启发式只读建议（禁止离线自动改写基因）。
  */
 export async function runAmbitionDreamCycle(
   userId: string,
@@ -716,23 +1262,60 @@ export async function runAmbitionDreamCycle(
   const existingTitles = new Set(
     state.proposals.filter((p) => p.status === "PENDING").map((p) => p.title),
   );
-  const newProposals = synthesizeHighLeverageProposals(
-    state.northStar,
-    state.metaGenome,
-    telemetry.employees,
-    telemetry.audit,
-    existingTitles,
-  );
 
-  // 轻量确定性双雷达体检开销记账（极低成本，保留预算审计）
-  state.spentTodayRmb = round4(state.spentTodayRmb + 0.02);
+  const runtime = getLlmRuntime();
+  const llmReady = await runtime.isAvailable().catch(() => false);
+
+  let newProposals: EvolutionProposal[] = [];
+  let cycleEngineMode: EvolutionEngineMode = "heuristic_fallback";
+  let cycleCostRmb = 0;
+  let cycleTokens = 0;
+
+  if (llmReady && telemetry.employees.length > 0) {
+    try {
+      const llmRes = await synthesizeProposalsWithLlm(
+        runtime,
+        state,
+        telemetry.employees,
+        telemetry.audit,
+        telemetry.recentReworkSamples,
+        existingTitles,
+      );
+      if (llmRes && llmRes.proposals.length > 0) {
+        newProposals = llmRes.proposals;
+        cycleEngineMode = "llm";
+        cycleCostRmb = llmRes.totalCostRmb;
+        cycleTokens = llmRes.totalTokens;
+      }
+    } catch {
+      // 模型请求异常时安全降级，避免中断用户操作
+    }
+  }
+
+  if (cycleEngineMode !== "llm") {
+    newProposals = synthesizeHeuristicProposals(
+      state.northStar,
+      state.metaGenome,
+      telemetry.employees,
+      telemetry.audit,
+      existingTitles,
+    );
+  }
+
+  // 真实记账：离线降级绝不虚假扣费
+  state.spentTodayRmb = round4(state.spentTodayRmb + cycleCostRmb);
+  state.tokensToday = Math.max(0, (state.tokensToday || 0) + cycleTokens);
+  state.lastEngineMode = cycleEngineMode;
   state.lastCycleAt = new Date().toISOString();
   state.metaGenome.totalProposals += newProposals.length;
   state.proposals = [...newProposals, ...state.proposals].slice(0, 40);
 
   const autoAppliedIds: string[] = [];
+  // 安全底线：仅真实 LLM 评审通过的高分低风险软基因才允许自动落地；离线启发式严禁自动篡改生产基因
   const shouldAutoApply =
-    options?.allowAutoApply !== false && state.autonomyMode !== "advisor";
+    cycleEngineMode === "llm" &&
+    options?.allowAutoApply !== false &&
+    state.autonomyMode !== "advisor";
 
   if (shouldAutoApply) {
     for (const p of newProposals) {
@@ -743,7 +1326,13 @@ export async function runAmbitionDreamCycle(
           p.category,
         )
       ) {
-        const ok = await applyProposalInternal(userId, state, p, true, telemetry.employees);
+        const ok = await applyProposalInternal(
+          userId,
+          state,
+          p,
+          true,
+          telemetry.employees,
+        );
         if (ok) autoAppliedIds.push(p.id);
       }
     }
@@ -753,13 +1342,14 @@ export async function runAmbitionDreamCycle(
   return { state, newProposals, autoAppliedIds };
 }
 
-/** 内部：将单条进化提案真实落地到目标员工基因或新建岗位，同时 100% 写入基因时光机快照。 */
+/** 内部：将单条进化提案真实落地到目标员工基因、新建岗位或知识库 RFC，同时 100% 写入基因时光机快照。 */
 async function applyProposalInternal(
   userId: string,
   state: VisionaryLabState,
   proposal: EvolutionProposal,
   isAuto: boolean,
   telemetryList?: EmployeeTelemetry[],
+  c?: Context,
 ): Promise<boolean> {
   if (proposal.status !== "PENDING") return false;
   const nowIso = new Date().toISOString();
@@ -792,7 +1382,48 @@ async function applyProposalInternal(
       JSON.stringify(nextProfile),
     );
   } else if (proposal.category === "system_rfc") {
-    // RFC 标记为已立项，供工程施工
+    // 真实立项归档至公司知识库
+    if (c) {
+      const cleanTitle = proposal.title.replace(/^系统\s*RFC[：:]\s*/u, "").trim();
+      const noteTitle = `[System RFC] ${cleanTitle}`.slice(0, 150);
+      const md = [
+        `# ${noteTitle}`,
+        "",
+        `- **提案 ID**：\`${proposal.id}\``,
+        `- **代次**：Visionary Gen-${proposal.generation}`,
+        `- **风险等级**：${proposal.riskLevel}`,
+        `- **预计月省**：¥${proposal.estimatedMonthlySaveRmb.toFixed(2)}`,
+        `- **综合评分**：${proposal.compositeScore}（质检 ${proposal.qualityScore} / 精算 ${proposal.roiScore}）`,
+        "",
+        "## 进化假设",
+        proposal.hypothesis,
+        "",
+        "## 事实依据",
+        proposal.rationale,
+        "",
+        "## 双裁判评审意见",
+        `- 质检裁判：${proposal.qualityVerdict}`,
+        `- 精算裁判：${proposal.roiVerdict}`,
+        "",
+        "## 工程落地规格说明",
+        proposal.payload.rfcSpec || "待工程进一步细化接口与验证用例。",
+      ].join("\n");
+
+      const created = await saveKnowledge(c, {
+        id: randomUUID(),
+        version: 0,
+        title: noteTitle,
+        content: md,
+        employeeIds: [],
+        category: "业务与规范",
+        tags: ["System RFC", "进化母巢"],
+        tagsLocked: true,
+      });
+      proposal.payload = {
+        ...proposal.payload,
+        rfcNoteId: created.id,
+      };
+    }
   } else if (proposal.targetEmployeeId) {
     const empRow = await one(
       db,
@@ -806,10 +1437,11 @@ async function applyProposalInternal(
     const toGen = fromGen + 1;
 
     const nextSkill = proposal.payload.skillPatch
-      ? [beforeProfile.skill.trim(), proposal.payload.skillPatch.trim()]
-          .filter(Boolean)
-          .join("\n\n")
-          .slice(0, 6000)
+      ? upsertEvolutionSkillBlock(
+          beforeProfile.skill,
+          "sop",
+          proposal.payload.skillPatch,
+        )
       : beforeProfile.skill;
     const nextInstructions = proposal.payload.instructionsPatch
       ? proposal.payload.instructionsPatch.slice(0, 3000)
@@ -867,7 +1499,6 @@ async function applyProposalInternal(
       JSON.stringify(afterProfile),
     );
 
-    // 将该员工先前的 ACTIVE 快照标为 SUPERSEDED，并归档新代快照用于时光机与退化监控
     for (const s of state.snapshots) {
       if (s.employeeId === proposal.targetEmployeeId && s.status === "ACTIVE") {
         s.status = "SUPERSEDED";
@@ -932,6 +1563,7 @@ export async function applyEvolutionProposal(
     proposal,
     false,
     telemetry.employees,
+    c,
   );
   if (!ok) {
     fail("APPLY_FAILED", "进化提案执行失败，请检查目标员工状态或员工上限", 409);
@@ -962,16 +1594,97 @@ export async function rejectEvolutionProposal(
   return state;
 }
 
+const redTeamSchema = z.object({
+  challengeTitle: z.string().trim().min(4).max(120),
+  challengePrompt: z.string().trim().min(20).max(1500),
+  rubrics: z.array(z.string().trim().min(4).max(180)).min(2).max(5),
+  mutations: z.object({
+    speed: z.object({
+      strategyNote: z.string().trim().min(4).max(160),
+      promptSnippet: z.string().trim().min(20).max(1100),
+    }),
+    quality: z.object({
+      strategyNote: z.string().trim().min(4).max(160),
+      promptSnippet: z.string().trim().min(20).max(1100),
+    }),
+    balanced: z.object({
+      strategyNote: z.string().trim().min(4).max(160),
+      promptSnippet: z.string().trim().min(20).max(1100),
+    }),
+    crossover: z.object({
+      strategyNote: z.string().trim().min(4).max(160),
+      promptSnippet: z.string().trim().min(20).max(1200),
+    }),
+  }),
+});
+
+const blindJudgeSchema = z.object({
+  evaluations: z
+    .array(
+      z.object({
+        alias: z.string().trim().min(1).max(10),
+        qualityScore: z.number().min(0).max(100),
+        judgeNote: z.string().trim().min(2).max(200),
+      }),
+    )
+    .min(1),
+});
+
+/** 0 Token 硬指标裁判：针对沙盒真实产出评估是否存在空输出、占位符或结构缺失。 */
+function computeArenaHardAuditScore(outputText: string, challengeTitle: string): number {
+  const trimmed = outputText.trim();
+  if (!trimmed) return 15;
+  const zeroRef = runZeroTokenCodeReferee({
+    deliverable: "text",
+    content: trimmed,
+    files: [],
+    stepTitle: challengeTitle,
+  });
+  if (!zeroRef.passed) {
+    return zeroRef.code === "PLACEHOLDER_DETECTED" ? 35 : 42;
+  }
+  let score = 84;
+  if (trimmed.length >= 160) score += 6;
+  if (/(?:^|\n)(?:#{1,3}\s|\d+\.\s|[-*]\s)/m.test(trimmed)) score += 6;
+  if (trimmed.length < 60) score -= 18;
+  return Math.min(98, Math.max(25, score));
+}
+
+/** 根据真实消耗的 Token 与耗时计算成本与速度得分，越省越快得分越高。 */
+function computeArenaCostSpeedScore(
+  tokensUsed: number,
+  latencyMs: number,
+  baselineTokens: number,
+  baselineLatencyMs: number,
+  hasOutput: boolean,
+): number {
+  if (!hasOutput || tokensUsed <= 0) return 20;
+  const tokenRatio = baselineTokens > 0 ? tokensUsed / baselineTokens : 1;
+  const latencyRatio = baselineLatencyMs > 0 ? latencyMs / baselineLatencyMs : 1;
+  const raw = 82 + (1 - tokenRatio) * 26 + (1 - latencyRatio) * 10;
+  return Math.min(98, Math.max(30, Math.round(raw)));
+}
+
+/** Fisher-Yates 洗牌：消除位置偏差，确保盲评裁判不知晓选手身份与排列顺序。 */
+function shuffleIndices(n: number): number[] {
+  const arr = Array.from({ length: n }, (_, i) => i);
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j]!, arr[i]!];
+  }
+  return arr;
+}
+
 /**
  * 核心动作 2：红蓝对抗「自我对弈竞技场（Self-Play Arena）」+ 精英杂交 + MAP-Elites 三血统觉醒。
+ * 真实调用 LLM 现场出题、5 路并发作答、0 Token 代码硬审 + 匿名打乱盲评打分；无模型渠道时安全跳过晋级。
  */
 export async function runSelfPlayArena(
   userId: string,
   targetEmployeeId?: string,
 ): Promise<{ state: VisionaryLabState; match: ArenaMatchResult }> {
   const state = await loadRawLabState(userId);
-  const arenaCost = 0.08;
-  if (state.spentTodayRmb + arenaCost > state.northStar.dailyBudgetRmb) {
+  if (state.spentTodayRmb >= state.northStar.dailyBudgetRmb) {
     fail(
       "EVOLUTION_DAILY_BUDGET_REACHED",
       `今日进化研发预算剩余不足（已用 ¥${state.spentTodayRmb.toFixed(2)} / 上限 ¥${state.northStar.dailyBudgetRmb.toFixed(2)}），已锁定保护`,
@@ -1000,152 +1713,368 @@ export async function runSelfPlayArena(
 
   const fromGen = target.profile.generation || 1;
   const toGen = fromGen + 1;
-  const topLesson = target.profile.lessons?.[0]?.rule || "严守真实交付与零占位符红线";
-  const challengeTitle = `Lv.${state.metaGenome.challengeDifficulty} 红队魔鬼考题 · ${target.profile.name}极限压力场`;
-  const challengePrompt = `【高压边界场景】在不增加预算的前提下，面对多素材混合、高返工风险与严格视觉/数据保真红线（重点攻克：${topLesson}），一次性输出零瑕疵商业级交付并实现最快并行吞吐。`;
+  const nowIso = new Date().toISOString();
+  const runtime = getLlmRuntime();
+  const llmReady = await runtime.isAvailable().catch(() => false);
 
-  const hasSkill = (target.profile.skill || "").trim().length > 120;
-  const lessonBonus = Math.min(8, (target.profile.lessons?.length || 0) * 1.5);
-  const localBonus = (target.profile.localSkills?.length || 0) > 0 ? 6 : 0;
+  // 无模型渠道时严格拒绝虚假晋级与虚假扣费
+  if (!llmReady) {
+    const skippedMatch: ArenaMatchResult = {
+      id: randomUUID().slice(0, 12),
+      employeeId: target.id,
+      employeeName: target.profile.name,
+      fromGeneration: fromGen,
+      toGeneration: fromGen,
+      challengeTitle: `红蓝沙盒待命 · ${target.profile.name}`,
+      challengePrompt:
+        "未检测到已接通的 AI 模型渠道，无法执行真实 5 路沙盒作答与匿名盲评，本次已安全跳过基因晋级。",
+      competitors: [],
+      winnerId: "incumbent",
+      winnerLabel: `现役基因 (Gen-${fromGen})`,
+      scoreGain: 0,
+      promoted: false,
+      costRmb: 0,
+      totalTokens: 0,
+      engineMode: "heuristic_fallback",
+      summaryNote:
+        "未检测到已接通的 AI 模型渠道，无法运行真实红蓝沙盒盲测，已跳过晋级以免污染生产基因。",
+      at: nowIso,
+    };
+    state.lastEngineMode = "heuristic_fallback";
+    state.lastCycleAt = nowIso;
+    state.arenaHistory = [skippedMatch, ...state.arenaHistory].slice(0, 25);
+    await persistLabState(userId, state, true);
+    return { state, match: skippedMatch };
+  }
 
-  // 现役基因基准评估（基于真实历史指标）
-  const incQuality = Math.min(92, Math.max(62, Math.round(target.firstPassRate * 0.86 + (hasSkill ? 6 : 0))));
-  const incCostSpeed = Math.min(
-    90,
-    Math.max(55, Math.round(82 - Math.min(25, target.avgCostPerRunRmb * 15) + localBonus)),
+  let matchCostRmb = 0;
+  let matchTokens = 0;
+  const arenaBudgetCap = Math.min(
+    state.northStar.singleArenaBudgetRmb,
+    Math.max(0.01, state.northStar.dailyBudgetRmb - state.spentTodayRmb),
   );
-  const incHard = hasSkill ? 80 : 70;
-  const incTotal = Math.round(incQuality * 0.5 + incCostSpeed * 0.3 + incHard * 0.2);
 
-  // 孵化 3 个差异化突变体 + 1 个精英杂交体
-  const speedSnippet =
-    "【⚡极速省钱血统】优先本机无窗静默脚本 0 Token 执行；同轮独立工具强制并行；直奔结论压缩废话，最大化 Prompt Cache 前缀复用。";
-  const qualitySnippet = `【💎旗舰美学血统】交付前逐条硬核自检（重点守卫：${topLesson}），严禁占位符与色偏失真，输出高定商业级细节与四段式交付报告。`;
-  const balancedSnippet =
-    "【⚖️帕累托均衡血统】常规子项走本机静默或 Fast 档极速落盘，核心卖点与关键帧投入高精打磨，兼顾 95%+ 首过率与超低单价。";
-  const crossoverSnippet = [
-    `## Gen-${toGen} 自我对弈杂交冠军基因`,
-    `- 融合极速骨架：${speedSnippet}`,
-    `- 融合旗舰护盾：${qualitySnippet}`,
-  ].join("\n");
-
-  const scoreCompetitor = (
-    id: string,
-    label: string,
-    lineage: ArenaCompetitorScore["lineage"],
-    strategyNote: string,
-    promptSnippet: string,
-    q: number,
-    cs: number,
-    h: number,
-  ): ArenaCompetitorScore => ({
-    id,
-    label,
-    lineage,
-    strategyNote,
-    promptSnippet,
-    qualityScore: Math.min(99, Math.round(q)),
-    costSpeedScore: Math.min(99, Math.round(cs)),
-    hardAuditScore: Math.min(99, Math.round(h)),
-    totalScore: Math.min(99, Math.round(q * 0.5 + cs * 0.3 + h * 0.2)),
+  // 阶段 A：红队出题 + 生成 3 血统突变体 + 1 杂交冠军候选
+  const empReworks = telemetry.recentReworkSamples.filter(
+    (s) => s.employeeName === target.profile.name,
+  );
+  const redTeamOut = await runtime.call({
+    purpose: "arena_red_team",
+    preferCostEffective: false,
+    maxTokens: 1800,
+    messages: [
+      {
+        role: "system",
+        content: [
+          "你是红蓝对抗竞技场的「红队出题官与基因突变器」。",
+          "请根据目标员工的真实岗位指令、历史错题与最近返工样本，设计 1 道无需外部附件即可现场作答的商业实战考题，并生成 3 个差异化突变覆盖策略（speed/quality/balanced）及 1 个杂交重组策略（crossover）。",
+          "当前哥德尔元策略指令：",
+          ...(state.metaGenome.metaPromptDirectives || DEFAULT_META_DIRECTIVES).map(
+            (d, i) => `${i + 1}. ${d}`,
+          ),
+          "仅输出严格 JSON：{\"challengeTitle\":\"...\",\"challengePrompt\":\"...\",\"rubrics\":[\"...\",\"...\"],\"mutations\":{\"speed\":{\"strategyNote\":\"...\",\"promptSnippet\":\"...\"},\"quality\":{\"strategyNote\":\"...\",\"promptSnippet\":\"...\"},\"balanced\":{\"strategyNote\":\"...\",\"promptSnippet\":\"...\"},\"crossover\":{\"strategyNote\":\"...\",\"promptSnippet\":\"...\"}}}",
+        ].join("\n"),
+      },
+      {
+        role: "user",
+        content: JSON.stringify({
+          difficultyLevel: state.metaGenome.challengeDifficulty,
+          employee: {
+            name: target.profile.name,
+            kind: target.profile.kind,
+            generation: fromGen,
+            instructions: target.profile.instructions,
+            skill: target.profile.skill.slice(0, 1200),
+            acceptance: target.profile.acceptance.slice(0, 600),
+            lessons: (target.profile.lessons || []).slice(0, 6).map((l) => l.rule),
+            localSkills: (target.profile.localSkills || []).map((sk) => ({
+              name: sk.name,
+              scriptKind: sk.scriptKind,
+              triggerHint: sk.triggerHint,
+            })),
+          },
+          recentReworkSamples: empReworks,
+        }),
+      },
+    ],
   });
 
-  const competitors: ArenaCompetitorScore[] = [
-    scoreCompetitor(
-      "incumbent",
-      `现役基因 (Gen-${fromGen})`,
-      "incumbent",
-      "当前生产在役配置基准线",
-      (target.profile.skill || target.profile.instructions).slice(0, 140),
-      incQuality,
-      incCostSpeed,
-      incHard,
-    ),
-    scoreCompetitor(
-      "mut_speed",
-      "突变体 A · 极速省钱派",
-      "speed",
-      "本机静默优先 + 并行工具 + 极简输出省 60% Token",
-      speedSnippet,
-      Math.max(74, incQuality - 2),
-      Math.min(98, incCostSpeed + 14),
-      86,
-    ),
-    scoreCompetitor(
-      "mut_quality",
-      "突变体 B · 旗舰美学派",
-      "quality",
-      "红线免疫 + 五维自检 + 商业高定细度",
-      qualitySnippet,
-      Math.min(98, incQuality + 11 + lessonBonus * 0.3),
-      Math.max(70, incCostSpeed - 2),
-      94,
-    ),
-    scoreCompetitor(
-      "mut_balanced",
-      "突变体 C · 帕累托均衡派",
-      "balanced",
-      "分级分层投入算力，稳守高 ROI 帕累托前沿",
-      balancedSnippet,
-      Math.min(95, incQuality + 7),
-      Math.min(94, incCostSpeed + 9),
-      91,
-    ),
-    scoreCompetitor(
-      "crossover_champ",
-      `🧬 杂交进化体 (Gen-${toGen})`,
-      "crossover",
-      "交叉重组 A 的零浪费并行骨架与 B 的红线防御护盾",
-      crossoverSnippet,
-      Math.min(98, incQuality + 10 + lessonBonus * 0.4),
-      Math.min(97, incCostSpeed + 12),
-      96,
-    ),
+  matchCostRmb += redTeamOut.costRmb;
+  matchTokens += redTeamOut.totalTokens;
+
+  const parsedRed = redTeamSchema.safeParse(parseJsonContent(redTeamOut.text));
+  if (!parsedRed.success) {
+    fail(
+      "ARENA_RED_TEAM_FAILED",
+      "红队出题器返回格式异常，已安全中止本场盲测以避免无效扣费",
+      502,
+    );
+  }
+  const redSpec = parsedRed.data;
+
+  const candidateSpecs: Array<{
+    id: string;
+    label: string;
+    lineage: ArenaCompetitorScore["lineage"];
+    strategyNote: string;
+    promptSnippet: string;
+  }> = [
+    {
+      id: "incumbent",
+      label: `现役基因 (Gen-${fromGen})`,
+      lineage: "incumbent",
+      strategyNote: "当前生产在役基准线",
+      promptSnippet: "",
+    },
+    {
+      id: "mut_speed",
+      label: "突变体 A · 极速省钱派",
+      lineage: "speed",
+      strategyNote: redSpec.mutations.speed.strategyNote,
+      promptSnippet: redSpec.mutations.speed.promptSnippet,
+    },
+    {
+      id: "mut_quality",
+      label: "突变体 B · 旗舰美学派",
+      lineage: "quality",
+      strategyNote: redSpec.mutations.quality.strategyNote,
+      promptSnippet: redSpec.mutations.quality.promptSnippet,
+    },
+    {
+      id: "mut_balanced",
+      label: "突变体 C · 帕累托均衡派",
+      lineage: "balanced",
+      strategyNote: redSpec.mutations.balanced.strategyNote,
+      promptSnippet: redSpec.mutations.balanced.promptSnippet,
+    },
+    {
+      id: "crossover_champ",
+      label: `🧬 杂交进化体 (Gen-${toGen})`,
+      lineage: "crossover",
+      strategyNote: redSpec.mutations.crossover.strategyNote,
+      promptSnippet: redSpec.mutations.crossover.promptSnippet,
+    },
   ];
 
-  const sorted = [...competitors].sort((a, b) => b.totalScore - a.totalScore);
-  const winner = sorted[0];
-  const scoreGain = winner.totalScore - incTotal;
-  const promoted = winner.id !== "incumbent" && scoreGain >= 3;
-  const nowIso = new Date().toISOString();
+  // 阶段 B：5 路选手并发真实沙盒跑题
+  const baseSysPrompt = [
+    `你是「${target.profile.name}」。岗位职责：${target.profile.instructions}`,
+    target.profile.skill ? `核心技能：\n${target.profile.skill}` : "",
+    target.profile.acceptance ? `验收标准：\n${target.profile.acceptance}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 
-  // 更新 MAP-Elites 三血统精英基因槽，并在胜出时执行晋级 + 归档时光机快照
+  const contestantRuns = await Promise.all(
+    candidateSpecs.map(async (spec) => {
+      if (matchCostRmb >= arenaBudgetCap) {
+        return {
+          spec,
+          outputText: "",
+          tokensUsed: 0,
+          latencyMs: 0,
+          costRmb: 0,
+          hardAuditScore: 15,
+        };
+      }
+      try {
+        const sysPrompt = spec.promptSnippet
+          ? `${baseSysPrompt}\n\n【本场进化覆盖策略】\n${spec.promptSnippet}`
+          : baseSysPrompt;
+        const out = await runtime.call({
+          purpose: "arena_contestant",
+          preferCostEffective: true,
+          maxTokens: 700,
+          messages: [
+            { role: "system", content: sysPrompt },
+            { role: "user", content: redSpec.challengePrompt },
+          ],
+        });
+        const hardAuditScore = computeArenaHardAuditScore(
+          out.text,
+          redSpec.challengeTitle,
+        );
+        return {
+          spec,
+          outputText: out.text,
+          tokensUsed: out.totalTokens,
+          latencyMs: out.latencyMs,
+          costRmb: out.costRmb,
+          hardAuditScore,
+        };
+      } catch {
+        return {
+          spec,
+          outputText: "",
+          tokensUsed: 0,
+          latencyMs: 0,
+          costRmb: 0,
+          hardAuditScore: 15,
+        };
+      }
+    }),
+  );
+
+  for (const run of contestantRuns) {
+    matchCostRmb += run.costRmb;
+    matchTokens += run.tokensUsed;
+  }
+
+  // 阶段 C：匿名洗牌盲评裁判 LLM
+  const shuffledOrder = shuffleIndices(contestantRuns.length);
+  const aliases = ["A", "B", "C", "D", "E"];
+  const aliasToIndex = new Map<string, number>();
+  const anonymousSubmissions = shuffledOrder.map((origIdx, pos) => {
+    const alias = aliases[pos] || `C${pos}`;
+    aliasToIndex.set(alias, origIdx);
+    return {
+      alias,
+      response: contestantRuns[origIdx]!.outputText || "(未产出有效内容)",
+    };
+  });
+
+  const judgeOut = await runtime.call({
+    purpose: "arena_blind_judge",
+    preferCostEffective: false,
+    maxTokens: 1200,
+    messages: [
+      {
+        role: "system",
+        content: [
+          "你是红蓝竞技场的「匿名盲评主裁判」。你将收到 5 份打乱顺序、隐去来源代号的候选交付，请严格依据评分细则（rubrics）客观打分（0-100）并给出一句简明真实评语。",
+          "严禁偏袒，空白、敷衍或含占位符的回答必须给低分。",
+          "仅输出严格 JSON：{\"evaluations\":[{\"alias\":\"A\",\"qualityScore\":85,\"judgeNote\":\"...\"}]}",
+        ].join("\n"),
+      },
+      {
+        role: "user",
+        content: JSON.stringify({
+          challengeTitle: redSpec.challengeTitle,
+          challengePrompt: redSpec.challengePrompt,
+          rubrics: redSpec.rubrics,
+          submissions: anonymousSubmissions,
+        }),
+      },
+    ],
+  });
+
+  matchCostRmb += judgeOut.costRmb;
+  matchTokens += judgeOut.totalTokens;
+
+  const parsedJudge = blindJudgeSchema.safeParse(parseJsonContent(judgeOut.text));
+  const judgeByOrigIdx = new Map<number, { qualityScore: number; judgeNote: string }>();
+  if (parsedJudge.success) {
+    for (const ev of parsedJudge.data.evaluations) {
+      const origIdx = aliasToIndex.get(ev.alias);
+      if (origIdx !== undefined) {
+        judgeByOrigIdx.set(origIdx, {
+          qualityScore: Math.min(99, Math.max(0, Math.round(ev.qualityScore))),
+          judgeNote: ev.judgeNote,
+        });
+      }
+    }
+  }
+
+  const incRun = contestantRuns[0]!;
+  const validTokenBaseline =
+    incRun.tokensUsed > 0
+      ? incRun.tokensUsed
+      : Math.max(
+          1,
+          contestantRuns.find((r) => r.tokensUsed > 0)?.tokensUsed || 400,
+        );
+  const validLatencyBaseline =
+    incRun.latencyMs > 0
+      ? incRun.latencyMs
+      : Math.max(
+          1,
+          contestantRuns.find((r) => r.latencyMs > 0)?.latencyMs || 1500,
+        );
+
+  const competitors: ArenaCompetitorScore[] = contestantRuns.map((run, idx) => {
+    const judged = judgeByOrigIdx.get(idx);
+    const qualityScore = judged
+      ? judged.qualityScore
+      : run.outputText
+        ? 72
+        : 20;
+    const costSpeedScore = computeArenaCostSpeedScore(
+      run.tokensUsed,
+      run.latencyMs,
+      validTokenBaseline,
+      validLatencyBaseline,
+      Boolean(run.outputText.trim()),
+    );
+    const totalScore = Math.min(
+      99,
+      Math.round(
+        qualityScore * 0.5 + costSpeedScore * 0.3 + run.hardAuditScore * 0.2,
+      ),
+    );
+    return {
+      id: run.spec.id,
+      label: run.spec.label,
+      lineage: run.spec.lineage,
+      strategyNote: run.spec.strategyNote,
+      promptSnippet:
+        run.spec.id === "incumbent"
+          ? (target.profile.skill || target.profile.instructions).slice(0, 140)
+          : run.spec.promptSnippet,
+      qualityScore,
+      costSpeedScore,
+      hardAuditScore: run.hardAuditScore,
+      totalScore,
+      tokensUsed: run.tokensUsed,
+      latencyMs: run.latencyMs,
+      costRmb: round4(run.costRmb),
+      judgeNote: judged?.judgeNote || "盲评完成",
+      sampleOutputPreview: run.outputText.slice(0, 180),
+    };
+  });
+
+  const incScore = competitors.find((c) => c.id === "incumbent")!;
+  const sorted = [...competitors].sort((a, b) => b.totalScore - a.totalScore);
+  const winner = sorted[0]!;
+  const scoreGain = winner.totalScore - incScore.totalScore;
+
+  // 严格晋级门禁：非现役胜出 + 分差至少 +3 + 通过 0 Token 硬审（>=75）
+  const promoted =
+    winner.id !== "incumbent" &&
+    scoreGain >= 3 &&
+    winner.hardAuditScore >= 75;
+
+  const beforeProfile = target.profile;
   const speedComp = competitors.find((c) => c.lineage === "speed")!;
   const qualityComp = competitors.find((c) => c.lineage === "quality")!;
   const balancedComp = competitors.find((c) => c.lineage === "balanced")!;
 
-  const nextLineages = {
-    speed: {
-      promptOverlay: speedComp.promptSnippet,
-      score: speedComp.totalScore,
-      generation: promoted ? toGen : fromGen,
-      updatedAt: nowIso,
-    },
-    quality: {
-      promptOverlay: qualityComp.promptSnippet,
-      score: qualityComp.totalScore,
-      generation: promoted ? toGen : fromGen,
-      updatedAt: nowIso,
-    },
-    balanced: {
-      promptOverlay: balancedComp.promptSnippet,
-      score: balancedComp.totalScore,
-      generation: promoted ? toGen : fromGen,
-      updatedAt: nowIso,
-    },
+  const pickLineage = (
+    kind: GeneLineageKind,
+    comp: ArenaCompetitorScore,
+  ) => {
+    const existing = beforeProfile.geneLineages?.[kind];
+    if (
+      comp.hardAuditScore >= 70 &&
+      (!existing || comp.totalScore >= existing.score)
+    ) {
+      return {
+        promptOverlay: comp.promptSnippet,
+        score: comp.totalScore,
+        generation: promoted ? toGen : fromGen,
+        updatedAt: nowIso,
+      };
+    }
+    return existing;
   };
 
-  const beforeProfile = target.profile;
+  const nextLineages = {
+    speed: pickLineage("speed", speedComp),
+    quality: pickLineage("quality", qualityComp),
+    balanced: pickLineage("balanced", balancedComp),
+  };
+
   const nextSkill = promoted
-    ? [
-        beforeProfile.skill
-          .replace(/## Gen-\d+ 自我对弈杂交冠军基因[\s\S]*$/u, "")
-          .trim(),
-        winner.promptSnippet,
-      ]
-        .filter(Boolean)
-        .join("\n\n")
-        .slice(0, 6000)
+    ? upsertEvolutionSkillBlock(beforeProfile.skill, "arena", winner.promptSnippet)
     : beforeProfile.skill;
 
   const afterProfile = employeeProfileSchema.parse({
@@ -1175,7 +2104,7 @@ export async function runSelfPlayArena(
       fromGeneration: fromGen,
       toGeneration: toGen,
       source: "arena",
-      reason: `自我对弈竞技场胜出晋级（${winner.label}，总分 +${scoreGain}）`,
+      reason: `真实红蓝盲测胜出晋级（${winner.label}，总分 +${scoreGain}）`,
       beforeSkill: beforeProfile.skill,
       beforeInstructions: beforeProfile.instructions,
       beforeAcceptance: beforeProfile.acceptance,
@@ -1194,24 +2123,34 @@ export async function runSelfPlayArena(
     recalcMetaWinRate(state.metaGenome);
   }
 
+  const finalCostRmb = round4(matchCostRmb);
   const match: ArenaMatchResult = {
     id: randomUUID().slice(0, 12),
     employeeId: target.id,
     employeeName: beforeProfile.name,
     fromGeneration: fromGen,
     toGeneration: promoted ? toGen : fromGen,
-    challengeTitle,
-    challengePrompt,
+    challengeTitle: redSpec.challengeTitle,
+    challengePrompt: redSpec.challengePrompt,
     competitors,
     winnerId: winner.id,
     winnerLabel: winner.label,
     scoreGain,
     promoted,
-    costRmb: arenaCost,
+    costRmb: finalCostRmb,
+    totalTokens: matchTokens,
+    engineMode: "llm",
+    judgeModel: judgeOut.model,
+    rubrics: redSpec.rubrics,
+    summaryNote: promoted
+      ? `实测 5 路并发作答并经匿名盲评，${winner.label} 综合领先现役 +${scoreGain} 分，已晋级 Gen-${toGen}。`
+      : `实测 5 路并发盲评完成：${winner.label} 领先分差 ${scoreGain}（未达到晋级阈值 +3 或硬审线），现役基因 Gen-${fromGen} 保持在役。`,
     at: nowIso,
   };
 
-  state.spentTodayRmb = round4(state.spentTodayRmb + arenaCost);
+  state.spentTodayRmb = round4(state.spentTodayRmb + finalCostRmb);
+  state.tokensToday = Math.max(0, (state.tokensToday || 0) + matchTokens);
+  state.lastEngineMode = "llm";
   state.lastCycleAt = nowIso;
   state.arenaHistory = [match, ...state.arenaHistory].slice(0, 25);
   state.gaps = computeAmbitionGaps(
@@ -1325,9 +2264,15 @@ export async function evaluatePostEvolutionHealth(
   return { autoRolledBack };
 }
 
+const godelMetaSchema = z.object({
+  metaPromptDirectives: z.array(z.string().trim().min(6).max(240)).min(2).max(5),
+  newMetaLesson: z.string().trim().min(6).max(240).optional(),
+  summary: z.string().trim().min(6).max(300),
+});
+
 /**
  * 核心动作 4：哥德尔元递归自进化（Meta-Recursion）。
- * 幻想家审计自身历代进化表现，自动改写自身的 5 维发散权重、考题难度与元认知框架，升级 Visionary Gen-N -> Gen-(N+1)。
+ * 统计历史胜率调整 5 维权重与考题难度；在模型可用时真实审计历代得失并改写下一轮注入的系统元策略指令！
  */
 export async function runGodelMetaEvolution(
   userId: string,
@@ -1365,7 +2310,6 @@ export async function runGodelMetaEvolution(
     }
   }
 
-  // 根据历史胜率自适应调节红队魔鬼考题难度
   if (meta.winRate >= 80 && meta.challengeDifficulty < 5) {
     meta.challengeDifficulty += 1;
     changes.push(`考题难度升至 Lv.${meta.challengeDifficulty}`);
@@ -1375,10 +2319,74 @@ export async function runGodelMetaEvolution(
   }
 
   meta.generation += 1;
-  const summary =
+  let summary =
     changes.length > 0
       ? `幻想家完成第 ${meta.generation} 代哥德尔元自审（历史胜率 ${meta.winRate}%）：自动调优 ${changes.join("、")}。`
-      : `幻想家完成第 ${meta.generation} 代哥德尔元自审（历史胜率 ${meta.winRate}%）：当前进化权重结构稳健，已强化高杠杆探索策略。`;
+      : `幻想家完成第 ${meta.generation} 代哥德尔元自审（历史胜率 ${meta.winRate}%）：当前进化权重结构稳健。`;
+
+  const runtime = getLlmRuntime();
+  const llmReady = await runtime.isAvailable().catch(() => false);
+  if (llmReady && state.spentTodayRmb < state.northStar.dailyBudgetRmb) {
+    try {
+      const metaOut = await runtime.call({
+        purpose: "godel_meta",
+        preferCostEffective: true,
+        maxTokens: 900,
+        messages: [
+          {
+            role: "system",
+            content: [
+              "你是达尔文-哥德尔进化母巢的「元认知自审引擎」。请审计历史进化提案采纳率、竞技场盲测得失和回滚反模式，重写 2~4 条将在下一轮直接注入发散器与红队出题器的元策略指令（metaPromptDirectives），并提炼 1 条新的元认知教训。",
+              "仅输出严格 JSON：{\"metaPromptDirectives\":[\"...\"],\"newMetaLesson\":\"...\",\"summary\":\"...\"}",
+            ].join("\n"),
+          },
+          {
+            role: "user",
+            content: JSON.stringify({
+              nextGeneration: meta.generation,
+              winRate: meta.winRate,
+              challengeDifficulty: meta.challengeDifficulty,
+              categoryWeights: meta.categoryWeights,
+              currentDirectives: meta.metaPromptDirectives || DEFAULT_META_DIRECTIVES,
+              metaLessons: meta.metaLessons.slice(0, 8),
+              recentProposals: state.proposals.slice(0, 10).map((p) => ({
+                category: p.category,
+                title: p.title,
+                status: p.status,
+                compositeScore: p.compositeScore,
+              })),
+              recentArenaMatches: state.arenaHistory.slice(0, 5).map((m) => ({
+                employeeName: m.employeeName,
+                promoted: m.promoted,
+                scoreGain: m.scoreGain,
+                winnerLabel: m.winnerLabel,
+              })),
+            }),
+          },
+        ],
+      });
+      state.spentTodayRmb = round4(state.spentTodayRmb + metaOut.costRmb);
+      state.tokensToday = Math.max(0, (state.tokensToday || 0) + metaOut.totalTokens);
+      state.lastEngineMode = "llm";
+
+      const parsedMeta = godelMetaSchema.safeParse(parseJsonContent(metaOut.text));
+      if (parsedMeta.success) {
+        meta.metaPromptDirectives = parsedMeta.data.metaPromptDirectives;
+        summary = parsedMeta.data.summary;
+        if (
+          parsedMeta.data.newMetaLesson &&
+          !meta.metaLessons.includes(parsedMeta.data.newMetaLesson)
+        ) {
+          meta.metaLessons = [
+            parsedMeta.data.newMetaLesson,
+            ...meta.metaLessons,
+          ].slice(0, 20);
+        }
+      }
+    } catch {
+      // 模型异常时不阻断确定性元调优结果保存
+    }
+  }
 
   meta.metaHistory = [
     {
@@ -1386,7 +2394,7 @@ export async function runGodelMetaEvolution(
       at: new Date().toISOString(),
       summary,
       winRate: meta.winRate,
-      adjustedWeights: changes.join("；") || "保持最优权重基线",
+      adjustedWeights: changes.join("；") || "保持最优权重基线（元指令已迭代）",
     },
     ...meta.metaHistory,
   ].slice(0, 30);

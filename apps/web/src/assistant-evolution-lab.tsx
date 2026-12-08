@@ -155,11 +155,21 @@ export function EvolutionLabModal({
         match: ArenaMatchResult;
       };
       syncState(data.state);
-      message.success(
-        data.match.promoted
-          ? `竞技场决出冠军「${data.match.winnerLabel}」（+${data.match.scoreGain}分），${data.match.employeeName} 已晋级至 Gen-${data.match.toGeneration} 并觉醒 MAP-Elites 三血统！`
-          : `竞技场完成盲测：${data.match.employeeName} 现役基因保持领先，MAP-Elites 三血统已刷新`,
-      );
+      if (data.match.engineMode === "heuristic_fallback") {
+        message.warning(
+          data.match.summaryNote ||
+            "未检测到可用 AI 模型渠道，已跳过真实红蓝盲测与晋级",
+        );
+      } else if (data.match.promoted) {
+        message.success(
+          `竞技场实测决出冠军「${data.match.winnerLabel}」（+${data.match.scoreGain}分），${data.match.employeeName} 已晋级至 Gen-${data.match.toGeneration} 并觉醒 MAP-Elites 三血统！`,
+        );
+      } else {
+        message.info(
+          data.match.summaryNote ||
+            `竞技场完成实测盲测：${data.match.employeeName} 现役基因保持领先`,
+        );
+      }
     } catch (e) {
       message.error(e instanceof Error ? e.message : "竞技场盲测失败");
     } finally {
@@ -234,9 +244,20 @@ export function EvolutionLabModal({
           <RocketOutlined />
           <span>AI 野心幻想家 · 达尔文-哥德尔递归进化母巢</span>
           {lab && (
-            <Tag color="purple">
-              Visionary Gen-{lab.metaGenome.generation}
-            </Tag>
+            <>
+              <Tag color="purple">
+                Visionary Gen-{lab.metaGenome.generation}
+              </Tag>
+              {lab.lastEngineMode && (
+                <Tag
+                  color={lab.lastEngineMode === "llm" ? "cyan" : "default"}
+                >
+                  {lab.lastEngineMode === "llm"
+                    ? "真实 LLM 驱动"
+                    : "离线规则降级"}
+                </Tag>
+              )}
+            </>
           )}
         </div>
       }
@@ -299,8 +320,11 @@ export function EvolutionLabModal({
               <strong>野心北极星（10x North Star）</strong>
               <div className="evolution-northstar-meta">
                 <span>
-                  今日研发预算 ¥{lab.spentTodayRmb.toFixed(2)} / ¥
+                  今日真实研发消耗 ¥{lab.spentTodayRmb.toFixed(4)} / ¥
                   {lab.northStar.dailyBudgetRmb.toFixed(2)}
+                  {typeof lab.tokensToday === "number" && lab.tokensToday > 0
+                    ? `（${lab.tokensToday.toLocaleString()} Tokens）`
+                    : ""}
                 </span>
                 <Button
                   size="small"
@@ -417,6 +441,20 @@ export function EvolutionLabModal({
                                   预计月省 ¥{p.estimatedMonthlySaveRmb.toFixed(1)}
                                 </Tag>
                               )}
+                              {p.engineMode && (
+                                <Tag
+                                  color={
+                                    p.engineMode === "llm" ? "blue" : "default"
+                                  }
+                                >
+                                  {p.engineMode === "llm"
+                                    ? `LLM 真实评审${p.judgeModel ? ` · ${p.judgeModel}` : ""}`
+                                    : "离线启发式"}
+                                </Tag>
+                              )}
+                              {p.payload.rfcNoteId && (
+                                <Tag color="green">已立项归档至知识库</Tag>
+                              )}
                             </div>
                             <Tag
                               color={
@@ -518,34 +556,73 @@ export function EvolutionLabModal({
                         {lab.arenaHistory.map((m) => (
                           <div key={m.id} className="evolution-proposal-card">
                             <div className="evolution-proposal-top">
-                              <strong>
-                                {m.challengeTitle}（{m.employeeName} Gen-
-                                {m.fromGeneration} → Gen-{m.toGeneration}）
-                              </strong>
+                              <div>
+                                <strong>
+                                  {m.challengeTitle}（{m.employeeName} Gen-
+                                  {m.fromGeneration} → Gen-{m.toGeneration}）
+                                </strong>{" "}
+                                {m.engineMode && (
+                                  <Tag
+                                    color={
+                                      m.engineMode === "llm"
+                                        ? "blue"
+                                        : "default"
+                                    }
+                                  >
+                                    {m.engineMode === "llm"
+                                      ? `真实盲测${m.judgeModel ? ` · 裁判 ${m.judgeModel}` : ""}`
+                                      : "离线跳过"}
+                                  </Tag>
+                                )}
+                              </div>
                               <Tag color={m.promoted ? "success" : "default"}>
-                                {m.promoted
-                                  ? `冠军晋级 +${m.scoreGain}分`
-                                  : "现役守擂成功"}
+                                {m.engineMode === "heuristic_fallback"
+                                  ? "未接入模型 · 已跳过"
+                                  : m.promoted
+                                    ? `冠军晋级 +${m.scoreGain}分`
+                                    : "现役守擂成功"}
                               </Tag>
                             </div>
                             <p className="evolution-hypothesis">
                               {m.challengePrompt}
                             </p>
-                            <div className="actuary-table">
-                              {m.competitors.map((c) => (
-                                <div key={c.id} className="actuary-table-row">
+                            {(m.summaryNote || m.costRmb > 0 || (m.totalTokens || 0) > 0) && (
+                              <div className="evolution-referees">
+                                {m.summaryNote && <span>{m.summaryNote}</span>}
+                                {(m.costRmb > 0 || (m.totalTokens || 0) > 0) && (
                                   <span>
-                                    {c.id === m.winnerId ? "🏆 " : ""}
-                                    {c.label}
+                                    本场实耗：¥{m.costRmb.toFixed(4)} ·{" "}
+                                    {(m.totalTokens || 0).toLocaleString()} Tokens
                                   </span>
-                                  <small>
-                                    质量 {c.qualityScore} · 成本速度{" "}
-                                    {c.costSpeedScore} · 硬审 {c.hardAuditScore}
-                                  </small>
-                                  <strong>{c.totalScore} 分</strong>
-                                </div>
-                              ))}
-                            </div>
+                                )}
+                                {m.rubrics && m.rubrics.length > 0 && (
+                                  <span>
+                                    盲测细则：{m.rubrics.join(" ｜ ")}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            {m.competitors.length > 0 && (
+                              <div className="actuary-table">
+                                {m.competitors.map((c) => (
+                                  <div key={c.id} className="actuary-table-row">
+                                    <span>
+                                      {c.id === m.winnerId ? "🏆 " : ""}
+                                      {c.label}
+                                    </span>
+                                    <small>
+                                      质量 {c.qualityScore} · 成本速度{" "}
+                                      {c.costSpeedScore} · 硬审 {c.hardAuditScore}
+                                      {c.tokensUsed
+                                        ? ` · ${c.tokensUsed} Tok / ${c.latencyMs || 0}ms`
+                                        : ""}
+                                      {c.judgeNote ? `（${c.judgeNote}）` : ""}
+                                    </small>
+                                    <strong>{c.totalScore} 分</strong>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -648,6 +725,21 @@ export function EvolutionLabModal({
                         ))}
                       </div>
                     </div>
+                    {lab.metaGenome.metaPromptDirectives &&
+                      lab.metaGenome.metaPromptDirectives.length > 0 && (
+                        <div className="actuary-section">
+                          <h4>当前生效的元进化策略指令（实时注入下一轮推理）</h4>
+                          <div className="employee-lesson-list">
+                            {lab.metaGenome.metaPromptDirectives.map((d, idx) => (
+                              <div key={idx} className="employee-lesson-item">
+                                <p>
+                                  {idx + 1}. {d}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     <div className="actuary-section">
                       <h4>反模式与元认知记忆</h4>
                       <div className="employee-lesson-list">

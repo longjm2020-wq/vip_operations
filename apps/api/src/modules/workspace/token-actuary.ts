@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { db, one, type Row } from "../../../../../packages/database/src/index.js";
+import { db, one } from "../../../../../packages/database/src/index.js";
 import {
   employeeLocalSkillCreateSchema,
   employeeMemberId,
@@ -410,13 +410,11 @@ export function recordLedgerUsage(
   return { hitBudgetWarning, hitBudgetExceeded };
 }
 
-/** 记录本机静默脚本替代云端处理所省下的估算费用（如每张本机修图约省 ¥0.45，每批本地表格/文件静默批处理约省 ¥0.35）。 */
-export function recordLedgerLocalSilentSaving(
-  ledger: TeamTokenLedger,
+/** 估算本机静默脚本替代云端处理所省下的金额（元）：每张修图约 ¥0.45，每段剪辑约 ¥1.20，每批表格/文件处理约 ¥0.25。 */
+export function estimateLocalSilentSavingRmb(
   scriptKind: "retouch_batch" | "video_edit_batch" | "silent_data_batch",
   itemCount = 1,
-): void {
-  ledger.localSilentJobs += 1;
+): number {
   const count = Math.max(1, Math.min(200, Math.round(itemCount)));
   const unitSave =
     scriptKind === "retouch_batch"
@@ -424,8 +422,18 @@ export function recordLedgerLocalSilentSaving(
       : scriptKind === "video_edit_batch"
         ? 1.2
         : 0.25;
+  return roundRmb(Math.min(80, unitSave * count));
+}
+
+/** 记录本机静默脚本替代云端处理所省下的估算费用（如每张本机修图约省 ¥0.45，每批本地表格/文件静默批处理约省 ¥0.35）。 */
+export function recordLedgerLocalSilentSaving(
+  ledger: TeamTokenLedger,
+  scriptKind: "retouch_batch" | "video_edit_batch" | "silent_data_batch",
+  itemCount = 1,
+): void {
+  ledger.localSilentJobs += 1;
   ledger.estimatedSavedRmb = roundRmb(
-    ledger.estimatedSavedRmb + Math.min(80, unitSave * count),
+    ledger.estimatedSavedRmb + estimateLocalSilentSavingRmb(scriptKind, itemCount),
   );
 }
 
@@ -536,7 +544,7 @@ export function compressOldToolMessages(
     if (raw.length <= 2200 || raw.startsWith('{"_foldedByActuary":true')) {
       continue;
     }
-    let summaryPayload: Record<string, unknown> = {
+    const summaryPayload: Record<string, unknown> = {
       _foldedByActuary: true,
       note: "较早轮次的大体积工具结果已由 Token 精算师折叠以节省输入上下文；关键结果已保留",
       originalChars: raw.length,
@@ -1124,4 +1132,46 @@ export async function deleteEmployeeLocalSkill(
     );
     return { localSkills: nextSkills };
   });
+}
+
+/** 回写员工已固化本机零费技能（localSkills）的真实执行次数与累计节省金额。 */
+export async function recordEmployeeLocalSkillExecution(
+  userId: string,
+  employeeId: string,
+  scriptKind: "retouch_batch" | "video_edit_batch" | "silent_data_batch",
+  itemCount = 1,
+): Promise<{ updated: boolean; savedRmb: number }> {
+  const savedRmb = Math.round(estimateLocalSilentSavingRmb(scriptKind, itemCount) * 100) / 100;
+  try {
+    return await db.$transaction(async (tx) => {
+      const row = await one(
+        tx,
+        "SELECT id, profile FROM public.personal_assistant_employees WHERE id=$1::uuid AND user_id=$2::bigint AND NOT archived FOR UPDATE",
+        employeeId,
+        userId,
+      );
+      if (!row) return { updated: false, savedRmb };
+      const profile = employeeProfileSchema.parse(row.profile);
+      const localSkills = [...(profile.localSkills || [])];
+      const idx = localSkills.findIndex((s) => s.scriptKind === scriptKind);
+      if (idx < 0) return { updated: false, savedRmb };
+
+      const target = localSkills[idx]!;
+      localSkills[idx] = {
+        ...target,
+        runCount: (target.runCount || 0) + 1,
+        savedRmbTotal: Math.round(((target.savedRmbTotal || 0) + savedRmb) * 100) / 100,
+      };
+      const nextProfile = { ...profile, localSkills };
+      await tx.$executeRawUnsafe(
+        "UPDATE public.personal_assistant_employees SET profile=$3::jsonb, updated_at=now() WHERE id=$1::uuid AND user_id=$2::bigint",
+        employeeId,
+        userId,
+        JSON.stringify(nextProfile),
+      );
+      return { updated: true, savedRmb };
+    });
+  } catch {
+    return { updated: false, savedRmb };
+  }
 }

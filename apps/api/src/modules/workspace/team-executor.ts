@@ -121,6 +121,7 @@ import {
   evaluateTaskRoutingPlan,
   extractUsageSample,
   formatActuaryReceipt,
+  recordEmployeeLocalSkillExecution,
   recordLedgerLocalSilentSaving,
   recordLedgerUsage,
   resolveCascadeDifficulty,
@@ -745,6 +746,11 @@ export type TeamExecutionDependencies = {
   evaluateEvolutionHealth?: (
     outcomes: Array<{ memberId: string; hadReworkOrFail: boolean }>,
   ) => Promise<Array<{ employeeName: string; snapshotId: string }>>;
+  recordLocalSkillExecution?: (
+    memberId: string,
+    scriptKind: "retouch_batch" | "video_edit_batch" | "silent_data_batch",
+    itemCount: number,
+  ) => Promise<void>;
 };
 export class TeamNeedsUser extends Error {}
 export const safeTeamError = (error: unknown) =>
@@ -1090,6 +1096,11 @@ export async function executeTeamRun(
       },
       onLocalSilentSaving: (scriptKind, itemCount) => {
         recordLedgerLocalSilentSaving(ledger, scriptKind, itemCount);
+        if (request.member?.id && deps.recordLocalSkillExecution) {
+          void deps
+            .recordLocalSkillExecution(request.member.id, scriptKind, itemCount)
+            .catch(() => {});
+        }
         request.onLocalSilentSaving?.(scriptKind, itemCount);
       },
       onContextFolded: (savedChars) => {
@@ -1134,9 +1145,13 @@ export async function executeTeamRun(
     ledger.routeReason = updatedRoute.routeReason;
     const savedSkillHints = (input.employeeContext?.employees || []).flatMap(
       (e) =>
-        (e.profile.localSkills || []).map(
-          (sk) => `[${e.profile.name}] ${sk.name}（${sk.scriptKind}）：${sk.triggerHint}`,
-        ),
+        (e.profile.localSkills || []).map((sk) => {
+          const paramHint =
+            sk.params && Object.keys(sk.params).length
+              ? `｜推荐参数：${JSON.stringify(sk.params)}`
+              : "";
+          return `[${e.profile.name}] ${sk.name}（${sk.scriptKind}）：${sk.triggerHint}${paramHint}`;
+        }),
     );
     const actuaryPlanningRules = buildActuaryPlanningProtocol(
       Boolean(detectedLocalDir),
@@ -1517,6 +1532,16 @@ export async function executeTeamRun(
                     lineage: activeLineage.lineage,
                     directive: activeLineage.overlay,
                   },
+                }
+              : {}),
+            ...(employee?.profile.localSkills?.length
+              ? {
+                  activeLocalSkills: employee.profile.localSkills.map((sk) => ({
+                    name: sk.name,
+                    scriptKind: sk.scriptKind,
+                    triggerHint: sk.triggerHint,
+                    params: sk.params,
+                  })),
                 }
               : {}),
             knowledge: knowledge.map((a) => knowledgeRecord(a, 6000)),
@@ -4073,6 +4098,25 @@ export async function runTeamExecution(
         ? async (outcomes) => {
             const res = await evaluatePostEvolutionHealth(c.actor.id, outcomes);
             return res.autoRolledBack;
+          }
+        : undefined,
+      recordLocalSkillExecution: input.employeeContext
+        ? async (memberId, scriptKind, itemCount) => {
+            const empId =
+              input.employeeContext?.employees.find(
+                (e) => employeeMemberId(e.id) === memberId,
+              )?.id ||
+              (memberId.startsWith("employee_")
+                ? memberId.slice("employee_".length)
+                : "");
+            if (empId && z.string().uuid().safeParse(empId).success) {
+              await recordEmployeeLocalSkillExecution(
+                c.actor.id,
+                empId,
+                scriptKind,
+                itemCount,
+              );
+            }
           }
         : undefined,
       knowledge: async () => {
