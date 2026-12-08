@@ -1596,6 +1596,7 @@ export function AssistantKnowledgePanel({
                         <div className="knowledge-note-tile">
                           <button
                             type="button"
+                            className="knowledge-note-main"
                             title={`[${noteCategory}] ${n.title}`}
                             onClick={() => select({ id: n.id })}
                           >
@@ -1636,20 +1637,18 @@ export function AssistantKnowledgePanel({
                             <RightOutlined />
                           </button>
                           {isSuperAdmin && (
-                            <Button
-                              size="small"
-                              type="text"
+                            <button
+                              type="button"
                               className="knowledge-note-share-btn"
-                              icon={<TeamOutlined />}
                               aria-label={`将「${n.title}」保密授权给站内账号`}
                               title="跨账号保密授权（仅见列表，AI 员工可用）"
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                openShareModal(n);
-                              }}
+                              onClick={() => openShareModal(n)}
                             >
-                              {sharedCount > 0 ? sharedCount : "授权"}
-                            </Button>
+                              <TeamOutlined aria-hidden />
+                              <span>
+                                {sharedCount > 0 ? `已授 ${sharedCount}` : "授权"}
+                              </span>
+                            </button>
                           )}
                         </div>
                       </li>
