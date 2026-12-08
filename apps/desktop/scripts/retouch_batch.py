@@ -1538,9 +1538,6 @@ def build_nondestructive_studio_master(
     raw_bg_smooth = cv2.GaussianBlur(raw_bg_inp.astype(np.float32), (0, 0), sigmaX=max(10.0, min(fw, fh) * 0.045))
     raw_bg_full = cv2.resize(raw_bg_smooth, (w, h), interpolation=cv2.INTER_CUBIC)
 
-    gain = np.clip(target_bg / np.maximum(raw_bg_full, 25.0), 0.55, 1.65)
-    ratio_layer = np.clip(raw_rgb.astype(np.float32) * gain, 0.0, 255.0)
-
     ys, xs = np.where(alpha_f32 > 0.35)
     if len(ys) < 40:
         a3 = alpha_f32[:, :, None]
@@ -1551,8 +1548,7 @@ def build_nondestructive_studio_master(
     sub_h = max(1, y_max - y_min)
     foot_start_y = y_min + int(sub_h * 0.84)
 
-    # 在小分辨率构建宽容鞋底保护罩：从主体底部 16%（含裤脚整宽）向下强力延展覆盖整只鞋与真实投影，
-    # 即使 AI 抠图漏掉半只深色鞋头，保护罩也 100% 覆盖鞋体走原片无损像素，绝不融鞋！
+    # 在小分辨率构建鞋底投影保护罩，仅覆盖鞋底下方真实接地阴影区域
     foot_seed_s = ((small_a > 0.18) & (np.arange(fh)[:, None] >= int(foot_start_y * fh / float(h)))).astype(np.uint8)
     fs_inner = cv2.dilate(foot_seed_s, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17)))
     kernel_dn = np.zeros((27, 23), np.uint8)
@@ -1561,32 +1557,54 @@ def build_nondestructive_studio_master(
     foot_preserve_s = cv2.GaussianBlur(fs_shadow.astype(np.float32), (0, 0), sigmaX=7.5)
     foot_preserve = np.clip(cv2.resize(foot_preserve_s, (w, h), interpolation=cv2.INTER_LINEAR) * 1.25, 0.0, 1.0)
 
+    # 单向物理阴影衰减：只提取原片中暗于估计地面的自然投影（<=1.0），绝不做 >1.0 增益防止鞋底周围起白晕
+    raw_lum = raw_rgb.astype(np.float32).mean(axis=2)
+    bg_lum = np.maximum(raw_bg_full.mean(axis=2), 25.0)
+    shadow_att = np.clip(raw_lum / bg_lum, 0.22, 1.0).astype(np.float32)
+
     bot_y1 = max(0, foot_start_y - 16)
     bot_y2 = min(h, y_max + max(40, int(sub_h * 0.12)))
     if bot_y2 > bot_y1 + 8:
-        sub_ratio_u8 = np.round(ratio_layer[bot_y1:bot_y2]).astype(np.uint8)
+        sub_att = shadow_att[bot_y1:bot_y2]
+        sub_att_u8 = np.clip(np.round(sub_att * 255.0), 0, 255).astype(np.uint8)
         sub_a = alpha_f32[bot_y1:bot_y2]
-        sub_tbg_lum = target_bg[bot_y1:bot_y2].mean(axis=2)
-        sub_rat_lum = sub_ratio_u8.astype(np.float32).mean(axis=2)
-        dust_clean = cv2.medianBlur(sub_ratio_u8, 5).astype(np.float32)
+        dust_att = cv2.medianBlur(sub_att_u8, 5).astype(np.float32) / 255.0
         dust_mask = (
             (sub_a < 0.06)
-            & (sub_rat_lum > sub_tbg_lum * 0.66)
-            & ((dust_clean.mean(axis=2) - sub_rat_lum) > 4.0)
+            & (sub_att > 0.66)
+            & ((dust_att - sub_att) > 0.03)
         ).astype(np.float32)
-        dust_mask = cv2.GaussianBlur(dust_mask, (0, 0), sigmaX=1.2)[:, :, None]
-        ratio_layer[bot_y1:bot_y2] = ratio_layer[bot_y1:bot_y2] * (1.0 - dust_mask) + dust_clean * dust_mask
+        dust_mask = cv2.GaussianBlur(dust_mask, (0, 0), sigmaX=1.2)
+        shadow_att[bot_y1:bot_y2] = sub_att * (1.0 - dust_mask) + dust_att * dust_mask
 
-    bg_with_real_foot = target_bg * (1.0 - foot_preserve[:, :, None]) + ratio_layer * foot_preserve[:, :, None]
-    # 7. 保护罩内对“暗色鞋底像素”强制交给原片无损 ratio_layer，绝不让不完整的 Alpha 切掉鞋头！
-    #    上半身精细混合；脚底保护区内仅确信内部（>0.80 且非最底 6% 鞋底带）叠加调色前景，最底鞋体 100% 走原生无损像素！
-    solid_core = np.clip((alpha_f32 - 0.65) / 0.30, 0.0, 1.0)
-    shoe_only_y = y_max - max(12, int(sub_h * 0.06))
+    ground_with_shadow = np.clip(target_bg * shadow_att[:, :, None], 0.0, 255.0)
+    bg_with_real_foot = (
+        target_bg * (1.0 - foot_preserve[:, :, None])
+        + ground_with_shadow * foot_preserve[:, :, None]
+    )
+
+    # 全身前景（含裤腿、裤脚与鞋面）统一走 fg_clean，绝不在裤脚画水平硬切线；
+    # 仅在底部鞋区内，对 AI 抠图漏掉的邻接极暗鞋体像素做局部无缝补全
     y_grid = np.arange(h, dtype=np.float32)[:, None]
-    shoe_native_guard = np.clip((y_grid - (shoe_only_y - 16)) / 20.0, 0.0, 1.0) * foot_preserve
-    eff_alpha = alpha_f32 * (1.0 - foot_preserve) + solid_core * foot_preserve * (1.0 - shoe_native_guard)
+    shoe_zone_y = float(y_max - max(16, int(sub_h * 0.07)))
+    shoe_zone = (y_grid >= shoe_zone_y) & (foot_preserve > 0.15)
+    fg_adjacent = cv2.dilate(
+        (alpha_f32 > 0.20).astype(np.uint8),
+        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)),
+    ) > 0
+    raw_dark_shoe = shoe_zone & fg_adjacent & ((raw_lum / bg_lum) < 0.36)
+    if np.any(raw_dark_shoe):
+        dark_shoe_rescue = cv2.GaussianBlur(raw_dark_shoe.astype(np.float32), (0, 0), sigmaX=1.5)
+    else:
+        dark_shoe_rescue = np.zeros((h, w), dtype=np.float32)
+
+    eff_alpha = np.clip(np.maximum(alpha_f32, dark_shoe_rescue), 0.0, 1.0)
     a3 = eff_alpha[:, :, None]
-    master = np.clip(np.round(fg_clean.astype(np.float32) * a3 + bg_with_real_foot * (1.0 - a3)), 0, 255).astype(np.uint8)
+    master = np.clip(
+        np.round(fg_clean.astype(np.float32) * a3 + bg_with_real_foot * (1.0 - a3)),
+        0,
+        255,
+    ).astype(np.uint8)
     return master, foot_preserve
 
 
