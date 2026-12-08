@@ -10,6 +10,7 @@ import {
   classifyKnowledgeNote,
   defaultKnowledgeCategory,
   knowledgeSaveSchema,
+  knowledgeUserGrantsUpdateSchema,
   normalizeKnowledgeCategory,
   normalizeKnowledgeTags,
   type KnowledgeDirectory,
@@ -18,6 +19,7 @@ import {
   type KnowledgeNoteSummary,
   type KnowledgeOverview,
   type KnowledgeRevision,
+  type KnowledgeShareUser,
 } from "../../../../../packages/contracts/src/assistant-knowledge.js";
 import { fail, parse, type Context } from "../../core.js";
 import { requireAssistant } from "./assistant-memory.js";
@@ -32,28 +34,69 @@ const versionSchema = z.number().int().positive().max(2147483647);
 const grants = `ARRAY(SELECT g.employee_id FROM public.assistant_knowledge_grants g
   JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
   WHERE g.user_id=n.user_id AND g.note_id=n.id ORDER BY g.employee_id) AS employee_ids`;
+const sharedUsersSelect = `ARRAY(SELECT ug.grantee_user_id::text FROM public.assistant_knowledge_user_grants ug
+  WHERE ug.owner_user_id=n.user_id AND ug.note_id=n.id ORDER BY ug.grantee_user_id) AS shared_user_ids`;
 const missing = () => fail("NOT_FOUND", "笔记或版本不存在", 404);
 const changed = () =>
   fail("VERSION_CONFLICT", "笔记已在其他页面更新或删除，请重新载入后核对", 409);
+const confidentialDenied = () =>
+  fail(
+    "CONFIDENTIAL_SHARED_NOTE",
+    "该笔记为超级管理员保密授权，仅允许您的 AI 员工在执行任务时检索引用，详情不可查看",
+    403,
+  );
 
-function summary(row: Row): KnowledgeNoteSummary {
+function isSuperAdmin(c: Context): boolean {
+  return Boolean(c.actor.roleCodes?.includes("SUPER_ADMIN"));
+}
+
+async function hasUserGrantsTable(conn: Tx | typeof db = db): Promise<boolean> {
+  const row = await one(
+    conn,
+    "SELECT to_regclass('public.assistant_knowledge_user_grants') IS NOT NULL AS ok",
+  );
+  return row?.ok === true;
+}
+
+function summary(
+  row: Row,
+  options?: { includeSharedUsers?: boolean },
+): KnowledgeNoteSummary {
   const category =
     typeof row.category === "string" && row.category.trim()
       ? row.category.trim()
       : defaultKnowledgeCategory;
   const tags = Array.isArray(row.tags)
-    ? row.tags.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    ? row.tags.filter(
+        (item): item is string =>
+          typeof item === "string" && item.trim().length > 0,
+      )
     : [];
-  return {
+  const isSharedReadOnly = row.shared_read_only === true;
+  const base: KnowledgeNoteSummary = {
     id: row.id,
     title: row.title,
     version: row.version,
     updatedAt: new Date(row.updated_at).toISOString(),
-    employeeIds: row.employee_ids,
+    employeeIds: isSharedReadOnly
+      ? []
+      : Array.isArray(row.employee_ids)
+        ? row.employee_ids
+        : [],
     category,
     tags: tags.length ? tags : [category],
     tagsLocked: row.tags_locked === true,
   };
+  if (isSharedReadOnly) {
+    base.sharedReadOnly = true;
+    base.ownerName =
+      typeof row.owner_name === "string" && row.owner_name.trim()
+        ? row.owner_name.trim()
+        : "超级管理员";
+  } else if (options?.includeSharedUsers && Array.isArray(row.shared_user_ids)) {
+    base.sharedUserIds = row.shared_user_ids.map(String);
+  }
+  return base;
 }
 
 /** 计算保存时应落库的分类与标签：未锁定手动标签时始终按标题与正文自动归类。 */
@@ -111,16 +154,40 @@ export async function knowledgeOverview(
   c: Context,
 ): Promise<KnowledgeOverview> {
   requireAssistant(c);
-  const recent = await rows(
-    db,
-    `SELECT id, title, count(*) OVER () AS total
-     FROM public.assistant_knowledge_notes WHERE user_id=$1::bigint
-     ORDER BY updated_at DESC, id LIMIT 3`,
-    c.actor.id,
-  );
+  const canShare = await hasUserGrantsTable(db);
+  const recent = canShare
+    ? await rows(
+        db,
+        `WITH combined AS (
+          SELECT n.id, n.title, n.updated_at, false AS shared_read_only
+          FROM public.assistant_knowledge_notes n
+          WHERE n.user_id=$1::bigint
+          UNION ALL
+          SELECT n.id, n.title, n.updated_at, true AS shared_read_only
+          FROM public.assistant_knowledge_user_grants ug
+          JOIN public.assistant_knowledge_notes n
+            ON (n.user_id, n.id) = (ug.owner_user_id, ug.note_id)
+          WHERE ug.grantee_user_id=$1::bigint
+        )
+        SELECT id, title, shared_read_only, count(*) OVER () AS total
+        FROM combined
+        ORDER BY updated_at DESC, id LIMIT 3`,
+        c.actor.id,
+      )
+    : await rows(
+        db,
+        `SELECT id, title, false AS shared_read_only, count(*) OVER () AS total
+         FROM public.assistant_knowledge_notes WHERE user_id=$1::bigint
+         ORDER BY updated_at DESC, id LIMIT 3`,
+        c.actor.id,
+      );
   return {
     total: Number(recent[0]?.total ?? 0),
-    recent: recent.map(({ id, title }) => ({ id, title })),
+    recent: recent.map(({ id, title, shared_read_only }) => ({
+      id,
+      title,
+      ...(shared_read_only === true ? { sharedReadOnly: true } : {}),
+    })),
   };
 }
 
@@ -138,6 +205,8 @@ export async function listKnowledge(
       .refine((s) => !s.includes("\0")),
     q ?? "",
   );
+  const superAdmin = isSuperAdmin(c);
+  const canShare = await hasUserGrantsTable(db);
   const match = query
     ? `(position(lower($2) in lower(n.title))>0
       OR position(lower($2) in lower(n.category))>0
@@ -148,13 +217,55 @@ export async function listKnowledge(
     : "true";
   const records = await rows(
     db,
-    `SELECT n.id,n.title,n.version,n.updated_at,n.wiki_titles,n.category,n.tags,n.tags_locked,${grants},${match} AS matched
+    `SELECT n.id,n.title,n.version,n.updated_at,n.wiki_titles,n.category,n.tags,n.tags_locked,${grants},
+       ${canShare && superAdmin ? sharedUsersSelect : "ARRAY[]::text[] AS shared_user_ids"},
+       false AS shared_read_only,
+       ${match} AS matched
      FROM public.assistant_knowledge_notes n WHERE n.user_id=$1::bigint ORDER BY n.updated_at DESC,n.id`,
     c.actor.id,
     ...(query ? [query] : []),
   );
-  const notes = records.filter((row) => row.matched).map(summary);
-  const visible = new Set(notes.map((note) => note.id));
+
+  // 跨账号被授权笔记：仅匹配标题/分类/标签（严禁匹配正文防止侧信道探测正文内容）
+  let sharedRecords: Row[] = [];
+  if (canShare) {
+    const metaMatch = query
+      ? `(position(lower($2) in lower(n.title))>0
+        OR position(lower($2) in lower(n.category))>0
+        OR EXISTS (SELECT 1 FROM unnest(n.tags) t WHERE position(lower($2) in lower(t))>0))`
+      : "true";
+    sharedRecords = await rows(
+      db,
+      `SELECT n.id,n.title,n.version,n.updated_at,n.category,n.tags,n.tags_locked,
+         ARRAY[]::uuid[] AS employee_ids,
+         true AS shared_read_only,
+         coalesce(nullif(to_jsonb(u)->>'display_name',''), nullif(to_jsonb(u)->>'username',''), '超级管理员') AS owner_name,
+         ${metaMatch} AS matched
+       FROM public.assistant_knowledge_user_grants ug
+       JOIN public.assistant_knowledge_notes n
+         ON (n.user_id, n.id) = (ug.owner_user_id, ug.note_id)
+       JOIN public.users u ON u.id = ug.owner_user_id
+       WHERE ug.grantee_user_id=$1::bigint
+       ORDER BY n.updated_at DESC, n.id`,
+      c.actor.id,
+      ...(query ? [query] : []),
+    );
+  }
+
+  const ownedNotes = records
+    .filter((row) => row.matched)
+    .map((row) =>
+      summary(row, { includeSharedUsers: canShare && superAdmin }),
+    );
+  const sharedNotes = sharedRecords
+    .filter((row) => row.matched)
+    .map((row) => summary(row));
+  const notes = [...ownedNotes, ...sharedNotes].sort(
+    (a, b) =>
+      new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime() ||
+      a.id.localeCompare(b.id),
+  );
+  const ownedVisible = new Set(ownedNotes.map((note) => note.id));
   const links = resolveKnowledgeLinks(
     records.map((r) => ({
       id: r.id,
@@ -162,26 +273,54 @@ export async function listKnowledge(
       wiki_titles: r.wiki_titles,
     })),
   ).filter(
-    ({ sourceId, targetId }) => visible.has(sourceId) && visible.has(targetId),
+    ({ sourceId, targetId }) =>
+      ownedVisible.has(sourceId) && ownedVisible.has(targetId),
   );
   return { notes, links };
+}
+
+async function isConfidentialSharedNoteForUser(
+  userId: string,
+  noteId: string,
+): Promise<boolean> {
+  if (!(await hasUserGrantsTable(db))) return false;
+  const hit = await one(
+    db,
+    `SELECT 1 FROM public.assistant_knowledge_user_grants
+     WHERE grantee_user_id=$1::bigint AND note_id=$2::uuid LIMIT 1`,
+    userId,
+    noteId,
+  );
+  return Boolean(hit);
 }
 
 async function currentNote(
   tx: Tx,
   userId: string,
   id: string,
+  options?: { includeSharedUsers?: boolean; checkConfidential?: boolean },
 ): Promise<KnowledgeNote> {
+  const includeShared =
+    Boolean(options?.includeSharedUsers) && (await hasUserGrantsTable(tx));
   const row = await one(
     tx,
-    `SELECT n.id,n.title,n.version,n.updated_at,n.category,n.tags,n.tags_locked,r.content,${grants}
+    `SELECT n.id,n.title,n.version,n.updated_at,n.category,n.tags,n.tags_locked,r.content,${grants},
+      ${includeShared ? sharedUsersSelect : "ARRAY[]::text[] AS shared_user_ids"}
     FROM public.assistant_knowledge_notes n JOIN public.assistant_knowledge_revisions r
       ON (r.user_id,r.note_id,r.version)=(n.user_id,n.id,n.version)
     WHERE n.user_id=$1::bigint AND n.id=$2::uuid`,
     userId,
     id,
   );
-  if (!row) return missing();
+  if (!row) {
+    if (
+      options?.checkConfidential &&
+      (await isConfidentialSharedNoteForUser(userId, id))
+    ) {
+      return confidentialDenied();
+    }
+    return missing();
+  }
   if (
     !row.category?.trim() ||
     !Array.isArray(row.tags) ||
@@ -200,12 +339,18 @@ async function currentNote(
       classified.tags,
     );
   }
-  return { ...summary(row), content: row.content };
+  return {
+    ...summary(row, { includeSharedUsers: includeShared }),
+    content: row.content,
+  };
 }
 
 export function readKnowledgeNote(c: Context, id: string) {
   requireAssistant(c);
-  return currentNote(db, c.actor.id, parse(noteIdSchema, id));
+  return currentNote(db, c.actor.id, parse(noteIdSchema, id), {
+    includeSharedUsers: isSuperAdmin(c),
+    checkConfidential: true,
+  });
 }
 
 export async function readKnowledgeRevision(
@@ -214,15 +359,22 @@ export async function readKnowledgeRevision(
   version: string,
 ): Promise<KnowledgeRevision> {
   requireAssistant(c);
+  const noteId = parse(noteIdSchema, id);
+  const parsedVersion = parse(versionSchema, Number(version));
   const row = await one(
     db,
     `SELECT note_id AS id,title,version,content,updated_at
     FROM public.assistant_knowledge_revisions WHERE user_id=$1::bigint AND note_id=$2::uuid AND version=$3::int`,
     c.actor.id,
-    parse(noteIdSchema, id),
-    parse(versionSchema, Number(version)),
+    noteId,
+    parsedVersion,
   );
-  if (!row) return missing();
+  if (!row) {
+    if (await isConfidentialSharedNoteForUser(c.actor.id, noteId)) {
+      return confidentialDenied();
+    }
+    return missing();
+  }
   return {
     id: row.id,
     title: row.title,
@@ -232,13 +384,137 @@ export async function readKnowledgeRevision(
   };
 }
 
+/** 仅超级管理员可获取可用于跨账号授权知识库笔记的在职站内账号清单。 */
+export async function listKnowledgeShareUsers(
+  c: Context,
+): Promise<KnowledgeShareUser[]> {
+  requireAssistant(c);
+  if (!isSuperAdmin(c)) {
+    fail("FORBIDDEN", "仅超级管理员可查看可授权的站内账号", 403);
+  }
+  const userRows = await rows(
+    db,
+    `SELECT u.id::text AS id,
+       coalesce(to_jsonb(u)->>'username', '') AS username,
+       coalesce(nullif(to_jsonb(u)->>'display_name', ''), nullif(to_jsonb(u)->>'username', ''), '用户 ' || u.id::text) AS display_name
+     FROM public.users u
+     WHERE u.id <> $1::bigint
+       AND coalesce(nullif(to_jsonb(u)->>'status', ''), 'ACTIVE') = 'ACTIVE'
+     ORDER BY u.id ASC`,
+    c.actor.id,
+  );
+  return userRows.map((r) => ({
+    id: String(r.id),
+    username: String(r.username || ""),
+    displayName: String(r.display_name || r.username || r.id),
+  }));
+}
+
+async function validateShareUserIds(
+  tx: Tx,
+  ownerId: string,
+  rawUserIds: string[],
+): Promise<string[]> {
+  const uniqueIds = [
+    ...new Set(
+      rawUserIds
+        .map((id) => String(id).trim())
+        .filter((id) => /^\d+$/.test(id) && id !== ownerId),
+    ),
+  ];
+  if (!uniqueIds.length) return [];
+  const validRows = await rows(
+    tx,
+    `SELECT u.id::text AS id
+     FROM public.users u
+     WHERE u.id = ANY($1::bigint[])
+       AND u.id <> $2::bigint
+       AND coalesce(nullif(to_jsonb(u)->>'status', ''), 'ACTIVE') = 'ACTIVE'
+     ORDER BY u.id`,
+    uniqueIds,
+    ownerId,
+  );
+  if (validRows.length !== uniqueIds.length) {
+    fail("INVALID_USERS", "请选择有效的站内活跃账号", 400);
+  }
+  return uniqueIds;
+}
+
+async function replaceNoteUserGrants(
+  tx: Tx,
+  ownerId: string,
+  noteId: string,
+  grantedBy: string,
+  userIds: string[],
+): Promise<void> {
+  await tx.$executeRawUnsafe(
+    `DELETE FROM public.assistant_knowledge_user_grants
+     WHERE owner_user_id=$1::bigint AND note_id=$2::uuid`,
+    ownerId,
+    noteId,
+  );
+  if (!userIds.length) return;
+  await tx.$executeRawUnsafe(
+    `INSERT INTO public.assistant_knowledge_user_grants(owner_user_id, note_id, grantee_user_id, granted_by)
+     SELECT $1::bigint, $2::uuid, uid, $4::bigint
+     FROM unnest($3::bigint[]) uid`,
+    ownerId,
+    noteId,
+    userIds,
+    grantedBy,
+  );
+}
+
+/** 仅超级管理员可单独更新某条自有笔记的跨账号保密授权名单。 */
+export async function updateKnowledgeUserGrants(
+  c: Context,
+  id: string,
+  input: unknown,
+): Promise<{ noteId: string; sharedUserIds: string[] }> {
+  requireAssistant(c);
+  if (!isSuperAdmin(c)) {
+    fail("FORBIDDEN", "仅超级管理员可向其他账号授权知识库笔记", 403);
+  }
+  const noteId = parse(noteIdSchema, id);
+  const { userIds } = parse(knowledgeUserGrantsUpdateSchema, input);
+  if (!(await hasUserGrantsTable(db))) {
+    fail("MIGRATION_REQUIRED", "跨账号授权功能尚未完成数据库迁移", 503);
+  }
+  return db.$transaction(async (tx) => {
+    const owned = await one(
+      tx,
+      `SELECT id FROM public.assistant_knowledge_notes
+       WHERE user_id=$1::bigint AND id=$2::uuid FOR SHARE`,
+      c.actor.id,
+      noteId,
+    );
+    if (!owned) return missing();
+    const validIds = await validateShareUserIds(tx, c.actor.id, userIds);
+    await replaceNoteUserGrants(tx, c.actor.id, noteId, c.actor.id, validIds);
+    return { noteId, sharedUserIds: validIds };
+  });
+}
+
 export async function saveKnowledge(
   c: Context,
   input: unknown,
 ): Promise<KnowledgeNote> {
   requireAssistant(c);
-  const { id, title, version, content, employeeIds, category, tags, tagsLocked } =
-    parse(knowledgeSaveSchema, input);
+  const {
+    id,
+    title,
+    version,
+    content,
+    employeeIds,
+    category,
+    tags,
+    tagsLocked,
+    sharedUserIds,
+  } = parse(knowledgeSaveSchema, input);
+  const superAdmin = isSuperAdmin(c);
+  if (sharedUserIds !== undefined && !superAdmin && sharedUserIds.length > 0) {
+    fail("FORBIDDEN", "仅超级管理员可向其他账号授权知识库笔记", 403);
+  }
   const user = c.actor.id;
   const unique = [...new Set(employeeIds.map((id) => id.toLowerCase()))];
   const { sections, wikiTitles } = indexKnowledgeMarkdown(content);
@@ -324,7 +600,11 @@ export async function saveKnowledge(
       id,
       JSON.stringify(sections),
     );
-    return currentNote(tx, user, id);
+    if (sharedUserIds !== undefined && superAdmin && (await hasUserGrantsTable(tx))) {
+      const validUsers = await validateShareUserIds(tx, user, sharedUserIds);
+      await replaceNoteUserGrants(tx, user, id, user, validUsers);
+    }
+    return currentNote(tx, user, id, { includeSharedUsers: superAdmin });
   });
 }
 
@@ -354,23 +634,45 @@ export async function searchEmployeeKnowledge(
 ): Promise<KnowledgeHit[]> {
   const limit = Math.max(1, Math.min(8, Math.trunc(options?.limit ?? 4)));
   const terms = teamKnowledgeTerms(query);
+  const canShare = await hasUserGrantsTable(db);
+  const candidatesSql = canShare
+    ? `candidates AS MATERIALIZED (
+      SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
+        lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
+        lower(s.excerpt) AS normalized_excerpt, false AS confidential
+      FROM public.assistant_knowledge_grants g
+      JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
+      JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(g.user_id,g.note_id)
+      JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
+      WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid
+      UNION ALL
+      SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
+        lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
+        lower(s.excerpt) AS normalized_excerpt, true AS confidential
+      FROM public.assistant_knowledge_user_grants ug
+      JOIN public.personal_assistant_employees e ON e.user_id=ug.grantee_user_id AND e.id=$2::uuid AND NOT e.archived
+      JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(ug.owner_user_id,ug.note_id)
+      JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
+      WHERE ug.grantee_user_id=$1::bigint
+    )`
+    : `candidates AS MATERIALIZED (
+      SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
+        lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
+        lower(s.excerpt) AS normalized_excerpt, false AS confidential
+      FROM public.assistant_knowledge_grants g
+      JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
+      JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(g.user_id,g.note_id)
+      JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
+      WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid
+    )`;
   // Normalize each allowed section once, even when a Chinese query has many overlapping terms.
   let found: Row[] = terms.length
     ? await rows(
         db,
         `WITH terms AS (
       SELECT word,least(length(word),4) AS weight FROM unnest($3::text[]) word
-    ), candidates AS MATERIALIZED (
-      SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
-        lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
-        lower(s.excerpt) AS normalized_excerpt
-      FROM public.assistant_knowledge_grants g
-      JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
-      JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(g.user_id,g.note_id)
-      JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
-      WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid
-    )
-    SELECT c.id,c.title,c.version,c.heading,c.excerpt FROM candidates c
+    ), ${candidatesSql}
+    SELECT c.id,c.title,c.version,c.heading,c.excerpt,c.confidential FROM candidates c
     CROSS JOIN LATERAL (SELECT sum(weight * (
         CASE WHEN position(word in c.normalized_title)>0 THEN 5 ELSE 0 END +
         CASE WHEN position(word in c.normalized_heading)>0 THEN 4 ELSE 0 END +
@@ -383,21 +685,46 @@ export async function searchEmployeeKnowledge(
         limit,
       )
     : [];
-  // 当员工仅收到极简交办（如"修这组图"）未命中字面关键词时，兜底读取已明确授权给该员工的技能笔记核心章节
+  // 当员工仅收到极简交办（如"修这组图"）未命中字面关键词时，兜底读取已明确授权给该员工或本账号保密授权的笔记章节
   if (!found.length && options?.fallbackGranted) {
-    found = await rows(
-      db,
-      `SELECT n.id,n.title,n.version,s.heading,s.excerpt
-      FROM public.assistant_knowledge_grants g
-      JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
-      JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(g.user_id,g.note_id)
-      JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
-      WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid
-      ORDER BY n.updated_at DESC,n.id,s.ordinal ASC LIMIT $3::int`,
-      userId,
-      employeeId,
-      limit,
-    );
+    found = canShare
+      ? await rows(
+          db,
+          `WITH fallback_rows AS (
+            SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,false AS confidential
+            FROM public.assistant_knowledge_grants g
+            JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
+            JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(g.user_id,g.note_id)
+            JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
+            WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid
+            UNION ALL
+            SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,true AS confidential
+            FROM public.assistant_knowledge_user_grants ug
+            JOIN public.personal_assistant_employees e ON e.user_id=ug.grantee_user_id AND e.id=$2::uuid AND NOT e.archived
+            JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(ug.owner_user_id,ug.note_id)
+            JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
+            WHERE ug.grantee_user_id=$1::bigint
+          )
+          SELECT id,title,version,heading,excerpt,confidential
+          FROM fallback_rows
+          ORDER BY updated_at DESC,id,ordinal ASC LIMIT $3::int`,
+          userId,
+          employeeId,
+          limit,
+        )
+      : await rows(
+          db,
+          `SELECT n.id,n.title,n.version,s.heading,s.excerpt,false AS confidential
+          FROM public.assistant_knowledge_grants g
+          JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
+          JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(g.user_id,g.note_id)
+          JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
+          WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid
+          ORDER BY n.updated_at DESC,n.id,s.ordinal ASC LIMIT $3::int`,
+          userId,
+          employeeId,
+          limit,
+        );
   }
   return found.map((r) => ({
     noteId: r.id,
@@ -405,6 +732,7 @@ export async function searchEmployeeKnowledge(
     version: r.version,
     heading: r.heading,
     excerpt: r.excerpt,
+    ...(r.confidential === true ? { confidential: true } : {}),
   }));
 }
 
@@ -415,17 +743,34 @@ export async function employeeKnowledgeStillCurrent(
   hits: ReadonlyArray<Pick<KnowledgeHit, "noteId" | "version">>,
 ): Promise<boolean> {
   if (!hits.length) return true;
+  const canShare = await hasUserGrantsTable(db);
+  const checkSql = canShare
+    ? `SELECT NOT EXISTS (
+      SELECT 1 FROM jsonb_to_recordset($3::jsonb) AS hit("noteId" uuid,version integer)
+      WHERE NOT EXISTS (
+        SELECT 1 FROM public.assistant_knowledge_grants g
+        JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
+        JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(g.user_id,g.note_id)
+        WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid AND n.id=hit."noteId" AND n.version=hit.version
+      ) AND NOT EXISTS (
+        SELECT 1 FROM public.assistant_knowledge_user_grants ug
+        JOIN public.personal_assistant_employees e ON e.user_id=ug.grantee_user_id AND e.id=$2::uuid AND NOT e.archived
+        JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(ug.owner_user_id,ug.note_id)
+        WHERE ug.grantee_user_id=$1::bigint AND n.id=hit."noteId" AND n.version=hit.version
+      )
+    ) AS current`
+    : `SELECT NOT EXISTS (
+      SELECT 1 FROM jsonb_to_recordset($3::jsonb) AS hit("noteId" uuid,version integer)
+      WHERE NOT EXISTS (
+        SELECT 1 FROM public.assistant_knowledge_grants g
+        JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
+        JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(g.user_id,g.note_id)
+        WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid AND n.id=hit."noteId" AND n.version=hit.version
+      )
+    ) AS current`;
   const result = await one(
     db,
-    `SELECT NOT EXISTS (
-    SELECT 1 FROM jsonb_to_recordset($3::jsonb) AS hit("noteId" uuid,version integer)
-    WHERE NOT EXISTS (
-      SELECT 1 FROM public.assistant_knowledge_grants g
-      JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
-      JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(g.user_id,g.note_id)
-      WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid AND n.id=hit."noteId" AND n.version=hit.version
-    )
-  ) AS current`,
+    checkSql,
     userId,
     employeeId,
     JSON.stringify(hits.map(({ noteId, version }) => ({ noteId, version }))),

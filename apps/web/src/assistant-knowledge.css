@@ -486,3 +486,56 @@ button.knowledge-category-badge:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==================== 跨账号保密授权卡片与授权入口 ==================== */
+.knowledge-note-tile {
+  position: relative;
+  height: 100%;
+  width: 100%;
+}
+.knowledge-note-share-btn {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  font-size: 11px;
+  color: var(--app-secondary);
+  background: rgba(255, 255, 255, 0.05);
+  border-radius: 6px;
+  padding: 0 7px;
+  height: 22px;
+}
+.knowledge-note-share-btn:hover {
+  color: var(--app-accent);
+  background: rgba(99, 102, 241, 0.14);
+}
+.knowledge-note-card.is-shared-locked {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 100%;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px dashed var(--app-border);
+  background: rgba(16, 18, 24, 0.56);
+  cursor: not-allowed;
+  user-select: none;
+}
+.knowledge-note-card.is-shared-locked > .anticon:first-child {
+  color: #f59e0b;
+  font-size: 16px;
+  flex-shrink: 0;
+}
+.knowledge-shared-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+}

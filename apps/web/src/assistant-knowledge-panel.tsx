@@ -20,11 +20,13 @@ import {
   FileMarkdownOutlined,
   LeftOutlined,
   LinkOutlined,
+  LockOutlined,
   PlusOutlined,
   ReloadOutlined,
   RightOutlined,
   SearchOutlined,
   TagOutlined,
+  TeamOutlined,
   UnorderedListOutlined,
   UploadOutlined,
 } from "@ant-design/icons";
@@ -42,7 +44,9 @@ import {
   knowledgeTitleLimit,
   type KnowledgeDirectory,
   type KnowledgeNote,
+  type KnowledgeNoteSummary,
   type KnowledgeRevision,
+  type KnowledgeShareUser,
 } from "../../../packages/contracts/src/assistant-knowledge";
 import { useEmployeeDirectory } from "./assistant-employees";
 import { useAssistantHub } from "./assistant-hub-context";
@@ -59,6 +63,8 @@ import {
 import "./assistant-knowledge.css";
 
 const root = "/my-workspace/assistant/knowledge";
+const confidentialLockedNotice =
+  "该笔记为超级管理员保密授权，仅允许您的 AI 员工在执行任务时检索引用，详情不可查看";
 type Selection = { id: string; version?: number };
 export type KnowledgeTarget = {
   key: string;
@@ -71,6 +77,7 @@ type Draft = Pick<
   category?: string;
   tags?: string[];
   tagsLocked?: boolean;
+  sharedUserIds?: string[];
 };
 type EmployeeChoice = { id: string; name: string; archived: boolean };
 const formatTime = (date: string) =>
@@ -84,6 +91,7 @@ const blankDraft = (): Draft => ({
   category: "",
   tags: [],
   tagsLocked: false,
+  sharedUserIds: [],
 });
 
 const knowledgeViews = [
@@ -129,8 +137,27 @@ function useKnowledgeDirectory(
   });
 }
 
+function useKnowledgeShareUsers(userId: string, enabled: boolean) {
+  return useQuery({
+    queryKey: ["assistant-knowledge", userId, "share-users"],
+    enabled,
+    staleTime: 60_000,
+    queryFn: async ({ signal }) => {
+      const { data } = await api(
+        `${root}/share-users`,
+        "GET",
+        undefined,
+        undefined,
+        { signal },
+      );
+      return Array.isArray(data) ? (data as KnowledgeShareUser[]) : [];
+    },
+  });
+}
+
 export function WorkspaceKnowledgeCard() {
   const { allowed, workbench } = useAssistantHub();
+  const { message } = App.useApp();
   const user = useUser();
   const [view, setView] = useState<"graph" | "list">("graph");
   const enabled = allowed && !!workbench;
@@ -234,7 +261,16 @@ export function WorkspaceKnowledgeCard() {
             notes={directory.data.notes}
             links={directory.data.links}
             employees={activeStaff}
-            onSelectNote={(id) => workbench.openKnowledge({ id })}
+            onSelectNote={(id) => {
+              const targetNote = directory.data?.notes.find(
+                (item) => item.id === id,
+              );
+              if (targetNote?.sharedReadOnly) {
+                message.info(confidentialLockedNotice);
+                return;
+              }
+              workbench.openKnowledge({ id });
+            }}
           />
         )
       ) : isError ? (
@@ -252,10 +288,22 @@ export function WorkspaceKnowledgeCard() {
               <li key={note.id}>
                 <button
                   type="button"
-                  title={note.title}
-                  onClick={() => workbench.openKnowledge({ id: note.id })}
+                  title={
+                    note.sharedReadOnly ? confidentialLockedNotice : note.title
+                  }
+                  onClick={() => {
+                    if (note.sharedReadOnly) {
+                      message.info(confidentialLockedNotice);
+                      return;
+                    }
+                    workbench.openKnowledge({ id: note.id });
+                  }}
                 >
-                  <FileMarkdownOutlined aria-hidden />
+                  {note.sharedReadOnly ? (
+                    <LockOutlined aria-hidden />
+                  ) : (
+                    <FileMarkdownOutlined aria-hidden />
+                  )}
                   <span>{note.title}</span>
                 </button>
               </li>
@@ -274,12 +322,16 @@ export function WorkspaceKnowledgeCard() {
 function KnowledgeEditor({
   initial,
   employees,
+  isSuperAdmin = false,
+  shareUsers = [],
   inline = false,
   onCancel,
   onSaved,
 }: {
   initial: Draft;
   employees: EmployeeChoice[];
+  isSuperAdmin?: boolean;
+  shareUsers?: KnowledgeShareUser[];
   inline?: boolean;
   onCancel: () => void;
   onSaved: (note: KnowledgeNote) => void;
@@ -329,7 +381,7 @@ function KnowledgeEditor({
     setBusy(true);
     setFailure("");
     try {
-      const { id, version, title, content, tagsLocked } = draft;
+      const { id, version, title, content, tagsLocked, sharedUserIds } = draft;
       onSaved(
         (
           await api(root, "POST", {
@@ -345,6 +397,13 @@ function KnowledgeEditor({
                   tagsLocked: true,
                 }
               : { tagsLocked: false }),
+            ...(isSuperAdmin
+              ? {
+                  sharedUserIds: (sharedUserIds || []).filter((uid) =>
+                    shareUsers.some((u) => u.id === uid),
+                  ),
+                }
+              : {}),
           })
         ).data as KnowledgeNote,
       );
@@ -533,6 +592,31 @@ function KnowledgeEditor({
           .map((e) => ({ value: e.id, label: e.name }))}
         onChange={(ids) => setDraft({ ...draft, employeeIds: ids })}
       />
+      {isSuperAdmin && (
+        <>
+          <label htmlFor="knowledge-note-share-users">
+            跨账号保密授权（站内账号仅见列表，详情保密，其 AI 员工可用）
+          </label>
+          <Select
+            id="knowledge-note-share-users"
+            mode="multiple"
+            maxTagCount="responsive"
+            optionFilterProp="label"
+            placeholder="选择授权给站内哪些账号使用，留空则不对外分享"
+            value={(draft.sharedUserIds || []).filter((uid) =>
+              shareUsers.some((u) => u.id === uid),
+            )}
+            disabled={busy}
+            options={shareUsers.map((u) => ({
+              value: u.id,
+              label: u.username
+                ? `${u.displayName} (${u.username})`
+                : u.displayName,
+            }))}
+            onChange={(ids) => setDraft({ ...draft, sharedUserIds: ids })}
+          />
+        </>
+      )}
     </div>
   );
 
@@ -632,6 +716,12 @@ export function AssistantKnowledgePanel({
   const [draft, setDraft] = useState<Draft>();
   const [deleting, setDeleting] = useState(false);
   const [readingFile, setReadingFile] = useState(false);
+  const [shareTarget, setShareTarget] = useState<KnowledgeNoteSummary | null>(
+    null,
+  );
+  const [shareDraftIds, setShareDraftIds] = useState<string[]>([]);
+  const [shareSaving, setShareSaving] = useState(false);
+  const isSuperAdmin = Boolean(user.roleCodes?.includes("SUPER_ADMIN"));
   const fileInput = useRef<HTMLInputElement>(null);
   const handledTargetKey = useRef<string | undefined>(target?.key);
   useEffect(() => {
@@ -678,6 +768,44 @@ export function AssistantKnowledgePanel({
   const scope = ["assistant-knowledge", user.id];
   const query = view === "list" && !selection ? term : "";
   const directory = useKnowledgeDirectory(user.id, query, !selection);
+  const shareUsersQuery = useKnowledgeShareUsers(user.id, isSuperAdmin);
+  const shareUsers = shareUsersQuery.data || [];
+  const openShareModal = (targetNote: KnowledgeNoteSummary) => {
+    setShareTarget(targetNote);
+    setShareDraftIds(targetNote.sharedUserIds || []);
+  };
+  const saveUserGrants = async () => {
+    if (!shareTarget) return;
+    setShareSaving(true);
+    try {
+      const { data } = await api(
+        `${root}/${encodeURIComponent(shareTarget.id)}/user-grants`,
+        "POST",
+        { userIds: shareDraftIds },
+      );
+      const updatedIds = Array.isArray(
+        (data as { sharedUserIds?: unknown })?.sharedUserIds,
+      )
+        ? ((data as { sharedUserIds: string[] }).sharedUserIds || [])
+        : shareDraftIds;
+      client.setQueryData(
+        [...scope, "note", shareTarget.id],
+        (prev: KnowledgeNote | undefined) =>
+          prev ? { ...prev, sharedUserIds: updatedIds } : prev,
+      );
+      void client.invalidateQueries({ queryKey: [...scope, "directory"] });
+      setShareTarget(null);
+      message.success(
+        updatedIds.length
+          ? `已保密授权给 ${updatedIds.length} 个站内账号使用`
+          : "已撤回该笔记的跨账号授权",
+      );
+    } catch (error) {
+      message.error((error as Error).message);
+    } finally {
+      setShareSaving(false);
+    }
+  };
   const creativeHub = useWorkspaceCreativeAssets(
     Boolean(embeddedInEmployees && !selection),
   );
@@ -899,6 +1027,11 @@ export function AssistantKnowledgePanel({
         return;
       }
     }
+    const targetNote = allNotes.find((item) => item.id === nodeId);
+    if (targetNote?.sharedReadOnly) {
+      message.info(confidentialLockedNotice);
+      return;
+    }
     select({ id: nodeId });
   };
   const importMarkdown = async (file?: File) => {
@@ -971,6 +1104,8 @@ export function AssistantKnowledgePanel({
           <KnowledgeEditor
             initial={draft}
             employees={staff}
+            isSuperAdmin={isSuperAdmin}
+            shareUsers={shareUsers}
             inline
             onCancel={() => setDraft(undefined)}
             onSaved={saved}
@@ -991,6 +1126,16 @@ export function AssistantKnowledgePanel({
             <div className="knowledge-actions">
               {note.data && !historical && displayed && (
                 <>
+                  {isSuperAdmin && !note.data.sharedReadOnly && (
+                    <Button
+                      size="small"
+                      aria-label="跨账号授权"
+                      icon={<TeamOutlined />}
+                      onClick={() => openShareModal(note.data!)}
+                    >
+                      授权账号
+                    </Button>
+                  )}
                   <Button
                     size="small"
                     aria-label="编辑笔记"
@@ -1125,6 +1270,21 @@ export function AssistantKnowledgePanel({
                           staff.find((e) => e.id === id)?.name || "已授权员工",
                       )
                       .join("、") || "仅自己"}
+                    {isSuperAdmin &&
+                      (note.data.sharedUserIds?.length || 0) > 0 && (
+                        <>
+                          {" "}
+                          · 已保密授权账号：
+                          {(note.data.sharedUserIds || [])
+                            .map((uid) => {
+                              const found = shareUsers.find(
+                                (u) => u.id === uid,
+                              );
+                              return found?.displayName || found?.username || uid;
+                            })
+                            .join("、")}
+                        </>
+                      )}
                   </div>
                 )}
                 <SkillMarkdownView source={displayed.content} />
@@ -1384,41 +1544,114 @@ export function AssistantKnowledgePanel({
                     const visibleTags = (n.tags || [])
                       .filter((t) => t !== noteCategory)
                       .slice(0, 2);
+                    const sharedCount = n.sharedUserIds?.length || 0;
+                    if (n.sharedReadOnly) {
+                      return (
+                        <li key={n.id}>
+                          <div
+                            className="knowledge-note-card is-shared-locked"
+                            aria-label={`${n.title}（保密授权，不可查看详情）`}
+                            title={confidentialLockedNotice}
+                            onClick={() => message.info(confidentialLockedNotice)}
+                          >
+                            <LockOutlined />
+                            <span className="knowledge-note-copy">
+                              <strong className="knowledge-note-title">
+                                {n.title}
+                              </strong>
+                              <span className="knowledge-note-tags">
+                                <span
+                                  className="knowledge-category-badge is-compact"
+                                  data-tone={getKnowledgeCategoryTone(
+                                    noteCategory,
+                                  )}
+                                >
+                                  <span
+                                    className="knowledge-tone-dot"
+                                    aria-hidden
+                                  />
+                                  {noteCategory}
+                                </span>
+                                <span className="knowledge-shared-badge">
+                                  保密授权
+                                </span>
+                                {visibleTags.slice(0, 1).map((tag) => (
+                                  <span key={tag} className="knowledge-note-tag">
+                                    #{tag}
+                                  </span>
+                                ))}
+                              </span>
+                              <small className="knowledge-note-meta">
+                                第 {n.version} 版 ·{" "}
+                                {n.ownerName || "超级管理员"}授权 · 仅 AI
+                                员工可引用 · 详情保密
+                              </small>
+                            </span>
+                          </div>
+                        </li>
+                      );
+                    }
                     return (
                       <li key={n.id}>
-                        <button
-                          type="button"
-                          title={`[${noteCategory}] ${n.title}`}
-                          onClick={() => select({ id: n.id })}
-                        >
-                          <FileMarkdownOutlined />
-                          <span className="knowledge-note-copy">
-                            <strong className="knowledge-note-title">
-                              {n.title}
-                            </strong>
-                            <span className="knowledge-note-tags">
-                              <span
-                                className="knowledge-category-badge is-compact"
-                                data-tone={getKnowledgeCategoryTone(noteCategory)}
-                              >
-                                <span className="knowledge-tone-dot" aria-hidden />
-                                {noteCategory}
-                              </span>
-                              {visibleTags.map((tag) => (
-                                <span key={tag} className="knowledge-note-tag">
-                                  #{tag}
+                        <div className="knowledge-note-tile">
+                          <button
+                            type="button"
+                            title={`[${noteCategory}] ${n.title}`}
+                            onClick={() => select({ id: n.id })}
+                          >
+                            <FileMarkdownOutlined />
+                            <span className="knowledge-note-copy">
+                              <strong className="knowledge-note-title">
+                                {n.title}
+                              </strong>
+                              <span className="knowledge-note-tags">
+                                <span
+                                  className="knowledge-category-badge is-compact"
+                                  data-tone={getKnowledgeCategoryTone(
+                                    noteCategory,
+                                  )}
+                                >
+                                  <span
+                                    className="knowledge-tone-dot"
+                                    aria-hidden
+                                  />
+                                  {noteCategory}
                                 </span>
-                              ))}
+                                {visibleTags.map((tag) => (
+                                  <span key={tag} className="knowledge-note-tag">
+                                    #{tag}
+                                  </span>
+                                ))}
+                              </span>
+                              <small className="knowledge-note-meta">
+                                第 {n.version} 版 ·{" "}
+                                {n.employeeIds.length
+                                  ? `${n.employeeIds.length} 位员工可读`
+                                  : "仅自己"}
+                                {isSuperAdmin && sharedCount > 0
+                                  ? ` · 已授 ${sharedCount} 账号`
+                                  : ""}
+                              </small>
                             </span>
-                            <small className="knowledge-note-meta">
-                              第 {n.version} 版 ·{" "}
-                              {n.employeeIds.length
-                                ? `${n.employeeIds.length} 位员工可读`
-                                : "仅自己"}
-                            </small>
-                          </span>
-                          <RightOutlined />
-                        </button>
+                            <RightOutlined />
+                          </button>
+                          {isSuperAdmin && (
+                            <Button
+                              size="small"
+                              type="text"
+                              className="knowledge-note-share-btn"
+                              icon={<TeamOutlined />}
+                              aria-label={`将「${n.title}」保密授权给站内账号`}
+                              title="跨账号保密授权（仅见列表，AI 员工可用）"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                openShareModal(n);
+                              }}
+                            >
+                              {sharedCount > 0 ? sharedCount : "授权"}
+                            </Button>
+                          )}
+                        </div>
                       </li>
                     );
                   })}
@@ -1453,9 +1686,49 @@ export function AssistantKnowledgePanel({
         <KnowledgeEditor
           initial={draft}
           employees={staff}
+          isSuperAdmin={isSuperAdmin}
+          shareUsers={shareUsers}
           onCancel={() => setDraft(undefined)}
           onSaved={saved}
         />
+      )}
+      {isSuperAdmin && shareTarget && (
+        <Modal
+          open
+          title={`跨账号保密授权 · ${shareTarget.title}`}
+          width={540}
+          okText="保存授权"
+          cancelText="取消"
+          confirmLoading={shareSaving}
+          onCancel={() => {
+            if (!shareSaving) setShareTarget(null);
+          }}
+          onOk={() => void saveUserGrants()}
+        >
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <Alert
+              type="info"
+              showIcon
+              title="被授权账号仅在知识库列表中看到此笔记标题与分类，无法点击打开或阅读正文；但该账号下的在职 AI 员工在执行任务时会自动检索并遵循此规范。"
+            />
+            <Select
+              mode="multiple"
+              allowClear
+              maxTagCount="responsive"
+              optionFilterProp="label"
+              loading={shareUsersQuery.isLoading}
+              placeholder="选择要授权的站内账号（留空保存即撤回所有跨账号授权）"
+              value={shareDraftIds}
+              options={shareUsers.map((u) => ({
+                value: u.id,
+                label: u.username
+                  ? `${u.displayName} (${u.username})`
+                  : u.displayName,
+              }))}
+              onChange={(ids) => setShareDraftIds(ids)}
+            />
+          </div>
+        </Modal>
       )}
     </section>
   );

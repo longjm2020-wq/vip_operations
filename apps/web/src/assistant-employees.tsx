@@ -32,6 +32,7 @@ import {
   FileMarkdownOutlined,
   LoadingOutlined,
   LeftOutlined,
+  LockOutlined,
   PlusOutlined,
   RightOutlined,
   RocketOutlined,
@@ -2729,22 +2730,37 @@ export function AssistantEmployeesPanel({
                             const tagText = note.tags?.length
                               ? ` · ${note.tags.map((t) => `#${t}`).join(" ")}`
                               : "";
+                            const isLocked = Boolean(note.sharedReadOnly);
                             return (
                               <button
                                 key={note.id}
                                 type="button"
-                                className={`workspace-sublist-row workspace-sublist-row--indented${activeKnowledgeItem === note.id ? " is-active" : ""}`}
-                                title={`[${group.category}] ${note.title}${tagText}`}
+                                className={`workspace-sublist-row workspace-sublist-row--indented${activeKnowledgeItem === note.id ? " is-active" : ""}${isLocked ? " is-locked" : ""}`}
+                                title={
+                                  isLocked
+                                    ? `[${group.category}] ${note.title}（超级管理员保密授权 · 仅 AI 员工可用，详情不可查看）`
+                                    : `[${group.category}] ${note.title}${tagText}`
+                                }
                                 onClick={() => {
+                                  if (isLocked) {
+                                    message.info(
+                                      "该笔记为超级管理员保密授权，仅允许您的 AI 员工在执行任务时检索引用，详情不可查看",
+                                    );
+                                    return;
+                                  }
                                   setActiveKnowledgeItem(note.id);
                                   hub.workbench?.openKnowledge({ id: note.id });
                                 }}
                               >
                                 <span
                                   className="workspace-sublist-icon"
-                                  data-tone="violet"
+                                  data-tone={isLocked ? "amber" : "violet"}
                                 >
-                                  <FileMarkdownOutlined />
+                                  {isLocked ? (
+                                    <LockOutlined />
+                                  ) : (
+                                    <FileMarkdownOutlined />
+                                  )}
                                 </span>
                                 <span className="workspace-sublist-row-text">
                                   {note.title}

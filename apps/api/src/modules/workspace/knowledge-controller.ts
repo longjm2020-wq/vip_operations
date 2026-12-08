@@ -13,9 +13,11 @@ import {
   deleteKnowledge,
   knowledgeOverview,
   listKnowledge,
+  listKnowledgeShareUsers,
   readKnowledgeNote,
   readKnowledgeRevision,
   saveKnowledge,
+  updateKnowledgeUserGrants,
 } from "./assistant-knowledge.js";
 
 @Controller("api/v1/my-workspace/assistant/knowledge")
@@ -30,6 +32,12 @@ export class AssistantKnowledgeController {
   @Header("Cache-Control", "private, no-store")
   overview(@Req() req: AuthRequest) {
     return knowledgeOverview(context(req));
+  }
+
+  @Get("share-users")
+  @Header("Cache-Control", "private, no-store")
+  shareUsers(@Req() req: AuthRequest) {
+    return listKnowledgeShareUsers(context(req));
   }
 
   @Get(":id")
@@ -51,6 +59,15 @@ export class AssistantKnowledgeController {
   @Post()
   save(@Req() req: AuthRequest, @Body() input: unknown) {
     return saveKnowledge(context(req), input);
+  }
+
+  @Post(":id/user-grants")
+  updateUserGrants(
+    @Req() req: AuthRequest,
+    @Param("id") id: string,
+    @Body() input: unknown,
+  ) {
+    return updateKnowledgeUserGrants(context(req), id, input);
   }
 
   @Post(":id/delete")

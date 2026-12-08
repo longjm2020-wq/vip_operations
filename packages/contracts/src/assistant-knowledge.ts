@@ -36,8 +36,26 @@ export const knowledgeSaveSchema = z
       .max(knowledgeMaxTags)
       .optional(),
     tagsLocked: z.boolean().optional(),
+    sharedUserIds: z
+      .array(z.coerce.string().regex(/^\d+$/, "账号 ID 格式无效"))
+      .max(200)
+      .optional(),
   })
   .strict();
+
+export const knowledgeUserGrantsUpdateSchema = z
+  .object({
+    userIds: z
+      .array(z.coerce.string().regex(/^\d+$/, "账号 ID 格式无效"))
+      .max(200),
+  })
+  .strict();
+
+export type KnowledgeShareUser = {
+  id: string;
+  username: string;
+  displayName: string;
+};
 
 export type KnowledgeNoteSummary = {
   id: string;
@@ -48,18 +66,33 @@ export type KnowledgeNoteSummary = {
   category: string;
   tags: string[];
   tagsLocked: boolean;
+  sharedUserIds?: string[];
+  sharedReadOnly?: boolean;
+  ownerName?: string;
 };
 export type KnowledgeNote = KnowledgeNoteSummary & { content: string };
 export const knowledgeOverviewSchema = z.object({
   total: z.number().int().nonnegative(),
   recent: z
-    .array(z.object({ id: z.string().uuid(), title: z.string() }))
+    .array(
+      z.object({
+        id: z.string().uuid(),
+        title: z.string(),
+        sharedReadOnly: z.boolean().optional(),
+      }),
+    )
     .max(3),
 });
 export type KnowledgeOverview = z.infer<typeof knowledgeOverviewSchema>;
 export type KnowledgeRevision = Omit<
   KnowledgeNote,
-  "employeeIds" | "category" | "tags" | "tagsLocked"
+  | "employeeIds"
+  | "category"
+  | "tags"
+  | "tagsLocked"
+  | "sharedUserIds"
+  | "sharedReadOnly"
+  | "ownerName"
 >;
 export type KnowledgeDirectory = {
   notes: KnowledgeNoteSummary[];
@@ -71,4 +104,5 @@ export type KnowledgeHit = {
   version: number;
   heading: string;
   excerpt: string;
+  confidential?: boolean;
 };

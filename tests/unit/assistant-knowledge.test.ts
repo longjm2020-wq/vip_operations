@@ -40,12 +40,14 @@ vi.mock("../../packages/database/src/index.js", () => {
 import {
   knowledgeOverview,
   listKnowledge,
+  listKnowledgeShareUsers,
   readKnowledgeNote,
   readKnowledgeRevision,
   saveKnowledge,
   deleteKnowledge,
   employeeKnowledgeStillCurrent,
   searchEmployeeKnowledge,
+  updateKnowledgeUserGrants,
 } from "../../apps/api/src/modules/workspace/assistant-knowledge.js";
 import {
   classifyKnowledgeNote,
@@ -53,16 +55,18 @@ import {
 } from "../../packages/contracts/src/assistant-knowledge.js";
 import { indexKnowledgeMarkdown } from "../../apps/api/src/modules/workspace/knowledge-markdown.js";
 
-const owner = (id: string): Context => ({
+const owner = (id: string, roleCodes?: string[]): Context => ({
   actor: {
     id,
-    username: "testing",
-    displayName: "Test",
+    username: "testing-" + id,
+    displayName: id === "1" ? "超级管理员" : "站内测试账号",
     permissions: ["product.read", "product.update"],
+    ...(roleCodes ? { roleCodes } : {}),
   },
   requestId: randomUUID(),
 });
 const first = owner("1"),
+  superFirst = owner("1", ["SUPER_ADMIN"]),
   other = owner("2");
 const employee = randomUUID(),
   anotherEmployee = randomUUID(),
@@ -77,10 +81,17 @@ const note = (title: string, content: string, employeeIds: string[] = []) => ({
 
 beforeAll(async () => {
   fixture.db = new PGlite();
-  await fixture.db.exec(`CREATE TABLE public.users(id bigint PRIMARY KEY);
+  await fixture.db.exec(`CREATE TABLE public.users(
+      id bigint PRIMARY KEY,
+      username text NOT NULL,
+      display_name text NOT NULL DEFAULT '',
+      status text NOT NULL DEFAULT 'ACTIVE'
+    );
     CREATE TABLE public.personal_assistant_employees(
       id uuid PRIMARY KEY,user_id bigint REFERENCES public.users(id),archived boolean DEFAULT false,UNIQUE (id,user_id));
-    INSERT INTO public.users(id) VALUES (1),(2)`);
+    INSERT INTO public.users(id, username, display_name, status) VALUES
+      (1, 'superadmin', '超级管理员', 'ACTIVE'),
+      (2, 'partner', '站内测试账号', 'ACTIVE')`);
   await fixture.db.exec(
     await readFile(
       "packages/database/migrations/110_assistant_knowledge.sql",
@@ -96,6 +107,12 @@ beforeAll(async () => {
   await fixture.db.exec(
     await readFile(
       "packages/database/migrations/141_assistant_knowledge_tags.sql",
+      "utf8",
+    ),
+  );
+  await fixture.db.exec(
+    await readFile(
+      "packages/database/migrations/146_assistant_knowledge_user_grants.sql",
       "utf8",
     ),
   );
@@ -424,4 +441,113 @@ it("auto-classifies new notes, backfills legacy notes, supports tag search and o
   expect(unlocked.category).toBe("剧本与内容");
   expect(unlocked.tags).toContain("扫榜拆书");
   expect(unlocked.tagsLocked).toBe(false);
+});
+
+it("超级管理员跨账号保密授权：被授权账号仅见列表元数据，详情不可查，但其 AI 员工可检索引用且可实时撤回", async () => {
+  // 1. 非超管不可查询授权账号或向其他账号授权
+  await expect(listKnowledgeShareUsers(other)).rejects.toMatchObject({
+    status: 403,
+  });
+  await expect(
+    saveKnowledge(other, {
+      ...note("普通账号越权测试", "# 正文\n普通正文", []),
+      sharedUserIds: ["1"],
+    }),
+  ).rejects.toMatchObject({ status: 403 });
+
+  // 2. 超管可见站内活跃账号列表并创建跨账号保密授权笔记
+  const shareUsers = await listKnowledgeShareUsers(superFirst);
+  expect(shareUsers.map((u) => u.id)).toEqual(["2"]);
+
+  const secretBody = "核心商业配方：暗色羊绒大衣采用低温 0.12 阶调保护。";
+  const created = await saveKnowledge(superFirst, {
+    ...note(
+      "超级保密服装精修规范",
+      `# 商业保密规范\n${secretBody}`,
+      [],
+    ),
+    sharedUserIds: ["2"],
+  });
+  expect(created.sharedUserIds).toEqual(["2"]);
+
+  // 3. 被授权账号可在概览和列表中看到元数据（sharedReadOnly: true），但不能通过正文关键词侧信道搜索
+  const ov = await knowledgeOverview(other);
+  expect(ov.total).toBe(1);
+  expect(ov.recent[0]).toMatchObject({
+    id: created.id,
+    title: "超级保密服装精修规范",
+    sharedReadOnly: true,
+  });
+
+  const dirAll = await listKnowledge(other);
+  expect(dirAll.notes).toHaveLength(1);
+  expect(dirAll.notes[0]).toMatchObject({
+    id: created.id,
+    title: "超级保密服装精修规范",
+    sharedReadOnly: true,
+    ownerName: "超级管理员",
+    employeeIds: [],
+  });
+  const byTitle = await listKnowledge(other, "服装精修");
+  expect(byTitle.notes.map((n) => n.id)).toEqual([created.id]);
+  const bySecretContent = await listKnowledge(other, "低温 0.12 阶调保护");
+  expect(bySecretContent.notes).toEqual([]);
+
+  // 4. 被授权账号读取详情与历史版本均被 403 CONFIDENTIAL_SHARED_NOTE 拦截
+  await expect(readKnowledgeNote(other, created.id)).rejects.toMatchObject({
+    status: 403,
+    response: { error: { code: "CONFIDENTIAL_SHARED_NOTE" } },
+  });
+  await expect(
+    readKnowledgeRevision(other, created.id, "1"),
+  ).rejects.toMatchObject({
+    status: 403,
+    response: { error: { code: "CONFIDENTIAL_SHARED_NOTE" } },
+  });
+
+  // 5. 被授权账号的在职 AI 员工可内部检索与兜底引用（带 confidential: true）
+  const hits = await searchEmployeeKnowledge("2", foreignEmployee, "低温 0.12 阶调");
+  expect(hits).toEqual([
+    {
+      noteId: created.id,
+      title: "超级保密服装精修规范",
+      version: 1,
+      heading: "商业保密规范",
+      excerpt: secretBody,
+      confidential: true,
+    },
+  ]);
+  const fallbackHits = await searchEmployeeKnowledge("2", foreignEmployee, "帮我修一下图", {
+    fallbackGranted: true,
+  });
+  expect(fallbackHits[0]?.confidential).toBe(true);
+  expect(
+    await employeeKnowledgeStillCurrent("2", foreignEmployee, hits),
+  ).toBe(true);
+
+  // 6. 被授权账号下已归档员工不能检索
+  await fixture.db!.query(
+    "UPDATE public.personal_assistant_employees SET archived=true WHERE id=$1",
+    [foreignEmployee],
+  );
+  expect(
+    await searchEmployeeKnowledge("2", foreignEmployee, "低温 0.12 阶调"),
+  ).toEqual([]);
+  await fixture.db!.query(
+    "UPDATE public.personal_assistant_employees SET archived=false WHERE id=$1",
+    [foreignEmployee],
+  );
+
+  // 7. 超级管理员撤回授权后：列表消失、读详情变回 404、已检索版本立即失效
+  const revoked = await updateKnowledgeUserGrants(superFirst, created.id, {
+    userIds: [],
+  });
+  expect(revoked.sharedUserIds).toEqual([]);
+  expect((await listKnowledge(other)).notes).toEqual([]);
+  await expect(readKnowledgeNote(other, created.id)).rejects.toMatchObject({
+    status: 404,
+  });
+  expect(
+    await employeeKnowledgeStillCurrent("2", foreignEmployee, hits),
+  ).toBe(false);
 });
