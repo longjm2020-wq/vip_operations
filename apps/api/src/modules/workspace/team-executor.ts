@@ -266,6 +266,20 @@ const localVideoAllowedKeys = new Set([
   "title",
   "inputDir",
   "outputSubdir",
+  "editMode",
+  "outputCount",
+  "targetDurationSec",
+  "shotsPerVideo",
+  "transitionStyle",
+  "transitionSec",
+  "motionStyle",
+  "colorPreset",
+  "bgmStyle",
+  "bgmPath",
+  "bgmVolume",
+  "keepOriginalAudio",
+  "titleText",
+  "hdrTonemap",
   "aspectRatio",
   "fitMode",
   "clips",
@@ -287,6 +301,29 @@ const validRetouchEngines = new Set(["local", "ai_cloud", "hybrid"]);
 const validRetouchChannelPresets = new Set(["default", "taobao", "xiaohongshu", "vipshop", "douyin"]);
 const validVideoAspects = new Set(["original", "9:16", "16:9", "1:1", "3:4"]);
 const validVideoFitModes = new Set(["crop", "pad_blur", "pad_black"]);
+const validVideoEditModes = new Set(["montage", "single"]);
+const validVideoTransitions = new Set([
+  "fashion_mix",
+  "fadewhite",
+  "dissolve",
+  "smoothleft",
+  "zoomin",
+  "none",
+]);
+const validVideoMotions = new Set(["dynamic_zoom", "subtle_zoom", "none"]);
+const validVideoColors = new Set([
+  "fashion_editorial",
+  "clean_bright",
+  "warm_film",
+  "neutral",
+]);
+const validVideoBgms = new Set([
+  "fashion_house",
+  "runway_chic",
+  "luxury_minimal",
+  "upbeat_pop",
+  "none",
+]);
 const validSilentDataOps = new Set([
   "folder_inventory",
   "table_clean_merge",
@@ -463,6 +500,36 @@ export function normalizeLocalScriptToolArgs(
     }
   } else if (scriptKind === "video_edit_batch") {
     if (
+      out.editMode !== undefined &&
+      !validVideoEditModes.has(String(out.editMode))
+    ) {
+      out.editMode = "montage";
+    }
+    if (
+      out.transitionStyle !== undefined &&
+      !validVideoTransitions.has(String(out.transitionStyle))
+    ) {
+      out.transitionStyle = "fashion_mix";
+    }
+    if (
+      out.motionStyle !== undefined &&
+      !validVideoMotions.has(String(out.motionStyle))
+    ) {
+      out.motionStyle = "dynamic_zoom";
+    }
+    if (
+      out.colorPreset !== undefined &&
+      !validVideoColors.has(String(out.colorPreset))
+    ) {
+      out.colorPreset = "fashion_editorial";
+    }
+    if (
+      out.bgmStyle !== undefined &&
+      !validVideoBgms.has(String(out.bgmStyle))
+    ) {
+      out.bgmStyle = "fashion_house";
+    }
+    if (
       out.aspectRatio !== undefined &&
       !validVideoAspects.has(String(out.aspectRatio))
     ) {
@@ -474,7 +541,16 @@ export function normalizeLocalScriptToolArgs(
     ) {
       out.fitMode = "crop";
     }
-    for (const bKey of ["mergeClips", "mute"]) {
+    for (const sKey of ["bgmPath", "titleText"]) {
+      if (typeof out[sKey] === "string") {
+        const t = out[sKey].trim();
+        if (t) out[sKey] = t.slice(0, sKey === "titleText" ? 60 : 260);
+        else delete out[sKey];
+      } else if (out[sKey] !== undefined) {
+        delete out[sKey];
+      }
+    }
+    for (const bKey of ["mergeClips", "mute", "keepOriginalAudio", "hdrTonemap"]) {
       if (typeof out[bKey] === "string") {
         out[bKey] = out[bKey].toLowerCase() === "true";
       } else if (out[bKey] !== undefined && typeof out[bKey] !== "boolean") {
@@ -482,12 +558,17 @@ export function normalizeLocalScriptToolArgs(
       }
     }
     const ranges: Array<[string, number, number, boolean]> = [
+      ["outputCount", 1, 30, true],
+      ["targetDurationSec", 5, 120, false],
+      ["shotsPerVideo", 2, 12, true],
+      ["transitionSec", 0, 1, false],
+      ["bgmVolume", 0, 1.5, false],
       ["brightness", -0.4, 0.4, false],
       ["contrast", 0.7, 1.5, false],
       ["saturation", 0.6, 1.6, false],
       ["fadeSec", 0, 2, false],
       ["maxDurationSec", 3, 600, false],
-      ["maxPreviewCount", 1, 8, true],
+      ["maxPreviewCount", 1, 10, true],
     ];
     for (const [k, min, max, isInt] of ranges) {
       if (out[k] !== undefined) {
@@ -536,7 +617,7 @@ const localVideoPythonTool = {
   function: {
     name: "run_local_video_python",
     description:
-      "在用户已连接的小序 Windows 桌面端本机直接执行受控 Python + FFmpeg 批量视频剪辑脚本。成片保留在用户本机输出文件夹中，并自动抽帧拼接压缩预览图回传网页展示。",
+      "在用户已连接的小序 Windows 桌面端本机执行商业级 Python + FFmpeg 批量混剪与精剪脚本。默认启用 montage 多镜头混剪模式：从本机素材库智能避开废镜抽取高光片段，自动进行 HDR->Rec.709 色彩映射、防裁头主体构图、动态推镜运镜、杂志质感调色锐化、xfade 多风格转场拼接，并自动混入时尚电子节拍 BGM（或指定本地音乐），精确生成指定数量（outputCount）与时长（targetDurationSec）的高清竖屏成片并回传 2x2 关键帧预览。需要批量产出 N 条混剪成片时务必设置 editMode=\"montage\"、outputCount=N、targetDurationSec=15、bgmStyle=\"fashion_house\"。",
     parameters: {
       type: "object",
       properties: {
@@ -549,6 +630,51 @@ const localVideoPythonTool = {
           type: "string",
           description: "可选输出子目录名；传空字符串则自动创建 小序剪辑_时间戳 目录",
         },
+        editMode: {
+          type: "string",
+          enum: ["montage", "single"],
+          description:
+            "剪辑模式：montage（默认，从目录素材智能抽高光多镜头快切+转场+调色+配乐生成 outputCount 条商业混剪成片）；single（仅逐条精剪或按 clips 顺序合并）",
+        },
+        outputCount: {
+          type: "integer",
+          description: "montage 模式下期望产出的差异化成片数量（1 到 30，如用户要 10 条视频则填 10）",
+        },
+        targetDurationSec: {
+          type: "number",
+          description: "montage 模式下每条成片的目标精准时长秒数（5 到 120，如 15 秒短视频填 15）",
+        },
+        shotsPerVideo: {
+          type: "integer",
+          description: "montage 模式下每条成片包含的快切高光镜头数（2 到 12，15s 短视频推荐 5~6）",
+        },
+        transitionStyle: {
+          type: "string",
+          enum: ["fashion_mix", "fadewhite", "dissolve", "smoothleft", "zoomin", "none"],
+          description: "镜头转场风格（推荐 fashion_mix 在闪白/滑切/叠化/推进间自动轮换）",
+        },
+        transitionSec: { type: "number", description: "转场过渡时长秒数（0 到 1.0，默认 0.32）" },
+        motionStyle: {
+          type: "string",
+          enum: ["dynamic_zoom", "subtle_zoom", "none"],
+          description: "运镜动感模式（dynamic_zoom 推拉运镜增强呼吸感，subtle_zoom 轻柔微动，none 固定）",
+        },
+        colorPreset: {
+          type: "string",
+          enum: ["fashion_editorial", "clean_bright", "warm_film", "neutral"],
+          description: "商业调色滤镜（fashion_editorial 杂志高级感+锐化+轻暗角，clean_bright 清透高光）",
+        },
+        bgmStyle: {
+          type: "string",
+          enum: ["fashion_house", "runway_chic", "luxury_minimal", "upbeat_pop", "none"],
+          description:
+            "BGM 配乐风格（默认 fashion_house 时尚电子节拍，runway_chic 秀场高冷踩点，luxury_minimal 静奢质感，upbeat_pop 轻快种草）",
+        },
+        bgmPath: { type: "string", description: "可选本机 BGM 音乐文件或音乐目录绝对路径；留空则使用内置时尚节拍合成" },
+        bgmVolume: { type: "number", description: "BGM 音量系数（0.0 到 1.5，默认 0.85）" },
+        keepOriginalAudio: { type: "boolean", description: "混剪模式是否保留微弱环境原声（默认 false 专配 BGM）" },
+        titleText: { type: "string", description: "可选片头开场花字标题（不传则保持画面纯净）" },
+        hdrTonemap: { type: "boolean", description: "是否自动把 iPhone HLG/HDR 10-bit 映射为标准 Rec.709 色彩（默认 true）" },
         aspectRatio: {
           type: "string",
           enum: ["original", "9:16", "16:9", "1:1", "3:4"],
@@ -557,7 +683,7 @@ const localVideoPythonTool = {
         fitMode: {
           type: "string",
           enum: ["crop", "pad_blur", "pad_black"],
-          description: "画幅适配方式：crop 居中裁切、pad_blur 模糊背景、pad_black 黑边填充",
+          description: "画幅适配方式：crop 防裁头竖向裁切、pad_blur 模糊背景、pad_black 黑边填充",
         },
         clips: {
           type: "array",
@@ -572,11 +698,11 @@ const localVideoPythonTool = {
             required: ["fileName", "startSec", "endSec", "speed"],
             additionalProperties: false,
           },
-          description: "可选指定剪辑片段；传空数组 [] 则处理目录内全部视频",
+          description: "仅 single 模式或指定素材列表时填写；montage 模式留空 [] 由脚本自动从目录精选高光片段",
         },
         mergeClips: {
           type: "boolean",
-          description: "多段视频是否合并为一个成片",
+          description: "仅 single 模式下多段视频是否合并为一个成片",
         },
         brightness: { type: "number", description: "亮度微调 (-0.4 到 0.4，默认 0)" },
         contrast: { type: "number", description: "对比度增益 (0.7 到 1.5，默认 1.04)" },
@@ -586,9 +712,9 @@ const localVideoPythonTool = {
         maxDurationSec: { type: "number", description: "单个成片最大时长秒数 (3 到 600)" },
         maxPreviewCount: {
           type: "integer",
-          description: "最多回传网页展示的关键帧拼图预览数 (1 到 8，建议 4)",
+          description: "最多回传网页展示的关键帧拼图预览数 (1 到 10，建议 4~6)",
         },
-        note: { type: "string", description: "本次采用的剪辑节奏/画幅规范说明" },
+        note: { type: "string", description: "本次采用的剪辑节奏/画幅/音乐规范说明" },
       },
       required: ["title", "inputDir"],
       additionalProperties: false,

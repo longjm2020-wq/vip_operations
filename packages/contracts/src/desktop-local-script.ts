@@ -195,11 +195,46 @@ export const localVideoEditParamsSchema = z
     title: z.string().trim().min(1).max(120),
     inputDir: localWindowsDirSchema,
     outputSubdir: safeSubdirNameSchema.default(""),
+    editMode: z.enum(["montage", "single"]).default("montage"),
+    outputCount: z.number().int().min(1).max(30).default(1),
+    targetDurationSec: z.number().min(5).max(120).optional(),
+    shotsPerVideo: z.number().int().min(2).max(12).default(6),
+    transitionStyle: z
+      .enum([
+        "fashion_mix",
+        "fadewhite",
+        "dissolve",
+        "smoothleft",
+        "zoomin",
+        "none",
+      ])
+      .default("fashion_mix"),
+    transitionSec: z.number().min(0).max(1).default(0.32),
+    motionStyle: z
+      .enum(["dynamic_zoom", "subtle_zoom", "none"])
+      .default("dynamic_zoom"),
+    colorPreset: z
+      .enum(["fashion_editorial", "clean_bright", "warm_film", "neutral"])
+      .default("fashion_editorial"),
+    bgmStyle: z
+      .enum([
+        "fashion_house",
+        "runway_chic",
+        "luxury_minimal",
+        "upbeat_pop",
+        "none",
+      ])
+      .default("fashion_house"),
+    bgmPath: z.string().trim().max(260).optional(),
+    bgmVolume: z.number().min(0).max(1.5).default(0.85),
+    keepOriginalAudio: z.boolean().default(false),
+    titleText: z.string().trim().max(60).optional(),
+    hdrTonemap: z.boolean().default(true),
     aspectRatio: z
       .enum(["original", "9:16", "16:9", "1:1", "3:4"])
       .default("9:16"),
     fitMode: z.enum(["crop", "pad_blur", "pad_black"]).default("crop"),
-    clips: z.array(localVideoClipSpecSchema).max(20).default([]),
+    clips: z.array(localVideoClipSpecSchema).max(60).default([]),
     mergeClips: z.boolean().default(false),
     brightness: z.number().min(-0.4).max(0.4).default(0),
     contrast: z.number().min(0.7).max(1.5).default(1.04),
@@ -207,7 +242,7 @@ export const localVideoEditParamsSchema = z
     mute: z.boolean().default(false),
     fadeSec: z.number().min(0).max(2).default(0),
     maxDurationSec: z.number().min(3).max(600).default(60),
-    maxPreviewCount: z.number().int().min(1).max(8).default(4),
+    maxPreviewCount: z.number().int().min(1).max(10).default(4),
     note: z.string().trim().max(500).default(""),
   })
   .strict();

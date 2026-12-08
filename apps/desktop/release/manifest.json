@@ -1,7 +1,7 @@
 {
   "version": "1.9.0",
   "platform": "win-x64",
-  "sha256": "1e83fe979848e93f49d236cb0d07d1867976374a33016ba39ea727012f7a73fb",
+  "sha256": "8700df687cf797407a4a3066ecc78733954449235960df98200f478d7be330cd",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "f300c389391bf64119dd9fa70f29114b018c17e4b9504dd87dbd3439385ba26e",
     "apps/desktop/DesktopExplorer.cs": "36c1b7afd22364f0d810315ce8d6486991dc9759b808ef1bae6b2840dad8f156",
@@ -12,7 +12,7 @@
     "apps/desktop/LocalMediaIndex.cs": "58bd597654c0901db93eaf4889e368190bdb77a2caa03b52546e7e4c879f3322",
     "apps/desktop/LocalPythonRunner.cs": "dbf0783a213a48fcfa9d9dcb508aff296d1e82d9fa22de2e698fe047cef84eb7",
     "apps/desktop/scripts/retouch_batch.py": "26d48d63ea335feea36726279e9d417217e45067cc60e424cb8ca7ed6490554d",
-    "apps/desktop/scripts/video_edit_batch.py": "1325b706fcd61a2ed79a06dbc6c2f8213bf586848e038de315f4c6b3223aa328",
+    "apps/desktop/scripts/video_edit_batch.py": "6df6afb88106b238c55c5cc1f18e0e17e6f836d35ed1fe523e3ecc2f0f2ed20e",
     "apps/desktop/scripts/silent_data_batch.py": "b88c194bf6d2d5f5037dab4ee4bed64d4e023bea1331dc84639f2290770014fc",
     "apps/desktop/WeCom.cs": "fbf8f1f75a494dd258e3cce1096d168074ecc0b6770c5354829075ced69f1e87",
     "apps/desktop/DesktopShell.cs": "a6ca803eac2381fca5dfc7c29ea178e24187d8742c6e6244f96733fa6df0933f",
