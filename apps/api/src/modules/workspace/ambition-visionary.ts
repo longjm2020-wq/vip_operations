@@ -988,6 +988,12 @@ const payloadKeys = [
   "rfcSpec",
 ] as const;
 
+const validLocalScriptKinds = new Set([
+  "retouch_batch",
+  "video_edit_batch",
+  "silent_data_batch",
+]);
+
 const llmDivergeProposalItemSchema = z
   .preprocess(
     (raw) => {
@@ -1003,6 +1009,85 @@ const llmDivergeProposalItemSchema = z
           existingPayload[k] = obj[k];
         }
       }
+      // 将嵌套在 payload 或使用别名字段的员工标识提升到提案顶层
+      const rawEmpId =
+        obj.targetEmployeeId ??
+        obj.employeeId ??
+        obj.target_employee_id ??
+        existingPayload.targetEmployeeId ??
+        existingPayload.employeeId ??
+        existingPayload.target_employee_id;
+      if (typeof rawEmpId === "string" && rawEmpId.trim() && !obj.targetEmployeeId) {
+        obj.targetEmployeeId = rawEmpId.trim();
+      }
+      const rawEmpName =
+        obj.targetEmployeeName ??
+        obj.employeeName ??
+        existingPayload.targetEmployeeName ??
+        existingPayload.employeeName;
+      if (
+        typeof rawEmpName === "string" &&
+        rawEmpName.trim() &&
+        !obj.targetEmployeeName
+      ) {
+        obj.targetEmployeeName = rawEmpName.trim();
+      }
+
+      // 规范化 localSkill：自动补齐 triggerHint/name，或把平铺的 scriptKind 聚合成 localSkill 对象
+      const rawTitle =
+        typeof obj.title === "string" ? obj.title.trim() : "本机静默武器";
+      const rawHyp =
+        typeof obj.hypothesis === "string" ? obj.hypothesis.trim() : rawTitle;
+      if (
+        existingPayload.localSkill &&
+        typeof existingPayload.localSkill === "object" &&
+        !Array.isArray(existingPayload.localSkill)
+      ) {
+        const ls = { ...(existingPayload.localSkill as Record<string, unknown>) };
+        const skKind = typeof ls.scriptKind === "string" ? ls.scriptKind.trim() : "";
+        if (!validLocalScriptKinds.has(skKind)) {
+          delete existingPayload.localSkill;
+        } else {
+          if (typeof ls.name !== "string" || ls.name.trim().length < 2) {
+            ls.name = rawTitle.slice(0, 60) || "本机静默武器";
+          }
+          if (
+            typeof ls.triggerHint !== "string" ||
+            ls.triggerHint.trim().length < 2
+          ) {
+            ls.triggerHint = (rawHyp || rawTitle || "满足批量触发条件时执行").slice(
+              0,
+              160,
+            );
+          }
+          existingPayload.localSkill = ls;
+        }
+      } else if (obj.category === "local_skill_forge") {
+        const flatKind =
+          typeof existingPayload.scriptKind === "string"
+            ? existingPayload.scriptKind.trim()
+            : typeof obj.scriptKind === "string"
+              ? obj.scriptKind.trim()
+              : "";
+        if (validLocalScriptKinds.has(flatKind)) {
+          const flatName =
+            typeof existingPayload.name === "string" &&
+            existingPayload.name.trim().length >= 2
+              ? existingPayload.name.trim()
+              : rawTitle;
+          const flatHint =
+            typeof existingPayload.triggerHint === "string" &&
+            existingPayload.triggerHint.trim().length >= 2
+              ? existingPayload.triggerHint.trim()
+              : rawHyp || rawTitle;
+          existingPayload.localSkill = {
+            name: flatName.slice(0, 60),
+            scriptKind: flatKind,
+            triggerHint: flatHint.slice(0, 160),
+          };
+        }
+      }
+
       obj.payload = existingPayload;
       return obj;
     },
@@ -1162,7 +1247,12 @@ async function synthesizeProposalsWithLlm(
           ),
           "反模式元记忆（禁止重犯）：",
           ...state.metaGenome.metaLessons.slice(0, 6).map((m) => `- ${m}`),
-          "约束：1) 每条提案必须包含 category、title、hypothesis、rationale、riskLevel、estimatedMonthlySaveRmb 与 payload 对象；2) targetEmployeeId 必须是传入员工列表中真实存在的 id；3) 禁止生成与 existingPendingTitles 重复的标题；4) localSkill.scriptKind 只能是 retouch_batch / video_edit_batch / silent_data_batch；5) 仅输出严格 JSON 对象：{\"proposals\":[...]}，不要输出多余文字。",
+          "严格输出约定：",
+          "1) 每条提案顶层必须包含 category、title、hypothesis、rationale、riskLevel(low/medium/high)、estimatedMonthlySaveRmb、targetEmployeeId 与 payload 对象；",
+          "2) category 必须严格为 5 选 1：skill_mutation | local_skill_forge | workflow_leap | org_topology | system_rfc；",
+          "3) 指向具体员工时，targetEmployeeId 必须放在提案顶层且精确复制传入 employees[].id（UUID）；",
+          "4) 各 category 对应的 payload 字段约定：skill_mutation / workflow_leap 至少含 skillPatch / instructionsPatch / acceptancePatch / newLessonRule 之一；local_skill_forge 必须含 payload.localSkill: { name, scriptKind: \"retouch_batch\"|\"video_edit_batch\"|\"silent_data_batch\", triggerHint }；org_topology 必须含 payload.newEmployee: { name, kind, instructions, skill, acceptance }；system_rfc 必须含 payload.rfcSpec；",
+          "5) 禁止生成与 existingPendingTitles 重复的标题；仅输出严格 JSON 对象：{\"proposals\":[...]}，不要输出多余文字。",
         ].join("\n"),
       },
       {
@@ -1219,30 +1309,92 @@ async function synthesizeProposalsWithLlm(
 
   const validEmpMap = new Map(employees.map((e) => [e.id, e]));
   const empByName = new Map(employees.map((e) => [e.profile.name.trim(), e]));
-  const nowIso = new Date().toISOString();
+  const resolveEmployee = (
+    item: (typeof parsedItems)[number],
+  ): EmployeeTelemetry | undefined => {
+    const candidates = [item.targetEmployeeId, item.targetEmployeeName]
+      .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+      .map((v) => v.trim());
 
+    for (const raw of candidates) {
+      const byId = validEmpMap.get(raw);
+      if (byId) return byId;
+      const byName = empByName.get(raw);
+      if (byName) return byName;
+      // 去除 "（Gen-8）" 或 "(Gen-8)" 等代次后缀后再做精确与包含匹配
+      const stripped = raw
+        .replace(/[（(][^）)]*Gen[^）)]*[）)]/gi, "")
+        .trim();
+      if (stripped) {
+        const byStripped = empByName.get(stripped);
+        if (byStripped) return byStripped;
+        const fuzzy = employees.find(
+          (e) =>
+            raw.includes(e.profile.name) ||
+            e.profile.name.includes(stripped),
+        );
+        if (fuzzy) return fuzzy;
+      }
+    }
+
+    // 兜底从标题与假设文本中检索真实员工姓名
+    const haystack = `${item.title} ${item.hypothesis}`;
+    return employees.find((e) => haystack.includes(e.profile.name));
+  };
+
+  const nowIso = new Date().toISOString();
   const drafts: ProposalDraft[] = [];
+  const droppedReasons: string[] = [];
+
   for (const item of parsedItems.slice(0, 6)) {
-    if (existingTitles.has(item.title)) continue;
-    const matchedEmp = item.targetEmployeeId
-      ? validEmpMap.get(item.targetEmployeeId) || empByName.get(item.targetEmployeeId)
-      : undefined;
-    // 需要指向具体员工的提案，若 targetEmployeeId 无效则跳过，防止写库孤立引用
+    if (existingTitles.has(item.title)) {
+      droppedReasons.push(`dup_title:${item.title}`);
+      continue;
+    }
+    const matchedEmp = resolveEmployee(item);
+    let finalCategory: EvolutionProposalCategory = item.category;
+    let finalPayload = item.payload;
+
+    // 分类载荷不完整时做无损降级保留，避免整条真实提案被静默丢弃
+    if (finalCategory === "local_skill_forge" && !finalPayload.localSkill) {
+      if (
+        finalPayload.skillPatch ||
+        finalPayload.instructionsPatch ||
+        finalPayload.acceptancePatch ||
+        finalPayload.newLessonRule
+      ) {
+        finalCategory = "skill_mutation";
+      } else {
+        droppedReasons.push(`missing_localSkill:${item.title}`);
+        continue;
+      }
+    }
+    if (finalCategory === "org_topology" && !finalPayload.newEmployee) {
+      finalCategory = "system_rfc";
+      finalPayload = {
+        ...finalPayload,
+        rfcSpec:
+          finalPayload.rfcSpec || `${item.hypothesis}\n${item.rationale}`.slice(0, 3000),
+      };
+    }
+
+    // 需要指向具体员工的提案，若无法匹配任何员工则记录原因后跳过，防止孤立引用
     if (
       ["skill_mutation", "local_skill_forge", "workflow_leap"].includes(
-        item.category,
+        finalCategory,
       ) &&
       !matchedEmp
     ) {
+      droppedReasons.push(
+        `unmatched_emp:${finalCategory}:${item.targetEmployeeId || item.targetEmployeeName || "none"}`,
+      );
       continue;
     }
-    if (item.category === "org_topology" && !item.payload.newEmployee) continue;
-    if (item.category === "local_skill_forge" && !item.payload.localSkill) continue;
 
     drafts.push({
       id: randomUUID().slice(0, 12),
       generation: state.metaGenome.generation,
-      category: item.category,
+      category: finalCategory,
       title: item.title,
       hypothesis: item.hypothesis,
       rationale: item.rationale,
@@ -1252,11 +1404,18 @@ async function synthesizeProposalsWithLlm(
       estimatedMonthlySaveRmb: round2(item.estimatedMonthlySaveRmb),
       status: "PENDING",
       engineMode: "llm",
-      payload: item.payload,
+      payload: finalPayload,
       createdAt: nowIso,
     });
   }
-  if (!drafts.length) return null;
+  if (!drafts.length) {
+    console.warn("visionary_dream_drafts_empty", {
+      model: divergeOut.model,
+      parsedCount: parsedItems.length,
+      droppedReasons,
+    });
+    return null;
+  }
 
   // 独立双裁判 LLM 评审：质检裁判（红线/去重/可执行性） + Token 精算裁判（ROI 真实核验）
   const refereeOut = await runtime.call({
@@ -1309,7 +1468,7 @@ async function synthesizeProposalsWithLlm(
   const perProposalCost = round4(totalCostRmb / drafts.length);
   const perProposalTokens = Math.round(totalTokens / drafts.length);
 
-  const proposals: EvolutionProposal[] = drafts
+  const scored: EvolutionProposal[] = drafts
     .map((d, idx) => {
       const r = reviewByIdx.get(idx);
       if (!r) {
@@ -1346,8 +1505,18 @@ async function synthesizeProposalsWithLlm(
         compositeScore,
       };
     })
-    .filter((p) => p.compositeScore >= 65)
     .sort((a, b) => b.compositeScore - a.compositeScore);
+
+  let proposals = scored.filter((p) => p.compositeScore >= 65);
+  if (!proposals.length && scored.length > 0) {
+    proposals = scored.filter((p) => p.compositeScore >= 50).slice(0, 2);
+    console.warn("visionary_dream_low_score_fallback", {
+      model: refereeOut.model,
+      scoredCount: scored.length,
+      keptCount: proposals.length,
+      topScores: scored.slice(0, 3).map((p) => p.compositeScore),
+    });
+  }
 
   return {
     proposals,
@@ -1455,8 +1624,11 @@ export async function runAmbitionDreamCycle(
         cycleCostRmb = llmRes.totalCostRmb;
         cycleTokens = llmRes.totalTokens;
       }
-    } catch {
-      // 模型请求异常时安全降级，避免中断用户操作
+    } catch (err) {
+      // 模型请求异常时安全降级并记录告警日志，避免中断用户操作
+      console.warn("visionary_dream_llm_failed", {
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 

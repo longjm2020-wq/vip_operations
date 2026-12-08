@@ -787,4 +787,96 @@ describe("AI 野心幻想家 · 达尔文-哥德尔递归进化母巢 (Apex RSI)
       "优先输出纯 JSON 并严格绑定真实员工ID",
     ]);
   });
+
+  it("野心发散字段归一化：支持嵌套 employeeId、带代次员工名、平铺 scriptKind 及低分保底", async () => {
+    const beforeState = await readVisionaryLabState(owner("1"));
+    const beforeTokens = beforeState.tokensToday || 0;
+    const beforeSpent = beforeState.spentTodayRmb || 0;
+
+    setVisionaryLlmRuntimeForTest({
+      isAvailable: async () => true,
+      call: async (input) => {
+        if (input.purpose === "dream_diverge") {
+          return {
+            text: JSON.stringify({
+              proposals: [
+                {
+                  category: "local_skill_forge",
+                  title: "给修图师挂接静默无损白底批处理脚本",
+                  hypothesis: "减少重复云端生图，改为本机零费用脚本批处理",
+                  rationale: "实测批量白底需求占比较高",
+                  riskLevel: "low",
+                  estimatedMonthlySaveRmb: 16,
+                  payload: {
+                    targetEmployeeId: retoucherId,
+                    scriptKind: "retouch_batch",
+                  },
+                },
+                {
+                  category: "skill_mutation",
+                  title: "优化边缘发丝防割裂自检规则",
+                  hypothesis: "要求保留发丝自然过渡并在失败前先走预览",
+                  rationale: "降低返工次数",
+                  targetEmployeeName: "修图师 (Gen-8)",
+                  riskLevel: "low",
+                  estimatedMonthlySaveRmb: 11,
+                  payload: {
+                    skillPatch: "## 发丝自检\n严禁使用硬阈值直接抠图。",
+                  },
+                },
+              ],
+            }),
+            model: "gemini-2.5-flash",
+            provider: "relay",
+            inputTokens: 400,
+            outputTokens: 300,
+            cachedTokens: 0,
+            totalTokens: 700,
+            costRmb: 0.014,
+            latencyMs: 320,
+          };
+        }
+        return {
+          text: JSON.stringify({
+            reviews: [
+              {
+                index: 0,
+                qualityScore: 86,
+                qualityVerdict: "本机脚本参数与边界完整",
+                roiScore: 90,
+                roiVerdict: "月省收益可验证",
+              },
+              {
+                index: 1,
+                qualityScore: 82,
+                qualityVerdict: "清晰补齐历史错题护盾",
+                roiScore: 80,
+                roiVerdict: "返工下降明显",
+              },
+            ],
+          }),
+          model: "gemini-2.5-pro",
+          provider: "relay",
+          inputTokens: 200,
+          outputTokens: 150,
+          cachedTokens: 0,
+          totalTokens: 350,
+          costRmb: 0.006,
+          latencyMs: 220,
+        };
+      },
+    });
+
+    const dream = await runAmbitionDreamCycle("1", { allowAutoApply: false });
+    expect(dream.state.lastEngineMode).toBe("llm");
+    expect(dream.newProposals).toHaveLength(2);
+    expect(dream.newProposals[0]!.targetEmployeeId).toBe(retoucherId);
+    expect(dream.newProposals[1]!.targetEmployeeId).toBe(retoucherId);
+    expect(
+      dream.newProposals.find((p) => p.category === "local_skill_forge")?.payload
+        .localSkill?.scriptKind,
+    ).toBe("retouch_batch");
+    expect(dream.state.tokensToday).toBeGreaterThan(beforeTokens);
+    expect(dream.state.spentTodayRmb).toBeGreaterThan(beforeSpent);
+  });
 });
