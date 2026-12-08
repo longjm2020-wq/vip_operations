@@ -1147,14 +1147,15 @@ async function synthesizeProposalsWithLlm(
   const divergeOut = await runtime.call({
     purpose: "dream_diverge",
     preferCostEffective: true,
-    maxTokens: 3200,
+    maxTokens: 6500,
+    timeoutMs: 75_000,
     responseFormat: { type: "json_object" },
     reasoningEffort: "low",
     messages: [
       {
         role: "system",
         content: [
-          "你是「AI 野心幻想家（达尔文-哥德尔进化母巢）」，负责分析团队真实遥测数据并提出 3~5 条高杠杆进化提案。",
+          "你是「AI 野心幻想家（达尔文-哥德尔进化母巢）」，负责分析团队真实遥测数据并提出 2~3 条最高杠杆进化提案（每条字段高度精炼，每个字符串不超过 220 字，严禁长篇大论，确保输出完整闭合 JSON）。",
           "必须严格遵守以下哥德尔元策略指令：",
           ...(state.metaGenome.metaPromptDirectives || DEFAULT_META_DIRECTIVES).map(
             (d, i) => `${i + 1}. ${d}`,
@@ -1261,7 +1262,7 @@ async function synthesizeProposalsWithLlm(
   const refereeOut = await runtime.call({
     purpose: "dream_referee",
     preferCostEffective: true,
-    maxTokens: 2400,
+    maxTokens: 3000,
     responseFormat: { type: "json_object" },
     reasoningEffort: "low",
     messages: [
@@ -1936,7 +1937,7 @@ export async function runSelfPlayArena(
   const redTeamOut = await runtime.call({
     purpose: "arena_red_team",
     preferCostEffective: true,
-    maxTokens: 2800,
+    maxTokens: 4000,
     responseFormat: { type: "json_object" },
     reasoningEffort: "low",
     messages: [
@@ -1945,6 +1946,7 @@ export async function runSelfPlayArena(
         content: [
           "你是红蓝对抗竞技场的「红队出题官与基因突变器」。",
           "请根据目标员工的真实岗位指令、历史错题与最近返工样本，设计 1 道无需外部附件即可现场作答的商业实战考题，并生成 3 个差异化突变覆盖策略（speed/quality/balanced）及 1 个杂交重组策略（crossover）。",
+          "考题聚焦核心业务与参数决策，不要要求选手编写大段完整 Python 源码。",
           "当前哥德尔元策略指令：",
           ...(state.metaGenome.metaPromptDirectives || DEFAULT_META_DIRECTIVES).map(
             (d, i) => `${i + 1}. ${d}`,
@@ -2066,11 +2068,14 @@ export async function runSelfPlayArena(
         const out = await runtime.call({
           purpose: "arena_contestant",
           preferCostEffective: true,
-          maxTokens: 1000,
+          maxTokens: 2400,
           reasoningEffort: "low",
           messages: [
             { role: "system", content: sysPrompt },
-            { role: "user", content: redSpec.challengePrompt },
+            {
+              role: "user",
+              content: `${redSpec.challengePrompt}\n\n【交付长度要求】请用精炼的 600~900 字完整输出四段式交付方案与关键参数表，禁止粘贴冗长完整代码导致截断，确保全部 4 个段落完整闭环。`,
+            },
           ],
         });
         const hardAuditScore = computeArenaHardAuditScore(
@@ -2119,7 +2124,7 @@ export async function runSelfPlayArena(
   const judgeOut = await runtime.call({
     purpose: "arena_blind_judge",
     preferCostEffective: true,
-    maxTokens: 1800,
+    maxTokens: 2800,
     responseFormat: { type: "json_object" },
     reasoningEffort: "low",
     messages: [
