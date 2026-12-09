@@ -32,6 +32,7 @@ import {
 } from "./modules/workspace/runware-connection.js";
 import { evaluateFrontierChatModel } from "../../../packages/contracts/src/frontier-chat-models.js";
 import { matchRunwareAllowedModel } from "../../../packages/contracts/src/runware.js";
+import { isAiHubMixBaseUrl } from "../../../packages/contracts/src/smart-models.js";
 
 export type ChatProviderKind =
   | "openrouter"
@@ -57,6 +58,7 @@ export interface QuotaChatCandidate {
   coolingDown: boolean;
   verified: boolean;
   presetOnly?: boolean;
+  isAiHubMix?: boolean;
   internalModel: AgentInternalModel;
 }
 
@@ -236,9 +238,10 @@ export async function collectAllChatCandidates(options: {
         structured: internalModel.structured,
         tools: hasTools,
         parameters,
-        coolingDown: cooling,
-        verified,
-        internalModel,
+         coolingDown: cooling,
+         verified,
+         isAiHubMix: isAiHubMixBaseUrl(baseUrl),
+         internalModel,
       });
     }
   }
@@ -367,12 +370,15 @@ export async function collectAllChatCandidates(options: {
     return 2;
   };
 
-  // 未冷却渠道优先，正式验证/目录可用型号优先于未验证预置接入，能力匹配度高优先；开启性价比优先时规避高价旗舰抢占前排
+  // 未冷却渠道优先，正式验证/目录可用型号优先于未验证预置接入，已验证 AiHubMix 优先，能力匹配度高优先；开启性价比优先时规避高价旗舰抢占前排
   remaining.sort((a, b) => {
     if (a.coolingDown !== b.coolingDown) return a.coolingDown ? 1 : -1;
     const aPreset = Boolean(a.presetOnly);
     const bPreset = Boolean(b.presetOnly);
     if (aPreset !== bPreset) return aPreset ? 1 : -1;
+    const aHub = a.isAiHubMix && a.verified ? 1 : 0;
+    const bHub = b.isAiHubMix && b.verified ? 1 : 0;
+    if (aHub !== bHub) return bHub - aHub;
     const diff = capabilityScore(b) - capabilityScore(a);
     if (diff !== 0) return diff;
     if (options.preferCostEffective) {

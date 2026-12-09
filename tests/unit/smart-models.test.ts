@@ -50,11 +50,15 @@ vi.mock("../../packages/database/src/index.js", async (original) => {
 });
 
 import {
+  aihubmixAllowedModels,
   classifySmartModel,
   defaultSmartFilterPolicy,
   evaluateAgentAiPricingChannels,
   evaluateAndAllocateSmartModels,
+  inferOpenAiChatCapabilities,
+  isAiHubMixBaseUrl,
   smartPresetWeights,
+  supportsRelayReasoningEffort,
   type RawChannelCandidate,
   type SmartModelsSettingsState,
 } from "../../packages/contracts/src/smart-models.js";
@@ -62,11 +66,14 @@ import {
   applySmartAllocations,
   deleteRelayStation,
   normalizeRelayBaseUrl,
+  postRelayStationChat,
+  probeAllRelayStationModels,
   probeRelayStationModel,
   readSmartModelsOverview,
   relayModelCandidates,
   saveRelayStation,
   saveSmartModelPolicy,
+  setRelayStationAsPrimaryChat,
   syncAllModelCatalogs,
   syncRelayStation,
 } from "../../apps/api/src/modules/workspace/smart-models.js";
@@ -705,5 +712,200 @@ describe("relay stations and smart routing DB integration", () => {
     expect(
       summary.overview.models.some((m) => m.modelId === "new-flash-chat"),
     ).toBe(true);
+  });
+
+  it("curates the 12 specified frontier models for AiHubMix, normalizes console URLs, probes in batch, and filters reasoning_effort safely", async () => {
+    expect(
+      normalizeRelayBaseUrl("https://console.aihubmix.com/statistics"),
+    ).toBe("https://aihubmix.com/v1");
+    expect(normalizeRelayBaseUrl("https://console.aihubmix.com/topup")).toBe(
+      "https://aihubmix.com/v1",
+    );
+    expect(normalizeRelayBaseUrl("https://aihubmix.com")).toBe(
+      "https://aihubmix.com/v1",
+    );
+    expect(isAiHubMixBaseUrl("https://aihubmix.com/v1")).toBe(true);
+    expect(isAiHubMixBaseUrl("https://relay.example.com/v1")).toBe(false);
+
+    const expectedTwelve = [
+      "gpt-6.2-astra",
+      "gpt-6.2-sol",
+      "claude-fable-5-2",
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+      "gemini-4-neon",
+      "gemini-4-hydrogen",
+      "gemini-4-carbon",
+      "gemini-4-argon",
+      "gemini-3.8-flash",
+      "deepseek-v4.1-flash-1017",
+      "deepseek-v4-pro-0813",
+    ];
+    expect(aihubmixAllowedModels.map((m) => m.model)).toEqual(expectedTwelve);
+
+    for (const id of expectedTwelve) {
+      const caps = inferOpenAiChatCapabilities(id);
+      expect(caps.structured).toBe(true);
+      expect(caps.vision).toBe(!id.startsWith("deepseek"));
+      expect(supportsRelayReasoningEffort(id)).toBe(!id.startsWith("deepseek"));
+    }
+    expect(inferOpenAiChatCapabilities("gpt-3.5-turbo")).toEqual({
+      vision: false,
+      structured: false,
+    });
+    expect(supportsRelayReasoningEffort("gpt-4o")).toBe(false);
+
+    const postedBodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const target = String(url);
+        if (target === "https://aihubmix.com/v1/models") {
+          return json({
+            data: [
+              { id: "gpt-3.5-turbo", object: "model", owned_by: "openai" },
+              { id: "gpt-6.2-astra", object: "model", owned_by: "openai" },
+              { id: "gpt-6.2-sol", object: "model", owned_by: "openai" },
+              { id: "claude-fable-5-2", object: "model", owned_by: "anthropic" },
+              { id: "claude-opus-5-5", object: "model", owned_by: "anthropic" },
+              { id: "claude-sonnet-5-5", object: "model", owned_by: "anthropic" },
+              { id: "gemini-4-neon", object: "model", owned_by: "google" },
+              { id: "gemini-4-hydrogen", object: "model", owned_by: "google" },
+              { id: "gemini-4-carbon", object: "model", owned_by: "google" },
+              { id: "gemini-4-argon", object: "model", owned_by: "google" },
+              { id: "gemini-3.8-flash", object: "model", owned_by: "google" },
+              { id: "deepseek-v4.1-flash-1017", object: "model", owned_by: "deepseek" },
+              // 故意省略 deepseek-v4-pro-0813 验证未列出时仍按白名单精确补齐
+              { id: "unrelated-image-model", object: "model", owned_by: "other" },
+            ],
+          });
+        }
+        if (target === "https://aihubmix.com/v1/chat/completions") {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          postedBodies.push(body);
+          if (body.model === "deepseek-v4-pro-0813") {
+            return json({ error: { message: "model unavailable" } }, 502);
+          }
+          const msg = String(
+            (body.messages as Array<{ content?: string }> | undefined)?.[0]
+              ?.content || "",
+          );
+          const token = msg.split(":").at(-1)?.trim() || "ok";
+          return json({
+            id: "chat-" + randomUUID(),
+            model: body.model,
+            choices: [{ finish_reason: "stop", message: { content: token } }],
+            usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+          });
+        }
+        return json({}, 404);
+      }),
+    );
+
+    const saved = await saveRelayStation(admin(), {
+      baseUrl: "https://console.aihubmix.com/statistics",
+      protocol: "openai",
+      apiKey: "sk-aihubmix-test-token",
+      enabled: true,
+    });
+    expect(saved.name).toBe("AiHubMix");
+    expect(saved.baseUrl).toBe("https://aihubmix.com/v1");
+
+    const synced = await syncRelayStation(admin(), saved.id);
+    expect(synced.models.map((m) => m.model)).toEqual(expectedTwelve);
+    expect(synced.models.find((m) => m.model === "gpt-6.2-astra")).toMatchObject({
+      vision: true,
+      structured: true,
+      tools: true,
+    });
+    expect(
+      synced.models.find((m) => m.model === "deepseek-v4.1-flash-1017"),
+    ).toMatchObject({
+      vision: false,
+      structured: true,
+      tools: true,
+    });
+    expect(
+      synced.models.find((m) => m.model === "deepseek-v4-pro-0813"),
+    ).toMatchObject({
+      vision: false,
+      structured: true,
+      tools: true,
+    });
+
+    const batchProbe = await probeAllRelayStationModels(admin(), saved.id);
+    expect(batchProbe.total).toBe(12);
+    expect(batchProbe.succeeded).toBe(11);
+    expect(batchProbe.failed).toBe(1);
+    expect(
+      batchProbe.station.models.find((m) => m.model === "gpt-6.2-astra")
+        ?.verifiedAt,
+    ).toBeTruthy();
+    expect(
+      batchProbe.station.models.find((m) => m.model === "deepseek-v4-pro-0813")
+        ?.verifiedAt,
+    ).toBeNull();
+
+    const teamPicked = await resolveTeamModel({
+      orchestrator: true,
+      structured: true,
+      vision: true,
+    });
+    expect(teamPicked.provider).toBe("relay");
+    expect(teamPicked.stationId).toBe(saved.id);
+
+    const catalog = await agentModelCandidates();
+    expect(catalog.models[0]?.provider).toBe("relay");
+    expect(catalog.models[0]?.stationId).toBe(saved.id);
+    expect(catalog.defaultModel).toBe(`relay/${saved.id}/gemini-4-argon`);
+
+    const primaryRes = await setRelayStationAsPrimaryChat(admin(), saved.id);
+    expect(
+      primaryRes.applied.some(
+        (a) =>
+          a.feature === "assistant_chat" &&
+          a.model === `relay/${saved.id}/gemini-4-argon`,
+      ),
+    ).toBe(true);
+    expect(
+      primaryRes.applied.some(
+        (a) =>
+          a.feature === "assistant_employee" &&
+          a.model === `relay/${saved.id}/gemini-4-carbon`,
+      ),
+    ).toBe(true);
+    expect(
+      primaryRes.applied.some((a) => a.feature === "aigc_image" || a.feature === "aigc_video"),
+    ).toBe(false);
+    const mgmtAfter = await aiModelManagement(admin());
+    expect(
+      mgmtAfter.features.find((f) => f.id === "assistant_chat")?.selection,
+    ).toBe(`relay/${saved.id}/gemini-4-argon`);
+    expect(
+      mgmtAfter.features.find((f) => f.id === "compass_analysis")?.selection,
+    ).toBe(`relay/${saved.id}/gemini-4-carbon`);
+
+    await postRelayStationChat(
+      saved.id,
+      {
+        model: "deepseek-v4.1-flash-1017",
+        reasoning_effort: "low",
+        messages: [{ role: "user", content: "hi" }],
+      },
+      new AbortController().signal,
+    );
+    await postRelayStationChat(
+      saved.id,
+      {
+        model: "gpt-6.2-astra",
+        reasoning_effort: "medium",
+        messages: [{ role: "user", content: "hi" }],
+      },
+      new AbortController().signal,
+    );
+
+    const chatCalls = postedBodies.slice(-2);
+    expect(chatCalls[0]).not.toHaveProperty("reasoning_effort");
+    expect(chatCalls[1]).toHaveProperty("reasoning_effort", "medium");
   });
 });

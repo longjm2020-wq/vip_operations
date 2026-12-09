@@ -365,10 +365,18 @@ export async function agentModelCandidates() {
   ]);
   const runwareCandidates = runwareCatalogCandidates(runwareRow);
   const imageModels = agentaiImageCandidates(agentaiRow);
+  const verifiedRelayDefault =
+    relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-4-argon/i.test(m.actual)) ||
+    relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-3\.8-flash/i.test(m.actual)) ||
+    relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-4-neon/i.test(m.actual)) ||
+    relay.find((m) => Boolean(m.chatVerifiedAt) && m.vision);
   return {
-    models: [...runwareCandidates, ...relay] as Model[],
+    models: [...relay, ...runwareCandidates] as Model[],
     imageModels,
-    defaultModel: runwareCandidates[0]?.id || defaultRunwareModelRef,
+    defaultModel:
+      verifiedRelayDefault?.id ||
+      runwareCandidates[0]?.id ||
+      defaultRunwareModelRef,
   };
 }
 function featureSupportsKind(kind: string | undefined, m: Model) {
@@ -379,7 +387,7 @@ function featureSupportsKind(kind: string | undefined, m: Model) {
   );
 }
 
-/** 根据功能场景选择默认模型（未显式固定型号时）；标题生成与执行标准适配优先使用高速多模态型号 */
+/** 根据功能场景选择默认模型（未显式固定型号时）；标题生成与执行标准适配优先使用已接通中转站或高速多模态型号 */
 export function defaultFeatureModel(
   models: Model[],
   feature: AiFeatureId,
@@ -388,6 +396,14 @@ export function defaultFeatureModel(
   const kind = aiFeatures.find((item) => item.id === feature)?.kind;
   const eligible = (m: Model) => featureSupportsKind(kind, m);
   if (feature === "product_titles" || feature === "product_standards") {
+    const relayFast = models.find(
+      (m) =>
+        m.provider === "relay" &&
+        /(?:gemini-4-argon|gemini-3\.8-flash|gemini-4-hydrogen)/i.test(m.actual) &&
+        eligible(m) &&
+        (!connected || connected.has(m.id)),
+    );
+    if (relayFast) return relayFast;
     const fast =
       models.find(
         (m) =>

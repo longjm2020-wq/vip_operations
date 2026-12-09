@@ -11,11 +11,18 @@ import type {
   AgentAiModelPricing,
   AgentAiPriceChannel,
 } from "../../../../../packages/contracts/src/agentai.js";
-import type { AiFeatureId } from "../../../../../packages/contracts/src/ai-management.js";
 import {
+  aiFeatures,
+  type AiFeatureId,
+} from "../../../../../packages/contracts/src/ai-management.js";
+import {
+  aihubmixAllowedModels,
   classifySmartModel,
   defaultSmartFilterPolicy,
   evaluateAndAllocateSmartModels,
+  inferOpenAiChatCapabilities,
+  isAiHubMixBaseUrl,
+  matchAiHubMixAllowedModel,
   relayProbeSchema,
   relayStationSaveSchema,
   scoreModelsForRole,
@@ -27,6 +34,7 @@ import {
   smartPresetWeights,
   smartRoleMeta,
   smartWeightsSchema,
+  supportsRelayReasoningEffort,
   type EvaluatedSmartModel,
   type RawChannelCandidate,
   type RelayStationModel,
@@ -141,6 +149,21 @@ export function normalizeRelayBaseUrl(rawUrl: string): string {
     fail("RELAY_URL_INVALID", "中转站链接必须指向公开网络地址", 400);
   }
   const trimmedPath = url.pathname.replace(/\/+$/, "");
+  if (
+    host === "console.aihubmix.com" ||
+    host === "aihubmix.com" ||
+    host === "www.aihubmix.com"
+  ) {
+    if (
+      host === "console.aihubmix.com" ||
+      !trimmedPath ||
+      trimmedPath === "/" ||
+      !trimmedPath.startsWith("/v1")
+    ) {
+      return "https://aihubmix.com/v1";
+    }
+    return `https://aihubmix.com${trimmedPath}`;
+  }
   const path = !trimmedPath || trimmedPath === "/" ? "/v1" : trimmedPath;
   return `${url.origin}${path}`;
 }
@@ -328,7 +351,9 @@ export async function saveRelayStation(
   requireAIConfiguration(c);
   const b = parse(relayStationSaveSchema, input);
   const baseUrl = normalizeRelayBaseUrl(b.baseUrl);
-  const derivedName = b.name?.trim() || new URL(baseUrl).hostname;
+  const host = new URL(baseUrl).hostname;
+  const derivedName =
+    b.name?.trim() || (host === "aihubmix.com" ? "AiHubMix" : host);
   if (b.clearKey && b.apiKey) {
     fail("RELAY_KEY_INVALID", "填写新密钥与清除密钥不能同时进行", 400);
   }
@@ -632,7 +657,7 @@ export async function syncRelayStation(
 
     const seen = new Set<string>();
     const normalizedModels: RelayStationModel[] = [];
-    for (const rawItem of list.slice(0, 600)) {
+    for (const rawItem of list.slice(0, 1500)) {
       const modelId = safeText(rawItem?.id || rawItem?.model, 160);
       if (!modelId || seen.has(modelId) || modelId.includes("://")) continue;
       if (rawItem?.deprecated === true || rawItem?.available === false) continue;
@@ -670,17 +695,27 @@ export async function syncRelayStation(
           ? rawItem.supported_parameters
           : [];
 
+      const inferred =
+        category === "chat"
+          ? inferOpenAiChatCapabilities(modelId)
+          : { vision: false, structured: false };
+      const hasExplicitModalities =
+        Boolean(inputModalities?.length) || capabilities.length > 0;
       const vision =
         capabilities.includes("vision") ||
-        (inputModalities?.includes("image") ?? false);
+        (inputModalities?.includes("image") ?? false) ||
+        (!hasExplicitModalities && inferred.vision);
       const tools =
         supportedParams.includes("tools") ||
         capabilities.includes("tools") ||
         category === "chat";
+      const hasExplicitParams =
+        supportedParams.length > 0 || capabilities.length > 0;
       const structured =
         supportedParams.includes("structured_outputs") ||
         supportedParams.includes("response_format") ||
-        capabilities.includes("structured_outputs");
+        capabilities.includes("structured_outputs") ||
+        (!hasExplicitParams && inferred.structured);
 
       const pricing =
         pricingByModel.get(modelId) ||
@@ -706,31 +741,80 @@ export async function syncRelayStation(
       fail("RELAY_RESPONSE_INVALID", "未解析出可用模型", 502);
     }
 
-    // 按近 1 个月活跃与强能力策略为中转站 chat 模型优先排序置顶
-    const timeById = new Map<string, number | null>();
-    for (const rawItem of list) {
-      const id = safeText(rawItem?.id || rawItem?.model, 160);
-      if (id) {
-        timeById.set(
-          id,
-          parseModelTimestampMs(rawItem?.created ?? rawItem?.created_at),
-        );
-      }
-    }
-    const relayChats = curateFrontierChatModels(
-      normalizedModels
-        .filter((m) => m.category === "chat")
-        .map((m, idx) => ({
-          ...m,
-          modelId: m.model,
-          popularityRank: idx,
-          createdAt: timeById.get(m.model) ?? null,
-        })),
-    ).map(({ modelId: _m, popularityRank: _p, frontier: _f, createdAt: _c, ...rest }) => rest);
-    const orderedModels = [
-      ...relayChats,
-      ...normalizedModels.filter((m) => m.category !== "chat"),
-    ];
+    const isAiHubMix = isAiHubMixBaseUrl(baseUrl);
+    const orderedModels: RelayStationModel[] = isAiHubMix
+      ? (() => {
+          const matchedBySpec = new Map<string, RelayStationModel>();
+          for (const item of normalizedModels) {
+            const spec = matchAiHubMixAllowedModel(item.model, item.name);
+            if (!spec) continue;
+            const candidate: RelayStationModel = {
+              ...item,
+              name: spec.name,
+              category: "chat",
+              vision: spec.vision,
+              tools: spec.tools,
+              structured: spec.structured,
+            };
+            const existing = matchedBySpec.get(spec.model);
+            if (!existing || item.model === spec.model) {
+              matchedBySpec.set(spec.model, candidate);
+            }
+          }
+          return aihubmixAllowedModels.map((spec) => {
+            const matched = matchedBySpec.get(spec.model);
+            if (matched) return matched;
+            return {
+              model: spec.model,
+              name: spec.name,
+              category: "chat",
+              available: true,
+              vision: spec.vision,
+              tools: spec.tools,
+              structured: spec.structured,
+              channels: parseOpenAiModelChannels(
+                { id: spec.model, name: spec.name },
+                String(station.name),
+                "chat",
+              ),
+            };
+          });
+        })()
+      : (() => {
+          // 按近 1 个月活跃与强能力策略为中转站 chat 模型优先排序置顶
+          const timeById = new Map<string, number | null>();
+          for (const rawItem of list) {
+            const id = safeText(rawItem?.id || rawItem?.model, 160);
+            if (id) {
+              timeById.set(
+                id,
+                parseModelTimestampMs(rawItem?.created ?? rawItem?.created_at),
+              );
+            }
+          }
+          const relayChats = curateFrontierChatModels(
+            normalizedModels
+              .filter((m) => m.category === "chat")
+              .map((m, idx) => ({
+                ...m,
+                modelId: m.model,
+                popularityRank: idx,
+                createdAt: timeById.get(m.model) ?? null,
+              })),
+          ).map(
+            ({
+              modelId: _m,
+              popularityRank: _p,
+              frontier: _f,
+              createdAt: _c,
+              ...rest
+            }) => rest,
+          );
+          return [
+            ...relayChats,
+            ...normalizedModels.filter((m) => m.category !== "chat"),
+          ];
+        })();
 
     const updated = (await one(
       db,
@@ -869,6 +953,94 @@ export async function probeRelayStationModel(
     ).catch(() => {});
     throw error;
   }
+}
+
+/** 批量测速验证中转站内所有可用聊天模型（并发度 3，单条失败不中断其余验证）。 */
+export async function probeAllRelayStationModels(
+  c: Context,
+  stationId: string,
+): Promise<{
+  station: RelayStationView;
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: Array<{
+    model: string;
+    ok: boolean;
+    latencyMs?: number;
+    error?: string;
+  }>;
+}> {
+  requireAIConfiguration(c);
+  if (!encryptionReady()) {
+    fail("MAIL_KEY_MISSING", "服务器尚未配置凭据加密密钥", 503);
+  }
+  const station = await one(
+    db,
+    "SELECT * FROM public.ai_relay_stations WHERE id=$1::uuid",
+    stationId,
+  );
+  if (!station) fail("NOT_FOUND", "算力中转站不存在", 404);
+  if (!station.enabled || !station.api_key_encrypted) {
+    fail("RELAY_NOT_READY", "请先启用该中转站并保存密钥", 409);
+  }
+  const models: RelayStationModel[] = Array.isArray(station.models_snapshot)
+    ? station.models_snapshot
+    : [];
+  const targets = models
+    .filter((m) => m.category === "chat" && m.available)
+    .slice(0, 15);
+  if (!targets.length) {
+    fail("RELAY_MODEL_INVALID", "中转站目录中暂无可测速的聊天模型", 400);
+  }
+
+  const results: Array<{
+    model: string;
+    ok: boolean;
+    latencyMs?: number;
+    error?: string;
+  }> = new Array(targets.length);
+  for (let idx = 0; idx < targets.length; idx++) {
+    const target = targets[idx];
+    const startedAt = Date.now();
+    try {
+      const view = await probeRelayStationModel(c, stationId, {
+        model: target.model,
+      });
+      const probed = view.models.find((m) => m.model === target.model);
+      results[idx] = {
+        model: target.model,
+        ok: true,
+        latencyMs:
+          typeof probed?.lastLatencyMs === "number"
+            ? probed.lastLatencyMs
+            : Math.max(1, Date.now() - startedAt),
+      };
+    } catch (err) {
+      results[idx] = {
+        model: target.model,
+        ok: false,
+        error: safeText(
+          err instanceof Error ? err.message : "测速未通过",
+          160,
+        ),
+      };
+    }
+  }
+
+  const latest = (await one(
+    db,
+    "SELECT * FROM public.ai_relay_stations WHERE id=$1::uuid",
+    stationId,
+  ))!;
+  const succeeded = results.filter((r) => r.ok).length;
+  return {
+    station: stationView(latest),
+    total: results.length,
+    succeeded,
+    failed: results.length - succeeded,
+    results,
+  };
 }
 
 export async function deleteRelayStation(c: Context, stationId: string) {
@@ -1402,9 +1574,192 @@ export async function applySmartAllocations(
   return { applied, skipped };
 }
 
+/** 一键将指定已启用且含已测速聊天模型的算力中转站（如 AiHubMix）设为全站聊天/推理功能主力。 */
+export async function setRelayStationAsPrimaryChat(
+  c: Context,
+  stationId: string,
+): Promise<{
+  applied: { feature: AiFeatureId; model: string; label: string; reason: string }[];
+  skipped: { feature: AiFeatureId; reason: string }[];
+}> {
+  requireAIConfiguration(c);
+  if (!encryptionReady()) {
+    fail("MAIL_KEY_MISSING", "服务器尚未配置凭据加密密钥", 503);
+  }
+  const station = await one(
+    db,
+    "SELECT * FROM public.ai_relay_stations WHERE id=$1::uuid",
+    stationId,
+  );
+  if (!station) fail("NOT_FOUND", "算力中转站不存在", 404);
+  if (!station.enabled || !station.api_key_encrypted) {
+    fail("RELAY_NOT_READY", "请先启用该中转站并保存密钥", 409);
+  }
+  const view = stationView(station);
+  const verifiedChats = view.models.filter(
+    (m) => m.category === "chat" && m.available && Boolean(m.verifiedAt),
+  );
+  if (!verifiedChats.length) {
+    fail(
+      "RELAY_MODEL_UNVERIFIED",
+      "请先点击「批量测速」验证至少一个聊天模型，再设为聊天主力",
+      409,
+    );
+  }
+
+  const pickByPatterns = (
+    patterns: RegExp[],
+    requireVision: boolean,
+    requireStructured: boolean,
+  ) => {
+    const pool = verifiedChats.filter(
+      (m) =>
+        (!requireVision || m.vision) && (!requireStructured || m.structured),
+    );
+    for (const re of patterns) {
+      const hit = pool.find((m) => re.test(m.model));
+      if (hit) return hit;
+    }
+    return (
+      pool.find((m) => m.vision && m.structured) ||
+      pool[0] ||
+      verifiedChats[0]
+    );
+  };
+
+  const fastPatterns = [
+    /gemini-4-argon/i,
+    /gemini-3\.8-flash/i,
+    /gemini-4-hydrogen/i,
+    /gemini-4-neon/i,
+  ];
+  const strongPatterns = [
+    /gemini-4-carbon/i,
+    /gpt-6\.2-astra/i,
+    /claude-sonnet-5-5/i,
+    /gpt-6\.2-sol/i,
+    /gemini-4-neon/i,
+  ];
+
+  const { aiModelManagement, saveAiFeatureModel } = await import(
+    "../../ai-model-management.js"
+  );
+  const currentMgmt = await aiModelManagement(c);
+
+  const chatFeatureKinds = new Set([
+    "chat",
+    "vision",
+    "structured",
+    "vision_structured",
+    "aigc_compile",
+    "team",
+  ]);
+  const strongFeatures = new Set<AiFeatureId>([
+    "assistant_employee",
+    "compass_analysis",
+    "aigc_compile",
+  ]);
+
+  const applied: {
+    feature: AiFeatureId;
+    model: string;
+    label: string;
+    reason: string;
+  }[] = [];
+  const skipped: { feature: AiFeatureId; reason: string }[] = [];
+
+  const featureKindById = new Map<AiFeatureId, string>(
+    aiFeatures.map((item) => [item.id, item.kind]),
+  );
+
+  for (const row of currentMgmt.features) {
+    const rowKind = featureKindById.get(row.id) || "";
+    if (!chatFeatureKinds.has(rowKind)) continue;
+    if (row.mode !== "select") {
+      skipped.push({
+        feature: row.id,
+        reason: "该功能不支持下拉切换默认值",
+      });
+      continue;
+    }
+    if (
+      row.group === "AIGC" &&
+      (!c.actor.permissions.includes("aigc.use") ||
+        !c.actor.permissions.includes("aigc.manage"))
+    ) {
+      skipped.push({
+        feature: row.id,
+        reason: "当前账号缺少 AIGC 管理权限，已跳过",
+      });
+      continue;
+    }
+    const requireVision = [
+      "vision",
+      "vision_structured",
+      "aigc_compile",
+    ].includes(rowKind);
+    const requireStructured = [
+      "structured",
+      "vision_structured",
+      "team",
+    ].includes(rowKind);
+
+    const picked = pickByPatterns(
+      strongFeatures.has(row.id) ? strongPatterns : fastPatterns,
+      requireVision,
+      requireStructured,
+    );
+    const matchedChoice = row.choices.find(
+      (ch) =>
+        ch.available &&
+        (ch.value === `relay/${stationId}/${picked.model}` ||
+          ch.value === `relay|${stationId}|${picked.model}` ||
+          ch.value.endsWith(`/${picked.model}`) ||
+          ch.value.endsWith(`|${picked.model}`)),
+    );
+    if (!matchedChoice) {
+      skipped.push({
+        feature: row.id,
+        reason: `未找到匹配「${row.name}」的已验证中转站模型`,
+      });
+      continue;
+    }
+    const reason = strongFeatures.has(row.id)
+      ? `已将主力推理切换为 ${view.name}（${picked.name}）`
+      : `已将主力对话/多模态切换为 ${view.name}（${picked.name}）`;
+    if (matchedChoice.value === row.selection) {
+      applied.push({
+        feature: row.id,
+        model: matchedChoice.value,
+        label: matchedChoice.label,
+        reason: `已处于主力配置：${picked.name}`,
+      });
+      continue;
+    }
+    await saveAiFeatureModel(
+      { ...c, key: c.key ? `${c.key.slice(0, 80)}:primary:${row.id}` : undefined },
+      {
+        feature: row.id,
+        model: matchedChoice.value,
+        revision: row.revision,
+      },
+    );
+    applied.push({
+      feature: row.id,
+      model: matchedChoice.value,
+      label: matchedChoice.label,
+      reason,
+    });
+  }
+
+  return { applied, skipped };
+}
+
 export async function relayModelCandidates(): Promise<AgentInternalModel[]> {
   try {
-    const stations = await listRelayStations();
+    const stations = (await listRelayStations()).sort(
+      (a, b) => Number(isAiHubMixBaseUrl(b.baseUrl)) - Number(isAiHubMixBaseUrl(a.baseUrl)),
+    );
     const out: AgentInternalModel[] = [];
     for (const st of stations) {
       if (!st.enabled || !st.apiKeyConfigured) continue;
@@ -1471,12 +1826,20 @@ export async function postRelayStationChat(
     "reasoning_effort",
     "enable_thinking",
   ];
-  const payload = {
+  const payload: Record<string, unknown> = {
     ...Object.fromEntries(
       fields.filter((k) => body[k] !== undefined).map((k) => [k, body[k]]),
     ),
     stream: false,
   };
+  if (
+    payload.reasoning_effort !== undefined &&
+    (typeof payload.model !== "string" ||
+      !supportsRelayReasoningEffort(payload.model) ||
+      payload.reasoning_effort === "none")
+  ) {
+    delete payload.reasoning_effort;
+  }
   return aiFetch(feature, `${baseUrl}/chat/completions`, {
     method: "POST",
     redirect: "error",

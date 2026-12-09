@@ -35,10 +35,12 @@ import {
 import {
   applySmartAllocations,
   deleteRelayStation,
+  probeAllRelayStationModels,
   probeRelayStationModel,
   readSmartModelsOverview,
   saveRelayStation,
   saveSmartModelPolicy,
+  setRelayStationAsPrimaryChat,
   syncAllModelCatalogs,
   syncRelayStation,
 } from "./modules/workspace/smart-models.js";
@@ -81,6 +83,18 @@ export class AiModelManagementController {
     @Body() body: unknown,
   ) {
     return probeRelayStationModel(context(req), id, body);
+  }
+  @Post("smart/stations/:id/probe-all") @Permission("analytics.manage") probeAllSmartStation(
+    @Req() req: AuthRequest,
+    @Param("id") id: string,
+  ) {
+    return probeAllRelayStationModels(context(req), id);
+  }
+  @Post("smart/stations/:id/set-primary") @Permission("analytics.manage") setPrimarySmartStation(
+    @Req() req: AuthRequest,
+    @Param("id") id: string,
+  ) {
+    return setRelayStationAsPrimaryChat(context(req), id);
   }
   @Post("smart/stations/:id/delete") @Permission("analytics.manage") deleteSmartStation(
     @Req() req: AuthRequest,

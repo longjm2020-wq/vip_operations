@@ -391,7 +391,33 @@ function SmartModelBody({
       />
 
       {/* 1. Relay station quick connector */}
-      <Card size="small" title="接入算力中转站（输入链接自动分类与优选）">
+      <Card
+        size="small"
+        title="接入算力中转站（输入链接自动分类与优选）"
+        extra={
+          <Space size={4} wrap>
+            <Button
+              size="small"
+              disabled={!!busy}
+              onClick={() => {
+                setStationName("AiHubMix");
+                setStationUrl("https://aihubmix.com/v1");
+                setStationProtocol("openai");
+              }}
+            >
+              一键填入 AiHubMix
+            </Button>
+            <Button
+              size="small"
+              href="https://console.aihubmix.com/token"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              获取 AiHubMix API Key
+            </Button>
+          </Space>
+        }
+      >
         <Space direction="vertical" size="small" style={{ width: "100%" }}>
           <Space wrap style={{ width: "100%" }}>
             <Input
@@ -404,7 +430,7 @@ function SmartModelBody({
             />
             <Input
               aria-label="中转站链接"
-              placeholder="HTTPS 中转站链接，如 https://relay.example.com/v1"
+              placeholder="HTTPS 中转站链接，如 https://aihubmix.com/v1"
               value={stationUrl}
               onChange={(e) => setStationUrl(e.target.value)}
               style={{ width: 320 }}
@@ -441,6 +467,9 @@ function SmartModelBody({
               接入并智能解析
             </Button>
           </Space>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            支持直接粘贴 https://console.aihubmix.com/... 或 https://aihubmix.com/v1；接入 AiHubMix 时将精准同步指定的 12 个前沿聊天/推理模型（GPT-6.2 Astra/Sol、Claude Fable 5.2 / Opus 5.5 / Sonnet 5.5、Gemini 4 Neon/Hydrogen/Carbon/Argon、Gemini 3.8 Flash、DeepSeek V4.1 Flash 1017 / V4 Pro 0813），同步后点击「批量测速」即可一键验证并应用至全站。
+          </Typography.Text>
 
           {data.stations.length > 0 && (
             <Table<RelayStationView>
@@ -504,9 +533,9 @@ function SmartModelBody({
                 },
                 {
                   title: "操作",
-                  width: 220,
+                  width: 390,
                   render: (_, st) => (
-                    <Space size={4}>
+                    <Space size={4} wrap>
                       <Button
                         size="small"
                         icon={<ReloadOutlined />}
@@ -528,6 +557,88 @@ function SmartModelBody({
                         }
                       >
                         同步
+                      </Button>
+                      <Button
+                        size="small"
+                        icon={<ThunderboltOutlined />}
+                        loading={busy === `probe-all-${st.id}`}
+                        disabled={
+                          !!busy || !st.enabled || st.categoryCounts.chat === 0
+                        }
+                        onClick={() =>
+                          void runAction(
+                            `probe-all-${st.id}`,
+                            async () => {
+                              const res = (
+                                await api(
+                                  `/ai-model-management/smart/stations/${st.id}/probe-all`,
+                                  "POST",
+                                  {},
+                                  undefined,
+                                  { readTimeoutMs: 180000 },
+                                )
+                              ).data as {
+                                total: number;
+                                succeeded: number;
+                                failed: number;
+                              };
+                              if (res.failed === 0) {
+                                message.success(
+                                  `${st.name} 批量测速完成：全部 ${res.succeeded}/${res.total} 款模型已验证通过`,
+                                );
+                              } else if (res.succeeded > 0) {
+                                message.warning(
+                                  `${st.name} 批量测速完成：${res.succeeded} 款通过，${res.failed} 款未通过（未标记已验证）`,
+                                );
+                              } else {
+                                message.error(
+                                  `${st.name} 批量测速均未通过（${res.failed} 款），请检查密钥或账户余额`,
+                                );
+                              }
+                            },
+                            "",
+                          )
+                        }
+                      >
+                        批量测速
+                      </Button>
+                      <Button
+                        size="small"
+                        type="primary"
+                        ghost
+                        icon={<SafetyCertificateOutlined />}
+                        loading={busy === `primary-${st.id}`}
+                        disabled={
+                          !!busy ||
+                          !st.enabled ||
+                          !st.models.some(
+                            (m) => m.category === "chat" && m.verifiedAt,
+                          )
+                        }
+                        onClick={() =>
+                          void runAction(
+                            `primary-${st.id}`,
+                            async () => {
+                              const res = (
+                                await api(
+                                  `/ai-model-management/smart/stations/${st.id}/set-primary`,
+                                  "POST",
+                                  {},
+                                  undefined,
+                                  { readTimeoutMs: 60000 },
+                                )
+                              ).data as {
+                                applied: Array<{ feature: string }>;
+                              };
+                              message.success(
+                                `已将全站 ${res.applied.length} 项主力聊天推理功能切换为 ${st.name} 渠道`,
+                              );
+                            },
+                            "",
+                          )
+                        }
+                      >
+                        设为聊天主力
                       </Button>
                       <Switch
                         size="small"
