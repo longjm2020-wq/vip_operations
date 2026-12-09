@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Modal, Progress, Space, Tag } from "antd";
 import type { CompetitorBrand } from "../../../packages/contracts/src/competitor-analysis";
-import {
-  localCollectorUrl,
-  localCollectorVersion,
-} from "../../../packages/contracts/src/competitor-local";
+import { localCollectorUrl } from "../../../packages/contracts/src/competitor-local";
 import {
   LocalCompetitorRun,
-  localCollectorRequest,
+  createLocalCollectorRequester,
+  detectLocalCollector,
+  type LocalCollectorConnection,
 } from "./competitor-local-run";
+import { getExtensionInstallOption } from "./browser-extension-client";
+import { isDesktopClient } from "./desktop-client";
 import { api } from "./api";
 import { CompetitorBrandPicker } from "./competitor-brand-picker";
 import { CompetitorBrandBinding } from "./competitor-brand-binding";
@@ -29,7 +30,9 @@ export function CompetitorLocalUpdate({
   onSaved: () => void;
 }) {
   const [, render] = useState(0);
-  const [connected, setConnected] = useState(false),
+  const [connection, setConnection] = useState<LocalCollectorConnection | null>(
+    null,
+  ),
     [checking, setChecking] = useState(false),
     [error, setError] = useState("");
   const runRef = useRef<LocalCompetitorRun | null>(null);
@@ -37,18 +40,19 @@ export function CompetitorLocalUpdate({
     savedRef = useRef(onSaved);
   savedRef.current = onSaved;
   const run = runRef.current;
+  const connected = !!connection;
+  const inDesktop = isDesktopClient();
+  const installOption = getExtensionInstallOption();
   const selectionLocked = !!run && !run.done && !run.stopped;
   const selectedBrands = brands.filter((b) => selectedBrandIds.includes(b.id));
   async function detect() {
     setChecking(true);
     setError("");
     try {
-      const result = await localCollectorRequest("PING", crypto.randomUUID());
-      if (result.version !== localCollectorVersion)
-        throw Error("采集助手版本已更新，请重新下载并在扩展管理页重新加载");
-      setConnected(true);
+      const nextConnection = await detectLocalCollector();
+      setConnection(nextConnection);
     } catch (e) {
-      setConnected(false);
+      setConnection(null);
       setError((e as Error).message);
     } finally {
       setChecking(false);
@@ -73,10 +77,11 @@ export function CompetitorLocalUpdate({
     };
   }, []);
   async function start() {
-    if (selectionLocked || !selectedBrands.length || invalid.length) return;
+    if (selectionLocked || !selectedBrands.length || invalid.length || !connection)
+      return;
     setError("");
     const next = new LocalCompetitorRun(selectedBrands, {
-      request: localCollectorRequest,
+      request: createLocalCollectorRequester(connection.channel),
       save: (path, body, key) => api(path, "POST", body, key),
       changed: () => {
         if (alive.current) render((n) => n + 1);
@@ -144,7 +149,11 @@ export function CompetitorLocalUpdate({
         type="info"
         showIcon
         title="更新期间保持浏览器和本页打开"
-        description="每个品牌采集公开销量榜前50款，再逐款核对规格参数并自动保存。登录和验证在本机唯品会页面完成；切走或刷新本页会中断任务，已保存的数据保留。"
+        description={
+          inDesktop
+            ? "小序桌面端内置本地浏览器可直接执行本机采集，无需安装扩展。每个品牌采集公开销量榜前50款，再逐款核对规格参数并自动保存；登录和验证在弹出的本地采集窗口完成，切走或刷新本页会中断任务，已保存的数据保留。"
+            : "每个品牌采集公开销量榜前50款，再逐款核对规格参数并自动保存。登录和验证在本机唯品会页面完成；切走或刷新本页会中断任务，已保存的数据保留。"
+        }
       />
       <CompetitorBrandPicker
         brands={brands}
@@ -161,8 +170,8 @@ export function CompetitorLocalUpdate({
       </p>
       <div style={{ margin: "14px 0" }}>
         <Space wrap>
-          <Tag color={connected ? "success" : "warning"}>
-            {connected ? "本机采集助手已连接" : "本机采集助手未连接"}
+          <Tag color={connection ? "success" : "warning"}>
+            {connection ? connection.label : "本机采集助手未连接"}
           </Tag>
           <Button
             loading={checking}
@@ -171,26 +180,57 @@ export function CompetitorLocalUpdate({
           >
             检测连接
           </Button>
-          <Button
-            href="/api/v1/analytics/competitors/local-extension"
-            download="xuti-vip-local-collector.zip"
-          >
-            下载采集助手
-          </Button>
+          {inDesktop ? (
+            <Button href="/downloads/xuti-desktop.zip">更新小序桌面端</Button>
+          ) : (
+            <>
+              <Button href="/downloads/xuti-desktop.zip">
+                下载小序桌面端（内置浏览器）
+              </Button>
+              <Button
+                href="/downloads/xuti-browser-extension.zip"
+                download="xuti-browser-extension.zip"
+              >
+                下载小序浏览器助手
+              </Button>
+              {installOption.isStore && (
+                <Button
+                  href={installOption.href}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {installOption.label}
+                </Button>
+              )}
+              <Button
+                href="/api/v1/analytics/competitors/local-extension"
+                download="xuti-vip-local-collector.zip"
+              >
+                下载采集助手
+              </Button>
+            </>
+          )}
         </Space>
       </div>
       {!connected && (
         <div>
-          <p>
-            首次使用：在 Chrome 或 Edge
-            中打开本经营系统，下载并解压采集助手。在浏览器「扩展程序 →
-            管理扩展」打开开发者模式，点击「加载已解压的扩展程序」，选择含
-            manifest.json 的文件夹；随后刷新本页。
-          </p>
-          <p>
-            助手只在本经营系统及唯品会商品、登录网站运行，读取公开商品资料。唯品会登录状态留在本机；回传内容为商品榜单、价格、图片链接和规格参数。Codex
-            内置浏览器暂不支持安装此助手。
-          </p>
+          {inDesktop ? (
+            <p>
+              当前小序桌面端版本暂不支持内置本地浏览器竞品采集，请下载并更新至最新版小序桌面端后重新打开本页，即可免安装扩展直接采集。
+            </p>
+          ) : (
+            <>
+              <p>
+                方式一（免扩展推荐）：下载并打开「小序桌面端」，在桌面端内置本地浏览器中打开竞品分析即可直接采集，并自动复用本机桌面端唯品会登录状态。
+              </p>
+              <p>
+                方式二（Chrome / Edge 浏览器）：安装「XUTI 小序浏览器助手」（1.0.2+），或下载「采集助手」解压并在浏览器「扩展程序 → 管理扩展」打开开发者模式加载含 manifest.json 的文件夹，随后刷新本页。
+              </p>
+              <p>
+                上述通道均只在本经营系统及唯品会公开商品、登录页面运行，唯品会登录状态留在本机；回传内容仅限公开商品榜单、价格、图片链接和规格参数。
+              </p>
+            </>
+          )}
         </div>
       )}
       {open && !selectionLocked && !!invalid.length && (

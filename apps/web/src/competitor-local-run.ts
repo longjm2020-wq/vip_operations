@@ -3,12 +3,110 @@ import type {
   CompetitorProduct,
 } from "../../../packages/contracts/src/competitor-analysis.js";
 import {
+  localCollectorVersion,
   localDetailImport,
   localListImport,
   type LocalCaptureReply,
 } from "../../../packages/contracts/src/competitor-local.js";
+import {
+  canCollectCompetitorLocally,
+  desktopCompetitorCollectorRequest,
+  isDesktopClient,
+} from "./desktop-client.js";
+import {
+  extensionCompetitorCollectorRequest,
+  isBrowserExtensionDetected,
+  pingBrowserExtension,
+} from "./browser-extension-client.js";
 
 export type LocalCommand = "PING" | "NAVIGATE" | "READ" | "FOCUS" | "RELEASE";
+export type LocalCollectorChannel =
+  | "desktop"
+  | "xuti-extension"
+  | "legacy-extension";
+export type LocalCollectorConnection = {
+  channel: LocalCollectorChannel;
+  label: string;
+  version?: string;
+};
+
+export function createLocalCollectorRequester(channel: LocalCollectorChannel) {
+  if (channel === "desktop") return desktopCompetitorCollectorRequest;
+  if (channel === "xuti-extension") return extensionCompetitorCollectorRequest;
+  return localCollectorRequest;
+}
+
+/**
+ * 按优先级自动检测本机竞品采集通道：
+ * 1. 小序桌面端内置本地浏览器（WebView2）；
+ * 2. Chrome/Edge 统一「XUTI 小序浏览器助手」扩展（v1.0.2+）；
+ * 3. 原独立「衣序 · 唯品会本机采集助手」扩展（向后兼容）。
+ */
+export async function detectLocalCollector(): Promise<LocalCollectorConnection> {
+  if (isDesktopClient()) {
+    if (!canCollectCompetitorLocally()) {
+      throw Error(
+        "当前小序桌面端版本较旧，请下载并更新最新版桌面端以使用内置本地浏览器采集",
+      );
+    }
+    const result = await desktopCompetitorCollectorRequest(
+      "PING",
+      crypto.randomUUID(),
+    );
+    return {
+      channel: "desktop",
+      label: "内置本地浏览器已就绪",
+      version: typeof result?.version === "string" ? result.version : undefined,
+    };
+  }
+
+  if (isBrowserExtensionDetected()) {
+    try {
+      const info = await pingBrowserExtension();
+      if (info.capabilities?.includes("competitor-collector-v1")) {
+        const result = await extensionCompetitorCollectorRequest(
+          "PING",
+          crypto.randomUUID(),
+        );
+        return {
+          channel: "xuti-extension",
+          label: "小序浏览器助手已连接",
+          version:
+            typeof result?.version === "string"
+              ? result.version
+              : info.version,
+        };
+      }
+    } catch {
+      // 若统一扩展握手失败，继续检测旧版独立采集助手
+    }
+    try {
+      const legacy = await localCollectorRequest("PING", crypto.randomUUID());
+      if (legacy.version !== localCollectorVersion) {
+        throw Error("采集助手版本已更新，请重新下载并在扩展管理页重新加载");
+      }
+      return {
+        channel: "legacy-extension",
+        label: "本机采集助手已连接",
+        version: legacy.version,
+      };
+    } catch {
+      throw Error(
+        "当前「XUTI 小序浏览器助手」版本较旧，请更新扩展至 1.0.2 及以上版本并刷新本页，或使用小序桌面端内置本地浏览器",
+      );
+    }
+  }
+
+  const result = await localCollectorRequest("PING", crypto.randomUUID());
+  if (result.version !== localCollectorVersion) {
+    throw Error("采集助手版本已更新，请重新下载并在扩展管理页重新加载");
+  }
+  return {
+    channel: "legacy-extension",
+    label: "本机采集助手已连接",
+    version: result.version,
+  };
+}
 export function localCollectorRequest(
   cmd: LocalCommand,
   runId: string,

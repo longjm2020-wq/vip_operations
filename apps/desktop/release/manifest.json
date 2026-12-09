@@ -1,7 +1,7 @@
 {
-  "version": "1.9.0",
+  "version": "1.9.1",
   "platform": "win-x64",
-  "sha256": "edad2ca329014cc847e831dc0e1f6017b90257c076aa72b2156b723b0a212ea5",
+  "sha256": "740eb5de54f7a26df16a6bbedcfbd8859ead779b6ca7d53ea16953a8894fca53",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "f300c389391bf64119dd9fa70f29114b018c17e4b9504dd87dbd3439385ba26e",
     "apps/desktop/DesktopExplorer.cs": "36c1b7afd22364f0d810315ce8d6486991dc9759b808ef1bae6b2840dad8f156",
@@ -15,12 +15,13 @@
     "apps/desktop/scripts/video_edit_batch.py": "d8cf5748c4468cdc873f1eb2ff15d148ad54b07dc801e03a5befee6e98933ec2",
     "apps/desktop/scripts/silent_data_batch.py": "b88c194bf6d2d5f5037dab4ee4bed64d4e023bea1331dc84639f2290770014fc",
     "apps/desktop/WeCom.cs": "fbf8f1f75a494dd258e3cce1096d168074ecc0b6770c5354829075ced69f1e87",
-    "apps/desktop/DesktopShell.cs": "a6ca803eac2381fca5dfc7c29ea178e24187d8742c6e6244f96733fa6df0933f",
+    "apps/desktop/CompetitorCollector.cs": "c9e2fd56c53907fb0ad6ef246f9a0e4d5daacda9784ab1d2c5df2fbef6097f1c",
+    "apps/desktop/DesktopShell.cs": "4e98241e7992e7aa9c401d81421a6cb051a8a73551b17fc32a33cdddef6de0ea",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
     "apps/desktop/README.txt": "e3bf718b5cb0c95c81e0cf1455399300de3e38bccbecf484f349d01aa703f080",
-    "apps/desktop/version.json": "fc52295add9081595a76e01080b9cc7f5b312a96ed5335192ad0e692d0a9b1bb",
-    "scripts/build-desktop.mjs": "050fc865e12f7e062aa7453adb40c54ef7bef23f96ac7808e95e60e4c26994cf",
-    "scripts/desktop-artifact.mjs": "1154513cb9eee6dab011db5a1c6a1ce926ca683d49be51107ec38291b4394115"
+    "apps/desktop/version.json": "594448929e3f7e587fa478f9b6c023b9373075ed7260fd6278e9bb9c54790be5",
+    "scripts/build-desktop.mjs": "7986c487aedbcbeb4889df1b4cae7d91ed3a14c4d4c1449fca8988cd7ecb8fff",
+    "scripts/desktop-artifact.mjs": "6c69a1c6619808ec57258e72e89f93d3ca0b13dab3946108b909d9a7d8769912"
   }
 }

@@ -2599,7 +2599,9 @@ export function teamModelErrorMessage(status: number, payload?: unknown) {
   };
   const detail = type
     ? descriptions[type]
-    : byStatus[code || status] || "模型调用未完成";
+    : isQuotaOrAccessExhausted(status, payload)
+      ? "模型服务额度不足"
+      : byStatus[code || status] || "模型调用未完成";
   return `团队模型：${detail}（HTTP ${status}${code ? `，code=${code}` : ""}${type ? `，type=${type}` : ""}）；未切换模型或自动重试`;
 }
 
@@ -3554,7 +3556,11 @@ export async function runTeamExecution(
               : undefined,
         });
         // 当端点因结构化 schema 或终态冗余 tools 返回 400/422 时，自动降级参数并免费重试一次，不额外消耗调用配额
-        if (response.status === 400 || response.status === 422) {
+        // 若响应明确属于余额/额度不足（如 Runware 返回 400 Insufficient credits），直接进入跨渠道回退而不无效降级重打
+        if (
+          (response.status === 400 || response.status === 422) &&
+          !isQuotaOrAccessExhausted(response.status, payload)
+        ) {
           if (!toolsEnabled && includeTools && !omitToolsWhenFinal) {
             omitToolsWhenFinal = true;
             skipReserveOnce = true;
@@ -3588,6 +3594,8 @@ export async function runTeamExecution(
           if (fallback) {
             attemptedModels.add(fallback.id);
             model = fallback;
+            omitToolsWhenFinal = false;
+            disableResponseFormat = false;
             await request.onModel?.({
               model: model.actual,
               modelId: model.id,
@@ -3636,6 +3644,8 @@ export async function runTeamExecution(
           if (fallback) {
             attemptedModels.add(fallback.id);
             model = fallback;
+            omitToolsWhenFinal = false;
+            disableResponseFormat = false;
             await request.onModel?.({
               model: model.actual,
               modelId: model.id,

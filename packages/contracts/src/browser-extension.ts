@@ -6,6 +6,7 @@ export const XUTI_EXTENSION_CAPABILITIES = [
   "embed-frame",
   "frame-sync",
   "dom-automation-v1",
+  "competitor-collector-v1",
 ] as const;
 
 export type BrowserExtensionCapability =

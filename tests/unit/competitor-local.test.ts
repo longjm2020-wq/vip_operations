@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { runInNewContext } from "node:vm";
 import {
   localCollectorUrl,
@@ -10,7 +12,15 @@ import {
   competitorProductSchema,
   vipSearchUrl,
 } from "../../packages/contracts/src/competitor-analysis.js";
-import { LocalCompetitorRun } from "../../apps/web/src/competitor-local-run.js";
+import {
+  LocalCompetitorRun,
+  detectLocalCollector,
+} from "../../apps/web/src/competitor-local-run.js";
+import { XUTI_EXTENSION_CHANNEL } from "../../packages/contracts/src/browser-extension.js";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 const brand = {
   id: "1",
@@ -275,5 +285,188 @@ describe("local competitor collector integrity", () => {
       true,
     );
     expect(tabs).toHaveLength(2);
+  });
+
+  it("detects desktop built-in browser first, then XUTI browser extension, then legacy collector", async () => {
+    const bridgeListeners = new Set<(event: MessageEvent) => void>();
+    const bridge = {
+      postMessage: (msg: any) => {
+        queueMicrotask(() => {
+          bridgeListeners.forEach((fn) =>
+            fn({
+              data: {
+                channel: "xuti-desktop",
+                id: msg.id,
+                ok: true,
+                data: { version: "1.9.1", mode: "desktop" },
+              },
+            } as MessageEvent),
+          );
+        });
+      },
+      addEventListener: (_e: string, fn: (e: MessageEvent) => void) =>
+        bridgeListeners.add(fn),
+      removeEventListener: (_e: string, fn: (e: MessageEvent) => void) =>
+        bridgeListeners.delete(fn),
+    };
+    vi.stubGlobal("window", {
+      location: { origin: "https://vip-web-production.up.railway.app" },
+      xutiDesktop: { version: "1.9.1", competitorCollector: true },
+      chrome: { webview: bridge },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    await expect(detectLocalCollector()).resolves.toMatchObject({
+      channel: "desktop",
+      label: "内置本地浏览器已就绪",
+    });
+
+    vi.stubGlobal("window", {
+      location: { origin: "https://vip-web-production.up.railway.app" },
+      xutiDesktop: { version: "1.9.0" },
+      chrome: { webview: bridge },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    await expect(detectLocalCollector()).rejects.toThrow("桌面端");
+
+    const extListeners = new Set<(event: MessageEvent) => void>();
+    const extWindow: any = {
+      location: { origin: "https://vip-web-production.up.railway.app" },
+      addEventListener: (type: string, fn: (e: MessageEvent) => void) => {
+        if (type === "message") extListeners.add(fn);
+      },
+      removeEventListener: (type: string, fn: (e: MessageEvent) => void) => {
+        if (type === "message") extListeners.delete(fn);
+      },
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      postMessage: (msg: any) => {
+        if (msg.channel !== XUTI_EXTENSION_CHANNEL) return;
+        queueMicrotask(() => {
+          const data =
+            msg.action === "ping"
+              ? {
+                  version: "1.0.2",
+                  protocolVersion: 1,
+                  capabilities: ["embed-frame", "competitor-collector-v1"],
+                }
+              : { version: "1.0.2", protocolVersion: 1 };
+          extListeners.forEach((fn) =>
+            fn({
+              source: extWindow,
+              origin: "https://vip-web-production.up.railway.app",
+              data: {
+                channel: XUTI_EXTENSION_CHANNEL,
+                direction: "ext-to-page",
+                id: msg.id,
+                ok: true,
+                data,
+              },
+            } as MessageEvent),
+          );
+        });
+      },
+    };
+    vi.stubGlobal("window", extWindow);
+    vi.stubGlobal("document", {
+      documentElement: { dataset: { xutiExtensionVersion: "1.0.2" } },
+    });
+    await expect(detectLocalCollector()).resolves.toMatchObject({
+      channel: "xuti-extension",
+      label: "小序浏览器助手已连接",
+    });
+
+    const legacyListeners = new Set<(event: MessageEvent) => void>();
+    const legacyWindow: any = {
+      location: { origin: "https://vip-web-production.up.railway.app" },
+      addEventListener: (type: string, fn: (e: MessageEvent) => void) => {
+        if (type === "message") legacyListeners.add(fn);
+      },
+      removeEventListener: (type: string, fn: (e: MessageEvent) => void) => {
+        if (type === "message") legacyListeners.delete(fn);
+      },
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      postMessage: (msg: any) => {
+        if (msg.channel !== "XUTI_LOCAL_REQUEST") return;
+        queueMicrotask(() => {
+          legacyListeners.forEach((fn) =>
+            fn({
+              source: legacyWindow,
+              origin: "https://vip-web-production.up.railway.app",
+              data: {
+                channel: "XUTI_LOCAL_RESPONSE",
+                v: 1,
+                id: msg.id,
+                reply: { ok: true, data: { version: "1.0.0" } },
+              },
+            } as MessageEvent),
+          );
+        });
+      },
+    };
+    vi.stubGlobal("window", legacyWindow);
+    vi.stubGlobal("location", {
+      origin: "https://vip-web-production.up.railway.app",
+    });
+    vi.stubGlobal("document", { documentElement: { dataset: {} } });
+    await expect(detectLocalCollector()).resolves.toMatchObject({
+      channel: "legacy-extension",
+      label: "本机采集助手已连接",
+    });
+  });
+
+  it("keeps desktop CompetitorCollector.cs read script free of cookies/network calls and extracts public DOM", async () => {
+    const cs = await fs.readFile(
+      path.resolve(import.meta.dirname, "../../apps/desktop/CompetitorCollector.cs"),
+      "utf8",
+    );
+    const match = cs.match(/return @"([\s\S]*?)";\s*\n\s*\}/);
+    expect(match).toBeTruthy();
+    const rawTemplate = match![1].replace(/""/g, '"');
+    const script = rawTemplate.replace(
+      /" \+ serializedUrl \+ @"/,
+      JSON.stringify("https://detail.vip.com/detail-1-2.html"),
+    );
+    expect(script).not.toMatch(/document\.cookie|chrome\.cookies|fetch\(/);
+    const propsTitle = { textContent: "详细材质信息：", nextElementSibling: { textContent: "桑蚕丝100%" } };
+    const result = runInNewContext(script, {
+      URL,
+      URLSearchParams,
+      Intl,
+      Date,
+      Error,
+      location: {
+        hostname: "detail.vip.com",
+        pathname: "/detail-1-2.html",
+        origin: "https://detail.vip.com",
+        href: "https://detail.vip.com/detail-1-2.html",
+      },
+      window: { scrollBy: () => {} },
+      document: {
+        body: { innerText: "桑蚕丝连衣裙" },
+        querySelectorAll: (sel: string) =>
+          sel === ".dc-table-tit" ? [propsTitle] : [],
+        querySelector: (sel: string) =>
+          sel === ".pib-title-detail"
+            ? { textContent: "桑蚕丝连衣裙" }
+            : sel === ".J_brandName"
+              ? { textContent: "序缇" }
+              : sel === "#J_detail_barCode"
+                ? { textContent: "商品编码：XT001" }
+                : sel === ".sp-price"
+                  ? { textContent: "599" }
+                  : null,
+      },
+    });
+    expect(result.status).toBe("READY");
+    expect(result.data.kind).toBe("DETAILS");
+    expect(result.data.products[0]).toMatchObject({
+      productId: "2",
+      styleCode: "XT001",
+      materialInfo: "桑蚕丝100%",
+      salePrice: 599,
+    });
   });
 });

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { runInNewContext } from "node:vm";
 import JSZip from "jszip";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -18,6 +19,7 @@ import {
   actOnExtensionFrame,
   captureExtensionViewport,
   controlExtensionFrame,
+  extensionCompetitorCollectorRequest,
   getBrowserEmbedPreference,
   getExtensionInstallOption,
   inspectExtensionFrame,
@@ -507,5 +509,169 @@ describe("browser extension web client bridge", () => {
       resolveBrowserInputUrl("https://user:pass@example.com"),
     ).toBeUndefined();
     expect(resolveBrowserInputUrl("   ")).toBeUndefined();
+  });
+
+  it("supports competitor collection via XUTI browser extension background & validates URLs and routes", async () => {
+    const f = setupExtensionBridgeFixture("1.0.2");
+    const runId = "55555555-5555-4555-8555-555555555555";
+    await expect(
+      extensionCompetitorCollectorRequest("NAVIGATE", runId, "https://evil.test/"),
+    ).rejects.toThrow("唯品会");
+
+    const pingPromise = extensionCompetitorCollectorRequest("PING", runId);
+    expect(f.posted.at(-1)).toMatchObject({
+      data: {
+        channel: XUTI_EXTENSION_CHANNEL,
+        direction: "page-to-ext",
+        action: "competitor.ping",
+        payload: { runId },
+      },
+    });
+    f.replyLast(true, { version: "1.0.2", protocolVersion: 1 });
+    await expect(pingPromise).resolves.toMatchObject({ version: "1.0.2" });
+
+    const bgSource = await fs.readFile(
+      path.join(root, "apps/browser-extension/background.js"),
+      "utf8",
+    );
+    let onMessage: any;
+    const createdTabs: any[] = [];
+    const updatedTabs: any[] = [];
+    const sentMessages: any[] = [];
+    const focusedWindows: any[] = [];
+    const chrome = {
+      runtime: {
+        getManifest: () => ({ version: "1.0.2" }),
+        onInstalled: { addListener: () => {} },
+        onMessage: {
+          addListener: (fn: any) => {
+            onMessage = fn;
+          },
+        },
+      },
+      declarativeNetRequest: {
+        updateSessionRules: async () => {},
+      },
+      tabs: {
+        onRemoved: { addListener: () => {} },
+        onUpdated: { addListener: () => {} },
+        get: async (id: number) => ({
+          id,
+          windowId: 7,
+          status: "complete",
+          url: "https://detail.vip.com/detail-1-2.html",
+        }),
+        create: async (opts: any) => {
+          createdTabs.push(opts);
+          return { id: 88, windowId: 7, ...opts };
+        },
+        update: async (id: number, opts: any) => {
+          updatedTabs.push({ id, ...opts });
+          return { id, windowId: 7, ...opts };
+        },
+        sendMessage: async (tabId: number, msg: any, opts?: any) => {
+          sentMessages.push({ tabId, msg, opts });
+          return { status: "READY", data: { kind: "DETAILS" } };
+        },
+      },
+      windows: {
+        update: async (id: number, opts: any) => {
+          focusedWindows.push({ id, ...opts });
+          return {};
+        },
+      },
+    };
+    runInNewContext(bgSource, {
+      globalThis: { chrome },
+      URL,
+      URLSearchParams,
+      Set,
+      Map,
+      Date,
+      Error,
+    });
+    const hostSender = {
+      tab: { id: 10, windowId: 7 },
+      frameId: 0,
+      origin: "https://vip-web-production.up.railway.app",
+      url: "https://vip-web-production.up.railway.app/analytics/competitors",
+    };
+    const callBg = (action: string, payload?: unknown, sender = hostSender) =>
+      new Promise<any>((resolve) =>
+        onMessage(
+          { source: "xuti-host", action, payload },
+          sender,
+          resolve,
+        ),
+      );
+
+    const pingRes = await callBg("ping");
+    expect(pingRes.ok).toBe(true);
+    expect(pingRes.data.capabilities).toContain("competitor-collector-v1");
+
+    expect(
+      (
+        await callBg(
+          "competitor.ping",
+          { runId },
+          {
+            ...hostSender,
+            url: "https://vip-web-production.up.railway.app/my-workspace",
+          },
+        )
+      ).ok,
+    ).toBe(false);
+
+    expect(
+      (
+        await callBg("competitor.navigate", {
+          runId,
+          url: "https://evil.test/",
+        })
+      ).ok,
+    ).toBe(false);
+
+    expect(
+      (
+        await callBg("competitor.navigate", {
+          runId,
+          url: "https://detail.vip.com/detail-1-2.html?from=test",
+        })
+      ).ok,
+    ).toBe(true);
+    expect(createdTabs).toEqual([
+      { url: "https://detail.vip.com/detail-1-2.html", active: false },
+    ]);
+
+    const readRes = await callBg("competitor.read", { runId });
+    expect(readRes).toEqual({
+      ok: true,
+      data: { status: "READY", data: { kind: "DETAILS" } },
+    });
+    expect(sentMessages[0]).toMatchObject({
+      tabId: 88,
+      msg: {
+        type: "xuti-competitor-read",
+        expectedUrl: "https://detail.vip.com/detail-1-2.html",
+      },
+      opts: { frameId: 0 },
+    });
+
+    expect((await callBg("competitor.focus", { runId })).ok).toBe(true);
+    expect(updatedTabs).toContainEqual({ id: 88, active: true });
+    expect(focusedWindows).toContainEqual({ id: 7, focused: true });
+
+    expect(
+      (
+        await callBg(
+          "competitor.release",
+          { runId },
+          {
+            ...hostSender,
+            url: "https://vip-web-production.up.railway.app/products",
+          },
+        )
+      ).ok,
+    ).toBe(true);
   });
 });

@@ -21,6 +21,13 @@ import { evaluateFrontierChatModel } from "../../../../../packages/contracts/src
 
 export type TeamModelTier = "fast" | "standard" | "strong";
 
+/** 提取模型所属供应商渠道标识，用于冷却检测与跨渠道回退。 */
+export function teamModelProviderKey(model: AgentInternalModel): string {
+  return model.provider === "relay"
+    ? `relay:${model.stationId || ""}`
+    : model.provider || "openrouter";
+}
+
 /** Explicit endpoint modes are not interchangeable with synchronous Chat calls. */
 function supportsSynchronousTeamChat(model: AgentInternalModel): boolean {
   return (
@@ -157,7 +164,32 @@ export async function resolveTeamModel(options: {
         "所选外部中转型号尚未通过当前连接的调用验证；未切换其他连接",
         409,
       );
-    if (policy?.mode === "fixed" || !connected.size || connected.has(model.id))
+    if (policy?.mode === "fixed" || !connected.size || connected.has(model.id)) {
+      if (
+        policy?.mode !== "fixed" &&
+        !options.taskModel &&
+        isProviderCoolingDown(teamModelProviderKey(model))
+      ) {
+        const healthyMatch = firstEligibleConnected(
+          catalog.models,
+          connected,
+          (candidate) =>
+            matches(candidate) &&
+            candidate.provider !== "agentai" &&
+            !isProviderCoolingDown(teamModelProviderKey(candidate)),
+          [model.id],
+        );
+        if (healthyMatch) {
+          return {
+            ...healthyMatch,
+            tier: teamModelTier(healthyMatch),
+            selectionReason: modelFallbackNotice(
+              publicModelLabel(healthyMatch),
+              "原模型渠道冷却中，已自动切换健康渠道",
+            ),
+          };
+        }
+      }
       return {
         ...model,
         tier: teamModelTier(model),
@@ -167,6 +199,7 @@ export async function resolveTeamModel(options: {
             ? "成员固定模型"
             : "AI 模型管理默认值",
       };
+    }
     const fallback = connectedMatch([model.id]);
     if (fallback)
       return {
@@ -217,6 +250,12 @@ export async function resolveTeamModel(options: {
         priorities.indexOf(teamModelTier(left)) -
         priorities.indexOf(teamModelTier(right)),
     );
+  const healthyAvailable = available.filter(
+    (model) => !isProviderCoolingDown(teamModelProviderKey(model)),
+  );
+  if (healthyAvailable.length) {
+    available = healthyAvailable;
+  }
   let smartReason: string | undefined;
   if (restricted && policy.mode === "fallback") {
     // Only catalog availability/capability can select a backup before submission.
@@ -381,16 +420,16 @@ export async function fallbackTeamModelCrossProvider(
   excluded: string[] = [current.id],
   exhaustedProviders: Iterable<string> = [],
 ) {
-  const sameProvider = await fallbackTeamModel(current, options, excluded);
-  if (sameProvider) return sameProvider;
-  if (options.policy?.mode === "fixed") return undefined;
-
   const skipIds = new Set(excluded);
   const skipProviders = new Set(exhaustedProviders);
-  const currentKey =
-    current.provider === "relay"
-      ? `relay:${current.stationId || ""}`
-      : current.provider || "openrouter";
+  const currentKey = teamModelProviderKey(current);
+
+  if (!skipProviders.has(currentKey) && !isProviderCoolingDown(currentKey)) {
+    const sameProvider = await fallbackTeamModel(current, options, excluded);
+    if (sameProvider) return sameProvider;
+  }
+  if (options.policy?.mode === "fixed") return undefined;
+
   skipProviders.add(currentKey);
 
   const catalog = await agentModelCandidates();
@@ -403,10 +442,7 @@ export async function fallbackTeamModelCrossProvider(
       : catalog.models;
 
   const eligible = (model: AgentInternalModel) => {
-    const key =
-      model.provider === "relay"
-        ? `relay:${model.stationId || ""}`
-        : model.provider || "openrouter";
+    const key = teamModelProviderKey(model);
     if (skipIds.has(model.id) || skipProviders.has(key)) return false;
     if (isProviderCoolingDown(key)) return false;
     if (!supportsSynchronousTeamChat(model)) return false;
@@ -417,7 +453,10 @@ export async function fallbackTeamModelCrossProvider(
     return true;
   };
 
-  const candidates = pool.filter(eligible);
+  let candidates = pool.filter(eligible);
+  if (!candidates.length && options.policy?.mode && options.policy.mode !== "auto") {
+    candidates = catalog.models.filter(eligible);
+  }
   const picked =
     firstEligibleConnected(candidates, connected, () => true, skipIds) ||
     candidates[0];

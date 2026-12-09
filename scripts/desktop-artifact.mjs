@@ -15,6 +15,7 @@ export const sourceFiles = [
   "apps/desktop/scripts/video_edit_batch.py",
   "apps/desktop/scripts/silent_data_batch.py",
   "apps/desktop/WeCom.cs",
+  "apps/desktop/CompetitorCollector.cs",
   "apps/desktop/DesktopShell.cs",
   "apps/desktop/app.manifest",
   "apps/desktop/启动小序.cmd",

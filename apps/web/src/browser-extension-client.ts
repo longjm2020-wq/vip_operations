@@ -11,6 +11,7 @@ import {
   type BrowserExtensionInfo,
 } from "../../../packages/contracts/src/browser-extension.js";
 import { assistantWebsiteUrl } from "../../../packages/contracts/src/assistant-web-command.js";
+import { localCollectorUrl } from "../../../packages/contracts/src/competitor-local.js";
 
 const DEFAULT_TIMEOUT = 10000;
 const EMBED_PREF_KEY_PREFIX = "xuti:browser-embed-enabled:";
@@ -332,6 +333,38 @@ function requestExtensionBridge<T>(
       origin,
     );
   });
+}
+
+/** 通过统一「XUTI 小序浏览器助手」扩展执行竞品只读采集指令。 */
+export function extensionCompetitorCollectorRequest(
+  cmd: "PING" | "NAVIGATE" | "READ" | "FOCUS" | "RELEASE",
+  runId: string,
+  url?: string,
+  signal?: AbortSignal,
+): Promise<any> {
+  if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(runId)) {
+    return Promise.reject(new Error("任务无效"));
+  }
+  let normalizedUrl: string | undefined;
+  if (cmd === "NAVIGATE") {
+    const safe = localCollectorUrl(url);
+    if (!safe) {
+      return Promise.reject(
+        new Error("只支持指定品牌销量第一页和唯品会商品详情页"),
+      );
+    }
+    normalizedUrl = safe;
+  }
+  const timeout = cmd === "NAVIGATE" ? 15000 : 10000;
+  return requestExtensionBridge<any>(
+    `competitor.${cmd.toLowerCase()}`,
+    {
+      runId,
+      ...(normalizedUrl ? { url: normalizedUrl } : {}),
+    },
+    timeout,
+    signal,
+  );
 }
 
 /** 握手检测扩展可用性并登记当前工作台标签页，激活域内框架解锁规则。 */

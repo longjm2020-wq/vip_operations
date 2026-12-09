@@ -1,4 +1,5 @@
 import { assistantWebsiteUrl } from "../../../packages/contracts/src/assistant-web-command.js";
+import { localCollectorUrl } from "../../../packages/contracts/src/competitor-local.js";
 
 export type DesktopClientState = {
   version: string;
@@ -36,6 +37,7 @@ declare global {
       nativeUpdates?: true;
       localMediaIndex?: true;
       localFolderPicker?: true;
+      competitorCollector?: true;
     }>;
     chrome?: { webview?: WebViewBridge };
   }
@@ -59,6 +61,58 @@ export function canEmbedLocalBrowser() {
 
 export function canPickLocalFolder() {
   return isDesktopClient() && window.xutiDesktop?.localFolderPicker === true;
+}
+
+export function canCollectCompetitorLocally() {
+  return isDesktopClient() && window.xutiDesktop?.competitorCollector === true;
+}
+
+const DESKTOP_COLLECTOR_UUID_RE =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+
+/** 通过小序桌面端内置本地 WebView2 浏览器执行竞品只读采集指令。 */
+export function desktopCompetitorCollectorRequest(
+  cmd: "PING" | "NAVIGATE" | "READ" | "FOCUS" | "RELEASE",
+  runId: string,
+  url?: string,
+  signal?: AbortSignal,
+): Promise<any> {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canCollectCompetitorLocally() || !bridge) {
+    return Promise.reject(
+      new Error("请更新至最新版小序桌面端以使用内置本地浏览器采集"),
+    );
+  }
+  if (!DESKTOP_COLLECTOR_UUID_RE.test(runId)) {
+    return Promise.reject(new Error("任务无效"));
+  }
+  let normalizedUrl: string | undefined;
+  if (cmd === "NAVIGATE") {
+    const safe = localCollectorUrl(url);
+    if (!safe) {
+      return Promise.reject(
+        new Error("只支持指定品牌销量第一页和唯品会商品详情页"),
+      );
+    }
+    normalizedUrl = safe;
+  }
+  const action = `competitor-collect-${cmd.toLowerCase()}`;
+  return requestDesktopBridge<any>(
+    bridge,
+    {
+      action,
+      runId,
+      ...(normalizedUrl ? { url: normalizedUrl } : {}),
+    },
+    {
+      timeout: cmd === "NAVIGATE" ? 30000 : 15000,
+      timeoutMessage: "内置本地浏览器采集响应超时，请重试",
+      failureMessage: "内置本地浏览器采集执行失败",
+      valid: (value) => typeof value === "object" && value !== null,
+    },
+    signal,
+  );
 }
 
 export function openLocalBrowser(url?: string) {

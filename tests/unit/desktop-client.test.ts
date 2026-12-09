@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  canCollectCompetitorLocally,
   canEmbedLocalBrowser,
   canIndexLocalMedia,
   desktopClientRequest,
+  desktopCompetitorCollectorRequest,
   hideEmbeddedBrowser,
   isDesktopClient,
   navigateEmbeddedBrowser,
@@ -12,7 +14,11 @@ import {
   syncEmbeddedBrowser,
 } from "../../apps/web/src/desktop-client.js";
 
-function fixture(localMediaIndex = false, embeddedBrowser = false) {
+function fixture(
+  localMediaIndex = false,
+  embeddedBrowser = false,
+  competitorCollector = false,
+) {
   const messages = new Set<(event: MessageEvent) => void>();
   const leaves = new Set<() => void>();
   const sent: Record<string, string>[] = [];
@@ -28,6 +34,7 @@ function fixture(localMediaIndex = false, embeddedBrowser = false) {
       version: "1.1.0",
       ...(localMediaIndex ? { localMediaIndex: true } : {}),
       ...(embeddedBrowser ? { embeddedBrowser: true } : {}),
+      ...(competitorCollector ? { competitorCollector: true } : {}),
     },
     chrome: { webview: bridge },
     addEventListener: (_e: string, fn: () => void) => leaves.add(fn),
@@ -309,5 +316,88 @@ describe("desktop client connection bridge", () => {
     });
     f.reply({ channel: "xuti-desktop", id: f.sent[2].id, ok: true, data: { version: "1.4.0", connected: true, deviceId: "" } });
     await pHide;
+  });
+
+  it("supports built-in local browser competitor collection and rejects outdated clients or invalid URLs", async () => {
+    const runId = "55555555-5555-4555-8555-555555555555";
+    fixture();
+    expect(canCollectCompetitorLocally()).toBe(false);
+    await expect(
+      desktopCompetitorCollectorRequest("PING", runId),
+    ).rejects.toThrow("更新");
+
+    const f = fixture(false, false, true);
+    expect(canCollectCompetitorLocally()).toBe(true);
+    await expect(
+      desktopCompetitorCollectorRequest("PING", "bad-run"),
+    ).rejects.toThrow("任务无效");
+    await expect(
+      desktopCompetitorCollectorRequest("NAVIGATE", runId, "https://evil.test/"),
+    ).rejects.toThrow("唯品会");
+
+    const pPing = desktopCompetitorCollectorRequest("PING", runId);
+    expect(f.sent[0]).toMatchObject({
+      channel: "xuti-desktop",
+      action: "competitor-collect-ping",
+      runId,
+    });
+    f.reply({
+      channel: "xuti-desktop",
+      id: f.sent[0].id,
+      ok: true,
+      data: { version: "1.9.1", mode: "desktop" },
+    });
+    await expect(pPing).resolves.toMatchObject({ version: "1.9.1" });
+
+    const pNav = desktopCompetitorCollectorRequest(
+      "NAVIGATE",
+      runId,
+      "https://detail.vip.com/detail-1-2.html?from=rank",
+    );
+    expect(f.sent[1]).toMatchObject({
+      channel: "xuti-desktop",
+      action: "competitor-collect-navigate",
+      runId,
+      url: "https://detail.vip.com/detail-1-2.html",
+    });
+    f.reply({
+      channel: "xuti-desktop",
+      id: f.sent[1].id,
+      ok: true,
+      data: {},
+    });
+    await pNav;
+
+    const pRead = desktopCompetitorCollectorRequest("READ", runId);
+    expect(f.sent[2]).toMatchObject({
+      channel: "xuti-desktop",
+      action: "competitor-collect-read",
+      runId,
+    });
+    f.reply({
+      channel: "xuti-desktop",
+      id: f.sent[2].id,
+      ok: true,
+      data: { status: "READY", data: { kind: "DETAILS" } },
+    });
+    await expect(pRead).resolves.toMatchObject({ status: "READY" });
+
+    const pFocus = desktopCompetitorCollectorRequest("FOCUS", runId);
+    expect(f.sent[3]).toMatchObject({
+      channel: "xuti-desktop",
+      action: "competitor-collect-focus",
+      runId,
+    });
+    f.reply({ channel: "xuti-desktop", id: f.sent[3].id, ok: true, data: {} });
+    await pFocus;
+
+    const pRelease = desktopCompetitorCollectorRequest("RELEASE", runId);
+    expect(f.sent[4]).toMatchObject({
+      channel: "xuti-desktop",
+      action: "competitor-collect-release",
+      runId,
+    });
+    f.reply({ channel: "xuti-desktop", id: f.sent[4].id, ok: true, data: {} });
+    await pRelease;
   });
 });

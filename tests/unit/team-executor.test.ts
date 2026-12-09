@@ -581,6 +581,14 @@ describe("team orchestration", () => {
         error: { code: 503, metadata: { error_type: "provider_unavailable" } },
       }),
     ).toContain("模型供应端点不可用");
+    const quota400 = teamModelErrorMessage(400, {
+      error: {
+        message:
+          "Insufficient credits, this request requires a minimum balance of 0.05 credits. Please add your credit card and top-up your balance at https://my.runware.ai/wallet",
+      },
+    });
+    expect(quota400).toContain("模型服务额度不足");
+    expect(quota400).not.toMatch(/runware|wallet|0\.05|Insufficient/i);
   });
   it("discards oversized or malformed diagnostic bodies and returns only the safe HTTP classification", async () => {
     const signal = new AbortController().signal;

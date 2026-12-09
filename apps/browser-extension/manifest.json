@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "XUTI 小序浏览器助手",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "在 XUTI 工作台右栏内直接高速内嵌浏览外部网页，并提供本地网页自动化桥接能力。",
   "icons": {
     "16": "icons/icon-16.png",
