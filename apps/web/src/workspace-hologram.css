@@ -255,3 +255,15 @@
     transform: translate(var(--star-dx), var(--star-dy)) scale(1.15);
   }
 }
+
+/* 亮色主题适配：清透靛蓝星云与星尘转场效果 */
+:root[data-theme="light"] .workspace-scene-nebula::before {
+  background:
+    radial-gradient(ellipse at 40% 48%, rgba(67, 94, 229, 0.14), transparent 35%),
+    radial-gradient(ellipse at 62% 55%, rgba(8, 127, 150, 0.11), transparent 38%),
+    radial-gradient(ellipse at 48% 38%, rgba(96, 126, 238, 0.12), transparent 30%);
+}
+:root[data-theme="light"] .workspace-scene-nebula i {
+  background: var(--app-accent);
+  box-shadow: 0 0 10px rgba(67, 94, 229, 0.35);
+}

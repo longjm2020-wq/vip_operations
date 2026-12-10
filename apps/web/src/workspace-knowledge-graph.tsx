@@ -269,7 +269,25 @@ export function WorkspaceKnowledgeGraph({
   const [pinned, setPinned] = useState<string>();
   const [hover, setHover] = useState<string>();
   const [webglFallback, setWebglFallback] = useState(false);
+  const [isLightTheme, setIsLightTheme] = useState(
+    () =>
+      typeof document !== "undefined" &&
+      document.documentElement.dataset.theme === "light",
+  );
   const useWebGL = !compact && !webglFallback;
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const sync = () =>
+      setIsLightTheme(document.documentElement.dataset.theme === "light");
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    return () => observer.disconnect();
+  }, []);
 
   const hoverRef = useRef<string | undefined>(undefined);
   hoverRef.current = hover;
@@ -634,17 +652,28 @@ export function WorkspaceKnowledgeGraph({
             >
               <path d="M0 0 L8 4 L0 8z" fill="currentColor" />
             </marker>
-            {/* 纯净暗色玻璃球体基底 */}
+            {/* 按明暗主题自适应的玻璃球体基底 */}
             <radialGradient
               id={clipId + "-sphere-bg"}
               cx="34%"
               cy="28%"
               r="72%"
             >
-              <stop offset="0%" stopColor="#8ba6ff" stopOpacity="0.065" />
-              <stop offset="48%" stopColor="#121828" stopOpacity="0.16" />
-              <stop offset="88%" stopColor="#0c1120" stopOpacity="0.24" />
-              <stop offset="100%" stopColor="#6c8cff" stopOpacity="0.14" />
+              {isLightTheme ? (
+                <>
+                  <stop offset="0%" stopColor="#ffffff" stopOpacity="0.48" />
+                  <stop offset="48%" stopColor="#e6edff" stopOpacity="0.34" />
+                  <stop offset="88%" stopColor="#cfdafe" stopOpacity="0.32" />
+                  <stop offset="100%" stopColor="#435ee5" stopOpacity="0.16" />
+                </>
+              ) : (
+                <>
+                  <stop offset="0%" stopColor="#8ba6ff" stopOpacity="0.065" />
+                  <stop offset="48%" stopColor="#121828" stopOpacity="0.16" />
+                  <stop offset="88%" stopColor="#0c1120" stopOpacity="0.24" />
+                  <stop offset="100%" stopColor="#6c8cff" stopOpacity="0.14" />
+                </>
+              )}
             </radialGradient>
             {/* 克制的菲涅耳球缘微光 */}
             <radialGradient
@@ -653,9 +682,19 @@ export function WorkspaceKnowledgeGraph({
               cy="50%"
               r="50%"
             >
-              <stop offset="84%" stopColor="#6c8cff" stopOpacity="0" />
-              <stop offset="95%" stopColor="#6c8cff" stopOpacity="0.07" />
-              <stop offset="100%" stopColor="#9ec5ff" stopOpacity="0.18" />
+              {isLightTheme ? (
+                <>
+                  <stop offset="84%" stopColor="#435ee5" stopOpacity="0" />
+                  <stop offset="95%" stopColor="#435ee5" stopOpacity="0.09" />
+                  <stop offset="100%" stopColor="#5a76ee" stopOpacity="0.22" />
+                </>
+              ) : (
+                <>
+                  <stop offset="84%" stopColor="#6c8cff" stopOpacity="0" />
+                  <stop offset="95%" stopColor="#6c8cff" stopOpacity="0.07" />
+                  <stop offset="100%" stopColor="#9ec5ff" stopOpacity="0.18" />
+                </>
+              )}
             </radialGradient>
             {/* 极克制的左上柔滑反射高光 */}
             <radialGradient
@@ -664,9 +703,19 @@ export function WorkspaceKnowledgeGraph({
               cy="22%"
               r="36%"
             >
-              <stop offset="0%" stopColor="#e6f0ff" stopOpacity="0.11" />
-              <stop offset="50%" stopColor="#9ab8ff" stopOpacity="0.025" />
-              <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+              {isLightTheme ? (
+                <>
+                  <stop offset="0%" stopColor="#ffffff" stopOpacity="0.52" />
+                  <stop offset="50%" stopColor="#eef3ff" stopOpacity="0.16" />
+                  <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+                </>
+              ) : (
+                <>
+                  <stop offset="0%" stopColor="#e6f0ff" stopOpacity="0.11" />
+                  <stop offset="50%" stopColor="#9ab8ff" stopOpacity="0.025" />
+                  <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+                </>
+              )}
             </radialGradient>
           </defs>
           <g

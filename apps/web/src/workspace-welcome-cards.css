@@ -127,7 +127,7 @@
   flex-shrink: 0;
   border-radius: 8px;
   border: 1px solid var(--app-border);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--app-surface-subtle);
   color: var(--app-secondary);
   font-size: 15px;
   transition:
@@ -320,7 +320,7 @@
   padding: 10px 12px;
   border-radius: 8px;
   border: 1px solid var(--app-border);
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--app-surface-subtle);
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -382,4 +382,34 @@
   .welcome-cards-stage[data-layout="grid"] {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* 亮色主题适配：清透浮动功能卡片与白玉详情浮层 */
+:root[data-theme="light"] .welcome-card-chip {
+  background: var(--app-glass-bg);
+  border-color: var(--app-border);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+}
+:root[data-theme="light"] .welcome-card-chip[data-magnet="true"],
+:root[data-theme="light"] .welcome-card-chip:hover,
+:root[data-theme="light"] .welcome-card-chip:focus-visible {
+  border-color: var(--app-accent-border);
+  background: var(--app-glass-strong);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.1);
+}
+:root[data-theme="light"] .welcome-card-chip:focus-visible {
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--app-accent) 24%, transparent),
+    0 10px 28px rgba(15, 23, 42, 0.1);
+}
+:root[data-theme="light"] .welcome-detail-backdrop {
+  background: var(--app-scrim);
+}
+:root[data-theme="light"] .welcome-detail-backdrop.is-closing {
+  background: rgba(15, 23, 42, 0);
+}
+:root[data-theme="light"] .welcome-detail-card {
+  border-color: var(--app-overlay-border);
+  background: var(--app-elevated);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
 }

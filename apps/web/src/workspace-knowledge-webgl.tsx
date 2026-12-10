@@ -38,6 +38,37 @@ export interface WorkspaceKnowledgeWebGLProps {
 const ALL_MODES: readonly KnowledgeGraphMode[] = ["sphere", "nebula", "cluster"];
 const AUTO_MORPH_INTERVAL_MS = 14000;
 
+/** 亮色主题高定冷靛/深海青色阶（在亮白画布上保持清晰对比且不失克制高级感）。 */
+const LIGHT_TONE_HEX: Record<string, string> = {
+  amber: "#4a67b8",
+  indigo: "#3853d5",
+  cyan: "#0e7c94",
+  violet: "#5c63a8",
+  emerald: "#1d7874",
+  slate: "#475569",
+};
+const LIGHT_EMPLOYEE_NODE_HEX = "#0b8199";
+const LIGHT_BG_COLOR = new THREE.Color("#edf1fc");
+const DARK_PARTICLE_TINT = new THREE.Color("#e8f2ff");
+
+function readIsLightTheme(): boolean {
+  return (
+    typeof document !== "undefined" &&
+    document.documentElement.dataset.theme === "light"
+  );
+}
+
+function resolveThemeNodeHex(
+  kind: "note" | "employee",
+  tone: string,
+  fallback: string,
+  light: boolean,
+): string {
+  if (!light) return fallback;
+  if (kind === "employee") return LIGHT_EMPLOYEE_NODE_HEX;
+  return LIGHT_TONE_HEX[tone] ?? "#435ee5";
+}
+
 /** 从三种形态中随机挑选下一个目标形态（避免连续重复同一形态）。 */
 function pickRandomMode(exclude?: KnowledgeGraphMode): KnowledgeGraphMode {
   const pool = exclude ? ALL_MODES.filter((m) => m !== exclude) : ALL_MODES;
@@ -141,6 +172,7 @@ function buildAtmosphereSphereGroup(
     uniforms: {
       uTime: { value: 0 },
       uOpacity: { value: 1.0 },
+      uAlphaScale: { value: 1.0 },
       uDeepColor: { value: new THREE.Color("#090c14") },
       uNebulaColor: { value: new THREE.Color("#222d44") },
       uRimColor: { value: new THREE.Color("#7388ab") },
@@ -160,6 +192,7 @@ function buildAtmosphereSphereGroup(
     fragmentShader: `
       uniform float uTime;
       uniform float uOpacity;
+      uniform float uAlphaScale;
       uniform vec3 uDeepColor;
       uniform vec3 uNebulaColor;
       uniform vec3 uRimColor;
@@ -179,7 +212,7 @@ function buildAtmosphereSphereGroup(
         float swirl = 0.5 + 0.5 * wave(vLocalPos + vec3(wave(vLocalPos * 1.9) * 0.25));
         vec3 inner = mix(uDeepColor, uNebulaColor, swirl * 0.2);
         vec3 col = mix(inner, uRimColor, fresnel * 0.56);
-        float alpha = (0.12 + swirl * 0.045 + fresnel * 0.28) * uOpacity;
+        float alpha = (0.12 + swirl * 0.045 + fresnel * 0.28) * uOpacity * uAlphaScale;
         gl_FragColor = vec4(col, alpha);
       }
     `,
@@ -273,11 +306,15 @@ function buildAtmosphereSphereGroup(
 }
 
 /** 构造纯净深空远景微星（极细针尖星点，彻底移除所有模糊雾团斑块，保持背景绝对清透）。 */
-function buildStarfield(orbTex: THREE.Texture): THREE.Points {
+function buildStarfield(orbTex: THREE.Texture): {
+  points: THREE.Points;
+  brightness: Float32Array;
+} {
   const rng = seededRand(992026);
   const starCount = 220;
   const starPos = new Float32Array(starCount * 3);
   const starCol = new Float32Array(starCount * 3);
+  const brightness = new Float32Array(starCount);
   const baseStarColor = new THREE.Color("#b8c7de");
   for (let i = 0; i < starCount; i++) {
     const u = rng() * 2 - 1;
@@ -288,6 +325,7 @@ function buildStarfield(orbTex: THREE.Texture): THREE.Points {
     starPos[i * 3 + 1] = u * r * 0.85;
     starPos[i * 3 + 2] = Math.sin(theta) * s * r;
     const br = 0.35 + rng() * 0.65;
+    brightness[i] = br;
     starCol[i * 3] = baseStarColor.r * br;
     starCol[i * 3 + 1] = baseStarColor.g * br;
     starCol[i * 3 + 2] = baseStarColor.b * br;
@@ -305,7 +343,7 @@ function buildStarfield(orbTex: THREE.Texture): THREE.Points {
     blending: THREE.AdditiveBlending,
     sizeAttenuation: true,
   });
-  return new THREE.Points(starGeo, starMat);
+  return { points: new THREE.Points(starGeo, starMat), brightness };
 }
 
 /** 按容器宽高比自适应计算各模式最佳观赏相机位置，确保窄屏与宽屏均舒展不贴边。 */
@@ -365,8 +403,12 @@ export default function WorkspaceKnowledgeWebGL({
   const [focusCategory, setFocusCategory] = useState<string | undefined>(
     undefined,
   );
+  const [isLightTheme, setIsLightTheme] = useState<boolean>(readIsLightTheme);
 
   const modeRef = useRef<KnowledgeGraphMode>(mode);
+  const isLightThemeRef = useRef<boolean>(isLightTheme);
+  isLightThemeRef.current = isLightTheme;
+  const applyThemeRef = useRef<((light: boolean) => void) | null>(null);
   const reducedMotionRef = useRef(reducedMotion);
   reducedMotionRef.current = reducedMotion;
   const autoPlayRef = useRef(autoPlay);
@@ -447,6 +489,24 @@ export default function WorkspaceKnowledgeWebGL({
     flyToNode(pinnedRef.current, mode);
   }, [mode]);
 
+  // 实时监听全站明暗主题切换，无刷新平滑切换 WebGL 材质混合模式与节点色阶
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const sync = () => {
+      const next = readIsLightTheme();
+      setIsLightTheme(next);
+      isLightThemeRef.current = next;
+      applyThemeRef.current?.(next);
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    return () => observer.disconnect();
+  }, []);
+
   // 自动在「经纬球体 / 科幻星云 / 分类星团」三种形态间随机平滑形变播放；用户交互聚焦或暂停时静默等待
   useEffect(() => {
     if (!autoPlay || reducedMotion || pinnedId || focusCategory) return;
@@ -523,7 +583,7 @@ export default function WorkspaceKnowledgeWebGL({
     const flareTex = createStarFlareTexture();
 
     // 1. 纯净远景针尖微星背景（零雾斑污渍）
-    const stars = buildStarfield(orbTex);
+    const { points: stars, brightness: starBrightness } = buildStarfield(orbTex);
     scene.add(stars);
 
     // 2. 经纬球体舞台（清透大气球壳 + 疏朗全息经纬线 + 赤道微星环）
@@ -589,6 +649,8 @@ export default function WorkspaceKnowledgeWebGL({
         haloMat: THREE.SpriteMaterial;
         orbitDust: THREE.Points;
         orbitDustMat: THREE.PointsMaterial;
+        darkColor: THREE.Color;
+        lightColor: THREE.Color;
         current: THREE.Vector3;
         phase: number;
       }
@@ -607,6 +669,9 @@ export default function WorkspaceKnowledgeWebGL({
 
       const baseColor = new THREE.Color(node.color);
       const isEmp = node.kind === "employee";
+      const lightColor = new THREE.Color(
+        resolveThemeNodeHex(node.kind, node.tone, node.color, true),
+      );
 
       const hitMesh = new THREE.Mesh(
         new THREE.SphereGeometry(14, 10, 10),
@@ -679,6 +744,8 @@ export default function WorkspaceKnowledgeWebGL({
         haloMat,
         orbitDust,
         orbitDustMat,
+        darkColor: baseColor,
+        lightColor,
         current: cur,
         phase: idx * 0.85,
       });
@@ -697,6 +764,7 @@ export default function WorkspaceKnowledgeWebGL({
       mat: THREE.LineBasicMaterial;
       phaseOffset: number;
       baseColor: THREE.Color;
+      lightColor: THREE.Color;
       particleJitter: Float32Array;
     }[] = [];
 
@@ -713,6 +781,16 @@ export default function WorkspaceKnowledgeWebGL({
       const baseColor = edge.grant
         ? new THREE.Color(EMPLOYEE_NODE_HEX)
         : new THREE.Color(sourceNode?.color || "#8298ff");
+      const lightEdgeColor = edge.grant
+        ? new THREE.Color(LIGHT_EMPLOYEE_NODE_HEX)
+        : new THREE.Color(
+            resolveThemeNodeHex(
+              sourceNode?.kind ?? "note",
+              sourceNode?.tone ?? "indigo",
+              sourceNode?.color || "#435ee5",
+              true,
+            ),
+          );
 
       // 两端平滑渐隐曲线色（sin(pi*t) 柔化），使连线像丝绸光丝而非硬直杆
       for (let s = 0; s < vertCount; s++) {
@@ -752,6 +830,7 @@ export default function WorkspaceKnowledgeWebGL({
         mat,
         phaseOffset: (idx * 0.213) % 1,
         baseColor,
+        lightColor: lightEdgeColor,
         particleJitter,
       });
     });
@@ -782,6 +861,124 @@ export default function WorkspaceKnowledgeWebGL({
     });
     const particlePoints = new THREE.Points(particleGeo, particleMat);
     scene.add(particlePoints);
+
+    // 按当前明暗主题统一切换材质混合模式、球体大气着色器与节点/连线色阶
+    const applySceneTheme = (light: boolean) => {
+      const blending = light ? THREE.NormalBlending : THREE.AdditiveBlending;
+      renderer.toneMappingExposure = light ? 1.02 : 1.18;
+
+      // 远景微星
+      const starColAttr = stars.geometry.attributes.color as THREE.BufferAttribute;
+      const starArr = starColAttr.array as Float32Array;
+      const starDarkBase = new THREE.Color("#b8c7de");
+      const starLightTint = new THREE.Color("#5c74c2");
+      const starLightSoft = new THREE.Color("#cbd6f2");
+      const starTmp = new THREE.Color();
+      for (let i = 0; i < starBrightness.length; i++) {
+        const br = starBrightness[i]!;
+        if (light) {
+          starTmp.copy(starLightSoft).lerp(starLightTint, br);
+          starArr[i * 3] = starTmp.r;
+          starArr[i * 3 + 1] = starTmp.g;
+          starArr[i * 3 + 2] = starTmp.b;
+        } else {
+          starArr[i * 3] = starDarkBase.r * br;
+          starArr[i * 3 + 1] = starDarkBase.g * br;
+          starArr[i * 3 + 2] = starDarkBase.b * br;
+        }
+      }
+      starColAttr.needsUpdate = true;
+      const starMat = stars.material as THREE.PointsMaterial;
+      starMat.blending = blending;
+      starMat.opacity = light ? 0.34 : 0.3;
+      starMat.needsUpdate = true;
+
+      // 经纬球体大气与线框
+      const atmo = sphereGroup.getObjectByName("sphere-atmo") as THREE.Mesh | undefined;
+      if (atmo) {
+        const m = atmo.material as THREE.ShaderMaterial;
+        m.uniforms.uDeepColor.value.set(light ? "#f4f7ff" : "#090c14");
+        m.uniforms.uNebulaColor.value.set(light ? "#d8e3ff" : "#222d44");
+        m.uniforms.uRimColor.value.set(light ? "#4c68d8" : "#7388ab");
+        m.uniforms.uAlphaScale.value = light ? 0.72 : 1.0;
+      }
+      const wire = sphereGroup.getObjectByName("sphere-wire") as THREE.LineSegments | undefined;
+      if (wire) {
+        const m = wire.material as THREE.LineBasicMaterial;
+        m.color.set(light ? "#4f6bc4" : "#869fc9");
+        m.blending = blending;
+        m.needsUpdate = true;
+      }
+      const eq = sphereGroup.getObjectByName("sphere-equator-dust") as THREE.Points | undefined;
+      if (eq) {
+        const m = eq.material as THREE.PointsMaterial;
+        m.color.set(light ? "#4a66c2" : "#95aac8");
+        m.blending = blending;
+        m.needsUpdate = true;
+      }
+
+      // 分类星团星尘环
+      for (const cv of clusterVisuals) {
+        cv.dustMat.color.set(light ? "#4b66bd" : "#9fb3d1");
+        cv.dustMat.blending = blending;
+        cv.dustMat.needsUpdate = true;
+      }
+
+      // 节点三层精灵与伴星
+      const darkCoreLift = new THREE.Color("#eef4ff");
+      const whiteTint = new THREE.Color("#ffffff");
+      for (const obj of nodeObjects.values()) {
+        const isEmp = obj.node.kind === "employee";
+        if (light) {
+          obj.haloMat.color.copy(obj.lightColor);
+          obj.coreMat.color.copy(obj.lightColor);
+          obj.orbitDustMat.color.copy(obj.lightColor);
+        } else {
+          obj.haloMat.color.copy(obj.darkColor);
+          obj.coreMat.color
+            .copy(obj.darkColor)
+            .lerp(darkCoreLift, isEmp ? 0.35 : 0.28);
+          obj.orbitDustMat.color.copy(obj.darkColor).lerp(whiteTint, 0.25);
+        }
+        obj.haloMat.blending = blending;
+        obj.haloMat.needsUpdate = true;
+        obj.coreMat.blending = blending;
+        obj.coreMat.needsUpdate = true;
+        obj.orbitDustMat.blending = blending;
+        obj.orbitDustMat.needsUpdate = true;
+      }
+
+      // 能量丝带连线顶点色与混合模式
+      const edgeTmp = new THREE.Color();
+      const vertCount = EDGE_SEGMENTS + 1;
+      for (const edge of edgeObjects) {
+        for (let s = 0; s < vertCount; s++) {
+          const t = s / EDGE_SEGMENTS;
+          const fade = Math.pow(Math.sin(t * Math.PI), 0.75);
+          if (light) {
+            edgeTmp
+              .copy(LIGHT_BG_COLOR)
+              .lerp(edge.lightColor, 0.38 + fade * 0.62);
+          } else {
+            edgeTmp.copy(edge.baseColor).multiplyScalar(0.28 + fade * 0.72);
+          }
+          edge.colors[s * 3] = edgeTmp.r;
+          edge.colors[s * 3 + 1] = edgeTmp.g;
+          edge.colors[s * 3 + 2] = edgeTmp.b;
+        }
+        edge.line.geometry.attributes.color.needsUpdate = true;
+        edge.mat.blending = blending;
+        edge.mat.needsUpdate = true;
+      }
+
+      // 连线能量粒子流混合模式
+      particleMat.blending = blending;
+      particleMat.opacity = light ? 0.88 : 0.76;
+      particleMat.needsUpdate = true;
+    };
+
+    applyThemeRef.current = applySceneTheme;
+    applySceneTheme(isLightThemeRef.current);
 
     // 8. 鼠标射线检测 + 点击区分拖拽
     const raycaster = new THREE.Raycaster();
@@ -892,6 +1089,7 @@ export default function WorkspaceKnowledgeWebGL({
       elapsed += isReduced ? 0 : dt;
 
       const curMode = modeRef.current;
+      const isLight = isLightThemeRef.current;
       const morphLerp = isReduced ? 1 : 1 - Math.exp(-dt * 6.0);
 
       // 1. 相机平滑飞入 / 自动旋转
@@ -942,13 +1140,14 @@ export default function WorkspaceKnowledgeWebGL({
           | undefined;
         if (wire) {
           (wire.material as THREE.LineBasicMaterial).opacity =
-            0.055 * sphereOpacity;
+            (isLight ? 0.14 : 0.055) * sphereOpacity;
         }
         const eq = sphereGroup.getObjectByName("sphere-equator-dust") as
           | THREE.Points
           | undefined;
         if (eq) {
-          (eq.material as THREE.PointsMaterial).opacity = 0.32 * sphereOpacity;
+          (eq.material as THREE.PointsMaterial).opacity =
+            (isLight ? 0.42 : 0.32) * sphereOpacity;
           if (!isReduced) eq.rotation.y += dt * 0.06;
         }
       }
@@ -962,7 +1161,7 @@ export default function WorkspaceKnowledgeWebGL({
         for (const cv of clusterVisuals) {
           const catMatch = !activeCat || activeCat === cv.category;
           const mult = catMatch ? 1 : 0.14;
-          cv.dustMat.opacity = 0.34 * clusterOpacity * mult;
+          cv.dustMat.opacity = (isLight ? 0.44 : 0.34) * clusterOpacity * mult;
           if (!isReduced) cv.dustPoints.rotation.z += dt * 0.05;
         }
       }
@@ -1095,20 +1294,32 @@ export default function WorkspaceKnowledgeWebGL({
         obj.group.scale.setScalar(s);
 
         const isEmp = obj.node.kind === "employee";
-        obj.coreMat.opacity = isSelf ? 0.98 : related ? 0.9 : 0.2;
+        obj.coreMat.opacity = isSelf ? 0.98 : related ? (isLight ? 0.94 : 0.9) : 0.2;
         obj.haloMat.opacity = isSelf
-          ? 0.62
+          ? isLight
+            ? 0.38
+            : 0.62
           : related
             ? isEmp
-              ? 0.36
-              : 0.28
+              ? isLight
+                ? 0.24
+                : 0.36
+              : isLight
+                ? 0.18
+                : 0.28
             : 0.05;
         obj.orbitDustMat.opacity = isSelf
-          ? 0.72
+          ? isLight
+            ? 0.78
+            : 0.72
           : related
             ? isEmp
-              ? 0.48
-              : 0.3
+              ? isLight
+                ? 0.56
+                : 0.48
+              : isLight
+                ? 0.38
+                : 0.3
             : 0.05;
 
         const labelEl = labelRefs.current.get(obj.node.id);
@@ -1260,7 +1471,15 @@ export default function WorkspaceKnowledgeWebGL({
             : false;
 
         // 未选中/未悬停默认完全透明（0），仅在悬停/选中/定位节点或高亮分类时平滑浮现
-        const targetEdgeOp = edgeActive ? (edge.grant ? 0.56 : 0.68) : 0;
+        const targetEdgeOp = edgeActive
+          ? edge.grant
+            ? isLight
+              ? 0.72
+              : 0.56
+            : isLight
+              ? 0.82
+              : 0.68
+          : 0;
 
         const edgeLerp = isReduced ? 1 : 1 - Math.exp(-dt * 11);
         edge.mat.opacity += (targetEdgeOp - edge.mat.opacity) * edgeLerp;
@@ -1306,14 +1525,22 @@ export default function WorkspaceKnowledgeWebGL({
           particlePositions[pBase + 2] = pz;
 
           const visFactor = Math.min(1, edge.mat.opacity / 0.25);
-          const brightness =
-            (edgeActive ? 1.0 : 0.55) * (0.25 + archFade * 0.8) * visFactor;
-          tmpColor
-            .copy(edge.baseColor)
-            .lerp(new THREE.Color("#e8f2ff"), edgeActive ? 0.45 : 0.2);
-          particleColors[pBase] = tmpColor.r * brightness;
-          particleColors[pBase + 1] = tmpColor.g * brightness;
-          particleColors[pBase + 2] = tmpColor.b * brightness;
+          if (isLight) {
+            const blend = Math.min(1, (0.35 + archFade * 0.65) * visFactor);
+            tmpColor.copy(LIGHT_BG_COLOR).lerp(edge.lightColor, blend);
+            particleColors[pBase] = tmpColor.r;
+            particleColors[pBase + 1] = tmpColor.g;
+            particleColors[pBase + 2] = tmpColor.b;
+          } else {
+            const brightness =
+              (edgeActive ? 1.0 : 0.55) * (0.25 + archFade * 0.8) * visFactor;
+            tmpColor
+              .copy(edge.baseColor)
+              .lerp(DARK_PARTICLE_TINT, edgeActive ? 0.45 : 0.2);
+            particleColors[pBase] = tmpColor.r * brightness;
+            particleColors[pBase + 1] = tmpColor.g * brightness;
+            particleColors[pBase + 2] = tmpColor.b * brightness;
+          }
           pIdx += 1;
         }
       }
@@ -1354,6 +1581,7 @@ export default function WorkspaceKnowledgeWebGL({
       flareTex.dispose();
       renderer.dispose();
       if (domEl.parentNode === host) host.removeChild(domEl);
+      applyThemeRef.current = null;
       controlsRef.current = null;
       cameraRef.current = null;
     };
@@ -1450,7 +1678,14 @@ export default function WorkspaceKnowledgeWebGL({
                   <div className="workspace-kgraph__inspector-head">
                     <span
                       className="workspace-kgraph__inspector-dot"
-                      style={{ background: info.color }}
+                      style={{
+                        background: resolveThemeNodeHex(
+                          info.kind,
+                          info.tone,
+                          info.color,
+                          isLightTheme,
+                        ),
+                      }}
                     />
                     <span className="workspace-kgraph__inspector-cat">
                       {info.kind === "employee" ? "AI 员工" : info.category}
@@ -1496,7 +1731,14 @@ export default function WorkspaceKnowledgeWebGL({
                   >
                     <span
                       className="workspace-kgraph__cat-dot"
-                      style={{ background: c.color }}
+                      style={{
+                        background: resolveThemeNodeHex(
+                          "note",
+                          c.tone,
+                          c.color,
+                          isLightTheme,
+                        ),
+                      }}
                       aria-hidden="true"
                     />
                     <span>{c.category}</span>

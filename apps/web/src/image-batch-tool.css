@@ -9,7 +9,7 @@
 .image-batch-path { display: flex; flex-direction: column; gap: 6px; overflow-wrap: anywhere; white-space: normal; }
 .image-batch-path strong { font-weight: 500; }
 .image-batch-path small.image-batch-error { color: var(--app-danger, #c33c32); }
-.image-batch-thumb { width: 58px; height: 68px; object-fit: contain; background: repeating-conic-gradient(#eee 0% 25%, white 0% 50%) 50% / 12px 12px; border: 1px solid var(--app-border); border-radius: 4px; }
+.image-batch-thumb { width: 58px; height: 68px; object-fit: contain; background: repeating-conic-gradient(var(--app-surface-soft) 0% 25%, var(--app-surface) 0% 50%) 50% / 12px 12px; border: 1px solid var(--app-border); border-radius: 4px; }
 .image-batch-bulk .ant-input, .image-batch-bulk .ant-select { width: 190px; }
 .image-batch-table .ant-select { width: 100%; }
 .image-batch-table .ant-input-number { width: 66px; }

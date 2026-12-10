@@ -500,8 +500,8 @@
   color: var(--app-secondary);
 }
 .assistant-browser-newtab-search-btn.ant-btn.is-ready {
-  background: var(--app-accent, #4658ef) !important;
-  color: #fff;
+  background: var(--app-accent-fill) !important;
+  color: var(--app-on-accent);
 }
 .assistant-browser-newtab-search-btn.ant-btn:disabled {
   opacity: 0.45;
@@ -733,7 +733,7 @@ body:has(.assistant-browser-workspace.ant-drawer-open) .companion-voice-prompt {
   border-radius: 999px;
 }
 .assistant-browser-search-lead {
-  color: rgba(154, 164, 186, 0.72);
+  color: var(--app-subtle);
   font-size: 14px;
   flex-shrink: 0;
 }
@@ -757,7 +757,7 @@ body:has(.assistant-browser-workspace.ant-drawer-open) .companion-voice-prompt {
   justify-content: space-between;
   font-size: 12px;
   font-weight: 500;
-  color: rgba(156, 166, 188, 0.78);
+  color: var(--app-secondary);
 }
 .assistant-browser-open-grid {
   display: flex;
@@ -793,4 +793,41 @@ body:has(.assistant-browser-workspace.ant-drawer-open) .companion-voice-prompt {
 .assistant-browser-open-tile .anticon {
   font-size: 15px;
   color: rgba(186, 196, 218, 0.82);
+}
+
+/* ==================== 亮色主题专属适配 ==================== */
+:root[data-theme="light"] .assistant-browser-stream-badge {
+  background: var(--app-success-bg);
+  color: var(--app-success);
+}
+:root[data-theme="light"] .assistant-browser-stream-badge::before {
+  background: var(--app-success);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--app-success) 50%, transparent);
+}
+:root[data-theme="light"] .workspace-browser-sidebar .assistant-browser-tabbar {
+  border-bottom-color: var(--app-border);
+  background: var(--app-muted);
+}
+:root[data-theme="light"] .workspace-browser-sidebar .assistant-browser-tab-active {
+  border-color: var(--app-accent-border);
+  background: var(--app-accent-soft);
+}
+:root[data-theme="light"] .workspace-browser-sidebar .assistant-browser-newtab-search {
+  border-color: var(--app-border-strong);
+  background: var(--app-surface);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+}
+:root[data-theme="light"] .assistant-browser-open-tile {
+  border-color: var(--app-border);
+  background: var(--app-surface);
+  color: var(--app-text);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+:root[data-theme="light"] .assistant-browser-open-tile:hover {
+  border-color: var(--app-accent-border);
+  background: var(--app-hover);
+  color: var(--app-text-strong);
+}
+:root[data-theme="light"] .assistant-browser-open-tile .anticon {
+  color: var(--app-secondary);
 }

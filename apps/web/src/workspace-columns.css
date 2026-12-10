@@ -106,7 +106,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #4cc38a;
+  background: var(--app-success, #4cc38a);
   animation: stage-nav-pulse 1.8s ease-in-out infinite;
 }
 @keyframes stage-nav-pulse {
@@ -364,11 +364,11 @@
   min-width: 28px;
   height: 28px;
   border-radius: 999px;
-  color: rgba(176, 190, 216, 0.78);
+  color: var(--app-secondary);
 }
 .workspace-inline-chat-actions > .ant-btn:not(.stage-close-btn):hover {
-  color: #f4f7ff;
-  background: rgba(255, 255, 255, 0.06);
+  color: var(--app-text);
+  background: var(--app-surface-soft);
 }
 .workspace-inline-chat-scroll {
   flex: 1;
@@ -452,7 +452,7 @@
 }
 .workspace-browser-edge-toggle:hover {
   color: var(--app-text);
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--app-surface-soft);
 }
 .workspace-browser-edge-toggle:focus-visible {
   outline: 1px solid var(--stage-accent);
@@ -470,7 +470,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #4cc38a;
+  background: var(--app-success, #4cc38a);
   animation: stage-nav-pulse 1.8s ease-in-out infinite;
 }
 
@@ -725,4 +725,79 @@ body:has(.sidebar:not(.ant-layout-sider-collapsed) .sidebar-workspace-slot:not(:
   .workspace-tool-panels[data-tool="employees"] .employee-panel {
     padding-inline: 14px;
   }
+}
+
+/* 亮色主题适配：通透白玉舞台阶梯、柔和发丝边线与清晰状态语义色 */
+:root[data-theme="light"] .workspace-columns.workspace-stage {
+  --stage-surface: rgba(255, 255, 255, 0.88);
+  --stage-surface-raised: rgba(255, 255, 255, 0.96);
+  --stage-hairline: rgba(15, 23, 42, 0.08);
+  --stage-hairline-strong: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.07);
+}
+:root[data-theme="light"] .workspace-stage .stage-close-btn.ant-btn {
+  border-color: var(--app-border);
+  background: var(--app-glass-bg);
+  color: var(--app-secondary);
+}
+:root[data-theme="light"] .workspace-stage .stage-close-btn.ant-btn:hover {
+  color: var(--app-text-strong);
+  border-color: var(--app-accent-border);
+  background: var(--app-accent-soft);
+}
+:root[data-theme="light"] .workspace-browser-sidebar {
+  background: var(--app-glass-strong);
+}
+:root[data-theme="light"] .workspace-stage .ant-segmented .ant-segmented-item-selected {
+  color: var(--app-accent);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+:root[data-theme="light"] .workspace-stage .ant-tag {
+  background: var(--app-surface-soft);
+  color: var(--app-secondary);
+}
+:root[data-theme="light"] .workspace-stage .ant-tag-success {
+  border-color: color-mix(in srgb, var(--app-success) 30%, transparent);
+  background: var(--app-success-bg);
+  color: var(--app-success);
+}
+:root[data-theme="light"] .workspace-stage .ant-tag-processing {
+  border-color: var(--app-accent-border);
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+}
+:root[data-theme="light"] .workspace-stage .ant-tag-warning {
+  border-color: color-mix(in srgb, var(--app-warning) 30%, transparent);
+  background: var(--app-warning-bg);
+  color: var(--app-warning);
+}
+:root[data-theme="light"] .workspace-stage .ant-tag-error {
+  border-color: color-mix(in srgb, var(--app-danger) 30%, transparent);
+  background: var(--app-danger-bg);
+  color: var(--app-danger);
+}
+:root[data-theme="light"] .workspace-stage .workspace-tool-panels .assistant-desktop-device,
+:root[data-theme="light"] .workspace-stage .workspace-tool-panels .assistant-desktop-card,
+:root[data-theme="light"] .workspace-stage .workspace-tool-panels .assistant-memory-entry,
+:root[data-theme="light"] .workspace-stage .workspace-tool-panels .assistant-memory-editor {
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
+}
+:root[data-theme="light"] .workspace-stage .assistant-compose-pill {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 6px 22px rgba(15, 23, 42, 0.08);
+}
+:root[data-theme="light"] .workspace-stage .assistant-compose-pill:hover {
+  border-color: var(--app-accent-border);
+}
+:root[data-theme="light"] .workspace-stage .assistant-compose .ant-sender {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 10px 30px rgba(15, 23, 42, 0.1);
+}
+:root[data-theme="light"] .workspace-stage .assistant-compose .ant-sender:focus-within {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 0 0 2px color-mix(in srgb, var(--stage-accent) 18%, transparent),
+    0 12px 32px rgba(67, 94, 229, 0.12);
 }

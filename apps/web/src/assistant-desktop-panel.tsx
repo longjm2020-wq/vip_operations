@@ -391,7 +391,7 @@ export function AssistantDesktopPanel({
               )}
             </Space>
             {d.localPythonWorker && d.localPythonEnv?.stage && (
-              <div style={{ marginTop: 6, fontSize: 12, color: "#666" }}>
+              <div style={{ marginTop: 6, fontSize: 12, color: "var(--app-secondary)" }}>
                 {d.localPythonEnv.stage}
                 {d.localPythonEnv.error ? `（${d.localPythonEnv.error}）` : ""}
               </div>
@@ -444,7 +444,7 @@ export function AssistantDesktopPanel({
               </div>
               <div style={{ fontSize: 12, marginTop: 4 }}>{job.stage}</div>
               {job.localOutputDir && (
-                <div style={{ fontSize: 12, marginTop: 2, color: "#666" }}>
+                <div style={{ fontSize: 12, marginTop: 2, color: "var(--app-secondary)" }}>
                   本机输出目录：{job.localOutputDir}
                 </div>
               )}
