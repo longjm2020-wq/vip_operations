@@ -50,7 +50,7 @@ const hostnameAfterComputer =
   /^(?:在|用|使用)(?:我的)?(?:电脑|设备)\s+([A-Za-z0-9][A-Za-z0-9._-]{0,62})\s*(?:上|中|里|[,，:：])\s*/u;
 
 const publicSearchAction =
-  /^(?:(?:(?:能(?:不能)?|可以|可不可以)\s*(?:帮我\s*)?)?(?:(?:上网|联网|(?:在)?(?:网上|公开网页上))\s*(?:搜索|搜一搜|搜一下|查|找|检索)|搜索(?!引擎|框|功能|算法|按钮|栏)|搜一搜|搜一下|搜\s+|检索(?!算法|原理)|查找公开|查找网上)\s*\S|(?:(?:can you|could you|would you)\s+)?(?:search(?:\s+(?:for|the web for))?|look up)\s+\S)/iu;
+  /^(?:(?:(?:能(?:不能)?|可以|可不可以)\s*(?:帮我\s*)?)?(?:(?:上网|联网|(?:从|在|去)?(?:GitHub|网上|公开网页|开源社区|全网)(?:上|里|中)?)\s*(?:搜索|搜寻|搜一搜|搜一下|查|找|检索)|搜索(?!引擎|框|功能|算法|按钮|栏)|搜寻|搜一搜|搜一下|搜\s+|检索(?!算法|原理)|查找公开|查找网上)\s*\S|(?:(?:can you|could you|would you)\s+)?(?:search(?:\s+(?:for|the web for|github for))?|look up)\s+\S)/iu;
 const currentInformation =
   /(?:现在|目前|当前|今日|今天|明天|后天|昨天|近期|最近|最新|实时|本周|本月|今年|\b(?:current|today|tomorrow|yesterday|latest|recent|right now|this week|this month|this year)\b)/iu;
 const publicInformation =

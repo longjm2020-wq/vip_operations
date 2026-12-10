@@ -1791,6 +1791,7 @@ export async function postRelayStationChat(
     "parallel_tool_calls",
     "reasoning_effort",
     "enable_thinking",
+    "web_search_options",
   ];
   const payload: Record<string, unknown> = {
     ...Object.fromEntries(

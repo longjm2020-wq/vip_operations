@@ -29,6 +29,7 @@ import {
   assistantActionHref,
   assistantSafeError,
 } from "./assistant-actions.js";
+import { searchAgentWeb, searchTool } from "./agent-search.js";
 
 type ToolDefinition = {
   type: "function";
@@ -158,6 +159,7 @@ export function assistantToolDefinitions(c: Context) {
             },
             ["goal", "groupName", "preferredEmployeeNames"],
           ),
+          searchTool,
         ]
       : []),
     tool(
@@ -172,6 +174,7 @@ export type AssistantToolSession = {
   evidence: AssistantEvidence[];
   actions: AssistantAction[];
   memorySuggestions: { title: string; content: string }[];
+  citations?: { title: string; url: string }[];
 };
 const searchText = z
   .string()
@@ -505,6 +508,45 @@ export async function executeAssistantTool(
         instruction: recruitedNames.length
           ? `已自动新建缺失职能的 AI 员工（${recruitedNames.join("、")}），创建任务执行群并开始调度成员执行；请明确告知用户已自动新建了哪些岗位员工、群名称、参群成员及可在群里查看进度与成品。`
           : "已自动创建 AI 员工任务执行群并开始调度成员执行，请简短告知用户群名称、参群成员与可在群里查看进度与成品。",
+      };
+    } else if (name === "search_web") {
+      const { query } = parse(
+        z.object({ query: z.string().trim().min(1).max(300) }).strict(),
+        input,
+      );
+      const found = await searchAgentWeb(
+        {},
+        "",
+        JSON.stringify({ query }),
+        AbortSignal.timeout(45000),
+        undefined,
+        true,
+      );
+      const existingCitations = session.citations || [];
+      const mergedCitations = [
+        ...new Map(
+          [...existingCitations, ...found.citations].map((item) => [
+            item.url,
+            item,
+          ]),
+        ).values(),
+      ].slice(0, 10);
+      session.citations = mergedCitations;
+      evidence.title = `联网公开检索 · ${query.slice(0, 32)}`;
+      evidence.summary = `已检索到 ${found.citations.length} 条可核验公开来源。`;
+      evidence.rows = found.citations.slice(0, 8).map((item) => ({
+        label: item.title,
+        value: item.url,
+        href: item.url,
+      }));
+      session.evidence.push(evidence);
+      return {
+        ok: true,
+        query,
+        summary: found.text,
+        citations: found.citations,
+        instruction:
+          "请基于上述真实检索结果和来源链接直接用简洁中文回复用户，保留可核验的仓库/网页名称、核心特点与链接，不要编造未出现的仓库或地址。",
       };
     } else if (name === "propose_memory") {
       const memory = parse(

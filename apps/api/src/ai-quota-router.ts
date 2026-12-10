@@ -74,6 +74,8 @@ export interface ExecuteChatFallbackOptions {
   tools?: unknown[];
   toolChoice?: unknown;
   plugins?: unknown[];
+  /** 可选启用支持中转站（如 AiHubMix）的原生联网搜索参数 `web_search_options`。 */
+  webSearchOptions?: Record<string, unknown>;
   reasoningEffort?: "none" | "low" | "medium" | "high";
   /** 优先选择高性价比模型回退（将 Claude Opus / Fable 等超昂贵旗舰置于队尾兜底） */
   preferCostEffective?: boolean;
@@ -463,6 +465,7 @@ function buildCandidateBody(
       RELAY_FIELDS.filter((k) => base[k] !== undefined).map((k) => [k, base[k]]),
     ),
     ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+    ...(options.webSearchOptions ? { web_search_options: options.webSearchOptions } : {}),
     stream: false,
   };
 }
