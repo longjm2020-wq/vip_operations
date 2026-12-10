@@ -1,11 +1,21 @@
 import type { AgentCatalog } from "./assistant-agent.js";
 
+/** 判断模型是否属于 Runware 渠道（对话模型下拉列表不展示该渠道模型） */
+function isRunwareModel(model: AgentCatalog["models"][number]) {
+  return (
+    model.id.startsWith("runware/") ||
+    /\bRunware\b/i.test(model.displayName || "") ||
+    /\bRunware\b/i.test(model.name || "")
+  );
+}
+
 export function visibleAssistantModels(catalog?: AgentCatalog) {
   return (
     catalog?.models?.filter(
       (model) =>
-        model.vision === true ||
-        (model.id.startsWith("agentai/") && !!model.chatVerifiedAt),
+        !isRunwareModel(model) &&
+        (model.vision === true ||
+          (model.id.startsWith("agentai/") && !!model.chatVerifiedAt)),
     ) || []
   );
 }
@@ -20,6 +30,7 @@ export function resolveAssistantModelPickerState({
   const models = visibleAssistantModels(catalog);
   const preferredId = value || catalog?.defaultModel;
   const explicitAgentAi = preferredId?.startsWith("agentai/");
+  const excludedRunware = preferredId?.startsWith("runware/");
   const selected =
     models.find((model) => model.id === preferredId) ||
     (explicitAgentAi ? undefined : models[0]);
@@ -39,7 +50,7 @@ export function resolveAssistantModelPickerState({
   const hint =
     explicitAgentAi && !selected
       ? "所选 AgentAI 型号尚未接通或验证已失效，请验证连接或重新选择；未自动切换线路。"
-      : autoSwitched
+      : autoSwitched && !excludedRunware
         ? `已自动切换到 ${selected?.displayName || selected?.name}（原默认模型未接通）`
         : catalog?.fallbackNotice || "";
   return { models, selectedId, selected, title, autoSwitched, hint };

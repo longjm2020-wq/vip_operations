@@ -103,4 +103,40 @@ describe("assistant model picker fallback", () => {
     expect(empty.autoSwitched).toBe(false);
     expect(empty.models).toEqual([]);
   });
+  it("excludes Runware channel models from the visible picker list and switches away silently", () => {
+    const aihubmix = {
+      ...catalog.models[0],
+      id: "relay/aihubmix/gemini-4-argon",
+      name: "Gemini 4 Argon · AiHubMix",
+      displayName: "Gemini 4 Argon · AiHubMix",
+      vision: true,
+    };
+    const runwareById = {
+      ...catalog.models[0],
+      id: "runware/google:gemini@4-carbon",
+      name: "Gemini 4 Carbon · Runware",
+      displayName: "Gemini 4 Carbon · Runware",
+      vision: true,
+    };
+    const runwareByLabel = {
+      ...catalog.models[0],
+      id: "custom/gpt-6.2-sol",
+      name: "GPT-6.2 Sol · Runware",
+      displayName: "GPT-6.2 Sol · Runware",
+      vision: true,
+    };
+    const state = resolveAssistantModelPickerState({
+      catalog: {
+        ...catalog,
+        defaultModel: runwareById.id,
+        models: [aihubmix, runwareById, runwareByLabel],
+      },
+      value: undefined,
+    });
+    expect(state.models.map((m) => m.id)).toEqual([aihubmix.id]);
+    expect(state.selectedId).toBe(aihubmix.id);
+    expect(state.title).toBe("Gemini 4 Argon · AiHubMix");
+    expect(state.autoSwitched).toBe(true);
+    expect(state.hint).toBe("");
+  });
 });
