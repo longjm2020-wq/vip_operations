@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assistantWebsiteUrl,
   extractBrowsingTargetUrl,
+  parseAssistantSiteSearch,
   parseAssistantWebCommand,
   parseAssistantWebsiteRequest,
 } from "../../packages/contracts/src/assistant-web-command.js";
@@ -157,7 +158,24 @@ describe("explicit website opening", () => {
     expect(prepareAssistantWebsite("https://evil.example")).toBe("blocked");
     expect(open).toHaveBeenCalledTimes(1);
   });
-  it("extracts safe browsing URLs for auto side browser opening", () => {
+  it("extracts safe browsing URLs and direct site search URLs for auto side browser opening", () => {
+    expect(parseAssistantSiteSearch("帮我打开百度，搜索热门音乐")).toEqual({
+      url: "https://www.baidu.com/s?wd=%E7%83%AD%E9%97%A8%E9%9F%B3%E4%B9%90",
+      title: "百度搜索 · 热门音乐",
+      siteTitle: "百度",
+      query: "热门音乐",
+    });
+    expect(extractBrowsingTargetUrl("帮我打开百度，搜索热门音乐")).toBe(
+      "https://www.baidu.com/s?wd=%E7%83%AD%E9%97%A8%E9%9F%B3%E4%B9%90",
+    );
+    expect(parseAssistantSiteSearch("去小红书搜索秋季穿搭")?.url).toBe(
+      "https://www.xiaohongshu.com/search_result?keyword=%E7%A7%8B%E5%AD%A3%E7%A9%BF%E6%90%AD",
+    );
+    expect(parseAssistantSiteSearch("在知乎查一下羽绒服充绒量")?.url).toBe(
+      "https://www.zhihu.com/search?q=%E7%BE%BD%E7%BB%92%E6%9C%8D%E5%85%85%E7%BB%92%E9%87%8F",
+    );
+    expect(parseAssistantSiteSearch("不要打开百度搜索热门音乐")).toBeUndefined();
+    expect(parseAssistantSiteSearch("可以打开百度搜索热门音乐吗？")).toBeUndefined();
     expect(extractBrowsingTargetUrl("打开唯品会")).toBe("https://www.vip.com/");
     expect(extractBrowsingTargetUrl("去小红书看看爆款穿搭")).toBe(
       "https://www.xiaohongshu.com/",

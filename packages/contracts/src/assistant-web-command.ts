@@ -140,6 +140,146 @@ export function assistantWebOpenText(
   return `点击下方“打开${command.title}”即可访问网页。`;
 }
 
+export type AssistantSiteSearchCommand = {
+  url: string;
+  title: string;
+  siteTitle: string;
+  query: string;
+};
+
+const SITE_SEARCH_RULES: Array<{
+  pattern: RegExp;
+  siteTitle: string;
+  buildUrl: (query: string) => string;
+}> = [
+  {
+    pattern: /^(?:百度|baidu\.com|www\.baidu\.com)/i,
+    siteTitle: "百度",
+    buildUrl: (q) => `https://www.baidu.com/s?wd=${encodeURIComponent(q)}`,
+  },
+  {
+    pattern: /^(?:必应|bing\.com|www\.bing\.com)/i,
+    siteTitle: "必应",
+    buildUrl: (q) => `https://www.bing.com/search?q=${encodeURIComponent(q)}`,
+  },
+  {
+    pattern: /^(?:谷歌|google\.com|www\.google\.com|google)/i,
+    siteTitle: "Google",
+    buildUrl: (q) => `https://www.google.com/search?q=${encodeURIComponent(q)}`,
+  },
+  {
+    pattern: /^(?:github\.com|github)/i,
+    siteTitle: "GitHub",
+    buildUrl: (q) => `https://github.com/search?q=${encodeURIComponent(q)}`,
+  },
+  {
+    pattern: /^(?:知乎|zhihu\.com|www\.zhihu\.com)/i,
+    siteTitle: "知乎",
+    buildUrl: (q) => `https://www.zhihu.com/search?q=${encodeURIComponent(q)}`,
+  },
+  {
+    pattern: /^(?:哔哩哔哩|b站|bilibili\.com|www\.bilibili\.com|bilibili)/i,
+    siteTitle: "哔哩哔哩",
+    buildUrl: (q) => `https://search.bilibili.com/all?keyword=${encodeURIComponent(q)}`,
+  },
+  {
+    pattern: /^(?:小红书|xiaohongshu\.com|www\.xiaohongshu\.com)/i,
+    siteTitle: "小红书",
+    buildUrl: (q) =>
+      `https://www.xiaohongshu.com/search_result?keyword=${encodeURIComponent(q)}`,
+  },
+  {
+    pattern: /^(?:淘宝|taobao\.com|www\.taobao\.com)/i,
+    siteTitle: "淘宝",
+    buildUrl: (q) => `https://s.taobao.com/search?q=${encodeURIComponent(q)}`,
+  },
+  {
+    pattern: /^(?:京东|jd\.com|www\.jd\.com)/i,
+    siteTitle: "京东",
+    buildUrl: (q) => `https://search.jd.com/Search?keyword=${encodeURIComponent(q)}`,
+  },
+  {
+    pattern: /^(?:唯品会|vip\.com|www\.vip\.com)/i,
+    siteTitle: "唯品会",
+    buildUrl: (q) =>
+      `https://category.vip.com/suggest.php?keyword=${encodeURIComponent(q)}`,
+  },
+  {
+    pattern: /^(?:1688\.com|www\.1688\.com|1688)/i,
+    siteTitle: "1688",
+    buildUrl: (q) =>
+      `https://s.1688.com/selloffer/offer_search.htm?keywords=${encodeURIComponent(q)}`,
+  },
+  {
+    pattern: /^(?:微博|weibo\.com|www\.weibo\.com)/i,
+    siteTitle: "微博",
+    buildUrl: (q) => `https://s.weibo.com/weibo?q=${encodeURIComponent(q)}`,
+  },
+  {
+    pattern: /^(?:抖音|douyin\.com|www\.douyin\.com)/i,
+    siteTitle: "抖音",
+    buildUrl: (q) => `https://www.douyin.com/search/${encodeURIComponent(q)}`,
+  },
+];
+
+/**
+ * 识别「打开/去某网站 + 搜索/查找关键词」直达搜索指令，如「帮我打开百度，搜索热门音乐」。
+ * 直接拼装可验证的 HTTPS 搜索页地址供右侧浏览器秒开，不走已停用的云端独立浏览器。
+ */
+export function parseAssistantSiteSearch(
+  text: string,
+): AssistantSiteSearchCommand | undefined {
+  const raw = text.trim();
+  if (!raw || raw.length > 300) return undefined;
+  if (
+    /[?？]|(?:不要|别打开|不用|不必|禁止|取消|暂停|停止|如何|怎么|怎样|能否|能不能|可不可以|是否|为什么|为何)|[吗呢么]\s*[。.!！]*$/u.test(
+      raw,
+    )
+  ) {
+    return undefined;
+  }
+  const normalized = raw
+    .replace(/^小序[，,、\s]*/u, "")
+    .replace(/^(?:请(?:你)?|麻烦(?:你)?|帮我|替我|现在|马上)\s*/iu, "")
+    .replace(/^(?:用浏览器|在浏览器(?:里|中)?|在右侧浏览器(?:里|中)?)\s*/u, "");
+  const openMatch =
+    /^(?:直接)?(?:打开|访问|前往|进入|去|在|上|到)\s*(?:https?:\/\/)?(.+)$/iu.exec(
+      normalized,
+    );
+  if (!openMatch) return undefined;
+  const rest = openMatch[1].trim();
+  for (const rule of SITE_SEARCH_RULES) {
+    const matchedSite = rule.pattern.exec(rest);
+    if (!matchedSite) continue;
+    const afterSite = rest
+      .slice(matchedSite[0].length)
+      .replace(/^(?:首页|官网|网站|网页)?(?:\s*(?:里|中|上))?/u, "")
+      .replace(/^[\s，,、。:：;；]*(?:然后|再|并|并且|接着|去|帮我|给我)?\s*/u, "");
+    const searchMatch =
+      /^(?:搜索|搜一下|搜一搜|搜|查一下|查找|查询|找一下|找|检索)\s*(?:一下|下)?\s*[：:「『“"']?(.+?)[」』”"'。.!！]*$/u.exec(
+        afterSite,
+      );
+    if (!searchMatch) continue;
+    const query = searchMatch[1].trim();
+    if (
+      !query ||
+      query.length > 120 ||
+      /(?:登录|登陆|付款|支付|转账|删除|购买|点击|输入密码)/u.test(query)
+    ) {
+      continue;
+    }
+    const url = assistantWebsiteUrl(rule.buildUrl(query));
+    if (!url) continue;
+    return {
+      url,
+      title: `${rule.siteTitle}搜索 · ${query}`,
+      siteTitle: rule.siteTitle,
+      query,
+    };
+  }
+  return undefined;
+}
+
 const namedSiteEntries = Object.entries(websites).sort(
   (a, b) => b[0].length - a[0].length,
 );
@@ -151,6 +291,9 @@ const namedSiteEntries = Object.entries(websites).sort(
 export function extractBrowsingTargetUrl(text: string): string | undefined {
   const trimmed = text.trim();
   if (!trimmed) return undefined;
+  const siteSearch = parseAssistantSiteSearch(trimmed);
+  if (siteSearch?.url) return siteSearch.url;
+
   const direct = parseAssistantWebCommand(trimmed);
   if (direct?.url) return direct.url;
 
@@ -169,11 +312,6 @@ export function extractBrowsingTargetUrl(text: string): string | undefined {
     if (valid) return valid;
   }
 
-  const lower = trimmed.toLowerCase();
-  for (const [key, site] of namedSiteEntries) {
-    if (lower.includes(key)) return site.url;
-  }
-
   const browserSearchMatch =
     /(?:在|用|使用|打开|操作)?(?:我的|本机|右侧|本地)?浏览器(?:里|中|上)?\s*[,、:：]?\s*(?:搜索|搜一下|搜一搜|查一下|查找|查询)\s*(.+)$/iu.exec(
       trimmed,
@@ -181,6 +319,11 @@ export function extractBrowsingTargetUrl(text: string): string | undefined {
   const query = browserSearchMatch?.[1]?.replace(/[。.!！]+$/, "").trim();
   if (query && query.length <= 120) {
     return `https://www.baidu.com/s?wd=${encodeURIComponent(query)}`;
+  }
+
+  const lower = trimmed.toLowerCase();
+  for (const [key, site] of namedSiteEntries) {
+    if (lower.includes(key)) return site.url;
   }
   return undefined;
 }

@@ -203,6 +203,7 @@ import {
 import {
   assistantWebsiteUrl,
   extractBrowsingTargetUrl,
+  parseAssistantSiteSearch,
   parseAssistantWebsiteRequest,
 } from "../../../packages/contracts/src/assistant-web-command";
 import { useAssistantChatScroll } from "./assistant-chat-scroll";
@@ -1958,6 +1959,66 @@ export function PersonalAssistantProvider({
         if (activeSend.current === requestId) activeSend.current = "";
         setSending(false);
       }
+      return;
+    }
+    const directSiteSearch =
+      docked &&
+      draftOverride?.mode !== "chat" &&
+      !agent.attachments.length
+        ? parseAssistantSiteSearch(value)
+        : undefined;
+    if (directSiteSearch) {
+      const userMsgId = crypto.randomUUID();
+      const assistantMsgId = crypto.randomUUID();
+      const nowIso = new Date().toISOString();
+      setSection("chat");
+      setOpen(true);
+      setBrowserSidebarOpen(true);
+      const openedInSide = openInEmbeddedBrowser(directSiteSearch.url, user.id);
+      if (!openedInSide) {
+        openAssistantWebsite(directSiteSearch.url, user.id);
+      }
+      setError("");
+      setText("");
+      voice.stop();
+      speech.stop();
+      setLocalEmbeddedMessages((prev) => [
+        ...prev,
+        {
+          id: userMsgId,
+          role: "user",
+          text: value,
+          createdAt: nowIso,
+        },
+        {
+          id: assistantMsgId,
+          role: "assistant",
+          text: openedInSide
+            ? `已在右侧浏览器打开${directSiteSearch.siteTitle}并搜索「${directSiteSearch.query}」。你可以直接在右侧浏览搜索结果，或告诉我继续查找其他内容。`
+            : `已为你打开${directSiteSearch.siteTitle}搜索「${directSiteSearch.query}」，如需继续查找请随时告知。`,
+          createdAt: new Date().toISOString(),
+          webNavigation: {
+            url: directSiteSearch.url,
+            title: directSiteSearch.title,
+          },
+          trace: {
+            summary: `已在右侧浏览器打开${directSiteSearch.siteTitle}搜索结果`,
+            durationMs: 120,
+            steps: [
+              {
+                title: `识别站点搜索意图：${directSiteSearch.siteTitle} · ${directSiteSearch.query}`,
+                status: "done",
+              },
+              {
+                title: openedInSide
+                  ? "自动展开右侧浏览器并加载搜索结果页"
+                  : "打开目标搜索结果页",
+                status: "done",
+              },
+            ],
+          },
+        },
+      ]);
       return;
     }
     const publicSearch = shouldSearch(value);

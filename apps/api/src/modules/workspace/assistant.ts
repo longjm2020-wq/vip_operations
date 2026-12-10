@@ -45,6 +45,7 @@ import { assistantActionViews } from "./assistant-actions.js";
 import { parseVoiceCommand } from "../../../../../packages/contracts/src/assistant-voice-commands.js";
 import {
   assistantWebOpenText,
+  extractBrowsingTargetUrl,
   parseAssistantWebsiteRequest,
 } from "../../../../../packages/contracts/src/assistant-web-command.js";
 import { runAssistantVoiceCommand } from "./assistant-voice-commands.js";
@@ -489,18 +490,36 @@ export async function sendAssistant(
             : undefined,
         )
       : null;
-    const browserTask =
-      execution?.kind === "browser"
-        ? await queueBrowserTask(
-            c,
-            {
-              requestId: body.requestId,
-              instruction: body.message,
-              model: executionModel,
-            },
-            execution.previousGoal,
-          )
-        : null;
+    let browserTask: Awaited<ReturnType<typeof queueBrowserTask>> | null = null;
+    let sideBrowserFallbackUrl: string | undefined;
+    if (execution?.kind === "browser") {
+      try {
+        browserTask = await queueBrowserTask(
+          c,
+          {
+            requestId: body.requestId,
+            instruction: body.message,
+            model: executionModel,
+          },
+          execution.previousGoal,
+        );
+      } catch (err) {
+        const errCode =
+          err instanceof HttpException
+            ? (err.getResponse() as { error?: { code?: string } })?.error?.code
+            : undefined;
+        // 工作台自动调度下，若云端独立浏览器已停用/未就绪，绝不抛出 503 红框报错，
+        // 而是平滑降级为右侧浏览器打开 + 左侧联网模型推理回复。
+        if (!body.browserExecution && autoExecution && errCode === "BROWSER_UNAVAILABLE") {
+          sideBrowserFallbackUrl = extractBrowsingTargetUrl(body.message) || "";
+          siteExecution = true;
+          if (!s) s = await settings();
+          if (!chatSelection) chatSelection = await prepareChat();
+        } else {
+          throw err;
+        }
+      }
+    }
     let directReply =
       execution?.kind === "clarify" ? execution.message : undefined;
     let citations: { title: string; url: string }[] = [];
@@ -573,6 +592,9 @@ export async function sendAssistant(
                 autoExecution,
                 explicitChat: body.explicitChat,
                 startedAtMs: turnStartedAtMs,
+                ...(sideBrowserFallbackUrl !== undefined
+                  ? { sideBrowserFallbackUrl }
+                  : {}),
                 ...(body.screenContext ? { screenContext: body.screenContext } : {}),
               },
             );
@@ -645,7 +667,14 @@ export async function sendAssistant(
         ? { jobIds: answer.jobIds, citations: answer.citations }
         : {}),
       navigation: command?.kind === "navigate" ? command.toolId : undefined,
-      webNavigation: webCommand,
+      webNavigation:
+        webCommand ||
+        (sideBrowserFallbackUrl
+          ? {
+              url: sideBrowserFallbackUrl,
+              title: new URL(sideBrowserFallbackUrl).hostname,
+            }
+          : undefined),
       desktopTaskId: desktopTask?.id,
       browserTaskId: browserTask?.id,
       createdAt: new Date().toISOString(),
