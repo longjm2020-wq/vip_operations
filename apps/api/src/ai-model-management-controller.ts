@@ -46,6 +46,7 @@ import {
   syncAllModelCatalogs,
   syncRelayStation,
 } from "./modules/workspace/smart-models.js";
+import { testAiHubMixDecisionRoute } from "./modules/workspace/decision-router.js";
 
 @Controller("api/v1/ai-model-management")
 export class AiModelManagementController {
@@ -109,6 +110,12 @@ export class AiModelManagementController {
     @Body() body: unknown,
   ) {
     return applySmartAllocations(context(req), body);
+  }
+  @Post("smart/decision-route") @Permission("analytics.manage") testDecisionRoute(
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    return testAiHubMixDecisionRoute(context(req), body);
   }
   @Get("agentai") @Permission("analytics.manage") readAgentAi(
     @Req() req: AuthRequest,

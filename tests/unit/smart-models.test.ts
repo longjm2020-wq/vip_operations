@@ -908,4 +908,64 @@ describe("relay stations and smart routing DB integration", () => {
     expect(chatCalls[0]).not.toHaveProperty("reasoning_effort");
     expect(chatCalls[1]).toHaveProperty("reasoning_effort", "medium");
   });
+
+  it("probes reasoning models with 256 max_tokens, falls back on 400 reasoning_effort, and accepts array content parts", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    let capturedNonce = "";
+    let probeCalls = 0;
+    fetchSpy.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/models")) {
+        return json({
+          data: [{ id: "gemini-4-neon", name: "Gemini 4 Neon" }],
+        });
+      }
+      if (url.endsWith("/chat/completions")) {
+        probeCalls += 1;
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        expect(body.max_tokens).toBe(256);
+        const prompt = String(
+          (body.messages as Array<{ content: string }>)?.[0]?.content || "",
+        );
+        const match = prompt.match(/token:\s*([a-f0-9-]+)/i);
+        capturedNonce = match?.[1] || "";
+        if (probeCalls === 1) {
+          expect(body.reasoning_effort).toBe("low");
+          return json({ error: { message: "unsupported reasoning_effort" } }, 400);
+        }
+        expect(body.reasoning_effort).toBeUndefined();
+        return json({
+          id: "chatcmpl-probe-neon",
+          model: "gemini-4-neon",
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: [{ type: "text", text: capturedNonce }],
+              },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+        });
+      }
+      return json({ error: "unexpected" }, 404);
+    });
+
+    const saved = await saveRelayStation(admin(), {
+      name: "AiHubMix Probe Test",
+      baseUrl: "https://aihubmix.com/v1",
+      apiKey: "sk-probe-test-key",
+      protocol: "openai",
+      enabled: true,
+    });
+    await syncRelayStation(admin(), saved.id);
+    const probed = await probeRelayStationModel(admin(), saved.id, {
+      model: "gemini-4-neon",
+    });
+    expect(probeCalls).toBe(2);
+    const neon = probed.models.find((m) => m.model === "gemini-4-neon");
+    expect(neon?.verifiedAt).toBeTruthy();
+    fetchSpy.mockRestore();
+  });
 });

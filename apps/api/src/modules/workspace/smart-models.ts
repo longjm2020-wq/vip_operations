@@ -885,26 +885,35 @@ export async function probeRelayStationModel(
   const signal = AbortSignal.timeout(45000);
 
   try {
-    const res = await aiFetch("assistant_chat", `${baseUrl}/chat/completions`, {
-      method: "POST",
-      redirect: "error",
-      signal,
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        model: b.model,
-        max_tokens: 32,
-        stream: false,
-        messages: [
-          {
-            role: "user",
-            content: `Reply with exactly this token: ${nonce}`,
-          },
-        ],
-      }),
-    });
+    const useLowReasoning = supportsRelayReasoningEffort(b.model);
+    const runProbeRequest = (includeReasoningEffort: boolean) =>
+      aiFetch("assistant_chat", `${baseUrl}/chat/completions`, {
+        method: "POST",
+        redirect: "error",
+        signal,
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: b.model,
+          max_tokens: 256,
+          ...(includeReasoningEffort ? { reasoning_effort: "low" } : {}),
+          stream: false,
+          messages: [
+            {
+              role: "user",
+              content: `Reply with exactly this token: ${nonce}`,
+            },
+          ],
+        }),
+      });
+    let res = await runProbeRequest(useLowReasoning);
+    // 部分中转站 OpenAI 兼容层对思考模型不支持 reasoning_effort 字段，遇 400 自动回退无该字段重试一次
+    if (!res.ok && res.status === 400 && useLowReasoning) {
+      void res.body?.cancel().catch(() => {});
+      res = await runProbeRequest(false);
+    }
     if (!res.ok) {
       void res.body?.cancel().catch(() => {});
       fail(
@@ -914,8 +923,20 @@ export async function probeRelayStationModel(
       );
     }
     const payload = await readBoundedJson(res, 256 * 1024);
-    const content = payload?.choices?.[0]?.message?.content;
-    if (typeof content !== "string" || !content.includes(nonce)) {
+    const rawContent = payload?.choices?.[0]?.message?.content;
+    const content =
+      typeof rawContent === "string"
+        ? rawContent
+        : Array.isArray(rawContent)
+          ? rawContent
+              .map((part: unknown) =>
+                part && typeof part === "object" && "text" in part
+                  ? String((part as { text?: unknown }).text || "")
+                  : "",
+              )
+              .join("")
+          : "";
+    if (!content.includes(nonce)) {
       fail("RELAY_PROBE_FAILED", "模型返回内容未通过校验，未标记已验证", 502);
     }
     const latencyMs = Math.max(1, Date.now() - startedAt);

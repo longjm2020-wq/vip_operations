@@ -16,6 +16,7 @@ import {
   smartRankImageModels,
   smartRankTeamModels,
 } from "./smart-models.js";
+import { decideTeamModelRouting } from "./decision-router.js";
 import { isProviderCoolingDown } from "../../ai-quota-cooldown.js";
 import { evaluateFrontierChatModel } from "../../../../../packages/contracts/src/frontier-chat-models.js";
 
@@ -108,6 +109,8 @@ export async function resolveTeamModel(options: {
   vision?: boolean;
   pdf?: boolean;
   structured?: boolean;
+  /** 可选任务提示摘要：自动路由且未固定默认型号时交由 gemini-decision-1 动态决策性价比/质量/效率档位。 */
+  promptText?: string;
 }) {
   const catalog = await agentModelCandidates();
   const managed = await featureModelRef("assistant_employee");
@@ -220,13 +223,24 @@ export async function resolveTeamModel(options: {
       409,
     );
   }
-  const desired = options.orchestrator
-    ? "strong"
-    : options.difficulty === "simple"
-      ? "fast"
-      : options.difficulty === "complex"
-        ? "strong"
-        : "standard";
+  const decision =
+    !restricted && options.promptText
+      ? await decideTeamModelRouting({
+          promptText: options.promptText,
+          vision: options.vision,
+          pdf: options.pdf,
+          orchestrator: options.orchestrator,
+        })
+      : null;
+  const desired: TeamModelTier = decision
+    ? decision.desiredTier
+    : options.orchestrator
+      ? "strong"
+      : options.difficulty === "simple"
+        ? "fast"
+        : options.difficulty === "complex"
+          ? "strong"
+          : "standard";
   const priorities: TeamModelTier[] =
     desired === "fast"
       ? ["fast", "standard", "strong"]
@@ -313,10 +327,12 @@ export async function resolveTeamModel(options: {
     tier,
     selectionReason: restricted
       ? `员工${policy.mode === "fallback" ? "主备顺序" : "限定候选"}：${model.name}`
-      : tier === desired
-        ? smartReason ||
-          `按${options.orchestrator ? "主智能体" : "任务"}的${desired}能力偏好自动匹配${desired === "fast" && model.reasoningEffort === "none" ? "，使用同型号已配置的快速模式" : ""}`
-        : `当前${desired}候选不可用，自动选择满足输入能力的${tier}候选`,
+      : decision
+        ? `${decision.reason}${tier === desired ? "" : `（当前${desired}候选不可用，自动回落至${tier}）`}`
+        : tier === desired
+          ? smartReason ||
+            `按${options.orchestrator ? "主智能体" : "任务"}的${desired}能力偏好自动匹配${desired === "fast" && model.reasoningEffort === "none" ? "，使用同型号已配置的快速模式" : ""}`
+          : `当前${desired}候选不可用，自动选择满足输入能力的${tier}候选`,
   };
 }
 

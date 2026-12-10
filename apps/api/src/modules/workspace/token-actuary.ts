@@ -590,6 +590,61 @@ export function compressOldToolMessages(
       msg.content = compact;
     }
   }
+
+  // 加强版核心策略 4B：多轮工具循环历史视觉图片折叠，阻断每轮重复计费巨量 base64 视觉 Token
+  const imageMsgIndices: number[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const content = messages[i]?.content;
+    if (
+      messages[i]?.role === "user" &&
+      Array.isArray(content) &&
+      content.some(
+        (part) =>
+          part &&
+          typeof part === "object" &&
+          (part as { type?: unknown }).type === "image_url",
+      )
+    ) {
+      imageMsgIndices.push(i);
+    }
+  }
+  // 当工具已推进 2 轮以上时，折叠较早 user 消息里的 image_url（仅保留最新 1 条含图消息；若仅有首轮原图且已进入第 3+ 次工具回传也予以折叠）
+  const foldableImageIndices =
+    imageMsgIndices.length > 1
+      ? imageMsgIndices.slice(0, -1)
+      : toolIndices.length >= 3
+        ? imageMsgIndices
+        : [];
+  for (const idx of foldableImageIndices) {
+    const content = messages[idx]?.content;
+    if (!Array.isArray(content)) continue;
+    let imgCount = 0;
+    let imgSaved = 0;
+    const nextParts = content.map((part) => {
+      if (
+        part &&
+        typeof part === "object" &&
+        (part as { type?: unknown }).type === "image_url"
+      ) {
+        const url = String(
+          ((part as { image_url?: { url?: unknown } }).image_url?.url as string) || "",
+        );
+        imgCount += 1;
+        imgSaved += Math.max(2000, url.length);
+        return {
+          type: "text",
+          text: "[历史视觉图片已由前期轮次审阅，已由 Token 精算师折叠以节省视觉 Token；文字描述与文件 ID 已保留]",
+        };
+      }
+      return part;
+    });
+    if (imgCount > 0) {
+      messages[idx].content = nextParts;
+      foldedCount += imgCount;
+      savedChars += imgSaved;
+    }
+  }
+
   return { foldedCount, savedChars };
 }
 

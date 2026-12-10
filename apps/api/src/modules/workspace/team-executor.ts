@@ -3059,6 +3059,7 @@ export async function runTeamExecution(
       vision: files.some((f) => /^(image|video)\//.test(f.mime)),
       pdf: files.some((f) => f.mime === "application/pdf"),
       structured: true,
+      promptText: `${input.goal || ""}\n${request.prompt || ""}`.trim().slice(0, 1200),
     };
     let model = await resolveTeamModel(modelOptions);
     const attemptedModels = new Set([model.id]);

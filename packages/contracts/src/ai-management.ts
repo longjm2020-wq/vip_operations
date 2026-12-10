@@ -70,6 +70,15 @@ export const aiFeatures = [
     kind: "team",
   },
   {
+    id: "ai_decision_router",
+    name: "智能模型编排决策（Gemini Decision 1）",
+    group: "AI 员工",
+    href: "/settings/ai",
+    boundary:
+      "通过 AiHubMix 专用 Decisions API（POST https://aihubmix.com/gemini/v1beta/decisions）调用 gemini-decision-1，在性价比、效率与质量交付之间实时决策工作模型档位（fast/standard/strong）并附带多模态与置信度护栏。仅按共享输入计费、输出 0 Token，不作为普通聊天模型使用；超时或渠道未就绪时自动回退既有静态难度路由，按实际调用回执计量。",
+    kind: "decision",
+  },
+  {
     id: "compass_analysis",
     name: "经营分析与日报解读",
     group: "经营与商品",

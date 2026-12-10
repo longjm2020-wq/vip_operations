@@ -48,6 +48,11 @@ import {
   runwareSource,
 } from "./modules/workspace/runware-connection.js";
 import { listRelayStations } from "./modules/workspace/smart-models.js";
+import { isAiHubMixBaseUrl } from "../../../packages/contracts/src/smart-models.js";
+import {
+  AIHUBMIX_DECISIONS_ENDPOINT,
+  GEMINI_DECISION_MODEL,
+} from "./modules/workspace/decision-router.js";
 
 const historicalFeatures = [
   { id: "assistant_team", name: "网站智能体团队" },
@@ -325,6 +330,32 @@ export async function aiModelManagement(
       row.usageNote += enrollment
         ? " 创建模型由主播设置选择。只统计供应商回执中的创建数量。"
         : " 合成模型由音色绑定。记录实际回传的字符数及费用，提交前估价不计入实际支出。";
+      return row;
+    }
+    if (feature.kind === "decision") {
+      const aihubmixStation = relayStations.find(
+        (st) => st.enabled && st.apiKeyConfigured && isAiHubMixBaseUrl(st.baseUrl),
+      );
+      row.mode = "fixed";
+      row.model = `${GEMINI_DECISION_MODEL}（Decisions API · 0 输出 Token）`;
+      row.source = aihubmixStation
+        ? `${aihubmixStation.name} · ${AIHUBMIX_DECISIONS_ENDPOINT}`
+        : `AiHubMix · ${AIHUBMIX_DECISIONS_ENDPOINT}`;
+      if (!aihubmixStation || !encryptionReady()) {
+        row.status = "unconfigured";
+        row.statusText = "请先在算力渠道启用并保存 AiHubMix 密钥";
+      } else if (last?.status === "success") {
+        row.status = "ready";
+        row.statusText = "最近智能决策调用成功";
+      } else if (last?.status === "failed") {
+        row.status = "configured";
+        row.statusText = "已配置 AiHubMix；最近一次决策调用失败（自动回退静态路由）";
+      } else {
+        row.status = "configured";
+        row.statusText = "已复用 AiHubMix 密钥；待实际决策调用验证";
+      }
+      row.usageNote +=
+        " 仅在员工策略为自动匹配且系统选择按任务自动选型时触发；专用 Decisions 端点输出 0 Token，未返回费用保持未知。";
       return row;
     }
     if (feature.kind === "fixed") {
