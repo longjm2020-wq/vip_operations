@@ -12,6 +12,7 @@ import {
   queueBrowserBrowse,
   queueBrowserNavigation,
   closeBrowserSessionForUser,
+  decideEmbeddedBrowserStep,
 } from "./assistant-browser.js";
 
 @Controller("api/v1/my-workspace/assistant/browser")
@@ -79,5 +80,11 @@ export class AssistantBrowserController {
   }
   @Post("session/clear") async clear(@Req() request: AuthRequest) {
     return clearBrowserSession(context(request));
+  }
+  @Post("embedded-step") async embeddedStep(
+    @Req() request: AuthRequest,
+    @Body() input: unknown,
+  ) {
+    return decideEmbeddedBrowserStep(context(request), input);
   }
 }

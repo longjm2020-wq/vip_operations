@@ -49,6 +49,7 @@ import {
   EMBEDDED_BROWSER_OPEN_EVENT,
   consumePendingEmbeddedBrowserUrl,
   openAssistantWebsite,
+  publishEmbeddedBrowserState,
 } from "./assistant-open-website";
 import {
   BROWSER_SEARCH_ENGINES,
@@ -366,7 +367,7 @@ function LocalBrowserAddress({
   const [searchEngine, setSearchEngine] = useState<BrowserSearchEngine>("google");
   const [extensionModalOpen, setExtensionModalOpen] = useState(false);
   const [opening, setOpening] = useState(false);
-  const [opened, setOpened] = useState<"opened" | "requested">();
+  const [opened, setOpened] = useState<"opened" | "requested" | "embedded">();
   const [error, setError] = useState("");
   const [blockedUrl, setBlockedUrl] = useState<string>();
   const addressInput = useRef<InputRef>(null);
@@ -477,6 +478,8 @@ function LocalBrowserAddress({
   if (opening) status = "正在打开本地窗口";
   else if (opened === "requested")
     status = "已向客户端发出打开请求，请查看新网页窗口";
+  else if (opened === "embedded")
+    status = "已在右侧内嵌浏览器打开";
   else if (opened)
     status = native
       ? "已打开本地浏览器窗口"
@@ -709,7 +712,13 @@ function ExtensionEmbeddedBrowser({
   extensionInfo: BrowserExtensionInfo;
   actions: ReactNode;
 }) {
-  const [tabs, setTabs] = useState<ExtensionTab[]>(() => [createExtensionTab()]);
+  const [tabs, setTabs] = useState<ExtensionTab[]>(() => {
+    const initialUrl = consumePendingEmbeddedBrowserUrl();
+    if (initialUrl) {
+      return [createExtensionTab(initialUrl, new URL(initialUrl).hostname)];
+    }
+    return [createExtensionTab()];
+  });
   const [activeKey, setActiveKey] = useState<string>(() => "");
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState("");
@@ -722,6 +731,70 @@ function ExtensionEmbeddedBrowser({
   const resolvedActiveKey =
     tabs.find((t) => t.key === activeKey)?.key ?? tabs[0].key;
   const activeTab = tabs.find((t) => t.key === resolvedActiveKey) ?? tabs[0];
+
+  // 监听左侧小序对话发来的「打开网页」事件：面板已展开时直接导航或新建标签页，无需弹窗
+  useEffect(() => {
+    const onOpenEmbeddedUrl = (event: Event) => {
+      const rawUrl = (event as CustomEvent<{ url?: string }>).detail?.url;
+      const safeUrl = rawUrl ? assistantWebsiteUrl(rawUrl) : undefined;
+      if (!safeUrl) return;
+      consumePendingEmbeddedBrowserUrl();
+      setError("");
+      const hostname = new URL(safeUrl).hostname;
+      setTabs((prev) => {
+        const current =
+          prev.find((tab) => tab.key === resolvedActiveKey) ?? prev[0];
+        if (current && (!current.src || current.url === safeUrl)) {
+          return prev.map((tab) =>
+            tab.key === current.key
+              ? {
+                  ...tab,
+                  src: safeUrl,
+                  url: safeUrl,
+                  draft: safeUrl,
+                  title: tab.url === safeUrl ? tab.title : hostname,
+                }
+              : tab,
+          );
+        }
+        if (prev.length >= 8 && current) {
+          return prev.map((tab) =>
+            tab.key === current.key
+              ? {
+                  ...tab,
+                  src: safeUrl,
+                  url: safeUrl,
+                  draft: safeUrl,
+                  title: hostname,
+                }
+              : tab,
+          );
+        }
+        const created = createExtensionTab(safeUrl, hostname);
+        setActiveKey(created.key);
+        return [...prev, created];
+      });
+    };
+    window.addEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbeddedUrl);
+    return () =>
+      window.removeEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbeddedUrl);
+  }, [resolvedActiveKey]);
+
+  // 实时同步当前激活标签页状态（frameKey / URL / 真实标题）给左侧小序对话与自动化控制
+  useEffect(() => {
+    publishEmbeddedBrowserState({
+      source: "extension",
+      open: true,
+      frameKey: activeTab.key,
+      url: activeTab.url || activeTab.src || "",
+      title: activeTab.title || "",
+      updatedAt: Date.now(),
+    });
+  }, [activeTab.key, activeTab.src, activeTab.title, activeTab.url]);
+
+  useEffect(() => {
+    return () => publishEmbeddedBrowserState(undefined);
+  }, []);
 
   useEffect(() => {
     return subscribeExtensionEvents({

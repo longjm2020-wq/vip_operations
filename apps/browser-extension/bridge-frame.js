@@ -392,6 +392,91 @@
     };
   }
 
+  const AI_CURSOR_ID = "__xuti_ai_visual_cursor__";
+  const AI_RING_ID = "__xuti_ai_visual_ring__";
+  const AI_BOX_ID = "__xuti_ai_visual_box__";
+  let cursorHideTimer = null;
+  let lastCursorPos = { x: 80, y: 80 };
+
+  function ensureVisualOverlay() {
+    let cursor = document.getElementById(AI_CURSOR_ID);
+    if (!cursor && document.body) {
+      cursor = document.createElement("div");
+      cursor.id = AI_CURSOR_ID;
+      cursor.style.cssText =
+        "position:fixed;left:0;top:0;width:22px;height:22px;pointer-events:none;z-index:2147483647;" +
+        "transform:translate3d(80px,80px,0);transition:transform 240ms cubic-bezier(0.22,1,0.36,1),opacity 220ms ease;" +
+        "opacity:0;filter:drop-shadow(0 2px 6px rgba(59,130,246,0.65));";
+      cursor.innerHTML =
+        '<svg viewBox="0 0 24 24" width="22" height="22" fill="none">' +
+        '<path d="M4 3L19 11.5L12.5 13.5L9.5 20L4 3Z" fill="#3B82F6" stroke="#FFFFFF" stroke-width="1.6" stroke-linejoin="round"/>' +
+        "</svg>";
+      document.body.appendChild(cursor);
+    }
+    let box = document.getElementById(AI_BOX_ID);
+    if (!box && document.body) {
+      box = document.createElement("div");
+      box.id = AI_BOX_ID;
+      box.style.cssText =
+        "position:fixed;left:0;top:0;width:0;height:0;pointer-events:none;z-index:2147483646;" +
+        "border:2px solid #3B82F6;border-radius:6px;background:rgba(59,130,246,0.10);" +
+        "box-shadow:0 0 0 3px rgba(59,130,246,0.22);transition:all 180ms ease;opacity:0;";
+      document.body.appendChild(box);
+    }
+    return { cursor, box };
+  }
+
+  function spawnClickRipple(cx, cy) {
+    if (!document.body) return;
+    const old = document.getElementById(AI_RING_ID);
+    if (old) old.remove();
+    const ring = document.createElement("div");
+    ring.id = AI_RING_ID;
+    ring.style.cssText =
+      `position:fixed;left:${Math.round(cx - 16)}px;top:${Math.round(cy - 16)}px;width:32px;height:32px;` +
+      "border-radius:9999px;border:2.5px solid #3B82F6;background:rgba(59,130,246,0.22);" +
+      "pointer-events:none;z-index:2147483646;transform:scale(0.35);opacity:0.95;" +
+      "transition:transform 360ms cubic-bezier(0.16,1,0.3,1),opacity 360ms ease;";
+    document.body.appendChild(ring);
+    requestAnimationFrame(() => {
+      ring.style.transform = "scale(1.85)";
+      ring.style.opacity = "0";
+    });
+    window.setTimeout(() => ring.remove(), 420);
+  }
+
+  async function animateVisualPointerTo(target, cx, cy, clickEffect) {
+    const { cursor, box } = ensureVisualOverlay();
+    if (cursorHideTimer) {
+      window.clearTimeout(cursorHideTimer);
+      cursorHideTimer = null;
+    }
+    if (box && target instanceof HTMLElement) {
+      const r = target.getBoundingClientRect();
+      box.style.left = `${Math.max(0, Math.round(r.left - 3))}px`;
+      box.style.top = `${Math.max(0, Math.round(r.top - 3))}px`;
+      box.style.width = `${Math.max(8, Math.round(r.width + 6))}px`;
+      box.style.height = `${Math.max(8, Math.round(r.height + 6))}px`;
+      box.style.opacity = "1";
+    }
+    if (cursor) {
+      cursor.style.opacity = "1";
+      cursor.style.transform = `translate3d(${Math.round(lastCursorPos.x)}px,${Math.round(lastCursorPos.y)}px,0)`;
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      cursor.style.transform = `translate3d(${Math.round(cx)}px,${Math.round(cy)}px,0)`;
+      lastCursorPos = { x: cx, y: cy };
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    if (clickEffect) {
+      spawnClickRipple(cx, cy);
+      await new Promise((resolve) => setTimeout(resolve, 110));
+    }
+    cursorHideTimer = window.setTimeout(() => {
+      if (cursor) cursor.style.opacity = "0";
+      if (box) box.style.opacity = "0";
+    }, 1400);
+  }
+
   function setNativeInputValue(el, value) {
     const proto =
       el instanceof HTMLTextAreaElement
@@ -413,6 +498,29 @@
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
+  async function animateNativeType(target, baseValue, textToType) {
+    const chars = Array.from(textToType);
+    if (chars.length === 0) {
+      setNativeInputValue(target, baseValue);
+      return;
+    }
+    const stepSize = chars.length > 32 ? Math.ceil(chars.length / 24) : 1;
+    const delayMs = chars.length > 20 ? 18 : 34;
+    let built = baseValue;
+    for (let i = 0; i < chars.length; i += stepSize) {
+      const chunk = chars.slice(i, i + stepSize).join("");
+      built += chunk;
+      target.dispatchEvent(
+        new KeyboardEvent("keydown", { key: chunk[0], bubbles: true }),
+      );
+      setNativeInputValue(target, built);
+      target.dispatchEvent(
+        new KeyboardEvent("keyup", { key: chunk[chunk.length - 1], bubbles: true }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
   async function executeAutomationAction(action) {
     switch (action.kind) {
       case "click": {
@@ -425,11 +533,13 @@
         if (!(target instanceof HTMLElement)) {
           throw new Error("未找到要点击的元素");
         }
-        target.scrollIntoView({ block: "center", inline: "center" });
+        target.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+        await new Promise((resolve) => setTimeout(resolve, 140));
         target.focus?.();
         const rect = target.getBoundingClientRect();
         const cx = rect.left + rect.width / 2;
         const cy = rect.top + rect.height / 2;
+        await animateVisualPointerTo(target, cx, cy, true);
         for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
           target.dispatchEvent(
             new MouseEvent(type, {
@@ -447,15 +557,27 @@
         if (!(target instanceof HTMLElement)) {
           throw new Error("未找到要输入的文本框");
         }
-        target.scrollIntoView({ block: "center", inline: "center" });
+        target.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+        await new Promise((resolve) => setTimeout(resolve, 140));
+        const rect = target.getBoundingClientRect();
+        await animateVisualPointerTo(
+          target,
+          rect.left + Math.min(rect.width / 2, 48),
+          rect.top + rect.height / 2,
+          true,
+        );
         target.focus();
         const current =
           "value" in target && typeof target.value === "string"
             ? target.value
             : "";
-        const nextValue = action.clear === false ? current + action.text : action.text;
-        setNativeInputValue(target, nextValue);
+        const baseValue = action.clear === false ? current : "";
+        if (action.clear !== false) {
+          setNativeInputValue(target, "");
+        }
+        await animateNativeType(target, baseValue, action.text);
         if (action.submit) {
+          await new Promise((resolve) => setTimeout(resolve, 120));
           target.dispatchEvent(
             new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true }),
           );

@@ -190,10 +190,15 @@ import type { DesktopState } from "../../../packages/contracts/src/assistant-des
 import { useWorkspaceSceneCover } from "./workspace-scene-presence";
 import {
   EMBEDDED_BROWSER_OPEN_EVENT,
+  getLatestEmbeddedBrowserState,
   openAssistantWebsite,
   openInEmbeddedBrowser,
   prepareAssistantWebsite,
 } from "./assistant-open-website";
+import {
+  parseEmbeddedBrowserTask,
+  runEmbeddedBrowserTask,
+} from "./embedded-browser-agent";
 import {
   assistantWebsiteUrl,
   parseAssistantWebsiteRequest,
@@ -299,6 +304,11 @@ export function PersonalAssistantProvider({
   );
   const [viewingThreadId, setViewingThreadId] = useState<string | null>(null);
   const [optimisticBlankChat, setOptimisticBlankChat] = useState(false);
+  const [localEmbeddedMessages, setLocalEmbeddedMessages] = useState<
+    AssistantConversation["messages"]
+  >([]);
+  const [embeddedBrowserRunningNote, setEmbeddedBrowserRunningNote] =
+    useState("");
   const [threadSearchOpen, setThreadSearchOpen] = useState(false);
   const [threadSearch, setThreadSearch] = useState("");
   const draftOwner = useRef(user.id);
@@ -317,6 +327,8 @@ export function PersonalAssistantProvider({
     setThreadsExplicitlyCleared(hasExplicitlyClearedThreads(user.id));
     setViewingThreadId(null);
     setOptimisticBlankChat(false);
+    setLocalEmbeddedMessages([]);
+    setEmbeddedBrowserRunningNote("");
     setThreadSearch("");
     setThreadSearchOpen(false);
   }, [user.id]);
@@ -1417,10 +1429,12 @@ export function PersonalAssistantProvider({
   });
   const messages =
     optimisticBlankChat || suppressResidualServerMessages
-      ? []
+      ? localEmbeddedMessages
       : viewedThread
         ? viewedThread.messages
-        : serverMessages;
+        : localEmbeddedMessages.length
+          ? [...serverMessages, ...localEmbeddedMessages]
+          : serverMessages;
   // 清空服务端活跃会话（若版本落后则自动刷新一次版本号后重试，避免旧对话遗留复活）。
   const clearServerConversation = useCallback(
     async (versionHint?: number) => {
@@ -1518,6 +1532,8 @@ export function PersonalAssistantProvider({
     setViewingThreadId(null);
     setDraftOverride(undefined);
     setError("");
+    setLocalEmbeddedMessages([]);
+    setEmbeddedBrowserRunningNote("");
     if (serverMessages.length > 0 && data) {
       const archived = archiveAndStartNewThread(
         savedThreads,
@@ -1825,6 +1841,89 @@ export function PersonalAssistantProvider({
       return;
     }
     if (!data) return;
+    const embeddedBrowserTask =
+      docked &&
+      draftOverride?.mode !== "chat" &&
+      !agent.attachments.length
+        ? parseEmbeddedBrowserTask(
+            value,
+            getLatestEmbeddedBrowserState(),
+            user.id,
+          )
+        : undefined;
+    if (embeddedBrowserTask) {
+      const userMsgId = crypto.randomUUID();
+      const assistantMsgId = crypto.randomUUID();
+      const nowIso = new Date().toISOString();
+      setSection("chat");
+      setOpen(true);
+      setBrowserSidebarOpen(true);
+      activeSend.current = requestId;
+      setSending(true);
+      setError("");
+      setText("");
+      voice.stop();
+      speech.stop();
+      setLocalEmbeddedMessages((prev) => [
+        ...prev,
+        {
+          id: userMsgId,
+          role: "user",
+          text: value,
+          createdAt: nowIso,
+        },
+      ]);
+      const startedAt = Date.now();
+      try {
+        const outcome = await runEmbeddedBrowserTask({
+          intent: embeddedBrowserTask,
+          owner: user.id,
+          onProgress: (progress) => {
+            setEmbeddedBrowserRunningNote(
+              `${progress.title}${progress.detail ? ` · ${progress.detail}` : ""}`,
+            );
+          },
+        });
+        const durationMs = Math.max(200, Date.now() - startedAt);
+        setLocalEmbeddedMessages((prev) => [
+          ...prev,
+          {
+            id: assistantMsgId,
+            role: "assistant",
+            text: outcome.text,
+            createdAt: new Date().toISOString(),
+            ...(outcome.url
+              ? {
+                  webNavigation: {
+                    url: outcome.url,
+                    title: outcome.title || new URL(outcome.url).hostname,
+                  },
+                }
+              : {}),
+            trace: {
+              summary:
+                outcome.status === "done"
+                  ? "已在右侧浏览器完成网页操作"
+                  : "已在右侧浏览器暂停等待你接手",
+              durationMs,
+              steps: outcome.steps.map((stepText) => ({
+                title: stepText,
+                status: "done" as const,
+              })),
+            },
+          },
+        ]);
+      } catch (e) {
+        if (activeSend.current === requestId) {
+          setError(`右侧浏览器自动操作失败：${(e as Error).message}`);
+        }
+      } finally {
+        setEmbeddedBrowserRunningNote("");
+        if (activeSend.current === requestId) activeSend.current = "";
+        setSending(false);
+      }
+      return;
+    }
     const publicSearch = shouldSearch(value);
     const execution = docked && !publicSearch ? resolveDraft(value) : undefined;
     const target = execution?.kind;
@@ -1851,8 +1950,8 @@ export function PersonalAssistantProvider({
         : undefined;
     const webOpenResult = websiteRequest
       ? websiteRequest.destination
-        ? openAssistantWebsite(websiteRequest.destination.url)
-        : prepareAssistantWebsite(requestId)
+        ? openAssistantWebsite(websiteRequest.destination.url, user.id)
+        : prepareAssistantWebsite(requestId, user.id)
       : undefined;
     if (docked || section !== "browser" || !browserMode) setSection("chat");
     setOpen(true);
@@ -2056,13 +2155,13 @@ export function PersonalAssistantProvider({
         setSection("desktop");
       }
       if (conversationIdle && latest?.role === "assistant") {
-        // 桌面端支持原生内嵌浏览器时，若后端刚解析出官网地址（如“打开163邮箱”），直接在已展开的右侧内嵌浏览器加载
+        // 支持右侧内嵌浏览器（桌面端原生 WebView2 或浏览器扩展）时，若后端刚解析出官网地址（如“打开163邮箱”），直接在已展开的右侧内嵌浏览器加载
         if (
           websiteRequest &&
           !websiteRequest.destination &&
           latest.webNavigation?.url
         ) {
-          openInEmbeddedBrowser(latest.webNavigation.url);
+          openInEmbeddedBrowser(latest.webNavigation.url, user.id);
         }
         const matchedGroupHref = latest.evidence
           ?.find(
@@ -2110,7 +2209,7 @@ export function PersonalAssistantProvider({
       if (!isCurrent()) return;
       speech.stop();
       setError(
-        (webOpenResult === "opened"
+        (webOpenResult === "opened" || webOpenResult === "embedded"
           ? "网页已打开，但对话保存失败："
           : webOpenResult === "requested"
             ? "已发出打开网页请求，但对话保存失败："
@@ -4109,7 +4208,7 @@ export function PersonalAssistantProvider({
                             const safeUrl = assistantWebsiteUrl(
                               item.webNavigation!.url,
                             );
-                            if (safeUrl && openInEmbeddedBrowser(safeUrl)) {
+                            if (safeUrl && openInEmbeddedBrowser(safeUrl, user.id)) {
                               event.preventDefault();
                             }
                           }}
@@ -4238,6 +4337,18 @@ export function PersonalAssistantProvider({
                 <Spin size="small" />
                 <span>正在核对发送结果…</span>
               </div>
+            ) : embeddedBrowserRunningNote ? (
+              <Bubble
+                placement="start"
+                variant="borderless"
+                header="小序"
+                content={
+                  <div className="assistant-status" role="status">
+                    <Spin size="small" />
+                    <span>{embeddedBrowserRunningNote}</span>
+                  </div>
+                }
+              />
             ) : busy && !gptVoice.active ? (
               <Bubble
                 placement="start"

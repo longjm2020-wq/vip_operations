@@ -338,6 +338,12 @@ sealed class DesktopShell : Form {
                 var ignored=workspace.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('xuti-embedded-action',{detail:'"+action+"'}));");
             }
         };
+        embeddedBrowser.PageStateChanged+=(url,title,visible)=>{
+            if(ready && !exiting && ShellPolicy.Trusted(workspace.CoreWebView2.Source)) {
+                string payload=json.Serialize(new{source="desktop",open=visible,url=url??"",title=title??"",updatedAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()});
+                var ignored=workspace.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('xuti-embedded-browser-state',{detail:"+payload+"}));");
+            }
+        };
         splash=new SplashOverlay(
             ()=>{if(ready){splash.ShowLoading("正在重新连接工作台…",45f,false);workspace.CoreWebView2.Navigate(pendingUrl);}else{var ignored=Initialize();}},
             ShowTasks,
@@ -1063,6 +1069,14 @@ sealed class EmbeddedBrowserHost : Panel {
 
     public event Action<string> PopoutRequested;
     public event Action<string> WindowActionRequested;
+    public event Action<string, string, bool> PageStateChanged;
+
+    void NotifyPageState() {
+        var handler = PageStateChanged;
+        if(handler != null) {
+            handler(activeTab != null ? (activeTab.Url ?? "") : "", activeTab != null ? (activeTab.Title ?? "") : "", Visible);
+        }
+    }
 
     readonly ToolTip tips = new ToolTip();
     readonly Panel chrome = new Panel { Dock = DockStyle.Top, Height = 73 };
@@ -1253,7 +1267,7 @@ sealed class EmbeddedBrowserHost : Panel {
     }
 
     public void HidePanel() {
-        if(Visible) Visible = false;
+        if(Visible) { Visible = false; NotifyPageState(); }
     }
 
     public async Task SyncBoundsAsync(CoreWebView2Environment env, Size hostSize, int x, int y, int width, int height, string url) {
@@ -1349,12 +1363,17 @@ sealed class EmbeddedBrowserHost : Panel {
                 if(ShellPolicy.WebAddress(core.Source)) {
                     tab.Url = core.Source;
                     if(tab == activeTab && !addressBar.Focused) addressBar.Text = tab.Url;
+                    if(tab == activeTab) NotifyPageState();
                 }
             };
             core.DocumentTitleChanged += (o, a) => {
                 string t = core.DocumentTitle ?? "";
                 tab.Title = t.Length > 0 ? t : "网页";
                 tab.SelectBtn.Text = tab.Title.Length > 10 ? tab.Title.Substring(0, 9) + "…" : tab.Title;
+                if(tab == activeTab) NotifyPageState();
+            };
+            core.NavigationCompleted += (o, a) => {
+                if(tab == activeTab) NotifyPageState();
             };
             core.NewWindowRequested += (o, a) => {
                 a.Handled = true;
@@ -1402,6 +1421,7 @@ sealed class EmbeddedBrowserHost : Panel {
         } else {
             addressBar.Text = "";
         }
+        NotifyPageState();
     }
 
     void CloseTab(EmbeddedTab target) {

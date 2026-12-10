@@ -245,12 +245,7 @@ export async function sendAssistant(
     fail("AI_BUSY", "助理正在回复，请稍候", 409);
   if (existing.version !== body.version)
     fail("VERSION_CONFLICT", "对话已在其他页面更新，请刷新后继续", 409);
-  if (
-    !voice &&
-    Date.now() - new Date(existing.rate_window).getTime() < 3600000 &&
-    existing.request_count >= 20
-  )
-    fail("AI_RATE_LIMIT", "每小时最多发送20条消息，请稍后再试", 429);
+  // 已放开小序每小时消息发送条数限制，避免高频工作会话被中断；request_count 仍保留用于统计。
   const folderNotes = desktopFolderNotesIntent(body.message) || looksLikeDesktopFolderNotes(body.message);
   const last: AssistantMessage | undefined = existing.messages.at(-1);
   const previousVersion = existing.version - (expired(existing) ? 1 : 2);
@@ -322,7 +317,7 @@ export async function sendAssistant(
     body.webOpenResult &&
     (!websiteRequest ||
       (!websiteRequest.destination &&
-        ["opened", "requested"].includes(body.webOpenResult)))
+        ["opened", "requested", "embedded"].includes(body.webOpenResult)))
   )
     fail(
       "WEB_COMMAND_INVALID",

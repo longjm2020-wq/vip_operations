@@ -2008,9 +2008,9 @@ describe("assistant business tools and private memory", () => {
         )
       ).rows[0].request_count,
     ).toBe(20);
-    await expect(sendAssistant(c, input(voice.version))).rejects.toMatchObject({
-      response: { error: { code: "AI_RATE_LIMIT" } },
-    });
+    // 已解除每小时 20 条消息限制，第 21 条消息应可正常发送
+    const nextTurn = await sendAssistant(c, input(voice.version));
+    expect(nextTurn.state).toBe("IDLE");
   });
   it("saves memory only for its owner, detects edits from another tab and sends memory only by opt-in", async () => {
     const mine = {
@@ -2633,7 +2633,7 @@ describe("private personal assistant", () => {
     release();
     await pending;
   });
-  it("applies rate limits across clearing conversation and isolates clear to the current owner", async () => {
+  it("isolates clear to the current owner and allows continuing conversation without hourly message cap", async () => {
     await sendAssistant(actor(), input());
     await sendAssistant(actor("8"), input());
     await fixture.database!.exec(
@@ -2643,9 +2643,8 @@ describe("private personal assistant", () => {
     const cleared = await clearAssistant(actor(), { version: current.version });
     expect(cleared.messages).toEqual([]);
     expect((await readAssistant(actor("8"))).messages).toHaveLength(2);
-    await expect(
-      sendAssistant(actor(), input(cleared.version)),
-    ).rejects.toMatchObject({ response: { error: { code: "AI_RATE_LIMIT" } } });
+    const resumed = await sendAssistant(actor(), input(cleared.version));
+    expect(resumed.state).toBe("IDLE");
   });
   it("rejects invalid schedule times and duplicates; legacy workspace clients retain saved schedules", async () => {
     const config = {

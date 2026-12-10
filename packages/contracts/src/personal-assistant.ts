@@ -33,7 +33,7 @@ export const assistantSendSchema = z
     nativeDesktopDeviceId: z.string().uuid().optional(),
     browserExecution: z.literal(true).optional(),
     webOpenResult: z
-      .enum(["opened", "requested", "blocked", "pending"])
+      .enum(["opened", "requested", "blocked", "pending", "embedded"])
       .optional(),
     screenContext: screenContextSchema.optional(),
   })

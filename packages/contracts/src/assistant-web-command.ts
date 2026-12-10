@@ -2,7 +2,7 @@ import { parseVoiceCommand } from "./assistant-voice-commands.js";
 
 export type AssistantWebCommand = { url: string; title: string };
 export type AssistantWebOpenResult =
-  "opened" | "requested" | "blocked" | "pending";
+  "opened" | "requested" | "blocked" | "pending" | "embedded";
 export type AssistantWebsiteRequest = {
   name: string;
   destination?: AssistantWebCommand;
@@ -14,6 +14,20 @@ const websites: Record<string, AssistantWebCommand> = {
   谷歌: { url: "https://www.google.com/", title: "谷歌" },
   github: { url: "https://github.com/", title: "GitHub" },
   腾讯网: { url: "https://www.qq.com/", title: "腾讯网" },
+  腾讯: { url: "https://www.qq.com/", title: "腾讯网" },
+  知乎: { url: "https://www.zhihu.com/", title: "知乎" },
+  微博: { url: "https://weibo.com/", title: "微博" },
+  小红书: { url: "https://www.xiaohongshu.com/", title: "小红书" },
+  抖音: { url: "https://www.douyin.com/", title: "抖音" },
+  b站: { url: "https://www.bilibili.com/", title: "哔哩哔哩" },
+  bilibili: { url: "https://www.bilibili.com/", title: "哔哩哔哩" },
+  哔哩哔哩: { url: "https://www.bilibili.com/", title: "哔哩哔哩" },
+  淘宝: { url: "https://www.taobao.com/", title: "淘宝" },
+  京东: { url: "https://www.jd.com/", title: "京东" },
+  唯品会: { url: "https://www.vip.com/", title: "唯品会" },
+  "163邮箱": { url: "https://mail.163.com/", title: "网易 163 邮箱" },
+  网易邮箱: { url: "https://mail.163.com/", title: "网易邮箱" },
+  qq邮箱: { url: "https://mail.qq.com/", title: "QQ 邮箱" },
 };
 
 /** Web navigation only: never accept local files, executable schemes or credentials. */
@@ -110,12 +124,14 @@ export function assistantWebOpenText(
   command: AssistantWebCommand,
   result?: AssistantWebOpenResult,
 ) {
+  if (result === "embedded")
+    return `已在右侧浏览器中打开${command.title}（${command.url}）。如需继续浏览或查找特定内容，请随时告知。`;
   if (result === "opened")
     return `已在新标签页打开${command.title}，当前对话保留。`;
   if (result === "requested")
     return `已向桌面端发出打开${command.title}的请求，请查看新网页窗口。`;
   if (result === "pending")
-    return `已找到${command.title}，正在刚才的新窗口中打开。`;
+    return `已找到${command.title}（${command.url}），正在浏览器中打开。`;
   if (result === "blocked")
     return `浏览器阻止了新窗口，请点击下方“打开${command.title}”继续。`;
   return `点击下方“打开${command.title}”即可访问网页。`;
