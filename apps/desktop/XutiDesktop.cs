@@ -24,14 +24,17 @@ static class Program {
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         if(args.Length==1 && args[0]=="--run-file-plan")return FilePlanRunner.ChildMain(false);
         if(args.Length==1 && args[0]=="--self-test-file-plan")return FilePlanRunner.ChildMain(true);
+        if (args.Length >= 4 && args[0] == "--apply-update") return DesktopUpdater.ApplyUpdateMain(args);
         if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + LocalPythonRunner.SelfTest() + AssistantForm.ConnectionSelfTest();
         if (args.Length == 1 && args[0] == "--runtime-check") return DesktopShell.CheckRuntime();
         if (args.Length == 2 && args[0] == "--ui-preview") { Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); return AssistantForm.Preview(args[1]); }
+        string updatedFromDir = null, updatedVersion = null;
+        if (args.Length >= 3 && args[0] == "--updated-from") { updatedFromDir = args[1]; updatedVersion = args[2]; }
         bool first;
         using (var mutex = new System.Threading.Mutex(true, "Local\\XutiDesktopAssistant", out first)) {
             if (!first) { MessageBox.Show("小序已经运行，请切换至已打开的窗口。"); return 1; }
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new DesktopShell());
+            Application.Run(new DesktopShell(updatedFromDir, updatedVersion));
         }
         return 0;
     }

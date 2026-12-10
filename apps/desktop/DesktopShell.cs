@@ -148,6 +148,8 @@ static partial class ShellPolicy {
             }
             LocalMediaIndex.SelfTest();
             CompetitorCollector.SelfTest();
+            SplashOverlay.SelfTest();
+            DesktopUpdater.SelfTest();
             Console.WriteLine("Desktop origin, navigation, bridge and release validation: passed");return 0;
         } catch(Exception e){Console.WriteLine(e.Message);return 1;}
     }
@@ -203,18 +205,33 @@ static class ShellStyle {
         c.ForeColor=dark?Color.FromArgb(224,229,247):Color.FromArgb(40,48,72);
         if(c is TextBox || c is ComboBox) c.BackColor=dark?Color.FromArgb(35,39,50):Color.White;
         if(c is Button){var b=(Button)c;b.FlatStyle=FlatStyle.Flat;b.FlatAppearance.BorderColor=dark?Color.FromArgb(60,66,92):Color.FromArgb(221,225,244);}
-        foreach(Control child in c.Controls) if(!(child is WebView2)) Apply(child,dark);
+        foreach(Control child in c.Controls) if(!(child is WebView2) && !(child is SplashOverlay)) Apply(child,dark);
     }
 }
 
 static class WindowCaption {
     const int ImmersiveDarkMode=20, LegacyImmersiveDarkMode=19, CaptionColor=35, TextColor=36;
     const int InvalidArgument=unchecked((int)0x80070057), DefaultColor=-1;
+    const int WtaNonClient=1;
+    const uint WtncaNoDrawCaption=0x00000001, WtncaNoDrawIcon=0x00000002;
+    [StructLayout(LayoutKind.Sequential)]
+    struct WtaOptions { public uint Flags, Mask; }
+    [DllImport("uxtheme.dll",ExactSpelling=true)]
+    static extern int SetWindowThemeAttribute(IntPtr hwnd,int attribute,ref WtaOptions options,int size);
     [DllImport("dwmapi.dll",ExactSpelling=true)]
     static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
     [DllImport("user32.dll",ExactSpelling=true)] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll",ExactSpelling=true)] static extern IntPtr GetActiveWindow();
     [DllImport("user32.dll",ExactSpelling=true)] static extern IntPtr DefWindowProcW(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
+
+    /// <summary>隐藏窗口标题栏左上角图标与标题文字，同时保留任务栏标题、图标及系统窗口按钮。</summary>
+    public static void HideTitleAndIcon(IntPtr hwnd) {
+        try {
+            uint mask=WtncaNoDrawCaption|WtncaNoDrawIcon;
+            var opts=new WtaOptions { Flags=mask, Mask=mask };
+            SetWindowThemeAttribute(hwnd,WtaNonClient,ref opts,Marshal.SizeOf(typeof(WtaOptions)));
+        } catch(DllNotFoundException) {} catch(EntryPointNotFoundException) {}
+    }
 
     // Query Windows directly: the .NET Framework HighContrast property caches its last result.
     [StructLayout(LayoutKind.Sequential)]
@@ -250,22 +267,27 @@ static class WindowCaption {
 }
 
 sealed class DesktopShell : Form {
-    readonly WebView2 workspace=new WebView2{Dock=DockStyle.Fill,DefaultBackgroundColor=Color.FromArgb(247,248,253)};
+    readonly WebView2 workspace=new WebView2{Dock=DockStyle.Fill,DefaultBackgroundColor=Color.FromArgb(4,8,20)};
     readonly AssistantForm assistant=new AssistantForm{TopLevel=false,FormBorderStyle=FormBorderStyle.None,Dock=DockStyle.Fill};
-    readonly Panel workPanel=new Panel{Dock=DockStyle.Fill};
+    readonly Panel workPanel=new Panel{Dock=DockStyle.Fill,BackColor=Color.FromArgb(4,8,20)};
     readonly Panel taskPanel=new Panel{Dock=DockStyle.Fill,Visible=false,Padding=new Padding(30,12,30,12)};
     readonly FlowLayoutPanel updateNotice=new FlowLayoutPanel { AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,WrapContents=false,Padding=new Padding(8),BorderStyle=BorderStyle.FixedSingle,Visible=false,AccessibleName="桌面端更新" };
     readonly Label releaseLabel=new Label { AutoSize=true,Anchor=AnchorStyles.Left,Margin=new Padding(5,0,8,0) };
+    readonly Button updateNowButton;
+    readonly Button updateOnExitButton;
     readonly System.Windows.Forms.Timer updateTimer=new System.Windows.Forms.Timer { Interval=30*60*1000 };
     readonly CancellationTokenSource releaseLifetime=new CancellationTokenSource();
     readonly HttpClient releaseClient=DesktopRelease.CreateClient();
+    readonly HttpClient updateDownloadClient=DesktopUpdater.CreateDownloadClient();
     readonly string reminderPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XutiDesktopAssistant","release-reminder.txt");
+    readonly string updatedNoticeVersion;
+    ReleasePackage availablePackage;
+    StagedUpdate stagedUpdate;
     Version availableRelease,deferredRelease;
     long deferredUntil;
-    bool reminderLoaded,checkingRelease,releaseDisposed;
+    bool reminderLoaded,checkingRelease,stagingUpdate,applyUpdateOnExit,relaunchAfterUpdate,releaseDisposed;
     readonly ToolTip actionError=new ToolTip();
-    readonly Panel notice=new Panel{Dock=DockStyle.Fill,Visible=false,Padding=new Padding(36)};
-    readonly Label noticeText=new Label{Dock=DockStyle.Top,Height=100,Font=new Font("Microsoft YaHei UI",12)};
+    readonly SplashOverlay splash;
     readonly JavaScriptSerializer json=new JavaScriptSerializer { MaxJsonLength=8*1024*1024 };
     readonly List<BrowserWindow> browsers=new List<BrowserWindow>();
     readonly Dictionary<string,LocalMediaIndex.Delivery> mediaDeliveries=new Dictionary<string,LocalMediaIndex.Delivery>();
@@ -290,10 +312,13 @@ sealed class DesktopShell : Form {
     long navigation;
     string pendingUrl=ShellPolicy.Origin+"/my-workspace";
 
-    public DesktopShell() {
+    public DesktopShell() : this(null, null) {}
+    public DesktopShell(string updatedFromDir, string updatedVersion) {
         Text="XUTI DESKTOP";Width=1340;Height=900;MinimumSize=new Size(980,650);
         StartPosition=FormStartPosition.CenterScreen;Font=new Font("Microsoft YaHei UI",10);
         AutoScaleMode=AutoScaleMode.Dpi;
+        updatedNoticeVersion=updatedVersion;
+        if(!String.IsNullOrEmpty(updatedFromDir))DesktopUpdater.ScheduleCleanupAfterUpdate(updatedFromDir);
         workspace.KeyDown+=(s,e)=>{
             Action action=Shortcut(e.KeyData);if(action==null)return;
             e.Handled=true;e.SuppressKeyPress=true;BeginInvoke(action);
@@ -305,19 +330,22 @@ sealed class DesktopShell : Form {
                 var ignored=workspace.CoreWebView2.ExecuteScriptAsync("window.dispatchEvent(new CustomEvent('xuti-embedded-action',{detail:'"+action+"'}));");
             }
         };
-        workPanel.Controls.Add(embeddedBrowser);workPanel.Controls.Add(workspace);workPanel.Controls.Add(notice);
+        splash=new SplashOverlay(
+            ()=>{if(ready){splash.ShowLoading("正在重新连接工作台…",45f,false);workspace.CoreWebView2.Navigate(pendingUrl);}else{var ignored=Initialize();}},
+            ShowTasks,
+            ()=>OpenSystem(ShellPolicy.Origin+"/my-workspace"),
+            ()=>OpenSystem("https://developer.microsoft.com/microsoft-edge/webview2/")
+        );
+        workPanel.Controls.Add(embeddedBrowser);workPanel.Controls.Add(workspace);workPanel.Controls.Add(splash);
         embeddedBrowser.BringToFront();
-        notice.Controls.Add(noticeText);
-        var actions=new FlowLayoutPanel{Dock=DockStyle.Top,Height=52};
-        actions.Controls.Add(ShellStyle.Button("重新连接",()=>{if(ready)workspace.CoreWebView2.Navigate(pendingUrl);else{var ignored=Initialize();}}));
-        actions.Controls.Add(ShellStyle.Button("打开电脑任务",ShowTasks));
-        actions.Controls.Add(ShellStyle.Button("在浏览器中打开",()=>OpenSystem(ShellPolicy.Origin+"/my-workspace")));
-        actions.Controls.Add(ShellStyle.Button("安装网页运行环境",()=>OpenSystem("https://developer.microsoft.com/microsoft-edge/webview2/")));
-        notice.Controls.Add(actions);actions.BringToFront();
+        splash.ShowLoading(!String.IsNullOrEmpty(updatedNoticeVersion)?"已平滑升级至 v"+updatedNoticeVersion+"…":"正在初始化桌面引擎…",12f,false);
         taskPanel.Controls.Add(assistant);
         Controls.Add(workPanel);Controls.Add(taskPanel);
+        updateNowButton=ShellStyle.Button("立即平滑升级",()=>{var ignored=TriggerSmoothUpdateAsync();});
+        updateOnExitButton=ShellStyle.Button("退出时自动更新",ScheduleUpdateOnExit);
         updateNotice.Controls.Add(releaseLabel);
-        updateNotice.Controls.Add(ShellStyle.Button("下载新版",()=>{if(availableRelease!=null && assistant.CanShowReleaseNotice && OpenSystem(DesktopRelease.DownloadUrl))DeferRelease();}));
+        updateNotice.Controls.Add(updateNowButton);
+        updateNotice.Controls.Add(updateOnExitButton);
         updateNotice.Controls.Add(ShellStyle.Button("稍后",DeferRelease));
         Controls.Add(updateNotice);
         ClientSizeChanged+=(s,e)=>PositionUpdateNotice();
@@ -334,10 +362,19 @@ sealed class DesktopShell : Form {
             e.Cancel=true;if(closePending)return;closePending=true;
             updateTimer.Stop();releaseLifetime.Cancel();
             await Task.WhenAny(assistant.EndSession(),Task.Delay(3000));
-            assistant.Shutdown();exiting=true;BeginInvoke(new Action(Close));
+            assistant.Shutdown();
+            if(applyUpdateOnExit && stagedUpdate!=null) {
+                try {
+                    string installDir=Path.GetDirectoryName(Application.ExecutablePath);
+                    DesktopUpdater.LaunchStagedUpdater(stagedUpdate,installDir,relaunchAfterUpdate);
+                } catch {}
+            }
+            exiting=true;BeginInvoke(new Action(Close));
         };
-        FormClosed+=(s,e)=>{foreach(var b in browsers.ToArray())b.Close();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();assistant.Dispose();workspace.Dispose();};
+        FormClosed+=(s,e)=>{foreach(var b in browsers.ToArray())b.Close();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
         ShellStyle.Apply(this,false);
+        BackColor=Color.FromArgb(4,8,20);
+        workPanel.BackColor=Color.FromArgb(4,8,20);
     }
     public static int CheckRuntime() {
         try{Console.WriteLine("WebView2 runtime: "+CoreWebView2Environment.GetAvailableBrowserVersionString());return 0;}
@@ -346,7 +383,7 @@ sealed class DesktopShell : Form {
     protected override void Dispose(bool disposing) {
         if(disposing && !releaseDisposed) {
             releaseDisposed=true;
-            updateTimer.Dispose();releaseLifetime.Cancel();releaseClient.Dispose();releaseLifetime.Dispose();
+            updateTimer.Dispose();releaseLifetime.Cancel();releaseClient.Dispose();updateDownloadClient.Dispose();releaseLifetime.Dispose();
             actionError.Dispose();
         }
         base.Dispose(disposing);
@@ -356,15 +393,16 @@ sealed class DesktopShell : Form {
         checkingRelease=true;
         try {
             var cancellation=releaseLifetime.Token;
-            var version=await Task.Run(()=>DesktopRelease.ReadLatestAsync(releaseClient,cancellation));
-            if(!closePending && !releaseDisposed)ApplyReleaseVersion(version);
+            var pkg=await Task.Run(()=>DesktopUpdater.ReadLatestPackageAsync(releaseClient,cancellation));
+            if(!closePending && !releaseDisposed)ApplyReleasePackage(pkg);
         } catch(HttpRequestException) { /* Offline clients retry on the next tick. */ }
           catch(OperationCanceledException) { /* Timeout or shutdown. */ }
           catch(ObjectDisposedException) { /* The window closed during the request. */ }
         finally { checkingRelease=false; }
     }
-    void ApplyReleaseVersion(Version version) {
-        availableRelease=version!=null && version.CompareTo(new Version(ShellPolicy.Version))>0 ? version : null;
+    void ApplyReleasePackage(ReleasePackage pkg) {
+        availablePackage=pkg!=null && pkg.Version.CompareTo(new Version(ShellPolicy.Version))>0 ? pkg : null;
+        availableRelease=availablePackage!=null ? availablePackage.Version : null;
         if(availableRelease!=null && !reminderLoaded) {
             reminderLoaded=true;
             try {
@@ -375,12 +413,113 @@ sealed class DesktopShell : Form {
                 }
             } catch(IOException) {} catch(UnauthorizedAccessException) {} catch(System.Security.SecurityException) {}
         }
-        if(availableRelease!=null)releaseLabel.Text="桌面端 "+availableRelease+" 已发布";
+        if(availablePackage!=null) {
+            bool deferred=availableRelease.Equals(deferredRelease) && DateTime.UtcNow.Ticks<deferredUntil;
+            UpdateReleaseBannerText();
+            // 发现新版本且具备校验摘要与写权限时，后台自动静默预下载并校验，无需手动下载安装包
+            if(!deferred && !String.IsNullOrEmpty(availablePackage.Sha256) && DesktopUpdater.CanWriteInstallDirectory(Path.GetDirectoryName(Application.ExecutablePath))) {
+                var ignored=PrestageUpdateAsync(availablePackage,false);
+            }
+        }
         RefreshUpdateNotice();
+    }
+    void UpdateReleaseBannerText() {
+        if(availablePackage==null)return;
+        if(stagedUpdate!=null && stagedUpdate.Package.Version.Equals(availablePackage.Version)) {
+            releaseLabel.Text="新版 "+availablePackage.VersionText+" 已就绪（平滑升级）";
+            updateNowButton.Text="立即平滑升级";
+            updateNowButton.Enabled=true;
+            updateOnExitButton.Visible=true;
+        } else if(stagingUpdate) {
+            releaseLabel.Text="正在后台静默准备新版 "+availablePackage.VersionText+"…";
+            updateNowButton.Text="准备中…";
+            updateNowButton.Enabled=false;
+            updateOnExitButton.Visible=false;
+        } else {
+            releaseLabel.Text="桌面端 "+availablePackage.VersionText+" 已发布";
+            bool canSelfUpdate=!String.IsNullOrEmpty(availablePackage.Sha256) && DesktopUpdater.CanWriteInstallDirectory(Path.GetDirectoryName(Application.ExecutablePath));
+            updateNowButton.Text=canSelfUpdate?"立即平滑升级":"下载新版";
+            updateNowButton.Enabled=true;
+            updateOnExitButton.Visible=false;
+        }
+    }
+    async Task PrestageUpdateAsync(ReleasePackage pkg,bool applyImmediately) {
+        if(stagingUpdate || pkg==null || closePending || releaseDisposed)return;
+        if(stagedUpdate!=null && stagedUpdate.Package.Version.Equals(pkg.Version)) {
+            if(applyImmediately)BeginSmoothRestartUpdate();
+            return;
+        }
+        stagingUpdate=true;
+        UpdateReleaseBannerText();
+        RefreshUpdateNotice();
+        try {
+            var token=releaseLifetime.Token;
+            Action<int> progress=pct=>{
+                if(closePending || releaseDisposed || !IsHandleCreated)return;
+                try {
+                    BeginInvoke(new Action(()=>{
+                        if(stagingUpdate && availablePackage!=null && availablePackage.Version.Equals(pkg.Version)) {
+                            releaseLabel.Text="正在后台准备新版 "+pkg.VersionText+"（"+pct+"%）";
+                            PositionUpdateNotice();
+                        }
+                    }));
+                } catch {}
+            };
+            var staged=await Task.Run(()=>DesktopUpdater.StageReleaseAsync(updateDownloadClient,pkg,progress,token));
+            if(closePending || releaseDisposed)return;
+            stagedUpdate=staged;
+            stagingUpdate=false;
+            UpdateReleaseBannerText();
+            RefreshUpdateNotice();
+            if(applyImmediately)BeginSmoothRestartUpdate();
+        } catch(OperationCanceledException) {
+            stagingUpdate=false;
+        } catch(Exception ex) {
+            stagingUpdate=false;
+            if(!closePending && !releaseDisposed) {
+                UpdateReleaseBannerText();
+                RefreshUpdateNotice();
+                if(applyImmediately)ShowActionError("平滑升级准备失败："+ex.Message);
+            }
+        }
+    }
+    async Task TriggerSmoothUpdateAsync() {
+        if(availablePackage==null || closePending || releaseDisposed)return;
+        if(!assistant.CanShowReleaseNotice) {
+            ShowActionError("当前有正在执行的电脑任务，请完成或暂停后再升级，或选择「退出时自动更新」。");
+            return;
+        }
+        string installDir=Path.GetDirectoryName(Application.ExecutablePath);
+        if(String.IsNullOrEmpty(availablePackage.Sha256) || !DesktopUpdater.CanWriteInstallDirectory(installDir)) {
+            if(OpenSystem(DesktopRelease.DownloadUrl))DeferRelease();
+            return;
+        }
+        if(stagedUpdate!=null && stagedUpdate.Package.Version.Equals(availablePackage.Version)) {
+            BeginSmoothRestartUpdate();
+            return;
+        }
+        await PrestageUpdateAsync(availablePackage,true);
+    }
+    void BeginSmoothRestartUpdate() {
+        if(stagedUpdate==null || closePending || exiting)return;
+        if(!assistant.CanShowReleaseNotice) {
+            ShowActionError("当前有正在执行的电脑任务，请完成或暂停后再升级。");
+            return;
+        }
+        applyUpdateOnExit=true;
+        relaunchAfterUpdate=true;
+        Close();
+    }
+    void ScheduleUpdateOnExit() {
+        if(stagedUpdate==null)return;
+        applyUpdateOnExit=true;
+        relaunchAfterUpdate=false;
+        updateNotice.Visible=false;
+        ShowActionError("已安排退出时自动平滑升级至 v"+stagedUpdate.Package.VersionText+"，下次打开即生效。");
     }
     void RefreshUpdateNotice() {
         if(closePending || releaseDisposed)return;
-        bool show=availableRelease!=null && assistant.CanShowReleaseNotice && !(availableRelease.Equals(deferredRelease) && DateTime.UtcNow.Ticks<deferredUntil);
+        bool show=availableRelease!=null && !applyUpdateOnExit && assistant.CanShowReleaseNotice && !(availableRelease.Equals(deferredRelease) && DateTime.UtcNow.Ticks<deferredUntil);
         if(updateNotice.Visible==show)return;
         updateNotice.Visible=show;
         if(show){updateNotice.BringToFront();PositionUpdateNotice();}
@@ -402,6 +541,7 @@ sealed class DesktopShell : Form {
     }
     protected override void OnHandleCreated(EventArgs e) {
         base.OnHandleCreated(e);
+        WindowCaption.HideTitleAndIcon(Handle);
         appliedCaptionTheme=null;
         UpdateCaptionTheme();
     }
@@ -411,11 +551,13 @@ sealed class DesktopShell : Form {
         if(message.Msg==SettingChange || message.Msg==SystemColorChange || message.Msg==ThemeChanged)UpdateCaptionTheme();
     }
     void UpdateCaptionTheme() {
-        if(!websiteThemeKnown || !IsHandleCreated || Disposing || IsDisposed)return;
-        bool? requested=WindowCaption.HighContrast()? (bool?)null : dark;
+        if(!IsHandleCreated || Disposing || IsDisposed)return;
+        // 网站主题尚未上报前，标题栏配合深海霓虹启动页采用暗色沉浸风格；网站上报后立即同步真实主题
+        bool? requested=WindowCaption.HighContrast()? (bool?)null : (websiteThemeKnown ? dark : true);
         if(requested==appliedCaptionTheme)return;
         appliedCaptionTheme=requested;
         WindowCaption.Apply(Handle,requested);
+        WindowCaption.HideTitleAndIcon(Handle);
     }
     void ApplyTheme(bool value) {
         if(websiteThemeKnown && dark==value)return;
@@ -461,7 +603,7 @@ sealed class DesktopShell : Form {
         }
         ShowWorkspace(ShellPolicy.SetupPath);
     }
-    void ShowNotice(string text){noticeText.Text=text;notice.Visible=true;notice.BringToFront();}
+    void ShowNotice(string text){splash.ShowError(text);}
     bool OpenSystem(string url) {
         if(!ShellPolicy.WebAddress(url))return false;
         try{Process.Start(new ProcessStartInfo(url){UseShellExecute=true});return true;}catch{ShowActionError("无法打开系统浏览器，请检查默认浏览器设置。");return false;}
@@ -501,11 +643,12 @@ sealed class DesktopShell : Form {
         await localBrowser.EnsureReady();
     }
     async Task Initialize() {
-        if(initializing||ready)return;initializing=true;ShowNotice("正在连接你的工作台…");
+        if(initializing||ready)return;initializing=true;splash.ShowLoading(!String.IsNullOrEmpty(updatedNoticeVersion)?"已平滑升级至 v"+updatedNoticeVersion+"…":"正在初始化桌面引擎…",18f,false);
         try {
             // Dedicated local browser profile. Never read or copy an existing browser's cookies.
             string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XutiDesktopAssistant","WebProfile");
             environment=await CoreWebView2Environment.CreateAsync(null,profile);
+            splash.UpdateStage("正在准备网页运行环境…",46f);
             await workspace.EnsureCoreWebView2Async(environment);
             var core=workspace.CoreWebView2;
             core.Settings.AreHostObjectsAllowed=false;core.Settings.AreDevToolsEnabled=false;
@@ -520,7 +663,7 @@ sealed class DesktopShell : Form {
                 if(!ShellPolicy.Trusted(e.Uri)){e.Cancel=true;if(e.IsUserInitiated&&ShellPolicy.WebAddress(e.Uri))OpenBrowser(e.Uri);return;}
                 pendingUrl=e.Uri;
             };
-            core.NavigationCompleted+=(s,e)=>{if(e.IsSuccess)notice.Visible=false;else ShowNotice("暂时无法连接工作台。请检查网络，再点击「重新连接」。");};
+            core.NavigationCompleted+=(s,e)=>{if(e.IsSuccess)splash.CompleteAndHide();else ShowNotice("暂时无法连接工作台。请检查网络，再点击「重新连接」。");};
             core.NewWindowRequested+=(s,e)=>{e.Handled=true;if(e.IsUserInitiated&&ShellPolicy.WebAddress(e.Uri))OpenBrowser(e.Uri);};
             core.PermissionRequested+=(s,e)=>BrowserWindow.Permission(this,e,true);
             core.DownloadStarting+=(s,e)=>BrowserWindow.Download(this,e);
@@ -539,7 +682,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,smoothUpdates:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -550,7 +693,7 @@ sealed class DesktopShell : Form {
                 };
                 addEventListener('DOMContentLoaded', () => {new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});theme();});
             })();");
-            ready=true;core.Navigate(pendingUrl);
+            ready=true;splash.UpdateStage("正在连接你的工作台…",72f);core.Navigate(pendingUrl);
         } catch {ShowNotice("网页环境未能启动。请确认电脑已安装 Microsoft Edge WebView2 Runtime，然后重新打开小序。可点击下方按钮前往微软官网。");}
         finally{initializing=false;}
     }
