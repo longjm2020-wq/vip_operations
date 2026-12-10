@@ -72,8 +72,10 @@ vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
 }));
 import {
   aiModelManagement,
+  readAssistantPickerManagement,
   saveAiFeatureModel,
   saveAiFeatureModelsBatch,
+  saveAssistantPickerManagement,
 } from "../../apps/api/src/ai-model-management.js";
 import {
   aiFetch,
@@ -1143,5 +1145,51 @@ describe("Bailian DeepSeek chat (disabled)", () => {
         expect.objectContaining({ feature: "product_ocr" }),
       ]),
     );
+  });
+
+  it("restricts assistant chat picker list configuration to SUPER_ADMIN and applies custom order to publicAgentCatalog", async () => {
+    const regularAdmin: Context = {
+      ...admin(),
+      actor: {
+        ...admin().actor,
+        roleCodes: ["ADMIN"],
+      },
+    };
+    await expect(readAssistantPickerManagement(regularAdmin)).rejects.toMatchObject(
+      errorCode("FORBIDDEN"),
+    );
+    await expect(
+      saveAssistantPickerManagement(regularAdmin, {
+        configured: true,
+        allowedModels: ["runware/google:gemini@4-carbon"],
+      }),
+    ).rejects.toMatchObject(errorCode("FORBIDDEN"));
+
+    const initial = await readAssistantPickerManagement(admin());
+    expect(initial.configured).toBe(false);
+    const connected = initial.options.filter((opt) => opt.available);
+    expect(connected.length).toBeGreaterThanOrEqual(2);
+
+    const chosen = [connected[1].id, connected[0].id];
+    const saved = await saveAssistantPickerManagement(admin(), {
+      configured: true,
+      allowedModels: chosen,
+      revision: initial.revision,
+    });
+    expect(saved.configured).toBe(true);
+    expect(saved.allowedModels).toEqual(chosen);
+
+    const customCatalog = await publicAgentCatalog();
+    expect(customCatalog.pickerConfigured).toBe(true);
+    expect(customCatalog.models.map((m) => m.id)).toEqual(chosen);
+
+    const reset = await saveAssistantPickerManagement(admin(), {
+      configured: false,
+      allowedModels: [],
+      revision: saved.revision,
+    });
+    expect(reset.configured).toBe(false);
+    const defaultCatalog = await publicAgentCatalog();
+    expect(defaultCatalog.pickerConfigured).toBeUndefined();
   });
 });

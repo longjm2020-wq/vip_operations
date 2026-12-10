@@ -284,3 +284,20 @@ export type AiManagement = {
   recordingSince: string | null;
   catalogNotice: string;
 };
+/** 工作台对话模型下拉列表中的单个候选模型信息 */
+export type AssistantPickerModelOption = {
+  id: string;
+  label: string;
+  provider: string;
+  channelLabel: string;
+  vision: boolean;
+  available: boolean;
+};
+/** 超级管理员可配置的工作台对话模型列表状态 */
+export type AssistantPickerConfig = {
+  configured: boolean;
+  allowedModels: string[];
+  revision: number;
+  updatedAt: string | null;
+  options: AssistantPickerModelOption[];
+};

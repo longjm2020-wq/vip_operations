@@ -8,6 +8,7 @@ import type { Row } from "../../../../../packages/database/src/index.js";
 import { matchesModelOrOmitted } from "../../ai-chat-response.js";
 import { fail } from "../../core.js";
 import { featureModelRef } from "../../ai-model-routing.js";
+import { readAssistantModelPickerConfig } from "../../assistant-model-picker-store.js";
 import {
   aiFeatures,
   type AiFeatureId,
@@ -127,19 +128,39 @@ function findPoolModel(pool: Model[], ref?: string): Model | undefined {
 }
 
 export async function publicAgentCatalog(): Promise<AgentCatalog> {
-  const data = await agentModelCandidates();
+  const [data, pickerConfig] = await Promise.all([
+    agentModelCandidates(),
+    readAssistantModelPickerConfig(),
+  ]);
   const connected = await safeConnectedModelRefs(data.models);
-  const models = data.models.filter((model) => connected.has(model.id));
+  const connectedModels = data.models.filter((model) =>
+    connected.has(model.id),
+  );
+  let models = connectedModels;
+  if (pickerConfig.configured) {
+    const picked: Model[] = [];
+    const seen = new Set<string>();
+    for (const ref of pickerConfig.allowedModels) {
+      const matched = findPoolModel(connectedModels, ref);
+      if (matched && !seen.has(matched.id)) {
+        seen.add(matched.id);
+        picked.push(matched);
+      }
+    }
+    models = picked;
+  }
   const configured =
     (await featureModelRef("assistant_chat")) || data.defaultModel;
   const matchedConfigured = findPoolModel(models, configured);
-  const fallback = firstEligibleConnected(
-    models,
-    connected,
-    (model) => model.vision === true,
-  );
+  const fallback =
+    firstEligibleConnected(models, connected, (model) => model.vision === true) ||
+    models[0];
   const defaultModel = matchedConfigured?.id || fallback?.id || configured;
-  const switched = !matchedConfigured && defaultModel !== configured && fallback;
+  const switched =
+    !pickerConfig.configured &&
+    !matchedConfigured &&
+    defaultModel !== configured &&
+    fallback;
   return {
     models: models.map(
       ({
@@ -161,9 +182,14 @@ export async function publicAgentCatalog(): Promise<AgentCatalog> {
       }) => m,
     ),
     defaultModel,
+    ...(pickerConfig.configured ? { pickerConfigured: true } : {}),
     notice: models.length
-      ? "仅显示当前连接已验证的 Runware 与算力中转站聊天模型，图片能力按型号标明。"
-      : "暂无已接通的聊天模型，请在 AI 模型管理中配置 Runware 或算力中转站。",
+      ? pickerConfig.configured
+        ? "当前对话模型列表由超级管理员配置，仅显示已接通模型。"
+        : "仅显示当前连接已验证的聊天模型，图片能力按型号标明。"
+      : pickerConfig.configured
+        ? "超级管理员配置的可选模型当前均未接通，请联系超级管理员在 AI 模型管理中调整。"
+        : "暂无已接通的聊天模型，请在 AI 模型管理中配置算力渠道。",
     ...(switched
       ? {
           fallbackNotice: modelFallbackNotice(

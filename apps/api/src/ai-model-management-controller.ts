@@ -11,8 +11,10 @@ import type { Response } from "express";
 import { AuthRequest, context, Permission } from "./http.js";
 import {
   aiModelManagement,
+  readAssistantPickerManagement,
   saveAiFeatureModel,
   saveAiFeatureModelsBatch,
+  saveAssistantPickerManagement,
 } from "./ai-model-management.js";
 import {
   readAgentAi,
@@ -216,6 +218,19 @@ export class AiModelManagementController {
     @Req() req: AuthRequest,
   ) {
     return syncSanbaoModels(context(req));
+  }
+  @Get("assistant-picker") @Permission("analytics.manage") readAssistantPicker(
+    @Req() req: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return readAssistantPickerManagement(context(req));
+  }
+  @Post("assistant-picker") @Permission("analytics.manage") saveAssistantPicker(
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    return saveAssistantPickerManagement(context(req), body);
   }
   @Get() @Permission("analytics.manage") read(
     @Req() req: AuthRequest,

@@ -17,6 +17,7 @@ import {
   Drawer,
   Dropdown,
   Input,
+  Modal,
   Select,
   Spin,
   Tabs,
@@ -132,6 +133,7 @@ import type {
   AgentJob,
 } from "../../../packages/contracts/src/assistant-agent";
 import { AssistantModelPicker } from "./assistant-model-picker";
+import { AssistantModelPickerConfigPanel } from "./assistant-model-picker-config";
 import { resolveAssistantModelPickerState } from "../../../packages/contracts/src/assistant-model-picker";
 import { AssistantCollaborationHistory } from "./assistant-team-panel";
 import { AssistantTeamMessage } from "./assistant-team-message";
@@ -706,6 +708,10 @@ export function PersonalAssistantProvider({
   const attachmentUploads = useAgentAttachmentUpload(agent, setAgent);
   const { uploading } = attachmentUploads;
   const [chatModel, setChatModel] = useState<string>();
+  const [pickerConfigOpen, setPickerConfigOpen] = useState(false);
+  const canConfigureModelPicker =
+    Boolean(user.roleCodes?.includes("SUPER_ADMIN")) &&
+    user.permissions.includes("analytics.manage");
   const modelCatalog = useQuery({
     queryKey: ["assistant-capabilities", user.id],
     enabled: allowed,
@@ -3371,6 +3377,8 @@ export function PersonalAssistantProvider({
                     loading={modelCatalog.isFetching}
                     failed={!!modelCatalog.error}
                     refresh={() => void modelCatalog.refetch()}
+                    canConfigure={canConfigureModelPicker}
+                    onConfigure={() => setPickerConfigOpen(true)}
                   />
                 )}
                 <Button
@@ -4689,6 +4697,24 @@ export function PersonalAssistantProvider({
           onChange={setCreativeDraft}
           onClose={() => setAssetPickerOpen(false)}
         />
+      )}
+      {canConfigureModelPicker && (
+        <Modal
+          open={pickerConfigOpen}
+          title="配置工作台对话模型列表"
+          footer={null}
+          width={780}
+          destroyOnHidden
+          onCancel={() => setPickerConfigOpen(false)}
+        >
+          <AssistantModelPickerConfigPanel
+            modal
+            onSaved={() => {
+              setPickerConfigOpen(false);
+              void modelCatalog.refetch();
+            }}
+          />
+        </Modal>
       )}
     </AssistantHubContext.Provider>
   );

@@ -5,7 +5,14 @@ import {
   type AiFeatureUsage,
   type AiManagement,
   type AiManagementRow,
+  type AssistantPickerConfig,
+  type AssistantPickerModelOption,
 } from "../../../packages/contracts/src/ai-management.js";
+import {
+  ensureAssistantPickerTable,
+  readAssistantModelPickerConfig,
+} from "./assistant-model-picker-store.js";
+import { safeConnectedModelRefs } from "./modules/workspace/model-fallback.js";
 import {
   realtimeModel,
   qwenRealtimeModel,
@@ -941,4 +948,121 @@ export async function saveAiFeatureModelsBatch(c: Context, input: unknown) {
   });
 
   return { updated, skipped };
+}
+
+/** 构造模型在配置面板中展示的所属渠道名称 */
+function pickerChannelLabel(model: AgentInternalModel) {
+  if (model.provider === "relay") {
+    return model.stationName || "算力中转站";
+  }
+  if (model.provider === "runware") {
+    return "Runware";
+  }
+  if (model.provider === "agentai") {
+    return "AgentAI";
+  }
+  return model.provider || "其他渠道";
+}
+
+/** 读取超级管理员配置的工作台对话模型下拉列表及全部可选模型 */
+export async function readAssistantPickerManagement(
+  c: Context,
+): Promise<AssistantPickerConfig> {
+  requireAIConfiguration(c);
+  const [stored, catalog] = await Promise.all([
+    readAssistantModelPickerConfig(),
+    agentModelCandidates(),
+  ]);
+  const connected = await safeConnectedModelRefs(catalog.models);
+  const options: AssistantPickerModelOption[] = catalog.models
+    .filter((m) => m.provider !== "bailian" && m.provider !== "agentai")
+    .map((m) => ({
+      id: m.id,
+      label: m.displayName || m.name,
+      provider: m.provider || "runware",
+      channelLabel: pickerChannelLabel(m),
+      vision: Boolean(m.vision),
+      available: connected.has(m.id),
+    }));
+
+  // 未显式配置时，预选当前默认展示的模型（已接通的非 Runware 多模态模型），方便超管直接勾选微调
+  const defaultAllowed = options
+    .filter((m) => m.available && m.vision && m.provider !== "runware")
+    .map((m) => m.id);
+
+  return {
+    configured: stored.configured,
+    allowedModels: stored.configured ? stored.allowedModels : defaultAllowed,
+    revision: stored.revision,
+    updatedAt: stored.updatedAt,
+    options,
+  };
+}
+
+/** 超级管理员保存工作台对话可选模型列表（支持自定义顺序或恢复默认） */
+export async function saveAssistantPickerManagement(
+  c: Context,
+  input: unknown,
+): Promise<AssistantPickerConfig> {
+  requireAIConfiguration(c);
+  const b = parse(
+    z
+      .object({
+        configured: z.boolean(),
+        allowedModels: z
+          .array(z.string().trim().min(1).max(200))
+          .max(100)
+          .default([]),
+        revision: z.number().int().min(1).optional(),
+      })
+      .strict(),
+    input,
+  );
+  const uniqueModels = [...new Set(b.allowedModels)];
+  if (b.configured && !uniqueModels.length) {
+    fail(
+      "EMPTY_ASSISTANT_PICKER",
+      "请至少勾选 1 个展示模型，或点击「恢复默认」",
+      400,
+    );
+  }
+  await command(c, "ai-management.assistant-picker", b, async (tx) => {
+    await ensureAssistantPickerTable(tx);
+    await tx.$executeRawUnsafe(
+      "INSERT INTO public.assistant_chat_model_picker(id, configured, allowed_models, revision) VALUES(1, false, '[]'::jsonb, 1) ON CONFLICT (id) DO NOTHING",
+    );
+    const old = (await one(
+      tx,
+      "SELECT configured, allowed_models, revision FROM public.assistant_chat_model_picker WHERE id=1 FOR UPDATE",
+    ))!;
+    if (b.revision !== undefined && Number(old.revision) !== b.revision) {
+      fail("CONFLICT", "工作台模型列表配置已被其他管理员更新，请刷新后重试", 409);
+    }
+    const nextModels = b.configured ? uniqueModels : [];
+    await tx.$executeRawUnsafe(
+      "UPDATE public.assistant_chat_model_picker SET configured=$1, allowed_models=$2::jsonb, revision=revision+1, updated_by=$3::bigint, updated_at=now() WHERE id=1",
+      b.configured,
+      JSON.stringify(nextModels),
+      c.actor.id,
+    );
+    await audit(
+      tx,
+      c,
+      "AI_ASSISTANT_PICKER",
+      "assistant_chat_model_picker",
+      null,
+      {
+        configured: Boolean(old.configured),
+        allowedModels: Array.isArray(old.allowed_models)
+          ? old.allowed_models
+          : [],
+      },
+      {
+        configured: b.configured,
+        allowedModels: nextModels,
+      },
+    );
+    return { configured: b.configured, allowedModels: nextModels };
+  });
+  return readAssistantPickerManagement(c);
 }

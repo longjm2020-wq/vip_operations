@@ -1,5 +1,9 @@
 import { Button, Dropdown } from "antd";
-import { DownOutlined, ReloadOutlined } from "@ant-design/icons";
+import {
+  DownOutlined,
+  ReloadOutlined,
+  SettingOutlined,
+} from "@ant-design/icons";
 import type { AgentCatalog } from "../../../packages/contracts/src/assistant-agent";
 
 import { resolveAssistantModelPickerState } from "../../../packages/contracts/src/assistant-model-picker";
@@ -17,6 +21,8 @@ export function AssistantModelPicker({
   loading,
   failed,
   refresh,
+  canConfigure,
+  onConfigure,
 }: {
   catalog?: AgentCatalog;
   value?: string;
@@ -25,6 +31,9 @@ export function AssistantModelPicker({
   loading: boolean;
   failed: boolean;
   refresh: () => void;
+  /** 仅超级管理员可见：打开对话可选模型列表配置弹窗 */
+  canConfigure?: boolean;
+  onConfigure?: () => void;
 }) {
   const { models, selectedId, title } = resolveAssistantModelPickerState({
     catalog,
@@ -72,8 +81,25 @@ export function AssistantModelPicker({
             icon: <ReloadOutlined />,
             disabled: loading,
           },
+          ...(canConfigure && onConfigure
+            ? [
+                {
+                  key: "configure",
+                  label: "配置模型列表",
+                  icon: <SettingOutlined />,
+                },
+              ]
+            : []),
         ],
-        onClick: ({ key }) => (key === "refresh" ? refresh() : onChange(key)),
+        onClick: ({ key }) => {
+          if (key === "refresh") {
+            refresh();
+          } else if (key === "configure") {
+            onConfigure?.();
+          } else {
+            onChange(key);
+          }
+        },
       }}
     >
       <Button

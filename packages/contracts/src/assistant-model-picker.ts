@@ -1,6 +1,6 @@
 import type { AgentCatalog } from "./assistant-agent.js";
 
-/** 判断模型是否属于 Runware 渠道（对话模型下拉列表不展示该渠道模型） */
+/** 判断模型是否属于 Runware 渠道（未由超级管理员显式配置时，下拉列表默认不展示该渠道模型） */
 function isRunwareModel(model: AgentCatalog["models"][number]) {
   return (
     model.id.startsWith("runware/") ||
@@ -10,6 +10,9 @@ function isRunwareModel(model: AgentCatalog["models"][number]) {
 }
 
 export function visibleAssistantModels(catalog?: AgentCatalog) {
+  if (catalog?.pickerConfigured) {
+    return catalog.models || [];
+  }
   return (
     catalog?.models?.filter(
       (model) =>
@@ -30,7 +33,8 @@ export function resolveAssistantModelPickerState({
   const models = visibleAssistantModels(catalog);
   const preferredId = value || catalog?.defaultModel;
   const explicitAgentAi = preferredId?.startsWith("agentai/");
-  const excludedRunware = preferredId?.startsWith("runware/");
+  const excludedRunware =
+    !catalog?.pickerConfigured && preferredId?.startsWith("runware/");
   const selected =
     models.find((model) => model.id === preferredId) ||
     (explicitAgentAi ? undefined : models[0]);

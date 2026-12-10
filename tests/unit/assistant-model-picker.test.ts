@@ -139,4 +139,32 @@ describe("assistant model picker fallback", () => {
     expect(state.autoSwitched).toBe(true);
     expect(state.hint).toBe("");
   });
+  it("strictly respects super-admin configured picker list and order when pickerConfigured is true", () => {
+    const first = {
+      ...catalog.models[0],
+      id: "relay/aihubmix/claude-opus-5.5",
+      name: "Claude Opus 5.5 · AiHubMix",
+      displayName: "Claude Opus 5.5 · AiHubMix",
+      vision: true,
+    };
+    const second = {
+      ...catalog.models[0],
+      id: "runware/google:gemini@4-carbon",
+      name: "Gemini 4 Carbon · Runware",
+      displayName: "Gemini 4 Carbon · Runware",
+      vision: true,
+    };
+    const state = resolveAssistantModelPickerState({
+      catalog: {
+        ...catalog,
+        pickerConfigured: true,
+        defaultModel: first.id,
+        models: [first, second],
+      },
+      value: undefined,
+    });
+    expect(state.models.map((m) => m.id)).toEqual([first.id, second.id]);
+    expect(state.selectedId).toBe(first.id);
+    expect(state.autoSwitched).toBe(false);
+  });
 });

@@ -2,6 +2,7 @@ import { AgentAiSettings } from "./agentai-settings";
 import { RunwareSettings } from "./runware-settings";
 import { SanbaoSettings } from "./sanbao-settings";
 import { SmartModelPanel } from "./smart-model-panel";
+import { AssistantModelPickerConfigPanel } from "./assistant-model-picker-config";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Alert,
@@ -897,6 +898,8 @@ export function AiModelManagementPage({
                   <div className="ai-clean-panel">
                     {UNIFIED_SCENARIOS.map(renderScenarioRow)}
                   </div>
+
+                  <AssistantModelPickerConfigPanel />
 
                   <div className="ai-clean-advanced">
                     <button

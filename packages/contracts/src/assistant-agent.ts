@@ -34,6 +34,8 @@ export type AgentCatalog = {
   defaultModel: string;
   notice: string;
   fallbackNotice?: string;
+  /** 是否已由超级管理员显式配置工作台对话可选模型列表 */
+  pickerConfigured?: boolean;
 };
 export type AgentJob = {
   id: string;
