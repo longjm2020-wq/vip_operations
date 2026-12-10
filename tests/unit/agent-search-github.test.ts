@@ -3,6 +3,7 @@ import { shouldSearchAssistantPublicWeb } from "../../packages/contracts/src/ass
 import {
   buildGitHubSearchQueries,
   extractModelCitations,
+  filterCitedSources,
   isGitHubRepoQuery,
   searchGitHubRepositories,
 } from "../../apps/api/src/modules/workspace/agent-search.js";
@@ -65,6 +66,29 @@ describe("public web & GitHub repository search", () => {
     expect(repos[0].title).toBe("demo-org/ai-director-studio");
     expect(repos[0].url).toBe("https://github.com/demo-org/ai-director-studio");
     expect(repos[0].meta).toContain("★ 1520");
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes("in%3Aname%2Cdescription"))).toBe(true);
+    expect(fetchMock.mock.calls.every(([u]) => !String(u).includes("sort=stars"))).toBe(true);
+  });
+
+  it("filters citations down to sources actually cited in the reply in order", () => {
+    const filtered = filterCitedSources(
+      "推荐以下仓库：\n1. shijue-aid/aid-studio\n2. shuyu-labs/BigBanana-AI-Director",
+      [
+        { title: "noise/unrelated-book", url: "https://github.com/noise/unrelated-book" },
+        {
+          title: "shuyu-labs/BigBanana-AI-Director",
+          url: "https://github.com/shuyu-labs/BigBanana-AI-Director",
+        },
+        {
+          title: "shijue-aid/aid-studio",
+          url: "https://github.com/shijue-aid/aid-studio",
+        },
+      ],
+    );
+    expect(filtered.map((x) => x.title)).toEqual([
+      "shijue-aid/aid-studio",
+      "shuyu-labs/BigBanana-AI-Director",
+    ]);
   });
 
   it("extracts citations from both OpenAI annotations and Gemini groundingMetadata", () => {
