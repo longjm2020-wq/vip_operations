@@ -189,7 +189,9 @@ import {
 import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop";
 import { useWorkspaceSceneCover } from "./workspace-scene-presence";
 import {
+  EMBEDDED_BROWSER_OPEN_EVENT,
   openAssistantWebsite,
+  openInEmbeddedBrowser,
   prepareAssistantWebsite,
 } from "./assistant-open-website";
 import {
@@ -321,6 +323,12 @@ export function PersonalAssistantProvider({
   // 进入或刷新「我的工作台」时右侧工具栏与浏览器侧边栏默认保持折叠收起状态。
   const [workspaceToolsOpen, setWorkspaceToolsOpen] = useState(false);
   const [browserSidebarOpen, setBrowserSidebarOpen] = useState(false);
+  useEffect(() => {
+    const onOpenEmbedded = () => setBrowserSidebarOpen(true);
+    window.addEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbedded);
+    return () =>
+      window.removeEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbedded);
+  }, []);
   const [creativeAssetSection, setCreativeAssetSection] =
     useState<CreativeHubSection>("characters");
   const [creativeDraft, setCreativeDraft] = useState<ComposerCreativeDraft>(
@@ -2048,6 +2056,14 @@ export function PersonalAssistantProvider({
         setSection("desktop");
       }
       if (conversationIdle && latest?.role === "assistant") {
+        // 桌面端支持原生内嵌浏览器时，若后端刚解析出官网地址（如“打开163邮箱”），直接在已展开的右侧内嵌浏览器加载
+        if (
+          websiteRequest &&
+          !websiteRequest.destination &&
+          latest.webNavigation?.url
+        ) {
+          openInEmbeddedBrowser(latest.webNavigation.url);
+        }
         const matchedGroupHref = latest.evidence
           ?.find(
             (item) =>
@@ -4089,6 +4105,14 @@ export function PersonalAssistantProvider({
                           href={assistantWebsiteUrl(item.webNavigation.url)}
                           target="_blank"
                           rel="noopener noreferrer"
+                          onClick={(event) => {
+                            const safeUrl = assistantWebsiteUrl(
+                              item.webNavigation!.url,
+                            );
+                            if (safeUrl && openInEmbeddedBrowser(safeUrl)) {
+                              event.preventDefault();
+                            }
+                          }}
                         >
                           打开{item.webNavigation.title}
                           <ArrowRightOutlined />

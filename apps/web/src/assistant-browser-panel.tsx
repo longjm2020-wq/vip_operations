@@ -45,7 +45,11 @@ import {
 } from "../../../packages/contracts/src/browser-extension";
 import { assistantWebsiteUrl } from "../../../packages/contracts/src/assistant-web-command";
 import { api } from "./api";
-import { openAssistantWebsite } from "./assistant-open-website";
+import {
+  EMBEDDED_BROWSER_OPEN_EVENT,
+  consumePendingEmbeddedBrowserUrl,
+  openAssistantWebsite,
+} from "./assistant-open-website";
 import {
   BROWSER_SEARCH_ENGINES,
   controlExtensionFrame,
@@ -61,6 +65,7 @@ import {
   canEmbedLocalBrowser,
   canOpenLocalBrowser,
   hideEmbeddedBrowser,
+  navigateEmbeddedBrowser,
   openLocalBrowser,
   syncEmbeddedBrowser,
 } from "./desktop-client";
@@ -385,14 +390,23 @@ function LocalBrowserAddress({
       const rect = element.getBoundingClientRect();
       const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
       if (rect.width >= 100 && rect.height >= 100) {
+        const initialUrl = consumePendingEmbeddedBrowserUrl();
         void syncEmbeddedBrowser({
           visible: true,
           x: rect.left * dpr,
           y: rect.top * dpr,
           width: rect.width * dpr,
           height: rect.height * dpr,
+          ...(initialUrl ? { url: initialUrl } : {}),
         }).catch(() => {});
       }
+    };
+    const onOpenEmbeddedUrl = (event: Event) => {
+      const url = (event as CustomEvent<{ url?: string }>).detail?.url;
+      if (!url) return;
+      // 面板已挂载展开时直接执行原生内嵌导航，并消费队列避免重复跳转
+      consumePendingEmbeddedBrowserUrl();
+      void navigateEmbeddedBrowser({ url }).catch(() => {});
     };
     const schedule = () => {
       cancelAnimationFrame(rafId);
@@ -403,11 +417,13 @@ function LocalBrowserAddress({
     observer.observe(element);
     window.addEventListener("resize", schedule);
     window.addEventListener("scroll", schedule, true);
+    window.addEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbeddedUrl);
     return () => {
       cancelAnimationFrame(rafId);
       observer.disconnect();
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbeddedUrl);
       void hideEmbeddedBrowser().catch(() => {});
     };
   }, [embeddedNative]);
