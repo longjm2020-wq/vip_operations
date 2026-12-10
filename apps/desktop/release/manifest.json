@@ -1,7 +1,7 @@
 {
   "version": "1.10.0",
   "platform": "win-x64",
-  "sha256": "c00915aac1a700f442fab97d7adee9bccf074a25b1c249da14833bd07ce917a2",
+  "sha256": "fd6a9a4081f2c417e6f0e892edc68028c7b79b962d6f2fcb4884fa53ea14afec",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "98f516b683a84828af7ca9c513e81a3d88d6526525901c5f77a7e01c3b77e8f7",
     "apps/desktop/DesktopExplorer.cs": "36c1b7afd22364f0d810315ce8d6486991dc9759b808ef1bae6b2840dad8f156",
@@ -19,7 +19,7 @@
     "apps/desktop/SplashOverlay.cs": "c7ea70caf282dfd94bbaec5a3b622c040556bb041c3fe5bee8804b946150e502",
     "apps/desktop/DesktopUpdater.cs": "54f56add948757d459ff9c1802618e1c783ab2f32b2ececd40d992dcc4bf8445",
     "apps/desktop/LocalSessionHub.cs": "20fd6506c0b12eb57a9334079f15fc803cf27852af32a2b6f41a3a2a3aa3861e",
-    "apps/desktop/DesktopShell.cs": "7cc1656f6e2db3386d04fae422fe9523d837df80c919796b62a2e2da7b5bdea3",
+    "apps/desktop/DesktopShell.cs": "3a20483601301ac5a57d792beff02f34d78289662ce7780d7b4856fc1e0331d1",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
     "apps/desktop/README.txt": "94517e1e4574dacd55918f3e0283099ad652bed532d022132201b9aa7220f54b",
