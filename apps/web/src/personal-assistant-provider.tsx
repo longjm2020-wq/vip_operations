@@ -61,6 +61,7 @@ import {
   classifyAssistantFollowup,
   isLocalMediaBatchRequest,
   isNativeDesktopAppCommand,
+  shouldOpenSideBrowser,
   shouldSearchAssistantPublicWeb,
 } from "../../../packages/contracts/src/assistant-execution";
 import { desktopFolderAttachmentFollowup } from "../../../packages/contracts/src/desktop-folder-creation";
@@ -201,6 +202,7 @@ import {
 } from "./embedded-browser-agent";
 import {
   assistantWebsiteUrl,
+  extractBrowsingTargetUrl,
   parseAssistantWebsiteRequest,
 } from "../../../packages/contracts/src/assistant-web-command";
 import { useAssistantChatScroll } from "./assistant-chat-scroll";
@@ -223,6 +225,15 @@ const desktopSelectionKey = (userId: string) =>
   `xuti-assistant-desktop:${userId}`;
 const preferredDesktopKey = (userId: string) =>
   `xuti-assistant-preferred-desktop:${userId}`;
+const desktopAutoControlKey = (userId: string) =>
+  `xuti-assistant-desktop-auto:${userId}`;
+function readDesktopAutoControl(userId: string): boolean {
+  try {
+    return localStorage.getItem(desktopAutoControlKey(userId)) !== "0";
+  } catch {
+    return true;
+  }
+}
 const currentBrowserPagePrefix = "在小序独立浏览器中操作当前网页：";
 const currentLocalPagePrefix = "在小序本地浏览器中操作当前网页：";
 const browserPagePrefixes = [currentBrowserPagePrefix, currentLocalPagePrefix];
@@ -322,6 +333,7 @@ export function PersonalAssistantProvider({
     setWorkspaceToolsOpen(false);
     setWorkspaceChatOpen(false);
     setBrowserSidebarOpen(false);
+    setDesktopAutoControl(readDesktopAutoControl(user.id));
     setActiveThreadId(crypto.randomUUID());
     setSavedThreads(loadSavedThreads(user.id));
     setThreadsExplicitlyCleared(hasExplicitlyClearedThreads(user.id));
@@ -335,6 +347,20 @@ export function PersonalAssistantProvider({
   // 进入或刷新「我的工作台」时右侧工具栏与浏览器侧边栏默认保持折叠收起状态。
   const [workspaceToolsOpen, setWorkspaceToolsOpen] = useState(false);
   const [browserSidebarOpen, setBrowserSidebarOpen] = useState(false);
+  const [desktopAutoControl, setDesktopAutoControl] = useState<boolean>(() =>
+    readDesktopAutoControl(user.id),
+  );
+  const toggleDesktopAutoControl = useCallback(() => {
+    setDesktopAutoControl((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(desktopAutoControlKey(user.id), next ? "1" : "0");
+      } catch {
+        /* 忽略存储受限环境 */
+      }
+      return next;
+    });
+  }, [user.id]);
   useEffect(() => {
     const onOpenEmbedded = () => setBrowserSidebarOpen(true);
     window.addEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbedded);
@@ -837,20 +863,30 @@ export function PersonalAssistantProvider({
   const localDevice = desktop.data?.devices.find(
     (device) => device.id === localDesktopId,
   );
+  const onlineAuthorizedDevices = (desktop.data?.devices || []).filter(
+    (device) => device.online && device.crossWindowAuthorized,
+  );
   const implicitLocalId =
     localClient.data?.authorized && localDevice?.crossWindowAuthorized
       ? localDesktopId
-      : undefined;
+      : onlineAuthorizedDevices.length === 1
+        ? onlineAuthorizedDevices[0].id
+        : undefined;
   const desktopTargetId = docked
     ? (preferredDeviceId ?? implicitLocalId)
     : desktopChoice.mode === "device"
       ? desktopChoice.deviceId
       : undefined;
-  const nativePreference = useRef(desktopTargetId);
+  const effectiveAutoDesktopTargetId =
+    docked && !desktopAutoControl ? undefined : desktopTargetId;
+  const nativePreference = useRef(effectiveAutoDesktopTargetId);
   nativePreference.current =
-    docked && nativeDesktop ? desktopTargetId : undefined;
+    docked && nativeDesktop ? effectiveAutoDesktopTargetId : undefined;
   const isNativeAppRequest = (value: string) =>
-    docked && nativeDesktop && isNativeDesktopAppCommand(value);
+    docked &&
+    nativeDesktop &&
+    desktopAutoControl &&
+    isNativeDesktopAppCommand(value);
   const verifiedNativeDevice = async (selected?: string) => {
     if (!selected || selected !== nativePreference.current) return undefined;
     const verified = await readNativeWorkbenchDevice(selected);
@@ -1079,8 +1115,8 @@ export function PersonalAssistantProvider({
       messages: data?.messages || [],
       desktop: desktop.data,
       browser: browser.data,
-      deviceId: desktopTargetId,
-      native: nativeDesktop,
+      deviceId: effectiveAutoDesktopTargetId,
+      native: nativeDesktop && desktopAutoControl,
       attachments: !!agent.attachments.length,
       employees: activeWorkspaceEmployees,
     });
@@ -1948,6 +1984,21 @@ export function PersonalAssistantProvider({
       siteRequest && selected?.mode !== "chat" && !agent.attachments.length
         ? parseAssistantWebsiteRequest(value)
         : undefined;
+    const autoOpenSideBrowser =
+      docked &&
+      selected?.mode !== "chat" &&
+      !agent.attachments.length &&
+      (Boolean(websiteRequest) ||
+        shouldOpenSideBrowser(value) ||
+        (execution?.kind === "desktop" && Boolean(execution.localBrowser)) ||
+        execution?.kind === "browser");
+    const browsingUrl = autoOpenSideBrowser
+      ? websiteRequest?.destination?.url || extractBrowsingTargetUrl(value)
+      : undefined;
+    if (autoOpenSideBrowser && !websiteRequest) {
+      setBrowserSidebarOpen(true);
+      if (browsingUrl) openInEmbeddedBrowser(browsingUrl, user.id);
+    }
     const webOpenResult = websiteRequest
       ? websiteRequest.destination
         ? openAssistantWebsite(websiteRequest.destination.url, user.id)
@@ -2060,7 +2111,7 @@ export function PersonalAssistantProvider({
           ).map((task) => task.id),
         );
       const nativeDesktopDeviceId = nativeAppRequest
-        ? await verifiedNativeDevice(desktopTargetId)
+        ? await verifiedNativeDevice(effectiveAutoDesktopTargetId)
         : undefined;
       if (!isCurrent()) return;
       if (nativeAppRequest && !nativeDesktopDeviceId)
@@ -2074,7 +2125,8 @@ export function PersonalAssistantProvider({
         ? undefined
         : selected?.mode === "chat" || sendToBrowser
           ? undefined
-          : selectedDeviceId ?? (docked ? desktopTargetId : desktopDeviceId);
+          : selectedDeviceId ??
+            (docked ? effectiveAutoDesktopTargetId : desktopDeviceId);
       const input = {
         message: value.trim(),
         version: data.version,
@@ -2150,9 +2202,20 @@ export function PersonalAssistantProvider({
       if (conversationIdle && latest?.browserTaskId) {
         setSelectedBrowserTaskId(latest.browserTaskId);
         revealBrowserAfter.current = null;
-        setSection("browser");
+        if (docked) {
+          setBrowserSidebarOpen(true);
+          if (browsingUrl) openInEmbeddedBrowser(browsingUrl, user.id);
+        } else setSection("browser");
       } else if (docked && conversationIdle && latest?.desktopTaskId) {
-        setSection("desktop");
+        const isLocalBrowserTask =
+          autoOpenSideBrowser ||
+          (execution?.kind === "desktop" && Boolean(execution.localBrowser));
+        if (isLocalBrowserTask) {
+          setBrowserSidebarOpen(true);
+          if (browsingUrl) openInEmbeddedBrowser(browsingUrl, user.id);
+        } else {
+          setSection("desktop");
+        }
       }
       if (conversationIdle && latest?.role === "assistant") {
         // 支持右侧内嵌浏览器（桌面端原生 WebView2 或浏览器扩展）时，若后端刚解析出官网地址（如“打开163邮箱”），直接在已展开的右侧内嵌浏览器加载
@@ -2730,7 +2793,6 @@ export function PersonalAssistantProvider({
         onClick: ({ key }) => chooseDraftTarget(key),
         items: [
           { key: "auto", label: "自动识别" },
-          { key: "chat", label: "普通对话" },
           {
             key: "employees-group",
             label: "AI 员工",
@@ -2746,8 +2808,6 @@ export function PersonalAssistantProvider({
               })),
             ],
           },
-          { key: "desktop", label: "操作我的电脑" },
-          { key: "local", label: "操作本地网页" },
         ],
       }}
     >
@@ -3022,7 +3082,7 @@ export function PersonalAssistantProvider({
                       ?.crossWindowAuthorized
                     ? "输入电脑任务，小序将按设备授权执行"
                     : "输入电脑任务，发送后在所选电脑确认"
-                  : "输入任务或提问，如：查看经营分析"
+                  : "直接提问联网推理、打开网页，或说「帮我操作…」自动接管电脑"
               : q.isLoading
                 ? "正在连接个人助理…"
                 : "AI 尚未就绪，可打开小序的文字对话查看原因";
@@ -3460,24 +3520,51 @@ export function PersonalAssistantProvider({
               ) : docked &&
                 (draftOverride?.mode === "group-reply" ||
                   showDefaultComposerLocalFolderTool) ? (
-                <Tooltip
-                  title={
-                    draftOverride?.mode === "group-reply"
-                      ? "直接选择本机原片/视频文件夹补充进本群任务"
-                      : "选择本机原片/视频文件夹，自动匹配修图师/剪辑师在本机零上传极速处理"
-                  }
-                >
-                  <Button
-                    size="small"
-                    type="text"
-                    className="composer-creative-btn"
-                    loading={composerPickingFolder}
-                    disabled={busy || voice.listening}
-                    onClick={() => void handleComposerPickLocalFolder()}
+                <>
+                  {!draftOverride && desktopTarget && (
+                    <Tooltip
+                      title={
+                        desktopAutoControl
+                          ? `已允许自动接管电脑（${desktopTarget.name}）：发送“帮我操作…”时自动执行鼠标点击与键盘输入，点击可暂时关闭`
+                          : `已暂停自动接管电脑（${desktopTarget.name}）：当前仅联网推理与右侧浏览器，点击恢复自动接管`
+                      }
+                    >
+                      <Button
+                        size="small"
+                        type="text"
+                        className={`composer-creative-btn${desktopAutoControl ? " is-active" : ""}`}
+                        icon={<DesktopOutlined />}
+                        aria-pressed={desktopAutoControl}
+                        disabled={busy || voice.listening}
+                        onClick={toggleDesktopAutoControl}
+                      >
+                        <span>
+                          {desktopAutoControl
+                            ? `接管就绪 · ${desktopTarget.name}`
+                            : "暂停接管电脑"}
+                        </span>
+                      </Button>
+                    </Tooltip>
+                  )}
+                  <Tooltip
+                    title={
+                      draftOverride?.mode === "group-reply"
+                        ? "直接选择本机原片/视频文件夹补充进本群任务"
+                        : "选择本机原片/视频文件夹，自动匹配修图师/剪辑师在本机零上传极速处理"
+                    }
                   >
-                    <span>⚡ 本机文件夹</span>
-                  </Button>
-                </Tooltip>
+                    <Button
+                      size="small"
+                      type="text"
+                      className="composer-creative-btn"
+                      loading={composerPickingFolder}
+                      disabled={busy || voice.listening}
+                      onClick={() => void handleComposerPickLocalFolder()}
+                    >
+                      <span>⚡ 本机文件夹</span>
+                    </Button>
+                  </Tooltip>
+                </>
               ) : undefined
             }
             actions={

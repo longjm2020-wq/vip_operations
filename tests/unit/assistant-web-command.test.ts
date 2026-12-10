@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   assistantWebsiteUrl,
+  extractBrowsingTargetUrl,
   parseAssistantWebCommand,
   parseAssistantWebsiteRequest,
 } from "../../packages/contracts/src/assistant-web-command.js";
@@ -155,5 +156,17 @@ describe("explicit website opening", () => {
     );
     expect(prepareAssistantWebsite("https://evil.example")).toBe("blocked");
     expect(open).toHaveBeenCalledTimes(1);
+  });
+  it("extracts safe browsing URLs for auto side browser opening", () => {
+    expect(extractBrowsingTargetUrl("打开唯品会")).toBe("https://www.vip.com/");
+    expect(extractBrowsingTargetUrl("去小红书看看爆款穿搭")).toBe(
+      "https://www.xiaohongshu.com/",
+    );
+    expect(extractBrowsingTargetUrl("在浏览器里搜索毛衣搭配")).toBe(
+      "https://www.baidu.com/s?wd=%E6%AF%9B%E8%A1%A3%E6%90%AD%E9%85%8D",
+    );
+    expect(extractBrowsingTargetUrl("访问 https://example.com/docs 看看")).toBe(
+      "https://example.com/docs",
+    );
   });
 });

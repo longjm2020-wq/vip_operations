@@ -8,8 +8,10 @@ import {
   assistantFollowupText,
   classifyAssistantFollowup,
   canConsiderAssistantFollowup,
+  isExplicitHelpDesktopControl,
   isLocalMediaBatchRequest,
   isNativeDesktopAppCommand,
+  shouldOpenSideBrowser,
   shouldSearchAssistantPublicWeb,
 } from "../../packages/contracts/src/assistant-execution.js";
 
@@ -402,5 +404,61 @@ describe("public search from ordinary text", () => {
     expect(
       isLocalMediaBatchRequest("在我的电脑上打开 Photoshop 修 D:\\Desktop\\新建文件夹"),
     ).toBe(false);
+  });
+
+  it.each([
+    "帮我操作一下电脑打开微信",
+    "接管我的电脑帮我处理表格",
+    "帮我点击左上角的保存按钮",
+    "帮我双击桌面上的图标",
+    "帮我按一下 Ctrl+S",
+    "帮我打开 Excel",
+    "帮我打开 Photoshop",
+    "帮我操作微信给王工起草消息",
+  ])(
+    "routes explicit help-operate desktop takeover requests to desktop: %s",
+    (message) => {
+      expect(isExplicitHelpDesktopControl(message)).toBe(true);
+      expect(classifyAssistantExecution(message)).toEqual({ kind: "desktop" });
+      expect(shouldSearchAssistantPublicWeb(message)).toBe(false);
+    },
+  );
+
+  it.each([
+    "帮我写一段春季连衣裙文案",
+    "帮我查一下今天的天气",
+    "帮我做个复盘 PPT",
+    "帮我分析一下最近7天销售额",
+    "帮我安排明天下午3点会议",
+    "你能帮我打开 Excel 吗？",
+    "不要帮我点击保存",
+    "怎么帮我操作微信",
+    "帮我打开百度",
+  ])(
+    "never misroutes dialogue, creation, questions or browser open into desktop takeover: %s",
+    (message) => {
+      expect(isExplicitHelpDesktopControl(message)).toBe(false);
+    },
+  );
+
+  it.each([
+    "打开百度",
+    "打开 https://example.com/",
+    "帮我打开唯品会",
+    "在浏览器里搜索毛衣搭配",
+    "去小红书看看秋季爆款",
+    "在本地浏览器里点击详情",
+  ])("auto-opens right side browser for web browsing intents: %s", (message) => {
+    expect(shouldOpenSideBrowser(message)).toBe(true);
+  });
+
+  it.each([
+    "打开经营分析",
+    "查一下今天北京的天气",
+    "可以打开百度吗？",
+    "不要打开百度",
+    "帮我写一段商品卖点文案",
+  ])("keeps non-browsing intents out of auto side browser: %s", (message) => {
+    expect(shouldOpenSideBrowser(message)).toBe(false);
   });
 });

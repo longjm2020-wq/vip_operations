@@ -6,6 +6,7 @@ import {
   classifyAssistantExecution,
   classifyAssistantFollowup,
   isNativeDesktopAppCommand,
+  shouldOpenSideBrowser,
   shouldSearchAssistantPublicWeb,
 } from "../../../packages/contracts/src/assistant-execution.js";
 import { looksLikeDesktopFolderAttachment, looksLikeDesktopFolderBatchAttachment } from "../../../packages/contracts/src/desktop-folder-creation.js";
@@ -213,16 +214,16 @@ export function workbenchDraftTarget(
   const deviceName = (id?: string) =>
     desktop?.devices.find((device) => device.id === id)?.name;
   const computer = (name?: string) =>
-    name ? `操作我的电脑 · ${name}` : "操作我的电脑";
+    name ? `接管电脑 · ${name}` : "接管电脑";
   if (target?.mode === "desktop")
     return {
       kind: "desktop",
       label: computer(deviceName(target.deviceId) || "请选择设备"),
     } as const;
   if (target?.mode === "local")
-    return { kind: "desktop", label: "操作网页 · 本地" } as const;
+    return { kind: "desktop", label: "右侧浏览器" } as const;
   if (target?.mode === "cloud")
-    return { kind: "browser", label: "操作网页 · 云端" } as const;
+    return { kind: "browser", label: "右侧浏览器" } as const;
   if (target?.mode === "employees")
     return { kind: "employees", label: "AI 员工执行群" } as const;
   if (target?.mode === "employee")
@@ -249,7 +250,7 @@ export function workbenchDraftTarget(
   const search = !attachments && shouldSearchAssistantPublicWeb(text);
   const chat = {
     kind: "site",
-    label: search ? "普通对话 · 联网搜索" : "普通对话",
+    label: search ? "联网推理 · 实时检索" : "联网推理",
   } as const;
   if (target?.mode === "chat" || search) return chat;
   if (attachments && !looksLikeDesktopFolderAttachment(text) && !looksLikeDesktopFolderBatchAttachment(text)) return chat;
@@ -259,10 +260,10 @@ export function workbenchDraftTarget(
     return {
       ...route,
       label: route.localBrowser
-        ? "操作网页 · 本地"
+        ? "右侧浏览器"
         : computer(route.deviceName || deviceName(deviceId)),
     };
-  if (route.kind === "browser") return { ...route, label: "操作网页 · 云端" };
+  if (route.kind === "browser") return { ...route, label: "右侧浏览器" };
   if (options.native && isNativeDesktopAppCommand(text))
     return { kind: "desktop", label: computer(deviceName(deviceId)) } as const;
   const clarify = { kind: "clarify", label: "待确认操作位置" } as const;
@@ -291,7 +292,7 @@ export function workbenchDraftTarget(
         )
           return clarify;
         if (task.localBrowser)
-          return { kind: "desktop", label: "操作网页 · 本地" } as const;
+          return { kind: "desktop", label: "右侧浏览器" } as const;
         if (followup === "type")
           return {
             kind: "desktop",
@@ -308,12 +309,12 @@ export function workbenchDraftTarget(
         task.navigationState === "READY" &&
         recent(task.updatedAt)
       )
-        return { kind: "browser", label: "操作网页 · 云端" } as const;
+        return { kind: "browser", label: "右侧浏览器" } as const;
     }
     return clarify;
   }
-  if (parseAssistantWebsiteRequest(text))
-    return { kind: "site", label: "打开网页" } as const;
+  if (parseAssistantWebsiteRequest(text) || shouldOpenSideBrowser(text))
+    return { kind: "site", label: "右侧浏览器" } as const;
   if (parseVoiceCommand(text))
     return { kind: "site", label: "站内操作" } as const;
   if (

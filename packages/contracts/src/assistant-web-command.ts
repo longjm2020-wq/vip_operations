@@ -12,6 +12,7 @@ const websites: Record<string, AssistantWebCommand> = {
   百度: { url: "https://www.baidu.com/", title: "百度" },
   必应: { url: "https://www.bing.com/", title: "必应" },
   谷歌: { url: "https://www.google.com/", title: "谷歌" },
+  google: { url: "https://www.google.com/", title: "Google" },
   github: { url: "https://github.com/", title: "GitHub" },
   腾讯网: { url: "https://www.qq.com/", title: "腾讯网" },
   腾讯: { url: "https://www.qq.com/", title: "腾讯网" },
@@ -25,6 +26,8 @@ const websites: Record<string, AssistantWebCommand> = {
   淘宝: { url: "https://www.taobao.com/", title: "淘宝" },
   京东: { url: "https://www.jd.com/", title: "京东" },
   唯品会: { url: "https://www.vip.com/", title: "唯品会" },
+  "1688": { url: "https://www.1688.com/", title: "1688" },
+  拼多多: { url: "https://www.pinduoduo.com/", title: "拼多多" },
   "163邮箱": { url: "https://mail.163.com/", title: "网易 163 邮箱" },
   网易邮箱: { url: "https://mail.163.com/", title: "网易邮箱" },
   qq邮箱: { url: "https://mail.qq.com/", title: "QQ 邮箱" },
@@ -135,4 +138,49 @@ export function assistantWebOpenText(
   if (result === "blocked")
     return `浏览器阻止了新窗口，请点击下方“打开${command.title}”继续。`;
   return `点击下方“打开${command.title}”即可访问网页。`;
+}
+
+const namedSiteEntries = Object.entries(websites).sort(
+  (a, b) => b[0].length - a[0].length,
+);
+
+/**
+ * 从任意自然语言网页浏览/操作指令中提取适合在右侧浏览器自动加载的 HTTPS 起始地址。
+ * 仅接受明确 HTTPS 网址、已知常用网站名或浏览器关键词搜索；绝不编造未知域名。
+ */
+export function extractBrowsingTargetUrl(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (!trimmed) return undefined;
+  const direct = parseAssistantWebCommand(trimmed);
+  if (direct?.url) return direct.url;
+
+  const urlMatch = /https:\/\/[^\s"'<>，。！？；、）)]+/iu.exec(trimmed);
+  if (urlMatch) {
+    const valid = assistantWebsiteUrl(urlMatch[0].replace(/[。.!！]+$/, ""));
+    if (valid) return valid;
+  }
+
+  const domainMatch =
+    /\b((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|cn|org|net|io|gov|edu|co|ai)(?:\/[^\s"'<>，。！？；、）)]*)?)\b/iu.exec(
+      trimmed,
+    );
+  if (domainMatch) {
+    const valid = assistantWebsiteUrl(domainMatch[1].replace(/[。.!！]+$/, ""));
+    if (valid) return valid;
+  }
+
+  const lower = trimmed.toLowerCase();
+  for (const [key, site] of namedSiteEntries) {
+    if (lower.includes(key)) return site.url;
+  }
+
+  const browserSearchMatch =
+    /(?:在|用|使用|打开|操作)?(?:我的|本机|右侧|本地)?浏览器(?:里|中|上)?\s*[,、:：]?\s*(?:搜索|搜一下|搜一搜|查一下|查找|查询)\s*(.+)$/iu.exec(
+      trimmed,
+    );
+  const query = browserSearchMatch?.[1]?.replace(/[。.!！]+$/, "").trim();
+  if (query && query.length <= 120) {
+    return `https://www.baidu.com/s?wd=${encodeURIComponent(query)}`;
+  }
+  return undefined;
 }

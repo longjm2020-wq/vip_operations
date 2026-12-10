@@ -36,7 +36,7 @@ const localBrowserScope = /(?:小序)?本地浏览器|\blocal browser\b/iu;
 const currentPagePrefix =
   /^(?:在)?(?:小序)?(独立|本地)浏览器(?:中|里)?操作当前网页[：:]\s*/u;
 const namedWebsite =
-  /(?:官网|官方网站|https?:\/\/|\b(?:[\w-]+\.)+(?:com|cn|org|net|io|gov|edu|co|ai)\b|\b(?:GitHub|Google|Bing|YouTube|Wikipedia)\b|百度|维基百科|小红书|微博|抖音|知乎|淘宝|京东)/iu;
+  /(?:官网|官方网站|https?:\/\/|\b(?:[\w-]+\.)+(?:com|cn|org|net|io|gov|edu|co|ai)\b|\b(?:GitHub|Google|Bing|YouTube|Wikipedia)\b|百度|维基百科|小红书|微博|抖音|知乎|淘宝|京东|唯品会|拼多多|1688|哔哩哔哩|B站)/iu;
 const namedPageTarget =
   /^(?:在|到|去|访问|前往|打开)(?!\s*(?:当前|这个|此|本|该))\s*[^,；;\n]{1,70}(?:网站|网页|站点)/u;
 const siteScope = /(?:网站内|本站|站内|工作台内|(?:这个|当前)业务页面)/u;
@@ -141,6 +141,7 @@ export function shouldSearchAssistantPublicWeb(
     looksLikeDesktopFolderCreation(text) ||
     looksLikeDesktopFolderNotes(text) ||
     desktopExplorerIntent(text) !== undefined ||
+    isExplicitHelpDesktopControl(text) ||
     classifyAssistantFollowup(text) !== undefined ||
     currentPagePrefix.test(instruction) ||
     desktopScope.test(instruction) ||
@@ -277,6 +278,7 @@ export function classifyAssistantFollowup(
     return;
   if (
     target &&
+    !/(?:左上角|右上角|左下角|右下角|屏幕|桌面|任务栏|托盘)/u.test(target) &&
     (literal.test(target) ||
       /^(?:(?:这个|那个|上一个|下一个)?[\p{L}\p{N}_ -]{1,32}(?:按钮|链接|选项|菜单|标签|入口)|(?:第[一二三四五六七八九十\d]+(?:个|条)(?:结果|链接|选项)?|下一页|上一页|更多|详情|帮助))$/u.test(
         target,
@@ -391,6 +393,104 @@ export function isNativeDesktopAppCommand(text: string): boolean {
  * 此类任务应走工作台 AI 员工（修图师 / 视频师）调度本机受控 Python 脚本（run_local_retouch_python / run_local_video_python），
  * 禁止被前台 GUI 桌面操控（打开窗口/模拟键鼠）抢单。
  */
+const desktopAppNames =
+  /(?:\b(?:Excel|Word|PowerPoint|PPT|WPS|Outlook|Notepad|Photoshop|PS|PowerShell|WeCom|QQ|explorer\.exe)\b|剪映|微信|企业微信|钉钉|飞书|记事本|计算器|任务管理器|文件资源管理器|资源管理器|终端|命令提示符|桌面应用|桌面软件)/iu;
+const helpPrefix =
+  /^(?:小序[，,、\s]*)?(?:(?:请(?:你)?|麻烦(?:你)?)\s*)?(?:帮我|替我)\s*/iu;
+const explicitDesktopTakeover =
+  /^(?:小序[，,、\s]*)?(?:(?:请(?:你)?|麻烦(?:你)?|帮我|替我)\s*)*(?:接管(?:一下)?(?:我的)?(?:电脑|屏幕|桌面)|(?:操作|操控|控制)(?:一下)?(?:我的)?(?:电脑|鼠标|键盘|光标|屏幕|桌面))/iu;
+const helpGuiAction =
+  /^(?:先\s*)?(?:操作|操控|控制|点击|点开|点一下|单击|双击|右键|悬停|拖动|拖拽|移动(?:鼠标|光标)|按(?:一下|下)?(?:快捷键|回车|键盘|\s*(?:Ctrl|Alt|Shift|Win|Enter|Tab|Esc))|敲(?:一下|击)?|勾选|最小化|最大化|关闭(?:当前)?窗口|切换(?:到|至)?(?:当前)?窗口)/iu;
+const helpOpenDesktopApp = new RegExp(
+  `^(?:先\\s*)?(?:打开|启动|运行|切换到|切换至|切回|定位到?)\\s*(?:已(?:经)?打开的)?(?:本机的?)?\\s*${desktopAppNames.source}`,
+  "iu",
+);
+const nonGuiHelpTask =
+  /(?:写(?:一[篇段份个句]|个)?(?:文案|方案|报告|脚本|代码|邮件|问候|总结|规划)|做(?:一[个份套]|个)?(?:PPT|方案|表格|海报|图|视频|规划)|生成|创作|润色|翻译|改写|修图|精修|剪辑|查(?:一下|看)?(?:库存|销售|经营|罗盘|项目|进度|天气|新闻|汇率)|安排(?:日程|会议)|分析|复盘|总结)/u;
+
+/**
+ * 识别“帮我操作 / 帮我点击 / 帮我打开桌面软件 / 接管电脑”等明确自动化接管电脑意图。
+ * 严格排除疑问句、否定句、站内业务、网页浏览与 AI 员工内容创作请求，避免误抢鼠标键盘。
+ */
+export function isExplicitHelpDesktopControl(text: string): boolean {
+  const raw = text.normalize("NFKC").trim();
+  if (!raw) return false;
+  const outside = raw.replace(quotedLiterals, "");
+  if (
+    questionOutsideLiteral(raw) ||
+    askingAboutAction.test(outside) ||
+    /(?:不要|别|不用|不必|无需|禁止|取消|停止|暂停|假如|假设|如果|要是|如何|怎么|怎样|能否|能不能|可不可以|是否|为何|为什么|教程|步骤|演示)|[吗么嗎呢]\s*[.!！。]*$/u.test(
+      outside,
+    ) ||
+    siteScope.test(outside) ||
+    browserScope.test(outside) ||
+    localBrowserScope.test(outside) ||
+    parseVoiceCommand(normalize(raw))
+  ) {
+    return false;
+  }
+  if (explicitDesktopTakeover.test(raw)) {
+    return true;
+  }
+  const matchedHelp = helpPrefix.exec(raw);
+  if (!matchedHelp) return false;
+  const rest = raw.slice(matchedHelp[0].length).trim();
+  if (!rest) return false;
+  const restOutside = rest.replace(quotedLiterals, "");
+  if (
+    nonGuiHelpTask.test(restOutside) ||
+    namedWebsite.test(restOutside) ||
+    /(?:网页|网站|网址|浏览器)/u.test(restOutside)
+  ) {
+    return false;
+  }
+  return (
+    helpGuiAction.test(restOutside) ||
+    helpOpenDesktopApp.test(restOutside) ||
+    (requestsAction(restOutside) &&
+      (desktopHint.test(restOutside) || desktopAppNames.test(restOutside)))
+  );
+}
+
+/**
+ * 判断本条自然语言指令是否涉及浏览/打开外部网页，需要自动展开右侧内置浏览器。
+ */
+export function shouldOpenSideBrowser(text: string): boolean {
+  const raw = text.normalize("NFKC").trim();
+  if (!raw) return false;
+  const outside = raw.replace(quotedLiterals, "");
+  if (
+    questionOutsideLiteral(raw) ||
+    askingAboutAction.test(outside) ||
+    /^(?:不要|别|不用|不必|无需|禁止|取消|停止|暂停|假如|假设|如果|要是|告诉我|解释|教我|如何|怎么|能不能|能否|可不可以|是否|为何|为什么)/iu.test(
+      normalize(raw),
+    ) ||
+    /(?:不要|别打开|别用|别去|无需|禁止|取消|暂停|停止)/u.test(outside) ||
+    /[吗么嗎]\s*[.!！。]*$/u.test(outside) ||
+    siteScope.test(outside) ||
+    parseVoiceCommand(normalize(raw))
+  ) {
+    return false;
+  }
+  if (parseAssistantWebsiteRequest(raw)) return true;
+  const route = classifyAssistantExecution(raw);
+  if (route.kind === "browser") return true;
+  if (route.kind === "desktop" && route.localBrowser) return true;
+  const instruction = normalize(raw);
+  if (
+    /^(?:打开|展开|看看|浏览|逛(?:一下|逛)?|去|到|前往|访问|搜(?:索|一下|一搜)?)/u.test(
+      instruction,
+    ) &&
+    (namedWebsite.test(outside) ||
+      namedPageTarget.test(instruction) ||
+      localBrowserScope.test(outside) ||
+      /(?:右侧|本地|内置)?浏览器/u.test(outside))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function isLocalMediaBatchRequest(text: string): boolean {
   if (typeof text !== "string") return false;
   if (!/[A-Za-z]:\\/u.test(text)) return false;
@@ -533,9 +633,10 @@ export function classifyAssistantExecution(
       /^(?:鼠标|键盘|光标)\s*(?:点击|点开|点一下|单击|双击|右键|悬停|移动|拖动|拖拽|滚动|输入|敲|按)/iu.test(
         remaining,
       ) ||
-      /^(?:控制|操作|按(?:一下|下)?|敲(?:击)?|移动|点击|点一下|单击|双击|右键|悬停).*(?:鼠标|键盘|光标)/iu.test(
+      /^(?:控制|操作|接管|按(?:一下|下)?|敲(?:击)?|移动|点击|点一下|单击|双击|右键|悬停).*(?:鼠标|键盘|光标|电脑|桌面|屏幕)/iu.test(
         firstClause,
       ) ||
+      isExplicitHelpDesktopControl(text) ||
       /^(?:Excel|Word|PowerPoint|Outlook|记事本|浏览器|桌面|\S{1,20}窗口)\s*(?:中|里|上|[,.:：\s])+(?:打开|启动|点击|输入|读取|查看|搜索|保存)/iu.test(
         remaining,
       );
@@ -594,6 +695,14 @@ export function classifyAssistantExecution(
     )
       return { kind: "browser" };
     return { kind: "site" };
+  }
+  if (
+    options?.inferExternalTargets !== false &&
+    isExplicitHelpDesktopControl(text)
+  ) {
+    return explicitDeviceName
+      ? { kind: "desktop", deviceName: explicitDeviceName }
+      : { kind: "desktop" };
   }
   if (
     options?.inferExternalTargets !== false &&
