@@ -46,7 +46,7 @@ import { readAssistant, sendAssistant } from "./assistant.js";
 import { assistantPublicText } from "../../../../../packages/contracts/src/ai-presentation.js";
 
 const QWEN_SEGMENTED_VOICE_DISABLED_MSG =
-  "阿里云百炼分段语音与听写（qwen3.8-omni-flash / qwen3-tts-flash）已停用；百炼已切换至 qwen-audio-3.1-tts-plus 朗读与 Runware 多模态转写";
+  "阿里云百炼分段语音与听写（qwen3.8-omni-flash / qwen3-tts-flash）已停用；百炼已切换至 qwen-audio-3.1-tts-plus 朗读与算力中转站多模态转写";
 
 async function resolveBailianSpeechCredential(): Promise<
   BailianVoiceConnection | undefined
@@ -364,7 +364,7 @@ async function transcribeWithChatModel(
     maxTokens: 2000,
     timeoutMs: 60000,
     signal,
-    allowProviders: new Set(["runware", "relay"]),
+    allowProviders: new Set(["relay"]),
     messages: [
       {
         role: "system",
@@ -697,7 +697,7 @@ async function dictationStatus(s: Row | undefined): Promise<AssistantDictationSt
     return {
       ready: true,
       maxSeconds: 25,
-      message: "听写已就绪（Runware / 算力中转站多模态转写）",
+      message: "听写已就绪（算力中转站多模态转写）",
     };
   }
   if (s?.provider === "qwen") {
@@ -710,7 +710,7 @@ async function dictationStatus(s: Row | undefined): Promise<AssistantDictationSt
   return {
     ready: false,
     maxSeconds: 25,
-    message: "听写服务尚未就绪，请在模型管理中启用 Runware 或算力中转站多模态模型。",
+    message: "听写服务尚未就绪，请在模型管理中启用 AiHubMix 等算力中转站多模态模型。",
   };
 }
 export async function readDictationStatus(c: Context) {

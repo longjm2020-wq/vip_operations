@@ -500,40 +500,17 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
     commercePresenterOptions(studio, actor),
     listRelayStations().catch(() => []),
   ]);
-  const runwareReady = Boolean(studio.config.videoSecrets?.RUNWARE_API_KEY || (studio.config as Record<string, any>).runwareApiKey);
   const agentaiKey = Boolean(studio.config.videoSecrets?.AGENTAI_API_KEY);
   const falReady = commerceFalConfigured(studio);
 
-  // 1. 拆解与分镜脚本模型目录（Runware 强模型 + 中转站）
+  // 1. 拆解与分镜脚本模型目录（仅算力中转站；Runware 与百炼聊天均已移除）
   const scriptModels: Array<{
     id: string;
     label: string;
     provider: string;
     configured: boolean;
     description: string;
-  }> = [
-    {
-      id: "runware|google:gemini@4-carbon",
-      label: "Gemini 4 Carbon（Runware）",
-      provider: "runware",
-      configured: runwareReady,
-      description: "Runware 旗舰多模态与代码/脚本推理模型",
-    },
-    {
-      id: "runware|openai:gpt@6.2-astra",
-      label: "GPT-6.2 Astra（Runware）",
-      provider: "runware",
-      configured: runwareReady,
-      description: "Runware 通用策划与中文脚本模型",
-    },
-    {
-      id: "runware|anthropic:claude@sonnet-5.5",
-      label: "Claude Sonnet 5.5（Runware）",
-      provider: "runware",
-      configured: runwareReady,
-      description: "Runware 长文与结构化拆解模型",
-    },
-  ];
+  }> = [];
 
   for (const station of relayStations) {
     if (!station.enabled) continue;
@@ -683,9 +660,9 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
       deconstructModel:
         firstConfiguredVision ||
         firstConfiguredScript ||
-        "runware|google:gemini@4-carbon",
-      scriptModel:
-        firstConfiguredScript || "runware|openai:gpt@6.2-astra",
+        scriptModels[0]?.id ||
+        "",
+      scriptModel: firstConfiguredScript || scriptModels[0]?.id || "",
       storyboardImageModel: imgCat.defaultModelId,
       voiceModel: bailianCommerceVoiceModels[0].id,
       lipSyncModel: "fal-minimax-h3-max-lip-sync",
@@ -711,39 +688,12 @@ async function readRelayStationSecret(stationId: string) {
   };
 }
 
-/** 收集工作流当前全部已连接且可用的大模型候选（Runware / 算力中转站） */
+/** 收集工作流当前全部已连接且可用的大模型候选（算力中转站；Runware 与百炼聊天已移除） */
 async function collectWorkflowLlmCandidates(
-  studio: Studio,
-  preferredSpec: string | undefined,
+  _studio: Studio,
+  _preferredSpec: string | undefined,
 ): Promise<WorkflowLlmCandidate[]> {
   const candidates: WorkflowLlmCandidate[] = [];
-  const runwareKey =
-    studio.config.videoSecrets?.RUNWARE_API_KEY ||
-    String((studio.config as Record<string, any>).runwareApiKey || "");
-  if (runwareKey) {
-    const preferredRunwareModel = preferredSpec?.startsWith("runware|")
-      ? preferredSpec.slice("runware|".length).trim()
-      : "";
-    const runwareModels = [
-      ...(preferredRunwareModel ? [preferredRunwareModel] : []),
-      "google:gemini@4-carbon",
-      "openai:gpt@6.2-astra",
-      "anthropic:claude@sonnet-5.5",
-    ];
-    for (const modelId of new Set(runwareModels.filter(Boolean))) {
-      candidates.push({
-        spec: `runware|${modelId}`,
-        providerKey: "runware",
-        provider: "runware",
-        modelId,
-        label: `${modelId}（Runware）`,
-        endpoint: "https://api.runware.ai/v1/chat/completions",
-        apiKey: runwareKey,
-        visionLikely: true,
-      });
-    }
-  }
-
   const stations = await listRelayStations().catch(() => []);
 
   for (const station of stations) {
@@ -777,9 +727,7 @@ async function callWorkflowLlmWithMeta(
   systemPrompt: string,
   userContent: string | Array<Record<string, unknown>>,
 ): Promise<WorkflowLlmRoutedResult<Record<string, unknown>>> {
-  const preferredSpec =
-    (modelSpec || "").trim() ||
-    `runware|${studio.config.runwareModel || "google:gemini@4-carbon"}`;
+  const preferredSpec = (modelSpec || "").trim();
   const candidates = await collectWorkflowLlmCandidates(studio, preferredSpec);
   const needsVision =
     Array.isArray(userContent) &&
@@ -1333,9 +1281,7 @@ async function analyzeSmartCreateIntent(
     !input.attachmentNames.length;
 
   const chosenModel =
-    input.orchestratorModel ||
-    input.modelConfig?.scriptModel ||
-    `runware|${studio.config.runwareModel || "google:gemini@4-carbon"}`;
+    input.orchestratorModel || input.modelConfig?.scriptModel || "";
 
   let intent = {
     detectedIntent,
@@ -2255,7 +2201,7 @@ export async function processCommerceTalkWorkflow(
         '你是资深服装短视频爆款导演。请对提供的同行爆款服装口播参考视频关键帧及元数据进行逆向拆解，严格输出 JSON：{"summary":"整体结构总结","hook":"前3秒留人钩子","pacing":"节奏与转场分析","sellingPoints":["卖点1"],"targetAudience":"目标受众","estimatedDurationSec":20,"referenceShots":[{"index":1,"timeRange":"0-4s","shotType":"口播/展示/特写","camera":"景别与运镜","action":"人物动作与展示重点","transcript":"推断口播要点","visualHook":"视觉吸睛点"}]}。只输出合法 JSON。';
       const routed = await callWorkflowLlmWithMeta(
         studio,
-        modelConfig.deconstructModel || "runware|google:gemini@4-neon",
+        modelConfig.deconstructModel || "",
         systemPrompt,
         contentParts,
       );
@@ -2334,7 +2280,7 @@ export async function processCommerceTalkWorkflow(
       });
       const routed = await callWorkflowLlmWithMeta(
         studio,
-        modelConfig.scriptModel || "runware|openai:gpt@6.2-astra",
+        modelConfig.scriptModel || "",
         systemPrompt,
         userPayload,
       );

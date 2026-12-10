@@ -59,7 +59,16 @@ export function AssistantModelPickerConfigPanel({
     }
   }, [query.data, dirty]);
 
-  const options = query.data?.options || [];
+  const options = useMemo(
+    () =>
+      (query.data?.options || []).filter(
+        (opt) =>
+          opt.provider !== "runware" &&
+          !opt.id.startsWith("runware/") &&
+          !/\bRunware\b/i.test(opt.channelLabel || ""),
+      ),
+    [query.data?.options],
+  );
   const optionById = useMemo(() => {
     const map = new Map<string, AssistantPickerModelOption>();
     for (const opt of options) map.set(opt.id, opt);
@@ -436,7 +445,7 @@ export function AssistantModelPickerConfigPanel({
             <span className="picker-cfg-footer-meta">
               {configured
                 ? `当前生效：超级管理员自定义（${query.data?.allowedModels.length || 0} 个）`
-                : "当前生效：系统默认（展示全部已接通非 Runware 多模态模型）"}
+                : "当前生效：系统默认（展示全部已接通多模态模型）"}
             </span>
             <Space size={8}>
               {configured && (

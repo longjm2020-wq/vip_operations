@@ -1,25 +1,26 @@
 import type { AgentCatalog } from "./assistant-agent.js";
 
-/** 判断模型是否属于 Runware 渠道（未由超级管理员显式配置时，下拉列表默认不展示该渠道模型） */
+/** 判断模型是否属于已移除的 Runware 渠道 */
 function isRunwareModel(model: AgentCatalog["models"][number]) {
   return (
     model.id.startsWith("runware/") ||
+    model.id.startsWith("runware|") ||
     /\bRunware\b/i.test(model.displayName || "") ||
     /\bRunware\b/i.test(model.name || "")
   );
 }
 
 export function visibleAssistantModels(catalog?: AgentCatalog) {
+  const nonRunware = (catalog?.models || []).filter(
+    (model) => !isRunwareModel(model),
+  );
   if (catalog?.pickerConfigured) {
-    return catalog.models || [];
+    return nonRunware;
   }
-  return (
-    catalog?.models?.filter(
-      (model) =>
-        !isRunwareModel(model) &&
-        (model.vision === true ||
-          (model.id.startsWith("agentai/") && !!model.chatVerifiedAt)),
-    ) || []
+  return nonRunware.filter(
+    (model) =>
+      model.vision === true ||
+      (model.id.startsWith("agentai/") && !!model.chatVerifiedAt),
   );
 }
 
@@ -34,7 +35,7 @@ export function resolveAssistantModelPickerState({
   const preferredId = value || catalog?.defaultModel;
   const explicitAgentAi = preferredId?.startsWith("agentai/");
   const excludedRunware =
-    !catalog?.pickerConfigured && preferredId?.startsWith("runware/");
+    preferredId?.startsWith("runware/") || preferredId?.startsWith("runware|");
   const selected =
     models.find((model) => model.id === preferredId) ||
     (explicitAgentAi ? undefined : models[0]);

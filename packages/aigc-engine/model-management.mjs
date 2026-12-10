@@ -44,10 +44,10 @@ export function aigcModelManagement(config, settings) {
     },
     {
       id: "aigc_commerce_script",
-      model: config.runwareModel || "google:gemini@4-carbon",
+      model: "算力中转站脚本模型",
       selection: "",
-      source: source("Runware", "https://api.runware.ai"),
-      configured: !!config.runwareApiKey,
+      source: "AiHubMix / 算力中转站",
+      configured: false,
       choices: [],
     },
     {

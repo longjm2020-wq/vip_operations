@@ -280,9 +280,6 @@ function SmartModelBody({
           ...(res.sanbao?.attempted
             ? [{ label: "三宝影像工坊", ...res.sanbao }]
             : []),
-          ...(res.runware?.attempted
-            ? [{ label: "Runware", ...res.runware }]
-            : []),
           ...res.stations.map((s) => ({
             label: s.name,
             ok: s.ok,

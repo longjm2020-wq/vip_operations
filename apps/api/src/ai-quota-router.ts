@@ -129,23 +129,18 @@ export function matchesRoutedModel(
   return matchesAgentModel(candidate.internalModel, returnedModel);
 }
 
-/** 判断系统中是否至少配置并启用了任意一条可用聊天模型渠道（OpenRouter / AgentAI 聊天 / 百炼聊天均已停用，仅看 Runware / Relay） */
+/** 判断系统中是否至少配置并启用了任意一条可用聊天模型渠道（仅算力中转站如 AiHubMix；Runware / OpenRouter / AgentAI 聊天 / 百炼聊天均已停用） */
 export async function hasAnyReadyChatChannel(): Promise<boolean> {
   if (!encryptionReady()) return false;
-  const [relay, runware] = await Promise.all([
-    safeOne(
-      "SELECT 1 FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL LIMIT 1",
-    ),
-    safeOne(
-      "SELECT 1 FROM public.runware_settings WHERE id=1 AND enabled AND api_key_encrypted IS NOT NULL AND verified_at IS NOT NULL",
-    ),
-  ]);
-  return Boolean(relay || runware);
+  const relay = await safeOne(
+    "SELECT 1 FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL LIMIT 1",
+  );
+  return Boolean(relay);
 }
 
 /**
- * 收集全站当前所有已连接且未禁用的聊天/多模态模型候选（Runware / Relay）。
- * 已移除的 OpenRouter、AgentAI 聊天/音频与百炼聊天均不再纳入。
+ * 收集全站当前所有已连接且未禁用的聊天/多模态模型候选（仅算力中转站 Relay）。
+ * 已移除的 Runware、OpenRouter、AgentAI 聊天/音频与百炼聊天均不再纳入。
  */
 export async function collectAllChatCandidates(options: {
   preferredModel?: AgentInternalModel;
@@ -164,17 +159,12 @@ export async function collectAllChatCandidates(options: {
   const exhaustedProviders = new Set(options.exhaustedProviders || []);
   const candidates: QuotaChatCandidate[] = [];
 
-  const [relayRows, runwareRow] =
-    await Promise.all([
-      !allow || allow.has("relay")
-        ? safeRows(
-            "SELECT *, id::text AS id FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL",
-          )
-        : Promise.resolve([]),
-      !allow || allow.has("runware")
-        ? readRunwareConnection()
-        : Promise.resolve(undefined),
-    ]);
+  const relayRows =
+    !allow || allow.has("relay")
+      ? await safeRows(
+          "SELECT *, id::text AS id FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL",
+        )
+      : [];
 
   // 1-2. 已移除 OpenRouter、AgentAI 聊天与音频模型，此处不再收集对应候选。
 
@@ -246,87 +236,7 @@ export async function collectAllChatCandidates(options: {
     }
   }
 
-  // 4. 阿里云百炼聊天模型已停用（百炼/百炼北京仅保留实时语音与复刻配音）
-
-  // 5. Runware 渠道（覆盖聊天与编程强能力模型）
-  if (runwareReady(runwareRow)) {
-    const apiKey = decryptSecret(String(runwareRow!.api_key_encrypted));
-    const cooling = isProviderCoolingDown("runware", runwareRow!.updated_at);
-    const verifiedMap =
-      runwareRow!.verified_models && typeof runwareRow!.verified_models === "object"
-        ? (runwareRow!.verified_models as Record<string, { verifiedAt?: string | null }>)
-        : {};
-    const catalog = Array.isArray(runwareRow!.model_catalog)
-      ? (runwareRow!.model_catalog as Row[])
-      : [];
-    const rwList = catalog.length
-      ? catalog
-      : options.preferredModel?.provider === "runware"
-        ? [
-            {
-              model: options.preferredModel.actual,
-              name:
-                options.preferredModel.displayName || options.preferredModel.name,
-              type: "chat",
-              vision: options.preferredModel.vision,
-              tools: options.preferredModel.parameters.includes("tools"),
-              structured: options.preferredModel.structured,
-              available: true,
-            },
-          ]
-        : [];
-    for (const m of rwList) {
-      if (m.type !== "chat" || m.available === false) continue;
-      const modelId = String(m.model || "").trim();
-      if (!modelId) continue;
-      const spec = matchRunwareAllowedModel(modelId, String(m.name || ""));
-      if (!spec) continue;
-      const hasTools = m.tools !== false;
-      const hasStructured = m.structured !== false;
-      const parameters = [
-        ...(hasTools ? ["tools", "tool_choice"] : []),
-        ...(hasStructured ? ["structured_outputs", "response_format"] : []),
-      ];
-      const verifiedAt =
-        verifiedMap[modelId]?.verifiedAt ||
-        (runwareRow!.verified_at ? new Date(runwareRow!.verified_at).toISOString() : null);
-      const presetOnly = Boolean(
-        Array.isArray(m.badges) &&
-          m.badges.includes("预置接入") &&
-          !verifiedMap[modelId]?.verifiedAt,
-      );
-      const internalModel: AgentInternalModel = {
-        id: `runware/${modelId}`,
-        actual: modelId,
-        provider: "runware",
-        name: `${spec.name} · Runware`,
-        displayName: `${spec.name} · Runware`,
-        vision: Boolean(m.vision ?? spec.vision),
-        pdf: false,
-        structured: hasStructured,
-        parameters,
-        chatOnly: !hasTools || !hasStructured,
-        chatVerifiedAt: verifiedAt,
-      };
-      candidates.push({
-        id: internalModel.id,
-        provider: "runware",
-        providerKey: "runware",
-        modelId,
-        label: `${spec.name}（Runware）`,
-        endpoint: runwareChatEndpoint,
-        apiKey,
-        vision: internalModel.vision,
-        structured: internalModel.structured,
-        tools: hasTools,
-        parameters,
-        coolingDown: cooling,
-        verified: Boolean(verifiedAt),
-        presetOnly,
-        internalModel,
-      });
-    }
-  }
+  // 4-5. 阿里云百炼聊天与 Runware 渠道模型均已移除，不再纳入候选池。
 
   // 去重并过滤排除项
   const deduped: QuotaChatCandidate[] = [];

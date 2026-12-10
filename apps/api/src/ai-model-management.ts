@@ -81,7 +81,12 @@ export const emptyAiUsage = (): AiFeatureUsage => ({
   lastError: null,
 });
 export function supportsFeature(kind: string, model: AgentInternalModel) {
-  if (model.provider === "bailian" || model.provider === "agentai") return false;
+  if (
+    model.provider === "bailian" ||
+    model.provider === "agentai" ||
+    model.provider === "runware"
+  )
+    return false;
   return (
     (!(
       kind === "vision" ||
@@ -186,12 +191,13 @@ export async function aiModelManagement(
     getBailianVoiceConnection("saved"),
   ]);
   const effectiveBailianVoice = bailianVoice || savedBailianVoice;
-  const hasReadyRunware = runwareReady(runware);
-  const defaultChannelStatus: AiManagementRow["status"] = !runware?.enabled
-    ? "disabled"
-    : !runware.api_key_encrypted || !encryptionReady()
-      ? "unconfigured"
-      : "configured";
+  const activeRelayStation = relayStations.find(
+    (st) => st.enabled && st.apiKeyConfigured && encryptionReady(),
+  );
+  const hasReadyRelay = Boolean(activeRelayStation);
+  const defaultChannelStatus: AiManagementRow["status"] = hasReadyRelay
+    ? "configured"
+    : "unconfigured";
   const usageFor = (id: string): AiFeatureUsage => {
     const u = usageRows.find((row) => row.feature_id === id);
     const last = latest.find((row) => row.feature_id === id);
@@ -232,16 +238,15 @@ export async function aiModelManagement(
       model: "",
       selection: binding?.model_ref || "",
       revision: binding?.revision || 0,
-      source: "Runware · https://api.runware.ai/v1",
+      source: activeRelayStation
+        ? `${activeRelayStation.name} · ${activeRelayStation.baseUrl}`
+        : "AiHubMix / 算力中转站",
       status: defaultChannelStatus,
-      statusText:
-        defaultChannelStatus === "disabled"
-          ? "Runware 服务已关闭"
-          : defaultChannelStatus === "unconfigured"
-            ? "请前往 Runware 连接配置密钥"
-            : hasReadyRunware
-              ? "Runware 已接通；按调用回执验证"
-              : "Runware 密钥已保存，待同步验证",
+      statusText: hasReadyRelay
+        ? activeRelayStation?.verifiedAt
+          ? `${activeRelayStation.name} 已接通；按测速与调用回执验证`
+          : `${activeRelayStation?.name || "算力中转站"} 密钥已保存，待测速验证`
+        : "请前往 AiHubMix / 算力中转站配置密钥",
       choices: [],
       mode: "select",
       usage,
@@ -333,12 +338,12 @@ export async function aiModelManagement(
     }
     if (feature.kind === "audio") {
       row.mode = "voice";
-      row.model = `${bailianSpeechModel}（朗读） + Runware 多模态（转写）`;
+      row.model = `${bailianSpeechModel}（朗读） + 算力中转站多模态（转写）`;
       row.source = effectiveBailianVoice
-        ? `百炼北京 · ${effectiveBailianVoice.workspaceId}.cn-beijing.maas.aliyuncs.com + Runware`
-        : "阿里云百炼北京 + Runware";
+        ? `百炼北京 · ${effectiveBailianVoice.workspaceId}.cn-beijing.maas.aliyuncs.com + ${activeRelayStation?.name || "算力中转站"}`
+        : `阿里云百炼北京 + ${activeRelayStation?.name || "算力中转站"}`;
       const bailianReadyNow = Boolean(effectiveBailianVoice);
-      if (bailianReadyNow && hasReadyRunware) {
+      if (bailianReadyNow && hasReadyRelay) {
         const recentOk =
           last?.status === "success" &&
           new Date(last.completed_at).getTime() >
@@ -346,19 +351,19 @@ export async function aiModelManagement(
         row.status = recentOk ? "ready" : "configured";
         row.statusText = recentOk
           ? "最近调用成功"
-          : "百炼朗读与 Runware 转写已就绪";
+          : "百炼朗读与算力中转站转写已就绪";
       } else if (bailianReadyNow) {
         row.status = "configured";
-        row.statusText = "百炼朗读已就绪；请接通 Runware 以启用转写";
-      } else if (hasReadyRunware) {
+        row.statusText = "百炼朗读已就绪；请接通 AiHubMix 等算力中转站以启用转写";
+      } else if (hasReadyRelay) {
         row.status = "unconfigured";
-        row.statusText = "Runware 转写已就绪；请配置百炼北京密钥以启用朗读";
+        row.statusText = "算力中转站转写已就绪；请配置百炼北京密钥以启用朗读";
       } else {
         row.status = "unconfigured";
-        row.statusText = "请配置百炼北京密钥与 Runware 连接";
+        row.statusText = "请配置百炼北京密钥与 AiHubMix 等算力中转站";
       }
       row.usageNote +=
-        " 朗读已切换至百炼北京 qwen-audio-3.1-tts-plus，转写已切换至 Runware 多模态模型；原分段语音历史用量保留查询。";
+        " 朗读已切换至百炼北京 qwen-audio-3.1-tts-plus，转写已切换至算力中转站多模态模型；原分段语音历史用量保留查询。";
       return row;
     }
     if (feature.kind === "realtime") {
@@ -422,21 +427,34 @@ export async function aiModelManagement(
           ...catalog.models
             .filter(
               (model) =>
-                model.provider === "runware" &&
+                model.provider === "relay" &&
                 supportsFeature("aigc_compile", model),
             )
-            .map((model) => ({
-              value: `runware|${model.actual}`,
-              label: model.displayName || model.actual,
-              source: "Runware · https://api.runware.ai/v1",
-              boundary: capability(model),
-              available: runwareReady(runware),
-            })),
+            .map((model) => {
+              const relayStation = relayStations.find(
+                (st) => st.id === model.stationId,
+              );
+              return {
+                value: model.id,
+                label: model.displayName || model.actual,
+                source: relayStation
+                  ? `${relayStation.name} · ${relayStation.baseUrl}`
+                  : "算力中转站",
+                boundary: capability(model),
+                available: Boolean(
+                  relayStation?.enabled &&
+                  relayStation.apiKeyConfigured &&
+                  encryptionReady() &&
+                  model.chatVerifiedAt,
+                ),
+              };
+            }),
           ...row.choices.filter(
             (choice) =>
               !choice.value.startsWith("openrouter|") &&
               !choice.value.startsWith("bailian|") &&
-              !choice.value.startsWith("agentai|"),
+              !choice.value.startsWith("agentai|") &&
+              !choice.value.startsWith("runware|"),
           ),
         ];
       row.usageNote +=
@@ -486,42 +504,24 @@ export async function aiModelManagement(
       row.choices = catalog.models
         .filter(
           (model) =>
-            supportsFeature(feature.kind, model) &&
-            (model.provider === "runware" || model.provider === "relay"),
+            supportsFeature(feature.kind, model) && model.provider === "relay",
         )
         .map((model) => {
-          const relayStation =
-            model.provider === "relay"
-              ? relayStations.find((st) => st.id === model.stationId)
-              : undefined;
+          const relayStation = relayStations.find(
+            (st) => st.id === model.stationId,
+          );
           return {
             value: model.id,
             label: model.displayName || model.actual,
-            source:
-              model.provider === "runware"
-                ? "Runware · https://api.runware.ai/v1"
-                : model.provider === "relay"
-                  ? `${model.stationName || "算力中转站"} · ${relayStation?.baseUrl || ""}`
-                  : row.source,
+            source: `${model.stationName || "算力中转站"} · ${relayStation?.baseUrl || ""}`,
             boundary:
-              capability(model) +
-              (model.provider === "runware"
-                ? " · Runware 全球加速推理渠道（近1个月活跃强能力模型）"
-                : "") +
-              (model.provider === "relay"
-                ? " · 算力中转站线路，需先在智选模型测速验证"
-                : ""),
-            available:
-              model.provider === "runware"
-                ? runwareReady(runware)
-                : model.provider === "relay"
-                  ? Boolean(
-                      relayStation?.enabled &&
-                      relayStation.apiKeyConfigured &&
-                      encryptionReady() &&
-                      model.chatVerifiedAt,
-                    )
-                  : false,
+              capability(model) + " · 算力中转站线路，需先测速验证",
+            available: Boolean(
+              relayStation?.enabled &&
+              relayStation.apiKeyConfigured &&
+              encryptionReady() &&
+              model.chatVerifiedAt,
+            ),
           };
         });
       const automatic = feature.kind === "team";
@@ -551,42 +551,22 @@ export async function aiModelManagement(
         row.statusText = selectedRelayStation?.verifiedAt
           ? "中转站已接通；按测速与调用回执验证"
           : "中转站尚未启用或测速验证";
-      } else if (selected?.provider === "runware") {
-        row.source = "Runware · https://api.runware.ai/v1";
-        row.status = !runware?.enabled
-          ? "disabled"
-          : !runware.api_key_encrypted || !encryptionReady()
-            ? "unconfigured"
-            : "configured";
-        row.statusText = runwareReady(runware)
-          ? "Runware 已接通；按调用回执验证"
-          : "Runware 连接尚未启用或验证";
       }
-      const hasRelayChoice = row.choices.some(
-        (choice) => choice.value.startsWith("relay:") && choice.available,
-      );
       if (automatic && !row.selection) {
-        if (hasReadyRunware && hasRelayChoice) {
-          row.source = "按任务自动选型（Runware / 算力中转站）";
-        } else if (!hasReadyRunware && hasRelayChoice) {
-          const activeRelay = relayStations.find(
-            (st) => st.enabled && st.apiKeyConfigured && encryptionReady(),
-          );
-          row.source = "按任务自动选型（算力中转站）";
-          if (activeRelay) {
-            row.status = "configured";
-            row.statusText = activeRelay.verifiedAt
-              ? "中转站已接通；按测速与调用回执验证"
-              : "中转站已配置，待验证";
-          }
-        } else {
-          row.source = "按任务自动选型（Runware / 算力中转站）";
+        row.source = "按任务自动选型（算力中转站）";
+        if (activeRelayStation) {
+          row.status = "configured";
+          row.statusText = activeRelayStation.verifiedAt
+            ? "中转站已接通；按测速与调用回执验证"
+            : "中转站已配置，待验证";
         }
       }
       if (!row.selection && followsChat) {
-        row.source = "Runware · https://api.runware.ai/v1";
+        row.source = activeRelayStation
+          ? `${activeRelayStation.name} · ${activeRelayStation.baseUrl}`
+          : "AiHubMix / 算力中转站";
         row.boundary +=
-          " 网站识别优先跟随当前对话模型；未设置时使用 Runware 或已验证的算力中转站。";
+          " 网站识别优先跟随当前对话模型；未设置时使用已验证的算力中转站。";
       }
       if (selected && row.selection)
         row.boundary += ` 当前型号：${capability(selected)}。`;
@@ -605,11 +585,11 @@ export async function aiModelManagement(
         row.selection &&
         (!selected ||
           !supportsFeature(feature.kind, selected) ||
-          (selected.provider !== "runware" && selected.provider !== "relay"))
+          selected.provider !== "relay")
       ) {
         row.status = "unavailable";
         row.statusText =
-          "原渠道已移除或型号不满足功能能力，请改选 Runware 或算力中转站";
+          "原渠道已移除或型号不满足功能能力，请改选 AiHubMix 等算力中转站模型";
       }
     }
     const automatic =
@@ -975,24 +955,37 @@ export async function readAssistantPickerManagement(
   ]);
   const connected = await safeConnectedModelRefs(catalog.models);
   const options: AssistantPickerModelOption[] = catalog.models
-    .filter((m) => m.provider !== "bailian" && m.provider !== "agentai")
+    .filter(
+      (m) =>
+        m.provider !== "bailian" &&
+        m.provider !== "agentai" &&
+        m.provider !== "runware" &&
+        !m.id.startsWith("runware/"),
+    )
     .map((m) => ({
       id: m.id,
       label: m.displayName || m.name,
-      provider: m.provider || "runware",
+      provider: m.provider || "relay",
       channelLabel: pickerChannelLabel(m),
       vision: Boolean(m.vision),
       available: connected.has(m.id),
     }));
 
-  // 未显式配置时，预选当前默认展示的模型（已接通的非 Runware 多模态模型），方便超管直接勾选微调
+  // 未显式配置时，预选当前默认展示的已接通多模态模型
   const defaultAllowed = options
-    .filter((m) => m.available && m.vision && m.provider !== "runware")
+    .filter((m) => m.available && m.vision)
     .map((m) => m.id);
 
+  const sanitizedStoredAllowed = stored.allowedModels.filter(
+    (id) => !id.startsWith("runware/") && !id.startsWith("runware|"),
+  );
+
   return {
-    configured: stored.configured,
-    allowedModels: stored.configured ? stored.allowedModels : defaultAllowed,
+    configured: stored.configured && sanitizedStoredAllowed.length > 0,
+    allowedModels:
+      stored.configured && sanitizedStoredAllowed.length > 0
+        ? sanitizedStoredAllowed
+        : defaultAllowed,
     revision: stored.revision,
     updatedAt: stored.updatedAt,
     options,
@@ -1018,7 +1011,9 @@ export async function saveAssistantPickerManagement(
       .strict(),
     input,
   );
-  const uniqueModels = [...new Set(b.allowedModels)];
+  const uniqueModels = [...new Set(b.allowedModels)].filter(
+    (id) => !id.startsWith("runware/") && !id.startsWith("runware|"),
+  );
   if (b.configured && !uniqueModels.length) {
     fail(
       "EMPTY_ASSISTANT_PICKER",

@@ -1,5 +1,4 @@
 import { AgentAiSettings } from "./agentai-settings";
-import { RunwareSettings } from "./runware-settings";
 import { SanbaoSettings } from "./sanbao-settings";
 import { SmartModelPanel } from "./smart-model-panel";
 import { AssistantModelPickerConfigPanel } from "./assistant-model-picker-config";
@@ -88,21 +87,19 @@ const RETIRED_OR_LOCAL_IDS = new Set<AiFeatureId>([
 
 type MainTab = "models" | "connections" | "usage";
 type ChannelKey =
-  | "runware"
+  | "smart"
   | "bailian"
   | "agentai"
   | "sanbao"
-  | "smart"
   | "specialized";
 
 function normalizeChannel(raw: string | null): ChannelKey {
-  if (raw === "runware") return "runware";
+  if (raw === "smart" || raw === "aihubmix") return "smart";
   if (raw === "bailian" || raw === "voice") return "bailian";
   if (raw === "agentai") return "agentai";
   if (raw === "sanbao") return "sanbao";
-  if (raw === "smart") return "smart";
   if (raw === "specialized" || raw === "aigc") return "specialized";
-  return "runware";
+  return "smart";
 }
 
 type UnifiedScenario = {
@@ -132,8 +129,8 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
       "assistant_intent",
       "assistant_website",
     ],
-    channel: "runware",
-    channelLabel: "Runware / 自定义中转站",
+    channel: "smart",
+    channelLabel: "AiHubMix / 算力中转站",
     kind: "select",
   },
   {
@@ -149,8 +146,8 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
       "aigc_compile",
       "browser_dictation",
     ],
-    channel: "runware",
-    channelLabel: "Runware / 自定义中转站",
+    channel: "smart",
+    channelLabel: "AiHubMix / 算力中转站",
     kind: "select",
   },
   {
@@ -424,7 +421,7 @@ export function AiModelManagementPage({
         client.invalidateQueries({ queryKey: ["smart-models"] }),
         client.invalidateQueries({ queryKey: ["agentai-settings"] }),
         client.invalidateQueries({ queryKey: ["sanbao-settings"] }),
-        client.invalidateQueries({ queryKey: ["runware-settings"] }),
+        client.invalidateQueries({ queryKey: ["assistant-picker-config"] }),
       ]);
       const sources = [
         ...(res.agentai.attempted
@@ -432,9 +429,6 @@ export function AiModelManagementPage({
           : []),
         ...(res.sanbao?.attempted
           ? [{ label: "三宝影像工坊", ...res.sanbao }]
-          : []),
-        ...(res.runware?.attempted
-          ? [{ label: "Runware", ...res.runware }]
           : []),
         ...res.stations.map((s) => ({
           label: s.name,
@@ -554,7 +548,7 @@ export function AiModelManagementPage({
     } else if (row.group === "AIGC") {
       navigateTab("connections", "specialized");
     } else {
-      navigateTab("connections", "runware");
+      navigateTab("connections", "smart");
     }
   };
 
@@ -628,9 +622,9 @@ export function AiModelManagementPage({
     };
     return [
       {
-        key: "runware",
-        label: "Runware",
-        role: "对话 · 识图",
+        key: "smart",
+        label: "AiHubMix",
+        role: "对话 · 识图 · 中转",
         dot: dotOfIds(["assistant_chat", "product_titles"]),
       },
       {
@@ -654,12 +648,6 @@ export function AiModelManagementPage({
         label: "三宝影像工坊",
         role: "真人视频",
         dot: dotOfIds(["aigc_video"]),
-      },
-      {
-        key: "smart",
-        label: "自定义中转站",
-        role: "中转 · 智选",
-        dot: "idle",
       },
       {
         key: "specialized",
@@ -993,7 +981,7 @@ export function AiModelManagementPage({
                       <button
                         type="button"
                         className="ai-clean-side-more"
-                        onClick={() => navigateTab("connections", "runware")}
+                        onClick={() => navigateTab("connections", "smart")}
                       >
                         管理 <RightOutlined />
                       </button>
@@ -1116,12 +1104,15 @@ export function AiModelManagementPage({
                   ))}
                 </nav>
                 <div className="ai-mgmt-provider-body">
-                  {activeChannel === "runware" ? (
-                    <RunwareSettings
-                      saved={() => {
+                  {activeChannel === "smart" ? (
+                    <SmartModelPanel
+                      onApplied={() => {
                         void refresh();
                         void client.invalidateQueries({
-                          queryKey: ["assistant-employees"],
+                          queryKey: ["assistant-picker-config"],
+                        });
+                        void client.invalidateQueries({
+                          queryKey: ["assistant-capabilities"],
                         });
                       }}
                     />
@@ -1150,12 +1141,6 @@ export function AiModelManagementPage({
                         void client.invalidateQueries({
                           queryKey: ["aigc-settings"],
                         });
-                      }}
-                    />
-                  ) : activeChannel === "smart" ? (
-                    <SmartModelPanel
-                      onApplied={() => {
-                        void refresh();
                       }}
                     />
                   ) : canAigc ? (

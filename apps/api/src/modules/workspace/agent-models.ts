@@ -209,14 +209,21 @@ export async function resolveChatModel(
   if (requested?.startsWith("bailian/")) {
     fail(
       "BAILIAN_CHAT_DISABLED",
-      "阿里云百炼聊天模型已停用，请在模型管理中改选 Runware 或算力中转站模型",
+      "阿里云百炼聊天模型已停用，请在模型管理中改选 AiHubMix 等算力中转站模型",
       409,
     );
   }
   if (requested?.startsWith("agentai/")) {
     fail(
       "AGENTAI_CHAT_DISABLED",
-      "AgentAI 聊天模型已移除，请在模型管理中改选 Runware 或算力中转站模型",
+      "AgentAI 聊天模型已移除，请在模型管理中改选 AiHubMix 等算力中转站模型",
+      409,
+    );
+  }
+  if (requested?.startsWith("runware/")) {
+    fail(
+      "RUNWARE_DISABLED",
+      "Runware 渠道模型已移除，请在模型管理中改选 AiHubMix 等算力中转站模型",
       409,
     );
   }
@@ -272,26 +279,12 @@ export async function resolveChatModel(
       );
     return { model: preferred, notice: "" };
   }
-  if (requested?.startsWith("runware/") || !requested) {
-    if (!preferred || preferred.provider !== "runware")
-      fail(
-        "RUNWARE_MODEL_UNAVAILABLE",
-        "此 Runware 型号已不在当前可用目录，请先同步 Runware 目录",
-        409,
-      );
-    if (!preferred.chatVerifiedAt || !connected.has(preferred.id))
-      fail(
-        "RUNWARE_MODEL_UNVERIFIED",
-        "请先在「Runware 连接」中启用、填写密钥并验证聊天模型",
-        409,
-      );
-    if (!eligible(preferred))
-      fail(
-        "AI_MODEL_CAPABILITY",
-        "此 Runware 型号不支持本次附件类型，请选择匹配型号",
-        409,
-      );
-    return { model: preferred, notice: "" };
+  if (requested?.startsWith("runware/")) {
+    fail(
+      "RUNWARE_DISABLED",
+      "Runware 渠道模型已移除，请在算力渠道中使用 AiHubMix 等算力中转站模型",
+      409,
+    );
   }
   return { model: await resolveAgentModel(ref), notice: "" };
 }
@@ -384,12 +377,10 @@ export async function readOpenRouterModels(_options?: {
 
 /** Full routing metadata remains available to administrators for configuration. */
 export async function agentModelCandidates() {
-  const [runwareRow, relay, agentaiRow] = await Promise.all([
-    readRunwareConnection().catch(() => undefined),
+  const [relay, agentaiRow] = await Promise.all([
     relayModelCandidates().catch(() => []),
     readAgentAiConnection().catch(() => undefined),
   ]);
-  const runwareCandidates = runwareCatalogCandidates(runwareRow);
   const imageModels = agentaiImageCandidates(agentaiRow);
   const verifiedRelayDefault =
     relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-4-argon/i.test(m.actual)) ||
@@ -397,12 +388,9 @@ export async function agentModelCandidates() {
     relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-4-neon/i.test(m.actual)) ||
     relay.find((m) => Boolean(m.chatVerifiedAt) && m.vision);
   return {
-    models: [...relay, ...runwareCandidates] as Model[],
+    models: [...relay] as Model[],
     imageModels,
-    defaultModel:
-      verifiedRelayDefault?.id ||
-      runwareCandidates[0]?.id ||
-      defaultRunwareModelRef,
+    defaultModel: verifiedRelayDefault?.id || relay[0]?.id || "",
   };
 }
 function featureSupportsKind(kind: string | undefined, m: Model) {
@@ -461,7 +449,14 @@ export async function resolveAgentModel(
   if (ref?.startsWith("bailian/")) {
     fail(
       "BAILIAN_CHAT_DISABLED",
-      "阿里云百炼聊天模型已停用，请在模型管理中改选 Runware 或算力中转站模型",
+      "阿里云百炼聊天模型已停用，请在模型管理中改选 AiHubMix 等算力中转站模型",
+      409,
+    );
+  }
+  if (ref?.startsWith("runware/")) {
+    fail(
+      "RUNWARE_DISABLED",
+      "Runware 渠道模型已移除，请在模型管理中改选 AiHubMix 等算力中转站模型",
       409,
     );
   }
@@ -476,7 +471,7 @@ export async function resolveAgentModel(
     if (!model) {
       fail(
         "MODEL_UNAVAILABLE",
-        "暂无可用的 Runware 或算力中转站模型，请在 AI 模型管理中配置连接",
+        "暂无可用的算力中转站模型，请在 AI 模型管理中配置 AiHubMix 或自定义中转站",
         400,
       );
     }
@@ -487,7 +482,7 @@ export async function resolveAgentModel(
   if (!model || !supportsKind(model))
     fail(
       "MODEL_UNAVAILABLE",
-      `所选模型已不可用、不满足功能能力要求或所属渠道已移除（默认参考 ${defaultRunwareChatModel}），请刷新 AI 模型管理后重新选择`,
+      "所选模型已不可用、不满足功能能力要求或所属渠道已移除，请刷新 AI 模型管理后重新选择",
       400,
     );
   return model;

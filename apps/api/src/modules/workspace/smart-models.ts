@@ -1323,62 +1323,7 @@ async function collectRawChannelCandidates(): Promise<{
     }
   }
 
-  // OpenRouter 与百炼聊天均已停用，不再纳入聊天候选池。
-
-  // 4. Runware 官方聚合渠道（仅纳入指定的 11 个白名单聊天/编程模型）
-  if (runware && runwareReady(runware)) {
-    const rwCatalog: Row[] = Array.isArray(runware.model_catalog)
-      ? runware.model_catalog
-      : [];
-    const rwVerified =
-      runware.verified_models && typeof runware.verified_models === "object"
-        ? (runware.verified_models as Record<
-            string,
-            { verifiedAt?: string; lastLatencyMs?: number }
-          >)
-        : {};
-    for (const m of rwCatalog) {
-      if (!m?.model || m.available === false) continue;
-      const modelId = String(m.model);
-      const spec = matchRunwareAllowedModel(modelId, String(m.name || ""));
-      if (!spec) continue;
-      const category = "chat" as const;
-      const ver = rwVerified[modelId];
-      const localStats = telemetry.get(`api.runware.ai:${modelId}`) || null;
-      const measuredSeconds =
-        localStats?.avgLatencySeconds ??
-        (typeof ver?.lastLatencyMs === "number" && ver.lastLatencyMs > 0
-          ? Math.round((ver.lastLatencyMs / 1000) * 100) / 100
-          : null);
-      rawChannels.push({
-        channelKey: `runware:${modelId}`,
-        stationId: "runware",
-        stationName: "Runware",
-        stationKind: "runware",
-        modelId,
-        modelRef: `runware/${modelId}`,
-        modelName: spec.name,
-        category,
-        available: true,
-        vision: Boolean(m.vision ?? spec.vision),
-        tools: m.tools !== false,
-        structured: m.structured !== false,
-        verified: Boolean(ver?.verifiedAt || runware.verified_at),
-        vendor: "Runware",
-        laneNo: null,
-        billingUnit: "token",
-        billingMethod: "按Token计费",
-        defaultTotalRmb: null,
-        inputPerMillionRmb: null,
-        outputPerMillionRmb: null,
-        successRate24h: localStats?.successRate ?? null,
-        avgResponseSeconds: measuredSeconds,
-        statsSource: measuredSeconds !== null ? "live" : "unknown",
-        localTelemetry: localStats,
-        createdAt: typeof m.createdAt === "string" ? m.createdAt : null,
-      });
-    }
-  }
+  // OpenRouter、百炼聊天与 Runware 均已停用，不再纳入聊天候选池。
 
   // 5. 三宝影像工坊（过真人/过人脸指定视频模型）
   if (sanbao && sanbaoReady(sanbao)) {
@@ -2016,33 +1961,13 @@ export async function syncAllModelCatalogs(c: Context) {
     }
   }
 
+  // Runware 渠道已移除，保留兼容字段但不再发起同步
   const runwareResult: {
     attempted: boolean;
     ok: boolean;
     modelCount: number;
     error: string | null;
   } = { attempted: false, ok: false, modelCount: 0, error: null };
-
-  const runwareConn = await readRunwareConnection().catch(() => undefined);
-  if (
-    encryptionReady() &&
-    runwareConn?.enabled &&
-    runwareConn.api_key_encrypted
-  ) {
-    runwareResult.attempted = true;
-    try {
-      const status = await syncRunwareModels(c);
-      runwareResult.ok = true;
-      runwareResult.modelCount = Array.isArray(status.models)
-        ? status.models.length
-        : 0;
-    } catch (err) {
-      runwareResult.error = safeText(
-        (err as Error)?.message || "Runware 目录同步失败",
-        200,
-      );
-    }
-  }
 
   const sanbaoResult: {
     attempted: boolean;

@@ -139,7 +139,7 @@ describe("assistant model picker fallback", () => {
     expect(state.autoSwitched).toBe(true);
     expect(state.hint).toBe("");
   });
-  it("strictly respects super-admin configured picker list and order when pickerConfigured is true", () => {
+  it("strictly respects super-admin configured picker order while still excluding removed Runware models", () => {
     const first = {
       ...catalog.models[0],
       id: "relay/aihubmix/claude-opus-5.5",
@@ -148,6 +148,13 @@ describe("assistant model picker fallback", () => {
       vision: true,
     };
     const second = {
+      ...catalog.models[0],
+      id: "relay/aihubmix/gpt-6.2-sol",
+      name: "GPT-6.2 Sol · AiHubMix",
+      displayName: "GPT-6.2 Sol · AiHubMix",
+      vision: true,
+    };
+    const removedRunware = {
       ...catalog.models[0],
       id: "runware/google:gemini@4-carbon",
       name: "Gemini 4 Carbon · Runware",
@@ -159,7 +166,7 @@ describe("assistant model picker fallback", () => {
         ...catalog,
         pickerConfigured: true,
         defaultModel: first.id,
-        models: [first, second],
+        models: [first, removedRunware, second],
       },
       value: undefined,
     });

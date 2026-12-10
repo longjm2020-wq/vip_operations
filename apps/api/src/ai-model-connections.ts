@@ -155,43 +155,6 @@ export async function connectedModelRefs(
       /* Minimal unit tests may omit ai_relay_stations. */
     }
   }
-  const runwareModels = models.filter((model) => model.provider === "runware");
-  if (runwareModels.length) {
-    try {
-      const rw = (
-        await rows(
-          db,
-          `SELECT enabled, api_key_encrypted, verified_at, verified_models, updated_at
-           FROM public.runware_settings WHERE id=1`,
-        )
-      )[0];
-      if (rw?.enabled && rw.api_key_encrypted && rw.verified_at) {
-        const verifiedMap =
-          rw.verified_models && typeof rw.verified_models === "object"
-            ? (rw.verified_models as Record<string, { verifiedAt?: string | null }>)
-            : {};
-        const receipts = await rows(
-          db,
-          `SELECT DISTINCT ON(u.model) u.model, u.status
-           FROM public.ai_model_usage u
-           WHERE u.source='api.runware.ai' AND u.model=ANY($1::text[])
-             AND u.started_at >= $2::timestamptz
-             AND u.status IN ('success','failed','responded')
-           ORDER BY u.model, u.started_at DESC, u.id DESC`,
-          runwareModels.map((m) => m.actual),
-          rw.updated_at,
-        );
-        for (const m of runwareModels) {
-          const probed = Boolean(verifiedMap[m.actual]?.verifiedAt);
-          const recentOk = receipts.some(
-            (r) => r.model === m.actual && r.status === "success",
-          );
-          if (probed || recentOk || rw.verified_at) result.add(m.id);
-        }
-      }
-    } catch {
-      /* 最小单元测试环境可能未建 runware_settings 表 */
-    }
-  }
+  // Runware 渠道模型已彻底移除，不再将任何 runware 模型标记为已连接
   return result;
 }
