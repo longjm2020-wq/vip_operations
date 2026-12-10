@@ -179,6 +179,7 @@ import {
 import {
   AssistantDesktopTaskCard,
   isActiveDesktopTask,
+  isRunningDesktopTask,
 } from "./assistant-desktop-task-card";
 import {
   connectAndAuthorizeDesktop,
@@ -959,7 +960,7 @@ export function PersonalAssistantProvider({
   const activeDesktopTask = desktop.data?.tasks.find(
     (task) =>
       (docked || task.deviceId === desktopTargetId) &&
-      isActiveDesktopTask(task),
+      isRunningDesktopTask(task),
   );
   // A remembered ID is only routed after the current account's server list confirms ownership.
   const desktopDeviceId = desktopTarget?.id;
@@ -2142,12 +2143,12 @@ export function PersonalAssistantProvider({
         if (
           current.data.tasks.some(
             (task) =>
-              task.deviceId === selectedDeviceId && isActiveDesktopTask(task) &&
+              task.deviceId === selectedDeviceId && isRunningDesktopTask(task) &&
               (!retryingTurn || task.requestId !== retryingTurn),
           )
         ) {
           message.info(
-            "已显示当前电脑任务。指令已保留，请继续或停止当前任务，无需重复发送。",
+            "电脑正在执行上一条任务，请稍候或点击停止后再发送。",
           );
           return;
         }
@@ -2274,8 +2275,6 @@ export function PersonalAssistantProvider({
         if (isLocalBrowserTask) {
           setBrowserSidebarOpen(true);
           if (browsingUrl) openInEmbeddedBrowser(browsingUrl, user.id);
-        } else {
-          setSection("desktop");
         }
       }
       if (conversationIdle && latest?.role === "assistant") {

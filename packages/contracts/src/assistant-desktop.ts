@@ -25,7 +25,7 @@ export const desktopStatusLabels: Record<
   WAITING: "等待本机执行",
   RUNNING: "操作中",
   PAUSED: "已暂停",
-  NEEDS_USER: "需要你接手",
+  NEEDS_USER: "已暂停",
   DONE: "已完成",
   FAILED: "未完成",
   CANCELED: "已停止",

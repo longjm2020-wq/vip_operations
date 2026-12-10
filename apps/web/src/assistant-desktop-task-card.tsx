@@ -10,11 +10,13 @@ import {
 import { desktopExplorerIntent } from "../../../packages/contracts/src/assistant-execution";
 import { desktopFolderAttachmentTargetPolicy } from "../../../packages/contracts/src/desktop-folder-creation";
 import { api } from "./api";
-import { desktopClientRequest, isDesktopClient } from "./desktop-client";
 import { desktopReceiverProblem } from "./desktop-setup";
 
 export const isActiveDesktopTask = (task: DesktopTask) =>
   ["WAITING", "RUNNING", "PAUSED", "NEEDS_USER"].includes(task.status);
+
+export const isRunningDesktopTask = (task: DesktopTask) =>
+  ["WAITING", "RUNNING"].includes(task.status);
 
 const backgroundTaskLabels: Partial<Record<NonNullable<DesktopTask["nativeAction"]>, string>> = {
   copy_folder_attachment: "后台分发附件",
@@ -108,11 +110,8 @@ function handoffHint(task: DesktopTask, device?: DesktopDevice, missingDirectory
     const next = task.stage.includes("遮挡") ? "移开遮挡窗口" : "核对当前菜单";
     return `在目标电脑切回${target}，${next}后点击「继续当前任务」。`;
   }
-  if (task.stage.includes("手动操作"))
-    return "核对刚才操作后的窗口，准备好后点击「继续当前任务」。";
-  if (task.status === "NEEDS_USER")
-    return "请在目标电脑处理上方提示，核对窗口内容后点击「继续当前任务」。";
-  return "核对暂停原因和窗口内容，准备好后点击「继续当前任务」。";
+  if (task.status === "NEEDS_USER" || task.status === "PAUSED")
+    return "已暂停，可直接发送新指令继续操作电脑。";
 }
 
 export function AssistantDesktopTaskCard({
@@ -247,7 +246,7 @@ export function AssistantDesktopTaskCard({
             请在该电脑的「电脑任务」选择窗口并允许本次任务。
           </p>
         )}
-      {active && (
+      {(isRunningDesktopTask(task) || awaitingVerification || retrying) && (
         <Space wrap className="assistant-desktop-task-actions">
           {(task.status === "RUNNING" || awaitingVerification || retrying) && (
             <Button
@@ -260,17 +259,6 @@ export function AssistantDesktopTaskCard({
               暂停任务
             </Button>
           )}
-          {["PAUSED", "NEEDS_USER"].includes(task.status) && !awaitingVerification && (
-            <Button
-              type="primary"
-              size="small"
-              loading={busy === "resume"}
-              disabled={!!busy}
-              onClick={() => void control("resume")}
-            >
-              继续当前任务
-            </Button>
-          )}
           <Button
             size="small"
             icon={<StopOutlined aria-hidden />}
@@ -280,19 +268,6 @@ export function AssistantDesktopTaskCard({
           >
             停止任务
           </Button>
-          {isDesktopClient() && task.deviceId === localDeviceId && (
-            <Button
-              size="small"
-              disabled={!!busy}
-              onClick={() =>
-                void desktopClientRequest("show-tasks").catch((cause) =>
-                  setError((cause as Error).message),
-                )
-              }
-            >
-              打开本机任务
-            </Button>
-          )}
         </Space>
       )}
       {error && <Alert type="error" showIcon title={error} />}

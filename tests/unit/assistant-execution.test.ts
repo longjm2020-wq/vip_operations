@@ -415,6 +415,9 @@ describe("public search from ordinary text", () => {
     "帮我打开 Excel",
     "帮我打开 Photoshop",
     "帮我操作微信给王工起草消息",
+    "查看使用说明.txt",
+    "打开使用说明.txt",
+    "帮我查看桌面上的报价单.xlsx",
   ])(
     "routes explicit help-operate desktop takeover requests to desktop: %s",
     (message) => {
@@ -434,6 +437,7 @@ describe("public search from ordinary text", () => {
     "不要帮我点击保存",
     "怎么帮我操作微信",
     "帮我打开百度",
+    "接管我的电脑",
   ])(
     "never misroutes dialogue, creation, questions or browser open into desktop takeover: %s",
     (message) => {

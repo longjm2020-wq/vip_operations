@@ -398,7 +398,9 @@ const desktopAppNames =
 const helpPrefix =
   /^(?:小序[，,、\s]*)?(?:(?:请(?:你)?|麻烦(?:你)?)\s*)?(?:帮我|替我)\s*/iu;
 const explicitDesktopTakeover =
-  /^(?:小序[，,、\s]*)?(?:(?:请(?:你)?|麻烦(?:你)?|帮我|替我)\s*)*(?:接管(?:一下)?(?:我的)?(?:电脑|屏幕|桌面)|(?:操作|操控|控制)(?:一下)?(?:我的)?(?:电脑|鼠标|键盘|光标|屏幕|桌面))/iu;
+  /^(?:小序[，,、\s]*)?(?:(?:请(?:你)?|麻烦(?:你)?|帮我|替我)\s*)*(?:接管(?:一下)?(?:我的)?(?:电脑|屏幕|桌面)|(?:操作|操控|控制)(?:一下)?(?:我的)?(?:电脑|鼠标|键盘|光标|屏幕|桌面))([\s\S]*)$/iu;
+const localDocumentCommand =
+  /^(?:小序[，,、\s]*)?(?:(?:请(?:你)?|麻烦(?:你)?|帮我|替我|现在|马上)\s*)*(?:打开|查看|看一下|看看|双击|点开|打开桌面(?:上的?)?|查看桌面(?:上的?)?)\s*(?:桌面(?:上的?)?|电脑(?:上的?)?|本机(?:上的?)?)?\s*[^\s，。！？；,;\n]{1,80}\.(?:txt|md|docx?|xlsx?|pptx?|pdf|csv|png|jpe?g|webp|mp4|zip|rar)\b/iu;
 const helpGuiAction =
   /^(?:先\s*)?(?:操作|操控|控制|点击|点开|点一下|单击|双击|右键|悬停|拖动|拖拽|移动(?:鼠标|光标)|按(?:一下|下)?(?:快捷键|回车|键盘|\s*(?:Ctrl|Alt|Shift|Win|Enter|Tab|Esc))|敲(?:一下|击)?|勾选|最小化|最大化|关闭(?:当前)?窗口|切换(?:到|至)?(?:当前)?窗口)/iu;
 const helpOpenDesktopApp = new RegExp(
@@ -429,7 +431,20 @@ export function isExplicitHelpDesktopControl(text: string): boolean {
   ) {
     return false;
   }
-  if (explicitDesktopTakeover.test(raw)) {
+  const takeoverMatch = explicitDesktopTakeover.exec(raw);
+  if (takeoverMatch) {
+    const tail = (takeoverMatch[1] || "")
+      .replace(/^[\s，,、。:：;；]+/u, "")
+      .trim();
+    // 仅单独发送“接管我的电脑”而无具体操作目标时，不派发空转任务（避免识屏模型不知所措卡住）
+    if (tail.length >= 2) return true;
+    return false;
+  }
+  if (
+    localDocumentCommand.test(outside) &&
+    !namedWebsite.test(outside) &&
+    !/(?:网页|网站|网址|浏览器|附件|上传的)/u.test(outside)
+  ) {
     return true;
   }
   const matchedHelp = helpPrefix.exec(raw);
