@@ -350,7 +350,7 @@ sealed class DesktopShell : Form {
         splash.ShowLoading(!String.IsNullOrEmpty(updatedNoticeVersion)?"已平滑升级至 v"+updatedNoticeVersion+"…":"正在初始化桌面引擎…",12f,false);
         taskPanel.Controls.Add(assistant);
         Controls.Add(workPanel);Controls.Add(taskPanel);
-        updateNowButton=ShellStyle.Button("立即平滑升级",()=>{var ignored=TriggerSmoothUpdateAsync();});
+        updateNowButton=ShellStyle.Button("立即升级",()=>{var ignored=TriggerSmoothUpdateAsync();});
         updateOnExitButton=ShellStyle.Button("退出时自动更新",ScheduleUpdateOnExit);
         updateNotice.Controls.Add(releaseLabel);
         updateNotice.Controls.Add(updateNowButton);
@@ -435,8 +435,8 @@ sealed class DesktopShell : Form {
     void UpdateReleaseBannerText() {
         if(availablePackage==null)return;
         if(stagedUpdate!=null && stagedUpdate.Package.Version.Equals(availablePackage.Version)) {
-            releaseLabel.Text="新版 "+availablePackage.VersionText+" 已就绪（平滑升级）";
-            updateNowButton.Text="立即平滑升级";
+            releaseLabel.Text="新版 "+availablePackage.VersionText+" 已就绪";
+            updateNowButton.Text="立即升级";
             updateNowButton.Enabled=true;
             updateOnExitButton.Visible=true;
         } else if(stagingUpdate) {
@@ -447,7 +447,7 @@ sealed class DesktopShell : Form {
         } else {
             releaseLabel.Text="桌面端 "+availablePackage.VersionText+" 已发布";
             bool canSelfUpdate=!String.IsNullOrEmpty(availablePackage.Sha256) && DesktopUpdater.CanWriteInstallDirectory(Path.GetDirectoryName(Application.ExecutablePath));
-            updateNowButton.Text=canSelfUpdate?"立即平滑升级":"下载新版";
+            updateNowButton.Text=canSelfUpdate?"立即升级":"下载新版";
             updateNowButton.Enabled=true;
             updateOnExitButton.Visible=false;
         }
