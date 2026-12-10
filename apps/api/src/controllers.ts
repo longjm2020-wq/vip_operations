@@ -46,6 +46,8 @@ import {
   cancelJushuitanLogin,
   disconnectJushuitan,
   jushuitanMatches,
+  jushuitanLocalTargets,
+  publishLocalJushuitan,
 } from "./modules/inventory/jushuitan.js";
 import { replenishmentPolicy, saveReplenishmentPolicy } from "./modules/inventory/replenishment-policy.js";
 import { inventoryCalculationPolicy, saveInventoryCalculation } from "./modules/inventory/calculation-policy.js";
@@ -203,6 +205,17 @@ class InventoryController {
     @Req() r: AuthRequest,
   ) {
     return queueJushuitan(context(r));
+  }
+  @Permission("inventory.adjust") @Get("jushuitan/local-targets") jushuitanLocalTargets(
+    @Req() r: AuthRequest,
+  ) {
+    return jushuitanLocalTargets(context(r));
+  }
+  @Permission("inventory.adjust") @Post("jushuitan/local-publish") jushuitanLocalPublish(
+    @Req() r: AuthRequest,
+    @Body() b: unknown,
+  ) {
+    return publishLocalJushuitan(context(r), b);
   }
   @Permission("inventory.read") @Get() list(@Query() q: any) {
     return inventory.balances(q);

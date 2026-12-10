@@ -38,14 +38,20 @@ static partial class ShellPolicy {
         return false;
     }
     public static Dictionary<string,object> Message(string source,string current,string raw) {
-        if(!Trusted(source)||!Trusted(current)||raw==null||raw.Length>4096) throw new Exception("不支持的客户端请求");
-        var parser=new JavaScriptSerializer { MaxJsonLength=4096, RecursionLimit=16 };
+        if(!Trusted(source)||!Trusted(current)||raw==null||raw.Length>262144) throw new Exception("不支持的客户端请求");
+        var parser=new JavaScriptSerializer { MaxJsonLength=262144, RecursionLimit=16 };
         var d=AssistantForm.D(parser.DeserializeObject(raw));
         string channel=AssistantForm.S(d,"channel"), action=AssistantForm.S(d,"action");
+        bool localSession=action.StartsWith("local-session-",StringComparison.Ordinal)||action=="local-jst-export"||action=="local-compass-download";
+        if(action!="local-jst-export" && raw.Length>4096) throw new Exception("不支持的客户端请求");
         bool localMedia=new[]{"media-index-open","media-index-page","media-index-preview","media-index-file","media-index-excerpt"}.Contains(action);
         bool embedded=new[]{"embedded-browser-sync","embedded-browser-navigate","embedded-browser-hide"}.Contains(action);
         bool competitorCollect=action.StartsWith("competitor-collect-",StringComparison.Ordinal);
-        if(channel!="xuti-desktop"||(!localMedia&&!embedded&&!competitorCollect&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","pick-local-folder","theme"}.Contains(action))) throw new Exception("不支持的客户端请求");
+        if(channel!="xuti-desktop"||(!localSession&&!localMedia&&!embedded&&!competitorCollect&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","pick-local-folder","theme"}.Contains(action))) throw new Exception("不支持的客户端请求");
+        if(localSession) {
+            LocalSessionPolicy.ValidateMessage(d,action,source,current);
+            return d;
+        }
         if(competitorCollect) {
             CompetitorCollector.ValidateMessage(d,action,source,current);
             return d;
@@ -150,6 +156,7 @@ static partial class ShellPolicy {
             CompetitorCollector.SelfTest();
             SplashOverlay.SelfTest();
             DesktopUpdater.SelfTest();
+            LocalSessionHub.SelfTest();
             Console.WriteLine("Desktop origin, navigation, bridge and release validation: passed");return 0;
         } catch(Exception e){Console.WriteLine(e.Message);return 1;}
     }
@@ -288,7 +295,8 @@ sealed class DesktopShell : Form {
     bool reminderLoaded,checkingRelease,stagingUpdate,applyUpdateOnExit,relaunchAfterUpdate,releaseDisposed;
     readonly ToolTip actionError=new ToolTip();
     readonly SplashOverlay splash;
-    readonly JavaScriptSerializer json=new JavaScriptSerializer { MaxJsonLength=8*1024*1024 };
+    readonly JavaScriptSerializer json=new JavaScriptSerializer { MaxJsonLength=64*1024*1024 };
+    readonly LocalSessionHub localSessions;
     readonly List<BrowserWindow> browsers=new List<BrowserWindow>();
     readonly Dictionary<string,LocalMediaIndex.Delivery> mediaDeliveries=new Dictionary<string,LocalMediaIndex.Delivery>();
     readonly System.Windows.Forms.Timer mediaExpiry=new System.Windows.Forms.Timer { Interval=15000 };
@@ -336,6 +344,7 @@ sealed class DesktopShell : Form {
             ()=>OpenSystem(ShellPolicy.Origin+"/my-workspace"),
             ()=>OpenSystem("https://developer.microsoft.com/microsoft-edge/webview2/")
         );
+        localSessions=new LocalSessionHub(this,EnsureLocalEnvironmentAsync,()=>dark,()=>exiting);
         workPanel.Controls.Add(embeddedBrowser);workPanel.Controls.Add(workspace);workPanel.Controls.Add(splash);
         embeddedBrowser.BringToFront();
         splash.ShowLoading(!String.IsNullOrEmpty(updatedNoticeVersion)?"已平滑升级至 v"+updatedNoticeVersion+"…":"正在初始化桌面引擎…",12f,false);
@@ -356,7 +365,7 @@ sealed class DesktopShell : Form {
         assistant.SetupRequested+=()=>{var ignored=RequestSetup();};
         assistant.WorkspaceRequested+=()=>ShowWorkspace(null);
         Shown+=async(s,e)=>{assistant.Show();assistant.StartEngine();await Initialize();};
-        Shown+=async(s,e)=>{updateTimer.Start();await CheckForReleaseAsync();};
+        Shown+=async(s,e)=>{updateTimer.Start();localSessions.StartKeepaliveScheduler();await CheckForReleaseAsync();};
         FormClosing+=async(s,e)=>{
             if(exiting)return;
             e.Cancel=true;if(closePending)return;closePending=true;
@@ -371,7 +380,7 @@ sealed class DesktopShell : Form {
             }
             exiting=true;BeginInvoke(new Action(Close));
         };
-        FormClosed+=(s,e)=>{foreach(var b in browsers.ToArray())b.Close();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
+        FormClosed+=(s,e)=>{foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
         ShellStyle.Apply(this,false);
         BackColor=Color.FromArgb(4,8,20);
         workPanel.BackColor=Color.FromArgb(4,8,20);
@@ -566,6 +575,7 @@ sealed class DesktopShell : Form {
         ShellStyle.Apply(this,dark);
         workspace.DefaultBackgroundColor=dark?Color.FromArgb(17,18,23):Color.FromArgb(247,248,253);
         embeddedBrowser.Theme(dark);
+        localSessions.ApplyTheme(dark);
         foreach(var b in browsers)b.Theme(dark);
     }
     void ShowTasks(){embeddedBrowser.HidePanel();taskPanel.Visible=true;workPanel.Visible=false;}
@@ -682,7 +692,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,smoothUpdates:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,smoothUpdates:true,localSessionHub:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -711,6 +721,11 @@ sealed class DesktopShell : Form {
             if(action.StartsWith("competitor-collect-",StringComparison.Ordinal)) {
                 var collectResult=await HandleCompetitorCollectAsync(action,data,version);
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=collectResult});
+                return;
+            }
+            if(action.StartsWith("local-session-",StringComparison.Ordinal)||action=="local-jst-export"||action=="local-compass-download") {
+                var sessionResult=await HandleLocalSessionAsync(action,data);
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=sessionResult});
                 return;
             }
             if(action=="status") await assistant.RefreshStatus();
@@ -761,6 +776,16 @@ sealed class DesktopShell : Form {
     }
     void Reply(long version,object value) {
         if(!exiting&&version==navigation&&ready&&ShellPolicy.Trusted(workspace.CoreWebView2.Source))workspace.CoreWebView2.PostWebMessageAsJson(json.Serialize(value));
+    }
+
+    async Task<object> HandleLocalSessionAsync(string action,Dictionary<string,object> data) {
+        if(action=="local-session-status") return localSessions.GetAllStatuses();
+        if(action=="local-session-open") return await localSessions.OpenLoginWindowAsync(AssistantForm.S(data,"platform"));
+        if(action=="local-session-check") return await localSessions.CheckAndKeepaliveAsync(AssistantForm.S(data,"platform"),false);
+        if(action=="local-session-keepalive-toggle") return localSessions.ToggleKeepalive(AssistantForm.S(data,"platform"),(bool)data["enabled"]);
+        if(action=="local-jst-export") return await localSessions.RunLocalJushuitanExportAsync(AssistantForm.S(data,"company"),AssistantForm.S(data,"warehouse"),(object[])data["styleGroups"]);
+        if(action=="local-compass-download") return await localSessions.RunLocalCompassDownloadAsync((object[])data["dimensions"]);
+        throw new InvalidOperationException("不支持的本机会话指令");
     }
 
     async Task<object> HandleCompetitorCollectAsync(string action,Dictionary<string,object> data,long version) {

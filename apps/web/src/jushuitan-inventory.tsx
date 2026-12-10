@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Alert,
@@ -7,28 +7,28 @@ import {
   Descriptions,
   Divider,
   Drawer,
-  Empty,
   Input,
   Modal,
-  Popconfirm,
-  Select,
   Space,
   Spin,
-  Switch,
   Table,
   Tag,
   Typography,
-  type InputRef,
 } from "antd";
-import { CloudSyncOutlined, LoginOutlined } from "@ant-design/icons";
-import { api, queryClient } from "./api";
-import { useUser, when, type Row } from "./shared";
 import {
-  jushuitanFrameRecoveringNote,
-  jushuitanLoginActive,
-  jushuitanScope,
-  type JushuitanLoginInput,
-} from "../../../packages/contracts/src/jushuitan-inventory";
+  DesktopOutlined,
+  DownloadOutlined,
+  SyncOutlined,
+} from "@ant-design/icons";
+import { api, queryClient } from "./api";
+import {
+  canUseLocalSessionHub,
+  isDesktopClient,
+  runLocalJushuitanExport,
+} from "./desktop-client";
+import { LocalSessionBadge } from "./local-session-badge";
+import { useUser, when, type Row } from "./shared";
+import { jushuitanScope } from "../../../packages/contracts/src/jushuitan-inventory";
 
 const names: Record<string, string> = {
   QUEUED: "等待同步",
@@ -36,12 +36,7 @@ const names: Record<string, string> = {
   COMPLETE: "已完成",
   FAILED: "未完成",
 };
-const sessionNames: Record<string, string> = {
-  DISCONNECTED: "未登录",
-  READY: "会话已保存",
-  LOGIN_REQUIRED: "需重新登录",
-  ERROR: "需检查登录",
-};
+
 function JushuitanMatches({ onClose }: { onClose: () => void }) {
   const [code, setCode] = useState(""),
     [page, setPage] = useState(1);
@@ -105,496 +100,121 @@ function JushuitanMatches({ onClose }: { onClose: () => void }) {
     </Modal>
   );
 }
-function JushuitanLogin({
-  id,
-  onClose,
-  onSaved,
-}: {
-  id: string;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const { message } = App.useApp(),
-    [busy, setBusy] = useState(false),
-    [text, setText] = useState("");
-  const [zoom, setZoom] = useState(false);
-  const [pendingInput, setPendingInput] = useState<{
-    id: string;
-    revision: number;
-  } | null>(null);
-  const [inputFeedback, setInputFeedback] = useState("");
-  const inlineInput = useRef<InputRef>(null),
-    draftRevision = useRef(0),
-    actionBusy = useRef(false);
-  const down = useRef<{ x: number; y: number; frameId: string } | null>(null),
-    saved = useRef(false);
-  const q = useQuery({
-    queryKey: ["jushuitan-login", id],
-    queryFn: async () => (await api(`/inventory/jushuitan/login/${id}`)).data,
-    refetchInterval: (query) =>
-      jushuitanLoginActive.includes(query.state.data?.status ?? "QUEUED")
-        ? 1500
-        : false,
-    staleTime: 0,
-    gcTime: 0,
-  });
-  const l = q.data,
-    ready = l?.status === "WAITING" && !!l?.frameId && !busy,
-    recovering =
-      l?.status === "RUNNING" &&
-      l?.note === jushuitanFrameRecoveringNote &&
-      !l?.frameId,
-    canInspect = !busy && (ready || recovering);
-  const input = l?.frameInput as JushuitanLoginInput | null | undefined;
-  useEffect(() => {
-    setText("");
-    draftRevision.current++;
-    setInputFeedback("");
-    if (input?.id) {
-      const raf = requestAnimationFrame(() =>
-        inlineInput.current?.focus({ preventScroll: true }),
-      );
-      return () => cancelAnimationFrame(raf);
-    }
-  }, [input?.id]);
-  useEffect(() => {
-    if (!pendingInput || String(l?.lastActionId) !== pendingInput.id) return;
-    if (l.lastActionError) setInputFeedback(l.lastActionError);
-    else {
-      if (draftRevision.current === pendingInput.revision) setText("");
-      setInputFeedback("已填入聚水潭，可选择下一项或点击画面中的登录按钮");
-    }
-    setPendingInput(null);
-  }, [l?.lastActionId, l?.lastActionError, pendingInput]);
-  useEffect(() => {
-    if (l?.status === "SAVED" && !saved.current) {
-      saved.current = true;
-      onSaved();
-    }
-  }, [l?.status, onSaved]);
-  const action = async (payload: Row) => {
-    if (actionBusy.current) return null;
-    actionBusy.current = true;
-    setBusy(true);
-    try {
-      const result = await api(
-        `/inventory/jushuitan/login/${id}/action`,
-        "POST",
-        payload,
-      );
-      await q.refetch();
-      return result.data;
-    } catch (e) {
-      message.error((e as Error).message);
-      return null;
-    } finally {
-      actionBusy.current = false;
-      setBusy(false);
-    }
-  };
-  const changeText = (value: string) => {
-    draftRevision.current++;
-    setText(value);
-    setInputFeedback("");
-  };
-  const sendInput = async () => {
-    if (!ready || !input || !text || pendingInput) return;
-    const revision = draftRevision.current;
-    const result = await action({
-      type: "TEXT",
-      frameId: l.frameId,
-      targetId: input.id,
-      value: text,
-    });
-    if (result?.actionId) setPendingInput({ id: result.actionId, revision });
-  };
-  const close = async () => {
-    if (jushuitanLoginActive.includes(l?.status ?? "QUEUED")) {
-      try {
-        await api(`/inventory/jushuitan/login/${id}/cancel`, "POST", {});
-      } catch (e) {
-        message.error((e as Error).message);
-        return;
-      }
-    }
-    setText("");
-    queryClient.removeQueries({ queryKey: ["jushuitan-login", id] });
-    onClose();
-  };
-  return (
-    <Modal
-      open
-      title="登录聚水潭并保存会话"
-      width={1160}
-      style={{ top: 16 }}
-      styles={{
-        container: {
-          maxHeight: "calc(100dvh - 32px)",
-          display: "flex",
-          flexDirection: "column",
-        },
-        header: { flexShrink: 0 },
-        body: {
-          maxHeight: "calc(100dvh - 300px)",
-          minHeight: 0,
-          flex: "1 1 auto",
-          overflowY: "auto",
-        },
-        footer: { flexShrink: 0 },
-      }}
-      onCancel={() => void close()}
-      destroyOnHidden
-      footer={
-        <div style={{ display: "grid", gap: 10, textAlign: "left" }}>
-          {jushuitanLoginActive.includes(l?.status ?? "QUEUED") && (
-            <>
-              <Typography.Text type="secondary" aria-live="polite">
-                {input
-                  ? `${input.label}${input.filled ? " · 已填写，重新输入可替换" : " · 可直接在画面框内或此处输入"}`
-                  : "点击画面中的账号、密码或验证码框，即可输入"}
-                {inputFeedback && ` · ${inputFeedback}`}
-              </Typography.Text>
-              <Space.Compact style={{ width: "100%" }}>
-                <Input.Password
-                  aria-label="向聚水潭输入账号、密码或验证码"
-                  autoComplete="off"
-                  value={text}
-                  onChange={(e) => changeText(e.target.value)}
-                  disabled={!input}
-                  maxLength={512}
-                  placeholder={
-                    input
-                      ? `输入${input.label}，按回车填写`
-                      : "请先点击画面中的输入框"
-                  }
-                  onPressEnter={(e) => {
-                    if (!e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      void sendInput();
-                    }
-                  }}
-                />
-                <Button
-                  type="primary"
-                  loading={!!pendingInput}
-                  disabled={!ready || !input || !text || !!pendingInput}
-                  onClick={() => void sendInput()}
-                >
-                  发送输入
-                </Button>
-              </Space.Compact>
-              <Space wrap size="small">
-                <Button
-                  size="small"
-                  disabled={!ready || !!pendingInput}
-                  onClick={() =>
-                    void action({ type: "KEY", frameId: l.frameId, key: "Tab" })
-                  }
-                >
-                  下一输入框
-                </Button>
-                <Button
-                  size="small"
-                  disabled={!ready || !!pendingInput}
-                  onClick={() =>
-                    void action({
-                      type: "KEY",
-                      frameId: l.frameId,
-                      key: "Enter",
-                    })
-                  }
-                >
-                  回车
-                </Button>
-                <Button
-                  size="small"
-                  disabled={!ready}
-                  onClick={() =>
-                    void action({
-                      type: "SCROLL",
-                      frameId: l.frameId,
-                      deltaY: -500,
-                    })
-                  }
-                >
-                  向上滚动
-                </Button>
-                <Button
-                  size="small"
-                  disabled={!ready}
-                  onClick={() =>
-                    void action({
-                      type: "SCROLL",
-                      frameId: l.frameId,
-                      deltaY: 500,
-                    })
-                  }
-                >
-                  向下滚动
-                </Button>
-                <Button
-                  size="small"
-                  disabled={!canInspect || !!pendingInput}
-                  onClick={() => void action({ type: "REFRESH" })}
-                >
-                  刷新画面页面
-                </Button>
-              </Space>
-            </>
-          )}
-          <Space wrap style={{ justifyContent: "flex-end" }}>
-            <Button onClick={() => void close()}>
-              {l?.status === "SAVED" ? "完成" : "关闭登录窗口"}
-            </Button>
-            <Button
-              type="primary"
-              disabled={!canInspect || !!pendingInput || !!text}
-              loading={l?.status === "CHECKING"}
-              onClick={() => void action({ type: "CHECK" })}
-            >
-              核验杭州总仓并保存会话
-            </Button>
-          </Space>
-        </div>
-      }
-    >
-      <Space orientation="vertical" size={12} style={{ width: "100%" }}>
-        <Alert
-          type="info"
-          showIcon
-          title="点击账号、密码框后直接输入，按回车填写"
-          description={`底部输入栏始终可用，账号、密码及验证码内容隐藏。登录${jushuitanScope.company}后点击核验，系统会打开商品库存并核对${jushuitanScope.warehouse}。库存查询条件正常显示；如提示仓库不符，可点击画面左侧货主仓储入口切换。`}
-        />
-        {q.error && <Alert type="error" title={(q.error as Error).message} />}
-        {l?.note && (
-          <Alert
-            type={
-              l.status === "SAVED"
-                ? "success"
-                : ["FAILED", "EXPIRED"].includes(l.status)
-                  ? "error"
-                  : "info"
-            }
-            title={l.note}
-            description={
-              recovering
-                ? "画面暂不可操作。已登录后可直接点击下方核验并保存；系统会读取当前页面，再验证新窗口能否恢复登录。也可尝试刷新画面页面。"
-                : undefined
-            }
-          />
-        )}
-        {recovering && l?.lastActionError && (
-          <Alert type="error" title={l.lastActionError} />
-        )}
-        {l?.frame && (
-          <Button size="small" onClick={() => setZoom((v) => !v)}>
-            {zoom ? "适应窗口" : "放大登录画面"}
-          </Button>
-        )}
-        {l?.frame ? (
-          <div
-            style={{
-              position: "relative",
-              border: "1px solid var(--ant-color-border)",
-              borderRadius: 8,
-              overflow: "hidden",
-            }}
-          >
-            <div
-              style={{
-                position: "relative",
-                width: zoom ? "100%" : "fit-content",
-                maxWidth: "100%",
-                margin: "0 auto",
-              }}
-            >
-              <img
-                src={l.frame}
-                alt="聚水潭云端登录画面，点击操作，可拖动完成手动验证"
-                draggable={false}
-                style={{
-                  display: "block",
-                  width: zoom ? "100%" : "auto",
-                  height: "auto",
-                  maxWidth: "100%",
-                  maxHeight: zoom ? undefined : "38vh",
-                  margin: "0 auto",
-                  touchAction: "none",
-                  cursor: ready ? "pointer" : "wait",
-                }}
-                onPointerDown={(e) => {
-                  if (!ready) return;
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  down.current = {
-                    x: (e.clientX - rect.left) / rect.width,
-                    y: (e.clientY - rect.top) / rect.height,
-                    frameId: l.frameId,
-                  };
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                }}
-                onPointerCancel={() => {
-                  down.current = null;
-                }}
-                onPointerUp={(e) => {
-                  const start = down.current;
-                  down.current = null;
-                  if (!start || !ready) return;
-                  const rect = e.currentTarget.getBoundingClientRect(),
-                    end = {
-                      x: Math.max(
-                        0,
-                        Math.min(1, (e.clientX - rect.left) / rect.width),
-                      ),
-                      y: Math.max(
-                        0,
-                        Math.min(1, (e.clientY - rect.top) / rect.height),
-                      ),
-                    };
-                  const { frameId, x, y } = start;
-                  void action(
-                    Math.hypot(x - end.x, y - end.y) > 0.015
-                      ? { type: "DRAG", frameId, from: { x, y }, to: end }
-                      : { type: "CLICK", frameId, point: end },
-                  );
-                }}
-              />
-              {input && (
-                <div
-                  style={{
-                    position: "absolute",
-                    left: `${input.rect.x * 100}%`,
-                    top: `${input.rect.y * 100}%`,
-                    width: `${input.rect.width * 100}%`,
-                    minHeight: 30,
-                    zIndex: 1,
-                  }}
-                >
-                  <Input.Password
-                    ref={inlineInput}
-                    aria-label={`在画面中填写${input.label}`}
-                    autoComplete="off"
-                    size="small"
-                    value={text}
-                    maxLength={512}
-                    placeholder={
-                      input.filled ? "已填写，可替换" : `输入${input.label}`
-                    }
-                    onChange={(e) => changeText(e.target.value)}
-                    onPressEnter={(e) => {
-                      if (!e.nativeEvent.isComposing) {
-                        e.preventDefault();
-                        void sendInput();
-                      }
-                    }}
-                    style={{
-                      minHeight: 30,
-                      outline: "2px solid var(--ant-color-primary)",
-                      background: "var(--ant-color-bg-container)",
-                    }}
-                  />
-                </div>
-              )}
-            </div>
-          </div>
-        ) : l?.status === "SAVED" ? (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description="会话已保存，可以关闭窗口并立即同步"
-          />
-        ) : (
-          <div style={{ padding: 30, textAlign: "center" }}>
-            <Spin
-              spinning={jushuitanLoginActive.includes(l?.status ?? "QUEUED")}
-              tip="正在打开聚水潭"
-            >
-              <div style={{ height: 80 }} />
-            </Spin>
-          </div>
-        )}
-      </Space>
-    </Modal>
-  );
-}
+
+/**
+ * 聚水潭库存同步面板（纯桌面端本机 WebView2 + 后台低频保活模式，无云端会话依赖）。
+ */
 export function JushuitanInventory({ onView }: { onView: () => void }) {
-  const [open, setOpen] = useState(false),
-    [busy, setBusy] = useState(""),
-    [loginId, setLoginId] = useState<string | null>(null),
-    [matches, setMatches] = useState(false);
-  const [enabled, setEnabled] = useState(false),
-    [interval, setIntervalValue] = useState(30),
-    [dirty, setDirty] = useState(false);
-  const { message } = App.useApp(),
-    user = useUser(),
-    manager =
-      user.permissions.includes("inventory.adjust") &&
-      user.roleCodes?.includes("SUPER_ADMIN");
+  const [open, setOpen] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [stageNote, setStageNote] = useState("");
+  const [syncError, setSyncError] = useState("");
+  const [matches, setMatches] = useState(false);
+  const { message } = App.useApp();
+  const user = useUser();
+  const manager =
+    user.permissions.includes("inventory.adjust") &&
+    user.roleCodes?.includes("SUPER_ADMIN");
+  const inDesktop = isDesktopClient();
+  const hubReady = canUseLocalSessionHub();
+
   const q = useQuery({
     queryKey: ["jushuitan-inventory"],
     queryFn: async () => (await api("/inventory/jushuitan")).data,
     enabled: open,
-    refetchInterval: open ? 3000 : false,
+    refetchInterval: open && syncing ? 3000 : false,
   });
-  const s = q.data,
-    active = s?.runs?.some((r: Row) =>
-      ["QUEUED", "RUNNING"].includes(r.status),
-    );
-  useEffect(() => {
-    if (s && !dirty) {
-      setEnabled(s.enabled);
-      setIntervalValue(s.intervalMinutes);
-    }
-  }, [s, dirty]);
+  const s = q.data;
+
   const refresh = async () => {
     await q.refetch();
     await queryClient.invalidateQueries({ queryKey: ["/inventory/summary"] });
+    await queryClient.invalidateQueries({
+      queryKey: ["local-session-hub-status"],
+    });
   };
-  const run = async (action: string) => {
-    setBusy(action);
+
+  /** 执行纯本机 WebView2 聚水潭导出与直传发布闭环。 */
+  const syncLocally = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    setSyncError("");
+    setStageNote("正在拉取网站商品款号分组…");
     try {
-      const b =
-        action === "settings"
-          ? { version: s.version, enabled, intervalMinutes: interval }
-          : {};
-      const result = await api(`/inventory/jushuitan/${action}`, "POST", b);
-      if (action === "login") setLoginId(result.data.id);
-      else
-        message.success(
-          action === "sync"
-            ? "已开始后台导出同步，可在下方查看进度"
-            : action === "disconnect"
-              ? "会话已移除，定时同步已关闭"
-              : "同步设置已保存",
-        );
-      setDirty(false);
+      const targetRes = await api("/inventory/jushuitan/local-targets");
+      const { company, warehouse, styleGroups } = targetRes.data as {
+        company: string;
+        warehouse: string;
+        styleGroups: string[][];
+      };
+      if (!styleGroups?.length) {
+        throw new Error("网站尚无可查询的商品款号");
+      }
+
+      setStageNote("正在本机桌面端 WebView2 中自动筛选并导出聚水潭库存表…");
+      const exported = await runLocalJushuitanExport({
+        company,
+        warehouse,
+        styleGroups,
+      });
+
+      if (exported.status !== "OK" || !exported.files?.length) {
+        const note =
+          exported.note ||
+          "请在弹出的本机聚水潭窗口完成登录或确认杭州总仓后，再点击「立即同步」";
+        setSyncError(note);
+        message.warning(note);
+        return;
+      }
+
+      setStageNote(
+        `已静默捕获 ${exported.files.length} 份原始库存表，正在校验并发布入库…`,
+      );
+      const published = await api("/inventory/jushuitan/local-publish", "POST", {
+        triggerType: "MANUAL",
+        files: exported.files,
+      });
+      const stats = published.data as {
+        matched: number;
+        total: number;
+        exported: number;
+      };
+      setStageNote("");
+      message.success(
+        `本机聚水潭同步完成：导出 ${stats.exported} 条，匹配网站商品 ${stats.matched} / ${stats.total}`,
+      );
       await refresh();
     } catch (e) {
-      message.error((e as Error).message);
+      const msg = (e as Error).message || "本机聚水潭同步未完成";
+      setSyncError(msg);
+      message.error(msg);
     } finally {
-      setBusy("");
+      setSyncing(false);
     }
   };
+
   return (
     <>
       <Button
         aria-label="聚水潭同步"
-        icon={<CloudSyncOutlined />}
+        icon={<SyncOutlined />}
         onClick={() => setOpen(true)}
       >
         聚水潭同步
       </Button>
       <Drawer
-        title="聚水潭表格同步"
+        title="聚水潭表格同步（本机桌面端持久化）"
         size={660}
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => !syncing && setOpen(false)}
         destroyOnHidden
       >
-        <Space orientation="vertical" size={18} style={{ width: "100%" }}>
+        <Space orientation="vertical" size={16} style={{ width: "100%" }}>
           <Alert
             type="info"
             showIcon
-            title="登录一次，点击同步自动导出并匹配"
-            description="按网站款号的 X、连字符两种格式批量精确查询并导出，再按完整商品编码或其它属性5匹配汇总。颜色名称差异不拦截。无需开放平台应用或API密钥。"
+            title="本机 WebView2 持久会话 + 后台低频保活"
+            description="聚水潭登录态仅保存在你本机桌面端真实浏览器环境中（不再经由云端登录或托管），显著延长免登录周期并避免云端机房风控。开启桌面端期间自动后台低频保活续期。"
           />
           {q.error && <Alert type="error" title={(q.error as Error).message} />}
           {!s ? (
@@ -605,142 +225,86 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
                 column={1}
                 size="small"
                 items={[
-                  { key: "company", label: "公司", children: s.companyName },
+                  {
+                    key: "company",
+                    label: "公司",
+                    children: s.companyName || jushuitanScope.company,
+                  },
                   {
                     key: "warehouse",
                     label: "同步仓库",
-                    children: s.warehouseName,
+                    children: s.warehouseName || jushuitanScope.warehouse,
                   },
                   {
                     key: "session",
-                    label: "登录状态",
+                    label: "本机会话",
                     children: (
-                      <Tag
-                        color={
-                          s.sessionStatus === "READY" ? "success" : "default"
-                        }
-                      >
-                        {sessionNames[s.sessionStatus] ?? "未登录"}
-                      </Tag>
+                      <LocalSessionBadge
+                        platform="jushuitan"
+                        onUpdated={() => void refresh()}
+                      />
                     ),
-                  },
-                  {
-                    key: "saved",
-                    label: "会话保存",
-                    children: s.sessionSavedAt
-                      ? when(s.sessionSavedAt)
-                      : "尚未保存",
-                  },
-                  {
-                    key: "check",
-                    label: "最近核验",
-                    children: s.sessionCheckedAt
-                      ? when(s.sessionCheckedAt)
-                      : "尚未核验",
                   },
                 ]}
               />
-              {!s.workerOnline && (
+
+              {stageNote && (
                 <Alert
-                  type="warning"
-                  title="云端同步进程离线，请稍后刷新状态"
+                  type="info"
+                  showIcon
+                  icon={<SyncOutlined spin />}
+                  title={stageNote}
                 />
               )}
-              {s.errorNote && <Alert type="warning" title={s.errorNote} />}
+              {syncError && <Alert type="warning" showIcon title={syncError} />}
+
               {manager ? (
-                <>
+                hubReady ? (
                   <Space wrap>
-                    <Button
-                      icon={<LoginOutlined />}
-                      aria-label={
-                        s.configured ? "重新登录聚水潭" : "登录聚水潭"
-                      }
-                      disabled={
-                        !!busy ||
-                        active ||
-                        !s.encryptionReady ||
-                        !s.workerOnline
-                      }
-                      loading={busy === "login"}
-                      onClick={() => void run("login")}
-                    >
-                      {s.configured ? "重新登录聚水潭" : "登录聚水潭"}
-                    </Button>
                     <Button
                       type="primary"
-                      icon={<CloudSyncOutlined />}
+                      icon={<SyncOutlined spin={syncing} />}
                       aria-label="立即同步"
-                      loading={busy === "sync" || active}
-                      disabled={
-                        !!busy ||
-                        active ||
-                        s.sessionStatus !== "READY" ||
-                        !s.workerOnline ||
-                        dirty
-                      }
-                      onClick={() => void run("sync")}
+                      loading={syncing}
+                      onClick={() => void syncLocally()}
                     >
-                      立即同步
+                      {syncing ? "本机同步中…" : "立即同步（本机）"}
                     </Button>
-                    {s.configured && (
-                      <Popconfirm
-                        title="移除已保存的登录会话？"
-                        description="将停止定时同步，保留上一次完整库存供参考。"
-                        onConfirm={() => run("disconnect")}
+                    <Button disabled={syncing} onClick={() => void refresh()}>
+                      刷新记录
+                    </Button>
+                  </Space>
+                ) : (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    icon={<DesktopOutlined />}
+                    title={
+                      inDesktop
+                        ? "请升级至 XUTI 桌面端 v1.10.0+ 以启用本机聚水潭同步"
+                        : "请使用 XUTI 桌面端执行聚水潭本机同步"
+                    }
+                    description="本系统已全面升级为桌面端本机持久化会话模式（已移除云端同步）。"
+                    action={
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<DownloadOutlined />}
+                        href="/downloads/xuti-desktop.zip"
+                        download
                       >
-                        <Button danger disabled={!!busy}>
-                          移除会话
-                        </Button>
-                      </Popconfirm>
-                    )}
-                  </Space>
-                  {!s.encryptionReady && (
-                    <Alert
-                      type="warning"
-                      title="服务器会话加密未就绪，请管理员检查同步进程配置"
-                    />
-                  )}
-                  <Divider style={{ margin: "4px 0" }} />
-                  <Space wrap>
-                    <Switch
-                      aria-label="定时同步"
-                      checked={enabled}
-                      disabled={!s.configured || s.sessionStatus !== "READY"}
-                      onChange={(v) => {
-                        setEnabled(v);
-                        setDirty(true);
-                      }}
-                    />
-                    <span>定时同步</span>
-                    <Select
-                      aria-label="同步间隔"
-                      value={interval}
-                      options={[15, 30, 60].map((value) => ({
-                        value,
-                        label: `每${value}分钟`,
-                      }))}
-                      onChange={(v) => {
-                        setIntervalValue(v);
-                        setDirty(true);
-                      }}
-                    />
-                    <Button
-                      disabled={!dirty || !!busy || active}
-                      loading={busy === "settings"}
-                      onClick={() => void run("settings")}
-                    >
-                      保存设置
-                    </Button>
-                  </Space>
-                  <Typography.Text type="secondary">
-                    会话失效时会停止定时同步并提示重新登录。同步只读取杭州总仓，不修改聚水潭或网站内部库存台账。
-                  </Typography.Text>
-                </>
+                        下载桌面端
+                      </Button>
+                    }
+                  />
+                )
               ) : (
-                <Alert type="info" title="请由超级管理员登录或发起同步。" />
+                <Alert type="info" title="请由超级管理员在桌面端发起同步。" />
               )}
+
+              <Divider style={{ margin: "4px 0" }} />
+
               <Space wrap>
-                <Button onClick={() => void refresh()}>刷新状态</Button>
                 <Button
                   disabled={!s.activeRunId}
                   onClick={() => {
@@ -760,6 +324,7 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
                   同步说明
                 </Typography.Link>
               </Space>
+
               <Typography.Title level={5} style={{ margin: 0 }}>
                 同步记录
               </Typography.Title>
@@ -790,7 +355,7 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
                                 : "processing"
                           }
                         >
-                          {names[v]}
+                          {names[v] || v}
                         </Tag>
                         <Typography.Text type="secondary">
                           {r.stage}
@@ -836,15 +401,6 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
           )}
         </Space>
       </Drawer>
-      {loginId && (
-        <JushuitanLogin
-          id={loginId}
-          onClose={() => setLoginId(null)}
-          onSaved={() => {
-            void refresh();
-          }}
-        />
-      )}
       {matches && <JushuitanMatches onClose={() => setMatches(false)} />}
     </>
   );

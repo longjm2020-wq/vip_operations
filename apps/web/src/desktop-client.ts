@@ -35,6 +35,8 @@ declare global {
       localBrowser?: true;
       embeddedBrowser?: true;
       nativeUpdates?: true;
+      smoothUpdates?: true;
+      localSessionHub?: true;
       localMediaIndex?: true;
       localFolderPicker?: true;
       competitorCollector?: true;
@@ -65,6 +67,184 @@ export function canPickLocalFolder() {
 
 export function canCollectCompetitorLocally() {
   return isDesktopClient() && window.xutiDesktop?.competitorCollector === true;
+}
+
+export function canUseLocalSessionHub() {
+  return isDesktopClient() && window.xutiDesktop?.localSessionHub === true;
+}
+
+export type LocalSessionPlatform = "jushuitan" | "compass" | "competitor";
+
+export type LocalPlatformSessionState = {
+  platform: LocalSessionPlatform;
+  status: "UNCHECKED" | "READY" | "LOGIN_REQUIRED";
+  keepaliveEnabled: boolean;
+  lastVerifiedAt: string;
+  lastKeepaliveAt: string;
+  nextKeepaliveAt: string;
+  note: string;
+};
+
+export type LocalSessionsStatusResponse = {
+  profileMode: string;
+  sessions: Record<LocalSessionPlatform, LocalPlatformSessionState>;
+};
+
+export type LocalJstExportResponse = {
+  status: "OK" | "LOGIN_REQUIRED" | "NEEDS_USER";
+  note?: string;
+  files?: { fileName: string; base64: string }[];
+  session?: LocalPlatformSessionState;
+};
+
+export type LocalCompassDownloadResponse = {
+  status: "OK" | "LOGIN_REQUIRED" | "VERIFICATION_REQUIRED" | "NEEDS_USER";
+  note?: string;
+  reports?: {
+    dimension: "style" | "article" | "barcode";
+    fileName: string;
+    base64: string;
+  }[];
+  session?: LocalPlatformSessionState;
+};
+
+/** 查询桌面端三大平台（聚水潭 / 魔方罗盘 / 竞品）本机持久化会话及低频保活状态。 */
+export function getLocalSessionsStatus(): Promise<LocalSessionsStatusResponse> {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canUseLocalSessionHub() || !bridge) {
+    return Promise.reject(
+      new Error("请更新至最新版 XUTI 桌面端（v1.10.0+）以启用本机持久会话"),
+    );
+  }
+  return requestDesktopBridge<LocalSessionsStatusResponse>(
+    bridge,
+    { action: "local-session-status" },
+    {
+      timeout: 10000,
+      timeoutMessage: "读取本机会话状态超时",
+      failureMessage: "无法读取本机会话状态",
+      valid: (v) => typeof v === "object" && v !== null && "sessions" in v,
+    },
+  );
+}
+
+/** 打开桌面端指定平台的本机 WebView2 登录/检查窗口（持久化保存 Cookie/IndexedDB）。 */
+export function openLocalSessionWindow(
+  platform: LocalSessionPlatform,
+): Promise<LocalPlatformSessionState> {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canUseLocalSessionHub() || !bridge) {
+    return Promise.reject(
+      new Error("请在 XUTI 桌面端（v1.10.0+）中打开本机会话窗口"),
+    );
+  }
+  return requestDesktopBridge<LocalPlatformSessionState>(
+    bridge,
+    { action: "local-session-open", platform },
+    {
+      timeout: 35000,
+      timeoutMessage: "打开本机平台窗口超时",
+      failureMessage: "无法打开本机平台窗口",
+      valid: (v) => typeof v === "object" && v !== null,
+    },
+  );
+}
+
+/** 在桌面端本机 WebView2 持久目录中执行一次登录态核验与保活续期。 */
+export function checkLocalSession(
+  platform: LocalSessionPlatform,
+): Promise<LocalPlatformSessionState> {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canUseLocalSessionHub() || !bridge) {
+    return Promise.reject(
+      new Error("请在 XUTI 桌面端（v1.10.0+）中核验本机会话"),
+    );
+  }
+  return requestDesktopBridge<LocalPlatformSessionState>(
+    bridge,
+    { action: "local-session-check", platform },
+    {
+      timeout: 35000,
+      timeoutMessage: "本机会话核验超时",
+      failureMessage: "本机会话核验失败",
+      valid: (v) => typeof v === "object" && v !== null,
+    },
+  );
+}
+
+/** 开启或关闭指定平台的桌面端后台低频保活续期（28~42 分钟随机间隔）。 */
+export function toggleLocalSessionKeepalive(
+  platform: LocalSessionPlatform,
+  enabled: boolean,
+): Promise<LocalPlatformSessionState> {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canUseLocalSessionHub() || !bridge) {
+    return Promise.reject(
+      new Error("请在 XUTI 桌面端（v1.10.0+）中设置后台保活"),
+    );
+  }
+  return requestDesktopBridge<LocalPlatformSessionState>(
+    bridge,
+    { action: "local-session-keepalive-toggle", platform, enabled },
+    {
+      timeout: 10000,
+      timeoutMessage: "切换后台保活开关超时",
+      failureMessage: "切换后台保活开关失败",
+      valid: (v) => typeof v === "object" && v !== null,
+    },
+  );
+}
+
+/** 通过桌面端本机 WebView2 自动导出聚水潭库存原始表格并返回文件字节。 */
+export function runLocalJushuitanExport(payload: {
+  company: string;
+  warehouse: string;
+  styleGroups: string[][];
+}): Promise<LocalJstExportResponse> {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canUseLocalSessionHub() || !bridge) {
+    return Promise.reject(
+      new Error("请更新至 XUTI 桌面端 v1.10.0+ 后执行本机聚水潭同步"),
+    );
+  }
+  return requestDesktopBridge<LocalJstExportResponse>(
+    bridge,
+    { action: "local-jst-export", ...payload },
+    {
+      timeout: 240000,
+      timeoutMessage: "本机聚水潭导出超时，请检查本机聚水潭窗口状态",
+      failureMessage: "本机聚水潭导出失败",
+      valid: (v) => typeof v === "object" && v !== null && "status" in v,
+    },
+  );
+}
+
+/** 通过桌面端本机 WebView2 自动下载魔方罗盘近 30 天官方报表并返回文件字节。 */
+export function runLocalCompassDownload(
+  dimensions: ("style" | "article" | "barcode")[],
+): Promise<LocalCompassDownloadResponse> {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canUseLocalSessionHub() || !bridge) {
+    return Promise.reject(
+      new Error("请更新至 XUTI 桌面端 v1.10.0+ 后执行本机魔方罗盘更新"),
+    );
+  }
+  return requestDesktopBridge<LocalCompassDownloadResponse>(
+    bridge,
+    { action: "local-compass-download", dimensions },
+    {
+      timeout: 300000,
+      timeoutMessage: "本机魔方罗盘下载超时，请检查本机罗盘窗口状态",
+      failureMessage: "本机魔方罗盘下载失败",
+      valid: (v) => typeof v === "object" && v !== null && "status" in v,
+    },
+  );
 }
 
 const DESKTOP_COLLECTOR_UUID_RE =

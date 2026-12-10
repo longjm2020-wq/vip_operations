@@ -138,12 +138,13 @@ function checkContainer(bytes: Buffer) {
 }
 export function parseJushuitanExport(
   bytes: Buffer,
-  expectedCount: number,
+  expectedCount?: number,
 ): JushuitanExport {
   if (
-    !Number.isSafeInteger(expectedCount) ||
-    expectedCount < 1 ||
-    expectedCount > 100000
+    expectedCount !== undefined &&
+    (!Number.isSafeInteger(expectedCount) ||
+      expectedCount < 1 ||
+      expectedCount > 100000)
   )
     throw new JstExportError(
       "未能确认聚水潭完整库存条数，或超过10万条，未导入",
@@ -314,11 +315,13 @@ export function parseJushuitanExport(
     }
     records.push(record as JstStockRecord);
   }
-  if (records.length !== expectedCount)
+  if (records.length < 1 || records.length > 100000)
+    throw new JstExportError("导出表格没有有效库存行，或超过10万条，未导入");
+  if (expectedCount !== undefined && records.length !== expectedCount)
     throw new JstExportError(
       `聚水潭显示${expectedCount}条，表格实际${records.length}条；数量不一致，未发布库存`,
     );
-  return { records, expectedCount };
+  return { records, expectedCount: expectedCount ?? records.length };
 }
 
 export function jstTargetIndex(targets: JstTarget[]) {

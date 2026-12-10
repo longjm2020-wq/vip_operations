@@ -86,6 +86,25 @@ export async function start() {
       }
     },
   );
+  app.use(
+    "/api/v1/inventory/jushuitan/local-publish",
+    async (req: Request, res: Response, next: NextFunction) => {
+      if (req.method !== "POST") return next();
+      try {
+        const actor = await actorFor(req.cookies?.session);
+        if (
+          !actor.permissions.includes("inventory.adjust") ||
+          !actor.roleCodes?.includes("SUPER_ADMIN") ||
+          req.get("X-CSRF-Token") !== actor.csrfToken ||
+          req.get("Origin") !== process.env.APP_ORIGIN
+        )
+          return res.status(403).json({ error: { message: "仅超级管理员可上传聚水潭本地导出表" } });
+        return json({ limit: "40mb" })(req, res, next);
+      } catch {
+        return res.status(401).json({ error: { message: "请先登录" } });
+      }
+    },
+  );
   app.use(selectionImportBodyParser());
   app.useBodyParser("json", { limit: "8mb" });
   app.use(

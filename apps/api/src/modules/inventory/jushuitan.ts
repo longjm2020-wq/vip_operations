@@ -24,7 +24,11 @@ import {
 import { encryptSecret, encryptionReady } from "../analytics/secrets.js";
 import {
   JstExportError,
+  jstStyleQueryGroups,
+  mergeJstExports,
+  parseJushuitanExport,
   type JstMatchedExport,
+  type JstTarget,
 } from "../../integrations/jushuitan/export-file.js";
 
 export const jstLock = async (tx: Tx) => {
@@ -511,6 +515,191 @@ export async function publishJstExport(
           `DELETE FROM ${table} WHERE run_id NOT IN (SELECT id FROM jushuitan_inventory_runs WHERE status='COMPLETE' ORDER BY finished_at DESC LIMIT 5)`,
         );
       return {
+        matched: stats.matched,
+        total: stats.total,
+        exported: report.exportedCount,
+      };
+    },
+    { timeout: 60000 },
+  );
+}
+
+/** 获取聚水潭本机 WebView2 导出所需的公司、仓库及按款号拆分后的查询分组。 */
+export async function jushuitanLocalTargets(c: Context) {
+  requireManager(c);
+  const targets = (await rows(
+    db,
+    "SELECT s.sku_code,s.barcode,s.color_name,s.size_name,p.style_no FROM skus s JOIN products p ON p.id=s.product_id ORDER BY s.sku_code",
+  )) as JstTarget[];
+  const groups = jstStyleQueryGroups(targets);
+  const styleGroups = groups
+    ? groups.map((g) => g.codes)
+    : [targets.map((t) => t.sku_code).slice(0, 200)];
+  return {
+    company: jushuitanScope.company,
+    warehouse: jushuitanScope.warehouse,
+    targetCount: targets.length,
+    styleGroups,
+  };
+}
+
+const localPublishSchema = z.object({
+  triggerType: z.enum(["MANUAL", "SCHEDULED"]).default("MANUAL"),
+  files: z
+    .array(
+      z.object({
+        fileName: z.string().min(1).max(200),
+        base64: z.string().min(16).max(30 * 1024 * 1024),
+        expectedCount: z.number().int().min(1).max(100000).optional(),
+      }),
+    )
+    .min(1)
+    .max(12),
+});
+
+/** 接收桌面端本机 WebView2 从聚水潭导出的原始 Excel 表格，校验合并后原子发布库存快照。 */
+export async function publishLocalJushuitan(c: Context, input: unknown) {
+  requireManager(c);
+  const body = parse(localPublishSchema, input);
+  const decodedFiles = body.files.map((item) => ({
+    fileName: item.fileName,
+    expectedCount: item.expectedCount,
+    bytes: Buffer.from(item.base64, "base64"),
+  }));
+  if (decodedFiles.some((f) => f.bytes.length === 0 || f.bytes.length > 20 * 1024 * 1024)) {
+    fail("INVALID_FILE", "导出表格为空或超过 20MB 限制，未发布库存", 400);
+  }
+  const targets = (await rows(
+    db,
+    "SELECT s.sku_code,s.barcode,s.color_name,s.size_name,p.style_no FROM skus s JOIN products p ON p.id=s.product_id ORDER BY s.sku_code",
+  )) as JstTarget[];
+  if (!targets.length) {
+    fail("NO_TARGETS", "网站尚无商品编码，无法匹配聚水潭库存", 400);
+  }
+
+  let report: JstMatchedExport;
+  try {
+    const parsed = decodedFiles.map((f) =>
+      parseJushuitanExport(f.bytes, f.expectedCount),
+    );
+    report = mergeJstExports(parsed, targets, { allowUnmatched: true });
+  } catch (err) {
+    const msg =
+      err instanceof JstExportError
+        ? err.message
+        : "聚水潭导出表格解析失败，请确认导出的是杭州总仓商品库存表";
+    fail("JST_EXPORT_INVALID", msg, 400);
+  }
+  if (!report.records.length) {
+    fail("JST_NO_MATCH", "导出表格未匹配网站商品编码，本次结果未发布", 400);
+  }
+
+  return db.$transaction(
+    async (tx) => {
+      await jstLock(tx);
+      const s = (await jstSettings(tx, true))!;
+      const runId = randomUUID();
+      const safeName = `${decodedFiles.length}份本机原始库存表`;
+      const combinedSha = createHash("sha256")
+        .update(
+          decodedFiles
+            .map((f) => createHash("sha256").update(f.bytes).digest("hex"))
+            .join(":"),
+        )
+        .digest("hex");
+
+      await tx.$executeRawUnsafe(
+        `INSERT INTO jushuitan_inventory_runs(id,settings_version,warehouse_name,trigger_type,requested_by,source_kind,stage,status,started_at)
+        VALUES($1::uuid,$2,$3,$4,$5::bigint,'BROWSER_EXPORT','正在入库','RUNNING',now())`,
+        runId,
+        s.version,
+        jushuitanScope.warehouse,
+        body.triggerType,
+        c.actor.id,
+      );
+
+      await tx.$executeRawUnsafe(
+        `INSERT INTO jushuitan_inventory_snapshots(run_id,sku_code,physical_qty,reserved_qty,damaged_qty,in_transit_qty,transfer_transit_qty,incoming_qty,return_qty,virtual_qty,available_qty)
+        SELECT $1::uuid,r.sku_code,r.physical_qty,r.reserved_qty,NULL,r.in_transit_qty,r.transfer_transit_qty,r.incoming_qty,r.return_qty,NULL,NULL
+        FROM jsonb_to_recordset($2::jsonb) r(sku_code text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint)
+        JOIN skus s ON s.sku_code=r.sku_code`,
+        runId,
+        JSON.stringify(report.records),
+      );
+
+      const stats = (await one(
+        tx,
+        `SELECT $2::int AS total,(SELECT count(*)::int FROM jushuitan_inventory_snapshots WHERE run_id=$1::uuid) AS matched`,
+        runId,
+        targets.length,
+      ))!;
+      if (!stats.matched) {
+        fail("JST_NO_MATCH", "导出表格未匹配网站商品编码，本次结果未发布", 400);
+      }
+      const matchedCodes = new Set(report.records.map((r) => r.sku_code));
+      const missing = targets
+        .map((t) => t.sku_code)
+        .filter((code) => !matchedCodes.has(code))
+        .slice(0, 50);
+
+      await tx.$executeRawUnsafe(
+        `UPDATE jushuitan_inventory_runs SET status='COMPLETE',stage='本机同步完成',finished_at=now(),requested_count=$2,received_count=$3,processed_count=$2,
+        exported_count=$4,missing_codes=$5::jsonb,source_file_name=$6,source_sha256=$7 WHERE id=$1::uuid`,
+        runId,
+        stats.total,
+        stats.matched,
+        report.exportedCount,
+        JSON.stringify(missing),
+        safeName,
+        combinedSha,
+      );
+
+      for (const [batch, file] of decodedFiles.entries()) {
+        await tx.$executeRawUnsafe(
+          "INSERT INTO jushuitan_inventory_files(run_id,batch_no,file_name,sha256,original_bytes) VALUES($1::uuid,$2,$3,$4,decode($5,'base64'))",
+          runId,
+          batch + 1,
+          file.fileName.replace(/[\u0000-\u001f\\/]/g, "_").slice(0, 180),
+          createHash("sha256").update(file.bytes).digest("hex"),
+          file.bytes.toString("base64"),
+        );
+      }
+
+      await tx.$executeRawUnsafe(
+        `INSERT INTO jushuitan_inventory_sources(run_id,source_sku,target_code,mapped_code,color_size,quantities)
+        SELECT $1::uuid,r.sku_code,r.target_code,r.mapped_code,r.color_size,to_jsonb(r)-'sku_code'-'target_code'-'mapped_code'-'color_size'
+        FROM jsonb_to_recordset($2::jsonb) r(sku_code text,target_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint)`,
+        runId,
+        JSON.stringify(report.sources),
+      );
+
+      await tx.$executeRawUnsafe(
+        `UPDATE jushuitan_inventory_settings SET active_run_id=$1::uuid,session_status='READY',session_checked_at=now(),error_note='' WHERE id=1`,
+        runId,
+      );
+
+      for (const table of [
+        "jushuitan_inventory_snapshots",
+        "jushuitan_inventory_files",
+        "jushuitan_inventory_sources",
+      ]) {
+        await tx.$executeRawUnsafe(
+          `DELETE FROM ${table} WHERE run_id NOT IN (SELECT id FROM jushuitan_inventory_runs WHERE status='COMPLETE' ORDER BY finished_at DESC LIMIT 5)`,
+        );
+      }
+
+      await audit(
+        tx,
+        c,
+        "jushuitan.local-publish",
+        "jushuitan_inventory_runs",
+        runId,
+        null,
+        { matched: stats.matched, total: stats.total, exported: report.exportedCount },
+      );
+
+      return {
+        runId,
         matched: stats.matched,
         total: stats.total,
         exported: report.exportedCount,

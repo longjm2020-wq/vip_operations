@@ -125,6 +125,7 @@ const args = [
   path.join(root, "apps/desktop/CompetitorCollector.cs"),
   path.join(root, "apps/desktop/SplashOverlay.cs"),
   path.join(root, "apps/desktop/DesktopUpdater.cs"),
+  path.join(root, "apps/desktop/LocalSessionHub.cs"),
   path.join(root, "apps/desktop/DesktopShell.cs"),
   versionSource,
 ];

@@ -24,13 +24,11 @@ import {
   ReloadOutlined,
   LinkOutlined,
   UploadOutlined,
-  SettingOutlined,
   ShareAltOutlined,
 } from "@ant-design/icons";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, queryClient } from "./api";
 import { CompetitorLocalUpdate } from "./competitor-local";
-import { CompetitorBrandPicker } from "./competitor-brand-picker";
 import { Header, useCan, when } from "./shared";
 import { PermissionAccessNotice } from "./permission-access-notice";
 import {
@@ -49,17 +47,14 @@ import {
 import { competitorMaterialDisplay } from "./competitor-material-display";
 import { captureBookmarkUrl } from "./competitor-capture";
 import { readCompetitorFile } from "./competitor-import";
-import { CompetitorCloudLogin } from "./competitor-cloud-login";
+import { LocalSessionBadge } from "./local-session-badge";
 import { CompetitorExport } from "./competitor-export";
 import { CompetitorSharePanel } from "./competitor-share";
 import {
   competitorShareScopeLabel,
   type CompetitorShareFilters,
 } from "../../../packages/contracts/src/competitor-sharing";
-import {
-  CompetitorCrawlPanel,
-  type CompetitorCrawlStatus,
-} from "./competitor-crawl";
+import type { CompetitorCrawlStatus } from "./competitor-crawl";
 import "./competitor-analysis.css";
 
 type Result = ReturnType<typeof analyzeCompetitor>;
@@ -490,18 +485,8 @@ function CompetitorAnalysisContent({
     [search, setSearch] = useState(""),
     [active, setActive] = useState<string>(),
     [capture, setCapture] = useState(false),
-    [crawlSettings, setCrawlSettings] = useState(false),
     [localUpdate, setLocalUpdate] = useState(false),
-    [cloudUpdate, setCloudUpdate] = useState(false),
     [captureBrandIds, setCaptureBrandIds] = useState<string[] | null>(null),
-    [updateMode, setUpdateMode] = useState(() =>
-      localStorage.getItem("competitor-update-mode") === "CLOUD"
-        ? "CLOUD"
-        : "LOCAL",
-    ),
-    [queuing, setQueuing] = useState(false),
-    [loginRequest, setLoginRequest] = useState(0),
-    [pendingUpdate, setPendingUpdate] = useState<string[] | null>(null),
     [importOpen, setImportOpen] = useState(false),
     [addOpen, setAddOpen] = useState(false),
     [adding, setAdding] = useState(false),
@@ -634,8 +619,7 @@ function CompetitorAnalysisContent({
     setCaptureBrandIds((ids) =>
       brandId ? [brandId] : (ids ?? (current ? [current.brand.id] : [])),
     );
-    if (updateMode === "LOCAL") setLocalUpdate(true);
-    else setCloudUpdate(true);
+    setLocalUpdate(true);
   }
   useLayoutEffect(() => {
     const anchor = sortAnchor.current;
@@ -676,32 +660,6 @@ function CompetitorAnalysisContent({
   }, []);
   const refresh = () =>
     void queryClient.invalidateQueries({ queryKey: ["competitor-dashboard"] });
-  async function crawl(ids: string[], recover = true) {
-    setQueuing(true);
-    try {
-      if (!ids.length) return;
-      const requested = await api("/analytics/competitors/crawl", "POST", {
-        brandIds: ids,
-      });
-      refresh();
-      if (
-        requested.data.jobs.some((job: { status: string }) =>
-          ["QUEUED", "RUNNING"].includes(job.status),
-        )
-      )
-        message.success(`已为选中的 ${ids.length} 个品牌提交后台采集`);
-      else message.info("5分钟内已有采集记录，可查看采集状态后再更新");
-    } catch (e) {
-      const problem = e as Error & { details?: { recovery?: string } };
-      if (recover && problem.details?.recovery === "CLOUD_LOGIN") {
-        setPendingUpdate(ids);
-        setLoginRequest((value) => value + 1);
-        message.info("请先完成云端访问核验，成功后继续更新本次选中的品牌");
-      } else message.error(problem.message);
-    } finally {
-      setQueuing(false);
-    }
-  }
   const setFilter = (key: string, value?: string) =>
     setFilters((old) => {
       const next = { ...old };
@@ -811,23 +769,7 @@ function CompetitorAnalysisContent({
             : "唯品会 · 我的品牌与竞品对比"
         }
         subtitleExtra={
-          !publicView && (
-            <CompetitorCloudLogin
-              manage={manage}
-              openRequest={loginRequest}
-              resumeUpdate={!!pendingUpdate}
-              onCancelUpdate={() => setPendingUpdate(null)}
-              onDisconnected={refresh}
-              onConnected={() => {
-                refresh();
-                if (pendingUpdate) {
-                  const ids = pendingUpdate;
-                  setPendingUpdate(null);
-                  void crawl(ids, false);
-                }
-              }}
-            />
-          )
+          !publicView && <LocalSessionBadge platform="competitor" compact />
         }
         extra={
           <>
@@ -849,31 +791,10 @@ function CompetitorAnalysisContent({
                 <Button
                   type="primary"
                   icon={<ReloadOutlined aria-hidden="true" />}
-                  loading={queuing}
                   disabled={!brands.length}
                   onClick={() => openUpdate()}
                 >
                   更新竞品数据
-                </Button>
-                <Select
-                  aria-label="竞品更新方式"
-                  value={updateMode}
-                  style={{ width: 128 }}
-                  options={[
-                    { value: "LOCAL", label: "本机浏览器" },
-                    { value: "CLOUD", label: "云端浏览器" },
-                  ]}
-                  onChange={(value) => {
-                    setUpdateMode(value);
-                    localStorage.setItem("competitor-update-mode", value);
-                  }}
-                />
-                <Button
-                  icon={<SettingOutlined aria-hidden="true" />}
-                  disabled={!data}
-                  onClick={() => setCrawlSettings(true)}
-                >
-                  采集设置
                 </Button>
                 <Button
                   icon={<UploadOutlined aria-hidden="true" />}
@@ -895,18 +816,6 @@ function CompetitorAnalysisContent({
           </>
         }
       />
-      {!publicView && (
-        <CompetitorCrawlPanel
-          data={data?.crawl}
-          brands={brands}
-          manage={manage}
-          open={crawlSettings}
-          onClose={() => setCrawlSettings(false)}
-          onRefresh={refresh}
-          onCapture={() => setCapture(true)}
-          localLoginSource={own?.searchUrl || brands[0]?.searchUrl}
-        />
-      )}
       {manage && (
         <CompetitorLocalUpdate
           open={localUpdate}
@@ -916,31 +825,6 @@ function CompetitorAnalysisContent({
           onClose={() => setLocalUpdate(false)}
           onSaved={refresh}
         />
-      )}
-      {manage && (
-        <Modal
-          title="云端更新竞品数据"
-          open={cloudUpdate}
-          width={620}
-          onCancel={() => setCloudUpdate(false)}
-          okText={`开始采集（${captureIds.length} 个品牌）`}
-          okButtonProps={{ disabled: !captureIds.length }}
-          onOk={() => {
-            if (!captureIds.length) return;
-            setCloudUpdate(false);
-            void crawl([...captureIds]);
-          }}
-        >
-          <p>仅将勾选的品牌加入本次云端采集队列，可单选或多选。</p>
-          <CompetitorBrandPicker
-            brands={brands}
-            value={captureIds}
-            onChange={setCaptureBrandIds}
-          />
-          <p className="competitor-muted">
-            需要云端登录或验证时，完成核验后继续本次所选品牌。
-          </p>
-        </Modal>
       )}
       {!publicView && (
         <Card size="small" className="competitor-filters">
@@ -1288,7 +1172,6 @@ function CompetitorAnalysisContent({
                   {manage && (
                     <Button
                       type="primary"
-                      loading={queuing}
                       onClick={() => openUpdate(current?.brand.id)}
                       style={{ marginLeft: 12 }}
                     >
