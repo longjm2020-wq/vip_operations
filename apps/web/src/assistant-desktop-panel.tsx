@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Alert, App, Button, Space, Tag, Typography } from "antd";
 import {
   DownloadOutlined,
@@ -64,6 +65,23 @@ export function AssistantDesktopPanel({
   );
   const [busy, setBusy] = useState("");
   const native = isDesktopClient();
+  const installedVersion = native ? window.xutiDesktop?.version : undefined;
+  const { data: latestVersion } = useQuery({
+    queryKey: ["desktop-release-latest"],
+    queryFn: async ({ signal }) => {
+      const res = await fetch("/downloads/xuti-desktop-release.json", {
+        cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
+        signal,
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as { version?: unknown };
+      return typeof body?.version === "string" ? body.version : null;
+    },
+    staleTime: 10 * 60 * 1000,
+    retry: false,
+  });
   const localId = client?.connected ? client.deviceId : undefined;
   const local = data?.devices.find((d) => d.id === localId);
   const selected = data?.devices.find((d) => d.id === selectedId);
@@ -178,7 +196,9 @@ export function AssistantDesktopPanel({
               download
               icon={<DownloadOutlined />}
             >
-              下载 Windows 桌面端
+              {latestVersion
+                ? `下载 Windows 桌面端 (v${latestVersion})`
+                : "下载 Windows 桌面端"}
             </Button>
             <Button
               href="/downloads/xuti-finder-macos.zip"
@@ -193,12 +213,24 @@ export function AssistantDesktopPanel({
       {setupNote && <Alert type="info" showIcon title={setupNote} />}
       <details>
         <summary>其他连接方式与客户端更新</summary>
+        {(installedVersion || latestVersion) && (
+          <Typography.Text
+            type="secondary"
+            style={{ display: "block", fontSize: 12, marginBottom: 8 }}
+          >
+            {installedVersion
+              ? `当前客户端 v${installedVersion}${latestVersion ? ` · 线上最新 v${latestVersion}` : ""}${latestVersion && installedVersion === latestVersion ? "（已对齐最新，后续支持应用内平滑升级）" : ""}`
+              : `线上最新 Windows 桌面端 v${latestVersion}（安装后支持应用内平滑升级）`}
+          </Typography.Text>
+        )}
         <Button
           href="/downloads/xuti-desktop.zip"
           download
           icon={<DownloadOutlined />}
         >
-          下载新版桌面端
+          {latestVersion
+            ? `下载新版桌面端 (v${latestVersion})`
+            : "下载新版桌面端"}
         </Button>
         {(native || !!data?.devices.length) && (
           <Button

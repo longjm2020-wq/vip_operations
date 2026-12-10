@@ -1,7 +1,7 @@
 {
   "version": "1.9.2",
   "platform": "win-x64",
-  "sha256": "4add2b265324fdd8943a6aedbb5a73997071c527f3f4c468309e5db44950a6b2",
+  "sha256": "f465021059d957a58b26a382c0af02a6a8f42118fe64cfeb6ca71e411d916218",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "98f516b683a84828af7ca9c513e81a3d88d6526525901c5f77a7e01c3b77e8f7",
     "apps/desktop/DesktopExplorer.cs": "36c1b7afd22364f0d810315ce8d6486991dc9759b808ef1bae6b2840dad8f156",
@@ -21,9 +21,9 @@
     "apps/desktop/DesktopShell.cs": "756f5e82cab6f4815479ee860b85643ea384792ceb6f707462d840105680f05e",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
-    "apps/desktop/README.txt": "e3bf718b5cb0c95c81e0cf1455399300de3e38bccbecf484f349d01aa703f080",
+    "apps/desktop/README.txt": "e745d872521220bcee6c4c76e09b8dc2566e373586ba5ab11f7d3e14acbdb2d8",
     "apps/desktop/version.json": "293eee951276605da2a21f468b3b519b9e8a684c632fda82d6abb8811951c43e",
-    "scripts/build-desktop.mjs": "66f435f4c92fbabddc7895f1f31efb6d938522cf5899e1c59cf2e60742a0d6af",
+    "scripts/build-desktop.mjs": "2e4fd74c0ccdcedc6211b26222698687021cfbd314c34ed0081c34c09e26aa4e",
     "scripts/desktop-artifact.mjs": "13c4f5b5362e0a2b12c42a54c7061aee458c803479e95d36a33ee0d248958486"
   }
 }

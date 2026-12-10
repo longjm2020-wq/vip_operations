@@ -171,10 +171,15 @@ add(
     await fs.readFile(path.join(root, "apps/desktop/启动小序.cmd"), "utf8")
   ).replace(/\r?\n/g, "\r\n"),
 );
-add(
-  "使用说明.txt",
-  await fs.readFile(path.join(root, "apps/desktop/README.txt")),
+const readmeText = await fs.readFile(
+  path.join(root, "apps/desktop/README.txt"),
+  "utf8",
 );
+if (!readmeText.startsWith(`小序桌面端 ${config.version} `))
+  throw new Error(
+    `apps/desktop/README.txt header version must match apps/desktop/version.json (${config.version})`,
+  );
+add("使用说明.txt", readmeText);
 add("source/ReleaseVersion.cs", await fs.readFile(versionSource));
 for (const file of sourceFiles.filter(
   (n) => n.startsWith("apps/desktop/") && !n.endsWith(".cmd"),
