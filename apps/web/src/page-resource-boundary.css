@@ -23,22 +23,22 @@
 }
 .page-resource-state button {
   padding: 7px 16px;
-  border: 1px solid var(--app-border-strong);
+  border: 1px solid #71809d80;
   border-radius: 7px;
-  background: var(--app-surface);
-  color: var(--app-text);
+  background: transparent;
+  color: inherit;
   cursor: pointer;
   font: inherit;
 }
 .page-resource-state button:hover {
-  border-color: var(--app-accent);
-  color: var(--app-accent);
+  border-color: #73aaff;
+  color: #73aaff;
 }
 .page-resource-spinner {
   width: 22px;
   height: 22px;
-  border: 2px solid var(--app-border-strong);
-  border-top-color: var(--app-accent);
+  border: 2px solid #71809d40;
+  border-top-color: #73aaff;
   border-radius: 50%;
   animation: page-resource-spin 0.8s linear infinite;
 }

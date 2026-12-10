@@ -376,7 +376,7 @@
   padding: 0 8px;
   border-radius: 5px;
   border: 1px solid transparent;
-  background: var(--app-surface-subtle);
+  background: rgba(255, 255, 255, 0.04);
   color: var(--app-subtle);
   font: inherit;
   font-size: 11px;
@@ -388,7 +388,7 @@
 }
 .knowledge-tag-pill:hover {
   color: var(--app-text);
-  background: var(--app-surface-soft);
+  background: rgba(255, 255, 255, 0.08);
 }
 .knowledge-tag-pill.is-active {
   color: var(--app-text);
@@ -453,7 +453,7 @@ button.knowledge-category-badge:hover {
   padding: 0 8px;
   border-radius: 5px;
   border: 1px solid var(--app-border);
-  background: var(--app-surface-subtle);
+  background: rgba(255, 255, 255, 0.04);
   color: var(--app-secondary);
   font: inherit;
   font-size: 11px;
@@ -464,9 +464,9 @@ button.knowledge-category-badge:hover {
     background-color 140ms ease;
 }
 .knowledge-tag-chip:hover {
-  border-color: var(--app-border-strong);
+  border-color: var(--app-border-strong, rgba(255, 255, 255, 0.16));
   color: var(--app-text);
-  background: var(--app-surface-soft);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .knowledge-editor-taxonomy {
@@ -519,7 +519,7 @@ button.knowledge-category-badge:hover {
   padding: 0 8px;
   border-radius: 6px;
   border: 1px solid var(--app-border);
-  background: var(--app-surface-subtle);
+  background: rgba(255, 255, 255, 0.05);
   color: var(--app-secondary);
   font: inherit;
   font-size: 12px;
@@ -534,7 +534,7 @@ button.knowledge-category-badge:hover {
 .knowledge-note-share-btn:hover {
   border-color: var(--app-accent);
   color: var(--app-accent);
-  background: var(--app-surface-active);
+  background: rgba(99, 102, 241, 0.14);
 }
 .knowledge-note-card.is-shared-locked {
   display: flex;
@@ -565,74 +565,4 @@ button.knowledge-category-badge:hover {
   color: #fbbf24;
   background: rgba(245, 158, 11, 0.14);
   border: 1px solid rgba(245, 158, 11, 0.32);
-}
-
-/* ==================== 亮色主题专属适配 ==================== */
-:root[data-theme="light"] [data-tone="amber"] {
-  --k-tone-color: var(--app-warning);
-}
-:root[data-theme="light"] [data-tone="indigo"] {
-  --k-tone-color: var(--app-accent);
-}
-:root[data-theme="light"] [data-tone="cyan"] {
-  --k-tone-color: var(--app-chart-2);
-}
-:root[data-theme="light"] [data-tone="violet"] {
-  --k-tone-color: var(--app-violet);
-}
-:root[data-theme="light"] [data-tone="emerald"] {
-  --k-tone-color: var(--app-success);
-}
-:root[data-theme="light"] [data-tone="slate"] {
-  --k-tone-color: var(--app-secondary);
-}
-:root[data-theme="light"] .workspace-stage .knowledge-note-tile {
-  background: var(--app-surface);
-  border-color: var(--app-border);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-}
-:root[data-theme="light"] .workspace-stage .knowledge-note-tile:hover {
-  background: var(--app-hover);
-  border-color: var(--app-border-strong);
-}
-:root[data-theme="light"] .workspace-stage .knowledge-reader,
-:root[data-theme="light"] .knowledge-inline-editor {
-  background: var(--app-surface);
-  border-color: var(--app-border);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
-}
-:root[data-theme="light"] .knowledge-category-pill {
-  background: var(--app-surface);
-  border-color: var(--app-border);
-}
-:root[data-theme="light"] .knowledge-category-pill:hover {
-  background: var(--app-hover);
-  border-color: var(--app-border-strong);
-}
-:root[data-theme="light"] .knowledge-category-pill.is-active {
-  border-color: color-mix(in srgb, var(--k-tone-color, var(--app-accent)) 42%, transparent);
-  background: color-mix(in srgb, var(--k-tone-color, var(--app-accent)) 11%, var(--app-surface));
-  color: var(--app-text-strong);
-}
-:root[data-theme="light"] .knowledge-tag-pill.is-active {
-  color: var(--app-accent);
-  border-color: var(--app-accent-border);
-  background: var(--app-accent-soft);
-}
-:root[data-theme="light"] .knowledge-category-badge {
-  border-color: color-mix(in srgb, var(--k-tone-color, var(--app-secondary)) 28%, transparent);
-  background: color-mix(in srgb, var(--k-tone-color, var(--app-secondary)) 10%, var(--app-surface));
-  color: var(--app-text);
-}
-:root[data-theme="light"] .knowledge-note-card.is-shared-locked {
-  background: var(--app-muted);
-  border-color: var(--app-border-strong);
-}
-:root[data-theme="light"] .knowledge-note-card.is-shared-locked > .anticon:first-child {
-  color: var(--app-warning);
-}
-:root[data-theme="light"] .knowledge-shared-badge {
-  color: var(--app-warning);
-  background: var(--app-warning-bg);
-  border-color: color-mix(in srgb, var(--app-warning) 35%, transparent);
 }

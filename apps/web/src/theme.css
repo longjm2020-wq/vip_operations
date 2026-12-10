@@ -82,16 +82,6 @@
   --app-brand-muted: #becde6;
   --app-brand-accent: #8fa9ff;
   --app-brand-border: #6079c5;
-  /* 通用双主题玻璃、浮层与交互表面 Token */
-  --app-glass-bg: rgba(17, 20, 30, 0.78);
-  --app-glass-strong: rgba(20, 23, 34, 0.92);
-  --app-glass-border: rgba(255, 255, 255, 0.1);
-  --app-surface-subtle: rgba(255, 255, 255, 0.035);
-  --app-surface-soft: rgba(255, 255, 255, 0.06);
-  --app-surface-active: rgba(143, 169, 255, 0.14);
-  --app-text-strong: #f8fafc;
-  --app-text-muted: rgba(226, 232, 240, 0.68);
-  --app-scrim: rgba(4, 6, 12, 0.72);
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -150,16 +140,6 @@
   --app-violet-bg: #f1eaff;
   --app-rose: #b32170;
   --app-rose-bg: #ffe8f4;
-  /* 通用双主题玻璃、浮层与交互表面 Token（亮色主题） */
-  --app-glass-bg: rgba(255, 255, 255, 0.86);
-  --app-glass-strong: rgba(255, 255, 255, 0.96);
-  --app-glass-border: rgba(15, 23, 42, 0.1);
-  --app-surface-subtle: rgba(15, 23, 42, 0.03);
-  --app-surface-soft: rgba(15, 23, 42, 0.055);
-  --app-surface-active: rgba(67, 94, 229, 0.1);
-  --app-text-strong: #0f172a;
-  --app-text-muted: #52607c;
-  --app-scrim: rgba(15, 23, 42, 0.36);
 }
 html,
 body {

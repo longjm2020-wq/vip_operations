@@ -782,33 +782,3 @@
     max-width: 140px;
   }
 }
-
-/* 亮色主题适配：通透悬浮面板、柔和立体阴影与清晰靛蓝星雾转场 */
-:root[data-theme="light"] .workspace-dock-item {
-  box-shadow:
-    0 4px 16px rgba(15, 23, 42, 0.08),
-    0 0 18px color-mix(in srgb, var(--app-accent) 10%, transparent);
-}
-:root[data-theme="light"] .personal-workspace-panel {
-  border-color: var(--app-border-strong);
-  background:
-    linear-gradient(145deg, rgba(67, 94, 229, 0.05), transparent 48%),
-    var(--app-glass-strong);
-  box-shadow:
-    0 14px 36px rgba(15, 23, 42, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
-}
-:root[data-theme="light"] .personal-workspace-panel::before {
-  background:
-    radial-gradient(ellipse at 16% 75%, rgba(67, 94, 229, 0.14), transparent 48%),
-    radial-gradient(ellipse at 86% 24%, rgba(96, 126, 238, 0.14), transparent 48%);
-}
-:root[data-theme="light"] .personal-workspace-panel::after {
-  background:
-    radial-gradient(circle at 10% 70%, rgba(67, 94, 229, 0.45) 0 1px, transparent 2.5px),
-    radial-gradient(circle at 24% 30%, rgba(67, 94, 229, 0.38) 0 1px, transparent 2px),
-    radial-gradient(circle at 40% 86%, rgba(86, 118, 235, 0.4) 0 1px, transparent 2px),
-    radial-gradient(circle at 62% 18%, rgba(67, 94, 229, 0.45) 0 1px, transparent 2.5px),
-    radial-gradient(circle at 82% 60%, rgba(67, 94, 229, 0.36) 0 1px, transparent 2px),
-    radial-gradient(circle at 92% 34%, rgba(86, 118, 235, 0.4) 0 1px, transparent 2px);
-}

@@ -80,7 +80,6 @@
   padding: 14px;
   overflow: auto;
   background: var(--app-bg);
-  color: var(--app-text);
   font:
     12px/1.65 ui-monospace,
     Consolas,
@@ -109,17 +108,4 @@
   padding: 16px;
   border-top: 1px solid var(--app-shell-border);
   color: var(--app-secondary);
-}
-
-/* 亮色主题专属边框与层次优化 */
-:root[data-theme="light"] .assistant-artifact-preview {
-  border-color: var(--app-border);
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
-}
-:root[data-theme="light"] .assistant-artifact-modes,
-:root[data-theme="light"] .assistant-artifact-frame,
-:root[data-theme="light"] .assistant-artifact-code,
-:root[data-theme="light"] .assistant-artifact-footer,
-:root[data-theme="light"] .assistant-artifact-status {
-  border-top-color: var(--app-border);
 }

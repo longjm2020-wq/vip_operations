@@ -201,7 +201,7 @@
 .employee-board-lane-head span {
   padding: 1px 8px;
   border-radius: 999px;
-  background: var(--app-surface-soft);
+  background: rgba(255, 255, 255, 0.06);
   color: var(--app-secondary);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -359,36 +359,4 @@
   .employee-board-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-}
-
-/* 亮色主题专属适配 */
-:root[data-theme="light"] .employee-board-kpi {
-  background: var(--app-surface);
-  border-color: var(--app-border);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-}
-:root[data-theme="light"] .employee-board-kpi.tone-amber strong {
-  color: var(--app-warning);
-}
-:root[data-theme="light"] .employee-board-kpi.tone-green strong {
-  color: var(--app-success);
-}
-:root[data-theme="light"] .employee-board-kpi.tone-red strong {
-  color: var(--app-danger);
-}
-:root[data-theme="light"] .employee-board-staff-chip {
-  background: var(--app-surface);
-  border-color: var(--app-border);
-}
-:root[data-theme="light"] .employee-board-lane {
-  background: var(--app-muted);
-  border-color: var(--app-border);
-}
-:root[data-theme="light"] .employee-board-card {
-  background: var(--app-surface);
-  border-color: var(--app-border);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-}
-:root[data-theme="light"] .employee-board-card:hover {
-  border-color: var(--app-border-strong);
 }

@@ -745,7 +745,7 @@
   width: 100%;
   aspect-ratio: 9 / 12;
   border-radius: 6px;
-  background: var(--app-surface-subtle);
+  background: rgba(255, 255, 255, 0.03);
   border: 1px dashed var(--app-border);
   overflow: hidden;
   display: grid;
@@ -1032,7 +1032,7 @@
   aspect-ratio: 3 / 4;
   border-radius: 6px;
   overflow: hidden;
-  background: var(--app-surface-subtle);
+  background: rgba(255, 255, 255, 0.03);
   display: grid;
   place-items: center;
   font-size: 18px;
@@ -1069,7 +1069,7 @@
   padding: 0 8px;
   border-radius: 6px;
   border: 1px solid var(--app-border);
-  background: var(--app-surface-subtle);
+  background: rgba(255, 255, 255, 0.03);
   color: var(--app-secondary);
   font: inherit;
   font-size: 11px;
@@ -1084,7 +1084,7 @@
 .wf-grant-pill:hover:not(:disabled) {
   border-color: var(--app-accent-border);
   color: var(--app-text);
-  background: var(--app-surface-soft);
+  background: rgba(255, 255, 255, 0.06);
 }
 
 .wf-grant-pill.is-granted {
@@ -1164,8 +1164,8 @@
 }
 
 .wf-voice-thumb {
-  color: var(--app-accent);
-  background: var(--app-surface-active);
+  color: #8fa8da;
+  background: rgba(143, 168, 218, 0.08);
 }
 
 .wf-voice-play-btn {
@@ -1184,9 +1184,9 @@
 }
 
 .wf-voice-play-btn.is-playable:hover {
-  border-color: var(--app-accent-border);
-  background: var(--app-accent-soft);
-  color: var(--app-accent-hover);
+  border-color: rgba(143, 168, 218, 0.56);
+  background: rgba(143, 168, 218, 0.18);
+  color: #dce8ff;
 }
 
 .wf-voice-play-btn.is-playable:active {
@@ -1195,9 +1195,9 @@
 
 .wf-voice-play-btn.is-playing,
 .wf-voice-play-btn.is-loading {
-  border-color: var(--app-accent);
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
+  border-color: rgba(130, 152, 255, 0.68);
+  background: rgba(130, 152, 255, 0.22);
+  color: #eef4ff;
 }
 
 .wf-voice-play-btn:disabled {
@@ -1283,7 +1283,7 @@
   aspect-ratio: 1 / 1;
   border-radius: 6px;
   overflow: hidden;
-  background: var(--app-surface-subtle);
+  background: rgba(255, 255, 255, 0.03);
   display: grid;
   place-items: center;
   font-size: 20px;
@@ -1329,7 +1329,7 @@
   padding: 14px 16px;
   border-radius: 10px;
   border: 1px solid var(--app-border);
-  background: var(--app-glass-bg);
+  background: rgba(16, 18, 24, 0.78);
   transition:
     border-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
     background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
@@ -1337,15 +1337,15 @@
 
 .workspace-asset-grid .wf-char-card:hover,
 .workspace-asset-grid .wf-vault-card:hover {
-  border-color: var(--app-border-strong);
-  background: var(--app-hover);
+  border-color: var(--app-border-strong, rgba(255, 255, 255, 0.16));
+  background: rgba(22, 25, 34, 0.88);
 }
 
 .workspace-asset-empty {
   padding: 40px 20px;
   border-radius: 10px;
   border: 1px dashed var(--app-border);
-  background: var(--app-surface-subtle);
+  background: rgba(16, 18, 24, 0.56);
   text-align: center;
 }
 
@@ -1948,7 +1948,7 @@
   gap: 10px;
   color: var(--app-secondary);
   font-size: 13px;
-  background: var(--app-surface-subtle);
+  background: rgba(255, 255, 255, 0.015);
 }
 
 /* CozyClay 面板复用样式 */

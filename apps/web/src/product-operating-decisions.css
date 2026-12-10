@@ -5,8 +5,8 @@
   min-height: 0;
   overflow: hidden;
   padding: 12px 12px 0;
-  background: var(--app-surface);
-  color: var(--app-text);
+  background: #fff;
+  color: #28334a;
 }
 .product-decision-tools {
   display: flex;
@@ -107,11 +107,11 @@
 }
 .product-decisions .ant-table-thead > tr > th {
   height: 36px;
-  background: var(--app-table-header);
-  color: var(--app-table-header-text);
+  background: #f2f3f9;
+  color: #52617c;
 }
 .product-decisions .ant-table-cell {
-  border-color: var(--app-shell-border) !important;
+  border-color: #edeff5 !important;
 }
 .product-decisions .ant-tag {
   margin-inline-end: 4px;
@@ -152,7 +152,7 @@
 .product-decision-muted {
   display: block;
   font-size: 12px;
-  color: var(--app-subtle);
+  color: #7a8495;
   line-height: 1.7;
 }
 body:has(.product-decision-drawer) .workspace-companion-host {

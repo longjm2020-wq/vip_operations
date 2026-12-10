@@ -236,7 +236,8 @@ body:has(.assistant-team-screen.ant-drawer-open) .workspace-companion-host {
   align-items: center;
   gap: 4px;
   font-size: 12px;
-  color: var(--app-secondary);
+  color: var(--app-text);
+  opacity: 0.6;
   margin: 0 0 4px;
 }
 .team-skill-hint::before {
@@ -244,8 +245,8 @@ body:has(.assistant-team-screen.ant-drawer-open) .workspace-companion-host {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--app-success);
-  opacity: 0.85;
+  background: var(--ant-color-success, #52c41a);
+  opacity: 0.75;
 }
 .team-skill-editor {
   display: grid;
@@ -266,9 +267,8 @@ body:has(.assistant-team-screen.ant-drawer-open) .workspace-companion-host {
   max-height: 360px;
   overflow: auto;
   padding: 8px 12px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-border, #d9d9d9);
   border-radius: 6px;
-  background: var(--app-surface-subtle);
 }
 .skill-markdown {
   font-size: 13px;
@@ -300,14 +300,14 @@ body:has(.assistant-team-screen.ant-drawer-open) .workspace-companion-host {
 .skill-markdown blockquote {
   margin: 0 0 6px;
   padding-left: 10px;
-  border-left: 3px solid var(--app-border-strong);
-  color: var(--app-secondary);
+  border-left: 3px solid var(--app-border, #d9d9d9);
+  opacity: 0.85;
 }
 .skill-markdown code,
 .skill-markdown pre {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
-  background: var(--app-surface-soft);
+  background: rgba(127, 127, 127, 0.12);
   border-radius: 4px;
 }
 .skill-markdown code {
@@ -316,21 +316,9 @@ body:has(.assistant-team-screen.ant-drawer-open) .workspace-companion-host {
 .skill-markdown pre {
   padding: 8px;
   margin: 0 0 6px;
-  border: 1px solid var(--app-border);
   white-space: pre-wrap;
 }
 .skill-markdown-empty {
-  color: var(--app-secondary);
-}
-
-/* 亮色主题专属层次优化 */
-:root[data-theme="light"] .team-member,
-:root[data-theme="light"] .team-artifact,
-:root[data-theme="light"] .team-step,
-:root[data-theme="light"] .team-summary {
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-}
-:root[data-theme="light"] .team-run-option:hover {
-  background: var(--app-hover);
-  border-color: var(--app-border-strong);
+  color: var(--app-text);
+  opacity: 0.6;
 }

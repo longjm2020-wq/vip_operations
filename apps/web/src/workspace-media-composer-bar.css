@@ -37,8 +37,8 @@
   align-items: center;
   justify-content: center;
   border-radius: 4px;
-  background: var(--app-accent-soft);
-  color: var(--app-accent);
+  background: rgba(143, 168, 218, 0.16);
+  color: #a9c2f5;
   font-size: 11px;
   flex: none;
 }
@@ -66,13 +66,13 @@
 
 .composer-asset-chip > button:hover {
   color: var(--app-text);
-  background: var(--app-surface-soft);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 /* 模型参数胶囊条 */
 .composer-media-spec-bar {
   padding: 6px 10px 4px;
-  border-bottom: 1px solid var(--app-border);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .composer-media-spec-row {
@@ -83,7 +83,7 @@
 }
 
 .composer-media-kind-seg.ant-segmented {
-  background: var(--app-surface-subtle);
+  background: rgba(255, 255, 255, 0.04);
   font-size: 11px;
 }
 
@@ -156,7 +156,7 @@
 
 .composer-creative-btn.ant-btn:hover {
   color: var(--app-text);
-  background: var(--app-surface-soft);
+  background: rgba(255, 255, 255, 0.06);
 }
 
 .composer-creative-btn.is-active.ant-btn {
@@ -226,7 +226,7 @@
   flex: none;
   border-radius: 6px;
   border: 1px solid var(--app-border);
-  background: var(--app-surface-subtle);
+  background: rgba(255, 255, 255, 0.04);
   overflow: hidden;
   display: grid;
   place-items: center;
@@ -284,7 +284,7 @@
   height: 18px;
   border-radius: 50%;
   background: var(--app-accent);
-  color: var(--app-on-accent, #fff);
+  color: #fff;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -307,46 +307,4 @@
 .composer-picker-summary {
   font-size: 12px;
   color: var(--app-secondary);
-}
-
-/* 亮色主题适配：清透胶囊、浅色资产芯片与优雅弹窗卡片 */
-:root[data-theme="light"] .composer-asset-chip {
-  border-color: var(--app-accent-border);
-  background: var(--app-accent-soft);
-}
-:root[data-theme="light"] .composer-spec-pill .ant-select-selector {
-  border-color: var(--app-border) !important;
-  background: var(--app-surface) !important;
-}
-:root[data-theme="light"] .composer-spec-pill:hover .ant-select-selector {
-  border-color: var(--app-accent-border) !important;
-  background: var(--app-hover) !important;
-}
-:root[data-theme="light"] .composer-spec-locked {
-  border-color: var(--app-border);
-  background: var(--app-muted);
-}
-:root[data-theme="light"] .composer-creative-btn.is-active.ant-btn {
-  color: var(--app-accent);
-  background: var(--app-accent-soft);
-}
-:root[data-theme="light"] .composer-creative-badge {
-  background: var(--app-accent);
-  color: var(--app-on-accent, #ffffff);
-}
-:root[data-theme="light"] .composer-picker-card {
-  border-color: var(--app-border);
-  background: var(--app-surface);
-}
-:root[data-theme="light"] .composer-picker-card:hover {
-  border-color: var(--app-accent-border);
-  background: var(--app-hover);
-}
-:root[data-theme="light"] .composer-picker-card.is-selected {
-  border-color: var(--app-accent);
-  background: var(--app-accent-soft);
-}
-:root[data-theme="light"] .composer-picker-thumb--voice {
-  color: var(--app-accent);
-  background: var(--app-accent-soft);
 }

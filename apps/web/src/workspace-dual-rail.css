@@ -77,7 +77,7 @@
 .workspace-sublist-actions .ant-btn:hover,
 .workspace-sublist-close:hover {
   color: var(--app-text);
-  background: var(--app-surface-soft);
+  background: rgba(255, 255, 255, 0.06);
 }
 .workspace-sublist-subheader {
   flex-shrink: 0;
@@ -135,7 +135,7 @@
 }
 .workspace-sublist-group-label .ant-btn:hover {
   color: var(--app-text);
-  background: var(--app-surface-soft);
+  background: rgba(255, 255, 255, 0.06);
 }
 
 /* 与全站主导航 100% 统一的圆角内嵌选中块（8px 圆角 + 36px 严格 4px 网格） */
@@ -169,7 +169,7 @@
     box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .workspace-sublist-row:hover {
-  background: var(--app-surface-soft);
+  background: rgba(255, 255, 255, 0.05);
   color: var(--app-text);
 }
 .workspace-sublist-row:hover .workspace-sublist-icon {
@@ -257,7 +257,7 @@
 }
 .workspace-sublist-row-action:hover {
   color: var(--app-text);
-  background: var(--app-surface-active);
+  background: rgba(255, 255, 255, 0.1);
 }
 .workspace-sublist-row-wrap .workspace-sublist-row {
   padding-right: 32px;
@@ -299,7 +299,7 @@
     color 140ms ease;
 }
 .workspace-sublist-category-toggle:hover {
-  background: var(--app-surface-subtle);
+  background: rgba(255, 255, 255, 0.04);
   color: var(--app-text);
 }
 .workspace-sublist-category-dot {
@@ -366,24 +366,4 @@
   .workspace-dual-sidebar:not(.is-merged-in-sider) {
     display: none;
   }
-}
-
-/* 亮色主题适配：沉稳清晰的分类色点与柔和交互态 */
-:root[data-theme="light"] .workspace-sublist-category-toggle[data-tone="amber"] {
-  --k-tone-color: #4a67b8;
-}
-:root[data-theme="light"] .workspace-sublist-category-toggle[data-tone="indigo"] {
-  --k-tone-color: #3853d5;
-}
-:root[data-theme="light"] .workspace-sublist-category-toggle[data-tone="cyan"] {
-  --k-tone-color: #0e7c94;
-}
-:root[data-theme="light"] .workspace-sublist-category-toggle[data-tone="violet"] {
-  --k-tone-color: #5c63a8;
-}
-:root[data-theme="light"] .workspace-sublist-category-toggle[data-tone="emerald"] {
-  --k-tone-color: #1d7874;
-}
-:root[data-theme="light"] .workspace-sublist-category-toggle[data-tone="slate"] {
-  --k-tone-color: #475569;
 }

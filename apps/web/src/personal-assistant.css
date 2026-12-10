@@ -104,7 +104,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   justify-content: center;
   background: var(--app-accent);
   border: 0;
-  color: var(--app-on-accent, #fff);
+  color: #fff;
   box-shadow: none;
 }
 .assistant-voice-options {
@@ -142,7 +142,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 }
 .assistant-model-hint {
   font-size: 12px;
-  color: var(--app-secondary);
+  color: var(--ant-color-text-secondary, #7e879f);
   line-height: 1.6;
   margin-top: 8px;
 }
@@ -1105,7 +1105,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  color: var(--app-secondary);
+  color: var(--ant-color-text-secondary, #7e879f);
   font-size: 12px;
   line-height: 1.7;
   margin-top: 6px;
@@ -1454,7 +1454,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 }
 .workspace-inline-chat .assistant-message-assistant .ant-bubble-content {
   background: transparent;
-  color: var(--app-text);
+  color: rgba(235, 241, 255, 0.94);
 }
 .workspace-inline-chat .assistant-evidence,
 .workspace-inline-chat .assistant-action,
@@ -1528,20 +1528,20 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   min-width: 26px;
   height: 26px;
   padding: 0;
-  color: var(--app-secondary);
+  color: rgba(164, 174, 196, 0.76);
   border-radius: 7px;
 }
 .chat-codex-sidebar-tools .ant-btn:hover {
-  color: var(--app-text);
-  background: var(--app-surface-soft);
+  color: #f4f7ff;
+  background: rgba(255, 255, 255, 0.07);
 }
 .chat-codex-search {
   padding: 0 4px 8px;
 }
 .chat-codex-search .ant-input-affix-wrapper {
   border-radius: 8px;
-  border-color: var(--app-border);
-  background: var(--app-surface-subtle);
+  border-color: rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.04);
 }
 .chat-codex-new-btn {
   display: flex;
@@ -1554,7 +1554,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   border: 0;
   border-radius: 9px;
   background: transparent;
-  color: var(--app-text);
+  color: rgba(232, 237, 248, 0.92);
   font: inherit;
   font-size: 13px;
   font-weight: 500;
@@ -1563,8 +1563,8 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   transition: background-color 0.16s ease, color 0.16s ease;
 }
 .chat-codex-new-btn:hover {
-  background: var(--app-surface-soft);
-  color: var(--app-text-strong);
+  background: rgba(255, 255, 255, 0.07);
+  color: #ffffff;
 }
 .chat-codex-sidebar-scroll {
   flex: 1 1 auto;
@@ -1584,7 +1584,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   padding: 2px 10px 4px;
   font-size: 11px;
   font-weight: 500;
-  color: var(--app-subtle);
+  color: rgba(146, 156, 178, 0.72);
   letter-spacing: 0.3px;
 }
 .chat-codex-thread-row {
@@ -1595,7 +1595,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   transition: background-color 0.14s ease;
 }
 .chat-codex-thread-row:hover {
-  background: var(--app-surface-soft);
+  background: rgba(255, 255, 255, 0.055);
 }
 .chat-codex-thread-row.is-active {
   background: rgba(255, 255, 255, 0.09);
@@ -1612,7 +1612,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--app-secondary);
+  color: rgba(206, 214, 232, 0.86);
   font: inherit;
   font-size: 12.5px;
   text-align: left;
@@ -1620,13 +1620,13 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   transition: background-color 0.14s ease, color 0.14s ease;
 }
 .chat-codex-item:hover {
-  color: var(--app-text);
+  color: #f6f8ff;
 }
 .chat-codex-group > .chat-codex-item:hover {
-  background: var(--app-surface-soft);
+  background: rgba(255, 255, 255, 0.055);
 }
 .chat-codex-thread-row.is-active .chat-codex-item {
-  color: var(--app-text-strong);
+  color: #ffffff;
   font-weight: 500;
 }
 .chat-codex-item > span {
@@ -1637,7 +1637,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 .chat-codex-item-icon {
   flex-shrink: 0;
   font-size: 13px;
-  color: var(--app-subtle);
+  color: rgba(152, 166, 196, 0.78);
 }
 .chat-codex-thread-delete {
   flex-shrink: 0;
@@ -1650,7 +1650,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: var(--app-subtle);
+  color: rgba(154, 164, 186, 0.72);
   font-size: 10px;
   opacity: 0;
   cursor: pointer;
@@ -1661,13 +1661,13 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   opacity: 1;
 }
 .chat-codex-thread-delete:hover {
-  color: var(--app-danger);
-  background: var(--app-danger-bg);
+  color: #ff9aa8;
+  background: rgba(255, 140, 156, 0.12);
 }
 .chat-codex-empty-hint {
   padding: 6px 10px;
   font-size: 12px;
-  color: var(--app-subtle);
+  color: rgba(138, 148, 170, 0.65);
 }
 
 /* 中栏：纯净对话流 + 居中云核空态 + 底部非遮挡双层输入舱 */
@@ -1814,89 +1814,4 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
     right: 8px;
     padding: 18px 4px 14px 12px;
   }
-}
-
-/* ==================== 亮色主题适配（清新通透玻璃表面、深色文字与柔和阴影） ==================== */
-:root[data-theme="light"] .assistant-compose-pill {
-  background: var(--app-glass-strong);
-  border-color: var(--app-border-strong);
-  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
-}
-:root[data-theme="light"] .assistant-compose-pill:hover {
-  background: var(--app-surface);
-  border-color: var(--app-accent-border);
-}
-:root[data-theme="light"] .assistant-screen .ant-drawer-content-wrapper::before {
-  background:
-    radial-gradient(ellipse at 24% 30%, rgba(67, 94, 229, 0.14), transparent 48%),
-    radial-gradient(ellipse at 72% 65%, rgba(86, 125, 240, 0.12), transparent 46%),
-    radial-gradient(ellipse at 60% 16%, rgba(67, 94, 229, 0.1), transparent 40%);
-}
-:root[data-theme="light"] .assistant-screen .ant-drawer-content-wrapper::after {
-  background:
-    radial-gradient(circle at 12% 24%, rgba(67, 94, 229, 0.45) 0 1px, transparent 2px),
-    radial-gradient(circle at 24% 63%, rgba(67, 94, 229, 0.35) 0 1px, transparent 2px),
-    radial-gradient(circle at 31% 17%, rgba(92, 118, 238, 0.4) 0 1.5px, transparent 3px),
-    radial-gradient(circle at 42% 76%, rgba(67, 94, 229, 0.38) 0 1px, transparent 2px),
-    radial-gradient(circle at 49% 35%, rgba(67, 94, 229, 0.32) 0 1px, transparent 2px),
-    radial-gradient(circle at 61% 83%, rgba(67, 94, 229, 0.4) 0 1px, transparent 2px),
-    radial-gradient(circle at 68% 22%, rgba(92, 118, 238, 0.42) 0 1.5px, transparent 3px),
-    radial-gradient(circle at 75% 54%, rgba(67, 94, 229, 0.34) 0 1px, transparent 2px);
-}
-:root[data-theme="light"] .workspace-inline-chat .assistant-empty > button {
-  border-color: var(--app-border);
-  background: var(--app-glass-bg);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
-  color: var(--app-text);
-}
-:root[data-theme="light"] .workspace-inline-chat .assistant-empty > button:hover {
-  border-color: var(--app-accent-border);
-  background: var(--app-surface);
-  box-shadow: 0 8px 22px rgba(67, 94, 229, 0.1);
-}
-:root[data-theme="light"] .workspace-inline-chat .assistant-message-user .ant-bubble-content {
-  background: linear-gradient(
-    135deg,
-    rgba(67, 94, 229, 0.12) 0%,
-    rgba(67, 94, 229, 0.06) 100%
-  );
-  border-color: var(--app-accent-border);
-  box-shadow: 0 4px 16px rgba(67, 94, 229, 0.08);
-  color: var(--app-text-strong);
-}
-:root[data-theme="light"] .workspace-inline-chat .assistant-evidence,
-:root[data-theme="light"] .workspace-inline-chat .assistant-action,
-:root[data-theme="light"] .workspace-inline-chat .assistant-schedule-proposal,
-:root[data-theme="light"] .workspace-inline-chat .assistant-team-message {
-  border-color: var(--app-border);
-  background: var(--app-glass-bg);
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.04);
-}
-:root[data-theme="light"] .workspace-inline-chat .assistant-tool-links a {
-  border-color: var(--app-accent-border);
-  background: var(--app-accent-soft);
-}
-:root[data-theme="light"] .chat-codex-sidebar {
-  border-right-color: var(--app-border);
-  background: var(--app-glass-bg);
-}
-:root[data-theme="light"] .chat-codex-search .ant-input-affix-wrapper {
-  background: var(--app-surface);
-  border-color: var(--app-border);
-}
-:root[data-theme="light"] .chat-codex-thread-row.is-active {
-  background: var(--app-accent-soft);
-}
-:root[data-theme="light"] .chat-codex-thread-row.is-active .chat-codex-item {
-  color: var(--app-accent);
-}
-:root[data-theme="light"] .chat-codex-prompt-btn {
-  border-color: var(--app-border);
-  background: var(--app-glass-bg);
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
-}
-:root[data-theme="light"] .chat-codex-prompt-btn:hover {
-  border-color: var(--app-accent-border);
-  background: var(--app-surface);
-  box-shadow: 0 6px 16px rgba(67, 94, 229, 0.08);
 }

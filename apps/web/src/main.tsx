@@ -600,11 +600,20 @@ function Root() {
   const publicPage = publicCollection || publicReport || publicCompetitors;
   const accountId = !publicPage && me.data ? String(me.data.id) : null;
   const themePath = location.pathname.replace(/\/+$/, "").toLowerCase();
-  // 「我的工作台」固定暗黑主题且不提供亮色切换；全站其余页面默认暗色，支持自由切换亮/暗色
-  const fixedDarkWorkspace =
-    (me.isLoading || me.isError || !!accountId) &&
-    (themePath === "/my-workspace" || themePath.startsWith("/my-workspace/"));
-  return <AppearanceProvider key={accountId || "guest"} accountId={accountId} forcedMode={fixedDarkWorkspace ? "dark" : undefined}><App><FloatingPanels />{!publicPage && !me.isLoading && !me.data && <DesktopUpdateNotice />}{(publicPage || (!me.isLoading && !me.data) || location.pathname === "/mobile/style-photos") && <ThemeToggle standalone />}{renderContent()}</App></AppearanceProvider>;
+  // Editing and inventory workspaces share the reference light palette.
+  const fixedLightPage = (me.isLoading || me.isError || !!accountId) &&
+    (["/sops", "/projects", "/project-tables"].some((root) => themePath.startsWith(`${root}/`)) ||
+      ["/products", "/style-selections", "/operations/vip/inventory"].some(
+        (root) => themePath === root || themePath.startsWith(`${root}/`),
+      ));
+  // Immersive and system sections keep their existing dark presentation.
+  const fixedDarkPage = (me.isLoading || me.isError || !!accountId) && (
+    ["/my-workspace", "/aigc", "/operations", "/sops", "/projects", "/project-tables"].includes(themePath) ||
+    ["/users", "/roles", "/audit-logs", "/settings"].some(
+      (root) => themePath === root || themePath.startsWith(`${root}/`),
+    )
+  );
+  return <AppearanceProvider key={accountId || "guest"} accountId={accountId} forcedMode={fixedLightPage ? "light" : fixedDarkPage ? "dark" : undefined}><App><FloatingPanels />{!publicPage && !me.isLoading && !me.data && <DesktopUpdateNotice />}{(publicPage || (!me.isLoading && !me.data) || location.pathname === "/mobile/style-photos") && <ThemeToggle standalone />}{renderContent()}</App></AppearanceProvider>;
 }
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

@@ -190,9 +190,13 @@ export function AppearanceProvider({
   );
 }
 
-// 保留兼容性 Hook 导出；全站所有抽屉与编辑页统一跟随用户选择的亮/暗主题，不再强制锁定亮色。
-export function useLightWorkspace(_open = true) {
-  // 无强制锁定操作，保持全站主题一致并允许随时切换
+// A drawer editor shares the app theme and restores its parent page when closed.
+export function useLightWorkspace(open = true) {
+  const key = useId();
+  const { registerLightWorkspace } = useContext(AppearanceContext);
+  useLayoutEffect(() => {
+    if (open) return registerLightWorkspace(key);
+  }, [key, open, registerLightWorkspace]);
 }
 
 export function ThemeToggle({ standalone = false }: { standalone?: boolean }) {
