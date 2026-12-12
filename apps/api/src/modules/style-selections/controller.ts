@@ -65,6 +65,7 @@ class StyleSelectionsController {
   @Permission("selection.manage") @Get("migration/targets") migrationTargets(@Req() request:AuthRequest) { return migration.targets(transferContext(request)); }
   @Permission("selection.manage") @Post("migration/preview") migrationPreview(@Req() request:AuthRequest,@Body() body:unknown) { return migration.preview(transferContext(request),body); }
   @Permission("selection.manage") @Post("migration") migrationCommit(@Req() request:AuthRequest,@Body() body:unknown) { return migration.commit(transferContext(request),body); }
+  @Permission("selection.manage") @Post("migration/release") migrationReleaseBatch(@Req() request:AuthRequest,@Body() body:unknown) { return migration.releaseBatch(transferContext(request),body); }
   @Permission("selection.manage") @Post(":id/release-migration") migrationRelease(@Req() request:AuthRequest,@Param("id") value:string,@Body() body:unknown) { return migration.release(transferContext(request),paramId(value),body); }
   @Permission("selection.read") @Post("sync") async sync(@Body() body: unknown, @Req() request: AuthRequest, @Res() response: Response) {
     const data = await selections.sync(context(request),body);

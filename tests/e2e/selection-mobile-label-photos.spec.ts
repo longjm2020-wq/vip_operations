@@ -300,3 +300,101 @@ for (const mode of ["readonly", "protected"] as const) {
     ).toHaveCount(0);
   });
 }
+
+test("手机拍图遇到瞬时 503 自动幂等重试成功，持续失败时置顶提醒并拦截误切下一款", async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  const row: Record<string, any> = {
+    id: "176",
+    xutiStyleNo: "XFW28-32233L",
+    color: "黑色",
+    images: [],
+    labelImages: [],
+    updatedAt: "2026-12-12T00:00:00.000Z",
+    defaultCellAccess: "edit",
+  };
+  let uploadCalls = 0;
+  let forceFail = false;
+  const uploadKeys: string[] = [];
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith("/auth/me")) {
+      return route.fulfill({
+        json: {
+          data: {
+            id: "1",
+            displayName: "拍图测试",
+            roleCodes: [],
+            csrfToken: "fixture",
+            permissions: ["selection.read", "selection.manage"],
+          },
+        },
+      });
+    }
+    if (path.endsWith("/style-selections/images") && request.method() === "POST") {
+      uploadCalls++;
+      uploadKeys.push(request.headers()["idempotency-key"] || "");
+      if (forceFail || uploadCalls === 1) {
+        return route.fulfill({
+          status: 503,
+          json: { error: { message: "服务暂时不可用，请重试" } },
+        });
+      }
+      return route.fulfill({
+        json: { data: { url: "https://example.test/uploaded-1.png" } },
+      });
+    }
+    if (path.endsWith("/style-selections/176/photos") && request.method() === "POST") {
+      const body = request.postDataJSON();
+      row.images = [...row.images, body.image];
+      return route.fulfill({ json: { data: { ...row } } });
+    }
+    if (path.endsWith("/style-selections/176/photo-next")) {
+      return route.fulfill({ json: { data: { ...row, id: "177", xutiStyleNo: "XFW28-32231L" } } });
+    }
+    if (path.endsWith("/style-selections/176")) {
+      return route.fulfill({ json: { data: { ...row } } });
+    }
+    return route.fulfill({ json: { data: [], total: 0 } });
+  });
+  await page.route("https://example.test/**", (route) =>
+    route.fulfill({
+      contentType: "image/png",
+      body: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jz1sAAAAASUVORK5CYII=",
+        "base64",
+      ),
+    }),
+  );
+
+  await page.goto("/mobile/style-photos?id=176");
+  const currentSection = page.locator(".mobile-photo-current");
+  await expect(currentSection.getByRole("button", { name: "相册选择" })).toBeEnabled();
+
+  // 第 1 次遇到 503，自动复用同一 Idempotency-Key 重试后成功
+  const pngBuffer = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jz1sAAAAASUVORK5CYII=",
+    "base64",
+  );
+  let chooser = page.waitForEvent("filechooser");
+  await currentSection.getByRole("button", { name: "相册选择" }).click();
+  await (await chooser).setFiles({ name: "retry-ok.png", mimeType: "image/png", buffer: pngBuffer });
+  await expect(page.locator(".mobile-photo-colors").getByRole("button", { name: "黑色 · 1 张", exact: true })).toBeVisible();
+  expect(uploadCalls).toBe(2);
+  expect(uploadKeys[0]).toBeTruthy();
+  expect(uploadKeys[0]).toBe(uploadKeys[1]);
+
+  // 持续失败时：页面顶部展示失败告警，点击「完成本款 · 下一款」弹出防漏切款确认框
+  forceFail = true;
+  chooser = page.waitForEvent("filechooser");
+  await currentSection.getByRole("button", { name: "相册选择" }).click();
+  await (await chooser).setFiles({ name: "always-fail.png", mimeType: "image/png", buffer: pngBuffer });
+  const failedAlert = page.locator(".mobile-photo-failed");
+  await expect(failedAlert).toBeVisible();
+  await expect(failedAlert.getByText(/XFW28-32233L/)).toBeVisible();
+
+  await page.getByRole("button", { name: "完成本款 · 下一款" }).click();
+  await expect(page.getByRole("dialog", { name: "当前款式有图片未上传成功" })).toBeVisible();
+  await page.getByRole("button", { name: "留下重试" }).click();
+  expect(new URL(page.url()).searchParams.get("id")).toBe("176");
+});

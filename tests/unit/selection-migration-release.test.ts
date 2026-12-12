@@ -35,12 +35,35 @@ vi.mock("../../packages/database/src/index.js", async importOriginal => {
       const table = fixture.tables.get(String(values[0]));
       return table ? [structuredClone(table)] : [];
     }
+    if (sql.includes("SELECT * FROM style_selections WHERE id=ANY(")) {
+      const ids = (values[0] as string[]).map(String);
+      return ids
+        .map(id => fixture.styles.get(`${scope}:${id}`))
+        .filter((row): row is Row => !!row)
+        .sort((a, b) => Number(a.id) - Number(b.id))
+        .map(row => structuredClone(row));
+    }
     if (sql.includes("SELECT * FROM style_selections WHERE id=")) {
       const row = fixture.styles.get(`${scope}:${values[0]}`);
       return row ? [structuredClone(row)] : [];
     }
     if (sql.includes("FROM idempotency_records"))
       return fixture.idempotency.filter(row => row.actor_id === values[0] && row.operation === values[1] && row.idempotency_key === values[2]);
+    if (sql.includes("UPDATE style_selections") && sql.includes("WHERE id=ANY($1::bigint[])")) {
+      const ids = (values[0] as string[]).map(String);
+      const actorId = String(values[1]);
+      const updated: Row[] = [];
+      for (const id of ids) {
+        const row = fixture.styles.get(`${scope}:${id}`);
+        if (!row) continue;
+        const patch = { migration_locked: false, version: Number(row.version) + 1, updated_by: actorId };
+        fixture.writes.push({ table: "style_selections", id, patch, scope });
+        const after = { ...row, ...patch, updated_at: "2026-10-10T04:00:01.000Z" };
+        fixture.styles.set(`${scope}:${id}`, after);
+        updated.push(structuredClone(after));
+      }
+      return updated;
+    }
     const update = /^UPDATE (\w+) SET (.+),updated_at=now\(\) WHERE id=\$1::bigint RETURNING \*/.exec(sql);
     if (update && update[1] === "style_selections") {
       const id = String(values[0]);
@@ -51,6 +74,23 @@ vi.mock("../../packages/database/src/index.js", async importOriginal => {
       const after = { ...row, ...patch, updated_at: "2026-10-10T04:00:01.000Z" };
       fixture.styles.set(`${scope}:${id}`, after);
       return [structuredClone(after)];
+    }
+    if (sql.includes("INSERT INTO public.audit_logs") && sql.includes("jsonb_to_recordset")) {
+      const entries = JSON.parse(String(values[4])) as { id: string; before: Row; after: Row }[];
+      for (const entry of entries) {
+        fixture.audits.push({
+          actor_id: String(values[0]),
+          actor_label: values[1],
+          action: "RELEASE_TRANSFER",
+          entity_type: "style-selection",
+          entity_id: String(entry.id),
+          request_id: values[2],
+          before_data: JSON.stringify(entry.before),
+          after_data: JSON.stringify(entry.after),
+          ...(values[3] ? { selection_table_id: String(values[3]) } : {}),
+        });
+      }
+      return [];
     }
     const insert = /^INSERT INTO (audit_logs|idempotency_records) \(([^)]+)\)/.exec(sql);
     if (insert) {
@@ -81,7 +121,7 @@ vi.mock("../../packages/database/src/index.js", async importOriginal => {
   };
 });
 
-import { release } from "../../apps/api/src/modules/style-selections/migration.js";
+import { release, releaseBatch } from "../../apps/api/src/modules/style-selections/migration.js";
 import { assertWrite, policy } from "../../apps/api/src/modules/style-selections/protection.js";
 import { db } from "../../packages/database/src/index.js";
 
@@ -117,6 +157,8 @@ const sourceRow = (): Row => ({
 const stored = (scope = "default") => fixture.styles.get(`${scope}:10`)!;
 const restore = (context: Context, scope = "", expectedUpdatedAt = timestamp) =>
   selectionScope.run(scope, () => release(context, "10", { expectedUpdatedAt }));
+const restoreBatch = (context: Context, rows: { id: string; expectedUpdatedAt: string }[], scope = "") =>
+  selectionScope.run(scope, () => releaseBatch(context, { rows }));
 const forbidden = (code: string, status = 403) => ({ status, response: { error: { code } } });
 
 beforeEach(() => {
@@ -220,5 +262,103 @@ describe("migration lock restoration authorization", () => {
     expect(fixture.writes).toEqual([]);
     expect(fixture.audits).toEqual([]);
     expect(fixture.idempotency).toEqual([]);
+  });
+});
+
+describe("batch migration lock release", () => {
+  const secondRow = (): Row => ({
+    ...sourceRow(),
+    id: "11",
+    xuti_style_no: "RELEASE-SOURCE-2",
+    version: 2,
+  });
+
+  beforeEach(() => {
+    for (const scope of ["default", "42", "84"]) {
+      fixture.styles.set(`${scope}:11`, secondRow());
+    }
+  });
+
+  it.each([
+    ["default selection", ""],
+    ["private project table", "42"],
+    ["product archive", "84"],
+  ])("allows SUPER_ADMIN to batch-release multiple rows in %s while preserving target records", async (_name, scope) => {
+    const key = scope || "default";
+    const before10 = structuredClone(fixture.styles.get(`${key}:10`)!);
+    const before11 = structuredClone(fixture.styles.get(`${key}:11`)!);
+    const targetBefore = structuredClone(fixture.styles.get("105:20")!);
+
+    const result = await restoreBatch(
+      superAdmin,
+      [
+        { id: "10", expectedUpdatedAt: timestamp },
+        { id: "11", expectedUpdatedAt: timestamp },
+      ],
+      scope,
+    );
+
+    expect(result).toEqual({ count: 2, rowIds: ["10", "11"] });
+    expect(fixture.transactions).toBe(1);
+    expect(fixture.styles.get(`${key}:10`)).toEqual({ ...before10, migration_locked: false, version: 5, updated_by: "7", updated_at: "2026-10-10T04:00:01.000Z" });
+    expect(fixture.styles.get(`${key}:11`)).toEqual({ ...before11, migration_locked: false, version: 3, updated_by: "7", updated_at: "2026-10-10T04:00:01.000Z" });
+    expect(fixture.styles.get("105:20")).toEqual(targetBefore);
+    expect(fixture.audits).toHaveLength(2);
+    expect(fixture.audits.map(entry => entry.entity_id)).toEqual(["10", "11"]);
+    expect(fixture.audits[0]).toMatchObject({ actor_id: "7", action: "RELEASE_TRANSFER", ...(scope ? { selection_table_id: scope } : {}) });
+    expect(fixture.idempotency[0].operation).toBe(`${scope ? `table:${scope}/` : ""}selection.release-transfer-batch`);
+  });
+
+  it("rejects the whole batch atomically when any row is protected, unlocked, missing, or stale", async () => {
+    // 1. 普通编辑者无权编辑受保护行
+    await expect(
+      restoreBatch(editor, [
+        { id: "10", expectedUpdatedAt: timestamp },
+        { id: "11", expectedUpdatedAt: timestamp },
+      ]),
+    ).rejects.toMatchObject(forbidden("REGION_FORBIDDEN"));
+    expect(fixture.writes).toEqual([]);
+    expect(fixture.audits).toEqual([]);
+
+    // 2. 包含未锁定行时整批拒绝
+    fixture.styles.set("default:11", { ...secondRow(), migration_locked: false });
+    await expect(
+      restoreBatch(superAdmin, [
+        { id: "10", expectedUpdatedAt: timestamp },
+        { id: "11", expectedUpdatedAt: timestamp },
+      ]),
+    ).rejects.toMatchObject(forbidden("VALIDATION_ERROR", 400));
+    expect(fixture.styles.get("default:10")!.migration_locked).toBe(true);
+    expect(fixture.writes).toEqual([]);
+
+    // 3. 包含并发过期时间戳时整批拒绝
+    fixture.styles.set("default:11", secondRow());
+    await expect(
+      restoreBatch(superAdmin, [
+        { id: "10", expectedUpdatedAt: timestamp },
+        { id: "11", expectedUpdatedAt: "2026-10-09T04:00:00.000Z" },
+      ]),
+    ).rejects.toMatchObject(forbidden("EDIT_CONFLICT", 409));
+    expect(fixture.styles.get("default:10")!.migration_locked).toBe(true);
+    expect(fixture.writes).toEqual([]);
+
+    // 4. 包含不存在行时整批拒绝
+    await expect(
+      restoreBatch(superAdmin, [
+        { id: "10", expectedUpdatedAt: timestamp },
+        { id: "999", expectedUpdatedAt: timestamp },
+      ]),
+    ).rejects.toMatchObject(forbidden("EDIT_CONFLICT", 409));
+    expect(fixture.styles.get("default:10")!.migration_locked).toBe(true);
+    expect(fixture.writes).toEqual([]);
+  });
+
+  it("enforces source workspace authorization before opening a transaction", async () => {
+    for (const [scope, permission] of [["", "selection.manage"], ["42", "project.read"], ["84", "product.update"]]) {
+      const context = { ...superAdmin, actor: { ...superAdmin.actor, permissions: superAdmin.actor.permissions.filter(value => value !== permission) } };
+      await expect(restoreBatch(context, [{ id: "10", expectedUpdatedAt: timestamp }], scope)).rejects.toMatchObject(forbidden("FORBIDDEN"));
+    }
+    expect(fixture.transactions).toBe(0);
+    expect(fixture.writes).toEqual([]);
   });
 });

@@ -11,7 +11,7 @@ import {
   Space,
   Tooltip,
 } from "antd";
-import { SendOutlined } from "@ant-design/icons";
+import { RollbackOutlined, SendOutlined } from "@ant-design/icons";
 import type { SelectionLayoutController } from "./selection-layout-preferences";
 import type { SelectionField } from "../../../packages/contracts/src/selection-layout";
 import type { Row } from "./shared";
@@ -44,6 +44,7 @@ export function SelectionMigration({
   blocked,
   layout,
   onComplete,
+  onRefresh,
   onBusy,
 }: {
   rows: Row[];
@@ -51,6 +52,7 @@ export function SelectionMigration({
   blocked: boolean;
   layout: SelectionLayoutController;
   onComplete: () => void;
+  onRefresh?: () => void;
   onBusy: (busy: boolean) => void;
 }) {
   const { api } = useSelectionWorkspace(),
@@ -59,12 +61,18 @@ export function SelectionMigration({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [uncertain, setUncertain] = useState(false);
+  // 批量撤回传送弹窗及幂等重试状态
+  const [releaseOpen, setReleaseOpen] = useState(false),
+    [releaseRows, setReleaseRows] = useState<Row[]>([]),
+    [releaseError, setReleaseError] = useState(""),
+    [releaseUncertain, setReleaseUncertain] = useState(false);
   const [targets, setTargets] = useState<Target[]>([]),
     [targetKey, setTargetKey] = useState(""),
     [mapping, setMapping] = useState<Record<string, string>>({}),
     [copyMissing, setCopyMissing] = useState(true),
     [preview, setPreview] = useState<Preview | null>(null);
   const pending = useRef<{ key: string; body: Row } | null>(null);
+  const releasePending = useRef<{ key: string; body: Row } | null>(null);
   const candidates = fields.filter(
     (field) =>
       !field.deleted &&
@@ -74,7 +82,12 @@ export function SelectionMigration({
       ),
   );
   const target = targets.find((item) => item.key === targetKey),
-    unusable = rows.some((row) => !row.id || row.migrationLocked);
+    hasLocked = rows.some((row) => !!row.migrationLocked),
+    hasUnlocked = rows.some((row) => !row.migrationLocked),
+    hasUnsaved = rows.some((row) => !row.id),
+    canBatchRelease = rows.length > 0 && hasLocked && !hasUnlocked && !hasUnsaved,
+    mixedTransferSelection = hasLocked && hasUnlocked,
+    unusable = hasUnsaved || hasLocked;
   const activity = (value: boolean) => {
     setBusy(value);
     onBusy(value);
@@ -227,29 +240,163 @@ export function SelectionMigration({
       activity(false);
     }
   };
-  const disabled = blocked || !rows.length || rows.length > 100 || unusable;
+  const openRelease = () => {
+    setReleaseRows(rows);
+    setReleaseError("");
+    setReleaseUncertain(false);
+    releasePending.current = null;
+    setReleaseOpen(true);
+  };
+  const closeRelease = () => {
+    setReleaseOpen(false);
+    setReleaseRows([]);
+    setReleaseError("");
+    setReleaseUncertain(false);
+    releasePending.current = null;
+  };
+  /** 批量撤回所选已传送行的锁定状态（复用幂等键支持断网/5xx重试） */
+  const confirmRelease = async () => {
+    if (!releaseRows.length) return;
+    activity(true);
+    setReleaseError("");
+    releasePending.current ||= {
+      key: crypto.randomUUID(),
+      body: {
+        rows: releaseRows.map((row) => ({
+          id: String(row.id),
+          expectedUpdatedAt: String(row.updatedAt),
+        })),
+      },
+    };
+    try {
+      const result = (
+        await api(
+          "/style-selections/migration/release",
+          "POST",
+          releasePending.current.body,
+          releasePending.current.key,
+        )
+      ).data;
+      message.success(
+        `已撤回 ${result.count} 行的跨表传送锁定，原行已恢复编辑，目标表记录仍保留`,
+      );
+      closeRelease();
+      onComplete();
+    } catch (error) {
+      const failure = error as Error & { status?: number };
+      setReleaseError(failure.message);
+      if (!failure.status || failure.status >= 500) setReleaseUncertain(true);
+      else {
+        releasePending.current = null;
+        setReleaseUncertain(false);
+        if (failure.status === 409 || failure.status === 404) onRefresh?.();
+      }
+    } finally {
+      activity(false);
+    }
+  };
+  const disabled = canBatchRelease
+    ? blocked || rows.length > 5000
+    : blocked || !rows.length || rows.length > 100 || unusable;
+  const tooltipTitle = canBatchRelease
+    ? blocked
+      ? "请等待当前修改保存完成"
+      : rows.length > 5000
+        ? "每次最多撤回5000行"
+        : "批量撤回已跨表传送行的锁定状态，恢复原行编辑，目标表记录仍保留"
+    : blocked
+      ? "请等待当前修改保存完成"
+      : mixedTransferSelection
+        ? "不能同时勾选已传送和未传送的行，请分开勾选后执行「跨表传送」或「撤回传送」"
+        : hasUnsaved
+          ? "请等待新增行保存完成后再跨表传送"
+          : rows.length > 100
+            ? "每次最多传送100行"
+            : "选中行后选择目标表及字段对应关系";
   return (
     <>
-      <Tooltip
-        title={
-          blocked
-            ? "请等待当前修改保存完成"
-            : unusable
-              ? "已传送行请先通过 # 列的小铅笔释放"
-              : rows.length > 100
-                ? "每次最多传送100行"
-                : "选中行后选择目标表及字段对应关系"
-        }
-      >
+      <Tooltip title={tooltipTitle}>
         <Button
-          aria-label="跨表传送"
-          icon={<SendOutlined />}
+          aria-label={canBatchRelease ? "撤回传送" : "跨表传送"}
+          icon={canBatchRelease ? <RollbackOutlined /> : <SendOutlined />}
           disabled={disabled}
-          onClick={() => void start()}
+          onClick={() => (canBatchRelease ? openRelease() : void start())}
         >
-          跨表传送
+          {canBatchRelease ? "撤回传送" : "跨表传送"}
         </Button>
       </Tooltip>
+      <Modal
+        title="撤回传送"
+        open={releaseOpen}
+        width={640}
+        maskClosable={!busy && !releaseUncertain}
+        closable={!busy && !releaseUncertain}
+        onCancel={closeRelease}
+        footer={
+          <Space>
+            <Button
+              aria-label="取消"
+              disabled={busy || releaseUncertain}
+              onClick={closeRelease}
+            >
+              取消
+            </Button>
+            <Button
+              type="primary"
+              aria-label={releaseUncertain ? "核对并重试" : "确认撤回"}
+              loading={busy}
+              disabled={!releaseRows.length}
+              onClick={() => void confirmRelease()}
+            >
+              {releaseUncertain ? "核对并重试" : "确认撤回"}
+            </Button>
+          </Space>
+        }
+      >
+        {!!releaseError && (
+          <Alert
+            type="error"
+            showIcon
+            title={releaseError}
+            style={{ marginBottom: 16 }}
+          />
+        )}
+        {releaseUncertain && (
+          <Alert
+            type="warning"
+            title="结果尚未确认，请核对并重试；系统会复用本次请求，避免重复提交。"
+            style={{ marginBottom: 16 }}
+          />
+        )}
+        <Alert
+          type="info"
+          showIcon
+          title={`已选择 ${releaseRows.length} 行已跨表传送记录`}
+          description="确认后将批量解除所选原行的跨表传送锁定并恢复编辑，目标表中已传送的记录仍保留；任一行权限不足或已变更时整批不修改。"
+        />
+        <Table
+          style={{ marginTop: 16 }}
+          size="small"
+          rowKey={(row) => String(row.id)}
+          dataSource={releaseRows}
+          pagination={
+            releaseRows.length > 50
+              ? { pageSize: 50, showSizeChanger: false }
+              : false
+          }
+          scroll={{ y: 300 }}
+          columns={[
+            {
+              title: "款号",
+              render: (_, row: Row) => row.xutiStyleNo || "未填款号",
+            },
+            {
+              title: "处理说明",
+              render: () => "解除原行锁定，保留目标表记录",
+            },
+          ]}
+        />
+      </Modal>
       <Modal
         title="跨表传送"
         open={open}
@@ -298,8 +445,8 @@ export function SelectionMigration({
         {!preview ? (
           <>
             <p>
-              已选择 {rows.length} 行。传送后保留原行并锁定，点击 #
-              列的小铅笔可恢复编辑。
+              已选择 {rows.length} 行。传送后保留原行并锁定，可通过 #
+              列的小铅笔或勾选后点击「撤回传送」恢复编辑。
             </p>
             <Select
               aria-label="目标表格"

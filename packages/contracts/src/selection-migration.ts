@@ -20,6 +20,28 @@ export const migrationCommitSchema = migrationPreviewSchema
   .extend({ token: z.string().length(64) })
   .strict();
 
+/** 单条待批量撤回（释放传送锁定）记录的乐观锁参数 */
+export const migrationReleaseRowSchema = z
+  .object({
+    id: z.string().regex(/^[1-9]\d{0,18}$/),
+    expectedUpdatedAt: z.iso.datetime(),
+  })
+  .strict();
+
+/** 批量撤回跨表传送（解除原行锁定，保留目标表记录）请求校验 */
+export const migrationBatchReleaseSchema = z
+  .object({
+    rows: z
+      .array(migrationReleaseRowSchema)
+      .min(1)
+      .max(5000)
+      .refine(
+        (items) => new Set(items.map((item) => item.id)).size === items.length,
+        "同一操作不能重复包含一行",
+      ),
+  })
+  .strict();
+
 export const selectionBaseFields = [
   { key: "registrationBatch", label: "创建时间", type: "createdTime" as const, timeDisplay: "datetime" as const, width: selectionInitialColumnWidth },
   { key: "images", label: "图片", width: selectionInitialColumnWidth },

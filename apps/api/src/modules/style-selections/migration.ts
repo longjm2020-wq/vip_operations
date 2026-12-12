@@ -1,6 +1,7 @@
 import {
   camel,
   db,
+  json,
   one,
   rows,
   update,
@@ -18,6 +19,7 @@ import {
 import {
   migrationPreviewSchema,
   migrationCommitSchema,
+  migrationBatchReleaseSchema,
   selectionBaseFields,
 } from "../../../../../packages/contracts/src/selection-migration.js";
 import {
@@ -909,4 +911,81 @@ export async function release(c: Context, value: string, input: unknown) {
       after,
     );
   });
+}
+
+/**
+ * 批量撤回跨表传送锁定（整批原子执行）：
+ * 仅解除所选原行的跨表传送锁定并恢复编辑，保留目标表记录不变。
+ * 任一行不存在、未处于传送锁定、无编辑权限或发生并发修改冲突时，整批回滚且不写入审计日志。
+ */
+export async function releaseBatch(c: Context, input: unknown) {
+  const body = parse(migrationBatchReleaseSchema, input);
+  const sourceKey = keyOfScope();
+  // 即使命中已有幂等记录，仍重新校验当前工作区的编辑权限
+  const source = await workspace(db, c, sourceKey);
+  return command(
+    c,
+    "selection.release-transfer-batch",
+    body,
+    async (tx) => {
+      await rows(tx, "SELECT pg_advisory_xact_lock(91002)::text");
+      const ids = body.rows.map((item) => item.id);
+      const beforeRows = await rows(
+        tx,
+        "SELECT * FROM style_selections WHERE id=ANY($1::bigint[]) ORDER BY id FOR UPDATE",
+        ids,
+      );
+      const byId = new Map(beforeRows.map((row) => [String(row.id), row]));
+      const policy = await protection.policy(tx, true);
+      const isSuperAdmin = !!source.context.actor.roleCodes?.includes("SUPER_ADMIN");
+      for (const item of body.rows) {
+        const before = byId.get(item.id);
+        if (!before)
+          fail("EDIT_CONFLICT", "部分原行已不存在，请刷新后重试；本次未撤回任何行", 409);
+        if (!before.migration_locked)
+          fail("VALIDATION_ERROR", "所选行包含未跨表传送的行，请重新选择；本次未撤回任何行", 400);
+        // 超级管理员执行管理恢复时不受他人认领、保护区域或历史已删字段残留阻挡；普通编辑者沿用完整字段权限校验
+        if (!isSuperAdmin)
+          protection.assertFields(
+            policy,
+            source.context,
+            { ...before, migration_locked: false },
+            protection.rowFields(before),
+          );
+        if (new Date(before.updated_at).toISOString() !== item.expectedUpdatedAt)
+          fail("EDIT_CONFLICT", "部分原行已更新，请刷新后重试；本次未撤回任何行", 409);
+      }
+      const updatedRows = await rows(
+        tx,
+        `UPDATE style_selections
+         SET migration_locked=false,version=version+1,updated_by=$2::bigint,updated_at=now()
+         WHERE id=ANY($1::bigint[])
+         RETURNING *`,
+        ids,
+        c.actor.id,
+      );
+      const afterById = new Map(updatedRows.map((row) => [String(row.id), row]));
+      const auditEntries = ids.map((rowId) => ({
+        id: rowId,
+        before: byId.get(rowId)!,
+        after: afterById.get(rowId)!,
+      }));
+      await rows(
+        tx,
+        `INSERT INTO public.audit_logs(actor_id,actor_label,action,entity_type,entity_id,request_id,before_data,after_data,selection_table_id)
+         SELECT $1::bigint,$2,'RELEASE_TRANSFER','style-selection',entry.id::bigint,$3,entry.before,entry.after,$4::bigint
+         FROM jsonb_to_recordset($5::jsonb) AS entry(id text,before jsonb,after jsonb)`,
+        c.actor.id,
+        c.actor.displayName,
+        c.requestId,
+        selectionScope.getStore() || null,
+        JSON.stringify(json(auditEntries)),
+      );
+      return {
+        count: updatedRows.length,
+        rowIds: ids,
+      };
+    },
+    { timeout: 120000 },
+  );
 }

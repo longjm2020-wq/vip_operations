@@ -91,7 +91,15 @@ async function fixture(
       method = route.request().method(),
       scope = url.searchParams.get("tableId") || "default";
     let data: any = [];
-    if (path.endsWith("/auth/me"))
+    if (path.includes("/my-workspace/")) {
+      data = path.endsWith("/my-workspace/assistant")
+        ? { conversations: [], messages: [], files: [], activeConversationId: null }
+        : path.endsWith("/my-workspace/assistant/desktop")
+          ? { sessions: [], devices: [], commands: [], tasks: [] }
+          : path.endsWith("/my-workspace/assistant/jobs")
+            ? []
+            : { tasks: [] };
+    } else if (path.endsWith("/auth/me"))
       data = {
         id: "1",
         displayName: "测试账号",
@@ -192,6 +200,18 @@ async function fixture(
         target: body.target,
         targetName: body.target === "2" ? "目标空表" : "商品档案",
       };
+    } else if (path.endsWith("/migration/release")) {
+      const body = route.request().postDataJSON();
+      revision++;
+      const ids: string[] = [];
+      for (const item of body.rows as { id: string; expectedUpdatedAt: string }[]) {
+        const row = records[scope].find((candidate) => candidate.id === item.id);
+        row.migrationLocked = false;
+        row.updatedAt = `2026-10-05T00:00:0${revision}Z`;
+        ids.push(item.id);
+      }
+      data = { count: ids.length, rowIds: ids };
+      writes.push({ type: "batch-release", scope, body });
     } else if (path.endsWith("/release-migration")) {
       const id = path.split("/").at(-2),
         row = records[scope].find((row) => row.id === id);
@@ -426,4 +446,50 @@ test("choice additions are listed in transfer preview and require explicit confi
   expect(state.writes.filter((write) => write.type === "commit")).toHaveLength(
     0,
   );
+});
+
+test("selecting transferred rows switches button to batch recall while mixed selection disables it", async ({
+  page,
+}) => {
+  const state = await fixture(page);
+  await page.goto("/style-selections");
+  // 先把两行全部跨表传送锁定
+  await page.getByRole("checkbox", { name: "选择 TRANSFER-1", exact: true }).check();
+  await page.getByRole("checkbox", { name: "选择 TRANSFER-2", exact: true }).check();
+  await page.getByRole("button", { name: "跨表传送", exact: true }).click();
+  const transferModal = page.getByRole("dialog", { name: "跨表传送" });
+  await transferModal.getByRole("combobox", { name: "目标表格" }).click();
+  await page.getByText("目标空表", { exact: true }).click();
+  await transferModal.getByRole("button", { name: "预览传送", exact: true }).click();
+  await transferModal.getByRole("button", { name: "确认传送", exact: true }).click();
+  await expect(transferModal).not.toBeVisible();
+  expect(state.records["2"]).toHaveLength(2);
+
+  // 单行先用小铅笔释放，制造 1 条未锁定 + 1 条已锁定的混合勾选
+  await page.getByRole("button", { name: "恢复编辑 TRANSFER-1" }).click();
+  await expect(page.locator('tr[data-selection-row="101"]')).not.toHaveClass(/selection-transfer-locked/);
+  await page.getByRole("checkbox", { name: "选择 TRANSFER-1", exact: true }).check();
+  await page.getByRole("checkbox", { name: "选择 TRANSFER-2", exact: true }).check();
+  const transferButton = page.getByRole("button", { name: "跨表传送", exact: true });
+  await expect(transferButton).toBeVisible();
+  await expect(transferButton).toBeDisabled();
+
+  // 取消未锁定行，只保留已传送行 -> 按钮切换为「撤回传送」
+  await page.getByRole("checkbox", { name: "选择 TRANSFER-1", exact: true }).uncheck();
+  const recallButton = page.getByRole("button", { name: "撤回传送", exact: true });
+  await expect(recallButton).toBeVisible();
+  await expect(recallButton).toBeEnabled();
+  await recallButton.click();
+  const recallModal = page.getByRole("dialog", { name: "撤回传送" });
+  await expect(recallModal).toBeVisible();
+  await expect(recallModal.getByText("已选择 1 行已跨表传送记录")).toBeVisible();
+  await expect(recallModal.getByText("TRANSFER-2", { exact: true })).toBeVisible();
+  await recallModal.getByRole("button", { name: "确认撤回", exact: true }).click();
+  await expect(recallModal).not.toBeVisible();
+
+  await expect(page.locator('tr[data-selection-row="102"]')).not.toHaveClass(/selection-transfer-locked/);
+  await expect(page.locator('tr[data-selection-row="102"]').getByRole("img", { name: "已跨表传送，原行已锁定", exact: true })).toHaveCount(0);
+  // 目标表记录仍保留
+  expect(state.records["2"]).toHaveLength(2);
+  expect(state.writes.filter((write) => write.type === "batch-release")).toHaveLength(1);
 });
