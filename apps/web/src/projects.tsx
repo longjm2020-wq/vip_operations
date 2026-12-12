@@ -1215,12 +1215,20 @@ export function ProjectsPage() {
     create = useCan("project.create"),
     { message } = App.useApp(),
     nav = useNavigate(),
+    [searchParams, setSearchParams] = useSearchParams(),
     options = useProjectOptions(can),
     sops = useSops(can);
   const [filters, setFilters] = useState<Row>({}),
     [editing, setEditing] = useState(false),
     [page, setPage] = useState(1);
   useEffect(() => setPage(1), [filters]);
+  useEffect(() => {
+    if (searchParams.get("create") !== "1") return;
+    const next = new URLSearchParams(searchParams);
+    next.delete("create");
+    setSearchParams(next, { replace: true });
+    if (create) setEditing(true);
+  }, [create, searchParams, setSearchParams]);
   const list = useQuery({
     queryKey: ["project-list", filters, page],
     queryFn: async () =>

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -212,7 +213,325 @@ static class ShellStyle {
         c.ForeColor=dark?Color.FromArgb(224,229,247):Color.FromArgb(40,48,72);
         if(c is TextBox || c is ComboBox) c.BackColor=dark?Color.FromArgb(35,39,50):Color.White;
         if(c is Button){var b=(Button)c;b.FlatStyle=FlatStyle.Flat;b.FlatAppearance.BorderColor=dark?Color.FromArgb(60,66,92):Color.FromArgb(221,225,244);}
-        foreach(Control child in c.Controls) if(!(child is WebView2) && !(child is SplashOverlay)) Apply(child,dark);
+        foreach(Control child in c.Controls) if(!(child is WebView2) && !(child is SplashOverlay) && !(child is TitleBarStrip)) Apply(child,dark);
+    }
+}
+
+/// <summary>现代圆角卡片风格多级下拉快捷菜单渲染器（自适应亮/暗双主题）。</summary>
+sealed class QuickMenuRenderer : ToolStripProfessionalRenderer {
+    bool dark;
+    public QuickMenuRenderer(bool isDark) { dark=isDark; RoundedEdges=false; }
+    public void SetDark(bool isDark) { dark=isDark; }
+    static GraphicsPath RoundedRect(Rectangle bounds,int radius) {
+        int d=radius*2;
+        var path=new GraphicsPath();
+        path.AddArc(bounds.X,bounds.Y,d,d,180,90);
+        path.AddArc(bounds.Right-d,bounds.Y,d,d,270,90);
+        path.AddArc(bounds.Right-d,bounds.Bottom-d,d,d,0,90);
+        path.AddArc(bounds.X,bounds.Bottom-d,d,d,90,90);
+        path.CloseFigure();
+        return path;
+    }
+    protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
+        Color bg=dark?Color.FromArgb(26,29,38):Color.White;
+        using(var b=new SolidBrush(bg)) e.Graphics.FillRectangle(b,e.AffectedBounds);
+    }
+    protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
+        Color border=dark?Color.FromArgb(52,58,76):Color.FromArgb(228,232,240);
+        var rect=new Rectangle(0,0,e.AffectedBounds.Width-1,e.AffectedBounds.Height-1);
+        using(var p=new Pen(border,1f)) e.Graphics.DrawRectangle(p,rect);
+    }
+    protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
+        if(!e.Item.Enabled)return;
+        if(e.Item.Selected || e.Item.Pressed) {
+            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            Color hover=dark?Color.FromArgb(44,50,68):Color.FromArgb(242,244,247);
+            var rect=new Rectangle(6,2,Math.Max(1,e.Item.Bounds.Width-12),Math.Max(1,e.Item.Bounds.Height-4));
+            using(var path=RoundedRect(rect,6))
+            using(var b=new SolidBrush(hover)) e.Graphics.FillPath(b,path);
+        }
+    }
+    protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
+        if(!e.Item.Enabled) {
+            e.TextColor=dark?Color.FromArgb(132,142,164):Color.FromArgb(122,132,148);
+        } else {
+            e.TextColor=dark?Color.FromArgb(238,242,252):Color.FromArgb(31,35,41);
+        }
+        base.OnRenderItemText(e);
+    }
+    protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) {
+        Color line=dark?Color.FromArgb(46,52,68):Color.FromArgb(234,237,242);
+        int y=e.Item.Height/2;
+        using(var p=new Pen(line,1f)) e.Graphics.DrawLine(p,10,y,e.Item.Width-10,y);
+    }
+    protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) {
+        e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+        Color c=dark?Color.FromArgb(156,166,186):Color.FromArgb(134,144,156);
+        int cx=e.ArrowRectangle.Left+e.ArrowRectangle.Width/2;
+        int cy=e.ArrowRectangle.Top+e.ArrowRectangle.Height/2;
+        using(var p=new Pen(c,1.35f){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}) {
+            e.Graphics.DrawLines(p,new[]{new Point(cx-2,cy-4),new Point(cx+2,cy),new Point(cx-2,cy+4)});
+        }
+    }
+}
+
+/// <summary>桌面端自定义顶栏：最左侧承载文件下拉快捷面板按钮，中间支持拖动/双击最大化，右侧承载最小化/最大化/关闭按钮。</summary>
+sealed class TitleBarStrip : Panel {
+    const int DwmwaWindowCornerPreference=33;
+    const int DwmwcpRound=2;
+    [DllImport("dwmapi.dll",ExactSpelling=true)]
+    static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
+    [DllImport("user32.dll",ExactSpelling=true)] static extern bool ReleaseCapture();
+    [DllImport("user32.dll",ExactSpelling=true)] static extern IntPtr SendMessage(IntPtr hWnd,int msg,IntPtr wParam,IntPtr lParam);
+    const int WmNclButtonDown=0x00A1;
+    static readonly IntPtr HtCaption=new IntPtr(2);
+
+    readonly Form owner;
+    readonly QuickMenuRenderer menuRenderer;
+    readonly ContextMenuStrip quickMenu;
+    readonly ToolStripMenuItem checkUpdateItem;
+    readonly ToolStripMenuItem versionItem;
+    bool dark=true;
+    bool maximized;
+    int hoverZone=-1; // 0=menu, 1=min, 2=max, 3=close
+    bool menuOpen;
+    long lastMenuClosedTicks;
+
+    public event Action NewChatRequested;
+    public event Action NewProjectRequested;
+    public event Action<string> ManualRequested;
+    public event Action CheckUpdateRequested;
+
+    public TitleBarStrip(Form host) {
+        owner=host;
+        Dock=DockStyle.Top;
+        Height=34;
+        DoubleBuffered=true;
+        SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.UserPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);
+
+        menuRenderer=new QuickMenuRenderer(true);
+        quickMenu=CreateStyledMenu();
+        quickMenu.Opening+=(s,e)=>{menuOpen=true;Invalidate();};
+        quickMenu.Closed+=(s,e)=>{menuOpen=false;lastMenuClosedTicks=DateTime.UtcNow.Ticks;Invalidate();};
+
+        var fileItem=CreateItem("文件",null);
+        var fileSub=CreateDropDown();
+        fileSub.Items.Add(CreateItem("新建会话",()=>{if(NewChatRequested!=null)NewChatRequested();}));
+        fileSub.Items.Add(CreateItem("创建项目",()=>{if(NewProjectRequested!=null)NewProjectRequested();}));
+        fileItem.DropDown=fileSub;
+
+        var manualItem=CreateItem("使用手册",()=>{quickMenu.Close();if(ManualRequested!=null)ManualRequested("/help");});
+        var manualSub=CreateDropDown();
+        manualSub.Items.Add(CreateItem("全部使用手册",()=>{if(ManualRequested!=null)ManualRequested("/help");}));
+        manualSub.Items.Add(CreateItem("我的工作台",()=>{if(ManualRequested!=null)ManualRequested("/help?chapter=32-personal-workspace.md");}));
+        manualSub.Items.Add(CreateItem("经营分析与每日邮件",()=>{if(ManualRequested!=null)ManualRequested("/help?chapter=30-compass-analytics.md");}));
+        manualSub.Items.Add(CreateItem("桌面端与电脑操作",()=>{if(ManualRequested!=null)ManualRequested("/help?chapter=39-assistant-desktop.md");}));
+        manualItem.DropDown=manualSub;
+
+        versionItem=CreateItem("版本 "+ShellPolicy.Version,null);
+        versionItem.Enabled=false;
+
+        checkUpdateItem=CreateItem("检查更新",()=>{if(CheckUpdateRequested!=null)CheckUpdateRequested();});
+
+        quickMenu.Items.Add(fileItem);
+        quickMenu.Items.Add(manualItem);
+        quickMenu.Items.Add(new ToolStripSeparator{Margin=new Padding(0,4,0,4)});
+        quickMenu.Items.Add(versionItem);
+        quickMenu.Items.Add(checkUpdateItem);
+
+        ApplyTheme(true);
+    }
+
+    ContextMenuStrip CreateStyledMenu() {
+        var menu=new ContextMenuStrip {
+            ShowImageMargin=false,
+            ShowCheckMargin=false,
+            Renderer=menuRenderer,
+            Padding=new Padding(0,6,0,6),
+            Font=new Font("Microsoft YaHei UI",9.5f),
+            AutoSize=true,
+            MinimumSize=new Size(184,0)
+        };
+        menu.HandleCreated+=(s,e)=>ApplyRoundedCorner(menu.Handle);
+        return menu;
+    }
+
+    ToolStripDropDownMenu CreateDropDown() {
+        var sub=new ToolStripDropDownMenu {
+            ShowImageMargin=false,
+            ShowCheckMargin=false,
+            Renderer=menuRenderer,
+            Padding=new Padding(0,6,0,6),
+            Font=new Font("Microsoft YaHei UI",9.5f),
+            AutoSize=true,
+            MinimumSize=new Size(164,0)
+        };
+        sub.HandleCreated+=(s,e)=>ApplyRoundedCorner(sub.Handle);
+        return sub;
+    }
+
+    static void ApplyRoundedCorner(IntPtr hwnd) {
+        try {
+            int pref=DwmwcpRound;
+            DwmSetWindowAttribute(hwnd,DwmwaWindowCornerPreference,ref pref,sizeof(int));
+        } catch {}
+    }
+
+    static ToolStripMenuItem CreateItem(string text,Action onClick) {
+        var item=new ToolStripMenuItem(text) {
+            AutoSize=false,
+            Height=34,
+            Width=184,
+            Padding=new Padding(10,0,10,0),
+            TextAlign=ContentAlignment.MiddleLeft
+        };
+        if(onClick!=null) item.Click+=(s,e)=>onClick();
+        return item;
+    }
+
+    public void ApplyTheme(bool isDark) {
+        dark=isDark;
+        BackColor=dark?Color.FromArgb(18,19,23):Color.White;
+        menuRenderer.SetDark(dark);
+        quickMenu.Invalidate(true);
+        Invalidate();
+    }
+
+    public void SyncWindowState(bool isMaximized) {
+        if(maximized==isMaximized)return;
+        maximized=isMaximized;
+        Invalidate();
+    }
+
+    public void SetUpdateChecking(bool checking) {
+        checkUpdateItem.Text=checking?"正在检查更新…":"检查更新";
+        checkUpdateItem.Enabled=!checking;
+    }
+
+    Rectangle MenuButtonRect() { return new Rectangle(6,3,36,Math.Max(20,Height-6)); }
+    Rectangle CloseRect() { return new Rectangle(Width-46,0,46,Height); }
+    Rectangle MaxRect() { return new Rectangle(Width-92,0,46,Height); }
+    Rectangle MinRect() { return new Rectangle(Width-138,0,46,Height); }
+
+    int HitZone(Point pt) {
+        if(MenuButtonRect().Contains(pt))return 0;
+        if(MinRect().Contains(pt))return 1;
+        if(MaxRect().Contains(pt))return 2;
+        if(CloseRect().Contains(pt))return 3;
+        return -1;
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) {
+        base.OnMouseMove(e);
+        int z=HitZone(e.Location);
+        if(z!=hoverZone) {
+            hoverZone=z;
+            Cursor=z==0?Cursors.Hand:Cursors.Default;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseLeave(EventArgs e) {
+        base.OnMouseLeave(e);
+        if(hoverZone!=-1) { hoverZone=-1; Cursor=Cursors.Default; Invalidate(); }
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e) {
+        base.OnMouseDown(e);
+        if(e.Button!=MouseButtons.Left)return;
+        int z=HitZone(e.Location);
+        if(z==0) {
+            if(menuOpen) { quickMenu.Close(); return; }
+            if(DateTime.UtcNow.Ticks-lastMenuClosedTicks<TimeSpan.TicksPerMillisecond*220)return;
+            var r=MenuButtonRect();
+            quickMenu.Show(this,new Point(r.Left,Height+2));
+            return;
+        }
+        if(z==1 || z==2 || z==3)return;
+        if(e.Clicks==2) {
+            owner.WindowState=owner.WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
+            return;
+        }
+        ReleaseCapture();
+        SendMessage(owner.Handle,WmNclButtonDown,HtCaption,IntPtr.Zero);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e) {
+        base.OnMouseUp(e);
+        if(e.Button!=MouseButtons.Left)return;
+        int z=HitZone(e.Location);
+        if(z==1) owner.WindowState=FormWindowState.Minimized;
+        else if(z==2) owner.WindowState=owner.WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
+        else if(z==3) owner.Close();
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        var g=e.Graphics;
+        g.SmoothingMode=SmoothingMode.AntiAlias;
+        Color bg=dark?Color.FromArgb(18,19,23):Color.White;
+        Color fg=dark?Color.FromArgb(228,233,245):Color.FromArgb(44,50,66);
+        Color hoverBg=dark?Color.FromArgb(36,40,52):Color.FromArgb(236,240,246);
+        Color closeHoverBg=Color.FromArgb(196,43,28);
+
+        using(var b=new SolidBrush(bg)) g.FillRectangle(b,ClientRectangle);
+
+        // 左上角快捷菜单图标（≡）
+        var mr=MenuButtonRect();
+        if(hoverZone==0 || menuOpen) {
+            using(var path=new GraphicsPath()) {
+                int d=12;
+                path.AddArc(mr.X,mr.Y,d,d,180,90);
+                path.AddArc(mr.Right-d,mr.Y,d,d,270,90);
+                path.AddArc(mr.Right-d,mr.Bottom-d,d,d,0,90);
+                path.AddArc(mr.X,mr.Bottom-d,d,d,90,90);
+                path.CloseFigure();
+                using(var hb=new SolidBrush(hoverBg)) g.FillPath(hb,path);
+            }
+        }
+        int mx=mr.X+mr.Width/2, my=mr.Y+mr.Height/2;
+        using(var p=new Pen(fg,1.4f){StartCap=LineCap.Round,EndCap=LineCap.Round}) {
+            g.DrawLine(p,mx-7,my-4,mx+7,my-4);
+            g.DrawLine(p,mx-7,my,mx+7,my);
+            g.DrawLine(p,mx-7,my+4,mx+7,my+4);
+        }
+
+        // 右侧最小化
+        var minR=MinRect();
+        if(hoverZone==1) using(var hb=new SolidBrush(hoverBg)) g.FillRectangle(hb,minR);
+        using(var p=new Pen(fg,1.1f)) {
+            int cx=minR.X+minR.Width/2, cy=minR.Y+minR.Height/2;
+            g.DrawLine(p,cx-5,cy,cx+5,cy);
+        }
+
+        // 右侧最大化/还原
+        var maxR=MaxRect();
+        if(hoverZone==2) using(var hb=new SolidBrush(hoverBg)) g.FillRectangle(hb,maxR);
+        using(var p=new Pen(fg,1.1f)) {
+            int cx=maxR.X+maxR.Width/2, cy=maxR.Y+maxR.Height/2;
+            if(maximized) {
+                g.DrawRectangle(p,cx-5,cy-3,8,8);
+                g.DrawLine(p,cx-3,cy-5,cx+5,cy-5);
+                g.DrawLine(p,cx+5,cy-5,cx+5,cy+3);
+            } else {
+                g.DrawRectangle(p,cx-5,cy-5,10,10);
+            }
+        }
+
+        // 右侧关闭
+        var clsR=CloseRect();
+        if(hoverZone==3) using(var hb=new SolidBrush(closeHoverBg)) g.FillRectangle(hb,clsR);
+        using(var p=new Pen(hoverZone==3?Color.White:fg,1.2f)) {
+            int cx=clsR.X+clsR.Width/2, cy=clsR.Y+clsR.Height/2;
+            g.DrawLine(p,cx-5,cy-5,cx+5,cy+5);
+            g.DrawLine(p,cx+5,cy-5,cx-5,cy+5);
+        }
+    }
+
+    protected override void Dispose(bool disposing) {
+        if(disposing) {
+            quickMenu.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }
 
@@ -312,7 +631,14 @@ sealed class DesktopShell : Form {
     long competitorNavigatedAtMs;
     [DllImport("user32.dll",ExactSpelling=true)]
     static extern bool SetWindowPos(IntPtr hWnd,IntPtr hWndInsertAfter,int X,int Y,int cx,int cy,uint uFlags);
+    [DllImport("user32.dll",ExactSpelling=true)]
+    static extern int GetSystemMetrics(int index);
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativeRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct NcCalcSizeParams { public NativeRect R0, R1, R2; public IntPtr LpPos; }
     const uint SwpNoSize=0x0001,SwpNoMove=0x0002,SwpNoActivate=0x0010;
+    readonly TitleBarStrip titleBar;
     readonly EmbeddedBrowserHost embeddedBrowser=new EmbeddedBrowserHost();
     bool ready,initializing,exiting,closePending,dark;
     bool websiteThemeKnown;
@@ -351,11 +677,16 @@ sealed class DesktopShell : Form {
             ()=>OpenSystem("https://developer.microsoft.com/microsoft-edge/webview2/")
         );
         localSessions=new LocalSessionHub(this,EnsureLocalEnvironmentAsync,()=>dark,()=>exiting);
+        titleBar=new TitleBarStrip(this);
+        titleBar.NewChatRequested+=()=>{var ignored=TriggerWorkspaceQuickActionAsync("new-chat","/my-workspace?newChat=1");};
+        titleBar.NewProjectRequested+=()=>{var ignored=TriggerWorkspaceQuickActionAsync("new-project","/projects?create=1");};
+        titleBar.ManualRequested+=path=>ShowWorkspace(path);
+        titleBar.CheckUpdateRequested+=()=>{var ignored=CheckForReleaseAsync(true);};
         workPanel.Controls.Add(embeddedBrowser);workPanel.Controls.Add(workspace);workPanel.Controls.Add(splash);
         embeddedBrowser.BringToFront();
-        splash.ShowLoading(!String.IsNullOrEmpty(updatedNoticeVersion)?"已平滑升级至 v"+updatedNoticeVersion+"…":"正在初始化桌面引擎…",12f,false);
+        splash.ShowLoading(!String.IsNullOrEmpty(updatedNoticeVersion)?"已升级至 v"+updatedNoticeVersion+"…":"正在初始化桌面引擎…",12f,false);
         taskPanel.Controls.Add(assistant);
-        Controls.Add(workPanel);Controls.Add(taskPanel);
+        Controls.Add(workPanel);Controls.Add(taskPanel);Controls.Add(titleBar);
         updateNowButton=ShellStyle.Button("立即升级",()=>{var ignored=TriggerSmoothUpdateAsync();});
         updateOnExitButton=ShellStyle.Button("退出时自动更新",ScheduleUpdateOnExit);
         updateNotice.Controls.Add(releaseLabel);
@@ -363,15 +694,16 @@ sealed class DesktopShell : Form {
         updateNotice.Controls.Add(updateOnExitButton);
         updateNotice.Controls.Add(ShellStyle.Button("稍后",DeferRelease));
         Controls.Add(updateNotice);
-        ClientSizeChanged+=(s,e)=>PositionUpdateNotice();
+        updateNotice.BringToFront();
+        ClientSizeChanged+=(s,e)=>{PositionUpdateNotice();titleBar.SyncWindowState(WindowState==FormWindowState.Maximized);};
         updateNotice.SizeChanged+=(s,e)=>PositionUpdateNotice();
         assistant.Changed+=RefreshUpdateNotice;
-        updateTimer.Tick+=async(s,e)=>await CheckForReleaseAsync();
+        updateTimer.Tick+=async(s,e)=>await CheckForReleaseAsync(false);
         mediaExpiry.Tick+=(s,e)=>PurgeMediaDeliveries();
         assistant.SetupRequested+=()=>{var ignored=RequestSetup();};
         assistant.WorkspaceRequested+=()=>ShowWorkspace(null);
         Shown+=async(s,e)=>{assistant.Show();assistant.StartEngine();await Initialize();};
-        Shown+=async(s,e)=>{updateTimer.Start();localSessions.StartKeepaliveScheduler();await CheckForReleaseAsync();};
+        Shown+=async(s,e)=>{updateTimer.Start();localSessions.StartKeepaliveScheduler();await CheckForReleaseAsync(false);};
         FormClosing+=async(s,e)=>{
             if(exiting)return;
             e.Cancel=true;if(closePending)return;closePending=true;
@@ -403,17 +735,35 @@ sealed class DesktopShell : Form {
         }
         base.Dispose(disposing);
     }
-    async Task CheckForReleaseAsync() {
+    async Task CheckForReleaseAsync(bool manual) {
         if(checkingRelease || closePending || releaseDisposed)return;
         checkingRelease=true;
+        if(manual) titleBar.SetUpdateChecking(true);
         try {
+            if(manual) {
+                deferredRelease=null;
+                deferredUntil=0;
+            }
             var cancellation=releaseLifetime.Token;
             var pkg=await Task.Run(()=>DesktopUpdater.ReadLatestPackageAsync(releaseClient,cancellation));
-            if(!closePending && !releaseDisposed)ApplyReleasePackage(pkg);
-        } catch(HttpRequestException) { /* Offline clients retry on the next tick. */ }
-          catch(OperationCanceledException) { /* Timeout or shutdown. */ }
+            if(!closePending && !releaseDisposed) {
+                ApplyReleasePackage(pkg);
+                if(manual) {
+                    if(availablePackage!=null) {
+                        ShowActionError("发现新版本 v"+availablePackage.VersionText+"，正在后台准备升级。");
+                    } else {
+                        ShowActionError("当前已是最新版本（v"+ShellPolicy.Version+"），无需更新。");
+                    }
+                }
+            }
+        } catch(HttpRequestException) {
+            if(manual && !closePending && !releaseDisposed) ShowActionError("暂时无法连接更新服务，请检查网络后重试。");
+        } catch(OperationCanceledException) { /* Timeout or shutdown. */ }
           catch(ObjectDisposedException) { /* The window closed during the request. */ }
-        finally { checkingRelease=false; }
+        finally {
+            checkingRelease=false;
+            if(manual && !IsDisposed) titleBar.SetUpdateChecking(false);
+        }
     }
     void ApplyReleasePackage(ReleasePackage pkg) {
         availablePackage=pkg!=null && pkg.Version.CompareTo(new Version(ShellPolicy.Version))>0 ? pkg : null;
@@ -552,7 +902,7 @@ sealed class DesktopShell : Form {
         } catch(IOException) {} catch(UnauthorizedAccessException) {} catch(System.Security.SecurityException) {}
     }
     void ShowActionError(string text) {
-        if(!exiting&&!IsDisposed&&Visible)actionError.Show(text,this,18,18,8000);
+        if(!exiting&&!IsDisposed&&Visible)actionError.Show(text,this,18,titleBar!=null?titleBar.Height+10:18,8000);
     }
     protected override void OnHandleCreated(EventArgs e) {
         base.OnHandleCreated(e);
@@ -561,7 +911,31 @@ sealed class DesktopShell : Form {
         UpdateCaptionTheme();
     }
     protected override void WndProc(ref Message message) {
+        const int WmNcCalcSize=0x0083, WmNcHitTest=0x0084;
+        const int SmCyFrame=33, SmCxPaddedBorder=92;
+        if(message.Msg==WmNcCalcSize && message.WParam!=IntPtr.Zero) {
+            var nc=(NcCalcSizeParams)Marshal.PtrToStructure(message.LParam,typeof(NcCalcSizeParams));
+            int originalTop=nc.R0.Top;
+            base.WndProc(ref message);
+            nc=(NcCalcSizeParams)Marshal.PtrToStructure(message.LParam,typeof(NcCalcSizeParams));
+            int topInset=WindowState==FormWindowState.Maximized
+                ? Math.Max(0,GetSystemMetrics(SmCyFrame)+GetSystemMetrics(SmCxPaddedBorder))
+                : 0;
+            nc.R0.Top=originalTop+topInset;
+            Marshal.StructureToPtr(nc,message.LParam,false);
+            return;
+        }
         base.WndProc(ref message);
+        if(message.Msg==WmNcHitTest && WindowState==FormWindowState.Normal && message.Result==(IntPtr)1) {
+            int lp=message.LParam.ToInt32();
+            Point clientPt=PointToClient(new Point((short)(lp&0xFFFF),(short)((lp>>16)&0xFFFF)));
+            if(clientPt.Y>=0 && clientPt.Y<=5) {
+                if(clientPt.X<=8) message.Result=(IntPtr)13; // HTTOPLEFT
+                else if(clientPt.X>=ClientSize.Width-8) message.Result=(IntPtr)14; // HTTOPRIGHT
+                else message.Result=(IntPtr)12; // HTTOP
+                return;
+            }
+        }
         const int SettingChange=0x001a, SystemColorChange=0x0015, ThemeChanged=0x031a;
         if(message.Msg==SettingChange || message.Msg==SystemColorChange || message.Msg==ThemeChanged)UpdateCaptionTheme();
     }
@@ -573,12 +947,14 @@ sealed class DesktopShell : Form {
         appliedCaptionTheme=requested;
         WindowCaption.Apply(Handle,requested);
         WindowCaption.HideTitleAndIcon(Handle);
+        if(titleBar!=null) titleBar.ApplyTheme(requested!=false);
     }
     void ApplyTheme(bool value) {
         if(websiteThemeKnown && dark==value)return;
         websiteThemeKnown=true;dark=value;
         UpdateCaptionTheme();
         ShellStyle.Apply(this,dark);
+        if(titleBar!=null) titleBar.ApplyTheme(dark);
         workspace.DefaultBackgroundColor=dark?Color.FromArgb(17,18,23):Color.FromArgb(247,248,253);
         embeddedBrowser.Theme(dark);
         localSessions.ApplyTheme(dark);
@@ -603,6 +979,20 @@ sealed class DesktopShell : Form {
     void ShowWorkspace(string path) {
         workPanel.Visible=true;taskPanel.Visible=false;
         if(path!=null){pendingUrl=ShellPolicy.Origin+path;if(ready)workspace.CoreWebView2.Navigate(pendingUrl);}
+    }
+    /// <summary>向工作台网页派发标题栏快捷动作（新建会话 / 创建项目），未接管时回退至对应安全路由。</summary>
+    async Task TriggerWorkspaceQuickActionAsync(string action,string fallbackPath) {
+        ShowWorkspace(null);
+        if(ready && ShellPolicy.Trusted(workspace.CoreWebView2.Source)) {
+            long version=navigation;
+            try {
+                string actionJson=json.Serialize(action);
+                string handled=await workspace.CoreWebView2.ExecuteScriptAsync("(() => { if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return false; return !window.dispatchEvent(new CustomEvent('xuti-desktop-quick-action', { cancelable: true, detail: { action: " + actionJson + " } })); })()");
+                if(version!=navigation || exiting)return;
+                if(handled=="true")return;
+            } catch {}
+        }
+        ShowWorkspace(fallbackPath);
     }
     async Task RequestSetup() {
         ShowWorkspace(null);

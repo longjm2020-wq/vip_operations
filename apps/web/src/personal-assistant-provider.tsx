@@ -1597,6 +1597,42 @@ export function PersonalAssistantProvider({
     }
     focusWorkspaceSender();
   };
+  const startNewChatRef = useRef(startNewChat);
+  startNewChatRef.current = startNewChat;
+  const setStageRef = useRef(setStage);
+  setStageRef.current = setStage;
+  useEffect(() => {
+    /** 响应小序桌面端标题栏快捷面板动作（新建会话 / 创建项目）。 */
+    const onQuickAction = (event: Event) => {
+      const detail = (event as CustomEvent<{ action?: string }>).detail;
+      if (!detail?.action) return;
+      if (detail.action === "new-chat") {
+        event.preventDefault();
+        if (!inWorkspace) navigate("/my-workspace");
+        setStageRef.current("chat");
+        void startNewChatRef.current();
+      } else if (detail.action === "new-project") {
+        event.preventDefault();
+        navigate("/projects?create=1");
+      }
+    };
+    window.addEventListener("xuti-desktop-quick-action", onQuickAction);
+    return () =>
+      window.removeEventListener("xuti-desktop-quick-action", onQuickAction);
+  }, [inWorkspace, navigate]);
+  useEffect(() => {
+    if (!inWorkspace || !allowed) return;
+    const params = new URLSearchParams(location.search);
+    if (params.get("newChat") !== "1") return;
+    params.delete("newChat");
+    const nextSearch = params.toString();
+    navigate(
+      nextSearch ? `/my-workspace?${nextSearch}` : "/my-workspace",
+      { replace: true },
+    );
+    setStageRef.current("chat");
+    void startNewChatRef.current();
+  }, [allowed, inWorkspace, location.search, navigate]);
   const liveCaptions = (voiceVisible ? gptVoice.captions : []).filter(
     (caption) =>
       !messages.some(
