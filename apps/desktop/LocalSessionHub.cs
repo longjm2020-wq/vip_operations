@@ -160,8 +160,8 @@ sealed class LocalPlatformWindow : Form {
             platformName);
 
         Text = LocalSessionPolicy.DisplayName(platformName) + " · 本机会话窗口";
-        Width = 1220;
-        Height = 820;
+        Width = 1280;
+        Height = 860;
         MinimumSize = new Size(860, 560);
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Microsoft YaHei UI", 9.5f);
@@ -211,6 +211,14 @@ sealed class LocalPlatformWindow : Form {
         if (!IsHandleCreated) {
             IntPtr ignored = Handle;
         }
+        // 确保尚未 Show() 的隐藏窗口也具备完整布局尺寸，避免 WebView2 视口为 0 导致表格严重折行或菜单折叠
+        SuspendLayout();
+        int layoutW = Math.Max(ClientSize.Width, 1260);
+        int layoutH = Math.Max(ClientSize.Height, 820);
+        topBar.Bounds = new Rectangle(0, 0, layoutW, topBar.Height);
+        web.Bounds = new Rectangle(0, topBar.Height, layoutW, Math.Max(layoutH - topBar.Height, 760));
+        ResumeLayout(true);
+        PerformLayout();
         try {
             await web.EnsureCoreWebView2Async(env);
             var core = web.CoreWebView2;
@@ -288,12 +296,39 @@ sealed class LocalPlatformWindow : Form {
         };
     }
 
+    public void SetHint(string tip) {
+        if (!String.IsNullOrEmpty(tip) && !IsDisposed) hintLabel.Text = tip;
+    }
+
+    public void HideSilently() {
+        if (!IsDisposed && Visible) Hide();
+    }
+
     public void BringToForeground(string tip) {
         if (!String.IsNullOrEmpty(tip)) hintLabel.Text = tip;
         if (!Visible) Show();
         if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         BringToFront();
         Activate();
+    }
+
+    public async Task ReloadAndWaitAsync(int timeoutMs) {
+        await EnsureInitializedAsync();
+        pageLoaded = false;
+        var navTcs = new TaskCompletionSource<bool>();
+        EventHandler<CoreWebView2NavigationCompletedEventArgs> handler = null;
+        handler = (s, e) => {
+            web.CoreWebView2.NavigationCompleted -= handler;
+            navTcs.TrySetResult(e.IsSuccess);
+        };
+        web.CoreWebView2.NavigationCompleted += handler;
+        web.CoreWebView2.Reload();
+        var finished = await Task.WhenAny(navTcs.Task, Task.Delay(timeoutMs));
+        web.CoreWebView2.NavigationCompleted -= handler;
+        if (finished != navTcs.Task) {
+            throw new InvalidOperationException("页面刷新超时，请检查本机网络后重试");
+        }
+        await Task.Delay(1200);
     }
 
     public async Task NavigateAndWaitAsync(string url, int timeoutMs) {
@@ -354,9 +389,12 @@ sealed class LocalSessionHub : IDisposable {
     readonly Dictionary<string, LocalPlatformSession> sessions = new Dictionary<string, LocalPlatformSession>(StringComparer.Ordinal);
     readonly Dictionary<string, LocalPlatformWindow> windows = new Dictionary<string, LocalPlatformWindow>(StringComparer.Ordinal);
     readonly Timer keepaliveTimer = new Timer { Interval = 60 * 1000 };
+    readonly Timer compassLoginWatchTimer = new Timer { Interval = 1500 };
 
     bool keepaliveBusy;
     bool syncBusy;
+    bool compassLoginWatchBusy;
+    bool compassAutoHidePending;
     bool disposed;
 
     public LocalSessionHub(
@@ -375,6 +413,50 @@ sealed class LocalSessionHub : IDisposable {
 
         LoadState();
         keepaliveTimer.Tick += async (s, e) => await RunDueKeepalivesAsync();
+        compassLoginWatchTimer.Tick += async (s, e) => await PollCompassLoginCompletedAsync();
+    }
+
+    void StartCompassLoginWatch() {
+        if (disposed) return;
+        compassAutoHidePending = true;
+        if (!compassLoginWatchTimer.Enabled) compassLoginWatchTimer.Start();
+    }
+
+    void StopCompassLoginWatch() {
+        compassAutoHidePending = false;
+        if (compassLoginWatchTimer.Enabled) compassLoginWatchTimer.Stop();
+    }
+
+    /// <summary>魔方罗盘弹窗等待扫码/验证期间轮询登录态，一旦登录成功立即标记就绪并自动收起窗口。</summary>
+    async Task PollCompassLoginCompletedAsync() {
+        if (disposed || isExiting() || compassLoginWatchBusy || syncBusy || !compassAutoHidePending) return;
+        LocalPlatformWindow win;
+        if (!windows.TryGetValue("compass", out win) || win == null || win.IsDisposed) {
+            StopCompassLoginWatch();
+            return;
+        }
+        compassLoginWatchBusy = true;
+        try {
+            var probe = await ProbePlatformLoginAsync(win, "compass");
+            if (probe.Ready) {
+                StopCompassLoginWatch();
+                string nowIso = DateTime.UtcNow.ToString("o");
+                var s = sessions["compass"];
+                s.Status = "READY";
+                s.LastVerifiedAt = nowIso;
+                s.LastKeepaliveAt = nowIso;
+                s.Note = "本机魔方罗盘会话有效，后续更新后台静默执行";
+                ScheduleNextKeepalive(s);
+                SaveState();
+                win.HideSilently();
+            } else if (!win.Visible) {
+                // 用户手动关闭了扫码窗口且尚未完成登录，停止前台监听
+                StopCompassLoginWatch();
+            }
+        } catch {
+        } finally {
+            compassLoginWatchBusy = false;
+        }
     }
 
     /// <summary>启动后台低频保活轮询（仅检查是否到达各平台的随机保活时间点）。</summary>
@@ -489,10 +571,31 @@ sealed class LocalSessionHub : IDisposable {
     /// <summary>打开指定平台的本机原生 WebView2 登录/检查窗口。</summary>
     public async Task<object> OpenLoginWindowAsync(string platform) {
         var win = await GetOrCreateWindowAsync(platform);
-        win.BringToForeground("请在本机窗口中完成 " + LocalSessionPolicy.DisplayName(platform) + " 登录或验证，登录态会自动持久保存在本机。");
+        string tip = platform == "compass"
+            ? "请在本机窗口完成唯品会魔方罗盘扫码登录，登录成功后窗口将自动收起，后续更新无需再弹窗。"
+            : "请在本机窗口中完成 " + LocalSessionPolicy.DisplayName(platform) + " 登录或验证，登录态会自动持久保存在本机。";
+        win.BringToForeground(tip);
         string cur = win.CurrentUrl;
         if (String.IsNullOrEmpty(cur) || cur == "about:blank" || !LocalSessionPolicy.IsAllowedPlatformUrl(platform, cur)) {
             await win.NavigateAndWaitAsync(LocalSessionPolicy.EntryUrl(platform), 30000);
+        }
+        if (platform == "compass") {
+            var probe = await ProbePlatformLoginAsync(win, "compass");
+            if (!probe.Ready) {
+                StartCompassLoginWatch();
+            } else {
+                // 已登录状态下用户主动打开查看窗口，仅刷新会话状态而不强制自动关闭
+                StopCompassLoginWatch();
+                string nowIso = DateTime.UtcNow.ToString("o");
+                var s = sessions["compass"];
+                s.Status = "READY";
+                s.LastVerifiedAt = nowIso;
+                s.LastKeepaliveAt = nowIso;
+                s.Note = probe.Note;
+                ScheduleNextKeepalive(s);
+                SaveState();
+                win.SetHint("本机魔方罗盘已登录（可随时关闭本窗口，后续数据更新会在后台静默执行）");
+            }
         }
         return SessionDto(sessions[platform]);
     }
@@ -513,13 +616,20 @@ sealed class LocalSessionHub : IDisposable {
         var win = await GetOrCreateWindowAsync(platform);
         try {
             string entry = LocalSessionPolicy.EntryUrl(platform);
-            if (!silent || String.IsNullOrEmpty(win.CurrentUrl) || win.CurrentUrl == "about:blank") {
-                await win.NavigateAndWaitAsync(entry, 25000);
+            string cur = win.CurrentUrl ?? "";
+            bool compassAlreadyInside = platform == "compass" &&
+                cur.IndexOf("compass.vip.com", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                cur.IndexOf("passport.vip.com", StringComparison.OrdinalIgnoreCase) < 0 &&
+                cur.IndexOf("/login", StringComparison.OrdinalIgnoreCase) < 0;
+            if (compassAlreadyInside) {
+                // 已停留在魔方罗盘页面时轻刷当前页保活，避免退回 VIS 首页
+                await win.ReloadAndWaitAsync(25000);
             } else {
-                // 静默保活直接轻刷入口页以刷新滑动 Cookie / Token
                 await win.NavigateAndWaitAsync(entry, 25000);
             }
-            var probe = await ProbePlatformLoginAsync(win, platform);
+            var probe = platform == "compass"
+                ? await ProbeCompassSettledAsync(win, 4000)
+                : await ProbePlatformLoginAsync(win, platform);
             string nowIso = DateTime.UtcNow.ToString("o");
             if (probe.Ready) {
                 s.Status = "READY";
@@ -527,6 +637,10 @@ sealed class LocalSessionHub : IDisposable {
                 s.LastKeepaliveAt = nowIso;
                 s.Note = probe.Note;
                 ScheduleNextKeepalive(s);
+                if (platform == "compass" && compassAutoHidePending) {
+                    StopCompassLoginWatch();
+                    win.HideSilently();
+                }
             } else {
                 s.Status = "LOGIN_REQUIRED";
                 s.NextKeepaliveAt = "";
@@ -572,8 +686,15 @@ sealed class LocalSessionHub : IDisposable {
             }
             string raw = await win.EvalAsync(@"(() => {
                 const text = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\s+/g, '');
-                const challenge = /请完成(?:安全)?验证|滑动.{0,12}验证|拖动.{0,20}(?:拼图|滑块)|人机验证/.test(text);
-                const loginPage = /passport\.vip\.com|\/login|\/newlogin/i.test(location.href) || (text.includes('扫码登录') && text.includes('账号登录'));
+                const challenge = /请完成(?:安全)?验证|完成安全验证|滑动.{0,12}验证|拖动.{0,20}(?:拼图|滑块)|人机验证|机器人验证/.test(text);
+                const iframes = Array.from(document.querySelectorAll('iframe'));
+                const loginIframe = iframes.some((f) => {
+                    const src = (f.getAttribute('src') || f.src || '').toLowerCase();
+                    if (!/passport\.vip\.com|\/login|\/newlogin/.test(src)) return false;
+                    const cs = window.getComputedStyle(f);
+                    return cs && cs.display !== 'none' && cs.visibility !== 'hidden';
+                });
+                const loginPage = loginIframe || /passport\.vip\.com|\/login|\/newlogin/i.test(location.href) || (text.includes('扫码登录') && (text.includes('账号登录') || text.includes('唯品会') || text.includes('二维码')));
                 const ok = !challenge && !loginPage && (/vis\.vip\.com|compass\.vip\.com/i.test(location.hostname)) && text.length > 30;
                 return JSON.stringify({ challenge, loginPage, ok });
             })()");
@@ -584,9 +705,9 @@ sealed class LocalSessionHub : IDisposable {
                 return new LoginProbeResult { Ready = false, VerificationRequired = true, Note = "罗盘触发安全验证，请在本机窗口完成验证" };
             }
             if (ok) {
-                return new LoginProbeResult { Ready = true, Note = "本机魔方罗盘会话有效，已开启后台低频保活" };
+                return new LoginProbeResult { Ready = true, Note = "本机魔方罗盘会话有效，后续更新后台静默执行" };
             }
-            return new LoginProbeResult { Ready = false, Note = "请在桌面端本机罗盘窗口完成登录" };
+            return new LoginProbeResult { Ready = false, Note = "请在桌面端本机罗盘窗口扫码登录" };
         }
 
         // competitor (唯品会前台)
@@ -755,10 +876,21 @@ sealed class LocalSessionHub : IDisposable {
         }
     }
 
+    /// <summary>等待魔方罗盘短暂的 SSO 跳转或 SPA 首屏渲染稳定后再判定登录状态，避免已登录会话误弹窗。</summary>
+    async Task<LoginProbeResult> ProbeCompassSettledAsync(LocalPlatformWindow win, int maxWaitMs) {
+        var sw = Stopwatch.StartNew();
+        LoginProbeResult last = await ProbePlatformLoginAsync(win, "compass");
+        while (!last.Ready && !last.VerificationRequired && sw.ElapsedMilliseconds < maxWaitMs) {
+            await Task.Delay(900);
+            last = await ProbePlatformLoginAsync(win, "compass");
+        }
+        return last;
+    }
+
     /// <summary>
     /// 唯品会魔方罗盘本机 WebView2 自动下载三张近 30 天报表：
-    /// 1. 核验本机罗盘登录与滑块状态；
-    /// 2. 自动进入「自助报表 / 下载中心」定位按款号、按货号、按条码（近30天）；
+    /// 1. 后台核验本机罗盘登录态；仅在未登录或触发安全验证时弹出窗口，并在扫码完成后自动收起；
+    /// 2. 已登录状态下全程在后台静默导航（关闭普通公告/提醒 → 魔方罗盘 → 自助工具 → 自助报表/下载中心），绝不再弹窗；
     /// 3. 点击下载并通过 DownloadStarting 静默捕获 Excel/CSV 字节回传前端导入。
     /// </summary>
     public async Task<object> RunLocalCompassDownloadAsync(object[] rawDims) {
@@ -777,64 +909,95 @@ sealed class LocalSessionHub : IDisposable {
                 await win.NavigateAndWaitAsync(LocalSessionPolicy.EntryUrl("compass"), 30000);
             }
 
-            var probe = await ProbePlatformLoginAsync(win, "compass");
+            var probe = await ProbeCompassSettledAsync(win, 5000);
             if (!probe.Ready) {
                 sessions["compass"].Status = "LOGIN_REQUIRED";
                 sessions["compass"].Note = probe.Note;
                 SaveState();
                 win.BringToForeground(probe.VerificationRequired
-                    ? "唯品会罗盘触发了安全验证，请在本机窗口完成验证后回到工作台继续更新。"
-                    : "请在本机窗口扫码登录唯品会魔方罗盘，完成后回到工作台点击「继续更新」。");
+                    ? "唯品会罗盘触发了安全验证，请在本机窗口完成验证，完成后窗口将自动收起。"
+                    : "请在本机窗口扫码登录唯品会魔方罗盘，登录成功后窗口将自动收起，后续更新无需再弹窗。");
+                StartCompassLoginWatch();
                 return new {
                     status = probe.VerificationRequired ? "VERIFICATION_REQUIRED" : "LOGIN_REQUIRED",
                     note = probe.Note
                 };
             }
 
-            // 尝试自动点进魔方罗盘 -> 自助报表/下载中心，并检查是否已看到三张报表
-            string navRaw = await win.EvalAsync(BuildCompassLocateCatalogScript());
-            var navRes = ParseEvalJson(navRaw);
-            string navState = navRes != null ? AssistantForm.S(navRes, "status") : "UNKNOWN";
-            if (navState == "NAVIGATED") {
-                await Task.Delay(2500);
-                navRaw = await win.EvalAsync(BuildCompassLocateCatalogScript());
-                navRes = ParseEvalJson(navRaw);
+            // 已确认登录：收起窗口并在后台静默完成后续导航与下载，绝不再弹窗打扰
+            StopCompassLoginWatch();
+            win.HideSilently();
+
+            // 多轮后台静默导航：自动关闭普通公告/提醒、进入魔方罗盘自助报表目录并等待异步表格渲染
+            var clickedKeys = new HashSet<string>(StringComparer.Ordinal);
+            string navState = "UNKNOWN";
+            string navNote = "未能自动定位魔方罗盘近30天自助报表，请稍后重试或点击「打开本机魔方罗盘窗口」检查页面状态";
+            for (int attempt = 0; attempt < 14; attempt++) {
+                string navRaw = await win.EvalAsync(BuildCompassLocateCatalogScript(clickedKeys));
+                var navRes = ParseEvalJson(navRaw);
                 navState = navRes != null ? AssistantForm.S(navRes, "status") : "UNKNOWN";
+                string candidateNote = navRes != null ? AssistantForm.S(navRes, "note") : "";
+                if (!String.IsNullOrEmpty(candidateNote)) navNote = candidateNote;
+
+                if (navState == "READY") break;
+                if (navState == "LOGIN_REQUIRED" || navState == "VERIFICATION_REQUIRED") break;
+                if (navState == "NAVIGATED") {
+                    string key = navRes != null ? AssistantForm.S(navRes, "clickedKey") : "";
+                    if (!String.IsNullOrEmpty(key)) clickedKeys.Add(key);
+                    await Task.Delay(2000);
+                    continue;
+                }
+                if (navState == "DISMISSED_NOTICE") {
+                    await Task.Delay(700);
+                    continue;
+                }
+                if (navState == "WAITING_NOTICE" || navState == "LOADING") {
+                    await Task.Delay(1200);
+                    continue;
+                }
+                await Task.Delay(1000);
             }
+
             if (navState != "READY") {
-                string note = navRes != null ? AssistantForm.S(navRes, "note") : "请在本机罗盘窗口打开「魔方罗盘 → 自助报表/下载中心」后点击继续";
-                win.BringToForeground(note);
+                if (navState == "LOGIN_REQUIRED" || navState == "VERIFICATION_REQUIRED") {
+                    sessions["compass"].Status = "LOGIN_REQUIRED";
+                    sessions["compass"].Note = navNote;
+                    SaveState();
+                    win.BringToForeground(navNote);
+                    StartCompassLoginWatch();
+                    return new {
+                        status = navState,
+                        note = navNote
+                    };
+                }
+                // 已登录但后台暂未定位到三张报表：不弹窗打扰，直接返回清晰提示供用户查看
                 return new {
-                    status = navState == "VERIFICATION_REQUIRED" ? "VERIFICATION_REQUIRED" : (navState == "LOGIN_REQUIRED" ? "LOGIN_REQUIRED" : "NEEDS_USER"),
-                    note = note
+                    status = "NEEDS_USER",
+                    note = navNote
                 };
             }
 
             var reports = new List<object>();
             foreach (string dim in dims) {
-                var dlTask = win.BeginDownloadCapture();
-                try {
-                    string clickRaw = await win.EvalAsync(BuildCompassDownloadDimScript(dim));
-                    var clickRes = ParseEvalJson(clickRaw);
-                    if (clickRes == null || !Object.Equals(clickRes.ContainsKey("ok") ? clickRes["ok"] : false, true)) {
-                        string errNote = clickRes != null ? AssistantForm.S(clickRes, "note") : ("未找到「" + dim + "」近30天报表下载按钮");
-                        win.BringToForeground(errNote);
-                        return new { status = "NEEDS_USER", note = errNote };
+                var captured = await DownloadSingleCompassReportSilentlyAsync(win, dim);
+                if (!captured.Ok) {
+                    if (captured.Status == "LOGIN_REQUIRED" || captured.Status == "VERIFICATION_REQUIRED") {
+                        sessions["compass"].Status = "LOGIN_REQUIRED";
+                        sessions["compass"].Note = captured.Note;
+                        SaveState();
+                        win.BringToForeground(captured.Note);
+                        StartCompassLoginWatch();
                     }
-                    var done = await Task.WhenAny(dlTask, Task.Delay(90000));
-                    if (done != dlTask) {
-                        win.BringToForeground("等待罗盘报表下载超时，请检查本机罗盘窗口是否弹出验证或报表尚未生成。");
-                        return new { status = "NEEDS_USER", note = "罗盘报表下载超时（90秒），请检查本机窗口状态" };
-                    }
-                    var file = await dlTask;
-                    reports.Add(new {
-                        dimension = dim,
-                        fileName = file.FileName,
-                        base64 = Convert.ToBase64String(file.Bytes)
-                    });
-                } finally {
-                    win.EndDownloadCapture();
+                    return new {
+                        status = captured.Status,
+                        note = captured.Note
+                    };
                 }
+                reports.Add(new {
+                    dimension = dim,
+                    fileName = captured.File.FileName,
+                    base64 = Convert.ToBase64String(captured.File.Bytes)
+                });
                 await Task.Delay(500);
             }
 
@@ -842,9 +1005,10 @@ sealed class LocalSessionHub : IDisposable {
             sessions["compass"].Status = "READY";
             sessions["compass"].LastVerifiedAt = nowIso;
             sessions["compass"].LastKeepaliveAt = nowIso;
-            sessions["compass"].Note = "本机罗盘报表下载完成，已自动续期";
+            sessions["compass"].Note = "本机罗盘报表已在后台静默下载完成并自动续期";
             ScheduleNextKeepalive(sessions["compass"]);
             SaveState();
+            win.HideSilently();
 
             return new {
                 status = "OK",
@@ -853,6 +1017,83 @@ sealed class LocalSessionHub : IDisposable {
             };
         } finally {
             syncBusy = false;
+        }
+    }
+
+    sealed class CompassSingleDownloadResult {
+        public bool Ok;
+        public string Status;
+        public string Note;
+        public LocalPlatformWindow.CapturedDownload File;
+    }
+
+    /// <summary>在后台静默下载单个维度的近 30 天报表，兼容“我的报表直接下载”与“提交至下载中心后再下载”两种模式。</summary>
+    async Task<CompassSingleDownloadResult> DownloadSingleCompassReportSilentlyAsync(LocalPlatformWindow win, string dim) {
+        string kw = dim == "style" ? "款号" : (dim == "article" ? "货号" : "条码");
+        var dlTask = win.BeginDownloadCapture();
+        try {
+            string clickRaw = await win.EvalAsync(BuildCompassDownloadDimScript(dim));
+            var clickRes = ParseEvalJson(clickRaw);
+            if (clickRes == null || !Object.Equals(clickRes.ContainsKey("ok") ? clickRes["ok"] : false, true)) {
+                // 若当前停留在「下载中心」或「自助报表」子页未找到按钮，尝试在后台切换回另一子菜单重试一次
+                string altRaw = await win.EvalAsync(BuildCompassSwitchSubMenuScript());
+                var altRes = ParseEvalJson(altRaw);
+                if (altRes != null && Object.Equals(altRes.ContainsKey("switched") ? altRes["switched"] : false, true)) {
+                    await Task.Delay(2000);
+                    clickRaw = await win.EvalAsync(BuildCompassDownloadDimScript(dim));
+                    clickRes = ParseEvalJson(clickRaw);
+                }
+            }
+            if (clickRes == null || !Object.Equals(clickRes.ContainsKey("ok") ? clickRes["ok"] : false, true)) {
+                var recheck = await ProbePlatformLoginAsync(win, "compass");
+                if (!recheck.Ready) {
+                    return new CompassSingleDownloadResult {
+                        Ok = false,
+                        Status = recheck.VerificationRequired ? "VERIFICATION_REQUIRED" : "LOGIN_REQUIRED",
+                        Note = recheck.Note
+                    };
+                }
+                string errNote = clickRes != null ? AssistantForm.S(clickRes, "note") : ("未在罗盘后台找到「按" + kw + "（近30天）」的下载按钮");
+                return new CompassSingleDownloadResult { Ok = false, Status = "NEEDS_USER", Note = errNote };
+            }
+
+            // 优先等待直接触发文件下载（最多 25 秒）
+            var firstWait = await Task.WhenAny(dlTask, Task.Delay(25000));
+            if (firstWait == dlTask) {
+                var directFile = await dlTask;
+                return new CompassSingleDownloadResult { Ok = true, Status = "OK", File = directFile };
+            }
+
+            // 若点击后未直接下载，尝试自动确认同报表弹窗或切换至「下载中心」触发下载
+            string switchRaw = await win.EvalAsync(BuildCompassFallbackDownloadCenterScript(dim));
+            var switchRes = ParseEvalJson(switchRaw);
+            string switchAction = switchRes != null ? AssistantForm.S(switchRes, "action") : "";
+            if (switchAction == "SWITCHED_DOWNLOAD_CENTER") {
+                await Task.Delay(2200);
+                await win.EvalAsync(BuildCompassDownloadDimScript(dim));
+            }
+
+            var secondWait = await Task.WhenAny(dlTask, Task.Delay(65000));
+            if (secondWait != dlTask) {
+                var recheck = await ProbePlatformLoginAsync(win, "compass");
+                if (!recheck.Ready) {
+                    return new CompassSingleDownloadResult {
+                        Ok = false,
+                        Status = recheck.VerificationRequired ? "VERIFICATION_REQUIRED" : "LOGIN_REQUIRED",
+                        Note = recheck.Note
+                    };
+                }
+                return new CompassSingleDownloadResult {
+                    Ok = false,
+                    Status = "NEEDS_USER",
+                    Note = "等待「按" + kw + "（近30天）」报表下载超时，请稍后重试或检查该报表是否已生成"
+                };
+            }
+
+            var file = await dlTask;
+            return new CompassSingleDownloadResult { Ok = true, Status = "OK", File = file };
+        } finally {
+            win.EndDownloadCapture();
         }
     }
 
@@ -926,45 +1167,217 @@ sealed class LocalSessionHub : IDisposable {
         })()";
     }
 
-    static string BuildCompassLocateCatalogScript() {
+    string BuildCompassLocateCatalogScript(HashSet<string> clickedKeys) {
+        string clickedJson = json.Serialize(clickedKeys.ToArray());
         return @"(() => {
+            const clicked = new Set(" + clickedJson + @");
+            const compact = (s) => (s || '').replace(/\s+/g, '');
+            const cleanLabel = (s) => (s || '').replace(/[\uE000-\uF8FF\s]/g, '');
+            const isVisible = (el) => {
+                if (!el) return false;
+                const view = (el.ownerDocument && el.ownerDocument.defaultView) ? el.ownerDocument.defaultView : window;
+                const cs = view.getComputedStyle(el);
+                if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+                if (el.offsetParent !== null) return true;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                return !!(r && r.width > 0 && r.height > 0);
+            };
             const docs = [document];
             document.querySelectorAll('iframe').forEach((f) => { try { if (f.contentDocument) docs.push(f.contentDocument); } catch {} });
-            const allText = docs.map((d) => (d.body ? d.body.innerText : '')).join('\n');
-            if (/请完成(?:安全)?验证|滑动.{0,12}验证|拖动.{0,20}(?:拼图|滑块)|人机验证/.test(allText)) {
-                return JSON.stringify({ status: 'VERIFICATION_REQUIRED', note: '唯品会罗盘触发了人机验证，请在本机窗口完成后继续' });
+
+            // 1. 登录态与人机验证检测
+            const loginIframe = Array.from(document.querySelectorAll('iframe')).some((f) => {
+                const src = (f.getAttribute('src') || f.src || '').toLowerCase();
+                return /passport\.vip\.com|\/login|\/newlogin/.test(src) && isVisible(f);
+            });
+            const allRawText = docs.map((d) => (d.body ? d.body.innerText : '')).join('\n');
+            const allCompact = compact(allRawText);
+            if (/请完成(?:安全)?验证|完成安全验证|滑动.{0,12}验证|拖动.{0,20}(?:拼图|滑块)|人机验证|机器人验证/.test(allCompact)) {
+                return JSON.stringify({ status: 'VERIFICATION_REQUIRED', note: '唯品会罗盘触发了安全验证，请在本机窗口完成后自动继续' });
             }
-            const hasCatalog = /按款号\s*[（(]?\s*近\s*30\s*天/.test(allText) && /按货号\s*[（(]?\s*近\s*30\s*天/.test(allText) && /按条码\s*[（(]?\s*近\s*30\s*天/.test(allText);
-            if (hasCatalog) return JSON.stringify({ status: 'READY' });
+            if (loginIframe || /passport\.vip\.com|\/login|\/newlogin/i.test(location.href) || (allCompact.includes('扫码登录') && (allCompact.includes('账号登录') || allCompact.includes('二维码')))) {
+                return JSON.stringify({ status: 'LOGIN_REQUIRED', note: '本机魔方罗盘登录态已失效，请重新扫码登录' });
+            }
+
+            // 2. 自动处理普通公告或「重要提醒」（严守协议、授权、支付与人工验证边界）
+            const sensitiveRe = /协议|条款|隐私|授权|同意|承诺|签约|签署|签订|接受|免责声明|责任|验证码|安全验证|人机验证|支付|付款|订购|购买|费用|收费|开通/;
             for (const d of docs) {
-                const navs = Array.from(d.querySelectorAll('a,button,[role=""menuitem""],[role=""link""],span,div')).filter((el) => el.offsetParent !== null);
-                const target = navs.find((el) => /^(?:自助报表|下载中心|魔方罗盘|自助工具)$/.test((el.innerText || '').replace(/\s+/g, '')));
-                if (target) {
-                    target.click();
-                    return JSON.stringify({ status: 'NAVIGATED', note: '正在进入魔方罗盘自助报表目录…' });
+                const forceDialogs = Array.from(d.querySelectorAll('.vis-notice-force-read-dialog .el-dialog')).filter(isVisible);
+                for (const dlg of forceDialogs) {
+                    const txt = compact(dlg.innerText || '');
+                    if (!/本页面有\d+条关联的公告/.test(txt)) continue;
+                    if (sensitiveRe.test(txt) || dlg.querySelector('input,textarea,select,[contenteditable=""true""]')) {
+                        return JSON.stringify({ status: 'VERIFICATION_REQUIRED', note: '供应商公告需本人确认，请在本机窗口处理后继续' });
+                    }
+                    const closeBtn = Array.from(dlg.querySelectorAll('button')).find((b) => cleanLabel(b.innerText) === '关闭' && isVisible(b));
+                    if (!closeBtn || closeBtn.disabled || closeBtn.getAttribute('aria-disabled') === 'true' || closeBtn.classList.contains('is-disabled')) {
+                        return JSON.stringify({ status: 'WAITING_NOTICE', note: '正在等待供应商普通公告阅读倒计时完成…' });
+                    }
+                    closeBtn.click();
+                    return JSON.stringify({ status: 'DISMISSED_NOTICE', note: '已关闭普通公告，正在进入魔方罗盘自助报表…' });
+                }
+                const dialogs = Array.from(d.querySelectorAll('[role=""dialog""],[role=""alertdialog""],.ant-modal,.el-dialog,.modal-dialog')).filter(isVisible);
+                for (const dlg of dialogs) {
+                    const txt = compact(dlg.innerText || '');
+                    if (!txt.includes('重要提醒')) continue;
+                    const ackBtn = Array.from(dlg.querySelectorAll('button')).find((b) => /^(?:已知晓|已知悉)$/.test(cleanLabel(b.innerText)) && isVisible(b));
+                    if (!ackBtn) continue;
+                    const restock = txt.includes('用户授权抢货/订阅提醒待补货提醒') && txt.includes('断货商品数') && txt.includes('授权待补货商品数') && txt.includes('订阅待补货商品数');
+                    const checked = restock ? txt.split('用户授权抢货/订阅提醒待补货提醒').join('').split('授权待补货商品数').join('') : txt;
+                    const editableSel = restock ? 'input:not([readonly]):not([disabled]),textarea:not([readonly]):not([disabled]),select:not([disabled]),[contenteditable=""true""]' : 'input,textarea,select,[contenteditable=""true""]';
+                    if (txt.length > 4000 || sensitiveRe.test(checked) || dlg.querySelector(editableSel)) {
+                        return JSON.stringify({ status: 'VERIFICATION_REQUIRED', note: '罗盘重要提醒需本人确认，请在本机窗口处理后继续' });
+                    }
+                    ackBtn.click();
+                    return JSON.stringify({ status: 'DISMISSED_NOTICE', note: '已确认普通提醒，正在进入魔方罗盘自助报表…' });
                 }
             }
-            return JSON.stringify({ status: 'NEEDS_USER', note: '请在本机罗盘窗口打开「魔方罗盘 → 自助报表/下载中心」，看到近30天三张报表后点击继续更新' });
+
+            // 3. 合并去空白后的正文与 [title] 属性，兼容窄列折行（如 按条码（近3\n0天））与省略号悬浮提示
+            const titlesCompact = docs.map((d) => Array.from(d.querySelectorAll('[title]')).map((el) => compact(el.getAttribute('title') || '')).join('|')).join('|');
+            const haystack = allCompact + '|' + titlesCompact;
+            const hasCatalog = /按款号[（(]?近30天/.test(haystack) && /按货号[（(]?近30天/.test(haystack) && /按条码[（(]?近30天/.test(haystack);
+            if (hasCatalog) return JSON.stringify({ status: 'READY' });
+
+            // 4. 按优先级导航至自助报表目录，并跳过当前 URL 已点击过的菜单项防止死循环
+            const priorityLabels = ['自助报表', '魔方罗盘', '罗盘', '自助工具', '下载中心'];
+            const currentUrl = location.href || '';
+            for (const label of priorityLabels) {
+                const key = currentUrl + '|' + label;
+                if (clicked.has(key)) continue;
+                for (const d of docs) {
+                    const candidates = Array.from(d.querySelectorAll('a,button,[role=""menuitem""],[role=""link""],li,span,div')).filter((el) => {
+                        if (!isVisible(el)) return false;
+                        return cleanLabel(el.innerText) === label;
+                    });
+                    // 优先选择最内层精确匹配的叶子节点
+                    const leaf = candidates.find((el) => !candidates.some((other) => other !== el && el.contains(other))) || candidates[0];
+                    if (leaf) {
+                        if (leaf.scrollIntoView) leaf.scrollIntoView({ block: 'center' });
+                        leaf.click();
+                        return JSON.stringify({ status: 'NAVIGATED', clickedKey: key, note: '正在后台进入魔方罗盘「' + label + '」…' });
+                    }
+                }
+            }
+            if (/compass\.vip\.com/i.test(location.hostname) || allCompact.includes('自助报表') || allCompact.includes('下载中心')) {
+                return JSON.stringify({ status: 'LOADING', note: '正在后台等待魔方罗盘自助报表列表加载…' });
+            }
+            return JSON.stringify({ status: 'NEEDS_USER', note: '暂未在后台定位到魔方罗盘近30天三张自助报表，请稍后重试或点击「打开本机魔方罗盘窗口」核对页面状态' });
         })()";
     }
 
     static string BuildCompassDownloadDimScript(string dim) {
         string kw = dim == "style" ? "款号" : (dim == "article" ? "货号" : "条码");
+        string other1 = dim == "style" ? "货号" : "款号";
+        string other2 = dim == "barcode" ? "货号" : "条码";
         return @"(() => {
-            const re = new RegExp('按" + kw + @"\\s*[（(]?\\s*近\\s*30\\s*天');
+            const compact = (s) => (s || '').replace(/\s+/g, '');
+            const isVisible = (el) => {
+                if (!el) return false;
+                const view = (el.ownerDocument && el.ownerDocument.defaultView) ? el.ownerDocument.defaultView : window;
+                const cs = view.getComputedStyle(el);
+                if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+                if (el.offsetParent !== null) return true;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                return !!(r && r.width > 0 && r.height > 0);
+            };
+            const isDisabled = (el) => !!(el.disabled || el.getAttribute('aria-disabled') === 'true' || (el.className && /is-disabled|disabled/i.test(String(el.className))) || (el.closest && el.closest('[disabled],[aria-disabled=""true""],.is-disabled')));
+            const re = new RegExp('按" + kw + @"[（(]?近30天');
+            const otherRe1 = new RegExp('按" + other1 + @"[（(]?近30天');
+            const otherRe2 = new RegExp('按" + other2 + @"[（(]?近30天');
+            const dlRe = /^(?:立即)?下载(?:报表|文件|Excel|EXCEL)?$/;
             const docs = [document];
             document.querySelectorAll('iframe').forEach((f) => { try { if (f.contentDocument) docs.push(f.contentDocument); } catch {} });
             for (const d of docs) {
-                const rows = Array.from(d.querySelectorAll('tr,[role=""row""],.el-table__row,.ant-table-row,li')).filter((el) => el.offsetParent !== null && re.test(el.innerText || ''));
-                for (const row of rows) {
-                    const dl = Array.from(row.querySelectorAll('a,button,[role=""button""],span')).find((el) => /^\s*(?:立即)?下载(?:报表|文件|Excel|EXCEL)?\s*$/.test(el.innerText || '') && el.offsetParent !== null);
+                const rawRows = Array.from(d.querySelectorAll('tr,[role=""row""],.el-table__row,.ant-table-row,li')).filter(isVisible);
+                for (const row of rawRows) {
+                    const rowCompact = compact(row.innerText || '');
+                    const titlesCompact = Array.from(row.querySelectorAll('[title]')).map((n) => compact(n.getAttribute('title') || '')).join('|');
+                    const combined = rowCompact + '|' + titlesCompact;
+                    if (!re.test(combined)) continue;
+                    if (otherRe1.test(combined) || otherRe2.test(combined)) continue;
+                    const controls = Array.from(row.querySelectorAll('a,button,[role=""button""],span')).filter((el) => isVisible(el) && !isDisabled(el) && dlRe.test(compact(el.innerText || '')));
+                    const dl = controls.find((el) => !controls.some((other) => other !== el && el.contains(other))) || controls[0];
                     if (dl) {
+                        if (dl.scrollIntoView) dl.scrollIntoView({ block: 'center' });
                         dl.click();
                         return JSON.stringify({ ok: true });
                     }
                 }
             }
-            return JSON.stringify({ ok: false, note: '未在当前罗盘页面找到「按" + kw + @"（近30天）」的下载按钮，请在本机窗口确认报表已生成' });
+            return JSON.stringify({ ok: false, note: '未在魔方罗盘后台找到「按" + kw + @"（近30天）」的可用下载按钮，请确认该报表已生成' });
+        })()";
+    }
+
+    static string BuildCompassFallbackDownloadCenterScript(string dim) {
+        string kw = dim == "style" ? "款号" : (dim == "article" ? "货号" : "条码");
+        return @"(() => {
+            const compact = (s) => (s || '').replace(/\s+/g, '');
+            const cleanLabel = (s) => (s || '').replace(/[\uE000-\uF8FF\s]/g, '');
+            const isVisible = (el) => {
+                if (!el) return false;
+                const view = (el.ownerDocument && el.ownerDocument.defaultView) ? el.ownerDocument.defaultView : window;
+                const cs = view.getComputedStyle(el);
+                if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return false;
+                if (el.offsetParent !== null) return true;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                return !!(r && r.width > 0 && r.height > 0);
+            };
+            const re = new RegExp('按" + kw + @"[（(]?近30天');
+            const docs = [document];
+            document.querySelectorAll('iframe').forEach((f) => { try { if (f.contentDocument) docs.push(f.contentDocument); } catch {} });
+            // 若弹出了含当前报表名称的普通确认弹窗，点击确认
+            for (const d of docs) {
+                const dialogs = Array.from(d.querySelectorAll('[role=""dialog""],.el-dialog,.ant-modal')).filter(isVisible);
+                for (const dlg of dialogs) {
+                    const txt = compact(dlg.innerText || '');
+                    if (!re.test(txt)) continue;
+                    const confirmBtn = Array.from(dlg.querySelectorAll('button')).find((b) => /^(?:确认|确定|立即下载|生成报表)$/.test(cleanLabel(b.innerText)) && isVisible(b) && !b.disabled);
+                    if (confirmBtn) {
+                        confirmBtn.click();
+                        return JSON.stringify({ action: 'CONFIRMED_DIALOG' });
+                    }
+                }
+            }
+            // 否则切换到左侧「下载中心」查找已生成的下载任务
+            for (const d of docs) {
+                const items = Array.from(d.querySelectorAll('a,button,[role=""menuitem""],[role=""link""],li,span,div')).filter((el) => isVisible(el) && cleanLabel(el.innerText) === '下载中心');
+                const leaf = items.find((el) => !items.some((other) => other !== el && el.contains(other))) || items[0];
+                if (leaf) {
+                    leaf.click();
+                    return JSON.stringify({ action: 'SWITCHED_DOWNLOAD_CENTER' });
+                }
+            }
+            return JSON.stringify({ action: 'NONE' });
+        })()";
+    }
+
+    static string BuildCompassSwitchSubMenuScript() {
+        return @"(() => {
+            const compact = (s) => (s || '').replace(/\s+/g, '');
+            const cleanLabel = (s) => (s || '').replace(/[\uE000-\uF8FF\s]/g, '');
+            const isVisible = (el) => {
+                if (!el) return false;
+                const view = (el.ownerDocument && el.ownerDocument.defaultView) ? el.ownerDocument.defaultView : window;
+                const cs = view.getComputedStyle(el);
+                if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return false;
+                if (el.offsetParent !== null) return true;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                return !!(r && r.width > 0 && r.height > 0);
+            };
+            const docs = [document];
+            document.querySelectorAll('iframe').forEach((f) => { try { if (f.contentDocument) docs.push(f.contentDocument); } catch {} });
+            const allText = compact(docs.map((d) => (d.body ? d.body.innerText : '')).join('\n'));
+            const targetLabel = allText.includes('我的报表') ? '下载中心' : '自助报表';
+            for (const d of docs) {
+                const items = Array.from(d.querySelectorAll('a,button,[role=""menuitem""],[role=""link""],li,span,div')).filter((el) => isVisible(el) && cleanLabel(el.innerText) === targetLabel);
+                const leaf = items.find((el) => !items.some((other) => other !== el && el.contains(other))) || items[0];
+                if (leaf) {
+                    leaf.click();
+                    return JSON.stringify({ switched: true, target: targetLabel });
+                }
+            }
+            return JSON.stringify({ switched: false });
         })()";
     }
 
@@ -973,6 +1386,8 @@ sealed class LocalSessionHub : IDisposable {
         disposed = true;
         keepaliveTimer.Stop();
         keepaliveTimer.Dispose();
+        compassLoginWatchTimer.Stop();
+        compassLoginWatchTimer.Dispose();
         foreach (var win in windows.Values.ToArray()) {
             try { if (win != null && !win.IsDisposed) win.Dispose(); } catch { }
         }
@@ -1008,6 +1423,16 @@ sealed class LocalSessionHub : IDisposable {
             LocalSessionPolicy.ValidateMessage(bad, "local-session-open", ShellPolicy.Origin, ShellPolicy.Origin);
         } catch { rejected = true; }
         if (!rejected) throw new Exception("Invalid local session platform accepted");
+        string wrappedSample = Regex.Replace("按条码（近3\r\n0天）按货号（近3\n0天）按款号（近30天）", @"\s+", "");
+        if (!Regex.IsMatch(wrappedSample, @"按款号[（(]?近30天") ||
+            !Regex.IsMatch(wrappedSample, @"按货号[（(]?近30天") ||
+            !Regex.IsMatch(wrappedSample, @"按条码[（(]?近30天")) {
+            throw new Exception("Wrapped compass report name matching failed");
+        }
+        string dlScript = BuildCompassDownloadDimScript("barcode");
+        if (dlScript.IndexOf("按条码", StringComparison.Ordinal) < 0) {
+            throw new Exception("Compass download script missing target dimension");
+        }
     }
 }
 }

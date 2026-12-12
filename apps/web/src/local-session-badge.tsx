@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { App, Button, Space, Switch, Tag, Tooltip, Typography } from "antd";
 import { DesktopOutlined, ReloadOutlined } from "@ant-design/icons";
@@ -9,6 +9,7 @@ import {
   isDesktopClient,
   openLocalSessionWindow,
   toggleLocalSessionKeepalive,
+  type LocalPlatformSessionState,
   type LocalSessionPlatform,
 } from "./desktop-client";
 import { when } from "./shared";
@@ -27,10 +28,12 @@ export function LocalSessionBadge({
   platform,
   compact = false,
   onUpdated,
+  onStatusChange,
 }: {
   platform: LocalSessionPlatform;
   compact?: boolean;
   onUpdated?: () => void;
+  onStatusChange?: (status: LocalPlatformSessionState["status"] | undefined) => void;
 }) {
   const { message } = App.useApp();
   const [busy, setBusy] = useState("");
@@ -41,12 +44,17 @@ export function LocalSessionBadge({
     queryKey: ["local-session-hub-status"],
     queryFn: () => getLocalSessionsStatus(),
     enabled: supported,
-    refetchInterval: 30000,
+    refetchInterval: (query) =>
+      query.state.data?.sessions?.[platform]?.status === "READY" ? 30000 : 2500,
     retry: false,
   });
 
   const info = statusQuery.data?.sessions?.[platform];
   const label = platformNames[platform];
+
+  useEffect(() => {
+    onStatusChange?.(info?.status);
+  }, [info?.status, onStatusChange]);
 
   if (!inDesktop) {
     return (
@@ -83,7 +91,11 @@ export function LocalSessionBadge({
     setBusy("open");
     try {
       await openLocalSessionWindow(platform);
-      message.info(`已打开本机${label}窗口，登录态将持久保存在本机`);
+      message.info(
+        platform === "compass"
+          ? "已打开本机魔方罗盘窗口，扫码登录后窗口将自动收起，后续更新无需再弹窗"
+          : `已打开本机${label}窗口，登录态将持久保存在本机`,
+      );
       await statusQuery.refetch();
       onUpdated?.();
     } catch (e) {
@@ -101,7 +113,7 @@ export function LocalSessionBadge({
       if (next.status === "READY") {
         message.success(`本机${label}会话有效，已完成保活续期`);
       } else {
-        message.warning(next.note || `请在弹出的本机窗口完成${label}登录`);
+        message.warning(next.note || `请点击「打开本机${label}窗口」完成登录`);
       }
       onUpdated?.();
     } catch (e) {

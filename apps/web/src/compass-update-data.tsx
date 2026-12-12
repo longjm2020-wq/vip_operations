@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Modal, Progress, Space, Tag } from "antd";
 import {
   DesktopOutlined,
@@ -11,6 +11,7 @@ import {
   canUseLocalSessionHub,
   isDesktopClient,
   runLocalCompassDownload,
+  type LocalPlatformSessionState,
 } from "./desktop-client";
 import { LocalSessionBadge } from "./local-session-badge";
 import { readWorkbook } from "./sheet-excel";
@@ -60,9 +61,17 @@ export function CompassUpdateData({ manage }: { manage: boolean }) {
   const [error, setError] = useState("");
   const [dimStates, setDimStates] =
     useState<Record<CompassDimension, DimProgressState>>(initialDimState);
+  const pendingAutoResumeRef = useRef(false);
+  const prevCompassStatusRef = useRef<LocalPlatformSessionState["status"] | undefined>(undefined);
 
   const inDesktop = isDesktopClient();
   const hubReady = canUseLocalSessionHub();
+
+  useEffect(() => {
+    if (!open) {
+      pendingAutoResumeRef.current = false;
+    }
+  }, [open]);
 
   const status = useQuery<CompassUpdateStatusView>({
     queryKey: ["compass-update-status"],
@@ -92,21 +101,30 @@ export function CompassUpdateData({ manage }: { manage: boolean }) {
     }
 
     setRunning(true);
+    pendingAutoResumeRef.current = false;
     setDimStates({
-      style: { stage: "DOWNLOADING", percent: 15, note: "等待本机罗盘下载…" },
-      article: { stage: "DOWNLOADING", percent: 10, note: "等待本机罗盘下载…" },
-      barcode: { stage: "DOWNLOADING", percent: 5, note: "等待本机罗盘下载…" },
+      style: { stage: "DOWNLOADING", percent: 15, note: "正在后台静默下载…" },
+      article: { stage: "DOWNLOADING", percent: 10, note: "正在后台静默下载…" },
+      barcode: { stage: "DOWNLOADING", percent: 5, note: "正在后台静默下载…" },
     });
 
     try {
       const dl = await runLocalCompassDownload(["style", "article", "barcode"]);
       if (dl.status !== "OK" || !dl.reports?.length) {
+        const needsLoginOrVerify =
+          dl.status === "LOGIN_REQUIRED" || dl.status === "VERIFICATION_REQUIRED";
+        if (needsLoginOrVerify) {
+          pendingAutoResumeRef.current = true;
+        }
         const note =
           dl.note ||
-          "请在本机弹出的魔方罗盘窗口完成扫码登录或安全验证，再点击「继续更新」";
+          (needsLoginOrVerify
+            ? "请在本机弹出的魔方罗盘窗口完成扫码登录或安全验证，完成后窗口会自动收起并继续后台更新"
+            : "魔方罗盘后台下载暂未完成，请稍后点击「继续更新」重试");
         setError(note);
         message.warning(note);
         setDimStates(initialDimState());
+        void queryClient.invalidateQueries({ queryKey: ["local-session-hub-status"] });
         return;
       }
 
@@ -195,6 +213,26 @@ export function CompassUpdateData({ manage }: { manage: boolean }) {
     }
   }
 
+  const startLocalUpdateRef = useRef(startLocalUpdate);
+  startLocalUpdateRef.current = startLocalUpdate;
+
+  const handleCompassStatusChange = useCallback(
+    (nextStatus: LocalPlatformSessionState["status"] | undefined) => {
+      const prevStatus = prevCompassStatusRef.current;
+      prevCompassStatusRef.current = nextStatus;
+      if (!open || running || nextStatus !== "READY") return;
+      if (prevStatus && prevStatus !== "READY") {
+        setError("");
+      }
+      if (pendingAutoResumeRef.current) {
+        pendingAutoResumeRef.current = false;
+        message.info("魔方罗盘扫码登录完成，正在后台静默继续更新");
+        void startLocalUpdateRef.current();
+      }
+    },
+    [message, open, running],
+  );
+
   const completedCount = compassDimensions.filter(
     (d) => dimStates[d].stage === "COMPLETE",
   ).length;
@@ -248,15 +286,18 @@ export function CompassUpdateData({ manage }: { manage: boolean }) {
           <Alert
             type="info"
             showIcon
-            title="本机 WebView2 持久会话 + 后台低频保活"
+            title="本机 WebView2 持久会话 + 后台静默更新"
             description={
               targetRange
-                ? `目标统计区间：${targetRange.startDate} 至 ${targetRange.endDate}（连续近30天）。罗盘登录态仅保存在本机桌面端并后台低频自动续期，已移除云端登录托管。`
-                : "罗盘登录态仅保存在本机桌面端并后台低频自动续期，已移除云端登录托管。"
+                ? `目标统计区间：${targetRange.startDate} 至 ${targetRange.endDate}（连续近30天）。首次扫码登录后窗口会自动收起，后续更新全程在后台静默下载并低频保活，无需再弹窗（仅登录失效或触发安全验证时弹出）。`
+                : "首次扫码登录后窗口会自动收起，后续更新全程在后台静默下载并低频保活，无需再弹窗（仅登录失效或触发安全验证时弹出）。"
             }
           />
 
-          <LocalSessionBadge platform="compass" />
+          <LocalSessionBadge
+            platform="compass"
+            onStatusChange={handleCompassStatusChange}
+          />
 
           {!hubReady && (
             <Alert
