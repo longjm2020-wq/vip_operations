@@ -65,23 +65,34 @@ for (const name of libraries)
     path.join(build, path.basename(name)),
     await archive.file(name).async("nodebuffer"),
   );
-const iconPng = await sharp(
-  Buffer.from(
-    '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" rx="56" fill="#4658ef"/><path d="M62 68L128 128L194 68M62 188L128 128L194 188" fill="none" stroke="white" stroke-width="22" stroke-linejoin="round"/></svg>',
-  ),
-)
-  .png()
-  .toBuffer();
-const iconHeader = Buffer.alloc(22);
+const iconSource = path.join(root, "apps/desktop/xuti-icon.png");
+const iconSizes = [256, 64, 48, 32, 16];
+const iconFrames = await Promise.all(
+  iconSizes.map(async (size) => ({
+    size,
+    data: await sharp(iconSource)
+      .resize(size, size, { fit: "contain", kernel: sharp.kernel.lanczos3 })
+      .png({ compressionLevel: 9 })
+      .toBuffer(),
+  })),
+);
+const iconHeader = Buffer.alloc(6 + iconFrames.length * 16);
 iconHeader.writeUInt16LE(1, 2);
-iconHeader.writeUInt16LE(1, 4);
-iconHeader.writeUInt16LE(1, 10);
-iconHeader.writeUInt16LE(32, 12);
-iconHeader.writeUInt32LE(iconPng.length, 14);
-iconHeader.writeUInt32LE(22, 18);
+iconHeader.writeUInt16LE(iconFrames.length, 4);
+let iconOffset = iconHeader.length;
+iconFrames.forEach((frame, index) => {
+  const entry = 6 + index * 16;
+  iconHeader.writeUInt8(frame.size === 256 ? 0 : frame.size, entry);
+  iconHeader.writeUInt8(frame.size === 256 ? 0 : frame.size, entry + 1);
+  iconHeader.writeUInt16LE(1, entry + 4);
+  iconHeader.writeUInt16LE(32, entry + 6);
+  iconHeader.writeUInt32LE(frame.data.length, entry + 8);
+  iconHeader.writeUInt32LE(iconOffset, entry + 12);
+  iconOffset += frame.data.length;
+});
 await fs.writeFile(
   path.join(build, "xuti.ico"),
-  Buffer.concat([iconHeader, iconPng]),
+  Buffer.concat([iconHeader, ...iconFrames.map((f) => f.data)]),
 );
 const framework = path.join(
   process.env.WINDIR || "C:/Windows",
@@ -187,7 +198,9 @@ for (const file of sourceFiles.filter(
 ))
   add(
     "source/" + path.basename(file),
-    (await fs.readFile(path.join(root, file), "utf8")).replace(/\r\n/g, "\n"),
+    file.endsWith(".png")
+      ? await fs.readFile(path.join(root, file))
+      : (await fs.readFile(path.join(root, file), "utf8")).replace(/\r\n/g, "\n"),
   );
 const bytes = await zip.generateAsync({
   type: "nodebuffer",

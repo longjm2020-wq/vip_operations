@@ -20,6 +20,7 @@ export const sourceFiles = [
   "apps/desktop/DesktopUpdater.cs",
   "apps/desktop/LocalSessionHub.cs",
   "apps/desktop/DesktopShell.cs",
+  "apps/desktop/xuti-icon.png",
   "apps/desktop/app.manifest",
   "apps/desktop/启动小序.cmd",
   "apps/desktop/README.txt",
@@ -31,15 +32,13 @@ export const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 export async function desktopSourceHashes() {
   return Object.fromEntries(
     await Promise.all(
-      sourceFiles.map(async (file) => [
-        file,
-        sha256(
-          (await fs.readFile(path.join(root, file), "utf8")).replace(
-            /\r\n/g,
-            "\n",
-          ),
-        ),
-      ]),
+      sourceFiles.map(async (file) => {
+        const fullPath = path.join(root, file);
+        const content = file.endsWith(".png")
+          ? await fs.readFile(fullPath)
+          : (await fs.readFile(fullPath, "utf8")).replace(/\r\n/g, "\n");
+        return [file, sha256(content)];
+      }),
     ),
   );
 }
