@@ -1,7 +1,7 @@
 {
-  "version": "1.10.1",
+  "version": "1.10.2",
   "platform": "win-x64",
-  "sha256": "e5f1cc3d3560a4a00afeecbbaccf78b0b6617b290676b510329c0fc15c03b07c",
+  "sha256": "9772ae89a5fe83211438d5493738247a0bd9f9eba1176a1d5f2c19d10817ce46",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "98f516b683a84828af7ca9c513e81a3d88d6526525901c5f77a7e01c3b77e8f7",
     "apps/desktop/DesktopExplorer.cs": "36c1b7afd22364f0d810315ce8d6486991dc9759b808ef1bae6b2840dad8f156",
@@ -18,12 +18,12 @@
     "apps/desktop/CompetitorCollector.cs": "c9e2fd56c53907fb0ad6ef246f9a0e4d5daacda9784ab1d2c5df2fbef6097f1c",
     "apps/desktop/SplashOverlay.cs": "c7ea70caf282dfd94bbaec5a3b622c040556bb041c3fe5bee8804b946150e502",
     "apps/desktop/DesktopUpdater.cs": "54f56add948757d459ff9c1802618e1c783ab2f32b2ececd40d992dcc4bf8445",
-    "apps/desktop/LocalSessionHub.cs": "fa2f0c89d21b713263186030f719c3c0b3c62f69ca11af870a9c7d817276e328",
+    "apps/desktop/LocalSessionHub.cs": "2b9dbbecb6b9a3d81048e825de9056df537c7e7b8dd41b8fc91c230647bae329",
     "apps/desktop/DesktopShell.cs": "3a20483601301ac5a57d792beff02f34d78289662ce7780d7b4856fc1e0331d1",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
-    "apps/desktop/README.txt": "5f809c30464e9c1f35f545b667d50422e2e279643c856aaa8761f44e8d884d47",
-    "apps/desktop/version.json": "6f2d94a7f4a9bebd4fd47fb38dd528b5bd9c769cf32a9d1c5bc2c294953b1f79",
+    "apps/desktop/README.txt": "09dd7ed9d9a34abf1175803d937d4095d78b7e29c1dbdc86bad6ddfba59abd20",
+    "apps/desktop/version.json": "67708b2ab1d39999414653c356d0dc79955c210dacaca83ab926c70606bf12c9",
     "scripts/build-desktop.mjs": "a8e562fd51c8252f37ce221645584035c9eb3ab85a31ad2114f413e995d3adbd",
     "scripts/desktop-artifact.mjs": "587471378e28a0c2639f2d5ac27964852c91dec3bc33abfd79ebce4997a83937"
   }

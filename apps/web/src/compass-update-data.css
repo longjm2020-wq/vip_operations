@@ -119,7 +119,80 @@
   justify-content: center;
   gap: 12px;
 }
+.compass-silent-progress-card {
+  position: fixed;
+  top: 64px;
+  right: 24px;
+  width: 368px;
+  max-width: calc(100vw - 32px);
+  z-index: 1050;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.compass-silent-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.compass-silent-progress-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  min-width: 0;
+}
+.compass-silent-progress-pct {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--app-secondary);
+}
+.compass-silent-progress-alert {
+  padding: 8px 10px;
+}
+.compass-silent-progress-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.compass-silent-progress-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--app-muted);
+}
+.compass-silent-progress-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.compass-silent-progress-row-head .ant-tag {
+  margin: 0;
+  font-size: 11px;
+  line-height: 18px;
+}
+.compass-silent-progress-note {
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 @media (max-width: 600px) {
+  .compass-silent-progress-card {
+    right: 16px;
+    left: 16px;
+    width: auto;
+  }
   .compass-update-dimensions {
     grid-template-columns: 1fr;
   }

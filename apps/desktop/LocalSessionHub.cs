@@ -243,6 +243,14 @@ sealed class LocalPlatformWindow : Form {
                     e.Handled = true;
                 }
             };
+            core.PermissionRequested += (s, e) => {
+                // 放行官方白名单域名的连续多文件自动下载权限，防止第 2、3 张报表下载被 Chromium 静默拦截
+                if (e.PermissionKind == CoreWebView2PermissionKind.MultipleAutomaticDownloads &&
+                    LocalSessionPolicy.IsAllowedPlatformUrl(platform, e.Uri)) {
+                    e.State = CoreWebView2PermissionState.Allow;
+                    e.Handled = true;
+                }
+            };
             core.DownloadStarting += OnDownloadStarting;
             readyTcs.TrySetResult(true);
         } catch (Exception ex) {
@@ -261,17 +269,23 @@ sealed class LocalPlatformWindow : Form {
         }
 
         // 自动化同步期间静默拦截下载文件，不弹另存为框
+        if (waiter.Task.IsCompleted) {
+            e.Cancel = true;
+            e.Handled = true;
+            return;
+        }
         Directory.CreateDirectory(downloadDir);
         string rawName = Path.GetFileName(e.ResultFilePath ?? "");
         if (String.IsNullOrWhiteSpace(rawName)) rawName = platform + "-" + DateTime.Now.ToString("yyyyMMddHHmmss") + ".xlsx";
         string safeName = Regex.Replace(rawName, @"[^\w\.\-\u4e00-\u9fa5\(\)（）]", "_");
         string targetPath = Path.Combine(downloadDir, Guid.NewGuid().ToString("N") + "_" + safeName);
 
+        e.Cancel = false;
         e.ResultFilePath = targetPath;
         e.Handled = true;
 
         var op = e.DownloadOperation;
-        op.StateChanged += (s, args) => {
+        Action checkDownloadState = () => {
             if (op.State == CoreWebView2DownloadState.Completed) {
                 try {
                     var fi = new FileInfo(targetPath);
@@ -294,6 +308,9 @@ sealed class LocalPlatformWindow : Form {
                 waiter.TrySetException(new InvalidOperationException("平台报表下载被中断，请重试"));
             }
         };
+        op.StateChanged += (s, args) => checkDownloadState();
+        // 若极小文件在事件订阅前已完成，立即收口避免永久等待
+        checkDownloadState();
     }
 
     public void SetHint(string tip) {
@@ -1057,23 +1074,26 @@ sealed class LocalSessionHub : IDisposable {
                 return new CompassSingleDownloadResult { Ok = false, Status = "NEEDS_USER", Note = errNote };
             }
 
-            // 优先等待直接触发文件下载（最多 25 秒）
-            var firstWait = await Task.WhenAny(dlTask, Task.Delay(25000));
+            // 优先等待直接触发文件下载（最多 18 秒）
+            var firstWait = await Task.WhenAny(dlTask, Task.Delay(18000));
             if (firstWait == dlTask) {
                 var directFile = await dlTask;
                 return new CompassSingleDownloadResult { Ok = true, Status = "OK", File = directFile };
             }
 
-            // 若点击后未直接下载，尝试自动确认同报表弹窗或切换至「下载中心」触发下载
+            // 若首次点击未触发下载（例如平台刚完成上一份下载仍在冷却），先检查确认框/下载中心或重点击一次
             string switchRaw = await win.EvalAsync(BuildCompassFallbackDownloadCenterScript(dim));
             var switchRes = ParseEvalJson(switchRaw);
             string switchAction = switchRes != null ? AssistantForm.S(switchRes, "action") : "";
             if (switchAction == "SWITCHED_DOWNLOAD_CENTER") {
                 await Task.Delay(2200);
                 await win.EvalAsync(BuildCompassDownloadDimScript(dim));
+            } else if (switchAction == "NONE") {
+                await Task.Delay(1500);
+                await win.EvalAsync(BuildCompassDownloadDimScript(dim));
             }
 
-            var secondWait = await Task.WhenAny(dlTask, Task.Delay(65000));
+            var secondWait = await Task.WhenAny(dlTask, Task.Delay(55000));
             if (secondWait != dlTask) {
                 var recheck = await ProbePlatformLoginAsync(win, "compass");
                 if (!recheck.Ready) {
