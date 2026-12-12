@@ -6,10 +6,8 @@ import {
   DownOutlined,
   LogoutOutlined,
   PictureOutlined,
-  ReadOutlined,
   UploadOutlined,
 } from "@ant-design/icons";
-import { Link } from "react-router-dom";
 import { api, queryClient } from "./api";
 import { Row, UserRoles } from "./shared";
 import { prepareUpload, readUpload } from "./upload-file";
@@ -28,12 +26,10 @@ export function AccountMenu({
   user,
   onLogout,
   avatarOnly = false,
-  manualTo,
 }: {
   user: Row;
   onLogout: () => Promise<void>;
   avatarOnly?: boolean;
-  manualTo?: string;
 }) {
   const { message } = App.useApp();
   const [editing, setEditing] = useState(false),
@@ -168,24 +164,6 @@ export function AccountMenu({
         menu={{
           items: [
             { key: "avatar", icon: <PictureOutlined />, label: "更换头像" },
-            ...(manualTo
-              ? [
-                  {
-                    key: "manual",
-                    icon: <ReadOutlined />,
-                    label: (
-                      <Link
-                        to={manualTo}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title="打开当前模块使用手册，保留当前页面"
-                      >
-                        使用手册
-                      </Link>
-                    ),
-                  },
-                ]
-              : []),
             { type: "divider" },
             {
               key: "logout",
@@ -195,7 +173,6 @@ export function AccountMenu({
             },
           ],
           onClick: async ({ key }) => {
-            if (key === "manual") return;
             if (key === "avatar") {
               setPreview(undefined);
               setEditing(true);

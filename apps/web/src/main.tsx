@@ -76,7 +76,7 @@ const VipPage = lazyPage(() => import("./vip").then(module => ({ default: module
 const ProjectTablesPage = lazyPage(()=>import("./project-tables").then(module=>({default:module.ProjectTablesPage})));
 const ProjectTablePage = lazyPage(()=>import("./project-tables").then(module=>({default:module.ProjectTablePage})));
 const StyleSelectionsPage = lazyPage(() => import("./style-selections").then(module => ({ default: module.StyleSelectionsPage })));
-import { ManualPage, manualHref } from "./manual";
+import { ManualPage } from "./manual";
 import { PersonalAssistantProvider } from "./personal-assistant-provider";
 import { AssistantWebsiteOpening } from "./assistant-website-opening";
 import { WorkspaceCompanion } from "./workspace-companion";
@@ -465,7 +465,6 @@ function Workspace({ user }: { user: Row }) {
               <AccountMenu
                 user={user}
                 avatarOnly={personalWorkspace}
-                manualTo={manualHref(location.pathname)}
                 onLogout={handleLogout}
               />
             </Space>

@@ -295,6 +295,7 @@ export function PersonalAssistantProvider({
     useState<AssistantToolSection>("browser");
   const [workspaceChatOpen, setWorkspaceChatOpen] = useState(false);
   const [selectedEmployee, setSelectedEmployee] = useState<string>();
+  const [createProjectSignal, setCreateProjectSignal] = useState(0);
   const [knowledgeTarget, setKnowledgeTarget] = useState<KnowledgeTarget>();
   const [activeKnowledgeItem, setActiveKnowledgeItem] =
     useState<string>("overview");
@@ -1602,7 +1603,7 @@ export function PersonalAssistantProvider({
   const setStageRef = useRef(setStage);
   setStageRef.current = setStage;
   useEffect(() => {
-    /** 响应小序桌面端标题栏快捷面板动作（新建会话 / 创建项目）。 */
+    /** 响应小序桌面端标题栏快捷面板动作（新建会话 / 创建 AI 协作项目）。 */
     const onQuickAction = (event: Event) => {
       const detail = (event as CustomEvent<{ action?: string }>).detail;
       if (!detail?.action) return;
@@ -1613,7 +1614,10 @@ export function PersonalAssistantProvider({
         void startNewChatRef.current();
       } else if (detail.action === "new-project") {
         event.preventDefault();
-        navigate("/projects?create=1");
+        if (!inWorkspace) navigate("/my-workspace");
+        setSelectedEmployee(undefined);
+        setStageRef.current("employees");
+        setCreateProjectSignal((n) => n + 1);
       }
     };
     window.addEventListener("xuti-desktop-quick-action", onQuickAction);
@@ -1623,15 +1627,24 @@ export function PersonalAssistantProvider({
   useEffect(() => {
     if (!inWorkspace || !allowed) return;
     const params = new URLSearchParams(location.search);
-    if (params.get("newChat") !== "1") return;
+    const wantsNewChat = params.get("newChat") === "1";
+    const wantsNewProject = params.get("newProject") === "1";
+    if (!wantsNewChat && !wantsNewProject) return;
     params.delete("newChat");
+    params.delete("newProject");
     const nextSearch = params.toString();
     navigate(
       nextSearch ? `/my-workspace?${nextSearch}` : "/my-workspace",
       { replace: true },
     );
-    setStageRef.current("chat");
-    void startNewChatRef.current();
+    if (wantsNewProject) {
+      setSelectedEmployee(undefined);
+      setStageRef.current("employees");
+      setCreateProjectSignal((n) => n + 1);
+    } else {
+      setStageRef.current("chat");
+      void startNewChatRef.current();
+    }
   }, [allowed, inWorkspace, location.search, navigate]);
   const liveCaptions = (voiceVisible ? gptVoice.captions : []).filter(
     (caption) =>
@@ -3949,6 +3962,7 @@ export function PersonalAssistantProvider({
           select={setSelectedEmployee}
           drafts={employeeDrafts}
           setDrafts={setEmployeeDrafts}
+          createProjectSignal={createProjectSignal}
           activeKnowledgeItem={activeKnowledgeItem}
           onActiveKnowledgeItemChange={setActiveKnowledgeItem}
           knowledgeView={

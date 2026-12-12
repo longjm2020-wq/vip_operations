@@ -1383,6 +1383,7 @@ export function AssistantEmployeesPanel({
   select,
   drafts,
   setDrafts,
+  createProjectSignal = 0,
   knowledgeView,
   activeKnowledgeItem: controlledKnowledgeItem,
   onActiveKnowledgeItemChange,
@@ -1393,6 +1394,7 @@ export function AssistantEmployeesPanel({
   setDrafts: React.Dispatch<
     React.SetStateAction<Record<string, EmployeeDraft>>
   >;
+  createProjectSignal?: number;
   knowledgeView?: ReactNode;
   activeKnowledgeItem?: string;
   onActiveKnowledgeItemChange?: (item: string) => void;
@@ -1463,7 +1465,15 @@ export function AssistantEmployeesPanel({
   const [homeView, setHomeView] = useState<"groups" | "board">(
     selection === boardEntry ? "board" : "groups",
   );
-  const [composerOpen, setComposerOpen] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(createProjectSignal > 0);
+  const lastCreateProjectSignal = useRef(createProjectSignal);
+  useEffect(() => {
+    if (createProjectSignal <= 0 || createProjectSignal === lastCreateProjectSignal.current) return;
+    lastCreateProjectSignal.current = createProjectSignal;
+    setHomeView("groups");
+    setComposerOpen(true);
+    select(undefined);
+  }, [createProjectSignal, select]);
   const [editingEmployee, setEditingEmployee] = useState(false),
     [sending, setSending] = useState(false),
     [error, setError] = useState("");

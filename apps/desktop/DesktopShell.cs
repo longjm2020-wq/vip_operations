@@ -282,7 +282,7 @@ sealed class TitleBarStrip : Panel {
     [DllImport("dwmapi.dll",ExactSpelling=true)]
     static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
     [DllImport("user32.dll",ExactSpelling=true)] static extern bool ReleaseCapture();
-    [DllImport("user32.dll",ExactSpelling=true)] static extern IntPtr SendMessage(IntPtr hWnd,int msg,IntPtr wParam,IntPtr lParam);
+    [DllImport("user32.dll",EntryPoint="SendMessageW",ExactSpelling=true)] static extern IntPtr SendMessage(IntPtr hWnd,int msg,IntPtr wParam,IntPtr lParam);
     const int WmNclButtonDown=0x00A1;
     static readonly IntPtr HtCaption=new IntPtr(2);
 
@@ -320,13 +320,7 @@ sealed class TitleBarStrip : Panel {
         fileSub.Items.Add(CreateItem("创建项目",()=>{if(NewProjectRequested!=null)NewProjectRequested();}));
         fileItem.DropDown=fileSub;
 
-        var manualItem=CreateItem("使用手册",()=>{quickMenu.Close();if(ManualRequested!=null)ManualRequested("/help");});
-        var manualSub=CreateDropDown();
-        manualSub.Items.Add(CreateItem("全部使用手册",()=>{if(ManualRequested!=null)ManualRequested("/help");}));
-        manualSub.Items.Add(CreateItem("我的工作台",()=>{if(ManualRequested!=null)ManualRequested("/help?chapter=32-personal-workspace.md");}));
-        manualSub.Items.Add(CreateItem("经营分析与每日邮件",()=>{if(ManualRequested!=null)ManualRequested("/help?chapter=30-compass-analytics.md");}));
-        manualSub.Items.Add(CreateItem("桌面端与电脑操作",()=>{if(ManualRequested!=null)ManualRequested("/help?chapter=39-assistant-desktop.md");}));
-        manualItem.DropDown=manualSub;
+        var manualItem=CreateItem("使用手册",()=>{if(ManualRequested!=null)ManualRequested("/help");});
 
         versionItem=CreateItem("版本 "+ShellPolicy.Version,null);
         versionItem.Enabled=false;
@@ -679,7 +673,7 @@ sealed class DesktopShell : Form {
         localSessions=new LocalSessionHub(this,EnsureLocalEnvironmentAsync,()=>dark,()=>exiting);
         titleBar=new TitleBarStrip(this);
         titleBar.NewChatRequested+=()=>{var ignored=TriggerWorkspaceQuickActionAsync("new-chat","/my-workspace?newChat=1");};
-        titleBar.NewProjectRequested+=()=>{var ignored=TriggerWorkspaceQuickActionAsync("new-project","/projects?create=1");};
+        titleBar.NewProjectRequested+=()=>{var ignored=TriggerWorkspaceQuickActionAsync("new-project","/my-workspace?newProject=1");};
         titleBar.ManualRequested+=path=>ShowWorkspace(path);
         titleBar.CheckUpdateRequested+=()=>{var ignored=CheckForReleaseAsync(true);};
         workPanel.Controls.Add(embeddedBrowser);workPanel.Controls.Add(workspace);workPanel.Controls.Add(splash);
