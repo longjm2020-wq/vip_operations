@@ -6,9 +6,10 @@ import {
   PlusOutlined,
   ReloadOutlined,
 } from "@ant-design/icons";
-import type {
-  AssistantMemory,
-  AssistantMemoryEntry,
+import {
+  assistantMemoryMaxEntries,
+  type AssistantMemory,
+  type AssistantMemoryEntry,
 } from "../../../packages/contracts/src/personal-assistant";
 
 export function AssistantMemoryPanel({
@@ -49,8 +50,7 @@ export function AssistantMemoryPanel({
   return (
     <section className="assistant-memory-panel" aria-label="个人记忆管理">
       <p className="assistant-privacy">
-        只有你能查看和管理。勾选“使用个人记忆”后随消息发送给
-        AI；清空对话不会删除记忆。
+        只有你能查看和管理。默认随小序对话自动启用（并与个人知识库及历史对话摘要共同构成长久记忆库），可在对话设置中关闭；清空或新建对话不会删除记忆。
       </p>
       <div className="assistant-memory-toolbar">
         <Button
@@ -59,11 +59,11 @@ export function AssistantMemoryPanel({
             clearSuggestion();
             setDraft({ id: crypto.randomUUID(), title: "", content: "" });
           }}
-          disabled={saving || entries.length >= 40}
+          disabled={saving || entries.length >= assistantMemoryMaxEntries}
         >
           新增记忆
         </Button>
-        <span>{entries.length} / 40</span>
+        <span>{entries.length} / {assistantMemoryMaxEntries}</span>
         <Button
           icon={<ReloadOutlined />}
           onClick={refresh}

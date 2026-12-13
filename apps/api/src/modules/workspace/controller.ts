@@ -23,6 +23,12 @@ import { libraryKindSchema } from "../../../../../packages/contracts/src/project
 import { libraryConfig, contentSummary } from "../projects/library.js";
 import { AuthRequest, context } from "../../http.js";
 import { clearAssistant, readAssistant, sendAssistant } from "./assistant.js";
+import {
+  activateAssistantThread,
+  deleteAssistantThread,
+  listAssistantThreads,
+  startNewAssistantThread,
+} from "./assistant-threads.js";
 import { readLiveAssistantProgress } from "./assistant-trace.js";
 import { publicAgentCatalog } from "./agent-models.js";
 import { requireAssistant } from "./assistant-memory.js";
@@ -371,6 +377,33 @@ export class PersonalWorkspaceController {
   @Post("assistant/clear")
   async assistantClear(@Req() request: AuthRequest, @Body() input: unknown) {
     return clearAssistant(context(request), input);
+  }
+  @Get("assistant/threads")
+  async assistantThreads(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return listAssistantThreads(context(request));
+  }
+  @Post("assistant/threads/new")
+  async assistantThreadNew(@Req() request: AuthRequest, @Body() input: unknown) {
+    return startNewAssistantThread(context(request), input, readAssistant);
+  }
+  @Post("assistant/threads/:id/activate")
+  async assistantThreadActivate(
+    @Req() request: AuthRequest,
+    @Param("id") threadId: string,
+    @Body() input: unknown,
+  ) {
+    return activateAssistantThread(context(request), threadId, input, readAssistant);
+  }
+  @Post("assistant/threads/:id/delete")
+  async assistantThreadDelete(
+    @Req() request: AuthRequest,
+    @Param("id") threadId: string,
+  ) {
+    return deleteAssistantThread(context(request), threadId, readAssistant);
   }
   @Get("assistant/memory")
   async assistantMemory(

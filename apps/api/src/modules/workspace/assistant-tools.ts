@@ -30,6 +30,8 @@ import {
   assistantSafeError,
 } from "./assistant-actions.js";
 import { searchAgentWeb, searchTool } from "./agent-search.js";
+import { upsertAssistantMemoryEntries } from "./assistant-memory.js";
+import { recallLongTermMemory } from "./assistant-threads.js";
 
 type ToolDefinition = {
   type: "function";
@@ -163,8 +165,28 @@ export function assistantToolDefinitions(c: Context) {
         ]
       : []),
     tool(
+      "search_long_term_memory",
+      "按关键词检索当前用户的长久记忆库（包括个人记忆、知识库笔记、以及过往历史对话摘要与片段）。当用户询问之前聊过的内容、既定方案、历史记录或知识库资料时主动调用。",
+      {
+        query: {
+          type: "string",
+          description: "要检索的关键词或主题（如款号、项目名、决策内容、个人偏好等）",
+        },
+      },
+      ["query"],
+    ),
+    tool(
+      "save_long_term_memory",
+      "当用户明确要求“记住某件事、存入记忆库、以后都按这个规则来”时，直接将非敏感的长期偏好、工作规则或固定业务背景持久化写入用户的长久记忆库（严禁保存密码、密钥或令牌），后续所有新对话均会自动延续。",
+      {
+        title: { type: "string", description: "简短记忆标题（不超过 40 字）" },
+        content: { type: "string", description: "需要长期记住的清晰事实或偏好（不超过 500 字）" },
+      },
+      ["title", "content"],
+    ),
+    tool(
       "propose_memory",
-      "用户明确要求记住个人工作偏好时，提取一条待保存记忆。不能保存密码、密钥或他人资料，不自动写入，用户核对后保存。",
+      "用户要求先核对草稿再保存个人偏好时，提取一条待确认记忆草稿。不能保存密码、密钥或他人资料。",
       { title: { type: "string" }, content: { type: "string" } },
       ["title", "content"],
     ),
@@ -547,6 +569,71 @@ export async function executeAssistantTool(
         citations: found.citations,
         instruction:
           "请基于上述真实检索结果和来源链接直接用简洁中文回复用户，保留可核验的仓库/网页名称、核心特点与链接，不要编造未出现的仓库或地址。",
+      };
+    } else if (name === "search_long_term_memory") {
+      const { query } = parse(
+        z.object({ query: z.string().trim().min(1).max(200) }).strict(),
+        input,
+      );
+      const recalled = await recallLongTermMemory(c, query, {
+        includePersonalMemory: true,
+      });
+      evidence.title = `长久记忆库检索 · ${query.slice(0, 28)}`;
+      evidence.summary = `命中个人记忆 ${recalled.personalMemories.length} 条、知识库 ${recalled.knowledgeHits.length} 段、历史对话 ${recalled.relatedThreads.length} 个。`;
+      evidence.rows = [
+        ...recalled.knowledgeHits.slice(0, 4).map((hit) => ({
+          label: `知识库 · ${hit.title}`,
+          value: hit.heading ? `${hit.heading}：${hit.excerpt.slice(0, 80)}` : hit.excerpt.slice(0, 80),
+        })),
+        ...recalled.relatedThreads.slice(0, 4).map((thread) => ({
+          label: `历史对话 · ${thread.title}`,
+          value: (thread.matchedExcerpts[0] || thread.summary).slice(0, 80),
+        })),
+      ];
+      session.evidence.push(evidence);
+      return {
+        ok: true,
+        query,
+        personalMemories: recalled.personalMemories.map(({ title, content }) => ({
+          title,
+          content,
+        })),
+        knowledgeHits: recalled.knowledgeHits.map(({ title, heading, excerpt, confidential }) => ({
+          title: confidential ? "保密授权知识库" : title,
+          heading,
+          excerpt,
+        })),
+        relatedThreads: recalled.relatedThreads,
+      };
+    } else if (name === "save_long_term_memory") {
+      const memory = parse(
+        z
+          .object({
+            title: z.string().trim().min(1).max(40),
+            content: z.string().trim().min(1).max(500),
+          })
+          .strict(),
+        input,
+      );
+      const result = await upsertAssistantMemoryEntries(c.actor.id, [memory]);
+      if (result.skippedSensitive > 0) {
+        return {
+          ok: false,
+          error: "包含密码、密钥或令牌等敏感信息，已拒绝写入记忆库。",
+        };
+      }
+      evidence.title = `已写入长久记忆 · ${memory.title}`;
+      evidence.summary = result.saved.length
+        ? memory.content.slice(0, 120)
+        : "相同内容已在长久记忆库中，无需重复写入。";
+      session.evidence.push(evidence);
+      return {
+        ok: true,
+        persisted: true,
+        alreadyExists: result.saved.length === 0,
+        memory,
+        instruction:
+          "该条信息已直接持久化保存到用户的长久记忆库（可在「个人记忆」随时编辑或删除），请简洁确认已记住。",
       };
     } else if (name === "propose_memory") {
       const memory = parse(

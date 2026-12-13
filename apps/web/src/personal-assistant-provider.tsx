@@ -55,6 +55,7 @@ import {
   type AssistantAction,
   type AssistantMemory,
   type AssistantMemoryEntry,
+  type AssistantThreadSummary,
 } from "../../../packages/contracts/src/personal-assistant";
 import { assistantNavigationTools } from "../../../packages/contracts/src/assistant-voice-commands";
 import {
@@ -239,6 +240,24 @@ function readDesktopAutoControl(userId: string): boolean {
     return true;
   }
 }
+const includeMemoryKey = (userId: string) =>
+  `xuti-assistant-include-memory:${userId}`;
+/** 读取当前账号是否启用个人记忆与长久记忆库，默认开启。 */
+function readIncludeMemoryPreference(userId: string): boolean {
+  try {
+    return localStorage.getItem(includeMemoryKey(userId)) !== "0";
+  } catch {
+    return true;
+  }
+}
+/** 持久化当前账号的个人记忆库开关偏好。 */
+function writeIncludeMemoryPreference(userId: string, enabled: boolean): void {
+  try {
+    localStorage.setItem(includeMemoryKey(userId), enabled ? "1" : "0");
+  } catch {
+    /* 忽略存储受限环境 */
+  }
+}
 const currentBrowserPagePrefix = "在小序独立浏览器中操作当前网页：";
 const currentLocalPagePrefix = "在小序本地浏览器中操作当前网页：";
 const browserPagePrefixes = [currentBrowserPagePrefix, currentLocalPagePrefix];
@@ -352,10 +371,12 @@ export function PersonalAssistantProvider({
     setWorkMode("smart");
     setWorkSettings(null);
     setWebPaused(false);
+    setIncludeMemoryState(readIncludeMemoryPreference(user.id));
     setActiveThreadId(crypto.randomUUID());
     setSavedThreads(loadSavedThreads(user.id));
     setThreadsExplicitlyCleared(hasExplicitlyClearedThreads(user.id));
     setViewingThreadId(null);
+    setSwitchingThreadId(null);
     setOptimisticBlankChat(false);
     setLocalEmbeddedMessages([]);
     setEmbeddedBrowserRunningNote("");
@@ -1004,7 +1025,19 @@ export function PersonalAssistantProvider({
         ? 3000
         : 30000,
   });
-  const [includeMemory, setIncludeMemory] = useState(false);
+  const [includeMemory, setIncludeMemoryState] = useState<boolean>(() =>
+    readIncludeMemoryPreference(user.id),
+  );
+  const setIncludeMemory = useCallback(
+    (enabled: boolean) => {
+      setIncludeMemoryState(enabled);
+      writeIncludeMemoryPreference(user.id, enabled);
+    },
+    [user.id],
+  );
+  const [switchingThreadId, setSwitchingThreadId] = useState<string | null>(
+    null,
+  );
   const [voiceReply, setVoiceReply] = useState(false),
     [voiceReminders, setVoiceReminders] = useState(false);
   const [executing, setExecuting] = useState<string | null>(null);
@@ -1481,24 +1514,184 @@ export function PersonalAssistantProvider({
       voice.speak,
     ],
   );
+  const serverThreadsQuery = useQuery({
+    queryKey: ["personal-assistant-threads", user.id],
+    enabled: allowed,
+    staleTime: 15000,
+    queryFn: async () => {
+      try {
+        const res = await api("/my-workspace/assistant/threads");
+        const payload = res?.data as
+          | {
+              activeThreadId?: string | null;
+              threads?: AssistantThreadSummary[];
+            }
+          | undefined;
+        return {
+          activeThreadId: payload?.activeThreadId ?? null,
+          threads: Array.isArray(payload?.threads) ? payload.threads : [],
+        };
+      } catch {
+        return {
+          activeThreadId: null,
+          threads: [] as AssistantThreadSummary[],
+        };
+      }
+    },
+  });
+  const serverThreads = serverThreadsQuery.data?.threads || [];
+  useEffect(() => {
+    const serverActiveId =
+      data?.activeThreadId || serverThreadsQuery.data?.activeThreadId;
+    if (serverActiveId && serverActiveId !== activeThreadId) {
+      setActiveThreadId(serverActiveId);
+    }
+  }, [
+    data?.activeThreadId,
+    serverThreadsQuery.data?.activeThreadId,
+    activeThreadId,
+  ]);
+  const mergedThreads = useMemo<SavedChatThread[]>(() => {
+    const localById = new Map(savedThreads.map((item) => [item.id, item]));
+    const seen = new Set<string>();
+    const combined: SavedChatThread[] = [];
+    for (const remote of serverThreads) {
+      seen.add(remote.id);
+      const local = localById.get(remote.id);
+      combined.push({
+        id: remote.id,
+        title: remote.title || local?.title || "新对话",
+        updatedAt: remote.updatedAt || local?.updatedAt || new Date().toISOString(),
+        messages: local?.messages || [],
+      });
+    }
+    for (const local of savedThreads) {
+      if (seen.has(local.id) || !local.messages.length) continue;
+      combined.push(local);
+    }
+    return combined
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, 40);
+  }, [savedThreads, serverThreads]);
   const serverMessages = data?.messages || [];
   const viewedThread = viewingThreadId
-    ? savedThreads.find((item) => item.id === viewingThreadId)
+    ? mergedThreads.find((item) => item.id === viewingThreadId)
     : undefined;
-  const suppressResidualServerMessages = shouldSuppressResidualServerMessages({
-    savedThreads,
-    explicitlyCleared: threadsExplicitlyCleared,
-    viewingThreadId,
-    busy: busy || sending || !!executing,
-  });
+  const suppressResidualServerMessages =
+    serverThreads.length === 0 &&
+    shouldSuppressResidualServerMessages({
+      savedThreads,
+      explicitlyCleared: threadsExplicitlyCleared,
+      viewingThreadId,
+      busy: busy || sending || !!executing,
+    });
   const messages =
     optimisticBlankChat || suppressResidualServerMessages
       ? localEmbeddedMessages
-      : viewedThread
+      : viewedThread && viewedThread.messages.length > 0
         ? viewedThread.messages
         : localEmbeddedMessages.length
           ? [...serverMessages, ...localEmbeddedMessages]
           : serverMessages;
+  /** 激活并切换至指定云端/本地历史会话，确保后续发言无缝延续该对话上下文。 */
+  const activateSavedThread = useCallback(
+    async (
+      thread: SavedChatThread,
+      options?: { silent?: boolean },
+    ): Promise<AssistantConversation | undefined> => {
+      if (sending || !!executing || data?.state === "PENDING") {
+        if (!options?.silent) {
+          message.info("当前对话仍在回复，请稍候再切换会话");
+        }
+        return undefined;
+      }
+      if (
+        thread.id === activeThreadId &&
+        serverMessages.length > 0 &&
+        !viewingThreadId
+      ) {
+        return data;
+      }
+      setSwitchingThreadId(thread.id);
+      setViewingThreadId(thread.id);
+      setError("");
+      setDraftOverride(undefined);
+      setLocalEmbeddedMessages([]);
+      setEmbeddedBrowserRunningNote("");
+      const fallbackMessages = thread.messages.length
+        ? thread.messages
+        : undefined;
+      const callActivate = async (version?: number) => {
+        const res = await api(
+          `/my-workspace/assistant/threads/${thread.id}/activate`,
+          "POST",
+          {
+            ...(typeof version === "number" ? { version } : {}),
+            title: thread.title,
+            ...(fallbackMessages ? { fallbackMessages } : {}),
+          },
+        );
+        return res.data as AssistantConversation;
+      };
+      try {
+        let activated: AssistantConversation;
+        try {
+          activated = await callActivate(data?.version);
+        } catch (cause) {
+          if ((cause as { status?: number })?.status === 409) {
+            const latest = await q.refetch();
+            const latestVersion = (
+              latest.data?.data as AssistantConversation | undefined
+            )?.version;
+            activated = await callActivate(latestVersion);
+          } else {
+            throw cause;
+          }
+        }
+        queryClient.setQueryData(["personal-assistant", user.id], {
+          data: activated,
+        });
+        const resolvedId = activated.activeThreadId || thread.id;
+        setActiveThreadId(resolvedId);
+        setViewingThreadId(null);
+        setOptimisticBlankChat(false);
+        setThreadsExplicitlyCleared(false);
+        if (activated.messages.length) {
+          setSavedThreads((prev) => {
+            const next = upsertActiveThread(prev, resolvedId, activated.messages);
+            saveThreadsToStorage(user.id, next);
+            return next;
+          });
+        }
+        void serverThreadsQuery.refetch();
+        return activated;
+      } catch (cause) {
+        if (!options?.silent) {
+          message.error(
+            `切换历史对话失败：${(cause as Error).message || "请稍后重试"}`,
+          );
+        }
+        return undefined;
+      } finally {
+        setSwitchingThreadId((current) =>
+          current === thread.id ? null : current,
+        );
+      }
+    },
+    [
+      activeThreadId,
+      data,
+      executing,
+      message,
+      q,
+      queryClient,
+      sending,
+      serverMessages.length,
+      serverThreadsQuery,
+      user.id,
+      viewingThreadId,
+    ],
+  );
   // 清空服务端活跃会话（若版本落后则自动刷新一次版本号后重试，避免旧对话遗留复活）。
   const clearServerConversation = useCallback(
     async (versionHint?: number) => {
@@ -1587,13 +1780,14 @@ export function PersonalAssistantProvider({
         !!task.groupName,
     )
     .slice(0, 6);
-  const filteredSavedThreads = filterSavedThreads(savedThreads, threadSearch);
+  const filteredSavedThreads = filterSavedThreads(mergedThreads, threadSearch);
   const startNewChat = async () => {
     if (sending || !!executing || data?.state === "PENDING") {
       message.info("当前对话仍在回复，请稍候再新建聊天");
       return;
     }
     setViewingThreadId(null);
+    setSwitchingThreadId(null);
     setDraftOverride(undefined);
     setError("");
     setLocalEmbeddedMessages([]);
@@ -1609,10 +1803,41 @@ export function PersonalAssistantProvider({
       setActiveThreadId(archived.nextActiveId);
       setOptimisticBlankChat(true);
       try {
-        await api("/my-workspace/assistant/clear", "POST", {
-          version: data.version,
-        });
-        await q.refetch();
+        const startOnServer = async (version?: number) => {
+          const res = await api("/my-workspace/assistant/threads/new", "POST", {
+            ...(typeof version === "number" ? { version } : {}),
+          });
+          return res.data as AssistantConversation;
+        };
+        let created: AssistantConversation | undefined;
+        try {
+          created = await startOnServer(data.version);
+        } catch (cause) {
+          const status = (cause as { status?: number })?.status;
+          if (status === 409) {
+            const latest = await q.refetch();
+            const latestVersion = (
+              latest.data?.data as AssistantConversation | undefined
+            )?.version;
+            created = await startOnServer(latestVersion);
+          } else if (status === 404) {
+            await api("/my-workspace/assistant/clear", "POST", {
+              version: data.version,
+            });
+            await q.refetch();
+          } else {
+            throw cause;
+          }
+        }
+        if (created) {
+          queryClient.setQueryData(["personal-assistant", user.id], {
+            data: created,
+          });
+          if (created.activeThreadId) {
+            setActiveThreadId(created.activeThreadId);
+          }
+        }
+        void serverThreadsQuery.refetch();
       } catch (cause) {
         message.error((cause as Error).message);
       } finally {
@@ -1708,7 +1933,21 @@ export function PersonalAssistantProvider({
       voice.listening
     )
       return;
-    if (viewingThreadId) setViewingThreadId(null);
+    let activeConversationVersion = data?.version;
+    if (viewingThreadId) {
+      const pendingThread = mergedThreads.find(
+        (item) => item.id === viewingThreadId,
+      );
+      if (pendingThread) {
+        const activated = await activateSavedThread(pendingThread, {
+          silent: true,
+        });
+        if (activated) {
+          activeConversationVersion = activated.version;
+        }
+      }
+      setViewingThreadId(null);
+    }
     if (optimisticBlankChat) setOptimisticBlankChat(false);
     if (threadsExplicitlyCleared) setThreadsExplicitlyCleared(false);
     if (
@@ -2361,7 +2600,7 @@ export function PersonalAssistantProvider({
             (docked ? effectiveAutoDesktopTargetId : desktopDeviceId);
       const input = {
         message: value.trim(),
-        version: data.version,
+        version: activeConversationVersion ?? data.version,
         requestId,
         includePersonalContext: siteRequest && includeContext,
         includeMemory: siteRequest && includeMemory,
@@ -2514,7 +2753,11 @@ export function PersonalAssistantProvider({
       );
     } finally {
       try {
-        if (isCurrent()) await q.refetch();
+        if (isCurrent()) {
+          await q.refetch();
+          void serverThreadsQuery.refetch();
+          if (includeMemory) void memory.refetch();
+        }
       } finally {
         if (activeSend.current === requestId) activeSend.current = null;
         if (isCurrent()) {
@@ -2887,10 +3130,10 @@ export function PersonalAssistantProvider({
           onChange={(e) => setIncludeMemory(e.target.checked)}
           disabled={busy}
         >
-          使用个人记忆
+          使用个人记忆与长久记忆库
         </Checkbox>
         <p>
-          仅勾选后随本次文字或语音提问附带；未保存草稿和私有备忘不发送。已发送内容仍在对话历史中。
+          默认开启：提问时自动结合你的个人记忆、个人/授权知识库及过往对话摘要，并持续自动沉淀你明确交代的长期偏好（不包含密码、密钥等敏感凭证）。
         </p>
         <strong>声音</strong>
         <Checkbox
@@ -4427,7 +4670,11 @@ export function PersonalAssistantProvider({
           )}
           {viewedThread && (
             <div className="chat-codex-history-notice">
-              <span>正在查看历史会话 · {viewedThread.title}</span>
+              <span>
+                {switchingThreadId === viewedThread.id
+                  ? `正在载入历史会话上下文 · ${viewedThread.title}`
+                  : `历史会话 · ${viewedThread.title}`}
+              </span>
               <Button
                 type="link"
                 size="small"
@@ -5034,14 +5281,7 @@ export function PersonalAssistantProvider({
                           className={`workspace-sublist-row${isActive ? " is-active" : ""}`}
                           title={thread.title}
                           onClick={() => {
-                            if (
-                              thread.id === activeThreadId &&
-                              serverMessages.length > 0
-                            ) {
-                              setViewingThreadId(null);
-                            } else {
-                              setViewingThreadId(thread.id);
-                            }
+                            void activateSavedThread(thread);
                           }}
                         >
                           <span
@@ -5064,6 +5304,9 @@ export function PersonalAssistantProvider({
                               savedThreads,
                               thread.id,
                             );
+                            const remainingCount = mergedThreads.filter(
+                              (item) => item.id !== thread.id,
+                            ).length;
                             const isDeletingActive =
                               thread.id === activeThreadId ||
                               (Boolean(serverMessages[0]?.id) &&
@@ -5074,11 +5317,11 @@ export function PersonalAssistantProvider({
                             if (viewingThreadId === thread.id) {
                               setViewingThreadId(null);
                             }
-                            if (nextThreads.length === 0) {
+                            if (remainingCount === 0) {
                               setThreadsExplicitlyCleared(true);
                             }
                             if (
-                              (isDeletingActive || nextThreads.length === 0) &&
+                              (isDeletingActive || remainingCount === 0) &&
                               serverMessages.length > 0 &&
                               !sending &&
                               !executing &&
@@ -5086,10 +5329,35 @@ export function PersonalAssistantProvider({
                             ) {
                               setActiveThreadId(crypto.randomUUID());
                               setOptimisticBlankChat(true);
-                              void clearServerConversation(data?.version).finally(
-                                () => setOptimisticBlankChat(false),
-                              );
                             }
+                            void api(
+                              `/my-workspace/assistant/threads/${thread.id}/delete`,
+                              "POST",
+                              {},
+                            )
+                              .then((res) => {
+                                const payload = res?.data as
+                                  | {
+                                      clearedActive?: boolean;
+                                      conversation?: AssistantConversation;
+                                    }
+                                  | undefined;
+                                if (payload?.conversation) {
+                                  queryClient.setQueryData(
+                                    ["personal-assistant", user.id],
+                                    { data: payload.conversation },
+                                  );
+                                } else if (isDeletingActive || remainingCount === 0) {
+                                  void clearServerConversation(data?.version);
+                                }
+                                void serverThreadsQuery.refetch();
+                              })
+                              .catch(() => {
+                                if (isDeletingActive || remainingCount === 0) {
+                                  void clearServerConversation(data?.version);
+                                }
+                              })
+                              .finally(() => setOptimisticBlankChat(false));
                           }}
                         >
                           <CloseOutlined />

@@ -33,6 +33,8 @@ const TOOL_LABELS: Record<string, string> = {
   prepare_sync: "准备数据同步确认卡片",
   create_employee_task_group: "自动组建 AI 员工任务执行群",
   search_web: "联网检索 GitHub 与公开网页",
+  search_long_term_memory: "检索个人长久记忆库、知识库与历史对话",
+  save_long_term_memory: "写入个人长久记忆库",
   propose_memory: "整理个人工作偏好记忆草稿",
   create_document: "提交办公文档生成任务",
   generate_image: "提交画面生成任务",

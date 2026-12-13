@@ -40,6 +40,14 @@ import { searchAgentWeb } from "./agent-search.js";
 import { encryptionReady } from "../analytics/secrets.js";
 
 import { requireAssistant, readAssistantMemory } from "./assistant-memory.js";
+import {
+  hasAssistantThreadsSchema,
+  MAX_THREAD_MESSAGES,
+  persistTurnDurableMemories,
+  recallLongTermMemory,
+  syncThreadRecord,
+  updateRollingConversationSummary,
+} from "./assistant-threads.js";
 import { askAssistantModel } from "./assistant-model.js";
 import { assistantActionViews } from "./assistant-actions.js";
 import { parseVoiceCommand } from "../../../../../packages/contracts/src/assistant-voice-commands.js";
@@ -98,6 +106,8 @@ function publicConversation(
     error: expired(row)
       ? "上次请求超时，请重新发送；未自动重试"
       : assistantPublicText(row?.error_note || ""),
+    ...(row?.active_thread_id ? { activeThreadId: String(row.active_thread_id) } : {}),
+    ...(typeof row?.summary === "string" && row.summary ? { summary: row.summary } : {}),
     messages: (row?.messages || []).map((m: AssistantMessage) => ({
       ...m,
       responseModel: undefined,
@@ -378,8 +388,19 @@ export async function sendAssistant(
   const retryDesktop = !voice && execution?.kind === "desktop" && !execution.localBrowser &&
     (folderNotes || folderPlan || folderAttachment?.relative || mentionsDesktopFileCopy(body.message)) && sameFailedTurn;
   const turnId = retryDesktop ? last.id : body.requestId;
+  const supportsThreads = await hasAssistantThreadsSchema(db);
+  const activeThreadId: string =
+    (supportsThreads && existing.active_thread_id
+      ? String(existing.active_thread_id)
+      : undefined) || randomUUID();
+  const baseMessages: AssistantMessage[] = await hydrateTeamMessages(
+    c.actor.id,
+    retryDesktop
+      ? existing.messages.slice(-(MAX_THREAD_MESSAGES - 1), -1)
+      : existing.messages.slice(-(MAX_THREAD_MESSAGES - 2)),
+  );
   const messages: AssistantMessage[] = [
-    ...(await hydrateTeamMessages(c.actor.id, retryDesktop ? existing.messages.slice(-39, -1) : existing.messages.slice(-38))),
+    ...baseMessages,
     {
       id: turnId,
       ...(retryDesktop ? { attemptId: body.requestId } : {}),
@@ -393,16 +414,35 @@ export async function sendAssistant(
         : {}),
     },
   ];
-  const reserved = await one(
-    db,
-    "UPDATE public.personal_assistant_conversations SET messages=$3::jsonb,state='PENDING',request_id=$4::uuid,request_hash=$5,pending_since=now(),error_note='',version=version+1,request_count=CASE WHEN $6 THEN request_count WHEN rate_window<now()-interval '1 hour' THEN 1 ELSE request_count+1 END,rate_window=CASE WHEN NOT $6 AND rate_window<now()-interval '1 hour' THEN now() ELSE rate_window END,updated_at=now() WHERE user_id=$1::bigint AND version=$2 RETURNING *",
-    c.actor.id,
-    body.version,
-    JSON.stringify(messages),
-    body.requestId,
-    fingerprint,
-    !!voice,
+  const preRolling = updateRollingConversationSummary(
+    String(existing.summary || ""),
+    Number(existing.summarized_count || 0),
+    messages,
   );
+  const reserved = supportsThreads
+    ? await one(
+        db,
+        "UPDATE public.personal_assistant_conversations SET messages=$3::jsonb,active_thread_id=$7::uuid,summary=$8,summarized_count=$9,state='PENDING',request_id=$4::uuid,request_hash=$5,pending_since=now(),error_note='',version=version+1,request_count=CASE WHEN $6 THEN request_count WHEN rate_window<now()-interval '1 hour' THEN 1 ELSE request_count+1 END,rate_window=CASE WHEN NOT $6 AND rate_window<now()-interval '1 hour' THEN now() ELSE rate_window END,updated_at=now() WHERE user_id=$1::bigint AND version=$2 RETURNING *",
+        c.actor.id,
+        body.version,
+        JSON.stringify(messages),
+        body.requestId,
+        fingerprint,
+        !!voice,
+        activeThreadId,
+        preRolling.summary,
+        preRolling.summarizedCount,
+      )
+    : await one(
+        db,
+        "UPDATE public.personal_assistant_conversations SET messages=$3::jsonb,state='PENDING',request_id=$4::uuid,request_hash=$5,pending_since=now(),error_note='',version=version+1,request_count=CASE WHEN $6 THEN request_count WHEN rate_window<now()-interval '1 hour' THEN 1 ELSE request_count+1 END,rate_window=CASE WHEN NOT $6 AND rate_window<now()-interval '1 hour' THEN now() ELSE rate_window END,updated_at=now() WHERE user_id=$1::bigint AND version=$2 RETURNING *",
+        c.actor.id,
+        body.version,
+        JSON.stringify(messages),
+        body.requestId,
+        fingerprint,
+        !!voice,
+      );
   if (!reserved)
     fail("VERSION_CONFLICT", "对话已在其他页面更新，请刷新后继续", 409);
   const turnStartedAtMs = Date.now();
@@ -473,8 +513,25 @@ export async function sendAssistant(
             c.actor.id,
           )
         : undefined;
-    const memory =
+    const memoryQuery = [
+      body.message,
+      ...messages
+        .filter((item) => item.role === "user")
+        .slice(-3, -1)
+        .map((item) => item.text.slice(0, 120)),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const longTermMemory =
       !publicSearch && body.includeMemory && siteExecution
+        ? await recallLongTermMemory(c, memoryQuery, {
+            activeThreadId,
+            includePersonalMemory: true,
+          })
+        : null;
+    const memory = longTermMemory
+      ? { entries: longTermMemory.personalMemories }
+      : !publicSearch && body.includeMemory && siteExecution
         ? await readAssistantMemory(c)
         : null;
     const executionModel = autoExecution ? undefined : body.model;
@@ -598,6 +655,8 @@ export async function sendAssistant(
                 autoExecution,
                 explicitChat: body.explicitChat,
                 startedAtMs: turnStartedAtMs,
+                ...(preRolling.summary ? { conversationSummary: preRolling.summary } : {}),
+                ...(longTermMemory ? { longTermMemory } : {}),
                 ...(sideBrowserFallbackUrl !== undefined
                   ? { sideBrowserFallbackUrl }
                   : {}),
@@ -685,15 +744,41 @@ export async function sendAssistant(
       browserTaskId: browserTask?.id,
       createdAt: new Date().toISOString(),
     };
+    const finalMessages = [...messages, reply].slice(-MAX_THREAD_MESSAGES);
+    const finalRolling = updateRollingConversationSummary(
+      preRolling.summary,
+      preRolling.summarizedCount,
+      finalMessages,
+    );
     await db.$transaction(async (tx) => {
-      const saved = await one(
-        tx,
-        "UPDATE public.personal_assistant_conversations SET messages=$3::jsonb,state='IDLE',error_note='',version=version+1,updated_at=now() WHERE user_id=$1::bigint AND request_id=$2::uuid AND state='PENDING' RETURNING user_id",
-        c.actor.id,
-        body.requestId,
-        JSON.stringify([...messages, reply]),
-      );
+      const saved = supportsThreads
+        ? await one(
+            tx,
+            "UPDATE public.personal_assistant_conversations SET messages=$3::jsonb,summary=$4,summarized_count=$5,active_thread_id=$6::uuid,state='IDLE',error_note='',version=version+1,updated_at=now() WHERE user_id=$1::bigint AND request_id=$2::uuid AND state='PENDING' RETURNING user_id",
+            c.actor.id,
+            body.requestId,
+            JSON.stringify(finalMessages),
+            finalRolling.summary,
+            finalRolling.summarizedCount,
+            activeThreadId,
+          )
+        : await one(
+            tx,
+            "UPDATE public.personal_assistant_conversations SET messages=$3::jsonb,state='IDLE',error_note='',version=version+1,updated_at=now() WHERE user_id=$1::bigint AND request_id=$2::uuid AND state='PENDING' RETURNING user_id",
+            c.actor.id,
+            body.requestId,
+            JSON.stringify(finalMessages),
+          );
       if (!saved) return;
+      if (supportsThreads) {
+        await syncThreadRecord(tx, {
+          userId: c.actor.id,
+          threadId: activeThreadId,
+          messages: finalMessages,
+          summary: finalRolling.summary,
+          summarizedCount: finalRolling.summarizedCount,
+        });
+      }
       for (const action of answer.actions)
         await tx.$executeRawUnsafe(
           "INSERT INTO public.personal_assistant_actions(id,user_id,kind,note) VALUES($1::uuid,$2::bigint,$3,$4) ON CONFLICT(id) DO NOTHING",
@@ -703,6 +788,9 @@ export async function sendAssistant(
           action.note,
         );
     });
+    if (body.includeMemory && siteExecution && !publicSearch) {
+      await persistTurnDurableMemories(c.actor.id, body.message);
+    }
   } catch (e) {
     const reason =
       e instanceof HttpException
@@ -726,13 +814,21 @@ export async function clearAssistant(c: Context, input: unknown) {
     z.object({ version: z.number().int().min(0) }).strict(),
     input,
   );
+  const supportsThreads = await hasAssistantThreadsSchema(db);
   await db.$transaction(async (tx) => {
-    const row = await one(
-      tx,
-      "UPDATE public.personal_assistant_conversations SET messages='[]'::jsonb,state='IDLE',error_note='',request_id=NULL,request_hash=NULL,version=version+1,updated_at=now() WHERE user_id=$1::bigint AND version=$2 AND (state<>'PENDING' OR pending_since<now()-interval '3 minutes') RETURNING *",
-      c.actor.id,
-      version,
-    );
+    const row = supportsThreads
+      ? await one(
+          tx,
+          "UPDATE public.personal_assistant_conversations SET messages='[]'::jsonb,summary='',summarized_count=0,active_thread_id=NULL,state='IDLE',error_note='',request_id=NULL,request_hash=NULL,version=version+1,updated_at=now() WHERE user_id=$1::bigint AND version=$2 AND (state<>'PENDING' OR pending_since<now()-interval '3 minutes') RETURNING *",
+          c.actor.id,
+          version,
+        )
+      : await one(
+          tx,
+          "UPDATE public.personal_assistant_conversations SET messages='[]'::jsonb,state='IDLE',error_note='',request_id=NULL,request_hash=NULL,version=version+1,updated_at=now() WHERE user_id=$1::bigint AND version=$2 AND (state<>'PENDING' OR pending_since<now()-interval '3 minutes') RETURNING *",
+          c.actor.id,
+          version,
+        );
     if (!row)
       fail("VERSION_CONFLICT", "对话已更新或助理仍在回复，请刷新后重试", 409);
     await tx.$executeRawUnsafe(

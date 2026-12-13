@@ -777,3 +777,70 @@ export async function employeeKnowledgeStillCurrent(
   );
   return result?.current === true;
 }
+
+/** 检索当前用户自身知识库及超级管理员保密授权给本账号的知识库章节，供小序主对话作为长久记忆库自动召回。 */
+export async function searchUserKnowledge(
+  userId: string,
+  query: string,
+  options?: { limit?: number },
+): Promise<KnowledgeHit[]> {
+  const hasNotes = await one(
+    db,
+    "SELECT to_regclass('public.assistant_knowledge_notes') IS NOT NULL AND to_regclass('public.assistant_knowledge_sections') IS NOT NULL AS ok",
+  );
+  if (hasNotes?.ok !== true) return [];
+  const limit = Math.max(1, Math.min(8, Math.trunc(options?.limit ?? 5)));
+  const terms = teamKnowledgeTerms(query);
+  const canShare = await hasUserGrantsTable(db);
+  const candidatesSql = canShare
+    ? `candidates AS MATERIALIZED (
+      SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
+        lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
+        lower(s.excerpt) AS normalized_excerpt, false AS confidential
+      FROM public.assistant_knowledge_notes n
+      JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
+      WHERE n.user_id=$1::bigint
+      UNION ALL
+      SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
+        lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
+        lower(s.excerpt) AS normalized_excerpt, true AS confidential
+      FROM public.assistant_knowledge_user_grants ug
+      JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(ug.owner_user_id,ug.note_id)
+      JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
+      WHERE ug.grantee_user_id=$1::bigint
+    )`
+    : `candidates AS MATERIALIZED (
+      SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,
+        lower(n.title) AS normalized_title,lower(s.heading) AS normalized_heading,
+        lower(s.excerpt) AS normalized_excerpt, false AS confidential
+      FROM public.assistant_knowledge_notes n
+      JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
+      WHERE n.user_id=$1::bigint
+    )`;
+  const found: Row[] = terms.length
+    ? await rows(
+        db,
+        `WITH terms AS (
+          SELECT word,least(length(word),4) AS weight FROM unnest($2::text[]) word
+        ), ${candidatesSql}
+        SELECT c.id,c.title,c.version,c.heading,c.excerpt,c.confidential FROM candidates c
+        CROSS JOIN LATERAL (SELECT sum(weight * (
+            CASE WHEN position(word in c.normalized_title)>0 THEN 5 ELSE 0 END +
+            CASE WHEN position(word in c.normalized_heading)>0 THEN 4 ELSE 0 END +
+            CASE WHEN position(word in c.normalized_excerpt)>0 THEN 2 ELSE 0 END
+          )) AS score FROM terms) rank
+        WHERE rank.score>0 ORDER BY rank.score DESC,c.updated_at DESC,c.id,c.ordinal LIMIT $3::int`,
+        userId,
+        terms,
+        limit,
+      )
+    : [];
+  return found.map((r) => ({
+    noteId: r.id,
+    title: r.title,
+    version: r.version,
+    heading: r.heading,
+    excerpt: r.excerpt,
+    ...(r.confidential === true ? { confidential: true } : {}),
+  }));
+}

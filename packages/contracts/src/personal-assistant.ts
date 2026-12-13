@@ -121,10 +121,11 @@ export const assistantMemoryEntrySchema = z
     content: z.string().trim().min(1).max(500),
   })
   .strict();
+export const assistantMemoryMaxEntries = 80;
 export const assistantMemorySaveSchema = z
   .object({
     version: z.number().int().min(0),
-    entries: z.array(assistantMemoryEntrySchema).max(40),
+    entries: z.array(assistantMemoryEntrySchema).max(assistantMemoryMaxEntries),
   })
   .strict()
   .refine(
@@ -181,6 +182,13 @@ export function canRunAssistantSync(
     : actor.permissions.includes("inventory.adjust") &&
         !!actor.roleCodes?.includes("SUPER_ADMIN");
 }
+export type AssistantThreadSummary = {
+  id: string;
+  title: string;
+  summary: string;
+  messageCount: number;
+  updatedAt: string;
+};
 export type AssistantConversation = {
   ready: boolean;
   supportsDesktopConfirmation?: boolean;
@@ -189,5 +197,7 @@ export type AssistantConversation = {
   version: number;
   state: "IDLE" | "PENDING" | "FAILED";
   error: string;
+  activeThreadId?: string;
+  summary?: string;
   messages: AssistantMessage[];
 };
