@@ -1062,6 +1062,31 @@ export function AiDailyUsageDashboard({
     return { series, rows };
   }, [data, reqDimension]);
 
+  // 构建「提示令牌缓存」每日堆叠柱状图（未缓存灰 + 已缓存翡翠绿，直观监测缓存命中率）
+  const cacheChart = useMemo(() => {
+    if (!data) return { series: [] as SeriesMeta[], rows: [] as StackedDayDatum[] };
+    const series: SeriesMeta[] = [
+      { key: "uncached", label: "未缓存 (Uncached)", color: "#94a3b8" },
+      { key: "cached", label: "已缓存 (Cached)", color: "#10b981" },
+    ];
+    const rows: StackedDayDatum[] = data.daily.map((day) => {
+      const cached = Math.min(day.inputTokens, Math.max(0, day.cachedTokens || 0));
+      const uncached = Math.max(0, day.inputTokens - cached);
+      const rateText =
+        day.cacheHitRate !== null ? `缓存命中率 ${day.cacheHitRate}%` : "当日无输入 Token";
+      return {
+        day: day.day,
+        total: day.inputTokens,
+        subLabel: rateText,
+        values: {
+          uncached,
+          cached,
+        },
+      };
+    });
+    return { series, rows };
+  }, [data]);
+
   const filteredDetails = useMemo(() => {
     const list = data?.dailyDetails || [];
     const kw = detailSearch.trim().toLowerCase();
@@ -1182,6 +1207,9 @@ export function AiDailyUsageDashboard({
             <Text type="secondary" style={{ fontSize: 12 }}>
               输入 {formatCompactTokens(s?.inputTokens ?? 0)} · 输出{" "}
               {formatCompactTokens(s?.outputTokens ?? 0)}
+              {s && s.cacheHitRate !== null
+                ? ` · 缓存命中 ${s.cacheHitRate}%`
+                : ""}
             </Text>
           </div>
           <div style={kpiStyle}>
@@ -1327,6 +1355,35 @@ export function AiDailyUsageDashboard({
             </Card>
           </div>
 
+          {/* 提示令牌缓存命中率每日堆叠柱状图（已缓存 vs 未缓存输入 Token） */}
+          <Card
+            size="small"
+            title={
+              <Space size={8} wrap>
+                <span>提示令牌缓存（Prompt Cache 命中监控）</span>
+                <Tag color={(s?.cacheHitRate ?? 0) >= 30 ? "green" : "default"}>
+                  {s && s.cacheHitRate !== null
+                    ? `综合命中率 ${s.cacheHitRate}%（已缓存 ${formatCompactTokens(s.cachedTokens)} / 输入 ${formatCompactTokens(s.inputTokens)}）`
+                    : "待采集缓存回执"}
+                </Tag>
+              </Space>
+            }
+          >
+            {data && (s?.inputTokens ?? 0) > 0 ? (
+              <StackedBarChart
+                data={cacheChart.rows}
+                series={cacheChart.series}
+                kind="tokens"
+                height={220}
+              />
+            ) : (
+              <Empty
+                image={Empty.PRESENTED_IMAGE_SIMPLE}
+                description="所选周期内暂无输入 Token 记录"
+              />
+            )}
+          </Card>
+
           {/* 底部多维监控汇总表：按渠道 / 按模型型号 / 每日渠道×模型明细 */}
           <Card size="small">
             <Tabs
@@ -1394,6 +1451,19 @@ export function AiDailyUsageDashboard({
                           ),
                         },
                         {
+                          title: "缓存命中率",
+                          dataIndex: "cacheHitRate",
+                          sorter: (a, b) => (a.cacheHitRate ?? -1) - (b.cacheHitRate ?? -1),
+                          render: (rate: number | null, r) =>
+                            rate === null ? (
+                              <Text type="secondary">—</Text>
+                            ) : (
+                              <Tag color={rate >= 40 ? "green" : rate > 0 ? "blue" : "default"}>
+                                {rate}% ({formatCompactTokens(r.cachedTokens)})
+                              </Tag>
+                            ),
+                        },
+                        {
                           title: "实付费用",
                           render: (_, r) => formatAmountBuckets(r.amounts, r.costCny),
                         },
@@ -1444,6 +1514,19 @@ export function AiDailyUsageDashboard({
                           render: (v: number) => (
                             <Text strong>{formatCompactTokens(v)}</Text>
                           ),
+                        },
+                        {
+                          title: "缓存命中率",
+                          dataIndex: "cacheHitRate",
+                          sorter: (a, b) => (a.cacheHitRate ?? -1) - (b.cacheHitRate ?? -1),
+                          render: (rate: number | null, r) =>
+                            rate === null ? (
+                              <Text type="secondary">—</Text>
+                            ) : (
+                              <Tag color={rate >= 40 ? "green" : rate > 0 ? "blue" : "default"}>
+                                {rate}% ({formatCompactTokens(r.cachedTokens)})
+                              </Tag>
+                            ),
                         },
                         {
                           title: "实付费用",

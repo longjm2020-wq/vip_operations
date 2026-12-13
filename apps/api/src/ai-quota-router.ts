@@ -33,6 +33,7 @@ import {
 import { evaluateFrontierChatModel } from "../../../packages/contracts/src/frontier-chat-models.js";
 import { matchRunwareAllowedModel } from "../../../packages/contracts/src/runware.js";
 import { isAiHubMixBaseUrl } from "../../../packages/contracts/src/smart-models.js";
+import { applyRelayPromptCaching } from "./modules/workspace/prompt-cache.js";
 
 export type ChatProviderKind =
   | "openrouter"
@@ -460,7 +461,7 @@ function buildCandidateBody(
       ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
     });
   }
-  return {
+  const relayBody: Record<string, unknown> = {
     ...Object.fromEntries(
       RELAY_FIELDS.filter((k) => base[k] !== undefined).map((k) => [k, base[k]]),
     ),
@@ -468,6 +469,9 @@ function buildCandidateBody(
     ...(options.webSearchOptions ? { web_search_options: options.webSearchOptions } : {}),
     stream: false,
   };
+  return applyRelayPromptCaching(relayBody, {
+    cacheKey: `feature:${options.feature}:${candidate.modelId}`,
+  }).payload;
 }
 
 /**

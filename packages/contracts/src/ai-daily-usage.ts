@@ -10,6 +10,8 @@ export interface AiChannelUsageSummary {
   failed: number;
   inputTokens: number;
   outputTokens: number;
+  cachedTokens: number;
+  cacheHitRate: number | null;
   totalTokens: number;
   costCny: number;
   amounts: UserAiAmountBucket[];
@@ -26,6 +28,8 @@ export interface AiModelUsageSummary {
   failed: number;
   inputTokens: number;
   outputTokens: number;
+  cachedTokens: number;
+  cacheHitRate: number | null;
   totalTokens: number;
   costCny: number;
   amounts: UserAiAmountBucket[];
@@ -69,6 +73,8 @@ export interface AiDailyBucket {
   failed: number;
   inputTokens: number;
   outputTokens: number;
+  cachedTokens: number;
+  cacheHitRate: number | null;
   totalTokens: number;
   costCny: number;
   amounts: UserAiAmountBucket[];
@@ -88,6 +94,7 @@ export interface AiDailyDetailRow {
   failed: number;
   inputTokens: number;
   outputTokens: number;
+  cachedTokens: number;
   totalTokens: number;
   costCny: number;
   amounts: UserAiAmountBucket[];
@@ -110,6 +117,8 @@ export interface AiDailyUsageOverviewResponse {
     failed: number;
     inputTokens: number;
     outputTokens: number;
+    cachedTokens: number;
+    cacheHitRate: number | null;
     totalTokens: number;
     costCny: number;
     amounts: UserAiAmountBucket[];

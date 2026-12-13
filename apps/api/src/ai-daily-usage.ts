@@ -16,6 +16,11 @@ const toNum = (v: unknown) => {
 };
 
 const round4 = (v: number) => Math.round(v * 10000) / 10000;
+const calcCacheHitRate = (cached: number, input: number): number | null => {
+  if (!Number.isFinite(input) || input <= 0) return null;
+  const pct = Math.min(100, Math.max(0, (cached / input) * 100));
+  return Math.round(pct * 10) / 10;
+};
 
 const USAGE_TYPE_LABELS: Record<AiUsageCategory, string> = {
   text: "文本与推理",
@@ -196,6 +201,7 @@ export async function readAiDailyUsageOverview(options?: {
          COUNT(*) FILTER (WHERE u.status = 'failed')::bigint AS failed,
          COALESCE(SUM(u.input_tokens), 0)::numeric AS input_tokens,
          COALESCE(SUM(u.output_tokens), 0)::numeric AS output_tokens,
+         COALESCE(SUM(u.cached_tokens), 0)::numeric AS cached_tokens,
          COALESCE(SUM(u.total_tokens), 0)::numeric AS total_tokens,
          COALESCE(SUM(
            CASE
@@ -287,6 +293,7 @@ export async function readAiDailyUsageOverview(options?: {
     failed: number;
     inputTokens: number;
     outputTokens: number;
+    cachedTokens: number;
     totalTokens: number;
     costCny: number;
     byModel: Map<
@@ -335,6 +342,7 @@ export async function readAiDailyUsageOverview(options?: {
       failed: 0,
       inputTokens: 0,
       outputTokens: 0,
+      cachedTokens: 0,
       totalTokens: 0,
       costCny: 0,
       byModel: new Map(),
@@ -353,6 +361,7 @@ export async function readAiDailyUsageOverview(options?: {
       failed: number;
       inputTokens: number;
       outputTokens: number;
+      cachedTokens: number;
       totalTokens: number;
       costCny: number;
       models: Set<string>;
@@ -371,6 +380,7 @@ export async function readAiDailyUsageOverview(options?: {
       failed: number;
       inputTokens: number;
       outputTokens: number;
+      cachedTokens: number;
       totalTokens: number;
       costCny: number;
       lastCalledAt: string | null;
@@ -385,6 +395,7 @@ export async function readAiDailyUsageOverview(options?: {
   let totalFailed = 0;
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
+  let totalCachedTokens = 0;
   let totalTokens = 0;
   let totalCostCny = 0;
 
@@ -405,6 +416,7 @@ export async function readAiDailyUsageOverview(options?: {
     const failCount = toNum(r.failed);
     const inTok = toNum(r.input_tokens);
     const outTok = toNum(r.output_tokens);
+    const cachedTok = Math.min(inTok > 0 ? inTok : toNum(r.cached_tokens), toNum(r.cached_tokens));
     const totTok = toNum(r.total_tokens);
     const costCny = round4(toNum(r.cost_cny));
     const lastCalledAt = r.last_called_at
@@ -417,6 +429,7 @@ export async function readAiDailyUsageOverview(options?: {
     totalFailed += failCount;
     totalInputTokens += inTok;
     totalOutputTokens += outTok;
+    totalCachedTokens += cachedTok;
     totalTokens += totTok;
     totalCostCny = round4(totalCostCny + costCny);
 
@@ -426,6 +439,7 @@ export async function readAiDailyUsageOverview(options?: {
     dayAcc.failed += failCount;
     dayAcc.inputTokens += inTok;
     dayAcc.outputTokens += outTok;
+    dayAcc.cachedTokens += cachedTok;
     dayAcc.totalTokens += totTok;
     dayAcc.costCny = round4(dayAcc.costCny + costCny);
 
@@ -486,6 +500,7 @@ export async function readAiDailyUsageOverview(options?: {
       failed: 0,
       inputTokens: 0,
       outputTokens: 0,
+      cachedTokens: 0,
       totalTokens: 0,
       costCny: 0,
       models: new Set<string>(),
@@ -496,6 +511,7 @@ export async function readAiDailyUsageOverview(options?: {
     chAcc.failed += failCount;
     chAcc.inputTokens += inTok;
     chAcc.outputTokens += outTok;
+    chAcc.cachedTokens += cachedTok;
     chAcc.totalTokens += totTok;
     chAcc.costCny = round4(chAcc.costCny + costCny);
     chAcc.models.add(model);
@@ -515,6 +531,7 @@ export async function readAiDailyUsageOverview(options?: {
       failed: 0,
       inputTokens: 0,
       outputTokens: 0,
+      cachedTokens: 0,
       totalTokens: 0,
       costCny: 0,
       lastCalledAt: null,
@@ -525,6 +542,7 @@ export async function readAiDailyUsageOverview(options?: {
     mAcc.failed += failCount;
     mAcc.inputTokens += inTok;
     mAcc.outputTokens += outTok;
+    mAcc.cachedTokens += cachedTok;
     mAcc.totalTokens += totTok;
     mAcc.costCny = round4(mAcc.costCny + costCny);
     if (lastCalledAt && (!mAcc.lastCalledAt || lastCalledAt > mAcc.lastCalledAt)) {
@@ -548,6 +566,7 @@ export async function readAiDailyUsageOverview(options?: {
       failed: 0,
       inputTokens: 0,
       outputTokens: 0,
+      cachedTokens: 0,
       totalTokens: 0,
       costCny: 0,
       amounts: [],
@@ -557,6 +576,7 @@ export async function readAiDailyUsageOverview(options?: {
     dAcc.failed += failCount;
     dAcc.inputTokens += inTok;
     dAcc.outputTokens += outTok;
+    dAcc.cachedTokens += cachedTok;
     dAcc.totalTokens += totTok;
     dAcc.costCny = round4(dAcc.costCny + costCny);
     detailMap.set(dKey, dAcc);
@@ -571,6 +591,8 @@ export async function readAiDailyUsageOverview(options?: {
       failed: acc.failed,
       inputTokens: acc.inputTokens,
       outputTokens: acc.outputTokens,
+      cachedTokens: acc.cachedTokens,
+      cacheHitRate: calcCacheHitRate(acc.cachedTokens, acc.inputTokens),
       totalTokens: acc.totalTokens,
       costCny: acc.costCny,
       amounts: toAmountList(dayAmounts.get(day)),
@@ -604,6 +626,8 @@ export async function readAiDailyUsageOverview(options?: {
       failed: c.failed,
       inputTokens: c.inputTokens,
       outputTokens: c.outputTokens,
+      cachedTokens: c.cachedTokens,
+      cacheHitRate: calcCacheHitRate(c.cachedTokens, c.inputTokens),
       totalTokens: c.totalTokens,
       costCny: c.costCny,
       amounts: toAmountList(channelAmounts.get(c.channelKey)),
@@ -627,6 +651,8 @@ export async function readAiDailyUsageOverview(options?: {
       failed: m.failed,
       inputTokens: m.inputTokens,
       outputTokens: m.outputTokens,
+      cachedTokens: m.cachedTokens,
+      cacheHitRate: calcCacheHitRate(m.cachedTokens, m.inputTokens),
       totalTokens: m.totalTokens,
       costCny: m.costCny,
       amounts: toAmountList(modelAmounts.get(`${m.model}|${m.channelKey}`)),
@@ -671,6 +697,8 @@ export async function readAiDailyUsageOverview(options?: {
       failed: totalFailed,
       inputTokens: totalInputTokens,
       outputTokens: totalOutputTokens,
+      cachedTokens: totalCachedTokens,
+      cacheHitRate: calcCacheHitRate(totalCachedTokens, totalInputTokens),
       totalTokens,
       costCny: totalCostCny,
       amounts: toAmountList(totalAmounts),

@@ -79,6 +79,10 @@ import {
   syncAgentAiModels,
 } from "./agentai-connection.js";
 import { type AgentInternalImageModel, type AgentInternalModel } from "./agent-models.js";
+import {
+  applyRelayPromptCaching,
+  isPromptCacheParamError,
+} from "./prompt-cache.js";
 
 const privateV4 = new BlockList();
 const privateV6 = new BlockList();
@@ -1792,31 +1796,57 @@ export async function postRelayStationChat(
     "reasoning_effort",
     "enable_thinking",
     "web_search_options",
+    "prompt_cache_key",
   ];
-  const payload: Record<string, unknown> = {
+  const basePayload: Record<string, unknown> = {
     ...Object.fromEntries(
       fields.filter((k) => body[k] !== undefined).map((k) => [k, body[k]]),
     ),
     stream: false,
   };
   if (
-    payload.reasoning_effort !== undefined &&
-    (typeof payload.model !== "string" ||
-      !supportsRelayReasoningEffort(payload.model) ||
-      payload.reasoning_effort === "none")
+    basePayload.reasoning_effort !== undefined &&
+    (typeof basePayload.model !== "string" ||
+      !supportsRelayReasoningEffort(basePayload.model) ||
+      basePayload.reasoning_effort === "none")
   ) {
-    delete payload.reasoning_effort;
+    delete basePayload.reasoning_effort;
   }
-  return aiFetch(feature, `${baseUrl}/chat/completions`, {
-    method: "POST",
-    redirect: "error",
-    signal,
-    headers: {
-      Authorization: `Bearer ${decryptSecret(String(station.api_key_encrypted))}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
+  const { payload, appliedClaudeBreakpoints, appliedOpenAiCacheKey } =
+    applyRelayPromptCaching(basePayload);
+  const apiKey = decryptSecret(String(station.api_key_encrypted));
+  const send = (requestPayload: Record<string, unknown>) =>
+    aiFetch(feature, `${baseUrl}/chat/completions`, {
+      method: "POST",
+      redirect: "error",
+      signal,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(requestPayload),
+    });
+  const response = await send(payload);
+  // 若少数老旧中转站不识别 cache_control / prompt_cache_key 返回 400/422，自动剥离缓存控制参数并无缝重试
+  if (
+    !response.ok &&
+    (response.status === 400 || response.status === 422) &&
+    (appliedClaudeBreakpoints > 0 || appliedOpenAiCacheKey)
+  ) {
+    const errText = await response
+      .clone()
+      .text()
+      .then((t) => t.slice(0, 2048))
+      .catch(() => "");
+    if (isPromptCacheParamError(errText)) {
+      void response.body?.cancel().catch(() => {});
+      const { payload: plainPayload } = applyRelayPromptCaching(basePayload, {
+        disableCacheControl: true,
+      });
+      return send(plainPayload);
+    }
+  }
+  return response;
 }
 
 export async function smartRankTeamModels(

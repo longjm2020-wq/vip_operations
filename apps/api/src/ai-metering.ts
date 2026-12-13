@@ -31,6 +31,7 @@ type Receipt = {
   characters: number | null;
   input: number | null;
   output: number | null;
+  cached: number | null;
   total: number | null;
   amount: number | null;
   unit: string | null;
@@ -59,7 +60,14 @@ export function providerUsage(
   const usage =
     response.usage && typeof response.usage === "object" ? response.usage : {};
   const input = number(usage.prompt_tokens ?? usage.input_tokens),
-    output = number(usage.completion_tokens ?? usage.output_tokens);
+    output = number(usage.completion_tokens ?? usage.output_tokens),
+    cached = number(
+      usage.prompt_tokens_details?.cached_tokens ??
+        usage.input_tokens_details?.cached_tokens ??
+        usage.cache_read_input_tokens ??
+        usage.cached_content_token_count ??
+        usage.cached_tokens,
+    );
   const microUsd = number(response.actual_cost_micro_usd);
   const agentAiRmb =
     source === "agentai.token6688.com" && usage.cost_currency === "CNY"
@@ -146,6 +154,8 @@ export function providerUsage(
     characters: number(usage.characters),
     input,
     output,
+    cached:
+      cached !== null && input !== null ? Math.min(cached, input) : cached,
     total:
       number(usage.total_tokens) ??
       (input !== null && output !== null ? input + output : null),
@@ -277,13 +287,13 @@ async function finish(
           value.model,
           source === "api.runware.ai" ? "runware" : undefined,
         )));
-  await db.$queryRawUnsafe(
-    `UPDATE public.ai_model_usage SET status=$2,response_model=$3,
+  const updateSql = `UPDATE public.ai_model_usage SET status=$2,response_model=$3,
     input_tokens=COALESCE($4,input_tokens),output_tokens=COALESCE($5,output_tokens),total_tokens=COALESCE($6,total_tokens),amount=COALESCE($7,amount),amount_unit=COALESCE($8,amount_unit),credits=COALESCE($9,credits),credit_unit=COALESCE($10,credit_unit),
     provider_request_id=COALESCE($11,provider_request_id),input_characters=COALESCE($12,input_characters),
     input_video_seconds=COALESCE($13,input_video_seconds),output_video_seconds=COALESCE($14,output_video_seconds),billable_images=COALESCE($15,billable_images),
     error_code=CASE WHEN $2='failed' THEN COALESCE($16,error_code,'PROVIDER_ERROR') ELSE NULL END,
-    voice_operations=COALESCE($17,voice_operations),completed_at=now() WHERE id=$1::uuid`,
+    voice_operations=COALESCE($17,voice_operations),cached_tokens=COALESCE($18,cached_tokens),completed_at=now() WHERE id=$1::uuid`;
+  const baseParams = [
     id,
     value.failed || chatErrorCode
       ? "failed"
@@ -305,7 +315,20 @@ async function finish(
     value.billableImages,
     chatErrorCode ?? null,
     value.voiceOperations,
-  );
+  ];
+  try {
+    await db.$queryRawUnsafe(updateSql, ...baseParams, value.cached);
+  } catch {
+    await db.$queryRawUnsafe(
+      `UPDATE public.ai_model_usage SET status=$2,response_model=$3,
+      input_tokens=COALESCE($4,input_tokens),output_tokens=COALESCE($5,output_tokens),total_tokens=COALESCE($6,total_tokens),amount=COALESCE($7,amount),amount_unit=COALESCE($8,amount_unit),credits=COALESCE($9,credits),credit_unit=COALESCE($10,credit_unit),
+      provider_request_id=COALESCE($11,provider_request_id),input_characters=COALESCE($12,input_characters),
+      input_video_seconds=COALESCE($13,input_video_seconds),output_video_seconds=COALESCE($14,output_video_seconds),billable_images=COALESCE($15,billable_images),
+      error_code=CASE WHEN $2='failed' THEN COALESCE($16,error_code,'PROVIDER_ERROR') ELSE NULL END,
+      voice_operations=COALESCE($17,voice_operations),completed_at=now() WHERE id=$1::uuid`,
+      ...baseParams,
+    );
+  }
 }
 
 /** Trusted server-side terminal receipts only, never browser-provided bills. */

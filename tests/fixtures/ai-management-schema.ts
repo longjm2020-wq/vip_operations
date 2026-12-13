@@ -70,4 +70,10 @@ export async function installAiManagementSchema(database: PGlite) {
       "utf8",
     ),
   );
+  await database.exec(
+    await readFile(
+      "packages/database/migrations/151_ai_usage_cached_tokens.sql",
+      "utf8",
+    ),
+  );
 }

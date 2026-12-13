@@ -527,7 +527,9 @@ export function resolveCascadeDifficulty(options: {
  */
 export function compressOldToolMessages(
   messages: Array<Record<string, unknown>>,
+  options?: { minFoldChars?: number },
 ): { foldedCount: number; savedChars: number } {
+  const minFoldChars = Math.max(800, options?.minFoldChars ?? 2200);
   const toolIndices: number[] = [];
   for (let i = 0; i < messages.length; i += 1) {
     if (messages[i]?.role === "tool") toolIndices.push(i);
@@ -541,7 +543,7 @@ export function compressOldToolMessages(
   for (const idx of oldIndices) {
     const msg = messages[idx];
     const raw = typeof msg.content === "string" ? msg.content : "";
-    if (raw.length <= 2200 || raw.startsWith('{"_foldedByActuary":true')) {
+    if (raw.length <= minFoldChars || raw.startsWith('{"_foldedByActuary":true')) {
       continue;
     }
     const summaryPayload: Record<string, unknown> = {

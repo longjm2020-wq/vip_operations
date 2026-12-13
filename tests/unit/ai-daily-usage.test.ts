@@ -94,12 +94,12 @@ describe("每日多维 AI 算力监控汇总 (ai-daily-usage)", () => {
     await fixture.db!.query(
       `INSERT INTO public.ai_model_usage (
          id, feature_id, source, model, response_model, status,
-         input_tokens, output_tokens, total_tokens, amount, amount_unit, started_at
+         input_tokens, output_tokens, cached_tokens, total_tokens, amount, amount_unit, started_at
        ) VALUES
-       ('00000000-0000-4000-8000-000000000011', 'assistant_employee', 'aihubmix.com', 'gpt-6.2-sol', 'gpt-6.2-sol', 'success', 8000, 2000, 10000, 0.32, 'CNY', now()),
-       ('00000000-0000-4000-8000-000000000012', 'assistant_chat', 'aihubmix.com', 'gemini-4-argon', 'gemini-4-argon', 'success', 3000, 1000, 4000, 0.05, 'CNY', now()),
-       ('00000000-0000-4000-8000-000000000013', 'assistant_employee', 'aihubmix.com', 'gpt-6.2-astra', NULL, 'failed', NULL, NULL, NULL, NULL, NULL, now() - interval '1 day'),
-       ('00000000-0000-4000-8000-000000000014', 'assistant_image', 'agentai.token6688.com', 'gpt-image-2.6-sunburst', 'gpt-image-2.6-sunburst', 'success', 0, 0, 0, 0.1, 'USD', now() - interval '2 days')`,
+       ('00000000-0000-4000-8000-000000000011', 'assistant_employee', 'aihubmix.com', 'gpt-6.2-sol', 'gpt-6.2-sol', 'success', 8000, 2000, 6000, 10000, 0.32, 'CNY', now()),
+       ('00000000-0000-4000-8000-000000000012', 'assistant_chat', 'aihubmix.com', 'gemini-4-argon', 'gemini-4-argon', 'success', 3000, 1000, 1500, 4000, 0.05, 'CNY', now()),
+       ('00000000-0000-4000-8000-000000000013', 'assistant_employee', 'aihubmix.com', 'gpt-6.2-astra', NULL, 'failed', NULL, NULL, NULL, NULL, NULL, NULL, now() - interval '1 day'),
+       ('00000000-0000-4000-8000-000000000014', 'assistant_image', 'agentai.token6688.com', 'gpt-image-2.6-sunburst', 'gpt-image-2.6-sunburst', 'success', 0, 0, 0, 0, 0.1, 'USD', now() - interval '2 days')`,
     );
 
     const all = await readAiDailyUsageOverview({ days: 7 });
@@ -109,6 +109,9 @@ describe("每日多维 AI 算力监控汇总 (ai-daily-usage)", () => {
     expect(all.summary.succeeded).toBe(3);
     expect(all.summary.failed).toBe(1);
     expect(all.summary.totalTokens).toBe(14000);
+    expect(all.summary.cachedTokens).toBe(7500);
+    // 7500 / 11000 = 68.18% -> 68.2%
+    expect(all.summary.cacheHitRate).toBe(68.2);
     // 0.32 + 0.05 CNY + 0.1 USD * 7.25 = 1.095 CNY
     expect(all.summary.costCny).toBeCloseTo(1.095, 3);
     expect(all.channels.map((c) => c.channelLabel)).toEqual(["AiHubMix", "AgentAI"]);
