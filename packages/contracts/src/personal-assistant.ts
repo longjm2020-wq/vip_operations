@@ -31,6 +31,8 @@ export const assistantSendSchema = z
     explicitChat: z.literal(true).optional(),
     desktopDeviceId: z.string().uuid().optional(),
     nativeDesktopDeviceId: z.string().uuid().optional(),
+    // Smart mode binds consent to one device. Absence keeps older clients compatible.
+    confirmedDesktopId: z.union([z.string().uuid(),z.literal(false)]).optional(),
     browserExecution: z.literal(true).optional(),
     webOpenResult: z
       .enum(["opened", "requested", "blocked", "pending", "embedded"])
@@ -181,6 +183,7 @@ export function canRunAssistantSync(
 }
 export type AssistantConversation = {
   ready: boolean;
+  supportsDesktopConfirmation?: boolean;
   availabilityMessage: string;
   model: string;
   version: number;

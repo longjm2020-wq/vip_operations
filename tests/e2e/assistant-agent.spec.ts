@@ -33,6 +33,7 @@ async function desktopScenario(page: Page, native = true, chatReady = true) {
     pairCodes: 0,
     statusWait: undefined as Promise<void> | undefined,
     completedStatus: 0,
+    workspaceWait: undefined as Promise<void> | undefined,
     tasks: [] as DesktopTask[],
     taskControls: [] as { id: string; action: string }[],
     devicesOverride: undefined as
@@ -46,6 +47,10 @@ async function desktopScenario(page: Page, native = true, chatReady = true) {
       "desktopFixtureRequest",
       async (request: { action: string; deviceId?: string }) => {
         state.actions.push(request.action);
+        if (request.action.startsWith("workspace-")) {
+          if (request.action === "workspace-inspect") await state.workspaceWait;
+          return { ok: true };
+        }
         if (request.action === "status") {
           await state.statusWait;
           state.completedStatus++;
@@ -212,6 +217,210 @@ async function desktopScenario(page: Page, native = true, chatReady = true) {
   );
   return { state, requests };
 }
+test("工作模式简化入口保留独立任务草稿并支持暂停", async ({
+  page,
+}, testInfo) => {
+  const { state, requests } = await desktopScenario(page);
+  const tasks: { deviceId: string; instruction: string }[] = [];
+  await page.route(
+    "**/api/v1/my-workspace/assistant/desktop/tasks",
+    async (route) => {
+      tasks.push(route.request().postDataJSON());
+      await route.fulfill({ json: { data: {} } });
+    },
+  );
+  state.authorized = true;
+  state.engineReady = true;
+  await page.goto("/my-workspace");
+  const composer = page.locator(".assistant-compose:visible").first();
+  const picker = composer.getByRole("button", { name: /^AI 工作模式/ });
+  await expect(picker).toHaveText("智能模式", { timeout: 21000 });
+  await page.evaluate(() =>
+    Object.assign((window as any).xutiDesktop, {
+      independentWork: true,
+      version: "1.12.0",
+    }),
+  );
+  await expect(
+    composer.getByText(/接管就绪|自动识别|向 AI 虚拟机派单/),
+  ).toHaveCount(0);
+  await picker.click();
+  await expect(page.getByText("高级设置", { exact: true })).toBeVisible();
+  await expect
+    .poll(
+      async () =>
+        (await page.locator(".work-mode-menu:visible").boundingBox())?.height ??
+        0,
+    )
+    .toBeGreaterThan(230);
+  expect(
+    await page.locator(".work-mode-menu:visible").evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return el.contains(
+        document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        ),
+      );
+    }),
+  ).toBeTruthy();
+  await page.getByText("独立工作", { exact: true }).click();
+  await expect(picker).toHaveText("独立工作");
+  const input = composer.locator("textarea").first();
+  await input.fill("打开记事本");
+  await input.press("Enter");
+  const modal = page.getByRole("dialog").filter({ hasText: "准备工作环境" });
+  await expect(modal).toContainText("独立电脑");
+  await expect(
+    modal.getByRole("button", { name: "准备独立电脑" }),
+  ).toBeVisible();
+  await expect
+    .poll(async () => (await modal.boundingBox())?.width ?? 0)
+    .toBeGreaterThan(405);
+  await modal.screenshot({
+    path: testInfo.outputPath("mode-setup.png"),
+    animations: "disabled",
+  });
+  await expect(input).toHaveValue("打开记事本");
+  await expect(modal.getByText("指令已保留，准备好后再发送。")).toBeVisible();
+  await expect(modal.getByRole("switch")).toHaveCount(0);
+  await modal.getByRole("button", { name: "稍后再说" }).click();
+  await expect(input).toHaveValue("打开记事本");
+  await picker.click();
+  await page.getByText("高级设置", { exact: true }).click();
+  await page.getByRole("switch", { name: "允许自动操作" }).click();
+  await page.keyboard.press("Escape");
+  await expect(picker).toHaveText("操作已暂停");
+  await picker.click();
+  await page.getByText("恢复自动操作", { exact: true }).click();
+  await expect(picker).toHaveText("智能模式");
+  await input.fill("");
+  await input.focus();
+  await picker.click();
+  await expect(page.locator(".work-mode-menu:visible")).toBeVisible();
+  await expect
+    .poll(
+      async () =>
+        (await page.locator(".work-mode-menu:visible").boundingBox())?.height ??
+        0,
+    )
+    .toBeGreaterThan(246);
+  const menuBox = await page.locator(".work-mode-menu:visible").boundingBox();
+  const box = await composer.boundingBox();
+  if (box && menuBox)
+    await page.screenshot({
+      path: testInfo.outputPath("menu-and-composer.png"),
+      animations: "disabled",
+      clip: {
+        x: box.x - 12,
+        y: menuBox.y - 14,
+        width: box.width + 24,
+        height: box.y + box.height - menuBox.y + 24,
+      },
+    });
+  await page.keyboard.press("Escape");
+  await composer.getByRole("button", { name: "文件夹", exact: true }).click();
+  await expect(
+    page.getByText("在本机处理图片或视频", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("生成文件清单", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText("上传文件夹中的附件（最多 6 个）", { exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await picker.click();
+  await page.getByText("协助操作", { exact: true }).click();
+  await input.fill("打开记事本");
+  await input.press("Enter");
+  await expect(
+    page.getByRole("dialog").filter({ hasText: "允许小序使用这台电脑" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(input).toHaveValue("打开记事本");
+  expect(requests).toHaveLength(0);
+  expect(tasks).toHaveLength(0);
+  await expect(
+    page.getByRole("dialog").filter({ hasText: "允许小序使用这台电脑" }),
+  ).toHaveCount(0);
+  await input.press("Enter");
+  await page.getByRole("button", { name: "开始操作" }).click();
+  await expect.poll(() => tasks.length).toBe(1);
+  expect(tasks[0]).toMatchObject({
+    deviceId: desktopFixtureId,
+    instruction: "打开记事本",
+  });
+  await expect(picker).toHaveText("智能模式");
+  expect(requests).toHaveLength(0);
+});
+test("工作模式简化后智能模式在提交前确认具体设备", async ({ page }) => {
+  const { state, requests } = await desktopScenario(page);
+  state.authorized = true;
+  state.engineReady = true;
+  await page.goto("/my-workspace");
+  const composer = page.locator(".assistant-compose:visible").first();
+  await expect(
+    composer.getByRole("button", { name: /^AI 工作模式/ }),
+  ).toHaveText("智能模式", { timeout: 21000 });
+  await expect.poll(() => state.completedStatus).toBeGreaterThan(0);
+  await composer
+    .getByText(/告诉小序你想完成什么/)
+    .first()
+    .click();
+  const input = composer.locator("textarea").first();
+  await input.fill("打开记事本");
+  await input.press("Enter");
+  const confirm = page
+    .getByRole("dialog")
+    .filter({ hasText: "允许小序操作电脑" });
+  await expect(confirm).toContainText("本机测试电脑");
+  expect(requests).toHaveLength(0);
+  await confirm.getByRole("button", { name: "允许本次操作" }).click();
+  await expect.poll(() => requests.length).toBe(1);
+  expect(requests[0]).toMatchObject({
+    message: "打开记事本",
+    confirmedDesktopId: desktopFixtureId,
+  });
+});
+
+test("工作模式简化后独立浏览可暂停、继续和接手", async ({ page }) => {
+  const { state, requests } = await desktopScenario(page);
+  let release!: () => void;
+  state.workspaceWait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.goto("/my-workspace");
+  const composer = page.locator(".assistant-compose:visible").first();
+  const picker = composer.getByRole("button", { name: /^AI 工作模式/ });
+  await expect(picker).toHaveText("智能模式", { timeout: 21000 });
+  await page.evaluate(() =>
+    Object.assign((window as any).xutiDesktop, {
+      independentWork: true,
+      version: "1.12.0",
+    }),
+  );
+  await picker.click();
+  await page.getByText("独立工作", { exact: true }).click();
+  const input = composer.locator("textarea").first();
+  await input.fill("打开百度搜索服装");
+  await input.press("Enter");
+  try {
+    await expect.poll(() => state.actions).toContain("workspace-inspect");
+    const progress = page.locator(".work-progress:visible").first();
+    await expect(progress).toContainText("你可以继续使用电脑");
+    await progress.getByRole("button", { name: /暂\s*停/ }).click();
+    await expect(progress).toContainText("已暂停");
+    await progress.getByRole("button", { name: /继\s*续/ }).click();
+    await expect(progress).toContainText("正在后台浏览");
+    await progress.getByRole("button", { name: "人工接手" }).click();
+    await expect.poll(() => state.actions).toContain("workspace-takeover");
+  } finally {
+    release();
+  }
+  await expect(page.locator(".work-progress:visible")).toHaveCount(0);
+  expect(state.actions).not.toContain("workspace-act");
+  expect(requests).toHaveLength(0);
+});
+
 async function setup(
   page: Page,
   mode = "dark",
@@ -242,6 +451,7 @@ async function setup(
   };
   const assistant = {
     ready: options?.chatReady ?? true,
+    supportsDesktopConfirmation: true,
     availabilityMessage: options?.chatReady === false ? "对话模型未就绪" : "小序已就绪",
     state: "IDLE",
     version: 0,
@@ -652,7 +862,7 @@ test("公开问题从普通输入框直接搜索并显示来源，后续消息�
   const requests = await setup(page);
   await page.goto("/my-workspace");
   const composer = page.locator(".assistant-compose:visible");
-  await expect(composer.getByRole("button", { name: "本条目标：自动识别" })).toBeVisible();
+  await expect(composer.getByRole("button", { name: "AI 工作模式，智能模式" })).toBeVisible();
   await expect(
     composer.getByRole("button", { name: "联网搜索", exact: true }),
   ).toHaveCount(0);

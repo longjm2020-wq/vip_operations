@@ -280,6 +280,31 @@ const toolSession = (): AssistantToolSession => ({
   memorySuggestions: [],
 });
 describe("multimodal agent ownership and jobs", () => {
+  it.each(["denied", "different", "same"])(
+    "binds work mode confirmation to the resolved computer (%s)",
+    async (choice) => {
+      const deviceId = randomUUID();
+      await fixture.database!.query(
+        "INSERT INTO assistant_desktop_devices(id,user_id,name,session_hash,token_hash,last_seen_at,engine_seen_at,authorization_id,file_copy_shortcuts) VALUES($1,7,'复制设备','s','t',now(),now(),$2,true)",
+        [deviceId, randomUUID()],
+      );
+      const sent = await sendAssistant(actor(), {
+        ...input(),
+        message: "把「D:/样品/说明.txt」复制到「D:/归档」",
+        desktopDeviceId: deviceId,
+        autoExecution: true,
+        confirmedDesktopId: choice === "denied" ? false : choice === "same" ? deviceId : randomUUID(),
+      });
+      const rows = (await fixture.database!.query("SELECT device_id FROM assistant_desktop_tasks")).rows;
+      if (choice === "same") {
+        expect(rows).toEqual([{ device_id: deviceId }]);
+        expect(sent.messages.at(-1)?.desktopTaskId).toBeTruthy();
+      } else {
+        expect(rows).toEqual([]);
+        expect(sent.messages.at(-1)?.text).toContain("本次没有操作设备");
+      }
+    },
+  );
   it("keeps an unsubmitted desktop copy in one user turn across failures and recovers its original task", async () => {
     const deviceId = randomUUID();
     await fixture.database!.query(

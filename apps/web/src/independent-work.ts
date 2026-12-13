@@ -10,11 +10,12 @@ import {
 } from "./embedded-browser-agent.js";
 
 type BrowserMode = "desktop" | "extension";
+export type WorkSetupAction = "resume" | "connect" | "manage" | "setup";
 export type IndependentWork =
   | { kind: "web"; mode: BrowserMode; url: string; instruction: string }
   | { kind: "worker"; id: string; name: string; instruction: string }
   | { kind: "tools"; tool: "inventory" | "panel" | "child" | "vm" }
-  | { kind: "blocked"; reason: string };
+  | { kind: "blocked"; reason: string; next?: WorkSetupAction };
 type Device = {
   id: string;
   name: string;
@@ -107,7 +108,8 @@ export function independentRoute(
       return {
         kind: "blocked",
         reason:
-          "请连接、授权并选择对应的独立设备，写明操作内容。未改用主桌面。",
+          "请先连接并选择独立电脑，再写明操作内容。本次不会使用当前桌面。",
+        next: matches.length ? "manage" : "setup",
       };
     return {
       kind: "worker",
@@ -129,6 +131,7 @@ export function independentRoute(
         mode === "extension"
           ? "请在已安装小序扩展 1.1 的 Chrome 或 Edge 中使用工作台。"
           : "请升级到支持独立浏览的 Windows 客户端。",
+      next: "manage",
     };
   const target = web[2].trim();
   const direct = target.match(
@@ -268,6 +271,14 @@ export function browserRun(
     abort = new AbortController(),
     history: string[] = [];
   let finish: "stop" | "takeover" = "stop";
+  let paused = false,
+    generation = 0;
+  const setPaused = (next: boolean) => {
+    if (paused === next || abort.signal.aborted) return;
+    paused = next;
+    // Any pending decision describes the page before the pause. Read it again.
+    if (next) generation++;
+  };
   const guard = () => {
     if (abort.signal.aborted || !current())
       throw new Error("本次自动操作已结束，请核对最后一步。");
@@ -284,19 +295,35 @@ export function browserRun(
   async function execute() {
     try {
       guard();
-      note("正在申请独立浏览 · " + new URL(intent.url).hostname);
+      const hostname = new URL(intent.url).hostname;
+      note("等待你允许访问 " + hostname);
       const opened = await driver("open", { run, url: intent.url });
       if (!opened.ok) throw new Error(opened.error || "网页未打开");
-      for (let step = 1; step <= 8; step++) {
+      const deadline = Date.now() + 600000;
+      const ready = async () => {
+        while (paused) {
+          guard();
+          if (Date.now() >= deadline)
+            throw new Error("本次浏览授权已到期，请重新发送。");
+          await delay(180);
+        }
         guard();
-        note("后台浏览 · 第 " + step + " / 8 步");
+      };
+      for (let step = 1; step <= 8; step++) {
+        await ready();
+        const observed = generation;
+        note("正在后台浏览 " + hostname + " · 第 " + step + " 步");
         let frame = await driver("inspect", { run });
         for (let i = 0; frame.loading && i < 30; i++) {
           await delay(400);
-          guard();
+          await ready();
           frame = await driver("inspect", { run });
         }
         guard();
+        if (paused || observed !== generation) {
+          step--;
+          continue;
+        }
         if (!frame.ok || !frame.page || !frame.revision) {
           return frame.error || "页面未就绪，请接手。";
         }
@@ -308,6 +335,7 @@ export function browserRun(
           abort.signal,
         );
         guard();
+        if (paused || observed !== generation) continue;
         if (action.kind === "done") return action.summary;
         if (action.kind === "navigate" || action.kind === "needs_user") {
           return "请接手核对 · " + action.reason;
@@ -317,6 +345,13 @@ export function browserRun(
           !page.elements.some((item) => item.selector === action.selector)
         )
           throw new Error("已拒绝无对应控件的操作");
+        const label =
+          action.kind === "click"
+            ? "点击网页控件"
+            : action.kind === "type"
+              ? "输入文字"
+              : "滚动页面";
+        note("正在" + label + " · 第 " + step + " 步");
         const result = await driver("act", {
           run,
           action,
@@ -336,5 +371,5 @@ export function browserRun(
         .catch(() => {});
     }
   }
-  return { execute, cancel };
+  return { execute, cancel, setPaused };
 }

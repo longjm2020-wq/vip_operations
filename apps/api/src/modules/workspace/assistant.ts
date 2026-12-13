@@ -87,6 +87,7 @@ function publicConversation(
 ) {
   return {
     ready: ready(s) || bailianReady,
+    supportsDesktopConfirmation: true,
     availabilityMessage:
       ready(s) || bailianReady
         ? "个人助理已就绪"
@@ -444,6 +445,11 @@ export async function sendAssistant(
             ? followup.target
             : clarifyFollowup;
       }
+    }
+    // A semantic follow-up can resolve to a device that the client did not predict.
+    if (execution?.kind === "desktop" && body.confirmedDesktopId !== undefined &&
+        body.confirmedDesktopId !== execution.deviceId) {
+      execution = {kind:"clarify",message:"请在工作模式中选择「协助操作」，再确认要使用的电脑。本次没有操作设备。"};
     }
     const desktopExecution =
       execution?.kind === "desktop" ? execution : undefined;

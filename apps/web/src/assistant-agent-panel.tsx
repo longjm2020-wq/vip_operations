@@ -10,6 +10,7 @@ import {
 import {
   App,
   Button,
+  Dropdown,
   Empty,
   Image,
   Popconfirm,
@@ -253,6 +254,7 @@ export function AgentComposer({
   uploads,
   targetPicker,
   extraLeading,
+  localFolders,
   actions,
   folderTriggerRef,
 }: {
@@ -262,6 +264,7 @@ export function AgentComposer({
   uploads: ReturnType<typeof useAgentAttachmentUpload>;
   targetPicker?: ReactNode;
   extraLeading?: ReactNode;
+  localFolders?: {pick:()=>void; inventory?:()=>void; loading:boolean};
   actions?: ReactNode;
   folderTriggerRef?: RefObject<HTMLButtonElement | null>;
 }) {
@@ -331,7 +334,23 @@ export function AgentComposer({
             disabled={disabled || uploading}
             onClick={() => input.current?.click()}
           />
-          <Button
+          {localFolders ? (
+            <Dropdown trigger={["click"]} placement="topLeft" classNames={{root:"work-folder-menu"}}
+              disabled={disabled || uploading || localFolders.loading}
+              menu={{items:[
+                {key:"local",label:"在本机处理图片或视频"},
+                {key:"upload",label:"上传文件夹中的附件（最多 6 个）"},
+                ...(localFolders.inventory?[{key:"list",label:"生成文件清单"}]:[]),
+              ],onClick:({key})=>{
+                if(key==="local")localFolders.pick();
+                if(key==="upload")folderInput.current?.click();
+                if(key==="list")localFolders.inventory?.();
+              }}}>
+              <Button size="small" type="text" shape="circle" icon={<FolderOpenOutlined/>}
+                title="处理本机文件或上传附件" aria-label="文件夹" aria-haspopup="menu"
+                loading={localFolders.loading} disabled={disabled || uploading}/>
+            </Dropdown>
+          ) : <Button
             ref={folderTriggerRef}
             size="small"
             type="text"
@@ -341,7 +360,7 @@ export function AgentComposer({
             aria-label="选择文件夹上传"
             disabled={disabled || uploading}
             onClick={() => folderInput.current?.click()}
-          />
+          />}
           {extraLeading}
           {targetPicker}
         </div>

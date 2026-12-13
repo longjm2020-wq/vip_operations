@@ -45,7 +45,9 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api } from "./api";
-import { independentRoute, workOptions, browserRun, openWorkTools } from "./independent-work";
+import { workOptions, browserRun, openWorkTools } from "./independent-work";
+import { chatOnly, planWork, type WorkMode } from "./assistant-work-mode";
+import { AssistantWorkMenu, WorkSettings, type WorkSettingsView } from "./assistant-work-menu";
 import { useUser } from "./shared";
 import {
   canUsePersonalAssistant,
@@ -325,6 +327,9 @@ export function PersonalAssistantProvider({
   const [embeddedBrowserRunningNote, setEmbeddedBrowserRunningNote] =
     useState("");
   const backgroundRun = useRef<ReturnType<typeof browserRun> | null>(null);
+  const [webPaused, setWebPaused] = useState(false);
+  const [workMode, setWorkMode] = useState<WorkMode>("smart");
+  const [workSettings, setWorkSettings] = useState<WorkSettingsView | null>(null);
   useEffect(() => {
     const stop = () => { backgroundRun.current?.cancel(); backgroundRun.current = null; };
     window.addEventListener("pagehide", stop);
@@ -344,6 +349,9 @@ export function PersonalAssistantProvider({
     setWorkspaceChatOpen(false);
     setBrowserSidebarOpen(false);
     setDesktopAutoControl(readDesktopAutoControl(user.id));
+    setWorkMode("smart");
+    setWorkSettings(null);
+    setWebPaused(false);
     setActiveThreadId(crypto.randomUUID());
     setSavedThreads(loadSavedThreads(user.id));
     setThreadsExplicitlyCleared(hasExplicitlyClearedThreads(user.id));
@@ -548,6 +556,8 @@ export function PersonalAssistantProvider({
   useEffect(() => {
     setDraftOverride(undefined);
     autoEmployeeSynced.current = false;
+    setWorkMode("smart");
+    setWorkSettings(null);
     stagedPagePrefix.current = undefined;
   }, [user.id, docked]);
   const chatSender = useRef<ComponentRef<typeof Sender>>(null);
@@ -889,7 +899,7 @@ export function PersonalAssistantProvider({
       ? desktopChoice.deviceId
       : undefined;
   const effectiveAutoDesktopTargetId =
-    docked && !desktopAutoControl ? undefined : desktopTargetId;
+    docked && (!desktopAutoControl || workMode==="independent") ? undefined : desktopTargetId;
   const nativePreference = useRef(effectiveAutoDesktopTargetId);
   nativePreference.current =
     docked && nativeDesktop ? effectiveAutoDesktopTargetId : undefined;
@@ -1136,6 +1146,13 @@ export function PersonalAssistantProvider({
       ? matchLeadingEmployeeMention(text, activeWorkspaceEmployees)
       : undefined;
   const draftRoute = docked ? resolveDraft(text) : undefined;
+  const workPlan = (value:string, route=resolveDraft(value)) =>
+    !docked || draftOverride || route.kind==="employees" ? undefined : planWork(value, workMode, {
+      ...workOptions(), enabled: desktopAutoControl, native: nativeDesktop,
+      devices: desktop.data?.devices || [], preferred: desktopTargetId, local: localDesktopId,
+      route: route.kind, namedDevice: route.kind==="desktop"?route.deviceName:undefined,
+    });
+  const previewPlan = draftRoute && text.trim() ? workPlan(text,draftRoute) : undefined;
   const draftUsesNativeApp =
     !draftOverride &&
     !leadingMention &&
@@ -1170,7 +1187,7 @@ export function PersonalAssistantProvider({
     docked &&
     ((draftOverride?.mode === "employee" && Boolean(draftOverride.replyTo)) ||
       draftOverride?.mode === "group-reply");
-  const composerReady = isEmployeeTarget
+  const composerReady = isEmployeeTarget || Boolean(previewPlan)
     ? !!data
     : draftIsPublicSearch
       ? !!data
@@ -1936,24 +1953,38 @@ export function PersonalAssistantProvider({
       return;
     }
     if (!data) return;
-    // Explicit isolation never falls back to an automatically selected desktop.
-    const isolated = docked && draftOverride?.mode !== "chat" ? independentRoute(value, {
-      ...workOptions(), enabled: desktopAutoControl,
-      devices: desktop.data?.devices || [], preferred: desktopTargetId, local: localDesktopId,
-    }) : undefined;
+    // Protected drafts must never go back through automatic desktop routing.
+    const protectedChat = docked && !draftOverride && chatOnly(workMode,desktopAutoControl);
+    if (docked && draftOverride && ["desktop","local","cloud"].includes(draftOverride.mode) &&
+        (!desktopAutoControl || workMode==="independent")) {
+      setError("当前模式不会操控前台。请先返回普通对话，再选择工作模式。");
+      return;
+    }
+    const isolated = workPlan(value);
     if (isolated) {
-      if (draftOverride) { setError("已指定其他操作位置。请先切换至自动识别，再发送独立指令。"); return; }
-      if (agent.attachments.length) { setError("独立任务请单独发送文字，附件未传送。"); return; }
-      if (isolated.kind === "blocked") { setError(isolated.reason); return; }
+      if (isolated.kind === "blocked") {
+        if (isolated.next) setWorkSettings({reason: isolated.reason, next: isolated.next});
+        else setError(isolated.reason);
+        return;
+      }
+      if (agent.attachments.length) { setError("请单独发送这条操作指令。附件已保留。"); return; }
       if (isolated.kind === "tools") {
         try { await openWorkTools(isolated.tool); if (isCurrent()) setText(""); }
         catch (e) { if (isCurrent()) setError((e as Error).message); }
         return;
       }
-      if (isolated.kind === "worker" && !window.confirm("只在已配对设备「" + isolated.name +
-          "」上执行以下任务？请核对目标设备。\n" + isolated.instruction)) return;
+      if (isolated.kind==="worker" || isolated.kind==="assist") {
+        const foreground=isolated.kind==="assist";
+        const accepted=await modal.confirm({
+          zIndex:2200,
+          title:foreground?"允许小序使用这台电脑的鼠标和键盘？":"在独立电脑上执行？",
+          content:<><p>{isolated.name} · {value}</p><p>{foreground?"操作期间请暂时不要移动鼠标或打字。可在任务卡停止。":"你可以继续使用当前电脑。"}</p></>,
+          okText:"开始操作",cancelText:"取消",autoFocusButton:"cancel",
+        });
+        if (!accepted || !isCurrent() || activeSend.current) return;
+      }
       activeSend.current = requestId;
-      setSending(true); setError(""); setSection("chat"); setText("");
+      setSending(true); setError(""); setSection("chat"); setOpen(true); setText("");
       speech.stop(); voice.stop();
       const live = () => isCurrent() && activeSend.current === requestId;
       const append = (role: "assistant" | "user", body: string) => {
@@ -1964,6 +1995,7 @@ export function PersonalAssistantProvider({
       append("user", value);
       try {
         if (isolated.kind === "web") {
+          setWebPaused(false);
           const job = browserRun(isolated, note => { if (live()) setEmbeddedBrowserRunningNote(note); }, live);
           backgroundRun.current = job;
           append("assistant", await job.execute());
@@ -1972,28 +2004,34 @@ export function PersonalAssistantProvider({
           if (!live()) return;
           const target = snapshot.data?.devices.find(d => d.id === isolated.id);
           if (snapshot.error || !target || !target.online || !target.crossWindowAuthorized ||
-              target.name !== isolated.name || target.id === localDesktopId)
-            throw new Error("独立设备状态已改变，未向其他设备发送任务。");
+              target.name !== isolated.name ||
+              (isolated.kind==="worker" && target.id === localDesktopId) ||
+              (isolated.kind==="assist" && nativeDesktop && target.id !== localDesktopId))
+            throw new Error("电脑连接已变化，未向其他设备发送任务。");
           await api("/my-workspace/assistant/desktop/tasks", "POST", {
             deviceId: target.id, instruction: isolated.instruction, requestId,
           }, requestId);
           append("assistant", "已提交给 " + target.name + "。在「我的电脑」查看进度、暂停或停止任务。");
-          if (live()) { setSection("desktop"); void desktop.refetch(); }
+          if (live()) {
+            if(isolated.kind==="assist")setWorkMode("smart");
+            setSection("desktop"); void desktop.refetch();
+          }
         }
       } catch (e) {
-        append("assistant", "独立任务已中止或结果待核对 · " + (e as Error).message);
+        append("assistant", "任务已停止或结果待核对 · " + (e as Error).message);
       } finally {
         if (activeSend.current === requestId) {
           backgroundRun.current = null;
           activeSend.current = "";
           setEmbeddedBrowserRunningNote("");
+          setWebPaused(false);
           setSending(false);
         }
       }
       return;
     }
     const embeddedBrowserTask =
-      docked &&
+      docked && !protectedChat &&
       draftOverride?.mode !== "chat" &&
       !agent.attachments.length
         ? parseEmbeddedBrowserTask(
@@ -2076,7 +2114,7 @@ export function PersonalAssistantProvider({
       return;
     }
     const directSiteSearch =
-      docked &&
+      docked && !protectedChat &&
       draftOverride?.mode !== "chat" &&
       !agent.attachments.length
         ? parseAssistantSiteSearch(value)
@@ -2136,9 +2174,9 @@ export function PersonalAssistantProvider({
       return;
     }
     const publicSearch = shouldSearch(value);
-    const execution = docked && !publicSearch ? resolveDraft(value) : undefined;
+    const execution = docked && !publicSearch && !protectedChat ? resolveDraft(value) : undefined;
     const target = execution?.kind;
-    const selected = docked ? draftOverride : undefined;
+    const selected = protectedChat ? {mode:"chat" as const} : docked ? draftOverride : undefined;
     const localMediaBatchBypassDesktop =
       !selected && isLocalMediaBatchRequest(value);
     const automatic = docked && (!selected || selected.mode === "local");
@@ -2150,6 +2188,25 @@ export function PersonalAssistantProvider({
           ? desktopDeviceId
           : undefined;
     const nativeAppRequest = !selected && !agent.attachments.length && isNativeAppRequest(value);
+    let confirmedDesktopId: string | false = false;
+    if (docked && (nativeAppRequest || execution?.kind==="desktop")) {
+      const named=execution?.kind==="desktop" && execution.deviceName;
+      const matches=desktop.data?.devices.filter(d=>named
+        ? d.name.trim().toLowerCase()===named.trim().toLowerCase()
+        : d.id===(selectedDeviceId ?? desktopTargetId));
+      if (matches?.length===1) {
+        const accepted=await modal.confirm({
+          zIndex:2200, title:"允许小序操作电脑？",
+          content:<><p>{matches[0].name} · {value}</p><p>这个任务可能使用鼠标和键盘。想继续使用电脑，可以取消后选择「独立工作」。</p></>,
+          okText:"允许本次操作",cancelText:"取消",autoFocusButton:"cancel",
+        });
+        if (!accepted || !isCurrent() || activeSend.current) return;
+        confirmedDesktopId=matches[0].id;
+      } else {
+        setWorkSettings({reason:"请先连接并选择要操作的电脑。", next: nativeDesktop && !localDevice ? "connect":"manage"});
+        return;
+      }
+    }
     const siteRequest =
       !publicSearch &&
       !externalMode &&
@@ -2314,6 +2371,8 @@ export function PersonalAssistantProvider({
         desktopDeviceId: desktopExecutionDeviceId,
         ...(nativeDesktopDeviceId ? { nativeDesktopDeviceId } : {}),
         ...(automatic ? { autoExecution: true } : {}),
+        ...(docked && data.supportsDesktopConfirmation && (automatic || selectedDeviceId)
+          ? { confirmedDesktopId } : {}),
         ...(selected?.mode === "chat" ? { explicitChat: true } : {}),
         ...(sendToBrowser ? { browserExecution: true } : {}),
         webOpenResult,
@@ -2503,6 +2562,13 @@ export function PersonalAssistantProvider({
       setVoiceVisible(true);
       return;
     }
+    if (docked && (workMode!=="smart" || !desktopAutoControl)) {
+      if (!override) {
+        message.info("当前模式使用语音输入，核对文字后再发送。");
+        voice.start(text,4000);
+      } else message.info("请先切换到智能模式并允许自动操作。");
+      return;
+    }
     if (!override && voiceStartPending.current) return;
     if (!override && (desktopConnecting || desktopProblem || browserProblem)) {
       message.info(desktopProblem || browserProblem || "请先完成本机连接");
@@ -2545,6 +2611,17 @@ export function PersonalAssistantProvider({
       voiceStartAttempt.current === attempt;
     voiceStartPending.current = true;
     try {
+      if (docked && override?.mode !== "site" && (capturedDeviceId || onlineAuthorizedDevices.length)) {
+        const device = desktop.data?.devices.find((entry) => entry.id === capturedDeviceId);
+        const accepted = await modal.confirm({
+          zIndex: 2200,
+          title: "允许本次语音通话操作电脑？",
+          content: (device ? "当前选择了「" + device.name + "」。" : "") +
+            "通话期间，小序可按语音指令使用已授权电脑的鼠标和键盘，不会逐条询问。想逐条确认，请取消后使用麦克风听写。",
+          okText: "开始通话", cancelText: "取消", autoFocusButton: "cancel",
+        });
+        if (!accepted || !isCurrent()) return;
+      }
       const checkNativeTarget = docked && nativeDesktop && !!capturedDeviceId;
       if (checkNativeTarget) setCheckingVoiceTarget(true);
       const nativeDesktopDeviceId = checkNativeTarget
@@ -2592,7 +2669,7 @@ export function PersonalAssistantProvider({
       await gptVoice.start({
         includePersonalContext: nextExternalMode ? false : includeContext,
         includeMemory: nextExternalMode ? false : includeMemory,
-        ...(docked ? { autoExecution: true as const } : {}),
+        ...(docked && override?.mode !== "site" ? { autoExecution: true as const } : {}),
         ...(nativeDesktopDeviceId ? { nativeDesktopDeviceId } : {}),
         ...(useRealtime && nextBrowserMode ? { browserExecution: true } : {}),
         ...((docked || useRealtime) && capturedDeviceId
@@ -2955,7 +3032,14 @@ export function PersonalAssistantProvider({
       : draftOverride?.mode === "group-reply"
         ? "employees"
         : draftOverride?.mode || "auto";
-  const targetPicker = docked && draftRoute && (
+  const targetPicker = docked && draftRoute && (!draftOverride && !leadingMention ? (
+    <AssistantWorkMenu mode={workMode} enabled={desktopAutoControl}
+      disabled={busy || voice.listening}
+      choose={mode=>{setWorkMode(mode);setError("");focusWorkspaceSender();}}
+      settings={()=>setWorkSettings("settings")}
+      resume={()=>{toggleDesktopAutoControl();setWorkMode("smart");setError("");}}
+    />
+  ) : (
     <Dropdown
       trigger={["click"]}
       disabled={busy || voice.listening}
@@ -2965,7 +3049,7 @@ export function PersonalAssistantProvider({
         selectedKeys: [selectedTargetKey],
         onClick: ({ key }) => chooseDraftTarget(key),
         items: [
-          { key: "auto", label: "自动识别" },
+          { key: "auto", label: "返回普通对话" },
           {
             key: "employees-group",
             label: "AI 员工",
@@ -2996,7 +3080,7 @@ export function PersonalAssistantProvider({
         <DownOutlined aria-hidden />
       </Button>
     </Dropdown>
-  );
+  ));
   const executionOptions = [
     { value: "site", label: "网站内" },
     { value: "computer", label: "我的电脑" },
@@ -3242,6 +3326,11 @@ export function PersonalAssistantProvider({
           : "填写补充调整要求或上传素材，保留已完成成果继续推进本群…"
         : docked && draftOverride?.mode === "employees"
           ? "描述任务目标，小序将自动拉群安排 AI 员工协作"
+          : docked && !draftOverride
+            ? !desktopAutoControl ? "自动操作已暂停，仍然可以提问…"
+              : workMode==="independent" ? "想让我在后台做什么？例如，打开百度搜索服装"
+              : workMode==="assist" ? "描述这次电脑操作，确认后开始…"
+              : "告诉小序你想完成什么，输入 @ 选择员工…"
           : desktopOnlyPrompt
             ? `输入电脑操作指令，如：${desktopExample}`
             : data?.ready ||
@@ -3255,7 +3344,7 @@ export function PersonalAssistantProvider({
                       ?.crossWindowAuthorized
                     ? "输入电脑任务，小序将按设备授权执行"
                     : "输入电脑任务，发送后在所选电脑确认"
-                  : "直接提问联网推理、打开网页，或说「帮我操作…」自动接管电脑"
+                  : "告诉小序你想完成什么…"
               : q.isLoading
                 ? "正在连接个人助理…"
                 : "AI 尚未就绪，可打开小序的文字对话查看原因";
@@ -3360,7 +3449,9 @@ export function PersonalAssistantProvider({
       data-suppressed={composerHidden ? "true" : undefined}
       inert={composerHidden}
       aria-hidden={composerHidden ? true : undefined}
-      onFocus={() => {
+      onFocus={(event) => {
+        if (!event.currentTarget.contains(event.target) ||
+            (event.target as HTMLElement).closest(".work-mode-trigger")) return;
         window.clearTimeout(blurTimer.current);
         setComposerFocused(true);
       }}
@@ -3673,6 +3764,11 @@ export function PersonalAssistantProvider({
             disabled={busy || voice.listening}
             uploads={attachmentUploads}
             targetPicker={targetPicker}
+            localFolders={showDefaultComposerLocalFolderTool ? {
+              pick:()=>void handleComposerPickLocalFolder(),
+              loading:composerPickingFolder,
+              inventory:workOptions().desktop ? ()=>void openWorkTools("inventory").catch(e=>setError(e.message)) : undefined,
+            }:undefined}
             extraLeading={
               docked && showComposerCreativeTools ? (
                 <ComposerCreativeTriggers
@@ -3690,65 +3786,8 @@ export function PersonalAssistantProvider({
                     }))
                   }
                 />
-              ) : docked &&
-                (draftOverride?.mode === "group-reply" ||
-                  showDefaultComposerLocalFolderTool) ? (
-                <>
-                  {!draftOverride && (workOptions().desktop || workOptions().extension) && (
-                    <Dropdown trigger={["click"]} disabled={busy || voice.listening}
-                      menu={{ items: [
-                        { key: "web", label: "后台浏览网页" },
-                        ...(workOptions().desktop ? [
-                          { key: "inventory", label: "生成本地文件清单" },
-                          { key: "child", label: "连接 Windows 子会话" },
-                          { key: "vm", label: "管理 Hyper-V 虚拟机" },
-                          { key: "panel", label: "查看浏览器与独立设备" },
-                        ] : []),
-                        { key: "childTask", label: "向 AI 子会话派单" },
-                        { key: "vmTask", label: "向 AI 虚拟机派单" },
-                      ], onClick: ({key}) => {
-                        const prefix = key === "web" ? "后台打开" : key === "childTask" ? "在AI桌面" :
-                          key === "vmTask" ? "在AI虚拟机" : "";
-                        if (prefix) setText(previous => prefix + previous);
-                        else void openWorkTools(key).catch(e => setError(e.message));
-                      } }}>
-                      <Button type="text" size="small" className="composer-creative-btn" icon={<DesktopOutlined />}>
-                        独立工作 <DownOutlined />
-                      </Button>
-                    </Dropdown>
-                  )}
-                  {!draftOverride && (desktopTarget || workOptions().extension) && (
-                    <Tooltip
-                      title={
-                        desktopAutoControl
-                          ? `已允许自动接管电脑（${desktopTarget?.name ?? "浏览器扩展"}）：发送“帮我操作…”时自动执行鼠标点击与键盘输入，点击可暂时关闭`
-                          : `已暂停自动接管电脑（${desktopTarget?.name ?? "浏览器扩展"}）：当前仅联网推理与右侧浏览器，点击恢复自动接管`
-                      }
-                    >
-                      <Button
-                        size="small"
-                        type="text"
-                        className={`composer-creative-btn${desktopAutoControl ? " is-active" : ""}`}
-                        icon={<DesktopOutlined />}
-                        aria-pressed={desktopAutoControl}
-                        disabled={busy || voice.listening}
-                        onClick={toggleDesktopAutoControl}
-                      >
-                        <span>
-                          {desktopAutoControl
-                            ? `接管就绪 · ${desktopTarget?.name ?? "扩展"}`
-                            : "暂停接管电脑"}
-                        </span>
-                      </Button>
-                    </Tooltip>
-                  )}
-                  <Tooltip
-                    title={
-                      draftOverride?.mode === "group-reply"
-                        ? "直接选择本机原片/视频文件夹补充进本群任务"
-                        : "选择本机原片/视频文件夹，自动匹配修图师/剪辑师在本机零上传极速处理"
-                    }
-                  >
+              ) : docked && draftOverride?.mode==="group-reply" ? (
+                  <Tooltip title="直接选择本机原片或视频文件夹，补充本群任务">
                     <Button
                       size="small"
                       type="text"
@@ -3760,7 +3799,6 @@ export function PersonalAssistantProvider({
                       <span>⚡ 本机文件夹</span>
                     </Button>
                   </Tooltip>
-                </>
               ) : undefined
             }
             actions={
@@ -4627,12 +4665,18 @@ export function PersonalAssistantProvider({
                 variant="borderless"
                 header="小序"
                 content={
-                  <div className="assistant-status" role="status">
-                    <Spin size="small" />
-                    <span>{embeddedBrowserRunningNote}</span>
+                  <div className="work-progress" role="status">
+                    <span>{!webPaused && <Spin size="small" />} {webPaused?"已暂停，等待你继续":embeddedBrowserRunningNote}</span>
                     {backgroundRun.current && <>
-                      <Button size="small" onClick={() => backgroundRun.current?.cancel(true)}>人工接手</Button>
-                      <Button size="small" danger onClick={() => backgroundRun.current?.cancel()}>停止</Button>
+                      <small>你可以继续使用电脑。接手后，本次自动操作结束。</small>
+                      <div className="work-progress-actions">
+                        <Button size="small" onClick={()=>{
+                          backgroundRun.current?.setPaused(!webPaused);
+                          setWebPaused(!webPaused);
+                        }}>{webPaused?"继续":"暂停"}</Button>
+                        <Button size="small" onClick={() => backgroundRun.current?.cancel(true)}>人工接手</Button>
+                        <Button size="small" danger onClick={() => backgroundRun.current?.cancel()}>停止</Button>
+                      </div>
                     </>}
                   </div>
                 }
@@ -5112,6 +5156,18 @@ export function PersonalAssistantProvider({
           {chatContent}
         </Drawer>
       )}
+      {docked && <WorkSettings view={workSettings}
+        close={()=>setWorkSettings(null)}
+        enabled={desktopAutoControl}
+        toggle={toggleDesktopAutoControl}
+        desktop={workOptions().desktop}
+        ready={!!(nativeDesktop?localDevice:desktopTarget)?.online && !!(nativeDesktop?localDevice:desktopTarget)?.crossWindowAuthorized}
+        device={(nativeDesktop?localDevice:desktopTarget)?.name}
+        manage={()=>{setWorkspaceToolsOpen(true);selectSection("desktop");}}
+        connect={nativeDesktop?()=>void setupDesktop():undefined}
+        setup={()=>void openWorkTools("panel").catch(e=>setError(e.message))}
+        employee={()=>{setText(prev=>prev.trim()?prev.trimEnd()+" @":"@");setMentionDismissedFor("");focusWorkspaceSender();}}
+      />}
       {docked && (
         <CreativeAssetPickerModal
           open={assetPickerOpen}
