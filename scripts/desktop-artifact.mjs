@@ -2,11 +2,27 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 export const root = path.resolve(import.meta.dirname, "..");
+export const extensionFiles = [
+  "README.txt",
+  "manifest.json",
+  "background-page.js",
+  "background.js",
+  "bridge-frame.js",
+  "bridge-host.js",
+  "popup.html",
+  "popup.js",
+  "rules.json",
+  "icons/icon-16.png",
+  "icons/icon-48.png",
+  "icons/icon-128.png",
+];
 export const sourceFiles = [
   "apps/desktop/XutiDesktop.cs",
   "apps/desktop/IndependentBrowser.cs",
+  "apps/desktop/MachineSetup.cs",
+  "apps/desktop/XutiSetup.cs",
   "apps/desktop/IsolatedWindows.cs",
-  "apps/browser-extension/background-page.js",
+  ...extensionFiles.map((file) => "apps/browser-extension/" + file),
   "apps/desktop/启动子会话接单.cmd",
   "apps/desktop/启动虚拟机接单.cmd",
   "apps/desktop/DesktopExplorer.cs",
@@ -70,5 +86,8 @@ export async function verifyDesktopArtifact() {
   );
   if (sha256(bytes) !== manifest.sha256)
     throw new Error("Desktop release checksum mismatch");
-  return { bytes, manifest };
+  const setup = await fs.readFile(path.join(release, "xuti-setup.exe"));
+  if (sha256(setup) !== manifest.setupSha256)
+    throw new Error("Desktop setup checksum mismatch");
+  return { bytes, manifest, setup };
 }

@@ -17,6 +17,8 @@ LOCAL_ACCESS.md
 apps/web/public/ocr/core/
 apps/web/public/ocr/worker.min.js
 apps/web/public/downloads/xuti-desktop.zip
+apps/web/public/downloads/xuti-setup.exe
+apps/web/public/downloads/xuti-setup-release.json
 apps/web/public/downloads/xuti-desktop-release.json
 apps/web/public/downloads/xuti-finder-macos.zip
 apps/web/public/downloads/xuti-browser-extension.zip

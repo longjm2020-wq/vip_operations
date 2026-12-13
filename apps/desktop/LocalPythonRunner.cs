@@ -120,7 +120,9 @@ static class LocalPythonRunner {
                     if (parsed != null) {
                         bool isReady = parsed.ContainsKey("ready") && object.Equals(parsed["ready"], true);
                         string py = FindExistingIsolatedPython();
-                        if (isReady && !string.IsNullOrEmpty(py)) {
+                        if (isReady && !string.IsNullOrEmpty(py) &&
+                            parsed.ContainsKey("desktopVersion") && object.Equals(parsed["desktopVersion"],ShellPolicy.Version) &&
+                            parsed.ContainsKey("ffmpegReady") && object.Equals(parsed["ffmpegReady"],true)) {
                             parsed["cpuCores"] = cores;
                             parsed["multiChannelReady"] = true;
                             parsed["desktopVersion"] = ShellPolicy.Version;
@@ -417,15 +419,15 @@ static class LocalPythonRunner {
                 if (File.Exists(exe)) candidates.Add(exe);
             }
         }
-        candidates.Add("py");
-        candidates.Add("python");
-        candidates.Add("python3");
+        // Avoid Windows Store execution aliases on machines with no working interpreter.
+        string launcher = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "py.exe");
+        if (File.Exists(launcher)) candidates.Add(launcher);
 
         foreach (string candidate in candidates) {
             try {
-                string[] args = candidate == "py"
-                    ? new[] { "-3", "-c", "import sys; print(sys.version_info[0], sys.version_info[1], sys.executable, sep='|')" }
-                    : new[] { "-c", "import sys; print(sys.version_info[0], sys.version_info[1], sys.executable, sep='|')" };
+                string[] args = candidate == launcher
+                    ? new[] { "-3", "-c", "import sys; sys.maxsize > 2**32 or sys.exit(1); print(sys.version_info[0], sys.version_info[1], sys.executable, sep='|')" }
+                    : new[] { "-c", "import sys; sys.maxsize > 2**32 or sys.exit(1); print(sys.version_info[0], sys.version_info[1], sys.executable, sep='|')" };
                 var res = RunProcessSync(candidate, args, null, 8000);
                 if (res.ExitCode != 0) continue;
                 string line = (res.Stdout ?? "").Trim().Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
@@ -433,7 +435,7 @@ static class LocalPythonRunner {
                 string[] parts = line.Split('|');
                 int major, minor;
                 if (parts.Length >= 3 && int.TryParse(parts[0], out major) && int.TryParse(parts[1], out minor)) {
-                    if (major == 3 && minor >= 10 && minor <= 13 && File.Exists(parts[2].Trim())) {
+                    if (major == 3 && minor >= 10 && minor <= 12 && File.Exists(parts[2].Trim())) {
                         return parts[2].Trim();
                     }
                 }
@@ -444,7 +446,7 @@ static class LocalPythonRunner {
         return null;
     }
 
-    static async Task DownloadFileWithFallbackAsync(string[] urls, string targetFile, CancellationToken ct) {
+    static async Task DownloadFileWithFallbackAsync(string[] urls, string targetFile, CancellationToken ct, string expectedHash=null) {
         Exception lastErr = null;
         using (var client = new HttpClient { Timeout = TimeSpan.FromMinutes(3) }) {
             client.DefaultRequestHeaders.UserAgent.ParseAdd("XutiDesktopAssistant/1.6");
@@ -460,6 +462,13 @@ static class LocalPythonRunner {
                         using (var dst = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 65536, true)) {
                             await src.CopyToAsync(dst, 65536, ct).ConfigureAwait(false);
                         }
+                        if(expectedHash!=null){
+                            string actual;
+                            using(var stream=File.OpenRead(tmp))
+                            using(var digest=System.Security.Cryptography.SHA256.Create())
+                                actual=BitConverter.ToString(digest.ComputeHash(stream)).Replace("-","").ToLowerInvariant();
+                            if(actual!=expectedHash){File.Delete(tmp);throw new InvalidDataException("运行组件校验失败。");}
+                        }
                         if (File.Exists(targetFile)) File.Delete(targetFile);
                         File.Move(tmp, targetFile);
                         return;
@@ -473,6 +482,7 @@ static class LocalPythonRunner {
         throw new IOException("自动下载 Python 运行时失败：" + (lastErr != null ? lastErr.Message : "网络不可达"));
     }
 
+    const string PipWheel="pip-26.3.1-py3-none-any.whl";
     static void ConfigureEmbedPthFile(string embedDir) {
         string[] pthFiles = Directory.GetFiles(embedDir, "python*._pth");
         foreach (string pth in pthFiles) {
@@ -484,6 +494,8 @@ static class LocalPythonRunner {
             if (text.IndexOf("import site", StringComparison.OrdinalIgnoreCase) < 0) {
                 text = text.TrimEnd() + "\r\nimport site\r\n";
             }
+            if(File.Exists(Path.Combine(embedDir,PipWheel)) && !text.Contains(PipWheel))
+                text=PipWheel+"\r\n"+text;
             File.WriteAllText(pth, text, Utf8NoBom);
         }
         Directory.CreateDirectory(Path.Combine(embedDir, "Lib", "site-packages"));
@@ -491,8 +503,8 @@ static class LocalPythonRunner {
 
     static async Task InstallPackagesWithMirrorsAsync(string pythonExe, Action<int, string> onProgress, CancellationToken ct) {
         string[][] mirrorOrders = new[] {
-            new[] { "-i", "https://mirrors.aliyun.com/pypi/simple/", "--trusted-host", "mirrors.aliyun.com" },
-            new[] { "-i", "https://pypi.tuna.tsinghua.edu.cn/simple", "--trusted-host", "pypi.tuna.tsinghua.edu.cn" },
+            new[] { "-i", "https://mirrors.aliyun.com/pypi/simple/" },
+            new[] { "-i", "https://pypi.tuna.tsinghua.edu.cn/simple" },
             new string[0]
         };
         string[] dmlPackages = new[] { "numpy", "opencv-python-headless", "Pillow", "imageio-ffmpeg", "onnxruntime-directml==1.20.1" };
@@ -586,53 +598,35 @@ static class LocalPythonRunner {
                 if (string.IsNullOrEmpty(targetPy)) {
                     string embedDir = Path.Combine(RuntimeRoot, "python");
                     if (!File.Exists(EmbedPythonPath)) {
-                        report(20, "未检测到本机 Python 3.10+，正在自动下载便携版 Python 3.12 运行时...");
+                        report(20, "正在自动准备便携版 Python 3.12 运行时...");
                         string zipFile = Path.Combine(RuntimeRoot, "python-embed.zip");
-                        await DownloadFileWithFallbackAsync(
-                            new[] {
-                                "https://registry.npmmirror.com/-/binary/python/3.12.8/python-3.12.8-embed-amd64.zip",
-                                "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip"
-                            },
-                            zipFile,
-                            ct
-                        ).ConfigureAwait(false);
-                        if (Directory.Exists(embedDir)) Directory.Delete(embedDir, true);
-                        Directory.CreateDirectory(embedDir);
-                        ZipFile.ExtractToDirectory(zipFile, embedDir);
-                        try { File.Delete(zipFile); } catch {}
-                        ConfigureEmbedPthFile(embedDir);
+                        await DownloadFileWithFallbackAsync(new[] {
+                            "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip",
+                            "https://registry.npmmirror.com/-/binary/python/3.12.10/python-3.12.10-embed-amd64.zip"
+                        }, zipFile,ct,"4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3").ConfigureAwait(false);
+                        string staging=embedDir+".preparing-"+Guid.NewGuid().ToString("N");
+                        try {
+                            ZipFile.ExtractToDirectory(zipFile,staging);
+                            ConfigureEmbedPthFile(staging);
+                            if(!File.Exists(Path.Combine(staging,"python.exe")))throw new InvalidDataException("Python 文件不完整。");
+                            if(Directory.Exists(embedDir))Directory.Move(embedDir,embedDir+".old-"+Guid.NewGuid().ToString("N"));
+                            Directory.Move(staging,embedDir);
+                        } finally {
+                            if(Directory.Exists(staging))Directory.Delete(staging,true);
+                            try {File.Delete(zipFile);}catch(IOException){}
+                        }
                     }
-
-                    string pipProbeVer = "";
                     var pipCheck = await RunProcessAsync(EmbedPythonPath, new[] { "-m", "pip", "--version" }, null, null, ct, 15000).ConfigureAwait(false);
                     if (pipCheck.ExitCode != 0) {
-                        report(35, "正在初始化包管理器 pip...");
-                        string getPip = Path.Combine(RuntimeRoot, "get-pip.py");
-                        await DownloadFileWithFallbackAsync(
-                            new[] {
-                                "https://mirrors.aliyun.com/pypi/get-pip.py",
-                                "https://bootstrap.pypa.io/get-pip.py"
-                            },
-                            getPip,
-                            ct
-                        ).ConfigureAwait(false);
-                        var pipInstall = await RunProcessAsync(
-                            EmbedPythonPath,
-                            new[] { getPip, "--no-warn-script-location", "-i", "https://mirrors.aliyun.com/pypi/simple/", "--trusted-host", "mirrors.aliyun.com" },
-                            null,
-                            null,
-                            ct,
-                            180000
-                        ).ConfigureAwait(false);
-                        if (pipInstall.ExitCode != 0) {
-                            var pipFallback = await RunProcessAsync(EmbedPythonPath, new[] { getPip, "--no-warn-script-location" }, null, null, ct, 180000).ConfigureAwait(false);
-                            if (pipFallback.ExitCode != 0) {
-                                throw new InvalidOperationException("初始化 pip 失败：" + pipFallback.Stderr);
-                            }
-                        }
-                        try { File.Delete(getPip); } catch {}
+                        report(35, "正在校验并配置 pip...");
+                        await DownloadFileWithFallbackAsync(new[]{
+                            "https://files.pythonhosted.org/packages/81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/"+PipWheel,
+                            "https://mirrors.aliyun.com/pypi/packages/81/58/267b69da183283de67d6f1567dca30b7725f556a5a96451a096e426097e4/"+PipWheel
+                        },Path.Combine(embedDir,PipWheel),ct,"5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb").ConfigureAwait(false);
+                        ConfigureEmbedPthFile(embedDir);
+                        var verify=await RunProcessAsync(EmbedPythonPath,new[]{"-m","pip","--version"},null,null,ct,15000).ConfigureAwait(false);
+                        if(verify.ExitCode!=0)throw new InvalidOperationException("本机 pip 校验失败，请重新配置。");
                     }
-                    GC.KeepAlive(pipProbeVer);
                     targetPy = EmbedPythonPath;
                 }
 

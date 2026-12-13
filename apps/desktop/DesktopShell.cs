@@ -1069,6 +1069,11 @@ sealed class DesktopShell : Form {
     async Task Initialize() {
         if(initializing||ready)return;initializing=true;splash.ShowLoading(!String.IsNullOrEmpty(updatedNoticeVersion)?"已平滑升级至 v"+updatedNoticeVersion+"…":"正在初始化桌面引擎…",18f,false);
         try {
+            if(String.IsNullOrEmpty(MachineSetup.WebVersion())) {
+                splash.UpdateStage("首次使用，正在自动安装 Microsoft WebView2…",26f);
+                await MachineSetup.EnsureWebAsync();
+                if(exiting || IsDisposed || closePending)return;
+            }
             // Dedicated local browser profile. Never read or copy an existing browser's cookies.
             string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),IsolatedWindows.PathName,"WebProfile");
             environment=await CoreWebView2Environment.CreateAsync(null,profile);
@@ -1119,7 +1124,11 @@ sealed class DesktopShell : Form {
                 addEventListener('DOMContentLoaded', () => {new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});theme();});
             })();");
             ready=true;splash.UpdateStage("正在连接你的工作台…",72f);core.Navigate(pendingUrl);
-        } catch {ShowNotice("网页环境未能启动。请确认电脑已安装 Microsoft Edge WebView2 Runtime，然后重新打开小序。可点击下方按钮前往微软官网。");}
+        } catch(Exception problem) {
+            if(!exiting && !IsDisposed && !closePending)ShowNotice(
+                problem.Message.StartsWith("WebView2 ") ? problem.Message :
+                "网页运行环境未就绪。请检查网络、磁盘空间和系统安装策略后重试，或从微软官网下载 WebView2。");
+        }
         finally{initializing=false;}
     }
     async void OnMessage(object sender,CoreWebView2WebMessageReceivedEventArgs e) {

@@ -22,10 +22,12 @@ namespace XutiDesktop {
 static class Program {
     [STAThread] static int Main(string[] args) {
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+        if(args.Length==1 && args[0]=="--environment-check")return MachineSetup.Report();
+        if(args.Length==1 && args[0]=="--enable-child-session")return MachineSetup.EnableChild();
         if(args.Length==1 && args[0]=="--run-file-plan")return FilePlanRunner.ChildMain(false);
         if(args.Length==1 && args[0]=="--self-test-file-plan")return FilePlanRunner.ChildMain(true);
         if (args.Length >= 4 && args[0] == "--apply-update") return DesktopUpdater.ApplyUpdateMain(args);
-        if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + LocalPythonRunner.SelfTest() + AssistantForm.ConnectionSelfTest();
+        if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + LocalPythonRunner.SelfTest() + AssistantForm.ConnectionSelfTest() + MachineSetup.SelfTest();
         if (args.Length == 1 && args[0] == "--runtime-check") return DesktopShell.CheckRuntime();
         if (args.Length == 1 && args[0]=="--self-test-independent-browser")return IndependentBrowser.TestWebView();
         if (args.Length == 2 && args[0] == "--ui-preview") { Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); return AssistantForm.Preview(args[1]); }

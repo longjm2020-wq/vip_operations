@@ -152,7 +152,7 @@ export function AssistantDesktopPanel({
                     ? "可直接在小序输入框下达本机指令。"
                     : "点击「使用我的电脑」将本机选为执行设备。"
                   : "点击下方按钮，在本机弹窗确认后即可使用。授权会记住，可随时撤销。")
-              : "Windows 用户解压桌面端，打开 XutiDesktop.exe，登录后点「使用我的电脑」。Mac 用户在「其他连接方式与客户端更新」生成配对码，输入 Finder 助手后点「开始接单」，选择允许操作的文件夹。"
+              : "Windows 电脑运行安装包即可自动配置，登录后点「使用我的电脑」。Mac 用户在「其他连接方式与客户端更新」生成配对码，输入 Finder 助手后点「开始接单」，选择允许操作的文件夹。"
           }
         />
       )}
@@ -192,13 +192,13 @@ export function AssistantDesktopPanel({
         {!native && !data?.devices.length && (
           <>
             <Button
-              href="/downloads/xuti-desktop.zip"
+              href="/downloads/xuti-setup.exe"
               download
               icon={<DownloadOutlined />}
             >
               {latestVersion
-                ? `下载 Windows 桌面端 (v${latestVersion})`
-                : "下载 Windows 桌面端"}
+                ? `下载 Windows 桌面端 · 自动安装 (v${latestVersion})`
+                : "下载 Windows 桌面端 · 自动安装"}
             </Button>
             <Button
               href="/downloads/xuti-finder-macos.zip"
@@ -223,14 +223,17 @@ export function AssistantDesktopPanel({
               : `线上最新 Windows 桌面端 v${latestVersion}（安装后支持应用内平滑升级）`}
           </Typography.Text>
         )}
+        <Button href="/downloads/xuti-setup.exe" download icon={<DownloadOutlined />}>
+          Windows 自动安装包
+        </Button>
         <Button
           href="/downloads/xuti-desktop.zip"
           download
           icon={<DownloadOutlined />}
         >
           {latestVersion
-            ? `下载新版桌面端 (v${latestVersion})`
-            : "下载新版桌面端"}
+            ? `下载新版桌面端 ZIP (v${latestVersion})`
+            : "下载新版桌面端 ZIP"}
         </Button>
         {(native || !!data?.devices.length) && (
           <Button

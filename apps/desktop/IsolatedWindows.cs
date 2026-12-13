@@ -110,16 +110,53 @@ sealed class WorkspaceTools : Form {
     readonly Func<bool> authorized;
     CancellationTokenSource job;
     Form session;
-    bool refreshing;
+    bool refreshing, preparing;
+    readonly Label environment=new Label {Dock=DockStyle.Bottom,Height=76,Padding=new Padding(14,8,14,8),BackColor=Color.FromArgb(240,245,251)};
+    void Detect(){
+        try {
+            environment.Text="WebView2  "+MachineSetup.WebVersion()+"     ·     修图与剪辑  "+
+                (LocalPythonRunner.IsEnvInstalling?"配置中":LocalPythonRunner.IsEnvReady?"已就绪":"连接后自动准备")+
+                "\r\nWindows 子会话  "+(MachineSetup.ChildEnabled()?"已启用":"未启用")+
+                "     ·     Hyper-V 主机组件  "+(MachineSetup.HyperVInstalled()?"已安装":"未检测到");
+        }catch{environment.Text="部分系统状态不可用，请检查 Windows 版本和设备策略。";}
+    }
+    async Task Configure(bool child){
+        if(preparing)return;
+        if(!authorized()||IsolatedWindows.Child||IsolatedWindows.Guest){status.Text="请从已授权的主机进行配置。";return;}
+        preparing=true;
+        try{
+            if(child?MachineSetup.ChildEnabled():MachineSetup.HyperVInstalled()){
+                if(child)OpenChild();else await RefreshVM();
+                return;
+            }
+            string action=child?"启用 Windows 子会话。该功能会更改本机设置，子会话共享当前账户的文件权限。":
+                "安装 Windows Hyper-V 主机和管理组件。可能影响其他虚拟化软件，需要手动重启。不会创建虚拟机或安装来宾系统。";
+            if(MessageBox.Show(this,action+"\n确认后 Windows 可能请求管理员许可，是否继续？","本机环境配置",
+                MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return;
+            status.Text="正在配置系统组件…可继续使用工作台，请勿关机。";
+            int code=await Task.Run(()=>MachineSetup.ConfigureOptional(child));
+            if(IsDisposed)return;
+            if(code==3010){status.Text="组件已安装，请保存工作后手动重启电脑，再重新检测。";return;}
+            if(code!=0 || !(child?MachineSetup.ChildEnabled():MachineSetup.HyperVInstalled())){
+                status.Text="配置未通过系统复查（"+code+"）。请检查 Windows 版本、管理员权限、系统策略或重启状态。";return;
+            }
+            status.Text=child?"子会话已启用。":"Hyper-V 组件已安装。";
+            if(!authorized())return;
+            if(child)OpenChild();else await RefreshVM();
+        }catch(System.ComponentModel.Win32Exception e){
+            if(!IsDisposed)status.Text=e.NativeErrorCode==1223?"已取消系统授权，可稍后重试。":"Windows 未能配置组件（"+e.NativeErrorCode+"）。";
+        }catch(Exception e){if(!IsDisposed)status.Text="环境配置未完成。"+e.Message;}
+        finally{preparing=false;if(!IsDisposed)Detect();}
+    }
     public void StopJob(){
         if(job!=null)job.Cancel();
         if(session!=null&&!session.IsDisposed)session.Close();
     }
     public WorkspaceTools(Func<bool> canUse,Action showBrowser) {
         authorized=canUse;
-        Text="小序 · 独立工作空间";Size=new Size(680,370);MinimumSize=new Size(560,340);
+        Text="小序 · 独立工作空间";Size=new Size(740,460);MinimumSize=new Size(630,440);
         StartPosition=FormStartPosition.CenterParent;Font=new Font("Microsoft YaHei UI",10);
-        var area=new FlowLayoutPanel{Dock=DockStyle.Top,Height=162,Padding=new Padding(12)};
+        var area=new FlowLayoutPanel{Dock=DockStyle.Top,Height=196,AutoScroll=true,Padding=new Padding(12)};
         Action<string,Action> add=(title,action)=>{
             var b=new Button{Text=title,AutoSize=true,Height=34};
             b.Click+=(s,e)=>{try{action();}catch(Exception problem){status.Text=problem.Message;}};
@@ -129,14 +166,20 @@ sealed class WorkspaceTools : Form {
         add("选择目录并生成清单",async()=>await Inventory());
         area.Controls.Add(cancel);area.SetFlowBreak(cancel,true);
         cancel.Click+=(s,e)=>{if(job!=null)job.Cancel();};
-        add("连接 Windows 子会话",OpenChild);
+        add("连接 Windows 子会话",async()=>await Configure(true));
         add("刷新 Hyper-V",async()=>await RefreshVM());
         area.Controls.Add(machines);
         add("连接虚拟机",()=>{
             if(authorized())IsolatedWindows.ConnectVM(machines.SelectedItem as string);
             else status.Text="请先连接本机并记住授权。";
         });
-        Controls.Add(status);Controls.Add(area);
+        area.SetFlowBreak(area.Controls[area.Controls.Count-1],true);
+        add("重新检测环境",Detect);
+        add("打开安装目录",()=>Process.Start(new ProcessStartInfo(Application.StartupPath){UseShellExecute=true}));
+        if(!IsolatedWindows.Child && !IsolatedWindows.Guest && !MachineSetup.HyperVInstalled())
+            add("安装 Hyper-V 组件",async()=>await Configure(false));
+        Controls.Add(status);Controls.Add(environment);Controls.Add(area);
+        Activated+=(s,e)=>Detect();
         FormClosed+=(s,e)=>{StopJob();if(session!=null&&!session.IsDisposed)session.Close();};
         Hint("panel");
     }

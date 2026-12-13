@@ -615,7 +615,7 @@ function LocalBrowserAddress({
                     </button>
                     <a
                       className="assistant-browser-open-tile"
-                      href="/downloads/xuti-desktop.zip"
+                      href="/downloads/xuti-setup.exe" download
                     >
                       <DesktopOutlined />
                       <span>桌面端</span>
@@ -666,7 +666,7 @@ function LocalBrowserAddress({
               >
                 {installOption.label}
               </Button>
-              <Button size="small" href="/downloads/xuti-desktop.zip">
+              <Button size="small" href="/downloads/xuti-setup.exe" download>
                 下载小序桌面端
               </Button>
             </div>
