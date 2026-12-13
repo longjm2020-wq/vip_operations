@@ -274,8 +274,22 @@ export async function resolveTeamModel(options: {
   if (restricted && policy.mode === "fallback") {
     // Only catalog availability/capability can select a backup before submission.
     // Provider timeouts and uncertain media submissions never trigger a retry.
+    const smart =
+      available.length > 1
+        ? await smartRankTeamModels(available, {
+            orchestrator: options.orchestrator,
+            difficulty: options.difficulty,
+          })
+        : undefined;
+    const isShielded = (m: AgentInternalModel) =>
+      Boolean(
+        smart &&
+          (smart.shieldedIds.has(m.id) || smart.shieldedIds.has(m.actual)),
+      );
     available.sort(
-      (a, b) => policy.modelIds.indexOf(a.id) - policy.modelIds.indexOf(b.id),
+      (a, b) =>
+        Number(isShielded(a)) - Number(isShielded(b)) ||
+        policy.modelIds.indexOf(a.id) - policy.modelIds.indexOf(b.id),
     );
   } else if (!restricted && available.length) {
     const smart = await smartRankTeamModels(available, {
@@ -399,20 +413,77 @@ export async function fallbackTeamModel(
     return undefined;
   const catalog = await agentModelCandidates();
   const connected = await connectedTeamModels(catalog.models);
-  const fallback = firstEligibleConnected(
+  const rawPool =
     options.policy && options.policy.mode !== "auto"
       ? options.policy.modelIds.flatMap((id) =>
           catalog.models.filter((m) => m.id === id),
         )
-      : catalog.models,
-    connected,
+      : catalog.models;
+  let ordered = rawPool.filter(
     (model) =>
       supportsSynchronousTeamChat(model) &&
       model.provider === current.provider &&
+      (current.provider !== "relay" ||
+        !current.stationId ||
+        model.stationId === current.stationId) &&
       model.parameters.includes("tools") &&
       (!options.vision || model.vision) &&
       (!options.pdf || model.pdf) &&
       (!options.structured || model.structured),
+  );
+  if (ordered.length > 1) {
+    const smart = await smartRankTeamModels(ordered, {
+      orchestrator: options.orchestrator,
+      difficulty: options.difficulty,
+    });
+    const isShielded = (m: AgentInternalModel) =>
+      smart.shieldedIds.has(m.id) || smart.shieldedIds.has(m.actual);
+    if (options.policy && options.policy.mode === "fallback") {
+      ordered = [...ordered].sort(
+        (a, b) =>
+          Number(isShielded(a)) - Number(isShielded(b)) ||
+          options.policy!.modelIds.indexOf(a.id) -
+            options.policy!.modelIds.indexOf(b.id),
+      );
+    } else if (
+      (!options.policy || options.policy.mode === "auto") &&
+      (options.orchestrator || options.difficulty)
+    ) {
+      // 自动模式且明确任务档位时，优先选择同站未屏蔽的高健康度匹配档位模型
+      const rankIndex = new Map(smart.ranked.map((m, i) => [m.id, i]));
+      const desired: TeamModelTier = options.orchestrator
+        ? "strong"
+        : options.difficulty === "simple"
+          ? "fast"
+          : options.difficulty === "complex"
+            ? "strong"
+            : "standard";
+      const priorities: TeamModelTier[] =
+        desired === "fast"
+          ? ["fast", "standard", "strong"]
+          : desired === "strong"
+            ? ["strong", "standard", "fast"]
+            : ["standard", "strong", "fast"];
+      const expensiveFlagship = (m: AgentInternalModel) =>
+        /(?:opus|fable)/i.test(m.actual) ? 1 : 0;
+      ordered = [...ordered].sort(
+        (left, right) =>
+          Number(isShielded(left)) - Number(isShielded(right)) ||
+          priorities.indexOf(teamModelTier(left)) -
+            priorities.indexOf(teamModelTier(right)) ||
+          expensiveFlagship(left) - expensiveFlagship(right) ||
+          (rankIndex.get(left.id) ?? 0) - (rankIndex.get(right.id) ?? 0),
+      );
+    } else {
+      ordered = [...ordered].sort(
+        (a, b) => Number(isShielded(a)) - Number(isShielded(b)),
+      );
+    }
+  }
+  const fallback = firstEligibleConnected(
+    ordered,
+    connected,
+    () => true,
     excluded,
   );
   if (!fallback) return undefined;

@@ -199,6 +199,7 @@ export async function askAssistantModel(
   const meteringFeature = selected.sourceFeature;
   const attemptedModels = new Set<string>([model.id]);
   const exhaustedProviders = new Set<string>();
+  const providerAccessFailures = new Map<string, number>();
   const providerKeyOf = (m: typeof model) =>
     m.provider === "relay" ? `relay:${m.stationId || ""}` : m.provider || "openrouter";
   let bailian =
@@ -437,11 +438,21 @@ export async function askAssistantModel(
                 },
                 body: JSON.stringify(request),
               });
-    const switchToAvailableChannel = async (reason: string) => {
+    const switchToAvailableChannel = async (
+      reason: string,
+      status?: number,
+    ) => {
       if (attemptedModels.size >= 6) return false;
       const failedProvider = providerKeyOf(model);
-      exhaustedProviders.add(failedProvider);
-      markProviderQuotaExhausted(failedProvider, reason);
+      const failures = (providerAccessFailures.get(failedProvider) || 0) + 1;
+      providerAccessFailures.set(failedProvider, failures);
+      // 聚合中转站单模型报 403/402 时先允许同站切换其他健康模型，仅 401 或同站 ≥2 个模型受限时再拉黑整站
+      const exhaustWholeProvider =
+        model.provider !== "relay" || status === 401 || failures >= 2;
+      if (exhaustWholeProvider) {
+        exhaustedProviders.add(failedProvider);
+        markProviderQuotaExhausted(failedProvider, reason);
+      }
       const fallback = await fallbackChatModel(
         model,
         needs,
@@ -510,6 +521,7 @@ export async function askAssistantModel(
         if (
           await switchToAvailableChannel(
             summarizeQuotaReason(response.status, rawErrorText),
+            response.status,
           )
         ) {
           await response.body?.cancel();

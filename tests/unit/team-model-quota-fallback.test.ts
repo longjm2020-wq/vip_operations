@@ -42,13 +42,20 @@ const mockModels = vi.hoisted(() => [
     reasoningEffort: "low",
   },
 ]);
+const catalogOverride = vi.hoisted(() => ({
+  models: null as any[] | null,
+  shieldedIds: new Set<string>(),
+}));
 
 vi.mock("../../apps/api/src/modules/workspace/agent-models.js", () => ({
-  agentModelCandidates: vi.fn(async () => ({
-    models: mockModels,
-    imageModels: [],
-    defaultModel: mockModels[0].id,
-  })),
+  agentModelCandidates: vi.fn(async () => {
+    const models = catalogOverride.models ?? mockModels;
+    return {
+      models,
+      imageModels: [],
+      defaultModel: models[0]?.id || "",
+    };
+  }),
 }));
 
 vi.mock("../../apps/api/src/modules/workspace/model-fallback.js", () => ({
@@ -78,7 +85,7 @@ vi.mock("../../apps/api/src/ai-model-routing.js", () => ({
 vi.mock("../../apps/api/src/modules/workspace/smart-models.js", () => ({
   smartRankTeamModels: vi.fn(async (models: any[]) => ({
     ranked: models,
-    shieldedIds: new Set<string>(),
+    shieldedIds: new Set(catalogOverride.shieldedIds),
     reasons: new Map<string, string>(),
   })),
   smartRankImageModels: vi.fn(async (models: any[]) => models),
@@ -92,10 +99,14 @@ import {
 describe("team model cross-provider quota fallback", () => {
   beforeEach(() => {
     clearProviderQuotaCooldown();
+    catalogOverride.models = null;
+    catalogOverride.shieldedIds = new Set();
   });
 
   afterEach(() => {
     clearProviderQuotaCooldown();
+    catalogOverride.models = null;
+    catalogOverride.shieldedIds = new Set();
   });
 
   it("skips same-provider models when runware is exhausted and switches to a healthy provider", async () => {
@@ -130,5 +141,115 @@ describe("team model cross-provider quota fallback", () => {
     });
     expect(resolved.provider).toBe("openrouter");
     expect(resolved.id).toBe("openrouter:google/gemini-2.5-pro");
+  });
+
+  it("falls back to another healthy model on the same relay station when a single model fails 403", async () => {
+    const aihubmixModels = [
+      {
+        id: "relay/st-aihubmix/gpt-6.2-astra",
+        name: "GPT-6.2 Astra · AiHubMix",
+        displayName: "GPT-6.2 Astra · AiHubMix",
+        actual: "gpt-6.2-astra",
+        provider: "relay",
+        stationId: "st-aihubmix",
+        vision: true,
+        pdf: false,
+        structured: true,
+        parameters: ["tools", "structured_outputs"],
+      },
+      {
+        id: "relay/st-aihubmix/claude-fable-5-2",
+        name: "Claude Fable 5.2 · AiHubMix",
+        displayName: "Claude Fable 5.2 · AiHubMix",
+        actual: "claude-fable-5-2",
+        provider: "relay",
+        stationId: "st-aihubmix",
+        vision: true,
+        pdf: false,
+        structured: true,
+        parameters: ["tools", "structured_outputs"],
+      },
+      {
+        id: "relay/st-aihubmix/gpt-6.2-sol",
+        name: "GPT-6.2 Sol · AiHubMix",
+        displayName: "GPT-6.2 Sol · AiHubMix",
+        actual: "gpt-6.2-sol",
+        provider: "relay",
+        stationId: "st-aihubmix",
+        vision: true,
+        pdf: false,
+        structured: true,
+        parameters: ["tools", "structured_outputs"],
+      },
+    ];
+    catalogOverride.models = aihubmixModels;
+    const fallback = await fallbackTeamModelCrossProvider(
+      aihubmixModels[0] as any,
+      {
+        orchestrator: true,
+        difficulty: "complex",
+        structured: true,
+      },
+      ["relay/st-aihubmix/gpt-6.2-astra"],
+      [],
+    );
+    expect(fallback?.provider).toBe("relay");
+    expect(fallback?.id).toBe("relay/st-aihubmix/gpt-6.2-sol");
+  });
+
+  it("skips a smart-shielded primary model in employee fallback policy and picks the next healthy backup", async () => {
+    const aihubmixModels = [
+      {
+        id: "relay/st-aihubmix/gpt-6.2-astra",
+        name: "GPT-6.2 Astra · AiHubMix",
+        displayName: "GPT-6.2 Astra · AiHubMix",
+        actual: "gpt-6.2-astra",
+        provider: "relay",
+        stationId: "st-aihubmix",
+        vision: true,
+        pdf: false,
+        structured: true,
+        parameters: ["tools", "structured_outputs"],
+      },
+      {
+        id: "relay/st-aihubmix/claude-sonnet-5-5",
+        name: "Claude Sonnet 5.5 · AiHubMix",
+        displayName: "Claude Sonnet 5.5 · AiHubMix",
+        actual: "claude-sonnet-5-5",
+        provider: "relay",
+        stationId: "st-aihubmix",
+        vision: true,
+        pdf: false,
+        structured: true,
+        parameters: ["tools", "structured_outputs"],
+      },
+      {
+        id: "relay/st-aihubmix/gemini-4-argon",
+        name: "Gemini 4 Argon · AiHubMix",
+        displayName: "Gemini 4 Argon · AiHubMix",
+        actual: "gemini-4-argon",
+        provider: "relay",
+        stationId: "st-aihubmix",
+        vision: true,
+        pdf: false,
+        structured: true,
+        parameters: ["tools", "structured_outputs"],
+      },
+    ];
+    catalogOverride.models = aihubmixModels;
+    catalogOverride.shieldedIds = new Set(["relay/st-aihubmix/gpt-6.2-astra"]);
+
+    const resolved = await resolveTeamModel({
+      policy: {
+        mode: "fallback",
+        modelIds: [
+          "relay/st-aihubmix/gpt-6.2-astra",
+          "relay/st-aihubmix/claude-sonnet-5-5",
+          "relay/st-aihubmix/gemini-4-argon",
+        ],
+      },
+      structured: true,
+    });
+    expect(resolved.id).toBe("relay/st-aihubmix/claude-sonnet-5-5");
   });
 });

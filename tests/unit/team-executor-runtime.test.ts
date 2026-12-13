@@ -27,8 +27,12 @@ import {
 const f = vi.hoisted(() => ({
   db: null as PGlite | null,
   route: vi.fn(),
+  fallbackCross: vi.fn(),
   queue: vi.fn(),
   fetch: vi.fn(),
+}));
+vi.mock("node:dns/promises", () => ({
+  lookup: async () => [{ address: "1.1.1.1", family: 4 }],
 }));
 vi.mock("../../packages/database/src/index.js", async (original) => {
   const actual =
@@ -58,6 +62,7 @@ vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
 vi.mock("../../apps/api/src/modules/workspace/team-models.js", () => ({
   resolveTeamModel: f.route,
   fallbackTeamModel: async () => undefined,
+  fallbackTeamModelCrossProvider: f.fallbackCross,
   resolveTeamImageModel: async () => ({ id: "engine/image" }),
 }));
 vi.mock("../../apps/api/src/modules/workspace/team-video.js", () => ({
@@ -76,6 +81,10 @@ vi.mock(
     queueAgentJob: f.queue,
   }),
 );
+import {
+  clearProviderQuotaCooldown,
+  isProviderCoolingDown,
+} from "../../apps/api/src/ai-quota-cooldown.js";
 import {
   runTeamExecution,
   sanitizeStrictJsonSchema,
@@ -152,10 +161,12 @@ afterAll(async () => {
   await f.db?.close();
 });
 beforeEach(async () => {
+  clearProviderQuotaCooldown();
   await f.db!.exec(
-    "TRUNCATE personal_assistant_team_artifacts,personal_assistant_team_runs,personal_assistant_jobs,personal_assistant_files,ai_model_usage CASCADE",
+    "TRUNCATE personal_assistant_team_artifacts,personal_assistant_team_runs,personal_assistant_jobs,personal_assistant_files,ai_model_usage,ai_relay_stations CASCADE",
   );
   f.route.mockReset().mockResolvedValue(model);
+  f.fallbackCross.mockReset().mockResolvedValue(undefined);
   await f.db!.exec(
     "UPDATE compass_ai_settings SET enabled=true; UPDATE agentai_settings SET enabled=false,api_key_encrypted=NULL,verified_at=NULL; TRUNCATE agentai_model_verifications",
   );
@@ -1505,5 +1516,138 @@ describe("production team adapter", () => {
         }),
       ]),
     );
+  });
+
+  it("switches to another model on the same relay station on single-model HTTP 403 without blacklisting the station, and cools down only after 2 failures", async () => {
+    const stationId = "e904e39e-a4d0-469c-99c0-6ec27f50a7be";
+    await f.db!.query(
+      `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
+       VALUES ($1::uuid,'AiHubMix','https://aihubmix.com/v1',true,'enc-key','[]'::jsonb,'{}'::jsonb)`,
+      [stationId],
+    );
+    const astraModel = {
+      id: `relay/${stationId}/gpt-6.2-astra`,
+      name: "GPT-6.2 Astra · AiHubMix",
+      actual: "gpt-6.2-astra",
+      provider: "relay" as const,
+      stationId,
+      vision: true,
+      pdf: false,
+      structured: true,
+      parameters: ["tools", "structured_outputs"],
+      tier: "strong" as const,
+      selectionReason: "智选主脑模型",
+    };
+    const solModel = {
+      ...astraModel,
+      id: `relay/${stationId}/gpt-6.2-sol`,
+      name: "GPT-6.2 Sol · AiHubMix",
+      actual: "gpt-6.2-sol",
+      selectionReason: "已自动切换到 GPT-6.2 Sol · AiHubMix（原模型访问被拒绝或额度不足）",
+    };
+    const sonnetModel = {
+      ...astraModel,
+      id: `relay/${stationId}/claude-sonnet-5-5`,
+      name: "Claude Sonnet 5.5 · AiHubMix",
+      actual: "claude-sonnet-5-5",
+      selectionReason: "已自动切换到 Claude Sonnet 5.5 · AiHubMix（原模型访问被拒绝或额度不足）",
+    };
+
+    // 场景 1：单模型 gpt-6.2-astra 返回 HTTP 403（额度限制），同站 gpt-6.2-sol 正常接管并完成规划
+    f.route.mockResolvedValue(astraModel);
+    const seenExhaustedFirst: string[][] = [];
+    f.fallbackCross.mockImplementation(
+      async (_current, _opts, _excluded, exhausted: Iterable<string>) => {
+        seenExhaustedFirst.push([...exhausted]);
+        return solModel;
+      },
+    );
+    const { run, lease } = await runRow("native");
+    const planPayload = {
+      summary: "完成剧本规划",
+      steps: [],
+    };
+    f.fetch
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { message: "Model quota restricted for gpt-6.2-astra" } },
+          { status: 403 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: "plan-sol-ok",
+          model: "gpt-6.2-sol",
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                role: "assistant",
+                content: JSON.stringify(planPayload),
+              },
+            },
+          ],
+        }),
+      );
+
+    const firstResult = await runTeamExecution(
+      c,
+      run,
+      lease,
+      new AbortController().signal,
+    );
+    expect(firstResult.summary).toBe("完成剧本规划");
+    expect(seenExhaustedFirst).toEqual([[]]);
+    expect(isProviderCoolingDown(`relay:${stationId}`)).toBe(false);
+    const calledModels = f.fetch.mock.calls.map(
+      ([, init]) => JSON.parse(String(init.body)).model,
+    );
+    expect(calledModels).toEqual(["gpt-6.2-astra", "gpt-6.2-sol"]);
+
+    // 场景 2：同站连续 2 个不同模型均报 HTTP 403，第 2 次后才拉黑整站并尝试跨站切换
+    clearProviderQuotaCooldown();
+    f.fetch.mockReset();
+    const seenExhaustedSecond: string[][] = [];
+    f.fallbackCross.mockReset().mockImplementation(
+      async (current, _opts, _excluded, exhausted: Iterable<string>) => {
+        seenExhaustedSecond.push([...exhausted]);
+        if (current.actual === "gpt-6.2-astra") return solModel;
+        if (current.actual === "gpt-6.2-sol") return sonnetModel;
+        return undefined;
+      },
+    );
+    const secondRun = await runRow("native");
+    f.fetch
+      .mockResolvedValueOnce(
+        Response.json({ error: { message: "quota exceeded" } }, { status: 403 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({ error: { message: "quota exceeded" } }, { status: 403 }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          id: "plan-sonnet-ok",
+          model: "claude-sonnet-5-5",
+          choices: [
+            {
+              finish_reason: "stop",
+              message: {
+                role: "assistant",
+                content: JSON.stringify({ summary: "跨站恢复", steps: [] }),
+              },
+            },
+          ],
+        }),
+      );
+
+    const secondResult = await runTeamExecution(
+      c,
+      secondRun.run,
+      secondRun.lease,
+      new AbortController().signal,
+    );
+    expect(secondResult.summary).toBe("跨站恢复");
+    expect(seenExhaustedSecond).toEqual([[], [`relay:${stationId}`]]);
+    expect(isProviderCoolingDown(`relay:${stationId}`)).toBe(true);
   });
 });

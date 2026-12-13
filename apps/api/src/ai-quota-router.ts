@@ -505,6 +505,7 @@ export async function executeChatWithQuotaFallback(
       ? Date.now() + options.totalBudgetMs
       : undefined;
   const exhaustedChannels = new Set<string>();
+  const relayAccessFailures = new Map<string, number>();
   const failureSummaries: string[] = [];
   let firstFailure:
     | {
@@ -638,8 +639,25 @@ export async function executeChatWithQuotaFallback(
         failureSummaries.push(`${candidate.label}: ${reason}`);
         if (kind === "channel_exhausted") {
           sawQuotaExhausted = true;
-          exhaustedChannels.add(candidate.providerKey);
-          markProviderQuotaExhausted(candidate.providerKey, reason);
+          const failures =
+            (relayAccessFailures.get(candidate.providerKey) || 0) + 1;
+          relayAccessFailures.set(candidate.providerKey, failures);
+          const hasOtherHealthyProvider = candidates.some(
+            (c) =>
+              c.providerKey !== candidate.providerKey &&
+              !exhaustedChannels.has(c.providerKey),
+          );
+          // 聚合中转站单模型报 HTTP 403（非 401 密钥无效）且同站仍有其他健康模型时，
+          // 首次不直接拉黑整条中转站，优先尝试同站其他模型；若多站场景下出现 402/整站欠费或同站连续 ≥2 次受限则整站冷却
+          const exhaustWholeChannel =
+            candidate.provider !== "relay" ||
+            response.status === 401 ||
+            failures >= 2 ||
+            (response.status !== 403 && hasOtherHealthyProvider);
+          if (exhaustWholeChannel) {
+            exhaustedChannels.add(candidate.providerKey);
+            markProviderQuotaExhausted(candidate.providerKey, reason);
+          }
         } else if (kind === "fatal") {
           // 非额度类致命错误（如安全策略拒绝或权限拒绝）不自动绕过重试其他线路
           break;

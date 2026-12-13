@@ -424,4 +424,57 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
       "google:gemini@4-neon",
     ]);
   });
+
+  it("falls back to another model on the same relay station when a single model returns HTTP 403 quota error", async () => {
+    await fixture.db!.query(
+      `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
+       VALUES ('44444444-4444-4444-8444-444444444444','AiHubMix','https://aihubmix.com/v1',true,$1,$2::jsonb,$3::jsonb)`,
+      [
+        encryptSecret("aihubmix-key"),
+        JSON.stringify([
+          { model: "gpt-6.2-astra", name: "GPT-6.2 Astra", category: "chat", available: true, vision: true, structured: true, tools: true },
+          { model: "gpt-6.2-sol", name: "GPT-6.2 Sol", category: "chat", available: true, vision: true, structured: true, tools: true },
+        ]),
+        JSON.stringify({
+          "gpt-6.2-astra": { verifiedAt: new Date().toISOString() },
+          "gpt-6.2-sol": { verifiedAt: new Date().toISOString() },
+        }),
+      ],
+    );
+
+    const triedModels: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || "{}"));
+        triedModels.push(String(body.model));
+        if (body.model === "gpt-6.2-astra") {
+          return new Response(
+            JSON.stringify({ error: { message: "Model quota restricted for this key" } }),
+            { status: 403, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            id: "resp-sol-ok",
+            model: body.model,
+            choices: [{ finish_reason: "stop", message: { content: "{\"ok\":true}" } }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+    );
+
+    const result = await executeChatWithQuotaFallback({
+      feature: "compass_analysis",
+      needsStructured: true,
+      maxTokens: 1000,
+      messages: [{ role: "user", content: "短剧剧本规划" }],
+    });
+    expect(result.candidate.modelId).toBe("gpt-6.2-sol");
+    expect(triedModels).toEqual(["gpt-6.2-astra", "gpt-6.2-sol"]);
+    expect(
+      isProviderCoolingDown("relay:44444444-4444-4444-8444-444444444444"),
+    ).toBe(false);
+  });
 });

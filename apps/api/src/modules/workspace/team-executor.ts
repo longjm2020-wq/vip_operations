@@ -3064,8 +3064,29 @@ export async function runTeamExecution(
     let model = await resolveTeamModel(modelOptions);
     const attemptedModels = new Set([model.id]);
     const exhaustedProviders = new Set<string>();
+    const providerAccessFailures = new Map<string, number>();
     const teamProviderKey = (m: typeof model) =>
       m.provider === "relay" ? `relay:${m.stationId || ""}` : m.provider || "openrouter";
+    /**
+     * 记录一次模型权限/额度失败并决定是否拉黑整条渠道：
+     * 聚合算力中转站（如 AiHubMix）托管多家模型，单模型 HTTP 403/402 常为单模型权限或上游通道受限；
+     * 仅在 HTTP 401（密钥无效）或同站已有 ≥2 个不同模型连续受限时才将整条中转站标为冷却。
+     */
+    const recordProviderAccessFailure = (
+      failedModel: typeof model,
+      status: number,
+      reason: string,
+    ) => {
+      const failedProvider = teamProviderKey(failedModel);
+      const failures = (providerAccessFailures.get(failedProvider) || 0) + 1;
+      providerAccessFailures.set(failedProvider, failures);
+      const exhaustWholeProvider =
+        failedModel.provider !== "relay" || status === 401 || failures >= 2;
+      if (exhaustWholeProvider) {
+        exhaustedProviders.add(failedProvider);
+        markProviderQuotaExhausted(failedProvider, reason);
+      }
+    };
     const fallbackLimit =
       employee && ["fallback", "candidates"].includes(employee.workModel.mode)
         ? Math.max(4, employee.workModel.modelIds.length)
@@ -3580,10 +3601,9 @@ export async function runTeamExecution(
           (isModelAccessFallbackError(response.status, payload) ||
             isQuotaOrAccessExhausted(response.status, payload))
         ) {
-          const failedProvider = teamProviderKey(model);
-          exhaustedProviders.add(failedProvider);
-          markProviderQuotaExhausted(
-            failedProvider,
+          recordProviderAccessFailure(
+            model,
+            response.status,
             `工作台员工模型受限（HTTP ${response.status}）`,
           );
           const fallback = await fallbackTeamModelCrossProvider(
@@ -3597,6 +3617,7 @@ export async function runTeamExecution(
             model = fallback;
             omitToolsWhenFinal = false;
             disableResponseFormat = false;
+            skipReserveOnce = true;
             await request.onModel?.({
               model: model.actual,
               modelId: model.id,
@@ -3633,9 +3654,11 @@ export async function runTeamExecution(
           (isModelAccessFallbackError(response.status, { error: providerError }) ||
             isQuotaOrAccessExhausted(200, { error: providerError }))
         ) {
-          const failedProvider = teamProviderKey(model);
-          exhaustedProviders.add(failedProvider);
-          markProviderQuotaExhausted(failedProvider, "工作台员工模型额度或权限受限");
+          recordProviderAccessFailure(
+            model,
+            response.status,
+            "工作台员工模型额度或权限受限",
+          );
           const fallback = await fallbackTeamModelCrossProvider(
             model,
             modelOptions,
@@ -3647,6 +3670,7 @@ export async function runTeamExecution(
             model = fallback;
             omitToolsWhenFinal = false;
             disableResponseFormat = false;
+            skipReserveOnce = true;
             await request.onModel?.({
               model: model.actual,
               modelId: model.id,
