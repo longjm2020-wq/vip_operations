@@ -35,6 +35,7 @@ import {
 import * as inventory from "./modules/inventory/service.js";
 import { inventorySummary } from "./modules/inventory/summary.js";
 import { saveInventoryImage, deleteInventoryImage, importInventoryImages, readInventoryImage } from "./modules/inventory/images.js";
+import { deleteInventorySkus } from "./modules/inventory/sku-delete.js";
 import { inventoryTrend } from "./modules/inventory/trend.js";
 import {
   jushuitanStatus,
@@ -236,6 +237,9 @@ class InventoryController {
   }
   @Permission("inventory.adjust") @Post("images/batch") importImages(@Req() r: AuthRequest, @Body() b: unknown) {
     return importInventoryImages(context(r), b);
+  }
+  @Permission("product.update") @Post("skus/delete") deleteSkus(@Req() r: AuthRequest, @Body() b: unknown) {
+    return deleteInventorySkus(context(r), b);
   }
   @Permission("inventory.read") @Get("summary") summary(@Req() r: AuthRequest, @Query() q: any) {
     return inventorySummary(q, db, r.actor.id);

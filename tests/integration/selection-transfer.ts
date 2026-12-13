@@ -501,8 +501,8 @@ try {
   assert.equal(mirrored.extraFields["custom:product:name"], "详情修改后");
   assert.equal(mirrored.labelImages.length, 1);
   assert.equal(mirrored.images[0].url, archiveRow.images[0].url);
-  // Use an explicit super-administrator to reach the product linkage guard,
-  // since normal administrators cannot delete rows containing legacy hidden fields.
+  // Use an explicit super-administrator to verify archive deletion semantics:
+  // products linked to SKUs stay protected, while unlinked archive products and drafts can be deleted.
   const archiveGuard = await userWith("archive-deletion-guard", [
     "product.read",
     "product.update",
@@ -510,6 +510,18 @@ try {
   await rows(
     db,
     "INSERT INTO user_roles(user_id,role_id) SELECT u.id,r.id FROM users u CROSS JOIN roles r WHERE u.username='archive-deletion-guard' AND r.code='SUPER_ADMIN'",
+  );
+  const guardedSku = (
+    await rows(
+      db,
+      "INSERT INTO skus(product_id,sku_code,color_code,color_name,size_code,size_name) VALUES($1::bigint,'ARCHIVE-GUARD-SKU','BLK','黑色','M','M') RETURNING id",
+      archiveRow.productId,
+    )
+  )[0];
+  await rows(
+    db,
+    "INSERT INTO inventory_balances(warehouse_id,sku_id,physical_qty) SELECT id,$1::bigint,2 FROM warehouses ORDER BY id LIMIT 1",
+    guardedSku.id,
   );
   const archiveDeletion = await request(
     scoped(archive, "/" + archiveRow.id),
@@ -524,6 +536,27 @@ try {
     JSON.stringify(archiveDeletion.result),
   );
   assert.equal(archiveDeletion.result.error.code, "PRODUCT_IN_USE");
+  const deletableArchiveRow = await ok(scoped(archive), "POST", {
+    xutiStyleNo: "ARCHIVE-DELETABLE-1",
+  });
+  assert.ok(deletableArchiveRow.productId);
+  await ok(
+    scoped(archive, "/" + deletableArchiveRow.id),
+    "DELETE",
+    undefined,
+    undefined,
+    archiveGuard,
+  );
+  assert.equal(
+    (
+      await rows(
+        db,
+        "SELECT id FROM products WHERE id=$1::bigint",
+        deletableArchiveRow.productId,
+      )
+    ).length,
+    0,
+  );
   const draft = await ok(scoped(archive), "POST", {});
   assert.equal(draft.productId, null);
   await ok(scoped(archive, "/" + draft.id), "DELETE");

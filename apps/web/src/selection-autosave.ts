@@ -28,6 +28,17 @@ export class SelectionSaveAttempts {
     this.blocked.set(rowKey, { sent: current, uncertain: uncertain || status === 409 });
   }
 
+  /** 判断未落库的新增行是否仍存在结果未知的创建请求，避免直接丢弃服务端可能已创建的记录。 */
+  hasUncertainCreate(row: Row) {
+    return !row.id && this.pending.has(row._key);
+  }
+
+  /** 清理指定行的待重试与失败阻断状态。 */
+  clear(rowKey: string) {
+    this.pending.delete(rowKey);
+    this.blocked.delete(rowKey);
+  }
+
   succeed(rowKey: string) {
     this.pending.delete(rowKey);
     this.blocked.delete(rowKey);

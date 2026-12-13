@@ -411,16 +411,29 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     blocked: () => saveLock.current || deleting || transferring || !!releasing || accessLost,
     canDelete: row => canEdit && !row.migrationLocked && columns.filter(column => !column.deleted).every(column => editableSelectionCell(row, column.key) && readableSelectionCell(row, column.key)),
     canAdd: () => canAdd && !accessLost,
+    hasUncertainCreate: row => attempts.current.hasUncertainCreate(row),
     api, normalize: normalizeSelection,
-    flush: async () => { await save(); return tableHistory.getRows().every(row => row.id && sameRow(row, original.current.get(row._key) || {})); },
-    baseline: (row, key) => { if (row) original.current.set(key, row); else original.current.delete(key); },
+    flush: async targetKeys => {
+      await save(targetKeys);
+      const targets = targetKeys ? tableHistory.getRows().filter(row => targetKeys.has(row._key)) : tableHistory.getRows();
+      return targets.every(row => row.id && sameRow(row, original.current.get(row._key) || {}));
+    },
+    baseline: (row, key) => {
+      attempts.current.clear(key);
+      if (row) original.current.set(key, row); else original.current.delete(key);
+    },
     changed: () => {
       // Keep the accepted structural result until a fresh read arrives. Replaying
       // the old cached list here would drop restored client keys before refetch.
       appliedSnapshot.current = snapshot;
       void queryClient.invalidateQueries({ queryKey: ["style-selections"] });
     },
-    onApplied: () => { setCopiedCells(new Set()); setCellTextEditing(false); setFocusedCell(null); setEditSession(null); setSelectedRows([]); setSelectedCells(new Set()); setErrors({}); },
+    onApplied: affectedKeys => {
+      setCopiedCells(new Set()); setCellTextEditing(false); setFocusedCell(null); setEditSession(null); setSelectedRows([]); setSelectedCells(new Set());
+      setErrors(current => affectedKeys
+        ? Object.fromEntries(Object.entries(current).filter(([key]) => !affectedKeys.has(key.slice(0, key.indexOf(":")))))
+        : {});
+    },
     notify: (text, error) => { if (error) message.error(text); else message.info(text); },
   });
   const { rows, setRows, setServerRows } = tableHistory;
@@ -1354,11 +1367,12 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       });
     });
   };
-  const save = async () => {
+  const save = async (onlyKeys?: Set<string>) => {
     if (!canEdit || saveLock.current) return;
-    const changed = tableHistory.getRows().filter((row) => attempts.current.eligible(row) && (!row.id || !sameRow(row, original.current.get(row._key) || {})));
+    const allRows = tableHistory.getRows();
+    const changed = allRows.filter((row) => (!onlyKeys || onlyKeys.has(row._key)) && attempts.current.eligible(row) && (!row.id || !sameRow(row, original.current.get(row._key) || {})));
     if (!changed.length) return;
-    const lastRow = canAdd ? selectionLastRow(rows) : undefined;
+    const lastRow = canAdd ? selectionLastRow(allRows) : undefined;
     saveLock.current = true;
     setSaving(true);
     // A read started before this write must not replace the successful response.

@@ -74,6 +74,25 @@ describe("selection autosave", () => {
     expect(attempts.eligible({ ...edited, vipPrice: "200" })).toBe(false);
   });
 
+  it("tracks uncertain row creation separately from deterministic failures and clears removed rows", () => {
+    const attempts = new SelectionSaveAttempts();
+    const unsaved = { _key: "new-1", xutiStyleNo: "DUP-1" };
+    expect(attempts.hasUncertainCreate(unsaved)).toBe(false);
+    attempts.start(unsaved, { xutiStyleNo: "DUP-1" });
+    attempts.fail(unsaved._key, unsaved, 400);
+    expect(attempts.hasUncertainCreate(unsaved)).toBe(false);
+
+    const networkFailed = { _key: "new-2", xutiStyleNo: "NET-1" };
+    attempts.start(networkFailed, { xutiStyleNo: "NET-1" });
+    attempts.fail(networkFailed._key, networkFailed, 503);
+    expect(attempts.hasUncertainCreate(networkFailed)).toBe(true);
+    expect(attempts.hasUncertainCreate({ ...networkFailed, id: "99" })).toBe(false);
+
+    attempts.clear(networkFailed._key);
+    expect(attempts.hasUncertainCreate(networkFailed)).toBe(false);
+    expect(attempts.eligible(networkFailed)).toBe(true);
+  });
+
   it("keeps changes made during a save, while adopting the server version and normalization", () => {
     const sent = { _key: "row", color: "白", vipPrice: "99", images: [], updatedAt: "old" };
     const current = { ...sent, color: "白/黑", images: [{ id: "new-image" }] };

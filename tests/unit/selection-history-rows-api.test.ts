@@ -42,13 +42,39 @@ beforeAll(async () => {
     INSERT INTO users VALUES(7,'editor','Editor'),(8,'creator','Creator');
     CREATE TABLE project_tables(id bigint PRIMARY KEY,system_key text);
     INSERT INTO project_tables VALUES(42,NULL),(84,'PRODUCT_ARCHIVE');
+    CREATE TABLE products(
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,style_no varchar(64) NOT NULL UNIQUE,name varchar(255) NOT NULL,
+      brand_id bigint,category_id bigint NOT NULL DEFAULT 1,default_supplier_id bigint,year smallint,season varchar(32),
+      tag_price numeric(14,2),main_image_url text,remark text,status varchar(32) NOT NULL DEFAULT 'ACTIVE',
+      custom_fields jsonb NOT NULL DEFAULT '{}',created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE TABLE skus(
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,product_id bigint NOT NULL REFERENCES products(id),
+      sku_code varchar(100) NOT NULL UNIQUE,barcode varchar(100),color_code varchar(50) NOT NULL DEFAULT 'DEFAULT',
+      color_name varchar(100) NOT NULL DEFAULT '默认',size_code varchar(50) NOT NULL DEFAULT 'M',size_name varchar(100) NOT NULL DEFAULT 'M',
+      cost_price numeric(14,2),status varchar(32) NOT NULL DEFAULT 'ACTIVE',
+      created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE TABLE inventory_sku_references(
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,sku_id bigint NOT NULL UNIQUE REFERENCES skus(id),
+      article_no text NOT NULL DEFAULT '',source_note text NOT NULL DEFAULT 'import',reference_date date NOT NULL DEFAULT '2026-01-01',
+      updated_by bigint NOT NULL DEFAULT 7 REFERENCES users(id),created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now()
+    );
+    CREATE TABLE inventory_balances(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,sku_id bigint NOT NULL REFERENCES skus(id),physical_qty integer NOT NULL DEFAULT 0,reserved_qty integer NOT NULL DEFAULT 0,damaged_qty integer NOT NULL DEFAULT 0);
+    CREATE TABLE inventory_transactions(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,sku_id bigint NOT NULL REFERENCES skus(id));
+    CREATE TABLE inventory_adjustments(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,sku_id bigint NOT NULL REFERENCES skus(id));
+    CREATE TABLE purchase_order_items(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,sku_id bigint NOT NULL REFERENCES skus(id));
+    CREATE TABLE receipt_items(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,sku_id bigint NOT NULL REFERENCES skus(id));
+    CREATE TABLE inventory_transfer_items(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,sku_id bigint NOT NULL REFERENCES skus(id));
+    CREATE TABLE inventory_shipment_items(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,sku_id bigint NOT NULL REFERENCES skus(id));
+    CREATE TABLE purchase_suggestions(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,sku_id bigint NOT NULL REFERENCES skus(id));
     CREATE TABLE style_selections(
       id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,xuti_style_no text UNIQUE,supplier_style_no text,material text DEFAULT 'Original material',
       images jsonb DEFAULT '[]',label_images jsonb DEFAULT '[]',extra_fields jsonb DEFAULT '{}',
       cell_colors jsonb DEFAULT '{}',cell_alignments jsonb DEFAULT '{}',cell_vertical_alignments jsonb DEFAULT '{}',cell_text_colors jsonb DEFAULT '{}',cell_number_formats jsonb DEFAULT '{}',
       cell_owners jsonb DEFAULT '{}',claimed_by bigint UNIQUE,created_by bigint NOT NULL DEFAULT 8 REFERENCES users(id),updated_by bigint DEFAULT 8,
       created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now(),version integer DEFAULT 4,
-      product_id bigint,migration_locked boolean DEFAULT false,migration_target_workspace text,migration_target_row_id bigint,migrated_at timestamptz,sort_order integer DEFAULT 0
+      product_id bigint REFERENCES products(id),migration_locked boolean DEFAULT false,migration_target_workspace text,migration_target_row_id bigint,migrated_at timestamptz,sort_order integer DEFAULT 0
     );
     CREATE TABLE style_selection_protection(id integer PRIMARY KEY,settings jsonb,revision integer DEFAULT 1);
     CREATE TABLE selection_field_registry(workspace_key text,field_key text,owner_id bigint,visibility text,definition jsonb,revision integer DEFAULT 1,updated_at timestamptz DEFAULT now());
@@ -64,7 +90,7 @@ beforeAll(async () => {
   await installSelectionContentCreatedTimeSchema(fixture.database);
 }, 30000);
 beforeEach(async () => {
-  await fixture.database!.exec("TRUNCATE style_selections,style_selection_protection,selection_field_registry,idempotency_records,audit_logs,selection_table_42.style_selections,selection_table_42.style_selection_protection,selection_table_84.style_selections,selection_table_84.style_selection_protection RESTART IDENTITY");
+  await fixture.database!.exec("TRUNCATE purchase_suggestions,inventory_shipment_items,inventory_transfer_items,receipt_items,purchase_order_items,inventory_adjustments,inventory_transactions,inventory_balances,inventory_sku_references,skus,style_selections,style_selection_protection,selection_field_registry,idempotency_records,audit_logs,selection_table_42.style_selections,selection_table_42.style_selection_protection,selection_table_84.style_selections,selection_table_84.style_selection_protection,products RESTART IDENTITY");
   for (const namespace of ["public", "selection_table_42", "selection_table_84"])
     await query(`INSERT INTO ${namespace}.style_selection_protection(id,settings) VALUES(1,$1)`, [JSON.stringify(defaultProtection)]);
 });
@@ -205,9 +231,59 @@ describe("trusted table row undo", () => {
     expect((await query("SELECT * FROM style_selections"))[0].content_created_at.toISOString()).toBe(originalTime);
   });
 
-  it("retains archive product and migration restrictions and requires current edit permission", async () => {
-    const linked = await style("ARCHIVE", "selection_table_84", { productId: "1" });
-    await expect(selectionScope.run("84", () => deleteHistoryRows(actor(), { rows: [rowRequest(linked)] }))).rejects.toMatchObject({ status: 409, response: { error: { code: "PRODUCT_IN_USE" } } });
+  it("allows deleting and restoring archive products with unlinked SKUs while blocking products with stock or order history", async () => {
+    const freeProduct = (await query("INSERT INTO products(style_no,name,created_at,updated_at) VALUES('ARCHIVE-FREE','自由删除款',$1,$1) RETURNING *", [originalTime]))[0];
+    const freeSku = (await query("INSERT INTO skus(product_id,sku_code,color_name,size_name) VALUES($1,'ARCHIVE-FREE-M','桔色','M') RETURNING *", [freeProduct.id]))[0];
+    await query("INSERT INTO inventory_sku_references(sku_id,article_no) VALUES($1,'ARCHIVE-FREE-ART')", [freeSku.id]);
+    await query("INSERT INTO inventory_balances(sku_id,physical_qty,reserved_qty,damaged_qty) VALUES($1,0,0,0)", [freeSku.id]);
+
+    const usedProduct = (await query("INSERT INTO products(style_no,name,created_at,updated_at) VALUES('ARCHIVE-USED','已建流水款',$1,$1) RETURNING *", [originalTime]))[0];
+    const usedSku = (await query("INSERT INTO skus(product_id,sku_code) VALUES($1,'ARCHIVE-USED-S') RETURNING *", [usedProduct.id]))[0];
+    await query("INSERT INTO inventory_transactions(sku_id) VALUES($1)", [usedSku.id]);
+
+    const freeRow = await style("ARCHIVE-FREE", "selection_table_84", { productId: String(freeProduct.id) });
+    const usedRow = await style("ARCHIVE-USED", "selection_table_84", { productId: String(usedProduct.id) });
+
+    // 同一批删除包含存在库存流水的商品时整批回滚，两行均保留。
+    await expect(selectionScope.run("84", () => deleteHistoryRows(actor(), { rows: [rowRequest(freeRow), rowRequest(usedRow)] }))).rejects.toMatchObject({ status: 409, response: { error: { code: "PRODUCT_IN_USE" } } });
+    expect(await query("SELECT id FROM selection_table_84.style_selections ORDER BY id")).toHaveLength(2);
+    expect(await query("SELECT id FROM products ORDER BY id")).toHaveLength(2);
+    expect(await query("SELECT id FROM skus ORDER BY id")).toHaveLength(2);
+
+    // 未关联业务单据与库存流水的商品档案行（含空 SKU 与货号参考）可直接删除，并支持撤销完整恢复。
+    const deleted = await selectionScope.run("84", () => deleteHistoryRows(actor(), { rows: [rowRequest(freeRow)] }));
+    expect(await query("SELECT id FROM selection_table_84.style_selections WHERE id=$1", [freeRow.id])).toHaveLength(0);
+    expect(await query("SELECT id FROM products WHERE id=$1", [freeProduct.id])).toHaveLength(0);
+    expect(await query("SELECT id FROM skus WHERE id=$1", [freeSku.id])).toHaveLength(0);
+    expect(await query("SELECT id FROM inventory_sku_references WHERE sku_id=$1", [freeSku.id])).toHaveLength(0);
+    expect(await query("SELECT entity_type FROM audit_logs WHERE action='DELETE' ORDER BY entity_type")).toEqual([
+      { entity_type: "inventory-sku-references" },
+      { entity_type: "products" },
+      { entity_type: "skus" },
+      { entity_type: "style-selection" },
+    ]);
+
+    // 删除后若新建了同款号商品，则撤销恢复应返回冲突而非覆盖。
+    const conflicting = (await query("INSERT INTO products(style_no,name) VALUES('ARCHIVE-FREE','新建同款号') RETURNING *"))[0];
+    await expect(selectionScope.run("84", () => restoreHistoryRows(actor(), deleted))).rejects.toMatchObject(conflict);
+    await query("DELETE FROM products WHERE id=$1", [conflicting.id]);
+
+    const restored = await selectionScope.run("84", () => restoreHistoryRows(actor(), deleted));
+    expect(restored.rows).toHaveLength(1);
+    expect(restored.rows[0]).toMatchObject({ id: freeRow.id, productId: freeProduct.id, xutiStyleNo: "ARCHIVE-FREE", createdAt: originalTime });
+    const restoredProduct = (await query("SELECT * FROM products WHERE id=$1", [freeProduct.id]))[0];
+    expect(restoredProduct).toMatchObject({ id: freeProduct.id, style_no: "ARCHIVE-FREE", name: "自由删除款" });
+    expect(restoredProduct.created_at.toISOString()).toBe(originalTime);
+    expect(await query("SELECT id,sku_code FROM skus WHERE id=$1", [freeSku.id])).toEqual([{ id: freeSku.id, sku_code: "ARCHIVE-FREE-M" }]);
+    expect(await query("SELECT article_no FROM inventory_sku_references WHERE sku_id=$1", [freeSku.id])).toEqual([{ article_no: "ARCHIVE-FREE-ART" }]);
+
+    // 单行删除接口同样支持无业务单据商品档案行并拒绝存在流水的商品。
+    await expect(selectionScope.run("84", () => deleteSingleRow(actor(), String(usedRow.id)))).rejects.toMatchObject({ status: 409, response: { error: { code: "PRODUCT_IN_USE" } } });
+    const singleReceipt = await selectionScope.run("84", () => deleteSingleRow(actor(), String(freeRow.id)));
+    expect(singleReceipt.id).toBe(String(freeRow.id));
+    expect(await query("SELECT id FROM products WHERE id=$1", [freeProduct.id])).toHaveLength(0);
+    expect(await query("SELECT id FROM skus WHERE id=$1", [freeSku.id])).toHaveLength(0);
+
     const locked = await style("LOCKED", "public", { migrationLocked: true });
     await expect(deleteSingleRow(actor(), String(locked.id))).rejects.toMatchObject({ status: 409, response: { error: { code: "MIGRATION_LOCKED" } } });
     const reader = actor(); reader.actor.permissions = ["selection.read"];
@@ -215,12 +291,12 @@ describe("trusted table row undo", () => {
     await expect(restoreHistoryRows(reader, { deletions: [{ rowId: String(locked.id), token: randomUUID() }] })).rejects.toMatchObject({ status: 403 });
   });
 
-  it("never bypasses product or migration restrictions for a historically deleted snapshot", async () => {
+  it("never bypasses missing product audit snapshots or migration restrictions for a historically deleted snapshot", async () => {
     // Seed trusted historical DELETE records to cover policy/schema changes;
     // the browser still supplies only its server-issued receipt and row ID.
     const token = randomUUID(), snapshot = { id: "100", created_by: "8", created_at: originalTime, updated_at: originalTime, version: 1, product_id: "1", migration_locked: false, extra_fields: {}, images: [], cell_owners: {} };
     await query("INSERT INTO audit_logs(actor_id,actor_label,action,entity_type,entity_id,request_id,before_data,reason,selection_table_id) VALUES(7,'Editor','DELETE','style-selection',100,'legacy',$1,$2,84)", [JSON.stringify(snapshot), `selection-row-delete:${token}`]);
-    await expect(selectionScope.run("84", () => restoreHistoryRows(actor(), { deletions: [{ rowId: "100", token }] }))).rejects.toMatchObject({ status: 409, response: { error: { code: "PRODUCT_IN_USE" } } });
+    await expect(selectionScope.run("84", () => restoreHistoryRows(actor(), { deletions: [{ rowId: "100", token }] }))).rejects.toMatchObject(expired);
     const lockedToken = randomUUID();
     await query("INSERT INTO audit_logs(actor_id,actor_label,action,entity_type,entity_id,request_id,before_data,reason) VALUES(7,'Editor','DELETE','style-selection',100,'legacy',$1,$2)", [JSON.stringify({ ...snapshot, product_id: null, migration_locked: true }), `selection-row-delete:${lockedToken}`]);
     await expect(restoreHistoryRows(actor(), { deletions: [{ rowId: "100", token: lockedToken }] })).rejects.toMatchObject({ status: 409, response: { error: { code: "MIGRATION_LOCKED" } } });

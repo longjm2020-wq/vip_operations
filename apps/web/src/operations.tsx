@@ -44,6 +44,7 @@ import {
   type TableProps,
 } from "antd";
 import {
+  DeleteOutlined,
   ExportOutlined,
 } from "@ant-design/icons";
 import { Link, useParams, useSearchParams } from "react-router-dom";
@@ -96,12 +97,16 @@ function InventoryBalances() {
   const canEditImages = useCan("inventory.adjust");
   const canCreateProducts = useCan("product.create"), canUpdateProducts = useCan("product.update");
   const canImportSku = canCreateProducts || canUpdateProducts;
+  const canDeleteSku = canUpdateProducts;
   const [dimension, setDimension] = useState<InventoryDimension>("sku");
   const [pageSize, setPageSize] = useState(20);
   const { height: tableHeight, surface: tableSurface } = useInventoryTableHeight();
   const virtual = pageSize > 100;
   const tableRef = useRef<TableRef>(null);
   const skuView = dimension === "sku";
+  const showSelection = skuView && canDeleteSku;
+  const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
+  const [deletingSkus, setDeletingSkus] = useState(false);
   const [reportMatch, setReportMatch] = useState<InventoryReportMatch>("all");
   const [barcodeState, setBarcodeState] = useState<InventoryBarcodeState>();
   const [styleState, setStyleState] = useState<InventoryStyleState>();
@@ -110,7 +115,7 @@ function InventoryBalances() {
   const [imagePreview, setImagePreview] = useState<CompassImageTarget | null>(
     null,
   );
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [exporting, setExporting] = useState(false);
   const [search, setSearch] = useState("");
   const [searchCodes, setSearchCodes] = useState<string[]>([]);
@@ -127,6 +132,50 @@ function InventoryBalances() {
   }, pageSize, searchCodes.length ? "POST" : "GET");
   const { setPage } = q;
   useEffect(() => { setPage(1); }, [setPage, styleNo]);
+  useEffect(() => {
+    setSelectedRowKeys([]);
+  }, [dimension, q.page, pageSize, search, searchCodes, styleNo, reportMatch, referencePeriod, barcodeState, styleState]);
+  const selectedRows: Row[] = showSelection
+    ? (q.items as Row[]).filter((row: Row) => selectedRowKeys.includes(String(row.id)))
+    : [];
+  const confirmDeleteSkus = () => {
+    if (!selectedRows.length || deletingSkus) return;
+    const targets = selectedRows.map((row: Row) => ({
+      skuId: String(row.skuId ?? row.id),
+      label: [row.skuCode || row.styleNo || row.id, [row.colorName, row.sizeName].filter(Boolean).join(" / ")].filter(Boolean).join(" · "),
+    }));
+    const preview = targets.slice(0, 5).map((item) => item.label).join("、");
+    const more = targets.length > 5 ? ` 等 ${targets.length} 条` : "";
+    modal.confirm({
+      title: `确认删除选中的 ${targets.length} 条 SKU？`,
+      content: (
+        <div>
+          <p style={{ marginBottom: 8 }}>{preview}{more}</p>
+          <p style={{ marginBottom: 0, color: "var(--app-secondary)" }}>
+            仅支持删除未关联库存流水、非零库存余额、采购单或业务单据的 SKU；删除后不删除商品档案主记录，如需重新维护可使用「导入SKU」。
+          </p>
+        </div>
+      ),
+      okText: "确认删除",
+      cancelText: "取消",
+      okButtonProps: { danger: true },
+      onOk: async () => {
+        setDeletingSkus(true);
+        try {
+          const result = await api("/inventory/skus/delete", "POST", {
+            skuIds: targets.map((item) => item.skuId),
+          });
+          setSelectedRowKeys([]);
+          message.success(`已删除 ${result.data?.deletedCount ?? targets.length} 条 SKU`);
+          await q.refetch();
+        } catch (error) {
+          message.error((error as Error).message);
+        } finally {
+          setDeletingSkus(false);
+        }
+      },
+    });
+  };
   const clearStyleFilter = () => {
     const next = new URLSearchParams(params);
     next.delete("styleNo");
@@ -425,6 +474,17 @@ function InventoryBalances() {
             )}
             <InventoryFormulaPanel records={q.items} skuView={skuView} />
             {canImportSku && <InventorySkuImport onDone={() => void q.refetch()} />}
+            {showSelection && (
+              <Button
+                danger
+                icon={<DeleteOutlined />}
+                disabled={!selectedRows.length || deletingSkus || q.isFetching}
+                loading={deletingSkus}
+                onClick={confirmDeleteSkus}
+              >
+                删除{selectedRows.length ? ` (${selectedRows.length})` : ""}
+              </Button>
+            )}
             <Button
               aria-label="导出"
               icon={<ExportOutlined />}
@@ -542,7 +602,9 @@ function InventoryBalances() {
           {tabs}
         </div>
         <InventoryColumnPinning dimension={dimension} columns={columns} groupKeys={groupKeys} groupVisit={visit} tableRef={tableRef}>
-          {(displayedColumns) => (
+          {(displayedColumns) => {
+            const hasFixedLeft = displayedColumns.some((column) => column.fixed === "left");
+            return (
             <div ref={tableSurface} className="inventory-summary-table" style={{ "--inventory-table-height": `${tableHeight}px` } as CSSProperties}>
             {/* Match the virtual list's row estimate to the fixed CSS height so
                 dragging straight to the bottom reaches the last record. */}
@@ -554,6 +616,16 @@ function InventoryBalances() {
               tableLayout="fixed"
               showExport={false}
               rowKey="id"
+              rowSelection={showSelection ? {
+                columnWidth: 48,
+                fixed: hasFixedLeft ? "left" : undefined,
+                selectedRowKeys,
+                onChange: (keys) => setSelectedRowKeys(keys.map(String)),
+                getCheckboxProps: (record) => ({
+                  "aria-label": `选择 ${record.skuCode || record.styleNo || record.id}`,
+                  disabled: deletingSkus,
+                }),
+              } : undefined}
               loading={q.isLoading}
               locale={empty}
               dataSource={q.items}
@@ -561,7 +633,7 @@ function InventoryBalances() {
                 x: displayedColumns.reduce(
                   (width, column) => width + Number(column.width),
                   0,
-                ),
+                ) + (showSelection ? 48 : 0),
                 y: tableHeight,
               }}
               columns={displayedColumns}
@@ -572,8 +644,9 @@ function InventoryBalances() {
                       className="inventory-total-row"
                       aria-label="当前筛选库存总计"
                     >
+                      {showSelection && <AntTable.Summary.Cell index={0} />}
                       {displayedColumns.map((column, index) => (
-                        <AntTable.Summary.Cell key={column.key} index={index}>
+                        <AntTable.Summary.Cell key={column.key} index={showSelection ? index + 1 : index}>
                           {totalValue(column, q.data!.totals)}
                         </AntTable.Summary.Cell>
                       ))}
@@ -599,7 +672,8 @@ function InventoryBalances() {
               }}
             />
             </div>
-          )}
+            );
+          }}
         </InventoryColumnPinning>
       </Card>}
       </InventoryColumnGroups>

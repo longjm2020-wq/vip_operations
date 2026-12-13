@@ -33,6 +33,9 @@ async function fixture(page: Page, count = 3, path = "/style-selections", option
     const error = (message: string, code = "EDIT_CONFLICT") => route.fulfill({ status: 409, json: { error: { code, message } } });
     let data: unknown = [];
     if (apiPath.endsWith("/auth/me")) data = { id: "101", displayName: "历史测试", roleCodes: ["SUPER_ADMIN"], csrfToken: "fixture", permissions: ["selection.read", "selection.manage", "product.read", "product.update", "product.create", "project.read", "project.create"] };
+    if (apiPath === "/api/v1/my-workspace/assistant/desktop") data = { devices: [], tasks: [] };
+    if (apiPath === "/api/v1/my-workspace/assistant/browser") data = { ready: false, canBrowse: false, workerOnline: false, encryptionReady: false, note: "", profile: null, tasks: [] };
+    if (apiPath === "/api/v1/my-workspace/assistant/capabilities") data = { models: [], imageModels: [] };
     if (apiPath.endsWith("/product-archive-table")) data = { id: "3", initialLayout: "selection", fields: [], references: {}, canEdit: true, canManage: true };
     if (apiPath.endsWith("/project-tables/7")) data = { id: "7", name: "历史协作表", initialLayout: "selection", canEdit: true, canManage: true };
     if (apiPath.endsWith("/revision")) data = { revision: `history-${dataRevision}` };
@@ -79,6 +82,10 @@ async function fixture(page: Page, count = 3, path = "/style-selections", option
       data = { rows: restored };
     } else if (apiPath.endsWith("/style-selections") && method === "POST") {
       calls.push({ path: apiPath, method, body });
+      const styleNo = String(body!.xutiStyleNo || "").trim();
+      if (styleNo && records.some(item => String(item.xutiStyleNo || "").trim() === styleNo)) {
+        return route.fulfill({ status: 400, json: { error: { code: "DUPLICATE_STYLE_NUMBER", message: "序缇款号已存在，不允许重复，请修改款号后保存" } } });
+      }
       const { ensureTrailingBlank: _ensureTrailingBlank, expectedUpdatedAt: _expectedUpdatedAt, ...values } = body!;
       const row = { ...values, id: String(nextId++), createdAt: stamp(), updatedAt: stamp(), defaultCellAccess: "edit", policyRevision: 0 };
       records.push(row); data = row;
@@ -87,6 +94,10 @@ async function fixture(page: Page, count = 3, path = "/style-selections", option
       if (method === "PATCH") {
         calls.push({ path: apiPath, method, body });
         if (!row || body!.expectedUpdatedAt !== row.updatedAt) return error("其他人已修改此记录，请刷新后核对");
+        const styleNo = Object.hasOwn(body!, "xutiStyleNo") ? String(body!.xutiStyleNo || "").trim() : "";
+        if (styleNo && records.some(item => item.id !== row.id && String(item.xutiStyleNo || "").trim() === styleNo)) {
+          return route.fulfill({ status: 400, json: { error: { code: "DUPLICATE_STYLE_NUMBER", message: "序缇款号已存在，不允许重复，请修改款号后保存" } } });
+        }
         const { expectedUpdatedAt: _expectedUpdatedAt, ensureTrailingBlank: _ensureTrailingBlank, ...values } = body!;
         const maps: Row = { extraFields: { ...row.extraFields, ...values.extraFields } };
         for (const key of ["cellColors", "cellAlignments", "cellVerticalAlignments", "cellTextColors", "cellNumberFormats"]) {
@@ -396,4 +407,55 @@ test("文本输入中的CtrlZ与重做沿用浏览器原生行为，不撤销其
   await expect(native).toHaveValue("原成分2Z");
   await expect(native).toHaveAttribute("data-history-native-prevented", "false");
   expect(state.current("1").material).toBe("已有的其他单元格操作");
+});
+
+test("存在未保存或保存失败修改的选中行可直接删除，且撤销可恢复原服务端版本", async ({ page }) => {
+  const state = await fixture(page);
+  await edit(page, "2", "HISTORY-1", "xutiStyleNo");
+  await expect(cell(page, "2", "xutiStyleNo")).toHaveClass(/selection-cell-error/u);
+  await expect(page.getByRole("button", { name: "未保存 · 重试" })).toBeVisible();
+  await page.locator('tr[data-selection-row="2"] input[type="checkbox"]').check();
+  await page.getByRole("button", { name: /删除行$/u }).click();
+  await expect.poll(() => state.records.some(row => row.id === "2")).toBe(false);
+  await expect(page.locator('tr[data-selection-row="2"]')).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "未保存 · 重试" })).toHaveCount(0);
+  await undo(page).click();
+  await expect.poll(() => state.records.some(row => row.id === "2")).toBe(true);
+  await expect(editor(page, "2", "xutiStyleNo")).toHaveValue("HISTORY-2");
+  await expect(cell(page, "2", "xutiStyleNo")).not.toHaveClass(/selection-cell-error/u);
+  await redo(page).click();
+  await expect.poll(() => state.records.some(row => row.id === "2")).toBe(false);
+});
+
+test("其他行存在保存失败时仍可删除勾选行，并保留其他行的错误提示", async ({ page }) => {
+  const state = await fixture(page);
+  await edit(page, "1", "HISTORY-2", "xutiStyleNo");
+  await expect(cell(page, "1", "xutiStyleNo")).toHaveClass(/selection-cell-error/u);
+  await expect(page.getByRole("button", { name: "未保存 · 重试" })).toBeVisible();
+  await page.locator('tr[data-selection-row="3"] input[type="checkbox"]').check();
+  await page.getByRole("button", { name: /删除行$/u }).click();
+  await expect.poll(() => state.records.some(row => row.id === "3")).toBe(false);
+  await expect(page.locator('tr[data-selection-row="3"]')).toHaveCount(0);
+  await expect(cell(page, "1", "xutiStyleNo")).toHaveClass(/selection-cell-error/u);
+  await expect(page.getByRole("button", { name: "未保存 · 重试" })).toBeVisible();
+  await undo(page).click();
+  await expect.poll(() => state.records.some(row => row.id === "3")).toBe(true);
+  await expect(cell(page, "1", "xutiStyleNo")).toHaveClass(/selection-cell-error/u);
+  await expect(page.getByRole("button", { name: "未保存 · 重试" })).toBeVisible();
+});
+
+test("保存失败的未落库新增行可直接删除且不残留错误提示", async ({ page }) => {
+  const state = await fixture(page);
+  await page.getByRole("button", { name: /添加一行$/u }).first().click();
+  const addedRow = page.locator("tr[data-selection-row]").last();
+  const addedKey = (await addedRow.getAttribute("data-selection-row"))!;
+  await edit(page, addedKey, "HISTORY-1", "xutiStyleNo");
+  await expect(cell(page, addedKey, "xutiStyleNo")).toHaveClass(/selection-cell-error/u);
+  await expect(page.getByRole("button", { name: "未保存 · 重试" })).toBeVisible();
+  const beforeDeleteCalls = state.calls.filter(call => call.path.endsWith("/history/delete-rows")).length;
+  await addedRow.locator('input[type="checkbox"]').check();
+  await page.getByRole("button", { name: /删除行$/u }).click();
+  await expect(page.locator(`tr[data-selection-row="${addedKey}"]`)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "未保存 · 重试" })).toHaveCount(0);
+  expect(state.calls.filter(call => call.path.endsWith("/history/delete-rows"))).toHaveLength(beforeDeleteCalls);
 });

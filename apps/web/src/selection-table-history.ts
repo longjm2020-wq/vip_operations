@@ -17,12 +17,13 @@ type Options = {
   blocked: () => boolean;
   canDelete: (row: Row) => boolean;
   canAdd: () => boolean;
+  hasUncertainCreate?: (row: Row) => boolean;
   api: (path: string, method?: string, body?: any, key?: string) => Promise<any>;
   normalize: (row: Row) => Row;
-  flush: () => Promise<boolean>;
+  flush: (targetKeys?: Set<string>) => Promise<boolean>;
   baseline: (row: Row | undefined, key: string) => void;
   changed: () => void;
-  onApplied: () => void;
+  onApplied: (affectedKeys?: Set<string>) => void;
   notify: (message: string, error?: boolean) => void;
 };
 
@@ -127,18 +128,21 @@ export function useSelectionTableHistory(options: Options) {
     const started = generation.current;
     try {
       const opts = latest.current;
-      if (!(await opts.flush())) throw Error("请先处理未保存的修改，再删除行");
-      assertGeneration(started);
       const before = currentRows.current;
       const removed = before.flatMap((row, index) => keys.has(row._key) ? [{ key: row._key, index, row: structuredClone(row) }] : []);
       if (!removed.length) return;
+      // 服务端可能已落库但响应未知的新增行不可直接丢弃，需先重试或刷新确认。
+      if (removed.some(item => !item.row.id && opts.hasUncertainCreate?.(item.row))) {
+        throw Error("待删除的新增行保存结果未知，请先点击「未保存 · 重试」或刷新核对后再删除");
+      }
       const receipts = await remove(opts, removed.map(item => item.row));
       assertGeneration(started);
       // A permission reset invalidates retained snapshots even if a write just succeeded.
-      setServerRows(currentRows.current.filter(row => !keys.has(row._key)));
+      const removedKeys = new Set(removed.map(item => item.key));
+      setServerRows(currentRows.current.filter(row => !removedKeys.has(row._key)));
       removed.forEach(item => opts.baseline(undefined, item.key));
       if (started === generation.current) history.current.record({ kind: "rows", added: [], removed, receipts });
-      changed(); opts.onApplied(); opts.changed();
+      changed(); opts.onApplied(removedKeys); opts.changed();
     } finally { busyRef.current = false; setBusy(false); }
   };
   const replay = async (direction: SelectionHistoryDirection) => {
@@ -155,15 +159,26 @@ export function useSelectionTableHistory(options: Options) {
         if (!result.saved) latest.current.notify("布局已在本地恢复，尚未保存，请处理表格设置提示", true);
       } else {
         const opts = latest.current;
-        if (entry.kind === "rows" && !(await opts.flush())) throw Error("请先处理未保存的修改，再撤销或重做行操作");
+        const deleting = entry.kind === "rows" ? (direction === "undo" ? entry.added : entry.removed) : [];
+        const restoring = entry.kind === "rows" ? (direction === "undo" ? entry.removed : entry.added) : [];
+        if (entry.kind === "rows") {
+          const initialTargets = deleting.map(item => currentRows.current.find(row => row._key === item.key));
+          if (initialTargets.some(row => row && !row.id && opts.hasUncertainCreate?.(row))) {
+            throw Error("待删除的新增行保存结果未知，请先点击「未保存 · 重试」或刷新核对后再撤销或重做");
+          }
+          // 仅需提交待删除的已落库行，避免因无关行或待丢弃新增行的保存错误阻断行操作撤销/重做。
+          const savedDeletingKeys = new Set(initialTargets.filter((row): row is Row => !!row?.id).map(row => row._key));
+          if (savedDeletingKeys.size && !(await opts.flush(savedDeletingKeys))) {
+            throw Error("请先处理未保存的修改，再撤销或重做行操作");
+          }
+        }
         assertGeneration(started);
         const change = entry.change;
         const applied = change?.cells.length ? applySelectionHistoryChange(currentRows.current, change, direction, latest.current.permission, latest.current.valueEqual) : { ok: true as const, rows: currentRows.current };
         if (!applied.ok) throw Error(applied.reason === "permission" ? "当前已没有相关单元格的编辑权限，无法撤销或重做" : "相关单元格已被其他用户修改，无法覆盖；请核对最新内容");
         let next = [...applied.rows];
+        const affectedKeys = new Set<string>(change?.cells.map(cell => cell.rowKey) || []);
         if (entry.kind === "rows") {
-          const deleting = direction === "undo" ? entry.added : entry.removed;
-          const restoring = direction === "undo" ? entry.removed : entry.added;
           const targets = deleting.map(item => currentRows.current.find(row => row._key === item.key));
           if (targets.some(row => !row) || restoring.some(item => currentRows.current.some(row => row._key === item.key || item.row.id && String(row.id) === String(item.row.id)))) throw Error("相关行已被其他操作改变，请刷新核对");
           for (let index = 0; index < deleting.length; index++) {
@@ -187,12 +202,12 @@ export function useSelectionTableHistory(options: Options) {
             else { clear(); opts.notify("行操作已完成，但单元格出现并发修改，请刷新核对", true); }
           }
           for (const item of restored.sort((a, b) => a.index - b.index)) next.splice(Math.min(item.index, next.length), 0, item.row);
-          for (const item of deleting) latest.current.baseline(undefined, item.key);
-          for (const item of restored) latest.current.baseline(item.row.id ? item.row : undefined, item.key);
+          for (const item of deleting) { affectedKeys.add(item.key); latest.current.baseline(undefined, item.key); }
+          for (const item of restored) { affectedKeys.add(item.key); latest.current.baseline(item.row.id ? item.row : undefined, item.key); }
           const snapshots = (items: PositionedRow[]) => items.map(item => ({ ...item, row: structuredClone(targets.find(row => row?._key === item.key) || restored.find(row => row.key === item.key)?.row || item.row) }));
           replacement = { ...entry, added: snapshots(entry.added), removed: snapshots(entry.removed), receipts };
         }
-        setServerRows(next); latest.current.onApplied();
+        setServerRows(next); latest.current.onApplied(affectedKeys);
         if (entry.kind === "rows") latest.current.changed();
       }
       if (started === generation.current) history.current.commit(direction, replacement);
