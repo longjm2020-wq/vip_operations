@@ -1,0 +1,269 @@
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import type { Context } from "../../apps/api/src/core.js";
+import type { Tx } from "../../packages/database/src/index.js";
+
+const fixture = vi.hoisted(() => ({ database: null as PGlite | null }));
+vi.mock("../../packages/database/src/index.js", async (original) => {
+  const exports =
+    await original<typeof import("../../packages/database/src/index.js")>();
+  const wrap = (connection: Pick<PGlite, "query">) => ({
+    $queryRawUnsafe: async (sql: string, ...parameters: unknown[]) =>
+      (await connection.query(sql, parameters)).rows,
+    $executeRawUnsafe: async (sql: string, ...parameters: unknown[]) =>
+      (await connection.query(sql, parameters)).affectedRows || 0,
+  });
+  return {
+    ...exports,
+    db: {
+      $queryRawUnsafe: async (sql: string, ...parameters: unknown[]) =>
+        (await fixture.database!.query(sql, parameters)).rows,
+      $executeRawUnsafe: async (sql: string, ...parameters: unknown[]) =>
+        (await fixture.database!.query(sql, parameters)).affectedRows || 0,
+      $transaction: (work: (tx: Tx) => Promise<unknown>) =>
+        fixture.database!.transaction((tx) => work(wrap(tx) as unknown as Tx)),
+    },
+  };
+});
+
+const actor = (id = "7"): Context => ({
+  actor: {
+    id,
+    username: "test",
+    displayName: "Test",
+    permissions: ["analytics.read", "analytics.manage"],
+  },
+  requestId: randomUUID(),
+});
+vi.mock("../../apps/api/src/ai-quota-router.js", async (original) => ({
+  ...(await original<typeof import("../../apps/api/src/ai-quota-router.js")>()),
+  hasAnyReadyChatChannel: async () => true,
+}));
+import {
+  controlGoal,
+  createGoal,
+  listGoals,
+  nextSlot,
+  pollGoals,
+} from "../../apps/api/src/modules/workspace/assistant-goals.js";
+import { reserveGoalModel } from "../../apps/api/src/modules/workspace/goal-budget.js";
+import { claimAssistantRuns } from "../../apps/api/src/modules/workspace/employee-runtime.js";
+import { continueEmployeeTask } from "../../apps/api/src/modules/workspace/assistant-employees.js";
+import { goalCreateSchema } from "../../packages/contracts/src/assistant-goals.js";
+
+const owner = actor();
+const context = async (id: string, requestId: string) => ({
+  ...actor(id),
+  requestId,
+});
+const tick = () => pollGoals(context, new AbortController().signal);
+const sample = () => ({
+  id: randomUUID(),
+  goal: "为新品准备三款上架文案",
+  criteria: "每款含标题和说明",
+  mode: "daily",
+  rounds: 2,
+  budget: 6,
+});
+const read = async () => (await listGoals(owner))[0];
+beforeAll(async () => {
+  const pg = (fixture.database = new PGlite());
+  await pg.exec(`CREATE TABLE users(id bigint PRIMARY KEY);
+ INSERT INTO users VALUES(7),(8);
+ CREATE TABLE personal_assistant_jobs(id uuid,request_id uuid,user_id bigint,title text,kind text,model text,status text,stage text,error_note text,updated_at timestamptz,created_at timestamptz);
+ CREATE TABLE personal_assistant_files(id uuid,user_id bigint,name text,mime text,size bigint,source text,metadata jsonb,created_at timestamptz);`);
+  for (const name of [
+    "090_assistant_team",
+    "101_assistant_employees",
+    "153_assistant_goals",
+  ])
+    await pg.exec(
+      await readFile("packages/database/migrations/" + name + ".sql", "utf8"),
+    );
+}, 30000);
+afterAll(async () => fixture.database?.close());
+beforeEach(async () => {
+  await fixture.database!.exec(
+    "TRUNCATE personal_assistant_goals,personal_assistant_team_runs,personal_assistant_employees CASCADE",
+  );
+});
+async function finish(id: string, accept = true) {
+  const pg = fixture.database!;
+  await pg.query(
+    `UPDATE personal_assistant_team_runs SET state='{"steps":[{"id":"first","status":"DONE"}]}',summary='已完成首轮文案',status='DONE' WHERE id=$1`,
+    [id],
+  );
+  if (accept)
+    await pg.query(
+      `INSERT INTO personal_assistant_team_artifacts(id,user_id,run_id,step_id,member_id,attempt,title,kind,status) VALUES($1,7,$2,'first','writer',1,'文案','text','ACCEPTED')`,
+      [randomUUID(), id],
+    );
+}
+describe("工作台目标", () => {
+  it("validates mode, budget and missed daily/weekly slots", () => {
+    expect(
+      goalCreateSchema.safeParse({ ...sample(), mode: "urgent" }).success,
+    ).toBe(false);
+    expect(
+      goalCreateSchema.safeParse({ ...sample(), rounds: 20 }).success,
+    ).toBe(false);
+    const day = new Date("2026-03-19T03:00:00Z"),
+      now = new Date("2026-03-28T08:00:00Z");
+    expect(nextSlot(day, "daily", now).toISOString()).toBe(
+      "2026-03-29T03:00:00.000Z",
+    );
+    expect(nextSlot(day, "weekly", now).toISOString()).toBe(
+      "2026-04-02T03:00:00.000Z",
+    );
+  });
+  it("deduplicates, enforces ownership, reserves concurrent calls, requires sign-off and carries over accepted results", async () => {
+    const goal = { ...sample(), review: true };
+    await createGoal(owner, goal);
+    await createGoal(owner, goal);
+    await expect(createGoal(owner, { ...goal, budget: 9 })).rejects.toThrow();
+    expect(await listGoals(actor("8"))).toEqual([]);
+    await expect(
+      controlGoal(actor("8"), goal.id, { action: "stop", version: 1 }),
+    ).rejects.toThrow();
+    await Promise.all([tick(), tick()]);
+    const first = await read();
+    expect(first.note).toBe("");
+    expect(first.history).toHaveLength(1);
+    expect(first.history[0].allowance).toBe(3);
+    const lease = randomUUID();
+    const [run] = await claimAssistantRuns([lease]);
+    expect(run.input.goal).toContain(goal.criteria);
+    expect(run.input.employeeContext.goalId).toBe(goal.id);
+    const hold = () =>
+      reserveGoalModel(run.id, "7", lease, "mock", { max_tokens: 65000 });
+    const [a, b] = await Promise.all([hold(), hold()]);
+    expect(a).toBeTypeOf("function");
+    expect(b).toBeNull();
+    expect((await read()).history[0].pending).toBe(1);
+    await a!(0.8);
+    expect((await read()).history[0]).toMatchObject({
+      pending: 0,
+      held: 0,
+      used: 0.8,
+    });
+    await finish(run.id);
+    await tick();
+    await tick();
+    const reviewed = await read();
+    expect(reviewed.status).toBe("REVIEW");
+    expect(reviewed.completed).toBe(0);
+    await controlGoal(owner, goal.id, {
+      action: "approve",
+      version: reviewed.version,
+    });
+    await expect(
+      controlGoal(owner, goal.id, {
+        action: "approve",
+        version: reviewed.version,
+      }),
+    ).rejects.toThrow();
+    await tick();
+    expect((await read()).history).toHaveLength(1);
+    await fixture.database!.exec(
+      "UPDATE personal_assistant_goals SET next_due_at=now()-interval '3 days'",
+    );
+    await tick();
+    const second = await read();
+    expect(second.history[0].allowance).toBe(5.2);
+    const [follow] = await claimAssistantRuns([randomUUID()]);
+    expect(follow.input.conversationContext).toContain("已完成首轮文案");
+    await finish(follow.id);
+    await tick();
+    await controlGoal(owner, goal.id, {
+      action: "approve",
+      version: (await read()).version,
+    });
+    expect(await read()).toMatchObject({ completed: 2, status: "DONE" });
+  });
+  it("allows explicit budget increases at a checkpoint without submitting another call", async () => {
+    const goal = sample();
+    await createGoal(owner, goal);
+    await tick();
+    const first = await read();
+    await expect(
+      controlGoal(owner, goal.id, {
+        action: "increase",
+        extra: 2,
+        version: first.version,
+      }),
+    ).rejects.toThrow();
+    await fixture.database!.exec(
+      `UPDATE personal_assistant_team_runs SET status='NEEDS_USER',state='{"tokenLedger":{"budgetExceeded":true,"budgetLimitRmb":3}}'`,
+    );
+    await controlGoal(owner, goal.id, {
+      action: "increase",
+      extra: 2,
+      version: first.version,
+    });
+    expect(await read()).toMatchObject({
+      budget: 8,
+      history: [{ allowance: 5, status: "NEEDS_USER" }],
+    });
+    await expect(
+      controlGoal(owner, goal.id, {
+        action: "increase",
+        extra: 2,
+        version: first.version,
+      }),
+    ).rejects.toThrow();
+    const result = await fixture.database!.query(
+      "SELECT input#>>'{employeeContext,goalBudgetRmb}' AS budget,state#>>'{tokenLedger,budgetLimitRmb}' AS ledger FROM personal_assistant_team_runs",
+    );
+    expect(result.rows[0]).toMatchObject({ budget: "5", ledger: "5" });
+    await tick();
+    expect((await read()).history).toHaveLength(1);
+  });
+  it("pauses before and after dispatch, prioritizes urgent work, and stops the live order", async () => {
+    const normal = sample();
+    await createGoal(owner, normal);
+    await controlGoal(owner, normal.id, { action: "pause", version: 1 });
+    await tick();
+    expect((await read()).history).toHaveLength(0);
+    await controlGoal(owner, normal.id, { action: "resume", version: 2 });
+    await tick();
+    const urgent = { ...sample(), mode: "urgent", hours: 2, rounds: 1 };
+    await createGoal(owner, urgent);
+    await tick();
+    const [run] = await claimAssistantRuns([randomUUID()]);
+    expect(run.input.employeeContext.goalId).toBe(urgent.id);
+    expect(run.input.employeeContext.goalDeadline).toBeTruthy();
+    await controlGoal(owner, urgent.id, { action: "pause", version: 2 });
+    expect((await read()).history[0].paused).toBe(true);
+    await controlGoal(owner, urgent.id, { action: "resume", version: 3 });
+    await controlGoal(owner, urgent.id, { action: "stop", version: 4 });
+    await expect(continueEmployeeTask(owner, run.id, {})).rejects.toThrow();
+    expect(
+      (await listGoals(owner)).find((g) => g.id === urgent.id)?.history[0]
+        .status,
+    ).toBe("CANCELED");
+  });
+  it("does not progress without accepted artifacts or after permissions are revoked", async () => {
+    const goal = sample();
+    await createGoal(owner, goal);
+    await pollGoals(
+      async () => ({ ...owner, actor: { ...owner.actor, permissions: [] } }),
+      new AbortController().signal,
+    );
+    expect(await read()).toMatchObject({ status: "BLOCKED", history: [] });
+    await controlGoal(owner, goal.id, { action: "retry", version: 2 });
+    await tick();
+    await finish((await read()).activeId!, false);
+    await tick();
+    expect(await read()).toMatchObject({ status: "BLOCKED", completed: 0 });
+  });
+});

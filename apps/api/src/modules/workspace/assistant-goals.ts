@@ -1,0 +1,338 @@
+import { randomUUID } from "node:crypto";
+import { HttpException } from "@nestjs/common";
+import { z } from "zod";
+import {
+  db,
+  one,
+  rows,
+  type Row,
+  type Tx,
+} from "../../../../../packages/database/src/index.js";
+import {
+  goalCreateSchema,
+  goalControlSchema,
+  type AssistantGoal,
+  type GoalConfig,
+} from "../../../../../packages/contracts/src/assistant-goals.js";
+import { canonical, hash, fail, parse, type Context } from "../../core.js";
+import { requireAssistant } from "./assistant-memory.js";
+import { createEmployeeTask } from "./assistant-employees.js";
+import { ownedAgentFiles } from "./agent-files.js";
+import { cancelLockedTeamRun } from "./assistant-team.js";
+
+const iso = (d: Date | string) => new Date(d).toISOString();
+const isLive = (status: string) =>
+  ["QUEUED", "PLANNING", "RUNNING", "REVIEWING"].includes(status);
+
+export async function createGoal(c: Context, input: unknown) {
+  requireAssistant(c);
+  const body = parse(goalCreateSchema, input),
+    fingerprint = hash(canonical(body));
+  const previous = await one(
+    db,
+    "SELECT request_hash FROM public.personal_assistant_goals WHERE id=$1::uuid AND user_id=$2::bigint",
+    body.id,
+    c.actor.id,
+  );
+  if (previous?.request_hash === fingerprint) return { id: body.id };
+  if (body.attachmentIds.length) await ownedAgentFiles(c, body.attachmentIds);
+  const saved = await one(
+    db,
+    `INSERT INTO public.personal_assistant_goals AS g(id,user_id,request_hash,config,next_due_at,deadline_at)
+ VALUES($1::uuid,$2::bigint,$3,$4::jsonb,GREATEST(now(),$5::timestamptz),now()+$6::integer*interval '1 hour')
+ ON CONFLICT (id) DO UPDATE SET request_hash=g.request_hash WHERE g.user_id=excluded.user_id AND g.request_hash=excluded.request_hash RETURNING id`,
+    body.id,
+    c.actor.id,
+    fingerprint,
+    JSON.stringify(body),
+    body.startAt || null,
+    body.hours || null,
+  );
+  if (!saved) fail("GOAL_CONFLICT", "目标标识已使用，请刷新重试");
+  return { id: body.id };
+}
+
+export async function listGoals(c: Context): Promise<AssistantGoal[]> {
+  requireAssistant(c);
+  const goals = await rows(
+    db,
+    `SELECT g.*, COALESCE(history.rounds,'[]'::jsonb) AS history
+ FROM public.personal_assistant_goals g LEFT JOIN LATERAL (
+ SELECT jsonb_agg(jsonb_build_object('id',a.run_id,'number',a.round_no,'createdAt',a.created_at,
+ 'allowance',a.allowance,'used',a.used,'held',a.held,'pending',a.pending,
+ 'paused',t.paused,'status',r.status,'stage',r.stage,
+ 'steps',jsonb_array_length(COALESCE(r.state->'steps','[]'::jsonb)),
+ 'passed',(SELECT count(*) FROM jsonb_array_elements(r.state->'steps') s WHERE s->>'status'='DONE')) ORDER BY a.round_no DESC) AS rounds
+ FROM public.personal_assistant_goal_rounds a
+ JOIN public.personal_assistant_team_runs r ON r.id=a.run_id AND r.user_id=a.user_id
+ JOIN public.personal_assistant_employee_tasks t ON t.run_id=a.run_id AND t.user_id=a.user_id
+ WHERE a.goal_id=g.id AND a.user_id=g.user_id) history ON true
+ WHERE g.user_id=$1::bigint ORDER BY (g.status IN ('DONE','STOPPED')),g.created_at DESC`,
+    c.actor.id,
+  );
+  return goals.map((g) => ({
+    ...goalCreateSchema.parse(g.config),
+    version: g.version,
+    completed: g.completed,
+    status: g.status,
+    nextDueAt: iso(g.next_due_at),
+    deadlineAt: g.deadline_at ? iso(g.deadline_at) : undefined,
+    note: g.note,
+    activeId: g.active_run_id || undefined,
+    history: g.history,
+  }));
+}
+
+// Anchor to the intended time, skipping missed slots instead of creating a burst of paid catch-up runs.
+export function nextSlot(due: Date, mode: GoalConfig["mode"], now: Date) {
+  const period = (mode === "weekly" ? 7 : 1) * 86400000;
+  return new Date(
+    due.getTime() +
+      Math.max(1, Math.floor((now.getTime() - due.getTime()) / period) + 1) *
+        period,
+  );
+}
+
+async function advance(tx: Tx, g: Row) {
+  const config = goalCreateSchema.parse(g.config);
+  const final = g.completed + 1 >= config.rounds;
+  await tx.$executeRawUnsafe(
+    `UPDATE public.personal_assistant_goals SET active_run_id=NULL,completed=completed+1,status=$2,
+ next_due_at=$3::timestamptz,note='',updated_at=now(),version=version+1 WHERE id=$1::uuid`,
+    g.id,
+    final ? "DONE" : g.status === "PAUSED" ? "PAUSED" : "ACTIVE",
+    nextSlot(new Date(g.next_due_at), config.mode, new Date()),
+  );
+}
+async function change(
+  tx: Tx,
+  g: Row,
+  status: AssistantGoal["status"],
+  note = "",
+) {
+  await tx.$executeRawUnsafe(
+    "UPDATE public.personal_assistant_goals SET status=$2,note=$3,version=version+1,updated_at=now() WHERE id=$1::uuid",
+    g.id,
+    status,
+    note,
+  );
+}
+
+export async function controlGoal(c: Context, id: string, input: unknown) {
+  requireAssistant(c);
+  parse(z.string().uuid(), id);
+  const { action, version, extra } = parse(goalControlSchema, input);
+  await db.$transaction(async (tx) => {
+    const g = await one(
+      tx,
+      "SELECT * FROM public.personal_assistant_goals WHERE id=$1::uuid AND user_id=$2::bigint FOR UPDATE",
+      id,
+      c.actor.id,
+    );
+    if (!g) fail("NOT_FOUND", "目标不存在", 404);
+    if (g.version !== version || ["DONE", "STOPPED"].includes(g.status))
+      fail("GOAL_CHANGED", "目标状态已变化，请刷新后再操作");
+    const run = g.active_run_id
+      ? await one(
+          tx,
+          "SELECT status,input->'employeeContext' AS staff FROM public.personal_assistant_team_runs WHERE id=$1::uuid AND user_id=$2::bigint FOR UPDATE",
+          g.active_run_id,
+          c.actor.id,
+        )
+      : null;
+    if (
+      action === "increase" &&
+      extra &&
+      (run
+        ? g.status === "ACTIVE" && ["NEEDS_USER", "FAILED"].includes(run.status)
+        : g.status === "BLOCKED")
+    ) {
+      const total = g.config.budget + extra;
+      if (total > 10000) fail("GOAL_BUDGET", "总预算不能超过 10000 元");
+      if (run) {
+        const ceiling = Math.max(
+          ...run.staff.employees.map((e: Row) => e.profile.taskBudgetRmb || 8),
+        );
+        const raised = Math.min(ceiling, run.staff.goalBudgetRmb + extra);
+        if (raised <= run.staff.goalBudgetRmb)
+          fail(
+            "GOAL_BUDGET",
+            "已到本轮员工预算上限。如需提高，请先调整员工设置再新建目标。",
+          );
+        await tx.$executeRawUnsafe(
+          "UPDATE public.personal_assistant_goal_rounds SET allowance=$2::numeric WHERE run_id=$1::uuid",
+          g.active_run_id,
+          raised,
+        );
+        await tx.$executeRawUnsafe(
+          `UPDATE public.personal_assistant_team_runs SET input=jsonb_set(input,'{employeeContext,goalBudgetRmb}',to_jsonb($2::numeric)),
+        state=CASE WHEN state ? 'tokenLedger' THEN jsonb_set(jsonb_set(state,'{tokenLedger,budgetLimitRmb}',to_jsonb($2::numeric)),'{tokenLedger,budgetExceeded}','false') ELSE state END WHERE id=$1::uuid`,
+          g.active_run_id,
+          raised,
+        );
+      }
+      await tx.$executeRawUnsafe(
+        "UPDATE public.personal_assistant_goals SET config=jsonb_set(config,'{budget}',to_jsonb($2::int)),version=version+1,updated_at=now() WHERE id=$1::uuid",
+        g.id,
+        total,
+      );
+      return;
+    }
+    if (action === "stop") {
+      if (run && isLive(run.status))
+        await cancelLockedTeamRun(tx, c, g.active_run_id);
+      return change(tx, g, "STOPPED");
+    }
+    if (action === "approve" && g.status === "REVIEW" && run?.status === "DONE")
+      return advance(tx, g);
+    if (action === "retry" && g.status === "BLOCKED" && !run)
+      return change(tx, g, "ACTIVE");
+    if (
+      (action === "pause" && g.status === "ACTIVE") ||
+      (action === "resume" && ["ACTIVE", "PAUSED"].includes(g.status))
+    ) {
+      if (run && isLive(run.status))
+        await tx.$executeRawUnsafe(
+          "UPDATE public.personal_assistant_employee_tasks SET paused=$3 WHERE run_id=$1::uuid AND user_id=$2::bigint",
+          g.active_run_id,
+          c.actor.id,
+          action === "pause",
+        );
+      return change(tx, g, action === "pause" ? "PAUSED" : "ACTIVE");
+    }
+    fail("GOAL_STATE", "当前状态无法执行此操作");
+  });
+  return { id };
+}
+
+async function reconcile() {
+  await db.$transaction(async (tx) => {
+    const finished = await rows(
+      tx,
+      `SELECT g.*,r.status AS result,r.state->'steps' AS steps,
+ (SELECT array_agg(DISTINCT a.step_id) FROM public.personal_assistant_team_artifacts a WHERE a.run_id=r.id AND a.user_id=r.user_id AND a.status='ACCEPTED') AS accepted
+ FROM public.personal_assistant_goals g JOIN public.personal_assistant_team_runs r ON r.id=g.active_run_id AND r.user_id=g.user_id
+ WHERE g.status IN ('ACTIVE','PAUSED') AND r.status IN ('DONE','CANCELED') ORDER BY g.updated_at LIMIT 30 FOR UPDATE OF g,r SKIP LOCKED`,
+    );
+    for (const g of finished) {
+      if (g.result === "CANCELED") {
+        await change(tx, g, "STOPPED", "员工任务已停止");
+        continue;
+      }
+      if (
+        !g.steps?.length ||
+        !g.steps.every(
+          (s: Row) => s.status === "DONE" && g.accepted?.includes(s.id),
+        )
+      ) {
+        await change(
+          tx,
+          g,
+          "BLOCKED",
+          "有子任务缺少通过验收的成果，请核对任务详情。",
+        );
+        continue;
+      }
+      if (g.config.review)
+        await change(tx, g, "REVIEW", "全部子任务已通过质检，请确认本轮成果。");
+      else await advance(tx, g);
+    }
+  });
+}
+
+export function goalInstruction(
+  config: GoalConfig,
+  round: number,
+  deadline?: string,
+) {
+  const due = deadline
+    ? new Date(deadline).toLocaleString("zh-CN", {
+        timeZone: "Asia/Shanghai",
+        hour12: false,
+      })
+    : "";
+  return [
+    config.goal,
+    config.criteria
+      ? "验收标准：" + config.criteria
+      : "验收时逐项核对总目标、交付数量和实际内容，不得编造资料。",
+    config.rounds > 1
+      ? `这是${config.mode === "daily" ? "每日" : "每周"}持续目标的第 ${round}/${config.rounds} 轮。沿用已验收进展，按本期目标产出增量成果，避免重复劳动。`
+      : "",
+    due
+      ? "加急，期望交付时间为北京时间 " + due + "。优先关键任务，保留质量检查。"
+      : "",
+    "请按可独立验收的成果拆分子任务，明确负责人和依赖。无依赖的工作并行执行，简单任务避免重复分工。缺少必要资料时请指出，禁止擅自对外发布。",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+async function dispatch(g: Row, c: Context) {
+  requireAssistant(c);
+  const config = goalCreateSchema.parse(g.config);
+  const round = g.completed + 1;
+  const allowance = Math.min(
+    200,
+    Math.floor(
+      (config.budget * 10000 - Number(g.consumed)) /
+        (config.rounds - g.completed),
+    ) / 10000,
+  );
+  if (allowance < 0.5)
+    fail("GOAL_BUDGET", "剩余工作模型预算不足，请核对历史用量。");
+  const deadline = g.deadline_at ? iso(g.deadline_at) : undefined;
+  await createEmployeeTask(
+    c,
+    {
+      id: c.requestId,
+      goal: goalInstruction(config, round, deadline),
+      attachmentIds: config.attachmentIds,
+      groupName: `第${round}轮 · ${config.goal.replace(/\s+/g, " ").slice(0, 28)}`,
+    },
+    {
+      goalDispatch: {
+        id: g.id,
+        version: g.version,
+        round,
+        allowance,
+        urgent: config.mode === "urgent",
+        deadline,
+      },
+    },
+  );
+}
+
+export async function pollGoals(
+  getContext: (userId: string, id: string) => Promise<Context>,
+  signal: AbortSignal,
+) {
+  await reconcile();
+  const due = await rows(
+    db,
+    `SELECT g.*,g.user_id::text AS owner,
+ (SELECT COALESCE(sum(a.used+a.held)*10000,0)::text FROM public.personal_assistant_goal_rounds a WHERE a.goal_id=g.id) AS consumed
+ FROM public.personal_assistant_goals g WHERE g.status='ACTIVE' AND g.active_run_id IS NULL AND g.next_due_at<=now()
+ ORDER BY g.deadline_at ASC NULLS LAST,g.next_due_at LIMIT 10`,
+  );
+  for (const g of due) {
+    if (signal.aborted) return;
+    try {
+      const c = await getContext(g.owner, randomUUID());
+      if (!signal.aborted) await dispatch(g, c);
+    } catch (error) {
+      const response =
+        error instanceof HttpException ? (error.getResponse() as Row) : null;
+      const message =
+        response?.error?.message ||
+        "暂时无法安排员工，请检查账号、素材与模型服务后重试。";
+      await db.$executeRawUnsafe(
+        `UPDATE public.personal_assistant_goals SET status='BLOCKED',note=$3,updated_at=now(),version=version+1
+ WHERE id=$1::uuid AND version=$2 AND active_run_id IS NULL AND status='ACTIVE'`,
+        g.id,
+        g.version,
+        String(message).slice(0, 280),
+      );
+    }
+  }
+}

@@ -3,6 +3,7 @@ import {
   db,
   one,
   rows,
+  type Tx,
   type Row,
 } from "../../../../../packages/database/src/index.js";
 import type {
@@ -298,18 +299,22 @@ export async function cancelTeamRun(
     if (run.status === "CANCELED") return result;
     if (!["QUEUED", "PLANNING", "RUNNING", "REVIEWING"].includes(run.status))
       fail("TEAM_STATE", "团队任务已结束，无需取消", 409);
-    await tx.$executeRawUnsafe(
-      "UPDATE public.personal_assistant_team_runs SET status='CANCELED',stage='已停止团队调度',lease_id=NULL,updated_at=now() WHERE id=$1::uuid AND user_id=$2::bigint",
-      id,
-      c.actor.id,
-    );
-    await tx.$executeRawUnsafe(
-      "UPDATE public.personal_assistant_jobs SET status='CANCELED',stage='所属团队任务已停止',error_note='已提交供应商的生成不保证远端停止或费用回退',updated_at=now() WHERE request_id=$1::uuid AND user_id=$2::bigint AND status IN ('QUEUED','RUNNING')",
-      id,
-      c.actor.id,
-    );
+    await cancelLockedTeamRun(tx, c, id);
     return result;
   });
+}
+
+export async function cancelLockedTeamRun(tx: Tx, c: Context, id: string) {
+  await tx.$executeRawUnsafe(
+    "UPDATE public.personal_assistant_team_runs SET status='CANCELED',stage='已停止团队调度',lease_id=NULL,updated_at=now() WHERE id=$1::uuid AND user_id=$2::bigint",
+    id,
+    c.actor.id,
+  );
+  await tx.$executeRawUnsafe(
+    "UPDATE public.personal_assistant_jobs SET status='CANCELED',stage='所属团队任务已停止',error_note='已提交供应商的生成不保证远端停止或费用回退',updated_at=now() WHERE request_id=$1::uuid AND user_id=$2::bigint AND status IN ('QUEUED','RUNNING')",
+    id,
+    c.actor.id,
+  );
 }
 
 export async function readTeamLibrary(

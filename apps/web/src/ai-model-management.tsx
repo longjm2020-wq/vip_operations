@@ -195,7 +195,7 @@ type DetailState = Pick<AiManagementRow, "name" | "usage" | "usageNote"> &
   Partial<
     Pick<
       AiManagementRow,
-      "group" | "model" | "boundary" | "source" | "status" | "statusText" | "href"
+      "group" | "model" | "boundary" | "source" | "status" | "statusText" | "href" | "goalHref"
     >
   >;
 
@@ -1365,6 +1365,11 @@ export function AiModelManagementPage({
                     打开功能页
                   </Button>
                 </Link>
+                {detail.goalHref && (
+                  <Link to={detail.goalHref} style={{ marginLeft: 8 }}>
+                    <Button size="small">打开目标工作台</Button>
+                  </Link>
+                )}
               </div>
             )}
           </div>

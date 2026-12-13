@@ -49,7 +49,25 @@
   max-width: calc(100% - 240px);
   pointer-events: auto;
 }
+.topbar:has(.topbar-stage-nav-host) > [aria-label="桌面端更新"] {
+  margin-left: auto;
+  margin-right: 12px;
+}
+.topbar:has(.topbar-stage-nav-host) > .topbar-actions {
+  margin-left: 0;
+}
+.topbar-stage-nav-host:has(+ [aria-label="桌面端更新"]) {
+  position: static;
+  transform: none;
+  min-width: 0;
+  flex: 1;
+  text-align: center;
+}
+.topbar:has(.topbar-stage-nav-host) > .workspace-subnav:empty {
+  display: none;
+}
 .workspace-stage-nav {
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -683,6 +701,7 @@
     0 12px 32px rgba(0, 0, 0, 0.46);
 }
 
+body:has(.workspace-columns[data-stage="goals"]) .workspace-companion-host .sidebar-assistant,
 body:has(.workspace-columns[data-chat-open="true"])
   .workspace-companion-host
   .sidebar-assistant,
@@ -697,8 +716,23 @@ body:has(.sidebar:not(.ant-layout-sider-collapsed) .sidebar-workspace-slot:not(:
 }
 
 @media (max-width: 900px) {
-  .topbar-stage-nav-host {
-    max-width: calc(100% - 140px);
+  .workspace-future:has(.workspace-columns) > .ant-layout > .topbar {
+    height: auto;
+    flex-wrap: wrap;
+    row-gap: 0;
+    padding-inline: 8px;
+  }
+  .topbar .topbar-stage-nav-host,
+  .topbar .topbar-stage-nav-host:has(+ [aria-label="桌面端更新"]) {
+    position: static;
+    transform: none;
+    flex: 1 0 100%;
+    order: 5;
+    max-width: 100%;
+    text-align: center;
+  }
+  .topbar:has(.topbar-stage-nav-host) > [aria-label="桌面端更新"] {
+    margin-right: 0;
   }
   .workspace-stage-nav {
     gap: 2px;

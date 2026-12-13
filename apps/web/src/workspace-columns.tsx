@@ -26,6 +26,7 @@ const MAX_BROWSER_RATIO = 64;
 const PRIMARY_STAGES: { key: WorkspaceStage; label: string }[] = [
   { key: "ambient", label: "待命" },
   { key: "chat", label: "对话" },
+  { key: "goals", label: "目标" },
   { key: "employees", label: "AI 员工" },
   { key: "knowledge", label: "知识库" },
   { key: "assets", label: "创作资产库" },

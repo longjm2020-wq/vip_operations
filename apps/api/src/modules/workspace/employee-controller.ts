@@ -49,6 +49,7 @@ import {
   supplementEmployeeTask,
   continueEmployeeTask,
 } from "./assistant-employees.js";
+import { createGoal, controlGoal, listGoals } from "./assistant-goals.js";
 
 @Controller("api/v1/my-workspace/assistant/employees")
 export class AssistantEmployeeController {
@@ -185,6 +186,23 @@ export class AssistantEmployeeController {
     @Param("skillId") skillId: string,
   ) {
     return deleteEmployeeLocalSkill(context(request), id, skillId);
+  }
+  @Get("goals")
+  @Header("Cache-Control", "private, no-store")
+  goals(@Req() request: AuthRequest) {
+    return listGoals(context(request));
+  }
+  @Post("goals")
+  createGoal(@Req() request: AuthRequest, @Body() body: unknown) {
+    return createGoal(context(request), body);
+  }
+  @Post("goals/:id/control")
+  controlGoal(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Body() body: unknown,
+  ) {
+    return controlGoal(context(request), id, body);
   }
   @Get("tasks")
   @Header("Cache-Control", "private, no-store")

@@ -16,6 +16,7 @@ export type AssistantSection =
   | "desktop"
   | "browser"
   | "employees"
+  | "goals"
   | "knowledge"
   | "assets"
   | "settings";

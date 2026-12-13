@@ -146,6 +146,7 @@ import {
   AssistantEmployeesPanel,
   type EmployeeDraft,
 } from "./assistant-employees";
+import { AssistantGoals } from "./assistant-goals";
 import { assistantPublicText } from "../../../packages/contracts/src/ai-presentation";
 import { AssistantBusinessResults } from "./assistant-business-results";
 import { AssistantVoiceSettingsPanel } from "./assistant-realtime-panel";
@@ -3116,6 +3117,7 @@ export function PersonalAssistantProvider({
         "voice",
         "tasks",
         "employees",
+        "goals",
         "knowledge",
       ].includes(target || "") ||
       consumedAssistantLink.current === location.key
@@ -3176,6 +3178,7 @@ export function PersonalAssistantProvider({
         });
       } else selectSection("desktop");
     } else if (target === "browser") selectSection("browser");
+    else if (target === "goals") selectSection("goals");
     else if (target === "team" || target === "employees") {
       setSelectedEmployee(
         validGroupUuid
@@ -4423,6 +4426,7 @@ export function PersonalAssistantProvider({
             collapseTools={collapseTools}
           />
         )}
+      {allowed && panelSection === "goals" && <AssistantGoals key={user.id} />}
       {allowed && panelSection === "employees" && (
         <AssistantEmployeesPanel
           key={user.id}

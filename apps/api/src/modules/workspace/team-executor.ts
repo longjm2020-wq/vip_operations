@@ -138,6 +138,7 @@ import {
   runZeroTokenCodeReferee,
   type UsageSample,
 } from "./token-actuary.js";
+import { reserveGoalModel } from "./goal-budget.js";
 import {
   evaluatePostEvolutionHealth,
   selectEmployeeLineageOverlay,
@@ -1557,9 +1558,8 @@ export async function executeTeamRun(
   const budgetCandidates = (input.employeeContext?.employees || [])
     .map((e) => Number(e.profile.taskBudgetRmb || 8))
     .filter((n) => Number.isFinite(n) && n >= 0.5);
-  const effectiveBudgetLimit = budgetCandidates.length
-    ? Math.min(200, Math.max(...budgetCandidates))
-    : 12;
+  const effectiveBudgetLimit = input.employeeContext?.goalBudgetRmb ??
+    (budgetCandidates.length ? Math.min(200, Math.max(...budgetCandidates)) : 12);
   if (!state.tokenLedger) {
     const initialDir = extractLocalWindowsDirFromGoal(input.goal);
     const routePlan = evaluateTaskRoutingPlan(
@@ -1578,6 +1578,8 @@ export async function executeTeamRun(
     await guard();
     if (ledger.budgetLimitRmb > 0 && ledger.costRmb >= ledger.budgetLimitRmb) {
       ledger.budgetExceeded = true;
+      if (input.employeeContext?.goalId)
+        throw new TeamNeedsUser("已达到本轮目标的工作模型预算，已保留通过验收的成果。");
       throw new TeamNeedsUser(
         `【Token 精算师预算熔断】本次任务已消耗 ${ledger.totalTokens.toLocaleString()} Tokens（约 ¥${ledger.costRmb.toFixed(2)}），触及预算上限 ¥${ledger.budgetLimitRmb.toFixed(2)}，已优雅暂停并保留所有已通过成果；如需继续请在「全员管理」调高预算或直接点击「继续推进」放行。`,
       );
@@ -3493,6 +3495,11 @@ export async function runTeamExecution(
         await reserveCall();
       }
       await check();
+      const settleGoal = input.employeeContext?.goalId
+        ? await reserveGoalModel(run.id, c.actor.id, lease, model.actual, modelBody)
+        : undefined;
+      if (settleGoal === null)
+        throw new TeamNeedsUser("本轮剩余预算不足以预留下一次工作模型费用，已暂停新请求。请核对预算及在途用量。");
       let response: Response;
       try {
         response = relayStationId
@@ -3543,7 +3550,7 @@ export async function runTeamExecution(
           errName === "TimeoutError" ||
           errName === "AbortError" ||
           /timeout|timed out|aborted/i.test(errMsg);
-        if (!timeoutRetried && executed.size === 0) {
+        if (!settleGoal && !timeoutRetried && executed.size === 0) {
           console.warn("team_model_timeout_or_network_retry", {
             purpose: request.purpose,
             model: model.actual,
@@ -3646,7 +3653,7 @@ export async function runTeamExecution(
         payload = await readTeamModelResponse(response, requestSignal);
       } catch (readErr) {
         if (signal.aborted || readErr instanceof TeamNeedsUser) throw readErr;
-        if (!timeoutRetried && executed.size === 0) {
+        if (!settleGoal && !timeoutRetried && executed.size === 0) {
           timeoutRetried = true;
           expandedTokenBudget = true;
           skipReserveOnce = true;
@@ -3703,6 +3710,7 @@ export async function runTeamExecution(
         model.provider,
       );
       if (usageSample) {
+        if (settleGoal) await settleGoal(usageSample.costRmb);
         request.onUsage?.(usageSample);
       }
       const truncatedMessage = payload.choices?.[0]?.message;

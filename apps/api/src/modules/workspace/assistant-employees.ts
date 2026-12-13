@@ -34,6 +34,7 @@ import {
   type TeamStep,
 } from "../../../../../packages/contracts/src/assistant-team.js";
 import { requireAssistant } from "./assistant-memory.js";
+import { attachGoalRound, assertGoalResumable, type GoalDispatch } from "./goal-budget.js";
 import { agentFileView, ownedAgentFiles } from "./agent-files.js";
 import {
   cancelTeamRun,
@@ -746,7 +747,10 @@ function mergePriorityAndAutoCandidates(
 export async function createEmployeeTask(
   c: Context,
   input: unknown,
-  options?: { preferredEmployeeNames?: readonly string[] },
+  options?: {
+    preferredEmployeeNames?: readonly string[];
+    goalDispatch?: GoalDispatch;
+  },
 ): Promise<EmployeeTask> {
   requireAssistant(c);
   const body = parse(employeeTaskCreateSchema, input),
@@ -886,7 +890,12 @@ export async function createEmployeeTask(
         c.actor.id,
         allActive,
         body.goal,
-        { ensureReviewer: true },
+        {
+          ensureReviewer: true,
+          ensureWriter:
+            !!options?.goalDispatch &&
+            /文案|标题|撰写|写作|脚本|卖点/.test(body.goal),
+        },
       );
       recruitedEmployeeIds = provisioned.newlyCreatedRows.map((r) =>
         String(r.id),
@@ -932,7 +941,22 @@ export async function createEmployeeTask(
       version: row.version,
       profile: employeeProfileSchema.parse(row.profile),
     }));
+    const dispatch = options?.goalDispatch;
+    const allowance = dispatch
+      ? Math.min(
+          dispatch.allowance,
+          200,
+          Math.max(...snapshots.map((e) => e.profile.taskBudgetRmb || 8)),
+        )
+      : 0;
     const employeeContext: EmployeeTaskContext = {
+      ...(dispatch
+        ? {
+            goalId: dispatch.id,
+            goalBudgetRmb: allowance,
+            goalDeadline: dispatch.deadline,
+          }
+        : {}),
       origin: effectiveOrigin,
       employeeId: body.employeeId,
       employees: snapshots,
@@ -958,22 +982,35 @@ export async function createEmployeeTask(
         "协作任务还需要一位执行员工；也可直接向质检员交办独立审核任务",
         409,
       );
-    // Context is restricted to this employee's own previous deliveries; no main chat or other employees' private threads.
+    // Only carry the previous accepted round within this goal. Never carry private knowledge citations forward.
     const history =
-      effectiveOrigin === "direct" && body.employeeId
+      dispatch && dispatch.round > 1
         ? await rows(
             tx,
-            `SELECT r.input->>'goal' AS goal,r.summary FROM public.personal_assistant_employee_tasks t
+            `SELECT '上轮已验收进展，仅供参考' AS goal,r.summary
+        FROM public.personal_assistant_goal_rounds a JOIN public.personal_assistant_team_runs r ON r.id=a.run_id
+        WHERE a.user_id=$1::bigint AND a.goal_id=$2::uuid AND a.round_no=$3 AND r.status='DONE'
+        AND NOT EXISTS(SELECT 1 FROM public.personal_assistant_team_artifacts t,
+          LATERAL jsonb_array_elements(t.citations) AS source
+          WHERE t.run_id=r.id AND source->>'url' LIKE '/my-workspace?assistant=knowledge&%')`,
+            c.actor.id,
+            dispatch.id,
+            dispatch.round - 1,
+          )
+        : effectiveOrigin === "direct" && body.employeeId
+          ? await rows(
+              tx,
+              `SELECT r.input->>'goal' AS goal,r.summary FROM public.personal_assistant_employee_tasks t
       JOIN public.personal_assistant_team_runs r ON r.id=t.run_id WHERE t.user_id=$1::bigint AND t.employee_id=$2::uuid
       AND r.status='DONE' AND NOT EXISTS (
         SELECT 1 FROM public.personal_assistant_team_artifacts a,
           LATERAL jsonb_array_elements(a.citations) AS source
         WHERE a.run_id=r.id AND a.user_id=r.user_id AND source->>'url' LIKE '/my-workspace?assistant=knowledge&%'
       ) ORDER BY r.created_at DESC LIMIT 6`,
-            c.actor.id,
-            body.employeeId,
-          )
-        : [];
+              c.actor.id,
+              body.employeeId,
+            )
+          : [];
     const conversationContext = JSON.stringify(
       history.reverse().flatMap((row) => [
         { role: "user", text: String(row.goal).slice(0, 1200) },
@@ -1016,9 +1053,13 @@ export async function createEmployeeTask(
       body.employeeId || null,
       snapshots.map((e) => e.id),
       employeeContext.origin,
-      Math.max(...snapshots.map((e) => e.profile.priority)),
+      dispatch?.urgent
+        ? 9
+        : Math.max(...snapshots.map((e) => e.profile.priority)),
       employeeContext.maxModelCalls,
     );
+    if (dispatch)
+      await attachGoalRound(tx, c.actor.id, body.id, dispatch, allowance);
   });
   return readEmployeeTask(c, body.id);
 }
@@ -1069,6 +1110,7 @@ export async function supplementEmployeeTask(
       c.actor.id,
     );
     if (!run) fail("NOT_FOUND", "员工任务不存在", 404);
+    await assertGoalResumable(tx, c.actor.id, id, run.input.employeeContext?.goalId);
     const receipts = run.input.supplementReceipts || {};
     if (receipts[body.requestId] === receipt) return;
     if (employeeInputStatus(run).inputRequestId !== body.requestId)
@@ -1214,6 +1256,13 @@ export async function controlEmployeeTask(
     input,
   );
   await taskMetadata(c, id);
+  if (body.action === "resume") {
+    const task = await one(db,
+      "SELECT input#>>'{employeeContext,goalId}' AS goal_id FROM public.personal_assistant_team_runs WHERE id=$1::uuid AND user_id=$2::bigint",
+      id, c.actor.id,
+    );
+    await assertGoalResumable(db, c.actor.id, id, task?.goal_id);
+  }
   if (body.action === "stop") {
     await cancelTeamRun(c, id, "employee");
     return readEmployeeTask(c, id);
@@ -1263,6 +1312,7 @@ export async function continueEmployeeTask(
       c.actor.id,
     );
     if (!run) fail("NOT_FOUND", "员工任务不存在", 404);
+    await assertGoalResumable(tx, c.actor.id, id, run.input.employeeContext?.goalId);
     if (["QUEUED", "PLANNING", "RUNNING", "REVIEWING"].includes(run.status)) {
       if (run.paused) {
         await tx.$executeRawUnsafe(

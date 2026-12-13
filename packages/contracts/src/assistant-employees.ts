@@ -315,6 +315,9 @@ export const employeeTaskContinueSchema = z
 export const employeeTaskContextSchema = z
   .object({
     origin: z.enum(["direct", "dispatch"]),
+    goalId: z.string().uuid().optional(),
+    goalBudgetRmb: z.number().min(0.5).max(200).optional(),
+    goalDeadline: z.string().datetime().optional(),
     employeeId: z.string().uuid().optional(),
     employees: z
       .array(

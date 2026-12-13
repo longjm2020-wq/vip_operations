@@ -607,6 +607,17 @@ describe("AI model administration and real routing", () => {
       ).rejects.toMatchObject(errorCode("FORBIDDEN"));
     }
   });
+  it("工作台目标沿用 AI 员工的实际用量和路由，保留两个直达入口", async () => {
+    const rows = (await aiModelManagement(admin())).features.filter(
+      (feature) => feature.id === "assistant_employee",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      href: "/my-workspace?assistant=employees",
+      goalHref: "/my-workspace?assistant=goals",
+      boundary: expect.stringContaining("预留工作模型预算"),
+    });
+  });
   it("registers all actual capabilities, exposes safe API sources and distinguishes unknown from zero", async () => {
     const view = await aiModelManagement(admin());
     expect(view.features).toHaveLength(aiFeatures.length);

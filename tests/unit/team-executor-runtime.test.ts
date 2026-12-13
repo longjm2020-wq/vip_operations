@@ -91,6 +91,8 @@ import {
 } from "../../apps/api/src/modules/workspace/team-executor.js";
 import { saveKnowledge } from "../../apps/api/src/modules/workspace/assistant-knowledge.js";
 import { readTeamRun } from "../../apps/api/src/modules/workspace/assistant-team.js";
+import * as assistantTeam from "../../apps/api/src/modules/workspace/assistant-team.js";
+import { createGoal, listGoals, pollGoals } from "../../apps/api/src/modules/workspace/assistant-goals.js";
 import {
   listEmployeeTasks,
   supplementEmployeeTask,
@@ -156,6 +158,7 @@ beforeAll(async () => {
       "utf8",
     ),
   );
+  await f.db.exec(await readFile("packages/database/migrations/153_assistant_goals.sql", "utf8"));
 });
 afterAll(async () => {
   await f.db?.close();
@@ -305,6 +308,119 @@ async function configureAgentAiRuntime() {
   f.route.mockResolvedValue({ ...model, provider: "agentai" });
 }
 describe("production team adapter", () => {
+  it("工作台目标从派单到双员工并行、依赖汇总、独立质检及计量全程使用原任务", async () => {
+    const ctx = {
+      ...c,
+      actor: { ...c.actor, permissions: ["product.read", "product.update"] },
+    };
+    const ready = vi
+      .spyOn(assistantTeam, "teamServiceReady")
+      .mockResolvedValue(true);
+    const tick = () =>
+      pollGoals(
+        async (_, requestId) => ({ ...ctx, requestId }),
+        new AbortController().signal,
+      );
+    try {
+      await createGoal(ctx, {
+        id: randomUUID(),
+        goal: "请调研并为女装撰写商品文案，最后汇总",
+        mode: "once",
+        budget: 8,
+      });
+      await tick();
+    } finally {
+      ready.mockRestore();
+    }
+    const lease = randomUUID();
+    const run = await claimAssistantRun(lease);
+    expect(run).toBeTruthy();
+    const staff = run!.input.settings.members.filter((m: { role: string }) =>
+      ["researcher", "writer"].includes(m.role),
+    );
+    expect(staff.length).toBeGreaterThanOrEqual(2);
+    const plan = {
+      summary: "调研款式与撰写文案，验收完成后形成汇总",
+      steps: ["research", "write", "merge"].map((id, i) => ({
+        id,
+        title: "子任务" + i,
+        memberId: staff[i % 2].id,
+        instruction: "准备独立可核实的上新内容",
+        dependencies: i === 2 ? ["research", "write"] : [],
+        difficulty: "simple",
+        deliverable: "text",
+        acceptance: ["完整且可用"],
+      })),
+    };
+    let executing = 0,
+      peak = 0,
+      reviews = 0;
+    const completedBeforeStart: number[] = [];
+    let release!: () => void;
+    const pair = new Promise<void>((resolve) => { release = resolve; });
+    f.fetch.mockImplementation(async (_url, options) => {
+      const purpose =
+        JSON.parse(options.body).response_format?.json_schema?.name ??
+        "team_execute";
+      if (purpose === "team_execute") {
+        executing++;
+        peak = Math.max(peak, executing);
+        completedBeforeStart.push(reviews);
+        if (executing === 2) release();
+        await Promise.race([
+          pair,
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+        executing--;
+      }
+      if (purpose === "team_review") reviews++;
+      const data =
+        purpose === "team_plan"
+          ? plan
+          : purpose === "team_review"
+            ? { accepted: true, review: "逐项检查通过" }
+            : {
+                status: "completed",
+                content:
+                  "新品标题建议为春季通勤女装，重点突出日常穿搭方式，暂未提供款式面料与尺码信息，请在发布前核对。",
+              };
+      return Response.json({
+        ...(await response(data).json()),
+        id: randomUUID(),
+        usage: {
+          prompt_tokens: 40,
+          completion_tokens: 10,
+          total_tokens: 50,
+          cost_rmb: 0.02,
+        },
+      });
+    });
+    const done = await runTeamExecution(
+      ctx,
+      run!,
+      lease,
+      new AbortController().signal,
+    );
+    expect(done.status, JSON.stringify(done.state.steps)).toBe("DONE");
+    expect(peak).toBe(2);
+    expect(completedBeforeStart).toEqual([0, 0, 2]);
+    expect(reviews).toBe(3);
+    await tick();
+    expect((await listGoals(ctx))[0]).toMatchObject({
+      status: "DONE",
+      completed: 1,
+      history: [{ steps: 3, passed: 3, used: 0.14, held: 0, pending: 0 }],
+    });
+    await vi.waitFor(async () =>
+      expect(
+        (
+          await f.db!.query(
+            "SELECT * FROM ai_model_usage WHERE feature_id='assistant_employee'",
+          )
+        ).rows,
+      ).toHaveLength(7),
+    );
+  });
   it("accepts attachment-only replies once and resumes the original task with its budget and owner", async () => {
     const { run, lease } = await runRow();
     const signal = new AbortController().signal;

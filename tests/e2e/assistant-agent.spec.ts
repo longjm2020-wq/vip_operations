@@ -217,6 +217,146 @@ async function desktopScenario(page: Page, native = true, chatReady = true) {
   );
   return { state, requests };
 }
+test("目标工作台可创建周期目标、暂停恢复、查看成果并确认", async ({
+  page,
+}, testInfo) => {
+  const { state } = await desktopScenario(page);
+  state.engineReady = state.authorized = true;
+  const goals: import("../../packages/contracts/src/assistant-goals.js").AssistantGoal[] =
+    [];
+  const root = "**/api/v1/my-workspace/assistant/employees/";
+  await page.route(root + "goals**", async (route) => {
+    const req = route.request();
+    if (req.method() === "GET") return route.fulfill({ json: { data: goals } });
+    const body = req.postDataJSON();
+    if (!body.action) {
+      goals.push({
+        ...body,
+        version: 1,
+        status: "ACTIVE",
+        completed: 0,
+        nextDueAt: new Date().toISOString(),
+        note: "",
+        history: [],
+      });
+    } else {
+      expect(body.version).toBe(goals[0].version++);
+      goals[0].status = body.action === "pause" ? "PAUSED" : "ACTIVE";
+      if (body.action === "approve") {
+        goals[0].completed++;
+        goals[0].activeId = undefined;
+        goals[0].nextDueAt = new Date(Date.now() + 86400000).toISOString();
+      }
+    }
+    await route.fulfill({ json: { data: { id: goals[0].id } } });
+  });
+  await page.route(root + "tasks/" + jobId, async (route) => {
+    await route.fulfill({
+      json: {
+        data: {
+          id: jobId,
+          status: "DONE",
+          steps: [
+            {
+              id: "write",
+              title: "编写标题",
+              status: "DONE",
+              dependencies: [],
+              memberId: "writer",
+              review: "数量完整",
+            },
+          ],
+          members: [{ id: "writer", name: "文案专员" }],
+          artifacts: [
+            {
+              id: fileId,
+              title: "标题清单",
+              attempt: 1,
+              tags: [],
+              createdAt: new Date().toISOString(),
+              files: [],
+              citations: [],
+              status: "ACCEPTED",
+              kind: "text",
+              content: "测试成果",
+            },
+          ],
+        },
+      },
+    });
+  });
+  await page.goto("/my-workspace?assistant=goals");
+  const panel = page.getByRole("region", { name: "目标工作台" });
+  await expect(panel.getByLabel("总目标")).toBeVisible({ timeout: 20000 });
+  const nav = await page.locator(".workspace-stage-nav").boundingBox();
+  const update = await page
+    .getByRole("status", { name: "桌面端更新" })
+    .boundingBox();
+  if (nav && update)
+    expect(nav.x + nav.width).toBeLessThanOrEqual(update.x + 1);
+  await page.screenshot({
+    path: testInfo.outputPath("goals.png"),
+    animations: "disabled",
+  });
+  await panel.getByLabel("总目标").fill("每周生成 5 条上新标题");
+  await panel.getByLabel("执行方式").selectOption("weekly");
+  await panel.getByText("验收标准与更多设置").click();
+  await panel.getByLabel("每轮由我确认后再继续或完成").check();
+  await panel.getByRole("button", { name: "开始执行" }).click();
+  await expect(panel.getByText("我的目标")).toBeVisible();
+  expect(goals[0]).toMatchObject({
+    review: true,
+    rounds: 7,
+    budget: 8,
+    mode: "weekly",
+  });
+  await panel.getByRole("button", { name: "暂停", exact: true }).click();
+  await panel.getByRole("button", { name: "恢复", exact: true }).click();
+  await expect(
+    panel.getByRole("button", { name: "暂停", exact: true }),
+  ).toBeVisible();
+  Object.assign(goals[0], {
+    status: "REVIEW",
+    activeId: jobId,
+    history: [
+      {
+        id: jobId,
+        number: 1,
+        status: "DONE",
+        createdAt: new Date().toISOString(),
+        stage: "已通过",
+        used: 0.23,
+        allowance: 1.14,
+        steps: 1,
+        passed: 1,
+        pending: 0,
+        held: 0,
+      },
+    ],
+  });
+  await panel.getByRole("button", { name: "刷新目标" }).click();
+  await expect(panel.getByText("标题清单")).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("goal-detail.png"),
+    animations: "disabled",
+  });
+  await panel.getByRole("button", { name: "确认本轮交付" }).click();
+  await expect(panel.getByText("1 / 7 轮")).toBeVisible();
+  await page.getByRole("tab", { name: "对话", exact: true }).click();
+  await page.getByRole("tab", { name: "目标", exact: true }).click();
+  await expect(panel.getByText("我的目标")).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 840 });
+  await expect(page.getByRole("tab", {name:"目标",exact:true})).toBeInViewport();
+  await expect(panel.getByText("我的目标")).toBeVisible();
+  expect(
+    await panel.evaluate((e) => e.scrollWidth - e.clientWidth),
+  ).toBeLessThanOrEqual(2);
+  await page.screenshot({
+    path: testInfo.outputPath("goals-mobile.png"),
+    animations: "disabled",
+  });
+});
+
 test("工作模式简化入口保留独立任务草稿并支持暂停", async ({
   page,
 }, testInfo) => {

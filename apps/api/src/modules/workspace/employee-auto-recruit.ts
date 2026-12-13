@@ -411,7 +411,7 @@ export async function provisionMissingEmployeesForGoal(
   userId: string,
   existingActiveRows: Row[],
   goal: string,
-  options?: { ensureReviewer?: boolean },
+  options?: { ensureReviewer?: boolean; ensureWriter?: boolean },
 ): Promise<{
   allActiveRows: Row[];
   newlyCreatedRows: Row[];
@@ -492,6 +492,7 @@ export async function provisionMissingEmployeesForGoal(
   if (needsImageWorker) await ensureBaseKind("image");
   if (needsVideoWorker) await ensureBaseKind("video");
   if (needsResearchWorker) await ensureBaseKind("research");
+  if (options?.ensureWriter) await ensureBaseKind("writing");
 
   // 3. 若经过上述检测仍无任何非审核执行员工（如空白新账号下达任意常规文本任务），自动补齐 1 位文案师或通用执行岗位
   const hasAnyExecutor = dispatchable().some(

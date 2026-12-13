@@ -12,6 +12,40 @@ import {
 } from "../../api/src/modules/workspace/team-executor.js";
 import { claimAssistantRuns } from "../../api/src/modules/workspace/employee-runtime.js";
 import { runWithAiUser } from "../../api/src/ai-user-context.js";
+import { pollGoals } from "../../api/src/modules/workspace/assistant-goals.js";
+
+async function teamContext(
+  userId: string,
+  requestId: string,
+): Promise<Context> {
+  const user = await one(
+    db,
+    "SELECT id::text,username,display_name FROM public.users WHERE id=$1::bigint AND status='ACTIVE'",
+    userId,
+  );
+  if (!user) throw Error("任务账号不可用");
+  const roles = await rows(
+    db,
+    "SELECT r.code FROM public.roles r JOIN public.user_roles ur ON ur.role_id=r.id WHERE ur.user_id=$1::bigint",
+    user.id,
+  );
+  const perms = await rows(
+    db,
+    "SELECT DISTINCT p.code FROM public.permissions p WHERE EXISTS(SELECT 1 FROM public.user_roles ur JOIN public.role_permissions rp ON rp.role_id=ur.role_id WHERE ur.user_id=$1::bigint AND rp.permission_id=p.id) OR EXISTS(SELECT 1 FROM public.user_roles ur JOIN public.roles r ON r.id=ur.role_id WHERE ur.user_id=$1::bigint AND r.code='SUPER_ADMIN')",
+    user.id,
+  );
+  return {
+    actor: {
+      id: user.id,
+      username: user.username,
+      displayName: user.display_name,
+      permissions: perms.map((p) => p.code),
+      roleCodes: roles.map((r) => r.code),
+    },
+    requestId,
+    key: requestId,
+  };
+}
 
 async function sweepInterruptedTeamJobs() {
   await db.$executeRawUnsafe(
@@ -48,33 +82,7 @@ async function runAssistantTeamJob(run: Row, signal: AbortSignal) {
   }, 3000);
   try {
     combined.throwIfAborted();
-    const user = await one(
-      db,
-      "SELECT id::text,username,display_name FROM public.users WHERE id=$1::bigint AND status='ACTIVE'",
-      String(run.user_id),
-    );
-    if (!user) throw Error("任务账号不可用");
-    const roles = await rows(
-      db,
-      "SELECT r.code FROM public.roles r JOIN public.user_roles ur ON ur.role_id=r.id WHERE ur.user_id=$1::bigint",
-      user.id,
-    );
-    const perms = await rows(
-      db,
-      "SELECT DISTINCT p.code FROM public.permissions p WHERE EXISTS(SELECT 1 FROM public.user_roles ur JOIN public.role_permissions rp ON rp.role_id=ur.role_id WHERE ur.user_id=$1::bigint AND rp.permission_id=p.id) OR EXISTS(SELECT 1 FROM public.user_roles ur JOIN public.roles r ON r.id=ur.role_id WHERE ur.user_id=$1::bigint AND r.code='SUPER_ADMIN')",
-      user.id,
-    );
-    const c: Context = {
-      actor: {
-        id: user.id,
-        username: user.username,
-        displayName: user.display_name,
-        permissions: perms.map((p) => p.code),
-        roleCodes: roles.map((r) => r.code),
-      },
-      requestId: run.id,
-      key: run.id,
-    };
+    const c = await teamContext(String(run.user_id), run.id);
     await runWithAiUser(
       {
         userId: c.actor.id,
@@ -181,12 +189,24 @@ export function startAssistantTeamJobs() {
         filling = undefined;
       });
   };
+  let scheduling: Promise<void> | undefined;
+  const schedule = () => {
+    if (controller.signal.aborted || scheduling) return;
+    scheduling = pollGoals(teamContext, controller.signal)
+      .catch(() => console.warn("Assistant goal polling unavailable"))
+      .finally(() => {
+        scheduling = undefined;
+      });
+  };
+  const goalTimer = setInterval(schedule, 6000);
+  schedule();
   const timer = setInterval(tick, 3000);
   tick();
   return async () => {
     clearInterval(timer);
     controller.abort();
-    await filling;
+    clearInterval(goalTimer);
+    await Promise.all([filling, scheduling]);
     await Promise.allSettled(active);
   };
 }

@@ -59,7 +59,7 @@ UPDATE public.personal_assistant_team_runs SET status='PLANNING',stage='准备�
               WHERE busy.user_id=t.user_id AND e.id=ANY(busy.employee_ids)
                 AND running.status IN ('PLANNING','RUNNING','REVIEWING')) >= (e.profile->>'concurrency')::int
       )
-    ORDER BY t.priority DESC,r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED) RETURNING *`;
+    ORDER BY t.priority DESC,r.input#>>'{employeeContext,goalDeadline}' ASC NULLS LAST,r.created_at LIMIT 1 FOR UPDATE OF r SKIP LOCKED) RETURNING *`;
 
 export async function claimAssistantRuns(leases: readonly string[]) {
   if (!leases.length) return [];
