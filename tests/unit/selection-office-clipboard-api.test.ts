@@ -45,7 +45,7 @@ beforeAll(async () => {
     CREATE TABLE selection_field_registry(workspace_key text,field_key text,owner_id bigint,visibility text,revision int DEFAULT 1,updated_at timestamptz DEFAULT now(),definition jsonb);
     CREATE TABLE style_selections(id bigint PRIMARY KEY,images jsonb,label_images jsonb DEFAULT '[]',extra_fields jsonb DEFAULT '{}',created_by bigint DEFAULT 7);
   `);
-  fixture.bytes = await sharp({ create: { width: 300, height: 400, channels: 3, background: "#4361ee" } }).png().toBuffer();
+  fixture.bytes = await sharp({ create: { width: 600, height: 800, channels: 3, background: "#4361ee" } }).png().toBuffer();
 }, 30000);
 beforeEach(async () => {
   vi.stubEnv("APP_ORIGIN", "https://clipboard.example.test");
@@ -72,7 +72,7 @@ describe("image-only clipboard capabilities", () => {
     expect(JSON.stringify(stored)).not.toContain("test-session");
     const image = await readClipboardImage(token, "0", "read-test");
     expect((await sharp(image).metadata()).format).toBe("jpeg");
-    expect((await sharp(image).metadata()).height).toBe(240);
+    expect((await sharp(image).metadata()).height).toBe(480);
     expect(fixture.readImages).toHaveBeenCalledWith(expect.anything(), "/first", { maxBytes: 32 * 1024 * 1024, timeoutMs: 15000 });
     await expect(readClipboardImage(token, "1", "read-test")).rejects.toThrow();
     await expect(readClipboardImage("x".repeat(43), "0", "read-test")).rejects.toThrow();
@@ -105,8 +105,8 @@ describe("image-only clipboard capabilities", () => {
     fixture.readImages.mockImplementation(real.readSelectionImageBytes);
     const { token } = await mint();
     const jpeg = await readClipboardImage(token, "0", "large-original-test");
-    expect(jpeg.length).toBeLessThan(30_000);
-    expect((await sharp(jpeg).metadata()).height).toBe(240);
+    expect(jpeg.length).toBeLessThan(60_000);
+    expect((await sharp(jpeg).metadata()).height).toBe(480);
     await expect(real.readSelectionImageBytes(context(), source)).rejects.toMatchObject({ code: "SELECTION_IMAGE_TOO_LARGE" });
   });
 

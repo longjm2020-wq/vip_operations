@@ -1,6 +1,6 @@
 export type OfficeClipboardImage = { rowId: string; columnKey: string; imageId: string };
 export type OfficeClipboardCell = { text: string; image?: OfficeClipboardImage; imageLabel?: string };
-type ReadyImage = { url: string; width: number; height: number; jpeg?: Blob; png?: Blob };
+type ReadyImage = { url: string; width: number; height: number; naturalWidth?: number; naturalHeight?: number; jpeg?: Blob; png?: Blob };
 type ImageLink = { rowId: string; columnKey: string; url: string };
 export type OfficeClipboardPayload = { cells: OfficeClipboardCell[][]; text: string; html: string; images: ReadonlyMap<string, ReadyImage>; refreshAfter: number };
 const imageKey = (image: Pick<OfficeClipboardImage, "rowId" | "columnKey">) => `${image.rowId}::${image.columnKey}`;
@@ -60,7 +60,14 @@ async function prepareOfficeImages(
         const bitmap = await createImageBitmap(blob);
         try {
           const scale = Math.min(1, 110 / bitmap.width, 94 / bitmap.height);
-          const ready: ReadyImage = { url: url.href, width: Math.max(1, Math.round(bitmap.width * scale)), height: Math.max(1, Math.round(bitmap.height * scale)), jpeg: blob };
+          const ready: ReadyImage = {
+            url: url.href,
+            width: Math.max(1, Math.round(bitmap.width * scale)),
+            height: Math.max(1, Math.round(bitmap.height * scale)),
+            naturalWidth: bitmap.width,
+            naturalHeight: bitmap.height,
+            jpeg: blob,
+          };
           if (singleImage) {
             const canvas = document.createElement("canvas");
             canvas.width = bitmap.width; canvas.height = bitmap.height;

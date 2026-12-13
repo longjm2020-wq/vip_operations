@@ -13,7 +13,7 @@ import { readSelectionImageBytes } from "./title-ai-images.js";
 
 const lifetime = 15 * 60_000;
 // Public product originals can exceed the AI reader's 8 MB input budget.
-// Clipboard still returns only a 240px JPEG, with the same pixel/format checks.
+// Clipboard returns a 480px JPEG (2x resolution for crisp workbook exports), with the same pixel/format checks.
 const clipboardImageLimits = { maxBytes: 32 * 1024 * 1024, timeoutMs: 15000 };
 const itemSchema = z.object({
   rowId: id,
@@ -98,8 +98,8 @@ export async function readClipboardImage(token: string, index: string, requestId
     if (!bytes) fail("VALIDATION_ERROR", "图片无法读取，请先上传图片后重新复制", 400);
     try {
       return await sharp(bytes!, { limitInputPixels: 20_000_000, animated: false, failOn: "error" })
-        .rotate().resize({ width: 240, height: 240, fit: "inside", withoutEnlargement: true })
-        .flatten({ background: "#ffffff" }).jpeg({ quality: 85 }).toBuffer();
+        .rotate().resize({ width: 480, height: 480, fit: "inside", withoutEnlargement: true })
+        .flatten({ background: "#ffffff" }).jpeg({ quality: 88 }).toBuffer();
     } catch (error) {
       const tooLarge = /pixel limit/i.test(String(error));
       console.warn(JSON.stringify({ event: "selection-clipboard-image-failed", requestId, rowId: item!.rowId,
