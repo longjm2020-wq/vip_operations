@@ -263,7 +263,7 @@ export function isBrowserExtensionDetected(): boolean {
   return Boolean(document.documentElement?.dataset?.xutiExtensionVersion);
 }
 
-function requestExtensionBridge<T>(
+export function requestExtensionBridge<T>(
   action: string,
   payload?: unknown,
   timeout = DEFAULT_TIMEOUT,

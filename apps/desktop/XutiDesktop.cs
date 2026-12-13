@@ -27,14 +27,20 @@ static class Program {
         if (args.Length >= 4 && args[0] == "--apply-update") return DesktopUpdater.ApplyUpdateMain(args);
         if (args.Length == 1 && args[0] == "--self-test") return Native.SelfTest() + ShellPolicy.SelfTest() + LocalPythonRunner.SelfTest() + AssistantForm.ConnectionSelfTest();
         if (args.Length == 1 && args[0] == "--runtime-check") return DesktopShell.CheckRuntime();
+        if (args.Length == 1 && args[0]=="--self-test-independent-browser")return IndependentBrowser.TestWebView();
         if (args.Length == 2 && args[0] == "--ui-preview") { Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); return AssistantForm.Preview(args[1]); }
+        if(!IsolatedWindows.Configure(args))return 1;
         string updatedFromDir = null, updatedVersion = null;
         if (args.Length >= 3 && args[0] == "--updated-from") { updatedFromDir = args[1]; updatedVersion = args[2]; }
         bool first;
         using (var mutex = new System.Threading.Mutex(true, "Local\\XutiDesktopAssistant", out first)) {
             if (!first) { MessageBox.Show("小序已经运行，请切换至已打开的窗口。"); return 1; }
             Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new DesktopShell(updatedFromDir, updatedVersion));
+            using(var pulse=new System.Windows.Forms.Timer{Interval=500}) {
+                pulse.Tick+=(s,e)=>{ if(!IsolatedWindows.Alive)Application.Exit(); };
+                if(IsolatedWindows.Child)pulse.Start();
+                Application.Run(new DesktopShell(updatedFromDir, updatedVersion));
+            }
         }
         return 0;
     }
@@ -120,7 +126,7 @@ sealed class AssistantForm : Form {
     const string Base = Origin + "/api/v1/my-workspace/assistant/desktop/client/";
     readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 4000000 };
     readonly HttpClient http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false }) { Timeout = TimeSpan.FromSeconds(110) };
-    readonly string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "XutiDesktopAssistant");
+    readonly string folder = IsolatedWindows.DirectoryPath;
     readonly TextBox code = new TextBox { Width = 300, MaxLength = 32 };
     readonly Label connection = new Label { AutoSize = true, MaximumSize = new Size(580, 0) };
     readonly Label status = new Label { AutoSize = true, MaximumSize = new Size(580, 0), Text = "连接后等待网站发送任务。" };
@@ -156,6 +162,7 @@ sealed class AssistantForm : Form {
     bool changingAuthorization;
     long permissionEpoch;
     public event Action Changed;
+    public event Action IndependentStop;
     public event Action SetupRequested;
     public event Action WorkspaceRequested;
     public bool Connected { get { return token.Length > 0; } }
@@ -292,7 +299,7 @@ sealed class AssistantForm : Form {
     void StartProtection() {
         if(closing || EngineReady) return;
         try {
-            stopKey=new Native.StopKey(()=>{LocalPause();BeginInvoke(new Action(async()=>await StopTask()));});
+            stopKey=new Native.StopKey(()=>{if(IndependentStop!=null)IndependentStop();LocalPause();BeginInvoke(new Action(async()=>await StopTask()));});
             inputHook=new Native.Hook(ManualInput);
             EngineError="";
             stop.Text="停止 ("+StopShortcut+")";
@@ -316,7 +323,7 @@ sealed class AssistantForm : Form {
         if (!Regex.IsMatch(value ?? "", "^[a-f0-9]{32}$")) throw new Exception("配对码格式不正确，请重新生成。");
         pairing = true;
         try {
-            var data = await Request("pair", new { code = value, name = Environment.MachineName }, false);
+            var data = await Request("pair", new { code = value, name = IsolatedWindows.DeviceName }, false);
             string nextToken = S(data,"token"), nextId = S(data,"deviceId"), nextOwner = S(data,"owner");
             Guid parsed;
             if (!Regex.IsMatch(nextToken,"^[a-f0-9]{64}$") || !Guid.TryParse(nextId,out parsed)) throw new Exception("连接返回无效。");
@@ -328,6 +335,7 @@ sealed class AssistantForm : Form {
     public async Task Disconnect() {
         ForgetWindow();
         bool hadGrant=authorizationId.Length>0;
+        if(IndependentStop!=null)IndependentStop();
         LocalPause(); permissionEpoch++; authorizationId="";
         try {
             if(hadGrant && token.Length>0) await Request("authorization",new {enabled=false});
@@ -377,6 +385,7 @@ sealed class AssistantForm : Form {
         SaveProtected("connection.bin",json.Serialize(new { token, owner, deviceId, origin=Origin, authorizationId }));
     }
     void ClearExpiredConnection() {
+        if(IndependentStop!=null)IndependentStop();
         ForgetWindow();
         LocalPause(); permissionEpoch++;
         token=""; owner=""; deviceId=""; authorizationId=""; activeAuthorizationId="";
@@ -390,6 +399,7 @@ sealed class AssistantForm : Form {
         if(authorizationId==remoteGrant) return true;
         changingAuthorization=true;
         try {
+            if(IndependentStop!=null)IndependentStop();
             ForgetWindow();LocalPause(); authorizationId=""; SaveConnection(); ShowConnection();
             // Keep an old revoke serialized with consent so it cannot clear a new grant.
             // A server grant alone never elevates this local Windows user.
@@ -431,6 +441,7 @@ sealed class AssistantForm : Form {
             if(token!=connectionToken || !Connected || closing) return;
             ForgetWindow();permissionEpoch++; LocalPause();
             if (!enable) {
+                if(IndependentStop!=null)IndependentStop();
                 authorizationId="";
                 // Always revoke remotely even if the local encrypted file cannot be written.
                 Exception storageFailure=null;
@@ -893,7 +904,7 @@ sealed class AssistantForm : Form {
         if(BrowserOnly)Native.LocalBrowser(selected).ValidateLocalPage();
     }
     void CheckTaskActive(string id,long version) {
-        if (!armed || id != approvedId || id != taskId || version != epoch || closing) throw new Exception("操作已暂停");
+        if (!IsolatedWindows.Alive || !armed || id != approvedId || id != taskId || version != epoch || closing) throw new Exception("操作已暂停");
         if(activeAuthorizationId.Length>0 && activeAuthorizationId!=authorizationId) throw new Exception("跨窗口授权已撤销");
     }
     async void RunStep(string id, long version) {

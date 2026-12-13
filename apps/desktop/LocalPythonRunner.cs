@@ -30,7 +30,7 @@ static class LocalPythonRunner {
         get {
             return Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "XutiDesktopAssistant",
+                IsolatedWindows.PathName,
                 "runtime"
             );
         }

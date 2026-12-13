@@ -4,6 +4,11 @@ import { createHash } from "node:crypto";
 export const root = path.resolve(import.meta.dirname, "..");
 export const sourceFiles = [
   "apps/desktop/XutiDesktop.cs",
+  "apps/desktop/IndependentBrowser.cs",
+  "apps/desktop/IsolatedWindows.cs",
+  "apps/browser-extension/background-page.js",
+  "apps/desktop/启动子会话接单.cmd",
+  "apps/desktop/启动虚拟机接单.cmd",
   "apps/desktop/DesktopExplorer.cs",
   "apps/desktop/ExplorerCopy.cs",
   "apps/desktop/FolderCreation.cs",

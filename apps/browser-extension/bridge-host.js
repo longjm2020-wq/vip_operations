@@ -50,6 +50,17 @@
     ) {
       return;
     }
+    if (payload.action === "workspace.open") {
+      let site;
+      try { site = new URL(payload.payload.url); } catch { return; }
+      if (site.protocol !== "https:" || site.username || site.password ||
+          !window.confirm("允许小序为本次任务在后台打开 " + site.origin +
+            "？将使用此浏览器的登录状态，并将网页文字和控件摘要发给工作台模型。可切换到该标签接手。")) {
+        window.postMessage({ channel: CHANNEL, direction: "ext-to-page", id: payload.id,
+          ok: false, error: "未授权本次后台浏览" }, location.origin);
+        return;
+      }
+    }
     ext.runtime
       .sendMessage({
         source: "xuti-host",

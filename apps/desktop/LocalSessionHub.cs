@@ -155,7 +155,7 @@ sealed class LocalPlatformWindow : Form {
         env = environment;
         downloadDir = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "XutiDesktopAssistant",
+            IsolatedWindows.PathName,
             "local-sync-downloads",
             platformName);
 
@@ -425,7 +425,7 @@ sealed class LocalSessionHub : IDisposable {
         isExiting = getExiting;
         stateFilePath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "XutiDesktopAssistant",
+            IsolatedWindows.PathName,
             "local-sessions.json");
 
         LoadState();

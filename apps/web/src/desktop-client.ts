@@ -36,6 +36,7 @@ declare global {
       embeddedBrowser?: true;
       nativeUpdates?: true;
       smoothUpdates?: true;
+      independentWork?: true;
       localSessionHub?: true;
       localMediaIndex?: true;
       localFolderPicker?: true;
@@ -485,7 +486,7 @@ export function desktopClientRequest(
   );
 }
 
-function requestDesktopBridge<T>(
+export function requestDesktopBridge<T>(
   bridge: WebViewBridge,
   request: Record<string, unknown>,
   options: {

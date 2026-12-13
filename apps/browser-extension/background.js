@@ -5,6 +5,7 @@ const CAPABILITIES = [
   "embed-frame",
   "frame-sync",
   "dom-automation-v1",
+  "background-tab-v1",
   "competitor-collector-v1",
 ];
 const SESSION_RULE_ID = 10001;
@@ -272,6 +273,12 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const manifest = ext.runtime.getManifest();
 
   (async () => {
+    if (message.action?.startsWith("workspace.")) {
+      if (senderOrigin !== "https://vip-web-production.up.railway.app" || !sender.documentId ||
+          (message.action !== "workspace.stop" && new URL(sender.url).pathname !== "/my-workspace"))
+        throw new Error("后台标签仅允许正式工作台调用");
+      return dedicatedTab(sender, message.action.slice(10), message.payload);
+    }
     switch (message.action) {
       case "ping": {
         hostTabs.add(tabId);
@@ -464,3 +471,74 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   return true;
 });
+
+// Session metadata survives MV3 worker suspension. Never adopt an existing tab.
+const activeRuns = new Set();
+const stoppedRuns = new Set();
+const runKey = (id) => "xuti-run:" + id;
+const lookup = async (id) => (await ext.storage.session.get(runKey(id)))[runKey(id)];
+const forget = (id) => ext.storage.session.remove(runKey(id));
+async function abandonTab(tabId, includeOwner) {
+  for (const [key, item] of Object.entries(await ext.storage.session.get(null))) {
+    if (key.startsWith("xuti-run:") && (item.tab === tabId || (includeOwner && item.owner === tabId)))
+      await ext.storage.session.remove(key);
+  }
+}
+ext.tabs.onActivated?.addListener(({tabId}) => { void abandonTab(tabId, false); });
+ext.tabs.onRemoved.addListener(tabId => { void abandonTab(tabId, true); });
+
+async function dedicatedTab(sender, op, request) {
+  const id = request?.run;
+  if (!UUID_RE.test(id || "") || (activeRuns.has(id) && !["stop","takeover"].includes(op))) throw new Error("后台请求无效或正在执行");
+  const interrupt = op === "stop" || op === "takeover";
+  if (interrupt && activeRuns.has(id)) stoppedRuns.add(id);
+  if (!interrupt) activeRuns.add(id);
+  try {
+    const run = await lookup(id);
+    if (op === "open") {
+      const url = new URL(request.url);
+      if (run || url.protocol !== "https:" || url.port || url.username || url.password ||
+          url.origin === sender.origin || url.href.length > 2048)
+        throw new Error("仅允许打开外部 HTTPS 网站");
+      const { id: tab } = await ext.tabs.create({ url: url.href, active: false, windowId: sender.tab.windowId });
+      if (stoppedRuns.has(id)) throw new Error("后台操作已停止");
+      await ext.storage.session.set({ [runKey(id)]: { owner: sender.tab.id, document: sender.documentId,
+        tab, origin: url.origin, expires: Date.now() + 600000 } });
+      return { ok: true };
+    }
+    if (!run || run.owner !== sender.tab.id || run.document !== sender.documentId)
+      throw new Error("后台标签已接手、关闭或工作台已更换");
+    if (op === "stop" || op === "takeover") {
+      await forget(id);
+      if (op === "takeover") await ext.tabs.update(run.tab, { active: true });
+      return { ok: true };
+    }
+    const tab = await ext.tabs.get(run.tab);
+    if (tab.active || run.expires < Date.now()) {
+      await forget(id);
+      throw new Error("标签已接手或超时");
+    }
+    if (tab.status !== "complete") {
+      if (op === "inspect") return { ok: false, loading: true };
+      throw new Error("页面已跳转，请核对");
+    }
+    if (new URL(tab.url).origin !== run.origin || !["act","inspect"].includes(op))
+      throw new Error("网页来源已改变，请接手");
+    if (!await lookup(id)) throw new Error("页面已接手");
+    if (op === "act") {
+      if (!run.revision || run.revision !== request.revision) throw new Error("页面观察已失效");
+      await ext.storage.session.set({ [runKey(id)]: { ...run, revision: null } });
+    }
+    if (stoppedRuns.has(id) || !await lookup(id)) throw new Error("后台操作已停止");
+    const result = await ext.tabs.sendMessage(run.tab, { type: "xuti-dedicated-page",
+      packet: { op, requireHidden: true, origin: run.origin, revision: request.revision, action: request.action } }, { frameId: 0 });
+    if (op === "inspect" && result?.ok && result.revision && await lookup(id))
+      await ext.storage.session.set({ [runKey(id)]: { ...run, revision: result.revision } });
+    return result;
+  } finally {
+    if (!interrupt) {
+      if (stoppedRuns.delete(id)) await forget(id);
+      activeRuns.delete(id);
+    }
+  }
+}

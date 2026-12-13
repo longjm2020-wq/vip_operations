@@ -22,7 +22,7 @@ export type EmbeddedBrowserTaskIntent = {
   instruction: string;
 };
 
-type EmbeddedStepDecision =
+export type EmbeddedStepDecision =
   | { kind: "click"; selector: string; reason: string }
   | {
       kind: "type";
@@ -36,7 +36,7 @@ type EmbeddedStepDecision =
   | { kind: "needs_user"; reason: string }
   | { kind: "done"; summary: string };
 
-const KNOWN_SITE_PREFIXES: Array<[RegExp, { url: string; title: string }]> = [
+export const KNOWN_SITE_PREFIXES: Array<[RegExp, { url: string; title: string }]> = [
   [/^(?:腾讯网|腾讯|qq\.com|www\.qq\.com)/i, { url: "https://www.qq.com/", title: "腾讯网" }],
   [/^(?:百度|baidu\.com|www\.baidu\.com)/i, { url: "https://www.baidu.com/", title: "百度" }],
   [/^(?:必应|bing\.com|www\.bing\.com)/i, { url: "https://www.bing.com/", title: "必应" }],

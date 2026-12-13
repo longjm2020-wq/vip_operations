@@ -16,6 +16,7 @@ const REQUIRED_FILES = [
   "rules.json",
   "background.js",
   "bridge-host.js",
+  "background-page.js",
   "bridge-frame.js",
   "popup.html",
   "popup.js",

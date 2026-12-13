@@ -54,7 +54,7 @@
   <body>
     <main>
       <h1>XUTI 小序浏览器助手 隐私政策</h1>
-      <div class="meta">生效日期 / Effective Date: 2026-12-04 · 适用版本 / Extension: XUTI 小序浏览器助手</div>
+      <div class="meta">生效日期 / Effective Date: 2026-12-13 · 适用版本 / Extension: XUTI 小序浏览器助手</div>
 
       <h2>1. 适用范围与核心原则</h2>
       <p>
@@ -63,16 +63,17 @@
 
       <h2>2. 我们如何处理数据</h2>
       <ul>
-        <li><strong>不收集个人隐私数据</strong>：本扩展不收集、不读取、不存储，也不向任何外部服务器上传或出售用户的浏览历史、搜索记录、表单密码、登录凭据或 Cookie。</li>
+        <li><strong>授权范围</strong>。从正式工作台批准后台浏览后，扩展新建一个非活动的 HTTPS 标签，使用当前浏览器的登录状态。切换到该标签、点击停止或接手可结束后续操作。</li>
         <li><strong>仅在工作台标签页内局部生效</strong>：本扩展使用 <code>declarativeNetRequest</code> 仅针对已授权的 XUTI 工作台所在标签页内的内嵌子框架调整响应头，不会修改您日常访问的其他网站页面或网络请求。</li>
-        <li><strong>本地通信链路</strong>：网址、页面标题与用户主动触发的页面元素交互均仅在您当前浏览器的受管标签页之间通过浏览器内部消息传递，不经由第三方中转服务器。</li>
-        <li><strong>本地偏好存储</strong>：功能开关状态仅保存在浏览器本地存储中，您随时可以在工作台「助理设置 → 对话设置」关闭或直接卸载本扩展。</li>
+        <li><strong>模型处理</strong>。后台任务的指令、页面标题、网址路径、部分页面正文、控件摘要和步骤记录会通过工作台发给配置的 AI 服务。正文和路径可能含有个人或商业信息，请核对后再授权。该功能不提取 Cookie 和密码字段值。</li>
+        <li><strong>任务记录</strong>。扩展在浏览器会话内暂存任务编号、两个标签及文档的标识、网站来源、有效期和页面版本。授权最多 10 分钟，停止后清除相应记录。您可以在浏览器中停用或移除扩展。</li>
       </ul>
 
       <h2>3. 权限使用说明</h2>
       <ul>
         <li><code>declarativeNetRequest</code>：在工作台右栏内嵌外部网页时，仅针对活跃的 XUTI 工作台标签页移除子框架响应头限制。</li>
-        <li><code>host_permissions</code>（<code>http://*/*</code>、<code>https://*/*</code>）：仅在工作台右栏主动打开的内嵌子框架（<code>window.name</code> 以 <code>xuti-embed-tab:</code> 标识）中同步地址与标题、响应用户发起的本地 DOM 自动化操作，以及按用户请求截取当前工作台可见区域。</li>
+        <li><code>host_permissions</code>（HTTP 与 HTTPS）用于工作台内嵌页面同步、按需捕获工作台可见区域及用户批准的新建 HTTPS 标签内的页面读取和交互。</li>
+        <li><code>storage</code> 用于在扩展后台进程休眠后识别本次任务。临时记录保存在 <code>storage.session</code> 中。</li>
       </ul>
 
       <hr />
@@ -84,14 +85,15 @@
       </p>
       <h2>2. Data Collection &amp; Handling</h2>
       <ul>
-        <li><strong>No Personal Data Collection</strong>: This extension does not collect, store, transmit, or sell user browsing history, passwords, form credentials, cookies, or personally identifiable information to any third party.</li>
+        <li>With your approval, the extension opens a new inactive HTTPS tab using the current browser session. Select that tab or use Stop or Take over to end further actions.</li>
         <li><strong>Workspace-Scoped Execution</strong>: Header modifications via <code>declarativeNetRequest</code> apply solely to sub-frames initiated within active XUTI workspace tabs and never affect unrelated tabs or general browsing.</li>
-        <li><strong>On-Device Messaging</strong>: Frame state updates (URL/title) and user-triggered automation commands are exchanged strictly within the local browser context.</li>
+        <li>The workspace sends your instruction, page title, URL path, selected page text, control descriptions and step history to the configured AI service. Content may include personal or business information. Review the site before approving access. This feature does not extract cookies or password field values.</li>
       </ul>
       <h2>3. Permission Justifications</h2>
       <ul>
         <li><strong>declarativeNetRequest</strong>: Removes framing restriction headers only for sub-frames hosted inside active XUTI workspace tabs.</li>
-        <li><strong>Host Permissions (<code>http://*/*</code>, <code>https://*/*</code>)</strong>: Synchronizes navigation state, executes user-initiated DOM actions exclusively within managed frames marked with <code>xuti-embed-tab:</code>, and captures the visible workspace viewport on user request.</li>
+        <li>HTTP and HTTPS host permissions enable managed frame interactions, user-requested workspace captures and approved background tasks in new HTTPS tabs.</li>
+        <li>The storage permission keeps task, document and tab IDs, site origin, page revision and expiry in <code>storage.session</code> during worker suspension. Access lasts up to ten minutes. Stopping clears the task entry. You can disable or uninstall the extension at any time.</li>
       </ul>
     </main>
   </body>

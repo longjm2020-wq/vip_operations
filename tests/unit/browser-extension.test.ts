@@ -190,13 +190,18 @@ describe("browser extension protocol and package", () => {
       await fs.readFile(path.join(extDir, "manifest.json"), "utf8"),
     );
     expect(manifest.manifest_version).toBe(3);
-    expect(manifest.permissions).toEqual(["declarativeNetRequest"]);
+    expect(manifest.permissions).toEqual(["declarativeNetRequest", "storage"]);
     expect(manifest.permissions).not.toContain("scripting");
-    expect(manifest.permissions).not.toContain("storage");
-    expect(manifest.content_scripts).toHaveLength(2);
-    expect(manifest.content_scripts[0].js).toContain("bridge-host.js");
-    expect(manifest.content_scripts[1].js).toContain("bridge-frame.js");
-    expect(manifest.content_scripts[1].all_frames).toBe(true);
+    expect(manifest.content_scripts).toHaveLength(3);
+    expect(manifest.content_scripts[0]).toMatchObject({
+      js: ["background-page.js"], matches: ["https://*/*"], all_frames: false,
+    });
+    expect(manifest.content_scripts[1].js).toContain("bridge-host.js");
+    expect(manifest.content_scripts[2].js).toContain("bridge-frame.js");
+    expect(manifest.content_scripts[2].all_frames).toBe(true);
+    const worker = await fs.readFile(path.join(extDir, "background.js"), "utf8");
+    expect(worker).toContain("ext.storage.session");
+    expect(worker).not.toMatch(/storage\.(?:sync|local)\b/);
 
     const rules = JSON.parse(
       await fs.readFile(path.join(extDir, "rules.json"), "utf8"),
@@ -248,6 +253,7 @@ describe("browser extension protocol and package", () => {
     const archive = await JSZip.loadAsync(zipBytes);
     expect(archive.file("manifest.json")).toBeTruthy();
     expect(archive.file("background.js")).toBeTruthy();
+    expect(archive.file("background-page.js")).toBeTruthy();
     expect(archive.file("bridge-host.js")).toBeTruthy();
     expect(archive.file("bridge-frame.js")).toBeTruthy();
     expect(archive.file("rules.json")).toBeTruthy();

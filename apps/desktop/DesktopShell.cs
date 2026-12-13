@@ -44,6 +44,11 @@ static partial class ShellPolicy {
         var d=AssistantForm.D(parser.DeserializeObject(raw));
         string channel=AssistantForm.S(d,"channel"), action=AssistantForm.S(d,"action");
         bool localSession=action.StartsWith("local-session-",StringComparison.Ordinal)||action=="local-jst-export"||action=="local-compass-download";
+        if(channel=="xuti-desktop" && action.StartsWith("workspace-",StringComparison.Ordinal)){
+            if(raw.Length>8192 || new Uri(source).AbsolutePath!="/my-workspace" ||
+                new Uri(current).AbsolutePath!="/my-workspace")throw new InvalidOperationException("请从我的工作台使用独立任务。");
+            IndependentBrowser.Validate(d,action);return d;
+        }
         if(action!="local-jst-export" && raw.Length>4096) throw new Exception("不支持的客户端请求");
         bool localMedia=new[]{"media-index-open","media-index-page","media-index-preview","media-index-file","media-index-excerpt"}.Contains(action);
         bool embedded=new[]{"embedded-browser-sync","embedded-browser-navigate","embedded-browser-hide"}.Contains(action);
@@ -158,6 +163,8 @@ static partial class ShellPolicy {
             SplashOverlay.SelfTest();
             DesktopUpdater.SelfTest();
             LocalSessionHub.SelfTest();
+            IndependentBrowser.SelfTest();
+            FileInventory.SelfTest();
             Console.WriteLine("Desktop origin, navigation, bridge and release validation: passed");return 0;
         } catch(Exception e){Console.WriteLine(e.Message);return 1;}
     }
@@ -599,7 +606,7 @@ sealed class DesktopShell : Form {
     readonly CancellationTokenSource releaseLifetime=new CancellationTokenSource();
     readonly HttpClient releaseClient=DesktopRelease.CreateClient();
     readonly HttpClient updateDownloadClient=DesktopUpdater.CreateDownloadClient();
-    readonly string reminderPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XutiDesktopAssistant","release-reminder.txt");
+    readonly string reminderPath=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),IsolatedWindows.PathName,"release-reminder.txt");
     readonly string updatedNoticeVersion;
     ReleasePackage availablePackage;
     StagedUpdate stagedUpdate;
@@ -642,7 +649,8 @@ sealed class DesktopShell : Form {
 
     public DesktopShell() : this(null, null) {}
     public DesktopShell(string updatedFromDir, string updatedVersion) {
-        Text="XUTI DESKTOP";Width=1340;Height=900;MinimumSize=new Size(980,650);
+        assistant.IndependentStop+=StopIndependent;
+        Text=(IsolatedWindows.Child||IsolatedWindows.Guest)?IsolatedWindows.DeviceName:"XUTI DESKTOP";Width=1340;Height=900;MinimumSize=new Size(980,650);
         StartPosition=FormStartPosition.CenterScreen;Font=new Font("Microsoft YaHei UI",10);
         AutoScaleMode=AutoScaleMode.Dpi;
         updatedNoticeVersion=updatedVersion;
@@ -712,7 +720,7 @@ sealed class DesktopShell : Form {
             }
             exiting=true;BeginInvoke(new Action(Close));
         };
-        FormClosed+=(s,e)=>{foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
+        FormClosed+=(s,e)=>{StopIndependent();if(tools!=null)tools.Dispose();if(independent!=null)independent.Dispose();foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
         ShellStyle.Apply(this,false);
         BackColor=Color.FromArgb(4,8,20);
         workPanel.BackColor=Color.FromArgb(4,8,20);
@@ -730,6 +738,7 @@ sealed class DesktopShell : Form {
         base.Dispose(disposing);
     }
     async Task CheckForReleaseAsync(bool manual) {
+        if(IsolatedWindows.Child||IsolatedWindows.Guest)return;
         if(checkingRelease || closePending || releaseDisposed)return;
         checkingRelease=true;
         if(manual) titleBar.SetUpdateChecking(true);
@@ -954,10 +963,25 @@ sealed class DesktopShell : Form {
         localSessions.ApplyTheme(dark);
         foreach(var b in browsers)b.Theme(dark);
     }
+    WorkspaceTools tools;
+    IndependentBrowser independent;
+    bool CanWork(){return !exiting && assistant.EngineReady && assistant.Authorized && IsolatedWindows.Alive;}
+    void StopIndependent(){
+        if(independent!=null&&!independent.IsDisposed)independent.Stop(false);
+        if(tools!=null&&!tools.IsDisposed)tools.StopJob();
+    }
+    void WorkPanel(string mode){
+        if(tools==null||tools.IsDisposed)tools=new WorkspaceTools(CanWork,()=>{
+            if(independent==null||independent.IsDisposed)throw new InvalidOperationException("请从工作台先发送后台浏览指令。");
+            independent.Show();independent.WindowState=FormWindowState.Normal;independent.Activate();
+        });
+        tools.Hint(mode);tools.Show();tools.Activate();
+    }
     void ShowTasks(){embeddedBrowser.HidePanel();taskPanel.Visible=true;workPanel.Visible=false;}
     Action Shortcut(Keys keyData) {
         if(keyData==(Keys.Control|Keys.D1))return ()=>ShowWorkspace(null);
         if(keyData==(Keys.Control|Keys.D2))return ShowLocalBrowser;
+        if(keyData==(Keys.Control|Keys.D4))return ()=>WorkPanel("panel");
         if(keyData==(Keys.Control|Keys.D3))return ShowTasks;
         if(keyData==(Keys.Control|Keys.Shift|Keys.L))return ()=>{var ignored=RequestSetup();};
         if(keyData==Keys.F1)return ()=>ShowWorkspace("/help?chapter=39-assistant-desktop.md");
@@ -1020,7 +1044,7 @@ sealed class DesktopShell : Form {
     }
     async Task<CoreWebView2Environment> EnsureLocalEnvironmentAsync() {
         if(localBrowserEnvironment==null) {
-            string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XutiDesktopAssistant","LocalBrowserProfile");
+            string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),IsolatedWindows.PathName,"LocalBrowserProfile");
             localBrowserEnvironment=CoreWebView2Environment.CreateAsync(null,profile);
         }
         try { return await localBrowserEnvironment; }
@@ -1046,7 +1070,7 @@ sealed class DesktopShell : Form {
         if(initializing||ready)return;initializing=true;splash.ShowLoading(!String.IsNullOrEmpty(updatedNoticeVersion)?"已平滑升级至 v"+updatedNoticeVersion+"…":"正在初始化桌面引擎…",18f,false);
         try {
             // Dedicated local browser profile. Never read or copy an existing browser's cookies.
-            string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"XutiDesktopAssistant","WebProfile");
+            string profile=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),IsolatedWindows.PathName,"WebProfile");
             environment=await CoreWebView2Environment.CreateAsync(null,profile);
             splash.UpdateStage("正在准备网页运行环境…",46f);
             await workspace.EnsureCoreWebView2Async(environment);
@@ -1056,6 +1080,7 @@ sealed class DesktopShell : Form {
             core.Settings.IsGeneralAutofillEnabled=false;
             core.NavigationStarting+=(s,e)=>{
                 navigation++;
+                StopIndependent();
                 ClearLocalMedia();
                 embeddedBrowser.HidePanel();
                 competitorRunId=null;
@@ -1082,7 +1107,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,smoothUpdates:true,localSessionHub:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,localSessionHub:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -1102,6 +1127,19 @@ sealed class DesktopShell : Form {
         try {
             var data=ShellPolicy.Message(e.Source,workspace.CoreWebView2.Source,e.WebMessageAsJson);
             string action=AssistantForm.S(data,"action");id=AssistantForm.S(data,"id");
+            if(action.StartsWith("workspace-",StringComparison.Ordinal)){
+                object result;
+                if(action=="workspace-tools"){
+                    WorkPanel(AssistantForm.S(data,"tool"));result=new {ok=true};
+                } else {
+                    if(independent==null||independent.IsDisposed){
+                        if(action!="workspace-open")throw new InvalidOperationException("后台页已关闭。");
+                        independent=new IndependentBrowser(CanWork);
+                    }
+                    result=await independent.Execute(this,action,data);
+                }
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=result});return;
+            }
             if(action=="theme"){ApplyTheme(AssistantForm.S(data,"value")=="dark");return;}
             if(action.StartsWith("media-index-",StringComparison.Ordinal)) {
                 var mediaResult=await HandleLocalMedia(action,data);

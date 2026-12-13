@@ -23,18 +23,20 @@
 - **分类（Category）**：`Productivity`（生产力工具 / 办公效率）
 
 ### 2. 单一用途说明（Single Purpose Description，Chrome 必填）
-- 中文：`仅用于在 XUTI 经营管理工作台右栏中提供安全可控的多标签内嵌网页浏览，以及经用户授权发起的本地页面自动化辅助操作。`
-- 英文：`Exclusively provides multi-tab embedded web browsing inside the XUTI workspace side panel and user-initiated local page automation within those managed frames.`
+- 中文版可说明工作台支持内嵌浏览和授权后在新建的 HTTPS 后台标签执行 AI 辅助任务。
+- 英文版可使用 `XUTI supports embedded browsing and user-approved AI assistance in dedicated background HTTPS tabs.`
 
 ### 3. 逐项权限说明（Permission Justifications，直接粘贴）
 - **`declarativeNetRequest`**
   `Used exclusively to strip X-Frame-Options and frame-ancestors CSP response headers for sub_frame requests initiated from active XUTI workspace tabs so users can browse authorized business sites inside the workspace side panel.`
 - **`host_permissions` (`http://*/*`, `https://*/*`)**
-  `Broad host permissions allow the declarative embedded frame script (bridge-frame.js) to synchronize navigation state and perform user-initiated DOM actions across arbitrary HTTP/HTTPS sites that the user chooses to open inside the workspace, as well as capture the visible workspace viewport on user request. The script exits immediately unless window !== window.top and window.name starts with "xuti-embed-tab:".`
+  `Host access supports the embedded frame, user-requested workspace captures and page observations and actions in a newly created HTTPS tab after approval for that site.`
+- **`storage`**
+  `Session storage retains task, tab and document identifiers, origin, revision and expiry across service worker suspension.`
 
 ### 4. 数据使用声明（Data Usage / Privacy Disclosures）
-- 勾选「本扩展**不收集或使用**任何用户个人数据（Does not collect user data）」，或说明所有 URL/DOM 信息仅保留在本机当前标签页内存通信，不向外部服务器上传。
-- 三项承诺全部勾选确认（不出售数据、不用于无关用途、不用于信用评估）。
+- 按实际数据用途披露网站内容、页面路径和用户活动。经授权，工作台会将任务、页面标题、路径、部分正文、控件信息与步骤记录传给配置的模型服务。
+- 提审前核对服务方的数据使用、保存和共享政策，按真实情况填写各项承诺。
 
 ### 5. 审核通过后如何让工作台切换为「一键安装」
 1. 已通过审核上线的商店安装详情页链接：

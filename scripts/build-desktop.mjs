@@ -104,6 +104,7 @@ const args = [
   "/target:winexe",
   "/platform:x64",
   "/optimize+",
+  "/resource:" + path.join(root, "apps/browser-extension/background-page.js") + ",Xuti.Background.js",
   "/utf8output",
   `/win32manifest:${path.join(root, "apps/desktop/app.manifest")}`,
   `/win32icon:${path.join(build, "xuti.ico")}`,
@@ -113,6 +114,8 @@ const args = [
     "System.Web.Extensions.dll",
     "System.Security.dll",
     "System.Drawing.dll",
+    "System.Management.dll",
+    "Microsoft.CSharp.dll",
     "System.Windows.Forms.dll",
     "System.IO.Compression.dll",
     "System.IO.Compression.FileSystem.dll",
@@ -125,6 +128,8 @@ const args = [
     path.join(build, "Microsoft.Web.WebView2.WinForms.dll"),
   ].map((n) => `/reference:${n}`),
   path.join(root, "apps/desktop/XutiDesktop.cs"),
+  path.join(root, "apps/desktop/IndependentBrowser.cs"),
+  path.join(root, "apps/desktop/IsolatedWindows.cs"),
   path.join(root, "apps/desktop/DesktopExplorer.cs"),
   path.join(root, "apps/desktop/ExplorerCopy.cs"),
   path.join(root, "apps/desktop/FolderCreation.cs"),
@@ -183,6 +188,9 @@ add(
     await fs.readFile(path.join(root, "apps/desktop/启动小序.cmd"), "utf8")
   ).replace(/\r?\n/g, "\r\n"),
 );
+for (const cmd of ["启动子会话接单.cmd", "启动虚拟机接单.cmd"])
+  add(cmd, (await fs.readFile(path.join(root, "apps/desktop", cmd), "utf8")).replace(/\r?\n/g, "\r\n"));
+add("source/background-page.js", await fs.readFile(path.join(root,"apps/browser-extension/background-page.js")));
 const readmeText = await fs.readFile(
   path.join(root, "apps/desktop/README.txt"),
   "utf8",
