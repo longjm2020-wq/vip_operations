@@ -7,6 +7,7 @@ import {
 import { imageGenerationConfigured } from "../../../../../packages/aigc-engine/model-management.mjs";
 import { db, rows } from "../../../../../packages/database/src/index.js";
 import { actorFor } from "../auth/service.js";
+import { runWithAiUser, setCurrentAiUser } from "../../ai-user-context.js";
 import {
   StudioDatabase,
   maxAssetBytes,
@@ -147,8 +148,10 @@ export function createAigcService() {
     if (commerceBusy || !current) return;
     commerceBusy = true;
     const isAlive = () => !closed && studio === current;
-    void processCommerceVideo(current, isAlive)
-      .then(() => processCommerceTalkWorkflow(current, isAlive))
+    void runWithAiUser({}, () => processCommerceVideo(current, isAlive))
+      .then(() =>
+        runWithAiUser({}, () => processCommerceTalkWorkflow(current, isAlive)),
+      )
       .catch(() => {})
       .finally(() => { commerceBusy = false; });
   }, 2500);
@@ -168,6 +171,11 @@ export function createAigcService() {
       let actor: Actor | undefined;
       if (!callback) {
         actor = await actorFor(req.cookies?.session);
+        setCurrentAiUser({
+          userId: actor.id,
+          username: actor.username,
+          roleCodes: actor.roleCodes,
+        });
         if (!actor.permissions.includes("aigc.use"))
           return res.status(403).json({ error: "没有 AIGC 使用权限" });
         if (

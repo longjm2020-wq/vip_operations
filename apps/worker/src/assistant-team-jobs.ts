@@ -11,6 +11,7 @@ import {
   safeTeamError,
 } from "../../api/src/modules/workspace/team-executor.js";
 import { claimAssistantRuns } from "../../api/src/modules/workspace/employee-runtime.js";
+import { runWithAiUser } from "../../api/src/ai-user-context.js";
 
 async function sweepInterruptedTeamJobs() {
   await db.$executeRawUnsafe(
@@ -74,7 +75,14 @@ async function runAssistantTeamJob(run: Row, signal: AbortSignal) {
       requestId: run.id,
       key: run.id,
     };
-    await runTeamExecution(c, run, lease, combined);
+    await runWithAiUser(
+      {
+        userId: c.actor.id,
+        username: c.actor.username,
+        roleCodes: c.actor.roleCodes,
+      },
+      () => runTeamExecution(c, run, lease, combined),
+    );
   } catch (error) {
     const note = combined.aborted
       ? "团队执行已中断，已保留实际成果；未自动重试付费调用，请检查结果后重新发起"

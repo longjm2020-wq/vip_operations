@@ -27,6 +27,11 @@ import {
 } from "./core.js";
 import * as auth from "./modules/auth/service.js";
 import { saveAvatar, avatarUrl } from "./modules/auth/avatar.js";
+import {
+  readUserAiUsageDetail,
+  readUserAiUsageOverview,
+  saveUserAiQuota,
+} from "./ai-user-quota.js";
 import * as master from "./modules/master/service.js";
 import {
   productFields,
@@ -109,6 +114,31 @@ class AuthController {
   }
   @Permission("user.read") @Get("users") users() {
     return auth.users();
+  }
+  @Permission("user.read")
+  @Get("users/ai-usage")
+  usersAiUsage(@Query() q: Row, @Res({ passthrough: true }) res: Response) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return readUserAiUsageOverview(q.days);
+  }
+  @Permission("user.read")
+  @Get("users/:id/ai-usage")
+  userAiUsageDetail(
+    @Param("id") v: string,
+    @Query() q: Row,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return readUserAiUsageDetail(paramId(v), q.days);
+  }
+  @Permission("user.manage")
+  @Patch("users/:id/ai-quota")
+  saveUserAiQuota(
+    @Req() r: AuthRequest,
+    @Param("id") v: string,
+    @Body() b: unknown,
+  ) {
+    return saveUserAiQuota(context(r), paramId(v), b);
   }
   @Permission("user.manage") @Post("users") create(
     @Req() r: AuthRequest,

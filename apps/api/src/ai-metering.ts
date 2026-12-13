@@ -8,6 +8,8 @@ import {
 import { agentAiChatError } from "./agentai-chat-error.js";
 import { agentAiChatReceiptId } from "./agentai-receipt.js";
 import { FAL_LIP_SYNC_MODEL } from "../../../packages/aigc-engine/vendor/cloud/fal-lip-sync.mjs";
+import { getCurrentAiUser, normalizeAiUserId } from "./ai-user-context.js";
+import { assertUserAiQuota } from "./ai-user-quota.js";
 
 const validFeatures = new Set<string>(aiFeatures.map((feature) => feature.id));
 const number = (value: unknown): number | null =>
@@ -316,6 +318,7 @@ export async function recordAiReceipt(
   if (!validFeatures.has(feature)) throw Error("Unknown AI feature");
   const receipt = providerUsage(payload, source, feature);
   if (!receipt.requestId) return;
+  const userId = normalizeAiUserId(getCurrentAiUser()?.userId) ?? null;
   let row = await one(
     db,
     "SELECT id FROM public.ai_model_usage WHERE source=$1 AND provider_request_id=$2",
@@ -324,13 +327,32 @@ export async function recordAiReceipt(
   );
   if (!row) {
     row = { id: randomUUID() };
-    await db.$queryRawUnsafe(
-      "INSERT INTO public.ai_model_usage(id,feature_id,source,model,status) VALUES($1::uuid,$2,$3,$4,'responded')",
-      row.id,
-      feature,
-      source,
-      model,
-    );
+    try {
+      await db.$queryRawUnsafe(
+        "INSERT INTO public.ai_model_usage(id,feature_id,source,model,status,user_id) VALUES($1::uuid,$2,$3,$4,'responded',$5::bigint)",
+        row.id,
+        feature,
+        source,
+        model,
+        userId,
+      );
+    } catch {
+      await db.$queryRawUnsafe(
+        "INSERT INTO public.ai_model_usage(id,feature_id,source,model,status) VALUES($1::uuid,$2,$3,$4,'responded')",
+        row.id,
+        feature,
+        source,
+        model,
+      );
+    }
+  } else if (userId) {
+    await db
+      .$queryRawUnsafe(
+        "UPDATE public.ai_model_usage SET user_id=COALESCE(user_id,$2::bigint) WHERE id=$1::uuid",
+        row.id,
+        userId,
+      )
+      .catch(() => {});
   }
   await finish(
     String(row.id),
@@ -376,14 +398,28 @@ export async function aiFetch(
     endpoint.pathname === `/${FAL_LIP_SYNC_MODEL}`
   )
     model = FAL_LIP_SYNC_MODEL;
+  const userId = normalizeAiUserId(getCurrentAiUser()?.userId) ?? null;
+  // 发起真实上游调用前校验当前用户算力上限，超限时直接拦截不产生上游费用
+  await assertUserAiQuota(userId ?? undefined);
   const id = randomUUID();
-  await db.$queryRawUnsafe(
-    "INSERT INTO public.ai_model_usage(id,feature_id,source,model) VALUES($1::uuid,$2,$3,$4)",
-    id,
-    feature,
-    source,
-    model,
-  );
+  try {
+    await db.$queryRawUnsafe(
+      "INSERT INTO public.ai_model_usage(id,feature_id,source,model,user_id) VALUES($1::uuid,$2,$3,$4,$5::bigint)",
+      id,
+      feature,
+      source,
+      model,
+      userId,
+    );
+  } catch {
+    await db.$queryRawUnsafe(
+      "INSERT INTO public.ai_model_usage(id,feature_id,source,model) VALUES($1::uuid,$2,$3,$4)",
+      id,
+      feature,
+      source,
+      model,
+    );
+  }
   let response: Response;
   try {
     response = await fetch(url, init);

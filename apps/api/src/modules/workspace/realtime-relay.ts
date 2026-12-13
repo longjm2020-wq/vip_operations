@@ -3,6 +3,8 @@ import type { Duplex } from "node:stream";
 import { HttpException } from "@nestjs/common";
 import { createHash, randomUUID } from "node:crypto";
 import { recordAiReceipt } from "../../ai-metering.js";
+import { runWithAiUser } from "../../ai-user-context.js";
+import { assertUserAiQuota } from "../../ai-user-quota.js";
 import WebSocket, { WebSocketServer } from "ws";
 import { actorForSessionHash } from "../auth/service.js";
 import type { Context } from "../../core.js";
@@ -292,6 +294,7 @@ export function attachRealtimeRelay(server: Server) {
         requestId: randomUUID(),
       };
       requireAssistant(c);
+      await assertUserAiQuota(c.actor.id);
       if (socket.destroyed) return;
       websocketServer.handleUpgrade(request, socket, head, (client) => {
         runRelay(client, c, matched[1], hash);
@@ -499,7 +502,20 @@ function runRelay(
               unknown
             >;
             if (rawEvent.type === "response.done") {
-              void recordAiReceipt("voice_realtime", qwen ? "dashscope.aliyuncs.com" : "openspeech.bytedance.com", qwen ? "qwen3.8-omni-flash-realtime" : "1.2.6.1", rawEvent).catch(() => {});
+              void runWithAiUser(
+                {
+                  userId: c.actor.id,
+                  username: c.actor.username,
+                  roleCodes: c.actor.roleCodes,
+                },
+                () =>
+                  recordAiReceipt(
+                    "voice_realtime",
+                    qwen ? "dashscope.aliyuncs.com" : "openspeech.bytedance.com",
+                    qwen ? "qwen3.8-omni-flash-realtime" : "1.2.6.1",
+                    rawEvent,
+                  ),
+              ).catch(() => {});
             }
             if (rawEvent.type === "error") {
               if (qwen && qwenBenignError(rawEvent)) return;

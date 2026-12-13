@@ -1,9 +1,13 @@
 import { PermissionChecklist } from "./permission-checklist";
 import { BatchEditor } from "./batch-editor";
 import { Table } from "./data-table";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { App, Button, Card, Drawer, Form, Input, Select } from "antd";
 import { useQuery } from "@tanstack/react-query";
+import type {
+  UserAiUsageOverviewResponse,
+  UserAiUsageSummaryRow,
+} from "../../../packages/contracts/src/user-ai-quota";
 import { api, queryClient } from "./api";
 import {
   Header,
@@ -18,16 +22,44 @@ import {
   when,
   UserRoles,
 } from "./shared";
+import {
+  UserAiDetailDrawer,
+  UserAiOverviewBanner,
+  UserAiQuotaDrawer,
+  UserPeriodUsageCell,
+  UserQuotaStatusCell,
+  UserWindowUsageCell,
+} from "./user-ai-quota-panel";
 export function AccessPage({ roles = false }: { roles?: boolean }) {
   const [batch, setBatch] = useState(false);
+  const [usageDays, setUsageDays] = useState(30);
+  const [quotaTarget, setQuotaTarget] = useState<UserAiUsageSummaryRow | null>(
+    null,
+  );
+  const [detailUserId, setDetailUserId] = useState<string | null>(null);
   const manage = useCan(roles ? "role.manage" : "user.manage");
   const isSuperAdmin = useUser().roleCodes?.includes("SUPER_ADMIN");
   const canEditRole = (r: Row) =>
     manage && r.code !== "SUPER_ADMIN" && (r.code !== "ADMIN" || isSuperAdmin);
   const path = roles ? "/roles" : "/users",
     q = useQuery({ queryKey: [path], queryFn: () => api(path) }),
+    usageQuery = useQuery({
+      queryKey: ["/users/ai-usage", usageDays],
+      enabled: !roles,
+      queryFn: () => api(`/users/ai-usage?days=${usageDays}`),
+    }),
     roleOptions = useOptions("/roles", !roles),
     permissions = useOptions("/permissions", roles);
+  const usageOverview = usageQuery.data?.data as
+    | UserAiUsageOverviewResponse
+    | undefined;
+  const usageByUserId = useMemo(() => {
+    const map = new Map<string, UserAiUsageSummaryRow>();
+    for (const item of usageOverview?.users || []) {
+      map.set(String(item.userId), item);
+    }
+    return map;
+  }, [usageOverview]);
   const [form] = Form.useForm(),
     [open, setOpen] = useState(false),
     [editing, setEditing] = useState<Row | null>(null),
@@ -77,7 +109,11 @@ export function AccessPage({ roles = false }: { roles?: boolean }) {
     <>
       <Header
         title={roles ? "角色权限" : "用户管理"}
-        subtitle="权限由后端执行，角色变更后立即在后续请求生效。"
+        subtitle={
+          roles
+            ? "权限由后端执行，角色变更后立即在后续请求生效。"
+            : "权限由后端执行，角色变更后立即生效；支持按账号监控 AI 模型调用与设置日/月算力上限。"
+        }
         extra={
           <>
             <Button disabled={!manage} onClick={() => setBatch(true)}>
@@ -89,6 +125,16 @@ export function AccessPage({ roles = false }: { roles?: boolean }) {
           </>
         }
       />
+      {!roles && (
+        <UserAiOverviewBanner
+          days={usageDays}
+          onDaysChange={setUsageDays}
+          overview={usageOverview}
+          loading={usageQuery.isFetching}
+          error={usageQuery.error}
+          onRefresh={() => void usageQuery.refetch()}
+        />
+      )}
       <Card>
         <QueryState error={q.error} reload={() => q.refetch()} />
         <Table<Row>
@@ -169,17 +215,76 @@ export function AccessPage({ roles = false }: { roles?: boolean }) {
                     render: (v) => <Status value={v} />,
                   },
                   {
-                    title: "操作",
+                    title:
+                      usageDays === 0
+                        ? "模型调用（全部）"
+                        : `模型调用（近${usageDays}天）`,
                     render: (_, r) => (
-                      <>
-                        <Button type="link" onClick={() => start(r)}>
-                          编辑
-                        </Button>
-                        <Button type="link" onClick={() => reset(r)}>
-                          重置密码
-                        </Button>
-                      </>
+                      <UserWindowUsageCell
+                        usage={usageByUserId.get(String(r.id))}
+                      />
                     ),
+                  },
+                  {
+                    title: "今日 / 本月算力",
+                    render: (_, r) => (
+                      <UserPeriodUsageCell
+                        usage={usageByUserId.get(String(r.id))}
+                      />
+                    ),
+                  },
+                  {
+                    title: "算力上限",
+                    render: (_, r) => (
+                      <UserQuotaStatusCell
+                        usage={usageByUserId.get(String(r.id))}
+                      />
+                    ),
+                  },
+                  {
+                    title: "操作",
+                    render: (_, r) => {
+                      const usageRow = usageByUserId.get(String(r.id));
+                      return (
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ paddingInline: 4 }}
+                            onClick={() => setDetailUserId(String(r.id))}
+                          >
+                            算力详情
+                          </Button>
+                          {manage && (
+                            <Button
+                              type="link"
+                              size="small"
+                              style={{ paddingInline: 4 }}
+                              disabled={!usageRow}
+                              onClick={() => usageRow && setQuotaTarget(usageRow)}
+                            >
+                              算力上限
+                            </Button>
+                          )}
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ paddingInline: 4 }}
+                            onClick={() => start(r)}
+                          >
+                            编辑
+                          </Button>
+                          <Button
+                            type="link"
+                            size="small"
+                            style={{ paddingInline: 4 }}
+                            onClick={() => reset(r)}
+                          >
+                            重置密码
+                          </Button>
+                        </div>
+                      );
+                    },
                   },
                 ]
           }
@@ -316,6 +421,24 @@ export function AccessPage({ roles = false }: { roles?: boolean }) {
           }
           onClose={() => setBatch(false)}
         />
+      )}
+      {!roles && (
+        <>
+          <UserAiQuotaDrawer
+            target={quotaTarget}
+            onClose={() => setQuotaTarget(null)}
+          />
+          <UserAiDetailDrawer
+            userId={detailUserId}
+            days={usageDays}
+            canManage={manage}
+            onClose={() => setDetailUserId(null)}
+            onOpenQuota={(row) => {
+              setDetailUserId(null);
+              setQuotaTarget(row);
+            }}
+          />
+        </>
       )}
     </>
   );

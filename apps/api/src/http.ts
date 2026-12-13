@@ -19,6 +19,7 @@ import { Actor, Context, fail, requirePermission, parse, id } from "./core.js";
 import { camel, db } from "../../../packages/database/src/index.js";
 import { archiveSelectionPermissions, tableSelectionPermissions } from "../../../packages/contracts/src/table-permissions.js";
 import { effectiveContentAccess, tableAccess } from "./modules/projects/library.js";
+import { setCurrentAiUser } from "./ai-user-context.js";
 export type AuthRequest = Request & { actor: Actor; originalActor?: Actor; requestId: string; selectionPermission?: string };
 export const Public = () => SetMetadata("public", true);
 export const Permission = (p: string) => SetMetadata("permission", p);
@@ -36,6 +37,11 @@ export class AuthGuard implements CanActivate {
     const r = c.switchToHttp().getRequest<AuthRequest>();
     if (this.reflector.get("public", c.getHandler())) return true;
     r.actor = await actorFor(r.cookies?.session);
+    setCurrentAiUser({
+      userId: r.actor.id,
+      username: r.actor.username,
+      roleCodes: r.actor.roleCodes,
+    });
     if (!["GET", "HEAD", "OPTIONS"].includes(r.method)) {
       if (
         r.get("X-CSRF-Token") !== r.actor.csrfToken ||

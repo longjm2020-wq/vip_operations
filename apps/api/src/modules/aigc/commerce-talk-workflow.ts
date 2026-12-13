@@ -71,6 +71,7 @@ import {
   type Row,
 } from "../../../../../packages/database/src/index.js";
 import { aiFetch } from "../../ai-metering.js";
+import { setCurrentAiUser } from "../../ai-user-context.js";
 import { fail, parse, requirePermission, type Actor } from "../../core.js";
 import { decryptSecret, encryptionReady } from "../analytics/secrets.js";
 import { activeActor } from "../auth/service.js";
@@ -2081,6 +2082,11 @@ export async function processCommerceTalkWorkflow(
 
   try {
     const actor = await activeActor(String(wf.user_id));
+    setCurrentAiUser({
+      userId: actor.id,
+      username: actor.username,
+      roleCodes: actor.roleCodes,
+    });
     requirePermission(actor, "aigc.use");
     requirePermission(actor, "product.read");
 

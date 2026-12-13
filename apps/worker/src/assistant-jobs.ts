@@ -10,6 +10,7 @@ import {
   safeAgentError,
 } from "../../api/src/modules/workspace/agent-jobs.js";
 import type { Context } from "../../api/src/core.js";
+import { runWithAiUser } from "../../api/src/ai-user-context.js";
 
 const jobKinds = ["document", "image", "video"] as const;
 type JobKind = (typeof jobKinds)[number];
@@ -70,21 +71,29 @@ async function runAssistantJob(job: Row, lease: string, signal: AbortSignal) {
       requestId: job.id,
       key: job.id,
     };
-    const output = await runAgentJob(
-      c,
-      job,
-      async (n, stage) => {
-        const saved = await one(
-          db,
-          "UPDATE public.personal_assistant_jobs SET progress=$3,stage=$4,heartbeat_at=now(),updated_at=now() WHERE id=$1::uuid AND lease_id=$2::uuid AND status='RUNNING' RETURNING id",
-          job.id,
-          lease,
-          n,
-          stage,
-        );
-        if (!saved) throw Error("任务已中断");
+    const output = await runWithAiUser(
+      {
+        userId: c.actor.id,
+        username: c.actor.username,
+        roleCodes: c.actor.roleCodes,
       },
-      jobSignal,
+      () =>
+        runAgentJob(
+          c,
+          job,
+          async (n, stage) => {
+            const saved = await one(
+              db,
+              "UPDATE public.personal_assistant_jobs SET progress=$3,stage=$4,heartbeat_at=now(),updated_at=now() WHERE id=$1::uuid AND lease_id=$2::uuid AND status='RUNNING' RETURNING id",
+              job.id,
+              lease,
+              n,
+              stage,
+            );
+            if (!saved) throw Error("任务已中断");
+          },
+          jobSignal,
+        ),
     );
     await db.$executeRawUnsafe(
       "UPDATE public.personal_assistant_jobs SET status='DONE',progress=100,stage='已完成',output_ids=$3::jsonb,updated_at=now() WHERE id=$1::uuid AND lease_id=$2::uuid AND status='RUNNING'",

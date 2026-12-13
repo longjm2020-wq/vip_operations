@@ -25,6 +25,7 @@ import {
   type Actor,
 } from "../../core.js";
 import { activeActor } from "../auth/service.js";
+import { setCurrentAiUser } from "../../ai-user-context.js";
 import {
   inspectCommercePresenter,
   renderCommerceVideo,
@@ -553,6 +554,11 @@ export async function processCommerceVideo(
   let phase = String(job.state);
   try {
     const actor = await activeActor(String(job.user_id));
+    setCurrentAiUser({
+      userId: actor.id,
+      username: actor.username,
+      roleCodes: actor.roleCodes,
+    });
     requirePermission(actor, "aigc.use");
     const product = await commerceProduct(actor, String(job.product_id));
     if (!active()) return;

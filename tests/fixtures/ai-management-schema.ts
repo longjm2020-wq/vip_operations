@@ -64,4 +64,10 @@ export async function installAiManagementSchema(database: PGlite) {
       "utf8",
     ),
   );
+  await database.exec(
+    await readFile(
+      "packages/database/migrations/150_user_ai_usage_and_quotas.sql",
+      "utf8",
+    ),
+  );
 }

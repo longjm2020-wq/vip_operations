@@ -34,6 +34,7 @@ import { createAigcService } from "./modules/aigc/service.js";
 import { attachRealtimeRelay } from "./modules/workspace/realtime-relay.js";
 import { AiModelManagementController } from "./ai-model-management-controller.js";
 import { AgentAiAudioController } from "./modules/workspace/agentai-audio-controller.js";
+import { runWithAiUser } from "./ai-user-context.js";
 @Module({
   controllers: [ManualController, AiModelManagementController, AgentAiAudioController],
   imports: [
@@ -65,6 +66,10 @@ export async function start() {
   });
   app.use(helmet());
   app.use(cookieParser());
+  // 为每次 HTTP 请求初始化独立的 AI 用户归属上下文，供全站计量与算力上限拦截使用
+  app.use((_req: Request, _res: Response, next: NextFunction) => {
+    runWithAiUser({}, () => next());
+  });
   const aigc = createAigcService();
   app.use(aigc.middleware);
   app.use("/api/v1/public/selection-collection", (_req: Request, res: Response, next: NextFunction) => { res.setHeader("Cache-Control", "private, no-store"); res.setHeader("Referrer-Policy", "no-referrer"); next(); });
