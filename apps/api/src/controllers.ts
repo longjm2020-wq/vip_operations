@@ -32,6 +32,7 @@ import {
   readUserAiUsageOverview,
   saveUserAiQuota,
 } from "./ai-user-quota.js";
+import { readAiDailyUsageOverview } from "./ai-daily-usage.js";
 import * as master from "./modules/master/service.js";
 import {
   productFields,
@@ -120,6 +121,16 @@ class AuthController {
   usersAiUsage(@Query() q: Row, @Res({ passthrough: true }) res: Response) {
     res.setHeader("Cache-Control", "private, no-store");
     return readUserAiUsageOverview(q.days);
+  }
+  @Permission("user.read")
+  @Get("users/ai-daily-usage")
+  usersAiDailyUsage(@Query() q: Row, @Res({ passthrough: true }) res: Response) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return readAiDailyUsageOverview({
+      days: q.days,
+      channel: q.channel,
+      model: q.model,
+    });
   }
   @Permission("user.read")
   @Get("users/:id/ai-usage")

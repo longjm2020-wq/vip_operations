@@ -2,6 +2,7 @@ import { AgentAiSettings } from "./agentai-settings";
 import { SanbaoSettings } from "./sanbao-settings";
 import { SmartModelPanel } from "./smart-model-panel";
 import { AssistantModelPickerConfigPanel } from "./assistant-model-picker-config";
+import { AiDailyUsageDashboard } from "./ai-daily-usage-dashboard";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Alert,
@@ -1165,6 +1166,12 @@ export function AiModelManagementPage({
             label: "用量",
             children: (
               <div className="ai-clean-container">
+                <div style={{ marginBottom: 20 }}>
+                  <AiDailyUsageDashboard
+                    endpoint="/ai-model-management/daily-usage"
+                    defaultDays={7}
+                  />
+                </div>
                 <div className="ai-clean-usage-head">
                   <div className="ai-clean-stats">
                     <div>

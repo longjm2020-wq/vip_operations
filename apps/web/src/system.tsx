@@ -2,7 +2,7 @@ import { PermissionChecklist } from "./permission-checklist";
 import { BatchEditor } from "./batch-editor";
 import { Table } from "./data-table";
 import { useMemo, useState } from "react";
-import { App, Button, Card, Drawer, Form, Input, Select } from "antd";
+import { App, Button, Card, Drawer, Form, Input, Segmented, Select } from "antd";
 import { useQuery } from "@tanstack/react-query";
 import type {
   UserAiUsageOverviewResponse,
@@ -30,8 +30,10 @@ import {
   UserQuotaStatusCell,
   UserWindowUsageCell,
 } from "./user-ai-quota-panel";
+import { AiDailyUsageDashboard } from "./ai-daily-usage-dashboard";
 export function AccessPage({ roles = false }: { roles?: boolean }) {
   const [batch, setBatch] = useState(false);
+  const [userView, setUserView] = useState<"accounts" | "daily">("accounts");
   const [usageDays, setUsageDays] = useState(30);
   const [quotaTarget, setQuotaTarget] = useState<UserAiUsageSummaryRow | null>(
     null,
@@ -116,6 +118,16 @@ export function AccessPage({ roles = false }: { roles?: boolean }) {
         }
         extra={
           <>
+            {!roles && (
+              <Segmented
+                value={userView}
+                onChange={(v) => setUserView(v as "accounts" | "daily")}
+                options={[
+                  { label: "账号与算力上限", value: "accounts" },
+                  { label: "每日渠道/模型看板", value: "daily" },
+                ]}
+              />
+            )}
             <Button disabled={!manage} onClick={() => setBatch(true)}>
               表格批量编辑
             </Button>
@@ -125,17 +137,24 @@ export function AccessPage({ roles = false }: { roles?: boolean }) {
           </>
         }
       />
-      {!roles && (
-        <UserAiOverviewBanner
-          days={usageDays}
-          onDaysChange={setUsageDays}
-          overview={usageOverview}
-          loading={usageQuery.isFetching}
-          error={usageQuery.error}
-          onRefresh={() => void usageQuery.refetch()}
+      {!roles && userView === "daily" ? (
+        <AiDailyUsageDashboard
+          endpoint="/users/ai-daily-usage"
+          defaultDays={7}
         />
-      )}
-      <Card>
+      ) : (
+        <>
+          {!roles && (
+            <UserAiOverviewBanner
+              days={usageDays}
+              onDaysChange={setUsageDays}
+              overview={usageOverview}
+              loading={usageQuery.isFetching}
+              error={usageQuery.error}
+              onRefresh={() => void usageQuery.refetch()}
+            />
+          )}
+          <Card>
         <QueryState error={q.error} reload={() => q.refetch()} />
         <Table<Row>
           rowKey="id"
@@ -290,6 +309,8 @@ export function AccessPage({ roles = false }: { roles?: boolean }) {
           }
         />
       </Card>
+        </>
+      )}
       <Drawer
         width={roles ? "min(760px, 96vw)" : undefined}
         title={protectedRole ? "查看内置角色权限" : editing ? "编辑" : "新建"}

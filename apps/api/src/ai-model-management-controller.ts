@@ -47,6 +47,7 @@ import {
   syncRelayStation,
 } from "./modules/workspace/smart-models.js";
 import { testAiHubMixDecisionRoute } from "./modules/workspace/decision-router.js";
+import { readAiDailyUsageOverview } from "./ai-daily-usage.js";
 
 @Controller("api/v1/ai-model-management")
 export class AiModelManagementController {
@@ -238,6 +239,19 @@ export class AiModelManagementController {
     @Body() body: unknown,
   ) {
     return saveAssistantPickerManagement(context(req), body);
+  }
+  @Get("daily-usage") @Permission("analytics.manage") readDailyUsage(
+    @Req() req: AuthRequest,
+    @Query() query: Record<string, unknown>,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    requireAIConfiguration(context(req));
+    return readAiDailyUsageOverview({
+      days: query.days,
+      channel: query.channel,
+      model: query.model,
+    });
   }
   @Get() @Permission("analytics.manage") read(
     @Req() req: AuthRequest,
