@@ -819,7 +819,7 @@ sealed class AssistantForm : Form {
         string connectionToken=token; long permissionVersion=permissionEpoch, pollVersion=epoch;
         try {
             string retainedTaskId=continuation==null?null:continuation.RetainedTaskId(authorizationId);
-            var result = await Request("poll", new { localBrowser=true, nativeActions=true, windowContinuations=true, desktopExplorer=true, fileCopyShortcuts=true, desktopFolderCopy=true, fileCopyVerification=true, backgroundFileCopy=true, folderCreation=true, folderNotes=true, folderBatchNotes=true, folderAttachment=true, folderAttachments=true, wecomApp=true, localPythonWorker=true, localFolderPicker=true, localPythonEnv=LocalPythonRunner.CurrentEnvSnapshot(), retainedTaskId });
+            var result = await Request("poll", new { localBrowser=true, nativeActions=true, windowContinuations=true, desktopExplorer=true, fileCopyShortcuts=true, desktopFolderCopy=true, fileCopyVerification=true, backgroundFileCopy=true, folderCreation=true, folderNotes=true, folderBatchNotes=true, desktopEntries=true, folderAttachment=true, folderAttachments=true, wecomApp=true, localPythonWorker=true, localFolderPicker=true, localPythonEnv=LocalPythonRunner.CurrentEnvSnapshot(), retainedTaskId });
             if(token!=connectionToken || permissionVersion!=permissionEpoch || pollVersion!=epoch || closing) return;
             if(!await ReconcileAuthorization(result)) return;
             string pickFolderReqId = S(result, "pickFolderRequestId");
@@ -1242,6 +1242,7 @@ sealed class AssistantForm : Form {
             var start=await claim();
             task=start;state="RUNNING";
             status.Text=Native.CopiesAttachments(expectedAction)?"正在后台分发聊天附件并核验各子目录中的副本，可以继续使用键鼠。":
+                expectedAction==Native.CreateEntries?"正在用本机代码后台创建并核验桌面文件，可以继续使用键鼠。":
                 expectedAction==Native.CreateFoldersWithNotes?"正在后台创建并核对子目录和同名文本文件，可以继续使用键鼠。":
                 expectedAction==Native.CreateNotes?"正在各子目录中创建并核对同名文本文件，可以继续使用键鼠。":"正在后台创建并核对文件夹，可以继续使用键鼠。";
             var lease=Stopwatch.StartNew();
@@ -1251,10 +1252,11 @@ sealed class AssistantForm : Form {
                 check();
                 if(lease.ElapsedMilliseconds>=2000) {await claim();lease.Restart();}
             };
-            var plan=D(start.ContainsKey("folderCreation")?start["folderCreation"]:null);
+            string planKey=expectedAction==Native.CreateEntries?"desktopEntryPlan":"folderCreation";
+            var plan=D(start.ContainsKey(planKey)?start[planKey]:null);
             int verified;
             string[] verifiedDigests=null;
-            if(expectedAction==Native.CreateFoldersWithNotes || Native.CopiesAttachments(expectedAction)) {
+            if(expectedAction==Native.CreateEntries || expectedAction==Native.CreateFoldersWithNotes || Native.CopiesAttachments(expectedAction)) {
                 var steps=FilePlanRunner.ReadSteps(start.ContainsKey("folderSteps")?start["folderSteps"]:null);
                 if(!steps.SequenceEqual(Native.FolderSteps(expectedAction)))throw new IOException("任务授权与文件执行脚本不一致。");
                 folderPlanStop=new System.Threading.CancellationTokenSource();
@@ -1428,7 +1430,7 @@ sealed class AssistantForm : Form {
                 form.RefreshStatus().GetAwaiter().GetResult();
                 if(form.Authorized||revocations!=1)throw new Exception("Status elevated an unconfirmed local grant");
                 Action newTask=()=>{seed();form.taskId=Guid.NewGuid().ToString();form.task=new Dictionary<string,object>{{"id",form.taskId},{"status","WAITING"},{"stage","Waiting"}};form.state="WAITING";form.armed=false;form.allowing=false;form.working=false;form.manualPauseSent=false;form.manualPausePending=false;form.manualPauseVersion=-1;form.startFailureNote="";form.autoAttemptedId="";form.epoch++;};
-                foreach(string batchAction in new[]{Native.CreateFolders,Native.CreateNotes,Native.CreateFoldersWithNotes,Native.CopyAttachment,Native.CopyAttachments,Native.CreateFoldersWithAttachments}) {
+                foreach(string batchAction in new[]{Native.CreateEntries,Native.CreateFolders,Native.CreateNotes,Native.CreateFoldersWithNotes,Native.CopyAttachment,Native.CopyAttachments,Native.CreateFoldersWithAttachments}) {
                 newTask();
                 string batchAttempt=Guid.NewGuid().ToString();
                 form.task["nativeAction"]=batchAction;form.task["folderCreationAttemptId"]=batchAttempt;
@@ -1452,7 +1454,7 @@ sealed class AssistantForm : Form {
                     if(!req.RequestUri.AbsolutePath.EndsWith("/folder-creation") || S(body,"attemptId")!=batchAttempt || S(body,"authorizationId")!=form.authorizationId)
                         throw new Exception("Folder batch used the wrong authorization, attempt or endpoint");
                     if(batchRequests==1 && S(body,"action")=="start")
-                        return TestResponse(200,form.json.Serialize(new{data=new{id=form.taskId,status="RUNNING",nativeAction=batchAction,folderCreationAttemptId=batchAttempt,folderSteps=Native.FolderSteps(batchAction),folderCreation=new{parentName="test",folderNames=new[]{"A","B"}},folderAttachment=fixtures[0],folderAttachments=fixtures}}));
+                        return TestResponse(200,form.json.Serialize(new{data=new{id=form.taskId,status="RUNNING",nativeAction=batchAction,folderCreationAttemptId=batchAttempt,folderSteps=Native.FolderSteps(batchAction),desktopEntryPlan=new{parentName="test",createParent=true,textFileNames=new[]{"A.txt","B.txt"}},folderCreation=new{parentName="test",folderNames=new[]{"A","B"}},folderAttachment=fixtures[0],folderAttachments=fixtures}}));
                     if(batchRequests==2 && S(body,"action")=="complete" && S(body,"verifiedCount")=="2" &&
                         (plural?((object[])body["sha256s"]).Cast<string>().SequenceEqual(fixtures.Select(f=>f.sha256)):!body.ContainsKey("sha256s")) &&
                         (batchAction==Native.CopyAttachment?S(body,"sha256")==fixtures[0].sha256:!body.ContainsKey("sha256")))

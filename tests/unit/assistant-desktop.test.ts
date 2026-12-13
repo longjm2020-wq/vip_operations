@@ -157,6 +157,7 @@ beforeAll(async () => {
   await fixture.db.exec(await readFile("packages/database/migrations/124_desktop_folder_attachment.sql", "utf8"));
   await fixture.db.exec(await readFile("packages/database/migrations/125_desktop_folder_attachments.sql", "utf8"));
   await fixture.db.exec(await readFile("packages/database/migrations/126_desktop_attachment_directory_repair.sql", "utf8"));
+  await fixture.db.exec(await readFile("packages/database/migrations/152_desktop_entries.sql", "utf8"));
   await fixture.db.exec(await readFile("packages/database/migrations/140_desktop_local_script_jobs.sql", "utf8"));
 });
 beforeEach(async () => {
@@ -242,6 +243,156 @@ describe("paired desktop task execution", () => {
   const folderCapabilities = { nativeActions: true, folderCreation: true };
   const compoundInstruction = '在我的电脑桌面新建父文件夹"测试自动化666"，并在文件内新建100个子文件夹，命名规则按"XUTI-01......XUTI-n"，然后在每个子文件夹内新建一个记事本，命名按子文件夹名命名';
   const compoundCapabilities = { ...folderCapabilities, folderNotes: true, folderBatchNotes: true };
+  const entryInstruction =
+    "在电脑桌面新建一个叫操作电脑测试文件夹，在目录下新建10个记事本文件";
+  const entryCapabilities = { ...folderCapabilities, desktopEntries: true };
+  it("executes a code-first desktop entry plan in one verified batch with no visual fallback", async () => {
+    const c = actor(),
+      { deviceId } = await paired();
+    const { authorizationId } = await setDesktopAuthorization(
+      c,
+      deviceId,
+      true,
+    );
+    const input = {
+      deviceId,
+      requestId: randomUUID(),
+      instruction: entryInstruction,
+      requireFilePlan: true,
+    };
+    const poll = async () =>
+      (await pollDesktop(c, deviceId, false, entryCapabilities)).task;
+    await pollDesktop(c, deviceId, false, compoundCapabilities);
+    await expect(queueDesktopTask(c, input)).rejects.toMatchObject({
+      response: { error: { code: "DESKTOP_ENTRIES_UPDATE_REQUIRED" } },
+    });
+    await poll();
+    await expect(
+      queueDesktopTask(c, { ...input, instruction: "打开记事本" }),
+    ).rejects.toMatchObject({
+      response: { error: { code: "FILE_PLAN_REQUIRED" } },
+    });
+    await expect(
+      queueDesktopTask(c, {
+        ...input,
+        instruction: entryInstruction + "，再删除旧文件",
+      }),
+    ).rejects.toMatchObject({
+      response: { error: { code: "INVALID_DESKTOP_ENTRIES" } },
+    });
+    const task = await queueDesktopTask(c, input);
+    expect(task).toMatchObject({
+      nativeAction: "create_desktop_entries",
+      folderSteps: ["ensure_desktop_entries", "verify"],
+    });
+    expect((await queueDesktopTask(c, input)).id).toBe(task.id);
+    expect(
+      (await pollDesktop(c, deviceId, false, compoundCapabilities)).task,
+    ).toBeNull();
+    const delivery = await poll();
+    expect(delivery?.desktopEntryPlan).toEqual({
+      parentName: "操作电脑测试",
+      createParent: true,
+      textFileNames: Array.from(
+        { length: 10 },
+        (_, i) => "记事本" + String(i + 1).padStart(2, "0") + ".txt",
+      ),
+    });
+    const claim = {
+      authorizationId,
+      attemptId: delivery!.folderCreationAttemptId,
+    };
+    await controlFolderCreation(c, deviceId, task.id, {
+      ...claim,
+      action: "start",
+    });
+    await desktopControl(c, task.id, { action: "pause" });
+    await desktopControl(c, task.id, { action: "resume" });
+    await expect(
+      controlFolderCreation(c, deviceId, task.id, {
+        ...claim,
+        action: "complete",
+        verifiedCount: 10,
+      }),
+    ).rejects.toThrow();
+    const next = {
+      ...claim,
+      attemptId: (await poll())!.folderCreationAttemptId,
+    };
+    expect(next.attemptId).not.toEqual(claim.attemptId);
+    await controlFolderCreation(c, deviceId, task.id, {
+      ...next,
+      action: "start",
+    });
+    await expect(
+      controlFolderCreation(c, deviceId, task.id, {
+        ...next,
+        action: "complete",
+        verifiedCount: 9,
+      }),
+    ).rejects.toThrow();
+    const complete = { ...next, action: "complete", verifiedCount: 10 };
+    const done = await controlFolderCreation(c, deviceId, task.id, complete);
+    expect(done).toMatchObject({
+      status: "DONE",
+      confirmedSteps: 1,
+      recentSteps: [{ action: "create_desktop_entries", result: "ok" }],
+    });
+    expect(done.stage).toContain("10 个文本文件");
+    expect(await controlFolderCreation(c, deviceId, task.id, complete)).toEqual(
+      done,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("recovers the old Explorer desktop entry plan only after pause and an explicit resume", async () => {
+    const c = actor(),
+      { deviceId } = await paired();
+    const { authorizationId } = await setDesktopAuthorization(
+      c,
+      deviceId,
+      true,
+    );
+    const id = randomUUID(),
+      commandId = randomUUID();
+    await fixture.db!.query(
+      `INSERT INTO assistant_desktop_tasks(id,user_id,device_id,request_id,instruction,status,authorization_id,
+      window_id,application,step,history,pending,planning_id,started_at) VALUES($1,7,$2,$3,$4,'RUNNING',$5,$6,'explorer',1,
+      '[{"step":1,"action":"click","result":"ok","confirmedTotal":1}]',$7,$8,now())`,
+      [
+        id,
+        deviceId,
+        randomUUID(),
+        entryInstruction,
+        authorizationId,
+        randomUUID(),
+        JSON.stringify({ id: commandId, action: { kind: "click" } }),
+        randomUUID(),
+      ],
+    );
+    expect(await permitDesktop(c, deviceId, id, { commandId })).toEqual({
+      allowed: false,
+    });
+    expect(
+      (await pollDesktop(c, deviceId, false, compoundCapabilities)).task,
+    ).toMatchObject({ id, status: "PAUSED" });
+    await expect(
+      desktopControl(c, id, { action: "resume" }),
+    ).rejects.toMatchObject({
+      response: { error: { code: "DESKTOP_ENTRIES_UPDATE_REQUIRED" } },
+    });
+    await pollDesktop(c, deviceId, false, entryCapabilities);
+    expect(await desktopControl(c, id, { action: "resume" })).toMatchObject({
+      id,
+      status: "WAITING",
+      step: 1,
+      nativeAction: "create_desktop_entries",
+    });
+    expect(
+      (await pollDesktop(c, deviceId, false, entryCapabilities)).task
+        ?.desktopEntryPlan,
+    ).toMatchObject({ parentName: "操作电脑测试" });
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it("claims a compound batch only on its capable device and accepts one complete set of verified pairs", async () => {
     const c = actor(), { deviceId } = await paired();
     const { authorizationId } = await setDesktopAuthorization(c, deviceId, true);

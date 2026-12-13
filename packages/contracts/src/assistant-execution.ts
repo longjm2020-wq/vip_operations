@@ -9,6 +9,7 @@ import {
   desktopFolderAttachmentRequest,
   desktopFolderCompoundRequest,
   desktopFolderCreationRequest,
+  desktopEntryIntent,
   looksLikeDesktopFolderAttachment,
   looksLikeDesktopFolderBatchAttachment,
   looksLikeDesktopFolderCompound,
@@ -138,6 +139,7 @@ export function shouldSearchAssistantPublicWeb(
     looksLikeDesktopFolderAttachment(text) ||
     looksLikeDesktopFolderBatchAttachment(text) ||
     looksLikeDesktopFolderCompound(text) ||
+    desktopEntryIntent(text) ||
     looksLikeDesktopFolderCreation(text) ||
     looksLikeDesktopFolderNotes(text) ||
     desktopExplorerIntent(text) !== undefined ||
@@ -530,6 +532,8 @@ export function classifyAssistantExecution(
   text: string,
   options?: { inferExternalTargets?: boolean },
 ): AssistantExecution {
+  const entries = desktopEntryIntent(text);
+  if(entries) return entries!=="invalid" && entries.deviceName ? {kind:"desktop",deviceName:entries.deviceName} : {kind:"desktop"};
   const folderCreation = desktopFolderBatchAttachmentRequest(text) ?? desktopFolderAttachmentRequest(text) ?? desktopFolderAttachmentFollowup(text) ?? desktopFolderCompoundRequest(text) ?? desktopFolderCreationRequest(text);
   if (folderCreation?.deviceName) return { kind: "desktop", deviceName: folderCreation.deviceName };
   if (folderCreation || looksLikeDesktopFolderAttachment(text) || looksLikeDesktopFolderBatchAttachment(text) || looksLikeDesktopFolderCompound(text) || looksLikeDesktopFolderCreation(text) || looksLikeDesktopFolderNotes(text)) return { kind: "desktop" };

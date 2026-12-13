@@ -4,6 +4,12 @@ import {
   type WorkSetupAction,
 } from "./independent-work.js";
 import { isNativeDesktopAppCommand } from "../../../packages/contracts/src/assistant-execution.js";
+import {
+  desktopEntryGuidance,
+  desktopEntryIntent,
+  desktopFolderCreationRequest,
+  desktopFolderCompoundRequest,
+} from "../../../packages/contracts/src/desktop-folder-creation.js";
 import { parseAssistantSiteSearch } from "../../../packages/contracts/src/assistant-web-command.js";
 
 export type WorkMode = "smart" | "independent" | "assist";
@@ -14,6 +20,13 @@ type Options = Parameters<typeof independentRoute>[1] & {
 };
 type Plan =
   | IndependentWork
+  | {
+      kind: "files";
+      id: string;
+      name: string;
+      instruction: string;
+      summary: string;
+    }
   | { kind: "assist"; id: string; name: string; instruction: string };
 const dedicated = /^AI(?:子会话|虚拟机) · /u;
 const block = (reason: string, next?: WorkSetupAction): Plan => ({
@@ -48,6 +61,66 @@ export function planWork(
   if (!opts.enabled) {
     if (app || opts.route === "browser" || mode === "assist") return paused;
     return;
+  }
+  // A complete, typed local operation needs neither a foreground desktop nor a VM.
+  const entries = desktopEntryIntent(input);
+  if (entries === "invalid") return block(desktopEntryGuidance.format);
+  const filePlan =
+    entries ??
+    (mode !== "smart"
+      ? (desktopFolderCompoundRequest(input) ??
+        desktopFolderCreationRequest(input))
+      : undefined);
+  if (filePlan) {
+    if (!opts.enabled) return paused;
+    const name = filePlan.deviceName?.trim().toLowerCase();
+    const preferred =
+      mode === "assist" && opts.native
+        ? opts.local
+        : (opts.preferred ?? opts.local);
+    const matches = opts.devices.filter((d) =>
+      name ? d.name.trim().toLowerCase() === name : d.id === preferred,
+    );
+    if (
+      matches.length !== 1 ||
+      (mode === "assist" && opts.native && matches[0].id !== opts.local)
+    )
+      return block("请先核对文件要保存在哪台电脑上。", "manage");
+    const device = matches[0];
+    if (!device.online || !device.crossWindowAuthorized)
+      return block(
+        "请连接并授权要保存文件的电脑。",
+        device.id === opts.local ? "connect" : "manage",
+      );
+    const files = entries?.plan.textFileNames;
+    const target =
+      "桌面" +
+      (filePlan.plan.parentName ? " / " + filePlan.plan.parentName : "");
+    const numbered = files?.every(
+      (file, i) =>
+        file ===
+        "记事本" +
+          String(i + 1).padStart(
+            Math.max(2, String(files.length).length),
+            "0",
+          ) +
+          ".txt",
+    );
+    const preview =
+      files && numbered && files.length > 1
+        ? files[0] + " 至 " + files[files.length - 1]
+        : files?.slice(0, 3).join("、") +
+          ((files?.length ?? 0) > 3 ? " 等" : "");
+    const summary = files?.length
+      ? target + " · " + files.length + " 个文本文件（" + preview + "）"
+      : target;
+    return {
+      kind: "files",
+      id: device.id,
+      name: device.name,
+      instruction: input.trim(),
+      summary,
+    };
   }
   if (mode === "assist") {
     const id = opts.native ? opts.local : opts.preferred;

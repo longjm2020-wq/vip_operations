@@ -66,6 +66,7 @@ export type DesktopFolderCreationPlan = z.infer<
 >;
 
 export type DesktopFolderStep =
+  | "ensure_desktop_entries"
   | "ensure_directories"
   | "ensure_same_name_text"
   | "copy_attachment"
@@ -83,6 +84,8 @@ export function desktopFolderSteps(
   action: unknown,
 ): DesktopFolderStep[] | undefined {
   switch (action) {
+    case "create_desktop_entries":
+      return ["ensure_desktop_entries", "verify"];
     case "create_desktop_folders":
       return ["ensure_directories", "verify"];
     case "create_folder_notes":
@@ -318,7 +321,7 @@ function parseFolderNames(value: string, count?: number): string[] | undefined {
     : undefined;
 }
 
-function readBatchCommand(text: string) {
+function desktopCommand(text: string) {
   const clauses = joinFolderClauses(text);
   if (!clauses) return;
   let command = clauses.command
@@ -341,6 +344,17 @@ function readBatchCommand(text: string) {
   const outside = command.replace(quotation, "");
   if (questionOrDiscussion.test(outside)) return;
 
+  return {
+    command,
+    ordered: clauses.ordered,
+    deviceName: device?.slice(1).find(Boolean)?.trim(),
+  };
+}
+
+function readBatchCommand(text: string) {
+  const scope = desktopCommand(text);
+  if (!scope) return;
+  const { command } = scope;
   const parent = parentCommand.exec(command) ?? underParent.exec(command);
   if (!parent) return;
   const child = childCommand.exec(command.slice(parent[0].length));
@@ -352,8 +366,8 @@ function readBatchCommand(text: string) {
     .replace(/^[，,、：:\s]+/u, "")
     .trim();
   return {
-    ordered: clauses.ordered,
-    deviceName: device?.slice(1).find(Boolean)?.trim(),
+    ordered: scope.ordered,
+    deviceName: scope.deviceName,
     parentName: unquote(parent[1] ?? parent[2]),
     count: countFolders(child[1]),
     value,
@@ -410,6 +424,176 @@ const notesRequest = new RegExp(
 const folderNameReference = String.raw`(?:对应的?|各自的?|所在的?|该|这个)?(?:子?文件夹|子?目录)(?:的)?(?:名称|名字|名)`;
 const notesNameRule = String.raw`(?:命名(?:规则)?|文件名|名称|名字)?\s*(?:(?:按(?:照)?|用|以|采用|取为|为)\s*${folderNameReference}(?:\s*(?:命名|作为文件名|为名))?|(?:与|和|跟)\s*${folderNameReference}(?:\s*(?:相同|一致|一样|同名)))`;
 const blankDocument = String.raw`(?:空白(?:的)?|空的)?\s*`;
+export const desktopEntryGuidance = {
+  format:
+    "请写明桌面上的文件夹名和 1 至 100 个空白文本文件，例如「在桌面新建一个叫样品的文件夹，在里面新建 10 个记事本文件」。需要指定文件名时可以补充「命名为 样品01 至 样品10」。",
+  update:
+    "请在执行电脑更新并启动小序 Windows 桌面端 1.13.0 或更高版本，再继续。不会改用鼠标和键盘。",
+  waiting: "等待本机在后台创建并核验桌面文件，无需占用鼠标和键盘",
+} as const;
+
+export type DesktopEntryRequest = {
+  deviceName?: string;
+  steps: DesktopFolderStep[];
+  plan: { parentName: string; createParent: boolean; textFileNames: string[] };
+};
+
+const singleParent = new RegExp(
+  String.raw`^(?:先\s*)?${create}\s*(?:(?:一|[1１])?个\s*)?(?:新(?:的)?\s*)?(?:${parentFolder}\s*(?:[，,]\s*)?(?:${nameAs}\s*)?[：:]?\s*(${nameToken})|(?:${nameAs}\s*)?(${nameToken})\s*的?\s*${parentFolder})$`,
+  "u",
+);
+const textStart = new RegExp(
+  String.raw`^(?:再\s*)?(?:批量\s*)?(?:${create}|生成)\s*(?:批量\s*)?(?:(${clauseNumber})\s*(?:个|份|张)?\s*)?${blankDocument}(?:${textDocument}|\.?txt)\s*`,
+  "iu",
+);
+const codePrefix =
+  /^(?:(?:优先|直接)?(?:使用|用|通过|走)(?:命令行(?:代码)?|代码|本地脚本|脚本)(?:模式)?(?:执行|处理)?[，,：:\s]*)/u;
+
+function desktopEntryName(token: string) {
+  const name = unquote(token);
+  if (
+    name === token &&
+    (unquotedDirective.test(name) ||
+      /^(?:叫|名为|命名|取名|为|的|一个|多个|若干|[0-9０-９一二两三四五六七八九十百]+\s*个|子文件夹|子目录)$/u.test(
+        name,
+      ))
+  )
+    return;
+  return folderNameSchema.safeParse(name).success ? name : undefined;
+}
+
+// Parse the whole instruction before permitting any write. No model-generated
+// code, path fragments or shell expressions are accepted by the native runner.
+export function desktopEntryIntent(
+  text: string,
+): DesktopEntryRequest | "invalid" | undefined {
+  if (!/桌面/u.test(text) || text.length > 4000) return;
+  const scope = desktopCommand(
+    text
+      .trim()
+      .replace(politePrefix, "")
+      .replace(codePrefix, "")
+      .replace(/^在我的电脑上(?=在(?:电脑|我的电脑|本机)?桌面)/u, ""),
+  );
+  if (!scope) return;
+  const command = scope.command.replace(codePrefix, "");
+  const outside = command.replace(quotation, "");
+  if (
+    /(?:右键|点击|双击|菜单|快捷键|资源管理器|按键|模拟鼠标|手动操作)/u.test(
+      outside,
+    )
+  )
+    return;
+  const steps = desktopFolderSteps("create_desktop_entries")!;
+  const request = (
+    parentName: string,
+    createParent: boolean,
+    textFileNames: string[],
+  ): DesktopEntryRequest => ({
+    deviceName: scope.deviceName,
+    steps,
+    plan: { parentName, createParent, textFileNames },
+  });
+  // Keep the existing subdirectory, per-child note, and attachment workflows distinct.
+  if (
+    readBatchCommand(text) ||
+    /(?:每个|每一个|各个|所有)(?:子文件夹|子目录)/u.test(outside)
+  )
+    return;
+  const folder = singleParent.exec(command);
+  if (
+    folder &&
+    !/(?:新建|创建|建立|生成|批量).*(?:新建|创建|建立|生成|批量).*?(?:记事本|文本|txt)/iu.test(
+      outside,
+    )
+  ) {
+    const name = desktopEntryName(folder[1] ?? folder[2]);
+    if (!name || !scope.ordered) return "invalid";
+    return request(name, true, []);
+  }
+  if (!/(?:记事本|文本(?:文档|文件)|\.?txt)/iu.test(outside)) return;
+  let parentName = "",
+    createParent = false,
+    rest = command;
+  // The suffix must identify the directory created by the first clause.
+  const split = new RegExp(
+    String.raw`^(.{1,160}?)(?:[，,、；;\s]*(?:然后|再|接着|并且?)?\s*在其(?:中|内|下)\s*|${afterParent}|[，,；;]\s*(?:然后|接着|再|并且?)\s*)(?=(?:再\s*)?(?:批量\s*)?(?:${create}|生成))`,
+    "u",
+  ).exec(command);
+  const created = split && singleParent.exec(split[1]);
+  if (created && split) {
+    const name = desktopEntryName(created[1] ?? created[2]);
+    if (!name) return "invalid";
+    parentName = name;
+    createParent = true;
+    rest = command.slice(split[0].length);
+  } else {
+    const existing = underParent.exec(command);
+    if (existing) {
+      const name = desktopEntryName(existing[1] ?? existing[2]);
+      if (!name) return "invalid";
+      parentName = name;
+      rest = command.slice(existing[0].length);
+    }
+  }
+  const match = textStart.exec(rest);
+  if (!match) {
+    if (
+      /^(?:先\s*)?(?:新建|创建|建立|建|生成|批量)/u.test(command) &&
+      /(?:新建|创建|建立|生成|建)\s*(?:[0-9０-９一二两三四五六七八九十百]+(?:个|份)?\s*)?(?:空白的?)?(?:记事本文件|文本(?:文档|文件)|\.?txt)/iu.test(
+        outside,
+      )
+    )
+      return "invalid";
+    return;
+  }
+  const count = countFolders(match[1]);
+  if (
+    !scope.ordered ||
+    (count !== undefined &&
+      (!Number.isInteger(count) || count < 1 || count > maximumFolders))
+  )
+    return "invalid";
+  const tail = rest.slice(match[0].length).trim();
+  const names =
+    beforeNames.exec(tail) ??
+    /^[，,、：:\s]*(?:分别|依次)?文件名(?:称)?(?:为|是|叫)?[：:\s]*/u.exec(
+      tail,
+    );
+  if (tail && !names) return "invalid";
+  const qty = count ?? 1;
+  const stems = names
+    ? parseFolderNames(
+        tail
+          .slice(names[0].length)
+          .replace(/\.txt(?=[」』”"’']?\s*(?:至|到|、|，|,|$))/giu, ""),
+        count,
+      )
+    : Array.from(
+        { length: qty },
+        (_, i) =>
+          "记事本" +
+          String(i + 1).padStart(Math.max(2, String(qty).length), "0"),
+      );
+  if (
+    !stems?.length ||
+    stems.length > maximumFolders ||
+    (count !== undefined && stems.length !== count)
+  )
+    return "invalid";
+  const files = stems.map((stem) => stem.replace(/\.txt$/iu, "") + ".txt");
+  if (
+    new Set(files.map((f) => f.toUpperCase())).size !== files.length ||
+    files.some(
+      (f) =>
+        !folderNameSchema.safeParse(f).success ||
+        !safeWindowsName(f.slice(0, -4)),
+    )
+  )
+    return "invalid";
+  return request(parentName, createParent, files);
+}
+
 const strictNotesRequest = new RegExp(
   String.raw`^${notesTarget}${notesCreate}(?:(?:一个|[1１]个|个)\s*)?${blankDocument}(?:同名的?\s*${blankDocument}${textDocument}|${textDocument}\s*[，,、；;：:]?\s*(?:并(?:且)?\s*)?${notesNameRule})$`,
   "iu",
@@ -704,9 +888,7 @@ function looksLikeDesktopAttachmentDestination(target: string): boolean {
   );
 }
 
-export function desktopFolderAttachmentRequest(
-  text: string,
-):
+export function desktopFolderAttachmentRequest(text: string):
   | (DesktopFolderRequest & {
       source: "image" | "attachment";
       existingOnly?: true;

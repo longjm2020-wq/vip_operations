@@ -11,11 +11,12 @@ using Microsoft.Win32.SafeHandles;
 namespace XutiDesktop {
 static partial class Native {
     internal const string CreateFolders="create_desktop_folders", CreateNotes="create_folder_notes", CreateFoldersWithNotes="create_folders_with_notes";
+    internal const string CreateEntries="create_desktop_entries";
     internal const string CopyAttachment="copy_folder_attachment";
     internal const string CopyAttachments="copy_folder_attachments",CreateFoldersWithAttachments="create_folders_with_attachments";
     internal static bool CopiesAttachments(string action) {return action==CopyAttachment || action==CopyAttachments || action==CreateFoldersWithAttachments;}
     internal static bool IsFolderBatchAction(string action) {
-        return action==CreateFolders || action==CreateNotes || action==CreateFoldersWithNotes || CopiesAttachments(action);
+        return action==CreateEntries || action==CreateFolders || action==CreateNotes || action==CreateFoldersWithNotes || CopiesAttachments(action);
     }
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
     static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint size, uint flags);
@@ -93,6 +94,7 @@ static partial class Native {
 
     internal static string[] FolderSteps(string action) {
         if(!IsFolderBatchAction(action))throw new InvalidOperationException("未知的桌面批量任务类型。");
+        if(action==CreateEntries)return new[]{"ensure_desktop_entries","verify"};
         if(action==CreateFolders)return new[]{"ensure_directories","verify"};
         if(action==CreateNotes)return new[]{"ensure_same_name_text","verify"};
         if(action==CopyAttachment)return new[]{"copy_attachment","verify"};
@@ -105,7 +107,69 @@ static partial class Native {
         return ExecuteFilePlan(desktop,plan,FolderSteps(action),checkpoint,op=>{});
     }
 
+    // A single command-line job handles a named directory and all of its texts.
+    // The only accepted payload is data. Names never reach a shell or interpreter.
+    static async Task<int> EnsureDesktopEntries(string desktop,Dictionary<string,object> plan,Func<Task> checkpoint,Action<string> beforeStep) {
+        object parent,create,files;
+        if(plan.Count!=3 || !plan.TryGetValue("parentName",out parent) || !(parent is string) ||
+           !plan.TryGetValue("createParent",out create) || !(create is bool) ||
+           !plan.TryGetValue("textFileNames",out files) || !(files is object[]))
+            throw new IOException("桌面文件计划不完整。");
+        bool createParent=(bool)create,root=((string)parent).Length==0;
+        var items=(object[])files;
+        if(items.Length>100 || (items.Length==0 && !createParent) || (root && createParent))
+            throw new IOException("请核对桌面目录和文本数量。");
+        if(String.IsNullOrEmpty(desktop) || desktop.Length<=3 || new DriveInfo(Path.GetPathRoot(desktop)).DriveType!=DriveType.Fixed)
+            throw new IOException("Windows 桌面需要位于本机固定磁盘。");
+        var destination=root?desktop:Path.Combine(desktop,FolderSegment(parent));
+        var names=items.Select(item=>FolderSegment(item)).ToArray();
+        if(names.Distinct(StringComparer.OrdinalIgnoreCase).Count()!=names.Length)
+            throw new IOException("文本文件名称重复。");
+        foreach(var name in names) {
+            if(!name.EndsWith(".txt",StringComparison.OrdinalIgnoreCase))throw new IOException("只允许创建 .txt 文件。");
+            FolderSegment(name.Substring(0,name.Length-4));
+        }
+        var paths=names.Select(name=>Path.Combine(destination,name)).ToArray();
+        if(destination.Length>=248 || paths.Any(path=>path.Length>=260))throw new IOException("桌面文件路径过长，请使用较短的名称。");
+        var held=new List<SafeFileHandle>();
+        var notes=new SafeFileHandle[paths.Length];
+        try {
+            var ancestors=new Stack<string>();
+            for(var dir=new DirectoryInfo(desktop);dir.Parent!=null;dir=dir.Parent)ancestors.Push(dir.FullName);
+            foreach(string ancestor in ancestors)held.Add(PinBatchDirectory(ancestor,false,false));
+            var directory=held.Last();
+            if(!root){
+                directory=PinBatchDirectory(destination,createParent,true);
+                if(directory!=null)held.Add(directory);
+            }
+            beforeStep("ensure_desktop_entries");
+            await checkpoint();
+            if(directory==null){
+                directory=CreateBatchDirectory(destination);
+                held.Add(directory);
+            }
+            // Check the entire list first. CREATE_NEW also protects concurrent arrivals.
+            for(int i=0;i<paths.Length;i++){
+                await checkpoint();
+                notes[i]=PinBatchNote(paths[i],false);
+                if(notes[i]!=null)held.Add(notes[i]);
+            }
+            for(int i=0;i<paths.Length;i++){
+                await checkpoint();
+                if(notes[i]!=null)continue;
+                notes[i]=PinBatchNote(paths[i],true);
+                held.Add(notes[i]);
+            }
+            beforeStep("verify");
+            await checkpoint();
+            ExplorerCopy.FolderId(directory);
+            foreach(var note in notes)ExplorerCopy.VerifyBatchNote(note,false);
+            return Math.Max(1,notes.Length);
+        } finally {foreach(var handle in held)handle.Dispose();}
+    }
+
     internal static async Task<int> ExecuteFilePlan(string desktop,Dictionary<string,object> plan,string[] steps,Func<Task> checkpoint,Action<string> beforeStep,FolderAttachment[] attachments=null) {
+        if(attachments==null && steps.SequenceEqual(FolderSteps(CreateEntries)))return await EnsureDesktopEntries(desktop,plan,checkpoint,beforeStep);
         bool copying=steps.Contains("copy_attachment") || steps.Contains("copy_attachments");
         if(!new[]{CreateFolders,CreateNotes,CreateFoldersWithNotes,CopyAttachment,CopyAttachments,CreateFoldersWithAttachments}.Any(a=>FolderSteps(a).SequenceEqual(steps)) ||
             copying!=(attachments!=null) || (copying && (attachments.Length<1 || attachments.Length>6 || attachments.Any(a=>a.Content==null))) ||

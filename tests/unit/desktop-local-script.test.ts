@@ -228,6 +228,7 @@ describe("本机 Python 修图与剪辑受控执行闭环", () => {
       "124_desktop_folder_attachment.sql",
       "125_desktop_folder_attachments.sql",
       "126_desktop_attachment_directory_repair.sql",
+      "152_desktop_entries.sql",
       "140_desktop_local_script_jobs.sql",
       "141_assistant_knowledge_tags.sql",
       "143_desktop_folder_picker.sql",

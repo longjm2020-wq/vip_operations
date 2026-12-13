@@ -165,10 +165,12 @@ static class FilePlanRunner {
                             next++;continue;
                         }
                         int verified;
-                        var names=plan.ContainsKey("folderNames")?plan["folderNames"] as object[]:null;
+                        bool entries=steps.SequenceEqual(Native.FolderSteps(Native.CreateEntries));
+                        string key=entries?"textFileNames":"folderNames";
+                        var names=plan.ContainsKey(key)?plan[key] as object[]:null;
                         if(next==steps.Length && line!=null && line.StartsWith("DONE ",StringComparison.Ordinal) &&
                             Int32.TryParse(line.Substring(5),NumberStyles.None,CultureInfo.InvariantCulture,out verified) &&
-                            names!=null && verified==names.Length && verified>=1 && verified<=100) {
+                            names!=null && verified==(entries?Math.Max(1,names.Length):names.Length) && verified>=1 && verified<=100) {
                             child.StandardInput.Close();
                             while(!child.HasExited){await Task.Delay(20);await checkpoint();}
                             if(child.ExitCode!=0)throw new IOException("后台文件脚本异常退出，无法确认结果。");
@@ -196,6 +198,7 @@ static class FilePlanRunner {
             plan["parentName"]="compound";
             if(run(Native.FolderSteps(Native.CreateFoldersWithNotes))!=2 ||
                 names.Any(n=>!File.Exists(Path.Combine(root,"compound",n,n+".txt"))))throw new Exception("Compound script did not produce the verified pairs");
+            TestDesktopEntries(root,fixture);
             TestAttachmentScript(root,fixture,plan,names);
             TestAttachmentSet(root,fixture);
             plan["parentName"]="invalid";
@@ -231,6 +234,46 @@ static class FilePlanRunner {
                 Directory.Delete(folder);
             }
             Directory.Delete(root);
+        }
+    }
+
+    static void TestDesktopEntries(string root,string fixture) {
+        var names=Enumerable.Range(1,10).Select(i=>"记事本"+i.ToString("D2")+".txt").ToArray();
+        var plan=new Dictionary<string,object>{{"parentName","操作电脑测试"},{"createParent",true},{"textFileNames",names}};
+        Func<int> run=()=>Run(plan,Native.FolderSteps(Native.CreateEntries),()=>Task.FromResult(0),CancellationToken.None,fixture).GetAwaiter().GetResult();
+        string dir=Path.Combine(root,"操作电脑测试");
+        try {
+        if(run()!=10 || Directory.GetFiles(dir).Length!=10 || Directory.GetDirectories(dir).Length!=0 ||
+            names.Any(name=>new FileInfo(Path.Combine(dir,name)).Length!=0))throw new Exception("Direct desktop text creation failed");
+        File.WriteAllText(Path.Combine(dir,names[0]),"preserve");
+        File.Delete(Path.Combine(dir,names[1]));
+        if(run()!=10 || File.ReadAllText(Path.Combine(dir,names[0]))!="preserve" || Directory.GetFiles(dir).Length!=10)
+            throw new Exception("Retry must repair only missing texts");
+        plan["parentName"]="only";plan["textFileNames"]=new string[0];
+        if(run()!=1 || !Directory.Exists(Path.Combine(root,"only")))throw new Exception("Directory-only code path failed");
+        plan["parentName"]="";plan["createParent"]=false;plan["textFileNames"]=new[]{"root.txt"};
+        if(run()!=1 || !File.Exists(Path.Combine(root,"root.txt")))throw new Exception("Desktop root text failed");
+        plan["parentName"]="missing";
+        try{run();throw new Exception("An existing-only request created a folder");}catch(IOException){}
+        plan["createParent"]=true;
+        foreach(var invalid in new[]{new[]{"ok.txt","..\\bad.txt"},new[]{"ok.txt","here.cmd"},new[]{"A.txt","a.txt"},new[]{"NUL.txt"}}){
+            plan["textFileNames"]=invalid;
+            try{run();throw new Exception("Invalid filenames accepted");}catch(IOException){}
+        }
+        if(Directory.Exists(Path.Combine(root,"missing")))throw new Exception("Wrote before validating all entries");
+        plan["parentName"]="only";plan["textFileNames"]=new[]{"first.txt","conflict.txt"};
+        Directory.CreateDirectory(Path.Combine(root,"only","conflict.txt"));
+        try{run();throw new Exception("Directory conflict accepted");}catch(IOException){}
+        if(File.Exists(Path.Combine(root,"only","first.txt")))throw new Exception("Conflict caused a partial write");
+        } finally {
+            if(Directory.Exists(dir)){
+                foreach(string name in names)File.Delete(Path.Combine(dir,name));
+                Directory.Delete(dir);
+            }
+            File.Delete(Path.Combine(root,"root.txt"));
+            string conflict=Path.Combine(root,"only","conflict.txt");
+            if(Directory.Exists(conflict))Directory.Delete(conflict);
+            if(Directory.Exists(Path.Combine(root,"only")))Directory.Delete(Path.Combine(root,"only"));
         }
     }
 

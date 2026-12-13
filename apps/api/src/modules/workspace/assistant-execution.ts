@@ -9,6 +9,7 @@ import {
 } from "../../../../../packages/contracts/src/assistant-execution.js";
 import { db, rows } from "../../../../../packages/database/src/index.js";
 import {
+  desktopEntryIntent, desktopEntryGuidance,
   desktopFolderAttachmentFollowup, desktopFolderCompoundRequest, desktopFolderCreationPlan, desktopFolderNotesIntent,
   folderAttachmentGuidance, folderBatchAttachmentGuidance, folderCompoundGuidance, folderCreationGuidance, folderNotesGuidance,
   looksLikeDesktopFolderCompound, looksLikeDesktopFolderCreation, looksLikeDesktopFolderNotes,
@@ -147,15 +148,17 @@ export async function resolveAutomaticAssistantExecution(
   const macCopy = desktopFileCopyIntent(instruction, "macos");
   const attachment = folderAttachmentIntent(instruction, attachmentCount);
   if (attachment?.relative) return {kind:"clarify",message:"请从当前对话中已核验的建目录任务继续，或写明目标子文件夹。"};
+  const entries = !attachment ? desktopEntryIntent(instruction) : undefined;
+  if(entries==="invalid")fail("INVALID_DESKTOP_ENTRIES",desktopEntryGuidance.format,400);
   const compound = desktopFolderCompoundRequest(instruction);
   if (!attachment && !compound && looksLikeDesktopFolderCompound(instruction))
     fail("INVALID_FOLDER_COMPOUND", folderCompoundGuidance.format, 400);
-  const folderPlan = attachment?.plan ?? compound?.plan ?? desktopFolderCreationPlan(instruction);
+  const folderPlan = attachment?.plan ?? entries?.plan ?? compound?.plan ?? desktopFolderCreationPlan(instruction);
   if (!folderPlan && looksLikeDesktopFolderCreation(instruction))
     fail("INVALID_FOLDER_CREATION", folderCreationGuidance.format, 400);
   if (!folderPlan && !windowsCopy && !macCopy && requestsBackgroundDesktopExecution(instruction))
     fail("BACKGROUND_COPY_UNAVAILABLE", backgroundCopyScope, 400);
-  if (nativeDesktopDeviceId && isNativeDesktopAppCommand(instruction)) {
+  if (!folderPlan && nativeDesktopDeviceId && isNativeDesktopAppCommand(instruction)) {
     const [device] =
       nativeDesktopDeviceId === preferredDeviceId
         ? await rows(
@@ -219,7 +222,7 @@ export async function resolveAutomaticAssistantExecution(
 
   const devices = await rows(
     db,
-    `SELECT id,name,platform,native_actions,desktop_folder_copy,background_file_copy,folder_creation,folder_batch_notes,folder_attachment,folder_attachments,coalesce(engine_seen_at>now()-interval '20 seconds', false) AS receiving,
+    `SELECT id,name,platform,native_actions,desktop_folder_copy,background_file_copy,folder_creation,folder_batch_notes,desktop_entries,folder_attachment,folder_attachments,coalesce(engine_seen_at>now()-interval '20 seconds', false) AS receiving,
             coalesce(last_seen_at > now() - interval '20 seconds', false) AS online
        FROM assistant_desktop_devices
       WHERE user_id = $1::bigint AND token_hash IS NOT NULL
@@ -252,6 +255,8 @@ export async function resolveAutomaticAssistantExecution(
     fail("FOLDER_ATTACHMENT_UPDATE_REQUIRED", folderBatchAttachmentGuidance.update, 409);
   if (attachment && !devices[0].folder_attachment)
     fail("FOLDER_ATTACHMENT_UPDATE_REQUIRED", folderAttachmentGuidance.update, 409);
+  if (entries && !devices[0].desktop_entries)
+    fail("DESKTOP_ENTRIES_UPDATE_REQUIRED", desktopEntryGuidance.update, 409);
   if (compound && !devices[0].folder_batch_notes)
     fail("FOLDER_COMPOUND_UPDATE_REQUIRED", folderCompoundGuidance.update, 409);
   if (folderPlan && !devices[0].folder_creation)

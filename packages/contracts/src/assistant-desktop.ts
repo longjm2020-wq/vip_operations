@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { DesktopFileCopy, DesktopPlatform } from "./desktop-file-copy.js";
-import { maxDesktopFolderAttachments, type DesktopFolderAttachment, type DesktopFolderAttachmentItem, type DesktopFolderCreationPlan, type DesktopFolderStep } from "./desktop-folder-creation.js";
+import { maxDesktopFolderAttachments, type DesktopFolderAttachment, type DesktopFolderAttachmentItem, type DesktopFolderCreationPlan, type DesktopFolderStep, type DesktopEntryRequest } from "./desktop-folder-creation.js";
 import type { LocalPythonEnvState, LocalScriptJobView } from "./desktop-local-script.js";
 
 export const desktopDevicePurposes = ["personal", "dedicated"] as const;
@@ -48,6 +48,7 @@ export const desktopTaskSchema = z
     instruction: z.string().trim().min(2).max(4000),
     attachmentIds: z.array(z.string().uuid()).max(maxDesktopFolderAttachments).optional(),
     localBrowser: z.literal(true).optional(),
+    requireFilePlan: z.literal(true).optional(),
     model: z
       .string()
       .regex(/^(?:engine\/[a-f0-9]{24}|[\w.:-]+\/[\w./:@-]+)$/)
@@ -198,7 +199,7 @@ export type DesktopTask = {
   confirmedSteps?: number;
   recentSteps?: {
     step: number;
-    action: "click" | "scroll" | "type" | "key" | "switch_window" | "wait" | "file_copy" | "locate_wecom" | "create_folders" | "create_notes" | "create_folders_and_notes" | "copy_attachment" | "copy_attachments";
+    action: "click" | "scroll" | "type" | "key" | "switch_window" | "wait" | "file_copy" | "locate_wecom" | "create_folders" | "create_notes" | "create_folders_and_notes" | "create_desktop_entries" | "copy_attachment" | "copy_attachments";
     result: "ok" | "blocked" | "uncertain";
     fileShortcut?: "copy" | "paste";
     verifiedAfterPaste?: true;
@@ -215,6 +216,7 @@ export type DesktopTask = {
   backgroundCopyAttempt?: { attemptId: string; permitted: boolean };
   /** Batch folder targets and permit identity, available only to the authenticated receiver. */
   folderCreation?: DesktopFolderCreationPlan;
+  desktopEntryPlan?: DesktopEntryRequest["plan"];
   folderCreationAttemptId?: string;
   folderSteps?: DesktopFolderStep[];
   /** Original upload metadata for the authenticated receiver. */
@@ -223,7 +225,7 @@ export type DesktopTask = {
   window: string;
   scope: "window" | "device";
   nativeAction?:
-    "open_notepad" | "focus_notepad" | "type_notepad" | "copy_finder_files" | "create_desktop_folders" | "create_folder_notes" | "create_folders_with_notes" | "copy_folder_attachment" | "copy_folder_attachments" | "create_folders_with_attachments";
+    "open_notepad" | "focus_notepad" | "type_notepad" | "copy_finder_files" | "create_desktop_entries" | "create_desktop_folders" | "create_folder_notes" | "create_folders_with_notes" | "copy_folder_attachment" | "copy_folder_attachments" | "create_folders_with_attachments";
   nativeText?: string;
   previousTaskId?: string;
   boundWindowId?: string;

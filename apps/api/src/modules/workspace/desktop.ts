@@ -40,6 +40,7 @@ import {
 import { assistantPublicText } from "../../../../../packages/contracts/src/ai-presentation.js";
 import {
   desktopFolderAttachmentTargetPolicy, desktopFolderAttachmentsSchema, desktopFolderCreationPlanSchema,
+  desktopEntryIntent, desktopEntryGuidance,
   desktopFolderAttachmentFollowup, desktopFolderCompoundRequest, desktopFolderCreationRequest, desktopFolderNotesIntent, desktopFolderNotesSteps, desktopFolderSteps,
   folderAttachmentGuidance, folderBatchAttachmentGuidance, folderCompoundGuidance, folderCreationGuidance, folderNotesGuidance,
   looksLikeDesktopFolderBatchAttachment, looksLikeDesktopFolderAttachment, looksLikeDesktopFolderCompound, looksLikeDesktopFolderCreation, looksLikeDesktopFolderNotes,
@@ -63,29 +64,34 @@ import {
 } from "../../../../../packages/contracts/src/desktop-local-script.js";
 
 function isFolderBatch(action: unknown) {
-  return action === "create_desktop_folders" || action === "create_folder_notes" || action === "create_folders_with_notes" || action === "copy_folder_attachment" || isAttachmentManifest(action);
+  return action === "create_desktop_entries" || action === "create_desktop_folders" || action === "create_folder_notes" || action === "create_folders_with_notes" || action === "copy_folder_attachment" || isAttachmentManifest(action);
 }
 
-function legacyFolderBatch(t: Row): "notes" | "compound" | "attachment" | undefined {
+function legacyFolderBatch(t: Row): "entries" | "notes" | "compound" | "attachment" | undefined {
   if (t.native_action || t.browser_only || t.previous_task_id || t.file_copy_flow) return;
   if (looksLikeDesktopFolderAttachment(t.instruction) || looksLikeDesktopFolderBatchAttachment(t.instruction) || desktopFolderAttachmentFollowup(t.instruction)) return "attachment";
+  if (desktopEntryIntent(t.instruction)) return "entries";
   if (looksLikeDesktopFolderCompound(t.instruction)) return "compound";
   if (desktopFolderNotesIntent(t.instruction)) return "notes";
 }
 
-async function resumeLegacyFolderBatch(c: Context, old: Row, mode: "notes" | "compound") {
+async function resumeLegacyFolderBatch(c: Context, old: Row, mode: "notes" | "compound" | "entries") {
   return db.$transaction(async (tx) => {
     // A new receiver must have completed a fresh authenticated poll before it can take over.
-    const device = await one(tx, `SELECT name,authorization_id,folder_notes,folder_batch_notes FROM assistant_desktop_devices
+    const device = await one(tx, `SELECT name,authorization_id,folder_notes,folder_batch_notes,desktop_entries FROM assistant_desktop_devices
       WHERE id=$1::uuid AND user_id=$2::bigint AND platform='windows' AND native_actions
         AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now()
         AND last_seen_at>now()-interval '20 seconds' AND engine_seen_at>now()-interval '20 seconds' FOR UPDATE`,
       old.device_id, c.actor.id);
     let plan, steps, sourceId: string | null = null;
-    if (mode === "compound") {
-      const request = desktopFolderCompoundRequest(old.instruction);
+    if (mode === "compound" || mode === "entries") {
+      const request = mode === "entries" ? desktopEntryIntent(old.instruction) : desktopFolderCompoundRequest(old.instruction);
+      if (request==="invalid" || (!request && mode==="entries"))
+        fail("INVALID_DESKTOP_ENTRIES",desktopEntryGuidance.format,400);
       if (!request) fail("INVALID_FOLDER_COMPOUND", folderCompoundGuidance.format, 400);
-      if (!device?.folder_batch_notes) fail("FOLDER_COMPOUND_UPDATE_REQUIRED", folderCompoundGuidance.update, 409);
+      if (mode==="entries" && !device?.desktop_entries)
+        fail("DESKTOP_ENTRIES_UPDATE_REQUIRED",desktopEntryGuidance.update,409);
+      if (!device || (mode==="compound" && !device.folder_batch_notes)) fail("FOLDER_COMPOUND_UPDATE_REQUIRED", folderCompoundGuidance.update, 409);
       if (request.deviceName && request.deviceName.toLowerCase() !== device.name.trim().toLowerCase())
         fail("DEVICE_NAME_MISMATCH", "原指令中的电脑名称与执行电脑不同，请重新核对。", 409);
       const untouched = !old.started_at && !old.step && !old.last_ack && !old.window_id && !old.history?.length;
@@ -117,8 +123,8 @@ async function resumeLegacyFolderBatch(c: Context, old: Row, mode: "notes" | "co
       WHERE id=$1::uuid AND user_id=$2::bigint AND xmin::text=$3 AND status IN ('PAUSED','NEEDS_USER')
         AND native_action IS NULL AND pending IS NULL AND planning_id IS NULL RETURNING *`,
       old.id, c.actor.id, old.control_revision, sourceId, JSON.stringify(plan), device.authorization_id,
-      mode === "compound" ? "create_folders_with_notes" : "create_folder_notes",
-      mode === "compound" ? "等待后台创建并核验子文件夹和同名文本文件" : "等待本机在原子文件夹中创建并核验同名文本文件",
+      mode === "entries" ? "create_desktop_entries" : mode === "compound" ? "create_folders_with_notes" : "create_folder_notes",
+      mode === "entries" ? desktopEntryGuidance.waiting : mode === "compound" ? "等待后台创建并核验子文件夹和同名文本文件" : "等待本机在原子文件夹中创建并核验同名文本文件",
       JSON.stringify(steps));
     if (!updated) fail("FOLDER_TASK_CHANGED", "任务状态已变化，请暂停原任务并核对后继续", 409);
     return desktopTaskView(updated);
@@ -395,6 +401,7 @@ const stepReceipt = z.object({
     "file_copy",
     "create_folders",
     "create_folders_and_notes",
+    "create_desktop_entries",
     "copy_attachment",
     "copy_attachments",
     "create_notes",
@@ -809,10 +816,15 @@ export async function queueDesktopTask(
     b.model ?? null,
   );
   const mac = capability?.platform === "macos";
+  const entries = !attachment ? desktopEntryIntent(b.instruction) : undefined;
+  if (entries==="invalid" || (entries && (b.localBrowser || previousId)))
+    fail("INVALID_DESKTOP_ENTRIES", desktopEntryGuidance.format, 400);
   const folderCompound = desktopFolderCompoundRequest(b.instruction);
   if (!attachment && ((folderCompound && (previousId || b.localBrowser)) || (!folderCompound && looksLikeDesktopFolderCompound(b.instruction))))
     fail("INVALID_FOLDER_COMPOUND", folderCompoundGuidance.format, 400);
-  const folderRequest = attachment ?? folderCompound ?? desktopFolderCreationRequest(b.instruction);
+  const folderRequest = attachment ?? entries ?? folderCompound ?? desktopFolderCreationRequest(b.instruction);
+  if (b.requireFilePlan && !folderRequest)
+    fail("FILE_PLAN_REQUIRED","未能生成后台文件计划。本次不会使用鼠标或键盘。",400);
   const folderPlan = folderRequest?.plan;
   if ((folderPlan || looksLikeDesktopFolderCreation(b.instruction)) && (!folderPlan || b.localBrowser || previousId))
     fail("INVALID_FOLDER_CREATION", folderCreationGuidance.format, 400);
@@ -882,7 +894,7 @@ export async function queueDesktopTask(
     );
   const nativeAction = mac
     ? "copy_finder_files"
-    : attachment ? attachment.action : notes ? "create_folder_notes" : folderCompound ? "create_folders_with_notes" : folderPlan ? "create_desktop_folders" : capability?.use_native
+    : entries ? "create_desktop_entries" : attachment ? attachment.action : notes ? "create_folder_notes" : folderCompound ? "create_folders_with_notes" : folderPlan ? "create_desktop_folders" : capability?.use_native
       ? requestedAction
       : undefined;
   const model =
@@ -925,7 +937,7 @@ export async function queueDesktopTask(
     }
     const d = await one(
       tx,
-      "SELECT id,platform,wecom_app,file_copy_shortcuts,desktop_folder_copy,background_file_copy,folder_creation,folder_batch_notes,folder_attachment,folder_attachments,authorization_id,native_actions,window_continuations,retained_task_id,engine_seen_at>now()-interval '20 seconds' AS engine_ready,local_browser_seen_at>now()-interval '20 seconds' AS local_browser_available FROM assistant_desktop_devices WHERE id=$1::uuid AND user_id=$2::bigint AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now() AND last_seen_at>now()-interval '20 seconds' FOR UPDATE",
+      "SELECT id,platform,wecom_app,file_copy_shortcuts,desktop_folder_copy,background_file_copy,folder_creation,folder_batch_notes,desktop_entries,folder_attachment,folder_attachments,authorization_id,native_actions,window_continuations,retained_task_id,engine_seen_at>now()-interval '20 seconds' AS engine_ready,local_browser_seen_at>now()-interval '20 seconds' AS local_browser_available FROM assistant_desktop_devices WHERE id=$1::uuid AND user_id=$2::bigint AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now() AND last_seen_at>now()-interval '20 seconds' FOR UPDATE",
       b.deviceId,
       c.actor.id,
     );
@@ -933,6 +945,7 @@ export async function queueDesktopTask(
     if (manifest && !d.folder_attachments) fail("FOLDER_ATTACHMENT_UPDATE_REQUIRED", folderBatchAttachmentGuidance.update, 409);
     if (attachment && !d.folder_attachment)
       fail("FOLDER_ATTACHMENT_UPDATE_REQUIRED", folderAttachmentGuidance.update, 409);
+    if (entries && !d.desktop_entries) fail("DESKTOP_ENTRIES_UPDATE_REQUIRED",desktopEntryGuidance.update,409);
     if (folderCompound && !d.folder_batch_notes)
       fail("FOLDER_COMPOUND_UPDATE_REQUIRED", folderCompoundGuidance.update, 409);
     const noteSource = context?.folderSource && await verifiedFolderSource(tx, c.actor.id, context.folderSource, b.deviceId, b.requestId);
@@ -1035,6 +1048,7 @@ export async function queueDesktopTask(
       b.requestId,
       b.instruction,
       model?.id ?? null,
+      entries ? desktopEntryGuidance.waiting :
       manifest ? (attachment?.action === "create_folders_with_attachments" ? "等待本机在后台批量建目录、复制并核验全部附件" : "等待本机向已指定的目录复制并核验全部附件") : file ? "等待本机将本次附件复制到指定子文件夹并核验" : folderCompound ? "等待后台创建并核验子文件夹和同名文本文件" : notes ? "等待本机在已核验的子文件夹中创建同名文本文件" : folderPlan ? "等待本机在后台批量创建并核验文件夹" : wecom ? "等待本机定位企业微信窗口" : createsDesktopFolder
         ? "等待本机在桌面新建文件夹并复制指定内容"
         : previous
@@ -1509,7 +1523,7 @@ export async function desktopControl(
     b.action === "resume"
       ? await one(
           db,
-          "SELECT platform,wecom_app,file_copy_shortcuts,desktop_folder_copy,background_file_copy,folder_creation,folder_notes,folder_batch_notes,folder_attachment,folder_attachments,file_copy_verification,authorization_id,native_actions,window_continuations,last_seen_at>now()-interval '20 seconds' AS online,engine_seen_at>now()-interval '20 seconds' AS engine_ready FROM assistant_desktop_devices WHERE id=$1::uuid AND user_id=$2::bigint AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now()",
+          "SELECT platform,wecom_app,file_copy_shortcuts,desktop_folder_copy,background_file_copy,folder_creation,folder_notes,folder_batch_notes,desktop_entries,folder_attachment,folder_attachments,file_copy_verification,authorization_id,native_actions,window_continuations,last_seen_at>now()-interval '20 seconds' AS online,engine_seen_at>now()-interval '20 seconds' AS engine_ready FROM assistant_desktop_devices WHERE id=$1::uuid AND user_id=$2::bigint AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now()",
           old.device_id,
           c.actor.id,
         )
@@ -1539,6 +1553,11 @@ export async function desktopControl(
       if (!resumeDevice.folder_attachment) fail("FOLDER_ATTACHMENT_UPDATE_REQUIRED", folderAttachmentGuidance.update, 409);
       if (!old.folder_attachment_id || !old.authorization_id || old.authorization_id !== resumeDevice.authorization_id)
         fail("FOLDER_ATTACHMENT_UNAVAILABLE", "原附件或设备授权已变化，请重新附上文件并发送指令。", 409);
+    }
+    if (old.native_action === "create_desktop_entries") {
+      if (!resumeDevice.desktop_entries) fail("DESKTOP_ENTRIES_UPDATE_REQUIRED",desktopEntryGuidance.update,409);
+      if (!old.authorization_id || old.authorization_id!==resumeDevice.authorization_id)
+        fail("AUTHORIZATION_CHANGED","原设备授权已变化，请核对后重新发送。",409);
     }
     if (old.native_action === "create_folders_with_notes") {
       if (!resumeDevice.folder_batch_notes) fail("FOLDER_COMPOUND_UPDATE_REQUIRED", folderCompoundGuidance.update, 409);
@@ -1703,10 +1722,11 @@ export async function desktopControl(
        delivered_at=CASE WHEN $3='WAITING' THEN NULL ELSE delivered_at END,
        started_at=CASE WHEN $3='RUNNING' THEN now() ELSE started_at END,updated_at=now()
      WHERE id=$1::uuid AND user_id=$2::bigint
-       AND (native_action IS NULL OR native_action NOT IN ('create_folders_with_notes','copy_folder_attachment','copy_folder_attachments','create_folders_with_attachments') OR $3<>'WAITING' OR EXISTS(
+       AND (native_action IS NULL OR native_action NOT IN ('create_desktop_entries','create_folders_with_notes','copy_folder_attachment','copy_folder_attachments','create_folders_with_attachments') OR $3<>'WAITING' OR EXISTS(
          SELECT 1 FROM assistant_desktop_devices d WHERE d.id=device_id AND d.authorization_id=$9::uuid
            AND assistant_desktop_tasks.authorization_id=d.authorization_id
-           AND CASE WHEN assistant_desktop_tasks.native_action='copy_folder_attachment'
+           AND CASE WHEN assistant_desktop_tasks.native_action='create_desktop_entries' THEN d.desktop_entries
+             WHEN assistant_desktop_tasks.native_action='copy_folder_attachment'
              THEN d.folder_attachment AND assistant_desktop_tasks.folder_attachment_id IS NOT NULL
              WHEN assistant_desktop_tasks.native_action IN ('copy_folder_attachments','create_folders_with_attachments')
              THEN d.folder_attachments ELSE d.folder_batch_notes END
@@ -1766,6 +1786,7 @@ export async function pollDesktop(
     folderCreation?: boolean;
     folderNotes?: boolean;
     folderBatchNotes?: boolean;
+    desktopEntries?: boolean;
     folderAttachment?: boolean;
     folderAttachments?: boolean;
     localPythonWorker?: boolean;
@@ -1778,6 +1799,8 @@ export async function pollDesktop(
   const platform = options.platform ?? "windows";
   if (options.folderCreation && (platform !== "windows" || !options.nativeActions))
     fail("INVALID_CAPABILITY", "后台批量建目录需要 Windows 本机执行能力", 400);
+  if (options.desktopEntries && !options.folderCreation)
+    fail("INVALID_CAPABILITY","后台桌面文件操作需要 Windows 目录任务能力",400);
   if (options.folderNotes && !options.folderCreation)
     fail("INVALID_CAPABILITY", "创建同名文本文件需要 Windows 后台目录任务能力", 400);
   if (options.folderBatchNotes && !options.folderNotes)
@@ -1827,6 +1850,7 @@ export async function pollDesktop(
          folder_creation=CASE WHEN $6 THEN folder_creation ELSE $15::boolean END,
          folder_notes=CASE WHEN $6 THEN folder_notes ELSE $16::boolean END,
          folder_batch_notes=CASE WHEN $6 THEN folder_batch_notes ELSE $17::boolean END,
+         desktop_entries=CASE WHEN $6 THEN desktop_entries ELSE $20::boolean END,
          folder_attachments=CASE WHEN $6 THEN folder_attachments ELSE $19::boolean END,
          folder_attachment=CASE WHEN $6 THEN folder_attachment ELSE $18::boolean END,
          wecom_app=CASE WHEN $6 THEN wecom_app ELSE $14::boolean END,
@@ -1854,6 +1878,7 @@ export async function pollDesktop(
       !!options.folderBatchNotes,
       !!options.folderAttachment,
       !!options.folderAttachments,
+      !!options.desktopEntries,
     );
     if (!d || options.statusOnly)
       return { task: null, authorizationId: d?.authorization_id ?? null };
@@ -1872,6 +1897,7 @@ export async function pollDesktop(
        AND (NOT browser_only OR $4::boolean) AND (CASE WHEN $7='macos' THEN native_action='copy_finder_files'
          ELSE native_action IS DISTINCT FROM 'copy_finder_files' AND (native_action IS NULL OR $5::boolean) END)
        AND (native_action IS DISTINCT FROM 'create_desktop_folders' OR $11::boolean)
+       AND (native_action IS DISTINCT FROM 'create_desktop_entries' OR $16::boolean)
        AND (native_action IS DISTINCT FROM 'create_folder_notes' OR $12::boolean)
        AND (native_action IS DISTINCT FROM 'create_folders_with_notes' OR $13::boolean)
        AND (native_action IS DISTINCT FROM 'copy_folder_attachment' OR $14::boolean)
@@ -1892,10 +1918,13 @@ export async function pollDesktop(
       !!options.folderBatchNotes,
       !!options.folderAttachment,
       !!options.folderAttachments,
+      !!options.desktopEntries,
     );
     const legacyMode = row && legacyFolderBatch(row);
-    if (row && ["WAITING", "RUNNING"].includes(row.status) && (legacyMode === "compound" || legacyMode === "attachment")) {
+    if (row && ["WAITING", "RUNNING"].includes(row.status) && (legacyMode === "entries" || legacyMode === "compound" || legacyMode === "attachment")) {
       const stage = legacyMode === "attachment" ? "旧任务没有绑定附件，请停止原任务并随新指令附上要复制的文件。"
+        : legacyMode==="entries"
+        ? desktopEntryIntent(row.instruction)==="invalid" ? desktopEntryGuidance.format : "已暂停逐步点击。请在原电脑启动 1.13.0 或以上版本，再点「继续当前任务」以后台补齐文件。"
         : desktopFolderCompoundRequest(row.instruction)
         ? "已暂停旧版窗口操作。请更新桌面端后点击「继续当前任务」，在后台完成原任务。"
         : "请停止旧任务并重新发送完整指令。" + folderCompoundGuidance.format;
@@ -2301,7 +2330,13 @@ async function settleVerifiedPaste(
 }
 
 function folderCreationDelivery(row: Row): DesktopTask {
-  return { ...desktopTaskView(row), folderCreation: row.folder_creation, folderCreationAttemptId: row.planning_id };
+  return {
+    ...desktopTaskView(row),
+    ...(row.native_action === "create_desktop_entries"
+      ? {desktopEntryPlan:row.folder_creation}
+      : {folderCreation:row.folder_creation}),
+    folderCreationAttemptId: row.planning_id,
+  };
 }
 
 const folderClaim = z.object({ authorizationId: z.string().uuid(), attemptId: z.string().uuid() });
@@ -2318,7 +2353,7 @@ export async function controlFolderCreation(c: Context, deviceId: string, id: st
   const b = parse(folderCreationControl, input);
   return db.$transaction(async (tx) => {
     const device = await one(tx,
-      `SELECT id,folder_notes,folder_batch_notes,folder_attachment,folder_attachments FROM assistant_desktop_devices WHERE id=$1::uuid AND user_id=$2::bigint
+      `SELECT id,folder_notes,folder_batch_notes,desktop_entries,folder_attachment,folder_attachments FROM assistant_desktop_devices WHERE id=$1::uuid AND user_id=$2::bigint
        AND platform='windows' AND native_actions AND folder_creation AND authorization_id=$3::uuid
        AND token_hash IS NOT NULL AND revoked_at IS NULL AND expires_at>now() FOR UPDATE`,
       deviceId, c.actor.id, b.authorizationId);
@@ -2326,9 +2361,11 @@ export async function controlFolderCreation(c: Context, deviceId: string, id: st
     const task = await one(tx,
       `SELECT *,delivered_at>now()-interval '30 seconds' AS delivered FROM assistant_desktop_tasks
        WHERE id=$1::uuid AND user_id=$2::bigint AND device_id=$3::uuid AND authorization_id=$4::uuid
-       AND native_action IN ('create_desktop_folders','create_folder_notes','create_folders_with_notes','copy_folder_attachment','copy_folder_attachments','create_folders_with_attachments') FOR UPDATE`,
+       AND native_action IN ('create_desktop_entries','create_desktop_folders','create_folder_notes','create_folders_with_notes','copy_folder_attachment','copy_folder_attachments','create_folders_with_attachments') FOR UPDATE`,
       id, c.actor.id, deviceId, b.authorizationId);
     if (!task) fail("FOLDER_TASK_CHANGED", "请核对原批量文件任务及其设备授权", 409);
+    const entries = task.native_action === "create_desktop_entries";
+    if(entries && !device.desktop_entries) fail("DESKTOP_ENTRIES_UPDATE_REQUIRED",desktopEntryGuidance.update,409);
     const notes = task.native_action === "create_folder_notes";
     const manifest = isAttachmentManifest(task.native_action);
     if (manifest && !device.folder_attachments) fail("FOLDER_ATTACHMENT_UPDATE_REQUIRED", folderBatchAttachmentGuidance.update, 409);
@@ -2347,7 +2384,8 @@ export async function controlFolderCreation(c: Context, deviceId: string, id: st
         fail("FOLDER_ATTACHMENT_MISMATCH", "请按本次选择顺序核验全部附件内容。", 409);
       if ((attachment && b.sha256 !== task.folder_attachment.sha256) || (!attachment && b.sha256 !== undefined))
         fail("FOLDER_ATTACHMENT_MISMATCH", "本机核验的附件摘要与原任务不一致。", 409);
-      if (task.folder_creation.folderNames.length !== b.verifiedCount)
+      const expectedCount=entries ? Math.max(1,task.folder_creation.textFileNames.length) : task.folder_creation.folderNames.length;
+      if (expectedCount !== b.verifiedCount)
         fail("FOLDER_COUNT_MISMATCH", "本机核验的目录数量与计划不符", 409);
       if (task.status === "DONE" && task.last_ack === b.attemptId) return desktopTaskView(task);
     }
@@ -2359,16 +2397,20 @@ export async function controlFolderCreation(c: Context, deviceId: string, id: st
       const started = await one(tx,
         `UPDATE assistant_desktop_tasks SET status='RUNNING',stage=$2,
          started_at=now(),updated_at=now() WHERE id=$1::uuid RETURNING *`, id,
+        entries ? "正在用本机代码批量创建并核验桌面文件，可以继续使用电脑" :
         manifest ? "正在后台执行目录计划，逐份复制并核验全部附件" : attachment ? "正在后台复制附件并逐个核验内容" : compound ? "正在后台创建并核验子文件夹和同名文本文件" :
           notes ? "正在后台创建并核验子文件夹中的同名文本文件" : "正在后台批量创建并核验文件夹");
       return folderCreationDelivery(started!);
     }
-    const stage = manifest ? `已核验「${task.folder_creation.parentName}」中的 ${b.verifiedCount} 个子文件夹里的 ${b.verifiedCount * task.folder_attachments.length} 份副本。每个子文件夹均有 ${task.folder_attachments.length} 个附件，内容与原文件一致。` : attachment ? `已核验「${task.folder_creation.parentName}」中 ${b.verifiedCount} 个指定子文件夹内的「${task.folder_attachment.name}」，内容与本次附件一致。` :
+    const stage = entries ? (task.folder_creation.textFileNames.length
+      ? `已在桌面${task.folder_creation.parentName ? "「"+task.folder_creation.parentName+"」" : ""}核验 ${b.verifiedCount} 个文本文件（${task.folder_creation.textFileNames[0]}${b.verifiedCount>1?" 等":""}）。已有文件保留原内容。`
+      : `已核验桌面文件夹「${task.folder_creation.parentName}」。`) :
+      manifest ? `已核验「${task.folder_creation.parentName}」中的 ${b.verifiedCount} 个子文件夹里的 ${b.verifiedCount * task.folder_attachments.length} 份副本。每个子文件夹均有 ${task.folder_attachments.length} 个附件，内容与原文件一致。` : attachment ? `已核验「${task.folder_creation.parentName}」中 ${b.verifiedCount} 个指定子文件夹内的「${task.folder_attachment.name}」，内容与本次附件一致。` :
       compound ? `已核验「${task.folder_creation.parentName}」中的 ${b.verifiedCount} 个子文件夹，以及每个子文件夹内的同名 .txt 文件` :
       notes ? `已核验「${task.folder_creation.parentName}」中 ${b.verifiedCount} 个指定子文件夹内的同名 .txt 文件` :
       `已核验桌面文件夹「${task.folder_creation.parentName}」中的 ${b.verifiedCount} 个指定子文件夹`;
     const previousTotal = desktopStepReceipts(task).confirmedSteps;
-    const receipt = { step: task.step + 1, action: manifest ? "copy_attachments" : attachment ? "copy_attachment" : compound ? "create_folders_and_notes" : notes ? "create_notes" : "create_folders", result: "ok", description: stage,
+    const receipt = { step: task.step + 1, action: entries ? "create_desktop_entries" : manifest ? "copy_attachments" : attachment ? "copy_attachment" : compound ? "create_folders_and_notes" : notes ? "create_notes" : "create_folders", result: "ok", description: stage,
       ...(previousTotal !== undefined ? { confirmedTotal: previousTotal + 1 } : {}) };
     const complete = await one(tx,
       `UPDATE assistant_desktop_tasks SET status='DONE',stage=$2,step=step+1,history=$3::jsonb,

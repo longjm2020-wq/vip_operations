@@ -22,6 +22,7 @@ const backgroundTaskLabels: Partial<Record<NonNullable<DesktopTask["nativeAction
   copy_folder_attachment: "后台分发附件",
   copy_folder_attachments: "后台分发附件",
   create_folders_with_attachments: "后台建目录并分发附件",
+  create_desktop_entries: "本机代码 · 后台执行",
   create_desktop_folders: "后台批量建文件夹",
   create_folder_notes: "后台批量建文本",
   create_folders_with_notes: "后台批量建目录和文本",
@@ -30,6 +31,7 @@ const backgroundTaskLabels: Partial<Record<NonNullable<DesktopTask["nativeAction
 const folderStepLabels: Record<NonNullable<DesktopTask["folderSteps"]>[number], string> = {
   copy_attachment: "按附件原名复制到每个指定子目录",
   copy_attachments: "将每个附件按原名复制到每个指定子目录",
+  ensure_desktop_entries: "按清单补齐桌面文件夹或文本文件，保留已有内容",
   ensure_directories: "按名称清单补齐父目录和子目录",
   ensure_same_name_text: "在每个子目录中补齐同名 .txt 文件",
   verify: "核对清单中的所有目标并返回结果",
@@ -41,6 +43,7 @@ const actionLabels: Record<StepReceipt["action"], string> = {
   file_copy: "后台复制文件",
   copy_attachment: "复制并核验附件",
   copy_attachments: "复制并核验各目录中的全部附件",
+  create_desktop_entries: "后台创建并核验桌面文件",
   create_folders: "批量创建文件夹",
   create_notes: "核对同名文本文件",
   create_folders_and_notes: "创建并核验目录和同名文本",
@@ -66,7 +69,7 @@ function receiptAction(receipt: StepReceipt) {
 function receiptResult(receipt: StepReceipt) {
   if (receipt.action === "key" && receipt.fileShortcut === "paste" && receipt.verifiedAfterPaste)
     return "事后已核验";
-  if (["file_copy", "copy_attachment", "copy_attachments", "create_folders", "create_notes", "create_folders_and_notes"].includes(receipt.action) && receipt.result === "ok") return "已核验";
+  if (["file_copy", "copy_attachment", "copy_attachments", "create_desktop_entries", "create_folders", "create_notes", "create_folders_and_notes"].includes(receipt.action) && receipt.result === "ok") return "已核验";
   return resultLabels[receipt.result];
 }
 
@@ -84,6 +87,8 @@ function handoffHint(task: DesktopTask, device?: DesktopDevice, missingDirectory
   }
   if (task.folderAttachment || task.folderAttachments?.length)
     return "请按任务提示核对目标目录和同名文件，再继续补齐附件。";
+  if (task.nativeAction === "create_desktop_entries")
+    return "请核对桌面上的目录和同名文件，继续时只补齐缺失项。";
   if (task.nativeAction === "create_folders_with_notes")
     return "请核对任务提示中的目录或文件，处理后继续，客户端会补齐缺少的目录和同名文本。";
   if (task.nativeAction === "create_folder_notes")
@@ -198,9 +203,9 @@ export function AssistantDesktopTaskCard({
       <div className="assistant-desktop-task-meta">
         {task.localBrowser && "本地浏览器 · "}
         {backgroundLabel && `${backgroundLabel} · `}
-        {task.deviceName || device?.name || "所选电脑"} · 步骤回执 {task.step}{" "}
-        次
-        {typeof task.confirmedSteps === "number" &&
+        {task.deviceName || device?.name || "所选电脑"}
+        {task.nativeAction !== "create_desktop_entries" && ` · 步骤回执 ${task.step} 次`}
+        {task.nativeAction !== "create_desktop_entries" && typeof task.confirmedSteps === "number" &&
           ` · 已确认执行 ${task.confirmedSteps} 步`}
         {!backgroundLabel && (task.window ? ` · ${task.window}` : " · 暂无窗口记录")}
         <time dateTime={task.updatedAt}>

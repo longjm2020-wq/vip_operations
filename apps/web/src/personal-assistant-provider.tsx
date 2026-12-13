@@ -2202,61 +2202,161 @@ export function PersonalAssistantProvider({
     const isolated = workPlan(value);
     if (isolated) {
       if (isolated.kind === "blocked") {
-        if (isolated.next) setWorkSettings({reason: isolated.reason, next: isolated.next});
+        if (isolated.next)
+          setWorkSettings({ reason: isolated.reason, next: isolated.next });
         else setError(isolated.reason);
         return;
       }
-      if (agent.attachments.length) { setError("请单独发送这条操作指令。附件已保留。"); return; }
-      if (isolated.kind === "tools") {
-        try { await openWorkTools(isolated.tool); if (isCurrent()) setText(""); }
-        catch (e) { if (isCurrent()) setError((e as Error).message); }
+      if (agent.attachments.length) {
+        setError("请单独发送这条操作指令。附件已保留。");
         return;
       }
-      if (isolated.kind==="worker" || isolated.kind==="assist") {
-        const foreground=isolated.kind==="assist";
-        const accepted=await modal.confirm({
-          zIndex:2200,
-          title:foreground?"允许小序使用这台电脑的鼠标和键盘？":"在独立电脑上执行？",
-          content:<><p>{isolated.name} · {value}</p><p>{foreground?"操作期间请暂时不要移动鼠标或打字。可在任务卡停止。":"你可以继续使用当前电脑。"}</p></>,
-          okText:"开始操作",cancelText:"取消",autoFocusButton:"cancel",
+      if (isolated.kind === "tools") {
+        try {
+          await openWorkTools(isolated.tool);
+          if (isCurrent()) setText("");
+        } catch (e) {
+          if (isCurrent()) setError((e as Error).message);
+        }
+        return;
+      }
+      if (
+        isolated.kind === "worker" ||
+        isolated.kind === "assist" ||
+        isolated.kind === "files"
+      ) {
+        const foreground = isolated.kind === "assist";
+        const accepted = await modal.confirm({
+          zIndex: 2200,
+          title:
+            isolated.kind === "files"
+              ? "在后台创建并核验文件？"
+              : foreground
+                ? "允许小序使用这台电脑的鼠标和键盘？"
+                : "在独立电脑上执行？",
+          content:
+            isolated.kind === "files" ? (
+              <>
+                <p>
+                  {isolated.name} · {isolated.summary}
+                </p>
+                <p>{value}</p>
+                <p>使用本机代码执行，不占用键鼠。已有同名文件不会被覆盖。</p>
+              </>
+            ) : (
+              <>
+                <p>
+                  {isolated.name} · {value}
+                </p>
+                <p>
+                  {foreground
+                    ? "操作期间请暂时不要移动鼠标或打字。可在任务卡停止。"
+                    : "你可以继续使用当前电脑。"}
+                </p>
+              </>
+            ),
+          okText: "开始操作",
+          cancelText: "取消",
+          autoFocusButton: "cancel",
         });
         if (!accepted || !isCurrent() || activeSend.current) return;
       }
       activeSend.current = requestId;
-      setSending(true); setError(""); setSection("chat"); setOpen(true); setText("");
-      speech.stop(); voice.stop();
+      setSending(true);
+      setError("");
+      setSection("chat");
+      setOpen(true);
+      setText("");
+      speech.stop();
+      voice.stop();
       const live = () => isCurrent() && activeSend.current === requestId;
-      const append = (role: "assistant" | "user", body: string) => {
-        if (live()) setLocalEmbeddedMessages(old => [...old, {
-          id: crypto.randomUUID(), role, text: body, createdAt: new Date().toISOString(),
-        }]);
+      const append = (
+        role: "assistant" | "user",
+        body: string,
+        desktopTaskId?: string,
+      ) => {
+        if (live())
+          setLocalEmbeddedMessages((old) => [
+            ...old,
+            {
+              id: crypto.randomUUID(),
+              role,
+              text: body,
+              createdAt: new Date().toISOString(),
+              ...(desktopTaskId ? { desktopTaskId } : {}),
+            },
+          ]);
       };
       append("user", value);
       try {
         if (isolated.kind === "web") {
           setWebPaused(false);
-          const job = browserRun(isolated, note => { if (live()) setEmbeddedBrowserRunningNote(note); }, live);
+          const job = browserRun(
+            isolated,
+            (note) => {
+              if (live()) setEmbeddedBrowserRunningNote(note);
+            },
+            live,
+          );
           backgroundRun.current = job;
           append("assistant", await job.execute());
         } else {
           const snapshot = await desktop.refetch();
           if (!live()) return;
-          const target = snapshot.data?.devices.find(d => d.id === isolated.id);
-          if (snapshot.error || !target || !target.online || !target.crossWindowAuthorized ||
-              target.name !== isolated.name ||
-              (isolated.kind==="worker" && target.id === localDesktopId) ||
-              (isolated.kind==="assist" && nativeDesktop && target.id !== localDesktopId))
+          const target = snapshot.data?.devices.find(
+            (d) => d.id === isolated.id,
+          );
+          if (
+            snapshot.error ||
+            !target ||
+            !target.online ||
+            !target.crossWindowAuthorized ||
+            target.name !== isolated.name ||
+            (isolated.kind === "worker" && target.id === localDesktopId) ||
+            ((isolated.kind === "assist" ||
+              (isolated.kind === "files" && workMode === "assist")) &&
+              nativeDesktop &&
+              target.id !== localDesktopId)
+          )
             throw new Error("电脑连接已变化，未向其他设备发送任务。");
-          await api("/my-workspace/assistant/desktop/tasks", "POST", {
-            deviceId: target.id, instruction: isolated.instruction, requestId,
-          }, requestId);
-          append("assistant", "已提交给 " + target.name + "。在「我的电脑」查看进度、暂停或停止任务。");
+          const response = await api(
+            "/my-workspace/assistant/desktop/tasks",
+            "POST",
+            {
+              deviceId: target.id,
+              instruction: isolated.instruction,
+              requestId,
+              ...(isolated.kind === "files" ? { requireFilePlan: true } : {}),
+            },
+            requestId,
+          );
+          if (isolated.kind === "files") {
+            append(
+              "assistant",
+              "已提交给「" + target.name + "」在后台处理。你可以继续使用电脑。",
+              response.data?.id,
+            );
+          } else {
+            append(
+              "assistant",
+              "已提交给 " +
+                target.name +
+                "。在「我的电脑」查看进度、暂停或停止任务。",
+            );
+          }
           if (live()) {
-            if(isolated.kind==="assist")setWorkMode("smart");
-            setSection("desktop"); void desktop.refetch();
+            if (
+              isolated.kind === "assist" ||
+              (isolated.kind === "files" && workMode === "assist")
+            )
+              setWorkMode("smart");
+            if (isolated.kind !== "files") setSection("desktop");
+            void desktop.refetch();
           }
         }
       } catch (e) {
+        if (live() && isolated.kind === "files")
+          setText((prev) => prev || value);
         append("assistant", "任务已停止或结果待核对 · " + (e as Error).message);
       } finally {
         if (activeSend.current === requestId) {

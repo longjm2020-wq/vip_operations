@@ -382,6 +382,67 @@ test("工作模式简化后智能模式在提交前确认具体设备", async ({
   });
 });
 
+test("工作模式简化后桌面批量文本优先用本机代码，不经过识屏或聊天模型", async ({
+  page,
+}, testInfo) => {
+  const { state, requests } = await desktopScenario(page, true, false);
+  state.authorized = true;
+  state.engineReady = true;
+  const instruction =
+    "在电脑桌面新建一个叫操作电脑测试文件夹，在目录下新建10个记事本文件";
+  const queued: unknown[] = [];
+  await page.route(
+    "**/api/v1/my-workspace/assistant/desktop/tasks",
+    async (route) => {
+      const task = route.request().postDataJSON();
+      queued.push(task);
+      state.tasks.push({
+        ...task,
+        id: jobId,
+        status: "RUNNING",
+        nativeAction: "create_desktop_entries",
+        step: 0,
+        folderSteps: ["ensure_desktop_entries", "verify"],
+        stage: "正在用本机代码批量创建并核验桌面文件，可以继续使用电脑",
+        updatedAt: new Date().toISOString(),
+      });
+      await route.fulfill({ json: { data: state.tasks[0] } });
+    },
+  );
+  await page.goto("/my-workspace");
+  const composer = page.locator(".assistant-compose:visible").first();
+  await expect(
+    composer.getByRole("button", { name: /^AI 工作模式/ }),
+  ).toHaveText("智能模式", { timeout: 21000 });
+  await expect.poll(() => state.completedStatus).toBeGreaterThan(0);
+  await composer.getByRole("button", { name: "展开输入框" }).click();
+  const input = composer.locator("textarea").first();
+  await input.fill(instruction);
+  await input.press("Enter");
+  const confirm = page
+    .getByRole("dialog")
+    .filter({ hasText: "在后台创建并核验文件" });
+  await expect(confirm).toContainText("记事本01.txt 至 记事本10.txt");
+  await expect(confirm).toContainText("不占用键鼠");
+  await expect(confirm).toContainText("本机测试电脑");
+  expect(queued).toHaveLength(0);
+  await confirm.getByRole("button", { name: "开始操作" }).click();
+  await expect.poll(() => queued.length).toBe(1);
+  expect(queued[0]).toMatchObject({
+    deviceId: desktopFixtureId,
+    instruction,
+    requireFilePlan: true,
+  });
+  const card = page.locator(".assistant-desktop-task:visible").first();
+  await expect(card).toContainText("本机代码 · 后台执行");
+  await expect(card).not.toContainText("正在观察当前窗口");
+  await card.screenshot({
+    path: testInfo.outputPath("entries-card.png"),
+    animations: "disabled",
+  });
+  expect(requests).toHaveLength(0);
+});
+
 test("工作模式简化后独立浏览可暂停、继续和接手", async ({ page }) => {
   const { state, requests } = await desktopScenario(page);
   let release!: () => void;

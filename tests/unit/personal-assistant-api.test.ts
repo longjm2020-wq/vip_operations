@@ -212,6 +212,7 @@ beforeAll(async () => {
     "124_desktop_folder_attachment.sql",
     "125_desktop_folder_attachments.sql",
     "126_desktop_attachment_directory_repair.sql",
+    "152_desktop_entries.sql",
     "111_realtime_native_app_commands.sql",
   ])
     await fixture.database.exec(
@@ -1347,6 +1348,36 @@ describe("assistant business tools and private memory", () => {
     expect((await fixture.database!.query("SELECT id,native_action,model_ref,folder_source_task_id,folder_steps FROM assistant_desktop_tasks")).rows)
       .toEqual([{id:taskId,native_action:"create_folders_with_notes",model_ref:null,folder_source_task_id:null,
         folder_steps:["ensure_directories","ensure_same_name_text","verify"]}]);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it("routes a desktop entry plan without any chat or vision credentials", async () => {
+    const deviceId = randomUUID();
+    await fixture.database!.exec(
+      "UPDATE runware_settings SET enabled=false,verified_at=NULL",
+    );
+    await fixture.database!.query(
+      `INSERT INTO assistant_desktop_devices
+      (id,user_id,name,session_hash,token_hash,last_seen_at,engine_seen_at,native_actions,authorization_id,folder_creation,desktop_entries)
+      VALUES($1,7,'样品室','s','t',now(),now(),true,$2,true,true)`,
+      [deviceId, randomUUID()],
+    );
+    const req = {
+      ...input(),
+      desktopDeviceId: deviceId,
+      confirmedDesktopId: deviceId,
+      autoExecution: true,
+      message:
+        "在电脑桌面新建一个叫操作电脑测试文件夹，在目录下新建10个记事本文件",
+    };
+    const reply = await sendAssistant(actor(), req);
+    expect(reply.messages.at(-1)?.desktopTaskId).toEqual(expect.any(String));
+    expect(
+      (
+        await fixture.database!.query(
+          "SELECT native_action,model_ref FROM assistant_desktop_tasks",
+        )
+      ).rows,
+    ).toEqual([{ native_action: "create_desktop_entries", model_ref: null }]);
     expect(fetch).not.toHaveBeenCalled();
   });
   const batchCapabilities = { nativeActions: true, folderCreation: true, folderNotes: true };
