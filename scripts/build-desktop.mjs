@@ -158,6 +158,7 @@ const args = [
   path.join(root, "apps/desktop/IndependentBrowser.cs"),
   path.join(root, "apps/desktop/MachineSetup.cs"),
   path.join(root, "apps/desktop/IsolatedWindows.cs"),
+  path.join(root, "apps/desktop/ChildWorkspace.cs"),
   path.join(root, "apps/desktop/DesktopExplorer.cs"),
   path.join(root, "apps/desktop/ExplorerCopy.cs"),
   path.join(root, "apps/desktop/FolderCreation.cs"),

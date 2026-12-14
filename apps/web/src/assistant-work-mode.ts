@@ -1,5 +1,6 @@
 import {
   independentRoute,
+  localChildPlan,
   type IndependentWork,
   type WorkSetupAction,
 } from "./independent-work.js";
@@ -49,10 +50,32 @@ export function planWork(
 ): Plan | undefined {
   const text = input.trim().replace(/^(?:请帮我|请你|帮我|请)\s*/u, "");
   if (!text) return;
+  // Respect an explicit request to keep the foreground free, even in smart mode.
+  const quiet = text.replace(
+    /[，,。\s]*(?:请)?(?:不要|别|不)(?:影响|打扰)我(?:正常)?(?:使用|操作)?(?:这台)?(?:电脑)?[。！!\s]*$/u,
+    "",
+  );
+  if (quiet !== text) {
+    if (!opts.enabled) return paused;
+    const plan = quiet && resolvePlan(quiet, quiet, "independent", opts);
+    return (
+      plan ||
+      block("请说明要在后台处理的网页、文件或软件。当前桌面不会被操作。")
+    );
+  }
+  return resolvePlan(input, text, mode, opts);
+}
+
+function resolvePlan(
+  input: string,
+  text: string,
+  mode: WorkMode,
+  opts: Options,
+): Plan | undefined {
   const explicit =
     mode === "assist" && /^(打开|访问)/.test(text)
       ? undefined
-      : independentRoute(input, opts);
+      : independentRoute(text, opts);
   if (explicit) {
     if (explicit.kind === "blocked" && !opts.enabled) return paused;
     return explicit;
@@ -172,6 +195,13 @@ export function planWork(
       "请在「我的电脑」选定独立设备。当前桌面不会被操作。",
       "manage",
     );
+  const instruction = text.replace(
+    /^(?:在|用)(?:我的|这台|本机)?电脑(?:上|中|里)?[，,\s]*/u,
+    "",
+  );
+  if (!instruction) return block("请描述要在独立电脑上执行的任务。");
+  const localChild = localChildPlan(instruction, opts);
+  if (localChild) return localChild;
   const workers = opts.devices.filter(
     (d) => dedicated.test(d.name) && d.id !== opts.local,
   );
@@ -184,11 +214,6 @@ export function planWork(
       return block("请在「我的电脑」选择一台可用的独立电脑。", "manage");
     return block("后台操作软件需要一台独立电脑。当前电脑不会被占用。", "setup");
   }
-  const instruction = text.replace(
-    /^(?:在|用)(?:我的|这台|本机)?电脑(?:上|中|里)?[，,\s]*/u,
-    "",
-  );
-  if (!instruction) return block("请描述要在独立电脑上执行的任务。");
   return {
     kind: "worker",
     id: chosen.id,

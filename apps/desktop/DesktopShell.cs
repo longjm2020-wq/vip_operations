@@ -963,10 +963,34 @@ sealed class DesktopShell : Form {
         localSessions.ApplyTheme(dark);
         foreach(var b in browsers)b.Theme(dark);
     }
+    ChildWorkspace childWorkspace;
+    async Task RequestChild(){
+        if(!CanWork()||!ready||!ShellPolicy.Trusted(workspace.CoreWebView2.Source))throw new InvalidOperationException("请登录工作台并连接本机。");
+        string handled=await workspace.CoreWebView2.ExecuteScriptAsync("(() => window === window.top && location.pathname === '/my-workspace' && !window.dispatchEvent(new Event('xuti-child-setup',{cancelable:true})))()");
+        if(handled!="true")throw new InvalidOperationException("请回「我的工作台」发送「打开AI桌面」。");
+    }
+    async Task<object> ChildCommand(string action,Dictionary<string,object> data,long version){
+        string host=AssistantForm.S(data,"host");
+        if(IsolatedWindows.Child||IsolatedWindows.Guest||!CanWork()||assistant.DeviceId!=host)
+            throw new InvalidOperationException("请先在当前电脑连接并授权小序。");
+        if(action=="workspace-child-start"){
+            await assistant.RefreshStatus();
+            if(!CanWork() || version!=navigation || assistant.DeviceId!=host)throw new InvalidOperationException("本机授权已变化。");
+            if(!MachineSetup.ChildEnabled()){
+                WorkPanel("child");
+                throw new InvalidOperationException("请在独立工作空间点「连接 AI 桌面」并确认启用 Windows 子会话，完成后重新派单。");
+            }
+            if(childWorkspace==null||childWorkspace.IsDisposed)
+                childWorkspace=new ChildWorkspace(()=>CanWork() && version==navigation && assistant.DeviceId==host);
+        }
+        if(childWorkspace==null || childWorkspace.IsDisposed)throw new InvalidOperationException("AI 桌面已关闭，请重新连接。");
+        return await childWorkspace.Execute(action,data);
+    }
     WorkspaceTools tools;
     IndependentBrowser independent;
     bool CanWork(){return !exiting && assistant.EngineReady && assistant.Authorized && IsolatedWindows.Alive;}
     void StopIndependent(){
+        if(childWorkspace!=null&&!childWorkspace.IsDisposed)childWorkspace.Close();
         if(independent!=null&&!independent.IsDisposed)independent.Stop(false);
         if(tools!=null&&!tools.IsDisposed)tools.StopJob();
     }
@@ -974,7 +998,7 @@ sealed class DesktopShell : Form {
         if(tools==null||tools.IsDisposed)tools=new WorkspaceTools(CanWork,()=>{
             if(independent==null||independent.IsDisposed)throw new InvalidOperationException("请从工作台先发送后台浏览指令。");
             independent.Show();independent.WindowState=FormWindowState.Normal;independent.Activate();
-        });
+        },RequestChild);
         tools.Hint(mode);tools.Show();tools.Activate();
     }
     void ShowTasks(){embeddedBrowser.HidePanel();taskPanel.Visible=true;workPanel.Visible=false;}
@@ -1112,7 +1136,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,localSessionHub:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",localSessionHub:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -1138,7 +1162,9 @@ sealed class DesktopShell : Form {
             string action=AssistantForm.S(data,"action");id=AssistantForm.S(data,"id");
             if(action.StartsWith("workspace-",StringComparison.Ordinal)){
                 object result;
-                if(action=="workspace-tools"){
+                if(action.StartsWith("workspace-child-",StringComparison.Ordinal)){
+                    result=await ChildCommand(action,data,version);
+                }else if(action=="workspace-tools"){
                     WorkPanel(AssistantForm.S(data,"tool"));result=new {ok=true};
                 } else {
                     if(independent==null||independent.IsDisposed){

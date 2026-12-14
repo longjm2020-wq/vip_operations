@@ -14,6 +14,13 @@ export type WorkSetupAction = "resume" | "connect" | "manage" | "setup";
 export type IndependentWork =
   | { kind: "web"; mode: BrowserMode; url: string; instruction: string }
   | { kind: "worker"; id: string; name: string; instruction: string }
+  | {
+      kind: "child";
+      host: string;
+      name: string;
+      instruction: string;
+      expected?: string;
+    }
   | { kind: "tools"; tool: "inventory" | "panel" | "child" | "vm" }
   | { kind: "blocked"; reason: string; next?: WorkSetupAction };
 type Device = {
@@ -26,10 +33,43 @@ type Options = {
   enabled: boolean;
   desktop: boolean;
   extension: boolean;
+  autoChild?: boolean;
   devices: Device[];
   preferred?: string;
   local?: string;
 };
+
+export function localChildPlan(
+  instruction: string,
+  options: Options,
+): IndependentWork | undefined {
+  if (!options.enabled || !options.desktop || !options.autoChild) return;
+  const host = options.devices.find((d) => d.id === options.local);
+  const preferred = options.devices.find((d) => d.id === options.preferred);
+  if (preferred && preferred.id !== host?.id) {
+    // A previously selected remote machine must not be silently replaced.
+    if (!host || preferred.name !== "AI子会话 · " + host.name) return;
+  }
+  if (
+    !host?.online ||
+    !host.crossWindowAuthorized ||
+    /^AI(?:子会话|虚拟机) · /.test(host.name)
+  )
+    return {
+      kind: "blocked",
+      reason: "请先连接本机并允许小序操作。",
+      next: "connect",
+    };
+  if (!instruction.trim()) return { kind: "tools", tool: "child" };
+  const name = "AI子会话 · " + host.name;
+  return {
+    kind: "child",
+    host: host.id,
+    name,
+    instruction: "在我的电脑上" + instruction.trim(),
+    ...(preferred?.name === name ? { expected: preferred.id } : {}),
+  };
+}
 
 export function independentRoute(
   input: string,
@@ -55,7 +95,7 @@ export function independentRoute(
   )
     return independentRoute("后台" + text, options);
   const worker = text.match(
-    /^(?:在|用)?AI\s*(桌面|子会话|虚拟机|虚拟电脑)[里上中]?[，,、\s]*(.*)$/iu,
+    /^(?:(?:在|用)\s*)?AI\s*(桌面|子会话|虚拟机|虚拟电脑)[里上中]?[，,、\s]*([\s\S]*)$/iu,
   );
   const web = text.match(
     /^(后台|独立浏览器|用独立浏览器|用\s*Chrome|用\s*Edge|用浏览器扩展)\s*(?:打开|访问)\s*(.+)$/iu,
@@ -64,7 +104,7 @@ export function independentRoute(
     ? "panel"
     : /^(?:后台)?(?:生成|导出|制作)(?:本地)?文件清单$/u.test(text)
       ? "inventory"
-      : /^打开AI(?:子会话|桌面)$/iu.test(text)
+      : /^打开\s*AI\s*(?:子会话|桌面)$/iu.test(text)
         ? "child"
         : /^打开AI(?:虚拟机|虚拟电脑)$/iu.test(text)
           ? "vm"
@@ -89,6 +129,10 @@ export function independentRoute(
     };
   if (worker) {
     const prefix = worker[1].startsWith("虚拟") ? "AI虚拟机 · " : "AI子会话 · ";
+    if (prefix === "AI子会话 · ") {
+      const child = localChildPlan(worker[2], options);
+      if (child) return child;
+    }
     const matches = options.devices.filter(
       (d) =>
         d.id !== options.local &&
@@ -171,6 +215,7 @@ export function independentRoute(
 export function workOptions() {
   return {
     desktop: isDesktopClient() && window.xutiDesktop?.independentWork === true,
+    autoChild: isDesktopClient() && window.xutiDesktop?.autoChild === true,
     extension:
       !isDesktopClient() &&
       isBrowserExtensionDetected() &&

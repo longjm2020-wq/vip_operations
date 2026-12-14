@@ -46,6 +46,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api } from "./api";
 import { workOptions, browserRun, openWorkTools } from "./independent-work";
+import { prepareChild } from "./child-workspace";
 import { chatOnly, planWork, type WorkMode } from "./assistant-work-mode";
 import { AssistantWorkMenu, WorkSettings, type WorkSettingsView } from "./assistant-work-menu";
 import { useUser } from "./shared";
@@ -902,6 +903,9 @@ export function PersonalAssistantProvider({
   const localDesktopId = localClient.data?.connected
     ? localClient.data.deviceId
     : undefined;
+  const childHost = useRef({ id: localDesktopId, enabled: desktopAutoControl, mode: workMode, epoch: 0 });
+  if (childHost.current.id !== localDesktopId || childHost.current.enabled !== desktopAutoControl || childHost.current.mode !== workMode)
+    childHost.current = { id: localDesktopId, enabled: desktopAutoControl, mode: workMode, epoch: childHost.current.epoch + 1 };
   const localDevice = desktop.data?.devices.find(
     (device) => device.id === localDesktopId,
   );
@@ -1482,6 +1486,49 @@ export function PersonalAssistantProvider({
       }
     }
   };
+  const setupChild = async () => {
+    if (desktopSetupRunning.current || executionBusy.current || activeSend.current) {
+      setError("请等待当前操作完成，再连接 AI 桌面。");
+      return;
+    }
+    const current = childHost.current;
+    const epoch = desktopSetupLifecycle.current.epoch;
+    const valid = () => desktopSetupLifecycle.current.mounted && desktopSetupLifecycle.current.epoch === epoch && currentOwner.current === user.id;
+    const live = () => valid() && childHost.current === current && current.enabled;
+    setSection("desktop");
+    setOpen(true);
+    if (!current.enabled || !current.id) {
+      setDesktopSetupNote(!current.enabled ? "请先恢复自动操作。" : "请先连接并授权本机。");
+      return;
+    }
+    desktopSetupRunning.current = true;
+    setDesktopConnecting(true);
+    try {
+      const target = await prepareChild(current.id, undefined, live, setDesktopSetupNote);
+      if (live()) {
+        setDesktopSetupNote(target.name + " 已就绪。可以说「在 AI 桌面打开记事本」。");
+        void desktop.refetch();
+      }
+    } catch (e) {
+      if (valid()) setDesktopSetupNote((e as Error).message);
+    } finally {
+      if (valid()) {
+        desktopSetupRunning.current = false;
+        setDesktopConnecting(false);
+      }
+    }
+  };
+  const setupChildRef = useRef(setupChild);
+  setupChildRef.current = setupChild;
+  useEffect(() => {
+    if (!allowed || !nativeDesktop || !workOptions().autoChild || !docked) return;
+    const request = (event: Event) => {
+      event.preventDefault();
+      void setupChildRef.current();
+    };
+    window.addEventListener("xuti-child-setup", request);
+    return () => window.removeEventListener("xuti-child-setup", request);
+  }, [allowed, nativeDesktop, docked]);
   const setupDesktopRef = useRef(setupDesktop);
   setupDesktopRef.current = setupDesktop;
   useEffect(() => {
@@ -2201,6 +2248,7 @@ export function PersonalAssistantProvider({
       return;
     }
     const isolated = workPlan(value);
+    const initialChildHost = childHost.current;
     if (isolated) {
       if (isolated.kind === "blocked") {
         if (isolated.next)
@@ -2214,7 +2262,9 @@ export function PersonalAssistantProvider({
       }
       if (isolated.kind === "tools") {
         try {
-          await openWorkTools(isolated.tool);
+          if (isolated.tool === "child" && workOptions().autoChild)
+            await setupChild();
+          else await openWorkTools(isolated.tool);
           if (isCurrent()) setText("");
         } catch (e) {
           if (isCurrent()) setError((e as Error).message);
@@ -2223,6 +2273,7 @@ export function PersonalAssistantProvider({
       }
       if (
         isolated.kind === "worker" ||
+        isolated.kind === "child" ||
         isolated.kind === "assist" ||
         isolated.kind === "files"
       ) {
@@ -2252,7 +2303,9 @@ export function PersonalAssistantProvider({
                 <p>
                   {foreground
                     ? "操作期间请暂时不要移动鼠标或打字。可在任务卡停止。"
-                    : "你可以继续使用当前电脑。"}
+                    : isolated.kind === "child"
+                      ? "小序将连接本机 Windows 子会话并自动配对。首次使用需确认授权。两个桌面共享文件权限，连接失败会停止派单。"
+                      : "你可以继续使用当前电脑。"}
                 </p>
               </>
             ),
@@ -2261,6 +2314,7 @@ export function PersonalAssistantProvider({
           autoFocusButton: "cancel",
         });
         if (!accepted || !isCurrent() || activeSend.current) return;
+        if (isolated.kind === "child" && childHost.current !== initialChildHost) return;
       }
       activeSend.current = requestId;
       setSending(true);
@@ -2302,18 +2356,25 @@ export function PersonalAssistantProvider({
           backgroundRun.current = job;
           append("assistant", await job.execute());
         } else {
+          const childLive = () => live() && childHost.current === initialChildHost && initialChildHost.enabled;
+          const selected = isolated.kind === "child"
+            ? await prepareChild(isolated.host, isolated.expected, childLive, setEmbeddedBrowserRunningNote)
+            : isolated;
           const snapshot = await desktop.refetch();
           if (!live()) return;
+          if (isolated.kind === "child" && (!childLive() || selected.name !== isolated.name))
+            throw new Error("已停止连接，未派发任务。");
           const target = snapshot.data?.devices.find(
-            (d) => d.id === isolated.id,
+            (d) => d.id === selected.id,
           );
           if (
             snapshot.error ||
             !target ||
             !target.online ||
             !target.crossWindowAuthorized ||
-            target.name !== isolated.name ||
-            (isolated.kind === "worker" && target.id === localDesktopId) ||
+            target.name !== selected.name ||
+            ((isolated.kind === "worker" || isolated.kind === "child") && target.id === localDesktopId) ||
+            (isolated.kind === "child" && target.engineReady !== true) ||
             ((isolated.kind === "assist" ||
               (isolated.kind === "files" && workMode === "assist")) &&
               nativeDesktop &&
@@ -2356,7 +2417,7 @@ export function PersonalAssistantProvider({
           }
         }
       } catch (e) {
-        if (live() && isolated.kind === "files")
+        if (live() && (isolated.kind === "files" || isolated.kind === "child"))
           setText((prev) => prev || value);
         append("assistant", "任务已停止或结果待核对 · " + (e as Error).message);
       } finally {

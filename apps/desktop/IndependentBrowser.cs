@@ -36,8 +36,10 @@ sealed class IndependentBrowser : Form {
     public static void Validate(Dictionary<string,object> d,string action) {
         Guid id;
         string[] verbs={"workspace-tools","workspace-open","workspace-stop","workspace-takeover","workspace-inspect","workspace-act"};
-        if(!verbs.Contains(action) || !Guid.TryParseExact(AssistantForm.S(d,"id"),"D",out id) ||
+        bool child=action.StartsWith("workspace-child-",StringComparison.Ordinal);
+        if((!child&&!verbs.Contains(action)) || !Guid.TryParseExact(AssistantForm.S(d,"id"),"D",out id) ||
            !Guid.TryParseExact(AssistantForm.S(d,"run"),"D",out id)) throw Invalid();
+        if(child){ChildWorker.Validate(d,action);return;}
         string[] extra=action=="workspace-tools"?new[]{"tool"}:action=="workspace-open"?new[]{"url"}:
             action=="workspace-act"?new[]{"step","revision"}:new string[0];
         if(d.Keys.Any(k=>!new[]{"id","run","channel","action"}.Contains(k)&&!extra.Contains(k)))throw Invalid();
@@ -203,6 +205,7 @@ sealed class IndependentBrowser : Form {
         return status;
     }
     public static void SelfTest() {
+        ChildWorker.SelfTest();
         var d=new Dictionary<string,object> {{"id",Guid.NewGuid().ToString()},{"run",Guid.NewGuid().ToString()},{"url","https://example.org/"}};
         Validate(d,"workspace-open");
         foreach(var bad in new[]{"file:///C:/","javascript:alert(1)","https://a:b@example.org/",ShellPolicy.Origin}) {

@@ -37,6 +37,7 @@ declare global {
       nativeUpdates?: true;
       smoothUpdates?: true;
       independentWork?: true;
+      autoChild?: boolean;
       localSessionHub?: true;
       localMediaIndex?: true;
       localFolderPicker?: true;

@@ -33,10 +33,14 @@ static class IsolatedWindows {
           catch(UnauthorizedAccessException) {return false;}
     }
     public static bool Alive {get{return !Child || ParentAlive();}}
-    public static EventWaitHandle ParentLink(){
+    public static int ChildId(){
         uint session;
-        if(!WTSGetChildSessionId(out session)||session==UInt32.MaxValue||session==(uint)Process.GetCurrentProcess().SessionId)return null;
-        return new EventWaitHandle(true,EventResetMode.ManualReset,Link(session));
+        if(!WTSGetChildSessionId(out session)||session==0||session>Int32.MaxValue||session==(uint)Process.GetCurrentProcess().SessionId)return 0;
+        return (int)session;
+    }
+    public static EventWaitHandle ParentLink(int session){
+        if(session<=0 || session!=ChildId())throw new InvalidOperationException("请重新核对 AI 桌面连接。");
+        return new EventWaitHandle(true,EventResetMode.ManualReset,Link((uint)session));
     }
     public static bool Guest { get; private set; }
     public static bool Configure(string[] args) {
@@ -85,7 +89,8 @@ interface IChildSettings {
 
 sealed class ChildDisplay : AxHost {
     public ChildDisplay():base("A0C63C30-F08D-4AB4-907C-34905D770C7D") { Dock=DockStyle.Fill; }
-    public void ConnectLocal(){
+    public bool Connected {get{try{dynamic client=GetOcx();return client!=null && client.Connected==1;}catch{return false;}}}
+    internal void PrepareLocal(){
         object raw=GetOcx();
         var ext=(IChildSettings)raw;
         object yes=true;
@@ -98,6 +103,10 @@ sealed class ChildDisplay : AxHost {
         policy.RedirectDrives=false;
         policy.RedirectPrinters=false;
         policy.RedirectSmartCards=false;
+    }
+    public void ConnectLocal(){
+        PrepareLocal();
+        dynamic client=GetOcx();
         client.Connect();
     }
     public void End(){try{dynamic client=GetOcx();if(client.Connected!=0)client.Disconnect();}catch(COMException){}}
@@ -109,7 +118,9 @@ sealed class WorkspaceTools : Form {
     readonly Button cancel=new Button{Text="停止生成",Enabled=false,Visible=false,AutoSize=true};
     readonly Func<bool> authorized;
     CancellationTokenSource job;
-    Form session;
+    readonly Func<Task> openChild;
+    readonly Label inventoryStatus=new Label{Dock=DockStyle.Top,AutoEllipsis=true,Height=43,Padding=new Padding(22,0,8,0),
+        Text="导出清单会把当前文件夹第一层的文件名、大小和校验值保存为表格，不改动原文件。"};
     bool refreshing, preparing, detecting;
     string mode="panel";
     HyperVCheck vm=HyperVCheck.Checking;
@@ -149,7 +160,7 @@ sealed class WorkspaceTools : Form {
         preparing=true;
         ShowState();
         try{
-            if(child && MachineSetup.ChildEnabled()){OpenChild();return;}
+            if(child && MachineSetup.ChildEnabled()){await openChild();return;}
             string action=child?"启用 Windows 子会话。该功能会更改本机设置，子会话共享当前账户的文件权限。":
                 "安装所需的 Hyper-V 组件。可能影响其他虚拟化软件，可能需要手动重启。不会创建虚拟机或安装来宾系统。";
             if(MessageBox.Show(this,action+"\n确认后 Windows 可能请求管理员许可，是否继续？","本机环境配置",
@@ -172,7 +183,7 @@ sealed class WorkspaceTools : Form {
                 status.Text="Windows 未能启用子会话，请管理员核对系统支持和设备策略。仍可使用独立浏览器和后台文件操作。";return;
             }
             status.Text="子会话已启用。";
-            if(authorized())OpenChild();
+            if(authorized())await openChild();
         }catch(System.ComponentModel.Win32Exception e){
             if(!IsDisposed)status.Text=e.NativeErrorCode==1223?"已取消系统授权，可稍后重试。":"Windows 未能配置组件（"+e.NativeErrorCode+"）。";
         }catch(Exception e){if(!IsDisposed)status.Text="环境配置未完成。"+e.Message;}
@@ -180,17 +191,18 @@ sealed class WorkspaceTools : Form {
     }
     public void StopJob(){
         if(job!=null)job.Cancel();
-        if(session!=null&&!session.IsDisposed)session.Close();
+
     }
-    public WorkspaceTools(Func<bool> canUse,Action showBrowser) {
+    public WorkspaceTools(Func<bool> canUse,Action showBrowser,Func<Task> connectChild) {
+        openChild=connectChild;
         authorized=canUse;
-        Text="小序 · 独立工作空间";Size=new Size(760,440);MinimumSize=new Size(660,440);
+        Text="小序 · 独立工作空间";Size=new Size(760,495);MinimumSize=new Size(690,495);
         StartPosition=FormStartPosition.CenterParent;Font=new Font("Microsoft YaHei UI",10);
         BackColor=Color.White;ForeColor=Color.FromArgb(52,69,93);
         var titleFont=new Font(Font.FontFamily,12,FontStyle.Bold);
         var heading=new Label{Dock=DockStyle.Top,Height=45,Padding=new Padding(20,15,0,0),Font=titleFont,Text="后台工作"};
         var message=new Label{Dock=DockStyle.Top,Height=28,Padding=new Padding(21,3,0,0),
-            Text="浏览网页、创建文本文件和生成清单都不需要开启子会话或安装 Hyper-V。"};
+            Text="直接在工作台说「后台打开百度搜索服装」或「在桌面新建两个文本文件」，不占用鼠标和键盘。"};
         var advanced=new Label{Dock=DockStyle.Top,Height=44,Padding=new Padding(20,13,0,0),Font=titleFont,Text="独立桌面（可选）"};
         var daily=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,Padding=new Padding(22,6,10,14)};
         var options=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,Padding=new Padding(22,4,10,4)};
@@ -207,13 +219,17 @@ sealed class WorkspaceTools : Form {
             return b;
         };
         add(daily,"查看独立浏览器",showBrowser);
-        add(daily,"选择目录并生成清单",async()=>await Inventory());
+        var export=add(daily,"导出文件清单",async()=>await Inventory());
+        var help=new ToolTip();
+        help.SetToolTip(export,"将所选文件夹第一层的文件名、大小和校验值保存为 CSV 表格。不会改动原文件。");
+        Disposed+=(s,e)=>help.Dispose();
         daily.Controls.Add(cancel);
         cancel.Click+=(s,e)=>{if(job!=null)job.Cancel();};
         check=add(actions,"重新检测环境",async()=>await Detect());
         check.BackColor=Color.FromArgb(39,87,190);check.ForeColor=Color.White;
         add(actions,"打开安装目录",()=>Process.Start(new ProcessStartInfo(Application.StartupPath){UseShellExecute=true}));
-        add(options,"连接 Windows 子会话",async()=>await Configure(true));
+        var childButton=add(options,"连接 AI 桌面",async()=>await Configure(true));
+        childButton.Visible=!IsolatedWindows.Child&&!IsolatedWindows.Guest;
         install=add(options,"安装 Hyper-V 组件",async()=>await Configure(false));
         refresh=add(options,"刷新 Hyper-V",async()=>await RefreshVM());
         options.Controls.Add(machines);
@@ -223,19 +239,20 @@ sealed class WorkspaceTools : Form {
         });
         Controls.Add(status);Controls.Add(options);Controls.Add(advanced);
         Controls.Add(new Panel{Dock=DockStyle.Top,Height=1,BackColor=Color.FromArgb(225,231,241)});
-        Controls.Add(daily);Controls.Add(message);Controls.Add(heading);Controls.Add(footer);
+        Controls.Add(inventoryStatus);Controls.Add(daily);Controls.Add(message);Controls.Add(heading);Controls.Add(footer);
         Disposed+=(s,e)=>titleFont.Dispose();
         ShowState();
         Shown+=async(s,e)=>await Detect();
-        FormClosed+=(s,e)=>{StopJob();if(session!=null&&!session.IsDisposed)session.Close();};
+        FormClosed+=(s,e)=>StopJob();
         Hint("panel");
     }
     public void Hint(string requested){
         mode=requested;
         if(job!=null || preparing || refreshing)return;
         status.Text=mode=="inventory"?"请选择本机普通文件夹。清单包含第一层文件名、字节数和 SHA-256，只保存到本机。":
-          mode=="child"?"请点「连接 Windows 子会话」。待标题显示子会话已识别，在子会话内运行「启动子会话接单.cmd」并单独配对授权。":
-          vm.Guidance;
+          mode=="child"?"点「连接 AI 桌面」，小序会在 Windows 子会话内启动接单程序并配对。首次使用需确认操作授权。":
+          mode=="vm"?vm.Guidance:
+          "在另一个桌面操作软件，可直接说「在 AI 桌面打开记事本」。首次请确认授权。\r\n\r\n"+vm.Guidance;
     }
     async Task RefreshVM() {
         if(refreshing || vm!=HyperVCheck.Installed)return;
@@ -252,48 +269,21 @@ sealed class WorkspaceTools : Form {
         } catch {if(!IsDisposed)status.Text="无法列出虚拟机。请检查设备授权、Hyper-V 组件和当前用户管理权限。";}
         finally {refreshing=false;if(!IsDisposed)ShowState();}
     }
-    void OpenChild(){
-        bool enabled;
-        if(!authorized()||IsolatedWindows.Child||IsolatedWindows.Guest)throw new InvalidOperationException("请从已授权的主机发起连接。");
-        if(!IsolatedWindows.WTSIsChildSessionsEnabled(out enabled)||!enabled)
-            throw new InvalidOperationException("Windows 子会话未启用或不受支持。请由管理员配置后再试。");
-        if(session!=null&&!session.IsDisposed){session.Activate();return;}
-        var display=new ChildDisplay();
-        var form=new Form{Text="小序 · Windows 子会话 · 在此单独打开小序并连接",ClientSize=new Size(1280,840),AutoScroll=true};
-        var viewOnly=new CheckBox{Dock=DockStyle.Top,Height=40,Text="仅查看，禁止向此窗口转发键鼠（完成配对后勾选）"};
-        viewOnly.CheckedChanged+=(s,e)=>display.Enabled=!viewOnly.Checked;
-        form.Controls.Add(display);form.Controls.Add(viewOnly);
-        EventWaitHandle link=null;
-        var bridge=new System.Windows.Forms.Timer { Interval=800 };
-        bridge.Tick+=(s,e)=>{
-            if(link==null) {
-                try {
-                    link=IsolatedWindows.ParentLink();
-                    if(link!=null) {link.Set();form.Text="子会话已识别 · 在窗口中运行「启动子会话接单.cmd」";}
-                } catch { form.Text="无法核对会话，请重新连接"; }
-            }
-        };
-        form.FormClosing+=(s,e)=>{
-            bridge.Dispose();if(link!=null){link.Reset();link.Dispose();}
-            try{display.End();}catch(InvalidOperationException){}catch(System.Runtime.InteropServices.InvalidComObjectException){}
-        };
-        session=form;
-        try{ form.Show();display.ConnectLocal();bridge.Start(); }
-        catch{form.Close();throw new InvalidOperationException("本机子会话连接失败，请检查系统策略及远程桌面组件。");}
-    }
     async Task Inventory(){
-        if(job!=null || !authorized()){status.Text="请确认已授权且没有正在生成的清单。";return;}
-        using(var folder=new FolderBrowserDialog{ShowNewFolderButton=false,Description="选择要生成清单的本机目录，不含子文件夹"})
+
+        if(job!=null || !authorized()){inventoryStatus.Text="请确认已授权且没有正在导出的清单。";return;}
+        inventoryStatus.Text="把文件名、大小和校验值保存为 CSV 表格，只统计第一层，不改动原文件。";
+        using(var folder=new FolderBrowserDialog{ShowNewFolderButton=false,Description="选择存放文件的文件夹。只导出这一层文件的清单，不包含子文件夹。"})
         using(var save=new SaveFileDialog{FileName="文件清单-"+DateTime.Now.ToString("yyyyMMdd-HHmmss")+".csv",Filter="CSV 表格|*.csv",AddExtension=true}) {
             if(folder.ShowDialog(this)!=DialogResult.OK || save.ShowDialog(this)!=DialogResult.OK || !authorized())return;
             string root=folder.SelectedPath,path=save.FileName;
             var token=new CancellationTokenSource(); job=token;cancel.Visible=cancel.Enabled=true;
             try{
-                status.Text="正在后台核对文件内容…";
+                inventoryStatus.Text="正在后台核对文件内容…";
                 int n=await Task.Run(()=>FileInventory.Write(root,path,token.Token));
-                if(!IsDisposed)status.Text="已生成 "+n+" 条清单记录。文件保存在 "+path;
-            } catch(OperationCanceledException){if(!IsDisposed)status.Text="已停止，未发布清单。";}
-            catch(Exception e){if(!IsDisposed)status.Text="生成失败 · "+e.Message;}
+                if(!IsDisposed)inventoryStatus.Text=n==0?"这一层没有可导出的普通文件，未创建空表。请直接选择存放文件的子文件夹。":"已导出 "+n+" 个文件的清单，可用 Excel 打开。\r\n"+path;
+            } catch(OperationCanceledException){if(!IsDisposed)inventoryStatus.Text="已停止，未发布清单。";}
+            catch(Exception e){if(!IsDisposed)inventoryStatus.Text="生成失败 · "+e.Message;}
             finally{job=null;token.Dispose();if(!IsDisposed)cancel.Visible=cancel.Enabled=false;}
         }
     }
@@ -316,6 +306,8 @@ static class FileInventory {
            Path.GetFileName(target).Contains(":") || File.Exists(target))throw new IOException("请使用新的 CSV 文件名。");
         var files=new DirectoryInfo(root).EnumerateFiles().Where(f=>(f.Attributes&
             (FileAttributes.ReparsePoint|FileAttributes.Hidden|FileAttributes.System))==0).Take(5001).ToArray();
+        token.ThrowIfCancellationRequested();
+        if(files.Length==0)return 0;
         if(files.Length>5000)throw new IOException("单次最多 5000 个文件。");
         string temp=target+"."+Guid.NewGuid().ToString("N")+".tmp";
         var buffer=new byte[1024*128];
@@ -351,11 +343,17 @@ static class FileInventory {
         var root=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),Guid.NewGuid().ToString("N"))).FullName;
         var target=Path.Combine(root,"out.csv");var sample=Path.Combine(root,"=1.txt");
         try{
+            var sub=Directory.CreateDirectory(Path.Combine(root,"nested"));
+            File.WriteAllText(Path.Combine(sub.FullName,"inside.txt"),"sample");
+            if(Write(root,target,CancellationToken.None)!=0 || File.Exists(target))throw new Exception("Empty inventory should not be published");
             File.WriteAllBytes(sample,new byte[0]);
             if(Write(root,target,CancellationToken.None)!=1||!File.ReadAllText(target).Contains("E3B0C44298FC1C14"))throw new Exception("Inventory failed");
             bool blocked=false;try{Write(root,target,CancellationToken.None);}catch(IOException){blocked=true;}
             if(!blocked)throw new Exception("Inventory overwrote existing target");
-        } finally { File.Delete(sample);File.Delete(target);Directory.Delete(root); }
+        } finally {
+            File.Delete(sample);File.Delete(target);
+            File.Delete(Path.Combine(root,"nested","inside.txt"));Directory.Delete(Path.Combine(root,"nested"));Directory.Delete(root);
+        }
     }
 }
 }

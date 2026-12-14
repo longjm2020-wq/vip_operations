@@ -22,6 +22,7 @@ export const sourceFiles = [
   "apps/desktop/MachineSetup.cs",
   "apps/desktop/XutiSetup.cs",
   "apps/desktop/IsolatedWindows.cs",
+  "apps/desktop/ChildWorkspace.cs",
   ...extensionFiles.map((file) => "apps/browser-extension/" + file),
   "apps/desktop/启动子会话接单.cmd",
   "apps/desktop/启动虚拟机接单.cmd",

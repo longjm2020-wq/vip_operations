@@ -41,7 +41,13 @@ static class Program {
             using(var pulse=new System.Windows.Forms.Timer{Interval=500}) {
                 pulse.Tick+=(s,e)=>{ if(!IsolatedWindows.Alive)Application.Exit(); };
                 if(IsolatedWindows.Child)pulse.Start();
-                Application.Run(new DesktopShell(updatedFromDir, updatedVersion));
+                if(IsolatedWindows.Child){
+                    using(var worker=new AssistantForm()){
+                        worker.Text="小序 · AI 桌面接单";
+                        worker.Shown+=async(s,e)=>await ChildWorker.Listen(worker);
+                        Application.Run(worker);
+                    }
+                }else Application.Run(new DesktopShell(updatedFromDir, updatedVersion));
             }
         }
         return 0;
@@ -167,6 +173,13 @@ sealed class AssistantForm : Form {
     public event Action IndependentStop;
     public event Action SetupRequested;
     public event Action WorkspaceRequested;
+    // A restored child credential must match the current workbench account before polling.
+    string confirmedChildDevice="";
+    internal void AcceptChild(string id){
+        if(!IsolatedWindows.Child || !IsolatedWindows.Alive || !Authorized || !EngineReady || id!=DeviceId)
+            throw new InvalidOperationException("AI 桌面授权已变化。");
+        confirmedChildDevice=id;
+    }
     public bool Connected { get { return token.Length > 0; } }
     public bool Authorized { get { return Connected && authorizationId.Length > 0; } }
     public bool EngineReady { get { return !closing && inputHook!=null && stopKey!=null && timer.Enabled; } }
@@ -241,14 +254,14 @@ sealed class AssistantForm : Form {
         title.Controls.Add(new Label { Text = "本机操作", AutoSize = true, Font = new Font(Font.FontFamily, 17, FontStyle.Bold), Margin = new Padding(0, 0, 12, 0) });
         var back = new Button { Text = "返回工作台", AutoSize = true };
         back.Click += (s,e) => { if(WorkspaceRequested!=null) WorkspaceRequested(); };
-        title.Controls.Add(back);
+        if(!IsolatedWindows.Child)title.Controls.Add(back);
         layout.Controls.Add(title);
-        layout.Controls.Add(new Label { Text = "点击「操作本机」，首次允许并记住后，就可以在工作台直接说或输入任务。", AutoSize = true, MaximumSize = new Size(570, 0) });
+        layout.Controls.Add(new Label { Text = IsolatedWindows.Child?"请在主工作台发送任务。首次配对后，请在这里确认 AI 桌面的操作权限。":"点击「操作本机」，首次允许并记住后，就可以在工作台直接说或输入任务。", AutoSize = true, MaximumSize = new Size(570, 0) });
         layout.Controls.Add(connection);
         layout.Controls.Add(permission);
         var setup = new Button { Text = "操作本机", AutoSize = true, Padding = new Padding(10, 5, 10, 5), Margin = new Padding(0, 10, 0, 10) };
         setup.Click += (s,e) => { if(SetupRequested!=null) SetupRequested(); };
-        layout.Controls.Add(setup);
+        if(!IsolatedWindows.Child)layout.Controls.Add(setup);
         layout.Controls.Add(new Label { Text = "当前任务", AutoSize = true, Margin = new Padding(0, 18, 0, 5) });
         layout.Controls.Add(instruction); layout.Controls.Add(status);
         var controls = new FlowLayoutPanel { AutoSize = true };
@@ -286,7 +299,8 @@ sealed class AssistantForm : Form {
         stop.Click += async (s,e) => await StopTask();
         timer.Tick += async (s,e) => {
             if(!EngineReady && DateTime.UtcNow>=retryProtectionAt) StartProtection();
-            if(EngineReady) await Poll();
+            if(EngineReady && (!IsolatedWindows.Child ||
+                (IsolatedWindows.Alive && Authorized && confirmedChildDevice==DeviceId)))await Poll();
         };
         Shown += (s,e) => { if(!isolatedPreview) StartEngine(); };
         FormClosing += (s,e) => Shutdown();
@@ -321,6 +335,7 @@ sealed class AssistantForm : Form {
     }
     public async Task PairCode(string value) {
         if (pairing) throw new Exception("正在连接，请稍候。");
+        if(IsolatedWindows.Child)confirmedChildDevice="";
         if (Connected) throw new Exception("本机已有连接。如需更换账号，请在电脑任务中先断开本机。");
         if (!Regex.IsMatch(value ?? "", "^[a-f0-9]{32}$")) throw new Exception("配对码格式不正确，请重新生成。");
         pairing = true;
@@ -482,7 +497,10 @@ sealed class AssistantForm : Form {
         return dialog;
     }
     bool ConfirmAuthorization() {
-        using(var dialog=AuthorizationDialog(StopShortcut)) return dialog.ShowDialog(TopLevelControl ?? this)==DialogResult.Yes;
+        using(var dialog=AuthorizationDialog(StopShortcut)){
+            if(IsolatedWindows.Child)dialog.Text="允许小序操作 AI 桌面 · "+owner;
+            return dialog.ShowDialog(TopLevelControl ?? this)==DialogResult.Yes && IsolatedWindows.Alive;
+        }
     }
     void SaveProtected(string name, string value) {
         Directory.CreateDirectory(folder);

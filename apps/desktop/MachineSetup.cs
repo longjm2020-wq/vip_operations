@@ -23,7 +23,7 @@ sealed class HyperVCheck {
     }
     public static readonly HyperVCheck Checking=new HyperVCheck("检测中","正在读取这台电脑的 Windows 功能清单…");
     public static readonly HyperVCheck Installed=new HyperVCheck("已安装","点击「刷新 Hyper-V」，选择虚拟机并连接。在来宾系统中单独启动小序并配对。");
-    public static readonly HyperVCheck Missing=new HyperVCheck("系统未提供","这台电脑的 Windows 功能清单中没有可用的 Hyper-V 主机组件。仅在需要虚拟机时，才需请管理员核对 Windows 版本和系统组件。");
+    public static readonly HyperVCheck Missing=new HyperVCheck("系统未提供","Windows 未提供 Hyper-V 主机组件，仅影响虚拟机。使用本机 AI 桌面无需安装 Hyper-V。");
     public static readonly HyperVCheck Unknown=new HyperVCheck("暂时无法确认","未能确认 Windows 功能清单，请点「重新检测环境」。若仍无法确认，请让管理员检查 Windows 功能。");
     public static readonly HyperVCheck Partial=new HyperVCheck("组件不完整","未找到完整的 Hyper-V 服务和连接工具。若刚安装过，请先按系统提示重启，否则请管理员检查 Windows 功能。");
     public static readonly HyperVCheck Restart=new HyperVCheck("等待重启","系统要求重启。请保存工作后手动重启电脑，再重新检测。");
