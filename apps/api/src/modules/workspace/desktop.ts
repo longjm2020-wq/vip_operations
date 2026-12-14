@@ -504,6 +504,62 @@ export function desktopTaskView(row: Row): DesktopTask {
     updatedAt: new Date(row.updated_at).toISOString(),
   };
 }
+/**
+ * 对同一用户的设备列表按「平台 + 规范化电脑名」去重：
+ * - 在线设备全部保留，避免误合并真实同时在线的同名机器；
+ * - 若同名组中存在在线设备，则隐藏同组离线历史残留记录；
+ * - 若同名组全部离线，仅保留最有效的一条（优先常用 > 已授权 > 环境就绪 > 最近活跃）。
+ */
+function dedupeDesktopDeviceRows(
+  deviceRows: Row[],
+  isOnline: (row: Row) => boolean,
+): Row[] {
+  const groups = new Map<string, Row[]>();
+  const order: string[] = [];
+  for (const row of deviceRows) {
+    const normalizedName = String(row.name || "").trim().toLowerCase();
+    const key = normalizedName
+      ? `${String(row.platform || "windows")}::${String(row.purpose || "personal")}::${normalizedName}`
+      : `id::${String(row.id)}`;
+    let bucket = groups.get(key);
+    if (!bucket) {
+      bucket = [];
+      groups.set(key, bucket);
+      order.push(key);
+    }
+    bucket.push(row);
+  }
+
+  const pickBestOffline = (bucket: Row[]) =>
+    [...bucket].sort((a, b) => {
+      const flagDiff =
+        Number(!!b.assistant_default) - Number(!!a.assistant_default) ||
+        Number(!!b.authorization_id) - Number(!!a.authorization_id) ||
+        Number(Boolean(b.local_python_env?.ready)) -
+          Number(Boolean(a.local_python_env?.ready));
+      if (flagDiff !== 0) return flagDiff;
+      const seenA = a.last_seen_at ? new Date(a.last_seen_at).getTime() : 0;
+      const seenB = b.last_seen_at ? new Date(b.last_seen_at).getTime() : 0;
+      return seenB - seenA;
+    })[0];
+
+  const result: Row[] = [];
+  for (const key of order) {
+    const bucket = groups.get(key)!;
+    if (bucket.length === 1) {
+      result.push(bucket[0]);
+      continue;
+    }
+    const onlineRows = bucket.filter(isOnline);
+    if (onlineRows.length > 0) {
+      result.push(...onlineRows);
+    } else {
+      result.push(pickBestOffline(bucket));
+    }
+  }
+  return result;
+}
+
 export async function desktopState(c: Context) {
   requireAssistant(c);
   await expireWaiting(db, c.actor.id);
@@ -538,7 +594,7 @@ export async function desktopState(c: Context) {
       throw error;
     }
   };
-  const [devices, tasks, scriptJobs] = await Promise.all([
+  const [rawDevices, tasks, scriptJobs] = await Promise.all([
     queryDevices(),
     rows(
       db,
@@ -547,6 +603,10 @@ export async function desktopState(c: Context) {
     ),
     listLocalScriptJobs(c.actor.id, 10),
   ]);
+  const nowMs = Date.now();
+  const isRowOnline = (d: Row) =>
+    !!d.last_seen_at && nowMs - new Date(d.last_seen_at).getTime() < 20000;
+  const devices = dedupeDesktopDeviceRows(rawDevices, isRowOnline);
   return {
     preferredDedicatedDeviceId:
       devices.find((d) => d.purpose === "dedicated" && d.assistant_default)
@@ -557,9 +617,7 @@ export async function desktopState(c: Context) {
         id: d.id,
         name: d.name,
         platform: d.platform,
-        online:
-          !!d.last_seen_at &&
-          Date.now() - new Date(d.last_seen_at).getTime() < 20000,
+        online: isRowOnline(d),
         lastSeenAt: d.last_seen_at,
         ...(d.native_actions !== null ? { engineReady: !!d.engine_ready } : {}),
         expiresAt: d.expires_at,
@@ -677,6 +735,26 @@ export async function pairDesktop(input: unknown) {
       hash(token),
       b.platform,
     );
+    // 同一台电脑重新配对时，自动撤销该用户同用途、同名同平台的旧离线无活跃任务记录，避免列表堆积重复项
+    await tx.$executeRawUnsafe(
+      `UPDATE assistant_desktop_devices d
+       SET revoked_at=now(),token_hash=NULL,pair_hash=NULL,authorization_id=NULL,assistant_default=false
+       WHERE d.user_id=$1::bigint AND d.id<>$2::uuid
+         AND lower(btrim(d.name))=lower(btrim($3)) AND d.platform=$4
+         AND d.purpose=$5 AND NOT coalesce(d.assistant_default,false)
+         AND d.revoked_at IS NULL
+         AND (d.last_seen_at IS NULL OR d.last_seen_at<=now()-interval '20 seconds')
+         AND NOT EXISTS (
+           SELECT 1 FROM assistant_desktop_tasks t
+           WHERE t.device_id=d.id AND t.status=ANY($6::text[])
+         )`,
+      device.user_id,
+      device.id,
+      b.name,
+      b.platform,
+      device.purpose || "personal",
+      active,
+    );
     return {
       deviceId: device.id,
       token,
@@ -713,8 +791,9 @@ export async function revokeDesktop(c: Context, id: string) {
   requireAssistant(c);
   parse(z.string().uuid(), id);
   await db.$transaction(async (tx) => {
-    await tx.$executeRawUnsafe(
-      "UPDATE assistant_desktop_devices SET revoked_at=now(),token_hash=NULL,pair_hash=NULL,authorization_id=NULL,assistant_default=false WHERE id=$1::uuid AND user_id=$2::bigint",
+    const target = await one(
+      tx,
+      "UPDATE assistant_desktop_devices SET revoked_at=now(),token_hash=NULL,pair_hash=NULL,authorization_id=NULL,assistant_default=false WHERE id=$1::uuid AND user_id=$2::bigint RETURNING name,platform,purpose",
       id,
       c.actor.id,
     );
@@ -724,6 +803,28 @@ export async function revokeDesktop(c: Context, id: string) {
       c.actor.id,
       active,
     );
+    // 连带清理同用户同用途、同名同平台的冗余离线旧记录，避免断开后再次冒出历史重复项
+    if (target?.name && String(target.name).trim()) {
+      await tx.$executeRawUnsafe(
+        `UPDATE assistant_desktop_devices d
+         SET revoked_at=now(),token_hash=NULL,pair_hash=NULL,authorization_id=NULL,assistant_default=false
+         WHERE d.user_id=$1::bigint AND d.id<>$2::uuid
+           AND lower(btrim(d.name))=lower(btrim($3)) AND d.platform=$4
+           AND d.purpose=$5 AND NOT coalesce(d.assistant_default,false)
+           AND d.revoked_at IS NULL
+           AND (d.last_seen_at IS NULL OR d.last_seen_at<=now()-interval '20 seconds')
+           AND NOT EXISTS (
+             SELECT 1 FROM assistant_desktop_tasks t
+             WHERE t.device_id=d.id AND t.status=ANY($6::text[])
+           )`,
+        c.actor.id,
+        id,
+        target.name,
+        target.platform || "windows",
+        target.purpose || "personal",
+        active,
+      );
+    }
   });
   return { revoked: true };
 }

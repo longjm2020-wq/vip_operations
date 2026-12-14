@@ -148,10 +148,52 @@ export function AssistantDesktopPanel({
   const showConnectLocal =
     native && !showComposer && (!localAuthorized || !composingOnLocal);
 
-  // 当前执行设备与在线设备排在最前，离线设备置后弱化
+  // 按「平台 + 规范化设备名」去重（在线全留；有在线则隐藏同名离线残留；全离线仅保留首选/最新一条），再按状态排序
   const sortedDevices = useMemo(() => {
     const list = data?.devices ?? [];
-    return [...list].sort((a, b) => {
+    const groups = new Map<string, DesktopDevice[]>();
+    const order: string[] = [];
+    for (const device of list) {
+      const normalizedName = device.name.trim().toLowerCase();
+      const key = normalizedName
+        ? `${device.platform ?? "windows"}::${device.purpose ?? "personal"}::${normalizedName}`
+        : `id::${device.id}`;
+      let bucket = groups.get(key);
+      if (!bucket) {
+        bucket = [];
+        groups.set(key, bucket);
+        order.push(key);
+      }
+      bucket.push(device);
+    }
+
+    const deduped: DesktopDevice[] = [];
+    for (const key of order) {
+      const bucket = groups.get(key)!;
+      if (bucket.length === 1) {
+        deduped.push(bucket[0]);
+        continue;
+      }
+      const onlineOnes = bucket.filter((d) => d.online);
+      if (onlineOnes.length > 0) {
+        deduped.push(...onlineOnes);
+      } else {
+        const bestOffline = [...bucket].sort((a, b) => {
+          const priorityDiff =
+            Number(b.id === selectedId) - Number(a.id === selectedId) ||
+            Number(b.id === preferredId) - Number(a.id === preferredId) ||
+            Number(!!b.crossWindowAuthorized) - Number(!!a.crossWindowAuthorized) ||
+            Number(!!b.localPythonEnv?.ready) - Number(!!a.localPythonEnv?.ready);
+          if (priorityDiff !== 0) return priorityDiff;
+          const seenA = a.lastSeenAt ? new Date(a.lastSeenAt).getTime() : 0;
+          const seenB = b.lastSeenAt ? new Date(b.lastSeenAt).getTime() : 0;
+          return seenB - seenA;
+        })[0];
+        deduped.push(bestOffline);
+      }
+    }
+
+    return deduped.sort((a, b) => {
       const score = (device: DesktopDevice) => {
         if (device.id === selectedId && device.online) return 0;
         if (device.online) return 1;
@@ -160,7 +202,7 @@ export function AssistantDesktopPanel({
       };
       return score(a) - score(b);
     });
-  }, [data?.devices, selectedId]);
+  }, [data?.devices, preferredId, selectedId]);
 
   const onlineCount = sortedDevices.filter((d) => d.online).length;
   const showOnboardingBanner =

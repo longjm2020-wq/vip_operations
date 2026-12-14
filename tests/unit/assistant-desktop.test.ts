@@ -203,10 +203,10 @@ const model = (action: unknown) =>
       choices: [{ message: { content: JSON.stringify(action) } }],
     }),
   );
-async function paired() {
+async function paired(name = "测试电脑") {
   const p = await createDesktopPair(actor(), "owner-session");
   return {
-    ...(await pairDesktop({ code: p.code, name: "测试电脑" })),
+    ...(await pairDesktop({ code: p.code, name })),
     code: p.code,
   };
 }
@@ -2971,5 +2971,41 @@ describe("paired desktop task execution", () => {
         script: "run",
       }).success,
     ).toBe(false);
+  });
+  it("deduplicates same-name offline records in desktopState and cleans stale duplicates on pair/revoke", async () => {
+    const winOld = await paired("WIN-20210729NJX");
+    await fixture.db!.query(
+      "UPDATE assistant_desktop_devices SET last_seen_at=now()-interval '5 minutes' WHERE id=$1::uuid",
+      [winOld.deviceId],
+    );
+    // 同名重配对时自动撤销旧离线记录
+    const winNew = await paired("WIN-20210729NJX");
+    const afterRepair = await desktopState(actor());
+    expect(afterRepair.devices.map((d) => d.id)).toEqual([winNew.deviceId]);
+
+    // 模拟历史残留：同一台电脑存在两条离线记录 + 另一台电脑同时存在在线与离线记录
+    const staleA = await paired("序缇运营部-小龙");
+    const staleB = await paired("序缇运营部-小龙");
+    await fixture.db!.query(
+      "UPDATE assistant_desktop_devices SET last_seen_at=now()-interval '10 minutes' WHERE id=$1::uuid",
+      [staleA.deviceId],
+    );
+    await fixture.db!.query(
+      "UPDATE assistant_desktop_devices SET last_seen_at=now()-interval '2 minutes' WHERE id=$1::uuid",
+      [staleB.deviceId],
+    );
+    const deduped = await desktopState(actor());
+    expect(deduped.devices.map((d) => d.name).sort()).toEqual([
+      "WIN-20210729NJX",
+      "序缇运营部-小龙",
+    ]);
+    expect(
+      deduped.devices.find((d) => d.name === "序缇运营部-小龙")?.id,
+    ).toBe(staleB.deviceId);
+
+    // 断开可见记录时连带撤销同名离线冗余记录，刷新不会复活旧条目
+    await revokeDesktop(actor(), staleB.deviceId);
+    const afterRevoke = await desktopState(actor());
+    expect(afterRevoke.devices.map((d) => d.name)).toEqual(["WIN-20210729NJX"]);
   });
 });
