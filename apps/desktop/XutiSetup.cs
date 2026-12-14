@@ -110,18 +110,20 @@ static class XutiSetup {
     }
     [STAThread] static int Main(string[] args){
         bool test=args.Length==1&&args[0]=="--self-test";
+        bool installOnly=args.Length==1&&args[0]=="--install-only";
         try {
             using(var bundle=Assembly.GetExecutingAssembly().GetManifestResourceStream("Xuti.Client.zip")){
                 if(test)return SelfTest(bundle);
-                if(args.Length!=0)return 2;
+                if(args.Length!=0 && !installOnly)return 2;
                 if(Convert.ToInt32(Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full","Release",0))<528040)
                     throw new InvalidOperationException("请通过 Windows 更新安装 .NET Framework 4.8 后再运行。");
                 using(var gate=new Mutex(false,@"Local\XutiDesktopSetup")){
-                    try{if(!gate.WaitOne(0))return 0;}catch(AbandonedMutexException){}
+                    try{if(!gate.WaitOne(0))return installOnly?1618:0;}catch(AbandonedMutexException){}
                     try{
                         var root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","XutiDesktop");
                         var dir=Deploy(root,bundle);
                         try{Shortcut(dir);}catch(Exception){/* Restricted Start menu. The client can still run. */}
+                        if(installOnly)return 0;
                         Mutex active;
                         if(Mutex.TryOpenExisting(@"Local\XutiDesktopAssistant",out active)){
                             active.Dispose();
@@ -134,7 +136,7 @@ static class XutiSetup {
             }
             return 0;
         }catch(Exception e){
-            if(test)Console.Error.WriteLine(e);else MessageBox.Show("小序配置未完成。"+e.Message,"小序工作台");
+            if(test || installOnly)Console.Error.WriteLine(e);else MessageBox.Show("小序配置未完成。"+e.Message,"小序工作台");
             return 1;
         }
     }

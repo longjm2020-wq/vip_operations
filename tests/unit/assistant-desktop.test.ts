@@ -164,7 +164,16 @@ beforeEach(async () => {
   fixture.session = true;
   fixture.beforeControlUpdate = undefined;
   await fixture.db!.exec(
-    "TRUNCATE assistant_desktop_script_jobs,personal_assistant_files,assistant_desktop_tasks,assistant_desktop_devices; UPDATE runware_settings SET enabled=true,api_key_encrypted='fixture',verified_at=now(),updated_at=now() WHERE id=1;",
+    "TRUNCATE assistant_desktop_script_jobs,personal_assistant_files,assistant_desktop_tasks,assistant_desktop_devices,ai_relay_stations;",
+  );
+  // The desktop planner selects a verified vision relay. All requests use the fetch stub below.
+  await fixture.db!.query(
+    `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
+     VALUES ('22222222-2222-4222-8222-222222222222','桌面测试','https://1.1.1.1/v1',true,'fixture',$1::jsonb,$2::jsonb)`,
+    [
+      JSON.stringify([{ model: "desktop-vision", name: "Desktop Vision", category: "chat", available: true, vision: true, structured: true }]),
+      JSON.stringify({ "desktop-vision": { verifiedAt: new Date().toISOString() } }),
+    ],
   );
   vi.stubGlobal(
     "fetch",
@@ -190,7 +199,7 @@ afterAll(async () => {
 const model = (action: unknown) =>
   new Response(
     JSON.stringify({
-      model: "google:gemini@4-carbon",
+      model: "desktop-vision",
       choices: [{ message: { content: JSON.stringify(action) } }],
     }),
   );
@@ -1311,6 +1320,20 @@ describe("paired desktop task execution", () => {
     expect(bound.task?.startLocation).toBeUndefined();
   });
 
+  it("requires a client update instead of falling back to the screen for a supported text-file plan", async () => {
+    const device = await paired();
+    await expect(
+      queueDesktopTask(actor(), {
+        deviceId: device.deviceId,
+        requestId: randomUUID(),
+        instruction: "在桌面新建一个文本文档",
+      }),
+    ).rejects.toMatchObject({
+      response: { error: { code: "DESKTOP_ENTRIES_UPDATE_REQUIRED" } },
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     {
       instruction: desktopFolders,
@@ -1327,7 +1350,7 @@ describe("paired desktop task execution", () => {
       allowed: false,
     },
     {
-      instruction: "在桌面新建一个文本文档",
+      instruction: "在桌面右键点击新建文本文件",
       app: "explorer",
       observed: true,
       grant: true,
@@ -1798,7 +1821,7 @@ describe("paired desktop task execution", () => {
         [task.id],
       )
     ).rows[0].model_ref;
-    expect(originalModel).toMatch(/^runware\//);
+    expect(originalModel).toBe("relay/22222222-2222-4222-8222-222222222222/desktop-vision");
     await fixture.db!.query(
       "UPDATE assistant_desktop_tasks SET updated_at=now()-interval '1 hour' WHERE id=$1",
       [task.id],
