@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, App, Button, Space, Tag, Typography } from "antd";
 import {
@@ -13,8 +13,56 @@ import {
   type DesktopClientState,
 } from "./desktop-client";
 import { desktopReceiverProblem, macCopyExample } from "./desktop-setup";
-import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop";
+import type {
+  DesktopDevice,
+  DesktopState,
+} from "../../../packages/contracts/src/assistant-desktop";
 import { AssistantDesktopTaskCard } from "./assistant-desktop-task-card";
+
+/**
+ * 组装单台设备的 Python 环境简短提示与完整悬停详情。
+ */
+function formatPythonEnvSummary(device: DesktopDevice) {
+  const env = device.localPythonEnv;
+  if (!device.localPythonWorker) return null;
+  if (env?.ready) {
+    const details = [
+      env.pythonVersion ? `Python ${env.pythonVersion}` : "",
+      env.cpuCores ? `${Math.min(8, env.cpuCores)}核并行` : "",
+      env.hwEncoder && env.hwEncoder !== "libx264"
+        ? env.hwEncoder.toUpperCase()
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return {
+      label: "修图/剪辑就绪",
+      detail: details
+        ? `Python 修图/剪辑已就绪 (${details})`
+        : "Python 修图/剪辑已就绪",
+      tone: "ready" as const,
+    };
+  }
+  if (env?.status === "installing") {
+    return {
+      label: "正在配置 Python 环境…",
+      detail: env.stage || "正在后台自动配置 Python 运行环境",
+      tone: "installing" as const,
+    };
+  }
+  if (env?.status === "error") {
+    return {
+      label: "Python 环境配置失败",
+      detail: env.error || env.stage || "Python 环境配置失败",
+      tone: "error" as const,
+    };
+  }
+  return {
+    label: "Python 环境待配置",
+    detail: env?.stage || "可在管理中一键自动配置",
+    tone: "pending" as const,
+  };
+}
 
 export function AssistantDesktopPanel({
   collapseTools,
@@ -97,6 +145,28 @@ export function AssistantDesktopPanel({
     (!native ||
       selected.platform === "macos" ||
       (composingOnLocal && !problem));
+  const showConnectLocal =
+    native && !showComposer && (!localAuthorized || !composingOnLocal);
+
+  // 当前执行设备与在线设备排在最前，离线设备置后弱化
+  const sortedDevices = useMemo(() => {
+    const list = data?.devices ?? [];
+    return [...list].sort((a, b) => {
+      const score = (device: DesktopDevice) => {
+        if (device.id === selectedId && device.online) return 0;
+        if (device.online) return 1;
+        if (device.id === selectedId) return 2;
+        return 3;
+      };
+      return score(a) - score(b);
+    });
+  }, [data?.devices, selectedId]);
+
+  const onlineCount = sortedDevices.filter((d) => d.online).length;
+  const showOnboardingBanner =
+    (!native && !sortedDevices.length) ||
+    (native && (!!problem || !localAuthorized || !composingOnLocal));
+
   async function run(key: string, fn: () => Promise<unknown>) {
     if (busy) return;
     setBusy(key);
@@ -109,75 +179,47 @@ export function AssistantDesktopPanel({
       setBusy("");
     }
   }
+
   return (
     <div className="assistant-desktop-panel" ref={panelRef}>
+      {/* 极简顶栏：标题、内联连接状态与高频操作合一 */}
       <div className="assistant-desktop-heading">
-        <h3>
-          <DesktopOutlined /> 我的电脑
-        </h3>
-        <Space>
-          <Button size="small" icon={<ReloadOutlined />} onClick={refresh}>
-            刷新
-          </Button>
-          {collapseTools}
-        </Space>
-      </div>
-      <p>
-        {selected?.platform === "macos"
-          ? `在小序输入框写明源文件和目标目录，例如“${macCopyExample}”。结果会显示在这条指令的任务卡中。`
-          : automatic
-            ? "在小序输入框发送「在我的电脑上切换到已打开的记事本窗口」。任务进度会显示在对话里。"
-            : "选择执行任务的电脑。Windows 可操作网页和应用，Mac 可在 Finder 复制文件。"}
-      </p>
-      {(native || !data?.devices.length) && (
-        <Alert
-          type={problem ? "warning" : "info"}
-          showIcon
-          title={
-            native
-              ? problem
-                ? "本机暂时无法接收任务"
-                : localAuthorized
-                  ? "本机已连接并记住授权"
-                  : local
-                    ? "本机已连接，尚未授权"
-                    : "连接本机"
-              : "使用小序桌面端"
-          }
-          description={
-            native
-              ? problem ||
-                (localAuthorized
-                  ? composingOnLocal
-                    ? "可直接在小序输入框下达本机指令。"
-                    : "点击「使用我的电脑」将本机选为执行设备。"
-                  : "点击下方按钮，在本机弹窗确认后即可使用。授权会记住，可随时撤销。")
-              : "Windows 电脑运行安装包即可自动配置，登录后点「使用我的电脑」。Mac 用户在「其他连接方式与客户端更新」生成配对码，输入 Finder 助手后点「开始接单」，选择允许操作的文件夹。"
-          }
-        />
-      )}
-      <Space wrap style={{ margin: "16px 0" }}>
-        {showComposer && (
-          <Button
-            type="primary"
-            disabled={!!busy || disabled}
-            onClick={compose}
-          >
-            下达指令
-          </Button>
-        )}
-        {native && (
-          <>
-            {!showComposer && (!localAuthorized || !composingOnLocal) && (
-              <Button
-                loading={connecting}
-                disabled={!!busy || disabled || client?.engineReady === false}
-                onClick={connectLocal}
-              >
-                使用我的电脑
-              </Button>
-            )}
+        <div className="assistant-desktop-title-group">
+          <h3>
+            <DesktopOutlined /> 我的电脑
+          </h3>
+          {native && localAuthorized && !problem && (
+            <span className="assistant-desktop-inline-status is-online">
+              <span className="assistant-desktop-dot is-online" aria-hidden />
+              本机已连接
+            </span>
+          )}
+        </div>
+        <Space size={6} wrap className="assistant-desktop-header-actions">
+          {showComposer && (
             <Button
+              size="small"
+              type="primary"
+              disabled={!!busy || disabled}
+              onClick={compose}
+            >
+              下达指令
+            </Button>
+          )}
+          {showConnectLocal && (
+            <Button
+              size="small"
+              type="primary"
+              loading={connecting}
+              disabled={!!busy || disabled || client?.engineReady === false}
+              onClick={connectLocal}
+            >
+              使用我的电脑
+            </Button>
+          )}
+          {native && (
+            <Button
+              size="small"
               onClick={() =>
                 void run("native-tasks", () =>
                   desktopClientRequest("show-tasks"),
@@ -187,274 +229,438 @@ export function AssistantDesktopPanel({
             >
               打开电脑任务
             </Button>
-          </>
-        )}
-        {!native && !data?.devices.length && (
-          <>
-            <Button
-              href="/downloads/xuti-setup.exe"
-              download
-              icon={<DownloadOutlined />}
-            >
-              {latestVersion
-                ? `下载 Windows 桌面端 · 自动安装 (v${latestVersion})`
-                : "下载 Windows 桌面端 · 自动安装"}
-            </Button>
-            <Button
-              href="/downloads/xuti-finder-macos.zip"
-              download
-              icon={<DownloadOutlined />}
-            >
-              下载 Mac Finder 助手
-            </Button>
-          </>
-        )}
-      </Space>
-      {setupNote && <Alert type="info" showIcon title={setupNote} />}
-      <details>
-        <summary>其他连接方式与客户端更新</summary>
-        {(installedVersion || latestVersion) && (
-          <Typography.Text
-            type="secondary"
-            style={{ display: "block", fontSize: 12, marginBottom: 8 }}
-          >
-            {installedVersion
-              ? `当前客户端 v${installedVersion}${latestVersion ? ` · 线上最新 v${latestVersion}` : ""}${latestVersion && installedVersion === latestVersion ? "（已对齐最新，后续支持应用内平滑升级）" : ""}`
-              : `线上最新 Windows 桌面端 v${latestVersion}（安装后支持应用内平滑升级）`}
-          </Typography.Text>
-        )}
-        <Button href="/downloads/xuti-setup.exe" download icon={<DownloadOutlined />}>
-          Windows 自动安装包
-        </Button>
-        <Button
-          href="/downloads/xuti-desktop.zip"
-          download
-          icon={<DownloadOutlined />}
-        >
-          {latestVersion
-            ? `下载新版桌面端 ZIP (v${latestVersion})`
-            : "下载新版桌面端 ZIP"}
-        </Button>
-        {(native || !!data?.devices.length) && (
+          )}
           <Button
-            href="/downloads/xuti-finder-macos.zip"
-            download
-            icon={<DownloadOutlined />}
+            size="small"
+            type="text"
+            icon={<ReloadOutlined />}
+            onClick={refresh}
           >
-            下载 Mac Finder 助手
+            刷新
           </Button>
-        )}
-        <Button
-          loading={busy === "pair"}
-          disabled={!!busy || disabled}
-          onClick={() =>
-            void run("pair", async () =>
-              setPair(
-                (await api("/my-workspace/assistant/desktop/pair-code", "POST"))
-                  .data,
-              ),
-            )
-          }
-        >
-          生成配对码
-        </Button>
-        {pair && (
-          <Alert
-            showIcon
-            type="info"
-            title="请在自己的 Windows 桌面端或 Mac Finder 助手中输入配对码，10 分钟内有效"
-            description={
-              <>
-                <Typography.Text copyable={{ text: pair.code }} code>
-                  {pair.code}
-                </Typography.Text>
-                <div>
-                  有效至 {new Date(pair.expiresAt).toLocaleTimeString()}
-                </div>
-              </>
-            }
-          />
-        )}
-      </details>
-      {error && <Alert type="error" title={error} />}
-      {!!data?.devices.length && <h4>选择我的电脑</h4>}
-      {data?.devices.map((d) => (
-        <div className="assistant-desktop-item" key={d.id}>
-          <strong>{d.name}</strong>
-          {d.platform === "macos" && <Tag>macOS · Finder</Tag>}
-          <Tag color={d.online ? "processing" : undefined}>
-            {!d.online
-              ? "离线"
-              : d.engineReady === false ||
-                  (d.id === localId && client?.engineReady === false)
-                ? "在线 · 未接收任务"
-                : d.engineReady === true
-                  ? "在线 · 可接收任务"
-                  : "在线 · 接单待确认"}
-          </Tag>
-          <Tag color={d.crossWindowAuthorized ? "blue" : undefined}>
-            {d.platform === "macos"
-              ? d.crossWindowAuthorized ? "已授权 Finder" : "等待 Finder 授权"
-              : d.crossWindowAuthorized ? "已记住跨窗口授权" : "逐次允许"}
-          </Tag>
-          {d.localPythonWorker && (
-            <Tag
-              color={
-                d.localPythonEnv?.ready
-                  ? "green"
-                  : d.localPythonEnv?.status === "installing"
-                    ? "processing"
-                    : d.localPythonEnv?.status === "error"
-                      ? "error"
-                      : "gold"
-              }
-            >
-              {d.localPythonEnv?.ready
-                ? `Python 修图/剪辑已就绪${d.localPythonEnv.pythonVersion ? ` (${d.localPythonEnv.pythonVersion})` : ""}${d.localPythonEnv.cpuCores ? ` · ${Math.min(8, d.localPythonEnv.cpuCores)}核并行` : ""}${d.localPythonEnv.hwEncoder && d.localPythonEnv.hwEncoder !== "libx264" ? ` · ${d.localPythonEnv.hwEncoder.toUpperCase()}` : ""}`
-                : d.localPythonEnv?.status === "installing"
-                  ? "正在自动配置 Python 环境…"
-                  : d.localPythonEnv?.status === "error"
-                    ? "Python 环境配置失败"
-                    : "Python 环境待配置"}
-            </Tag>
-          )}
-          {selectedId === d.id && (
-            <Tag color="blue">
-              {automatic && preferredId === d.id ? "常用电脑" : "当前执行电脑"}
-            </Tag>
-          )}
-          {(selectedId !== d.id || (automatic && preferredId !== d.id)) && (
-            <Space>
-              <Button
-                size="small"
-                disabled={
-                  !!desktopReceiverProblem(d, client) || !!busy || disabled
-                }
-                onClick={() => choose(d.id)}
-              >
-                {automatic ? "设为常用电脑" : "在这台电脑执行"}
-              </Button>
-            </Space>
-          )}
-          <details className="assistant-desktop-management">
-            <summary>管理连接与授权</summary>
-            <Space wrap>
-              <Button
-                size="small"
-                disabled={!!busy || connecting}
-                onClick={() =>
-                  void run(d.id, async () => {
-                    await api(
-                      `/my-workspace/assistant/desktop/devices/${d.id}/revoke`,
-                      "POST",
-                    );
-                  })
-                }
-              >
-                断开
-              </Button>
-              {d.crossWindowAuthorized && (
-                <Button
-                  size="small"
-                  disabled={!!busy || connecting}
-                  onClick={() =>
-                    void run(`authorization-${d.id}`, async () => {
-                      await api(
-                        `/my-workspace/assistant/desktop/devices/${d.id}/authorization/revoke`,
-                        "POST",
-                      );
-                      message.success(d.platform === "macos"
-                        ? "Finder 授权已撤销，当前电脑任务已暂停"
-                        : "跨窗口授权已撤销，当前电脑任务已暂停");
-                    })
-                  }
-                >
-                  {d.platform === "macos" ? "撤销 Finder 授权" : "撤销跨窗口授权"}
-                </Button>
-              )}
-              {d.localPythonWorker && d.online && !d.localPythonEnv?.ready && (
-                <Button
-                  size="small"
-                  loading={busy === `setup-python-${d.id}`}
-                  disabled={!!busy || connecting}
-                  onClick={() =>
-                    void run(`setup-python-${d.id}`, async () => {
-                      await api(
-                        `/my-workspace/assistant/desktop/devices/${d.id}/setup-python`,
-                        "POST",
-                      );
-                      message.success(
-                        "已向桌面端发送自动配置指令，将在后台安装 Python / OpenCV / FFmpeg 运行环境",
-                      );
-                    })
-                  }
-                >
-                  一键自动配置 Python 环境
-                </Button>
-              )}
-            </Space>
-            {d.localPythonWorker && d.localPythonEnv?.stage && (
-              <div style={{ marginTop: 6, fontSize: 12, color: "#666" }}>
-                {d.localPythonEnv.stage}
-                {d.localPythonEnv.error ? `（${d.localPythonEnv.error}）` : ""}
-              </div>
-            )}
-          </details>
-        </div>
-      ))}
-      {data && (data.devices.length > 0 || data.tasks.length > 0) && (
-        <details className="assistant-desktop-task-list">
-          <summary>操作任务</summary>
-          {data.tasks.length === 0 && <p>暂无电脑任务</p>}
-          {data.tasks.map((task) => (
-            <AssistantDesktopTaskCard
-              key={task.id}
-              task={task}
-              device={data.devices.find(
-                (device) => device.id === task.deviceId,
-              )}
-              localDeviceId={localId}
-              refresh={refresh}
-            />
-          ))}
-          {data.devices.length > 0 && (
-            <p className="assistant-desktop-note">
-              保持执行设备和客户端运行。可在任务卡暂停或停止，Mac 用户也可在 Finder 助手点「停止接单」。Windows 的紧急停止快捷键见本机「电脑任务」。
-              {client?.stopShortcut && `本机快捷键为 ${client.stopShortcut}。`}
-              登录、付款、对外发送和删除等操作由你接手。
-            </p>
-          )}
-        </details>
+          {collapseTools}
+        </Space>
+      </div>
+
+      {/* 仅在 Mac 文件复制场景保留简短用法提示，避免常规状态下文字冗余 */}
+      {selected?.platform === "macos" && (
+        <p className="assistant-desktop-subtitle">
+          在输入框写明源文件和目标目录，例如“{macCopyExample}”。
+        </p>
       )}
-      {!!data?.scriptJobs?.length && (
-        <details className="assistant-desktop-task-list" style={{ marginTop: 12 }}>
-          <summary>本机 Python 修图 / 剪辑作业（{data.scriptJobs.length}）</summary>
-          {data.scriptJobs.map((job) => (
-            <div className="assistant-desktop-item" key={job.id}>
-              <div>
-                <strong>{job.title}</strong>{" "}
-                <Tag
-                  color={
-                    job.status === "DONE"
-                      ? "green"
-                      : job.status === "FAILED" || job.status === "CANCELED"
-                        ? "red"
-                        : "processing"
-                  }
+
+      {/* 仅在异常、未授权或首次空态时展示紧凑引导/告警条 */}
+      {showOnboardingBanner && (
+        <Alert
+          className="assistant-desktop-alert"
+          type={problem ? "warning" : "info"}
+          showIcon
+          title={
+            native
+              ? problem
+                ? "本机暂时无法接收任务"
+                : localAuthorized
+                  ? "本机已连接"
+                  : local
+                    ? "本机已连接，尚未授权"
+                    : "连接本机"
+              : "使用小序桌面端"
+          }
+          description={
+            native
+              ? problem ||
+                (localAuthorized
+                  ? "点击「使用我的电脑」将本机选为执行设备。"
+                  : "点击「使用我的电脑」并在弹窗确认即可使用，授权可随时撤销。")
+              : "Windows 运行安装包自动配置，登录后点「使用我的电脑」；Mac 请在下方生成配对码填入 Finder 助手。"
+          }
+          action={
+            !native && !sortedDevices.length ? (
+              <Space wrap size={6}>
+                <Button
+                  size="small"
+                  type="primary"
+                  href="/downloads/xuti-setup.exe"
+                  download
+                  icon={<DownloadOutlined />}
                 >
-                  {job.status} · {job.progress}%
-                </Tag>
-              </div>
-              <div style={{ fontSize: 12, marginTop: 4 }}>{job.stage}</div>
-              {job.localOutputDir && (
-                <div style={{ fontSize: 12, marginTop: 2, color: "#666" }}>
-                  本机输出目录：{job.localOutputDir}
+                  {latestVersion
+                    ? `下载 Windows 桌面端 · 自动安装 (v${latestVersion})`
+                    : "下载 Windows 桌面端 · 自动安装"}
+                </Button>
+                <Button
+                  size="small"
+                  href="/downloads/xuti-finder-macos.zip"
+                  download
+                  icon={<DownloadOutlined />}
+                >
+                  下载 Mac Finder 助手
+                </Button>
+              </Space>
+            ) : undefined
+          }
+        />
+      )}
+
+      {/* 状态变更/异常提示条：单行紧凑展示并直接提供重连操作 */}
+      {setupNote && (
+        <div className="assistant-desktop-notice" role="status">
+          <span className="assistant-desktop-dot is-warn" aria-hidden />
+          <span className="assistant-desktop-notice-text">{setupNote}</span>
+          {native && (
+            <Button
+              size="small"
+              type="link"
+              loading={connecting}
+              disabled={!!busy || disabled}
+              onClick={connectLocal}
+            >
+              重新连接
+            </Button>
+          )}
+        </div>
+      )}
+
+      {error && (
+        <Alert
+          className="assistant-desktop-alert"
+          type="error"
+          showIcon
+          title={error}
+        />
+      )}
+
+      {/* 主体：精简设备列表 */}
+      {!!sortedDevices.length && (
+        <section className="assistant-desktop-section">
+          <div className="assistant-desktop-section-head">
+            <h4>选择我的电脑</h4>
+            <span className="assistant-desktop-count">
+              {onlineCount} 台在线 / 共 {sortedDevices.length} 台
+            </span>
+          </div>
+          <div className="assistant-desktop-list">
+            {sortedDevices.map((d) => {
+              const isSelected = selectedId === d.id;
+              const isPreferred = automatic && preferredId === d.id;
+              const statusText = !d.online
+                ? "离线"
+                : d.engineReady === false ||
+                    (d.id === localId && client?.engineReady === false)
+                  ? "在线 · 未接收任务"
+                  : d.engineReady === true
+                    ? "在线 · 可接收任务"
+                    : "在线 · 接单待确认";
+              const authText =
+                d.platform === "macos"
+                  ? d.crossWindowAuthorized
+                    ? "已授权 Finder"
+                    : "等待 Finder 授权"
+                  : d.crossWindowAuthorized
+                    ? "已记住跨窗口授权"
+                    : "逐次允许";
+              const pythonSummary = formatPythonEnvSummary(d);
+              const receiverProblem = desktopReceiverProblem(d, client);
+              const showChooseBtn =
+                selectedId !== d.id || (automatic && preferredId !== d.id);
+
+              return (
+                <div
+                  className={`assistant-desktop-item${d.online ? " is-online" : " is-offline"}${isSelected ? " is-selected" : ""}`}
+                  key={d.id}
+                >
+                  <div className="assistant-desktop-item-head">
+                    <div className="assistant-desktop-item-title">
+                      <span
+                        className={`assistant-desktop-dot${d.online ? " is-online" : " is-offline"}`}
+                        aria-hidden
+                      />
+                      <strong>{d.name}</strong>
+                      {d.platform === "macos" && (
+                        <span className="assistant-desktop-chip">
+                          macOS · Finder
+                        </span>
+                      )}
+                      {isSelected && (
+                        <span className="assistant-desktop-chip is-primary">
+                          {isPreferred ? "常用电脑" : "当前执行电脑"}
+                        </span>
+                      )}
+                    </div>
+                    {showChooseBtn && (
+                      <Button
+                        size="small"
+                        className="assistant-desktop-choose-btn"
+                        disabled={!!receiverProblem || !!busy || disabled}
+                        onClick={() => choose(d.id)}
+                      >
+                        {automatic ? "设为常用电脑" : "在这台电脑执行"}
+                      </Button>
+                    )}
+                  </div>
+
+                  <div className="assistant-desktop-item-meta">
+                    <span
+                      className={
+                        d.online ? "assistant-desktop-meta-online" : undefined
+                      }
+                    >
+                      {statusText}
+                    </span>
+                    <span className="assistant-desktop-sep" aria-hidden>
+                      ·
+                    </span>
+                    <span>{authText}</span>
+                    {pythonSummary && (
+                      <>
+                        <span className="assistant-desktop-sep" aria-hidden>
+                          ·
+                        </span>
+                        <span
+                          className={`assistant-desktop-meta-python is-${pythonSummary.tone}`}
+                          title={pythonSummary.detail}
+                        >
+                          {pythonSummary.label}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  <details className="assistant-desktop-management">
+                    <summary>管理连接与授权</summary>
+                    <div className="assistant-desktop-management-body">
+                      <Space wrap size={6}>
+                        <Button
+                          size="small"
+                          disabled={!!busy || connecting}
+                          onClick={() =>
+                            void run(d.id, async () => {
+                              await api(
+                                `/my-workspace/assistant/desktop/devices/${d.id}/revoke`,
+                                "POST",
+                              );
+                            })
+                          }
+                        >
+                          断开
+                        </Button>
+                        {d.crossWindowAuthorized && (
+                          <Button
+                            size="small"
+                            disabled={!!busy || connecting}
+                            onClick={() =>
+                              void run(`authorization-${d.id}`, async () => {
+                                await api(
+                                  `/my-workspace/assistant/desktop/devices/${d.id}/authorization/revoke`,
+                                  "POST",
+                                );
+                                message.success(
+                                  d.platform === "macos"
+                                    ? "Finder 授权已撤销，当前电脑任务已暂停"
+                                    : "跨窗口授权已撤销，当前电脑任务已暂停",
+                                );
+                              })
+                            }
+                          >
+                            {d.platform === "macos"
+                              ? "撤销 Finder 授权"
+                              : "撤销跨窗口授权"}
+                          </Button>
+                        )}
+                        {d.localPythonWorker &&
+                          d.online &&
+                          !d.localPythonEnv?.ready && (
+                            <Button
+                              size="small"
+                              loading={busy === `setup-python-${d.id}`}
+                              disabled={!!busy || connecting}
+                              onClick={() =>
+                                void run(`setup-python-${d.id}`, async () => {
+                                  await api(
+                                    `/my-workspace/assistant/desktop/devices/${d.id}/setup-python`,
+                                    "POST",
+                                  );
+                                  message.success(
+                                    "已向桌面端发送自动配置指令，将在后台安装 Python / OpenCV / FFmpeg 运行环境",
+                                  );
+                                })
+                              }
+                            >
+                              一键自动配置 Python 环境
+                            </Button>
+                          )}
+                      </Space>
+                      {pythonSummary && (
+                        <div className="assistant-desktop-env-detail">
+                          {pythonSummary.detail}
+                          {d.localPythonEnv?.stage &&
+                          d.localPythonEnv.stage !== pythonSummary.detail
+                            ? ` · ${d.localPythonEnv.stage}`
+                            : ""}
+                          {d.localPythonEnv?.error
+                            ? `（${d.localPythonEnv.error}）`
+                            : ""}
+                        </div>
+                      )}
+                    </div>
+                  </details>
                 </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* 底部统一收拢低频折叠区：任务记录、连接与更新、Python 作业 */}
+      <div className="assistant-desktop-footer">
+        {data && (data.devices.length > 0 || data.tasks.length > 0) && (
+          <details className="assistant-desktop-task-list assistant-desktop-collapse">
+            <summary>操作任务</summary>
+            <div className="assistant-desktop-collapse-body">
+              {data.tasks.length === 0 && (
+                <p className="assistant-desktop-empty">暂无电脑任务</p>
+              )}
+              {data.tasks.map((task) => (
+                <AssistantDesktopTaskCard
+                  key={task.id}
+                  task={task}
+                  device={data.devices.find(
+                    (device) => device.id === task.deviceId,
+                  )}
+                  localDeviceId={localId}
+                  refresh={refresh}
+                />
+              ))}
+              {data.devices.length > 0 && (
+                <p className="assistant-desktop-note">
+                  保持执行设备和客户端运行。可在任务卡暂停或停止，Mac 用户也可在 Finder 助手点「停止接单」。Windows 的紧急停止快捷键见本机「电脑任务」。
+                  {client?.stopShortcut &&
+                    `本机快捷键为 ${client.stopShortcut}。`}
+                  登录、付款、对外发送和删除等操作由你接手。
+                </p>
               )}
             </div>
-          ))}
+          </details>
+        )}
+
+        <details className="assistant-desktop-collapse">
+          <summary>其他连接方式与客户端更新</summary>
+          <div className="assistant-desktop-collapse-body">
+            {(installedVersion || latestVersion) && (
+              <Typography.Text
+                type="secondary"
+                className="assistant-desktop-version-note"
+              >
+                {installedVersion
+                  ? `当前客户端 v${installedVersion}${latestVersion ? ` · 线上最新 v${latestVersion}` : ""}${latestVersion && installedVersion === latestVersion ? "（已对齐最新，后续支持应用内平滑升级）" : ""}`
+                  : `线上最新 Windows 桌面端 v${latestVersion}（安装后支持应用内平滑升级）`}
+              </Typography.Text>
+            )}
+            <Space wrap size={8}>
+              <Button
+                size="small"
+                href="/downloads/xuti-setup.exe"
+                download
+                icon={<DownloadOutlined />}
+              >
+                Windows 自动安装包
+              </Button>
+              <Button
+                size="small"
+                href="/downloads/xuti-desktop.zip"
+                download
+                icon={<DownloadOutlined />}
+              >
+                {latestVersion
+                  ? `下载新版桌面端 ZIP (v${latestVersion})`
+                  : "下载新版桌面端 ZIP"}
+              </Button>
+              {(native || !!sortedDevices.length) && (
+                <Button
+                  size="small"
+                  href="/downloads/xuti-finder-macos.zip"
+                  download
+                  icon={<DownloadOutlined />}
+                >
+                  下载 Mac Finder 助手
+                </Button>
+              )}
+              <Button
+                size="small"
+                loading={busy === "pair"}
+                disabled={!!busy || disabled}
+                onClick={() =>
+                  void run("pair", async () =>
+                    setPair(
+                      (
+                        await api(
+                          "/my-workspace/assistant/desktop/pair-code",
+                          "POST",
+                        )
+                      ).data,
+                    ),
+                  )
+                }
+              >
+                生成配对码
+              </Button>
+            </Space>
+            {pair && (
+              <Alert
+                className="assistant-desktop-alert"
+                showIcon
+                type="info"
+                title="请在自己的 Windows 桌面端或 Mac Finder 助手中输入配对码，10 分钟内有效"
+                description={
+                  <>
+                    <Typography.Text copyable={{ text: pair.code }} code>
+                      {pair.code}
+                    </Typography.Text>
+                    <div>
+                      有效至 {new Date(pair.expiresAt).toLocaleTimeString()}
+                    </div>
+                  </>
+                }
+              />
+            )}
+          </div>
         </details>
-      )}
+
+        {!!data?.scriptJobs?.length && (
+          <details className="assistant-desktop-task-list assistant-desktop-collapse">
+            <summary>
+              本机 Python 修图 / 剪辑作业（{data.scriptJobs.length}）
+            </summary>
+            <div className="assistant-desktop-collapse-body">
+              {data.scriptJobs.map((job) => (
+                <div className="assistant-desktop-item" key={job.id}>
+                  <div className="assistant-desktop-item-head">
+                    <strong>{job.title}</strong>
+                    <Tag
+                      color={
+                        job.status === "DONE"
+                          ? "green"
+                          : job.status === "FAILED" ||
+                              job.status === "CANCELED"
+                            ? "red"
+                            : "processing"
+                      }
+                    >
+                      {job.status} · {job.progress}%
+                    </Tag>
+                  </div>
+                  <div className="assistant-desktop-item-meta">{job.stage}</div>
+                  {job.localOutputDir && (
+                    <div className="assistant-desktop-env-detail">
+                      本机输出目录：{job.localOutputDir}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+      </div>
     </div>
   );
 }
