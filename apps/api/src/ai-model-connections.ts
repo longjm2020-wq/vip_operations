@@ -8,6 +8,7 @@ import { encryptionReady } from "./modules/analytics/secrets.js";
 const sharedFeatures = [
   "assistant_chat",
   "assistant_intent",
+  "assistant_task_planner",
   "director_storyboard",
   "director_reference",
   "assistant_search",

@@ -54,6 +54,7 @@ import {
 } from "./assistant-memory.js";
 import { executeAssistantAction } from "./assistant-actions.js";
 import { AssistantDesktopController } from "./desktop-controller.js";
+import { AssistantTaskEngineController } from "./task-engine-controller.js";
 import { AssistantBrowserController } from "./browser-controller.js";
 import { AssistantEmployeeController } from "./employee-controller.js";
 import { AssistantKnowledgeController } from "./knowledge-controller.js";
@@ -532,6 +533,7 @@ export class PersonalWorkspaceController {
   controllers: [
     PersonalWorkspaceController,
     AssistantDesktopController,
+    AssistantTaskEngineController,
     AssistantBrowserController,
     AssistantEmployeeController,
     AssistantKnowledgeController,

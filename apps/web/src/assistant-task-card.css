@@ -1,0 +1,259 @@
+.ute-card {
+  margin-top: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  border-radius: 12px;
+  background: var(--ant-color-bg-container, #ffffff);
+  padding: 14px 16px;
+  display: grid;
+  gap: 12px;
+  max-width: 640px;
+}
+
+.ute-loading,
+.ute-error {
+  font-size: 13px;
+  color: rgba(15, 23, 42, 0.68);
+}
+
+.ute-header {
+  display: grid;
+  gap: 6px;
+}
+
+.ute-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ute-title {
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--ant-color-text, #0f172a);
+}
+
+.ute-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary, #64748b);
+}
+
+.ute-source-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ute-live-note {
+  font-size: 12px;
+  color: #1677ff;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ute-inline-error {
+  font-size: 12px;
+  color: #dc2626;
+}
+
+.ute-waves {
+  display: grid;
+  gap: 10px;
+}
+
+.ute-wave {
+  display: grid;
+  gap: 6px;
+}
+
+.ute-wave-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ant-color-text-secondary, #64748b);
+}
+
+.ute-step-list {
+  display: grid;
+  gap: 8px;
+}
+
+.ute-step {
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 8px;
+  padding: 9px 11px;
+  background: rgba(248, 250, 252, 0.72);
+  display: grid;
+  gap: 5px;
+}
+
+.ute-step-passed {
+  border-color: rgba(22, 163, 74, 0.25);
+  background: rgba(240, 253, 244, 0.55);
+}
+
+.ute-step-failed {
+  border-color: rgba(220, 38, 38, 0.28);
+  background: rgba(254, 242, 242, 0.55);
+}
+
+.ute-step-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ute-step-icon {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ute-icon-pass {
+  color: #16a34a;
+}
+
+.ute-icon-fail {
+  color: #dc2626;
+}
+
+.ute-icon-run {
+  color: #1677ff;
+}
+
+.ute-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #94a3b8;
+  display: inline-block;
+}
+
+.ute-step-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ant-color-text, #0f172a);
+  flex: 1 1 auto;
+}
+
+.ute-channel-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--ant-color-text-secondary, #475569);
+}
+
+.ute-step-state {
+  font-size: 11px;
+  color: var(--ant-color-text-secondary, #64748b);
+}
+
+.ute-step-verify {
+  font-size: 12px;
+  color: var(--ant-color-text-secondary, #64748b);
+}
+
+.ute-inline-edit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 2px;
+}
+
+.ute-inline-edit label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary, #475569);
+}
+
+.ute-step-pre-actions {
+  margin-top: -2px;
+}
+
+.ute-receipt {
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+}
+
+.ute-receipt-pass {
+  background: rgba(22, 163, 74, 0.08);
+  color: #166534;
+}
+
+.ute-receipt-fail {
+  background: rgba(220, 38, 38, 0.08);
+  color: #991b1b;
+}
+
+.ute-receipt-details {
+  margin-top: 2px;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.ute-step-error {
+  font-size: 12px;
+  color: #b91c1c;
+}
+
+.ute-recovery-hint {
+  font-size: 12px;
+  color: #92400e;
+  line-height: 1.5;
+}
+
+.ute-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.ute-delivery {
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  padding-top: 10px;
+  display: grid;
+  gap: 6px;
+}
+
+.ute-delivery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.ute-delivery-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--ant-color-text, #1e293b);
+}
+
+.ute-delivery-warnings {
+  font-size: 12px;
+  color: #b45309;
+  display: grid;
+  gap: 3px;
+}
+
+.ute-footer {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ute-footer-note {
+  font-size: 11px;
+  color: var(--ant-color-text-secondary, #64748b);
+}

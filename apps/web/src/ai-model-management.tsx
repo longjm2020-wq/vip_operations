@@ -125,6 +125,7 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
       "assistant_employee",
       "assistant_search",
       "assistant_intent",
+      "assistant_task_planner",
       "assistant_website",
     ],
     channel: "aihubmix",

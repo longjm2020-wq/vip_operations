@@ -18,6 +18,15 @@ export const aiFeatures = [
     kind: "structured",
   },
   {
+    id: "assistant_task_planner",
+    name: "小序通用任务规划引擎",
+    group: "小序",
+    href: "/my-workspace?assistant=chat",
+    boundary:
+      "智能模式识别多步复合目标时，优先走本机规则快速拆解和已验证技能复用（不调用模型）；仅在规则和技能库未命中时，调用本项结构化模型将目标拆解为受控白名单工具步骤图（DAG）与验收标准，并按本机代码 > 后台浏览器 > AI 独立桌面 > 当前桌面协助优先级路由。严禁生成任意系统脚本或擅自接管主桌面；仅按实际调用回执单独计量。",
+    kind: "structured",
+  },
+  {
     id: "assistant_search",
     name: "小序公开网页检索",
     group: "小序",

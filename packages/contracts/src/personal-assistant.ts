@@ -107,6 +107,7 @@ export type AssistantMessage = {
   desktopTaskId?: string;
   browserTaskId?: string;
   teamRunId?: string;
+  taskEngineRunId?: string;
   source?: "voice" | "team";
   voiceSessionId?: string;
   evidence?: AssistantEvidence[];

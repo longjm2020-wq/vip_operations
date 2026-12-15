@@ -48,6 +48,12 @@ import { api } from "./api";
 import { workOptions, browserRun, openWorkTools } from "./independent-work";
 import { prepareChild } from "./child-workspace";
 import { FileReview } from "./assistant-work-review";
+import { AssistantTaskCard } from "./assistant-task-card";
+import { collectTaskEnvironment, planTaskEngineRun } from "./assistant-task-engine";
+import {
+  isCompoundTaskRequest,
+  type TaskRunView,
+} from "../../../packages/contracts/src/task-engine";
 import { canInterpret, fileProposal, interpretDraft } from "./assistant-work-intent";
 import { chatOnly, musicPlayback, planWork, type Plan, type WorkMode } from "./assistant-work-mode";
 import { AssistantWorkMenu, WorkSettings, type WorkSettingsView } from "./assistant-work-menu";
@@ -350,6 +356,9 @@ export function PersonalAssistantProvider({
   const [localEmbeddedMessages, setLocalEmbeddedMessages] = useState<
     AssistantConversation["messages"]
   >([]);
+  const [taskEngineRuns, setTaskEngineRuns] = useState<
+    Record<string, TaskRunView>
+  >({});
   const [embeddedBrowserRunningNote, setEmbeddedBrowserRunningNote] =
     useState("");
   const backgroundRun = useRef<ReturnType<typeof browserRun> | null>(null);
@@ -2297,6 +2306,79 @@ export function PersonalAssistantProvider({
     let suggested: Plan | undefined;
     let song: ReturnType<typeof musicPlayback>;
     let reviewedFiles=false;
+    // 多步复合自然语言目标优先由通用任务执行引擎规划 DAG 并渲染统一任务进度卡
+    if (
+      docked &&
+      route &&
+      route.kind !== "employees" &&
+      !draftOverride &&
+      workMode === "smart" &&
+      desktopAutoControl &&
+      !agent.attachments.length &&
+      !plan &&
+      !isLocalMediaBatchRequest(value) &&
+      !parseVoiceCommand(value) &&
+      isCompoundTaskRequest(value)
+    ) {
+      const opts = workContext(route);
+      activeSend.current = requestId;
+      setSending(true);
+      setError("");
+      const pending = new AbortController();
+      interpretation.current = pending;
+      setEmbeddedBrowserRunningNote("正在拆解复合任务并选择执行方式…");
+      try {
+        const recentContext = (data?.messages ?? [])
+          .slice(-4)
+          .filter((m) => m.text?.trim())
+          .map((m) => ({
+            role: m.role,
+            text: m.text.trim().slice(0, 280),
+          }));
+        const plannedRun = await planTaskEngineRun(
+          {
+            goal: value,
+            recentContext,
+            environment: collectTaskEnvironment(opts),
+          },
+          pending.signal,
+        );
+        if (
+          pending.signal.aborted ||
+          !sameDraft() ||
+          activeSend.current !== requestId
+        )
+          return;
+        setTaskEngineRuns((prev) => ({ ...prev, [plannedRun.id]: plannedRun }));
+        setSection("chat");
+        setOpen(true);
+        setText("");
+        speech.stop();
+        voice.stop();
+        const nowIso = new Date().toISOString();
+        setLocalEmbeddedMessages((old) => [
+          ...old,
+          { id: crypto.randomUUID(), role: "user", text: value, createdAt: nowIso },
+          {
+            id: crypto.randomUUID(),
+            role: "assistant",
+            text: `已为你的目标规划好 ${plannedRun.steps.length} 个受控步骤（${plannedRun.waves.length} 个阶段）。请在下方的统一任务进度卡中核对并确认启动。`,
+            createdAt: nowIso,
+            taskEngineRunId: plannedRun.id,
+          },
+        ]);
+        return;
+      } catch {
+        // 无法拆解为受控多步计划时平滑回退到原有单步识别或普通对话
+      } finally {
+        if (interpretation.current === pending) interpretation.current = null;
+        if (activeSend.current === requestId) {
+          activeSend.current = "";
+          setSending(false);
+          setEmbeddedBrowserRunningNote("");
+        }
+      }
+    }
     if (docked && route && route.kind!=="employees" && !draftOverride && workMode==="smart" &&
         !agent.attachments.length && !isLocalMediaBatchRequest(value) && !parseVoiceCommand(value) &&
         !parseAssistantSiteSearch(value) && !parseAssistantWebCommand(value) &&
@@ -5190,6 +5272,19 @@ export function PersonalAssistantProvider({
                         </Button>
                       );
                     })()}
+                  {item.taskEngineRunId && (
+                    <AssistantTaskCard
+                      runId={item.taskEngineRunId}
+                      initialRun={taskEngineRuns[item.taskEngineRunId]}
+                      workOpts={workContext(
+                        draftRoute ?? {
+                          kind: "site",
+                          label: "网站内",
+                        },
+                      )}
+                      onRefreshDesktop={() => void desktop.refetch()}
+                    />
+                  )}
                 </div>
               ),
             )}

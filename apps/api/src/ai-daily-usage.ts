@@ -53,6 +53,7 @@ export function classifyFeatureUsageCategory(featureId: string): AiUsageCategory
       "assistant_chat",
       "assistant_employee",
       "assistant_intent",
+      "assistant_task_planner",
       "assistant_search",
       "assistant_website",
       "assistant_desktop",
