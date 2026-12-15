@@ -19,19 +19,22 @@ export type AssistantSection =
   | "goals"
   | "knowledge"
   | "assets"
+  | "plugins"
   | "settings";
 export type AssistantToolSection = Exclude<AssistantSection, "chat">;
 export type WorkspaceStage = "ambient" | "chat" | AssistantToolSection;
 export type WorkspaceStageTransitionEffect = "depth" | "ripple";
 
 export const workspaceMoreTools = [
+  { key: "plugins", label: "插件中心" },
   { key: "knowledge", label: "公司知识库" },
   { key: "tasks", label: "任务与文件" },
   { key: "settings", label: "助理设置" },
 ] satisfies { key: AssistantToolSection; label: string }[];
 
 export function assistantToolGroup(section: AssistantSection) {
-  if (section === "voice" || section === "memory") return "settings";
+  if (section === "voice" || section === "memory" || section === "plugins")
+    return "settings";
   if (section === "activity") return "tasks";
   return section;
 }

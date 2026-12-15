@@ -62,6 +62,8 @@ import {
   localPythonEnvSchema,
   type LocalPythonEnvState,
 } from "../../../../../packages/contracts/src/desktop-local-script.js";
+import { evaluatePluginHooks } from "../../../../../packages/contracts/src/assistant-plugins.js";
+import { readAssistantPluginSettings } from "./assistant-plugins.js";
 
 function isFolderBatch(action: unknown) {
   return action === "create_desktop_entries" || action === "create_desktop_folders" || action === "create_folder_notes" || action === "create_folders_with_notes" || action === "copy_folder_attachment" || isAttachmentManifest(action);
@@ -867,6 +869,14 @@ export async function queueDesktopTask(
   context?: { previousTaskId?: string; folderSource?: FolderSourceAnchor },
 ) {
   requireAssistant(c);
+  const pluginSettings = await readAssistantPluginSettings(c);
+  if (!pluginSettings.computerUseEnabled) {
+    fail(
+      "PLUGIN_DISABLED",
+      "Computer Use 插件当前已关闭，请在工作台「插件中心」启用后再执行电脑任务。",
+      403,
+    );
+  }
   const b = parse(desktopTaskSchema, input);
   const attachmentIds = (b.attachmentIds ?? []).map(id => id.toLowerCase());
   const attachment = folderAttachmentIntent(b.instruction, attachmentIds.length);
@@ -2900,6 +2910,30 @@ export async function planDesktop(
     // Only an unused permit with fresh evidence can actually send the keystroke.
     if (old.pending)
       return { task: desktopTaskView(old), command: old.pending };
+    const pluginSettings = await readAssistantPluginSettings(c);
+    const appHook = evaluatePluginHooks(pluginSettings, {
+      plugin: "computer_use",
+      event: "before_action",
+      application: b.application,
+      actionSummary: old.instruction,
+    });
+    if (
+      appHook.decision === "block" ||
+      appHook.decision === "require_confirmation"
+    ) {
+      const task = await desktopControl(
+        c,
+        id,
+        {
+          action: "handoff",
+          note:
+            appHook.reason ||
+            "生命周期安全钩子已暂停本次操作，请核对应用授权后继续。",
+        },
+        deviceId,
+      );
+      return { task, command: null };
+    }
     if (
       old.step >= 80 ||
       Date.now() - new Date(old.started_at).getTime() > 1800000

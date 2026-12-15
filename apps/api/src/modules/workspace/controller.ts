@@ -56,6 +56,10 @@ import {
   readAssistantMemory,
   saveAssistantMemory,
 } from "./assistant-memory.js";
+import {
+  getAssistantPluginCenterState,
+  saveAssistantPluginSettings,
+} from "./assistant-plugins.js";
 import { executeAssistantAction } from "./assistant-actions.js";
 import { AssistantDesktopController } from "./desktop-controller.js";
 import { AssistantTaskEngineController } from "./task-engine-controller.js";
@@ -251,6 +255,21 @@ export class PersonalWorkspaceController {
   @Post("assistant/jobs/:id/cancel")
   async agentCancel(@Req() request: AuthRequest, @Param("id") id: string) {
     return cancelAgentJob(context(request), id);
+  }
+  @Get("assistant/plugins")
+  async assistantPlugins(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return getAssistantPluginCenterState(context(request));
+  }
+  @Post("assistant/plugins")
+  async saveAssistantPlugins(
+    @Req() request: AuthRequest,
+    @Body() input: unknown,
+  ) {
+    return saveAssistantPluginSettings(context(request), input);
   }
   @Get("assistant/voice")
   async voiceStatus(

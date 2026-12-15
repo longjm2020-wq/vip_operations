@@ -96,6 +96,103 @@ export type ExtensionInstallOption = {
   storeName?: "Edge" | "Chrome";
 };
 
+export type BrowserExtensionFamily =
+  | "chrome"
+  | "edge"
+  | "brave"
+  | "opera"
+  | "vivaldi";
+
+export type BrowserExtensionChannel = {
+  family: BrowserExtensionFamily;
+  name: string;
+  description: string;
+  installUrl: string;
+  fallbackZipUrl: string;
+  storeBadge: string;
+};
+
+/** 识别当前运行的 Chromium 系浏览器家族（只读检测 User-Agent，不读取任何用户配置或凭证） */
+export function detectBrowserFamily(
+  userAgent?: string,
+  hasBraveApi?: boolean,
+): BrowserExtensionFamily {
+  const ua =
+    userAgent ?? (typeof navigator !== "undefined" ? navigator.userAgent : "");
+  const isBrave =
+    hasBraveApi ??
+    (typeof navigator !== "undefined" &&
+      Boolean((navigator as Navigator & { brave?: unknown }).brave));
+  if (/\bEdg\//i.test(ua)) return "edge";
+  if (/\bOPR\/|\bOpera\b/i.test(ua)) return "opera";
+  if (/\bVivaldi\//i.test(ua)) return "vivaldi";
+  if (isBrave || /\bBrave\b/i.test(ua)) return "brave";
+  return "chrome";
+}
+
+/** 面向工作台「Browser 插件设置」的五大主流浏览器扩展安装/连接目录 */
+export function getBrowserExtensionChannels(options?: {
+  edgeStoreUrl?: string;
+  chromeStoreUrl?: string;
+}): BrowserExtensionChannel[] {
+  const env = (import.meta as { env?: Record<string, string | undefined> }).env;
+  const chromeUrl =
+    validHttpsStoreUrl(
+      options?.chromeStoreUrl ??
+        env?.VITE_CHROME_EXTENSION_STORE_URL ??
+        DEFAULT_CHROME_EXTENSION_STORE_URL,
+    ) || "/downloads/xuti-browser-extension.zip";
+  const edgeUrl =
+    validHttpsStoreUrl(
+      options?.edgeStoreUrl ??
+        env?.VITE_EDGE_EXTENSION_STORE_URL ??
+        DEFAULT_EDGE_EXTENSION_STORE_URL,
+    ) || "/downloads/xuti-browser-extension.zip";
+  const fallbackZipUrl = "/downloads/xuti-browser-extension.zip";
+  return [
+    {
+      family: "chrome",
+      name: "XUTI for Chrome",
+      description: "在 Chrome 中安装此扩展程序，将小序连接到你的浏览器",
+      installUrl: chromeUrl,
+      fallbackZipUrl,
+      storeBadge: "Chrome 应用商店",
+    },
+    {
+      family: "edge",
+      name: "XUTI for Edge",
+      description: "在 Edge 中安装此扩展程序，将小序连接到你的浏览器",
+      installUrl: edgeUrl,
+      fallbackZipUrl,
+      storeBadge: "Edge 加载项商店",
+    },
+    {
+      family: "brave",
+      name: "XUTI 浏览器扩展程序（Brave）",
+      description: "在 Brave 中通过 Chrome 商店或离线包安装扩展，将小序连接到你的浏览器",
+      installUrl: chromeUrl,
+      fallbackZipUrl,
+      storeBadge: "兼容 Chrome 扩展",
+    },
+    {
+      family: "opera",
+      name: "XUTI 浏览器扩展程序（Opera）",
+      description: "在 Opera 中安装此扩展程序，将小序连接到你的浏览器",
+      installUrl: chromeUrl,
+      fallbackZipUrl,
+      storeBadge: "兼容 Chrome 扩展",
+    },
+    {
+      family: "vivaldi",
+      name: "XUTI 浏览器扩展程序（Vivaldi）",
+      description: "在 Vivaldi 中安装此扩展程序，将小序连接到你的浏览器",
+      installUrl: chromeUrl,
+      fallbackZipUrl,
+      storeBadge: "兼容 Chrome 扩展",
+    },
+  ];
+}
+
 /** 已审核上线的 Microsoft Edge 加载项商店直链（支持环境变量或参数覆盖）。 */
 export const DEFAULT_EDGE_EXTENSION_STORE_URL =
   "https://microsoftedge.microsoft.com/addons/detail/hmdpliidpfflpdjbbgcfdngnjlfffahn";
@@ -151,12 +248,45 @@ export function resolveBrowserInputUrl(
 
   const explicitScheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
   if (explicitScheme) {
-    if (explicitScheme[1].toLowerCase() !== "https") {
+    const scheme = explicitScheme[1].toLowerCase();
+    if (scheme === "http") {
+      try {
+        const parsed = new URL(trimmed);
+        if (
+          (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1") &&
+          !parsed.username &&
+          !parsed.password
+        ) {
+          return {
+            url: parsed.href,
+            kind: "url",
+            title: parsed.host,
+          };
+        }
+      } catch {
+        return undefined;
+      }
+      return undefined;
+    }
+    if (scheme !== "https") {
       return undefined;
     }
     const safe = assistantWebsiteUrl(trimmed);
     if (!safe) return undefined;
     return { url: safe, kind: "url", title: new URL(safe).hostname };
+  }
+
+  // 支持简写 localhost:PORT 或 127.0.0.1:PORT 本地开发页面测试
+  const bareLocalhost = /^(localhost|127\.0\.0\.1)(:\d{2,5})(\/[^\s]*)?$/i.exec(
+    trimmed,
+  );
+  if (bareLocalhost) {
+    try {
+      const parsed = new URL(`http://${trimmed}`);
+      return { url: parsed.href, kind: "url", title: parsed.host };
+    } catch {
+      return undefined;
+    }
   }
 
   const directUrl = assistantWebsiteUrl(trimmed);

@@ -184,7 +184,16 @@ import {
 } from "./assistant-browser-panel";
 import type { BrowserState } from "../../../packages/contracts/src/assistant-browser";
 import {
+  defaultPluginSettings,
+  resolveBrowserSurface,
+  type AssistantPluginCenterState,
+  type AssistantPluginSettings,
+} from "../../../packages/contracts/src/assistant-plugins";
+import { AssistantPluginsPanel } from "./assistant-plugins-panel";
+import {
+  detectBrowserFamily,
   getExtensionInstallOption,
+  isBrowserExtensionDetected,
   useBrowserEmbedPreference,
   useBrowserExtension,
 } from "./browser-extension-client";
@@ -1141,6 +1150,29 @@ export function PersonalAssistantProvider({
       (await api("/my-workspace/assistant/memory")).data as AssistantMemory,
     staleTime: 15000,
   });
+  const [pluginsSaving, setPluginsSaving] = useState(false);
+  const pluginsQuery = useQuery({
+    queryKey: ["assistant-plugins", user.id],
+    enabled: allowed,
+    queryFn: async () =>
+      (await api("/my-workspace/assistant/plugins"))
+        .data as AssistantPluginCenterState,
+    staleTime: 30000,
+  });
+  const activePluginSettings =
+    pluginsQuery.data?.settings ?? defaultPluginSettings();
+  const savePlugins = async (next: AssistantPluginSettings) => {
+    setPluginsSaving(true);
+    try {
+      const updated = (
+        await api("/my-workspace/assistant/plugins", "POST", next)
+      ).data as AssistantPluginCenterState;
+      queryClient.setQueryData(["assistant-plugins", user.id], updated);
+      message.success("插件配置已保存");
+    } finally {
+      setPluginsSaving(false);
+    }
+  };
   const saveMemory = async (entries: AssistantMemoryEntry[]) => {
     if (!memory.data) throw Error("请先刷新个人记忆");
     await api("/my-workspace/assistant/memory", "POST", {
@@ -2633,15 +2665,42 @@ export function PersonalAssistantProvider({
       }
       return;
     }
-    const embeddedBrowserTask =
-      docked && !protectedChat &&
+    const liveEmbeddedState = getLatestEmbeddedBrowserState();
+    const surfaceDecision =
+      docked &&
+      !protectedChat &&
       draftOverride?.mode !== "chat" &&
       !agent.attachments.length
-        ? parseEmbeddedBrowserTask(
-            value,
-            getLatestEmbeddedBrowserState(),
-            user.id,
-          )
+        ? resolveBrowserSurface({
+            instruction: value,
+            settings: activePluginSettings,
+            isDesktopApp: nativeDesktop,
+            extensionConnected: isBrowserExtensionDetected(),
+            detectedBrowserFamily: detectBrowserFamily(),
+            hasActiveEmbeddedTab: Boolean(
+              liveEmbeddedState?.open && liveEmbeddedState.frameKey,
+            ),
+          })
+        : undefined;
+    if (
+      surfaceDecision?.surface === "unavailable" &&
+      surfaceDecision.explicit &&
+      /(?:chrome|edge|brave|opera|vivaldi|浏览器|localhost|127\.0\.0\.1)/i.test(
+        value,
+      )
+    ) {
+      setError(surfaceDecision.reason);
+      message.warning(surfaceDecision.reason);
+      return;
+    }
+    const embeddedBrowserTask =
+      docked &&
+      !protectedChat &&
+      draftOverride?.mode !== "chat" &&
+      !agent.attachments.length &&
+      surfaceDecision?.surface !== "prefer_tool" &&
+      surfaceDecision?.surface !== "unavailable"
+        ? parseEmbeddedBrowserTask(value, liveEmbeddedState, user.id)
         : undefined;
     if (embeddedBrowserTask) {
       const userMsgId = crypto.randomUUID();
@@ -3452,6 +3511,7 @@ export function PersonalAssistantProvider({
       );
       selectSection("employees");
     } else if (target === "knowledge") selectSection("knowledge");
+    else if (target === "plugins") selectSection("plugins");
     else if (target === "tasks") selectSection("tasks");
     else openPanel("chat");
     // React to navigation, not to changing voice/session state.
@@ -4766,6 +4826,37 @@ export function PersonalAssistantProvider({
           activeKey={panelSection}
           onChange={switchGroupTab}
           items={[
+            {
+              key: "plugins",
+              label: "插件中心",
+              children: (
+                <AssistantPluginsPanel
+                  data={pluginsQuery.data}
+                  loading={pluginsQuery.isFetching}
+                  saving={pluginsSaving}
+                  error={pluginsQuery.error as Error | null}
+                  nativeDesktop={nativeDesktop}
+                  extensionStatus={extensionStatus}
+                  browserEmbedEnabled={browserEmbedEnabled}
+                  setBrowserEmbedEnabled={setBrowserEmbedEnabled}
+                  onSave={savePlugins}
+                  onTryPrompt={(promptText) => {
+                    setText(promptText);
+                    setComposerFocused(true);
+                    if (docked) {
+                      setSection("chat");
+                    } else {
+                      selectSection("chat");
+                    }
+                    setOpen(true);
+                  }}
+                  onOpenDesktopPanel={() => {
+                    if (docked) setSection("desktop");
+                    else selectSection("desktop");
+                  }}
+                />
+              ),
+            },
             {
               key: "settings",
               label: "对话设置",

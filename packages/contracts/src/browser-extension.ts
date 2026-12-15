@@ -6,6 +6,8 @@ export const XUTI_EXTENSION_CAPABILITIES = [
   "embed-frame",
   "frame-sync",
   "dom-automation-v1",
+  "localhost-testing-v1",
+  "surface-routing-v1",
   "competitor-collector-v1",
 ] as const;
 
@@ -16,6 +18,7 @@ export type BrowserExtensionInfo = {
   version: string;
   protocolVersion: number;
   capabilities: string[];
+  browserFamily?: "chrome" | "edge" | "brave" | "opera" | "vivaldi";
   tabId?: number;
 };
 

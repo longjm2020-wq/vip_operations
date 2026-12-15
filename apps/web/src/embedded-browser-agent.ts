@@ -97,18 +97,57 @@ export function parseEmbeddedBrowserTask(
       }
     }
     const explicitUrlMatch = rest.match(
-      /^((?:https:\/\/)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/[^\s，,。！？]*)?)\s+(.+)$/i,
+      /^((?:https?:\/\/)?(?:localhost|127\.0\.0\.1)(?::\d{2,5})(?:\/[^\s，,。！？]*)?|(?:https:\/\/)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?(?:\/[^\s，,。！？]*)?)\s+(.+)$/i,
     );
     if (explicitUrlMatch) {
-      const safeUrl = assistantWebsiteUrl(explicitUrlMatch[1]);
+      const rawHostUrl = explicitUrlMatch[1];
+      let safeUrl = assistantWebsiteUrl(rawHostUrl);
+      if (!safeUrl && /^(?:http:\/\/)?(?:localhost|127\.0\.0\.1):\d{2,5}/i.test(rawHostUrl)) {
+        try {
+          const parsedLocal = new URL(
+            /^http:\/\//i.test(rawHostUrl) ? rawHostUrl : `http://${rawHostUrl}`,
+          );
+          if (!parsedLocal.username && !parsedLocal.password) {
+            safeUrl = parsedLocal.href;
+          }
+        } catch {
+          safeUrl = undefined;
+        }
+      }
       const tail = explicitUrlMatch[2].trim();
       if (safeUrl && tail.length >= 2 && ACTION_IN_PAGE_PATTERN.test(tail)) {
         return {
           startUrl: safeUrl,
-          siteTitle: new URL(safeUrl).hostname,
+          siteTitle: new URL(safeUrl).host,
           instruction: text,
         };
       }
+    }
+  }
+
+  // 1.5) 识别直接测试 localhost 本地开发页面的指令（如「测试 localhost:5173 的结账流程」）
+  const localhostTaskMatch = text.match(
+    /(https?:\/\/(?:localhost|127\.0\.0\.1):\d{2,5}(?:\/[^\s，,。！？]*)?|\b(?:localhost|127\.0\.0\.1):\d{2,5}(?:\/[^\s，,。！？]*)?)/i,
+  );
+  if (localhostTaskMatch && /(?:测试|检查|打开|查看|点击|填写|验证|结账|登录|页面)/u.test(text)) {
+    const rawLocal = localhostTaskMatch[1];
+    try {
+      const parsedLocal = new URL(
+        /^https?:\/\//i.test(rawLocal) ? rawLocal : `http://${rawLocal}`,
+      );
+      if (
+        (parsedLocal.protocol === "http:" || parsedLocal.protocol === "https:") &&
+        !parsedLocal.username &&
+        !parsedLocal.password
+      ) {
+        return {
+          startUrl: parsedLocal.href,
+          siteTitle: parsedLocal.host,
+          instruction: text,
+        };
+      }
+    } catch {
+      /* 忽略非法端口 */
     }
   }
 

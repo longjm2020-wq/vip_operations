@@ -56,6 +56,8 @@ import {
   hasAnyReadyChatChannel,
   matchesRoutedModel,
 } from "../../ai-quota-router.js";
+import { evaluatePluginHooks } from "../../../../../packages/contracts/src/assistant-plugins.js";
+import { readAssistantPluginSettings } from "./assistant-plugins.js";
 
 const active = ["QUEUED", "RUNNING", "PAUSED", "NEEDS_USER"];
 const live = ["RUNNING", "PAUSED", "NEEDS_USER"];
@@ -1728,16 +1730,58 @@ export type EmbeddedBrowserStepResponse =
     }
   | { kind: "scroll"; deltaY: number; reason: string }
   | { kind: "navigate"; url: string; reason: string }
-  | { kind: "needs_user"; reason: string }
+  | { kind: "needs_user"; reason: string; authWall?: boolean }
   | { kind: "done"; summary: string };
 
-/** 为工作台右侧扩展内嵌浏览器提供单步 AI 网页操作决策（基于当前页面 DOM 快照与历史步骤）。 */
+function isSafeEmbeddedNavigationUrl(raw: string): string {
+  try {
+    const u = new URL(raw);
+    if (u.username || u.password) return "";
+    if (u.protocol === "https:") return u.href;
+    if (
+      u.protocol === "http:" &&
+      (u.hostname === "localhost" || u.hostname === "127.0.0.1")
+    ) {
+      return u.href;
+    }
+    return "";
+  } catch {
+    return "";
+  }
+}
+
+/** 为工作台右侧扩展内嵌浏览器提供单步 AI 网页操作决策（基于当前页面 DOM 快照、历史步骤与插件生命周期钩子）。 */
 export async function decideEmbeddedBrowserStep(
   c: Context,
   input: unknown,
 ): Promise<EmbeddedBrowserStepResponse> {
   requireAssistant(c);
   const parsed = parse(embeddedBrowserStepRequestSchema, input);
+  const pluginSettings = await readAssistantPluginSettings(c);
+  const authHook = evaluatePluginHooks(pluginSettings, {
+    plugin: "browser",
+    event: "on_auth_wall",
+    pageUrl: parsed.page.url,
+    pageTitle: parsed.page.title,
+    pageExcerpt: parsed.page.textExcerpt,
+  });
+  if (authHook.decision === "block") {
+    return {
+      kind: "needs_user",
+      reason:
+        authHook.reason ||
+        "Browser 插件当前已关闭，请在工作台「插件中心」启用后再操作浏览器。",
+    };
+  }
+  if (authHook.decision === "pause_for_login") {
+    return {
+      kind: "needs_user",
+      authWall: true,
+      reason:
+        authHook.reason ||
+        "检测到当前页面需要登录验证，请你在当前浏览器中完成登录后告知小序继续。",
+    };
+  }
   const elementMap = new Map(parsed.page.elements.map((el) => [el.index, el]));
 
   const compactElements = parsed.page.elements
@@ -1804,6 +1848,25 @@ export async function decideEmbeddedBrowserStep(
         reason: "页面元素已刷新，先向下滚动重新定位目标",
       };
     }
+    const clickHook = evaluatePluginHooks(pluginSettings, {
+      plugin: "browser",
+      event: "before_action",
+      actionSummary: decision.reason,
+      targetText: el.text,
+      inputType: el.type,
+      pageUrl: parsed.page.url,
+    });
+    if (
+      clickHook.decision === "require_confirmation" ||
+      clickHook.decision === "block"
+    ) {
+      return {
+        kind: "needs_user",
+        reason:
+          clickHook.reason ||
+          "检测到敏感按钮操作，请你在右侧浏览器中亲自确认并点击。",
+      };
+    }
     return {
       kind: "click",
       selector: el.selector,
@@ -1821,7 +1884,25 @@ export async function decideEmbeddedBrowserStep(
     if (el.type?.toLowerCase() === "password") {
       return {
         kind: "needs_user",
-        reason: "检测到密码输入框，请你在右侧浏览器亲自完成登录。",
+        authWall: true,
+        reason: "检测到密码输入框，请你在当前浏览器中亲自完成登录并告知小序继续。",
+      };
+    }
+    const typeHook = evaluatePluginHooks(pluginSettings, {
+      plugin: "browser",
+      event: "before_action",
+      actionSummary: `${decision.reason} ${decision.text}`,
+      targetText: `${el.text} ${el.placeholder || ""}`,
+      inputType: el.type,
+      pageUrl: parsed.page.url,
+    });
+    if (typeHook.decision === "pause_for_login") {
+      return {
+        kind: "needs_user",
+        authWall: true,
+        reason:
+          typeHook.reason ||
+          "检测到登录输入框，请你在当前浏览器中完成登录后告知小序继续。",
       };
     }
     return {
@@ -1833,19 +1914,12 @@ export async function decideEmbeddedBrowserStep(
     };
   }
   if (decision.kind === "navigate") {
-    let safeHref = "";
-    try {
-      const u = new URL(decision.url);
-      if (u.protocol === "https:" && !u.username && !u.password) {
-        safeHref = u.href;
-      }
-    } catch {
-      /* 非法 URL 降级 */
-    }
+    const safeHref = isSafeEmbeddedNavigationUrl(decision.url);
     if (!safeHref) {
       return {
         kind: "needs_user",
-        reason: "目标链接不是安全 HTTPS 地址，已停止跳转，请你在右侧手动确认。",
+        reason:
+          "目标链接不是安全 HTTPS 或 localhost 本地开发地址，已停止跳转，请你在右侧手动确认。",
       };
     }
     return {
