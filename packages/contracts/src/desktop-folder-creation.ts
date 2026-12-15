@@ -198,7 +198,7 @@ function unquote(token: string): string {
   return /^[「『“"‘']/u.test(token) ? token.slice(1, -1) : token;
 }
 
-function countFolders(raw?: string): number | undefined {
+export function countFolders(raw?: string): number | undefined {
   if (!raw) return;
   const count = raw.normalize("NFKC");
   if (/^[0-9]+$/u.test(count)) return Number(count);

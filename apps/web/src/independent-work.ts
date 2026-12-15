@@ -361,9 +361,15 @@ export function browserRun(
         const observed = generation;
         note("正在后台浏览 " + hostname + " · 第 " + step + " 步");
         let frame = await driver("inspect", { run });
-        for (let i = 0; frame.loading && i < 30; i++) {
+        // A document can briefly lose its snapshot while replacing the DOM.
+        // Retry reads only. Never replay clicks or text with an uncertain receipt.
+        for (let i = 0; i < 30; i++) {
+          const incomplete = frame.ok && !frame.error && (!frame.page || !frame.revision);
+          if (!frame.loading && !(incomplete && i < 2)) break;
+          if (!frame.loading) note("网页正在更新，正在重新读取…");
           await delay(400);
           await ready();
+          if (observed !== generation) break;
           frame = await driver("inspect", { run });
         }
         guard();
@@ -371,7 +377,7 @@ export function browserRun(
           step--;
           continue;
         }
-        if (!frame.ok || !frame.page || !frame.revision) {
+        if (frame.loading || !frame.ok || !frame.page || !frame.revision) {
           return frame.error || "页面未就绪，请接手。";
         }
         const page = frame.page;

@@ -47,7 +47,9 @@ import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api } from "./api";
 import { workOptions, browserRun, openWorkTools } from "./independent-work";
 import { prepareChild } from "./child-workspace";
-import { chatOnly, musicPlayback, planWork, type WorkMode } from "./assistant-work-mode";
+import { FileReview } from "./assistant-work-review";
+import { canInterpret, fileProposal, interpretDraft } from "./assistant-work-intent";
+import { chatOnly, musicPlayback, planWork, type Plan, type WorkMode } from "./assistant-work-mode";
 import { AssistantWorkMenu, WorkSettings, type WorkSettingsView } from "./assistant-work-menu";
 import { useUser } from "./shared";
 import {
@@ -213,6 +215,7 @@ import {
   assistantWebsiteUrl,
   extractBrowsingTargetUrl,
   parseAssistantSiteSearch,
+  parseAssistantWebCommand,
   parseAssistantWebsiteRequest,
 } from "../../../packages/contracts/src/assistant-web-command";
 import { useAssistantChatScroll } from "./assistant-chat-scroll";
@@ -1190,12 +1193,17 @@ export function PersonalAssistantProvider({
       ? matchLeadingEmployeeMention(text, activeWorkspaceEmployees)
       : undefined;
   const draftRoute = docked ? resolveDraft(text) : undefined;
+  const workContext = (route: ReturnType<typeof resolveDraft>) => ({
+    ...workOptions(), enabled: desktopAutoControl, native: nativeDesktop,
+    devices: desktop.data?.devices || [], preferred: desktopTargetId, local: localDesktopId,
+    route: route.kind, namedDevice: route.kind==="desktop"?route.deviceName:undefined,
+  });
   const workPlan = (value:string, route=resolveDraft(value)) =>
-    !docked || draftOverride || route.kind==="employees" ? undefined : planWork(value, workMode, {
-      ...workOptions(), enabled: desktopAutoControl, native: nativeDesktop,
-      devices: desktop.data?.devices || [], preferred: desktopTargetId, local: localDesktopId,
-      route: route.kind, namedDevice: route.kind==="desktop"?route.deviceName:undefined,
-    });
+    !docked || draftOverride || route.kind==="employees" ? undefined : planWork(value, workMode, workContext(route));
+  const interpretation = useRef<AbortController | null>(null);
+  useEffect(()=>()=>interpretation.current?.abort(),[user.id]);
+  const currentDraft = useRef("");
+  currentDraft.current = JSON.stringify([text, activeThreadId, desktopTargetId, draftOverride, agent.attachments.map(a=>a.id),location.pathname]);
   const reviewGoal = (value: string, route: ReturnType<typeof resolveDraft>, plan: ReturnType<typeof workPlan>) => {
     if (!docked || !allowed || !desktopAutoControl || workMode !== "smart" ||
         draftOverride || route.kind === "employees" ||
@@ -2277,15 +2285,78 @@ export function PersonalAssistantProvider({
     }
     if (!data) return;
     // Protected drafts must never go back through automatic desktop routing.
-    const protectedChat = docked && !draftOverride && chatOnly(workMode,desktopAutoControl);
+    let protectedChat = docked && !draftOverride && chatOnly(workMode,desktopAutoControl);
     if (docked && draftOverride && ["desktop","local","cloud"].includes(draftOverride.mode) &&
         (!desktopAutoControl || workMode==="independent")) {
       setError("当前模式不会操控前台。请先返回普通对话，再选择工作模式。");
       return;
     }
-    const isolated = plan;
-    const playback = (plan?.kind === "child" || plan?.kind === "worker") && musicPlayback(value);
     const initialChildHost = childHost.current;
+    const draftKey = currentDraft.current;
+    const sameDraft = () => isCurrent() && currentDraft.current === draftKey && initialChildHost === childHost.current;
+    let suggested: Plan | undefined;
+    let song: ReturnType<typeof musicPlayback>;
+    let reviewedFiles=false;
+    if (docked && route && route.kind!=="employees" && !draftOverride && workMode==="smart" &&
+        !agent.attachments.length && !isLocalMediaBatchRequest(value) && !parseVoiceCommand(value) &&
+        !parseAssistantSiteSearch(value) && !parseAssistantWebCommand(value) &&
+        canInterpret(value, plan, workContext(route))) {
+      const opts=workContext(route);
+      activeSend.current=requestId;
+      setSending(true);
+      setError("");
+      const pending = new AbortController();
+      interpretation.current=pending;
+      setEmbeddedBrowserRunningNote("正在理解你的要求…");
+      try {
+        const result=await interpretDraft(value,opts,undefined,pending.signal);
+        if(pending.signal.aborted || !sameDraft() || activeSend.current!==requestId)return;
+        interpretation.current=null;
+        setEmbeddedBrowserRunningNote("");
+        if(result.chat) protectedChat=true;
+        if(result.files){
+          let edit=fileProposal(result.files,opts);
+          if(edit?.kind==="blocked"){
+            setWorkSettings({reason:edit.reason,next:edit.next ?? "manage"});
+            return;
+          }
+          const review=modal.confirm({
+            zIndex:2200,width:460,title:"在桌面创建什么？",
+            content:<FileReview initial={result.files} opts={opts} onPlan={next=>{
+              edit=next;
+              review.update({okButtonProps:{disabled:edit?.kind!=="files"}});
+            }}/>,
+            okText:"在后台创建",cancelText:"取消",autoFocusButton:"cancel",
+            okButtonProps:{disabled:edit?.kind!=="files"},
+          });
+          const accepted=await review;
+          if(!accepted || !sameDraft() || activeSend.current!==requestId || edit?.kind!=="files")return;
+          suggested=edit;
+          reviewedFiles=true;
+        }else if(result.plan){
+          suggested=result.plan;
+          song=result.music;
+          if(suggested.kind==="web"){
+            const accepted=await modal.confirm({zIndex:2200,title:"在后台浏览？",
+              content:<><p>{new URL(suggested.url).hostname}</p><p>{value}</p></>,
+              okText:"开始浏览",cancelText:"取消",autoFocusButton:"cancel"});
+            if(!accepted || !sameDraft() || activeSend.current!==requestId)return;
+          }
+        }
+      }catch{
+        if(isCurrent())setError("这次没有派单。请核对原话后重试。");
+        return;
+      }finally{
+        if(interpretation.current===pending)interpretation.current=null;
+        if(activeSend.current===requestId){
+          activeSend.current="";
+          setSending(false);
+          setEmbeddedBrowserRunningNote("");
+        }
+      }
+    }
+    const isolated = protectedChat && !chatOnly(workMode,desktopAutoControl) ? undefined : suggested ?? plan;
+    const playback = song ?? ((isolated?.kind === "child" || isolated?.kind === "worker") && musicPlayback(value));
     if (isolated) {
       if (isolated.kind === "blocked") {
         if (isolated.next)
@@ -2312,7 +2383,7 @@ export function PersonalAssistantProvider({
         isolated.kind === "worker" ||
         isolated.kind === "child" ||
         isolated.kind === "assist" ||
-        isolated.kind === "files"
+        (isolated.kind === "files" && !reviewedFiles)
       ) {
         const foreground = isolated.kind === "assist";
         const accepted = await modal.confirm({
@@ -2355,7 +2426,7 @@ export function PersonalAssistantProvider({
           autoFocusButton: "cancel",
         });
         if (!accepted || !isCurrent() || activeSend.current) return;
-        if (isolated.kind === "child" && childHost.current !== initialChildHost) return;
+        if ((suggested && !sameDraft()) || (isolated.kind === "child" && childHost.current !== initialChildHost)) return;
       }
       activeSend.current = requestId;
       setSending(true);
@@ -3846,6 +3917,7 @@ export function PersonalAssistantProvider({
   };
   const handleComposerTextChange = (raw: string) => {
     const next = raw.slice(0, 4000);
+    if (next !== text) interpretation.current?.abort();
     setMentionIndex(0);
     setMentionDismissedFor("");
     // 输入完整 @员工名 后敲空格/逗号/冒号时，自动转化为热点目标胶囊并清理正文前缀
@@ -4206,8 +4278,8 @@ export function PersonalAssistantProvider({
         onChange={handleComposerTextChange}
         onSubmit={(value) => void send(value)}
         loading={busy}
-        readOnly={busy || voice.listening}
-        disabled={!canEditComposer || busy}
+        readOnly={(busy && !interpretation.current) || voice.listening}
+        disabled={!canEditComposer || (busy && !interpretation.current)}
         submitType="enter"
         suffix={false}
         footer={(_, { components }) => (

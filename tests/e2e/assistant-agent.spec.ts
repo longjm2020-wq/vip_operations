@@ -530,6 +530,82 @@ test("工作模式简化后自动连接 AI 桌面失败仍保留指令，不转�
   expect(requests).toHaveLength(0);
 });
 
+for (const scenario of ["提取原话并修改数量","模型离线也能补填","普通软件只发独立桌面","取消不派单","更改原话放弃旧建议"] as const) {
+  test("智能理解操作 "+scenario,async ({page},testInfo)=>{
+    const {state,requests}=await desktopScenario(page);
+    state.authorized=state.engineReady=true;
+    const app=scenario==="普通软件只发独立桌面";
+    const offline=scenario==="模型离线也能补填";
+    const instruction=app?"麻烦帮我用电脑上的画图画一个苹果":offline?"桌面上帮我弄一批子文件夹":"给我在桌面弄个春装目录，往里加十个子目录";
+    const sent:Record<string,unknown>[]=[];
+    let queries=0;
+    let release=()=>{};
+    const delayed = new Promise<void>(resolve=>{release=resolve;});
+    if(app){
+      state.childId=otherDesktopFixtureId;
+      const host={id:desktopFixtureId,name:"本机测试电脑",online:true,engineReady:true,lastSeenAt:null,expiresAt:"2099-01-01T00:00:00Z",crossWindowAuthorized:true};
+      state.devicesOverride=[host,{...host,id:state.childId,name:"AI子会话 · "+host.name}];
+    }
+    await page.route("**/api/v1/my-workspace/assistant/desktop/tasks",async route=>{
+      sent.push(route.request().postDataJSON());
+      await route.fulfill({json:{data:{id:jobId}}});
+    });
+    await page.route("**/api/v1/my-workspace/assistant/desktop/interpret",async route=>{
+      queries++;
+      expect(route.request().postDataJSON()).toEqual({text:instruction});
+      if(scenario==="更改原话放弃旧建议")await delayed;
+      const suggestion=offline?null:app?{kind:"application",name:"画图",count:"",song:""}:{kind:"folders",name:"春装",count:"十",song:""};
+      await route.fulfill({json:{data:{suggestion}}});
+    });
+    await page.goto("/my-workspace");
+    await expect.poll(()=>state.completedStatus,{timeout:20000}).toBeGreaterThan(0);
+    await page.evaluate(()=>Object.assign(window.xutiDesktop!,{independentWork:true,autoChild:true,smartApps:true,version:"1.15.0"}));
+    const composer=page.locator(".assistant-compose:visible").first();
+    await composer.getByRole("button",{name:"展开输入框"}).click();
+    const input=composer.locator("textarea").first();
+    await input.fill(instruction);
+    expect(queries).toBe(0);
+    await input.press("Enter");
+    await expect.poll(()=>queries).toBe(1);
+    if(scenario==="更改原话放弃旧建议"){
+      try { await input.fill("这是另一条问题",{timeout:5000}); }
+      finally { release(); }
+      await expect(input).toHaveValue("这是另一条问题");
+      await expect(page.getByText("正在理解你的要求…")).toHaveCount(0);
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      expect(sent).toHaveLength(0);
+      return;
+    }
+    const dialog=page.getByRole("dialog").filter({hasText:app?"在 AI 桌面上执行":"在桌面创建什么"});
+    await expect(dialog).toBeVisible();
+    expect(sent).toHaveLength(0);
+    if(scenario==="取消不派单"){
+      await dialog.getByRole("button",{name:"取消"}).click();
+      await expect(input).toHaveValue(instruction);
+      expect(sent).toHaveLength(0);
+      expect(requests).toHaveLength(0);
+      return;
+    }
+    if(!app){
+      const name=dialog.getByPlaceholder("例如 春款");
+      if(offline){
+        await expect(dialog.getByRole("button",{name:"在后台创建"})).toBeDisabled();
+        await name.fill("春装");
+      }else{
+        await expect(name).toHaveValue("春装");
+        await expect(dialog).toContainText("文件夹01 至 文件夹10");
+      }
+      await dialog.getByRole("spinbutton").fill("12");
+      await expect(dialog).toContainText("文件夹01 至 文件夹12");
+      await dialog.screenshot({path:testInfo.outputPath("work-review.png"),animations:"disabled"});
+    }
+    await dialog.getByRole("button",{name:app?"开始操作":"在后台创建"}).click();
+    await expect.poll(()=>sent.length).toBe(1);
+    expect(sent[0]).toMatchObject(app?{deviceId:state.childId,instruction:expect.stringContaining(instruction)}:
+      {deviceId:desktopFixtureId,requireFilePlan:true,instruction:"在桌面新建文件夹「春装」，在里面新建12个子文件夹"});
+    expect(requests).toHaveLength(0);
+  });
+}
 for (const kind of ["文件夹自动编号", "独立点歌"] as const) {
   test("工作模式简化后" + kind + "只向确认的目标提交一次", async ({page}, testInfo) => {
     const {state, requests} = await desktopScenario(page);

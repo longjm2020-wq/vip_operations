@@ -14,12 +14,12 @@ import {
 import { parseAssistantSiteSearch } from "../../../packages/contracts/src/assistant-web-command.js";
 
 export type WorkMode = "smart" | "independent" | "assist";
-type Options = Parameters<typeof independentRoute>[1] & {
+export type Options = Parameters<typeof independentRoute>[1] & {
   native: boolean;
   route?: string;
   namedDevice?: string;
 };
-type Plan =
+export type Plan =
   | IndependentWork
   | {
       kind: "files";

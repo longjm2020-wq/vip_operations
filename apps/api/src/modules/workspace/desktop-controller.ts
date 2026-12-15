@@ -3,6 +3,7 @@ import { Response } from "express";
 import { z } from "zod";
 import { AuthRequest, Public, context } from "../../http.js";
 import { fail, parse } from "../../core.js";
+import { interpretWork } from "./work-intent.js";
 import { downloadFolderAttachment } from "./desktop-attachment.js";
 import { localPythonEnvSchema } from "../../../../../packages/contracts/src/desktop-local-script.js";
 import {
@@ -63,6 +64,9 @@ export class AssistantDesktopController {
     @Body() input: unknown,
   ) {
     return setDesktopPurpose(context(r), id, input);
+  }
+  @Post("interpret") async interpret(@Req() r: AuthRequest, @Body() input: unknown) {
+    return interpretWork(context(r), input);
   }
   @Post("tasks") async create(@Req() r: AuthRequest, @Body() input: unknown) {
     return queueDesktopTask(context(r), input);

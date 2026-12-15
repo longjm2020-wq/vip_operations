@@ -159,6 +159,19 @@ test("a rejected page, different origin, or unobserved selector cannot execute",
   }
 });
 
+test("recovers an incomplete page read but does not replay an uncertain input", async () => {
+  const calls:string[]=[];
+  let reads=0;
+  const job=browserRun(intent,()=>{},()=>true,async op=>{
+    calls.push(op);
+    if(op==="inspect" && ++reads===1)return {ok:true};
+    if(op==="act")return {ok:false,error:"回执不明确"};
+    return frame;
+  },async()=>({kind:"scroll",deltaY:300,reason:"more"}));
+  assert.equal(await job.execute(),"回执不明确");
+  assert.deepEqual(calls,["open","inspect","inspect","act","stop"]);
+});
+
 test("a successful step is bound to a snapshot and verified before completion", async () => {
   const calls: string[] = [];
   let i = 0;
