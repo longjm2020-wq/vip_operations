@@ -620,6 +620,7 @@ describe("AI model administration and real routing", () => {
     expect(rows[0].boundary).toContain("无匹配时不附加");
     expect(rows[0].boundary).toContain("区分金额回执与估算");
     expect(rows[0].boundary).toContain("支持逐笔核对");
+    expect(rows[0].boundary).toContain("任务地图、交付时间轴和表格图表不调用模型");
     expect(rows[0].boundary).toContain("同站 GPT-6.2 Sol");
   });
   it("registers all actual capabilities, exposes safe API sources and distinguishes unknown from zero", async () => {

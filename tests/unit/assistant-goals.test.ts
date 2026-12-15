@@ -52,6 +52,7 @@ vi.mock("../../apps/api/src/ai-quota-router.js", async (original) => ({
 import {
   controlGoal,
   createGoal,
+  goalDeliveries,
   listGoals,
   nextSlot,
   pollGoals,
@@ -204,6 +205,15 @@ describe("工作台目标", () => {
     const [follow] = await claimAssistantRuns([randomUUID()]);
     expect(follow.input.conversationContext).toContain("已完成首轮文案");
     await finish(follow.id);
+    await fixture.database!.query(
+      "INSERT INTO personal_assistant_team_artifacts(id,user_id,run_id,step_id,member_id,attempt,title,kind,status) VALUES($1,7,$2,'other','writer',1,'草稿','text','DRAFT')",
+      [randomUUID(), follow.id],
+    );
+    const timeline = await goalDeliveries(owner, goal.id);
+    expect(timeline.map((item) => item.runId)).toEqual([run.id, follow.id]);
+    expect(timeline[0]).not.toHaveProperty("content");
+    expect(await goalDeliveries(actor("8"), goal.id)).toEqual([]);
+    expect(await goalDeliveries(owner, randomUUID())).toEqual([]);
     await tick();
     await controlGoal(owner, goal.id, {
       action: "approve",

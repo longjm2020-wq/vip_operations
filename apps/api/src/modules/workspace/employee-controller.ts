@@ -49,7 +49,7 @@ import {
   supplementEmployeeTask,
   continueEmployeeTask,
 } from "./assistant-employees.js";
-import { createGoal, controlGoal, listGoals } from "./assistant-goals.js";
+import { createGoal, controlGoal, goalDeliveries, listGoals } from "./assistant-goals.js";
 
 @Controller("api/v1/my-workspace/assistant/employees")
 export class AssistantEmployeeController {
@@ -191,6 +191,11 @@ export class AssistantEmployeeController {
   @Header("Cache-Control", "private, no-store")
   goals(@Req() request: AuthRequest) {
     return listGoals(context(request));
+  }
+  @Get("goals/:id/deliveries")
+  @Header("Cache-Control", "private, no-store")
+  deliveries(@Req() request: AuthRequest, @Param("id") id: string) {
+    return goalDeliveries(context(request), id);
   }
   @Post("goals")
   createGoal(@Req() request: AuthRequest, @Body() body: unknown) {

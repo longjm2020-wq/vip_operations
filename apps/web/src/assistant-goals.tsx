@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Popconfirm, Spin } from "antd";
 import {
+  FullscreenOutlined, FullscreenExitOutlined, RadarChartOutlined,
   AimOutlined,
   ArrowRightOutlined,
   CheckCircleFilled,
@@ -26,6 +27,7 @@ import {
   type GoalRound,
 } from "../../../packages/contracts/src/assistant-goals";
 import "./assistant-goals.css";
+import { GoalRoom } from "./goal-room";
 
 const root = "/my-workspace/assistant/employees";
 const modes = {
@@ -217,7 +219,7 @@ function Editor({
         <AimOutlined /> 目标工作台
       </div>
       <h2>想让团队完成什么？</h2>
-      <p>小序拆分任务，AI 员工分工并行，质检通过后汇总交付。</p>
+      <p>每个目标自动创建作战室，地图跟踪分工，按时间展示已验收成果。</p>
       <fieldset disabled={saving}>
         <div className="goal-writing">
           <textarea
@@ -383,22 +385,22 @@ function Editor({
     </form>
   );
 }
-function RoundView({
-  round,
-  canContinue,
-  refresh,
-}: {
+function useRoundTask(round?: GoalRound) {
+  const user = useUser();
+  return useQuery({
+    queryKey: ["goal-task", user.id, round?.id],
+    queryFn: async () => (await api(root + "/tasks/" + round!.id)).data as EmployeeTask,
+    enabled: !!round,
+    refetchInterval: round && teamActive(round.status) && !round.paused ? 6000 : false,
+  });
+}
+
+function RoundView({ round, task, canContinue, refresh }: {
   round: GoalRound;
+  task: ReturnType<typeof useRoundTask>;
   canContinue: boolean;
   refresh: () => void;
 }) {
-  const user = useUser();
-  const task = useQuery({
-    queryKey: ["goal-task", user.id, round.id, round.status],
-    queryFn: async () =>
-      (await api(root + "/tasks/" + round.id)).data as EmployeeTask,
-    refetchInterval: teamActive(round.status) && !round.paused ? 6000 : false,
-  });
   const [text, setText] = useState(""),
     [files, setFiles] = useState<AgentOptions>({ attachments: [] }),
     [busy, setBusy] = useState(false),
@@ -541,6 +543,24 @@ function GoalDetail({
     [error, setError] = useState("");
   const round = g.history.find((r) => r.id === view) || g.history[0];
   const latest = g.history[0];
+  const task = useRoundTask(round);
+  const {refetch} = task;
+  useEffect(() => {
+    if (round) void refetch();
+  }, [round?.id, round?.paused, round?.status, round?.passed, refetch]);
+  const screen = useRef<HTMLElement>(null);
+  const [full,setFull] = useState(false);
+  useEffect(() => {
+    const sync = () => setFull(document.fullscreenElement === screen.current);
+    document.addEventListener("fullscreenchange", sync);
+    return () => document.removeEventListener("fullscreenchange", sync);
+  }, []);
+  async function toggleFull() {
+    try {
+      if (full) await document.exitFullscreen();
+      else await screen.current?.requestFullscreen();
+    } catch { setError("当前浏览器无法开启全屏，请检查浏览器全屏权限。"); }
+  }
   const [extra, setExtra] = useState("2");
   const paused = stateLabel(g) === "已暂停";
   const live = ["ACTIVE", "PAUSED"].includes(g.status);
@@ -571,12 +591,15 @@ function GoalDetail({
     }
   }
   return (
-    <article className="goal-detail">
+    <article ref={screen} className="goal-detail">
       <div className="goal-heading">
         <span className="goal-kicker">
-          {modes[g.mode]} · {stateLabel(g)}
+          <RadarChartOutlined /> 目标作战室　{modes[g.mode]} · {stateLabel(g)}
         </span>
         <div className="goal-actions">
+          {document.fullscreenEnabled && <Button size="small"
+            icon={full ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+            onClick={() => void toggleFull()}>{full ? "退出全屏" : "全屏展示"}</Button>}
           {live && (
             <Button
               size="small"
@@ -593,6 +616,7 @@ function GoalDetail({
           )}
           {ongoing && (
             <Popconfirm
+              getPopupContainer={node => screen.current ?? node.parentElement!}
               title="停止这个目标？"
               description="不会再派单，已发出的请求可能产生费用。"
               okText="确认停止"
@@ -606,8 +630,10 @@ function GoalDetail({
           )}
         </div>
       </div>
-      <h2>{g.goal}</h2>
-      {g.criteria && <p>验收标准　{g.criteria}</p>}
+      <h2>{g.goal.length > 88 ? g.goal.slice(0,88)+"…" : g.goal}</h2>
+      {(g.criteria || g.goal.length > 88) && <details className="gw-criteria">
+        <summary>查看完整目标与验收标准</summary><p>{g.goal}</p>{g.criteria && <p>验收标准　{g.criteria}</p>}
+      </details>}
       <div className="goal-stats">
         <div>
           <span>已完成</span>
@@ -642,6 +668,8 @@ function GoalDetail({
           </strong>
         </div>
       </div>
+      <GoalRoom goal={g} round={round} task={task.data} failed={task.isError}
+        changeRound={setView} status={stateLabel(g)} />
       <p className="goal-fine">
         {pending
           ? `${pending} 次请求在途或用量未知，预留 ${money(held)}。 `
@@ -699,23 +727,11 @@ function GoalDetail({
           </Button>
         </details>
       )}
-      {g.history.length > 1 && (
-        <select
-          aria-label="查看轮次"
-          value={round.id}
-          onChange={(e) => setView(e.target.value)}
-        >
-          {g.history.map((r) => (
-            <option key={r.id} value={r.id}>
-              第 {r.number} 轮 · {stamp(r.createdAt)} · {statusLabels[r.status]}
-            </option>
-          ))}
-        </select>
-      )}
       {round && (
         <RoundView
           key={round.id}
           round={round}
+          task={task}
           canContinue={g.activeId === round.id && g.status === "ACTIVE"}
           refresh={refresh}
         />
@@ -774,40 +790,16 @@ export function AssistantGoals() {
         />
       ) : current ? (
         <div className="goal-columns">
-          <aside>
-            <div className="goal-heading">
-              <h3>我的目标</h3>
-              <Button
-                type="text"
-                aria-label="刷新目标"
-                icon={<ReloadOutlined />}
-                onClick={refresh}
-              />
-            </div>
-            <Button
-              icon={<PlusOutlined />}
-              block
-              type="primary"
-              onClick={() => setCreating(true)}
-            >
-              新建目标
-            </Button>
-            <div className="goal-list">
-              {goals.map((g) => (
-                <button
-                  type="button"
-                  key={g.id}
-                  aria-pressed={current.id === g.id}
-                  onClick={() => setSelected(g.id)}
-                >
-                  <strong>{g.goal}</strong>
-                  <span>
-                    {stateLabel(g)} · {g.completed}/{g.rounds} 轮
-                  </span>
-                </button>
-              ))}
-            </div>
-          </aside>
+          <nav className="gw-toolbar" aria-label="我的目标">
+            <strong>我的目标</strong>
+            <select aria-label="切换目标" value={current.id} onChange={e => setSelected(e.target.value)}>
+              {goals.map(g => <option key={g.id} value={g.id}>
+                {stateLabel(g)} · {g.goal.slice(0,80)}
+              </option>)}
+            </select>
+            <Button type="text" aria-label="刷新目标" icon={<ReloadOutlined />} onClick={refresh} />
+            <Button icon={<PlusOutlined />} type="primary" onClick={() => setCreating(true)}>新建目标</Button>
+          </nav>
           <GoalDetail key={current.id} goal={current} refresh={refresh} />
         </div>
       ) : null}

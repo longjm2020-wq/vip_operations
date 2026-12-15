@@ -57,3 +57,11 @@ export type AssistantGoal = GoalConfig & {
   note: string;
   history: GoalRound[];
 };
+
+export type GoalDelivery = {
+  id: string;
+  runId: string;
+  stepId: string;
+  title: string;
+  createdAt: string;
+};

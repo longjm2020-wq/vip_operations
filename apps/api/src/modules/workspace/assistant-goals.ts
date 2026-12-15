@@ -13,8 +13,10 @@ import {
   goalControlSchema,
   type AssistantGoal,
   type GoalConfig,
+  type GoalDelivery,
 } from "../../../../../packages/contracts/src/assistant-goals.js";
 import { canonical, hash, fail, parse, type Context } from "../../core.js";
+import { assistantPublicText } from "../../../../../packages/contracts/src/ai-presentation.js";
 import { requireAssistant } from "./assistant-memory.js";
 import { createEmployeeTask } from "./assistant-employees.js";
 import { ownedAgentFiles } from "./agent-files.js";
@@ -80,6 +82,23 @@ export async function listGoals(c: Context): Promise<AssistantGoal[]> {
     note: g.note,
     activeId: g.active_run_id || undefined,
     history: g.history,
+  }));
+}
+
+// Only send an index for navigating across rounds. Files, citations and content
+// still go through the owner-scoped task view for the selected round.
+export async function goalDeliveries(c: Context, id: string): Promise<GoalDelivery[]> {
+  requireAssistant(c);
+  parse(z.string().uuid(), id);
+  const records = await rows(db,
+    `SELECT a.id, a.run_id, a.step_id, left(a.title,180) AS title, a.created_at
+     FROM public.personal_assistant_goal_rounds r
+     JOIN public.personal_assistant_team_artifacts a ON a.run_id=r.run_id AND a.user_id=r.user_id
+     WHERE r.goal_id=$1::uuid AND r.user_id=$2::bigint AND a.status='ACCEPTED'
+     ORDER BY a.created_at, a.id`, id, c.actor.id);
+  return records.map((a) => ({
+    id: a.id, runId: a.run_id, stepId: a.step_id,
+    title: assistantPublicText(a.title), createdAt: iso(a.created_at),
   }));
 }
 

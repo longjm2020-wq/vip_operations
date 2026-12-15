@@ -1,0 +1,256 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { DownloadOutlined, FileExcelOutlined } from "@ant-design/icons";
+import type { AgentFile } from "../../../packages/contracts/src/assistant-agent";
+import type { TeamArtifact } from "../../../packages/contracts/src/assistant-team";
+import { agentContentUrl } from "./assistant-agent-panel";
+import { useUser } from "./shared";
+import { chartNumber, type GoalSheet } from "./goal-chart";
+
+async function readSheets(file: AgentFile, signal: AbortSignal) {
+  const res = await fetch(agentContentUrl(file.id), {
+    credentials: "include",
+    signal,
+  });
+  if (!res.ok) throw Error("文件暂时无法读取");
+  const data = await res.arrayBuffer();
+  if (!data.byteLength || data.byteLength > 3 * 1024 * 1024) return [];
+  signal.throwIfAborted();
+  return new Promise<GoalSheet[]>((resolve, reject) => {
+    const worker = new Worker(
+      new URL("./goal-sheet.worker.ts", import.meta.url),
+      { type: "module" },
+    );
+    const stop = () => {
+      worker.terminate();
+      clearTimeout(timer);
+      signal.removeEventListener("abort", cancel);
+    };
+    const cancel = () => {
+      stop();
+      reject(Error("无法生成预览"));
+    };
+    const timer = setTimeout(cancel, 10000);
+    signal.addEventListener("abort", cancel);
+    worker.onerror = cancel;
+    worker.onmessage = (event: MessageEvent<GoalSheet[]>) => {
+      stop();
+      resolve(event.data);
+    };
+    worker.postMessage(data, [data]);
+  });
+}
+
+function Series({ sheet }: { sheet: GoalSheet }) {
+  const [metric, setMetric] = useState(sheet.metrics[0]);
+  const [label, setLabel] = useState(sheet.label);
+  const [hover, setHover] = useState<number>();
+  if (metric == null)
+    return (
+      <div className="gw-excerpt">
+        {sheet.rows.slice(0, 6).map((r, i) => (
+          <div key={i}>
+            <strong>{r[0]}</strong> {r.slice(1).filter(Boolean).join(" · ")}
+          </div>
+        ))}
+      </div>
+    );
+  const points = sheet.rows.flatMap((r, i) => {
+    const value = chartNumber(r[metric]);
+    return value == null
+      ? []
+      : [{ label: r[label] || "条目 " + (i + 1), value, display: r[metric] }];
+  });
+  const high = Math.max(0, ...points.map((p) => p.value));
+  const low = Math.min(0, ...points.map((p) => p.value));
+  const span = high - low || 1;
+  const base = (100 * high) / span;
+  const current = hover != null && points[hover] ? hover : points.length - 1;
+  const active = points[current];
+  return (
+    <>
+      <div className="gw-axes">
+        <select
+          aria-label="横轴标签"
+          value={label}
+          onChange={(e) => setLabel(+e.target.value)}
+        >
+          {sheet.headers.map((h, i) => (
+            <option value={i} key={i}>
+              {h}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="图表指标"
+          value={metric}
+          onChange={(e) => {
+            setMetric(+e.target.value);
+            setHover(undefined);
+          }}
+        >
+          {sheet.metrics.map((i) => (
+            <option value={i} key={i}>
+              {sheet.headers[i]}
+            </option>
+          ))}
+        </select>
+      </div>
+      <div className="gw-readout">
+        <span>{active.label}</span>
+        <b>{active.display}</b>
+      </div>
+      <div className="gw-plot-scroll">
+        <div className="gw-bars" style={{ minWidth: points.length * 6 }}>
+          <i style={{ top: base + "%" }} />
+          {points.map((p, i) => (
+            <button
+              key={i}
+              type="button"
+              aria-label={
+                p.label + " · " + sheet.headers[metric] + " " + p.display
+              }
+              title={p.label + " · " + p.display}
+              onMouseEnter={() => setHover(i)}
+              onFocus={() => setHover(i)}
+              onClick={() => setHover(i)}
+              aria-pressed={current === i}
+            >
+              <span
+                style={{
+                  top: base - (100 * Math.max(p.value, 0)) / span + "%",
+                  height: (Math.abs(p.value) * 100) / span + "%",
+                }}
+                data-negative={p.value < 0}
+              />
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="gw-axis-labels">
+        <span>{points[0].label}</span>
+        <span>{points.length} 个数值</span>
+        <span>{points.at(-1)?.label}</span>
+      </div>
+    </>
+  );
+}
+
+function Workbook({ file }: { file: AgentFile }) {
+  const user = useUser();
+  const book = useQuery({
+    queryKey: ["goal-workbook", user.id, file.id],
+    queryFn: ({ signal }) => readSheets(file, signal),
+    staleTime: 300000,
+    gcTime: 60000,
+  });
+  const [tab, setTab] = useState("");
+  const sheets = book.data ?? [];
+  const sheet =
+    sheets.find((s) => s.name === tab) ??
+    sheets.find((s) => s.metrics.length) ??
+    sheets[0];
+  if (book.isLoading) return <p>正在读取工作表…</p>;
+  if (!sheet)
+    return (
+      <p>
+        暂无可绘制的数据，请下载原件核对。
+        {book.error && (
+          <button className="gw-link" onClick={() => void book.refetch()}>
+            重试
+          </button>
+        )}
+      </p>
+    );
+  return (
+    <div className="gw-workbook">
+      <select
+        aria-label="查看工作表"
+        value={sheet.name}
+        onChange={(e) => setTab(e.target.value)}
+      >
+        {sheets.map((s) => (
+          <option key={s.name} value={s.name}>
+            {s.name}
+          </option>
+        ))}
+      </select>
+      <Series key={sheet.name} sheet={sheet} />
+      <small>按表内顺序预览 · 前 12 张表，每表前 300 行、40 列</small>
+    </div>
+  );
+}
+
+export function GoalResult({ artifact }: { artifact: TeamArtifact }) {
+  const [selected, setSelected] = useState("");
+  const files = artifact.files;
+  const books = files.filter(
+    (f) =>
+      f.source === "generated" &&
+      /\.xlsx$/i.test(f.name) &&
+      f.size > 0 &&
+      f.size <= 3 * 1024 * 1024,
+  );
+  const book = books.find((f) => f.id === selected) ?? books[0];
+  const media = files.find((f) =>
+    /^(image\/(png|jpeg|webp)|video\/|audio\/)/.test(f.mime),
+  );
+  return (
+    <>
+      <h3>{artifact.title}</h3>
+      {books.length > 1 && (
+        <select
+          aria-label="图表文件"
+          value={book.id}
+          onChange={(e) => setSelected(e.target.value)}
+        >
+          {books.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.name}
+            </option>
+          ))}
+        </select>
+      )}
+      {book ? (
+        <Workbook file={book} key={book.id} />
+      ) : media?.mime.startsWith("image/") ? (
+        <img alt={media.name} src={agentContentUrl(media.id)} />
+      ) : media?.mime.startsWith("video/") ? (
+        <video
+          controls
+          playsInline
+          preload="metadata"
+          src={agentContentUrl(media.id)}
+        />
+      ) : media?.mime.startsWith("audio/") ? (
+        <audio controls preload="none" src={agentContentUrl(media.id)} />
+      ) : null}
+      {files.map((f) => (
+        <a
+          key={f.id}
+          className="gw-file"
+          href={agentContentUrl(f.id)}
+          download={f.name}
+        >
+          {books.includes(f) ? <FileExcelOutlined /> : <DownloadOutlined />}{" "}
+          <span>{f.name}</span>
+        </a>
+      ))}
+      {artifact.content &&
+        (book || media ? (
+          <details>
+            <summary>交付说明</summary>
+            <p>{artifact.content}</p>
+          </details>
+        ) : (
+          <p>{artifact.content}</p>
+        ))}
+      {artifact.review && (
+        <details>
+          <summary>验收意见</summary>
+          <p>{artifact.review}</p>
+        </details>
+      )}
+    </>
+  );
+}
