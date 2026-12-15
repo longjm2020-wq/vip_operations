@@ -1,4 +1,5 @@
 import { AgentAiSettings } from "./agentai-settings";
+import { AiHubMixSettings } from "./aihubmix-settings";
 import { SanbaoSettings } from "./sanbao-settings";
 import { SmartModelPanel } from "./smart-model-panel";
 import { AssistantModelPickerConfigPanel } from "./assistant-model-picker-config";
@@ -94,19 +95,21 @@ const RETIRED_OR_LOCAL_IDS = new Set<AiFeatureId>([
 
 type MainTab = "models" | "connections" | "usage";
 type ChannelKey =
-  | "smart"
+  | "aihubmix"
   | "bailian"
   | "agentai"
   | "sanbao"
-  | "specialized";
+  | "specialized"
+  | "smart";
 
 function normalizeChannel(raw: string | null): ChannelKey {
-  if (raw === "smart" || raw === "aihubmix") return "smart";
+  if (raw === "aihubmix") return "aihubmix";
+  if (raw === "smart" || raw === "relay") return "smart";
   if (raw === "bailian" || raw === "voice") return "bailian";
   if (raw === "agentai") return "agentai";
   if (raw === "sanbao") return "sanbao";
   if (raw === "specialized" || raw === "aigc") return "specialized";
-  return "smart";
+  return "aihubmix";
 }
 
 type UnifiedScenario = {
@@ -136,8 +139,8 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
       "assistant_intent",
       "assistant_website",
     ],
-    channel: "smart",
-    channelLabel: "AiHubMix / 算力中转站",
+    channel: "aihubmix",
+    channelLabel: "AiHubMix",
     kind: "select",
   },
   {
@@ -153,8 +156,8 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
       "aigc_compile",
       "browser_dictation",
     ],
-    channel: "smart",
-    channelLabel: "AiHubMix / 算力中转站",
+    channel: "aihubmix",
+    channelLabel: "AiHubMix",
     kind: "select",
   },
   {
@@ -595,7 +598,7 @@ export function AiModelManagementPage({
     } else if (row.group === "AIGC") {
       navigateTab("connections", "specialized");
     } else {
-      navigateTab("connections", "smart");
+      navigateTab("connections", "aihubmix");
     }
   };
 
@@ -669,9 +672,9 @@ export function AiModelManagementPage({
     };
     return [
       {
-        key: "smart",
+        key: "aihubmix",
         label: "AiHubMix",
-        role: "对话 · 识图 · 中转",
+        role: "对话 · 识图 · 推理",
         dot: dotOfIds(["assistant_chat", "product_titles"]),
       },
       {
@@ -701,6 +704,12 @@ export function AiModelManagementPage({
         label: "专项扩展渠道",
         role: "fal · 数字人",
         dot: dotOfIds(["aigc_lip_sync", "aigc_depth", "aigc_digitalhuman"]),
+      },
+      {
+        key: "smart",
+        label: "算力中转站与智选",
+        role: "自建站 · 路由策略",
+        dot: dotOfIds(["assistant_chat", "assistant_employee"]),
       },
     ];
   }, [rowById]);
@@ -1028,7 +1037,7 @@ export function AiModelManagementPage({
                       <button
                         type="button"
                         className="ai-clean-side-more"
-                        onClick={() => navigateTab("connections", "smart")}
+                        onClick={() => navigateTab("connections", "aihubmix")}
                       >
                         管理 <RightOutlined />
                       </button>
@@ -1158,7 +1167,20 @@ export function AiModelManagementPage({
                   ))}
                 </nav>
                 <div className="ai-mgmt-provider-body">
-                  {activeChannel === "smart" ? (
+                  {activeChannel === "aihubmix" ? (
+                    <AiHubMixSettings
+                      onOpenSmart={() => navigateTab("connections", "smart")}
+                      onApplied={() => {
+                        void refresh();
+                        void client.invalidateQueries({
+                          queryKey: ["assistant-picker-config"],
+                        });
+                        void client.invalidateQueries({
+                          queryKey: ["assistant-capabilities"],
+                        });
+                      }}
+                    />
+                  ) : activeChannel === "smart" ? (
                     <SmartModelPanel
                       onApplied={() => {
                         void refresh();

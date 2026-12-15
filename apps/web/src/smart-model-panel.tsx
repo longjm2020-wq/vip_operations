@@ -27,6 +27,7 @@ import {
 } from "@ant-design/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  isAiHubMixBaseUrl,
   smartCategoryLabels,
   smartModelCategories,
   smartPresetLabels,
@@ -365,42 +366,36 @@ function SmartModelBody({
     draft.weights.speed +
     draft.weights.quality;
 
-  const activeStations = data.stations.filter((st) => st.enabled);
-  const hasStationError = data.stations.some((st) => Boolean(st.errorNote));
+  const customStations = data.stations.filter(
+    (st) => !isAiHubMixBaseUrl(st.baseUrl),
+  );
+  const activeCustomStations = customStations.filter((st) => st.enabled);
+  const hasStationError = customStations.some((st) => Boolean(st.errorNote));
   const statusTone = hasStationError
     ? "warn"
-    : activeStations.length > 0
+    : activeCustomStations.length > 0
       ? "ok"
-      : "idle";
+      : data.summary.activeChannels > 0
+        ? "info"
+        : "idle";
   const statusText =
-    activeStations.length > 0
-      ? `已接入 ${activeStations.length} 站 · ${data.summary.recommendedModels} 模型`
-      : data.stations.length > 0
-        ? "已停用"
-        : "未接入";
+    activeCustomStations.length > 0
+      ? `已接入 ${activeCustomStations.length} 个自建站 · 全站优选 ${data.summary.recommendedModels} 模型`
+      : `全站优选 ${data.summary.recommendedModels} 模型`;
 
   return (
     <ChannelPanel>
       <ChannelHeader
-        title="AiHubMix / 算力中转站"
+        title="算力中转站与智选"
         status={<ChannelStatusPill tone={statusTone}>{statusText}</ChannelStatusPill>}
         subtitle={
-          <>
-            <span>
-              已优选 {data.summary.activeChannels} 个渠道
-              {data.summary.shieldedChannels > 0
-                ? ` · 自动屏蔽 ${data.summary.shieldedChannels} 个低分渠道`
-                : ""}
-            </span>
-            <a
-              className="ai-ch-ext-link"
-              href="https://console.aihubmix.com/token"
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              获取 AiHubMix API Key
-            </a>
-          </>
+          <span>
+            接入自定义 OpenAI / AgentAI 兼容中转站，并统一配置全站模型优选与智能体路由（已优选 {data.summary.activeChannels} 渠道
+            {data.summary.shieldedChannels > 0
+              ? `，屏蔽 ${data.summary.shieldedChannels} 低分渠道`
+              : ""}
+            ）
+          </span>
         }
         extra={
           <>
@@ -443,11 +438,11 @@ function SmartModelBody({
           options={[
             {
               value: "stations",
-              label: `中转站接入 (${data.stations.length})`,
+              label: `自定义中转站 (${customStations.length})`,
             },
             {
               value: "models",
-              label: `模型优选 (${data.summary.recommendedModels})`,
+              label: `全站模型优选 (${data.summary.recommendedModels})`,
             },
             {
               value: "routing",
@@ -461,21 +456,8 @@ function SmartModelBody({
         <>
           <ChannelSection
             surface="subtle"
-            title="接入算力中转站"
-            description="支持 OpenAI 兼容或 AgentAI 计费协议，接入后自动分类与评分"
-            extra={
-              <Button
-                size="small"
-                disabled={!!busy}
-                onClick={() => {
-                  setStationName("AiHubMix");
-                  setStationUrl("https://aihubmix.com/v1");
-                  setStationProtocol("openai");
-                }}
-              >
-                一键填入 AiHubMix
-              </Button>
-            }
+            title="接入第三方算力中转站"
+            description="支持 OpenAI 兼容或 AgentAI 计费协议；AiHubMix 请在左侧独立渠道配置"
           >
             <div className="ai-ch-form-grid">
               <ChannelField label="中转站名称" htmlFor="relay-station-name">
@@ -505,7 +487,7 @@ function SmartModelBody({
                 <Input
                   id="relay-station-url"
                   aria-label="中转站链接"
-                  placeholder="https://aihubmix.com/v1"
+                  placeholder="https://your-relay.example.com/v1"
                   value={stationUrl}
                   onChange={(e) => setStationUrl(e.target.value)}
                   disabled={!!busy}
@@ -525,7 +507,7 @@ function SmartModelBody({
             </div>
             <div className="ai-ch-actions">
               <span className="ai-ch-actions-hint">
-                接入 AiHubMix 时自动同步 12 款前沿对话推理模型，同步后可一键批量测速并设为聊天主力。
+                仅接受公开网络 HTTPS 地址；接入后自动拉取模型目录、按能力分类并纳入四维评分。
               </span>
               <div className="ai-ch-actions-buttons">
                 <Button
@@ -542,20 +524,20 @@ function SmartModelBody({
           </ChannelSection>
 
           <ChannelSection
-            title="已接入中转站"
+            title="已接入的自定义中转站"
             description={
-              data.stations.length
-                ? `共 ${data.stations.length} 个中转站`
-                : "尚未接入中转站"
+              customStations.length
+                ? `共 ${customStations.length} 个自定义中转站`
+                : "暂未接入其他自定义中转站"
             }
           >
-            {data.stations.length > 0 ? (
+            {customStations.length > 0 ? (
               <div className="ai-ch-table-wrap">
                 <Table<RelayStationView>
                   size="small"
                   pagination={false}
                   rowKey="id"
-                  dataSource={data.stations}
+                  dataSource={customStations}
                   scroll={{ x: 740 }}
                   columns={[
                     {
