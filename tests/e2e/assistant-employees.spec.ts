@@ -319,6 +319,71 @@ test("对话中的总目标先确认，取消时保留草稿，只有提交才�
   expect(state.submissions).toHaveLength(0);
 });
 
+test("自然语言建议团队协作，可改为本次只对话", async ({ page }, testInfo) => {
+  const state = await setup(page, 2);
+  const goals: unknown[] = [];
+  await page.route("**/api/v1" + root + "/goals", async (route) => {
+    if (route.request().method() === "POST") goals.push(route.request().postDataJSON());
+    await route.fulfill({ json: { data: [] } });
+  });
+  await page.goto("/my-workspace");
+  const composer = page.locator(".assistant-compose:visible").first();
+  await composer.getByText(/告诉小序你想完成什么/).first().click({ timeout: 25000 });
+  const input = composer.locator("textarea").first();
+  const picker = composer.getByRole("button", { name: /^AI 工作模式/ });
+  await input.fill("调研竞品和写上新文案有什么区别？");
+  await expect(picker).toHaveText("智能模式");
+  const message = "先调研竞品，再分析价格，最后写出上新文案和拍摄脚本";
+  await input.fill(message);
+  await expect(picker).toHaveText("建议团队协作");
+  await input.press("Enter");
+  const review = page.getByRole("region", { name: "目标工作台" });
+  await expect(review.getByLabel("总目标")).toHaveValue(message);
+  await expect(review).toContainText("调研、数据分析、文案、视频策划");
+  await review.screenshot({ path: testInfo.outputPath("suggestion.png"), animations: "disabled" });
+  await review.getByRole("button", { name: "本次只对话" }).click();
+  await expect(input).toHaveValue(message);
+  await expect(composer.getByRole("button", { name: "本条目标：本次只对话" })).toBeVisible();
+  expect(state.personal).toHaveLength(0);
+  await input.press("Enter");
+  await expect.poll(() => state.personal.length).toBe(1);
+  expect(state.personal[0]).toMatchObject({ message, explicitChat: true });
+  expect(goals).toHaveLength(0);
+  expect(state.submissions).toHaveLength(0);
+});
+
+test("直接描述每周任务，核对时间后才安排", async ({ page }, testInfo) => {
+  const state = await setup(page, 2);
+  const goals: unknown[] = [];
+  await page.route("**/api/v1" + root + "/goals", async (route) => {
+    if (route.request().method() === "POST") goals.push(route.request().postDataJSON());
+    await route.fulfill({ json: { data: [] } });
+  });
+  await page.goto("/my-workspace");
+  const composer = page.locator(".assistant-compose:visible").first();
+  await composer.getByText(/告诉小序你想完成什么/).first().click({ timeout: 25000 });
+  const input = composer.locator("textarea").first();
+  const message = "每周一上午九点整理销售数据，给我补货建议，连续四周，模型预算十二元";
+  await input.fill(message);
+  await expect(composer.getByText("建议团队协作")).toBeVisible();
+  await input.press("Enter");
+  const review = page.getByRole("region", { name: "目标工作台" });
+  await expect(review.getByLabel("执行方式")).toHaveValue("weekly");
+  await expect(review.getByLabel("执行轮数")).toHaveValue("4");
+  await expect(review.getByLabel("首次开始")).toHaveValue(/T09:00$/);
+  await expect(review.getByLabel("工作模型总预算")).toHaveValue("12");
+  await review.screenshot({ path: testInfo.outputPath("weekly.png"), animations: "disabled" });
+  await page.setViewportSize({ width: 390, height: 840 });
+  await expect(review.getByLabel("首次开始")).toBeVisible();
+  expect(await review.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(2);
+  expect(goals).toHaveLength(0);
+  await review.getByRole("button", { name: "安排目标" }).click();
+  await expect.poll(() => goals.length).toBe(1);
+  expect(goals[0]).toMatchObject({goal: message, budget: 12, mode: "weekly", rounds: 4, startAt: expect.any(String)});
+  expect(state.personal).toHaveLength(0);
+  expect(state.submissions).toHaveLength(0);
+});
+
 async function openEmployee(page: Page, name: string) {
   await page
     .getByRole("button", { name: `打开员工：${name}`, exact: true })

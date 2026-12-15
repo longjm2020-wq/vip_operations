@@ -40,7 +40,8 @@ test("explicit team assignments prefill only what the user specified", () => {
   });
   expect(goalDraft("新建一个目标，整理报表，不用加急")?.mode).toBe("once");
   expect(goalDraft("创建目标：加急整理报表")?.mode).toBe("urgent");
-  expect(goalDraft("总目标：每周跟进每天的销售额")?.mode).toBe("once");
+  expect(goalDraft("总目标：每周跟进每天的销售额")?.mode).toBe("weekly");
+  expect(goalDraft("总目标：每天汇总订单，每周提交报告")?.mode).toBe("once");
   expect(
     goalDraft("交给AI员工整理上季度明细，算力总预算不超过8元")?.budget,
   ).toBe("8");

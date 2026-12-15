@@ -143,6 +143,7 @@
   margin: 22px 0 10px;
 }
 .goal-fields label,
+.goal-time label,
 .goal-settings label {
   color: #cad4ea;
   font-size: 13px;
@@ -152,6 +153,13 @@
   margin-top: 6px;
   background: #1e2430;
   height: 43px;
+}
+.goal-time {
+  margin-bottom: 12px;
+}
+.goal-time input[type="datetime-local"] {
+  min-width: 0;
+  max-width: 100%;
 }
 .goal-workspace .goal-settings {
   padding: 14px 0;

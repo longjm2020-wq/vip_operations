@@ -151,10 +151,12 @@ function Editor({
   draft,
   onCreated,
   cancel,
+  chatOnly,
 }: {
   draft?: GoalHandoff;
   onCreated: (id: string, submitted: string[]) => void;
   cancel?: () => void;
+  chatOnly?: () => void;
 }) {
   const [id] = useState(() => draft?.requestId ?? crypto.randomUUID());
   const [goal, setGoal] = useState(draft?.goal ?? ""),
@@ -164,12 +166,23 @@ function Editor({
     [rounds, setRounds] = useState(draft?.rounds ?? "7"),
     [hours, setHours] = useState(draft?.hours ?? "2");
   const [review, setReview] = useState(false),
-    [start, setStart] = useState("");
+    [start, setStart] = useState(draft?.start ?? "");
   const [files, setFiles] = useState<AgentOptions>({ attachments: draft?.attachments ?? [] });
   const uploads = useAgentAttachmentUpload(files, setFiles);
   const [saving, setSaving] = useState(false),
     [error, setError] = useState("");
   const recurring = mode === "daily" || mode === "weekly";
+  const showTime = mode !== "urgent" && Boolean(draft?.start || draft?.timingNote);
+  const startField = mode !== "urgent" && (
+    <label>
+      首次开始（本地时间，留空立即执行）
+      <input
+        type="datetime-local"
+        value={start}
+        onChange={(e) => setStart(e.target.value)}
+      />
+    </label>
+  );
   const count = recurring ? Number(rounds) : 1;
   const minBudget = Math.ceil(count * 0.5);
   const examples = [
@@ -229,7 +242,13 @@ function Editor({
         <AimOutlined /> 目标工作台
       </div>
       <h2>{draft ? "确认目标和预算" : "想让团队完成什么？"}</h2>
-      <p>{draft ? "还没开始执行。请核对周期、次数、预算和附件。确认后，小序会拆分任务，安排 AI 员工并行处理并验收成果。" : "每个目标自动创建作战室，地图跟踪分工，按时间展示已验收成果。"}</p>
+      <p>
+        {draft?.suggestion
+          ? draft.suggestion + "确认后才会派单。选「本次只对话」可返回原文，核对后再发送。"
+          : draft
+            ? "还没开始执行。请核对周期、次数、预算和附件。确认后，小序会拆分任务，安排 AI 员工并行处理并验收成果。"
+            : "每个目标自动创建作战室，地图跟踪分工，按时间展示已验收成果。"}
+      </p>
       <fieldset disabled={saving}>
         <div className="goal-writing">
           <textarea
@@ -319,6 +338,10 @@ function Editor({
             />
           </label>
         </div>
+        {showTime && <div className="goal-time">{startField}</div>}
+        {draft?.timingNote && mode === draft.mode && (
+          <p className="goal-warn">{draft.timingNote}</p>
+        )}
         {mode === "urgent" ? (
           <p>
             <ThunderboltOutlined />{" "}
@@ -346,16 +369,7 @@ function Editor({
             placeholder="例如每款至少 3 个卖点，标注数据来源，缺少资料时先问我。"
             onChange={(e) => setCriteria(e.target.value)}
           />
-          {mode !== "urgent" && (
-            <label>
-              首次开始（本地时间，留空立即执行）
-              <input
-                type="datetime-local"
-                value={start}
-                onChange={(e) => setStart(e.target.value)}
-              />
-            </label>
-          )}
+          {!showTime && startField}
           <label className="goal-check">
             <input
               type="checkbox"
@@ -371,6 +385,11 @@ function Editor({
       </p>
       {error && <Alert type="error" title={error} />}
       <div className="goal-actions">
+        {chatOnly && (
+          <Button type="text" disabled={saving || uploads.uploading} onClick={chatOnly}>
+            本次只对话
+          </Button>
+        )}
         {cancel && (
           <Button disabled={saving} onClick={cancel}>
             取消
@@ -762,7 +781,7 @@ function GoalDetail({
 
 export function AssistantGoals({ draft, onDismiss }: {
   draft?: GoalHandoff;
-  onDismiss?: (submitted?: string[]) => void;
+  onDismiss?: (submitted?: string[] | "chat") => void;
 } = {}) {
   const user = useUser();
   const [selected, setSelected] = useState(""),
@@ -797,6 +816,7 @@ export function AssistantGoals({ draft, onDismiss }: {
         <Editor
           key={draft?.requestId ?? "new"}
           draft={draft}
+          chatOnly={draft?.suggestion ? () => onDismiss?.("chat") : undefined}
           cancel={draft ? () => onDismiss?.() : current ? () => setCreating(false) : undefined}
           onCreated={(id, submitted) => {
             if (draft) onDismiss?.(submitted);

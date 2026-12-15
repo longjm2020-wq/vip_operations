@@ -149,6 +149,7 @@ import {
 } from "./assistant-employees";
 import { AssistantGoals, type GoalHandoff } from "./assistant-goals";
 import { goalDraft } from "./assistant-goal-draft";
+import { parseVoiceCommand } from "../../../packages/contracts/src/assistant-voice-commands.js";
 import { assistantPublicText } from "../../../packages/contracts/src/ai-presentation";
 import { AssistantBusinessResults } from "./assistant-business-results";
 import { AssistantVoiceSettingsPanel } from "./assistant-realtime-panel";
@@ -1193,13 +1194,18 @@ export function PersonalAssistantProvider({
       devices: desktop.data?.devices || [], preferred: desktopTargetId, local: localDesktopId,
       route: route.kind, namedDevice: route.kind==="desktop"?route.deviceName:undefined,
     });
-  const reviewGoal = (value: string) =>
-    docked && allowed && desktopAutoControl && workMode === "smart" &&
-    !draftOverride && !matchLeadingEmployeeMention(value, activeWorkspaceEmployees)
-      ? goalDraft(value)
-      : undefined;
-  const draftGoal = reviewGoal(text);
-  const previewPlan = draftRoute && text.trim() && !draftGoal ? workPlan(text,draftRoute) : undefined;
+  const reviewGoal = (value: string, route: ReturnType<typeof resolveDraft>, plan: ReturnType<typeof workPlan>) => {
+    if (!docked || !allowed || !desktopAutoControl || workMode !== "smart" ||
+        draftOverride || route.kind === "employees" ||
+        matchLeadingEmployeeMention(value, activeWorkspaceEmployees)) return;
+    return goalDraft(value, {
+      infer: route.kind === "site" && !plan && !isLocalMediaBatchRequest(value) &&
+        !isCommerceVideoRequest(value) && !parseAssistantWebsiteRequest(value) &&
+        !shouldOpenSideBrowser(value) && !parseVoiceCommand(value),
+    });
+  };
+  const previewPlan = draftRoute && text.trim() ? workPlan(text, draftRoute) : undefined;
+  const draftGoal = draftRoute && text.trim() ? reviewGoal(text, draftRoute, previewPlan) : undefined;
   const draftUsesNativeApp =
     !draftOverride &&
     !leadingMention &&
@@ -1990,7 +1996,9 @@ export function PersonalAssistantProvider({
       voice.listening
     )
       return;
-    const goal = reviewGoal(value);
+    const route = docked ? resolveDraft(value) : undefined;
+    const plan = route ? workPlan(value, route) : undefined;
+    const goal = route ? reviewGoal(value, route, plan) : undefined;
     if (goal) {
       if (goal.goal.length > 3000) {
         setError("请把目标精简到 3000 字以内，详细资料可以作为附件。");
@@ -2273,7 +2281,7 @@ export function PersonalAssistantProvider({
       setError("当前模式不会操控前台。请先返回普通对话，再选择工作模式。");
       return;
     }
-    const isolated = workPlan(value);
+    const isolated = plan;
     const initialChildHost = childHost.current;
     if (isolated) {
       if (isolated.kind === "blocked") {
@@ -3465,9 +3473,10 @@ export function PersonalAssistantProvider({
       : draftOverride?.mode === "group-reply"
         ? "employees"
         : draftOverride?.mode || "auto";
+  const targetLabel = draftOverride?.mode === "chat" ? "本次只对话" : draftRoute?.label;
   const targetPicker = docked && draftRoute && (!draftOverride && !leadingMention ? (
     <AssistantWorkMenu mode={workMode} enabled={desktopAutoControl}
-      preview={draftGoal ? "确认团队目标" : previewPlan?.kind === "files" ? "后台建文件"
+      preview={draftGoal?.suggestion ? "建议团队协作" : draftGoal ? "确认团队目标" : previewPlan?.kind === "files" ? "后台建文件"
         : previewPlan?.kind === "web" ? "后台浏览" : previewPlan?.kind === "child" ? "AI 桌面" : undefined}
       disabled={busy || voice.listening}
       choose={mode=>{setWorkMode(mode);setError("");focusWorkspaceSender();}}
@@ -3484,7 +3493,7 @@ export function PersonalAssistantProvider({
         selectedKeys: [selectedTargetKey],
         onClick: ({ key }) => chooseDraftTarget(key),
         items: [
-          { key: "auto", label: "返回普通对话" },
+          { key: "auto", label: draftOverride?.mode === "chat" ? "恢复智能模式" : "返回普通对话" },
           {
             key: "employees-group",
             label: "AI 员工",
@@ -3507,11 +3516,11 @@ export function PersonalAssistantProvider({
         type="text"
         size="small"
         className={`assistant-draft-target${isEmployeeTarget ? " is-employee" : ""}`}
-        aria-label={`本条目标：${draftRoute.label}`}
-        title={`本条目标：${draftRoute.label}。点击更改`}
+        aria-label={`本条目标：${targetLabel}`}
+        title={`本条目标：${targetLabel}。点击更改`}
         disabled={busy || voice.listening}
       >
-        <span>{draftRoute.label}</span>
+        <span>{targetLabel}</span>
         <DownOutlined aria-hidden />
       </Button>
     </Dropdown>
@@ -3765,7 +3774,7 @@ export function PersonalAssistantProvider({
             ? !desktopAutoControl ? "自动操作已暂停，仍然可以提问…"
               : workMode==="independent" ? "想让我在后台做什么？例如，打开百度搜索服装"
               : workMode==="assist" ? "描述这次电脑操作，确认后开始…"
-              : "告诉小序你想完成什么，输入「总目标：」安排团队，@ 指定员工…"
+              : "告诉小序你想完成什么，复杂任务会建议团队协作，@ 指定员工…"
           : desktopOnlyPrompt
             ? `输入电脑操作指令，如：${desktopExample}`
             : data?.ready ||
@@ -4522,7 +4531,8 @@ export function PersonalAssistantProvider({
           onDismiss={(submitted) => {
             if (!handoff || currentOwner.current !== handoff.owner) return;
             setHandoff((prev) => prev?.requestId === handoff.requestId ? undefined : prev);
-            if (!submitted) {
+            if (!submitted || submitted === "chat") {
+              if (submitted === "chat") setDraftOverride({ mode: "chat" });
               setSection("chat");
               focusWorkspaceSender();
               return;
