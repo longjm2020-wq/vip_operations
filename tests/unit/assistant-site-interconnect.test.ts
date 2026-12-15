@@ -36,8 +36,10 @@ import {
   executeAssistantTool,
   type AssistantToolSession,
 } from "../../apps/api/src/modules/workspace/assistant-tools.js";
-import { availableWorkspaceTools } from "../../packages/contracts/src/personal-workspace.js";
-import { parseVoiceCommand } from "../../packages/contracts/src/assistant-voice-commands.js";
+import {
+  assistantNavigationTools,
+  parseVoiceCommand,
+} from "../../packages/contracts/src/assistant-voice-commands.js";
 
 const fullActor = (): Context => ({
   actor: {
@@ -179,8 +181,8 @@ afterAll(async () => {
 });
 
 describe("全站各业务模块全面打通互通", () => {
-  it("暴露全部 17 个全站页面入口并支持口语别名一句直达", () => {
-    const tools = availableWorkspaceTools(fullActor().actor);
+  it("暴露全部 17 个全站页面入口并支持口语别名一句直达，同时隔离供应商账号", () => {
+    const tools = assistantNavigationTools(fullActor().actor);
     const ids = new Set(tools.map((t) => t.id));
     expect(ids.has("operations")).toBe(true);
     expect(ids.has("aigc")).toBe(true);
@@ -188,12 +190,18 @@ describe("全站各业务模块全面打通互通", () => {
     expect(ids.has("color-size-mappings")).toBe(true);
     expect(ids.has("help")).toBe(true);
 
-    // 即使受限账号也可直达使用手册
+    // 即使受限内部账号也可直达使用手册，但外部供应商账号不可访问内部手册
     expect(
-      availableWorkspaceTools(restrictedActor().actor).some(
+      assistantNavigationTools(restrictedActor().actor).some(
         (t) => t.id === "help",
       ),
     ).toBe(true);
+    expect(
+      assistantNavigationTools({
+        permissions: ["supply.portal"],
+        roleCodes: ["SUPPLIER"],
+      }).some((t) => t.id === "help"),
+    ).toBe(false);
 
     expect(parseVoiceCommand("打开运营中心")).toEqual({
       kind: "navigate",

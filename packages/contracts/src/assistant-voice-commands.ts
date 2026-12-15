@@ -7,12 +7,82 @@ import {
 const workspaceHome = {
   id: "workspace",
   title: "我的工作台",
+  description: "返回小序智能工作台主界面",
   path: "/my-workspace",
 } as const;
 
-// Home is available to every signed-in user, but is not a configurable shortcut.
+type ExtraNavTool = {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly path: string;
+  readonly allow: (actor: WorkspaceActor) => boolean;
+};
+
+const isSupplierOnlyActor = (actor: WorkspaceActor) =>
+  Boolean(actor.roleCodes?.includes("SUPPLIER")) ||
+  (actor.permissions.length > 0 &&
+    actor.permissions.every((p) => p === "supply.portal"));
+
+/**
+ * 除个人工作台快捷入口外的全站活跃导航页面：
+ * 保持 workspaceTools 严谨的快捷方式契约，同时让小序可按账号权限直达全站 17 个页面。
+ */
+const extraNavigationTools: readonly ExtraNavTool[] = [
+  {
+    id: "operations",
+    title: "运营中心",
+    description: "统筹补货建议、采购单、入库与供应商协作",
+    path: "/operations",
+    allow: (actor) =>
+      actor.permissions.includes("inventory.read") ||
+      actor.permissions.includes("purchase.read") ||
+      actor.permissions.includes("supply.manage"),
+  },
+  {
+    id: "aigc",
+    title: "AIGC创作",
+    description: "商拍修图、视频工坊、数字人与创作资产库",
+    path: "/aigc",
+    allow: (actor) => actor.permissions.includes("aigc.use"),
+  },
+  {
+    id: "color-size-mappings",
+    title: "颜色尺码映射",
+    description: "维护颜色与尺码标准编码对照表",
+    path: "/color-size-mappings",
+    allow: (actor) => actor.permissions.includes("product.read"),
+  },
+  {
+    id: "ai-settings",
+    title: "AI模型管理",
+    description: "查看全站算力消耗、模型路由与渠道连接",
+    path: "/settings/ai",
+    allow: (actor) => actor.permissions.includes("analytics.manage"),
+  },
+  {
+    id: "help",
+    title: "使用手册",
+    description: "查看全站功能与智能操作使用指南",
+    path: "/help",
+    allow: (actor) => !isSupplierOnlyActor(actor),
+  },
+];
+
+// Home and site-wide navigation targets stay decoupled from configurable workspace shortcuts.
 export function assistantNavigationTools(actor: WorkspaceActor) {
-  return [workspaceHome, ...availableWorkspaceTools(actor)];
+  return [
+    workspaceHome,
+    ...availableWorkspaceTools(actor),
+    ...extraNavigationTools
+      .filter((tool) => tool.allow(actor))
+      .map(({ id, title, description, path }) => ({
+        id,
+        title,
+        description,
+        path,
+      })),
+  ];
 }
 
 export type VoiceCommand =
@@ -77,9 +147,10 @@ export function parseVoiceCommand(text: string): VoiceCommand | undefined {
     );
   const name = match?.[1];
   const aliasId = name ? workspaceToolAliases[name] : undefined;
+  const allNavigable = [...workspaceTools, ...extraNavigationTools];
   const target = ["我的工作台", "工作台", "首页"].includes(name || "")
     ? workspaceHome
-    : workspaceTools.find(
+    : allNavigable.find(
         (tool) => tool.title === name || (aliasId && tool.id === aliasId),
       );
   if (target)

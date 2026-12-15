@@ -20,7 +20,7 @@ import {
   assistantAnswerSchema,
   type AssistantMessage,
 } from "../../../../../packages/contracts/src/personal-assistant.js";
-import { availableWorkspaceTools } from "../../../../../packages/contracts/src/personal-workspace.js";
+import { assistantNavigationTools } from "../../../../../packages/contracts/src/assistant-voice-commands.js";
 import type { ScreenContext } from "../../../../../packages/contracts/src/assistant-page.js";
 import { fail, type Context } from "../../core.js";
 import { COMPASS_AI_ENDPOINT } from "../analytics/ai.js";
@@ -218,7 +218,7 @@ export async function askAssistantModel(
       ? "正在深度分析需求并规划执行路径"
       : "正在理解上下文并进行模型推理",
   );
-  const available = availableWorkspaceTools(c.actor);
+  const available = assistantNavigationTools(c.actor);
   const needs = {
     vision: messages.some((message) =>
       message.attachments?.some((file) => /^(image|video|audio)\//.test(file.mime)),
