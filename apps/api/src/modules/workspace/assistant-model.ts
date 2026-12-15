@@ -116,6 +116,33 @@ const responseFormat = {
 const jsonAnswerInstruction =
   '最终回复必须是一个 JSON 对象，不能在 JSON 外输出问候、解释或代码围栏。自然语言正文放在 text 字符串中；没有日程或入口时 schedules 和 tools 必须为 []。示例：{"text":"你好！有什么可以帮你？","schedules":[],"tools":[]}。字段必须符合以下 JSON Schema：' +
   JSON.stringify(responseFormat.json_schema.schema);
+/**
+ * 按用户输入与上一条是否被截断动态计算单次最大输出 Token，
+ * 避免带思考预算的前沿模型在输出代码、SVG 或长方案时频繁触发截断。
+ */
+export function resolveAssistantMaxTokens(
+  latestUserText: string,
+  previousAssistantText = "",
+  deepReasoning = false,
+): { maxTokens: number; isContinuation: boolean } {
+  const userText = latestUserText.trim();
+  const prevTruncated = previousAssistantText.includes("本次回复较长已达单次输出上限");
+  const isContinuation =
+    /^(?:请)?(?:继续补充|继续输出|继续写|继续生成|接着写|接着补充|接着输出|补全剩余|补全代码|补全后面|继续)[。！!\s]*$/u.test(
+      userText,
+    ) ||
+    (prevTruncated && /继续|补全|接着|剩下|后面/u.test(userText));
+  if (deepReasoning) {
+    return { maxTokens: 16384, isContinuation };
+  }
+  const needsLongOutput =
+    isContinuation ||
+    /svg|html|css|代码|组件|脚本|流程图|架构图|完整版|详细方案|全部列出|完整代码/iu.test(
+      userText,
+    );
+  return { maxTokens: needsLongOutput ? 12288 : 8192, isContinuation };
+}
+
 export async function askAssistantModel(
   c: Context,
   settings: Row,
@@ -365,7 +392,30 @@ export async function askAssistantModel(
       : []),
     ...(latestUserMessage ? [latestUserMessage] : []),
   ];
-  const signal = AbortSignal.timeout(options.deepReasoning ? 180000 : 135000);
+  const latestUserText =
+    typeof latestUserMessage?.content === "string"
+      ? latestUserMessage.content
+      : "";
+  const prevAssistantText =
+    [...messages]
+      .reverse()
+      .find((m) => m.role === "assistant")?.text || "";
+  const { maxTokens: plannedMaxTokens, isContinuation } =
+    resolveAssistantMaxTokens(
+      latestUserText,
+      prevAssistantText,
+      Boolean(options.deepReasoning),
+    );
+  if (isContinuation) {
+    transcript.push({
+      role: "system",
+      content:
+        "用户要求承接上一条被截断的回复继续补充。请紧接上一条末尾直接无缝续写剩余内容（若在代码块或 SVG 中断则继续补齐闭合标签），严禁从头重复已经输出过的部分。",
+    });
+  }
+  const signal = AbortSignal.timeout(
+    options.deepReasoning || isContinuation ? 180000 : 145000,
+  );
   let used = 0;
   let repairContent: string | undefined;
   let disableResponseFormat = false;
@@ -412,7 +462,7 @@ export async function askAssistantModel(
     const request: Row = {
       model: model.actual,
       stream: false,
-      max_tokens: options.deepReasoning ? 10240 : 4096,
+      max_tokens: plannedMaxTokens,
       ...(relayStationId
         ? {
             prompt_cache_key: `assistant-chat:${c.actor.id}:${options.deepReasoning ? "deep" : "std"}:${model.actual}`,
@@ -592,7 +642,7 @@ export async function askAssistantModel(
       );
     }
     const raw = await response.text();
-    if (raw.length > (options.deepReasoning ? 360000 : 240000))
+    if (raw.length > (options.deepReasoning || isContinuation ? 480000 : 360000))
       fail("AI_RESPONSE_INVALID", "AI 返回内容过大，未采用此结果", 502);
     let payload: Row;
     try {

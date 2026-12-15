@@ -32,6 +32,7 @@ import { CompassSharesModule } from "./modules/analytics/share-controller.js";
 import { selectionImportBodyParser } from "./selection-import-body.js";
 import { createAigcService } from "./modules/aigc/service.js";
 import { attachRealtimeRelay } from "./modules/workspace/realtime-relay.js";
+import { recoverInterruptedAssistantConversations } from "./modules/workspace/assistant.js";
 import { AiModelManagementController } from "./ai-model-management-controller.js";
 import { AgentAiAudioController } from "./modules/workspace/agentai-audio-controller.js";
 import { runWithAiUser } from "./ai-user-context.js";
@@ -143,12 +144,18 @@ export async function start() {
     !["localhost", "127.0.0.1"].includes(origin.hostname)
   )
     throw Error("Production origin must use HTTPS");
+  await recoverInterruptedAssistantConversations();
   await app.listen(
     Number(process.env.PORT || 3100),
     process.env.HOST || "127.0.0.1",
   );
   const stopRealtime = attachRealtimeRelay(app.getHttpServer());
-  for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, stopRealtime);
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.once(signal, () => {
+      stopRealtime();
+      void recoverInterruptedAssistantConversations();
+    });
+  }
   startImageMigration();
   const stopRecycle = startRecycleCleanup();
   for (const signal of ["SIGINT","SIGTERM"] as const) process.once(signal,() => void stopRecycle());

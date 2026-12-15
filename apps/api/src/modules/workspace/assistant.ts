@@ -16,6 +16,7 @@ import { z } from "zod";
 import {
   db,
   one,
+  rows,
   type Row,
 } from "../../../../../packages/database/src/index.js";
 import {
@@ -87,7 +88,32 @@ const ready = (s?: Row) =>
   encryptionReady() && !!s?.enabled && !!s.api_key_encrypted && !!s.verified_at;
 const expired = (r?: Row) =>
   r?.state === "PENDING" &&
-  Date.now() - new Date(r.pending_since).getTime() > 180000;
+  Date.now() - new Date(r.pending_since).getTime() > 195000;
+
+/**
+ * 回收因服务发版重启或进程异常终止而遗留在 PENDING 状态的对话记录，
+ * 避免前端干等 3 分钟超时阈值才解锁输入框。
+ */
+export async function recoverInterruptedAssistantConversations(
+  reason = "服务刚刚完成更新重启，本次回复已中断，请重新发送即可继续",
+): Promise<number> {
+  try {
+    const recovered = await rows(
+      db,
+      `UPDATE public.personal_assistant_conversations
+       SET state = 'FAILED',
+           error_note = $1,
+           version = version + 1,
+           updated_at = now()
+       WHERE state = 'PENDING'
+       RETURNING user_id`,
+      reason,
+    );
+    return recovered.length;
+  } catch {
+    return 0;
+  }
+}
 function publicConversation(
   row: Row | undefined,
   s: Row | undefined,
