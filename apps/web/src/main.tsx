@@ -2,6 +2,7 @@ import {SelectionWorkspace} from "./selection-workspace";
 import { BrandVideo } from "./brand-video";
 import { FloatingPanels } from "./floating-panels";
 import { DesktopUpdateNotice } from "./desktop-update-notice";
+import { askXiaoxuFromPage } from "./assistant-bridge";
 import {
   resolveVipWorkspaceRoute,
   useVipWorkspaceTabs,
@@ -461,6 +462,38 @@ function Workspace({ user }: { user: Row }) {
             )}
             <DesktopUpdateNotice inHeader />
             <Space className="topbar-actions" size={10}>
+              {!personalWorkspace && (
+                <Button
+                  type="text"
+                  size="small"
+                  className="topbar-ask-xiaoxu"
+                  onClick={() => {
+                    const p = location.pathname;
+                    const prompt = p.startsWith("/analytics/compass")
+                      ? "结合当前经营分析页面，帮我总结近 15 天核心销售趋势、高退货款与优化建议"
+                      : p.startsWith("/analytics/competitors")
+                        ? "结合当前竞品分析页面，对比我们与竞品品牌的价格带和热销商品亮点"
+                        : p.startsWith("/style-selections")
+                          ? "帮我汇总选款登记池的状态分布与近期重点款式"
+                          : p.startsWith("/operations/vip/inventory")
+                            ? "结合当前库存明细页面，帮我核对低库存风险与补货建议"
+                            : p.startsWith("/products")
+                              ? "帮我核查当前商品档案与 SKU 建档情况，或输入款号做 360° 全景诊断"
+                              : p.startsWith("/operations")
+                                ? "帮我汇总待处理补货建议、进行中采购单与供应商协同进度"
+                                : p.startsWith("/aigc")
+                                  ? "帮我检索当前 AIGC 创作资产库中的数字人、素材与克隆音色"
+                                  : p.startsWith("/projects") ||
+                                      p.startsWith("/sops") ||
+                                      p.startsWith("/project-tables")
+                                    ? "帮我梳理近期项目进展、相关 SOP 流程与协作表格"
+                                    : "结合当前页面内容，帮我快速梳理重点数据与下一步行动建议";
+                    askXiaoxuFromPage({ prompt, focus: true });
+                  }}
+                >
+                  问小序
+                </Button>
+              )}
               <ThemeToggle />
               {!personalWorkspace && <ProjectNotifications />}
               <AccountMenu

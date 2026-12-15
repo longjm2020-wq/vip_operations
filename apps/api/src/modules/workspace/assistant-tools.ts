@@ -34,6 +34,11 @@ import { upsertAssistantMemoryEntries } from "./assistant-memory.js";
 import { recallLongTermMemory } from "./assistant-threads.js";
 import { fetchUrlContext } from "./assistant-url-context.js";
 import { runCodeInterpreter } from "./assistant-code-interpreter.js";
+import {
+  executeSiteInterconnectTool,
+  SITE_INTERCONNECT_TOOL_NAMES,
+  siteInterconnectToolDefinitions,
+} from "./assistant-site-tools.js";
 
 type ToolDefinition = {
   type: "function";
@@ -115,6 +120,7 @@ export function assistantToolDefinitions(c: Context) {
           ),
         ]
       : []),
+    ...siteInterconnectToolDefinitions(c),
     tool(
       "query_activity",
       "查看真实任务执行反馈、项目动态；日程仅在本次勾选附带个人日程时返回。此工具不会启动或重试任务。",
@@ -272,6 +278,9 @@ export async function executeAssistantTool(
       fail("FORBIDDEN", "该能力不可用或无权访问", 403);
     if (raw.length > 6000) fail("VALIDATION_ERROR", "查询内容过长", 400);
     const input = JSON.parse(raw);
+    if (SITE_INTERCONNECT_TOOL_NAMES.has(name)) {
+      return await executeSiteInterconnectTool(c, name, input, evidence, session);
+    }
     if (name === "query_compass_analytics") {
       requirePermission(c.actor, "analytics.read");
       const { days, dimension, q } = parse(

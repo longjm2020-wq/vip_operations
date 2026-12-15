@@ -61,7 +61,15 @@ export function subscribeLiveAssistantProgress(
 
 const TOOL_LABELS: Record<string, string> = {
   query_compass_analytics: "查询经营分析销售与趋势数据",
+  query_inventory: "查询聚水潭库存快照",
   query_jushuitan_inventory: "查询聚水潭库存快照",
+  query_style_selections: "查询选款登记池与定价状态",
+  query_competitors: "查询竞品品牌监控与价格带",
+  query_products_archive: "查询商品档案与 SKU 明细",
+  query_supply_and_purchases: "查询补货建议、采购单与供应商进度",
+  query_collaboration_hub: "查询团队 SOP 流程与协作表格",
+  query_creative_assets: "检索 AIGC 数字人、素材与克隆音色库",
+  query_style_360: "跨全站 5 大业务模块 360° 穿透诊断款号",
   query_projects: "核查项目协作列表与进度",
   query_project_detail: "读取项目详情与协作记录",
   query_assistant_activity: "读取近期任务与日程反馈",

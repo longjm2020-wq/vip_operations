@@ -156,6 +156,10 @@ import {
   AUTO_CHAT_MODEL_ID,
   resolveAssistantModelPickerState,
 } from "../../../packages/contracts/src/assistant-model-picker";
+import {
+  XUTI_ASK_ASSISTANT_EVENT,
+  type AskXiaoxuPayload,
+} from "./assistant-bridge";
 import { AssistantCollaborationHistory } from "./assistant-team-panel";
 import { AssistantTeamMessage } from "./assistant-team-message";
 import {
@@ -922,6 +926,24 @@ export function PersonalAssistantProvider({
     if (next.autoSwitched && next.selectedId && next.selectedId !== chatModel)
       setChatModel(next.selectedId);
   }, [modelCatalog.data, chatModel]);
+  useEffect(() => {
+    const onAskFromPage = (rawEvent: Event) => {
+      if (!allowed) return;
+      const detail = (rawEvent as CustomEvent<AskXiaoxuPayload>).detail;
+      if (!detail?.prompt) return;
+      if (docked) {
+        setWorkspaceToolsOpen(false);
+        setWorkspaceChatOpen(true);
+      } else {
+        setOpen(true);
+        setSectionState("chat");
+      }
+      setText(detail.prompt);
+    };
+    window.addEventListener(XUTI_ASK_ASSISTANT_EVENT, onAskFromPage);
+    return () =>
+      window.removeEventListener(XUTI_ASK_ASSISTANT_EVENT, onAskFromPage);
+  }, [allowed, docked]);
   const desktop = useQuery({
     queryKey: ["assistant-desktop", user.id],
     enabled: allowed,

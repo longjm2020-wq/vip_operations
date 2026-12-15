@@ -91,6 +91,46 @@ export const workspaceTools = [
     group: "管理",
   },
   {
+    id: "operations",
+    title: "运营中心",
+    description: "统筹补货建议、采购单、入库与供应商协作",
+    path: "/operations",
+    permission: "inventory.read",
+    group: "运营",
+  },
+  {
+    id: "aigc",
+    title: "AIGC创作",
+    description: "商拍修图、视频工坊、数字人与创作资产库",
+    path: "/aigc",
+    permission: "aigc.use",
+    group: "创作",
+  },
+  {
+    id: "color-size-mappings",
+    title: "颜色尺码映射",
+    description: "维护颜色与尺码标准编码对照表",
+    path: "/color-size-mappings",
+    permission: "product.read",
+    group: "商品",
+  },
+  {
+    id: "ai-settings",
+    title: "AI模型管理",
+    description: "查看全站算力消耗、模型路由与渠道连接",
+    path: "/settings/ai",
+    permission: "analytics.manage",
+    group: "管理",
+  },
+  {
+    id: "help",
+    title: "使用手册",
+    description: "查看全站功能与智能操作使用指南",
+    path: "/help",
+    permission: "",
+    group: "管理",
+  },
+  {
     id: "audit",
     title: "操作日志",
     description: "查看系统业务操作记录",
@@ -101,7 +141,7 @@ export const workspaceTools = [
 ] as const;
 export function availableWorkspaceTools(actor: WorkspaceActor) {
   return workspaceTools.filter(
-    (tool) => actor.permissions.includes(tool.permission),
+    (tool) => !tool.permission || actor.permissions.includes(tool.permission),
   );
 }
 const profiles = [
