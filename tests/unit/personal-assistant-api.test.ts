@@ -18,11 +18,12 @@ import { resolveAutomaticAssistantExecution } from "../../apps/api/src/modules/w
 import { downloadFolderAttachment } from "../../apps/api/src/modules/workspace/desktop-attachment.js";
 import type { AssistantMessage } from "../../packages/contracts/src/personal-assistant.js";
 import { Readable } from "node:stream";
-import type { Request } from "express";
+import type { Request, Response } from "express";
 import {
   saveAgentFile,
   ownedAgentFiles,
   uploadAgentFile,
+  downloadAgentFile,
   deleteAgentFile,
   attachmentContext,
 } from "../../apps/api/src/modules/workspace/agent-files.js";
@@ -598,6 +599,47 @@ describe("multimodal agent ownership and jobs", () => {
       ownedAgentFiles(actor("8"), [file.id], true),
     ).rejects.toThrow();
     await expect(deleteAgentFile(actor("8"), file.id)).rejects.toThrow();
+  });
+  it("uploads HTML files for attachment context and serves downloads with sandbox CSP and attachment disposition", async () => {
+    const boundary = "xuti-html-boundary";
+    const html = "<!doctype html><html><body><h1>上新资料</h1><script>alert(1)</script></body></html>";
+    const req = Readable.from([
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="上新参考.html"\r\nContent-Type: text/html\r\n\r\n${html}\r\n--${boundary}--\r\n`,
+      ),
+    ]);
+    Object.assign(req, {
+      headers: { "content-type": `multipart/form-data; boundary=${boundary}` },
+      is: () => true,
+    });
+    const file = await uploadAgentFile(actor(), req as unknown as Request);
+    expect(file.name).toBe("上新参考.html");
+    expect(file.mime).toBe("text/html");
+    expect((await attachmentContext(actor(), [file.id], true))[1].text).toBe(html);
+
+    const headers: Record<string, string> = {};
+    let sent: Buffer | undefined;
+    const res = {
+      set(k: string | Record<string, string>, v?: string) {
+        if (typeof k === "string") headers[k] = v ?? "";
+        else Object.assign(headers, k);
+        return res;
+      },
+      end(body?: Buffer) {
+        sent = body;
+      },
+    };
+    await downloadAgentFile(
+      actor(),
+      file.id,
+      { headers: {} } as unknown as Request,
+      res as unknown as Response,
+    );
+    expect(headers["Content-Type"]).toBe("text/html");
+    expect(headers["Content-Disposition"]).toContain("attachment;");
+    expect(headers["Content-Security-Policy"]).toBe("default-src 'none'; sandbox");
+    expect(headers["X-Content-Type-Options"]).toBe("nosniff");
+    expect(sent?.toString("utf8")).toBe(html);
   });
   it.each(["周报", "周报.docx"])(
     "deduplicates creation tasks and produces a private Word artifact without repeating the extension: %s",

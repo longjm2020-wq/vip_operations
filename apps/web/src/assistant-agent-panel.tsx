@@ -55,7 +55,7 @@ const sizeLabel = (size: number) =>
     : `${(size / MiB).toFixed(1)} MB`;
 
 const ALLOWED_UPLOAD_EXT_RE =
-  /\.(png|jpe?g|webp|pdf|txt|srt|md|csv|json|docx|xlsx|pptx|mp4|mov|webm|wav|mp3|m4a)$/i;
+  /\.(png|jpe?g|webp|pdf|txt|srt|md|csv|json|html?|docx|xlsx|pptx|mp4|mov|webm|wav|mp3|m4a)$/i;
 
 /** 前端大图上传前自动高质量等比缩放（仅针对 >4MB 图片，长边限制 2400px，大幅缩短多张单反原图上传时间） */
 async function prepareUploadFile(file: File): Promise<File> {
@@ -302,7 +302,7 @@ export function AgentComposer({
             type="file"
             hidden
             multiple
-            accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.srt,.md,.csv,.json,.docx,.xlsx,.pptx,.mp4,.mov,.webm,.wav,.mp3,.m4a"
+            accept=".png,.jpg,.jpeg,.webp,.pdf,.txt,.srt,.md,.csv,.json,.html,.htm,.docx,.xlsx,.pptx,.mp4,.mov,.webm,.wav,.mp3,.m4a"
             onChange={(e) => {
               const chosen = Array.from(e.currentTarget.files || []);
               e.currentTarget.value = "";

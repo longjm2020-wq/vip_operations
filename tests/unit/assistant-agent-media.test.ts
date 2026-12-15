@@ -9,6 +9,7 @@ import { createAgentDocument } from "../../apps/api/src/modules/workspace/agent-
 import {
   compressAgentUpload,
   inspectAgentUpload,
+  isSupportedUpload,
   validateOfficeZip,
 } from "../../apps/api/src/modules/workspace/agent-files.js";
 import {
@@ -277,5 +278,46 @@ describe("assistant real artifacts", () => {
         },
       ]),
     ).toEqual([{ url: "https://example.com/report", title: "报告" }]);
+  });
+  it("supports .html and .htm uploads, strips noise for oversized HTML, and rejects binary payloads", async () => {
+    expect(isSupportedUpload("page.html", "text/html")).toBe(true);
+    expect(isSupportedUpload("page.HTM", "text/html")).toBe(true);
+    expect(isSupportedUpload("page.html", "text/plain")).toBe(false);
+
+    const shortHtml =
+      "<!doctype html><html><head><title>上新方案</title></head><body><h1>春季女装</h1><p>核心卖点 &amp; 尺码表</p></body></html>";
+    const parsedShort = await inspectAgentUpload(
+      "方案.html",
+      Buffer.from(shortHtml, "utf8"),
+    );
+    expect(parsedShort.mime).toBe("text/html");
+    expect(parsedShort.text).toBe(shortHtml);
+    expect(parsedShort.metadata.note).toBeUndefined();
+
+    const parsedHtm = await inspectAgentUpload(
+      "legacy.HTM",
+      Buffer.from("<p>旧网页片段</p>", "utf8"),
+    );
+    expect(parsedHtm.mime).toBe("text/html");
+    expect(parsedHtm.text).toContain("旧网页片段");
+
+    const hugeStyle = `<style>${".a{color:red}".repeat(6000)}</style>`;
+    const hugeScript = `<script>const x = "${"a".repeat(20000)}";</script>`;
+    const longHtml = `<!doctype html><html><head><title>竞品报告</title>${hugeStyle}${hugeScript}</head><body><h1>2026 春装复盘</h1><table><tr><th>款号</th><th>销量</th></tr><tr><td>XUTI-01</td><td>320</td></tr></table><p>结论：&lt;核心款&gt; 表现突出</p></body></html>`;
+    const parsedLong = await inspectAgentUpload(
+      "网页报告.html",
+      Buffer.from(longHtml, "utf8"),
+    );
+    expect(parsedLong.mime).toBe("text/html");
+    expect(parsedLong.text).toContain("2026 春装复盘");
+    expect(parsedLong.text).toContain("XUTI-01\t320");
+    expect(parsedLong.text).toContain("<核心款>");
+    expect(parsedLong.text).not.toContain(".a{color:red}");
+    expect(parsedLong.text).not.toContain("const x =");
+    expect(parsedLong.metadata.note).toContain("已自动去除脚本与样式");
+
+    await expect(
+      inspectAgentUpload("spoof.html", Buffer.from([0x3c, 0x68, 0x00, 0x3e])),
+    ).rejects.toThrow("UTF-8");
   });
 });

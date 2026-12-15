@@ -72,6 +72,8 @@ const mimeByExt: Record<string, string> = {
   ".md": "text/markdown",
   ".csv": "text/csv",
   ".json": "application/json",
+  ".html": "text/html",
+  ".htm": "text/html",
   ".docx":
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -231,6 +233,56 @@ const xmlText = (s: string) =>
     .replace(/&apos;/g, "'")
     .replace(/&amp;/g, "&")
     .replace(/[ \t]+/g, " ");
+
+/** 解码 HTML 文本，优先严格 UTF-8，失败时兼容中文系统常见的 GB18030 网页编码。 */
+function decodeHtmlBuffer(b: Buffer): string {
+  if (b.includes(0)) throw Error("HTML 文件请使用 UTF-8 编码");
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(b);
+  } catch {
+    try {
+      return new TextDecoder("gb18030", { fatal: true }).decode(b);
+    } catch {
+      throw Error("HTML 文件请使用 UTF-8 编码");
+    }
+  }
+}
+
+/** 去除超长 HTML 中的脚本、样式与注释，保留标题、段落与表格正文供模型读取。 */
+function extractHtmlText(html: string): string {
+  return html
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<\/(?:td|th)\s*>/gi, "\t")
+    .replace(
+      /<(?:br\b[^>]*\/?|\/(?:p|div|li|tr|h[1-6]|section|article|header|footer|aside|main|blockquote|pre|dt|dd|caption|title)\s*)>/gi,
+      "\n",
+    )
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : " ";
+    })
+    .replace(/&#(\d+);/g, (_, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : " ";
+    })
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&amp;/gi, "&")
+    .replace(/[ \f\v]+/g, " ")
+    .replace(/[ ]*\t[ ]*/g, "\t")
+    .replace(/[ \t]*\n[ \t]*/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
 export async function inspectAgentUpload(
   name: string,
   b: Buffer,
@@ -240,7 +292,7 @@ export async function inspectAgentUpload(
     mime = mimeByExt[ext];
   if (!mime)
     throw Error(
-      "支持图片、PDF、Office、文本、音频（wav/mp3/m4a）和视频（mp4/mov/webm）",
+      "支持图片、PDF、Office、HTML、文本、音频（wav/mp3/m4a）和视频（mp4/mov/webm）",
     );
   const limit = generated
     ? 100 * MiB
@@ -312,6 +364,20 @@ export async function inspectAgentUpload(
       ).join("\n\n");
       metadata.note =
         "读取正文和表格文字（演示文稿最多80页），不还原排版或内嵌图片。";
+    }
+  } else if (ext === ".html" || ext === ".htm") {
+    const rawHtml = decodeHtmlBuffer(b);
+    if (rawHtml.length <= 60000) {
+      text = rawHtml;
+    } else {
+      const extracted = extractHtmlText(rawHtml);
+      if (extracted) {
+        text = extracted;
+        metadata.note =
+          "HTML 源码超过60,000字符，已自动去除脚本与样式后读取正文和表格文字；原文件完整保留，可下载或预览。";
+      } else {
+        text = rawHtml;
+      }
     }
   } else {
     if (b.includes(0)) throw Error("文本文件请使用 UTF-8 编码");
@@ -698,6 +764,9 @@ export async function downloadAgentFile(
     "X-Content-Type-Options": "nosniff",
     "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(file.name).replace(/'/g, "%27")}`,
     "Accept-Ranges": "bytes",
+    ...(file.mime === "text/html"
+      ? { "Content-Security-Policy": "default-src 'none'; sandbox" }
+      : {}),
   });
   if (req.headers.range && file.mime.startsWith("video/")) {
     const match = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range);
