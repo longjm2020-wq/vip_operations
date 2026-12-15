@@ -1,18 +1,20 @@
 .ute-card {
   margin-top: 8px;
-  border: 1px solid rgba(15, 23, 42, 0.12);
-  border-radius: 12px;
-  background: var(--ant-color-bg-container, #ffffff);
+  border: 1px solid var(--app-border-strong, rgba(255, 255, 255, 0.14));
+  border-radius: var(--app-radius-lg, 12px);
+  background: var(--app-surface, #17181d);
+  color: var(--app-text, #f4f7ff);
   padding: 14px 16px;
   display: grid;
   gap: 12px;
-  max-width: 640px;
+  max-width: 660px;
+  box-shadow: 0 4px 18px var(--app-shadow, rgba(2, 6, 23, 0.25));
 }
 
 .ute-loading,
 .ute-error {
   font-size: 13px;
-  color: rgba(15, 23, 42, 0.68);
+  color: var(--app-secondary, #9aa7bd);
 }
 
 .ute-header {
@@ -29,8 +31,9 @@
 
 .ute-title {
   font-size: 14px;
+  font-weight: 600;
   line-height: 1.45;
-  color: var(--ant-color-text, #0f172a);
+  color: var(--app-text, #f4f7ff);
 }
 
 .ute-meta-row {
@@ -38,18 +41,19 @@
   align-items: center;
   justify-content: space-between;
   font-size: 12px;
-  color: var(--ant-color-text-secondary, #64748b);
+  color: var(--app-secondary, #9aa7bd);
 }
 
 .ute-source-badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  color: var(--app-accent, #8fa9ff);
 }
 
 .ute-live-note {
   font-size: 12px;
-  color: #1677ff;
+  color: var(--app-accent, #8fa9ff);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -57,23 +61,26 @@
 
 .ute-inline-error {
   font-size: 12px;
-  color: #dc2626;
+  color: var(--app-danger, #ff8c9c);
+  background: var(--app-danger-bg, #481f31);
+  padding: 6px 10px;
+  border-radius: 6px;
 }
 
 .ute-waves {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 
 .ute-wave {
   display: grid;
-  gap: 6px;
+  gap: 7px;
 }
 
 .ute-wave-label {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  color: var(--ant-color-text-secondary, #64748b);
+  color: var(--app-secondary, #9aa7bd);
 }
 
 .ute-step-list {
@@ -82,22 +89,32 @@
 }
 
 .ute-step {
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  border-radius: 8px;
-  padding: 9px 11px;
-  background: rgba(248, 250, 252, 0.72);
+  border: 1px solid var(--app-border-strong, rgba(255, 255, 255, 0.12));
+  border-radius: var(--app-radius-md, 8px);
+  padding: 10px 12px;
+  background: var(--app-muted, #1b1d24);
   display: grid;
-  gap: 5px;
+  gap: 6px;
+  transition: border-color 150ms ease, opacity 150ms ease;
 }
 
 .ute-step-passed {
-  border-color: rgba(22, 163, 74, 0.25);
-  background: rgba(240, 253, 244, 0.55);
+  border-color: color-mix(in srgb, var(--app-success, #4ee2a2) 45%, transparent);
+  background: color-mix(in srgb, var(--app-success-bg, #123b31) 45%, var(--app-muted, #1b1d24));
 }
 
 .ute-step-failed {
-  border-color: rgba(220, 38, 38, 0.28);
-  background: rgba(254, 242, 242, 0.55);
+  border-color: color-mix(in srgb, var(--app-danger, #ff8c9c) 50%, transparent);
+  background: color-mix(in srgb, var(--app-danger-bg, #481f31) 45%, var(--app-muted, #1b1d24));
+}
+
+.ute-step-skipped,
+.ute-step-preview-skip {
+  opacity: 0.58;
+}
+
+.ute-step-preview-skip .ute-step-title {
+  text-decoration: line-through;
 }
 
 .ute-step-top {
@@ -110,57 +127,64 @@
 .ute-step-icon {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
 }
 
 .ute-icon-pass {
-  color: #16a34a;
+  color: var(--app-success, #4ee2a2);
 }
 
 .ute-icon-fail {
-  color: #dc2626;
+  color: var(--app-danger, #ff8c9c);
 }
 
 .ute-icon-run {
-  color: #1677ff;
+  color: var(--app-accent, #8fa9ff);
 }
 
 .ute-dot {
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  background: #94a3b8;
+  background: var(--app-accent, #8fa9ff);
   display: inline-block;
 }
 
 .ute-step-title {
   font-size: 13px;
-  font-weight: 500;
-  color: var(--ant-color-text, #0f172a);
-  flex: 1 1 auto;
+  font-weight: 600;
+  color: var(--app-text, #f4f7ff);
+  flex: 1 1 180px;
 }
 
 .ute-channel-pill {
   font-size: 11px;
-  padding: 1px 7px;
+  font-weight: 500;
+  padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.06);
-  color: var(--ant-color-text-secondary, #475569);
+  background: var(--app-accent-soft, #24355f);
+  border: 1px solid color-mix(in srgb, var(--app-accent-border, #6079c5) 55%, transparent);
+  color: var(--app-accent, #8fa9ff);
+  white-space: nowrap;
 }
 
 .ute-step-state {
   font-size: 11px;
-  color: var(--ant-color-text-secondary, #64748b);
+  color: var(--app-secondary, #9aa7bd);
+  white-space: nowrap;
 }
 
 .ute-step-verify {
   font-size: 12px;
-  color: var(--ant-color-text-secondary, #64748b);
+  line-height: 1.5;
+  color: var(--app-secondary, #9aa7bd);
 }
 
 .ute-inline-edit {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
   margin-top: 2px;
 }
 
@@ -169,43 +193,64 @@
   align-items: center;
   gap: 6px;
   font-size: 12px;
-  color: var(--ant-color-text-secondary, #475569);
+  color: var(--app-secondary, #9aa7bd);
+  white-space: nowrap;
+}
+
+.ute-inline-name-input {
+  width: 150px;
+}
+
+.ute-inline-count-input {
+  width: 78px;
 }
 
 .ute-step-pre-actions {
+  display: flex;
+  align-items: center;
   margin-top: -2px;
+}
+
+.ute-step-pre-actions .ant-btn-link {
+  padding-inline: 0;
+  height: auto;
+  font-size: 12px;
 }
 
 .ute-receipt {
   font-size: 12px;
-  padding: 6px 8px;
+  padding: 7px 10px;
   border-radius: 6px;
+  line-height: 1.5;
 }
 
 .ute-receipt-pass {
-  background: rgba(22, 163, 74, 0.08);
-  color: #166534;
+  background: var(--app-success-bg, #123b31);
+  color: var(--app-success, #4ee2a2);
 }
 
 .ute-receipt-fail {
-  background: rgba(220, 38, 38, 0.08);
-  color: #991b1b;
+  background: var(--app-danger-bg, #481f31);
+  color: var(--app-danger, #ff8c9c);
 }
 
 .ute-receipt-details {
   margin-top: 2px;
   font-size: 11px;
-  opacity: 0.85;
+  opacity: 0.9;
 }
 
 .ute-step-error {
   font-size: 12px;
-  color: #b91c1c;
+  color: var(--app-danger, #ff8c9c);
 }
 
 .ute-recovery-hint {
   font-size: 12px;
-  color: #92400e;
+  color: var(--app-warning, #ffce64);
+  background: color-mix(in srgb, var(--app-warning-bg, #403019) 65%, transparent);
+  padding: 5px 9px;
+  border-radius: 6px;
   line-height: 1.5;
 }
 
@@ -217,7 +262,7 @@
 }
 
 .ute-delivery {
-  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  border-top: 1px solid var(--app-border-strong, rgba(255, 255, 255, 0.12));
   padding-top: 10px;
   display: grid;
   gap: 6px;
@@ -229,6 +274,7 @@
   justify-content: space-between;
   gap: 8px;
   font-size: 13px;
+  color: var(--app-text, #f4f7ff);
 }
 
 .ute-delivery-list {
@@ -236,12 +282,12 @@
   padding-left: 18px;
   font-size: 12px;
   line-height: 1.65;
-  color: var(--ant-color-text, #1e293b);
+  color: var(--app-text, #f4f7ff);
 }
 
 .ute-delivery-warnings {
   font-size: 12px;
-  color: #b45309;
+  color: var(--app-warning, #ffce64);
   display: grid;
   gap: 3px;
 }
@@ -251,9 +297,10 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  padding-top: 2px;
 }
 
 .ute-footer-note {
-  font-size: 11px;
-  color: var(--ant-color-text-secondary, #64748b);
+  font-size: 12px;
+  color: var(--app-secondary, #9aa7bd);
 }

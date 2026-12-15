@@ -227,6 +227,49 @@ export function AssistantTaskCard({
   const statusMeta = runStatusMeta[run.status];
   const stepMap = new Map(run.steps.map((s) => [s.stepId, s]));
   const editableBeforeConfirm = run.status === "WAITING_CONFIRM";
+  const hasInvalidFileDraft =
+    editableBeforeConfirm &&
+    run.steps.some((step) => {
+      if (step.tool !== "desktop.file_plan") return false;
+      const edit = edits[step.stepId] ?? {};
+      if (edit.skip) return false;
+      const name = (edit.folderName ?? step.params.folderName ?? "").trim();
+      return step.params.fileKind !== "texts" && !name;
+    });
+
+  const displayStepTitle = (step: TaskStep, edit: StepDraftEdit) => {
+    if (!editableBeforeConfirm || step.tool !== "desktop.file_plan") {
+      return step.title;
+    }
+    const name = (edit.folderName ?? step.params.folderName ?? "").trim();
+    const count = edit.count ?? step.params.count ?? 1;
+    const kind = step.params.fileKind ?? (count > 1 ? "folders" : "folder");
+    if (kind === "texts") {
+      return name
+        ? `桌面「${name}」后台建 ${count} 个空白文本`
+        : `桌面后台创建 ${count} 个空白文本`;
+    }
+    if (kind === "folders") {
+      return `桌面后台建「${name || "请填写目录名"}」及 ${count} 个子目录`;
+    }
+    return `桌面后台建文件夹「${name || "请填写目录名"}」`;
+  };
+
+  const displayVerifyText = (step: TaskStep, edit: StepDraftEdit) => {
+    if (!editableBeforeConfirm || step.tool !== "desktop.file_plan") {
+      return step.verification.description;
+    }
+    const count = edit.count ?? step.params.count ?? 1;
+    return `本机落盘核验 ${count} 项，不覆盖已有文件`;
+  };
+
+  const displayStepState = (step: TaskStep, isSkippedEdit: boolean) => {
+    if (editableBeforeConfirm) {
+      if (isSkippedEdit) return "本次跳过";
+      return step.dependsOn.length === 0 ? "待确认启动" : "等待前序阶段";
+    }
+    return stepStatusText[step.status];
+  };
 
   return (
     <section className="ute-card" aria-label="小序通用任务进度卡">
@@ -279,7 +322,9 @@ export function AssistantTaskCard({
                 return (
                   <div
                     key={step.stepId}
-                    className={`ute-step ute-step-${step.status.toLowerCase()}`}
+                    className={`ute-step ute-step-${step.status.toLowerCase()}${
+                      isSkippedEdit ? " ute-step-preview-skip" : ""
+                    }`}
                   >
                     <div className="ute-step-top">
                       <span className="ute-step-icon">
@@ -295,17 +340,19 @@ export function AssistantTaskCard({
                           <span className="ute-dot" />
                         )}
                       </span>
-                      <span className="ute-step-title">{step.title}</span>
+                      <span className="ute-step-title">
+                        {displayStepTitle(step, edit)}
+                      </span>
                       <span className="ute-channel-pill">
                         {taskChannelLabel[step.channel]}
                       </span>
                       <span className="ute-step-state">
-                        {stepStatusText[step.status]}
+                        {displayStepState(step, isSkippedEdit)}
                       </span>
                     </div>
 
                     <div className="ute-step-verify">
-                      验收标准：{step.verification.description}
+                      验收标准：{displayVerifyText(step, edit)}
                     </div>
 
                     {editableBeforeConfirm &&
@@ -313,10 +360,12 @@ export function AssistantTaskCard({
                       !isSkippedEdit && (
                         <div className="ute-inline-edit">
                           <label>
-                            目录名
+                            <span>目录名</span>
                             <Input
+                              className="ute-inline-name-input"
                               size="small"
                               maxLength={100}
+                              placeholder="例如 春装"
                               value={edit.folderName ?? step.params.folderName ?? ""}
                               onChange={(e) =>
                                 setEdits((prev) => ({
@@ -331,8 +380,9 @@ export function AssistantTaskCard({
                           </label>
                           {step.params.fileKind !== "folder" && (
                             <label>
-                              数量
+                              <span>数量</span>
                               <InputNumber
+                                className="ute-inline-count-input"
                                 size="small"
                                 min={1}
                                 max={100}
@@ -465,6 +515,7 @@ export function AssistantTaskCard({
               size="small"
               icon={<PlayCircleOutlined />}
               loading={busy}
+              disabled={hasInvalidFileDraft}
               onClick={() => void handleConfirm()}
             >
               确认并后台执行

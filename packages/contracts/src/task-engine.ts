@@ -752,6 +752,52 @@ export function buildDesktopFileInstruction(
   return `在桌面${parent}${cleanName ? "，在里面" : ""}新建${n}${unit}`;
 }
 
+/** 禁止误抓为桌面文件夹名称的常见量词/方位词/修饰词 */
+const invalidFolderWords =
+  /^(?:子|个|份|张|批|一批|多个|几个|一些|若干|空白|空|新|新建|桌面|里面|里边|其中|下边|文件夹|目录|子目录|子文件夹|文本|记事本|文档)$/u;
+
+/**
+ * 从中文自然语言子句中精准提取桌面父文件夹名称（同时兼容带引号与无引号写法），
+ * 防止把「10个子目录」误提取为「子」。
+ */
+export function extractDesktopFolderName(masked: string, names: string[]): string {
+  const pick = (candidate?: string): string => {
+    const trimmed = (candidate || "").trim();
+    if (!trimmed || invalidFolderWords.test(trimmed) || !isSafeDesktopName(trimmed)) {
+      return "";
+    }
+    return trimmed;
+  };
+
+  if (names.length > 0) {
+    const quoted = pick(names[0]);
+    if (quoted) return quoted;
+  }
+
+  // 1. 「新建文件夹春装里面加10个子目录」/「建目录叫做春装，往里加…」
+  const afterKeyword =
+    /(?:父?文件夹|父?目录)\s*(?:叫做|叫作|叫|名为|是)?\s*([\p{L}\p{N}_-]{1,24}?)(?=(?:里面|里边|里|中|内|下边|下|往里|并在|并|和|加|建|创建|新建|生成|准备|[，,、。；;\s]|$))/u.exec(
+      masked,
+    )?.[1];
+  const fromAfter = pick(afterKeyword);
+  if (fromAfter) return fromAfter;
+
+  // 2. 「建一个叫样衣库的文件夹」/「新建名为春装的目录」
+  const beforeNamed =
+    /(?:叫做|叫作|叫|名为)\s*([\p{L}\p{N}_-]{1,24}?)(?:的)?(?:父?文件夹|父?目录)/u.exec(
+      masked,
+    )?.[1];
+  const fromNamed = pick(beforeNamed);
+  if (fromNamed) return fromNamed;
+
+  // 3. 「弄个春装目录」/「建一个春装文件夹」（严格排除「子」等量词修饰）
+  const beforeDirect =
+    /(?:新建|创建|建|弄|搞|准备)(?:一个|个)?\s*([\p{L}\p{N}_-]{1,24}?)(?:的)?(?:父?文件夹|父?目录)/u.exec(
+      masked,
+    )?.[1];
+  return pick(beforeDirect);
+}
+
 /**
  * 本地规则快速拆解器（第 1 优先级，零模型消耗、毫秒级生成强类型 DAG）：
  * 将中文复合口语指令按分句切分，识别「桌面建目录/文本」「后台查网页」「独立桌面点歌/开软件」「导出文件清单」「最终汇总报告」等子动作，
@@ -761,11 +807,31 @@ export function detectLocalCompoundPlan(
   goal: string,
 ): { title: string; steps: TaskStep[] } | null {
   if (!isCompoundTaskRequest(goal)) return null;
-  const rawClauses = goal
+  const splitClauses = goal
     .trim()
     .split(/(?:[，,；;。]|(?:\s*(?:然后|接着|并且|同时|顺便|最后|再帮我|再去|并在|再在|再用|再打开|再放|再听|并把|并给|再给)\s*))/u)
     .map((s) => s.trim())
     .filter((s) => s.length >= 2);
+  if (splitClauses.length < 2) return null;
+
+  // 合并「在桌面弄个春装目录，往里加10个子目录」这类被逗号分开的同一父子目录创建动作
+  const rawClauses: string[] = [];
+  for (const item of splitClauses) {
+    const prev = rawClauses.at(-1);
+    if (
+      prev &&
+      /桌面/u.test(prev) &&
+      /(?:文件夹|目录)/u.test(prev) &&
+      /^(?:往里|里面|里边|在里面|在其中|并在里面|并在其下|给里面|里边|里面)?(?:加|建|新建|创建|生成|准备|放|弄)/u.test(
+        item,
+      ) &&
+      /(?:子目录|子文件夹|记事本|空白文本|文本文件|txt)/iu.test(item)
+    ) {
+      rawClauses[rawClauses.length - 1] = `${prev}，${item}`;
+    } else {
+      rawClauses.push(item);
+    }
+  }
   if (rawClauses.length < 2) return null;
 
   const steps: TaskStep[] = [];
@@ -828,11 +894,7 @@ export function detectLocalCompoundPlan(
         (m) => m[1],
       );
       const count = countFolders(countMatches.at(-1));
-      const namedByPattern =
-        names[0] ||
-        /(?:叫|名为|一个|个)\s*([\p{L}\p{N}_-]{1,24}?)(?:的)?(?:父?文件夹|父?目录)/u.exec(masked)?.[1] ||
-        "";
-      const safeFolderName = isSafeDesktopName(namedByPattern) ? namedByPattern : "";
+      const safeFolderName = extractDesktopFolderName(masked, names);
       const isMultiple =
         /子目录|子文件夹|里面|往里|一批|多个/u.test(masked) || (count !== undefined && count > 1);
       const fileKind: "folder" | "folders" | "texts" = isTexts
@@ -849,7 +911,9 @@ export function detectLocalCompoundPlan(
       pushStep({
         title:
           fileKind === "texts"
-            ? `桌面后台创建 ${normalizedCount} 个空白文本`
+            ? safeFolderName
+              ? `桌面「${safeFolderName}」后台建 ${normalizedCount} 个空白文本`
+              : `桌面后台创建 ${normalizedCount} 个空白文本`
             : fileKind === "folders"
               ? `桌面后台建「${safeFolderName}」及 ${normalizedCount} 个子目录`
               : `桌面后台建文件夹「${safeFolderName}」`,

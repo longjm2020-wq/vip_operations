@@ -668,8 +668,17 @@ export async function confirmTaskRun(
             : step.params.folderName;
         const nextCount = ov.count ?? step.params.count ?? 1;
         const fileKind = step.params.fileKind ?? (nextCount > 1 ? "folders" : "folder");
+        const nextTitle =
+          fileKind === "texts"
+            ? nextName
+              ? `桌面「${nextName}」后台建 ${nextCount} 个空白文本`
+              : `桌面后台创建 ${nextCount} 个空白文本`
+            : fileKind === "folders"
+              ? `桌面后台建「${nextName || "未命名"}」及 ${nextCount} 个子目录`
+              : `桌面后台建文件夹「${nextName || "未命名"}」`;
         return {
           ...step,
+          title: nextTitle,
           params: {
             ...step.params,
             ...(nextName ? { folderName: nextName } : {}),

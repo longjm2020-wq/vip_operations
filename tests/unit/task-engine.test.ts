@@ -58,6 +58,30 @@ describe("通用任务执行引擎 · 契约与核心调度", () => {
       // 第一阶段 s1(本机代码) 与 s2(后台浏览) 无依赖可并行，且按通道优先级排序
       expect(check.waves).toEqual([["s1", "s2"], ["s3"]]);
     }
+    // 无引号写法与逗号隔开两句写法均应精准提取「春装」，绝不误提取为「子」
+    const unquoted = detectLocalCompoundPlan(
+      "先在桌面新建文件夹春装里面加10个子目录，再去百度搜索春款流行趋势，最后汇总结果给我",
+    );
+    expect(unquoted).not.toBeNull();
+    expect(unquoted!.steps[0].params.folderName).toBe("春装");
+    expect(unquoted!.steps[0].params.count).toBe(10);
+    expect(unquoted!.steps[0].title).toContain("春装");
+
+    const splitSentence = detectLocalCompoundPlan(
+      "先给我在桌面弄个春装目录，往里加12个子目录，再去百度搜索春款流行趋势，最后汇总给我",
+    );
+    expect(splitSentence).not.toBeNull();
+    expect(splitSentence!.steps).toHaveLength(3);
+    expect(splitSentence!.steps[0].params.folderName).toBe("春装");
+    expect(splitSentence!.steps[0].params.count).toBe(12);
+
+    const namedFolder = detectLocalCompoundPlan(
+      "先在桌面建一个叫样衣库的文件夹并在里面新建5个空白文本，顺便用汽水音乐播放《爱你》",
+    );
+    expect(namedFolder).not.toBeNull();
+    expect(namedFolder!.steps[0].params.folderName).toBe("样衣库");
+    expect(namedFolder!.steps[0].params.fileKind).toBe("texts");
+    expect(namedFolder!.steps[0].params.count).toBe(5);
   });
 
   it("DAG 安全校验拒绝环依赖、非法通道降级、路径穿越与非 HTTPS 链接", () => {
