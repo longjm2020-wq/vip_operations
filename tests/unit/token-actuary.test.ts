@@ -85,6 +85,22 @@ it("uses Astra and Sol tier prices, separates writes and distinguishes absent ca
   expect(sample({cost_rmb:0})).toMatchObject({costRmb:0,exactCost:true});
 });
 
+it("budgets eligible AiHubMix writes conservatively only when unreported, never as actual charges", () => {
+  const quote = (details: object, hub=true, extra={}) => extractUsageSample({usage:{
+    prompt_tokens: 5000, completion_tokens: 500, prompt_tokens_details:details,...extra,
+  }}, "gpt-6.2-astra","relay",hub)!;
+  expect(quote({cached_tokens:1000})).toMatchObject({
+    estimatedWrites:true, exactCost:false, costRmb:0.4379,
+  });
+  expect(quote({cached_tokens:1000,cache_write_tokens:0})).toMatchObject({
+    estimatedWrites:false,costRmb:0.3799,
+  });
+  expect(quote({cached_tokens:1000},false).costRmb).toBe(0.3799);
+  expect(quote({},true,{cost:0.05,currency:"USD"})).toMatchObject({
+    exactCost:true,estimatedWrites:false,costRmb:0.3625,
+  });
+});
+
 const owner = (id = "1"): Context => ({
   actor: {
     id,

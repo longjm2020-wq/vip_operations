@@ -4,6 +4,11 @@ import {
   markProviderQuotaExhausted,
 } from "../../apps/api/src/ai-quota-cooldown.js";
 
+const routeDecision = vi.hoisted(() => vi.fn(async () => null));
+vi.mock("../../apps/api/src/modules/workspace/decision-router.js", () => ({
+  decideTeamModelRouting: routeDecision,
+}));
+
 const mockModels = vi.hoisted(() => [
   {
     id: "runware:google-gemini-4-argon",
@@ -107,6 +112,30 @@ describe("team model cross-provider quota fallback", () => {
     clearProviderQuotaCooldown();
     catalogOverride.models = null;
     catalogOverride.shieldedIds = new Set();
+  });
+
+  it("avoids a paid single-tier decision and uses Sol only for eligible automatic goal steps", async () => {
+    const relay = (name: string) => ({
+      ...mockModels[0], id: "relay/st/" + name, provider: "relay", stationId: "st",
+      aiHubMix: true, actual: name, pdf: false, name,
+    });
+    const astra = relay("gpt-6.2-astra"), sol = relay("gpt-6.2-sol");
+    catalogOverride.models = [astra, sol];
+    const opts = { promptText: "拆分周表", routineGoal: true, structured: true };
+    expect(await resolveTeamModel(opts)).toMatchObject({ id: sol.id, selectionReason: expect.stringContaining("同站") });
+    expect(routeDecision).not.toHaveBeenCalled();
+    expect((await resolveTeamModel({...opts, taskModel: astra.id})).id).toBe(astra.id);
+    expect((await resolveTeamModel({...opts, policy: {mode:"fixed", modelIds:[astra.id]}})).id).toBe(astra.id);
+    expect((await resolveTeamModel({...opts, difficulty:"complex"})).id).toBe(astra.id);
+    expect((await resolveTeamModel({...opts, vision:true})).id).toBe(astra.id);
+    catalogOverride.shieldedIds.add(sol.id);
+    expect((await resolveTeamModel(opts)).id).toBe(astra.id);
+    catalogOverride.shieldedIds.clear();
+    catalogOverride.models = [astra, {...sol, stationId:"other"}];
+    expect((await resolveTeamModel(opts)).id).toBe(astra.id);
+    catalogOverride.models = [astra, sol, mockModels[0]];
+    await resolveTeamModel(opts);
+    expect(routeDecision).toHaveBeenCalledTimes(1);
   });
 
   it("skips same-provider models when runware is exhausted and switches to a healthy provider", async () => {

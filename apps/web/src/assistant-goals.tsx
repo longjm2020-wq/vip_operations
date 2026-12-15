@@ -56,6 +56,10 @@ const stamp = (d: string) =>
   });
 const money = (n: number) =>
   "¥" + (n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2));
+const stageNames = {
+  plan: "派单", execute: "执行", review: "验收", rework: "返工",
+  webCheck: "联网判断", knowledge: "知识筛选",
+};
 function RoundUsage({ ledger }: { ledger: EmployeeTask["tokenLedger"] }) {
   if (!ledger?.calls || !ledger.byModel?.length) return null;
   return (
@@ -84,6 +88,32 @@ function RoundUsage({ ledger }: { ledger: EmployeeTask["tokenLedger"] }) {
           </div>
         );
       })}
+      {!!ledger.goalRequests?.length && (
+        <details className="goal-requests">
+          <summary>逐笔核对 · {ledger.goalRequests.length} 条回执</summary>
+          <div>
+            <table>
+              <thead><tr><th>回执时间</th><th>环节 / 型号</th><th>输入</th><th>输出</th><th>缓存读取</th><th>金额</th></tr></thead>
+              <tbody>{ledger.goalRequests.map((r, i) => (
+                <tr key={i}>
+                  <td>{new Date(r.at).toLocaleTimeString("zh-CN", { hour12: false })}</td>
+                  <td>{stageNames[r.stage]} · {r.model}</td>
+                  <td>{r.input?.toLocaleString() ?? "—"}</td>
+                  <td>{r.output?.toLocaleString() ?? "—"}</td>
+                  <td>{r.cached?.toLocaleString() ?? "—"}</td>
+                  <td>{r.receipt
+                    ? (r.receipt.unit === "USD" ? "$" : "¥") + r.receipt.amount
+                    : "估 " + money(r.costRmb) + (r.estimatedWrites ? "*" : "")}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+          <small>仅列新版收到的用量或金额回执，时间按本机时区显示。— 表示未回报。</small>
+          {ledger.goalRequests.some(r => r.estimatedWrites) && (
+            <small>* 未回报缓存写入量，未命中部分按写入价保守估算，实际费用可能更低。</small>
+          )}
+        </details>
+      )}
       <small>只统计本轮已记录的工作模型用量。美元按 1 美元约 ¥7.25 折算。命中率只计同时回报缓存和输入的请求，未回报的请求不按零命中计算。</small>
     </details>
   );

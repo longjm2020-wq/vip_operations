@@ -1741,6 +1741,7 @@ export async function relayModelCandidates(): Promise<AgentInternalModel[]> {
           provider: "relay",
           stationId: st.id,
           stationName: st.name,
+          aiHubMix: isAiHubMixBaseUrl(st.baseUrl),
           name: `${m.name} · ${st.name}`,
           displayName: `${m.name} · ${st.name}`,
           vision: m.vision,

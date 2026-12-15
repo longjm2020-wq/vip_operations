@@ -481,6 +481,17 @@ export type TeamTokenEmployeeBreakdown = TeamTokenUsageBucket & {
 };
 
 export type TeamTokenLedger = TeamTokenUsageBucket & {
+  goalRequests?: {
+    at: string;
+    stage: "plan" | "execute" | "review" | "knowledge" | "rework" | "webCheck";
+    model: string;
+    input?: number;
+    output?: number;
+    cached?: number;
+    costRmb: number;
+    receipt?: { unit: "CNY" | "USD"; amount: number };
+    estimatedWrites?: boolean;
+  }[];
   cacheHitRate: number;
   reworkTokens: number;
   reworkCostRmb: number;

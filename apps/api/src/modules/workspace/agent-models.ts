@@ -38,6 +38,7 @@ export type AgentInternalModel = AgentModel & {
   provider?: "bailian" | "agentai" | "relay" | "runware";
   stationId?: string;
   stationName?: string;
+  aiHubMix?: boolean;
   chatVerifiedAt?: string | null;
   reasoningEffort?: "none" | "low" | "medium" | "high";
 };
@@ -168,6 +169,7 @@ export async function publicAgentCatalog(): Promise<AgentCatalog> {
         provider: _provider,
         stationId: _stationId,
         stationName: _stationName,
+        aiHubMix: _aiHubMix,
         reasoningEffort: _reasoningEffort,
         ...m
       }) => m,

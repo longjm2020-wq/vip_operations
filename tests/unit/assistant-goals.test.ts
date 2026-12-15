@@ -110,6 +110,20 @@ async function finish(id: string, accept = true) {
     );
 }
 describe("工作台目标", () => {
+  it("reserves employee calls and money together or neither", async () => {
+    await createGoal(owner, sample());
+    await tick();
+    const lease = randomUUID();
+    const [run] = await claimAssistantRuns([lease]);
+    const slot = vi.fn(async () => { throw new Error("no slots"); });
+    expect(await reserveGoalModel(run.id, "7", lease, "gpt-6.2-astra",
+      {max_tokens: 20000}, undefined, slot)).toBeNull();
+    expect(slot).not.toHaveBeenCalled();
+    await expect(reserveGoalModel(run.id, "7", lease, "gpt-6.2-astra",
+      {max_tokens: 1024}, undefined, slot)).rejects.toThrow("no slots");
+    expect(slot).toHaveBeenCalledOnce();
+    expect((await read()).history[0]).toMatchObject({held:0, used:0, pending:0});
+  });
   it("validates mode, budget and missed daily/weekly slots", () => {
     expect(
       goalCreateSchema.safeParse({ ...sample(), mode: "urgent" }).success,

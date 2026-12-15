@@ -111,6 +111,8 @@ export async function resolveTeamModel(options: {
   structured?: boolean;
   /** 可选任务提示摘要：自动路由且未固定默认型号时交由 gemini-decision-1 动态决策性价比/质量/效率档位。 */
   promptText?: string;
+  /** First-pass routine goal work only, never a fixed or explicitly ordered choice. */
+  routineGoal?: boolean;
 }) {
   const catalog = await agentModelCandidates();
   const managed = await featureModelRef("assistant_employee");
@@ -223,8 +225,24 @@ export async function resolveTeamModel(options: {
       409,
     );
   }
+  let available = catalog.models
+    .filter(
+      (model) =>
+        matches(model) &&
+        (connected.has(model.id) ||
+          (!connected.size &&
+            model.provider !== "agentai" &&
+            model.provider !== "relay" &&
+            model.provider !== "runware")),
+    );
+  const healthyAvailable = available.filter(
+    (model) => !isProviderCoolingDown(teamModelProviderKey(model)),
+  );
+  if (healthyAvailable.length) {
+    available = healthyAvailable;
+  }
   const decision =
-    !restricted && options.promptText
+    !restricted && options.promptText && new Set(available.map(teamModelTier)).size > 1
       ? await decideTeamModelRouting({
           promptText: options.promptText,
           vision: options.vision,
@@ -247,29 +265,10 @@ export async function resolveTeamModel(options: {
       : desired === "strong"
         ? ["strong", "standard", "fast"]
         : ["standard", "strong", "fast"];
-  // Stable sorting preserves the catalog's configured preference within a tier.
-  // Opaque model IDs are identifiers, never a quality or priority ranking.
-  let available = catalog.models
-    .filter(
-      (model) =>
-        matches(model) &&
-        (connected.has(model.id) ||
-          (!connected.size &&
-            model.provider !== "agentai" &&
-            model.provider !== "relay" &&
-            model.provider !== "runware")),
-    )
-    .sort(
-      (left, right) =>
-        priorities.indexOf(teamModelTier(left)) -
-        priorities.indexOf(teamModelTier(right)),
-    );
-  const healthyAvailable = available.filter(
-    (model) => !isProviderCoolingDown(teamModelProviderKey(model)),
+  available.sort((left, right) =>
+    priorities.indexOf(teamModelTier(left)) - priorities.indexOf(teamModelTier(right)),
   );
-  if (healthyAvailable.length) {
-    available = healthyAvailable;
-  }
+  let economyReason: string | undefined;
   let smartReason: string | undefined;
   if (restricted && policy.mode === "fallback") {
     // Only catalog availability/capability can select a backup before submission.
@@ -310,6 +309,21 @@ export async function resolveTeamModel(options: {
         expensiveFlagship(left) - expensiveFlagship(right) ||
         (rankIndex.get(left.id) ?? 0) - (rankIndex.get(right.id) ?? 0),
     );
+    const top = available[0];
+    if (options.routineGoal && top?.aiHubMix && decision?.deliveryPriority !== "quality_first" &&
+        !decision?.needsVision && !options.orchestrator && !options.vision && !options.pdf &&
+        options.difficulty !== "complex" && top?.provider === "relay" &&
+        top.stationId && top.actual === "gpt-6.2-astra") {
+      // Only reorder the already verified, eligible pool. Do not widen access or change channels.
+      const sol = available.find(m => m.provider === "relay" && m.stationId === top.stationId &&
+        m.actual === "gpt-6.2-sol" && teamModelTier(m) === teamModelTier(top) &&
+        !smart.shieldedIds.has(m.id) && !smart.shieldedIds.has(m.actual) &&
+        !isProviderCoolingDown(teamModelProviderKey(m)));
+      if (sol) {
+        available = [sol, ...available.filter(m => m.id !== sol.id)];
+        economyReason = "目标常规文字或文档步骤，优先同站已验证的 GPT-6.2 Sol";
+      }
+    }
     if (available[0]) {
       smartReason = smart.reasons.get(available[0].id);
     }
@@ -339,14 +353,14 @@ export async function resolveTeamModel(options: {
   return {
     ...model,
     tier,
-    selectionReason: restricted
+    selectionReason: economyReason ?? (restricted
       ? `员工${policy.mode === "fallback" ? "主备顺序" : "限定候选"}：${model.name}`
       : decision
         ? `${decision.reason}${tier === desired ? "" : `（当前${desired}候选不可用，自动回落至${tier}）`}`
         : tier === desired
           ? smartReason ||
             `按${options.orchestrator ? "主智能体" : "任务"}的${desired}能力偏好自动匹配${desired === "fast" && model.reasoningEffort === "none" ? "，使用同型号已配置的快速模式" : ""}`
-          : `当前${desired}候选不可用，自动选择满足输入能力的${tier}候选`,
+          : `当前${desired}候选不可用，自动选择满足输入能力的${tier}候选`),
   };
 }
 

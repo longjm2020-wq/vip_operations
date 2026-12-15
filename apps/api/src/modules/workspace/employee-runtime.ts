@@ -2,6 +2,7 @@ import {
   db,
   one,
   type Row,
+  type Tx,
 } from "../../../../../packages/database/src/index.js";
 import type { EmployeeModelPolicy } from "../../../../../packages/contracts/src/assistant-employees.js";
 
@@ -22,10 +23,11 @@ export async function reserveEmployeeCall(
   runId: string,
   userId: string,
   lease: string,
+  tx: Tx = db,
 ) {
   return Boolean(
     await one(
-      db,
+      tx,
       `UPDATE public.personal_assistant_employee_tasks t SET model_calls=model_calls+1
     WHERE run_id=$1::uuid AND user_id=$2::bigint AND model_calls<max_model_calls
     AND EXISTS(SELECT 1 FROM public.personal_assistant_team_runs r WHERE r.id=t.run_id AND r.user_id=t.user_id

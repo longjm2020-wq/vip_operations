@@ -75,6 +75,7 @@ export async function reserveGoalModel(
   model: string,
   body: { max_tokens: number },
   minOutputTokens?: number,
+  reserveSlot?: (tx: Tx) => Promise<void>,
 ) {
   // Media is tokenized separately. Avoid treating every byte of a base64 reference as prompt text.
   let media = 0;
@@ -92,34 +93,44 @@ export async function reserveGoalModel(
   const input = Math.ceil(prompt.length / 2) + media * 2048;
   const quote = (output: number) => Math.max(0.01,
     estimateModelCostRmb(model, input, output, 0, input));
-  const hold = (amount: number) => one(
-    db,
-    `UPDATE public.personal_assistant_goal_rounds a SET held=held+$4::numeric,pending=pending+1
- FROM public.personal_assistant_goals g,public.personal_assistant_team_runs r
- WHERE a.run_id=$1::uuid AND a.user_id=$2::bigint AND a.goal_id=g.id AND g.active_run_id=a.run_id AND g.status IN ('ACTIVE','PAUSED')
- AND r.id=a.run_id AND r.lease_id=$3::uuid AND a.used+a.held+$4::numeric<=a.allowance RETURNING a.run_id`,
-    runId, owner, lease, amount,
-  );
-  let estimate = quote(body.max_tokens);
-  if (!(await hold(estimate))) {
-    if (!minOutputTokens || minOutputTokens >= body.max_tokens) return null;
-    const row = await one(db,
-      "SELECT (allowance-used-held)::text AS remaining FROM public.personal_assistant_goal_rounds WHERE run_id=$1::uuid AND user_id=$2::bigint",
-      runId, owner);
-    const available = Number(row?.remaining);
-    if (!Number.isFinite(available) || quote(minOutputTokens) > available) return null;
-    // Limit the actual outgoing request as well as its hold. The second conditional
-    // UPDATE still checks the lease and all concurrent reservations.
-    let low = minOutputTokens, high = body.max_tokens;
-    while (low < high) {
-      const mid = Math.ceil((low + high) / 2);
-      if (quote(mid) <= available) low = mid;
-      else high = mid - 1;
+  // Serialize adjacent holds on the round row. A denied budget must never spend
+  // the employee's call quota, and a denied call slot must not leave a phantom hold.
+  const reservation = await db.$transaction(async (tx) => {
+    const row = await one(tx,
+      `SELECT (a.allowance-a.used-a.held)::text AS remaining
+       FROM public.personal_assistant_goal_rounds a
+       JOIN public.personal_assistant_goals g ON g.id=a.goal_id AND g.active_run_id=a.run_id
+       JOIN public.personal_assistant_team_runs r ON r.id=a.run_id
+       WHERE a.run_id=$1::uuid AND a.user_id=$2::bigint AND r.lease_id=$3::uuid
+         AND g.status IN ('ACTIVE','PAUSED')
+       FOR UPDATE OF a`, runId, owner, lease);
+    if (!row) return null;
+    const available = Number(row.remaining);
+    let output = body.max_tokens;
+    if (quote(output) > available) {
+      if (!minOutputTokens || minOutputTokens >= output || quote(minOutputTokens) > available)
+        return null;
+      let low = minOutputTokens;
+      while (low < output) {
+        const mid = Math.ceil((low + output) / 2);
+        if (quote(mid) <= available) low = mid;
+        else output = mid - 1;
+      }
     }
-    estimate = quote(low);
-    if (!(await hold(estimate))) return null;
-    body.max_tokens = low;
-  }
+    const estimate = quote(output);
+    const held = await one(tx,
+      `UPDATE public.personal_assistant_goal_rounds a SET held=held+$4::numeric,pending=pending+1
+       FROM public.personal_assistant_goals g,public.personal_assistant_team_runs r
+       WHERE a.run_id=$1::uuid AND a.user_id=$2::bigint AND a.goal_id=g.id AND g.active_run_id=a.run_id AND g.status IN ('ACTIVE','PAUSED')
+       AND r.id=a.run_id AND r.lease_id=$3::uuid AND a.used+a.held+$4::numeric<=a.allowance RETURNING a.run_id`,
+      runId, owner, lease, estimate);
+    if (!held) return null;
+    await reserveSlot?.(tx);
+    return { output, estimate };
+  });
+  if (!reservation) return null;
+  const { output, estimate } = reservation;
+  body.max_tokens = output;
   return async (cost: number) => {
     await db.$executeRawUnsafe(
       `UPDATE public.personal_assistant_goal_rounds SET held=held-$3::numeric,pending=pending-1,used=used+$4::numeric WHERE run_id=$1::uuid AND user_id=$2::bigint`,

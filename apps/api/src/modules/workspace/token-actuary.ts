@@ -41,6 +41,9 @@ export type UsageSample = {
   costRmb: number;
   exactCost: boolean;
   cacheReported?: boolean;
+  estimatedWrites?: boolean;
+  reportedInput?: number;
+  reportedOutput?: number;
   receipt?: { unit: "CNY" | "USD"; amount: number };
 };
 
@@ -129,6 +132,7 @@ export function extractUsageSample(
   payload: unknown,
   modelName: string,
   provider?: string,
+  aiHubMix = false,
 ): UsageSample | null {
   if (!payload || typeof payload !== "object") return null;
   const root = payload as Record<string, any>;
@@ -164,10 +168,16 @@ export function extractUsageSample(
   // Missing input/output cannot be priced as zero. Leave the goal hold in place.
   if (!receipt && (!totalTokens || (input == null && output == null) ||
       (total == null && (input == null || output == null)))) return null;
+  // Some relay responses omit cache writes entirely. Use a conservative
+  // write-rate budget for eligible 6.2 prompts, never a fabricated token receipt.
+  const writes = reportedNumber(details?.cache_write_tokens ?? usage.cache_write_tokens);
+  const estimatedWrites = !receipt && aiHubMix && writes == null &&
+    inputTokens >= 1024 && inputTokens > cachedTokens &&
+    /(?:^|[/:])gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/i.test(actualModel);
   const costRmb = receipt
     ? roundRmb(receipt.amount * (receipt.unit === "USD" ? USD_TO_RMB : 1))
     : estimateModelCostRmb(actualModel, inputTokens, outputTokens, cachedTokens,
-        finiteNonNeg(details?.cache_write_tokens));
+        writes ?? (estimatedWrites ? inputTokens - cachedTokens : 0));
 
   return {
     model: actualModel,
@@ -181,6 +191,9 @@ export function extractUsageSample(
     exactCost: !!receipt,
     receipt,
     cacheReported: read != null && input != null,
+    estimatedWrites,
+    reportedInput: input,
+    reportedOutput: output,
   };
 }
 

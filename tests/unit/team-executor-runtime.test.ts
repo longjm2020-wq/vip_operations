@@ -421,6 +421,43 @@ describe("production team adapter", () => {
       ).toHaveLength(7),
     );
   });
+  it.each([true,false])("validates the file before accepting inline goal summaries (inline=%s)", async (inline) => {
+    const ctx = {...c, actor:{...c.actor, permissions:["product.read","product.update"]}};
+    const ready = vi.spyOn(assistantTeam, "teamServiceReady").mockResolvedValue(true);
+    try {
+      await createGoal(ctx, {id:randomUUID(), goal:"制作一份自然周销售报表文件",mode:"once",budget:8});
+      await pollGoals(async (_,requestId)=>({...ctx,requestId}), new AbortController().signal);
+    } finally { ready.mockRestore(); }
+    const lease = randomUUID();
+    const run = (await claimAssistantRun(lease))!;
+    const member = run.input.settings.members.find((m: {role:string}) =>
+      !["coordinator","orchestrator","librarian"].includes(m.role) && m.role !== "video");
+    successfulFileJob(run.id);
+    startDocumentScenario("document",member.id);
+    const payload = await toolResponse().json();
+    const fn = payload.choices[0].message.tool_calls[0].function;
+    fn.arguments = JSON.stringify({...JSON.parse(fn.arguments), deliverySummary:inline ? "已生成周表，请核对当周口径。" : ""});
+    f.fetch.mockResolvedValueOnce(Response.json({...payload,usage:{
+      prompt_tokens: 2200, completion_tokens: 1200, cost: 0.05, currency:"USD",
+    }}));
+    if(!inline) f.fetch.mockResolvedValueOnce(response({status:"completed",content:"文件已生成。"}));
+    finishDocumentScenario();
+    const result = await runTeamExecution(ctx,run,lease,new AbortController().signal);
+    expect(result.status,JSON.stringify(result.state.steps)).toBe("DONE");
+    expect(result.artifacts[0].status).toBe("ACCEPTED");
+    expect(f.queue).toHaveBeenCalledOnce();
+    expect(f.queue.mock.calls[0][2]).not.toContain("deliverySummary");
+    expect(f.fetch).toHaveBeenCalledTimes(inline ? 3 : 4);
+    const requests = f.fetch.mock.calls.map(([,init])=>JSON.parse(init.body));
+    expect(JSON.stringify(requests[1].tools)).toContain("deliverySummary");
+    expect(JSON.stringify(requests.at(-1).messages)).toContain("实际文件正文");
+    expect(requests.at(-1).response_format.json_schema.name).toBe("team_review");
+    expect(result.state.tokenLedger?.goalRequests).toMatchObject([
+      {stage:"execute", input:2200,output:1200,receipt:{unit:"USD",amount:0.05}},
+    ]);
+    expect(f.route.mock.calls[1][0].routineGoal).toBe(true);
+  });
+
   it("accepts attachment-only replies once and resumes the original task with its budget and owner", async () => {
     const { run, lease } = await runRow();
     const signal = new AbortController().signal;
@@ -621,6 +658,8 @@ describe("production team adapter", () => {
     expect(prompts.filter((text) => text.includes("BRAVO"))).toEqual([
       prompts[3],
     ]);
+    expect(prompts[1]).not.toMatch(/selfCheckProtocol|employeeKnowledge|serverFileEvidence/);
+    expect(requests[1].max_tokens).toBe(1024);
     expect(requests[1].tools.map((t: any) => t.function.name)).toEqual([
       "search_web",
     ]);
