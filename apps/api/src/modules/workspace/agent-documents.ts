@@ -17,6 +17,15 @@ const PptxGenJS = createRequire(import.meta.url)(
   "pptxgenjs",
 ) as typeof import("pptxgenjs").default;
 
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 export async function createAgentDocument(
   input: z.infer<typeof documentJobSchema>,
 ) {
@@ -33,6 +42,80 @@ export async function createAgentDocument(
           .join("\n"),
       )
       .join("\n\n");
+  if (data.format === "html") {
+    const rawHtml = data.htmlContent?.trim();
+    if (rawHtml) {
+      const hasRoot = /<!doctype\s+html|<html[\s>]/i.test(rawHtml);
+      const docHtml = hasRoot
+        ? rawHtml
+        : `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(data.title)}</title></head><body>${rawHtml}</body></html>`;
+      return {
+        content: Buffer.from(docHtml, "utf8"),
+        mime: "text/html",
+      };
+    }
+    const sectionHtml = data.sections
+      .map((sec, idx) => {
+        const heading = sec.heading
+          ? `<h2><span class="badge">${String(idx + 1).padStart(2, "0")}</span>${escapeHtml(sec.heading)}</h2>`
+          : "";
+        const paragraphs = sec.text
+          ? sec.text
+              .split(/\r?\n/)
+              .filter((line) => line.trim())
+              .map((line) => `<p>${escapeHtml(line)}</p>`)
+              .join("")
+          : "";
+        const table = sec.rows.length
+          ? `<div class="table-wrap"><table><thead><tr>${sec.rows[0]
+              .map((c) => `<th>${escapeHtml(String(c ?? ""))}</th>`)
+              .join("")}</tr></thead><tbody>${sec.rows
+              .slice(1)
+              .map(
+                (row) =>
+                  `<tr>${row
+                    .map((c) => `<td>${escapeHtml(String(c ?? ""))}</td>`)
+                    .join("")}</tr>`,
+              )
+              .join("")}</tbody></table></div>`
+          : "";
+        return `<section class="card">${heading}${paragraphs}${table}</section>`;
+      })
+      .join("");
+    const rendered = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>${escapeHtml(data.title)}</title>
+<style>
+  :root { color-scheme: dark light; }
+  body { margin: 0; font-family: "Inter", "PingFang SC", "Microsoft YaHei", sans-serif; background: #0f1117; color: #eef2ff; line-height: 1.7; padding: 28px 24px 48px; }
+  .wrap { max-width: 920px; margin: 0 auto; display: grid; gap: 18px; }
+  header { padding: 20px 24px; border-radius: 14px; background: #171a23; border: 1px solid rgba(255,255,255,0.1); }
+  header h1 { margin: 0; font-size: 22px; font-weight: 700; color: #f8fafc; }
+  .card { padding: 20px 24px; border-radius: 12px; background: #171a23; border: 1px solid rgba(255,255,255,0.08); }
+  .card h2 { margin: 0 0 12px; font-size: 16px; display: flex; align-items: center; gap: 8px; color: #c7d2fe; }
+  .badge { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: rgba(99,102,241,0.22); color: #a5b4fc; }
+  p { margin: 8px 0; color: #d5dceb; }
+  .table-wrap { overflow-x: auto; margin-top: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 8px 10px; border: 1px solid rgba(255,255,255,0.1); text-align: left; }
+  th { background: rgba(99,102,241,0.14); color: #e2e8f0; font-weight: 600; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header><h1>${escapeHtml(data.title)}</h1></header>
+    ${sectionHtml}
+  </div>
+</body>
+</html>`;
+    return {
+      content: Buffer.from(rendered, "utf8"),
+      mime: "text/html",
+    };
+  }
   if (data.format === "docx") {
     const paragraphs: (Paragraph | Table)[] = [
       new Paragraph({ text: data.title, heading: HeadingLevel.TITLE }),

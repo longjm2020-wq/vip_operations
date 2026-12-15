@@ -55,7 +55,7 @@ const sizeLabel = (size: number) =>
     : `${(size / MiB).toFixed(1)} MB`;
 
 const ALLOWED_UPLOAD_EXT_RE =
-  /\.(png|jpe?g|webp|pdf|txt|srt|md|csv|json|html?|docx|xlsx|pptx|mp4|mov|webm|wav|mp3|m4a)$/i;
+  /\.(png|jpe?g|webp|gif|svg|pdf|txt|srt|md|csv|json|html?|docx|xlsx|pptx|mp4|mov|webm|wav|mp3|m4a|zip|rar|7z|tar|gz|exe|msi|dmg|apk|pkg|deb)$/i;
 
 /** 前端大图上传前自动高质量等比缩放（仅针对 >4MB 图片，长边限制 2400px，大幅缩短多张单反原图上传时间） */
 async function prepareUploadFile(file: File): Promise<File> {
@@ -413,8 +413,15 @@ export function AgentFileLink({
   const url = agentContentUrl(file.id);
   return (
     <div className="agent-file-result">
-      {preview && file.mime.startsWith("image/") && (
-        <Image src={url} alt={file.name} className="agent-result-image" />
+      {preview && file.mime.startsWith("image/") && file.mime !== "image/svg+xml" && (
+        <Image
+          src={url}
+          alt={file.name}
+          className="agent-result-image"
+          preview={false}
+          style={{ cursor: openPreview ? "pointer" : undefined }}
+          onClick={() => openPreview?.(file)}
+        />
       )}
       {preview && file.mime.startsWith("video/") && (
         <video
@@ -426,20 +433,30 @@ export function AgentFileLink({
           aria-label={file.name}
         />
       )}
-      <a href={url} download={file.name}>
-        <DownloadOutlined /> {file.name} <small>{sizeLabel(file.size)}</small>
-      </a>
-      {openPreview && canPreviewAgentArtifact(file) && (
+      {openPreview && canPreviewAgentArtifact(file) ? (
         <Button
           size="small"
-          type="text"
+          type="link"
           icon={<EyeOutlined />}
-          aria-label={"预览 " + file.name}
+          aria-label={"在右侧面板预览 " + file.name}
           onClick={() => openPreview(file)}
+          style={{ paddingInline: 4 }}
         >
-          预览
+          {file.name} <small style={{ marginLeft: 4 }}>{sizeLabel(file.size)}</small>
         </Button>
+      ) : (
+        <a href={url} download={file.name}>
+          <DownloadOutlined /> {file.name} <small>{sizeLabel(file.size)}</small>
+        </a>
       )}
+      <a
+        href={url}
+        download={file.name}
+        aria-label={"下载 " + file.name}
+        title="下载原文件"
+      >
+        <DownloadOutlined /> 下载
+      </a>
       {(file.mime.startsWith("image/") || file.mime.startsWith("video/")) && (
         <Button
           size="small"

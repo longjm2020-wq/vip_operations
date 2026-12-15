@@ -136,7 +136,11 @@ import {
   useAgentAttachmentUpload,
   type AgentOptions,
 } from "./assistant-agent-panel";
-import { AssistantArtifactPreview } from "./assistant-artifact-preview";
+import {
+  AssistantArtifactPreview,
+  type ArtifactInlineSource,
+} from "./assistant-artifact-preview";
+import { extractInlineVisualArtifacts } from "./assistant-artifact-document";
 import {
   canRecoverAssistantSend,
   recoverAssistantSend,
@@ -421,7 +425,10 @@ export function PersonalAssistantProvider({
     });
   }, [user.id]);
   useEffect(() => {
-    const onOpenEmbedded = () => setBrowserSidebarOpen(true);
+    const onOpenEmbedded = () => {
+      setArtifactPreview(undefined);
+      setBrowserSidebarOpen(true);
+    };
     window.addEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbedded);
     return () =>
       window.removeEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbedded);
@@ -470,6 +477,7 @@ export function PersonalAssistantProvider({
       }
       // 浏览器在工作台默认折叠，仅在用户点击右侧图标或被任务/指令主动调用时展开。
       if (next === "browser") {
+        setArtifactPreview(undefined);
         setBrowserSidebarOpen(true);
         return;
       }
@@ -738,22 +746,24 @@ export function PersonalAssistantProvider({
   const [artifactPreview, setArtifactPreview] = useState<{
     owner: string;
     file: AgentFile;
+    inlineSource?: ArtifactInlineSource;
     returnTo:
       | { tool: Exclude<AssistantToolSection, "artifact">; open: boolean }
       | { section: Exclude<AssistantSection, "artifact"> };
   }>();
   const openArtifactPreview = useCallback(
-    (file: AgentFile) => {
+    (file: AgentFile, inlineSource?: ArtifactInlineSource) => {
       setArtifactPreview((previous) => {
         if (
-          panelSection === "artifact" &&
           previous &&
-          previous.owner === user.id
+          previous.owner === user.id &&
+          (docked || panelSection === "artifact")
         )
-          return { ...previous, file };
+          return { ...previous, file, inlineSource };
         return {
           owner: user.id,
           file,
+          inlineSource,
           returnTo: docked
             ? {
                 tool: workspaceTool === "artifact" ? "tasks" : workspaceTool,
@@ -763,8 +773,8 @@ export function PersonalAssistantProvider({
         };
       });
       if (docked) {
-        setWorkspaceTool("artifact");
-        setToolsOpen(true);
+        // 在工作台直接展开右侧分栏预览，不切走当前对话
+        setBrowserSidebarOpen(true);
       } else {
         setSectionState("artifact");
         setOpen(true);
@@ -774,7 +784,6 @@ export function PersonalAssistantProvider({
       docked,
       panelSection,
       section,
-      setToolsOpen,
       user.id,
       workspaceTool,
       workspaceToolsOpen,
@@ -783,9 +792,8 @@ export function PersonalAssistantProvider({
   const closeArtifactPreview = () => {
     const returnTo = artifactPreview?.returnTo;
     setArtifactPreview(undefined);
-    if (docked && returnTo && "tool" in returnTo) {
-      setWorkspaceTool(returnTo.tool);
-      setToolsOpen(returnTo.open);
+    if (docked) {
+      setBrowserSidebarOpen(false);
     } else if (!docked) {
       setSectionState(
         returnTo && "section" in returnTo ? returnTo.section : "chat",
@@ -4683,6 +4691,7 @@ export function PersonalAssistantProvider({
           <AssistantArtifactPreview
             key={artifactPreview.file.id}
             file={artifactPreview.file}
+            inlineSource={artifactPreview.inlineSource}
             onClose={closeArtifactPreview}
             collapseTools={collapseTools}
           />
@@ -5090,23 +5099,93 @@ export function PersonalAssistantProvider({
                           ? " · 团队任务"
                           : "")
                     }
-                    content={
-                      <div className="assistant-message-body">
-                        {item.role === "assistant" && item.trace ? (
-                          <AssistantMessageTrace trace={item.trace} />
-                        ) : null}
-                        <div className="assistant-message-text">
-                          {item.role === "assistant"
-                            ? assistantPublicText(item.text)
-                            : item.text}
-                          {item.role === "assistant" && item.notice ? (
-                            <div className="assistant-model-hint">
-                              {item.notice}
-                            </div>
+                    content={(() => {
+                      const rawPublicText =
+                        item.role === "assistant"
+                          ? assistantPublicText(item.text)
+                          : item.text;
+                      const extracted =
+                        item.role === "assistant"
+                          ? extractInlineVisualArtifacts(item.id, rawPublicText)
+                          : { cleanText: rawPublicText, artifacts: [] };
+                      return (
+                        <div className="assistant-message-body">
+                          {item.role === "assistant" && item.trace ? (
+                            <AssistantMessageTrace trace={item.trace} />
                           ) : null}
+                          <div className="assistant-message-text">
+                            {extracted.cleanText ||
+                              (extracted.artifacts.length
+                                ? "已为你生成可视化页面，点击下方卡片即可在右侧面板直接查看成品与源码。"
+                                : "")}
+                            {item.role === "assistant" && item.notice ? (
+                              <div className="assistant-model-hint">
+                                {item.notice}
+                              </div>
+                            ) : null}
+                          </div>
+                          {extracted.artifacts.length > 0 && (
+                            <div className="assistant-inline-artifact-list">
+                              {extracted.artifacts.map((art) => {
+                                const virtualFile: AgentFile = {
+                                  id: art.id,
+                                  name: art.title,
+                                  mime:
+                                    art.kind === "svg"
+                                      ? "image/svg+xml"
+                                      : "text/html",
+                                  size: art.byteSize,
+                                  source: "generated",
+                                  createdAt: item.createdAt,
+                                };
+                                return (
+                                  <div
+                                    key={art.id}
+                                    role="button"
+                                    tabIndex={0}
+                                    className="assistant-inline-artifact-card"
+                                    onClick={() =>
+                                      openArtifactPreview(virtualFile, {
+                                        kind: art.kind,
+                                        code: art.code,
+                                      })
+                                    }
+                                    onKeyDown={(e) => {
+                                      if (e.key === "Enter" || e.key === " ") {
+                                        e.preventDefault();
+                                        openArtifactPreview(virtualFile, {
+                                          kind: art.kind,
+                                          code: art.code,
+                                        });
+                                      }
+                                    }}
+                                  >
+                                    <div className="assistant-inline-artifact-info">
+                                      <span className="assistant-inline-artifact-icon">
+                                        <GlobalOutlined />
+                                      </span>
+                                      <div className="assistant-inline-artifact-meta">
+                                        <strong title={art.title}>
+                                          {art.title}
+                                        </strong>
+                                        <small>
+                                          {art.kind === "svg"
+                                            ? "SVG 矢量图 · 点击在右侧预览与查看源码"
+                                            : "HTML 成品页面 · 点击在右侧预览与下载"}
+                                        </small>
+                                      </div>
+                                    </div>
+                                    <Button size="small" type="primary">
+                                      右侧预览
+                                    </Button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    }
+                      );
+                    })()}
                   />
                   {item.role === "assistant" && (
                     <Button
@@ -5529,25 +5608,35 @@ export function PersonalAssistantProvider({
       {docked &&
         workspaceBrowserHost &&
         createPortal(
-          <AssistantBrowserPanel
-            key={user.id}
-            open={browserSidebarOpen}
-            owner={user.id}
-            data={browser.data}
-            error={browser.error?.message}
-            refresh={() => browser.refetch()}
-            choose={chooseBrowser}
-            chooseLocal={chooseLocalBrowser}
-            disabled={busy || voice.listening}
-            selection={browserSelection}
-            selectTask={setSelectedBrowserTaskId}
-            returnToChat={() => setBrowserSidebarOpen(false)}
-            embedded
-            expanded={browserExpanded}
-            toggleExpanded={() => setBrowserExpanded((value) => !value)}
-            onSubmitting={setBrowserStarting}
-            onStarted={(task) => setSelectedBrowserTaskId(task.id)}
-          />,
+          artifactPreview && artifactPreview.owner === user.id ? (
+            <AssistantArtifactPreview
+              key={artifactPreview.file.id}
+              file={artifactPreview.file}
+              inlineSource={artifactPreview.inlineSource}
+              onSwitchToBrowser={() => setArtifactPreview(undefined)}
+              onClose={closeArtifactPreview}
+            />
+          ) : (
+            <AssistantBrowserPanel
+              key={user.id}
+              open={browserSidebarOpen}
+              owner={user.id}
+              data={browser.data}
+              error={browser.error?.message}
+              refresh={() => browser.refetch()}
+              choose={chooseBrowser}
+              chooseLocal={chooseLocalBrowser}
+              disabled={busy || voice.listening}
+              selection={browserSelection}
+              selectTask={setSelectedBrowserTaskId}
+              returnToChat={() => setBrowserSidebarOpen(false)}
+              embedded
+              expanded={browserExpanded}
+              toggleExpanded={() => setBrowserExpanded((value) => !value)}
+              onSubmitting={setBrowserStarting}
+              onStarted={(task) => setSelectedBrowserTaskId(task.id)}
+            />
+          ),
           workspaceBrowserHost,
         )}
       {docked &&

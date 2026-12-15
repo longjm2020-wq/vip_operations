@@ -38,6 +38,7 @@ import { requireAssistant } from "./assistant-memory.js";
 import {
   uploadAgentFile,
   downloadAgentFile,
+  previewAgentFile,
   listAgentFiles,
   deleteAgentFile,
 } from "./agent-files.js";
@@ -229,6 +230,15 @@ export class PersonalWorkspaceController {
     @Res() response: Response,
   ) {
     return downloadAgentFile(context(request), id, request, response);
+  }
+  @Get("assistant/files/:id/preview")
+  async agentPreview(
+    @Req() request: AuthRequest,
+    @Param("id") id: string,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return previewAgentFile(context(request), id);
   }
   @Get("assistant/jobs")
   async agentJobs(

@@ -1,28 +1,185 @@
-import type { AgentFile } from "../../../packages/contracts/src/assistant-agent";
+import type { AgentFile } from "../../../packages/contracts/src/assistant-agent.js";
 
-export const maxAgentArtifactPreviewBytes = 512 * 1024;
+export const maxAgentArtifactPreviewBytes = 2 * 1024 * 1024;
+
+export type ArtifactPreviewKind =
+  | "html"
+  | "svg"
+  | "image"
+  | "video"
+  | "audio"
+  | "pdf"
+  | "spreadsheet"
+  | "document"
+  | "archive"
+  | "software"
+  | "binary";
+
+export const artifactPreviewKindLabels: Record<ArtifactPreviewKind, string> = {
+  html: "HTML 网页",
+  svg: "矢量图形",
+  image: "图片",
+  video: "视频",
+  audio: "音频",
+  pdf: "PDF 文档",
+  spreadsheet: "电子表格",
+  document: "文档",
+  archive: "压缩包",
+  software: "软件安装包",
+  binary: "文件",
+};
 
 type AgentArtifactAnalysis = {
   kind: "html" | "svg" | "text";
   code: string;
 };
 
-const previewMimes = new Set(["text/html", "image/svg+xml", "text/plain"]);
-
 function baseMime(mime: string): string {
   return mime.split(";")[0].trim().toLowerCase();
 }
 
-export function canPreviewAgentArtifact(file: AgentFile): boolean {
-  if (!(file.size > 0 && file.size <= maxAgentArtifactPreviewBytes))
-    return false;
+/** 按文件名后缀与 MIME 精确判定右侧交付物预览器类型 */
+export function classifyArtifactPreviewKind(
+  file: Pick<AgentFile, "name" | "mime">,
+): ArtifactPreviewKind {
+  const mime = baseMime(file.mime || "");
+  const name = (file.name || "").toLowerCase();
+  if (mime === "text/html" || /\.html?$/i.test(name)) return "html";
+  if (mime === "image/svg+xml" || /\.svg$/i.test(name)) return "svg";
+  if (
+    mime.startsWith("image/") ||
+    /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i.test(name)
+  ) {
+    return "image";
+  }
+  if (mime.startsWith("video/") || /\.(?:mp4|mov|webm|mkv)$/i.test(name)) {
+    return "video";
+  }
+  if (
+    mime.startsWith("audio/") ||
+    /\.(?:mp3|wav|m4a|ogg|flac|aac)$/i.test(name)
+  ) {
+    return "audio";
+  }
+  if (mime === "application/pdf" || /\.pdf$/i.test(name)) return "pdf";
+  if (
+    mime.includes("spreadsheetml") ||
+    mime === "text/csv" ||
+    /\.(?:xlsx|xls|csv)$/i.test(name)
+  ) {
+    return "spreadsheet";
+  }
+  if (
+    mime.includes("zip") ||
+    mime.includes("rar") ||
+    mime.includes("7z") ||
+    mime.includes("tar") ||
+    mime.includes("gzip") ||
+    /\.(?:zip|rar|7z|tar|gz|tgz)$/i.test(name)
+  ) {
+    return "archive";
+  }
+  if (
+    mime.includes("portable-executable") ||
+    mime.includes("x-msi") ||
+    mime.includes("diskimage") ||
+    mime.includes("android.package-archive") ||
+    mime.includes("debian.binary-package") ||
+    /\.(?:exe|msi|dmg|apk|pkg|deb|rpm|cmd|bat|ps1|sh)$/i.test(name)
+  ) {
+    return "software";
+  }
+  if (
+    mime.startsWith("text/") ||
+    mime === "application/json" ||
+    mime.includes("wordprocessingml") ||
+    mime.includes("presentationml") ||
+    /\.(?:docx|pptx|md|txt|json|srt|xml|log|yaml|yml)$/i.test(name)
+  ) {
+    return "document";
+  }
+  return "binary";
+}
 
-  const mime = baseMime(file.mime);
-  return (
-    previewMimes.has(mime) ||
-    (mime === "application/octet-stream" &&
-      /\.(?:html?|svg|txt)$/i.test(file.name))
+/** 所有有效交付文件（文档/HTML/图片/视频/音频/软件/压缩包）均支持点击在右侧面板展开预览 */
+export function canPreviewAgentArtifact(file: AgentFile): boolean {
+  return Boolean(file && file.size > 0);
+}
+
+export type InlineVisualArtifact = {
+  id: string;
+  title: string;
+  kind: "html" | "svg";
+  code: string;
+  byteSize: number;
+};
+
+/**
+ * 从小序回复正文中自动识别并剥离大段 HTML / SVG 代码块，
+ * 将其转为右侧面板可一键渲染查看的交付卡，避免几百行代码在对话流中刷屏。
+ */
+export function extractInlineVisualArtifacts(
+  messageId: string,
+  text: string,
+): { cleanText: string; artifacts: InlineVisualArtifact[] } {
+  if (!text || text.length < 160) return { cleanText: text, artifacts: [] };
+  const artifacts: InlineVisualArtifact[] = [];
+  let idx = 0;
+
+  const makeArtifact = (kind: "html" | "svg", rawCode: string) => {
+    const code = rawCode.trim();
+    const titleMatch =
+      kind === "html"
+        ? /<title[^>]*>([^<]{1,80})<\/title>/i.exec(code) ??
+          /<h1[^>]*>([^<]{1,80})<\/h1>/i.exec(code)
+        : /<title[^>]*>([^<]{1,80})<\/title>/i.exec(code);
+    const titleBase =
+      titleMatch?.[1]?.replace(/\s+/g, " ").trim() ||
+      (kind === "html" ? "HTML 可视化页面" : "SVG 矢量图形");
+    idx += 1;
+    const ext = kind === "html" ? ".html" : ".svg";
+    const artifact: InlineVisualArtifact = {
+      id: `inline:${messageId}:${idx}`,
+      title: titleBase.endsWith(ext) ? titleBase : `${titleBase}${ext}`,
+      kind,
+      code,
+      byteSize: new TextEncoder().encode(code).byteLength,
+    };
+    artifacts.push(artifact);
+    return artifact;
+  };
+
+  // 1. 匹配围栏代码块 ```html ... ``` 或 ```svg ... ```（至少 160 字符或含完整根标签）
+  let cleanText = text.replace(
+    /```[ \t]*(html?|svg)[ \t]*\r?\n([\s\S]*?)```/gi,
+    (full, lang: string, body: string) => {
+      const normalized = body.trim();
+      const isSvg = /^svg$/i.test(lang) || /^<svg[\s>]/i.test(normalized);
+      const isHtml =
+        /^html?$/i.test(lang) &&
+        (normalized.length >= 160 ||
+          /<!doctype\s+html|<html[\s>]|<body[\s>]|<div[\s>]/i.test(normalized));
+      if (!isSvg && !isHtml) return full;
+      makeArtifact(isSvg ? "svg" : "html", normalized);
+      return "";
+    },
   );
+
+  // 2. 若未加围栏但直接裸输出完整 <!DOCTYPE html>...</html> 或 <svg>...</svg>
+  if (artifacts.length === 0) {
+    cleanText = cleanText.replace(
+      /(<!doctype\s+html[\s\S]*?<\/html\s*>|<html[\s>][\s\S]*?<\/html\s*>|<svg[\s>][\s\S]*?<\/svg\s*>)/gi,
+      (full) => {
+        if (full.length < 160) return full;
+        const isSvg = /^<svg[\s>]/i.test(full.trimStart());
+        makeArtifact(isSvg ? "svg" : "html", full);
+        return "";
+      },
+    );
+  }
+
+  cleanText = cleanText.replace(/\n{3,}/g, "\n\n").trim();
+  return { cleanText, artifacts };
 }
 
 function markupKind(

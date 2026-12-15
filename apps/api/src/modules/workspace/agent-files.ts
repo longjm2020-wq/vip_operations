@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { extname, basename } from "node:path";
 import Busboy from "busboy";
 import JSZip from "jszip";
@@ -66,6 +66,8 @@ const mimeByExt: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
   ".pdf": "application/pdf",
   ".txt": "text/plain",
   ".srt": "text/plain",
@@ -82,6 +84,17 @@ const mimeByExt: Record<string, string> = {
   ".mp4": "video/mp4",
   ".mov": "video/quicktime",
   ".webm": "video/webm",
+  ".zip": "application/zip",
+  ".rar": "application/vnd.rar",
+  ".7z": "application/x-7z-compressed",
+  ".tar": "application/x-tar",
+  ".gz": "application/gzip",
+  ".exe": "application/vnd.microsoft.portable-executable",
+  ".msi": "application/x-msi",
+  ".dmg": "application/x-apple-diskimage",
+  ".apk": "application/vnd.android.package-archive",
+  ".pkg": "application/octet-stream",
+  ".deb": "application/vnd.debian.binary-package",
 };
 export function isSupportedUpload(name: string, mime: string) {
   return mimeByExt[extname(name).toLowerCase()] === mime;
@@ -305,10 +318,21 @@ export async function inspectAgentUpload(
     );
   let text = "";
   const metadata: Row = {};
-  if (mime.startsWith("image/")) {
+  if (mime === "image/svg+xml") {
+    text = decodeHtmlBuffer(b).slice(0, 100000);
+    metadata.note = "矢量图形文件，可在右侧面板直接预览画面与源码。";
+  } else if (mime.startsWith("image/")) {
     const info = await openAgentImage(b).metadata().catch(normalizeImageError);
-    if (!["png", "jpeg", "webp"].includes(info.format || ""))
+    if (!["png", "jpeg", "webp", "gif"].includes(info.format || ""))
       throw Error("图片格式不受支持");
+  } else if (
+    [".zip", ".rar", ".7z", ".tar", ".gz"].includes(ext)
+  ) {
+    metadata.note = "压缩包文件，支持在右侧面板查看校验与目录结构（不自动解压执行）。";
+  } else if (
+    [".exe", ".msi", ".dmg", ".apk", ".pkg", ".deb"].includes(ext)
+  ) {
+    metadata.note = "软件安装包文件，仅提供校验信息查看与安全下载，绝不在网页端自动运行。";
   } else if (mime.startsWith("audio/")) {
     Object.assign(metadata, await inspectAudio(b, ext));
   } else if (mime.startsWith("video/")) {
@@ -757,7 +781,10 @@ export async function downloadAgentFile(
   const [file] = await ownedAgentFiles(c, [id], true),
     b = Buffer.from(file.content);
   const inline =
-    file.mime.startsWith("image/") || file.mime.startsWith("video/");
+    (file.mime.startsWith("image/") && file.mime !== "image/svg+xml") ||
+    file.mime.startsWith("video/") ||
+    file.mime.startsWith("audio/") ||
+    file.mime === "application/pdf";
   res.set({
     "Content-Type": file.mime,
     "Cache-Control": "private, no-store",
@@ -788,6 +815,127 @@ export async function downloadAgentFile(
     return;
   }
   res.set("Content-Length", String(b.length)).end(b);
+}
+
+/**
+ * 为右侧交付物预览面板提供统一只读元数据、SHA-256 校验值、电子表格结构、文档文本及压缩包目录树。
+ */
+export async function previewAgentFile(c: Context, id: string) {
+  const [file] = await ownedAgentFiles(c, [id], true);
+  const b = Buffer.from(file.content);
+  const ext = extname(file.name).toLowerCase();
+  const sha256 = createHash("sha256").update(b).digest("hex");
+  const base = {
+    ...agentFileView(file),
+    sha256,
+  };
+
+  // Excel / CSV 返回多工作表结构化二维数组，便于右侧面板直接表格渲染
+  if (ext === ".xlsx" || ext === ".csv") {
+    try {
+      const book =
+        ext === ".csv"
+          ? XLSX.read(b.toString("utf8"), { type: "string", sheetRows: 200 })
+          : XLSX.read(b, {
+              type: "buffer",
+              sheetRows: 200,
+              cellFormula: false,
+              cellHTML: false,
+              cellNF: false,
+            });
+      const sheets = book.SheetNames.slice(0, 10).map((name) => {
+        const matrix = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[name], {
+          header: 1,
+          defval: "",
+        });
+        return {
+          name,
+          rows: matrix
+            .slice(0, 200)
+            .map((row) =>
+              (Array.isArray(row) ? row : []).slice(0, 30).map((v) => String(v ?? "")),
+            ),
+        };
+      });
+      return { ...base, kind: "spreadsheet" as const, sheets };
+    } catch {
+      return {
+        ...base,
+        kind: "document" as const,
+        text: String(file.extracted_text || b.toString("utf8").slice(0, 60000)),
+      };
+    }
+  }
+
+  // ZIP 压缩包在服务端安全读取中央目录树（不解压落盘、最多返回前 300 条）
+  if (ext === ".zip") {
+    try {
+      const zip = await JSZip.loadAsync(b);
+      const entries = Object.values(zip.files)
+        .slice(0, 300)
+        .map((entry) => ({
+          path: entry.name,
+          dir: entry.dir,
+          date: entry.date ? entry.date.toISOString() : null,
+        }));
+      return {
+        ...base,
+        kind: "archive" as const,
+        totalEntries: Object.keys(zip.files).length,
+        entries,
+      };
+    } catch {
+      return { ...base, kind: "archive" as const, totalEntries: 0, entries: [] };
+    }
+  }
+
+  // DOCX / PPTX / Markdown / TXT / JSON 等返回可读正文
+  if (
+    [".docx", ".pptx", ".md", ".txt", ".json", ".srt", ".xml", ".log"].includes(
+      ext,
+    ) ||
+    file.mime.startsWith("text/") ||
+    file.mime === "application/json"
+  ) {
+    let text = String(file.extracted_text || "");
+    if (!text && [".docx", ".pptx"].includes(ext)) {
+      try {
+        validateOfficeZip(b);
+        const zip = await JSZip.loadAsync(b);
+        const names = Object.keys(zip.files)
+          .filter((n) =>
+            ext === ".docx"
+              ? n === "word/document.xml"
+              : /^ppt\/slides\/slide\d+\.xml$/.test(n),
+          )
+          .sort((a, z) => a.localeCompare(z, undefined, { numeric: true }))
+          .slice(0, 80);
+        text = (
+          await Promise.all(
+            names.map(async (n, i) => {
+              const raw = xmlText(await zip.file(n)!.async("string")).trim();
+              return ext === ".pptx" ? `第 ${i + 1} 页\n${raw}` : raw;
+            }),
+          )
+        )
+          .filter(Boolean)
+          .join("\n\n");
+      } catch {
+        text = "";
+      }
+    }
+    if (!text && !file.mime.includes("officedocument")) {
+      text = b.toString("utf8");
+    }
+    return {
+      ...base,
+      kind: "document" as const,
+      text: text.slice(0, 100000),
+      truncated: text.length > 100000,
+    };
+  }
+
+  return { ...base, kind: "binary" as const };
 }
 export async function attachmentContext(
   c: Context,

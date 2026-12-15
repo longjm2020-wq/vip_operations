@@ -59,7 +59,10 @@ export type AssistantHubState = {
   announce?: (text: string) => void;
   compose: (variant?: "floating" | "codex") => ReactNode;
   openPanel: (tab?: "chat" | "activity" | "voice") => void;
-  previewArtifact?: (file: AgentFile) => void;
+  previewArtifact?: (
+    file: AgentFile,
+    inlineSource?: { kind: "html" | "svg"; code: string },
+  ) => void;
   feed?: AssistantActivityFeed;
   feedLoading: boolean;
   feedError: Error | null;

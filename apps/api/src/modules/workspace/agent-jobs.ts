@@ -51,14 +51,19 @@ export const agentToolDefinitions = [
     function: {
       name: "create_document",
       description:
-        "按用户要求创建或根据附件内容整理可下载的办公文件。将实际内容写入sections；不执行代码、宏或公式，不覆盖原文件。返回后台任务ID，任务完成后才有文件。",
+        "按用户要求创建或根据附件内容整理可预览和下载的文件（支持 html 独立网页/可视化报告，以及 docx/xlsx/pptx/md/txt/csv）。当用户要求生成 HTML 页面、信息图、可视化简报或网页成品时，请直接调用本工具（format 选 html 并把完整 HTML 源码写入 htmlContent，或写入 sections 自动排版），对话正文只总结核心要点并提示在右侧面板查看成品，无需在聊天正文输出大段 HTML 代码。返回后台任务ID，任务完成后即可在右侧预览和下载。",
       parameters: {
         type: "object",
         properties: {
           ...common,
           format: {
             type: "string",
-            enum: ["docx", "xlsx", "pptx", "md", "txt", "csv"],
+            enum: ["html", "docx", "xlsx", "pptx", "md", "txt", "csv"],
+          },
+          htmlContent: {
+            type: "string",
+            description:
+              "当 format 为 html 时可选传入完整独立的 HTML 源码（含内联 CSS 样式）；留空时由 sections 自动排版渲染为网页报告",
           },
           sections: {
             type: "array",
