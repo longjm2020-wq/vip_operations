@@ -1,5 +1,6 @@
 import { AgentAiSettings } from "./agentai-settings";
 import { AiHubMixSettings } from "./aihubmix-settings";
+import { BailianSettings } from "./bailian-settings";
 import { SanbaoSettings } from "./sanbao-settings";
 import { SmartModelPanel } from "./smart-model-panel";
 import { AssistantModelPickerConfigPanel } from "./assistant-model-picker-config";
@@ -12,10 +13,8 @@ import {
   Drawer,
   Empty,
   Input,
-  Segmented,
   Select,
   Space,
-  Spin,
   Switch,
   Table,
   Tabs,
@@ -44,20 +43,9 @@ import type {
   AiManagement,
   AiManagementRow,
 } from "../../../packages/contracts/src/ai-management";
-import type { AssistantVoiceStatus } from "../../../packages/contracts/src/assistant-voice";
-import type { RealtimeStatus } from "../../../packages/contracts/src/assistant-realtime";
 import { api } from "./api";
 import { Header, QueryState, useUser } from "./shared";
 import { ServiceSettings } from "./aigc/settings";
-import { BailianVoiceConnection } from "./aigc/bailian-voice-connection";
-import { studioApi, type Item } from "./aigc/api";
-import { RealtimeVoiceSettings } from "./realtime-voice-settings";
-import { VoiceSettings } from "./assistant-realtime-panel";
-import {
-  ChannelHeader,
-  ChannelPanel,
-  ChannelStatusPill,
-} from "./ai-channel-shell";
 import "./ai-model-management.css";
 
 const count = (n: number | null) =>
@@ -207,137 +195,6 @@ type DetailState = Pick<AiManagementRow, "name" | "usage" | "usageNote"> &
       "group" | "model" | "boundary" | "source" | "status" | "statusText" | "href" | "goalHref"
     >
   >;
-
-type BailianSubView = "realtime" | "enrollment" | "tts";
-
-/** 阿里云百炼统一渠道面板：以统一头部 + 分段切换整合实时语音通话、音色复刻与分段朗读 */
-function BailianChannelHub({
-  canAigc,
-  saved,
-}: {
-  canAigc: boolean;
-  saved: () => void;
-}) {
-  const user = useUser();
-  const { message } = App.useApp();
-  const [subView, setSubView] = useState<BailianSubView>("realtime");
-  const realtime = useQuery({
-    queryKey: ["assistant-realtime", user.id],
-    enabled: true,
-    queryFn: async () =>
-      (await api("/my-workspace/assistant/realtime")).data as RealtimeStatus,
-  });
-  const audio = useQuery({
-    queryKey: ["assistant-voice", user.id],
-    enabled: true,
-    queryFn: async () =>
-      (await api("/my-workspace/assistant/voice")).data as AssistantVoiceStatus,
-  });
-  const [aigcConfig, setAigcConfig] = useState<Item>();
-  const [aigcError, setAigcError] = useState("");
-  useEffect(() => {
-    if (!canAigc) return;
-    void studioApi("/services")
-      .then(setAigcConfig)
-      .catch((e) => setAigcError((e as Error).message));
-  }, [canAigc]);
-
-  const rt = realtime.data;
-  const statusTone = rt?.error
-    ? "error"
-    : rt?.ready
-      ? "ok"
-      : rt?.apiKeyConfigured || audio.data?.apiKeyConfigured
-        ? "info"
-        : "idle";
-  const statusText = rt?.error
-    ? "实时通话异常"
-    : rt?.ready
-      ? "实时通话已就绪"
-      : rt?.apiKeyConfigured || audio.data?.apiKeyConfigured
-        ? "已配置 · 待验证"
-        : "未启用";
-
-  const activeSubView: BailianSubView =
-    subView === "enrollment" && !canAigc ? "realtime" : subView;
-
-  return (
-    <ChannelPanel>
-      <ChannelHeader
-        title="阿里云百炼"
-        status={<ChannelStatusPill tone={statusTone}>{statusText}</ChannelStatusPill>}
-        subtitle="北京业务空间 · 统一管理小序实时语音通话、服装口播音色复刻与分段朗读"
-      />
-
-      <div className="ai-ch-segmented-bar">
-        <Segmented<BailianSubView>
-          value={activeSubView}
-          onChange={setSubView}
-          options={[
-            { value: "realtime", label: "实时语音通话" },
-            ...(canAigc
-              ? [{ value: "enrollment" as const, label: "音色复刻配音" }]
-              : []),
-            { value: "tts", label: "分段朗读与转写" },
-          ]}
-        />
-      </div>
-
-      {activeSubView === "realtime" && (
-        <RealtimeVoiceSettings query={realtime} embedded />
-      )}
-
-      {activeSubView === "enrollment" && canAigc && (
-        aigcError ? (
-          <Alert type="error" showIcon title={aigcError} />
-        ) : !aigcConfig ? (
-          <Spin size="small" />
-        ) : (
-          <BailianVoiceConnection
-            config={aigcConfig}
-            disabled={false}
-            onSaved={(updated) => {
-              setAigcConfig(
-                (current) =>
-                  current && {
-                    ...current,
-                    revision: updated.revision,
-                    bailianVoiceWorkspaceId: updated.bailianVoiceWorkspaceId,
-                    bailianVoiceSource: updated.bailianVoiceSource,
-                    secrets: {
-                      ...current.secrets,
-                      BAILIAN_VOICE_API_KEY:
-                        updated.secrets?.BAILIAN_VOICE_API_KEY,
-                    },
-                  },
-              );
-              message.success("百炼音色连接已加密保存");
-              saved();
-            }}
-          />
-        )
-      )}
-
-      {activeSubView === "tts" && (
-        <>
-          <QueryState error={audio.error} reload={() => audio.refetch()} />
-          {audio.isLoading && <Spin size="small" />}
-          {audio.data && (
-            <VoiceSettings
-              realtime={realtime.data}
-              key={audio.data.version}
-              value={audio.data}
-              saved={async () => {
-                await audio.refetch();
-                saved();
-              }}
-            />
-          )}
-        </>
-      )}
-    </ChannelPanel>
-  );
-}
 
 export function AiModelManagementPage({
   connections: _connections,
@@ -1193,7 +1050,7 @@ export function AiModelManagementPage({
                       }}
                     />
                   ) : activeChannel === "bailian" ? (
-                    <BailianChannelHub
+                    <BailianSettings
                       canAigc={canAigc}
                       saved={() => {
                         void refresh();
