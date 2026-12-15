@@ -1,0 +1,467 @@
+/* 算力渠道统一面板视觉体系（兼容暗色与亮色主题变量） */
+
+.ai-ch-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+  color: var(--app-text);
+}
+
+/* 统一渠道头部 */
+.ai-ch-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--app-shell-border);
+}
+
+.ai-ch-header-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ai-ch-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ai-ch-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--app-text);
+}
+
+.ai-ch-subtitle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--app-secondary);
+}
+
+.ai-ch-endpoint {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--app-muted);
+  border: 1px solid var(--app-border);
+  color: var(--app-secondary);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.ai-ch-ext-link {
+  color: var(--app-accent);
+  font-size: 12px;
+  text-decoration: none;
+  transition: opacity 0.15s ease;
+}
+
+.ai-ch-ext-link:hover {
+  opacity: 0.85;
+  text-decoration: underline;
+}
+
+.ai-ch-header-extra {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.ai-ch-switch-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--app-text);
+  cursor: pointer;
+  user-select: none;
+}
+
+/* 统一状态胶囊 */
+.ai-ch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.5;
+  border: 1px solid transparent;
+}
+
+.ai-ch-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ai-ch-pill.is-ok {
+  background: var(--app-success-bg);
+  color: var(--app-success);
+  border-color: color-mix(in srgb, var(--app-success) 28%, transparent);
+}
+.ai-ch-pill.is-ok .ai-ch-pill-dot {
+  background: var(--app-success);
+}
+
+.ai-ch-pill.is-info {
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+  border-color: color-mix(in srgb, var(--app-accent) 28%, transparent);
+}
+.ai-ch-pill.is-info .ai-ch-pill-dot {
+  background: var(--app-accent);
+}
+
+.ai-ch-pill.is-warn {
+  background: var(--app-warning-bg);
+  color: var(--app-warning);
+  border-color: color-mix(in srgb, var(--app-warning) 28%, transparent);
+}
+.ai-ch-pill.is-warn .ai-ch-pill-dot {
+  background: var(--app-warning);
+}
+
+.ai-ch-pill.is-error {
+  background: var(--app-danger-bg);
+  color: var(--app-danger);
+  border-color: color-mix(in srgb, var(--app-danger) 28%, transparent);
+}
+.ai-ch-pill.is-error .ai-ch-pill-dot {
+  background: var(--app-danger);
+}
+
+.ai-ch-pill.is-idle {
+  background: var(--app-muted);
+  color: var(--app-secondary);
+  border-color: var(--app-border);
+}
+.ai-ch-pill.is-idle .ai-ch-pill-dot {
+  background: var(--app-subtle);
+}
+
+/* 统一子视图分段切换条 */
+.ai-ch-segmented-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+/* 分组区块 */
+.ai-ch-section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.ai-ch-section.is-subtle {
+  padding: 16px 18px;
+  border-radius: 10px;
+  border: 1px solid var(--app-border);
+  background: var(--app-muted);
+}
+
+.ai-ch-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ai-ch-section-titles {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ai-ch-section-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.ai-ch-section-desc {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.ai-ch-section-extra {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 紧凑双列/自适应表单网格 */
+.ai-ch-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+  align-items: start;
+}
+
+.ai-ch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ai-ch-field.is-full {
+  grid-column: 1 / -1;
+}
+
+.ai-ch-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ai-ch-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--app-secondary);
+}
+
+.ai-ch-field-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.ai-ch-field-hint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--app-subtle);
+}
+
+/* 紧凑行内凭据条（适合 AgentAI / 三宝 等单密钥渠道） */
+.ai-ch-key-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ai-ch-key-input {
+  flex: 1 1 260px;
+  max-width: 380px;
+}
+
+/* 紧凑微高亮提示条（用于免费额度确认 / 复用连接等，告别巨大蓝框） */
+.ai-ch-notice-strip {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--app-border);
+  background: color-mix(in srgb, var(--app-accent-soft) 55%, transparent);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--app-text);
+}
+
+.ai-ch-notice-strip.is-plain {
+  background: var(--app-muted);
+}
+
+.ai-ch-notice-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--app-secondary);
+}
+
+/* 表格工具栏与无框表格容器 */
+.ai-ch-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ai-ch-table-wrap {
+  border-radius: 10px;
+  border: 1px solid var(--app-border);
+  overflow: hidden;
+  background: transparent;
+}
+
+.ai-ch-table-wrap .ant-table {
+  background: transparent !important;
+}
+
+.ai-ch-table-wrap .ant-table-pagination.ant-pagination {
+  margin: 10px 14px !important;
+}
+
+/* 专项扩展渠道 2x2 服务连接卡片网格 */
+.ai-ch-service-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.ai-ch-service-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--app-border);
+  background: var(--app-muted);
+  min-width: 0;
+}
+
+.ai-ch-service-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ai-ch-service-card-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ai-ch-service-card-title strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.ai-ch-service-card-title span {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+/* 底部统一操作栏 */
+.ai-ch-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--app-shell-border);
+}
+
+.ai-ch-actions-hint {
+  font-size: 12px;
+  color: var(--app-secondary);
+  line-height: 1.5;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.ai-ch-actions-buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* 行内元信息 */
+.ai-ch-meta-line {
+  font-size: 12px;
+  color: var(--app-secondary);
+  line-height: 1.6;
+}
+
+/* 开关字段行（对齐输入框高度） */
+.ai-ch-switch-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+}
+
+.ai-ch-switch-desc {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+/* 模型名称紧凑排版 */
+.ai-ch-model-name {
+  font-weight: 500;
+  color: var(--app-text);
+  line-height: 1.4;
+}
+
+.ai-ch-model-id {
+  font-size: 11px;
+  color: var(--app-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
+.ai-ch-tag-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.ai-ch-tag-row .ant-tag {
+  margin-inline-end: 0;
+}
+
+/* 抽屉内宽度较窄时自动单列，防止溢出 */
+.ant-drawer-body .ai-ch-form-grid,
+.ant-drawer-body .ai-ch-service-grid {
+  grid-template-columns: 1fr;
+}
+
+@media (max-width: 820px) {
+  .ai-ch-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ai-ch-form-grid,
+  .ai-ch-service-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ai-ch-key-input {
+    max-width: none;
+  }
+}

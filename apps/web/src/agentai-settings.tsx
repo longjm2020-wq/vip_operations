@@ -3,7 +3,6 @@ import {
   Alert,
   App,
   Button,
-  Card,
   Input,
   Select,
   Space,
@@ -25,6 +24,12 @@ import type {
 import { api } from "./api";
 import { QueryState } from "./shared";
 import { AgentAiPrice, AgentAiPriceChannels } from "./agentai-pricing";
+import {
+  ChannelHeader,
+  ChannelPanel,
+  ChannelSection,
+  ChannelStatusPill,
+} from "./ai-channel-shell";
 
 export function AgentAiSettings({
   saved,
@@ -71,7 +76,9 @@ export function AgentAiSettings({
                     ...s,
                     channelOverrides: nextOverrides,
                   });
-                  await client.invalidateQueries({ queryKey: ["smart-models"] });
+                  await client.invalidateQueries({
+                    queryKey: ["smart-models"],
+                  });
                 }
               : undefined
           }
@@ -112,6 +119,7 @@ function Connection({
   const [busy, setBusy] = useState("");
   const [search, setSearch] = useState("");
   const [type, setType] = useState("all");
+
   const run = async (
     name: string,
     operation: () => Promise<unknown>,
@@ -129,6 +137,7 @@ function Connection({
       setBusy("");
     }
   };
+
   const save = (clearKey = false) =>
     run(
       "save",
@@ -144,6 +153,7 @@ function Connection({
       },
       clearKey ? "AgentAI 连接已清除" : "连接已保存，请同步模型目录",
     );
+
   const ready =
     !dirty && value.enabled && value.apiKeyConfigured && value.encryptionReady;
   const rows = value.models.filter(
@@ -157,33 +167,54 @@ function Connection({
     image: "图片",
     video: "视频",
   };
+
+  const statusTone = value.errorNote
+    ? "error"
+    : value.verifiedAt && !dirty && value.enabled
+      ? "ok"
+      : value.apiKeyConfigured && value.enabled
+        ? "info"
+        : "idle";
+  const statusText = value.errorNote
+    ? "连接异常"
+    : value.verifiedAt && !dirty && value.enabled
+      ? "已接通"
+      : value.apiKeyConfigured && value.enabled
+        ? "待同步目录"
+        : "未启用";
+
   return (
-    <Space direction="vertical" size="small" style={{ width: "100%" }}>
-      {!value.encryptionReady && (
-        <Alert type="error" showIcon message="服务器加密配置未就绪" />
-      )}
-      <Card
-        size="small"
-        title={
-          <Space wrap size={8}>
-            <span>AgentAI 模型连接</span>
-            <Typography.Text code style={{ fontSize: 12 }}>
-              {value.endpoint}
-            </Typography.Text>
-            <Typography.Link
+    <ChannelPanel>
+      <ChannelHeader
+        title="AgentAI"
+        status={<ChannelStatusPill tone={statusTone}>{statusText}</ChannelStatusPill>}
+        subtitle={
+          <>
+            <code className="ai-ch-endpoint">{value.endpoint}</code>
+            <a
+              className="ai-ch-ext-link"
               href="https://agentai.token6688.com/zh-CN/console/keys"
               target="_blank"
               rel="noopener noreferrer"
-              style={{ fontSize: 12, fontWeight: 400 }}
             >
-              前往 AgentAI 管理 API 密钥
-            </Typography.Link>
-          </Space>
+              管理 API 密钥
+            </a>
+            {onOpenSmart && (
+              <Button
+                type="link"
+                size="small"
+                style={{ padding: 0, height: "auto", fontSize: 12 }}
+                onClick={onOpenSmart}
+              >
+                智选策略与中转站
+              </Button>
+            )}
+          </>
         }
         extra={
-          <Space size={8}>
-            <label style={{ fontSize: 13 }}>
-              启用 AgentAI{" "}
+          <>
+            <label className="ai-ch-switch-toggle">
+              <span>启用</span>
               <Switch
                 size="small"
                 aria-label="启用 AgentAI"
@@ -195,75 +226,8 @@ function Connection({
                 }}
               />
             </label>
-            {onOpenSmart && (
-              <Button size="small" onClick={onOpenSmart}>
-                智选策略与中转站
-              </Button>
-            )}
-          </Space>
-        }
-      >
-        <Space direction="vertical" size="small" style={{ width: "100%" }}>
-          <Alert
-            showIcon
-            type={value.verifiedAt && !dirty ? "success" : "info"}
-            message={
-              value.verifiedAt && !dirty
-                ? "密钥和模型目录已接通"
-                : "保存密钥后同步模型目录"
-            }
-            description={
-              value.errorNote ||
-              "综合稳定、价格、速度、质量 4 维度自动评分并屏蔽低分渠道；同步目录不生成内容，能力验证会产生少量测试用量。"
-            }
-          />
-          <Space wrap style={{ width: "100%", alignItems: "center" }}>
-            <label htmlFor="agentai-api-key">API Key</label>
-            <Input.Password
-              id="agentai-api-key"
-              autoComplete="new-password"
-              value={key}
-              disabled={!!busy}
-              style={{ width: 260 }}
-              placeholder={
-                value.apiKeyConfigured
-                  ? "已加密保存，留空保留"
-                  : "粘贴 AgentAI API Key"
-              }
-              onChange={(e) => {
-                setKey(e.target.value);
-                setDirty(true);
-              }}
-            />
             <Button
-              type="primary"
-              loading={busy === "save"}
-              disabled={!!busy || !value.encryptionReady}
-              onClick={() => save()}
-            >
-              保存连接
-            </Button>
-            <Button
-              loading={busy === "sync"}
-              disabled={!!busy || !ready}
-              onClick={() =>
-                run(
-                  "sync",
-                  () =>
-                    api(
-                      "/ai-model-management/agentai/sync",
-                      "POST",
-                      {},
-                      undefined,
-                      { readTimeoutMs: 90000 },
-                    ),
-                  "模型目录已同步",
-                )
-              }
-            >
-              同步模型目录
-            </Button>
-            <Button
+              size="small"
               loading={busy === "prices"}
               disabled={!!busy || !ready || !value.verifiedAt}
               onClick={() =>
@@ -283,139 +247,207 @@ function Connection({
             >
               同步价格
             </Button>
-            {value.apiKeyConfigured && (
-              <Button
-                danger
-                disabled={!!busy || dirty}
-                onClick={() =>
-                  modal.confirm({
-                    title: "清除 AgentAI 密钥？",
-                    content: "清除后将停用这个模型来源。",
-                    onOk: () => save(true),
-                  })
-                }
-              >
-                清除密钥
-              </Button>
-            )}
-          </Space>
-          {value.pricesErrorNote && (
-            <Alert type="warning" showIcon message={value.pricesErrorNote} />
-          )}
-          {initialAudio && (
-            <Alert
-              type="info"
-              showIcon
-              message="AgentAI 音频模型已停用（费用过高，不再接入）"
-              description="如需语音合成或音色复刻，请前往阿里云百炼语音配置。"
-            />
-          )}
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            同步后自动扩展可用图片 / 视频模型（AgentAI 聊天与音频模型已移除，不接入）；密钥仅在服务器加密保存，按账号实付价展示并缓存至少 5 分钟 · 价格同步：
-            {value.pricesAt
-              ? new Date(value.pricesAt).toLocaleString("zh-CN")
-              : "尚未同步"}
-          </Typography.Text>
-        </Space>
-      </Card>
-      <Space
-        wrap
-        style={{ width: "100%", justifyContent: "space-between", marginTop: 4 }}
+            <Button
+              size="small"
+              loading={busy === "sync"}
+              disabled={!!busy || !ready}
+              onClick={() =>
+                run(
+                  "sync",
+                  () =>
+                    api(
+                      "/ai-model-management/agentai/sync",
+                      "POST",
+                      {},
+                      undefined,
+                      { readTimeoutMs: 90000 },
+                    ),
+                  "模型目录已同步",
+                )
+              }
+            >
+              同步模型目录
+            </Button>
+          </>
+        }
+      />
+
+      {!value.encryptionReady && (
+        <Alert type="error" showIcon title="服务器加密配置未就绪" />
+      )}
+      {value.errorNote && (
+        <Alert type="error" showIcon title={value.errorNote} />
+      )}
+      {value.pricesErrorNote && (
+        <Alert type="warning" showIcon title={value.pricesErrorNote} />
+      )}
+      {initialAudio && (
+        <Alert
+          type="info"
+          showIcon
+          title="AgentAI 音频模型已停用（费用过高，不再接入）"
+          description="如需语音合成或音色复刻，请前往「阿里云百炼」渠道配置。"
+        />
+      )}
+
+      <ChannelSection
+        surface="subtle"
+        title="连接凭据"
+        description="仅接入图片与视频模型，密钥在服务器加密保存"
       >
-        <Space wrap>
-          <Input
-            aria-label="搜索 AgentAI 模型"
-            allowClear
-            placeholder="搜索模型名称或 ID"
-            style={{ width: 220 }}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+        <div className="ai-ch-key-bar">
+          <label
+            htmlFor="agentai-api-key"
+            className="ai-ch-field-label"
+            style={{ whiteSpace: "nowrap" }}
+          >
+            API Key
+          </label>
+          <Input.Password
+            id="agentai-api-key"
+            className="ai-ch-key-input"
+            autoComplete="new-password"
+            value={key}
+            disabled={!!busy}
+            placeholder={
+              value.apiKeyConfigured
+                ? "已加密保存，留空保留"
+                : "粘贴 AgentAI API Key"
+            }
+            onChange={(e) => {
+              setKey(e.target.value);
+              setDirty(true);
+            }}
           />
-          <Select
-            aria-label="AgentAI 模型类型"
-            value={type}
-            onChange={setType}
-            style={{ width: 120 }}
-            options={[
-              { value: "all", label: "全部类型" },
-              ...Object.entries(typeName).map(([value, label]) => ({
-                value,
-                label,
-              })),
+          <Button
+            type="primary"
+            loading={busy === "save"}
+            disabled={!!busy || !value.encryptionReady}
+            onClick={() => save()}
+          >
+            保存连接
+          </Button>
+          {value.apiKeyConfigured && (
+            <Button
+              danger
+              disabled={!!busy || dirty}
+              onClick={() =>
+                modal.confirm({
+                  title: "清除 AgentAI 密钥？",
+                  content: "清除后将停用这个模型来源。",
+                  onOk: () => save(true),
+                })
+              }
+            >
+              清除密钥
+            </Button>
+          )}
+        </div>
+        <div className="ai-ch-meta-line">
+          价格同步：
+          {value.pricesAt
+            ? new Date(value.pricesAt).toLocaleString("zh-CN")
+            : "尚未同步"}
+          {" · "}按账号实付价展示并缓存，自动屏蔽低分渠道
+        </div>
+      </ChannelSection>
+
+      <ChannelSection
+        title={`可用模型 (${rows.length})`}
+        description="按兼容能力在 AIGC 中选用，可展开查看子渠道实付价"
+        extra={
+          <Space wrap size={8}>
+            <Input
+              aria-label="搜索 AgentAI 模型"
+              allowClear
+              size="small"
+              placeholder="搜索模型名称或 ID"
+              style={{ width: 200 }}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <Select
+              aria-label="AgentAI 模型类型"
+              size="small"
+              value={type}
+              onChange={setType}
+              style={{ width: 112 }}
+              options={[
+                { value: "all", label: "全部类型" },
+                ...Object.entries(typeName).map(([v, label]) => ({
+                  value: v,
+                  label,
+                })),
+              ]}
+            />
+          </Space>
+        }
+      >
+        <div className="ai-ch-table-wrap">
+          <Table<AgentAiModel>
+            size="small"
+            rowKey="id"
+            dataSource={rows}
+            pagination={{
+              pageSize: 10,
+              showSizeChanger: false,
+              showTotal: (n) => `${n} 个模型`,
+            }}
+            scroll={{ x: 700 }}
+            expandable={{
+              rowExpandable: (m) => !!m.pricing?.channels.length,
+              expandedRowRender: (m) => (
+                <AgentAiPriceChannels
+                  model={m}
+                  smartSettings={smartSettings}
+                  onOverrideChannel={
+                    onOverrideChannel
+                      ? (channelKey, action) =>
+                          void onOverrideChannel(channelKey, action).then(
+                            () => message.success("渠道偏好已更新"),
+                            (e: Error) => message.error(e.message),
+                          )
+                      : undefined
+                  }
+                />
+              ),
+            }}
+            columns={[
+              {
+                title: "模型",
+                dataIndex: "name",
+                render: (_, m) => (
+                  <div>
+                    <div className="ai-ch-model-name">{m.name}</div>
+                    <div className="ai-ch-model-id">{m.model}</div>
+                    <div className="ai-ch-tag-row">
+                      <Tag>{typeName[m.type] || m.type}</Tag>
+                      {m.vision && <Tag>支持图片输入</Tag>}
+                      {!m.available && <Tag color="orange">暂不可用</Tag>}
+                    </div>
+                  </div>
+                ),
+              },
+              {
+                title: "账号价格",
+                width: 245,
+                render: (_, m) => (
+                  <AgentAiPrice model={m} smartSettings={smartSettings} />
+                ),
+              },
+              {
+                title: "适用说明",
+                width: 210,
+                render: () => (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    在 AIGC 中按兼容能力选择；以实际任务结果为准
+                  </Typography.Text>
+                ),
+              },
             ]}
           />
-        </Space>
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-          目录列出不代表模型已验证；AgentAI 仅接入图片与视频模型（聊天与音频已移除）
-        </Typography.Text>
-      </Space>
-      <Table<AgentAiModel>
-        size="small"
-        rowKey="id"
-        dataSource={rows}
-        pagination={{
-          pageSize: 10,
-          showSizeChanger: false,
-          showTotal: (n) => `${n} 个模型`,
-        }}
-        scroll={{ x: 720 }}
-        expandable={{
-          rowExpandable: (m) => !!m.pricing?.channels.length,
-          expandedRowRender: (m) => (
-            <AgentAiPriceChannels
-              model={m}
-              smartSettings={smartSettings}
-              onOverrideChannel={
-                onOverrideChannel
-                  ? (key, action) =>
-                      void onOverrideChannel(key, action).then(
-                        () => message.success("渠道偏好已更新"),
-                        (e: Error) => message.error(e.message),
-                      )
-                  : undefined
-              }
-            />
-          ),
-        }}
-        columns={[
-          {
-            title: "模型",
-            dataIndex: "name",
-            render: (_, m) => (
-              <>
-                <div>{m.name}</div>
-                <Typography.Text
-                  type="secondary"
-                  style={{ fontSize: 11, overflowWrap: "anywhere" }}
-                >
-                  {m.model}
-                </Typography.Text>
-                <div>
-                  <Tag>{typeName[m.type] || m.type}</Tag>
-                  {m.vision && <Tag>支持图片输入</Tag>}
-                  {!m.available && <Tag color="orange">暂不可用</Tag>}
-                </div>
-              </>
-            ),
-          },
-          {
-            title: "账号价格",
-            width: 245,
-            render: (_, m) => (
-              <AgentAiPrice model={m} smartSettings={smartSettings} />
-            ),
-          },
-          {
-            title: "适用说明",
-            width: 215,
-            render: () => (
-              <Typography.Text type="secondary">
-                在 AIGC 中按兼容能力选择；以实际任务结果为准
-              </Typography.Text>
-            ),
-          },
-        ]}
-      />
-    </Space>
+        </div>
+      </ChannelSection>
+    </ChannelPanel>
   );
 }

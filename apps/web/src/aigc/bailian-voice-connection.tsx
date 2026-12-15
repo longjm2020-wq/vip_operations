@@ -1,10 +1,16 @@
 import { useRef, useState } from "react";
-import { Alert, Button, Checkbox, Form, Input } from "antd";
+import { Alert, Button, Checkbox, Input } from "antd";
 import {
   bailianCommerceVoiceModels,
   type BailianCommerceVoiceModel,
 } from "../../../../packages/contracts/src/bailian-commerce-voice";
 import { studioApi, type Item } from "./api";
+import {
+  ChannelActionBar,
+  ChannelField,
+  ChannelSection,
+  ChannelStatusPill,
+} from "../ai-channel-shell";
 
 type Diagnostic = {
   action?: string;
@@ -176,88 +182,105 @@ export function BailianVoiceConnection({
   }
 
   return (
-    <>
-      <p className="aigc-connection-note">
-        北京业务空间 · 用于服装口播的三款复刻模型。
-        {ready &&
-          (voiceIsDedicated
-            ? "当前使用专用音色连接。"
-            : "当前沿用历史已保存的百炼北京连接（建议另存为专用音色连接）。")}
-      </p>
+    <ChannelSection
+      surface="subtle"
+      title="百炼北京 · 音色复刻与服装口播配音"
+      description={
+        ready
+          ? voiceIsDedicated
+            ? "当前使用专用音色连接（qwen-audio / cosyvoice 复刻模型）"
+            : "当前沿用历史百炼连接，建议另存为专用音色连接"
+          : "用于服装口播三款音色复刻与配音模型"
+      }
+      extra={
+        <ChannelStatusPill
+          tone={voiceIsDedicated ? "ok" : ready ? "info" : "idle"}
+        >
+          {voiceIsDedicated ? "专用连接" : ready ? "沿用连接" : "未配置"}
+        </ChannelStatusPill>
+      }
+    >
       {config.bailianReuseAvailable && (
-        <div className="aigc-connection-reuse">
-          <Checkbox
-            checked={reuseVoice}
-            disabled={Boolean(working) || disabled}
-            onChange={(event) => setReuseVoice(event.target.checked)}
-          >
-            将小序已保存的百炼语音连接复制到音色设置
-          </Checkbox>
-          <small>可以先核验小序连接，再保存到服装口播。</small>
+        <div className="ai-ch-notice-strip">
+          <div>
+            <Checkbox
+              checked={reuseVoice}
+              disabled={Boolean(working) || disabled}
+              onChange={(event) => setReuseVoice(event.target.checked)}
+            >
+              将小序已保存的百炼语音连接复制到音色设置
+            </Checkbox>
+            <span className="ai-ch-notice-sub">
+              可先核验小序连接权限，再一键保存复用。
+            </span>
+          </div>
         </div>
       )}
-      <Form.Item label="百炼音色北京业务空间 ID">
-        <Input
-          aria-label="百炼音色北京业务空间 ID"
-          value={workspace}
-          placeholder="ws-… 或 llm-…"
-          disabled={Boolean(working) || disabled || reuseVoice}
-          onChange={(event) => setDraftWorkspace(event.target.value)}
-        />
-      </Form.Item>
-      {changedWorkspace &&
-        voiceIsDedicated &&
-        !reuseVoice &&
-        !apiKey.trim() && (
-          <p className="aigc-connection-note">
-            更换业务空间时，请同时填写新空间的 API Key。
-          </p>
-        )}
-      <Form.Item label="百炼音色 API Key">
-        <Input.Password
-          aria-label="百炼音色 API Key"
-          autoComplete="new-password"
-          value={apiKey}
-          disabled={Boolean(working) || disabled || reuseVoice}
-          onChange={(event) => setApiKey(event.target.value)}
-          placeholder={
-            voiceIsDedicated ? "留空保留已保存密钥" : "填写音色专用 API Key"
+
+      <div className="ai-ch-form-grid">
+        <ChannelField
+          label="百炼音色北京业务空间 ID"
+          hint={
+            changedWorkspace &&
+            voiceIsDedicated &&
+            !reuseVoice &&
+            !apiKey.trim()
+              ? "更换业务空间时，请同时填写新空间的 API Key。"
+              : undefined
           }
-        />
-      </Form.Item>
-      <div className="aigc-connection-check">
-        <div className="aigc-voice-probe-actions">
-          <Button
-            type="primary"
-            disabled={!canSave || Boolean(working) || disabled}
-            loading={working === "saving"}
-            onClick={() => void run("saving")}
-          >
-            保存音色连接
-          </Button>
-          <Button
-            disabled={!ready || Boolean(working) || disabled}
-            loading={working === "configured"}
-            onClick={() => void run("configured")}
-          >
-            核验音色连接
-          </Button>
-          {config.bailianReuseAvailable && (
-            <Button
-              disabled={Boolean(working) || disabled}
-              loading={working === "saved"}
-              onClick={() => void run("saved")}
-            >
-              核验小序语音连接
-            </Button>
-          )}
-        </div>
-        <span className="aigc-connection-note">
-          核验读取已保存的连接与业务空间权限。此操作无需上传录音，无合成费用。
-        </span>
-        {error && <Alert type="error" showIcon title={error} />}
-        {probe && <ProbeResult data={probe} />}
+        >
+          <Input
+            aria-label="百炼音色北京业务空间 ID"
+            value={workspace}
+            placeholder="ws-… 或 llm-…"
+            disabled={Boolean(working) || disabled || reuseVoice}
+            onChange={(event) => setDraftWorkspace(event.target.value)}
+          />
+        </ChannelField>
+
+        <ChannelField label="百炼音色 API Key">
+          <Input.Password
+            aria-label="百炼音色 API Key"
+            autoComplete="new-password"
+            value={apiKey}
+            disabled={Boolean(working) || disabled || reuseVoice}
+            onChange={(event) => setApiKey(event.target.value)}
+            placeholder={
+              voiceIsDedicated ? "留空保留已保存密钥" : "填写音色专用 API Key"
+            }
+          />
+        </ChannelField>
       </div>
-    </>
+
+      <ChannelActionBar hint="核验仅读取已保存连接与业务空间权限，无需上传录音，无合成费用。">
+        {config.bailianReuseAvailable && (
+          <Button
+            disabled={Boolean(working) || disabled}
+            loading={working === "saved"}
+            onClick={() => void run("saved")}
+          >
+            核验小序语音连接
+          </Button>
+        )}
+        <Button
+          disabled={!ready || Boolean(working) || disabled}
+          loading={working === "configured"}
+          onClick={() => void run("configured")}
+        >
+          核验音色连接
+        </Button>
+        <Button
+          type="primary"
+          disabled={!canSave || Boolean(working) || disabled}
+          loading={working === "saving"}
+          onClick={() => void run("saving")}
+        >
+          保存音色连接
+        </Button>
+      </ChannelActionBar>
+
+      {error && <Alert type="error" showIcon title={error} />}
+      {probe && <ProbeResult data={probe} />}
+    </ChannelSection>
   );
 }

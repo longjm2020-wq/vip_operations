@@ -413,18 +413,18 @@
   color: var(--app-secondary);
 }
 
-/* API 连接 Tab：极简无边框左侧导航 + 右侧洁净容器 */
+/* API 连接 Tab：极简无边框左侧导航 + 右侧统一画布 */
 .ai-mgmt-connections-layout {
   display: grid;
-  grid-template-columns: 180px minmax(0, 1fr);
-  gap: 24px;
+  grid-template-columns: 196px minmax(0, 1fr);
+  gap: 20px;
   align-items: start;
 }
 
 .ai-mgmt-provider-nav {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   position: sticky;
   top: 16px;
 }
@@ -433,49 +433,65 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   width: 100%;
-  padding: 9px 12px;
-  border: none;
-  border-radius: 8px;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
   background: transparent;
   color: var(--app-secondary);
-  font-size: 13px;
-  font-weight: 500;
   text-align: left;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.ai-mgmt-provider-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ai-mgmt-provider-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--app-text);
+  line-height: 1.35;
+}
+
+.ai-mgmt-provider-role {
+  font-size: 11px;
+  color: var(--app-subtle);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ai-mgmt-provider-item:hover {
-  background: rgba(127, 127, 127, 0.08);
-  color: var(--app-text);
+  background: var(--app-hover);
 }
 
 .ai-mgmt-provider-item.is-active {
-  background: rgba(56, 117, 246, 0.12);
-  color: var(--app-accent, #3b82f6);
+  background: color-mix(in srgb, var(--app-accent-soft) 75%, transparent);
+  border-color: color-mix(in srgb, var(--app-accent) 30%, transparent);
+}
+
+.ai-mgmt-provider-item.is-active .ai-mgmt-provider-name {
+  color: var(--app-accent);
+  font-weight: 600;
+}
+
+.ai-mgmt-provider-item.is-active .ai-mgmt-provider-role {
+  color: var(--app-secondary);
 }
 
 .ai-mgmt-provider-body {
   min-width: 0;
-  padding: 20px 24px;
+  padding: 22px 26px;
   border-radius: 12px;
-  border: 1px solid var(--app-shell-border);
+  border: 1px solid var(--app-border);
   background: var(--app-surface);
-}
-
-.ai-mgmt-voice-hub {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-}
-
-.ai-mgmt-subblock h4 {
-  margin: 0 0 12px;
-  font-size: 14px;
-  font-weight: 600;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--app-shell-border);
 }
 
 /* 用量 Tab：极简数据条 */
@@ -611,5 +627,10 @@
   .ai-mgmt-provider-item {
     width: auto;
     gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .ai-mgmt-provider-role {
+    display: none;
   }
 }

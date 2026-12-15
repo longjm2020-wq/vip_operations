@@ -32,6 +32,12 @@ import { pcmBuffer } from "./voice-pcm";
 import "./assistant-realtime.css";
 import { RealtimeVoiceSettings } from "./realtime-voice-settings";
 import type { RealtimeStatus } from "../../../packages/contracts/src/assistant-realtime";
+import {
+  ChannelActionBar,
+  ChannelField,
+  ChannelSection,
+  ChannelStatusPill,
+} from "./ai-channel-shell";
 
 const endpoint = "/my-workspace/assistant/voice";
 
@@ -146,30 +152,79 @@ export function VoiceSettings({
   };
 
   return (
-    <Space orientation="vertical" className="realtime-settings" size="middle">
-      <Alert
-        type={value.apiKeyConfigured ? "success" : "info"}
-        showIcon
-        title="小序分段朗读与转写已切换为百炼 + Runware"
-        description={
-          value.apiKeyConfigured
-            ? `朗读模型固定使用阿里云百炼北京 ${bailianSpeechModel}（自动复用已配置业务空间${value.workspaceId ? ` ${value.workspaceId}` : ""}），分段录音转写使用 Runware / 算力中转站多模态模型。`
-            : `朗读使用阿里云百炼北京 ${bailianSpeechModel}，转写使用 Runware 多模态模型。请先在上方「小序实时语音通话」或「AIGC 百炼音色连接」填写百炼北京密钥。`
-        }
-      />
-      <Space wrap align="center">
-        <span>启用分段朗读：</span>
-        <Switch checked={enabled} onChange={setEnabled} />
-        <span>系统音色：</span>
-        <Select
-          style={{ width: 220 }}
-          value={voice}
-          onChange={setVoice}
-          options={bailianSystemSpeechVoices.map((v) => ({
-            value: v,
-            label: BAILIAN_VOICE_LABELS[v],
-          }))}
+    <ChannelSection
+      surface="subtle"
+      title="分段朗读与音频转写"
+      description={`固定使用百炼北京 ${bailianSpeechModel} 朗读 · 分段转写使用多模态中转模型`}
+      extra={
+        <ChannelStatusPill
+          tone={value.apiKeyConfigured ? "ok" : "warn"}
+        >
+          {value.apiKeyConfigured
+            ? `已复用空间${value.workspaceId ? ` ${value.workspaceId}` : ""}`
+            : "需先配置百炼密钥"}
+        </ChannelStatusPill>
+      }
+    >
+      {!value.apiKeyConfigured && (
+        <Alert
+          type="info"
+          showIcon
+          title="请先在「实时语音通话」或「音色复刻配音」填写百炼北京密钥，此处自动复用。"
         />
+      )}
+
+      <div className="ai-ch-form-grid">
+        <ChannelField label="启用分段朗读">
+          <div className="ai-ch-switch-row">
+            <Switch
+              aria-label="启用分段朗读"
+              checked={enabled}
+              disabled={Boolean(busy)}
+              onChange={setEnabled}
+            />
+            <span className="ai-ch-switch-desc">
+              {enabled ? "开启分段朗读回复" : "已关闭分段朗读"}
+            </span>
+          </div>
+        </ChannelField>
+
+        <ChannelField label="系统音色">
+          <Select
+            aria-label="分段朗读系统音色"
+            value={voice}
+            disabled={Boolean(busy)}
+            onChange={setVoice}
+            options={bailianSystemSpeechVoices.map((v) => ({
+              value: v,
+              label: BAILIAN_VOICE_LABELS[v],
+            }))}
+          />
+        </ChannelField>
+      </div>
+
+      <ChannelActionBar hint="测试朗读会通过百炼接口合成一句短音频试听。">
+        {hasLegacyOpenRouterKey && (
+          <Popconfirm
+            title="清除原 OpenRouter 分段语音遗留密钥？"
+            onConfirm={() => void clearLegacy()}
+          >
+            <Button
+              danger
+              loading={busy === "clear"}
+              disabled={Boolean(busy && busy !== "clear")}
+            >
+              清除原 OpenRouter 遗留密钥
+            </Button>
+          </Popconfirm>
+        )}
+        <Button
+          loading={busy === "verify"}
+          disabled={Boolean(busy && busy !== "verify")}
+          onClick={() => void verifySpeech()}
+        >
+          测试朗读
+        </Button>
         <Button
           type="primary"
           loading={busy === "save"}
@@ -178,29 +233,8 @@ export function VoiceSettings({
         >
           保存配置
         </Button>
-        <Button
-          loading={busy === "verify"}
-          disabled={Boolean(busy && busy !== "verify")}
-          onClick={() => void verifySpeech()}
-        >
-          测试朗读
-        </Button>
-      </Space>
-      {hasLegacyOpenRouterKey && (
-        <Popconfirm
-          title="清除原 OpenRouter 分段语音遗留密钥？"
-          onConfirm={() => void clearLegacy()}
-        >
-          <Button
-            danger
-            loading={busy === "clear"}
-            disabled={Boolean(busy && busy !== "clear")}
-          >
-            清除原 OpenRouter 遗留密钥
-          </Button>
-        </Popconfirm>
-      )}
-    </Space>
+      </ChannelActionBar>
+    </ChannelSection>
   );
 }
 

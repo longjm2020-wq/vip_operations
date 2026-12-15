@@ -4,13 +4,10 @@ import {
   App,
   Button,
   Checkbox,
-  Form,
   Input,
   Popconfirm,
   Select,
-  Space,
   Switch,
-  Typography,
 } from "antd";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { api } from "./api";
@@ -21,6 +18,12 @@ import {
   type RealtimeProvider,
   type RealtimeStatus,
 } from "../../../packages/contracts/src/assistant-realtime";
+import {
+  ChannelActionBar,
+  ChannelField,
+  ChannelSection,
+  ChannelStatusPill,
+} from "./ai-channel-shell";
 
 const names = { marin: "清朗", cedar: "沉稳", coral: "温柔", shimmer: "轻盈" };
 const doubaoNames: Record<string, string> = {
@@ -35,6 +38,7 @@ const qwenNames: Record<string, string> = {
   Mia: "舒然 · 自然",
   Ryan: "甜茶 · 活力",
 };
+
 function Settings({
   value,
   saved,
@@ -43,13 +47,13 @@ function Settings({
   saved: () => Promise<unknown>;
 }) {
   const { message } = App.useApp();
-  const [enabled, setEnabled] = useState(value.enabled),
-    [voice, setVoice] = useState(value.voice);
+  const [enabled, setEnabled] = useState(value.enabled);
+  const [voice, setVoice] = useState(value.voice);
   const [provider, setProvider] = useState<RealtimeProvider>(
     value.provider ?? "openai",
   );
-  const [key, setKey] = useState(""),
-    [busy, setBusy] = useState(false);
+  const [key, setKey] = useState("");
+  const [busy, setBusy] = useState(false);
   const [workspaceId, setWorkspaceId] = useState(
     value.profiles?.qwen?.workspaceId ?? "",
   );
@@ -68,6 +72,7 @@ function Settings({
         freeOnly !==
           (value.profiles?.qwen?.freeQuotaOnlyConfirmed ?? false))) ||
     provider !== (value.provider ?? "openai");
+
   const changeProvider = (next: RealtimeProvider) => {
     setProvider(next);
     setKey("");
@@ -82,6 +87,7 @@ function Settings({
     setWorkspaceId(value.profiles?.qwen?.workspaceId ?? "");
     setFreeOnly(value.profiles?.qwen?.freeQuotaOnlyConfirmed ?? false);
   };
+
   const save = async (clearKey = false) => {
     setBusy(true);
     try {
@@ -105,6 +111,7 @@ function Settings({
       setBusy(false);
     }
   };
+
   const verify = async () => {
     setBusy(true);
     try {
@@ -121,145 +128,174 @@ function Settings({
       setBusy(false);
     }
   };
+
+  const providerKeyHint =
+    provider === "qwen"
+      ? "使用百炼北京专用 API Key 与业务空间，各通道密钥独立加密保存。"
+      : provider === "doubao"
+        ? "使用火山引擎端到端实时语音全双工 API Key（非 AccessKey / SecretKey）。"
+        : "需要 OpenAI 平台独立 API Key，不复用聚合密钥。";
+
   return (
-    <Form layout="vertical" disabled={busy}>
-      <Typography.Paragraph type="secondary">
-        选择已开通的实时服务。每个通道分别保存密钥和声音，切换后保留其他通道的配置。
-        密钥仅加密保存在服务器，不回显；原有分段语音与朗读配置继续保留。
-      </Typography.Paragraph>
+    <ChannelSection
+      surface="subtle"
+      title="实时语音连接"
+      description="持续聆听、自然回应，支持桌面端与浏览器开口打断"
+      extra={
+        <ChannelStatusPill
+          tone={value.error ? "error" : value.ready ? "ok" : value.enabled ? "warn" : "idle"}
+        >
+          {value.ready ? "已就绪" : value.enabled ? "待验证" : "未启用"}
+        </ChannelStatusPill>
+      }
+    >
       {!value.encryptionReady && (
-        <Alert type="warning" title="服务器凭据加密尚未就绪" />
+        <Alert type="warning" showIcon title="服务器凭据加密尚未就绪" />
       )}
-      <Form.Item label="实时服务通道">
-        <Select
-          aria-label="实时服务通道"
-          value={provider}
-          onChange={changeProvider}
-          options={[
-            { value: "qwen", label: "千问实时语音（北京）" },
-            { value: "doubao", label: "豆包实时语音（火山引擎）" },
-            { value: "openai", label: "OpenAI 实时语音" },
-          ]}
-        />
-      </Form.Item>
-      <Form.Item label="优先使用实时通话">
-        <Switch
-          aria-label="优先使用实时通话"
-          checked={enabled}
-          onChange={setEnabled}
-          disabled={busy || (provider === "qwen" && !freeOnly)}
-        />
-      </Form.Item>
-      <Form.Item label="实时通话声音">
-        <Select<string>
-          aria-label="实时通话声音"
-          value={voice}
-          onChange={setVoice}
-          options={
-            provider === "qwen"
-              ? qwenRealtimeVoices.map((v) => ({
-                  value: v,
-                  label: qwenNames[v],
-                }))
-              : provider === "doubao"
-                ? doubaoRealtimeVoices.map((v) => ({
+
+      <div className="ai-ch-form-grid">
+        <ChannelField label="实时服务通道">
+          <Select
+            aria-label="实时服务通道"
+            value={provider}
+            disabled={busy}
+            onChange={changeProvider}
+            options={[
+              { value: "qwen", label: "千问实时语音（北京）" },
+              { value: "doubao", label: "豆包实时语音（火山引擎）" },
+              { value: "openai", label: "OpenAI 实时语音" },
+            ]}
+          />
+        </ChannelField>
+
+        <ChannelField label="实时通话声音">
+          <Select<string>
+            aria-label="实时通话声音"
+            value={voice}
+            disabled={busy}
+            onChange={setVoice}
+            options={
+              provider === "qwen"
+                ? qwenRealtimeVoices.map((v) => ({
                     value: v,
-                    label: doubaoNames[v],
+                    label: qwenNames[v],
                   }))
-                : realtimeVoices.map((v) => ({ value: v, label: names[v] }))
-          }
-        />
-      </Form.Item>
-      {provider === "qwen" && (
-        <>
-          <Form.Item label="北京地域业务空间 ID">
+                : provider === "doubao"
+                  ? doubaoRealtimeVoices.map((v) => ({
+                      value: v,
+                      label: doubaoNames[v],
+                    }))
+                  : realtimeVoices.map((v) => ({ value: v, label: names[v] }))
+            }
+          />
+        </ChannelField>
+
+        <ChannelField label="优先使用实时通话">
+          <div className="ai-ch-switch-row">
+            <Switch
+              aria-label="优先使用实时通话"
+              checked={enabled}
+              onChange={setEnabled}
+              disabled={busy || (provider === "qwen" && !freeOnly)}
+            />
+            <span className="ai-ch-switch-desc">
+              {enabled
+                ? "点击小序优先启动实时通话（可随时开口打断）"
+                : provider === "qwen" && !freeOnly
+                  ? "勾选下方免费额度保护确认后可开启"
+                  : "关闭时回退为分段语音"}
+            </span>
+          </div>
+        </ChannelField>
+
+        {provider === "qwen" && (
+          <ChannelField label="北京地域业务空间 ID">
             <Input
               aria-label="北京地域业务空间 ID"
               value={workspaceId}
+              disabled={busy}
               maxLength={63}
-              placeholder="填写百炼业务空间 ID，不填网址"
+              placeholder="ws-… 或 llm-…（不填网址）"
               onChange={(e) => {
                 setWorkspaceId(e.target.value.trim());
                 setFreeOnly(false);
                 setEnabled(false);
               }}
             />
-          </Form.Item>
-          <Alert
-            type="info"
-            title="先确认免费额度保护"
-            description={
-              <>
-                <p>
-                  在百炼北京地域确认当前实时模型仍有可用免费额度，并开启“免费额度用完即停”。额度资格、有效期和生效状态以控制台为准。
-                </p>
-                <Checkbox
-                  checked={freeOnly}
-                  onChange={(e) => {
-                    setFreeOnly(e.target.checked);
-                    if (!e.target.checked) setEnabled(false);
-                  }}
-                >
-                  我已在百炼控制台确认“免费额度用完即停”已生效
-                </Checkbox>
-                <p>
-                  此处仅记录管理员确认，不会代替百炼开关；连接验证也不能核验计费设置。额度耗尽后结束通话，不自动切换通道。
-                </p>
-              </>
+          </ChannelField>
+        )}
+
+        <ChannelField
+          label="实时服务密钥"
+          fullWidth
+          extra={
+            <ChannelStatusPill tone={profile?.apiKeyConfigured ? "ok" : "idle"}>
+              {profile?.apiKeyConfigured ? "已保存" : "未配置"}
+            </ChannelStatusPill>
+          }
+          hint={
+            profile?.apiKeyConfigured
+              ? `留空保留原密钥 · ${providerKeyHint}`
+              : providerKeyHint
+          }
+        >
+          <Input.Password
+            aria-label="实时服务密钥"
+            autoComplete="new-password"
+            value={key}
+            disabled={busy}
+            maxLength={512}
+            onChange={(e) => {
+              setKey(e.target.value);
+              if (provider === "qwen") {
+                setFreeOnly(false);
+                setEnabled(false);
+              }
+            }}
+            placeholder={
+              profile?.apiKeyConfigured
+                ? "已加密保存，留空保留"
+                : provider === "qwen"
+                  ? "输入百炼北京地域 API Key"
+                  : provider === "doubao"
+                    ? "输入火山引擎语音服务 API Key"
+                    : "输入 OpenAI 平台 API Key"
             }
           />
-        </>
+        </ChannelField>
+      </div>
+
+      {provider === "qwen" && (
+        <div className="ai-ch-notice-strip">
+          <div>
+            <Checkbox
+              checked={freeOnly}
+              disabled={busy}
+              onChange={(e) => {
+                setFreeOnly(e.target.checked);
+                if (!e.target.checked) setEnabled(false);
+              }}
+            >
+              我已在百炼控制台确认“免费额度用完即停”已生效
+            </Checkbox>
+            <span className="ai-ch-notice-sub">
+              仅记录管理员确认，以百炼控制台计费设置为准；额度耗尽后结束通话，不自动切换通道。
+            </span>
+          </div>
+        </div>
       )}
-      <Form.Item
-        label="实时服务密钥"
-        extra={
-          profile?.apiKeyConfigured
-            ? "已保存；留空保留原密钥"
-            : "只在此处填写，请勿通过聊天发送"
-        }
-      >
-        <Input.Password
-          aria-label="实时服务密钥"
-          autoComplete="new-password"
-          value={key}
-          maxLength={512}
-          onChange={(e) => {
-            setKey(e.target.value);
-            if (provider === "qwen") {
-              setFreeOnly(false);
-              setEnabled(false);
-            }
-          }}
-          placeholder={
-            profile?.apiKeyConfigured
-              ? "已保存，不回显"
-              : provider === "qwen"
-                ? "输入百炼北京地域 API Key"
-                : provider === "doubao"
-                  ? "输入火山引擎语音服务 API Key"
-                  : "输入 OpenAI 平台 API Key"
-          }
-        />
-      </Form.Item>
-      <Typography.Paragraph type="secondary">
-        {provider === "qwen"
-          ? "使用百炼北京地域的专用 API Key 和对应业务空间。业务查询与页面操作仍使用已有助理服务，费用与实时语音额度分别计算。"
-          : provider === "doubao"
-            ? "请在火山引擎控制台开通端到端实时语音大模型全双工服务，并使用该语音服务的 API Key；不使用 AccessKey / SecretKey 或原有聚合语音密钥。"
-            : "此通道需要 OpenAI 平台的独立 API Key，原有聚合语音密钥不能用于此通道。"}
-      </Typography.Paragraph>
-      <Space wrap>
-        <Button
-          type="primary"
-          loading={busy}
-          disabled={
-            !value.encryptionReady ||
-            (provider === "qwen" && (!workspaceId || (enabled && !freeOnly)))
-          }
-          onClick={() => void save()}
-        >
-          保存实时设置
-        </Button>
+
+      <ChannelActionBar hint="更改密钥、声音、业务空间或费用确认后需重新验证；验证不录音。">
+        {profile?.apiKeyConfigured && (
+          <Popconfirm
+            title="清除所选通道密钥并停用实时通话？"
+            onConfirm={() => save(true)}
+          >
+            <Button danger disabled={busy}>
+              清除实时密钥
+            </Button>
+          </Popconfirm>
+        )}
         <Button
           disabled={
             busy ||
@@ -271,56 +307,75 @@ function Settings({
         >
           验证实时通道
         </Button>
-        {profile?.apiKeyConfigured && (
-          <Popconfirm
-            title="清除所选通道密钥并停用实时通话？"
-            onConfirm={() => save(true)}
-          >
-            <Button danger>清除实时密钥</Button>
-          </Popconfirm>
-        )}
-      </Space>
-      <p className="realtime-footnote">
-        验证只检查通道配置，不录音、不代表麦克风、扬声器或计费设置已测试。更改声音、密钥、业务空间或费用保护确认后需重新验证。
-      </p>
-    </Form>
+        <Button
+          type="primary"
+          loading={busy}
+          disabled={
+            !value.encryptionReady ||
+            (provider === "qwen" && (!workspaceId || (enabled && !freeOnly)))
+          }
+          onClick={() => void save()}
+        >
+          保存实时设置
+        </Button>
+      </ChannelActionBar>
+    </ChannelSection>
   );
 }
+
 export function RealtimeVoiceSettings({
   query,
+  embedded = false,
 }: {
   query: UseQueryResult<RealtimeStatus, Error>;
+  embedded?: boolean;
 }) {
   const s = query.data;
+  const statusTone = s?.error
+    ? "error"
+    : s?.ready
+      ? "ok"
+      : s?.enabled
+        ? "warn"
+        : "idle";
+  const statusLabel = s?.ready
+    ? "实时通话已就绪"
+    : s?.enabled
+      ? "实时通话尚未就绪"
+      : "实时通话尚未启用";
+
   return (
-    <section className="realtime-settings">
-      <Typography.Title level={5}>实时通话</Typography.Title>
-      <p className="realtime-footnote">
-        持续聆听、自然回应，可以开口打断小序。支持桌面客户端及浏览器；语音不会因停顿或空白识别而结束。
-      </p>
-      {query.error && <Alert type="error" title={query.error.message} />}
-      {s && (
+    <section className="ai-ch-section realtime-settings">
+      {!embedded && (
+        <div className="ai-ch-section-head">
+          <div className="ai-ch-section-titles">
+            <h4 className="ai-ch-section-title">实时通话</h4>
+            <span className="ai-ch-section-desc">
+              持续聆听、自然回应，支持桌面端与浏览器开口打断
+            </span>
+          </div>
+          {s && (
+            <ChannelStatusPill tone={statusTone}>
+              {statusLabel}
+            </ChannelStatusPill>
+          )}
+        </div>
+      )}
+      {query.error && <Alert type="error" showIcon title={query.error.message} />}
+      {s?.error && <Alert type="error" showIcon title={s.error} />}
+      {s && s.enabled && !s.verifiedAt && !s.error && (
         <Alert
-          type={s.ready ? "success" : "info"}
-          title={
-            s.ready
-              ? "实时通话已就绪"
-              : s.enabled
-                ? "实时通话尚未就绪"
-                : "实时通话尚未启用"
-          }
-          description={
-            s.error ||
-            (s.enabled && !s.verifiedAt
-              ? "保存专用密钥并验证后，即可直接点击小序开始。"
-              : undefined)
-          }
+          type="info"
+          showIcon
+          title="保存专用密钥并验证实时通道后，即可点击小序开始通话"
         />
       )}
       {s?.canManage && (
         <Settings key={s.version} value={s} saved={() => query.refetch()} />
       )}
-      {s && !s.canManage && !s.ready && <p>请联系管理员配置实时通话。</p>}
+      {s && !s.canManage && !s.ready && (
+        <span className="ai-ch-meta-line">请联系管理员配置实时通话。</span>
+      )}
     </section>
   );
 }

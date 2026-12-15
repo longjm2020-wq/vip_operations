@@ -11,6 +11,7 @@ import {
   Drawer,
   Empty,
   Input,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -51,6 +52,11 @@ import { BailianVoiceConnection } from "./aigc/bailian-voice-connection";
 import { studioApi, type Item } from "./aigc/api";
 import { RealtimeVoiceSettings } from "./realtime-voice-settings";
 import { VoiceSettings } from "./assistant-realtime-panel";
+import {
+  ChannelHeader,
+  ChannelPanel,
+  ChannelStatusPill,
+} from "./ai-channel-shell";
 import "./ai-model-management.css";
 
 const count = (n: number | null) =>
@@ -199,7 +205,9 @@ type DetailState = Pick<AiManagementRow, "name" | "usage" | "usageNote"> &
     >
   >;
 
-/** 阿里云百炼统一渠道面板：整合实时语音通话、分段朗读与服装口播音色复刻配音 */
+type BailianSubView = "realtime" | "enrollment" | "tts";
+
+/** 阿里云百炼统一渠道面板：以统一头部 + 分段切换整合实时语音通话、音色复刻与分段朗读 */
 function BailianChannelHub({
   canAigc,
   saved,
@@ -209,6 +217,7 @@ function BailianChannelHub({
 }) {
   const user = useUser();
   const { message } = App.useApp();
+  const [subView, setSubView] = useState<BailianSubView>("realtime");
   const realtime = useQuery({
     queryKey: ["assistant-realtime", user.id],
     enabled: true,
@@ -230,63 +239,100 @@ function BailianChannelHub({
       .catch((e) => setAigcError((e as Error).message));
   }, [canAigc]);
 
+  const rt = realtime.data;
+  const statusTone = rt?.error
+    ? "error"
+    : rt?.ready
+      ? "ok"
+      : rt?.apiKeyConfigured || audio.data?.apiKeyConfigured
+        ? "info"
+        : "idle";
+  const statusText = rt?.error
+    ? "实时通话异常"
+    : rt?.ready
+      ? "实时通话已就绪"
+      : rt?.apiKeyConfigured || audio.data?.apiKeyConfigured
+        ? "已配置 · 待验证"
+        : "未启用";
+
+  const activeSubView: BailianSubView =
+    subView === "enrollment" && !canAigc ? "realtime" : subView;
+
   return (
-    <div className="ai-mgmt-voice-hub">
-      <div className="ai-mgmt-subblock">
-        <h4>实时语音通话（支持阿里云百炼 Qwen 实时语音 / 其他实时通道）</h4>
-        <RealtimeVoiceSettings query={realtime} />
+    <ChannelPanel>
+      <ChannelHeader
+        title="阿里云百炼"
+        status={<ChannelStatusPill tone={statusTone}>{statusText}</ChannelStatusPill>}
+        subtitle="北京业务空间 · 统一管理小序实时语音通话、服装口播音色复刻与分段朗读"
+      />
+
+      <div className="ai-ch-segmented-bar">
+        <Segmented<BailianSubView>
+          value={activeSubView}
+          onChange={setSubView}
+          options={[
+            { value: "realtime", label: "实时语音通话" },
+            ...(canAigc
+              ? [{ value: "enrollment" as const, label: "音色复刻配音" }]
+              : []),
+            { value: "tts", label: "分段朗读与转写" },
+          ]}
+        />
       </div>
 
-      {canAigc && (
-        <div className="ai-mgmt-subblock">
-          <h4>百炼北京 · 音色复刻与服装口播配音</h4>
-          {aigcError ? (
-            <Alert type="error" title={aigcError} />
-          ) : !aigcConfig ? (
-            <Spin size="small" />
-          ) : (
-            <BailianVoiceConnection
-              config={aigcConfig}
-              disabled={false}
-              onSaved={(updated) => {
-                setAigcConfig(
-                  (current) =>
-                    current && {
-                      ...current,
-                      revision: updated.revision,
-                      bailianVoiceWorkspaceId: updated.bailianVoiceWorkspaceId,
-                      bailianVoiceSource: updated.bailianVoiceSource,
-                      secrets: {
-                        ...current.secrets,
-                        BAILIAN_VOICE_API_KEY:
-                          updated.secrets?.BAILIAN_VOICE_API_KEY,
-                      },
+      {activeSubView === "realtime" && (
+        <RealtimeVoiceSettings query={realtime} embedded />
+      )}
+
+      {activeSubView === "enrollment" && canAigc && (
+        aigcError ? (
+          <Alert type="error" showIcon title={aigcError} />
+        ) : !aigcConfig ? (
+          <Spin size="small" />
+        ) : (
+          <BailianVoiceConnection
+            config={aigcConfig}
+            disabled={false}
+            onSaved={(updated) => {
+              setAigcConfig(
+                (current) =>
+                  current && {
+                    ...current,
+                    revision: updated.revision,
+                    bailianVoiceWorkspaceId: updated.bailianVoiceWorkspaceId,
+                    bailianVoiceSource: updated.bailianVoiceSource,
+                    secrets: {
+                      ...current.secrets,
+                      BAILIAN_VOICE_API_KEY:
+                        updated.secrets?.BAILIAN_VOICE_API_KEY,
                     },
-                );
-                message.success("百炼音色连接已加密保存");
+                  },
+              );
+              message.success("百炼音色连接已加密保存");
+              saved();
+            }}
+          />
+        )
+      )}
+
+      {activeSubView === "tts" && (
+        <>
+          <QueryState error={audio.error} reload={() => audio.refetch()} />
+          {audio.isLoading && <Spin size="small" />}
+          {audio.data && (
+            <VoiceSettings
+              realtime={realtime.data}
+              key={audio.data.version}
+              value={audio.data}
+              saved={async () => {
+                await audio.refetch();
                 saved();
               }}
             />
           )}
-        </div>
+        </>
       )}
-
-      <div className="ai-mgmt-subblock">
-        <h4>百炼分段朗读与音频转写</h4>
-        <QueryState error={audio.error} reload={() => audio.refetch()} />
-        {audio.data && (
-          <VoiceSettings
-            realtime={realtime.data}
-            key={audio.data.version}
-            value={audio.data}
-            saved={async () => {
-              await audio.refetch();
-              saved();
-            }}
-          />
-        )}
-      </div>
-    </div>
+    </ChannelPanel>
   );
 }
 
@@ -1091,7 +1137,14 @@ export function AiModelManagementPage({
                       className={`ai-mgmt-provider-item${activeChannel === item.key ? " is-active" : ""}`}
                       onClick={() => navigateTab("connections", item.key)}
                     >
-                      <span>{item.label}</span>
+                      <span className="ai-mgmt-provider-meta">
+                        <span className="ai-mgmt-provider-name">
+                          {item.label}
+                        </span>
+                        <span className="ai-mgmt-provider-role">
+                          {item.role}
+                        </span>
+                      </span>
                       <span
                         className={`ai-clean-dot ${
                           item.dot === "ok"
