@@ -40,6 +40,8 @@ export type UsageSample = {
   totalTokens: number;
   costRmb: number;
   exactCost: boolean;
+  cacheReported?: boolean;
+  receipt?: { unit: "CNY" | "USD"; amount: number };
 };
 
 export type ZeroTokenRefereeResult =
@@ -94,28 +96,35 @@ export function estimateModelCostRmb(
   inputTokens: number,
   outputTokens: number,
   cachedTokens = 0,
+  cacheWriteTokens = 0,
 ): number {
-  const matched = MODEL_PRICE_PER_MILLION_USD.find((row) =>
-    row.pattern.test(model || ""),
-  ) || { input: 1.0, cachedInput: 0.25, output: 4.0 };
+  // AiHubMix model cards, 2026-12-15. The long-context tier applies to the whole request.
+  const variant = /(?:^|[/:])gpt-6\.2-(astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/i.exec(model)?.[1]?.toLowerCase();
+  const long = inputTokens > 272000;
+  const base = variant === "astra" ? 8 : 2;
+  const matched = variant
+    ? { input: base * (long ? 2 : 1), cachedInput: base * (long ? 0.1 : 0.05), output: base * (long ? 7.5 : 5) }
+    : MODEL_PRICE_PER_MILLION_USD.find((row) => row.pattern.test(model || "")) ||
+      { input: 1.0, cachedInput: 0.25, output: 4.0 };
   const safeCached = Math.min(Math.max(0, cachedTokens), Math.max(0, inputTokens));
   const uncachedInput = Math.max(0, inputTokens - safeCached);
+  const writes = variant ? Math.min(uncachedInput, Math.max(0, cacheWriteTokens)) : 0;
   const usd =
-    (uncachedInput * matched.input +
+    ((uncachedInput - writes) * matched.input +
+      writes * matched.input * 1.25 +
       safeCached * matched.cachedInput +
       Math.max(0, outputTokens) * matched.output) /
     1_000_000;
   return roundRmb(usd * USD_TO_RMB);
 }
 
-const finiteNonNeg = (v: unknown): number => {
-  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v) : NaN;
-  return Number.isFinite(n) && n >= 0 ? n : 0;
+const reportedNumber = (v: unknown): number | undefined => {
+  const n = typeof v === "number" ? v :
+    typeof v === "string" && /^\d+(?:\.\d+)?$/.test(v.trim()) ? Number(v) : NaN;
+  return Number.isFinite(n) && n >= 0 && n <= 1e15 ? n : undefined;
 };
+const finiteNonNeg = (v: unknown) => reportedNumber(v) ?? 0;
 
-/**
- * 从任意厂商 / 中转站返回的 Chat Completions payload 中统一抽取 Token 消耗与实付/估算 RMB 费用。
- */
 export function extractUsageSample(
   payload: unknown,
   modelName: string,
@@ -123,15 +132,12 @@ export function extractUsageSample(
 ): UsageSample | null {
   if (!payload || typeof payload !== "object") return null;
   const root = payload as Record<string, any>;
-  const usage = root.usage && typeof root.usage === "object" ? root.usage : null;
-  if (!usage) return null;
-
-  const inputTokens = Math.round(
-    finiteNonNeg(usage.prompt_tokens ?? usage.input_tokens),
-  );
-  const outputTokens = Math.round(
-    finiteNonNeg(usage.completion_tokens ?? usage.output_tokens),
-  );
+  const usage = root.usage && typeof root.usage === "object" ? root.usage : {};
+  const input = reportedNumber(usage.prompt_tokens ?? usage.input_tokens);
+  const output = reportedNumber(usage.completion_tokens ?? usage.output_tokens);
+  const total = reportedNumber(usage.total_tokens);
+  const inputTokens = Math.round(input ?? (total != null && output != null ? Math.max(0, total-output) : 0));
+  const outputTokens = Math.round(output ?? (total != null && input != null ? Math.max(0, total-input) : 0));
   const reasoningTokens = Math.round(
     finiteNonNeg(
       usage.completion_tokens_details?.reasoning_tokens ??
@@ -139,55 +145,29 @@ export function extractUsageSample(
         usage.reasoning_tokens,
     ),
   );
-  const cachedTokens = Math.round(
-    finiteNonNeg(
-      usage.prompt_tokens_details?.cached_tokens ??
-        usage.input_tokens_details?.cached_tokens ??
-        usage.cache_read_input_tokens ??
-        usage.cached_tokens,
-    ),
-  );
-  const totalTokens = Math.round(
-    finiteNonNeg(usage.total_tokens) || inputTokens + outputTokens,
-  );
-  if (totalTokens === 0 && inputTokens === 0 && outputTokens === 0) return null;
+  const details = usage.prompt_tokens_details ?? usage.input_tokens_details;
+  const read = reportedNumber(details?.cached_tokens ?? usage.cache_read_input_tokens ??
+    usage.cached_content_token_count ?? usage.cached_tokens);
+  const cachedTokens = Math.min(inputTokens, Math.round(read ?? 0));
+  const totalTokens = Math.round(total || inputTokens + outputTokens);
+  const actualModel = (typeof root.model === "string" && root.model.trim()) || modelName;
+  const cny = reportedNumber(usage.cost_rmb);
+  const microUsd = reportedNumber(root.actual_cost_micro_usd);
+  const amount = reportedNumber(usage.cost ?? usage.total_cost);
+  const unit = String(usage.currency || usage.cost_currency || "").toUpperCase();
+  let receipt: UsageSample["receipt"];
+  if (cny != null) receipt = { unit: "CNY", amount: cny };
+  else if (microUsd != null) receipt = { unit: "USD", amount: microUsd / 1_000_000 };
+  else if (amount != null && (unit === "CNY" || unit === "USD"))
+    receipt = { unit, amount };
 
-  const actualModel =
-    (typeof root.model === "string" && root.model.trim()) || modelName;
-
-  // 优先读取中转站 / 供应商精确回传的实付金额
-  let exactCost = false;
-  let costRmb = 0;
-  if (
-    typeof usage.cost_rmb === "number" &&
-    Number.isFinite(usage.cost_rmb) &&
-    usage.cost_rmb >= 0
-  ) {
-    costRmb = roundRmb(usage.cost_rmb);
-    exactCost = true;
-  } else if (
-    typeof root.actual_cost_micro_usd === "number" &&
-    Number.isFinite(root.actual_cost_micro_usd) &&
-    root.actual_cost_micro_usd >= 0
-  ) {
-    costRmb = roundRmb((root.actual_cost_micro_usd / 1_000_000) * USD_TO_RMB);
-    exactCost = true;
-  } else if (
-    typeof usage.cost === "number" &&
-    Number.isFinite(usage.cost) &&
-    usage.cost >= 0
-  ) {
-    const isCny = String(usage.currency || usage.cost_currency || "").toUpperCase() === "CNY";
-    costRmb = roundRmb(isCny ? usage.cost : usage.cost * USD_TO_RMB);
-    exactCost = true;
-  } else {
-    costRmb = estimateModelCostRmb(
-      actualModel,
-      inputTokens,
-      outputTokens,
-      cachedTokens,
-    );
-  }
+  // Missing input/output cannot be priced as zero. Leave the goal hold in place.
+  if (!receipt && (!totalTokens || (input == null && output == null) ||
+      (total == null && (input == null || output == null)))) return null;
+  const costRmb = receipt
+    ? roundRmb(receipt.amount * (receipt.unit === "USD" ? USD_TO_RMB : 1))
+    : estimateModelCostRmb(actualModel, inputTokens, outputTokens, cachedTokens,
+        finiteNonNeg(details?.cache_write_tokens));
 
   return {
     model: actualModel,
@@ -198,7 +178,9 @@ export function extractUsageSample(
     cachedTokens,
     totalTokens,
     costRmb,
-    exactCost,
+    exactCost: !!receipt,
+    receipt,
+    cacheReported: read != null && input != null,
   };
 }
 
@@ -314,6 +296,21 @@ function addIntoBucket(target: TeamTokenUsageBucket, s: UsageSample): void {
   target.totalTokens += s.totalTokens;
   target.costRmb = roundRmb(target.costRmb + s.costRmb);
   if (s.exactCost) target.exactCostCalls += 1;
+  if (s.cacheReported) {
+    const stats = target.reportedCache ??= { calls: 0, input: 0, read: 0 };
+    stats.calls++;
+    stats.input += s.inputTokens;
+    stats.read += s.cachedTokens;
+  }
+  const costs = target.receipts ??= { usd: 0, cny: 0, calls: 0, estimatedRmb: 0, estimates: 0 };
+  if (s.receipt) {
+    costs.calls++;
+    if (s.receipt.unit === "USD") costs.usd += s.receipt.amount;
+    else costs.cny += s.receipt.amount;
+  } else if (!s.exactCost) {
+    costs.estimates++;
+    costs.estimatedRmb = roundRmb(costs.estimatedRmb + s.costRmb);
+  }
 }
 
 /**
@@ -695,7 +692,9 @@ export function runZeroTokenCodeReferee(options: {
         "【0 Token 代码裁判拦截】本步骤为文档交付，但既未生成实际文件且正文内容过短，请完整产出文档后再提交验收。",
     };
   }
-  if (text.length < 20 && options.files.length === 0) {
+  // A concise answer may be the entire requested deliverable. Let the independent
+  // reviewer check it instead of automatically buying another generation.
+  if ((!text || (options.deliverable !== "text" && text.length < 20)) && options.files.length === 0) {
     return {
       passed: false,
       code: "EMPTY_OR_TRIVIAL_CONTENT",

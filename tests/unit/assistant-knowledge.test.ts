@@ -326,50 +326,23 @@ it("accepts long Markdown notes above 60000 characters up to knowledgeContentLim
   ).rejects.toThrow();
 });
 
-it("falls back to granted skill notes for terse tasks only when fallbackGranted is enabled", async () => {
-  const skillNote = note(
-    "电商标准 SOP",
-    "# 总览\n先统一定色温与去褶，再输出 1:1 主图与 3:4 详情图。",
-    [employee],
-  );
-  await saveKnowledge(first, skillNote);
-
-  // 默认行为严格要求关键词命中，保持无关查询返回空列表
+it("only retrieves topical sections, even when unrelated notes are authorized", async () => {
+  for (const title of ["短剧拆解协议", "印前验收规范", "母带响度质检", "智能服务路由 RFC"]) {
+    await saveKnowledge(first, note(title,
+      "# 2027 计划\n12 月 15 日数据分析、目标拆解、实施计划与质量检查，每周监控进度。", [employee]));
+  }
+  const query = "把全年 7,200 万 GMV 拆到自然周，拆分到每周的实施计划并监控推进，2027 年 12 月 15 日";
+  expect(await searchEmployeeKnowledge("1", employee, query)).toEqual([]);
   expect(await searchEmployeeKnowledge("1", employee, "处理一下这批素材")).toEqual([]);
-
-  // 开启授权兜底后，极简交办也能稳定召回已授权给该员工的技能笔记核心章节
-  expect(
-    await searchEmployeeKnowledge("1", employee, "修这组图", {
-      limit: 6,
-      fallbackGranted: true,
-    }),
-  ).toEqual([
-    {
-      noteId: skillNote.id,
-      title: "电商标准 SOP",
-      version: 1,
-      heading: "总览",
-      excerpt: "先统一定色温与去褶，再输出 1:1 主图与 3:4 详情图。",
-    },
-  ]);
-
-  // 未授权员工和已归档员工即使开启 fallbackGranted 也绝不越权返回
-  expect(
-    await searchEmployeeKnowledge("1", anotherEmployee, "修这组图", {
-      limit: 6,
-      fallbackGranted: true,
-    }),
-  ).toEqual([]);
-  await fixture.db!.query(
-    "UPDATE public.personal_assistant_employees SET archived=true WHERE id=$1",
-    [employee],
-  );
-  expect(
-    await searchEmployeeKnowledge("1", employee, "修这组图", {
-      limit: 6,
-      fallbackGranted: true,
-    }),
-  ).toEqual([]);
+  const sales = note("唯品会 GMV 口径",
+    "# 自然周\n每周一开始\n## 库存\n上新批次\n## 无关章节\n联系人", [employee]);
+  await saveKnowledge(first, sales);
+  const hits = await searchEmployeeKnowledge("1", employee, query);
+  expect(hits.map(h => h.heading)).toEqual(["自然周"]);
+  expect(await searchEmployeeKnowledge("1", anotherEmployee, query)).toEqual([]);
+  const photo = note("商品修图技能", "# 总览\n保留纹理", [employee]);
+  await saveKnowledge(first, photo);
+  expect(await searchEmployeeKnowledge("1", employee, "修这组图")).toMatchObject([{noteId:photo.id}]);
 });
 
 it("auto-classifies new notes, backfills legacy notes, supports tag search and optional manual lock", async () => {
@@ -505,7 +478,7 @@ it("超级管理员跨账号保密授权：被授权账号仅见列表元数据�
     response: { error: { code: "CONFIDENTIAL_SHARED_NOTE" } },
   });
 
-  // 5. 被授权账号的在职 AI 员工可内部检索与兜底引用（带 confidential: true）
+  // 5. 被授权账号的在职 AI 员工可内部检索与引用（带 confidential: true）
   const hits = await searchEmployeeKnowledge("2", foreignEmployee, "低温 0.12 阶调");
   expect(hits).toEqual([
     {
@@ -517,10 +490,7 @@ it("超级管理员跨账号保密授权：被授权账号仅见列表元数据�
       confidential: true,
     },
   ]);
-  const fallbackHits = await searchEmployeeKnowledge("2", foreignEmployee, "帮我修一下图", {
-    fallbackGranted: true,
-  });
-  expect(fallbackHits[0]?.confidential).toBe(true);
+  expect(await searchEmployeeKnowledge("2", foreignEmployee, "年度 GMV 周计划")).toEqual([]);
   expect(
     await employeeKnowledgeStillCurrent("2", foreignEmployee, hits),
   ).toBe(true);

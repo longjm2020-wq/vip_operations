@@ -56,6 +56,38 @@ const stamp = (d: string) =>
   });
 const money = (n: number) =>
   "¥" + (n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2));
+function RoundUsage({ ledger }: { ledger: EmployeeTask["tokenLedger"] }) {
+  if (!ledger?.calls || !ledger.byModel?.length) return null;
+  return (
+    <details className="goal-settings goal-usage">
+      <summary>本轮费用与缓存 · 已记录 {ledger.calls} 次工作模型调用</summary>
+      {ledger.byModel.map((item) => {
+        const amounts = item.receipts;
+        const cache = item.reportedCache;
+        const historical = item.calls - (amounts?.calls ?? 0) - (amounts?.estimates ?? 0);
+        return (
+          <div key={item.model}>
+            <strong>{item.model} · {item.calls} 次 · 约 {money(item.costRmb)}</strong>
+            {amounts && amounts.calls > 0 && (
+              <p>金额回执 {amounts.calls} 次 · {[
+                amounts.usd > 0 && "$" + Number(amounts.usd.toFixed(8)),
+                amounts.cny > 0 && "¥" + Number(amounts.cny.toFixed(8)),
+              ].filter(Boolean).join(" + ") || "回执金额为零"}</p>
+            )}
+            {amounts && amounts.estimates > 0 && (
+              <p>按用量估算 {amounts.estimates} 次 · {money(amounts.estimatedRmb)}</p>
+            )}
+            {historical > 0 && <p>历史记录 {historical} 次未分列原币金额</p>}
+            <p>{cache?.input
+              ? `缓存命中 ${(100 * cache.read / cache.input).toFixed(1)}% · ${cache.read.toLocaleString()} / ${cache.input.toLocaleString()} 输入 Token · 回报覆盖 ${cache.calls}/${item.calls} 次`
+              : "缺少可计算命中率的缓存回执"}</p>
+          </div>
+        );
+      })}
+      <small>只统计本轮已记录的工作模型用量。美元按 1 美元约 ¥7.25 折算。命中率只计同时回报缓存和输入的请求，未回报的请求不按零命中计算。</small>
+    </details>
+  );
+}
 function stateLabel(g: AssistantGoal) {
   const current = g.history[0];
   if (g.status !== "ACTIVE")
@@ -387,6 +419,7 @@ function RoundView({
           {money(round.allowance)}
         </span>
       </div>
+      <RoundUsage ledger={t.tokenLedger} />
       {t.plan && <p>{t.plan}</p>}
       {t.steps.map((s, i) => (
         <details key={s.id} className="goal-step">
@@ -553,7 +586,7 @@ function GoalDetail({
           </strong>
         </div>
         <div>
-          <span>工作模型估算 / 总预算</span>
+          <span>工作模型用量折算 / 总预算</span>
           <strong>
             {pending && used === 0 ? "待核算" : money(used)} / ¥{g.budget}
           </strong>
@@ -583,7 +616,7 @@ function GoalDetail({
         {pending
           ? `${pending} 次请求在途或用量未知，预留 ${money(held)}。 `
           : ""}
-        按回执或用量估算，搜索、图片和视频另计。
+        优先按金额回执折算，缺少金额时按用量估算。搜索、图片和视频另计。
         {paused && "当前步骤完成后暂停。"}
       </p>
       {error && <Alert type="error" title={error} />}

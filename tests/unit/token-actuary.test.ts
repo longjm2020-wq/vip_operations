@@ -45,6 +45,7 @@ import {
   createEmptyTokenLedger,
   deleteEmployeeLocalSkill,
   evaluateTaskRoutingPlan,
+  estimateModelCostRmb,
   extractUsageSample,
   formatActuaryReceipt,
   loadEmployeeCostStats,
@@ -62,6 +63,27 @@ import {
   employeeTemplate,
 } from "../../packages/contracts/src/assistant-employees.js";
 import { defaultTeamSettings } from "../../packages/contracts/src/assistant-team.js";
+
+it("uses Astra and Sol tier prices, separates writes and distinguishes absent cache telemetry", () => {
+  const model = "gpt-6.2-astra";
+  expect(estimateModelCostRmb(model, 100000, 10000)).toBe(8.7);
+  expect(estimateModelCostRmb(model, 300000, 10000)).toBe(39.15);
+  expect(estimateModelCostRmb("gpt-6.2-sol", 100000, 10000)).toBe(2.175);
+  const sample = (usage: object) => extractUsageSample({ usage }, model, "relay");
+  const tokens = { prompt_tokens: 100000, completion_tokens: 10000 };
+  const priced = sample({ ...tokens, prompt_tokens_details: { cached_tokens: 40000, cache_write_tokens: 20000 } })!;
+  expect(priced.costRmb).toBe(6.786);
+  expect(sample({ total_tokens: 800 })).toBeNull();
+  expect(sample({ ...tokens, cost: 12, currency: "EUR" })?.exactCost).toBe(false);
+  expect(sample({ ...tokens, cost: 12 })?.exactCost).toBe(false);
+  const paid = sample({ ...tokens, total_cost: "1.29", cost_currency: "USD" })!;
+  expect(paid.costRmb).toBe(9.3525);
+  const ledger = createEmptyTokenLedger({ budgetLimitRmb: 20 });
+  for (const item of [paid,priced]) recordLedgerUsage(ledger,item,{purpose:"execute"});
+  expect(ledger.reportedCache).toEqual({calls:1,input:100000,read:40000});
+  expect(ledger.receipts).toMatchObject({calls:1,usd:1.29,estimates:1,estimatedRmb:6.786});
+  expect(sample({cost_rmb:0})).toMatchObject({costRmb:0,exactCost:true});
+});
 
 const owner = (id = "1"): Context => ({
   actor: {

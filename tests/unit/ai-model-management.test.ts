@@ -617,6 +617,8 @@ describe("AI model administration and real routing", () => {
       goalHref: "/my-workspace?assistant=goals",
       boundary: expect.stringContaining("预留工作模型预算"),
     });
+    expect(rows[0].boundary).toContain("无匹配时不附加");
+    expect(rows[0].boundary).toContain("区分金额回执与估算");
   });
   it("registers all actual capabilities, exposes safe API sources and distinguishes unknown from zero", async () => {
     const view = await aiModelManagement(admin());

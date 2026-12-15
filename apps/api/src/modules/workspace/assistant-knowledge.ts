@@ -626,14 +626,37 @@ export async function deleteKnowledge(c: Context, id: string, input: unknown) {
   return { deleted: true };
 }
 
+// Keep the employee's authorization boundary separate from topical relevance.
+// Split boilerplate before generating n-grams so adjacent fragments cannot form keywords.
+export function employeeKnowledgeTerms(query: string) {
+  const focus = query.slice(0, 8000)
+    .replace(/修[这那一批些组张个下]{0,6}图/g, "修图")
+    .replace(/验收标准|实际内容|实施计划|检查日期|数据分析|工作计划|交付物|交付|验收|核对|负责人|分析师|管理员|数据|分析|计划|执行|拆解|拆分|生成|整理|制作|目标|推进|监控|完成|需要|汇总|每周|每日|全年|每月|检查|依据|提供|资料|说明|输出|结果|要求|内容|报告|记录|合并|标准|规范|按照|根据|文件格式|附件|工作表|表格|文档|任务|实际|对应|包括|明确|确认|独立|步骤|通过|本轮|处理|更新|数量|注意|相关|参考|公司|本次|验证|质量|时间|问题|业务|实施|版本|标注|来源|清单|避免|不得|禁止|缺少|已有|进度|合理|使用|统计|基线|建立|支持|切换|节点|管理|建议|优先|单独|安排|进行|方案|方式|需求|真实|可用|信息|分工|产出|展示|完整|重要|必要|本期|保留|修改|正确|包含|跟踪/g, " ");
+  return teamKnowledgeTerms(focus).filter(term =>
+    !/^(?:[0-9_-]+|xlsx?|csv|pdf|html|docx?|pptx?|json|sop|https?|www|文件|产物|文字|素材|格式|文本|说明|需要)$/i.test(term));
+}
+
+/** Only echo words from the request, never extra text from a private excerpt. */
+export function knowledgeMatchLabel(query: string, hit: KnowledgeHit) {
+  if (hit.confidential) return "";
+  const searchable = [hit.title, hit.heading, hit.excerpt].join("\n").toLowerCase();
+  const words: string[] = [];
+  for (const term of employeeKnowledgeTerms(query).sort((a, b) => b.length - a.length)) {
+    if (searchable.includes(term) && !words.some(word => word.includes(term))) words.push(term);
+    if (words.length === 2) break;
+  }
+  return words.length ? " · 匹配「" + words.join("、") + "」" : "";
+}
+
 export async function searchEmployeeKnowledge(
   userId: string,
   employeeId: string,
   query: string,
-  options?: { limit?: number; fallbackGranted?: boolean },
+  options?: { limit?: number },
 ): Promise<KnowledgeHit[]> {
   const limit = Math.max(1, Math.min(8, Math.trunc(options?.limit ?? 4)));
-  const terms = teamKnowledgeTerms(query);
+  const terms = employeeKnowledgeTerms(query);
+  if (!terms.length) return [];
   const canShare = await hasUserGrantsTable(db);
   const candidatesSql = canShare
     ? `candidates AS MATERIALIZED (
@@ -666,66 +689,33 @@ export async function searchEmployeeKnowledge(
       WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid
     )`;
   // Normalize each allowed section once, even when a Chinese query has many overlapping terms.
-  let found: Row[] = terms.length
-    ? await rows(
-        db,
-        `WITH terms AS (
+  const found = await rows(
+    db,
+    `WITH terms AS (
       SELECT word,least(length(word),4) AS weight FROM unnest($3::text[]) word
-    ), ${candidatesSql}
-    SELECT c.id,c.title,c.version,c.heading,c.excerpt,c.confidential FROM candidates c
-    CROSS JOIN LATERAL (SELECT sum(weight * (
-        CASE WHEN position(word in c.normalized_title)>0 THEN 5 ELSE 0 END +
-        CASE WHEN position(word in c.normalized_heading)>0 THEN 4 ELSE 0 END +
-        CASE WHEN position(word in c.normalized_excerpt)>0 THEN 2 ELSE 0 END
-      )) AS score FROM terms) rank
-    WHERE rank.score>0 ORDER BY rank.score DESC,c.updated_at DESC,c.id,c.ordinal LIMIT $4::int`,
-        userId,
-        employeeId,
-        terms,
-        limit,
-      )
-    : [];
-  // 当员工仅收到极简交办（如"修这组图"）未命中字面关键词时，兜底读取已明确授权给该员工或本账号保密授权的笔记章节
-  if (!found.length && options?.fallbackGranted) {
-    found = canShare
-      ? await rows(
-          db,
-          `WITH fallback_rows AS (
-            SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,false AS confidential
-            FROM public.assistant_knowledge_grants g
-            JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
-            JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(g.user_id,g.note_id)
-            JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
-            WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid
-            UNION ALL
-            SELECT n.id,n.title,n.version,n.updated_at,s.heading,s.excerpt,s.ordinal,true AS confidential
-            FROM public.assistant_knowledge_user_grants ug
-            JOIN public.personal_assistant_employees e ON e.user_id=ug.grantee_user_id AND e.id=$2::uuid AND NOT e.archived
-            JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(ug.owner_user_id,ug.note_id)
-            JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
-            WHERE ug.grantee_user_id=$1::bigint
-          )
-          SELECT id,title,version,heading,excerpt,confidential
-          FROM fallback_rows
-          ORDER BY updated_at DESC,id,ordinal ASC LIMIT $3::int`,
-          userId,
-          employeeId,
-          limit,
-        )
-      : await rows(
-          db,
-          `SELECT n.id,n.title,n.version,s.heading,s.excerpt,false AS confidential
-          FROM public.assistant_knowledge_grants g
-          JOIN public.personal_assistant_employees e ON (e.user_id,e.id)=(g.user_id,g.employee_id) AND NOT e.archived
-          JOIN public.assistant_knowledge_notes n ON (n.user_id,n.id)=(g.user_id,g.note_id)
-          JOIN public.assistant_knowledge_sections s ON (s.user_id,s.note_id)=(n.user_id,n.id)
-          WHERE g.user_id=$1::bigint AND g.employee_id=$2::uuid
-          ORDER BY n.updated_at DESC,n.id,s.ordinal ASC LIMIT $3::int`,
-          userId,
-          employeeId,
-          limit,
-        );
-  }
+    ), ${candidatesSql}, scored AS (
+      SELECT c.*,rank.*,row_number() OVER (
+        PARTITION BY c.id ORDER BY rank.score DESC,c.ordinal
+      ) AS section_no
+      FROM candidates c
+      CROSS JOIN LATERAL (
+        SELECT sum(weight * (5*in_title + 4*in_heading + 2*in_body)) AS score,
+          max(in_heading) AS heading_hit, max(in_title) AS title_hit,
+          max(weight*in_body) AS strongest, sum(in_body) AS body_hits
+        FROM (
+          SELECT weight,(position(word in c.normalized_title)>0)::int AS in_title,
+            (position(word in c.normalized_heading)>0)::int AS in_heading,
+            (position(word in c.normalized_excerpt)>0)::int AS in_body
+          FROM terms
+        ) matches
+      ) rank
+      WHERE rank.title_hit=1 OR rank.heading_hit=1 OR rank.strongest>=3 OR rank.body_hits>=2
+    )
+    SELECT id,title,version,heading,excerpt,confidential FROM scored
+    WHERE section_no=1 OR (section_no=2 AND (heading_hit=1 OR strongest>=3 OR body_hits>=2))
+    ORDER BY score DESC,updated_at DESC,id,ordinal LIMIT $4::int`,
+    userId, employeeId, terms, limit,
+  );
   return found.map((r) => ({
     noteId: r.id,
     title: r.title,

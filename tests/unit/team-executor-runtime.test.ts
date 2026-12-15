@@ -643,6 +643,37 @@ describe("production team adapter", () => {
       },
     ]);
   });
+  it("keeps weekly GMV work focused and reuses the exact tool-loop prefix without a public probe", async () => {
+    const { run, lease } = await runRow();
+    const author = run.input.employeeContext.employees[0];
+    const id = employeeMemberId(author.id);
+    const owner = { ...c, actor: { ...c.actor, permissions: ["product.read", "product.update"] } };
+    for (const [title, content] of [
+      ["自然周 GMV 口径", "周一开始 WEEKLY"],
+      ["短剧拆解", "2027 年每周监控推进 UNRELATED"],
+      ["印前验收", "步骤要求与实施计划 IRRELEVANT"],
+    ]) await saveKnowledge(owner, {id:randomUUID(), version:0, title, content, employeeIds:[author.id]});
+    const input = { ...run.input, goal: "把 2027 年 GMV 拆到自然周，每周监控推进",
+      settings: { ...run.input.settings, allowWeb:true,
+        members:run.input.settings.members.map(m => m.id === "writing" ? {...m, id, role:"custom"} : m) } };
+    successfulFileJob(run.id);
+    startDocumentScenario("document", id);
+    f.fetch.mockResolvedValueOnce(toolResponse()).mockResolvedValueOnce(
+      response({status:"completed", content:"已按自然周拆分并核对。"}));
+    finishDocumentScenario();
+    const result = await runTeamExecution(c, {...run,input}, lease, new AbortController().signal);
+    expect(result.status).toBe("DONE");
+    const requests = f.fetch.mock.calls.map(([,init])=>JSON.parse(init.body));
+    expect(requests).toHaveLength(4);
+    expect(result.artifacts[0].citations).toMatchObject([
+      {consultedOnly:true, title:expect.stringContaining("匹配「gmv、自然周」")},
+    ]);
+    expect(JSON.stringify(requests)).not.toMatch(/UNRELATED|IRRELEVANT/);
+    expect(JSON.stringify(requests[1])).toContain("WEEKLY");
+    expect(requests[1].tools.map((t:any)=>t.function.name)).not.toContain("search_web");
+    expect(requests[2].messages.slice(0,requests[1].messages.length)).toEqual(requests[1].messages);
+    expect(requests[2].tools).toEqual(requests[1].tools);
+  });
   it("stops private work if the note grant is revoked during a model call", async () => {
     const { run, lease } = await runRow();
     const author = run.input.employeeContext.employees[0];

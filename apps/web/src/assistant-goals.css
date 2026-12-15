@@ -271,6 +271,20 @@
 .goal-round {
   margin: 24px 0 14px;
 }
+.goal-usage {
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.goal-usage > div {
+  padding: 10px 0;
+  font-size: 13px;
+}
+.goal-usage > div + div {
+  border-top: 1px solid var(--g-border);
+}
+.goal-usage > div p {
+  margin: 4px 0 0;
+}
 .goal-step {
   border-top: 1px solid var(--g-border);
   padding: 13px 0;

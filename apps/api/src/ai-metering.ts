@@ -73,13 +73,15 @@ export function providerUsage(
     source === "agentai.token6688.com" && usage.cost_currency === "CNY"
       ? number(usage.cost_rmb)
       : null;
+  const rawCost = usage.cost ?? usage.total_cost;
   const amount =
     agentAiRmb !== null
       ? agentAiRmb
       : microUsd !== null
         ? microUsd / 1_000_000
-        : number(usage.cost ?? usage.total_cost);
-  const currency = text(usage.currency, 12);
+        : number(typeof rawCost === "string" && /^\d+(?:\.\d+)?$/.test(rawCost.trim())
+            ? Number(rawCost) : rawCost);
+  const currency = text(usage.currency ?? usage.cost_currency, 12)?.toUpperCase();
   const unit =
     amount === null
       ? null

@@ -55,6 +55,13 @@ describe("fal lip sync metering", () => {
     expect(writes.at(-1)?.[14]).toBe(5.72);
   });
 });
+it("keeps relay cost currency and distinguishes unreported cached tokens", () => {
+  expect(providerUsage({ usage: { total_cost: "1.29", cost_currency: "usd" } }, "aihubmix.com"))
+    .toMatchObject({ amount: 1.29, unit: "USD", cached: null });
+  expect(providerUsage({ usage: { cost: 2, prompt_tokens_details: { cached_tokens: 0 } } }, "aihubmix.com"))
+    .toMatchObject({ amount: null, unit: null, cached: 0 });
+});
+
 describe("AgentAI actual usage", () => {
   it("keeps provider CNY receipts distinct from credits and estimates", () => {
     expect(

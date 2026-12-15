@@ -156,6 +156,13 @@ describe("工作台目标", () => {
       held: 0,
       used: 0.8,
     });
+    const body = { max_tokens: 12288 };
+    const settle = await reserveGoalModel(run.id, "7", lease, "gpt-6.2-astra", body, 2048);
+    expect(settle).toBeTypeOf("function");
+    expect(body.max_tokens).toBeLessThan(12288);
+    expect(body.max_tokens).toBeGreaterThanOrEqual(2048);
+    expect((await read()).history[0].held).toBeLessThanOrEqual(2.2);
+    await settle!(0);
     await finish(run.id);
     await tick();
     await tick();

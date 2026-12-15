@@ -463,6 +463,9 @@ export type TeamTokenUsageBucket = {
   totalTokens: number;
   costRmb: number;
   exactCostCalls: number;
+  // Absent on older checkpoints. Only reported cache reads enter the denominator.
+  reportedCache?: { calls: number; input: number; read: number };
+  receipts?: { usd: number; cny: number; calls: number; estimatedRmb: number; estimates: number };
 };
 
 export type TeamTokenModelBreakdown = TeamTokenUsageBucket & {
