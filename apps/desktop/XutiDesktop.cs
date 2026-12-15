@@ -207,6 +207,7 @@ sealed class AssistantForm : Form {
     string desktopExplorerTaskId="";
     string wecomTaskId="";
     bool locatingWeCom;
+    bool minimizedForTask;
     DateTime lastPhysicalInput;
     Native.ExplorerCopy fileCopy;
     string failureTaskId="", failureDiagnostic="";
@@ -576,11 +577,25 @@ sealed class AssistantForm : Form {
             : await Request("tasks/"+id+"/control",new {action="handoff",startupFailure=true,note});
         if(!CurrentOperation(id,connectionToken,version))return;
         state=S(result,"status");task=result;status.Text=TaskStage(result);ShowTaskControls();
+        if(state!="RUNNING") RestoreSelfAfterTask();
         if(Changed!=null)Changed();
     }
     async Task Control(string action, string note) {
         if (taskId.Length == 0 || token.Length == 0) return;
         await Request("tasks/" + taskId + "/control", new { action, note });
+    }
+    void MinimizeSelfForTask() {
+        if (isolatedPreview || closing || !Visible || WindowState == FormWindowState.Minimized) return;
+        minimizedForTask = true;
+        WindowState = FormWindowState.Minimized;
+    }
+    void RestoreSelfAfterTask() {
+        if (isolatedPreview || closing || !minimizedForTask) return;
+        minimizedForTask = false;
+        if (WindowState == FormWindowState.Minimized) {
+            if (IsolatedWindows.Child) WindowState = FormWindowState.Normal;
+            else Native.ShowWindowAsync(Handle, 4); // SW_SHOWNOACTIVATE：恢复窗口但不抢占主桌面用户焦点
+        }
     }
     void LocalPause() { armed = false; fileCopy=null; foregroundInputAt=DateTime.MinValue; observingForeground=false; epoch++; if(folderPlanStop!=null)folderPlanStop.Cancel(); }
     bool CurrentOperation(string id,string connectionToken,long version) {
@@ -625,9 +640,10 @@ sealed class AssistantForm : Form {
         // A failed claim which never reached the server performed no local action.
         if(nativeAttemptId.Length>0 && S(result,"status")=="WAITING")autoAttemptedId="";
         state=S(result,"status");task=result;status.Text=TaskStage(result);startFailureNote="";ShowTaskControls();
+        if(state!="RUNNING") RestoreSelfAfterTask();
         if(Changed!=null)Changed();
     }
-    async Task StopTask() { LocalPause(); await Safe(async () => { await Control("stop", "你已停止操作"); status.Text = "已停止"; }); }
+    async Task StopTask() { LocalPause(); RestoreSelfAfterTask(); await Safe(async () => { await Control("stop", "你已停止操作"); status.Text = "已停止"; }); }
     void RefreshWindows() {
         windows.Items.Clear();
         foreach(var item in Native.Windows(Handle)) {
@@ -729,6 +745,12 @@ sealed class AssistantForm : Form {
         approvedId = id; activeAuthorizationId=grant;
         if(copyTask!=null)await copyTask.PrepareAuthorizedDestination(Handle,()=>CheckStart(id,connectionToken,version,grant));
         CheckStart(id,connectionToken,version,grant);
+        if(IsolatedWindows.Child || Native.IsDesktopWindow(selected)) {
+            // 在 AI 桌面子会话或操作 Windows 桌面时，最小化接单窗口避免遮挡桌面图标或目标软件
+            MinimizeSelfForTask();
+            await Task.Delay(120);
+            CheckStart(id,connectionToken,version,grant);
+        }
         if(!Native.IsForeground(selected) && !Native.SetForegroundWindow(selected.Handle)) throw new Exception("无法激活操作窗口，请手动切换后继续。");
         await Task.Delay(700);
         CheckStart(id,connectionToken,version,grant);
@@ -862,12 +884,13 @@ sealed class AssistantForm : Form {
                 }
             }
             task = D(result.ContainsKey("task") ? result["task"] : null);
-            if (task.Count == 0) { taskId = ""; state = ""; allow.Enabled = false; LocalPause(); if (!working && !HasActiveLocalScripts && !localPythonSetupRunning) status.Text = "暂无进行中的电脑任务；结果可在网站查看。"; return; }
+            if (task.Count == 0) { taskId = ""; state = ""; allow.Enabled = false; LocalPause(); RestoreSelfAfterTask(); if (!working && !HasActiveLocalScripts && !localPythonSetupRunning) status.Text = "暂无进行中的电脑任务；结果可在网站查看。"; return; }
             string id = S(task,"id"); state = S(task,"status");
             if (taskId != id) { LocalPause(); approvedId = ""; autoAttemptedId="";startFailureNote="";nativeAttemptId="";manualPauseSent=false;manualPausePending=false; if(BrowserOnly)RefreshWindows(); }
             taskId = id; instruction.Text = S(task,"instruction"); if(!manualPausePending || !new[]{"WAITING","RUNNING"}.Contains(state))status.Text = TaskStage(task);
             allow.Enabled = !captureBlocked && !working && new[]{"WAITING","PAUSED","NEEDS_USER"}.Contains(state);
-            if (state != "RUNNING" && armed) LocalPause();
+            if (state != "RUNNING" && armed) { LocalPause(); RestoreSelfAfterTask(); }
+            if (state=="PAUSED" || state=="NEEDS_USER" || state=="DONE" || state=="CANCELED") RestoreSelfAfterTask();
             if (state=="PAUSED" || state=="NEEDS_USER") { autoAttemptedId="";startFailureNote=""; }
             if(authorizationId.Length>0 && !manualPausePending && !working && !allowing) {
                 if(IsFolderBatch && (state=="WAITING" || state=="RUNNING")) {
@@ -912,13 +935,13 @@ sealed class AssistantForm : Form {
     static bool WaitingForWindow(bool foreground,DateTime inputAt,DateTime now) {
         return !foreground || now-inputAt<TimeSpan.FromSeconds(3);
     }
-    void Check(string id, long version) {
+    void Check(string id, long version, bool allowDesktopBackground = false) {
         CheckTaskActive(id,version);
         if(observingForeground && CanYieldForeground) {
             Native.ValidateWindow(selected,false,true);
-            if(foregroundInputAt!=DateTime.MinValue || !Native.IsForeground(selected))throw new ForegroundInUse();
+            if(foregroundInputAt!=DateTime.MinValue || (!allowDesktopBackground && !Native.IsForeground(selected)))throw new ForegroundInUse();
         }
-        Native.ValidateWindow(selected, true);
+        Native.ValidateWindow(selected, !allowDesktopBackground);
         if(wecomTaskId==id)Native.CheckWeComWindow(selected);
         if(BoundTask)BoundWindow();
         if(BrowserOnly)Native.LocalBrowser(selected).ValidateLocalPage();
@@ -933,35 +956,58 @@ sealed class AssistantForm : Form {
         Exception failure=null;
         try {
         try {
+            bool browserOnly=BrowserOnly;
+            bool wecom=wecomTaskId==id;
+            bool crossWindow=!browserOnly&&!BoundTask&&!wecom&&activeAuthorizationId.Length>0;
+            var copy=fileCopy;
+            bool desktopLaunchedForeground=false;
+            WindowChoice launchedForeground=null;
             observingForeground=CanYieldForeground;
             if(observingForeground) {
                 Native.ValidateWindow(selected,false,true);
-                if(WaitingForWindow(Native.IsForeground(selected),foregroundInputAt,DateTime.UtcNow))throw new ForegroundInUse();
+                bool fgMatch=Native.IsForeground(selected);
+                if(!fgMatch && crossWindow && copy==null && Native.IsDesktopWindow(selected) && foregroundInputAt==DateTime.MinValue) {
+                    // 桌面双击打开新应用后，新应用会自动成为前台窗口；无人工输入时允许继续观察窗口列表以便通过 switch_window 切换
+                    launchedForeground=Native.ForegroundCandidate(Handle);
+                    if(launchedForeground!=null && launchedForeground.Handle!=selected.Handle) {
+                        desktopLaunchedForeground=true;
+                    }
+                }
+                if(!desktopLaunchedForeground && WaitingForWindow(fgMatch,foregroundInputAt,DateTime.UtcNow))throw new ForegroundInUse();
                 foregroundInputAt=DateTime.MinValue;
             }
-            Check(id, version);
+            Check(id, version, desktopLaunchedForeground);
             Native.RefreshTitle(selected);
-            bool browserOnly=BrowserOnly;
             BrowserWindow localBrowser=browserOnly?Native.LocalBrowser(selected):null;
             long browserRevision=localBrowser==null?0:localBrowser.PageRevision;
-            Rectangle? contentBounds=localBrowser==null?(Rectangle?)null:localBrowser.ContentBounds();
             Action checkInput=()=>{
                 Check(id,version);
                 if(localBrowser!=null&&browserRevision!=localBrowser.PageRevision)
                     throw new Exception("本地网页已切换，请核对当前页面再继续。");
             };
-            bool wecom=wecomTaskId==id;
-            bool crossWindow=!browserOnly&&!BoundTask&&!wecom&&activeAuthorizationId.Length>0;
-            var copy=fileCopy;
+            Action checkObserve=()=>{
+                Check(id,version,desktopLaunchedForeground);
+                if(localBrowser!=null&&browserRevision!=localBrowser.PageRevision)
+                    throw new Exception("本地网页已切换，请核对当前页面再继续。");
+            };
+            Rectangle? contentBounds=localBrowser==null?(Rectangle?)null:localBrowser.ContentBounds();
             if(copy!=null)await copy.CheckLocation(selected);
             var available = copy!=null ? copy.Windows(selected) : crossWindow ? Native.ObservationWindows(Handle,selected) : new List<WindowChoice>();
+            WindowChoice observedForeground = desktopLaunchedForeground && launchedForeground!=null
+                ? available.FirstOrDefault(w=>w.Handle==launchedForeground.Handle)
+                : null;
+            if(desktopLaunchedForeground && observedForeground==null) {
+                desktopLaunchedForeground=false;
+                if(WaitingForWindow(Native.IsForeground(selected),foregroundInputAt,DateTime.UtcNow))throw new ForegroundInUse();
+            }
             string explorerFolder=crossWindow && desktopExplorerTaskId==id ? await Native.DesktopExplorerListLocation(selected) : null;
-            checkInput();
+            checkObserve();
             // UI Automation and PrintWindow may wait on a hung application. Never capture another window as fallback.
-            var capture = Task.Run(() => Native.Capture(selected, contentBounds, copy!=null));
+            bool requireFgForCapture=!desktopLaunchedForeground;
+            var capture = Task.Run(() => Native.Capture(selected, contentBounds, copy!=null, requireFgForCapture));
             if (await Task.WhenAny(capture,Task.Delay(4000)) != capture) { captureBlocked=true; throw new Exception("应用窗口没有响应，请关闭本机助手后重试"); }
             shot = await capture;
-            checkInput();
+            checkObserve();
             if(copy!=null && shot.Popup!=null)throw new Native.InputNotSent("请关闭资源管理器中的菜单，核对文件列表后继续。");
             string requestId=Guid.NewGuid().ToString();
             var observation=new Dictionary<string,object>{{"requestId",requestId},{"window",selected.Title},{"application",selected.App},{"windowId",selected.Id}};
@@ -978,15 +1024,18 @@ sealed class AssistantForm : Form {
                 shot.ExplorerFolder=explorerFolder;
                 observation["desktopExplorer"]=true;
             }
-            checkInput();
+            checkObserve();
             if(browserOnly)observation["localBrowser"]=true;
-            else if(crossWindow) observation["windows"]=available.Select(w=>new {id=w.Id,title=w.Title,application=w.App}).ToArray();
+            else if(crossWindow) {
+                observation["windows"]=available.Select(w=>new {id=w.Id,title=w.Title,application=w.App}).ToArray();
+                if(observedForeground!=null)observation["foregroundWindowId"]=observedForeground.Id;
+            }
             var plan = await Request("tasks/" + id + "/plan", observation);
             CheckTaskActive(id,version);
             var command = D(plan.ContainsKey("command") ? plan["command"] : null);
             if (command.Count == 0) {
                 if(foregroundInputAt==DateTime.MinValue && Native.IsForeground(selected) && S(D(plan.ContainsKey("task")?plan["task"]:null),"status")=="DONE")RememberWindow(id,selected);
-                LocalPause(); return;
+                LocalPause(); RestoreSelfAfterTask(); return;
             }
             commandId = S(command,"id"); Guid parsed;
             if (!Guid.TryParse(commandId, out parsed)) throw new Exception("指令标识无效");
@@ -994,23 +1043,25 @@ sealed class AssistantForm : Form {
             if (journal.TryGetValue(commandId, out outcome)) {
                 // An uncertain input is handed back, never replayed, even after a restart or lost HTTP response.
                 await Ack(id,commandId,outcome=="ok"?"ok":outcome=="blocked"?"blocked":"uncertain", outcome=="ok"?"该步骤已执行，已恢复反馈":outcome=="blocked"?"本步未发送输入，请核对窗口后继续":"上次执行结果不确定，请核对窗口后继续");
-                if (outcome != "ok") LocalPause();
+                if (outcome != "ok") { LocalPause(); RestoreSelfAfterTask(); }
                 return;
             }
-            if(observingForeground && S(command,"requestId")==requestId && (foregroundInputAt!=DateTime.MinValue || !Native.IsForeground(selected))) {
+            var action = D(command.ContainsKey("action") ? command["action"] : null);
+            string actionKind = S(action,"kind");
+            bool allowBackgroundAction = desktopLaunchedForeground && (actionKind=="switch_window" || actionKind=="wait");
+            if(observingForeground && S(command,"requestId")==requestId && (foregroundInputAt!=DateTime.MinValue || (!allowBackgroundAction && !Native.IsForeground(selected)))) {
                 // No permit or input has been issued for this observation. Never replay its coordinates.
                 await Request("tasks/"+id+"/yield-observation",new {requestId,commandId});
                 throw new ForegroundInUse();
             }
             observingForeground=false;
-            checkInput();
-            var action = D(command.ContainsKey("action") ? command["action"] : null);
+            if(allowBackgroundAction) checkObserve(); else checkInput();
             if(S(command,"requestId")!=requestId) throw new Exception("待执行步骤来自旧画面，请核对窗口后继续");
             Native.ValidateAction(action);
             string wecomInput=S(command,"wecomInput");
             if(wecom)Native.CheckWeComAction(action,shot.Popup!=null,wecomInput);
             if(copy!=null)copy.VerifyOtherAction(action,selected);
-            string key=S(action,"kind")=="key"?S(action,"key"):"";
+            string key=actionKind=="key"?S(action,"key"):"";
             bool copyKey=key=="COPY" || key=="PASTE";
             var permitBody=new Dictionary<string,object>{{"commandId",commandId}};
             if(copyKey) {
@@ -1020,20 +1071,20 @@ sealed class AssistantForm : Form {
                 checkInput();permitBody["fileShortcut"]=expected;
             }
             WindowChoice target=null;
-            if(S(action,"kind")=="switch_window") {
+            if(actionKind=="switch_window") {
                 if(shot.Popup!=null)throw new Native.InputNotSent("弹出菜单打开时只能操作已核验的当前菜单。");
                 if(browserOnly || BoundTask || wecom)throw new Exception("此任务只能操作已确认的窗口。");
                 if(activeAuthorizationId.Length==0) throw new Exception("尚未授权跨窗口操作");
                 target=Native.ResolveTarget(available,S(action,"windowId"),selected);
                 Native.ValidateWindow(target,false);
             }
-            Check(id,version);
+            Check(id,version,allowBackgroundAction);
             var permit = await Request("tasks/" + id + "/permit",permitBody);
             if (!permit.ContainsKey("allowed") || !Convert.ToBoolean(permit["allowed"])) throw new Exception("步骤已过期或已暂停，请核对后继续");
-            Check(id, version);
+            Check(id, version, allowBackgroundAction);
             Record(commandId,"uncertain"); // Write-ahead record must succeed before any input.
             if(target!=null) {
-                Check(id,version); Native.ValidateWindow(target,false);
+                Check(id,version,allowBackgroundAction); Native.ValidateWindow(target,false);
                 if(!Native.IsForeground(target) && !Native.SetForegroundWindow(target.Handle)) throw new Exception("无法切换目标窗口，请手动切换后继续。");
                 selected=target;
                 await Task.Delay(500);
@@ -1042,7 +1093,7 @@ sealed class AssistantForm : Form {
             } else {
                 if(copy!=null)await copy.CheckLocation(selected);
                 if(copy!=null && key=="PASTE")copy.PasteCommandId=commandId;
-                executingKind=S(action,"kind");await Native.Execute(selected,shot,action,checkInput,localBrowser,copy,()=>CheckTaskActive(id,version),wecom,wecomInput);
+                executingKind=actionKind;await Native.Execute(selected,shot,action,allowBackgroundAction?checkObserve:checkInput,localBrowser,copy,()=>CheckTaskActive(id,version),wecom,wecomInput);
             }
             Record(commandId,"ok");
             observingForeground=CanYieldForeground;
@@ -1055,7 +1106,7 @@ sealed class AssistantForm : Form {
             if(version!=epoch || taskId!=id || closing)return;
             string knownOutcome;
             bool wasVerified=commandId.Length>0 && journal.TryGetValue(commandId,out knownOutcome) && knownOutcome=="ok";
-            LocalPause();status.Text=FailureText(e);if(!wasVerified)failure=e;
+            LocalPause();RestoreSelfAfterTask();status.Text=FailureText(e);if(!wasVerified)failure=e;
         }
         if(failure!=null) {
             try { await ReportStepFailure(id,connectionToken,epoch,commandId,failure); } catch { /* Keep the original safe failure; never retry desktop input here. */ }
@@ -1421,6 +1472,7 @@ sealed class AssistantForm : Form {
                 Native.ExplorerCopy.SelfTest(isolated);
                 Native.FolderCreationSelfTest(isolated);
                 Native.WeComSelfTest(isolated);
+                Native.DesktopHostSelfTest();
                 System.Threading.SynchronizationContext.SetSynchronizationContext(null);
                 FilePlanRunner.SelfTest();
                 Action seed=()=>{form.token=new string('a',64);form.owner="Isolated self-test";form.deviceId=Guid.NewGuid().ToString();form.authorizationId=Guid.NewGuid().ToString();};
@@ -1723,9 +1775,10 @@ static partial class Native {
     [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)] static extern IntPtr EditorRead(IntPtr h,uint msg,IntPtr w,StringBuilder text,uint flags,uint timeout,out IntPtr result);
     [DllImport("user32.dll",EntryPoint="SendMessageTimeoutW",CharSet=CharSet.Unicode)] static extern IntPtr EditorInsert(IntPtr h,uint msg,IntPtr w,string text,uint flags,uint timeout,out IntPtr result);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
-    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr h,int command);
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h,int command);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h,StringBuilder text,int max);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,StringBuilder text,int max);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr childAfter,string className,string windowTitle);
     [DllImport("user32.dll")] static extern IntPtr OpenInputDesktop(uint flags,bool inherit,uint access);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern bool GetUserObjectInformation(IntPtr handle,int index,StringBuilder value,int bytes,out int needed);
@@ -1777,7 +1830,68 @@ static partial class Native {
         return result;
     }
     public static void RefreshTitle(WindowChoice w) { w.Title=Cut(Title(w.Handle),200).Trim(); }
-    public static bool IsForeground(WindowChoice w) { return GetForegroundWindow()==w.Handle; }
+    static string WindowClass(IntPtr h) {
+        if (h == IntPtr.Zero) return "";
+        var b = new StringBuilder(128);
+        return GetClassName(h, b, b.Capacity) > 0 ? b.ToString() : "";
+    }
+    /// <summary>判断句柄是否为 Windows 桌面主窗口（Progman / Program Manager）。</summary>
+    public static bool IsDesktopHostWindow(IntPtr h) {
+        return h != IntPtr.Zero && String.Equals(WindowClass(h), "Progman", StringComparison.OrdinalIgnoreCase);
+    }
+    /// <summary>判断已选窗口是否为 Windows 桌面（explorer 进程的 Progman）。</summary>
+    public static bool IsDesktopWindow(WindowChoice w) {
+        return w != null && String.Equals(w.App, "explorer", StringComparison.OrdinalIgnoreCase) &&
+            (IsDesktopHostWindow(w.Handle) || String.Equals(w.Title, "Program Manager", StringComparison.OrdinalIgnoreCase));
+    }
+    /// <summary>解析实际承载桌面图标层（SHELLDLL_DefView）的同进程顶层宿主窗口（Progman 或 WorkerW）。</summary>
+    public static IntPtr DesktopListHost(IntPtr progman, int pid) {
+        if (progman == IntPtr.Zero) return IntPtr.Zero;
+        if (FindWindowEx(progman, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) return progman;
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, p) => {
+            if (!IsWindowVisible(h)) return true;
+            if (!String.Equals(WindowClass(h), "WorkerW", StringComparison.OrdinalIgnoreCase)) return true;
+            uint wpid; GetWindowThreadProcessId(h, out wpid);
+            if ((int)wpid != pid) return true;
+            if (FindWindowEx(h, IntPtr.Zero, "SHELLDLL_DefView", null) != IntPtr.Zero) {
+                found = h;
+                return false;
+            }
+            return true;
+        }, IntPtr.Zero);
+        return found != IntPtr.Zero ? found : progman;
+    }
+    /// <summary>严格校验命中顶层句柄是否归属目标窗口；普通窗口要求精确相等，桌面窗口允许同进程承载图标层的 WorkerW。</summary>
+    public static bool MatchesTargetWindow(IntPtr hitRoot, WindowChoice w) {
+        if (w == null || hitRoot == IntPtr.Zero) return false;
+        if (hitRoot == w.Handle) return true;
+        if (!IsDesktopWindow(w) || !IsDesktopHostWindow(w.Handle)) return false;
+        uint hitPid; GetWindowThreadProcessId(hitRoot, out hitPid);
+        if ((int)hitPid != w.Pid) return false;
+        return hitRoot == DesktopListHost(w.Handle, w.Pid);
+    }
+    public static bool IsForeground(WindowChoice w) {
+        if (w == null) return false;
+        return MatchesTargetWindow(GetForegroundWindow(), w);
+    }
+    /// <summary>若当前系统前台为一个通过安全校验的普通应用窗口（非桌面、非黑名单、非自身控制窗），返回该窗口候选。</summary>
+    public static WindowChoice ForegroundCandidate(IntPtr own) {
+        IntPtr fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero || fg == own) return null;
+        return Windows(own).FirstOrDefault(w => w.Handle == fg && !IsDesktopWindow(w));
+    }
+    public static void DesktopHostSelfTest() {
+        var desktop = new WindowChoice { Handle = new IntPtr(1001), Title = "Program Manager", App = "explorer", Pid = 42 };
+        var music = new WindowChoice { Handle = new IntPtr(2002), Title = "汽水音乐", App = "SodaMusic", Pid = 88 };
+        if (!IsDesktopWindow(desktop) || IsDesktopWindow(music)) throw new Exception("Desktop window classifier mismatch");
+        var picked = InitialWindow(new[] { desktop, music });
+        if (picked != music) throw new Exception("InitialWindow should prefer open application windows over desktop");
+        var fallback = InitialWindow(new[] { desktop });
+        if (fallback != desktop) throw new Exception("InitialWindow should fall back to desktop when no app is open");
+        if (!MatchesTargetWindow(music.Handle, music) || MatchesTargetWindow(new IntPtr(3003), music))
+            throw new Exception("Ordinary window target matching must stay exact");
+    }
 
     // Windows destroys per-window properties with their HWND. A restarted process
     // or a new window reusing the same handle cannot inherit this in-memory receipt.
@@ -1925,7 +2039,11 @@ static partial class Native {
     }
     public static WindowChoice InitialWindow(IEnumerable<WindowChoice> candidates) {
         var list=candidates.ToList();
-        return list.FirstOrDefault(w=>w.Handle==GetForegroundWindow()) ?? list.FirstOrDefault();
+        var fg = list.FirstOrDefault(w => IsForeground(w) && !IsDesktopWindow(w));
+        if (fg != null) return fg;
+        var app = list.FirstOrDefault(w => !IsDesktopWindow(w));
+        if (app != null) return app;
+        return list.FirstOrDefault(w => IsForeground(w)) ?? list.FirstOrDefault();
     }
     static void CheckInputDesktop(string taskName="记事本任务") {
         IntPtr desktop=OpenInputDesktop(0,false,1); // DESKTOP_READOBJECTS
@@ -1979,11 +2097,12 @@ static partial class Native {
         uint pid; GetWindowThreadProcessId(w.Handle,out pid); var process=Process.GetProcessById((int)pid);
         if(pid!=w.Pid||process.StartTime.ToUniversalTime().Ticks!=w.Started||BlockedApps.Contains(process.ProcessName))throw new Exception("窗口应用已变化，请重新选择");
         if(pid==Process.GetCurrentProcess().Id&&!BrowserWindows.ContainsKey(w.Handle))throw new Exception("不能操作小序自身的控制界面");
-        if(foreground&&GetForegroundWindow()!=w.Handle)throw new Exception("当前窗口已切换，请核对后继续");
+        if(foreground&&!IsForeground(w))throw new Exception("当前窗口已切换，请核对后继续");
         if(Regex.IsMatch(Title(w.Handle),"Windows PowerShell|命令提示符|终端|管理员:|API.?Keys|密码管理",RegexOptions.IgnoreCase))throw new Exception("此窗口需要你亲自操作");
     }
     static string Controls(WindowChoice w,Rectangle? contentBounds,bool details=true) {
-        var root=AutomationElement.FromHandle(w.Handle); var walker=TreeWalker.ControlViewWalker;
+        IntPtr targetHandle = IsDesktopWindow(w) && IsDesktopHostWindow(w.Handle) ? DesktopListHost(w.Handle, w.Pid) : w.Handle;
+        var root=AutomationElement.FromHandle(targetHandle) ?? AutomationElement.FromHandle(w.Handle); var walker=TreeWalker.ControlViewWalker;
         if(root==null)throw new InputNotSent("窗口的辅助功能控件未就绪，请核对后继续。");
         var queue=new Queue<AutomationElement>(); queue.Enqueue(root); var text=new StringBuilder(); int count=0;
         while(queue.Count>0&&count++<120) {
@@ -2231,10 +2350,10 @@ static partial class Native {
             if(failure!=null)throw new Exception("Isolated popup fixture: "+failure.Message,failure);
         }
     }
-    public static Shot Capture(WindowChoice w, Rectangle? contentBounds=null,bool fileCopy=false) {
-        ValidateWindow(w,true);
+    public static Shot Capture(WindowChoice w, Rectangle? contentBounds=null,bool fileCopy=false,bool requireForeground=true) {
+        ValidateWindow(w,requireForeground);
         uint thread;
-        if(MenuOpen(ThreadInfo(w,out thread))) {
+        if(requireForeground && MenuOpen(ThreadInfo(w,out thread))) {
             if(fileCopy)throw new InputNotSent("请关闭资源管理器中的菜单，核对文件列表后继续。");
             if(contentBounds.HasValue || BrowserWindows.ContainsKey(w.Handle))throw new Exception("网页出现系统菜单，请亲自处理后继续。");
             using(new PhysicalCoordinates()) {
@@ -2253,7 +2372,19 @@ static partial class Native {
             ValidateWindow(w,true);
             return new Shot {Rect=rect};
         }
-        return CaptureSurface(w.Handle,contentBounds,Controls(w,contentBounds),null);
+        IntPtr surfaceHandle = IsDesktopWindow(w) && IsDesktopHostWindow(w.Handle) ? DesktopListHost(w.Handle, w.Pid) : w.Handle;
+        Shot captured;
+        try {
+            captured = CaptureSurface(surfaceHandle,contentBounds,Controls(w,contentBounds),null);
+        } catch {
+            if (surfaceHandle == w.Handle) throw;
+            captured = CaptureSurface(w.Handle,contentBounds,Controls(w,contentBounds),null);
+        }
+        if(surfaceHandle != w.Handle) {
+            RECT baseRect;
+            if(GetWindowRect(w.Handle, out baseRect)) captured.Rect = baseRect;
+        }
+        return captured;
     }
     static Shot CaptureSurface(IntPtr surface,Rectangle? contentBounds,string controls,PopupMenu popup) {
         RECT r;
@@ -2349,7 +2480,7 @@ static partial class Native {
             int y=shot.InputBounds.Top+(int)Math.Round(Number(a,"y",0,1000)*(shot.InputBounds.Height-1)/1000.0);
             if(localBrowser!=null)localBrowser.ValidateLocalAction(kind,S(a,"button"),x,y);
             Action checkPoint=()=>{
-                if(GetAncestor(WindowFromPoint(new POINT(x,y)),2)!=w.Handle)throw new InputNotSent("目标位置被其他窗口遮挡，请核对后继续。");
+                if(!MatchesTargetWindow(GetAncestor(WindowFromPoint(new POINT(x,y)),2),w))throw new InputNotSent("目标位置被其他窗口遮挡，请核对后继续。");
                 uint activeThread;
                 if(MenuOpen(ThreadInfo(w,out activeThread)))throw new InputNotSent("弹出菜单已变化，请核对当前菜单后继续。");
             };

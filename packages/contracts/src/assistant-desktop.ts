@@ -145,6 +145,7 @@ const visualObservationSchema = z
     controls: z.string().max(12000),
     localBrowser: z.literal(true).optional(),
     windowId: z.string().uuid().optional(),
+    foregroundWindowId: z.string().uuid().optional(),
     desktopExplorer: z.literal(true).optional(),
     fileShortcut: z.enum(["copy", "paste"]).optional(),
     windows: z

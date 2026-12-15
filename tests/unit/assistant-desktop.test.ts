@@ -159,6 +159,7 @@ beforeAll(async () => {
   await fixture.db.exec(await readFile("packages/database/migrations/126_desktop_attachment_directory_repair.sql", "utf8"));
   await fixture.db.exec(await readFile("packages/database/migrations/152_desktop_entries.sql", "utf8"));
   await fixture.db.exec(await readFile("packages/database/migrations/140_desktop_local_script_jobs.sql", "utf8"));
+  await fixture.db.exec(await readFile("packages/database/migrations/156_assistant_plugins.sql", "utf8"));
 });
 beforeEach(async () => {
   fixture.session = true;
@@ -3019,5 +3020,186 @@ describe("paired desktop task execution", () => {
     await revokeDesktop(actor(), staleB.deviceId);
     const afterRevoke = await desktopState(actor());
     expect(afterRevoke.devices.map((d) => d.name)).toEqual(["WIN-20210729NJX"]);
+  });
+
+  it("allows double-clicking installed desktop apps from Program Manager, guides switch_window via foregroundWindowId, and only triggers sensitive hook on real actions", async () => {
+    const d = await paired("AI子会话 · WIN-TEST");
+    const auth = await setDesktopAuthorization(actor(), d.deviceId, true);
+    const t = await queueDesktopTask(actor(), {
+      deviceId: d.deviceId,
+      requestId: randomUUID(),
+      // 任务原文包含安全提醒词（付款、删除），不应在观察规划前被敏感钩子误拦
+      instruction:
+        "在我的电脑上打开汽水音乐，搜索并播放《爱你》。仅在这个独立桌面操作。如需登录、付款、删除或无法在此桌面打开，请暂停并说明原因。",
+    });
+    const desktopId = randomUUID();
+    const musicId = randomUUID();
+    await desktopControl(
+      actor(),
+      t.id,
+      {
+        action: "allow",
+        window: "Program Manager",
+        application: "explorer",
+        windowId: desktopId,
+        authorizationId: auth.authorizationId!,
+      },
+      d.deviceId,
+    );
+
+    const captured: {
+      body?: { messages?: Array<{ role: string; content: unknown }> };
+    } = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        captured.body = JSON.parse(String(init?.body || "{}"));
+        return model({
+          kind: "click",
+          x: 440,
+          y: 230,
+          button: "double",
+          description: "双击桌面上的「汽水音乐」图标",
+        });
+      }),
+    );
+
+    const baseShot = await shot();
+    const firstPlan = await planDesktop(actor(), d.deviceId, t.id, {
+      ...baseShot,
+      window: "Program Manager",
+      application: "explorer",
+      windowId: desktopId,
+      windows: [{ id: desktopId, title: "Program Manager", application: "explorer" }],
+    });
+    expect(firstPlan.task.status).toBe("RUNNING");
+    expect(firstPlan.command?.action).toEqual({
+      kind: "click",
+      x: 440,
+      y: 230,
+      button: "double",
+      description: "双击桌面上的「汽水音乐」图标",
+    });
+    const sysPrompt = String(captured.body?.messages?.[0]?.content || "");
+    expect(sysPrompt).toContain("双击桌面已安装的常规应用图标");
+    expect(sysPrompt).not.toContain("运行程序/脚本");
+    expect(sysPrompt).toContain("foregroundWindowId");
+
+    // 确认第一步双击成功
+    await permitDesktop(actor(), d.deviceId, t.id, {
+      commandId: firstPlan.command!.id,
+    });
+    await acknowledgeDesktop(actor(), d.deviceId, t.id, {
+      commandId: firstPlan.command!.id,
+      outcome: "ok",
+      note: "双击桌面上的「汽水音乐」图标",
+    });
+
+    // 第二轮上报真实新启动的前台窗口 foregroundWindowId，并切换至汽水音乐
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: RequestInit) => {
+        captured.body = JSON.parse(String(init?.body || "{}"));
+        return model({
+          kind: "switch_window",
+          windowId: musicId,
+          description: "切换到已打开的汽水音乐窗口",
+        });
+      }),
+    );
+    const secondPlan = await planDesktop(actor(), d.deviceId, t.id, {
+      ...baseShot,
+      requestId: randomUUID(),
+      window: "Program Manager",
+      application: "explorer",
+      windowId: desktopId,
+      foregroundWindowId: musicId,
+      windows: [
+        { id: desktopId, title: "Program Manager", application: "explorer" },
+        { id: musicId, title: "汽水音乐", application: "SodaMusic" },
+      ],
+    });
+    expect(secondPlan.task.status).toBe("RUNNING");
+    expect(secondPlan.command?.action).toEqual({
+      kind: "switch_window",
+      windowId: musicId,
+      description: "切换到已打开的汽水音乐窗口",
+    });
+    const userPayload = JSON.stringify(captured.body?.messages?.[1]?.content || "");
+    expect(userPayload).toContain(musicId);
+
+    // 伪造不在 windows 列表中的 foregroundWindowId 必须拒绝并暂停任务
+    await permitDesktop(actor(), d.deviceId, t.id, {
+      commandId: secondPlan.command!.id,
+    });
+    await acknowledgeDesktop(actor(), d.deviceId, t.id, {
+      commandId: secondPlan.command!.id,
+      outcome: "ok",
+      note: "切换到已打开的汽水音乐窗口",
+    });
+
+    // 切换到汽水音乐后，如果模型真的返回涉及付款的敏感动作，钩子仍精准拦截为 NEEDS_USER
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        model({
+          kind: "click",
+          x: 500,
+          y: 500,
+          button: "left",
+          description: "点击立即付款开通会员",
+        }),
+      ),
+    );
+    const sensitivePlan = await planDesktop(actor(), d.deviceId, t.id, {
+      ...baseShot,
+      requestId: randomUUID(),
+      window: "汽水音乐",
+      application: "SodaMusic",
+      windowId: musicId,
+      windows: [
+        { id: musicId, title: "汽水音乐", application: "SodaMusic" },
+        { id: desktopId, title: "Program Manager", application: "explorer" },
+      ],
+    });
+    expect(sensitivePlan.task.status).toBe("NEEDS_USER");
+    expect(sensitivePlan.command).toBeNull();
+
+    // 恢复任务后验证：伪造不在 windows 列表中的 foregroundWindowId 必须返回 409 WINDOW_CHANGED
+    await desktopControl(actor(), t.id, { action: "resume" });
+    await desktopControl(
+      actor(),
+      t.id,
+      {
+        action: "allow",
+        window: "Program Manager",
+        application: "explorer",
+        windowId: desktopId,
+        authorizationId: auth.authorizationId!,
+      },
+      d.deviceId,
+    );
+    await expect(
+      planDesktop(actor(), d.deviceId, t.id, {
+        ...baseShot,
+        requestId: randomUUID(),
+        window: "Program Manager",
+        application: "explorer",
+        windowId: desktopId,
+        foregroundWindowId: randomUUID(),
+        windows: [
+          { id: desktopId, title: "Program Manager", application: "explorer" },
+          { id: musicId, title: "汽水音乐", application: "SodaMusic" },
+        ],
+      }),
+    ).rejects.toMatchObject({
+      status: 409,
+      response: {
+        error: {
+          code: "WINDOW_CHANGED",
+          message: "当前前台窗口不在授权窗口列表中",
+        },
+      },
+    });
   });
 });
