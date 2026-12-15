@@ -58,6 +58,7 @@ import {
   MenuUnfoldOutlined,
   ArrowLeftOutlined,
   HomeOutlined,
+  MessageOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import { api, queryClient, setCsrf } from "./api";
@@ -466,6 +467,7 @@ function Workspace({ user }: { user: Row }) {
                 <Button
                   type="text"
                   size="small"
+                  icon={<MessageOutlined />}
                   className="topbar-ask-xiaoxu"
                   onClick={() => {
                     const p = location.pathname;

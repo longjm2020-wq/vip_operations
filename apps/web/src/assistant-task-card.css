@@ -1,59 +1,67 @@
+/* 统一任务进度卡：明确的双主题高对比表面阶梯、4px 栅格、嵌套圆角与等宽数字 */
 .ute-card {
   margin-top: 8px;
-  border: 1px solid var(--app-border-strong, rgba(255, 255, 255, 0.14));
+  border: 1px solid var(--app-border-strong);
   border-radius: var(--app-radius-lg, 12px);
-  background: var(--app-surface, #17181d);
-  color: var(--app-text, #f4f7ff);
-  padding: 14px 16px;
+  background: var(--app-surface);
+  color: var(--app-text);
+  padding: 16px;
   display: grid;
   gap: 12px;
   max-width: 660px;
-  box-shadow: 0 4px 18px var(--app-shadow, rgba(2, 6, 23, 0.25));
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-theme="light"] .ute-card {
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
 }
 
 .ute-loading,
 .ute-error {
   font-size: 13px;
-  color: var(--app-secondary, #9aa7bd);
+  color: var(--app-secondary);
 }
 
 .ute-header {
   display: grid;
-  gap: 6px;
+  gap: 8px;
 }
 
 .ute-title-row {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
 }
 
 .ute-title {
   font-size: 14px;
   font-weight: 600;
   line-height: 1.45;
-  color: var(--app-text, #f4f7ff);
+  color: var(--app-text);
+  text-wrap: balance;
 }
 
 .ute-meta-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-size: 12px;
-  color: var(--app-secondary, #9aa7bd);
+  color: var(--app-secondary);
 }
 
 .ute-source-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  color: var(--app-accent, #8fa9ff);
+  gap: 6px;
+  color: var(--app-accent);
+  font-weight: 500;
 }
 
 .ute-live-note {
   font-size: 12px;
-  color: var(--app-accent, #8fa9ff);
+  color: var(--app-accent);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -61,10 +69,11 @@
 
 .ute-inline-error {
   font-size: 12px;
-  color: var(--app-danger, #ff8c9c);
-  background: var(--app-danger-bg, #481f31);
-  padding: 6px 10px;
-  border-radius: 6px;
+  color: var(--app-danger);
+  background: var(--app-danger-bg);
+  border: 1px solid color-mix(in srgb, var(--app-danger) 28%, transparent);
+  padding: 8px 12px;
+  border-radius: var(--app-radius-md, 8px);
 }
 
 .ute-waves {
@@ -74,13 +83,13 @@
 
 .ute-wave {
   display: grid;
-  gap: 7px;
+  gap: 8px;
 }
 
 .ute-wave-label {
   font-size: 12px;
-  font-weight: 600;
-  color: var(--app-secondary, #9aa7bd);
+  font-weight: 500;
+  color: var(--app-secondary);
 }
 
 .ute-step-list {
@@ -89,28 +98,31 @@
 }
 
 .ute-step {
-  border: 1px solid var(--app-border-strong, rgba(255, 255, 255, 0.12));
+  border: 1px solid var(--app-border);
   border-radius: var(--app-radius-md, 8px);
-  padding: 10px 12px;
-  background: var(--app-muted, #1b1d24);
+  padding: 12px;
+  background: var(--app-muted);
+  color: var(--app-text);
   display: grid;
-  gap: 6px;
-  transition: border-color 150ms ease, opacity 150ms ease;
+  gap: 8px;
+  transition:
+    border-color var(--app-duration-fast, 150ms) var(--app-ease),
+    opacity var(--app-duration-fast, 150ms) var(--app-ease);
 }
 
 .ute-step-passed {
-  border-color: color-mix(in srgb, var(--app-success, #4ee2a2) 45%, transparent);
-  background: color-mix(in srgb, var(--app-success-bg, #123b31) 45%, var(--app-muted, #1b1d24));
+  border-color: color-mix(in srgb, var(--app-success) 36%, var(--app-border));
+  background: color-mix(in srgb, var(--app-success-bg) 42%, var(--app-muted));
 }
 
 .ute-step-failed {
-  border-color: color-mix(in srgb, var(--app-danger, #ff8c9c) 50%, transparent);
-  background: color-mix(in srgb, var(--app-danger-bg, #481f31) 45%, var(--app-muted, #1b1d24));
+  border-color: color-mix(in srgb, var(--app-danger) 42%, var(--app-border));
+  background: color-mix(in srgb, var(--app-danger-bg) 42%, var(--app-muted));
 }
 
 .ute-step-skipped,
 .ute-step-preview-skip {
-  opacity: 0.58;
+  opacity: 0.6;
 }
 
 .ute-step-preview-skip .ute-step-title {
@@ -131,29 +143,29 @@
 }
 
 .ute-icon-pass {
-  color: var(--app-success, #4ee2a2);
+  color: var(--app-success);
 }
 
 .ute-icon-fail {
-  color: var(--app-danger, #ff8c9c);
+  color: var(--app-danger);
 }
 
 .ute-icon-run {
-  color: var(--app-accent, #8fa9ff);
+  color: var(--app-accent);
 }
 
 .ute-dot {
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  background: var(--app-accent, #8fa9ff);
+  background: var(--app-accent);
   display: inline-block;
 }
 
 .ute-step-title {
   font-size: 13px;
   font-weight: 600;
-  color: var(--app-text, #f4f7ff);
+  color: var(--app-text);
   flex: 1 1 180px;
 }
 
@@ -161,23 +173,23 @@
   font-size: 11px;
   font-weight: 500;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--app-accent-soft, #24355f);
-  border: 1px solid color-mix(in srgb, var(--app-accent-border, #6079c5) 55%, transparent);
-  color: var(--app-accent, #8fa9ff);
+  border-radius: var(--app-radius-sm, 6px);
+  background: var(--app-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--app-accent-border) 48%, transparent);
+  color: var(--app-accent);
   white-space: nowrap;
 }
 
 .ute-step-state {
   font-size: 11px;
-  color: var(--app-secondary, #9aa7bd);
+  color: var(--app-secondary);
   white-space: nowrap;
 }
 
 .ute-step-verify {
   font-size: 12px;
-  line-height: 1.5;
-  color: var(--app-secondary, #9aa7bd);
+  line-height: 1.55;
+  color: var(--app-secondary);
 }
 
 .ute-inline-edit {
@@ -191,18 +203,19 @@
 .ute-inline-edit label {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-size: 12px;
-  color: var(--app-secondary, #9aa7bd);
+  color: var(--app-secondary);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ute-inline-name-input {
-  width: 150px;
+  width: 156px;
 }
 
 .ute-inline-count-input {
-  width: 78px;
+  width: 80px;
 }
 
 .ute-step-pre-actions {
@@ -215,57 +228,58 @@
   padding-inline: 0;
   height: auto;
   font-size: 12px;
+  color: var(--app-accent);
 }
 
 .ute-receipt {
   font-size: 12px;
-  padding: 7px 10px;
-  border-radius: 6px;
-  line-height: 1.5;
+  padding: 8px 12px;
+  border-radius: var(--app-radius-sm, 6px);
+  line-height: 1.55;
 }
 
 .ute-receipt-pass {
-  background: var(--app-success-bg, #123b31);
-  color: var(--app-success, #4ee2a2);
+  background: var(--app-success-bg);
+  color: var(--app-success);
 }
 
 .ute-receipt-fail {
-  background: var(--app-danger-bg, #481f31);
-  color: var(--app-danger, #ff8c9c);
+  background: var(--app-danger-bg);
+  color: var(--app-danger);
 }
 
 .ute-receipt-details {
-  margin-top: 2px;
+  margin-top: 4px;
   font-size: 11px;
-  opacity: 0.9;
+  opacity: 0.92;
 }
 
 .ute-step-error {
   font-size: 12px;
-  color: var(--app-danger, #ff8c9c);
+  color: var(--app-danger);
 }
 
 .ute-recovery-hint {
   font-size: 12px;
-  color: var(--app-warning, #ffce64);
-  background: color-mix(in srgb, var(--app-warning-bg, #403019) 65%, transparent);
-  padding: 5px 9px;
-  border-radius: 6px;
-  line-height: 1.5;
+  color: var(--app-warning);
+  background: color-mix(in srgb, var(--app-warning-bg) 72%, var(--app-surface));
+  padding: 6px 10px;
+  border-radius: var(--app-radius-sm, 6px);
+  line-height: 1.55;
 }
 
 .ute-step-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
   margin-top: 2px;
 }
 
 .ute-delivery {
-  border-top: 1px solid var(--app-border-strong, rgba(255, 255, 255, 0.12));
-  padding-top: 10px;
+  border-top: 1px solid var(--app-border);
+  padding-top: 12px;
   display: grid;
-  gap: 6px;
+  gap: 8px;
 }
 
 .ute-delivery-head {
@@ -274,7 +288,8 @@
   justify-content: space-between;
   gap: 8px;
   font-size: 13px;
-  color: var(--app-text, #f4f7ff);
+  font-weight: 600;
+  color: var(--app-text);
 }
 
 .ute-delivery-list {
@@ -282,14 +297,14 @@
   padding-left: 18px;
   font-size: 12px;
   line-height: 1.65;
-  color: var(--app-text, #f4f7ff);
+  color: var(--app-text);
 }
 
 .ute-delivery-warnings {
   font-size: 12px;
-  color: var(--app-warning, #ffce64);
+  color: var(--app-warning);
   display: grid;
-  gap: 3px;
+  gap: 4px;
 }
 
 .ute-footer {
@@ -297,10 +312,10 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  padding-top: 2px;
+  padding-top: 4px;
 }
 
 .ute-footer-note {
   font-size: 12px;
-  color: var(--app-secondary, #9aa7bd);
+  color: var(--app-secondary);
 }

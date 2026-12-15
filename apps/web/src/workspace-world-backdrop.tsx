@@ -51,7 +51,7 @@ export function WorkspaceWorldBackdrop() {
       if (document.hidden || !visible || !width || !height) return;
       if (lastTime) elapsed += Math.min(80, now - lastTime) / 1000;
       lastTime = now;
-      if (!dirty && now - paintedAt < 1000 / 30) {
+      if (!dirty && now - paintedAt < 1000 / 16) {
         schedule();
         return;
       }
@@ -101,9 +101,8 @@ export function WorkspaceWorldBackdrop() {
       let glyphs = 0,
         fontSize = 0;
       const ink = light
-        ? { tail: "#3979b9", near: "#356fa3", head: "#326595" }
-        : { tail: "#659df0", near: "#a9d4ff", head: "#e4f3ff" };
-      context.shadowColor = "#90caff";
+        ? { tail: "#6b82a3", near: "#567094", head: "#3f5be2" }
+        : { tail: "#566a8f", near: "#7892bf", head: "#9eb8e6" };
       context.textAlign = "center";
       context.textBaseline = "middle";
       planes: for (const axis of ["x", "y", "z"] as const) {
@@ -166,14 +165,14 @@ export function WorkspaceWorldBackdrop() {
               quietCenter = 0.22 + Math.min(1, distance / 1.4) * 0.78,
               edge = Math.min(1, point.y / 100, (height - point.y) / 160),
               fade = (1 - tail / length) ** 1.15;
+            // 克制背景微纹理：去发光、低对比度，避免抢夺正文与任务卡视线
             context.globalAlpha = Math.max(
               0,
-              planeAlpha * quietCenter * edge * fade * (light ? 0.32 : 0.68),
+              planeAlpha * quietCenter * edge * fade * (light ? 0.1 : 0.2),
             );
             context.fillStyle =
               tail === 0 ? ink.head : tail < 3 ? ink.near : ink.tail;
-            // Only stream tips glow; the long blue trails stay crisp and inexpensive.
-            context.shadowBlur = tail === 0 && !light ? 5 : 0;
+            context.shadowBlur = 0;
             const size = Math.round(
               Math.max(10, Math.min(17, 15 * point.scale * view.zoom)),
             );

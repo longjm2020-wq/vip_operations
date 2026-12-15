@@ -36,34 +36,11 @@
   padding: 18px 30px 24px;
   overflow: clip;
   cursor: grab;
-  background: radial-gradient(
-    ellipse at 50% 36%,
-    color-mix(in srgb, var(--app-accent) 5%, transparent),
-    transparent 62%
-  );
+  background: var(--app-bg);
 }
-.personal-workspace[data-world-mode]::before {
-  content: none;
-}
+.personal-workspace[data-world-mode]::before,
 .personal-workspace[data-world-mode]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  border: 0;
-  border-radius: 14px;
-  background:
-    radial-gradient(
-      ellipse at 0 0,
-      color-mix(in srgb, var(--app-accent) 9%, transparent),
-      transparent 34%
-    ),
-    radial-gradient(
-      ellipse at 100% 100%,
-      color-mix(in srgb, var(--app-accent) 7%, transparent),
-      transparent 34%
-    );
+  content: none;
 }
 .personal-workspace[data-world-mode]:focus-visible {
   outline: 1px solid var(--app-accent-border);

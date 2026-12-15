@@ -1,39 +1,42 @@
+/* 插件中心面板：严格遵循 theme.css 双主题 Token、4px 空间栅格与嵌套圆角体系 */
 .assistant-plugins {
   display: flex;
   flex-direction: column;
   gap: 16px;
   padding: 4px 2px 24px;
-  color: var(--app-text-primary, #f3f5fb);
+  color: var(--app-text);
 }
 
 .assistant-plugins-switcher {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 12px;
 }
 
 .assistant-plugin-tab {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--app-border, rgba(255, 255, 255, 0.12));
-  background: var(--app-surface-card, rgba(255, 255, 255, 0.03));
-  color: inherit;
+  padding: 12px 16px;
+  border-radius: var(--app-radius-lg, 12px);
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
+  color: var(--app-text);
   text-align: left;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
+  transition:
+    border-color var(--app-duration-fast, 150ms) var(--app-ease),
+    background-color var(--app-duration-fast, 150ms) var(--app-ease);
 }
 
 .assistant-plugin-tab:hover {
-  border-color: var(--app-accent-border, rgba(79, 140, 255, 0.45));
-  background: var(--app-surface-hover, rgba(255, 255, 255, 0.055));
+  border-color: var(--app-border-strong);
+  background: var(--app-hover);
 }
 
 .assistant-plugin-tab.is-active {
-  border-color: var(--app-accent, #4f8cff);
-  background: var(--app-accent-soft, rgba(79, 140, 255, 0.12));
+  border-color: var(--app-accent-border);
+  background: var(--app-accent-soft);
 }
 
 .assistant-plugin-tab-icon {
@@ -42,10 +45,10 @@
   justify-content: center;
   width: 36px;
   height: 36px;
-  border-radius: 10px;
-  background: var(--app-surface-elevated, rgba(255, 255, 255, 0.07));
-  color: var(--app-accent, #4f8cff);
-  font-size: 18px;
+  border-radius: var(--app-radius-md, 8px);
+  background: var(--app-muted);
+  color: var(--app-accent);
+  font-size: 16px;
   flex-shrink: 0;
 }
 
@@ -60,12 +63,12 @@
 .assistant-plugin-tab-meta strong {
   font-size: 14px;
   font-weight: 600;
-  color: var(--app-text-primary, #f3f5fb);
+  color: var(--app-text);
 }
 
 .assistant-plugin-tab-meta span {
   font-size: 12px;
-  color: var(--app-text-secondary, rgba(232, 238, 252, 0.68));
+  color: var(--app-secondary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -74,11 +77,11 @@
 .assistant-plugin-hero {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  padding: 16px;
-  border-radius: 14px;
-  border: 1px solid var(--app-border, rgba(255, 255, 255, 0.1));
-  background: var(--app-surface-card, rgba(255, 255, 255, 0.03));
+  gap: 16px;
+  padding: 16px 20px;
+  border-radius: var(--app-radius-lg, 12px);
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
 }
 
 .assistant-plugin-hero-head {
@@ -99,13 +102,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  background: var(--app-accent-soft, rgba(79, 140, 255, 0.14));
-  border: 1px solid var(--app-accent-border, rgba(79, 140, 255, 0.35));
-  color: var(--app-accent, #4f8cff);
-  font-size: 22px;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--app-radius-md, 8px);
+  background: var(--app-accent-soft);
+  border: 1px solid var(--app-accent-border);
+  color: var(--app-accent);
+  font-size: 20px;
   flex-shrink: 0;
 }
 
@@ -113,20 +116,20 @@
   margin: 0;
   font-size: 16px;
   font-weight: 600;
-  color: var(--app-text-primary, #f3f5fb);
+  color: var(--app-text);
 }
 
 .assistant-plugin-hero-title p {
   margin: 2px 0 0;
-  font-size: 12.5px;
-  color: var(--app-text-secondary, rgba(232, 238, 252, 0.72));
+  font-size: 12px;
+  color: var(--app-secondary);
 }
 
 .assistant-plugin-hero-desc {
   margin: 0;
   font-size: 13px;
   line-height: 1.65;
-  color: var(--app-text-secondary, rgba(232, 238, 252, 0.8));
+  color: var(--app-secondary);
 }
 
 .assistant-plugin-prompts {
@@ -139,30 +142,32 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border, rgba(255, 255, 255, 0.1));
-  background: var(--app-surface-elevated, rgba(255, 255, 255, 0.04));
-  color: var(--app-text-primary, #f3f5fb);
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--app-radius-md, 8px);
+  border: 1px solid var(--app-border);
+  background: var(--app-muted);
+  color: var(--app-text);
   font-size: 13px;
   text-align: left;
   cursor: pointer;
-  transition: border-color 140ms ease, background 140ms ease;
+  transition:
+    border-color var(--app-duration-fast, 150ms) var(--app-ease),
+    background-color var(--app-duration-fast, 150ms) var(--app-ease);
 }
 
 .assistant-plugin-prompt-item:hover {
-  border-color: var(--app-accent, #4f8cff);
-  background: var(--app-accent-soft, rgba(79, 140, 255, 0.1));
+  border-color: var(--app-accent-border);
+  background: var(--app-accent-soft);
 }
 
 .assistant-plugin-prompt-badge {
   font-size: 11px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: var(--app-accent-soft, rgba(79, 140, 255, 0.16));
-  color: var(--app-accent, #6ea0ff);
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: var(--app-radius-sm, 6px);
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
   margin-right: 8px;
   flex-shrink: 0;
 }
@@ -170,11 +175,11 @@
 .assistant-plugin-section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  border: 1px solid var(--app-border, rgba(255, 255, 255, 0.1));
-  background: var(--app-surface-card, rgba(255, 255, 255, 0.025));
+  gap: 12px;
+  padding: 16px 20px;
+  border-radius: var(--app-radius-lg, 12px);
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
 }
 
 .assistant-plugin-section-head {
@@ -186,25 +191,25 @@
 
 .assistant-plugin-section-head h4 {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
-  color: var(--app-text-primary, #f3f5fb);
+  color: var(--app-text);
 }
 
 .assistant-plugin-section-note {
   margin: 0;
   font-size: 12px;
-  line-height: 1.55;
-  color: var(--app-text-secondary, rgba(232, 238, 252, 0.68));
+  line-height: 1.6;
+  color: var(--app-secondary);
 }
 
 .assistant-plugin-setting-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  padding: 10px 0;
-  border-top: 1px solid var(--app-border-subtle, rgba(255, 255, 255, 0.07));
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--app-shell-border);
 }
 
 .assistant-plugin-setting-row:first-of-type {
@@ -222,12 +227,12 @@
 .assistant-plugin-setting-copy strong {
   font-size: 13px;
   font-weight: 500;
-  color: var(--app-text-primary, #f3f5fb);
+  color: var(--app-text);
 }
 
 .assistant-plugin-setting-copy span {
   font-size: 12px;
-  color: var(--app-text-secondary, rgba(232, 238, 252, 0.68));
+  color: var(--app-secondary);
 }
 
 .assistant-plugin-browser-list {
@@ -242,15 +247,15 @@
   justify-content: space-between;
   gap: 12px;
   padding: 10px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border-subtle, rgba(255, 255, 255, 0.08));
-  background: var(--app-surface-elevated, rgba(255, 255, 255, 0.03));
+  border-radius: var(--app-radius-md, 8px);
+  border: 1px solid var(--app-border);
+  background: var(--app-muted);
 }
 
 .assistant-plugin-browser-info {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -258,24 +263,18 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--app-radius-sm, 6px);
   font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  background: var(--app-surface-card, rgba(255, 255, 255, 0.08));
-  border: 1px solid var(--app-border, rgba(255, 255, 255, 0.14));
-  color: var(--app-text-primary, #f3f5fb);
+  font-weight: 600;
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  color: var(--app-text);
   flex-shrink: 0;
 }
 
-.assistant-plugin-apps-tags {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
+.assistant-plugin-apps-tags,
 .assistant-plugin-apps-presets {
   display: flex;
   flex-wrap: wrap;
@@ -287,19 +286,22 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border, rgba(255, 255, 255, 0.1));
-  background: var(--app-surface-elevated, rgba(255, 255, 255, 0.035));
+  padding: 12px 14px;
+  border-radius: var(--app-radius-md, 8px);
+  border: 1px solid var(--app-border);
+  background: var(--app-muted);
   cursor: pointer;
   width: 100%;
   text-align: left;
-  color: inherit;
-  transition: border-color 140ms ease;
+  color: var(--app-text);
+  transition:
+    border-color var(--app-duration-fast, 150ms) var(--app-ease),
+    background-color var(--app-duration-fast, 150ms) var(--app-ease);
 }
 
 .assistant-plugin-skill-card:hover {
-  border-color: var(--app-accent, #4f8cff);
+  border-color: var(--app-accent-border);
+  background: var(--app-hover);
 }
 
 .assistant-plugin-hook-row {
@@ -307,8 +309,8 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 0;
-  border-top: 1px solid var(--app-border-subtle, rgba(255, 255, 255, 0.07));
+  padding: 12px 0;
+  border-top: 1px solid var(--app-shell-border);
 }
 
 .assistant-plugin-hook-row:first-of-type {
@@ -322,14 +324,15 @@
   row-gap: 8px;
   column-gap: 12px;
   font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .assistant-plugin-meta-label {
-  color: var(--app-text-secondary, rgba(232, 238, 252, 0.62));
+  color: var(--app-secondary);
 }
 
 .assistant-plugin-meta-value {
-  color: var(--app-text-primary, #f3f5fb);
+  color: var(--app-text);
 }
 
 .assistant-plugin-skill-modal-body {
@@ -339,12 +342,14 @@
   max-height: 62vh;
   overflow-y: auto;
   padding-right: 4px;
+  color: var(--app-text);
 }
 
 .assistant-plugin-skill-modal-body h4 {
   margin: 0 0 6px;
   font-size: 14px;
   font-weight: 600;
+  color: var(--app-text);
 }
 
 .assistant-plugin-skill-modal-body ul {
@@ -355,6 +360,7 @@
   gap: 6px;
   font-size: 13px;
   line-height: 1.6;
+  color: var(--app-secondary);
 }
 
 @media (max-width: 640px) {

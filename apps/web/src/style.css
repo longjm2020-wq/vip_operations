@@ -28,7 +28,8 @@
 }
 body {
   margin: 0;
-  background: var(--app-muted);
+  background: var(--app-bg);
+  color: var(--app-text);
   font-family:
     "Inter",
     "Noto Sans SC",
@@ -38,6 +39,7 @@ body {
     -apple-system,
     BlinkMacSystemFont,
     sans-serif;
+  line-height: 1.6;
   line-break: strict;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -285,6 +287,36 @@ a {
 }
 .topbar-actions {
   flex-shrink: 0;
+}
+/* 业务页顶栏「问小序」极简跨页联动按钮，暗/浅双主题保持统一静谧质感 */
+.topbar-ask-xiaoxu.ant-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--app-radius-md, 8px);
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
+  color: var(--app-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  box-shadow: none;
+  transition:
+    color var(--app-duration-fast, 150ms) var(--app-ease),
+    background-color var(--app-duration-fast, 150ms) var(--app-ease),
+    border-color var(--app-duration-fast, 150ms) var(--app-ease);
+}
+.topbar-ask-xiaoxu.ant-btn .anticon {
+  font-size: 13px;
+  color: var(--app-accent);
+}
+.topbar-ask-xiaoxu.ant-btn:hover,
+.topbar-ask-xiaoxu.ant-btn:focus-visible {
+  color: var(--app-accent) !important;
+  border-color: var(--app-accent-border) !important;
+  background: var(--app-accent-soft) !important;
 }
 .topbar-search-host { flex: 0 0 224px; width: 224px; max-width: 100%; min-width: 0; margin-right: 16px; padding-block: 4px; }
 .topbar-search-host:empty { display: none; }

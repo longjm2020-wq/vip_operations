@@ -1,8 +1,8 @@
 .goal-workspace {
-  --g-border: rgba(170, 190, 242, 0.16);
-  --g-muted: #a5b2cb;
-  --g-fg: #eff4ff;
-  --g-accent: #a7bcff;
+  --g-border: var(--app-border);
+  --g-muted: var(--app-secondary);
+  --g-fg: var(--app-text);
+  --g-accent: var(--app-accent);
   color: var(--g-fg);
   font-size: 14px;
   line-height: 1.65;
@@ -32,18 +32,17 @@
   white-space: pre-wrap;
 }
 .goal-workspace :is(.goal-editor, .goal-detail) {
-  border: 1px solid var(--g-border);
-  border-radius: 20px;
-  background: #141820f7;
-  box-shadow: 0 18px 55px #0002;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-xl, 16px);
+  background: var(--app-surface);
+  box-shadow: 0 4px 20px var(--app-shadow);
   min-width: 0;
 }
 .goal-workspace .goal-editor {
   width: min(730px, 100%);
   margin: 4vh auto;
-  padding: clamp(18px, 4cqi, 38px);
-  background:
-    radial-gradient(ellipse at 100% 0%, #222d4d, transparent 53%), #141820fa;
+  padding: clamp(20px, 4cqi, 36px);
+  background: var(--app-surface);
 }
 .goal-workspace .goal-kicker {
   display: flex;
@@ -62,19 +61,18 @@
 }
 .goal-workspace
   :is(textarea, select, input:not([type="checkbox"]), .goal-writing) {
-  color-scheme: dark;
   color: var(--g-fg);
   font: inherit;
-  background: #0c1019;
-  border: 1px solid #38435a;
-  padding: 9px 11px;
+  background: var(--app-muted);
+  border: 1px solid var(--app-border-strong);
+  padding: 8px 12px;
   width: 100%;
-  border-radius: 10px;
+  border-radius: var(--app-radius-md, 8px);
   min-width: 0;
   box-sizing: border-box;
 }
 .goal-workspace :is(textarea, input, select, button, summary):focus-visible {
-  outline: 2px solid #92aaff;
+  outline: 2px solid color-mix(in srgb, var(--app-accent) 55%, transparent);
   outline-offset: 2px;
 }
 .goal-workspace :is(summary, button, select) {
@@ -85,8 +83,8 @@
   padding: 11px 13px;
 }
 .goal-workspace .goal-writing:focus-within {
-  border-color: #89a5ff;
-  box-shadow: 0 0 0 3px #7096ff16;
+  border-color: var(--app-accent-border);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 16%, transparent);
 }
 .goal-workspace textarea {
   resize: vertical;
@@ -96,12 +94,13 @@
   padding: 4px;
   outline: none;
   border: 0;
-  font-size: 16px;
+  background: transparent;
+  font-size: 15px;
   line-height: 1.65;
   min-height: 96px;
 }
 .goal-workspace textarea::placeholder {
-  color: #8290a8;
+  color: var(--app-subtle);
 }
 .goal-workspace .agent-composer {
   color: var(--g-muted);
@@ -127,13 +126,14 @@
 .goal-examples button {
   font: inherit;
   border: 1px solid var(--g-border);
-  background: transparent;
-  border-radius: 16px;
-  padding: 3px 10px;
-  color: #c2cde6;
+  background: var(--app-muted);
+  border-radius: var(--app-radius-md, 8px);
+  padding: 4px 10px;
+  color: var(--app-secondary);
 }
 .goal-examples button:hover {
-  background: #232c42;
+  background: var(--app-hover);
+  color: var(--app-text);
 }
 .goal-fields,
 .goal-stats {
@@ -145,28 +145,29 @@
 .goal-fields label,
 .goal-time label,
 .goal-settings label {
-  color: #cad4ea;
+  color: var(--app-secondary);
   font-size: 13px;
 }
 .goal-workspace :is(select, input:not([type="checkbox"])) {
   display: block;
   margin-top: 6px;
-  background: #1e2430;
-  height: 43px;
+  background: var(--app-muted);
+  height: 40px;
 }
 .goal-inbox {
   display: flex;
   align-items: center;
   margin: 6px 16px;
-  padding: 5px 10px;
+  padding: 6px 12px;
   gap: 10px;
-  border-radius: 10px;
-  background: #1a2945;
+  border-radius: var(--app-radius-md, 8px);
+  background: var(--app-accent-soft);
+  border: 1px solid var(--app-accent-border);
 }
 .goal-inbox > button:first-child {
   background: transparent;
   border: none;
-  color: #c8d8ff;
+  color: var(--app-accent);
   flex: 1;
   min-width: 0;
   text-align: left;
@@ -174,13 +175,13 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.goal-inbox .ant-btn { color: #c8d8ff; }
+.goal-inbox .ant-btn { color: var(--app-accent); }
 .goal-operating {
   margin: 14px 0;
   padding: 14px 16px;
-  background: #182238;
-  border-left: 3px solid #829df7;
-  border-radius: 8px;
+  background: var(--app-muted);
+  border-left: 3px solid var(--app-accent);
+  border-radius: var(--app-radius-md, 8px);
   overflow-wrap: anywhere;
 }
 .goal-operating strong,
@@ -236,7 +237,7 @@
   margin-top: 21px;
 }
 .goal-workspace .ant-btn-primary {
-  background: #506cea;
+  background: var(--app-accent-fill);
 }
 .goal-heading {
   justify-content: space-between;
@@ -255,9 +256,11 @@
   margin: 9px 0;
 }
 .goal-stats > div {
-  padding: 13px;
-  background: #0f131d;
-  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--app-muted);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-lg, 12px);
+  font-variant-numeric: tabular-nums;
 }
 .goal-stats span,
 .goal-step small {
@@ -272,7 +275,7 @@
   margin-top: 5px;
 }
 .goal-workspace .goal-warn {
-  color: #ffc886;
+  color: var(--app-warning);
 }
 .goal-round {
   margin: 24px 0 14px;
@@ -303,8 +306,8 @@
 .goal-requests th {
   position: sticky;
   top: 0;
-  background: #151b27;
-  color: var(--g-muted);
+  background: var(--app-table-header);
+  color: var(--app-table-header-text);
 }
 .goal-requests :is(th, td):nth-child(-n+2) {
   text-align: left;
@@ -336,8 +339,8 @@
   width: 28px;
   aspect-ratio: 1;
   border-radius: 50%;
-  background: #283042;
-  color: #97d9cb;
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
 }
 .goal-step em {
   font-size: 12px;
@@ -345,11 +348,12 @@
   color: var(--g-accent);
 }
 .goal-round .goal-summary {
-  border-left: 3px solid #81a4fc;
+  border-left: 3px solid var(--app-accent);
   padding: 10px 14px;
   margin: 16px 0;
-  background: #1b2231;
-  color: #d7e0ef;
+  border-radius: var(--app-radius-sm, 6px);
+  background: var(--app-muted);
+  color: var(--app-text);
 }
 .goal-round .ant-alert,
 .goal-followup {

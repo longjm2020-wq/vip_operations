@@ -94,24 +94,23 @@
   min-width: 172px;
   max-width: 248px;
   padding: 10px 14px;
-  border-radius: 10px;
+  border-radius: var(--app-radius-lg, 12px);
   border: 1px solid var(--app-border);
-  background: rgba(15, 18, 24, 0.82);
-  backdrop-filter: blur(10px);
+  background: var(--app-surface);
   color: var(--app-text);
   text-align: left;
   cursor: pointer;
   transition:
-    border-color 160ms ease,
-    background-color 160ms ease,
-    box-shadow 180ms ease;
+    border-color var(--app-duration-fast, 150ms) var(--app-ease),
+    background-color var(--app-duration-fast, 150ms) var(--app-ease),
+    box-shadow var(--app-duration-fast, 150ms) var(--app-ease);
 }
 .welcome-card-chip[data-magnet="true"],
 .welcome-card-chip:hover,
 .welcome-card-chip:focus-visible {
   border-color: var(--app-accent-border);
-  background: rgba(20, 24, 34, 0.94);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
+  background: var(--app-hover);
+  box-shadow: 0 8px 24px var(--app-shadow);
   outline: none;
 }
 .welcome-card-chip:focus-visible {
@@ -125,14 +124,14 @@
   width: 32px;
   height: 32px;
   flex-shrink: 0;
-  border-radius: 8px;
+  border-radius: var(--app-radius-md, 8px);
   border: 1px solid var(--app-border);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--app-muted);
   color: var(--app-secondary);
   font-size: 15px;
   transition:
-    color 160ms ease,
-    border-color 160ms ease;
+    color var(--app-duration-fast, 150ms) var(--app-ease),
+    border-color var(--app-duration-fast, 150ms) var(--app-ease);
 }
 .welcome-card-chip[data-magnet="true"] .welcome-card-icon,
 .welcome-card-chip:hover .welcome-card-icon {
@@ -209,16 +208,16 @@
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(7, 9, 13, 0.56);
-  backdrop-filter: blur(4px);
-  animation: welcome-backdrop-in 240ms ease both;
+  background: color-mix(in srgb, var(--app-bg) 68%, transparent);
+  backdrop-filter: blur(6px);
+  animation: welcome-backdrop-in 200ms var(--app-ease) both;
 }
 .welcome-detail-backdrop.is-closing {
-  background: rgba(7, 9, 13, 0);
+  background: transparent;
   backdrop-filter: blur(0px);
   transition:
-    background-color 220ms ease,
-    backdrop-filter 220ms ease;
+    background-color 180ms var(--app-ease),
+    backdrop-filter 180ms var(--app-ease);
 }
 @keyframes welcome-backdrop-in {
   from {
@@ -231,11 +230,11 @@
 
 .welcome-detail-card {
   width: min(520px, calc(100% - 16px));
-  padding: 22px 24px;
-  border-radius: 14px;
-  border: 1px solid var(--app-border-strong, rgba(255, 255, 255, 0.14));
-  background: #12151c;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.52);
+  padding: 24px;
+  border-radius: var(--app-radius-xl, 16px);
+  border: 1px solid var(--app-border-strong);
+  background: var(--app-surface);
+  box-shadow: var(--app-overlay-shadow);
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -317,10 +316,10 @@
   background: var(--app-accent);
 }
 .welcome-detail-example {
-  padding: 10px 12px;
-  border-radius: 8px;
+  padding: 12px;
+  border-radius: var(--app-radius-md, 8px);
   border: 1px solid var(--app-border);
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--app-muted);
   display: flex;
   flex-direction: column;
   gap: 4px;
