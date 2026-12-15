@@ -89,12 +89,6 @@ const mimeByExt: Record<string, string> = {
   ".7z": "application/x-7z-compressed",
   ".tar": "application/x-tar",
   ".gz": "application/gzip",
-  ".exe": "application/vnd.microsoft.portable-executable",
-  ".msi": "application/x-msi",
-  ".dmg": "application/x-apple-diskimage",
-  ".apk": "application/vnd.android.package-archive",
-  ".pkg": "application/octet-stream",
-  ".deb": "application/vnd.debian.binary-package",
 };
 export function isSupportedUpload(name: string, mime: string) {
   return mimeByExt[extname(name).toLowerCase()] === mime;
@@ -328,11 +322,8 @@ export async function inspectAgentUpload(
   } else if (
     [".zip", ".rar", ".7z", ".tar", ".gz"].includes(ext)
   ) {
+    if (ext === ".zip") validateOfficeZip(b);
     metadata.note = "压缩包文件，支持在右侧面板查看校验与目录结构（不自动解压执行）。";
-  } else if (
-    [".exe", ".msi", ".dmg", ".apk", ".pkg", ".deb"].includes(ext)
-  ) {
-    metadata.note = "软件安装包文件，仅提供校验信息查看与安全下载，绝不在网页端自动运行。";
   } else if (mime.startsWith("audio/")) {
     Object.assign(metadata, await inspectAudio(b, ext));
   } else if (mime.startsWith("video/")) {

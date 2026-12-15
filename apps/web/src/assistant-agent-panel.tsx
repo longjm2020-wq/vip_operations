@@ -55,7 +55,7 @@ const sizeLabel = (size: number) =>
     : `${(size / MiB).toFixed(1)} MB`;
 
 const ALLOWED_UPLOAD_EXT_RE =
-  /\.(png|jpe?g|webp|gif|svg|pdf|txt|srt|md|csv|json|html?|docx|xlsx|pptx|mp4|mov|webm|wav|mp3|m4a|zip|rar|7z|tar|gz|exe|msi|dmg|apk|pkg|deb)$/i;
+  /\.(png|jpe?g|webp|gif|svg|pdf|txt|srt|md|csv|json|html?|docx|xlsx|pptx|mp4|mov|webm|wav|mp3|m4a|zip|rar|7z|tar|gz)$/i;
 
 /** 前端大图上传前自动高质量等比缩放（仅针对 >4MB 图片，长边限制 2400px，大幅缩短多张单反原图上传时间） */
 async function prepareUploadFile(file: File): Promise<File> {
