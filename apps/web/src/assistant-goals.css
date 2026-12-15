@@ -154,6 +154,51 @@
   background: #1e2430;
   height: 43px;
 }
+.goal-inbox {
+  display: flex;
+  align-items: center;
+  margin: 6px 16px;
+  padding: 5px 10px;
+  gap: 10px;
+  border-radius: 10px;
+  background: #1a2945;
+}
+.goal-inbox > button:first-child {
+  background: transparent;
+  border: none;
+  color: #c8d8ff;
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.goal-inbox .ant-btn { color: #c8d8ff; }
+.goal-operating {
+  margin: 14px 0;
+  padding: 14px 16px;
+  background: #182238;
+  border-left: 3px solid #829df7;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.goal-operating strong,
+.goal-operating summary {
+  color: var(--g-accent);
+}
+.goal-operating p,
+.goal-operating label {
+  font-size: 13px;
+  margin: 5px 0;
+}
+.goal-operating small {
+  font-size: 12px;
+}
+.goal-operating summary {
+  cursor: pointer;
+  font-size: 13px;
+}
 .goal-time {
   margin-bottom: 12px;
 }

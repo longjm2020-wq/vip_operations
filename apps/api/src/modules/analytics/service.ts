@@ -361,6 +361,21 @@ const daySourceCte = `day_source AS MATERIALIZED (
   ORDER BY d::date, i.end_date DESC, COALESCE(i.completed_at, i.created_at) DESC, i.normalization_version DESC, i.id DESC
 )`;
 
+/** Daily goal input uses only four aggregate measures and the dashboard's exact import precedence. */
+export async function operatingSales(c: Context, end: string, recap: boolean) {
+  requirePermission(c.actor, "analytics.read");
+  return rows(db, `WITH ${daySourceCte}
+    SELECT r.business_date::text AS date,
+      sum((r.payload->'metrics'->>'salesAmount')::numeric)::float8 AS "salesAmount",
+      sum((r.payload->'metrics'->>'netSalesAmount')::numeric)::float8 AS "netSalesAmount",
+      sum((r.payload->'metrics'->>'salesQty')::numeric)::float8 AS "salesQty",
+      sum((r.payload->'metrics'->>'returnsQty')::numeric)::float8 AS "returnsQty"
+    FROM day_source ds JOIN compass_records r
+      ON r.import_id=ds.import_id AND r.business_date=ds.business_date
+    GROUP BY r.business_date ORDER BY r.business_date`,
+    "style", shiftCompassDate(end, recap ? -13 : -1), end);
+}
+
 export async function dashboard(
   input: unknown,
   tx: Tx = db,

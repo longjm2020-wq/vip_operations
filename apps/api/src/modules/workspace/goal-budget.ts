@@ -12,6 +12,7 @@ export type GoalDispatch = {
   round: number;
   allowance: number;
   urgent: boolean;
+  compass?: boolean;
   deadline?: string;
 };
 

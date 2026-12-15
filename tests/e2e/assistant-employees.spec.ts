@@ -384,6 +384,50 @@ test("直接描述每周任务，核对时间后才安排", async ({ page }, tes
   expect(state.submissions).toHaveLength(0);
 });
 
+test("持续经营先显示预算和数据范围，简报可从对话直达目标", async ({page},testInfo)=>{
+  await setup(page,2);
+  const goals: Record<string,unknown>[]=[];
+  await page.route("**/api/v1"+root+"/goals",async route=>{
+    const req=route.request();
+    if(req.method()==="POST")goals.push({...req.postDataJSON(),version:1,status:"ACTIVE",
+      nextDueAt:new Date().toISOString(),completed:0,history:[],note:""});
+    await route.fulfill({json:{data:goals}});
+  });
+  await page.route("**/api/v1"+root+"/operating-notices",route=>route.fulfill({json:{data:goals.length?[{
+    id:goals[0].id,key:"first",message:"派单暂停，请核对",name:"店铺经营"
+  }]:[]}}));
+  await page.goto("/my-workspace");
+  const composer=page.locator(".assistant-compose:visible").first();
+  await composer.getByText(/告诉小序你想完成什么/).first().click({timeout:25000});
+  const input=composer.locator("textarea").first();
+  await input.fill("未来30天，每天分析店铺经营数据，寻找增长机会，每周向我汇报成果");
+  await expect(composer.getByText("建议团队协作")).toBeVisible();
+  await input.press("Enter");
+  const review=page.getByRole("region",{name:"目标工作台"});
+  await expect(review.getByLabel("执行轮数")).toHaveValue("30");
+  await expect(review.getByLabel("持续经营")).toBeChecked();
+  await expect(review.getByLabel("每轮使用经营罗盘汇总")).not.toBeChecked();
+  await expect(review.getByRole("button",{name:/开始执行/})).toBeDisabled();
+  await review.getByRole("button",{name:"填入最低预算"}).click();
+  await review.getByLabel("每轮使用经营罗盘汇总").check();
+  await expect(review).toContainText("未更新至昨日会暂停派单");
+  await review.screenshot({path:testInfo.outputPath("operations.png"),animations:"disabled"});
+  await review.getByRole("button",{name:/开始执行/}).click();
+  await expect.poll(()=>goals.length).toBe(1);
+  expect(goals[0]).toMatchObject({operations:"compass",budget:15,rounds:30});
+  await expect(review.getByRole("region",{name:"经营简报"})).toBeVisible();
+  Object.assign(goals[0],{status:"BLOCKED",note:"请更新报表后重新派单"});
+  await page.reload();
+  await page.getByRole("tab",{name:"对话",exact:true}).click();
+  const notice=page.getByRole("button",{name:/经营简报 · 派单暂停/});
+  await expect(notice).toBeVisible({timeout:15000});
+  await notice.click();
+  await expect(review.getByRole("button",{name:"重新派单"})).toBeVisible();
+  await expect(review.getByRole("region",{name:"经营简报"})).toContainText("请更新报表");
+  await page.setViewportSize({width:390,height:840});
+  expect(await review.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(2);
+});
+
 async function openEmployee(page: Page, name: string) {
   await page
     .getByRole("button", { name: `打开员工：${name}`, exact: true })

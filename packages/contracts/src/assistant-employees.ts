@@ -318,6 +318,7 @@ export const employeeTaskContextSchema = z
     goalId: z.string().uuid().optional(),
     goalBudgetRmb: z.number().min(0.5).max(200).optional(),
     goalDeadline: z.string().datetime().optional(),
+    goalCompass: z.literal(true).optional(),
     employeeId: z.string().uuid().optional(),
     employees: z
       .array(

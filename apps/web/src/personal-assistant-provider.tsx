@@ -147,7 +147,7 @@ import {
   AssistantEmployeesPanel,
   type EmployeeDraft,
 } from "./assistant-employees";
-import { AssistantGoals, type GoalHandoff } from "./assistant-goals";
+import { AssistantGoals, OperatingInbox, type GoalHandoff } from "./assistant-goals";
 import { goalDraft } from "./assistant-goal-draft";
 import { parseVoiceCommand } from "../../../packages/contracts/src/assistant-voice-commands.js";
 import { assistantPublicText } from "../../../packages/contracts/src/ai-presentation";
@@ -353,6 +353,7 @@ export function PersonalAssistantProvider({
   const [webPaused, setWebPaused] = useState(false);
   const [workMode, setWorkMode] = useState<WorkMode>("smart");
   const [handoff, setHandoff] = useState<GoalHandoff>();
+  const [inboxGoal, setInboxGoal] = useState<string>();
   const [workSettings, setWorkSettings] = useState<WorkSettingsView | null>(null);
   useEffect(() => {
     const stop = () => { backgroundRun.current?.cancel(); backgroundRun.current = null; };
@@ -376,6 +377,7 @@ export function PersonalAssistantProvider({
     setWorkMode("smart");
     setWorkSettings(null);
     setHandoff(undefined);
+    setInboxGoal(undefined);
     setWebPaused(false);
     setIncludeMemoryState(readIncludeMemoryPreference(user.id));
     setActiveThreadId(crypto.randomUUID());
@@ -4527,6 +4529,7 @@ export function PersonalAssistantProvider({
       {allowed && panelSection === "goals" && (
         <AssistantGoals
           key={user.id}
+          initialId={inboxGoal}
           draft={handoff?.owner === user.id ? handoff : undefined}
           onDismiss={(submitted) => {
             if (!handoff || currentOwner.current !== handoff.owner) return;
@@ -5595,6 +5598,9 @@ export function PersonalAssistantProvider({
               </div>
             </WorkspaceDualSidebar>
             <div className="chat-codex-main">
+              {allowed && chatVisible && !handoff && (
+                <OperatingInbox key={user.id} open={id=>{setInboxGoal(id);selectSection("goals");}}/>
+              )}
               <div className="workspace-inline-chat-scroll chat-codex-scroll assistant-chat-body ant-drawer-body">
                 {chatContent}
               </div>

@@ -11,6 +11,7 @@ export const goalCreateSchema = z
     hours: z.number().int().min(1).max(168).optional(),
     budget: z.number().int().min(1).max(10000),
     review: z.boolean().default(false),
+    operations: z.enum(["materials", "compass"]).optional(),
     attachmentIds: z.array(z.string().uuid()).max(6).default([]),
     startAt: z.string().datetime().optional(),
   })
@@ -23,6 +24,7 @@ export const goalCreateSchema = z
           (v.mode === "urgent" ? !!v.hours && !v.startAt : !v.hours),
     "请核对周期、次数和加急时间",
   )
+  .refine((v) => !v.operations || v.mode === "daily", "持续经营需要每天推进")
   .refine((v) => v.budget >= v.rounds * 0.5, "每轮至少预留 0.5 元预算");
 export type GoalConfig = z.infer<typeof goalCreateSchema>;
 export const goalControlSchema = z
@@ -45,6 +47,9 @@ export type GoalRound = {
   pending: number;
   steps: number;
   passed: number;
+  accepted?: number;
+  rejected?: number;
+  deliveryMinutes?: number | null;
   createdAt: string;
 };
 export type AssistantGoal = GoalConfig & {

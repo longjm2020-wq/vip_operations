@@ -26,7 +26,7 @@ function numberOf(s?: string): number | undefined {
 
 const quantity = "([0-9]{1,5}|[一二两三四五六七八九十]{1,3})";
 const countPattern = new RegExp(
-  "(?:连续|持续|一共|共|坚持|执行)\\s*" +
+  "(?:连续|持续|一共|共|坚持|执行|接下来|未来)\\s*" +
     quantity +
     "\\s*(?:个)?(天|周|星期|轮|次)",
   "u",
@@ -118,7 +118,22 @@ function firstOccurrence(
   return { start: localStamp(at) };
 }
 
+export function operatingRequest(text: string) {
+  return (
+    /经营|店铺|销售|销量|转化率|库存|退货率|利润|电商|营业额/u.test(text) &&
+    /持续经营|经营目标|经营效率|增长机会|提升|提高|改善|改进|优化|复盘|降本|降低|增长|跟踪经营|经营分析/u.test(
+      text,
+    )
+  );
+}
+
 export function goalTiming(text: string, now: Date): Timing {
+  // A weekly recap of daily operations is an output, not a second schedule.
+  if (operatingRequest(text) && /每天|每日/u.test(text))
+    text = text.replace(
+      /每(?:个)?(?:周|星期)(?:进行一次|给我|向我|做一次|提交|生成|进行|做)?(?:汇报|复盘|总结|周报)/gu,
+      "阶段复盘",
+    );
   const daily = /(?:每天|每日)(?!的)/u.exec(text);
   const weekly = /每(?:个)?(?:周|星期)(?!的)/u.exec(text);
   const recurrence = daily || weekly;

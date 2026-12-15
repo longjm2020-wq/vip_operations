@@ -15,7 +15,8 @@ import {
   type GoalConfig,
   type GoalDelivery,
 } from "../../../../../packages/contracts/src/assistant-goals.js";
-import { canonical, hash, fail, parse, type Context } from "../../core.js";
+import { canonical, hash, fail, parse, requirePermission, type Context } from "../../core.js";
+import { operationInstructions } from "./goal-operations.js";
 import { assistantPublicText } from "../../../../../packages/contracts/src/ai-presentation.js";
 import { requireAssistant } from "./assistant-memory.js";
 import { createEmployeeTask } from "./assistant-employees.js";
@@ -37,6 +38,7 @@ export async function createGoal(c: Context, input: unknown) {
     c.actor.id,
   );
   if (previous?.request_hash === fingerprint) return { id: body.id };
+  if (body.operations === "compass") requirePermission(c.actor,"analytics.read");
   if (body.attachmentIds.length) await ownedAgentFiles(c, body.attachmentIds);
   const saved = await one(
     db,
@@ -54,6 +56,31 @@ export async function createGoal(c: Context, input: unknown) {
   return { id: body.id };
 }
 
+// Compact owner-only inbox. Never send report contents to the conversation.
+export async function operatingNotices(c:Context){
+  requireAssistant(c);
+  const records=await rows(db,`SELECT g.id,g.version,g.status,g.completed,left(g.config->>'goal',100) AS goal,
+    r.status AS task_status
+    FROM public.personal_assistant_goals g
+    LEFT JOIN public.personal_assistant_team_runs r ON r.id=g.active_run_id AND r.user_id=g.user_id
+    WHERE g.user_id=$1::bigint AND g.config->>'operations' IN ('materials','compass')
+      AND (g.status IN ('BLOCKED','REVIEW','DONE') OR
+        (g.status='ACTIVE' AND (r.status IN ('FAILED','NEEDS_USER') OR (g.active_run_id IS NULL AND g.completed>0))))
+    ORDER BY (g.status IN ('REVIEW','BLOCKED') OR COALESCE(r.status IN ('FAILED','NEEDS_USER'),false)) DESC,
+      g.updated_at DESC LIMIT 12`,c.actor.id);
+  return records.map(row=>({
+    id:row.id,
+    key:[row.id,row.version,row.status,row.task_status].join("-"),
+    name:assistantPublicText(row.goal).slice(0,36),
+    message: row.status==="BLOCKED"?"派单暂停，请核对":
+      row.status==="REVIEW"?"本轮成果待你确认":
+      row.status==="DONE"?"期末成果已验收":
+      row.task_status==="FAILED"?"执行失败，请核对":
+      row.task_status==="NEEDS_USER"?"需要补充资料":
+      "第"+row.completed+"轮"+(row.completed%7===0?"周报":"日报")+"成果已验收",
+  }));
+}
+
 export async function listGoals(c: Context): Promise<AssistantGoal[]> {
   requireAssistant(c);
   const goals = await rows(
@@ -63,11 +90,19 @@ export async function listGoals(c: Context): Promise<AssistantGoal[]> {
  SELECT jsonb_agg(jsonb_build_object('id',a.run_id,'number',a.round_no,'createdAt',a.created_at,
  'allowance',a.allowance,'used',a.used,'held',a.held,'pending',a.pending,
  'paused',t.paused,'status',r.status,'stage',r.stage,
+ 'accepted',delivery.accepted,'rejected',delivery.rejected,
+ 'deliveryMinutes',CASE WHEN r.status='DONE' AND delivery.last_at IS NOT NULL THEN greatest(0,ceil(extract(epoch from (delivery.last_at-a.created_at))/60)) END,
  'steps',jsonb_array_length(COALESCE(r.state->'steps','[]'::jsonb)),
  'passed',(SELECT count(*) FROM jsonb_array_elements(r.state->'steps') s WHERE s->>'status'='DONE')) ORDER BY a.round_no DESC) AS rounds
  FROM public.personal_assistant_goal_rounds a
  JOIN public.personal_assistant_team_runs r ON r.id=a.run_id AND r.user_id=a.user_id
  JOIN public.personal_assistant_employee_tasks t ON t.run_id=a.run_id AND t.user_id=a.user_id
+ LEFT JOIN LATERAL (
+   SELECT count(*) FILTER (WHERE f.status='ACCEPTED') AS accepted,
+    count(*) FILTER (WHERE f.status='REJECTED') AS rejected,
+    max(f.created_at) FILTER (WHERE f.status='ACCEPTED') AS last_at
+   FROM public.personal_assistant_team_artifacts f WHERE f.run_id=a.run_id AND f.user_id=a.user_id
+ ) delivery ON true
  WHERE a.goal_id=g.id AND a.user_id=g.user_id) history ON true
  WHERE g.user_id=$1::bigint ORDER BY (g.status IN ('DONE','STOPPED')),g.created_at DESC`,
     c.actor.id,
@@ -301,11 +336,12 @@ async function dispatch(g: Row, c: Context) {
   if (allowance < 0.5)
     fail("GOAL_BUDGET", "剩余工作模型预算不足，请核对历史用量。");
   const deadline = g.deadline_at ? iso(g.deadline_at) : undefined;
+  const guidance = config.operations ? await operationInstructions(c,config,round) : "";
   await createEmployeeTask(
     c,
     {
       id: c.requestId,
-      goal: goalInstruction(config, round, deadline),
+      goal: [goalInstruction(config, round, deadline), guidance].filter(Boolean).join("\n"),
       attachmentIds: config.attachmentIds,
       groupName: `第${round}轮 · ${config.goal.replace(/\s+/g, " ").slice(0, 28)}`,
     },
@@ -316,6 +352,7 @@ async function dispatch(g: Row, c: Context) {
         round,
         allowance,
         urgent: config.mode === "urgent",
+        compass: config.operations === "compass",
         deadline,
       },
     },

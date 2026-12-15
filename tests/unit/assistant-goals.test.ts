@@ -53,6 +53,7 @@ import {
   controlGoal,
   createGoal,
   goalDeliveries,
+  operatingNotices,
   listGoals,
   nextSlot,
   pollGoals,
@@ -62,6 +63,7 @@ import { claimAssistantRuns } from "../../apps/api/src/modules/workspace/employe
 import { continueEmployeeTask } from "../../apps/api/src/modules/workspace/assistant-employees.js";
 import { goalCreateSchema } from "../../packages/contracts/src/assistant-goals.js";
 
+import {shanghaiDate,shiftCompassDate} from "../../packages/contracts/src/compass-analytics.js";
 const owner = actor();
 const context = async (id: string, requestId: string) => ({
   ...actor(id),
@@ -81,6 +83,8 @@ beforeAll(async () => {
   const pg = (fixture.database = new PGlite());
   await pg.exec(`CREATE TABLE users(id bigint PRIMARY KEY);
  INSERT INTO users VALUES(7),(8);
+ CREATE TABLE compass_imports(id int PRIMARY KEY,dimension text,status text,start_date date,end_date date,completed_at timestamptz,created_at timestamptz,normalization_version int);
+ CREATE TABLE compass_records(import_id int,business_date date,payload jsonb);
  CREATE TABLE personal_assistant_jobs(id uuid,request_id uuid,user_id bigint,title text,kind text,model text,status text,stage text,error_note text,updated_at timestamptz,created_at timestamptz);
  CREATE TABLE personal_assistant_files(id uuid,user_id bigint,name text,mime text,size bigint,source text,metadata jsonb,created_at timestamptz);`);
   for (const name of [
@@ -111,6 +115,60 @@ async function finish(id: string, accept = true) {
     );
 }
 describe("工作台目标", () => {
+  it("requires explicit permission and fresh indicators on each operating round", async()=>{
+    const goal={...sample(), operations:"compass",goal:"每天复盘店铺经营"};
+    const limited = actor();
+    limited.actor.permissions=["product.read","product.update"];
+    await expect(createGoal(limited,goal)).rejects.toThrow();
+    await createGoal(owner,goal);
+    const end=shiftCompassDate(shanghaiDate(),-1);
+    await tick();
+    const blocked=await read();
+    expect(blocked.status).toBe("BLOCKED");
+    expect(blocked.note).toContain("昨日");
+    expect(blocked.history).toHaveLength(0);
+    expect(await operatingNotices(actor("8"))).toEqual([]);
+    expect((await operatingNotices(owner))[0].message).toContain("暂停");
+    await controlGoal(owner,goal.id,{action:"retry",version:blocked.version});
+    const pg=fixture.database!;
+    await pg.query("INSERT INTO compass_imports VALUES(1,'style','COMPLETE',$1,$1,now(),now(),1),(2,'style','COMPLETE',$1,$1,now(),now(),2),(3,'article','COMPLETE',$1,$1,now(),now(),1)",[end]);
+    await pg.query(`INSERT INTO compass_records VALUES
+      (1,$1,'{"metrics":{"salesAmount":333}}'),
+      (2,$1,'{"metrics":{"salesAmount":225.50},"secret":"PRIVATE"}'),
+      (3,$1,'{"metrics":{"salesAmount":555}}')`,[end]);
+    await tick();
+    const [run] = await claimAssistantRuns([randomUUID()]);
+    expect(run.input.goal).toContain("225.5");
+    expect(run.input.goal).not.toContain("PRIVATE");
+    expect(run.input.employeeContext.goalCompass).toBe(true);
+    await finish(run.id);
+    await tick();
+    expect((await operatingNotices(owner))[0].message).toContain("日报");
+    expect((await read()).history[0]).toMatchObject({accepted:1,rejected:0});
+    await fixture.database!.exec("UPDATE personal_assistant_goals SET next_due_at=now()-interval '2 days'");
+    await pollGoals(async()=>limited,new AbortController().signal);
+    expect((await read()).history).toHaveLength(1);
+    expect((await read()).status).toBe("BLOCKED");
+  });
+  it("keeps operations on supplied material by default and corrects the next round after rejections",async()=>{
+    await fixture.database!.exec("TRUNCATE compass_imports,compass_records");
+    await createGoal(owner,{...sample(),operations:"materials"});
+    await tick();
+    const [run]=await claimAssistantRuns([randomUUID()]);
+    expect(run.input.goal).toContain("首周行动");
+    await finish(run.id);
+    await fixture.database!.query(
+      "INSERT INTO personal_assistant_team_artifacts(id,user_id,run_id,step_id,member_id,attempt,title,kind,status) VALUES($1,7,$2,'first','writer',2,'旧稿','text','REJECTED')",
+      [randomUUID(), run.id]);
+    await tick();
+    await fixture.database!.exec("UPDATE personal_assistant_goals SET next_due_at=now()-interval '2 days'");
+    await tick();
+    const [next]=await claimAssistantRuns([randomUUID()]);
+    expect(next.input.goal).toContain("期末总结");
+    expect(next.input.goal).toContain("退回1次");
+    expect(next.input.goal).toContain("按验收标准自查");
+    expect(next.input.goal).toContain("固定附件");
+  });
   it("reserves employee calls and money together or neither", async () => {
     await createGoal(owner, sample());
     await tick();

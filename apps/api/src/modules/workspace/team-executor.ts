@@ -2740,6 +2740,8 @@ export async function runTeamExecution(
     );
     c.actor.permissions = perms.map((p) => p.code);
     requireAssistant(c);
+    if (input.employeeContext?.goalCompass && !c.actor.permissions.includes("analytics.read"))
+      throw new TeamNeedsUser("经营分析查看权限已变化，请核对权限后继续。");
     signal.throwIfAborted();
   };
   const settings = async () => {

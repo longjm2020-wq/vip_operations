@@ -955,6 +955,7 @@ export async function createEmployeeTask(
             goalId: dispatch.id,
             goalBudgetRmb: allowance,
             goalDeadline: dispatch.deadline,
+            ...(dispatch.compass ? {goalCompass:true as const} : {}),
           }
         : {}),
       origin: effectiveOrigin,

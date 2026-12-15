@@ -1,9 +1,14 @@
-import { goalTiming, modelBudget } from "./assistant-goal-schedule.js";
+import {
+  goalTiming,
+  modelBudget,
+  operatingRequest,
+} from "./assistant-goal-schedule.js";
 
 export type GoalDraft = ReturnType<typeof goalTiming> & {
   goal: string;
   budget?: string;
   suggestion?: string;
+  operations?: boolean;
 };
 
 const assignment =
@@ -167,8 +172,15 @@ export function goalDraft(
   );
   if (goal.length < 2 || question.test(text)) return;
   const timing = goalTiming(text, options.now ?? new Date());
-  const draft = { goal, ...timing, budget: modelBudget(text) };
+  const operations = timing.mode === "daily" && operatingRequest(text);
+  const draft = { goal, ...timing, budget: modelBudget(text), operations };
   if (match) return draft;
   const suggestion = inferTeam(text, timing);
-  if (suggestion) return { ...draft, suggestion };
+  if (suggestion)
+    return {
+      ...draft,
+      suggestion: operations
+        ? "建议每天核对经营变化，每七轮复盘一次，最后汇总成果和风险。"
+        : suggestion,
+    };
 }

@@ -29,6 +29,7 @@ import {
 } from "../../../packages/contracts/src/assistant-goals";
 import "./assistant-goals.css";
 import { GoalRoom } from "./goal-room";
+import { operatingPlan, operatingMetrics, operatingAdvice } from "../../../packages/contracts/src/goal-operations";
 
 const root = "/my-workspace/assistant/employees";
 const modes = {
@@ -158,6 +159,9 @@ function Editor({
   cancel?: () => void;
   chatOnly?: () => void;
 }) {
+  const canReadCompass = useUser().permissions.includes("analytics.read");
+  const [operations,setOperations] = useState(Boolean(draft?.operations));
+  const [compass,setCompass] = useState(false);
   const [id] = useState(() => draft?.requestId ?? crypto.randomUUID());
   const [goal, setGoal] = useState(draft?.goal ?? ""),
     [criteria, setCriteria] = useState("");
@@ -187,6 +191,11 @@ function Editor({
   const minBudget = Math.ceil(count * 0.5);
   const examples = [
     {
+      name: "30 天经营",
+      text: "未来30天，每天分析店铺经营数据，找出增长机会，提出改善措施，每周复盘。缺少数据时先问我。",
+      mode: "daily",
+    },
+    {
       name: "上新文案",
       text: "为附件中的每款女装准备商品标题、卖点和尺码说明，汇总为一张表，缺失数据标明待确认。",
       mode: "urgent",
@@ -209,6 +218,7 @@ function Editor({
       criteria,
       mode,
       rounds: count,
+      ...(mode==="daily" && operations ? {operations: compass && canReadCompass ? "compass" : "materials"} : {}),
       hours: mode === "urgent" ? Number(hours) : undefined,
       startAt:
         mode !== "urgent" && start ? new Date(start).toISOString() : undefined,
@@ -279,6 +289,10 @@ function Editor({
                 onClick={() => {
                   setGoal(e.text);
                   setMode(e.mode);
+                  const operating = e.name === "30 天经营";
+                  setOperations(operating);
+                  setCompass(false);
+                  setRounds(operating ? "30" : "7");
                 }}
               >
                 {e.name}
@@ -291,7 +305,7 @@ function Editor({
             执行方式
             <select
               value={mode}
-              onChange={(e) => setMode(e.target.value as GoalConfig["mode"])}
+              onChange={(e) => {setMode(e.target.value as GoalConfig["mode"]);setCompass(false);}}
             >
               {Object.entries(modes).map(([key, value]) => (
                 <option key={key} value={key}>
@@ -338,6 +352,25 @@ function Editor({
             />
           </label>
         </div>
+        {mode==="daily" && (
+          <div className="goal-operating">
+            <label className="goal-check">
+              <input type="checkbox" checked={operations}
+                onChange={e=>{setOperations(e.target.checked);setCompass(false);}} />
+              持续经营
+            </label>
+            {operations && <>
+              <p>首轮确认基线，之后每天核对变化，每 7 轮复盘，末轮总结。报告随成果交付。</p>
+              {canReadCompass && <label className="goal-check">
+                <input type="checkbox" checked={compass} onChange={e=>setCompass(e.target.checked)} />
+                每轮使用经营罗盘汇总
+              </label>}
+              <small>{canReadCompass && compass
+                ? "将款号整体销售额、净额、销量和退货量交给工作模型。未更新至昨日会暂停派单。"
+                : "使用你提供的资料。原附件不会自动更新，缺少当期资料时需要补充。"}</small>
+            </>}
+          </div>
+        )}
         {showTime && <div className="goal-time">{startField}</div>}
         {draft?.timingNote && mode === draft.mode && (
           <p className="goal-warn">{draft.timingNote}</p>
@@ -357,6 +390,7 @@ function Editor({
         {Number(budget) < minBudget && (
           <p className="goal-warn">
             执行 {count} 轮至少需要 ¥{minBudget} 的总预算。
+            {minBudget <= 10000 && !draft?.budget && <Button size="small" onClick={()=>setBudget(String(minBudget))}>填入最低预算</Button>}
           </p>
         )}
         <details className="goal-settings">
@@ -561,6 +595,65 @@ function RoundView({ round, task, canContinue, refresh }: {
   );
 }
 
+type Notice = {id:string;key:string;name:string;message:string};
+export function OperatingInbox({open}:{open:(id:string)=>void}){
+  const user=useUser();
+  const storage="xuti:operating-seen:"+user.id;
+  const [seen,setSeen]=useState<string[]>(()=>{
+    try{
+      const keys=JSON.parse(localStorage.getItem(storage)||"[]");
+      return Array.isArray(keys)?keys.filter((k)=>typeof k==="string").slice(-80):[];
+    }catch{return [];}
+  });
+  const notices=useQuery({
+    queryKey:["operating-notices",user.id],
+    queryFn:async()=>(await api(root+"/operating-notices")).data as Notice[],
+    refetchInterval:90000,
+    retry:false,
+  });
+  const item=Array.isArray(notices.data)?notices.data.find(n=>n?.key && !seen.includes(n.key)):undefined;
+  if(!item)return null;
+  function dismiss(key:string){
+    const next=[...seen,key].slice(-80);
+    setSeen(next);
+    try{localStorage.setItem(storage,JSON.stringify(next));}catch{/* Session only. */}
+  }
+  return <div className="goal-inbox" role="status">
+    <button type="button" onClick={()=>{dismiss(item.key);open(item.id);}}>
+      <strong>经营简报 · {item.message}</strong>　{item.name}
+    </button>
+    <Button type="text" size="small" onClick={()=>dismiss(item.key)}>已读</Button>
+  </div>;
+}
+
+function OperationsReport({goal:g,round}:{goal:AssistantGoal;round?:GoalRound}){
+  const n=round?.number ?? 1;
+  const historical=round && round.id!==g.history[0]?.id;
+  const plan=operatingPlan(n,g.rounds);
+  const history=g.history.filter(r=>r.number>=plan.start && r.number<=n);
+  const stats=operatingMetrics(history);
+  const advice=operatingAdvice(history);
+  const next=g.status==="REVIEW"?"等待你确认本轮成果。":
+    g.status==="BLOCKED"?g.note:
+    g.status==="DONE"?"已完成，请复核最终成果。":
+    g.status==="STOPPED"?"已停止派单。":
+    g.status==="PAUSED"?"恢复后再继续。":
+    round?.status==="NEEDS_USER"?"请在下方补充资料。":
+    round?.status==="FAILED"?"请查看本轮失败原因后继续。":advice;
+  return <section className="goal-operating" aria-label="经营简报">
+    <strong>第 {plan.week} 阶段 · 第 {plan.start}–{plan.end} 轮</strong>
+    <p>第 {n} 轮 · {plan.report}　{plan.focus}</p>
+    <p>{historical ? advice : next}</p>
+    <details>
+      <summary>本阶段已验收 {stats.accepted} 份 · 退回 {stats.rejected} 次 · {stats.pending ? "费用待核算" : "工作模型约 "+money(stats.used)}</summary>
+      <p>截至第 {n} 轮，平均每份模型费用{stats.perDelivery === null?"待核算":"约 "+money(stats.perDelivery)}，
+        {stats.minutes===null?"暂无完成用时":"已完成轮次平均用时 "+Math.ceil(stats.minutes)+" 分钟"}。</p>
+      <small>按阶段已记费用均摊至已验收成果，用时从派单算至最后一份通过验收的成果生成。搜索和媒体费用另计。</small>
+    </details>
+    <small>资料来源 · {g.operations==="compass"?"经营罗盘款号汇总与所提供资料":"所提供资料"}{g.activeId || g.status!=="ACTIVE"?"":"　下一轮 "+stamp(g.nextDueAt)}</small>
+  </section>;
+}
+
 function GoalDetail({
   goal: g,
   refresh,
@@ -698,6 +791,7 @@ function GoalDetail({
           </strong>
         </div>
       </div>
+      {g.operations && <OperationsReport goal={g} round={round}/>}
       <GoalRoom goal={g} round={round} task={task.data} failed={task.isError}
         changeRound={setView} status={stateLabel(g)} />
       <p className="goal-fine">
@@ -779,12 +873,13 @@ function GoalDetail({
   );
 }
 
-export function AssistantGoals({ draft, onDismiss }: {
+export function AssistantGoals({ draft, onDismiss, initialId }: {
+  initialId?: string;
   draft?: GoalHandoff;
   onDismiss?: (submitted?: string[] | "chat") => void;
 } = {}) {
   const user = useUser();
-  const [selected, setSelected] = useState(""),
+  const [selected, setSelected] = useState(initialId ?? ""),
     [creating, setCreating] = useState(false);
   const query = useQuery({
     queryKey: ["assistant-goals", user.id],
