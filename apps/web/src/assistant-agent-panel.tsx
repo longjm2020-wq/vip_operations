@@ -433,6 +433,15 @@ export function AgentFileLink({
           aria-label={file.name}
         />
       )}
+      {preview && file.mime.startsWith("audio/") && (
+        <audio
+          src={url}
+          controls
+          preload="metadata"
+          aria-label={file.name}
+          style={{ width: "100%", maxWidth: 360, height: 36 }}
+        />
+      )}
       {openPreview && canPreviewAgentArtifact(file) ? (
         <Button
           size="small"

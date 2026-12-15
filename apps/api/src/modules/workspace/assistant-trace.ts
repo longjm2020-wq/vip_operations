@@ -79,6 +79,7 @@ const TOOL_LABELS: Record<string, string> = {
   generate_image: "提交画面生成任务",
   edit_video: "提交视频剪辑处理任务",
   generate_video: "提交视频生成任务",
+  generate_audio: "提交语音音频生成任务",
 };
 
 /** 将内部工具函数名转换为对用户友好的中文步骤名称 */

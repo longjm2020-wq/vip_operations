@@ -260,26 +260,41 @@ export async function resolveTeamVideoModel(
     referenceIds: string[];
     resolution?: string;
   },
+  options?: {
+    /** 允许在素材张数不足模型最低要求时自动通过抽帧或补绘分镜参考图补齐 */
+    allowAutoStoryboard?: boolean;
+  },
 ) {
   requirePermission(c.actor, "aigc.use");
   const models = await catalog(c);
-  const matches = (m: (typeof models)[number]) =>
+  const matchesExact = (m: (typeof models)[number]) =>
     !input ||
     (m.info.durations.includes(input.duration) &&
       m.info.aspects.includes(input.aspectRatio) &&
       input.referenceIds.length >= m.info.minImages &&
       input.referenceIds.length <= m.info.maxImages);
+  const matchesWithAutoStoryboard = (m: (typeof models)[number]) =>
+    !input ||
+    (m.info.durations.includes(input.duration) &&
+      m.info.aspects.includes(input.aspectRatio) &&
+      input.referenceIds.length <= m.info.maxImages);
   const ranked = ref ? models : await smartRankVideoModels(models);
   const found = ref
     ? models.find((m) => m.info.id === ref)
-    : ranked.find(matches);
+    : ranked.find(matchesExact) ||
+      (options?.allowAutoStoryboard
+        ? ranked.find(matchesWithAutoStoryboard)
+        : undefined);
   if (!found)
     fail(
       "VIDEO_UNAVAILABLE",
       "视频生成服务未配置或没有适合本次素材、时长和画幅的模型，请在 AIGC 服务设置中检查",
       400,
     );
-  if (!matches(found))
+  const valid = options?.allowAutoStoryboard
+    ? matchesWithAutoStoryboard(found)
+    : matchesExact(found);
+  if (!valid)
     fail(
       "VIDEO_CAPABILITY",
       "所选视频模型不支持本次参考图数量、时长或画幅；未替换模型，请调整参数",
@@ -322,8 +337,14 @@ export async function preflightTeamVideoArgs(
     aspectRatio: string;
     referenceIds: string[];
   },
+  options?: {
+    /** 预计在执行阶段通过参考视频抽帧或分镜补绘后最终提交的参考图数量 */
+    plannedReferenceCount?: number;
+  },
 ) {
-  const files = await ownedAgentFiles(c, input.referenceIds, true);
+  const files = input.referenceIds.length
+    ? await ownedAgentFiles(c, input.referenceIds, true)
+    : [];
   const { config, route } = selected;
   for (const file of files) {
     if (!file.mime.startsWith("image/")) {
@@ -358,7 +379,11 @@ export async function preflightTeamVideoArgs(
       }
     }
   }
-  const placeholderRefs = input.referenceIds.map((_, idx) =>
+  const refCount = Math.max(
+    input.referenceIds.length,
+    options?.plannedReferenceCount ?? 0,
+  );
+  const placeholderRefs = Array.from({ length: refCount }, (_, idx) =>
     route.protocol === "bailian"
       ? `https://example.com/ref-${idx + 1}.jpg`
       : "data:image/jpeg;base64,AA==",
@@ -584,6 +609,7 @@ export async function generateTeamVideo(
   job: Row,
   progress: (n: number, stage: string) => Promise<void>,
   signal: AbortSignal,
+  extraReferenceBuffers: Buffer[] = [],
 ) {
   requirePermission(c.actor, "aigc.use");
   const {
@@ -592,6 +618,8 @@ export async function generateTeamVideo(
     model: _model,
     providerRequestId: _remote,
     providerParameterMismatch: _mismatch,
+    storyboardImageModel: _storyboardModel,
+    minRequiredImages: _minRequiredImages,
     ...raw
   } = job.input;
   const input = parse(videoGenerationSchema, raw);
@@ -622,7 +650,9 @@ export async function generateTeamVideo(
   const route = selectVideoRoute(config, videoSelection);
   if (signature(route) !== videoSelection.signature || !videoKey(config, route))
     throw Error("视频服务配置已变化，未自动换模型或重新提交");
-  const files = await ownedAgentFiles(c, input.referenceIds, true);
+  const files = input.referenceIds.length
+    ? await ownedAgentFiles(c, input.referenceIds, true)
+    : [];
   const references: string[] = [];
   for (const file of files) {
     if (!file.mime.startsWith("image/"))
@@ -657,6 +687,36 @@ export async function generateTeamVideo(
       }
       references.push(signTeamVideoRefUrl(config, file.id, String(job.id)));
     } else {
+      references.push("data:image/jpeg;base64," + buffer.toString("base64"));
+    }
+  }
+  if (extraReferenceBuffers.length) {
+    if (route.protocol === "bailian") {
+      throw Error("当前百炼视频通道暂不支持自动抽帧参考，请直接附加参考图片");
+    }
+    for (const rawBuf of extraReferenceBuffers) {
+      let pipeline = openAgentImage(rawBuf);
+      const meta = await pipeline.metadata();
+      const minSide = Math.max(route.model.minImageSide || 0, 320);
+      if (meta.width && meta.height && Math.min(meta.width, meta.height) < minSide) {
+        const scale = minSide / Math.min(meta.width, meta.height);
+        pipeline = pipeline.resize({
+          width: Math.round(meta.width * scale),
+          height: Math.round(meta.height * scale),
+          fit: "inside",
+        });
+      }
+      const buffer = await pipeline
+        .resize({
+          width: 1800,
+          height: 1800,
+          fit: "inside",
+          withoutEnlargement: true,
+        })
+        .jpeg({ quality: 90 })
+        .toBuffer();
+      if (buffer.length > 5 * 1024 * 1024)
+        throw Error("视频参考帧压缩后超过5MB");
       references.push("data:image/jpeg;base64," + buffer.toString("base64"));
     }
   }

@@ -467,3 +467,214 @@ export async function compressVideoUpload(
     await rm(dir, { recursive: true, force: true });
   }
 }
+
+/**
+ * 将多段语音合成的 MP3 二进制缓冲区无缝拼接为单一标准 MP3 文件。
+ * 统一重采样为 24kHz 单声道 64kbps，避免段间元数据错乱或时长跳变。
+ */
+export async function concatMp3Buffers(
+  segments: Buffer[],
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (!segments.length) throw Error("音频合成结果为空");
+  if (segments.length === 1) return segments[0];
+  const dir = await mkdtemp(join(tmpdir(), "xuti-mp3-concat-"));
+  try {
+    const entries: string[] = [];
+    for (let i = 0; i < segments.length; i++) {
+      const segName = `seg-${i}.mp3`;
+      await writeFile(join(dir, segName), segments[i]);
+      entries.push(`file '${segName}'`);
+    }
+    const listPath = join(dir, "list.txt");
+    const output = join(dir, "merged.mp3");
+    await writeFile(listPath, entries.join("\n"));
+    await runMedia(
+      [
+        "-y",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-f",
+        "concat",
+        "-safe",
+        "1",
+        "-i",
+        listPath,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "24000",
+        "-b:a",
+        "64k",
+        output,
+      ],
+      signal,
+      90000,
+    );
+    return await readFile(output);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * 从用户上传的参考视频中按均匀时间点抽取 1~4 张高清 JPEG 关键帧，
+ * 供全模态视频生成任务作为画面风格与构图参考。
+ */
+export async function extractVideoReferenceFrames(
+  content: Buffer,
+  count = 2,
+  signal?: AbortSignal,
+): Promise<Buffer[]> {
+  const safeCount = Math.max(1, Math.min(4, Math.floor(count)));
+  const info = await inspectVideo(content);
+  const dir = await mkdtemp(join(tmpdir(), "xuti-vref-"));
+  try {
+    const input = join(dir, "source.mp4");
+    await writeFile(input, content);
+    const ratios =
+      safeCount === 1
+        ? [0.2]
+        : safeCount === 2
+          ? [0.15, 0.65]
+          : safeCount === 3
+            ? [0.12, 0.48, 0.82]
+            : [0.1, 0.35, 0.62, 0.85];
+    const frames: Buffer[] = [];
+    for (let i = 0; i < ratios.length; i++) {
+      signal?.throwIfAborted();
+      const ts = Math.max(
+        0,
+        Math.min(Math.max(0, info.duration - 0.08), info.duration * ratios[i]),
+      );
+      const out = join(dir, `ref-${i}.jpg`);
+      await runMedia(
+        [
+          "-y",
+          "-protocol_whitelist",
+          "file,pipe",
+          "-ss",
+          ts.toFixed(2),
+          "-i",
+          input,
+          "-frames:v",
+          "1",
+          "-vf",
+          "scale=min(1280\\,iw):min(1280\\,ih):force_original_aspect_ratio=decrease",
+          "-q:v",
+          "2",
+          out,
+        ],
+        signal,
+        45000,
+      );
+      frames.push(await readFile(out));
+    }
+    if (!frames.length) throw Error("参考视频未能提取关键帧");
+    return frames;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * 将音频文件（MP3 / WAV / M4A）无损视频流合轨至 MP4 成片。
+ * 严格保持原视频时长（音频偏短自动补静音，偏长则在视频结束处精准截断）。
+ */
+export async function muxVideoWithAudio(
+  videoContent: Buffer,
+  audioContent: Buffer,
+  audioExt: string,
+  mode: "replace" | "mix" = "replace",
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  const safeExt =
+    audioExt === ".wav" || audioExt === ".mp3" || audioExt === ".m4a"
+      ? audioExt
+      : ".mp3";
+  const videoInfo = await inspectVideo(videoContent);
+  const dir = await mkdtemp(join(tmpdir(), "xuti-mux-"));
+  try {
+    const videoPath = join(dir, "video.mp4");
+    const audioPath = join(dir, `audio${safeExt}`);
+    const outputPath = join(dir, "muxed.mp4");
+    await writeFile(videoPath, videoContent);
+    await writeFile(audioPath, audioContent);
+    const durationSec = Math.max(0.2, videoInfo.duration).toFixed(3);
+    const args =
+      mode === "mix" && videoInfo.audio
+        ? [
+            "-y",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+            videoPath,
+            "-i",
+            audioPath,
+            "-filter_complex",
+            "[0:a:0]aresample=48000,volume=0.35[va];[1:a:0]aresample=48000,apad,volume=1.0[na];[va][na]amix=inputs=2:duration=first:dropout_transition=2[aout]",
+            "-map",
+            "0:v:0",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-b:a",
+            "128k",
+            "-t",
+            durationSec,
+            "-movflags",
+            "+faststart",
+            "-fs",
+            "100000000",
+            outputPath,
+          ]
+        : [
+            "-y",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+            videoPath,
+            "-i",
+            audioPath,
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "copy",
+            "-af",
+            "aresample=48000,apad",
+            "-c:a",
+            "aac",
+            "-ac",
+            "2",
+            "-ar",
+            "48000",
+            "-b:a",
+            "128k",
+            "-t",
+            durationSec,
+            "-movflags",
+            "+faststart",
+            "-fs",
+            "100000000",
+            outputPath,
+          ];
+    await runMedia(args, signal, 120000);
+    const result = await readFile(outputPath);
+    if (!result.length || result.length >= 99000000) {
+      throw Error("合轨成片超过 100MB 限制或输出为空");
+    }
+    return result;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}

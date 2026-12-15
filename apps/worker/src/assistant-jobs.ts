@@ -12,7 +12,7 @@ import {
 import type { Context } from "../../api/src/core.js";
 import { runWithAiUser } from "../../api/src/ai-user-context.js";
 
-const jobKinds = ["document", "image", "video"] as const;
+const jobKinds = ["document", "image", "video", "audio"] as const;
 type JobKind = (typeof jobKinds)[number];
 
 async function sweepInterruptedJobs() {
