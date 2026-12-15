@@ -47,7 +47,7 @@ import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api } from "./api";
 import { workOptions, browserRun, openWorkTools } from "./independent-work";
 import { prepareChild } from "./child-workspace";
-import { chatOnly, planWork, type WorkMode } from "./assistant-work-mode";
+import { chatOnly, musicPlayback, planWork, type WorkMode } from "./assistant-work-mode";
 import { AssistantWorkMenu, WorkSettings, type WorkSettingsView } from "./assistant-work-menu";
 import { useUser } from "./shared";
 import {
@@ -2284,6 +2284,7 @@ export function PersonalAssistantProvider({
       return;
     }
     const isolated = plan;
+    const playback = (plan?.kind === "child" || plan?.kind === "worker") && musicPlayback(value);
     const initialChildHost = childHost.current;
     if (isolated) {
       if (isolated.kind === "blocked") {
@@ -2318,7 +2319,9 @@ export function PersonalAssistantProvider({
           zIndex: 2200,
           title:
             isolated.kind === "files"
-              ? "在后台创建并核验文件？"
+              ? isolated.numberedFolders ? "在后台建 " + isolated.numberedFolders + " 个文件夹？" : "在后台创建并核验文件？"
+              : playback
+                ? "在独立桌面点歌？"
               : foreground
                 ? "允许小序使用这台电脑的鼠标和键盘？"
                 : "在 AI 桌面上执行？",
@@ -2328,16 +2331,18 @@ export function PersonalAssistantProvider({
                 <p>
                   {isolated.name} · {isolated.summary}
                 </p>
-                <p>{value}</p>
-                <p>小序将在后台处理，不占用鼠标和键盘，也不会覆盖同名文件。</p>
+                {!isolated.numberedFolders && <p>{value}</p>}
+                <p>{isolated.numberedFolders ? "只补齐缺少的文件夹，不占用鼠标和键盘。" : "小序将在后台处理，不占用鼠标和键盘，也不会覆盖同名文件。"}</p>
               </>
             ) : (
               <>
+                {playback && <p><strong>{playback.player} · 《{playback.title}》</strong></p>}
                 <p>
-                  {isolated.name.replace(/^AI子会话 · (.+)$/u, "$1 的 AI 桌面")} · {value}
+                  {isolated.name.replace(/^AI子会话 · (.+)$/u, "$1 的 AI 桌面")}{!playback && " · " + value}
                 </p>
+                {playback && <p>不占用当前鼠标和键盘。播放器可能需要登录，声音取决于独立桌面的音频设置。</p>}
                 <p>
-                  {foreground
+                  {playback ? (isolated.kind === "child" ? "首次连接需授权，两个桌面共享文件。连接失败会停止。" : "连接失败会停止。") : foreground
                     ? "操作期间请暂时不要移动鼠标或打字。可在任务卡停止。"
                     : isolated.kind === "child"
                       ? "你可以继续使用电脑。首次连接需要你授权，两个桌面可以访问相同的文件。连接失败时任务会停止。"
@@ -2431,7 +2436,7 @@ export function PersonalAssistantProvider({
           if (isolated.kind === "files") {
             append(
               "assistant",
-              "已提交给「" + target.name + "」在后台处理。你可以继续使用电脑。",
+              "已提交给「" + target.name + "」在后台处理。你可以继续使用电脑。" + (isolated.numberedFolders ? "\n" + isolated.summary : ""),
               response.data?.id,
             );
           } else {
@@ -2448,7 +2453,7 @@ export function PersonalAssistantProvider({
               (isolated.kind === "files" && workMode === "assist")
             )
               setWorkMode("smart");
-            if (isolated.kind !== "files") setSection("desktop");
+            if (isolated.kind !== "files" && !playback) setSection("desktop");
             void desktop.refetch();
           }
         }
@@ -3479,7 +3484,9 @@ export function PersonalAssistantProvider({
   const targetPicker = docked && draftRoute && (!draftOverride && !leadingMention ? (
     <AssistantWorkMenu mode={workMode} enabled={desktopAutoControl}
       preview={draftGoal?.suggestion ? "建议团队协作" : draftGoal ? "确认团队目标" : previewPlan?.kind === "files" ? "后台建文件"
-        : previewPlan?.kind === "web" ? "后台浏览" : previewPlan?.kind === "child" ? "AI 桌面" : undefined}
+        : previewPlan?.kind === "web" ? "后台浏览"
+        : (previewPlan?.kind === "child" || previewPlan?.kind === "worker") && musicPlayback(text) ? "独立点歌"
+        : previewPlan?.kind === "child" ? "AI 桌面" : undefined}
       disabled={busy || voice.listening}
       choose={mode=>{setWorkMode(mode);setError("");focusWorkspaceSender();}}
       settings={()=>setWorkSettings("settings")}

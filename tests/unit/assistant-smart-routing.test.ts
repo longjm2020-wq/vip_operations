@@ -96,6 +96,37 @@ test.each([
 ])("preserves the existing route for %s", (input) => {
   expect(planWork(input, "smart", base)?.kind).not.toBe("child");
 });
+test.each([
+  "在我的电脑中找到汽水音乐，并播放爱你",
+  "帮我用网易云音乐播放《爱你》",
+  "打开QQ音乐，播放爱你。",
+  "在酷狗音乐里播放爱你",
+  "用酷我音乐播放爱你",
+])("keeps music playback off the primary desktop for %s", (text) => {
+  for (const mode of ["smart", "independent"] as const) {
+    expect(planWork(text, mode, base)).toMatchObject({
+      kind: "child",
+      host: "local",
+      instruction: expect.stringContaining("《爱你》"),
+    });
+    for (const extra of [
+      { enabled: false },
+      { autoChild: false },
+      { devices: [] },
+      { preferred: "another", devices: [host, { ...host, id: "another" }] },
+    ])
+      expect(planWork(text, mode, { ...base, ...extra })?.kind).toBe("blocked");
+  }
+  expect(planWork(text, "assist", base)?.kind).toBe("assist");
+});
+test("does not move a current player, a question or a mixed command", () => {
+  for (const text of [
+    "在当前窗口打开汽水音乐播放爱你",
+    "汽水音乐播放爱你吗？",
+    "用汽水音乐播放爱你，然后打开微信",
+  ])
+    expect(planWork(text, "smart", base)?.kind).not.toBe("child");
+});
 test("uses typed file and website actions before screen control", () => {
   expect(planWork("在百度搜索服装", "smart", base)).toMatchObject({
     kind: "web",

@@ -461,12 +461,12 @@ describe("paired desktop task execution", () => {
     }
     expect(fetch).not.toHaveBeenCalled();
   });
-  async function queuedFolderBatch() {
+  async function queuedFolderBatch(instruction = folderInstruction) {
     const c = actor();
     const { deviceId } = await paired();
     const { authorizationId } = await setDesktopAuthorization(c, deviceId, true);
     await pollDesktop(c, deviceId, false, folderCapabilities);
-    const body = { deviceId, requestId: randomUUID(), instruction: folderInstruction, model: "engine/123456789012345678901234" };
+    const body = { deviceId, requestId: randomUUID(), instruction, ...(instruction === folderInstruction ? { model: "engine/123456789012345678901234" } : { requireFilePlan: true }) };
     const task = await queueDesktopTask(c, body);
     expect((await queueDesktopTask(c, body)).id).toBe(task.id);
     const poll = async () => (await pollDesktop(c, deviceId, false, folderCapabilities)).task!;
@@ -475,6 +475,18 @@ describe("paired desktop task execution", () => {
         { action: "complete", authorizationId, attemptId, verifiedCount });
     return { c, deviceId, task, poll, claim };
   }
+  it("sends count-only folders to one native operation and verifies all 20 entries", async () => {
+    const { task, poll, claim } = await queuedFolderBatch("在电脑桌面新建文件夹“测试1215”，在目录下新建20个文件夹");
+    expect(task.nativeAction).toBe("create_desktop_folders");
+    const delivery = await poll();
+    expect(delivery.folderCreation).toEqual({ parentName:"测试1215", folderNames:
+      Array.from({ length:20 }, (_,i) => "文件夹" + String(i + 1).padStart(2, "0")) });
+    const attempt = delivery.folderCreationAttemptId!;
+    await claim(attempt);
+    await expect(claim(attempt,19)).rejects.toThrow();
+    expect(await claim(attempt,20)).toMatchObject({status:"DONE",confirmedSteps:1});
+    expect(fetch).not.toHaveBeenCalled();
+  });
   it("dispatches one fixed folder batch without a model and accepts one verified receipt", async () => {
     const { c, deviceId, task, poll, claim } = await queuedFolderBatch();
     expect(task.nativeAction).toBe("create_desktop_folders");

@@ -59,6 +59,24 @@ describe("Windows Desktop folder creation plans", () => {
     },
   );
 
+  it.each([
+    "在电脑桌面新建文件夹“测试1215”，在目录下新建20个文件夹",
+    "请在桌面新建一个测试1215文件夹，在里面建二十个子目录",
+    "在桌面「测试1215」下新建２０个文件夹。",
+    "在桌面测试1215目录下创建20子目录",
+  ])("numbers a count-only batch and keeps the parent name in %s", text => {
+    expect(desktopFolderCreationPlan(text)).toEqual({
+      parentName: "测试1215",
+      folderNames: Array.from({ length: 20 }, (_, i) => "文件夹" + String(i+1).padStart(2, "0")),
+    });
+  });
+  it("pads 100 folders and never supplies defaults for an incomplete explicit list", () => {
+    const prefix = "在桌面新建文件夹“样品”，在目录下新建";
+    expect(desktopFolderCreationPlan("在桌面新建2个文件夹，在里面建20个文件夹")).toBeUndefined();
+    expect(desktopFolderCreationPlan(prefix+"一百个文件夹")?.folderNames[0]).toBe("文件夹001");
+    for (const tail of ["0个文件夹", "101个目录", "2个文件夹，命名为", "2个文件夹，命名为A", "2个文件夹，删除原文件", "20个文件夹吗？"])
+      expect(desktopFolderCreationPlan(prefix+tail), tail).toBeUndefined();
+  });
   it("preserves quoted names and the requested device", () => {
     const text =
       "小序，请在电脑「样品室」的桌面创建文件夹“Ａ区”，然后在里面新建 3 个子文件夹，分别叫「秋、冬」、样品 A 和「纸样」";

@@ -103,7 +103,7 @@ export function desktopFolderSteps(
 
 export const folderCreationGuidance = {
   format:
-    "请单独说明桌面父文件夹名称、子文件夹名称或连续编号，例如「在我的电脑桌面新建文件夹“样品”，在里面新建 10 个文件夹，命名为 XUTI-01 至 XUTI-10」。",
+    "请告诉我桌面文件夹的名字和要建几个子文件夹（1 至 100 个）。例如「在桌面新建文件夹“样品”，在里面建 20 个文件夹」。不写名称时自动从 01 编号。",
   update:
     "请更新所选 Windows 电脑的小序桌面端并重新连接，以便在后台批量建目录。",
   platform: "请在「我的电脑」选择 Windows 电脑执行批量建目录。",
@@ -165,7 +165,7 @@ const nameAs = String.raw`(?:(?:命名|取名)(?:为|叫)?|叫作?|名为)`;
 const afterParent = String.raw`[，,、；;\s]*(?:(?:然后|再|接着|并且?)\s*)?(?:在\s*)?(?:(?:(?:该|此|这个|新建的|刚(?:刚)?(?:新建|创建)的)?(?:父)?(?:文件夹?|目录)(?:里(?:面)?|下(?:面)?|内|中))|(?:(?:它|其)?(?:里(?:面)?|下(?:面)?|内|中)))\s*`;
 const parentFolder = String.raw`(?:父)?(?:文件夹|目录)`;
 const parentCommand = new RegExp(
-  String.raw`^(?:先\s*)?${create}(?:(?:一个|1个|个)\s*)?(?:新的?\s*)?(?:${parentFolder}\s*(?:[，,]\s*)?(?:${nameAs}\s*)?(?:[：:]\s*)?(${nameToken})|${nameAs}\s*(${nameToken})\s*的?\s*${parentFolder})${afterParent}`,
+  String.raw`^(?:先\s*)?${create}(?:(?:一个|1个|个)\s*)?(?:新的?\s*)?(?:${parentFolder}\s*(?:[，,]\s*)?(?:${nameAs}\s*)?(?:[：:]\s*)?(${nameToken})|(?:${nameAs}\s*)?(${nameToken})\s*的?\s*${parentFolder})${afterParent}`,
   "u",
 );
 const underParent = new RegExp(
@@ -173,7 +173,7 @@ const underParent = new RegExp(
   "u",
 );
 const childCommand =
-  /^(?:再\s*)?(?:批量\s*)?(?:新建|创建|建立|建)\s*(?:批量\s*)?(?:([0-9０-９]{1,3}|[一二两三四五六七八九十百]+)\s*个\s*)?(?:子?文件夹|子?目录)\s*/u;
+  /^(?:再\s*)?(?:批量\s*)?(?:新建|创建|建立|建)\s*(?:批量\s*)?(?:([0-9０-９]{1,3}|[一二两三四五六七八九十百]+)\s*个?\s*)?(?:子?文件夹|子?目录)\s*/u;
 const beforeNames =
   /^[，,、：:\s]*(?:(?:每个|各个)(?:子?文件夹|子?目录)?\s*)?(?:分别|依次)?\s*(?:(?:命名(?:规则)?|取名|编号)(?:为|叫|是|按)?|名称(?:为|是)?|名字(?:为|是)?|叫作?|名为)\s*[：:]?\s*/u;
 const rangeSeparator = String.raw`(?:到|至|[~～–—]|\.{3,}|…+|(?<=\s)-(?=\s))`;
@@ -368,8 +368,9 @@ function readBatchCommand(text: string) {
   return {
     ordered: scope.ordered,
     deviceName: scope.deviceName,
-    parentName: unquote(parent[1] ?? parent[2]),
+    parentName: desktopEntryName(parent[1] ?? parent[2]),
     count: countFolders(child[1]),
+    countOnly: !!child[1] && !tail,
     value,
     explicitlyBatch:
       !!named ||
@@ -390,7 +391,14 @@ export function desktopFolderCreationRequest(
 ): DesktopFolderRequest | undefined {
   const batch = readBatchCommand(text);
   if (!batch?.explicitlyBatch || !batch.ordered) return;
-  const folderNames = parseFolderNames(batch.value, batch.count);
+  if (!batch.parentName) return;
+  // Only fill in omitted names. Never guess over a partial naming instruction.
+  const folderNames =
+    batch.countOnly && batch.count && batch.count > 0 && batch.count <= maximumFolders
+      ? Array.from({ length: batch.count }, (_, index) =>
+          "文件夹" + String(index + 1).padStart(batch.count === 100 ? 3 : 2, "0"),
+        )
+      : parseFolderNames(batch.value, batch.count);
   if (
     !folderNames ||
     (batch.count !== undefined && batch.count !== folderNames.length)

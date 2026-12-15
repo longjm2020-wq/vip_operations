@@ -31,6 +31,7 @@ async function desktopScenario(page: Page, native = true, chatReady = true) {
     userId: "7",
     actions: [] as string[],
     pairCodes: 0,
+    childId: "",
     statusWait: undefined as Promise<void> | undefined,
     completedStatus: 0,
     workspaceWait: undefined as Promise<void> | undefined,
@@ -49,6 +50,8 @@ async function desktopScenario(page: Page, native = true, chatReady = true) {
         state.actions.push(request.action);
         if (request.action.startsWith("workspace-")) {
           if (request.action === "workspace-inspect") await state.workspaceWait;
+          if (state.childId && request.action.startsWith("workspace-child-"))
+            return { deviceId: state.childId, authorized: true };
           return { ok: true };
         }
         if (request.action === "status") {
@@ -527,6 +530,49 @@ test("工作模式简化后自动连接 AI 桌面失败仍保留指令，不转�
   expect(requests).toHaveLength(0);
 });
 
+for (const kind of ["文件夹自动编号", "独立点歌"] as const) {
+  test("工作模式简化后" + kind + "只向确认的目标提交一次", async ({page}, testInfo) => {
+    const {state, requests} = await desktopScenario(page);
+    state.authorized = state.engineReady = true;
+    const music = kind === "独立点歌";
+    const instruction = music ? "在我的电脑中找到汽水音乐，并播放爱你" : "在电脑桌面新建文件夹“测试1215”，在目录下新建20个文件夹";
+    const sent: Record<string, unknown>[] = [];
+    if (music) {
+      state.childId = otherDesktopFixtureId;
+      const host = { id:desktopFixtureId, name:"本机测试电脑", online:true, engineReady:true,
+        lastSeenAt:null, expiresAt:"2099-01-01T00:00:00Z", crossWindowAuthorized:true };
+      state.devicesOverride = [host, {...host,id:state.childId,name:"AI子会话 · "+host.name}];
+    }
+    await page.route("**/api/v1/my-workspace/assistant/desktop/tasks", async route => {
+      sent.push(route.request().postDataJSON());
+      await route.fulfill({json:{data:{id:jobId}}});
+    });
+    await page.goto("/my-workspace");
+    await expect.poll(() => state.completedStatus, {timeout:20000}).toBeGreaterThan(0);
+    await page.evaluate(()=>Object.assign(window.xutiDesktop!,{
+      independentWork:true,autoChild:true,smartApps:true,version:"1.15.0",
+    }));
+    const composer = page.locator(".assistant-compose:visible").first();
+    await composer.getByRole("button",{name:"展开输入框"}).click();
+    const input = composer.locator("textarea").first();
+    await input.fill(instruction);
+    await input.press("Enter");
+    const dialog = page.getByRole("dialog").filter({hasText: music ? "在独立桌面点歌" : "在后台建 20 个文件夹"});
+    await expect(dialog).toContainText(music ? "汽水音乐 · 《爱你》" : "文件夹01 至 文件夹20");
+    await expect(dialog).toContainText("鼠标和键盘");
+    await expect(dialog).not.toContainText("AI子会话");
+    expect(sent).toHaveLength(0);
+    expect(state.actions).not.toContain("workspace-child-start");
+    await dialog.screenshot({path:testInfo.outputPath(music?"music.png":"folders.png"),animations:"disabled"});
+    await dialog.getByRole("button",{name:"开始操作"}).click();
+    await expect.poll(()=>sent.length).toBe(1);
+    expect(sent[0]).toMatchObject(music ?
+      {deviceId:state.childId,instruction:expect.stringContaining("搜索并播放《爱你》")} :
+      {deviceId:desktopFixtureId,requireFilePlan:true,instruction});
+    if(music) expect(state.actions).toContain("workspace-child-check");
+    expect(requests).toHaveLength(0);
+  });
+}
 test("工作模式简化后智能模式在提交前确认具体设备", async ({ page }) => {
   const { state, requests } = await desktopScenario(page);
   state.authorized = true;

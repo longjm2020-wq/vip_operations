@@ -27,6 +27,7 @@ type Plan =
       name: string;
       instruction: string;
       summary: string;
+      numberedFolders?: number;
     }
   | { kind: "assist"; id: string; name: string; instruction: string };
 const dedicated = /^AI(?:子会话|虚拟机) · /u;
@@ -36,6 +37,38 @@ const block = (reason: string, next?: WorkSetupAction): Plan => ({
   next,
 });
 const paused = block("自动操作已暂停。恢复后请重新发送指令。", "resume");
+
+function stripQuietSuffix(text: string) {
+  return text.replace(
+    /[，,。\s]*(?:请)?(?:不要|别|不)(?:影响|打扰)我(?:正常)?(?:使用|操作)?(?:这台)?(?:电脑)?[。！!\s]*$/u,
+    "",
+  );
+}
+
+// A request for the current window must not open a different player session.
+export function musicPlayback(input: string) {
+  const text = stripQuietSuffix(input.trim()).replace(
+    /^(?:小序[，,\s]*)?(?:请帮我|请你|帮我|请|替我)?\s*/u,
+    "",
+  );
+  const request =
+    /^(?:后台\s*)?(?:(?:在|用|使用)?(?:我的|这台|本地)?(?:电脑|本机)(?:上|中|里)?[，,\s]*)?(?:在|用|使用|打开|启动|找到|找一下|帮我打开)?\s*(汽水音乐|网易云音乐|QQ音乐|酷狗音乐|酷我音乐)(?:客户端|软件)?(?:上|中|里)?[，,、\s]*(?:然后|并且?|再|帮我)?\s*(?:搜索并播放|播放|放一首|放一下)\s*(?:一首|歌曲)?\s*(.{1,100}?)\s*[。！!]?$/iu.exec(
+      text,
+    );
+  if (!request) return;
+  const title = request[2]
+    .trim()
+    .replace(/^(?:《([^》]+)》|“([^”]+)”|"([^"]+)")$/u, "$1$2$3")
+    .trim();
+  if (
+    !title ||
+    /[，,；;。！？?!《》\n]|然后|接着|并且|再帮我|并(?:打开|删除|修改|购买|发送)|[吗呢么]$|怎么|能否|如何|可不可以|可以吗|当前窗口|已打开的|请勿|不要操作/u.test(
+      title,
+    )
+  )
+    return;
+  return { player: request[1], title };
+}
 
 // A protected draft can use the ordinary chat path but never automatic desktop
 // routing, including an inferred continuation of a previous screen operation.
@@ -51,10 +84,7 @@ export function planWork(
   const text = input.trim().replace(/^(?:请帮我|请你|帮我|请)\s*/u, "");
   if (!text) return;
   // Respect an explicit request to keep the foreground free, even in smart mode.
-  const quiet = text.replace(
-    /[，,。\s]*(?:请)?(?:不要|别|不)(?:影响|打扰)我(?:正常)?(?:使用|操作)?(?:这台)?(?:电脑)?[。！!\s]*$/u,
-    "",
-  );
+  const quiet = stripQuietSuffix(text);
   if (quiet !== text) {
     if (!opts.enabled) return paused;
     const plan = quiet && resolvePlan(quiet, quiet, "independent", opts);
@@ -72,6 +102,39 @@ function resolvePlan(
   mode: WorkMode,
   opts: Options,
 ): Plan | undefined {
+  const music = musicPlayback(text);
+  if (music && mode !== "assist") {
+    if (!opts.enabled) return paused;
+    if (opts.namedDevice)
+      return block("请在「我的电脑」选择对应的 AI 桌面后再点歌。", "manage");
+    const playback =
+      "打开" +
+      music.player +
+      "，搜索并播放《" +
+      music.title +
+      "》。仅在这个独立桌面操作。核对曲名和播放状态后再报告结果。如需登录、付费或无法在此桌面打开，请暂停并说明原因。";
+    const child = localChildPlan(playback, opts);
+    if (child) return child;
+    // Only use an explicitly selected independent device. A different player
+    // session may have a different account, audio output or subscription.
+    const selected = opts.devices.find(
+      (d) =>
+        d.id === opts.preferred &&
+        d.id !== opts.local &&
+        dedicated.test(d.name),
+    );
+    if (selected?.online && selected.crossWindowAuthorized)
+      return {
+        kind: "worker",
+        id: selected.id,
+        name: selected.name,
+        instruction: "在我的电脑上" + playback,
+      };
+    return block(
+      "请连接 AI 桌面后再点歌。要用当前播放器，请选「协助操作」。",
+      opts.native && opts.autoChild ? "manage" : "setup",
+    );
+  }
   const explicit =
     mode === "assist" && /^(打开|访问)/.test(text)
       ? undefined
@@ -130,13 +193,30 @@ function resolvePlan(
         ? files[0] + " 至 " + files[files.length - 1]
         : files?.slice(0, 3).join("、") +
           ((files?.length ?? 0) > 3 ? " 等" : "");
+    const folders =
+      "folderNames" in filePlan.plan ? filePlan.plan.folderNames : [];
+    const numberedFolders =
+      !compound &&
+      folders.length > 0 &&
+      folders.every(
+        (name, i) =>
+          name ===
+          "文件夹" +
+            String(i + 1).padStart(folders.length === 100 ? 3 : 2, "0"),
+      );
+    const folderPreview =
+      numberedFolders && folders.length > 1
+        ? folders[0] + " 至 " + folders[folders.length - 1]
+        : folders.slice(0, 3).join("、") + (folders.length > 3 ? " 等" : "");
     const summary = files?.length
       ? target + " · " + files.length + " 个文本文件（" + preview + "）"
       : "folderNames" in filePlan.plan
         ? target +
           " · " +
           filePlan.plan.folderNames.length +
-          " 个子文件夹" +
+          " 个子文件夹（" +
+          folderPreview +
+          "）" +
           (compound ? "，并创建文本文件" : "")
         : target;
     return {
@@ -145,6 +225,7 @@ function resolvePlan(
       name: device.name,
       instruction: input.trim(),
       summary,
+      ...(numberedFolders ? { numberedFolders: folders.length } : {}),
     };
   }
   if (mode === "assist") {
