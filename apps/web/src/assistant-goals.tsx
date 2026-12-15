@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { GoalDraft } from "./assistant-goal-draft";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Popconfirm, Spin } from "antd";
 import {
@@ -139,23 +140,32 @@ function stateLabel(g: AssistantGoal) {
   return Date.parse(g.nextDueAt) > Date.now() ? "等待下轮" : "准备派单";
 }
 
+export type GoalHandoff = GoalDraft & {
+  source: string;
+  owner: string;
+  attachments: AgentOptions["attachments"];
+  requestId: string;
+};
+
 function Editor({
+  draft,
   onCreated,
   cancel,
 }: {
-  onCreated: (id: string) => void;
+  draft?: GoalHandoff;
+  onCreated: (id: string, submitted: string[]) => void;
   cancel?: () => void;
 }) {
-  const [id] = useState(() => crypto.randomUUID());
-  const [goal, setGoal] = useState(""),
+  const [id] = useState(() => draft?.requestId ?? crypto.randomUUID());
+  const [goal, setGoal] = useState(draft?.goal ?? ""),
     [criteria, setCriteria] = useState("");
-  const [mode, setMode] = useState<GoalConfig["mode"]>("once");
-  const [budget, setBudget] = useState("8"),
-    [rounds, setRounds] = useState("7"),
-    [hours, setHours] = useState("2");
+  const [mode, setMode] = useState<GoalConfig["mode"]>(draft?.mode ?? "once");
+  const [budget, setBudget] = useState(draft?.budget ?? "8"),
+    [rounds, setRounds] = useState(draft?.rounds ?? "7"),
+    [hours, setHours] = useState(draft?.hours ?? "2");
   const [review, setReview] = useState(false),
     [start, setStart] = useState("");
-  const [files, setFiles] = useState<AgentOptions>({ attachments: [] });
+  const [files, setFiles] = useState<AgentOptions>({ attachments: draft?.attachments ?? [] });
   const uploads = useAgentAttachmentUpload(files, setFiles);
   const [saving, setSaving] = useState(false),
     [error, setError] = useState("");
@@ -201,7 +211,7 @@ function Editor({
     setError("");
     try {
       await api(root + "/goals", "POST", data.data);
-      onCreated(id);
+      onCreated(id, data.data.attachmentIds);
     } catch (e) {
       setError((e as Error).message);
       setSaving(false);
@@ -218,8 +228,8 @@ function Editor({
       <div className="goal-kicker">
         <AimOutlined /> 目标工作台
       </div>
-      <h2>想让团队完成什么？</h2>
-      <p>每个目标自动创建作战室，地图跟踪分工，按时间展示已验收成果。</p>
+      <h2>{draft ? "确认目标和预算" : "想让团队完成什么？"}</h2>
+      <p>{draft ? "还没开始执行。请核对周期、次数、预算和附件。确认后，小序会拆分任务，安排 AI 员工并行处理并验收成果。" : "每个目标自动创建作战室，地图跟踪分工，按时间展示已验收成果。"}</p>
       <fieldset disabled={saving}>
         <div className="goal-writing">
           <textarea
@@ -373,6 +383,7 @@ function Editor({
           disabled={
             uploads.uploading ||
             goal.trim().length < 2 ||
+            goal.length > 3000 ||
             !count ||
             Number(budget) < minBudget
           }
@@ -749,7 +760,10 @@ function GoalDetail({
   );
 }
 
-export function AssistantGoals() {
+export function AssistantGoals({ draft, onDismiss }: {
+  draft?: GoalHandoff;
+  onDismiss?: (submitted?: string[]) => void;
+} = {}) {
   const user = useUser();
   const [selected, setSelected] = useState(""),
     [creating, setCreating] = useState(false);
@@ -779,10 +793,13 @@ export function AssistantGoals() {
       )}
       {query.isLoading ? (
         <Spin />
-      ) : query.data && (creating || !current) ? (
+      ) : query.data && (draft || creating || !current) ? (
         <Editor
-          cancel={current ? () => setCreating(false) : undefined}
-          onCreated={(id) => {
+          key={draft?.requestId ?? "new"}
+          draft={draft}
+          cancel={draft ? () => onDismiss?.() : current ? () => setCreating(false) : undefined}
+          onCreated={(id, submitted) => {
+            if (draft) onDismiss?.(submitted);
             setSelected(id);
             setCreating(false);
             refresh();

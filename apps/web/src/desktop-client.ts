@@ -38,6 +38,7 @@ declare global {
       smoothUpdates?: true;
       independentWork?: true;
       autoChild?: boolean;
+      smartApps?: boolean;
       localSessionHub?: true;
       localMediaIndex?: true;
       localFolderPicker?: true;

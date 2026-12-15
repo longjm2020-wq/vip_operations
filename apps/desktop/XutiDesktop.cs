@@ -256,7 +256,7 @@ sealed class AssistantForm : Form {
         back.Click += (s,e) => { if(WorkspaceRequested!=null) WorkspaceRequested(); };
         if(!IsolatedWindows.Child)title.Controls.Add(back);
         layout.Controls.Add(title);
-        layout.Controls.Add(new Label { Text = IsolatedWindows.Child?"请在主工作台发送任务。首次配对后，请在这里确认 AI 桌面的操作权限。":"点击「操作本机」，首次允许并记住后，就可以在工作台直接说或输入任务。", AutoSize = true, MaximumSize = new Size(570, 0) });
+        layout.Controls.Add(new Label { Text = IsolatedWindows.Child?"请在主工作台发送任务。首次连接时，请在这里确认 AI 桌面的操作权限。":"点击「操作本机」，首次允许并记住后，就可以在工作台直接说或输入任务。", AutoSize = true, MaximumSize = new Size(570, 0) });
         layout.Controls.Add(connection);
         layout.Controls.Add(permission);
         var setup = new Button { Text = "操作本机", AutoSize = true, Padding = new Padding(10, 5, 10, 5), Margin = new Padding(0, 10, 0, 10) };

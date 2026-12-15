@@ -34,6 +34,7 @@ type Options = {
   desktop: boolean;
   extension: boolean;
   autoChild?: boolean;
+  smartApps?: boolean;
   devices: Device[];
   preferred?: string;
   local?: string;
@@ -216,6 +217,7 @@ export function workOptions() {
   return {
     desktop: isDesktopClient() && window.xutiDesktop?.independentWork === true,
     autoChild: isDesktopClient() && window.xutiDesktop?.autoChild === true,
+    smartApps: isDesktopClient() && window.xutiDesktop?.smartApps === true,
     extension:
       !isDesktopClient() &&
       isBrowserExtensionDetected() &&

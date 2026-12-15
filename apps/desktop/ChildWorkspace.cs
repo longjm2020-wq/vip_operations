@@ -229,7 +229,7 @@ sealed class ChildWorkspace : Form {
     async Task StartSession(){
         if(link!=null && Connected())return;
         if(Visible)throw Changed();
-        hint.Text="正在连接本机 Windows 子会话…";
+        hint.Text="正在连接 AI 桌面…";
         try{
             Show();display.Enabled=false;display.ConnectLocal();
             var until=DateTime.UtcNow.AddSeconds(32);
@@ -239,7 +239,7 @@ sealed class ChildWorkspace : Form {
                 if(child>0 && display.Connected)break;
                 await Task.Delay(300);
             }
-            if(!Connected())throw new InvalidOperationException("Windows 子会话未能连接。请检查远程桌面组件和本机策略，再重新连接。");
+            if(!Connected())throw new InvalidOperationException("AI 桌面未能连接。请重试，仍无法连接时请联系管理员检查远程桌面设置。");
             link=IsolatedWindows.ParentLink(child);
             link.Set();monitor.Start();
             display.Enabled=!viewOnly.Checked;
@@ -248,9 +248,10 @@ sealed class ChildWorkspace : Form {
             throw;
         }
     }
+    bool manualStartup;
     async Task<string> StartWorker(){
         await StartSession();
-        hint.Text="已连接 AI 桌面，正在启动接单程序…";
+        hint.Text="AI 桌面已连接，正在准备工作环境…";
         var token=lifetime.Token;
         bool attempted=false;
         var until=DateTime.UtcNow.AddSeconds(24);
@@ -264,12 +265,14 @@ sealed class ChildWorkspace : Form {
             }
             await Task.Delay(300,token);
         }
-        throw new InvalidOperationException("自动启动未完成。可在 AI 桌面内运行安装目录的「启动子会话接单.cmd」，然后回工作台重试。");
+        if(!Connected())throw Changed();
+        manualStartup=true;
+        throw new InvalidOperationException("AI 桌面未能自动启动小序。请重新连接，仍无法启动时请查看帮助中的手动启动步骤。");
     }
     public async Task<object> Execute(string action,Dictionary<string,object> data){
         if(busy)throw new InvalidOperationException("正在连接 AI 桌面，请稍候。");
         if(!authorized() || IsolatedWindows.Child || IsolatedWindows.Guest)throw Changed();
-        busy=true;
+        busy=true;manualStartup=false;
         try{
             string ticket=AssistantForm.S(data,"run"),device=AssistantForm.S(data,"deviceId");
             string response;
@@ -280,7 +283,7 @@ sealed class ChildWorkspace : Form {
                 if(ticket!=run || !Connected() || DateTime.UtcNow>deadline)throw Changed();
                 string message;
                 if(action=="workspace-child-pair" && paired==""){
-                    hint.Text="正在为 AI 桌面单独配对…";
+                    hint.Text="正在连接你的工作台…";
                     message="pair "+AssistantForm.S(data,"code");
                 }else if(action=="workspace-child-allow" && paired==device && device!=""){
                     viewOnly.Checked=false;Activate();
@@ -293,10 +296,10 @@ sealed class ChildWorkspace : Form {
             }
             if(!Connected() || !authorized())throw Changed();
             if(response=="declined")throw new InvalidOperationException("未授权 AI 桌面，任务未提交。");
-            if(response=="failed")throw new InvalidOperationException("AI 桌面配对或联网复查失败，请检查网络后重试。");
-            if(response=="not-ready")throw new InvalidOperationException("AI 桌面的执行器尚未就绪，请稍后重试。");
+            if(response=="failed")throw new InvalidOperationException("AI 桌面暂时无法连接工作台，请检查网络后重试。");
+            if(response=="not-ready")throw new InvalidOperationException("AI 桌面正在准备，请稍后重试。");
             if(response=="unpaired" && action=="workspace-child-start"){
-                hint.Text="等待工作台为 AI 桌面配对…";
+                hint.Text="正在等待工作台连接…";
                 return new{deviceId="",authorized=false};
             }
             var state=response.Split(' ');
@@ -311,13 +314,13 @@ sealed class ChildWorkspace : Form {
             }
             viewOnly.Checked=true;
             hint.Text=action=="workspace-child-check"?"AI 桌面已授权。请回工作台查看任务，关闭此窗口会断开连接。":
-                ready?"正在核对本机和工作台账号…":"已配对，等待确认操作授权。";
+                ready?"正在核对本机和工作台账号…":"已连接，请确认操作授权。";
             return new{deviceId=paired,authorized=ready};
         }catch(Exception e){
             run="";
             var problem=e as InvalidOperationException ?? Changed();
             if(!IsDisposed){
-                viewOnly.Checked=!problem.Message.Contains(".cmd");
+                viewOnly.Checked=!manualStartup;
                 hint.Text=problem.Message;
             }
             throw problem;

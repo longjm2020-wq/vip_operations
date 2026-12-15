@@ -88,12 +88,8 @@ function resolvePlan(
   // A complete, typed local operation needs neither a foreground desktop nor a VM.
   const entries = desktopEntryIntent(input);
   if (entries === "invalid") return block(desktopEntryGuidance.format);
-  const filePlan =
-    entries ??
-    (mode !== "smart"
-      ? (desktopFolderCompoundRequest(input) ??
-        desktopFolderCreationRequest(input))
-      : undefined);
+  const compound = entries ? undefined : desktopFolderCompoundRequest(input);
+  const filePlan = entries ?? compound ?? desktopFolderCreationRequest(input);
   if (filePlan) {
     if (!opts.enabled) return paused;
     const name = filePlan.deviceName?.trim().toLowerCase();
@@ -136,7 +132,13 @@ function resolvePlan(
           ((files?.length ?? 0) > 3 ? " 等" : "");
     const summary = files?.length
       ? target + " · " + files.length + " 个文本文件（" + preview + "）"
-      : target;
+      : "folderNames" in filePlan.plan
+        ? target +
+          " · " +
+          filePlan.plan.folderNames.length +
+          " 个子文件夹" +
+          (compound ? "，并创建文本文件" : "")
+        : target;
     return {
       kind: "files",
       id: device.id,
@@ -161,8 +163,34 @@ function resolvePlan(
       instruction: input.trim(),
     };
   }
-  if (mode !== "independent") return;
   const search = parseAssistantSiteSearch(text);
+  if (mode === "smart") {
+    if (opts.namedDevice) return;
+    if (
+      search &&
+      (opts.desktop || opts.extension) &&
+      /^(?:在|去|到|前往|进入)/u.test(text) &&
+      !/^(?:在|去|到|前往|进入)\s*(?:右侧|当前)?浏览器/u.test(text)
+    ) {
+      const web = independentRoute("后台打开" + search.url, opts);
+      if (web?.kind === "web") return { ...web, instruction: input.trim() };
+    }
+    // Only start a fresh utility. Existing windows, signed-in apps and a
+    // selected remote machine must retain their own desktop and confirmation.
+    if (
+      opts.native &&
+      opts.smartApps &&
+      (!opts.preferred || opts.preferred === opts.local) &&
+      /^(?:打开|启动)\s*(?:记事本|计算器)(?:[。！!\s]*$|[，,、\s]+(?:并|然后)?(?:输入|写入|键入|计算))/u.test(
+        text,
+      ) &&
+      !/(?:当前|已有|已打开|主桌面|前台|切换到)/u.test(text) &&
+      isNativeDesktopAppCommand(text)
+    ) {
+      return localChildPlan(text, opts);
+    }
+    return;
+  }
   const site =
     search?.url ||
     /^(?:打开|访问|进入)\s*(.+)$/u.exec(text)?.[1] ||

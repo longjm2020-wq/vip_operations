@@ -89,17 +89,17 @@ export async function prepareChild(
     return { list, name: "AI子会话 · " + parent.name };
   };
   const { name } = await devices();
-  note("正在连接 AI 桌面并启动接单程序…");
+  note("正在准备 AI 桌面…");
   let child = await driver.step("start");
   check();
   if (expected && child.deviceId !== expected)
     throw new Error("已选设备与本机 AI 桌面不一致，请在「我的电脑」重新选择。");
   if (!child.deviceId) {
     await devices();
-    note("正在为本机 AI 桌面单独配对…");
+    note("正在连接你的工作台…");
     const code = await driver.code();
     check();
-    if (!/^[a-f0-9]{32}$/.test(code)) throw new Error("配对码无效，请重试。");
+    if (!/^[a-f0-9]{32}$/.test(code)) throw new Error("未能连接工作台，请重试。");
     child = await driver.step("pair", code);
     check();
   }
@@ -109,7 +109,7 @@ export async function prepareChild(
     const device = snapshot.list.find((d) => d.id === id);
     if (!id || id === host || snapshot.name !== name || device?.name !== name)
       throw new Error(
-        "无法核对 AI 桌面所属账号。请检查登录与配对，未向其他设备派单。",
+        "无法确认 AI 桌面所属账号。请检查登录状态后重试，任务尚未发送。",
       );
     return device;
   };
@@ -121,7 +121,7 @@ export async function prepareChild(
     if (!grant.authorized || grant.deviceId !== id)
       throw new Error("未授权这台 AI 桌面。");
   }
-  note("正在核对 AI 桌面接单状态…");
+  note("正在确认 AI 桌面是否可用…");
   // A restored credential cannot receive tasks until its exact ID has been
   // matched to the current account and its native grant has been checked.
   await accountChild();

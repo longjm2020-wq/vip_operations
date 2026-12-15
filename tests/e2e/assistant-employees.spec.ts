@@ -272,6 +272,53 @@ async function setup(page: Page, count = 0, conflict = false) {
   });
   return { employees, tasks, submissions, controls, personal, skills };
 }
+
+test("对话中的总目标先确认，取消时保留草稿，只有提交才派单", async ({ page }, testInfo) => {
+  const state = await setup(page, 1);
+  const fileId = randomUUID();
+  await page.route("**/api/v1/my-workspace/assistant/files", (route) => route.fulfill({
+    json: { data: { id: fileId, name: "清单.txt", mime: "text/plain", size: 6,
+      source: "upload", createdAt: new Date().toISOString() } },
+  }));
+  const posts: unknown[] = [];
+  await page.route("**/api/v1" + root + "/goals", async (route) => {
+    if (route.request().method() === "POST") posts.push(route.request().postDataJSON());
+    await route.fulfill({ json: { data: [] } });
+  });
+  await page.goto("/my-workspace");
+  const composer = page.locator(".assistant-compose:visible").first();
+  const prompt = "总目标：每周整理上新清单，连续4周，模型预算12元";
+  await composer.getByText(/告诉小序你想完成什么/).first().click({ timeout: 25000 });
+  const input = composer.locator("textarea").first();
+  await input.fill(prompt);
+  await composer.getByLabel("上传助理附件").setInputFiles({
+    name: "清单.txt", mimeType: "text/plain", buffer: Buffer.from("清单"),
+  });
+  await expect(composer.locator(".agent-attachments")).toContainText("清单.txt");
+  await expect(composer.getByText("确认团队目标")).toBeVisible();
+  await input.press("Enter");
+  const review = page.getByRole("region", { name: "目标工作台" });
+  await expect(review.getByRole("heading", { name: "确认目标和预算" })).toBeVisible();
+  await expect(review.getByLabel("执行方式")).toHaveValue("weekly");
+  await expect(review.getByLabel("执行轮数")).toHaveValue("4");
+  await expect(review.getByLabel("工作模型总预算", { exact: false })).toHaveValue("12");
+  await expect(review.locator(".agent-attachments")).toContainText("清单.txt");
+  await review.screenshot({ path: testInfo.outputPath("goal-review.png"), animations: "disabled" });
+  await review.getByRole("button", { name: /取\s*消/ }).click();
+  await expect(input).toHaveValue(prompt);
+  await expect(composer.locator(".agent-attachments")).toContainText("清单.txt");
+  expect(posts).toHaveLength(0);
+  await input.press("Enter");
+  await review.getByLabel("执行轮数").fill("3");
+  await review.getByRole("button", { name: /开始执行/ }).click();
+  await expect.poll(() => posts.length).toBe(1);
+  expect(posts[0]).toMatchObject({
+    goal: prompt.slice(4), mode: "weekly", rounds: 3, budget: 12, attachmentIds: [fileId],
+  });
+  expect(state.personal).toHaveLength(0);
+  expect(state.submissions).toHaveLength(0);
+});
+
 async function openEmployee(page: Page, name: string) {
   await page
     .getByRole("button", { name: `打开员工：${name}`, exact: true })

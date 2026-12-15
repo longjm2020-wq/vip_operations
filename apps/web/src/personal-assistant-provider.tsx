@@ -147,7 +147,8 @@ import {
   AssistantEmployeesPanel,
   type EmployeeDraft,
 } from "./assistant-employees";
-import { AssistantGoals } from "./assistant-goals";
+import { AssistantGoals, type GoalHandoff } from "./assistant-goals";
+import { goalDraft } from "./assistant-goal-draft";
 import { assistantPublicText } from "../../../packages/contracts/src/ai-presentation";
 import { AssistantBusinessResults } from "./assistant-business-results";
 import { AssistantVoiceSettingsPanel } from "./assistant-realtime-panel";
@@ -350,6 +351,7 @@ export function PersonalAssistantProvider({
   const backgroundRun = useRef<ReturnType<typeof browserRun> | null>(null);
   const [webPaused, setWebPaused] = useState(false);
   const [workMode, setWorkMode] = useState<WorkMode>("smart");
+  const [handoff, setHandoff] = useState<GoalHandoff>();
   const [workSettings, setWorkSettings] = useState<WorkSettingsView | null>(null);
   useEffect(() => {
     const stop = () => { backgroundRun.current?.cancel(); backgroundRun.current = null; };
@@ -372,6 +374,7 @@ export function PersonalAssistantProvider({
     setDesktopAutoControl(readDesktopAutoControl(user.id));
     setWorkMode("smart");
     setWorkSettings(null);
+    setHandoff(undefined);
     setWebPaused(false);
     setIncludeMemoryState(readIncludeMemoryPreference(user.id));
     setActiveThreadId(crypto.randomUUID());
@@ -1190,7 +1193,13 @@ export function PersonalAssistantProvider({
       devices: desktop.data?.devices || [], preferred: desktopTargetId, local: localDesktopId,
       route: route.kind, namedDevice: route.kind==="desktop"?route.deviceName:undefined,
     });
-  const previewPlan = draftRoute && text.trim() ? workPlan(text,draftRoute) : undefined;
+  const reviewGoal = (value: string) =>
+    docked && allowed && desktopAutoControl && workMode === "smart" &&
+    !draftOverride && !matchLeadingEmployeeMention(value, activeWorkspaceEmployees)
+      ? goalDraft(value)
+      : undefined;
+  const draftGoal = reviewGoal(text);
+  const previewPlan = draftRoute && text.trim() && !draftGoal ? workPlan(text,draftRoute) : undefined;
   const draftUsesNativeApp =
     !draftOverride &&
     !leadingMention &&
@@ -1225,7 +1234,7 @@ export function PersonalAssistantProvider({
     docked &&
     ((draftOverride?.mode === "employee" && Boolean(draftOverride.replyTo)) ||
       draftOverride?.mode === "group-reply");
-  const composerReady = isEmployeeTarget || Boolean(previewPlan)
+  const composerReady = isEmployeeTarget || Boolean(draftGoal) || Boolean(previewPlan)
     ? !!data
     : draftIsPublicSearch
       ? !!data
@@ -1504,9 +1513,9 @@ export function PersonalAssistantProvider({
     desktopSetupRunning.current = true;
     setDesktopConnecting(true);
     try {
-      const target = await prepareChild(current.id, undefined, live, setDesktopSetupNote);
+      await prepareChild(current.id, undefined, live, setDesktopSetupNote);
       if (live()) {
-        setDesktopSetupNote(target.name + " 已就绪。可以说「在 AI 桌面打开记事本」。");
+        setDesktopSetupNote("AI 桌面已就绪。可以回到对话，发送「在 AI 桌面打开记事本」。");
         void desktop.refetch();
       }
     } catch (e) {
@@ -1981,6 +1990,23 @@ export function PersonalAssistantProvider({
       voice.listening
     )
       return;
+    const goal = reviewGoal(value);
+    if (goal) {
+      if (goal.goal.length > 3000) {
+        setError("请把目标精简到 3000 字以内，详细资料可以作为附件。");
+        return;
+      }
+      const source = value.trim();
+      const attachments = agent.attachments.slice();
+      const sameDraft = handoff && handoff.owner === user.id && handoff.source === source &&
+        handoff.attachments.length === attachments.length &&
+        attachments.every((file, i) => file.id === handoff.attachments[i].id);
+      setHandoff({ ...goal, source, owner: user.id, attachments,
+        requestId: sameDraft ? handoff.requestId : crypto.randomUUID() });
+      setError("");
+      selectSection("goals");
+      return;
+    }
     let activeConversationVersion = data?.version;
     if (viewingThreadId) {
       const pendingThread = mergedThreads.find(
@@ -2285,7 +2311,7 @@ export function PersonalAssistantProvider({
               ? "在后台创建并核验文件？"
               : foreground
                 ? "允许小序使用这台电脑的鼠标和键盘？"
-                : "在独立电脑上执行？",
+                : "在 AI 桌面上执行？",
           content:
             isolated.kind === "files" ? (
               <>
@@ -2293,18 +2319,18 @@ export function PersonalAssistantProvider({
                   {isolated.name} · {isolated.summary}
                 </p>
                 <p>{value}</p>
-                <p>使用本机代码执行，不占用键鼠。已有同名文件不会被覆盖。</p>
+                <p>小序将在后台处理，不占用鼠标和键盘，也不会覆盖同名文件。</p>
               </>
             ) : (
               <>
                 <p>
-                  {isolated.name} · {value}
+                  {isolated.name.replace(/^AI子会话 · (.+)$/u, "$1 的 AI 桌面")} · {value}
                 </p>
                 <p>
                   {foreground
                     ? "操作期间请暂时不要移动鼠标或打字。可在任务卡停止。"
                     : isolated.kind === "child"
-                      ? "小序将连接本机 Windows 子会话并自动配对。首次使用需确认授权。两个桌面共享文件权限，连接失败会停止派单。"
+                      ? "你可以继续使用电脑。首次连接需要你授权，两个桌面可以访问相同的文件。连接失败时任务会停止。"
                       : "你可以继续使用当前电脑。"}
                 </p>
               </>
@@ -2402,7 +2428,7 @@ export function PersonalAssistantProvider({
             append(
               "assistant",
               "已提交给 " +
-                target.name +
+                target.name.replace(/^AI子会话 · (.+)$/u, "$1 的 AI 桌面") +
                 "。在「我的电脑」查看进度、暂停或停止任务。",
             );
           }
@@ -3441,6 +3467,8 @@ export function PersonalAssistantProvider({
         : draftOverride?.mode || "auto";
   const targetPicker = docked && draftRoute && (!draftOverride && !leadingMention ? (
     <AssistantWorkMenu mode={workMode} enabled={desktopAutoControl}
+      preview={draftGoal ? "确认团队目标" : previewPlan?.kind === "files" ? "后台建文件"
+        : previewPlan?.kind === "web" ? "后台浏览" : previewPlan?.kind === "child" ? "AI 桌面" : undefined}
       disabled={busy || voice.listening}
       choose={mode=>{setWorkMode(mode);setError("");focusWorkspaceSender();}}
       settings={()=>setWorkSettings("settings")}
@@ -3737,7 +3765,7 @@ export function PersonalAssistantProvider({
             ? !desktopAutoControl ? "自动操作已暂停，仍然可以提问…"
               : workMode==="independent" ? "想让我在后台做什么？例如，打开百度搜索服装"
               : workMode==="assist" ? "描述这次电脑操作，确认后开始…"
-              : "告诉小序你想完成什么，输入 @ 选择员工…"
+              : "告诉小序你想完成什么，输入「总目标：」安排团队，@ 指定员工…"
           : desktopOnlyPrompt
             ? `输入电脑操作指令，如：${desktopExample}`
             : data?.ready ||
@@ -4487,7 +4515,26 @@ export function PersonalAssistantProvider({
             collapseTools={collapseTools}
           />
         )}
-      {allowed && panelSection === "goals" && <AssistantGoals key={user.id} />}
+      {allowed && panelSection === "goals" && (
+        <AssistantGoals
+          key={user.id}
+          draft={handoff?.owner === user.id ? handoff : undefined}
+          onDismiss={(submitted) => {
+            if (!handoff || currentOwner.current !== handoff.owner) return;
+            setHandoff((prev) => prev?.requestId === handoff.requestId ? undefined : prev);
+            if (!submitted) {
+              setSection("chat");
+              focusWorkspaceSender();
+              return;
+            }
+            setText((prev) => prev.trim() === handoff.source ? "" : prev);
+            const used = new Set(submitted);
+            setAgent((prev) => ({ ...prev,
+              attachments: prev.attachments.filter((file) => !used.has(file.id)),
+            }));
+          }}
+        />
+      )}
       {allowed && panelSection === "employees" && (
         <AssistantEmployeesPanel
           key={user.id}

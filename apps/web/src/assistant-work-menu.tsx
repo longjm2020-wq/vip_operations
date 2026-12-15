@@ -19,7 +19,7 @@ const modes = [
   {
     key: "smart",
     title: "智能模式",
-    hint: "自动选方式，用到键鼠前先问你",
+    hint: "自动分工，优先在后台处理，用到键鼠前先问你",
     icon: <ThunderboltOutlined />,
   },
   {
@@ -38,6 +38,7 @@ const modes = [
 
 export function AssistantWorkMenu({
   mode,
+  preview,
   enabled,
   disabled,
   choose,
@@ -45,6 +46,7 @@ export function AssistantWorkMenu({
   resume,
 }: {
   mode: WorkMode;
+  preview?: string;
   enabled: boolean;
   disabled: boolean;
   choose: (mode: WorkMode) => void;
@@ -52,7 +54,7 @@ export function AssistantWorkMenu({
   resume: () => void;
 }) {
   const active = modes.find((m) => m.key === mode)!;
-  const title = enabled ? active.title : "操作已暂停";
+  const title = enabled ? (mode === "smart" && preview) || active.title : "操作已暂停";
   return (
     <Dropdown
       trigger={["click"]}
@@ -226,7 +228,7 @@ export function WorkSettings({
             <b>独立工作空间</b>
             <small>
               {desktop
-                ? "后台浏览无需额外设置。独立操作软件前，请先准备独立电脑。"
+                ? "直接说出任务，小序会按需连接。需要授权时会提醒你。"
                 : "使用桌面端可在后台浏览网页，也可以设置独立电脑。"}
             </small>
           </div>

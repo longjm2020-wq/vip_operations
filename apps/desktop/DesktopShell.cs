@@ -978,7 +978,7 @@ sealed class DesktopShell : Form {
             if(!CanWork() || version!=navigation || assistant.DeviceId!=host)throw new InvalidOperationException("本机授权已变化。");
             if(!MachineSetup.ChildEnabled()){
                 WorkPanel("child");
-                throw new InvalidOperationException("请在独立工作空间点「连接 AI 桌面」并确认启用 Windows 子会话，完成后重新派单。");
+                throw new InvalidOperationException("请在弹出的窗口点「连接 AI 桌面」并确认授权。任务已保留，准备好后请重新发送。");
             }
             if(childWorkspace==null||childWorkspace.IsDisposed)
                 childWorkspace=new ChildWorkspace(()=>CanWork() && version==navigation && assistant.DeviceId==host);
@@ -998,7 +998,7 @@ sealed class DesktopShell : Form {
         if(tools==null||tools.IsDisposed)tools=new WorkspaceTools(CanWork,()=>{
             if(independent==null||independent.IsDisposed)throw new InvalidOperationException("请从工作台先发送后台浏览指令。");
             independent.Show();independent.WindowState=FormWindowState.Normal;independent.Activate();
-        },RequestChild);
+        },RequestChild,()=>{ShowWorkspace(null);WindowState=FormWindowState.Normal;Activate();});
         tools.Hint(mode);tools.Show();tools.Activate();
     }
     void ShowTasks(){embeddedBrowser.HidePanel();taskPanel.Visible=true;workPanel.Visible=false;}
@@ -1136,7 +1136,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",localSessionHub:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",localSessionHub:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;

@@ -335,7 +335,9 @@ test("目标工作台可创建周期目标、暂停恢复、查看成果并确�
     ],
   });
   await panel.getByRole("button", { name: "刷新目标" }).click();
-  await expect(panel.getByText("标题清单")).toBeVisible();
+  await expect(
+    panel.getByRole("article", { name: "交付：标题清单" }).getByText("标题清单"),
+  ).toBeVisible();
   await page.screenshot({
     path: testInfo.outputPath("goal-detail.png"),
     animations: "disabled",
@@ -347,7 +349,8 @@ test("目标工作台可创建周期目标、暂停恢复、查看成果并确�
   await expect(panel.getByText("我的目标")).toBeVisible();
   await page.setViewportSize({ width: 390, height: 840 });
   await expect(page.getByRole("tab", {name:"目标",exact:true})).toBeInViewport();
-  await expect(panel.getByText("我的目标")).toBeVisible();
+  const toolbar = panel.getByRole("navigation", { name: "我的目标" });
+  await expect(toolbar.getByRole("combobox", { name: "切换目标" })).toBeVisible();
   expect(
     await panel.evaluate((e) => e.scrollWidth - e.clientWidth),
   ).toBeLessThanOrEqual(2);
@@ -492,6 +495,38 @@ test("工作模式简化入口保留独立任务草稿并支持暂停", async ({
   await expect(picker).toHaveText("智能模式");
   expect(requests).toHaveLength(0);
 });
+test("工作模式简化后自动连接 AI 桌面失败仍保留指令，不转给主机", async ({ page }) => {
+  const { state, requests } = await desktopScenario(page);
+  state.authorized = true;
+  state.engineReady = true;
+  let sent = 0;
+  await page.route("**/api/v1/my-workspace/assistant/desktop/tasks", async (route) => {
+    sent++;
+    await route.fulfill({ json: { data: {} } });
+  });
+  await page.goto("/my-workspace");
+  await expect.poll(() => state.completedStatus, { timeout: 20000 }).toBeGreaterThan(0);
+  await page.evaluate(() => Object.assign(window.xutiDesktop!, {
+    independentWork: true, autoChild: true, smartApps: true, version: "1.15.0",
+  }));
+  const composer = page.locator(".assistant-compose:visible").first();
+  await composer.getByRole("button", { name: "展开输入框" }).click();
+  const input = composer.locator("textarea").first();
+  await input.fill("打开记事本");
+  await expect(composer.getByRole("button", { name: /^AI 工作模式/ })).toHaveText("AI 桌面");
+  await input.press("Enter");
+  const confirm = page.getByRole("dialog").filter({ hasText: "在 AI 桌面上执行" });
+  await expect(confirm).toContainText("两个桌面可以访问相同的文件");
+  await expect(confirm).not.toContainText("子会话");
+  expect(state.actions).not.toContain("workspace-child-start");
+  await confirm.getByRole("button", { name: "开始操作" }).click();
+  // The legacy fixture deliberately returns no child ID or grant.
+  await expect.poll(() => state.actions).toContain("workspace-child-start");
+  await expect(input).toHaveValue("打开记事本");
+  expect(sent).toBe(0);
+  expect(requests).toHaveLength(0);
+});
+
 test("工作模式简化后智能模式在提交前确认具体设备", async ({ page }) => {
   const { state, requests } = await desktopScenario(page);
   state.authorized = true;
@@ -563,7 +598,7 @@ test("工作模式简化后桌面批量文本优先用本机代码，不经过�
     .getByRole("dialog")
     .filter({ hasText: "在后台创建并核验文件" });
   await expect(confirm).toContainText("记事本01.txt 至 记事本10.txt");
-  await expect(confirm).toContainText("不占用键鼠");
+  await expect(confirm).toContainText("不占用鼠标和键盘");
   await expect(confirm).toContainText("本机测试电脑");
   expect(queued).toHaveLength(0);
   await confirm.getByRole("button", { name: "开始操作" }).click();
@@ -574,7 +609,7 @@ test("工作模式简化后桌面批量文本优先用本机代码，不经过�
     requireFilePlan: true,
   });
   const card = page.locator(".assistant-desktop-task:visible").first();
-  await expect(card).toContainText("本机代码 · 后台执行");
+  await expect(card).toContainText("后台创建并核验文件");
   await expect(card).not.toContainText("正在观察当前窗口");
   await card.screenshot({
     path: testInfo.outputPath("entries-card.png"),

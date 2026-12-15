@@ -22,7 +22,7 @@ const backgroundTaskLabels: Partial<Record<NonNullable<DesktopTask["nativeAction
   copy_folder_attachment: "后台分发附件",
   copy_folder_attachments: "后台分发附件",
   create_folders_with_attachments: "后台建目录并分发附件",
-  create_desktop_entries: "本机代码 · 后台执行",
+  create_desktop_entries: "后台创建并核验文件",
   create_desktop_folders: "后台批量建文件夹",
   create_folder_notes: "后台批量建文本",
   create_folders_with_notes: "后台批量建目录和文本",
