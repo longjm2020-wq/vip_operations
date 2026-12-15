@@ -46,6 +46,8 @@ import { fail, parse, type Context } from "../../core.js";
 import { requireAssistant } from "./assistant-memory.js";
 import { encryptionReady } from "../analytics/secrets.js";
 import { resolveAgentModel } from "./agent-models.js";
+import { assessBrowserStepComplexity } from "../../../../../packages/contracts/src/task-model-routing.js";
+import { isAutoModelRef, resolveTieredModel } from "./task-model-router.js";
 import { desktopProviderDiagnostic } from "./desktop.js";
 import {
   extractJsonObject,
@@ -1540,7 +1542,21 @@ export async function planBrowserStep(
     };
   if (!(await hasAnyReadyChatChannel()))
     fail("AI_NOT_READY", "智能服务尚未启用并验证", 503);
-  const model = await resolveAgentModel(run.modelRef, "assistant_browser");
+  const browserStepPlan = assessBrowserStepComplexity({
+    step: Number(run.step || 0),
+    recentSteps: observation.recentSteps || [],
+    controlCount: observation.controls?.length || 0,
+  });
+  const model = isAutoModelRef(run.modelRef)
+    ? (
+        await resolveTieredModel({
+          tier: browserStepPlan.tier,
+          explicitModelRef: undefined,
+          feature: "assistant_browser",
+          needsVision: true,
+        })
+      ).model
+    : await resolveAgentModel(run.modelRef, "assistant_browser");
   if (!model.vision)
     fail("VISION_REQUIRED", "独立浏览器需要支持图片输入的模型", 400);
   const visible = {
@@ -1590,7 +1606,9 @@ export async function planBrowserStep(
     feature: "assistant_browser",
     preferredModel: model,
     needsVision: hasImage,
-    maxTokens: 1600,
+    preferCostEffective: browserStepPlan.tier !== "complex",
+    reasoningEffort: browserStepPlan.reasoningEffort,
+    maxTokens: browserStepPlan.maxTokens,
     timeoutMs: 90000,
     signal,
     messages: [

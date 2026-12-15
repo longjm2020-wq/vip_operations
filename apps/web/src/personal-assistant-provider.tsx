@@ -152,7 +152,10 @@ import type {
 } from "../../../packages/contracts/src/assistant-agent";
 import { AssistantModelPicker } from "./assistant-model-picker";
 import { AssistantModelPickerConfigPanel } from "./assistant-model-picker-config";
-import { resolveAssistantModelPickerState } from "../../../packages/contracts/src/assistant-model-picker";
+import {
+  AUTO_CHAT_MODEL_ID,
+  resolveAssistantModelPickerState,
+} from "../../../packages/contracts/src/assistant-model-picker";
 import { AssistantCollaborationHistory } from "./assistant-team-panel";
 import { AssistantTeamMessage } from "./assistant-team-message";
 import {
@@ -831,7 +834,7 @@ export function PersonalAssistantProvider({
   });
   const attachmentUploads = useAgentAttachmentUpload(agent, setAgent);
   const { uploading } = attachmentUploads;
-  const [chatModel, setChatModel] = useState<string>();
+  const [chatModel, setChatModel] = useState<string>(AUTO_CHAT_MODEL_ID);
   const [pickerConfigOpen, setPickerConfigOpen] = useState(false);
   const canConfigureModelPicker =
     Boolean(user.roleCodes?.includes("SUPER_ADMIN")) &&

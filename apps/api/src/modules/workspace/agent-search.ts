@@ -346,7 +346,9 @@ async function summarizeSnippetsWithModel(
     const routed = await executeChatWithQuotaFallback({
       feature: "assistant_search",
       preferredModel: selected,
-      maxTokens: 1600,
+      preferCostEffective: true,
+      reasoningEffort: "none",
+      maxTokens: 1200,
       signal,
       messages: [
         {
@@ -437,7 +439,9 @@ export async function searchAgentWeb(
       const routed = await executeChatWithQuotaFallback({
         feature: "assistant_search",
         preferredModel: selected,
-        maxTokens: 1800,
+        preferCostEffective: true,
+        reasoningEffort: "none",
+        maxTokens: 1400,
         signal,
         messages: searchMessages,
         webSearchOptions: {},

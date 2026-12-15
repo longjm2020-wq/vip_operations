@@ -32,6 +32,12 @@ import {
   resolveDeepReasoningModel,
 } from "./agent-models.js";
 import {
+  assessChatTaskComplexity,
+  TASK_COMPLEXITY_LABELS,
+} from "../../../../../packages/contracts/src/task-model-routing.js";
+import { supportsRelayReasoningEffort } from "../../../../../packages/contracts/src/smart-models.js";
+import { isAutoModelRef, resolveTieredModel } from "./task-model-router.js";
+import {
   isQuotaOrAccessExhausted,
   markProviderQuotaExhausted,
   summarizeQuotaReason,
@@ -218,12 +224,62 @@ export async function askAssistantModel(
       message.attachments?.some((file) => /^(image|video|audio)\//.test(file.mime)),
     ),
   };
+  const latestRawUserText =
+    [...messages].reverse().find((m) => m.role === "user")?.text || "";
+  const prevRawAssistantText =
+    [...messages].reverse().find((m) => m.role === "assistant")?.text || "";
+  const { maxTokens: basePlannedMaxTokens, isContinuation: preIsContinuation } =
+    resolveAssistantMaxTokens(
+      latestRawUserText,
+      prevRawAssistantText,
+      Boolean(options.deepReasoning),
+    );
+  const complexity = assessChatTaskComplexity({
+    text: latestRawUserText,
+    historyCount: messages.length,
+    hasAttachments: Boolean(options.attachmentIds?.length),
+    hasVisionAttachment: needs.vision,
+    deepReasoning: Boolean(options.deepReasoning),
+    hasScreenContext: Boolean(options.screenContext),
+    isContinuation: preIsContinuation,
+  });
+  const autoTierRouting = isAutoModelRef(options.model);
   const selected = options.deepReasoning
-    ? await resolveDeepReasoningModel(options.model, needs)
-    : {
-        ...(await resolveChatModel(options.model, needs)),
-        sourceFeature: "assistant_chat" as const,
-      };
+    ? autoTierRouting
+      ? {
+          ...(await resolveTieredModel({
+            tier: "complex",
+            explicitModelRef: options.model,
+            feature: "assistant_employee",
+            needsVision: needs.vision,
+            needsTools: true,
+          })),
+          sourceFeature: "assistant_employee" as const,
+        }
+      : await resolveDeepReasoningModel(options.model, needs)
+    : autoTierRouting
+      ? {
+          ...(await resolveTieredModel({
+            tier: complexity.tier,
+            explicitModelRef: options.model,
+            feature: "assistant_chat",
+            needsVision: needs.vision,
+            needsTools: true,
+          })),
+          sourceFeature: "assistant_chat" as const,
+        }
+      : {
+          ...(await resolveChatModel(options.model, needs)),
+          sourceFeature: "assistant_chat" as const,
+        };
+  if (autoTierRouting) {
+    traceSteps.splice(1, 0, {
+      title: `智能算力分级 · ${TASK_COMPLEXITY_LABELS[complexity.tier]}`,
+      detail: complexity.reason,
+      status: "done",
+      durationMs: 1,
+    });
+  }
   let model = selected.model;
   let notice = selected.notice;
   const meteringFeature = selected.sourceFeature;
@@ -417,12 +473,16 @@ export async function askAssistantModel(
     [...messages]
       .reverse()
       .find((m) => m.role === "assistant")?.text || "";
-  const { maxTokens: plannedMaxTokens, isContinuation } =
+  const { maxTokens: resolvedMaxTokens, isContinuation } =
     resolveAssistantMaxTokens(
       latestUserText,
       prevAssistantText,
       Boolean(options.deepReasoning),
     );
+  const plannedMaxTokens =
+    autoTierRouting && !isContinuation
+      ? Math.min(resolvedMaxTokens, Math.max(complexity.maxTokens, basePlannedMaxTokens > 10000 ? resolvedMaxTokens : complexity.maxTokens))
+      : resolvedMaxTokens;
   if (isContinuation) {
     transcript.push({
       role: "system",
@@ -476,7 +536,9 @@ export async function askAssistantModel(
       used < (options.deepReasoning ? 8 : 6);
     const desiredEffort = options.deepReasoning
       ? "medium"
-      : (model.reasoningEffort ?? "low");
+      : autoTierRouting
+        ? complexity.reasoningEffort
+        : (model.reasoningEffort ?? complexity.reasoningEffort);
     const useStream = Boolean(relayStationId) && !disableStreaming && !repairing;
     const request: Row = {
       model: model.actual,
@@ -485,7 +547,7 @@ export async function askAssistantModel(
       max_tokens: plannedMaxTokens,
       ...(relayStationId
         ? {
-            prompt_cache_key: `assistant-chat:${c.actor.id}:${options.deepReasoning ? "deep" : "std"}:${model.actual}`,
+            prompt_cache_key: `assistant-chat:${c.actor.id}:${options.deepReasoning ? "deep" : complexity.tier}:${model.actual}`,
           }
         : {}),
       ...(model.parameters.includes("reasoning")
@@ -493,11 +555,12 @@ export async function askAssistantModel(
             reasoning: {
               effort: options.deepReasoning
                 ? "high"
-                : (model.reasoningEffort ?? "low"),
+                : desiredEffort,
             },
           }
         : {}),
-      ...(!disableReasoningEffort && runware
+      ...(!disableReasoningEffort &&
+      (runware || (relayStationId && supportsRelayReasoningEffort(model.actual)))
         ? { reasoning_effort: desiredEffort }
         : {}),
       provider: { require_parameters: true, data_collection: "deny" },

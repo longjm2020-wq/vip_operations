@@ -1,4 +1,7 @@
 import type { AgentCatalog } from "./assistant-agent.js";
+import { AUTO_CHAT_MODEL_ID } from "./task-model-routing.js";
+
+export { AUTO_CHAT_MODEL_ID };
 
 /** 判断模型是否属于已移除的 Runware 渠道 */
 function isRunwareModel(model: AgentCatalog["models"][number]) {
@@ -32,6 +35,18 @@ export function resolveAssistantModelPickerState({
   value?: string;
 }) {
   const models = visibleAssistantModels(catalog);
+  if (value === AUTO_CHAT_MODEL_ID) {
+    const primary = models.find((m) => m.vision) || models[0];
+    return {
+      models,
+      selectedId: AUTO_CHAT_MODEL_ID,
+      selected: primary,
+      title: "智能性价比",
+      autoSwitched: false,
+      isAutoRouting: true,
+      hint: "",
+    };
+  }
   const preferredId = value || catalog?.defaultModel;
   const explicitAgentAi = preferredId?.startsWith("agentai/");
   const excludedRunware =
@@ -58,5 +73,13 @@ export function resolveAssistantModelPickerState({
       : autoSwitched && !excludedRunware
         ? `已自动切换到 ${selected?.displayName || selected?.name}（原默认模型未接通）`
         : catalog?.fallbackNotice || "";
-  return { models, selectedId, selected, title, autoSwitched, hint };
+  return {
+    models,
+    selectedId,
+    selected,
+    title,
+    autoSwitched,
+    isAutoRouting: false,
+    hint,
+  };
 }

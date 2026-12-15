@@ -40,7 +40,7 @@ import {
   type BailianVoiceConnection,
 } from "../aigc/bailian-voice-provider.js";
 import { mp3ToPcm24k } from "./agent-media.js";
-import { resolveAgentModel } from "./agent-models.js";
+import { resolveTieredModel } from "./task-model-router.js";
 import { requireAssistant } from "./assistant-memory.js";
 import { readAssistant, sendAssistant } from "./assistant.js";
 import { assistantPublicText } from "../../../../../packages/contracts/src/ai-presentation.js";
@@ -353,15 +353,20 @@ async function transcribeWithChatModel(
   signal: AbortSignal,
   feature: "voice_audio" | "browser_dictation",
 ): Promise<string> {
-  const preferredModel = await resolveAgentModel(
-    undefined,
-    feature === "browser_dictation" ? "browser_dictation" : "assistant_chat",
-  ).catch(() => undefined);
+  const preferredModel = (
+    await resolveTieredModel({
+      tier: "simple",
+      feature,
+      needsVision: true,
+    }).catch(() => undefined)
+  )?.model;
   const routed = await executeChatWithQuotaFallback({
     feature,
     preferredModel,
     needsVision: true,
-    maxTokens: 2000,
+    preferCostEffective: true,
+    reasoningEffort: "none",
+    maxTokens: 1600,
     timeoutMs: 60000,
     signal,
     allowProviders: new Set(["relay"]),

@@ -55,6 +55,11 @@ import { fail, hash, parse, type Context } from "../../core.js";
 import { actorForSessionHash } from "../auth/service.js";
 import { requireAssistant } from "./assistant-memory.js";
 import { resolveAgentModel } from "./agent-models.js";
+import {
+  assessDesktopStepComplexity,
+  classifyModelCostBucket,
+} from "../../../../../packages/contracts/src/task-model-routing.js";
+import { isAutoModelRef, resolveTieredModel } from "./task-model-router.js";
 import { verifiedFolderSource, type FolderSourceAnchor } from "./folder-notes.js";
 import { bindFolderAttachments, folderAttachmentIntent, isAttachmentManifest, validateFolderAttachmentSelection } from "./desktop-attachment.js";
 import { listLocalScriptJobs, pollLocalScriptForDevice } from "./desktop-local-script.js";
@@ -1008,12 +1013,23 @@ export async function queueDesktopTask(
     : entries ? "create_desktop_entries" : attachment ? attachment.action : notes ? "create_folder_notes" : folderCompound ? "create_folders_with_notes" : folderPlan ? "create_desktop_folders" : capability?.use_native
       ? requestedAction
       : undefined;
+  const explicitDesktopModel = !isAutoModelRef(b.model);
   const model =
     nativeAction || wecom === "open" || (winCopy && capability?.existing_copy !== false)
       ? null
-      : await resolveAgentModel(b.model, "assistant_desktop");
+      : explicitDesktopModel
+        ? await resolveAgentModel(b.model, "assistant_desktop")
+        : (
+            await resolveTieredModel({
+              tier: "simple",
+              explicitModelRef: undefined,
+              feature: "assistant_desktop",
+              needsVision: true,
+            })
+          ).model;
   if (model && !model.vision)
     fail("VISION_REQUIRED", "操作电脑需要选择支持看图的助理能力", 400);
+  const savedModelRef = model?.id ?? null;
   return db.$transaction(async (tx) => {
     // Serialize this account's submissions so retries cannot create a second task.
     await one(
@@ -1040,7 +1056,7 @@ export async function queueDesktopTask(
             ? existing.native_action !== "copy_finder_files" && !isFolderBatch(existing.native_action) &&
               b.model !== undefined &&
               existing.model_ref !== b.model
-            : existing.model_ref !== (model?.id ?? null))) ||
+            : existing.model_ref !== savedModelRef)) ||
         existing.browser_only !== !!b.localBrowser
       )
         fail("REQUEST_CONFLICT", "任务标识已被其他请求使用", 409);
@@ -1158,7 +1174,7 @@ export async function queueDesktopTask(
       c.actor.id,
       b.requestId,
       b.instruction,
-      model?.id ?? null,
+      savedModelRef,
       entries ? desktopEntryGuidance.waiting :
       manifest ? (attachment?.action === "create_folders_with_attachments" ? "等待本机在后台批量建目录、复制并核验全部附件" : "等待本机向已指定的目录复制并核验全部附件") : file ? "等待本机将本次附件复制到指定子文件夹并核验" : folderCompound ? "等待后台创建并核验子文件夹和同名文本文件" : notes ? "等待本机在已核验的子文件夹中创建同名文本文件" : folderPlan ? "等待本机在后台批量创建并核验文件夹" : wecom ? "等待本机定位企业微信窗口" : createsDesktopFolder
         ? "等待本机在桌面新建文件夹并复制指定内容"
@@ -3030,7 +3046,36 @@ export async function planDesktop(
       fail("INVALID_IMAGE", "此操作需要本机授权的窗口画面", 400);
     if (!(await hasAnyReadyChatChannel()))
       fail("AI_NOT_READY", "请管理员启用并验证智能服务", 503);
-    const model = await resolveAgentModel(old.model_ref, "assistant_desktop");
+    const stepPlan = assessDesktopStepComplexity({
+      step: Number(old.step || 0),
+      recentSteps: Array.isArray(old.history) ? old.history : [],
+      isDesktopSurface,
+      instruction: old.instruction,
+    });
+    // 常规步骤沿用入队时的极速省钱视觉模型；若遇阻/多步进入 standard/complex 且当前为 economy 档，自动临时升档攻坚
+    const baseModel = isAutoModelRef(old.model_ref)
+      ? (
+          await resolveTieredModel({
+            tier: stepPlan.tier,
+            explicitModelRef: undefined,
+            feature: "assistant_desktop",
+            needsVision: true,
+          })
+        ).model
+      : await resolveAgentModel(old.model_ref, "assistant_desktop");
+    const shouldEscalate =
+      stepPlan.tier !== "simple" &&
+      classifyModelCostBucket(baseModel.actual) === "economy";
+    const model = shouldEscalate
+      ? (
+          await resolveTieredModel({
+            tier: stepPlan.tier,
+            explicitModelRef: undefined,
+            feature: "assistant_desktop",
+            needsVision: true,
+          })
+        ).model
+      : baseModel;
     if (!model.vision)
       fail("VISION_REQUIRED", "当前能力不支持识图，请重新选择", 400);
     const bytes = Buffer.from(b.image, "base64");
@@ -3043,12 +3088,21 @@ export async function planDesktop(
       !["jpeg", "png"].includes(metadata.format || "")
     )
       fail("INVALID_IMAGE", "窗口画面格式不符", 400);
-    const jpeg = await sharp(bytes).jpeg({ quality: 80 }).toBuffer();
+    // 常规识屏步骤适度缩放至 1152px/q72（坐标系归一化 0..1000 不受影响），显著降低视觉 Token 成本；遇阻自动恢复高清
+    const jpeg = await sharp(bytes)
+      .resize({
+        width: stepPlan.maxImageWidth,
+        withoutEnlargement: true,
+      })
+      .jpeg({ quality: stepPlan.jpegQuality })
+      .toBuffer();
     const routed = await executeChatWithQuotaFallback({
       feature: "assistant_desktop",
       preferredModel: model,
       needsVision: true,
-      maxTokens: 1400,
+      preferCostEffective: stepPlan.tier !== "complex",
+      reasoningEffort: stepPlan.reasoningEffort,
+      maxTokens: stepPlan.maxTokens,
       timeoutMs: 90000,
       messages: [
         {

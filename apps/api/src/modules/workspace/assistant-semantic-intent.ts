@@ -31,7 +31,9 @@ export async function resolveSemanticFollowup(
       feature: "assistant_intent",
       preferredModel: model,
       needsStructured: true,
-      maxTokens: 256,
+      preferCostEffective: true,
+      reasoningEffort: "none",
+      maxTokens: 128,
       timeoutMs: 8000,
       messages: [
         {

@@ -14,6 +14,11 @@ import {
   type AiFeatureId,
 } from "../../../../../packages/contracts/src/ai-management.js";
 import {
+  AUTO_CHAT_MODEL_ID,
+  scoreModelForTaskTier,
+  type TaskComplexityTier,
+} from "../../../../../packages/contracts/src/task-model-routing.js";
+import {
   firstEligibleConnected,
   modelFallbackNotice,
   publicModelLabel,
@@ -21,12 +26,6 @@ import {
 } from "./model-fallback.js";
 import { isProviderCoolingDown } from "../../ai-quota-cooldown.js";
 import { readAgentAiConnection } from "./agentai-connection.js";
-import {
-  defaultRunwareChatModel,
-  defaultRunwareModelRef,
-  readRunwareConnection,
-  runwareCatalogCandidates,
-} from "./runware-connection.js";
 import { relayModelCandidates } from "./smart-models.js";
 // @ts-expect-error 复用 AgentAI 图片模型默认列表（ESM 模块）
 import { AGENTAI_IMAGES } from "../../../../../packages/aigc-engine/vendor/cloud/agentai-media.mjs";
@@ -207,7 +206,9 @@ export async function resolveChatModel(
   ref?: string,
   needs: { vision?: boolean; pdf?: boolean } = {},
 ) {
-  const requested = ref || (await featureModelRef("assistant_chat"));
+  const explicitRef =
+    ref && ref.trim().toLowerCase() !== AUTO_CHAT_MODEL_ID ? ref : undefined;
+  const requested = explicitRef || (await featureModelRef("assistant_chat"));
   if (requested?.startsWith("bailian/")) {
     fail(
       "BAILIAN_CHAT_DISABLED",
@@ -403,50 +404,62 @@ function featureSupportsKind(kind: string | undefined, m: Model) {
   );
 }
 
-/** 根据功能场景选择默认模型（未显式固定型号时）；标题生成与执行标准适配优先使用已接通中转站或高速多模态型号 */
+/** 根据功能槽位的默认任务难度，选择最具性价比的已接通默认模型（避免未配置槽位误选中超贵旗舰模型）。 */
 export function defaultFeatureModel(
   models: Model[],
   feature: AiFeatureId,
   connected?: ReadonlySet<string>,
 ): Model | undefined {
   const kind = aiFeatures.find((item) => item.id === feature)?.kind;
-  const eligible = (m: Model) => featureSupportsKind(kind, m);
-  if (feature === "product_titles" || feature === "product_standards") {
-    const relayFast = models.find(
-      (m) =>
-        m.provider === "relay" &&
-        /(?:gemini-4-argon|gemini-3\.8-flash|gemini-4-hydrogen)/i.test(m.actual) &&
-        eligible(m) &&
-        (!connected || connected.has(m.id)),
-    );
-    if (relayFast) return relayFast;
-    const fast =
-      models.find(
-        (m) =>
-          m.provider === "runware" &&
-          matchRunwareAllowedModel(m.actual)?.key === "gemini-4-argon" &&
-          eligible(m) &&
-          (!connected || connected.has(m.id)),
-      ) ||
-      models.find(
-        (m) =>
-          m.provider === "runware" &&
-          matchRunwareAllowedModel(m.actual)?.key === "gemini-4-argon" &&
-          eligible(m),
-      );
-    if (fast) return fast;
-  }
-  return (
-    models.find((m) => eligible(m) && (!connected || connected.has(m.id))) ||
-    models.find((m) => eligible(m)) ||
-    models[0]
+  const needsVision = ["vision", "vision_structured", "aigc_compile"].includes(
+    kind || "",
   );
+  const eligible = (m: Model) => featureSupportsKind(kind, m);
+
+  const simpleFeatures = new Set<AiFeatureId>([
+    "product_titles",
+    "product_standards",
+    "assistant_intent",
+    "assistant_website",
+    "assistant_search",
+    "voice_audio",
+    "browser_dictation",
+    "assistant_desktop",
+    "assistant_browser",
+  ]);
+  const targetTier: TaskComplexityTier = simpleFeatures.has(feature)
+    ? "simple"
+    : "standard";
+
+  const pickBest = (list: Model[]): Model | undefined => {
+    if (!list.length) return undefined;
+    return [...list].sort((a, b) => {
+      const vDiff = Number(Boolean(b.chatVerifiedAt)) - Number(Boolean(a.chatVerifiedAt));
+      if (vDiff !== 0) return vDiff;
+      const sDiff =
+        scoreModelForTaskTier(a.actual, targetTier, needsVision) -
+        scoreModelForTaskTier(b.actual, targetTier, needsVision);
+      if (sDiff !== 0) return sDiff;
+      return a.id.localeCompare(b.id);
+    })[0];
+  };
+
+  if (connected && connected.size) {
+    const connectedPool = models.filter((m) => eligible(m) && connected.has(m.id));
+    const bestConnected = pickBest(connectedPool);
+    if (bestConnected) return bestConnected;
+  }
+  const eligiblePool = models.filter((m) => eligible(m));
+  return pickBest(eligiblePool) || models[0];
 }
 
 export async function resolveAgentModel(
   ref?: string,
   feature: AiFeatureId = "assistant_chat",
 ): Promise<Model> {
+  if (ref && ref.trim().toLowerCase() === AUTO_CHAT_MODEL_ID) {
+    ref = undefined;
+  }
   ref ||= await featureModelRef(feature);
   if (ref?.startsWith("bailian/")) {
     fail(

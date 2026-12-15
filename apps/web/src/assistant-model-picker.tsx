@@ -3,12 +3,21 @@ import {
   DownOutlined,
   ReloadOutlined,
   SettingOutlined,
+  ThunderboltOutlined,
 } from "@ant-design/icons";
 import type { AgentCatalog } from "../../../packages/contracts/src/assistant-agent";
 
-import { resolveAssistantModelPickerState } from "../../../packages/contracts/src/assistant-model-picker";
+import {
+  AUTO_CHAT_MODEL_ID,
+  resolveAssistantModelPickerState,
+} from "../../../packages/contracts/src/assistant-model-picker";
+import {
+  classifyModelCostBucket,
+  MODEL_COST_BUCKET_LABELS,
+} from "../../../packages/contracts/src/task-model-routing";
 
 export {
+  AUTO_CHAT_MODEL_ID,
   visibleAssistantModels,
   resolveAssistantModelPickerState,
 } from "../../../packages/contracts/src/assistant-model-picker";
@@ -35,10 +44,11 @@ export function AssistantModelPicker({
   canConfigure?: boolean;
   onConfigure?: () => void;
 }) {
-  const { models, selectedId, title } = resolveAssistantModelPickerState({
-    catalog,
-    value,
-  });
+  const { models, selectedId, title, isAutoRouting } =
+    resolveAssistantModelPickerState({
+      catalog,
+      value,
+    });
   return (
     <Dropdown
       trigger={["click"]}
@@ -49,18 +59,39 @@ export function AssistantModelPicker({
         selectable: true,
         selectedKeys: selectedId ? [selectedId] : [],
         items: [
-          ...models.map((model) => ({
-            key: model.id,
-            label: (
-              <div className="assistant-model-option">
-                <span>{model.displayName || model.name}</span>
-                <small>
-                  {model.name}
-                  {model.vision ? " · 多模态" : " · 仅文字"}
-                </small>
-              </div>
-            ),
-          })),
+          ...(models.length
+            ? [
+                {
+                  key: AUTO_CHAT_MODEL_ID,
+                  label: (
+                    <div className="assistant-model-option">
+                      <span>
+                        <ThunderboltOutlined style={{ marginRight: 5 }} />
+                        智能性价比（推荐）
+                      </span>
+                      <small>按任务难易自动分级路由 · 省 70%~88% 算力</small>
+                    </div>
+                  ),
+                },
+                { type: "divider" as const },
+              ]
+            : []),
+          ...models.map((model) => {
+            const bucketLabel =
+              MODEL_COST_BUCKET_LABELS[classifyModelCostBucket(model.id)];
+            return {
+              key: model.id,
+              label: (
+                <div className="assistant-model-option">
+                  <span>{model.displayName || model.name}</span>
+                  <small>
+                    {bucketLabel}
+                    {model.vision ? " · 多模态" : " · 仅文字"}
+                  </small>
+                </div>
+              ),
+            };
+          }),
           ...(!models.length
             ? [
                 {
@@ -107,10 +138,15 @@ export function AssistantModelPicker({
         size="small"
         className="assistant-model-picker"
         aria-label="选择对话模型"
-        title={title}
+        title={
+          isAutoRouting
+            ? "智能性价比：简单任务自动走极速低价档，复杂任务自动升档旗舰"
+            : title
+        }
         disabled={disabled}
         loading={loading}
       >
+        {isAutoRouting && <ThunderboltOutlined />}
         <span>{title}</span>
         <DownOutlined />
       </Button>
