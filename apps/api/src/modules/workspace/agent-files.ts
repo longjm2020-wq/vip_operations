@@ -15,7 +15,7 @@ import {
 import type { AgentFile } from "../../../../../packages/contracts/src/assistant-agent.js";
 import { fail, type Context } from "../../core.js";
 import { requireAssistant } from "./assistant-memory.js";
-import { compressVideoUpload, inspectAudio, inspectVideo, videoFrames } from "./agent-media.js";
+import { audioToCompactMp3, compressVideoUpload, inspectAudio, inspectVideo, videoFrames } from "./agent-media.js";
 
 const MiB = 1024 * 1024;
 const TARGET_GENERAL_BYTES = 20 * MiB;
@@ -836,6 +836,53 @@ export async function attachmentContext(
           Math.max(1, Math.floor(6 / videoCount)),
         ))
           parts.push({ type: "image_url", image_url: { url } });
+    } else if (file.mime.startsWith("audio/")) {
+      const ext = extname(file.name).toLowerCase();
+      const durationText = file.metadata?.duration
+        ? `时长约 ${Math.round(Number(file.metadata.duration))} 秒`
+        : "音频文件";
+      if (!vision) {
+        parts.push({
+          type: "text",
+          text: `音频附件（${durationText}）：当前所选纯文字模型暂不支持直接听取音频，请切换至支持多模态的模型后再解析音频内容。`,
+        });
+      } else {
+        try {
+          let format: "wav" | "mp3" = file.mime === "audio/wav" ? "wav" : "mp3";
+          let audioBuf = b;
+          // 非 wav/mp3（如 m4a）或体积超过 6MB 时自动转为轻量单声道 mp3 以兼容所有多模态模型
+          if (
+            (file.mime !== "audio/wav" && file.mime !== "audio/mpeg") ||
+            audioBuf.length > 6 * MiB
+          ) {
+            audioBuf = await audioToCompactMp3(b, ext);
+            format = "mp3";
+          }
+          if (audioBuf.length > 12 * MiB) {
+            parts.push({
+              type: "text",
+              text: `音频附件（${durationText}）压缩后仍超过 12MB 传输上限，请分段截取后上传。`,
+            });
+          } else {
+            parts.push({
+              type: "text",
+              text: `音频附件（${durationText}），已作为多模态音频输入传入，请直接结合人声或音频内容准确作答。`,
+            });
+            parts.push({
+              type: "input_audio",
+              input_audio: {
+                data: audioBuf.toString("base64"),
+                format,
+              },
+            });
+          }
+        } catch {
+          parts.push({
+            type: "text",
+            text: `音频附件（${durationText}）转码失败，请转换为标准 MP3/WAV 后重新上传。`,
+          });
+        }
+      }
     } else if (file.mime === "application/pdf")
       parts.push({
         type: "file",

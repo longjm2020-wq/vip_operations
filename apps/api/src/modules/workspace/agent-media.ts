@@ -65,6 +65,42 @@ export async function inspectAudio(content: Buffer, ext: string) {
   }
 }
 
+export async function audioToCompactMp3(
+  content: Buffer,
+  ext: string,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  const safeExt = ext === ".wav" || ext === ".mp3" || ext === ".m4a" ? ext : ".mp3";
+  const dir = await mkdtemp(join(tmpdir(), "xuti-audio-mp3-"));
+  try {
+    const input = join(dir, "input" + safeExt);
+    const output = join(dir, "output.mp3");
+    await writeFile(input, content);
+    await runMedia(
+      [
+        "-y",
+        "-protocol_whitelist",
+        "file,pipe",
+        "-i",
+        input,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-b:a",
+        "64k",
+        output,
+      ],
+      signal,
+      45000,
+    );
+    return await readFile(output);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function mp3ToPcm24k(
   content: Buffer,
   signal?: AbortSignal,

@@ -1798,13 +1798,18 @@ export async function postRelayStationChat(
     "enable_thinking",
     "web_search_options",
     "prompt_cache_key",
+    "stream",
+    "stream_options",
   ];
   const basePayload: Record<string, unknown> = {
     ...Object.fromEntries(
       fields.filter((k) => body[k] !== undefined).map((k) => [k, body[k]]),
     ),
-    stream: false,
+    stream: body.stream === true,
   };
+  if (basePayload.stream !== true) {
+    delete basePayload.stream_options;
+  }
   if (
     basePayload.reasoning_effort !== undefined &&
     (typeof basePayload.model !== "string" ||

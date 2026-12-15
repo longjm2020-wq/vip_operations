@@ -1489,7 +1489,32 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-width: 560px;
+  max-width: 680px;
+}
+.assistant-stream-preview {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--app-border, rgba(255, 255, 255, 0.08));
+  color: var(--app-text, #f4f7ff);
+  font-size: 14px;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.assistant-stream-cursor {
+  display: inline-block;
+  width: 7px;
+  height: 15px;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  border-radius: 2px;
+  background: var(--app-accent, #8fa9ff);
+  animation: assistant-stream-blink 1s steps(2, start) infinite;
+}
+@keyframes assistant-stream-blink {
+  to {
+    opacity: 0.15;
+  }
 }
 .assistant-trace-card {
   border: 1px solid var(--app-border, rgba(128, 128, 128, 0.22));

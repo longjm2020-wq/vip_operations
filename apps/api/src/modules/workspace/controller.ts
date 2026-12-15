@@ -29,7 +29,10 @@ import {
   listAssistantThreads,
   startNewAssistantThread,
 } from "./assistant-threads.js";
-import { readLiveAssistantProgress } from "./assistant-trace.js";
+import {
+  readLiveAssistantProgress,
+  subscribeLiveAssistantProgress,
+} from "./assistant-trace.js";
 import { publicAgentCatalog } from "./agent-models.js";
 import { requireAssistant } from "./assistant-memory.js";
 import {
@@ -370,6 +373,43 @@ export class PersonalWorkspaceController {
     requireAssistant(c);
     response.setHeader("Cache-Control", "private, no-store");
     return readLiveAssistantProgress(c.actor.id);
+  }
+  @Get("assistant/progress/stream")
+  async assistantProgressStream(
+    @Req() request: AuthRequest,
+    @Res() response: Response,
+  ) {
+    const c = context(request);
+    requireAssistant(c);
+    response.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    response.setHeader("Cache-Control", "private, no-cache, no-transform");
+    response.setHeader("Connection", "keep-alive");
+    response.setHeader("X-Accel-Buffering", "no");
+    response.flushHeaders?.();
+
+    const sendEvent = (snapshot: ReturnType<typeof readLiveAssistantProgress>) => {
+      if (response.writableEnded) return;
+      response.write(`data: ${JSON.stringify(snapshot)}\n\n`);
+    };
+
+    sendEvent(readLiveAssistantProgress(c.actor.id));
+    const unsubscribe = subscribeLiveAssistantProgress(c.actor.id, (snapshot) => {
+      sendEvent(snapshot);
+    });
+    const heartbeat = setInterval(() => {
+      if (!response.writableEnded) {
+        response.write(": ping\n\n");
+      }
+    }, 15000);
+    const cleanup = () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      if (!response.writableEnded) {
+        response.end();
+      }
+    };
+    request.once("close", cleanup);
+    request.once("aborted", cleanup);
   }
   @Post("assistant")
   async assistantSend(@Req() request: AuthRequest, @Body() input: unknown) {

@@ -11,6 +11,7 @@ export type LiveAssistantProgress = {
   elapsedMs?: number;
   focus?: string;
   reasoning?: string;
+  streamedText?: string;
   steps?: AssistantTraceStep[];
 };
 
@@ -18,10 +19,45 @@ type ActiveEntry = {
   startedAtMs: number;
   focus: string;
   reasoning: string;
+  streamedText: string;
   steps: AssistantTraceStep[];
 };
 
+type ProgressListener = (snapshot: LiveAssistantProgress) => void;
+
 const activeTraces = new Map<string, ActiveEntry>();
+const progressListeners = new Map<string, Set<ProgressListener>>();
+
+function emitProgress(userId: string, snapshot: LiveAssistantProgress) {
+  const listeners = progressListeners.get(userId);
+  if (!listeners?.size) return;
+  for (const fn of listeners) {
+    try {
+      fn(snapshot);
+    } catch {
+      /* 忽略单个断开连接的异常 */
+    }
+  }
+}
+
+/** 订阅某位用户的实时推理与流式输出事件，返回取消订阅函数 */
+export function subscribeLiveAssistantProgress(
+  userId: string,
+  listener: ProgressListener,
+): () => void {
+  let set = progressListeners.get(userId);
+  if (!set) {
+    set = new Set();
+    progressListeners.set(userId, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+    if (set && set.size === 0) {
+      progressListeners.delete(userId);
+    }
+  };
+}
 
 const TOOL_LABELS: Record<string, string> = {
   query_compass_analytics: "查询经营分析销售与趋势数据",
@@ -33,6 +69,9 @@ const TOOL_LABELS: Record<string, string> = {
   prepare_sync: "准备数据同步确认卡片",
   create_employee_task_group: "自动组建 AI 员工任务执行群",
   search_web: "联网检索 GitHub 与公开网页",
+  fetch_url_context: "读取公开网页 URL 上下文",
+  run_code_interpreter: "在安全沙箱运行代码解释器计算",
+  search_workspace_files: "全文检索工作台已上传文件",
   search_long_term_memory: "检索个人长久记忆库、知识库与历史对话",
   save_long_term_memory: "写入个人长久记忆库",
   propose_memory: "整理个人工作偏好记忆草稿",
@@ -101,6 +140,7 @@ export function setLiveAssistantProgress(
     startedAtMs: number;
     focus: string;
     reasoning?: string;
+    streamedText?: string;
     steps: AssistantTraceStep[];
   },
 ) {
@@ -108,19 +148,47 @@ export function setLiveAssistantProgress(
     const oldest = activeTraces.keys().next().value;
     if (oldest !== undefined) activeTraces.delete(oldest);
   }
+  const previous = activeTraces.get(userId);
   activeTraces.set(userId, {
     startedAtMs: state.startedAtMs,
     focus: assistantPublicText(state.focus).trim(),
     reasoning: state.reasoning
       ? assistantPublicText(state.reasoning).trim().slice(0, 900)
-      : "",
+      : previous?.reasoning || "",
+    streamedText:
+      state.streamedText !== undefined
+        ? assistantPublicText(state.streamedText).slice(0, 48000)
+        : previous?.streamedText || "",
     steps: state.steps.map((s) => ({ ...s })),
   });
+  emitProgress(userId, readLiveAssistantProgress(userId));
+}
+
+/** 增量推送正在流式生成的正文草稿与思考摘要 */
+export function pushLiveAssistantStream(
+  userId: string,
+  patch: {
+    streamedText?: string;
+    reasoning?: string;
+    focus?: string;
+  },
+) {
+  const entry = activeTraces.get(userId);
+  if (!entry) return;
+  if (patch.focus) entry.focus = assistantPublicText(patch.focus).trim();
+  if (patch.reasoning !== undefined) {
+    entry.reasoning = redactTraceText(patch.reasoning).trim().slice(0, 900);
+  }
+  if (patch.streamedText !== undefined) {
+    entry.streamedText = assistantPublicText(patch.streamedText).slice(0, 48000);
+  }
+  emitProgress(userId, readLiveAssistantProgress(userId));
 }
 
 /** 清理某位用户已结束的实时进度 */
 export function clearLiveAssistantProgress(userId: string) {
   activeTraces.delete(userId);
+  emitProgress(userId, { active: false });
 }
 
 /** 读取某位用户当前正在执行的实时推理步骤进度 */
@@ -128,7 +196,7 @@ export function readLiveAssistantProgress(userId: string): LiveAssistantProgress
   const entry = activeTraces.get(userId);
   if (!entry) return { active: false };
   // 超过 3 分钟未结束视为已过期自动回收
-  if (Date.now() - entry.startedAtMs > 180_000) {
+  if (Date.now() - entry.startedAtMs > 195_000) {
     activeTraces.delete(userId);
     return { active: false };
   }
@@ -138,6 +206,7 @@ export function readLiveAssistantProgress(userId: string): LiveAssistantProgress
     elapsedMs: Math.max(0, Date.now() - entry.startedAtMs),
     focus: entry.focus,
     ...(entry.reasoning ? { reasoning: entry.reasoning } : {}),
+    ...(entry.streamedText ? { streamedText: entry.streamedText } : {}),
     steps: entry.steps.map((s) => ({
       title: assistantPublicText(s.title).trim(),
       ...(s.detail ? { detail: assistantPublicText(s.detail).trim() } : {}),

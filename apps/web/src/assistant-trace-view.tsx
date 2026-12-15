@@ -98,6 +98,7 @@ export type LiveProgressSnapshot = {
   elapsedMs?: number;
   focus?: string;
   reasoning?: string;
+  streamedText?: string;
   steps?: AssistantTraceStep[];
 };
 
@@ -122,12 +123,15 @@ export function AssistantLiveTrace({
 
   useEffect(() => {
     let mounted = true;
+    let sseConnected = false;
+    let eventSource: EventSource | null = null;
     const tick = window.setInterval(() => {
       if (mounted) {
         setElapsedMs(Date.now() - startedAt);
       }
     }, 500);
     const poll = async () => {
+      if (sseConnected) return;
       try {
         const next = await fetchProgress();
         if (mounted && next?.active) {
@@ -137,10 +141,38 @@ export function AssistantLiveTrace({
         /* 轮询进度失败不影响主请求等待 */
       }
     };
+    if (typeof EventSource !== "undefined") {
+      try {
+        eventSource = new EventSource(
+          "/api/v1/my-workspace/assistant/progress/stream",
+          { withCredentials: true },
+        );
+        eventSource.onopen = () => {
+          sseConnected = true;
+        };
+        eventSource.onmessage = (event) => {
+          if (!mounted || !event.data) return;
+          try {
+            const parsed = JSON.parse(event.data) as LiveProgressSnapshot;
+            if (parsed?.active) {
+              setRemote(parsed);
+            }
+          } catch {
+            /* 忽略心跳或无效片段 */
+          }
+        };
+        eventSource.onerror = () => {
+          sseConnected = false;
+        };
+      } catch {
+        sseConnected = false;
+      }
+    }
     const initialTimer = window.setTimeout(() => void poll(), 400);
     const pollTimer = window.setInterval(() => void poll(), 1200);
     return () => {
       mounted = false;
+      eventSource?.close();
       window.clearInterval(tick);
       window.clearTimeout(initialTimer);
       window.clearInterval(pollTimer);
@@ -223,6 +255,14 @@ export function AssistantLiveTrace({
           />
         </span>
       </button>
+      {remote?.streamedText && (
+        <div className="assistant-stream-preview">
+          <div className="assistant-message-text">
+            {remote.streamedText}
+            <span className="assistant-stream-cursor" aria-hidden />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
