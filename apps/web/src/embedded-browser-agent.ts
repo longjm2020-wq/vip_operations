@@ -40,19 +40,24 @@ export const KNOWN_SITE_PREFIXES: Array<[RegExp, { url: string; title: string }]
   [/^(?:腾讯网|腾讯|qq\.com|www\.qq\.com)/i, { url: "https://www.qq.com/", title: "腾讯网" }],
   [/^(?:百度|baidu\.com|www\.baidu\.com)/i, { url: "https://www.baidu.com/", title: "百度" }],
   [/^(?:必应|bing\.com|www\.bing\.com)/i, { url: "https://www.bing.com/", title: "必应" }],
-  [/^(?:谷歌|google\.com|www\.google\.com)/i, { url: "https://www.google.com/", title: "谷歌" }],
+  [/^(?:谷歌|google\.com|www\.google\.com|google)/i, { url: "https://www.google.com/", title: "谷歌" }],
   [/^(?:知乎|zhihu\.com|www\.zhihu\.com)/i, { url: "https://www.zhihu.com/", title: "知乎" }],
   [/^(?:微博|weibo\.com)/i, { url: "https://weibo.com/", title: "微博" }],
   [/^(?:小红书|xiaohongshu\.com|www\.xiaohongshu\.com)/i, { url: "https://www.xiaohongshu.com/", title: "小红书" }],
-  [/^(?:哔哩哔哩|b站|bilibili\.com|www\.bilibili\.com)/i, { url: "https://www.bilibili.com/", title: "哔哩哔哩" }],
+  [/^(?:抖音|douyin\.com|www\.douyin\.com)/i, { url: "https://www.douyin.com/", title: "抖音" }],
+  [/^(?:快手|kuaishou\.com|www\.kuaishou\.com)/i, { url: "https://www.kuaishou.com/", title: "快手" }],
+  [/^(?:哔哩哔哩|b站|bilibili\.com|www\.bilibili\.com|bilibili)/i, { url: "https://www.bilibili.com/", title: "哔哩哔哩" }],
   [/^(?:淘宝|taobao\.com|www\.taobao\.com)/i, { url: "https://www.taobao.com/", title: "淘宝" }],
   [/^(?:京东|jd\.com|www\.jd\.com)/i, { url: "https://www.jd.com/", title: "京东" }],
   [/^(?:唯品会|vip\.com|www\.vip\.com)/i, { url: "https://www.vip.com/", title: "唯品会" }],
+  [/^(?:拼多多|pinduoduo\.com|www\.pinduoduo\.com)/i, { url: "https://www.pinduoduo.com/", title: "拼多多" }],
+  [/^(?:1688\.com|www\.1688\.com|1688)/i, { url: "https://www.1688.com/", title: "1688" }],
+  [/^(?:youtube\.com|www\.youtube\.com|youtube)/i, { url: "https://www.youtube.com/", title: "YouTube" }],
   [/^(?:github\.com|github)/i, { url: "https://github.com/", title: "GitHub" }],
 ];
 
 const ACTION_IN_PAGE_PATTERN =
-  /(?:查看|看下|看看|搜索|搜一下|查一下|查找|找一下|点击|点开|点一下|进入|打开.+频道|输入|填写|滚动|下滑|上滑|翻页|总结|提取|读取)/u;
+  /(?:查看|看下|看看|搜索|搜一下|查一下|查找|找一下|播放|放一首|放一下|听|刷|点击|点开|点一下|进入|打开.+频道|输入|填写|滚动|下滑|上滑|翻页|总结|提取|读取)/u;
 
 const CURRENT_PAGE_FOLLOWUP_PATTERN =
   /^(?:小序[，,\s]*)?(?:请|帮我|麻烦)?(?:在)?(?:当前网页|这个网页|这个页面|右侧网页|右侧浏览器|刚才打开的网页|页面里|网页里)|^(?:请|帮我|麻烦)?(?:点击|点开|点一下|往下滚|向下滚|往上滚|向上滚|下滑|上滑|滚动页面|总结当前网页|读取当前网页|看看这个页面)/u;

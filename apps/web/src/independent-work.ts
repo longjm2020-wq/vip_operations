@@ -88,7 +88,7 @@ export function independentRoute(
       const site = plain[1].match(pattern);
       return (
         site &&
-        /^[，,、\s]*(?:然后|并|再)?(?:搜索|查找|查一下|翻页|查看|读取|总结|向下滚动)/u.test(
+        /^[，,、\s]*(?:然后|并|再|帮我)?(?:搜索|查找|查一下|翻页|查看|看下|看看|读取|总结|向下滚动|播放|放一首|放一下|听|刷|找一下|找)/u.test(
           plain[1].slice(site[0].length),
         )
       );

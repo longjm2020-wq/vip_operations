@@ -14,6 +14,9 @@ import {
   getBrowserExtensionChannels,
   resolveBrowserInputUrl,
 } from "../../apps/web/src/browser-extension-client.js";
+import { parseAssistantSiteSearch } from "../../packages/contracts/src/assistant-web-command.js";
+import { independentRoute } from "../../apps/web/src/independent-work.js";
+import { interpretDraft } from "../../apps/web/src/assistant-work-intent.js";
 
 describe("Computer Use 与 Browser 插件策略、表面路由与生命周期钩子", () => {
   it("默认配置包含完整内置生命周期钩子与技能文档，且支持幂等归一化", () => {
@@ -241,5 +244,42 @@ describe("Computer Use 与 Browser 插件策略、表面路由与生命周期钩
     // 非本机明文 HTTP 与危险协议依然严格拒绝
     expect(resolveBrowserInputUrl("http://example.com")).toBeUndefined();
     expect(resolveBrowserInputUrl("javascript:alert(1)")).toBeUndefined();
+  });
+
+  it("抖音/B站等常用网站加播放动作指令可被直接识别与兜底路由，不误报「请说明要打开的网站」", async () => {
+    const search = parseAssistantSiteSearch("打开抖音 播放一首爱你");
+    expect(search).toEqual({
+      url: "https://www.douyin.com/search/%E7%88%B1%E4%BD%A0",
+      title: "抖音搜索 · 爱你",
+      siteTitle: "抖音",
+      query: "爱你",
+    });
+
+    const opts = {
+      enabled: true,
+      desktop: true,
+      extension: false,
+      autoChild: true,
+      native: true,
+      devices: [],
+    };
+    const routed = independentRoute("打开抖音 播放一首爱你", opts);
+    expect(routed).toMatchObject({
+      kind: "web",
+      mode: "desktop",
+      url: "https://www.douyin.com/",
+    });
+
+    // 即使语义识别模型未返回 website 槽位，本地网站兜底仍应成功构造后台浏览计划
+    const fallback = await interpretDraft(
+      "去抖音放一首爱你",
+      opts,
+      async () => ({ kind: "unclear", name: "", count: "", song: "" }),
+    );
+    expect(fallback.plan).toMatchObject({
+      kind: "web",
+      mode: "desktop",
+      url: "https://www.douyin.com/search/%E7%88%B1%E4%BD%A0",
+    });
   });
 });

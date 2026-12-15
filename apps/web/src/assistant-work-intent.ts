@@ -6,7 +6,10 @@ import {
   workTopic,
   type WorkSlots,
 } from "../../../packages/contracts/src/work-intent.js";
-import { parseAssistantWebCommand } from "../../../packages/contracts/src/assistant-web-command.js";
+import {
+  extractBrowsingTargetUrl,
+  parseAssistantWebCommand,
+} from "../../../packages/contracts/src/assistant-web-command.js";
 import {
   musicPlayback,
   planWork,
@@ -147,6 +150,14 @@ export async function interpretDraft(
     const web = site && independentRoute("后台打开" + site.url, opts);
     if (web?.kind === "web") return { plan: { ...web, instruction: text } };
     if (web?.kind === "blocked") return { plan: web };
+  }
+  if (topic === "website") {
+    const fallbackUrl = extractBrowsingTargetUrl(text);
+    if (fallbackUrl) {
+      const web = independentRoute("后台打开" + fallbackUrl, opts);
+      if (web?.kind === "web") return { plan: { ...web, instruction: text } };
+      if (web?.kind === "blocked") return { plan: web };
+    }
   }
   if (slots?.kind === "application") {
     // The model cannot supply a command. Pass the original request unchanged.

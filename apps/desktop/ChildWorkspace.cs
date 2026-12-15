@@ -231,7 +231,11 @@ sealed class ChildWorkspace : Form {
         if(Visible)throw Changed();
         hint.Text="正在连接 AI 桌面…";
         try{
-            Show();display.Enabled=false;display.ConnectLocal();
+            Show();display.Enabled=false;
+            try{display.ConnectLocal();}
+            catch(Exception ex){
+                throw new InvalidOperationException("AI 桌面未能建立本地子会话连接（0x"+unchecked((uint)ex.HResult).ToString("X8")+"）。请确认系统远程桌面服务运行正常后重试。");
+            }
             var until=DateTime.UtcNow.AddSeconds(32);
             while(DateTime.UtcNow<until){
                 if(IsDisposed || !authorized())throw Changed();

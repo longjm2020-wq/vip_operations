@@ -91,6 +91,7 @@ sealed class ChildDisplay : AxHost {
     public ChildDisplay():base("A0C63C30-F08D-4AB4-907C-34905D770C7D") { Dock=DockStyle.Fill; }
     public bool Connected {get{try{dynamic client=GetOcx();return client!=null && client.Connected==1;}catch{return false;}}}
     internal void PrepareLocal(){
+        if(!IsHandleCreated)CreateControl();
         object raw=GetOcx();
         var ext=(IChildSettings)raw;
         object yes=true;
@@ -99,6 +100,8 @@ sealed class ChildDisplay : AxHost {
         client.Server="localhost";
         client.DesktopWidth=1280;client.DesktopHeight=800;
         dynamic policy=client.AdvancedSettings7;
+        // Windows 10/11 本地子会话必须开启 CredSSP，否则 Connect() 会立即抛 E_INVALIDARG 导致窗口关闭
+        policy.EnableCredSspSupport=true;
         policy.RedirectClipboard=false;
         policy.RedirectDrives=false;
         policy.RedirectPrinters=false;
