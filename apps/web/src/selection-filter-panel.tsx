@@ -4,6 +4,7 @@ import { ArrowUpOutlined, ArrowDownOutlined, DownloadOutlined } from "@ant-desig
 import type { SelectionFilter, SelectionView } from "../../../packages/contracts/src/selection-view";
 import { applySelectionOptionSearch, matchesSelectionFilters, normalizeSelectionFilter, searchSelectionFilterOptions, selectionCellColor, selectionFilterOptions, selectionFilterText, sortSelectionRows } from "./selection-filters";
 import { downloadSheet } from "./download-sheet";
+import "./selection-filter-panel.css";
 type Row = Record<string, any>;
 const modes = [["contains", "包含"], ["notContains", "不包含"], ["equals", "等于"], ["notEquals", "不等于"], ["starts", "开头是"], ["ends", "结尾是"], ["gt", "大于 / 晚于"], ["gte", "大于等于"], ["lt", "小于 / 早于"], ["lte", "小于等于"], ["between", "介于"], ["empty", "为空"], ["filled", "不为空"]];
 const colorNames: Record<string, string> = { NONE: "无填色", ORANGE: "橙色", YELLOW: "黄色", GREEN: "绿色", BLUE: "蓝色", PINK: "粉色", default: "默认字体", "#262626": "黑色", "#cf1322": "红色", "#d46b08": "橙色", "#ad8b00": "金色", "#389e0d": "绿色", "#0958d9": "蓝色", "#531dab": "紫色", "#c41d7f": "粉色", "#595959": "灰色" };

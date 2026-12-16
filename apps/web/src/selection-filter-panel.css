@@ -1,0 +1,111 @@
+/* 通用列筛选面板独立样式，供商品档案、选款登记与经营决策独立页共同复用。 */
+.selection-filter-panel {
+  width: min(340px, calc(100vw - 40px));
+  max-height: calc(100dvh - 64px);
+  overflow-y: auto;
+}
+
+.selection-filter-panel .ant-tabs-nav {
+  margin-bottom: 10px;
+}
+
+.selection-filter-panel .ant-tabs-nav-list {
+  width: 100%;
+  justify-content: space-around;
+}
+
+.selection-filter-panel .ant-tabs-tab {
+  padding-block: 8px;
+}
+
+.selection-filter-option-tools,
+.selection-filter-sharing,
+.selection-filter-footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.selection-filter-option-tools {
+  flex-wrap: wrap;
+}
+
+.selection-filter-option-tools > .ant-select {
+  width: 115px;
+}
+
+.selection-filter-option-tools .ant-btn-link {
+  padding-inline: 4px;
+}
+
+.selection-filter-values {
+  max-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  padding: 8px;
+  margin-top: 8px;
+}
+
+.selection-filter-values .ant-checkbox-wrapper {
+  display: flex;
+  margin: 0;
+  padding: 5px 0;
+  align-items: flex-start;
+}
+
+.selection-filter-values .ant-checkbox-wrapper > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.selection-filter-values small {
+  color: var(--app-secondary);
+}
+
+.selection-filter-panel .selection-color-dot {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  margin-right: 8px;
+  border: 1px solid var(--app-border);
+  border-radius: 3px;
+  vertical-align: -2px;
+}
+
+.selection-filter-panel .selection-format-note {
+  color: var(--app-secondary);
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.selection-filter-counts {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--app-bg);
+  color: var(--app-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.selection-filter-counts strong {
+  display: block;
+  color: var(--app-text);
+}
+
+.selection-filter-sharing {
+  justify-content: space-between;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--app-border);
+}
+
+.selection-filter-footer {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.selection-filter-footer > .ant-btn {
+  padding-inline: 10px;
+}

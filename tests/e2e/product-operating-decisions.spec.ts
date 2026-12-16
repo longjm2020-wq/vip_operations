@@ -48,6 +48,7 @@ async function fixture(
     testSearch?: boolean;
     testTagStats?: boolean;
     zeroSales?: "available" | "interrupted";
+    imageResponse?: { contentType: string; body: Buffer };
   } = {},
 ) {
   let preferences = selectionLayoutSchema.parse({
@@ -141,7 +142,9 @@ async function fixture(
     const request = route.request(),
       path = new URL(request.url()).pathname;
     if (path.includes("/style-selections/images/")) {
-      await route.fulfill({ contentType: "image/png", body: pixel });
+      await route.fulfill(
+        options.imageResponse ?? { contentType: "image/png", body: pixel },
+      );
       return;
     }
     let data: unknown = [];
@@ -767,8 +770,12 @@ test("经营决策可直接填写三端反馈，保存压仓标记后继续销�
     animations: "disabled",
     path: ".local/product-decisions-table.png",
   });
-  await page.getByRole("tab", { name: "全部字段", exact: true }).click();
-  await expect(page.locator("tr[data-selection-row]")).toHaveCount(1);
+  await expect(
+    page
+      .getByRole("region", { name: "商品经营决策" })
+      .getByRole("row", { name: /XFA32102/ })
+      .getByText("继续销售", { exact: true }),
+  ).toBeVisible();
   expect(f.item().decision.sales).toBe("继续销售");
 });
 
@@ -854,6 +861,113 @@ for (const stock of ["available", "interrupted"] as const) {
     await expect(details).toContainText(`可售库存为 0：${verified ? 0 : 1}天`);
   });
 }
+
+test("独立进入经营决策页时大图预览居中置顶不被固定列遮挡且商品筛选样式完整", async ({
+  page,
+}) => {
+  // 用带真实尺寸的图片覆盖 1x1 占位图，复现大图预览在表格固定列上方展示的真实布局。
+  const largeSvg = Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="640"><rect width="480" height="640" fill="#8b95a5"/></svg>`,
+  );
+  await fixture(page, {
+    testSearch: true,
+    imageResponse: { contentType: "image/svg+xml", body: largeSvg },
+  });
+
+  const decisions = page.getByRole("region", { name: "商品经营决策" });
+  const pictured = decisions.getByRole("row", { name: /XFA32102/ });
+  await pictured
+    .getByRole("button", { name: "查看 XFA32102 商品图片" })
+    .click();
+
+  const viewer = page.getByRole("dialog", { name: "XFA32102 商品图片预览" });
+  const fullImage = viewer.getByRole("img", { name: /^XFA32102 商品/ });
+  const closeButton = viewer.getByRole("button", { name: "关闭图片预览" });
+  const toolbar = viewer.getByRole("toolbar", { name: "图片预览工具" });
+  await expect(fullImage).toBeVisible();
+  await expect(toolbar).toBeVisible();
+  await expect(fullImage).toHaveJSProperty("naturalWidth", 480);
+
+  const viewport = page.viewportSize()!;
+  const layout = await viewer.evaluate(() => {
+    const layer = document.querySelector(".selection-image-preview-layer")!;
+    const image = document.querySelector(".selection-preview-image")!;
+    const close = document.querySelector(".selection-preview-close")!;
+    const bar = document.querySelector(".selection-preview-toolbar")!;
+    const layerStyle = getComputedStyle(layer);
+    const imageStyle = getComputedStyle(image);
+    const closeStyle = getComputedStyle(close);
+    const barStyle = getComputedStyle(bar);
+    const imageRect = image.getBoundingClientRect();
+    const closeRect = close.getBoundingClientRect();
+    const barRect = bar.getBoundingClientRect();
+    const centerHit = document.elementFromPoint(
+      imageRect.left + imageRect.width / 2,
+      imageRect.top + imageRect.height / 2,
+    );
+    const leftHit = document.elementFromPoint(
+      imageRect.left + 20,
+      imageRect.top + imageRect.height / 2,
+    );
+    return {
+      layerPosition: layerStyle.position,
+      layerZIndex: Number(layerStyle.zIndex),
+      imagePosition: imageStyle.position,
+      closePosition: closeStyle.position,
+      barPosition: barStyle.position,
+      imageRect: imageRect.toJSON(),
+      closeRect: closeRect.toJSON(),
+      barRect: barRect.toJSON(),
+      centerIsImage: centerHit === image,
+      leftIsImage: leftHit === image,
+    };
+  });
+
+  expect(layout.layerPosition).toBe("fixed");
+  expect(layout.layerZIndex).toBeGreaterThanOrEqual(1100);
+  expect(layout.imagePosition).toBe("fixed");
+  expect(layout.closePosition).toBe("fixed");
+  expect(layout.barPosition).toBe("fixed");
+  expect(layout.imageRect.width).toBeGreaterThanOrEqual(400);
+  expect(layout.imageRect.left).toBeGreaterThan(0);
+  expect(layout.imageRect.top).toBeGreaterThan(0);
+  expect(layout.imageRect.right).toBeLessThan(viewport.width);
+  expect(layout.imageRect.bottom).toBeLessThan(viewport.height);
+  expect(
+    Math.abs(
+      layout.imageRect.left + layout.imageRect.width / 2 - viewport.width / 2,
+    ),
+  ).toBeLessThan(20);
+  expect(layout.centerIsImage).toBe(true);
+  expect(layout.leftIsImage).toBe(true);
+  expect(layout.closeRect.top).toBeGreaterThanOrEqual(0);
+  expect(layout.closeRect.right).toBeLessThanOrEqual(viewport.width);
+  expect(layout.barRect.bottom).toBeLessThanOrEqual(viewport.height);
+  expect(layout.barRect.left).toBeGreaterThanOrEqual(0);
+
+  await closeButton.click();
+  await expect(viewer).toHaveCount(0);
+
+  // 同时校验独立商品筛选浮层样式在未访问商品档案页时完整加载。
+  await decisions.getByRole("button", { name: "独立筛选序缇款号" }).click();
+  const filterPanel = page.locator(".selection-filter-panel");
+  await expect(filterPanel).toBeVisible();
+  await expect(
+    filterPanel.getByRole("button", { name: "确认", exact: true }),
+  ).toBeVisible();
+  const filterStyle = await filterPanel.evaluate((panel) => {
+    const values = panel.querySelector(".selection-filter-values")!;
+    const valuesStyle = getComputedStyle(values);
+    return {
+      panelWidth: panel.getBoundingClientRect().width,
+      valuesMaxHeight: valuesStyle.maxHeight,
+      valuesOverflowY: valuesStyle.overflowY,
+    };
+  });
+  expect(filterStyle.panelWidth).toBeLessThanOrEqual(360);
+  expect(filterStyle.valuesMaxHeight).toBe("180px");
+  expect(filterStyle.valuesOverflowY).toBe("auto");
+});
 
 test("只读账号不能保存经营反馈，窄屏侧栏可查看", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

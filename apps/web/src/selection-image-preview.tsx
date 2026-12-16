@@ -5,6 +5,7 @@ import { CloseOutlined, CopyOutlined, DownloadOutlined, FontSizeOutlined, LeftOu
 import { copySelectionImage, copySelectionImageAddress, downloadSelectionImage } from "./selection-image-actions";
 import { invalidSelectionImage } from "./selection-image-links";
 import type { ImageTextProgress, ImageTextRegion } from "./selection-image-text";
+import "./selection-image-preview.css";
 
 export const selectionImageContextItems = [
   { key: "copy-image", label: "复制当前图片", icon: <CopyOutlined /> },
@@ -138,17 +139,25 @@ export function SelectionImagePreview({ images, index, name, onIndexChange, onCl
   useLayoutEffect(() => {
     const rect = imageRef.current?.getBoundingClientRect();
     if (!rect) return;
-    if (closeRef.current) {
-      closeRef.current.style.left = `${clamp(rect.right - 40, 8, viewport.width - 40)}px`;
-      let top = clamp(rect.top + 8, 8, viewport.height - 40);
-      const panel = textPanelRef.current?.getBoundingClientRect(), left = clamp(rect.right - 40, 8, viewport.width - 40);
-      if (panel && left + 32 > panel.left && left < panel.right && top + 32 > panel.top && top < panel.bottom) top = Math.max(8, panel.top - 40);
-      closeRef.current.style.top = `${top}px`;
-    }
+    let toolbarTop: number | null = null;
     if (toolbarRef.current) {
       const toolbar = toolbarRef.current;
       toolbar.style.left = `${clamp((rect.left + rect.right - toolbar.offsetWidth) / 2, 8, viewport.width - toolbar.offsetWidth - 8)}px`;
-      toolbar.style.top = `${clamp(rect.bottom + 8, 8, viewport.height - toolbar.offsetHeight - 8)}px`;
+      toolbarTop = clamp(rect.bottom + 8, 8, viewport.height - toolbar.offsetHeight - 8);
+      toolbar.style.top = `${toolbarTop}px`;
+    }
+    if (closeRef.current) {
+      const left = clamp(rect.right - 40, 8, viewport.width - 40);
+      closeRef.current.style.left = `${left}px`;
+      let top = clamp(rect.top + 8, 8, viewport.height - 40);
+      const panel = textPanelRef.current?.getBoundingClientRect();
+      if (panel && left + 32 > panel.left && left < panel.right && top + 32 > panel.top && top < panel.bottom) top = Math.max(8, panel.top - 40);
+      // 图片较矮或缩小后，确保关闭按钮不会盖住下方预览工具栏。
+      const toolbar = toolbarRef.current?.getBoundingClientRect();
+      if (toolbar && left + 32 > toolbar.left && left < toolbar.right && top + 32 > toolbar.top && top < toolbar.bottom) {
+        top = Math.max(8, (toolbarTop ?? toolbar.top) - 40);
+      }
+      closeRef.current.style.top = `${top}px`;
     }
   }, [width, height, availableWidth, scale, rotate, offset.x, offset.y, viewport.width, viewport.height, result?.phase]);
   const recognize = async (region?: ImageTextRegion) => {

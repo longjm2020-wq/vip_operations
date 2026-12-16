@@ -1,0 +1,196 @@
+/* 商品大图非模态预览层独立样式，确保跨页面懒加载复用时定位与层级完整。 */
+.selection-image-preview-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1100;
+  pointer-events: none;
+}
+
+.selection-preview-image {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  display: block;
+  max-width: none;
+  max-height: none;
+  object-fit: contain;
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  box-shadow: 0 4px 24px var(--app-shadow);
+}
+
+.selection-preview-image.is-dragging {
+  cursor: grabbing;
+}
+
+.selection-preview-image.is-cropping {
+  cursor: crosshair;
+}
+
+.selection-preview-close {
+  position: fixed;
+  z-index: 10;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid #ffffffa0;
+  border-radius: 50%;
+  color: white;
+  background: var(--app-media-overlay);
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 1px 5px #0003;
+}
+
+.selection-preview-close:hover {
+  background: var(--app-accent-fill);
+}
+
+.selection-preview-close:focus-visible {
+  outline: 2px solid var(--app-accent-border);
+  outline-offset: 2px;
+}
+
+.selection-preview-text-crop {
+  position: fixed;
+  z-index: 2;
+  border: 2px solid var(--app-accent-border);
+  background: color-mix(in srgb, var(--app-accent) 7%, transparent);
+  pointer-events: none;
+}
+
+.selection-preview-crop-hint {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  z-index: 5;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 32px);
+  padding: 8px 14px;
+  border: 1px solid var(--app-border);
+  border-radius: 20px;
+  color: var(--app-secondary);
+  background: var(--app-muted);
+  pointer-events: auto;
+  box-shadow: 0 4px 16px var(--app-shadow);
+}
+
+.selection-preview-text-panel {
+  position: fixed;
+  top: 64px;
+  right: 16px;
+  z-index: 3;
+  width: min(360px, calc(100vw - 32px));
+  max-height: calc(100dvh - 80px);
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid var(--app-border);
+  border-radius: 12px;
+  color: var(--app-text);
+  background: var(--app-muted);
+  box-shadow: 0 8px 32px var(--app-shadow);
+  pointer-events: auto;
+}
+
+.selection-preview-text-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.selection-preview-text-panel header strong {
+  font-size: 14px;
+}
+
+.selection-preview-text-panel p {
+  margin: 8px 0 12px;
+  color: var(--app-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.selection-preview-text-panel textarea {
+  display: block;
+  width: 100%;
+  height: min(300px, 42dvh);
+  min-height: 100px;
+  padding: 10px;
+  border: 0 !important;
+  border-radius: 0 !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  color: var(--app-text);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.7;
+  resize: vertical;
+  user-select: text;
+}
+
+.selection-preview-text-panel footer {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.selection-preview-text-panel .selection-preview-text-error {
+  color: var(--app-accent);
+}
+
+.selection-preview-text-status {
+  padding: 18px 0 4px;
+  font-size: 12px;
+}
+
+.selection-preview-toolbar {
+  position: fixed;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  max-width: calc(100vw - 16px);
+  padding: 4px 8px;
+  border-radius: 24px;
+  color: white;
+  background: var(--app-media-overlay);
+  pointer-events: auto;
+  box-shadow: 0 1px 5px #0003;
+}
+
+.selection-preview-toolbar .ant-btn {
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0;
+  color: white;
+}
+
+.selection-preview-toolbar .ant-btn:not(:disabled):hover {
+  color: white;
+  background: #ffffff30;
+}
+
+.selection-preview-toolbar .ant-btn:disabled {
+  color: #ffffff50;
+}
+
+.selection-preview-toolbar > span {
+  font-size: 12px;
+}
+
+/* 大图预览激活时，将桌面悬浮伴侣降到预览层与抽屉下方，避免遮挡商品图片。 */
+body:has(.selection-image-preview-layer) .workspace-companion-host {
+  z-index: 999;
+}
