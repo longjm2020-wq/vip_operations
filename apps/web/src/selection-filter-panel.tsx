@@ -8,7 +8,7 @@ type Row = Record<string, any>;
 const modes = [["contains", "包含"], ["notContains", "不包含"], ["equals", "等于"], ["notEquals", "不等于"], ["starts", "开头是"], ["ends", "结尾是"], ["gt", "大于 / 晚于"], ["gte", "大于等于"], ["lt", "小于 / 早于"], ["lte", "小于等于"], ["between", "介于"], ["empty", "为空"], ["filled", "不为空"]];
 const colorNames: Record<string, string> = { NONE: "无填色", ORANGE: "橙色", YELLOW: "黄色", GREEN: "绿色", BLUE: "蓝色", PINK: "粉色", default: "默认字体", "#262626": "黑色", "#cf1322": "红色", "#d46b08": "橙色", "#ad8b00": "金色", "#389e0d": "绿色", "#0958d9": "蓝色", "#531dab": "紫色", "#c41d7f": "粉色", "#595959": "灰色" };
 const fillHex: Record<string, string> = { NONE: "#fff", ORANGE: "#fff1e7", YELLOW: "#fff8cf", GREEN: "#eef9e8", BLUE: "#edf5ff", PINK: "#fff0f3", default: "var(--app-text)" };
-export function SelectionFilterPanel({ column, columns = [column], rows, view, shared, canShare, shareRestricted = false, paused = false, retainedCount = 0, onCancel, onApply }: { column: { key: string; label: string; type?: string }; columns?: readonly { key: string; type?: string }[]; rows: Row[]; view: SelectionView; shared: boolean; canShare: boolean; shareRestricted?: boolean; paused?: boolean; retainedCount?: number; onCancel: () => void; onApply: (view: SelectionView, shared: boolean) => Promise<void> }) {
+export function SelectionFilterPanel({ column, columns = [column], rows, view, shared, canShare, shareRestricted = false, hideSharing = false, paused = false, retainedCount = 0, onCancel, onApply }: { column: { key: string; label: string; type?: string }; columns?: readonly { key: string; type?: string }[]; rows: Row[]; view: SelectionView; shared: boolean; canShare: boolean; shareRestricted?: boolean; hideSharing?: boolean; paused?: boolean; retainedCount?: number; onCancel: () => void; onApply: (view: SelectionView, shared: boolean) => Promise<void> }) {
   const { message } = App.useApp();
   const [draft, setDraft] = useState<SelectionFilter>(view.filters[column.key] || { mode: "contains", value: "" });
   const [sort, setSort] = useState(view.sort);
@@ -73,7 +73,7 @@ export function SelectionFilterPanel({ column, columns = [column], rows, view, s
       <div>选项括号内为符合其他列条件的记录数；确认时同时应用本列选项、颜色和条件。</div>
       {!paused && retainedCount > 0 && <div>当前表格暂留 {retainedCount} 条已不匹配的记录，确认后按最新条件重筛。</div>}
     </div>
-    <div className="selection-filter-sharing"><span title={shareRestricted ? "表格保护开启中：共享筛选仅保护管理员可设置和查看，请使用个人筛选。" : "开启后，确认或清除筛选时发布给有本表查看权限的所有协作者（包括之前用过个人筛选的人）；关闭仅对自己生效，不移除已有共享筛选。"}>筛选对所有人可见</span><Switch aria-label="筛选对所有人可见" disabled={!canShare} checked={share} onChange={setShare} /></div>
+    {!hideSharing && <div className="selection-filter-sharing"><span title={shareRestricted ? "表格保护开启中：共享筛选仅保护管理员可设置和查看，请使用个人筛选。" : "开启后，确认或清除筛选时发布给有本表查看权限的所有协作者（包括之前用过个人筛选的人）；关闭仅对自己生效，不移除已有共享筛选。"}>筛选对所有人可见</span><Switch aria-label="筛选对所有人可见" disabled={!canShare} checked={share} onChange={setShare} /></div>}
     <div className="selection-filter-footer"><Button type="text" size="small" disabled={busy} onClick={() => void clear()}>清除筛选</Button><Dropdown trigger={["click"]} menu={{ items:[{key:"options",label:"导出选项与计数"},{key:"results",label:"导出本列筛选结果"}], onClick:({key})=>void exportData(key) }}><Button type="text" size="small" icon={<DownloadOutlined />}>导出</Button></Dropdown><Button onClick={onCancel} disabled={busy}>取消</Button><Button type="primary" loading={busy} onClick={() => void apply()}>确认</Button></div>
   </div>;
 }

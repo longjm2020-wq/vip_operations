@@ -2,6 +2,7 @@ import { CopyCodeButton, productCodeLabel } from "./copyable-code";
 import { SelectionMigration } from "./selection-migration";
 import { ArchiveReferenceCell, archiveReferenceKey } from "./selection-archive-fields";
 import { ProductOperatingDecisions } from "./product-operating-decisions";
+import { filterOperatingDecisionSourceRows } from "./product-operating-decision-filters";
 import { PageSearch, PageSearchInput } from "./page-search";
 import { SelectionImageSearch } from "./selection-image-search";
 import { SelectionTitleAi, type SelectionTitleAiRow } from "./selection-title-ai";
@@ -371,6 +372,8 @@ function StyleSelectionsLayout() {
 
 function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController }) {
   const [operatingDecisions, setOperatingDecisions] = useState(false);
+  const [decisionFilters, setDecisionFilters] = useState<SelectionFilters>({});
+  const [decisionSort, setDecisionSort] = useState<SelectionView["sort"]>(null);
   const { api, queryClient, title, blankLayout, archive, archiveReferences, tableId } = useSelectionWorkspace();
   const valueAt = (row: Row, column: Column) => selectionValueAt(row, column, archiveReferences);
   const canCreateProduct = useCan("product.create");
@@ -790,19 +793,69 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     retained.splice(Math.min(heldEdit.index,retained.length),0,editingRow);
     return retained;
   }, [rows, matchingRows, retainedResults, heldEdit, editingRow]);
+  const decisionAllSourceRows = useMemo(() => {
+    if (!operatingDecisions) return [];
+    return fieldViewRows.filter(
+      (row) =>
+        row.id &&
+        String(row.xutiStyleNo || "").trim() &&
+        readableSelectionCell(row, "xutiStyleNo"),
+    );
+  }, [fieldViewRows, operatingDecisions]);
   const operatingDecisionRows = useMemo(() => {
     if (!operatingDecisions) return [];
-    const hasImageField = availableColumns.some(column => column.key === "images");
-    return filteredRows
-      .filter(row => row.id && row.xutiStyleNo && readableSelectionCell(row, "xutiStyleNo"))
-      .map(row => ({
+    const originalRows = new Map(rows.map((row) => [row._key, row]));
+    const hasImageField = availableColumns.some(
+      (column) => column.key === "images",
+    );
+    const searchableKeys = visibleColumns
+      .filter((column) => column.custom && column.type !== "image")
+      .map((column) => column.key);
+    const matched = filterOperatingDecisionSourceRows(decisionAllSourceRows, {
+      filters: decisionFilters,
+      sort: decisionSort,
+      columns,
+      readableCell: readableSelectionCell,
+      imageSearchRowId,
+      searchTerms,
+      matchesSearch: (row) =>
+        matchesSelectionSearch(
+          {
+            ...row,
+            extraFields: {
+              ...(row.extraFields || {}),
+              ...row.selectionChoiceTexts,
+            },
+          },
+          searchTerms,
+          searchableKeys,
+        ),
+    });
+    return matched.map((viewRow) => {
+      const row = originalRows.get(viewRow._key) ?? viewRow;
+      return {
         rowId: String(row.id),
         rowKey: row._key,
-        imageUrl: hasImageField && readableSelectionCell(row, "images") && !row.hiddenCells?.includes("images")
-          ? rowImages(row)[0]?.url
-          : undefined,
-      }));
-  }, [availableColumns, filteredRows, operatingDecisions]);
+        imageUrl:
+          hasImageField &&
+          readableSelectionCell(row, "images") &&
+          !row.hiddenCells?.includes("images")
+            ? rowImages(row)[0]?.url
+            : undefined,
+      };
+    });
+  }, [
+    availableColumns,
+    columns,
+    decisionAllSourceRows,
+    decisionFilters,
+    decisionSort,
+    imageSearchRowId,
+    operatingDecisions,
+    rows,
+    searchTerms,
+    visibleColumns,
+  ]);
   const allGrouped = useMemo(() => {
     const label = (row: Row) => !readableSelectionCell(row, groupKey) ? "受保护内容" : retainedGroupLabels.get(row._key) ?? (heldEdit && heldEdit.rowKey===row._key ? heldEdit.groupLabel : groupLabel(row));
     if (groupBy === "none") return [{ label: "", rows: filteredRows }];
@@ -1720,7 +1773,34 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
         if (key === "system:operating-decisions") { if (dirtyCount || saving || deleting || transferring || releasing) { message.info("请先完成商品档案保存，再查看经营决策"); return; } setOperatingDecisions(true); }
         else { setOperatingDecisions(false); changeColumnGroup(key); }
       }}/>
-      {archive && operatingDecisions ? <ProductOperatingDecisions rows={operatingDecisionRows} blocked={!!dirtyCount || saving || deleting || transferring || !!releasing || data.isLoading || !!data.error} onPreviewImage={rowKey => setImagePreview({ rowKey, columnKey: "images", index: 0 })} /> : <>
+      {archive && operatingDecisions ? (
+        <ProductOperatingDecisions
+          rows={operatingDecisionRows}
+          blocked={
+            !!dirtyCount ||
+            saving ||
+            deleting ||
+            transferring ||
+            !!releasing ||
+            data.isLoading ||
+            !!data.error
+          }
+          filterColumns={availableColumns}
+          filterSourceRows={decisionAllSourceRows}
+          archiveFilters={decisionFilters}
+          archiveSort={decisionSort}
+          archiveFiltersPaused={
+            imageSearchRowId !== null || searchTerms.length > 0
+          }
+          onArchiveViewChange={(view) => {
+            setDecisionFilters(view.filters);
+            setDecisionSort(view.sort);
+          }}
+          onPreviewImage={(rowKey) =>
+            setImagePreview({ rowKey, columnKey: "images", index: 0 })
+          }
+        />
+      ) : <>
     {editor}
       {data.isLoading && <div className="selection-loading-status" role="status"><Spin size="small" /><span>正在加载表格资料…</span></div>}{!data.data && !!data.error && <div className="selection-loading-status" role="status">表格资料加载失败，请点击重试。</div>}<QueryState error={data.error || presence.error || sharedView.error} reload={() => { data.refetch(); presence.refetch(); sharedView.refetch(); }} /><div ref={sheetRef} aria-busy={data.isLoading || undefined} data-realtime-connected={connected ? "true" : "false"} data-windowed={rowWindow.enabled || undefined} className={`selection-sheet row-${rowHeight}${blankLayout?" selection-blank-sheet":""}`}><table aria-rowcount={displayedRows.length + 1} tabIndex={0} onCopy={event => {
         if (!displayedRows.length && selectedColumnKeys.length) {
