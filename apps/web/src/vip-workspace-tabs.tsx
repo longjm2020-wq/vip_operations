@@ -13,6 +13,7 @@ import { Dropdown, type MenuProps } from "antd";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useCan } from "./shared";
+import { DISMISS_ALL_DROPDOWNS_EVENT } from "./dropdown-dismiss";
 
 export interface VipWorkspaceTab {
   key: string;
@@ -202,10 +203,19 @@ export function VipWorkspaceRootDropdown({
 }: {
   activeTabKey?: string;
 }) {
+  const [open, setOpen] = useState(false);
   const analytics = useCan("analytics.read");
   const selection = useCan("selection.read");
   const products = useCan("product.read");
   const inventory = useCan("inventory.read");
+
+  useEffect(() => {
+    if (!open) return;
+    const dismiss = () => setOpen(false);
+    window.addEventListener(DISMISS_ALL_DROPDOWNS_EVENT, dismiss);
+    return () =>
+      window.removeEventListener(DISMISS_ALL_DROPDOWNS_EVENT, dismiss);
+  }, [open]);
 
   const permissions: Record<string, boolean> = {
     "analytics.read": analytics,
@@ -245,9 +255,12 @@ export function VipWorkspaceRootDropdown({
 
   return (
     <Dropdown
+      open={open}
+      onOpenChange={setOpen}
       menu={{
         items: menuItems,
         selectedKeys: activeTabKey ? [activeTabKey] : [],
+        onClick: () => setOpen(false),
       }}
       trigger={["hover"]}
       placement="bottomLeft"

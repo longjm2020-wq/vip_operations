@@ -434,3 +434,101 @@ body {
     gap: 7px !important;
   }
 }
+
+/* 全站下拉展开面板统一「原位中心缩放」进出动效：点击面板外空白处柔和原位缩小收起，不位移漂移。 */
+@keyframes xutiDropdownScaleIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.93);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes xutiDropdownScaleOut {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+}
+:is(
+  .ant-dropdown,
+  .ant-popover,
+  .ant-select-dropdown,
+  .ant-picker-dropdown,
+  .ant-cascader-dropdown,
+  .ant-tree-select-dropdown
+) {
+  transform-origin: center center !important;
+}
+:is(
+  .ant-dropdown,
+  .ant-popover,
+  .ant-select-dropdown,
+  .ant-picker-dropdown,
+  .ant-cascader-dropdown,
+  .ant-tree-select-dropdown
+):is(
+  .ant-slide-up-enter-active,
+  .ant-slide-up-appear-active,
+  .ant-slide-down-enter-active,
+  .ant-slide-down-appear-active,
+  .ant-zoom-big-enter-active,
+  .ant-zoom-big-appear-active,
+  .ant-zoom-big-fast-enter-active,
+  .ant-zoom-big-fast-appear-active
+) {
+  animation-name: xutiDropdownScaleIn !important;
+  animation-duration: 160ms !important;
+  animation-timing-function: var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)) !important;
+  animation-fill-mode: both !important;
+}
+:is(
+  .ant-dropdown,
+  .ant-popover,
+  .ant-select-dropdown,
+  .ant-picker-dropdown,
+  .ant-cascader-dropdown,
+  .ant-tree-select-dropdown
+):is(
+  .ant-slide-up-leave-active,
+  .ant-slide-down-leave-active,
+  .ant-zoom-big-leave-active,
+  .ant-zoom-big-fast-leave-active
+) {
+  animation-name: xutiDropdownScaleOut !important;
+  animation-duration: 150ms !important;
+  animation-timing-function: cubic-bezier(0.4, 0, 1, 1) !important;
+  animation-fill-mode: both !important;
+  pointer-events: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(
+    .ant-dropdown,
+    .ant-popover,
+    .ant-select-dropdown,
+    .ant-picker-dropdown,
+    .ant-cascader-dropdown,
+    .ant-tree-select-dropdown
+  ):is(
+    .ant-slide-up-enter-active,
+    .ant-slide-up-appear-active,
+    .ant-slide-down-enter-active,
+    .ant-slide-down-appear-active,
+    .ant-zoom-big-enter-active,
+    .ant-zoom-big-appear-active,
+    .ant-zoom-big-fast-enter-active,
+    .ant-zoom-big-fast-appear-active,
+    .ant-slide-up-leave-active,
+    .ant-slide-down-leave-active,
+    .ant-zoom-big-leave-active,
+    .ant-zoom-big-fast-leave-active
+  ) {
+    animation-duration: 1ms !important;
+  }
+}

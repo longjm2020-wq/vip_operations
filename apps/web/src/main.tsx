@@ -90,6 +90,7 @@ const ProjectDetailPage = lazyPage(() => import("./projects").then(module => ({ 
 import "./style.css";
 import "./workspace-shell.css";
 import { AppearanceProvider, ThemeToggle } from "./appearance";
+import { useGlobalDropdownOutsideDismiss } from "./dropdown-dismiss";
 const coreFeatureSummary = "流式多模态对话与代码解释器 · URL 上下文与文件检索 · 通用任务执行引擎与统一进度卡 · 作战室与 AI 员工并行交付 · 公司知识库 · 智选模型与用量 · 实时语音 · 网页搜索与电脑操作 · AI 桌面独立操作 · 文档与图片 · 批量服装口播与音色复刻 · 经营分析与商品决策 · 聚水潭库存与每日监控强提醒 · 智能补货闭环 · 协作表格 · AIGC";
 const useUi = create<{ collapsed: boolean; toggle: () => void }>((set) => ({
   collapsed: false,
@@ -579,6 +580,7 @@ function Workspace({ user }: { user: Row }) {
   );
 }
 function Root() {
+  useGlobalDropdownOutsideDismiss();
   const location = useLocation();
   const publicCollection = location.pathname === "/collect/products";
   const publicReport = location.pathname.startsWith("/share/compass/");
@@ -640,12 +642,11 @@ function Root() {
   const publicPage = publicCollection || publicReport || publicCompetitors;
   const accountId = !publicPage && me.data ? String(me.data.id) : null;
   const themePath = location.pathname.replace(/\/+$/, "").toLowerCase();
-  // Editing and inventory workspaces share the reference light palette.
+  // Editing workspaces keep the reference light palette; products, style selections and inventory follow the account theme.
   const fixedLightPage = (me.isLoading || me.isError || !!accountId) &&
     (["/sops", "/projects", "/project-tables"].some((root) => themePath.startsWith(`${root}/`)) ||
-      ["/products", "/style-selections", "/operations/vip/inventory", "/operations/vip/operating-decisions"].some(
-        (root) => themePath === root || themePath.startsWith(`${root}/`),
-      ));
+      themePath === "/operations/vip/operating-decisions" ||
+      themePath.startsWith("/operations/vip/operating-decisions/"));
   // Immersive and system sections keep their existing dark presentation.
   const fixedDarkPage = (me.isLoading || me.isError || !!accountId) && (
     ["/my-workspace", "/aigc", "/operations", "/sops", "/projects", "/project-tables"].includes(themePath) ||

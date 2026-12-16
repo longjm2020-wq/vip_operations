@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { DISMISS_ALL_DROPDOWNS_EVENT } from "./dropdown-dismiss";
 import { Bubble, Sender } from "@ant-design/x";
 import {
   App,
@@ -4220,6 +4221,13 @@ export function PersonalAssistantProvider({
       mentionCandidates.length > 0 &&
       mentionDismissedFor !== activeMentionKey,
   );
+  useEffect(() => {
+    if (!mentionOpen) return;
+    const dismiss = () => setMentionDismissedFor(activeMentionKey);
+    window.addEventListener(DISMISS_ALL_DROPDOWNS_EVENT, dismiss);
+    return () =>
+      window.removeEventListener(DISMISS_ALL_DROPDOWNS_EVENT, dismiss);
+  }, [mentionOpen, activeMentionKey]);
   const safeMentionIndex = mentionCandidates.length
     ? Math.max(0, Math.min(mentionIndex, mentionCandidates.length - 1))
     : 0;
