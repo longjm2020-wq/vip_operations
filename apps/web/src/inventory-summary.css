@@ -3,6 +3,11 @@
   padding-bottom: 0;
 }
 
+.inventory-details-card {
+  overflow: hidden;
+  background-clip: padding-box;
+}
+
 .inventory-details-card > .ant-card-body {
   padding: 12px 16px 8px;
 }

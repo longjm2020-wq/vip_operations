@@ -1,5 +1,12 @@
+/* 卡片内部工具栏与分页栏紧贴外框，开启 overflow: hidden 与 padding-box 裁切确保四个倒角平滑无缺口 */
+.selection-card {
+  overflow: hidden;
+  background-clip: padding-box;
+}
 .selection-card .ant-card-body {
   padding: 0;
+  border-radius: inherit;
+  overflow: hidden;
 }
 .selection-toolbar {
   min-height: 44px;
