@@ -199,6 +199,11 @@ export function useLightWorkspace(open = true) {
   }, [key, open, registerLightWorkspace]);
 }
 
+/** 读取当前页面明暗主题状态与切换操作，供账号下拉面板等入口复用。 */
+export function useAppearance() {
+  return useContext(AppearanceContext);
+}
+
 export function ThemeToggle({ standalone = false }: { standalone?: boolean }) {
   const { mode, locked, busy, error, toggle, retry } =
     useContext(AppearanceContext);

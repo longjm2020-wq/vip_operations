@@ -623,6 +623,64 @@ a {
   opacity: 0.55;
   cursor: not-allowed;
 }
+.account-theme-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--app-border);
+}
+.account-theme-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.account-theme-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  background: var(--app-muted);
+  color: var(--app-secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+  transition: border-color 150ms var(--app-ease);
+}
+.account-theme-switch:hover:not(:disabled) {
+  border-color: var(--app-accent-border, var(--app-accent));
+}
+.account-theme-switch:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.account-theme-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: var(--app-secondary);
+  transition:
+    background-color 150ms var(--app-ease),
+    color 150ms var(--app-ease);
+}
+.account-theme-option.is-active {
+  background: var(--app-surface);
+  color: var(--app-accent);
+  font-weight: 500;
+  box-shadow: 0 1px 2px var(--app-shadow);
+}
+.account-theme-error.theme-error {
+  position: static;
+  margin-top: 0;
+  width: 100%;
+  box-shadow: none;
+}
 .account-companion-section {
   display: flex;
   align-items: center;

@@ -501,7 +501,6 @@ function Workspace({ user }: { user: Row }) {
                   问小序
                 </Button>
               )}
-              <ThemeToggle />
               {!personalWorkspace && <ProjectNotifications />}
               <AccountMenu
                 user={user}

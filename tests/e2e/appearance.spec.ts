@@ -123,6 +123,12 @@ async function fixture(context: BrowserContext, state: Store, user = "1") {
         models: [{ id: "openai/gpt-6.1-sol", name: "通用助手", vision: true }],
         imageModels: [],
       };
+    if (path === "/my-workspace/assistant/desktop")
+      data = { devices: [], tasks: [] };
+    if (path === "/my-workspace/assistant/browser")
+      data = { sessions: [], tasks: [], ready: false };
+    if (path === "/my-workspace/activity")
+      data = { items: [], serverTime: new Date().toISOString() };
     if (path.endsWith("/layout-preferences"))
       data = { preferences: null, revision: 0 };
     if (path.endsWith("/shared-view"))
@@ -188,13 +194,22 @@ async function fixture(context: BrowserContext, state: Store, user = "1") {
 }
 const mode = (page: Page, value: string) =>
   expect(page.locator("html")).toHaveAttribute("data-theme", value);
-const toggle = (page: Page, next: "light" | "dark") =>
-  page
+const openAccountMenu = async (page: Page) => {
+  if (!(await page.locator(".account-dropdown").isVisible())) {
+    await page.locator(".account-menu-trigger").click();
+    await expect(page.locator(".account-dropdown")).toBeVisible();
+  }
+};
+const toggle = async (page: Page, next: "light" | "dark") => {
+  await openAccountMenu(page);
+  await page
+    .locator(".account-dropdown")
     .getByRole("button", {
       name: next === "light" ? "切换为亮色主题" : "切换为暗色主题",
       exact: true,
     })
     .click();
+};
 
 test("一级入口固定暗色不改账号偏好，详情恢复亮色且跨页保留助理草稿", async ({
   page,
@@ -470,8 +485,25 @@ test("协作入口暗色、编辑区浅色，切换保留草稿和账号主题�
   await page.goto("/operations/vip/integration");
   await mode(page, "dark");
   await expect(
-    page.getByRole("button", { name: "切换为亮色主题", exact: true }),
+    page.locator(".topbar-actions").getByRole("button", { name: /切换为.*色主题/ }),
+  ).toHaveCount(0);
+  await openAccountMenu(page);
+  await expect(
+    page.locator(".account-dropdown").getByRole("button", { name: "切换为亮色主题", exact: true }),
   ).toBeVisible();
+  await page.screenshot({
+    path: test.info().outputPath("account-menu-theme-dark.png"),
+    animations: "disabled",
+  });
+  await toggle(page, "light");
+  await mode(page, "light");
+  await page.screenshot({
+    path: test.info().outputPath("account-menu-theme-light.png"),
+    animations: "disabled",
+  });
+  await toggle(page, "dark");
+  await mode(page, "dark");
+  await page.keyboard.press("Escape");
 });
 
 test("跨浏览器读取账号主题，其他账号独立", async ({
@@ -589,6 +621,7 @@ test("手机一级入口固定暗色，工作台和详情助理弹窗适配屏�
   for (const current of ["dark", "light"] as const) {
     await toggle(page, current);
     await mode(page, current);
+    await page.keyboard.press("Escape");
     await page.screenshot({
       path: test.info().outputPath(`${current}-mobile.png`),
       fullPage: true,
