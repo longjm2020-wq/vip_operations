@@ -36,7 +36,6 @@ import {
   Descriptions,
   Pagination,
   Select,
-  Space,
   Tabs,
   Tag,
   Table as AntTable,
@@ -413,188 +412,191 @@ function InventoryBalances() {
           onBarcodeChange={(value) => { setBarcodeState(value); q.setPage(1); }}
           onStyleChange={(value) => { setStyleState(value); q.setPage(1); }}
         />
-        <div className="table-toolbar">
-          <Space wrap>
-            <JushuitanInventory onView={()=>{q.setPage(1);void q.refetch();}} />
-            <InventoryPlatformSync />
-            {canEditImages && <InventoryImageImport onDone={() => void q.refetch()} />}
-            <InventorySearch codes={searchCodes} onSearch={(value, codes) => { setSearch(value); setSearchCodes(codes); q.setPage(1); }} />
-            {styleNo && (
-              <Tag closable={{ "aria-label": "清除款号筛选" }} onClose={clearStyleFilter}>
-                款号 <CopyableCode value={styleNo} label="款号" />
-              </Tag>
-            )}
-            <Select<InventoryDimension>
-              aria-label="库存汇总维度"
-              style={{ width: 180 }}
-              value={dimension}
-              options={inventoryDimensions.map(({ key, label }) => ({ value: key, label }))}
+        <InventorySearch codes={searchCodes} onSearch={(value, codes) => { setSearch(value); setSearchCodes(codes); q.setPage(1); }} />
+        <div className="table-toolbar inventory-toolbar">
+          <JushuitanInventory onView={()=>{q.setPage(1);void q.refetch();}} />
+          <InventoryPlatformSync />
+          {canEditImages && <InventoryImageImport onDone={() => void q.refetch()} />}
+          {styleNo && (
+            <Tag closable={{ "aria-label": "清除款号筛选" }} onClose={clearStyleFilter}>
+              款号 <CopyableCode value={styleNo} label="款号" />
+            </Tag>
+          )}
+          <Select<InventoryDimension>
+            aria-label="库存汇总维度"
+            size="small"
+            popupMatchSelectWidth={false}
+            style={{ width: 132 }}
+            value={dimension}
+            options={inventoryDimensions.map(({ key, label }) => ({ value: key, label }))}
+            onChange={(value) => {
+              setDimension(value);
+              q.setPage(1);
+            }}
+          />
+          {skuView && (
+            <Select<InventoryReferencePeriod>
+              aria-label="经营参考周期"
+              size="small"
+              popupMatchSelectWidth={false}
+              style={{ width: 78 }}
+              value={effectivePeriod}
+              options={[...inventoryReferencePeriods]}
               onChange={(value) => {
-                setDimension(value);
+                setReferencePeriod(value);
                 q.setPage(1);
               }}
             />
-            {skuView && (
-              <Select<InventoryReferencePeriod>
-                aria-label="经营参考周期"
-                style={{ width: 140 }}
-                value={effectivePeriod}
-                options={[...inventoryReferencePeriods]}
-                onChange={(value) => {
-                  setReferencePeriod(value);
-                  q.setPage(1);
-                }}
-              />
-            )}
-            {skuView && (
-              <Select<InventoryReportMatch>
-                aria-label="筛选罗盘匹配情况"
-                style={{ width: 210 }}
-                value={reportMatch}
-                options={[
-                  { value: "all", label: "全部商品 · 已匹配优先" },
-                  { value: "matched", label: "仅看罗盘已匹配" },
-                  { value: "unmatched", label: "仅看未匹配报表" },
-                ]}
-                onChange={(v) => {
-                  setReportMatch(v);
-                  q.setPage(1);
-                }}
-              />
-            )}
-            <InventorySummaryInfo key={dimension}>{summaryInfo}</InventorySummaryInfo>
-          </Space>
-          <Space>
-            {manager}
-            {skuView && (
-              <InventoryCalculationPanel
-                referencePeriod={effectivePeriod}
-                onSaved={(period) => { setReferencePeriod(period); q.setPage(1); }}
-              />
-            )}
-            <InventoryFormulaPanel records={q.items} skuView={skuView} />
-            {canImportSku && <InventorySkuImport onDone={() => void q.refetch()} />}
-            {showSelection && (
-              <Button
-                danger
-                icon={<DeleteOutlined />}
-                disabled={!selectedRows.length || deletingSkus || q.isFetching}
-                loading={deletingSkus}
-                onClick={confirmDeleteSkus}
-              >
-                删除{selectedRows.length ? ` (${selectedRows.length})` : ""}
-              </Button>
-            )}
-            <Button
-              aria-label="导出"
-              icon={<ExportOutlined />}
-              disabled={!q.items.length || q.isFetching || !!q.error}
-              loading={exporting}
-              onClick={async () => {
-                setExporting(true);
-                try {
-                  const exportColumns = [
-                    ...columns,
-                    ...(skuView
-                      ? [{ title: "条码", dataIndex: "barcode" }]
-                      : []),
-                  ];
-                  const keys = exportColumns.flatMap((c) =>
-                    "dataIndex" in c && typeof c.dataIndex === "string"
-                      ? [c.dataIndex]
-                      : [],
-                  );
-                  if (skuView)
-                    exportColumns.push(
-                      {
-                        title: "经营参考周期",
-                        dataIndex: "referencePeriodLabel",
-                      },
-                      {
-                        title: "经营参考起始日期",
-                        dataIndex: "referenceStartDate",
-                      },
-                      {
-                        title: "经营参考截止日期",
-                        dataIndex: "referenceEndDate",
-                      },
-                      {
-                        title: "报表覆盖天数",
-                        dataIndex: "referenceCoveredDays",
-                      },
-                      {
-                        title: "应覆盖天数",
-                        dataIndex: "referenceExpectedDays",
-                      },
-                      {
-                        title: "参考数据口径",
-                        dataIndex: "referenceCalculation",
-                      },
-                    );
-                  const exportRow = (row: Row, total = false) => ({
-                    stockSourceNote: `聚水潭 · ${q.data?.stockSourceInfo?.warehouseName} · 同步 ${when(q.data?.stockSourceInfo?.finishedAt)}；空白库存表示未匹配或原表未提供数量；补货按在仓总库存估算`,
-                    calculationNote: calculationFields.length ? `${calculationFields.map(field => `${calculationLabel(field)}：${field.formula}`).join("；")}；逐商品计算并保留4位小数后汇总，缺失值和除零不补0` : "未显示计算字段",
-                    ...Object.fromEntries(
-                      keys.map((key) => [
-                        key,
-                        ["barcodeListingState", "styleListingState"].includes(key)
-                          ? total ? "—" : inventoryListingLabel(row[key])
-                          : key === "mainImageUrl" && typeof row[key] === "string" && row[key].startsWith("/")
-                          ? new URL(row[key], window.location.origin).href
-                          : key === "listingCheckedAt" ? when(row[key])
-                          : key === "lastListingChangeAt" ? inventoryListingChange(row)
-                          : key === "lastListingChangeType" ? inventoryListingOperation(row)
-                          : key === "replenishmentStatus"
-                          ? total ? "—" : replenishmentStatusText(row)
-                          : key === "periodSalesQty"
-                          ? total ? "—" : (row.channelReference?.salesQty ?? null)
-                          : key === "articleNo" &&
-                        dimension === "article" &&
-                        !row[key] &&
-                        row.skuCode
-                          ? `未维护货号（${row.skuCode}）`
-                          : key === "returnRate" && row[key] != null
-                            ? Number((Number(row[key]) * 100).toFixed(4))
-                            : (row[key] ?? null),
-                      ]),
-                    ),
-                    ...(skuView
-                      ? exportReference(total ? undefined : row)
-                      : {}),
-                    listingScopeNote: [total ? "平台状态不汇总" : skuView
-                      ? "条码状态与时间按款号及完整条码匹配；款号状态汇总平台全部已采集条码"
-                      : "款号状态汇总平台全部已采集条码；核验时间取最早，最后上下架时间取最近已知值",
-                      ...(barcodeState ? [`条码状态筛选：${inventoryListingLabel(barcodeState)}；库存只汇总符合条件的条码`] : []),
-                      ...(styleState ? [`款号状态筛选：${inventoryListingLabel(styleState)}`] : []),
-                    ].join("；"),
-                  });
-                  exportColumns.push({ title: "平台状态口径", dataIndex: "listingScopeNote" });
-                  exportColumns.push({ title: "库存来源", dataIndex: "stockSourceNote" });
-                  if (calculationFields.length) exportColumns.push({ title: "计算字段口径", dataIndex: "calculationNote" });
-                  await exportTableData({
-                    dataSource: [
-                      exportRow(
-                        {
-                          styleNo: "总计（全部筛选结果）",
-                          ...q.data!.totals,
-                        },
-                        true,
-                      ),
-                      ...q.items.map((row: Row) => exportRow(row)),
-                    ],
-                    columns: exportColumns,
-                  });
-                } catch (error) {
-                  message.error((error as Error).message);
-                } finally {
-                  setExporting(false);
-                }
+          )}
+          {skuView && (
+            <Select<InventoryReportMatch>
+              aria-label="筛选罗盘匹配情况"
+              size="small"
+              popupMatchSelectWidth={false}
+              style={{ width: 154 }}
+              value={reportMatch}
+              options={[
+                { value: "all", label: "全部商品 · 已匹配优先" },
+                { value: "matched", label: "仅看罗盘已匹配" },
+                { value: "unmatched", label: "仅看未匹配报表" },
+              ]}
+              onChange={(v) => {
+                setReportMatch(v);
+                q.setPage(1);
               }}
+            />
+          )}
+          <InventorySummaryInfo key={dimension}>{summaryInfo}</InventorySummaryInfo>
+          <span className="inventory-toolbar-divider" aria-hidden="true" />
+          {manager}
+          {skuView && (
+            <InventoryCalculationPanel
+              referencePeriod={effectivePeriod}
+              onSaved={(period) => { setReferencePeriod(period); q.setPage(1); }}
+            />
+          )}
+          <InventoryFormulaPanel records={q.items} skuView={skuView} />
+          {canImportSku && <InventorySkuImport onDone={() => void q.refetch()} />}
+          {showSelection && (
+            <Button
+              danger
+              icon={<DeleteOutlined />}
+              disabled={!selectedRows.length || deletingSkus || q.isFetching}
+              loading={deletingSkus}
+              onClick={confirmDeleteSkus}
             >
-              导出
+              删除{selectedRows.length ? ` (${selectedRows.length})` : ""}
             </Button>
-            <Refresh onClick={() => q.refetch()} />
-          </Space>
+          )}
+          <Button
+            aria-label="导出"
+            icon={<ExportOutlined />}
+            disabled={!q.items.length || q.isFetching || !!q.error}
+            loading={exporting}
+            onClick={async () => {
+              setExporting(true);
+              try {
+                const exportColumns = [
+                  ...columns,
+                  ...(skuView
+                    ? [{ title: "条码", dataIndex: "barcode" }]
+                    : []),
+                ];
+                const keys = exportColumns.flatMap((c) =>
+                  "dataIndex" in c && typeof c.dataIndex === "string"
+                    ? [c.dataIndex]
+                    : [],
+                );
+                if (skuView)
+                  exportColumns.push(
+                    {
+                      title: "经营参考周期",
+                      dataIndex: "referencePeriodLabel",
+                    },
+                    {
+                      title: "经营参考起始日期",
+                      dataIndex: "referenceStartDate",
+                    },
+                    {
+                      title: "经营参考截止日期",
+                      dataIndex: "referenceEndDate",
+                    },
+                    {
+                      title: "报表覆盖天数",
+                      dataIndex: "referenceCoveredDays",
+                    },
+                    {
+                      title: "应覆盖天数",
+                      dataIndex: "referenceExpectedDays",
+                    },
+                    {
+                      title: "参考数据口径",
+                      dataIndex: "referenceCalculation",
+                    },
+                  );
+                const exportRow = (row: Row, total = false) => ({
+                  stockSourceNote: `聚水潭 · ${q.data?.stockSourceInfo?.warehouseName} · 同步 ${when(q.data?.stockSourceInfo?.finishedAt)}；空白库存表示未匹配或原表未提供数量；补货按在仓总库存估算`,
+                  calculationNote: calculationFields.length ? `${calculationFields.map(field => `${calculationLabel(field)}：${field.formula}`).join("；")}；逐商品计算并保留4位小数后汇总，缺失值和除零不补0` : "未显示计算字段",
+                  ...Object.fromEntries(
+                    keys.map((key) => [
+                      key,
+                      ["barcodeListingState", "styleListingState"].includes(key)
+                        ? total ? "—" : inventoryListingLabel(row[key])
+                        : key === "mainImageUrl" && typeof row[key] === "string" && row[key].startsWith("/")
+                        ? new URL(row[key], window.location.origin).href
+                        : key === "listingCheckedAt" ? when(row[key])
+                        : key === "lastListingChangeAt" ? inventoryListingChange(row)
+                        : key === "lastListingChangeType" ? inventoryListingOperation(row)
+                        : key === "replenishmentStatus"
+                        ? total ? "—" : replenishmentStatusText(row)
+                        : key === "periodSalesQty"
+                        ? total ? "—" : (row.channelReference?.salesQty ?? null)
+                        : key === "articleNo" &&
+                      dimension === "article" &&
+                      !row[key] &&
+                      row.skuCode
+                        ? `未维护货号（${row.skuCode}）`
+                        : key === "returnRate" && row[key] != null
+                          ? Number((Number(row[key]) * 100).toFixed(4))
+                          : (row[key] ?? null),
+                    ]),
+                  ),
+                  ...(skuView
+                    ? exportReference(total ? undefined : row)
+                    : {}),
+                  listingScopeNote: [total ? "平台状态不汇总" : skuView
+                    ? "条码状态与时间按款号及完整条码匹配；款号状态汇总平台全部已采集条码"
+                    : "款号状态汇总平台全部已采集条码；核验时间取最早，最后上下架时间取最近已知值",
+                    ...(barcodeState ? [`条码状态筛选：${inventoryListingLabel(barcodeState)}；库存只汇总符合条件的条码`] : []),
+                    ...(styleState ? [`款号状态筛选：${inventoryListingLabel(styleState)}`] : []),
+                  ].join("；"),
+                });
+                exportColumns.push({ title: "平台状态口径", dataIndex: "listingScopeNote" });
+                exportColumns.push({ title: "库存来源", dataIndex: "stockSourceNote" });
+                if (calculationFields.length) exportColumns.push({ title: "计算字段口径", dataIndex: "calculationNote" });
+                await exportTableData({
+                  dataSource: [
+                    exportRow(
+                      {
+                        styleNo: "总计（全部筛选结果）",
+                        ...q.data!.totals,
+                      },
+                      true,
+                    ),
+                    ...q.items.map((row: Row) => exportRow(row)),
+                  ],
+                  columns: exportColumns,
+                });
+              } catch (error) {
+                message.error((error as Error).message);
+              } finally {
+                setExporting(false);
+              }
+            }}
+          >
+            导出
+          </Button>
+          <Refresh onClick={() => q.refetch()} />
         </div>
         <QueryState error={q.error} reload={() => q.refetch()} />
         <InventorySourceNotice source={q.data?.stockSourceInfo} />

@@ -130,6 +130,11 @@ test("5000条只渲染可见行，末尾可达，固定列、分组、总计和�
   await page.getByRole("button", { name: "收起工作区导航", exact: true }).click();
   await page.setViewportSize({ width: 1920, height: 922 });
   await expectBottomFilled();
+  expect(
+    await page
+      .locator(".inventory-toolbar")
+      .evaluate((element) => element.getBoundingClientRect().height),
+  ).toBeLessThanOrEqual(44);
   await page.screenshot({ path: test.info().outputPath("inventory-bottom-filled.png") });
   expect(f.summaryRequests.every((p) => p.get("stockSource") === "jushuitan")).toBe(true);
 });
