@@ -2,10 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { db, one, rows, type Row, type Tx } from "../../../../../packages/database/src/index.js";
 import { audit, command, fail, parse, type Context } from "../../core.js";
 import {
+  inventoryImageArticleBatchSchema,
   inventoryImageBatchSchema,
   inventoryImageDeleteSchema,
   inventoryImageLimit,
   inventoryImageWriteSchema,
+  type InventoryImageArticleBatchResult,
   type InventoryImageBatchResult,
 } from "../../../../../packages/contracts/src/inventory-image.js";
 import { z } from "zod";
@@ -27,18 +29,27 @@ export function decodeInventoryImage(data: string) {
 }
 
 type Picture = { type: string; bytes: Buffer } | { link: string };
-async function store(tx: Tx, c: Context, product: Row, colorKey: string, picture: Picture, source: "upload" | "batch" | "excel", fileName?: string) {
-  const before = await one(tx, "DELETE FROM inventory_images WHERE product_id=$1::bigint AND color_key=$2 RETURNING id::text,sha256,external_url", product.id, colorKey);
+async function store(
+  tx: Tx,
+  c: Context,
+  product: Row,
+  colorKey: string,
+  picture: Picture,
+  source: "upload" | "batch" | "excel",
+  fileName?: string,
+  overridePlatform = false,
+) {
+  const before = await one(tx, "DELETE FROM inventory_images WHERE product_id=$1::bigint AND color_key=$2 RETURNING id::text,sha256,external_url,override_platform", product.id, colorKey);
   // A new identifier per replacement keeps browser caches correct.
   const id = randomUUID();
   const file = "bytes" in picture ? picture : undefined;
   const sha256 = file ? createHash("sha256").update(file.bytes).digest("hex") : null;
   const link = "link" in picture ? picture.link : null;
-  await rows(tx, `INSERT INTO inventory_images(id,product_id,color_key,content_type,content,external_url,sha256,source,file_name,created_by)
-    VALUES($1::uuid,$2::bigint,$3,$4,$5,$6,$7,$8,$9,$10::bigint)`, id, product.id, colorKey, file?.type ?? null, file?.bytes ?? null, link, sha256, source, fileName || null, c.actor.id);
+  await rows(tx, `INSERT INTO inventory_images(id,product_id,color_key,content_type,content,external_url,sha256,source,file_name,override_platform,created_by)
+    VALUES($1::uuid,$2::bigint,$3,$4,$5,$6,$7,$8,$9,$10,$11::bigint)`, id, product.id, colorKey, file?.type ?? null, file?.bytes ?? null, link, sha256, source, fileName || null, overridePlatform, c.actor.id);
   await audit(tx, c, before ? "UPDATE" : "CREATE", "inventory-image", product.id,
-    before ? { id: before.id, colorKey, sha256: before.sha256, link: before.external_url } : null,
-    { id, styleNo: product.style_no, colorKey, sha256, link, size: file?.bytes.length ?? null, source });
+    before ? { id: before.id, colorKey, sha256: before.sha256, link: before.external_url, overridePlatform: before.override_platform } : null,
+    { id, styleNo: product.style_no, colorKey, sha256, link, size: file?.bytes.length ?? null, source, overridePlatform });
   return { id, url: link ?? inventoryImageUrl(id), productId: String(product.id), colorName: colorKey };
 }
 
@@ -90,8 +101,105 @@ export async function importInventoryImages(c: Context, input: unknown) {
         }
         picture = { type: image.type!, bytes: image.bytes! };
       }
-      await store(tx, c, matched[0], item.colorName, picture, item.source, item.fileName);
+      await store(tx, c, matched[0], item.colorName, picture, item.source, item.fileName, item.overridePlatform ?? false);
       results.push({ ...base, styleNo: matched[0].style_no, status: "SAVED" });
+    }
+    return { results };
+  });
+}
+
+/** 按货号（article_no）+ 图片URL 批量更新库存图片，自动定位对应款号与颜色并优先展示。 */
+export async function importInventoryImagesByArticle(c: Context, input: unknown) {
+  const body = parse(inventoryImageArticleBatchSchema, input);
+  return command(c, "inventory/images/batch-by-article", body, async (tx) => {
+    const lowerKeys = [...new Set(body.items.map((item) => item.articleNo.toLowerCase()))];
+    const looseKeys = [...new Set(body.items.map((item) => item.articleNo.toUpperCase().replace(/-/g, "X")))];
+    const refs = await rows(
+      tx,
+      `SELECT DISTINCT
+         pr.id AS product_id,
+         pr.style_no,
+         btrim(COALESCE(s.color_name, '')) AS color_name,
+         btrim(ref.article_no) AS article_no,
+         lower(btrim(ref.article_no)) AS lower_key,
+         upper(replace(btrim(ref.article_no), '-', 'X')) AS loose_key
+       FROM inventory_sku_references ref
+       JOIN skus s ON s.id = ref.sku_id
+       JOIN products pr ON pr.id = s.product_id
+       WHERE lower(btrim(ref.article_no)) = ANY($1::text[])
+          OR upper(replace(btrim(ref.article_no), '-', 'X')) = ANY($2::text[])
+       ORDER BY pr.id, color_name`,
+      lowerKeys,
+      looseKeys,
+    );
+
+    const results: InventoryImageArticleBatchResult[] = [];
+    for (const item of body.items) {
+      const lower = item.articleNo.toLowerCase();
+      const loose = item.articleNo.toUpperCase().replace(/-/g, "X");
+      const exact = refs.filter((r) => r.lower_key === lower);
+      const candidates = exact.length ? exact : refs.filter((r) => r.loose_key === loose);
+      const uniqueTargets = new Map<string, { productId: string; styleNo: string; colorName: string }>();
+      for (const candidate of candidates) {
+        const colorName = String(candidate.color_name ?? "").trim();
+        if (colorName === "多颜色") continue;
+        const productId = String(candidate.product_id);
+        uniqueTargets.set(`${productId}\u0000${colorName}`, {
+          productId,
+          styleNo: String(candidate.style_no),
+          colorName,
+        });
+      }
+      const matched = [...uniqueTargets.values()];
+      if (matched.length === 0) {
+        results.push({
+          articleNo: item.articleNo,
+          colorName: "",
+          ...(item.fileName ? { fileName: item.fileName } : {}),
+          status: "NOT_FOUND",
+          message: "未找到该货号对应的库存商品，请先在「导入SKU」维护货号",
+        });
+        continue;
+      }
+      if (matched.length > 1) {
+        results.push({
+          articleNo: item.articleNo,
+          colorName: "",
+          ...(item.fileName ? { fileName: item.fileName } : {}),
+          status: "NOT_FOUND",
+          message: "该货号匹配到多个款号或颜色，请核对 SKU 货号归属",
+        });
+        continue;
+      }
+      const target = matched[0];
+      const product = await one(tx, "SELECT id,style_no FROM products WHERE id=$1::bigint FOR UPDATE", target.productId);
+      if (!product) {
+        results.push({
+          articleNo: item.articleNo,
+          colorName: target.colorName,
+          ...(item.fileName ? { fileName: item.fileName } : {}),
+          status: "NOT_FOUND",
+          message: "对应商品款号不存在或已删除",
+        });
+        continue;
+      }
+      await store(
+        tx,
+        c,
+        product,
+        target.colorName,
+        { link: item.url },
+        "excel",
+        item.fileName,
+        item.overridePlatform,
+      );
+      results.push({
+        articleNo: item.articleNo,
+        styleNo: String(product.style_no),
+        colorName: target.colorName,
+        ...(item.fileName ? { fileName: item.fileName } : {}),
+        status: "SAVED",
+      });
     }
     return { results };
   });
@@ -109,14 +217,14 @@ export async function readInventoryImage(value: string) {
 /** User pictures for the given products, keyed `${productId}:${colorKey}`. */
 export async function inventoryUserImages(tx: Tx, productIds: string[]) {
   if (!productIds.length) return new Map<string, Row>();
-  const list = await rows(tx, `SELECT id::text,product_id::text,color_key,source,file_name,external_url,
+  const list = await rows(tx, `SELECT id::text,product_id::text,color_key,source,file_name,external_url,override_platform,
       to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at
     FROM inventory_images WHERE product_id=ANY($1::bigint[]) ORDER BY inventory_images.product_id,color_key`, productIds);
   return new Map(list.map((image) => [`${image.product_id}:${image.color_key}`, image]));
 }
 
 /** Final image order for the inventory page and its export:
- * Vipshop (product, then style gallery / Compass) → user upload → archive.
+ * Override excel/user image (when override_platform=true) → Vipshop (product, then style gallery / Compass) → user upload → archive.
  * Color rows only use a picture uploaded for that exact color. */
 export async function applyInventoryUserImages(data: Row[], dimension: string, tx: Tx): Promise<Row[]> {
   if (!data.length) return data;
@@ -128,12 +236,19 @@ export async function applyInventoryUserImages(data: Row[], dimension: string, t
     const productId = String(row.product_id ?? "");
     const colorKey = dimension === "style" ? "" : String(row.color_name ?? "").trim();
     const editable = colorKey !== "多颜色" && productId ? images.get(`${productId}:${colorKey}`) : undefined;
-    const shown = editable ?? (dimension === "style" ? byProduct.get(productId)?.[0] : undefined);
+    const shown =
+      editable ??
+      (dimension === "style"
+        ? byProduct.get(productId)?.find((img) => img.override_platform) ?? byProduct.get(productId)?.[0]
+        : undefined);
     const sources: Row[] = Array.isArray(row.image_sources) ? row.image_sources : row.main_image_url ? [{ url: row.main_image_url, source: "archive" }] : [];
     const platform = sources.filter((item) => item.source !== "archive");
+    const userSource = shown ? [{ url: shown.external_url ?? inventoryImageUrl(shown.id), source: "user" }] : [];
+    const preferUser = Boolean(shown?.override_platform);
     const ordered = [
+      ...(preferUser ? userSource : []),
       ...platform,
-      ...(shown ? [{ url: shown.external_url ?? inventoryImageUrl(shown.id), source: "user" }] : []),
+      ...(!preferUser ? userSource : []),
       ...sources.filter((item) => item.source === "archive"),
     ].filter((item, index, list) => item.url && list.findIndex((other) => other.url === item.url) === index);
     return {
@@ -141,7 +256,15 @@ export async function applyInventoryUserImages(data: Row[], dimension: string, t
       main_image_url: ordered[0]?.url ?? null,
       image_sources: ordered,
       inventory_user_image: editable
-        ? { id: editable.id, url: editable.external_url ?? inventoryImageUrl(editable.id), color_name: editable.color_key, source: editable.source, file_name: editable.file_name, created_at: editable.created_at }
+        ? {
+            id: editable.id,
+            url: editable.external_url ?? inventoryImageUrl(editable.id),
+            color_name: editable.color_key,
+            source: editable.source,
+            file_name: editable.file_name,
+            override_platform: Boolean(editable.override_platform),
+            created_at: editable.created_at,
+          }
         : null,
       image_upload_color: colorKey === "多颜色" ? null : colorKey,
     };

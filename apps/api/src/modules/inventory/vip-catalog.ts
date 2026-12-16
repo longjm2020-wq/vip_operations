@@ -4,6 +4,7 @@ import {
   type Tx,
 } from "../../../../../packages/database/src/index.js";
 import type { InventoryDimension } from "../../../../../packages/contracts/src/inventory-summary.js";
+import { pickVipList50ImageUrl } from "../../../../../packages/contracts/src/inventory-image.js";
 import { listingCatalogCte } from "../../integrations/vip/catalog.js";
 import { imageUrl } from "../../integrations/vip/details.js";
 
@@ -63,8 +64,8 @@ export async function applyVipInventoryCatalog(
       to_char(c.checked_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS listing_checked_at,
       to_char(c.last_changed_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS last_listing_change_at,
       c.last_change_type AS last_listing_change_type,c.time_warning,
-      d.detail->'images'->>0 AS platform_image,
-      d.detail->'productImages'->>0 AS platform_variant_image,
+      d.detail->'images' AS platform_images,
+      d.detail->'productImages' AS platform_variant_images,
       to_char(d.synced_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS image_synced_at
     FROM catalog c LEFT JOIN vop_product_details d ON d.namespace=c.namespace AND d.barcode=c.barcode
     WHERE c.style_no=ANY($1::text[]) OR lower(c.barcode)=ANY($2::text[])
@@ -133,33 +134,45 @@ export async function applyVipInventoryCatalog(
       // Style view prefers any member's separated product picture. The SPU
       // gallery (images[0] when productImages is empty) can begin with detail
       // pages such as size charts, so it is only a last resort.
-      const pick = (field: string) =>
-        candidates
-          .filter(
-            (item) => typeof item[field] === "string" && imageUrl(item[field]),
-          )
+      const resolveImage = (item: Row, field: "platform_variant_images" | "platform_images") => {
+        const raw = item[field];
+        const list = Array.isArray(raw)
+          ? raw
+              .filter((value): value is string => typeof value === "string")
+              .map(imageUrl)
+              .filter((value): value is string => !!value)
+          : typeof raw === "string" && imageUrl(raw)
+            ? [imageUrl(raw)!]
+            : [];
+        return pickVipList50ImageUrl(list);
+      };
+      const pick = (field: "platform_variant_images" | "platform_images") => {
+        const best = candidates
+          .map((item) => ({ item, url: resolveImage(item, field) }))
+          .filter((entry): entry is { item: Row; url: string } => !!entry.url)
           .sort(
             (a, b) =>
-              (b.image_synced_at ?? "").localeCompare(a.image_synced_at ?? "") ||
-              a.barcode_key.localeCompare(b.barcode_key),
+              (b.item.image_synced_at ?? "").localeCompare(a.item.image_synced_at ?? "") ||
+              a.item.barcode_key.localeCompare(b.item.barcode_key),
           )[0];
-      const variant = pick("platform_variant_image");
-      const gallery = dimension === "style" ? pick("platform_image") : undefined;
+        return best;
+      };
+      const variant = pick("platform_variant_images");
+      const gallery = dimension === "style" ? pick("platform_images") : undefined;
       const platform = [
-        ...(variant ? [{ url: imageUrl(variant.platform_variant_image)!, source: "vip" }] : []),
-        ...(gallery ? [{ url: imageUrl(gallery.platform_image)!, source: "vip-style" }] : []),
+        ...(variant ? [{ url: variant.url, source: "vip" }] : []),
+        ...(gallery ? [{ url: gallery.url, source: "vip-style" }] : []),
       ].filter((item, index, list) => list.findIndex((other) => other.url === item.url) === index);
       result.image_sources = [...platform, ...result.image_sources];
-      const imageField = variant ? "platform_variant_image" : "platform_image";
-      const image = variant ?? gallery;
-      if (image) {
-        result.main_image_url = imageUrl(image[imageField]);
+      const chosen = variant ?? gallery;
+      if (chosen) {
+        result.main_image_url = chosen.url;
         result.inventory_image = {
           source: "vip",
           matched_by: dimension,
-          style_no: image.style_no,
-          barcode: image.barcode_key,
-          synced_at: image.image_synced_at,
+          style_no: chosen.item.style_no,
+          barcode: chosen.item.barcode_key,
+          synced_at: chosen.item.image_synced_at,
         };
       }
     };

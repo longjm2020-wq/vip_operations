@@ -1,6 +1,7 @@
 import pg from "pg";
 import { z } from "zod";
 import { VipClient, VipError, unseal } from "./client.js";
+import { isVipList50ImageUrl } from "../../../../../packages/contracts/src/inventory-image.js";
 
 const text = z.string().max(1000);
 const price = z.number().finite().nonnegative().nullable().optional();
@@ -53,10 +54,19 @@ export function adaptDetail(raw: unknown, vendorId: number) {
     ].slice(0, 30);
   // SPU pictures can be shared by every color. Preserve their origin so a
   // barcode-level view never mistakes the style gallery for a variant image.
-  const productImages = normalizeImages((v.product_image || "").split(";"));
-  const styleImages = normalizeImages(
+  // 若商品图包含唯品会 50 号列表图，将其置于首位方便库存明细直接展示列表图。
+  const rawProductImages = normalizeImages((v.product_image || "").split(";"));
+  const productImages = [
+    ...rawProductImages.filter(isVipList50ImageUrl),
+    ...rawProductImages.filter((url) => !isVipList50ImageUrl(url)),
+  ];
+  const rawStyleImages = normalizeImages(
     (v.spu_image_list || []).map((x) => x.image_url),
   );
+  const styleImages = [
+    ...rawStyleImages.filter(isVipList50ImageUrl),
+    ...rawStyleImages.filter((url) => !isVipList50ImageUrl(url)),
+  ];
   return {
     barcode: v.barcode,
     color: v.flat_sale_props?.["134"] || null,

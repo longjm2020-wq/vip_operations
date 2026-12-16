@@ -3,7 +3,12 @@ import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import { applyVipInventoryCatalog } from "../../apps/api/src/modules/inventory/vip-catalog.js";
 import { applyInventoryUserImages, decodeInventoryImage } from "../../apps/api/src/modules/inventory/images.js";
-import { inventoryImageFileTarget, planInventoryImageFiles } from "../../packages/contracts/src/inventory-image.js";
+import {
+  inventoryImageFileTarget,
+  parseInventoryImageArticleRows,
+  pickVipList50ImageUrl,
+  planInventoryImageFiles,
+} from "../../packages/contracts/src/inventory-image.js";
 import type { Tx } from "../../packages/database/src/index.js";
 
 let database: PGlite;
@@ -26,7 +31,7 @@ const flow = async (rows: Record<string, unknown>[], dimension: "sku" | "article
 beforeAll(async () => {
   database = new PGlite();
   await database.exec("CREATE TABLE users(id BIGINT PRIMARY KEY); CREATE TABLE products(id BIGINT PRIMARY KEY,style_no TEXT UNIQUE NOT NULL); INSERT INTO users VALUES(1); INSERT INTO products VALUES(1,'STYLE');");
-  for (const name of ["003_vop_sync.sql", "004_vop_details.sql", "042_vop_listing_status.sql", "097_inventory_images.sql"])
+  for (const name of ["003_vop_sync.sql", "004_vop_details.sql", "042_vop_listing_status.sql", "097_inventory_images.sql", "157_inventory_images_override.sql"])
     await database.exec(await readFile(new URL(`../../packages/database/migrations/${name}`, import.meta.url), "utf8"));
   await sql(`INSERT INTO vop_connections(namespace,vendor_id,token_cipher,token_expires_at) VALUES('a',1,'x',now())`);
 });
@@ -98,6 +103,21 @@ describe("inventory image priority", () => {
       VALUES('00000000-0000-4000-8000-000000000008',1,'蓝色','https://cdn.example/x.jpg','\\x01','image/png','h','excel',1)`)).rejects.toThrow();
   });
 
+  it("prefers 50号列表图 from Vipshop multi-image galleries and lets override excel updates take top priority", async () => {
+    const carousel1 = "https://a.vpimg4.com/upload/merchandise/abc-1.jpg";
+    const list50 = "https://a.vpimg4.com/upload/merchandise/abc-50.jpg";
+    await catalog("RED", { productImages: [carousel1, list50], images: [carousel1, list50] });
+    let [row] = await flow([sku], "sku");
+    expect(row.main_image_url).toBe(list50);
+    expect(pickVipList50ImageUrl([carousel1, list50])).toBe(list50);
+
+    await sql(`INSERT INTO inventory_images(id,product_id,color_key,external_url,source,override_platform,created_by)
+      VALUES('00000000-0000-4000-8000-000000000009',1,'红色','https://cdn.example/updated-50.jpg','excel',true,1)`);
+    [row] = await flow([sku], "sku");
+    expect(row.main_image_url).toBe("https://cdn.example/updated-50.jpg");
+    expect(row.image_sources.map((item: { source: string }) => item.source)).toEqual(["user", "vip"]);
+  });
+
   it("rejects the multi-colour key and oversized or mislabelled pictures", async () => {
     await expect(userImage("00000000-0000-4000-8000-000000000006", "多颜色")).rejects.toThrow();
     expect(decodeInventoryImage("data:image/png;base64," + png.toString("base64"))).toMatchObject({ type: "image/png" });
@@ -107,26 +127,57 @@ describe("inventory image priority", () => {
 });
 
 describe("bulk image file matching", () => {
-  it("matches style file names, colour suffixes and image-batch-naming folders", () => {
+  it("matches style file names, colour suffixes and strictly only 50号列表图 in style folders", () => {
     expect(inventoryImageFileTarget("S22X20130.jpg")).toEqual({ styleNo: "S22X20130", colorName: "", rank: 0 });
     expect(inventoryImageFileTarget("批量/S22X20130_黑色.webp")).toEqual({ styleNo: "S22X20130", colorName: "黑色", rank: 0 });
-    expect(inventoryImageFileTarget("结果/S22X20130/1.jpg")).toMatchObject({ styleNo: "S22X20130", rank: 1 });
-    for (const skipped of ["结果/S22X20130/601.jpg", "结果/S22X20130/826.jpg", "结果/S22X20130/30.png", "S22X20130.gif", "123.jpg"])
+    expect(inventoryImageFileTarget("结果/S22X20130/50.jpg")).toEqual({ styleNo: "S22X20130", colorName: "", rank: 1 });
+    expect(inventoryImageFileTarget("结果/S22X20130/粉色/50.jpg")).toEqual({ styleNo: "S22X20130", colorName: "粉色", rank: 1 });
+    for (const skipped of [
+      "结果/S22X20130/1.jpg",
+      "结果/S22X20130/2.jpg",
+      "结果/S22X20130/601.jpg",
+      "结果/S22X20130/826.jpg",
+      "结果/S22X20130/30.png",
+      "S22X20130.gif",
+      "123.jpg",
+    ])
       expect(inventoryImageFileTarget(skipped)).toBeNull();
   });
 
-  it("picks carousel 1 over list 50 and root pictures over colour folders", () => {
+  it("picks only list 50 pictures, preferring root over generic colour folders and separating named colour folders", () => {
     const plan = planInventoryImageFiles([
-      { path: "R/S1X2/颜色分组文件夹（1）/1.jpg" },
+      { path: "R/S1X2/颜色分组文件夹（1）/50.jpg" },
       { path: "R/S1X2/50.jpg" },
+      { path: "R/S1X2/1.jpg" },
       { path: "R/S1X2/601.jpg" },
-      { path: "R/S9X9/2.jpg" },
+      { path: "R/S9X9/粉色/50.jpg" },
+      { path: "R/S9X9/杏色/50.jpg" },
       { path: "R/S9X9/1.jpg" },
     ]);
-    expect(plan.chosen.map((entry) => [entry.styleNo, entry.file.path])).toEqual([
-      ["S1X2", "R/S1X2/50.jpg"],
-      ["S9X9", "R/S9X9/1.jpg"],
+    expect(plan.chosen.map((entry) => [entry.styleNo, entry.colorName, entry.file.path])).toEqual([
+      ["S1X2", "", "R/S1X2/50.jpg"],
+      ["S9X9", "粉色", "R/S9X9/粉色/50.jpg"],
+      ["S9X9", "杏色", "R/S9X9/杏色/50.jpg"],
     ]);
-    expect(plan.skipped).toHaveLength(3);
+    expect(plan.skipped).toHaveLength(4);
+  });
+
+  it("parses article-no + image-url spreadsheets, ignoring unrelated columns and upgrading vpimg http links", () => {
+    const parsed = parseInventoryImageArticleRows([
+      ["款号", "货号（必填）", "颜色", "图片URL（必填）"],
+      ["XFW28X31990L", "XFW28X31990L033", "粉色", "http://a.vpimg4.com/upload/a-50.jpg"],
+      ["XFW28X31990L", "XFW28X31990L018", "杏色", "https://cdn.example/b-50.jpg"],
+      ["XFW28X31990L", "XFW28X31990L033", "粉色", "https://a.vpimg4.com/upload/a-50-new.jpg"],
+      ["", "", "", "https://cdn.example/missing-article.jpg"],
+      ["XFW28X31990L", "XFW28X31990L999", "黑", "http://plain.example/insecure.jpg"],
+    ]);
+    expect(parsed.dedupedCount).toBe(1);
+    expect(parsed.entries).toEqual([
+      { line: 4, articleNo: "XFW28X31990L033", url: "https://a.vpimg4.com/upload/a-50-new.jpg" },
+      { line: 3, articleNo: "XFW28X31990L018", url: "https://cdn.example/b-50.jpg" },
+    ]);
+    expect(parsed.invalid).toHaveLength(2);
+    expect(parsed.invalid[0].reason).toContain("货号");
+    expect(parsed.invalid[1].reason).toContain("https");
   });
 });

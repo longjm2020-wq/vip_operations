@@ -939,20 +939,48 @@ sealed class LocalSessionHub : IDisposable {
         return last;
     }
 
-    /// <summary>等待指定库存 Frame 的表格加载动画结束，并返回页面记录条数（未知时返回 -1）。</summary>
-    async Task<int> WaitJstLoadingDoneAsync(LocalPlatformWindow win, CoreWebView2Frame invFrame, int maxWaitMs) {
+    /// <summary>等待指定库存 Frame 的查询加载完成，结合查询前条数与 loading 状态避免误读整仓旧数据。</summary>
+    async Task<int> WaitJstLoadingDoneAsync(LocalPlatformWindow win, CoreWebView2Frame invFrame, int maxWaitMs, int beforeCount, int maxExpected) {
         var sw = Stopwatch.StartNew();
-        int lastCount = -1;
-        await Task.Delay(250);
+        int lastCount = beforeCount;
+        bool sawSpin = false;
+        bool countChanged = false;
+        await Task.Delay(260);
         while (sw.ElapsedMilliseconds < maxWaitMs) {
             string raw = await win.EvalInFrameAsync(invFrame, BuildJstLoadingStateScript());
             var d = ParseEvalJson(raw);
             bool spinning = d != null && Object.Equals(d.ContainsKey("spinning") ? d["spinning"] : false, true);
+            if (spinning) sawSpin = true;
             if (d != null && d.ContainsKey("count") && d["count"] != null) {
-                try { lastCount = Convert.ToInt32(d["count"]); } catch { }
+                try {
+                    int c = Convert.ToInt32(d["count"]);
+                    if (c >= 0) {
+                        if (beforeCount >= 0 && c != beforeCount) countChanged = true;
+                        lastCount = c;
+                    }
+                } catch { }
             }
-            if (!spinning && sw.ElapsedMilliseconds >= 450) {
-                return lastCount;
+            if (!spinning) {
+                if (sawSpin || countChanged) {
+                    // 等待 DOM 稳定 240ms 后复查一次，确认请求已彻底落定
+                    await Task.Delay(240);
+                    string raw2 = await win.EvalInFrameAsync(invFrame, BuildJstLoadingStateScript());
+                    var d2 = ParseEvalJson(raw2);
+                    bool spinning2 = d2 != null && Object.Equals(d2.ContainsKey("spinning") ? d2["spinning"] : false, true);
+                    if (d2 != null && d2.ContainsKey("count") && d2["count"] != null) {
+                        try {
+                            int c2 = Convert.ToInt32(d2["count"]);
+                            if (c2 >= 0) lastCount = c2;
+                        } catch { }
+                    }
+                    if (!spinning2) return lastCount;
+                    sawSpin = true;
+                } else if (sw.ElapsedMilliseconds >= 2600) {
+                    // 未观测到 spinner 且条数未变：若处于合理条数区间则放行，否则继续等到 4.5s 避免早退
+                    if ((lastCount >= 0 && lastCount <= maxExpected) || sw.ElapsedMilliseconds >= 4500) {
+                        return lastCount;
+                    }
+                }
             }
             await Task.Delay(250);
         }
@@ -1138,66 +1166,163 @@ sealed class LocalSessionHub : IDisposable {
                 return new { status = "NEEDS_USER", note = prepNote };
             }
 
-            // 仅在检测到存在旧筛选条件残留时才重置一次，避免白等整仓 16000+ 条记录重刷
+            // 仅在检测到存在旧筛选条件残留时才重置一次，避免白等整仓 99000+ 条记录重刷
             if (invHasResidualFilters) {
                 string resetRaw = await win.EvalInFrameAsync(invFrame, BuildJstResetScript());
                 var resetRes = ParseEvalJson(resetRaw);
                 if (resetRes != null && Object.Equals(resetRes.ContainsKey("clicked") ? resetRes["clicked"] : false, true)) {
-                    await WaitJstLoadingDoneAsync(win, invFrame, 20000);
+                    await WaitJstLoadingDoneAsync(win, invFrame, 20000, -1, 200000);
                 }
             }
 
-            // 逐批直打目标库存 Frame：精确匹配款号搜索 -> 极速等加载结束 -> 点击导出与二级「导出库存」菜单
+            // 按聚水潭款号筛选框容量拆分安全子批（每批不超过 1500 款且不超过 45000 字符），避免超长截断
+            var safeBatches = new List<List<string>>();
+            foreach (var grp in groups) {
+                var curBatch = new List<string>();
+                int curLen = 0;
+                foreach (string code in grp) {
+                    int addLen = code.Length + (curBatch.Count > 0 ? 1 : 0);
+                    if (curBatch.Count > 0 && (curBatch.Count >= 1500 || curLen + addLen > 45000)) {
+                        safeBatches.Add(curBatch);
+                        curBatch = new List<string>();
+                        curLen = 0;
+                        addLen = code.Length;
+                    }
+                    curBatch.Add(code);
+                    curLen += addLen;
+                }
+                if (curBatch.Count > 0) safeBatches.Add(curBatch);
+            }
+
+            // 逐批直打目标库存 Frame：先关气泡并切换「精确匹配」-> 写入并校验款式编码 -> 点击搜索并校验条数 -> 触发「导出 → 导出库存」
             var exportedFiles = new List<object>();
-            for (int idx = 0; idx < groups.Count; idx++) {
-                string queryText = String.Join(",", groups[idx].ToArray());
-                string searchRaw = await win.EvalInFrameAsync(invFrame, BuildJstSearchScript(queryText));
-                var searchRes = ParseEvalJson(searchRaw);
-                if (searchRes == null || !Object.Equals(searchRes.ContainsKey("ok") ? searchRes["ok"] : false, true)) {
-                    string errNote = searchRes != null ? AssistantForm.S(searchRes, "note") : "未能定位聚水潭「商品库存」款号筛选框";
-                    win.HideSilently();
-                    return new { status = "NEEDS_USER", note = errNote };
+            for (int idx = 0; idx < safeBatches.Count; idx++) {
+                var batchCodes = safeBatches[idx];
+                string queryText = String.Join(",", batchCodes.ToArray());
+                int maxExpectedRows = Math.Max(batchCodes.Count * 200, 5000);
+                if (maxExpectedRows > 80000) maxExpectedRows = 80000;
+
+                // 1) 关闭可能新出现的视角提示气泡，并确保「款式编码」已切换至精确匹配模式
+                string modeRaw = await win.EvalInFrameAsync(invFrame, BuildJstSwitchExactModeScript());
+                var modeRes = ParseEvalJson(modeRaw);
+                if (modeRes != null && Object.Equals(modeRes.ContainsKey("switched") ? modeRes["switched"] : false, true)) {
+                    await Task.Delay(220);
                 }
 
-                int rowCount = await WaitJstLoadingDoneAsync(win, invFrame, 45000);
+                // 2) 写入款号文本并给 React / AntD 留足受控状态提交时间，随后二次复核输入框值并点搜索
+                int rowCount = -1;
+                string searchErr = null;
+                for (int sTry = 0; sTry < 2; sTry++) {
+                    string fillRaw = await win.EvalInFrameAsync(invFrame, BuildJstFillStyleCodesScript(queryText));
+                    var fillRes = ParseEvalJson(fillRaw);
+                    if (fillRes == null || !Object.Equals(fillRes.ContainsKey("ok") ? fillRes["ok"] : false, true)) {
+                        searchErr = fillRes != null ? AssistantForm.S(fillRes, "note") : "未能定位聚水潭「商品库存」款式编码输入框";
+                        break;
+                    }
+                    int beforeCount = -1;
+                    if (fillRes.ContainsKey("beforeCount") && fillRes["beforeCount"] != null) {
+                        try { beforeCount = Convert.ToInt32(fillRes["beforeCount"]); } catch { }
+                    }
+                    await Task.Delay(220);
+
+                    string clickRaw = await win.EvalInFrameAsync(invFrame, BuildJstVerifyAndClickSearchScript(queryText));
+                    var clickRes = ParseEvalJson(clickRaw);
+                    if (clickRes == null || !Object.Equals(clickRes.ContainsKey("ok") ? clickRes["ok"] : false, true)) {
+                        searchErr = clickRes != null ? AssistantForm.S(clickRes, "note") : "未能触发聚水潭「商品库存」搜索按钮";
+                        if (sTry == 0) { await Task.Delay(260); continue; }
+                        break;
+                    }
+
+                    rowCount = await WaitJstLoadingDoneAsync(win, invFrame, 45000, beforeCount, maxExpectedRows);
+                    // 若仍为明显整仓条数（大于上限且等于搜索前条数），重试一次避免盲导全仓
+                    if (rowCount > maxExpectedRows && sTry == 0) {
+                        await Task.Delay(350);
+                        continue;
+                    }
+                    searchErr = null;
+                    break;
+                }
+
+                if (!String.IsNullOrEmpty(searchErr)) {
+                    win.HideSilently();
+                    return new { status = "NEEDS_USER", note = searchErr };
+                }
                 if (rowCount == 0) {
                     continue;
+                }
+                if (rowCount > maxExpectedRows) {
+                    win.HideSilently();
+                    return new {
+                        status = "NEEDS_USER",
+                        note = "聚水潭款号精确筛选未生效（当前仍显示 " + rowCount + " 条整仓数据），已中止导出以防超时，请点击「立即同步」重试"
+                    };
                 }
 
                 var dlTask = win.BeginDownloadCapture();
                 try {
-                    string expRaw = await win.EvalInFrameAsync(invFrame, BuildJstClickExportScript());
+                    // 3) 触发「导出」下拉菜单并点击「导出库存」（兼容 click 与 hover 触发，最多补点 2 次）
+                    string exportBtnScript = BuildJstClickExportScript();
+                    string menuScript = BuildJstClickExportMenuScript();
+                    string expRaw = await win.EvalInFrameAsync(invFrame, exportBtnScript);
                     var expRes = ParseEvalJson(expRaw);
                     if (expRes == null || !Object.Equals(expRes.ContainsKey("ok") ? expRes["ok"] : false, true)) {
                         string errNote = expRes != null ? AssistantForm.S(expRes, "note") : "未找到聚水潭「导出」按钮";
                         win.HideSilently();
                         return new { status = "NEEDS_USER", note = errNote };
                     }
-                    // 快速轮询点击二级「导出库存」菜单（支持菜单挂在库存 Frame 或外层主文档）
-                    string menuScript = BuildJstClickExportMenuScript();
-                    for (int mTry = 0; mTry < 5 && !dlTask.IsCompleted; mTry++) {
-                        await Task.Delay(160);
-                        if (dlTask.IsCompleted) break;
+
+                    bool clickedExportMenu = false;
+                    for (int mTry = 0; mTry < 12 && !dlTask.IsCompleted; mTry++) {
+                        await Task.Delay(200);
+                        if (dlTask.IsCompleted) { clickedExportMenu = true; break; }
                         string mRaw = await win.EvalInFrameAsync(invFrame, menuScript);
                         var mRes = ParseEvalJson(mRaw);
-                        if (mRes != null && Object.Equals(mRes.ContainsKey("clicked") ? mRes["clicked"] : false, true)) break;
+                        if (mRes != null && Object.Equals(mRes.ContainsKey("clicked") ? mRes["clicked"] : false, true)) {
+                            clickedExportMenu = true;
+                            break;
+                        }
                         if (invFrame != null) {
                             string mainMenuRaw = await win.EvalInFrameAsync(null, menuScript);
                             var mainMenuRes = ParseEvalJson(mainMenuRaw);
-                            if (mainMenuRes != null && Object.Equals(mainMenuRes.ContainsKey("clicked") ? mainMenuRes["clicked"] : false, true)) break;
+                            if (mainMenuRes != null && Object.Equals(mainMenuRes.ContainsKey("clicked") ? mainMenuRes["clicked"] : false, true)) {
+                                clickedExportMenu = true;
+                                break;
+                            }
+                        }
+                        if (mTry == 3 || mTry == 7) {
+                            await win.EvalInFrameAsync(invFrame, exportBtnScript);
                         }
                     }
 
-                    var done = await Task.WhenAny(dlTask, Task.Delay(60000));
+                    if (!clickedExportMenu && !dlTask.IsCompleted) {
+                        win.HideSilently();
+                        return new {
+                            status = "NEEDS_USER",
+                            note = "未能展开聚水潭「导出 → 导出库存」菜单，请检查账号导出权限或页面是否有弹窗遮挡后重试"
+                        };
+                    }
+
+                    var done = await Task.WhenAny(dlTask, Task.Delay(150000));
                     if (done != dlTask) {
                         win.HideSilently();
-                        return new { status = "NEEDS_USER", note = "等待聚水潭导出文件超时（60秒），请检查账号导出权限后重试" };
+                        return new {
+                            status = "NEEDS_USER",
+                            note = "等待聚水潭导出文件超时（当前查询 " + rowCount + " 条，超过 150 秒未返回文件），请检查账号导出权限或稍后重试"
+                        };
                     }
                     var file = await dlTask;
-                    exportedFiles.Add(new {
-                        fileName = file.FileName,
-                        base64 = Convert.ToBase64String(file.Bytes)
-                    });
+                    if (rowCount > 0) {
+                        exportedFiles.Add(new {
+                            fileName = file.FileName,
+                            base64 = Convert.ToBase64String(file.Bytes),
+                            expectedCount = rowCount
+                        });
+                    } else {
+                        exportedFiles.Add(new {
+                            fileName = file.FileName,
+                            base64 = Convert.ToBase64String(file.Bytes)
+                        });
+                    }
                 } finally {
                     win.EndDownloadCapture();
                 }
@@ -1477,7 +1602,8 @@ sealed class LocalSessionHub : IDisposable {
             const isLogin = /login|passport|signin/i.test(href) || (bodyCompact.includes('密码登录') && bodyCompact.includes('扫码登录'));
             const hasCompany = bodyNorm.includes(targetCompany);
             const hasTour = (bodyCompact.includes('点击Logo图标，可快速搜索菜单！') && bodyCompact.includes('知道了')) ||
-                (bodyCompact.includes('当前是库存视角') && bodyCompact.includes('我知道了'));
+                (bodyCompact.includes('当前是库存视角') && bodyCompact.includes('我知道了')) ||
+                (bodyCompact.includes('在此处配置各视角的筛选项和列配置') && bodyCompact.includes('我知道了'));
 
             const hasExport = Array.from(document.querySelectorAll('button,a,[role=""button""]')).some((el) => isVisible(el) && /^导\s*出/.test((el.innerText || '').trim()));
             const isInventoryReady = (/\/stockInventoryManagement(?:\/|\?|$)/i.test(href) || (bodyCompact.includes('实际库存数') && bodyCompact.includes('商品编码'))) && hasExport;
@@ -1556,10 +1682,15 @@ sealed class LocalSessionHub : IDisposable {
 
             if (action === 'dismiss_tour') {
                 const body = compact(document.body ? document.body.innerText : '');
-                const pairs = [['点击Logo图标，可快速搜索菜单！', '知道了'], ['当前是库存视角', '我知道了']];
+                const pairs = [
+                    ['点击Logo图标，可快速搜索菜单！', '知道了'],
+                    ['当前是库存视角', '我知道了'],
+                    ['在此处配置各视角的筛选项和列配置', '我知道了']
+                ];
                 for (const [tip, btn] of pairs) {
                     if (!body.includes(compact(tip))) continue;
-                    const hit = Array.from(document.querySelectorAll('button,a,span,div')).find((el) => isVisible(el) && compact(el.innerText) === compact(btn));
+                    const hits = Array.from(document.querySelectorAll('button,a,span,div')).filter((el) => isVisible(el) && compact(el.innerText) === compact(btn));
+                    const hit = pickLeaf(hits);
                     if (hit) { hit.click(); return JSON.stringify({ ok: true }); }
                 }
                 return JSON.stringify({ ok: false });
@@ -1640,8 +1771,107 @@ sealed class LocalSessionHub : IDisposable {
         })()";
     }
 
-    string BuildJstSearchScript(string queryCodes) {
-        string qJson = json.Serialize(queryCodes);
+    static string BuildJstSwitchExactModeScript() {
+        return @"(() => {
+            const compact = (s) => (s || '').replace(/\s+/g, '');
+            const isVisible = (el) => {
+                if (!el) return false;
+                const cs = window.getComputedStyle(el);
+                if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return false;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                return !!(r && r.width > 0 && r.height > 0);
+            };
+            const pickLeaf = (list) => list.find((el) => !list.some((other) => other !== el && el.contains(other))) || list[0] || null;
+            // 顺手关闭视角配置新手引导气泡，避免遮挡工具栏或下拉菜单
+            const body = compact(document.body ? document.body.innerText : '');
+            for (const [tip, btn] of [['当前是库存视角', '我知道了'], ['在此处配置各视角的筛选项和列配置', '我知道了']]) {
+                if (body.includes(compact(tip))) {
+                    const hits = Array.from(document.querySelectorAll('button,a,span,div')).filter((el) => isVisible(el) && compact(el.innerText) === compact(btn));
+                    const hit = pickLeaf(hits);
+                    if (hit) hit.click();
+                }
+            }
+            const target = document.querySelector('#i_id');
+            if (target && isVisible(target)) {
+                const wrapper = target.closest('.goods-input-affix-wrapper');
+                if (wrapper) {
+                    const fuzzyBtn = Array.from(wrapper.querySelectorAll('button,[role=""button""]')).find((b) =>
+                        isVisible(b) && /模糊匹配/.test(b.getAttribute('aria-label') || b.getAttribute('title') || b.innerText || '')
+                    );
+                    if (fuzzyBtn) {
+                        fuzzyBtn.click();
+                        return JSON.stringify({ switched: true });
+                    }
+                }
+            }
+            return JSON.stringify({ switched: false });
+        })()";
+    }
+
+    static string BuildJstFillStyleCodesScript(string queryCodes) {
+        var ser = new JavaScriptSerializer();
+        string qJson = ser.Serialize(queryCodes);
+        return @"(() => {
+            const queryText = " + qJson + @";
+            const compact = (s) => (s || '').replace(/\s+/g, '');
+            const isVisible = (el) => {
+                if (!el) return false;
+                const cs = window.getComputedStyle(el);
+                if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return false;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                return !!(r && r.width > 0 && r.height > 0);
+            };
+            const setReactValue = (el, val) => {
+                el.focus();
+                const prev = el.value;
+                const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+                if (desc && desc.set) desc.set.call(el, val); else el.value = val;
+                if (el._valueTracker) {
+                    try { el._valueTracker.setValue(prev === val ? (val ? '' : ' ') : prev); } catch {}
+                }
+                try {
+                    el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, data: val, inputType: 'insertText' }));
+                } catch {
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                if (el.value !== val) {
+                    try {
+                        el.focus();
+                        el.select();
+                        document.execCommand('insertText', false, val);
+                    } catch {}
+                }
+            };
+            let target = document.querySelector('#i_id');
+            if (target && isVisible(target)) {
+                ['#sku_id', '#supplier_sku_id', '#supplier_i_id'].forEach((sel) => {
+                    const other = document.querySelector(sel);
+                    if (other && other.value) setReactValue(other, '');
+                });
+            } else {
+                const inputs = Array.from(document.querySelectorAll('input,textarea')).filter((el) => isVisible(el) && !el.disabled && !el.readOnly);
+                target = inputs.find((el) => /款式编码/.test(el.placeholder || el.getAttribute('aria-label') || ''));
+            }
+            if (!target) {
+                return JSON.stringify({ ok: false, note: '未定位到聚水潭「商品库存」款式编码输入框，请稍后重试' });
+            }
+            let beforeCount = -1;
+            const body = compact(document.body ? document.body.innerText : '');
+            const matches = Array.from(body.matchAll(/共([\d,]+)条/g));
+            if (matches.length === 1) {
+                const n = Number(matches[0][1].replace(/,/g, ''));
+                if (Number.isFinite(n)) beforeCount = n;
+            }
+            setReactValue(target, queryText);
+            return JSON.stringify({ ok: true, valueLen: (target.value || '').length, beforeCount });
+        })()";
+    }
+
+    static string BuildJstVerifyAndClickSearchScript(string queryCodes) {
+        var ser = new JavaScriptSerializer();
+        string qJson = ser.Serialize(queryCodes);
         return @"(() => {
             const queryText = " + qJson + @";
             const isVisible = (el) => {
@@ -1651,40 +1881,30 @@ sealed class LocalSessionHub : IDisposable {
                 const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
                 return !!(r && r.width > 0 && r.height > 0);
             };
-            const setInputValue = (el, val) => {
-                const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-                const desc = Object.getOwnPropertyDescriptor(proto, 'value');
-                if (desc && desc.set) desc.set.call(el, val); else el.value = val;
-                el.dispatchEvent(new Event('input', { bubbles: true }));
-                el.dispatchEvent(new Event('change', { bubbles: true }));
-            };
             let target = document.querySelector('#i_id');
-            if (target && isVisible(target)) {
-                const wrapper = target.closest('.goods-input-affix-wrapper');
-                if (wrapper) {
-                    const fuzzyBtn = Array.from(wrapper.querySelectorAll('button,[role=""button""]')).find((b) =>
-                        isVisible(b) && /模糊匹配/.test(b.getAttribute('aria-label') || b.getAttribute('title') || b.innerText || '')
-                    );
-                    if (fuzzyBtn) fuzzyBtn.click();
-                }
-                ['#sku_id', '#supplier_sku_id', '#supplier_i_id'].forEach((sel) => {
-                    const other = document.querySelector(sel);
-                    if (other && other.value) setInputValue(other, '');
-                });
-            } else {
+            if (!target || !isVisible(target)) {
                 const inputs = Array.from(document.querySelectorAll('input,textarea')).filter((el) => isVisible(el) && !el.disabled && !el.readOnly);
-                target = inputs.find((el) => /款式编码|商品编码|款号|请输入/.test(el.placeholder || el.getAttribute('aria-label') || ''));
+                target = inputs.find((el) => /款式编码/.test(el.placeholder || el.getAttribute('aria-label') || ''));
             }
             if (!target) {
-                return JSON.stringify({ ok: false, note: '未定位到聚水潭「商品库存」款式编码输入框，请稍后重试' });
+                return JSON.stringify({ ok: false, note: '款式编码输入框丢失，请重试' });
             }
-            setInputValue(target, queryText);
+            if ((target.value || '').trim() !== queryText) {
+                try {
+                    target.focus();
+                    target.select();
+                    document.execCommand('insertText', false, queryText);
+                } catch {}
+            }
+            if (!(target.value || '').trim()) {
+                return JSON.stringify({ ok: false, note: '聚水潭款式编码筛选框未能写入款号，请稍后重试' });
+            }
             const headerCheck = document.querySelector('thead input[type=""checkbox""]');
             if (headerCheck && headerCheck.checked) headerCheck.click();
             const searchBtn = Array.from(document.querySelectorAll('button')).find((b) => isVisible(b) && /^搜\s*索$/.test((b.innerText || '').trim()));
             if (!searchBtn) return JSON.stringify({ ok: false, note: '未在聚水潭商品库存页找到「搜索」按钮' });
             searchBtn.click();
-            return JSON.stringify({ ok: true });
+            return JSON.stringify({ ok: true, valueLen: (target.value || '').length });
         })()";
     }
 
@@ -1700,6 +1920,10 @@ sealed class LocalSessionHub : IDisposable {
             const btns = Array.from(document.querySelectorAll('button,a,[role=""button""]')).filter(isVisible);
             const exportBtn = btns.find((el) => /^导\s*出/.test((el.innerText || '').trim()));
             if (exportBtn) {
+                try { exportBtn.scrollIntoView({ block: 'center' }); } catch {}
+                ['mouseenter', 'mouseover', 'pointerdown', 'mousedown', 'mouseup'].forEach((ev) => {
+                    try { exportBtn.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: window })); } catch {}
+                });
                 exportBtn.click();
                 return JSON.stringify({ ok: true });
             }
@@ -1720,6 +1944,9 @@ sealed class LocalSessionHub : IDisposable {
             const items = Array.from(document.querySelectorAll('li,a,button,span,div,[role=""menuitem""]')).filter((el) => isVisible(el) && compact(el.innerText) === '导出库存');
             const leaf = items.find((el) => !items.some((other) => other !== el && el.contains(other))) || items[0];
             if (leaf) {
+                ['mousedown', 'mouseup'].forEach((ev) => {
+                    try { leaf.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: window })); } catch {}
+                });
                 leaf.click();
                 return JSON.stringify({ clicked: true });
             }
@@ -2009,8 +2236,18 @@ sealed class LocalSessionHub : IDisposable {
             throw new Exception("Jushuitan frame inspect script invalid");
         }
         string frameAction = BuildJstFrameActionScript("open_inventory", "杭州序缇文化传媒有限公司", "序缇杭州总仓");
-        if (frameAction.IndexOf("商品库存", StringComparison.Ordinal) < 0) {
+        if (frameAction.IndexOf("商品库存", StringComparison.Ordinal) < 0 ||
+            frameAction.IndexOf("在此处配置各视角的筛选项和列配置", StringComparison.Ordinal) < 0) {
             throw new Exception("Jushuitan frame action script invalid");
+        }
+        string fillScript = BuildJstFillStyleCodesScript("XFW28X31990L");
+        if (fillScript.IndexOf("_valueTracker", StringComparison.Ordinal) < 0 ||
+            fillScript.IndexOf("XFW28X31990L", StringComparison.Ordinal) < 0) {
+            throw new Exception("Jushuitan React fill script invalid");
+        }
+        string verifySearch = BuildJstVerifyAndClickSearchScript("XFW28X31990L");
+        if (verifySearch.IndexOf("execCommand", StringComparison.Ordinal) < 0) {
+            throw new Exception("Jushuitan verify search script invalid");
         }
     }
 }
