@@ -26,6 +26,7 @@ import { validateIntegrationMode } from "./integrations/vip/index.js";
 import { enrichOpenApi } from "./openapi.js";
 import { ManualController } from "./manual.js";
 import { CompassAnalyticsModule } from "./modules/analytics/controller.js";
+import { VipHubModule } from "./modules/vip-hub/controller.js";
 import { PersonalWorkspaceModule } from "./modules/workspace/controller.js";
 import { CompetitorAnalysisModule } from "./modules/competitors/controller.js";
 import { CompassSharesModule } from "./modules/analytics/share-controller.js";
@@ -43,6 +44,7 @@ import { runWithAiUser } from "./ai-user-context.js";
     CompetitorAnalysisModule,
     PersonalWorkspaceModule,
     CompassAnalyticsModule,
+    VipHubModule,
     AuthModule,
     SupplyModule,
     InventoryModule,

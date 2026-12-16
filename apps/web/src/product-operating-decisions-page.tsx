@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Card, Spin } from "antd";
+import { useSearchParams } from "react-router-dom";
 import { api } from "./api";
+import { VipMonitoringBanner } from "./vip-monitoring-banner";
 import { PageSearch, PageSearchInput } from "./page-search";
 import { PermissionAccessNotice } from "./permission-access-notice";
 import { ProductOperatingDecisions } from "./product-operating-decisions";
@@ -68,8 +70,10 @@ const selectionValueAt = (
 function OperatingDecisionsWorkspace() {
   const { api: scopedApi, queryClient, tableId, defaultColumns, archiveReferences } =
     useSelectionWorkspace();
+  const [params, setParams] = useSearchParams();
+  const urlStyleNo = params.get("styleNo")?.trim() || "";
   const [accessLost, setAccessLost] = useState(false);
-  const [searchText, setSearchText] = useState("");
+  const [searchText, setSearchText] = useState(urlStyleNo);
   const [imageSearchRowId, setImageSearchRowId] = useState<string | null>(null);
   const [decisionFilters, setDecisionFilters] = useState<SelectionFilters>({});
   const [decisionSort, setDecisionSort] = useState<SelectionView["sort"]>(null);
@@ -77,6 +81,13 @@ function OperatingDecisionsWorkspace() {
     rowKey: string;
     index: number;
   } | null>(null);
+
+  useEffect(() => {
+    if (urlStyleNo) {
+      setImageSearchRowId(null);
+      setSearchText(urlStyleNo);
+    }
+  }, [urlStyleNo]);
 
   const searchTerms = useMemo(
     () => parseSelectionSearch(searchText),
@@ -335,8 +346,14 @@ function OperatingDecisionsWorkspace() {
           allowClear
           value={searchText}
           onChange={(event) => {
+            const nextValue = event.target.value;
             setImageSearchRowId(null);
-            setSearchText(event.target.value);
+            setSearchText(nextValue);
+            if (!nextValue.trim() && params.has("styleNo")) {
+              const nextParams = new URLSearchParams(params);
+              nextParams.delete("styleNo");
+              setParams(nextParams, { replace: true });
+            }
           }}
           suffix={
             <SelectionImageSearch
@@ -349,6 +366,7 @@ function OperatingDecisionsWorkspace() {
         />
       </PageSearch>
       <Card className="selection-card product-decisions-page-card">
+        <VipMonitoringBanner compact />
         {imageSearchRowId !== null && (
           <Alert
             className="selection-image-search-location"

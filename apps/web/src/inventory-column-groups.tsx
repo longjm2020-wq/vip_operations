@@ -45,6 +45,7 @@ const defaults: SelectionColumnGroup[] = [
       "coverageDays",
       "replenishmentQty",
       "replenishmentStatus",
+      "operatingDecision",
     ],
   },
   {

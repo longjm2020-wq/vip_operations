@@ -26,12 +26,19 @@ import {
 import type { FilterDropdownProps } from "antd/es/table/interface";
 import {
   CloseOutlined,
+  EyeOutlined,
   FilterOutlined,
   InfoCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
 } from "@ant-design/icons";
 import { Link } from "react-router-dom";
+import { api as rootApi } from "./api";
+import { VipStyle360Drawer } from "./vip-style-360-drawer";
+import {
+  alertSeverityLabels,
+  type AlertSeverity,
+} from "../../../packages/contracts/src/vip-operations-hub";
 import {
   clearanceReasonLabels,
   operatingFeedbackSchema,
@@ -53,6 +60,25 @@ import { activeSelectionFilterKeys, type SelectionFilters } from "./selection-fi
 import { useSelectionWorkspace } from "./selection-workspace";
 import { useCan } from "./shared";
 import "./product-operating-decisions.css";
+import "./vip-operations-hub.css";
+
+interface StyleCrossMetric {
+  styleNo: string;
+  totalAvailableQty: number | null;
+  minCoverageDays: number | null;
+  dailySalesTotal: number | null;
+  urgentSkuCount: number;
+  brokenSizeCount: number;
+  netSuggestedQty: number;
+  confirmedOrderedQty: number;
+  gate: string | null;
+  topAlert: {
+    severity: AlertSeverity;
+    alertType: string;
+    title: string;
+  } | null;
+  alertCount: number;
+}
 
 const formatTime = (value: string | null) =>
   value ? new Date(value).toLocaleString("zh-CN", { hour12: false }) : "—";
@@ -208,7 +234,9 @@ export function ProductOperatingDecisions({
   onPreviewImage: (rowKey: string) => void;
 }) {
   const { api, tableId } = useSelectionWorkspace();
+  const canInventory = useCan("inventory.read");
   const [selected, setSelected] = useState<string | null>(null);
+  const [style360, setStyle360] = useState<string | null>(null);
   const [checkedKeys, setCheckedKeys] = useState<Key[]>([]);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(decisionPageSizes[0]);
@@ -315,6 +343,33 @@ export function ProductOperatingDecisions({
     (currentPage - 1) * pageSize,
     currentPage * pageSize,
   );
+  const pageStyleNos = useMemo(
+    () =>
+      [
+        ...new Set(
+          pageItems.map((item) => item.styleNo.trim()).filter(Boolean),
+        ),
+      ].sort(),
+    [pageItems],
+  );
+  const metricsQuery = useQuery<{ items?: Record<string, StyleCrossMetric> }>({
+    queryKey: ["vip-hub-style-metrics", "decisions", pageStyleNos],
+    queryFn: async ({ signal }) => {
+      const res = await rootApi(
+        "/vip-hub/style-metrics",
+        "POST",
+        { styleNos: pageStyleNos },
+        undefined,
+        { signal },
+      );
+      return res.data && typeof res.data === "object" && !Array.isArray(res.data)
+        ? res.data
+        : {};
+    },
+    enabled: canInventory && !unavailable && pageStyleNos.length > 0,
+    staleTime: 30000,
+  });
+  const styleMetricsMap = metricsQuery.data?.items || {};
   useEffect(
     () => grid.current?.scrollTo({ top: 0 }),
     [currentPage, pageSize, scope],
@@ -562,7 +617,7 @@ export function ProductOperatingDecisions({
           dataSource={pageItems}
           virtual={pageSize > 200}
           scroll={{
-            x: 1339,
+            x: canInventory ? 1514 : 1339,
             y: Math.max(0, viewportHeight - decisionHeaderHeight),
           }}
           rowSelection={{
@@ -603,13 +658,24 @@ export function ProductOperatingDecisions({
               fixed: "left",
               width: 155,
               render: (v, item) => (
-                <Button
-                  type="link"
-                  className="product-decision-style"
-                  onClick={() => setSelected(item.rowId)}
-                >
-                  {v}
-                </Button>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                  <Button
+                    type="link"
+                    className="product-decision-style"
+                    onClick={() => setSelected(item.rowId)}
+                  >
+                    {v}
+                  </Button>
+                  <Tooltip title="查看同款 360° 全景（销退趋势、库存与补货）">
+                    <Button
+                      type="text"
+                      size="small"
+                      icon={<EyeOutlined />}
+                      aria-label={`查看 ${item.styleNo} 360° 全景`}
+                      onClick={() => setStyle360(item.styleNo)}
+                    />
+                  </Tooltip>
+                </span>
               ),
             },
             {
@@ -701,6 +767,97 @@ export function ProductOperatingDecisions({
                 </Space>
               ),
             },
+            ...(canInventory
+              ? [
+                  {
+                    title: "库存与补货",
+                    key: "inventoryCross",
+                    width: 175,
+                    render: (_: unknown, item: OperatingDecisionItem) => {
+                      const metricItem =
+                        styleMetricsMap[item.styleNo.trim().toUpperCase()];
+                      if (
+                        !metricItem ||
+                        (metricItem.totalAvailableQty == null &&
+                          !metricItem.topAlert &&
+                          metricItem.confirmedOrderedQty === 0)
+                      ) {
+                        return <span className="product-decision-muted">—</span>;
+                      }
+                      const cov = metricItem.minCoverageDays;
+                      return (
+                        <div
+                          className="vip-cross-cell"
+                          role="button"
+                          tabIndex={0}
+                          style={{ cursor: "pointer" }}
+                          onClick={() => setStyle360(item.styleNo)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              setStyle360(item.styleNo);
+                            }
+                          }}
+                        >
+                          <div className="vip-cross-cell-row">
+                            <span>
+                              在仓{" "}
+                              <strong>
+                                {metricItem.totalAvailableQty ?? "—"}
+                              </strong>
+                            </span>
+                            {cov != null && (
+                              <Tag
+                                color={
+                                  cov <= 15
+                                    ? "red"
+                                    : cov <= 30
+                                      ? "orange"
+                                      : "default"
+                                }
+                                style={{ marginInlineEnd: 0 }}
+                              >
+                                {cov.toFixed(0)}天
+                              </Tag>
+                            )}
+                          </div>
+                          <div className="vip-cross-cell-row">
+                            {metricItem.netSuggestedQty > 0 && (
+                              <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                                净补 {metricItem.netSuggestedQty}
+                              </Tag>
+                            )}
+                            {metricItem.confirmedOrderedQty > 0 && (
+                              <Tag color="green" style={{ marginInlineEnd: 0 }}>
+                                在途 +{metricItem.confirmedOrderedQty}
+                              </Tag>
+                            )}
+                            {metricItem.brokenSizeCount > 0 && (
+                              <Tag color="orange" style={{ marginInlineEnd: 0 }}>
+                                断码{metricItem.brokenSizeCount}
+                              </Tag>
+                            )}
+                            {metricItem.topAlert && (
+                              <Tag
+                                color={
+                                  metricItem.topAlert.severity === "P0"
+                                    ? "red"
+                                    : metricItem.topAlert.severity === "P1"
+                                      ? "orange"
+                                      : "blue"
+                                }
+                                style={{ marginInlineEnd: 0 }}
+                              >
+                                {alertSeverityLabels[metricItem.topAlert.severity]}
+                              </Tag>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    },
+                  },
+                ]
+              : []),
             {
               title: "判断依据",
               width: 280,
@@ -787,6 +944,14 @@ export function ProductOperatingDecisions({
           onSaved={() => void query.refetch()}
         />
       )}
+      <VipStyle360Drawer
+        styleNo={style360}
+        onClose={() => setStyle360(null)}
+        onChanged={() => {
+          void query.refetch();
+          void metricsQuery.refetch();
+        }}
+      />
     </section>
   );
 }

@@ -14,6 +14,14 @@ export const inventoryReportMatchSchema = z.enum([
   "unmatched",
 ]);
 export type InventoryReportMatch = z.infer<typeof inventoryReportMatchSchema>;
+export const inventoryDecisionGateSchema = z.enum([
+  "all",
+  "actionable",
+  "pending_decision",
+  "urgent_stock",
+  "blocked_excluded",
+]);
+export type InventoryDecisionGate = z.infer<typeof inventoryDecisionGateSchema>;
 export const inventoryBarcodeStateSchema = z.enum(["LISTED", "UNLISTED", "UNPUBLISHED"]);
 export const inventoryStyleStateSchema = z.enum(["LISTED", "UNLISTED", "PARTIAL", "UNPUBLISHED"]);
 export const inventoryReplenishmentStateSchema = z.enum([

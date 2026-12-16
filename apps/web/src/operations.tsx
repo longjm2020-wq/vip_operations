@@ -45,6 +45,7 @@ import {
 import {
   DeleteOutlined,
   ExportOutlined,
+  ThunderboltOutlined,
 } from "@ant-design/icons";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api } from "./api";
@@ -65,13 +66,53 @@ import {
   inventoryDimensions,
   inventoryPageSizes,
   inventoryReferencePeriods,
+  type InventoryDecisionGate,
   type InventoryDimension,
   type InventoryReferencePeriod,
   type InventoryReportMatch,
   type InventoryBarcodeState,
   type InventoryStyleState,
 } from "../../../packages/contracts/src/inventory-summary";
+import { VipMonitoringBanner } from "./vip-monitoring-banner";
+import { VipStyle360Drawer } from "./vip-style-360-drawer";
+import { VipSmartReplenishmentDrawer } from "./vip-smart-replenishment-drawer";
 import "./inventory-summary.css";
+import "./vip-operations-hub.css";
+
+const decisionGateOptions: { key: InventoryDecisionGate; label: string }[] = [
+  { key: "all", label: "全部决策" },
+  { key: "actionable", label: "可立即补货" },
+  { key: "pending_decision", label: "缺货待确认" },
+  { key: "urgent_stock", label: "紧急/断码" },
+  { key: "blocked_excluded", label: "屏蔽不补" },
+];
+
+function decisionBadgeColor(value?: string) {
+  if (value === "允许补货" || value === "继续销售") return "green";
+  if (value === "已确认停售") return "red";
+  if (value === "不允许补货" || value === "建议停售") return "orange";
+  return "default";
+}
+
+function formatOperatingDecisionExport(row: Row) {
+  const parts: string[] = [];
+  if (row.operatingDecision) {
+    parts.push(
+      [row.operatingDecision.replenishment, row.operatingDecision.sales]
+        .filter(Boolean)
+        .join(" / "),
+    );
+    if (row.operatingDecision.backlog) parts.push("压仓库存");
+  }
+  if (row.activeReplenishment) {
+    parts.push(
+      row.activeReplenishment.actionType === "ORDERED"
+        ? `已下单在途 ${row.activeReplenishment.totalQty} 件`
+        : "已暂缓补货",
+    );
+  }
+  return parts.join("；") || "—";
+}
 export function InventoryDetailsPage() {
   const canRead = useCan("inventory.read");
   return (
@@ -107,6 +148,7 @@ function InventoryBalances() {
   const [selectedRowKeys, setSelectedRowKeys] = useState<string[]>([]);
   const [deletingSkus, setDeletingSkus] = useState(false);
   const [reportMatch, setReportMatch] = useState<InventoryReportMatch>("all");
+  const [decisionGate, setDecisionGate] = useState<InventoryDecisionGate>("all");
   const [barcodeState, setBarcodeState] = useState<InventoryBarcodeState>();
   const [styleState, setStyleState] = useState<InventoryStyleState>();
   const [referencePeriod, setReferencePeriod] =
@@ -119,11 +161,14 @@ function InventoryBalances() {
   const [search, setSearch] = useState("");
   const [searchCodes, setSearchCodes] = useState<string[]>([]);
   const [trend, setTrend] = useState<InventoryTrendTarget | null>(null);
+  const [style360, setStyle360] = useState<string | null>(null);
+  const [replenishOpen, setReplenishOpen] = useState(false);
   const q = useList("/inventory/summary", {
     stockSource: "jushuitan",
     dimension,
     ...(barcodeState ? { barcodeState } : {}),
     ...(styleState ? { styleState } : {}),
+    ...(decisionGate !== "all" ? { decisionGate } : {}),
     ...(skuView ? { reportMatch, ...(referencePeriod ? { referencePeriod } : {}) } : {}),
     ...(search ? { q: search } : {}),
     ...(searchCodes.length ? { codes: searchCodes } : {}),
@@ -133,7 +178,7 @@ function InventoryBalances() {
   useEffect(() => { setPage(1); }, [setPage, styleNo]);
   useEffect(() => {
     setSelectedRowKeys([]);
-  }, [dimension, q.page, pageSize, search, searchCodes, styleNo, reportMatch, referencePeriod, barcodeState, styleState]);
+  }, [dimension, q.page, pageSize, search, searchCodes, styleNo, reportMatch, decisionGate, referencePeriod, barcodeState, styleState]);
   const selectedRows: Row[] = showSelection
     ? (q.items as Row[]).filter((row: Row) => selectedRowKeys.includes(String(row.id)))
     : [];
@@ -201,7 +246,26 @@ function InventoryBalances() {
         />
       ),
     },
-    { title: "款号", dataIndex: "styleNo" },
+    {
+      title: "款号",
+      dataIndex: "styleNo",
+      render: (v: string) =>
+        v ? (
+          <CopyableCode value={v} label="款号">
+            <Button
+              type="link"
+              size="small"
+              className="vip-style-link-btn"
+              title={`查看 ${v} 同款 360° 全景`}
+              onClick={() => setStyle360(v)}
+            >
+              {v}
+            </Button>
+          </CopyableCode>
+        ) : (
+          "—"
+        ),
+    },
     {
       title: "货号",
       dataIndex: "articleNo",
@@ -289,6 +353,68 @@ function InventoryBalances() {
       dataIndex: "replenishmentStatus",
       render: (_, row) => <ReplenishmentStatusTag row={row} />,
     },
+    {
+      title: "经营决策",
+      dataIndex: "operatingDecision",
+      render: (_, row) => {
+        const dec = row.operatingDecision;
+        const order = row.activeReplenishment;
+        if (!dec && !order) return "—";
+        return (
+          <div
+            className="vip-cross-cell"
+            role="button"
+            tabIndex={0}
+            style={{ cursor: row.styleNo ? "pointer" : "default" }}
+            onClick={() => {
+              if (row.styleNo) setStyle360(row.styleNo);
+            }}
+            onKeyDown={(e) => {
+              if ((e.key === "Enter" || e.key === " ") && row.styleNo) {
+                e.preventDefault();
+                setStyle360(row.styleNo);
+              }
+            }}
+          >
+            {dec && (
+              <div className="vip-cross-cell-row">
+                <Tag
+                  color={decisionBadgeColor(dec.replenishment)}
+                  style={{ marginInlineEnd: 0 }}
+                >
+                  {dec.replenishment}
+                </Tag>
+                {dec.sales && dec.sales !== "继续销售" && (
+                  <Tag
+                    color={decisionBadgeColor(dec.sales)}
+                    style={{ marginInlineEnd: 0 }}
+                  >
+                    {dec.sales}
+                  </Tag>
+                )}
+              </div>
+            )}
+            {(order || dec?.backlog) && (
+              <div className="vip-cross-cell-row">
+                {order?.actionType === "ORDERED" && (
+                  <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                    在途 +{order.totalQty}
+                  </Tag>
+                )}
+                {order?.actionType === "DEFERRED" && (
+                  <Tag style={{ marginInlineEnd: 0 }}>已暂缓</Tag>
+                )}
+                {dec?.backlog && (
+                  <Tag color="gold" style={{ marginInlineEnd: 0 }}>
+                    压仓
+                  </Tag>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
     { title: "条码状态", dataIndex: "barcodeListingState", render: (_, row) => <InventoryListingStatus row={row} /> },
     { title: "款号状态", dataIndex: "styleListingState", render: (_, row) => <InventoryListingStatus row={row} style /> },
     { title: "状态核验时间", dataIndex: "listingCheckedAt", render: (_, row) => <InventoryListingTime row={row} checked /> },
@@ -324,7 +450,7 @@ function InventoryBalances() {
       ([...calculationFields.map(field => field.key), ...jushuitanStockFields] as string[]).includes(key)
     )
       return totals[key] == null ? "不完整" : Number(totals[key]).toLocaleString("zh-CN", { maximumFractionDigits: 4 });
-    return (skuOnly.has(key) && key !== "skuCode" && key !== "sizeName") || ["styleListingState", "listingCheckedAt", "lastListingChangeAt", "lastListingChangeType"].includes(key)
+    return (skuOnly.has(key) && key !== "skuCode" && key !== "sizeName") || ["operatingDecision", "styleListingState", "listingCheckedAt", "lastListingChangeAt", "lastListingChangeType"].includes(key)
       ? "—"
       : null;
   };
@@ -412,6 +538,7 @@ function InventoryBalances() {
           onBarcodeChange={(value) => { setBarcodeState(value); q.setPage(1); }}
           onStyleChange={(value) => { setStyleState(value); q.setPage(1); }}
         />
+        <VipMonitoringBanner compact />
         <InventorySearch codes={searchCodes} onSearch={(value, codes) => { setSearch(value); setSearchCodes(codes); q.setPage(1); }} />
         <div className="table-toolbar inventory-toolbar">
           <JushuitanInventory onView={()=>{q.setPage(1);void q.refetch();}} />
@@ -549,6 +676,8 @@ function InventoryBalances() {
                         : key === "lastListingChangeType" ? inventoryListingOperation(row)
                         : key === "replenishmentStatus"
                         ? total ? "—" : replenishmentStatusText(row)
+                        : key === "operatingDecision"
+                        ? total ? "—" : formatOperatingDecisionExport(row)
                         : key === "periodSalesQty"
                         ? total ? "—" : (row.channelReference?.salesQty ?? null)
                         : key === "articleNo" &&
@@ -602,6 +731,31 @@ function InventoryBalances() {
         <InventorySourceNotice source={q.data?.stockSourceInfo} />
         <div className="inventory-view-toolbar">
           {tabs}
+          <div className="inventory-gate-strip" style={{ marginBottom: 0 }} role="group" aria-label="决策与补货门控筛选">
+            {decisionGateOptions.map((option) => (
+              <button
+                key={option.key}
+                type="button"
+                className="inventory-gate-pill"
+                aria-pressed={decisionGate === option.key}
+                onClick={() => {
+                  setDecisionGate(option.key);
+                  q.setPage(1);
+                }}
+              >
+                {option.label}
+              </button>
+            ))}
+            <Button
+              size="small"
+              type="link"
+              icon={<ThunderboltOutlined />}
+              style={{ height: 24, paddingInline: 4, fontSize: 12 }}
+              onClick={() => setReplenishOpen(true)}
+            >
+              智能补货工作台
+            </Button>
+          </div>
         </div>
         <InventoryColumnPinning dimension={dimension} columns={columns} groupKeys={groupKeys} groupVisit={visit} tableRef={tableRef}>
           {(displayedColumns) => {
@@ -612,7 +766,7 @@ function InventoryBalances() {
                 dragging straight to the bottom reaches the last record. */}
             <Table<Row>
               tableRef={tableRef}
-              key={JSON.stringify([q.page, pageSize, dimension, search, reportMatch, referencePeriod, barcodeState, styleState])}
+              key={JSON.stringify([q.page, pageSize, dimension, search, reportMatch, decisionGate, referencePeriod, barcodeState, styleState])}
               {...(virtual ? { virtual: true, listItemHeight: 84 } : {})}
               components={virtual ? inventoryVirtualTableComponents : inventoryTableComponents}
               tableLayout="fixed"
@@ -684,6 +838,15 @@ function InventoryBalances() {
         onClose={() => setImagePreview(null)}
       />
       {trend && <InventoryTrend target={trend} fields={calculationFields} onClose={() => setTrend(null)} />}
+      <VipStyle360Drawer
+        styleNo={style360}
+        onClose={() => setStyle360(null)}
+      />
+      <VipSmartReplenishmentDrawer
+        open={replenishOpen}
+        onClose={() => setReplenishOpen(false)}
+        onOpenStyle360={(no) => setStyle360(no)}
+      />
     </>
   );
 }

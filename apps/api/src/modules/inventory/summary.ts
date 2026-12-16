@@ -11,6 +11,7 @@ import { calculateReplenishmentPlan } from "../../../../../packages/contracts/sr
 import { replenishmentPolicy } from "./replenishment-policy.js";
 import {
   inventoryDimensionSchema,
+  inventoryDecisionGateSchema,
   inventoryPaginationSchema,
   inventoryReportMatchSchema,
   inventoryReferencePeriodSchema,
@@ -18,6 +19,11 @@ import {
   inventoryBarcodeStateSchema,
   inventoryStyleStateSchema,
 } from "../../../../../packages/contracts/src/inventory-summary.js";
+import {
+  computeSmartReplenishmentPlans,
+  loadActiveReplenishmentOrders,
+  loadStyleDecisionsByStyleNos,
+} from "../vip-hub/service.js";
 import { applyCompassReferences } from "./compass-reference.js";
 import { applyCompassImages } from "./compass-images.js";
 import { applyVipInventoryCatalog, inventoryListingCte } from "./vip-catalog.js";
@@ -29,17 +35,27 @@ import { inventoryCalculationFields } from "./calculation-fields.js";
 import { inventorySearchCodesSchema } from "../../../../../packages/contracts/src/inventory-search.js";
 import { z } from "zod";
 
-export async function inventorySummary(q: Row, tx: Tx = db, userId?: string) {
+export async function inventorySummary(
+  q: Row,
+  tx: Tx = db,
+  userId?: string,
+  permissions?: string[],
+) {
   // A report import can replace whole history days while a page is loading.
   // Match coverage, pagination, reference values and images must share a snapshot.
   if (tx === db) return db.$transaction(async (snapshot) => {
     await snapshot.$executeRawUnsafe("SET TRANSACTION READ ONLY");
-    return inventorySummarySnapshot(q, snapshot, userId);
+    return inventorySummarySnapshot(q, snapshot, userId, permissions);
   }, { isolationLevel: "RepeatableRead", timeout: 15000 });
-  return inventorySummarySnapshot(q, tx, userId);
+  return inventorySummarySnapshot(q, tx, userId, permissions);
 }
 
-async function inventorySummarySnapshot(q: Row, tx: Tx, userId?: string) {
+async function inventorySummarySnapshot(
+  q: Row,
+  tx: Tx,
+  userId?: string,
+  permissions?: string[],
+) {
   const stockSource = q.stockSource ?? "internal";
   if (!["internal", "jushuitan"].includes(stockSource)) fail("VALIDATION_ERROR", "库存来源无效", 400);
   const external = stockSource === "jushuitan";
@@ -50,6 +66,9 @@ async function inventorySummarySnapshot(q: Row, tx: Tx, userId?: string) {
   const skuView = dimension === "sku";
   const policy = skuView ? await replenishmentPolicy(userId, tx) : null;
   const reportMatch = parse(inventoryReportMatchSchema, q.reportMatch ?? "all");
+  const decisionGate = parse(inventoryDecisionGateSchema, q.decisionGate ?? "all");
+  const canProductDecision = !permissions || permissions.includes("product.read");
+  const canAnalytics = !permissions || permissions.includes("analytics.read");
   const barcodeState = parse(inventoryBarcodeStateSchema.optional(), q.barcodeState);
   const styleState = parse(inventoryStyleStateSchema.optional(), q.styleState);
   const referencePeriod = parse(inventoryReferencePeriodSchema, q.referencePeriod ?? policy?.policy.referencePeriod ?? "30d");
@@ -62,6 +81,39 @@ async function inventorySummarySnapshot(q: Row, tx: Tx, userId?: string) {
   if (styleNo) {
     vals.push(styleNo);
     conditions.push(`lower(trim(pr.style_no))=lower($${vals.length}::text)`);
+  }
+  if (decisionGate !== "all" && canProductDecision) {
+    const planBundle = await computeSmartReplenishmentPlans(tx, {
+      userId,
+      styleNos: styleNo ? [styleNo] : null,
+      includeSales: canAnalytics,
+    });
+    const matchedStyles = planBundle.plans
+      .filter((plan) => {
+        if (decisionGate === "actionable") {
+          return plan.gate === "ALLOWED" && plan.netSuggestedQty > 0;
+        }
+        if (decisionGate === "pending_decision") {
+          return plan.gate === "PENDING_DECISION";
+        }
+        if (decisionGate === "urgent_stock") {
+          return (
+            plan.gate !== "BLOCKED" &&
+            (plan.urgentSkuCount > 0 || plan.brokenSizeCount > 0)
+          );
+        }
+        if (decisionGate === "blocked_excluded") {
+          return plan.gate !== "BLOCKED";
+        }
+        return true;
+      })
+      .map((plan) => plan.styleNo.trim().toUpperCase());
+    if (matchedStyles.length) {
+      vals.push(matchedStyles);
+      conditions.push(`upper(btrim(pr.style_no))=ANY($${vals.length}::text[])`);
+    } else {
+      conditions.push("false");
+    }
   }
   if (q.codes !== undefined) {
     const codes = parse(inventorySearchCodesSchema, q.codes).map(code => code.toLocaleLowerCase());
@@ -282,8 +334,67 @@ async function inventorySummarySnapshot(q: Row, tx: Tx, userId?: string) {
     })
     : data;
   const images = dimension === "style" ? references : await applyCompassImages(references, tx, source);
+  const baseRows = await applyInventoryUserImages(
+    await applyVipInventoryCatalog(images, dimension, tx),
+    dimension,
+    tx,
+  );
+  const pageStyles = [
+    ...new Set(
+      baseRows
+        .map((row: Row) => String(row.style_no || "").trim())
+        .filter(Boolean),
+    ),
+  ];
+  const [decisionsMap, ordersMap] = await Promise.all([
+    canProductDecision && pageStyles.length
+      ? loadStyleDecisionsByStyleNos(tx, pageStyles, canAnalytics)
+          .then((res) => res.byStyle)
+          .catch(() => new Map())
+      : Promise.resolve(new Map()),
+    pageStyles.length
+      ? loadActiveReplenishmentOrders(tx, pageStyles, false).catch(
+          () => new Map(),
+        )
+      : Promise.resolve(new Map()),
+  ]);
+  const enrichedRows = baseRows.map((row: Row) => {
+    const key = String(row.style_no || "").trim().toUpperCase();
+    const dec = key ? decisionsMap.get(key) : null;
+    const activeOrders = key ? ordersMap.get(key) || [] : [];
+    const orderedQty = activeOrders
+      .filter((order: { actionType: string }) => order.actionType === "ORDERED")
+      .reduce(
+        (sum: number, order: { totalQty: number }) => sum + order.totalQty,
+        0,
+      );
+    const primaryOrder = activeOrders[0] || null;
+    return {
+      ...row,
+      operating_decision: dec
+        ? {
+            row_id: dec.rowId ?? null,
+            phase: dec.phase,
+            replenishment: dec.replenishment,
+            sales: dec.sales,
+            tags: dec.tags,
+            backlog: Boolean(dec.backlog),
+          }
+        : null,
+      active_replenishment: primaryOrder
+        ? {
+            id: primaryOrder.id,
+            action_type: primaryOrder.actionType,
+            total_qty: orderedQty || primaryOrder.totalQty,
+            expected_arrival_date: primaryOrder.expectedArrivalDate,
+            defer_until: primaryOrder.deferUntil,
+            note: primaryOrder.note,
+          }
+        : null,
+    };
+  });
   return {
-    data: await applyInventoryUserImages(await applyVipInventoryCatalog(images, dimension, tx), dimension, tx),
+    data: enrichedRows,
     ...p,
     total: first.group_count,
     totals,

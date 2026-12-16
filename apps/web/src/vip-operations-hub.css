@@ -1,0 +1,396 @@
+/* 唯品会三模块互通、每日监控强提醒与智能补货闭环统一样式（深浅双主题全兼容）。 */
+
+.vip-monitor-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 6px 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-md, 8px);
+  background: var(--app-muted);
+  color: var(--app-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.vip-monitor-banner.is-urgent {
+  border-color: color-mix(in srgb, var(--app-danger) 42%, var(--app-border));
+  background: color-mix(in srgb, var(--app-danger-bg) 55%, var(--app-surface));
+}
+
+.vip-monitor-banner-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.vip-monitor-banner-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--app-accent);
+  flex: none;
+}
+
+.vip-monitor-banner.is-urgent .vip-monitor-banner-dot {
+  background: var(--app-danger);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-danger) 24%, transparent);
+}
+
+.vip-monitor-banner-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.vip-monitor-banner-stat strong {
+  font-weight: 600;
+}
+
+.vip-monitor-banner-stat.is-danger strong {
+  color: var(--app-danger);
+}
+
+.vip-monitor-banner-stat.is-warning strong {
+  color: var(--app-warning);
+}
+
+.vip-monitor-banner-stat.is-success strong {
+  color: var(--app-success);
+}
+
+.vip-monitor-banner-sep {
+  color: var(--app-border-strong, var(--app-border));
+}
+
+.vip-monitor-banner-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: none;
+}
+
+.vip-monitor-banner-actions .ant-btn {
+  height: 24px;
+  padding-inline: 8px;
+  font-size: 12px;
+}
+
+/* 库存明细决策门控快捷胶囊栏 */
+.inventory-gate-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.inventory-gate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--app-border);
+  border-radius: 999px;
+  background: var(--app-surface);
+  color: var(--app-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    background-color 150ms var(--app-ease),
+    border-color 150ms var(--app-ease),
+    color 150ms var(--app-ease);
+}
+
+.inventory-gate-pill:hover {
+  border-color: var(--app-accent-border);
+  color: var(--app-text);
+}
+
+.inventory-gate-pill[aria-pressed="true"] {
+  border-color: var(--app-accent-border);
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
+  font-weight: 500;
+}
+
+.inventory-gate-pill strong {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 同款 360° 全景抽屉 */
+.vip-style360-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-md, 8px);
+  background: var(--app-muted);
+}
+
+.vip-style360-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.vip-style360-thumb {
+  width: 52px;
+  height: 62px;
+  border-radius: 6px;
+  object-fit: cover;
+  border: 1px solid var(--app-border);
+  background: var(--app-surface);
+  flex: none;
+}
+
+.vip-style360-title {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.vip-style360-title h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.vip-style360-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vip-style360-section {
+  padding: 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-md, 8px);
+  background: var(--app-surface);
+}
+
+.vip-style360-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.vip-style360-section-head h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.vip-style360-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+@media (max-width: 640px) {
+  .vip-style360-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.vip-style360-kpi {
+  padding: 8px 10px;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  background: var(--app-muted);
+}
+
+.vip-style360-kpi small {
+  display: block;
+  color: var(--app-secondary);
+  font-size: 11px;
+}
+
+.vip-style360-kpi strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vip-style360-chart {
+  width: 100%;
+  border: 1px solid var(--app-border);
+  border-radius: 6px;
+  background: var(--app-muted);
+  padding: 8px 10px 4px;
+}
+
+.vip-style360-chart-legend {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: var(--app-secondary);
+  margin-bottom: 4px;
+}
+
+/* 智能补货闭环工作台抽屉 */
+.vip-replenish-kpis {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 820px) {
+  .vip-replenish-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.vip-replenish-kpi {
+  padding: 10px 12px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: var(--app-muted);
+}
+
+.vip-replenish-kpi small {
+  display: block;
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.vip-replenish-kpi strong {
+  display: block;
+  margin-top: 2px;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.vip-replenish-kpi.is-primary strong {
+  color: var(--app-accent);
+}
+
+.vip-replenish-kpi.is-warning strong {
+  color: var(--app-warning);
+}
+
+.vip-replenish-kpi.is-danger strong {
+  color: var(--app-danger);
+}
+
+.vip-replenish-sku-table {
+  margin-top: 4px;
+}
+
+/* 顶栏预警中心列表 */
+.vip-alert-card {
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: var(--app-surface);
+}
+
+.vip-alert-card.is-p0 {
+  border-left: 3px solid var(--app-danger);
+}
+
+.vip-alert-card.is-p1 {
+  border-left: 3px solid var(--app-warning);
+}
+
+.vip-alert-card.is-p2 {
+  border-left: 3px solid var(--app-accent);
+}
+
+.vip-alert-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.vip-alert-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+}
+
+.vip-alert-card-title:hover {
+  color: var(--app-accent);
+}
+
+.vip-alert-card-summary {
+  margin: 4px 0 8px;
+  font-size: 12px;
+  color: var(--app-secondary);
+  line-height: 1.5;
+}
+
+.vip-alert-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* 跨页单元格紧凑内联展示 */
+.vip-cross-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.vip-cross-cell-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.vip-style-link-btn.ant-btn {
+  padding: 0;
+  height: auto;
+  font-size: inherit;
+  font-weight: 500;
+}
+
+.vip-webhook-channel-card {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--app-border);
+  border-radius: 8px;
+  background: var(--app-muted);
+}
+
+/* 避免打开 360° 全景或智能补货抽屉时被悬浮伴侣遮挡 */
+body:has(.vip-hub-drawer) .workspace-companion-host {
+  z-index: 999;
+}

@@ -5,6 +5,7 @@ import { startVopScheduler } from "./vop-scheduler.js";
 import { startAssistantJobs } from "./assistant-jobs.js";
 import { startAssistantTeamJobs } from "./assistant-team-jobs.js";
 import { startSupplyLogistics } from "./supply-logistics.js";
+import { startVipMonitoring } from "./vip-monitoring.js";
 import { startInventoryLogistics } from "./inventory-logistics.js";
 import { startJushuitanInventory } from "./jushuitan-inventory.js";
 import { startCompassMail } from "./compass-mail.js";
@@ -30,6 +31,7 @@ const stopCompassBrowserUpdate = startCompassBrowserUpdate();
 const stopInventoryLogistics = startInventoryLogistics();
 const stopJushuitanInventory = startJushuitanInventory();
 const stopSupplyLogistics = startSupplyLogistics();
+const stopVipMonitoring = startVipMonitoring();
 validateIntegrationMode();
 const stopVop =
   process.env.VIP_MODE === "catalog" ? startVopScheduler() : async () => {};
@@ -70,6 +72,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
       stopAssistantTeamJobs(),
       stopVop(),
       stopSupplyLogistics(),
+      stopVipMonitoring(),
       stopInventoryLogistics(),
       stopJushuitanInventory(),
       stopCompassMail(),

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { CopyableCode } from "./copyable-code";
 import {
   App,
@@ -9,15 +10,27 @@ import {
   Space,
   Table,
   Tabs,
+  Tag,
   Tooltip,
   type TableColumnsType,
 } from "antd";
-import { DownloadOutlined, SettingOutlined } from "@ant-design/icons";
+import {
+  DownloadOutlined,
+  EyeOutlined,
+  SettingOutlined,
+} from "@ant-design/icons";
 import {
   compassLabels,
   type CompassDimension,
 } from "../../../packages/contracts/src/compass-analytics";
-import { type Row, useUser } from "./shared";
+import {
+  alertSeverityLabels,
+  type AlertSeverity,
+} from "../../../packages/contracts/src/vip-operations-hub";
+import { api } from "./api";
+import { type Row, useCan, useUser } from "./shared";
+import { VipStyle360Drawer } from "./vip-style-360-drawer";
+import "./vip-operations-hub.css";
 import { downloadWorkbook } from "./sheet-excel";
 import {
   CompassProductImage,
@@ -122,13 +135,64 @@ function DetailTable({
   storageKey,
 }: Props & { storageKey: string }) {
   const { message } = App.useApp(),
+    canInventory = useCan("inventory.read"),
+    canProduct = useCan("product.read"),
+    canCrossRead = canInventory || canProduct,
     [preferences, setPreferences] = useState(() => readPreferences(storageKey)),
     [settingsOpen, setSettingsOpen] = useState(false),
     [draft, setDraft] = useState<Preferences>(preferences),
     [preview, setPreview] = useState<{ image: string; code: string } | null>(
       null,
     ),
-    [trendRow, setTrendRow] = useState<Row | null>(null);
+    [trendRow, setTrendRow] = useState<Row | null>(null),
+    [style360, setStyle360] = useState<string | null>(null);
+
+  const pageStyleNos = useMemo(() => {
+    const items: Row[] = Array.isArray(data?.items) ? data.items : [];
+    const list = items
+      .map((row) =>
+        String(dimension === "style" ? row.code : row.styleNo || "").trim(),
+      )
+      .filter(Boolean);
+    return [...new Set(list)].sort();
+  }, [data?.items, dimension]);
+
+  const metricsQuery = useQuery<{
+    items?: Record<
+      string,
+      {
+        totalAvailableQty: number | null;
+        minCoverageDays: number | null;
+        netSuggestedQty: number;
+        confirmedOrderedQty: number;
+        decision: {
+          replenishment: string;
+          sales: string;
+        } | null;
+        topAlert: {
+          severity: AlertSeverity;
+          title: string;
+        } | null;
+      }
+    >;
+  }>({
+    queryKey: ["vip-hub-style-metrics", "compass", pageStyleNos],
+    queryFn: async ({ signal }) => {
+      const res = await api(
+        "/vip-hub/style-metrics",
+        "POST",
+        { styleNos: pageStyleNos },
+        undefined,
+        { signal },
+      );
+      return res.data && typeof res.data === "object" && !Array.isArray(res.data)
+        ? res.data
+        : {};
+    },
+    enabled: canCrossRead && pageStyleNos.length > 0 && !invalidSearch,
+    staleTime: 30000,
+  });
+  const styleMetricsMap = metricsQuery.data?.items || {};
   useEffect(() => {
     onMiniMetric(miniMetricForView(preferences.view, dimension));
   }, [preferences.view, dimension, onMiniMetric]);
@@ -215,6 +279,19 @@ function DetailTable({
             <CopyableCode value={value} label={compassLabels[dimension]}><Button type="link" onClick={() => onDrill(row)}>
               {value}
             </Button></CopyableCode>
+            {canCrossRead && (dimension === "style" ? value : row.styleNo) && (
+              <Tooltip title="查看同款 360° 全景（销退趋势、决策与分色码库存）">
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<EyeOutlined />}
+                  aria-label={`查看 ${dimension === "style" ? value : row.styleNo} 360° 全景`}
+                  onClick={() =>
+                    setStyle360(String(dimension === "style" ? value : row.styleNo))
+                  }
+                />
+              </Tooltip>
+            )}
             {dimension !== "style" && (
               <small>
                 <CopyableCode value={row.styleNo} label="款号" fallback={null} />
@@ -234,6 +311,98 @@ function DetailTable({
         </div>
       ),
     },
+    ...(dimension === "style" && canCrossRead
+      ? [
+          {
+            key: "vipCrossHub",
+            title: "库存与决策",
+            width: 190,
+            render: (_: unknown, row: Row) => {
+              const key = String(row.code || "").trim().toUpperCase();
+              const info = key ? styleMetricsMap[key] : undefined;
+              if (
+                !info ||
+                (!info.decision &&
+                  info.totalAvailableQty == null &&
+                  !info.topAlert)
+              ) {
+                return <span className="secondary">—</span>;
+              }
+              const repColor =
+                info.decision?.replenishment === "允许补货"
+                  ? "green"
+                  : info.decision?.replenishment === "不允许补货"
+                    ? "orange"
+                    : "default";
+              return (
+                <div
+                  className="vip-cross-cell"
+                  role="button"
+                  tabIndex={0}
+                  style={{ cursor: "pointer" }}
+                  onClick={() => setStyle360(String(row.code))}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      setStyle360(String(row.code));
+                    }
+                  }}
+                >
+                  {info.decision && (
+                    <div className="vip-cross-cell-row">
+                      <Tag color={repColor} style={{ marginInlineEnd: 0 }}>
+                        {info.decision.replenishment}
+                      </Tag>
+                      {info.decision.sales &&
+                        info.decision.sales !== "继续销售" && (
+                          <Tag
+                            color={
+                              info.decision.sales === "已确认停售"
+                                ? "red"
+                                : "orange"
+                            }
+                            style={{ marginInlineEnd: 0 }}
+                          >
+                            {info.decision.sales}
+                          </Tag>
+                        )}
+                    </div>
+                  )}
+                  <div className="vip-cross-cell-row">
+                    {info.totalAvailableQty != null && (
+                      <span>
+                        总仓 <strong>{info.totalAvailableQty}</strong>
+                        {info.minCoverageDays != null
+                          ? ` · ${info.minCoverageDays.toFixed(0)}天`
+                          : ""}
+                      </span>
+                    )}
+                    {info.netSuggestedQty > 0 && (
+                      <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                        补{info.netSuggestedQty}
+                      </Tag>
+                    )}
+                    {info.topAlert && (
+                      <Tag
+                        color={
+                          info.topAlert.severity === "P0"
+                            ? "red"
+                            : info.topAlert.severity === "P1"
+                              ? "orange"
+                              : "blue"
+                        }
+                        style={{ marginInlineEnd: 0 }}
+                      >
+                        {alertSeverityLabels[info.topAlert.severity]}
+                      </Tag>
+                    )}
+                  </div>
+                </div>
+              );
+            },
+          },
+        ]
+      : []),
     ...visible.map((field): TableColumnsType<Row>[number] => ({
       key: field.key,
       title: field.note ? (
@@ -452,6 +621,11 @@ function DetailTable({
           onClose={() => setTrendRow(null)}
         />
       )}
+      <VipStyle360Drawer
+        styleNo={style360}
+        onClose={() => setStyle360(null)}
+        onChanged={() => void metricsQuery.refetch()}
+      />
     </Card>
   );
 }

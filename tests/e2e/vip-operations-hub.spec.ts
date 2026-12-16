@@ -1,0 +1,948 @@
+import { expect, test, type Page } from "@playwright/test";
+import {
+  emptyOperatingFeedback,
+  evaluateOperatingDecision,
+} from "../../packages/contracts/src/product-operating-decisions.js";
+import { shiftCompassDate } from "../../packages/contracts/src/compass-analytics.js";
+
+async function setupHubFixture(page: Page) {
+  const requests = {
+    summaryGates: [] as string[],
+    alertActions: [] as { id: string; body: Record<string, unknown> }[],
+    ordersCreated: [] as Record<string, unknown>[],
+    settingsSaved: [] as Record<string, unknown>[],
+    webhookTests: [] as Record<string, unknown>[],
+    decisionSaved: [] as Record<string, unknown>[],
+  };
+
+  let alerts = [
+    {
+      id: "1001",
+      alertKey: "STOCKOUT_URGENT:XFA32102",
+      severity: "P0",
+      alertType: "STOCKOUT_URGENT",
+      styleNo: "XFA32102",
+      title: "XFA32102 紧急断货待补（建议净补 180 件）",
+      summary: "允许补货 · 1 个色码紧急，最短可售 4 天，在仓 18 件",
+      metrics: { netSuggestedQty: 180 },
+      status: "OPEN",
+      snoozedUntil: null,
+      actionNote: "",
+      resolvedReason: "",
+      firstTriggeredAt: "2026-12-16T01:00:00Z",
+      lastTriggeredAt: "2026-12-16T02:00:00Z",
+      handledByName: null,
+      handledAt: null,
+    },
+    {
+      id: "1002",
+      alertKey: "DECISION_BLOCKED:XFW45201",
+      severity: "P0",
+      alertType: "DECISION_BLOCKED",
+      styleNo: "XFW45201",
+      title: "XFW45201 缺货但补货资格「待确认」（缺口 90 件）",
+      summary: "1 个色码紧急、最短可售 6 天，请采购端尽快确认是否允许补货",
+      metrics: { netSuggestedQty: 90 },
+      status: "OPEN",
+      snoozedUntil: null,
+      actionNote: "",
+      resolvedReason: "",
+      firstTriggeredAt: "2026-12-16T01:00:00Z",
+      lastTriggeredAt: "2026-12-16T02:00:00Z",
+      handledByName: null,
+      handledAt: null,
+    },
+    {
+      id: "1003",
+      alertKey: "BROKEN_SIZE:XFA32102",
+      severity: "P1",
+      alertType: "BROKEN_SIZE",
+      styleNo: "XFA32102",
+      title: "XFA32102 热销断码（1 个色码售罄）",
+      summary: "整款日销 6.2 件，黑色 L 码库存为 0",
+      metrics: { brokenSizeCount: 1 },
+      status: "OPEN",
+      snoozedUntil: null,
+      actionNote: "",
+      resolvedReason: "",
+      firstTriggeredAt: "2026-12-16T01:00:00Z",
+      lastTriggeredAt: "2026-12-16T02:00:00Z",
+      handledByName: null,
+      handledAt: null,
+    },
+  ];
+
+  const orderedStyles = new Set<string>();
+  let settingsVersion = 1;
+  let webhookChannels: Record<string, unknown>[] = [];
+  let decisionFeedback = {
+    ...emptyOperatingFeedback(),
+    supply: "allow" as const,
+    supplyReasons: ["stock" as const],
+  };
+
+  const source = {
+    id: "1",
+    startDate: "2026-11-16",
+    endDate: "2026-12-15",
+    importedAt: "2026-12-16T00:00:00Z",
+  };
+  const decisionDays = Array.from({ length: 30 }, (_, i) => ({
+    date: shiftCompassDate(source.startDate, i),
+    entityKey: "XFA32102",
+    saleAge: 60,
+    firstListedAt: null,
+    metrics: {
+      salesQty: 6,
+      returnsQty: 2,
+      onSaleStock: 18,
+      saleableStock: 18,
+      exposure: 1200,
+      detailViews: 150,
+      cartUsers: 18,
+    },
+  }));
+
+  const buildPlans = () => {
+    const isOrdered = orderedStyles.has("XFA32102");
+    return [
+      {
+        styleNo: "XFA32102",
+        mainImageUrl: null,
+        gate: isOrdered ? "ORDERED" : "ALLOWED",
+        gateReason: isOrdered
+          ? "已确认补货 180 件在途，已覆盖当前缺口"
+          : "允许补货 · 1 个色码紧急断货",
+        decision: {
+          rowId: "1",
+          phase: "常测",
+          replenishment: "允许补货",
+          sales: "继续销售",
+          tags: [],
+        },
+        totalAvailableQty: 18,
+        minCoverageDays: 4,
+        dailySalesTotal: 6.2,
+        urgentSkuCount: 1,
+        reorderSkuCount: 0,
+        brokenSizeCount: 1,
+        rawSuggestedQty: 180,
+        confirmedOrderedQty: isOrdered ? 180 : 0,
+        netSuggestedQty: isOrdered ? 0 : 180,
+        moqMet: isOrdered ? true : false,
+        moqShortfall: isOrdered ? 0 : 20,
+        activeOrder: isOrdered
+          ? {
+              id: "ord-1",
+              styleNo: "XFA32102",
+              actionType: "ORDERED",
+              status: "ACTIVE",
+              totalQty: 180,
+              skuItems: [],
+              expectedArrivalDate: "2027-01-05",
+              deferUntil: null,
+              note: "加急首单",
+              createdByName: "运营总监",
+              createdAt: "2026-12-16T03:00:00Z",
+            }
+          : null,
+        skus: [
+          {
+            skuId: "101",
+            skuCode: "XFA32102-BLK-M",
+            barcode: "BC-101",
+            styleNo: "XFA32102",
+            colorName: "黑色",
+            sizeName: "M",
+            availableQty: 18,
+            inTransitQty: 0,
+            dailySales: 4.5,
+            periodSalesQty: 135,
+            coverageDays: 4,
+            replenishmentQty: 120,
+            replenishmentStatus: "URGENT",
+            barcodeListingState: "LISTED",
+            confirmedOrderedQty: isOrdered ? 120 : 0,
+            brokenSizeEstimated: false,
+            netSuggestedQty: isOrdered ? 0 : 120,
+            estimateNote: null,
+          },
+          {
+            skuId: "102",
+            skuCode: "XFA32102-BLK-L",
+            barcode: "BC-102",
+            styleNo: "XFA32102",
+            colorName: "黑色",
+            sizeName: "L",
+            availableQty: 0,
+            inTransitQty: 0,
+            dailySales: 0,
+            periodSalesQty: 0,
+            coverageDays: 0,
+            replenishmentQty: 0,
+            replenishmentStatus: "MISSING",
+            barcodeListingState: "LISTED",
+            confirmedOrderedQty: isOrdered ? 60 : 0,
+            brokenSizeEstimated: true,
+            netSuggestedQty: isOrdered ? 0 : 60,
+            estimateNote: "断码估算：同款在售均日销 4.50 件，按 60% 尺码配比推算",
+          },
+        ],
+      },
+      {
+        styleNo: "XFW45201",
+        mainImageUrl: null,
+        gate: "PENDING_DECISION",
+        gateReason: "库存已触发补货需求（建议 90 件），但经营决策补货资格仍为「待确认」",
+        decision: {
+          rowId: "2",
+          phase: "首测",
+          replenishment: "待确认",
+          sales: "继续销售",
+          tags: ["潜力款"],
+        },
+        totalAvailableQty: 12,
+        minCoverageDays: 6,
+        dailySalesTotal: 2,
+        urgentSkuCount: 1,
+        reorderSkuCount: 0,
+        brokenSizeCount: 0,
+        rawSuggestedQty: 90,
+        confirmedOrderedQty: 0,
+        netSuggestedQty: 90,
+        moqMet: true,
+        moqShortfall: 0,
+        activeOrder: null,
+        skus: [
+          {
+            skuId: "201",
+            skuCode: "XFW45201-WHT-M",
+            barcode: "BC-201",
+            styleNo: "XFW45201",
+            colorName: "白色",
+            sizeName: "M",
+            availableQty: 12,
+            inTransitQty: 0,
+            dailySales: 2,
+            periodSalesQty: 60,
+            coverageDays: 6,
+            replenishmentQty: 90,
+            replenishmentStatus: "URGENT",
+            barcodeListingState: "LISTED",
+            confirmedOrderedQty: 0,
+            brokenSizeEstimated: false,
+            netSuggestedQty: 90,
+            estimateNote: null,
+          },
+        ],
+      },
+    ];
+  };
+
+  await page.route("**/api/v1/**", async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname;
+
+    if (path.endsWith("/auth/me")) {
+      return route.fulfill({
+        json: {
+          data: {
+            id: "hub-tester",
+            username: "hub",
+            displayName: "运营总监",
+            csrfToken: "csrf-hub",
+            roleCodes: ["SUPER_ADMIN"],
+            permissions: [
+              "inventory.read",
+              "inventory.adjust",
+              "analytics.read",
+              "analytics.manage",
+              "product.read",
+              "product.update",
+              "selection.read",
+              "vip.settings",
+              "project.read",
+            ],
+          },
+        },
+      });
+    }
+
+    if (path.endsWith("/my-workspace/appearance")) {
+      return route.fulfill({ json: { data: { mode: "light", version: 1 } } });
+    }
+
+    if (path.endsWith("/projects/notifications")) {
+      return route.fulfill({ json: { data: [] } });
+    }
+    if (path.endsWith("/assistant/capabilities")) {
+      return route.fulfill({
+        json: {
+          data: {
+            defaultModel: "test",
+            models: [{ id: "test", name: "测试模型" }],
+            imageModels: [],
+          },
+        },
+      });
+    }
+    if (path.endsWith("/assistant")) {
+      return route.fulfill({
+        json: {
+          data: {
+            ready: false,
+            version: 0,
+            messages: [],
+            state: "IDLE",
+            error: "",
+          },
+        },
+      });
+    }
+    if (path.endsWith("/assistant/desktop")) {
+      return route.fulfill({ json: { data: { devices: [], tasks: [] } } });
+    }
+    if (path.endsWith("/assistant/browser")) {
+      return route.fulfill({
+        json: { data: { sessions: [], tasks: [], ready: false } },
+      });
+    }
+    if (path.endsWith("/activity")) {
+      return route.fulfill({
+        json: { data: { items: [], serverTime: new Date().toISOString() } },
+      });
+    }
+
+    if (path.endsWith("/vip-hub/monitoring/overview")) {
+      const plans = buildPlans();
+      const openAlerts = alerts.filter((a) => a.status === "OPEN");
+      const activeAlerts = alerts.filter(
+        (a) => a.status === "OPEN" || a.status === "ACKNOWLEDGED",
+      );
+      const actionable = plans.filter(
+        (p) => p.gate === "ALLOWED" && p.netSuggestedQty > 0,
+      );
+      return route.fulfill({
+        json: {
+          data: {
+            enabled: true,
+            lastScanAt: "2026-12-16T02:00:00Z",
+            lastDigestDate: "2026-12-16",
+            reportDate: "2026-12-15",
+            stockUpdatedAt: "2026-12-16T01:30:00Z",
+            canManageSettings: true,
+            kpis: {
+              yesterdaySalesTotal: 326,
+              last7DaysAvgTotal: 250,
+              p0OpenCount: openAlerts.filter((a) => a.severity === "P0").length,
+              p1OpenCount: openAlerts.filter((a) => a.severity === "P1").length,
+              p2OpenCount: openAlerts.filter((a) => a.severity === "P2").length,
+              openTotal: openAlerts.length,
+              activeTotal: activeAlerts.length,
+              actionableStyleCount: actionable.length,
+              actionableTotalQty: actionable.reduce(
+                (sum, p) => sum + p.netSuggestedQty,
+                0,
+              ),
+              pendingDecisionCount: plans.filter(
+                (p) => p.gate === "PENDING_DECISION",
+              ).length,
+              orderedInTransitCount: plans.filter((p) => p.gate === "ORDERED")
+                .length,
+            },
+            alerts,
+          },
+        },
+      });
+    }
+
+    if (path.endsWith("/vip-hub/monitoring/scan")) {
+      return route.fulfill({
+        json: {
+          data: {
+            p0Count: alerts.filter((a) => a.severity === "P0" && a.status === "OPEN")
+              .length,
+            actionableStyleCount: orderedStyles.has("XFA32102") ? 0 : 1,
+            actionableTotalQty: orderedStyles.has("XFA32102") ? 0 : 180,
+          },
+        },
+      });
+    }
+
+    const actionMatch = path.match(/\/vip-hub\/monitoring\/alerts\/([^/]+)\/action$/);
+    if (actionMatch) {
+      const id = actionMatch[1];
+      const body = req.postDataJSON();
+      requests.alertActions.push({ id, body });
+      alerts = alerts.map((a) =>
+        a.id === id
+          ? {
+              ...a,
+              status:
+                body.action === "resolve"
+                  ? "RESOLVED"
+                  : body.action === "snooze"
+                    ? "SNOOZED"
+                    : body.action === "acknowledge"
+                      ? "ACKNOWLEDGED"
+                      : "OPEN",
+            }
+          : a,
+      );
+      return route.fulfill({ json: { data: alerts.find((a) => a.id === id) } });
+    }
+
+    if (path.endsWith("/vip-hub/monitoring/settings")) {
+      if (req.method() === "POST") {
+        const body = req.postDataJSON();
+        requests.settingsSaved.push(body);
+        settingsVersion += 1;
+        webhookChannels = body.webhookChannels || [];
+      }
+      return route.fulfill({
+        json: {
+          data: {
+            enabled: true,
+            version: settingsVersion,
+            encryptionReady: true,
+            canEdit: true,
+            lastScanAt: "2026-12-16T02:00:00Z",
+            lastDigestDate: "2026-12-16",
+            config: {
+              spikeMultiplier: 2,
+              spikeMinSales: 5,
+              spikeMaxCoverageDays: 15,
+              urgentCoverageDays: 15,
+              dropRatio: 0.45,
+              dropMinBaseline: 2,
+              zeroSalesDays: 3,
+              returnRateThreshold: 0.8,
+              overstockDays: 90,
+              dailyDigestHour: 9,
+              dailyDigestMinute: 30,
+              p0CooldownHours: 12,
+            },
+            webhookChannels,
+          },
+        },
+      });
+    }
+
+    if (path.endsWith("/vip-hub/monitoring/test-webhook")) {
+      const body = req.postDataJSON();
+      requests.webhookTests.push(body);
+      return route.fulfill({ json: { data: { ok: true } } });
+    }
+
+    if (path.endsWith("/vip-hub/replenishment/plan")) {
+      const plans = buildPlans();
+      return route.fulfill({
+        json: {
+          data: {
+            reportEndDate: "2026-12-15",
+            stockUpdatedAt: "2026-12-16T01:30:00Z",
+            canManage: true,
+            policy: {
+              purchaseLeadDays: 20,
+              reviewDays: 5,
+              safetyDays: 5,
+              minOrderQty: 200,
+              packSize: 10,
+            },
+            counts: {
+              actionable: plans.filter(
+                (p) => p.gate === "ALLOWED" && p.netSuggestedQty > 0,
+              ).length,
+              actionableQty: plans
+                .filter((p) => p.gate === "ALLOWED" && p.netSuggestedQty > 0)
+                .reduce((s, p) => s + p.netSuggestedQty, 0),
+              pendingDecision: plans.filter((p) => p.gate === "PENDING_DECISION")
+                .length,
+              ordered: plans.filter((p) => p.gate === "ORDERED").length,
+              deferred: 0,
+              blocked: 0,
+              brokenSizeStyles: 1,
+            },
+            plans,
+          },
+        },
+      });
+    }
+
+    if (path.endsWith("/vip-hub/replenishment/orders")) {
+      const body = req.postDataJSON();
+      requests.ordersCreated.push(body);
+      if (body.actionType === "ORDERED") {
+        orderedStyles.add(String(body.styleNo).toUpperCase());
+        alerts = alerts.map((a) =>
+          a.styleNo === body.styleNo &&
+          (a.alertType === "STOCKOUT_URGENT" || a.alertType === "BROKEN_SIZE")
+            ? { ...a, status: "RESOLVED" }
+            : a,
+        );
+      }
+      return route.fulfill({ json: { data: { id: "ord-1", ...body } } });
+    }
+
+    if (path.endsWith("/vip-hub/style-360")) {
+      const styleNo = url.searchParams.get("styleNo") || "XFA32102";
+      const plan =
+        buildPlans().find((p) => p.styleNo === styleNo) || buildPlans()[0];
+      return route.fulfill({
+        json: {
+          data: {
+            styleNo,
+            mainImageUrl: null,
+            permissions: {
+              inventory: true,
+              analytics: true,
+              product: true,
+              canEditDecision: true,
+              canManageReplenishment: true,
+            },
+            archiveTableId: "3",
+            compass: {
+              latestDate: "2026-12-15",
+              snapshot: {
+                styleNo,
+                latestDate: "2026-12-15",
+                yesterdaySales: 14,
+                last3DaysAvg: 10.5,
+                last7DaysAvg: 6.2,
+                prev7DaysAvg: 5.5,
+                consecutiveZeroSalesInStockDays: 0,
+                periodReturnRate: 0.34,
+                periodSalesQty: 186,
+              },
+              series: Array.from({ length: 14 }, (_, idx) => ({
+                date: shiftCompassDate("2026-12-02", idx),
+                salesQty: 5 + (idx % 5) * 2,
+                returnsQty: 2,
+                saleableStock: Math.max(4, 48 - idx * 3),
+              })),
+            },
+            decision: {
+              rowId: "1",
+              rowVersion: 0,
+              version: 0,
+              phase: "常测",
+              replenishment:
+                decisionFeedback.supply === "allow"
+                  ? "允许补货"
+                  : decisionFeedback.supply === "deny"
+                    ? "不允许补货"
+                    : "待确认",
+              sales: "继续销售",
+              tags: decisionFeedback.backlog ? ["压仓库存"] : [],
+              reasons: ["生产采购端已确认：供应商有现货"],
+              feedback: decisionFeedback,
+              updatedAt: "2026-12-16T01:00:00Z",
+              updatedBy: "运营总监",
+              needsReconfirmation: false,
+            },
+            inventory: {
+              stockSource: "jushuitan",
+              stockUpdatedAt: "2026-12-16T01:30:00Z",
+              reportEndDate: "2026-12-15",
+              policy: { purchaseLeadDays: 20 },
+              plan,
+              orders: plan.activeOrder ? [plan.activeOrder] : [],
+            },
+            alerts: alerts.filter(
+              (a) => a.styleNo === styleNo && a.status !== "RESOLVED",
+            ),
+          },
+        },
+      });
+    }
+
+    if (path.endsWith("/vip-hub/style-metrics")) {
+      const plans = buildPlans();
+      const items: Record<string, unknown> = {};
+      for (const p of plans) {
+        const active = alerts.filter(
+          (a) => a.styleNo === p.styleNo && a.status === "OPEN",
+        );
+        items[p.styleNo] = {
+          styleNo: p.styleNo,
+          totalAvailableQty: p.totalAvailableQty,
+          minCoverageDays: p.minCoverageDays,
+          dailySalesTotal: p.dailySalesTotal,
+          urgentSkuCount: p.urgentSkuCount,
+          brokenSizeCount: p.brokenSizeCount,
+          netSuggestedQty: p.netSuggestedQty,
+          confirmedOrderedQty: p.confirmedOrderedQty,
+          gate: p.gate,
+          decision: p.decision,
+          topAlert: active[0]
+            ? {
+                severity: active[0].severity,
+                alertType: active[0].alertType,
+                title: active[0].title,
+              }
+            : null,
+          alertCount: active.length,
+        };
+      }
+      return route.fulfill({ json: { data: { items } } });
+    }
+
+    if (path.endsWith("/inventory/summary")) {
+      const gate = url.searchParams.get("decisionGate") || "all";
+      requests.summaryGates.push(gate);
+      return route.fulfill({
+        json: {
+          data: [
+            {
+              id: "sku:101",
+              skuId: "101",
+              styleNo: "XFA32102",
+              articleNo: "ART-101",
+              skuCode: "XFA32102-BLK-M",
+              barcode: "BC-101",
+              colorName: "黑色",
+              sizeName: "M",
+              physicalQty: 18,
+              inTransitQty: 0,
+              transferTransitQty: 0,
+              incomingQty: 0,
+              reservedQty: 0,
+              returnQty: 0,
+              barcodeListingState: "LISTED",
+              styleListingState: "LISTED",
+              operatingDecision: {
+                rowId: "1",
+                phase: "常测",
+                replenishment: "允许补货",
+                sales: "继续销售",
+                tags: [],
+                backlog: false,
+              },
+              activeReplenishment: orderedStyles.has("XFA32102")
+                ? {
+                    id: "ord-1",
+                    actionType: "ORDERED",
+                    totalQty: 180,
+                    expectedArrivalDate: "2027-01-05",
+                  }
+                : null,
+            },
+          ],
+          total: 1,
+          totals: { physicalQty: 18 },
+          stockSourceInfo: {
+            warehouseName: "序缇杭州总仓",
+            finishedAt: "2026-12-16T01:30:00Z",
+            receivedCount: 1,
+            requestedCount: 1,
+          },
+          calculationFields: [],
+          listingCounts: {
+            barcode: { total: 1, other: 0, LISTED: 1, UNLISTED: 0, UNPUBLISHED: 0 },
+            style: { total: 1, other: 0, LISTED: 1, UNLISTED: 0, PARTIAL: 0, UNPUBLISHED: 0 },
+          },
+        },
+      });
+    }
+
+    if (path.endsWith("/integrations/vip/status")) {
+      return route.fulfill({ json: { data: { listing: { jobs: [] } } } });
+    }
+
+    if (path.endsWith("/product-archive-table")) {
+      return route.fulfill({
+        json: {
+          data: {
+            id: "3",
+            initialLayout: "selection",
+            fields: [{ key: "xutiStyleNo", label: "序缇款号", width: 160, type: "text" }],
+            references: {},
+            canEdit: true,
+            canManage: true,
+          },
+        },
+      });
+    }
+    if (path.endsWith("/layout-preferences")) {
+      return route.fulfill({
+        json: {
+          data: {
+            preferences: {
+              columns: [{ key: "xutiStyleNo", label: "序缇款号", width: 160, type: "text" }],
+            },
+          },
+        },
+      });
+    }
+    if (path.endsWith("/sync")) {
+      return route.fulfill({
+        json: {
+          data: {
+            revision: "1",
+            index: [{ id: "1", token: "1" }],
+            data: [
+              {
+                id: "1",
+                xutiStyleNo: "XFA32102",
+                version: 0,
+                images: [],
+                labelImages: [],
+                extraFields: {},
+                defaultCellAccess: "edit",
+                hiddenCells: [],
+                cellAccess: {},
+                sortOrder: 1,
+                createdAt: "2026-11-01T00:00:00Z",
+                updatedAt: "2026-12-16T00:00:00Z",
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (path.endsWith("/operating-decisions/query")) {
+      return route.fulfill({
+        json: {
+          data: {
+            items: [
+              {
+                rowId: "1",
+                rowVersion: 0,
+                styleNo: "XFA32102",
+                version: 0,
+                canEdit: true,
+                feedback: decisionFeedback,
+                decision: evaluateOperatingDecision(
+                  decisionFeedback,
+                  decisionDays,
+                  source,
+                  "2026-12-16",
+                ),
+                updatedAt: "2026-12-16T01:00:00Z",
+                updatedBy: "运营总监",
+                needsReconfirmation: false,
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (path.endsWith("/style-selections/1/operating-decision") && req.method() === "POST") {
+      const body = req.postDataJSON();
+      requests.decisionSaved.push(body);
+      decisionFeedback = body.feedback;
+      return route.fulfill({ json: { data: { ok: true } } });
+    }
+    if (path.endsWith("/analytics/compass")) {
+      return route.fulfill({
+        json: {
+          data: {
+            startDate: "2026-12-09",
+            endDate: "2026-12-15",
+            days: 7,
+            complete: true,
+            stale: false,
+            source: { id: "s1", startDate: "2026-11-16", endDate: "2026-12-15" },
+            sources: [],
+            summary: {
+              entities: 1,
+              coveredDays: 7,
+              salesAmount: 29800,
+              netSalesAmount: 19600,
+              salesQty: 186,
+              netSalesQty: 122,
+              returnsQty: 64,
+              returnsAmount: 10200,
+              returnRate: 0.34,
+              saleableStock: 18,
+            },
+            daily: [],
+            top: [],
+            total: 1,
+            items: [
+              {
+                code: "XFA32102",
+                styleNo: "XFA32102",
+                salesAmount: 29800,
+                netSalesAmount: 19600,
+                salesQty: 186,
+                returnsQty: 64,
+                returnRate: 0.34,
+                returnsAmount: 10200,
+                saleableStock: 18,
+                lastDate: "2026-12-15",
+              },
+            ],
+          },
+        },
+      });
+    }
+
+    return route.fulfill({ json: { data: [], total: 0 } });
+  });
+
+  return { requests };
+}
+
+test("库存明细强提醒横幅、预警中心、360°全景快捷拍板与决策门控筛选闭环", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1536, height: 900 });
+  const { requests } = await setupHubFixture(page);
+  await page.goto("/operations/vip/inventory");
+
+  // 1. 强提醒横幅展示昨日销量环比、P0 红警且存在 P0 时不可收起
+  const banner = page.getByRole("region", { name: "每日销量与库存监控提醒" });
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText("昨日销量 326 件");
+  await expect(banner).toContainText("P0 紧急 2");
+  await expect(banner).toContainText(/可立即补货\s*1\s*款\s*（180\s*件）/);
+  await expect(banner.getByRole("button", { name: "暂时收起监控提醒条" })).toHaveCount(0);
+
+  // 2. 库存明细出现经营决策互通列，且工具栏仍维持单行紧凑高度
+  await expect(page.getByRole("columnheader", { name: "经营决策" })).toBeVisible();
+  await expect(page.locator(".inventory-summary-table")).toContainText("允许补货");
+  expect(
+    await page
+      .locator(".inventory-toolbar")
+      .evaluate((el) => el.getBoundingClientRect().height),
+  ).toBeLessThanOrEqual(44);
+
+  // 3. 点击门控胶囊「可立即补货」透传 decisionGate=actionable
+  await page.getByRole("button", { name: "可立即补货", exact: true }).click();
+  await expect.poll(() => requests.summaryGates).toContain("actionable");
+
+  // 4. 从横幅打开「消息与经营预警中心」抽屉，点击款号直达 360° 全景抽屉
+  await banner.getByRole("button", { name: /预警中心/ }).click();
+  const alertDrawer = page.locator(".ant-drawer:visible").filter({
+    hasText: "消息与经营预警中心",
+  });
+  await expect(alertDrawer).toBeVisible();
+  await expect(alertDrawer).toContainText("XFA32102 紧急断货待补");
+
+  await page.screenshot({
+    path: test.info().outputPath("vip-hub-alerts-center.png"),
+  });
+
+  // 标记一条预警已处理
+  await alertDrawer
+    .locator(".vip-alert-card")
+    .filter({ hasText: "XFW45201" })
+    .getByRole("button", { name: "已处理" })
+    .click();
+  await expect
+    .poll(() => requests.alertActions.some((a) => a.id === "1002" && a.body.action === "resolve"))
+    .toBe(true);
+
+  // 打开同款 360° 全景抽屉并快捷拍板保存经营决策
+  await alertDrawer
+    .locator(".vip-alert-card")
+    .filter({ hasText: "XFA32102 紧急断货待补" })
+    .getByRole("button", { name: "全景" })
+    .click();
+  const styleDrawer = page.locator(".ant-drawer:visible").filter({
+    hasText: "同款 360° 全景",
+  });
+  await expect(styleDrawer).toBeVisible();
+  await expect(styleDrawer).toContainText("近 14 天趋势");
+  await expect(styleDrawer).toContainText("断码");
+  await expect(styleDrawer.getByRole("link", { name: "经营决策" })).toHaveAttribute(
+    "href",
+    "/operations/vip/operating-decisions?styleNo=XFA32102",
+  );
+
+  await page.screenshot({
+    path: test.info().outputPath("vip-hub-style-360.png"),
+  });
+
+  await styleDrawer.getByRole("button", { name: "快捷修改补货资格" }).click();
+  await styleDrawer.getByRole("checkbox", { name: /标记压仓库存/ }).check();
+  await styleDrawer.getByRole("button", { name: "保存并同步补货资格" }).click();
+  await expect.poll(() => requests.decisionSaved.length).toBe(1);
+});
+
+test("智能补货闭环工作台确认下单消警与企微 Webhook 监控配置", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1536, height: 900 });
+  const { requests } = await setupHubFixture(page);
+  await page.goto("/operations/vip/inventory");
+
+  const banner = page.getByRole("region", { name: "每日销量与库存监控提醒" });
+  await banner.getByRole("button", { name: /智能补货/ }).click();
+  const drawer = page.locator(".ant-drawer:visible").filter({
+    hasText: "智能补货闭环工作台",
+  });
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toContainText("XFA32102");
+  await expect(drawer).toContainText("差MOQ 20");
+
+  // 展开分色码明细矩阵验证断码估算标识
+  await drawer.locator(".ant-table-row-expand-icon").first().click();
+  await expect(drawer).toContainText("断码估算");
+
+  await page.screenshot({
+    path: test.info().outputPath("vip-hub-smart-replenishment.png"),
+  });
+
+  // 确认下单补货，提交并自动转入已安排在途
+  await drawer.getByRole("button", { name: "确认补货" }).first().click();
+  const modal = page.getByRole("dialog", { name: /确认分色码补货/ });
+  await expect(modal).toBeVisible();
+  await modal.getByRole("button", { name: /确认下单/ }).click();
+  await expect.poll(() => requests.ordersCreated.length).toBe(1);
+  expect(requests.ordersCreated[0].styleNo).toBe("XFA32102");
+
+  // 切到「已安排在途」页签可看到 XFA32102
+  await drawer.getByRole("tab", { name: /已安排在途/ }).click();
+  await expect(drawer).toContainText("XFA32102");
+
+  // 打开监控与 Webhook 强提醒设置弹窗，新增企业微信通道测试并保存
+  await drawer.getByRole("button", { name: /监控与推送设置/ }).click();
+  const settingsModal = page.getByRole("dialog", {
+    name: /每日销量与库存监控/,
+  });
+  await expect(settingsModal).toBeVisible();
+  await settingsModal.getByRole("button", { name: /新增推送通道/ }).click();
+  await settingsModal
+    .getByPlaceholder(/https:\/\//)
+    .fill("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=demo-test");
+  await settingsModal.getByRole("button", { name: "测试", exact: true }).click();
+  await expect.poll(() => requests.webhookTests.length).toBe(1);
+  await settingsModal.getByRole("button", { name: "保存配置" }).click();
+  await expect.poll(() => requests.settingsSaved.length).toBe(1);
+});
+
+test("经营决策、经营分析与唯品会工作区首页三方互通渲染正常", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1536, height: 900 });
+  await setupHubFixture(page);
+
+  // 1. 经营决策支持 ?styleNo= 直达并展示库存与补货列
+  await page.goto("/operations/vip/operating-decisions?styleNo=XFA32102");
+  await expect(
+    page.getByRole("region", { name: "每日销量与库存监控提醒" }),
+  ).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "库存与补货" })).toBeVisible();
+  await expect(page.locator(".product-decision-grid")).toContainText("在仓 18");
+  await expect(page.locator(".product-decision-grid")).toContainText("净补 180");
+
+  // 2. 经营分析展示监控横幅与「库存与决策」互通列
+  await page.goto("/analytics/compass");
+  await expect(
+    page.getByRole("region", { name: "每日销量与库存监控提醒" }),
+  ).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "库存与决策" })).toBeVisible();
+  await expect(page.locator(".compass-detail-table")).toContainText("总仓 18");
+
+  // 3. 唯品会工作区首页展示每日监控横幅
+  await page.goto("/operations?platform=vip");
+  await expect(
+    page.getByRole("region", { name: "每日销量与库存监控提醒" }),
+  ).toBeVisible();
+  await page.screenshot({
+    path: test.info().outputPath("vip-hub-workspace-home.png"),
+  });
+});

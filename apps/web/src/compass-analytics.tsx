@@ -39,6 +39,7 @@ import {
 } from "./compass-product-image";
 import { Header, QueryState, Row, useCan } from "./shared";
 import { PermissionAccessNotice } from "./permission-access-notice";
+import { VipMonitoringBanner } from "./vip-monitoring-banner";
 import {
   compassDimensions,
   CompassDimension,
@@ -431,6 +432,7 @@ function CompassAnalyticsContent() {
           </>
         }
       />
+      <VipMonitoringBanner />
       <div className="compass-toolbar">
         <CompassDateFilter
           period={period}

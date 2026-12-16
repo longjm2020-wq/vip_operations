@@ -307,11 +307,11 @@ class InventoryController {
     return deleteInventorySkus(context(r), b);
   }
   @Permission("inventory.read") @Get("summary") summary(@Req() r: AuthRequest, @Query() q: any) {
-    return inventorySummary(q, db, r.actor.id);
+    return inventorySummary(q, db, r.actor.id, r.actor.permissions);
   }
   @Permission("inventory.read") @Post("summary") searchSummary(@Req() r: AuthRequest, @Body() q: Record<string, unknown>) {
     if (!q || typeof q !== "object" || Array.isArray(q)) fail("VALIDATION_ERROR", "请提供有效的库存查询条件", 400);
-    return inventorySummary(q, db, r.actor.id);
+    return inventorySummary(q, db, r.actor.id, r.actor.permissions);
   }
   @Permission("inventory.read") @Get("trend") trend(@Req() r: AuthRequest, @Query() q: unknown) {
     return inventoryTrend(r.actor, q);

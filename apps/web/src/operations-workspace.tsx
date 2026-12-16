@@ -12,6 +12,7 @@ import {
 } from "@ant-design/icons";
 import { Link, useSearchParams } from "react-router-dom";
 import { Header, useCan } from "./shared";
+import { VipMonitoringBanner } from "./vip-monitoring-banner";
 import "./operations-workspace.css";
 
 const platforms = [
@@ -99,7 +100,9 @@ export function OperationsWorkspacePage() {
         ) : undefined}
       />
       {platform === "vip" ? (
-        <div className="operations-entry-grid">
+        <>
+          <VipMonitoringBanner />
+          <div className="operations-entry-grid">
           {entries.map((entry) => (
             <Link
               key={entry.href}
@@ -133,6 +136,7 @@ export function OperationsWorkspacePage() {
             </Link>
           ))}
         </div>
+        </>
       ) : (
         <div className="operations-platform-empty">
           <Empty
