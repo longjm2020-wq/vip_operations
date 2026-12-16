@@ -251,11 +251,11 @@ const htmlNamespace = "http://www.w3.org/1999/xhtml";
 const svgNamespace = "http://www.w3.org/2000/svg";
 const htmlTags = new Set(
   (
-    "a abbr address article aside b bdi bdo blockquote br button caption cite code col colgroup " +
+    "a abbr address article aside audio b bdi bdo blockquote br button canvas caption cite code col colgroup " +
     "dd del details dfn dialog div dl dt em fieldset figcaption figure footer h1 h2 h3 h4 h5 h6 " +
     "header hgroup hr i img input ins kbd label legend li main mark meter nav ol optgroup option output " +
-    "p picture pre progress q rp rt ruby s samp section select small span strong style sub summary sup " +
-    "table tbody td textarea tfoot th thead time tr u ul var wbr"
+    "p picture pre progress q rp rt ruby s samp section select small source span strong style sub summary sup " +
+    "table tbody td textarea tfoot th thead time tr u ul var video wbr"
   ).split(" "),
 );
 const svgTags = new Set(
@@ -385,29 +385,265 @@ function retainWrapperAttributes(
   }
 }
 
-export function buildAgentArtifactFrame(analysis: AgentArtifactAnalysis) {
+/** 交互式安全沙箱专用 CSP：放行单文件内联 JS/Canvas/Audio，彻底阻断一切对外网络请求与嵌套外框 */
+export const interactiveArtifactSandboxCsp =
+  "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob:; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+export type ArtifactFrameBuildResult = {
+  html: string;
+  scripts: string[];
+  mode: "interactive" | "static";
+  bridgeToken: string;
+};
+
+/** 提取 HTML 中的可执行内联脚本片段（不含外链 src 与非 JS 数据块） */
+function extractExecutableInlineScripts(code: string): string[] {
+  const result: string[] = [];
+  const regex = /<script(\b[^>]*)>([\s\S]*?)<\/script\s*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(code)) !== null) {
+    const attrs = match[1] || "";
+    const body = (match[2] || "").trim();
+    if (!body) continue;
+    if (/\b(?:src|href|xlink:href)\s*=/i.test(attrs)) continue;
+    const typeMatch = /\btype\s*=\s*["']([^"']+)["']/i.exec(attrs);
+    if (typeMatch) {
+      const normalized = typeMatch[1].trim().toLowerCase();
+      if (
+        normalized !== "text/javascript" &&
+        normalized !== "application/javascript" &&
+        normalized !== "text/ecmascript" &&
+        normalized !== "application/ecmascript" &&
+        normalized !== "module"
+      ) {
+        continue;
+      }
+    }
+    result.push(body);
+  }
+  return result;
+}
+
+/** 剥离可能绕过安全策略或发起外部请求的标签与属性，确保沙箱 0 出站流量 */
+function stripUnsafeExternalMarkup(rawHtml: string): string {
+  return rawHtml
+    // 移除产物自带的 CSP / refresh / base 标签，防止覆盖安全策略或劫持相对路径
+    .replace(
+      /<meta\b[^>]*\bhttp-equiv\s*=\s*["']?(?:content-security-policy|refresh)["']?[^>]*>/gi,
+      "",
+    )
+    .replace(/<base\b[^>]*>/gi, "")
+    // 移除嵌套外框与插件标签
+    .replace(/<(?:iframe|object|embed|applet)\b[^>]*>[\s\S]*?<\/(?:iframe|object|embed|applet)\s*>/gi, "")
+    .replace(/<(?:iframe|object|embed|applet)\b[^>]*\/?>/gi, "")
+    // 移除所有指向外部 HTTP(S) 或协议相对地址的外链脚本与外链样式
+    .replace(
+      /<script\b[^>]*\bsrc\s*=\s*["']\s*(?:https?:|\/\/)[^"']*["'][^>]*>[\s\S]*?<\/script\s*>/gi,
+      "",
+    )
+    .replace(/<link\b[^>]*\bhref\s*=\s*["']\s*(?:https?:|\/\/)[^"']*["'][^>]*\/?>/gi, "")
+    // 剥离媒体或图片标签中指向外网的 src / href，避免触发无效网络请求或隐私泄露
+    .replace(
+      /(<(?:img|image|feimage|audio|video|source)\b[^>]*?)\s+(?:src|href|xlink:href)\s*=\s*["']\s*(?:https?:|\/\/)[^"']*["']/gi,
+      "$1",
+    );
+}
+
+/** 生成闭包隔离的沙箱运行时探针（捕获异常、探测首帧 Canvas 白屏、响应父窗口焦点与探活指令） */
+function buildArtifactRuntimeBridgeScript(bridgeToken: string): string {
+  const safeToken = JSON.stringify(bridgeToken);
+  return `(function(g){
+if(g.__XUTI_PREVIEW_BRIDGE__)return;
+Object.defineProperty(g,"__XUTI_PREVIEW_BRIDGE__",{value:true,enumerable:false});
+var TOKEN=${safeToken};
+var postParent=g.parent&&g.parent!==g&&typeof g.parent.postMessage==="function"?g.parent.postMessage.bind(g.parent):null;
+var errCount=0;
+function emit(type,payload){
+  if(!postParent)return;
+  try{postParent({channel:"xuti-artifact-sandbox",token:TOKEN,type:type,payload:payload},"*");}catch(_e){}
+}
+function pushErr(info){
+  if(errCount>=15)return;
+  errCount+=1;
+  emit("RUNTIME_ERROR",Object.assign({index:errCount},info));
+}
+g.addEventListener("error",function(ev){
+  if(ev&&ev.target&&ev.target!==g){
+    var t=ev.target.tagName||"RESOURCE";
+    var s=ev.target.src||ev.target.href||"";
+    pushErr({kind:"resource_error",message:"资源加载失败: <"+String(t).toLowerCase()+"> "+s});
+    return;
+  }
+  pushErr({
+    kind:"uncaught_error",
+    message:(ev&&ev.message)||"脚本运行异常",
+    lineno:(ev&&ev.lineno)||0,
+    colno:(ev&&ev.colno)||0,
+    stack:ev&&ev.error&&ev.error.stack?String(ev.error.stack).slice(0,900):""
+  });
+},true);
+g.addEventListener("unhandledrejection",function(ev){
+  var r=ev&&ev.reason;
+  pushErr({
+    kind:"unhandled_rejection",
+    message:r instanceof Error?r.message:String(r||"未处理的 Promise 异常"),
+    stack:r instanceof Error&&r.stack?String(r.stack).slice(0,900):""
+  });
+});
+if(g.console&&typeof g.console.error==="function"){
+  var rawErr=g.console.error.bind(g.console);
+  g.console.error=function(){
+    try{
+      var msg=Array.prototype.slice.call(arguments).map(function(a){
+        if(a instanceof Error)return a.message;
+        return typeof a==="object"&&a!==null?JSON.stringify(a):String(a);
+      }).join(" ").slice(0,500);
+      pushErr({kind:"console_error",message:msg});
+    }catch(_e){}
+    return rawErr.apply(g.console,arguments);
+  };
+}
+function probeCanvas(c){
+  var r=c.getBoundingClientRect();
+  var out={width:c.width,height:c.height,clientWidth:Math.round(r.width),clientHeight:Math.round(r.height),visible:r.width>=32&&r.height>=32,sampled:false,dominantRatio:1,uniqueColorBuckets:0,nonTransparentRatio:0,isBlankSuspected:true};
+  if(!out.visible||c.width<=0||c.height<=0)return out;
+  try{
+    var p=document.createElement("canvas");p.width=32;p.height=32;
+    var ctx=p.getContext("2d",{willReadFrequently:true});
+    if(!ctx)return out;
+    ctx.drawImage(c,0,0,32,32);
+    var d=ctx.getImageData(0,0,32,32).data;
+    var total=1024,nonAlpha=0,buckets=new Map();
+    for(var i=0;i<d.length;i+=4){
+      var a=d[i+3]>>4;if(a>0)nonAlpha+=1;
+      var k=((d[i]>>4)<<12)|((d[i+1]>>4)<<8)|((d[i+2]>>4)<<4)|a;
+      buckets.set(k,(buckets.get(k)||0)+1);
+    }
+    var maxC=0;buckets.forEach(function(v){if(v>maxC)maxC=v;});
+    out.sampled=true;
+    out.dominantRatio=Number((maxC/total).toFixed(4));
+    out.uniqueColorBuckets=buckets.size;
+    out.nonTransparentRatio=Number((nonAlpha/total).toFixed(4));
+    out.isBlankSuspected=out.nonTransparentRatio<0.05||(out.dominantRatio>0.94&&out.uniqueColorBuckets<=3);
+  }catch(_e){
+    out.sampled=false;out.isBlankSuspected=false;
+  }
+  return out;
+}
+function runProbe(stage){
+  var list=Array.prototype.slice.call(document.querySelectorAll("canvas")).map(probeCanvas);
+  var hasCanvas=list.length>0;
+  var allBlank=hasCanvas&&list.every(function(item){return item.isBlankSuspected;});
+  var summary={stage:stage,hasCanvas:hasCanvas,canvasCount:list.length,canvases:list,allCanvasesBlank:allBlank,errorCount:errCount};
+  emit("HEALTH_PROBE",summary);
+  if(stage==="settled"&&allBlank)emit("CANVAS_BLANK_SUSPECTED",summary);
+}
+g.addEventListener("message",function(ev){
+  var d=ev&&ev.data;
+  if(!d||d.channel!=="xuti-artifact-host"||d.token!==TOKEN)return;
+  if(d.type==="PING_HEALTH"){runProbe("manual");}
+  else if(d.type==="FOCUS_SANDBOX"){
+    try{
+      g.focus();
+      var c=document.querySelector("canvas");
+      if(c){if(!c.hasAttribute("tabindex"))c.setAttribute("tabindex","0");c.focus();}
+    }catch(_e){}
+  }
+});
+emit("BRIDGE_READY",{readyState:document.readyState});
+g.addEventListener("load",function(){
+  setTimeout(function(){runProbe("initial");},350);
+  setTimeout(function(){runProbe("settled");},1200);
+});
+})(window);`.replace(/<\/script>/gi, "<\\/script>");
+}
+
+function injectHeadPayload(html: string, headPayload: string): string {
+  if (/<head(\s[^>]*)?>/i.test(html)) {
+    return html.replace(/<head(\s[^>]*)?>/i, (match) => `${match}\n${headPayload}`);
+  }
+  if (/<html(\s[^>]*)?>/i.test(html)) {
+    return html.replace(/<html(\s[^>]*)?>/i, (match) => `${match}\n<head>\n${headPayload}\n</head>`);
+  }
+  return `<!doctype html><html lang="zh-CN"><head>\n${headPayload}\n</head><body>\n${html}\n</body></html>`;
+}
+
+function createBridgeToken(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `bridge-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** 构造可供「新窗口独立运行」的安全离线 HTML（强制零外网 CSP，不含父子通信桥） */
+export function buildStandaloneSafeHtml(rawCode: string): string {
+  const cleaned = stripUnsafeExternalMarkup(rawCode);
+  const headPayload =
+    '<meta charset="utf-8">\n' +
+    `<meta http-equiv="Content-Security-Policy" content="${interactiveArtifactSandboxCsp}">\n` +
+    '<meta name="referrer" content="no-referrer">\n' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1">';
+  return injectHeadPayload(cleaned, headPayload);
+}
+
+/**
+ * 构造右侧预览面板渲染帧：
+ * - 含内联 <script> / <canvas> / 内联交互事件的 HTML：进入不透明源交互安全沙箱（allow-scripts 无 allow-same-origin + 严格离线 CSP + Runtime Bridge 探活），原生支持 Canvas 游戏、键盘与 Web Audio；
+ * - 纯静态 HTML / SVG：走严格标签白名单净化与 script-src 'none' 无脚本静态渲染。
+ */
+export function buildAgentArtifactFrame(
+  analysis: AgentArtifactAnalysis,
+): ArtifactFrameBuildResult | undefined {
   if (analysis.kind === "text") return undefined;
+
+  const scripts =
+    analysis.kind === "html" ? extractExecutableInlineScripts(analysis.code) : [];
+  const hasInteractiveMarkup =
+    analysis.kind === "html" &&
+    (scripts.length > 0 ||
+      /<canvas\b/i.test(analysis.code) ||
+      /\son(?:click|keydown|keyup|mousedown|pointerdown|input|change|submit)\s*=/i.test(
+        analysis.code,
+      ));
+
+  if (hasInteractiveMarkup) {
+    const bridgeToken = createBridgeToken();
+    const cleaned = stripUnsafeExternalMarkup(analysis.code);
+    const bridgeScript = buildArtifactRuntimeBridgeScript(bridgeToken);
+    const headPayload =
+      '<meta charset="utf-8">\n' +
+      `<meta http-equiv="Content-Security-Policy" content="${interactiveArtifactSandboxCsp}">\n` +
+      '<meta name="referrer" content="no-referrer">\n' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1">\n' +
+      `<script data-xuti-sandbox-bridge="true">\n${bridgeScript}\n</script>`;
+    return {
+      html: injectHeadPayload(cleaned, headPayload),
+      scripts,
+      mode: "interactive",
+      bridgeToken,
+    };
+  }
+
+  // 纯静态 HTML / SVG（在浏览器环境中走 DOM 严格白名单净化；非 DOM 单元测试环境做降级包装）
+  if (typeof document === "undefined") {
+    const cleaned = stripUnsafeExternalMarkup(analysis.code);
+    const staticHead =
+      '<meta charset="utf-8">\n' +
+      "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'\">\n" +
+      '<meta name="referrer" content="no-referrer">\n' +
+      '<meta name="viewport" content="width=device-width, initial-scale=1">';
+    return {
+      html: injectHeadPayload(cleaned, staticHead),
+      scripts: [],
+      mode: "static",
+      bridgeToken: "",
+    };
+  }
 
   const template = document.createElement("template");
   template.innerHTML = analysis.code;
-  const scripts = Array.from(template.content.querySelectorAll("script"))
-    .filter((script) => {
-      const type = script.getAttribute("type")?.trim().toLowerCase();
-      return (
-        !(
-          script.hasAttribute("src") ||
-          script.hasAttribute("href") ||
-          script.hasAttribute("xlink:href")
-        ) &&
-        (!type ||
-          /^(?:text|application)\/(?:javascript|ecmascript)$/.test(type))
-      );
-    })
-    .map((script) => script.textContent ?? "")
-    .filter((source) => source.trim());
   sanitizeMarkup(template);
 
-  // Assemble the output in the template's inert document as well.
   const inertDocument = template.content.ownerDocument;
   const html = inertDocument.createElement("html");
   const head = inertDocument.createElement("head");
@@ -426,6 +662,10 @@ export function buildAgentArtifactFrame(analysis: AgentArtifactAnalysis) {
     retainWrapperAttributes(template, analysis.code, body);
   }
   html.append(head, body);
-  // Scripts stay separate from the iframe and run through the worker.
-  return { html: `<!doctype html>${html.outerHTML}`, scripts };
+  return {
+    html: `<!doctype html>${html.outerHTML}`,
+    scripts: [],
+    mode: "static",
+    bridgeToken: "",
+  };
 }

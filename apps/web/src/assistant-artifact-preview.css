@@ -363,6 +363,41 @@
   color: var(--app-secondary, #9aa7bd);
 }
 
+.assistant-artifact-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.assistant-artifact-diagnostic {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  flex-shrink: 0;
+  border-top: 1px solid rgba(239, 68, 68, 0.35);
+  background: var(--app-danger-bg, rgba(239, 68, 68, 0.14));
+  color: var(--app-danger-text, #ef4444);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.assistant-artifact-diagnostic-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  line-height: 1.45;
+}
+
+.assistant-artifact-diagnostic-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .assistant-artifact-status {
   display: flex;
   flex: 1;

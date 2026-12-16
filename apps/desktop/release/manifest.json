@@ -1,8 +1,8 @@
 {
-  "version": "1.15.2",
+  "version": "1.15.3",
   "platform": "win-x64",
-  "sha256": "7ca6483e04f3417a7e4f06733f8d529f2b8fb992e587645dd5a9462f52824674",
-  "setupSha256": "29a2721ed035af827218bd05875c94f70a255cc9d5a49abce8687f392a053dd5",
+  "sha256": "5f1048a6fda82311612811383bc039d23dbc1aac8e84b35d710fabca99de4105",
+  "setupSha256": "147b8877aaa69c9be8904dc08a420cb1d412a37b2aa35367fbfeb16f0c513698",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "04c002cc0e2d6bc9a9b51df13c8a9dc4f3a3b411cf4c60d1f60e6c450a43210d",
     "apps/desktop/IndependentBrowser.cs": "418bd4e5310ab0492571b21f8fdbf2974f89fe6dd97d6b7b764e07a60cda9391",
@@ -38,13 +38,13 @@
     "apps/desktop/CompetitorCollector.cs": "c9e2fd56c53907fb0ad6ef246f9a0e4d5daacda9784ab1d2c5df2fbef6097f1c",
     "apps/desktop/SplashOverlay.cs": "c7ea70caf282dfd94bbaec5a3b622c040556bb041c3fe5bee8804b946150e502",
     "apps/desktop/DesktopUpdater.cs": "54f56add948757d459ff9c1802618e1c783ab2f32b2ececd40d992dcc4bf8445",
-    "apps/desktop/LocalSessionHub.cs": "aaa98e2a0fb75d7b7eba7eecd818d88c772beeee9bafbfd02f7c5ec460dee8d0",
+    "apps/desktop/LocalSessionHub.cs": "ebe19d4a5ea49dd80a75e307da88af54cf7fce9c171e2923fcef42489284d11b",
     "apps/desktop/DesktopShell.cs": "a41369eab97e613d122634c7253ff0a25c2de9cf246325b66b39e1d97b36cb1b",
     "apps/desktop/xuti-icon.png": "49b470d399bcacdc0da03a79ffc3e001596b6c97bb09be284d1df88c3dba396c",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
-    "apps/desktop/README.txt": "654322069d49c4fcceed15e03d6c0fd38f57e400da95c9214f291d904753c762",
-    "apps/desktop/version.json": "7ca8c8af9f6b9dfd1fd8187e056e99cb58dc7fab3c34e4057d78e41fa608c5e3",
+    "apps/desktop/README.txt": "946804a0616f1ac2ae0dfa132844399d4160171d0bbb6141b261a48e16457245",
+    "apps/desktop/version.json": "3244bda1a38b634d40eddaab70d52bf2f059490b76c512462409cb1a7814bbcc",
     "scripts/build-desktop.mjs": "76e206e8e4122e0dc4063627b48323fbc0f75594ef35cc855d66d96f28306f5e",
     "scripts/desktop-artifact.mjs": "a43bc0cdff7966c086927bc81c6e1327a91f6f58a6f4ccc97daedad553beb805"
   }

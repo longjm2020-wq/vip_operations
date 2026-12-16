@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Alert,
@@ -107,9 +107,11 @@ function JushuitanMatches({ onClose }: { onClose: () => void }) {
 export function JushuitanInventory({ onView }: { onView: () => void }) {
   const [open, setOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [waitingLogin, setWaitingLogin] = useState(false);
   const [stageNote, setStageNote] = useState("");
   const [syncError, setSyncError] = useState("");
   const [matches, setMatches] = useState(false);
+  const syncingRef = useRef(false);
   const { message } = App.useApp();
   const user = useUser();
   const manager =
@@ -126,18 +128,20 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
   });
   const s = q.data;
 
-  const refresh = async () => {
+  const refresh = useCallback(async () => {
     await q.refetch();
     await queryClient.invalidateQueries({ queryKey: ["/inventory/summary"] });
     await queryClient.invalidateQueries({
       queryKey: ["local-session-hub-status"],
     });
-  };
+  }, [q]);
 
-  /** 执行纯本机 WebView2 聚水潭导出与直传发布闭环。 */
-  const syncLocally = async () => {
-    if (syncing) return;
+  /** 执行纯本机 WebView2 聚水潭后台静默切仓、导出与直传发布闭环。 */
+  const syncLocally = useCallback(async () => {
+    if (syncingRef.current) return;
+    syncingRef.current = true;
     setSyncing(true);
+    setWaitingLogin(false);
     setSyncError("");
     setStageNote("正在拉取网站商品款号分组…");
     try {
@@ -151,7 +155,9 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
         throw new Error("网站尚无可查询的商品款号");
       }
 
-      setStageNote("正在本机桌面端 WebView2 中自动筛选并导出聚水潭库存表…");
+      setStageNote(
+        `正在本机后台静默自动切换「${warehouse}」、打开商品库存并导出表格…`,
+      );
       const exported = await runLocalJushuitanExport({
         company,
         warehouse,
@@ -159,10 +165,17 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
       });
 
       if (exported.status !== "OK" || !exported.files?.length) {
+        const needsLogin = exported.status === "LOGIN_REQUIRED";
         const note =
           exported.note ||
-          "请在弹出的本机聚水潭窗口完成登录或确认杭州总仓后，再点击「立即同步」";
+          (needsLogin
+            ? "请先在弹出的本机聚水潭窗口完成登录，完成后窗口将自动隐藏并在后台静默继续同步"
+            : "本机后台静默同步未完成，请稍后重试");
+        setStageNote("");
         setSyncError(note);
+        if (needsLogin) {
+          setWaitingLogin(true);
+        }
         message.warning(note);
         return;
       }
@@ -186,12 +199,29 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
       await refresh();
     } catch (e) {
       const msg = (e as Error).message || "本机聚水潭同步未完成";
+      setStageNote("");
       setSyncError(msg);
       message.error(msg);
     } finally {
+      syncingRef.current = false;
       setSyncing(false);
     }
-  };
+  }, [message, refresh]);
+
+  const handleSessionStatusChange = useCallback(
+    (status?: "READY" | "LOGIN_REQUIRED" | "UNCHECKED") => {
+      if (status === "READY" && waitingLogin && !syncingRef.current && open) {
+        setWaitingLogin(false);
+        setSyncError("");
+        void syncLocally();
+      }
+    },
+    [waitingLogin, open, syncLocally],
+  );
+
+  useEffect(() => {
+    if (!open) setWaitingLogin(false);
+  }, [open]);
 
   return (
     <>
@@ -242,6 +272,7 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
                       <LocalSessionBadge
                         platform="jushuitan"
                         onUpdated={() => void refresh()}
+                        onStatusChange={handleSessionStatusChange}
                       />
                     ),
                   },

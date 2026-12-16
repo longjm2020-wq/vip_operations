@@ -32,6 +32,7 @@ import {
 } from "./agent-files.js";
 import { resolveImageModel } from "./agent-models.js";
 import { createAgentDocument } from "./agent-documents.js";
+import { validateHtmlArtifactQuality } from "./html-artifact-quality.js";
 import {
   concatMp3Buffers,
   editVideo,
@@ -175,7 +176,7 @@ export const agentToolDefinitions = [
     function: {
       name: "create_document",
       description:
-        "按用户要求创建或根据附件内容整理可预览和下载的文件（支持 html 独立网页/可视化报告，以及 docx/xlsx/pptx/md/txt/csv）。当用户要求生成 HTML 页面、信息图、可视化简报或网页成品时，请直接调用本工具（format 选 html 并把完整 HTML 源码写入 htmlContent，或写入 sections 自动排版），对话正文只总结核心要点并提示在右侧面板查看成品，无需在聊天正文输出大段 HTML 代码。返回后台任务ID，任务完成后即可在右侧预览和下载。",
+        "按用户要求创建或根据附件内容整理可预览和下载的文件（支持 html 独立互动网页/网页小游戏/可视化报告，以及 docx/xlsx/pptx/md/txt/csv）。当用户要求生成 HTML 页面、网页小游戏、信息图、可视化简报或网页成品时，请直接调用本工具（format 选 html 并把完整零外链单文件 HTML 源码写入 htmlContent，或写入 sections 自动排版），右侧安全沙箱原生支持 Canvas、键盘/触屏事件与 Web Audio 音效（零外网隔离），对话正文只总结玩法或核心要点并提示点击右侧预览，无需在聊天正文输出大段 HTML 代码，也禁止输出“无画面请下载打开”等免责话术。若本工具返回 HTML 质量验收错误，请立即修复源码后重新调用本工具提交。",
       parameters: {
         type: "object",
         properties: {
@@ -187,7 +188,7 @@ export const agentToolDefinitions = [
           htmlContent: {
             type: "string",
             description:
-              "当 format 为 html 时可选传入完整独立的 HTML 源码（含内联 CSS 样式）；留空时由 sections 自动排版渲染为网页报告",
+              "当 format 为 html 时可选传入完整独立的零外链单文件 HTML 源码（含内联 CSS/JS；网页游戏需具备首帧完整画面、程序化像素/精细绘图、状态机与 Web Audio 音效）；留空时由 sections 自动排版渲染为网页报告",
           },
           sections: {
             type: "array",
@@ -387,7 +388,7 @@ export async function queueAgentJob(
   teamLease?: string,
 ) {
   requireAssistant(c);
-  if (args.length > 100000)
+  if (args.length > 200000)
     fail("TOOL_INVALID", "任务内容过大，请分段处理", 400);
   let value: unknown;
   try {
@@ -418,6 +419,21 @@ export async function queueAgentJob(
             : parse(videoJobSchema, value);
   const body: Row = { ...parsed };
   body.title = assistantPublicText(body.title);
+  // HTML 交付物在入队前先过静态语法与互动完整性门禁，不通过则立刻打回给模型在当前轮自动修复
+  if (
+    kind === "document" &&
+    body.format === "html" &&
+    typeof body.htmlContent === "string" &&
+    body.htmlContent.trim()
+  ) {
+    const quality = validateHtmlArtifactQuality({
+      title: String(body.title || ""),
+      html: body.htmlContent,
+    });
+    if (!quality.passed) {
+      fail("HTML_QUALITY_REJECTED", quality.repairMessage, 400);
+    }
+  }
   const refs: string[] = [
     ...new Set(
       kind === "image"
@@ -659,13 +675,14 @@ function scrubAgentSecretText(text: string) {
     .replace(/https?:\/\/[^\s"'<>]+/gi, "[链接已隐藏]");
 }
 const safeBusinessErrorPrefix =
-  /^(媒体|视频|音频|语音|配音|合轨|分镜|裁切|成片|图像|文档|任务|个人|所选|尚未配置|AgentAI|三宝|百炼|xAI|供应商|远端|请先|请配置|参考|当前模型|MiniMax|Grok|Kling|Seedance|Vidu|Hailuo|Veo|Sora)/;
+  /^(HTML|媒体|视频|音频|语音|配音|合轨|分镜|裁切|成片|图像|文档|任务|个人|所选|尚未配置|AgentAI|三宝|百炼|xAI|供应商|远端|请先|请配置|参考|当前模型|MiniMax|Grok|Kling|Seedance|Vidu|Hailuo|Veo|Sora)/;
 const safeBusinessErrorHint = /(提示词超过|不支持|参考图须为|HTTP \d{3})/;
 export const safeAgentError = (e: unknown) => {
   if (e instanceof HttpException) {
     const raw = String((e.getResponse() as Row).error?.message || "");
+    const maxLen = raw.startsWith("HTML 产物未通过质量验收") ? 460 : 220;
     return assistantPublicText(
-      scrubAgentSecretText(raw).slice(0, 220) || "任务服务暂不可用",
+      scrubAgentSecretText(raw).slice(0, maxLen) || "任务服务暂不可用",
     );
   }
   if (e instanceof Error) {

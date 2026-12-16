@@ -62,7 +62,7 @@ export const documentJobSchema = z
     title: z.string().trim().min(1).max(100),
     format: z.enum(["html", "docx", "xlsx", "pptx", "md", "txt", "csv"]),
     // HTML 格式可直接提供完整独立页面源码，也支持通过 sections 自动渲染为可视化 HTML 报告
-    htmlContent: z.string().max(90000).optional(),
+    htmlContent: z.string().max(180000).optional(),
     // Each section is a Word heading, a worksheet or a slide. No executable code/formulas.
     sections: z
       .array(
@@ -85,7 +85,7 @@ export const documentJobSchema = z
     "请提供文档章节内容或完整的 HTML 页面代码",
   )
   .refine(
-    (v) => JSON.stringify(v).length <= 120000,
+    (v) => JSON.stringify(v).length <= 200000,
     "文档内容过大，请分成多个文件",
   );
 export const imageJobSchema = z

@@ -4766,6 +4766,12 @@ export function PersonalAssistantProvider({
       onClick={() => setStage("ambient", { effect: "depth" })}
     />
   ) : undefined;
+  const requestArtifactRepair = (repairPrompt: string) => {
+    setSection("chat");
+    setOpen(true);
+    setText(repairPrompt);
+    focusWorkspaceSender();
+  };
   const panels = (
     <>
       {allowed &&
@@ -4778,6 +4784,7 @@ export function PersonalAssistantProvider({
             file={artifactPreview.file}
             inlineSource={artifactPreview.inlineSource}
             onClose={closeArtifactPreview}
+            onRequestRepair={requestArtifactRepair}
             collapseTools={collapseTools}
           />
         )}
@@ -5730,6 +5737,7 @@ export function PersonalAssistantProvider({
               file={artifactPreview.file}
               inlineSource={artifactPreview.inlineSource}
               onSwitchToBrowser={() => setArtifactPreview(undefined)}
+              onRequestRepair={requestArtifactRepair}
               onClose={closeArtifactPreview}
             />
           ) : (

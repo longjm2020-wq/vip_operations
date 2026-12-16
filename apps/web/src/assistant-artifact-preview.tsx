@@ -17,9 +17,12 @@ import {
   GlobalOutlined,
   PauseOutlined,
   PlayCircleOutlined,
+  ReloadOutlined,
   SafetyCertificateOutlined,
   SoundOutlined,
+  ToolOutlined,
   VideoCameraOutlined,
+  WarningOutlined,
   ZoomInOutlined,
   ZoomOutOutlined,
 } from "@ant-design/icons";
@@ -30,11 +33,11 @@ import {
   analyzeAgentArtifact,
   artifactPreviewKindLabels,
   buildAgentArtifactFrame,
+  buildStandaloneSafeHtml,
   classifyArtifactPreviewKind,
   maxAgentArtifactPreviewBytes,
   type ArtifactPreviewKind,
 } from "./assistant-artifact-document";
-import { startArtifactScript } from "./assistant-artifact-script";
 import "./assistant-artifact-preview.css";
 
 const sizeError = "文件超过在线源码预览大小限制，可直接下载原文件。";
@@ -118,14 +121,43 @@ function animatedSvgRoots(document: Document) {
   );
 }
 
+type SandboxRuntimeError = {
+  kind: string;
+  message: string;
+  lineno?: number;
+  colno?: number;
+  stack?: string;
+};
+
+type SandboxHealthSummary = {
+  stage: string;
+  hasCanvas: boolean;
+  canvasCount: number;
+  allCanvasesBlank: boolean;
+  errorCount: number;
+  canvases: Array<{
+    width: number;
+    height: number;
+    dominantRatio: number;
+    uniqueColorBuckets: number;
+    isBlankSuspected: boolean;
+  }>;
+};
+
 function ArtifactFrame({
   name,
   html,
-  scripts,
+  sandboxMode,
+  bridgeToken,
+  reloadKey,
+  onRequestRepair,
 }: {
   name: string;
   html: string;
-  scripts: string[];
+  sandboxMode: "interactive" | "static";
+  bridgeToken: string;
+  reloadKey: number;
+  onRequestRepair?: (prompt: string) => void;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const suspended = useRef<{
@@ -134,15 +166,134 @@ function ArtifactFrame({
   } | null>(null);
   const [hasAnimation, setHasAnimation] = useState(false);
   const [paused, setPaused] = useState(false);
-  const [previewDocument, setPreviewDocument] = useState<Document>();
-  const [scriptState, setScriptState] = useState<"ready" | "error">();
+  const [runtimeStatus, setRuntimeStatus] = useState<
+    "starting" | "ready" | "error" | "blank_suspected"
+  >(sandboxMode === "interactive" ? "starting" : "ready");
+  const [runtimeErrors, setRuntimeErrors] = useState<SandboxRuntimeError[]>([]);
+  const [healthSummary, setHealthSummary] = useState<SandboxHealthSummary>();
 
   useEffect(() => {
-    if (previewDocument && scripts.length)
-      return startArtifactScript(previewDocument, scripts, setScriptState);
-  }, [previewDocument, scripts]);
+    if (sandboxMode !== "interactive") {
+      setRuntimeStatus("ready");
+      setRuntimeErrors([]);
+      setHealthSummary(undefined);
+      return;
+    }
+    setRuntimeStatus("starting");
+    setRuntimeErrors([]);
+    setHealthSummary(undefined);
+
+    let connected = false;
+    const timeoutId = window.setTimeout(() => {
+      if (!connected) {
+        setRuntimeStatus((prev) => (prev === "starting" ? "ready" : prev));
+      }
+    }, 2500);
+
+    const handleMessage = (event: MessageEvent) => {
+      // 核心安全边界：仅接收当前预览 iframe 实例且携带精确会话令牌的消息
+      if (!frame.current || event.source !== frame.current.contentWindow) return;
+      const data = event.data as
+        | {
+            channel?: string;
+            token?: string;
+            type?: string;
+            payload?: unknown;
+          }
+        | undefined;
+      if (
+        !data ||
+        data.channel !== "xuti-artifact-sandbox" ||
+        data.token !== bridgeToken
+      ) {
+        return;
+      }
+
+      if (data.type === "BRIDGE_READY") {
+        connected = true;
+        window.clearTimeout(timeoutId);
+        setRuntimeStatus((prev) => (prev === "starting" ? "ready" : prev));
+      } else if (data.type === "RUNTIME_ERROR") {
+        connected = true;
+        window.clearTimeout(timeoutId);
+        const err = (data.payload || {}) as SandboxRuntimeError;
+        setRuntimeErrors((prev) =>
+          prev.length >= 10
+            ? prev
+            : [
+                ...prev,
+                {
+                  kind: String(err.kind || "runtime_error"),
+                  message: String(err.message || "脚本运行异常"),
+                  lineno: err.lineno,
+                  colno: err.colno,
+                  stack: err.stack,
+                },
+              ],
+        );
+        setRuntimeStatus("error");
+      } else if (data.type === "HEALTH_PROBE") {
+        connected = true;
+        window.clearTimeout(timeoutId);
+        const summary = data.payload as SandboxHealthSummary;
+        setHealthSummary(summary);
+        setRuntimeStatus((prev) => {
+          if (prev === "error") return prev;
+          if (summary.stage === "settled" && summary.allCanvasesBlank) {
+            return "blank_suspected";
+          }
+          return "ready";
+        });
+      } else if (data.type === "CANVAS_BLANK_SUSPECTED") {
+        connected = true;
+        window.clearTimeout(timeoutId);
+        const summary = data.payload as SandboxHealthSummary;
+        setHealthSummary(summary);
+        setRuntimeStatus((prev) => (prev === "error" ? prev : "blank_suspected"));
+      }
+    };
+
+    window.addEventListener("message", handleMessage);
+    return () => {
+      window.clearTimeout(timeoutId);
+      window.removeEventListener("message", handleMessage);
+    };
+  }, [sandboxMode, bridgeToken, reloadKey]);
+
+  function focusInteractiveFrame() {
+    if (!frame.current?.contentWindow) return;
+    frame.current.focus();
+    if (sandboxMode === "interactive") {
+      frame.current.contentWindow.postMessage(
+        {
+          channel: "xuti-artifact-host",
+          token: bridgeToken,
+          type: "FOCUS_SANDBOX",
+        },
+        "*",
+      );
+    }
+  }
+
+  function triggerAutoRepair() {
+    if (!onRequestRepair) return;
+    const errorLines = runtimeErrors.slice(0, 3).map((item, idx) => {
+      const loc = item.lineno ? `（第 ${item.lineno} 行）` : "";
+      return `${idx + 1}. [${item.kind}] ${item.message}${loc}`;
+    });
+    const canvasInfo = healthSummary?.canvases?.[0]
+      ? `画布探测：${healthSummary.canvases[0].width}x${healthSummary.canvases[0].height}，主色占比 ${(healthSummary.canvases[0].dominantRatio * 100).toFixed(1)}%，有效色彩桶 ${healthSummary.canvases[0].uniqueColorBuckets} 个。`
+      : "";
+    const reason =
+      runtimeStatus === "blank_suspected"
+        ? `右侧沙箱预览探测到「${name}」的画布呈空白/纯色无画面状态。${canvasInfo}`
+        : `右侧沙箱预览运行「${name}」时捕获到脚本异常：\n${errorLines.join("\n")}`;
+    const prompt = `${reason}\n请彻底修复代码并重新调用 create_document（format="html"）交付完整、首帧有生动画面、零外部依赖、零运行报错且可立即交互游玩的新版本。`;
+    onRequestRepair(prompt);
+  }
 
   function toggleMotion() {
+    if (sandboxMode !== "static") return;
     if (suspended.current) {
       suspended.current.css.forEach((animation) => animation.play());
       suspended.current.svg.forEach((svg) => svg.unpauseAnimations());
@@ -165,47 +316,100 @@ function ArtifactFrame({
     setPaused(true);
   }
 
+  const showDiagnosticBanner =
+    sandboxMode === "interactive" &&
+    (runtimeStatus === "error" || runtimeStatus === "blank_suspected");
+
   return (
     <>
+      {showDiagnosticBanner && (
+        <div className="assistant-artifact-diagnostic" role="alert">
+          <div className="assistant-artifact-diagnostic-text">
+            <WarningOutlined />
+            <span>
+              {runtimeStatus === "error"
+                ? `捕获到 ${runtimeErrors.length} 条运行异常：${runtimeErrors[0]?.message || "脚本执行失败"}`
+                : "探测到画布疑似空白或纯色无画面，建议重新生成修复。"}
+            </span>
+          </div>
+          {onRequestRepair && (
+            <Button
+              size="small"
+              type="primary"
+              danger
+              icon={<ToolOutlined />}
+              onClick={triggerAutoRepair}
+            >
+              让小序修复
+            </Button>
+          )}
+        </div>
+      )}
       <iframe
+        key={`${sandboxMode}-${bridgeToken}-${reloadKey}`}
         ref={frame}
         className="assistant-artifact-frame"
-        sandbox="allow-same-origin"
+        // 交互模式采用不透明源强隔离（allow-scripts 严禁叠加 allow-same-origin），静态模式禁用脚本
+        sandbox={
+          sandboxMode === "interactive"
+            ? "allow-scripts allow-pointer-lock allow-forms allow-modals"
+            : "allow-same-origin"
+        }
+        allow={sandboxMode === "interactive" ? "autoplay" : undefined}
         referrerPolicy="no-referrer"
         title={`${name} 的预览`}
         srcDoc={html}
         onLoad={() => {
-          const document = frame.current?.contentDocument;
-          if (document?.URL === "about:srcdoc") setPreviewDocument(document);
-          setHasAnimation(
-            Boolean(
-              document &&
-                (Document.prototype.getAnimations.call(document).length ||
-                  animatedSvgRoots(document).length),
-            ),
-          );
+          if (sandboxMode === "static") {
+            const doc = frame.current?.contentDocument;
+            setHasAnimation(
+              Boolean(
+                doc &&
+                  (Document.prototype.getAnimations.call(doc).length ||
+                    animatedSvgRoots(doc).length),
+              ),
+            );
+          } else {
+            setHasAnimation(false);
+          }
         }}
       />
       <div className="assistant-artifact-footer">
-        <small role={scripts.length ? "status" : undefined}>
-          {!scripts.length
+        <small role={sandboxMode === "interactive" ? "status" : undefined}>
+          {sandboxMode === "static"
             ? "安全沙箱渲染，仅使用文件内资源。"
-            : scriptState === "ready"
-              ? "交互在隔离沙箱中安全运行。"
-              : scriptState === "error"
-                ? "部分交互脚本未运行，仍可完整浏览画面与源码。"
-                : "正在启动隔离交互预览…"}
+            : runtimeStatus === "ready"
+              ? healthSummary?.hasCanvas && !healthSummary.allCanvasesBlank
+                ? "交互在独立安全沙箱中运行（零外网隔离 · 首帧画面已核验）。"
+                : "交互在独立安全沙箱中安全运行（零外网隔离）。"
+              : runtimeStatus === "error"
+                ? "检测到运行异常，可点击上方按钮让小序自动修复或查看源码。"
+                : runtimeStatus === "blank_suspected"
+                  ? "画布疑似无画面输出，可点击上方按钮让小序修复。"
+                  : "正在启动独立交互沙箱…"}
         </small>
-        {hasAnimation && (
-          <Button
-            size="small"
-            type="text"
-            icon={paused ? <PlayCircleOutlined /> : <PauseOutlined />}
-            onClick={toggleMotion}
-          >
-            {paused ? "继续动画" : "暂停动画"}
-          </Button>
-        )}
+        <div className="assistant-artifact-footer-actions">
+          {sandboxMode === "interactive" && (
+            <Button
+              size="small"
+              type="text"
+              onClick={focusInteractiveFrame}
+              title="让游戏画布获取键盘焦点"
+            >
+              聚焦按键
+            </Button>
+          )}
+          {hasAnimation && sandboxMode === "static" && (
+            <Button
+              size="small"
+              type="text"
+              icon={paused ? <PlayCircleOutlined /> : <PauseOutlined />}
+              onClick={toggleMotion}
+            >
+              {paused ? "继续动画" : "暂停动画"}
+            </Button>
+          )}
+        </div>
       </div>
     </>
   );
@@ -244,6 +448,7 @@ type PreviewProps = {
   inlineSource?: ArtifactInlineSource;
   onClose: () => void;
   onSwitchToBrowser?: () => void;
+  onRequestRepair?: (repairPrompt: string) => void;
   collapseTools?: ReactNode;
 };
 
@@ -260,6 +465,7 @@ export function AssistantArtifactPreview({
   inlineSource,
   onClose,
   onSwitchToBrowser,
+  onRequestRepair,
   collapseTools,
 }: PreviewProps) {
   const { message } = App.useApp();
@@ -297,6 +503,7 @@ export function AssistantArtifactPreview({
   const downloadUrl = isInline ? inlineBlobUrl : contentUrl;
   const [mode, setMode] = useState<"preview" | "source">("preview");
   const [attempt, setAttempt] = useState(0);
+  const [frameReloadKey, setFrameReloadKey] = useState(0);
   const [zoom, setZoom] = useState(1);
   const [markupState, setMarkupState] = useState<ArtifactState>();
   const [structuredState, setStructuredState] = useState<
@@ -395,6 +602,23 @@ export function AssistantArtifactPreview({
     }
   };
 
+  const openStandaloneWindow = () => {
+    if (!artifact) return;
+    const safeHtml =
+      artifact.kind === "svg"
+        ? buildStandaloneSafeHtml(
+            `<!doctype html><html><head><title>${file.name}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0f172a;}svg{max-width:100vw;max-height:100vh;}</style></head><body>${artifact.code}</body></html>`,
+          )
+        : buildStandaloneSafeHtml(artifact.code);
+    const blob = new Blob([safeHtml], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const win = window.open(url, "_blank", "noopener,noreferrer");
+    if (!win) {
+      message.warning("浏览器拦截了新窗口弹出，请允许弹窗或下载原文件打开");
+    }
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  };
+
   return (
     <section
       className="assistant-artifact-preview"
@@ -475,6 +699,28 @@ export function AssistantArtifactPreview({
               >
                 查看源码
               </Button>
+              {mode === "preview" && markupFrame.mode === "interactive" && (
+                <>
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<ReloadOutlined />}
+                    title="重载沙箱"
+                    onClick={() => setFrameReloadKey((n) => n + 1)}
+                  >
+                    重载
+                  </Button>
+                  <Button
+                    size="small"
+                    type="text"
+                    icon={<ExportOutlined />}
+                    title="在独立安全新窗口中大屏运行"
+                    onClick={openStandaloneWindow}
+                  >
+                    新窗口运行
+                  </Button>
+                </>
+              )}
               <span className="assistant-artifact-size-hint">
                 {formatBytes(file.size)}
               </span>
@@ -496,7 +742,10 @@ export function AssistantArtifactPreview({
             <ArtifactFrame
               name={file.name}
               html={markupFrame.html}
-              scripts={markupFrame.scripts}
+              sandboxMode={markupFrame.mode}
+              bridgeToken={markupFrame.bridgeToken}
+              reloadKey={frameReloadKey}
+              onRequestRepair={onRequestRepair}
             />
           ) : (
             <pre className="assistant-artifact-code" tabIndex={0}>

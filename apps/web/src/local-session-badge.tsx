@@ -94,7 +94,9 @@ export function LocalSessionBadge({
       message.info(
         platform === "compass"
           ? "已打开本机魔方罗盘窗口，扫码登录后窗口将自动收起，后续更新无需再弹窗"
-          : `已打开本机${label}窗口，登录态将持久保存在本机`,
+          : platform === "jushuitan"
+            ? "已打开本机聚水潭窗口，登录成功后窗口将自动收起，后续同步将在后台静默自动切换仓库并执行"
+            : `已打开本机${label}窗口，登录态将持久保存在本机`,
       );
       await statusQuery.refetch();
       onUpdated?.();

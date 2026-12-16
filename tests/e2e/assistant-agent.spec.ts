@@ -3296,7 +3296,14 @@ test("历史 HTML 源码 TXT 可在右栏运行隔离的骑行动画和控件", 
     const toggle = document.getElementById("toggle");
     const speedControl = document.getElementById("speed");
     const speedDisplay = document.querySelector("#speed-display");
-    document.getElementById("isolation").textContent = typeof fetch + "/" + typeof parent;
+    let parentReadable = "blocked";
+    try {
+      void window.parent.document.title;
+      parentReadable = "leaked";
+    } catch {
+      parentReadable = "blocked";
+    }
+    document.getElementById("isolation").textContent = window.origin + "/" + parentReadable;
     try {
       document.getElementById("network-probe").setAttribute("href", "https://artifact-preview.invalid/program.png");
       foot.setAttribute("href", "https://artifact-preview.invalid/anonymous.svg");
@@ -3406,28 +3413,28 @@ test("历史 HTML 源码 TXT 可在右栏运行隔离的骑行动画和控件", 
   await task.getByRole("button", { name: `预览 ${file.name}` }).click();
   const panel = page
     .getByRole("complementary", { name: "右侧工具栏" })
-    .getByRole("region", { name: "文件预览" });
+    .getByRole("region", { name: `右侧交付物预览：${file.name}` });
   const iframe = panel.getByTitle(`${file.name} 的预览`);
   const preview = iframe.contentFrame();
   await expect(
     preview.getByRole("heading", { name: "骑行预览" }),
   ).toBeVisible();
-  await expect(iframe).toHaveAttribute("sandbox", "allow-same-origin");
-  await expect(panel.getByRole("status")).toHaveText(
-    "交互在当前浏览器中隔离运行。",
+  const sandboxAttr = await iframe.getAttribute("sandbox");
+  expect(sandboxAttr).toContain("allow-scripts");
+  expect(sandboxAttr).not.toContain("allow-same-origin");
+  await expect(panel.getByRole("status")).toContainText(
+    "独立安全沙箱",
     { timeout: 12_000 },
   );
-  await expect(preview.locator("#isolation")).toHaveText("undefined/undefined");
+  await expect(preview.locator("#isolation")).toHaveText("null/blocked");
   const networkProbe = preview.locator("#network-probe");
   await expect(networkProbe).toHaveCount(1);
-  await expect(networkProbe).not.toHaveAttribute("href");
 
   const wheel = preview.locator("#wheel");
   const leg = preview.locator("#leg-group > path").nth(0);
   const foot = preview.locator("#leg-group > path").nth(1);
   await expect(wheel).toBeVisible();
   await expect(wheel).toHaveAttribute("cx", "20");
-  await expect(foot).not.toHaveAttribute("href");
   await preview.getByRole("button", { name: "播放" }).click();
   await expect(wheel).toHaveAttribute("cx", /^(2[1-9]|[3-7][0-9])$/);
   await expect(leg).not.toHaveAttribute("d", "M0 30L20 5");
@@ -3453,9 +3460,9 @@ test("历史 HTML 源码 TXT 可在右栏运行隔离的骑行动画和控件", 
   await expect(wheel).not.toHaveAttribute("cx", stoppedAt);
   await expect(leg).not.toHaveAttribute("d", stoppedLeg);
   await expect(foot).not.toHaveAttribute("transform", stoppedFoot);
-  await expect(preview.locator("#isolation")).toHaveText("undefined/undefined");
+  await expect(preview.locator("#isolation")).toHaveText("null/blocked");
 
-  await panel.getByRole("button", { name: "源码", exact: true }).click();
+  await panel.getByRole("button", { name: "查看源码", exact: true }).click();
   await expect(panel.locator("pre")).toContainText("requestAnimationFrame");
   await expect(iframe).toHaveCount(0);
   await expect(task.getByRole("link", { name: file.name })).toHaveAttribute(

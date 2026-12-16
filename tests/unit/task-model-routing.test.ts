@@ -161,6 +161,18 @@ describe("全站任务难易度评估与极致性价比算力分级路由", () =
     });
     expect(deep.tier).toBe("complex");
     expect(deep.reasoningEffort).toBe("high");
+
+    const game = assessChatTaskComplexity({
+      text: "制作一个可马上玩的网页版超级玛丽游戏",
+    });
+    expect(game.tier).toBe("complex");
+    expect(game.reasoningEffort).toBe("medium");
+    expect(game.maxTokens).toBeGreaterThanOrEqual(16384);
+
+    const webTool = assessChatTaskComplexity({
+      text: "帮我做一个尺码换算网页小工具",
+    });
+    expect(webTool.tier).toBe("standard");
   });
 
   it("Computer Use 桌面识屏逐帧自适应：常规步骤极速省钱压缩，遇阻自动升档高清攻坚", () => {
