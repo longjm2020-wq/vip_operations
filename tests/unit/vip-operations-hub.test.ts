@@ -9,7 +9,7 @@ import {
   type SmartReplenishmentSkuInput,
   type StyleDailySalesSnapshot,
   type StyleDecisionLite,
-} from "../../packages/contracts/src/vip-operations-hub";
+} from "../../packages/contracts/src/vip-operations-hub.js";
 
 function makeSku(
   overrides: Partial<SmartReplenishmentSkuInput> = {},
@@ -235,6 +235,50 @@ describe("vip-operations-hub 智能补货门控与断码估算引擎", () => {
     expect(gateByStyle["ST-BACKLOG"]).toBe("BLOCKED");
     expect(gateByStyle["ST-PENDING"]).toBe("PENDING_DECISION");
     expect(gateByStyle["ST-DEFER"]).toBe("DEFERRED");
+  });
+
+  it("整款在仓总库存按同色同码先合并计算，不同色码的负库存不跨色码抵扣正库存", () => {
+    const decisions = new Map<string, StyleDecisionLite>([
+      [
+        "ST-MIXED",
+        { phase: "常测", replenishment: "允许补货", sales: "继续销售", tags: [] },
+      ],
+      [
+        "ST-SAME-CS",
+        { phase: "常测", replenishment: "允许补货", sales: "继续销售", tags: [] },
+      ],
+    ]);
+    const plans = buildSmartReplenishmentStyles({
+      skus: [
+        // 复现真实色码分布：深灰色/XL=-1, 白色/M=1, 深灰色/L=2, 其余 0 -> 在仓总库存应为 3，另欠货 1
+        makeSku({ skuId: "1", styleNo: "ST-MIXED", colorName: "深灰色", sizeName: "XL", availableQty: -1, dailySales: 0, periodSalesQty: 0, coverageDays: null, replenishmentQty: 1, replenishmentStatus: "URGENT" }),
+        makeSku({ skuId: "2", styleNo: "ST-MIXED", colorName: "白色", sizeName: "L", availableQty: 0, dailySales: 0, periodSalesQty: 0, coverageDays: null, replenishmentQty: 0, replenishmentStatus: "OK" }),
+        makeSku({ skuId: "3", styleNo: "ST-MIXED", colorName: "白色", sizeName: "M", availableQty: 1, dailySales: 0, periodSalesQty: 0, coverageDays: null, replenishmentQty: 0, replenishmentStatus: "OVERSTOCK" }),
+        makeSku({ skuId: "4", styleNo: "ST-MIXED", colorName: "白色", sizeName: "S", availableQty: 0, dailySales: 0, periodSalesQty: 0, coverageDays: null, replenishmentQty: 0, replenishmentStatus: "OK" }),
+        makeSku({ skuId: "5", styleNo: "ST-MIXED", colorName: "白色", sizeName: "XL", availableQty: 0, dailySales: 0, periodSalesQty: 0, coverageDays: null, replenishmentQty: 0, replenishmentStatus: "OK" }),
+        makeSku({ skuId: "6", styleNo: "ST-MIXED", colorName: "深灰色", sizeName: "L", availableQty: 2, dailySales: 0, periodSalesQty: 0, coverageDays: null, replenishmentQty: 0, replenishmentStatus: "OVERSTOCK" }),
+        makeSku({ skuId: "7", styleNo: "ST-MIXED", colorName: "深灰色", sizeName: "M", availableQty: 0, dailySales: 0, periodSalesQty: 0, coverageDays: null, replenishmentQty: 0, replenishmentStatus: "OK" }),
+        // 同色同码多条 SKU（如新旧条码）：深灰色/XL 分别 -1 和 +2 -> 合并净库存 +1，加上 白色/M +2 = 3，且不误报断码
+        makeSku({ skuId: "11", styleNo: "ST-SAME-CS", colorName: "深灰色", sizeName: "xl", availableQty: -1, dailySales: 1, periodSalesQty: 30, coverageDays: 0, replenishmentQty: 10, replenishmentStatus: "URGENT" }),
+        makeSku({ skuId: "12", styleNo: "ST-SAME-CS", colorName: "深灰色", sizeName: "XL", availableQty: 2, dailySales: 1, periodSalesQty: 30, coverageDays: 2, replenishmentQty: 10, replenishmentStatus: "URGENT" }),
+        makeSku({ skuId: "13", styleNo: "ST-SAME-CS", colorName: "白色", sizeName: "M", availableQty: 2, dailySales: 1, periodSalesQty: 30, coverageDays: 2, replenishmentQty: 10, replenishmentStatus: "URGENT" }),
+      ],
+      decisionsByStyle: decisions,
+      activeOrdersByStyle: new Map(),
+      horizonDays: 25,
+      minOrderQty: 10,
+      packSize: 1,
+      today: "2026-12-16",
+    });
+
+    const mixed = plans.find((p) => p.styleNo === "ST-MIXED")!;
+    expect(mixed.totalAvailableQty).toBe(3);
+    expect(mixed.negativeStockQty).toBe(1);
+
+    const sameCs = plans.find((p) => p.styleNo === "ST-SAME-CS")!;
+    expect(sameCs.totalAvailableQty).toBe(3);
+    expect(sameCs.negativeStockQty).toBe(0);
+    expect(sameCs.brokenSizeCount).toBe(0);
   });
 });
 

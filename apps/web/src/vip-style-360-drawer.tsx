@@ -692,10 +692,17 @@ export function VipStyle360Drawer({
                 {plan ? (
                   <>
                     <div className="vip-style360-kpi-grid">
-                      <div className="vip-style360-kpi">
-                        <small>在仓总库存</small>
-                        <strong>{plan.totalAvailableQty ?? "—"} 件</strong>
-                      </div>
+                      <Tooltip title="仅对同色同码合并净库存后汇总正库存，不同色码的负库存不跨色码抵扣">
+                        <div className="vip-style360-kpi">
+                          <small>在仓总库存</small>
+                          <strong>{plan.totalAvailableQty ?? "—"} 件</strong>
+                          {(plan.negativeStockQty ?? 0) > 0 && (
+                            <small style={{ color: "var(--app-danger)" }}>
+                              另欠货 {plan.negativeStockQty} 件（不抵扣）
+                            </small>
+                          )}
+                        </div>
+                      </Tooltip>
                       <div className="vip-style360-kpi">
                         <small>最短可售天数</small>
                         <strong>

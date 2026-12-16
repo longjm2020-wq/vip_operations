@@ -259,6 +259,8 @@ export interface SmartReplenishmentStylePlan {
   gateReason: string;
   decision: StyleDecisionLite;
   totalAvailableQty: number | null;
+  /** 按同色同码合并后仍为负库存的色码欠货件数总和（不跨色码抵扣正库存）。 */
+  negativeStockQty: number;
   minCoverageDays: number | null;
   dailySalesTotal: number;
   urgentSkuCount: number;
@@ -274,6 +276,8 @@ export interface SmartReplenishmentStylePlan {
 }
 
 const normalizeStyle = (value: string) => value.trim().toUpperCase();
+const colorSizeKey = (colorName: string, sizeName: string) =>
+  `${colorName.trim().toLowerCase()}\u0000${sizeName.trim().toLowerCase()}`;
 
 /**
  * 确定性智能补货聚合引擎：
@@ -350,7 +354,25 @@ export function buildSmartReplenishmentStyles(input: {
     const pack = Math.max(1, input.packSize);
 
     let knownStock = false;
+    // 同款下只有同色同码的 SKU 才合并计算净库存，不同色码间的负库存绝不冲减其他色码的正库存。
+    const stockByColorSize = new Map<string, number>();
+    for (const sku of styleSkus) {
+      if (sku.availableQty != null && Number.isFinite(sku.availableQty)) {
+        knownStock = true;
+        const csKey = colorSizeKey(sku.colorName, sku.sizeName);
+        stockByColorSize.set(
+          csKey,
+          (stockByColorSize.get(csKey) ?? 0) + sku.availableQty,
+        );
+      }
+    }
     let totalAvailableQty = 0;
+    let negativeStockQty = 0;
+    for (const groupQty of stockByColorSize.values()) {
+      if (groupQty > 0) totalAvailableQty += groupQty;
+      else if (groupQty < 0) negativeStockQty += Math.abs(groupQty);
+    }
+    const countedBrokenColorSizes = new Set<string>();
     let minCoverageDays: number | null = null;
     let urgentSkuCount = 0;
     let reorderSkuCount = 0;
@@ -359,10 +381,6 @@ export function buildSmartReplenishmentStyles(input: {
     let netSuggestedQty = 0;
 
     const skuPlans: SmartReplenishmentSkuPlan[] = styleSkus.map((sku) => {
-      if (sku.availableQty != null && Number.isFinite(sku.availableQty)) {
-        knownStock = true;
-        totalAvailableQty += sku.availableQty;
-      }
       if (
         sku.coverageDays != null &&
         Number.isFinite(sku.coverageDays) &&
@@ -378,24 +396,29 @@ export function buildSmartReplenishmentStyles(input: {
       let brokenSizeEstimated = false;
       let estimateNote: string | null = null;
 
-      // 断码智能识别：同款正在动销（>= 0.5件/天且有其他色码在卖），但本色码库存 <= 0 且算法因缺货未算出补货量。
+      // 断码智能识别：同款正在动销（>= 0.5件/天且有其他色码在卖），且该色码同色同码合并净库存 <= 0。
+      const csKey = colorSizeKey(sku.colorName, sku.sizeName);
+      const colorSizeNetQty = stockByColorSize.get(csKey);
       const isBrokenOutOfStock =
         styleDailySalesTotal >= 0.5 &&
         activeSalesSkus.length >= 1 &&
-        sku.availableQty != null &&
-        sku.availableQty <= 0 &&
+        colorSizeNetQty != null &&
+        colorSizeNetQty <= 0 &&
         sku.barcodeListingState !== "UNPUBLISHED";
       if (isBrokenOutOfStock) {
-        brokenSizeCount++;
-        if (baseSuggested === 0 && avgActiveSkuDaily > 0) {
-          // 保守按同款在售尺码均值的一半（0.6 系数）估算断码齐码需求，并显式标注“断码估算”。
-          const estRaw = Math.ceil(avgActiveSkuDaily * 0.6 * horizon);
-          baseSuggested = Math.max(
-            pack,
-            Math.ceil(estRaw / pack) * pack,
-          );
-          brokenSizeEstimated = true;
-          estimateNote = `断码估算：同款在售均日销 ${avgActiveSkuDaily.toFixed(2)} 件，按 60% 尺码配比推算`;
+        if (!countedBrokenColorSizes.has(csKey)) {
+          countedBrokenColorSizes.add(csKey);
+          brokenSizeCount++;
+          if (baseSuggested === 0 && avgActiveSkuDaily > 0) {
+            // 保守按同款在售尺码均值的一半（0.6 系数）估算断码齐码需求，并显式标注“断码估算”。
+            const estRaw = Math.ceil(avgActiveSkuDaily * 0.6 * horizon);
+            baseSuggested = Math.max(
+              pack,
+              Math.ceil(estRaw / pack) * pack,
+            );
+            brokenSizeEstimated = true;
+            estimateNote = `断码估算：同款在售均日销 ${avgActiveSkuDaily.toFixed(2)} 件，按 60% 尺码配比推算`;
+          }
         }
       }
 
@@ -491,6 +514,7 @@ export function buildSmartReplenishmentStyles(input: {
       gateReason,
       decision,
       totalAvailableQty: knownStock ? totalAvailableQty : null,
+      negativeStockQty,
       minCoverageDays,
       dailySalesTotal: Number(styleDailySalesTotal.toFixed(2)),
       urgentSkuCount,

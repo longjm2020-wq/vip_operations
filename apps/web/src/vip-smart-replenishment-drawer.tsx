@@ -500,7 +500,22 @@ export function VipSmartReplenishmentDrawer({
                   width: 130,
                   render: (_, r) => (
                     <div className="vip-cross-cell">
-                      <span>在仓 {r.totalAvailableQty ?? "—"} 件</span>
+                      <Tooltip
+                        title={
+                          (r.negativeStockQty ?? 0) > 0
+                            ? `按同色同码合并汇总正库存；另有色码负库存欠货 ${r.negativeStockQty} 件（不跨色码抵扣）`
+                            : "按同色同码合并汇总正库存，跨色码负库存不抵扣"
+                        }
+                      >
+                        <span>
+                          在仓 {r.totalAvailableQty ?? "—"} 件
+                          {(r.negativeStockQty ?? 0) > 0 && (
+                            <span style={{ color: "var(--app-danger)", marginLeft: 4 }}>
+                              (欠{r.negativeStockQty})
+                            </span>
+                          )}
+                        </span>
+                      </Tooltip>
                       <span className="secondary">
                         最短{" "}
                         {r.minCoverageDays != null ? `${r.minCoverageDays}天` : "—"}
