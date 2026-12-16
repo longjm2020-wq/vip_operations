@@ -364,6 +364,23 @@ body:has(.product-decision-drawer) .workspace-companion-host {
 .product-decision-history p {
   margin: 6px 0;
 }
-.selection-card.product-decisions-active .selection-toolbar {
-  display: none;
+.product-decisions-page-card .ant-card-body {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.product-decisions-page-loading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #6b7a99;
+  font-size: 13px;
+}
+.product-decisions-page-error {
+  padding: 20px;
 }

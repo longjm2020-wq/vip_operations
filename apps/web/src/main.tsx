@@ -50,6 +50,7 @@ import {
 
 import {
   AppstoreOutlined,
+  AuditOutlined,
   InboxOutlined,
   DatabaseOutlined,
   ApartmentOutlined,
@@ -70,6 +71,7 @@ import { ProjectNotifications } from "./project-notifications";
 import { PageResourceBoundary } from "./page-resource-boundary";
 const ColorSizeMappings = lazyPage(() => import("./color-size-mappings").then(module => ({ default: module.ColorSizeMappings })));
 const ProductArchive = lazyPage(() => import("./product-archive").then(module => ({ default: module.ProductArchive })));
+const ProductOperatingDecisionsPage = lazyPage(() => import("./product-operating-decisions-page").then(module => ({ default: module.ProductOperatingDecisionsPage })));
 const InventoryDetailsPage = lazyPage(() => import("./operations").then(module => ({ default: module.InventoryDetailsPage })));
 const ProductDetail = lazyPage(() => import("./operations").then(module => ({ default: module.ProductDetail })));
 const AccessPage = lazyPage(() => import("./system").then(module => ({ default: module.AccessPage })));
@@ -231,6 +233,7 @@ function Workspace({ user }: { user: Row }) {
     { key: "/analytics/compass", label: "经营分析", icon: <DatabaseOutlined />, permission: "analytics.read" },
     { key: "/analytics/competitors", label: "竞品分析", icon: <DatabaseOutlined />, permission: "analytics.read" },
     { key: "/operations/vip/inventory", label: "库存明细", icon: <InboxOutlined />, permission: "inventory.read" },
+    { key: "/operations/vip/operating-decisions", label: "经营决策", icon: <AuditOutlined />, permission: "product.read" },
     {
       key: "/products",
       label: "商品档案",
@@ -267,7 +270,7 @@ function Workspace({ user }: { user: Row }) {
   ];
   originalItems.push({ key: "/operations/vip/integration", label: "唯品会接入", icon: <SettingOutlined />, permission: "vip.settings" });
   const settings = originalItems.find((i) => i.key === "/settings")!;
-  const operationKeys = ["/analytics/compass", "/analytics/competitors", "/style-selections", "/products", "/operations/vip/inventory", "/operations/vip/integration"];
+  const operationKeys = ["/analytics/compass", "/analytics/competitors", "/style-selections", "/products", "/operations/vip/inventory", "/operations/vip/operating-decisions", "/operations/vip/integration"];
   const items = [
     { key: "/aigc", label: "AIGC创作", icon: <ThunderboltOutlined />, permission: undefined, children: undefined },
     {
@@ -306,7 +309,7 @@ function Workspace({ user }: { user: Row }) {
   const activeKey = parent || selected;
   const activeWorkspace = visibleItems.find((i) => i.key === activeKey);
   const tableDetail = location.pathname.startsWith("/project-tables/");
-  const collaborationTable = location.pathname.startsWith("/style-selections") || location.pathname === "/products" || tableDetail;
+  const collaborationTable = location.pathname.startsWith("/style-selections") || location.pathname === "/products" || location.pathname === "/operations/vip/operating-decisions" || tableDetail;
   const inventoryTable = location.pathname === "/operations/vip/inventory";
   const vipWorkspaceRoute = resolveVipWorkspaceRoute(location.pathname);
   const {
@@ -479,7 +482,9 @@ function Workspace({ user }: { user: Row }) {
                           ? "帮我汇总选款登记池的状态分布与近期重点款式"
                           : p.startsWith("/operations/vip/inventory")
                             ? "结合当前库存明细页面，帮我核对低库存风险与补货建议"
-                            : p.startsWith("/products")
+                            : p.startsWith("/operations/vip/operating-decisions")
+                              ? "结合当前经营决策页面，帮我梳理待确认补货资格、高退货或建议停售的重点款式"
+                              : p.startsWith("/products")
                               ? "帮我核查当前商品档案与 SKU 建档情况，或输入款号做 360° 全景诊断"
                               : p.startsWith("/operations")
                                 ? "帮我汇总待处理补货建议、进行中采购单与供应商协同进度"
@@ -519,6 +524,7 @@ function Workspace({ user }: { user: Row }) {
               <Route path="/help" element={<ManualPage />} />
               <Route path="/operations" element={<OperationsWorkspacePage />} />
               <Route path="/operations/vip/inventory" element={<InventoryDetailsPage />} />
+              <Route path="/operations/vip/operating-decisions" element={<ProductOperatingDecisionsPage key={user.id} />} />
               <Route path="/products/:id" element={<ProductDetail />} />
               <Route path="/products" element={<ProductArchive key={user.id}/>} />
               <Route
@@ -638,7 +644,7 @@ function Root() {
   // Editing and inventory workspaces share the reference light palette.
   const fixedLightPage = (me.isLoading || me.isError || !!accountId) &&
     (["/sops", "/projects", "/project-tables"].some((root) => themePath.startsWith(`${root}/`)) ||
-      ["/products", "/style-selections", "/operations/vip/inventory"].some(
+      ["/products", "/style-selections", "/operations/vip/inventory", "/operations/vip/operating-decisions"].some(
         (root) => themePath === root || themePath.startsWith(`${root}/`),
       ));
   // Immersive and system sections keep their existing dark presentation.

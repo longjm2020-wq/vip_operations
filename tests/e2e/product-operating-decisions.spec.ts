@@ -282,11 +282,10 @@ async function fixture(
     }
     await route.fulfill({ json: { data } });
   });
-  await page.goto("/products");
-  await expect(page.locator("tr[data-selection-row]")).toHaveCount(
-    Math.min(rows.length, preferences.pageSize),
-  );
-  await page.getByRole("tab", { name: "经营决策", exact: true }).click();
+  await page.goto("/operations/vip/operating-decisions");
+  await expect(
+    page.getByRole("region", { name: "商品经营决策" }),
+  ).toBeVisible();
   if (options.testSearch || options.testTagStats)
     return { writes, item: () => item };
   await expect(
@@ -312,7 +311,7 @@ test("经营决策复用顶部文字和图片搜索，并在款号旁显示有�
   const protectedRow = decisions.getByRole("row", { name: /XFW45201/ });
   const search = page
     .locator(".page-top-search")
-    .getByRole("textbox", { name: "搜索选款" });
+    .getByRole("textbox", { name: "搜索经营决策商品" });
   const imageColumnIndex = await decisions
     .getByRole("columnheader", { name: "图片", exact: true })
     .evaluate((header: HTMLTableCellElement) => header.cellIndex);

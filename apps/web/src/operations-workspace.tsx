@@ -4,6 +4,7 @@ import {
   DatabaseOutlined,
   AppstoreOutlined,
   ArrowRightOutlined,
+  AuditOutlined,
   FundProjectionScreenOutlined,
   InboxOutlined,
   ApiOutlined,
@@ -68,6 +69,13 @@ export function OperationsWorkspacePage() {
       icon: <InboxOutlined />,
       description: "聚水潭杭州总仓库存、在途数量与经营参考",
       permitted: inventory,
+    },
+    {
+      name: "经营决策",
+      href: "/operations/vip/operating-decisions",
+      icon: <AuditOutlined />,
+      description: "三端经营判断、补货资格与停售决策",
+      permitted: products,
     },
   ];
   return (

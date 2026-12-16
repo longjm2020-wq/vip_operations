@@ -30,6 +30,7 @@ test("唯品会 API 图标与平台标签同排，侧栏和页脚移除 ERP 及�
   await expect(page.locator(".sidebar").getByText("工作区", { exact: true })).toHaveCount(0);
   await expect(page.locator(".page-footer")).toHaveText("XUTI");
   await expect(workspace.getByRole("link", { name: "库存明细", exact: true })).toHaveAttribute("href", "/operations/vip/inventory");
+  await expect(workspace.getByRole("link", { name: "经营决策", exact: true })).toHaveAttribute("href", "/operations/vip/operating-decisions");
   await expect(workspace.getByRole("link", { name: "商品档案", exact: true })).toHaveAttribute("href", "/products");
   await workspace.getByRole("tab", { name: "淘宝", exact: true }).click();
   await expect(integration).toHaveCount(0);

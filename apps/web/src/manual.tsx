@@ -27,6 +27,7 @@ const moduleChapters: Record<string, string> = {
 export function manualHref(path: string) {
   if (path.startsWith("/operations/vip/integration")) return "/help?chapter=19-vip.md";
   if (path.startsWith("/operations/vip/inventory")) return "/help?chapter=04-inventory.md";
+  if (path.startsWith("/operations/vip/operating-decisions")) return "/help?chapter=42-product-operating-decisions.md";
   if(path.startsWith("/analytics/competitors")) return "/help?chapter=33-competitor-analysis.md";
   if(path.startsWith("/settings/ai")) return "/help?chapter=31-ai-settings.md";
   const chapter = moduleChapters[path.split("/")[1]];

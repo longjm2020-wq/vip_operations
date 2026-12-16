@@ -2,6 +2,7 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   ArrowLeftOutlined,
+  AuditOutlined,
   BarChartOutlined,
   CloseOutlined,
   DatabaseOutlined,
@@ -55,6 +56,12 @@ const VIP_WORKSPACE_ROUTES: ReadonlyArray<{
     label: "库存明细",
     permission: "inventory.read",
     icon: <InboxOutlined />,
+  },
+  {
+    prefix: "/operations/vip/operating-decisions",
+    label: "经营决策",
+    permission: "product.read",
+    icon: <AuditOutlined />,
   },
   {
     prefix: "/operations/vip/integration",

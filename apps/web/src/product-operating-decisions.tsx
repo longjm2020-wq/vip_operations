@@ -338,7 +338,7 @@ export function ProductOperatingDecisions({
         <Alert
           type="warning"
           showIcon
-          title="请先完成商品档案保存，再查看或修改经营决策。"
+          title="正在同步商品档案数据，请稍候查看或修改经营决策。"
         />
       )}
       {query.error && (
@@ -357,7 +357,7 @@ export function ProductOperatingDecisions({
         >
           <span className="product-decision-filter-title">
             <FilterOutlined aria-hidden />
-            <span>独立筛选</span>
+            <span>商品筛选</span>
           </span>
           <div className="product-decision-filter-pills">
             {quickColumns.map((column) => {
@@ -804,7 +804,8 @@ function DecisionDrawer({
 }) {
   const { api, tableId } = useSelectionWorkspace();
   const canInventory = useCan("inventory.read"),
-    canAnalytics = useCan("analytics.read");
+    canAnalytics = useCan("analytics.read"),
+    canProductArchive = useCan("product.read");
   const { message, modal } = App.useApp();
   const [draft, setDraft] = useState<OperatingFeedback | null>(null);
   const [saving, setSaving] = useState(false),
@@ -1233,7 +1234,10 @@ function DecisionDrawer({
                         <p className="product-decision-muted">
                           人工反馈优先，未给出人工结论的部分采用销售数据判断。按款号完整匹配罗盘款号报表，跨日UV累计未去重。CTR=商详UV/曝光UV，加购率=加购UV/商详UV。期间退货率可能超过100%，不等于同一批订单退货率。
                         </p>
-                        <Space>
+                        <Space wrap>
+                          {canProductArchive && (
+                            <Link to="/products">查看商品档案</Link>
+                          )}
                           {canAnalytics && (
                             <Link
                               to={{
