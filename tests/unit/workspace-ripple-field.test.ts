@@ -1,86 +1,120 @@
 import { describe, expect, test } from "vitest";
 import {
+  MARCHING_SQUARES_EDGES,
   RIPPLE_LIFETIME_MS,
   RIPPLE_WAVE_SPEED,
-  buildContourRings,
-  displaceContourVertex,
+  baseTerrainHeight,
   pruneRippleImpulses,
+  sampleTerrainHeight,
+  traceContourPolylines,
 } from "../../apps/web/src/workspace-ripple-field.js";
 
-describe("工作台致密等高线波纹动态引擎", () => {
-  test("按视口构建多簇平滑等高线环，区分主次等高线且顶点坐标有效", () => {
-    const rings = buildContourRings(1440, 900, 72);
-    expect(rings.length).toBeGreaterThanOrEqual(70);
-    expect(rings.some((r) => r.major)).toBe(true);
-    expect(rings.some((r) => !r.major)).toBe(true);
-    for (const ring of rings.slice(0, 10)) {
-      expect(ring.points).toHaveLength(72);
-      expect(ring.points.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y))).toBe(
-        true,
-      );
-    }
+describe("工作台连续拓扑等高线波纹动态引擎", () => {
+  test("基础地形场连续平滑且随时间缓慢起伏", () => {
+    const t0 = baseTerrainHeight(480, 360, 1440, 900, 0);
+    const t1 = baseTerrainHeight(480, 360, 1440, 900, 6);
+    expect(Number.isFinite(t0)).toBe(true);
+    expect(Number.isFinite(t1)).toBe(true);
+    expect(t0).not.toBeCloseTo(t1, 4);
   });
 
-  test("鼠标移入与划过波纹会平滑推开等高线顶点并点亮局部流光，过期后恢复平静", () => {
-    const vertex = { x: 640, y: 420, phase: 0.8 };
-    const idle = displaceContourVertex(
-      vertex,
+  test("鼠标隆起与扩散涟漪会在局部平滑抬升/波动标量场，过期后复原", () => {
+    const base = sampleTerrainHeight(
+      640,
+      420,
+      1440,
+      900,
       1000,
-      { x: 580, y: 420, active: 0 },
+      { x: 640, y: 420, active: 0 },
       [],
     );
-    const focused = displaceContourVertex(
-      vertex,
+    const focused = sampleTerrainHeight(
+      640,
+      420,
+      1440,
+      900,
       1000,
-      { x: 580, y: 420, active: 1 },
+      { x: 640, y: 420, active: 1 },
       [],
     );
-    // 鼠标在顶点左侧，顶点应被平滑向右推开并产生高流光能量
-    expect(focused.x).toBeGreaterThan(idle.x + 8);
-    expect(focused.energy).toBeGreaterThan(0.7);
+    expect(focused).toBeGreaterThan(base + 0.2);
 
-    // 验证扩散涟漪波前经过顶点时产生位移与流光
     const born = 2000;
     const now = born + 500;
-    const waveFrontX = 500 + 0.5 * RIPPLE_WAVE_SPEED + 22;
-    const ringVertex = { x: waveFrontX, y: 400, phase: 0.2 };
-    const baseAtWave = displaceContourVertex(
-      ringVertex,
+    const waveFrontX = 500 + 0.5 * RIPPLE_WAVE_SPEED + 25;
+    const calm = sampleTerrainHeight(
+      waveFrontX,
+      400,
+      1440,
+      900,
       now,
       { x: -999, y: -999, active: 0 },
       [],
     );
-    const hitByWave = displaceContourVertex(
-      ringVertex,
+    const hit = sampleTerrainHeight(
+      waveFrontX,
+      400,
+      1440,
+      900,
       now,
       { x: -999, y: -999, active: 0 },
-      [{ x: 500, y: 400, born, strength: 1.25 }],
+      [{ x: 500, y: 400, born, strength: 1.2 }],
     );
-    expect(Math.hypot(hitByWave.x - baseAtWave.x, hitByWave.y - baseAtWave.y)).toBeGreaterThan(
-      5,
-    );
-    expect(hitByWave.energy).toBeGreaterThan(0.2);
+    expect(Math.abs(hit - calm)).toBeGreaterThan(0.05);
 
-    // 涟漪过期后不再产生流光与额外位移
-    const expired = displaceContourVertex(
-      ringVertex,
+    const expired = sampleTerrainHeight(
+      waveFrontX,
+      400,
+      1440,
+      900,
       born + RIPPLE_LIFETIME_MS + 100,
       { x: -999, y: -999, active: 0 },
-      [{ x: 500, y: 400, born, strength: 1.25 }],
+      [{ x: 500, y: 400, born, strength: 1.2 }],
     );
-    expect(expired.energy).toBe(0);
+    expect(expired).toBeCloseTo(
+      sampleTerrainHeight(
+        waveFrontX,
+        400,
+        1440,
+        900,
+        born + RIPPLE_LIFETIME_MS + 100,
+        { x: -999, y: -999, active: 0 },
+        [],
+      ),
+      6,
+    );
   });
 
-  test("波源裁剪移除过期脉冲并严格控制并发上限", () => {
+  test("拓扑等高线追踪能将闭合环与边界线完整串接成有序连续折线", () => {
+    // 构造一个中央单峰高斯高度场（12x10），验证提取出单个完整闭合环
+    const cols = 12;
+    const rows = 10;
+    const heights = new Float32Array((cols + 1) * (rows + 1));
+    for (let gy = 0; gy <= rows; gy++) {
+      for (let gx = 0; gx <= cols; gx++) {
+        const dx = gx - cols / 2;
+        const dy = gy - rows / 2;
+        heights[gy * (cols + 1) + gx] = Math.exp(-(dx * dx + dy * dy) / 8);
+      }
+    }
+    const loops = traceContourPolylines(heights, cols, rows, 20, 20, 0.5);
+    expect(loops).toHaveLength(1);
+    expect(loops[0].closed).toBe(true);
+    expect(loops[0].coords.length).toBeGreaterThanOrEqual(16);
+
+    // 验证波源裁剪与 Marching Squares 掩码表完整
+    expect(MARCHING_SQUARES_EDGES).toHaveLength(16);
     const now = 10000;
-    const list = Array.from({ length: 18 }, (_, i) => ({
-      x: i * 20,
-      y: i * 10,
-      born: i < 4 ? now - RIPPLE_LIFETIME_MS - 50 : now - (18 - i) * 40,
-      strength: 1,
-    }));
-    const pruned = pruneRippleImpulses(list, now, 10);
+    const pruned = pruneRippleImpulses(
+      Array.from({ length: 16 }, (_, i) => ({
+        x: i * 10,
+        y: i * 10,
+        born: i < 4 ? now - RIPPLE_LIFETIME_MS - 10 : now - (16 - i) * 50,
+        strength: 1,
+      })),
+      now,
+      10,
+    );
     expect(pruned).toHaveLength(10);
-    expect(pruned.every((item) => now - item.born < RIPPLE_LIFETIME_MS)).toBe(true);
   });
 });

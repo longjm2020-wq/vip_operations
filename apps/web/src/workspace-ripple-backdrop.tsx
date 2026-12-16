@@ -1,19 +1,25 @@
 import { useEffect, useRef } from "react";
 import {
-  buildContourRings,
-  displaceContourVertex,
+  RIPPLE_LIFETIME_MS,
+  RIPPLE_WAVE_SPEED,
+  appendSmoothPolylineToPath,
   pruneRippleImpulses,
-  type ContourRing,
+  sampleTerrainHeight,
+  traceContourPolylines,
   type PointerFocus,
   type RippleImpulse,
 } from "./workspace-ripple-field";
 
+const CONTOUR_LEVELS = [
+  -0.92, -0.81, -0.7, -0.59, -0.48, -0.37, -0.26, -0.15, -0.04, 0.07, 0.18,
+  0.29, 0.4, 0.51, 0.62, 0.73, 0.84, 0.95, 1.06, 1.17,
+];
 const MAX_IMPULSES = 10;
 
 /**
  * 全视口等高线水波动态背景画布：
- * 采用 4 组致密有机地形等高线曲线族 + 二次贝塞尔平滑连线，
- * 还原深海作战图的细腻等高线与微格底纹，并随鼠标滑过如丝绸水面般实时起伏、荡开扩散涟漪并点亮波前微光。
+ * 1. 基于连续地形标量场与拓扑串线绘制 100% 连续不断、永不交叉的平滑等高线；
+ * 2. 高光流光层采用离屏完整路径 + `destination-in` 连续径向渐变遮罩合成，彻底杜绝片段截断感与硬切边界。
  */
 export function WorkspaceRippleBackdrop() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -26,67 +32,75 @@ export function WorkspaceRippleBackdrop() {
 
     const baseLayer = document.createElement("canvas");
     const baseCtx = baseLayer.getContext("2d");
-    if (!baseCtx) return;
+    const glowLayer = document.createElement("canvas");
+    const glowCtx = glowLayer.getContext("2d");
+    const maskLayer = document.createElement("canvas");
+    const maskCtx = maskLayer.getContext("2d");
+    if (!baseCtx || !glowCtx || !maskCtx) return;
 
     let width = 0;
     let height = 0;
     let dpr = 1;
-    let rings: ContourRing[] = [];
+    let cols = 0;
+    let rows = 0;
+    let stepX = 18;
+    let stepY = 18;
+    let heights = new Float32Array(0);
+    let baseGradient: CanvasGradient | null = null;
+    let glowGradient: CanvasGradient | null = null;
     let frame = 0;
     let lastPaintAt = 0;
     let disposed = false;
-
-    // 预分配每条闭合曲线的临时顶点缓冲，避免渲染循环反复产生垃圾回收压力
-    let workX = new Float32Array(96);
-    let workY = new Float32Array(96);
-    let workE = new Float32Array(96);
 
     const targetPointer = { x: -9999, y: -9999, inside: false, lastMoveAt: 0 };
     const pointer: PointerFocus = { x: -9999, y: -9999, active: 0 };
     let impulses: RippleImpulse[] = [];
     let lastSpawn: { x: number; y: number; at: number } | null = null;
 
-    /** 离屏缓存深海暗蓝底色、双环境暗雾与 32px 制图微网格（仅在视口尺寸变化时绘制一次）。 */
+    /** 离屏缓存深海渐暗底色、环境暗雾与 32px 制图微网格。 */
     const rebuildBaseLayer = () => {
       if (!width || !height) return;
       baseLayer.width = canvas.width;
       baseLayer.height = canvas.height;
+      glowLayer.width = canvas.width;
+      glowLayer.height = canvas.height;
+      maskLayer.width = canvas.width;
+      maskLayer.height = canvas.height;
+
       baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       baseCtx.clearRect(0, 0, width, height);
 
       baseCtx.fillStyle = "#081220";
       baseCtx.fillRect(0, 0, width, height);
 
-      // 左下青碧与右上深蓝柔光，还原作战地图的深海层次
       const leftGlow = baseCtx.createRadialGradient(
-        width * 0.18,
-        height * 0.65,
+        width * 0.16,
+        height * 0.68,
         0,
-        width * 0.18,
-        height * 0.65,
-        Math.max(width, height) * 0.52,
+        width * 0.16,
+        height * 0.68,
+        Math.max(width, height) * 0.54,
       );
-      leftGlow.addColorStop(0, "rgba(13, 69, 75, 0.45)");
+      leftGlow.addColorStop(0, "rgba(13, 69, 75, 0.44)");
       leftGlow.addColorStop(1, "rgba(8, 18, 32, 0)");
       baseCtx.fillStyle = leftGlow;
       baseCtx.fillRect(0, 0, width, height);
 
       const rightGlow = baseCtx.createRadialGradient(
-        width * 0.82,
-        height * 0.2,
+        width * 0.84,
+        height * 0.18,
         0,
-        width * 0.82,
-        height * 0.2,
-        Math.max(width, height) * 0.56,
+        width * 0.84,
+        height * 0.18,
+        Math.max(width, height) * 0.58,
       );
-      rightGlow.addColorStop(0, "rgba(23, 55, 97, 0.52)");
+      rightGlow.addColorStop(0, "rgba(23, 55, 97, 0.5)");
       rightGlow.addColorStop(1, "rgba(8, 18, 32, 0)");
       baseCtx.fillStyle = rightGlow;
       baseCtx.fillRect(0, 0, width, height);
 
-      // 32px 极细制图坐标微网格
       const gridGap = 32;
-      baseCtx.strokeStyle = "rgba(98, 146, 198, 0.06)";
+      baseCtx.strokeStyle = "rgba(98, 146, 198, 0.055)";
       baseCtx.lineWidth = 1;
       baseCtx.beginPath();
       for (let gx = 0.5; gx < width; gx += gridGap) {
@@ -98,6 +112,16 @@ export function WorkspaceRippleBackdrop() {
         baseCtx.lineTo(width, gy);
       }
       baseCtx.stroke();
+
+      baseGradient = ctx.createLinearGradient(0, height, width, 0);
+      baseGradient.addColorStop(0, "#39b9c9");
+      baseGradient.addColorStop(0.5, "#4ca6d8");
+      baseGradient.addColorStop(1, "#669aff");
+
+      glowGradient = glowCtx.createLinearGradient(0, height, width, 0);
+      glowGradient.addColorStop(0, "#75ecf7");
+      glowGradient.addColorStop(0.55, "#74d4ff");
+      glowGradient.addColorStop(1, "#9bbdff");
     };
 
     const resize = () => {
@@ -107,12 +131,16 @@ export function WorkspaceRippleBackdrop() {
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
 
-      const segments = width >= 1200 ? 84 : 64;
-      rings = buildContourRings(width, height, segments);
-      if (workX.length < segments) {
-        workX = new Float32Array(segments);
-        workY = new Float32Array(segments);
-        workE = new Float32Array(segments);
+      // ~17px 精细拓扑网格，兼顾超丝滑曲率与极速帧率
+      const targetCell = Math.max(15, Math.min(20, Math.hypot(width, height) / 92));
+      cols = Math.max(36, Math.min(92, Math.ceil(width / targetCell)));
+      rows = Math.max(22, Math.min(58, Math.ceil(height / targetCell)));
+      stepX = width / cols;
+      stepY = height / rows;
+
+      const totalPoints = (cols + 1) * (rows + 1);
+      if (heights.length !== totalPoints) {
+        heights = new Float32Array(totalPoints);
       }
       rebuildBaseLayer();
       render(performance.now(), true);
@@ -130,7 +158,6 @@ export function WorkspaceRippleBackdrop() {
       }
       lastPaintAt = now;
 
-      // 指针平滑阻尼追踪：静止 1.8 秒后缓慢复原
       const idleMs = now - targetPointer.lastMoveAt;
       const desiredActive =
         targetPointer.inside && idleMs < 2000
@@ -152,12 +179,29 @@ export function WorkspaceRippleBackdrop() {
 
       impulses = pruneRippleImpulses(impulses, now, MAX_IMPULSES);
 
-      // 铺入缓存深海底色与网格
+      const stride = cols + 1;
+      for (let gy = 0; gy <= rows; gy++) {
+        const py = gy * stepY;
+        const rowOffset = gy * stride;
+        for (let gx = 0; gx <= cols; gx++) {
+          heights[rowOffset + gx] = sampleTerrainHeight(
+            gx * stepX,
+            py,
+            width,
+            height,
+            now,
+            pointer,
+            impulses,
+          );
+        }
+      }
+
+      // 第 1 层：底层背景与制图微网格
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.drawImage(baseLayer, 0, 0);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // 鼠标邻近极柔和青蓝水波暗晕
+      // 鼠标邻近柔和环境水光晕
       if (pointer.active > 0.015) {
         const halo = ctx.createRadialGradient(
           pointer.x,
@@ -165,141 +209,148 @@ export function WorkspaceRippleBackdrop() {
           0,
           pointer.x,
           pointer.y,
-          250,
+          280,
         );
         halo.addColorStop(
           0,
-          `rgba(86, 212, 232, ${(0.085 * pointer.active).toFixed(3)})`,
+          `rgba(84, 212, 236, ${(0.075 * pointer.active).toFixed(3)})`,
         );
         halo.addColorStop(
           0.55,
-          `rgba(72, 146, 228, ${(0.036 * pointer.active).toFixed(3)})`,
+          `rgba(72, 146, 228, ${(0.032 * pointer.active).toFixed(3)})`,
         );
         halo.addColorStop(1, "rgba(8, 18, 32, 0)");
         ctx.fillStyle = halo;
-        ctx.fillRect(pointer.x - 250, pointer.y - 250, 500, 500);
+        ctx.fillRect(pointer.x - 280, pointer.y - 280, 560, 560);
       }
 
-      // 合并柔和流光路径（低/高双阶羽化），消除硬切边界
-      const cyanMinor = new Path2D();
-      const cyanMajor = new Path2D();
-      const blueMinor = new Path2D();
-      const blueMajor = new Path2D();
-      const litSoft = new Path2D();
-      const litPeak = new Path2D();
+      // 第 2 层：拓扑提取完整连续等高线，合批为主次两条 Path2D
+      const minorPath = new Path2D();
+      const majorPath = new Path2D();
 
-      const margin = 80;
-      for (let ri = 0; ri < rings.length; ri++) {
-        const ring = rings[ri];
-        const pts = ring.points;
-        const count = pts.length;
-        let visibleInViewport = false;
-
-        for (let i = 0; i < count; i++) {
-          const d = displaceContourVertex(pts[i], now, pointer, impulses);
-          workX[i] = d.x;
-          workY[i] = d.y;
-          workE[i] = d.energy;
-          if (
-            !visibleInViewport &&
-            d.x >= -margin &&
-            d.x <= width + margin &&
-            d.y >= -margin &&
-            d.y <= height + margin
-          ) {
-            visibleInViewport = true;
-          }
-        }
-        if (!visibleInViewport) continue;
-
-        // 簇 1（右上）偏星蓝 #669aff，簇 0（左下）与簇 2（右下）偏青碧 #39b9c9
-        const isBlue = ring.clusterIndex === 1;
-        const target = isBlue
-          ? ring.major
-            ? blueMajor
-            : blueMinor
-          : ring.major
-            ? cyanMajor
-            : cyanMinor;
-
-        // 二次贝塞尔中点闭合绘制：彻底零折角、零锯齿，丝绸般圆润顺滑
-        const lastX = workX[count - 1];
-        const lastY = workY[count - 1];
-        let midX = (lastX + workX[0]) * 0.5;
-        let midY = (lastY + workY[0]) * 0.5;
-        target.moveTo(midX, midY);
-
-        for (let i = 0; i < count; i++) {
-          const next = i + 1 < count ? i + 1 : 0;
-          const nx = (workX[i] + workX[next]) * 0.5;
-          const ny = (workY[i] + workY[next]) * 0.5;
-          target.quadraticCurveTo(workX[i], workY[i], nx, ny);
-
-          if (interactive && workE[i] > 0.08) {
-            litSoft.moveTo(midX, midY);
-            litSoft.quadraticCurveTo(workX[i], workY[i], nx, ny);
-            if (workE[i] > 0.34) {
-              litPeak.moveTo(midX, midY);
-              litPeak.quadraticCurveTo(workX[i], workY[i], nx, ny);
-            }
-          }
-          midX = nx;
-          midY = ny;
+      for (let li = 0; li < CONTOUR_LEVELS.length; li++) {
+        const polylines = traceContourPolylines(
+          heights,
+          cols,
+          rows,
+          stepX,
+          stepY,
+          CONTOUR_LEVELS[li],
+        );
+        const target = li % 4 === 1 ? majorPath : minorPath;
+        for (let pi = 0; pi < polylines.length; pi++) {
+          appendSmoothPolylineToPath(target, polylines[pi]);
         }
       }
 
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
+      ctx.strokeStyle = baseGradient || "#4ca6d8";
 
-      // 青碧等高线（次线 + 主线）
-      ctx.strokeStyle = "#39b9c9";
-      ctx.globalAlpha = 0.14;
-      ctx.lineWidth = 0.75;
-      ctx.stroke(cyanMinor);
+      ctx.globalAlpha = 0.18;
+      ctx.lineWidth = 0.85;
+      ctx.stroke(minorPath);
 
-      ctx.globalAlpha = 0.24;
-      ctx.lineWidth = 1.15;
-      ctx.stroke(cyanMajor);
+      ctx.globalAlpha = 0.3;
+      ctx.lineWidth = 1.25;
+      ctx.stroke(majorPath);
+      ctx.globalAlpha = 1;
 
-      // 星蓝等高线（次线 + 主线）
-      ctx.strokeStyle = "#669aff";
-      ctx.globalAlpha = 0.14;
-      ctx.lineWidth = 0.75;
-      ctx.stroke(blueMinor);
-
-      ctx.globalAlpha = 0.24;
-      ctx.lineWidth = 1.15;
-      ctx.stroke(blueMajor);
-
-      // 鼠标经过与扩散涟漪波峰处的双阶羽化流光（结合指针径向渐变，无生硬切边）
+      // 第 3 层：离屏完整高光路径 + 连续径向渐变遮罩（绝不截取片段，过渡如丝绒般平滑无断层）
       if (interactive) {
-        if (pointer.active > 0.02) {
-          const softGrad = ctx.createRadialGradient(
+        glowCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        glowCtx.clearRect(0, 0, width, height);
+        glowCtx.globalCompositeOperation = "source-over";
+        glowCtx.lineCap = "round";
+        glowCtx.lineJoin = "round";
+        glowCtx.strokeStyle = glowGradient || "#75ecf7";
+
+        glowCtx.globalAlpha = 0.72;
+        glowCtx.lineWidth = 1.15;
+        glowCtx.stroke(minorPath);
+
+        glowCtx.globalAlpha = 1;
+        glowCtx.lineWidth = 1.45;
+        glowCtx.stroke(majorPath);
+
+        // 在 maskLayer 上绘制连续平滑的高斯遮罩（指针光斑 + 各水波扩散圆环）
+        maskCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        maskCtx.clearRect(0, 0, width, height);
+        maskCtx.globalCompositeOperation = "lighter";
+
+        if (pointer.active > 0.01) {
+          const r = 270;
+          const pGrad = maskCtx.createRadialGradient(
             pointer.x,
             pointer.y,
             0,
             pointer.x,
             pointer.y,
-            340,
+            r,
           );
-          softGrad.addColorStop(0, "rgba(122, 232, 245, 0.34)");
-          softGrad.addColorStop(0.55, "rgba(96, 198, 238, 0.14)");
-          softGrad.addColorStop(1, "rgba(96, 198, 238, 0.05)");
-          ctx.strokeStyle = softGrad;
-        } else {
-          ctx.strokeStyle = "rgba(104, 214, 238, 0.18)";
+          pGrad.addColorStop(
+            0,
+            `rgba(255, 255, 255, ${(0.68 * pointer.active).toFixed(3)})`,
+          );
+          pGrad.addColorStop(
+            0.45,
+            `rgba(255, 255, 255, ${(0.32 * pointer.active).toFixed(3)})`,
+          );
+          pGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+          maskCtx.fillStyle = pGrad;
+          maskCtx.fillRect(pointer.x - r, pointer.y - r, r * 2, r * 2);
         }
-        ctx.globalAlpha = 1;
-        ctx.lineWidth = 1.05;
-        ctx.stroke(litSoft);
 
-        ctx.strokeStyle = "#88ecfa";
-        ctx.globalAlpha = Math.min(0.32, 0.14 + pointer.active * 0.18);
-        ctx.lineWidth = 1.25;
-        ctx.stroke(litPeak);
+        for (let i = 0; i < impulses.length; i++) {
+          const impulse = impulses[i];
+          const ageMs = now - impulse.born;
+          if (ageMs < 0 || ageMs >= RIPPLE_LIFETIME_MS) continue;
+          const ageSec = ageMs * 0.001;
+          const waveFront = ageSec * RIPPLE_WAVE_SPEED;
+          const bandWidth = 84 + ageSec * 28;
+          const outer = waveFront + bandWidth * 1.45;
+          const inner = Math.max(0, waveFront - bandWidth * 1.45);
+          const attack = Math.min(1, ageMs / 160);
+          const decay =
+            Math.exp(-1.15 * ageSec) * (1 - ageMs / RIPPLE_LIFETIME_MS);
+          const peakAlpha = Math.min(0.58, 0.46 * impulse.strength * attack * decay);
+          if (peakAlpha < 0.01) continue;
+
+          const rGrad = maskCtx.createRadialGradient(
+            impulse.x,
+            impulse.y,
+            inner,
+            impulse.x,
+            impulse.y,
+            outer,
+          );
+          const midStop =
+            outer > inner ? Math.max(0.05, Math.min(0.95, (waveFront - inner) / (outer - inner))) : 0.5;
+          rGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
+          rGrad.addColorStop(midStop, `rgba(255, 255, 255, ${peakAlpha.toFixed(3)})`);
+          rGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+          maskCtx.fillStyle = rGrad;
+          maskCtx.fillRect(
+            impulse.x - outer,
+            impulse.y - outer,
+            outer * 2,
+            outer * 2,
+          );
+        }
+
+        maskCtx.globalCompositeOperation = "source-over";
+
+        // 用连续渐变遮罩裁切高光层并合成回主画布
+        glowCtx.setTransform(1, 0, 0, 1, 0, 0);
+        glowCtx.globalCompositeOperation = "destination-in";
+        glowCtx.globalAlpha = 1;
+        glowCtx.drawImage(maskLayer, 0, 0);
+
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(glowLayer, 0, 0);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
 
-      ctx.globalAlpha = 1;
       schedule();
     };
 
@@ -332,10 +383,10 @@ export function WorkspaceRippleBackdrop() {
       } else {
         const dist = Math.hypot(x - lastSpawn.x, y - lastSpawn.y);
         const dt = now - lastSpawn.at;
-        if (dist >= 30 && dt >= 48) {
+        if (dist >= 32 && dt >= 52) {
           const speedBoost = Math.min(
-            1.28,
-            0.72 + dist / Math.max(45, dt * 1.5),
+            1.22,
+            0.72 + dist / Math.max(48, dt * 1.6),
           );
           spawnImpulse(x, y, speedBoost, now);
         }
@@ -349,7 +400,7 @@ export function WorkspaceRippleBackdrop() {
       targetPointer.y = event.clientY;
       targetPointer.inside = true;
       targetPointer.lastMoveAt = now;
-      spawnImpulse(event.clientX, event.clientY, 1.35, now);
+      spawnImpulse(event.clientX, event.clientY, 1.3, now);
       schedule();
     };
 
