@@ -5,6 +5,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import {
@@ -29,9 +30,13 @@ import { AssistantHubContext } from "./assistant-hub-context";
 import { useUser } from "./shared";
 import {
   WELCOME_FEATURE_POOL,
+  buildDecodeFrame,
   buildWelcomeHeadlines,
+  createSwarmBodies,
   pickWelcomeShowcase,
+  stepSwarmBodies,
   type PlacedWelcomeFeature,
+  type SwarmBody,
   type WelcomeFeatureAction,
 } from "./workspace-welcome-features";
 import "./workspace-welcome-cards.css";
@@ -51,11 +56,19 @@ const FEATURE_ICONS: Record<string, ReactNode> = {
   "ai-voice-live": <SoundOutlined />,
 };
 
-const BTN_MAGNET_MAX_SHIFT = 4;
+const BTN_MAGNET_MAX_SHIFT = 7;
+/** 蜂群自由飞行所需的最小舞台宽高；低于该阈值时自动切换为规整居中网格，杜绝绝对定位叠堆。 */
+const SWARM_MIN_STAGE_WIDTH = 680;
+const SWARM_MIN_STAGE_HEIGHT = 340;
 
-/** 静谧清晰的标题呈现（去除高频乱码噪点与游标闪烁，保持视觉简洁安静）。 */
+/** 标题机器码快速滚动 → 逐字打字机翻译为可读文字 + 待输入光标闪烁。 */
 function MachineDecodeTitle({
   text,
+  delayMs = 0,
+  scrambleDurationMs = 520,
+  charIntervalMs = 105,
+  seed = 7,
+  replayKey = 0,
   className = "",
 }: {
   text: string;
@@ -66,9 +79,59 @@ function MachineDecodeTitle({
   replayKey?: number;
   className?: string;
 }) {
+  const [frame, setFrame] = useState({
+    decodedText: "",
+    scrambleText: "",
+    done: false,
+  });
+
+  useEffect(() => {
+    setFrame({ decodedText: "", scrambleText: "", done: false });
+    let rafId = 0;
+    let lastPaint = 0;
+    const startAt = performance.now() + delayMs;
+
+    const tick = (now: number) => {
+      const elapsed = now - startAt;
+      if (elapsed < 0) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+      if (now - lastPaint >= 34 || lastPaint === 0) {
+        lastPaint = now;
+        const next = buildDecodeFrame(text, elapsed, {
+          scrambleDurationMs,
+          charIntervalMs,
+          seed: seed + replayKey * 5,
+        });
+        setFrame((prev) =>
+          prev.decodedText === next.decodedText &&
+          prev.scrambleText === next.scrambleText &&
+          prev.done === next.done
+            ? prev
+            : next,
+        );
+        if (next.done) return;
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [text, delayMs, scrambleDurationMs, charIntervalMs, seed, replayKey]);
+
   return (
-    <span className={`welcome-decode-title ${className}`.trim()}>
-      <span className="welcome-decode-readable">{text}</span>
+    <span className={`welcome-decode-title ${className}`.trim()} aria-label={text}>
+      <span className="welcome-decode-readable">{frame.decodedText}</span>
+      {frame.scrambleText && (
+        <span className="welcome-decode-code" aria-hidden="true">
+          {frame.scrambleText}
+        </span>
+      )}
+      <span
+        className={`welcome-decode-cursor${frame.done ? " is-idle" : " is-active"}`}
+        aria-hidden="true"
+      />
     </span>
   );
 }
@@ -122,23 +185,29 @@ type ExpandedCardState = {
   closing: boolean;
 };
 
-/** 待命欢迎页：静谧居中标题、整齐 3×2 净透玻璃能力入口矩阵与原位 FLIP 详情面板。 */
+/** 待命欢迎页：随机漂浮 AI 能力星场、鼠标磁吸吸附与原位 FLIP 展开/收回详情面板。 */
 export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) {
   const navigate = useNavigate();
   const user = useUser();
   const hub = useContext(AssistantHubContext);
   const stageRef = useRef<HTMLDivElement>(null);
+  const anchorRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const cardRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
   const detailRef = useRef<HTMLElement>(null);
   const closeTimerRef = useRef<number | undefined>(undefined);
   const batchSwapTimerRef = useRef<number | undefined>(undefined);
+  const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  const anyMagnetActiveRef = useRef(false);
+  const bodiesRef = useRef<SwarmBody[]>([]);
+  const batchLeavingRef = useRef(false);
 
   const headlines = buildWelcomeHeadlines(user?.displayName || user?.username);
   const [headlineIndex, setHeadlineIndex] = useState(0);
 
-  // 每次进入待命欢迎页随机抽取 6 项代表性 AI 功能，并在空闲时缓慢安静轮换。
+  // 每次进入待命欢迎页随机抽取 6 项代表性 AI 功能，并定时自动随机轮换批次与蜂群飞行队列。
   const [batchSeq, setBatchSeq] = useState(0);
   const [batchLeaving, setBatchLeaving] = useState(false);
+  batchLeavingRef.current = batchLeaving;
   const [items, setItems] = useState<PlacedWelcomeFeature[]>(() =>
     pickWelcomeShowcase(WELCOME_FEATURE_POOL, 6),
   );
@@ -147,19 +216,20 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
 
   const [expanded, setExpanded] = useState<ExpandedCardState | null>(null);
 
-  // 顶部欢迎语安静轮播，无乱码闪烁。
+  // 顶部欢迎语定时切换，配合机器码打字机逐字解码轮播。
   useEffect(() => {
     if (hidden || expanded) return;
     const timer = window.setInterval(() => {
       setHeadlineIndex((prev) => (prev + 1) % headlines.length);
-    }, 8500);
+    }, 6800);
     return () => window.clearInterval(timer);
   }, [hidden, expanded, headlines.length]);
 
-  // 空闲轮换能力卡片展示（轻柔淡出/淡入，无飞行扰动）。
+  // 定时自动随机切换下一批蜂群卡片（若用户正靠近某张卡交互或已展开详情，则顺延不打断）。
   useEffect(() => {
     if (hidden || expanded) return;
     const interval = window.setInterval(() => {
+      if (anyMagnetActiveRef.current) return;
       setBatchLeaving(true);
       window.clearTimeout(batchSwapTimerRef.current);
       batchSwapTimerRef.current = window.setTimeout(() => {
@@ -167,8 +237,8 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
         setItems(pickWelcomeShowcase(WELCOME_FEATURE_POOL, 6, Math.random, prevIds));
         setBatchSeq((seq) => seq + 1);
         setBatchLeaving(false);
-      }, 320);
-    }, 18000);
+      }, 480);
+    }, 13500);
     return () => {
       window.clearInterval(interval);
       window.clearTimeout(batchSwapTimerRef.current);
@@ -176,9 +246,192 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
     };
   }, [hidden, expanded]);
 
+  // 监听全局指针坐标，供蜂群物理引擎实时计算靠近刹车与磁吸牵引。
+  useEffect(() => {
+    if (hidden || expanded) {
+      pointerRef.current = null;
+      anyMagnetActiveRef.current = false;
+      return;
+    }
+    const onPointerMove = (event: PointerEvent) => {
+      if (event.pointerType === "touch") return;
+      pointerRef.current = { x: event.clientX, y: event.clientY };
+    };
+    const onPointerLeave = () => {
+      pointerRef.current = null;
+      anyMagnetActiveRef.current = false;
+    };
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("blur", onPointerLeave);
+    document.addEventListener("mouseleave", onPointerLeave);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("blur", onPointerLeave);
+      document.removeEventListener("mouseleave", onPointerLeave);
+    };
+  }, [hidden, expanded]);
+
+  // 监听舞台真实宽高（统一驱动 swarm 蜂群 / grid 网格模式，彻底消除侧边栏/窗口缩放导致的左上角叠堆）。
+  const syncStageLayout = useCallback(
+    (forceResetBodies: boolean) => {
+      const stageEl = stageRef.current;
+      if (!stageEl || hidden) return;
+      const rect = stageEl.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) {
+        stageEl.dataset.layout = "measuring";
+        bodiesRef.current = [];
+        return;
+      }
+      if (
+        rect.width < SWARM_MIN_STAGE_WIDTH ||
+        rect.height < SWARM_MIN_STAGE_HEIGHT
+      ) {
+        stageEl.dataset.layout = "grid";
+        bodiesRef.current = [];
+        anyMagnetActiveRef.current = false;
+        anchorRefs.current.forEach((anchor) => {
+          anchor.style.transform = "";
+        });
+        cardRefs.current.forEach((chip) => {
+          if (chip.hasAttribute("data-magnet")) {
+            chip.removeAttribute("data-magnet");
+          }
+        });
+        return;
+      }
+
+      const arena = {
+        width: rect.width,
+        height: rect.height,
+        topSafe: 146,
+        bottomSafe: 94,
+        cardWidth: 236,
+        cardHeight: 58,
+      };
+      const expectedIds = itemsRef.current.map((entry) => entry.feature.id);
+      const bodiesMatch =
+        bodiesRef.current.length === expectedIds.length &&
+        bodiesRef.current.every((b, idx) => b.id === expectedIds[idx]);
+
+      if (forceResetBodies || !bodiesMatch) {
+        bodiesRef.current = createSwarmBodies(
+          itemsRef.current,
+          arena,
+          batchSeq > 0,
+        );
+      } else {
+        // 窗口缩放时将现有飞行体平滑约束在新空域边界内
+        const minX = arena.cardWidth / 2 + 22;
+        const maxX = Math.max(minX + 10, arena.width - arena.cardWidth / 2 - 22);
+        const minY = arena.topSafe + arena.cardHeight / 2;
+        const maxY = Math.max(
+          minY + 10,
+          arena.height - arena.bottomSafe - arena.cardHeight / 2,
+        );
+        for (const body of bodiesRef.current) {
+          body.x = Math.max(minX, Math.min(maxX, body.x));
+          body.y = Math.max(minY, Math.min(maxY, body.y));
+        }
+      }
+
+      // 首帧同步写入每张卡片像素坐标后再暴露 swarm 可见态，绝不出现 (0,0) 闪叠
+      for (const body of bodiesRef.current) {
+        const anchor = anchorRefs.current.get(body.id);
+        if (anchor) {
+          anchor.style.transform = `translate3d(${body.x.toFixed(1)}px, ${body.y.toFixed(1)}px, 0) translate(-50%, -50%) rotate(${body.bankDeg.toFixed(2)}deg)`;
+        }
+      }
+      stageEl.dataset.layout = "swarm";
+    },
+    [batchSeq, hidden],
+  );
+
+  // 每批新卡片就绪或舞台尺寸变化时同步初始化落位。
+  useLayoutEffect(() => {
+    if (hidden) return;
+    syncStageLayout(true);
+    const stageEl = stageRef.current;
+    if (!stageEl || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      syncStageLayout(false);
+    });
+    observer.observe(stageEl);
+    return () => observer.disconnect();
+  }, [items, batchSeq, hidden, syncStageLayout]);
+
+  // 驱动 60fps Boids 蜂群飞行循环（直写 GPU transform，零 React 重渲染）。
+  useEffect(() => {
+    if (hidden || expanded) return;
+    let rafId = 0;
+    let lastTime = performance.now();
+
+    const tick = (now: number) => {
+      const dtSec = (now - lastTime) / 1000;
+      lastTime = now;
+      const stageEl = stageRef.current;
+      if (stageEl) {
+        const rect = stageEl.getBoundingClientRect();
+        if (
+          rect.width >= SWARM_MIN_STAGE_WIDTH &&
+          rect.height >= SWARM_MIN_STAGE_HEIGHT
+        ) {
+          if (bodiesRef.current.length !== itemsRef.current.length) {
+            syncStageLayout(true);
+          }
+          if (bodiesRef.current.length) {
+            const localPointer = pointerRef.current
+              ? {
+                  x: pointerRef.current.x - rect.left,
+                  y: pointerRef.current.y - rect.top,
+                }
+              : null;
+            stepSwarmBodies(
+              bodiesRef.current,
+              {
+                width: rect.width,
+                height: rect.height,
+                topSafe: 146,
+                bottomSafe: 94,
+                cardWidth: 236,
+                cardHeight: 58,
+              },
+              dtSec,
+              now / 1000,
+              localPointer,
+              batchLeavingRef.current,
+            );
+            let anyAttracted = false;
+            for (const body of bodiesRef.current) {
+              if (body.attracted) anyAttracted = true;
+              const anchor = anchorRefs.current.get(body.id);
+              if (anchor) {
+                anchor.style.transform = `translate3d(${body.x.toFixed(1)}px, ${body.y.toFixed(1)}px, 0) translate(-50%, -50%) rotate(${body.bankDeg.toFixed(2)}deg)`;
+              }
+              const chip = cardRefs.current.get(body.id);
+              if (chip) {
+                if (body.attracted) chip.setAttribute("data-magnet", "true");
+                else if (chip.hasAttribute("data-magnet"))
+                  chip.removeAttribute("data-magnet");
+              }
+            }
+            anyMagnetActiveRef.current = anyAttracted;
+            if (stageEl.dataset.layout !== "swarm") {
+              stageEl.dataset.layout = "swarm";
+            }
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [hidden, expanded, batchSeq, syncStageLayout]);
+
   useEffect(() => {
     if (hidden) {
       setExpanded(null);
+      anyMagnetActiveRef.current = false;
     }
   }, [hidden]);
 
@@ -275,6 +528,7 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
   const openCard = (item: PlacedWelcomeFeature) => {
     const node = cardRefs.current.get(item.feature.id);
     if (!node) return;
+    anyMagnetActiveRef.current = false;
     window.clearTimeout(closeTimerRef.current);
     setExpanded({
       item,
@@ -306,7 +560,6 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
     <div
       ref={stageRef}
       className={`welcome-cards-stage${expanded ? " has-expanded" : ""}`}
-      data-layout="grid"
       aria-label="站点 AI 代表性功能引导"
     >
       <div className="welcome-hero-banner" aria-live="polite">
@@ -314,49 +567,64 @@ export function WorkspaceWelcomeCards({ hidden = false }: { hidden?: boolean }) 
           <MachineDecodeTitle
             key={headlineIndex}
             text={headlines[headlineIndex] || headlines[0]}
+            delayMs={60}
+            scrambleDurationMs={360}
+            charIntervalMs={62}
+            seed={headlineIndex + 13}
           />
         </h2>
       </div>
-      <div className="welcome-cards-grid">
-        {items.map((item) => {
-          const isOriginExpanded = expanded?.item.feature.id === item.feature.id;
-          const { feature } = item;
+      {items.map((item, idx) => {
+        const isOriginExpanded = expanded?.item.feature.id === item.feature.id;
+        const { feature, slot } = item;
+        const slotStyle = {
+          "--enter-delay": `${idx * 75}ms`,
+        } as CSSProperties;
 
-          return (
-            <div
-              key={`${batchSeq}-${feature.id}`}
-              className={`welcome-card-anchor${isOriginExpanded ? " is-origin-hidden" : ""}${batchLeaving ? " is-batch-leaving" : " is-batch-entering"}`}
+        return (
+          <div
+            key={`${batchSeq}-${feature.id}`}
+            ref={(el) => {
+              if (el) anchorRefs.current.set(feature.id, el);
+              else anchorRefs.current.delete(feature.id);
+            }}
+            className={`welcome-card-anchor${isOriginExpanded ? " is-origin-hidden" : ""}${batchLeaving ? " is-batch-leaving" : " is-batch-entering"}`}
+            style={slotStyle}
+            data-world-ui
+          >
+            <button
+              ref={(el) => {
+                if (el) cardRefs.current.set(feature.id, el);
+                else cardRefs.current.delete(feature.id);
+              }}
+              type="button"
+              className="welcome-card-chip"
               data-world-ui
+              aria-haspopup="dialog"
+              aria-expanded={isOriginExpanded}
+              onClick={(event) => {
+                event.stopPropagation();
+                openCard(item);
+              }}
             >
-              <button
-                ref={(el) => {
-                  if (el) cardRefs.current.set(feature.id, el);
-                  else cardRefs.current.delete(feature.id);
-                }}
-                type="button"
-                className="welcome-card-chip"
-                data-world-ui
-                aria-haspopup="dialog"
-                aria-expanded={isOriginExpanded}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  openCard(item);
-                }}
-              >
-                <span className="welcome-card-icon" aria-hidden="true">
-                  {FEATURE_ICONS[feature.id] || <PictureOutlined />}
+              <span className="welcome-card-icon" aria-hidden="true">
+                {FEATURE_ICONS[feature.id] || <PictureOutlined />}
+              </span>
+              <span className="welcome-card-body">
+                <span className="welcome-card-title">
+                  <MachineDecodeTitle
+                    text={feature.title}
+                    delayMs={slot.decodeDelayMs}
+                    replayKey={batchSeq}
+                    seed={idx + 3 + batchSeq * 11}
+                  />
                 </span>
-                <span className="welcome-card-body">
-                  <span className="welcome-card-title">
-                    <MachineDecodeTitle text={feature.title} />
-                  </span>
-                  <span className="welcome-card-tagline">{feature.tagline}</span>
-                </span>
-              </button>
-            </div>
-          );
-        })}
-      </div>
+                <span className="welcome-card-tagline">{feature.tagline}</span>
+              </span>
+            </button>
+          </div>
+        );
+      })}
 
       {expanded && (
         <div
