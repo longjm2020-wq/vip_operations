@@ -1,7 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  DISK_ELLIPSE_RATIO,
-  DISK_TILT_RAD,
+  WorkspaceImageWarpRenderer,
+  type WarpImpulseSample,
+} from "./workspace-image-warp";
+import {
   HORIZON_RIPPLE_LIFETIME_MS,
   HORIZON_RIPPLE_SPEED,
   applyGravitationalLensing,
@@ -17,6 +19,7 @@ import {
 } from "./workspace-horizon-field";
 
 const MAX_RIPPLES = 8;
+const HORIZON_BACKDROP_SRC = "/brand/workspace-horizon-reveal.jpg";
 
 /**
  * 「事件视界」全视口动态背景画布：
@@ -24,11 +27,14 @@ const MAX_RIPPLES = 8;
  * 2. 鼠标作为次级微引力透镜，滑过时实时扭曲背景星轨网格、引起视角视差偏移并激发出银蓝引力涟漪。
  */
 export function WorkspaceHorizonBackdrop() {
+  const warpCanvasRef = useRef<HTMLCanvasElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [warpReady, setWarpReady] = useState(false);
 
   useEffect(() => {
+    const warpCanvas = warpCanvasRef.current;
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!warpCanvas || !canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
@@ -47,12 +53,33 @@ export function WorkspaceHorizonBackdrop() {
     let ripples: HorizonRipple[] = [];
     let lastSpawn: { x: number; y: number; at: number } | null = null;
 
+    const warpRenderer = new WorkspaceImageWarpRenderer(
+      warpCanvas,
+      HORIZON_BACKDROP_SRC,
+      "horizon",
+      (ready) => {
+        if (disposed) return;
+        setWarpReady(ready);
+        if (ready) {
+          lastPaintAt = 0;
+          lastStepAt = 0;
+          render(performance.now(), true);
+        }
+      },
+    );
+
     const resize = () => {
       width = Math.max(window.innerWidth || 0, 320);
       height = Math.max(window.innerHeight || 0, 240);
       dpr = Math.min(window.devicePixelRatio || 1, 1.75);
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
+      const pxW = Math.round(width * dpr);
+      const pxH = Math.round(height * dpr);
+      warpCanvas.width = pxW;
+      warpCanvas.height = pxH;
+      warpCanvas.style.width = `${width}px`;
+      warpCanvas.style.height = `${height}px`;
+      canvas.width = pxW;
+      canvas.height = pxH;
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
 
@@ -61,40 +88,6 @@ export function WorkspaceHorizonBackdrop() {
       lastPaintAt = 0;
       lastStepAt = 0;
       render(performance.now(), true);
-    };
-
-    const drawDiskArcs = (
-      cx: number,
-      cy: number,
-      diskInner: number,
-      diskOuter: number,
-      frontHalf: boolean,
-    ) => {
-      const startAngle = frontHalf ? 0 : Math.PI;
-      const endAngle = frontHalf ? Math.PI : Math.PI * 2;
-      const ringCount = 5;
-
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(DISK_TILT_RAD);
-
-      for (let r = 0; r < ringCount; r++) {
-        const t = r / (ringCount - 1);
-        const rx = diskInner + (diskOuter - diskInner) * Math.pow(t, 1.12);
-        const ry = rx * DISK_ELLIPSE_RATIO;
-        const alpha = (frontHalf ? 0.24 : 0.14) * (1 - t * 0.55);
-
-        ctx.beginPath();
-        ctx.ellipse(0, 0, rx, ry, 0, startAngle, endAngle);
-        ctx.strokeStyle =
-          r % 2 === 0
-            ? `rgba(176, 214, 255, ${alpha.toFixed(3)})`
-            : `rgba(116, 178, 255, ${alpha.toFixed(3)})`;
-        ctx.lineWidth = r === 0 ? 1.55 : 0.9;
-        ctx.stroke();
-      }
-
-      ctx.restore();
     };
 
     const render = (now: number, force = false) => {
@@ -146,6 +139,24 @@ export function WorkspaceHorizonBackdrop() {
         pointer,
         ripples,
       );
+
+      // 先推进「事件视界」黑洞吸积盘原图纹理的引力透镜偏折与旋涡波纹
+      const warpImpulses: WarpImpulseSample[] = ripples.map((item) => ({
+        x: item.x,
+        y: item.y,
+        ageSec: Math.max(0, (now - item.born) * 0.001),
+        strength: item.strength,
+      }));
+      warpRenderer.render({
+        width,
+        height,
+        timeSec,
+        pointerX: pointer.x,
+        pointerY: pointer.y,
+        pointerActive: pointer.active,
+        impulses: warpImpulses,
+        reducedMotion: Boolean(reduced),
+      });
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
@@ -220,55 +231,10 @@ export function WorkspaceHorizonBackdrop() {
         ctx.fill();
       }
 
-      // 3. 后半弧吸积盘光环与背后微粒
-      drawDiskArcs(geom.cx, geom.cy, geom.diskInner, geom.diskOuter, false);
+      // 3. 悬浮银蓝开普勒吸积盘环带星尘微粒（与底层弯曲黑洞图像融合，不再绘制重复黑洞实心圆盖遮）
       for (let i = 0; i < particles.length; i++) {
         const p = particles[i];
-        if (p.inFront) continue;
-        const alpha = Math.min(0.92, p.baseAlpha * 0.65 + p.boost * 0.45);
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-        ctx.fillStyle =
-          p.hueMix > 0.45
-            ? `rgba(128, 192, 255, ${alpha.toFixed(3)})`
-            : `rgba(214, 234, 255, ${alpha.toFixed(3)})`;
-        ctx.fill();
-      }
-
-      // 4. 事件视界外层光子球光晕与中心暗影核
-      const photonHalo = ctx.createRadialGradient(
-        geom.cx,
-        geom.cy,
-        geom.eventRadius * 0.88,
-        geom.cx,
-        geom.cy,
-        geom.eventRadius * 2.15,
-      );
-      photonHalo.addColorStop(0, "rgba(188, 224, 255, 0.38)");
-      photonHalo.addColorStop(0.28, "rgba(104, 168, 255, 0.2)");
-      photonHalo.addColorStop(1, "rgba(6, 12, 24, 0)");
-      ctx.fillStyle = photonHalo;
-      ctx.beginPath();
-      ctx.arc(geom.cx, geom.cy, geom.eventRadius * 2.15, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(geom.cx, geom.cy, geom.eventRadius * 0.96, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(4, 8, 18, 0.82)";
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(geom.cx, geom.cy, geom.eventRadius, 0, Math.PI * 2);
-      ctx.strokeStyle = "rgba(196, 228, 255, 0.42)";
-      ctx.lineWidth = 1.35;
-      ctx.stroke();
-
-      // 5. 前半弧吸积盘光环与前方旋转星尘
-      drawDiskArcs(geom.cx, geom.cy, geom.diskInner, geom.diskOuter, true);
-      for (let i = 0; i < particles.length; i++) {
-        const p = particles[i];
-        if (!p.inFront) continue;
-        const alpha = Math.min(0.95, p.baseAlpha + p.boost * 0.52);
+        const alpha = Math.min(0.92, (p.inFront ? p.baseAlpha : p.baseAlpha * 0.55) + p.boost * 0.5);
         const r = p.size * (1 + p.boost * 0.45);
         ctx.beginPath();
         ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
@@ -398,6 +364,7 @@ export function WorkspaceHorizonBackdrop() {
     return () => {
       disposed = true;
       if (frame) cancelAnimationFrame(frame);
+      warpRenderer.dispose();
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("mouseleave", onPointerLeave);
@@ -408,11 +375,20 @@ export function WorkspaceHorizonBackdrop() {
   }, []);
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="workspace-future-backdrop-canvas"
-      data-horizon-canvas="true"
-      aria-hidden="true"
-    />
+    <>
+      <canvas
+        ref={warpCanvasRef}
+        className="workspace-future-backdrop-canvas"
+        data-warp-canvas="horizon"
+        data-warp-ready={warpReady ? "true" : "false"}
+        aria-hidden="true"
+      />
+      <canvas
+        ref={canvasRef}
+        className="workspace-future-backdrop-canvas"
+        data-horizon-canvas="true"
+        aria-hidden="true"
+      />
+    </>
   );
 }

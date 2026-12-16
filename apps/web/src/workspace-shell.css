@@ -42,6 +42,11 @@
   .workspace-future-backdrop-image {
   opacity: 0.24;
 }
+/* 逐像素实时动态交互画布就绪后，将静态 CSS 底图淡降至几乎透明（保留 DOM 與契约）交由实时画布驱动 */
+.workspace-future-backdrop:has([data-warp-ready="true"])
+  .workspace-future-backdrop-image {
+  opacity: 0.01 !important;
+}
 .workspace-future-backdrop[data-backdrop-id="ripple"]
   .workspace-future-backdrop-scrim,
 .workspace-future-backdrop[data-backdrop-id="lattice"]
@@ -97,11 +102,17 @@
 }
 .workspace-future .sidebar {
   z-index: 10;
-  background: rgba(12, 12, 14, 0.44) !important;
-  backdrop-filter: blur(24px) saturate(115%);
-  -webkit-backdrop-filter: blur(24px) saturate(115%);
-  border-right: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow: 4px 0 24px rgba(0, 0, 0, 0.2);
+  background: linear-gradient(
+    180deg,
+    rgba(18, 25, 38, 0.24) 0%,
+    rgba(14, 20, 32, 0.18) 100%
+  ) !important;
+  backdrop-filter: blur(24px) saturate(145%) brightness(1.08);
+  -webkit-backdrop-filter: blur(24px) saturate(145%) brightness(1.08);
+  border-right: 1px solid rgba(255, 255, 255, 0.13);
+  box-shadow:
+    inset -1px 0 0 rgba(255, 255, 255, 0.06),
+    4px 0 28px rgba(0, 0, 0, 0.14);
 }
 .workspace-future .sidebar .ant-layout-sider-children {
   display: flex;

@@ -1,4 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+  WorkspaceImageWarpRenderer,
+  type WarpImpulseSample,
+} from "./workspace-image-warp";
 import {
   LATTICE_IMPULSE_LIFETIME_MS,
   LATTICE_IMPULSE_SPEED,
@@ -14,6 +18,7 @@ import {
 } from "./workspace-lattice-field";
 
 const MAX_IMPULSES = 8;
+const LATTICE_BACKDROP_SRC = "/brand/workspace-lattice-reveal.jpg";
 
 /** 将平滑连续折线压入 Path2D（Quadratic 贝塞尔拟合，避免折线棱角）。 */
 function appendSmoothCurve(path: Path2D, coords: Float32Array): void {
@@ -36,11 +41,14 @@ function appendSmoothCurve(path: Path2D, coords: Float32Array): void {
  * 2. 鼠标滑过时实时点亮局部神经网络、牵引微粒位移、建立临时突触吸附线并触发传导脉冲波。
  */
 export function WorkspaceLatticeBackdrop() {
+  const warpCanvasRef = useRef<HTMLCanvasElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [warpReady, setWarpReady] = useState(false);
 
   useEffect(() => {
+    const warpCanvas = warpCanvasRef.current;
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!warpCanvas || !canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
@@ -59,12 +67,32 @@ export function WorkspaceLatticeBackdrop() {
     let impulses: LatticeImpulse[] = [];
     let lastSpawn: { x: number; y: number; at: number } | null = null;
 
+    const warpRenderer = new WorkspaceImageWarpRenderer(
+      warpCanvas,
+      LATTICE_BACKDROP_SRC,
+      "lattice",
+      (ready) => {
+        if (disposed) return;
+        setWarpReady(ready);
+        if (ready) {
+          lastPaintAt = 0;
+          render(performance.now(), true);
+        }
+      },
+    );
+
     const resize = () => {
       width = Math.max(window.innerWidth || 0, 320);
       height = Math.max(window.innerHeight || 0, 240);
       dpr = Math.min(window.devicePixelRatio || 1, 1.75);
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
+      const pxW = Math.round(width * dpr);
+      const pxH = Math.round(height * dpr);
+      warpCanvas.width = pxW;
+      warpCanvas.height = pxH;
+      warpCanvas.style.width = `${width}px`;
+      warpCanvas.style.height = `${height}px`;
+      canvas.width = pxW;
+      canvas.height = pxH;
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
 
@@ -108,6 +136,24 @@ export function WorkspaceLatticeBackdrop() {
       impulses = pruneLatticeImpulses(impulses, now);
       const timeSec = reduced ? 0 : now * 0.001;
       stepLatticeNodes(nodes, width, height, timeSec, now, pointer, impulses);
+
+      // 先同步推进底层「量子神经织网」图像纹理的逐像素流动与鼠标推波扭曲
+      const warpImpulses: WarpImpulseSample[] = impulses.map((item) => ({
+        x: item.x,
+        y: item.y,
+        ageSec: Math.max(0, (now - item.born) * 0.001),
+        strength: item.strength,
+      }));
+      warpRenderer.render({
+        width,
+        height,
+        timeSec,
+        pointerX: pointer.x,
+        pointerY: pointer.y,
+        pointerActive: pointer.active,
+        impulses: warpImpulses,
+        reducedMotion: Boolean(reduced),
+      });
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
@@ -346,6 +392,7 @@ export function WorkspaceLatticeBackdrop() {
     return () => {
       disposed = true;
       if (frame) cancelAnimationFrame(frame);
+      warpRenderer.dispose();
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("mouseleave", onPointerLeave);
@@ -356,11 +403,20 @@ export function WorkspaceLatticeBackdrop() {
   }, []);
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="workspace-future-backdrop-canvas"
-      data-lattice-canvas="true"
-      aria-hidden="true"
-    />
+    <>
+      <canvas
+        ref={warpCanvasRef}
+        className="workspace-future-backdrop-canvas"
+        data-warp-canvas="lattice"
+        data-warp-ready={warpReady ? "true" : "false"}
+        aria-hidden="true"
+      />
+      <canvas
+        ref={canvasRef}
+        className="workspace-future-backdrop-canvas"
+        data-lattice-canvas="true"
+        aria-hidden="true"
+      />
+    </>
   );
 }

@@ -165,6 +165,12 @@ static partial class ShellPolicy {
             LocalSessionHub.SelfTest();
             IndependentBrowser.SelfTest();
             FileInventory.SelfTest();
+            var rectNormal=DesktopShell.ComputeClientBoundsForNcCalcSize(100,100,1440,1000,false,8,8);
+            if(rectNormal.Left!=100 || rectNormal.Top!=100 || rectNormal.Right!=1440 || rectNormal.Bottom!=1000)throw new Exception("Normal window should remove left/right/bottom non-client borders");
+            var rectMax=DesktopShell.ComputeClientBoundsForNcCalcSize(-8,-8,1928,1088,true,8,8);
+            if(rectMax.Left!=0 || rectMax.Top!=0 || rectMax.Right!=1920 || rectMax.Bottom!=1080)throw new Exception("Maximized window should inset frame margins evenly");
+            if(DesktopShell.HitTestResizeBorder(new Point(2,500),new Size(1200,900),false)!=10)throw new Exception("Left border hit test failed");
+            if(DesktopShell.HitTestResizeBorder(new Point(600,898),new Size(1200,900),false)!=15)throw new Exception("Bottom border hit test failed");
             using(var probe=new TitleBarStrip(new Form())) {
                 using(var bmp=probe.RenderArgbSurface(1200,34)) {
                     if(bmp.Width!=1200 || bmp.Height!=34)throw new Exception("Invalid title bar glass surface");
@@ -654,6 +660,8 @@ static class WindowCaption {
     /// <summary>将顶部 34px 标题栏扩展为原生 DWM 亚克力磨砂透明玻璃帧（Win11 用 SystemBackdrop，Win10 自动回退 AccentPolicy）。</summary>
     public static void EnableTopGlassBackdrop(IntPtr hwnd,int topHeight,bool dark) {
         try {
+            int roundPref=2; // DWMWCP_ROUND
+            DwmSetWindowAttribute(hwnd,33,ref roundPref,sizeof(int));
             var margins=new DwmMargins { Left=0, Right=0, Top=Math.Max(0,topHeight), Bottom=0 };
             DwmExtendFrameIntoClientArea(hwnd,ref margins);
             int backdrop=BackdropTransientAcrylic;
@@ -763,7 +771,7 @@ sealed class DesktopShell : Form {
     [DllImport("user32.dll",ExactSpelling=true)]
     static extern int GetSystemMetrics(int index);
     [StructLayout(LayoutKind.Sequential)]
-    struct NativeRect { public int Left, Top, Right, Bottom; }
+    internal struct NativeRect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
     struct NcCalcSizeParams { public NativeRect R0, R1, R2; public IntPtr LpPos; }
     const uint SwpNoSize=0x0001,SwpNoMove=0x0002,SwpNoActivate=0x0010;
@@ -1041,18 +1049,47 @@ sealed class DesktopShell : Form {
         appliedCaptionTheme=null;
         UpdateCaptionTheme();
     }
+    internal static NativeRect ComputeClientBoundsForNcCalcSize(int left,int top,int right,int bottom,bool maximized,int frameX,int frameY) {
+        if(maximized) {
+            return new NativeRect {
+                Left=left+Math.Max(0,frameX),
+                Top=top+Math.Max(0,frameY),
+                Right=right-Math.Max(0,frameX),
+                Bottom=bottom-Math.Max(0,frameY)
+            };
+        }
+        return new NativeRect { Left=left, Top=top, Right=right, Bottom=bottom };
+    }
+    internal static int HitTestResizeBorder(Point clientPt,Size clientSize,bool maximized) {
+        if(maximized)return 0;
+        const int grip=6;
+        bool onLeft=clientPt.X>=0 && clientPt.X<=grip;
+        bool onRight=clientPt.X>=clientSize.Width-grip && clientPt.X<=clientSize.Width;
+        bool onTop=clientPt.Y>=0 && clientPt.Y<=grip;
+        bool onBottom=clientPt.Y>=clientSize.Height-grip && clientPt.Y<=clientSize.Height;
+        if(onTop && onLeft)return 13; // HTTOPLEFT
+        if(onTop && onRight)return 14; // HTTOPRIGHT
+        if(onBottom && onLeft)return 16; // HTBOTTOMLEFT
+        if(onBottom && onRight)return 17; // HTBOTTOMRIGHT
+        if(onLeft)return 10; // HTLEFT
+        if(onRight)return 11; // HTRIGHT
+        if(onTop)return 12; // HTTOP
+        if(onBottom)return 15; // HTBOTTOM
+        return 0;
+    }
     protected override void WndProc(ref Message message) {
         const int WmNcCalcSize=0x0083, WmNcHitTest=0x0084;
-        const int SmCyFrame=33, SmCxPaddedBorder=92;
+        const int SmCxFrame=32, SmCyFrame=33, SmCxPaddedBorder=92;
         if(message.Msg==WmNcCalcSize && message.WParam!=IntPtr.Zero) {
             var nc=(NcCalcSizeParams)Marshal.PtrToStructure(message.LParam,typeof(NcCalcSizeParams));
-            int originalTop=nc.R0.Top;
+            NativeRect original=nc.R0;
             base.WndProc(ref message);
             nc=(NcCalcSizeParams)Marshal.PtrToStructure(message.LParam,typeof(NcCalcSizeParams));
-            int topInset=WindowState==FormWindowState.Maximized
-                ? Math.Max(0,GetSystemMetrics(SmCyFrame)+GetSystemMetrics(SmCxPaddedBorder))
-                : 0;
-            nc.R0.Top=originalTop+topInset;
+            bool max=WindowState==FormWindowState.Maximized;
+            int pad=Math.Max(0,GetSystemMetrics(SmCxPaddedBorder));
+            int fx=Math.Max(0,GetSystemMetrics(SmCxFrame))+pad;
+            int fy=Math.Max(0,GetSystemMetrics(SmCyFrame))+pad;
+            nc.R0=ComputeClientBoundsForNcCalcSize(original.Left,original.Top,original.Right,original.Bottom,max,fx,fy);
             Marshal.StructureToPtr(nc,message.LParam,false);
             return;
         }
@@ -1060,10 +1097,9 @@ sealed class DesktopShell : Form {
         if(message.Msg==WmNcHitTest && WindowState==FormWindowState.Normal && message.Result==(IntPtr)1) {
             int lp=message.LParam.ToInt32();
             Point clientPt=PointToClient(new Point((short)(lp&0xFFFF),(short)((lp>>16)&0xFFFF)));
-            if(clientPt.Y>=0 && clientPt.Y<=5) {
-                if(clientPt.X<=8) message.Result=(IntPtr)13; // HTTOPLEFT
-                else if(clientPt.X>=ClientSize.Width-8) message.Result=(IntPtr)14; // HTTOPRIGHT
-                else message.Result=(IntPtr)12; // HTTOP
+            int hit=HitTestResizeBorder(clientPt,ClientSize,false);
+            if(hit!=0) {
+                message.Result=(IntPtr)hit;
                 return;
             }
         }

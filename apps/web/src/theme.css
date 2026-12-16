@@ -31,16 +31,16 @@
   --app-text-secondary: var(--app-secondary);
   --app-surface-card: var(--app-glass-surface);
   --app-surface-elevated: var(--app-glass-elevated);
-  --app-glass-surface: rgba(16, 20, 29, 0.56);
-  --app-glass-surface-hover: rgba(24, 30, 42, 0.68);
-  --app-glass-elevated: rgba(22, 27, 38, 0.72);
-  --app-glass-muted: rgba(20, 25, 36, 0.44);
-  --app-glass-border: rgba(255, 255, 255, 0.1);
-  --app-glass-border-strong: rgba(255, 255, 255, 0.18);
-  --app-glass-highlight: rgba(255, 255, 255, 0.055);
-  --app-glass-shadow: 0 12px 34px rgba(2, 6, 16, 0.34);
-  --app-glass-blur: blur(20px) saturate(128%);
-  --app-glass-blur-heavy: blur(24px) saturate(135%);
+  --app-glass-surface: rgba(16, 22, 34, 0.28);
+  --app-glass-surface-hover: rgba(24, 34, 52, 0.42);
+  --app-glass-elevated: rgba(18, 25, 38, 0.48);
+  --app-glass-muted: rgba(16, 22, 34, 0.2);
+  --app-glass-border: rgba(255, 255, 255, 0.13);
+  --app-glass-border-strong: rgba(255, 255, 255, 0.22);
+  --app-glass-highlight: rgba(255, 255, 255, 0.09);
+  --app-glass-shadow: 0 10px 32px rgba(2, 6, 18, 0.26);
+  --app-glass-blur: blur(22px) saturate(140%);
+  --app-glass-blur-heavy: blur(26px) saturate(146%);
   --app-surface-hover: var(--app-hover);
   --app-border-subtle: var(--app-shell-border);
   --app-accent: #8fa9ff;
@@ -62,9 +62,9 @@
   --app-warning-bg: #403019;
   --app-shadow: #02061740;
   --app-header: #121317f5;
-  --app-header-glass: rgba(18, 18, 20, 0.74);
-  --app-header-glass-border: rgba(255, 255, 255, 0.09);
-  --app-header-glass-highlight: rgba(255, 255, 255, 0.04);
+  --app-header-glass: rgba(16, 22, 34, 0.34);
+  --app-header-glass-border: rgba(255, 255, 255, 0.11);
+  --app-header-glass-highlight: rgba(255, 255, 255, 0.07);
   --app-glow: #3d5afe14;
   --app-hero-start: #1c202c;
   --app-hero-end: #13151b;
@@ -125,16 +125,16 @@
   --app-text-secondary: var(--app-secondary);
   --app-surface-card: var(--app-glass-surface);
   --app-surface-elevated: var(--app-glass-elevated);
-  --app-glass-surface: rgba(255, 255, 255, 0.72);
-  --app-glass-surface-hover: rgba(255, 255, 255, 0.84);
-  --app-glass-elevated: rgba(255, 255, 255, 0.82);
-  --app-glass-muted: rgba(244, 247, 253, 0.64);
+  --app-glass-surface: rgba(255, 255, 255, 0.56);
+  --app-glass-surface-hover: rgba(255, 255, 255, 0.72);
+  --app-glass-elevated: rgba(255, 255, 255, 0.72);
+  --app-glass-muted: rgba(248, 250, 255, 0.44);
   --app-glass-border: rgba(30, 42, 74, 0.1);
   --app-glass-border-strong: rgba(30, 42, 74, 0.18);
-  --app-glass-highlight: rgba(255, 255, 255, 0.78);
-  --app-glass-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
-  --app-glass-blur: blur(20px) saturate(128%);
-  --app-glass-blur-heavy: blur(24px) saturate(135%);
+  --app-glass-highlight: rgba(255, 255, 255, 0.9);
+  --app-glass-shadow: 0 8px 28px rgba(15, 23, 42, 0.07);
+  --app-glass-blur: blur(22px) saturate(135%);
+  --app-glass-blur-heavy: blur(26px) saturate(142%);
   --app-surface-hover: var(--app-hover);
   --app-border-subtle: var(--app-shell-border);
   --app-accent: #3f5be2;
@@ -153,9 +153,9 @@
   --app-warning-bg: #fff8df;
   --app-shadow: #1524530c;
   --app-header: #ffffffef;
-  --app-header-glass: rgba(255, 255, 255, 0.78);
-  --app-header-glass-border: rgba(30, 42, 74, 0.08);
-  --app-header-glass-highlight: rgba(255, 255, 255, 0.75);
+  --app-header-glass: rgba(255, 255, 255, 0.6);
+  --app-header-glass-border: rgba(30, 42, 74, 0.09);
+  --app-header-glass-highlight: rgba(255, 255, 255, 0.85);
   --app-glow: #435ee514;
   --app-hero-start: #f2f5ff;
   --app-hero-end: #ffffff;
@@ -184,6 +184,18 @@ html,
 body {
   background: var(--app-bg);
   color: var(--app-text);
+}
+:root[data-theme="dark"] body {
+  background-image:
+    radial-gradient(ellipse 68% 58% at 14% 24%, rgba(56, 128, 224, 0.11) 0%, transparent 65%),
+    radial-gradient(ellipse 62% 54% at 86% 78%, rgba(44, 186, 198, 0.09) 0%, transparent 65%);
+  background-attachment: fixed;
+}
+:root[data-theme="light"] body {
+  background-image:
+    radial-gradient(ellipse 72% 58% at 12% 18%, rgba(92, 134, 245, 0.1) 0%, transparent 65%),
+    radial-gradient(ellipse 65% 56% at 88% 82%, rgba(56, 189, 218, 0.08) 0%, transparent 65%);
+  background-attachment: fixed;
 }
 ::selection {
   background: var(--app-accent-soft);

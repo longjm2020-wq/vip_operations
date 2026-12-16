@@ -5,6 +5,7 @@ import {
   getHorizonGeometry,
   stepAccretionParticles,
 } from "../../apps/web/src/workspace-horizon-field.js";
+import { computeFallbackWarpDisplacement } from "../../apps/web/src/workspace-image-warp.js";
 import {
   buildLatticeEdges,
   createLatticeNodes,
@@ -127,5 +128,55 @@ describe("事件视界引力透镜物理引擎", () => {
     );
     expect(shift).toBeGreaterThan(5);
     expect(withPointer.strain).toBeGreaterThan(withoutPointer.strain);
+  });
+
+  test("量子神经织网与事件视界底图纹理位移场均随鼠标位置产生动态响应", () => {
+    const idleLattice = computeFallbackWarpDisplacement(640, 400, "lattice", {
+      width: 1280,
+      height: 800,
+      timeSec: 1.5,
+      pointerX: -9999,
+      pointerY: -9999,
+      pointerActive: 0,
+      impulses: [],
+      reducedMotion: false,
+    });
+    const hoverLattice = computeFallbackWarpDisplacement(640, 400, "lattice", {
+      width: 1280,
+      height: 800,
+      timeSec: 1.5,
+      pointerX: 600,
+      pointerY: 380,
+      pointerActive: 1,
+      impulses: [],
+      reducedMotion: false,
+    });
+    expect(
+      Math.hypot(hoverLattice.dx - idleLattice.dx, hoverLattice.dy - idleLattice.dy),
+    ).toBeGreaterThan(5);
+
+    const idleHorizon = computeFallbackWarpDisplacement(640, 400, "horizon", {
+      width: 1280,
+      height: 800,
+      timeSec: 1.5,
+      pointerX: -9999,
+      pointerY: -9999,
+      pointerActive: 0,
+      impulses: [],
+      reducedMotion: false,
+    });
+    const hoverHorizon = computeFallbackWarpDisplacement(640, 400, "horizon", {
+      width: 1280,
+      height: 800,
+      timeSec: 1.5,
+      pointerX: 600,
+      pointerY: 380,
+      pointerActive: 1,
+      impulses: [],
+      reducedMotion: false,
+    });
+    expect(
+      Math.hypot(hoverHorizon.dx - idleHorizon.dx, hoverHorizon.dy - idleHorizon.dy),
+    ).toBeGreaterThan(5);
   });
 });

@@ -51,7 +51,11 @@ a {
   min-height: 100vh;
 }
 .sidebar {
-  background: var(--app-surface) !important;
+  background: var(--app-glass-surface) !important;
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border-right: 1px solid var(--app-glass-border);
+  box-shadow: inset -1px 0 0 var(--app-glass-highlight);
   position: sticky !important;
   top: 0;
   height: 100vh;
