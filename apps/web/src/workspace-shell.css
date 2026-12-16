@@ -5,7 +5,7 @@
   color: var(--app-text);
   color-scheme: inherit;
 }
-/* 工作台全视口底层背景画布：延伸至磨砂左侧栏与顶栏下方，忠实还原背景本色 */
+/* 工作台全视口底层背景画布：固定铺满全站视口，延伸至磨砂左侧栏与顶栏下方，忠实还原背景本色 */
 .workspace-future-backdrop {
   position: fixed;
   inset: 0;
@@ -13,6 +13,23 @@
   pointer-events: none;
   overflow: hidden;
   background: #08080a;
+}
+:root[data-theme="light"] .workspace-future-backdrop {
+  background: #f3f6fc;
+}
+:root[data-theme="light"] .workspace-future-backdrop-canvas,
+:root[data-theme="light"] .workspace-future-backdrop-image {
+  filter: invert(0.94) hue-rotate(180deg) saturate(1.15);
+  opacity: 0.34 !important;
+}
+:root[data-theme="light"]
+  .workspace-future-backdrop
+  .workspace-future-backdrop-scrim {
+  background: radial-gradient(
+    ellipse 92% 84% at 52% 48%,
+    rgba(243, 246, 252, 0.06) 0%,
+    rgba(235, 241, 252, 0.34) 100%
+  ) !important;
 }
 .workspace-future-backdrop-image,
 .workspace-future-backdrop-canvas {

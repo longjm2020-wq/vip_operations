@@ -72,7 +72,7 @@ export function AccountMenu({
       const saved = await saveCustomWorkspaceBackdropFile(file);
       setCustomBackdropSrc(saved.src);
       setBackdropId(saved.id);
-      message.success("工作台背景已更新");
+      message.success("界面背景已更新");
     } catch (e) {
       message.error((e as Error).message);
     } finally {
@@ -165,7 +165,7 @@ export function AccountMenu({
       <input
         ref={backdropFileRef}
         type="file"
-        aria-label="上传自定义工作台背景"
+        aria-label="上传自定义界面背景"
         accept="image/jpeg,image/png,image/webp"
         hidden
         onChange={(event) => {
@@ -221,11 +221,11 @@ export function AccountMenu({
               <div
                 className="account-backdrop-section"
                 role="radiogroup"
-                aria-label="工作台背景切换"
+                aria-label="界面背景切换"
                 onClick={(event) => event.stopPropagation()}
               >
                 <div className="account-backdrop-head">
-                  <span>工作台背景</span>
+                  <span>界面背景</span>
                   <small>{activeLabel}</small>
                 </div>
                 <div className="account-backdrop-grid">
@@ -329,7 +329,7 @@ export function AccountMenu({
                       type="button"
                       className="account-backdrop-upload-card"
                       disabled={backdropBusy}
-                      title="上传本地 JPG / PNG / WebP 图片作为工作台背景"
+                      title="上传本地 JPG / PNG / WebP 图片作为全站界面背景"
                       onClick={() => backdropFileRef.current?.click()}
                     >
                       <UploadOutlined />

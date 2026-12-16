@@ -559,25 +559,28 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     });
   }
 
-  // 4. 业务页（库存明细）：顶栏、左侧栏与卡片统一采用净透磨砂玻璃质感
+  // 4. 业务页（库存明细）：背景全站生效 + 顶栏与左侧栏维持磨砂 + 卡片维持净透
   await page.goto("/operations/vip/inventory");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await expect(page.locator(".workspace-future-backdrop")).toHaveCount(0);
+  await expect(page.locator(".workspace-future-backdrop")).toHaveCount(1);
 
   const lightBiz = await page.evaluate(() => {
     const topbar = document.querySelector<HTMLElement>(".topbar");
     const sider = document.querySelector<HTMLElement>(".sidebar");
+    const layout = document.querySelector<HTMLElement>(".workspace > .ant-layout");
     return {
       topbarBg: topbar ? getComputedStyle(topbar).backgroundColor : "",
       topbarBlur: topbar ? getComputedStyle(topbar).backdropFilter : "",
       siderBg: sider ? getComputedStyle(sider).backgroundColor : "",
       siderBlur: sider ? getComputedStyle(sider).backdropFilter : "",
+      layoutBg: layout ? getComputedStyle(layout).backgroundColor : "",
     };
   });
   expect(lightBiz.topbarBlur).toContain("blur(18px)");
   expect(lightBiz.topbarBg).toContain("rgba(");
   expect(lightBiz.siderBlur).toContain("blur(");
   expect(lightBiz.siderBg).toContain("rgba(");
+  expect(lightBiz.layoutBg).toBe("rgba(0, 0, 0, 0)");
   await page.screenshot({
     path: test.info().outputPath("business-topbar-frosted-light.png"),
     animations: "disabled",

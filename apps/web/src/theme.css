@@ -189,18 +189,6 @@ body {
   background: var(--app-bg);
   color: var(--app-text);
 }
-:root[data-theme="dark"] body {
-  background-image:
-    radial-gradient(ellipse 68% 58% at 14% 24%, rgba(56, 128, 224, 0.11) 0%, transparent 65%),
-    radial-gradient(ellipse 62% 54% at 86% 78%, rgba(44, 186, 198, 0.09) 0%, transparent 65%);
-  background-attachment: fixed;
-}
-:root[data-theme="light"] body {
-  background-image:
-    radial-gradient(ellipse 72% 58% at 12% 18%, rgba(92, 134, 245, 0.1) 0%, transparent 65%),
-    radial-gradient(ellipse 65% 56% at 88% 82%, rgba(56, 189, 218, 0.08) 0%, transparent 65%);
-  background-attachment: fixed;
-}
 ::selection {
   background: var(--app-accent-soft);
   color: var(--app-accent);

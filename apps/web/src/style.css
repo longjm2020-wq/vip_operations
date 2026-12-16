@@ -48,9 +48,19 @@ a {
   font-weight: 500;
 }
 .workspace {
+  position: relative;
+  isolation: isolate;
   min-height: 100vh;
+  background: transparent;
+}
+.workspace > .ant-layout {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  background: transparent !important;
 }
 .sidebar {
+  z-index: 10;
   background: var(--app-sider-glass) !important;
   backdrop-filter: var(--app-glass-frame-blur);
   -webkit-backdrop-filter: var(--app-glass-frame-blur);
