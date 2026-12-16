@@ -20,20 +20,17 @@
   background: transparent;
   transition: background-color 260ms var(--stage-ease), box-shadow 260ms var(--stage-ease);
 }
-/* 对话/目标/AI 员工/知识库等工作视图采用无硬边框液态玻璃层，柔和穿透动态背景 */
+/* 对话/目标/AI 员工/知识库等工作视图保持背后动态场景净透清晰，仅靠柔和微透衬底保证文字与卡片阅读 */
 .workspace-columns.workspace-stage[data-stage]:not([data-stage="ambient"]) {
-  background: rgba(10, 14, 22, 0.28);
-  backdrop-filter: blur(20px) saturate(135%);
-  -webkit-backdrop-filter: blur(20px) saturate(135%);
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.035),
-    inset 0 1px 0 rgba(255, 255, 255, 0.045),
-    0 12px 38px rgba(0, 0, 0, 0.22);
+  background: rgba(8, 12, 20, 0.14);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.03);
 }
-/* 选用任意动态背景（深海波纹/量子神经织网/事件视界）时，工作视图保持净透质感 */
+/* 选用任意动态背景（深海波纹/量子神经织网/事件视界）时，工作视图保持极致清透质感 */
 .workspace-future:has(.workspace-future-backdrop[data-backdrop-kind="dynamic"])
   .workspace-columns.workspace-stage[data-stage]:not([data-stage="ambient"]) {
-  background: rgba(8, 12, 22, 0.22);
+  background: rgba(6, 10, 18, 0.12);
 }
 .workspace-columns.workspace-stage.is-resizing-browser {
   user-select: none;
@@ -703,28 +700,26 @@
 }
 
 .workspace-stage .assistant-compose-pill {
-  border-color: rgba(255, 255, 255, 0.055);
-  background: rgba(16, 22, 34, 0.26);
-  backdrop-filter: blur(22px) saturate(142%);
-  -webkit-backdrop-filter: blur(22px) saturate(142%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.055),
-    inset 0 0 18px rgba(255, 255, 255, 0.015),
-    0 12px 30px rgba(0, 0, 0, 0.26);
-}
-.workspace-stage .assistant-compose-pill:hover {
-  border-color: color-mix(in srgb, var(--app-accent-border) 52%, rgba(255, 255, 255, 0.1));
-  background: rgba(24, 34, 52, 0.42);
-}
-.workspace-stage .assistant-compose .ant-sender {
   border-color: rgba(255, 255, 255, 0.065);
-  background: rgba(16, 22, 34, 0.36);
-  backdrop-filter: blur(24px) saturate(145%);
-  -webkit-backdrop-filter: blur(24px) saturate(145%);
+  background: rgba(14, 20, 34, 0.16);
+  backdrop-filter: blur(6px) saturate(130%);
+  -webkit-backdrop-filter: blur(6px) saturate(130%);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    inset 0 0 20px rgba(255, 255, 255, 0.015),
-    0 14px 36px rgba(0, 0, 0, 0.32);
+    0 10px 26px rgba(0, 0, 0, 0.22);
+}
+.workspace-stage .assistant-compose-pill:hover {
+  border-color: color-mix(in srgb, var(--app-accent-border) 52%, rgba(255, 255, 255, 0.12));
+  background: rgba(20, 30, 50, 0.26);
+}
+.workspace-stage .assistant-compose .ant-sender {
+  border-color: rgba(255, 255, 255, 0.075);
+  background: rgba(14, 20, 34, 0.24);
+  backdrop-filter: blur(8px) saturate(135%);
+  -webkit-backdrop-filter: blur(8px) saturate(135%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.065),
+    0 12px 30px rgba(0, 0, 0, 0.26);
 }
 .workspace-stage .assistant-compose .ant-sender:focus-within {
   border-color: var(--app-accent-border);
