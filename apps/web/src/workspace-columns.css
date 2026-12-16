@@ -17,12 +17,12 @@
   border: 1px solid rgba(255, 255, 255, 0.09);
   background-clip: padding-box;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.22);
-  background: rgba(8, 10, 16, 0.14);
+  background: rgba(8, 8, 10, 0.14);
   transition: background-color 260ms var(--stage-ease);
 }
 /* 对话/目标/AI 员工/知识库等工作视图柔和压暗舞台底色，确保长文本与数据面板清晰易读且四角圆润无裁切缺陷 */
 .workspace-columns.workspace-stage[data-stage]:not([data-stage="ambient"]) {
-  background: rgba(10, 12, 18, 0.78);
+  background: rgba(10, 10, 12, 0.76);
 }
 .workspace-columns.workspace-stage.is-resizing-browser {
   user-select: none;
@@ -31,22 +31,15 @@
   pointer-events: none;
 }
 
-/* 顶栏液态磨砂玻璃 + 主屏幕四周严格对称 8px 呼吸留白，无缝衔接全视口背景 */
+/* 顶栏纯中性无偏色磨砂玻璃 + 主屏幕四周严格对称 8px 呼吸留白，无缝还原全视口背景本色 */
 .workspace-future:has(.workspace-columns) > .ant-layout > .topbar {
   position: relative;
   z-index: 40;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.11);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
   padding: 0 16px;
-  background: linear-gradient(
-    180deg,
-    rgba(20, 27, 44, 0.46) 0%,
-    rgba(14, 19, 32, 0.36) 100%
-  );
-  backdrop-filter: blur(24px) saturate(175%);
-  -webkit-backdrop-filter: blur(24px) saturate(175%);
+  background: rgba(12, 12, 14, 0.36);
+  backdrop-filter: blur(24px) saturate(115%);
+  -webkit-backdrop-filter: blur(24px) saturate(115%);
 }
 .workspace-future:has(.workspace-columns) > .ant-layout > .content {
   padding: 8px;

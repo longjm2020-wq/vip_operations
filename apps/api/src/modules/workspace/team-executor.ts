@@ -158,7 +158,8 @@ const localRetouchPythonTool = {
         title: { type: "string", description: "本次本机批量修图任务标题" },
         inputDir: {
           type: "string",
-          description: "用户指定的本机图片文件夹绝对路径，例如 D:\\Desktop\\修图测试",
+          description:
+            "必须原样填写用户在本任务消息中明确提供的本机图片文件夹完整绝对路径（严禁自行编造、猜测或改写路径）",
         },
         outputSubdir: {
           type: "string",
@@ -892,7 +893,8 @@ const localVideoPythonTool = {
         title: { type: "string", description: "本次本机剪辑任务标题" },
         inputDir: {
           type: "string",
-          description: "用户指定的本机视频文件夹绝对路径，例如 D:\\Desktop\\手机视频",
+          description:
+            "必须原样填写用户在本任务消息中明确提供的本机视频文件夹完整绝对路径（严禁自行编造、猜测或改写路径）",
         },
         outputSubdir: {
           type: "string",
@@ -1119,7 +1121,8 @@ const localSilentDataPythonTool = {
         title: { type: "string", description: "本次本机静默批处理任务标题" },
         inputDir: {
           type: "string",
-          description: "用户指定的本机文件夹绝对路径，例如 D:\\Desktop\\销售报表",
+          description:
+            "必须原样填写用户在本任务消息中明确提供的本机文件夹完整绝对路径（严禁自行编造、猜测或改写路径）",
         },
         outputSubdir: {
           type: "string",
@@ -1983,9 +1986,7 @@ export async function executeTeamRun(
           return extractHandoffPacket(a, prodName);
         });
         const stepHasLocalWinDir = Boolean(
-          extractLocalWindowsDirFromGoal(
-            [input.goal, step.title, step.instruction].join("\n"),
-          ),
+          extractLocalWindowsDirFromGoal(input.goal),
         );
         const selfCheckProtocol = buildSelfCheckProtocol(
           step.deliverable,
@@ -3012,10 +3013,12 @@ export async function runTeamExecution(
         );
     };
     const files = await ownedAgentFiles(c, request.fileIds);
-    const localPythonDevice = (mediaContext || extractLocalWindowsDirFromGoal(input.goal + "\n" + request.prompt)) &&
-      ["plan", "execute"].includes(request.purpose)
-      ? await findReadyLocalPythonDevice(c.actor.id)
-      : null;
+    // 仅以用户原始任务与补充说明（input.goal）作为本机文件夹路径的唯一权威来源，严禁采信规划模型编造的路径
+    const goalLocalDir = extractLocalWindowsDirFromGoal(input.goal);
+    const localPythonDevice =
+      Boolean(goalLocalDir) && ["plan", "execute"].includes(request.purpose)
+        ? await findReadyLocalPythonDevice(c.actor.id)
+        : null;
     const waitLocalScriptJob = async (jobId: string) => {
       const deadline = Date.now() + 20 * 60 * 1000;
       let pollDelay = 350;
@@ -3168,18 +3171,16 @@ export async function runTeamExecution(
       input.settings.allowWeb &&
       employee?.kind !== "review" &&
       ["researcher", "custom"].includes(request.member.role);
-    const stepLocalDir = extractLocalWindowsDirFromGoal(
-      `${input.goal}\n${request.prompt}`,
-    );
+    const stepLocalDir = goalLocalDir;
     const canRunLocalRetouch =
       Boolean(localPythonDevice) &&
-      (allowImageForStep || Boolean(stepLocalDir)) &&
+      Boolean(stepLocalDir) &&
       request.purpose === "execute" &&
       employee?.kind !== "review" &&
       ["designer", "custom"].includes(request.member.role);
     const canRunLocalVideo =
       Boolean(localPythonDevice) &&
-      (allowVideoForStep || Boolean(stepLocalDir)) &&
+      Boolean(stepLocalDir) &&
       request.purpose === "execute" &&
       employee?.kind !== "review" &&
       ["video", "custom"].includes(request.member.role);
@@ -3302,7 +3303,9 @@ export async function runTeamExecution(
                 },
               ]
             : []),
-          ...(localPythonDevice && ["plan", "execute"].includes(request.purpose)
+          ...(localPythonDevice &&
+          stepLocalDir &&
+          ["plan", "execute"].includes(request.purpose)
             ? [
                 {
                   type: "text",
@@ -3311,13 +3314,11 @@ export async function runTeamExecution(
                       available: true,
                       deviceName: localPythonDevice.name,
                       envReady: localPythonDevice.localPythonEnv.ready,
-                      ...(stepLocalDir ? { detectedInputDir: stepLocalDir } : {}),
+                      detectedInputDir: stepLocalDir,
                       guidance:
                         request.purpose === "plan"
-                          ? "用户已连接支持本机 Python 修图/剪辑的 Windows 桌面助手。如任务给出本机文件夹路径（例如 D:\\Desktop\\修图测试），允许直接规划对应执行步骤，无需因为未上传文件而拦截。"
-                          : stepLocalDir
-                            ? `检测到本机素材目录为「${stepLocalDir}」。请立即调用 run_local_retouch_python（三引擎旗舰修图：常规批量保真用 engine="local" 本机 GPU 无损融合；大批同款想兼顾主图大片质感与成本用 engine="hybrid" 智能混合模式；全量要求 AI 去碎发/去重褶用 engine="ai_cloud"；支持参考拆解 referenceMode="auto"/"reference_guided"、渠道预设 channelPreset、整组零跳色 seriesLock 与前后对比图 includeBeforeAfter，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑：推荐两阶段工作流——先调用 editMode="probe_only" 秒级获取本机真实素材清单 mediaInventory，再基于真实素材策划含特效/转场/字幕花字/滤镜/精细调节的完整 editPlan，随后调用 editMode="plan_driven" 驱动脚本极速剪辑；若用户明确要求先看方案确认再剪，则在 probe_only 后先输出完整剪辑方案等待确认），并将 inputDir 设为该精确路径；同时依据公司知识库视觉规范配置相关参数。禁止索要用户上传原片附件。高清成品将保留在用户本机输出文件夹，工具会自动回传对比图与压缩预览图；拿到结果后简明汇总剪辑方案亮点、所用硬件编码器与耗时、本机输出目录与处理统计即可。`
-                            : "用户已连接支持本机 Python 的桌面助手。当任务包含本机文件夹路径时，立即直接调用 run_local_retouch_python（修图，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑，推荐先 probe_only 侦察素材再 plan_driven 方案驱动执行），无需长篇前置说明。高清成品将保留在用户本机输出文件夹，工具会自动回传压缩预览图；拿到结果后简明汇总本机输出目录与处理统计即可。",
+                          ? `用户在本任务中已明确提供本机文件夹路径「${stepLocalDir}」，且已连接支持本机 Python 修图/剪辑的 Windows 桌面助手。规划对应执行步骤时必须严格沿用该精确路径（严禁编造或篡改盘符与目录名），无需因为未上传文件而拦截。`
+                          : `检测到用户提供的本机素材目录为「${stepLocalDir}」。请立即调用 run_local_retouch_python（三引擎旗舰修图：常规批量保真用 engine="local" 本机 GPU 无损融合；大批同款想兼顾主图大片质感与成本用 engine="hybrid" 智能混合模式；全量要求 AI 去碎发/去重褶用 engine="ai_cloud"；支持参考拆解 referenceMode="auto"/"reference_guided"、渠道预设 channelPreset、整组零跳色 seriesLock 与前后对比图 includeBeforeAfter，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑：推荐两阶段工作流——先调用 editMode="probe_only" 秒级获取本机真实素材清单 mediaInventory，再基于真实素材策划含特效/转场/字幕花字/滤镜/精细调节的完整 editPlan，随后调用 editMode="plan_driven" 驱动脚本极速剪辑；若用户明确要求先看方案确认再剪，则在 probe_only 后先输出完整剪辑方案等待确认），并将 inputDir 严格设为「${stepLocalDir}」；同时依据公司知识库视觉规范配置相关参数。禁止索要用户上传原片附件。高清成品将保留在用户本机输出文件夹，工具会自动回传对比图与压缩预览图；拿到结果后简明汇总剪辑方案亮点、所用硬件编码器与耗时、本机输出目录与处理统计即可。`,
                     },
                   }),
                 },
@@ -3924,11 +3925,28 @@ export async function runTeamExecution(
                   : name === "run_local_video_python"
                     ? ("video_edit_batch" as const)
                     : ("silent_data_batch" as const);
+              if (!stepLocalDir) {
+                throw new TeamNeedsUser(
+                  "未在任务中检测到有效的本机文件夹路径；如需批处理电脑本地素材，请点击底部「⚡ 本机文件夹」选择真实文件夹后再试，或直接上传图片附件。",
+                );
+              }
               const normalizedArgs = normalizeLocalScriptToolArgs(
                 scriptKind,
                 parsedArgs,
                 stepLocalDir,
               );
+              // 防止模型自行篡改或编造未在用户原文中出现的盘符/目录路径，强制锁回用户提供的真实路径
+              const candidateDir =
+                typeof normalizedArgs.inputDir === "string"
+                  ? normalizedArgs.inputDir
+                  : "";
+              if (
+                !candidateDir ||
+                (candidateDir.toLowerCase() !== stepLocalDir.toLowerCase() &&
+                  !input.goal.toLowerCase().includes(candidateDir.toLowerCase()))
+              ) {
+                normalizedArgs.inputDir = stepLocalDir;
+              }
             // 若用户在本任务对话中上传了参考图附件，自动压缩并注入给本机引擎执行「参考拆解修图」
             let uploadedRefFileId = "";
             if (
@@ -4579,9 +4597,7 @@ export async function runTeamExecution(
       const completed =
         request.purpose === "execute" &&
         executionSchema.parse(data).status === "completed";
-      const mentionsWinDir = /[A-Za-z]:\\/.test(
-        `${input.goal}\n${request.prompt}`,
-      );
+      const mentionsWinDir = Boolean(goalLocalDir);
       const correctiveTool =
         request.step?.deliverable === "document"
           ? "create_document"

@@ -1614,4 +1614,115 @@ describe("本机 Python 修图与剪辑受控执行闭环", () => {
       await sim;
     }
   });
+
+  it("用户未提供本机路径时不暴露本机修图工具也不注入示例路径，防止模型编造 D:\\Desktop\\修图测试", async () => {
+    const deviceId = await registerReadyWindowsDevice("1", "在线桌面机");
+    const runId = randomUUID();
+    const lease = randomUUID();
+    const retoucherId = randomUUID();
+    const retoucherProfile = {
+      ...employeeTemplate("image"),
+      name: "修图师",
+      workModel: { mode: "fixed" as const, modelIds: ["engine/fixed"] },
+    };
+    const memberId = employeeMemberId(retoucherId);
+    const baseSettings = defaultTeamSettings();
+    const settings = {
+      ...baseSettings,
+      allowWeb: false,
+      members: baseSettings.members.map((m) =>
+        m.id === "writing"
+          ? {
+              ...m,
+              id: memberId,
+              name: "修图师",
+              role: "designer" as const,
+              modelMode: "fixed" as const,
+              modelId: "engine/fixed",
+            }
+          : m,
+      ),
+    };
+    const input = {
+      id: runId,
+      engine: "native" as const,
+      goal: "按知识库规范精修商品主图，输出 9:16、2K 高清成品",
+      attachmentIds: [],
+      useKnowledge: false,
+      model: "engine/fixed",
+      settings,
+      employeeContext: {
+        origin: "direct" as const,
+        employeeId: retoucherId,
+        employees: [{ id: retoucherId, version: 1, profile: retoucherProfile }],
+        maxModelCalls: 40,
+      },
+      settingsVersion: 1,
+    };
+    await f.db!.query(
+      "INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,status,lease_id,heartbeat_at) VALUES($1,1,'hash-nolocal',$2::jsonb,'PLANNING',$3,now())",
+      [runId, JSON.stringify(input), lease],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employees(id,user_id,profile) VALUES($1,1,$2::jsonb)",
+      [retoucherId, JSON.stringify(retoucherProfile)],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_id,employee_ids,origin,max_model_calls) VALUES($1,1,$2,$3::uuid[],'direct',40)",
+      [runId, retoucherId, [retoucherId]],
+    );
+
+    f.fetch
+      .mockResolvedValueOnce(
+        jsonResp({
+          summary: "需要用户提供待修原图或选择本机文件夹",
+          steps: [
+            {
+              id: "need-source",
+              title: "确认待修原图来源",
+              memberId,
+              instruction: "请确认待修原图附件或本机文件夹路径",
+              dependencies: [],
+              difficulty: "standard",
+              deliverable: "text",
+              acceptance: ["明确告知用户提供原图"],
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResp({
+          status: "needs_user",
+          content: "请先上传需要精修的原图附件，或点击下方「本机文件夹」选择电脑目录。",
+        }),
+      );
+
+    await runTeamExecution(
+      owner("1"),
+      { id: runId, user_id: "1", input },
+      lease,
+      new AbortController().signal,
+    );
+
+    const requestBodies = f.fetch.mock.calls.map((call) =>
+      String(call[1]?.body || ""),
+    );
+    expect(requestBodies.length).toBeGreaterThanOrEqual(2);
+    for (const body of requestBodies) {
+      expect(body).not.toContain("D:\\\\Desktop\\\\修图测试");
+      expect(body).not.toContain("localDesktopPython");
+      const parsed = JSON.parse(body) as {
+        tools?: Array<{ function?: { name?: string } }>;
+      };
+      const toolNames = (parsed.tools || []).map((t) => t.function?.name || "");
+      expect(toolNames).not.toContain("run_local_retouch_python");
+      expect(toolNames).not.toContain("run_local_video_python");
+      expect(toolNames).not.toContain("run_local_silent_python");
+    }
+    // 确认未向在线桌面端派发任何幻觉路径脚本作业
+    const polled = (await pollDesktop(owner("1"), deviceId, true, {
+      localPythonWorker: true,
+    })) as Row;
+    expect(polled.scriptJob).toBeNull();
+  });
 });

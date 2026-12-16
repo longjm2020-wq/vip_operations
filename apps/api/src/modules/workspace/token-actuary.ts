@@ -459,7 +459,7 @@ export function buildActuaryPlanningProtocol(
     "【Token 消耗精算师 & 高效并行调度准则（强制执行）】",
     "1. 能并行绝不串行：严禁把互相没有严格数据依赖的工作人为排成一条长串！凡可同步推进的步骤（如市场调研与卖点拆解、多组物料同步制作、多目录独立处理），必须将 dependencies 设为 [] 立即并发起飞。",
     "2. 精准标定 difficulty 省成本：常规资料整理、参数转发、标准文本整理标为 simple（自动走轻量低价 Fast 档）；常规业务写作/分析标为 standard；仅复杂创意决策、多模态视觉精修与高难推理标为 complex（避免杀鸡用牛刀）。",
-    "3. 优先本机静默脚本，严禁与用户抢前台：凡涉及本机文件夹中的图片精修、视频剪辑、Excel/CSV 清洗合并汇总、目录盘点、批量重命名、文档提取，只要小序桌面端在线，必须优先派发本机后台静默脚本（run_local_retouch_python / run_local_video_python / run_local_silent_python），0 执行 Token、无窗后台多通道并发、绝不抢占用户键鼠与前台窗口。",
+    "3. 优先本机静默脚本，严禁与用户抢前台：仅当用户原话中明确提供了本机盘符文件夹路径且小序桌面端在线时，才派发本机后台静默脚本（run_local_retouch_python / run_local_video_python / run_local_silent_python），0 执行 Token、无窗后台多通道并发、绝不抢占用户键鼠与前台窗口；若用户未给出任何本机路径，严禁自行编造或猜测本机文件夹路径。",
   ];
   if (hasLocalDir && localDesktopReady) {
     lines.push(
