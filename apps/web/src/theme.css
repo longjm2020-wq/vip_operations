@@ -29,8 +29,18 @@
   /* 统一向后兼容别名，避免局部旧样式名在切换主题时退化为硬编码色 */
   --app-text-primary: var(--app-text);
   --app-text-secondary: var(--app-secondary);
-  --app-surface-card: var(--app-surface);
-  --app-surface-elevated: var(--app-elevated);
+  --app-surface-card: var(--app-glass-surface);
+  --app-surface-elevated: var(--app-glass-elevated);
+  --app-glass-surface: rgba(16, 20, 29, 0.56);
+  --app-glass-surface-hover: rgba(24, 30, 42, 0.68);
+  --app-glass-elevated: rgba(22, 27, 38, 0.72);
+  --app-glass-muted: rgba(20, 25, 36, 0.44);
+  --app-glass-border: rgba(255, 255, 255, 0.1);
+  --app-glass-border-strong: rgba(255, 255, 255, 0.18);
+  --app-glass-highlight: rgba(255, 255, 255, 0.055);
+  --app-glass-shadow: 0 12px 34px rgba(2, 6, 16, 0.34);
+  --app-glass-blur: blur(20px) saturate(128%);
+  --app-glass-blur-heavy: blur(24px) saturate(135%);
   --app-surface-hover: var(--app-hover);
   --app-border-subtle: var(--app-shell-border);
   --app-accent: #8fa9ff;
@@ -113,8 +123,18 @@
   --app-border-strong: #cdd4e6;
   --app-text-primary: var(--app-text);
   --app-text-secondary: var(--app-secondary);
-  --app-surface-card: var(--app-surface);
-  --app-surface-elevated: var(--app-muted);
+  --app-surface-card: var(--app-glass-surface);
+  --app-surface-elevated: var(--app-glass-elevated);
+  --app-glass-surface: rgba(255, 255, 255, 0.72);
+  --app-glass-surface-hover: rgba(255, 255, 255, 0.84);
+  --app-glass-elevated: rgba(255, 255, 255, 0.82);
+  --app-glass-muted: rgba(244, 247, 253, 0.64);
+  --app-glass-border: rgba(30, 42, 74, 0.1);
+  --app-glass-border-strong: rgba(30, 42, 74, 0.18);
+  --app-glass-highlight: rgba(255, 255, 255, 0.78);
+  --app-glass-shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+  --app-glass-blur: blur(20px) saturate(128%);
+  --app-glass-blur-heavy: blur(24px) saturate(135%);
   --app-surface-hover: var(--app-hover);
   --app-border-subtle: var(--app-shell-border);
   --app-accent: #3f5be2;
@@ -172,26 +192,55 @@ body {
 * {
   scrollbar-color: var(--app-border-strong) var(--app-muted);
 }
-/* Floating surfaces need an edge as well as a shadow on a dark canvas. */
-:root[data-theme="dark"] :is(
+/* 全站浮层与弹窗统一升级为高对比液态中性磨砂玻璃。 */
+:is(
+  .ant-modal .ant-modal-content,
   .ant-modal-container,
-  .ant-popover-container,
+  .ant-drawer .ant-drawer-content,
   .ant-drawer-section,
+  .ant-popover .ant-popover-inner,
+  .ant-popover-container,
   .ant-select-dropdown,
   .ant-dropdown-menu,
-  .ant-picker-panel-container
+  .ant-picker-panel-container,
+  .ant-cascader-menus,
+  .ant-notification-notice,
+  .ant-message-notice-content,
+  .ant-collapse
 ) {
-  box-shadow: inset 0 0 0 1px var(--app-overlay-border), var(--app-overlay-shadow);
+  background: var(--app-glass-elevated) !important;
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
+  border: 1px solid var(--app-glass-border);
+  box-shadow: inset 0 1px 0 var(--app-glass-highlight), var(--app-overlay-shadow);
+  background-clip: padding-box;
 }
-:root[data-theme="dark"] .selection-text-detail,
-:root[data-theme="dark"] .selection-preview-text-panel {
-  background: var(--app-elevated);
-  border-color: var(--app-overlay-border);
-  box-shadow: var(--app-overlay-shadow);
+:is(
+  .ant-modal .ant-modal-header,
+  .ant-modal .ant-modal-footer,
+  .ant-drawer .ant-drawer-header,
+  .ant-drawer .ant-drawer-footer,
+  .ant-popover .ant-popover-title,
+  .ant-collapse > .ant-collapse-item > .ant-collapse-content
+) {
+  background: transparent !important;
 }
-:root[data-theme="dark"] .selection-text-detail header {
+.ant-alert {
+  background: var(--app-glass-muted);
+  backdrop-filter: blur(16px) saturate(120%);
+  -webkit-backdrop-filter: blur(16px) saturate(120%);
+}
+.selection-text-detail,
+.selection-preview-text-panel {
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
+  border-color: var(--app-glass-border);
+  box-shadow: inset 0 1px 0 var(--app-glass-highlight), var(--app-overlay-shadow);
+}
+.selection-text-detail header {
   background: transparent;
-  border-color: var(--app-overlay-border);
+  border-color: var(--app-glass-border);
 }
 .theme-control {
   position: relative;
@@ -353,16 +402,22 @@ body {
 .selection-sheet td[data-text-color] a {
   color: inherit;
 }
-/* 全站基础卡片与表格精密工艺规范：暗色靠表面阶跃与发丝细线、表格四态清晰区分、数值默认等宽。 */
-:root[data-theme="dark"] .ant-card {
-  background: var(--app-surface);
-  border-color: var(--app-border) !important;
+/* 全站基础卡片与表格精密工艺规范：双主题磨砂玻璃质感、表格四态清晰区分、数值默认等宽。 */
+.ant-card {
+  background: var(--app-glass-surface) !important;
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border-color: var(--app-glass-border) !important;
   border-radius: var(--app-radius-lg);
-  box-shadow: none;
+  box-shadow: inset 0 1px 0 var(--app-glass-highlight), var(--app-glass-shadow);
 }
-:root[data-theme="light"] .ant-card {
-  border-radius: var(--app-radius-lg);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+.ant-card .ant-card-head {
+  background: transparent;
+  border-bottom-color: var(--app-glass-border);
+}
+.ant-card .ant-card-actions {
+  background: transparent;
+  border-top-color: var(--app-glass-border);
 }
 .ant-table-wrapper .ant-table {
   font-variant-numeric: tabular-nums;
@@ -551,19 +606,23 @@ body {
   padding: 5px !important;
   border-radius: 10px !important;
   overflow: hidden;
-  background-color: #ffffff !important;
+  background: var(--app-glass-elevated) !important;
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
   background-clip: padding-box !important;
-  border: 1px solid rgba(30, 42, 74, 0.12) !important;
+  border: 1px solid var(--app-glass-border) !important;
   box-shadow:
+    inset 0 1px 0 var(--app-glass-highlight),
     0 12px 32px rgba(21, 36, 83, 0.14),
     0 2px 6px rgba(21, 36, 83, 0.06) !important;
 }
 :root[data-theme="dark"] .xuti-context-menu .ant-dropdown-menu {
-  background-color: #1c202b !important;
+  background: rgba(24, 28, 38, 0.78) !important;
   border-color: rgba(255, 255, 255, 0.12) !important;
   box-shadow:
-    0 16px 38px rgba(0, 0, 0, 0.56),
-    0 2px 8px rgba(0, 0, 0, 0.32) !important;
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 16px 38px rgba(0, 0, 0, 0.52),
+    0 2px 8px rgba(0, 0, 0, 0.3) !important;
 }
 .xuti-context-menu .ant-dropdown-menu-item {
   display: flex !important;

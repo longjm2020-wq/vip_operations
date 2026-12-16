@@ -121,7 +121,9 @@
   color: var(--app-text);
   border: 1px solid var(--app-accent-border);
   border-radius: 50%;
-  background: var(--app-surface);
+  background: var(--app-glass-surface);
+  backdrop-filter: blur(16px) saturate(120%);
+  -webkit-backdrop-filter: blur(16px) saturate(120%);
   box-shadow: 0 0 28px color-mix(in srgb, var(--app-accent) 8%, transparent);
   cursor: pointer;
   pointer-events: auto;
@@ -218,9 +220,11 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid var(--app-border-strong);
+  border: 1px solid var(--app-glass-border-strong);
   border-radius: var(--app-radius-lg, 12px);
-  background: var(--app-surface);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
   color: var(--app-text);
   font-size: 12px;
   box-shadow: var(--app-overlay-shadow);

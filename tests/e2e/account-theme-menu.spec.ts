@@ -484,16 +484,25 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     animations: "disabled",
   });
 
-  // 2. 实时切换工作台背景至「事件视界」，底层与磨砂折射联动更新
+  // 2. 实时切换工作台背景至「事件视界」，动态引力透镜画布、底图与磨砂折射联动更新
   await page.locator(".account-menu-trigger").click();
   await expect(page.locator(".account-dropdown")).toBeVisible();
+  const dropdownGlass = await page.locator(".account-dropdown").evaluate((el) => {
+    const st = getComputedStyle(el);
+    return { bg: st.backgroundColor, blur: st.backdropFilter || "" };
+  });
+  expect(dropdownGlass.bg).toContain("rgba(");
+  expect(dropdownGlass.blur).toContain("blur(");
   await page
     .locator(".account-dropdown")
     .getByRole("radio", { name: /事件视界/ })
     .click();
   await expect(backdrop).toHaveAttribute("data-backdrop-id", "horizon");
+  await expect(backdrop).toHaveAttribute("data-backdrop-kind", "dynamic");
+  await expect(backdrop.locator("canvas[data-horizon-canvas='true']")).toBeVisible();
   await page.mouse.click(420, 520);
   await expect(page.locator(".account-dropdown")).toBeHidden();
+  await page.mouse.move(620, 420, { steps: 6 });
   await page.waitForTimeout(450);
 
   const horizonImg = await page
@@ -505,13 +514,15 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     animations: "disabled",
   });
 
-  // 切至量子神经织网验证静态图底图，再切回深海波纹并验证收起侧栏状态
+  // 切至量子神经织网验证动态神经网格画布与底图，再切回深海波纹并验证收起侧栏状态
   await page.locator(".account-menu-trigger").click();
   await page
     .locator(".account-dropdown")
     .getByRole("radio", { name: /量子神经织网/ })
     .click();
   await expect(backdrop).toHaveAttribute("data-backdrop-id", "lattice");
+  await expect(backdrop).toHaveAttribute("data-backdrop-kind", "dynamic");
+  await expect(backdrop.locator("canvas[data-lattice-canvas='true']")).toBeVisible();
   const latticeImg = await page
     .locator(".workspace-future-backdrop-image")
     .evaluate((el) => getComputedStyle(el).backgroundImage);

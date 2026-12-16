@@ -29,9 +29,11 @@
   z-index: 2;
   width: 28px;
   height: 28px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: 6px;
-  background: var(--app-elevated);
+  background: var(--app-glass-elevated);
+  backdrop-filter: blur(12px) saturate(120%);
+  -webkit-backdrop-filter: blur(12px) saturate(120%);
   color: var(--app-secondary);
   font-size: 21px;
   line-height: 24px;

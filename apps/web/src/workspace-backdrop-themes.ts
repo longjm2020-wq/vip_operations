@@ -25,7 +25,7 @@ export const DEFAULT_WORKSPACE_BACKDROP_ID: WorkspaceBackdropThemeId = "ripple";
 const CUSTOM_BACKDROP_AMBIENT_ALPHA = 0.08;
 const MAX_CUSTOM_BACKDROP_DATA_URL_LEN = 1_800_000;
 
-/** 内置工作台背景方案（深海波纹动态背景 / 量子神经织网 / 事件视界）。 */
+/** 内置工作台背景方案（深海波纹 / 量子神经织网 / 事件视界 均支持动态交互）。 */
 export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = [
   {
     id: "ripple",
@@ -38,17 +38,17 @@ export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = 
   {
     id: "lattice",
     label: "量子神经织网",
-    description: "深渊青蓝光丝与量子微粒脉络",
+    description: "深渊青蓝光丝、流光突触与随鼠标吸附跃动的量子网络",
     src: "/brand/workspace-lattice-reveal.jpg",
-    kind: "image",
+    kind: "dynamic",
     ambientAlpha: 0.075,
   },
   {
     id: "horizon",
     label: "事件视界",
-    description: "银蓝黑洞吸积盘与引力透镜光环",
+    description: "旋转银蓝吸积盘、弯曲时空网格与鼠标引力透镜涟漪",
     src: "/brand/workspace-horizon-reveal.jpg",
-    kind: "image",
+    kind: "dynamic",
     ambientAlpha: 0.068,
   },
 ];

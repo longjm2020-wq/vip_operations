@@ -32,7 +32,21 @@
 .workspace-future-backdrop[data-backdrop-id="ripple"] {
   background: #070f1b;
 }
+.workspace-future-backdrop[data-backdrop-id="lattice"],
+.workspace-future-backdrop[data-backdrop-id="horizon"] {
+  background: #050a14;
+}
+.workspace-future-backdrop[data-backdrop-id="lattice"]
+  .workspace-future-backdrop-image,
+.workspace-future-backdrop[data-backdrop-id="horizon"]
+  .workspace-future-backdrop-image {
+  opacity: 0.24;
+}
 .workspace-future-backdrop[data-backdrop-id="ripple"]
+  .workspace-future-backdrop-scrim,
+.workspace-future-backdrop[data-backdrop-id="lattice"]
+  .workspace-future-backdrop-scrim,
+.workspace-future-backdrop[data-backdrop-id="horizon"]
   .workspace-future-backdrop-scrim {
   background: radial-gradient(
     ellipse 90% 84% at 52% 48%,
@@ -236,8 +250,10 @@
 body:has(.workspace-future) .account-dropdown,
 body:has(.workspace-future) .workspace-menu-popup .ant-menu,
 body:has(.workspace-future) .workspace-menu-popup .ant-menu-item-group-title {
-  background: var(--app-surface) !important;
-  border-color: var(--app-border);
+  background: var(--app-glass-elevated) !important;
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
+  border-color: var(--app-glass-border);
   color: var(--app-text);
 }
 body:has(.workspace-future) .workspace-menu-popup .ant-menu-item a,

@@ -386,8 +386,10 @@
   margin-top: 10px;
 }
 .competitor-crawl-job {
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border: 1px solid var(--app-glass-border);
   border-radius: 9px;
   padding: 12px;
 }

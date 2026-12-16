@@ -165,6 +165,13 @@ static partial class ShellPolicy {
             LocalSessionHub.SelfTest();
             IndependentBrowser.SelfTest();
             FileInventory.SelfTest();
+            using(var probe=new TitleBarStrip(new Form())) {
+                using(var bmp=probe.RenderArgbSurface(1200,34)) {
+                    if(bmp.Width!=1200 || bmp.Height!=34)throw new Exception("Invalid title bar glass surface");
+                    var px=bmp.GetPixel(600,10);
+                    if(px.A<=0 || px.A>=255)throw new Exception("Expected translucent alpha on title bar surface");
+                }
+            }
             Console.WriteLine("Desktop origin, navigation, bridge and release validation: passed");return 0;
         } catch(Exception e){Console.WriteLine(e.Message);return 1;}
     }
@@ -240,11 +247,11 @@ sealed class QuickMenuRenderer : ToolStripProfessionalRenderer {
         return path;
     }
     protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
-        Color bg=dark?Color.FromArgb(26,29,38):Color.White;
+        Color bg=dark?Color.FromArgb(22,25,34):Color.FromArgb(250,251,254);
         using(var b=new SolidBrush(bg)) e.Graphics.FillRectangle(b,e.AffectedBounds);
     }
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
-        Color border=dark?Color.FromArgb(52,58,76):Color.FromArgb(228,232,240);
+        Color border=dark?Color.FromArgb(56,64,84):Color.FromArgb(222,228,240);
         var rect=new Rectangle(0,0,e.AffectedBounds.Width-1,e.AffectedBounds.Height-1);
         using(var p=new Pen(border,1f)) e.Graphics.DrawRectangle(p,rect);
     }
@@ -252,7 +259,7 @@ sealed class QuickMenuRenderer : ToolStripProfessionalRenderer {
         if(!e.Item.Enabled)return;
         if(e.Item.Selected || e.Item.Pressed) {
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-            Color hover=dark?Color.FromArgb(44,50,68):Color.FromArgb(242,244,247);
+            Color hover=dark?Color.FromArgb(46,54,74):Color.FromArgb(238,242,250);
             var rect=new Rectangle(6,2,Math.Max(1,e.Item.Bounds.Width-12),Math.Max(1,e.Item.Bounds.Height-4));
             using(var path=RoundedRect(rect,6))
             using(var b=new SolidBrush(hover)) e.Graphics.FillPath(b,path);
@@ -282,7 +289,7 @@ sealed class QuickMenuRenderer : ToolStripProfessionalRenderer {
     }
 }
 
-/// <summary>桌面端自定义顶栏：最左侧承载文件下拉快捷面板按钮，中间支持拖动/双击最大化，右侧承载最小化/最大化/关闭按钮。</summary>
+/// <summary>桌面端自定义磨砂透明顶栏：配合 DWM 玻璃扩展框架与 32 位预乘 Alpha DIB 合成实现真正亚克力透明顶栏。</summary>
 sealed class TitleBarStrip : Panel {
     const int DwmwaWindowCornerPreference=33;
     const int DwmwcpRound=2;
@@ -290,6 +297,24 @@ sealed class TitleBarStrip : Panel {
     static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
     [DllImport("user32.dll",ExactSpelling=true)] static extern bool ReleaseCapture();
     [DllImport("user32.dll",EntryPoint="SendMessageW",ExactSpelling=true)] static extern IntPtr SendMessage(IntPtr hWnd,int msg,IntPtr wParam,IntPtr lParam);
+    [DllImport("gdi32.dll",ExactSpelling=true)] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll",ExactSpelling=true)] static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll",ExactSpelling=true)] static extern IntPtr SelectObject(IntPtr hdc,IntPtr hgdiobj);
+    [DllImport("gdi32.dll",ExactSpelling=true)] static extern bool DeleteObject(IntPtr hObject);
+    [DllImport("gdi32.dll",ExactSpelling=true)] static extern bool BitBlt(IntPtr hdcDest,int xDest,int yDest,int wDest,int hDest,IntPtr hdcSrc,int xSrc,int ySrc,int rop);
+    [DllImport("gdi32.dll",ExactSpelling=true)] static extern IntPtr CreateDIBSection(IntPtr hdc,ref BitmapInfo pbmi,uint usage,out IntPtr ppvBits,IntPtr hSection,uint offset);
+    [StructLayout(LayoutKind.Sequential)]
+    struct BitmapInfoHeader {
+        public int biSize, biWidth, biHeight;
+        public short biPlanes, biBitCount;
+        public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct BitmapInfo {
+        public BitmapInfoHeader bmiHeader;
+        public int bmiColors;
+    }
+    const int SrcCopy=0x00CC0020;
     const int WmNclButtonDown=0x00A1;
     static readonly IntPtr HtCaption=new IntPtr(2);
 
@@ -392,7 +417,7 @@ sealed class TitleBarStrip : Panel {
 
     public void ApplyTheme(bool isDark) {
         dark=isDark;
-        BackColor=dark?Color.FromArgb(18,19,23):Color.White;
+        BackColor=Color.Black;
         menuRenderer.SetDark(dark);
         quickMenu.Invalidate(true);
         Invalidate();
@@ -466,65 +491,129 @@ sealed class TitleBarStrip : Panel {
         else if(z==3) owner.Close();
     }
 
+    protected override void OnPaintBackground(PaintEventArgs e) {
+        // 交由 OnPaint 中的 32 位 ARGB DIB 一次性写入，避免 GDI 不透明背景擦除破坏 DWM 磨砂透明度
+    }
+
+    internal Bitmap RenderArgbSurface(int width,int height) {
+        int w=Math.Max(1,width), h=Math.Max(1,height);
+        var bmp=new Bitmap(w,h,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using(var g=Graphics.FromImage(bmp)) {
+            g.SmoothingMode=SmoothingMode.AntiAlias;
+            g.CompositingMode=CompositingMode.SourceCopy;
+            // 带 Alpha 的半透明磨砂底色，由 DWM 玻璃帧与 Acrylic 背景合成透出桌面光影
+            Color tint=dark?Color.FromArgb(124,12,14,20):Color.FromArgb(184,248,250,254);
+            g.Clear(tint);
+            g.CompositingMode=CompositingMode.SourceOver;
+
+            Color borderLine=dark?Color.FromArgb(24,255,255,255):Color.FromArgb(26,30,42,74);
+            using(var bp=new Pen(borderLine,1f)) g.DrawLine(bp,0,h-1,w,h-1);
+
+            Color fg=dark?Color.FromArgb(255,230,236,248):Color.FromArgb(255,36,44,62);
+            Color hoverBg=dark?Color.FromArgb(52,255,255,255):Color.FromArgb(26,30,42,74);
+            Color closeHoverBg=Color.FromArgb(228,196,43,28);
+
+            // 左上角快捷菜单图标（≡）
+            var mr=new Rectangle(6,3,36,Math.Max(20,h-6));
+            if(hoverZone==0 || menuOpen) {
+                using(var path=new GraphicsPath()) {
+                    int d=12;
+                    path.AddArc(mr.X,mr.Y,d,d,180,90);
+                    path.AddArc(mr.Right-d,mr.Y,d,d,270,90);
+                    path.AddArc(mr.Right-d,mr.Bottom-d,d,d,0,90);
+                    path.AddArc(mr.X,mr.Bottom-d,d,d,90,90);
+                    path.CloseFigure();
+                    using(var hb=new SolidBrush(hoverBg)) g.FillPath(hb,path);
+                }
+            }
+            int mx=mr.X+mr.Width/2, my=mr.Y+mr.Height/2;
+            using(var p=new Pen(fg,1.4f){StartCap=LineCap.Round,EndCap=LineCap.Round}) {
+                g.DrawLine(p,mx-7,my-4,mx+7,my-4);
+                g.DrawLine(p,mx-7,my,mx+7,my);
+                g.DrawLine(p,mx-7,my+4,mx+7,my+4);
+            }
+
+            // 右侧最小化
+            var minR=new Rectangle(w-138,0,46,h);
+            if(hoverZone==1) using(var hb=new SolidBrush(hoverBg)) g.FillRectangle(hb,minR);
+            using(var p=new Pen(fg,1.1f)) {
+                int cx=minR.X+minR.Width/2, cy=minR.Y+minR.Height/2;
+                g.DrawLine(p,cx-5,cy,cx+5,cy);
+            }
+
+            // 右侧最大化/还原
+            var maxR=new Rectangle(w-92,0,46,h);
+            if(hoverZone==2) using(var hb=new SolidBrush(hoverBg)) g.FillRectangle(hb,maxR);
+            using(var p=new Pen(fg,1.1f)) {
+                int cx=maxR.X+maxR.Width/2, cy=maxR.Y+maxR.Height/2;
+                if(maximized) {
+                    g.DrawRectangle(p,cx-5,cy-3,8,8);
+                    g.DrawLine(p,cx-3,cy-5,cx+5,cy-5);
+                    g.DrawLine(p,cx+5,cy-5,cx+5,cy+3);
+                } else {
+                    g.DrawRectangle(p,cx-5,cy-5,10,10);
+                }
+            }
+
+            // 右侧关闭
+            var clsR=new Rectangle(w-46,0,46,h);
+            if(hoverZone==3) using(var hb=new SolidBrush(closeHoverBg)) g.FillRectangle(hb,clsR);
+            using(var p=new Pen(hoverZone==3?Color.FromArgb(255,255,255,255):fg,1.2f)) {
+                int cx=clsR.X+clsR.Width/2, cy=clsR.Y+clsR.Height/2;
+                g.DrawLine(p,cx-5,cy-5,cx+5,cy+5);
+                g.DrawLine(p,cx+5,cy-5,cx-5,cy+5);
+            }
+        }
+        return bmp;
+    }
+
     protected override void OnPaint(PaintEventArgs e) {
-        var g=e.Graphics;
-        g.SmoothingMode=SmoothingMode.AntiAlias;
-        Color bg=dark?Color.FromArgb(18,19,23):Color.White;
-        Color fg=dark?Color.FromArgb(228,233,245):Color.FromArgb(44,50,66);
-        Color hoverBg=dark?Color.FromArgb(36,40,52):Color.FromArgb(236,240,246);
-        Color closeHoverBg=Color.FromArgb(196,43,28);
-
-        using(var b=new SolidBrush(bg)) g.FillRectangle(b,ClientRectangle);
-
-        // 左上角快捷菜单图标（≡）
-        var mr=MenuButtonRect();
-        if(hoverZone==0 || menuOpen) {
-            using(var path=new GraphicsPath()) {
-                int d=12;
-                path.AddArc(mr.X,mr.Y,d,d,180,90);
-                path.AddArc(mr.Right-d,mr.Y,d,d,270,90);
-                path.AddArc(mr.Right-d,mr.Bottom-d,d,d,0,90);
-                path.AddArc(mr.X,mr.Bottom-d,d,d,90,90);
-                path.CloseFigure();
-                using(var hb=new SolidBrush(hoverBg)) g.FillPath(hb,path);
+        int w=ClientSize.Width, h=ClientSize.Height;
+        if(w<=0 || h<=0)return;
+        using(var bmp=RenderArgbSurface(w,h)) {
+            IntPtr targetDc=e.Graphics.GetHdc();
+            try {
+                IntPtr memDc=CreateCompatibleDC(targetDc);
+                if(memDc!=IntPtr.Zero) {
+                    try {
+                        var bmi=new BitmapInfo {
+                            bmiHeader=new BitmapInfoHeader {
+                                biSize=Marshal.SizeOf(typeof(BitmapInfoHeader)),
+                                biWidth=w,
+                                biHeight=-h,
+                                biPlanes=1,
+                                biBitCount=32,
+                                biCompression=0
+                            }
+                        };
+                        IntPtr bits;
+                        IntPtr dib=CreateDIBSection(targetDc,ref bmi,0,out bits,IntPtr.Zero,0);
+                        if(dib!=IntPtr.Zero) {
+                            IntPtr old=SelectObject(memDc,dib);
+                            try {
+                                var locked=bmp.LockBits(new Rectangle(0,0,w,h),System.Drawing.Imaging.ImageLockMode.ReadOnly,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                                try {
+                                    byte[] row=new byte[w*4];
+                                    for(int y=0;y<h;y++) {
+                                        Marshal.Copy(IntPtr.Add(locked.Scan0,y*locked.Stride),row,0,row.Length);
+                                        Marshal.Copy(row,0,IntPtr.Add(bits,y*w*4),row.Length);
+                                    }
+                                } finally {
+                                    bmp.UnlockBits(locked);
+                                }
+                                BitBlt(targetDc,0,0,w,h,memDc,0,0,SrcCopy);
+                            } finally {
+                                SelectObject(memDc,old);
+                                DeleteObject(dib);
+                            }
+                        }
+                    } finally {
+                        DeleteDC(memDc);
+                    }
+                }
+            } finally {
+                e.Graphics.ReleaseHdc(targetDc);
             }
-        }
-        int mx=mr.X+mr.Width/2, my=mr.Y+mr.Height/2;
-        using(var p=new Pen(fg,1.4f){StartCap=LineCap.Round,EndCap=LineCap.Round}) {
-            g.DrawLine(p,mx-7,my-4,mx+7,my-4);
-            g.DrawLine(p,mx-7,my,mx+7,my);
-            g.DrawLine(p,mx-7,my+4,mx+7,my+4);
-        }
-
-        // 右侧最小化
-        var minR=MinRect();
-        if(hoverZone==1) using(var hb=new SolidBrush(hoverBg)) g.FillRectangle(hb,minR);
-        using(var p=new Pen(fg,1.1f)) {
-            int cx=minR.X+minR.Width/2, cy=minR.Y+minR.Height/2;
-            g.DrawLine(p,cx-5,cy,cx+5,cy);
-        }
-
-        // 右侧最大化/还原
-        var maxR=MaxRect();
-        if(hoverZone==2) using(var hb=new SolidBrush(hoverBg)) g.FillRectangle(hb,maxR);
-        using(var p=new Pen(fg,1.1f)) {
-            int cx=maxR.X+maxR.Width/2, cy=maxR.Y+maxR.Height/2;
-            if(maximized) {
-                g.DrawRectangle(p,cx-5,cy-3,8,8);
-                g.DrawLine(p,cx-3,cy-5,cx+5,cy-5);
-                g.DrawLine(p,cx+5,cy-5,cx+5,cy+3);
-            } else {
-                g.DrawRectangle(p,cx-5,cy-5,10,10);
-            }
-        }
-
-        // 右侧关闭
-        var clsR=CloseRect();
-        if(hoverZone==3) using(var hb=new SolidBrush(closeHoverBg)) g.FillRectangle(hb,clsR);
-        using(var p=new Pen(hoverZone==3?Color.White:fg,1.2f)) {
-            int cx=clsR.X+clsR.Width/2, cy=clsR.Y+clsR.Height/2;
-            g.DrawLine(p,cx-5,cy-5,cx+5,cy+5);
-            g.DrawLine(p,cx+5,cy-5,cx-5,cy+5);
         }
     }
 
@@ -537,19 +626,58 @@ sealed class TitleBarStrip : Panel {
 }
 
 static class WindowCaption {
-    const int ImmersiveDarkMode=20, LegacyImmersiveDarkMode=19, CaptionColor=35, TextColor=36;
+    const int ImmersiveDarkMode=20, LegacyImmersiveDarkMode=19, CaptionColor=35, TextColor=36, SystemBackdropType=38;
+    const int BackdropTransientAcrylic=3;
     const int InvalidArgument=unchecked((int)0x80070057), DefaultColor=-1;
     const int WtaNonClient=1;
     const uint WtncaNoDrawCaption=0x00000001, WtncaNoDrawIcon=0x00000002;
     [StructLayout(LayoutKind.Sequential)]
     struct WtaOptions { public uint Flags, Mask; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct DwmMargins { public int Left, Right, Top, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct AccentPolicy { public int AccentState, AccentFlags, GradientColor, AnimationId; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct WindowCompositionAttribData { public int Attribute; public IntPtr Data; public int SizeOfData; }
     [DllImport("uxtheme.dll",ExactSpelling=true)]
     static extern int SetWindowThemeAttribute(IntPtr hwnd,int attribute,ref WtaOptions options,int size);
     [DllImport("dwmapi.dll",ExactSpelling=true)]
     static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
+    [DllImport("dwmapi.dll",ExactSpelling=true)]
+    static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd,ref DwmMargins margins);
+    [DllImport("user32.dll",ExactSpelling=true)]
+    static extern int SetWindowCompositionAttribute(IntPtr hwnd,ref WindowCompositionAttribData data);
     [DllImport("user32.dll",ExactSpelling=true)] static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll",ExactSpelling=true)] static extern IntPtr GetActiveWindow();
     [DllImport("user32.dll",ExactSpelling=true)] static extern IntPtr DefWindowProcW(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
+
+    /// <summary>将顶部 34px 标题栏扩展为原生 DWM 亚克力磨砂透明玻璃帧（Win11 用 SystemBackdrop，Win10 自动回退 AccentPolicy）。</summary>
+    public static void EnableTopGlassBackdrop(IntPtr hwnd,int topHeight,bool dark) {
+        try {
+            var margins=new DwmMargins { Left=0, Right=0, Top=Math.Max(0,topHeight), Bottom=0 };
+            DwmExtendFrameIntoClientArea(hwnd,ref margins);
+            int backdrop=BackdropTransientAcrylic;
+            int hr=DwmSetWindowAttribute(hwnd,SystemBackdropType,ref backdrop,sizeof(int));
+            if(hr!=0) {
+                uint abgr=dark?0x9914100Eu:0xB8FEF8F6u;
+                var accent=new AccentPolicy {
+                    AccentState=4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
+                    AccentFlags=2,
+                    GradientColor=unchecked((int)abgr),
+                    AnimationId=0
+                };
+                int size=Marshal.SizeOf(accent);
+                IntPtr ptr=Marshal.AllocHGlobal(size);
+                try {
+                    Marshal.StructureToPtr(accent,ptr,false);
+                    var data=new WindowCompositionAttribData { Attribute=19, Data=ptr, SizeOfData=size };
+                    SetWindowCompositionAttribute(hwnd,ref data);
+                } finally {
+                    Marshal.FreeHGlobal(ptr);
+                }
+            }
+        } catch {}
+    }
 
     /// <summary>隐藏窗口标题栏左上角图标与标题文字，同时保留任务栏标题、图标及系统窗口按钮。</summary>
     public static void HideTitleAndIcon(IntPtr hwnd) {
@@ -950,6 +1078,9 @@ sealed class DesktopShell : Form {
         appliedCaptionTheme=requested;
         WindowCaption.Apply(Handle,requested);
         WindowCaption.HideTitleAndIcon(Handle);
+        if(requested.HasValue && titleBar!=null) {
+            WindowCaption.EnableTopGlassBackdrop(Handle,titleBar.Height,requested.Value);
+        }
         if(titleBar!=null) titleBar.ApplyTheme(requested!=false);
     }
     void ApplyTheme(bool value) {

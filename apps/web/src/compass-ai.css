@@ -221,8 +221,10 @@
 }
 .ai-complete {
   margin-top: 20px;
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border: 1px solid var(--app-glass-border);
   padding: 16px 20px;
   border-radius: 9px;
 }

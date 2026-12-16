@@ -5,6 +5,8 @@ import {
   subscribeWorkspaceBackdrop,
   type WorkspaceBackdropTheme,
 } from "./workspace-backdrop-themes";
+import { WorkspaceHorizonBackdrop } from "./workspace-horizon-backdrop";
+import { WorkspaceLatticeBackdrop } from "./workspace-lattice-backdrop";
 import { WorkspaceRippleBackdrop } from "./workspace-ripple-backdrop";
 
 /**
@@ -38,14 +40,15 @@ export function WorkspaceShellBackdrop() {
       data-backdrop-kind={theme.kind ?? "image"}
       aria-hidden="true"
     >
-      {theme.kind === "dynamic" ? (
-        <WorkspaceRippleBackdrop />
-      ) : (
+      {theme.id !== "ripple" ? (
         <div
           className="workspace-future-backdrop-image"
           style={{ backgroundImage: `url("${escapedSrc}")` }}
         />
-      )}
+      ) : null}
+      {theme.id === "ripple" ? <WorkspaceRippleBackdrop /> : null}
+      {theme.id === "lattice" ? <WorkspaceLatticeBackdrop /> : null}
+      {theme.id === "horizon" ? <WorkspaceHorizonBackdrop /> : null}
       <div className="workspace-future-backdrop-scrim" />
     </div>
   );

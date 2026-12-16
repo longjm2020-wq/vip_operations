@@ -38,6 +38,7 @@ export function AssistantBusinessResults({
         <details
           key={evidence.id}
           className="assistant-evidence"
+          data-ok={evidence.ok}
           open={!evidence.ok}
         >
           <summary>

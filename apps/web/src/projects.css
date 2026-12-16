@@ -95,8 +95,10 @@
   max-width: calc(100% - 24px);
   padding: 8px;
   border-radius: 10px;
-  border: 1px solid var(--app-overlay-border);
-  background: color-mix(in srgb, var(--app-surface) 94%, transparent);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
   box-shadow: var(--app-overlay-shadow);
 }
 .flow-fullscreen {
@@ -159,8 +161,10 @@
   display: block;
   width: 272px;
   min-height: 212px;
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border: 1px solid var(--app-glass-border);
   border-radius: 12px;
   text-align: left;
   padding: 20px;

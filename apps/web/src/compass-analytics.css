@@ -277,8 +277,11 @@
   flex-wrap: wrap;
   padding: 12px 20px;
   margin-bottom: 20px;
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border: 1px solid var(--app-glass-border);
+  box-shadow: inset 0 1px 0 var(--app-glass-highlight), var(--app-glass-shadow);
   border-radius: 12px;
   color: var(--app-secondary);
   font-size: 13px;

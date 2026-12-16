@@ -1,8 +1,10 @@
 .workspace-kgraph {
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: 12px;
   overflow: hidden;
-  background: var(--app-surface);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
 }
 .workspace-kgraph__locator {
   width: 100%;

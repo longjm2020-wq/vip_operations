@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import {
+  getWorkspaceBackdropTheme,
   readWorkspaceBackdropId,
   subscribeWorkspaceBackdrop,
 } from "./workspace-backdrop-themes";
@@ -49,12 +50,13 @@ export function WorkspaceWorldBackdrop() {
       paintedAt = 0,
       dirty = true,
       light = false,
-      suppressedByRipple = readWorkspaceBackdropId() === "ripple";
+      suppressedByDynamic =
+        getWorkspaceBackdropTheme(readWorkspaceBackdropId()).kind === "dynamic";
 
     const draw = (now: number) => {
       frame = 0;
       if (document.hidden || !visible || !width || !height) return;
-      if (suppressedByRipple) {
+      if (suppressedByDynamic) {
         context.setTransform(dpr, 0, 0, dpr, 0, 0);
         context.clearRect(0, 0, width, height);
         return;
@@ -205,7 +207,7 @@ export function WorkspaceWorldBackdrop() {
       schedule();
     };
     const schedule = () => {
-      if (!frame && visible && !document.hidden && !suppressedByRipple)
+      if (!frame && visible && !document.hidden && !suppressedByDynamic)
         frame = requestAnimationFrame(draw);
     };
     const invalidate = () => {
@@ -292,8 +294,8 @@ export function WorkspaceWorldBackdrop() {
       invalidate();
     };
     const unsubscribeBackdrop = subscribeWorkspaceBackdrop((nextId) => {
-      suppressedByRipple = nextId === "ripple";
-      if (suppressedByRipple) {
+      suppressedByDynamic = getWorkspaceBackdropTheme(nextId).kind === "dynamic";
+      if (suppressedByDynamic) {
         if (frame) {
           cancelAnimationFrame(frame);
           frame = 0;

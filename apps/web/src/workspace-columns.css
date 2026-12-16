@@ -1,10 +1,10 @@
 /* 同屏舞台视窗 · 双主题语义表面阶梯 + 静谧发丝描边 + 屏内可拖拽浏览器侧边栏 */
 .workspace-columns.workspace-stage {
   --stage-accent: var(--app-accent);
-  --stage-surface: var(--app-surface);
-  --stage-surface-raised: var(--app-elevated);
-  --stage-hairline: var(--app-border);
-  --stage-hairline-strong: var(--app-border-strong);
+  --stage-surface: var(--app-glass-surface);
+  --stage-surface-raised: var(--app-glass-elevated);
+  --stage-hairline: var(--app-glass-border);
+  --stage-hairline-strong: var(--app-glass-border-strong);
   --stage-ease: var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
   position: relative;
   display: flex;
@@ -20,14 +20,16 @@
   background: rgba(8, 8, 10, 0.14);
   transition: background-color 260ms var(--stage-ease);
 }
-/* 对话/目标/AI 员工/知识库等工作视图柔和压暗舞台底色，确保长文本与数据面板清晰易读且四角圆润无裁切缺陷 */
+/* 对话/目标/AI 员工/知识库等工作视图采用柔和磨砂底，既确保文字与数据可读性又能透过动态背景 */
 .workspace-columns.workspace-stage[data-stage]:not([data-stage="ambient"]) {
-  background: rgba(10, 10, 12, 0.76);
+  background: rgba(10, 12, 18, 0.56);
+  backdrop-filter: blur(18px) saturate(118%);
+  -webkit-backdrop-filter: blur(18px) saturate(118%);
 }
-/* 选用深海等高线波纹背景时，工作视图略微通透以便隐约透出底层鼠标波纹，同时保持高可读性 */
-.workspace-future:has(.workspace-future-backdrop[data-backdrop-id="ripple"])
+/* 选用任意动态背景（深海波纹/量子神经织网/事件视界）时，工作视图保持轻透磨砂质感 */
+.workspace-future:has(.workspace-future-backdrop[data-backdrop-kind="dynamic"])
   .workspace-columns.workspace-stage[data-stage]:not([data-stage="ambient"]) {
-  background: rgba(7, 13, 22, 0.68);
+  background: rgba(7, 12, 20, 0.44);
 }
 .workspace-columns.workspace-stage.is-resizing-browser {
   user-select: none;
@@ -350,8 +352,10 @@
   height: 28px;
   padding: 0;
   border-radius: var(--app-radius-md, 8px);
-  border: 1px solid var(--app-border);
-  background: var(--app-surface);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: blur(14px) saturate(120%);
+  -webkit-backdrop-filter: blur(14px) saturate(120%);
   color: var(--app-secondary);
   transition:
     color var(--app-duration-fast, 150ms) var(--stage-ease),
@@ -543,7 +547,9 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--app-surface);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
 }
 .workspace-browser-sidebar > .assistant-browser-panel {
   height: 100%;
@@ -656,9 +662,11 @@
 .workspace-stage .workspace-tool-panels .assistant-memory-entry,
 .workspace-stage .workspace-tool-panels .assistant-memory-editor {
   border-radius: 12px;
-  border-color: var(--stage-hairline);
-  background: var(--stage-surface);
-  box-shadow: none;
+  border-color: var(--app-glass-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: inset 0 1px 0 var(--app-glass-highlight);
 }
 
 /* 唯一前景底部 44px 极简胶囊主输入框悬浮槽（去彩色外发光，沉稳发丝线与表面阶梯） */

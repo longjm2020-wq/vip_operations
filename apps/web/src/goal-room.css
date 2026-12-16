@@ -31,12 +31,21 @@
   height: 32px;
   padding: 2px 10px;
   font-size: 13px;
-  border: 1px solid var(--app-border);
-  background: color-mix(in srgb, var(--app-surface) 76%, transparent);
-  transition: border-color var(--app-duration-fast, 150ms) var(--app-ease, ease);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(16, 20, 28, 0.44);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  transition:
+    border-color var(--app-duration-fast, 150ms) var(--app-ease, ease),
+    background-color var(--app-duration-fast, 150ms) var(--app-ease, ease);
 }
 .goal-workspace .gw-toolbar select:hover {
-  border-color: var(--app-border-strong);
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(22, 28, 38, 0.56);
+}
+:root[data-theme="light"] .goal-workspace .gw-toolbar select {
+  border-color: var(--app-border);
+  background: rgba(255, 255, 255, 0.72);
 }
 .goal-workspace .goal-detail {
   background: transparent;
@@ -282,9 +291,17 @@
   font-size: 12px;
   margin: 0;
   color: var(--app-text);
-  background: var(--app-muted);
-  border: 1px solid var(--app-border);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: var(--app-radius-sm, 6px);
+}
+.goal-workspace .gw select option {
+  background: var(--app-elevated);
+  color: var(--app-text);
+}
+:root[data-theme="light"] .goal-workspace .gw select {
+  background: rgba(241, 243, 248, 0.85);
+  border-color: var(--app-border);
 }
 .goal-workspace .gw-top select {
   width: auto;
@@ -296,10 +313,20 @@
   display: grid;
   grid-template-columns: minmax(0, 1.95fr) minmax(320px, 1fr);
   gap: 0;
-  border: 1px solid var(--app-border);
+  border: 1px solid rgba(255, 255, 255, 0.11);
   border-radius: var(--app-radius-lg, 12px);
   overflow: hidden;
-  background: var(--app-surface);
+  background: rgba(9, 18, 30, 0.44);
+  backdrop-filter: blur(20px) saturate(118%);
+  -webkit-backdrop-filter: blur(20px) saturate(118%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 12px 32px rgba(0, 0, 0, 0.28);
+}
+:root[data-theme="light"] .gw-grid {
+  border-color: var(--app-border);
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 4px 20px rgba(21, 36, 83, 0.08);
 }
 :fullscreen .gw-grid {
   --height: clamp(420px, 55vh, 860px);
@@ -313,7 +340,7 @@
   min-width: 0;
 }
 .gw-map {
-  background: #091626;
+  background: rgba(8, 19, 34, 0.48);
   color: #e6eefb;
   display: flex;
   flex-direction: column;
@@ -322,7 +349,7 @@
   justify-content: space-between;
   padding: 9px 14px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-  background: #0d1624;
+  background: rgba(11, 21, 35, 0.56);
   font-size: 13px;
   flex-wrap: wrap;
 }
@@ -390,11 +417,11 @@
   position: relative;
   isolation: isolate;
   background:
-    linear-gradient(#5981ac11 1px, transparent 1px) center/32px 32px,
-    linear-gradient(90deg, #5981ac11 1px, transparent 1px) center/32px 32px,
-    radial-gradient(ellipse at 18% 63%, #0d454b88, transparent 42%),
-    radial-gradient(ellipse at 81% 20%, #17376199, transparent 53%),
-    #091626;
+    linear-gradient(#5981ac0f 1px, transparent 1px) center/32px 32px,
+    linear-gradient(90deg, #5981ac0f 1px, transparent 1px) center/32px 32px,
+    radial-gradient(ellipse at 18% 63%, rgba(13, 69, 75, 0.34), transparent 44%),
+    radial-gradient(ellipse at 81% 20%, rgba(23, 55, 97, 0.38), transparent 54%),
+    rgba(8, 19, 34, 0.42);
 }
 .gw-lines,
 .gw-terrain {
@@ -568,11 +595,15 @@
   max-width: 55%;
 }
 .gw-focus {
-  background: var(--app-surface);
-  border-left: 1px solid var(--app-border);
+  background: rgba(12, 20, 32, 0.42);
+  border-left: 1px solid rgba(255, 255, 255, 0.09);
   padding: 14px 16px;
   font-size: 13px;
   color: var(--app-text);
+}
+:root[data-theme="light"] .gw-focus {
+  background: rgba(255, 255, 255, 0.68);
+  border-left-color: var(--app-border);
 }
 .gw-focus-title {
   justify-content: space-between;
@@ -722,20 +753,31 @@
   border-radius: var(--app-radius-md, 8px);
   padding: 8px 12px;
   text-align: left;
-  background: color-mix(in srgb, var(--app-surface) 88%, transparent);
-  border: 1px solid var(--app-border);
+  background: rgba(14, 20, 30, 0.44);
+  backdrop-filter: blur(16px) saturate(116%);
+  -webkit-backdrop-filter: blur(16px) saturate(116%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   min-width: 0;
   transition:
     border-color var(--app-duration-fast, 150ms) var(--app-ease, ease),
     background-color var(--app-duration-fast, 150ms) var(--app-ease, ease);
 }
+:root[data-theme="light"] .gw-rail button {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: var(--app-border);
+  box-shadow: 0 2px 10px rgba(21, 36, 83, 0.06);
+}
 .gw-rail button:before {
   content: "";
   position: absolute;
-  left: 14px;
+  left: 19px;
   top: -12px;
   height: 1px;
-  width: calc(100% + 13px);
+  width: calc(100% - 7px);
+  background: rgba(255, 255, 255, 0.14);
+}
+:root[data-theme="light"] .gw-rail button:before {
   background: var(--app-border-strong);
 }
 .gw-rail button:last-child:before {
@@ -749,8 +791,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--app-subtle);
-  box-shadow: 0 0 0 3px var(--app-bg);
+  background: rgba(152, 164, 184, 0.72);
 }
 .gw-rail small {
   font-size: 11px;
@@ -761,15 +802,19 @@
   color: var(--app-text);
 }
 .gw-rail button:hover {
-  border-color: var(--app-border-strong);
-  background: var(--app-hover);
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(22, 30, 44, 0.56);
 }
 .gw-rail button[aria-pressed="true"] {
-  border-color: color-mix(in srgb, var(--app-success) 52%, var(--app-border));
-  background: color-mix(in srgb, var(--app-success) 10%, var(--app-surface));
+  border-color: color-mix(in srgb, var(--app-success) 52%, rgba(255, 255, 255, 0.14));
+  background: rgba(16, 48, 46, 0.52);
+}
+:root[data-theme="light"] .gw-rail button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--app-success) 10%, rgba(255, 255, 255, 0.86));
 }
 .gw-rail button[aria-pressed="true"]:after {
   background: var(--app-success);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--app-success) 55%, transparent);
 }
 .gw-rail button[aria-pressed="true"] small {
   color: var(--aqua);

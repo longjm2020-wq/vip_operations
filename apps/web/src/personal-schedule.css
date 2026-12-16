@@ -105,8 +105,10 @@
   align-items: flex-start;
   gap: 14px;
   width: 100%;
-  border: 0;
-  background: var(--app-surface);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: blur(14px) saturate(118%);
+  -webkit-backdrop-filter: blur(14px) saturate(118%);
   color: var(--app-text);
   text-align: left;
   padding: 13px 12px;
@@ -116,7 +118,7 @@
   font: inherit;
 }
 .schedule-event:hover {
-  background: var(--app-surface);
+  background: var(--app-glass-surface-hover);
 }
 .schedule-event-time {
   color: var(--app-accent);
