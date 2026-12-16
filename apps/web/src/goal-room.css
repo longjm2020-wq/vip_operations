@@ -517,11 +517,13 @@
   transform: translateX(-50%);
   width: 158px;
   padding: 6px 8px;
-  background: #0c192cec;
-  border: 1px solid #32455e;
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
+  border: 1px solid var(--app-glass-border-strong);
   border-radius: 8px;
   text-align: center;
-  box-shadow: 0 5px 16px #01061147;
+  box-shadow: var(--app-glass-shadow);
 }
 .gw-pin strong,
 .gw-pin small,
@@ -548,7 +550,7 @@
 }
 .gw-pin:is(:hover, [aria-pressed="true"], :focus-visible) > span {
   border-color: var(--tone);
-  background: #142940;
+  background: var(--app-glass-surface-hover);
 }
 .gw-pin[aria-pressed="true"] b {
   background: var(--tone);
@@ -585,23 +587,25 @@
 .gw-wait {
   left: 50%;
   top: 46%;
-  color: #a8d5ff;
-  background: #0f2135;
-  border: 1px solid #3b5673;
+  color: var(--app-text);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
+  border: 1px solid var(--app-glass-border-strong);
   padding: 10px 20px;
   border-radius: 12px;
   max-width: 55%;
 }
 .gw-focus {
-  background: rgba(12, 20, 32, 0.42);
-  border-left: 1px solid rgba(255, 255, 255, 0.09);
+  background: var(--app-glass-muted);
+  border-left: 1px solid var(--app-glass-border);
   padding: 14px 16px;
   font-size: 13px;
   color: var(--app-text);
 }
 :root[data-theme="light"] .gw-focus {
-  background: rgba(255, 255, 255, 0.68);
-  border-left-color: var(--app-border);
+  background: var(--app-glass-muted);
+  border-left-color: var(--app-glass-border);
 }
 .gw-focus-title {
   justify-content: space-between;

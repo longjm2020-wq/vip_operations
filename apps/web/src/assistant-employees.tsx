@@ -2012,13 +2012,13 @@ export function AssistantEmployeesPanel({
                       onClick={() => changeEmployee(e.id)}
                     >
                       <EmployeeAvatar employee={e} />
-                      <span>
-                        <strong>
-                          {e.name}
+                      <span className="employee-directory-meta">
+                        <strong className="employee-directory-title">
+                          <span className="employee-directory-name">{e.name}</span>
                           {(e.generation || 1) > 1 && (
-                            <Tag color="purple" className="employee-gen-badge">
+                            <span className="employee-gen-badge">
                               Gen-{e.generation}
-                            </Tag>
+                            </span>
                           )}
                         </strong>
                         <small>

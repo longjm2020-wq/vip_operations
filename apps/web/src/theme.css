@@ -464,16 +464,23 @@ body {
   background: transparent !important;
 }
 .ant-table-wrapper .ant-table-thead > tr > th {
-  background: rgba(14, 20, 34, 0.28);
+  background: rgba(14, 20, 34, 0.24);
   color: var(--app-table-header-text);
   font-weight: 500;
   border-bottom: 1px solid var(--app-glass-border);
 }
-:root[data-theme="light"] .ant-table-wrapper .ant-table-thead > tr > th {
-  background: rgba(245, 247, 252, 0.56);
+.ant-table-wrapper .ant-table-thead > tr > th.ant-table-column-sort {
+  background: var(--app-accent-soft) !important;
+  color: var(--app-text);
 }
-.ant-table-wrapper .ant-table-tbody > tr > td {
-  border-bottom-color: var(--app-glass-border);
+.ant-table-wrapper .ant-table-thead > tr > th.ant-table-column-has-sorters:hover {
+  background: var(--app-glass-surface-hover) !important;
+}
+:root[data-theme="light"] .ant-table-wrapper .ant-table-thead > tr > th {
+  background: rgba(245, 247, 252, 0.52);
+}
+.ant-table-wrapper .ant-table-tbody > tr > td.ant-table-column-sort {
+  background: transparent !important;
 }
 .ant-table-wrapper .ant-table-cell-fix-left,
 .ant-table-wrapper .ant-table-cell-fix-right,
@@ -484,11 +491,11 @@ body {
   -webkit-backdrop-filter: blur(10px);
 }
 .ant-table-wrapper .ant-table-tbody > tr > td {
-  border-bottom-color: var(--app-shell-border);
+  border-bottom-color: var(--app-glass-border);
   transition: background-color var(--app-duration-fast) var(--app-ease);
 }
 .ant-table-wrapper .ant-table-tbody > tr:hover > td {
-  background: var(--app-hover);
+  background: var(--app-glass-surface-hover) !important;
 }
 .ant-table-wrapper .ant-table-tbody > tr.ant-table-row-selected > td {
   background: var(--app-accent-soft);

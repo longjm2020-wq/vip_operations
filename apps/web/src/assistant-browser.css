@@ -115,7 +115,7 @@
   overflow: hidden;
   border: 0;
   border-radius: 0;
-  background: var(--app-surface);
+  background: transparent;
   cursor: default;
 }
 .assistant-browser-screen:focus-visible {
@@ -247,8 +247,20 @@
 }
 .assistant-browser-window-actions {
   display: flex;
-  gap: 4px;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 6px;
   margin-left: auto;
+  padding-left: 8px;
+}
+.assistant-browser-window-actions .ant-btn {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .assistant-browser-content {
   display: flex;
@@ -693,7 +705,7 @@ body:has(.assistant-browser-workspace.ant-drawer-open) .companion-voice-prompt {
 
 /* 工作台屏内右侧浏览器侧边栏：星雾细边与深空统一样式 */
 .workspace-browser-sidebar .assistant-browser-tabbar {
-  padding: 6px 10px;
+  padding: 8px 12px;
   border-bottom-color: var(--app-glass-border);
   background: var(--app-glass-muted);
 }

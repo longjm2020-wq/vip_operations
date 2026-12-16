@@ -59,7 +59,7 @@
 }
 .knowledge-notes button.knowledge-note-main:hover,
 .knowledge-notes button.knowledge-note-main:focus-visible {
-  background: var(--app-surface);
+  background: var(--app-glass-surface-hover);
 }
 .knowledge-notes button.knowledge-note-main > .anticon:first-child {
   font-size: 19px;

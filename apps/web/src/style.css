@@ -371,9 +371,9 @@ a {
 .topbar-search-host:empty { display: none; }
 .page-top-search { width: 100%; min-width: 0; height: 28px; line-height: normal; }
 .page-top-search > * { max-width: 100%; }
-.page-search-control { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; height: 28px; min-height: 28px; max-height: 28px; padding: 0 10px; border: 1px solid var(--app-border); border-radius: 8px; color: var(--app-text); background: var(--app-muted); transition: border-color 150ms var(--app-ease), box-shadow 150ms var(--app-ease), background-color 150ms var(--app-ease); }
-.page-search-control:hover { border-color: var(--app-border); }
-.page-search-control:focus-within { border-color: var(--app-accent-border); background: var(--app-muted); box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent-border) 5%, transparent); }
+.page-search-control { display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; height: 28px; min-height: 28px; max-height: 28px; padding: 0 10px; border: 1px solid var(--app-glass-border-strong); border-radius: 8px; color: var(--app-text); background: var(--app-glass-muted); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px); transition: border-color 150ms var(--app-ease), box-shadow 150ms var(--app-ease), background-color 150ms var(--app-ease); }
+.page-search-control:hover { border-color: color-mix(in srgb, var(--app-accent-border) 48%, var(--app-glass-border-strong)); background: var(--app-glass-surface-hover); }
+.page-search-control:focus-within { border-color: var(--app-accent-border); background: var(--app-glass-surface-hover); box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 18%, transparent); }
 .page-search-control > .anticon, .page-search-submit { flex: none; color: var(--app-secondary); font-size: 12px; }
 .page-search-control:focus-within > .anticon, .page-search-control:focus-within .page-search-submit { color: var(--app-accent); }
 .page-search-submit { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 24px; padding: 0; border: 0; background: transparent; cursor: pointer; }

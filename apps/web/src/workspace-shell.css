@@ -47,7 +47,7 @@
   transition: opacity 280ms var(--app-ease, ease);
 }
 .workspace-future-backdrop[data-backdrop-id="ripple"] {
-  background: #070f1b;
+  background: #0e223d;
 }
 .workspace-future-backdrop[data-backdrop-id="lattice"],
 .workspace-future-backdrop[data-backdrop-id="horizon"] {
@@ -65,7 +65,13 @@
   opacity: 0.01 !important;
 }
 .workspace-future-backdrop[data-backdrop-id="ripple"]
-  .workspace-future-backdrop-scrim,
+  .workspace-future-backdrop-scrim {
+  background: radial-gradient(
+    ellipse 92% 86% at 52% 48%,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(10, 26, 46, 0.14) 100%
+  );
+}
 .workspace-future-backdrop[data-backdrop-id="lattice"]
   .workspace-future-backdrop-scrim,
 .workspace-future-backdrop[data-backdrop-id="horizon"]
@@ -73,7 +79,7 @@
   background: radial-gradient(
     ellipse 90% 84% at 52% 48%,
     rgba(0, 0, 0, 0) 0%,
-    rgba(4, 9, 17, 0.36) 100%
+    rgba(4, 9, 17, 0.32) 100%
   );
 }
 .workspace-future-backdrop[data-backdrop-id="custom"]
@@ -288,7 +294,9 @@
   padding: 20px 32px 40px;
   background: transparent;
 }
-.workspace-future .content:has(.workspace-columns),
+.workspace-future .content:has(.workspace-columns) {
+  padding: 0;
+}
 .workspace-future .content.selection-workspace-content,
 .workspace-future .content.compact-table-content,
 .workspace-future .content:has(.selection-card, .sheet-workspace, .talk-video-workbench) {

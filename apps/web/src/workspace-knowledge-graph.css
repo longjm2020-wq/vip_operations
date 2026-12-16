@@ -14,7 +14,7 @@
   position: relative;
   height: clamp(270px, 46vh, 550px);
   overflow: hidden;
-  background-color: var(--app-bg);
+  background-color: transparent;
   background-image:
     radial-gradient(var(--app-border) 0.8px, transparent 0.9px),
     radial-gradient(
@@ -44,10 +44,12 @@
   align-items: center;
   gap: 4px;
   padding: 4px;
-  border: 1px solid rgba(238, 240, 245, 0.08);
+  border: 1px solid var(--app-glass-border);
   border-radius: 10px;
-  background: rgba(13, 16, 24, 0.84);
-  backdrop-filter: blur(8px);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
 }
 .workspace-kgraph__tools .ant-btn {
   min-width: 28px;
@@ -307,9 +309,11 @@
 .workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__locator {
   max-width: 300px;
   margin: 10px 20px 0;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: 8px;
-  background: rgba(16, 18, 24, 0.78);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
 }
 .workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__stage {
   flex: 1 1 auto;
@@ -322,8 +326,10 @@
   right: 20px;
   bottom: 16px;
   border-radius: 10px;
-  border-color: rgba(238, 240, 245, 0.08);
-  background: rgba(13, 16, 24, 0.84);
+  border-color: var(--app-glass-border);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
 }
 .workspace-kgraph__legend--floating {
   position: absolute;
@@ -334,15 +340,19 @@
   box-sizing: border-box;
   padding: 4px 12px;
   gap: 4px 12px;
-  border: 1px solid rgba(238, 240, 245, 0.08);
+  border: 1px solid var(--app-glass-border);
   border-radius: 10px;
-  background: rgba(13, 16, 24, 0.84);
-  backdrop-filter: blur(8px);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
 }
 .workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__grants {
   padding: 10px 20px;
-  border-top: 1px solid var(--app-border);
-  background: rgba(16, 18, 24, 0.72);
+  border-top: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
 }
 .workspace-stage .workspace-kgraph:not(.workspace-kgraph--compact) .workspace-kgraph__counts {
   border-top-color: rgba(164, 184, 232, 0.08);
@@ -467,9 +477,11 @@
   gap: 8px;
   padding: 12px 16px;
   border-radius: 12px;
-  border: 1px solid rgba(238, 240, 245, 0.08);
-  background: rgba(13, 16, 24, 0.88);
-  backdrop-filter: blur(10px);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
+  box-shadow: var(--app-glass-shadow);
   pointer-events: none;
 }
 .workspace-kgraph__inspector-head {

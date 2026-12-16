@@ -51,8 +51,11 @@ export const appThemes: Record<ThemeMode, ThemeConfig> = Object.fromEntries(
         },
         components: {
           Table: {
-            headerBg: dark ? "rgba(14, 20, 34, 0.26)" : "rgba(245, 247, 252, 0.52)",
+            headerBg: dark ? "rgba(14, 20, 34, 0.24)" : "rgba(245, 247, 252, 0.52)",
             headerColor: dark ? "#9aa7bd" : "#52607c",
+            headerSortActiveBg: dark ? "rgba(47, 112, 227, 0.16)" : "rgba(47, 112, 227, 0.08)",
+            headerSortHoverBg: dark ? "rgba(255, 255, 255, 0.06)" : "rgba(47, 112, 227, 0.05)",
+            bodySortBg: "transparent",
             rowHoverBg: dark ? "rgba(255, 255, 255, 0.045)" : "rgba(47, 112, 227, 0.04)",
             rowSelectedBg: dark ? "rgba(47, 112, 227, 0.18)" : "rgba(47, 112, 227, 0.08)",
             rowSelectedHoverBg: dark ? "rgba(47, 112, 227, 0.28)" : "rgba(47, 112, 227, 0.14)",

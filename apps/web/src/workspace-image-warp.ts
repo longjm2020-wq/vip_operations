@@ -82,7 +82,7 @@ void main() {
     vec2 tangent = distC > 1.0 ? vec2(-dc.y, dc.x) / distC : vec2(0.0);
     offset += tangent * swirl + (dc / max(distC, 1.0)) * sin(u_time * 0.65 - distC * 0.016) * 2.6 * ringBand;
   } else {
-    // 「深海波纹」：霓虹赛博夜幕与水面霓虹倒影在微风洋流下的极缓水波光学折射
+    // 「深海波纹」：中国青绿水墨山水与江波倒影在微风洋流下的极缓水波光学折射
     float causticsX = sin(px.x * 0.0045 + u_time * 0.36 + px.y * 0.0028);
     float causticsY = cos(px.y * 0.0055 - u_time * 0.31 + px.x * 0.0022);
     offset += vec2(causticsX * 3.4, causticsY * 3.0);
@@ -142,13 +142,13 @@ void main() {
   vec2 clampedUv = clamp(texUv, vec2(0.002), vec2(0.998));
   vec4 baseColor = texture2D(u_tex, clampedUv);
 
-  // 克制微透底亮度（保留赛博夜景构图层次与静谧中上区留白），随鼠标波前动态折射激亮霓虹水影
-  float baseAlpha = u_mode < 0.5 ? 0.44 : u_mode < 1.5 ? 0.42 : 0.62;
-  float boostAlpha = clamp(glow, 0.0, 0.72);
-  vec3 tint = u_mode < 0.5 ? vec3(0.28, 0.88, 0.94) : u_mode < 1.5 ? vec3(0.58, 0.78, 1.0) : vec3(0.72, 0.88, 1.0);
-  vec3 lit = baseColor.rgb * (baseAlpha + boostAlpha * 0.88) + baseColor.rgb * tint * (boostAlpha * 0.48);
+  // 明润透雅呈现水墨山水青绿层次（停止强压暗，让画境清新透亮），随鼠标波前动态泛起水波清辉
+  float baseAlpha = u_mode < 0.5 ? 0.48 : u_mode < 1.5 ? 0.46 : 0.86;
+  float boostAlpha = clamp(glow, 0.0, 0.65);
+  vec3 tint = u_mode < 0.5 ? vec3(0.28, 0.88, 0.94) : u_mode < 1.5 ? vec3(0.58, 0.78, 1.0) : vec3(0.76, 0.92, 1.0);
+  vec3 lit = baseColor.rgb * (baseAlpha + boostAlpha * 0.42) + baseColor.rgb * tint * (boostAlpha * 0.36);
 
-  gl_FragColor = vec4(lit, clamp(baseAlpha + boostAlpha * 0.4, 0.38, 0.94));
+  gl_FragColor = vec4(lit, clamp(baseAlpha + boostAlpha * 0.3, 0.42, 0.98));
 }
 `;
 
