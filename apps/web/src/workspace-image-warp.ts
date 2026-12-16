@@ -82,7 +82,7 @@ void main() {
     vec2 tangent = distC > 1.0 ? vec2(-dc.y, dc.x) / distC : vec2(0.0);
     offset += tangent * swirl + (dc / max(distC, 1.0)) * sin(u_time * 0.65 - distC * 0.016) * 2.6 * ringBand;
   } else {
-    // 「深海波纹」：透过幽暗深海观察沉没星环巨构与遗迹的极缓慢洋流微折射
+    // 「深海波纹」：深海渊流极光与焦散光带随水波折射产生的极缓慢洋流波动
     float causticsX = sin(px.x * 0.0045 + u_time * 0.36 + px.y * 0.0028);
     float causticsY = cos(px.y * 0.0055 - u_time * 0.31 + px.x * 0.0022);
     offset += vec2(causticsX * 3.4, causticsY * 3.0);

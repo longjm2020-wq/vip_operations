@@ -63,7 +63,7 @@ export function buildWelcomeHeadlines(displayName?: string): string[] {
     `${who}，XUTI 智能工作台已就绪`,
     "一句话交代目标，AI 员工自动拉群协作交付",
     "智能剪辑、保真修图、音色复刻与经营决策一站协同",
-    "点击下方漂浮能力卡片探索，或在底部直接告诉小序",
+    "点击下方能力卡片快捷开启，或在底部直接告诉小序",
   ];
 }
 

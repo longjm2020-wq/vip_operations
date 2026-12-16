@@ -7,7 +7,6 @@ import {
   Input,
   Space,
   Spin,
-  Tag,
   Tooltip,
 } from "antd";
 import {
@@ -204,11 +203,15 @@ export function AssistantModelPickerConfigPanel({
         <div className="picker-cfg-head">
           <div className="picker-cfg-title-group">
             <div className="picker-cfg-title">
-              <UnorderedListOutlined />
+              <span className="picker-cfg-title-icon" aria-hidden="true">
+                <UnorderedListOutlined />
+              </span>
               <span>工作台对话可选模型列表</span>
-              <Tag color={configured ? "blue" : "default"}>
-                {configured ? "超管自定义" : "系统默认"}
-              </Tag>
+              <span
+                className={`picker-cfg-mode-badge${configured ? " is-custom" : ""}`}
+              >
+                {configured ? "自定义配置" : "系统默认"}
+              </span>
             </div>
             <span className="picker-cfg-subtitle">
               由超级管理员配置工作台底部「选择对话模型」下拉菜单中向全员展示的模型及排序；仅已接通模型会实际显示。
@@ -318,22 +321,20 @@ export function AssistantModelPickerConfigPanel({
                             >
                               {opt.label}
                             </span>
-                            <div className="picker-cfg-item-tags">
-                              <Tag style={{ marginInlineEnd: 0 }}>
-                                {opt.channelLabel}
-                              </Tag>
-                              <Tag
-                                color={opt.vision ? "geekblue" : "default"}
-                                style={{ marginInlineEnd: 0 }}
-                              >
-                                {opt.vision ? "多模态" : "仅文字"}
-                              </Tag>
-                              <Tag
-                                color={opt.available ? "green" : "default"}
-                                style={{ marginInlineEnd: 0 }}
+                            <div className="picker-cfg-item-meta">
+                              <span>{opt.channelLabel}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{opt.vision ? "多模态" : "仅文字"}</span>
+                              <span aria-hidden="true">·</span>
+                              <span
+                                className={
+                                  opt.available
+                                    ? "is-ready"
+                                    : "is-unavailable"
+                                }
                               >
                                 {opt.available ? "已接通" : "未接通"}
-                              </Tag>
+                              </span>
                             </div>
                           </div>
                         </div>
@@ -384,25 +385,23 @@ export function AssistantModelPickerConfigPanel({
                             >
                               {opt?.label || id}
                             </span>
-                            <div className="picker-cfg-item-tags">
+                            <div className="picker-cfg-item-meta">
                               {opt ? (
                                 <>
-                                  <Tag style={{ marginInlineEnd: 0 }}>
-                                    {opt.channelLabel}
-                                  </Tag>
+                                  <span>{opt.channelLabel}</span>
                                   {!opt.available && (
-                                    <Tag
-                                      color="gold"
-                                      style={{ marginInlineEnd: 0 }}
-                                    >
-                                      未接通（接通后自动显示）
-                                    </Tag>
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="is-warn">
+                                        未接通（接通后显示）
+                                      </span>
+                                    </>
                                   )}
                                 </>
                               ) : (
-                                <Tag color="red" style={{ marginInlineEnd: 0 }}>
+                                <span className="is-error">
                                   当前目录中不存在
-                                </Tag>
+                                </span>
                               )}
                             </div>
                           </div>

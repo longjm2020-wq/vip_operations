@@ -1,11 +1,14 @@
 .picker-cfg-card {
-  border-radius: 12px;
-  border: 1px solid var(--app-border);
-  background: var(--app-surface);
-  padding: 16px 18px;
+  border-radius: var(--app-radius-lg, 12px);
+  border: 1px solid var(--app-glass-border-strong);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: inset 0 1px 0 var(--app-glass-highlight), var(--app-glass-shadow);
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .picker-cfg-card.is-modal {
@@ -37,6 +40,30 @@
   color: var(--app-text);
 }
 
+.picker-cfg-title-icon {
+  color: var(--app-secondary);
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.picker-cfg-mode-badge {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 2px 8px;
+  border-radius: var(--app-radius-sm, 6px);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
+  color: var(--app-secondary);
+}
+
+.picker-cfg-mode-badge.is-custom {
+  color: var(--app-accent);
+  border-color: color-mix(in srgb, var(--app-accent-border) 42%, transparent);
+  background: var(--app-accent-soft);
+}
+
 .picker-cfg-subtitle {
   font-size: 12px;
   color: var(--app-secondary);
@@ -53,24 +80,31 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--app-border);
-  background: transparent;
-  color: var(--app-text);
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--app-radius-md, 8px);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
+  color: var(--app-secondary);
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
-  transition: border-color 150ms ease, background-color 150ms ease;
+  transition:
+    border-color 150ms var(--app-ease, ease),
+    background-color 150ms var(--app-ease, ease),
+    color 150ms var(--app-ease, ease);
 }
 
 .picker-cfg-channel-btn:hover {
-  border-color: var(--app-accent);
-  background: var(--app-hover);
+  border-color: var(--app-glass-border-strong);
+  color: var(--app-text);
+  background: var(--app-glass-surface-hover);
 }
 
 .picker-cfg-channel-btn.is-active {
-  border-color: var(--app-accent);
-  background: var(--app-hover);
+  border-color: color-mix(in srgb, var(--app-accent-border) 55%, transparent);
+  background: var(--app-accent-soft);
+  color: var(--app-accent);
 }
 
 .picker-cfg-channel-count {
@@ -91,7 +125,8 @@
 }
 
 .picker-cfg-pane {
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   border-radius: 10px;
   padding: 12px;
   display: flex;
@@ -124,19 +159,19 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 9px;
-  border-radius: 8px;
+  padding: 8px 10px;
+  border-radius: var(--app-radius-md, 8px);
   border: 1px solid transparent;
-  transition: background-color 140ms ease, border-color 140ms ease;
+  transition: background-color 140ms var(--app-ease, ease), border-color 140ms var(--app-ease, ease);
 }
 
 .picker-cfg-item:hover {
-  background: var(--app-hover);
+  background: var(--app-glass-surface-hover);
 }
 
 .picker-cfg-item.is-selected {
-  border-color: var(--app-border);
-  background: var(--app-hover);
+  border-color: var(--app-glass-border);
+  background: var(--app-glass-surface);
 }
 
 .picker-cfg-item-main {
@@ -162,11 +197,30 @@
   text-overflow: ellipsis;
 }
 
-.picker-cfg-item-tags {
+.picker-cfg-item-meta {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   flex-wrap: wrap;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--app-secondary);
+}
+
+.picker-cfg-item-meta .is-ready {
+  color: var(--app-success);
+}
+
+.picker-cfg-item-meta .is-unavailable {
+  color: var(--app-subtle);
+}
+
+.picker-cfg-item-meta .is-warn {
+  color: var(--app-warning);
+}
+
+.picker-cfg-item-meta .is-error {
+  color: var(--app-danger);
 }
 
 .picker-cfg-item-actions {
@@ -177,11 +231,12 @@
 }
 
 .picker-cfg-order-index {
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--app-border);
-  color: var(--app-text);
+  width: 22px;
+  height: 22px;
+  border-radius: var(--app-radius-sm, 6px);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
+  color: var(--app-secondary);
   font-size: 11px;
   font-weight: 600;
   display: inline-flex;
@@ -197,8 +252,8 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding-top: 4px;
-  border-top: 1px solid var(--app-border);
+  padding-top: 12px;
+  border-top: 1px solid var(--app-glass-border);
 }
 
 .picker-cfg-footer-meta {

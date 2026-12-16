@@ -38,13 +38,13 @@
 }
 
 .ai-clean-side-card {
-  border-radius: 12px;
-  border: 1px solid var(--app-glass-border);
+  border-radius: var(--app-radius-lg, 12px);
+  border: 1px solid var(--app-glass-border-strong);
   background: var(--app-glass-surface);
   backdrop-filter: var(--app-glass-blur);
   -webkit-backdrop-filter: var(--app-glass-blur);
   box-shadow: inset 0 1px 0 var(--app-glass-highlight), var(--app-glass-shadow);
-  padding: 16px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -211,10 +211,10 @@
   flex-shrink: 0;
 }
 
-/* 核心极简圆角列表面板（Apple / Linear 风格） */
+/* 核心极简圆角列表面板（与右侧概览及下方列表对齐一致的净透玻璃卡片） */
 .ai-clean-panel {
-  border-radius: 12px;
-  border: 1px solid var(--app-glass-border);
+  border-radius: var(--app-radius-lg, 12px);
+  border: 1px solid var(--app-glass-border-strong);
   background: var(--app-glass-surface);
   backdrop-filter: var(--app-glass-blur);
   -webkit-backdrop-filter: var(--app-glass-blur);
@@ -222,14 +222,35 @@
   overflow: hidden;
 }
 
+.ai-clean-panel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--app-glass-border);
+}
+
+.ai-clean-panel-head strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.ai-clean-panel-head span {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
 .ai-clean-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--app-shell-border);
-  transition: background-color 0.15s ease;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--app-glass-border);
+  transition: background-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 
 .ai-clean-row:last-child {
@@ -318,19 +339,28 @@
 .ai-clean-row-right {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
+  width: 340px;
+  max-width: 100%;
   flex-shrink: 0;
 }
 
 .ai-clean-select {
-  width: 300px;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 .ai-clean-voice-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 10px;
+  border-radius: var(--app-radius-md, 8px);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   font-size: 12px;
   color: var(--app-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  max-width: 210px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

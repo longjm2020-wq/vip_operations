@@ -806,8 +806,8 @@ a {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin: 0 0 12px;
+  gap: 16px;
+  margin: 0 0 16px;
 }
 .page-heading h2 {
   margin: 0 !important;

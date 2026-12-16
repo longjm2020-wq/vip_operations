@@ -798,6 +798,12 @@ export function AiModelManagementPage({
                   )}
 
                   <div className="ai-clean-panel">
+                    <div className="ai-clean-panel-head">
+                      <strong>核心场景默认模型</strong>
+                      <span>
+                        统一设置工作台对话、识图、图片与视频生成的默认路由
+                      </span>
+                    </div>
                     {UNIFIED_SCENARIOS.map(renderScenarioRow)}
                   </div>
 

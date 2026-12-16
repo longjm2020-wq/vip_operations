@@ -101,7 +101,7 @@
   align-items: center;
   gap: 6px;
   padding: 2px 9px;
-  border-radius: 999px;
+  border-radius: var(--app-radius-sm, 6px);
   font-size: 12px;
   font-weight: 500;
   line-height: 1.5;
@@ -178,10 +178,10 @@
 }
 
 .ai-ch-section.is-subtle {
-  padding: 16px 18px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border);
-  background: var(--app-muted);
+  padding: 16px 20px;
+  border-radius: var(--app-radius-lg, 12px);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
 }
 
 .ai-ch-section-head {

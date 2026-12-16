@@ -23,7 +23,7 @@ const RIPPLE_ABYSS_SRC = "/brand/workspace-ripple-abyss.jpg";
 
 /**
  * 全视口等高线水波动态背景画布：
- * 1. 底层叠加深海科幻星环遗迹折射画布，水波经过时呈现水下光学折射与局部点亮；
+ * 1. 底层叠加深海渊流极光光带折射画布，水波经过时呈现水下光学折射与局部点亮；
  * 2. 前景基于连续地形标量场与拓扑串线绘制 100% 连续不断、永不交叉的平滑等高线；
  * 3. 高光流光层采用离屏完整路径 + `destination-in` 连续径向渐变遮罩合成，彻底杜绝片段截断感与硬切边界。
  */
@@ -131,14 +131,14 @@ export function WorkspaceRippleBackdrop() {
       baseCtx.stroke();
 
       baseGradient = ctx.createLinearGradient(0, height, width, 0);
-      baseGradient.addColorStop(0, "#39b9c9");
-      baseGradient.addColorStop(0.5, "#4ca6d8");
-      baseGradient.addColorStop(1, "#669aff");
+      baseGradient.addColorStop(0, "#38B6D9");
+      baseGradient.addColorStop(0.5, "#4E8DF5");
+      baseGradient.addColorStop(1, "#2F70E3");
 
       glowGradient = glowCtx.createLinearGradient(0, height, width, 0);
       glowGradient.addColorStop(0, "#75ecf7");
       glowGradient.addColorStop(0.55, "#74d4ff");
-      glowGradient.addColorStop(1, "#9bbdff");
+      glowGradient.addColorStop(1, "#75A8FA");
     };
 
     const resize = () => {
