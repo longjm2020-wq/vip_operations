@@ -55,7 +55,7 @@ a {
   backdrop-filter: var(--app-glass-blur);
   -webkit-backdrop-filter: var(--app-glass-blur);
   border-right: 1px solid var(--app-glass-border);
-  box-shadow: inset -1px 0 0 var(--app-glass-highlight);
+  box-shadow: inset -1px 0 0 var(--app-glass-highlight), 6px 0 28px rgba(0, 0, 0, 0.08);
   position: sticky !important;
   top: 0;
   height: 100vh;
@@ -182,7 +182,7 @@ a {
   line-height: normal;
   padding: 0 20px;
   border-bottom: 1px solid var(--app-header-glass-border, var(--app-shell-border));
-  box-shadow: inset 0 -1px 0 var(--app-header-glass-highlight, transparent);
+  box-shadow: inset 0 -1px 0 var(--app-header-glass-highlight, transparent), 0 4px 18px rgba(0, 0, 0, 0.06);
 }
 .topbar-main {
   display: flex;

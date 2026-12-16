@@ -508,12 +508,9 @@ sealed class TitleBarStrip : Panel {
             g.SmoothingMode=SmoothingMode.AntiAlias;
             g.CompositingMode=CompositingMode.SourceCopy;
             // 带 Alpha 的半透明磨砂底色，由 DWM 玻璃帧与 Acrylic 背景合成透出桌面光影
-            Color tint=dark?Color.FromArgb(124,12,14,20):Color.FromArgb(184,248,250,254);
+            Color tint=dark?Color.FromArgb(108,14,19,30):Color.FromArgb(172,248,250,254);
             g.Clear(tint);
             g.CompositingMode=CompositingMode.SourceOver;
-
-            Color borderLine=dark?Color.FromArgb(24,255,255,255):Color.FromArgb(26,30,42,74);
-            using(var bp=new Pen(borderLine,1f)) g.DrawLine(bp,0,h-1,w,h-1);
 
             Color fg=dark?Color.FromArgb(255,230,236,248):Color.FromArgb(255,36,44,62);
             Color hoverBg=dark?Color.FromArgb(52,255,255,255):Color.FromArgb(26,30,42,74);
