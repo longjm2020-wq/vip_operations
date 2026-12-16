@@ -350,10 +350,8 @@ export function AccountMenu({
                       </span>
                       <small>
                         {appearance.busy
-                          ? "正在同步主题设置…"
-                          : appearance.mode === "dark"
-                            ? "当前暗色，按账号同步"
-                            : "当前亮色，按账号同步"}
+                          ? "正在同步主题…"
+                          : "按账号跨设备同步"}
                       </small>
                     </div>
                     <button
