@@ -1,5 +1,4 @@
 import {
-  ApiOutlined,
   AppstoreOutlined,
   ArrowLeftOutlined,
   AuditOutlined,
@@ -25,7 +24,8 @@ const VIP_WORKSPACE_ROUTES: ReadonlyArray<{
   prefix: string;
   label: string;
   permission: string;
-  icon: ReactNode;
+  icon?: ReactNode;
+  showInDropdown?: boolean;
 }> = [
   {
     prefix: "/analytics/compass",
@@ -67,7 +67,8 @@ const VIP_WORKSPACE_ROUTES: ReadonlyArray<{
     prefix: "/operations/vip/integration",
     label: "唯品会接入",
     permission: "vip.settings",
-    icon: <ApiOutlined />,
+    // 唯品会接入保留工作区页签识别，但不放入「唯品会工作区」快捷下拉面板。
+    showInDropdown: false,
   },
 ];
 
@@ -205,18 +206,16 @@ export function VipWorkspaceRootDropdown({
   const selection = useCan("selection.read");
   const products = useCan("product.read");
   const inventory = useCan("inventory.read");
-  const vipSettings = useCan("vip.settings");
 
   const permissions: Record<string, boolean> = {
     "analytics.read": analytics,
     "selection.read": selection,
     "product.read": products,
     "inventory.read": inventory,
-    "vip.settings": vipSettings,
   };
 
   const menuItems: MenuProps["items"] = VIP_WORKSPACE_ROUTES.filter(
-    (route) => route.permission !== "vip.settings" || permissions[route.permission]
+    (route) => route.showInDropdown !== false
   ).map((route) => {
     const permitted = permissions[route.permission];
     return {
