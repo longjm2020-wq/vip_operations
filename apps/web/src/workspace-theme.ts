@@ -4,22 +4,23 @@ import type { ThemeMode } from "../../../packages/contracts/src/appearance";
 export const appThemes: Record<ThemeMode, ThemeConfig> = Object.fromEntries(
   (["dark", "light"] as const).map((mode) => {
     const dark = mode === "dark";
-    const accent = dark ? "#8fa9ff" : "#435ee5";
-    const accentHover = dark ? "#b8c8ff" : "#344bca";
+    const primary = "#2F70E3";
+    const accent = dark ? "#4E8DF5" : "#2F70E3";
+    const accentHover = dark ? "#75A8FA" : "#245DC4";
     return [
       mode,
       {
         algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
         token: {
-          colorPrimary: accent,
-          colorPrimaryHover: accentHover,
-          colorPrimaryActive: dark ? "#7c9aff" : "#2f46bd",
+          colorPrimary: primary,
+          colorPrimaryHover: dark ? "#3B7CF0" : "#245DC4",
+          colorPrimaryActive: dark ? "#2560CC" : "#1D4CA6",
           colorInfo: accent,
           colorLink: accent,
           colorLinkHover: accentHover,
-          colorLinkActive: dark ? "#7c9aff" : "#2f46bd",
-          colorInfoBg: dark ? "#24355f" : "#eff2ff",
-          colorInfoBorder: dark ? "#6079c5" : "#c4cef9",
+          colorLinkActive: dark ? "#2F70E3" : "#1D4CA6",
+          colorInfoBg: dark ? "rgba(47, 112, 227, 0.18)" : "rgba(47, 112, 227, 0.1)",
+          colorInfoBorder: dark ? "#2F70E3" : "#8FB6F8",
           colorSuccess: dark ? "#4ee2a2" : "#347449",
           colorSuccessBg: dark ? "#123b31" : "#eff8ef",
           colorSuccessBorder: dark ? "#267d61" : "#bad9c4",
@@ -37,10 +38,10 @@ export const appThemes: Record<ThemeMode, ThemeConfig> = Object.fromEntries(
           colorTextPlaceholder: dark ? "#6e7b91" : "#788297",
           colorBorder: dark ? "#2a2e38" : "#e2e6f0",
           colorBorderSecondary: dark ? "#1f222a" : "#eef0f6",
-          colorPrimaryBg: dark ? "#24355f" : "#eff2ff",
-          colorPrimaryBgHover: dark ? "#293d6b" : "#e2e8ff",
-          colorPrimaryBorder: dark ? "#6079c5" : "#c4cef9",
-          colorTextLightSolid: dark ? "#0c1528" : "#ffffff",
+          colorPrimaryBg: dark ? "rgba(47, 112, 227, 0.2)" : "rgba(47, 112, 227, 0.1)",
+          colorPrimaryBgHover: dark ? "rgba(47, 112, 227, 0.3)" : "rgba(47, 112, 227, 0.16)",
+          colorPrimaryBorder: dark ? "#2F70E3" : "#8FB6F8",
+          colorTextLightSolid: "#ffffff",
           borderRadius: 8,
           borderRadiusLG: 12,
           borderRadiusSM: 6,
@@ -53,8 +54,8 @@ export const appThemes: Record<ThemeMode, ThemeConfig> = Object.fromEntries(
             headerBg: dark ? "#14161c" : "#f5f7fa",
             headerColor: dark ? "#9aa7bd" : "#52607c",
             rowHoverBg: dark ? "#1d2029" : "#f5f7fa",
-            rowSelectedBg: dark ? "#24355f" : "#eff2ff",
-            rowSelectedHoverBg: dark ? "#293d6b" : "#e2e8ff",
+            rowSelectedBg: dark ? "rgba(47, 112, 227, 0.18)" : "rgba(47, 112, 227, 0.08)",
+            rowSelectedHoverBg: dark ? "rgba(47, 112, 227, 0.28)" : "rgba(47, 112, 227, 0.14)",
             cellPaddingBlock: 8,
             cellPaddingBlockMD: 8,
             cellPaddingBlockSM: 6,
@@ -81,10 +82,10 @@ export const appThemes: Record<ThemeMode, ThemeConfig> = Object.fromEntries(
             darkItemBg: "transparent",
             darkSubMenuItemBg: "transparent",
             itemSelectedColor: accent,
-            itemSelectedBg: dark ? "#24355f" : "#eff2ff",
+            itemSelectedBg: dark ? "rgba(47, 112, 227, 0.22)" : "rgba(47, 112, 227, 0.11)",
             darkItemColor: dark ? "#9aa7bd" : "#626b80",
             darkItemSelectedColor: accent,
-            darkItemSelectedBg: dark ? "#24355f" : "#eff2ff",
+            darkItemSelectedBg: dark ? "rgba(47, 112, 227, 0.22)" : "rgba(47, 112, 227, 0.11)",
             darkItemHoverColor: dark ? "#f4f7ff" : "#272c3d",
           },
           Segmented: {

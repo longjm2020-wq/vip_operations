@@ -131,8 +131,9 @@
   border-radius: 10px;
   padding: 12px;
   background: var(--app-glass-surface);
-  backdrop-filter: blur(14px) saturate(118%);
-  -webkit-backdrop-filter: blur(14px) saturate(118%);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
   color: var(--app-text);
   display: flex;
   align-items: center;

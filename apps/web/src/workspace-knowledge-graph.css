@@ -97,7 +97,7 @@
 .kgraph-node {
   cursor: pointer;
   outline: none;
-  color: #7c9aff;
+  color: #4E8DF5;
   transition: opacity 0.22s ease;
 }
 .kgraph-node.employee {
@@ -172,7 +172,7 @@
 }
 .kgraph-edge-group {
   pointer-events: none;
-  color: #7c9aff;
+  color: #4E8DF5;
 }
 .kgraph-edge-group.grant {
   color: #4be2ee;

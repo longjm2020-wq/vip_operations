@@ -33,9 +33,12 @@
 .agent-job {
   padding: 12px;
   margin: 12px 0;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: 14px;
-  background: var(--app-surface);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
 }
 .agent-job-heading {
   display: flex;
@@ -56,8 +59,10 @@
   padding: 6px 12px;
   max-width: 100%;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--app-surface) 88%, transparent);
-  border: 1px solid color-mix(in srgb, var(--app-border) 55%, transparent);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border: 1px solid var(--app-glass-border);
   min-width: 0;
 }
 .agent-file-result > .ant-image,

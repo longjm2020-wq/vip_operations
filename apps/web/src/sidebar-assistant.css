@@ -455,9 +455,12 @@
   display: flex;
   gap: 12px;
   padding: 15px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: 12px;
-  background: var(--app-surface);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
   margin: 12px 0;
 }
 .assistant-event.is-new {

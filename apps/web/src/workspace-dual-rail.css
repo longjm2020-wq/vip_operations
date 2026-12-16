@@ -183,9 +183,9 @@
 .workspace-sublist-row-wrap.is-active > .workspace-sublist-row {
   color: var(--app-text);
   font-weight: 500;
-  background: var(--app-accent-soft, #24355f);
+  background: var(--app-accent-soft, rgba(47, 112, 227, 0.22));
   box-shadow: inset 0 0 0 1px
-    color-mix(in srgb, var(--app-accent-border, #6079c5) 22%, transparent);
+    color-mix(in srgb, var(--app-accent-border, #2F70E3) 26%, transparent);
 }
 .workspace-sublist-row-text {
   flex: 1 1 0;
@@ -218,7 +218,7 @@
 }
 .workspace-sublist-row.is-active .workspace-sublist-icon,
 .workspace-sublist-row-wrap.is-active .workspace-sublist-icon {
-  color: var(--app-accent, #8fa9ff);
+  color: var(--app-accent, #4E8DF5);
 }
 .workspace-sublist-row .employee-avatar {
   width: 20px;

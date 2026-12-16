@@ -45,13 +45,13 @@
   --app-glass-blur-heavy: blur(10px) saturate(135%);
   --app-surface-hover: var(--app-hover);
   --app-border-subtle: var(--app-shell-border);
-  --app-accent: #8fa9ff;
-  --app-accent-hover: #b8c8ff;
-  --app-accent-soft: #24355f;
-  --app-accent-border: #6079c5;
-  --app-accent-fill: #3d5afe;
-  --app-accent-fill-hover: #304ae0;
-  --app-accent-fill-active: #253bc0;
+  --app-accent: #4E8DF5;
+  --app-accent-hover: #75A8FA;
+  --app-accent-soft: rgba(47, 112, 227, 0.22);
+  --app-accent-border: #2F70E3;
+  --app-accent-fill: #2F70E3;
+  --app-accent-fill-hover: #2560CC;
+  --app-accent-fill-active: #1D4FB0;
   --app-on-accent: #ffffff;
   --app-success: #4ee2a2;
   --app-success-bg: #123b31;
@@ -67,18 +67,18 @@
   --app-header-glass: rgba(16, 22, 34, 0.28);
   --app-header-glass-border: rgba(255, 255, 255, 0.035);
   --app-header-glass-highlight: rgba(255, 255, 255, 0.025);
-  --app-glow: #3d5afe14;
+  --app-glow: #2F70E318;
   --app-hero-start: #1c202c;
   --app-hero-end: #13151b;
-  --app-effect-light: #b8c8ff;
-  --app-effect-deep: #7c9aff;
-  --app-logo-base: #3d5afe;
-  --app-logo-mid: #8fa9ff;
-  --app-logo-highlight: #e1eaff;
-  --app-logo-shadow: #3d5afe40;
-  --app-logo-glow: #8fa9ff60;
+  --app-effect-light: #75A8FA;
+  --app-effect-deep: #2F70E3;
+  --app-logo-base: #2F70E3;
+  --app-logo-mid: #5B97F7;
+  --app-logo-highlight: #D6E7FF;
+  --app-logo-shadow: #2F70E340;
+  --app-logo-glow: #4E8DF566;
   --app-lock: #2a2d38;
-  --app-chart-secondary: #91baff;
+  --app-chart-secondary: #68A3FA;
   --app-chart-1: var(--app-accent);
   --app-chart-2: #38d9ed;
   --app-chart-3: #bb95ff;
@@ -91,7 +91,7 @@
   --app-violet-bg: #34234f;
   --app-rose: #ff91c8;
   --app-rose-bg: #48223f;
-  --app-person-1: #3d5afe;
+  --app-person-1: #2F70E3;
   --app-person-2: #087b99;
   --app-person-3: #7540cf;
   --app-person-4: #2265c4;
@@ -99,11 +99,11 @@
   --app-person-6: #087b60;
   --app-media-overlay: #141a2bcc;
   --app-brand-bg: #0c0e15;
-  --app-brand-glow: #3d5afe5c;
+  --app-brand-glow: #2F70E35C;
   --app-brand-text: #f4f7ff;
   --app-brand-muted: #becde6;
-  --app-brand-accent: #8fa9ff;
-  --app-brand-border: #6079c5;
+  --app-brand-accent: #4E8DF5;
+  --app-brand-border: #2F70E3;
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -141,13 +141,13 @@
   --app-glass-blur-heavy: blur(10px) saturate(135%);
   --app-surface-hover: var(--app-hover);
   --app-border-subtle: var(--app-shell-border);
-  --app-accent: #3f5be2;
-  --app-accent-hover: #344bca;
-  --app-accent-soft: #eff2ff;
-  --app-accent-border: #c4cef9;
-  --app-accent-fill: #435ee5;
-  --app-accent-fill-hover: #3853d5;
-  --app-accent-fill-active: #2f46bd;
+  --app-accent: #2F70E3;
+  --app-accent-hover: #245DC4;
+  --app-accent-soft: rgba(47, 112, 227, 0.11);
+  --app-accent-border: #8FB6F8;
+  --app-accent-fill: #2F70E3;
+  --app-accent-fill-hover: #245DC4;
+  --app-accent-fill-active: #1D4CA6;
   --app-success: #347449;
   --app-success-bg: #eff8ef;
   --app-danger: #bc3930;
@@ -160,18 +160,18 @@
   --app-header-glass: rgba(255, 255, 255, 0.58);
   --app-header-glass-border: rgba(30, 42, 74, 0.04);
   --app-header-glass-highlight: rgba(255, 255, 255, 0.6);
-  --app-glow: #435ee514;
+  --app-glow: #2F70E314;
   --app-hero-start: #f2f5ff;
   --app-hero-end: #ffffff;
-  --app-effect-light: #435ee5;
-  --app-effect-deep: #304bc3;
-  --app-logo-base: #2f46bd;
-  --app-logo-mid: #435ee5;
-  --app-logo-highlight: #667ded;
-  --app-logo-shadow: #435ee510;
-  --app-logo-glow: #435ee520;
+  --app-effect-light: #2F70E3;
+  --app-effect-deep: #2256BC;
+  --app-logo-base: #2256BC;
+  --app-logo-mid: #2F70E3;
+  --app-logo-highlight: #6BA2F8;
+  --app-logo-shadow: #2F70E314;
+  --app-logo-glow: #2F70E326;
   --app-lock: #e5e9f1;
-  --app-chart-secondary: #3569bc;
+  --app-chart-secondary: #2F70E3;
   --app-chart-2: #087f96;
   --app-chart-3: #7942cb;
   --app-chart-4: #176cbd;
@@ -196,7 +196,7 @@ body {
 * {
   scrollbar-color: var(--app-border-strong) var(--app-muted);
 }
-/* 全站浮层与弹窗统一升级为高对比液态中性磨砂玻璃。 */
+/* 全站浮层与弹窗统一升级为高可读性通透磨砂玻璃；折叠面板与常规卡片对齐净透玻璃。 */
 :is(
   .ant-modal .ant-modal-content,
   .ant-modal-container,
@@ -209,14 +209,21 @@ body {
   .ant-picker-panel-container,
   .ant-cascader-menus,
   .ant-notification-notice,
-  .ant-message-notice-content,
-  .ant-collapse
+  .ant-message-notice-content
 ) {
   background: var(--app-glass-elevated) !important;
   backdrop-filter: var(--app-glass-blur-heavy);
   -webkit-backdrop-filter: var(--app-glass-blur-heavy);
   border: 1px solid var(--app-glass-border);
   box-shadow: inset 0 1px 0 var(--app-glass-highlight), var(--app-overlay-shadow);
+  background-clip: padding-box;
+}
+.ant-collapse {
+  background: var(--app-glass-surface) !important;
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border: 1px solid var(--app-glass-border);
+  box-shadow: var(--app-glass-shadow);
   background-clip: padding-box;
 }
 :is(
@@ -230,9 +237,11 @@ body {
   background: transparent !important;
 }
 .ant-alert {
-  background: var(--app-glass-muted);
-  backdrop-filter: blur(16px) saturate(120%);
-  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  background: var(--app-glass-surface);
+  border-color: var(--app-glass-border);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
 }
 .selection-text-detail,
 .selection-preview-text-panel {
@@ -371,11 +380,11 @@ body {
 /* The login video remains dark in either mode, so its wordmark uses brighter blue. */
 .login-story,
 .supplier-registration-brand {
-  --app-logo-base: #3d5afe;
-  --app-logo-mid: #8fa9ff;
-  --app-logo-highlight: #e1eaff;
-  --app-logo-shadow: #3d5afe40;
-  --app-logo-glow: #8fa9ff60;
+  --app-logo-base: #2F70E3;
+  --app-logo-mid: #5B97F7;
+  --app-logo-highlight: #D6E7FF;
+  --app-logo-shadow: #2F70E340;
+  --app-logo-glow: #4E8DF566;
 }
 .sidebar .ant-menu-dark .ant-menu-item-selected {
   background: var(--app-accent-soft) !important;
@@ -385,8 +394,10 @@ body {
   color: var(--app-accent);
 }
 .workspace .sidebar {
-  background: var(--app-surface) !important;
-  border-right: 1px solid var(--app-shell-border);
+  background: var(--app-sider-glass) !important;
+  backdrop-filter: var(--app-glass-frame-blur);
+  -webkit-backdrop-filter: var(--app-glass-frame-blur);
+  border-right: 1px solid var(--app-glass-border);
 }
 .workspace .sidebar-caption {
   color: var(--app-secondary);

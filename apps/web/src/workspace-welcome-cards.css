@@ -95,14 +95,11 @@
   max-width: 248px;
   padding: 10px 14px;
   border-radius: var(--app-radius-lg, 12px);
-  border: 1px solid rgba(255, 255, 255, 0.065);
-  background: rgba(14, 20, 34, 0.14);
-  backdrop-filter: blur(5px) saturate(128%);
-  -webkit-backdrop-filter: blur(5px) saturate(128%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    inset 0 0 12px rgba(255, 255, 255, 0.015),
-    0 8px 24px rgba(0, 0, 0, 0.18);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
   color: var(--app-text);
   text-align: left;
   cursor: pointer;
@@ -114,27 +111,25 @@
 .welcome-card-chip[data-magnet="true"],
 .welcome-card-chip:hover,
 .welcome-card-chip:focus-visible {
-  border-color: color-mix(in srgb, var(--app-accent-border) 50%, rgba(255, 255, 255, 0.12));
-  background: rgba(20, 30, 50, 0.24);
+  border-color: color-mix(in srgb, var(--app-accent-border) 50%, var(--app-glass-border-strong));
+  background: var(--app-glass-surface-hover);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.085),
-    0 12px 28px rgba(0, 0, 0, 0.24);
+    inset 0 1px 0 var(--app-glass-highlight),
+    var(--app-glass-shadow);
   outline: none;
 }
 .welcome-card-chip:focus-visible {
   box-shadow:
     0 0 0 2px color-mix(in srgb, var(--app-accent) 28%, transparent),
-    0 12px 28px rgba(0, 0, 0, 0.34);
+    var(--app-glass-shadow);
 }
 :root[data-theme="light"] .welcome-card-chip {
-  border-color: rgba(30, 42, 74, 0.1);
-  background: rgba(255, 255, 255, 0.68);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.8),
-    0 6px 20px rgba(21, 36, 83, 0.08);
+  border-color: var(--app-glass-border);
+  background: var(--app-glass-surface);
+  box-shadow: var(--app-glass-shadow);
 }
 :root[data-theme="light"] .welcome-card-chip:is([data-magnet="true"], :hover, :focus-visible) {
-  background: rgba(255, 255, 255, 0.84);
+  background: var(--app-glass-surface-hover);
 }
 
 .welcome-card-icon {
@@ -257,13 +252,12 @@
   width: min(520px, calc(100% - 16px));
   padding: 24px;
   border-radius: var(--app-radius-xl, 16px);
-  border: 1px solid rgba(255, 255, 255, 0.075);
-  background: rgba(14, 20, 34, 0.32);
-  backdrop-filter: blur(10px) saturate(135%);
-  -webkit-backdrop-filter: blur(10px) saturate(135%);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    inset 0 0 18px rgba(255, 255, 255, 0.015),
+    inset 0 1px 0 var(--app-glass-highlight),
     var(--app-overlay-shadow);
   display: flex;
   flex-direction: column;
@@ -272,8 +266,8 @@
   will-change: transform, opacity;
 }
 :root[data-theme="light"] .welcome-detail-card {
-  border-color: var(--app-overlay-border);
-  background: rgba(255, 255, 255, 0.84);
+  border-color: var(--app-glass-border);
+  background: var(--app-glass-elevated);
 }
 .welcome-detail-head {
   display: flex;

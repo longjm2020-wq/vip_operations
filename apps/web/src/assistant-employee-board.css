@@ -226,10 +226,11 @@
   gap: 8px;
   padding: 12px;
   border: 1px solid var(--app-glass-border);
-  border-radius: 8px;
-  background: var(--app-glass-elevated);
-  backdrop-filter: blur(16px) saturate(120%);
-  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  border-radius: var(--app-radius-lg, 12px);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
   transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .employee-board-card:hover {

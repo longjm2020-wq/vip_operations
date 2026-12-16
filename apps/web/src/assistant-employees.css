@@ -10,10 +10,12 @@
 .workspace-employee-strip,
 .workspace-knowledge-card {
   box-sizing: border-box;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--app-surface) 88%, transparent);
-  backdrop-filter: blur(12px);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
   pointer-events: auto;
 }
 .workspace-team-shelf .workspace-world-controls {
@@ -1236,10 +1238,11 @@
   height: 34px;
   padding: 0 11px 0 6px;
   border-radius: 999px;
-  border: 1px solid rgba(164, 184, 232, 0.1);
-  background: rgba(16, 20, 31, 0.44);
-  backdrop-filter: blur(12px);
-  color: rgba(196, 208, 232, 0.84);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  color: var(--app-secondary);
   font: inherit;
   font-size: 12.5px;
   white-space: nowrap;

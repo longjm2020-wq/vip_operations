@@ -10,9 +10,12 @@
   min-width: 0;
   min-height: 260px;
   overflow: hidden;
-  border: 1px solid var(--app-border-strong, rgba(255, 255, 255, 0.12));
+  border: 1px solid var(--app-glass-border);
   border-radius: 10px;
-  background: var(--app-surface, #17181d);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
   color: var(--app-text, #f4f7ff);
 }
 
@@ -187,8 +190,8 @@
   align-items: center;
   justify-content: center;
   font-size: 22px;
-  background: var(--app-accent-soft, #24355f);
-  color: var(--app-accent, #8fa9ff);
+  background: var(--app-accent-soft, rgba(47, 112, 227, 0.22));
+  color: var(--app-accent, #4E8DF5);
 }
 
 .assistant-artifact-audio-title {
@@ -423,7 +426,7 @@
   gap: 12px;
   padding: 10px 12px;
   border-radius: 10px;
-  border: 1px solid var(--app-accent-border, #6079c5);
+  border: 1px solid var(--app-accent-border, #2F70E3);
   background: var(--app-muted, #1b1d24);
   cursor: pointer;
   transition: border-color 150ms ease, background 150ms ease;
@@ -431,7 +434,7 @@
 
 .assistant-inline-artifact-card:hover {
   background: var(--app-hover, #1d2029);
-  border-color: var(--app-accent, #8fa9ff);
+  border-color: var(--app-accent, #4E8DF5);
 }
 
 .assistant-inline-artifact-info {
@@ -450,8 +453,8 @@
   align-items: center;
   justify-content: center;
   font-size: 16px;
-  background: var(--app-accent-soft, #24355f);
-  color: var(--app-accent, #8fa9ff);
+  background: var(--app-accent-soft, rgba(47, 112, 227, 0.22));
+  color: var(--app-accent, #4E8DF5);
 }
 
 .assistant-inline-artifact-meta {

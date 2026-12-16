@@ -128,9 +128,11 @@
   z-index: 1050;
   padding: 14px 16px;
   border-radius: 12px;
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
-  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border: 1px solid var(--app-glass-border);
+  box-shadow: var(--app-glass-shadow);
   display: flex;
   flex-direction: column;
   gap: 10px;

@@ -257,9 +257,10 @@
   padding: 10px 12px;
   border-radius: var(--app-radius-md, 8px);
   border: 1px solid var(--app-glass-border);
-  background: var(--app-glass-muted);
-  backdrop-filter: blur(12px) saturate(118%);
-  -webkit-backdrop-filter: blur(12px) saturate(118%);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
 }
 
 .assistant-plugin-browser-info {
@@ -299,9 +300,10 @@
   padding: 12px 14px;
   border-radius: var(--app-radius-md, 8px);
   border: 1px solid var(--app-glass-border);
-  background: var(--app-glass-muted);
-  backdrop-filter: blur(12px) saturate(118%);
-  -webkit-backdrop-filter: blur(12px) saturate(118%);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
   cursor: pointer;
   width: 100%;
   text-align: left;
