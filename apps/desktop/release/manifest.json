@@ -1,8 +1,8 @@
 {
-  "version": "1.15.5",
+  "version": "1.15.6",
   "platform": "win-x64",
-  "sha256": "49072ad333e26ae8656f405497a82f2bdea597406fd517af9da8df4d655e2d9c",
-  "setupSha256": "aa75b94e5eedfd23d3408d0666d9d4b8c0b02f2b19b76fe2440d8e9261d3afa9",
+  "sha256": "1ced1d7e86fcb127fbd6fb9c1640755a76fb048accc7fb32898202fc87367622",
+  "setupSha256": "2b6df1922e508c455b0c0fa6a48c0238f6faa1c2e8ffa33761b5786df97a8d6b",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "04c002cc0e2d6bc9a9b51df13c8a9dc4f3a3b411cf4c60d1f60e6c450a43210d",
     "apps/desktop/IndependentBrowser.cs": "418bd4e5310ab0492571b21f8fdbf2974f89fe6dd97d6b7b764e07a60cda9391",
@@ -38,13 +38,13 @@
     "apps/desktop/CompetitorCollector.cs": "c9e2fd56c53907fb0ad6ef246f9a0e4d5daacda9784ab1d2c5df2fbef6097f1c",
     "apps/desktop/SplashOverlay.cs": "c7ea70caf282dfd94bbaec5a3b622c040556bb041c3fe5bee8804b946150e502",
     "apps/desktop/DesktopUpdater.cs": "54f56add948757d459ff9c1802618e1c783ab2f32b2ececd40d992dcc4bf8445",
-    "apps/desktop/LocalSessionHub.cs": "8fb2acfbff90000ddc17f5a7fe32ef942193ce68c66317e91773213a2d2c4a31",
-    "apps/desktop/DesktopShell.cs": "a41369eab97e613d122634c7253ff0a25c2de9cf246325b66b39e1d97b36cb1b",
+    "apps/desktop/LocalSessionHub.cs": "6a1af6b73a373982d230c573d3e5fc817b091a8fb025f6e495771043a81dd357",
+    "apps/desktop/DesktopShell.cs": "8d28e250c922cd6acbe9a4a71590cf46b26d9221643df87d026229f88c5a430d",
     "apps/desktop/xuti-icon.png": "49b470d399bcacdc0da03a79ffc3e001596b6c97bb09be284d1df88c3dba396c",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
-    "apps/desktop/README.txt": "f39ef40c535a719e1710cbe5f949d47598d614d5b51d98be4d53ebf490a26c23",
-    "apps/desktop/version.json": "10698c4657962d99c1dd3008feabc617d949c285188321e8100896dbe4c37661",
+    "apps/desktop/README.txt": "1633f4cd4a3f31e31918473bfd849132ec0bfa6c6cf8e53f31d44a61333c8eca",
+    "apps/desktop/version.json": "3ec11af89df3895292c085d0fad45854eb4a10287841d2798329c74afdfea752",
     "scripts/build-desktop.mjs": "76e206e8e4122e0dc4063627b48323fbc0f75594ef35cc855d66d96f28306f5e",
     "scripts/desktop-artifact.mjs": "a43bc0cdff7966c086927bc81c6e1327a91f6f58a6f4ccc97daedad553beb805"
   }

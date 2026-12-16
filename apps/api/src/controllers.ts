@@ -55,6 +55,8 @@ import {
   jushuitanMatches,
   jushuitanLocalTargets,
   publishLocalJushuitan,
+  startLocalJushuitanRun,
+  updateLocalJushuitanProgress,
   recordLocalJushuitanFailure,
 } from "./modules/inventory/jushuitan.js";
 import { replenishmentPolicy, saveReplenishmentPolicy } from "./modules/inventory/replenishment-policy.js";
@@ -253,6 +255,18 @@ class InventoryController {
     @Req() r: AuthRequest,
   ) {
     return jushuitanLocalTargets(context(r));
+  }
+  @Permission("inventory.adjust") @Post("jushuitan/local-run/start") jushuitanLocalRunStart(
+    @Req() r: AuthRequest,
+    @Body() b: unknown,
+  ) {
+    return startLocalJushuitanRun(context(r), b);
+  }
+  @Permission("inventory.adjust") @Post("jushuitan/local-run/progress") jushuitanLocalRunProgress(
+    @Req() r: AuthRequest,
+    @Body() b: unknown,
+  ) {
+    return updateLocalJushuitanProgress(context(r), b);
   }
   @Permission("inventory.adjust") @Post("jushuitan/local-publish") jushuitanLocalPublish(
     @Req() r: AuthRequest,

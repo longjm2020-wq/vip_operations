@@ -993,9 +993,14 @@ sealed class LocalSessionHub : IDisposable {
     /// 2. 通过 CoreWebView2Frame 原生穿透跨域 iframe，极速关闭新手气泡、打开「商品库存」、自动点击左侧货主仓储切换「序缇杭州总仓」；
     /// 3. 仅在存在残留筛选条件时重置，按款号组直打目标库存 Frame 切换「精确匹配」搜索并触发「导出 → 导出库存」，静默回传文件。
     /// </summary>
-    public async Task<object> RunLocalJushuitanExportAsync(string company, string warehouse, object[] rawGroups) {
+    public async Task<object> RunLocalJushuitanExportAsync(string company, string warehouse, object[] rawGroups, Action<string, int, int> onProgress = null) {
         if (syncBusy) throw new InvalidOperationException("另一项本机同步任务正在运行，请等待完成后重试");
         syncBusy = true;
+        Action<string, int, int> emit = (st, pct, expCnt) => {
+            if (onProgress != null) {
+                try { onProgress(st, pct, expCnt); } catch { }
+            }
+        };
         try {
             var groups = new List<List<string>>();
             foreach (object gObj in rawGroups) {
@@ -1010,6 +1015,7 @@ sealed class LocalSessionHub : IDisposable {
             }
             if (groups.Count == 0) throw new InvalidOperationException("网站尚无可查询的商品款号");
 
+            emit("核验本机聚水潭登录态", 10, 0);
             var win = await GetOrCreateWindowAsync("jushuitan");
             string cur = win.CurrentUrl;
             if (String.IsNullOrEmpty(cur) || cur == "about:blank" || !LocalSessionPolicy.IsAllowedPlatformUrl("jushuitan", cur)) {
@@ -1030,6 +1036,7 @@ sealed class LocalSessionHub : IDisposable {
             StopJstLoginWatch();
             win.HideSilently();
 
+            emit("打开「商品库存」并切换「" + warehouse + "」", 20, 0);
             // 跨 Frame 极速状态机：每轮并发扫描主文档 + 全部跨域子 Frame，精准命中即刻推进
             var clickedNavKeys = new HashSet<string>(StringComparer.Ordinal);
             CoreWebView2Frame invFrame = null;
@@ -1168,6 +1175,7 @@ sealed class LocalSessionHub : IDisposable {
 
             // 仅在检测到存在旧筛选条件残留时才重置一次，避免白等整仓 99000+ 条记录重刷
             if (invHasResidualFilters) {
+                emit("清理历史筛选条件", 28, 0);
                 string resetRaw = await win.EvalInFrameAsync(invFrame, BuildJstResetScript());
                 var resetRes = ParseEvalJson(resetRaw);
                 if (resetRes != null && Object.Equals(resetRes.ContainsKey("clicked") ? resetRes["clicked"] : false, true)) {
@@ -1194,22 +1202,45 @@ sealed class LocalSessionHub : IDisposable {
                 if (curBatch.Count > 0) safeBatches.Add(curBatch);
             }
 
-            // 逐批直打目标库存 Frame：先关气泡并切换「精确匹配」-> 写入并校验款式编码 -> 点击搜索并校验条数 -> 触发「导出 → 导出库存」
+            // 逐批直打目标库存 Frame：先关气泡并强制切换/核验「精」精确匹配 -> 写入并校验款式编码 -> 点击搜索并校验条数 -> 触发「导出 → 导出库存」
             var exportedFiles = new List<object>();
+            int totalExportedRows = 0;
             for (int idx = 0; idx < safeBatches.Count; idx++) {
                 var batchCodes = safeBatches[idx];
                 string queryText = String.Join(",", batchCodes.ToArray());
+                string batchTag = "第 " + (idx + 1) + "/" + safeBatches.Count + " 批";
+                int basePct = 32 + (int)Math.Round(52.0 * idx / Math.Max(1, safeBatches.Count));
+                int midPct = 32 + (int)Math.Round(52.0 * (idx + 0.5) / Math.Max(1, safeBatches.Count));
+                int endPct = 32 + (int)Math.Round(52.0 * (idx + 0.9) / Math.Max(1, safeBatches.Count));
                 int maxExpectedRows = Math.Max(batchCodes.Count * 200, 5000);
                 if (maxExpectedRows > 80000) maxExpectedRows = 80000;
 
-                // 1) 关闭可能新出现的视角提示气泡，并确保「款式编码」已切换至精确匹配模式
-                string modeRaw = await win.EvalInFrameAsync(invFrame, BuildJstSwitchExactModeScript());
-                var modeRes = ParseEvalJson(modeRaw);
-                if (modeRes != null && Object.Equals(modeRes.ContainsKey("switched") ? modeRes["switched"] : false, true)) {
-                    await Task.Delay(220);
+                // 1) 关闭视角气泡并强制将「款式编码」切换为蓝底「精」（精确匹配），最多验证 4 轮，绝不带着「模」盲搜
+                emit("切换「款式编码」精确匹配（" + batchTag + "）", basePct, totalExportedRows);
+                bool exactConfirmed = false;
+                string exactDiag = "";
+                for (int eTry = 0; eTry < 4; eTry++) {
+                    string modeRaw = await win.EvalInFrameAsync(invFrame, BuildJstSwitchExactModeScript(eTry >= 1));
+                    var modeRes = ParseEvalJson(modeRaw);
+                    bool isExactNow = modeRes != null && Object.Equals(modeRes.ContainsKey("isExact") ? modeRes["isExact"] : false, true);
+                    bool clickedNow = modeRes != null && Object.Equals(modeRes.ContainsKey("switched") ? modeRes["switched"] : false, true);
+                    exactDiag = modeRes != null ? AssistantForm.S(modeRes, "diag") : "";
+                    if (isExactNow) {
+                        exactConfirmed = true;
+                        break;
+                    }
+                    await Task.Delay(clickedNow ? 240 : 180);
+                }
+                if (!exactConfirmed) {
+                    win.HideSilently();
+                    return new {
+                        status = "NEEDS_USER",
+                        note = "未能将聚水潭「款式编码」切换为精确匹配（当前仍为模糊匹配" + (String.IsNullOrEmpty(exactDiag) ? "" : "：" + exactDiag) + "），已中止避免空查，请重试"
+                    };
                 }
 
                 // 2) 写入款号文本并给 React / AntD 留足受控状态提交时间，随后二次复核输入框值并点搜索
+                emit("精确查询款号（" + batchTag + "，共 " + batchCodes.Count + " 款）", midPct, totalExportedRows);
                 int rowCount = -1;
                 string searchErr = null;
                 for (int sTry = 0; sTry < 2; sTry++) {
@@ -1234,7 +1265,7 @@ sealed class LocalSessionHub : IDisposable {
                     }
 
                     rowCount = await WaitJstLoadingDoneAsync(win, invFrame, 45000, beforeCount, maxExpectedRows);
-                    // 若仍为明显整仓条数（大于上限且等于搜索前条数），重试一次避免盲导全仓
+                    // 若仍为明显整仓条数（大于上限），重试一次避免盲导全仓
                     if (rowCount > maxExpectedRows && sTry == 0) {
                         await Task.Delay(350);
                         continue;
@@ -1248,6 +1279,7 @@ sealed class LocalSessionHub : IDisposable {
                     return new { status = "NEEDS_USER", note = searchErr };
                 }
                 if (rowCount == 0) {
+                    emit(batchTag + "在「" + warehouse + "」无匹配库存，自动跳过", endPct, totalExportedRows);
                     continue;
                 }
                 if (rowCount > maxExpectedRows) {
@@ -1258,6 +1290,7 @@ sealed class LocalSessionHub : IDisposable {
                     };
                 }
 
+                emit("导出库存表（" + batchTag + "，" + (rowCount > 0 ? rowCount + " 条" : "准备下载") + "）", endPct, totalExportedRows);
                 var dlTask = win.BeginDownloadCapture();
                 try {
                     // 3) 触发「导出」下拉菜单并点击「导出库存」（兼容 click 与 hover 触发，最多补点 2 次）
@@ -1312,6 +1345,7 @@ sealed class LocalSessionHub : IDisposable {
                     }
                     var file = await dlTask;
                     if (rowCount > 0) {
+                        totalExportedRows += rowCount;
                         exportedFiles.Add(new {
                             fileName = file.FileName,
                             base64 = Convert.ToBase64String(file.Bytes),
@@ -1323,6 +1357,7 @@ sealed class LocalSessionHub : IDisposable {
                             base64 = Convert.ToBase64String(file.Bytes)
                         });
                     }
+                    emit("已捕获 " + batchTag + " 表格（累计 " + totalExportedRows + " 条）", endPct, totalExportedRows);
                 } finally {
                     win.EndDownloadCapture();
                 }
@@ -1771,17 +1806,26 @@ sealed class LocalSessionHub : IDisposable {
         })()";
     }
 
-    static string BuildJstSwitchExactModeScript() {
+    static string BuildJstSwitchExactModeScript(bool alsoClickParent) {
         return @"(() => {
+            const alsoClickParent = " + (alsoClickParent ? "true" : "false") + @";
             const compact = (s) => (s || '').replace(/\s+/g, '');
             const isVisible = (el) => {
                 if (!el) return false;
                 const cs = window.getComputedStyle(el);
-                if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return false;
+                if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
                 const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
                 return !!(r && r.width > 0 && r.height > 0);
             };
             const pickLeaf = (list) => list.find((el) => !list.some((other) => other !== el && el.contains(other))) || list[0] || null;
+            const fireClick = (el) => {
+                if (!el) return;
+                ['pointerdown', 'mousedown', 'mouseup'].forEach((ev) => {
+                    try { el.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: window })); } catch {}
+                });
+                el.click();
+            };
+
             // 顺手关闭视角配置新手引导气泡，避免遮挡工具栏或下拉菜单
             const body = compact(document.body ? document.body.innerText : '');
             for (const [tip, btn] of [['当前是库存视角', '我知道了'], ['在此处配置各视角的筛选项和列配置', '我知道了']]) {
@@ -1791,20 +1835,57 @@ sealed class LocalSessionHub : IDisposable {
                     if (hit) hit.click();
                 }
             }
-            const target = document.querySelector('#i_id');
-            if (target && isVisible(target)) {
-                const wrapper = target.closest('.goods-input-affix-wrapper');
-                if (wrapper) {
-                    const fuzzyBtn = Array.from(wrapper.querySelectorAll('button,[role=""button""]')).find((b) =>
-                        isVisible(b) && /模糊匹配/.test(b.getAttribute('aria-label') || b.getAttribute('title') || b.innerText || '')
-                    );
-                    if (fuzzyBtn) {
-                        fuzzyBtn.click();
-                        return JSON.stringify({ switched: true });
-                    }
-                }
+
+            let target = document.querySelector('#i_id');
+            if (!target || !isVisible(target)) {
+                const inputs = Array.from(document.querySelectorAll('input,textarea')).filter((el) => isVisible(el) && !el.disabled && !el.readOnly);
+                target = inputs.find((el) => /款式编码/.test(el.placeholder || el.getAttribute('aria-label') || ''));
             }
-            return JSON.stringify({ switched: false });
+            if (!target) {
+                return JSON.stringify({ isExact: false, switched: false, diag: '未找到款式编码输入框' });
+            }
+
+            const tr = target.getBoundingClientRect();
+            const trCy = (tr.top + tr.bottom) / 2;
+            const wrapper = target.closest('.goods-input-affix-wrapper,.ant-input-affix-wrapper,.goods-input-group-wrapper,.ant-input-group-wrapper') || target.parentElement;
+            const scope = wrapper || document;
+            const allNodes = Array.from(scope.querySelectorAll('button,[role=""button""],span,div,i,a')).filter(isVisible);
+            const isLeftPrefix = (el) => {
+                const r = el.getBoundingClientRect();
+                const cy = (r.top + r.bottom) / 2;
+                return r.right <= tr.left + 32 && r.left >= tr.left - 95 && Math.abs(cy - trCy) < 36 && r.width <= 64 && r.height <= 42;
+            };
+            const labelOf = (el) => ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).trim();
+
+            const exactByAttr = allNodes.find((el) => /匹配方式[：:]\s*精确匹配|精确匹配.*模糊匹配|^精确匹配/.test(labelOf(el)));
+            const fuzzyByAttr = allNodes.find((el) => /匹配方式[：:]\s*模糊匹配|模糊匹配.*精确匹配|^模糊匹配/.test(labelOf(el)));
+            const exactByText = pickLeaf(allNodes.filter((el) => isLeftPrefix(el) && compact(el.innerText) === '精'));
+            const fuzzyByText = pickLeaf(allNodes.filter((el) => isLeftPrefix(el) && compact(el.innerText) === '模'));
+
+            let pageExact = exactByText;
+            let pageFuzzy = fuzzyByText;
+            if (!exactByAttr && !fuzzyByAttr && !pageExact && !pageFuzzy) {
+                const near = Array.from(document.querySelectorAll('button,[role=""button""],span,div')).filter((el) => isVisible(el) && isLeftPrefix(el));
+                pageExact = pickLeaf(near.filter((el) => compact(el.innerText) === '精'));
+                pageFuzzy = pickLeaf(near.filter((el) => compact(el.innerText) === '模'));
+            }
+
+            const hasExact = Boolean(exactByAttr || pageExact);
+            const fuzzyTarget = fuzzyByAttr || pageFuzzy;
+            if (hasExact && !fuzzyTarget) {
+                return JSON.stringify({ isExact: true, switched: false, diag: '精' });
+            }
+
+            if (fuzzyTarget) {
+                const clickable = fuzzyTarget.closest('button,[role=""button""]') || fuzzyTarget;
+                fireClick(clickable);
+                if (alsoClickParent && clickable.parentElement && clickable.parentElement !== wrapper) {
+                    fireClick(clickable.parentElement);
+                }
+                return JSON.stringify({ isExact: false, switched: true, diag: '模' });
+            }
+
+            return JSON.stringify({ isExact: false, switched: false, diag: '未找到模/精切换按钮' });
         })()";
     }
 
@@ -2248,6 +2329,12 @@ sealed class LocalSessionHub : IDisposable {
         string verifySearch = BuildJstVerifyAndClickSearchScript("XFW28X31990L");
         if (verifySearch.IndexOf("execCommand", StringComparison.Ordinal) < 0) {
             throw new Exception("Jushuitan verify search script invalid");
+        }
+        string exactSwitch = BuildJstSwitchExactModeScript(false);
+        if (exactSwitch.IndexOf("isExact", StringComparison.Ordinal) < 0 ||
+            exactSwitch.IndexOf("模", StringComparison.Ordinal) < 0 ||
+            exactSwitch.IndexOf("精", StringComparison.Ordinal) < 0) {
+            throw new Exception("Jushuitan exact mode switch script invalid");
         }
     }
 }

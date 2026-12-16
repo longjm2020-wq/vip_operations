@@ -9,6 +9,7 @@ import {
   Drawer,
   Input,
   Modal,
+  Progress,
   Space,
   Spin,
   Table,
@@ -109,6 +110,7 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
   const [syncing, setSyncing] = useState(false);
   const [waitingLogin, setWaitingLogin] = useState(false);
   const [stageNote, setStageNote] = useState("");
+  const [stagePercent, setStagePercent] = useState(0);
   const [syncError, setSyncError] = useState("");
   const [matches, setMatches] = useState(false);
   const syncingRef = useRef(false);
@@ -137,9 +139,10 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
   }, [q]);
 
   const recordFailure = useCallback(
-    async (reason: string, stage = "本机同步未完成") => {
+    async (reason: string, stage = "本机同步未完成", runId?: string) => {
       try {
         await api("/inventory/jushuitan/local-failure", "POST", {
+          ...(runId ? { runId } : {}),
           triggerType: "MANUAL",
           stage,
           reason: reason.slice(0, 480),
@@ -152,15 +155,58 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
     [refresh],
   );
 
-  /** 执行纯本机 WebView2 聚水潭后台静默切仓、导出与直传发布闭环。 */
+  /** 执行纯本机 WebView2 聚水潭后台静默切仓、精确匹配导出与实时进度同步闭环。 */
   const syncLocally = useCallback(async () => {
     if (syncingRef.current) return;
     syncingRef.current = true;
     setSyncing(true);
     setWaitingLogin(false);
     setSyncError("");
-    setStageNote("正在拉取网站商品款号分组…");
+    setStageNote("正在初始化本机同步任务…");
+    setStagePercent(4);
+    let runId: string | undefined;
+    let lastStage = "准备本机同步";
+    const pushProgress = (stage: string, percent: number, exportedCount = 0) => {
+      const cleanStage = stage.trim() || lastStage;
+      lastStage = cleanStage;
+      setStageNote(cleanStage);
+      if (percent > 0) setStagePercent(Math.min(99, percent));
+      if (!runId) return;
+      // 乐观更新本地同步记录首行，同时回写后端保持持久化一致
+      queryClient.setQueryData(["jushuitan-inventory"], (old: Row | undefined) => {
+        if (!old || !Array.isArray(old.runs)) return old;
+        return {
+          ...old,
+          runs: old.runs.map((r: Row) =>
+            r.id === runId
+              ? {
+                  ...r,
+                  stage: cleanStage,
+                  exportedCount: Math.max(Number(r.exportedCount ?? 0), exportedCount),
+                }
+              : r,
+          ),
+        };
+      });
+      void api("/inventory/jushuitan/local-run/progress", "POST", {
+        runId,
+        stage: cleanStage.slice(0, 78),
+        exportedCount,
+      }).catch(() => {});
+    };
     try {
+      try {
+        const started = await api("/inventory/jushuitan/local-run/start", "POST", {
+          triggerType: "MANUAL",
+          stage: "拉取网站商品款号分组",
+        });
+        runId = (started.data as { runId?: string } | undefined)?.runId;
+        await q.refetch();
+      } catch {
+        // 启动进度记录失败不阻断实际同步
+      }
+
+      pushProgress("拉取网站商品款号分组", 8, 0);
       const targetRes = await api("/inventory/jushuitan/local-targets");
       const { company, warehouse, styleGroups } = targetRes.data as {
         company: string;
@@ -171,14 +217,17 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
         throw new Error("网站尚无可查询的商品款号");
       }
 
-      setStageNote(
-        `正在后台极速切换「${warehouse}」并导出库存表…`,
+      pushProgress(`连接本机聚水潭并准备切换「${warehouse}」`, 14, 0);
+      const exported = await runLocalJushuitanExport(
+        {
+          company,
+          warehouse,
+          styleGroups,
+        },
+        ({ stage, percent, exportedCount }) => {
+          if (stage) pushProgress(stage, percent, exportedCount);
+        },
       );
-      const exported = await runLocalJushuitanExport({
-        company,
-        warehouse,
-        styleGroups,
-      });
 
       if (exported.status !== "OK" || !exported.files?.length) {
         const needsLogin = exported.status === "LOGIN_REQUIRED";
@@ -188,6 +237,7 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
             ? "请先在弹出的本机聚水潭窗口完成登录，完成后窗口将自动隐藏并在后台静默继续同步"
             : "本机后台静默同步未完成，请稍后重试");
         setStageNote("");
+        setStagePercent(0);
         setSyncError(note);
         if (needsLogin) {
           setWaitingLogin(true);
@@ -195,15 +245,23 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
         message.warning(note);
         await recordFailure(
           note,
-          needsLogin ? "待完成本机登录" : "本机导出未完成",
+          needsLogin ? "待完成本机登录" : lastStage || "本机导出未完成",
+          runId,
         );
         return;
       }
 
-      setStageNote(
-        `已捕获 ${exported.files.length} 份库存表，正在校验并发布入库…`,
+      const totalRows = exported.files.reduce(
+        (sum, f) => sum + (f.expectedCount ?? 0),
+        0,
+      );
+      pushProgress(
+        `已捕获 ${exported.files.length} 份库存表，正在校验并发布入库`,
+        92,
+        totalRows,
       );
       const published = await api("/inventory/jushuitan/local-publish", "POST", {
+        ...(runId ? { runId } : {}),
         triggerType: "MANUAL",
         files: exported.files,
       });
@@ -212,6 +270,7 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
         total: number;
         exported: number;
       };
+      setStagePercent(100);
       setStageNote("");
       message.success(
         `本机聚水潭同步完成：导出 ${stats.exported} 条，匹配网站商品 ${stats.matched} / ${stats.total}`,
@@ -220,14 +279,15 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
     } catch (e) {
       const msg = (e as Error).message || "本机聚水潭同步未完成";
       setStageNote("");
+      setStagePercent(0);
       setSyncError(msg);
       message.error(msg);
-      await recordFailure(msg, "本机同步未完成");
+      await recordFailure(msg, lastStage || "本机同步未完成", runId);
     } finally {
       syncingRef.current = false;
       setSyncing(false);
     }
-  }, [message, recordFailure, refresh]);
+  }, [message, q, recordFailure, refresh]);
 
   const handleSessionStatusChange = useCallback(
     (status?: "READY" | "LOGIN_REQUIRED" | "UNCHECKED") => {
@@ -300,6 +360,16 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
                   showIcon
                   icon={<SyncOutlined spin />}
                   title={stageNote}
+                  description={
+                    stagePercent > 0 ? (
+                      <Progress
+                        percent={stagePercent}
+                        size="small"
+                        status="active"
+                        style={{ marginTop: 4, marginBottom: 0 }}
+                      />
+                    ) : undefined
+                  }
                 />
               )}
               {syncError && <Alert type="warning" showIcon title={syncError} />}

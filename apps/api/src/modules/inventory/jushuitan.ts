@@ -544,6 +544,7 @@ export async function jushuitanLocalTargets(c: Context) {
 }
 
 const localPublishSchema = z.object({
+  runId: z.string().uuid().optional(),
   triggerType: z.enum(["MANUAL", "SCHEDULED"]).default("MANUAL"),
   files: z
     .array(
@@ -598,7 +599,14 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
     async (tx) => {
       await jstLock(tx);
       const s = (await jstSettings(tx, true))!;
-      const runId = randomUUID();
+      const existingRun = body.runId
+        ? await one(
+            tx,
+            "SELECT id::text FROM jushuitan_inventory_runs WHERE id=$1::uuid AND status='RUNNING' FOR UPDATE",
+            body.runId,
+          )
+        : null;
+      const runId = existingRun ? String(existingRun.id) : randomUUID();
       const safeName = `${decodedFiles.length}份本机原始库存表`;
       const combinedSha = createHash("sha256")
         .update(
@@ -608,15 +616,22 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
         )
         .digest("hex");
 
-      await tx.$executeRawUnsafe(
-        `INSERT INTO jushuitan_inventory_runs(id,settings_version,warehouse_name,trigger_type,requested_by,source_kind,stage,status,started_at)
-        VALUES($1::uuid,$2,$3,$4,$5::bigint,'BROWSER_EXPORT','正在入库','RUNNING',now())`,
-        runId,
-        s.version,
-        jushuitanScope.warehouse,
-        body.triggerType,
-        c.actor.id,
-      );
+      if (existingRun) {
+        await tx.$executeRawUnsafe(
+          `UPDATE jushuitan_inventory_runs SET stage='正在校验并入库',heartbeat_at=now() WHERE id=$1::uuid`,
+          runId,
+        );
+      } else {
+        await tx.$executeRawUnsafe(
+          `INSERT INTO jushuitan_inventory_runs(id,settings_version,warehouse_name,trigger_type,requested_by,source_kind,stage,status,started_at)
+          VALUES($1::uuid,$2,$3,$4,$5::bigint,'BROWSER_EXPORT','正在入库','RUNNING',now())`,
+          runId,
+          s.version,
+          jushuitanScope.warehouse,
+          body.triggerType,
+          c.actor.id,
+        );
+      }
 
       await tx.$executeRawUnsafe(
         `INSERT INTO jushuitan_inventory_snapshots(run_id,sku_code,physical_qty,reserved_qty,damaged_qty,in_transit_qty,transfer_transit_qty,incoming_qty,return_qty,virtual_qty,available_qty)
@@ -709,7 +724,70 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
   );
 }
 
+const localRunStartSchema = z.object({
+  triggerType: z.enum(["MANUAL", "SCHEDULED"]).default("MANUAL"),
+  stage: z.string().trim().min(1).max(80).default("启动本机同步"),
+});
+
+/** 创建一条「同步中」本机聚水潭同步记录，方便同步记录表格实时展示进度。 */
+export async function startLocalJushuitanRun(c: Context, input: unknown) {
+  requireManager(c);
+  const body = parse(localRunStartSchema, input ?? {});
+  const countRow = await one(db, "SELECT count(*)::int AS total FROM skus");
+  const requestedCount = Number(countRow?.total ?? 0);
+
+  return db.$transaction(async (tx) => {
+    await jstLock(tx);
+    await expireJstTasks(tx);
+    const s = (await jstSettings(tx, true))!;
+    const runId = randomUUID();
+    await tx.$executeRawUnsafe(
+      `INSERT INTO jushuitan_inventory_runs(
+        id,settings_version,warehouse_name,trigger_type,requested_by,source_kind,
+        stage,status,requested_count,received_count,processed_count,exported_count,
+        started_at,heartbeat_at
+      ) VALUES(
+        $1::uuid,$2,$3,$4,$5::bigint,'BROWSER_EXPORT',
+        $6,'RUNNING',$7,0,0,0,
+        now(),now()
+      )`,
+      runId,
+      s.version,
+      jushuitanScope.warehouse,
+      body.triggerType,
+      c.actor.id,
+      body.stage,
+      requestedCount,
+    );
+    return { runId, requestedCount };
+  });
+}
+
+const localRunProgressSchema = z.object({
+  runId: z.string().uuid(),
+  stage: z.string().trim().min(1).max(80),
+  exportedCount: z.number().int().min(0).max(500000).optional(),
+});
+
+/** 实时刷新进行中本机聚水潭同步记录的当前阶段与已捕获条数。 */
+export async function updateLocalJushuitanProgress(c: Context, input: unknown) {
+  requireManager(c);
+  const body = parse(localRunProgressSchema, input);
+  await db.$executeRawUnsafe(
+    `UPDATE jushuitan_inventory_runs
+     SET stage=$2,
+         exported_count=GREATEST(exported_count, $3),
+         heartbeat_at=now()
+     WHERE id=$1::uuid AND status='RUNNING'`,
+    body.runId,
+    body.stage,
+    body.exportedCount ?? 0,
+  );
+  return { ok: true };
+}
+
 const localFailureSchema = z.object({
+  runId: z.string().uuid().optional(),
   triggerType: z.enum(["MANUAL", "SCHEDULED"]).default("MANUAL"),
   stage: z.string().trim().min(1).max(80).default("本机同步未完成"),
   reason: z.string().trim().min(1).max(500),
@@ -728,26 +806,44 @@ export async function recordLocalJushuitanFailure(
   return db.$transaction(async (tx) => {
     await jstLock(tx);
     const s = (await jstSettings(tx, true))!;
-    const runId = randomUUID();
-    await tx.$executeRawUnsafe(
-      `INSERT INTO jushuitan_inventory_runs(
-        id,settings_version,warehouse_name,trigger_type,requested_by,source_kind,
-        stage,status,requested_count,received_count,processed_count,exported_count,
-        error_note,started_at,finished_at
-      ) VALUES(
-        $1::uuid,$2,$3,$4,$5::bigint,'BROWSER_EXPORT',
-        $6,'FAILED',$7,0,0,0,
-        $8,now(),now()
-      )`,
-      runId,
-      s.version,
-      jushuitanScope.warehouse,
-      body.triggerType,
-      c.actor.id,
-      body.stage,
-      requestedCount,
-      body.reason,
-    );
+    const existing = body.runId
+      ? await one(
+          tx,
+          "SELECT id::text FROM jushuitan_inventory_runs WHERE id=$1::uuid AND status='RUNNING' FOR UPDATE",
+          body.runId,
+        )
+      : null;
+    const runId = existing ? String(existing.id) : randomUUID();
+    if (existing) {
+      await tx.$executeRawUnsafe(
+        `UPDATE jushuitan_inventory_runs
+         SET status='FAILED',stage=$2,error_note=$3,finished_at=now(),heartbeat_at=now()
+         WHERE id=$1::uuid`,
+        runId,
+        body.stage,
+        body.reason,
+      );
+    } else {
+      await tx.$executeRawUnsafe(
+        `INSERT INTO jushuitan_inventory_runs(
+          id,settings_version,warehouse_name,trigger_type,requested_by,source_kind,
+          stage,status,requested_count,received_count,processed_count,exported_count,
+          error_note,started_at,finished_at
+        ) VALUES(
+          $1::uuid,$2,$3,$4,$5::bigint,'BROWSER_EXPORT',
+          $6,'FAILED',$7,0,0,0,
+          $8,now(),now()
+        )`,
+        runId,
+        s.version,
+        jushuitanScope.warehouse,
+        body.triggerType,
+        c.actor.id,
+        body.stage,
+        requestedCount,
+        body.reason,
+      );
+    }
     await audit(
       tx,
       c,

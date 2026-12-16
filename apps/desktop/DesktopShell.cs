@@ -1187,7 +1187,7 @@ sealed class DesktopShell : Form {
                 return;
             }
             if(action.StartsWith("local-session-",StringComparison.Ordinal)||action=="local-jst-export"||action=="local-compass-download") {
-                var sessionResult=await HandleLocalSessionAsync(action,data);
+                var sessionResult=await HandleLocalSessionAsync(action,data,version,id);
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=sessionResult});
                 return;
             }
@@ -1241,12 +1241,26 @@ sealed class DesktopShell : Form {
         if(!exiting&&version==navigation&&ready&&ShellPolicy.Trusted(workspace.CoreWebView2.Source))workspace.CoreWebView2.PostWebMessageAsJson(json.Serialize(value));
     }
 
-    async Task<object> HandleLocalSessionAsync(string action,Dictionary<string,object> data) {
+    async Task<object> HandleLocalSessionAsync(string action,Dictionary<string,object> data,long version,string requestId) {
         if(action=="local-session-status") return localSessions.GetAllStatuses();
         if(action=="local-session-open") return await localSessions.OpenLoginWindowAsync(AssistantForm.S(data,"platform"));
         if(action=="local-session-check") return await localSessions.CheckAndKeepaliveAsync(AssistantForm.S(data,"platform"),false);
         if(action=="local-session-keepalive-toggle") return localSessions.ToggleKeepalive(AssistantForm.S(data,"platform"),(bool)data["enabled"]);
-        if(action=="local-jst-export") return await localSessions.RunLocalJushuitanExportAsync(AssistantForm.S(data,"company"),AssistantForm.S(data,"warehouse"),(object[])data["styleGroups"]);
+        if(action=="local-jst-export") {
+            Action<string,int,int> reportProgress = (stage, percent, exportedCount) => {
+                try {
+                    Reply(version, new {
+                        channel = "xuti-desktop",
+                        eventType = "local-jst-progress",
+                        requestId = requestId,
+                        stage = stage ?? "",
+                        percent = percent,
+                        exportedCount = exportedCount
+                    });
+                } catch { }
+            };
+            return await localSessions.RunLocalJushuitanExportAsync(AssistantForm.S(data,"company"),AssistantForm.S(data,"warehouse"),(object[])data["styleGroups"],reportProgress);
+        }
         if(action=="local-compass-download") return await localSessions.RunLocalCompassDownloadAsync((object[])data["dimensions"]);
         throw new InvalidOperationException("不支持的本机会话指令");
     }

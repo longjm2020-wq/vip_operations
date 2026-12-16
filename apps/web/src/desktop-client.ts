@@ -96,7 +96,7 @@ export type LocalSessionsStatusResponse = {
 export type LocalJstExportResponse = {
   status: "OK" | "LOGIN_REQUIRED" | "NEEDS_USER";
   note?: string;
-  files?: { fileName: string; base64: string }[];
+  files?: { fileName: string; base64: string; expectedCount?: number }[];
   session?: LocalPlatformSessionState;
 };
 
@@ -202,12 +202,19 @@ export function toggleLocalSessionKeepalive(
   );
 }
 
-/** 通过桌面端本机 WebView2 自动导出聚水潭库存原始表格并返回文件字节。 */
-export function runLocalJushuitanExport(payload: {
-  company: string;
-  warehouse: string;
-  styleGroups: string[][];
-}): Promise<LocalJstExportResponse> {
+/** 通过桌面端本机 WebView2 自动导出聚水潭库存原始表格并返回文件字节（支持实时进度推送）。 */
+export function runLocalJushuitanExport(
+  payload: {
+    company: string;
+    warehouse: string;
+    styleGroups: string[][];
+  },
+  onProgress?: (info: {
+    stage: string;
+    percent: number;
+    exportedCount: number;
+  }) => void,
+): Promise<LocalJstExportResponse> {
   const bridge =
     typeof window !== "undefined" ? window.chrome?.webview : undefined;
   if (!canUseLocalSessionHub() || !bridge) {
@@ -215,16 +222,35 @@ export function runLocalJushuitanExport(payload: {
       new Error("请更新至 XUTI 桌面端 v1.10.0+ 后执行本机聚水潭同步"),
     );
   }
+  const handleProgress = (event: MessageEvent) => {
+    const value = event.data;
+    if (
+      !value ||
+      value.channel !== "xuti-desktop" ||
+      value.eventType !== "local-jst-progress"
+    ) {
+      return;
+    }
+    onProgress?.({
+      stage: typeof value.stage === "string" ? value.stage : "",
+      percent: typeof value.percent === "number" ? value.percent : 0,
+      exportedCount:
+        typeof value.exportedCount === "number" ? value.exportedCount : 0,
+    });
+  };
+  if (onProgress) bridge.addEventListener("message", handleProgress);
   return requestDesktopBridge<LocalJstExportResponse>(
     bridge,
     { action: "local-jst-export", ...payload },
     {
-      timeout: 240000,
+      timeout: 360000,
       timeoutMessage: "本机聚水潭导出超时，请检查本机聚水潭窗口状态",
       failureMessage: "本机聚水潭导出失败",
       valid: (v) => typeof v === "object" && v !== null && "status" in v,
     },
-  );
+  ).finally(() => {
+    if (onProgress) bridge.removeEventListener("message", handleProgress);
+  });
 }
 
 /** 通过桌面端本机 WebView2 自动下载魔方罗盘近 30 天官方报表并返回文件字节。 */
@@ -517,7 +543,13 @@ export function requestDesktopBridge<T>(
     };
     const receive = (event: MessageEvent) => {
       const value = event.data;
-      if (!value || value.channel !== "xuti-desktop" || value.id !== id) return;
+      if (
+        !value ||
+        value.channel !== "xuti-desktop" ||
+        value.eventType ||
+        value.id !== id
+      )
+        return;
       clean();
       if (!value.ok)
         return reject(
