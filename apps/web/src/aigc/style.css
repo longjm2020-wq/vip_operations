@@ -50,8 +50,11 @@
   overflow: hidden;
   text-align: left;
   padding: 24px;
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
+  border: 1px solid var(--app-glass-border);
   border-radius: 12px;
   color: var(--app-text);
   cursor: pointer;
@@ -60,8 +63,8 @@
     border-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .aigc-framework:hover {
-  background: var(--app-muted);
-  border-color: var(--app-border-strong);
+  background: var(--app-glass-surface-hover);
+  border-color: var(--app-glass-border-strong);
 }
 .aigc-entry {
   position: relative;
@@ -71,8 +74,11 @@
   min-width: 0;
   min-height: 80px;
   padding: 16px;
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
+  border: 1px solid var(--app-glass-border);
   border-radius: 12px;
   color: var(--app-text);
   text-align: left;
@@ -83,8 +89,8 @@
     border-color 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
 }
 .aigc-entry:not(:disabled):hover {
-  background: var(--app-muted);
-  border-color: var(--app-border-strong);
+  background: var(--app-glass-surface-hover);
+  border-color: var(--app-glass-border-strong);
 }
 .aigc-entry:focus-visible,
 .aigc-framework:focus-visible,
@@ -134,8 +140,11 @@
   display: flex;
   flex-direction: column;
   padding: 20px 20px 12px;
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
+  border: 1px solid var(--app-glass-border);
   border-radius: 12px;
 }
 .aigc-projects-toolbar,
@@ -314,8 +323,11 @@ button.aigc-project-open:hover { background: var(--app-hover); }
 }
 .aigc-editor-shell {
   flex: 1;
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
+  border: 1px solid var(--app-glass-border);
   border-radius: 12px;
   margin-top: 0;
   padding: 24px;
@@ -414,8 +426,10 @@ button.aigc-project-open:hover { background: var(--app-hover); }
 }
 .aigc-task {
   padding: 16px;
-  border: 1px solid var(--app-border);
-  background: var(--app-bg);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
   border-radius: 12px;
   overflow-wrap: anywhere;
   margin-bottom: 12px;
@@ -450,7 +464,7 @@ button.aigc-project-open:hover { background: var(--app-hover); }
 }
 .aigc-work-cover {
   height: 200px;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   overflow: hidden;
   border-radius: 12px 12px 0 0;
 }

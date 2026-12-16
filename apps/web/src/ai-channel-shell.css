@@ -56,8 +56,8 @@
   align-items: center;
   padding: 1px 7px;
   border-radius: 5px;
-  background: var(--app-muted);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-muted);
+  border: 1px solid var(--app-glass-border);
   color: var(--app-secondary);
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -152,9 +152,9 @@
 }
 
 .ai-ch-pill.is-idle {
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   color: var(--app-secondary);
-  border-color: var(--app-border);
+  border-color: var(--app-glass-border);
 }
 .ai-ch-pill.is-idle .ai-ch-pill-dot {
   background: var(--app-subtle);
@@ -295,7 +295,10 @@
 }
 
 .ai-ch-notice-strip.is-plain {
-  background: var(--app-muted);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border-color: var(--app-glass-border);
 }
 
 .ai-ch-notice-sub {
@@ -341,9 +344,12 @@
   flex-direction: column;
   gap: 12px;
   padding: 16px;
-  border-radius: 10px;
-  border: 1px solid var(--app-border);
-  background: var(--app-muted);
+  border-radius: 12px;
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: var(--app-glass-shadow);
   min-width: 0;
 }
 

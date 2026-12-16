@@ -635,9 +635,23 @@ body {
 :root[data-theme="light"] .ant-switch:not(.ant-switch-checked) {
   background: rgba(30, 42, 74, 0.16) !important;
 }
+.ant-input-search > .ant-input-group > .ant-input-group-addon,
+.ant-input-search .ant-input-search-button,
+.ant-input-group-addon {
+  background: var(--app-glass-muted) !important;
+  border-color: var(--app-glass-border) !important;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.ant-input-search .ant-input-search-button:hover {
+  background: var(--app-glass-surface-hover) !important;
+  border-color: var(--app-glass-border-strong) !important;
+}
 .ant-segmented {
   background: var(--app-glass-muted) !important;
   border: 1px solid var(--app-glass-border);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
 }
 .ant-segmented .ant-segmented-item-selected,
 .ant-segmented .ant-segmented-thumb {

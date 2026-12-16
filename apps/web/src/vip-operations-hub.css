@@ -8,9 +8,11 @@
   gap: 8px 12px;
   padding: 6px 12px;
   margin-bottom: 8px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: var(--app-radius-md, 8px);
-  background: var(--app-muted);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
   color: var(--app-text);
   font-size: 12px;
   line-height: 1.4;

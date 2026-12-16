@@ -356,9 +356,11 @@ function StackedBarChart({
               width: 240,
               padding: "10px 12px",
               borderRadius: token.borderRadiusLG,
-              background: token.colorBgElevated,
-              border: `1px solid ${token.colorBorderSecondary}`,
-              boxShadow: token.boxShadowSecondary,
+              background: "var(--app-glass-elevated)",
+              backdropFilter: "var(--app-glass-blur-heavy)",
+              WebkitBackdropFilter: "var(--app-glass-blur-heavy)",
+              border: "1px solid var(--app-glass-border)",
+              boxShadow: "var(--app-glass-shadow)",
               pointerEvents: "none",
               zIndex: 10,
             }}
@@ -737,9 +739,11 @@ function SmoothAreaChart({
               width: 210,
               padding: "9px 11px",
               borderRadius: token.borderRadiusLG,
-              background: token.colorBgElevated,
-              border: `1px solid ${token.colorBorderSecondary}`,
-              boxShadow: token.boxShadowSecondary,
+              background: "var(--app-glass-elevated)",
+              backdropFilter: "var(--app-glass-blur-heavy)",
+              WebkitBackdropFilter: "var(--app-glass-blur-heavy)",
+              border: "1px solid var(--app-glass-border)",
+              boxShadow: "var(--app-glass-shadow)",
               pointerEvents: "none",
               zIndex: 10,
             }}
@@ -866,7 +870,6 @@ export function AiDailyUsageDashboard({
   endpoint?: "/ai-model-management/daily-usage" | "/users/ai-daily-usage";
   defaultDays?: number;
 }) {
-  const { token } = theme.useToken();
   const [days, setDays] = useState<number>(defaultDays);
   const [metric, setMetric] = useState<ComputeMetric>("tokens");
   const [topDimension, setTopDimension] = useState<"model" | "channel">("model");
@@ -1107,9 +1110,12 @@ export function AiDailyUsageDashboard({
     flex: "1 1 180px",
     minWidth: 170,
     padding: "12px 14px",
-    borderRadius: token.borderRadiusLG,
-    border: `1px solid ${token.colorBorderSecondary}`,
-    background: token.colorBgElevated,
+    borderRadius: 12,
+    border: "1px solid var(--app-glass-border)",
+    background: "var(--app-glass-surface)",
+    backdropFilter: "var(--app-glass-blur)",
+    WebkitBackdropFilter: "var(--app-glass-blur)",
+    boxShadow: "var(--app-glass-shadow)",
   };
 
   return (
