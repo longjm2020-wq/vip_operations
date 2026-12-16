@@ -18,7 +18,6 @@ import {
   Dropdown,
   Input,
   Modal,
-  Select,
   Spin,
   Tabs,
   Tooltip,
@@ -26,6 +25,7 @@ import {
 import {
   ArrowRightOutlined,
   CalendarOutlined,
+  CheckOutlined,
   DeleteOutlined,
   EditOutlined,
   FolderOutlined,
@@ -35,6 +35,7 @@ import {
   SearchOutlined,
   SoundOutlined,
   StopOutlined,
+  ThunderboltOutlined,
   EllipsisOutlined,
   AudioOutlined,
   DesktopOutlined,
@@ -3727,42 +3728,126 @@ export function PersonalAssistantProvider({
         ? "employees"
         : draftOverride?.mode || "auto";
   const targetLabel = draftOverride?.mode === "chat" ? "本次只对话" : draftRoute?.label;
-  const targetPicker = docked && draftRoute && (!draftOverride && !leadingMention ? (
-    <AssistantWorkMenu mode={workMode} enabled={desktopAutoControl}
-      preview={draftGoal?.suggestion ? "建议团队协作" : draftGoal ? "确认团队目标" : previewPlan?.kind === "files" ? "后台建文件"
-        : previewPlan?.kind === "web" ? "后台浏览"
-        : (previewPlan?.kind === "child" || previewPlan?.kind === "worker") && musicPlayback(text) ? "独立点歌"
-        : previewPlan?.kind === "child" ? "AI 桌面" : undefined}
-      disabled={busy || voice.listening}
-      choose={mode=>{setWorkMode(mode);setError("");focusWorkspaceSender();}}
-      settings={()=>setWorkSettings("settings")}
-      resume={()=>{toggleDesktopAutoControl();setWorkMode("smart");setError("");}}
-    />
-  ) : (
+  const drawerModeKey = desktopMode
+    ? "computer"
+    : browserMode
+      ? "browser"
+      : "site";
+  const drawerModeMeta =
+    drawerModeKey === "computer"
+      ? {
+          title: "我的电脑",
+          hint: "连接小序桌面端协助操作本机软件与文件",
+          icon: <DesktopOutlined />,
+          cls: "mode-assist",
+        }
+      : drawerModeKey === "browser"
+        ? {
+            title: "浏览器",
+            hint: "在独立浏览器中执行网页调研与页面任务",
+            icon: <GlobalOutlined />,
+            cls: "mode-independent",
+          }
+        : {
+            title: "智能模式",
+            hint: "结合当前页面自动问答、查数与整理文档",
+            icon: <ThunderboltOutlined />,
+            cls: "mode-smart",
+          };
+  const drawerModePicker = (
     <Dropdown
       trigger={["click"]}
+      placement="topLeft"
       disabled={busy || voice.listening}
       onOpenChange={setTargetMenuOpen}
+      classNames={{ root: "work-mode-menu" }}
       menu={{
         selectable: true,
-        selectedKeys: [selectedTargetKey],
-        onClick: ({ key }) => chooseDraftTarget(key),
+        selectedKeys: [drawerModeKey],
+        onClick: ({ key }) => {
+          if (key === "open-browser") {
+            selectSection("browser");
+            return;
+          }
+          if (key === "open-desktop") {
+            if (nativeDesktop) void setupDesktop();
+            else if (desktopTarget?.online) chooseDesktop(desktopTarget.id);
+            else selectSection("desktop");
+            return;
+          }
+          changeExecution(key);
+          focusWorkspaceSender();
+        },
         items: [
-          { key: "auto", label: draftOverride?.mode === "chat" ? "恢复智能模式" : "返回普通对话" },
           {
-            key: "employees-group",
-            label: "AI 员工",
-            popupClassName: "assistant-draft-target-submenu",
-            children: [
-              { key: "employees", label: "AI 员工执行群" },
-              ...(activeWorkspaceEmployees.length
-                ? [{ type: "divider" as const }]
-                : []),
-              ...activeWorkspaceEmployees.map((emp) => ({
-                key: `employee:${emp.id}`,
-                label: `@${emp.name}`,
-              })),
-            ],
+            key: "site",
+            label: (
+              <span className="work-mode-option">
+                <span className="work-mode-icon">
+                  <ThunderboltOutlined />
+                </span>
+                <span>
+                  <b>智能模式</b>
+                  <small>结合当前页面问答、查数与生成交付件</small>
+                </span>
+                {drawerModeKey === "site" && (
+                  <CheckOutlined className="work-mode-check" />
+                )}
+              </span>
+            ),
+          },
+          {
+            key: "browser",
+            label: (
+              <span className="work-mode-option">
+                <span className="work-mode-icon">
+                  <GlobalOutlined />
+                </span>
+                <span>
+                  <b>独立浏览器</b>
+                  <small>在独立浏览器中执行网页调研与操作</small>
+                </span>
+                {drawerModeKey === "browser" && (
+                  <CheckOutlined className="work-mode-check" />
+                )}
+              </span>
+            ),
+          },
+          {
+            key: "computer",
+            label: (
+              <span className="work-mode-option">
+                <span className="work-mode-icon">
+                  <DesktopOutlined />
+                </span>
+                <span>
+                  <b>我的电脑</b>
+                  <small>连接小序桌面端协助处理本机应用与文件</small>
+                </span>
+                {drawerModeKey === "computer" && (
+                  <CheckOutlined className="work-mode-check" />
+                )}
+              </span>
+            ),
+          },
+          { type: "divider" as const },
+          {
+            key: "open-browser",
+            label: (
+              <span className="work-settings-link">
+                <GlobalOutlined />
+                打开浏览器工作区
+              </span>
+            ),
+          },
+          {
+            key: "open-desktop",
+            label: (
+              <span className="work-settings-link">
+                <DesktopOutlined />
+                {nativeDesktop ? "连接本机桌面端" : "管理我的电脑"}
+              </span>
+            ),
           },
         ],
       }}
@@ -3770,32 +3855,105 @@ export function PersonalAssistantProvider({
       <Button
         type="text"
         size="small"
-        className={`assistant-draft-target${isEmployeeTarget ? " is-employee" : ""}`}
-        aria-label={`本条目标：${targetLabel}`}
-        title={`本条目标：${targetLabel}。点击更改`}
+        className={`work-mode-trigger ${drawerModeMeta.cls}`}
+        aria-label={`AI 工作模式，${drawerModeMeta.title}`}
+        aria-haspopup="menu"
+        title={drawerModeMeta.hint}
+        loading={desktopConnecting}
         disabled={busy || voice.listening}
+        onMouseDown={(e) => e.preventDefault()}
+        icon={drawerModeMeta.icon}
       >
-        <span>{targetLabel}</span>
+        {drawerModeMeta.title}
         <DownOutlined aria-hidden />
       </Button>
     </Dropdown>
-  ));
-  const executionOptions = [
-    { value: "site", label: "网站内" },
-    { value: "computer", label: "我的电脑" },
-  ];
-  const executionSelector = (
-    <Select
-      size="small"
-      variant={docked ? "borderless" : "outlined"}
-      aria-label="执行位置"
-      value={desktopMode ? "computer" : desktopChoice.mode}
-      disabled={busy || voice.listening}
-      loading={desktopConnecting}
-      options={executionOptions}
-      onChange={changeExecution}
-    />
   );
+  const targetPicker = docked
+    ? draftRoute &&
+      (!draftOverride && !leadingMention ? (
+        <AssistantWorkMenu
+          mode={workMode}
+          enabled={desktopAutoControl}
+          preview={
+            draftGoal?.suggestion
+              ? "建议团队协作"
+              : draftGoal
+                ? "确认团队目标"
+                : previewPlan?.kind === "files"
+                  ? "后台建文件"
+                  : previewPlan?.kind === "web"
+                    ? "后台浏览"
+                    : (previewPlan?.kind === "child" ||
+                          previewPlan?.kind === "worker") &&
+                        musicPlayback(text)
+                      ? "独立点歌"
+                      : previewPlan?.kind === "child"
+                        ? "AI 桌面"
+                        : undefined
+          }
+          disabled={busy || voice.listening}
+          choose={(mode) => {
+            setWorkMode(mode);
+            setError("");
+            focusWorkspaceSender();
+          }}
+          settings={() => setWorkSettings("settings")}
+          resume={() => {
+            toggleDesktopAutoControl();
+            setWorkMode("smart");
+            setError("");
+          }}
+        />
+      ) : (
+        <Dropdown
+          trigger={["click"]}
+          disabled={busy || voice.listening}
+          onOpenChange={setTargetMenuOpen}
+          menu={{
+            selectable: true,
+            selectedKeys: [selectedTargetKey],
+            onClick: ({ key }) => chooseDraftTarget(key),
+            items: [
+              {
+                key: "auto",
+                label:
+                  draftOverride?.mode === "chat"
+                    ? "恢复智能模式"
+                    : "返回普通对话",
+              },
+              {
+                key: "employees-group",
+                label: "AI 员工",
+                popupClassName: "assistant-draft-target-submenu",
+                children: [
+                  { key: "employees", label: "AI 员工执行群" },
+                  ...(activeWorkspaceEmployees.length
+                    ? [{ type: "divider" as const }]
+                    : []),
+                  ...activeWorkspaceEmployees.map((emp) => ({
+                    key: `employee:${emp.id}`,
+                    label: `@${emp.name}`,
+                  })),
+                ],
+              },
+            ],
+          }}
+        >
+          <Button
+            type="text"
+            size="small"
+            className={`assistant-draft-target${isEmployeeTarget ? " is-employee" : ""}`}
+            aria-label={`本条目标：${targetLabel}`}
+            title={`本条目标：${targetLabel}。点击更改`}
+            disabled={busy || voice.listening}
+          >
+            <span>{targetLabel}</span>
+            <DownOutlined aria-hidden />
+          </Button>
+        </Dropdown>
+      ))
+    : drawerModePicker;
   const composerTargetEmployee =
     docked && draftOverride?.mode === "employee"
       ? activeWorkspaceEmployees.find((e) => e.id === draftOverride.employeeId)
@@ -4198,32 +4356,6 @@ export function PersonalAssistantProvider({
             inspect={() => inspectBrowser(activeBrowserTask.id)}
           />
         )}
-      {!docked && (
-        <div className="assistant-desktop-entry">
-          {executionSelector}
-          <Button
-            size="small"
-            icon={<GlobalOutlined aria-hidden />}
-            disabled={busy || voice.listening}
-            onClick={() => selectSection("browser")}
-          >
-            浏览器
-          </Button>
-          <Button
-            size="small"
-            icon={<DesktopOutlined aria-hidden />}
-            loading={desktopConnecting}
-            disabled={busy || voice.listening}
-            onClick={() => {
-              if (nativeDesktop) void setupDesktop();
-              else if (desktopTarget?.online) chooseDesktop(desktopTarget.id);
-              else selectSection("desktop");
-            }}
-          >
-            我的电脑
-          </Button>
-        </div>
-      )}
       {replyBanner && (
         <div className="assistant-compose-reply-banner">
           <span title={replyBanner.title}>{replyBanner.title}</span>
@@ -6012,13 +6144,18 @@ export function PersonalAssistantProvider({
           title={
             <span className="assistant-panel-heading">
               {allowed && <SidebarAssistant compact />}
-              <span className="assistant-panel-title">
-                {section === "chat"
-                  ? "小序"
-                  : section === "artifact"
-                    ? "文件预览"
-                    : sectionItems.find((item) => item.key === panelGroup)
-                        ?.label}
+              <span className="assistant-panel-title-group">
+                <span className="assistant-panel-title">
+                  {section === "chat"
+                    ? "小序"
+                    : section === "artifact"
+                      ? "文件预览"
+                      : sectionItems.find((item) => item.key === panelGroup)
+                          ?.label}
+                </span>
+                {section === "chat" && (
+                  <span className="assistant-panel-badge">AI 个人助理</span>
+                )}
               </span>
             </span>
           }

@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import { App, Avatar, Button, Dropdown, Modal } from "antd";
+import { App, Avatar, Button, Dropdown, Modal, Switch } from "antd";
 import {
   CheckOutlined,
   CloseOutlined,
   DownOutlined,
   LogoutOutlined,
   PictureOutlined,
+  RobotOutlined,
   UploadOutlined,
 } from "@ant-design/icons";
 import { api, queryClient } from "./api";
+import {
+  readCompanionVisible,
+  subscribeCompanionVisible,
+  writeCompanionVisible,
+} from "./companion-visibility";
 import { Row, UserRoles } from "./shared";
 import { prepareUpload, readUpload } from "./upload-file";
 import {
@@ -42,6 +48,9 @@ export function AccountMenu({
   const [customBackdropSrc, setCustomBackdropSrc] = useState<string | null>(() =>
     readCustomWorkspaceBackdrop(),
   );
+  const [companionVisible, setCompanionVisible] = useState<boolean>(() =>
+    readCompanionVisible(),
+  );
   useEffect(
     () =>
       subscribeWorkspaceBackdrop((nextId) => {
@@ -50,6 +59,7 @@ export function AccountMenu({
       }),
     [],
   );
+  useEffect(() => subscribeCompanionVisible(setCompanionVisible), []);
   const chooseBackdropFile = async (file?: File) => {
     if (!file || backdropBusy) return;
     setBackdropBusy(true);
@@ -317,6 +327,31 @@ export function AccountMenu({
                     </button>
                   )}
                 </div>
+              </div>
+              <div
+                className="account-companion-section"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div className="account-companion-meta">
+                  <span className="account-companion-title">
+                    <RobotOutlined aria-hidden />
+                    <span>小序形象</span>
+                  </span>
+                  <small>
+                    {companionVisible
+                      ? "页面悬浮展示，点击随时对话"
+                      : "已隐藏，可从顶栏或工作台唤起"}
+                  </small>
+                </div>
+                <Switch
+                  size="small"
+                  checked={companionVisible}
+                  aria-label="开启或隐藏小序形象"
+                  onChange={(checked) => {
+                    const next = writeCompanionVisible(checked);
+                    setCompanionVisible(next);
+                  }}
+                />
               </div>
               {menu}
             </div>

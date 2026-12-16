@@ -708,3 +708,59 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
     { timeout: 60000 },
   );
 }
+
+const localFailureSchema = z.object({
+  triggerType: z.enum(["MANUAL", "SCHEDULED"]).default("MANUAL"),
+  stage: z.string().trim().min(1).max(80).default("本机同步未完成"),
+  reason: z.string().trim().min(1).max(500),
+});
+
+/** 记录桌面端本机聚水潭同步未完成事件，保留上次完整快照并在同步记录列表展示今日状态。 */
+export async function recordLocalJushuitanFailure(
+  c: Context,
+  input: unknown,
+) {
+  requireManager(c);
+  const body = parse(localFailureSchema, input);
+  const countRow = await one(db, "SELECT count(*)::int AS total FROM skus");
+  const requestedCount = Number(countRow?.total ?? 0);
+
+  return db.$transaction(async (tx) => {
+    await jstLock(tx);
+    const s = (await jstSettings(tx, true))!;
+    const runId = randomUUID();
+    await tx.$executeRawUnsafe(
+      `INSERT INTO jushuitan_inventory_runs(
+        id,settings_version,warehouse_name,trigger_type,requested_by,source_kind,
+        stage,status,requested_count,received_count,processed_count,exported_count,
+        error_note,started_at,finished_at
+      ) VALUES(
+        $1::uuid,$2,$3,$4,$5::bigint,'BROWSER_EXPORT',
+        $6,'FAILED',$7,0,0,0,
+        $8,now(),now()
+      )`,
+      runId,
+      s.version,
+      jushuitanScope.warehouse,
+      body.triggerType,
+      c.actor.id,
+      body.stage,
+      requestedCount,
+      body.reason,
+    );
+    await audit(
+      tx,
+      c,
+      "jushuitan.local-failure",
+      "jushuitan_inventory_runs",
+      runId,
+      null,
+      {
+        stage: body.stage,
+        reason: body.reason,
+        requestedCount,
+      },
+    );
+    return { runId };
+  });
+}

@@ -55,6 +55,7 @@ import {
   jushuitanMatches,
   jushuitanLocalTargets,
   publishLocalJushuitan,
+  recordLocalJushuitanFailure,
 } from "./modules/inventory/jushuitan.js";
 import { replenishmentPolicy, saveReplenishmentPolicy } from "./modules/inventory/replenishment-policy.js";
 import { inventoryCalculationPolicy, saveInventoryCalculation } from "./modules/inventory/calculation-policy.js";
@@ -258,6 +259,12 @@ class InventoryController {
     @Body() b: unknown,
   ) {
     return publishLocalJushuitan(context(r), b);
+  }
+  @Permission("inventory.adjust") @Post("jushuitan/local-failure") jushuitanLocalFailure(
+    @Req() r: AuthRequest,
+    @Body() b: unknown,
+  ) {
+    return recordLocalJushuitanFailure(context(r), b);
   }
   @Permission("inventory.read") @Get() list(@Query() q: any) {
     return inventory.balances(q);

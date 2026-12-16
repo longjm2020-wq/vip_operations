@@ -623,6 +623,37 @@ a {
   opacity: 0.55;
   cursor: not-allowed;
 }
+.account-companion-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--app-border);
+}
+.account-companion-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.account-companion-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--app-text);
+}
+.account-companion-title .anticon {
+  font-size: 13px;
+  color: var(--app-accent);
+}
+.account-companion-meta small {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--app-secondary);
+}
 .account-dropdown .ant-dropdown-menu {
   box-shadow: none;
 }

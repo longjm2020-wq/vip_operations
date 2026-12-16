@@ -1,9 +1,19 @@
-import { useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import { App } from "antd";
 import { SidebarAssistant } from "./sidebar-assistant";
 import { useAssistantHub } from "./assistant-hub-context";
 import { useUser } from "./shared";
+import {
+  readCompanionVisible,
+  subscribeCompanionVisible,
+} from "./companion-visibility";
 import {
   findClimbTarget,
   climbRestPosition,
@@ -207,7 +217,7 @@ type CompanionView = {
   climbSide?: "left" | "right";
 };
 
-export function WorkspaceCompanion() {
+function WorkspaceCompanionInner() {
   const user = useUser();
   const hub = useAssistantHub();
   const { message } = App.useApp();
@@ -1184,4 +1194,12 @@ export function WorkspaceCompanion() {
     </div>,
     host,
   );
+}
+
+/** 受右上角账号下拉面板「小序形象」开关控制的全站悬浮小序载体。 */
+export function WorkspaceCompanion() {
+  const [visible, setVisible] = useState<boolean>(() => readCompanionVisible());
+  useEffect(() => subscribeCompanionVisible(setVisible), []);
+  if (!visible) return null;
+  return <WorkspaceCompanionInner />;
 }

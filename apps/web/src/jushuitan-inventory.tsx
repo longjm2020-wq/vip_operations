@@ -136,6 +136,22 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
     });
   }, [q]);
 
+  const recordFailure = useCallback(
+    async (reason: string, stage = "本机同步未完成") => {
+      try {
+        await api("/inventory/jushuitan/local-failure", "POST", {
+          triggerType: "MANUAL",
+          stage,
+          reason: reason.slice(0, 480),
+        });
+      } catch {
+        // 忽略上报异常，避免覆盖原始同步报错提示
+      }
+      await refresh();
+    },
+    [refresh],
+  );
+
   /** 执行纯本机 WebView2 聚水潭后台静默切仓、导出与直传发布闭环。 */
   const syncLocally = useCallback(async () => {
     if (syncingRef.current) return;
@@ -156,7 +172,7 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
       }
 
       setStageNote(
-        `正在本机后台静默自动切换「${warehouse}」、打开商品库存并导出表格…`,
+        `正在后台极速切换「${warehouse}」并导出库存表…`,
       );
       const exported = await runLocalJushuitanExport({
         company,
@@ -177,11 +193,15 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
           setWaitingLogin(true);
         }
         message.warning(note);
+        await recordFailure(
+          note,
+          needsLogin ? "待完成本机登录" : "本机导出未完成",
+        );
         return;
       }
 
       setStageNote(
-        `已静默捕获 ${exported.files.length} 份原始库存表，正在校验并发布入库…`,
+        `已捕获 ${exported.files.length} 份库存表，正在校验并发布入库…`,
       );
       const published = await api("/inventory/jushuitan/local-publish", "POST", {
         triggerType: "MANUAL",
@@ -202,11 +222,12 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
       setStageNote("");
       setSyncError(msg);
       message.error(msg);
+      await recordFailure(msg, "本机同步未完成");
     } finally {
       syncingRef.current = false;
       setSyncing(false);
     }
-  }, [message, refresh]);
+  }, [message, recordFailure, refresh]);
 
   const handleSessionStatusChange = useCallback(
     (status?: "READY" | "LOGIN_REQUIRED" | "UNCHECKED") => {
@@ -233,19 +254,13 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
         聚水潭同步
       </Button>
       <Drawer
-        title="聚水潭表格同步（本机桌面端持久化）"
-        size={660}
+        title="聚水潭库存同步"
+        size={640}
         open={open}
         onClose={() => !syncing && setOpen(false)}
         destroyOnHidden
       >
-        <Space orientation="vertical" size={16} style={{ width: "100%" }}>
-          <Alert
-            type="info"
-            showIcon
-            title="本机 WebView2 持久会话 + 后台低频保活"
-            description="聚水潭登录态仅保存在你本机桌面端真实浏览器环境中（不再经由云端登录或托管），显著延长免登录周期并避免云端机房风控。开启桌面端期间自动后台低频保活续期。"
-          />
+        <Space orientation="vertical" size={14} style={{ width: "100%" }}>
           {q.error && <Alert type="error" title={(q.error as Error).message} />}
           {!s ? (
             <Spin />
