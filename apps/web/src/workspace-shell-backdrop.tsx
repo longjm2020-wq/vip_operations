@@ -1,0 +1,46 @@
+import { useEffect, useState } from "react";
+import {
+  getWorkspaceBackdropTheme,
+  readWorkspaceBackdropId,
+  subscribeWorkspaceBackdrop,
+  type WorkspaceBackdropTheme,
+} from "./workspace-backdrop-themes";
+
+/**
+ * 「我的工作台」全视口底层背景画布：
+ * 固定铺满整个视口（延伸至左侧导航栏与顶栏下方），实时响应用户切换
+ * 「量子神经织网 / 事件视界 / 自定义背景」，为磨砂玻璃侧栏与顶栏提供连续真实的底层光影。
+ */
+export function WorkspaceShellBackdrop() {
+  const [theme, setTheme] = useState<WorkspaceBackdropTheme>(() =>
+    getWorkspaceBackdropTheme(readWorkspaceBackdropId()),
+  );
+
+  useEffect(() => {
+    const sync = (nextId?: string) => {
+      const id = nextId ?? readWorkspaceBackdropId();
+      const next = getWorkspaceBackdropTheme(id);
+      setTheme((prev) =>
+        prev.id === next.id && prev.src === next.src ? prev : next,
+      );
+    };
+    sync();
+    return subscribeWorkspaceBackdrop((nextId) => sync(nextId));
+  }, []);
+
+  const escapedSrc = theme.src.replace(/["\\]/g, "\\$&");
+
+  return (
+    <div
+      className="workspace-future-backdrop"
+      data-backdrop-id={theme.id}
+      aria-hidden="true"
+    >
+      <div
+        className="workspace-future-backdrop-image"
+        style={{ backgroundImage: `url("${escapedSrc}")` }}
+      />
+      <div className="workspace-future-backdrop-scrim" />
+    </div>
+  );
+}

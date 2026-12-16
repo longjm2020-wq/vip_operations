@@ -290,3 +290,531 @@ test("明暗主题切换已从顶栏移入账号下拉面板，支持非锁定�
   await page.mouse.click(420, 620);
   await expect(page.locator(".ant-popover:visible")).toHaveCount(0);
 });
+
+test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨砂效果", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  let appearance = { mode: "light", version: 1 };
+
+  await page.route("**/api/v1/**", async (route) => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.replace("/api/v1", "");
+    if (path === "/auth/me") {
+      return route.fulfill({
+        json: {
+          data: {
+            id: "frosted-glass-user",
+            username: "admin",
+            displayName: "Loong龙",
+            roleNames: ["超级管理员"],
+            roleCodes: ["SUPER_ADMIN"],
+            csrfToken: "csrf-frosted",
+            permissions: [
+              "analytics.read",
+              "analytics.manage",
+              "inventory.read",
+              "product.read",
+              "selection.read",
+              "vip.settings",
+              "assistant.use",
+            ],
+          },
+        },
+      });
+    }
+    if (path === "/my-workspace") {
+      return route.fulfill({
+        json: {
+          data: {
+            version: 1,
+            note: "",
+            todos: [],
+            schedule: [],
+            shortcuts: [],
+            available: [],
+            defaults: { name: "我的工作台", description: "", tools: [] },
+          },
+        },
+      });
+    }
+    if (path === "/my-workspace/assistant/memory") {
+      return route.fulfill({ json: { data: { entries: [], version: 0 } } });
+    }
+    if (
+      path === "/my-workspace/assistant/voice" ||
+      path === "/my-workspace/assistant/realtime"
+    ) {
+      return route.fulfill({
+        json: { data: { ready: false, enabled: false, canManage: false } },
+      });
+    }
+    if (path === "/my-workspace/appearance") {
+      if (req.method() === "POST") {
+        const body = req.postDataJSON();
+        appearance = { mode: body.mode, version: body.version + 1 };
+      }
+      return route.fulfill({ json: { data: appearance } });
+    }
+    if (path === "/my-workspace/assistant/capabilities") {
+      return route.fulfill({
+        json: {
+          data: {
+            defaultModel: "gemini-2.5-pro",
+            models: [{ id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", vision: true }],
+            imageModels: [],
+          },
+        },
+      });
+    }
+    if (path === "/my-workspace/assistant") {
+      return route.fulfill({
+        json: {
+          data: {
+            ready: true,
+            version: 1,
+            state: "IDLE",
+            messages: [],
+            conversations: [],
+          },
+        },
+      });
+    }
+    if (path === "/my-workspace/assistant/desktop") {
+      return route.fulfill({ json: { data: { devices: [], tasks: [] } } });
+    }
+    if (path === "/my-workspace/assistant/browser") {
+      return route.fulfill({
+        json: { data: { sessions: [], tasks: [], ready: false } },
+      });
+    }
+    if (path === "/my-workspace/activity") {
+      return route.fulfill({
+        json: { data: { items: [], serverTime: new Date().toISOString() } },
+      });
+    }
+    if (path === "/inventory/summary") {
+      return route.fulfill({
+        json: {
+          data: [
+            {
+              id: "sku:1",
+              skuId: "1",
+              styleNo: "XFW28X32302L",
+              articleNo: "ART-01",
+              skuCode: "SKU-001",
+              barcode: "BC-001",
+              colorName: "军绿",
+              sizeName: "M",
+              physicalQty: 26,
+              inTransitQty: 0,
+              transferTransitQty: 0,
+              incomingQty: 0,
+              reservedQty: 0,
+              returnQty: 0,
+              barcodeListingState: "LISTED",
+              styleListingState: "LISTED",
+            },
+          ],
+          total: 1,
+          totals: { physicalQty: 26 },
+          stockSourceInfo: {
+            warehouseName: "序缇杭州总仓",
+            finishedAt: "2026-12-16T01:30:00Z",
+            receivedCount: 1,
+            requestedCount: 1,
+          },
+          calculationFields: [],
+          listingCounts: {
+            barcode: { total: 1, other: 0, LISTED: 1, UNLISTED: 0, UNPUBLISHED: 0 },
+            style: { total: 1, other: 0, LISTED: 1, UNLISTED: 0, PARTIAL: 0, UNPUBLISHED: 0 },
+          },
+        },
+      });
+    }
+    return route.fulfill({ json: { data: [], total: 0 } });
+  });
+
+  // 1. 我的工作台：全视口底层背景 + 侧栏/顶栏液态磨砂玻璃
+  await page.goto("/my-workspace");
+  const backdrop = page.locator(".workspace-future-backdrop");
+  await expect(backdrop).toBeVisible();
+  await expect(backdrop).toHaveAttribute("data-backdrop-id", "lattice");
+  await expect(page.locator(".personal-workspace")).toBeVisible();
+  await expect(page.locator(".workspace-stage-nav")).toBeVisible();
+  // 等待底层背景图加载渲染完成
+  await page.waitForTimeout(500);
+
+  const workspaceGlass = await page.evaluate(() => {
+    const bg = document.querySelector<HTMLElement>(".workspace-future-backdrop");
+    const img = document.querySelector<HTMLElement>(".workspace-future-backdrop-image");
+    const sider = document.querySelector<HTMLElement>(".workspace-future .sidebar");
+    const menu = document.querySelector<HTMLElement>(".workspace-future .sidebar .ant-menu");
+    const topbar = document.querySelector<HTMLElement>(".workspace-future .topbar");
+    const bgRect = bg?.getBoundingClientRect();
+    const sStyle = sider ? getComputedStyle(sider) : null;
+    const mStyle = menu ? getComputedStyle(menu) : null;
+    const tStyle = topbar ? getComputedStyle(topbar) : null;
+    return {
+      bgWidth: bgRect?.width ?? 0,
+      bgHeight: bgRect?.height ?? 0,
+      bgImage: img ? getComputedStyle(img).backgroundImage : "",
+      siderBlur: sStyle?.backdropFilter ?? "",
+      siderBgImg: sStyle?.backgroundImage ?? "",
+      menuBg: mStyle?.backgroundColor ?? "",
+      topbarBlur: tStyle?.backdropFilter ?? "",
+      topbarBgImg: tStyle?.backgroundImage ?? "",
+    };
+  });
+  expect(workspaceGlass.bgWidth).toBeGreaterThanOrEqual(1440);
+  expect(workspaceGlass.bgHeight).toBeGreaterThanOrEqual(900);
+  expect(workspaceGlass.bgImage).toContain("workspace-lattice-reveal.jpg");
+  expect(workspaceGlass.siderBlur).toContain("blur(24px)");
+  expect(workspaceGlass.siderBlur).toContain("saturate");
+  expect(workspaceGlass.topbarBlur).toContain("blur(24px)");
+  expect(workspaceGlass.topbarBlur).toContain("saturate");
+  expect(workspaceGlass.menuBg).toBe("rgba(0, 0, 0, 0)");
+
+  await page.screenshot({
+    path: test.info().outputPath("workspace-frosted-lattice.png"),
+    animations: "disabled",
+  });
+
+  // 2. 实时切换工作台背景至「事件视界」，底层与磨砂折射联动更新
+  await page.locator(".account-menu-trigger").click();
+  await expect(page.locator(".account-dropdown")).toBeVisible();
+  await page
+    .locator(".account-dropdown")
+    .getByRole("radio", { name: /事件视界/ })
+    .click();
+  await expect(backdrop).toHaveAttribute("data-backdrop-id", "horizon");
+  await page.mouse.click(420, 520);
+  await expect(page.locator(".account-dropdown")).toBeHidden();
+  await page.waitForTimeout(450);
+
+  const horizonImg = await page
+    .locator(".workspace-future-backdrop-image")
+    .evaluate((el) => getComputedStyle(el).backgroundImage);
+  expect(horizonImg).toContain("workspace-horizon-reveal.jpg");
+  await page.screenshot({
+    path: test.info().outputPath("workspace-frosted-horizon.png"),
+    animations: "disabled",
+  });
+
+  // 切回量子神经织网并验证收起侧栏状态
+  await page.locator(".account-menu-trigger").click();
+  await page
+    .locator(".account-dropdown")
+    .getByRole("radio", { name: /量子神经织网/ })
+    .click();
+  await expect(backdrop).toHaveAttribute("data-backdrop-id", "lattice");
+  await page.mouse.click(420, 520);
+  await expect(page.locator(".account-dropdown")).toBeHidden();
+
+  await page.getByRole("button", { name: "收起工作区导航" }).click();
+  await page.waitForTimeout(350);
+  await page.screenshot({
+    path: test.info().outputPath("workspace-frosted-collapsed.png"),
+    animations: "disabled",
+  });
+  await page.getByRole("button", { name: "展开工作区导航" }).click();
+  await page.waitForTimeout(300);
+
+  // 3. 切入「对话」工作视图，验证舞台压暗与磨砂侧栏/顶栏层次
+  const chatTab = page.getByRole("tab", { name: "对话" }).or(
+    page.locator(".workspace-stage-nav-item", { hasText: "对话" }),
+  );
+  if (await chatTab.first().isVisible().catch(() => false)) {
+    await chatTab.first().click();
+    await page.waitForTimeout(400);
+    await page.screenshot({
+      path: test.info().outputPath("workspace-frosted-chat.png"),
+      animations: "disabled",
+    });
+  }
+
+  // 4. 业务页（库存明细）：顶栏双主题轻磨砂玻璃 + 左侧栏保持高对比实底
+  await page.goto("/operations/vip/inventory");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator(".workspace-future-backdrop")).toHaveCount(0);
+
+  const lightBiz = await page.evaluate(() => {
+    const topbar = document.querySelector<HTMLElement>(".topbar");
+    const sider = document.querySelector<HTMLElement>(".sidebar");
+    return {
+      topbarBg: topbar ? getComputedStyle(topbar).backgroundColor : "",
+      topbarBlur: topbar ? getComputedStyle(topbar).backdropFilter : "",
+      siderBlur: sider ? getComputedStyle(sider).backdropFilter : "",
+    };
+  });
+  expect(lightBiz.topbarBlur).toContain("blur(18px)");
+  expect(lightBiz.topbarBg).toContain("rgba(");
+  expect(lightBiz.siderBlur).toBe("none");
+  await page.screenshot({
+    path: test.info().outputPath("business-topbar-frosted-light.png"),
+    animations: "disabled",
+  });
+
+  // 切换为暗色主题核验暗色顶栏轻磨砂
+  await page.locator(".account-menu-trigger").click();
+  await page
+    .locator(".account-dropdown")
+    .getByRole("button", { name: "切换为暗色主题", exact: true })
+    .click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await page.mouse.click(420, 520);
+  await expect(page.locator(".account-dropdown")).toBeHidden();
+  await page.waitForTimeout(250);
+
+  const darkBiz = await page.evaluate(() => {
+    const topbar = document.querySelector<HTMLElement>(".topbar");
+    return {
+      topbarBg: topbar ? getComputedStyle(topbar).backgroundColor : "",
+      topbarBlur: topbar ? getComputedStyle(topbar).backdropFilter : "",
+    };
+  });
+  expect(darkBiz.topbarBlur).toContain("blur(18px)");
+  expect(darkBiz.topbarBg).toContain("rgba(");
+  await page.screenshot({
+    path: test.info().outputPath("business-topbar-frosted-dark.png"),
+    animations: "disabled",
+  });
+});
+
+test("入口页签支持右键固定与释放且跨会话保留，表头右键菜单图标对齐精美", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const appearance = { mode: "dark", version: 1 };
+
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
+    if (path === "/auth/me") {
+      return route.fulfill({
+        json: {
+          data: {
+            id: "pin-tab-user",
+            username: "admin",
+            displayName: "Loong龙",
+            roleNames: ["超级管理员"],
+            roleCodes: ["SUPER_ADMIN"],
+            csrfToken: "csrf-pin",
+            permissions: [
+              "analytics.read",
+              "inventory.read",
+              "product.read",
+              "product.update",
+              "selection.read",
+              "selection.manage",
+              "vip.settings",
+            ],
+          },
+        },
+      });
+    }
+    if (path === "/my-workspace/appearance") {
+      return route.fulfill({ json: { data: appearance } });
+    }
+    if (path === "/my-workspace/assistant/capabilities") {
+      return route.fulfill({
+        json: { data: { defaultModel: "test", models: [], imageModels: [] } },
+      });
+    }
+    if (path === "/my-workspace/assistant") {
+      return route.fulfill({
+        json: { data: { ready: false, version: 0, state: "IDLE", messages: [] } },
+      });
+    }
+    if (path === "/my-workspace/assistant/desktop") {
+      return route.fulfill({ json: { data: { devices: [], tasks: [] } } });
+    }
+    if (path === "/my-workspace/assistant/browser") {
+      return route.fulfill({
+        json: { data: { sessions: [], tasks: [], ready: false } },
+      });
+    }
+    if (path === "/my-workspace/activity") {
+      return route.fulfill({
+        json: { data: { items: [], serverTime: new Date().toISOString() } },
+      });
+    }
+    if (path === "/product-archive-table") {
+      return route.fulfill({
+        json: {
+          data: {
+            id: "archive-pin-1",
+            initialLayout: "selection",
+            fields: [
+              { key: "images", label: "图片", width: 110, type: "image" },
+              { key: "xutiStyleNo", label: "序缇款号", width: 140, type: "text" },
+              { key: "supplierColor", label: "供应商颜色", width: 130, type: "text" },
+              { key: "color", label: "标准颜色", width: 120, type: "text" },
+            ],
+            references: {},
+            canEdit: true,
+            canManage: true,
+          },
+        },
+      });
+    }
+    if (path.endsWith("/layout-preferences")) {
+      return route.fulfill({
+        json: {
+          data: {
+            preferences: {
+              columns: [
+                { key: "images", label: "图片", width: 110, type: "image" },
+                { key: "xutiStyleNo", label: "序缇款号", width: 140, type: "text" },
+                { key: "supplierColor", label: "供应商颜色", width: 130, type: "text" },
+                { key: "color", label: "标准颜色", width: 120, type: "text" },
+              ],
+            },
+            revision: 1,
+          },
+        },
+      });
+    }
+    if (path.endsWith("/shared-view")) {
+      return route.fulfill({
+        json: { data: { revision: 0, view: { filters: {}, sort: null } } },
+      });
+    }
+    if (path.endsWith("/revision")) {
+      return route.fulfill({ json: { data: { revision: "1" } } });
+    }
+    if (path.endsWith("/sync")) {
+      return route.fulfill({
+        json: {
+          data: {
+            revision: "1",
+            index: [{ id: "1", token: "1" }],
+            data: [
+              {
+                id: "1",
+                xutiStyleNo: "XFW28X32302L",
+                supplierColor: "深咖 / 浅咖",
+                color: "咖色",
+                version: 0,
+                images: [],
+                labelImages: [],
+                extraFields: {},
+                defaultCellAccess: "edit",
+                hiddenCells: [],
+                cellAccess: {},
+                sortOrder: 1,
+                createdAt: "2026-12-03T00:00:00Z",
+                updatedAt: "2026-12-16T00:00:00Z",
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (path === "/inventory/summary") {
+      return route.fulfill({
+        json: {
+          data: [],
+          total: 0,
+          totals: {},
+          calculationFields: [],
+          listingCounts: {
+            barcode: { total: 0, other: 0, LISTED: 0, UNLISTED: 0, UNPUBLISHED: 0 },
+            style: { total: 0, other: 0, LISTED: 0, UNLISTED: 0, PARTIAL: 0, UNPUBLISHED: 0 },
+          },
+        },
+      });
+    }
+    return route.fulfill({ json: { data: [], total: 0 } });
+  });
+
+  // 1. 依次打开商品档案与选款登记，形成两个入口标签
+  await page.goto("/products");
+  await expect(page.locator(".vip-workspace-tab[data-tab-key='/products']")).toBeVisible();
+  await page.goto("/style-selections");
+  await expect(page.locator(".vip-workspace-tab[data-tab-key='/style-selections']")).toBeVisible();
+
+  // 右键「选款登记」标签并截图验证精美右键菜单（含「固定」）
+  const selectionTab = page.locator(".vip-workspace-tab[data-tab-key='/style-selections']");
+  await selectionTab.click({ button: "right" });
+  const tabMenu = page.locator(".vip-workspace-tab-context-menu:visible");
+  await expect(tabMenu).toBeVisible();
+  const pinMenuItem = tabMenu
+    .getByRole("menuitem")
+    .filter({ hasText: /^固定$/ });
+  await expect(pinMenuItem).toBeVisible();
+  await page.waitForTimeout(240);
+  await page.screenshot({
+    path: test.info().outputPath("vip-tab-context-menu-pin.png"),
+  });
+
+  // 点击「固定」：移至最左侧、出现图钉标识、隐藏关闭按钮
+  await pinMenuItem.click();
+  await expect(selectionTab).toHaveAttribute("data-pinned", "true");
+  await expect(selectionTab.locator(".vip-workspace-tab-pin")).toBeVisible();
+  await expect(selectionTab.locator(".vip-workspace-tab-close")).toHaveCount(0);
+  const tabKeysAfterPin = await page
+    .locator(".vip-workspace-tab")
+    .evaluateAll((els) => els.map((el) => el.getAttribute("data-tab-key")));
+  expect(tabKeysAfterPin).toEqual(["/style-selections", "/products"]);
+
+  // 模拟清空 sessionStorage（重开浏览器/新开标签页）后访问库存明细：固定标签「选款登记」持久保留在最左侧
+  await page.evaluate(() => window.sessionStorage.clear());
+  await page.goto("/operations/vip/inventory");
+  await expect(page.locator(".vip-workspace-tab[data-tab-key='/style-selections']")).toHaveAttribute(
+    "data-pinned",
+    "true",
+  );
+  const tabKeysAfterReopen = await page
+    .locator(".vip-workspace-tab")
+    .evaluateAll((els) => els.map((el) => el.getAttribute("data-tab-key")));
+  expect(tabKeysAfterReopen).toEqual(["/style-selections", "/operations/vip/inventory"]);
+
+  // 右键已固定标签显示「释放」，点击后恢复为普通标签并重新显示关闭按钮
+  const pinnedTab = page.locator(".vip-workspace-tab[data-tab-key='/style-selections']");
+  await pinnedTab.click({ button: "right" });
+  const releaseMenuItem = tabMenu
+    .getByRole("menuitem")
+    .filter({ hasText: /^释放$/ });
+  await expect(releaseMenuItem).toBeVisible();
+  await page.waitForTimeout(240);
+  await page.screenshot({
+    path: test.info().outputPath("vip-tab-context-menu-release.png"),
+  });
+  await releaseMenuItem.click();
+  await expect(pinnedTab).toHaveAttribute("data-pinned", "false");
+  await expect(pinnedTab.locator(".vip-workspace-tab-close")).toBeVisible();
+
+  // 2. 表格表头右键菜单：先固定「图片」与「序缇款号」再右键「图片」，验证所有菜单项均有图标且文字严格左对齐
+  await page.goto("/products");
+  const imageTh = page.locator("th[data-selection-column='images']");
+  await expect(imageTh).toBeVisible();
+  await imageTh.click({ button: "right" });
+  const headerMenu = page.locator(".xuti-context-menu:visible");
+  await expect(headerMenu).toBeVisible();
+  await headerMenu.getByRole("menuitem", { name: "固定此列" }).click();
+
+  await imageTh.click({ button: "right" });
+  await expect(headerMenu).toBeVisible();
+  const alignment = await headerMenu.evaluate((el) => {
+    const items = Array.from(el.querySelectorAll<HTMLElement>(".ant-dropdown-menu-item"));
+    return items.map((item) => {
+      const icon = item.querySelector<HTMLElement>(".ant-dropdown-menu-item-icon");
+      const text = item.querySelector<HTMLElement>(".ant-dropdown-menu-title-content");
+      return {
+        label: item.textContent?.trim() || "",
+        hasIcon: Boolean(icon),
+        textLeft: text ? Math.round(text.getBoundingClientRect().left) : -1,
+      };
+    });
+  });
+  expect(alignment.length).toBeGreaterThanOrEqual(5);
+  for (const row of alignment) {
+    expect(row.hasIcon).toBe(true);
+  }
+  const leftPositions = alignment.map((r) => r.textLeft);
+  expect(Math.max(...leftPositions) - Math.min(...leftPositions)).toBeLessThanOrEqual(1);
+  await page.waitForTimeout(240);
+  await page.screenshot({
+    path: test.info().outputPath("table-header-context-menu-dark.png"),
+  });
+});

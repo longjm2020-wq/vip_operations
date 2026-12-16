@@ -14,9 +14,18 @@
   width: 100%;
   overflow: clip;
   border-radius: var(--app-radius-lg, 12px);
-  border: 1px solid var(--stage-hairline);
-  box-shadow: 0 4px 18px var(--app-shadow);
-  background: var(--app-bg);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 8px 28px rgba(0, 0, 0, 0.22);
+  background: rgba(8, 10, 16, 0.14);
+  transition: background-color 260ms var(--stage-ease);
+}
+/* 对话/目标/AI 员工/知识库等工作视图柔和压暗舞台底色，确保长文本与数据面板清晰易读 */
+.workspace-columns.workspace-stage[data-stage]:not([data-stage="ambient"]) {
+  background: rgba(10, 12, 18, 0.68);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 .workspace-columns.workspace-stage.is-resizing-browser {
   user-select: none;
@@ -25,18 +34,26 @@
   pointer-events: none;
 }
 
-/* 顶栏极简通透 + 主屏幕四周严格对称 8px 呼吸留白与四角圆角 */
+/* 顶栏液态磨砂玻璃 + 主屏幕四周严格对称 8px 呼吸留白，无缝衔接全视口背景 */
 .workspace-future:has(.workspace-columns) > .ant-layout > .topbar {
   position: relative;
   z-index: 40;
-  border-bottom: 1px solid transparent;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.04);
   padding: 0 16px;
-  background: var(--app-bg);
-  backdrop-filter: none;
+  background: linear-gradient(
+    180deg,
+    rgba(20, 27, 44, 0.46) 0%,
+    rgba(14, 19, 32, 0.36) 100%
+  );
+  backdrop-filter: blur(24px) saturate(175%);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
 }
 .workspace-future:has(.workspace-columns) > .ant-layout > .content {
   padding: 8px;
-  background: var(--app-bg);
+  background: transparent;
 }
 
 /* 顶部居中极简无框切换条：待命 · 对话 · AI 员工 · 知识库（去发光、单强调色、严格 4px 网格） */
@@ -89,17 +106,20 @@
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--app-subtle);
+  color: rgba(226, 234, 248, 0.72);
   font: inherit;
   font-size: 13px;
   font-weight: 400;
   letter-spacing: 0;
   white-space: nowrap;
   cursor: pointer;
-  transition: color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .workspace-stage-nav-item:hover {
   color: var(--app-text);
+  background: rgba(255, 255, 255, 0.07);
 }
 .workspace-stage-nav-item:focus-visible {
   outline: 1px solid var(--stage-accent);

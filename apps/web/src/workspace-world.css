@@ -17,7 +17,7 @@
   min-height: 0;
   overflow: hidden;
   padding: 0;
-  background: var(--app-bg);
+  background: transparent;
 }
 .personal-workspace[data-world-mode] {
   --world-pitch: 0deg;
@@ -36,7 +36,7 @@
   padding: 18px 30px 24px;
   overflow: clip;
   cursor: grab;
-  background: var(--app-bg);
+  background: transparent;
 }
 .personal-workspace[data-world-mode]::before,
 .personal-workspace[data-world-mode]::after {

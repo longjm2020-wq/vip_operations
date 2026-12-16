@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { TableRef } from "antd/es/table";
 import { App, Dropdown, type MenuProps, type TableProps } from "antd";
-import { PushpinOutlined } from "@ant-design/icons";
+import { ClearOutlined, InfoCircleOutlined, PushpinFilled, PushpinOutlined } from "@ant-design/icons";
 import type { InventoryDimension } from "../../../packages/contracts/src/inventory-summary";
 import { useUser, type Row } from "./shared";
 import { InventoryColumnResizeHandle, inventoryColumnWidth, useInventoryColumnWidths } from "./inventory-table-layout";
@@ -299,6 +299,7 @@ function InventoryColumnPinningState({
       ? [
           {
             key: "narrow",
+            icon: <InfoCircleOutlined />,
             label: "窗口较窄，固定暂时停用",
             disabled: true,
           },
@@ -307,10 +308,13 @@ function InventoryColumnPinningState({
     ...columnPinMenuEntries(targets, pinned).map((entry) => ({
       ...entry,
       icon:
-        entry.key === "fix-selected" ||
-        (entry.key === "fix-column" && entry.label === "固定此列") ? (
+        entry.key === "unfix-all" ? (
+          <ClearOutlined />
+        ) : entry.key === "unfix-selected" || entry.label.startsWith("取消固定") ? (
+          <PushpinFilled />
+        ) : (
           <PushpinOutlined />
-        ) : undefined,
+        ),
     })),
   ];
   return (
@@ -318,7 +322,7 @@ function InventoryColumnPinningState({
       trigger={["contextMenu"]}
       open={!!menuTargets}
       destroyOnHidden
-      rootClassName="inventory-column-pinning-menu"
+      rootClassName="inventory-column-pinning-menu xuti-context-menu"
       onOpenChange={(next) => {
         if (next && pendingTargets.current)
           setMenuTargets(pendingTargets.current);

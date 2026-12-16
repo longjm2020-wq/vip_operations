@@ -115,12 +115,18 @@ export function WorkspaceImageReveal() {
       const sourceWidth = photo.naturalWidth;
       const sourceHeight = photo.naturalHeight;
       if (!sourceWidth || !sourceHeight) return;
-      // 16:9 暗调底图采用标准 cover 居中满幅渲染，保证构图比例精准无拉伸
-      const scale = Math.max(width / sourceWidth, height / sourceHeight);
+      // 采用与全视口底层背景完全一致的视口居中 cover 坐标系，保证主舞台与磨砂侧栏/顶栏像素级无缝衔接
+      const viewportWidth = Math.max(width, window.innerWidth || width);
+      const viewportHeight = Math.max(height, window.innerHeight || height);
+      const scale = Math.max(
+        viewportWidth / sourceWidth,
+        viewportHeight / sourceHeight,
+      );
       const imageWidth = sourceWidth * scale;
       const imageHeight = sourceHeight * scale;
-      const left = (width - imageWidth) / 2;
-      const top = (height - imageHeight) / 2;
+      const rect = root.getBoundingClientRect();
+      const left = (viewportWidth - imageWidth) / 2 - rect.left;
+      const top = (viewportHeight - imageHeight) / 2 - rect.top;
       backdropContext.drawImage(photo, left, top, imageWidth, imageHeight);
     };
     const blocked =
@@ -154,12 +160,9 @@ export function WorkspaceImageReveal() {
       photo.src = activeTheme.src;
     };
     const drawAmbientLayer = () => {
+      // 常驻底图已由全视口 WorkspaceShellBackdrop 统一渲染，此处仅清空为透明画布并保留 dpr 坐标系供鼠标聚光层叠加
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
       context.clearRect(0, 0, width, height);
-      context.globalCompositeOperation = "source-over";
-      context.globalAlpha = activeTheme.ambientAlpha;
-      context.drawImage(backdrop, 0, 0, width, height);
-      context.globalAlpha = 1;
     };
     const clear = () => {
       cancelAnimationFrame(frame);
@@ -391,6 +394,7 @@ export function WorkspaceImageReveal() {
       passive: true,
     });
     stageShell.addEventListener("focusin", focus);
+    window.addEventListener("resize", measure, { passive: true });
     document.addEventListener("visibilitychange", syncState);
     pointer.addEventListener("change", syncState);
     measure();
@@ -407,6 +411,7 @@ export function WorkspaceImageReveal() {
       stageShell.removeEventListener("pointerleave", leave);
       stageShell.removeEventListener("pointercancel", resetSpotlight);
       stageShell.removeEventListener("focusin", focus);
+      window.removeEventListener("resize", measure);
       document.removeEventListener("visibilitychange", syncState);
       pointer.removeEventListener("change", syncState);
     };

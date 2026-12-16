@@ -1,3 +1,8 @@
+/* 库存明细卡片按视口贴底自适应高度，取消底部多余 8px 外内边距避免产生 8px 伪滚动 */
+.content:has(.inventory-details-card) {
+  padding-bottom: 0;
+}
+
 .inventory-details-card > .ant-card-body {
   padding: 12px 16px 8px;
 }

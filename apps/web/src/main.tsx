@@ -2,6 +2,7 @@ import {SelectionWorkspace} from "./selection-workspace";
 import { BrandVideo } from "./brand-video";
 import { FloatingPanels } from "./floating-panels";
 import { DesktopUpdateNotice } from "./desktop-update-notice";
+import { WorkspaceShellBackdrop } from "./workspace-shell-backdrop";
 import { askXiaoxuFromPage } from "./assistant-bridge";
 import {
   resolveVipWorkspaceRoute,
@@ -317,6 +318,8 @@ function Workspace({ user }: { user: Row }) {
     tabs: vipTabs,
     activeTabKey: activeVipTabKey,
     closeTab: closeVipTab,
+    togglePinTab: togglePinVipTab,
+    closeOtherUnpinnedTabs: closeOtherUnpinnedVipTabs,
     reorderTabs: reorderVipTabs,
   } = useVipWorkspaceTabs(user?.id);
   const menu = visibleItems.map((item) => {
@@ -380,6 +383,7 @@ function Workspace({ user }: { user: Row }) {
   return (
     <PageSearchContext.Provider value={searchHost}><UserContext.Provider value={user}><PersonalAssistantProvider key={user.id}>
       <Layout className={`workspace${personalWorkspace ? " workspace-future" : ""}`}>
+        {personalWorkspace && <WorkspaceShellBackdrop />}
         {mobileWorkspace && workspaceNavOpen && <button type="button" className="workspace-nav-scrim" aria-label="关闭工作区导航" onClick={() => setWorkspaceNavOpen(false)} />}
         <Layout.Sider width={224} collapsed={navCollapsed} collapsedWidth={mobileWorkspace ? 0 : 60} className="sidebar">
           <Link
@@ -456,6 +460,8 @@ function Workspace({ user }: { user: Row }) {
                     tabs={vipTabs}
                     activeTabKey={activeVipTabKey}
                     onCloseTab={closeVipTab}
+                    onTogglePinTab={togglePinVipTab}
+                    onCloseOtherUnpinnedTabs={closeOtherUnpinnedVipTabs}
                     onReorderTabs={reorderVipTabs}
                   />
                 </div>
