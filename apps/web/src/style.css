@@ -462,7 +462,9 @@ a {
   width: 256px;
   max-width: calc(100vw - 24px);
   padding: 4px;
-  background: var(--app-surface);
+  overflow: hidden;
+  background-color: var(--app-surface);
+  background-clip: padding-box;
   border: 1px solid var(--app-border);
   border-radius: 12px;
   box-shadow: 0 8px 24px var(--app-shadow);
@@ -745,8 +747,12 @@ a {
   line-height: 1.35;
   color: var(--app-secondary);
 }
-.account-dropdown .ant-dropdown-menu {
-  box-shadow: none;
+.account-dropdown .ant-dropdown-menu,
+:root[data-theme="dark"] .account-dropdown .ant-dropdown-menu {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
 }
 .avatar-editor {
   display: flex;

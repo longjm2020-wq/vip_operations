@@ -539,29 +539,31 @@ body {
   }
 }
 
-/* 全站表头与工作区入口页签统一精美右键菜单：等宽图标槽对齐、精致微磨砂表面与清晰层次 */
+/* 全站表头与工作区入口页签统一精美右键菜单：等宽图标槽对齐、纯净平滑圆角与清晰层次 */
 .xuti-context-menu {
   z-index: 1201;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
 }
 .xuti-context-menu .ant-dropdown-menu {
   min-width: 176px;
   padding: 5px !important;
   border-radius: 10px !important;
-  background: rgba(255, 255, 255, 0.97) !important;
-  backdrop-filter: blur(18px) saturate(145%);
-  -webkit-backdrop-filter: blur(18px) saturate(145%);
-  border: 1px solid rgba(30, 42, 74, 0.11) !important;
+  overflow: hidden;
+  background-color: #ffffff !important;
+  background-clip: padding-box !important;
+  border: 1px solid rgba(30, 42, 74, 0.12) !important;
   box-shadow:
-    0 12px 32px rgba(21, 36, 83, 0.15),
+    0 12px 32px rgba(21, 36, 83, 0.14),
     0 2px 6px rgba(21, 36, 83, 0.06) !important;
 }
 :root[data-theme="dark"] .xuti-context-menu .ant-dropdown-menu {
-  background: rgba(28, 32, 44, 0.96) !important;
+  background-color: #1c202b !important;
   border-color: rgba(255, 255, 255, 0.12) !important;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 16px 38px rgba(0, 0, 0, 0.58),
-    0 2px 8px rgba(0, 0, 0, 0.34) !important;
+    0 16px 38px rgba(0, 0, 0, 0.56),
+    0 2px 8px rgba(0, 0, 0, 0.32) !important;
 }
 .xuti-context-menu .ant-dropdown-menu-item {
   display: flex !important;
