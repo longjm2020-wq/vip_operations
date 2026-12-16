@@ -51,9 +51,9 @@ export const appThemes: Record<ThemeMode, ThemeConfig> = Object.fromEntries(
         },
         components: {
           Table: {
-            headerBg: dark ? "#14161c" : "#f5f7fa",
+            headerBg: dark ? "rgba(14, 20, 34, 0.26)" : "rgba(245, 247, 252, 0.52)",
             headerColor: dark ? "#9aa7bd" : "#52607c",
-            rowHoverBg: dark ? "#1d2029" : "#f5f7fa",
+            rowHoverBg: dark ? "rgba(255, 255, 255, 0.045)" : "rgba(47, 112, 227, 0.04)",
             rowSelectedBg: dark ? "rgba(47, 112, 227, 0.18)" : "rgba(47, 112, 227, 0.08)",
             rowSelectedHoverBg: dark ? "rgba(47, 112, 227, 0.28)" : "rgba(47, 112, 227, 0.14)",
             cellPaddingBlock: 8,
@@ -62,11 +62,26 @@ export const appThemes: Record<ThemeMode, ThemeConfig> = Object.fromEntries(
             cellPaddingInline: 12,
             cellFontSize: 13,
           },
+          Select: {
+            colorBgContainer: dark ? "rgba(14, 20, 34, 0.18)" : "rgba(255, 255, 255, 0.44)",
+            colorBorder: dark ? "rgba(255, 255, 255, 0.11)" : "rgba(30, 42, 74, 0.12)",
+          },
+          Input: {
+            colorBgContainer: dark ? "rgba(14, 20, 34, 0.18)" : "rgba(255, 255, 255, 0.44)",
+            colorBorder: dark ? "rgba(255, 255, 255, 0.11)" : "rgba(30, 42, 74, 0.12)",
+            activeBg: dark ? "rgba(20, 30, 50, 0.28)" : "rgba(255, 255, 255, 0.68)",
+            hoverBg: dark ? "rgba(20, 30, 50, 0.22)" : "rgba(255, 255, 255, 0.56)",
+          },
           Button: {
             controlHeight: 32,
             borderRadius: 8,
             primaryShadow: "none",
             primaryColor: "#ffffff",
+            defaultBg: dark ? "rgba(14, 20, 34, 0.18)" : "rgba(255, 255, 255, 0.44)",
+            defaultBorderColor: dark ? "rgba(255, 255, 255, 0.12)" : "rgba(30, 42, 74, 0.12)",
+            defaultHoverBg: dark ? "rgba(24, 34, 56, 0.34)" : "rgba(255, 255, 255, 0.68)",
+            defaultHoverBorderColor: dark ? "rgba(78, 141, 245, 0.45)" : "#2F70E3",
+            defaultActiveBg: dark ? "rgba(47, 112, 227, 0.2)" : "rgba(47, 112, 227, 0.1)",
           },
           Card: {
             bodyPadding: 16,

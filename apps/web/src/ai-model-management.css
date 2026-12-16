@@ -354,10 +354,15 @@
 .ai-clean-voice-val {
   flex: 1 1 auto;
   min-width: 0;
-  padding: 5px 10px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 11px;
   border-radius: var(--app-radius-md, 8px);
-  border: 1px solid var(--app-glass-border);
+  border: 1px solid var(--app-glass-border-strong);
   background: var(--app-glass-muted);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   font-size: 12px;
   color: var(--app-secondary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

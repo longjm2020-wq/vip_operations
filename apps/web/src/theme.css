@@ -194,7 +194,32 @@ body {
   color: var(--app-accent);
 }
 * {
-  scrollbar-color: var(--app-border-strong) var(--app-muted);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+}
+:root[data-theme="light"] * {
+  scrollbar-color: rgba(30, 42, 74, 0.16) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+:root[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: rgba(30, 42, 74, 0.15);
+}
+:root[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(30, 42, 74, 0.28);
 }
 /* 全站浮层与弹窗统一升级为高可读性通透磨砂玻璃；折叠面板与常规卡片对齐净透玻璃。 */
 :is(
@@ -436,12 +461,27 @@ body {
 }
 .ant-table-wrapper .ant-table {
   font-variant-numeric: tabular-nums;
+  background: transparent !important;
 }
 .ant-table-wrapper .ant-table-thead > tr > th {
-  background: var(--app-table-header);
+  background: rgba(14, 20, 34, 0.28);
   color: var(--app-table-header-text);
   font-weight: 500;
-  border-bottom: 1px solid var(--app-border);
+  border-bottom: 1px solid var(--app-glass-border);
+}
+:root[data-theme="light"] .ant-table-wrapper .ant-table-thead > tr > th {
+  background: rgba(245, 247, 252, 0.56);
+}
+.ant-table-wrapper .ant-table-tbody > tr > td {
+  border-bottom-color: var(--app-glass-border);
+}
+.ant-table-wrapper .ant-table-cell-fix-left,
+.ant-table-wrapper .ant-table-cell-fix-right,
+.ant-table-wrapper .ant-table-cell-fix-start,
+.ant-table-wrapper .ant-table-cell-fix-end {
+  background: var(--app-glass-elevated) !important;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 .ant-table-wrapper .ant-table-tbody > tr > td {
   border-bottom-color: var(--app-shell-border);
@@ -480,13 +520,132 @@ body {
   outline: 2px solid color-mix(in srgb, var(--app-accent) 48%, transparent);
   outline-offset: 2px;
 }
-/* 统一全站表单、标签页、抽屉与弹层的简洁边框与圆角体系 */
+/* 统一全站表单、按钮、选择器、复选框、分段栏与分页控件的净透玻璃视觉适配 */
 .ant-input,
 .ant-input-affix-wrapper,
 .ant-input-number,
-.ant-select-selector,
-.ant-picker {
+.ant-select.ant-select-outlined,
+.ant-select-outlined > .ant-select-selector,
+.ant-picker.ant-picker-outlined {
   border-radius: var(--app-radius-md) !important;
+}
+:is(
+  .ant-input-outlined:not(.ant-input-disabled),
+  .ant-input-affix-wrapper-outlined:not(.ant-input-affix-wrapper-disabled),
+  .ant-input-number-outlined:not(.ant-input-number-disabled),
+  .ant-select-outlined:not(.ant-select-disabled):not(.ant-select-customize-input),
+  .ant-picker-outlined:not(.ant-picker-disabled)
+) {
+  background: var(--app-glass-muted) !important;
+  border-color: var(--app-glass-border-strong) !important;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  transition:
+    background-color 150ms var(--app-ease),
+    border-color 150ms var(--app-ease),
+    box-shadow 150ms var(--app-ease);
+}
+.ant-select-outlined > .ant-select-selector {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+.ant-input-affix-wrapper-outlined .ant-input {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+}
+:is(
+  .ant-input-outlined:not(.ant-input-disabled),
+  .ant-input-affix-wrapper-outlined:not(.ant-input-affix-wrapper-disabled),
+  .ant-input-number-outlined:not(.ant-input-number-disabled),
+  .ant-select-outlined:not(.ant-select-disabled):not(.ant-select-customize-input),
+  .ant-picker-outlined:not(.ant-picker-disabled)
+):hover {
+  background: var(--app-glass-surface-hover) !important;
+  border-color: color-mix(in srgb, var(--app-accent-border) 48%, var(--app-glass-border-strong)) !important;
+}
+:is(
+  .ant-input-outlined:not(.ant-input-disabled):focus,
+  .ant-input-affix-wrapper-outlined:not(.ant-input-affix-wrapper-disabled):focus-within,
+  .ant-input-number-outlined:not(.ant-input-number-disabled):focus-within,
+  .ant-select-outlined.ant-select-focused:not(.ant-select-disabled),
+  .ant-picker-outlined.ant-picker-focused:not(.ant-picker-disabled)
+) {
+  background: var(--app-glass-surface-hover) !important;
+  border-color: var(--app-accent-border) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 20%, transparent) !important;
+}
+.ant-btn.ant-btn-default.ant-btn-variant-outlined:not(:disabled):not(.ant-btn-disabled):not(.ant-btn-dangerous),
+.ant-btn.ant-btn-dashed.ant-btn-variant-dashed:not(:disabled):not(.ant-btn-disabled) {
+  background: var(--app-glass-surface) !important;
+  border-color: var(--app-glass-border-strong) !important;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  box-shadow: inset 0 1px 0 var(--app-glass-highlight);
+}
+.ant-btn.ant-btn-default.ant-btn-variant-outlined:not(:disabled):not(.ant-btn-disabled):not(.ant-btn-dangerous):hover,
+.ant-btn.ant-btn-dashed.ant-btn-variant-dashed:not(:disabled):not(.ant-btn-disabled):hover {
+  background: var(--app-glass-surface-hover) !important;
+  border-color: color-mix(in srgb, var(--app-accent-border) 55%, var(--app-glass-border-strong)) !important;
+  color: var(--app-text) !important;
+}
+.ant-btn.ant-btn-text:not(:disabled):not(.ant-btn-disabled):not(.ant-btn-dangerous):hover {
+  background: var(--app-glass-surface-hover) !important;
+}
+.ant-checkbox:not(.ant-checkbox-checked) .ant-checkbox-inner {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+  border-color: rgba(255, 255, 255, 0.3) !important;
+  border-radius: 5px !important;
+}
+:root[data-theme="light"] .ant-checkbox:not(.ant-checkbox-checked) .ant-checkbox-inner {
+  background-color: rgba(255, 255, 255, 0.62) !important;
+  border-color: rgba(30, 42, 74, 0.28) !important;
+}
+.ant-checkbox-wrapper:hover .ant-checkbox-inner,
+.ant-checkbox:hover .ant-checkbox-inner {
+  border-color: var(--app-accent-border) !important;
+}
+.ant-checkbox-checked .ant-checkbox-inner {
+  background-color: var(--app-accent-fill) !important;
+  border-color: var(--app-accent-fill) !important;
+}
+.ant-radio-wrapper .ant-radio-inner {
+  background-color: rgba(255, 255, 255, 0.04) !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
+}
+:root[data-theme="light"] .ant-radio-wrapper .ant-radio-inner {
+  background-color: rgba(255, 255, 255, 0.56) !important;
+  border-color: rgba(30, 42, 74, 0.24) !important;
+}
+.ant-radio-wrapper .ant-radio-checked .ant-radio-inner {
+  background-color: var(--app-accent-fill) !important;
+  border-color: var(--app-accent-fill) !important;
+}
+.ant-switch:not(.ant-switch-checked) {
+  background: rgba(255, 255, 255, 0.14) !important;
+}
+:root[data-theme="light"] .ant-switch:not(.ant-switch-checked) {
+  background: rgba(30, 42, 74, 0.16) !important;
+}
+.ant-segmented {
+  background: var(--app-glass-muted) !important;
+  border: 1px solid var(--app-glass-border);
+}
+.ant-segmented .ant-segmented-item-selected,
+.ant-segmented .ant-segmented-thumb {
+  background: var(--app-glass-surface-hover) !important;
+  box-shadow: inset 0 1px 0 var(--app-glass-highlight) !important;
+}
+.ant-pagination .ant-pagination-item,
+.ant-pagination .ant-pagination-prev .ant-pagination-item-link,
+.ant-pagination .ant-pagination-next .ant-pagination-item-link {
+  background: var(--app-glass-muted) !important;
+  border-color: var(--app-glass-border) !important;
+}
+.ant-pagination .ant-pagination-item-active {
+  background: var(--app-accent-soft) !important;
+  border-color: var(--app-accent-border) !important;
 }
 .ant-modal .ant-modal-content,
 .ant-modal .ant-modal-container {
