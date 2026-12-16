@@ -3,7 +3,8 @@ import type { GoalDraft } from "./assistant-goal-draft";
 import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Popconfirm, Spin } from "antd";
 import {
-  FullscreenOutlined, FullscreenExitOutlined, RadarChartOutlined,
+  FullscreenOutlined,
+  FullscreenExitOutlined,
   AimOutlined,
   ArrowRightOutlined,
   CheckCircleFilled,
@@ -713,16 +714,44 @@ function GoalDetail({
       setBusy(false);
     }
   }
+  const statusTone =
+    g.status === "DONE"
+      ? "done"
+      : g.status === "BLOCKED" || overdue
+        ? "warn"
+        : g.status === "ACTIVE" || g.status === "REVIEW"
+          ? "active"
+          : "idle";
   return (
     <article ref={screen} className="goal-detail">
-      <div className="goal-heading">
-        <span className="goal-kicker">
-          <RadarChartOutlined /> 目标作战室　{modes[g.mode]} · {stateLabel(g)}
-        </span>
+      <header className="goal-hero">
+        <div className="goal-hero-main">
+          <div className="goal-title-row">
+            <h2>{g.goal.length > 88 ? g.goal.slice(0, 88) + "…" : g.goal}</h2>
+            <span className="goal-status-badge" data-tone={statusTone}>
+              <i aria-hidden="true" />
+              {stateLabel(g)}
+            </span>
+            <span className="goal-mode-tag">{modes[g.mode]}</span>
+          </div>
+          {(g.criteria || g.goal.length > 88) && (
+            <details className="gw-criteria">
+              <summary>查看完整目标与验收标准</summary>
+              <p>{g.goal}</p>
+              {g.criteria && <p>验收标准　{g.criteria}</p>}
+            </details>
+          )}
+        </div>
         <div className="goal-actions">
-          {document.fullscreenEnabled && <Button size="small"
-            icon={full ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-            onClick={() => void toggleFull()}>{full ? "退出全屏" : "全屏展示"}</Button>}
+          {document.fullscreenEnabled && (
+            <Button
+              size="small"
+              icon={full ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+              onClick={() => void toggleFull()}
+            >
+              {full ? "退出全屏" : "全屏展示"}
+            </Button>
+          )}
           {live && (
             <Button
               size="small"
@@ -733,13 +762,13 @@ function GoalDetail({
             </Button>
           )}
           {g.status === "BLOCKED" && !g.activeId && (
-            <Button disabled={busy} onClick={() => void act("retry")}>
+            <Button size="small" disabled={busy} onClick={() => void act("retry")}>
               重新派单
             </Button>
           )}
           {ongoing && (
             <Popconfirm
-              getPopupContainer={node => screen.current ?? node.parentElement!}
+              getPopupContainer={(node) => screen.current ?? node.parentElement!}
               title="停止这个目标？"
               description="不会再派单，已发出的请求可能产生费用。"
               okText="确认停止"
@@ -752,11 +781,7 @@ function GoalDetail({
             </Popconfirm>
           )}
         </div>
-      </div>
-      <h2>{g.goal.length > 88 ? g.goal.slice(0,88)+"…" : g.goal}</h2>
-      {(g.criteria || g.goal.length > 88) && <details className="gw-criteria">
-        <summary>查看完整目标与验收标准</summary><p>{g.goal}</p>{g.criteria && <p>验收标准　{g.criteria}</p>}
-      </details>}
+      </header>
       <div className="goal-stats">
         <div>
           <span>已完成</span>

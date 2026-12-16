@@ -435,19 +435,21 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     return route.fulfill({ json: { data: [], total: 0 } });
   });
 
-  // 1. 我的工作台：全视口底层背景 + 侧栏/顶栏液态磨砂玻璃
+  // 1. 我的工作台：全视口实时等高线波纹动态背景 + 侧栏/顶栏液态磨砂玻璃
   await page.goto("/my-workspace");
   const backdrop = page.locator(".workspace-future-backdrop");
   await expect(backdrop).toBeVisible();
-  await expect(backdrop).toHaveAttribute("data-backdrop-id", "lattice");
+  await expect(backdrop).toHaveAttribute("data-backdrop-id", "ripple");
   await expect(page.locator(".personal-workspace")).toBeVisible();
   await expect(page.locator(".workspace-stage-nav")).toBeVisible();
-  // 等待底层背景图加载渲染完成
-  await page.waitForTimeout(500);
+  // 模拟鼠标划过工作台触发波纹扩散与实时绘制
+  await page.mouse.move(480, 420);
+  await page.mouse.move(640, 480, { steps: 6 });
+  await page.waitForTimeout(350);
 
   const workspaceGlass = await page.evaluate(() => {
     const bg = document.querySelector<HTMLElement>(".workspace-future-backdrop");
-    const img = document.querySelector<HTMLElement>(".workspace-future-backdrop-image");
+    const canvas = document.querySelector<HTMLCanvasElement>(".workspace-future-backdrop-canvas");
     const sider = document.querySelector<HTMLElement>(".workspace-future .sidebar");
     const menu = document.querySelector<HTMLElement>(".workspace-future .sidebar .ant-menu");
     const topbar = document.querySelector<HTMLElement>(".workspace-future .topbar");
@@ -458,7 +460,8 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     return {
       bgWidth: bgRect?.width ?? 0,
       bgHeight: bgRect?.height ?? 0,
-      bgImage: img ? getComputedStyle(img).backgroundImage : "",
+      canvasWidth: canvas?.width ?? 0,
+      canvasHeight: canvas?.height ?? 0,
       siderBlur: sStyle?.backdropFilter ?? "",
       siderBgImg: sStyle?.backgroundImage ?? "",
       menuBg: mStyle?.backgroundColor ?? "",
@@ -468,7 +471,8 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
   });
   expect(workspaceGlass.bgWidth).toBeGreaterThanOrEqual(1440);
   expect(workspaceGlass.bgHeight).toBeGreaterThanOrEqual(900);
-  expect(workspaceGlass.bgImage).toContain("workspace-lattice-reveal.jpg");
+  expect(workspaceGlass.canvasWidth).toBeGreaterThanOrEqual(1440);
+  expect(workspaceGlass.canvasHeight).toBeGreaterThanOrEqual(900);
   expect(workspaceGlass.siderBlur).toContain("blur(24px)");
   expect(workspaceGlass.siderBlur).toContain("saturate");
   expect(workspaceGlass.topbarBlur).toContain("blur(24px)");
@@ -476,7 +480,7 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
   expect(workspaceGlass.menuBg).toBe("rgba(0, 0, 0, 0)");
 
   await page.screenshot({
-    path: test.info().outputPath("workspace-frosted-lattice.png"),
+    path: test.info().outputPath("workspace-frosted-ripple.png"),
     animations: "disabled",
   });
 
@@ -501,13 +505,22 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     animations: "disabled",
   });
 
-  // 切回量子神经织网并验证收起侧栏状态
+  // 切至量子神经织网验证静态图底图，再切回深海波纹并验证收起侧栏状态
   await page.locator(".account-menu-trigger").click();
   await page
     .locator(".account-dropdown")
     .getByRole("radio", { name: /量子神经织网/ })
     .click();
   await expect(backdrop).toHaveAttribute("data-backdrop-id", "lattice");
+  const latticeImg = await page
+    .locator(".workspace-future-backdrop-image")
+    .evaluate((el) => getComputedStyle(el).backgroundImage);
+  expect(latticeImg).toContain("workspace-lattice-reveal.jpg");
+  await page
+    .locator(".account-dropdown")
+    .getByRole("radio", { name: /深海波纹/ })
+    .click();
+  await expect(backdrop).toHaveAttribute("data-backdrop-id", "ripple");
   await page.mouse.click(420, 520);
   await expect(page.locator(".account-dropdown")).toBeHidden();
 

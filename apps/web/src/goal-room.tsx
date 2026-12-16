@@ -382,9 +382,9 @@ export function GoalRoom({
           <b
             style={{
               background:
-                "conic-gradient(#52e2c2 " +
+                "conic-gradient(var(--app-success) " +
                 (steps.length ? (passed / steps.length) * 100 : 0) +
-                "%,#283954 0)",
+                "%, var(--app-border-strong) 0)",
             }}
           >
             <span>
@@ -404,7 +404,10 @@ export function GoalRoom({
         </div>
         {issue ? (
           <button className="gw-issue" onClick={() => selectStep(issue)}>
-            <WarningOutlined /> {labels[issue.status]} · {issue.title}{" "}
+            <WarningOutlined />
+            <span>
+              {labels[issue.status]} · {issue.title}
+            </span>
             <RightOutlined />
           </button>
         ) : (

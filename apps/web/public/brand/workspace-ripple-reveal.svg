@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" fill="none">
+  <defs>
+    <radialGradient id="g1" cx="18%" cy="68%" r="55%">
+      <stop offset="0%" stop-color="#0e4a52" stop-opacity="0.7"/>
+      <stop offset="100%" stop-color="#07111e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g2" cx="82%" cy="22%" r="58%">
+      <stop offset="0%" stop-color="#183d6e" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#07111e" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="lineGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#39b9c9"/>
+      <stop offset="52%" stop-color="#4da8dc"/>
+      <stop offset="100%" stop-color="#669aff"/>
+    </linearGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <path d="M20 0H0V20" stroke="#6ea2da" stroke-opacity="0.09" stroke-width="0.6"/>
+    </pattern>
+  </defs>
+  <rect width="320" height="180" fill="#07111e"/>
+  <rect width="320" height="180" fill="url(#g1)"/>
+  <rect width="320" height="180" fill="url(#g2)"/>
+  <rect width="320" height="180" fill="url(#grid)"/>
+  <g stroke="url(#lineGrad)" fill="none" stroke-linecap="round">
+    <path d="M-24 148C28 118 76 126 122 96S208 42 268 58 326 24 348 16" stroke-width="0.9" opacity="0.26"/>
+    <path d="M-20 164C34 134 86 142 134 110S218 54 278 72 332 38 352 28" stroke-width="1.25" opacity="0.46"/>
+    <path d="M-12 180C44 150 96 158 148 124S232 68 292 86 338 54 356 44" stroke-width="0.85" opacity="0.24"/>
+    <path d="M-28 128C22 100 68 106 112 78S196 26 254 40 314 10 342 4" stroke-width="0.85" opacity="0.22"/>
+    <path d="M-24 106C20 82 62 86 102 60S184 10 242 22 298 -4 334 -10" stroke-width="1.15" opacity="0.34"/>
+    <ellipse cx="78" cy="134" rx="46" ry="26" transform="rotate(-14 78 134)" stroke-width="0.9" opacity="0.28"/>
+    <ellipse cx="78" cy="134" rx="28" ry="15" transform="rotate(-14 78 134)" stroke-width="1.2" opacity="0.42"/>
+    <ellipse cx="78" cy="134" rx="13" ry="7" transform="rotate(-14 78 134)" stroke-width="0.85" opacity="0.32"/>
+    <ellipse cx="246" cy="48" rx="52" ry="28" transform="rotate(12 246 48)" stroke-width="0.9" opacity="0.26"/>
+    <ellipse cx="246" cy="48" rx="32" ry="16" transform="rotate(12 246 48)" stroke-width="1.25" opacity="0.44"/>
+    <ellipse cx="246" cy="48" rx="15" ry="7.5" transform="rotate(12 246 48)" stroke-width="0.9" opacity="0.34"/>
+    <circle cx="174" cy="96" r="24" stroke="#6ce2ef" stroke-width="1.2" opacity="0.52"/>
+    <circle cx="174" cy="96" r="40" stroke="#6ce2ef" stroke-width="0.85" opacity="0.28"/>
+  </g>
+</svg>

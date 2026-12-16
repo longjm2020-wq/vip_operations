@@ -1,12 +1,18 @@
 /** 工作台科幻暗调底图主题配置、自定义上传压缩与本地持久化同步工具。 */
 
-export type WorkspaceBackdropThemeId = "lattice" | "horizon" | "custom";
+export type WorkspaceBackdropThemeId =
+  | "ripple"
+  | "lattice"
+  | "horizon"
+  | "custom";
 
 export type WorkspaceBackdropTheme = {
   id: WorkspaceBackdropThemeId;
   label: string;
   description: string;
   src: string;
+  /** 背景渲染模式：dynamic 为实时交互动效画布，image 为静态底图。 */
+  kind?: "dynamic" | "image";
   /** 常驻微透透明度（深黑背景上极克制微透，鼠标聚光仍高亮点亮）。 */
   ambientAlpha: number;
 };
@@ -15,17 +21,26 @@ export const WORKSPACE_BACKDROP_STORAGE_KEY = "xuti.workspace.backdrop.v1";
 export const WORKSPACE_CUSTOM_BACKDROP_STORAGE_KEY =
   "xuti.workspace.backdrop.custom.v1";
 export const WORKSPACE_BACKDROP_EVENT = "xuti:workspace-backdrop-change";
-export const DEFAULT_WORKSPACE_BACKDROP_ID: WorkspaceBackdropThemeId = "lattice";
+export const DEFAULT_WORKSPACE_BACKDROP_ID: WorkspaceBackdropThemeId = "ripple";
 const CUSTOM_BACKDROP_AMBIENT_ALPHA = 0.08;
 const MAX_CUSTOM_BACKDROP_DATA_URL_LEN = 1_800_000;
 
-/** 内置工作台背景方案（量子神经织网 / 事件视界）。 */
+/** 内置工作台背景方案（深海波纹动态背景 / 量子神经织网 / 事件视界）。 */
 export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = [
+  {
+    id: "ripple",
+    label: "深海波纹",
+    description: "等高线地形与随鼠标起伏扩散的实时动态波纹",
+    src: "/brand/workspace-ripple-reveal.svg",
+    kind: "dynamic",
+    ambientAlpha: 0.09,
+  },
   {
     id: "lattice",
     label: "量子神经织网",
     description: "深渊青蓝光丝与量子微粒脉络",
     src: "/brand/workspace-lattice-reveal.jpg",
+    kind: "image",
     ambientAlpha: 0.075,
   },
   {
@@ -33,6 +48,7 @@ export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = 
     label: "事件视界",
     description: "银蓝黑洞吸积盘与引力透镜光环",
     src: "/brand/workspace-horizon-reveal.jpg",
+    kind: "image",
     ambientAlpha: 0.068,
   },
 ];
@@ -105,6 +121,7 @@ export function getWorkspaceBackdropTheme(
       label: "自定义背景",
       description: "已上传的本地个性化工作台背景",
       src: customSrc,
+      kind: "image",
       ambientAlpha: CUSTOM_BACKDROP_AMBIENT_ALPHA,
     };
   }

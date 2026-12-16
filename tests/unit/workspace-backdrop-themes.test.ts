@@ -7,10 +7,11 @@ import {
 } from "../../apps/web/src/workspace-backdrop-themes.js";
 
 describe("工作台内置与自定义暗调背景配置", () => {
-  test("内置保留量子神经织网与事件视界 2 套方案，默认量子神经织网", () => {
+  test("内置保留深海波纹动态背景、量子神经织网与事件视界 3 套方案，默认深海波纹", () => {
     const ids = WORKSPACE_BACKDROP_THEMES.map((item) => item.id);
-    expect(ids).toEqual(["lattice", "horizon"]);
-    expect(DEFAULT_WORKSPACE_BACKDROP_ID).toBe("lattice");
+    expect(ids).toEqual(["ripple", "lattice", "horizon"]);
+    expect(DEFAULT_WORKSPACE_BACKDROP_ID).toBe("ripple");
+    expect(getWorkspaceBackdropTheme("ripple").kind).toBe("dynamic");
     for (const theme of WORKSPACE_BACKDROP_THEMES) {
       expect(theme.label.length).toBeGreaterThan(0);
       expect(theme.src.startsWith("/brand/workspace-")).toBe(true);

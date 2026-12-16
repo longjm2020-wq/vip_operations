@@ -131,8 +131,9 @@ export function WorkspaceImageReveal() {
     };
     const blocked =
       "button,a,input,textarea,select,summary,[contenteditable=true],[role=dialog],.assistant-compose,.assistant-bubble,.assistant-message,.team-execution-rail,.personal-workspace-panel,.workspace-world-controls";
-    /** 是否允许渲染常驻微透工作台背景（在首页、对话页等非全息屏状态全程常驻）。 */
+    /** 是否允许渲染常驻微透工作台背景（动态实时画布由 WorkspaceShellBackdrop 直接负责交互，不叠加静态聚光）。 */
     const canShowBackdrop = () =>
+      activeTheme.kind !== "dynamic" &&
       !document.hidden &&
       visible &&
       (!root.dataset.hologramPresence ||

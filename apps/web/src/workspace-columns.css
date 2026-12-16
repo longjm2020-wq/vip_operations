@@ -24,6 +24,11 @@
 .workspace-columns.workspace-stage[data-stage]:not([data-stage="ambient"]) {
   background: rgba(10, 10, 12, 0.76);
 }
+/* 选用深海等高线波纹背景时，工作视图略微通透以便隐约透出底层鼠标波纹，同时保持高可读性 */
+.workspace-future:has(.workspace-future-backdrop[data-backdrop-id="ripple"])
+  .workspace-columns.workspace-stage[data-stage]:not([data-stage="ambient"]) {
+  background: rgba(7, 13, 22, 0.68);
+}
 .workspace-columns.workspace-stage.is-resizing-browser {
   user-select: none;
 }

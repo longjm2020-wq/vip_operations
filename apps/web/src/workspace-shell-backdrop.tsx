@@ -5,11 +5,12 @@ import {
   subscribeWorkspaceBackdrop,
   type WorkspaceBackdropTheme,
 } from "./workspace-backdrop-themes";
+import { WorkspaceRippleBackdrop } from "./workspace-ripple-backdrop";
 
 /**
  * 「我的工作台」全视口底层背景画布：
  * 固定铺满整个视口（延伸至左侧导航栏与顶栏下方），实时响应用户切换
- * 「量子神经织网 / 事件视界 / 自定义背景」，为磨砂玻璃侧栏与顶栏提供连续真实的底层光影。
+ * 「深海波纹 / 量子神经织网 / 事件视界 / 自定义背景」，为磨砂玻璃侧栏与顶栏提供连续真实的底层光影。
  */
 export function WorkspaceShellBackdrop() {
   const [theme, setTheme] = useState<WorkspaceBackdropTheme>(() =>
@@ -34,12 +35,17 @@ export function WorkspaceShellBackdrop() {
     <div
       className="workspace-future-backdrop"
       data-backdrop-id={theme.id}
+      data-backdrop-kind={theme.kind ?? "image"}
       aria-hidden="true"
     >
-      <div
-        className="workspace-future-backdrop-image"
-        style={{ backgroundImage: `url("${escapedSrc}")` }}
-      />
+      {theme.kind === "dynamic" ? (
+        <WorkspaceRippleBackdrop />
+      ) : (
+        <div
+          className="workspace-future-backdrop-image"
+          style={{ backgroundImage: `url("${escapedSrc}")` }}
+        />
+      )}
       <div className="workspace-future-backdrop-scrim" />
     </div>
   );

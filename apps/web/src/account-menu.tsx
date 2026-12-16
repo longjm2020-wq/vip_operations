@@ -251,6 +251,11 @@ export function AccountMenu({
                           decoding="async"
                         />
                         <span className="account-backdrop-scrim" aria-hidden="true" />
+                        {theme.kind === "dynamic" && (
+                          <span className="account-backdrop-badge" aria-hidden="true">
+                            动态
+                          </span>
+                        )}
                         <span className="account-backdrop-label">{theme.label}</span>
                         {selected && (
                           <span className="account-backdrop-check" aria-hidden="true">
@@ -310,25 +315,25 @@ export function AccountMenu({
                       </div>
                       <button
                         type="button"
-                        className="account-backdrop-upload-card"
+                        className="account-backdrop-upload-bar"
                         disabled={backdropBusy}
                         title="重新上传 JPG / PNG / WebP 自定义背景"
                         onClick={() => backdropFileRef.current?.click()}
                       >
                         <UploadOutlined />
-                        <span>{backdropBusy ? "处理中…" : "更换背景"}</span>
+                        <span>{backdropBusy ? "处理中…" : "更换自定义背景"}</span>
                       </button>
                     </>
                   ) : (
                     <button
                       type="button"
-                      className="account-backdrop-upload-bar"
+                      className="account-backdrop-upload-card"
                       disabled={backdropBusy}
                       title="上传本地 JPG / PNG / WebP 图片作为工作台背景"
                       onClick={() => backdropFileRef.current?.click()}
                     >
                       <UploadOutlined />
-                      <span>{backdropBusy ? "正在处理图片…" : "上传自定义背景"}</span>
+                      <span>{backdropBusy ? "处理中…" : "上传背景"}</span>
                     </button>
                   )}
                 </div>

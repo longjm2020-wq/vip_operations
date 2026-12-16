@@ -14,14 +14,31 @@
   overflow: hidden;
   background: #08080a;
 }
-.workspace-future-backdrop-image {
+.workspace-future-backdrop-image,
+.workspace-future-backdrop-canvas {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.workspace-future-backdrop-image {
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;
   opacity: 0.36;
   transition: opacity 280ms var(--app-ease, ease);
+}
+.workspace-future-backdrop[data-backdrop-id="ripple"] {
+  background: #070f1b;
+}
+.workspace-future-backdrop[data-backdrop-id="ripple"]
+  .workspace-future-backdrop-scrim {
+  background: radial-gradient(
+    ellipse 90% 84% at 52% 48%,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(4, 9, 17, 0.36) 100%
+  );
 }
 .workspace-future-backdrop[data-backdrop-id="custom"]
   .workspace-future-backdrop-image {

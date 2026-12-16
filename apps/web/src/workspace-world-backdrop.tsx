@@ -1,4 +1,8 @@
 import { useEffect, useRef } from "react";
+import {
+  readWorkspaceBackdropId,
+  subscribeWorkspaceBackdrop,
+} from "./workspace-backdrop-themes";
 import "./workspace-world.css";
 
 type WorldView = {
@@ -44,11 +48,17 @@ export function WorkspaceWorldBackdrop() {
       lastTime = 0,
       paintedAt = 0,
       dirty = true,
-      light = false;
+      light = false,
+      suppressedByRipple = readWorkspaceBackdropId() === "ripple";
 
     const draw = (now: number) => {
       frame = 0;
       if (document.hidden || !visible || !width || !height) return;
+      if (suppressedByRipple) {
+        context.setTransform(dpr, 0, 0, dpr, 0, 0);
+        context.clearRect(0, 0, width, height);
+        return;
+      }
       if (lastTime) elapsed += Math.min(80, now - lastTime) / 1000;
       lastTime = now;
       if (!dirty && now - paintedAt < 1000 / 16) {
@@ -195,7 +205,7 @@ export function WorkspaceWorldBackdrop() {
       schedule();
     };
     const schedule = () => {
-      if (!frame && visible && !document.hidden)
+      if (!frame && visible && !document.hidden && !suppressedByRipple)
         frame = requestAnimationFrame(draw);
     };
     const invalidate = () => {
@@ -281,11 +291,26 @@ export function WorkspaceWorldBackdrop() {
       lastTime = 0;
       invalidate();
     };
+    const unsubscribeBackdrop = subscribeWorkspaceBackdrop((nextId) => {
+      suppressedByRipple = nextId === "ripple";
+      if (suppressedByRipple) {
+        if (frame) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+        }
+        context.setTransform(dpr, 0, 0, dpr, 0, 0);
+        context.clearRect(0, 0, width, height);
+      } else {
+        lastTime = 0;
+        invalidate();
+      }
+    });
     document.addEventListener("visibilitychange", playback);
     theme();
     measure();
     return () => {
       cancelAnimationFrame(frame);
+      unsubscribeBackdrop();
       resized.disconnect();
       content.disconnect();
       intersection.disconnect();
