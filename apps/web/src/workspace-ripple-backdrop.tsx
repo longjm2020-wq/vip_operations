@@ -1,5 +1,9 @@
 import { useEffect, useRef } from "react";
 import {
+  WorkspaceImageWarpRenderer,
+  type WarpImpulseSample,
+} from "./workspace-image-warp";
+import {
   RIPPLE_LIFETIME_MS,
   RIPPLE_WAVE_SPEED,
   appendSmoothPolylineToPath,
@@ -15,18 +19,22 @@ const CONTOUR_LEVELS = [
   0.29, 0.4, 0.51, 0.62, 0.73, 0.84, 0.95, 1.06, 1.17,
 ];
 const MAX_IMPULSES = 10;
+const RIPPLE_ABYSS_SRC = "/brand/workspace-ripple-abyss.jpg";
 
 /**
  * 全视口等高线水波动态背景画布：
- * 1. 基于连续地形标量场与拓扑串线绘制 100% 连续不断、永不交叉的平滑等高线；
- * 2. 高光流光层采用离屏完整路径 + `destination-in` 连续径向渐变遮罩合成，彻底杜绝片段截断感与硬切边界。
+ * 1. 底层叠加深海科幻星环遗迹折射画布，水波经过时呈现水下光学折射与局部点亮；
+ * 2. 前景基于连续地形标量场与拓扑串线绘制 100% 连续不断、永不交叉的平滑等高线；
+ * 3. 高光流光层采用离屏完整路径 + `destination-in` 连续径向渐变遮罩合成，彻底杜绝片段截断感与硬切边界。
  */
 export function WorkspaceRippleBackdrop() {
+  const warpCanvasRef = useRef<HTMLCanvasElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
+    const warpCanvas = warpCanvasRef.current;
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!warpCanvas || !canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
@@ -57,7 +65,19 @@ export function WorkspaceRippleBackdrop() {
     let impulses: RippleImpulse[] = [];
     let lastSpawn: { x: number; y: number; at: number } | null = null;
 
-    /** 离屏缓存深海渐暗底色、环境暗雾与 32px 制图微网格。 */
+    /** 离屏缓存透明环境雾光与 32px 制图微网格（保留底层科幻深渊折射画布完全透出）。 */
+    const warpRenderer = new WorkspaceImageWarpRenderer(
+      warpCanvas,
+      RIPPLE_ABYSS_SRC,
+      "ripple",
+      (ready) => {
+        if (ready && !disposed) {
+          lastPaintAt = 0;
+          render(performance.now(), true);
+        }
+      },
+    );
+
     const rebuildBaseLayer = () => {
       if (!width || !height) return;
       baseLayer.width = canvas.width;
@@ -70,9 +90,6 @@ export function WorkspaceRippleBackdrop() {
       baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       baseCtx.clearRect(0, 0, width, height);
 
-      baseCtx.fillStyle = "#081220";
-      baseCtx.fillRect(0, 0, width, height);
-
       const leftGlow = baseCtx.createRadialGradient(
         width * 0.16,
         height * 0.68,
@@ -81,7 +98,7 @@ export function WorkspaceRippleBackdrop() {
         height * 0.68,
         Math.max(width, height) * 0.54,
       );
-      leftGlow.addColorStop(0, "rgba(13, 69, 75, 0.44)");
+      leftGlow.addColorStop(0, "rgba(13, 69, 75, 0.24)");
       leftGlow.addColorStop(1, "rgba(8, 18, 32, 0)");
       baseCtx.fillStyle = leftGlow;
       baseCtx.fillRect(0, 0, width, height);
@@ -94,7 +111,7 @@ export function WorkspaceRippleBackdrop() {
         height * 0.18,
         Math.max(width, height) * 0.58,
       );
-      rightGlow.addColorStop(0, "rgba(23, 55, 97, 0.5)");
+      rightGlow.addColorStop(0, "rgba(23, 55, 97, 0.28)");
       rightGlow.addColorStop(1, "rgba(8, 18, 32, 0)");
       baseCtx.fillStyle = rightGlow;
       baseCtx.fillRect(0, 0, width, height);
@@ -128,8 +145,14 @@ export function WorkspaceRippleBackdrop() {
       width = Math.max(1, window.innerWidth || canvas.clientWidth || 1280);
       height = Math.max(1, window.innerHeight || canvas.clientHeight || 720);
       dpr = Math.min(1.5, window.devicePixelRatio || 1);
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
+      const pxW = Math.round(width * dpr);
+      const pxH = Math.round(height * dpr);
+      warpCanvas.width = pxW;
+      warpCanvas.height = pxH;
+      warpCanvas.style.width = `${width}px`;
+      warpCanvas.style.height = `${height}px`;
+      canvas.width = pxW;
+      canvas.height = pxH;
 
       // ~17px 精细拓扑网格，兼顾超丝滑曲率与极速帧率
       const targetCell = Math.max(15, Math.min(20, Math.hypot(width, height) / 92));
@@ -179,6 +202,27 @@ export function WorkspaceRippleBackdrop() {
 
       impulses = pruneRippleImpulses(impulses, now, MAX_IMPULSES);
 
+      // 推进水下科幻星环底图的水波光学折射与脉冲探照点亮
+      const reduced = Boolean(
+        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
+      );
+      const warpImpulses: WarpImpulseSample[] = impulses.map((item) => ({
+        x: item.x,
+        y: item.y,
+        ageSec: Math.max(0, (now - item.born) * 0.001),
+        strength: item.strength,
+      }));
+      warpRenderer.render({
+        width,
+        height,
+        timeSec: reduced ? 0 : now * 0.001,
+        pointerX: pointer.x,
+        pointerY: pointer.y,
+        pointerActive: pointer.active,
+        impulses: warpImpulses,
+        reducedMotion: reduced,
+      });
+
       const stride = cols + 1;
       for (let gy = 0; gy <= rows; gy++) {
         const py = gy * stepY;
@@ -196,8 +240,9 @@ export function WorkspaceRippleBackdrop() {
         }
       }
 
-      // 第 1 层：底层背景与制图微网格
+      // 第 1 层：清空透明画布后叠加微雾与制图微网格
       ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
       ctx.drawImage(baseLayer, 0, 0);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
@@ -432,6 +477,7 @@ export function WorkspaceRippleBackdrop() {
     return () => {
       disposed = true;
       if (frame) cancelAnimationFrame(frame);
+      warpRenderer.dispose();
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("mouseleave", onPointerLeave);
@@ -442,11 +488,19 @@ export function WorkspaceRippleBackdrop() {
   }, []);
 
   return (
-    <canvas
-      ref={canvasRef}
-      className="workspace-future-backdrop-canvas"
-      data-ripple-canvas="true"
-      aria-hidden="true"
-    />
+    <>
+      <canvas
+        ref={warpCanvasRef}
+        className="workspace-future-backdrop-canvas"
+        data-warp-canvas="ripple"
+        aria-hidden="true"
+      />
+      <canvas
+        ref={canvasRef}
+        className="workspace-future-backdrop-canvas"
+        data-ripple-canvas="true"
+        aria-hidden="true"
+      />
+    </>
   );
 }
