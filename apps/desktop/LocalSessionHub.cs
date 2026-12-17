@@ -939,13 +939,15 @@ sealed class LocalSessionHub : IDisposable {
         return last;
     }
 
-    /// <summary>等待指定库存 Frame 的查询加载完成，结合查询前条数与 loading 状态避免误读整仓旧数据。</summary>
-    async Task<int> WaitJstLoadingDoneAsync(LocalPlatformWindow win, CoreWebView2Frame invFrame, int maxWaitMs, int beforeCount, int maxExpected) {
+    /// <summary>等待指定库存 Frame 的查询加载完成，结合查询前条数、首行快照与 loading 状态避免误读上一批旧数据。</summary>
+    async Task<int> WaitJstLoadingDoneAsync(LocalPlatformWindow win, CoreWebView2Frame invFrame, int maxWaitMs, int beforeCount, int maxExpected, string beforeFirstRow = "") {
         var sw = Stopwatch.StartNew();
         int lastCount = beforeCount;
         bool sawSpin = false;
         bool countChanged = false;
-        await Task.Delay(260);
+        bool rowChanged = false;
+        bool expectChange = beforeCount >= 0 || !String.IsNullOrEmpty(beforeFirstRow);
+        await Task.Delay(320);
         while (sw.ElapsedMilliseconds < maxWaitMs) {
             string raw = await win.EvalInFrameAsync(invFrame, BuildJstLoadingStateScript());
             var d = ParseEvalJson(raw);
@@ -960,25 +962,44 @@ sealed class LocalSessionHub : IDisposable {
                     }
                 } catch { }
             }
+            string firstRow = d != null ? AssistantForm.S(d, "firstRow") : "";
+            if (!String.IsNullOrEmpty(beforeFirstRow) && !String.IsNullOrEmpty(firstRow) && firstRow != beforeFirstRow) {
+                rowChanged = true;
+            }
             if (!spinning) {
-                if (sawSpin || countChanged) {
-                    // 等待 DOM 稳定 240ms 后复查一次，确认请求已彻底落定
-                    await Task.Delay(240);
-                    string raw2 = await win.EvalInFrameAsync(invFrame, BuildJstLoadingStateScript());
-                    var d2 = ParseEvalJson(raw2);
-                    bool spinning2 = d2 != null && Object.Equals(d2.ContainsKey("spinning") ? d2["spinning"] : false, true);
-                    if (d2 != null && d2.ContainsKey("count") && d2["count"] != null) {
-                        try {
-                            int c2 = Convert.ToInt32(d2["count"]);
-                            if (c2 >= 0) lastCount = c2;
-                        } catch { }
+                if (sawSpin || countChanged || rowChanged) {
+                    // 连续两轮确认 DOM 与条数已彻底落定，防止跨批切换期间提前读到旧条数
+                    int stableCount = lastCount;
+                    bool restartedSpin = false;
+                    for (int check = 0; check < 2; check++) {
+                        await Task.Delay(320);
+                        string raw2 = await win.EvalInFrameAsync(invFrame, BuildJstLoadingStateScript());
+                        var d2 = ParseEvalJson(raw2);
+                        bool spinning2 = d2 != null && Object.Equals(d2.ContainsKey("spinning") ? d2["spinning"] : false, true);
+                        int c2 = stableCount;
+                        if (d2 != null && d2.ContainsKey("count") && d2["count"] != null) {
+                            try {
+                                int parsed = Convert.ToInt32(d2["count"]);
+                                if (parsed >= 0) c2 = parsed;
+                            } catch { }
+                        }
+                        if (spinning2 || c2 != stableCount) {
+                            lastCount = c2;
+                            if (beforeCount >= 0 && c2 != beforeCount) countChanged = true;
+                            sawSpin = true;
+                            restartedSpin = true;
+                            break;
+                        }
                     }
-                    if (!spinning2) return lastCount;
-                    sawSpin = true;
-                } else if (sw.ElapsedMilliseconds >= 2600) {
-                    // 未观测到 spinner 且条数未变：若处于合理条数区间则放行，否则继续等到 4.5s 避免早退
-                    if ((lastCount >= 0 && lastCount <= maxExpected) || sw.ElapsedMilliseconds >= 4500) {
-                        return lastCount;
+                    if (!restartedSpin) return stableCount;
+                } else {
+                    // 若存在上一批旧数据且尚未观测到 loading 或条数/首行变化，拉长宽限期到 8 秒避免提前读到旧批次条数
+                    int settleFloor = expectChange ? 8000 : 2800;
+                    int settleCeil = expectChange ? 10500 : 4800;
+                    if (sw.ElapsedMilliseconds >= settleFloor) {
+                        if ((lastCount >= 0 && lastCount <= maxExpected) || sw.ElapsedMilliseconds >= settleCeil) {
+                            return lastCount;
+                        }
                     }
                 }
             }
@@ -1254,6 +1275,7 @@ sealed class LocalSessionHub : IDisposable {
                     if (fillRes.ContainsKey("beforeCount") && fillRes["beforeCount"] != null) {
                         try { beforeCount = Convert.ToInt32(fillRes["beforeCount"]); } catch { }
                     }
+                    string beforeFirstRow = AssistantForm.S(fillRes, "beforeFirstRow");
                     await Task.Delay(220);
 
                     string clickRaw = await win.EvalInFrameAsync(invFrame, BuildJstVerifyAndClickSearchScript(queryText));
@@ -1264,7 +1286,7 @@ sealed class LocalSessionHub : IDisposable {
                         break;
                     }
 
-                    rowCount = await WaitJstLoadingDoneAsync(win, invFrame, 45000, beforeCount, maxExpectedRows);
+                    rowCount = await WaitJstLoadingDoneAsync(win, invFrame, 45000, beforeCount, maxExpectedRows, beforeFirstRow);
                     // 若仍为明显整仓条数（大于上限），重试一次避免盲导全仓
                     if (rowCount > maxExpectedRows && sTry == 0) {
                         await Task.Delay(350);
@@ -1408,12 +1430,25 @@ sealed class LocalSessionHub : IDisposable {
                         };
                     }
                     var file = await dlTask;
-                    if (rowCount > 0) {
-                        totalExportedRows += rowCount;
+                    // 下载完成后复核页面当前条数，防止导出触发瞬间页面刚刷新完造成 expectedCount 滞后于上一批
+                    int effectiveRowCount = rowCount;
+                    try {
+                        string postRaw = await win.EvalInFrameAsync(invFrame, BuildJstLoadingStateScript());
+                        var postRes = ParseEvalJson(postRaw);
+                        bool postSpinning = postRes != null && Object.Equals(postRes.ContainsKey("spinning") ? postRes["spinning"] : false, true);
+                        if (!postSpinning && postRes != null && postRes.ContainsKey("count") && postRes["count"] != null) {
+                            int postCount = Convert.ToInt32(postRes["count"]);
+                            if (postCount > 0 && postCount <= maxExpectedRows) {
+                                effectiveRowCount = postCount;
+                            }
+                        }
+                    } catch { }
+                    if (effectiveRowCount > 0) {
+                        totalExportedRows += effectiveRowCount;
                         exportedFiles.Add(new {
                             fileName = file.FileName,
                             base64 = Convert.ToBase64String(file.Bytes),
-                            expectedCount = rowCount
+                            expectedCount = effectiveRowCount
                         });
                     } else {
                         exportedFiles.Add(new {
@@ -1871,7 +1906,14 @@ sealed class LocalSessionHub : IDisposable {
                 const n = Number(matches[0][1].replace(/,/g, ''));
                 if (Number.isFinite(n)) count = n;
             }
-            return JSON.stringify({ spinning, count });
+            let firstRow = '';
+            const rowEl = Array.from(document.querySelectorAll('tbody tr')).find((tr) => {
+                if (!isVisible(tr)) return false;
+                const txt = compact(tr.innerText || '');
+                return txt.length > 0 && !/暂无数据/.test(txt);
+            });
+            if (rowEl) firstRow = compact(rowEl.innerText || '').slice(0, 80);
+            return JSON.stringify({ spinning, count, firstRow });
         })()";
     }
 
@@ -2014,8 +2056,15 @@ sealed class LocalSessionHub : IDisposable {
                 const n = Number(matches[0][1].replace(/,/g, ''));
                 if (Number.isFinite(n)) beforeCount = n;
             }
+            let beforeFirstRow = '';
+            const rowEl = Array.from(document.querySelectorAll('tbody tr')).find((tr) => {
+                if (!isVisible(tr)) return false;
+                const txt = compact(tr.innerText || '');
+                return txt.length > 0 && !/暂无数据/.test(txt);
+            });
+            if (rowEl) beforeFirstRow = compact(rowEl.innerText || '').slice(0, 80);
             setReactValue(target, queryText);
-            return JSON.stringify({ ok: true, valueLen: (target.value || '').length, beforeCount });
+            return JSON.stringify({ ok: true, valueLen: (target.value || '').length, beforeCount, beforeFirstRow });
         })()";
     }
 
@@ -2560,8 +2609,13 @@ sealed class LocalSessionHub : IDisposable {
         }
         string fillScript = BuildJstFillStyleCodesScript("XFW28X31990L");
         if (fillScript.IndexOf("_valueTracker", StringComparison.Ordinal) < 0 ||
+            fillScript.IndexOf("beforeFirstRow", StringComparison.Ordinal) < 0 ||
             fillScript.IndexOf("XFW28X31990L", StringComparison.Ordinal) < 0) {
             throw new Exception("Jushuitan React fill script invalid");
+        }
+        string loadingScript = BuildJstLoadingStateScript();
+        if (loadingScript.IndexOf("firstRow", StringComparison.Ordinal) < 0) {
+            throw new Exception("Jushuitan loading state script missing firstRow");
         }
         string verifySearch = BuildJstVerifyAndClickSearchScript("XFW28X31990L");
         if (verifySearch.IndexOf("execCommand", StringComparison.Ordinal) < 0) {

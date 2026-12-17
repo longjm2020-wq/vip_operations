@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { Tx } from "../../packages/database/src/index.js";
 import type { Context } from "../../apps/api/src/core.js";
 import * as XLSX from "xlsx";
+import ExcelJS from "exceljs";
 const fixture = vi.hoisted(() => ({ db: null as PGlite | null }));
 vi.mock("../../packages/database/src/index.js", async (original) => {
   const exports =
@@ -38,6 +39,8 @@ import {
   disconnectJushuitan,
   expireJstTasks,
   jushuitanMatches,
+  publishLocalJushuitan,
+  exportJushuitanUnmatchedWorkbook,
 } from "../../apps/api/src/modules/inventory/jushuitan.js";
 import { db } from "../../packages/database/src/index.js";
 import { jushuitanFrameRecoveringNote } from "../../packages/contracts/src/jushuitan-inventory.js";
@@ -106,7 +109,9 @@ beforeAll(async () => {
   await fixture.db
     .exec(`CREATE TABLE users(id bigint PRIMARY KEY,status text DEFAULT 'ACTIVE');INSERT INTO users(id) VALUES(7),(8);
     CREATE TABLE roles(id bigint PRIMARY KEY,code text);INSERT INTO roles VALUES(1,'SUPER_ADMIN');CREATE TABLE user_roles(user_id bigint,role_id bigint);INSERT INTO user_roles VALUES(7,1),(8,1);
-    CREATE TABLE skus(id bigint PRIMARY KEY,sku_code text UNIQUE,barcode text,color_name text,size_name text);INSERT INTO skus VALUES(1,'0000123',NULL,'粉色','L'),(2,'MISSING',NULL,'粉色','L');
+    CREATE TABLE products(id bigint PRIMARY KEY,style_no text UNIQUE,name text);INSERT INTO products VALUES(1,'XFA16X31196L','测试连衣裙');
+    CREATE TABLE skus(id bigint PRIMARY KEY,product_id bigint DEFAULT 1,sku_code text UNIQUE,barcode text,color_name text,size_name text,status text DEFAULT 'ACTIVE');INSERT INTO skus(id,product_id,sku_code,barcode,color_name,size_name) VALUES(1,1,'0000123',NULL,'粉色','L'),(2,1,'MISSING',NULL,'米白色','M');
+    CREATE TABLE inventory_sku_references(sku_id bigint UNIQUE,article_no text DEFAULT '');INSERT INTO inventory_sku_references VALUES(1,'XFA16X31196L029'),(2,'XFA16X31196L034');
     CREATE TABLE idempotency_records(actor_id bigint,operation text,idempotency_key text,request_hash text,response_status int,response_body jsonb);
     CREATE TABLE audit_logs(actor_id bigint,actor_label text,action text,entity_type text,entity_id bigint,request_id text,before_data jsonb,after_data jsonb,reason text);`);
   for (const f of [
@@ -114,6 +119,7 @@ beforeAll(async () => {
     "073_jushuitan_browser_inventory.sql",
     "074_jushuitan_login_input.sql",
     "076_jushuitan_unknown_quantities.sql",
+    "160_jushuitan_unmatched_sources.sql",
   ])
     await fixture.db.exec(
       await readFile("packages/database/migrations/" + f, "utf8"),
@@ -425,4 +431,87 @@ it("disconnect cancels queued/running work and removes saved authentication whil
       "SELECT id FROM jushuitan_inventory_runs WHERE status IN ('QUEUED','RUNNING')",
     ),
   ).toHaveLength(0);
+});
+
+it("本机同步在显示条数与表格实际行数不一致时优先匹配发布，并支持导出完整未匹配 Excel 表格", async () => {
+  const b = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    b,
+    XLSX.utils.aoa_to_sheet([
+      [
+        "款式编码",
+        "商品编码",
+        "其它属性5",
+        "颜色及规格",
+        "实际库存数",
+        "订单占有数",
+        "销退仓库存",
+        "进货仓库存",
+        "采购在途数",
+        "调拨在途数",
+      ],
+      ["XFA16X31196L", "0000123", "", "粉色;L", 18, 2, 1, 0, 5, 0],
+      ["XFA16X31196L", "JST-UNMATCHED-01", "BAR-NO-HIT", "黑色;XL", 9, 0, 0, 0, 3, 1],
+    ]),
+    "库存",
+  );
+  const bytes = XLSX.write(b, { type: "buffer", bookType: "xlsx" }) as Buffer;
+
+  // 页面上报 expectedCount=1，但实际表格含 2 行（1 条匹配网站 0000123，1 条未匹配 JST-UNMATCHED-01）
+  const published = await publishLocalJushuitan(context(), {
+    triggerType: "MANUAL",
+    files: [
+      {
+        fileName: "库存第1批.xlsx",
+        base64: bytes.toString("base64"),
+        expectedCount: 1,
+      },
+    ],
+  });
+  expect(published).toMatchObject({
+    matched: 1,
+    total: 2,
+    exported: 2,
+    unmatchedSiteCount: 1,
+    unmatchedSourceCount: 1,
+  });
+  expect(published.countMismatchNote).toContain("页面显示1条、表格实际2条");
+
+  const status = await jushuitanStatus();
+  expect(status.active_run_id).toBe(published.runId);
+  expect(status.runs[0]).toMatchObject({
+    status: "COMPLETE",
+    received_count: 1,
+    requested_count: 2,
+    exported_count: 2,
+    unmatched_source_count: 1,
+  });
+
+  // 验证已匹配商品已即时发布库存
+  const snaps = await query(
+    "SELECT sku_code, physical_qty FROM jushuitan_inventory_snapshots WHERE run_id=$1::uuid",
+    published.runId,
+  );
+  expect(snaps).toEqual([{ sku_code: "0000123", physical_qty: 18 }]);
+
+  // 验证可导出含 3 个 Sheet 的完整未匹配 Excel 工作簿
+  const exported = await exportJushuitanUnmatchedWorkbook(published.runId);
+  expect(exported.siteUnmatchedCount).toBe(1);
+  expect(exported.sourceUnmatchedCount).toBe(1);
+  expect(exported.fileName).toMatch(/^聚水潭未匹配库存明细_\d{4}-\d{2}-\d{2}\.xlsx$/);
+
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(exported.buffer as unknown as ArrayBuffer);
+  expect(wb.worksheets.map((ws) => ws.name)).toEqual([
+    "未匹配汇总",
+    "网站未匹配商品",
+    "聚水潭未匹配库存",
+  ]);
+  const siteWs = wb.getWorksheet("网站未匹配商品")!;
+  expect(siteWs.rowCount).toBe(2);
+  expect(String(siteWs.getRow(2).getCell(4).value)).toBe("MISSING");
+  const sourceWs = wb.getWorksheet("聚水潭未匹配库存")!;
+  expect(sourceWs.rowCount).toBe(2);
+  expect(String(sourceWs.getRow(2).getCell(1).value)).toBe("JST-UNMATCHED-01");
+  expect(Number(sourceWs.getRow(2).getCell(5).value)).toBe(9);
 });

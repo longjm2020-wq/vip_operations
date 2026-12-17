@@ -128,6 +128,16 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
   const [stageNote, setStageNote] = useState("");
   const [stagePercent, setStagePercent] = useState(0);
   const [syncError, setSyncError] = useState("");
+  const [lastSyncResult, setLastSyncResult] = useState<{
+    runId: string;
+    matched: number;
+    total: number;
+    exported: number;
+    unmatchedSiteCount: number;
+    unmatchedSourceCount: number;
+    countMismatchNote?: string;
+  } | null>(null);
+  const [downloadingRunId, setDownloadingRunId] = useState<string | null>(null);
   const [matches, setMatches] = useState(false);
   const syncingRef = useRef(false);
   const { message } = App.useApp();
@@ -154,6 +164,64 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
     });
   }, [q]);
 
+  /** 下载指定（或当前最新生效）聚水潭同步批次的完整未匹配明细 Excel 表格。 */
+  const downloadUnmatchedWorkbook = useCallback(
+    async (targetRunId?: string) => {
+      const key = targetRunId || "__active__";
+      if (downloadingRunId) return;
+      setDownloadingRunId(key);
+      try {
+        const url = targetRunId
+          ? `/api/v1/inventory/jushuitan/unmatched-export?runId=${encodeURIComponent(targetRunId)}`
+          : "/api/v1/inventory/jushuitan/unmatched-export";
+        const response = await fetch(url, {
+          method: "GET",
+          credentials: "include",
+        });
+        const contentType = response.headers.get("content-type") || "";
+        if (
+          !response.ok ||
+          !contentType.includes(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          )
+        ) {
+          const errBody = await response.json().catch(() => null);
+          throw new Error(
+            errBody?.error?.message || "生成未匹配明细表格失败，请稍后重试",
+          );
+        }
+        const blob = await response.blob();
+        const disposition = response.headers.get("content-disposition") || "";
+        const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+        const fileName = utf8Match
+          ? decodeURIComponent(utf8Match[1])
+          : `聚水潭未匹配库存明细_${new Date().toISOString().slice(0, 10)}.xlsx`;
+        const blobUrl = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = blobUrl;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+        const siteCount = Number(
+          response.headers.get("x-site-unmatched-count") ?? 0,
+        );
+        const sourceCount = Number(
+          response.headers.get("x-source-unmatched-count") ?? 0,
+        );
+        message.success(
+          `已下载未匹配表格（网站未匹配 ${siteCount} 个，聚水潭未匹配 ${sourceCount} 条）`,
+        );
+      } catch (err) {
+        message.error((err as Error).message || "下载未匹配表格失败");
+      } finally {
+        setDownloadingRunId(null);
+      }
+    },
+    [downloadingRunId, message],
+  );
+
   const recordFailure = useCallback(
     async (reason: string, stage = "本机同步未完成", runId?: string) => {
       try {
@@ -178,6 +246,7 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
     setSyncing(true);
     setWaitingLogin(false);
     setSyncError("");
+    setLastSyncResult(null);
     setStageNote("正在初始化本机同步任务…");
     setStagePercent(4);
     let runId: string | undefined;
@@ -282,14 +351,33 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
         files: exported.files,
       });
       const stats = published.data as {
+        runId: string;
         matched: number;
         total: number;
         exported: number;
+        unmatchedSiteCount?: number;
+        unmatchedSourceCount?: number;
+        countMismatchNote?: string;
       };
+      const unmatchedSiteCount =
+        stats.unmatchedSiteCount ?? Math.max(0, stats.total - stats.matched);
+      const unmatchedSourceCount = stats.unmatchedSourceCount ?? 0;
       setStagePercent(100);
       setStageNote("");
+      setLastSyncResult({
+        runId: stats.runId,
+        matched: stats.matched,
+        total: stats.total,
+        exported: stats.exported,
+        unmatchedSiteCount,
+        unmatchedSourceCount,
+        countMismatchNote: stats.countMismatchNote || undefined,
+      });
       message.success(
-        `本机聚水潭同步完成：导出 ${stats.exported} 条，匹配网站商品 ${stats.matched} / ${stats.total}`,
+        `本机同步已完成并发布：已匹配 ${stats.matched} / ${stats.total} 个网站商品` +
+          (unmatchedSiteCount > 0 || unmatchedSourceCount > 0
+            ? `（网站未匹配 ${unmatchedSiteCount}，聚水潭未匹配 ${unmatchedSourceCount}，可下载明细表）`
+            : ""),
       );
       await refresh();
     } catch (e) {
@@ -389,6 +477,40 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
                 />
               )}
               {syncError && <Alert type="warning" showIcon title={syncError} />}
+              {lastSyncResult && (
+                <Alert
+                  type="success"
+                  showIcon
+                  title={`同步完成并已发布库存：已匹配 ${lastSyncResult.matched} / ${lastSyncResult.total} 个网站商品`}
+                  description={
+                    <Space orientation="vertical" size={4} style={{ width: "100%" }}>
+                      <span>
+                        聚水潭导出 {lastSyncResult.exported} 条 · 网站未匹配{" "}
+                        {lastSyncResult.unmatchedSiteCount} 个 · 聚水潭未匹配{" "}
+                        {lastSyncResult.unmatchedSourceCount} 条
+                      </span>
+                      {lastSyncResult.countMismatchNote && (
+                        <Typography.Text type="secondary">
+                          {lastSyncResult.countMismatchNote}
+                        </Typography.Text>
+                      )}
+                    </Space>
+                  }
+                  action={
+                    <Button
+                      size="small"
+                      type="primary"
+                      icon={<DownloadOutlined />}
+                      loading={downloadingRunId === lastSyncResult.runId}
+                      onClick={() =>
+                        void downloadUnmatchedWorkbook(lastSyncResult.runId)
+                      }
+                    >
+                      下载未匹配表格
+                    </Button>
+                  }
+                />
+              )}
 
               {manager ? (
                 hubReady ? (
@@ -436,26 +558,55 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
 
               <Divider style={{ margin: "4px 0" }} />
 
-              <Space wrap>
-                <Button
-                  disabled={!s.activeRunId}
-                  onClick={() => {
-                    onView();
-                    setOpen(false);
-                  }}
-                >
-                  查看聚水潭库存
-                </Button>
-                <Button
-                  disabled={!s.activeRunId}
-                  onClick={() => setMatches(true)}
-                >
-                  查看合并明细
-                </Button>
-                <Typography.Link href="/help?chapter=38-jushuitan-inventory.md">
-                  同步说明
-                </Typography.Link>
-              </Space>
+              {(() => {
+                const activeRun = Array.isArray(s.runs)
+                  ? s.runs.find((r: Row) => r.id === s.activeRunId)
+                  : undefined;
+                const activeUnmatchedSite = activeRun
+                  ? Math.max(
+                      0,
+                      Number(activeRun.requestedCount ?? 0) -
+                        Number(activeRun.receivedCount ?? 0),
+                    )
+                  : 0;
+                const activeUnmatchedSource = activeRun
+                  ? Number(activeRun.unmatchedSourceCount ?? 0)
+                  : 0;
+                const activeUnmatchedTotal =
+                  activeUnmatchedSite + activeUnmatchedSource;
+                return (
+                  <Space wrap>
+                    <Button
+                      disabled={!s.activeRunId}
+                      onClick={() => {
+                        onView();
+                        setOpen(false);
+                      }}
+                    >
+                      查看聚水潭库存
+                    </Button>
+                    <Button
+                      disabled={!s.activeRunId}
+                      onClick={() => setMatches(true)}
+                    >
+                      查看合并明细
+                    </Button>
+                    <Button
+                      icon={<DownloadOutlined />}
+                      disabled={!s.activeRunId}
+                      loading={downloadingRunId === "__active__"}
+                      onClick={() => void downloadUnmatchedWorkbook()}
+                    >
+                      {activeUnmatchedTotal > 0
+                        ? `下载未匹配表格（${activeUnmatchedTotal}）`
+                        : "下载未匹配表格"}
+                    </Button>
+                    <Typography.Link href="/help?chapter=38-jushuitan-inventory.md">
+                      同步说明
+                    </Typography.Link>
+                  </Space>
+                );
+              })()}
 
               <Typography.Title level={5} style={{ margin: 0 }}>
                 同步记录
@@ -502,37 +653,72 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
                   },
                 ]}
                 expandable={{
-                  expandedRowRender: (r: Row) => (
-                    <Space orientation="vertical" style={{ width: "100%" }}>
-                      {r.errorNote && (
-                        <Alert type="error" title={r.errorNote} />
-                      )}
-                      <span>
-                        仓库：{r.warehouseName} ·{" "}
-                        {r.triggerType === "SCHEDULED" ? "定时" : "手动"} ·{" "}
-                        {r.finishedAt ? when(r.finishedAt) : "尚未完成"}
-                      </span>
-                      {r.sourceFileName && (
-                        <span>原始文件：{r.sourceFileName}</span>
-                      )}
-                      {!!r.missingCodes?.length && (
-                        <span style={{ overflowWrap: "anywhere" }}>
-                          网站未匹配编码（最多50个）：
-                          {r.missingCodes.map((code: string, idx: number) => (
-                            <span key={`${code}:${idx}`}>
-                              {idx > 0 ? "、" : ""}
-                              <CopyableCode value={code} label="商品编码" />
-                            </span>
-                          ))}
+                  expandedRowRender: (r: Row) => {
+                    const siteUnmatched = Math.max(
+                      0,
+                      Number(r.requestedCount ?? 0) -
+                        Number(r.receivedCount ?? 0),
+                    );
+                    const sourceUnmatched = Number(
+                      r.unmatchedSourceCount ?? 0,
+                    );
+                    return (
+                      <Space orientation="vertical" style={{ width: "100%" }}>
+                        {r.errorNote && (
+                          <Alert type="error" title={r.errorNote} />
+                        )}
+                        {r.countMismatchNote && (
+                          <Alert
+                            type="info"
+                            showIcon
+                            title={r.countMismatchNote}
+                          />
+                        )}
+                        <span>
+                          仓库：{r.warehouseName} ·{" "}
+                          {r.triggerType === "SCHEDULED" ? "定时" : "手动"} ·{" "}
+                          {r.finishedAt ? when(r.finishedAt) : "尚未完成"}
                         </span>
-                      )}
-                    </Space>
-                  ),
+                        {r.sourceFileName && (
+                          <span>原始文件：{r.sourceFileName}</span>
+                        )}
+                        {r.status === "COMPLETE" && (
+                          <Space wrap align="center">
+                            <Typography.Text type="secondary">
+                              网站未匹配 {siteUnmatched} 个 · 聚水潭未匹配{" "}
+                              {sourceUnmatched} 条
+                            </Typography.Text>
+                            <Button
+                              size="small"
+                              icon={<DownloadOutlined />}
+                              loading={downloadingRunId === r.id}
+                              onClick={() =>
+                                void downloadUnmatchedWorkbook(String(r.id))
+                              }
+                            >
+                              下载本次未匹配表格
+                            </Button>
+                          </Space>
+                        )}
+                        {!!r.missingCodes?.length && (
+                          <span style={{ overflowWrap: "anywhere" }}>
+                            网站未匹配编码预览（最多50个，完整清单请下载表格）：
+                            {r.missingCodes.map((code: string, idx: number) => (
+                              <span key={`${code}:${idx}`}>
+                                {idx > 0 ? "、" : ""}
+                                <CopyableCode value={code} label="商品编码" />
+                              </span>
+                            ))}
+                          </span>
+                        )}
+                      </Space>
+                    );
+                  },
                 }}
               />
               <Typography.Text type="secondary">
-                同步实际库存、订单占有、销退仓、进货仓、采购在途和调拨在途六项数量。未匹配或原表库存整行空白显示暂无数据，不按
-                0 处理。校验失败保留上次完整结果。
+                同步实际库存、订单占有、销退仓、进货仓、采购在途和调拨在途六项数量。能匹配上的商品优先发布库存，未匹配或原表整行空白显示暂无数据（不按
+                0 处理），并支持一键下载完整未匹配 Excel 核对表。
               </Typography.Text>
             </>
           )}

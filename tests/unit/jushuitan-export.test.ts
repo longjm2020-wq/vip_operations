@@ -280,6 +280,8 @@ it("requires exact exported style scope and excludes unknown SKUs only in a styl
   });
   expect(merged.exportedCount).toBe(2);
   expect(merged.sources).toHaveLength(1);
+  expect(merged.unmatchedSources).toHaveLength(1);
+  expect(merged.unmatchedSources[0].sku_code).toBe("EXTRA");
   expect(merged.records[0].physical_qty).toBe(5);
 });
 it("sums explicit identifier mappings and counts a source only once across both queries", () => {
@@ -336,6 +338,11 @@ it("rejects changed cross-batch stock, duplicate rows and incomplete downloads",
     "重复商品编码",
   );
   expect(() => parseJushuitanExport(file([row()]), 2)).toThrow("数量不一致");
+  const lenient = parseJushuitanExport(file([row()]), 2, {
+    allowCountMismatch: true,
+  });
+  expect(lenient.records).toHaveLength(1);
+  expect(lenient.countMismatch).toEqual({ expected: 2, actual: 1 });
   expect(() =>
     parseJushuitanExport(Buffer.from("not an Excel file"), 1),
   ).toThrow("不是可读取");

@@ -18,6 +18,7 @@ import {
   type ThemeMode,
 } from "../../../packages/contracts/src/appearance";
 import { api, queryClient } from "./api";
+import { setWorkspaceBackdropAccount } from "./workspace-backdrop-themes";
 import { appThemes } from "./workspace-theme";
 import "./theme.css";
 
@@ -120,6 +121,9 @@ export function AppearanceProvider({
     ? "light"
     : forcedMode || optimistic || preference.data?.mode || localMode;
   const locked = !!forcedMode || workspaceOpen;
+  useLayoutEffect(() => {
+    setWorkspaceBackdropAccount(accountId);
+  }, [accountId]);
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = mode;
     document.documentElement.style.colorScheme = mode;

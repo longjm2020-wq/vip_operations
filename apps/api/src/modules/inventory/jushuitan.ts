@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import ExcelJS from "exceljs";
 import { z } from "zod";
 import {
   db,
@@ -95,7 +96,7 @@ export async function jushuitanStatus() {
     runs: await rows(
       db,
       `SELECT id,source_kind,warehouse_name,trigger_type,status,stage,requested_count,received_count,processed_count,
-    exported_count,missing_codes,error_note,created_at,started_at,finished_at,source_file_name,source_sha256
+    exported_count,unmatched_source_count,count_mismatch_note,missing_codes,error_note,created_at,started_at,finished_at,source_file_name,source_sha256
     FROM jushuitan_inventory_runs ORDER BY created_at DESC LIMIT 12`,
     ),
   };
@@ -467,9 +468,10 @@ export async function publishJstExport(
         .filter((code) => !matchedCodes.has(code))
         .slice(0, 50);
       const safeName = `${files.length}份原始库存表`;
+      const unmatchedSources = report.unmatchedSources ?? [];
       await tx.$executeRawUnsafe(
         `UPDATE jushuitan_inventory_runs SET status='COMPLETE',stage='已完成',finished_at=now(),requested_count=$3,received_count=$4,processed_count=$3,
-      exported_count=$5,missing_codes=$6::jsonb,source_file_name=$7,source_sha256=$8 WHERE id=$1::uuid AND claim_token=$2::uuid`,
+      exported_count=$5,unmatched_source_count=$9,missing_codes=$6::jsonb,source_file_name=$7,source_sha256=$8 WHERE id=$1::uuid AND claim_token=$2::uuid`,
         job.id,
         token,
         stats.total,
@@ -484,6 +486,7 @@ export async function publishJstExport(
               .join(":"),
           )
           .digest("hex"),
+        unmatchedSources.length,
       );
       for (const [batch, file] of files.entries())
         await tx.$executeRawUnsafe(
@@ -501,6 +504,17 @@ export async function publishJstExport(
         job.id,
         JSON.stringify(report.sources),
       );
+      if (unmatchedSources.length > 0) {
+        await tx.$executeRawUnsafe(
+          `INSERT INTO jushuitan_inventory_unmatched_sources(run_id,source_sku,style_code,mapped_code,color_size,quantities)
+        SELECT $1::uuid,r.sku_code,COALESCE(r.style_code,''),COALESCE(r.mapped_code,''),COALESCE(r.color_size,''),
+          to_jsonb(r)-'sku_code'-'style_code'-'mapped_code'-'color_size'
+        FROM jsonb_to_recordset($2::jsonb) r(sku_code text,style_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint)
+        ON CONFLICT (run_id, source_sku) DO NOTHING`,
+          job.id,
+          JSON.stringify(unmatchedSources),
+        );
+      }
       await tx.$executeRawUnsafe(
         `UPDATE jushuitan_inventory_settings SET active_run_id=$1::uuid,encrypted_session=$2,session_status='READY',session_checked_at=now(),error_note='' WHERE id=1`,
         job.id,
@@ -510,6 +524,7 @@ export async function publishJstExport(
         "jushuitan_inventory_snapshots",
         "jushuitan_inventory_files",
         "jushuitan_inventory_sources",
+        "jushuitan_inventory_unmatched_sources",
       ])
         await tx.$executeRawUnsafe(
           `DELETE FROM ${table} WHERE run_id NOT IN (SELECT id FROM jushuitan_inventory_runs WHERE status='COMPLETE' ORDER BY finished_at DESC LIMIT 5)`,
@@ -518,6 +533,8 @@ export async function publishJstExport(
         matched: stats.matched,
         total: stats.total,
         exported: report.exportedCount,
+        unmatchedSiteCount: Math.max(0, stats.total - stats.matched),
+        unmatchedSourceCount: unmatchedSources.length,
       };
     },
     { timeout: 60000 },
@@ -579,10 +596,26 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
   }
 
   let report: JstMatchedExport;
+  let countMismatchNote = "";
   try {
+    // 页面显示条数与导出表格实际行数存在差异时不阻断发布：按实际合法表格先行匹配发布，并将差异留痕。
     const parsed = decodedFiles.map((f) =>
-      parseJushuitanExport(f.bytes, f.expectedCount),
+      parseJushuitanExport(f.bytes, f.expectedCount, {
+        allowCountMismatch: true,
+      }),
     );
+    const mismatchParts: string[] = [];
+    for (const [idx, item] of parsed.entries()) {
+      if (item.countMismatch) {
+        const prefix = parsed.length > 1 ? `第${idx + 1}批` : "";
+        mismatchParts.push(
+          `${prefix}页面显示${item.countMismatch.expected}条、表格实际${item.countMismatch.actual}条`,
+        );
+      }
+    }
+    if (mismatchParts.length > 0) {
+      countMismatchNote = `${mismatchParts.join("；")}，已按实际表格完成匹配并发布库存`;
+    }
     report = mergeJstExports(parsed, targets, { allowUnmatched: true });
   } catch (err) {
     const msg =
@@ -594,6 +627,7 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
   if (!report.records.length) {
     fail("JST_NO_MATCH", "导出表格未匹配网站商品编码，本次结果未发布", 400);
   }
+  const unmatchedSources = report.unmatchedSources ?? [];
 
   return db.$transaction(
     async (tx) => {
@@ -656,10 +690,14 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
         .map((t) => t.sku_code)
         .filter((code) => !matchedCodes.has(code))
         .slice(0, 50);
+      const unmatchedSiteCount = Math.max(0, stats.total - stats.matched);
+      const finalStage = countMismatchNote
+        ? "本机同步完成（已按实际表格匹配）"
+        : "本机同步完成";
 
       await tx.$executeRawUnsafe(
-        `UPDATE jushuitan_inventory_runs SET status='COMPLETE',stage='本机同步完成',finished_at=now(),requested_count=$2,received_count=$3,processed_count=$2,
-        exported_count=$4,missing_codes=$5::jsonb,source_file_name=$6,source_sha256=$7 WHERE id=$1::uuid`,
+        `UPDATE jushuitan_inventory_runs SET status='COMPLETE',stage=$8,finished_at=now(),requested_count=$2,received_count=$3,processed_count=$2,
+        exported_count=$4,unmatched_source_count=$9,count_mismatch_note=$10,missing_codes=$5::jsonb,source_file_name=$6,source_sha256=$7 WHERE id=$1::uuid`,
         runId,
         stats.total,
         stats.matched,
@@ -667,6 +705,9 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
         JSON.stringify(missing),
         safeName,
         combinedSha,
+        finalStage,
+        unmatchedSources.length,
+        countMismatchNote,
       );
 
       for (const [batch, file] of decodedFiles.entries()) {
@@ -688,6 +729,18 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
         JSON.stringify(report.sources),
       );
 
+      if (unmatchedSources.length > 0) {
+        await tx.$executeRawUnsafe(
+          `INSERT INTO jushuitan_inventory_unmatched_sources(run_id,source_sku,style_code,mapped_code,color_size,quantities)
+          SELECT $1::uuid,r.sku_code,COALESCE(r.style_code,''),COALESCE(r.mapped_code,''),COALESCE(r.color_size,''),
+            to_jsonb(r)-'sku_code'-'style_code'-'mapped_code'-'color_size'
+          FROM jsonb_to_recordset($2::jsonb) r(sku_code text,style_code text,mapped_code text,color_size text,physical_qty bigint,reserved_qty bigint,in_transit_qty bigint,transfer_transit_qty bigint,incoming_qty bigint,return_qty bigint)
+          ON CONFLICT (run_id, source_sku) DO NOTHING`,
+          runId,
+          JSON.stringify(unmatchedSources),
+        );
+      }
+
       await tx.$executeRawUnsafe(
         `UPDATE jushuitan_inventory_settings SET active_run_id=$1::uuid,session_status='READY',session_checked_at=now(),error_note='' WHERE id=1`,
         runId,
@@ -697,6 +750,7 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
         "jushuitan_inventory_snapshots",
         "jushuitan_inventory_files",
         "jushuitan_inventory_sources",
+        "jushuitan_inventory_unmatched_sources",
       ]) {
         await tx.$executeRawUnsafe(
           `DELETE FROM ${table} WHERE run_id NOT IN (SELECT id FROM jushuitan_inventory_runs WHERE status='COMPLETE' ORDER BY finished_at DESC LIMIT 5)`,
@@ -710,7 +764,14 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
         "jushuitan_inventory_runs",
         runId,
         null,
-        { matched: stats.matched, total: stats.total, exported: report.exportedCount },
+        {
+          matched: stats.matched,
+          total: stats.total,
+          exported: report.exportedCount,
+          unmatchedSiteCount,
+          unmatchedSourceCount: unmatchedSources.length,
+          countMismatchNote,
+        },
       );
 
       return {
@@ -718,6 +779,9 @@ export async function publishLocalJushuitan(c: Context, input: unknown) {
         matched: stats.matched,
         total: stats.total,
         exported: report.exportedCount,
+        unmatchedSiteCount,
+        unmatchedSourceCount: unmatchedSources.length,
+        countMismatchNote,
       };
     },
     { timeout: 60000 },
@@ -859,4 +923,239 @@ export async function recordLocalJushuitanFailure(
     );
     return { runId };
   });
+}
+
+function formatShanghaiTime(value: unknown): string {
+  if (!value) return "";
+  const date = new Date(String(value));
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
+function styleWorkbookHeader(sheet: ExcelJS.Worksheet, headerFill = "FF1E3A5F") {
+  sheet.views = [{ state: "frozen", ySplit: 1 }];
+  const headerRow = sheet.getRow(1);
+  headerRow.height = 26;
+  headerRow.font = { bold: true, color: { argb: "FFFFFFFF" }, size: 11 };
+  headerRow.alignment = { vertical: "middle", horizontal: "center", wrapText: true };
+  headerRow.eachCell((cell) => {
+    cell.fill = {
+      type: "pattern",
+      pattern: "solid",
+      fgColor: { argb: headerFill },
+    };
+    cell.border = {
+      bottom: { style: "thin", color: { argb: "FF334155" } },
+    };
+  });
+}
+
+function quantityCellValue(
+  quantities: Record<string, unknown> | null | undefined,
+  key: string,
+): number | string {
+  const val = quantities?.[key];
+  if (val === null || val === undefined) return "暂无数据";
+  const num = Number(val);
+  return Number.isFinite(num) ? num : "暂无数据";
+}
+
+/**
+ * 导出指定（或当前生效）聚水潭同步批次的完整未匹配明细工作簿（.xlsx）：
+ * - Sheet 1「未匹配汇总」：同步批次概览、匹配率、条数差异留痕与排查指引；
+ * - Sheet 2「网站未匹配商品」：所有网站内存在但聚水潭未匹配到库存的全量 SKU；
+ * - Sheet 3「聚水潭未匹配库存」：聚水潭导出表中未匹配到任何网站编码/条码的全量原始库存行。
+ */
+export async function exportJushuitanUnmatchedWorkbook(runId?: string) {
+  let targetRunId = runId?.trim() || "";
+  if (targetRunId) {
+    parse(z.uuid(), targetRunId);
+  } else {
+    const s = await jstSettings();
+    targetRunId = s?.active_run_id ? String(s.active_run_id) : "";
+  }
+  if (!targetRunId) {
+    fail("JST_NO_SNAPSHOT", "尚无已完成的聚水潭同步记录，无法导出未匹配表格", 404);
+  }
+
+  const run = await one(
+    db,
+    `SELECT id::text AS id, warehouse_name, trigger_type, status, stage,
+            requested_count, received_count, exported_count,
+            unmatched_source_count, count_mismatch_note,
+            source_file_name, started_at, finished_at
+     FROM jushuitan_inventory_runs
+     WHERE id=$1::uuid`,
+    targetRunId,
+  );
+  if (!run || run.status !== "COMPLETE") {
+    fail("JST_RUN_NOT_COMPLETE", "仅支持导出已完成同步批次的未匹配明细表格", 404);
+  }
+
+  const siteUnmatched = await rows(
+    db,
+    `SELECT COALESCE(p.style_no, '') AS style_no,
+            COALESCE(NULLIF(trim(ref.article_no), ''), '') AS article_no,
+            COALESCE(p.name, '') AS product_name,
+            s.sku_code,
+            COALESCE(s.barcode, '') AS barcode,
+            COALESCE(s.color_name, '') AS color_name,
+            COALESCE(s.size_name, '') AS size_name,
+            COALESCE(s.status, '') AS sku_status
+     FROM skus s
+     LEFT JOIN products p ON p.id = s.product_id
+     LEFT JOIN inventory_sku_references ref ON ref.sku_id = s.id
+     LEFT JOIN jushuitan_inventory_snapshots snap
+       ON snap.run_id = $1::uuid AND snap.sku_code = s.sku_code
+     WHERE snap.sku_code IS NULL
+     ORDER BY COALESCE(p.style_no, ''), s.sku_code`,
+    targetRunId,
+  );
+
+  const sourceUnmatched = await rows(
+    db,
+    `SELECT source_sku, style_code, mapped_code, color_size, quantities
+     FROM jushuitan_inventory_unmatched_sources
+     WHERE run_id = $1::uuid
+     ORDER BY style_code, source_sku`,
+    targetRunId,
+  );
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = "XUTI 序缇经营管理系统";
+  workbook.created = new Date();
+
+  // Sheet 1：未匹配汇总
+  const summarySheet = workbook.addWorksheet("未匹配汇总");
+  summarySheet.columns = [
+    { header: "核对项目", key: "label", width: 28 },
+    { header: "数值 / 说明", key: "value", width: 64 },
+  ];
+  const requestedCount = Number(run.requested_count ?? 0);
+  const matchedCount = Number(run.received_count ?? 0);
+  const exportedCount = Number(run.exported_count ?? 0);
+  const matchRate =
+    requestedCount > 0
+      ? `${((matchedCount / requestedCount) * 100).toFixed(2)}%`
+      : "—";
+  summarySheet.addRows([
+    { label: "同步仓库", value: String(run.warehouse_name || jushuitanScope.warehouse) },
+    { label: "完成时间", value: formatShanghaiTime(run.finished_at) || "—" },
+    { label: "原始库存文件", value: String(run.source_file_name || "—") },
+    { label: "网站商品编码总数", value: requestedCount },
+    { label: "已成功匹配网站商品数", value: matchedCount },
+    { label: "网站商品匹配率", value: matchRate },
+    { label: "网站未匹配商品数（见 Sheet 2）", value: siteUnmatched.length },
+    { label: "聚水潭去重导出总条数", value: exportedCount },
+    { label: "聚水潭未匹配库存条数（见 Sheet 3）", value: sourceUnmatched.length },
+    {
+      label: "页面与表格条数核对备注",
+      value: String(run.count_mismatch_note || "页面显示条数与导出表格行数一致"),
+    },
+    {
+      label: "排查与补录说明",
+      value:
+        "系统按聚水潭「商品编码」或「其它属性5」与网站「商品编码 / 条码」精确匹配。若某商品未匹配，请在聚水潭补齐「其它属性5」或在网站核对条码后重新同步。",
+    },
+  ]);
+  styleWorkbookHeader(summarySheet, "FF1E3A5F");
+  summarySheet.eachRow((row, rowNumber) => {
+    if (rowNumber === 1) return;
+    row.height = 22;
+    row.alignment = { vertical: "middle", wrapText: true };
+  });
+
+  // Sheet 2：网站未匹配商品（全量）
+  const siteSheet = workbook.addWorksheet("网站未匹配商品");
+  siteSheet.columns = [
+    { header: "款式编码", key: "styleNo", width: 22, style: { numFmt: "@" } },
+    { header: "货号", key: "articleNo", width: 22, style: { numFmt: "@" } },
+    { header: "商品名称", key: "productName", width: 32 },
+    { header: "网站商品编码", key: "skuCode", width: 26, style: { numFmt: "@" } },
+    { header: "网站条码", key: "barcode", width: 24, style: { numFmt: "@" } },
+    { header: "颜色", key: "colorName", width: 14 },
+    { header: "尺码", key: "sizeName", width: 12 },
+    { header: "SKU状态", key: "skuStatus", width: 12 },
+    { header: "未匹配说明", key: "reason", width: 44 },
+  ];
+  for (const item of siteUnmatched) {
+    const hasBarcode = Boolean(String(item.barcode || "").trim());
+    siteSheet.addRow({
+      styleNo: String(item.style_no ?? ""),
+      articleNo: String(item.article_no ?? ""),
+      productName: String(item.product_name ?? ""),
+      skuCode: String(item.sku_code ?? ""),
+      barcode: String(item.barcode ?? ""),
+      colorName: String(item.color_name ?? ""),
+      sizeName: String(item.size_name ?? ""),
+      skuStatus: item.sku_status === "INACTIVE" ? "已停用" : "启用",
+      reason: hasBarcode
+        ? "聚水潭商品编码及其它属性5均未命中该商品编码或条码"
+        : "聚水潭未匹配到该商品编码（网站条码为空，请核对聚水潭编码或其它属性5）",
+    });
+  }
+  styleWorkbookHeader(siteSheet, "FF9A3412");
+  if (siteUnmatched.length > 0) {
+    siteSheet.autoFilter = { from: "A1", to: `I${siteSheet.rowCount}` };
+  }
+
+  // Sheet 3：聚水潭未匹配库存（全量）
+  const sourceSheet = workbook.addWorksheet("聚水潭未匹配库存");
+  sourceSheet.columns = [
+    { header: "聚水潭商品编码", key: "sourceSku", width: 26, style: { numFmt: "@" } },
+    { header: "聚水潭款式编码", key: "styleCode", width: 22, style: { numFmt: "@" } },
+    { header: "其它属性5", key: "mappedCode", width: 24, style: { numFmt: "@" } },
+    { header: "颜色及规格", key: "colorSize", width: 20 },
+    { header: "实际库存数", key: "physicalQty", width: 14, style: { numFmt: "#,##0" } },
+    { header: "订单占有数", key: "reservedQty", width: 14, style: { numFmt: "#,##0" } },
+    { header: "销退仓库存", key: "returnQty", width: 14, style: { numFmt: "#,##0" } },
+    { header: "进货仓库存", key: "incomingQty", width: 14, style: { numFmt: "#,##0" } },
+    { header: "采购在途数", key: "inTransitQty", width: 14, style: { numFmt: "#,##0" } },
+    { header: "调拨在途数", key: "transferTransitQty", width: 14, style: { numFmt: "#,##0" } },
+    { header: "未匹配说明", key: "reason", width: 42 },
+  ];
+  for (const item of sourceUnmatched) {
+    const q = (item.quantities ?? {}) as Record<string, unknown>;
+    const hasMapped = Boolean(String(item.mapped_code || "").trim());
+    sourceSheet.addRow({
+      sourceSku: String(item.source_sku ?? ""),
+      styleCode: String(item.style_code ?? ""),
+      mappedCode: String(item.mapped_code ?? ""),
+      colorSize: String(item.color_size ?? ""),
+      physicalQty: quantityCellValue(q, "physical_qty"),
+      reservedQty: quantityCellValue(q, "reserved_qty"),
+      returnQty: quantityCellValue(q, "return_qty"),
+      incomingQty: quantityCellValue(q, "incoming_qty"),
+      inTransitQty: quantityCellValue(q, "in_transit_qty"),
+      transferTransitQty: quantityCellValue(q, "transfer_transit_qty"),
+      reason: hasMapped
+        ? "聚水潭商品编码及其它属性5均未匹配到网站商品编码或条码"
+        : "聚水潭商品编码未匹配网站商品，且其它属性5为空",
+    });
+  }
+  styleWorkbookHeader(sourceSheet, "FF1D4ED8");
+  if (sourceUnmatched.length > 0) {
+    sourceSheet.autoFilter = { from: "A1", to: `K${sourceSheet.rowCount}` };
+  }
+
+  const rawBuffer = await workbook.xlsx.writeBuffer();
+  const dateTag = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Shanghai",
+  }).format(run.finished_at ? new Date(String(run.finished_at)) : new Date());
+
+  return {
+    buffer: Buffer.from(rawBuffer as ArrayBuffer),
+    fileName: `聚水潭未匹配库存明细_${dateTag}.xlsx`,
+    siteUnmatchedCount: siteUnmatched.length,
+    sourceUnmatchedCount: sourceUnmatched.length,
+  };
 }

@@ -19,6 +19,8 @@ export type JstStockRecord = {
 export type JushuitanExport = {
   records: JstStockRecord[];
   expectedCount: number;
+  /** 当开启 allowCountMismatch 且页面显示条数与表格实际行数不一致时记录差异，便于展示提示但不阻断匹配发布。 */
+  countMismatch?: { expected: number; actual: number };
 };
 export type JstTarget = {
   sku_code: string;
@@ -30,6 +32,8 @@ export type JstTarget = {
 export type JstMatchedExport = {
   records: JstStockRecord[];
   sources: (JstStockRecord & { target_code: string })[];
+  /** 聚水潭导出表格中未能按明确商品编码/其它属性5匹配到任何网站 SKU 的原始行（去重后）。 */
+  unmatchedSources: JstStockRecord[];
   targets: JstTarget[];
   exportedCount: number;
 };
@@ -139,6 +143,7 @@ function checkContainer(bytes: Buffer) {
 export function parseJushuitanExport(
   bytes: Buffer,
   expectedCount?: number,
+  options: { allowCountMismatch?: boolean } = {},
 ): JushuitanExport {
   if (
     expectedCount !== undefined &&
@@ -317,11 +322,20 @@ export function parseJushuitanExport(
   }
   if (records.length < 1 || records.length > 100000)
     throw new JstExportError("导出表格没有有效库存行，或超过10万条，未导入");
-  if (expectedCount !== undefined && records.length !== expectedCount)
-    throw new JstExportError(
-      `聚水潭显示${expectedCount}条，表格实际${records.length}条；数量不一致，未发布库存`,
-    );
-  return { records, expectedCount: expectedCount ?? records.length };
+  let countMismatch: JushuitanExport["countMismatch"];
+  if (expectedCount !== undefined && records.length !== expectedCount) {
+    if (!options.allowCountMismatch) {
+      throw new JstExportError(
+        `聚水潭显示${expectedCount}条，表格实际${records.length}条；数量不一致，未发布库存`,
+      );
+    }
+    countMismatch = { expected: expectedCount, actual: records.length };
+  }
+  return {
+    records,
+    expectedCount: expectedCount ?? records.length,
+    ...(countMismatch ? { countMismatch } : {}),
+  };
 }
 
 export function jstTargetIndex(targets: JstTarget[]) {
@@ -353,6 +367,7 @@ export function mergeJstExports(
   const index = jstTargetIndex(targets),
     seen = new Map<string, JstStockRecord>(),
     sources: JstMatchedExport["sources"] = [],
+    unmatchedSources: JstStockRecord[] = [],
     sums = new Map<string, JstStockRecord>();
   for (const report of reports)
     for (const r of report.records) {
@@ -372,7 +387,10 @@ export function mergeJstExports(
           "商品编码和其它属性5指向不同的网站商品，未合并",
         );
       const target = direct ?? mapped;
-      if (!target && options.allowUnmatched) continue;
+      if (!target && options.allowUnmatched) {
+        unmatchedSources.push(r);
+        continue;
+      }
       if (!target)
         throw new JstExportError("聚水潭返回了网站范围外的商品，未发布库存");
       // Explicit SKU/barcode mappings define identity. Supplier color/size
@@ -402,6 +420,7 @@ export function mergeJstExports(
   return {
     records: [...sums.values()],
     sources,
+    unmatchedSources,
     targets,
     exportedCount: seen.size,
   };

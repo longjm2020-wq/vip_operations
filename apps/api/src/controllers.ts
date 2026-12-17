@@ -53,6 +53,7 @@ import {
   cancelJushuitanLogin,
   disconnectJushuitan,
   jushuitanMatches,
+  exportJushuitanUnmatchedWorkbook,
   jushuitanLocalTargets,
   publishLocalJushuitan,
   startLocalJushuitanRun,
@@ -209,6 +210,27 @@ class InventoryController {
     @Query() q: Row,
   ) {
     return jushuitanMatches(q);
+  }
+  @Permission("inventory.read")
+  @Get("jushuitan/unmatched-export")
+  async jushuitanUnmatchedExport(
+    @Query("runId") runId: string | undefined,
+    @Res() res: Response,
+  ) {
+    const file = await exportJushuitanUnmatchedWorkbook(runId);
+    const encodedName = encodeURIComponent(file.fileName);
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="jushuitan-unmatched.xlsx"; filename*=UTF-8''${encodedName}`,
+    );
+    res.setHeader("X-Site-Unmatched-Count", String(file.siteUnmatchedCount));
+    res.setHeader("X-Source-Unmatched-Count", String(file.sourceUnmatchedCount));
+    res.setHeader("Cache-Control", "no-store");
+    res.send(file.buffer);
   }
   @Permission("inventory.adjust") @Post("jushuitan/settings") jushuitanSave(
     @Req() r: AuthRequest,

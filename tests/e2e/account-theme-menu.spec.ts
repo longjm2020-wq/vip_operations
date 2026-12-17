@@ -514,30 +514,14 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     return route.fulfill({ json: { data: [], total: 0 } });
   });
 
-  // 1. 我的工作台：全视口实时等高线波纹动态背景 + 侧栏/顶栏液态磨砂玻璃
+  // 1. 我的工作台：初始默认量子神经织网动态背景 + 侧栏/顶栏液态磨砂玻璃
   await page.goto("/my-workspace");
   const backdrop = page.locator(".workspace-future-backdrop");
   await expect(backdrop).toBeVisible();
-  await expect(backdrop).toHaveAttribute("data-backdrop-id", "ripple");
+  await expect(backdrop).toHaveAttribute("data-backdrop-id", "lattice");
   await expect(page.locator(".personal-workspace")).toBeVisible();
   await expect(page.locator(".workspace-stage-nav")).toBeVisible();
-  const tide = backdrop.locator('canvas[data-warp-canvas="ripple"]');
-  const readTide = () => tide.evaluate((el: HTMLCanvasElement) => {
-    const sample = document.createElement("canvas");
-    sample.width = 80;
-    sample.height = 50;
-    sample.getContext("2d")!.drawImage(el, 0, 0, 80, 50);
-    return sample.toDataURL();
-  });
-  await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.waitForTimeout(120);
-  const stillTide = await readTide();
-  await page.mouse.move(500, 460);
-  await page.waitForTimeout(140);
-  expect(await readTide()).toBe(stillTide);
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-  await expect.poll(readTide).not.toBe(stillTide);
-  // 模拟鼠标划过工作台触发波纹扩散与实时绘制
+  // 模拟鼠标划过工作台触发默认量子神经织网实时绘制
   await page.mouse.move(480, 420);
   await page.mouse.move(640, 480, { steps: 6 });
   await page.waitForTimeout(350);
@@ -646,6 +630,22 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
   await expect(backdrop).toHaveAttribute("data-backdrop-id", "ripple");
   await page.keyboard.press("Escape");
   await expect(page.locator(".account-dropdown")).toBeHidden();
+  const tide = backdrop.locator('canvas[data-warp-canvas="ripple"]');
+  const readTide = () => tide.evaluate((el: HTMLCanvasElement) => {
+    const sample = document.createElement("canvas");
+    sample.width = 80;
+    sample.height = 50;
+    sample.getContext("2d")!.drawImage(el, 0, 0, 80, 50);
+    return sample.toDataURL();
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForTimeout(120);
+  const stillTide = await readTide();
+  await page.mouse.move(500, 460);
+  await page.waitForTimeout(140);
+  expect(await readTide()).toBe(stillTide);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect.poll(readTide).not.toBe(stillTide);
 
   await page.getByRole("button", { name: "收起工作区导航" }).click();
   await page.waitForTimeout(350);
