@@ -42,8 +42,9 @@
 .selection-filter-values {
   max-height: 180px;
   overflow: auto;
-  border: 1px solid var(--app-border);
-  border-radius: 6px;
+  border: 1px solid var(--app-glass-border);
+  border-radius: 8px;
+  background: var(--app-glass-muted);
   padding: 8px;
   margin-top: 8px;
 }
@@ -82,9 +83,10 @@
 
 .selection-filter-counts {
   margin-top: 8px;
-  padding: 8px;
-  border-radius: 6px;
-  background: var(--app-bg);
+  padding: 8px 10px;
+  border: 1px solid var(--app-glass-border);
+  border-radius: 8px;
+  background: var(--app-glass-muted);
   color: var(--app-secondary);
   font-size: 12px;
   line-height: 1.5;
@@ -98,7 +100,7 @@
 .selection-filter-sharing {
   justify-content: space-between;
   padding: 6px 0;
-  border-bottom: 1px solid var(--app-border);
+  border-bottom: 1px solid var(--app-glass-border);
 }
 
 .selection-filter-footer {

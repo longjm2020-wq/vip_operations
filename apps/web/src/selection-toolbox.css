@@ -1,9 +1,9 @@
 .selection-toolbox .ant-drawer-body { padding: 20px 24px; }
 .selection-toolbox-menu { display: grid; gap: 12px; }
 .selection-toolbox-entry-note { margin: 0 0 16px; color: var(--app-secondary); font-size: 12px; line-height: 1.8; }
-.selection-toolbox-menu button.suggested { border-color: var(--app-border); background: var(--app-muted); }
-.selection-toolbox-menu button { display: flex; align-items: center; gap: 14px; width: 100%; padding: 20px 16px; color: var(--app-text); background: var(--app-muted); border: 1px solid var(--app-border); border-radius: 8px; text-align: left; cursor: pointer; }
-.selection-toolbox-menu button:hover:not(:disabled) { border-color: var(--app-accent-border); background: var(--app-muted); }
+.selection-toolbox-menu button.suggested { border-color: color-mix(in srgb, var(--app-accent-border) 42%, var(--app-glass-border)); background: var(--app-accent-soft); }
+.selection-toolbox-menu button { display: flex; align-items: center; gap: 14px; width: 100%; padding: 18px 16px; color: var(--app-text); background: var(--app-glass-muted); border: 1px solid var(--app-glass-border); border-radius: 10px; text-align: left; cursor: pointer; transition: border-color 150ms var(--app-ease), background-color 150ms var(--app-ease); }
+.selection-toolbox-menu button:hover:not(:disabled) { border-color: var(--app-accent-border); background: var(--app-glass-surface-hover); }
 .selection-toolbox-menu button:disabled { opacity: 0.45; cursor: not-allowed; }
 .selection-toolbox-menu button:focus-visible { outline: 2px solid var(--app-accent-border); outline-offset: 2px; }
 .selection-toolbox-menu button > .anticon:first-child { font-size: 24px; color: var(--app-accent); }
@@ -21,7 +21,7 @@
 .jushuitan-note { font-size: 12px; color: var(--app-secondary); }
 .jushuitan-status { color: var(--app-accent); }
 .jushuitan-options { max-height: 340px; overflow: auto; }
-.jushuitan-style { padding: 14px 0; border-bottom: 1px solid var(--app-border); }
+.jushuitan-style { padding: 14px 0; border-bottom: 1px solid var(--app-glass-border); }
 .jushuitan-style:last-child { border-bottom: 0; }
 .jushuitan-style-title { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
 .jushuitan-style-title > span { color: var(--app-secondary); }

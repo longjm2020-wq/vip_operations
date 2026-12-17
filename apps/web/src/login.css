@@ -36,11 +36,6 @@
   width: clamp(142px, 11.5vw, 208px);
   height: clamp(38px, 3vw, 54px);
 }
-.theme-control-standalone:has(~ .login) {
-  position: absolute;
-  top: calc(clamp(24px, 5vh, 64px) + 4px);
-  right: clamp(32px, 5vw, 108px);
-}
 .login-brand .brand-wordmark::after {
   mask-position: left center;
   -webkit-mask-position: left center;
@@ -152,10 +147,6 @@
   .login {
     --login-x: clamp(18px, 5vw, 32px);
     --login-y: 24px;
-  }
-  .theme-control-standalone:has(~ .login) {
-    top: 25px;
-    right: clamp(18px, 5vw, 32px);
   }
   .login-brand .brand-wordmark { width: 128px; height: 34px; }
   .login-content { justify-content: center; padding-block: 32px; }

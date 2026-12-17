@@ -699,15 +699,18 @@ function Root() {
   };
   const publicPage = publicCollection || publicReport || publicCompetitors;
   const accountId = !publicPage && me.data ? String(me.data.id) : null;
+  const loginOrUnauthedPage = !publicPage && !me.isLoading && !me.data;
   const themePath = location.pathname.replace(/\/+$/, "").toLowerCase();
-  // 沉浸式工作区与系统管理入口固定暗色；其余全部页面（含经营决策、项目/表格/SOP详情及编辑区）统一支持暗色并跟随账号主题切换。
-  const fixedDarkPage = (me.isLoading || me.isError || !!accountId) && (
-    ["/my-workspace", "/aigc", "/operations", "/sops", "/projects", "/project-tables"].includes(themePath) ||
-    ["/users", "/roles", "/audit-logs", "/settings"].some(
-      (root) => themePath === root || themePath.startsWith(`${root}/`),
-    )
-  );
-  return <AppearanceProvider key={accountId || "guest"} accountId={accountId} forcedMode={fixedDarkPage ? "dark" : undefined}><App><FloatingPanels />{!publicPage && !me.isLoading && !me.data && <DesktopUpdateNotice />}{(publicPage || (!me.isLoading && !me.data) || location.pathname === "/mobile/style-photos") && <ThemeToggle standalone />}{renderContent()}</App></AppearanceProvider>;
+  // 登录页、沉浸式工作区与系统管理入口固定暗色；其余全部页面（含经营决策、项目/表格/SOP详情及编辑区）统一支持暗色并跟随账号主题切换。
+  const fixedDarkPage =
+    loginOrUnauthedPage ||
+    ((me.isLoading || me.isError || !!accountId) && (
+      ["/my-workspace", "/aigc", "/operations", "/sops", "/projects", "/project-tables"].includes(themePath) ||
+      ["/users", "/roles", "/audit-logs", "/settings"].some(
+        (root) => themePath === root || themePath.startsWith(`${root}/`),
+      )
+    ));
+  return <AppearanceProvider key={accountId || "guest"} accountId={accountId} forcedMode={fixedDarkPage ? "dark" : undefined}><App><FloatingPanels />{loginOrUnauthedPage && <DesktopUpdateNotice />}{(publicPage || (!!me.data && location.pathname === "/mobile/style-photos")) && <ThemeToggle standalone />}{renderContent()}</App></AppearanceProvider>;
 }
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

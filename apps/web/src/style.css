@@ -857,20 +857,35 @@ pre {
     padding: 0 18px;
   }
 }
+/* 通用批量录入与任务表格工作区：对齐全站双主题净透玻璃与固定列防透底规范 */
 .sheet-workspace {
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
+  background: rgba(10, 15, 28, 0.38);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border: 1px solid var(--app-glass-border-strong);
+  border-radius: var(--app-radius-lg, 12px);
+  box-shadow:
+    inset 0 1px 0 var(--app-glass-highlight),
+    var(--app-glass-shadow);
   overflow: hidden;
+  background-clip: padding-box;
+}
+:root[data-theme="light"] .sheet-workspace {
+  background: rgba(255, 255, 255, 0.78);
 }
 .sheet-toolbar {
-  padding: 12px;
+  padding: 8px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
-  background: var(--app-muted);
+  gap: 8px 16px;
+  background: rgba(13, 20, 36, 0.56);
+  border-bottom: 1px solid var(--app-glass-border);
+  box-shadow: inset 0 1px 0 var(--app-glass-highlight);
   flex-wrap: wrap;
+}
+:root[data-theme="light"] .sheet-toolbar {
+  background: rgba(246, 249, 255, 0.84);
 }
 .sheet-scroll {
   overflow: auto;
@@ -882,42 +897,70 @@ pre {
   width: max-content;
   min-width: 100%;
   font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
 .entry-sheet th,
 .entry-sheet td {
-  border-right: 1px solid var(--app-border);
-  border-bottom: 1px solid var(--app-border);
+  border-right: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   min-width: 165px;
   padding: 0;
   text-align: left;
+  transition: background-color 120ms var(--app-ease);
+}
+:root[data-theme="light"] .entry-sheet th,
+:root[data-theme="light"] .entry-sheet td {
+  border-right-color: rgba(30, 42, 74, 0.06);
+  border-bottom-color: rgba(30, 42, 74, 0.085);
+}
+.entry-sheet tbody tr:hover > td:not(.sheet-row-number) {
+  background: rgba(78, 141, 245, 0.065);
+}
+:root[data-theme="light"] .entry-sheet tbody tr:hover > td:not(.sheet-row-number) {
+  background: rgba(47, 112, 227, 0.045);
 }
 .entry-sheet thead th {
   position: sticky;
   top: 0;
-  background: var(--app-accent-soft);
-  padding: 6px 10px;
+  background: rgba(17, 26, 44, 0.92);
+  backdrop-filter: blur(12px) saturate(135%);
+  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  padding: 7px 10px;
   z-index: 2;
-  font-weight: 600;
-  color: var(--app-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--app-table-header-text);
+  border-bottom: 1px solid var(--app-glass-border-strong);
+}
+:root[data-theme="light"] .entry-sheet thead th {
+  background: rgba(243, 247, 253, 0.94);
 }
 .sheet-letter {
   display: block;
   font-size: 10px;
-  color: var(--app-secondary);
-  margin-bottom: 3px;
+  color: var(--app-subtle);
+  margin-bottom: 2px;
 }
 .entry-sheet .sheet-row-number {
   min-width: 66px;
   width: 66px;
   position: sticky;
   left: 0;
-  background: var(--app-muted);
+  background: var(--app-table-fixed-bg);
+  border-right-color: var(--app-glass-border-strong);
+  box-shadow: 6px 0 12px -6px var(--app-table-fixed-shadow);
   z-index: 1;
   text-align: center;
   color: var(--app-secondary);
 }
+.entry-sheet tbody tr:hover > .sheet-row-number {
+  background: var(--app-table-fixed-hover-bg);
+}
 .entry-sheet thead .sheet-row-number {
   z-index: 3;
+  background: var(--app-table-fixed-header-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 .sheet-row-number label {
   display: flex;
@@ -938,17 +981,20 @@ pre {
   font: inherit;
 }
 .entry-sheet td input:focus {
-  box-shadow: inset 0 0 0 2px var(--app-accent-border);
-  background: var(--app-muted);
+  box-shadow: inset 0 0 0 2px var(--app-accent);
+  background: rgba(78, 141, 245, 0.1);
+}
+:root[data-theme="light"] .entry-sheet td input:focus {
+  background: rgba(47, 112, 227, 0.07);
 }
 .entry-sheet .sheet-locked {
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
 }
 .entry-sheet .sheet-locked input {
   color: var(--app-secondary);
 }
 .entry-sheet .sheet-error {
-  background: var(--app-muted);
+  background: color-mix(in srgb, var(--app-danger-bg) 48%, transparent);
 }
 .entry-sheet .sheet-error small {
   display: block;
@@ -956,8 +1002,11 @@ pre {
   color: var(--app-danger);
   max-width: 220px;
 }
-.sheet-selected td {
+.sheet-selected td:not(.sheet-row-number) {
   background: var(--app-accent-soft);
+}
+.sheet-selected .sheet-row-number {
+  background: var(--app-table-fixed-selected-bg);
 }
 .required {
   color: var(--app-danger);

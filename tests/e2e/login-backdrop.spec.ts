@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("登录页每次进入随机换背景，表单重试和明暗切换保持同一款", async ({ page }) => {
+test("登录页默认暗色且移除主题切换，每次进入随机换背景且表单重试保持同一款", async ({ page }) => {
   await page.route("**/api/v1/auth/me", route =>
     route.fulfill({ status: 401, json: {} }),
   );
@@ -8,9 +8,12 @@ test("登录页每次进入随机换背景，表单重试和明暗切换保持�
     route.fulfill({ status: 401, json: { error: { message: "用户名或密码有误" } } }),
   );
   await page.addInitScript(() => {
+    localStorage.setItem("xuti:appearance:guest", "light");
     localStorage.setItem("xuti.workspace.backdrop.v2:guest", "horizon");
   });
   await page.goto("/");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.getByRole("button", { name: /切换为.*色主题/ })).toHaveCount(0);
   const backdrop = page.locator(".login .workspace-future-backdrop");
   const scenes = /^(ripple|lattice|horizon|pulse)$/;
   await expect(backdrop).toHaveAttribute("data-backdrop-id", scenes);
@@ -22,11 +25,12 @@ test("登录页每次进入随机换背景，表单重试和明暗切换保持�
   await page.getByRole("checkbox", { name: "保持登录 30 天" }).check();
   await page.getByRole("button", { name: "进入工作台" }).click();
   await expect(page.getByText("用户名或密码有误")).toBeVisible();
-  await page.getByRole("button", { name: "切换为亮色主题" }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(backdrop).toHaveAttribute("data-backdrop-id", initial!);
   await page.setViewportSize({ width: 360, height: 740 });
   await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.getByRole("button", { name: /切换为.*色主题/ })).toHaveCount(0);
   await expect(backdrop).toHaveAttribute("data-backdrop-id", scenes);
   await expect(backdrop).not.toHaveAttribute("data-backdrop-id", initial!);
   await expect(page.getByRole("button", { name: "进入工作台" })).toBeInViewport();
