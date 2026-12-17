@@ -13,7 +13,8 @@ export function ProductArchive() {
     queryKey: ["product-archive-table", user.id],
     queryFn: async () => (await api("/product-archive-table")).data,
     enabled: canRead,
-    refetchInterval:10000,
+    staleTime: 60000,
+    refetchInterval: 60000,
   });
   if (!canRead) {
     return (

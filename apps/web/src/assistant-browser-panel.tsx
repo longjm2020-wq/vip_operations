@@ -72,6 +72,57 @@ import {
 } from "./desktop-client";
 import "./assistant-browser.css";
 
+const BROWSER_QUICK_SITES: ReadonlyArray<{
+  label: string;
+  subtitle: string;
+  badge: string;
+  tone: string;
+  url: string;
+}> = [
+  { label: "唯品会商家", subtitle: "VIS 运营后台", badge: "唯", tone: "vip", url: "https://vis.vip.com/" },
+  { label: "聚水潭 ERP", subtitle: "库存与订单", badge: "聚", tone: "jst", url: "https://www.erp321.com/" },
+  { label: "小红书", subtitle: "爆款与种草", badge: "红", tone: "xhs", url: "https://www.xiaohongshu.com/" },
+  { label: "抖音", subtitle: "视频与趋势", badge: "抖", tone: "dy", url: "https://www.douyin.com/" },
+  { label: "淘宝天猫", subtitle: "竞品与类目", badge: "淘", tone: "tb", url: "https://www.taobao.com/" },
+  { label: "百度搜索", subtitle: "中文检索", badge: "百", tone: "bd", url: "https://www.baidu.com/" },
+  { label: "Google", subtitle: "全球资讯", badge: "G", tone: "gg", url: "https://www.google.com/" },
+  { label: "Bing", subtitle: "智能检索", badge: "B", tone: "bg", url: "https://cn.bing.com/" },
+];
+
+const WEEKDAY_LABELS = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
+
+function formatNewTabClock(now: Date) {
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  return {
+    time: `${hh}:${mm}`,
+    date: `${now.getMonth() + 1}月${now.getDate()}日 · ${WEEKDAY_LABELS[now.getDay()]}`,
+  };
+}
+
+/** 浏览器新标签页极简时钟与品牌胶囊头（不使用 heading 角色以保持侧栏语义轻盈）。 */
+function BrowserNewTabHero() {
+  const [nowText, setNowText] = useState(() => formatNewTabClock(new Date()));
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNowText(formatNewTabClock(new Date()));
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return (
+    <div className="assistant-browser-newtab-hero">
+      <div className="assistant-browser-brand-pill">
+        <span className="assistant-browser-brand-dot" aria-hidden />
+        <span>XUTI 序缇 · 智能浏览</span>
+      </div>
+      <div className="assistant-browser-newtab-clock" aria-hidden>
+        {nowText.time}
+      </div>
+      <div className="assistant-browser-newtab-date">{nowText.date}</div>
+    </div>
+  );
+}
+
 export const isActiveBrowserTask = (task: BrowserTask) =>
   ["QUEUED", "RUNNING", "PAUSED", "NEEDS_USER"].includes(task.status);
 
@@ -515,6 +566,7 @@ function LocalBrowserAddress({
       <div className="assistant-browser-surface">
         <div className="assistant-browser-local-placeholder assistant-browser-newtab-stage">
           <div className="assistant-browser-codex-newtab">
+            <BrowserNewTabHero />
             <form
               className="assistant-browser-newtab-search"
               onSubmit={(event) => {
@@ -1041,6 +1093,7 @@ function ExtensionEmbeddedBrowser({
           {!activeTab.src && (
             <div className="assistant-browser-local-placeholder assistant-browser-newtab-stage">
               <div className="assistant-browser-codex-newtab">
+                <BrowserNewTabHero />
                 <form
                   className="assistant-browser-newtab-search"
                   onSubmit={(event) => {
@@ -1095,25 +1148,33 @@ function ExtensionEmbeddedBrowser({
                 </form>
                 <div className="assistant-browser-open-section">
                   <div className="assistant-browser-open-head">
-                    <span>打开</span>
+                    <span>常用直达</span>
+                    <span className="assistant-browser-open-hint">点击即在右侧视口打开</span>
                   </div>
-                  <div className="assistant-browser-open-grid">
-                    <button
-                      type="button"
-                      className="assistant-browser-open-tile"
-                      onClick={() => navigateCurrent("https://www.baidu.com")}
-                    >
-                      <GlobalOutlined />
-                      <span>百度搜索</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="assistant-browser-open-tile"
-                      onClick={() => navigateCurrent("https://www.google.com")}
-                    >
-                      <SearchOutlined />
-                      <span>Google</span>
-                    </button>
+                  <div className="assistant-browser-open-grid assistant-browser-quick-grid">
+                    {BROWSER_QUICK_SITES.map((site) => (
+                      <button
+                        key={site.url}
+                        type="button"
+                        className="assistant-browser-open-tile assistant-browser-quick-tile"
+                        onClick={() => navigateCurrent(site.url)}
+                      >
+                        <span
+                          className={`assistant-browser-site-badge is-${site.tone}`}
+                          aria-hidden
+                        >
+                          {site.badge}
+                        </span>
+                        <span className="assistant-browser-site-meta">
+                          <span className="assistant-browser-site-name">
+                            {site.label}
+                          </span>
+                          <span className="assistant-browser-site-sub">
+                            {site.subtitle}
+                          </span>
+                        </span>
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>

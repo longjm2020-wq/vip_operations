@@ -2,7 +2,6 @@ import {
   createContext,
   useContext,
   useMemo,
-  useState,
   type ReactNode,
 } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -13,6 +12,43 @@ import {
   tableSelectionPermissions,
 } from "../../../packages/contracts/src/table-permissions";
 import type { SelectionField } from "../../../packages/contracts/src/selection-layout";
+
+// 按 (userId, tableId) 复用的表格工作区 QueryClient 缓存池：
+// 让「商品档案」与「经营决策」以及跨页签来回切换时共享已同步的商品与决策缓存，避免切页清零重拉全部记录。
+const scopedQueryClients = new Map<string, QueryClient>();
+const MAX_SCOPED_CLIENTS = 12;
+
+function getScopedQueryClient(userId: string | number | undefined, tableId: string): QueryClient {
+  const cacheKey = `${userId ?? "anon"}:${tableId}`;
+  const existing = scopedQueryClients.get(cacheKey);
+  if (existing) {
+    scopedQueryClients.delete(cacheKey);
+    scopedQueryClients.set(cacheKey, existing);
+    return existing;
+  }
+  const created = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false, staleTime: 15000, gcTime: 10 * 60 * 1000 },
+      mutations: { retry: false },
+    },
+  });
+  scopedQueryClients.set(cacheKey, created);
+  while (scopedQueryClients.size > MAX_SCOPED_CLIENTS) {
+    const oldestKey = scopedQueryClients.keys().next().value;
+    if (oldestKey === undefined) break;
+    scopedQueryClients.get(oldestKey)?.clear();
+    scopedQueryClients.delete(oldestKey);
+  }
+  return created;
+}
+
+/** 退出登录或切换账号时清空全部表格工作区缓存，防止跨账号残留。 */
+export function clearSelectionWorkspaceCache() {
+  for (const client of scopedQueryClients.values()) {
+    client.clear();
+  }
+  scopedQueryClients.clear();
+}
 
 type Workspace = {
   tableId?: string;
@@ -75,15 +111,9 @@ export function SelectionWorkspace({
         : user,
     [tableId, archive, user,canEdit,canManage],
   );
-  const [client] = useState(() =>
-    tableId
-      ? new QueryClient({
-          defaultOptions: {
-            queries: { retry: false, staleTime: 10000 },
-            mutations: { retry: false },
-          },
-        })
-      : queryClient,
+  const client = useMemo(
+    () => (tableId ? getScopedQueryClient(user?.id, tableId) : queryClient),
+    [tableId, user?.id],
   );
   const workspace = useMemo<Workspace>(
     () => ({

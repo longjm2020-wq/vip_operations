@@ -66,6 +66,36 @@ const selectionValueAt = (
         ? (row.extraFields?.[column.key] ?? "")
         : row[column.key];
 
+type SelectionSnapshot = {
+  data: Row[];
+  total: number;
+  revision?: string;
+  tokens?: Record<string, string>;
+};
+
+/** 从同表工作区缓存中查找任意已加载的带 token 商品快照，实现商品档案与经营决策零重复全量拉取。 */
+function findReusableSelectionSnapshot(
+  client: ReturnType<typeof useSelectionWorkspace>["queryClient"],
+  preferredQueryString: string,
+): SelectionSnapshot | undefined {
+  const exact = client.getQueryData<SelectionSnapshot>([
+    "style-selections",
+    preferredQueryString,
+  ]);
+  if (exact?.data) return exact;
+  const all = client.getQueriesData<SelectionSnapshot>({
+    queryKey: ["style-selections"],
+  });
+  let best: SelectionSnapshot | undefined;
+  for (const [, value] of all) {
+    if (!value?.data) continue;
+    if (!best || (value.tokens && !best.tokens) || value.data.length > best.data.length) {
+      best = value;
+    }
+  }
+  return best;
+}
+
 /** 经营决策独立工作区主体：直接读取商品档案数据源，独立搜索、筛选、预览并编辑三端决策反馈。 */
 function OperatingDecisionsWorkspace() {
   const { api: scopedApi, queryClient, tableId, defaultColumns, archiveReferences } =
@@ -131,18 +161,29 @@ function OperatingDecisionsWorkspace() {
     direction,
   }).toString();
 
+  // 若同工作区（如刚从商品档案切来）已有商品快照，直接复用其数据与 token 走增量同步，并避免冷加载因排序切换发两次全量请求。
+  const reusableSnapshot = findReusableSelectionSnapshot(
+    queryClient,
+    queryString,
+  );
+  const layoutReady = !layoutQuery.isLoading || Boolean(layoutQuery.data);
+
   const data = useQuery({
     queryKey: ["style-selections", queryString],
-    queryFn: ({ signal }) =>
-      fetchSelectionRows(
+    queryFn: ({ signal }) => {
+      const previous = findReusableSelectionSnapshot(queryClient, queryString);
+      return fetchSelectionRows(
         "",
         sort,
         direction,
-        queryClient.getQueryData(["style-selections", queryString]),
+        previous,
         scopedApi,
         signal,
-      ),
-    enabled: !accessLost,
+      );
+    },
+    enabled: !accessLost && (layoutReady || Boolean(reusableSnapshot)),
+    staleTime: 15000,
+    placeholderData: (previousData) => previousData ?? reusableSnapshot,
     refetchInterval: connected ? 30000 : 10000,
     refetchOnWindowFocus: true,
   });
@@ -187,46 +228,66 @@ function OperatingDecisionsWorkspace() {
     });
   }, [data.data]);
 
-  const fieldViewRows = useMemo<Row[]>(
-    () =>
-      rows.map((row) => {
-        const systemValues = Object.fromEntries(
-          columns
-            .filter(systemField)
-            .map((column) => [
-              column.key,
-              readableSelectionCell(row, column.key)
-                ? selectionSystemValue(row, column, archiveReferences)
-                : "",
-            ]),
-        );
-        return {
-          ...row,
-          ...Object.fromEntries(
-            columns
-              .filter((column) => systemField(column) && !column.custom)
-              .map((column) => [column.key, systemValues[column.key]]),
-          ),
-          selectionChoiceTexts: Object.fromEntries(
-            columns
-              .filter(
-                (column) => (column.type || column.fallbackType) === "multiple",
-              )
-              .map((column) => [
-                column.key,
-                readableSelectionCell(row, column.key)
-                  ? choiceDisplayText(
-                      column,
-                      selectionValueAt(row, column, archiveReferences),
-                    )
-                  : "",
-              ]),
-          ),
-          extraFields: { ...(row.extraFields || {}), ...systemValues },
-        };
-      }),
-    [archiveReferences, columns, rows],
+  const systemColumns = useMemo(() => columns.filter(systemField), [columns]);
+  const builtinSystemColumns = useMemo(
+    () => systemColumns.filter((column) => !column.custom),
+    [systemColumns],
   );
+  const multipleChoiceColumns = useMemo(
+    () =>
+      columns.filter(
+        (column) => (column.type || column.fallbackType) === "multiple",
+      ),
+    [columns],
+  );
+
+  const fieldViewRows = useMemo<Row[]>(() => {
+    if (!rows.length) return [];
+    const hasSystem = systemColumns.length > 0;
+    const hasBuiltinSystem = builtinSystemColumns.length > 0;
+    const hasMultiple = multipleChoiceColumns.length > 0;
+    return rows.map((row) => {
+      let systemValues: Record<string, unknown> | undefined;
+      if (hasSystem) {
+        systemValues = {};
+        for (const column of systemColumns) {
+          systemValues[column.key] = readableSelectionCell(row, column.key)
+            ? selectionSystemValue(row, column, archiveReferences)
+            : "";
+        }
+      }
+      const next: Row = { ...row };
+      if (hasBuiltinSystem && systemValues) {
+        for (const column of builtinSystemColumns) {
+          next[column.key] = systemValues[column.key];
+        }
+      }
+      if (hasMultiple) {
+        const choices: Record<string, string> = {};
+        for (const column of multipleChoiceColumns) {
+          choices[column.key] = readableSelectionCell(row, column.key)
+            ? choiceDisplayText(
+                column,
+                selectionValueAt(row, column, archiveReferences),
+              )
+            : "";
+        }
+        next.selectionChoiceTexts = choices;
+      } else {
+        next.selectionChoiceTexts = {};
+      }
+      if (systemValues) {
+        next.extraFields = { ...(row.extraFields || {}), ...systemValues };
+      }
+      return next;
+    });
+  }, [
+    archiveReferences,
+    builtinSystemColumns,
+    multipleChoiceColumns,
+    rows,
+    systemColumns,
+  ]);
 
   const decisionAllSourceRows = useMemo(
     () =>
@@ -424,7 +485,8 @@ export function ProductOperatingDecisionsPage() {
     queryKey: ["product-archive-table", user.id],
     queryFn: async () => (await api("/product-archive-table")).data,
     enabled: canRead,
-    refetchInterval: 10000,
+    staleTime: 60000,
+    refetchInterval: 60000,
   });
 
   if (!canRead) {

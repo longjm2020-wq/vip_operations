@@ -96,7 +96,7 @@ beforeAll(async () => {
     INSERT INTO users VALUES(1,'测试员工');
     CREATE TABLE project_tables(id bigint PRIMARY KEY,system_key text);
     INSERT INTO project_tables VALUES(3,'PRODUCT_ARCHIVE'),(4,NULL);
-    CREATE TABLE style_selections(id bigint PRIMARY KEY,xuti_style_no text,version integer,created_by bigint,migration_locked boolean DEFAULT false);
+    CREATE TABLE style_selections(id bigint PRIMARY KEY,xuti_style_no text,version integer,created_by bigint,claimed_by bigint,cell_owners jsonb NOT NULL DEFAULT '{}',migration_locked boolean DEFAULT false);
     CREATE TABLE compass_imports(id bigint PRIMARY KEY,start_date date,end_date date,completed_at timestamptz,status text,dimension text);
     CREATE TABLE compass_active_imports(dimension text,import_id bigint);
     CREATE TABLE compass_records(import_id bigint,business_date date,entity_key text,style_no text,payload jsonb);
@@ -106,6 +106,12 @@ beforeAll(async () => {
   await fixture.database.exec(
     await readFile(
       "packages/database/migrations/102_product_operating_decisions.sql",
+      "utf8",
+    ),
+  );
+  await fixture.database.exec(
+    await readFile(
+      "packages/database/migrations/159_operating_decisions_perf_index.sql",
       "utf8",
     ),
   );

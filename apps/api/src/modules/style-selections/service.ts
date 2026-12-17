@@ -96,11 +96,12 @@ const selectColumns = (numbered = true) => `
   s.supplier_code,s.color,s.size_range,s.material,s.supply_price_excl_tax,
   s.selling_points,s.reorder_days,s.collection_inventory,s.vip_price,s.live_price,s.tag_price,s.row_color,s.sort_order,s.created_by,s.version,
   ${selectionCreatedAtSql()} AS created_at,(s.content_created_at IS NULL) AS creation_time_pending,s.updated_at,s.cell_owners,s.claimed_by,s.updated_by,s.migration_locked,s.migration_target_workspace,s.migration_target_row_id,s.migrated_at,s.product_id,
-  (SELECT display_name FROM users WHERE id=s.created_by) AS created_by_name,
-  (SELECT username FROM users WHERE id=s.created_by) AS created_by_username,
-  (SELECT display_name FROM users WHERE id=s.updated_by) AS updated_by_name,
-  (SELECT username FROM users WHERE id=s.updated_by) AS updated_by_username`;
-const source = selectionRowNumberSource;
+  cu.display_name AS created_by_name,
+  cu.username AS created_by_username,
+  uu.display_name AS updated_by_name,
+  uu.username AS updated_by_username`;
+const userJoins = " LEFT JOIN public.users cu ON cu.id=s.created_by LEFT JOIN public.users uu ON uu.id=s.updated_by";
+const source = selectionRowNumberSource + userJoins;
 
 export async function uploadImage(c: Context, input: unknown) {
   const body = parse(z.object({ data: z.string().max(1_500_000) }).strict(), input);
@@ -174,6 +175,22 @@ function listSpec(query: Record<string, unknown>) {
 }
 
 const pendingSyncs = new Map<string, Promise<string>>();
+// 强一致全量同步快照缓存：键包含完整 scopedRevision（覆盖每行版本/更新时间/排序/权限/字段定义），任何写入都会自动失效，零脏读风险。
+const fullSyncSnapshotCache = new Map<string, string>();
+const MAX_FULL_SYNC_CACHE = 8;
+
+function setFullSyncCache(cacheKey: string, payload: string) {
+  if (fullSyncSnapshotCache.has(cacheKey)) {
+    fullSyncSnapshotCache.delete(cacheKey);
+  }
+  fullSyncSnapshotCache.set(cacheKey, payload);
+  while (fullSyncSnapshotCache.size > MAX_FULL_SYNC_CACHE) {
+    const oldest = fullSyncSnapshotCache.keys().next().value;
+    if (oldest === undefined) break;
+    fullSyncSnapshotCache.delete(oldest);
+  }
+}
+
 export async function sync(c: Context, input: unknown) {
   const body = parse(z.object({ q: z.string().max(100).default(""), sort: z.string().max(40).default("createdAt"), direction: z.enum(["asc", "desc"]).default("asc"), known: z.record(z.string().regex(/^[1-9]\d{0,18}$/), z.string().regex(/^[a-f0-9]{32}$/)).refine(value => Object.keys(value).length <= 100000).default({}) }).strict(), input);
   // Permission scopes differ per actor. Only coalesce that actor's identical
@@ -181,35 +198,50 @@ export async function sync(c: Context, input: unknown) {
   const key = JSON.stringify([selectionScope.getStore(),c.actor,body]);
   const pending = pendingSyncs.get(key);
   if (pending) return pending;
+  const isFullColdRead = !body.q && Object.keys(body.known).length === 0;
   const { values, clause, order } = listSpec(body);
   // Index, changed rows and revision must describe one committed database snapshot.
   const request = db.$transaction(async tx => {
     const p = await protection.policy(tx);
     const rawRevision=(await one(tx,revisionSql))!.revision;
     const scopedRevision=protection.digest([selectionScope.getStore(),rawRevision,p.revision,p.fieldRevision,c.actor.id,c.actor.permissions,c.actor.roleCodes,selectionCreatedTimeRevision,selectionRowNumberRevision]);
+    const fullCacheKey = isFullColdRead
+      ? JSON.stringify([selectionScope.getStore() || "default", scopedRevision, body.sort, body.direction])
+      : "";
+    if (fullCacheKey) {
+      const cached = fullSyncSnapshotCache.get(fullCacheKey);
+      if (cached) return { cachedJson: cached };
+    }
     if (protection.activePolicy(p)) {
       const sourceRows = await rows(tx, `SELECT ${selectColumns()} ${source}`);
       const projected = protection.filtered(sourceRows.map(row => protection.project(p,c.actor,row)), body);
       const index = projected.map(row => ({id:String(row.id),token:protection.digest([row,p.fieldRevision,c.actor.id,c.actor.permissions,c.actor.roleCodes,selectionCreatedTimeRevision,selectionRowNumberRevision])}));
       const tokens=new Map(index.map(item=>[item.id,item.token]));
-      return {revision:scopedRevision,index,data:projected.filter(row=>body.known[String(row.id)]!==tokens.get(String(row.id)))};
+      return {fullCacheKey,revision:scopedRevision,index,data:projected.filter(row=>body.known[String(row.id)]!==tokens.get(String(row.id)))};
     }
     const revision = scopedRevision;
-    const index = await rows(tx, `SELECT s.id::text AS id,md5(s.version::text || ':' || s.updated_at::text || ':' || row_positions.row_number::text || ':' || $${values.length+1}) AS token ${source}${clause} ORDER BY ${order}`, ...values,protection.digest([p.revision,p.fieldRevision,c.actor.id,c.actor.permissions,c.actor.roleCodes,selectionCreatedTimeRevision,selectionRowNumberRevision]));
+    const index = await rows(tx, `SELECT s.id::text AS id,md5(s.version::text || ':' || s.updated_at::text || ':' || row_positions.row_number::text || ':' || $${values.length+1}) AS token ${selectionRowNumberSource}${clause} ORDER BY ${order}`, ...values,protection.digest([p.revision,p.fieldRevision,c.actor.id,c.actor.permissions,c.actor.roleCodes,selectionCreatedTimeRevision,selectionRowNumberRevision]));
     const changed = index.filter(row => body.known[row.id] !== row.token).map(row => row.id);
     const data = changed.length ? await rows(tx, `SELECT ${selectColumns()} ${source} WHERE s.id=ANY($1::bigint[])`, changed) : [];
-    return { revision, index, data:data.map(row=>protection.project(p,c.actor,row)) };
+    return { fullCacheKey, revision, index, data:data.map(row=>protection.project(p,c.actor,row)) };
   }, { isolationLevel: "RepeatableRead", timeout: 15000 }).then(async snapshot => {
+    if ("cachedJson" in snapshot && typeof snapshot.cachedJson === "string") {
+      return snapshot.cachedJson;
+    }
     // Large first loads must not monopolize the event loop while converting
     // database values. Release the transaction before yielding/serialization.
     const data: Row[] = [];
-    for (let offset = 0; offset < snapshot.data.length; offset += 100) {
-      data.push(...camel(snapshot.data.slice(offset, offset + 100)));
-      await yieldToRequests();
+    for (let offset = 0; offset < snapshot.data.length; offset += 500) {
+      data.push(...camel(snapshot.data.slice(offset, offset + 500)));
+      if (offset + 500 < snapshot.data.length) await yieldToRequests();
     }
     // Share conversion and JSON serialization as well as SQL among readers.
     // The per-request envelope is added by the controller after authorization.
-    return JSON.stringify({ revision: snapshot.revision, index: snapshot.index, data });
+    const serialized = JSON.stringify({ revision: snapshot.revision, index: snapshot.index, data });
+    if (snapshot.fullCacheKey) {
+      setFullSyncCache(snapshot.fullCacheKey, serialized);
+    }
+    return serialized;
   });
   if (pendingSyncs.size >= 100) return request;
   pendingSyncs.set(key, request);
@@ -367,7 +399,7 @@ export async function persist(tx: Tx, c: Context, body: Row, value?: string) {
     // Keep date-only fields identical to list responses (rather than ISO timestamps).
     // Imports/migrations can call persist thousands of times. Their internal
     // result needs no global rank; public write/photo responses call detail().
-    return (await one(tx, `SELECT ${selectColumns(false)} FROM style_selections s WHERE s.id=$1::bigint`, result.id))!;
+    return (await one(tx, `SELECT ${selectColumns(false)} FROM style_selections s${userJoins} WHERE s.id=$1::bigint`, result.id))!;
 }
 
 export { previewImport, commitImport } from "./import.js";

@@ -4,6 +4,7 @@ import {
   db,
   one,
   rows,
+  type Row,
   type Tx,
 } from "../../../../../packages/database/src/index.js";
 import { selectionScope } from "../../../../../packages/database/src/selection-scope.js";
@@ -49,11 +50,136 @@ async function assertArchive(tx: Tx, c: Context) {
   requirePermission(c.actor, "selection.read");
   if (!(await isArchive(tx))) fail("NOT_FOUND", "经营决策仅用于商品档案", 404);
 }
+// 罗盘已完成导入批次的明细快照不可变：按 (importId, startDate, endDate) 在进程内缓存分组后的销售日明细，避免每次查询重复扫描数万条 compass_records。
+const compassBatchCache = new Map<
+  string,
+  { expiresAt: number; byStyle: Map<string, OperatingDay[]> }
+>();
+const compassBatchInFlight = new Map<string, Promise<Map<string, OperatingDay[]>>>();
+const COMPASS_BATCH_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_COMPASS_BATCH_CACHE = 2;
+
+function toNullableNumber(value: unknown, requireStrictNumber = false): number | null {
+  if (value == null) return null;
+  if (requireStrictNumber && typeof value !== "number") return null;
+  return Number(value);
+}
+
+function buildOperatingDay(row: Row): OperatingDay {
+  const m = (row.metrics && typeof row.metrics === "object"
+    ? row.metrics
+    : {}) as Record<string, unknown>;
+  return {
+    date: String(row.date || ""),
+    entityKey: String(row.entity_key || ""),
+    saleAge: row.sale_age == null ? null : Number(row.sale_age),
+    firstListedAt:
+      row.first_listed_at == null ? null : String(row.first_listed_at),
+    metrics: {
+      salesQty: toNullableNumber(m.salesQty),
+      returnsQty: toNullableNumber(m.returnsQty),
+      exposure: toNullableNumber(m.exposure),
+      detailViews: toNullableNumber(m.detailViews),
+      cartUsers: toNullableNumber(m.cartUsers),
+      // 无效库存值不得被当成零库存天证据
+      onSaleStock: toNullableNumber(m.onSaleStock, true),
+      saleableStock: toNullableNumber(m.saleableStock, true),
+    },
+  };
+}
+
+async function loadCompassBatchByStyle(
+  tx: Tx,
+  source: OperatingSource,
+  styles: string[],
+): Promise<Map<string, OperatingDay[]>> {
+  const cacheKey = `${source.id}:${source.startDate}:${source.endDate}:${source.importedAt || ""}`;
+  // 单款/极小批量详情查询走精准索引快查，批量决策走全批次内存快照缓存
+  if (styles.length <= 20) {
+    const hit = compassBatchCache.get(cacheKey);
+    if (hit && hit.expiresAt > Date.now()) {
+      return hit.byStyle;
+    }
+    const records = await rows(
+      tx,
+      `SELECT upper(btrim(style_no)) AS style_key, business_date::text AS date, entity_key,
+      payload->'saleAge' AS sale_age, payload->>'firstListedAt' AS first_listed_at,
+      jsonb_build_object('salesQty',payload->'metrics'->'salesQty','returnsQty',payload->'metrics'->'returnsQty',
+        'exposure',payload->'metrics'->'exposure','detailViews',payload->'metrics'->'detailViews','cartUsers',payload->'metrics'->'cartUsers',
+        'onSaleStock',payload->'metrics'->'onSaleStock','saleableStock',payload->'metrics'->'saleableStock') AS metrics
+      FROM public.compass_records WHERE import_id=$1::bigint AND upper(btrim(style_no))=ANY($2::text[])
+      AND business_date BETWEEN $3::date AND $4::date ORDER BY style_no,business_date,entity_key`,
+      source.id,
+      styles,
+      source.startDate,
+      source.endDate,
+    );
+    const byStyle = new Map<string, OperatingDay[]>();
+    for (const row of records) {
+      const group = byStyle.get(row.style_key) || [];
+      group.push(buildOperatingDay(row));
+      byStyle.set(row.style_key, group);
+    }
+    return byStyle;
+  }
+
+  const now = Date.now();
+  const hit = compassBatchCache.get(cacheKey);
+  if (hit && hit.expiresAt > now) {
+    return hit.byStyle;
+  }
+  const existing = compassBatchInFlight.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  const loader = (async () => {
+    const records = await rows(
+      tx,
+      `SELECT upper(btrim(style_no)) AS style_key, business_date::text AS date, entity_key,
+      payload->'saleAge' AS sale_age, payload->>'firstListedAt' AS first_listed_at,
+      jsonb_build_object('salesQty',payload->'metrics'->'salesQty','returnsQty',payload->'metrics'->'returnsQty',
+        'exposure',payload->'metrics'->'exposure','detailViews',payload->'metrics'->'detailViews','cartUsers',payload->'metrics'->'cartUsers',
+        'onSaleStock',payload->'metrics'->'onSaleStock','saleableStock',payload->'metrics'->'saleableStock') AS metrics
+      FROM public.compass_records WHERE import_id=$1::bigint
+      AND style_no IS NOT NULL AND btrim(style_no) <> ''
+      AND business_date BETWEEN $2::date AND $3::date ORDER BY style_no,business_date,entity_key`,
+      source.id,
+      source.startDate,
+      source.endDate,
+    );
+    const byStyle = new Map<string, OperatingDay[]>();
+    for (const row of records) {
+      const group = byStyle.get(row.style_key) || [];
+      group.push(buildOperatingDay(row));
+      byStyle.set(row.style_key, group);
+    }
+    if (compassBatchCache.has(cacheKey)) compassBatchCache.delete(cacheKey);
+    compassBatchCache.set(cacheKey, {
+      expiresAt: Date.now() + COMPASS_BATCH_CACHE_TTL_MS,
+      byStyle,
+    });
+    while (compassBatchCache.size > MAX_COMPASS_BATCH_CACHE) {
+      const oldest = compassBatchCache.keys().next().value;
+      if (oldest === undefined) break;
+      compassBatchCache.delete(oldest);
+    }
+    return byStyle;
+  })();
+
+  compassBatchInFlight.set(cacheKey, loader);
+  try {
+    return await loader;
+  } finally {
+    compassBatchInFlight.delete(cacheKey);
+  }
+}
+
 async function sourceDays(tx: Tx, c: Context, styles: string[]) {
   if (!c.actor.permissions.includes("analytics.read"))
     return {
       source: null,
-      records: [],
+      byStyle: new Map<string, OperatingDay[]>(),
       unavailable: "需要经营分析查看权限才能读取销售依据",
     };
   const raw = await one(
@@ -62,7 +188,12 @@ async function sourceDays(tx: Tx, c: Context, styles: string[]) {
     FROM public.compass_active_imports a JOIN public.compass_imports i ON i.id=a.import_id
     WHERE a.dimension='style' AND i.dimension='style' AND i.status='COMPLETE'`,
   );
-  if (!raw) return { source: null, records: [], unavailable: undefined };
+  if (!raw)
+    return {
+      source: null,
+      byStyle: new Map<string, OperatingDay[]>(),
+      unavailable: undefined,
+    };
   const source: OperatingSource = {
     id: raw.id,
     startDate: raw.start_date,
@@ -71,21 +202,8 @@ async function sourceDays(tx: Tx, c: Context, styles: string[]) {
       ? new Date(raw.completed_at).toISOString()
       : null,
   };
-  const records = await rows(
-    tx,
-    `SELECT upper(btrim(style_no)) AS style_key, business_date::text AS date, entity_key,
-    payload->'saleAge' AS sale_age, payload->>'firstListedAt' AS first_listed_at,
-    jsonb_build_object('salesQty',payload->'metrics'->'salesQty','returnsQty',payload->'metrics'->'returnsQty',
-      'exposure',payload->'metrics'->'exposure','detailViews',payload->'metrics'->'detailViews','cartUsers',payload->'metrics'->'cartUsers',
-      'onSaleStock',payload->'metrics'->'onSaleStock','saleableStock',payload->'metrics'->'saleableStock') AS metrics
-    FROM public.compass_records WHERE import_id=$1::bigint AND upper(btrim(style_no))=ANY($2::text[])
-    AND business_date BETWEEN $3::date AND $4::date ORDER BY style_no,business_date,entity_key`,
-    source.id,
-    styles,
-    source.startDate,
-    source.endDate,
-  );
-  return { source, records, unavailable: undefined };
+  const byStyle = await loadCompassBatchByStyle(tx, source, styles);
+  return { source, byStyle, unavailable: undefined };
 }
 
 async function readItems(
@@ -95,56 +213,39 @@ async function readItems(
 ): Promise<OperatingDecisionItem[]> {
   await assertArchive(tx, c);
   const p = await protection.policy(tx);
+  // 仅读取经营决策与权限保护所需的 7 个轻量列，避免搬运 1500+ 行商品的巨型图片与自定义扩展 JSON
   const rawRows = await rows(
     tx,
-    "SELECT * FROM style_selections WHERE id=ANY($1::bigint[])",
+    `SELECT id, version, xuti_style_no, created_by, claimed_by, cell_owners, migration_locked
+      FROM style_selections WHERE id=ANY($1::bigint[])`,
     ids,
   );
   // Reading and editing decisions inherit the style cell's row/column/claim protection.
-  const accessible = rawRows.filter(
-    (row) =>
-      protection.access(p, c.actor, row, "xutiStyleNo") !== "deny" &&
-      String(row.xuti_style_no || "").trim(),
-  );
-  if (!accessible.length) return [];
-  const saved = await rows(
-    tx,
-    `SELECT d.*, u.display_name AS updated_by_name FROM public.product_operating_decisions d
-    JOIN public.users u ON u.id=d.updated_by WHERE d.table_id=$1::bigint AND d.row_id=ANY($2::bigint[])`,
-    selectionScope.getStore(),
-    accessible.map((row) => String(row.id)),
-  );
-  const { source, records, unavailable } = await sourceDays(tx, c, [
-    ...new Set(accessible.map((row) => styleKey(row.xuti_style_no))),
-  ]);
-  const byStyle = new Map<string, OperatingDay[]>();
-  for (const row of records) {
-    const metrics = Object.fromEntries(
-      Object.entries(row.metrics).map(([key, value]) => {
-        // Invalid stock inputs must not be coerced into evidence of a zero-stock day.
-        const stock = key === "onSaleStock" || key === "saleableStock";
-        return [
-          key,
-          value == null || (stock && typeof value !== "number")
-            ? null
-            : Number(value),
-        ];
-      }),
-    ) as OperatingDay["metrics"];
-    const day: OperatingDay = {
-      date: row.date,
-      entityKey: row.entity_key,
-      saleAge: row.sale_age == null ? null : Number(row.sale_age),
-      firstListedAt: row.first_listed_at,
-      metrics,
-    };
-    const group = byStyle.get(row.style_key) || [];
-    group.push(day);
-    byStyle.set(row.style_key, group);
+  const accessible: Array<{ row: (typeof rawRows)[number]; accessLevel: string }> = [];
+  for (const row of rawRows) {
+    if (!String(row.xuti_style_no || "").trim()) continue;
+    const accessLevel = protection.access(p, c.actor, row, "xutiStyleNo");
+    if (accessLevel === "deny") continue;
+    accessible.push({ row, accessLevel });
   }
+  if (!accessible.length) return [];
+  const uniqueStyles = [
+    ...new Set(accessible.map(({ row }) => styleKey(row.xuti_style_no))),
+  ];
+  const [saved, { source, byStyle, unavailable }] = await Promise.all([
+    rows(
+      tx,
+      `SELECT d.*, u.display_name AS updated_by_name FROM public.product_operating_decisions d
+      JOIN public.users u ON u.id=d.updated_by WHERE d.table_id=$1::bigint AND d.row_id=ANY($2::bigint[])`,
+      selectionScope.getStore(),
+      accessible.map(({ row }) => String(row.id)),
+    ),
+    sourceDays(tx, c, uniqueStyles),
+  ]);
   const savedById = new Map(saved.map((row) => [String(row.row_id), row]));
   const evaluationDate = today();
-  return accessible.map((row) => {
+  const canManage = c.actor.permissions.includes("selection.manage");
+  return accessible.map(({ row, accessLevel }) => {
     const stored = savedById.get(String(row.id));
     const renamed =
       !!stored && styleKey(stored.style_no) !== styleKey(row.xuti_style_no);
@@ -166,9 +267,7 @@ async function readItems(
       styleNo: row.xuti_style_no,
       version: stored?.version || 0,
       rowVersion: row.version,
-      canEdit:
-        c.actor.permissions.includes("selection.manage") &&
-        protection.access(p, c.actor, row, "xutiStyleNo") === "edit",
+      canEdit: canManage && accessLevel === "edit",
       feedback,
       decision,
       updatedAt: stored?.updated_at

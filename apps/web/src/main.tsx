@@ -1,4 +1,4 @@
-import {SelectionWorkspace} from "./selection-workspace";
+import { clearSelectionWorkspaceCache, SelectionWorkspace } from "./selection-workspace";
 import { BrandVideo } from "./brand-video";
 import { FloatingPanels } from "./floating-panels";
 import { DesktopUpdateNotice } from "./desktop-update-notice";
@@ -374,6 +374,7 @@ function Workspace({ user }: { user: Row }) {
       : undefined;
   const handleLogout = async () => {
     await api("/auth/logout", "POST", {});
+    clearSelectionWorkspaceCache();
     queryClient.removeQueries({
       predicate: (q) => q.queryKey[0] !== "me",
     });

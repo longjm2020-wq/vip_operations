@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type Key } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   Alert,
   App,
@@ -267,18 +267,33 @@ export function ProductOperatingDecisions({
     [rows],
   );
   const ids = useMemo(() => [...archiveRows.keys()].sort(), [archiveRows]);
-  const scope = ids.join(",");
-  useEffect(() => setPage(1), [scope]);
+  // 若传入了完整源行列表（filterSourceRows），以全量可见款号作为查询键只拉一次全量决策，
+  // 后续顶部搜索、商品档案筛选均直接在前端内存按 archiveRows 瞬时过滤，零额外后端请求。
+  const queryIds = useMemo(() => {
+    const sourceIds = filterSourceRows
+      .map((row) => String(row.id || ""))
+      .filter(Boolean);
+    if (sourceIds.length > 0) {
+      const merged = new Set(sourceIds);
+      for (const id of ids) merged.add(id);
+      return [...merged].sort();
+    }
+    return ids;
+  }, [filterSourceRows, ids]);
+  const visibleScope = ids.join(",");
+  useEffect(() => setPage(1), [visibleScope]);
   const query = useQuery<{ items: OperatingDecisionItem[] }>({
-    queryKey: ["product-operating-decisions", tableId, ids],
-    enabled: ids.length > 0 && !blocked,
+    queryKey: ["product-operating-decisions", tableId, queryIds],
+    enabled: queryIds.length > 0 && !blocked,
+    staleTime: 30000,
+    placeholderData: keepPreviousData,
     queryFn: async ({ signal }) => {
       const items: OperatingDecisionItem[] = [];
-      for (let offset = 0; offset < ids.length; offset += 5000) {
+      for (let offset = 0; offset < queryIds.length; offset += 5000) {
         const response = await api(
           "/style-selections/operating-decisions/query",
           "POST",
-          { rowIds: ids.slice(offset, offset + 5000) },
+          { rowIds: queryIds.slice(offset, offset + 5000) },
           undefined,
           { signal },
         );
@@ -310,39 +325,58 @@ export function ProductOperatingDecisions({
   );
   const sortedQueryItems = useMemo(() => {
     const list = query.data?.items ?? [];
-    return [...list].sort(
-      (a, b) =>
-        (orderIndex.get(a.rowId) ?? Number.MAX_SAFE_INTEGER) -
-        (orderIndex.get(b.rowId) ?? Number.MAX_SAFE_INTEGER),
-    );
-  }, [orderIndex, query.data?.items]);
-  const unavailable = blocked || query.isLoading || !!query.error;
-  const statusMatched = unavailable
-    ? []
-    : sortedQueryItems.filter(({ decision }) =>
-        decisionStatusKeys.every(
-          (key) => !filters[key].length || filters[key].includes(decision[key]),
-        ),
+    // 严格按当前搜索与商品筛选后的 archiveRows 过滤并排序
+    return list
+      .filter((item) => archiveRows.has(item.rowId))
+      .sort(
+        (a, b) =>
+          (orderIndex.get(a.rowId) ?? Number.MAX_SAFE_INTEGER) -
+          (orderIndex.get(b.rowId) ?? Number.MAX_SAFE_INTEGER),
       );
-  const tagCounts = new Map<string, number>();
-  for (const { decision } of statusMatched) {
-    for (const tag of new Set(decision.tags))
-      tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
-  }
-  const visibleItems = filters.tags.length
-    ? statusMatched.filter(({ decision }) =>
-        filters.tags.some((tag) => decision.tags.includes(tag)),
-      )
-    : statusMatched;
-  const checked = new Set(checkedKeys);
-  const checkedItems = visibleItems.filter(({ rowId }) => checked.has(rowId));
+  }, [archiveRows, orderIndex, query.data?.items]);
+  const unavailable = blocked || (query.isLoading && !query.data) || !!query.error;
+  const statusMatched = useMemo(
+    () =>
+      unavailable
+        ? []
+        : sortedQueryItems.filter(({ decision }) =>
+            decisionStatusKeys.every(
+              (key) =>
+                !filters[key].length || filters[key].includes(decision[key]),
+            ),
+          ),
+    [filters, sortedQueryItems, unavailable],
+  );
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { decision } of statusMatched) {
+      for (const tag of new Set(decision.tags))
+        counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    return counts;
+  }, [statusMatched]);
+  const visibleItems = useMemo(
+    () =>
+      filters.tags.length
+        ? statusMatched.filter(({ decision }) =>
+            filters.tags.some((tag) => decision.tags.includes(tag)),
+          )
+        : statusMatched,
+    [filters.tags, statusMatched],
+  );
+  const checkedItems = useMemo(() => {
+    if (!checkedKeys.length) return [];
+    const checked = new Set(checkedKeys);
+    return visibleItems.filter(({ rowId }) => checked.has(rowId));
+  }, [checkedKeys, visibleItems]);
   const currentPage = Math.min(
     page,
     Math.max(1, Math.ceil(visibleItems.length / pageSize)),
   );
-  const pageItems = visibleItems.slice(
-    (currentPage - 1) * pageSize,
-    currentPage * pageSize,
+  const pageItems = useMemo(
+    () =>
+      visibleItems.slice((currentPage - 1) * pageSize, currentPage * pageSize),
+    [currentPage, pageSize, visibleItems],
   );
   const pageStyleNos = useMemo(
     () =>
@@ -369,11 +403,12 @@ export function ProductOperatingDecisions({
     },
     enabled: canInventory && !unavailable && pageStyleNos.length > 0,
     staleTime: 30000,
+    placeholderData: keepPreviousData,
   });
   const styleMetricsMap = metricsQuery.data?.items || {};
   useEffect(
     () => grid.current?.scrollTo({ top: 0 }),
-    [currentPage, pageSize, scope],
+    [currentPage, pageSize, visibleScope],
   );
   const chooseTag = (tag: string | null) => {
     grid.current?.scrollTo({ top: 0 });

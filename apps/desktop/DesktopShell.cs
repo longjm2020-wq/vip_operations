@@ -165,6 +165,7 @@ static partial class ShellPolicy {
             LocalSessionHub.SelfTest();
             IndependentBrowser.SelfTest();
             FileInventory.SelfTest();
+            EmbeddedBrowserHost.SelfTest();
             var rectNormal=DesktopShell.ComputeClientBoundsForNcCalcSize(100,100,1440,1000,false,8,8);
             if(rectNormal.Left!=100 || rectNormal.Top!=100 || rectNormal.Right!=1440 || rectNormal.Bottom!=1000)throw new Exception("Normal window should remove left/right/bottom non-client borders");
             var rectMax=DesktopShell.ComputeClientBoundsForNcCalcSize(-8,-8,1928,1088,true,8,8);
@@ -1689,13 +1690,54 @@ sealed class BrowserWindow : Form {
 }
 
 sealed class EmbeddedBrowserHost : Panel {
+    const int EmSetCueBanner = 0x1501;
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
+    sealed class RoundedBox : Panel {
+        public int Radius = 8;
+        public Color FillColor = Color.FromArgb(20, 25, 38);
+        public Color StrokeColor = Color.FromArgb(40, 50, 74);
+        public bool DrawStroke = true;
+
+        public RoundedBox() {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            base.OnPaint(e);
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var rect = new Rectangle(0, 0, Math.Max(1, Width - 1), Math.Max(1, Height - 1));
+            using(var path = CreateRoundedPath(rect, Radius)) {
+                using(var brush = new SolidBrush(FillColor)) g.FillPath(brush, path);
+                if(DrawStroke) {
+                    using(var pen = new Pen(StrokeColor, 1f)) g.DrawPath(pen, path);
+                }
+            }
+        }
+    }
+
+    static GraphicsPath CreateRoundedPath(Rectangle bounds, int radius) {
+        int r = Math.Max(1, Math.Min(radius, Math.Min(bounds.Width, bounds.Height) / 2));
+        int d = r * 2;
+        var path = new GraphicsPath();
+        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+        path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
     sealed class EmbeddedTab {
         public WebView2 Web;
-        public Panel Pill;
+        public RoundedBox Pill;
         public Button SelectBtn;
         public Button CloseBtn;
         public string Title;
         public string Url;
+        public bool IsHomePage;
         public bool Ready;
         public bool Disposed;
     }
@@ -1707,22 +1749,29 @@ sealed class EmbeddedBrowserHost : Panel {
     void NotifyPageState() {
         var handler = PageStateChanged;
         if(handler != null) {
-            handler(activeTab != null ? (activeTab.Url ?? "") : "", activeTab != null ? (activeTab.Title ?? "") : "", Visible);
+            string reportUrl = activeTab != null && !activeTab.IsHomePage ? (activeTab.Url ?? "") : "";
+            string reportTitle = activeTab != null ? (activeTab.Title ?? "") : "";
+            handler(reportUrl, reportTitle, Visible);
         }
     }
 
     readonly ToolTip tips = new ToolTip();
-    readonly Panel chrome = new Panel { Dock = DockStyle.Top, Height = 73 };
-    readonly Panel tabBar = new Panel { Dock = DockStyle.Top, Height = 36, Padding = new Padding(6, 5, 6, 3) };
+    readonly Panel leftBorder = new Panel { Dock = DockStyle.Left, Width = 1 };
+    readonly Panel chrome = new Panel { Dock = DockStyle.Top, Height = 82 };
+    readonly Panel tabBar = new Panel { Dock = DockStyle.Top, Height = 40, Padding = new Padding(10, 7, 8, 5) };
     readonly Panel tabListHost = new Panel { Dock = DockStyle.Fill };
-    readonly Panel windowCtrl = new Panel { Dock = DockStyle.Right, Width = 92 };
-    readonly Panel navBar = new Panel { Dock = DockStyle.Top, Height = 36, Padding = new Padding(6, 4, 6, 5) };
-    readonly Panel navLeft = new Panel { Dock = DockStyle.Left, Width = 92 };
-    readonly Panel addressWrap = new Panel { Dock = DockStyle.Fill, Padding = new Padding(10, 5, 8, 4) };
+    readonly Panel windowCtrl = new Panel { Dock = DockStyle.Right, Width = 96 };
+    readonly Panel navBar = new Panel { Dock = DockStyle.Top, Height = 41, Padding = new Padding(10, 4, 10, 7) };
+    readonly Panel navLeft = new Panel { Dock = DockStyle.Left, Width = 96 };
+    readonly RoundedBox addressWrap = new RoundedBox { Dock = DockStyle.Fill, Radius = 9, Padding = new Padding(10, 5, 6, 4) };
+    readonly Label addressIcon = new Label { Dock = DockStyle.Left, Width = 20, Text = "\u2315", TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Segoe UI Symbol", 10.5f), Margin = Padding.Empty };
     readonly Panel divider = new Panel { Dock = DockStyle.Bottom, Height = 1 };
     readonly Panel contentArea = new Panel { Dock = DockStyle.Fill };
     readonly TextBox addressBar = new TextBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, Margin = Padding.Empty, Font = new Font("Microsoft YaHei UI", 9.5f) };
-    readonly Label hintLabel = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Microsoft YaHei UI", 11), Text = "原生 60fps 浏览器已就绪：在上方输入 HTTPS 网址，或点击「+」新建标签页" };
+    readonly Panel emptyStateHost = new Panel { Dock = DockStyle.Fill, Visible = false };
+    readonly Label emptyTitleLabel = new Label { AutoSize = false, Height = 30, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Bold), Text = "XUTI 智能浏览已就绪" };
+    readonly Label emptySubLabel = new Label { AutoSize = false, Height = 24, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Microsoft YaHei UI", 9.5f), Text = "点击下方按钮开启新网页，或在顶部地址栏直接输入关键词搜索" };
+    readonly Button emptyNewTabBtn;
     readonly Button newTabBtn;
     readonly Button backBtn;
     readonly Button fwdBtn;
@@ -1735,12 +1784,13 @@ sealed class EmbeddedBrowserHost : Panel {
     CoreWebView2Environment environment;
     EmbeddedTab activeTab;
     bool darkTheme;
+    bool addressFocused;
 
     static Button IconButton(string text, int x, int width, Action click) {
         var b = new Button {
             Text = text,
-            Location = new Point(x, 0),
-            Size = new Size(width, 26),
+            Location = new Point(x, 1),
+            Size = new Size(width, 28),
             FlatStyle = FlatStyle.Flat,
             TextAlign = ContentAlignment.MiddleCenter,
             Font = new Font("Microsoft YaHei UI", 9.5f),
@@ -1757,13 +1807,14 @@ sealed class EmbeddedBrowserHost : Panel {
     public EmbeddedBrowserHost() {
         Visible = false;
         BorderStyle = BorderStyle.None;
+        SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
 
         newTabBtn = new Button {
             Text = "+",
-            Size = new Size(26, 26),
+            Size = new Size(28, 28),
             FlatStyle = FlatStyle.Flat,
             TextAlign = ContentAlignment.MiddleCenter,
-            Font = new Font("Microsoft YaHei UI", 10f),
+            Font = new Font("Microsoft YaHei UI", 11f),
             Cursor = Cursors.Hand,
             TabStop = false,
             Margin = Padding.Empty,
@@ -1771,24 +1822,24 @@ sealed class EmbeddedBrowserHost : Panel {
         };
         newTabBtn.FlatAppearance.BorderSize = 0;
         newTabBtn.Click += (s, e) => {
-            if(environment!=null) { var ignored = OpenTabAsync(environment, null); }
+            if(environment != null) { var ignored = OpenTabAsync(environment, null); }
         };
         tips.SetToolTip(newTabBtn, "打开新标签页");
         tabListHost.Controls.Add(newTabBtn);
         tabListHost.Resize += (s, e) => LayoutTabs();
 
-        popoutBtn = IconButton("\u2197", 2, 28, () => {
-            string current = activeTab!=null && ShellPolicy.WebAddress(activeTab.Url) ? activeTab.Url : ShellPolicy.Origin;
+        popoutBtn = IconButton("\u2197", 4, 28, () => {
+            string current = activeTab != null && !activeTab.IsHomePage && ShellPolicy.WebAddress(activeTab.Url) ? activeTab.Url : ShellPolicy.Origin;
             var handler = PopoutRequested;
-            if(handler!=null) handler(current);
+            if(handler != null) handler(current);
         });
-        fullscreenBtn = IconButton("\u25a1", 32, 28, () => {
+        fullscreenBtn = IconButton("\u25a1", 34, 28, () => {
             var handler = WindowActionRequested;
-            if(handler!=null) handler("toggle-fullscreen");
+            if(handler != null) handler("toggle-fullscreen");
         });
-        closePanelBtn = IconButton("\u00bb", 62, 28, () => {
+        closePanelBtn = IconButton("\u00bb", 64, 28, () => {
             var handler = WindowActionRequested;
-            if(handler!=null) handler("close");
+            if(handler != null) handler("close");
         });
         tips.SetToolTip(popoutBtn, "弹出独立窗口");
         tips.SetToolTip(fullscreenBtn, "全屏查看 / 退出全屏");
@@ -1800,9 +1851,13 @@ sealed class EmbeddedBrowserHost : Panel {
         tabBar.Controls.Add(tabListHost);
         tabBar.Controls.Add(windowCtrl);
 
-        backBtn = IconButton("\u2190", 0, 28, () => { if(activeTab!=null && activeTab.Web.CoreWebView2!=null && activeTab.Web.CanGoBack) activeTab.Web.GoBack(); });
-        fwdBtn = IconButton("\u2192", 30, 28, () => { if(activeTab!=null && activeTab.Web.CoreWebView2!=null && activeTab.Web.CanGoForward) activeTab.Web.GoForward(); });
-        reloadBtn = IconButton("\u21bb", 60, 28, () => { if(activeTab!=null && activeTab.Web.CoreWebView2!=null) activeTab.Web.Reload(); });
+        backBtn = IconButton("\u2190", 0, 28, () => { if(activeTab != null && activeTab.Web.CoreWebView2 != null && activeTab.Web.CanGoBack) activeTab.Web.GoBack(); });
+        fwdBtn = IconButton("\u2192", 31, 28, () => { if(activeTab != null && activeTab.Web.CoreWebView2 != null && activeTab.Web.CanGoForward) activeTab.Web.GoForward(); });
+        reloadBtn = IconButton("\u21bb", 62, 28, () => {
+            if(activeTab == null || activeTab.Web.CoreWebView2 == null) return;
+            if(activeTab.IsHomePage) RenderHomePage(activeTab);
+            else activeTab.Web.Reload();
+        });
         tips.SetToolTip(backBtn, "后退");
         tips.SetToolTip(fwdBtn, "前进");
         tips.SetToolTip(reloadBtn, "刷新网页");
@@ -1810,93 +1865,172 @@ sealed class EmbeddedBrowserHost : Panel {
         navLeft.Controls.Add(fwdBtn);
         navLeft.Controls.Add(reloadBtn);
 
-        goBtn = IconButton("\u21b5", 0, 28, NavigateFromBar);
+        goBtn = IconButton("\u21b5", 0, 26, NavigateFromBar);
         goBtn.Dock = DockStyle.Right;
-        goBtn.Width = 30;
-        goBtn.Height = 27;
-        tips.SetToolTip(goBtn, "打开网址");
+        goBtn.Width = 26;
+        tips.SetToolTip(goBtn, "搜索或打开网址");
 
+        addressBar.HandleCreated += (s, e) => ApplyAddressPlaceholder();
+        addressBar.GotFocus += (s, e) => { addressFocused = true; RefreshAddressStyle(); };
+        addressBar.LostFocus += (s, e) => { addressFocused = false; RefreshAddressStyle(); };
         addressBar.KeyDown += (s, e) => {
             if(e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; NavigateFromBar(); }
         };
         addressWrap.Controls.Add(addressBar);
+        addressWrap.Controls.Add(addressIcon);
+        addressWrap.Controls.Add(goBtn);
 
         navBar.Controls.Add(addressWrap);
-        navBar.Controls.Add(goBtn);
         navBar.Controls.Add(navLeft);
+
+        emptyNewTabBtn = new Button {
+            Text = "+ 新建标签页",
+            Size = new Size(138, 36),
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+            Cursor = Cursors.Hand,
+            TabStop = false
+        };
+        emptyNewTabBtn.FlatAppearance.BorderSize = 0;
+        emptyNewTabBtn.Click += (s, e) => {
+            if(environment != null) { var ignored = OpenTabAsync(environment, null); }
+        };
+        emptyStateHost.Controls.Add(emptyTitleLabel);
+        emptyStateHost.Controls.Add(emptySubLabel);
+        emptyStateHost.Controls.Add(emptyNewTabBtn);
+        emptyStateHost.Resize += (s, e) => LayoutEmptyState();
 
         chrome.Controls.Add(divider);
         chrome.Controls.Add(navBar);
         chrome.Controls.Add(tabBar);
-        contentArea.Controls.Add(hintLabel);
+        contentArea.Controls.Add(emptyStateHost);
         Controls.Add(contentArea);
         Controls.Add(chrome);
-        Theme(false);
+        Controls.Add(leftBorder);
+        Theme(true);
         LayoutTabs();
+        LayoutEmptyState();
+    }
+
+    void ApplyAddressPlaceholder() {
+        try {
+            if(addressBar.IsHandleCreated) {
+                SendMessage(addressBar.Handle, EmSetCueBanner, (IntPtr)1, "搜索网页或输入网址，按 Enter 直达");
+            }
+        } catch { }
+    }
+
+    void LayoutEmptyState() {
+        int w = Math.Max(220, emptyStateHost.ClientSize.Width);
+        int h = Math.Max(160, emptyStateHost.ClientSize.Height);
+        int centerY = Math.Max(32, (h - 110) / 2);
+        emptyTitleLabel.SetBounds(24, centerY, w - 48, 30);
+        emptySubLabel.SetBounds(24, centerY + 34, w - 48, 24);
+        emptyNewTabBtn.Location = new Point((w - emptyNewTabBtn.Width) / 2, centerY + 72);
     }
 
     void LayoutTabs() {
         int avail = Math.Max(40, tabListHost.ClientSize.Width);
         int count = tabs.Count;
-        int pillWidth = count > 0 ? Math.Max(68, Math.Min(156, (avail - 32) / count - 4)) : 120;
+        int pillWidth = count > 0 ? Math.Max(78, Math.Min(164, (avail - 36) / count - 6)) : 128;
         int x = 0;
         foreach(var tab in tabs) {
-            tab.Pill.SetBounds(x, 0, pillWidth, 26);
-            x += pillWidth + 4;
+            tab.Pill.SetBounds(x, 0, pillWidth, 28);
+            x += pillWidth + 6;
         }
-        newTabBtn.Location = new Point(Math.Min(x, Math.Max(0, avail - 26)), 0);
+        newTabBtn.Location = new Point(Math.Min(x, Math.Max(0, avail - 28)), 0);
+    }
+
+    void RefreshAddressStyle() {
+        Color fill = darkTheme
+            ? (addressFocused ? Color.FromArgb(20, 26, 40) : Color.FromArgb(16, 20, 32))
+            : Color.White;
+        Color stroke = darkTheme
+            ? (addressFocused ? Color.FromArgb(88, 126, 255) : Color.FromArgb(34, 43, 66))
+            : (addressFocused ? Color.FromArgb(64, 108, 245) : Color.FromArgb(212, 220, 236));
+        addressWrap.FillColor = fill;
+        addressWrap.StrokeColor = stroke;
+        addressWrap.BackColor = navBar.BackColor;
+        addressBar.BackColor = fill;
+        addressIcon.BackColor = fill;
+        addressIcon.ForeColor = darkTheme
+            ? (addressFocused ? Color.FromArgb(132, 162, 255) : Color.FromArgb(124, 138, 170))
+            : (addressFocused ? Color.FromArgb(64, 108, 245) : Color.FromArgb(120, 132, 158));
+        goBtn.BackColor = fill;
+        goBtn.ForeColor = darkTheme ? Color.FromArgb(158, 172, 204) : Color.FromArgb(84, 96, 124);
+        goBtn.FlatAppearance.MouseOverBackColor = darkTheme ? Color.FromArgb(32, 40, 62) : Color.FromArgb(234, 240, 252);
+        addressWrap.Invalidate();
     }
 
     public void Theme(bool dark) {
         darkTheme = dark;
-        BackColor = dark ? Color.FromArgb(16, 18, 24) : Color.White;
-        chrome.BackColor = dark ? Color.FromArgb(18, 21, 29) : Color.FromArgb(241, 244, 250);
-        tabBar.BackColor = chrome.BackColor;
-        tabListHost.BackColor = chrome.BackColor;
-        windowCtrl.BackColor = chrome.BackColor;
-        navBar.BackColor = chrome.BackColor;
-        navLeft.BackColor = chrome.BackColor;
-        divider.BackColor = dark ? Color.FromArgb(34, 39, 52) : Color.FromArgb(222, 227, 238);
-        addressWrap.BackColor = dark ? Color.FromArgb(28, 32, 43) : Color.White;
-        addressBar.BackColor = addressWrap.BackColor;
-        addressBar.ForeColor = dark ? Color.FromArgb(232, 236, 248) : Color.FromArgb(32, 38, 56);
-        contentArea.BackColor = dark ? Color.FromArgb(16, 18, 24) : Color.White;
-        hintLabel.BackColor = contentArea.BackColor;
-        hintLabel.ForeColor = dark ? Color.FromArgb(160, 170, 194) : Color.FromArgb(100, 108, 128);
+        Color bg = dark ? Color.FromArgb(8, 11, 19) : Color.FromArgb(245, 247, 252);
+        Color chromeBg = dark ? Color.FromArgb(12, 16, 26) : Color.FromArgb(241, 244, 250);
+        BackColor = bg;
+        leftBorder.BackColor = dark ? Color.FromArgb(26, 34, 52) : Color.FromArgb(220, 226, 238);
+        chrome.BackColor = chromeBg;
+        tabBar.BackColor = chromeBg;
+        tabListHost.BackColor = chromeBg;
+        windowCtrl.BackColor = chromeBg;
+        navBar.BackColor = chromeBg;
+        navLeft.BackColor = chromeBg;
+        divider.BackColor = dark ? Color.FromArgb(24, 31, 48) : Color.FromArgb(222, 228, 240);
+        addressBar.ForeColor = dark ? Color.FromArgb(234, 240, 252) : Color.FromArgb(24, 32, 52);
+        contentArea.BackColor = bg;
+        emptyStateHost.BackColor = bg;
+        emptyTitleLabel.BackColor = bg;
+        emptyTitleLabel.ForeColor = dark ? Color.FromArgb(232, 238, 252) : Color.FromArgb(26, 34, 54);
+        emptySubLabel.BackColor = bg;
+        emptySubLabel.ForeColor = dark ? Color.FromArgb(146, 158, 186) : Color.FromArgb(100, 112, 138);
+        emptyNewTabBtn.BackColor = dark ? Color.FromArgb(62, 102, 244) : Color.FromArgb(52, 94, 238);
+        emptyNewTabBtn.ForeColor = Color.White;
+        emptyNewTabBtn.FlatAppearance.MouseOverBackColor = dark ? Color.FromArgb(80, 118, 252) : Color.FromArgb(68, 110, 248);
 
-        Color btnBg = chrome.BackColor;
-        Color btnFg = dark ? Color.FromArgb(186, 194, 214) : Color.FromArgb(72, 80, 102);
-        Color btnHover = dark ? Color.FromArgb(38, 44, 59) : Color.FromArgb(226, 231, 242);
-        foreach(Button b in new[]{newTabBtn, backBtn, fwdBtn, reloadBtn, goBtn, popoutBtn, fullscreenBtn, closePanelBtn}) {
+        Color btnBg = chromeBg;
+        Color btnFg = dark ? Color.FromArgb(172, 184, 210) : Color.FromArgb(72, 82, 108);
+        Color btnHover = dark ? Color.FromArgb(28, 36, 54) : Color.FromArgb(226, 232, 244);
+        foreach(Button b in new[]{newTabBtn, backBtn, fwdBtn, reloadBtn, popoutBtn, fullscreenBtn, closePanelBtn}) {
             b.BackColor = btnBg;
             b.ForeColor = btnFg;
             b.FlatAppearance.MouseOverBackColor = btnHover;
         }
+        RefreshAddressStyle();
         foreach(var tab in tabs) {
-            tab.Web.DefaultBackgroundColor = dark ? Color.FromArgb(16, 18, 24) : Color.White;
+            tab.Web.DefaultBackgroundColor = bg;
             RefreshTabStyle(tab);
+            if(tab.IsHomePage && tab.Ready && tab.Web.CoreWebView2 != null) {
+                SyncHomePageTheme(tab);
+            }
         }
     }
 
     void RefreshTabStyle(EmbeddedTab tab) {
         bool selected = tab == activeTab;
+        tab.Pill.BackColor = tabListHost.BackColor;
         if(darkTheme) {
-            tab.Pill.BackColor = selected ? Color.FromArgb(38, 46, 66) : Color.FromArgb(24, 27, 37);
-            tab.SelectBtn.BackColor = tab.Pill.BackColor;
-            tab.SelectBtn.ForeColor = selected ? Color.White : Color.FromArgb(168, 176, 198);
-            tab.SelectBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(46, 55, 78);
-            tab.CloseBtn.BackColor = tab.Pill.BackColor;
-            tab.CloseBtn.ForeColor = Color.FromArgb(148, 158, 180);
-            tab.CloseBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(58, 66, 90);
+            Color fill = selected ? Color.FromArgb(24, 32, 52) : Color.FromArgb(16, 21, 34);
+            Color stroke = selected ? Color.FromArgb(52, 68, 106) : Color.FromArgb(26, 34, 52);
+            tab.Pill.FillColor = fill;
+            tab.Pill.StrokeColor = stroke;
+            tab.SelectBtn.BackColor = fill;
+            tab.SelectBtn.ForeColor = selected ? Color.FromArgb(242, 246, 255) : Color.FromArgb(150, 162, 190);
+            tab.SelectBtn.FlatAppearance.MouseOverBackColor = selected ? Color.FromArgb(30, 40, 64) : Color.FromArgb(22, 29, 46);
+            tab.CloseBtn.BackColor = fill;
+            tab.CloseBtn.ForeColor = selected ? Color.FromArgb(164, 178, 208) : Color.FromArgb(116, 128, 156);
+            tab.CloseBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(44, 54, 82);
         } else {
-            tab.Pill.BackColor = selected ? Color.White : Color.FromArgb(228, 232, 242);
-            tab.SelectBtn.BackColor = tab.Pill.BackColor;
-            tab.SelectBtn.ForeColor = selected ? Color.FromArgb(25, 32, 48) : Color.FromArgb(90, 98, 120);
-            tab.SelectBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(236, 240, 248);
-            tab.CloseBtn.BackColor = tab.Pill.BackColor;
-            tab.CloseBtn.ForeColor = Color.FromArgb(120, 128, 146);
-            tab.CloseBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(215, 220, 234);
+            Color fill = selected ? Color.White : Color.FromArgb(230, 235, 245);
+            Color stroke = selected ? Color.FromArgb(208, 218, 238) : Color.FromArgb(218, 224, 238);
+            tab.Pill.FillColor = fill;
+            tab.Pill.StrokeColor = stroke;
+            tab.SelectBtn.BackColor = fill;
+            tab.SelectBtn.ForeColor = selected ? Color.FromArgb(22, 30, 50) : Color.FromArgb(88, 98, 122);
+            tab.SelectBtn.FlatAppearance.MouseOverBackColor = selected ? Color.FromArgb(248, 250, 255) : Color.FromArgb(236, 240, 250);
+            tab.CloseBtn.BackColor = fill;
+            tab.CloseBtn.ForeColor = Color.FromArgb(124, 134, 156);
+            tab.CloseBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(216, 224, 240);
         }
+        tab.Pill.Invalidate();
     }
 
     public void HidePanel() {
@@ -1913,6 +2047,7 @@ sealed class EmbeddedBrowserHost : Panel {
         if(Bounds != next) Bounds = next;
         if(!Visible) { Visible = true; BringToFront(); }
         LayoutTabs();
+        LayoutEmptyState();
         if(tabs.Count == 0) {
             await OpenTabAsync(env, url);
         } else if(url != null && ShellPolicy.WebAddress(url)) {
@@ -1923,7 +2058,7 @@ sealed class EmbeddedBrowserHost : Panel {
     public async Task NavigateAsync(CoreWebView2Environment env, string url, string command) {
         environment = env;
         if(command == "popout") {
-            string current = activeTab != null && ShellPolicy.WebAddress(activeTab.Url) ? activeTab.Url : ShellPolicy.Origin;
+            string current = activeTab != null && !activeTab.IsHomePage && ShellPolicy.WebAddress(activeTab.Url) ? activeTab.Url : ShellPolicy.Origin;
             var handler = PopoutRequested;
             if(handler != null) handler(current);
             return;
@@ -1943,17 +2078,321 @@ sealed class EmbeddedBrowserHost : Panel {
         if(activeTab.Web.CoreWebView2 == null) return;
         if(command == "back" && activeTab.Web.CanGoBack) activeTab.Web.GoBack();
         else if(command == "forward" && activeTab.Web.CanGoForward) activeTab.Web.GoForward();
-        else if(command == "reload") activeTab.Web.Reload();
+        else if(command == "reload") {
+            if(activeTab.IsHomePage) RenderHomePage(activeTab);
+            else activeTab.Web.Reload();
+        }
+    }
+
+    /// <summary>智能解析地址栏输入：合法 HTTPS 网址或域名直达，普通关键词自动通过百度检索，危险协议直接拦截。</summary>
+    public static string ResolveNavigationInput(string rawInput) {
+        if(rawInput == null) return null;
+        string value = rawInput.Trim();
+        if(value.Length == 0 || value.Length > 2048) return null;
+        if(Regex.IsMatch(value, @"^(?:javascript|data|vbscript|file|blob|about):", RegexOptions.IgnoreCase)) return null;
+        if(value.Contains("://")) {
+            return ShellPolicy.WebAddress(value) ? value : null;
+        }
+        bool looksLikeHost = !value.Any(Char.IsWhiteSpace) && value.Contains(".") &&
+            !value.StartsWith(".", StringComparison.Ordinal) &&
+            !value.EndsWith(".", StringComparison.Ordinal) &&
+            Regex.IsMatch(value, @"^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?::\d{1,5})?(?:[/?#].*)?$");
+        if(looksLikeHost) {
+            string candidate = "https://" + value;
+            if(ShellPolicy.WebAddress(candidate)) return candidate;
+        }
+        string searchUrl = "https://www.baidu.com/s?wd=" + Uri.EscapeDataString(value);
+        return ShellPolicy.WebAddress(searchUrl) ? searchUrl : null;
     }
 
     void NavigateFromBar() {
-        string value = addressBar.Text.Trim();
-        if(value.Length == 0) return;
-        if(!value.Contains("://")) value = "https://" + value;
-        if(!ShellPolicy.WebAddress(value)) return;
+        string target = ResolveNavigationInput(addressBar.Text);
+        if(String.IsNullOrEmpty(target)) return;
         if(environment != null) {
-            var ignored = NavigateAsync(environment, value, null);
+            var ignored = NavigateAsync(environment, target, null);
         }
+    }
+
+    void RenderHomePage(EmbeddedTab tab) {
+        if(tab == null || tab.Disposed || tab.Web.CoreWebView2 == null) return;
+        tab.IsHomePage = true;
+        tab.Url = "";
+        tab.Title = "新网页";
+        tab.SelectBtn.Text = "新网页";
+        if(tab == activeTab && !addressBar.Focused) addressBar.Text = "";
+        try {
+            tab.Web.CoreWebView2.NavigateToString(BuildNewTabHtml(darkTheme));
+        } catch { }
+        if(tab == activeTab) NotifyPageState();
+    }
+
+    void SyncHomePageTheme(EmbeddedTab tab) {
+        try {
+            string mode = darkTheme ? "dark" : "light";
+            var ignored = tab.Web.CoreWebView2.ExecuteScriptAsync("document.documentElement.setAttribute('data-theme','" + mode + "');");
+        } catch { }
+    }
+
+    /// <summary>生成与 XUTI 量子深空工作台视觉同源的 0ms 本地新网页起始页 HTML（支持深浅双主题与常用运营快捷入口）。</summary>
+    public static string BuildNewTabHtml(bool dark) {
+        string themeAttr = dark ? "dark" : "light";
+        return @"<!doctype html>
+<html lang=""zh-CN"" data-theme=""" + themeAttr + @""">
+<head>
+<meta charset=""utf-8"">
+<meta name=""viewport"" content=""width=device-width,initial-scale=1"">
+<title>新网页</title>
+<style>
+:root{
+  --bg-1:#070a12;--bg-2:#0d1323;--dot:rgba(148,176,240,.11);
+  --glow-1:rgba(70,114,255,.17);--glow-2:rgba(36,184,204,.11);
+  --text:#edf2ff;--muted:rgba(164,178,210,.76);--soft:rgba(134,149,182,.56);
+  --glass:rgba(17,23,38,.72);--glass-hover:rgba(24,33,54,.88);
+  --border:rgba(144,168,226,.14);--border-strong:rgba(116,148,255,.46);
+  --accent:#4f74ff;--accent-2:#6c8cff;--pill-bg:rgba(255,255,255,.045);
+  --shadow:0 16px 40px rgba(0,0,0,.38);
+}
+html[data-theme=""light""]{
+  --bg-1:#f6f8fd;--bg-2:#edf2fb;--dot:rgba(78,104,166,.12);
+  --glow-1:rgba(79,116,255,.13);--glow-2:rgba(32,178,200,.10);
+  --text:#172038;--muted:rgba(68,82,114,.76);--soft:rgba(104,118,148,.68);
+  --glass:rgba(255,255,255,.84);--glass-hover:rgba(255,255,255,.98);
+  --border:rgba(118,138,184,.22);--border-strong:rgba(68,108,246,.52);
+  --accent:#3d65f2;--accent-2:#5b7ef8;--pill-bg:rgba(34,52,96,.05);
+  --shadow:0 14px 34px rgba(32,54,108,.09);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;width:100%;overflow:hidden;font-family:""Microsoft YaHei UI"",""PingFang SC"",""Segoe UI"",system-ui,-apple-system,sans-serif;color:var(--text);background:var(--bg-1);user-select:none}
+body{
+  position:relative;display:flex;align-items:center;justify-content:center;
+  background:
+    radial-gradient(640px 380px at 16% 12%,var(--glow-1),transparent 65%),
+    radial-gradient(560px 360px at 88% 86%,var(--glow-2),transparent 68%),
+    linear-gradient(160deg,var(--bg-1) 0%,var(--bg-2) 100%);
+}
+body::before{
+  content:"""";position:fixed;inset:0;pointer-events:none;
+  background-image:radial-gradient(var(--dot) 1px,transparent 1px);
+  background-size:28px 28px;
+  mask-image:radial-gradient(ellipse 75% 70% at 50% 42%,#000 35%,transparent 100%);
+  -webkit-mask-image:radial-gradient(ellipse 75% 70% at 50% 42%,#000 35%,transparent 100%);
+}
+.stage{
+  position:relative;z-index:1;width:min(620px,calc(100% - 40px));
+  max-height:100%;overflow-y:auto;scrollbar-width:none;
+  display:flex;flex-direction:column;align-items:center;gap:24px;
+  padding:28px 6px 42px;
+}
+.stage::-webkit-scrollbar{display:none}
+.hero{display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center}
+.brand-pill{
+  display:inline-flex;align-items:center;gap:8px;padding:5px 13px;border-radius:999px;
+  border:1px solid var(--border);background:var(--glass);backdrop-filter:blur(14px);
+  font-size:11.5px;letter-spacing:.08em;color:var(--muted);
+}
+.brand-dot{
+  width:7px;height:7px;border-radius:50%;background:linear-gradient(135deg,#5a84ff,#3ed3d8);
+  box-shadow:0 0 10px rgba(90,132,255,.85);
+}
+.clock{
+  font-size:clamp(38px,5.4vw,52px);font-weight:300;letter-spacing:.04em;line-height:1.08;
+  font-variant-numeric:tabular-nums;color:var(--text);
+}
+.date-line{font-size:12.5px;color:var(--muted);letter-spacing:.04em}
+.search-shell{
+  width:100%;display:flex;align-items:center;gap:8px;padding:6px 7px 6px 16px;
+  border-radius:999px;border:1px solid var(--border);background:var(--glass);
+  backdrop-filter:blur(18px);box-shadow:var(--shadow);
+  transition:border-color .18s ease,box-shadow .18s ease,background-color .18s ease;
+}
+.search-shell:focus-within{
+  border-color:var(--border-strong);background:var(--glass-hover);
+  box-shadow:var(--shadow),0 0 0 3px rgba(79,116,255,.16);
+}
+.search-ic{width:16px;height:16px;flex-shrink:0;color:var(--muted)}
+.search-input{
+  flex:1;min-width:0;border:0;outline:0;background:transparent;
+  color:var(--text);font:inherit;font-size:13.5px;padding:8px 2px;
+}
+.search-input::placeholder{color:var(--soft)}
+.engines{
+  display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:999px;
+  background:var(--pill-bg);border:1px solid var(--border);flex-shrink:0;
+}
+.eng-btn{
+  border:0;background:transparent;color:var(--muted);font:inherit;font-size:11.5px;
+  padding:4px 9px;border-radius:999px;cursor:pointer;transition:all .15s ease;
+}
+.eng-btn:hover{color:var(--text)}
+.eng-btn.active{background:var(--accent);color:#fff;font-weight:600}
+.go-btn{
+  width:34px;height:34px;flex-shrink:0;border:0;border-radius:50%;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;
+  background:var(--pill-bg);color:var(--muted);transition:all .16s ease;
+}
+.go-btn.ready{background:linear-gradient(135deg,var(--accent),var(--accent-2));color:#fff;box-shadow:0 6px 16px rgba(79,116,255,.35)}
+.go-btn.ready:hover{transform:translateY(-1px);filter:brightness(1.06)}
+.section{width:100%;display:flex;flex-direction:column;gap:12px}
+.section-head{
+  display:flex;align-items:center;justify-content:space-between;padding:0 4px;
+  font-size:12px;font-weight:500;color:var(--muted);letter-spacing:.03em;
+}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:11px}
+@media(max-width:450px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.tile{
+  position:relative;display:flex;flex-direction:column;align-items:flex-start;gap:10px;
+  padding:13px 13px 12px;border-radius:14px;border:1px solid var(--border);
+  background:var(--glass);backdrop-filter:blur(14px);text-decoration:none;color:var(--text);
+  transition:transform .16s ease,border-color .16s ease,background-color .16s ease,box-shadow .16s ease;
+  overflow:hidden;
+}
+.tile::after{
+  content:"""";position:absolute;inset:0 0 auto 0;height:1px;
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.16),transparent);opacity:.5;
+}
+.tile:hover{
+  transform:translateY(-2px);border-color:var(--border-strong);background:var(--glass-hover);
+  box-shadow:0 10px 26px rgba(0,0,0,.22);
+}
+.badge{
+  width:34px;height:34px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;
+  color:#fff;font-size:13px;font-weight:700;letter-spacing:-.02em;flex-shrink:0;
+  box-shadow:0 6px 14px rgba(0,0,0,.22);
+}
+.t-vip{background:linear-gradient(135deg,#e43d8b,#9c35d6)}
+.t-jst{background:linear-gradient(135deg,#2188f4,#1db8d6)}
+.t-xhs{background:linear-gradient(135deg,#ff445a,#ff6f5c)}
+.t-dy{background:linear-gradient(135deg,#25283a,#1b88ff)}
+.t-tb{background:linear-gradient(135deg,#ff6c1e,#ff9b2f)}
+.t-bd{background:linear-gradient(135deg,#3366ff,#5c8aff)}
+.t-gg{background:linear-gradient(135deg,#25a86b,#3bc78b)}
+.t-bg{background:linear-gradient(135deg,#4f56f1,#26b7d4)}
+.tile-title{font-size:13px;font-weight:600;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.tile-sub{font-size:11px;color:var(--muted);line-height:1.25;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.hint{font-size:11.5px;color:var(--soft);text-align:center;letter-spacing:.02em;margin-top:2px}
+</style>
+</head>
+<body>
+<main class=""stage"">
+  <header class=""hero"">
+    <div class=""brand-pill""><span class=""brand-dot""></span><span>XUTI 序缇 · 智能浏览</span></div>
+    <div id=""clock"" class=""clock"">--:--</div>
+    <div id=""dateLine"" class=""date-line"">随时搜索全网资讯或直达业务站点</div>
+  </header>
+  <form id=""searchForm"" class=""search-shell"" autocomplete=""off"">
+    <svg class=""search-ic"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2"" stroke-linecap=""round"" stroke-linejoin=""round""><circle cx=""11"" cy=""11"" r=""7""/><line x1=""20"" y1=""20"" x2=""16.65"" y2=""16.65""/></svg>
+    <input id=""q"" class=""search-input"" type=""text"" placeholder=""搜索网页或输入网址，按 Enter 直达"" maxlength=""2048"" autofocus>
+    <div class=""engines"" role=""group"" aria-label=""搜索引擎"">
+      <button type=""button"" class=""eng-btn active"" data-engine=""baidu"">百度</button>
+      <button type=""button"" class=""eng-btn"" data-engine=""google"">Google</button>
+      <button type=""button"" class=""eng-btn"" data-engine=""bing"">Bing</button>
+    </div>
+    <button id=""goBtn"" type=""submit"" class=""go-btn"" aria-label=""开始搜索"">
+      <svg width=""15"" height=""15"" viewBox=""0 0 24 24"" fill=""none"" stroke=""currentColor"" stroke-width=""2.4"" stroke-linecap=""round"" stroke-linejoin=""round""><line x1=""12"" y1=""19"" x2=""12"" y2=""5""/><polyline points=""5 12 12 5 19 12""/></svg>
+    </button>
+  </form>
+  <section class=""section"">
+    <div class=""section-head""><span>常用直达</span><span>点击即可在内嵌视口打开</span></div>
+    <div class=""grid"">
+      <a class=""tile"" href=""https://vis.vip.com/"">
+        <span class=""badge t-vip"">唯</span>
+        <div><div class=""tile-title"">唯品会商家</div><div class=""tile-sub"">VIS 运营后台</div></div>
+      </a>
+      <a class=""tile"" href=""https://www.erp321.com/"">
+        <span class=""badge t-jst"">聚</span>
+        <div><div class=""tile-title"">聚水潭 ERP</div><div class=""tile-sub"">库存与订单</div></div>
+      </a>
+      <a class=""tile"" href=""https://www.xiaohongshu.com/"">
+        <span class=""badge t-xhs"">红</span>
+        <div><div class=""tile-title"">小红书</div><div class=""tile-sub"">爆款与种草</div></div>
+      </a>
+      <a class=""tile"" href=""https://www.douyin.com/"">
+        <span class=""badge t-dy"">抖</span>
+        <div><div class=""tile-title"">抖音</div><div class=""tile-sub"">视频与趋势</div></div>
+      </a>
+      <a class=""tile"" href=""https://www.taobao.com/"">
+        <span class=""badge t-tb"">淘</span>
+        <div><div class=""tile-title"">淘宝天猫</div><div class=""tile-sub"">竞品与类目</div></div>
+      </a>
+      <a class=""tile"" href=""https://www.baidu.com/"">
+        <span class=""badge t-bd"">百</span>
+        <div><div class=""tile-title"">百度</div><div class=""tile-sub"">中文检索</div></div>
+      </a>
+      <a class=""tile"" href=""https://www.google.com/"">
+        <span class=""badge t-gg"">G</span>
+        <div><div class=""tile-title"">Google</div><div class=""tile-sub"">全球资讯</div></div>
+      </a>
+      <a class=""tile"" href=""https://cn.bing.com/"">
+        <span class=""badge t-bg"">B</span>
+        <div><div class=""tile-title"">Bing</div><div class=""tile-sub"">智能检索</div></div>
+      </a>
+    </div>
+  </section>
+  <div class=""hint"">快捷键 / 聚焦搜索 · 顶部地址栏同样支持关键词搜索与网址直达</div>
+</main>
+<script>
+(function(){
+  var engine='baidu';
+  var engines={
+    baidu:function(v){return 'https://www.baidu.com/s?wd='+encodeURIComponent(v);},
+    google:function(v){return 'https://www.google.com/search?q='+encodeURIComponent(v);},
+    bing:function(v){return 'https://cn.bing.com/search?q='+encodeURIComponent(v);}
+  };
+  var q=document.getElementById('q'),go=document.getElementById('goBtn'),form=document.getElementById('searchForm');
+  var clock=document.getElementById('clock'),dateLine=document.getElementById('dateLine');
+  var weeks=['星期日','星期一','星期二','星期三','星期四','星期五','星期六'];
+  function tick(){
+    var d=new Date();
+    var hh=('0'+d.getHours()).slice(-2),mm=('0'+d.getMinutes()).slice(-2);
+    clock.textContent=hh+':'+mm;
+    dateLine.textContent=(d.getMonth()+1)+'月'+d.getDate()+'日 · '+weeks[d.getDay()];
+  }
+  tick(); setInterval(tick,15000);
+  var btns=document.querySelectorAll('.eng-btn');
+  for(var i=0;i<btns.length;i++){
+    btns[i].addEventListener('click',function(){
+      engine=this.getAttribute('data-engine')||'baidu';
+      for(var j=0;j<btns.length;j++){btns[j].classList.toggle('active',btns[j]===this);}
+      q.focus();
+    });
+  }
+  function syncReady(){go.classList.toggle('ready',!!q.value.trim());}
+  q.addEventListener('input',syncReady);
+  document.addEventListener('keydown',function(e){
+    if(e.key==='/' && document.activeElement!==q){e.preventDefault();q.focus();}
+  });
+  form.addEventListener('submit',function(e){
+    e.preventDefault();
+    var raw=q.value.trim();
+    if(!raw)return;
+    if(/^(?:javascript|data|vbscript|file|blob|about):/i.test(raw))return;
+    var url='';
+    if(/^https:\/\//i.test(raw)){url=raw;}
+    else if(!/\s/.test(raw)&&/^[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+(?::\d{1,5})?(?:[/?#].*)?$/.test(raw)){url='https://'+raw;}
+    else{url=(engines[engine]||engines.baidu)(raw);}
+    window.location.href=url;
+  });
+})();
+</script>
+</body>
+</html>";
+    }
+
+    public static void SelfTest() {
+        if(ResolveNavigationInput("https://vis.vip.com/") != "https://vis.vip.com/")
+            throw new Exception("Embedded browser should preserve valid HTTPS URLs");
+        if(ResolveNavigationInput("vis.vip.com") != "https://vis.vip.com")
+            throw new Exception("Embedded browser should upgrade bare hostnames to HTTPS");
+        string search = ResolveNavigationInput("2026 女装趋势");
+        if(search == null || !search.StartsWith("https://www.baidu.com/s?wd=", StringComparison.Ordinal) || !ShellPolicy.WebAddress(search))
+            throw new Exception("Embedded browser should turn search queries into safe HTTPS search URLs");
+        foreach(string bad in new[]{"", "   ", "javascript:alert(1)", "file:///C:/Windows/win.ini", "http://example.com"}) {
+            if(ResolveNavigationInput(bad) != null)
+                throw new Exception("Embedded browser accepted unsafe input: " + bad);
+        }
+        string darkHtml = BuildNewTabHtml(true), lightHtml = BuildNewTabHtml(false);
+        if(!darkHtml.Contains("data-theme=\"dark\"") || !lightHtml.Contains("data-theme=\"light\"") || darkHtml.Contains("localStorage"))
+            throw new Exception("Embedded browser new-tab HTML failed theme or sandbox check");
     }
 
     async Task OpenTabAsync(CoreWebView2Environment env, string initialUrl) {
@@ -1962,10 +2401,11 @@ sealed class EmbeddedBrowserHost : Panel {
             if(initialUrl != null && ShellPolicy.WebAddress(initialUrl)) await NavigateActiveAsync(env, initialUrl);
             return;
         }
-        var tab = new EmbeddedTab { Title = "新网页", Url = initialUrl ?? "" };
-        tab.Web = new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = darkTheme ? Color.FromArgb(16, 18, 24) : Color.White };
-        tab.Pill = new Panel { Height = 26, Width = 148, Margin = Padding.Empty };
-        tab.SelectBtn = new Button { Text = "新网页", Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(8, 0, 0, 0), Font = new Font("Microsoft YaHei UI", 9f), Cursor = Cursors.Hand, TabStop = false };
+        bool hasInitialUrl = !String.IsNullOrEmpty(initialUrl) && ShellPolicy.WebAddress(initialUrl);
+        var tab = new EmbeddedTab { Title = "新网页", Url = hasInitialUrl ? initialUrl : "", IsHomePage = !hasInitialUrl };
+        tab.Web = new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = darkTheme ? Color.FromArgb(8, 11, 19) : Color.FromArgb(245, 247, 252) };
+        tab.Pill = new RoundedBox { Height = 28, Width = 152, Radius = 8, Padding = new Padding(2, 1, 2, 1), Margin = Padding.Empty };
+        tab.SelectBtn = new Button { Text = "新网页", Dock = DockStyle.Fill, FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(8, 0, 0, 0), Font = new Font("Microsoft YaHei UI", 8.8f), Cursor = Cursors.Hand, TabStop = false };
         tab.SelectBtn.FlatAppearance.BorderSize = 0;
         tab.CloseBtn = new Button { Text = "\u00d7", Dock = DockStyle.Right, Width = 24, FlatStyle = FlatStyle.Flat, TextAlign = ContentAlignment.MiddleCenter, Font = new Font("Microsoft YaHei UI", 9.5f), Cursor = Cursors.Hand, TabStop = false };
         tab.CloseBtn.FlatAppearance.BorderSize = 0;
@@ -1994,18 +2434,27 @@ sealed class EmbeddedBrowserHost : Panel {
             };
             core.SourceChanged += (o, a) => {
                 if(ShellPolicy.WebAddress(core.Source)) {
+                    tab.IsHomePage = false;
                     tab.Url = core.Source;
                     if(tab == activeTab && !addressBar.Focused) addressBar.Text = tab.Url;
+                    if(tab == activeTab) NotifyPageState();
+                } else if(core.Source == "about:blank") {
+                    tab.IsHomePage = true;
+                    tab.Url = "";
+                    tab.Title = "新网页";
+                    tab.SelectBtn.Text = "新网页";
+                    if(tab == activeTab && !addressBar.Focused) addressBar.Text = "";
                     if(tab == activeTab) NotifyPageState();
                 }
             };
             core.DocumentTitleChanged += (o, a) => {
                 string t = core.DocumentTitle ?? "";
-                tab.Title = t.Length > 0 ? t : "网页";
+                tab.Title = tab.IsHomePage ? "新网页" : (t.Length > 0 ? t : "网页");
                 tab.SelectBtn.Text = tab.Title.Length > 10 ? tab.Title.Substring(0, 9) + "…" : tab.Title;
                 if(tab == activeTab) NotifyPageState();
             };
             core.NavigationCompleted += (o, a) => {
+                if(tab.IsHomePage) SyncHomePageTheme(tab);
                 if(tab == activeTab) NotifyPageState();
             };
             core.NewWindowRequested += (o, a) => {
@@ -2015,12 +2464,15 @@ sealed class EmbeddedBrowserHost : Panel {
                 }
             };
             Form owner = FindForm();
-            core.PermissionRequested += (o, a) => { if(owner!=null) BrowserWindow.Permission(owner, a, false); else a.State = CoreWebView2PermissionState.Deny; };
-            core.DownloadStarting += (o, a) => { if(owner!=null) BrowserWindow.Download(owner, a); else a.Cancel = true; };
+            core.PermissionRequested += (o, a) => { if(owner != null) BrowserWindow.Permission(owner, a, false); else a.State = CoreWebView2PermissionState.Deny; };
+            core.DownloadStarting += (o, a) => { if(owner != null) BrowserWindow.Download(owner, a); else a.Cancel = true; };
             core.WindowCloseRequested += (o, a) => CloseTab(tab);
             tab.Ready = true;
             if(!String.IsNullOrEmpty(tab.Url) && ShellPolicy.WebAddress(tab.Url)) {
+                tab.IsHomePage = false;
                 core.Navigate(tab.Url);
+            } else {
+                RenderHomePage(tab);
             }
         } catch {
             tab.SelectBtn.Text = "启动失败";
@@ -2033,6 +2485,7 @@ sealed class EmbeddedBrowserHost : Panel {
             await OpenTabAsync(env, url);
             return;
         }
+        activeTab.IsHomePage = false;
         activeTab.Url = url;
         addressBar.Text = url;
         if(activeTab.Ready && activeTab.Web.CoreWebView2 != null) {
@@ -2042,7 +2495,8 @@ sealed class EmbeddedBrowserHost : Panel {
 
     void ActivateTab(EmbeddedTab target) {
         activeTab = target;
-        hintLabel.Visible = target == null;
+        emptyStateHost.Visible = target == null;
+        if(target == null) LayoutEmptyState();
         foreach(var tab in tabs) {
             bool on = tab == target;
             tab.Web.Visible = on;
@@ -2050,7 +2504,7 @@ sealed class EmbeddedBrowserHost : Panel {
             RefreshTabStyle(tab);
         }
         if(target != null) {
-            addressBar.Text = target.Url ?? "";
+            addressBar.Text = target.IsHomePage ? "" : (target.Url ?? "");
         } else {
             addressBar.Text = "";
         }

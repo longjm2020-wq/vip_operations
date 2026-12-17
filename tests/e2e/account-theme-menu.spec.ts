@@ -749,6 +749,15 @@ test("入口页签支持右键固定与释放且跨会话保留，表头右键�
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const appearance = { mode: "dark", version: 1 };
+  let savedLayoutPreferences: Record<string, unknown> = {
+    columns: [
+      { key: "images", label: "图片", width: 110, type: "image" },
+      { key: "xutiStyleNo", label: "序缇款号", width: 140, type: "text" },
+      { key: "supplierColor", label: "供应商颜色", width: 130, type: "text" },
+      { key: "color", label: "标准颜色", width: 120, type: "text" },
+    ],
+  };
+  let savedLayoutRevision = 1;
 
   await page.route("**/api/v1/**", async (route) => {
     const path = new URL(route.request().url()).pathname.replace("/api/v1", "");
@@ -822,18 +831,20 @@ test("入口页签支持右键固定与释放且跨会话保留，表头右键�
       });
     }
     if (path.endsWith("/layout-preferences")) {
+      if (route.request().method() === "POST") {
+        const body = route.request().postDataJSON() as {
+          preferences?: Record<string, unknown>;
+        } | null;
+        if (body?.preferences) {
+          savedLayoutPreferences = body.preferences;
+          savedLayoutRevision += 1;
+        }
+      }
       return route.fulfill({
         json: {
           data: {
-            preferences: {
-              columns: [
-                { key: "images", label: "图片", width: 110, type: "image" },
-                { key: "xutiStyleNo", label: "序缇款号", width: 140, type: "text" },
-                { key: "supplierColor", label: "供应商颜色", width: 130, type: "text" },
-                { key: "color", label: "标准颜色", width: 120, type: "text" },
-              ],
-            },
-            revision: 1,
+            preferences: savedLayoutPreferences,
+            revision: savedLayoutRevision,
           },
         },
       });

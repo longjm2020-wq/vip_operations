@@ -46,8 +46,14 @@ export async function isArchive(tx: Tx) {
 }
 export async function archiveWorkspace(tx: Tx, c: Context) {
   requirePermission(c.actor, "product.read");
-  await rows(tx, "SELECT pg_advisory_xact_lock(91002)::text");
+  // 先无锁快查商品档案表，避免每次页面读取/轮询都串行抢占全局事务锁
   let table = await one(
+    tx,
+    "SELECT * FROM public.project_tables WHERE system_key='PRODUCT_ARCHIVE'",
+  );
+  if (table) return table;
+  await rows(tx, "SELECT pg_advisory_xact_lock(91002)::text");
+  table = await one(
     tx,
     "SELECT * FROM public.project_tables WHERE system_key='PRODUCT_ARCHIVE'",
   );
@@ -91,21 +97,17 @@ export async function archiveMetadata(c: Context) {
       const visibleFields = table.initial_layout === "empty" ? (await sharedFields(tx,String(table.id))).fields : canonicalFields;
       await registerArchiveFields(tx,c,canonicalFields.filter(field=>visibleFields.some(item=>item.key===field.key)),String(table.id));
       const layout = await canonicalizeLayout(tx,c,selectionLayoutSchema.parse({columns:visibleFields}),String(table.id));
-      const categories = camel(
-        await rows(
+      const [categoriesRaw, brandsRaw, suppliersRaw] = await Promise.all([
+        rows(
           tx,
           "SELECT c.id,c.name,c.status,EXISTS(SELECT 1 FROM public.categories child WHERE child.parent_id=c.id) AS has_children FROM public.categories c ORDER BY c.id",
         ),
-      );
-      const brands = camel(
-        await rows(tx, "SELECT id,name,status FROM public.brands ORDER BY id"),
-      );
-      const suppliers = camel(
-        await rows(
-          tx,
-          "SELECT id,name,status FROM public.suppliers ORDER BY id",
-        ),
-      );
+        rows(tx, "SELECT id,name,status FROM public.brands ORDER BY id"),
+        rows(tx, "SELECT id,name,status FROM public.suppliers ORDER BY id"),
+      ]);
+      const categories = camel(categoriesRaw);
+      const brands = camel(brandsRaw);
+      const suppliers = camel(suppliersRaw);
       return {
         id: String(table.id),
         name: table.name,
