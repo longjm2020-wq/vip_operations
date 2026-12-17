@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { App, Avatar, Button, Dropdown, Modal, Switch } from "antd";
 import {
   CheckOutlined,
-  CloseOutlined,
   DownOutlined,
   LogoutOutlined,
   MoonOutlined,
@@ -10,7 +9,6 @@ import {
   ReloadOutlined,
   RobotOutlined,
   SunOutlined,
-  UploadOutlined,
 } from "@ant-design/icons";
 import { api, queryClient } from "./api";
 import { useAppearance } from "./appearance";
@@ -23,10 +21,7 @@ import { Row, UserRoles } from "./shared";
 import { prepareUpload, readUpload } from "./upload-file";
 import {
   WORKSPACE_BACKDROP_THEMES,
-  clearCustomWorkspaceBackdrop,
-  readCustomWorkspaceBackdrop,
   readWorkspaceBackdropId,
-  saveCustomWorkspaceBackdropFile,
   subscribeWorkspaceBackdrop,
   writeWorkspaceBackdropId,
   type WorkspaceBackdropThemeId,
@@ -45,41 +40,18 @@ export function AccountMenu({
   const appearance = useAppearance();
   const [editing, setEditing] = useState(false),
     [busy, setBusy] = useState(false);
-  const [backdropBusy, setBackdropBusy] = useState(false);
-  const backdropFileRef = useRef<HTMLInputElement>(null);
   const [backdropId, setBackdropId] = useState<WorkspaceBackdropThemeId>(() =>
     readWorkspaceBackdropId(),
-  );
-  const [customBackdropSrc, setCustomBackdropSrc] = useState<string | null>(() =>
-    readCustomWorkspaceBackdrop(),
   );
   const [companionVisible, setCompanionVisible] = useState<boolean>(() =>
     readCompanionVisible(),
   );
   useEffect(() => {
-    const sync = (nextId: WorkspaceBackdropThemeId) => {
-      setBackdropId(nextId);
-      setCustomBackdropSrc(readCustomWorkspaceBackdrop());
-    };
     // 首次加载时，账号绑定可能在菜单订阅前就已完成。
-    sync(readWorkspaceBackdropId());
-    return subscribeWorkspaceBackdrop(sync);
+    setBackdropId(readWorkspaceBackdropId());
+    return subscribeWorkspaceBackdrop(setBackdropId);
   }, []);
   useEffect(() => subscribeCompanionVisible(setCompanionVisible), []);
-  const chooseBackdropFile = async (file?: File) => {
-    if (!file || backdropBusy) return;
-    setBackdropBusy(true);
-    try {
-      const saved = await saveCustomWorkspaceBackdropFile(file);
-      setCustomBackdropSrc(saved.src);
-      setBackdropId(saved.id);
-      message.success("界面背景已更新");
-    } catch (e) {
-      message.error((e as Error).message);
-    } finally {
-      setBackdropBusy(false);
-    }
-  };
   const [preview, setPreview] = useState<{
     data: string;
     type: string;
@@ -163,17 +135,6 @@ export function AccountMenu({
   };
   return (
     <>
-      <input
-        ref={backdropFileRef}
-        type="file"
-        aria-label="上传自定义界面背景"
-        accept="image/jpeg,image/png,image/webp"
-        hidden
-        onChange={(event) => {
-          void chooseBackdropFile(event.target.files?.[0]);
-          event.target.value = "";
-        }}
-      />
       <Dropdown
         trigger={["click"]}
         placement="bottomRight"
@@ -205,11 +166,9 @@ export function AccountMenu({
           },
         }}
         popupRender={(menu) => {
-          const activeLabel =
-            backdropId === "custom"
-              ? "自定义背景"
-              : WORKSPACE_BACKDROP_THEMES.find((item) => item.id === backdropId)
-                  ?.label;
+          const activeLabel = WORKSPACE_BACKDROP_THEMES.find(
+            (item) => item.id === backdropId,
+          )?.label;
           return (
             <div className="account-dropdown">
               <div className="account-dropdown-profile">
@@ -266,77 +225,6 @@ export function AccountMenu({
                       </button>
                     );
                   })}
-                  {customBackdropSrc ? (
-                    <>
-                      <div className="account-backdrop-custom-slot">
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={backdropId === "custom"}
-                          title="使用已上传的自定义背景"
-                          className={`account-backdrop-card${backdropId === "custom" ? " is-selected" : ""}`}
-                          onClick={() => {
-                            const next = writeWorkspaceBackdropId("custom");
-                            setBackdropId(next);
-                          }}
-                        >
-                          <img
-                            src={customBackdropSrc}
-                            alt="自定义背景"
-                            decoding="async"
-                          />
-                          <span
-                            className="account-backdrop-scrim"
-                            aria-hidden="true"
-                          />
-                          <span className="account-backdrop-label">自定义背景</span>
-                          {backdropId === "custom" && (
-                            <span
-                              className="account-backdrop-check"
-                              aria-hidden="true"
-                            >
-                              <CheckOutlined />
-                            </span>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          className="account-backdrop-remove"
-                          aria-label="移除自定义背景"
-                          title="移除自定义背景"
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            const next = clearCustomWorkspaceBackdrop();
-                            setCustomBackdropSrc(null);
-                            setBackdropId(next);
-                          }}
-                        >
-                          <CloseOutlined />
-                        </button>
-                      </div>
-                      <button
-                        type="button"
-                        className="account-backdrop-upload-bar"
-                        disabled={backdropBusy}
-                        title="重新上传 JPG / PNG / WebP 自定义背景"
-                        onClick={() => backdropFileRef.current?.click()}
-                      >
-                        <UploadOutlined />
-                        <span>{backdropBusy ? "处理中…" : "更换自定义背景"}</span>
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      className="account-backdrop-upload-bar"
-                      disabled={backdropBusy}
-                      title="上传本地 JPG / PNG / WebP 图片作为全站界面背景"
-                      onClick={() => backdropFileRef.current?.click()}
-                    >
-                      <UploadOutlined />
-                      <span>{backdropBusy ? "处理中…" : "上传背景"}</span>
-                    </button>
-                  )}
                 </div>
               </div>
               {!appearance.locked && (

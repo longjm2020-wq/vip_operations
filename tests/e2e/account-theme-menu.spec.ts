@@ -609,20 +609,38 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     .evaluate((el) => getComputedStyle(el).backgroundImage);
   expect(latticeImg).toContain("workspace-lattice-reveal.jpg");
 
-  const amber = page.locator(".account-dropdown").getByRole("radio", { name: /琥珀光庭/ });
-  await amber.click();
-  await expect(amber).toHaveAttribute("aria-checked", "true");
-  await expect(backdrop).toHaveAttribute("data-backdrop-id", "amber");
-  const court = backdrop.locator("canvas[data-amber-canvas]");
-  await expect(court).toBeVisible();
+  const pulse = page.locator(".account-dropdown").getByRole("radio", { name: /蓝移脉冲/ });
+  await pulse.click();
+  await expect(pulse).toHaveAttribute("aria-checked", "true");
+  await expect(backdrop).toHaveAttribute("data-backdrop-id", "pulse");
+  const pulseCanvas = backdrop.locator("canvas[data-pulse-canvas]");
+  await expect(pulseCanvas).toBeVisible();
   await expect(backdrop.locator("canvas")).toHaveCount(1);
-  await expect(page.locator(".account-backdrop-upload-bar")).toBeVisible();
+  await expect(page.locator(".account-backdrop-grid").getByRole("radio")).toHaveCount(4);
+  await expect(page.locator(".account-backdrop-upload-bar")).toHaveCount(0);
+  await expect(page.getByLabel("上传自定义界面背景")).toHaveCount(0);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const readPulse = () => pulseCanvas.evaluate((el: HTMLCanvasElement) => {
+    const sample = document.createElement("canvas");
+    sample.width = 120;
+    sample.height = 80;
+    sample.getContext("2d")!.drawImage(el, 0, 0, 120, 80);
+    return sample.toDataURL();
+  });
+  await page.waitForTimeout(150);
+  const still = await readPulse();
+  await page.mouse.click(650, 470);
+  await page.waitForTimeout(200);
+  expect(await readPulse()).toBe(still);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.mouse.move(280, 400);
+  await expect.poll(readPulse).not.toBe(still);
   await page.keyboard.press("Escape");
   await page.reload();
-  await expect(court).toBeVisible();
+  await expect(pulseCanvas).toBeVisible();
   await page.mouse.move(800, 480);
   await page.locator(".account-menu-trigger").click();
-  await expect(amber).toHaveAttribute("aria-checked", "true");
+  await expect(pulse).toHaveAttribute("aria-checked", "true");
   await page
     .locator(".account-dropdown")
     .getByRole("radio", { name: /深海波纹/ })

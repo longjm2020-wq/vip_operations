@@ -87,11 +87,11 @@
   pointer-events: none !important;
 }
 
-/* 折射光经过浮卡时仍保持小字对比度，其他背景沿用原有玻璃材质。 */
-:root[data-theme="dark"] .workspace-future:has([data-backdrop-id="amber"]) .welcome-card-chip {
-  --app-glass-surface: rgba(12, 13, 23, 0.46);
-  --app-glass-surface-hover: rgba(18, 20, 34, 0.65);
-  --app-subtle: #c6c6d2;
+/* 脉冲经过浮卡时仍保持小字对比度，其他背景沿用原有玻璃材质。 */
+:root[data-theme="dark"] .workspace-future:has([data-backdrop-id="pulse"]) .welcome-card-chip {
+  --app-glass-surface: rgba(8, 16, 36, 0.65);
+  --app-glass-surface-hover: rgba(13, 27, 54, 0.78);
+  --app-subtle: #c0cee3;
 }
 
 .welcome-card-chip {

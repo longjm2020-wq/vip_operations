@@ -33,13 +33,21 @@
   .workspace-future-backdrop-scrim {
   background: linear-gradient(180deg, #ffffff75, #ffffff30 56%, #ffffff60);
 }
-.workspace-future-backdrop[data-backdrop-id="amber"] .workspace-future-backdrop-scrim {
-  background:
-    radial-gradient(ellipse 46% 66% at 52% 43%, #080d194c, transparent),
-    linear-gradient(180deg, #080d1959, #1018291a 45%, #080d1933 74%, #060b1685);
+.workspace-future-backdrop[data-backdrop-id="pulse"] {
+  background: radial-gradient(ellipse 68% 80% at 55% 52%, #102042, #080f23 60%, #050916);
 }
-:root[data-theme="light"] .workspace-future-backdrop[data-backdrop-id="amber"] .workspace-future-backdrop-scrim {
-  background: linear-gradient(180deg, #fdfaff8c, #fffdf53d 55%, #f7f6fc85);
+:root[data-theme="light"] .workspace-future-backdrop[data-backdrop-id="pulse"] {
+  background: radial-gradient(ellipse at 55% 52%, #ffffff, #ecf4ff);
+}
+.workspace-future-backdrop[data-backdrop-id="pulse"] .workspace-future-backdrop-scrim {
+  background:
+    radial-gradient(ellipse 25% 10% at 55% 18%, #080f23a6 35%, transparent),
+    linear-gradient(180deg, #060c1b80, #060c1b22 31% 72%, #060c1b94);
+}
+:root[data-theme="light"] .workspace-future-backdrop[data-backdrop-id="pulse"] .workspace-future-backdrop-scrim {
+  background:
+    radial-gradient(ellipse 25% 10% at 55% 18%, #ffffff99 35%, transparent),
+    linear-gradient(180deg, #ffffff70, transparent 40% 65%, #ffffff94);
 }
 /* 亮色「量子神经织网」：反色 + multiply 去纯黑底（纯黑转纯白在正片叠底下完全透明），仅留晴空蓝青丝线 */
 :root[data-theme="light"]
@@ -79,23 +87,6 @@
     ellipse 92% 84% at 52% 48%,
     rgba(250, 252, 255, 0.16) 0%,
     rgba(240, 246, 254, 0.52) 100%
-  ) !important;
-}
-/* 亮色「自定义背景」：保留用户原图自然色彩不反色，叠加柔白薄雾兼顾画质与文字可读性 */
-:root[data-theme="light"]
-  .workspace-future-backdrop[data-backdrop-id="custom"]
-  .workspace-future-backdrop-image {
-  filter: brightness(1.04) saturate(0.94);
-  opacity: 0.34 !important;
-}
-:root[data-theme="light"]
-  .workspace-future-backdrop[data-backdrop-id="custom"]
-  .workspace-future-backdrop-scrim {
-  background: linear-gradient(
-    180deg,
-    rgba(249, 251, 255, 0.68) 0%,
-    rgba(245, 248, 254, 0.58) 50%,
-    rgba(241, 246, 253, 0.74) 100%
   ) !important;
 }
 :root[data-theme="light"]
@@ -159,10 +150,6 @@
     rgba(4, 9, 17, 0.32) 100%
   );
 }
-.workspace-future-backdrop[data-backdrop-id="custom"]
-  .workspace-future-backdrop-image {
-  opacity: 0.28;
-}
 .workspace-future-backdrop-scrim {
   position: absolute;
   inset: 0;
@@ -177,21 +164,6 @@
       rgba(0, 0, 0, 0.14) 0%,
       rgba(0, 0, 0, 0.04) 28%,
       rgba(0, 0, 0, 0.22) 100%
-    );
-}
-.workspace-future-backdrop[data-backdrop-id="custom"]
-  .workspace-future-backdrop-scrim {
-  background:
-    radial-gradient(
-      ellipse 88% 80% at 54% 48%,
-      rgba(0, 0, 0, 0.36) 0%,
-      rgba(0, 0, 0, 0.58) 100%
-    ),
-    linear-gradient(
-      180deg,
-      rgba(0, 0, 0, 0.38) 0%,
-      rgba(0, 0, 0, 0.28) 32%,
-      rgba(0, 0, 0, 0.42) 100%
     );
 }
 .workspace-future > .ant-layout {
