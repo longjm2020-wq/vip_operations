@@ -97,6 +97,7 @@ import {
   type WorkspaceStage,
   type WorkspaceStageTransitionEffect,
 } from "./assistant-hub-context";
+import { AssistantMarkdownText } from "./assistant-markdown";
 import {
   AssistantLiveTrace,
   AssistantMessageTrace,
@@ -2019,9 +2020,18 @@ export function PersonalAssistantProvider({
         setCreateProjectSignal((n) => n + 1);
       }
     };
+    const onGoHome = () => {
+      hologramReturnStageRef.current = null;
+      setArtifactPreview(undefined);
+      setBrowserSidebarOpen(false);
+      setStageRef.current("ambient", { effect: "depth" });
+    };
     window.addEventListener("xuti-desktop-quick-action", onQuickAction);
-    return () =>
+    window.addEventListener("xuti:workspace-go-home", onGoHome);
+    return () => {
       window.removeEventListener("xuti-desktop-quick-action", onQuickAction);
+      window.removeEventListener("xuti:workspace-go-home", onGoHome);
+    };
   }, [inWorkspace, navigate]);
   useEffect(() => {
     if (!inWorkspace || !allowed) return;
@@ -5377,10 +5387,18 @@ export function PersonalAssistantProvider({
                             <AssistantMessageTrace trace={item.trace} />
                           ) : null}
                           <div className="assistant-message-text">
-                            {extracted.cleanText ||
-                              (extracted.artifacts.length
-                                ? "已为你生成可视化页面，点击下方卡片即可在右侧面板直接查看成品与源码。"
-                                : "")}
+                            {(() => {
+                              const displayText =
+                                extracted.cleanText ||
+                                (extracted.artifacts.length
+                                  ? "已为你生成可视化页面，点击下方卡片即可在右侧面板直接查看成品与源码。"
+                                  : "");
+                              return item.role === "assistant" ? (
+                                <AssistantMarkdownText text={displayText} />
+                              ) : (
+                                displayText
+                              );
+                            })()}
                             {item.role === "assistant" && item.notice ? (
                               <div className="assistant-model-hint">
                                 {item.notice}
@@ -5451,34 +5469,37 @@ export function PersonalAssistantProvider({
                     })()}
                   />
                   {item.role === "assistant" && (
-                    <Button
-                      size="small"
-                      type="text"
-                      icon={
-                        speech.messageId === item.id ? (
-                          <StopOutlined />
-                        ) : (
-                          <SoundOutlined />
-                        )
-                      }
-                      aria-label={
-                        speech.messageId === item.id
-                          ? "停止小序朗读"
-                          : "小序朗读这条回复"
-                      }
-                      disabled={
-                        !speech.supported || !voiceStatus.data?.ready || busy
-                      }
-                      onClick={() => {
-                        if (speech.messageId === item.id) speech.stop();
-                        else {
-                          voice.stop();
-                          void speech.read(item.id);
+                    <div className="assistant-message-actions">
+                      <Button
+                        size="small"
+                        type="text"
+                        className={`assistant-speech-btn${speech.messageId === item.id ? " is-playing" : ""}`}
+                        icon={
+                          speech.messageId === item.id ? (
+                            <StopOutlined />
+                          ) : (
+                            <SoundOutlined />
+                          )
                         }
-                      }}
-                    >
-                      {speech.messageId === item.id ? "停止朗读" : "小序朗读"}
-                    </Button>
+                        aria-label={
+                          speech.messageId === item.id
+                            ? "停止小序朗读"
+                            : "小序朗读这条回复"
+                        }
+                        disabled={
+                          !speech.supported || !voiceStatus.data?.ready || busy
+                        }
+                        onClick={() => {
+                          if (speech.messageId === item.id) speech.stop();
+                          else {
+                            voice.stop();
+                            void speech.read(item.id);
+                          }
+                        }}
+                      >
+                        {speech.messageId === item.id ? "停止朗读" : "小序朗读"}
+                      </Button>
+                    </div>
                   )}
                   <AssistantBusinessResults
                     item={item}

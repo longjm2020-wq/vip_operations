@@ -89,9 +89,152 @@
 .agent-citations {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  margin: 10px 0;
+  gap: 10px;
+  margin: 14px 0 4px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--app-glass-border);
+  background: color-mix(in srgb, var(--app-glass-surface) 78%, transparent);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
   font-size: 12px;
+}
+.agent-citations-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.agent-citations-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--app-secondary);
+}
+.agent-citations-head-icon {
+  font-size: 12px;
+  color: var(--app-accent);
+  opacity: 0.9;
+}
+.agent-citations-head small {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--app-text);
+}
+.agent-citations-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--app-accent) 14%, transparent);
+  color: var(--app-accent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.agent-citations-toggle {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 3px 8px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--app-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: background-color 140ms var(--app-ease), color 140ms var(--app-ease);
+}
+.agent-citations-toggle:hover {
+  color: var(--app-text);
+  background: color-mix(in srgb, var(--app-secondary) 12%, transparent);
+}
+.agent-citations-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+@media (max-width: 680px) {
+  .agent-citations-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.agent-citation-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--app-glass-border) 95%, transparent);
+  background: color-mix(in srgb, var(--app-surface) 44%, transparent);
+  color: var(--app-text);
+  text-decoration: none;
+  transition:
+    border-color 150ms var(--app-ease),
+    background-color 150ms var(--app-ease),
+    transform 150ms var(--app-ease);
+}
+.agent-citation-card:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--app-accent-border) 68%, transparent);
+  background: color-mix(in srgb, var(--app-accent) 9%, var(--app-surface));
+  color: var(--app-text);
+}
+.agent-citation-index {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--app-accent) 14%, transparent);
+  color: var(--app-accent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.agent-citation-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.agent-citation-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--app-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-citation-host {
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--app-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-citation-arrow {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--app-secondary);
+  opacity: 0.55;
+  transition: opacity 150ms var(--app-ease), color 150ms var(--app-ease);
+}
+.agent-citation-card:hover .agent-citation-arrow {
+  opacity: 1;
+  color: var(--app-accent);
 }
 .agent-library-file {
   padding: 12px 0;

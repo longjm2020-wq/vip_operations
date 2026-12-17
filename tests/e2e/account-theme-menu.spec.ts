@@ -742,6 +742,31 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     path: test.info().outputPath("business-topbar-frosted-dark.png"),
     animations: "disabled",
   });
+
+  // 4. 全站任意页面（含业务页与工作台各子页签）点击左上角 LOGO 均统一回到「我的工作台」欢迎页首页（ambient）
+  await page.locator("a.brand").click();
+  await expect(page).toHaveURL(/\/my-workspace$/);
+  const stageRoot = page.locator(".workspace-stage");
+  const ambientTab = page.locator(".workspace-stage-nav-item[data-stage-tab='ambient']");
+  await expect(stageRoot).toHaveAttribute("data-stage", "ambient");
+  await expect(ambientTab).toHaveAttribute("aria-selected", "true");
+
+  // 在工作台内部切到「对话」页签后点击 LOGO，直接回到欢迎页首页
+  await page.locator(".workspace-stage-nav-item[data-stage-tab='chat']").click();
+  await expect(stageRoot).toHaveAttribute("data-stage", "chat");
+  await page.locator("a.brand").click();
+  await expect(stageRoot).toHaveAttribute("data-stage", "ambient");
+  await expect(ambientTab).toHaveAttribute("aria-selected", "true");
+
+  // 从工作台「目标」子页离开到其他业务页，再点击 LOGO 返回，也必须重置回到欢迎页首页
+  await page.locator(".workspace-stage-nav-item[data-stage-tab='goals']").click();
+  await expect(stageRoot).toHaveAttribute("data-stage", "goals");
+  await page.locator(".sidebar").getByRole("link", { name: "运营中心" }).click();
+  await expect(page).not.toHaveURL(/\/my-workspace$/);
+  await page.locator("a.brand").click();
+  await expect(page).toHaveURL(/\/my-workspace$/);
+  await expect(stageRoot).toHaveAttribute("data-stage", "ambient");
+  await expect(ambientTab).toHaveAttribute("aria-selected", "true");
 });
 
 test("入口页签支持右键固定与释放且跨会话保留，表头右键菜单图标对齐精美", async ({

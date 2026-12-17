@@ -27,6 +27,10 @@ import {
   EyeOutlined,
   FileOutlined,
   DeleteOutlined,
+  LinkOutlined,
+  ExportOutlined,
+  DownOutlined,
+  UpOutlined,
 } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -545,6 +549,90 @@ export function AgentJobCard({
     </section>
   );
 }
+const INITIAL_CITATIONS_VISIBLE = 4;
+
+function citationHostname(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.replace(/^www\./i, "");
+  } catch {
+    return "";
+  }
+}
+
+function AgentCitationsList({
+  citations,
+}: {
+  citations: NonNullable<AssistantMessage["citations"]>;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const hasMore = citations.length > INITIAL_CITATIONS_VISIBLE;
+  const visible = expanded
+    ? citations
+    : citations.slice(0, INITIAL_CITATIONS_VISIBLE);
+
+  return (
+    <section className="agent-citations" aria-label="参考来源列表">
+      <div className="agent-citations-head">
+        <span className="agent-citations-head-left">
+          <LinkOutlined className="agent-citations-head-icon" aria-hidden />
+          <small>参考来源</small>
+          <span className="agent-citations-count" aria-hidden="true">
+            {citations.length}
+          </span>
+        </span>
+        {hasMore && (
+          <button
+            type="button"
+            className="agent-citations-toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {expanded ? (
+              <>
+                收起 <UpOutlined aria-hidden />
+              </>
+            ) : (
+              <>
+                展开全部 {citations.length} 条 <DownOutlined aria-hidden />
+              </>
+            )}
+          </button>
+        )}
+      </div>
+      <div className="agent-citations-grid">
+        {visible.map((c, idx) => {
+          const title = assistantPublicText(c.title);
+          const safeHref = /^https?:\/\//i.test(c.url) ? c.url : undefined;
+          const host = safeHref ? citationHostname(safeHref) : "";
+          return (
+            <a
+              key={`${c.url}-${idx}`}
+              className="agent-citation-card"
+              href={safeHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={title}
+            >
+              <span className="agent-citation-index" aria-hidden="true">
+                {idx + 1}
+              </span>
+              <span className="agent-citation-body">
+                <span className="agent-citation-title">{title}</span>
+                {host && (
+                  <span className="agent-citation-host" aria-hidden="true">
+                    {host}
+                  </span>
+                )}
+              </span>
+              <ExportOutlined className="agent-citation-arrow" aria-hidden />
+            </a>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function AgentMessageResults({
   item,
   jobs,
@@ -563,19 +651,7 @@ export function AgentMessageResults({
           <AgentJobCard key={job.id} job={job} />
         ))}
       {!!item.citations?.length && (
-        <div className="agent-citations">
-          <small>参考来源</small>
-          {item.citations.map((c) => (
-            <a
-              key={c.url}
-              href={/^https?:\/\//i.test(c.url) ? c.url : undefined}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {assistantPublicText(c.title)}
-            </a>
-          ))}
-        </div>
+        <AgentCitationsList citations={item.citations} />
       )}
     </div>
   );

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { RightOutlined } from "@ant-design/icons";
+import { AssistantMarkdownText } from "./assistant-markdown";
 import type {
   AssistantExecutionTrace,
   AssistantTraceStep,
@@ -258,8 +259,10 @@ export function AssistantLiveTrace({
       {remote?.streamedText && (
         <div className="assistant-stream-preview">
           <div className="assistant-message-text">
-            {remote.streamedText}
-            <span className="assistant-stream-cursor" aria-hidden />
+            <AssistantMarkdownText
+              text={remote.streamedText}
+              trailing={<span className="assistant-stream-cursor" aria-hidden />}
+            />
           </div>
         </div>
       )}

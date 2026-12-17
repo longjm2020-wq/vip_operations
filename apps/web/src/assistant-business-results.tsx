@@ -3,6 +3,7 @@ import {
   ArrowRightOutlined,
   CheckCircleOutlined,
   ReloadOutlined,
+  RightOutlined,
 } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 import type {
@@ -42,8 +43,14 @@ export function AssistantBusinessResults({
           open={!evidence.ok}
         >
           <summary>
-            <CheckCircleOutlined /> {evidence.title}
-            <Tag>{evidence.ok ? "已查询" : "未完成"}</Tag>
+            <CheckCircleOutlined className="assistant-evidence-icon" />
+            <span className="assistant-evidence-title" title={evidence.title}>
+              {evidence.title}
+            </span>
+            <Tag className={`assistant-evidence-tag${evidence.ok ? " is-ok" : " is-pending"}`}>
+              {evidence.ok ? "已查询" : "未完成"}
+            </Tag>
+            <RightOutlined className="assistant-evidence-chevron" aria-hidden />
           </summary>
           <p>{evidence.summary}</p>
           {evidence.rows?.map((row, index) => (

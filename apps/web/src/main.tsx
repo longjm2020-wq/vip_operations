@@ -388,10 +388,21 @@ function Workspace({ user }: { user: Row }) {
         {mobileWorkspace && workspaceNavOpen && <button type="button" className="workspace-nav-scrim" aria-label="关闭工作区导航" onClick={() => setWorkspaceNavOpen(false)} />}
         <Layout.Sider width={224} collapsed={navCollapsed} collapsedWidth={mobileWorkspace ? 0 : 60} className="sidebar">
           <Link
-            to={
-              "/my-workspace"
-            }
+            to="/my-workspace"
             className="brand"
+            onClick={(event) => {
+              if (
+                event.button !== 0 ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey
+              ) {
+                return;
+              }
+              setWorkspaceNavOpen(false);
+              window.dispatchEvent(new CustomEvent("xuti:workspace-go-home"));
+            }}
           >
             <BrandMark collapsed={navCollapsed} />
           </Link>
