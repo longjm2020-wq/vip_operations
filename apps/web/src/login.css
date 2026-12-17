@@ -1,0 +1,172 @@
+.login {
+  --login-x: clamp(32px, 5vw, 108px);
+  --login-y: clamp(24px, 5vh, 64px);
+  --login-panel: rgb(11 19 38 / 74%);
+  --login-edge: rgb(184 213 255 / 18%);
+  --login-shadow: rgb(0 4 18 / 36%);
+  --login-shade: rgb(5 10 24 / 65%);
+  --login-accent: linear-gradient(105deg, #ecf5ff, #9bcaff 55%, #729eff);
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding: var(--login-y) var(--login-x);
+  color: var(--app-text);
+}
+:root[data-theme="light"] .login {
+  --login-panel: rgb(255 255 255 / 77%);
+  --login-edge: rgb(119 155 211 / 27%);
+  --login-shadow: rgb(34 75 141 / 13%);
+  --login-shade: rgb(246 251 255 / 63%);
+  --login-accent: linear-gradient(105deg, #183e92, #2562cb 48%, #377de3);
+}
+.login .workspace-future-backdrop {
+  z-index: -1;
+}
+.login .workspace-future-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 35% 41% at 21% 49%, var(--login-shade), transparent),
+    linear-gradient(0deg, var(--login-shade), transparent 18% 85%, var(--login-shade));
+}
+.login-brand .brand-wordmark {
+  width: clamp(142px, 11.5vw, 208px);
+  height: clamp(38px, 3vw, 54px);
+}
+.theme-control-standalone:has(~ .login) {
+  position: absolute;
+  top: calc(clamp(24px, 5vh, 64px) + 4px);
+  right: clamp(32px, 5vw, 108px);
+}
+.login-brand .brand-wordmark::after {
+  mask-position: left center;
+  -webkit-mask-position: left center;
+}
+.login-box .ant-checkbox:not(.ant-checkbox-checked) .ant-checkbox-inner {
+  border-color: var(--app-subtle);
+}
+.login-content {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: min(100%, 1460px);
+  padding: 42px min(5vw, 86px);
+  margin: auto;
+  gap: 32px;
+}
+.login-slogan {
+  font-size: clamp(40px, 4.15vw, 76px);
+  line-height: 1.4;
+  font-weight: 650;
+  letter-spacing: .025em;
+  margin: 0 0 .5em;
+  white-space: nowrap;
+}
+.login-slogan span {
+  color: transparent;
+  background: var(--login-accent);
+  background-clip: text;
+  -webkit-background-clip: text;
+}
+.login-box {
+  width: min(100%, 430px);
+  padding: clamp(32px, 3vw, 44px);
+  border: 1px solid var(--login-edge);
+  border-radius: 24px;
+  background: linear-gradient(135deg, #9ecbff0d, transparent 55%), var(--login-panel);
+  box-shadow: inset 0 1px 0 #ffffff10, 0 24px 80px var(--login-shadow);
+  backdrop-filter: blur(28px) saturate(125%);
+  -webkit-backdrop-filter: blur(28px) saturate(125%);
+}
+.login-box h2 {
+  color: var(--app-text);
+  font-weight: 650;
+  font-size: 30px;
+  line-height: 1.35;
+  margin: 0;
+}
+.login-description {
+  margin: 8px 0 30px;
+  font-size: 14px;
+  color: var(--app-secondary);
+}
+.login-box .ant-form-item {
+  margin-bottom: 20px;
+}
+.login-box .ant-form-item-label > label {
+  color: var(--app-text);
+  font-size: 14px;
+  font-weight: 500;
+}
+.login-box .ant-input-affix-wrapper {
+  min-height: 48px;
+  padding-inline: 15px;
+  border-radius: 11px;
+}
+.login-box .ant-input-prefix {
+  color: var(--app-secondary);
+  margin-inline-end: 11px;
+}
+.login-box .ant-input {
+  font-size: 15px;
+}
+.login-box .ant-input::placeholder {
+  color: var(--app-subtle);
+}
+.login-box .ant-checkbox-wrapper {
+  color: var(--app-secondary);
+}
+.login-box .ant-btn-primary {
+  height: 48px;
+  border-radius: 11px;
+  font-size: 16px;
+  font-weight: 600;
+  gap: 10px;
+  background: linear-gradient(112deg, #347bf2, #2660d2);
+  box-shadow: inset 0 1px 0 #ffffff26, 0 6px 24px #2269df35;
+}
+.login-box .ant-btn-primary:not(:disabled):hover {
+  background: linear-gradient(112deg, #4488ff, #2968de);
+}
+.login-note, .login-scene {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.login-note {
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--app-secondary);
+  letter-spacing: .06em;
+}
+.login-scene svg {
+  color: var(--app-accent);
+}
+@media (max-width: 1060px) {
+  .login-content { padding-inline: 0; }
+}
+@media (max-width: 850px) {
+  .login {
+    --login-x: clamp(18px, 5vw, 32px);
+    --login-y: 24px;
+  }
+  .theme-control-standalone:has(~ .login) {
+    top: 25px;
+    right: clamp(18px, 5vw, 32px);
+  }
+  .login-brand .brand-wordmark { width: 128px; height: 34px; }
+  .login-content { justify-content: center; padding-block: 32px; }
+  .login-slogan { display: none; }
+  .login-box { padding: 32px clamp(22px, 6vw, 36px); border-radius: 20px; }
+  .login-box h2 { font-size: 26px; }
+  .login-box .ant-input { font-size: 16px; }
+  .login-description { margin-bottom: 24px; }
+  .login-note { justify-content: center; font-size: 12px; }
+  .login-scene { display: none; }
+}
+@media (forced-colors: active) {
+  .login-slogan span { color: CanvasText; }
+}

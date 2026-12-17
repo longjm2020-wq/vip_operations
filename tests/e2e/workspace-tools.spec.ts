@@ -739,14 +739,20 @@ test("工作台忽略旧的浏览器模式，常用电脑仅随自动分流请�
   expect(payload).not.toHaveProperty("browserExecution");
 });
 
-test("小序眼嘴平滑跟随和回中，眨眼口型不受减少动态限制，不启动任务", async ({
+test("小序光核的双眼和声波跟随指针并回中，眨眼与语音反馈不启动任务", async ({
   page,
 }) => {
   const state = await fixture(page);
   await page.emulateMedia({ reducedMotion: "reduce" });
+  // 光核也可以停在侧栏，先在中部留出双向跟随所需的空间。
+  await page.addInitScript(() => {
+    localStorage.setItem("xuti-companion-position:105", JSON.stringify({ x: 0.42, y: 0.46 }));
+  });
   await page.goto("/my-workspace");
   const figure = page.locator(".workspace-companion .companion-figure");
   await expect(figure).toBeVisible();
+  await expect(figure.locator(".companion-core")).toBeVisible();
+  await expect(figure.locator(".companion-orbit-front")).toBeVisible();
   const face = () =>
     figure.evaluate((element) => {
       const eye = element.querySelector(
@@ -783,13 +789,11 @@ test("小序眼嘴平滑跟随和回中，眨眼口型不受减少动态限制�
       .poll(
         async () => {
           const next = await figure.boundingBox();
-          const center = await page
-            .getByRole("region", { name: "工作台中栏", exact: true })
-            .boundingBox();
-          if (!next || !center) return false;
+          const viewport = page.viewportSize();
+          if (!next || !viewport) return false;
           const inside =
-            next.x >= center.x &&
-            next.x + next.width <= center.x + center.width;
+            next.x >= 0 && next.x + next.width <= viewport.width &&
+            next.y >= 0 && next.y + next.height <= viewport.height;
           stable =
             inside &&
             previousBounds &&

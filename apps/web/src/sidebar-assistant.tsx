@@ -4,33 +4,6 @@ import { useAssistantHub } from "./assistant-hub-context";
 import { activityFingerprint } from "../../../packages/contracts/src/assistant-activity";
 import "./sidebar-assistant.css";
 import { CompanionVoice } from "./companion-voice";
-import xiaoxuFront from "./assets/xiaoxu/front.webp";
-import xiaoxuBack from "./assets/xiaoxu/back.webp";
-import xiaoxuThreeQuarterLeft from "./assets/xiaoxu/three-quarter-left.webp";
-import xiaoxuThreeQuarterRight from "./assets/xiaoxu/three-quarter-right.webp";
-
-const companionPoses = [
-  ["front", xiaoxuFront],
-  ["back", xiaoxuBack],
-  ["three-quarter-left", xiaoxuThreeQuarterLeft],
-  ["three-quarter-right", xiaoxuThreeQuarterRight],
-] as const;
-
-const companionMouths = {
-  front: {
-    smile: "M 297.80 351.00 C 312.00 361.50, 329.00 360.30, 343.20 351.00",
-    open: { cx: 320.5, cy: 355.5, rx: 18, ry: 8.5 },
-  },
-  "three-quarter-left": {
-    smile: "M 227.20 373.53 C 238.33 384.40, 251.67 383.70, 262.80 373.97",
-    open: { cx: 245, cy: 378.5, rx: 14, ry: 7 },
-  },
-  "three-quarter-right": {
-    smile: "M 403.20 358.70 C 413.67 367.40, 426.33 367.70, 436.80 353.30",
-    open: { cx: 420, cy: 360.5, rx: 14, ry: 7 },
-  },
-} as const;
-
 export function SidebarAssistant({
   floating = false,
   docked = false,
@@ -141,10 +114,10 @@ export function SidebarAssistant({
           compact
             ? "点击回到文字对话"
             : docked
-              ? "点击身体打开文字对话 · 点嘴实时语音 · 拖动离巢 · Home 回巢"
+              ? "点击光核打开文字对话 · 点下方声波实时语音 · 拖动离巢 · Home 回巢"
               : floating
-                ? "点击身体打开文字对话 · 点嘴实时语音 · 拖动自由放置 · 方向键移动 · Home 寻找空位"
-                : "点击身体打开文字对话 · 点嘴实时语音"
+                ? "点击光核打开文字对话 · 点下方声波实时语音 · 拖动自由放置 · 方向键移动 · Home 寻找空位"
+                : "点击光核打开文字对话 · 点下方声波实时语音"
         }
         onClick={(event) => {
           onInteract?.();
@@ -160,64 +133,31 @@ export function SidebarAssistant({
         }}
       >
         <div className="companion-stage" aria-hidden="true">
-          {!floating && <div className="companion-grid" />}
-          <div className="companion-robot">
-            {!floating && <div className="companion-shadow" />}
-            <div className="companion-body">
-              <div className="companion-figure" ref={figure}>
-                {companionPoses.map(([pose, src]) => (
-                  <div
-                    key={pose}
-                    className={`companion-pose companion-pose-${pose}`}
-                  >
-                    <img src={src} alt="" draggable={false} />
-                    {pose !== "back" ? (
-                      <>
-                        <span className="companion-eyes">
-                          <span className="companion-eye companion-eye-left">
-                            <span className="companion-eye-dot" />
-                          </span>
-                          <span className="companion-eye companion-eye-right">
-                            <span className="companion-eye-dot" />
-                          </span>
-                        </span>
-                        <svg
-                          className="companion-mouth"
-                          viewBox="0 0 640 640"
-                          aria-hidden="true"
-                        >
-                          <path
-                            className="companion-mouth-smile"
-                            d={companionMouths[pose].smile}
-                          />
-                          <ellipse
-                            className="companion-mouth-open"
-                            cx={companionMouths[pose].open.cx}
-                            cy={companionMouths[pose].open.cy}
-                            rx={companionMouths[pose].open.rx}
-                            ry={companionMouths[pose].open.ry}
-                          />
-                          {hub.allowed && !compact && (
-                            <ellipse
-                              className="companion-mouth-hitbox"
-                              cx={companionMouths[pose].open.cx}
-                              cy={companionMouths[pose].open.cy + 1.5}
-                              rx={42}
-                              ry={21}
-                            >
-                              <title>点嘴进行实时语音聊天</title>
-                            </ellipse>
-                          )}
-                        </svg>
-                      </>
-                    ) : null}
-                  </div>
-                ))}
+          <div className="companion-body">
+            <div className="companion-figure" ref={figure}>
+              <div className="companion-orbit" />
+              <div className="companion-core" />
+              <div className="companion-corona" />
+              <div className="companion-pose-front">
+                <span className="companion-eye companion-eye-left">
+                  <span className="companion-eye-dot" />
+                </span>
+                <span className="companion-eye companion-eye-right">
+                  <span className="companion-eye-dot" />
+                </span>
+                <span className="companion-mouth">
+                  {[0, 1, 2, 3, 4].map((bar) => (
+                    <span key={bar} className="companion-mouth-open" />
+                  ))}
+                  {hub.allowed && !compact && (
+                    <span
+                      className="companion-mouth-hitbox"
+                      title="点击声波进行实时语音聊天"
+                    />
+                  )}
+                </span>
               </div>
-              <span className="companion-sleep">
-                <span>z</span>
-                <span>z</span>
-              </span>
+              <div className="companion-orbit companion-orbit-front" />
             </div>
           </div>
         </div>

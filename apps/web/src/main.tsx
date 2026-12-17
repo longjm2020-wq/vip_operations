@@ -1,8 +1,8 @@
 import { clearSelectionWorkspaceCache, SelectionWorkspace } from "./selection-workspace";
-import { BrandVideo } from "./brand-video";
 import { FloatingPanels } from "./floating-panels";
 import { DesktopUpdateNotice } from "./desktop-update-notice";
-import { WorkspaceShellBackdrop } from "./workspace-shell-backdrop";
+import { WorkspaceBackdrop, WorkspaceShellBackdrop } from "./workspace-shell-backdrop";
+import { WORKSPACE_BACKDROP_THEMES } from "./workspace-backdrop-themes";
 import { askXiaoxuFromPage } from "./assistant-bridge";
 import {
   resolveVipWorkspaceRoute,
@@ -59,6 +59,9 @@ import {
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   ArrowLeftOutlined,
+  ArrowRightOutlined,
+  UserOutlined,
+  LockOutlined,
   HomeOutlined,
   MessageOutlined,
   ThunderboltOutlined,
@@ -90,6 +93,7 @@ const ProjectsPage = lazyPage(() => import("./projects").then(module => ({ defau
 const ProjectDetailPage = lazyPage(() => import("./projects").then(module => ({ default: module.ProjectDetailPage })));
 import "./style.css";
 import "./workspace-shell.css";
+import "./login.css";
 import { AppearanceProvider, ThemeToggle } from "./appearance";
 import { useGlobalDropdownOutsideDismiss } from "./dropdown-dismiss";
 const coreFeatureSummary = "流式多模态对话与代码解释器 · URL 上下文与文件检索 · 通用任务执行引擎与统一进度卡 · 作战室与 AI 员工并行交付 · 公司知识库 · 智选模型与用量 · 实时语音 · 网页搜索与电脑操作 · AI 桌面独立操作 · 文档与图片 · 批量服装口播与音色复刻 · 经营分析与商品决策 · 聚水潭库存与每日监控强提醒 · 智能补货闭环 · 协作表格 · AIGC";
@@ -109,34 +113,50 @@ function BrandMark({ collapsed = false }: { collapsed?: boolean }) {
     />
   );
 }
+const LOGIN_BACKDROP_KEY = "xuti.login.lastBackdrop";
+
 function Login() {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const [background] = useState(() => {
+    let previous: string | null = null;
+    try {
+      previous = sessionStorage.getItem(LOGIN_BACKDROP_KEY);
+    } catch {
+      // 受限浏览器仍可随机展示四款背景。
+    }
+    const choices = WORKSPACE_BACKDROP_THEMES.filter(
+      (item) => item.id !== previous,
+    );
+    return choices[Math.floor(Math.random() * choices.length)];
+  });
+  React.useEffect(() => {
+    try {
+      sessionStorage.setItem(LOGIN_BACKDROP_KEY, background.id);
+    } catch {
+      // 登录不依赖浏览器存储。
+    }
+  }, [background]);
+
   return (
-    <div className="login">
-      <section className="login-story">
-        <BrandVideo />
-        <div className="login-brand">
-          <BrandMark />
-        </div>
-        <div className="login-video-copy">
-          <h1>
-            让好产品，
-            <br />
-            遇见新的可能。
-          </h1>
-        </div>
-      </section>
-      <section className="login-panel">
-        <div className="login-box">
-          <span className="eyebrow">工作台登录</span>
-          <h2>欢迎回来</h2>
-          <p className="secondary">
-            使用管理员为您建立的账户登录。
-          </p>
+    <main className="login">
+      <WorkspaceBackdrop theme={background} />
+      <header className="login-brand">
+        <BrandMark />
+      </header>
+      <div className="login-content">
+        <h1 className="login-slogan">
+          让好产品，
+          <br />
+          <span>遇见新的可能。</span>
+        </h1>
+        <section className="login-box" aria-labelledby="login-title">
+          <h2 id="login-title">欢迎回来</h2>
+          <p className="login-description">使用管理员为您建立的账户登录。</p>
           {error && <Alert type="error" title={error} className="notice" />}
           <Form
             layout="vertical"
+            requiredMark={false}
             initialValues={{ rememberMe: false }}
             onFinish={async (b) => {
               setBusy(true);
@@ -155,16 +175,26 @@ function Login() {
             <Form.Item
               name="username"
               label="用户名"
-              rules={[{ required: true }]}
+              rules={[{ required: true, message: "请输入用户名" }]}
             >
-              <Input autoComplete="username" size="large" />
+              <Input
+                prefix={<UserOutlined aria-hidden />}
+                autoComplete="username"
+                placeholder="请输入用户名"
+                size="large"
+              />
             </Form.Item>
             <Form.Item
               name="password"
               label="密码"
-              rules={[{ required: true }]}
+              rules={[{ required: true, message: "请输入密码" }]}
             >
-              <Input.Password autoComplete="current-password" size="large" />
+              <Input.Password
+                prefix={<LockOutlined aria-hidden />}
+                autoComplete="current-password"
+                placeholder="请输入密码"
+                size="large"
+              />
             </Form.Item>
             <Form.Item name="rememberMe" valuePropName="checked">
               <Checkbox>保持登录 30 天</Checkbox>
@@ -172,6 +202,8 @@ function Login() {
             <Button
               type="primary"
               htmlType="submit"
+              icon={<ArrowRightOutlined aria-hidden />}
+              iconPlacement="end"
               block
               size="large"
               loading={busy}
@@ -179,10 +211,18 @@ function Login() {
               进入工作台
             </Button>
           </Form>
-          <p className="login-note">内部经营系统 · 商品与供应链管理</p>
-        </div>
-      </section>
-    </div>
+        </section>
+      </div>
+      <footer className="login-note">
+        <span>内部经营系统 · 商品与供应链管理</span>
+        <span className="login-scene">
+          <svg width="22" height="16" viewBox="0 0 22 16" fill="none" aria-hidden="true">
+            <path d="M1 7v2m4-5v8m4-11v14m4-10v6m4-8v10m4-7v4" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+          {background.label}
+        </span>
+      </footer>
+    </main>
   );
 }
 function ColorSizeMappingsPage() {

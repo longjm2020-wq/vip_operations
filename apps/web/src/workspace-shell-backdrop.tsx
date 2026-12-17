@@ -32,6 +32,11 @@ export function WorkspaceShellBackdrop() {
     return subscribeWorkspaceBackdrop((nextId) => sync(nextId));
   }, []);
 
+  return <WorkspaceBackdrop theme={theme} />;
+}
+
+/** 只渲染传入的背景，登录页与工作台分别管理选择。 */
+export function WorkspaceBackdrop({ theme }: { theme: WorkspaceBackdropTheme }) {
   const escapedSrc = theme.src.replace(/["\\]/g, "\\$&");
 
   return (

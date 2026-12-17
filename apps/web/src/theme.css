@@ -416,8 +416,7 @@ body {
   --tag-background: var(--tag-tone);
   --tag-border: var(--tag-tone);
 }
-/* The login video remains dark in either mode, so its wordmark uses brighter blue. */
-.login-story,
+/* The supplier registration video remains dark in either mode. */
 .supplier-registration-brand {
   --app-logo-base: #2F70E3;
   --app-logo-mid: #5B97F7;
@@ -443,10 +442,6 @@ body {
 }
 .workspace .ant-layout {
   min-width: 0;
-}
-.login-story,
-.login-video-copy {
-  color: white;
 }
 /* Exact colors chosen by a user are data. Keep a legible canvas for those cells. */
 .selection-sheet td[data-custom-fill="true"] {
