@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Alert,
@@ -30,6 +30,7 @@ import dayjs from "dayjs";
 import { Link } from "react-router-dom";
 import { api, queryClient } from "./api";
 import { CopyCodeButton } from "./copyable-code";
+import { resolveDualTrendHoverIndex } from "./compass-trend-data";
 import {
   supplyReasonLabels,
   type OperatingFeedback,
@@ -48,7 +49,7 @@ const supplyReasons = Object.keys(
   supplyReasonLabels,
 ) as OperatingFeedback["supplyReasons"];
 
-function MiniDualTrendChart({
+export function MiniDualTrendChart({
   series,
 }: {
   series: Array<{
@@ -58,6 +59,17 @@ function MiniDualTrendChart({
     saleableStock: number | null;
   }>;
 }) {
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const tooltipId = useId();
+  const seriesKey = series.length
+    ? `${series[0].date}:${series[series.length - 1].date}:${series.length}`
+    : "";
+
+  useEffect(() => {
+    setActiveIndex(null);
+  }, [seriesKey]);
+
   if (!series.length) {
     return (
       <div className="vip-style360-chart">
@@ -66,10 +78,10 @@ function MiniDualTrendChart({
     );
   }
   const width = 560;
-  const height = 112;
+  const height = 118;
   const padX = 14;
-  const padTop = 10;
-  const padBottom = 20;
+  const padTop = 12;
+  const padBottom = 22;
   const plotW = width - padX * 2;
   const plotH = height - padTop - padBottom;
   const maxSales = Math.max(1, ...series.map((d) => Math.max(d.salesQty, d.returnsQty)));
@@ -78,19 +90,47 @@ function MiniDualTrendChart({
     .filter((v): v is number => v != null);
   const maxStock = Math.max(1, ...stockValues);
   const barW = Math.max(4, Math.min(14, plotW / Math.max(1, series.length) - 3));
+  const stepW = series.length > 1 ? plotW / (series.length - 1) : plotW;
   const xAt = (idx: number) =>
     series.length === 1
       ? padX + plotW / 2
       : padX + (idx / (series.length - 1)) * plotW;
+  const yStockAt = (val: number) =>
+    padTop + plotH - (val / maxStock) * plotH;
 
   const stockPoints = series
     .map((d, i) =>
       d.saleableStock == null
         ? null
-        : `${xAt(i).toFixed(1)},${(padTop + plotH - (d.saleableStock / maxStock) * plotH).toFixed(1)}`,
+        : `${xAt(i).toFixed(1)},${yStockAt(d.saleableStock).toFixed(1)}`,
     )
     .filter(Boolean)
     .join(" ");
+
+  const safeActiveIndex =
+    activeIndex != null && activeIndex >= 0 && activeIndex < series.length
+      ? activeIndex
+      : null;
+  const activeItem = safeActiveIndex != null ? series[safeActiveIndex] : null;
+  const activeX = safeActiveIndex != null ? xAt(safeActiveIndex) : null;
+  const activePct = activeX != null ? (activeX / width) * 100 : 0;
+  const placeLeft = activePct > 55;
+
+  const handlePointerMove = (clientX: number) => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    setActiveIndex(
+      resolveDualTrendHoverIndex(
+        clientX,
+        rect.left,
+        rect.width,
+        padX / width,
+        series.length,
+      ),
+    );
+  };
 
   return (
     <div className="vip-style360-chart">
@@ -101,67 +141,167 @@ function MiniDualTrendChart({
         </span>
         <span>蓝柱：日销量 · 绿线：平台可售库存</span>
       </div>
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        style={{ width: "100%", height: 112, display: "block" }}
-        role="img"
-        aria-label="近30天销量与平台库存趋势图"
+      <div
+        className="vip-style360-chart-plot"
+        onMouseLeave={() => setActiveIndex(null)}
       >
-        <line
-          x1={padX}
-          y1={padTop + plotH}
-          x2={width - padX}
-          y2={padTop + plotH}
-          stroke="var(--app-border)"
-          strokeWidth={1}
-        />
-        {series.map((d, i) => {
-          const cx = xAt(i);
-          const barH = (d.salesQty / maxSales) * plotH;
-          return (
-            <g key={d.date}>
-              <rect
-                x={cx - barW / 2}
-                y={padTop + plotH - barH}
-                width={barW}
-                height={Math.max(1, barH)}
-                rx={2}
-                fill="var(--app-accent)"
-                opacity={i === series.length - 1 ? 1 : 0.68}
-              >
-                <title>
-                  {`${d.date}：销量 ${d.salesQty} 件，退货 ${d.returnsQty} 件${d.saleableStock != null ? `，平台可售 ${d.saleableStock} 件` : ""}`}
-                </title>
-              </rect>
-            </g>
-          );
-        })}
-        {stockPoints && (
-          <polyline
-            fill="none"
-            stroke="var(--app-success)"
-            strokeWidth={1.8}
-            points={stockPoints}
+        <svg
+          ref={svgRef}
+          viewBox={`0 0 ${width} ${height}`}
+          className="vip-style360-chart-svg"
+          role="img"
+          aria-label="近30天销量与平台库存趋势图"
+          onMouseMove={(e) => handlePointerMove(e.clientX)}
+        >
+          <line
+            x1={padX}
+            y1={padTop + plotH}
+            x2={width - padX}
+            y2={padTop + plotH}
+            stroke="var(--app-border)"
+            strokeWidth={1}
           />
+          {activeX != null && (
+            <line
+              x1={activeX}
+              y1={padTop - 2}
+              x2={activeX}
+              y2={padTop + plotH}
+              stroke="var(--app-border-strong, var(--app-border))"
+              strokeWidth={1}
+              strokeDasharray="3 3"
+              pointerEvents="none"
+            />
+          )}
+          {series.map((d, i) => {
+            const cx = xAt(i);
+            const barH = (d.salesQty / maxSales) * plotH;
+            const isHovered = safeActiveIndex === i;
+            const barOpacity =
+              safeActiveIndex == null
+                ? i === series.length - 1
+                  ? 1
+                  : 0.7
+                : isHovered
+                  ? 1
+                  : 0.36;
+            const hitX = Math.max(0, cx - stepW / 2);
+            const hitW = Math.min(width - hitX, stepW);
+            return (
+              <g
+                key={d.date}
+                className="vip-style360-chart-col"
+                data-chart-date={d.date}
+                onMouseEnter={() => setActiveIndex(i)}
+                onClick={() => setActiveIndex(i)}
+              >
+                <rect
+                  x={hitX}
+                  y={padTop - 4}
+                  width={Math.max(8, hitW)}
+                  height={plotH + 8}
+                  fill="transparent"
+                />
+                <rect
+                  x={cx - barW / 2}
+                  y={padTop + plotH - Math.max(1.5, barH)}
+                  width={barW}
+                  height={Math.max(1.5, barH)}
+                  rx={2}
+                  fill="var(--app-accent)"
+                  opacity={barOpacity}
+                />
+              </g>
+            );
+          })}
+          {stockPoints && (
+            <polyline
+              fill="none"
+              stroke="var(--app-success)"
+              strokeWidth={1.8}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              points={stockPoints}
+              pointerEvents="none"
+            />
+          )}
+          {activeItem && activeX != null && activeItem.saleableStock != null && (
+            <g pointerEvents="none">
+              <circle
+                cx={activeX}
+                cy={yStockAt(activeItem.saleableStock)}
+                r={6.5}
+                fill="var(--app-success)"
+                opacity={0.22}
+              />
+              <circle
+                cx={activeX}
+                cy={yStockAt(activeItem.saleableStock)}
+                r={3.2}
+                fill="var(--app-success)"
+                stroke="var(--app-surface, #ffffff)"
+                strokeWidth={1.5}
+              />
+            </g>
+          )}
+          <text
+            x={padX}
+            y={height - 5}
+            fill="var(--app-secondary)"
+            fontSize={10}
+          >
+            {series[0].date.slice(5)}
+          </text>
+          <text
+            x={width - padX}
+            y={height - 5}
+            textAnchor="end"
+            fill="var(--app-secondary)"
+            fontSize={10}
+          >
+            {series[series.length - 1].date.slice(5)}
+          </text>
+        </svg>
+        {activeItem && (
+          <div
+            id={tooltipId}
+            role="tooltip"
+            className="vip-style360-chart-tooltip"
+            style={
+              placeLeft
+                ? { right: `calc(${(100 - activePct).toFixed(2)}% + 10px)` }
+                : { left: `calc(${activePct.toFixed(2)}% + 10px)` }
+            }
+          >
+            <div className="vip-style360-chart-tooltip-date">{activeItem.date}</div>
+            <div className="vip-style360-chart-tooltip-row">
+              <span>
+                <i className="is-sales" />
+                日销量
+              </span>
+              <strong>{activeItem.salesQty} 件</strong>
+            </div>
+            <div className="vip-style360-chart-tooltip-row">
+              <span>
+                <i className="is-stock" />
+                平台可售库存
+              </span>
+              <strong>
+                {activeItem.saleableStock != null
+                  ? `${activeItem.saleableStock} 件`
+                  : "—"}
+              </strong>
+            </div>
+            <div className="vip-style360-chart-tooltip-row">
+              <span>
+                <i className="is-returns" />
+                日退货
+              </span>
+              <strong>{activeItem.returnsQty} 件</strong>
+            </div>
+          </div>
         )}
-        <text
-          x={padX}
-          y={height - 4}
-          fill="var(--app-secondary)"
-          fontSize={10}
-        >
-          {series[0].date.slice(5)}
-        </text>
-        <text
-          x={width - padX}
-          y={height - 4}
-          textAnchor="end"
-          fill="var(--app-secondary)"
-          fontSize={10}
-        >
-          {series[series.length - 1].date.slice(5)}
-        </text>
-      </svg>
+      </div>
     </div>
   );
 }

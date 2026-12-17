@@ -1,5 +1,5 @@
 import { theme, type ThemeConfig } from "antd";
-import type { ThemeMode } from "../../../packages/contracts/src/appearance";
+import type { ThemeMode } from "../../../packages/contracts/src/appearance.js";
 
 export const appThemes: Record<ThemeMode, ThemeConfig> = Object.fromEntries(
   (["dark", "light"] as const).map((mode) => {
@@ -41,6 +41,8 @@ export const appThemes: Record<ThemeMode, ThemeConfig> = Object.fromEntries(
           colorPrimaryBg: dark ? "rgba(47, 112, 227, 0.2)" : "rgba(47, 112, 227, 0.1)",
           colorPrimaryBgHover: dark ? "rgba(47, 112, 227, 0.3)" : "rgba(47, 112, 227, 0.16)",
           colorPrimaryBorder: dark ? "#2F70E3" : "#8FB6F8",
+          focusOutline: false,
+          lineWidthFocus: 0,
           colorTextLightSolid: "#ffffff",
           borderRadius: 8,
           borderRadiusLG: 12,

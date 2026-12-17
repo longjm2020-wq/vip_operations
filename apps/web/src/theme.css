@@ -523,8 +523,28 @@ body {
 .ant-btn:not(:disabled):not(.ant-btn-disabled):active {
   transform: scale(0.98);
 }
-:where(.ant-btn, .ant-input, .ant-select-selector, .ant-segmented-item):focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--app-accent) 48%, transparent);
+/* 鼠标/触控交互、弹窗或抽屉关闭自动回焦及切回窗口时，彻底隐藏全站元素突兀的蓝色焦点边框（保留表格查找高亮单元格） */
+:root:not([data-focus-mode="keyboard"]) *:not([data-table-find-cell]):is(:focus, :focus-visible) {
+  outline: none !important;
+}
+/* 仅在纯键盘 Tab 导航时，展示柔和克制的 1.5px 半透明焦点提示线 */
+:root[data-focus-mode="keyboard"]
+  :where(
+    a,
+    button,
+    summary,
+    [role="button"],
+    [role="tab"],
+    [role="menuitem"],
+    [tabindex]:not([tabindex="-1"]),
+    .ant-btn,
+    .ant-tabs-tab-btn,
+    .ant-menu-item,
+    .ant-pagination-item,
+    .ant-switch,
+    .ant-segmented-item
+  ):focus-visible {
+  outline: 1.5px solid color-mix(in srgb, var(--app-accent) 44%, transparent);
   outline-offset: 2px;
 }
 /* 统一全站表单、按钮、选择器、复选框、分段栏与分页控件的净透玻璃视觉适配 */

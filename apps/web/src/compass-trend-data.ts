@@ -52,3 +52,19 @@ export function trendDomain(points: TrendPoint[]) {
     max = Math.max(0, ...values);
   return { min, max: max === min ? min + 1 : max };
 }
+/**
+ * 根据鼠标水平坐标计算趋势图对应的日期索引，确保全图任意位置滑过均可平滑命中最近一天。
+ */
+export function resolveDualTrendHoverIndex(
+  clientX: number,
+  rectLeft: number,
+  rectWidth: number,
+  padXRatio: number,
+  count: number,
+): number {
+  if (count <= 1 || rectWidth <= 0) return 0;
+  const plotLeft = rectLeft + rectWidth * padXRatio;
+  const plotSpan = Math.max(1, rectWidth * (1 - padXRatio * 2));
+  const ratio = Math.max(0, Math.min(1, (clientX - plotLeft) / plotSpan));
+  return Math.round(ratio * (count - 1));
+}
