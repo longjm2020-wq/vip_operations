@@ -72,6 +72,20 @@ function shaft(
   ctx.restore();
 }
 
+function glassEdge() {
+  const edge = new Path2D();
+  edge.moveTo(-1600, 640);
+  edge.quadraticCurveTo(0, -640, 1600, 640);
+  return edge;
+}
+function glassFace(edge: Path2D) {
+  const face = new Path2D(edge);
+  face.lineTo(1600, 1700);
+  face.lineTo(-1600, 1700);
+  face.closePath();
+  return face;
+}
+
 // 在玻璃局部坐标中绘制缓弯的切面。边缘高光随入射点衰减，不勾勒整块玻璃。
 function glass(
   ctx: Brush,
@@ -86,14 +100,8 @@ function glass(
   ctx.translate(x, y);
   ctx.rotate(angle);
   ctx.scale(scale, scale);
-  const edge = new Path2D();
-  edge.moveTo(-1600, 640);
-  edge.quadraticCurveTo(0, -640, 1600, 640);
-  const face = new Path2D(edge);
-  face.lineTo(1600, 1700);
-  face.lineTo(-1600, 1700);
-  face.closePath();
-
+  const edge = glassEdge();
+  const face = glassFace(edge);
   ctx.save();
   ctx.clip(face);
   ctx.fillStyle = stops(
@@ -162,6 +170,130 @@ function glint(
   ctx.rotate(angle);
   ctx.scale(length, radius);
   halo(ctx, 0, 0, 1, color);
+  ctx.restore();
+}
+
+function arcSpark(ctx: Brush, x: number, y: number, r: number, cool: boolean) {
+  const c = cool ? "#99cfff" : "#ffda92";
+  halo(ctx, x, y, 22 * r, c + "30");
+  halo(ctx, x, y, 6 * r, c + "ae");
+  glint(ctx, x, y, -0.36, 16 * r, 0.9 * r, c + "c0");
+  ctx.fillStyle = "#fff6df";
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, TAU);
+  ctx.fill();
+}
+
+// 沿用折射点和玻璃切面的局部坐标，光斑沿弧线切向移动。
+function drawGlassArcs(
+  ctx: Brush,
+  x: number,
+  y: number,
+  angle: number,
+  scale: number,
+  far: boolean,
+  time: number,
+  sway: number,
+  tilt: number,
+  pulse: number,
+) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.scale(scale, scale);
+  ctx.clip(glassFace(glassEdge()));
+  ctx.globalCompositeOperation = "lighter";
+  const breathe = Math.sin(time * 0.24);
+  const shift = far
+    ? Math.sin(time * 0.19 + 1.3) * 34 + tilt * 68
+    : -110 + Math.sin(time * 0.17) * 54 + sway * 100;
+  const tint = far ? "#ffc06e" : "#609ff7";
+  const pale = far ? "#fff1cf" : "#c8e6ff";
+  glint(ctx, shift, 52, -0.06, 510, 114, tint + "1e");
+  const start = far ? -640 : -980,
+    end = far ? 340 : 760;
+  const rise = far
+    ? 68 + 18 * breathe + tilt * 32
+    : 94 + 13 * breathe - sway * 52;
+  const peak = far ? -108 + shift : -210 + shift;
+  const ramp = stops(ctx.createLinearGradient(peak - 540, 0, peak + 520, 0), [
+    [0, tint + "00"],
+    [0.29, tint + "55"],
+    [0.47, pale + "bc"],
+    [0.56, tint + "64"],
+    [0.9, tint + "1a"],
+    [1, tint + "00"],
+  ]);
+  for (let j = 0; j < 3; j++) {
+    const a = j === 0 ? 0.00025 : j === 1 ? 0.00029 : 0.00031;
+    const slope = (far ? -0.12 : 0.12) + (j === 0 ? 0 : 0.04);
+    const d = j === 0 ? 9 : j === 1 ? rise : rise + 10;
+    const path = (u: number) => a * u * u + u * slope + d;
+    const mid = (start + end) / 2;
+    const arc = new Path2D();
+    arc.moveTo(start, path(start));
+    arc.quadraticCurveTo(
+      mid,
+      2 * path(mid) - (path(start) + path(end)) / 2,
+      end,
+      path(end),
+    );
+    ctx.globalAlpha = j === 0 ? 0.48 : j === 1 ? 0.85 : 0.21;
+    ctx.strokeStyle = ramp;
+    ctx.lineWidth = j === 1 ? 1.2 : 0.86;
+    ctx.stroke(arc);
+    if (j === 1) {
+      const p = peak + 138 * Math.sin(time * 0.21 + (far ? 2 : 0));
+      const v = path(p);
+      const dir = Math.atan(2 * a * p + slope);
+      glint(ctx, p, v, dir, 197, 18, tint + "35");
+      glint(ctx, p, v, dir, 98, 2, pale + "7b");
+      arcSpark(ctx, p, v, 1.21 + pulse * 0.6, !far);
+      const ribbon = new Path2D(arc);
+      ribbon.lineTo(end, path(end) + 130);
+      ribbon.quadraticCurveTo(
+        mid,
+        2 * path(mid) - (path(start) + path(end)) / 2 + 68,
+        start,
+        path(start) + 16,
+      );
+      ribbon.closePath();
+      ctx.fillStyle = stops(
+        ctx.createLinearGradient(peak - 420, 0, peak + 300, 0),
+        [
+          [0, tint + "00"],
+          [0.46, tint + "18"],
+          [1, tint + "00"],
+        ],
+      );
+      ctx.fill(ribbon);
+    }
+  }
+  ctx.globalAlpha = 1;
+  // 暖金浮尘与穿过前片玻璃的蓝色星屑。
+  for (let i = 0; i < (far ? 580 : 880); i++) {
+    const phase = i * 31.271;
+    const z = (i * 0.752697) % 1;
+    const u =
+      (((i * 0.61803399) % 1) - 0.64) * 1270 +
+      14 * Math.cos(phase + time * 0.11) +
+      sway * 38 * z;
+    const v =
+      u * u * 0.00025 +
+      ((i * 0.41421356) % 1) ** 1.65 * 330 +
+      8 * Math.sin(phase + time * 0.17) +
+      tilt * 19 * z;
+    const intensity = Math.exp(
+      -(((u - (far ? -32 : -135)) / 395) ** 2) - ((v - rise) / 195) ** 2,
+    );
+    const flick = 0.67 + 0.33 * Math.sin(phase + time * (0.25 + z * 0.5));
+    const hot = Math.exp(-(((u - shift) / 130) ** 2));
+    ctx.globalAlpha = intensity * flick * (0.22 + z ** 8 * 0.5 + 0.24 * hot);
+    ctx.fillStyle = i % 6 === 0 ? pale : tint;
+    const r = 0.43 + z ** 6 * 1.13;
+    ctx.fillRect(u, v, r, r);
+    if (i % 89 === 0) arcSpark(ctx, u, v, 1.05, !far);
+  }
   ctx.restore();
 }
 
@@ -269,6 +401,22 @@ export function drawAmberCourt(
     glint(ctx, px, py, direction, 195 * scale, 16 * scale, "#d6a8554c");
     glint(ctx, px, py, direction, 94 * scale, 2.1, "#fff6e1a0");
     halo(ctx, px, py, 59 * scale, light ? "#ffffffbc" : "#f5d9a343");
+  }
+  if (!light) {
+    const tilt = (focus.y - 0.5) * focus.strength;
+    drawGlassArcs(ctx, x, y, farAngle, scale, true, time, sway, tilt, pulse);
+    drawGlassArcs(
+      ctx,
+      frontX,
+      frontY,
+      nearAngle,
+      scale,
+      false,
+      time,
+      sway,
+      tilt,
+      pulse,
+    );
   }
   if (focus.strength > 0.001) {
     ctx.globalAlpha = focus.strength;
