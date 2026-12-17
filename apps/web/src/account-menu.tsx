@@ -56,14 +56,15 @@ export function AccountMenu({
   const [companionVisible, setCompanionVisible] = useState<boolean>(() =>
     readCompanionVisible(),
   );
-  useEffect(
-    () =>
-      subscribeWorkspaceBackdrop((nextId) => {
-        setBackdropId(nextId);
-        setCustomBackdropSrc(readCustomWorkspaceBackdrop());
-      }),
-    [],
-  );
+  useEffect(() => {
+    const sync = (nextId: WorkspaceBackdropThemeId) => {
+      setBackdropId(nextId);
+      setCustomBackdropSrc(readCustomWorkspaceBackdrop());
+    };
+    // 首次加载时，账号绑定可能在菜单订阅前就已完成。
+    sync(readWorkspaceBackdropId());
+    return subscribeWorkspaceBackdrop(sync);
+  }, []);
   useEffect(() => subscribeCompanionVisible(setCompanionVisible), []);
   const chooseBackdropFile = async (file?: File) => {
     if (!file || backdropBusy) return;

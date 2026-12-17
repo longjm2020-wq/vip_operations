@@ -92,8 +92,8 @@ export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = 
   {
     id: "amber",
     label: "琥珀光庭",
-    description: "暗色下金色与冰蓝弧光沿玻璃流动，星河随鼠标闪动，轻点泛起星光涟漪",
-    src: "/brand/workspace-amber.webp?v=5",
+    description: "香槟金与冰蓝弧光在玻璃边缘交汇，轻点泛起柔光，暗色下星河随指针闪动",
+    src: "/brand/workspace-amber.webp?v=6",
     kind: "dynamic",
     ambientAlpha: 0.08,
   },

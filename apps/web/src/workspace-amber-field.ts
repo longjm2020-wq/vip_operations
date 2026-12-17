@@ -1,4 +1,4 @@
-/** 以 900 为画面高度，光路以两个玻璃切面上的折射点定位。 */
+/** 以 900 为画面高度，两片玻璃分别围绕右侧和下方的高光转动。 */
 export const COURT_HEIGHT = 900;
 const TAU = 2 * Math.PI;
 
@@ -10,20 +10,46 @@ export function amberProjection(width: number, t: number, focus: AmberFocus) {
   const tilt = Math.cos(t * 0.17) * 0.22 + (focus.y - 0.5) * focus.strength;
   const x = width * (0.69 + unit * 0.1) + unit * sway * 62;
   const y = COURT_HEIGHT * 0.39 + tilt * 52;
-  const angle = -0.97 + sway * 0.34 + tilt * 0.13;
-  // 前片视差更大。两片间的光路始终接在同一对折射点上。
+  // 前片视差更大，玻璃边缘随指针轻微转动。
   const span = unit * (246 - sway * 55);
   const drop = unit * (184 + tilt * 52);
   return {
     unit,
     sway,
-    angle,
+    nearAngle: -0.26 + sway * 0.08,
+    farAngle: -1.34 + sway * 0.1,
     x,
     y,
     frontX: x - span,
     frontY: y + drop,
-    bend: -Math.atan2(drop, span),
-    distance: Math.hypot(span, drop),
+  };
+}
+
+// 将前片边缘上的点变换至后片坐标系，沿两条抛物线求交。
+// 两片的局部边缘都满足 v = u² / 4000，与 glassEdge 的控制点一致。
+export function glassCrossing(view: ReturnType<typeof amberProjection>) {
+  const { unit, frontX, frontY, x, y, nearAngle, farAngle } = view;
+  const scale = 0.5 + 0.5 * unit;
+  const c = Math.cos(farAngle),
+    s = Math.sin(farAngle);
+  const dx = (frontX - x) / scale,
+    dy = (frontY - y) / scale;
+  const cos = Math.cos(nearAngle - farAngle),
+    sin = Math.sin(nearAngle - farAngle);
+  let u = 0;
+  for (let i = 0; i < 4; i++) {
+    const v = (u * u) / 4000;
+    const a = dx * c + dy * s + u * cos - v * sin;
+    const b = dy * c - dx * s + u * sin + v * cos;
+    const slope =
+      sin + (u / 2000) * cos - (a / 2000) * (cos - (u / 2000) * sin);
+    u -= (b - (a * a) / 4000) / slope;
+  }
+  const v = (u * u) / 4000;
+  return {
+    x: frontX + scale * (u * Math.cos(nearAngle) - v * Math.sin(nearAngle)),
+    y: frontY + scale * (u * Math.sin(nearAngle) + v * Math.cos(nearAngle)),
+    tangent: nearAngle + Math.atan(u / 2000),
   };
 }
 
@@ -48,30 +74,6 @@ function halo(ctx: Brush, x: number, y: number, radius: number, color: string) {
   ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
 }
 
-// 在局部坐标中画一束沿入射方向逐渐发散的光，避免在光束边缘出现硬切线。
-function shaft(
-  ctx: Brush,
-  x: number,
-  y: number,
-  angle: number,
-  breadth: number,
-  alpha: number,
-) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(angle);
-  ctx.globalAlpha = alpha;
-  ctx.fillStyle = stops(ctx.createLinearGradient(0, -breadth, 0, breadth), [
-    [0, "#d6b77e00"],
-    [0.42, "#d6b77eaa"],
-    [0.5, "#f5e4c4"],
-    [0.54, "#e5c99880"],
-    [1, "#d6b77e00"],
-  ]);
-  ctx.fillRect(-2600, -breadth, 5200, 2 * breadth);
-  ctx.restore();
-}
-
 function glassEdge() {
   const edge = new Path2D();
   edge.moveTo(-1600, 640);
@@ -94,7 +96,8 @@ function glass(
   angle: number,
   scale: number,
   light: boolean,
-  rayAngle: number,
+  far: boolean,
+  sway: number,
 ) {
   ctx.save();
   ctx.translate(x, y);
@@ -114,30 +117,31 @@ function glass(
           [1, "#ffffff00"],
         ]
       : [
-          [0, "#806c4959"],
-          [0.09, "#34374865"],
-          [0.42, "#171c29b0"],
+          [0, far ? "#92754c5c" : "#6886ab48"],
+          [0.12, far ? "#443c3866" : "#26375770"],
+          [0.5, "#141c2d8a"],
           [1, "#080d1900"],
         ],
   );
   ctx.fillRect(-1600, 0, 3200, 1700);
-  halo(ctx, 0, 0, 305, light ? "#f5e4c480" : "#d6ae652f");
+  halo(ctx, 0, 0, 305, light ? "#f5e4c480" : far ? "#efb45e39" : "#72affa1c");
   ctx.restore();
 
+  const cool = !light && !far;
   const rim = stops(ctx.createLinearGradient(-740, 0, 740, 0), [
     [0, "#d6b77e00"],
-    [0.29, "#d6b77e40"],
-    [0.44, "#d6b77ebd"],
+    [0.29, cool ? "#83b7f466" : "#d6b77e40"],
+    [0.44, cool ? "#b2d5fabb" : "#d6b77ebd"],
     [0.5, light ? "#a77e43cb" : "#f5e4c4"],
-    [0.54, "#e3c996bb"],
+    [0.54, cool ? "#dddde6bb" : "#e3c996bb"],
     [0.8, "#d6b77e30"],
     [1, "#d6b77e00"],
   ]);
   ctx.strokeStyle = rim;
   ctx.lineWidth = 1.3;
   ctx.stroke(edge);
-  // 沿玻璃边缘内侧保留极窄的色散，光束转动时蓝边间距和强度一起变化。
-  const incidence = Math.abs(Math.sin(rayAngle - angle));
+  // 沿玻璃边缘内侧保留极窄的色散，随两片玻璃的偏转改变间距和强度。
+  const incidence = 0.5 + (far ? sway : -sway) * 0.45;
   const fringe = stops(ctx.createLinearGradient(-310, 0, 310, 0), [
     [0, "#91b9f500"],
     [0.3, "#91b9f5cf"],
@@ -249,24 +253,23 @@ function drawGlassArcs(
       glint(ctx, p, v, dir, 197, 18, tint + "35");
       glint(ctx, p, v, dir, 98, 2, pale + "7b");
       arcSpark(ctx, p, v, 1.21 + pulse * 0.6, !far);
-      const ribbon = new Path2D(arc);
-      ribbon.lineTo(end, path(end) + 130);
-      ribbon.quadraticCurveTo(
-        mid,
-        2 * path(mid) - (path(start) + path(end)) / 2 + 68,
-        start,
-        path(start) + 16,
+      // 从弧面内侧向背光区柔化，避免出现一条平行的硬边。
+      const inner = new Path2D(arc);
+      inner.lineTo(end, 1100);
+      inner.lineTo(start, 1100);
+      inner.closePath();
+      ctx.save();
+      ctx.clip(inner);
+      glint(
+        ctx,
+        peak,
+        path(peak) + 12,
+        Math.atan(2 * a * peak + slope),
+        395,
+        82,
+        tint + "21",
       );
-      ribbon.closePath();
-      ctx.fillStyle = stops(
-        ctx.createLinearGradient(peak - 420, 0, peak + 300, 0),
-        [
-          [0, tint + "00"],
-          [0.46, tint + "18"],
-          [1, tint + "00"],
-        ],
-      );
-      ctx.fill(ribbon);
+      ctx.restore();
     }
   }
   ctx.globalAlpha = 1;
@@ -288,11 +291,13 @@ function drawGlassArcs(
     );
     const flick = 0.67 + 0.33 * Math.sin(phase + time * (0.25 + z * 0.5));
     const hot = Math.exp(-(((u - shift) / 130) ** 2));
-    ctx.globalAlpha = intensity * flick * (0.22 + z ** 8 * 0.5 + 0.24 * hot);
+    const opacity = intensity * flick * (0.26 + z ** 8 * 0.5 + 0.25 * hot);
+    if (opacity < 0.012) continue;
+    ctx.globalAlpha = Math.min(1, opacity);
     ctx.fillStyle = i % 6 === 0 ? pale : tint;
     const r = 0.43 + z ** 6 * 1.13;
     ctx.fillRect(u, v, r, r);
-    if (i % 89 === 0) arcSpark(ctx, u, v, 1.05, !far);
+    if (i % 67 === 0) arcSpark(ctx, u, v, 0.92, !far);
   }
   ctx.restore();
 }
@@ -305,16 +310,12 @@ export function drawAmberCourt(
   focus: AmberFocus,
   flash: { x: number; y: number; age: number },
 ) {
-  const { unit, sway, angle, x, y, frontX, frontY, bend, distance } =
-    amberProjection(width, time, focus);
+  const view = amberProjection(width, time, focus);
+  const { unit, sway, nearAngle, farAngle, x, y, frontX, frontY } = view;
   const pulse = amberFlash(flash.age);
   const fx = flash.x * width;
   const fy = flash.y * COURT_HEIGHT;
   const scale = 0.5 + 0.5 * unit;
-  const nearAngle = -0.26 + sway * 0.08;
-  const farAngle = -1.34 + sway * 0.1;
-  const midX = (frontX + x) / 2;
-  const midY = (frontY + y) / 2;
   ctx.fillStyle = light ? "#f9f8f5" : "#080d19";
   ctx.fillRect(0, 0, width, COURT_HEIGHT);
   ctx.save();
@@ -329,80 +330,68 @@ export function drawAmberCourt(
   halo(ctx, x, y, 635 * scale, light ? "#f5e4c47a" : "#c7985226");
   ctx.restore();
 
-  glass(ctx, x, y, farAngle, scale, light, angle);
+  glass(ctx, x, y, farAngle, scale, light, true, sway);
+  glass(ctx, frontX, frontY, nearAngle, scale, light, false, sway);
   ctx.save();
   ctx.globalCompositeOperation = light ? "source-over" : "lighter";
-  const reach = 275 * scale;
-  const sourceX = x + Math.cos(angle) * reach;
-  const sourceY = y + Math.sin(angle) * reach;
-  glint(
-    ctx,
-    sourceX,
-    sourceY,
-    angle,
-    reach * 1.7,
-    102 * scale,
-    light ? "#d6b77e57" : "#e0a55430",
-  );
-  glint(ctx, sourceX, sourceY, angle, reach * 1.2, 18 * scale, "#d6b77e36");
-  glint(
-    ctx,
-    sourceX,
-    sourceY,
-    angle,
-    reach * 1.25,
-    2.2 * scale,
-    light ? "#99733450" : "#f5e4c46b",
-  );
-  glint(
-    ctx,
-    midX,
-    midY,
-    bend,
-    distance * 0.68,
-    46 * scale,
-    light ? "#ad894a45" : "#dfa55245",
-  );
-  glint(
-    ctx,
-    midX,
-    midY,
-    bend,
-    distance * 0.62,
-    2.4 * scale,
-    light ? "#b58e4c70" : "#ebcf977e",
-  );
-  ctx.restore();
-  glass(ctx, frontX, frontY, nearAngle, scale, light, bend);
-
-  ctx.save();
-  ctx.globalCompositeOperation = light ? "source-over" : "lighter";
-  // 折射后琥珀色和香槟金分开少许，在靠近画面中央前消散。
-  for (const [a, spread, color] of [
-    [angle + 0.08, 52, light ? "#cca9693b" : "#da9c493b"],
-    [angle + 0.19, 14, "#d6b77e38"],
-    [angle + 0.2, 2, "#f5e4c478"],
+  // 高光只沿各自的弧面展开，保留两片玻璃之间的暗部。
+  for (const [px, py, direction, far] of [
+    [x, y, farAngle, true],
+    [frontX, frontY, nearAngle, false],
   ] as const) {
-    const offset = 137 * scale;
+    const warm = light || far;
     glint(
       ctx,
-      frontX - Math.cos(a) * offset,
-      frontY - Math.sin(a) * offset,
-      a,
-      197 * scale,
-      spread * scale,
-      color,
+      px,
+      py,
+      direction,
+      238 * scale,
+      35 * scale,
+      warm ? "#eeb76237" : "#659dfa29",
+    );
+    glint(
+      ctx,
+      px,
+      py,
+      direction,
+      133 * scale,
+      7 * scale,
+      warm ? "#ffd8944c" : "#a3cdff3f",
+    );
+    glint(
+      ctx,
+      px,
+      py,
+      direction,
+      76 * scale,
+      1.65,
+      warm ? "#fff6e1b4" : "#eff8ffad",
+    );
+    halo(
+      ctx,
+      px,
+      py,
+      62 * scale,
+      light ? "#ffffffbc" : far ? "#f5d9a33c" : "#c3ddff25",
     );
   }
-  for (const [px, py, direction] of [
-    [x, y, farAngle],
-    [frontX, frontY, nearAngle],
-  ]) {
-    glint(ctx, px, py, direction, 195 * scale, 16 * scale, "#d6a8554c");
-    glint(ctx, px, py, direction, 94 * scale, 2.1, "#fff6e1a0");
-    halo(ctx, px, py, 59 * scale, light ? "#ffffffbc" : "#f5d9a343");
-  }
   if (!light) {
+    const cross = glassCrossing(view);
+    ctx.save();
+    ctx.globalAlpha =
+      (0.7 + 0.16 * Math.sin(time * 0.35) + 0.13 * pulse) * unit;
+    glint(
+      ctx,
+      cross.x,
+      cross.y,
+      cross.tangent,
+      118 * scale,
+      18 * scale,
+      "#a7cdff2e",
+    );
+    glint(ctx, cross.x, cross.y, cross.tangent, 74 * scale, 1.6, "#ffedcf8d");
+    halo(ctx, cross.x, cross.y, 23 * scale, "#ffe8c750");
+    ctx.restore();
     const tilt = (focus.y - 0.5) * focus.strength;
     drawGlassArcs(ctx, x, y, farAngle, scale, true, time, sway, tilt, pulse);
     drawGlassArcs(
@@ -427,26 +416,22 @@ export function drawAmberCourt(
       210,
       light ? "#ffffffa0" : "#d6b77e30",
     );
-    ctx.globalAlpha = 1;
-    shaft(
-      ctx,
-      focus.x * width,
-      focus.y * COURT_HEIGHT,
-      angle,
-      62,
-      0.055 * focus.strength,
-    );
   }
   if (pulse > 0) {
-    shaft(ctx, fx, fy, angle, 124, pulse * 0.23);
-    shaft(ctx, fx, fy, angle, 12 + flash.age * 18, pulse * 0.32);
-    shaft(ctx, fx - 22, fy, angle, 3, pulse * 0.35);
     ctx.globalAlpha = pulse;
-    halo(ctx, fx, fy, 210, "#d6b77e55");
+    halo(
+      ctx,
+      fx,
+      fy,
+      (105 + 142 * flash.age) * scale,
+      light ? "#f8cc7e73" : "#f3bb6759",
+    );
+    halo(ctx, fx, fy, 65 * scale, light ? "#ffffffa0" : "#ffedbe42");
+    arcSpark(ctx, fx, fy, 1.35 * scale, false);
   }
 
   ctx.globalAlpha = 1;
-  // 不同深度的浮尘只在经过光束时显现。
+  // 浮尘只在两片玻璃的高光和指针附近显现。
   ctx.fillStyle = light ? "#997849" : "#f5e4c4";
   const count = Math.min(170, Math.round(width / 9));
   for (let i = 0; i < count; i++) {
@@ -458,7 +443,10 @@ export function drawAmberCourt(
     const dustY =
       ((i * 0.381273 + 1 - ((time * (0.004 + 0.009 * z)) % 1)) % 1) *
       COURT_HEIGHT;
-    const dist = (dustX - x) * Math.sin(angle) - (dustY - y) * Math.cos(angle);
+    const distSquared = Math.min(
+      (dustX - x) ** 2 + (dustY - y) ** 2,
+      (dustX - frontX) ** 2 + (dustY - frontY) ** 2,
+    );
     const near = Math.max(
       0,
       1 -
@@ -467,7 +455,7 @@ export function drawAmberCourt(
     );
     const glow =
       0.03 +
-      0.51 * Math.exp((-dist * dist) / 45000) +
+      0.41 * Math.exp(-distSquared / 58000) +
       near * focus.strength * 0.65;
     ctx.globalAlpha =
       Math.min(1, glow) * (0.65 + 0.35 * Math.sin(i * 9 + time * 0.86));

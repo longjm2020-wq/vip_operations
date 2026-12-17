@@ -1,12 +1,13 @@
 import { describe, expect, test } from "vitest";
 import {
   amberFlash,
+  glassCrossing,
   amberProjection,
   COURT_HEIGHT,
 } from "../../apps/web/src/workspace-amber-field.js";
 
 describe("琥珀光庭", () => {
-  test("横竖屏下两片玻璃的折射点始终相连并避开左侧区域", () => {
+  test("横竖屏下高光始终落在两片玻璃的交点，避开左侧区域", () => {
     for (const width of [360, 900, 1440, 2100]) {
       for (const time of [0, 7, 18, 26]) {
         for (const x of [0, 1]) {
@@ -16,24 +17,34 @@ describe("琥珀光庭", () => {
             expect(view.x).toBeLessThan(width);
             expect(view.y).toBeGreaterThan(0);
             expect(view.frontY).toBeLessThan(COURT_HEIGHT);
-            expect(
-              view.frontX + Math.cos(view.bend) * view.distance,
-            ).toBeCloseTo(view.x);
-            expect(
-              view.frontY + Math.sin(view.bend) * view.distance,
-            ).toBeCloseTo(view.y);
+            const cross = glassCrossing(view);
+            expect(cross.x).toBeGreaterThan(view.frontX);
+            expect(cross.x).toBeLessThan(view.x);
+            expect(cross.y).toBeGreaterThan(view.y);
+            expect(cross.y).toBeLessThan(view.frontY);
+            for (const [cx, cy, angle] of [
+              [view.x, view.y, view.farAngle],
+              [view.frontX, view.frontY, view.nearAngle],
+            ]) {
+              const scale = 0.5 + 0.5 * view.unit;
+              const dx = (cross.x - cx) / scale,
+                dy = (cross.y - cy) / scale;
+              const u = dx * Math.cos(angle) + dy * Math.sin(angle);
+              const v = dy * Math.cos(angle) - dx * Math.sin(angle);
+              expect(v).toBeCloseTo((u * u) / 4000, 5);
+            }
           }
         }
       }
     }
   });
 
-  test("保持缓慢漂移，指针靠近时光束偏转、前片视差更大，离开后恢复", () => {
+  test("保持缓慢漂移，指针靠近时玻璃偏转、前片视差更大，离开后恢复", () => {
     const rest = { x: 0.5, y: 0.5, strength: 0 };
     const first = amberProjection(1440, 0, rest);
     const active = amberProjection(1440, 0, { x: 1, y: 0.5, strength: 1 });
     expect(amberProjection(1440, 4, rest).x).not.toBe(first.x);
-    expect(active.angle).not.toBe(first.angle);
+    expect(active.nearAngle).not.toBe(first.nearAngle);
     expect(active.frontX - first.frontX).toBeGreaterThan(active.x - first.x);
     expect(amberProjection(1440, 0, { x: 1, y: 1, strength: 0 })).toEqual(
       first,
