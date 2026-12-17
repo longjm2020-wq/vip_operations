@@ -22,22 +22,16 @@
     #ebf1fb 100%
   );
 }
-/* 亮色「深海波纹」：严禁负片反色，以宣纸淡彩青绿山水呈现清雅远影；前景等高线画布由脚本原生切换亮色调色 */
-:root[data-theme="light"]
-  .workspace-future-backdrop[data-backdrop-id="ripple"]
-  canvas[data-warp-canvas="ripple"] {
-  filter: brightness(1.36) contrast(0.74) saturate(0.82);
-  opacity: 0.24 !important;
+:root[data-theme="light"] .workspace-future-backdrop[data-backdrop-id="ripple"] {
+  background:
+    radial-gradient(ellipse at 15% 75%, #d9f1ef, transparent 57%),
+    radial-gradient(ellipse at 88% 45%, #fbe6da, transparent 52%),
+    #f5f6fc;
 }
 :root[data-theme="light"]
   .workspace-future-backdrop[data-backdrop-id="ripple"]
   .workspace-future-backdrop-scrim {
-  background: linear-gradient(
-    180deg,
-    rgba(250, 252, 255, 0.78) 0%,
-    rgba(244, 248, 254, 0.44) 48%,
-    rgba(238, 244, 252, 0.56) 100%
-  ) !important;
+  background: linear-gradient(180deg, #ffffff75, #ffffff30 56%, #ffffff60);
 }
 /* 亮色「量子神经织网」：反色 + multiply 去纯黑底（纯黑转纯白在正片叠底下完全透明），仅留晴空蓝青丝线 */
 :root[data-theme="light"]
@@ -117,7 +111,11 @@
   transition: opacity 280ms var(--app-ease, ease);
 }
 .workspace-future-backdrop[data-backdrop-id="ripple"] {
-  background: #0e223d;
+  background:
+    radial-gradient(ellipse 56% 52% at 18% 73%, #0a3539, transparent 92%),
+    radial-gradient(ellipse 40% 54% at 92% 45%, #362028, transparent 96%),
+    radial-gradient(ellipse 52% 55% at 56% 70%, #1e1c35, transparent),
+    #080c16;
 }
 .workspace-future-backdrop[data-backdrop-id="lattice"],
 .workspace-future-backdrop[data-backdrop-id="horizon"] {
@@ -138,8 +136,9 @@
   .workspace-future-backdrop-scrim {
   background: radial-gradient(
     ellipse 92% 86% at 52% 48%,
-    rgba(0, 0, 0, 0) 0%,
-    rgba(10, 26, 46, 0.14) 100%
+    rgba(5, 9, 19, 0.29) 0%,
+    rgba(5, 9, 19, 0.08) 48%,
+    rgba(4, 6, 16, 0.28) 100%
   );
 }
 .workspace-future-backdrop[data-backdrop-id="lattice"]

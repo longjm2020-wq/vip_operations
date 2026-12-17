@@ -30,8 +30,8 @@ export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = 
   {
     id: "ripple",
     label: "深海波纹",
-    description: "青绿水墨山水、江波孤舟与随鼠标起伏扩散的实时动态波纹",
-    src: "/brand/workspace-ripple-reveal.svg",
+    description: "青绿与暖金光丝缓缓流动，随鼠标划过和点击的波纹起伏",
+    src: "/brand/workspace-ripple-tide.webp",
     kind: "dynamic",
     ambientAlpha: 0.09,
   },

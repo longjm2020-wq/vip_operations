@@ -178,29 +178,5 @@ describe("事件视界引力透镜物理引擎", () => {
     expect(
       Math.hypot(hoverHorizon.dx - idleHorizon.dx, hoverHorizon.dy - idleHorizon.dy),
     ).toBeGreaterThan(5);
-
-    const idleRipple = computeFallbackWarpDisplacement(640, 400, "ripple", {
-      width: 1280,
-      height: 800,
-      timeSec: 1.5,
-      pointerX: -9999,
-      pointerY: -9999,
-      pointerActive: 0,
-      impulses: [],
-      reducedMotion: false,
-    });
-    const hoverRipple = computeFallbackWarpDisplacement(640, 400, "ripple", {
-      width: 1280,
-      height: 800,
-      timeSec: 1.5,
-      pointerX: 600,
-      pointerY: 380,
-      pointerActive: 1,
-      impulses: [],
-      reducedMotion: false,
-    });
-    expect(
-      Math.hypot(hoverRipple.dx - idleRipple.dx, hoverRipple.dy - idleRipple.dy),
-    ).toBeGreaterThan(4);
   });
 });

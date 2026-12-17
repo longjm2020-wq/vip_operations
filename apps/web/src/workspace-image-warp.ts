@@ -5,7 +5,7 @@
  * 3. 在 WebGL 不可用时自动平滑回退为 Canvas 2D 分块网格扭曲渲染，保证全环境交互可用。
  */
 
-export type BackdropWarpMode = "lattice" | "horizon" | "ripple";
+export type BackdropWarpMode = "lattice" | "horizon";
 
 export type WarpImpulseSample = {
   x: number;
@@ -72,7 +72,7 @@ void main() {
     float waveA = sin(px.x * 0.0065 - u_time * 0.55 + px.y * 0.0032);
     float waveB = cos(px.y * 0.0085 + u_time * 0.42 - px.x * 0.0025);
     offset += vec2(waveA * 4.5 + waveB * 2.2, waveB * 4.0 - waveA * 2.0);
-  } else if (u_mode < 1.5) {
+  } else {
     // 「事件视界」：围绕视觉中心的柔和旋转与引力波呼吸脉动
     vec2 center = vec2(u_res.x * 0.44, u_res.y * 0.44);
     vec2 dc = px - center;
@@ -81,18 +81,13 @@ void main() {
     float swirl = (sin(u_time * 0.48 - distC * 0.012) * 0.5 + 0.5) * 6.5 * ringBand;
     vec2 tangent = distC > 1.0 ? vec2(-dc.y, dc.x) / distC : vec2(0.0);
     offset += tangent * swirl + (dc / max(distC, 1.0)) * sin(u_time * 0.65 - distC * 0.016) * 2.6 * ringBand;
-  } else {
-    // 「深海波纹」：中国青绿水墨山水与江波倒影在微风洋流下的极缓水波光学折射
-    float causticsX = sin(px.x * 0.0045 + u_time * 0.36 + px.y * 0.0028);
-    float causticsY = cos(px.y * 0.0055 - u_time * 0.31 + px.x * 0.0022);
-    offset += vec2(causticsX * 3.4, causticsY * 3.0);
   }
 
   // 鼠标连续动态场：局部流体弯曲 / 次级引力透镜偏折 / 水波光学折射 + 亮度激发
   if (u_pointer.z > 0.01) {
     vec2 dp = px - u_pointer.xy;
     float dist = length(dp);
-    float reach = u_mode < 0.5 ? 270.0 : u_mode < 1.5 ? 255.0 : 275.0;
+    float reach = u_mode < 0.5 ? 270.0 : 255.0;
     if (dist < reach && dist > 0.5) {
       float t = 1.0 - dist / reach;
       float smoothF = t * t * (3.0 - 2.0 * t);
@@ -104,15 +99,10 @@ void main() {
         offset -= dir * smoothF * 22.0 * u_pointer.z;
         offset += tang * smoothF * (8.5 * rippleMod) * u_pointer.z;
         glow += smoothF * 0.46 * u_pointer.z;
-      } else if (u_mode < 1.5) {
+      } else {
         // 事件视界鼠标充当次级微引力透镜：弯曲光线并产生螺旋拖曳
         offset += (dir * (26.0 * smoothF) + tang * (16.0 * smoothF)) * u_pointer.z;
         glow += smoothF * 0.52 * u_pointer.z;
-      } else {
-        // 深海波纹水面折射：靠近指针产生水透镜起伏感与水下星光局部点亮
-        float phaseWave = sin(dist * 0.055 - u_time * 4.2);
-        offset += dir * smoothF * (13.0 * phaseWave) * u_pointer.z;
-        glow += smoothF * 0.42 * u_pointer.z;
       }
     }
   }
@@ -123,7 +113,7 @@ void main() {
     if (imp.w > 0.001) {
       vec2 di = px - imp.xy;
       float d = length(di);
-      float front = imp.z * (u_mode < 0.5 ? 240.0 : u_mode < 1.5 ? 220.0 : 175.0);
+      float front = imp.z * (u_mode < 0.5 ? 240.0 : 220.0);
       float band = 72.0 + imp.z * 18.0;
       float delta = d - front;
       if (abs(delta) < band * 1.8) {
@@ -143,10 +133,10 @@ void main() {
   vec4 baseColor = texture2D(u_tex, clampedUv);
 
   // 严格按 premultipliedAlpha: true 输出预乘色，确保 WebGL（桌面端）与 Canvas 2D 回退（无 GPU 网页端）亮度完全一致
-  float baseAlpha = u_mode < 0.5 ? 0.46 : u_mode < 1.5 ? 0.44 : 0.74;
+  float baseAlpha = u_mode < 0.5 ? 0.46 : 0.44;
   float boostAlpha = clamp(glow, 0.0, 0.65);
   float outAlpha = clamp(baseAlpha + boostAlpha * 0.32, 0.40, 0.96);
-  vec3 tint = u_mode < 0.5 ? vec3(0.28, 0.88, 0.94) : u_mode < 1.5 ? vec3(0.58, 0.78, 1.0) : vec3(0.76, 0.92, 1.0);
+  vec3 tint = u_mode < 0.5 ? vec3(0.28, 0.88, 0.94) : vec3(0.58, 0.78, 1.0);
   vec3 lit = min(baseColor.rgb * outAlpha + baseColor.rgb * tint * (boostAlpha * 0.36 * outAlpha), vec3(outAlpha));
 
   gl_FragColor = vec4(lit, outAlpha);
@@ -185,7 +175,7 @@ export function computeFallbackWarpDisplacement(
   if (mode === "lattice") {
     dx += Math.sin(px * 0.0065 - t * 0.55 + py * 0.0032) * 4.5;
     dy += Math.cos(py * 0.0085 + t * 0.42 - px * 0.0025) * 4.0;
-  } else if (mode === "horizon") {
+  } else {
     const cx = input.width * 0.44;
     const cy = input.height * 0.44;
     const dcx = px - cx;
@@ -197,16 +187,13 @@ export function computeFallbackWarpDisplacement(
       dx += (-dcy / distC) * swirl;
       dy += (dcx / distC) * swirl;
     }
-  } else {
-    dx += Math.sin(px * 0.0045 + t * 0.36 + py * 0.0028) * 3.4;
-    dy += Math.cos(py * 0.0055 - t * 0.31 + px * 0.0022) * 3.0;
   }
 
   if (input.pointerActive > 0.01) {
     const dpx = px - input.pointerX;
     const dpy = py - input.pointerY;
     const dist = Math.hypot(dpx, dpy);
-    const reach = mode === "lattice" ? 270 : mode === "horizon" ? 255 : 275;
+    const reach = mode === "lattice" ? 270 : 255;
     if (dist < reach && dist > 0.5) {
       const f = 1 - dist / reach;
       const smooth = f * f * (3 - 2 * f);
@@ -215,13 +202,9 @@ export function computeFallbackWarpDisplacement(
       if (mode === "lattice") {
         dx -= nx * smooth * 22 * input.pointerActive;
         dy -= ny * smooth * 22 * input.pointerActive;
-      } else if (mode === "horizon") {
+      } else {
         dx += (nx * 26 - ny * 16) * smooth * input.pointerActive;
         dy += (ny * 26 + nx * 16) * smooth * input.pointerActive;
-      } else {
-        const wave = Math.sin(dist * 0.055 - t * 4.2);
-        dx += nx * smooth * 13 * wave * input.pointerActive;
-        dy += ny * smooth * 13 * wave * input.pointerActive;
       }
     }
   }
@@ -376,7 +359,7 @@ export class WorkspaceImageWarpRenderer {
       gl.uniform1f(this.uTime, input.reducedMotion ? 0 : input.timeSec);
       gl.uniform1f(
         this.uMode,
-        this.mode === "lattice" ? 0 : this.mode === "horizon" ? 1 : 2,
+        this.mode === "lattice" ? 0 : 1,
       );
       gl.uniform3f(
         this.uPointer,
@@ -420,7 +403,7 @@ export class WorkspaceImageWarpRenderer {
     const cellH = height / rows;
 
     ctx.globalAlpha =
-      this.mode === "lattice" ? 0.46 : this.mode === "horizon" ? 0.44 : 0.74;
+      this.mode === "lattice" ? 0.46 : 0.44;
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const destX = c * cellW;

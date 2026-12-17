@@ -521,6 +521,22 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
   await expect(backdrop).toHaveAttribute("data-backdrop-id", "ripple");
   await expect(page.locator(".personal-workspace")).toBeVisible();
   await expect(page.locator(".workspace-stage-nav")).toBeVisible();
+  const tide = backdrop.locator('canvas[data-warp-canvas="ripple"]');
+  const readTide = () => tide.evaluate((el: HTMLCanvasElement) => {
+    const sample = document.createElement("canvas");
+    sample.width = 80;
+    sample.height = 50;
+    sample.getContext("2d")!.drawImage(el, 0, 0, 80, 50);
+    return sample.toDataURL();
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForTimeout(120);
+  const stillTide = await readTide();
+  await page.mouse.move(500, 460);
+  await page.waitForTimeout(140);
+  expect(await readTide()).toBe(stillTide);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect.poll(readTide).not.toBe(stillTide);
   // 模拟鼠标划过工作台触发波纹扩散与实时绘制
   await page.mouse.move(480, 420);
   await page.mouse.move(640, 480, { steps: 6 });
@@ -580,7 +596,7 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
   await expect(backdrop).toHaveAttribute("data-backdrop-kind", "dynamic");
   await expect(backdrop.locator("canvas[data-warp-canvas='horizon']")).toBeVisible();
   await expect(backdrop.locator("canvas[data-horizon-canvas='true']")).toBeVisible();
-  await page.mouse.click(420, 520);
+  await page.keyboard.press("Escape");
   await expect(page.locator(".account-dropdown")).toBeHidden();
   await page.mouse.move(620, 420, { steps: 6 });
   await page.waitForTimeout(450);
@@ -613,7 +629,7 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     .getByRole("radio", { name: /深海波纹/ })
     .click();
   await expect(backdrop).toHaveAttribute("data-backdrop-id", "ripple");
-  await page.mouse.click(420, 520);
+  await page.keyboard.press("Escape");
   await expect(page.locator(".account-dropdown")).toBeHidden();
 
   await page.getByRole("button", { name: "收起工作区导航" }).click();
@@ -670,7 +686,7 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     page.evaluate(() => {
       const root = document.querySelector<HTMLElement>(".workspace-future-backdrop");
       const img = document.querySelector<HTMLElement>(".workspace-future-backdrop-image");
-      const warp = document.querySelector<HTMLElement>(".workspace-future-backdrop-warp");
+      const warp = document.querySelector<HTMLElement>("[data-warp-canvas]");
       const target = warp || img;
       const st = target ? getComputedStyle(target) : null;
       return {
@@ -702,7 +718,7 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
       "data-backdrop-id",
       expectedId,
     );
-    await page.mouse.click(420, 520);
+    await page.keyboard.press("Escape");
     await expect(page.locator(".account-dropdown")).toBeHidden();
     await page.waitForTimeout(300);
     const style = await readBackdropStyle();
@@ -725,7 +741,7 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     .getByRole("button", { name: "切换为暗色主题", exact: true })
     .click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await page.mouse.click(420, 520);
+  await page.keyboard.press("Escape");
   await expect(page.locator(".account-dropdown")).toBeHidden();
   await page.waitForTimeout(250);
 

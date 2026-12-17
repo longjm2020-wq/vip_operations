@@ -1,14 +1,12 @@
 import { useEffect, useRef } from "react";
-import {
-  WorkspaceImageWarpRenderer,
-  type WarpImpulseSample,
-} from "./workspace-image-warp";
+import { drawRippleTide } from "./workspace-ripple-tide";
 import {
   RIPPLE_LIFETIME_MS,
   RIPPLE_WAVE_SPEED,
   appendSmoothPolylineToPath,
   pruneRippleImpulses,
-  sampleTerrainHeight,
+  baseTerrainHeight,
+  sampleRippleDisturbance,
   traceContourPolylines,
   type PointerFocus,
   type RippleImpulse,
@@ -19,14 +17,7 @@ const CONTOUR_LEVELS = [
   0.29, 0.4, 0.51, 0.62, 0.73, 0.84, 0.95, 1.06, 1.17,
 ];
 const MAX_IMPULSES = 10;
-const RIPPLE_ABYSS_SRC = "/brand/workspace-ripple-abyss.jpg";
-
-/**
- * 全视口等高线水波动态背景画布：
- * 1. 底层叠加中国青绿水墨云海山水折射画布，水波经过时呈现江面水影光学折射与轻波点亮；
- * 2. 前景基于连续地形标量场与拓扑串线绘制 100% 连续不断、永不交叉的平滑等高线；
- * 3. 高光流光层采用离屏完整路径 + `destination-in` 连续径向渐变遮罩合成，彻底杜绝片段截断感与硬切边界。
- */
+/** 光丝曲面与前景等高线从同一帧水波网格取样。 */
 export function WorkspaceRippleBackdrop() {
   const warpCanvasRef = useRef<HTMLCanvasElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -36,15 +27,14 @@ export function WorkspaceRippleBackdrop() {
     const canvas = canvasRef.current;
     if (!warpCanvas || !canvas) return;
     const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const baseLayer = document.createElement("canvas");
-    const baseCtx = baseLayer.getContext("2d");
+    const tideCtx = warpCanvas.getContext("2d");
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const bloom = document.createElement("canvas").getContext("2d");
     const glowLayer = document.createElement("canvas");
     const glowCtx = glowLayer.getContext("2d");
     const maskLayer = document.createElement("canvas");
     const maskCtx = maskLayer.getContext("2d");
-    if (!baseCtx || !glowCtx || !maskCtx) return;
+    if (!ctx || !tideCtx || !bloom || !glowCtx || !maskCtx) return;
 
     let width = 0;
     let height = 0;
@@ -54,6 +44,7 @@ export function WorkspaceRippleBackdrop() {
     let stepX = 18;
     let stepY = 18;
     let heights = new Float32Array(0);
+    let disturbance = new Float32Array(0);
     let baseGradient: CanvasGradient | null = null;
     let glowGradient: CanvasGradient | null = null;
     let frame = 0;
@@ -66,105 +57,24 @@ export function WorkspaceRippleBackdrop() {
     let impulses: RippleImpulse[] = [];
     let lastSpawn: { x: number; y: number; at: number } | null = null;
 
-    /** 离屏缓存透明环境雾光与 32px 制图微网格（保留底层科幻深渊折射画布完全透出）。 */
-    const warpRenderer = new WorkspaceImageWarpRenderer(
-      warpCanvas,
-      RIPPLE_ABYSS_SRC,
-      "ripple",
-      (ready) => {
-        if (ready && !disposed) {
-          lastPaintAt = 0;
-          render(performance.now(), true);
-        }
-      },
-    );
-
     const rebuildBaseLayer = () => {
       if (!width || !height) return;
-      baseLayer.width = canvas.width;
-      baseLayer.height = canvas.height;
       glowLayer.width = canvas.width;
       glowLayer.height = canvas.height;
       maskLayer.width = canvas.width;
       maskLayer.height = canvas.height;
 
-      baseCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      baseCtx.clearRect(0, 0, width, height);
-
-      const leftGlow = baseCtx.createRadialGradient(
-        width * 0.16,
-        height * 0.68,
-        0,
-        width * 0.16,
-        height * 0.68,
-        Math.max(width, height) * 0.54,
-      );
-      leftGlow.addColorStop(
-        0,
-        isLight ? "rgba(56, 174, 206, 0.075)" : "rgba(13, 69, 75, 0.24)",
-      );
-      leftGlow.addColorStop(
-        1,
-        isLight ? "rgba(244, 248, 254, 0)" : "rgba(8, 18, 32, 0)",
-      );
-      baseCtx.fillStyle = leftGlow;
-      baseCtx.fillRect(0, 0, width, height);
-
-      const rightGlow = baseCtx.createRadialGradient(
-        width * 0.84,
-        height * 0.18,
-        0,
-        width * 0.84,
-        height * 0.18,
-        Math.max(width, height) * 0.58,
-      );
-      rightGlow.addColorStop(
-        0,
-        isLight ? "rgba(47, 112, 227, 0.07)" : "rgba(23, 55, 97, 0.28)",
-      );
-      rightGlow.addColorStop(
-        1,
-        isLight ? "rgba(244, 248, 254, 0)" : "rgba(8, 18, 32, 0)",
-      );
-      baseCtx.fillStyle = rightGlow;
-      baseCtx.fillRect(0, 0, width, height);
-
-      const gridGap = 32;
-      baseCtx.strokeStyle = isLight
-        ? "rgba(47, 112, 227, 0.042)"
-        : "rgba(98, 146, 198, 0.055)";
-      baseCtx.lineWidth = 1;
-      baseCtx.beginPath();
-      for (let gx = 0.5; gx < width; gx += gridGap) {
-        baseCtx.moveTo(gx, 0);
-        baseCtx.lineTo(gx, height);
-      }
-      for (let gy = 0.5; gy < height; gy += gridGap) {
-        baseCtx.moveTo(0, gy);
-        baseCtx.lineTo(width, gy);
-      }
-      baseCtx.stroke();
-
       baseGradient = ctx.createLinearGradient(0, height, width, 0);
-      if (isLight) {
-        baseGradient.addColorStop(0, "#3796B8");
-        baseGradient.addColorStop(0.5, "#2F70E3");
-        baseGradient.addColorStop(1, "#5582DF");
-      } else {
-        baseGradient.addColorStop(0, "#38B6D9");
-        baseGradient.addColorStop(0.5, "#4E8DF5");
-        baseGradient.addColorStop(1, "#2F70E3");
-      }
-
       glowGradient = glowCtx.createLinearGradient(0, height, width, 0);
-      if (isLight) {
-        glowGradient.addColorStop(0, "#2487B5");
-        glowGradient.addColorStop(0.55, "#2F70E3");
-        glowGradient.addColorStop(1, "#5B7EE8");
-      } else {
-        glowGradient.addColorStop(0, "#75ecf7");
-        glowGradient.addColorStop(0.55, "#74d4ff");
-        glowGradient.addColorStop(1, "#75A8FA");
+      const colors = isLight
+        ? ["#067e7a", "#596b90", "#af623e"]
+        : ["#50cfbd", "#989aca", "#f0b481"];
+      const highlights = isLight
+        ? ["#047d73", "#485aa5", "#b15b20"]
+        : ["#8effe5", "#cedafa", "#ffdc9f"];
+      for (let i = 0; i < 3; i++) {
+        baseGradient.addColorStop(i / 2, colors[i]);
+        glowGradient.addColorStop(i / 2, highlights[i]);
       }
     };
 
@@ -174,6 +84,8 @@ export function WorkspaceRippleBackdrop() {
       dpr = Math.min(1.5, window.devicePixelRatio || 1);
       const pxW = Math.round(width * dpr);
       const pxH = Math.round(height * dpr);
+      bloom.canvas.width = Math.ceil(width / 22);
+      bloom.canvas.height = Math.ceil(height / 22);
       warpCanvas.width = pxW;
       warpCanvas.height = pxH;
       warpCanvas.style.width = `${width}px`;
@@ -182,7 +94,10 @@ export function WorkspaceRippleBackdrop() {
       canvas.height = pxH;
 
       // ~17px 精细拓扑网格，兼顾超丝滑曲率与极速帧率
-      const targetCell = Math.max(15, Math.min(20, Math.hypot(width, height) / 92));
+      const targetCell = Math.max(
+        15,
+        Math.min(20, Math.hypot(width, height) / 92),
+      );
       cols = Math.max(36, Math.min(92, Math.ceil(width / targetCell)));
       rows = Math.max(22, Math.min(58, Math.ceil(height / targetCell)));
       stepX = width / cols;
@@ -191,15 +106,18 @@ export function WorkspaceRippleBackdrop() {
       const totalPoints = (cols + 1) * (rows + 1);
       if (heights.length !== totalPoints) {
         heights = new Float32Array(totalPoints);
+        disturbance = new Float32Array(totalPoints);
       }
       rebuildBaseLayer();
       render(performance.now(), true);
     };
 
     const render = (now: number, force = false) => {
+      if (force && frame) cancelAnimationFrame(frame);
       frame = 0;
       if (disposed || document.hidden || !width || !height) return;
 
+      if (motion.matches) now = 0;
       const interactive = pointer.active > 0.015 || impulses.length > 0;
       const minInterval = interactive ? 1000 / 55 : 1000 / 24;
       if (!force && now - lastPaintAt < minInterval) {
@@ -229,48 +147,32 @@ export function WorkspaceRippleBackdrop() {
 
       impulses = pruneRippleImpulses(impulses, now, MAX_IMPULSES);
 
-      // 推进水下科幻星环底图的水波光学折射与脉冲探照点亮
-      const reduced = Boolean(
-        window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
-      );
-      const warpImpulses: WarpImpulseSample[] = impulses.map((item) => ({
-        x: item.x,
-        y: item.y,
-        ageSec: Math.max(0, (now - item.born) * 0.001),
-        strength: item.strength,
-      }));
-      warpRenderer.render({
-        width,
-        height,
-        timeSec: reduced ? 0 : now * 0.001,
-        pointerX: pointer.x,
-        pointerY: pointer.y,
-        pointerActive: pointer.active,
-        impulses: warpImpulses,
-        reducedMotion: reduced,
-      });
-
       const stride = cols + 1;
       for (let gy = 0; gy <= rows; gy++) {
         const py = gy * stepY;
         const rowOffset = gy * stride;
         for (let gx = 0; gx <= cols; gx++) {
-          heights[rowOffset + gx] = sampleTerrainHeight(
-            gx * stepX,
-            py,
-            width,
-            height,
-            now,
-            pointer,
-            impulses,
-          );
+          const px = gx * stepX;
+          const offset = rowOffset + gx;
+          const wave = sampleRippleDisturbance(px, py, now, pointer, impulses);
+          disturbance[offset] = wave;
+          heights[offset] =
+            baseTerrainHeight(px, py, width, height, now * 0.001) + wave;
         }
       }
 
-      // 第 1 层：清空透明画布后叠加微雾与制图微网格
+      tideCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawRippleTide(
+        tideCtx,
+        bloom,
+        width,
+        height,
+        { cols, rows, heights, disturbance },
+        now * 0.001,
+        isLight,
+      );
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(baseLayer, 0, 0);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       // 鼠标邻近柔和环境水光晕
@@ -287,13 +189,13 @@ export function WorkspaceRippleBackdrop() {
           0,
           isLight
             ? `rgba(47, 112, 227, ${(0.055 * pointer.active).toFixed(3)})`
-            : `rgba(84, 212, 236, ${(0.075 * pointer.active).toFixed(3)})`,
+            : `rgba(119, 244, 206, ${(0.075 * pointer.active).toFixed(3)})`,
         );
         halo.addColorStop(
           0.55,
           isLight
             ? `rgba(56, 174, 206, ${(0.025 * pointer.active).toFixed(3)})`
-            : `rgba(72, 146, 228, ${(0.032 * pointer.active).toFixed(3)})`,
+            : `rgba(182, 162, 230, ${(0.032 * pointer.active).toFixed(3)})`,
         );
         halo.addColorStop(
           1,
@@ -326,11 +228,11 @@ export function WorkspaceRippleBackdrop() {
       ctx.lineJoin = "round";
       ctx.strokeStyle = baseGradient || "#4ca6d8";
 
-      ctx.globalAlpha = isLight ? 0.12 : 0.18;
+      ctx.globalAlpha = isLight ? 0.09 : 0.115;
       ctx.lineWidth = 0.85;
       ctx.stroke(minorPath);
 
-      ctx.globalAlpha = isLight ? 0.2 : 0.3;
+      ctx.globalAlpha = isLight ? 0.14 : 0.19;
       ctx.lineWidth = 1.25;
       ctx.stroke(majorPath);
       ctx.globalAlpha = 1;
@@ -392,7 +294,10 @@ export function WorkspaceRippleBackdrop() {
           const attack = Math.min(1, ageMs / 160);
           const decay =
             Math.exp(-1.15 * ageSec) * (1 - ageMs / RIPPLE_LIFETIME_MS);
-          const peakAlpha = Math.min(0.58, 0.46 * impulse.strength * attack * decay);
+          const peakAlpha = Math.min(
+            0.58,
+            0.46 * impulse.strength * attack * decay,
+          );
           if (peakAlpha < 0.01) continue;
 
           const rGrad = maskCtx.createRadialGradient(
@@ -404,9 +309,17 @@ export function WorkspaceRippleBackdrop() {
             outer,
           );
           const midStop =
-            outer > inner ? Math.max(0.05, Math.min(0.95, (waveFront - inner) / (outer - inner))) : 0.5;
+            outer > inner
+              ? Math.max(
+                  0.05,
+                  Math.min(0.95, (waveFront - inner) / (outer - inner)),
+                )
+              : 0.5;
           rGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
-          rGrad.addColorStop(midStop, `rgba(255, 255, 255, ${peakAlpha.toFixed(3)})`);
+          rGrad.addColorStop(
+            midStop,
+            `rgba(255, 255, 255, ${peakAlpha.toFixed(3)})`,
+          );
           rGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
           maskCtx.fillStyle = rGrad;
           maskCtx.fillRect(
@@ -434,12 +347,17 @@ export function WorkspaceRippleBackdrop() {
     };
 
     const schedule = () => {
-      if (!frame && !disposed && !document.hidden) {
+      if (!frame && !disposed && !document.hidden && !motion.matches) {
         frame = requestAnimationFrame((ts) => render(ts));
       }
     };
 
-    const spawnImpulse = (x: number, y: number, strength: number, now: number) => {
+    const spawnImpulse = (
+      x: number,
+      y: number,
+      strength: number,
+      now: number,
+    ) => {
       impulses.push({ x, y, born: now, strength });
       if (impulses.length > MAX_IMPULSES) {
         impulses = impulses.slice(-MAX_IMPULSES);
@@ -448,7 +366,7 @@ export function WorkspaceRippleBackdrop() {
     };
 
     const onPointerMove = (event: PointerEvent) => {
-      if (event.pointerType === "touch") return;
+      if (motion.matches || event.pointerType === "touch") return;
       const now = performance.now();
       const x = event.clientX;
       const y = event.clientY;
@@ -474,6 +392,7 @@ export function WorkspaceRippleBackdrop() {
     };
 
     const onPointerDown = (event: PointerEvent) => {
+      if (motion.matches) return;
       const now = performance.now();
       targetPointer.x = event.clientX;
       targetPointer.y = event.clientY;
@@ -498,6 +417,15 @@ export function WorkspaceRippleBackdrop() {
         render(performance.now(), true);
       }
     };
+
+    const onMotionChange = () => {
+      pointer.active = 0;
+      targetPointer.inside = false;
+      impulses = [];
+      lastSpawn = null;
+      render(performance.now(), true);
+    };
+    motion.addEventListener("change", onMotionChange);
 
     const themeObserver = new MutationObserver(() => {
       const nextLight = document.documentElement.dataset.theme === "light";
@@ -525,7 +453,7 @@ export function WorkspaceRippleBackdrop() {
       disposed = true;
       if (frame) cancelAnimationFrame(frame);
       themeObserver.disconnect();
-      warpRenderer.dispose();
+      motion.removeEventListener("change", onMotionChange);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("mouseleave", onPointerLeave);

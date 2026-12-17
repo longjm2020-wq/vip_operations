@@ -125,6 +125,17 @@ export function sampleTerrainHeight(
 ): number {
   const timeSec = nowMs * 0.001;
   const base = baseTerrainHeight(x, y, width, height, timeSec);
+  return base + sampleRippleDisturbance(x, y, nowMs, pointer, impulses);
+}
+
+/** 供等高线、光丝和粒子共用的实时水波位移。 */
+export function sampleRippleDisturbance(
+  x: number,
+  y: number,
+  nowMs: number,
+  pointer: PointerFocus,
+  impulses: ReadonlyArray<RippleImpulse>,
+): number {
   let waveDelta = 0;
 
   // 1. 鼠标所在处柔和地形隆起（大半径平滑高斯核）
@@ -166,7 +177,7 @@ export function sampleTerrainHeight(
 
   // 平滑双曲正切限幅，保持曲线永远温润舒展不发生剧烈折叠
   const clampedDelta = 0.44 * Math.tanh(waveDelta / 0.44);
-  return base + clampedDelta;
+  return clampedDelta;
 }
 
 /** 计算网格某条边上的线性插值坐标。 */

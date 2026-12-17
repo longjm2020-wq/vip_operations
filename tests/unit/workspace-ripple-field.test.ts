@@ -6,8 +6,11 @@ import {
   baseTerrainHeight,
   pruneRippleImpulses,
   sampleTerrainHeight,
+  sampleRippleDisturbance,
   traceContourPolylines,
 } from "../../apps/web/src/workspace-ripple-field.js";
+
+import { sampleTideGrid } from "../../apps/web/src/workspace-ripple-tide.js";
 
 describe("工作台连续拓扑等高线波纹动态引擎", () => {
   test("基础地形场连续平滑且随时间缓慢起伏", () => {
@@ -83,6 +86,22 @@ describe("工作台连续拓扑等高线波纹动态引擎", () => {
       ),
       6,
     );
+  });
+
+  test("光丝与前景共享波峰位移，边缘取样不会越界", () => {
+    const pointer = { x: 520, y: 400, active: 0.8 };
+    const impulses = [{ x: 400, y: 400, born: 100, strength: 1 }];
+    const rise = sampleRippleDisturbance(520, 400, 600, pointer, impulses);
+    expect(rise).toBeGreaterThan(0.2);
+    const field = new Float32Array([0, 0, 0, rise]);
+    const grid = { cols: 1, rows: 1 };
+    expect(sampleTideGrid(grid, field, 1, 1)).toBeCloseTo(
+      sampleTerrainHeight(520, 400, 1440, 900, 600, pointer, impulses) -
+        baseTerrainHeight(520, 400, 1440, 900, 0.6),
+    );
+    expect(sampleTideGrid(grid, field, 0.5, 0.5)).toBeCloseTo(rise / 4);
+    expect(sampleTideGrid(grid, field, 1.2, 1.1)).toBeCloseTo(rise);
+    expect(sampleTideGrid(grid, field, 0.5, -0.1)).toBe(0);
   });
 
   test("拓扑等高线追踪能将闭合环与边界线完整串接成有序连续折线", () => {
