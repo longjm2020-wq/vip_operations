@@ -1293,45 +1293,109 @@ sealed class LocalSessionHub : IDisposable {
                 emit("导出库存表（" + batchTag + "，" + (rowCount > 0 ? rowCount + " 条" : "准备下载") + "）", endPct, totalExportedRows);
                 var dlTask = win.BeginDownloadCapture();
                 try {
-                    // 3) 触发「导出」下拉菜单并点击「导出库存」（兼容 click 与 hover 触发，最多补点 2 次）
-                    string exportBtnScript = BuildJstClickExportScript();
+                    // 3) 分阶段安全触发展开「导出 → 导出库存」菜单：
+                    //    - 先检测是否已展开「导出库存」（避免重复点「导出」反而把菜单关掉）
+                    //    - 清理非敏感提示气泡/通知关闭按钮，再依次按 click -> hover -> split_arrow 纯净模式触发（不混发 hover+click 互相抵消）
+                    //    - 若按钮处于 loading/disabled，自动等待恢复可用；扫描全 Frame（含跨域/顶层 Portal）防止漏查
                     string menuScript = BuildJstClickExportMenuScript();
-                    string expRaw = await win.EvalInFrameAsync(invFrame, exportBtnScript);
-                    var expRes = ParseEvalJson(expRaw);
-                    if (expRes == null || !Object.Equals(expRes.ContainsKey("ok") ? expRes["ok"] : false, true)) {
-                        string errNote = expRes != null ? AssistantForm.S(expRes, "note") : "未找到聚水潭「导出」按钮";
-                        win.HideSilently();
-                        return new { status = "NEEDS_USER", note = errNote };
-                    }
-
+                    string cleanupScript = BuildJstCleanupOverlaysScript();
                     bool clickedExportMenu = false;
-                    for (int mTry = 0; mTry < 12 && !dlTask.IsCompleted; mTry++) {
-                        await Task.Delay(200);
-                        if (dlTask.IsCompleted) { clickedExportMenu = true; break; }
+                    string lastExportDiag = "";
+
+                    Func<Task<bool>> tryClickExportMenuAsync = async () => {
+                        if (dlTask.IsCompleted) return true;
                         string mRaw = await win.EvalInFrameAsync(invFrame, menuScript);
                         var mRes = ParseEvalJson(mRaw);
                         if (mRes != null && Object.Equals(mRes.ContainsKey("clicked") ? mRes["clicked"] : false, true)) {
-                            clickedExportMenu = true;
-                            break;
+                            return true;
                         }
-                        if (invFrame != null) {
-                            string mainMenuRaw = await win.EvalInFrameAsync(null, menuScript);
-                            var mainMenuRes = ParseEvalJson(mainMenuRaw);
-                            if (mainMenuRes != null && Object.Equals(mainMenuRes.ContainsKey("clicked") ? mainMenuRes["clicked"] : false, true)) {
-                                clickedExportMenu = true;
-                                break;
+                        if (mRes != null) {
+                            string diag = AssistantForm.S(mRes, "diag");
+                            if (!String.IsNullOrEmpty(diag)) lastExportDiag = diag;
+                        }
+                        var allHits = await win.EvalInAllFramesAsync(menuScript);
+                        foreach (var hit in allHits) {
+                            if (dlTask.IsCompleted) return true;
+                            var hRes = ParseEvalJson(hit.RawJson);
+                            if (hRes != null && Object.Equals(hRes.ContainsKey("clicked") ? hRes["clicked"] : false, true)) {
+                                return true;
+                            }
+                            if (hRes != null) {
+                                string diag = AssistantForm.S(hRes, "diag");
+                                if (!String.IsNullOrEmpty(diag) && String.IsNullOrEmpty(lastExportDiag)) lastExportDiag = diag;
                             }
                         }
-                        if (mTry == 3 || mTry == 7) {
-                            await win.EvalInFrameAsync(invFrame, exportBtnScript);
+                        return dlTask.IsCompleted;
+                    };
+
+                    // 先快速检查菜单是否已经展开
+                    if (await tryClickExportMenuAsync()) {
+                        clickedExportMenu = true;
+                    }
+
+                    string[] triggerModes = new[] { "click", "hover", "split_arrow" };
+                    for (int round = 0; round < 2 && !clickedExportMenu && !dlTask.IsCompleted; round++) {
+                        // 清理非敏感通知气泡与残留焦点的旧下拉层（严守安全红线，绝不点击任何确认/授权弹窗）
+                        await win.EvalInFrameAsync(invFrame, cleanupScript);
+                        if (round > 0) {
+                            await win.EvalInFrameAsync(null, cleanupScript);
+                            await Task.Delay(500);
+                        }
+
+                        // 若「导出」按钮刚导完上一批仍在 loading/disabled，最多等待 6 秒恢复可用
+                        bool exportBtnFound = false;
+                        string btnMissingNote = "未找到聚水潭「导出」按钮，请确认当前账号拥有库存导出权限";
+                        for (int waitBusy = 0; waitBusy < 12 && !dlTask.IsCompleted; waitBusy++) {
+                            string probeRaw = await win.EvalInFrameAsync(invFrame, BuildJstClickExportScript("probe"));
+                            var probeRes = ParseEvalJson(probeRaw);
+                            if (probeRes == null || !Object.Equals(probeRes.ContainsKey("ok") ? probeRes["ok"] : false, true)) {
+                                if (probeRes != null && !String.IsNullOrEmpty(AssistantForm.S(probeRes, "note"))) {
+                                    btnMissingNote = AssistantForm.S(probeRes, "note");
+                                }
+                                await Task.Delay(250);
+                                continue;
+                            }
+                            exportBtnFound = true;
+                            bool isBusy = Object.Equals(probeRes.ContainsKey("busy") ? probeRes["busy"] : false, true);
+                            if (!isBusy) break;
+                            lastExportDiag = "导出按钮正在处理中";
+                            await Task.Delay(500);
+                        }
+                        if (!exportBtnFound && round == 1) {
+                            win.HideSilently();
+                            return new { status = "NEEDS_USER", note = btnMissingNote };
+                        }
+
+                        foreach (string mode in triggerModes) {
+                            if (clickedExportMenu || dlTask.IsCompleted) break;
+                            string expRaw = await win.EvalInFrameAsync(invFrame, BuildJstClickExportScript(mode));
+                            var expRes = ParseEvalJson(expRaw);
+                            if (expRes == null || !Object.Equals(expRes.ContainsKey("ok") ? expRes["ok"] : false, true)) {
+                                if (expRes != null && !String.IsNullOrEmpty(AssistantForm.S(expRes, "diag"))) {
+                                    lastExportDiag = AssistantForm.S(expRes, "diag");
+                                }
+                                continue;
+                            }
+                            if (Object.Equals(expRes.ContainsKey("skipped") ? expRes["skipped"] : false, true)) {
+                                continue;
+                            }
+                            // 给下拉浮层留足渲染时间，轮询检测「导出库存」菜单项
+                            for (int poll = 0; poll < 6 && !dlTask.IsCompleted; poll++) {
+                                await Task.Delay(poll == 0 ? 220 : 180);
+                                if (await tryClickExportMenuAsync()) {
+                                    clickedExportMenu = true;
+                                    break;
+                                }
+                            }
                         }
                     }
 
                     if (!clickedExportMenu && !dlTask.IsCompleted) {
                         win.HideSilently();
+                        string detailSuffix = String.IsNullOrEmpty(lastExportDiag) ? "" : "（" + lastExportDiag + "）";
                         return new {
                             status = "NEEDS_USER",
-                            note = "未能展开聚水潭「导出 → 导出库存」菜单，请检查账号导出权限或页面是否有弹窗遮挡后重试"
+                            note = "未能展开聚水潭「导出 → 导出库存」菜单" + detailSuffix + "，请打开本机聚水潭窗口确认无弹窗遮挡或导出权限后重试"
                         };
                     }
 
@@ -1358,6 +1422,11 @@ sealed class LocalSessionHub : IDisposable {
                         });
                     }
                     emit("已捕获 " + batchTag + " 表格（累计 " + totalExportedRows + " 条）", endPct, totalExportedRows);
+                    // 若仍有后续批次，先清理本次导出可能遗留的下拉浮层/提示通知并短暂喘息，防止干扰第 2 批点击「导出」
+                    if (idx + 1 < safeBatches.Count) {
+                        await win.EvalInFrameAsync(invFrame, cleanupScript);
+                        await Task.Delay(450);
+                    }
                 } finally {
                     win.EndDownloadCapture();
                 }
@@ -1989,49 +2058,203 @@ sealed class LocalSessionHub : IDisposable {
         })()";
     }
 
-    static string BuildJstClickExportScript() {
-        return @"(() => {
-            const isVisible = (el) => {
-                if (!el) return false;
-                const cs = window.getComputedStyle(el);
-                if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return false;
-                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-                return !!(r && r.width > 0 && r.height > 0);
-            };
-            const btns = Array.from(document.querySelectorAll('button,a,[role=""button""]')).filter(isVisible);
-            const exportBtn = btns.find((el) => /^导\s*出/.test((el.innerText || '').trim()));
-            if (exportBtn) {
-                try { exportBtn.scrollIntoView({ block: 'center' }); } catch {}
-                ['mouseenter', 'mouseover', 'pointerdown', 'mousedown', 'mouseup'].forEach((ev) => {
-                    try { exportBtn.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: window })); } catch {}
-                });
-                exportBtn.click();
-                return JSON.stringify({ ok: true });
-            }
-            return JSON.stringify({ ok: false, note: '未找到聚水潭「导出」按钮，请确认当前账号拥有库存导出权限' });
-        })()";
-    }
-
-    static string BuildJstClickExportMenuScript() {
+    /// <summary>安全清理聚水潭页面非敏感提示通知、引导气泡与残留旧下拉焦点，严禁触碰任何协议/确认/授权弹窗。</summary>
+    static string BuildJstCleanupOverlaysScript() {
         return @"(() => {
             const compact = (s) => (s || '').replace(/\s+/g, '');
             const isVisible = (el) => {
                 if (!el) return false;
                 const cs = window.getComputedStyle(el);
-                if (!cs || cs.display === 'none' || cs.visibility === 'hidden') return false;
+                if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
                 const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
                 return !!(r && r.width > 0 && r.height > 0);
             };
-            const items = Array.from(document.querySelectorAll('li,a,button,span,div,[role=""menuitem""]')).filter((el) => isVisible(el) && compact(el.innerText) === '导出库存');
-            const leaf = items.find((el) => !items.some((other) => other !== el && el.contains(other))) || items[0];
-            if (leaf) {
-                ['mousedown', 'mouseup'].forEach((ev) => {
-                    try { leaf.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: window })); } catch {}
-                });
-                leaf.click();
-                return JSON.stringify({ clicked: true });
+            const pickLeaf = (list) => list.find((el) => !list.some((other) => other !== el && el.contains(other))) || list[0] || null;
+            // 1. 轻发 Escape 收起残留旧下拉浮层
+            try {
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+            } catch {}
+            // 2. 关闭非敏感新手引导气泡
+            const body = compact(document.body ? document.body.innerText : '');
+            for (const [tip, btn] of [
+                ['点击Logo图标，可快速搜索菜单！', '知道了'],
+                ['当前是库存视角', '我知道了'],
+                ['在此处配置各视角的筛选项和列配置', '我知道了']
+            ]) {
+                if (!body.includes(compact(tip))) continue;
+                const hits = Array.from(document.querySelectorAll('button,a,span,div')).filter((el) => isVisible(el) && compact(el.innerText) === compact(btn));
+                const hit = pickLeaf(hits);
+                if (hit) try { hit.click(); } catch {}
             }
-            return JSON.stringify({ clicked: false });
+            // 3. 关闭右上角纯提示性 Toast / Notification（避免遮挡工具栏「导出」按钮或引入「导出记录」干扰链接）
+            const closeIcons = Array.from(document.querySelectorAll(
+                '.ant-notification-notice-close,.goods-notification-notice-close,.ant-message-notice .anticon-close,.goods-message-notice .anticon-close'
+            )).filter(isVisible);
+            closeIcons.forEach((btn) => { try { btn.click(); } catch {} });
+            return JSON.stringify({ ok: true, closedNotifications: closeIcons.length });
+        })()";
+    }
+
+    /// <summary>
+    /// 精准定位聚水潭「商品库存」工具栏的「导出」主按钮并按指定纯净模式触发（probe / click / hover / split_arrow）。
+    /// 严格排除弹窗/通知内的「导出记录」「导出中心」「导出任务」等干扰按钮，并杜绝 hover+click 同帧互相抵消。
+    /// </summary>
+    static string BuildJstClickExportScript(string mode = "click") {
+        var ser = new JavaScriptSerializer();
+        string modeJson = ser.Serialize(mode ?? "click");
+        return @"(() => {
+            const mode = " + modeJson + @";
+            const compact = (s) => (s || '').replace(/[\uE000-\uF8FF\s]+/g, '');
+            const isVisible = (el) => {
+                if (!el) return false;
+                const cs = window.getComputedStyle(el);
+                if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                return !!(r && r.width > 0 && r.height > 0);
+            };
+            const ignoreRe = /导出记录|导出中心|导出日志|导出任务|导出设置|导出模板|导出历史|导出进度|查看导出|导入/;
+            const overlaySel = '.ant-modal,.goods-modal,.ant-notification,.goods-notification,.ant-message,.goods-message,.ant-dropdown,.goods-dropdown';
+            const collect = (selector) => Array.from(document.querySelectorAll(selector)).filter((el) => {
+                if (!isVisible(el)) return false;
+                if (el.closest(overlaySel)) return false;
+                const t = compact(el.innerText);
+                if (!t || !t.startsWith('导出') || ignoreRe.test(t) || t.length > 8) return false;
+                return true;
+            });
+            const score = (el) => {
+                const t = compact(el.innerText);
+                let s = 0;
+                if (t === '导出') s += 100;
+                else if (t === '导出库存') s += 90;
+                else s += 40;
+                if (el.tagName === 'BUTTON') s += 30;
+                const cls = String(el.className || '');
+                const parentCls = String((el.parentElement && el.parentElement.className) || '');
+                if (/dropdown-trigger|popover/i.test(cls) || /dropdown-trigger|btn-group/i.test(parentCls) || el.getAttribute('aria-haspopup')) s += 25;
+                if (el.querySelector('svg,.anticon-down,.goods-icon-down,[class*=""down""]')) s += 15;
+                const r = el.getBoundingClientRect();
+                // 工具栏按钮通常位于主内容区顶部或中部，避开最左导航窄栏
+                if (r.left > 80) s += 10;
+                return s;
+            };
+            let candidates = collect('button,[role=""button""]');
+            if (!candidates.length) candidates = collect('a');
+            candidates.sort((a, b) => score(b) - score(a));
+            const exportBtn = candidates[0] || null;
+            if (!exportBtn) {
+                return JSON.stringify({ ok: false, note: '未找到聚水潭「导出」按钮，请确认当前账号拥有库存导出权限', diag: '未找到工具栏导出按钮' });
+            }
+            const label = compact(exportBtn.innerText);
+            const cls = String(exportBtn.className || '');
+            const busy = Boolean(exportBtn.disabled || exportBtn.getAttribute('aria-disabled') === 'true' || /loading/i.test(cls));
+            if (mode === 'probe') {
+                return JSON.stringify({ ok: true, busy, label });
+            }
+            if (busy) {
+                return JSON.stringify({ ok: true, busy: true, skipped: true, label });
+            }
+            try { exportBtn.scrollIntoView({ block: 'center', inline: 'nearest' }); } catch {}
+
+            if (mode === 'click') {
+                try { exportBtn.focus(); } catch {}
+                exportBtn.click();
+                return JSON.stringify({ ok: true, mode, label });
+            }
+            if (mode === 'hover') {
+                const trigger = exportBtn.closest('.ant-dropdown-trigger,.goods-dropdown-trigger,[aria-haspopup]') || exportBtn;
+                const targets = trigger !== exportBtn ? [exportBtn, trigger] : [exportBtn];
+                for (const t of targets) {
+                    ['pointerover', 'mouseover', 'pointerenter', 'mouseenter'].forEach((ev) => {
+                        try {
+                            const Ctor = ev.startsWith('pointer') && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+                            t.dispatchEvent(new Ctor(ev, { bubbles: ev.endsWith('over'), cancelable: true, view: window }));
+                        } catch {}
+                    });
+                }
+                return JSON.stringify({ ok: true, mode, label });
+            }
+            if (mode === 'split_arrow') {
+                const group = exportBtn.closest('.ant-btn-group,.goods-btn-group,.ant-space-compact,.goods-space-compact');
+                let arrow = null;
+                if (group) {
+                    const groupBtns = Array.from(group.querySelectorAll('button,[role=""button""]')).filter(isVisible);
+                    arrow = groupBtns.find((b) => b !== exportBtn && !b.disabled) || null;
+                }
+                const wrapperTrigger = !arrow ? exportBtn.closest('.ant-dropdown-trigger,.goods-dropdown-trigger') : null;
+                const hit = arrow || (wrapperTrigger && wrapperTrigger !== exportBtn ? wrapperTrigger : null);
+                if (!hit) {
+                    return JSON.stringify({ ok: true, mode, skipped: true, label });
+                }
+                ['mousedown', 'mouseup'].forEach((ev) => {
+                    try { hit.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: window })); } catch {}
+                });
+                hit.click();
+                return JSON.stringify({ ok: true, mode, label, usedSplitArrow: Boolean(arrow) });
+            }
+            exportBtn.click();
+            return JSON.stringify({ ok: true, mode, label });
+        })()";
+    }
+
+    static string BuildJstClickExportMenuScript() {
+        return @"(() => {
+            const compact = (s) => (s || '').replace(/[\uE000-\uF8FF\s]+/g, '');
+            const isVisible = (el) => {
+                if (!el) return false;
+                const cs = window.getComputedStyle(el);
+                if (!cs || cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+                const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                return !!(r && r.width > 0 && r.height > 0);
+            };
+            const pickLeaf = (list) => list.find((el) => !list.some((other) => other !== el && el.contains(other))) || list[0] || null;
+            const menuOverlaySel = '.ant-dropdown,.goods-dropdown,.ant-popover,.goods-popover,[role=""menu""],[role=""listbox""],.el-dropdown-menu';
+            const badMenuRe = /模板|记录|日志|历史|设置|中心|进度/;
+
+            const allNodes = Array.from(document.querySelectorAll('li,a,button,span,div,[role=""menuitem""]')).filter(isVisible);
+            const exactAll = allNodes.filter((el) => compact(el.innerText) === '导出库存');
+            const exactInOverlay = exactAll.filter((el) => Boolean(el.closest(menuOverlaySel)));
+            let target = pickLeaf(exactInOverlay) || pickLeaf(exactAll);
+
+            if (!target) {
+                const fuzzyInOverlay = allNodes.filter((el) => {
+                    if (!el.closest(menuOverlaySel)) return false;
+                    const t = compact(el.innerText);
+                    return t.length <= 12 && /^导出.*库存/.test(t) && !badMenuRe.test(t);
+                });
+                target = pickLeaf(fuzzyInOverlay);
+            }
+
+            if (target) {
+                const clickable = target.closest('[role=""menuitem""],li,button,a') || target;
+                ['pointerdown', 'mousedown', 'mouseup'].forEach((ev) => {
+                    try {
+                        const Ctor = ev.startsWith('pointer') && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+                        clickable.dispatchEvent(new Ctor(ev, { bubbles: true, cancelable: true, view: window }));
+                    } catch {}
+                });
+                clickable.click();
+                return JSON.stringify({ clicked: true, label: compact(target.innerText) });
+            }
+
+            // 收集轻量诊断（可见弹窗或当前展开菜单项文本），方便定位被遮挡或权限变更情况
+            let diag = '';
+            const visibleModals = Array.from(document.querySelectorAll('.ant-modal-content,.goods-modal-content,[role=""dialog""]')).filter(isVisible);
+            if (visibleModals.length) {
+                const modalText = compact(visibleModals[0].innerText).slice(0, 36);
+                if (modalText) diag = '检测到页面弹窗：' + modalText;
+            } else {
+                const overlayMenus = Array.from(document.querySelectorAll(menuOverlaySel)).filter(isVisible);
+                const visibleItems = [];
+                overlayMenus.forEach((box) => {
+                    box.querySelectorAll('li,[role=""menuitem""],button,a').forEach((it) => {
+                        if (!isVisible(it)) return;
+                        const t = compact(it.innerText);
+                        if (t && t.length <= 16 && visibleItems.indexOf(t) < 0 && visibleItems.length < 6) visibleItems.push(t);
+                    });
+                });
+                if (visibleItems.length) diag = '当前菜单仅见：' + visibleItems.join('、');
+            }
+            return JSON.stringify({ clicked: false, diag });
         })()";
     }
 
@@ -2303,8 +2526,22 @@ sealed class LocalSessionHub : IDisposable {
         if (dlScript.IndexOf("按条码", StringComparison.Ordinal) < 0) {
             throw new Exception("Compass download script missing target dimension");
         }
+        string exportClickScript = BuildJstClickExportScript("click");
+        string exportHoverScript = BuildJstClickExportScript("hover");
+        string exportSplitScript = BuildJstClickExportScript("split_arrow");
+        if (exportClickScript.IndexOf("导出记录", StringComparison.Ordinal) < 0 ||
+            exportHoverScript.IndexOf("pointerover", StringComparison.Ordinal) < 0 ||
+            exportSplitScript.IndexOf("ant-btn-group", StringComparison.Ordinal) < 0) {
+            throw new Exception("Jushuitan export button scripts invalid");
+        }
+        string cleanupScript = BuildJstCleanupOverlaysScript();
+        if (cleanupScript.IndexOf("Escape", StringComparison.Ordinal) < 0 ||
+            cleanupScript.IndexOf("notification-notice-close", StringComparison.Ordinal) < 0) {
+            throw new Exception("Jushuitan cleanup overlays script invalid");
+        }
         string exportMenuScript = BuildJstClickExportMenuScript();
-        if (exportMenuScript.IndexOf("导出库存", StringComparison.Ordinal) < 0) {
+        if (exportMenuScript.IndexOf("导出库存", StringComparison.Ordinal) < 0 ||
+            exportMenuScript.IndexOf("当前菜单仅见", StringComparison.Ordinal) < 0) {
             throw new Exception("Jushuitan export menu script missing 导出库存 target");
         }
         string resetScript = BuildJstResetScript();
