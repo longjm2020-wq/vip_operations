@@ -36,6 +36,7 @@ import {
   hasAnyReadyChatChannel,
 } from "../../ai-quota-router.js";
 import { fail, parse, type Context } from "../../core.js";
+import { getCurrentAiUser, runWithAiUser } from "../../ai-user-context.js";
 import { saveKnowledge } from "./assistant-knowledge.js";
 import { requireAssistant } from "./assistant-memory.js";
 import {
@@ -237,6 +238,12 @@ function getLlmRuntime(): VisionaryLlmRuntime {
   return customLlmRuntimeForTest ?? defaultProdLlmRuntime;
 }
 
+/** 确保自治进化发起的所有模型调用均绑定目标账号身份，计入该账号 Token 并受算力上限约束。 */
+function ensureVisionaryAiUser<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+  if (getCurrentAiUser()?.userId) return fn();
+  return runWithAiUser({ userId }, fn);
+}
+
 const DEFAULT_META_DIRECTIVES: string[] = [
   "优先提炼可直接触发 run_local_silent_python / run_local_retouch_python / run_local_video_python 的 0 Token 本机静默路径。",
   "所有技能基因突变必须保留岗位既有红线与四段式结构化交付约束，禁止空泛套话。",
@@ -277,7 +284,7 @@ function defaultMetaGenome(): VisionaryMetaGenome {
 
 function defaultLabState(): VisionaryLabState {
   return {
-    autonomyMode: "hybrid",
+    autonomyMode: "advisor",
     northStar: ambitionNorthStarSchema.parse({}),
     metaGenome: defaultMetaGenome(),
     budgetDayKey: todayKey(),
@@ -305,7 +312,7 @@ function normalizeLabState(raw: unknown, autonomyMode?: string): VisionaryLabSta
           obj.autonomyMode === "hybrid" ||
           obj.autonomyMode === "autonomous"
         ? obj.autonomyMode
-        : "hybrid";
+        : "advisor";
 
   const day = todayKey();
   const storedDay = typeof obj.budgetDayKey === "string" ? obj.budgetDayKey : day;
@@ -1580,6 +1587,17 @@ export async function runAmbitionDreamCycle(
   newProposals: EvolutionProposal[];
   autoAppliedIds: string[];
 }> {
+  return ensureVisionaryAiUser(userId, () => runAmbitionDreamCycleInner(userId, options));
+}
+
+async function runAmbitionDreamCycleInner(
+  userId: string,
+  options?: { allowAutoApply?: boolean },
+): Promise<{
+  state: VisionaryLabState;
+  newProposals: EvolutionProposal[];
+  autoAppliedIds: string[];
+}> {
   const state = await loadRawLabState(userId);
   if (state.spentTodayRmb >= state.northStar.dailyBudgetRmb) {
     fail(
@@ -2031,6 +2049,13 @@ export async function runSelfPlayArena(
   userId: string,
   targetEmployeeId?: string,
 ): Promise<{ state: VisionaryLabState; match: ArenaMatchResult }> {
+  return ensureVisionaryAiUser(userId, () => runSelfPlayArenaInner(userId, targetEmployeeId));
+}
+
+async function runSelfPlayArenaInner(
+  userId: string,
+  targetEmployeeId?: string,
+): Promise<{ state: VisionaryLabState; match: ArenaMatchResult }> {
   const state = await loadRawLabState(userId);
   if (state.spentTodayRmb >= state.northStar.dailyBudgetRmb) {
     fail(
@@ -2240,7 +2265,7 @@ export async function runSelfPlayArena(
         const out = await runtime.call({
           purpose: "arena_contestant",
           preferCostEffective: true,
-          maxTokens: 2400,
+          maxTokens: 3600,
           reasoningEffort: "low",
           messages: [
             { role: "system", content: sysPrompt },
@@ -2647,6 +2672,12 @@ const godelMetaSchema = z.object({
 export async function runGodelMetaEvolution(
   userId: string,
 ): Promise<VisionaryLabState> {
+  return ensureVisionaryAiUser(userId, () => runGodelMetaEvolutionInner(userId));
+}
+
+async function runGodelMetaEvolutionInner(
+  userId: string,
+): Promise<VisionaryLabState> {
   const state = await loadRawLabState(userId);
   const meta = state.metaGenome;
   recalcMetaWinRate(meta);
@@ -2701,7 +2732,7 @@ export async function runGodelMetaEvolution(
       const metaOut = await runtime.call({
         purpose: "godel_meta",
         preferCostEffective: true,
-        maxTokens: 1800,
+        maxTokens: 3200,
         responseFormat: { type: "json_object" },
         reasoningEffort: "low",
         messages: [
@@ -2829,11 +2860,13 @@ export async function runScheduledAutonomousEvolutionPass(): Promise<number> {
       const uid = String(u.user_id);
       const mode = String(u.autonomy_mode);
       try {
-        await runAmbitionDreamCycle(uid, { allowAutoApply: true });
-        if (mode === "autonomous") {
-          await runSelfPlayArena(uid);
-          await runGodelMetaEvolution(uid);
-        }
+        await runWithAiUser({ userId: uid }, async () => {
+          await runAmbitionDreamCycle(uid, { allowAutoApply: true });
+          if (mode === "autonomous") {
+            await runSelfPlayArena(uid);
+            await runGodelMetaEvolution(uid);
+          }
+        });
         processed += 1;
       } catch {
         // 单账号预算触顶或无员工时静默跳过，绝不影响其他账号

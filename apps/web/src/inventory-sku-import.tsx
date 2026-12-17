@@ -2,6 +2,7 @@ import { Alert, App, Button, Modal, Progress, Space, Table, Typography, Upload }
 import { DownloadOutlined, ImportOutlined, InboxOutlined } from "@ant-design/icons";
 import { useRef, useState } from "react";
 import { api, queryClient } from "./api";
+import { CopyableCode } from "./copyable-code";
 import { downloadWorkbook, readWorkbook, type EmbeddedImage } from "./sheet-excel";
 import { prepareUpload, readUpload } from "./upload-file";
 import { importInventoryRows, type Entry, type ImportProgress } from "./inventory-import-data";
@@ -228,7 +229,7 @@ export function InventorySkuImport({ onDone }: { onDone: () => void }) {
             title={`将以导入表格为准更新 ${planned.size} 个款号的供应商款式编码（影响该款号下所有 SKU 及商品档案）`}
             description={
               <div className="inventory-sku-import-errors" role="list" aria-label="供应商款式编码变更">
-                {[...planned.values()].slice(0, 100).map((change) => <div role="listitem" key={change.styleNo}>{change.styleNo}：{supplierChangeText(change)}</div>)}
+                {[...planned.values()].slice(0, 100).map((change) => <div role="listitem" key={change.styleNo}><CopyableCode value={change.styleNo} label="款号" />：{supplierChangeText(change)}</div>)}
                 {planned.size > 100 && <div>仅显示前 100 个款号</div>}
               </div>
             }
@@ -237,7 +238,7 @@ export function InventorySkuImport({ onDone }: { onDone: () => void }) {
         {report && <Alert type={pending ? "warning" : "success"} showIcon title={report} />}
         {!!updatedCodes.length && (
           <div className="inventory-sku-import-errors" role="list" aria-label="已更新供应商款式编码">
-            {updatedCodes.slice(0, 100).map((change) => <div role="listitem" key={change.styleNo}>{change.styleNo}：{supplierChangeText(change)}</div>)}
+            {updatedCodes.slice(0, 100).map((change) => <div role="listitem" key={change.styleNo}><CopyableCode value={change.styleNo} label="款号" />：{supplierChangeText(change)}</div>)}
           </div>
         )}
         {busy && progress && (
@@ -245,7 +246,7 @@ export function InventorySkuImport({ onDone }: { onDone: () => void }) {
         )}
         {!busy && !!failures.length && (
           <div className="inventory-sku-import-errors" aria-label="导入失败行">
-            {failures.slice(0, 100).map((entry) => <div key={entry.key}>第 {entry.line} 行 · {entry.input.skuCode}：{entry.error}</div>)}
+            {failures.slice(0, 100).map((entry) => <div key={entry.key}>第 {entry.line} 行 · <CopyableCode value={entry.input.skuCode} label="商品编码" />：{entry.error}</div>)}
           </div>
         )}
         {!!imageReport.length && (
@@ -264,14 +265,14 @@ export function InventorySkuImport({ onDone }: { onDone: () => void }) {
             columns={[
               { title: "行", dataIndex: "line", width: 56 },
               { title: "图片", width: 80, render: (_, entry) => !entry.image ? "—" : "url" in entry.image ? "链接" : "单元格图片" },
-              { title: "款号", render: (_, entry) => entry.input.creation?.styleNo },
-              { title: "货号", render: (_, entry) => entry.input.changes.articleNo },
-              { title: "商品编码", render: (_, entry) => entry.input.skuCode },
+              { title: "款号", render: (_, entry) => <CopyableCode value={entry.input.creation?.styleNo} label="款号" /> },
+              { title: "货号", render: (_, entry) => <CopyableCode value={entry.input.changes.articleNo} label="货号" /> },
+              { title: "商品编码", render: (_, entry) => <CopyableCode value={entry.input.skuCode} label="商品编码" /> },
               {
                 title: "供应商款式编码",
                 render: (_, entry) => {
                   const change = planned.get(entry.input.creation!.styleNo!);
-                  return change ? <span title="将更新商品档案">{supplierChangeText(change)}</span> : entry.input.creation?.supplierStyleCode;
+                  return change ? <span title="将更新商品档案">{supplierChangeText(change)}</span> : <CopyableCode value={entry.input.creation?.supplierStyleCode} label="供应商款式编码" />;
                 },
               },
               { title: "颜色", render: (_, entry) => entry.input.changes.colorName },

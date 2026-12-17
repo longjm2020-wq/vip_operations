@@ -297,9 +297,13 @@ export async function masterList(name: Resource, q: Record<string, any>) {
     `SELECT count(*)::int AS n FROM ${r.table}${clause}`,
     ...values,
   );
+  const orderBy =
+    name === "skus"
+      ? "upper(COALESCE(NULLIF(trim(sku_code),''),trim(barcode),'')) ASC,upper(COALESCE(NULLIF(trim(barcode),''),'')) ASC,id ASC"
+      : "id DESC";
   const data = await rows(
     db,
-    `SELECT * FROM ${r.table}${clause} ORDER BY id DESC LIMIT ${p.pageSize} OFFSET ${(p.page - 1) * p.pageSize}`,
+    `SELECT * FROM ${r.table}${clause} ORDER BY ${orderBy} LIMIT ${p.pageSize} OFFSET ${(p.page - 1) * p.pageSize}`,
     ...values,
   );
   return { data, total: count!.n, ...p };

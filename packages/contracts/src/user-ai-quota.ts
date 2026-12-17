@@ -101,10 +101,13 @@ export interface UserAiUsageOverviewResponse {
     outputTokens: number;
     totalTokens: number;
     costCny: number;
+    estimatedCostCny?: number;
     amounts: UserAiAmountBucket[];
     unattributed: {
       requests: number;
       totalTokens: number;
+      costCny?: number;
+      estimatedCostCny?: number;
       amounts: UserAiAmountBucket[];
     };
   };
@@ -160,6 +163,7 @@ export interface UserAiUsageDetailResponse {
     totalTokens: number | null;
     amount: number | null;
     amountUnit: string | null;
+    estimatedCostCny?: number | null;
     httpStatus: number | null;
     errorCode: string | null;
     startedAt: string;

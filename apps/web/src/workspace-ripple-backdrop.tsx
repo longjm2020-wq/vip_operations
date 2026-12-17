@@ -59,6 +59,7 @@ export function WorkspaceRippleBackdrop() {
     let frame = 0;
     let lastPaintAt = 0;
     let disposed = false;
+    let isLight = document.documentElement.dataset.theme === "light";
 
     const targetPointer = { x: -9999, y: -9999, inside: false, lastMoveAt: 0 };
     const pointer: PointerFocus = { x: -9999, y: -9999, active: 0 };
@@ -98,8 +99,14 @@ export function WorkspaceRippleBackdrop() {
         height * 0.68,
         Math.max(width, height) * 0.54,
       );
-      leftGlow.addColorStop(0, "rgba(13, 69, 75, 0.24)");
-      leftGlow.addColorStop(1, "rgba(8, 18, 32, 0)");
+      leftGlow.addColorStop(
+        0,
+        isLight ? "rgba(56, 174, 206, 0.075)" : "rgba(13, 69, 75, 0.24)",
+      );
+      leftGlow.addColorStop(
+        1,
+        isLight ? "rgba(244, 248, 254, 0)" : "rgba(8, 18, 32, 0)",
+      );
       baseCtx.fillStyle = leftGlow;
       baseCtx.fillRect(0, 0, width, height);
 
@@ -111,13 +118,21 @@ export function WorkspaceRippleBackdrop() {
         height * 0.18,
         Math.max(width, height) * 0.58,
       );
-      rightGlow.addColorStop(0, "rgba(23, 55, 97, 0.28)");
-      rightGlow.addColorStop(1, "rgba(8, 18, 32, 0)");
+      rightGlow.addColorStop(
+        0,
+        isLight ? "rgba(47, 112, 227, 0.07)" : "rgba(23, 55, 97, 0.28)",
+      );
+      rightGlow.addColorStop(
+        1,
+        isLight ? "rgba(244, 248, 254, 0)" : "rgba(8, 18, 32, 0)",
+      );
       baseCtx.fillStyle = rightGlow;
       baseCtx.fillRect(0, 0, width, height);
 
       const gridGap = 32;
-      baseCtx.strokeStyle = "rgba(98, 146, 198, 0.055)";
+      baseCtx.strokeStyle = isLight
+        ? "rgba(47, 112, 227, 0.042)"
+        : "rgba(98, 146, 198, 0.055)";
       baseCtx.lineWidth = 1;
       baseCtx.beginPath();
       for (let gx = 0.5; gx < width; gx += gridGap) {
@@ -131,14 +146,26 @@ export function WorkspaceRippleBackdrop() {
       baseCtx.stroke();
 
       baseGradient = ctx.createLinearGradient(0, height, width, 0);
-      baseGradient.addColorStop(0, "#38B6D9");
-      baseGradient.addColorStop(0.5, "#4E8DF5");
-      baseGradient.addColorStop(1, "#2F70E3");
+      if (isLight) {
+        baseGradient.addColorStop(0, "#3796B8");
+        baseGradient.addColorStop(0.5, "#2F70E3");
+        baseGradient.addColorStop(1, "#5582DF");
+      } else {
+        baseGradient.addColorStop(0, "#38B6D9");
+        baseGradient.addColorStop(0.5, "#4E8DF5");
+        baseGradient.addColorStop(1, "#2F70E3");
+      }
 
       glowGradient = glowCtx.createLinearGradient(0, height, width, 0);
-      glowGradient.addColorStop(0, "#75ecf7");
-      glowGradient.addColorStop(0.55, "#74d4ff");
-      glowGradient.addColorStop(1, "#75A8FA");
+      if (isLight) {
+        glowGradient.addColorStop(0, "#2487B5");
+        glowGradient.addColorStop(0.55, "#2F70E3");
+        glowGradient.addColorStop(1, "#5B7EE8");
+      } else {
+        glowGradient.addColorStop(0, "#75ecf7");
+        glowGradient.addColorStop(0.55, "#74d4ff");
+        glowGradient.addColorStop(1, "#75A8FA");
+      }
     };
 
     const resize = () => {
@@ -258,13 +285,20 @@ export function WorkspaceRippleBackdrop() {
         );
         halo.addColorStop(
           0,
-          `rgba(84, 212, 236, ${(0.075 * pointer.active).toFixed(3)})`,
+          isLight
+            ? `rgba(47, 112, 227, ${(0.055 * pointer.active).toFixed(3)})`
+            : `rgba(84, 212, 236, ${(0.075 * pointer.active).toFixed(3)})`,
         );
         halo.addColorStop(
           0.55,
-          `rgba(72, 146, 228, ${(0.032 * pointer.active).toFixed(3)})`,
+          isLight
+            ? `rgba(56, 174, 206, ${(0.025 * pointer.active).toFixed(3)})`
+            : `rgba(72, 146, 228, ${(0.032 * pointer.active).toFixed(3)})`,
         );
-        halo.addColorStop(1, "rgba(8, 18, 32, 0)");
+        halo.addColorStop(
+          1,
+          isLight ? "rgba(244, 248, 254, 0)" : "rgba(8, 18, 32, 0)",
+        );
         ctx.fillStyle = halo;
         ctx.fillRect(pointer.x - 280, pointer.y - 280, 560, 560);
       }
@@ -292,11 +326,11 @@ export function WorkspaceRippleBackdrop() {
       ctx.lineJoin = "round";
       ctx.strokeStyle = baseGradient || "#4ca6d8";
 
-      ctx.globalAlpha = 0.18;
+      ctx.globalAlpha = isLight ? 0.12 : 0.18;
       ctx.lineWidth = 0.85;
       ctx.stroke(minorPath);
 
-      ctx.globalAlpha = 0.3;
+      ctx.globalAlpha = isLight ? 0.2 : 0.3;
       ctx.lineWidth = 1.25;
       ctx.stroke(majorPath);
       ctx.globalAlpha = 1;
@@ -308,13 +342,13 @@ export function WorkspaceRippleBackdrop() {
         glowCtx.globalCompositeOperation = "source-over";
         glowCtx.lineCap = "round";
         glowCtx.lineJoin = "round";
-        glowCtx.strokeStyle = glowGradient || "#75ecf7";
+        glowCtx.strokeStyle = glowGradient || (isLight ? "#2F70E3" : "#75ecf7");
 
-        glowCtx.globalAlpha = 0.72;
+        glowCtx.globalAlpha = isLight ? 0.42 : 0.72;
         glowCtx.lineWidth = 1.15;
         glowCtx.stroke(minorPath);
 
-        glowCtx.globalAlpha = 1;
+        glowCtx.globalAlpha = isLight ? 0.62 : 1;
         glowCtx.lineWidth = 1.45;
         glowCtx.stroke(majorPath);
 
@@ -465,6 +499,19 @@ export function WorkspaceRippleBackdrop() {
       }
     };
 
+    const themeObserver = new MutationObserver(() => {
+      const nextLight = document.documentElement.dataset.theme === "light";
+      if (nextLight === isLight) return;
+      isLight = nextLight;
+      rebuildBaseLayer();
+      lastPaintAt = 0;
+      render(performance.now(), true);
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerdown", onPointerDown, { passive: true });
     document.addEventListener("mouseleave", onPointerLeave, { passive: true });
@@ -477,6 +524,7 @@ export function WorkspaceRippleBackdrop() {
     return () => {
       disposed = true;
       if (frame) cancelAnimationFrame(frame);
+      themeObserver.disconnect();
       warpRenderer.dispose();
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerdown", onPointerDown);

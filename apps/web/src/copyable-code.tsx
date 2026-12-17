@@ -1,19 +1,10 @@
 import { useState, type ReactNode } from "react";
 import { App } from "antd";
 import { CheckOutlined, CopyOutlined } from "@ant-design/icons";
+import { codeText, productCodeLabel } from "./copyable-code-utils";
 import "./copyable-code.css";
 
-// Match identifier fields, not quantities, statuses or other columns mentioning a code.
-export function productCodeLabel(label: unknown, key?: unknown) {
-  return typeof key === "string" && /^(?:xutiStyleNo|styleNo|articleNo|barcode|skuCode|supplierStyleNo|supplierStyleCode|supplierStyle|xutiStyle)$/.test(key)
-    || typeof label === "string" && /^(?:序缇款号|款号|货号|条码|条形码|商品编码|SKU(?:编码)?|供应商款号|供应商款式编码|款式编码|国标码)$/i.test(label.replace(/\s/g, ""));
-}
-
-export function codeText(value: unknown): string | undefined {
-  if (typeof value !== "string" && typeof value !== "number") return undefined;
-  const text = String(value);
-  return text.trim() && !/^(?:[—–-]+|[•·]+|未填写.*|未填.*|待补充|未维护.*|暂无.*)$/.test(text.trim()) ? text : undefined;
-}
+export { codeText, productCodeLabel };
 
 export async function copyTextToClipboard(text: string) {
   if (navigator.clipboard?.writeText) {
@@ -53,6 +44,7 @@ export function CopyCodeButton({ value, label = "编号" }: { value: unknown; la
     onKeyUp={event => event.stopPropagation()}
     onBlur={() => setCopied(false)} onMouseLeave={() => setCopied(false)}
     onClick={event => {
+      event.preventDefault();
       event.stopPropagation();
       void copyTextToClipboard(text).then(() => {
         setCopied(true);

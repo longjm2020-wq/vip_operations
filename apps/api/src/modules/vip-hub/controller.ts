@@ -8,7 +8,9 @@ import {
   Post,
   Query,
   Req,
+  Res,
 } from "@nestjs/common";
+import type { Response } from "express";
 import { ApiTags } from "@nestjs/swagger";
 import { context, type AuthRequest } from "../../http.js";
 import { fail } from "../../core.js";
@@ -109,6 +111,28 @@ export class VipHubController {
   @Get("replenishment/plan")
   replenishmentPlan(@Req() r: AuthRequest) {
     return hub.getSmartReplenishmentPlan(context(r));
+  }
+
+  @Post("replenishment/export")
+  @HttpCode(200)
+  async exportReplenishment(
+    @Req() r: AuthRequest,
+    @Body() b: unknown,
+    @Res() res: Response,
+  ) {
+    const file = await hub.exportSmartReplenishmentWorkbook(context(r), b);
+    const encodedName = encodeURIComponent(file.fileName);
+    res.setHeader(
+      "Content-Type",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="vip-replenishment.xlsx"; filename*=UTF-8''${encodedName}`,
+    );
+    res.setHeader("X-Export-Row-Count", String(file.rowCount));
+    res.setHeader("Cache-Control", "no-store");
+    res.send(file.buffer);
   }
 
   @Post("replenishment/orders")

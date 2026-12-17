@@ -58,6 +58,7 @@
   width: 100%;
   margin-top: 10px;
   background: transparent;
+  color: var(--app-text);
   font: inherit;
 }
 .project-rich-view {
@@ -71,7 +72,7 @@
   overflow: hidden;
   height: 430px;
   background-color: var(--app-muted);
-  background-image: radial-gradient(var(--app-border) 1px, transparent 1px);
+  background-image: radial-gradient(var(--app-border-strong) 1px, transparent 1px);
   background-size: 20px 20px;
   touch-action: none;
   cursor: grab;
@@ -105,7 +106,7 @@
   position: fixed;
   inset: 0;
   z-index: 1200;
-  background: var(--app-surface);
+  background: var(--app-bg);
   padding: 20px;
   overflow: auto;
 }
@@ -181,11 +182,11 @@
 }
 .project-flow-node.done {
   border-color: var(--app-success);
-  background: var(--app-muted);
+  background: color-mix(in srgb, var(--app-success-bg) 42%, var(--app-glass-surface));
 }
 .project-flow-node.disputed {
   border-color: var(--app-danger);
-  background: var(--app-muted);
+  background: color-mix(in srgb, var(--app-danger-bg) 42%, var(--app-glass-surface));
 }
 .project-gantt {
   overflow: auto;
@@ -230,11 +231,11 @@
 }
 .gantt-bar.done {
   background: var(--app-success);
-  color: var(--app-surface);
+  color: var(--app-on-tone);
 }
 .gantt-bar.disputed {
   background: var(--app-danger);
-  color: var(--app-surface);
+  color: var(--app-on-tone);
 }
 .gantt-bar.submitted {
   background: var(--app-accent-fill);

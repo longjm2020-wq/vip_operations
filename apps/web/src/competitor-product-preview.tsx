@@ -2,6 +2,7 @@ import { Button, Modal } from "antd";
 import { CloseOutlined } from "@ant-design/icons";
 import type { CompetitorProductPreview } from "../../../packages/contracts/src/competitor-analysis";
 import { competitorMaterialDisplay } from "./competitor-material-display";
+import { CopyableCode } from "./copyable-code";
 
 export function CompetitorProductPreviewCard({
   product,
@@ -56,7 +57,13 @@ export function CompetitorProductPreviewCard({
           </strong>
         </div>
         <div className="competitor-product-preview-code">
-          {product.styleCode ? "款号" : "商品"}：{code}
+          {product.styleCode ? (
+            <>
+              款号：<CopyableCode value={product.styleCode} label="款号" />
+            </>
+          ) : (
+            <>商品：{code}</>
+          )}
         </div>
         <h4>详细材质信息</h4>
         <p className="competitor-product-preview-material">

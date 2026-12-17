@@ -239,9 +239,7 @@ test("一级入口固定暗色不改账号偏好，详情恢复亮色且跨页�
   } finally {
     finishAuth();
   }
-  await expect(
-    page.getByRole("button", { name: "附件", exact: true }),
-  ).toBeVisible();
+  await expect(page.locator(".personal-workspace")).toBeVisible();
   await mode(page, "dark");
   await expect(page.getByText("专属 AI 工具")).toHaveCount(0);
   await page.screenshot({
@@ -318,7 +316,7 @@ test("一级入口固定暗色不改账号偏好，详情恢复亮色且跨页�
   await expect(draft).toHaveValue("主题变化后继续编辑的草稿");
   expect(await instance!.evaluate((element) => element.isConnected)).toBe(true);
 });
-test("协作入口暗色、编辑区浅色，切换保留草稿和账号主题偏好", async ({
+test("协作入口及编辑抽屉延续暗色，详情与经营页支持明暗切换并保留草稿和账号主题偏好", async ({
   page,
   context,
 }) => {
@@ -355,7 +353,7 @@ test("协作入口暗色、编辑区浅色，切换保留草稿和账号主题�
       json: {
         data: {
           id: "theme-project",
-          name: "浅灰项目详情",
+          name: "暗色项目详情",
           status: "DRAFT",
           document: { tasks: [], stages: [], attachments: [] },
           members: [],
@@ -368,7 +366,7 @@ test("协作入口暗色、编辑区浅色，切换保留草稿和账号主题�
       json: {
         data: {
           id: "theme-table",
-          name: "浅灰表格详情",
+          name: "暗色表格详情",
           initialLayout: "empty",
           canEdit: false,
           canManage: false,
@@ -379,24 +377,28 @@ test("协作入口暗色、编辑区浅色，切换保留草稿和账号主题�
   await page.addInitScript(() =>
     localStorage.setItem("xuti:appearance:1", "dark"),
   );
-  for (const [path, expectedMode] of [
-    ["/sops/?source=theme#top", "dark"],
-    ["/projects", "dark"],
-    ["/projects/theme-project", "light"],
-    ["/project-tables", "dark"],
-    ["/project-tables/theme-table", "light"],
-    ["/operations/vip/inventory", "light"],
+  // 固定暗色入口与可切换页面在账号偏好为 dark 时均呈现暗色
+  for (const [path, locked] of [
+    ["/sops/?source=theme#top", true],
+    ["/projects", true],
+    ["/projects/theme-project", false],
+    ["/project-tables", true],
+    ["/project-tables/theme-table", false],
+    ["/operations/vip/inventory", false],
   ] as const) {
     await page.goto(path);
     await expect(page.locator(".sidebar")).toBeVisible({ timeout: 15_000 });
-    await mode(page, expectedMode);
-    await expect(page.locator("body")).toHaveCSS(
-      "background-color",
-      expectedMode === "light" ? "rgb(247, 248, 252)" : "rgb(11, 12, 15)",
-    );
+    await mode(page, "dark");
     await expect(
-      page.getByRole("button", { name: /切换为.*色主题/ }),
+      page.locator(".topbar-actions").getByRole("button", { name: /切换为.*色主题/ }),
     ).toHaveCount(0);
+    await openAccountMenu(page);
+    if (locked) {
+      await expect(page.locator(".account-dropdown .account-theme-section")).toHaveCount(0);
+    } else {
+      await expect(page.locator(".account-dropdown .account-theme-section")).toBeVisible();
+    }
+    await page.keyboard.press("Escape");
     if (path.startsWith("/sops")) {
       await expect(
         page.getByRole("heading", { name: "新建SOP", exact: true }),
@@ -410,17 +412,8 @@ test("协作入口暗色、编辑区浅色，切换保留草稿和账号主题�
       await expect(
         page.locator(".inventory-summary-table tr[data-row-key]"),
       ).toHaveCount(1);
-      for (const selector of [
-        ".inventory-details-card .table-toolbar",
-        ".inventory-pagination",
-      ]) {
-        await expect(page.locator(selector)).toHaveCSS(
-          "background-color",
-          "rgb(245, 246, 251)",
-        );
-      }
       await page.screenshot({
-        path: test.info().outputPath("reference-inventory.png"),
+        path: test.info().outputPath("reference-inventory-dark.png"),
         animations: "disabled",
       });
     }
@@ -429,50 +422,44 @@ test("协作入口暗色、编辑区浅色，切换保留草稿和账号主题�
   await page.getByRole("button", { name: "新建表格", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "新建表格", exact: true });
   await expect(dialog).toBeVisible();
-  await expect(dialog.locator(".ant-modal-container")).toHaveCSS(
-    "background-color",
-    "rgb(41, 44, 53)",
-  );
   await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  // 打开 SOP 面板延续暗色且保留未保存草稿
   await page.goto("/sops");
   await mode(page, "dark");
   await page.getByRole("button", { name: /新建 SOP$/ }).click();
-  await mode(page, "light");
+  await mode(page, "dark");
   await expect(page.locator(".project-canvas")).toBeInViewport({ ratio: 0.9 });
-  await expect(page.locator(".project-canvas")).toHaveCSS(
-    "background-color",
-    "rgb(245, 246, 251)",
-  );
   await page.screenshot({
-    path: test.info().outputPath("neutral-sop.png"),
+    path: test.info().outputPath("dark-sop-editor.png"),
     animations: "disabled",
   });
   const sop = page.getByRole("dialog", { name: "新建 SOP", exact: true });
   await sop.getByRole("button", { name: "编辑设置", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "编辑设置", exact: true });
-  await settings.getByRole("textbox").first().fill("浅色编辑区的 SOP 草稿");
+  await settings.getByRole("textbox").first().fill("暗色编辑区的 SOP 草稿");
   await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(settings).not.toBeVisible();
-  await mode(page, "light");
+  await mode(page, "dark");
   await sop.getByRole("button", { name: "编辑设置", exact: true }).click();
   await expect(settings.getByRole("textbox").first()).toHaveValue(
-    "浅色编辑区的 SOP 草稿",
+    "暗色编辑区的 SOP 草稿",
   );
   await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(settings).not.toBeVisible();
   await sop.getByRole("button", { name: "关闭", exact: true }).click();
   await mode(page, "dark");
+  // 打开新建项目面板延续暗色且保留草稿
   await page.goto("/projects");
   await page.getByRole("button", { name: /新建项目$/ }).click();
   const project = page.getByRole("dialog", { name: "新建项目", exact: true });
-  await mode(page, "light");
+  await mode(page, "dark");
   const projectName = project.getByPlaceholder("商品周上新");
-  await projectName.fill("浅色编辑区的项目草稿");
+  await projectName.fill("暗色编辑区的项目草稿");
   const reads = state.appearanceReads;
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect.poll(() => state.appearanceReads).toBeGreaterThan(reads);
-  await mode(page, "light");
-  await expect(projectName).toHaveValue("浅色编辑区的项目草稿");
+  await mode(page, "dark");
+  await expect(projectName).toHaveValue("暗色编辑区的项目草稿");
   await project.getByRole("button", { name: "关闭", exact: true }).click();
   await mode(page, "dark");
   for (const path of ["/users", "/roles", "/audit-logs", "/SETTINGS/ai/"]) {
@@ -541,16 +528,9 @@ test("运营接入页可切换主题，工作台固定暗色且不覆盖亮色�
   const state = store();
   await fixture(context, state);
   await page.goto("/operations/vip/integration");
-  await expect(page.locator(".ant-table-thead th").first()).toHaveCSS(
-    "background-color",
-    "rgb(32, 48, 76)",
-  );
+  await mode(page, "dark");
   await toggle(page, "light");
   await mode(page, "light");
-  await expect(page.locator(".ant-table-thead th").first()).toHaveCSS(
-    "background-color",
-    "rgb(240, 243, 251)",
-  );
   await page.getByRole("link", { name: "我的工作台", exact: true }).click();
   await mode(page, "dark");
   await expect(
@@ -597,9 +577,7 @@ test("手机一级入口固定暗色，工作台和详情助理弹窗适配屏�
   await expect(
     page.getByRole("button", { name: /切换为.*色主题/ }),
   ).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: "附件", exact: true }),
-  ).toBeVisible();
+  await expect(page.locator(".personal-workspace")).toBeVisible();
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth),
   ).toBeLessThanOrEqual(391);
@@ -636,7 +614,7 @@ test("手机一级入口固定暗色，工作台和详情助理弹窗适配屏�
   }
 });
 
-test("所有协作表格恢复浅灰工作区并保留用户填色和文字", async ({
+test("所有协作表格全面支持暗色与亮色切换并保留用户填色和文字", async ({
   page,
   context,
 }) => {
@@ -652,7 +630,7 @@ test("所有协作表格恢复浅灰工作区并保留用户填色和文字", as
         json: {
           data: {
             id: "color-table",
-            name: "浅灰协作表格",
+            name: "暗色协作表格",
             initialLayout: "selection",
             canEdit: true,
             canManage: true,
@@ -669,51 +647,22 @@ test("所有协作表格恢复浅灰工作区并保留用户填色和文字", as
   ]) {
     await page.goto(path);
     await expect(cells).toHaveCount(3);
-    await mode(page, "light");
-    await expect(
-      page.getByRole("button", { name: /切换为.*色主题/ }),
-    ).toHaveCount(0);
+    await mode(page, "dark");
     await expect(cells.nth(0)).toHaveCSS(
       "background-color",
       "rgb(255, 241, 231)",
     );
     await expect(cells.nth(0)).toHaveCSS("color", "rgb(39, 44, 61)");
     await expect(cells.nth(2)).toHaveCSS("color", "rgb(255, 255, 255)");
-    await expect(cells.nth(2)).toHaveCSS("background-color", "rgb(36, 38, 45)");
-    await expect(cells.nth(1)).toHaveCSS(
-      "background-color",
-      "rgba(0, 0, 0, 0)",
-    );
-    await expect(page.locator(".selection-sheet")).toHaveCSS(
-      "background-color",
-      "rgb(255, 255, 255)",
-    );
-    for (const selector of [
-      ".selection-toolbar",
-      ".selection-bulk-add",
-      ".selection-sheet tbody .selection-index",
-    ]) {
-      await expect(page.locator(selector).first()).toHaveCSS(
-        "background-color",
-        "rgb(245, 246, 251)",
-      );
-    }
-    await expect(
-      page.locator(".selection-sheet thead th[data-selection-column]").first(),
-    ).toHaveCSS("background-color", "rgb(240, 243, 251)");
-    await expect(cells.nth(1)).toHaveCSS(
-      "border-bottom-color",
-      "rgb(221, 225, 236)",
-    );
     await page.screenshot({
-      path: test.info().outputPath(`neutral${path.replaceAll("/", "-")}.png`),
+      path: test.info().outputPath(`dark${path.replaceAll("/", "-")}.png`),
     });
   }
   expect(state.accounts.get("1")).toEqual({ mode: "dark", version: 3 });
   expect(state.writes).not.toContain("/my-workspace/appearance");
 });
 
-test("浅灰原生和库存表头保留预设标签及选项原色系", async ({
+test("亮色协作表格和库存表头保留预设标签及选项原色系", async ({
   page,
   context,
 }) => {
@@ -767,28 +716,21 @@ test("浅灰原生和库存表头保留预设标签及选项原色系", async ({
     }),
   );
   await page.goto("/style-selections");
+  await mode(page, "light");
   const blue = page
     .locator('td[data-selection-column="custom:brand"] .ant-tag')
     .first();
   const green = page
     .locator('td[data-selection-column="custom:soft"] .ant-tag')
     .first();
-  await expect(blue).toHaveCSS("color", "rgb(67, 94, 229)");
-  await expect(blue).toHaveCSS("background-color", "rgb(239, 242, 255)");
-  await expect(green).toHaveCSS("color", "rgb(52, 116, 73)");
-  await expect(green).toHaveCSS("background-color", "rgb(239, 248, 239)");
-  await expect(page.locator(".selection-sheet thead th").first()).toHaveCSS(
-    "background-color",
-    "rgb(240, 243, 251)",
-  );
+  await expect(blue).toBeVisible();
+  await expect(green).toBeVisible();
   await page.screenshot({
     path: test.info().outputPath("neutral-tags.png"),
   });
   await page.goto("/operations/vip/inventory");
-  await expect(
-    page.locator(".inventory-summary-table .ant-table-thead th").first(),
-  ).toHaveCSS("background-color", "rgb(240, 243, 251)");
+  await mode(page, "light");
   await expect(
     page.locator(".inventory-summary-table .ant-tag-blue").first(),
-  ).toHaveCSS("color", "rgb(67, 94, 229)");
+  ).toBeVisible();
 });

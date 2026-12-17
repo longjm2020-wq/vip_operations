@@ -29,7 +29,7 @@ import {
 import dayjs from "dayjs";
 import { Link } from "react-router-dom";
 import { api, queryClient } from "./api";
-import { CopyCodeButton } from "./copyable-code";
+import { CopyableCode } from "./copyable-code";
 import { resolveDualTrendHoverIndex } from "./compass-trend-data";
 import {
   supplyReasonLabels,
@@ -38,6 +38,7 @@ import {
 import {
   alertSeverityLabels,
   decisionGateLabels,
+  sortSkusByCodeAsc,
   type AlertSeverity,
   type DecisionGateState,
   type SmartReplenishmentSkuPlan,
@@ -504,7 +505,11 @@ export function VipStyle360Drawer({
         title={
           <Space size={8}>
             <span>同款 360° 全景</span>
-            {styleNo && <Tag color="blue">{styleNo}</Tag>}
+            {styleNo && (
+              <Tag color="blue">
+                <CopyableCode value={styleNo} label="款号" />
+              </Tag>
+            )}
           </Space>
         }
         extra={
@@ -538,8 +543,9 @@ export function VipStyle360Drawer({
                 )}
                 <div className="vip-style360-title">
                   <Space size={6} wrap>
-                    <h3>{data.styleNo}</h3>
-                    <CopyCodeButton value={data.styleNo} label="款号" />
+                    <CopyableCode value={data.styleNo} label="款号">
+                      <h3>{data.styleNo}</h3>
+                    </CopyableCode>
                     {plan?.gate && (
                       <Tag
                         color={
@@ -864,13 +870,28 @@ export function VipStyle360Drawer({
                       size="small"
                       rowKey="skuId"
                       pagination={false}
-                      dataSource={plan.skus}
-                      scroll={{ x: 560, y: 260 }}
+                      dataSource={sortSkusByCodeAsc(plan.skus)}
+                      scroll={{ x: 700, y: 260 }}
                       columns={[
                         {
                           title: "颜色 / 尺码",
-                          width: 120,
+                          width: 110,
                           render: (_, r) => `${r.colorName} / ${r.sizeName}`,
+                        },
+                        {
+                          title: "商品编码",
+                          dataIndex: "skuCode",
+                          width: 170,
+                          render: (_, r) => (
+                            <div>
+                              <CopyableCode value={r.skuCode} label="商品编码" />
+                              {r.barcode && r.barcode !== r.skuCode && (
+                                <div className="secondary">
+                                  <CopyableCode value={r.barcode} label="条码" />
+                                </div>
+                              )}
+                            </div>
+                          ),
                         },
                         {
                           title: "在仓库存",
@@ -950,9 +971,25 @@ export function VipStyle360Drawer({
       <Modal
         open={Boolean(orderModal)}
         title={
-          orderModal === "ORDERED"
-            ? `确认补货下单 · ${data?.styleNo || ""}`
-            : `暂缓补货提醒 · ${data?.styleNo || ""}`
+          orderModal === "ORDERED" ? (
+            <>
+              确认补货下单 ·{" "}
+              <CopyableCode
+                value={data?.styleNo || ""}
+                label="款号"
+                fallback=""
+              />
+            </>
+          ) : (
+            <>
+              暂缓补货提醒 ·{" "}
+              <CopyableCode
+                value={data?.styleNo || ""}
+                label="款号"
+                fallback=""
+              />
+            </>
+          )
         }
         onCancel={() => !submittingOrder && setOrderModal(null)}
         onOk={() => void submitOrder()}

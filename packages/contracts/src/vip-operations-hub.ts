@@ -1,5 +1,8 @@
 import { z } from "zod";
-import type { ReplenishmentStatus } from "./inventory-replenishment.js";
+import {
+  replenishmentStatusLabels,
+  type ReplenishmentStatus,
+} from "./inventory-replenishment.js";
 
 const isoDate = z
   .string()
@@ -203,6 +206,8 @@ export interface SmartReplenishmentSkuInput {
   skuId: string;
   skuCode: string;
   barcode: string;
+  articleNo?: string | null;
+  supplierStyleCode?: string | null;
   styleNo: string;
   colorName: string;
   sizeName: string;
@@ -254,6 +259,7 @@ export interface SmartReplenishmentSkuPlan extends SmartReplenishmentSkuInput {
 
 export interface SmartReplenishmentStylePlan {
   styleNo: string;
+  supplierStyleCode?: string | null;
   mainImageUrl: string | null;
   gate: DecisionGateState;
   gateReason: string;
@@ -278,6 +284,43 @@ export interface SmartReplenishmentStylePlan {
 const normalizeStyle = (value: string) => value.trim().toUpperCase();
 const colorSizeKey = (colorName: string, sizeName: string) =>
   `${colorName.trim().toLowerCase()}\u0000${sizeName.trim().toLowerCase()}`;
+
+/**
+ * 统一商品编码 / 条码升序比较器：
+ * 去除首尾空格后按自然数字顺序不区分大小写升序，再以严格字符序兜底保证跨环境确定性。
+ */
+export function compareProductCodeAsc(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): number {
+  const a = String(left ?? "").trim();
+  const b = String(right ?? "").trim();
+  if (a === b) return 0;
+  if (!a) return 1;
+  if (!b) return -1;
+  const natural = a.localeCompare(b, "en", {
+    numeric: true,
+    sensitivity: "base",
+  });
+  if (natural !== 0) return natural;
+  return a < b ? -1 : 1;
+}
+
+/** 按商品编码 / 条码升序返回新数组，供智能补货、360° 全景与导出统一复用。 */
+export function sortSkusByCodeAsc<
+  T extends {
+    skuCode?: string | null;
+    barcode?: string | null;
+    skuId?: string | null;
+  },
+>(items: readonly T[]): T[] {
+  return [...items].sort(
+    (a, b) =>
+      compareProductCodeAsc(a.skuCode || a.barcode, b.skuCode || b.barcode) ||
+      compareProductCodeAsc(a.barcode, b.barcode) ||
+      compareProductCodeAsc(a.skuId, b.skuId),
+  );
+}
 
 /**
  * 确定性智能补货聚合引擎：
@@ -307,6 +350,10 @@ export function buildSmartReplenishmentStyles(input: {
   const results: SmartReplenishmentStylePlan[] = [];
   for (const [styleKey, styleSkus] of byStyle.entries()) {
     const canonicalStyleNo = styleSkus[0].styleNo.trim();
+    const supplierStyleCode =
+      styleSkus
+        .map((s) => (s.supplierStyleCode || "").trim())
+        .find(Boolean) ?? "";
     const mainImageUrl =
       styleSkus.find((s) => s.mainImageUrl)?.mainImageUrl ?? null;
     const decision: StyleDecisionLite = input.decisionsByStyle.get(
@@ -501,14 +548,14 @@ export function buildSmartReplenishmentStyles(input: {
     const primaryOrder = activeOrdered[0] ?? activeDeferred ?? null;
     skuPlans.sort(
       (a, b) =>
-        b.netSuggestedQty - a.netSuggestedQty ||
-        (a.coverageDays ?? 9999) - (b.coverageDays ?? 9999) ||
-        a.colorName.localeCompare(b.colorName, "zh-CN") ||
-        a.sizeName.localeCompare(b.sizeName, "zh-CN"),
+        compareProductCodeAsc(a.skuCode || a.barcode, b.skuCode || b.barcode) ||
+        compareProductCodeAsc(a.barcode, b.barcode) ||
+        compareProductCodeAsc(a.skuId, b.skuId),
     );
 
     results.push({
       styleNo: canonicalStyleNo,
+      supplierStyleCode,
       mainImageUrl,
       gate,
       gateReason,
@@ -546,6 +593,106 @@ export function buildSmartReplenishmentStyles(input: {
       (a.minCoverageDays ?? 9999) - (b.minCoverageDays ?? 9999),
   );
   return results;
+}
+
+/** 采购补货单导出标准列定义（严格对应 20 列模板 A~T）。 */
+export const replenishmentExportColumns = [
+  { key: "image", label: "图片", width: 14 },
+  { key: "styleNo", label: "款号", width: 18 },
+  { key: "articleNo", label: "货号", width: 20 },
+  { key: "barcode", label: "条码", width: 24 },
+  { key: "supplierStyleCode", label: "供应商款式编码", width: 20 },
+  { key: "colorName", label: "颜色", width: 12 },
+  { key: "sizeName", label: "尺码", width: 10 },
+  { key: "dailySales", label: "日销参考", width: 12 },
+  { key: "availableQty", label: "在仓库存", width: 12 },
+  { key: "coverageDays", label: "可售天数", width: 12 },
+  { key: "confirmedOrderedQty", label: "已确认在途", width: 12 },
+  { key: "netSuggestedQty", label: "净建议补货数", width: 14 },
+  { key: "styleTotalQty", label: "款级总建议", width: 12 },
+  { key: "gate", label: "补货门控", width: 16 },
+  { key: "replenishment", label: "补货资格", width: 14 },
+  { key: "sales", label: "销售状态", width: 14 },
+  { key: "replenishmentStatus", label: "补货状态", width: 12 },
+  { key: "brokenSizeEstimated", label: "是否断码估算", width: 14 },
+  { key: "moqCheck", label: "MOQ校验", width: 14 },
+  { key: "note", label: "说明", width: 38 },
+] as const;
+
+export const replenishmentExportInstructions = [
+  "本采购建议单由唯品会智能补货闭环工作台生成，结合经营决策门控、分色码销量/库存及断码估算。",
+  "款号、货号、条码与供应商款式编码保留文本格式；同款下分色码按条码升序排列；净建议补货数已扣减已确认的在途下单数量。",
+  "标为「断码估算」的尺码代表当前缺货且近 7 天零销，系统已按同款有货尺码占比反推需求，请下单前结合历史码比核对。",
+] as const;
+
+export interface ReplenishmentExportRow {
+  image: string;
+  imageUrl: string | null;
+  styleNo: string;
+  articleNo: string;
+  barcode: string;
+  supplierStyleCode: string;
+  colorName: string;
+  sizeName: string;
+  dailySales: number | null;
+  availableQty: number | null;
+  coverageDays: number | null;
+  confirmedOrderedQty: number;
+  netSuggestedQty: number;
+  styleTotalQty: number;
+  gate: string;
+  replenishment: string;
+  sales: string;
+  replenishmentStatus: string;
+  brokenSizeEstimated: string;
+  moqCheck: string;
+  note: string;
+}
+
+/** 将智能补货计划转换为标准 20 列采购补货单明细行（同款下按条码/商品编码升序）。 */
+export function buildReplenishmentExportRows(
+  plans: readonly SmartReplenishmentStylePlan[],
+): ReplenishmentExportRow[] {
+  return plans.flatMap((plan) =>
+    sortSkusByCodeAsc(plan.skus)
+      .filter((sku) => sku.netSuggestedQty > 0 || sku.brokenSizeEstimated)
+      .map((sku) => ({
+        image: "",
+        imageUrl: sku.mainImageUrl || plan.mainImageUrl || null,
+        styleNo: plan.styleNo,
+        articleNo: (sku.articleNo || "").trim(),
+        barcode: (sku.barcode || sku.skuCode || "").trim(),
+        supplierStyleCode: (
+          sku.supplierStyleCode ||
+          plan.supplierStyleCode ||
+          ""
+        ).trim(),
+        colorName: sku.colorName,
+        sizeName: sku.sizeName,
+        dailySales:
+          sku.dailySales != null && Number.isFinite(sku.dailySales)
+            ? Number(sku.dailySales.toFixed(2))
+            : null,
+        availableQty:
+          sku.availableQty != null && Number.isFinite(sku.availableQty)
+            ? sku.availableQty
+            : null,
+        coverageDays:
+          sku.coverageDays != null && Number.isFinite(sku.coverageDays)
+            ? sku.coverageDays
+            : null,
+        confirmedOrderedQty: sku.confirmedOrderedQty,
+        netSuggestedQty: sku.netSuggestedQty,
+        styleTotalQty: plan.netSuggestedQty,
+        gate: decisionGateLabels[plan.gate],
+        replenishment: plan.decision.replenishment,
+        sales: plan.decision.sales,
+        replenishmentStatus: replenishmentStatusLabels[sku.replenishmentStatus],
+        brokenSizeEstimated: sku.brokenSizeEstimated ? "是" : "否",
+        moqCheck: plan.moqMet ? "满足" : `差 ${plan.moqShortfall} 件`,
+        note: sku.estimateNote || plan.gateReason,
+      })),
+  );
 }
 
 export interface StyleDailySalesSnapshot {

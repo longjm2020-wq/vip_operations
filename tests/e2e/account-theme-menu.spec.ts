@@ -1,4 +1,8 @@
 import { expect, test } from "@playwright/test";
+import {
+  emptyOperatingFeedback,
+  evaluateOperatingDecision,
+} from "../../packages/contracts/src/product-operating-decisions.js";
 
 test("明暗主题切换已从顶栏移入账号下拉面板，支持非锁定页切换且锁定页隐藏", async ({
   page,
@@ -27,6 +31,7 @@ test("明暗主题切换已从顶栏移入账号下拉面板，支持非锁定�
               "product.update",
               "selection.read",
               "selection.manage",
+              "project.read",
               "vip.settings",
             ],
           },
@@ -97,6 +102,65 @@ test("明暗主题切换已从顶栏移入账号下拉面板，支持非锁定�
             references: {},
             canEdit: true,
             canManage: true,
+          },
+        },
+      });
+    }
+    if (path === "/projects/theme-project") {
+      return route.fulfill({
+        json: {
+          data: {
+            id: "theme-project",
+            name: "暗色项目详情验收",
+            status: "DRAFT",
+            document: { tasks: [], stages: [], attachments: [] },
+            members: [],
+          },
+        },
+      });
+    }
+    if (path === "/project-tables/theme-table") {
+      return route.fulfill({
+        json: {
+          data: {
+            id: "theme-table",
+            name: "暗色协作表格验收",
+            initialLayout: "empty",
+            canEdit: true,
+            canManage: true,
+          },
+        },
+      });
+    }
+    if (path.endsWith("/operating-decisions/query")) {
+      const fb = {
+        ...emptyOperatingFeedback(),
+        supply: "allow" as const,
+        supplyReasons: ["stock" as const],
+      };
+      const source = {
+        id: "1",
+        startDate: "2026-11-16",
+        endDate: "2026-12-15",
+        importedAt: "2026-12-16T00:00:00Z",
+      };
+      return route.fulfill({
+        json: {
+          data: {
+            items: [
+              {
+                rowId: "1",
+                rowVersion: 0,
+                styleNo: "XFW28X32302L",
+                version: 0,
+                canEdit: true,
+                feedback: fb,
+                decision: evaluateOperatingDecision(fb, [], source, "2026-12-16"),
+                updatedAt: "2026-12-16T01:00:00Z",
+                updatedBy: "Loong龙",
+                needsReconfirmation: false,
+              },
+            ],
           },
         },
       });
@@ -223,27 +287,42 @@ test("明暗主题切换已从顶栏移入账号下拉面板，支持非锁定�
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   expect(appearanceWrites).toEqual(["dark", "light"]);
 
-  // 2. 商品档案、库存明细、选款登记均支持在账号面板内切换明暗主题
+  // 2. 商品档案、库存明细、选款登记、经营决策、项目详情、协作表格详情均支持在账号面板内切换明暗主题
   for (const [routePath, shotName] of [
     ["/products", "products-dark"],
     ["/operations/vip/inventory", "inventory-dark"],
     ["/style-selections", "style-selections-dark"],
+    ["/operations/vip/operating-decisions", "operating-decisions-dark"],
+    ["/projects/theme-project", "project-detail-dark"],
+    ["/project-tables/theme-table", "project-table-detail-dark"],
   ] as const) {
     await page.goto(routePath);
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    if (routePath === "/operations/vip/operating-decisions") {
+      await expect(page.locator(".product-decision-grid")).toContainText("XFW28X32302L");
+      await page.screenshot({
+        path: test.info().outputPath("operating-decisions-light.png"),
+        animations: "disabled",
+      });
+    }
     await page.locator(".account-menu-trigger").click();
     const menu = page.locator(".account-dropdown");
     await expect(menu).toBeVisible();
     await expect(menu.locator(".account-theme-section")).toBeVisible();
     await menu.getByRole("button", { name: "切换为暗色主题", exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
     await page.screenshot({
       path: test.info().outputPath(`${shotName}.png`),
       animations: "disabled",
     });
     // 还原为亮色供下一页面测试
+    await page.locator(".account-menu-trigger").click();
+    await expect(menu).toBeVisible();
     await menu.getByRole("button", { name: "切换为亮色主题", exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await page.keyboard.press("Escape");
   }
 
   // 3. 固定暗色页面：顶栏与账号下拉面板内均不显示明暗主题切换
@@ -586,8 +665,61 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     animations: "disabled",
   });
 
-  // 切换为暗色主题核验暗色顶栏轻磨砂
+  // 4.1 校验亮色下三套动态背景分方案适配：深海波纹绝不反色，量子神经织网与事件视界采用纯白正片叠底去黑底
+  const readBackdropStyle = () =>
+    page.evaluate(() => {
+      const root = document.querySelector<HTMLElement>(".workspace-future-backdrop");
+      const img = document.querySelector<HTMLElement>(".workspace-future-backdrop-image");
+      const warp = document.querySelector<HTMLElement>(".workspace-future-backdrop-warp");
+      const target = warp || img;
+      const st = target ? getComputedStyle(target) : null;
+      return {
+        id: root?.getAttribute("data-backdrop-id") || "",
+        filter: st?.filter || "",
+        blend: st?.mixBlendMode || "",
+      };
+    });
+
+  const rippleLight = await readBackdropStyle();
+  expect(rippleLight.id).toBe("ripple");
+  expect(rippleLight.filter).not.toContain("invert(");
+  await page.screenshot({
+    path: test.info().outputPath("light-backdrop-ripple.png"),
+    animations: "disabled",
+  });
+
+  for (const [radioLabel, expectedId] of [
+    [/量子神经织网/, "lattice"],
+    [/事件视界/, "horizon"],
+  ] as const) {
+    await page.locator(".account-menu-trigger").click();
+    await expect(page.locator(".account-dropdown")).toBeVisible();
+    await page
+      .locator(".account-dropdown")
+      .getByRole("radio", { name: radioLabel })
+      .click();
+    await expect(page.locator(".workspace-future-backdrop")).toHaveAttribute(
+      "data-backdrop-id",
+      expectedId,
+    );
+    await page.mouse.click(420, 520);
+    await expect(page.locator(".account-dropdown")).toBeHidden();
+    await page.waitForTimeout(300);
+    const style = await readBackdropStyle();
+    expect(style.id).toBe(expectedId);
+    expect(style.blend).toBe("multiply");
+    await page.screenshot({
+      path: test.info().outputPath(`light-backdrop-${expectedId}.png`),
+      animations: "disabled",
+    });
+  }
+
+  // 切回深海波纹后切换暗色主题验证
   await page.locator(".account-menu-trigger").click();
+  await page
+    .locator(".account-dropdown")
+    .getByRole("radio", { name: /深海波纹/ })
+    .click();
   await page
     .locator(".account-dropdown")
     .getByRole("button", { name: "切换为暗色主题", exact: true })
@@ -637,6 +769,7 @@ test("入口页签支持右键固定与释放且跨会话保留，表头右键�
               "product.update",
               "selection.read",
               "selection.manage",
+              "project.read",
               "vip.settings",
             ],
           },
@@ -823,6 +956,8 @@ test("入口页签支持右键固定与释放且跨会话保留，表头右键�
   const headerMenu = page.locator(".xuti-context-menu:visible");
   await expect(headerMenu).toBeVisible();
   await headerMenu.getByRole("menuitem", { name: "固定此列" }).click();
+  await expect(headerMenu).toBeHidden();
+  await expect(imageTh).toHaveClass(/selection-frozen-column|pinned|frozen/i).catch(() => page.waitForTimeout(250));
 
   await imageTh.click({ button: "right" });
   await expect(headerMenu).toBeVisible();

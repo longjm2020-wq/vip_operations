@@ -314,6 +314,7 @@ function CompassAnalyticsContent() {
   }, [linkedStyleNo]);
   const clearStyleFilter = () => {
     setDrilledStyleNo("");
+    if (!articleNo && sort === "code") setSort("salesAmount");
     setPage(1);
     if (params.has("styleNo")) {
       const next = new URLSearchParams(params);
@@ -375,13 +376,33 @@ function CompassAnalyticsContent() {
     summary = data?.summary || {},
     top: Row[] = data?.top || [],
     sources: Row[] = data?.sources || [];
-  const changeDimension = (value: string) => {
-    setDimension(value as CompassDimension);
-    if (
-      value === "barcode" &&
-      ["exposure", "detailViews", "clickRate", "conversionRate", "favoriteRate", "cartRate", "saleAge", "firstListedAt"].includes(sort)
-    )
+  const changeDimension = (
+    value: string,
+    context?: { hasParentScope?: boolean },
+  ) => {
+    const nextDim = value as CompassDimension;
+    setDimension(nextDim);
+    const scopedBarcode =
+      nextDim === "barcode" &&
+      (context?.hasParentScope ?? Boolean(styleNo || articleNo));
+    if (scopedBarcode) {
+      setSort("code");
+    } else if (
+      (nextDim === "barcode" &&
+        [
+          "exposure",
+          "detailViews",
+          "clickRate",
+          "conversionRate",
+          "favoriteRate",
+          "cartRate",
+          "saleAge",
+          "firstListedAt",
+        ].includes(sort)) ||
+      (nextDim !== "barcode" && sort === "code")
+    ) {
       setSort("salesAmount");
+    }
     setPage(1);
   };
   const drill = (row: Row) => {
@@ -391,7 +412,7 @@ function CompassAnalyticsContent() {
       changeDimension("article");
     } else if (dimension === "article") {
       setArticleNo(row.code);
-      changeDimension("barcode");
+      changeDimension("barcode", { hasParentScope: true });
     } else setSearch(row.code);
   };
   const coverage = data?.summary?.coveredDays;
@@ -483,6 +504,7 @@ function CompassAnalyticsContent() {
               closable
               onClose={() => {
                 setArticleNo("");
+                if (!styleNo && sort === "code") setSort("salesAmount");
                 setPage(1);
               }}
             >
@@ -495,6 +517,7 @@ function CompassAnalyticsContent() {
               clearStyleFilter();
               setArticleNo("");
               setSearch("");
+              if (sort === "code") setSort("salesAmount");
               setPage(1);
             }}
           >

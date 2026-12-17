@@ -22,6 +22,7 @@ import {
 } from "./asset-library-panels";
 import { CharacterLibraryPanel } from "./character-library";
 import { CreativeAssetVaultPanel } from "./creative-asset-vault";
+import { CopyableCode } from "../../copyable-code";
 import type { WorkflowView } from "./types";
 
 export type CastSubTab =
@@ -262,7 +263,10 @@ export function CastConfigPanel({
                   </span>
                   {draft.assetsConfig.productStyleNo && (
                     <Tag color="blue" style={{ margin: 0 }}>
-                      {draft.assetsConfig.productStyleNo}
+                      <CopyableCode
+                        value={draft.assetsConfig.productStyleNo}
+                        label="款号"
+                      />
                     </Tag>
                   )}
                 </div>

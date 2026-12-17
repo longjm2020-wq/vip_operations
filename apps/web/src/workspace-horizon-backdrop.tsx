@@ -47,6 +47,7 @@ export function WorkspaceHorizonBackdrop() {
     let lastPaintAt = 0;
     let lastStepAt = 0;
     let disposed = false;
+    let isLight = document.documentElement.dataset.theme === "light";
 
     const targetPointer = { x: -9999, y: -9999, inside: false, lastMoveAt: 0 };
     const pointer: HorizonPointer = { x: -9999, y: -9999, active: 0 };
@@ -165,7 +166,9 @@ export function WorkspaceHorizonBackdrop() {
       const gridStep = 64;
       const segStep = 28;
       ctx.lineWidth = 0.75;
-      ctx.strokeStyle = "rgba(116, 174, 238, 0.085)";
+      ctx.strokeStyle = isLight
+        ? "rgba(47, 112, 227, 0.068)"
+        : "rgba(116, 174, 238, 0.085)";
       const gridPath = new Path2D();
 
       for (let gx = gridStep * 0.5; gx < width; gx += gridStep) {
@@ -224,22 +227,34 @@ export function WorkspaceHorizonBackdrop() {
         const twinkle = reduced
           ? 1
           : 0.78 + 0.22 * Math.sin(timeSec * 1.4 + star.twinklePhase);
-        const alpha = Math.min(0.85, (star.alpha + warped.strain * 0.36) * twinkle);
+        const alpha = Math.min(
+          isLight ? 0.36 : 0.85,
+          (star.alpha + warped.strain * 0.36) * twinkle * (isLight ? 0.5 : 1),
+        );
         ctx.beginPath();
         ctx.arc(warped.x, warped.y, star.size, 0, Math.PI * 2);
-        ctx.fillStyle = `rgba(196, 226, 255, ${alpha.toFixed(3)})`;
+        ctx.fillStyle = isLight
+          ? `rgba(68, 112, 184, ${alpha.toFixed(3)})`
+          : `rgba(196, 226, 255, ${alpha.toFixed(3)})`;
         ctx.fill();
       }
 
       // 3. 悬浮银蓝开普勒吸积盘环带星尘微粒（与底层弯曲黑洞图像融合，不再绘制重复黑洞实心圆盖遮）
       for (let i = 0; i < particles.length; i++) {
         const p = particles[i];
-        const alpha = Math.min(0.92, (p.inFront ? p.baseAlpha : p.baseAlpha * 0.55) + p.boost * 0.5);
+        const alpha = Math.min(
+          isLight ? 0.45 : 0.92,
+          ((p.inFront ? p.baseAlpha : p.baseAlpha * 0.55) + p.boost * 0.5) *
+            (isLight ? 0.56 : 1),
+        );
         const r = p.size * (1 + p.boost * 0.45);
         ctx.beginPath();
         ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-        ctx.fillStyle =
-          p.hueMix > 0.45
+        ctx.fillStyle = isLight
+          ? p.hueMix > 0.45
+            ? `rgba(47, 112, 227, ${alpha.toFixed(3)})`
+            : `rgba(88, 128, 196, ${alpha.toFixed(3)})`
+          : p.hueMix > 0.45
             ? `rgba(146, 206, 255, ${alpha.toFixed(3)})`
             : `rgba(226, 240, 255, ${alpha.toFixed(3)})`;
         ctx.fill();
@@ -257,13 +272,20 @@ export function WorkspaceHorizonBackdrop() {
         );
         pGlow.addColorStop(
           0,
-          `rgba(182, 224, 255, ${(0.12 * pointer.active).toFixed(3)})`,
+          isLight
+            ? `rgba(47, 112, 227, ${(0.065 * pointer.active).toFixed(3)})`
+            : `rgba(182, 224, 255, ${(0.12 * pointer.active).toFixed(3)})`,
         );
         pGlow.addColorStop(
           0.5,
-          `rgba(102, 168, 255, ${(0.05 * pointer.active).toFixed(3)})`,
+          isLight
+            ? `rgba(88, 134, 214, ${(0.03 * pointer.active).toFixed(3)})`
+            : `rgba(102, 168, 255, ${(0.05 * pointer.active).toFixed(3)})`,
         );
-        pGlow.addColorStop(1, "rgba(6, 12, 24, 0)");
+        pGlow.addColorStop(
+          1,
+          isLight ? "rgba(244, 248, 254, 0)" : "rgba(6, 12, 24, 0)",
+        );
         ctx.fillStyle = pGlow;
         ctx.fillRect(pointer.x - 190, pointer.y - 190, 380, 380);
       }
@@ -276,12 +298,17 @@ export function WorkspaceHorizonBackdrop() {
         const fade =
           Math.exp(-1.05 * (ageMs * 0.001)) *
           (1 - ageMs / HORIZON_RIPPLE_LIFETIME_MS);
-        const alpha = Math.min(0.32, 0.25 * ripple.strength * fade);
+        const alpha = Math.min(
+          isLight ? 0.22 : 0.32,
+          (isLight ? 0.17 : 0.25) * ripple.strength * fade,
+        );
         if (alpha < 0.015) continue;
 
         ctx.beginPath();
         ctx.arc(ripple.x, ripple.y, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(176, 218, 255, ${alpha.toFixed(3)})`;
+        ctx.strokeStyle = isLight
+          ? `rgba(47, 112, 227, ${alpha.toFixed(3)})`
+          : `rgba(176, 218, 255, ${alpha.toFixed(3)})`;
         ctx.lineWidth = 1.15;
         ctx.stroke();
       }
@@ -352,6 +379,19 @@ export function WorkspaceHorizonBackdrop() {
       }
     };
 
+    const themeObserver = new MutationObserver(() => {
+      const nextLight = document.documentElement.dataset.theme === "light";
+      if (nextLight === isLight) return;
+      isLight = nextLight;
+      lastPaintAt = 0;
+      lastStepAt = 0;
+      render(performance.now(), true);
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerdown", onPointerDown, { passive: true });
     document.addEventListener("mouseleave", onPointerLeave, { passive: true });
@@ -364,6 +404,7 @@ export function WorkspaceHorizonBackdrop() {
     return () => {
       disposed = true;
       if (frame) cancelAnimationFrame(frame);
+      themeObserver.disconnect();
       warpRenderer.dispose();
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerdown", onPointerDown);

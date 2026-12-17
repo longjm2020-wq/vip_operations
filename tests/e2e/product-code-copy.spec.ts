@@ -16,7 +16,7 @@ async function fixture(page: Page, path = "/operations/vip/inventory") {
   });
   await page.route("**/api/v1/**", async route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
-    if (request.method() !== "GET") writes.push(`${request.method()} ${path}`);
+    if (request.method() !== "GET" && !path.endsWith("/vip-hub/style-metrics")) writes.push(`${request.method()} ${path}`);
     if (path.endsWith("/auth/me")) return route.fulfill({ json: { data: { id: "copy-reader", displayName: "编号复制验收", roleCodes: [], permissions: ["inventory.read", "analytics.read"], csrfToken: "fixture" } } });
     if (path.endsWith("/inventory/summary")) {
       return route.fulfill({ json: { data: [{ id: "1", styleNo: "STYLE-001", articleNo: "ARTICLE-001", skuCode: "000123456789012345", barcode: "000987654321098765", supplierStyleCode: "SUP-001", colorName: url.searchParams.get("q") || "米白", sizeName: "M", physicalQty: 8, inTransitQty: 0, transferTransitQty: 0, incomingQty: 0 }], total: 41, page: Number(url.searchParams.get("page")), pageSize: 20, dimension: url.searchParams.get("dimension"), totals: { physicalQty: 8, inTransitQty: 0, transferTransitQty: 0, incomingQty: 0 } } });
@@ -141,6 +141,8 @@ test("排行榜和明细三个维度均能复制，复制不下钻，编号仍�
   }
   await page.locator(".compass-drill").getByRole("button", { name: "复制款号 STYLE-001", exact: true }).click();
   await expect(page.locator(".compass-drill")).toContainText("ARTICLE-001");
+  // 下钻至条码维度时自动按条码升序（sort=code）请求
+  await expect.poll(() => state.reads.at(-1)?.searchParams.get("sort")).toBe("code");
   await page.locator(".compass-detail-table").getByRole("button", { name: "查看000123456789012345每日趋势", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "复制条码 000123456789012345", exact: true }).click();

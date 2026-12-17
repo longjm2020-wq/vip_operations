@@ -1,6 +1,7 @@
 .copyable-code { display: inline-flex; align-items: center; max-width: 100%; gap: 3px; vertical-align: middle; }
 .copyable-code-value { min-width: 0; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
-.code-copy-button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 22px; width: 22px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--app-secondary); cursor: pointer; font-size: 12px; vertical-align: middle; user-select: none; opacity: 0; }
+.code-copy-button { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 22px; width: 22px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: var(--app-secondary); cursor: pointer; font-size: 12px; vertical-align: middle; user-select: none; opacity: 0; transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease; }
+.ant-tag .code-copy-button { flex-basis: 18px; width: 18px; height: 18px; font-size: 11px; }
 .copyable-code:is(:hover, :has(:focus-visible)) > .code-copy-button,
 .page-heading-copy:is(:hover, :has(:focus-visible)) > .code-copy-button,
 .selection-image-search-card:is(:hover, :has(:focus-visible)) > div > .code-copy-button,

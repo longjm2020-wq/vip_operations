@@ -127,18 +127,18 @@
   --app-text-secondary: var(--app-secondary);
   --app-surface-card: var(--app-glass-surface);
   --app-surface-elevated: var(--app-glass-elevated);
-  --app-sider-glass: rgba(255, 255, 255, 0.6);
-  --app-glass-frame-blur: blur(24px) saturate(140%);
-  --app-glass-surface: rgba(255, 255, 255, 0.36);
-  --app-glass-surface-hover: rgba(255, 255, 255, 0.54);
-  --app-glass-elevated: rgba(255, 255, 255, 0.62);
-  --app-glass-muted: rgba(248, 250, 255, 0.28);
-  --app-glass-border: rgba(30, 42, 74, 0.05);
-  --app-glass-border-strong: rgba(30, 42, 74, 0.1);
-  --app-glass-highlight: rgba(255, 255, 255, 0.72);
-  --app-glass-shadow: 0 8px 26px rgba(15, 23, 42, 0.045), inset 0 0 14px rgba(255, 255, 255, 0.28);
-  --app-glass-blur: blur(5px) saturate(125%);
-  --app-glass-blur-heavy: blur(10px) saturate(135%);
+  --app-sider-glass: rgba(255, 255, 255, 0.78);
+  --app-glass-frame-blur: blur(24px) saturate(145%);
+  --app-glass-surface: rgba(255, 255, 255, 0.76);
+  --app-glass-surface-hover: rgba(255, 255, 255, 0.9);
+  --app-glass-elevated: rgba(255, 255, 255, 0.92);
+  --app-glass-muted: rgba(246, 248, 253, 0.74);
+  --app-glass-border: rgba(30, 42, 74, 0.08);
+  --app-glass-border-strong: rgba(30, 42, 74, 0.14);
+  --app-glass-highlight: rgba(255, 255, 255, 0.88);
+  --app-glass-shadow: 0 8px 26px rgba(15, 23, 42, 0.055), inset 0 0 14px rgba(255, 255, 255, 0.45);
+  --app-glass-blur: blur(10px) saturate(135%);
+  --app-glass-blur-heavy: blur(16px) saturate(145%);
   --app-surface-hover: var(--app-hover);
   --app-border-subtle: var(--app-shell-border);
   --app-accent: #2F70E3;
@@ -157,9 +157,9 @@
   --app-warning-bg: #fff8df;
   --app-shadow: #1524530c;
   --app-header: #ffffffef;
-  --app-header-glass: rgba(255, 255, 255, 0.58);
-  --app-header-glass-border: rgba(30, 42, 74, 0.04);
-  --app-header-glass-highlight: rgba(255, 255, 255, 0.6);
+  --app-header-glass: rgba(255, 255, 255, 0.8);
+  --app-header-glass-border: rgba(30, 42, 74, 0.07);
+  --app-header-glass-highlight: rgba(255, 255, 255, 0.84);
   --app-glow: #2F70E314;
   --app-hero-start: #f2f5ff;
   --app-hero-end: #ffffff;
@@ -477,7 +477,7 @@ body {
   background: var(--app-glass-surface-hover) !important;
 }
 :root[data-theme="light"] .ant-table-wrapper .ant-table-thead > tr > th {
-  background: rgba(245, 247, 252, 0.52);
+  background: rgba(244, 247, 253, 0.78);
 }
 .ant-table-wrapper .ant-table-tbody > tr > td.ant-table-column-sort {
   background: transparent !important;

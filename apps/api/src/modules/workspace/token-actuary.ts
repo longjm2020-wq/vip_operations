@@ -63,7 +63,11 @@ const MODEL_PRICE_PER_MILLION_USD: Array<{
   { pattern: /gpt-5\.4-nano|gpt-5-nano|gpt-4\.1-nano/i, input: 0.12, cachedInput: 0.03, output: 0.5 },
   { pattern: /gpt-6|gpt-5|o3|o1/i, input: 2.5, cachedInput: 0.625, output: 10.0 },
   { pattern: /gpt-4\.1|gpt-4o/i, input: 2.0, cachedInput: 0.5, output: 8.0 },
-  // Google Gemini 系列
+  // Google Gemini 系列（含 AiHubMix VertexAI Gemini 4 系实测结算单价）
+  { pattern: /gemini-4.*argon/i, input: 4.4, cachedInput: 1.1, output: 22.0 },
+  { pattern: /gemini-4.*neon/i, input: 3.3, cachedInput: 0.825, output: 16.5 },
+  { pattern: /gemini-4.*carbon/i, input: 1.65, cachedInput: 0.41, output: 8.25 },
+  { pattern: /gemini-4.*hydrogen/i, input: 0.44, cachedInput: 0.11, output: 2.2 },
   { pattern: /gemini.*flash-lite|gemini-2\.0-flash-lite/i, input: 0.1, cachedInput: 0.025, output: 0.4 },
   { pattern: /gemini.*flash/i, input: 0.3, cachedInput: 0.075, output: 2.5 },
   { pattern: /gemini.*pro/i, input: 1.25, cachedInput: 0.31, output: 10.0 },
@@ -119,6 +123,27 @@ export function estimateModelCostRmb(
       Math.max(0, outputTokens) * matched.output) /
     1_000_000;
   return roundRmb(usd * USD_TO_RMB);
+}
+
+/**
+ * 为上游未回传实付金额（amount IS NULL）但已产生有效 Token 的调用估算参考人民币费用，
+ * 供全员算力监控、费用上限护栏与每日看板统一复用。
+ */
+export function estimateUnbilledTokensCostCny(
+  model: string,
+  inputTokens: number,
+  outputTokens: number,
+  cachedTokens = 0,
+  totalTokens = 0,
+): number {
+  const safeIn = Number.isFinite(inputTokens) && inputTokens > 0 ? inputTokens : 0;
+  const safeOut = Number.isFinite(outputTokens) && outputTokens > 0 ? outputTokens : 0;
+  const safeTotal = Number.isFinite(totalTokens) && totalTokens > 0 ? totalTokens : 0;
+  if (safeIn <= 0 && safeOut <= 0 && safeTotal <= 0) return 0;
+  const effIn = safeIn > 0 || safeOut > 0 ? safeIn : Math.round(safeTotal * 0.8);
+  const effOut = safeIn > 0 || safeOut > 0 ? safeOut : Math.max(0, safeTotal - effIn);
+  const effCached = Number.isFinite(cachedTokens) && cachedTokens > 0 ? Math.min(effIn, cachedTokens) : 0;
+  return estimateModelCostRmb(model, effIn, effOut, effCached);
 }
 
 const reportedNumber = (v: unknown): number | undefined => {

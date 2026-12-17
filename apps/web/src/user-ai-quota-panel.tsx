@@ -57,7 +57,7 @@ export function formatAmountBuckets(
       })
       .join(" / ");
   }
-  if (costCny && costCny > 0) return `¥${costCny.toFixed(2)}`;
+  if (costCny && costCny > 0) return `≈ ¥${costCny.toFixed(2)}`;
   return "¥0";
 }
 
@@ -379,7 +379,7 @@ export function UserAiOverviewBanner({
 
             <div style={cardStyle}>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                实付费用汇总
+                费用汇总（实付+估算）
               </Text>
               <div
                 style={{
@@ -392,8 +392,10 @@ export function UserAiOverviewBanner({
                 {formatAmountBuckets(s?.amounts, s?.costCny)}
               </div>
               <Text type="secondary" style={{ fontSize: 12 }}>
-                折算护栏约 ¥{(s?.costCny ?? 0).toFixed(2)}（1 USD ≈ ¥
-                {overview?.usdToCnyRate ?? 7.25}）
+                折算护栏约 ¥{(s?.costCny ?? 0).toFixed(2)}
+                {(s?.estimatedCostCny ?? 0) > 0
+                  ? `（含单价估算 ¥${(s?.estimatedCostCny ?? 0).toFixed(2)}）`
+                  : `（1 USD ≈ ¥${overview?.usdToCnyRate ?? 7.25}）`}
               </Text>
             </div>
 
@@ -431,10 +433,10 @@ export function UserAiOverviewBanner({
               <Text type="secondary" style={{ fontSize: 12 }}>
                 注：所选周期内另有 {s.unattributed.requests.toLocaleString("zh-CN")}{" "}
                 次历史/系统未归属调用（{formatCompactTokens(s.unattributed.totalTokens)} tok
-                {s.unattributed.amounts.length
-                  ? `，${formatAmountBuckets(s.unattributed.amounts)}`
+                {s.unattributed.amounts.length || (s.unattributed.costCny ?? 0) > 0
+                  ? `，${formatAmountBuckets(s.unattributed.amounts, s.unattributed.costCny)}`
                   : ""}
-                ），新发起的账号调用均已自动归属对应用户。
+                ），新发起的账号与后台进化/目标调用均已自动归属对应用户。
               </Text>
             </div>
           )}
@@ -975,7 +977,9 @@ export function UserAiDetailDrawer({
                         render: (_: unknown, r: any) =>
                           r.amount !== null && r.amountUnit
                             ? `${r.amount} ${r.amountUnit}`
-                            : "—",
+                            : r.estimatedCostCny && r.estimatedCostCny > 0
+                              ? `≈ ¥${Number(r.estimatedCostCny).toFixed(4)}`
+                              : "—",
                       },
                     ]}
                   />

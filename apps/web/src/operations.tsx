@@ -270,14 +270,18 @@ function InventoryBalances() {
       title: "货号",
       dataIndex: "articleNo",
       render: (v, r) =>
-        v ||
-        (dimension === "article" ? (
+        v ? (
+          <CopyableCode value={v} label="货号" />
+        ) : dimension === "article" ? (
           <>
-            未维护货号<div className="secondary"><CopyableCode value={r.skuCode} label="商品编码" /></div>
+            未维护货号
+            <div className="secondary">
+              <CopyableCode value={r.skuCode} label="商品编码" />
+            </div>
           </>
         ) : (
           "—"
-        )),
+        ),
     },
     {
       title: "商品编码",
@@ -292,7 +296,7 @@ function InventoryBalances() {
     {
       title: "供应商款式编码",
       dataIndex: "supplierStyleCode",
-      render: (v) => v || "—",
+      render: (v) => <CopyableCode value={v} label="供应商款式编码" />,
     },
     { title: "颜色", dataIndex: "colorName" },
     { title: "尺码", dataIndex: "sizeName" },

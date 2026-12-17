@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Checkbox, Modal, Space, Table, Tag } from "antd";
 import { DownloadOutlined, UploadOutlined } from "@ant-design/icons";
+import { CopyableCode } from "./copyable-code";
 import {
   clearanceReasonLabels,
   operatingFeedbackSchema,
@@ -456,11 +457,13 @@ export function ProductOperatingFeedbackExchange({
                 columns={[
                   {
                     title: "款号",
-                    width: 130,
+                    width: 150,
                     render: (_, line) => (
-                      <span style={{ overflowWrap: "anywhere" }}>
-                        {line.item.styleNo}
-                      </span>
+                      <CopyableCode value={line.item.styleNo} label="款号">
+                        <span style={{ overflowWrap: "anywhere" }}>
+                          {line.item.styleNo}
+                        </span>
+                      </CopyableCode>
                     ),
                   },
                   {

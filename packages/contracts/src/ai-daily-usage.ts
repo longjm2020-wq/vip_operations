@@ -121,6 +121,7 @@ export interface AiDailyUsageOverviewResponse {
     cacheHitRate: number | null;
     totalTokens: number;
     costCny: number;
+    estimatedCostCny?: number;
     amounts: UserAiAmountBucket[];
     activeDays: number;
     activeChannels: number;

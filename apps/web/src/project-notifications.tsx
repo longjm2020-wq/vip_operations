@@ -27,6 +27,7 @@ import {
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import { api, queryClient } from "./api";
+import { CopyableCode } from "./copyable-code";
 import { type Row, useCan, when } from "./shared";
 import {
   alertSeverityLabels,
@@ -301,6 +302,11 @@ export function ProjectNotifications() {
                     <Tag>
                       {alertTypeLabels[item.alertType] || item.alertType}
                     </Tag>
+                    {item.styleNo && (
+                      <Tag color="blue">
+                        <CopyableCode value={item.styleNo} label="款号" />
+                      </Tag>
+                    )}
                     {item.status !== "OPEN" && (
                       <Tag
                         color={item.status === "RESOLVED" ? "green" : "default"}

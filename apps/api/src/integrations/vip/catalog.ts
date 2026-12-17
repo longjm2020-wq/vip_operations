@@ -43,7 +43,7 @@ export async function platformCatalog(query: Record<string, unknown>) {
       d.detail,to_char(d.synced_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS detail_synced_at,
       to_char(c.synced_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS synced_at
     FROM catalog c LEFT JOIN vop_product_details d ON d.namespace=c.namespace AND d.barcode=c.barcode ${where}
-    ORDER BY c.synced_at DESC,c.namespace,c.external_key LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+    ORDER BY c.synced_at DESC,c.namespace,upper(COALESCE(NULLIF(trim(c.style_no),''),'')) ASC,upper(COALESCE(NULLIF(trim(c.barcode),''),'')) ASC,c.external_key ASC LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
     ...values,
     p.pageSize,
     (p.page - 1) * p.pageSize,

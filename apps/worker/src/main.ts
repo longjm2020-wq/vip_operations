@@ -15,12 +15,17 @@ import { startCompassBrowserUpdate } from "./compass-browser-update.js";
 import { startRecycleCleanup } from "../../api/src/modules/projects/recycle.js";
 import { runScheduledAutonomousEvolutionPass } from "../../api/src/modules/workspace/ambition-visionary.js";
 const stopRecycleCleanup = startRecycleCleanup();
-const evolutionTimer = setInterval(() => {
-  void runScheduledAutonomousEvolutionPass();
-}, 30 * 60 * 1000);
-evolutionTimer.unref?.();
+// 后台自治进化默认关闭，仅显式配置 ENABLE_VISIONARY_AUTONOMOUS_CRON=true 时开启，避免无人值守时持续消耗模型 Token。
+const enableVisionaryCron =
+  process.env.ENABLE_VISIONARY_AUTONOMOUS_CRON === "true";
+const evolutionTimer = enableVisionaryCron
+  ? setInterval(() => {
+      void runScheduledAutonomousEvolutionPass();
+    }, 30 * 60 * 1000)
+  : null;
+evolutionTimer?.unref?.();
 const stopEvolutionScheduler = async () => {
-  clearInterval(evolutionTimer);
+  if (evolutionTimer) clearInterval(evolutionTimer);
 };
 const stopAssistantJobs = startAssistantJobs();
 const stopAssistantTeamJobs = startAssistantTeamJobs();

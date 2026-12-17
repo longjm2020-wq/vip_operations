@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import ExcelJS from "exceljs";
 import {
   emptyOperatingFeedback,
   evaluateOperatingDecision,
@@ -108,6 +109,7 @@ async function setupHubFixture(page: Page) {
     return [
       {
         styleNo: "XFA32102",
+        supplierStyleCode: "SUP-32102",
         mainImageUrl: null,
         gate: isOrdered ? "ORDERED" : "ALLOWED",
         gateReason: isOrdered
@@ -146,14 +148,17 @@ async function setupHubFixture(page: Page) {
               createdAt: "2026-12-16T03:00:00Z",
             }
           : null,
+        // 故意按非升序返回，验证前端展示严格按商品编码升序排列（001003 -> 001004 -> 029005）
         skus: [
           {
             skuId: "101",
-            skuCode: "XFA32102-BLK-M",
-            barcode: "BC-101",
+            skuCode: "XFA32102029005",
+            barcode: "XFA32102029005",
+            articleNo: "XFA32102029",
+            supplierStyleCode: "SUP-32102",
             styleNo: "XFA32102",
-            colorName: "黑色",
-            sizeName: "M",
+            colorName: "粉色",
+            sizeName: "XL",
             availableQty: 18,
             inTransitQty: 0,
             dailySales: 4.5,
@@ -169,8 +174,10 @@ async function setupHubFixture(page: Page) {
           },
           {
             skuId: "102",
-            skuCode: "XFA32102-BLK-L",
-            barcode: "BC-102",
+            skuCode: "XFA32102001004",
+            barcode: "XFA32102001004",
+            articleNo: "XFA32102001",
+            supplierStyleCode: "SUP-32102",
             styleNo: "XFA32102",
             colorName: "黑色",
             sizeName: "L",
@@ -186,6 +193,28 @@ async function setupHubFixture(page: Page) {
             brokenSizeEstimated: true,
             netSuggestedQty: isOrdered ? 0 : 60,
             estimateNote: "断码估算：同款在售均日销 4.50 件，按 60% 尺码配比推算",
+          },
+          {
+            skuId: "103",
+            skuCode: "XFA32102001003",
+            barcode: "XFA32102001003",
+            articleNo: "XFA32102001",
+            supplierStyleCode: "SUP-32102",
+            styleNo: "XFA32102",
+            colorName: "黑色",
+            sizeName: "M",
+            availableQty: 5,
+            inTransitQty: 0,
+            dailySales: 0.2,
+            periodSalesQty: 6,
+            coverageDays: 25,
+            replenishmentQty: 0,
+            replenishmentStatus: "OK",
+            barcodeListingState: "LISTED",
+            confirmedOrderedQty: 0,
+            brokenSizeEstimated: false,
+            netSuggestedQty: 0,
+            estimateNote: null,
           },
         ],
       },
@@ -847,6 +876,23 @@ test("库存明细强提醒横幅、预警中心、360°全景快捷拍板与决
   await expect(styleDrawer).toBeVisible();
   await expect(styleDrawer).toContainText("近 14 天趋势");
   await expect(styleDrawer).toContainText("断码");
+  // 验证 360° 全景抽屉头部款号与分色码 SKU 均支持悬浮复制且按商品编码升序排列
+  await expect(
+    styleDrawer.getByRole("button", { name: "复制款号 XFA32102", exact: true }).first(),
+  ).toBeVisible();
+  const drawerSkuOrder = await styleDrawer
+    .locator(".ant-table-tbody tr[data-row-key]")
+    .evaluateAll((rows) =>
+      rows.map((row) =>
+        (row.querySelector("td:nth-child(2)")?.textContent || "").trim(),
+      ),
+    );
+  expect(drawerSkuOrder[0]).toContain("XFA32102001003");
+  expect(drawerSkuOrder[1]).toContain("XFA32102001004");
+  expect(drawerSkuOrder[2]).toContain("XFA32102029005");
+  await expect(
+    styleDrawer.getByRole("button", { name: "复制商品编码 XFA32102001003", exact: true }),
+  ).toBeVisible();
   await expect(styleDrawer.getByRole("link", { name: "经营决策" })).toHaveAttribute(
     "href",
     "/operations/vip/operating-decisions?styleNo=XFA32102",
@@ -878,13 +924,70 @@ test("智能补货闭环工作台确认下单消警与企微 Webhook 监控配�
   await expect(drawer).toContainText("XFA32102");
   await expect(drawer).toContainText("差MOQ 20");
 
-  // 展开分色码明细矩阵验证断码估算标识
+  // 展开分色码明细矩阵验证断码估算标识、商品编码严格升序与悬浮复制按钮
   await drawer.locator(".ant-table-row-expand-icon").first().click();
   await expect(drawer).toContainText("断码估算");
+  const expandedCodes = await drawer
+    .locator(".ant-table-expanded-row .ant-table-tbody tr[data-row-key]")
+    .evaluateAll((rows) =>
+      rows.map((row) =>
+        (row.querySelector("td:nth-child(3)")?.textContent || "").trim(),
+      ),
+    );
+  expect(expandedCodes[0]).toContain("XFA32102001003");
+  expect(expandedCodes[1]).toContain("XFA32102001004");
+  expect(expandedCodes[2]).toContain("XFA32102029005");
+  await expect(
+    drawer.getByRole("button", { name: "复制款号 XFA32102", exact: true }).first(),
+  ).toBeVisible();
+  await expect(
+    drawer.getByRole("button", { name: "复制商品编码 XFA32102001003", exact: true }),
+  ).toBeVisible();
 
   await page.screenshot({
     path: test.info().outputPath("vip-hub-smart-replenishment.png"),
   });
+
+  // 校验「导出采购补货单」生成最新 20 列模板，且同款条码升序、含货号与供应商款式编码
+  const downloadPromise = page.waitForEvent("download");
+  await drawer.getByRole("button", { name: /导出采购补货单/ }).click();
+  const download = await downloadPromise;
+  const savedPath = await download.path();
+  expect(savedPath).toBeTruthy();
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.readFile(savedPath!);
+  const dataSheet = wb.getWorksheet("数据")!;
+  expect(dataSheet).toBeTruthy();
+  const headers = (dataSheet.getRow(1).values as unknown[]).slice(1);
+  expect(headers).toEqual([
+    "图片",
+    "款号",
+    "货号",
+    "条码",
+    "供应商款式编码",
+    "颜色",
+    "尺码",
+    "日销参考",
+    "在仓库存",
+    "可售天数",
+    "已确认在途",
+    "净建议补货数",
+    "款级总建议",
+    "补货门控",
+    "补货资格",
+    "销售状态",
+    "补货状态",
+    "是否断码估算",
+    "MOQ校验",
+    "说明",
+  ]);
+  // 两条需要补货的 SKU 按条码升序：XFA32102001004 -> XFA32102029005
+  expect(dataSheet.getRow(2).getCell(3).value).toBe("XFA32102001");
+  expect(dataSheet.getRow(2).getCell(4).value).toBe("XFA32102001004");
+  expect(dataSheet.getRow(2).getCell(5).value).toBe("SUP-32102");
+  expect(dataSheet.getRow(3).getCell(3).value).toBe("XFA32102029");
+  expect(dataSheet.getRow(3).getCell(4).value).toBe("XFA32102029005");
+  expect(dataSheet.getRow(3).getCell(8).value).toBe(4.5);
 
   // 确认下单补货，提交并自动转入已安排在途
   await drawer.getByRole("button", { name: "确认补货" }).first().click();
@@ -920,7 +1023,7 @@ test("经营决策、经营分析与唯品会工作区首页三方互通渲染�
   await page.setViewportSize({ width: 1536, height: 900 });
   await setupHubFixture(page);
 
-  // 1. 经营决策支持 ?styleNo= 直达并展示库存与补货列
+  // 1. 经营决策支持 ?styleNo= 直达并展示库存与补货列，款号列支持悬浮复制且不误开抽屉
   await page.goto("/operations/vip/operating-decisions?styleNo=XFA32102");
   await expect(
     page.getByRole("region", { name: "每日销量与库存监控提醒" }),
@@ -928,6 +1031,11 @@ test("经营决策、经营分析与唯品会工作区首页三方互通渲染�
   await expect(page.getByRole("columnheader", { name: "库存与补货" })).toBeVisible();
   await expect(page.locator(".product-decision-grid")).toContainText("在仓 18");
   await expect(page.locator(".product-decision-grid")).toContainText("净补 180");
+  await expect(
+    page
+      .locator(".product-decision-grid")
+      .getByRole("button", { name: "复制款号 XFA32102", exact: true }),
+  ).toBeVisible();
 
   // 2. 经营分析展示监控横幅与「库存与决策」互通列
   await page.goto("/analytics/compass");

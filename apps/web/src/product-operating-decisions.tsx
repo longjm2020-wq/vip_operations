@@ -34,6 +34,7 @@ import {
 } from "@ant-design/icons";
 import { Link } from "react-router-dom";
 import { api as rootApi } from "./api";
+import { CopyableCode } from "./copyable-code";
 import { VipStyle360Drawer } from "./vip-style-360-drawer";
 import {
   alertSeverityLabels,
@@ -656,24 +657,18 @@ export function ProductOperatingDecisions({
               title: "款号",
               dataIndex: "styleNo",
               fixed: "left",
-              width: 155,
+              width: 214,
               render: (v, item) => (
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 4,
-                    width: "100%",
-                  }}
-                >
-                  <Button
-                    type="link"
-                    className="product-decision-style"
-                    onClick={() => setSelected(item.rowId)}
-                  >
-                    {v}
-                  </Button>
+                <div className="product-decision-style-cell">
+                  <CopyableCode value={v} label="款号">
+                    <Button
+                      type="link"
+                      className="product-decision-style"
+                      onClick={() => setSelected(item.rowId)}
+                    >
+                      {v}
+                    </Button>
+                  </CopyableCode>
                   <Tooltip title="查看同款 360° 全景（销退趋势、库存与补货）">
                     <Button
                       type="text"
@@ -1065,7 +1060,15 @@ function DecisionDrawer({
     <Drawer
       open
       width="min(610px, 100vw)"
-      title={`经营决策${item ? ` · ${item.styleNo}` : ""}`}
+      title={
+        item ? (
+          <>
+            经营决策 · <CopyableCode value={item.styleNo} label="款号" />
+          </>
+        ) : (
+          "经营决策"
+        )
+      }
       onClose={close}
       className="product-decision-drawer"
       footer={
@@ -1451,7 +1454,8 @@ function DecisionDrawer({
                   ? query.data.history.map((entry) => (
                       <div key={entry.id} className="product-decision-history">
                         <strong>{entry.actorLabel}</strong> ·{" "}
-                        {formatTime(entry.createdAt)} · {entry.styleNo}
+                        {formatTime(entry.createdAt)} ·{" "}
+                        <CopyableCode value={entry.styleNo} label="款号" />
                         <p>
                           {entry.feedback.supplyReasons
                             .map((reason) => supplyReasonLabels[reason])

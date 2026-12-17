@@ -60,6 +60,7 @@ import {
   upsertEvolutionSkillBlock,
   type VisionaryLlmCallInput,
 } from "../../apps/api/src/modules/workspace/ambition-visionary.js";
+import { getCurrentAiUser } from "../../apps/api/src/ai-user-context.js";
 import { recordEmployeeLocalSkillExecution } from "../../apps/api/src/modules/workspace/token-actuary.js";
 import {
   employeeMemberId,
@@ -878,5 +879,33 @@ describe("AI 野心幻想家 · 达尔文-哥德尔递归进化母巢 (Apex RSI)
     ).toBe("retouch_batch");
     expect(dream.state.tokensToday).toBeGreaterThan(beforeTokens);
     expect(dream.state.spentTodayRmb).toBeGreaterThan(beforeSpent);
+  });
+
+  it("后台进化发起模型调用时自动绑定目标用户身份（runWithAiUser），避免漏计为系统未归属调用", async () => {
+    const observedUsers: Array<string | undefined> = [];
+    setVisionaryLlmRuntimeForTest({
+      isAvailable: async () => true,
+      call: async () => {
+        observedUsers.push(getCurrentAiUser()?.userId);
+        return {
+          text: JSON.stringify({
+            metaPromptDirectives: ["优先复用本机 0 Token 技能"],
+            newMetaLesson: "避免输出截断重试",
+            summary: "归属测试完成",
+          }),
+          model: "gemini-4-neon",
+          provider: "relay",
+          inputTokens: 100,
+          outputTokens: 60,
+          cachedTokens: 0,
+          totalTokens: 160,
+          costRmb: 0.01,
+          latencyMs: 120,
+        };
+      },
+    });
+    expect(getCurrentAiUser()?.userId).toBeUndefined();
+    await runGodelMetaEvolution("1");
+    expect(observedUsers).toEqual(["1"]);
   });
 });

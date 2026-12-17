@@ -16,6 +16,7 @@ import {
   type GoalDelivery,
 } from "../../../../../packages/contracts/src/assistant-goals.js";
 import { canonical, hash, fail, parse, requirePermission, type Context } from "../../core.js";
+import { runWithAiUser } from "../../ai-user-context.js";
 import { operationInstructions } from "./goal-operations.js";
 import { assistantPublicText } from "../../../../../packages/contracts/src/ai-presentation.js";
 import { requireAssistant } from "./assistant-memory.js";
@@ -375,7 +376,16 @@ export async function pollGoals(
     if (signal.aborted) return;
     try {
       const c = await getContext(g.owner, randomUUID());
-      if (!signal.aborted) await dispatch(g, c);
+      if (!signal.aborted) {
+        await runWithAiUser(
+          {
+            userId: c.actor.id,
+            username: c.actor.username,
+            roleCodes: c.actor.roleCodes,
+          },
+          () => dispatch(g, c),
+        );
+      }
     } catch (error) {
       const response =
         error instanceof HttpException ? (error.getResponse() as Row) : null;

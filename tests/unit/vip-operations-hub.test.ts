@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildReplenishmentExportRows,
   buildSmartReplenishmentStyles,
+  compareProductCodeAsc,
   defaultMonitoringConfig,
   evaluateDailyMonitoringAlerts,
   formatMonitoringWebhookPayload,
+  replenishmentExportColumns,
   replenishmentOrderCreateSchema,
+  sortSkusByCodeAsc,
   type ActiveReplenishmentOrderLite,
   type SmartReplenishmentSkuInput,
   type StyleDailySalesSnapshot,
@@ -279,6 +283,162 @@ describe("vip-operations-hub 智能补货门控与断码估算引擎", () => {
     expect(sameCs.totalAvailableQty).toBe(3);
     expect(sameCs.negativeStockQty).toBe(0);
     expect(sameCs.brokenSizeCount).toBe(0);
+  });
+
+  it("同一款号下的分色码 SKU 严格按商品编码/条码升序排列，不受净建议补货量高低打乱", () => {
+    const decisions = new Map<string, StyleDecisionLite>([
+      [
+        "XFA16X31197L",
+        { phase: "常测", replenishment: "允许补货", sales: "继续销售", tags: [] },
+      ],
+    ]);
+    const plans = buildSmartReplenishmentStyles({
+      skus: [
+        makeSku({ skuId: "9", styleNo: "XFA16X31197L", skuCode: "XFA16X31197L029005", barcode: "XFA16X31197L029005", colorName: "粉色", sizeName: "XL", replenishmentQty: 7 }),
+        makeSku({ skuId: "8", styleNo: "XFA16X31197L", skuCode: "XFA16X31197L029004", barcode: "XFA16X31197L029004", colorName: "粉色", sizeName: "L", replenishmentQty: 5 }),
+        makeSku({ skuId: "7", styleNo: "XFA16X31197L", skuCode: "XFA16X31197L001005", barcode: "XFA16X31197L001005", colorName: "黑色", sizeName: "XL", replenishmentQty: 5 }),
+        makeSku({ skuId: "6", styleNo: "XFA16X31197L", skuCode: "XFA16X31197L034003", barcode: "XFA16X31197L034003", colorName: "米白色", sizeName: "M", replenishmentQty: 3 }),
+        makeSku({ skuId: "5", styleNo: "XFA16X31197L", skuCode: "XFA16X31197L001004", barcode: "XFA16X31197L001004", colorName: "黑色", sizeName: "L", replenishmentQty: 3 }),
+        makeSku({ skuId: "4", styleNo: "XFA16X31197L", skuCode: "XFA16X31197L029003", barcode: "XFA16X31197L029003", colorName: "粉色", sizeName: "M", replenishmentQty: 1 }),
+        makeSku({ skuId: "3", styleNo: "XFA16X31197L", skuCode: "XFA16X31197L001003", barcode: "XFA16X31197L001003", colorName: "黑色", sizeName: "M", replenishmentQty: 0 }),
+        makeSku({ skuId: "2", styleNo: "XFA16X31197L", skuCode: "XFA16X31197L034004", barcode: "XFA16X31197L034004", colorName: "米白色", sizeName: "L", replenishmentQty: 0 }),
+        makeSku({ skuId: "1", styleNo: "XFA16X31197L", skuCode: "XFA16X31197L034005", barcode: "XFA16X31197L034005", colorName: "米白色", sizeName: "XL", replenishmentQty: 0 }),
+      ],
+      decisionsByStyle: decisions,
+      activeOrdersByStyle: new Map(),
+      horizonDays: 25,
+      minOrderQty: 10,
+      packSize: 1,
+      today: "2026-12-17",
+    });
+
+    expect(plans).toHaveLength(1);
+    expect(plans[0].skus.map((s) => s.skuCode)).toEqual([
+      "XFA16X31197L001003",
+      "XFA16X31197L001004",
+      "XFA16X31197L001005",
+      "XFA16X31197L029003",
+      "XFA16X31197L029004",
+      "XFA16X31197L029005",
+      "XFA16X31197L034003",
+      "XFA16X31197L034004",
+      "XFA16X31197L034005",
+    ]);
+    // 校验 compareProductCodeAsc 自然序与空值垫底
+    expect(compareProductCodeAsc("SKU-2", "SKU-10")).toBeLessThan(0);
+    expect(compareProductCodeAsc("SKU-1", "")).toBeLessThan(0);
+    expect(
+      sortSkusByCodeAsc([
+        { skuId: "b", skuCode: "", barcode: "BC-02" },
+        { skuId: "a", skuCode: "BC-01", barcode: null },
+        { skuId: "c", skuCode: "", barcode: "" },
+      ]).map((item) => item.skuId),
+    ).toEqual(["a", "b", "c"]);
+  });
+
+  it("采购补货单导出模板严格对齐 20 列顺序并透传货号、条码、供应商款式编码与图片地址", () => {
+    expect(replenishmentExportColumns.map((c) => c.label)).toEqual([
+      "图片",
+      "款号",
+      "货号",
+      "条码",
+      "供应商款式编码",
+      "颜色",
+      "尺码",
+      "日销参考",
+      "在仓库存",
+      "可售天数",
+      "已确认在途",
+      "净建议补货数",
+      "款级总建议",
+      "补货门控",
+      "补货资格",
+      "销售状态",
+      "补货状态",
+      "是否断码估算",
+      "MOQ校验",
+      "说明",
+    ]);
+
+    const decisions = new Map<string, StyleDecisionLite>([
+      [
+        "XFA16X31197L",
+        { phase: "常测", replenishment: "允许补货", sales: "继续销售", tags: [] },
+      ],
+    ]);
+    const plans = buildSmartReplenishmentStyles({
+      skus: [
+        makeSku({
+          skuId: "2",
+          styleNo: "XFA16X31197L",
+          articleNo: "XFA16X31197L029",
+          skuCode: "XFA16X31197L029005",
+          barcode: "XFA16X31197L029005",
+          supplierStyleCode: "SUP-8899",
+          colorName: "粉色",
+          sizeName: "XL",
+          mainImageUrl: "https://a.vpimg2.com/upload/pink.jpg",
+          dailySales: 0.286,
+          availableQty: 3,
+          coverageDays: 10.5,
+          replenishmentQty: 7,
+          replenishmentStatus: "URGENT",
+        }),
+        makeSku({
+          skuId: "1",
+          styleNo: "XFA16X31197L",
+          articleNo: "XFA16X31197L001",
+          skuCode: "XFA16X31197L001005",
+          barcode: "XFA16X31197L001005",
+          supplierStyleCode: "SUP-8899",
+          colorName: "黑色",
+          sizeName: "XL",
+          mainImageUrl: "https://a.vpimg2.com/upload/black.jpg",
+          dailySales: 0.143,
+          availableQty: 1,
+          coverageDays: 7,
+          replenishmentQty: 5,
+          replenishmentStatus: "URGENT",
+        }),
+      ],
+      decisionsByStyle: decisions,
+      activeOrdersByStyle: new Map(),
+      horizonDays: 25,
+      minOrderQty: 10,
+      packSize: 1,
+      today: "2026-12-17",
+    });
+
+    const rows = buildReplenishmentExportRows(plans);
+    expect(rows).toHaveLength(2);
+    // 严格按条码升序
+    expect(rows.map((r) => r.barcode)).toEqual([
+      "XFA16X31197L001005",
+      "XFA16X31197L029005",
+    ]);
+    expect(rows[0]).toMatchObject({
+      imageUrl: "https://a.vpimg2.com/upload/black.jpg",
+      styleNo: "XFA16X31197L",
+      articleNo: "XFA16X31197L001",
+      barcode: "XFA16X31197L001005",
+      supplierStyleCode: "SUP-8899",
+      colorName: "黑色",
+      sizeName: "XL",
+      dailySales: 0.14,
+      availableQty: 1,
+      coverageDays: 7,
+      confirmedOrderedQty: 0,
+      netSuggestedQty: 5,
+      styleTotalQty: 12,
+      gate: "可立即补货",
+      replenishment: "允许补货",
+      sales: "继续销售",
+      replenishmentStatus: "紧急",
+      brokenSizeEstimated: "否",
+      moqCheck: "满足",
+    });
+    expect(rows[1].dailySales).toBe(0.29);
+    expect(rows[1].imageUrl).toBe("https://a.vpimg2.com/upload/pink.jpg");
   });
 });
 

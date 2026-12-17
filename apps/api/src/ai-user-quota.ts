@@ -17,6 +17,7 @@ import {
 } from "../../../packages/contracts/src/user-ai-quota.js";
 import { audit, command, entity, fail, parse, type Context } from "./core.js";
 import { normalizeAiUserId } from "./ai-user-context.js";
+import { estimateUnbilledTokensCostCny } from "./modules/workspace/token-actuary.js";
 
 /** USD 到 CNY 的保守成本折算参考汇率（用于多币种统一费用护栏；分币种明细仍原样展示） */
 export const USER_AI_USD_TO_CNY_RATE = 7.25;
@@ -153,9 +154,9 @@ export async function assertUserAiQuota(userId?: string): Promise<void> {
   const quota = normalizeQuotaRow(quotaRow);
   if (!quota.enabled || !hasAnyLimit(quota)) return;
 
-  let usageRow: Row | undefined;
+  let usageRows: Row[] = [];
   try {
-    usageRow = await one(
+    usageRows = await rows(
       db,
       `WITH bounds AS (
          SELECT
@@ -163,8 +164,13 @@ export async function assertUserAiQuota(userId?: string): Promise<void> {
            date_trunc('month', now() AT TIME ZONE 'Asia/Shanghai') AT TIME ZONE 'Asia/Shanghai' AS month_start
        )
        SELECT
+         COALESCE(NULLIF(u.response_model, ''), NULLIF(u.model, ''), '') AS model_name,
          COUNT(*) FILTER (WHERE u.started_at >= b.day_start AND u.status IN ('started','responded','success'))::bigint AS day_requests,
          COALESCE(SUM(u.total_tokens) FILTER (WHERE u.started_at >= b.day_start), 0)::numeric AS day_tokens,
+         COALESCE(SUM(u.input_tokens) FILTER (WHERE u.started_at >= b.day_start AND u.amount IS NULL), 0)::numeric AS day_unbilled_in,
+         COALESCE(SUM(u.output_tokens) FILTER (WHERE u.started_at >= b.day_start AND u.amount IS NULL), 0)::numeric AS day_unbilled_out,
+         COALESCE(SUM(u.cached_tokens) FILTER (WHERE u.started_at >= b.day_start AND u.amount IS NULL), 0)::numeric AS day_unbilled_cached,
+         COALESCE(SUM(u.total_tokens) FILTER (WHERE u.started_at >= b.day_start AND u.amount IS NULL), 0)::numeric AS day_unbilled_total,
          COALESCE(SUM(
            CASE
              WHEN u.amount_unit = 'CNY' THEN u.amount
@@ -174,6 +180,10 @@ export async function assertUserAiQuota(userId?: string): Promise<void> {
          ) FILTER (WHERE u.started_at >= b.day_start), 0)::numeric AS day_cost_cny,
          COUNT(*) FILTER (WHERE u.started_at >= b.month_start AND u.status IN ('started','responded','success'))::bigint AS month_requests,
          COALESCE(SUM(u.total_tokens) FILTER (WHERE u.started_at >= b.month_start), 0)::numeric AS month_tokens,
+         COALESCE(SUM(u.input_tokens) FILTER (WHERE u.started_at >= b.month_start AND u.amount IS NULL), 0)::numeric AS month_unbilled_in,
+         COALESCE(SUM(u.output_tokens) FILTER (WHERE u.started_at >= b.month_start AND u.amount IS NULL), 0)::numeric AS month_unbilled_out,
+         COALESCE(SUM(u.cached_tokens) FILTER (WHERE u.started_at >= b.month_start AND u.amount IS NULL), 0)::numeric AS month_unbilled_cached,
+         COALESCE(SUM(u.total_tokens) FILTER (WHERE u.started_at >= b.month_start AND u.amount IS NULL), 0)::numeric AS month_unbilled_total,
          COALESCE(SUM(
            CASE
              WHEN u.amount_unit = 'CNY' THEN u.amount
@@ -182,9 +192,10 @@ export async function assertUserAiQuota(userId?: string): Promise<void> {
            END
          ) FILTER (WHERE u.started_at >= b.month_start), 0)::numeric AS month_cost_cny
        FROM bounds b
-       LEFT JOIN public.ai_model_usage u
+       JOIN public.ai_model_usage u
          ON u.user_id = $1::bigint
-        AND u.started_at >= b.month_start`,
+        AND u.started_at >= b.month_start
+       GROUP BY model_name`,
       normalized,
       USER_AI_USD_TO_CNY_RATE,
     );
@@ -193,16 +204,52 @@ export async function assertUserAiQuota(userId?: string): Promise<void> {
     throw error;
   }
 
+  let dayRequests = 0;
+  let dayTokens = 0;
+  let dayCostCny = 0;
+  let monthRequests = 0;
+  let monthTokens = 0;
+  let monthCostCny = 0;
+  for (const r of usageRows) {
+    const modelName = String(r.model_name || "");
+    dayRequests += toNum(r.day_requests);
+    dayTokens += toNum(r.day_tokens);
+    dayCostCny = round4(
+      dayCostCny +
+        toNum(r.day_cost_cny) +
+        estimateUnbilledTokensCostCny(
+          modelName,
+          toNum(r.day_unbilled_in),
+          toNum(r.day_unbilled_out),
+          toNum(r.day_unbilled_cached),
+          toNum(r.day_unbilled_total),
+        ),
+    );
+    monthRequests += toNum(r.month_requests);
+    monthTokens += toNum(r.month_tokens);
+    monthCostCny = round4(
+      monthCostCny +
+        toNum(r.month_cost_cny) +
+        estimateUnbilledTokensCostCny(
+          modelName,
+          toNum(r.month_unbilled_in),
+          toNum(r.month_unbilled_out),
+          toNum(r.month_unbilled_cached),
+          toNum(r.month_unbilled_total),
+        ),
+    );
+  }
+
   const today: UserAiPeriodUsage = {
-    requests: toNum(usageRow?.day_requests),
-    tokens: toNum(usageRow?.day_tokens),
-    costCny: round4(toNum(usageRow?.day_cost_cny)),
+    requests: dayRequests,
+    tokens: dayTokens,
+    costCny: dayCostCny,
     amounts: [],
   };
   const month: UserAiPeriodUsage = {
-    requests: toNum(usageRow?.month_requests),
-    tokens: toNum(usageRow?.month_tokens),
-    costCny: round4(toNum(usageRow?.month_cost_cny)),
+    requests: monthRequests,
+    tokens: monthTokens,
+    costCny: monthCostCny,
     amounts: [],
   };
 
@@ -303,7 +350,7 @@ export async function readUserAiUsageOverview(
   const windowParams =
     days > 0 ? [USER_AI_USD_TO_CNY_RATE, days] : [USER_AI_USD_TO_CNY_RATE];
 
-  const [periodRows, periodAmountRows, windowRows, windowAmountRows, latestRows, unattrRow, unattrAmountRows] =
+  const [periodRows, periodAmountRows, windowRows, windowAmountRows, latestRows, unattrRows, unattrAmountRows] =
     await Promise.all([
       rows(
         db,
@@ -314,8 +361,13 @@ export async function readUserAiUsageOverview(
          )
          SELECT
            u.user_id::text AS user_id,
+           COALESCE(NULLIF(u.response_model, ''), NULLIF(u.model, ''), '') AS model_name,
            COUNT(*) FILTER (WHERE u.started_at >= b.day_start AND u.status IN ('started','responded','success'))::bigint AS day_requests,
            COALESCE(SUM(u.total_tokens) FILTER (WHERE u.started_at >= b.day_start), 0)::numeric AS day_tokens,
+           COALESCE(SUM(u.input_tokens) FILTER (WHERE u.started_at >= b.day_start AND u.amount IS NULL), 0)::numeric AS day_unbilled_in,
+           COALESCE(SUM(u.output_tokens) FILTER (WHERE u.started_at >= b.day_start AND u.amount IS NULL), 0)::numeric AS day_unbilled_out,
+           COALESCE(SUM(u.cached_tokens) FILTER (WHERE u.started_at >= b.day_start AND u.amount IS NULL), 0)::numeric AS day_unbilled_cached,
+           COALESCE(SUM(u.total_tokens) FILTER (WHERE u.started_at >= b.day_start AND u.amount IS NULL), 0)::numeric AS day_unbilled_total,
            COALESCE(SUM(
              CASE
                WHEN u.amount_unit = 'CNY' THEN u.amount
@@ -325,6 +377,10 @@ export async function readUserAiUsageOverview(
            ) FILTER (WHERE u.started_at >= b.day_start), 0)::numeric AS day_cost_cny,
            COUNT(*) FILTER (WHERE u.started_at >= b.month_start AND u.status IN ('started','responded','success'))::bigint AS month_requests,
            COALESCE(SUM(u.total_tokens) FILTER (WHERE u.started_at >= b.month_start), 0)::numeric AS month_tokens,
+           COALESCE(SUM(u.input_tokens) FILTER (WHERE u.started_at >= b.month_start AND u.amount IS NULL), 0)::numeric AS month_unbilled_in,
+           COALESCE(SUM(u.output_tokens) FILTER (WHERE u.started_at >= b.month_start AND u.amount IS NULL), 0)::numeric AS month_unbilled_out,
+           COALESCE(SUM(u.cached_tokens) FILTER (WHERE u.started_at >= b.month_start AND u.amount IS NULL), 0)::numeric AS month_unbilled_cached,
+           COALESCE(SUM(u.total_tokens) FILTER (WHERE u.started_at >= b.month_start AND u.amount IS NULL), 0)::numeric AS month_unbilled_total,
            COALESCE(SUM(
              CASE
                WHEN u.amount_unit = 'CNY' THEN u.amount
@@ -335,7 +391,7 @@ export async function readUserAiUsageOverview(
          FROM public.ai_model_usage u
          CROSS JOIN bounds b
          WHERE u.user_id IS NOT NULL AND u.started_at >= b.month_start
-         GROUP BY u.user_id`,
+         GROUP BY u.user_id, model_name`,
         USER_AI_USD_TO_CNY_RATE,
       ).catch((err) => (isMissingSchemaError(err) ? [] : Promise.reject(err))),
       rows(
@@ -362,12 +418,17 @@ export async function readUserAiUsageOverview(
         db,
         `SELECT
            user_id::text AS user_id,
+           COALESCE(NULLIF(response_model, ''), NULLIF(model, ''), '') AS model_name,
            COUNT(*)::bigint AS requests,
            COUNT(*) FILTER (WHERE status IN ('success','responded'))::bigint AS succeeded,
            COUNT(*) FILTER (WHERE status = 'failed')::bigint AS failed,
            COALESCE(SUM(input_tokens), 0)::numeric AS input_tokens,
            COALESCE(SUM(output_tokens), 0)::numeric AS output_tokens,
            COALESCE(SUM(total_tokens), 0)::numeric AS total_tokens,
+           COALESCE(SUM(input_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_in,
+           COALESCE(SUM(output_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_out,
+           COALESCE(SUM(cached_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_cached,
+           COALESCE(SUM(total_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_total,
            COALESCE(SUM(
              CASE
                WHEN amount_unit = 'CNY' THEN amount
@@ -378,7 +439,7 @@ export async function readUserAiUsageOverview(
            MAX(started_at) AS last_called_at
          FROM public.ai_model_usage
          WHERE user_id IS NOT NULL AND ${windowFilterSql}
-         GROUP BY user_id`,
+         GROUP BY user_id, model_name`,
         ...windowParams,
       ).catch((err) => (isMissingSchemaError(err) ? [] : Promise.reject(err))),
       rows(
@@ -405,13 +466,28 @@ export async function readUserAiUsageOverview(
          ORDER BY user_id, started_at DESC, id DESC`,
         ...(days > 0 ? [days] : []),
       ).catch((err) => (isMissingSchemaError(err) ? [] : Promise.reject(err))),
-      one(
+      rows(
         db,
-        `SELECT COUNT(*)::bigint AS requests, COALESCE(SUM(total_tokens), 0)::numeric AS total_tokens
+        `SELECT
+           COALESCE(NULLIF(response_model, ''), NULLIF(model, ''), '') AS model_name,
+           COUNT(*)::bigint AS requests,
+           COALESCE(SUM(total_tokens), 0)::numeric AS total_tokens,
+           COALESCE(SUM(input_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_in,
+           COALESCE(SUM(output_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_out,
+           COALESCE(SUM(cached_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_cached,
+           COALESCE(SUM(total_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_total,
+           COALESCE(SUM(
+             CASE
+               WHEN amount_unit = 'CNY' THEN amount
+               WHEN amount_unit = 'USD' THEN amount * $1::numeric
+               ELSE 0
+             END
+           ), 0)::numeric AS cost_cny
          FROM public.ai_model_usage
-         WHERE user_id IS NULL AND ${days > 0 ? `started_at >= now() - make_interval(days => $1::int)` : "true"}`,
-        ...(days > 0 ? [days] : []),
-      ).catch((err) => (isMissingSchemaError(err) ? undefined : Promise.reject(err))),
+         WHERE user_id IS NULL AND ${windowFilterSql}
+         GROUP BY model_name`,
+        ...windowParams,
+      ).catch((err) => (isMissingSchemaError(err) ? [] : Promise.reject(err))),
       rows(
         db,
         `SELECT amount_unit, COALESCE(SUM(amount), 0)::numeric AS amount
@@ -425,8 +501,56 @@ export async function readUserAiUsageOverview(
       ).catch((err) => (isMissingSchemaError(err) ? [] : Promise.reject(err))),
     ]);
 
-  const periodMap = new Map<string, Row>();
-  for (const r of periodRows) periodMap.set(String(r.user_id), r);
+  const periodMap = new Map<
+    string,
+    {
+      dayRequests: number;
+      dayTokens: number;
+      dayCostCny: number;
+      monthRequests: number;
+      monthTokens: number;
+      monthCostCny: number;
+    }
+  >();
+  for (const r of periodRows) {
+    const uid = String(r.user_id);
+    const modelName = String(r.model_name || "");
+    const cur = periodMap.get(uid) || {
+      dayRequests: 0,
+      dayTokens: 0,
+      dayCostCny: 0,
+      monthRequests: 0,
+      monthTokens: 0,
+      monthCostCny: 0,
+    };
+    cur.dayRequests += toNum(r.day_requests);
+    cur.dayTokens += toNum(r.day_tokens);
+    cur.dayCostCny = round4(
+      cur.dayCostCny +
+        toNum(r.day_cost_cny) +
+        estimateUnbilledTokensCostCny(
+          modelName,
+          toNum(r.day_unbilled_in),
+          toNum(r.day_unbilled_out),
+          toNum(r.day_unbilled_cached),
+          toNum(r.day_unbilled_total),
+        ),
+    );
+    cur.monthRequests += toNum(r.month_requests);
+    cur.monthTokens += toNum(r.month_tokens);
+    cur.monthCostCny = round4(
+      cur.monthCostCny +
+        toNum(r.month_cost_cny) +
+        estimateUnbilledTokensCostCny(
+          modelName,
+          toNum(r.month_unbilled_in),
+          toNum(r.month_unbilled_out),
+          toNum(r.month_unbilled_cached),
+          toNum(r.month_unbilled_total),
+        ),
+    );
+    periodMap.set(uid, cur);
+  }
 
   const dayAmountMap = new Map<string, Map<string, number>>();
   const monthAmountMap = new Map<string, Map<string, number>>();
@@ -437,8 +561,57 @@ export async function readUserAiUsageOverview(
     mergeAmounts(monthAmountMap, uid, unit, toNum(r.month_amount));
   }
 
-  const windowMap = new Map<string, Row>();
-  for (const r of windowRows) windowMap.set(String(r.user_id), r);
+  const windowMap = new Map<
+    string,
+    {
+      requests: number;
+      succeeded: number;
+      failed: number;
+      inputTokens: number;
+      outputTokens: number;
+      totalTokens: number;
+      costCny: number;
+      estimatedCostCny: number;
+      lastCalledAt: string | null;
+    }
+  >();
+  for (const r of windowRows) {
+    const uid = String(r.user_id);
+    const modelName = String(r.model_name || "");
+    const estCost = estimateUnbilledTokensCostCny(
+      modelName,
+      toNum(r.unbilled_in),
+      toNum(r.unbilled_out),
+      toNum(r.unbilled_cached),
+      toNum(r.unbilled_total),
+    );
+    const lastAt = r.last_called_at
+      ? new Date(String(r.last_called_at)).toISOString()
+      : null;
+    const cur = windowMap.get(uid) || {
+      requests: 0,
+      succeeded: 0,
+      failed: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      costCny: 0,
+      estimatedCostCny: 0,
+      lastCalledAt: null,
+    };
+    cur.requests += toNum(r.requests);
+    cur.succeeded += toNum(r.succeeded);
+    cur.failed += toNum(r.failed);
+    cur.inputTokens += toNum(r.input_tokens);
+    cur.outputTokens += toNum(r.output_tokens);
+    cur.totalTokens += toNum(r.total_tokens);
+    cur.costCny = round4(cur.costCny + toNum(r.cost_cny) + estCost);
+    cur.estimatedCostCny = round4(cur.estimatedCostCny + estCost);
+    if (lastAt && (!cur.lastCalledAt || lastAt > cur.lastCalledAt)) {
+      cur.lastCalledAt = lastAt;
+    }
+    windowMap.set(uid, cur);
+  }
 
   const windowAmountMap = new Map<string, Map<string, number>>();
   for (const r of windowAmountRows) {
@@ -460,6 +633,7 @@ export async function readUserAiUsageOverview(
   let totalOutputTokens = 0;
   let totalTokens = 0;
   let totalCostCny = 0;
+  let totalEstimatedCostCny = 0;
 
   const users: UserAiUsageSummaryRow[] = userRows.map((u) => {
     const uid = String(u.id);
@@ -469,30 +643,28 @@ export async function readUserAiUsageOverview(
     const lr = latestMap.get(uid);
 
     const today: UserAiPeriodUsage = {
-      requests: toNum(pr?.day_requests),
-      tokens: toNum(pr?.day_tokens),
-      costCny: round4(toNum(pr?.day_cost_cny)),
+      requests: pr?.dayRequests ?? 0,
+      tokens: pr?.dayTokens ?? 0,
+      costCny: pr?.dayCostCny ?? 0,
       amounts: toAmountList(dayAmountMap.get(uid)),
     };
     const month: UserAiPeriodUsage = {
-      requests: toNum(pr?.month_requests),
-      tokens: toNum(pr?.month_tokens),
-      costCny: round4(toNum(pr?.month_cost_cny)),
+      requests: pr?.monthRequests ?? 0,
+      tokens: pr?.monthTokens ?? 0,
+      costCny: pr?.monthCostCny ?? 0,
       amounts: toAmountList(monthAmountMap.get(uid)),
     };
     const winAmounts = toAmountList(windowAmountMap.get(uid));
     const win = {
-      requests: toNum(wr?.requests),
-      succeeded: toNum(wr?.succeeded),
-      failed: toNum(wr?.failed),
-      inputTokens: toNum(wr?.input_tokens),
-      outputTokens: toNum(wr?.output_tokens),
-      totalTokens: toNum(wr?.total_tokens),
-      costCny: round4(toNum(wr?.cost_cny)),
+      requests: wr?.requests ?? 0,
+      succeeded: wr?.succeeded ?? 0,
+      failed: wr?.failed ?? 0,
+      inputTokens: wr?.inputTokens ?? 0,
+      outputTokens: wr?.outputTokens ?? 0,
+      totalTokens: wr?.totalTokens ?? 0,
+      costCny: wr?.costCny ?? 0,
       amounts: winAmounts,
-      lastCalledAt: wr?.last_called_at
-        ? new Date(String(wr.last_called_at)).toISOString()
-        : null,
+      lastCalledAt: wr?.lastCalledAt ?? null,
       lastModel: lr?.model ? String(lr.model) : null,
       lastFeatureId: lr?.feature_id ? String(lr.feature_id) : null,
       lastError: lr?.error_code ? String(lr.error_code) : null,
@@ -516,6 +688,7 @@ export async function readUserAiUsageOverview(
     totalOutputTokens += win.outputTokens;
     totalTokens += win.totalTokens;
     totalCostCny = round4(totalCostCny + win.costCny);
+    totalEstimatedCostCny = round4(totalEstimatedCostCny + (wr?.estimatedCostCny ?? 0));
     addAmountsInto(totalAmounts, winAmounts);
 
     return {
@@ -539,6 +712,23 @@ export async function readUserAiUsageOverview(
       amount: round4(toNum(r.amount)),
     }))
     .filter((x) => x.amount > 0);
+  let unattrRequests = 0;
+  let unattrTokens = 0;
+  let unattrCostCny = 0;
+  let unattrEstCostCny = 0;
+  for (const r of unattrRows) {
+    const estCost = estimateUnbilledTokensCostCny(
+      String(r.model_name || ""),
+      toNum(r.unbilled_in),
+      toNum(r.unbilled_out),
+      toNum(r.unbilled_cached),
+      toNum(r.unbilled_total),
+    );
+    unattrRequests += toNum(r.requests);
+    unattrTokens += toNum(r.total_tokens);
+    unattrCostCny = round4(unattrCostCny + toNum(r.cost_cny) + estCost);
+    unattrEstCostCny = round4(unattrEstCostCny + estCost);
+  }
 
   return {
     days,
@@ -558,10 +748,13 @@ export async function readUserAiUsageOverview(
       outputTokens: totalOutputTokens,
       totalTokens,
       costCny: totalCostCny,
+      estimatedCostCny: totalEstimatedCostCny,
       amounts: toAmountList(totalAmounts),
       unattributed: {
-        requests: toNum(unattrRow?.requests),
-        totalTokens: toNum(unattrRow?.total_tokens),
+        requests: unattrRequests,
+        totalTokens: unattrTokens,
+        costCny: unattrCostCny,
+        estimatedCostCny: unattrEstCostCny,
         amounts: unattributedAmounts,
       },
     },
@@ -595,10 +788,15 @@ export async function readUserAiUsageDetail(
         db,
         `SELECT
            feature_id,
+           COALESCE(NULLIF(response_model, ''), NULLIF(model, ''), '') AS model_name,
            COUNT(*)::bigint AS requests,
            COUNT(*) FILTER (WHERE status IN ('success','responded'))::bigint AS succeeded,
            COUNT(*) FILTER (WHERE status = 'failed')::bigint AS failed,
            COALESCE(SUM(total_tokens), 0)::numeric AS total_tokens,
+           COALESCE(SUM(input_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_in,
+           COALESCE(SUM(output_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_out,
+           COALESCE(SUM(cached_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_cached,
+           COALESCE(SUM(total_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_total,
            COALESCE(SUM(
              CASE
                WHEN amount_unit = 'CNY' THEN amount
@@ -610,8 +808,7 @@ export async function readUserAiUsageDetail(
            (ARRAY_AGG(error_code ORDER BY started_at DESC, id DESC) FILTER (WHERE error_code IS NOT NULL))[1] AS last_error
          FROM public.ai_model_usage
          WHERE user_id = $1::bigint ${rangeSql}
-         GROUP BY feature_id
-         ORDER BY requests DESC, total_tokens DESC`,
+         GROUP BY feature_id, model_name`,
         ...rangeParams,
       ).catch((err) => (isMissingSchemaError(err) ? [] : Promise.reject(err))),
       rows(
@@ -632,6 +829,10 @@ export async function readUserAiUsageDetail(
            COUNT(*) FILTER (WHERE status IN ('success','responded'))::bigint AS succeeded,
            COUNT(*) FILTER (WHERE status = 'failed')::bigint AS failed,
            COALESCE(SUM(total_tokens), 0)::numeric AS total_tokens,
+           COALESCE(SUM(input_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_in,
+           COALESCE(SUM(output_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_out,
+           COALESCE(SUM(cached_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_cached,
+           COALESCE(SUM(total_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_total,
            COALESCE(SUM(
              CASE
                WHEN amount_unit = 'CNY' THEN amount
@@ -664,10 +865,15 @@ export async function readUserAiUsageDetail(
         db,
         `SELECT
            to_char(started_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS day,
+           COALESCE(NULLIF(response_model, ''), NULLIF(model, ''), '') AS model_name,
            COUNT(*)::bigint AS requests,
            COUNT(*) FILTER (WHERE status IN ('success','responded'))::bigint AS succeeded,
            COUNT(*) FILTER (WHERE status = 'failed')::bigint AS failed,
            COALESCE(SUM(total_tokens), 0)::numeric AS total_tokens,
+           COALESCE(SUM(input_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_in,
+           COALESCE(SUM(output_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_out,
+           COALESCE(SUM(cached_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_cached,
+           COALESCE(SUM(total_tokens) FILTER (WHERE amount IS NULL), 0)::numeric AS unbilled_total,
            COALESCE(SUM(
              CASE
                WHEN amount_unit = 'CNY' THEN amount
@@ -677,16 +883,14 @@ export async function readUserAiUsageDetail(
            ), 0)::numeric AS cost_cny
          FROM public.ai_model_usage
          WHERE user_id = $1::bigint ${rangeSql}
-         GROUP BY day
-         ORDER BY day DESC
-         LIMIT 31`,
+         GROUP BY day, model_name`,
         ...rangeParams,
       ).catch((err) => (isMissingSchemaError(err) ? [] : Promise.reject(err))),
       rows(
         db,
         `SELECT id::text, feature_id, source,
                 COALESCE(NULLIF(response_model, ''), NULLIF(model, ''), '') AS model,
-                status, input_tokens, output_tokens, total_tokens,
+                status, input_tokens, output_tokens, cached_tokens, total_tokens,
                 amount, amount_unit, http_status, error_code, started_at, completed_at
          FROM public.ai_model_usage
          WHERE user_id = $1::bigint ${simpleRangeSql}
@@ -711,30 +915,111 @@ export async function readUserAiUsageDetail(
     );
   }
 
+  const featureAgg = new Map<
+    string,
+    {
+      requests: number;
+      succeeded: number;
+      failed: number;
+      totalTokens: number;
+      costCny: number;
+      lastCalledAt: string | null;
+      lastError: string | null;
+    }
+  >();
+  for (const r of featureRows) {
+    const fid = String(r.feature_id);
+    const estCost = estimateUnbilledTokensCostCny(
+      String(r.model_name || ""),
+      toNum(r.unbilled_in),
+      toNum(r.unbilled_out),
+      toNum(r.unbilled_cached),
+      toNum(r.unbilled_total),
+    );
+    const lastAt = r.last_called_at ? new Date(String(r.last_called_at)).toISOString() : null;
+    const cur = featureAgg.get(fid) || {
+      requests: 0,
+      succeeded: 0,
+      failed: 0,
+      totalTokens: 0,
+      costCny: 0,
+      lastCalledAt: null,
+      lastError: null,
+    };
+    cur.requests += toNum(r.requests);
+    cur.succeeded += toNum(r.succeeded);
+    cur.failed += toNum(r.failed);
+    cur.totalTokens += toNum(r.total_tokens);
+    cur.costCny = round4(cur.costCny + toNum(r.cost_cny) + estCost);
+    if (lastAt && (!cur.lastCalledAt || lastAt > cur.lastCalledAt)) {
+      cur.lastCalledAt = lastAt;
+      if (r.last_error) cur.lastError = String(r.last_error);
+    } else if (!cur.lastError && r.last_error) {
+      cur.lastError = String(r.last_error);
+    }
+    featureAgg.set(fid, cur);
+  }
+
+  const dailyAgg = new Map<
+    string,
+    { requests: number; succeeded: number; failed: number; totalTokens: number; costCny: number }
+  >();
+  for (const r of dailyRows) {
+    const day = String(r.day);
+    const estCost = estimateUnbilledTokensCostCny(
+      String(r.model_name || ""),
+      toNum(r.unbilled_in),
+      toNum(r.unbilled_out),
+      toNum(r.unbilled_cached),
+      toNum(r.unbilled_total),
+    );
+    const cur = dailyAgg.get(day) || {
+      requests: 0,
+      succeeded: 0,
+      failed: 0,
+      totalTokens: 0,
+      costCny: 0,
+    };
+    cur.requests += toNum(r.requests);
+    cur.succeeded += toNum(r.succeeded);
+    cur.failed += toNum(r.failed);
+    cur.totalTokens += toNum(r.total_tokens);
+    cur.costCny = round4(cur.costCny + toNum(r.cost_cny) + estCost);
+    dailyAgg.set(day, cur);
+  }
+
   return {
     days,
     generatedAt: new Date().toISOString(),
     user,
-    byFeature: featureRows.map((r) => {
-      const fid = String(r.feature_id);
-      const meta = FEATURE_META.get(fid as never);
-      return {
-        featureId: fid,
-        featureName: meta?.name || fid,
-        group: meta?.group || "其他",
-        requests: toNum(r.requests),
-        succeeded: toNum(r.succeeded),
-        failed: toNum(r.failed),
-        totalTokens: toNum(r.total_tokens),
-        costCny: round4(toNum(r.cost_cny)),
-        amounts: toAmountList(featureAmountMap.get(fid)),
-        lastCalledAt: r.last_called_at ? new Date(String(r.last_called_at)).toISOString() : null,
-        lastError: r.last_error ? String(r.last_error) : null,
-      };
-    }),
+    byFeature: [...featureAgg.entries()]
+      .map(([fid, agg]) => {
+        const meta = FEATURE_META.get(fid as never);
+        return {
+          featureId: fid,
+          featureName: meta?.name || fid,
+          group: meta?.group || "其他",
+          requests: agg.requests,
+          succeeded: agg.succeeded,
+          failed: agg.failed,
+          totalTokens: agg.totalTokens,
+          costCny: agg.costCny,
+          amounts: toAmountList(featureAmountMap.get(fid)),
+          lastCalledAt: agg.lastCalledAt,
+          lastError: agg.lastError,
+        };
+      })
+      .sort((a, b) => b.requests - a.requests || b.totalTokens - a.totalTokens),
     byModel: modelRows.map((r) => {
       const modelName = String(r.model_name);
       const source = String(r.source);
+      const estCost = estimateUnbilledTokensCostCny(
+        modelName,
+        toNum(r.unbilled_in),
+        toNum(r.unbilled_out),
+        toNum(r.unbilled_cached),
+        toNum(r.unbilled_total),
+      );
       return {
         model: modelName,
         source,
@@ -742,35 +1027,47 @@ export async function readUserAiUsageDetail(
         succeeded: toNum(r.succeeded),
         failed: toNum(r.failed),
         totalTokens: toNum(r.total_tokens),
-        costCny: round4(toNum(r.cost_cny)),
+        costCny: round4(toNum(r.cost_cny) + estCost),
         amounts: toAmountList(modelAmountMap.get(`${modelName}|${source}`)),
         lastCalledAt: r.last_called_at ? new Date(String(r.last_called_at)).toISOString() : null,
         lastError: r.last_error ? String(r.last_error) : null,
       };
     }),
-    daily: dailyRows.map((r) => ({
-      day: String(r.day),
-      requests: toNum(r.requests),
-      succeeded: toNum(r.succeeded),
-      failed: toNum(r.failed),
-      totalTokens: toNum(r.total_tokens),
-      costCny: round4(toNum(r.cost_cny)),
-    })),
+    daily: [...dailyAgg.entries()]
+      .map(([day, agg]) => ({ day, ...agg }))
+      .sort((a, b) => b.day.localeCompare(a.day))
+      .slice(0, 31),
     recentCalls: recentRows.map((r) => {
       const fid = String(r.feature_id);
       const meta = FEATURE_META.get(fid as never);
+      const amount = toNullableNum(r.amount);
+      const model = String(r.model || "");
+      const inTok = toNullableNum(r.input_tokens);
+      const outTok = toNullableNum(r.output_tokens);
+      const totTok = toNullableNum(r.total_tokens);
+      const estimatedCostCny =
+        amount === null
+          ? estimateUnbilledTokensCostCny(
+              model,
+              inTok ?? 0,
+              outTok ?? 0,
+              toNum(r.cached_tokens),
+              totTok ?? 0,
+            ) || null
+          : null;
       return {
         id: String(r.id),
         featureId: fid,
         featureName: meta?.name || fid,
         source: String(r.source),
-        model: String(r.model || ""),
+        model,
         status: String(r.status),
-        inputTokens: toNullableNum(r.input_tokens),
-        outputTokens: toNullableNum(r.output_tokens),
-        totalTokens: toNullableNum(r.total_tokens),
-        amount: toNullableNum(r.amount),
+        inputTokens: inTok,
+        outputTokens: outTok,
+        totalTokens: totTok,
+        amount,
         amountUnit: r.amount_unit ? String(r.amount_unit) : null,
+        estimatedCostCny,
         httpStatus: toNullableNum(r.http_status),
         errorCode: r.error_code ? String(r.error_code) : null,
         startedAt: new Date(String(r.started_at)).toISOString(),

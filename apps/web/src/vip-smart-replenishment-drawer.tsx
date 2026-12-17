@@ -26,14 +26,17 @@ import {
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import dayjs from "dayjs";
-import { api, queryClient } from "./api";
-import { downloadWorkbook } from "./sheet-excel";
+import { api, csrf, queryClient } from "./api";
+import { CopyableCode } from "./copyable-code";
+import { loadExcelJS } from "./exceljs-loader";
 import {
-  decisionGateLabels,
+  buildReplenishmentExportRows,
+  replenishmentExportColumns,
+  replenishmentExportInstructions,
+  sortSkusByCodeAsc,
   type SmartReplenishmentSkuPlan,
   type SmartReplenishmentStylePlan,
 } from "../../../packages/contracts/src/vip-operations-hub";
-import { replenishmentStatusLabels } from "../../../packages/contracts/src/inventory-replenishment";
 import { VipMonitoringSettingsModal } from "./vip-monitoring-settings-modal";
 import "./vip-operations-hub.css";
 
@@ -197,73 +200,125 @@ export function VipSmartReplenishmentDrawer({
   };
 
   const handleExport = async () => {
-    const source = filteredPlans.length ? filteredPlans : allPlans.filter((p) => p.gate === "ALLOWED" && p.netSuggestedQty > 0);
+    const source = filteredPlans.length
+      ? filteredPlans
+      : allPlans.filter((p) => p.gate === "ALLOWED" && p.netSuggestedQty > 0);
     if (!source.length) {
       message.info("当前列表没有可导出的补货建议");
       return;
     }
+    const localRows = buildReplenishmentExportRows(source);
+    if (!localRows.length) {
+      message.info("当前选中款号没有大于 0 的分色码补货建议");
+      return;
+    }
+    const fileName = `唯品会智能补货单-${dayjs().format("YYYYMMDD")}.xlsx`;
+    const triggerDownload = (blob: Blob) => {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
     setExporting(true);
     try {
-      const exportColumns = [
-        { key: "styleNo", label: "款号" },
-        { key: "gate", label: "补货门控" },
-        { key: "replenishment", label: "补货资格" },
-        { key: "sales", label: "销售状态" },
-        { key: "colorName", label: "颜色" },
-        { key: "sizeName", label: "尺码" },
-        { key: "skuCode", label: "商品编码" },
-        { key: "barcode", label: "条码" },
-        { key: "availableQty", label: "在仓库存" },
-        { key: "dailySales", label: "日销参考" },
-        { key: "coverageDays", label: "可售天数" },
-        { key: "replenishmentStatus", label: "补货状态" },
-        { key: "brokenSizeEstimated", label: "是否断码估算" },
-        { key: "confirmedOrderedQty", label: "已确认在途" },
-        { key: "netSuggestedQty", label: "净建议补货数" },
-        { key: "styleTotalQty", label: "款级总建议" },
-        { key: "moqCheck", label: "MOQ校验" },
-        { key: "note", label: "说明" },
-      ];
-      const sheetRows = source.flatMap((plan) =>
-        plan.skus
-          .filter((sku) => sku.netSuggestedQty > 0 || sku.brokenSizeEstimated)
-          .map((sku) => ({
-            styleNo: plan.styleNo,
-            gate: decisionGateLabels[plan.gate],
-            replenishment: plan.decision.replenishment,
-            sales: plan.decision.sales,
-            colorName: sku.colorName,
-            sizeName: sku.sizeName,
-            skuCode: sku.skuCode,
-            barcode: sku.barcode,
-            availableQty: sku.availableQty ?? "",
-            dailySales: sku.dailySales ?? "",
-            coverageDays: sku.coverageDays ?? "",
-            replenishmentStatus:
-              replenishmentStatusLabels[sku.replenishmentStatus],
-            brokenSizeEstimated: sku.brokenSizeEstimated ? "是" : "否",
-            confirmedOrderedQty: sku.confirmedOrderedQty,
-            netSuggestedQty: sku.netSuggestedQty,
-            styleTotalQty: plan.netSuggestedQty,
-            moqCheck: plan.moqMet ? "满足" : `差 ${plan.moqShortfall} 件`,
-            note: sku.estimateNote || plan.gateReason,
-          })),
-      );
-      if (!sheetRows.length) {
-        message.info("当前选中款号没有大于 0 的分色码补货建议");
+      // 优先调用后端生成带内嵌分色码真图的 20 列标准采购补货单
+      const response = await fetch("/api/v1/vip-hub/replenishment/export", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrf,
+        },
+        body: JSON.stringify({ styleNos: source.map((p) => p.styleNo) }),
+      });
+      const contentType = response.headers.get("content-type") || "";
+      if (
+        response.ok &&
+        contentType.includes(
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+      ) {
+        const blob = await response.blob();
+        triggerDownload(blob);
+        const exportedCount =
+          Number(response.headers.get("x-export-row-count")) || localRows.length;
+        message.success(`已导出 ${exportedCount} 条分色码补货建议`);
         return;
       }
-      await downloadWorkbook(
-        `唯品会智能补货单-${dayjs().format("YYYYMMDD")}`,
-        exportColumns,
-        sheetRows,
-        [
-          "本采购建议单由唯品会智能补货闭环工作台生成，结合经营决策门控、分色码销量/库存及断码估算。",
-          "商品编码和条码保留文本格式；净建议补货数已扣减已确认的在途下单数量。",
-          "标为「断码估算」的尺码代表当前缺货且近 7 天零销，系统已按同款有货尺码占比反推需求，请下单前结合历史码比核对。",
-        ],
+      if (!response.ok) {
+        const errBody = await response.json().catch(() => null);
+        throw new Error(errBody?.error?.message || "导出采购补货单失败，请稍后重试");
+      }
+
+      // 兜底：若接口返回非二进制（例如前端离线预览环境），按同一 20 列模板在浏览器生成工作簿
+      const { Workbook } = await loadExcelJS();
+      const book = new Workbook();
+      const sheet = book.addWorksheet("数据");
+      sheet.columns = replenishmentExportColumns.map((col) => ({
+        header: col.label,
+        key: col.key,
+        width: col.width,
+        style: { numFmt: col.key === "dailySales" ? "0.00_ " : "@" },
+      }));
+      const headerRow = sheet.getRow(1);
+      headerRow.height = 24;
+      headerRow.font = { bold: true, color: { argb: "FFFFFFFF" } };
+      headerRow.fill = {
+        type: "pattern",
+        pattern: "solid",
+        fgColor: { argb: "FF28685F" },
+      };
+      headerRow.alignment = { vertical: "middle", horizontal: "center" };
+      sheet.views = [{ state: "frozen", ySplit: 1 }];
+      for (const item of localRows) {
+        const row = sheet.addRow({
+          image: "",
+          styleNo: item.styleNo,
+          articleNo: item.articleNo,
+          barcode: item.barcode,
+          supplierStyleCode: item.supplierStyleCode,
+          colorName: item.colorName,
+          sizeName: item.sizeName,
+          dailySales: item.dailySales ?? "",
+          availableQty: item.availableQty ?? "",
+          coverageDays: item.coverageDays ?? "",
+          confirmedOrderedQty: item.confirmedOrderedQty,
+          netSuggestedQty: item.netSuggestedQty,
+          styleTotalQty: item.styleTotalQty,
+          gate: item.gate,
+          replenishment: item.replenishment,
+          sales: item.sales,
+          replenishmentStatus: item.replenishmentStatus,
+          brokenSizeEstimated: item.brokenSizeEstimated,
+          moqCheck: item.moqCheck,
+          note: item.note,
+        });
+        row.height = 22;
+        row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+          const colDef = replenishmentExportColumns[colNumber - 1];
+          cell.alignment = { vertical: "middle", wrapText: colDef?.key === "note" };
+          cell.numFmt = colDef?.key === "dailySales" ? "0.00_ " : "@";
+        });
+      }
+      const notes = book.addWorksheet("填写说明");
+      notes.columns = [{ width: 42 }, { width: 12 }, { width: 16 }];
+      notes.addRows([
+        ...replenishmentExportInstructions.map((line) => [line]),
+        ...replenishmentExportColumns.map((col) => [
+          col.label,
+          "选填",
+          col.key === "image" ? "图片" : col.key === "dailySales" ? "数值" : "文本",
+        ]),
+      ]);
+      const buffer = await book.xlsx.writeBuffer();
+      triggerDownload(
+        new Blob([buffer as BlobPart], {
+          type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        }),
       );
-      message.success(`已导出 ${sheetRows.length} 条分色码补货建议`);
+      message.success(`已导出 ${localRows.length} 条分色码补货建议`);
     } catch (error) {
       message.error((error as Error).message);
     } finally {
@@ -409,11 +464,25 @@ export function VipSmartReplenishmentDrawer({
                     className="vip-replenish-sku-table"
                     rowKey="skuId"
                     pagination={false}
-                    dataSource={record.skus}
+                    dataSource={sortSkusByCodeAsc(record.skus)}
                     columns={[
                       { title: "颜色", dataIndex: "colorName", width: 90 },
                       { title: "尺码", dataIndex: "sizeName", width: 70 },
-                      { title: "商品编码", dataIndex: "skuCode", width: 150 },
+                      {
+                        title: "商品编码",
+                        dataIndex: "skuCode",
+                        width: 190,
+                        render: (_: unknown, s: SmartReplenishmentSkuPlan) => (
+                          <div>
+                            <CopyableCode value={s.skuCode} label="商品编码" />
+                            {s.barcode && s.barcode !== s.skuCode && (
+                              <div className="secondary">
+                                <CopyableCode value={s.barcode} label="条码" />
+                              </div>
+                            )}
+                          </div>
+                        ),
+                      },
                       {
                         title: "在仓库存",
                         width: 80,
@@ -462,9 +531,9 @@ export function VipSmartReplenishmentDrawer({
               columns={[
                 {
                   title: "款号",
-                  width: 150,
+                  width: 170,
                   render: (_, r) => (
-                    <Space size={4}>
+                    <CopyableCode value={r.styleNo} label="款号">
                       <Button
                         type="link"
                         className="vip-style-link-btn"
@@ -472,7 +541,7 @@ export function VipSmartReplenishmentDrawer({
                       >
                         {r.styleNo}
                       </Button>
-                    </Space>
+                    </CopyableCode>
                   ),
                 },
                 {
@@ -649,9 +718,21 @@ export function VipSmartReplenishmentDrawer({
         open={Boolean(actionTarget)}
         width={actionTarget?.mode === "ORDERED" ? 680 : 480}
         title={
-          actionTarget?.mode === "ORDERED"
-            ? `确认分色码补货 · ${actionTarget.plan.styleNo}`
-            : `暂缓补货提醒 · ${actionTarget?.plan.styleNo || ""}`
+          actionTarget?.mode === "ORDERED" ? (
+            <>
+              确认分色码补货 ·{" "}
+              <CopyableCode value={actionTarget.plan.styleNo} label="款号" />
+            </>
+          ) : (
+            <>
+              暂缓补货提醒 ·{" "}
+              <CopyableCode
+                value={actionTarget?.plan.styleNo || ""}
+                label="款号"
+                fallback=""
+              />
+            </>
+          )
         }
         onCancel={() => !submitting && setActionTarget(null)}
         onOk={() => void submitAction()}
@@ -672,11 +753,24 @@ export function VipSmartReplenishmentDrawer({
                   rowKey="skuId"
                   pagination={false}
                   scroll={{ y: 260 }}
-                  dataSource={actionTarget.plan.skus}
+                  dataSource={sortSkusByCodeAsc(actionTarget.plan.skus)}
                   columns={[
                     {
                       title: "颜色 / 尺码",
-                      render: (_, s) => `${s.colorName} / ${s.sizeName}`,
+                      render: (_, s) => (
+                        <div>
+                          <div>{`${s.colorName} / ${s.sizeName}`}</div>
+                          <div className="secondary">
+                            <CopyableCode value={s.skuCode} label="商品编码" />
+                            {s.barcode && s.barcode !== s.skuCode && (
+                              <>
+                                {" · "}
+                                <CopyableCode value={s.barcode} label="条码" />
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      ),
                     },
                     {
                       title: "在仓",

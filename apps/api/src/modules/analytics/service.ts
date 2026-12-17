@@ -447,10 +447,14 @@ export async function dashboard(
   const items = await rows(
     tx,
     `${cte} SELECT * FROM grouped ORDER BY ${
-      ratioSortInputs[b.sort]
-        ? `CASE WHEN "${ratioSortInputs[b.sort][1]}">0 THEN "${ratioSortInputs[b.sort][0]}"/"${ratioSortInputs[b.sort][1]}" END`
-        : `"${b.sort}"`
-    } DESC NULLS LAST,code OFFSET $8 LIMIT $9`,
+      b.sort === "code"
+        ? "upper(code) ASC,code ASC"
+        : `${
+            ratioSortInputs[b.sort]
+              ? `CASE WHEN "${ratioSortInputs[b.sort][1]}">0 THEN "${ratioSortInputs[b.sort][0]}"/"${ratioSortInputs[b.sort][1]}" END`
+              : `"${b.sort}"`
+          } DESC NULLS LAST,code`
+    } OFFSET $8 LIMIT $9`,
     ...params,
     (b.page - 1) * b.pageSize,
     b.pageSize,

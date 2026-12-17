@@ -20,6 +20,7 @@ import {
 } from "@ant-design/icons";
 import { useRef, useState } from "react";
 import { api } from "./api";
+import { CopyableCode } from "./copyable-code";
 import { downloadWorkbook, readWorkbook } from "./sheet-excel";
 import { prepareUpload, readUpload } from "./upload-file";
 import {
@@ -525,7 +526,7 @@ export function InventoryImageImport({ onDone }: { onDone: () => void }) {
                 <div style={{ maxHeight: 96, overflowY: "auto", fontSize: 12 }}>
                   {parsedSheet.invalid.slice(0, 20).map((item) => (
                     <div key={`${item.line}:${item.articleNo}`}>
-                      第 {item.line} 行（{item.articleNo}）：{item.reason}
+                      第 {item.line} 行（<CopyableCode value={item.articleNo} label="货号" />）：{item.reason}
                     </div>
                   ))}
                   {parsedSheet.invalid.length > 20 && (
@@ -566,12 +567,21 @@ export function InventoryImageImport({ onDone }: { onDone: () => void }) {
             pagination={{ pageSize: 8, hideOnSinglePage: true }}
             dataSource={results}
             columns={[
-              { title: "货号 / 款号", dataIndex: "code", width: 150 },
+              {
+                title: "货号 / 款号",
+                dataIndex: "code",
+                width: 165,
+                render: (value: string) => (
+                  <CopyableCode value={value} label="货号" />
+                ),
+              },
               {
                 title: "匹配款号",
                 dataIndex: "styleNo",
-                width: 130,
-                render: (value: string) => value || "—",
+                width: 145,
+                render: (value: string) => (
+                  <CopyableCode value={value} label="款号" />
+                ),
               },
               {
                 title: "颜色",

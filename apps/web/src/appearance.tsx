@@ -123,6 +123,12 @@ export function AppearanceProvider({
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = mode;
     document.documentElement.style.colorScheme = mode;
+    const themeMeta = document.querySelector<HTMLMetaElement>(
+      'meta[name="theme-color"]',
+    );
+    if (themeMeta) {
+      themeMeta.content = mode === "dark" ? "#0c0d11" : "#f4f7fc";
+    }
   }, [mode]);
   // 区分鼠标/触控点击与纯键盘 Tab 导航：避免点击、抽屉/弹窗关闭回焦或窗口切回时冒出蓝色外边框
   useEffect(() => {

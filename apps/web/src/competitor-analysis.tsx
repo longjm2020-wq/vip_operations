@@ -28,6 +28,7 @@ import {
 } from "@ant-design/icons";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api, queryClient } from "./api";
+import { CopyableCode } from "./copyable-code";
 import { CompetitorLocalUpdate } from "./competitor-local";
 import { Header, useCan, when } from "./shared";
 import { PermissionAccessNotice } from "./permission-access-notice";
@@ -152,7 +153,11 @@ export function DistributionPreview({
               aria-label={`打开${p.title}商品详情`}
             >
               <span className="competitor-bar-code">
-                {p.styleCode || p.title}
+                {p.styleCode ? (
+                  <CopyableCode value={p.styleCode} label="款号" />
+                ) : (
+                  p.title
+                )}
               </span>
               <strong>{money(p.salePrice)}</strong>
             </a>
@@ -704,7 +709,11 @@ function CompetitorAnalysisContent({
             <a href={p.productUrl} target="_blank" rel="noopener noreferrer">
               {p.title}
             </a>
-            {p.styleCode && <small>{p.styleCode}</small>}
+            {p.styleCode && (
+              <small>
+                <CopyableCode value={p.styleCode} label="款号" />
+              </small>
+            )}
           </div>
         </div>
       ),

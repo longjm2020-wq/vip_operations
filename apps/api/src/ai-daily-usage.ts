@@ -9,6 +9,7 @@ import type {
 } from "../../../packages/contracts/src/ai-daily-usage.js";
 import type { UserAiAmountBucket } from "../../../packages/contracts/src/user-ai-quota.js";
 import { USER_AI_USD_TO_CNY_RATE } from "./ai-user-quota.js";
+import { estimateUnbilledTokensCostCny } from "./modules/workspace/token-actuary.js";
 
 const toNum = (v: unknown) => {
   const n = Number(v ?? 0);
@@ -204,6 +205,10 @@ export async function readAiDailyUsageOverview(options?: {
          COALESCE(SUM(u.output_tokens), 0)::numeric AS output_tokens,
          COALESCE(SUM(u.cached_tokens), 0)::numeric AS cached_tokens,
          COALESCE(SUM(u.total_tokens), 0)::numeric AS total_tokens,
+         COALESCE(SUM(u.input_tokens) FILTER (WHERE u.amount IS NULL), 0)::numeric AS unbilled_input_tokens,
+         COALESCE(SUM(u.output_tokens) FILTER (WHERE u.amount IS NULL), 0)::numeric AS unbilled_output_tokens,
+         COALESCE(SUM(u.cached_tokens) FILTER (WHERE u.amount IS NULL), 0)::numeric AS unbilled_cached_tokens,
+         COALESCE(SUM(u.total_tokens) FILTER (WHERE u.amount IS NULL), 0)::numeric AS unbilled_total_tokens,
          COALESCE(SUM(
            CASE
              WHEN u.amount_unit = 'CNY' THEN u.amount
@@ -399,6 +404,7 @@ export async function readAiDailyUsageOverview(options?: {
   let totalCachedTokens = 0;
   let totalTokens = 0;
   let totalCostCny = 0;
+  let totalEstimatedCostCny = 0;
 
   for (const r of usageRows) {
     const day = String(r.day);
@@ -419,7 +425,15 @@ export async function readAiDailyUsageOverview(options?: {
     const outTok = toNum(r.output_tokens);
     const cachedTok = Math.min(inTok > 0 ? inTok : toNum(r.cached_tokens), toNum(r.cached_tokens));
     const totTok = toNum(r.total_tokens);
-    const costCny = round4(toNum(r.cost_cny));
+    const exactCostCny = round4(toNum(r.cost_cny));
+    const estCostCny = estimateUnbilledTokensCostCny(
+      model,
+      toNum(r.unbilled_input_tokens),
+      toNum(r.unbilled_output_tokens),
+      toNum(r.unbilled_cached_tokens),
+      toNum(r.unbilled_total_tokens),
+    );
+    const costCny = round4(exactCostCny + estCostCny);
     const lastCalledAt = r.last_called_at
       ? new Date(String(r.last_called_at)).toISOString()
       : null;
@@ -433,6 +447,7 @@ export async function readAiDailyUsageOverview(options?: {
     totalCachedTokens += cachedTok;
     totalTokens += totTok;
     totalCostCny = round4(totalCostCny + costCny);
+    totalEstimatedCostCny = round4(totalEstimatedCostCny + estCostCny);
 
     // 1) 日总计
     dayAcc.requests += reqs;
@@ -702,6 +717,7 @@ export async function readAiDailyUsageOverview(options?: {
       cacheHitRate: calcCacheHitRate(totalCachedTokens, totalInputTokens),
       totalTokens,
       costCny: totalCostCny,
+      estimatedCostCny: totalEstimatedCostCny,
       amounts: toAmountList(totalAmounts),
       activeDays: daily.filter((d) => d.requests > 0).length,
       activeChannels: channels.length,

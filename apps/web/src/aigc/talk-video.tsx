@@ -24,6 +24,7 @@ import {
   type BailianCommerceVoiceModel,
 } from "../../../../packages/contracts/src/bailian-commerce-voice";
 import { useUser } from "../shared";
+import { CopyableCode } from "../copyable-code";
 import { studioApi } from "./api";
 import {
   CommerceBailianVoice,
@@ -684,7 +685,13 @@ function CommerceTalkVideo({
           <ul>
             {batch.data.items.map(({ productId, styleNo, job: item, message }) => (
               <li key={productId}>
-                <span>{styleNo || `商品 ${productId}`}</span>
+                <span>
+                  {styleNo ? (
+                    <CopyableCode value={styleNo} label="款号" />
+                  ) : (
+                    `商品 ${productId}`
+                  )}
+                </span>
                 <span>{item ? labels[item.state] : message}</span>
                 {item && <Button type="text" size="small" onClick={() => openJob(item)}>查看</Button>}
               </li>
@@ -742,7 +749,8 @@ function CommerceTalkVideo({
                     void client.invalidateQueries({ queryKey });
                   }}
                 >
-                  {value.styleNo} · {value.presenterName} ·{" "}
+                  <CopyableCode value={value.styleNo} label="款号" /> ·{" "}
+                  {value.presenterName} ·{" "}
                   {new Date(value.createdAt).toLocaleString("zh-CN", {
                     dateStyle: "short",
                     timeStyle: "short",
@@ -1218,7 +1226,7 @@ function VideoResult({
     <section className="talk-video-result" aria-label="视频任务">
       <div className="talk-video-result-heading">
         <h2>
-          {job.styleNo} · {job.presenterName}
+          <CopyableCode value={job.styleNo} label="款号" /> · {job.presenterName}
         </h2>
         <div className="talk-video-result-actions">
           {job.state !== "completed" && (

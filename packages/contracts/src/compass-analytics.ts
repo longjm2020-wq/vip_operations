@@ -75,6 +75,7 @@ export const compassSortFields = [
   "rejectedReturnRate",
   "saleAge",
   "firstListedAt",
+  "code",
 ] as const;
 export type CompassSortField = (typeof compassSortFields)[number];
 const metricShape = Object.fromEntries(

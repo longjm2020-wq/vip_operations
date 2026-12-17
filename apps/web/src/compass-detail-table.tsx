@@ -266,6 +266,9 @@ function DetailTable({
       dataIndex: "code",
       fixed: "left",
       width: preferences.image ? 316 : 276,
+      sorter: true,
+      sortDirections: ["ascend"],
+      sortOrder: sort === "code" ? "ascend" : null,
       render: (value, row) => {
         const styleTarget = dimension === "style" ? value : row.styleNo;
         return (

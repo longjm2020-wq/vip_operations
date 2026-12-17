@@ -1220,13 +1220,16 @@ export function AiDailyUsageDashboard({
           </div>
           <div style={kpiStyle}>
             <Text type="secondary" style={{ fontSize: 12 }}>
-              实付费用汇总
+              费用汇总（实付+估算）
             </Text>
             <div style={{ fontSize: 21, fontWeight: 600, marginTop: 4, fontVariantNumeric: "tabular-nums" }}>
               {formatAmountBuckets(s?.amounts, s?.costCny)}
             </div>
             <Text type="secondary" style={{ fontSize: 12 }}>
-              仅统计供应商回传费用；折算约 ¥{(s?.costCny ?? 0).toFixed(2)}
+              折算约 ¥{(s?.costCny ?? 0).toFixed(2)}
+              {(s?.estimatedCostCny ?? 0) > 0
+                ? `（含单价估算 ¥${(s?.estimatedCostCny ?? 0).toFixed(2)}）`
+                : "（均为供应商回传费用）"}
             </Text>
           </div>
           <div style={kpiStyle}>

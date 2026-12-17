@@ -22,6 +22,7 @@ import {
   SyncOutlined,
 } from "@ant-design/icons";
 import { api, queryClient } from "./api";
+import { CopyableCode } from "./copyable-code";
 import {
   canUseLocalSessionHub,
   isDesktopClient,
@@ -86,9 +87,24 @@ function JushuitanMatches({ onClose }: { onClose: () => void }) {
             showSizeChanger: false,
           }}
           columns={[
-            { title: "网站商品编码", dataIndex: "targetCode", width: 190 },
-            { title: "聚水潭原始编码", dataIndex: "sourceSku", width: 220 },
-            { title: "其它属性5", dataIndex: "mappedCode", width: 190 },
+            {
+              title: "网站商品编码",
+              dataIndex: "targetCode",
+              width: 205,
+              render: (v: string) => <CopyableCode value={v} label="商品编码" />,
+            },
+            {
+              title: "聚水潭原始编码",
+              dataIndex: "sourceSku",
+              width: 230,
+              render: (v: string) => <CopyableCode value={v} label="商品编码" />,
+            },
+            {
+              title: "其它属性5",
+              dataIndex: "mappedCode",
+              width: 205,
+              render: (v: string) => <CopyableCode value={v} label="条码" />,
+            },
             { title: "颜色及尺码", dataIndex: "colorSize" },
             {
               title: "实际库存",
@@ -502,7 +518,12 @@ export function JushuitanInventory({ onView }: { onView: () => void }) {
                       {!!r.missingCodes?.length && (
                         <span style={{ overflowWrap: "anywhere" }}>
                           网站未匹配编码（最多50个）：
-                          {r.missingCodes.join("、")}
+                          {r.missingCodes.map((code: string, idx: number) => (
+                            <span key={`${code}:${idx}`}>
+                              {idx > 0 ? "、" : ""}
+                              <CopyableCode value={code} label="商品编码" />
+                            </span>
+                          ))}
                         </span>
                       )}
                     </Space>

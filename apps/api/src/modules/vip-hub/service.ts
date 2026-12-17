@@ -1,3 +1,5 @@
+import ExcelJS from "exceljs";
+import sharp from "sharp";
 import { z } from "zod";
 import {
   camel,
@@ -7,7 +9,7 @@ import {
   type Row,
   type Tx,
 } from "../../../../../packages/database/src/index.js";
-import { selectionSchema } from "../../../../../packages/database/src/selection-scope.js";
+import { selectionScope, selectionSchema } from "../../../../../packages/database/src/selection-scope.js";
 import {
   emptyOperatingFeedback,
   evaluateOperatingDecision,
@@ -21,12 +23,15 @@ import {
 } from "../../../../../packages/contracts/src/inventory-replenishment.js";
 import {
   alertActionSchema,
+  buildReplenishmentExportRows,
   buildSmartReplenishmentStyles,
   defaultMonitoringConfig,
   evaluateDailyMonitoringAlerts,
   formatMonitoringWebhookPayload,
   monitoringConfigSchema,
   monitoringSettingsWriteSchema,
+  replenishmentExportColumns,
+  replenishmentExportInstructions,
   replenishmentOrderCreateSchema,
   replenishmentOrderStatusSchema,
   webhookProviderSchema,
@@ -53,7 +58,7 @@ import {
 } from "../analytics/secrets.js";
 import { applyCompassReferences } from "../inventory/compass-reference.js";
 import { applyCompassImages } from "../inventory/compass-images.js";
-import { applyInventoryUserImages } from "../inventory/images.js";
+import { applyInventoryUserImages, readInventoryImage } from "../inventory/images.js";
 import { applyVipInventoryCatalog, inventoryListingCte } from "../inventory/vip-catalog.js";
 import { jushuitanSource } from "../inventory/jushuitan.js";
 import { replenishmentPolicy } from "../inventory/replenishment-policy.js";
@@ -62,6 +67,7 @@ import {
   inventoryFormulaSql,
 } from "../inventory/calculation-policy.js";
 import { inventoryCalculationFields } from "../inventory/calculation-fields.js";
+import { readStoredImage } from "../style-selections/image-storage.js";
 
 const normalizeStyle = (value: string) => value.trim().toUpperCase();
 
@@ -641,6 +647,7 @@ export async function computeSmartReplenishmentPlans(
     userId?: string;
     styleNos?: string[] | null;
     includeSales?: boolean;
+    includeImages?: boolean;
   } = {},
 ): Promise<{
   policy: ReplenishmentPolicy;
@@ -770,6 +777,7 @@ export async function computeSmartReplenishmentPlans(
      )
      SELECT s.id::text AS sku_id, s.product_id::text AS product_id, s.sku_code, s.barcode,
        s.color_name, s.size_name, pr.style_no, pr.main_image_url,
+       NULLIF(trim(pr.custom_fields->>'f00000000000000000000000000000001'), '') AS supplier_style_code,
        lower(COALESCE(NULLIF(trim(s.barcode),''), trim(s.sku_code))) AS barcode_key,
        CASE WHEN bs.matches>1 THEN 'AMBIGUOUS' WHEN bs.style_no=trim(pr.style_no) THEN bs.barcode_listing_state
          WHEN bs.matches=1 THEN 'CONFLICT' ELSE 'UNMATCHED' END AS barcode_listing_state,
@@ -784,6 +792,7 @@ export async function computeSmartReplenishmentPlans(
               COALESCE(sum(sh.transfer_transit_qty), 0) AS transfer_transit_qty,
               COALESCE(sum(sh.incoming_qty), 0) AS incoming_qty`
        },
+       max(NULLIF(trim(ref.article_no), '')) AS article_no,
        max(ref.daily_sales::text) AS daily_sales,
        max(ref.return_rate::text) AS return_rate
      FROM skus s
@@ -799,8 +808,12 @@ export async function computeSmartReplenishmentPlans(
      LEFT JOIN inventory_barcode_status bs ON bs.barcode_key = lower(COALESCE(NULLIF(trim(s.barcode),''), trim(s.sku_code)))
      WHERE ${styleWhere}
      GROUP BY s.id, s.product_id, s.sku_code, s.barcode, s.color_name, s.size_name, pr.style_no, pr.main_image_url,
+       pr.custom_fields->>'f00000000000000000000000000000001',
        bs.matches, bs.style_no, bs.barcode_listing_state${external ? ", jst.physical_qty, jst.in_transit_qty, jst.transfer_transit_qty, jst.incoming_qty, jst.reserved_qty, jst.return_qty, jst.virtual_qty, jst.available_qty" : ""}
-     ORDER BY pr.style_no, s.color_name, s.size_name`,
+     ORDER BY upper(COALESCE(NULLIF(trim(pr.style_no), ''), '')) ASC,
+       upper(COALESCE(NULLIF(trim(s.sku_code), ''), trim(s.barcode), '')) ASC,
+       upper(COALESCE(NULLIF(trim(s.barcode), ''), '')) ASC,
+       s.id ASC`,
     ...vals,
   );
 
@@ -869,6 +882,8 @@ export async function computeSmartReplenishmentPlans(
       skuId: String(row.sku_id),
       skuCode: row.sku_code || "",
       barcode: row.barcode || row.sku_code || "",
+      articleNo: row.article_no || "",
+      supplierStyleCode: row.supplier_style_code || "",
       styleNo: row.style_no || "",
       colorName: row.color_name || "未分色",
       sizeName: row.size_name || "均码",
@@ -910,6 +925,51 @@ export async function computeSmartReplenishmentPlans(
     packSize: policy.packSize,
     today,
   });
+
+  // 全量查询且调用方需要商品图片时，仅对需要展示/补货的款号子集批量解析颜色级商品图，兼顾速度与精度。
+  const alreadyResolvedImages = Boolean(
+    enriched.length && normalizedFilter && normalizedFilter.length <= 20,
+  );
+  if (options.includeImages && !alreadyResolvedImages && plans.length) {
+    const visibleStyleKeys = new Set(
+      plans
+        .filter((p) => p.gate !== "OK" || p.brokenSizeCount > 0)
+        .map((p) => normalizeStyle(p.styleNo)),
+    );
+    const targetRawRows = enriched.filter((row: Row) =>
+      visibleStyleKeys.has(normalizeStyle(String(row.style_no || ""))),
+    );
+    if (targetRawRows.length) {
+      const resolvedRows = await applyInventoryUserImages(
+        await applyVipInventoryCatalog(
+          await applyCompassImages(targetRawRows, tx, source),
+          "sku",
+          tx,
+        ),
+        "sku",
+        tx,
+      );
+      const imageBySkuId = new Map<string, string | null>(
+        resolvedRows.map((row) => [
+          String(row.sku_id),
+          typeof row.main_image_url === "string" && row.main_image_url.trim()
+            ? row.main_image_url.trim()
+            : null,
+        ]),
+      );
+      for (const plan of plans) {
+        if (!visibleStyleKeys.has(normalizeStyle(plan.styleNo))) continue;
+        for (const sku of plan.skus) {
+          if (imageBySkuId.has(sku.skuId)) {
+            sku.mainImageUrl = imageBySkuId.get(sku.skuId) ?? null;
+          }
+        }
+        plan.mainImageUrl =
+          plan.skus.find((sku) => sku.mainImageUrl)?.mainImageUrl ??
+          plan.mainImageUrl;
+      }
+    }
+  }
 
   return {
     policy,
@@ -1866,6 +1926,7 @@ export async function getSmartReplenishmentPlan(c: Context) {
         userId: c.actor.id,
         styleNos: null,
         includeSales: canAnalytics,
+        includeImages: true,
       });
       const recentOrders = await rows(
         tx,
@@ -2065,6 +2126,299 @@ export async function updateReplenishmentOrderStatus(
       return camel(updated);
     },
   );
+}
+
+/** 校验外部商品图片地址是否安全（禁止私网/回环/非 http(s)），唯品会图床自动升 https。 */
+function normalizeSafeExportImageUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (!["http:", "https:"].includes(parsed.protocol)) return null;
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === "localhost" ||
+      host === "::1" ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      /^(?:0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[0-1])\.)/.test(host) ||
+      /^\[?(?:fc|fd|fe80)/i.test(host)
+    ) {
+      return null;
+    }
+    if (
+      parsed.protocol === "http:" &&
+      /(?:\.vpimg\d*\.com|\.appsimg\.com|\.vipstatic\.com|sursung\.com)$/i.test(host)
+    ) {
+      parsed.protocol = "https:";
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/** 读取并缩放单张采购单商品缩略图，失败返回 null 绝不阻断整份导出。 */
+async function loadExportThumbnail(
+  c: Context,
+  rawUrl: string,
+): Promise<{ base64: string; width: number; height: number } | null> {
+  const url = rawUrl.trim();
+  if (!url) return null;
+  let bytes: Buffer | null = null;
+  try {
+    const invMatch = /^\/api\/v1\/inventory\/images\/([0-9a-f-]{36})$/iu.exec(url);
+    const selMatch =
+      /^\/api\/v1\/style-selections\/images\/([0-9a-f-]{36})(?:\?tableId=([1-9]\d*))?$/iu.exec(
+        url,
+      );
+    if (invMatch) {
+      const file = await readInventoryImage(invMatch[1]);
+      bytes = Buffer.from(file.content);
+    } else if (
+      selMatch &&
+      (c.actor.permissions.includes("selection.read") ||
+        c.actor.permissions.includes("product.read"))
+    ) {
+      const file = await selectionScope.run(selMatch[2] || "", () =>
+        readStoredImage(selMatch[1]),
+      );
+      bytes = Buffer.from(file.content);
+    } else if (/^https?:\/\//i.test(url)) {
+      const safe = normalizeSafeExportImageUrl(url);
+      if (!safe) return null;
+      const response = await fetch(safe, {
+        redirect: "follow",
+        signal: AbortSignal.timeout(6000),
+        headers: { Accept: "image/jpeg,image/png,image/webp,image/*;q=0.8" },
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return null;
+      }
+      const contentType = response.headers.get("content-type") || "";
+      if (contentType && !/^image\//i.test(contentType)) {
+        await response.body?.cancel();
+        return null;
+      }
+      const maxBytes = 10 * 1024 * 1024;
+      if (Number(response.headers.get("content-length")) > maxBytes) {
+        await response.body?.cancel();
+        return null;
+      }
+      const reader = response.body?.getReader();
+      if (!reader) return null;
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        for (;;) {
+          const next = await reader.read();
+          if (next.done) break;
+          total += next.value.length;
+          if (total > maxBytes) return null;
+          chunks.push(next.value);
+        }
+      } finally {
+        await reader.cancel();
+      }
+      bytes = Buffer.concat(chunks);
+    }
+    if (!bytes || !bytes.length) return null;
+    const { data, info } = await sharp(bytes, {
+      limitInputPixels: 20_000_000,
+      animated: false,
+      failOn: "error",
+    })
+      .rotate()
+      .resize({ width: 144, height: 144, fit: "inside", withoutEnlargement: true })
+      .flatten({ background: "#ffffff" })
+      .jpeg({ quality: 82 })
+      .toBuffer({ resolveWithObject: true });
+    return {
+      base64: data.toString("base64"),
+      width: Math.max(1, info.width || 144),
+      height: Math.max(1, info.height || 144),
+    };
+  } catch {
+    return null;
+  }
+}
+
+const exportReplenishmentInputSchema = z
+  .object({
+    styleNos: z.array(z.string().trim().min(1).max(150)).max(2000).optional(),
+  })
+  .strict();
+
+/**
+ * 服务端生成标准 20 列采购补货单 .xlsx（内嵌分色码商品缩略图、货号、条码、供应商款式编码，同款条码升序）。
+ */
+export async function exportSmartReplenishmentWorkbook(
+  c: Context,
+  input: unknown,
+): Promise<{ buffer: Buffer; fileName: string; rowCount: number }> {
+  const canInventory = c.actor.permissions.includes("inventory.read");
+  if (!canInventory) fail("FORBIDDEN", "需要库存查看权限", 403);
+  const canAnalytics = c.actor.permissions.includes("analytics.read");
+  const body = parse(exportReplenishmentInputSchema, input ?? {});
+  const requestedStyles = body.styleNos?.length
+    ? [...new Set(body.styleNos.map(normalizeStyle).filter(Boolean))]
+    : null;
+
+  const bundle = await db.$transaction(
+    async (tx) => {
+      await tx.$executeRawUnsafe("SET TRANSACTION READ ONLY");
+      return computeSmartReplenishmentPlans(tx, {
+        userId: c.actor.id,
+        styleNos: requestedStyles,
+        includeSales: canAnalytics,
+        includeImages: true,
+      });
+    },
+    { isolationLevel: "RepeatableRead", timeout: 30000 },
+  );
+
+  let targetPlans: SmartReplenishmentStylePlan[];
+  if (requestedStyles) {
+    const byKey = new Map(
+      bundle.plans.map((plan) => [normalizeStyle(plan.styleNo), plan]),
+    );
+    targetPlans = requestedStyles
+      .map((key) => byKey.get(key))
+      .filter((p): p is SmartReplenishmentStylePlan => Boolean(p));
+  } else {
+    targetPlans = bundle.plans.filter(
+      (p) => p.gate === "ALLOWED" && p.netSuggestedQty > 0,
+    );
+  }
+
+  const exportRows = buildReplenishmentExportRows(targetPlans);
+  if (!exportRows.length) {
+    fail("VALIDATION_ERROR", "当前列表没有可导出的分色码补货建议", 400);
+  }
+
+  // 去重后并发拉取图片缩略图（同色多尺码复用单张图，限制并发与上限避免长时间阻塞）。
+  const uniqueUrls = [
+    ...new Set(
+      exportRows
+        .map((row) => row.imageUrl)
+        .filter((u): u is string => Boolean(u && u.trim())),
+    ),
+  ].slice(0, 250);
+
+  const thumbMap = new Map<
+    string,
+    { base64: string; width: number; height: number }
+  >();
+  let cursor = 0;
+  const workerCount = Math.min(8, uniqueUrls.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < uniqueUrls.length) {
+        const url = uniqueUrls[cursor++];
+        const thumb = await loadExportThumbnail(c, url);
+        if (thumb) thumbMap.set(url, thumb);
+      }
+    }),
+  );
+
+  const book = new ExcelJS.Workbook();
+  const sheet = book.addWorksheet("数据");
+  sheet.columns = replenishmentExportColumns.map((col) => ({
+    header: col.label,
+    key: col.key,
+    width: col.width,
+    style: { numFmt: col.key === "dailySales" ? "0.00_ " : "@" },
+  }));
+
+  const headerRow = sheet.getRow(1);
+  headerRow.height = 24;
+  headerRow.font = { bold: true, color: { argb: "FFFFFFFF" } };
+  headerRow.fill = {
+    type: "pattern",
+    pattern: "solid",
+    fgColor: { argb: "FF28685F" },
+  };
+  headerRow.alignment = { vertical: "middle", horizontal: "center" };
+  sheet.views = [{ state: "frozen", ySplit: 1 }];
+
+  // 同一图片 URL 在工作簿中只注册一次媒体资源，多尺码行复用 imageId 减小文件体积。
+  const imageIdByUrl = new Map<string, number>();
+  for (const [url, thumb] of thumbMap.entries()) {
+    imageIdByUrl.set(
+      url,
+      book.addImage({ base64: thumb.base64, extension: "jpeg" }),
+    );
+  }
+
+  const maxImgBox = 76;
+  for (const item of exportRows) {
+    const thumb = item.imageUrl ? thumbMap.get(item.imageUrl) : undefined;
+    const row = sheet.addRow({
+      image: "",
+      styleNo: item.styleNo,
+      articleNo: item.articleNo,
+      barcode: item.barcode,
+      supplierStyleCode: item.supplierStyleCode,
+      colorName: item.colorName,
+      sizeName: item.sizeName,
+      dailySales: item.dailySales ?? "",
+      availableQty: item.availableQty ?? "",
+      coverageDays: item.coverageDays ?? "",
+      confirmedOrderedQty: item.confirmedOrderedQty,
+      netSuggestedQty: item.netSuggestedQty,
+      styleTotalQty: item.styleTotalQty,
+      gate: item.gate,
+      replenishment: item.replenishment,
+      sales: item.sales,
+      replenishmentStatus: item.replenishmentStatus,
+      brokenSizeEstimated: item.brokenSizeEstimated,
+      moqCheck: item.moqCheck,
+      note: item.note,
+    });
+    row.height = thumb ? 64 : 22;
+    row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+      const colDef = replenishmentExportColumns[colNumber - 1];
+      cell.alignment = { vertical: "middle", wrapText: colDef?.key === "note" };
+      if (colDef?.key === "dailySales") {
+        cell.numFmt = "0.00_ ";
+      } else {
+        cell.numFmt = "@";
+      }
+    });
+    if (thumb && item.imageUrl) {
+      const imageId = imageIdByUrl.get(item.imageUrl);
+      if (imageId !== undefined) {
+        const scale = Math.min(1, maxImgBox / thumb.width, maxImgBox / thumb.height);
+        const extWidth = Math.max(1, Math.round(thumb.width * scale));
+        const extHeight = Math.max(1, Math.round(thumb.height * scale));
+        sheet.addImage(imageId, {
+          tl: { col: 0.12, row: row.number - 1 + 0.08 },
+          ext: { width: extWidth, height: extHeight },
+          editAs: "oneCell",
+        });
+      }
+    }
+  }
+
+  const notes = book.addWorksheet("填写说明");
+  notes.columns = [{ width: 42 }, { width: 12 }, { width: 16 }];
+  notes.addRows([
+    ...replenishmentExportInstructions.map((line) => [line]),
+    ...replenishmentExportColumns.map((col) => [
+      col.label,
+      "选填",
+      col.key === "image" ? "图片" : col.key === "dailySales" ? "数值" : "文本",
+    ]),
+  ]);
+
+  const raw = await book.xlsx.writeBuffer();
+  const dateTag = shanghaiToday().replaceAll("-", "");
+  return {
+    buffer: Buffer.from(raw),
+    fileName: `唯品会智能补货单-${dateTag}.xlsx`,
+    rowCount: exportRows.length,
+  };
 }
 
 /** 检查最新数据是否晚于上次监控扫描，供 Worker 周期调度判断是否需要自动重扫。 */

@@ -257,7 +257,13 @@ async function inventorySummarySnapshot(
       rw.start_date::text AS window_start_date,rw.end_date::text AS window_end_date,hc.covered_days AS window_covered_days,page.*
     FROM totals CROSS JOIN coverage CROSS JOIN listing_counts lc CROSS JOIN history_coverage hc LEFT JOIN compass_source i ON true
     LEFT JOIN reference_window rw ON true LEFT JOIN LATERAL (
-      SELECT * FROM grouped ORDER BY ${skuView ? "compass_matched DESC," : ""}sort_id,id LIMIT ${p.pageSize} OFFSET ${(p.page - 1) * p.pageSize}
+      SELECT * FROM grouped ORDER BY ${
+        skuView
+          ? "compass_matched DESC,upper(COALESCE(NULLIF(trim(style_no),''),'')) ASC,upper(COALESCE(NULLIF(trim(article_no),''),'')) ASC,upper(COALESCE(NULLIF(trim(sku_code),''),trim(barcode),'')) ASC,upper(COALESCE(NULLIF(trim(barcode),''),'')) ASC,"
+          : dimension === "article"
+            ? "upper(COALESCE(NULLIF(trim(style_no),''),'')) ASC,upper(COALESCE(NULLIF(trim(article_no),''),'')) ASC,"
+            : "upper(COALESCE(NULLIF(trim(style_no),''),'')) ASC,"
+      }sort_id,id LIMIT ${p.pageSize} OFFSET ${(p.page - 1) * p.pageSize}
     ) page ON true`,
     ...vals,
   );

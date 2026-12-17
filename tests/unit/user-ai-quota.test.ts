@@ -322,4 +322,55 @@ describe("用户账号 AI 算力监控汇总与使用上限 (user-ai-quota)", ()
     );
     expect(logs.rows.length).toBeGreaterThanOrEqual(1);
   });
+
+  it("estimates CNY cost from token usage for providers without billing receipts (e.g. AiHubMix VertexAI) and enforces cost quota", async () => {
+    // 模拟 AiHubMix 返回 gemini-4-neon Token 但不回传 amount/cost（10,268 in / 1,480 out ≈ $0.0583 ≈ ¥0.4227）
+    await fixture.db!.query(
+      `INSERT INTO public.ai_model_usage (
+         id, feature_id, source, model, response_model, status,
+         input_tokens, output_tokens, total_tokens, amount, amount_unit, user_id
+       ) VALUES
+       ('00000000-0000-4000-8000-000000000011', 'assistant_employee', 'aihubmix.com', 'gemini-4-neon', 'gemini-4-neon', 'success', 10268, 1480, 11748, NULL, NULL, 2),
+       ('00000000-0000-4000-8000-000000000012', 'assistant_employee', 'aihubmix.com', 'gemini-4-argon', 'gemini-4-argon', 'success', 2360, 1232, 3592, NULL, NULL, 2)`,
+    );
+
+    const overview = await readUserAiUsageOverview(1);
+    const opsA = overview.users.find((u) => u.userId === "2")!;
+    // gemini-4-neon: $0.058304 * 7.25 = ¥0.4227; gemini-4-argon: $0.037488 * 7.25 = ¥0.2718 -> 合计约 ¥0.6945
+    expect(opsA.today.costCny).toBeGreaterThan(0.65);
+    expect(opsA.today.costCny).toBeLessThan(0.75);
+    expect(opsA.window.costCny).toBeCloseTo(opsA.today.costCny, 3);
+    expect(overview.summary.estimatedCostCny).toBeCloseTo(opsA.today.costCny, 3);
+    // 原始实付 amounts 仍保持空数组，不把估算冒充供应商实付回执
+    expect(opsA.window.amounts).toEqual([]);
+
+    const detail = await readUserAiUsageDetail("2", 1);
+    expect(detail.recentCalls[0].amount).toBeNull();
+    expect(detail.recentCalls[0].estimatedCostCny).toBeGreaterThan(0.2);
+
+    // 设置 0.5 元日费用上限，未回传实付金额但估算已达 ~0.69 元，应被费用护栏拦截
+    await saveUserAiQuota(
+      actorContext("1", ["SUPER_ADMIN"], "quota-est-cost-1"),
+      "2",
+      {
+        enabled: true,
+        dailyRequestLimit: null,
+        monthlyRequestLimit: null,
+        dailyTokenLimit: null,
+        monthlyTokenLimit: null,
+        dailyCostCnyLimit: 0.5,
+        monthlyCostCnyLimit: null,
+        note: "AiHubMix 估算费用护栏",
+      },
+    );
+    await expect(assertUserAiQuota("2")).rejects.toMatchObject({
+      status: 429,
+      response: {
+        error: {
+          code: "USER_AI_QUOTA_EXCEEDED",
+          message: expect.stringContaining("今日费用已达上限"),
+        },
+      },
+    });
+  });
 });
