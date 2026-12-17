@@ -26,6 +26,7 @@ export type EmbeddedBrowserCommand =
   | "forward"
   | "reload"
   | "new-tab"
+  | "close-tab"
   | "popout";
 
 declare global {
@@ -34,6 +35,7 @@ declare global {
       version: string;
       localBrowser?: true;
       embeddedBrowser?: true;
+      embeddedBrowserChromeless?: true;
       nativeUpdates?: true;
       smoothUpdates?: true;
       independentWork?: true;
@@ -62,6 +64,13 @@ export function canOpenLocalBrowser() {
 
 export function canEmbedLocalBrowser() {
   return isDesktopClient() && window.xutiDesktop?.embeddedBrowser === true;
+}
+
+export function canEmbedChromelessBrowser() {
+  return (
+    canEmbedLocalBrowser() &&
+    window.xutiDesktop?.embeddedBrowserChromeless === true
+  );
 }
 
 export function canPickLocalFolder() {
@@ -346,6 +355,8 @@ export function syncEmbeddedBrowser(
     width?: number;
     height?: number;
     url?: string;
+    chromeless?: boolean;
+    tabKey?: string;
   },
   signal?: AbortSignal,
 ) {
@@ -359,6 +370,10 @@ export function syncEmbeddedBrowser(
     : undefined;
   if (payload.url?.trim() && !url) {
     return Promise.reject(new Error("请输入不含账号和密码的 HTTPS 网址"));
+  }
+  const tabKey = payload.tabKey?.trim();
+  if (tabKey && !/^[a-zA-Z0-9_-]{1,64}$/.test(tabKey)) {
+    return Promise.reject(new Error("内嵌浏览器标签标识无效"));
   }
   if (
     payload.visible &&
@@ -383,6 +398,10 @@ export function syncEmbeddedBrowser(
           }
         : {}),
       ...(url ? { url } : {}),
+      ...(payload.chromeless !== undefined
+        ? { chromeless: payload.chromeless }
+        : {}),
+      ...(tabKey ? { tabKey } : {}),
     },
     {
       timeout: 15000,
@@ -399,6 +418,7 @@ export function navigateEmbeddedBrowser(
   payload: {
     url?: string;
     command?: EmbeddedBrowserCommand;
+    tabKey?: string;
   },
   signal?: AbortSignal,
 ) {
@@ -413,6 +433,10 @@ export function navigateEmbeddedBrowser(
   if (payload.url?.trim() && !url) {
     return Promise.reject(new Error("请输入不含账号和密码的 HTTPS 网址"));
   }
+  const tabKey = payload.tabKey?.trim();
+  if (tabKey && !/^[a-zA-Z0-9_-]{1,64}$/.test(tabKey)) {
+    return Promise.reject(new Error("内嵌浏览器标签标识无效"));
+  }
   if (!url && !payload.command) {
     return Promise.reject(new Error("请提供网址或导航指令"));
   }
@@ -422,6 +446,7 @@ export function navigateEmbeddedBrowser(
       action: "embedded-browser-navigate",
       ...(url ? { url } : {}),
       ...(payload.command ? { command: payload.command } : {}),
+      ...(tabKey ? { tabKey } : {}),
     },
     {
       timeout: 15000,

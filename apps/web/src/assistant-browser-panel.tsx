@@ -63,6 +63,7 @@ import {
   type BrowserSearchEngine,
 } from "./browser-extension-client";
 import {
+  canEmbedChromelessBrowser,
   canEmbedLocalBrowser,
   canOpenLocalBrowser,
   hideEmbeddedBrowser,
@@ -71,57 +72,6 @@ import {
   syncEmbeddedBrowser,
 } from "./desktop-client";
 import "./assistant-browser.css";
-
-const BROWSER_QUICK_SITES: ReadonlyArray<{
-  label: string;
-  subtitle: string;
-  badge: string;
-  tone: string;
-  url: string;
-}> = [
-  { label: "唯品会商家", subtitle: "VIS 运营后台", badge: "唯", tone: "vip", url: "https://vis.vip.com/" },
-  { label: "聚水潭 ERP", subtitle: "库存与订单", badge: "聚", tone: "jst", url: "https://www.erp321.com/" },
-  { label: "小红书", subtitle: "爆款与种草", badge: "红", tone: "xhs", url: "https://www.xiaohongshu.com/" },
-  { label: "抖音", subtitle: "视频与趋势", badge: "抖", tone: "dy", url: "https://www.douyin.com/" },
-  { label: "淘宝天猫", subtitle: "竞品与类目", badge: "淘", tone: "tb", url: "https://www.taobao.com/" },
-  { label: "百度搜索", subtitle: "中文检索", badge: "百", tone: "bd", url: "https://www.baidu.com/" },
-  { label: "Google", subtitle: "全球资讯", badge: "G", tone: "gg", url: "https://www.google.com/" },
-  { label: "Bing", subtitle: "智能检索", badge: "B", tone: "bg", url: "https://cn.bing.com/" },
-];
-
-const WEEKDAY_LABELS = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
-
-function formatNewTabClock(now: Date) {
-  const hh = String(now.getHours()).padStart(2, "0");
-  const mm = String(now.getMinutes()).padStart(2, "0");
-  return {
-    time: `${hh}:${mm}`,
-    date: `${now.getMonth() + 1}月${now.getDate()}日 · ${WEEKDAY_LABELS[now.getDay()]}`,
-  };
-}
-
-/** 浏览器新标签页极简时钟与品牌胶囊头（不使用 heading 角色以保持侧栏语义轻盈）。 */
-function BrowserNewTabHero() {
-  const [nowText, setNowText] = useState(() => formatNewTabClock(new Date()));
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNowText(formatNewTabClock(new Date()));
-    }, 15000);
-    return () => window.clearInterval(timer);
-  }, []);
-  return (
-    <div className="assistant-browser-newtab-hero">
-      <div className="assistant-browser-brand-pill">
-        <span className="assistant-browser-brand-dot" aria-hidden />
-        <span>XUTI 序缇 · 智能浏览</span>
-      </div>
-      <div className="assistant-browser-newtab-clock" aria-hidden>
-        {nowText.time}
-      </div>
-      <div className="assistant-browser-newtab-date">{nowText.date}</div>
-    </div>
-  );
-}
 
 export const isActiveBrowserTask = (task: BrowserTask) =>
   ["QUEUED", "RUNNING", "PAUSED", "NEEDS_USER"].includes(task.status);
@@ -412,7 +362,6 @@ function LocalBrowserAddress({
   actions: ReactNode;
   embedEnabled?: boolean;
 }) {
-  const embeddedNative = canEmbedLocalBrowser();
   const installOption = getExtensionInstallOption();
   const [address, setAddress] = useState("");
   const [searchEngine, setSearchEngine] = useState<BrowserSearchEngine>("google");
@@ -422,7 +371,6 @@ function LocalBrowserAddress({
   const [error, setError] = useState("");
   const [blockedUrl, setBlockedUrl] = useState<string>();
   const addressInput = useRef<InputRef>(null);
-  const hostRef = useRef<HTMLDivElement>(null);
   const launchInProgress = useRef(false);
   const resetFeedback = () => {
     setOpened(undefined);
@@ -433,52 +381,6 @@ function LocalBrowserAddress({
     setAddress("");
     resetFeedback();
   };
-  useEffect(() => {
-    if (!embeddedNative) return;
-    const element = hostRef.current;
-    if (!element) return;
-    let rafId = 0;
-    const publish = () => {
-      const rect = element.getBoundingClientRect();
-      const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-      if (rect.width >= 100 && rect.height >= 100) {
-        const initialUrl = consumePendingEmbeddedBrowserUrl();
-        void syncEmbeddedBrowser({
-          visible: true,
-          x: rect.left * dpr,
-          y: rect.top * dpr,
-          width: rect.width * dpr,
-          height: rect.height * dpr,
-          ...(initialUrl ? { url: initialUrl } : {}),
-        }).catch(() => {});
-      }
-    };
-    const onOpenEmbeddedUrl = (event: Event) => {
-      const url = (event as CustomEvent<{ url?: string }>).detail?.url;
-      if (!url) return;
-      // 面板已挂载展开时直接执行原生内嵌导航，并消费队列避免重复跳转
-      consumePendingEmbeddedBrowserUrl();
-      void navigateEmbeddedBrowser({ url }).catch(() => {});
-    };
-    const schedule = () => {
-      cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(publish);
-    };
-    schedule();
-    const observer = new ResizeObserver(schedule);
-    observer.observe(element);
-    window.addEventListener("resize", schedule);
-    window.addEventListener("scroll", schedule, true);
-    window.addEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbeddedUrl);
-    return () => {
-      cancelAnimationFrame(rafId);
-      observer.disconnect();
-      window.removeEventListener("resize", schedule);
-      window.removeEventListener("scroll", schedule, true);
-      window.removeEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbeddedUrl);
-      void hideEmbeddedBrowser().catch(() => {});
-    };
-  }, [embeddedNative]);
   const launch = async (value?: string) => {
     if (launchInProgress.current) return;
     resetFeedback();
@@ -509,19 +411,6 @@ function LocalBrowserAddress({
       setOpening(false);
     }
   };
-
-  // 小序桌面端下直接使用原生 WebView2 自带标题栏、地址栏与窗口控制，前端不叠加重复顶部行。
-  if (embeddedNative) {
-    return (
-      <section className="assistant-browser-takeover" aria-label="本地原生内嵌浏览器">
-        <div
-          className="assistant-browser-embedded-host"
-          ref={hostRef}
-          aria-label="原生内嵌浏览器视口"
-        />
-      </section>
-    );
-  }
 
   let status = native
     ? "网页在单独的桌面窗口显示（更新新版客户端可开启原生内嵌）"
@@ -566,7 +455,6 @@ function LocalBrowserAddress({
       <div className="assistant-browser-surface">
         <div className="assistant-browser-local-placeholder assistant-browser-newtab-stage">
           <div className="assistant-browser-codex-newtab">
-            <BrowserNewTabHero />
             <form
               className="assistant-browser-newtab-search"
               onSubmit={(event) => {
@@ -1093,7 +981,6 @@ function ExtensionEmbeddedBrowser({
           {!activeTab.src && (
             <div className="assistant-browser-local-placeholder assistant-browser-newtab-stage">
               <div className="assistant-browser-codex-newtab">
-                <BrowserNewTabHero />
                 <form
                   className="assistant-browser-newtab-search"
                   onSubmit={(event) => {
@@ -1148,33 +1035,496 @@ function ExtensionEmbeddedBrowser({
                 </form>
                 <div className="assistant-browser-open-section">
                   <div className="assistant-browser-open-head">
-                    <span>常用直达</span>
-                    <span className="assistant-browser-open-hint">点击即在右侧视口打开</span>
+                    <span>打开</span>
                   </div>
-                  <div className="assistant-browser-open-grid assistant-browser-quick-grid">
-                    {BROWSER_QUICK_SITES.map((site) => (
-                      <button
-                        key={site.url}
-                        type="button"
-                        className="assistant-browser-open-tile assistant-browser-quick-tile"
-                        onClick={() => navigateCurrent(site.url)}
-                      >
-                        <span
-                          className={`assistant-browser-site-badge is-${site.tone}`}
-                          aria-hidden
-                        >
-                          {site.badge}
-                        </span>
-                        <span className="assistant-browser-site-meta">
-                          <span className="assistant-browser-site-name">
-                            {site.label}
-                          </span>
-                          <span className="assistant-browser-site-sub">
-                            {site.subtitle}
-                          </span>
-                        </span>
-                      </button>
-                    ))}
+                  <div className="assistant-browser-open-grid">
+                    <button
+                      type="button"
+                      className="assistant-browser-open-tile"
+                      onClick={() => navigateCurrent("https://www.baidu.com")}
+                    >
+                      <GlobalOutlined />
+                      <span>百度搜索</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="assistant-browser-open-tile"
+                      onClick={() => navigateCurrent("https://www.google.com")}
+                    >
+                      <SearchOutlined />
+                      <span>Google</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * 小序桌面端原生内嵌浏览器（与网页端扩展内嵌视觉 100% 统一）：
+ * - 空白新标签页完全由前端透明磨砂层渲染，直接透出工作台星空/神经织网背景；
+ * - 打开外部 HTTPS 网页后，由桌面端原生 60fps WebView2 精准承载内容视口（v1.15.12+ 启用无框多标签纯视口模式，保持统一磨砂顶栏与地址栏）。
+ */
+function DesktopEmbeddedBrowser({ actions }: { actions: ReactNode }) {
+  const chromeless = canEmbedChromelessBrowser();
+  const [tabs, setTabs] = useState<ExtensionTab[]>(() => {
+    const initialUrl = consumePendingEmbeddedBrowserUrl();
+    if (initialUrl) {
+      return [createExtensionTab(initialUrl, new URL(initialUrl).hostname)];
+    }
+    return [createExtensionTab()];
+  });
+  const [activeKey, setActiveKey] = useState<string>(() => "");
+  const [editing, setEditing] = useState(false);
+  const [error, setError] = useState("");
+  const [searchEngine, setSearchEngine] =
+    useState<BrowserSearchEngine>("google");
+  const [searchQuery, setSearchQuery] = useState("");
+  const addressInput = useRef<InputRef>(null);
+  const newTabSearchInput = useRef<InputRef>(null);
+  const takeoverRef = useRef<HTMLElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const syncedUrlByTabRef = useRef<Map<string, string>>(new Map());
+
+  const resolvedActiveKey =
+    tabs.find((t) => t.key === activeKey)?.key ?? tabs[0].key;
+  const activeTab = tabs.find((t) => t.key === resolvedActiveKey) ?? tabs[0];
+
+  // 监听左侧小序对话发来的「打开网页」事件：面板已展开时直接导航或新建标签页
+  useEffect(() => {
+    const onOpenEmbeddedUrl = (event: Event) => {
+      const rawUrl = (event as CustomEvent<{ url?: string }>).detail?.url;
+      const safeUrl = rawUrl ? assistantWebsiteUrl(rawUrl) : undefined;
+      if (!safeUrl) return;
+      consumePendingEmbeddedBrowserUrl();
+      setError("");
+      const hostname = new URL(safeUrl).hostname;
+      setTabs((prev) => {
+        const current =
+          prev.find((tab) => tab.key === resolvedActiveKey) ?? prev[0];
+        if (current && (!current.src || current.url === safeUrl)) {
+          return prev.map((tab) =>
+            tab.key === current.key
+              ? {
+                  ...tab,
+                  src: safeUrl,
+                  url: safeUrl,
+                  draft: safeUrl,
+                  title: tab.url === safeUrl ? tab.title : hostname,
+                }
+              : tab,
+          );
+        }
+        if (prev.length >= 8 && current) {
+          return prev.map((tab) =>
+            tab.key === current.key
+              ? {
+                  ...tab,
+                  src: safeUrl,
+                  url: safeUrl,
+                  draft: safeUrl,
+                  title: hostname,
+                }
+              : tab,
+          );
+        }
+        const created = createExtensionTab(safeUrl, hostname);
+        setActiveKey(created.key);
+        return [...prev, created];
+      });
+    };
+    window.addEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbeddedUrl);
+    return () =>
+      window.removeEventListener(EMBEDDED_BROWSER_OPEN_EVENT, onOpenEmbeddedUrl);
+  }, [resolvedActiveKey]);
+
+  // 监听桌面端回传的真实网页标题、地址与新窗口请求，实时同步到磨砂顶栏
+  useEffect(() => {
+    const onDesktopState = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          source?: string;
+          tabKey?: string;
+          url?: string;
+          title?: string;
+        }>
+      ).detail;
+      if (!detail || detail.source !== "desktop") return;
+      const targetKey = detail.tabKey || resolvedActiveKey;
+      const nextUrl = detail.url?.trim() || "";
+      const nextTitle = detail.title?.trim() || "";
+      if (!nextUrl) return;
+      syncedUrlByTabRef.current.set(targetKey, nextUrl);
+      setTabs((prev) =>
+        prev.map((tab) => {
+          if (tab.key !== targetKey) return tab;
+          return {
+            ...tab,
+            url: nextUrl,
+            title: nextTitle || tab.title,
+            draft:
+              editing && tab.key === resolvedActiveKey ? tab.draft : nextUrl,
+          };
+        }),
+      );
+    };
+    const onDesktopNewTab = (event: Event) => {
+      const rawUrl = (event as CustomEvent<{ url?: string }>).detail?.url;
+      const safeUrl = rawUrl ? assistantWebsiteUrl(rawUrl) : undefined;
+      if (!safeUrl) return;
+      const hostname = new URL(safeUrl).hostname;
+      setTabs((prev) => {
+        if (prev.length >= 8) {
+          return prev.map((tab) =>
+            tab.key === resolvedActiveKey
+              ? { ...tab, src: safeUrl, url: safeUrl, draft: safeUrl, title: hostname }
+              : tab,
+          );
+        }
+        const created = createExtensionTab(safeUrl, hostname);
+        setActiveKey(created.key);
+        return [...prev, created];
+      });
+    };
+    window.addEventListener("xuti-embedded-browser-state", onDesktopState);
+    window.addEventListener("xuti-embedded-new-tab", onDesktopNewTab);
+    return () => {
+      window.removeEventListener("xuti-embedded-browser-state", onDesktopState);
+      window.removeEventListener("xuti-embedded-new-tab", onDesktopNewTab);
+    };
+  }, [editing, resolvedActiveKey]);
+
+  // 空白新标签页隐藏原生 WebView2 以透出星空背景；已打开网页时精确同步视口矩形与目标 URL
+  useEffect(() => {
+    if (!activeTab.src) {
+      void hideEmbeddedBrowser().catch(() => {});
+      return;
+    }
+    const targetElement = chromeless ? viewportRef.current : takeoverRef.current;
+    if (!targetElement) return;
+    let rafId = 0;
+    const publish = () => {
+      const rect = targetElement.getBoundingClientRect();
+      const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+      if (rect.width < 100 || rect.height < 100) return;
+      const needsNavigate =
+        syncedUrlByTabRef.current.get(activeTab.key) !== activeTab.src;
+      if (needsNavigate) {
+        syncedUrlByTabRef.current.set(activeTab.key, activeTab.src!);
+      }
+      void syncEmbeddedBrowser({
+        visible: true,
+        x: rect.left * dpr,
+        y: rect.top * dpr,
+        width: rect.width * dpr,
+        height: rect.height * dpr,
+        ...(chromeless ? { chromeless: true, tabKey: activeTab.key } : {}),
+        ...(needsNavigate ? { url: activeTab.src } : {}),
+      }).catch(() => {});
+    };
+    const schedule = () => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(publish);
+    };
+    schedule();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(targetElement);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, true);
+    return () => {
+      cancelAnimationFrame(rafId);
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+    };
+  }, [activeTab.key, activeTab.src, chromeless]);
+
+  // 面板卸载或收起时彻底隐藏原生 WebView2
+  useEffect(() => {
+    return () => {
+      void hideEmbeddedBrowser().catch(() => {});
+    };
+  }, []);
+
+  const navigateCurrent = (rawInput: string) => {
+    setError("");
+    const resolved = resolveBrowserInputUrl(rawInput, searchEngine);
+    if (!resolved) {
+      setError("请输入搜索关键词，或不含账号和密码的 HTTPS 网址");
+      return;
+    }
+    syncedUrlByTabRef.current.delete(activeTab.key);
+    setTabs((prev) =>
+      prev.map((tab) =>
+        tab.key === activeTab.key
+          ? {
+              ...tab,
+              src: resolved.url,
+              url: resolved.url,
+              draft: resolved.url,
+              title: resolved.title,
+            }
+          : tab,
+      ),
+    );
+    setSearchQuery("");
+    addressInput.current?.blur();
+    newTabSearchInput.current?.blur();
+  };
+
+  const addNewTab = (url?: string) => {
+    setError("");
+    if (tabs.length >= 8) {
+      if (url) navigateCurrent(url);
+      else addressInput.current?.focus();
+      return;
+    }
+    const created = createExtensionTab(
+      url,
+      url ? new URL(assistantWebsiteUrl(url) || url).hostname : "新标签页",
+    );
+    setTabs((prev) => [...prev, created]);
+    setActiveKey(created.key);
+    if (!url) {
+      setSearchQuery("");
+      window.setTimeout(() => newTabSearchInput.current?.focus(), 0);
+    }
+  };
+
+  const closeTab = (targetKey: string) => {
+    const closing = tabs.find((t) => t.key === targetKey);
+    syncedUrlByTabRef.current.delete(targetKey);
+    if (chromeless && closing?.src) {
+      void navigateEmbeddedBrowser({
+        command: "close-tab",
+        tabKey: targetKey,
+      }).catch(() => {});
+    }
+    setTabs((prev) => {
+      if (prev.length === 1) {
+        const fresh = createExtensionTab();
+        setActiveKey(fresh.key);
+        return [fresh];
+      }
+      const index = prev.findIndex((t) => t.key === targetKey);
+      const next = prev.filter((t) => t.key !== targetKey);
+      if (targetKey === resolvedActiveKey) {
+        const fallback = next[Math.max(0, index - 1)] || next[0];
+        if (fallback) setActiveKey(fallback.key);
+      }
+      return next;
+    });
+  };
+
+  const control = (command: "back" | "forward" | "reload" | "popout") => {
+    if (!activeTab.src) return;
+    void navigateEmbeddedBrowser({
+      command,
+      ...(chromeless ? { tabKey: activeTab.key } : {}),
+    }).catch((cause) => setError((cause as Error).message));
+  };
+
+  return (
+    <section
+      ref={takeoverRef}
+      className="assistant-browser-takeover"
+      aria-label="本地原生内嵌浏览器"
+    >
+      <div className="assistant-browser-tabbar assistant-browser-ext-tabbar">
+        <div className="assistant-browser-ext-tabs" role="tablist">
+          {tabs.map((tab) => {
+            const active = tab.key === activeTab.key;
+            return (
+              <div
+                key={tab.key}
+                role="tab"
+                aria-selected={active}
+                className={`assistant-browser-tab${active ? " assistant-browser-tab-active" : ""}`}
+              >
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<GlobalOutlined />}
+                  className="assistant-browser-tab-label"
+                  title={tab.title}
+                  onClick={() => {
+                    setActiveKey(tab.key);
+                    setError("");
+                  }}
+                >
+                  {tab.title}
+                </Button>
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<CloseOutlined />}
+                  aria-label={`关闭 ${tab.title}`}
+                  onClick={() => closeTab(tab.key)}
+                />
+              </div>
+            );
+          })}
+          <Button
+            type="text"
+            size="small"
+            icon={<PlusOutlined />}
+            aria-label="打开新标签页"
+            title="打开新标签页"
+            onClick={() => addNewTab()}
+          />
+        </div>
+        <div className="assistant-browser-window-actions">{actions}</div>
+      </div>
+
+      <div className="assistant-browser-surface">
+        {activeTab.src && (
+          <form
+            className="assistant-browser-navigation"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (activeTab.draft.trim()) navigateCurrent(activeTab.draft);
+            }}
+          >
+            <BrowserHistoryButtons
+              back={() => control("back")}
+              forward={() => control("forward")}
+              reload={() => control("reload")}
+            />
+            <div className="assistant-browser-address">
+              <GlobalOutlined aria-hidden />
+              <Input
+                ref={addressInput}
+                variant="borderless"
+                aria-label="网页地址"
+                placeholder="搜索或输入 HTTPS 网址，按回车在工作台内嵌打开"
+                value={activeTab.draft}
+                maxLength={2048}
+                onFocus={() => setEditing(true)}
+                onBlur={() => setEditing(false)}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setError("");
+                  setTabs((prev) =>
+                    prev.map((tab) =>
+                      tab.key === activeTab.key
+                        ? { ...tab, draft: value }
+                        : tab,
+                    ),
+                  );
+                }}
+              />
+              <Button
+                type="text"
+                size="small"
+                htmlType="submit"
+                icon={<ArrowUpOutlined />}
+                aria-label="在框架内打开"
+                disabled={!activeTab.draft.trim()}
+              />
+            </div>
+            <Button
+              type="text"
+              size="small"
+              icon={<ExportOutlined />}
+              aria-label="弹出独立窗口"
+              title="在独立桌面浏览器窗口打开"
+              onClick={() => control("popout")}
+            />
+          </form>
+        )}
+
+        {error && (
+          <div className="assistant-browser-local">
+            <span role="alert">{error}</span>
+          </div>
+        )}
+
+        <div
+          ref={viewportRef}
+          className="assistant-browser-ext-viewport"
+          aria-label={activeTab.src ? "原生内嵌浏览器视口" : undefined}
+        >
+          {!activeTab.src && (
+            <div className="assistant-browser-local-placeholder assistant-browser-newtab-stage">
+              <div className="assistant-browser-codex-newtab">
+                <form
+                  className="assistant-browser-newtab-search"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (searchQuery.trim()) navigateCurrent(searchQuery);
+                  }}
+                >
+                  <SearchOutlined
+                    className="assistant-browser-search-lead"
+                    aria-hidden
+                  />
+                  <Input
+                    ref={newTabSearchInput}
+                    variant="borderless"
+                    aria-label="搜索网页或输入网址"
+                    placeholder="搜索网页或输入 URL"
+                    value={searchQuery}
+                    maxLength={2048}
+                    onChange={(event) => {
+                      setSearchQuery(event.target.value);
+                      if (error) setError("");
+                    }}
+                  />
+                  <Select<BrowserSearchEngine>
+                    aria-label="选择搜索引擎"
+                    className="assistant-browser-engine-select"
+                    variant="borderless"
+                    size="small"
+                    value={searchEngine}
+                    onChange={setSearchEngine}
+                    popupMatchSelectWidth={false}
+                    options={[
+                      {
+                        value: "google",
+                        label: BROWSER_SEARCH_ENGINES.google.label,
+                      },
+                      {
+                        value: "baidu",
+                        label: BROWSER_SEARCH_ENGINES.baidu.label,
+                      },
+                    ]}
+                  />
+                  <Button
+                    type="text"
+                    size="small"
+                    htmlType="submit"
+                    className={`assistant-browser-newtab-search-btn${searchQuery.trim() ? " is-ready" : ""}`}
+                    icon={<ArrowUpOutlined />}
+                    aria-label="开始搜索"
+                    disabled={!searchQuery.trim()}
+                  />
+                </form>
+                <div className="assistant-browser-open-section">
+                  <div className="assistant-browser-open-head">
+                    <span>打开</span>
+                  </div>
+                  <div className="assistant-browser-open-grid">
+                    <button
+                      type="button"
+                      className="assistant-browser-open-tile"
+                      onClick={() => navigateCurrent("https://www.baidu.com")}
+                    >
+                      <GlobalOutlined />
+                      <span>百度搜索</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="assistant-browser-open-tile"
+                      onClick={() => navigateCurrent("https://www.google.com")}
+                    >
+                      <SearchOutlined />
+                      <span>Google</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -1337,7 +1687,12 @@ export function AssistantBrowserPanel({
     >
       <div className="assistant-browser-content">
         {open &&
-          (!nativeLocal && browserEmbedEnabled && extension.ready && extension.info ? (
+          (canEmbedLocalBrowser() ? (
+            <DesktopEmbeddedBrowser actions={windowActions} />
+          ) : !nativeLocal &&
+            browserEmbedEnabled &&
+            extension.ready &&
+            extension.info ? (
             <ExtensionEmbeddedBrowser
               extensionInfo={extension.info}
               actions={windowActions}

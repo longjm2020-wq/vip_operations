@@ -142,13 +142,14 @@ void main() {
   vec2 clampedUv = clamp(texUv, vec2(0.002), vec2(0.998));
   vec4 baseColor = texture2D(u_tex, clampedUv);
 
-  // 明润透雅呈现水墨山水青绿层次（停止强压暗，让画境清新透亮），随鼠标波前动态泛起水波清辉
-  float baseAlpha = u_mode < 0.5 ? 0.48 : u_mode < 1.5 ? 0.46 : 0.86;
+  // 严格按 premultipliedAlpha: true 输出预乘色，确保 WebGL（桌面端）与 Canvas 2D 回退（无 GPU 网页端）亮度完全一致
+  float baseAlpha = u_mode < 0.5 ? 0.46 : u_mode < 1.5 ? 0.44 : 0.74;
   float boostAlpha = clamp(glow, 0.0, 0.65);
+  float outAlpha = clamp(baseAlpha + boostAlpha * 0.32, 0.40, 0.96);
   vec3 tint = u_mode < 0.5 ? vec3(0.28, 0.88, 0.94) : u_mode < 1.5 ? vec3(0.58, 0.78, 1.0) : vec3(0.76, 0.92, 1.0);
-  vec3 lit = baseColor.rgb * (baseAlpha + boostAlpha * 0.42) + baseColor.rgb * tint * (boostAlpha * 0.36);
+  vec3 lit = min(baseColor.rgb * outAlpha + baseColor.rgb * tint * (boostAlpha * 0.36 * outAlpha), vec3(outAlpha));
 
-  gl_FragColor = vec4(lit, clamp(baseAlpha + boostAlpha * 0.3, 0.42, 0.98));
+  gl_FragColor = vec4(lit, outAlpha);
 }
 `;
 
@@ -267,12 +268,13 @@ export class WorkspaceImageWarpRenderer {
       this.canvas.getContext("webgl", {
         alpha: true,
         antialias: false,
-        premultipliedAlpha: false,
+        premultipliedAlpha: true,
         preserveDrawingBuffer: true,
       }) ||
       (this.canvas.getContext("experimental-webgl", {
         alpha: true,
         antialias: false,
+        premultipliedAlpha: true,
         preserveDrawingBuffer: true,
       }) as WebGLRenderingContext | null);
 
@@ -418,7 +420,7 @@ export class WorkspaceImageWarpRenderer {
     const cellH = height / rows;
 
     ctx.globalAlpha =
-      this.mode === "lattice" ? 0.44 : this.mode === "horizon" ? 0.42 : 0.62;
+      this.mode === "lattice" ? 0.46 : this.mode === "horizon" ? 0.44 : 0.74;
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const destX = c * cellW;
