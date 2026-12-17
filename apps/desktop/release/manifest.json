@@ -1,8 +1,8 @@
 {
-  "version": "1.15.9",
+  "version": "1.15.10",
   "platform": "win-x64",
-  "sha256": "5a747a5c463b57a26f549df0b9cd50a96e0879883447d093deef4f06305baf34",
-  "setupSha256": "a52be36a31ce631669f9c8a1a5cc9071fd6ffaf4282fba001683453aa00888f9",
+  "sha256": "8518877dea6822b91759ccfab87a4a0382806e588f80942c3000c20e676de10c",
+  "setupSha256": "330a02c6aa2cc04db8c70464e659c6444a3ca7c4287f5582036d276ae8782068",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "04c002cc0e2d6bc9a9b51df13c8a9dc4f3a3b411cf4c60d1f60e6c450a43210d",
     "apps/desktop/IndependentBrowser.cs": "418bd4e5310ab0492571b21f8fdbf2974f89fe6dd97d6b7b764e07a60cda9391",
@@ -39,12 +39,12 @@
     "apps/desktop/SplashOverlay.cs": "c7ea70caf282dfd94bbaec5a3b622c040556bb041c3fe5bee8804b946150e502",
     "apps/desktop/DesktopUpdater.cs": "54f56add948757d459ff9c1802618e1c783ab2f32b2ececd40d992dcc4bf8445",
     "apps/desktop/LocalSessionHub.cs": "6a1af6b73a373982d230c573d3e5fc817b091a8fb025f6e495771043a81dd357",
-    "apps/desktop/DesktopShell.cs": "491fb003fef834c3219695fbbd7efdace518ea5b4285c78790d2202e7f100019",
+    "apps/desktop/DesktopShell.cs": "54a13169ed4970f8073cb07ec971ea1d8226506b021f7cb59588a0d7c9078552",
     "apps/desktop/xuti-icon.png": "49b470d399bcacdc0da03a79ffc3e001596b6c97bb09be284d1df88c3dba396c",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
-    "apps/desktop/README.txt": "7ed53f164737df9bce6eaa0ffb3cd96580a233365424bafaaaff61343a4feac2",
-    "apps/desktop/version.json": "1e0355cd9e4a513210e966f2ca2484fcec8789c1926b143da18541cc7dd4a442",
+    "apps/desktop/README.txt": "df5c755730c6ae3809cd1cb384ed8fb6dca77a354ee00123bce0d25e785d790c",
+    "apps/desktop/version.json": "5a2587332bdaf32b94665d0927f9d6eb8f0b7838dc13ebba0dc4f77ee9c5eef6",
     "scripts/build-desktop.mjs": "76e206e8e4122e0dc4063627b48323fbc0f75594ef35cc855d66d96f28306f5e",
     "scripts/desktop-artifact.mjs": "a43bc0cdff7966c086927bc81c6e1327a91f6f58a6f4ccc97daedad553beb805"
   }

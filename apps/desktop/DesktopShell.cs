@@ -171,12 +171,21 @@ static partial class ShellPolicy {
             if(rectMax.Left!=0 || rectMax.Top!=0 || rectMax.Right!=1920 || rectMax.Bottom!=1080)throw new Exception("Maximized window should inset frame margins evenly");
             if(DesktopShell.HitTestResizeBorder(new Point(2,500),new Size(1200,900),false)!=10)throw new Exception("Left border hit test failed");
             if(DesktopShell.HitTestResizeBorder(new Point(600,898),new Size(1200,900),false)!=15)throw new Exception("Bottom border hit test failed");
+            if(DesktopShell.HitTestResizeBorder(new Point(600,2),new Size(1200,900),false)!=12)throw new Exception("Top border hit test failed");
+            if(DesktopShell.HitTestResizeBorder(new Point(2,2),new Size(1200,900),false)!=13)throw new Exception("Top-left corner hit test failed");
+            if(DesktopShell.HitTestResizeBorder(new Point(1198,2),new Size(1200,900),false)!=14)throw new Exception("Top-right corner hit test failed");
+            if(DesktopShell.HitTestResizeBorder(new Point(2,2),new Size(1200,900),true)!=0)throw new Exception("Maximized window should not hit resize border");
             using(var probe=new TitleBarStrip(new Form())) {
-                using(var bmp=probe.RenderArgbSurface(1200,34)) {
-                    if(bmp.Width!=1200 || bmp.Height!=34)throw new Exception("Invalid title bar glass surface");
+                using(var bmp=probe.RenderSurface(1200,34)) {
+                    if(bmp.Width!=1200 || bmp.Height!=34)throw new Exception("Invalid title bar surface");
                     var px=bmp.GetPixel(600,10);
-                    if(px.A<=0 || px.A>=255)throw new Exception("Expected translucent alpha on title bar surface");
+                    if(px.A!=255)throw new Exception("Expected opaque title bar surface to prevent native caption button bleed-through");
                 }
+                if(!TitleBarStrip.ShouldPassThroughNcHitTest(new Point(600,17),1200,34,false))throw new Exception("Blank title bar area should pass through to native HTCAPTION drag");
+                if(!TitleBarStrip.ShouldPassThroughNcHitTest(new Point(600,2),1200,34,false))throw new Exception("Top resize edge in normal state should pass through to parent window");
+                if(TitleBarStrip.ShouldPassThroughNcHitTest(new Point(1180,17),1200,34,false))throw new Exception("Close button area should be handled by TitleBarStrip");
+                if(TitleBarStrip.ShouldPassThroughNcHitTest(new Point(1199,0),1200,34,true))throw new Exception("Maximized top-right corner should hit close button directly");
+                if(TitleBarStrip.ShouldPassThroughNcHitTest(new Point(20,17),1200,34,false))throw new Exception("Menu button area should be handled by TitleBarStrip");
             }
             Console.WriteLine("Desktop origin, navigation, bridge and release validation: passed");return 0;
         } catch(Exception e){Console.WriteLine(e.Message);return 1;}
@@ -295,34 +304,15 @@ sealed class QuickMenuRenderer : ToolStripProfessionalRenderer {
     }
 }
 
-/// <summary>桌面端自定义磨砂透明顶栏：配合 DWM 玻璃扩展框架与 32 位预乘 Alpha DIB 合成实现真正亚克力透明顶栏。</summary>
+/// <summary>桌面端自定义一体化顶栏：完全不透明双缓冲绘制杜绝原生三键重影，空白区透传原生 WM_NCHITTEST 实现零延迟系统拖拽与四边缩放。</summary>
 sealed class TitleBarStrip : Panel {
     const int DwmwaWindowCornerPreference=33;
     const int DwmwcpRound=2;
+    const int WmNcHitTest=0x0084;
+    static readonly IntPtr HtTransparent=new IntPtr(-1);
+    static readonly IntPtr HtClient=new IntPtr(1);
     [DllImport("dwmapi.dll",ExactSpelling=true)]
     static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
-    [DllImport("user32.dll",ExactSpelling=true)] static extern bool ReleaseCapture();
-    [DllImport("user32.dll",EntryPoint="SendMessageW",ExactSpelling=true)] static extern IntPtr SendMessage(IntPtr hWnd,int msg,IntPtr wParam,IntPtr lParam);
-    [DllImport("gdi32.dll",ExactSpelling=true)] static extern IntPtr CreateCompatibleDC(IntPtr hdc);
-    [DllImport("gdi32.dll",ExactSpelling=true)] static extern bool DeleteDC(IntPtr hdc);
-    [DllImport("gdi32.dll",ExactSpelling=true)] static extern IntPtr SelectObject(IntPtr hdc,IntPtr hgdiobj);
-    [DllImport("gdi32.dll",ExactSpelling=true)] static extern bool DeleteObject(IntPtr hObject);
-    [DllImport("gdi32.dll",ExactSpelling=true)] static extern bool BitBlt(IntPtr hdcDest,int xDest,int yDest,int wDest,int hDest,IntPtr hdcSrc,int xSrc,int ySrc,int rop);
-    [DllImport("gdi32.dll",ExactSpelling=true)] static extern IntPtr CreateDIBSection(IntPtr hdc,ref BitmapInfo pbmi,uint usage,out IntPtr ppvBits,IntPtr hSection,uint offset);
-    [StructLayout(LayoutKind.Sequential)]
-    struct BitmapInfoHeader {
-        public int biSize, biWidth, biHeight;
-        public short biPlanes, biBitCount;
-        public int biCompression, biSizeImage, biXPelsPerMeter, biYPelsPerMeter, biClrUsed, biClrImportant;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    struct BitmapInfo {
-        public BitmapInfoHeader bmiHeader;
-        public int bmiColors;
-    }
-    const int SrcCopy=0x00CC0020;
-    const int WmNclButtonDown=0x00A1;
-    static readonly IntPtr HtCaption=new IntPtr(2);
 
     readonly Form owner;
     readonly QuickMenuRenderer menuRenderer;
@@ -332,6 +322,7 @@ sealed class TitleBarStrip : Panel {
     bool dark=true;
     bool maximized;
     int hoverZone=-1; // 0=menu, 1=min, 2=max, 3=close
+    int pressedZone=-1;
     bool menuOpen;
     long lastMenuClosedTicks;
 
@@ -423,7 +414,7 @@ sealed class TitleBarStrip : Panel {
 
     public void ApplyTheme(bool isDark) {
         dark=isDark;
-        BackColor=Color.Black;
+        BackColor=dark?Color.FromArgb(12,16,26):Color.FromArgb(244,247,252);
         menuRenderer.SetDark(dark);
         quickMenu.Invalidate(true);
         Invalidate();
@@ -440,22 +431,61 @@ sealed class TitleBarStrip : Panel {
         checkUpdateItem.Enabled=!checking;
     }
 
-    Rectangle MenuButtonRect() { return new Rectangle(6,3,36,Math.Max(20,Height-6)); }
-    Rectangle CloseRect() { return new Rectangle(Width-46,0,46,Height); }
-    Rectangle MaxRect() { return new Rectangle(Width-92,0,46,Height); }
-    Rectangle MinRect() { return new Rectangle(Width-138,0,46,Height); }
+    internal static float ScaleForHeight(int height) {
+        return Math.Max(1f,height/34f);
+    }
 
-    int HitZone(Point pt) {
-        if(MenuButtonRect().Contains(pt))return 0;
-        if(MinRect().Contains(pt))return 1;
-        if(MaxRect().Contains(pt))return 2;
-        if(CloseRect().Contains(pt))return 3;
+    static int ButtonWidthForHeight(int height) {
+        return Math.Max(42,(int)Math.Round(46f*ScaleForHeight(height)));
+    }
+
+    static Rectangle MenuButtonRect(int height) {
+        float s=ScaleForHeight(height);
+        int x=Math.Max(4,(int)Math.Round(6f*s));
+        int y=Math.Max(2,(int)Math.Round(3f*s));
+        int w=Math.Max(32,(int)Math.Round(36f*s));
+        return new Rectangle(x,y,w,Math.Max(20,height-y*2));
+    }
+    static Rectangle CloseRect(int width,int height) { int bw=ButtonWidthForHeight(height); return new Rectangle(width-bw,0,bw,height); }
+    static Rectangle MaxRect(int width,int height) { int bw=ButtonWidthForHeight(height); return new Rectangle(width-bw*2,0,bw,height); }
+    static Rectangle MinRect(int width,int height) { int bw=ButtonWidthForHeight(height); return new Rectangle(width-bw*3,0,bw,height); }
+
+    static int HitZone(Point pt,int width,int height) {
+        if(MenuButtonRect(height).Contains(pt))return 0;
+        if(MinRect(width,height).Contains(pt))return 1;
+        if(MaxRect(width,height).Contains(pt))return 2;
+        if(CloseRect(width,height).Contains(pt))return 3;
         return -1;
+    }
+
+    /// <summary>判定标题栏上的光标是否应透传给父窗口以触发原生 HTCAPTION 拖动或边框缩放。</summary>
+    internal static bool ShouldPassThroughNcHitTest(Point pt,int width,int height,bool isMaximized) {
+        if(!isMaximized) {
+            const int topGrip=5;
+            const int sideGrip=6;
+            if(pt.Y<=topGrip || pt.X<=sideGrip || pt.X>=width-sideGrip) return true;
+        }
+        return HitZone(pt,width,height)<0;
+    }
+
+    protected override void WndProc(ref Message m) {
+        if(m.Msg==WmNcHitTest) {
+            long lp=m.LParam.ToInt64();
+            Point pt=PointToClient(new Point(unchecked((short)(lp&0xFFFF)),unchecked((short)((lp>>16)&0xFFFF))));
+            bool isMax=maximized || (owner!=null && owner.WindowState==FormWindowState.Maximized);
+            if(ShouldPassThroughNcHitTest(pt,ClientSize.Width,ClientSize.Height,isMax)) {
+                m.Result=HtTransparent;
+                return;
+            }
+            m.Result=HtClient;
+            return;
+        }
+        base.WndProc(ref m);
     }
 
     protected override void OnMouseMove(MouseEventArgs e) {
         base.OnMouseMove(e);
-        int z=HitZone(e.Location);
+        int z=HitZone(e.Location,ClientSize.Width,ClientSize.Height);
         if(z!=hoverZone) {
             hoverZone=z;
             Cursor=z==0?Cursors.Hand:Cursors.Default;
@@ -465,107 +495,146 @@ sealed class TitleBarStrip : Panel {
 
     protected override void OnMouseLeave(EventArgs e) {
         base.OnMouseLeave(e);
-        if(hoverZone!=-1) { hoverZone=-1; Cursor=Cursors.Default; Invalidate(); }
+        if(hoverZone!=-1 || pressedZone!=-1) {
+            hoverZone=-1;
+            pressedZone=-1;
+            Cursor=Cursors.Default;
+            Invalidate();
+        }
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e) {
+        base.OnMouseCaptureChanged(e);
+        if(pressedZone!=-1) {
+            pressedZone=-1;
+            Invalidate();
+        }
     }
 
     protected override void OnMouseDown(MouseEventArgs e) {
         base.OnMouseDown(e);
         if(e.Button!=MouseButtons.Left)return;
-        int z=HitZone(e.Location);
+        int z=HitZone(e.Location,ClientSize.Width,ClientSize.Height);
         if(z==0) {
             if(menuOpen) { quickMenu.Close(); return; }
             if(DateTime.UtcNow.Ticks-lastMenuClosedTicks<TimeSpan.TicksPerMillisecond*220)return;
-            var r=MenuButtonRect();
+            var r=MenuButtonRect(ClientSize.Height);
             quickMenu.Show(this,new Point(r.Left,Height+2));
             return;
         }
-        if(z==1 || z==2 || z==3)return;
-        if(e.Clicks==2) {
-            owner.WindowState=owner.WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
-            return;
+        if(z==1 || z==2 || z==3) {
+            pressedZone=z;
+            Invalidate();
         }
-        ReleaseCapture();
-        SendMessage(owner.Handle,WmNclButtonDown,HtCaption,IntPtr.Zero);
     }
 
     protected override void OnMouseUp(MouseEventArgs e) {
         base.OnMouseUp(e);
         if(e.Button!=MouseButtons.Left)return;
-        int z=HitZone(e.Location);
+        int down=pressedZone;
+        pressedZone=-1;
+        if(down!=-1) Invalidate();
+        int z=HitZone(e.Location,ClientSize.Width,ClientSize.Height);
+        if(down!=z)return;
         if(z==1) owner.WindowState=FormWindowState.Minimized;
         else if(z==2) owner.WindowState=owner.WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
         else if(z==3) owner.Close();
     }
 
     protected override void OnPaintBackground(PaintEventArgs e) {
-        // 交由 OnPaint 中的 32 位 ARGB DIB 一次性写入，避免 GDI 不透明背景擦除破坏 DWM 磨砂透明度
+        // 由 OnPaint 在双缓冲中一次性完整绘制，避免背景擦除闪烁
     }
 
-    internal Bitmap RenderArgbSurface(int width,int height) {
-        int w=Math.Max(1,width), h=Math.Max(1,height);
-        var bmp=new Bitmap(w,h,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-        using(var g=Graphics.FromImage(bmp)) {
+    void PaintSurface(Graphics g,int w,int h) {
+        float scale=ScaleForHeight(h);
+        var fullRect=new Rectangle(0,0,w,h);
+        Color topBg=dark?Color.FromArgb(255,14,19,31):Color.FromArgb(255,246,248,253);
+        Color bottomBg=dark?Color.FromArgb(255,10,14,24):Color.FromArgb(255,241,244,251);
+        using(var bg=new LinearGradientBrush(fullRect,topBg,bottomBg,LinearGradientMode.Vertical)) {
+            g.FillRectangle(bg,fullRect);
+        }
+
+        Color fg=dark?Color.FromArgb(255,226,233,246):Color.FromArgb(255,36,44,62);
+        Color hoverBg=dark?Color.FromArgb(30,255,255,255):Color.FromArgb(18,24,36,68);
+        Color pressBg=dark?Color.FromArgb(46,255,255,255):Color.FromArgb(30,24,36,68);
+        Color closeHoverBg=Color.FromArgb(255,196,43,28);
+        Color closePressBg=Color.FromArgb(255,176,34,22);
+
+        // 左上角快捷菜单图标（≡）
+        var mr=MenuButtonRect(h);
+        if(hoverZone==0 || menuOpen) {
             g.SmoothingMode=SmoothingMode.AntiAlias;
-            g.CompositingMode=CompositingMode.SourceCopy;
-            // 带 Alpha 的半透明磨砂底色，由 DWM 玻璃帧与 Acrylic 背景合成透出桌面光影
-            Color tint=dark?Color.FromArgb(108,14,19,30):Color.FromArgb(172,248,250,254);
-            g.Clear(tint);
-            g.CompositingMode=CompositingMode.SourceOver;
-
-            Color fg=dark?Color.FromArgb(255,230,236,248):Color.FromArgb(255,36,44,62);
-            Color hoverBg=dark?Color.FromArgb(52,255,255,255):Color.FromArgb(26,30,42,74);
-            Color closeHoverBg=Color.FromArgb(228,196,43,28);
-
-            // 左上角快捷菜单图标（≡）
-            var mr=new Rectangle(6,3,36,Math.Max(20,h-6));
-            if(hoverZone==0 || menuOpen) {
-                using(var path=new GraphicsPath()) {
-                    int d=12;
-                    path.AddArc(mr.X,mr.Y,d,d,180,90);
-                    path.AddArc(mr.Right-d,mr.Y,d,d,270,90);
-                    path.AddArc(mr.Right-d,mr.Bottom-d,d,d,0,90);
-                    path.AddArc(mr.X,mr.Bottom-d,d,d,90,90);
-                    path.CloseFigure();
-                    using(var hb=new SolidBrush(hoverBg)) g.FillPath(hb,path);
-                }
+            int d=Math.Max(8,(int)Math.Round(12f*scale));
+            using(var path=new GraphicsPath()) {
+                path.AddArc(mr.X,mr.Y,d,d,180,90);
+                path.AddArc(mr.Right-d,mr.Y,d,d,270,90);
+                path.AddArc(mr.Right-d,mr.Bottom-d,d,d,0,90);
+                path.AddArc(mr.X,mr.Bottom-d,d,d,90,90);
+                path.CloseFigure();
+                using(var hb=new SolidBrush(menuOpen?pressBg:hoverBg)) g.FillPath(hb,path);
             }
-            int mx=mr.X+mr.Width/2, my=mr.Y+mr.Height/2;
-            using(var p=new Pen(fg,1.4f){StartCap=LineCap.Round,EndCap=LineCap.Round}) {
-                g.DrawLine(p,mx-7,my-4,mx+7,my-4);
-                g.DrawLine(p,mx-7,my,mx+7,my);
-                g.DrawLine(p,mx-7,my+4,mx+7,my+4);
-            }
+        }
+        int mx=mr.X+mr.Width/2, my=mr.Y+mr.Height/2;
+        int lineHalf=Math.Max(5,(int)Math.Round(7f*scale));
+        int lineGap=Math.Max(3,(int)Math.Round(4f*scale));
+        g.SmoothingMode=SmoothingMode.AntiAlias;
+        using(var p=new Pen(fg,Math.Max(1.2f,1.4f*scale)){StartCap=LineCap.Round,EndCap=LineCap.Round}) {
+            g.DrawLine(p,mx-lineHalf,my-lineGap,mx+lineHalf,my-lineGap);
+            g.DrawLine(p,mx-lineHalf,my,mx+lineHalf,my);
+            g.DrawLine(p,mx-lineHalf,my+lineGap,mx+lineHalf,my+lineGap);
+        }
 
-            // 右侧最小化
-            var minR=new Rectangle(w-138,0,46,h);
-            if(hoverZone==1) using(var hb=new SolidBrush(hoverBg)) g.FillRectangle(hb,minR);
-            using(var p=new Pen(fg,1.1f)) {
-                int cx=minR.X+minR.Width/2, cy=minR.Y+minR.Height/2;
-                g.DrawLine(p,cx-5,cy,cx+5,cy);
-            }
+        // 右侧最小化（像素对齐避免发虚）
+        var minR=MinRect(w,h);
+        if(hoverZone==1 || pressedZone==1) {
+            using(var hb=new SolidBrush(pressedZone==1?pressBg:hoverBg)) g.FillRectangle(hb,minR);
+        }
+        int iconHalf=Math.Max(4,(int)Math.Round(5f*scale));
+        float stroke=Math.Max(1f,(float)Math.Round(1f*scale));
+        g.SmoothingMode=SmoothingMode.Default;
+        using(var p=new Pen(fg,stroke)) {
+            int cx=minR.X+minR.Width/2, cy=minR.Y+minR.Height/2;
+            g.DrawLine(p,cx-iconHalf,cy,cx+iconHalf,cy);
+        }
 
-            // 右侧最大化/还原
-            var maxR=new Rectangle(w-92,0,46,h);
-            if(hoverZone==2) using(var hb=new SolidBrush(hoverBg)) g.FillRectangle(hb,maxR);
-            using(var p=new Pen(fg,1.1f)) {
-                int cx=maxR.X+maxR.Width/2, cy=maxR.Y+maxR.Height/2;
-                if(maximized) {
-                    g.DrawRectangle(p,cx-5,cy-3,8,8);
-                    g.DrawLine(p,cx-3,cy-5,cx+5,cy-5);
-                    g.DrawLine(p,cx+5,cy-5,cx+5,cy+3);
-                } else {
-                    g.DrawRectangle(p,cx-5,cy-5,10,10);
-                }
+        // 右侧最大化/还原
+        var maxR=MaxRect(w,h);
+        if(hoverZone==2 || pressedZone==2) {
+            using(var hb=new SolidBrush(pressedZone==2?pressBg:hoverBg)) g.FillRectangle(hb,maxR);
+        }
+        using(var p=new Pen(fg,stroke)) {
+            int cx=maxR.X+maxR.Width/2, cy=maxR.Y+maxR.Height/2;
+            int box=iconHalf*2;
+            if(maximized) {
+                int inner=Math.Max(6,box-2);
+                int off=Math.Max(2,(int)Math.Round(2f*scale));
+                g.DrawRectangle(p,cx-iconHalf,cy-iconHalf+off,inner,inner);
+                g.DrawLine(p,cx-iconHalf+off,cy-iconHalf,cx-iconHalf+off+inner,cy-iconHalf);
+                g.DrawLine(p,cx-iconHalf+off+inner,cy-iconHalf,cx-iconHalf+off+inner,cy-iconHalf+inner);
+            } else {
+                g.DrawRectangle(p,cx-iconHalf,cy-iconHalf,box,box);
             }
+        }
 
-            // 右侧关闭
-            var clsR=new Rectangle(w-46,0,46,h);
-            if(hoverZone==3) using(var hb=new SolidBrush(closeHoverBg)) g.FillRectangle(hb,clsR);
-            using(var p=new Pen(hoverZone==3?Color.FromArgb(255,255,255,255):fg,1.2f)) {
-                int cx=clsR.X+clsR.Width/2, cy=clsR.Y+clsR.Height/2;
-                g.DrawLine(p,cx-5,cy-5,cx+5,cy+5);
-                g.DrawLine(p,cx+5,cy-5,cx-5,cy+5);
-            }
+        // 右侧关闭
+        var clsR=CloseRect(w,h);
+        bool clsHot=hoverZone==3 || pressedZone==3;
+        if(clsHot) {
+            using(var hb=new SolidBrush(pressedZone==3?closePressBg:closeHoverBg)) g.FillRectangle(hb,clsR);
+        }
+        g.SmoothingMode=SmoothingMode.AntiAlias;
+        using(var p=new Pen(clsHot?Color.White:fg,Math.Max(1.1f,1.15f*scale))) {
+            int cx=clsR.X+clsR.Width/2, cy=clsR.Y+clsR.Height/2;
+            g.DrawLine(p,cx-iconHalf,cy-iconHalf,cx+iconHalf,cy+iconHalf);
+            g.DrawLine(p,cx+iconHalf,cy-iconHalf,cx-iconHalf,cy+iconHalf);
+        }
+    }
+
+    internal Bitmap RenderSurface(int width,int height) {
+        int w=Math.Max(1,width), h=Math.Max(1,height);
+        var bmp=new Bitmap(w,h,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using(var g=Graphics.FromImage(bmp)) {
+            PaintSurface(g,w,h);
         }
         return bmp;
     }
@@ -573,51 +642,7 @@ sealed class TitleBarStrip : Panel {
     protected override void OnPaint(PaintEventArgs e) {
         int w=ClientSize.Width, h=ClientSize.Height;
         if(w<=0 || h<=0)return;
-        using(var bmp=RenderArgbSurface(w,h)) {
-            IntPtr targetDc=e.Graphics.GetHdc();
-            try {
-                IntPtr memDc=CreateCompatibleDC(targetDc);
-                if(memDc!=IntPtr.Zero) {
-                    try {
-                        var bmi=new BitmapInfo {
-                            bmiHeader=new BitmapInfoHeader {
-                                biSize=Marshal.SizeOf(typeof(BitmapInfoHeader)),
-                                biWidth=w,
-                                biHeight=-h,
-                                biPlanes=1,
-                                biBitCount=32,
-                                biCompression=0
-                            }
-                        };
-                        IntPtr bits;
-                        IntPtr dib=CreateDIBSection(targetDc,ref bmi,0,out bits,IntPtr.Zero,0);
-                        if(dib!=IntPtr.Zero) {
-                            IntPtr old=SelectObject(memDc,dib);
-                            try {
-                                var locked=bmp.LockBits(new Rectangle(0,0,w,h),System.Drawing.Imaging.ImageLockMode.ReadOnly,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-                                try {
-                                    byte[] row=new byte[w*4];
-                                    for(int y=0;y<h;y++) {
-                                        Marshal.Copy(IntPtr.Add(locked.Scan0,y*locked.Stride),row,0,row.Length);
-                                        Marshal.Copy(row,0,IntPtr.Add(bits,y*w*4),row.Length);
-                                    }
-                                } finally {
-                                    bmp.UnlockBits(locked);
-                                }
-                                BitBlt(targetDc,0,0,w,h,memDc,0,0,SrcCopy);
-                            } finally {
-                                SelectObject(memDc,old);
-                                DeleteObject(dib);
-                            }
-                        }
-                    } finally {
-                        DeleteDC(memDc);
-                    }
-                }
-            } finally {
-                e.Graphics.ReleaseHdc(targetDc);
-            }
-        }
+        PaintSurface(e.Graphics,w,h);
     }
 
     protected override void Dispose(bool disposing) {
@@ -629,8 +654,8 @@ sealed class TitleBarStrip : Panel {
 }
 
 static class WindowCaption {
-    const int ImmersiveDarkMode=20, LegacyImmersiveDarkMode=19, CaptionColor=35, TextColor=36, SystemBackdropType=38;
-    const int BackdropTransientAcrylic=3;
+    const int ImmersiveDarkMode=20, LegacyImmersiveDarkMode=19, CaptionColor=35, TextColor=36;
+    const int WindowCornerPreference=33, CornerRound=2;
     const int InvalidArgument=unchecked((int)0x80070057), DefaultColor=-1;
     const int WtaNonClient=1;
     const uint WtncaNoDrawCaption=0x00000001, WtncaNoDrawIcon=0x00000002;
@@ -638,53 +663,25 @@ static class WindowCaption {
     struct WtaOptions { public uint Flags, Mask; }
     [StructLayout(LayoutKind.Sequential)]
     struct DwmMargins { public int Left, Right, Top, Bottom; }
-    [StructLayout(LayoutKind.Sequential)]
-    struct AccentPolicy { public int AccentState, AccentFlags, GradientColor, AnimationId; }
-    [StructLayout(LayoutKind.Sequential)]
-    struct WindowCompositionAttribData { public int Attribute; public IntPtr Data; public int SizeOfData; }
     [DllImport("uxtheme.dll",ExactSpelling=true)]
     static extern int SetWindowThemeAttribute(IntPtr hwnd,int attribute,ref WtaOptions options,int size);
     [DllImport("dwmapi.dll",ExactSpelling=true)]
     static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
     [DllImport("dwmapi.dll",ExactSpelling=true)]
     static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd,ref DwmMargins margins);
-    [DllImport("user32.dll",ExactSpelling=true)]
-    static extern int SetWindowCompositionAttribute(IntPtr hwnd,ref WindowCompositionAttribData data);
-    [DllImport("user32.dll",ExactSpelling=true)] static extern bool IsWindowVisible(IntPtr hwnd);
-    [DllImport("user32.dll",ExactSpelling=true)] static extern IntPtr GetActiveWindow();
-    [DllImport("user32.dll",ExactSpelling=true)] static extern IntPtr DefWindowProcW(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
 
-    /// <summary>将顶部 34px 标题栏扩展为原生 DWM 亚克力磨砂透明玻璃帧（Win11 用 SystemBackdrop，Win10 自动回退 AccentPolicy）。</summary>
-    public static void EnableTopGlassBackdrop(IntPtr hwnd,int topHeight,bool dark) {
+    /// <summary>配置无黑框窗口的 DWM 圆角（Win11）与 1px 投影阴影帧；不启用 Win10 下会导致拖拽严重卡顿的 AcrylicBlurBehind。</summary>
+    public static void ConfigureFramelessChrome(IntPtr hwnd) {
         try {
-            int roundPref=2; // DWMWCP_ROUND
-            DwmSetWindowAttribute(hwnd,33,ref roundPref,sizeof(int));
-            var margins=new DwmMargins { Left=0, Right=0, Top=Math.Max(0,topHeight), Bottom=0 };
+            int roundPref=CornerRound;
+            DwmSetWindowAttribute(hwnd,WindowCornerPreference,ref roundPref,sizeof(int));
+            // 仅保留顶部 1px 玻璃帧用于维持 DWM 窗口阴影；顶栏本身以完全不透明绘制，避免透出系统原生三键
+            var margins=new DwmMargins { Left=0, Right=0, Top=1, Bottom=0 };
             DwmExtendFrameIntoClientArea(hwnd,ref margins);
-            int backdrop=BackdropTransientAcrylic;
-            int hr=DwmSetWindowAttribute(hwnd,SystemBackdropType,ref backdrop,sizeof(int));
-            if(hr!=0) {
-                uint abgr=dark?0x9914100Eu:0xB8FEF8F6u;
-                var accent=new AccentPolicy {
-                    AccentState=4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
-                    AccentFlags=2,
-                    GradientColor=unchecked((int)abgr),
-                    AnimationId=0
-                };
-                int size=Marshal.SizeOf(accent);
-                IntPtr ptr=Marshal.AllocHGlobal(size);
-                try {
-                    Marshal.StructureToPtr(accent,ptr,false);
-                    var data=new WindowCompositionAttribData { Attribute=19, Data=ptr, SizeOfData=size };
-                    SetWindowCompositionAttribute(hwnd,ref data);
-                } finally {
-                    Marshal.FreeHGlobal(ptr);
-                }
-            }
         } catch {}
     }
 
-    /// <summary>隐藏窗口标题栏左上角图标与标题文字，同时保留任务栏标题、图标及系统窗口按钮。</summary>
+    /// <summary>隐藏窗口标题栏左上角图标与标题文字，同时保留任务栏标题、图标及系统窗口能力。</summary>
     public static void HideTitleAndIcon(IntPtr hwnd) {
         try {
             uint mask=WtncaNoDrawCaption|WtncaNoDrawIcon;
@@ -712,16 +709,8 @@ static class WindowCaption {
             int applied=DwmSetWindowAttribute(hwnd,ImmersiveDarkMode,ref immersive,sizeof(int));
             if(applied==InvalidArgument)applied=DwmSetWindowAttribute(hwnd,LegacyImmersiveDarkMode,ref immersive,sizeof(int));
             // Windows 11 supports explicit caption colors even when the OS theme differs.
-            int captionResult=DwmSetWindowAttribute(hwnd,CaptionColor,ref background,sizeof(int));
+            DwmSetWindowAttribute(hwnd,CaptionColor,ref background,sizeof(int));
             DwmSetWindowAttribute(hwnd,TextColor,ref foreground,sizeof(int));
-            if(applied>=0 && captionResult==InvalidArgument && IsWindowVisible(hwnd)) {
-                // Windows 10 can keep drawing the previous caption until its active appearance changes.
-                // Repaint the non-client frame and restore its appearance without changing focus.
-                const int NonClientActivate=0x0086;
-                bool active=GetActiveWindow()==hwnd;
-                DefWindowProcW(hwnd,NonClientActivate,new IntPtr(active?0:1),IntPtr.Zero);
-                DefWindowProcW(hwnd,NonClientActivate,new IntPtr(active?1:0),IntPtr.Zero);
-            }
         } catch(DllNotFoundException) {} catch(EntryPointNotFoundException) {}
     }
 }
@@ -766,12 +755,14 @@ sealed class DesktopShell : Form {
     [DllImport("user32.dll",ExactSpelling=true)]
     static extern bool SetWindowPos(IntPtr hWnd,IntPtr hWndInsertAfter,int X,int Y,int cx,int cy,uint uFlags);
     [DllImport("user32.dll",ExactSpelling=true)]
+    static extern bool IsZoomed(IntPtr hWnd);
+    [DllImport("user32.dll",ExactSpelling=true)]
     static extern int GetSystemMetrics(int index);
     [StructLayout(LayoutKind.Sequential)]
     internal struct NativeRect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
     struct NcCalcSizeParams { public NativeRect R0, R1, R2; public IntPtr LpPos; }
-    const uint SwpNoSize=0x0001,SwpNoMove=0x0002,SwpNoActivate=0x0010;
+    const uint SwpNoSize=0x0001,SwpNoMove=0x0002,SwpNoZOrder=0x0004,SwpNoActivate=0x0010,SwpFrameChanged=0x0020;
     readonly TitleBarStrip titleBar;
     readonly EmbeddedBrowserHost embeddedBrowser=new EmbeddedBrowserHost();
     bool ready,initializing,exiting,closePending,dark;
@@ -830,7 +821,8 @@ sealed class DesktopShell : Form {
         updateNotice.Controls.Add(ShellStyle.Button("稍后",DeferRelease));
         Controls.Add(updateNotice);
         updateNotice.BringToFront();
-        ClientSizeChanged+=(s,e)=>{PositionUpdateNotice();titleBar.SyncWindowState(WindowState==FormWindowState.Maximized);};
+        ClientSizeChanged+=(s,e)=>{PositionUpdateNotice();titleBar.SyncWindowState(IsHandleCreated?IsZoomed(Handle):WindowState==FormWindowState.Maximized);};
+        Resize+=(s,e)=>{if(titleBar!=null)titleBar.SyncWindowState(IsHandleCreated?IsZoomed(Handle):WindowState==FormWindowState.Maximized);};
         updateNotice.SizeChanged+=(s,e)=>PositionUpdateNotice();
         assistant.Changed+=RefreshUpdateNotice;
         updateTimer.Tick+=async(s,e)=>await CheckForReleaseAsync(false);
@@ -1043,8 +1035,10 @@ sealed class DesktopShell : Form {
     protected override void OnHandleCreated(EventArgs e) {
         base.OnHandleCreated(e);
         WindowCaption.HideTitleAndIcon(Handle);
+        WindowCaption.ConfigureFramelessChrome(Handle);
         appliedCaptionTheme=null;
         UpdateCaptionTheme();
+        SetWindowPos(Handle,IntPtr.Zero,0,0,0,0,SwpNoMove|SwpNoSize|SwpNoZOrder|SwpNoActivate|SwpFrameChanged);
     }
     internal static NativeRect ComputeClientBoundsForNcCalcSize(int left,int top,int right,int bottom,bool maximized,int frameX,int frameY) {
         if(maximized) {
@@ -1080,23 +1074,29 @@ sealed class DesktopShell : Form {
         if(message.Msg==WmNcCalcSize && message.WParam!=IntPtr.Zero) {
             var nc=(NcCalcSizeParams)Marshal.PtrToStructure(message.LParam,typeof(NcCalcSizeParams));
             NativeRect original=nc.R0;
-            base.WndProc(ref message);
-            nc=(NcCalcSizeParams)Marshal.PtrToStructure(message.LParam,typeof(NcCalcSizeParams));
-            bool max=WindowState==FormWindowState.Maximized;
+            bool max=IsZoomed(Handle);
             int pad=Math.Max(0,GetSystemMetrics(SmCxPaddedBorder));
             int fx=Math.Max(0,GetSystemMetrics(SmCxFrame))+pad;
             int fy=Math.Max(0,GetSystemMetrics(SmCyFrame))+pad;
             nc.R0=ComputeClientBoundsForNcCalcSize(original.Left,original.Top,original.Right,original.Bottom,max,fx,fy);
             Marshal.StructureToPtr(nc,message.LParam,false);
+            message.Result=IntPtr.Zero;
             return;
         }
         base.WndProc(ref message);
-        if(message.Msg==WmNcHitTest && WindowState==FormWindowState.Normal && message.Result==(IntPtr)1) {
-            int lp=message.LParam.ToInt32();
-            Point clientPt=PointToClient(new Point((short)(lp&0xFFFF),(short)((lp>>16)&0xFFFF)));
-            int hit=HitTestResizeBorder(clientPt,ClientSize,false);
-            if(hit!=0) {
-                message.Result=(IntPtr)hit;
+        if(message.Msg==WmNcHitTest && message.Result==(IntPtr)1) {
+            long lp=message.LParam.ToInt64();
+            Point clientPt=PointToClient(new Point(unchecked((short)(lp&0xFFFF)),unchecked((short)((lp>>16)&0xFFFF))));
+            bool zoomed=IsZoomed(Handle);
+            if(!zoomed) {
+                int hit=HitTestResizeBorder(clientPt,ClientSize,false);
+                if(hit!=0) {
+                    message.Result=(IntPtr)hit;
+                    return;
+                }
+            }
+            if(titleBar!=null && titleBar.Visible && titleBar.Bounds.Contains(clientPt)) {
+                message.Result=(IntPtr)2; // HTCAPTION：由系统原生接管平滑拖动、双击最大化与 Aero Snap
                 return;
             }
         }
@@ -1111,9 +1111,7 @@ sealed class DesktopShell : Form {
         appliedCaptionTheme=requested;
         WindowCaption.Apply(Handle,requested);
         WindowCaption.HideTitleAndIcon(Handle);
-        if(requested.HasValue && titleBar!=null) {
-            WindowCaption.EnableTopGlassBackdrop(Handle,titleBar.Height,requested.Value);
-        }
+        WindowCaption.ConfigureFramelessChrome(Handle);
         if(titleBar!=null) titleBar.ApplyTheme(requested!=false);
     }
     void ApplyTheme(bool value) {
