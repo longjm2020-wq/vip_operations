@@ -295,8 +295,28 @@
 }
 .compass-product {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
+  width: 100%;
+}
+.compass-product-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.compass-product-eye-slot {
+  flex: 0 0 26px;
+  width: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.compass-product-eye-btn.ant-btn {
+  width: 26px;
+  min-width: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .compass-product img {
   height: 48px;

@@ -26,7 +26,7 @@
   color: var(--app-subtle);
 }
 .compass-product .compass-mini-trend {
-  margin-left: auto;
+  margin-left: 0;
 }
 .compass-product > div {
   min-width: 0;

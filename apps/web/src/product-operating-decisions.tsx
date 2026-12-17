@@ -658,7 +658,15 @@ export function ProductOperatingDecisions({
               fixed: "left",
               width: 155,
               render: (v, item) => (
-                <span style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 4,
+                    width: "100%",
+                  }}
+                >
                   <Button
                     type="link"
                     className="product-decision-style"
@@ -670,12 +678,13 @@ export function ProductOperatingDecisions({
                     <Button
                       type="text"
                       size="small"
+                      style={{ flex: "none" }}
                       icon={<EyeOutlined />}
                       aria-label={`查看 ${item.styleNo} 360° 全景`}
                       onClick={() => setStyle360(item.styleNo)}
                     />
                   </Tooltip>
-                </span>
+                </div>
               ),
             },
             {

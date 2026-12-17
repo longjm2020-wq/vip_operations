@@ -265,51 +265,59 @@ function DetailTable({
       title: compassLabels[dimension],
       dataIndex: "code",
       fixed: "left",
-      width: preferences.image ? 308 : 268,
-      render: (value, row) => (
-        <div className="compass-product">
-          {preferences.image && (
-            <CompassProductImage
-              image={row.image}
-              code={value}
-              onPreview={setPreview}
+      width: preferences.image ? 316 : 276,
+      render: (value, row) => {
+        const styleTarget = dimension === "style" ? value : row.styleNo;
+        return (
+          <div className="compass-product">
+            {preferences.image && (
+              <CompassProductImage
+                image={row.image}
+                code={value}
+                onPreview={setPreview}
+              />
+            )}
+            <div className="compass-product-meta">
+              <CopyableCode value={value} label={compassLabels[dimension]}>
+                <Button type="link" onClick={() => onDrill(row)}>
+                  {value}
+                </Button>
+              </CopyableCode>
+              {dimension !== "style" && (
+                <small>
+                  <CopyableCode value={row.styleNo} label="款号" fallback={null} />
+                  {row.sizes ? ` · ${row.sizes}` : ""}
+                </small>
+              )}
+            </div>
+            {canCrossRead && (
+              <span className="compass-product-eye-slot">
+                {styleTarget ? (
+                  <Tooltip title="查看同款 360° 全景（销退趋势、决策与分色码库存）">
+                    <Button
+                      className="compass-product-eye-btn"
+                      type="text"
+                      size="small"
+                      icon={<EyeOutlined />}
+                      aria-label={`查看 ${styleTarget} 360° 全景`}
+                      onClick={() => setStyle360(String(styleTarget))}
+                    />
+                  </Tooltip>
+                ) : null}
+              </span>
+            )}
+            <CompassMiniTrend
+              row={row}
+              metric={
+                data.miniMetric || miniMetricForView(preferences.view, dimension)
+              }
+              startDate={data.startDate}
+              endDate={data.endDate}
+              onClick={() => setTrendRow(row)}
             />
-          )}
-          <div>
-            <CopyableCode value={value} label={compassLabels[dimension]}><Button type="link" onClick={() => onDrill(row)}>
-              {value}
-            </Button></CopyableCode>
-            {canCrossRead && (dimension === "style" ? value : row.styleNo) && (
-              <Tooltip title="查看同款 360° 全景（销退趋势、决策与分色码库存）">
-                <Button
-                  type="text"
-                  size="small"
-                  icon={<EyeOutlined />}
-                  aria-label={`查看 ${dimension === "style" ? value : row.styleNo} 360° 全景`}
-                  onClick={() =>
-                    setStyle360(String(dimension === "style" ? value : row.styleNo))
-                  }
-                />
-              </Tooltip>
-            )}
-            {dimension !== "style" && (
-              <small>
-                <CopyableCode value={row.styleNo} label="款号" fallback={null} />
-                {row.sizes ? ` · ${row.sizes}` : ""}
-              </small>
-            )}
           </div>
-          <CompassMiniTrend
-            row={row}
-            metric={
-              data.miniMetric || miniMetricForView(preferences.view, dimension)
-            }
-            startDate={data.startDate}
-            endDate={data.endDate}
-            onClick={() => setTrendRow(row)}
-          />
-        </div>
-      ),
+        );
+      },
     },
     ...(dimension === "style" && canCrossRead
       ? [
