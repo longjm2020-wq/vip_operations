@@ -1,0 +1,134 @@
+.xuti-engines .xe-runtimes,
+.xuti-engines .xe-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.xuti-engines .xe-runtimes {
+  justify-content: flex-start;
+  gap: 8px 20px;
+  margin: 16px 0;
+}
+.xuti-engines .xe-runtimes > button:last-child {
+  margin-left: auto;
+}
+.xuti-engines .xe-layout {
+  display: grid;
+  grid-template-columns: 238px minmax(0, 1fr);
+  height: clamp(360px, 60vh, 640px);
+  border: 1px solid var(--app-border, #8884);
+  border-radius: 16px;
+  overflow: hidden;
+}
+.xuti-engines .xe-layout > aside {
+  overflow: auto;
+  padding: 16px 12px;
+  background: rgba(115, 133, 165, 0.065);
+}
+.xuti-engines .xe-layout > section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  min-width: 0;
+  overflow: auto;
+}
+.xuti-engines .xe-heading {
+  overflow-wrap: anywhere;
+  flex-shrink: 0;
+}
+.xuti-engines .xe-add {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+.xuti-engines .xe-account {
+  display: grid;
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  padding: 10px 12px;
+  gap: 4px;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  border-radius: 10px;
+  margin-top: 8px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.xuti-engines .xe-account:hover {
+  background: rgba(80, 130, 215, 0.06);
+}
+.xuti-engines .xe-account[aria-pressed="true"] {
+  border-color: rgba(64, 130, 235, 0.5);
+  background: rgba(64, 130, 235, 0.11);
+}
+.xuti-engines .xe-note,
+.xuti-engines .xe-account span,
+.xuti-engines small,
+.xuti-engines p {
+  color: var(--app-secondary, #778499);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.xuti-engines .xe-note {
+  margin-top: 14px;
+}
+.xuti-engines .xe-empty {
+  margin: auto;
+  max-width: 380px;
+  padding: 30px 16px;
+  text-align: center;
+}
+.xuti-engines .xe-empty b {
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+.xuti-engines .xe-chat {
+  flex: 1;
+  overflow: auto;
+  min-height: 100px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-right: 6px;
+}
+.xuti-engines .xe-question,
+.xuti-engines .xe-answer,
+.xuti-engines .xe-error {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  line-height: 1.75;
+}
+.xuti-engines .xe-question {
+  margin: 0 0 12px auto;
+  padding: 9px 14px;
+  width: fit-content;
+  max-width: 90%;
+  border-radius: 14px 14px 4px;
+  background: rgba(64, 130, 235, 0.13);
+}
+.xuti-engines .xe-error {
+  color: #d46b32;
+  margin-bottom: 8px;
+}
+@media (max-width: 720px) {
+  .xuti-engines .xe-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(280px, 1fr);
+    height: 65vh;
+    overflow: auto;
+  }
+  .xuti-engines .xe-layout > aside {
+    max-height: 21vh;
+  }
+  .xuti-engines .xe-layout > section {
+    padding: 12px;
+  }
+  .xuti-engines .xe-empty {
+    padding: 10px;
+  }
+}

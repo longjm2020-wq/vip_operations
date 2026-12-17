@@ -13,6 +13,8 @@ import { ApiExcludeEndpoint } from "@nestjs/swagger";
 import { Response } from "express";
 import { db, one, rows } from "../../../../../packages/database/src/index.js";
 import { z } from "zod";
+import { recordDesktopUsage, desktopUsageSchema } from "../../ai-metering.js";
+import { assertUserAiQuota } from "../../ai-user-quota.js";
 import {
   availableWorkspaceTools,
   workspaceDefaults,
@@ -201,6 +203,23 @@ export class PersonalWorkspaceController {
     @Body() input: unknown,
   ) {
     return saveRealtimeCaptions(context(request), id, input);
+  }
+  @Get("assistant/subscriptions/owner")
+  async subscriptionOwner(
+    @Req() request: AuthRequest,
+    @Query("run") run: string | undefined,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    requireAssistant(context(request));
+    response.setHeader("Cache-Control", "private, no-store");
+    if (run === "1") await assertUserAiQuota(String(request.actor.id));
+    return { owner: String(request.actor.id), csrf: request.actor.csrfToken };
+  }
+  @Post("assistant/subscriptions/usage")
+  async subscriptionUsage(@Req() request: AuthRequest, @Body() input: unknown) {
+    requireAssistant(context(request));
+    await recordDesktopUsage(String(request.actor.id), parse(desktopUsageSchema, input));
+    return { recorded: true };
   }
   @Get("assistant/capabilities")
   async agentCapabilities(

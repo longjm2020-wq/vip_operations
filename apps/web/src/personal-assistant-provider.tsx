@@ -154,6 +154,7 @@ import type {
   AgentJob,
 } from "../../../packages/contracts/src/assistant-agent";
 import { AssistantModelPicker } from "./assistant-model-picker";
+import { SubscriptionEngines } from "./subscription-engines";
 import { AssistantModelPickerConfigPanel } from "./assistant-model-picker-config";
 import {
   AUTO_CHAT_MODEL_ID,
@@ -342,6 +343,10 @@ export function PersonalAssistantProvider({
   const queryClient = useQueryClient();
   const location = useLocation();
   const inWorkspace = location.pathname === "/my-workspace";
+  const [enginesOpen,setEnginesOpen] = useState(false);
+  useEffect(()=>{
+    setEnginesOpen(inWorkspace && new URLSearchParams(location.search).get("engines")==="1");
+  },[inWorkspace,location.search,user.id]);
   const available = assistantNavigationTools({
     permissions: user.permissions,
     roleCodes: user.roleCodes,
@@ -4297,6 +4302,9 @@ export function PersonalAssistantProvider({
     setText(next);
   };
   const composerVisibleOnStage = !docked || activeStage === "ambient";
+  const enginesButton = allowed && inWorkspace && (
+    <Button size="small" type="text" title="管理个人订阅，打开独立文字对话" onMouseDown={e=>e.preventDefault()} onClick={()=>setEnginesOpen(true)}>多引擎</Button>
+  );
   const sender = (mode: boolean | "floating" | "codex" = false) => {
     const inDrawer = mode === true;
     const isFloatingDock = mode === "floating" || mode === false;
@@ -4435,6 +4443,7 @@ export function PersonalAssistantProvider({
             <span>{composerPlaceholder}</span>
           </button>
           <div className="assistant-compose-pill-actions">
+            {enginesButton}
             <Button
               type="text"
               shape="circle"
@@ -4653,6 +4662,7 @@ export function PersonalAssistantProvider({
             }
             actions={
               <div className="assistant-send-actions">
+              {enginesButton}
                 {!externalMode && !desktopOnlyPrompt &&
                   (!docked || draftRoute?.kind === "site") && (
                   <AssistantModelPicker
@@ -5874,6 +5884,7 @@ export function PersonalAssistantProvider({
       }}
     >
       {children}
+      {allowed && inWorkspace && <SubscriptionEngines key={user.id} open={enginesOpen} close={()=>setEnginesOpen(false)} owner={String(user.id)} draft={text} />}
       <VoicePresentationPanel
         voiceActive={realtimeVoice.active}
         speaking={realtimeVoice.state === "speaking"}

@@ -3,6 +3,7 @@ import { AiHubMixSettings } from "./aihubmix-settings";
 import { BailianSettings } from "./bailian-settings";
 import { SanbaoSettings } from "./sanbao-settings";
 import { SmartModelPanel } from "./smart-model-panel";
+import { SubscriptionEngines } from "./subscription-engines";
 import { AssistantModelPickerConfigPanel } from "./assistant-model-picker-config";
 import { AiDailyUsageDashboard } from "./ai-daily-usage-dashboard";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -203,6 +204,7 @@ export function AiModelManagementPage({
   connections?: ReactNode;
 }) {
   const user = useUser();
+  const [enginesOpen,setEnginesOpen] = useState(false);
   const client = useQueryClient();
   const { message } = App.useApp();
   const [params, setParams] = useSearchParams();
@@ -443,6 +445,7 @@ export function AiModelManagementPage({
   };
 
   const configureRowChannel = (row: AiManagementRow) => {
+    if(row.id==="assistant_subscription")return setEnginesOpen(true);
     if (
       row.mode === "voice" ||
       row.id === "commerce_bailian_speech" ||
@@ -752,11 +755,13 @@ export function AiModelManagementPage({
 
   return (
     <div className="ai-management">
+      <SubscriptionEngines key={user.id} owner={String(user.id)} settings open={enginesOpen} close={()=>setEnginesOpen(false)} />
       <Header
         title="AI 模型管理"
         subtitle="功能模型配置、算力渠道与用量"
         extra={
-          <Space size={8}>
+          <Space size={8} wrap>
+            <Button onClick={()=>setEnginesOpen(true)}>订阅账号</Button>
             <Button
               icon={<SyncOutlined spin={busy === "__sync_all__"} />}
               loading={busy === "__sync_all__"}

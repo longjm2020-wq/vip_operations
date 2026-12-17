@@ -43,6 +43,9 @@ static partial class ShellPolicy {
         var parser=new JavaScriptSerializer { MaxJsonLength=262144, RecursionLimit=16 };
         var d=AssistantForm.D(parser.DeserializeObject(raw));
         string channel=AssistantForm.S(d,"channel"), action=AssistantForm.S(d,"action");
+        if(channel=="xuti-desktop" && action.StartsWith("engine-",StringComparison.Ordinal)){
+            SubscriptionEngines.Validate(d,action,source,current);return d;
+        }
         bool localSession=action.StartsWith("local-session-",StringComparison.Ordinal)||action=="local-jst-export"||action=="local-compass-download";
         if(channel=="xuti-desktop" && action.StartsWith("workspace-",StringComparison.Ordinal)){
             if(raw.Length>8192 || new Uri(source).AbsolutePath!="/my-workspace" ||
@@ -860,7 +863,7 @@ sealed class DesktopShell : Form {
             }
             exiting=true;BeginInvoke(new Action(Close));
         };
-        FormClosed+=(s,e)=>{StopIndependent();if(tools!=null)tools.Dispose();if(independent!=null)independent.Dispose();foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
+        FormClosed+=(s,e)=>{SubscriptionEngines.StopAll();StopIndependent();if(tools!=null)tools.Dispose();if(independent!=null)independent.Dispose();foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
         ShellStyle.Apply(this,false);
         BackColor=Color.FromArgb(4,8,20);
         workPanel.BackColor=Color.FromArgb(4,8,20);
@@ -1285,7 +1288,7 @@ sealed class DesktopShell : Form {
             core.Settings.IsWebMessageEnabled=true;core.Settings.IsPasswordAutosaveEnabled=false;
             core.Settings.IsGeneralAutofillEnabled=false;
             core.NavigationStarting+=(s,e)=>{
-                navigation++;
+                navigation++;SubscriptionEngines.StopAll();
                 StopIndependent();
                 ClearLocalMedia();
                 embeddedBrowser.HidePanel();
@@ -1307,13 +1310,14 @@ sealed class DesktopShell : Form {
                 Uri u;if(!Uri.TryCreate(e.Request.Uri,UriKind.Absolute,out u)||!ShellPolicy.Trusted(e.Request.Uri))return;
                 if((u.AbsolutePath=="/api/v1/auth/logout"&&e.Response.StatusCode<300)||(u.AbsolutePath=="/api/v1/auth/me"&&e.Response.StatusCode==401)) {
                     ClearLocalMedia();
+                    SubscriptionEngines.StopAll();
                     try{await assistant.Disconnect();}catch{}
                 }
             };
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",localSessionHub:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,localSessionHub:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -1324,6 +1328,7 @@ sealed class DesktopShell : Form {
                 };
                 addEventListener('DOMContentLoaded', () => {new MutationObserver(theme).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});theme();});
             })();");
+            if(!IsolatedWindows.Child&&!IsolatedWindows.Guest)SubscriptionEngines.Warmup(false);
             ready=true;splash.UpdateStage("正在连接你的工作台…",72f);core.Navigate(pendingUrl);
         } catch(Exception problem) {
             if(!exiting && !IsDisposed && !closePending)ShowNotice(
@@ -1337,6 +1342,16 @@ sealed class DesktopShell : Form {
         try {
             var data=ShellPolicy.Message(e.Source,workspace.CoreWebView2.Source,e.WebMessageAsJson);
             string action=AssistantForm.S(data,"action");id=AssistantForm.S(data,"id");
+            if(action.StartsWith("engine-",StringComparison.Ordinal)){
+                if(IsolatedWindows.Child||IsolatedWindows.Guest)throw new InvalidOperationException("请使用主电脑桌面端。");
+                string path=new Uri(e.Source).AbsolutePath;
+                var cookies=await workspace.CoreWebView2.CookieManager.GetCookiesAsync(ShellPolicy.Origin+"/api/v1/my-workspace/assistant/subscriptions/owner");
+                var session=cookies.FirstOrDefault(c=>c.Name=="session");
+                if(session==null||version!=navigation||exiting)throw new InvalidOperationException("请重新登录小序。");
+                string cookie=session.Value;
+                var result=await SubscriptionEngines.Execute(data,cookie,()=>version==navigation&&!exiting&&ShellPolicy.Trusted(workspace.CoreWebView2.Source)&&new Uri(workspace.CoreWebView2.Source).AbsolutePath==path);
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=result});return;
+            }
             if(action.StartsWith("workspace-",StringComparison.Ordinal)){
                 object result;
                 if(action.StartsWith("workspace-child-",StringComparison.Ordinal)){

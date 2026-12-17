@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { db, one } from "../../../packages/database/src/index.js";
 import { isCompatibleModelId } from "./ai-chat-response.js";
@@ -566,4 +567,29 @@ export async function aiFetch(
     statusText: response.statusText,
     headers: response.headers,
   });
+}
+
+// Device telemetry is intentionally separate from trusted financial receipts.
+// Neither provider request ids, amounts, credits nor user ids are client inputs.
+const desktopTokens = z.number().int().min(0).max(100_000_000).nullable();
+export const desktopUsageSchema = z.object({
+  run: z.string().uuid(),
+  engine: z.enum(["codex", "antigravity"]),
+  success: z.boolean(),
+  input: desktopTokens,
+  output: desktopTokens,
+  total: desktopTokens,
+  cached: desktopTokens,
+}).strict();
+export async function recordDesktopUsage(
+  owner: string,
+  usage: z.infer<typeof desktopUsageSchema>,
+) {
+  await db.$executeRawUnsafe(
+    "INSERT INTO public.ai_model_usage(id,feature_id,source,model,user_id,provider_request_id,status,input_tokens,output_tokens,total_tokens,cached_tokens,error_code,completed_at) VALUES($1::uuid,'assistant_subscription',$2,$3,$4::bigint,$5,$6,$7,$8,$9,$10,$11,now()) ON CONFLICT DO NOTHING",
+    randomUUID(), "desktop." + usage.engine, usage.engine + " · 官方默认",
+    owner, owner + "/" + usage.run, usage.success ? "success" : "failed",
+    usage.input, usage.output, usage.total, usage.cached,
+    usage.success ? null : "DESKTOP_INCOMPLETE",
+  );
 }

@@ -52,6 +52,7 @@ export function classifyFeatureUsageCategory(featureId: string): AiUsageCategory
   if (
     [
       "assistant_chat",
+      "assistant_subscription",
       "assistant_employee",
       "assistant_intent",
       "assistant_task_planner",

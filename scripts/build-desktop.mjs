@@ -155,6 +155,7 @@ const args = [
     path.join(build, "Microsoft.Web.WebView2.WinForms.dll"),
   ].map((n) => `/reference:${n}`),
   path.join(root, "apps/desktop/XutiDesktop.cs"),
+  path.join(root, "apps/desktop/SubscriptionEngines.cs"),
   path.join(root, "apps/desktop/IndependentBrowser.cs"),
   path.join(root, "apps/desktop/MachineSetup.cs"),
   path.join(root, "apps/desktop/IsolatedWindows.cs"),

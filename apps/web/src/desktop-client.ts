@@ -41,6 +41,7 @@ declare global {
       independentWork?: true;
       autoChild?: boolean;
       smartApps?: boolean;
+      subscriptionEngines?: true;
       localSessionHub?: true;
       localMediaIndex?: true;
       localFolderPicker?: true;

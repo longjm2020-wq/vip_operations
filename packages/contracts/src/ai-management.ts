@@ -1,5 +1,13 @@
 export const aiFeatures = [
   {
+    id: "assistant_subscription",
+    name: "小序多引擎 · 个人订阅",
+    group: "小序",
+    href: "/my-workspace?assistant=chat&engines=1",
+    boundary: "Windows 桌面端独立文字会话。由本人选定本机账号和官方 CLI，使用该引擎默认模型，不调用小序付费 API。仅记录设备上报的用量，订阅权益与超额设置以服务商为准。",
+    kind: "fixed",
+  },
+  {
     id: "assistant_chat",
     name: "小序互动对话",
     group: "小序",
