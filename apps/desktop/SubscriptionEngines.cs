@@ -15,7 +15,7 @@ using System.Web.Script.Serialization;
 
 namespace XutiDesktop {
 // Private, versioned installs. No PATH, shell command, script or credential supplied by WebView.
-static class SubscriptionEngines {
+static partial class SubscriptionEngines {
     const string Codex="codex", Google="antigravity";
     const string PackageHash="f46df8a75169eb560dc97aad9d1d70dd25a485a92327d876e22920607ea4f440";
     const string CodexHash="6eec5fe53d543a96e588e4c21810824b31154770dea9dac1ad2c1d9c8a177c42";
@@ -37,9 +37,36 @@ static class SubscriptionEngines {
     static InvalidOperationException Error(string text){return new InvalidOperationException(text);}
     static bool Verified(string file,string expected) {
         if(!File.Exists(file))return false;
-        using(var stream=File.OpenRead(file))
-        using(HashAlgorithm hash=expected.Length==128?(HashAlgorithm)SHA512.Create():SHA256.Create())
+        using(var stream=OpenBinary(file))return Checksum(stream,expected);
+    }
+    static FileStream OpenBinary(string path){
+        return new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,262144,FileOptions.SequentialScan);
+    }
+    static bool Checksum(FileStream stream,string expected){
+        using(HashAlgorithm hash=expected.Length==128?(HashAlgorithm)new SHA512Cng():new SHA256Cng())
             return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","").ToLowerInvariant()==expected;
+    }
+    // Hold the verified binary open without write/delete sharing. A redirected
+    // parent directory must still resolve to the same volume and file index.
+    static readonly Dictionary<string,FileStream> pins=new Dictionary<string,FileStream>();
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    struct FileInfoNative {
+        public uint attributes,createdLo,createdHi,accessLo,accessHi,writeLo,writeHi,volume,sizeHi,sizeLo,links,indexHi,indexLo;
+    }
+    [System.Runtime.InteropServices.DllImport("kernel32.dll",SetLastError=true)]
+    static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle,out FileInfoNative info);
+    static bool SameFile(FileStream a,FileStream b){
+        FileInfoNative first,second;
+        return GetFileInformationByHandle(a.SafeFileHandle,out first)&&GetFileInformationByHandle(b.SafeFileHandle,out second)
+            &&first.volume==second.volume&&first.indexHi==second.indexHi&&first.indexLo==second.indexLo;
+    }
+    static bool Pinned(string engine){
+        lock(Sync){
+            FileStream pin;
+            if(!pins.TryGetValue(engine,out pin))return false;
+            try{using(var candidate=OpenBinary(Binary(engine)))if(SameFile(pin,candidate))return true;}catch{}
+            pins.Remove(engine);pin.Dispose();states[engine]="安装失败";return false;
+        }
     }
     // Parse only regular executable entries from the digest-pinned npm tarball.
     static void CopyBytes(Stream src,Stream dest,long length) {
@@ -70,17 +97,33 @@ static class SubscriptionEngines {
         }
         throw new InvalidDataException();
     }
-    static void Install(string engine,string path,Action<string> fetch) {
+    static void Install(string engine,string path,Action<string> fetch,bool pin=false) {
         string digest=engine==Codex?CodexHash:GoogleHash;
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string temp=path+".partial", package=path+".tgz";
         try {
-            if(Verified(path,digest))return;
+            if(File.Exists(path)){
+                var stream=OpenBinary(path);
+                try{
+                    if(Checksum(stream,digest)){
+                        if(pin){lock(Sync)pins.Add(engine,stream);stream=null;}
+                        return;
+                    }
+                }finally{if(stream!=null)stream.Dispose();}
+            }
             if(engine==Codex){fetch(package);Extract(package,temp);}
             else fetch(temp);
             if(!Verified(temp,digest))throw new InvalidDataException();
             if(File.Exists(path))File.Replace(temp,path,null);
             else File.Move(temp,path);
+            if(pin){
+                var installed=OpenBinary(path);
+                try{
+                    if(!Checksum(installed,digest))throw new InvalidDataException();
+                    lock(Sync)pins.Add(engine,installed);
+                    installed=null;
+                }finally{if(installed!=null)installed.Dispose();}
+            }
         } finally {
             foreach(string f in new[]{temp,package})try{File.Delete(f);}catch{}
         }
@@ -110,14 +153,20 @@ static class SubscriptionEngines {
             states[engine]="正在检查";
             Task.Run(()=>{
                 string state="就绪";
-                try{Install(engine,Binary(engine),file=>Download(engine,file));}
+                try{Install(engine,Binary(engine),file=>Download(engine,file),true);}
                 catch{state="安装失败";}
                 lock(Sync)states[engine]=state;
             });
         }
     }
     static string State(string engine){lock(Sync){string s;return states.TryGetValue(engine,out s)?s:"待检查";}}
-    public static void StopAll(){lock(Sync)foreach(var job in jobs.Values)job.Cancel();}
+    public static void StopAll(){
+        lock(Sync){
+            foreach(var job in jobs.Values)job.Cancel();
+            foreach(var session in idle.Values)session.Dispose();
+            idle.Clear();
+        }
+    }
     static bool Identifier(string s){Guid id;return Guid.TryParseExact(s,"D",out id) && s==id.ToString();}
     static string OwnerRoot(string owner){
         if(!Regex.IsMatch(owner,@"\A[1-9][0-9]{0,19}\z"))throw Error("请重新登录小序。");
@@ -142,8 +191,25 @@ static class SubscriptionEngines {
             case "engine-chat":
                 if(path!="/my-workspace"||String.IsNullOrWhiteSpace(S(d,"prompt"))||S(d,"prompt").Length>16000||S(d,"prompt").Contains("\0"))throw Error("仅支持工作台内最多 16000 字的文字对话。");
                 fields.Add("prompt");
+                if(d.ContainsKey("previous")){
+                    var last=S(d,"previous");var question=S(d,"question");
+                    if((last!=""&&!Identifier(last))||String.IsNullOrWhiteSpace(question)||question.Length>12000||
+                       !S(d,"prompt").EndsWith(question,StringComparison.Ordinal))throw Error("对话参数无效。");
+                    fields.Add("previous");fields.Add("question");
+                    if(d.ContainsKey("format")){
+                        fields.AddRange(new[]{"effort","format","search","images","material"});
+                        if(!new[]{"","low","medium","high"}.Contains(S(d,"effort"))||
+                           !new[]{"text","json","image"}.Contains(S(d,"format"))||
+                           !new[]{"off","live"}.Contains(S(d,"search"))||
+                           S(d,"material").Length>48000||S(d,"material").Contains("\0"))
+                            throw Error("不支持的能力设置或资料过长。");
+                        string images=S(d,"images");
+                        if(images!=""&&(images.Length>4000000||images.Split('|').Length>3||
+                            images.Split('|').Any(image=>!ValidImage(image,true))))throw Error("图片无效或过大。");
+                    }
+                }
                 goto case "engine-login";
-            case "engine-login":case "engine-check":case "engine-logout":case "engine-remove":case "engine-stop":
+            case "engine-login":case "engine-check":case "engine-logout":case "engine-remove":case "engine-stop":case "engine-release":
                 if(!Identifier(S(d,"profile")))throw Error("账号无效");
                 fields.Add("profile");break;
             default:throw Error("不支持的操作");
@@ -152,23 +218,38 @@ static class SubscriptionEngines {
     }
 
     const string Endpoint=ShellPolicy.Origin+"/api/v1/my-workspace/assistant/subscriptions/";
-    static HttpClient Client(string cookie){
-        var handler=new HttpClientHandler{AllowAutoRedirect=false};
-        handler.CookieContainer.Add(new Uri(Endpoint),new Cookie("session",cookie,"/"));
-        return new HttpClient(handler){Timeout=TimeSpan.FromSeconds(20)};
+    // Pool TLS connections only. Session cookies and CSRF tokens belong to
+    // each individual request, never to a shared handler or default headers.
+    static readonly HttpClient transport=new HttpClient(new HttpClientHandler{
+        AllowAutoRedirect=false,UseCookies=false
+    }){Timeout=TimeSpan.FromSeconds(20)};
+    static HttpRequestMessage Request(string cookie,string path,HttpMethod method){
+        var request=new HttpRequestMessage(method,Endpoint+path);
+        request.Headers.Add("Cookie","session="+cookie);
+        return request;
     }
-    public static async Task<object> Execute(Dictionary<string,object> d,string cookie,Func<bool> current) {
+    public static async Task<object> Execute(Dictionary<string,object> d,string cookie,Func<bool> current,Action<string,string> progress) {
         string action=S(d,"action"), owner=S(d,"owner"), profile=S(d,"profile");
         bool chat=action=="engine-chat";
         string dir=OwnerRoot(owner), home=Path.Combine(dir,profile);
-        using(var client=Client(cookie)){
+        using(var check=Request(cookie,"owner"+(chat?"?run=1":""),HttpMethod.Get)){
             if(action=="engine-stop"){
                 lock(Sync){CancellationTokenSource stop;if(jobs.TryGetValue(home,out stop))stop.Cancel();}
                 return new{ok=true};
             }
-            var identity=await client.GetAsync(Endpoint+"owner"+(chat?"?run=1":""));
-            if(!identity.IsSuccessStatusCode)throw Error("请检查登录、助理权限和使用限额。");
-            var actor=Sub(D(Json().DeserializeObject(await identity.Content.ReadAsStringAsync())),"data");
+            if(action=="engine-release"){Release(home);return new{ok=true};}
+            bool exclusive=profile!="";
+            var cancel=new CancellationTokenSource();
+            if(exclusive)lock(Sync){
+                if(jobs.ContainsKey(home)){cancel.Dispose();throw Error("这个账号有正在进行的操作。");}
+                jobs.Add(home,cancel);
+            }
+            try {
+            Dictionary<string,object> actor;
+            using(var identity=await transport.SendAsync(check,cancel.Token)){
+                if(!identity.IsSuccessStatusCode)throw Error("请检查登录、助理权限和使用限额。");
+                actor=Sub(D(Json().DeserializeObject(await identity.Content.ReadAsStringAsync())),"data");
+            }
             if(!current()||S(actor,"owner")!=owner)throw Error("工作台账号已变化，请刷新。");
             Directory.CreateDirectory(dir);
             if(action=="engine-list"||action=="engine-retry") {
@@ -184,31 +265,33 @@ static class SubscriptionEngines {
             }
             string engine=Read(home,"engine");
             if(!Engines.Contains(engine))throw Error("账号已移除");
-            var cancel=new CancellationTokenSource();
-            lock(Sync){
-                if(jobs.ContainsKey(home))throw Error("这个账号有正在进行的操作。");
-                jobs.Add(home,cancel);
-            }
-            try {
+                if(chat&&engine!=Codex&&(S(d,"search")=="live"||S(d,"images")!=""||S(d,"format")=="image"))
+                    throw Error("此引擎未接入该项能力。");
+                if(action=="engine-login"||action=="engine-logout"||action=="engine-remove")Release(home);
                 if(action=="engine-rename"){File.WriteAllText(Path.Combine(home,"label"),S(d,"label").Trim());return new{ok=true};}
                 if(action=="engine-remove"){
                     if(Read(home,"status")!="已退出"&&File.Exists(Path.Combine(home,"bound")))throw Error("请先退出官方账号。");
                     Directory.Delete(home,true);return new{ok=true};
                 }
                 if(State(engine)!="就绪")throw Error("请等待环境就绪，安装失败时可重试。");
-                var reply=await Task.Run(()=>Run(engine,home,action,S(d,"prompt"),cancel.Token));
+                var reply=await Task.Run(()=>Run(engine,home,action,d,progress,cancel.Token));
+                if(chat&&reply.ok)progress("complete",reply.text);
                 bool recorded=true;
                 if(chat&&reply.started){
                     try{
-                        client.DefaultRequestHeaders.Add("X-CSRF-Token",S(actor,"csrf"));
-                        client.DefaultRequestHeaders.Add("Origin",ShellPolicy.Origin);
-                        var body=Json().Serialize(new{run=S(d,"id"),engine,success=reply.ok,input=reply.input,output=reply.output,total=reply.total,cached=reply.cached});
-                        using(var result=await client.PostAsync(Endpoint+"usage",new StringContent(body,Utf8,"application/json")))recorded=result.IsSuccessStatusCode;
+                        using(var post=Request(cookie,"usage",HttpMethod.Post)){
+                            post.Headers.Add("X-CSRF-Token",S(actor,"csrf"));
+                            post.Headers.Add("Origin",ShellPolicy.Origin);
+                            var body=Json().Serialize(new{run=S(d,"id"),engine,success=reply.ok,input=reply.input,output=reply.output,total=reply.total,cached=reply.cached});
+                            post.Content=new StringContent(body,Utf8,"application/json");
+                            using(var result=await transport.SendAsync(post))recorded=result.IsSuccessStatusCode;
+                        }
                     }catch{recorded=false;}
                 }
                 if(!current())throw Error("工作台已关闭");
-                return new{success=reply.ok,text=reply.text,recorded,reply.input,reply.output,reply.total};
-            } finally {lock(Sync)jobs.Remove(home);cancel.Dispose();}
+                return new{success=reply.ok,text=reply.text,recorded,reply.input,reply.output,reply.total,reply.cached,reply.reused,reply.context,reply.image,reply.searched,continuation=reply.ok&&chat?S(d,"id"):""};
+            } catch(OperationCanceledException){throw Error(cancel.IsCancellationRequested?"操作已停止":"检查登录超时，请重试。");}
+            finally {if(exclusive)lock(Sync)jobs.Remove(home);cancel.Dispose();}
         }
     }
     static string Read(string home,string key){
@@ -226,7 +309,9 @@ static class SubscriptionEngines {
         }
     }
     class Result{
-        public bool ok,started;
+        public bool ok,started,reused,searched;
+        public string image="";
+        public int? context;
         public string text="";
         public int? input,output,total,cached;
     }
@@ -234,29 +319,6 @@ static class SubscriptionEngines {
         object v;if(!d.TryGetValue(name,out v)||!(v is int)||(int)v<0)return null;
         return (int)v;
     }
-    static void Parse(Result r,string engine,string output){
-        foreach(string line in output.Split('\n')){
-            if(!line.TrimStart().StartsWith("{"))continue;
-            Dictionary<string,object> item;
-            try{item=D(Json().DeserializeObject(line));}catch{continue;}
-            Dictionary<string,object> usage;
-            if(engine==Codex){
-                string kind=S(item,"type");
-                if(kind=="item.completed"&&S(Sub(item,"item"),"type")=="agent_message")r.text=S(Sub(item,"item"),"text");
-                if(kind!="turn.completed")continue;
-                usage=Sub(item,"usage");r.ok=true;
-            }else{
-                if(S(item,"event")!="result")continue;
-                var result=Sub(item,"result");r.text=S(result,"response");
-                r.ok=S(result,"status")=="SUCCESS";usage=Sub(result,"usage");
-            }
-            r.input=Tokens(usage,"input_tokens");r.output=Tokens(usage,"output_tokens");
-            r.cached=Tokens(usage,engine==Codex?"cached_input_tokens":"cache_read_tokens");
-            r.total=Tokens(usage,"total_tokens")??(engine==Codex?r.input+r.output:null);
-        }
-        r.ok=r.ok&&!String.IsNullOrWhiteSpace(r.text)&&r.text.Length<=128000;
-    }
-
     static ProcessStartInfo StartInfo(string engine,string home,string op){
         bool codex=engine==Codex, interactive=op=="login";
         string data=Path.Combine(home,"data"), work=Path.Combine(home,"chat");
@@ -272,7 +334,7 @@ static class SubscriptionEngines {
             p.EnvironmentVariables["CODEX_HOME"]=data;
             File.WriteAllText(Path.Combine(data,"config.toml"),"cli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\nweb_search = \"disabled\"\n",Utf8);
             p.Arguments=op=="status"?"login status":op=="chat"?
-                "exec --json --sandbox read-only --disable shell_tool --disable unified_exec --skip-git-repo-check --ephemeral -":op;
+                "app-server --disable shell_tool --disable unified_exec --listen stdio://":op;
         }else{
             p.EnvironmentVariables["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]="true";
             p.EnvironmentVariables["AGY_CLI_DISABLE_AUTO_UPDATE"]="true";
@@ -283,7 +345,7 @@ static class SubscriptionEngines {
         }
         return p;
     }
-    static int Invoke(ProcessStartInfo info,string input,CancellationToken token,out string output){
+    static int Invoke(ProcessStartInfo info,CancellationToken token,out string output){
         output="";
         token.ThrowIfCancellationRequested();
         using(var process=new Process{StartInfo=info}){
@@ -292,16 +354,10 @@ static class SubscriptionEngines {
                 if(!info.RedirectStandardOutput){process.WaitForExit();return process.ExitCode;}
                 var stdout=process.StandardOutput.ReadToEndAsync();
                 var stderr=process.StandardError.ReadToEndAsync();
-                try{
-                    if(input!=null){
-                        byte[] bytes=Utf8.GetBytes(input+"\n");
-                        process.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
-                    }
-                    process.StandardInput.Close();
-                }catch(IOException){}
+                process.StandardInput.Close();
                 process.WaitForExit();
                 if(!Task.WaitAll(new Task[]{stdout,stderr},5000))throw Error("引擎未正常退出，请重新检测。");
-                output=stdout.Result+(input==null?"\n"+stderr.Result:"");
+                output=stdout.Result+"\n"+stderr.Result;
                 token.ThrowIfCancellationRequested();
                 return process.ExitCode;
             }
@@ -309,32 +365,44 @@ static class SubscriptionEngines {
     }
     static bool SignedIn(string engine,string home,CancellationToken token){
         string status;
-        int code=Invoke(StartInfo(engine,home,"status"),null,token,out status);
+        int code=Invoke(StartInfo(engine,home,"status"),token,out status);
         if(code==1&&Regex.IsMatch(status,"not (signed|logged) in",RegexOptions.IgnoreCase))return false;
         if(code!=0||Regex.IsMatch(status,@"api[ _-]?key|pay.as.you.go|application default credentials",RegexOptions.IgnoreCase)||
             (engine==Codex&&!status.Contains("Logged in using ChatGPT")))throw Error("无法确认订阅登录，请检查官方账号。");
         return true;
     }
-    static Result Run(string engine,string home,string action,string prompt,CancellationToken token){
+    static Result Run(string engine,string home,string action,Dictionary<string,object> request,Action<string,string> progress,CancellationToken token){
         var r=new Result();
         using(var timer=CancellationTokenSource.CreateLinkedTokenSource(token)){
             timer.CancelAfter(TimeSpan.FromMinutes(action=="engine-check"?1:10));
             try{
                 var ct=timer.Token;
-                if(!Verified(Binary(engine),engine==Codex?CodexHash:GoogleHash)){
+                if(!Pinned(engine)){
+                    Release(home);
                     lock(Sync)states[engine]="安装失败";
                     throw Error("引擎校验失败，请修复后重试。");
                 }
                 string status=Path.Combine(home,"status"), unused;
+                if(action=="engine-chat"&&File.Exists(Path.Combine(home,"bound"))){
+                    var warm=Take(home,S(request,"previous"));
+                    if(warm!=null&&!warm.Matches(request)){warm.Dispose();warm=null;}
+                    if(warm!=null){
+                        r.reused=true;
+                        Exchange(warm,r,home,request,progress,ct);
+                        File.WriteAllText(status,r.ok?"对话已验证":"上次对话失败");
+                        return r;
+                    }
+                }
                 bool signed=SignedIn(engine,home,ct);
+                if(!signed)Release(home);
                 if(signed&&!File.Exists(Path.Combine(home,"bound")))throw Error("检测到未绑定的已有登录，已阻止使用。请重新添加独立账号。");
                 if(action=="engine-login"&&!signed){
                     File.WriteAllText(Path.Combine(home,"bound"),"1");
-                    Invoke(StartInfo(engine,home,"login"),null,ct,out unused);
+                    Invoke(StartInfo(engine,home,"login"),ct,out unused);
                     signed=SignedIn(engine,home,ct);
                 }
                 if(action=="engine-logout"&&signed){
-                    Invoke(StartInfo(engine,home,"logout"),null,ct,out unused);
+                    Invoke(StartInfo(engine,home,"logout"),ct,out unused);
                     signed=SignedIn(engine,home,ct);
                 }
                 if(!signed)File.WriteAllText(status,"已退出");
@@ -346,18 +414,17 @@ static class SubscriptionEngines {
                     return r;
                 }
                 if(!signed)throw Error("当前账号需要重新登录。");
-                string output;
-                var info=StartInfo(engine,home,"chat");
-                string input=engine==Codex?prompt:Json().Serialize(new{@event="user",message=new{content=prompt}});
-                r.started=true;
-                int exit=Invoke(info,input,ct,out output);
-                Parse(r,engine,output);
-                r.ok=r.ok&&exit==0;
-                if(!r.ok)r.text="未收到完整回复。请检查登录、网络和官方额度。未切换其他账号或 API。";
+                progress("starting","");
+                Exchange(new LiveSession(engine,ChatInfo(engine,home,request),request),r,home,request,progress,ct);
                 File.WriteAllText(status,r.ok?"对话已验证":"上次对话失败");
             }catch(InvalidOperationException e){r.ok=false;r.text=e.Message;}
+            catch(EndOfStreamException){r.ok=false;r.text="引擎连接已结束，草稿已保留。请重试，下一次发送将重建会话。";}
             catch{r.ok=false;r.text="引擎未能完成操作，请检查网络并重新检测。";}
             if(timer.IsCancellationRequested){r.ok=false;r.text=token.IsCancellationRequested?"操作已停止":"等待超时，请重试。";}
+            if(action=="engine-chat"&&!r.ok){
+                Release(home);
+                try{if(Read(home,"status")!="已退出")File.WriteAllText(Path.Combine(home,"status"),"上次对话失败");}catch{}
+            }
             return r;
         }
     }
@@ -379,11 +446,28 @@ static class SubscriptionEngines {
                 var bad=new Dictionary<string,object>(d);bad[key]="../x";
                 try{ShellPolicy.Message(origin,origin,Json().Serialize(bad));return 1;}catch{}
             }
-            var r=new Result();Parse(r,Codex,"{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"你好\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}");
-            if(!r.ok||r.text!="你好"||r.total!=7)return 1;
-            r=new Result();Parse(r,Google,"{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"ok\"}}");
-            if(!r.ok||r.total!=null)return 1;
+            if(!SessionTests(a,b))return 1;
+            using(var req=Request("abc","owner",HttpMethod.Get))
+                if(req.Headers.GetValues("Cookie").Single()!="session=abc")return 1;
+            d["previous"]="";d["question"]="你好";
+            ShellPolicy.Message(origin,origin,Json().Serialize(d));
+            var advanced=new Dictionary<string,object>(d){{"effort","high"},{"format","json"},{"search","off"},{"images",""},{"material","inventory"}};
+            ShellPolicy.Message(origin,origin,Json().Serialize(advanced));
+            var agy=ChatInfo(Google,b,advanced);
+            if(!agy.Arguments.Contains("--effort high --json-schema")||!File.Exists(Path.Combine(b,"response-schema.json")))return 1;
+            foreach(var k in new[]{"format","effort","images","search"}){
+                var bad=new Dictionary<string,object>(advanced);bad[k]="--arbitrary";
+                try{ShellPolicy.Message(origin,origin,Json().Serialize(bad));return 1;}catch{}
+            }
+            d["previous"]="../invalid";
+            try{ShellPolicy.Message(origin,origin,Json().Serialize(d));return 1;}catch{}
             string exe=Path.Combine(root,"fake.exe");
+            File.WriteAllText(exe,"verified");
+            using(var original=OpenBinary(exe))using(var again=OpenBinary(exe)){
+                if(!SameFile(original,again))return 1;
+                try{File.WriteAllText(exe,"changed");return 1;}catch(IOException){}
+            }
+            File.Delete(exe);
             File.WriteAllText(exe+".partial","partial");
             try{Install(Google,exe,f=>File.WriteAllText(f,"tamper"));return 1;}catch(InvalidDataException){}
             if(File.Exists(exe)||File.Exists(exe+".partial"))return 1;

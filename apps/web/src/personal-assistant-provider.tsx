@@ -154,7 +154,7 @@ import type {
   AgentJob,
 } from "../../../packages/contracts/src/assistant-agent";
 import { AssistantModelPicker } from "./assistant-model-picker";
-import { SubscriptionEngines, SubscriptionFooter, SubscriptionMessages, useSubscriptionChat } from "./subscription-engines";
+import { SubscriptionEngines, SubscriptionFooter, SubscriptionHistory, SubscriptionMessages, useSubscriptionChat } from "./subscription-engines";
 import { AssistantModelPickerConfigPanel } from "./assistant-model-picker-config";
 import {
   AUTO_CHAT_MODEL_ID,
@@ -1942,7 +1942,8 @@ export function PersonalAssistantProvider({
   const startNewChat = async () => {
     if (subscribed) {
       if (subscription.session.pending) return void message.info("请先停止当前回答");
-      subscription.clear();
+      subscription.newChat();
+      setThreadSearch("");
       setStage("chat");
       focusWorkspaceSender();
       return;
@@ -2096,7 +2097,7 @@ export function PersonalAssistantProvider({
     chatVisible || (!docked && open && section === "browser"),
     docked ? workspaceChatSettled : drawerSettled,
     bottom,
-    `${subscription.account?.profile}:${subscription.session.turns.length}:${!!subscription.session.pending}:${section}:${messages.length}:${Number(busy)}:${liveCaptions.at(-1)?.text || ""}:${Number(voiceVisible)}:${Number(q.isLoading)}`,
+    `${subscription.account?.profile}:${subscription.session.key}:${subscription.session.turns.length}:${!!subscription.session.pending}:${section}:${messages.length}:${Number(busy)}:${liveCaptions.at(-1)?.text || ""}:${Number(voiceVisible)}:${Number(q.isLoading)}`,
   );
   const send = async (value: string) => {
     if (
@@ -4626,7 +4627,7 @@ export function PersonalAssistantProvider({
         ref={inDrawer ? chatSender : workspaceSender}
         value={localChat ? subscription.session.draft : text}
         onPaste={
-          !localChat && canEditComposer && !busy && !voice.listening
+          localChat ? subscription.paste : canEditComposer && !busy && !voice.listening
             ? attachmentUploads.paste
             : undefined
         }
@@ -4901,7 +4902,7 @@ export function PersonalAssistantProvider({
             return;
           }
           if (subscribed) {
-            modal.confirm({ title: "清空当前订阅账号的对话和草稿？", okText: "清空", cancelText: "取消", onOk: subscription.clear });
+            modal.confirm({ title: "清空当前这条订阅对话和草稿？", okText: "清空", cancelText: "取消", onOk: subscription.clear });
             return;
           }
           if (busy || !messages.length || !allowed) return;
@@ -6049,8 +6050,9 @@ export function PersonalAssistantProvider({
               <div className="workspace-sublist-section">
                 <button
                   type="button"
+                  aria-label="新聊天"
                   className={`workspace-sublist-row${
-                    !subscribed && !viewingThreadId &&
+                    subscribed ? (!subscription.session.turns.length && !subscription.session.pending && !subscription.session.files.length && !subscription.session.draft.trim() ? " is-active" : "") : !viewingThreadId &&
                     (optimisticBlankChat ||
                       suppressResidualServerMessages ||
                       serverMessages.length === 0)
@@ -6065,6 +6067,7 @@ export function PersonalAssistantProvider({
                   <span className="workspace-sublist-row-text">新聊天</span>
                 </button>
               </div>
+              {subscribed && <SubscriptionHistory chat={subscription} query={threadSearch} focus={focusWorkspaceSender} />}
               {recentProjectGroups.length > 0 && (
                 <div className="workspace-sublist-section">
                   <div className="workspace-sublist-group-label">
@@ -6100,7 +6103,7 @@ export function PersonalAssistantProvider({
               )}
               <div className="workspace-sublist-section">
                 <div className="workspace-sublist-group-label">
-                  <span>最近对话</span>
+                  <span>{subscribed ? "小序 · 最近对话" : "最近对话"}</span>
                 </div>
                 {filteredSavedThreads.length ? (
                   filteredSavedThreads.map((thread) => {

@@ -4,7 +4,7 @@ export const aiFeatures = [
     name: "小序多引擎 · 个人订阅",
     group: "小序",
     href: "/my-workspace?assistant=chat&engines=1",
-    boundary: "Windows 桌面端从工作台底部主输入框发起文字对话，按订阅账号隔离上下文。由本人选定本机账号和官方 CLI，使用该引擎默认模型，不调用小序付费 API。仅记录设备上报的用量，订阅权益与超额设置以服务商为准。",
+    boundary: "Windows 桌面端从工作台底部发起对话，按订阅账号与会话隔离。1.17.0 起支持流式续聊、思考强度、JSON 与本机文档摘录。Codex 可请求联网、生图、图片及视频抽帧分析，Antigravity 仅读取图片 OCR 文字，能力受官方账号限制。由本人选定本机账号和官方 CLI，使用该引擎默认模型，不调用小序付费 API。仅记录设备上报的用量，订阅权益与超额设置以服务商为准。",
     kind: "fixed",
   },
   {

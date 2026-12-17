@@ -42,6 +42,8 @@ declare global {
       autoChild?: boolean;
       smartApps?: boolean;
       subscriptionEngines?: true;
+      subscriptionStreaming?: true;
+      subscriptionOptions?: true;
       localSessionHub?: true;
       localMediaIndex?: true;
       localFolderPicker?: true;
@@ -548,6 +550,7 @@ export function requestDesktopBridge<T>(
     timeoutMessage: string;
     failureMessage: string;
     valid: (value: T) => boolean;
+    onProgress?: (phase: string, text: string) => void;
   },
   signal?: AbortSignal,
 ) {
@@ -569,13 +572,12 @@ export function requestDesktopBridge<T>(
     };
     const receive = (event: MessageEvent) => {
       const value = event.data;
-      if (
-        !value ||
-        value.channel !== "xuti-desktop" ||
-        value.eventType ||
-        value.id !== id
-      )
+      if (!value || value.channel !== "xuti-desktop" || value.id !== id) return;
+      if (value.eventType) {
+        if (value.eventType === "engine-progress" && typeof value.phase === "string" && typeof value.text === "string")
+          options.onProgress?.(value.phase, value.text);
         return;
+      }
       clean();
       if (!value.ok)
         return reject(

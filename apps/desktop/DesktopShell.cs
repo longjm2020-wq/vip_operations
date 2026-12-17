@@ -39,10 +39,11 @@ static partial class ShellPolicy {
         return false;
     }
     public static Dictionary<string,object> Message(string source,string current,string raw) {
-        if(!Trusted(source)||!Trusted(current)||raw==null||raw.Length>262144) throw new Exception("不支持的客户端请求");
-        var parser=new JavaScriptSerializer { MaxJsonLength=262144, RecursionLimit=16 };
+        if(!Trusted(source)||!Trusted(current)||raw==null||raw.Length>5000000) throw new Exception("不支持的客户端请求");
+        var parser=new JavaScriptSerializer { MaxJsonLength=5000000, RecursionLimit=16 };
         var d=AssistantForm.D(parser.DeserializeObject(raw));
         string channel=AssistantForm.S(d,"channel"), action=AssistantForm.S(d,"action");
+        if(raw.Length>262144 && (channel!="xuti-desktop"||action!="engine-chat"))throw new Exception("请求过长");
         if(channel=="xuti-desktop" && action.StartsWith("engine-",StringComparison.Ordinal)){
             SubscriptionEngines.Validate(d,action,source,current);return d;
         }
@@ -1317,7 +1318,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,localSessionHub:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,localSessionHub:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -1349,7 +1350,13 @@ sealed class DesktopShell : Form {
                 var session=cookies.FirstOrDefault(c=>c.Name=="session");
                 if(session==null||version!=navigation||exiting)throw new InvalidOperationException("请重新登录小序。");
                 string cookie=session.Value;
-                var result=await SubscriptionEngines.Execute(data,cookie,()=>version==navigation&&!exiting&&ShellPolicy.Trusted(workspace.CoreWebView2.Source)&&new Uri(workspace.CoreWebView2.Source).AbsolutePath==path);
+                Func<bool> current=()=>version==navigation&&!exiting&&ShellPolicy.Trusted(workspace.CoreWebView2.Source)&&new Uri(workspace.CoreWebView2.Source).AbsolutePath==path;
+                var ui=SynchronizationContext.Current;
+                var result=await SubscriptionEngines.Execute(data,cookie,current,(phase,text)=>{
+                    ui.Post(_=>{
+                        if(current())Reply(version,new{channel="xuti-desktop",id,eventType="engine-progress",phase,text});
+                    },null);
+                });
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=result});return;
             }
             if(action.StartsWith("workspace-",StringComparison.Ordinal)){

@@ -364,7 +364,7 @@ export async function aiModelManagement(
       row.model = "按会话选择账号 · 官方默认模型";
       row.status = "local";
       row.statusText = "登录与实测状态请在本机「订阅账号」查看";
-      row.usageNote = "设备上报的 CLI 回执，未上报的 Token 保持未知。非服务商结算凭证，不推算费用、余额或额度。";
+      row.usageNote = "设备按轮上报 CLI 用量，连续会话按增量记录，未上报的 Token、图片或工具消耗保持未知。非服务商结算凭证，不推算费用、余额或额度。";
       return row;
     }
     if (feature.kind === "fixed") {
