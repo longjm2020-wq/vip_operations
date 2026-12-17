@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import { COURT_HEIGHT, drawAmberCourt } from "./workspace-amber-field";
 
+import { createAmberStars, drawAmberStars } from "./workspace-amber-stars";
+
 export function WorkspaceAmberBackdrop() {
   const ref = useRef<HTMLCanvasElement>(null);
 
@@ -12,6 +14,11 @@ export function WorkspaceAmberBackdrop() {
     const focus = { x: 0.5, y: 0.5, strength: 0 };
     const target = { ...focus };
     const flash = { x: 0.5, y: 0.5, age: Infinity };
+    let stars: ReturnType<typeof createAmberStars> | undefined;
+    const sky = new Image();
+    sky.onload = () => {
+      if (motion.matches) refresh();
+    };
     let frame = 0;
     let last = 0;
     let time = 0;
@@ -39,14 +46,24 @@ export function WorkspaceAmberBackdrop() {
       const width = (COURT_HEIGHT * canvas.width) / canvas.height;
       const scale = canvas.height / COURT_HEIGHT;
       ctx.setTransform(scale, 0, 0, scale, 0, 0);
-      drawAmberCourt(
-        ctx,
-        width,
-        time,
-        document.documentElement.dataset.theme === "light",
-        focus,
-        flash,
-      );
+      const light = document.documentElement.dataset.theme === "light";
+      drawAmberCourt(ctx, width, time, light, focus, flash);
+      if (!light) {
+        if (!stars) {
+          stars = createAmberStars();
+          sky.src = "/brand/workspace-amber-haze.webp";
+        }
+        drawAmberStars(
+          ctx,
+          stars,
+          sky,
+          Math.max(1, window.innerWidth),
+          Math.max(1, window.innerHeight),
+          time,
+          focus,
+          flash,
+        );
+      }
     }
     function refresh() {
       cancelAnimationFrame(frame);
@@ -99,6 +116,7 @@ export function WorkspaceAmberBackdrop() {
     resize();
     return () => {
       cancelAnimationFrame(frame);
+      sky.onload = null;
       observer.disconnect();
       window.removeEventListener("resize", resize);
       window.removeEventListener("pointermove", move);
