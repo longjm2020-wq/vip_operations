@@ -29,6 +29,11 @@ import {
 import dayjs from "dayjs";
 import { Link } from "react-router-dom";
 import { api, queryClient } from "./api";
+import {
+  CompassImagePreview,
+  CompassProductImage,
+  type CompassImageTarget,
+} from "./compass-product-image";
 import { CopyableCode } from "./copyable-code";
 import { resolveDualTrendHoverIndex } from "./compass-trend-data";
 import {
@@ -46,6 +51,16 @@ import {
 import { replenishmentStatusLabels } from "../../../packages/contracts/src/inventory-replenishment";
 import "./vip-operations-hub.css";
 
+function normalizePreviewImageUrl(url?: string | null): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  if (/^http:\/\/[^/]*(?:vpimg\d*|appsimg|vipstatic|sursung)\.com\//i.test(trimmed)) {
+    return "https://" + trimmed.slice(7);
+  }
+  return trimmed;
+}
+
 const supplyReasons = Object.keys(
   supplyReasonLabels,
 ) as OperatingFeedback["supplyReasons"];
@@ -61,6 +76,8 @@ export function MiniDualTrendChart({
   }>;
 }) {
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [chartWidth, setChartWidth] = useState<number>(560);
+  const plotRef = useRef<HTMLDivElement | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const tooltipId = useId();
   const seriesKey = series.length
@@ -71,6 +88,23 @@ export function MiniDualTrendChart({
     setActiveIndex(null);
   }, [seriesKey]);
 
+  // 实时同步容器真实像素宽度到 SVG viewBox，彻底消除 preserveAspectRatio 留白导致的悬停与浮窗错位。
+  useEffect(() => {
+    const el = plotRef.current;
+    if (!el) return;
+    const syncWidth = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      if (next >= 200) {
+        setChartWidth((prev) => (prev === next ? prev : next));
+      }
+    };
+    syncWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [seriesKey]);
+
   if (!series.length) {
     return (
       <div className="vip-style360-chart">
@@ -78,7 +112,7 @@ export function MiniDualTrendChart({
       </div>
     );
   }
-  const width = 560;
+  const width = chartWidth;
   const height = 118;
   const padX = 14;
   const padTop = 12;
@@ -91,7 +125,6 @@ export function MiniDualTrendChart({
     .filter((v): v is number => v != null);
   const maxStock = Math.max(1, ...stockValues);
   const barW = Math.max(4, Math.min(14, plotW / Math.max(1, series.length) - 3));
-  const stepW = series.length > 1 ? plotW / (series.length - 1) : plotW;
   const xAt = (idx: number) =>
     series.length === 1
       ? padX + plotW / 2
@@ -114,8 +147,7 @@ export function MiniDualTrendChart({
       : null;
   const activeItem = safeActiveIndex != null ? series[safeActiveIndex] : null;
   const activeX = safeActiveIndex != null ? xAt(safeActiveIndex) : null;
-  const activePct = activeX != null ? (activeX / width) * 100 : 0;
-  const placeLeft = activePct > 55;
+  const placeLeft = activeX != null && activeX > width * 0.55;
 
   const handlePointerMove = (clientX: number) => {
     const svg = svgRef.current;
@@ -143,16 +175,20 @@ export function MiniDualTrendChart({
         <span>蓝柱：日销量 · 绿线：平台可售库存</span>
       </div>
       <div
+        ref={plotRef}
         className="vip-style360-chart-plot"
         onMouseLeave={() => setActiveIndex(null)}
       >
         <svg
           ref={svgRef}
+          width={width}
+          height={height}
           viewBox={`0 0 ${width} ${height}`}
           className="vip-style360-chart-svg"
           role="img"
           aria-label="近30天销量与平台库存趋势图"
           onMouseMove={(e) => handlePointerMove(e.clientX)}
+          onClick={(e) => handlePointerMove(e.clientX)}
         >
           <line
             x1={padX}
@@ -164,6 +200,7 @@ export function MiniDualTrendChart({
           />
           {activeX != null && (
             <line
+              className="vip-style360-chart-guide"
               x1={activeX}
               y1={padTop - 2}
               x2={activeX}
@@ -182,27 +219,16 @@ export function MiniDualTrendChart({
               safeActiveIndex == null
                 ? i === series.length - 1
                   ? 1
-                  : 0.7
+                  : 0.72
                 : isHovered
                   ? 1
-                  : 0.36;
-            const hitX = Math.max(0, cx - stepW / 2);
-            const hitW = Math.min(width - hitX, stepW);
+                  : 0.34;
             return (
               <g
                 key={d.date}
                 className="vip-style360-chart-col"
                 data-chart-date={d.date}
-                onMouseEnter={() => setActiveIndex(i)}
-                onClick={() => setActiveIndex(i)}
               >
-                <rect
-                  x={hitX}
-                  y={padTop - 4}
-                  width={Math.max(8, hitW)}
-                  height={plotH + 8}
-                  fill="transparent"
-                />
                 <rect
                   x={cx - barW / 2}
                   y={padTop + plotH - Math.max(1.5, barH)}
@@ -263,15 +289,15 @@ export function MiniDualTrendChart({
             {series[series.length - 1].date.slice(5)}
           </text>
         </svg>
-        {activeItem && (
+        {activeItem && activeX != null && (
           <div
             id={tooltipId}
             role="tooltip"
             className="vip-style360-chart-tooltip"
             style={
               placeLeft
-                ? { right: `calc(${(100 - activePct).toFixed(2)}% + 10px)` }
-                : { left: `calc(${activePct.toFixed(2)}% + 10px)` }
+                ? { right: `${Math.max(4, Math.round(width - activeX + 12))}px` }
+                : { left: `${Math.max(4, Math.round(activeX + 12))}px` }
             }
           >
             <div className="vip-style360-chart-tooltip-date">{activeItem.date}</div>
@@ -338,6 +364,9 @@ export function VipStyle360Drawer({
   const [deferDays, setDeferDays] = useState<number>(7);
   const [orderNote, setOrderNote] = useState("");
   const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [imagePreview, setImagePreview] = useState<CompassImageTarget | null>(
+    null,
+  );
 
   const query = useQuery({
     queryKey: ["vip-hub-style-360", styleNo],
@@ -488,6 +517,9 @@ export function VipStyle360Drawer({
 
   const snapshot = data?.compass?.snapshot;
   const plan = data?.inventory?.plan;
+  const headerImageUrl = normalizePreviewImageUrl(
+    data?.mainImageUrl || plan?.mainImageUrl,
+  );
   const ratioText =
     snapshot?.yesterdaySales != null &&
     snapshot?.last7DaysAvg != null &&
@@ -533,13 +565,25 @@ export function VipStyle360Drawer({
           <>
             <div className="vip-style360-header">
               <div className="vip-style360-identity">
-                {data.mainImageUrl && (
-                  <img
-                    className="vip-style360-thumb"
-                    src={data.mainImageUrl}
-                    alt={data.styleNo}
-                    referrerPolicy="no-referrer"
-                  />
+                {headerImageUrl && (
+                  <button
+                    type="button"
+                    className="vip-style360-thumb-btn"
+                    aria-label={`放大图片 ${data.styleNo}`}
+                    onClick={() =>
+                      setImagePreview({
+                        image: headerImageUrl,
+                        code: data.styleNo,
+                      })
+                    }
+                  >
+                    <img
+                      className="vip-style360-thumb"
+                      src={headerImageUrl}
+                      alt={data.styleNo}
+                      referrerPolicy="no-referrer"
+                    />
+                  </button>
                 )}
                 <div className="vip-style360-title">
                   <Space size={6} wrap>
@@ -874,6 +918,23 @@ export function VipStyle360Drawer({
                       scroll={{ x: 700, y: 260 }}
                       columns={[
                         {
+                          title: "图片",
+                          width: 54,
+                          align: "center",
+                          className: "vip-replenish-img-cell",
+                          render: (_, r) => (
+                            <CompassProductImage
+                              image={normalizePreviewImageUrl(
+                                r.mainImageUrl || plan.mainImageUrl || data.mainImageUrl,
+                              )}
+                              code={[r.skuCode || data.styleNo, r.colorName]
+                                .filter(Boolean)
+                                .join(" · ")}
+                              onPreview={setImagePreview}
+                            />
+                          ),
+                        },
+                        {
                           title: "颜色 / 尺码",
                           width: 110,
                           render: (_, r) => `${r.colorName} / ${r.sizeName}`,
@@ -1050,6 +1111,11 @@ export function VipStyle360Drawer({
           </div>
         </Space>
       </Modal>
+
+      <CompassImagePreview
+        target={imagePreview}
+        onClose={() => setImagePreview(null)}
+      />
     </>
   );
 }

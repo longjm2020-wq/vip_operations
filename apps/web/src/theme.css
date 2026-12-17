@@ -10,6 +10,13 @@
   --app-muted: #1b1e26;
   --app-table-header: #13151b;
   --app-table-header-text: #98a4b8;
+  /* 表格固定列专用 100% 实色不透明层级，避免横向滚动时下方普通列内容透出重影 */
+  --app-table-fixed-bg: #101624;
+  --app-table-fixed-header-bg: #151e30;
+  --app-table-fixed-summary-bg: #131b2b;
+  --app-table-fixed-hover-bg: #19243b;
+  --app-table-fixed-selected-bg: #172748;
+  --app-table-fixed-shadow: rgba(2, 6, 18, 0.56);
   --app-hover: #1f232e;
   --app-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --app-duration-fast: 150ms;
@@ -115,6 +122,13 @@
   --app-muted: #f1f3f8;
   --app-table-header: #f5f7fb;
   --app-table-header-text: #52607c;
+  /* 亮色模式表格固定列专用 100% 实色不透明层级，避免横向滚动时下方普通列内容透出重影 */
+  --app-table-fixed-bg: #ffffff;
+  --app-table-fixed-header-bg: #f4f7fd;
+  --app-table-fixed-summary-bg: #f8faff;
+  --app-table-fixed-hover-bg: #eef4fc;
+  --app-table-fixed-selected-bg: #e7f0fe;
+  --app-table-fixed-shadow: rgba(15, 23, 42, 0.11);
   --app-hover: #eceff7;
   --app-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --app-text: #1e2433;
@@ -482,13 +496,68 @@ body {
 .ant-table-wrapper .ant-table-tbody > tr > td.ant-table-column-sort {
   background: transparent !important;
 }
-.ant-table-wrapper .ant-table-cell-fix-left,
-.ant-table-wrapper .ant-table-cell-fix-right,
-.ant-table-wrapper .ant-table-cell-fix-start,
-.ant-table-wrapper .ant-table-cell-fix-end {
-  background: var(--app-glass-elevated) !important;
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+/* 全站 Ant Design 表格固定列统一采用 100% 实色不透明底色，彻底杜绝横向滚动时右侧列透出重影 */
+.ant-table-wrapper
+  :is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ) {
+  background: var(--app-table-fixed-bg) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  z-index: calc(var(--z-offset-reverse, 1) + 4);
+}
+.ant-table-wrapper
+  .ant-table-thead
+  > tr
+  > th:is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ) {
+  background: var(--app-table-fixed-header-bg) !important;
+  z-index: calc(var(--z-offset-reverse, 1) + 10) !important;
+}
+.ant-table-wrapper
+  .ant-table-thead
+  > tr
+  > th:is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ):is(.ant-table-column-has-sorters:hover, :hover) {
+  background: var(--app-table-fixed-hover-bg) !important;
+}
+.ant-table-wrapper
+  .ant-table-thead
+  > tr
+  > th:is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ).ant-table-column-sort {
+  background: var(--app-table-fixed-selected-bg) !important;
+}
+.ant-table-wrapper
+  .ant-table-summary
+  :is(td, th):is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ) {
+  background: var(--app-table-fixed-summary-bg) !important;
+  z-index: calc(var(--z-offset-reverse, 1) + 6) !important;
 }
 .ant-table-wrapper .ant-table-tbody > tr > td {
   border-bottom-color: var(--app-glass-border);
@@ -505,6 +574,55 @@ body {
 }
 .ant-table-wrapper .ant-table-tbody > tr:focus-within > td {
   background: color-mix(in srgb, var(--app-accent-soft) 55%, var(--app-hover));
+}
+.ant-table-wrapper
+  :is(
+    .ant-table-tbody > tr > td.ant-table-column-sort,
+    .ant-table-tbody-virtual .ant-table-cell.ant-table-column-sort
+  ):is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ) {
+  background: var(--app-table-fixed-bg) !important;
+}
+.ant-table-wrapper
+  :is(
+    .ant-table-tbody > tr:hover > td,
+    .ant-table-tbody > tr > td.ant-table-cell-row-hover,
+    .ant-table-tbody-virtual .ant-table-row:hover > .ant-table-cell,
+    .ant-table-tbody-virtual .ant-table-cell.ant-table-cell-row-hover
+  ):is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ) {
+  background: var(--app-table-fixed-hover-bg) !important;
+}
+.ant-table-wrapper
+  :is(
+    .ant-table-tbody > tr.ant-table-row-selected > td,
+    .ant-table-tbody > tr:focus-within > td,
+    .ant-table-tbody-virtual .ant-table-row-selected > .ant-table-cell,
+    .ant-table-tbody-virtual .ant-table-row:focus-within > .ant-table-cell
+  ):is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ) {
+  background: var(--app-table-fixed-selected-bg) !important;
+}
+.ant-table-wrapper .ant-table-cell-fix-start-shadow-show::after {
+  box-shadow: inset 12px 0 12px -8px var(--app-table-fixed-shadow) !important;
+}
+.ant-table-wrapper .ant-table-cell-fix-end-shadow-show::after {
+  box-shadow: inset -12px 0 12px -8px var(--app-table-fixed-shadow) !important;
 }
 .ant-statistic-content-value,
 .ant-progress-text,

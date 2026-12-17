@@ -155,6 +155,9 @@
   background: var(--app-accent-soft) !important;
   box-shadow: inset 3px 0 0 var(--app-accent-border);
 }
+.selection-sheet td[data-fixed-column].selection-cell-duplicate:not(.selection-cell-error) {
+  background: var(--app-table-fixed-selected-bg) !important;
+}
 .selection-sheet {
   font-variant-numeric: tabular-nums;
 }
@@ -478,6 +481,7 @@
 .selection-sheet th, .selection-row-drag { user-select: none; cursor: cell; }
 .selection-sheet thead th:focus, .selection-sheet thead th:focus-visible { outline: none; }
 .selection-sheet thead th[data-column-selected] { background: var(--app-accent-soft); }
+.selection-sheet thead th[data-fixed-column][data-column-selected] { background: var(--app-table-fixed-selected-bg); }
 .selection-sheet thead th[data-column-group-active]::before { content: ""; position: absolute; top: 0; left: 0; right: 0; height: 3px; background: var(--app-accent); pointer-events: none; }
 .selection-column-width-help { color: var(--app-secondary); font-size: 12px; }
 .selection-sheet input, .selection-sheet textarea { user-select: text; }

@@ -753,8 +753,8 @@ function InventoryBalances() {
             <Button
               size="small"
               type="link"
+              className="inventory-replenish-entry-btn"
               icon={<ThunderboltOutlined />}
-              style={{ height: 24, paddingInline: 4, fontSize: 12 }}
               onClick={() => setReplenishOpen(true)}
             >
               智能补货工作台
@@ -816,21 +816,47 @@ function InventoryBalances() {
               }
               pagination={false}
             />
-            <Pagination
-              className="inventory-pagination"
-              current={q.page}
-              total={q.total}
-              pageSize={pageSize}
-              pageSizeOptions={inventoryPageSizes}
-              showSizeChanger={{ "aria-label": "每页条数" }}
-              showTotal={(total) => !q.data ? q.isFetching ? "加载中…" : "尚未加载" : `共 ${total} 条`}
-              onChange={(nextPage, nextPageSize) => {
-                if (nextPageSize !== pageSize) {
-                  setPageSize(nextPageSize);
-                  q.setPage(1);
-                } else q.setPage(nextPage);
-              }}
-            />
+            <div className="inventory-footer-bar">
+              <div className="inventory-footer-meta">
+                {selectedRows.length > 0 && (
+                  <span className="inventory-footer-chip is-selected">
+                    已选 <strong>{selectedRows.length}</strong> 项
+                  </span>
+                )}
+                <span className="inventory-footer-chip">
+                  维度：
+                  {inventoryDimensions.find((d) => d.key === dimension)?.label ||
+                    dimension}
+                </span>
+                {q.data?.stockSourceInfo?.warehouseName && (
+                  <span className="inventory-footer-chip is-live">
+                    <span className="inventory-footer-dot" aria-hidden="true" />
+                    {q.data.stockSourceInfo.warehouseName}
+                  </span>
+                )}
+                {skuView && q.data?.reportCoverage?.source && (
+                  <span className="inventory-footer-chip inventory-footer-chip-optional">
+                    罗盘已匹配 {count(q.data.reportCoverage.matched)} /{" "}
+                    {count(q.data.reportCoverage.total)}
+                  </span>
+                )}
+              </div>
+              <Pagination
+                className="inventory-pagination"
+                current={q.page}
+                total={q.total}
+                pageSize={pageSize}
+                pageSizeOptions={inventoryPageSizes}
+                showSizeChanger={{ "aria-label": "每页条数" }}
+                showTotal={(total) => !q.data ? q.isFetching ? "加载中…" : "尚未加载" : `共 ${total} 条`}
+                onChange={(nextPage, nextPageSize) => {
+                  if (nextPageSize !== pageSize) {
+                    setPageSize(nextPageSize);
+                    q.setPage(1);
+                  } else q.setPage(nextPage);
+                }}
+              />
+            </div>
             </div>
             );
           }}

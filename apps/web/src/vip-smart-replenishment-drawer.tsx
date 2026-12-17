@@ -27,6 +27,11 @@ import {
 } from "@ant-design/icons";
 import dayjs from "dayjs";
 import { api, csrf, queryClient } from "./api";
+import {
+  CompassImagePreview,
+  CompassProductImage,
+  type CompassImageTarget,
+} from "./compass-product-image";
 import { CopyableCode } from "./copyable-code";
 import { loadExcelJS } from "./exceljs-loader";
 import {
@@ -39,6 +44,16 @@ import {
 } from "../../../packages/contracts/src/vip-operations-hub";
 import { VipMonitoringSettingsModal } from "./vip-monitoring-settings-modal";
 import "./vip-operations-hub.css";
+
+function normalizePreviewImageUrl(url?: string | null): string | undefined {
+  if (!url) return undefined;
+  const trimmed = url.trim();
+  if (!trimmed) return undefined;
+  if (/^http:\/\/[^/]*(?:vpimg\d*|appsimg|vipstatic|sursung)\.com\//i.test(trimmed)) {
+    return "https://" + trimmed.slice(7);
+  }
+  return trimmed;
+}
 
 /**
  * 智能补货闭环工作台抽屉：
@@ -59,6 +74,9 @@ export function VipSmartReplenishmentDrawer({
   const [search, setSearch] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [imagePreview, setImagePreview] = useState<CompassImageTarget | null>(
+    null,
+  );
 
   const [actionTarget, setActionTarget] = useState<{
     plan: SmartReplenishmentStylePlan;
@@ -466,8 +484,25 @@ export function VipSmartReplenishmentDrawer({
                     pagination={false}
                     dataSource={sortSkusByCodeAsc(record.skus)}
                     columns={[
-                      { title: "颜色", dataIndex: "colorName", width: 90 },
-                      { title: "尺码", dataIndex: "sizeName", width: 70 },
+                      {
+                        title: "图片",
+                        width: 54,
+                        align: "center",
+                        className: "vip-replenish-img-cell",
+                        render: (_: unknown, s: SmartReplenishmentSkuPlan) => (
+                          <CompassProductImage
+                            image={normalizePreviewImageUrl(
+                              s.mainImageUrl || record.mainImageUrl,
+                            )}
+                            code={[s.skuCode || record.styleNo, s.colorName]
+                              .filter(Boolean)
+                              .join(" · ")}
+                            onPreview={setImagePreview}
+                          />
+                        ),
+                      },
+                      { title: "颜色", dataIndex: "colorName", width: 88 },
+                      { title: "尺码", dataIndex: "sizeName", width: 64 },
                       {
                         title: "商品编码",
                         dataIndex: "skuCode",
@@ -530,8 +565,21 @@ export function VipSmartReplenishmentDrawer({
               }}
               columns={[
                 {
+                  title: "图片",
+                  width: 54,
+                  align: "center",
+                  className: "vip-replenish-img-cell",
+                  render: (_, r) => (
+                    <CompassProductImage
+                      image={normalizePreviewImageUrl(r.mainImageUrl)}
+                      code={r.styleNo}
+                      onPreview={setImagePreview}
+                    />
+                  ),
+                },
+                {
                   title: "款号",
-                  width: 170,
+                  width: 165,
                   render: (_, r) => (
                     <CopyableCode value={r.styleNo} label="款号">
                       <Button
@@ -756,6 +804,23 @@ export function VipSmartReplenishmentDrawer({
                   dataSource={sortSkusByCodeAsc(actionTarget.plan.skus)}
                   columns={[
                     {
+                      title: "图片",
+                      width: 54,
+                      align: "center",
+                      className: "vip-replenish-img-cell",
+                      render: (_, s) => (
+                        <CompassProductImage
+                          image={normalizePreviewImageUrl(
+                            s.mainImageUrl || actionTarget.plan.mainImageUrl,
+                          )}
+                          code={[s.skuCode || actionTarget.plan.styleNo, s.colorName]
+                            .filter(Boolean)
+                            .join(" · ")}
+                          onPreview={setImagePreview}
+                        />
+                      ),
+                    },
+                    {
                       title: "颜色 / 尺码",
                       render: (_, s) => (
                         <div>
@@ -869,6 +934,11 @@ export function VipSmartReplenishmentDrawer({
       <VipMonitoringSettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+      />
+
+      <CompassImagePreview
+        target={imagePreview}
+        onClose={() => setImagePreview(null)}
       />
     </>
   );

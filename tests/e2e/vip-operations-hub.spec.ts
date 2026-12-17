@@ -6,7 +6,16 @@ import {
 } from "../../packages/contracts/src/product-operating-decisions.js";
 import { shiftCompassDate } from "../../packages/contracts/src/compass-analytics.js";
 
-async function setupHubFixture(page: Page) {
+const sampleBlackSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="100" viewBox="0 0 80 100"><rect width="80" height="100" fill="#e8edf5"/><path d="M24 22 L32 16 L48 16 L56 22 L66 34 L58 44 L52 38 L52 84 L28 84 L28 38 L22 44 L14 34 Z" fill="#1e293b"/></svg>`;
+const samplePinkSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="80" height="100" viewBox="0 0 80 100"><rect width="80" height="100" fill="#fdf2f8"/><path d="M24 22 L32 16 L48 16 L56 22 L66 34 L58 44 L52 38 L52 84 L28 84 L28 38 L22 44 L14 34 Z" fill="#ec4899"/></svg>`;
+const sampleBlackImg = "/api/v1/inventory/images/11111111-1111-4111-8111-111111111111";
+const samplePinkImg = "/api/v1/inventory/images/22222222-2222-4222-8222-222222222222";
+
+async function setupHubFixture(
+  page: Page,
+  options?: { themeMode?: "light" | "dark" },
+) {
+  const themeMode = options?.themeMode ?? "light";
   const requests = {
     summaryGates: [] as string[],
     alertActions: [] as { id: string; body: Record<string, unknown> }[],
@@ -110,7 +119,7 @@ async function setupHubFixture(page: Page) {
       {
         styleNo: "XFA32102",
         supplierStyleCode: "SUP-32102",
-        mainImageUrl: null,
+        mainImageUrl: sampleBlackImg,
         gate: isOrdered ? "ORDERED" : "ALLOWED",
         gateReason: isOrdered
           ? "已确认补货 180 件在途，已覆盖当前缺口"
@@ -159,6 +168,7 @@ async function setupHubFixture(page: Page) {
             styleNo: "XFA32102",
             colorName: "粉色",
             sizeName: "XL",
+            mainImageUrl: samplePinkImg,
             availableQty: 18,
             inTransitQty: 0,
             dailySales: 4.5,
@@ -181,6 +191,7 @@ async function setupHubFixture(page: Page) {
             styleNo: "XFA32102",
             colorName: "黑色",
             sizeName: "L",
+            mainImageUrl: sampleBlackImg,
             availableQty: 0,
             inTransitQty: 0,
             dailySales: 0,
@@ -203,6 +214,7 @@ async function setupHubFixture(page: Page) {
             styleNo: "XFA32102",
             colorName: "黑色",
             sizeName: "M",
+            mainImageUrl: sampleBlackImg,
             availableQty: 5,
             inTransitQty: 0,
             dailySales: 0.2,
@@ -273,6 +285,13 @@ async function setupHubFixture(page: Page) {
     const url = new URL(req.url());
     const path = url.pathname;
 
+    if (path.includes("/inventory/images/")) {
+      return route.fulfill({
+        contentType: "image/svg+xml",
+        body: path.includes("22222222") ? samplePinkSvg : sampleBlackSvg,
+      });
+    }
+
     if (path.endsWith("/auth/me")) {
       return route.fulfill({
         json: {
@@ -299,7 +318,15 @@ async function setupHubFixture(page: Page) {
     }
 
     if (path.endsWith("/my-workspace/appearance")) {
-      return route.fulfill({ json: { data: { mode: "light", version: 1 } } });
+      return route.fulfill({
+        json: {
+          data: {
+            mode: themeMode,
+            background: themeMode === "dark" ? "waves" : "none",
+            version: 1,
+          },
+        },
+      });
     }
 
     if (path.endsWith("/projects/notifications")) {
@@ -522,7 +549,7 @@ async function setupHubFixture(page: Page) {
         json: {
           data: {
             styleNo,
-            mainImageUrl: null,
+            mainImageUrl: plan.mainImageUrl ?? sampleBlackImg,
             permissions: {
               inventory: true,
               analytics: true,
@@ -630,6 +657,7 @@ async function setupHubFixture(page: Page) {
               articleNo: "ART-101",
               skuCode: "XFA32102-BLK-M",
               barcode: "BC-101",
+              mainImageUrl: sampleBlackImg,
               colorName: "黑色",
               sizeName: "M",
               physicalQty: 18,
@@ -657,19 +685,47 @@ async function setupHubFixture(page: Page) {
                   }
                 : null,
             },
+            {
+              id: "sku:102",
+              skuId: "102",
+              styleNo: "XFA32102",
+              articleNo: "ART-101",
+              skuCode: "XFA32102-PNK-XL",
+              barcode: "BC-102",
+              mainImageUrl: samplePinkImg,
+              colorName: "粉色",
+              sizeName: "XL",
+              physicalQty: 26,
+              inTransitQty: 12,
+              transferTransitQty: 4,
+              incomingQty: 0,
+              reservedQty: 2,
+              returnQty: 1,
+              barcodeListingState: "UNLISTED",
+              styleListingState: "PARTIAL",
+              operatingDecision: {
+                rowId: "1",
+                phase: "常测",
+                replenishment: "允许补货",
+                sales: "继续销售",
+                tags: [],
+                backlog: false,
+              },
+              activeReplenishment: null,
+            },
           ],
-          total: 1,
-          totals: { physicalQty: 18 },
+          total: 2,
+          totals: { physicalQty: 44, inTransitQty: 12, transferTransitQty: 4 },
           stockSourceInfo: {
             warehouseName: "序缇杭州总仓",
             finishedAt: "2026-12-16T01:30:00Z",
-            receivedCount: 1,
-            requestedCount: 1,
+            receivedCount: 2,
+            requestedCount: 2,
           },
           calculationFields: [],
           listingCounts: {
-            barcode: { total: 1, other: 0, LISTED: 1, UNLISTED: 0, UNPUBLISHED: 0 },
-            style: { total: 1, other: 0, LISTED: 1, UNLISTED: 0, PARTIAL: 0, UNPUBLISHED: 0 },
+            barcode: { total: 6675, other: 0, LISTED: 591, UNLISTED: 5952, UNPUBLISHED: 132 },
+            style: { total: 1323, other: 0, LISTED: 76, UNLISTED: 1110, PARTIAL: 113, UNPUBLISHED: 24 },
           },
         },
       });
@@ -884,7 +940,7 @@ test("库存明细强提醒横幅、预警中心、360°全景快捷拍板与决
     .locator(".ant-table-tbody tr[data-row-key]")
     .evaluateAll((rows) =>
       rows.map((row) =>
-        (row.querySelector("td:nth-child(2)")?.textContent || "").trim(),
+        (row.querySelector("td:nth-child(3)")?.textContent || "").trim(),
       ),
     );
   expect(drawerSkuOrder[0]).toContain("XFA32102001003");
@@ -897,6 +953,37 @@ test("库存明细强提醒横幅、预警中心、360°全景快捷拍板与决
     "href",
     "/operations/vip/operating-decisions?styleNo=XFA32102",
   );
+
+  // 验证 360° 全景抽屉头部主图可点击放大，按 Esc 只关闭大图保留抽屉
+  const heroThumbBtn = styleDrawer.getByRole("button", {
+    name: "放大图片 XFA32102",
+    exact: true,
+  });
+  await expect(heroThumbBtn).toBeVisible();
+  await heroThumbBtn.click();
+  await expect(page.locator(".compass-image-preview")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".compass-image-preview")).toHaveCount(0);
+  await expect(styleDrawer).toBeVisible();
+  await page.mouse.move(10, 10);
+
+  // 验证 360° 趋势图悬停坐标与蓝柱像素级精准对齐（0 错位、浮窗不遮挡当前柱子）
+  const targetCol = styleDrawer.locator('.vip-style360-chart-col[data-chart-date="2026-12-06"]');
+  await expect(targetCol).toBeVisible();
+  const barBox = await targetCol.boundingBox();
+  expect(barBox).toBeTruthy();
+  const barCenterX = barBox!.x + barBox!.width / 2;
+  const barCenterY = barBox!.y + barBox!.height / 2;
+  await page.mouse.move(barCenterX, barCenterY);
+  const chartTooltip = styleDrawer.locator(".vip-style360-chart-tooltip");
+  await expect(chartTooltip).toBeVisible();
+  await expect(chartTooltip).toContainText("2026-12-06");
+  const guideBox = await styleDrawer.locator(".vip-style360-chart-guide").boundingBox();
+  const tipBox = await chartTooltip.boundingBox();
+  expect(guideBox).toBeTruthy();
+  expect(tipBox).toBeTruthy();
+  expect(Math.abs(guideBox!.x + guideBox!.width / 2 - barCenterX)).toBeLessThanOrEqual(2);
+  expect(tipBox!.x >= barCenterX + 8 || tipBox!.x + tipBox!.width <= barCenterX - 8).toBe(true);
 
   await page.screenshot({
     path: test.info().outputPath("vip-hub-style-360.png"),
@@ -931,7 +1018,7 @@ test("智能补货闭环工作台确认下单消警与企微 Webhook 监控配�
     .locator(".ant-table-expanded-row .ant-table-tbody tr[data-row-key]")
     .evaluateAll((rows) =>
       rows.map((row) =>
-        (row.querySelector("td:nth-child(3)")?.textContent || "").trim(),
+        (row.querySelector("td:nth-child(4)")?.textContent || "").trim(),
       ),
     );
   expect(expandedCodes[0]).toContain("XFA32102001003");
@@ -943,6 +1030,18 @@ test("智能补货闭环工作台确认下单消警与企微 Webhook 监控配�
   await expect(
     drawer.getByRole("button", { name: "复制商品编码 XFA32102001003", exact: true }),
   ).toBeVisible();
+  // 验证展开分色码明细表的列表预览图可点击放大，按 Esc 只关闭大图保留抽屉
+  const skuThumbBtn = drawer
+    .locator(".ant-table-expanded-row")
+    .getByRole("button", { name: /放大图片 XFA32102001003/ });
+  await expect(skuThumbBtn).toBeVisible();
+  await skuThumbBtn.click();
+  await expect(page.locator(".compass-image-preview")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".compass-image-preview")).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+  await page.mouse.move(10, 10);
+  await page.waitForTimeout(250);
 
   await page.screenshot({
     path: test.info().outputPath("vip-hub-smart-replenishment.png"),
@@ -1052,5 +1151,93 @@ test("经营决策、经营分析与唯品会工作区首页三方互通渲染�
   ).toBeVisible();
   await page.screenshot({
     path: test.info().outputPath("vip-hub-workspace-home.png"),
+  });
+});
+
+test("暗色模式库存明细横向滚动时固定列保持 100% 实色不透底且界面布局紧凑协调", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1536, height: 900 });
+  // 预设固定列「图片 / 款号 / 颜色 / 尺码」（与复选框列共 5 个左固定列）复现横向滚动场景
+  await page.addInitScript(() => {
+    window.localStorage.setItem(
+      "inventory-fixed-columns-v1:hub-tester:sku",
+      JSON.stringify(["mainImageUrl", "styleNo", "colorName", "sizeName"]),
+    );
+  });
+  await setupHubFixture(page, { themeMode: "dark" });
+  await page.goto("/operations/vip/inventory");
+
+  const tableRoot = page.locator(".inventory-summary-table");
+  await expect(tableRoot).toContainText("XFA32102");
+  await expect(page.locator(".inventory-status-meter")).toHaveCount(2);
+  await expect(page.locator(".inventory-footer-bar")).toContainText("序缇杭州总仓");
+  // 验证顶部两张状态卡片保持单行齐平、无多余折行
+  const cardHeights = await page
+    .locator(".inventory-status-card")
+    .evaluateAll((els) => els.map((el) => Math.round(el.getBoundingClientRect().height)));
+  expect(cardHeights[0]).toBeLessThanOrEqual(54);
+  expect(cardHeights[1]).toBeLessThanOrEqual(54);
+  expect(cardHeights[0]).toBe(cardHeights[1]);
+
+  // 横向向右滚动表格，让右侧普通列滑到左侧固定列下方
+  const scroller = tableRoot.locator(".ant-table-body").first();
+  await expect(scroller).toBeVisible();
+  await scroller.evaluate((el) => {
+    el.scrollLeft = 420;
+  });
+  await page.waitForTimeout(150);
+
+  // 断言所有表头、总计行、数据行固定列背景色均为 100% 不透明实色，且表头固定列层级压过普通表头
+  const opacityReport = await tableRoot.evaluate((root) => {
+    const isOpaque = (color: string) => {
+      const rgba = color.match(/^rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)$/);
+      if (rgba) return Number(rgba[1]) >= 0.999;
+      return /^rgb\(/.test(color);
+    };
+    const fixedCells = Array.from(
+      root.querySelectorAll<HTMLElement>(
+        ".ant-table-cell-fix, .ant-table-cell-fix-left, .ant-table-cell-fix-start",
+      ),
+    );
+    const nonOpaque = fixedCells
+      .map((el) => ({
+        tag: el.tagName,
+        cls: el.className,
+        bg: getComputedStyle(el).backgroundColor,
+        z: getComputedStyle(el).zIndex,
+      }))
+      .filter((item) => !isOpaque(item.bg));
+
+    const headerFixed = Array.from(
+      root.querySelectorAll<HTMLElement>(
+        ".ant-table-thead th.ant-table-cell-fix, .ant-table-thead th.ant-table-cell-fix-start",
+      ),
+    );
+    const headerNormal = Array.from(
+      root.querySelectorAll<HTMLElement>(
+        ".ant-table-thead th:not(.ant-table-cell-fix):not(.ant-table-cell-fix-start)",
+      ),
+    );
+    const minFixedZ = Math.min(
+      ...headerFixed.map((el) => Number(getComputedStyle(el).zIndex) || 0),
+    );
+    const maxNormalZ = Math.max(
+      ...headerNormal.map((el) => Number(getComputedStyle(el).zIndex) || 0),
+    );
+    return {
+      fixedCount: fixedCells.length,
+      nonOpaque,
+      minFixedZ,
+      maxNormalZ,
+    };
+  });
+
+  expect(opacityReport.fixedCount).toBeGreaterThan(0);
+  expect(opacityReport.nonOpaque).toEqual([]);
+  expect(opacityReport.minFixedZ).toBeGreaterThan(opacityReport.maxNormalZ);
+
+  await page.screenshot({
+    path: test.info().outputPath("vip-hub-inventory-dark-scrolled.png"),
   });
 });

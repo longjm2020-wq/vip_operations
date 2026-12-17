@@ -102,29 +102,36 @@
   align-items: center;
   gap: 5px;
   height: 24px;
-  padding: 0 9px;
-  border: 1px solid var(--app-border);
+  padding: 0 10px;
+  border: 1px solid var(--app-glass-border);
   border-radius: 999px;
-  background: var(--app-surface);
+  background: var(--app-glass-muted);
   color: var(--app-secondary);
   font-size: 12px;
   cursor: pointer;
   transition:
     background-color 150ms var(--app-ease),
     border-color 150ms var(--app-ease),
-    color 150ms var(--app-ease);
+    color 150ms var(--app-ease),
+    box-shadow 150ms var(--app-ease);
 }
 
 .inventory-gate-pill:hover {
-  border-color: var(--app-accent-border);
+  border-color: color-mix(in srgb, var(--app-accent) 45%, transparent);
+  background: var(--app-glass-surface-hover);
   color: var(--app-text);
 }
 
 .inventory-gate-pill[aria-pressed="true"] {
-  border-color: var(--app-accent-border);
+  border-color: color-mix(in srgb, var(--app-accent) 60%, transparent);
   background: var(--app-accent-soft);
-  color: var(--app-accent);
+  color: var(--app-accent-hover, var(--app-accent));
   font-weight: 500;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-accent) 18%, transparent);
+}
+
+:root[data-theme="light"] .inventory-gate-pill[aria-pressed="true"] {
+  color: var(--app-accent);
 }
 
 .inventory-gate-pill strong {
@@ -243,9 +250,10 @@
 
 .vip-style360-chart {
   width: 100%;
-  border: 1px solid var(--app-border);
+  box-sizing: border-box;
+  border: 1px solid var(--app-glass-border, var(--app-border));
   border-radius: 8px;
-  background: var(--app-muted);
+  background: var(--app-glass-muted, var(--app-muted));
   padding: 8px 10px 6px;
 }
 
@@ -253,6 +261,8 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 12px;
   font-size: 11px;
   color: var(--app-secondary);
   margin-bottom: 4px;
@@ -279,6 +289,7 @@
   position: absolute;
   top: 4px;
   z-index: 6;
+  pointer-events: none;
   min-width: 146px;
   padding: 7px 10px;
   border: 1px solid var(--app-glass-border-strong, var(--app-border));
@@ -395,6 +406,31 @@
 
 .vip-replenish-sku-table {
   margin-top: 4px;
+}
+
+.vip-replenish-img-cell {
+  text-align: center;
+  padding-inline: 6px !important;
+}
+
+.vip-replenish-img-cell .compass-image-button,
+.vip-replenish-img-cell .compass-product-image-placeholder {
+  margin: 0 auto;
+}
+
+.vip-style360-thumb-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+  line-height: 0;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.vip-style360-thumb-btn:hover .vip-style360-thumb {
+  opacity: 0.9;
+  box-shadow: 0 0 0 2px var(--app-accent-border);
 }
 
 /* 顶栏预警中心列表 */

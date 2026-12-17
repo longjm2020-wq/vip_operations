@@ -1396,14 +1396,15 @@ pre {
   top: 0;
   z-index: 3;
 }
+.ant-table-thead > tr > th.ant-table-cell-fix,
 .ant-table-thead > tr > th.ant-table-cell-fix-left,
 .ant-table-thead > tr > th.ant-table-cell-fix-start,
 .ant-table-thead > tr > th.ant-table-cell-fix-right,
 .ant-table-thead > tr > th.ant-table-cell-fix-end {
   position: sticky;
   top: 0;
-  z-index: 4 !important;
-  background: var(--app-table-header);
+  z-index: calc(var(--z-offset-reverse, 1) + 10) !important;
+  background: var(--app-table-fixed-header-bg);
 }
 .ant-table-wrapper .ant-table-pagination {
   margin: 10px 0 0;

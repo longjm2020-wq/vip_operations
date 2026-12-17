@@ -374,15 +374,63 @@
 .compass-detail-table
   .ant-table-thead
   > tr
+  > th.ant-table-column-sort:is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ) {
+  background: var(--app-table-fixed-selected-bg) !important;
+}
+.compass-detail-table
+  .ant-table-thead
+  > tr
   > th.ant-table-column-has-sorters:hover {
   background: var(--app-glass-surface-hover) !important;
+}
+.compass-detail-table
+  .ant-table-thead
+  > tr
+  > th.ant-table-column-has-sorters:hover:is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ) {
+  background: var(--app-table-fixed-hover-bg) !important;
 }
 .compass-detail-table .ant-table-tbody > tr > td.ant-table-column-sort {
   background: transparent !important;
   font-weight: 600;
 }
+.compass-detail-table
+  .ant-table-tbody
+  > tr
+  > td.ant-table-column-sort:is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ) {
+  background: var(--app-table-fixed-bg) !important;
+}
 .compass-detail-table .ant-table-tbody > tr:hover > td.ant-table-column-sort {
   background: var(--app-glass-surface-hover) !important;
+}
+.compass-detail-table
+  .ant-table-tbody
+  > tr:hover
+  > td.ant-table-column-sort:is(
+    .ant-table-cell-fix,
+    .ant-table-cell-fix-left,
+    .ant-table-cell-fix-right,
+    .ant-table-cell-fix-start,
+    .ant-table-cell-fix-end
+  ) {
+  background: var(--app-table-fixed-hover-bg) !important;
 }
 .compass-field-settings {
   width: min(360px, calc(100vw - 48px));
