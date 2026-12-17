@@ -1,12 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Input, Modal, Popconfirm, Select, Tag, Tooltip } from "antd";
-import {
-  PlusOutlined,
-  ReloadOutlined,
-  SendOutlined,
-  StopOutlined,
-} from "@ant-design/icons";
+import { Button, Input, Modal, Popconfirm, Select, Tag } from "antd";
+import { PlusOutlined, ReloadOutlined, StopOutlined } from "@ant-design/icons";
 import { requestDesktopBridge } from "./desktop-client";
+import { AssistantMarkdownText } from "./assistant-markdown";
 import "./subscription-engines.css";
 
 type Engine = "codex" | "antigravity";
@@ -49,7 +45,11 @@ function call<T>(
       valid: (value) =>
         !!value &&
         typeof value === "object" &&
-        (action !== "list" || ("accounts" in value && Array.isArray(value.accounts) && "runtimes" in value && Array.isArray(value.runtimes))),
+        (action !== "list" ||
+          ("accounts" in value &&
+            Array.isArray(value.accounts) &&
+            "runtimes" in value &&
+            Array.isArray(value.runtimes))),
     },
   );
 }
@@ -59,13 +59,19 @@ export function SubscriptionEngines({
   open,
   close,
   settings = false,
-  draft = "",
+  onChoose,
+  activeProfile,
+  onReset,
+  onRename,
 }: {
   owner: string;
   open: boolean;
   close: () => void;
   settings?: boolean;
-  draft?: string;
+  onChoose?: (account: Account) => void;
+  activeProfile?: string;
+  onReset?: (profile: string) => void;
+  onRename?: (profile: string, label: string) => void;
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [selected, select] = useState("");
@@ -73,12 +79,10 @@ export function SubscriptionEngines({
   const [label, setLabel] = useState("");
   const [engine, setEngine] = useState<Engine>("codex");
   const [issue, setIssue] = useState("");
-  const [turns, setTurns] = useState<Record<string, Turn[]>>({});
-  const [texts, setTexts] = useState<Record<string, string>>({});
   const [tasks, setTasks] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const revision = useRef(0);
-  const end = useRef<HTMLDivElement>(null);
+
   const supported = !!window.xutiDesktop?.subscriptionEngines;
   const accounts = snapshot?.accounts ?? [];
   const account = accounts.find((a) => a.profile === selected);
@@ -90,8 +94,6 @@ export function SubscriptionEngines({
   const loading =
     snapshot?.runtimes.some((r) => pending(r.state)) ||
     accounts.some((a) => a.busy);
-  const history = turns[selected] ?? [];
-  const value = texts[selected] ?? "";
   const refresh = async () => {
     const rev = ++revision.current;
     try {
@@ -118,8 +120,8 @@ export function SubscriptionEngines({
     };
   }, [open, owner, supported, loading]);
   useEffect(() => {
-    if (open) end.current?.scrollIntoView({ block: "nearest" });
-  }, [open, selected, turns, task]);
+    if (open && activeProfile) select(activeProfile);
+  }, [open, activeProfile]);
   const save = async () => {
     if (!label.trim() || saving) return;
     setIssue("");
@@ -135,6 +137,7 @@ export function SubscriptionEngines({
               profile: editing,
               label: label.trim(),
             });
+      if (editing !== "new") onRename?.(editing, label.trim());
       select(result.profile || editing);
       edit("");
       setLabel("");
@@ -158,61 +161,21 @@ export function SubscriptionEngines({
       }
       return;
     }
-    const question = value.trim();
-    const chat = action === "chat";
-    const fields: Record<string, string> = { profile };
-    if (chat) {
-      if (!question) return;
-      let prompt = question;
-      for (const turn of history
-        .filter((t) => t.ok)
-        .slice(-8)
-        .reverse()) {
-        const prefix =
-          "用户：" + turn.question + "\n助手：" + turn.answer + "\n";
-        if (prefix.length + prompt.length > 15900) break;
-        prompt = prefix + prompt;
-      }
-      fields.prompt =
-        prompt === question
-          ? question
-          : "延续以下对话，回答最后的问题。\n" +
-            prompt.slice(0, -question.length) +
-            "用户：" +
-            question;
-    }
     setTasks((t) => ({
       ...t,
-      [profile]: chat
-        ? "正在回答"
-        : action === "login"
-          ? "请在官方窗口完成登录"
-          : "处理中",
+      [profile]: action === "login" ? "请在官方窗口完成登录" : "处理中",
     }));
     try {
-      const result = await call<Reply>(owner, action, fields);
-      if (chat) {
-        const note =
-          (result.total == null
-            ? "用量未返回"
-            : result.total.toLocaleString() + " Token") +
-          (!result.recorded ? " · 用量未同步" : "");
-        setTurns((all) => ({
-          ...all,
-          [profile]: [
-            ...(all[profile] || []),
-            { question, answer: result.text, ok: result.success, note },
-          ],
-        }));
-        if (result.success) setTexts((t) => ({ ...t, [profile]: "" }));
-      } else {
-        if (action === "logout" || action === "remove" || action === "login") {
-          setTurns((all) => ({ ...all, [profile]: [] }));
-          setTexts((t) => ({ ...t, [profile]: "" }));
-        }
-        if (result.success === false)
-          setIssue((account?.label || "账号") + " · " + result.text);
-      }
+      const result = await call<Reply>(owner, action, { profile });
+      if (
+        action === "remove" ||
+        action === "login" ||
+        (action === "logout" && result.success) ||
+        (action === "check" && !result.success)
+      )
+        onReset?.(profile);
+      if (result.success === false)
+        setIssue((account?.label || "账号") + " · " + result.text);
     } catch (e) {
       setIssue((e as Error).message);
     } finally {
@@ -224,8 +187,8 @@ export function SubscriptionEngines({
     <Modal
       open={open}
       onCancel={close}
-      title="小序 XUTI 多引擎智能工作台"
-      width={940}
+      title="多引擎 · 订阅账号管理"
+      width={760}
       footer={null}
       className="xuti-engines"
     >
@@ -458,100 +421,25 @@ export function SubscriptionEngines({
                       </Button>
                     </div>
                   ) : (
-                    <>
-                      <div className="xe-chat">
-                        {!history.length && (
-                          <div className="xe-empty">
-                            <b>
-                              {logged
-                                ? "用 " + account.label + " 开始独立对话"
-                                : "请先登录 " + names[account.engine]}
-                            </b>
-                            <p>
-                              仅发送此处的文字和当前账号最近的对话。切换账号不会带入其他账号的内容。刷新页面会清空面板记录。
-                            </p>
-                          </div>
-                        )}
-                        {history.map((t, i) => (
-                          <div key={i}>
-                            <div className="xe-question">{t.question}</div>
-                            <div className={t.ok ? "xe-answer" : "xe-error"}>
-                              {t.answer}
-                            </div>
-                            <small>{t.note}</small>
-                          </div>
-                        ))}
-                        <div ref={end} />
-                      </div>
-                      <Input.TextArea
-                        value={value}
-                        aria-label="订阅对话"
-                        maxLength={12000}
-                        autoSize={{ minRows: 2, maxRows: 5 }}
-                        placeholder="输入文字，Enter 发送，Shift + Enter 换行"
-                        disabled={!!task}
-                        onChange={(e) =>
-                          setTexts((t) => ({
-                            ...t,
-                            [selected]: e.target.value,
-                          }))
-                        }
-                        onKeyDown={(e) => {
-                          if (
-                            e.key === "Enter" &&
-                            !e.shiftKey &&
-                            !e.nativeEvent.isComposing
-                          ) {
-                            e.preventDefault();
-                            if (logged && ready) void run("chat");
-                          }
-                        }}
-                      />
-                      <div className="xe-heading">
-                        <div>
-                          {!!draft.trim() && !value && (
-                            <Button
-                              type="link"
-                              size="small"
-                              disabled={!!task}
-                              onClick={() =>
-                                setTexts((t) => ({
-                                  ...t,
-                                  [selected]: draft.slice(0, 12000),
-                                }))
-                              }
-                            >
-                              带入工作台草稿
-                            </Button>
-                          )}
-                          <Button
-                            size="small"
-                            disabled={!!task || !history.length}
-                            onClick={() =>
-                              setTurns((t) => ({ ...t, [selected]: [] }))
-                            }
-                          >
-                            新对话
-                          </Button>
-                        </div>
-                        {!task && (
-                          <Tooltip
-                            title={
-                              ready ? "使用官方默认模型" : "请等待引擎就绪"
-                            }
-                          >
-                            <Button
-                              type="primary"
-                              icon={<SendOutlined />}
-                              disabled={!ready || !logged || !value.trim()}
-                              onClick={() => void run("chat")}
-                            >
-                              发送给 {names[account.engine]}
-                            </Button>
-                          </Tooltip>
-                        )}
-                      </div>
-                    </>
+                    <div className="xe-empty">
+                      <b>
+                        {logged
+                          ? "在工作台使用 " + names[account.engine]
+                          : "请先登录 " + names[account.engine]}
+                      </b>
+                      <p>
+                        选好账号后，在工作台底部输入文字。普通文字草稿可带入空白输入框，不会自动发送。各账号分别保留本次对话和草稿。
+                      </p>
+                      <Button
+                        type="primary"
+                        disabled={!logged || !ready || !!task}
+                        onClick={() => onChoose?.(account)}
+                      >
+                        {activeProfile === selected
+                          ? "返回当前对话"
+                          : "使用此账号"}
+                      </Button>
+                    </div>
                   )}
                   {task && (
                     <div className="xe-heading" role="status">
@@ -575,5 +463,217 @@ export function SubscriptionEngines({
         </>
       )}
     </Modal>
+  );
+}
+
+type Session = { draft: string; pending?: string; turns: Turn[] };
+function emptySession(): Session {
+  return { draft: "", turns: [] };
+}
+
+export function useSubscriptionChat(owner: string) {
+  const [account, setAccount] = useState<Account>();
+  const [sessions, setSessions] = useState<Record<string, Session>>({});
+  const running = useRef(new Map<string, symbol>());
+  useEffect(() => {
+    const requests = running.current;
+    setAccount(undefined);
+    setSessions({});
+    return () => {
+      for (const profile of requests.keys())
+        void call(owner, "stop", { profile }).catch(() => {});
+      requests.clear();
+    };
+  }, [owner]);
+  const id = account?.profile ?? "";
+  const session = sessions[id] ?? emptySession();
+  function update(profile: string, change: (s: Session) => Session) {
+    setSessions((all) => ({
+      ...all,
+      [profile]: change(all[profile] ?? emptySession()),
+    }));
+  }
+  function reset(profile: string) {
+    running.current.delete(profile);
+    update(profile, emptySession);
+    setAccount((a) => (a?.profile === profile ? undefined : a));
+  }
+  function rename(profile: string, label: string) {
+    setAccount((a) => (a?.profile === profile ? { ...a, label } : a));
+  }
+  function choose(next: Account, draft: string) {
+    setAccount(next);
+    // Only move plain, unsent text into an otherwise empty subscription draft.
+    if (
+      account ||
+      !draft.trim() ||
+      sessions[next.profile]?.draft ||
+      running.current.has(next.profile)
+    )
+      return false;
+    update(next.profile, (session) => ({ ...session, draft }));
+    return true;
+  }
+  function changeDraft(draft: string) {
+    update(id, (s) => ({ ...s, draft }));
+  }
+  const send = async (value: string) => {
+    const question = value.trim();
+    if (
+      !account ||
+      !question ||
+      question.length > 12000 ||
+      running.current.has(id)
+    )
+      return;
+    const request = Symbol();
+    running.current.set(id, request);
+    update(id, (s) => ({ ...s, pending: question, draft: "" }));
+    let prefix = "";
+    for (const turn of session.turns
+      .filter((t) => t.ok)
+      .slice(-8)
+      .reverse()) {
+      const pair = "用户：" + turn.question + "\n助手：" + turn.answer + "\n";
+      if (pair.length + prefix.length + question.length > 15900) break;
+      prefix = pair + prefix;
+    }
+    const prompt = prefix
+      ? "延续以下对话，回答最后的问题。\n" + prefix + "用户：" + question
+      : question;
+    let turn: Turn;
+    try {
+      const result = await call<Reply>(owner, "chat", { profile: id, prompt });
+      const note =
+        (result.total == null
+          ? "用量未返回"
+          : result.total.toLocaleString() + " Token") +
+        (!result.recorded ? " · 用量未同步" : "");
+      turn = { question, answer: result.text, ok: result.success, note };
+    } catch (error) {
+      turn = {
+        question,
+        answer: (error as Error).message,
+        ok: false,
+        note: "未切换账号或付费 API",
+      };
+    }
+    if (running.current.get(id) !== request) return;
+    running.current.delete(id);
+    update(id, (s) => ({
+      turns: [...s.turns, turn],
+      draft: turn.ok ? "" : value,
+    }));
+  };
+  const stop = () => call(owner, "stop", { profile: id });
+  const clear = () => {
+    if (!running.current.has(id)) update(id, emptySession);
+  };
+  return {
+    account,
+    select: setAccount,
+    choose,
+    reset,
+    rename,
+    changeDraft,
+    send,
+    stop,
+    clear,
+    session,
+  };
+}
+
+type Chat = ReturnType<typeof useSubscriptionChat>;
+
+export function SubscriptionMessages({ chat }: { chat: Chat }) {
+  const {
+    session: { turns, pending },
+    account,
+  } = chat;
+  if (!account) return null;
+  const engine = names[account.engine];
+  return (
+    <div className="xe-workspace" aria-label="订阅对话" aria-live="polite">
+      {!turns.length && !pending && (
+        <div className="xe-intro">
+          <h2>{engine}</h2>
+          <b>{account.label}</b>
+          <p>
+            在下方输入文字。只发送当前账号的消息和最近对话，刷新页面后清空。
+          </p>
+        </div>
+      )}
+      {turns.map((t, i) => (
+        <article key={i}>
+          <div className="xe-question">{t.question}</div>
+          <small>
+            {engine} · {account.label}
+          </small>
+          {t.ok ? (
+            <AssistantMarkdownText text={t.answer} />
+          ) : (
+            <div role="alert" className="xe-error">
+              {t.answer}
+            </div>
+          )}
+          <small>{t.note}</small>
+        </article>
+      ))}
+      {pending && (
+        <article>
+          <div className="xe-question">{pending}</div>
+          <span role="status">{engine} 正在回答…</span>
+        </article>
+      )}
+    </div>
+  );
+}
+
+export function SubscriptionFooter({
+  chat,
+  manage,
+  leave,
+  renderSend,
+  stop,
+}: {
+  chat: Chat;
+  manage: () => void;
+  leave: () => void;
+  renderSend: (name: string, disabled: boolean) => React.ReactNode;
+  stop: () => void;
+}) {
+  const {
+    account,
+    session: { pending, draft },
+  } = chat;
+  if (!account) return null;
+  const name = names[account.engine] + " · " + account.label;
+  return (
+    <div className="xe-footer">
+      <Button
+        type="text"
+        size="small"
+        className="xe-switch"
+        aria-label={"多引擎，当前账号 " + name}
+        title={name + "，点击切换账号"}
+        onClick={manage}
+      >
+        <span>{name}</span>⌄
+      </Button>
+      <Button size="small" type="text" onClick={leave}>
+        切回小序
+      </Button>
+      {draft.length > 12000 && <span role="alert">最多 12000 字</span>}
+      {pending ? (
+        <Button
+          shape="circle"
+          icon={<StopOutlined />}
+          aria-label="停止订阅对话"
+          onClick={stop}
+        />
+      ) : (
+        renderSend(name, !draft.trim() || draft.length > 12000)
+      )}
+    </div>
   );
 }

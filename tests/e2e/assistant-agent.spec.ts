@@ -3600,3 +3600,74 @@ test("核对发现已接收消息但模型失败时，保留服务器原因和�
   await expect(textbox).toHaveValue(prompt);
   expect(requests).toHaveLength(1);
 });
+
+test("多引擎只从工作台主输入框发起，账号切换隔离上下文", async ({ page }) => {
+  const { requests } = await desktopScenario(page, true, false);
+  await page.goto("/my-workspace");
+  const launch = page.getByRole("button", {name:"多引擎",exact:true}).first();
+  await expect(launch).toBeVisible({timeout:30000});
+  const calls: {profile:string;prompt:string}[]=[];
+  await page.exposeFunction("recordSubscription", (body:{profile:string;prompt:string})=>calls.push(body));
+  await page.evaluate(() => {
+    const w = window as any;
+    Object.assign(w.xutiDesktop,{subscriptionEngines:true,version:"1.16.0"});
+    const original=w.desktopFixtureRequest;
+    w.desktopFixtureRequest=async (body:{action:string;profile:string;prompt:string})=>{
+      if(body.action==="engine-list")return {
+        runtimes:["codex","antigravity"].map(engine=>({engine,state:"就绪",version:"1"})),
+        accounts:["codex","antigravity"].map((engine,i)=>({engine,profile:engine,label:i?"商品企划":"采购分析",status:"已登录",busy:false}))
+      };
+      if(body.action==="engine-chat"){
+        await w.recordSubscription(body);
+        return {success:true,text:"已收到 "+body.prompt.split("用户：").at(-1),total:10,recorded:true};
+      }
+      return original(body);
+    };
+  });
+  await page.locator(".assistant-compose-pill-trigger:visible").first().click();
+  await page.locator(".assistant-compose:visible textarea:visible").first().fill("分析上周采购");
+  await launch.click();
+  const dialog=page.locator(".xuti-engines:visible");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator("textarea")).toHaveCount(0);
+  const choose=async (label:string)=>{
+    await dialog.locator(".xe-account").filter({hasText:label}).click();
+    await dialog.getByText("使用此账号",{exact:true}).click();
+    await expect(dialog).toHaveCount(0);
+  };
+  await choose("采购分析");
+  const composer=page.locator(".chat-codex-composer-wrap:visible");
+  const input=composer.locator("textarea:visible").first();
+  const history=page.locator(".chat-codex-scroll .xe-workspace");
+  await expect(input).toBeEditable();
+  await expect(input).toHaveValue("分析上周采购");
+  expect(calls).toHaveLength(0);
+  await input.press("Shift+Enter");
+  await expect(input).toHaveValue("分析上周采购\n");
+  await input.press("Enter");
+  await expect(history.getByText("已收到 分析上周采购")).toBeVisible();
+  await input.fill("整理成表格");
+  await composer.getByRole("button",{name:/发送给 Codex/}).click();
+  await expect(history.getByText("已收到 整理成表格")).toBeVisible();
+  await input.fill("未发送的草稿");
+  await page.screenshot({path:test.info().outputPath("unified.png")});
+  await composer.locator(".xe-switch").click();
+  await choose("商品企划");
+  await expect(input).toHaveValue("");
+  await expect(history).not.toContainText("上周采购");
+  await input.fill("新款企划");
+  await input.press("Enter");
+  await expect(history.getByText("已收到 新款企划")).toBeVisible();
+  expect(calls).toHaveLength(3);
+  expect(calls[1].prompt).toContain("分析上周采购");
+  expect(calls[2]).toMatchObject({profile:"antigravity",prompt:"新款企划"});
+  await composer.locator(".xe-switch").click();
+  await choose("采购分析");
+  await expect(input).toHaveValue("未发送的草稿");
+  await page.getByRole("button",{name:"发起新聊天"}).click();
+  await expect(history).not.toContainText("上周采购");
+  await expect(input).toHaveValue("");
+  await composer.getByText("切回小序").click();
+  await expect(history).toHaveCount(0);
+  expect(requests).toHaveLength(0);
+});
