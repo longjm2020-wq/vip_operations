@@ -87,10 +87,10 @@
   pointer-events: none !important;
 }
 
-/* 日轮经过浮卡时仍保持小字对比度，其他背景沿用原有玻璃材质。 */
+/* 折射光经过浮卡时仍保持小字对比度，其他背景沿用原有玻璃材质。 */
 :root[data-theme="dark"] .workspace-future:has([data-backdrop-id="amber"]) .welcome-card-chip {
-  --app-glass-surface: rgba(12, 13, 23, 0.68);
-  --app-glass-surface-hover: rgba(18, 20, 34, 0.8);
+  --app-glass-surface: rgba(12, 13, 23, 0.46);
+  --app-glass-surface-hover: rgba(18, 20, 34, 0.65);
   --app-subtle: #c6c6d2;
 }
 

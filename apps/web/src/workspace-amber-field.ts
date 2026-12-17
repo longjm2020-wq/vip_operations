@@ -1,23 +1,29 @@
-/** 以 900 为画面高度，让拱廊、日轮与倒影在不同宽高比下保持比例。 */
+/** 以 900 为画面高度，光路以两个玻璃切面上的折射点定位。 */
 export const COURT_HEIGHT = 900;
-export const FLOOR = 648;
 const TAU = 2 * Math.PI;
 
 export type AmberFocus = { x: number; y: number; strength: number };
 
 export function amberProjection(width: number, t: number, focus: AmberFocus) {
   const unit = Math.min(1, width / 980);
-  const center = width * (0.56 + 0.21 * unit);
   const sway = Math.sin(t * 0.21) * 0.28 + (focus.x - 0.5) * focus.strength;
   const tilt = Math.cos(t * 0.17) * 0.22 + (focus.y - 0.5) * focus.strength;
+  const x = width * (0.69 + unit * 0.1) + unit * sway * 62;
+  const y = COURT_HEIGHT * 0.39 + tilt * 52;
+  const angle = -0.97 + sway * 0.34 + tilt * 0.13;
+  // 前片视差更大。两片间的光路始终接在同一对折射点上。
+  const span = unit * (246 - sway * 55);
+  const drop = unit * (184 + tilt * 52);
   return {
     unit,
-    center,
     sway,
-    tilt,
-    sunX: center + unit * (sway * 62 - 10),
-    sunY: FLOOR - unit * (175 - tilt * 52),
-    angle: -0.97 + sway * 0.34 + tilt * 0.13,
+    angle,
+    x,
+    y,
+    frontX: x - span,
+    frontY: y + drop,
+    bend: -Math.atan2(drop, span),
+    distance: Math.hypot(span, drop),
   };
 }
 
@@ -66,12 +72,84 @@ function shaft(
   ctx.restore();
 }
 
-function arch(x: number, y: number, r: number) {
-  const path = new Path2D();
-  path.moveTo(x - r, FLOOR);
-  path.arc(x, y, r, Math.PI, TAU);
-  path.lineTo(x + r, FLOOR);
-  return path;
+// 在玻璃局部坐标中绘制缓弯的切面。边缘高光随入射点衰减，不勾勒整块玻璃。
+function glass(
+  ctx: Brush,
+  x: number,
+  y: number,
+  angle: number,
+  scale: number,
+  light: boolean,
+) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.scale(scale, scale);
+  const edge = new Path2D();
+  edge.moveTo(-1600, 640);
+  edge.quadraticCurveTo(0, -640, 1600, 640);
+  const face = new Path2D(edge);
+  face.lineTo(1600, 1700);
+  face.lineTo(-1600, 1700);
+  face.closePath();
+
+  ctx.save();
+  ctx.clip(face);
+  ctx.fillStyle = stops(
+    ctx.createLinearGradient(0, 0, 0, 490),
+    light
+      ? [
+          [0, "#b58a5440"],
+          [0.08, "#f6ce9026"],
+          [0.42, "#fffcf7ac"],
+          [1, "#ffffff00"],
+        ]
+      : [
+          [0, "#6e512e59"],
+          [0.09, "#362b247a"],
+          [0.42, "#07090ece"],
+          [1, "#05060700"],
+        ],
+  );
+  ctx.fillRect(-1600, 0, 3200, 1700);
+  halo(ctx, 0, 0, 305, light ? "#ffdfa07a" : "#e89a392e");
+  ctx.restore();
+
+  const rim = stops(ctx.createLinearGradient(-740, 0, 740, 0), [
+    [0, "#ad814700"],
+    [0.29, "#be8f4e36"],
+    [0.44, "#ffc369b0"],
+    [0.5, light ? "#ad7335cb" : "#fff4d1"],
+    [0.54, "#ffcc85bb"],
+    [0.8, "#dea85928"],
+    [1, "#d5914600"],
+  ]);
+  ctx.strokeStyle = rim;
+  ctx.lineWidth = 1.3;
+  ctx.stroke(edge);
+  ctx.translate(0, 4);
+  ctx.globalAlpha = 0.24;
+  ctx.lineWidth = 3;
+  ctx.stroke(edge);
+  ctx.restore();
+}
+
+// 沿局部光轴拉长光斑，让光束两端自然淡出。
+function glint(
+  ctx: Brush,
+  x: number,
+  y: number,
+  angle: number,
+  length: number,
+  radius: number,
+  color: string,
+) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.scale(length, radius);
+  halo(ctx, 0, 0, 1, color);
+  ctx.restore();
 }
 
 export function drawAmberCourt(
@@ -82,217 +160,96 @@ export function drawAmberCourt(
   focus: AmberFocus,
   flash: { x: number; y: number; age: number },
 ) {
-  const { center, unit, sway, tilt, sunX, sunY, angle } = amberProjection(
-    width,
-    time,
-    focus,
-  );
+  const { unit, sway, angle, x, y, frontX, frontY, bend, distance } =
+    amberProjection(width, time, focus);
   const pulse = amberFlash(flash.age);
   const fx = flash.x * width;
   const fy = flash.y * COURT_HEIGHT;
-  ctx.fillStyle = light ? "#f4e9d8" : "#090b12";
+  const scale = 0.5 + 0.5 * unit;
+  const nearAngle = -0.26 + sway * 0.08;
+  const farAngle = -1.34 + sway * 0.1;
+  const midX = (frontX + x) / 2;
+  const midY = (frontY + y) / 2;
+  ctx.fillStyle = light ? "#f9f8f5" : "#090b11";
   ctx.fillRect(0, 0, width, COURT_HEIGHT);
+  ctx.save();
+  ctx.globalAlpha = 0.78 + 0.16 * Math.sin(time * 0.38);
+  halo(ctx, x, y, 635 * scale, light ? "#ffdeac7a" : "#c373282f");
+  ctx.restore();
+
+  glass(ctx, x, y, farAngle, scale, light);
+  ctx.save();
+  ctx.globalCompositeOperation = light ? "source-over" : "lighter";
+  const reach = 275 * scale;
+  const sourceX = x + Math.cos(angle) * reach;
+  const sourceY = y + Math.sin(angle) * reach;
+  glint(
+    ctx,
+    sourceX,
+    sourceY,
+    angle,
+    reach * 1.7,
+    102 * scale,
+    light ? "#dfa45252" : "#f892342d",
+  );
+  glint(ctx, sourceX, sourceY, angle, reach * 1.2, 18 * scale, "#ffbf6736");
+  glint(
+    ctx,
+    sourceX,
+    sourceY,
+    angle,
+    reach * 1.25,
+    2.2 * scale,
+    light ? "#a46a284d" : "#ffe2ab65",
+  );
+  glint(
+    ctx,
+    midX,
+    midY,
+    bend,
+    distance * 0.68,
+    46 * scale,
+    light ? "#b37b3245" : "#ffb04941",
+  );
+  glint(
+    ctx,
+    midX,
+    midY,
+    bend,
+    distance * 0.62,
+    2.4 * scale,
+    light ? "#bb812664" : "#ffdc987d",
+  );
+  ctx.restore();
+  glass(ctx, frontX, frontY, nearAngle, scale, light);
 
   ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, 0, width, FLOOR);
-  ctx.clip();
-  ctx.fillStyle = stops(
-    ctx.createLinearGradient(0, 0, 0, FLOOR),
-    light
-      ? [
-          [0, "#d8d3d6"],
-          [0.68, "#f1d3b7"],
-          [1, "#fff6de"],
-        ]
-      : [
-          [0, "#0a0c19"],
-          [0.4, "#372434"],
-          [0.78, "#a34e32"],
-          [1, "#2e1e23"],
-        ],
-  );
-  ctx.fillRect(0, 0, width, FLOOR);
-  halo(ctx, sunX, sunY, 290 * unit, light ? "#fffada" : "#e88943d8");
-  halo(ctx, sunX, sunY, 117 * unit, light ? "#ffcc88aa" : "#ffbc6775");
-  const radius = 54 * unit;
-  ctx.fillStyle = stops(
-    ctx.createLinearGradient(0, sunY - radius, 0, sunY + radius),
-    [
-      [0, "#fffef0"],
-      [0.58, "#fff2ce"],
-      [1, "#ffce85"],
-    ],
-  );
-  ctx.beginPath();
-  ctx.arc(sunX, sunY, radius, 0, TAU);
-  ctx.fill();
-
-  ctx.strokeStyle = light ? "#ac6a255e" : "#ffe6ad80";
-  ctx.lineWidth = 0.8;
-  ctx.beginPath();
-  ctx.arc(sunX, sunY, radius + unit * 16, 0, TAU);
-  ctx.stroke();
-
-  // 各层玻璃围绕同一消失点展开。近处的玻璃随视角移动得更远。
-  function geometry(i: number) {
-    const depth = 1.31 ** i;
-    return {
-      depth,
-      r: (84 + 61 * depth) * unit,
-      x: center - (depth - 1) * unit * (32 + sway * 12),
-      y: FLOOR - (208 + depth * (17 + tilt * 7)) * unit,
-    };
-  }
-  for (let i = 0; i < 13; i++) {
-    const { depth, r, x, y } = geometry(i);
-    if (x - r < 0 && x + r > width && y < 0) break;
-    const edge = arch(x, y, r);
-    const panel = new Path2D(edge);
-    // 将每次绘制裁剪在相邻拱门之间，避免外层反复重绘整块玻璃。
-    const outer = geometry(i + 1);
-    if (i === 12) {
-      panel.lineTo(width + 8, FLOOR);
-      panel.lineTo(width + 8, -8);
-      panel.lineTo(-8, -8);
-      panel.lineTo(-8, FLOOR);
-    } else {
-      panel.lineTo(outer.x + outer.r, FLOOR);
-      panel.arc(outer.x, outer.y, outer.r, 0, -Math.PI, true);
-      panel.lineTo(outer.x - outer.r, FLOOR);
-    }
-    panel.closePath();
-    const mat = ctx.createLinearGradient(x - r, 0, x + r, 0);
-    ctx.fillStyle = stops(
-      mat,
-      light
-        ? [
-            [0, "#e1d4c6"],
-            [0.22, "#f8f0de"],
-            [0.67, "#ece6e0"],
-            [1, "#d8cabc"],
-          ]
-        : [
-            [0, "#101119"],
-            [0.19, "#211821"],
-            [0.51, "#0b0d16"],
-            [1, "#121017"],
-          ],
+  ctx.globalCompositeOperation = light ? "source-over" : "lighter";
+  // 折射后琥珀色和香槟金分开少许，在靠近画面中央前消散。
+  for (const [a, spread, color] of [
+    [angle + 0.08, 52, light ? "#d995363b" : "#f5822638"],
+    [angle + 0.19, 14, "#ffb85838"],
+    [angle + 0.2, 2, "#ffeac078"],
+  ] as const) {
+    const offset = 137 * scale;
+    glint(
+      ctx,
+      frontX - Math.cos(a) * offset,
+      frontY - Math.sin(a) * offset,
+      a,
+      197 * scale,
+      spread * scale,
+      color,
     );
-    ctx.fill(panel);
-    ctx.strokeStyle = mat;
-    ctx.lineWidth = 1;
-    ctx.stroke(panel);
-    ctx.save();
-    ctx.clip(panel);
-    const reflection = Math.sin(time * 0.36 + i * 0.67 + sway * 2.1);
-    const glint = light ? "#fff9eade" : "#e7883a68";
-    halo(ctx, x - r, y + reflection * 138, r * 0.55, glint);
-    halo(ctx, x + r, y - reflection * 122, r * 0.44, glint);
-    const spacing = depth * unit * 29;
-    const sheen = ctx.createLinearGradient(x - r - spacing, 0, x - r, 0);
-    ctx.fillStyle = stops(
-      sheen,
-      light
-        ? [
-            [0, "#fffdf700"],
-            [0.54, "#fcf8f555"],
-            [0.92, "#ffffffac"],
-            [1, "#fff9e500"],
-          ]
-        : [
-            [0, "#22233800"],
-            [0.39, "#080b1880"],
-            [0.67, "#703d1d18"],
-            [0.91, "#e1893a3d"],
-            [0.98, "#ffc47166"],
-            [1, "#ffbd6e00"],
-          ],
-    );
-    ctx.fillRect(0, 0, width, FLOOR);
-    const band = ctx.createLinearGradient(0, y - r, 0, FLOOR);
-    ctx.strokeStyle = stops(band, [
-      [0, "#e3c7a222"],
-      [0.37, "#ffe3b005"],
-      [0.7, "#ffb45c35"],
-      [1, "#ffb45c02"],
-    ]);
-    ctx.lineWidth = 0.18 * spacing;
-    ctx.stroke(arch(x, y, r + spacing * 0.1));
-    ctx.globalCompositeOperation = light ? "source-over" : "lighter";
-    shaft(ctx, x - r, y + reflection * 115, angle + 0.23, 82 * unit, 0.08);
-    shaft(ctx, x - r, y + reflection * 115, angle + 0.23, 20 * unit, 0.06);
-    const rim = stops(ctx.createLinearGradient(x - r, y, x + r, y - r * 0.3), [
-      [0, "#ffdb94"],
-      [0.16, "#cf844b66"],
-      [0.44, "#f5d4b320"],
-      [0.77, "#ffb56975"],
-      [1, "#ffe9b8"],
-    ]);
-    ctx.strokeStyle = rim;
-    for (const [offset, opacity] of [
-      [0, 0.86],
-      [3, 0.24],
-      [8, 0.14],
-      [10, 0.09],
-    ]) {
-      ctx.globalAlpha = opacity;
-      ctx.lineWidth = offset === 0 ? 2.6 : 0.9;
-      ctx.stroke(offset ? arch(x, y, r + offset) : edge);
-    }
-    ctx.restore();
   }
-
-  ctx.globalCompositeOperation = light ? "source-over" : "lighter";
-  halo(ctx, sunX, sunY, 395 * unit, light ? "#fffce999" : "#ff92311c");
-  const origin = sunX + (110 + sway * 70) * unit;
-  shaft(ctx, origin, 100, angle, 180 * unit, 0.115);
-  shaft(ctx, origin + 30, 100, angle, 53 * unit, 0.072);
-  shaft(ctx, origin - 56, 100, angle, 8 * unit, 0.03);
-  shaft(ctx, origin - 10, 100, angle, 4 * unit, 0.035);
-  ctx.restore();
-
-  // 镜面地坪反射本帧拱廊，反射强度随距离衰减。
-  ctx.save();
-  ctx.translate(0, 2 * FLOOR);
-  ctx.scale(1, -1);
-  ctx.globalAlpha = light ? 0.4 : 0.63;
-  const h = COURT_HEIGHT - FLOOR;
-  const scale = ctx.canvas.height / COURT_HEIGHT;
-  ctx.drawImage(
-    ctx.canvas,
-    0,
-    (FLOOR - h) * scale,
-    ctx.canvas.width,
-    h * scale,
-    0,
-    FLOOR - h,
-    width,
-    h,
-  );
-  ctx.restore();
-  ctx.fillStyle = stops(
-    ctx.createLinearGradient(0, FLOOR, 0, COURT_HEIGHT),
-    light
-      ? [
-          [0, "#ffffff33"],
-          [1, "#f8f3e9e0"],
-        ]
-      : [
-          [0, "#120f1733"],
-          [0.44, "#0c0c16ac"],
-          [1, "#070b13ed"],
-        ],
-  );
-  ctx.fillRect(0, FLOOR, width, h);
-  ctx.save();
-  ctx.globalCompositeOperation = light ? "source-over" : "lighter";
-  ctx.translate(sunX, FLOOR);
-  ctx.scale(1, 2.5);
-  halo(ctx, 0, 20, 146 * unit, light ? "#fffdf0cc" : "#ffa93c55");
-  ctx.restore();
-  ctx.save();
-  ctx.globalCompositeOperation = light ? "source-over" : "lighter";
+  for (const [px, py, direction] of [
+    [x, y, farAngle],
+    [frontX, frontY, nearAngle],
+  ]) {
+    glint(ctx, px, py, direction, 195 * scale, 16 * scale, "#ffb54242");
+    glint(ctx, px, py, direction, 94 * scale, 2.1, "#fff4dea0");
+    halo(ctx, px, py, 59 * scale, light ? "#ffffffbc" : "#ffd69043");
+  }
   if (focus.strength > 0.001) {
     ctx.globalAlpha = focus.strength;
     halo(
@@ -321,59 +278,33 @@ export function drawAmberCourt(
   }
 
   ctx.globalAlpha = 1;
-  ctx.beginPath();
-  ctx.rect(0, FLOOR, width, h);
-  ctx.clip();
-  ctx.translate(sunX, FLOOR);
-  ctx.scale(1, 0.04);
-  halo(ctx, 0, 0, width * 0.44, light ? "#fffbeecc" : "#ffae493d");
-  ctx.restore();
-  ctx.save();
-  ctx.globalCompositeOperation = light ? "source-over" : "lighter";
-  // 日轮在磨砂地面上留下细碎的金色倒影。
-  for (let i = 0; i < 180; i++) {
-    const v = (i * 0.61803399) % 1;
-    const y = FLOOR + v * h;
-    const spread = unit * (38 + v * 72);
-    const x =
-      sunX + spread * Math.sin(i * 4.68 + time * 0.21) * Math.cos(i * 8.413);
-    const length = spread * (0.13 + 0.26 * Math.sin(i * 0.28) ** 2);
-    ctx.globalAlpha =
-      (1 - v) * 0.25 * (0.56 + 0.44 * Math.sin(i * 26.25 + time * 0.85));
-    ctx.fillStyle = stops(
-      ctx.createLinearGradient(x - length, 0, x + length, 0),
-      [
-        [0, "#ffae5000"],
-        [0.5, "#ffdb86"],
-        [1, "#ffae5000"],
-      ],
-    );
-    ctx.fillRect(x - length, y, length * 2, 0.55 + v * 1.4);
-  }
   // 不同深度的浮尘只在经过光束时显现。
   ctx.fillStyle = light ? "#9c6432" : "#ffdfa3";
-  const count = Math.min(620, Math.round(width / 2.7));
+  const count = Math.min(170, Math.round(width / 9));
   for (let i = 0; i < count; i++) {
     const z = (i * 0.754877666) % 1;
-    const x =
+    const dustX =
       ((i * 0.61803399) % 1) * width +
       24 * Math.sin(i + time * 0.21) -
       sway * z * 35;
-    const y =
-      ((i * 0.381273 + 1 - ((time * (0.004 + 0.009 * z)) % 1)) % 1) * FLOOR;
-    const dist = (x - origin) * Math.sin(angle) - (y - 100) * Math.cos(angle);
+    const dustY =
+      ((i * 0.381273 + 1 - ((time * (0.004 + 0.009 * z)) % 1)) % 1) *
+      COURT_HEIGHT;
+    const dist = (dustX - x) * Math.sin(angle) - (dustY - y) * Math.cos(angle);
     const near = Math.max(
       0,
-      1 - Math.hypot(focus.x * width - x, focus.y * COURT_HEIGHT - y) / 180,
+      1 -
+        Math.hypot(focus.x * width - dustX, focus.y * COURT_HEIGHT - dustY) /
+          180,
     );
     const glow =
-      0.1 +
+      0.03 +
       0.51 * Math.exp((-dist * dist) / 45000) +
       near * focus.strength * 0.65;
     ctx.globalAlpha =
       Math.min(1, glow) * (0.65 + 0.35 * Math.sin(i * 9 + time * 0.86));
     ctx.beginPath();
-    ctx.arc(x, y, 0.38 + 1.1 * z ** 4, 0, TAU);
+    ctx.arc(dustX, dustY, 0.38 + 1.1 * z ** 4, 0, TAU);
     ctx.fill();
   }
   ctx.restore();
