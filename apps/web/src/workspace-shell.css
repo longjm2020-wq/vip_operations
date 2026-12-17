@@ -33,6 +33,14 @@
   .workspace-future-backdrop-scrim {
   background: linear-gradient(180deg, #ffffff75, #ffffff30 56%, #ffffff60);
 }
+.workspace-future-backdrop[data-backdrop-id="amber"] .workspace-future-backdrop-scrim {
+  background:
+    radial-gradient(ellipse 46% 66% at 52% 43%, #070a1854, transparent),
+    linear-gradient(180deg, #08091666, #130c1526 45%, #08091238 74%, #06091485);
+}
+:root[data-theme="light"] .workspace-future-backdrop[data-backdrop-id="amber"] .workspace-future-backdrop-scrim {
+  background: linear-gradient(180deg, #fdfaff8c, #fffdf53d 55%, #f7f6fc85);
+}
 /* 亮色「量子神经织网」：反色 + multiply 去纯黑底（纯黑转纯白在正片叠底下完全透明），仅留晴空蓝青丝线 */
 :root[data-theme="light"]
   .workspace-future-backdrop[data-backdrop-id="lattice"]

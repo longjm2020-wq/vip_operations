@@ -327,7 +327,7 @@ export function AccountMenu({
                   ) : (
                     <button
                       type="button"
-                      className="account-backdrop-upload-card"
+                      className="account-backdrop-upload-bar"
                       disabled={backdropBusy}
                       title="上传本地 JPG / PNG / WebP 图片作为全站界面背景"
                       onClick={() => backdropFileRef.current?.click()}

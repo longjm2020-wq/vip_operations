@@ -4,6 +4,7 @@ export type WorkspaceBackdropThemeId =
   | "ripple"
   | "lattice"
   | "horizon"
+  | "amber"
   | "custom";
 
 export type WorkspaceBackdropTheme = {
@@ -25,7 +26,7 @@ export const DEFAULT_WORKSPACE_BACKDROP_ID: WorkspaceBackdropThemeId = "ripple";
 const CUSTOM_BACKDROP_AMBIENT_ALPHA = 0.08;
 const MAX_CUSTOM_BACKDROP_DATA_URL_LEN = 1_800_000;
 
-/** 内置工作台背景方案（深海波纹 / 量子神经织网 / 事件视界 均支持动态交互）。 */
+/** 内置工作台背景方案（深海波纹 / 量子神经织网 / 事件视界 / 琥珀光庭 均支持动态交互）。 */
 export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = [
   {
     id: "ripple",
@@ -50,6 +51,14 @@ export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = 
     src: "/brand/workspace-horizon-reveal.jpg",
     kind: "dynamic",
     ambientAlpha: 0.068,
+  },
+  {
+    id: "amber",
+    label: "琥珀光庭",
+    description: "日光穿过层叠的玻璃拱廊，移动鼠标改变光影，轻点折射出一束金光",
+    src: "/brand/workspace-amber.webp",
+    kind: "dynamic",
+    ambientAlpha: 0.08,
   },
 ];
 

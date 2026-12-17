@@ -624,6 +624,21 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     .locator(".workspace-future-backdrop-image")
     .evaluate((el) => getComputedStyle(el).backgroundImage);
   expect(latticeImg).toContain("workspace-lattice-reveal.jpg");
+
+  const amber = page.locator(".account-dropdown").getByRole("radio", { name: /琥珀光庭/ });
+  await amber.click();
+  await expect(amber).toHaveAttribute("aria-checked", "true");
+  await expect(backdrop).toHaveAttribute("data-backdrop-id", "amber");
+  const court = backdrop.locator("canvas[data-amber-canvas]");
+  await expect(court).toBeVisible();
+  await expect(backdrop.locator("canvas")).toHaveCount(1);
+  await expect(page.locator(".account-backdrop-upload-bar")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(court).toBeVisible();
+  await page.mouse.move(800, 480);
+  await page.locator(".account-menu-trigger").click();
+  await expect(amber).toHaveAttribute("aria-checked", "true");
   await page
     .locator(".account-dropdown")
     .getByRole("radio", { name: /深海波纹/ })
@@ -681,7 +696,7 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     animations: "disabled",
   });
 
-  // 4.1 校验亮色下三套动态背景分方案适配：深海波纹绝不反色，量子神经织网与事件视界采用纯白正片叠底去黑底
+  // 4.1 校验亮色下各动态背景分方案适配：深海波纹绝不反色，量子神经织网与事件视界采用纯白正片叠底去黑底
   const readBackdropStyle = () =>
     page.evaluate(() => {
       const root = document.querySelector<HTMLElement>(".workspace-future-backdrop");

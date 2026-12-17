@@ -27,7 +27,7 @@
   -webkit-backdrop-filter: none;
   box-shadow: none;
 }
-/* 选用任意动态背景（深海波纹/量子神经织网/事件视界）时，工作视图保持极致清透质感 */
+/* 选用任意动态背景时，工作视图保持极致清透质感 */
 .workspace-future:has(.workspace-future-backdrop[data-backdrop-kind="dynamic"])
   .workspace-columns.workspace-stage[data-stage]:not([data-stage="ambient"]) {
   background: rgba(6, 10, 18, 0.12);
