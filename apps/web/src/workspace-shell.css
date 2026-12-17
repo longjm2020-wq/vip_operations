@@ -35,8 +35,8 @@
 }
 .workspace-future-backdrop[data-backdrop-id="amber"] .workspace-future-backdrop-scrim {
   background:
-    radial-gradient(ellipse 46% 66% at 52% 43%, #070a1854, transparent),
-    linear-gradient(180deg, #08091666, #130c1526 45%, #08091238 74%, #06091485);
+    radial-gradient(ellipse 46% 66% at 52% 43%, #080d194c, transparent),
+    linear-gradient(180deg, #080d1959, #1018291a 45%, #080d1933 74%, #060b1685);
 }
 :root[data-theme="light"] .workspace-future-backdrop[data-backdrop-id="amber"] .workspace-future-backdrop-scrim {
   background: linear-gradient(180deg, #fdfaff8c, #fffdf53d 55%, #f7f6fc85);

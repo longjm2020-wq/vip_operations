@@ -55,8 +55,8 @@ export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> = 
   {
     id: "amber",
     label: "琥珀光庭",
-    description: "斜光穿过两片琥珀玻璃，随鼠标移动而偏转，轻点激起一束金光",
-    src: "/brand/workspace-amber.webp?v=2",
+    description: "香槟金光穿过两片玻璃，移动鼠标可见冰蓝色散，轻点激起一束金光",
+    src: "/brand/workspace-amber.webp?v=3",
     kind: "dynamic",
     ambientAlpha: 0.08,
   },

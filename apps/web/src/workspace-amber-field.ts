@@ -62,11 +62,11 @@ function shaft(
   ctx.rotate(angle);
   ctx.globalAlpha = alpha;
   ctx.fillStyle = stops(ctx.createLinearGradient(0, -breadth, 0, breadth), [
-    [0, "#ffcf8800"],
-    [0.42, "#ffba65aa"],
-    [0.5, "#fff0c6"],
-    [0.54, "#ffcb8080"],
-    [1, "#ffcf8800"],
+    [0, "#d6b77e00"],
+    [0.42, "#d6b77eaa"],
+    [0.5, "#f5e4c4"],
+    [0.54, "#e5c99880"],
+    [1, "#d6b77e00"],
   ]);
   ctx.fillRect(-2600, -breadth, 5200, 2 * breadth);
   ctx.restore();
@@ -80,6 +80,7 @@ function glass(
   angle: number,
   scale: number,
   light: boolean,
+  rayAngle: number,
 ) {
   ctx.save();
   ctx.translate(x, y);
@@ -99,37 +100,49 @@ function glass(
     ctx.createLinearGradient(0, 0, 0, 490),
     light
       ? [
-          [0, "#b58a5440"],
-          [0.08, "#f6ce9026"],
-          [0.42, "#fffcf7ac"],
+          [0, "#b9986240"],
+          [0.08, "#ecd3a226"],
+          [0.42, "#f9fbffac"],
           [1, "#ffffff00"],
         ]
       : [
-          [0, "#6e512e59"],
-          [0.09, "#362b247a"],
-          [0.42, "#07090ece"],
-          [1, "#05060700"],
+          [0, "#806c4959"],
+          [0.09, "#34374865"],
+          [0.42, "#171c29b0"],
+          [1, "#080d1900"],
         ],
   );
   ctx.fillRect(-1600, 0, 3200, 1700);
-  halo(ctx, 0, 0, 305, light ? "#ffdfa07a" : "#e89a392e");
+  halo(ctx, 0, 0, 305, light ? "#f5e4c480" : "#d6ae652f");
   ctx.restore();
 
   const rim = stops(ctx.createLinearGradient(-740, 0, 740, 0), [
-    [0, "#ad814700"],
-    [0.29, "#be8f4e36"],
-    [0.44, "#ffc369b0"],
-    [0.5, light ? "#ad7335cb" : "#fff4d1"],
-    [0.54, "#ffcc85bb"],
-    [0.8, "#dea85928"],
-    [1, "#d5914600"],
+    [0, "#d6b77e00"],
+    [0.29, "#d6b77e40"],
+    [0.44, "#d6b77ebd"],
+    [0.5, light ? "#a77e43cb" : "#f5e4c4"],
+    [0.54, "#e3c996bb"],
+    [0.8, "#d6b77e30"],
+    [1, "#d6b77e00"],
   ]);
   ctx.strokeStyle = rim;
   ctx.lineWidth = 1.3;
   ctx.stroke(edge);
-  ctx.translate(0, 4);
-  ctx.globalAlpha = 0.24;
-  ctx.lineWidth = 3;
+  // 沿玻璃边缘内侧保留极窄的色散，光束转动时蓝边间距和强度一起变化。
+  const incidence = Math.abs(Math.sin(rayAngle - angle));
+  const fringe = stops(ctx.createLinearGradient(-310, 0, 310, 0), [
+    [0, "#91b9f500"],
+    [0.3, "#91b9f5cf"],
+    [0.4, light ? "#4e8df5" : "#91b9f5"],
+    [0.5, "#91b9f528"],
+    [0.6, light ? "#4e8df5" : "#91b9f5"],
+    [0.72, "#91b9f5b0"],
+    [1, "#91b9f500"],
+  ]);
+  ctx.translate(0, 1.8 + incidence * 3.2);
+  ctx.globalAlpha = (light ? 0.15 : 0.38) + incidence * 0.36;
+  ctx.strokeStyle = fringe;
+  ctx.lineWidth = 1.15;
   ctx.stroke(edge);
   ctx.restore();
 }
@@ -170,14 +183,21 @@ export function drawAmberCourt(
   const farAngle = -1.34 + sway * 0.1;
   const midX = (frontX + x) / 2;
   const midY = (frontY + y) / 2;
-  ctx.fillStyle = light ? "#f9f8f5" : "#090b11";
+  ctx.fillStyle = light ? "#f9f8f5" : "#080d19";
   ctx.fillRect(0, 0, width, COURT_HEIGHT);
   ctx.save();
   ctx.globalAlpha = 0.78 + 0.16 * Math.sin(time * 0.38);
-  halo(ctx, x, y, 635 * scale, light ? "#ffdeac7a" : "#c373282f");
+  halo(
+    ctx,
+    width * 0.35,
+    COURT_HEIGHT * 0.38,
+    660 * scale,
+    light ? "#91b9f51a" : "#1424409c",
+  );
+  halo(ctx, x, y, 635 * scale, light ? "#f5e4c47a" : "#c7985226");
   ctx.restore();
 
-  glass(ctx, x, y, farAngle, scale, light);
+  glass(ctx, x, y, farAngle, scale, light, angle);
   ctx.save();
   ctx.globalCompositeOperation = light ? "source-over" : "lighter";
   const reach = 275 * scale;
@@ -190,9 +210,9 @@ export function drawAmberCourt(
     angle,
     reach * 1.7,
     102 * scale,
-    light ? "#dfa45252" : "#f892342d",
+    light ? "#d6b77e57" : "#e0a55430",
   );
-  glint(ctx, sourceX, sourceY, angle, reach * 1.2, 18 * scale, "#ffbf6736");
+  glint(ctx, sourceX, sourceY, angle, reach * 1.2, 18 * scale, "#d6b77e36");
   glint(
     ctx,
     sourceX,
@@ -200,7 +220,7 @@ export function drawAmberCourt(
     angle,
     reach * 1.25,
     2.2 * scale,
-    light ? "#a46a284d" : "#ffe2ab65",
+    light ? "#99733450" : "#f5e4c46b",
   );
   glint(
     ctx,
@@ -209,7 +229,7 @@ export function drawAmberCourt(
     bend,
     distance * 0.68,
     46 * scale,
-    light ? "#b37b3245" : "#ffb04941",
+    light ? "#ad894a45" : "#dfa55245",
   );
   glint(
     ctx,
@@ -218,18 +238,18 @@ export function drawAmberCourt(
     bend,
     distance * 0.62,
     2.4 * scale,
-    light ? "#bb812664" : "#ffdc987d",
+    light ? "#b58e4c70" : "#ebcf977e",
   );
   ctx.restore();
-  glass(ctx, frontX, frontY, nearAngle, scale, light);
+  glass(ctx, frontX, frontY, nearAngle, scale, light, bend);
 
   ctx.save();
   ctx.globalCompositeOperation = light ? "source-over" : "lighter";
   // 折射后琥珀色和香槟金分开少许，在靠近画面中央前消散。
   for (const [a, spread, color] of [
-    [angle + 0.08, 52, light ? "#d995363b" : "#f5822638"],
-    [angle + 0.19, 14, "#ffb85838"],
-    [angle + 0.2, 2, "#ffeac078"],
+    [angle + 0.08, 52, light ? "#cca9693b" : "#da9c493b"],
+    [angle + 0.19, 14, "#d6b77e38"],
+    [angle + 0.2, 2, "#f5e4c478"],
   ] as const) {
     const offset = 137 * scale;
     glint(
@@ -246,9 +266,9 @@ export function drawAmberCourt(
     [x, y, farAngle],
     [frontX, frontY, nearAngle],
   ]) {
-    glint(ctx, px, py, direction, 195 * scale, 16 * scale, "#ffb54242");
-    glint(ctx, px, py, direction, 94 * scale, 2.1, "#fff4dea0");
-    halo(ctx, px, py, 59 * scale, light ? "#ffffffbc" : "#ffd69043");
+    glint(ctx, px, py, direction, 195 * scale, 16 * scale, "#d6a8554c");
+    glint(ctx, px, py, direction, 94 * scale, 2.1, "#fff6e1a0");
+    halo(ctx, px, py, 59 * scale, light ? "#ffffffbc" : "#f5d9a343");
   }
   if (focus.strength > 0.001) {
     ctx.globalAlpha = focus.strength;
@@ -257,7 +277,7 @@ export function drawAmberCourt(
       focus.x * width,
       focus.y * COURT_HEIGHT,
       210,
-      light ? "#ffffffa0" : "#ffb75b30",
+      light ? "#ffffffa0" : "#d6b77e30",
     );
     ctx.globalAlpha = 1;
     shaft(
@@ -274,12 +294,12 @@ export function drawAmberCourt(
     shaft(ctx, fx, fy, angle, 12 + flash.age * 18, pulse * 0.32);
     shaft(ctx, fx - 22, fy, angle, 3, pulse * 0.35);
     ctx.globalAlpha = pulse;
-    halo(ctx, fx, fy, 210, "#ffba5855");
+    halo(ctx, fx, fy, 210, "#d6b77e55");
   }
 
   ctx.globalAlpha = 1;
   // 不同深度的浮尘只在经过光束时显现。
-  ctx.fillStyle = light ? "#9c6432" : "#ffdfa3";
+  ctx.fillStyle = light ? "#997849" : "#f5e4c4";
   const count = Math.min(170, Math.round(width / 9));
   for (let i = 0; i < count; i++) {
     const z = (i * 0.754877666) % 1;
