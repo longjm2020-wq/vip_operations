@@ -33,9 +33,7 @@
   font-weight: 500;
   text-shadow: none;
 }
-:root[data-theme="light"] .selection-column-group-tabs .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn {
-  color: var(--app-accent);
-}
+
 .selection-column-group-tabs .ant-tabs-ink-bar {
   height: 2px;
   border-radius: 999px;

@@ -1,6 +1,6 @@
 /* 卡片内部工具栏与分页栏紧贴外框，开启 overflow: hidden 与 padding-box 裁切确保四个倒角平滑无缺口 */
 .selection-card {
-  /* 表格工作区专属玻璃材质分层 Token（暗色：深海午夜蓝通透玻璃；亮色：清透冰白玻璃） */
+  /* 表格工作区专属玻璃材质分层 Token（深海午夜蓝通透玻璃） */
   --sheet-chrome-bg: rgba(13, 20, 36, 0.56);
   --sheet-subbar-bg: rgba(12, 18, 33, 0.42);
   --sheet-canvas-bg: rgba(9, 14, 27, 0.34);
@@ -30,27 +30,7 @@
     inset 0 1px 0 var(--app-glass-highlight),
     var(--app-glass-shadow);
 }
-:root[data-theme="light"] .selection-card {
-  --sheet-chrome-bg: rgba(246, 249, 255, 0.84);
-  --sheet-subbar-bg: rgba(250, 252, 255, 0.78);
-  --sheet-canvas-bg: rgba(255, 255, 255, 0.74);
-  --sheet-header-bg: rgba(243, 247, 253, 0.94);
-  --sheet-header-hover-bg: rgba(235, 242, 252, 0.98);
-  --sheet-header-text: #4a5872;
-  --sheet-header-shadow: rgba(15, 23, 42, 0.06);
-  --sheet-grid-h: rgba(30, 42, 74, 0.085);
-  --sheet-grid-v: rgba(30, 42, 74, 0.06);
-  --sheet-row-zebra: rgba(30, 42, 74, 0.014);
-  --sheet-row-hover: rgba(47, 112, 227, 0.045);
-  --sheet-cell-selected-bg: rgba(47, 112, 227, 0.08);
-  --sheet-group-bg: rgba(239, 244, 253, 0.9);
-  --sheet-control-bg: rgba(255, 255, 255, 0.76);
-  --sheet-control-disabled-bg: rgba(30, 42, 74, 0.03);
-  --sheet-control-hover: rgba(47, 112, 227, 0.09);
-  --sheet-control-border: rgba(30, 42, 74, 0.12);
-  --sheet-media-chip-bg: rgba(15, 23, 42, 0.72);
-  --sheet-media-chip-border: rgba(255, 255, 255, 0.24);
-}
+
 .selection-card .ant-card-body {
   padding: 0;
   border-radius: inherit;
@@ -142,11 +122,7 @@
   border: 1px solid color-mix(in srgb, var(--app-accent-border) 34%, transparent);
   font-weight: 500;
 }
-:root[data-theme="light"] .selection-toolbar .ant-btn-link:not(.ant-btn-dangerous) {
-  color: var(--app-accent);
-  background: color-mix(in srgb, var(--app-accent) 9%, transparent);
-  border-color: color-mix(in srgb, var(--app-accent-border) 42%, transparent);
-}
+
 .selection-toolbar .ant-btn-link:not(.ant-btn-dangerous):not(:disabled):not(.ant-btn-disabled):hover {
   background: var(--app-accent-soft);
   border-color: var(--app-accent-border);
@@ -215,9 +191,7 @@
   scrollbar-width: thin;
   scrollbar-color: rgba(148, 176, 224, 0.24) transparent;
 }
-:root[data-theme="light"] .selection-sheet {
-  scrollbar-color: rgba(30, 42, 74, 0.2) transparent;
-}
+
 .selection-sheet::-webkit-scrollbar {
   width: 8px;
   height: 8px;
@@ -237,16 +211,7 @@
   border: 2px solid transparent;
   background-clip: padding-box;
 }
-:root[data-theme="light"] .selection-sheet::-webkit-scrollbar-thumb {
-  background: rgba(30, 42, 74, 0.18);
-  border: 2px solid transparent;
-  background-clip: padding-box;
-}
-:root[data-theme="light"] .selection-sheet::-webkit-scrollbar-thumb:hover {
-  background: rgba(30, 42, 74, 0.34);
-  border: 2px solid transparent;
-  background-clip: padding-box;
-}
+
 .selection-sheet table {
   user-select: none;
   border-collapse: separate;
@@ -877,7 +842,6 @@
   background: var(--sheet-control-hover) !important;
 }
 
-
 .selection-image-summary { display: block; height: 100%; box-sizing: border-box; padding: 4px; min-height: 0; }
 .selection-image-slide { position: relative; height: 100%; width: 100%; border-radius: 6px; overflow: hidden; }
 .selection-image-slide .ant-image-img { height: 100%; object-fit: contain; cursor: zoom-in; border-radius: 6px; }
@@ -1016,7 +980,7 @@
 .selection-pagination .ant-pagination-item:hover { background: var(--app-glass-surface-hover) !important; }
 .selection-pagination .ant-pagination-item-active { background: var(--app-accent-soft) !important; border-color: color-mix(in srgb, var(--app-accent-border) 50%, transparent) !important; }
 .selection-pagination .ant-pagination-item-active a { color: var(--app-accent-hover, var(--app-accent)); font-weight: 600; }
-:root[data-theme="light"] .selection-pagination .ant-pagination-item-active a { color: var(--app-accent); }
+
 .selection-result-count { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; font-variant-numeric: tabular-nums; }
 .selection-result-count .ant-btn { padding-inline: 4px; }
 .selection-statistics{margin-left:auto;display:flex;align-items:center;gap:6px;color:var(--app-secondary);font-size:12px;font-variant-numeric:tabular-nums;}
@@ -1090,7 +1054,7 @@
 .selection-sheet td[data-cell-access="deny"] { background-image: repeating-linear-gradient(135deg, transparent, transparent 7px, rgba(140,140,140,.06) 7px, rgba(140,140,140,.06) 8px); }
 
 .selection-transfer-locked { --selection-transfer-shade: rgba(255,255,255,.12); }
-:root[data-theme="light"] .selection-transfer-locked { --selection-transfer-shade: rgba(15,23,42,.08); }
+
 .selection-sheet tbody tr.selection-transfer-locked > td { background-image: linear-gradient(var(--selection-transfer-shade),var(--selection-transfer-shade)) !important; }
 .selection-transfer-indicator { margin-left: 3px; color: var(--app-secondary); font-size: 11px; }
 .selection-row-tools { display:flex; justify-content:center; align-items:center; gap:2px; }

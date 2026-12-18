@@ -15,12 +15,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-:root[data-theme="light"] .ute-card {
-  border-color: rgba(30, 42, 74, 0.12);
-  background: rgba(255, 255, 255, 0.78);
-  box-shadow: 0 2px 12px rgba(15, 23, 42, 0.07);
-}
-
 .ute-loading,
 .ute-error {
   font-size: 13px;
@@ -113,10 +107,6 @@
   transition:
     border-color var(--app-duration-fast, 150ms) var(--app-ease),
     opacity var(--app-duration-fast, 150ms) var(--app-ease);
-}
-:root[data-theme="light"] .ute-step {
-  border-color: var(--app-border);
-  background: rgba(241, 243, 248, 0.72);
 }
 
 .ute-step-passed {

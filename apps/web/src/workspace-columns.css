@@ -731,15 +731,6 @@
     0 0 0 2px color-mix(in srgb, var(--stage-accent) 18%, transparent),
     var(--app-glass-shadow);
 }
-:root[data-theme="light"] .workspace-stage .assistant-compose-pill {
-  border-color: var(--app-glass-border);
-  background: var(--app-glass-surface);
-  box-shadow: var(--app-glass-shadow);
-}
-:root[data-theme="light"] .workspace-stage .assistant-compose .ant-sender {
-  border-color: var(--app-glass-border);
-  background: var(--app-glass-surface);
-}
 
 body:has(.workspace-columns[data-stage="goals"]) .workspace-companion-host .sidebar-assistant,
 body:has(.workspace-columns[data-chat-open="true"])

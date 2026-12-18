@@ -7,12 +7,10 @@ import { resolveDualTrendHoverIndex } from "../../apps/web/src/compass-trend-dat
 const root = path.resolve(import.meta.dirname, "../..");
 
 describe("全站点击焦点边框清理与 360° 趋势图悬浮数据标签", () => {
-  it("Ant Design 深浅主题均关闭默认 3px 粗蓝焦点外框", () => {
-    for (const mode of ["dark", "light"] as const) {
-      const token = appThemes[mode].token as Record<string, unknown>;
-      expect(token.focusOutline).toBe(false);
-      expect(token.lineWidthFocus).toBe(0);
-    }
+  it("Ant Design 暗色主题关闭默认 3px 粗蓝焦点外框", () => {
+    const token = appThemes.dark.token as Record<string, unknown>;
+    expect(token.focusOutline).toBe(false);
+    expect(token.lineWidthFocus).toBe(0);
   });
 
   it("全局样式在鼠标/触控模式下隐藏所有非表格查找高亮元素的焦点外边框", () => {

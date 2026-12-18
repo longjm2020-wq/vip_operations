@@ -113,93 +113,6 @@
   --app-brand-accent: #4E8DF5;
   --app-brand-border: #2F70E3;
 }
-:root[data-theme="light"] {
-  color-scheme: light;
-  --app-bg: #f6f7fb;
-  --app-surface: #ffffff;
-  --app-elevated: #ffffff;
-  --app-overlay-border: rgba(30, 42, 74, 0.06);
-  --app-overlay-shadow: 0 12px 32px rgba(21, 36, 83, 0.09);
-  --app-muted: #f1f3f8;
-  --app-table-header: #f5f7fb;
-  --app-table-header-text: #52607c;
-  /* 亮色模式表格固定列微透磨砂玻璃层级：自然通透并强力模糊下方滚动列 */
-  --app-table-fixed-bg: rgba(248, 251, 255, 0.72);
-  --app-table-fixed-header-bg: rgba(242, 246, 253, 0.84);
-  --app-table-fixed-summary-bg: rgba(246, 249, 255, 0.8);
-  --app-table-fixed-hover-bg: rgba(235, 243, 253, 0.82);
-  --app-table-fixed-selected-bg: rgba(227, 238, 254, 0.86);
-  --app-table-fixed-blur: blur(18px) saturate(145%);
-  --app-table-fixed-shadow: rgba(15, 23, 42, 0.11);
-  --app-hover: #eceff7;
-  --app-ease: cubic-bezier(0.22, 1, 0.36, 1);
-  --app-text: #1e2433;
-  --app-secondary: #5a647a;
-  --app-subtle: #7a8499;
-  --app-border: #e4e8f1;
-  --app-shell-border: #eceff6;
-  --app-border-strong: #cdd4e6;
-  --app-text-primary: var(--app-text);
-  --app-text-secondary: var(--app-secondary);
-  --app-surface-card: var(--app-glass-surface);
-  --app-surface-elevated: var(--app-glass-elevated);
-  --app-sider-glass: rgba(255, 255, 255, 0.78);
-  --app-glass-frame-blur: blur(24px) saturate(145%);
-  --app-glass-surface: rgba(255, 255, 255, 0.76);
-  --app-glass-surface-hover: rgba(255, 255, 255, 0.9);
-  --app-glass-elevated: rgba(255, 255, 255, 0.92);
-  --app-glass-muted: rgba(246, 248, 253, 0.74);
-  --app-glass-border: rgba(30, 42, 74, 0.08);
-  --app-glass-border-strong: rgba(30, 42, 74, 0.14);
-  --app-glass-highlight: rgba(255, 255, 255, 0.88);
-  --app-glass-shadow: 0 8px 26px rgba(15, 23, 42, 0.055), inset 0 0 14px rgba(255, 255, 255, 0.45);
-  --app-glass-blur: blur(10px) saturate(135%);
-  --app-glass-blur-heavy: blur(16px) saturate(145%);
-  --app-surface-hover: var(--app-hover);
-  --app-border-subtle: var(--app-shell-border);
-  --app-accent: #2F70E3;
-  --app-accent-hover: #245DC4;
-  --app-accent-soft: rgba(47, 112, 227, 0.11);
-  --app-accent-border: #8FB6F8;
-  --app-accent-fill: #2F70E3;
-  --app-accent-fill-hover: #245DC4;
-  --app-accent-fill-active: #1D4CA6;
-  --app-success: #347449;
-  --app-success-bg: #eff8ef;
-  --app-danger: #bc3930;
-  --app-danger-bg: #fff0ed;
-  --app-on-tone: #ffffff;
-  --app-warning: #906417;
-  --app-warning-bg: #fff8df;
-  --app-shadow: #1524530c;
-  --app-header: #ffffffef;
-  --app-header-glass: rgba(255, 255, 255, 0.8);
-  --app-header-glass-border: rgba(30, 42, 74, 0.07);
-  --app-header-glass-highlight: rgba(255, 255, 255, 0.84);
-  --app-glow: #2F70E314;
-  --app-hero-start: #f2f5ff;
-  --app-hero-end: #ffffff;
-  --app-effect-light: #2F70E3;
-  --app-effect-deep: #2256BC;
-  --app-logo-base: #2256BC;
-  --app-logo-mid: #2F70E3;
-  --app-logo-highlight: #6BA2F8;
-  --app-logo-shadow: #2F70E314;
-  --app-logo-glow: #2F70E326;
-  --app-lock: #e5e9f1;
-  --app-chart-secondary: #2F70E3;
-  --app-chart-2: #087f96;
-  --app-chart-3: #7942cb;
-  --app-chart-4: #176cbd;
-  --app-chart-5: #087b4f;
-  --app-chart-6: #9b6205;
-  --app-chart-7: #b32170;
-  --app-chart-8: #bf4c24;
-  --app-violet: #7040c5;
-  --app-violet-bg: #f1eaff;
-  --app-rose: #b32170;
-  --app-rose-bg: #ffe8f4;
-}
 html,
 body {
   background: var(--app-bg);
@@ -212,9 +125,6 @@ body {
 * {
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
-}
-:root[data-theme="light"] * {
-  scrollbar-color: rgba(30, 42, 74, 0.16) transparent;
 }
 ::-webkit-scrollbar {
   width: 6px;
@@ -230,12 +140,6 @@ body {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(255, 255, 255, 0.28);
-}
-:root[data-theme="light"] ::-webkit-scrollbar-thumb {
-  background: rgba(30, 42, 74, 0.15);
-}
-:root[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
-  background: rgba(30, 42, 74, 0.28);
 }
 /* 全站浮层与弹窗统一升级为高可读性通透磨砂玻璃；折叠面板与常规卡片对齐净透玻璃。 */
 :is(
@@ -295,45 +199,6 @@ body {
 .selection-text-detail header {
   background: transparent;
   border-color: var(--app-glass-border);
-}
-.theme-control {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-.theme-toggle.ant-btn {
-  width: 32px;
-  min-width: 32px;
-  height: 32px;
-  padding: 0;
-  border-radius: 50%;
-  color: var(--app-accent);
-  background: var(--app-surface);
-  border-color: var(--app-border);
-}
-.theme-control-standalone {
-  position: fixed;
-  top: 14px;
-  right: 18px;
-  z-index: 101;
-}
-.theme-error {
-  position: absolute;
-  top: 42px;
-  right: 0;
-  width: min(300px, 80vw);
-  padding: 12px;
-  z-index: 1100;
-  font-size: 12px;
-  line-height: 1.6;
-  color: var(--app-danger);
-  background: var(--app-elevated);
-  border: 1px solid var(--app-border);
-  border-radius: 8px;
-  box-shadow: 0 6px 24px var(--app-shadow);
-}
-.theme-error .ant-btn {
-  margin-top: 6px;
 }
 /* Solid actions share the brand blue; text/outlined actions use a readable accent. */
 .ant-btn.ant-btn-color-primary.ant-btn-variant-solid:not(:disabled):not(
@@ -486,9 +351,6 @@ body {
 }
 .ant-table-wrapper .ant-table-thead > tr > th.ant-table-column-has-sorters:hover {
   background: var(--app-glass-surface-hover) !important;
-}
-:root[data-theme="light"] .ant-table-wrapper .ant-table-thead > tr > th {
-  background: rgba(244, 247, 253, 0.78);
 }
 .ant-table-wrapper .ant-table-tbody > tr > td.ant-table-column-sort {
   background: transparent !important;
@@ -735,7 +597,7 @@ body {
 .ant-btn.ant-btn-text:not(:disabled):not(.ant-btn-disabled):not(.ant-btn-dangerous):hover {
   background: var(--app-glass-surface-hover) !important;
 }
-/* Ant Design 6 已将复选框/单选框外观移至 .ant-checkbox / .ant-radio 自身，统一精修为双主题微透玻璃质感 */
+/* Ant Design 6 已将复选框/单选框外观移至 .ant-checkbox / .ant-radio 自身，统一精修为暗色微透玻璃质感 */
 .ant-checkbox:not(.ant-checkbox-checked),
 .ant-checkbox:not(.ant-checkbox-checked) .ant-checkbox-inner {
   background-color: rgba(186, 210, 255, 0.055) !important;
@@ -744,23 +606,12 @@ body {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   transition: background-color 140ms var(--app-ease), border-color 140ms var(--app-ease);
 }
-:root[data-theme="light"] .ant-checkbox:not(.ant-checkbox-checked),
-:root[data-theme="light"] .ant-checkbox:not(.ant-checkbox-checked) .ant-checkbox-inner {
-  background-color: rgba(255, 255, 255, 0.66) !important;
-  border-color: rgba(30, 42, 74, 0.24) !important;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
-}
 .ant-checkbox-wrapper:not(.ant-checkbox-wrapper-disabled):hover .ant-checkbox:not(.ant-checkbox-checked),
 .ant-checkbox:not(.ant-checkbox-disabled):not(.ant-checkbox-checked):hover,
 .ant-checkbox-wrapper:not(.ant-checkbox-wrapper-disabled):hover .ant-checkbox:not(.ant-checkbox-checked) .ant-checkbox-inner,
 .ant-checkbox:not(.ant-checkbox-disabled):not(.ant-checkbox-checked):hover .ant-checkbox-inner {
   background-color: rgba(78, 141, 245, 0.14) !important;
   border-color: var(--app-accent-border) !important;
-}
-:root[data-theme="light"] .ant-checkbox-wrapper:not(.ant-checkbox-wrapper-disabled):hover .ant-checkbox:not(.ant-checkbox-checked),
-:root[data-theme="light"] .ant-checkbox:not(.ant-checkbox-disabled):not(.ant-checkbox-checked):hover {
-  background-color: rgba(47, 112, 227, 0.08) !important;
-  border-color: var(--app-accent) !important;
 }
 .ant-checkbox.ant-checkbox-indeterminate:not(.ant-checkbox-checked) {
   border-color: color-mix(in srgb, var(--app-accent-border) 68%, transparent) !important;
@@ -771,11 +622,6 @@ body {
   border-color: rgba(186, 210, 255, 0.14) !important;
   box-shadow: none;
   opacity: 0.58;
-}
-:root[data-theme="light"] .ant-checkbox.ant-checkbox-disabled:not(.ant-checkbox-checked),
-:root[data-theme="light"] .ant-checkbox.ant-checkbox-disabled:not(.ant-checkbox-checked) .ant-checkbox-inner {
-  background-color: rgba(30, 42, 74, 0.04) !important;
-  border-color: rgba(30, 42, 74, 0.14) !important;
 }
 .ant-checkbox-checked,
 .ant-checkbox-checked .ant-checkbox-inner {
@@ -788,11 +634,6 @@ body {
   background-color: rgba(186, 210, 255, 0.05) !important;
   border-color: rgba(186, 210, 255, 0.26) !important;
 }
-:root[data-theme="light"] .ant-radio:not(.ant-radio-checked),
-:root[data-theme="light"] .ant-radio-wrapper .ant-radio:not(.ant-radio-checked) .ant-radio-inner {
-  background-color: rgba(255, 255, 255, 0.64) !important;
-  border-color: rgba(30, 42, 74, 0.24) !important;
-}
 .ant-radio-checked,
 .ant-radio-wrapper .ant-radio-checked .ant-radio-inner {
   background-color: var(--app-accent-fill) !important;
@@ -800,9 +641,6 @@ body {
 }
 .ant-switch:not(.ant-switch-checked) {
   background: rgba(255, 255, 255, 0.14) !important;
-}
-:root[data-theme="light"] .ant-switch:not(.ant-switch-checked) {
-  background: rgba(30, 42, 74, 0.16) !important;
 }
 .ant-input-search > .ant-input-group > .ant-input-group-addon,
 .ant-input-search .ant-input-search-button,

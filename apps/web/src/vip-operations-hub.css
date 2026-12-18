@@ -130,10 +130,6 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--app-accent) 18%, transparent);
 }
 
-:root[data-theme="light"] .inventory-gate-pill[aria-pressed="true"] {
-  color: var(--app-accent);
-}
-
 .inventory-gate-pill strong {
   font-variant-numeric: tabular-nums;
 }
@@ -303,11 +299,6 @@
   line-height: 1.5;
   color: var(--app-text);
   font-variant-numeric: tabular-nums;
-}
-
-:root[data-theme="light"] .vip-style360-chart-tooltip {
-  background: rgba(255, 255, 255, 0.94);
-  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.12);
 }
 
 .vip-style360-chart-tooltip-date {

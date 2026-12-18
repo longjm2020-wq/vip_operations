@@ -65,22 +65,28 @@ it("新账号默认暗色；读偏好不会新建记录", async () => {
     (await fixture.db!.query("SELECT * FROM user_appearance_settings")).rows,
   ).toHaveLength(0);
 });
-it("按登录账号隔离，可由没有业务权限的本人保存并恢复", async () => {
-  await saveAppearance(actor(), { mode: "light", version: 0 });
-  expect(await readAppearance(actor())).toEqual({ mode: "light", version: 1 });
+it("历史亮色记录与旧客户端亮色请求均统一归一化为暗色，且按账号隔离", async () => {
+  await fixture.db!.query(
+    "INSERT INTO user_appearance_settings(user_id,mode,version) VALUES(7,'light',3)",
+  );
+  expect(await readAppearance(actor())).toEqual({ mode: "dark", version: 3 });
   expect(await readAppearance(actor("8"))).toEqual({
     mode: "dark",
     version: 0,
   });
-  await saveAppearance(actor("8"), { mode: "dark", version: 0 });
-  expect(await readAppearance(actor())).toEqual({ mode: "light", version: 1 });
+  expect(await saveAppearance(actor("8"), { mode: "light", version: 0 })).toEqual({
+    mode: "dark",
+    version: 1,
+  });
+  expect(await readAppearance(actor("8"))).toEqual({ mode: "dark", version: 1 });
+  expect(await readAppearance(actor())).toEqual({ mode: "dark", version: 3 });
 });
-it("跨设备旧版本不能覆盖最新主题", async () => {
+it("跨设备旧版本不能覆盖最新记录", async () => {
   await saveAppearance(actor(), { mode: "light", version: 0 });
   await expect(
     saveAppearance(actor(), { mode: "dark", version: 0 }),
   ).rejects.toMatchObject({ status: 409 });
-  expect(await readAppearance(actor())).toEqual({ mode: "light", version: 1 });
+  expect(await readAppearance(actor())).toEqual({ mode: "dark", version: 1 });
   await saveAppearance(actor(), { mode: "dark", version: 1 });
   expect(await readAppearance(actor())).toEqual({ mode: "dark", version: 2 });
 });
@@ -90,7 +96,7 @@ it("网络重试使用同一请求标识，不重复保存或递增版本", asyn
   expect(await saveAppearance(ctx, input)).toEqual(
     await saveAppearance(ctx, input),
   );
-  expect(await readAppearance(actor())).toEqual({ mode: "light", version: 1 });
+  expect(await readAppearance(actor())).toEqual({ mode: "dark", version: 1 });
 });
 it("拒绝写入其他账号和不支持的主题", async () => {
   for (const input of [
@@ -110,7 +116,7 @@ it("主题设置与工作台草稿独立，不覆盖已有日程或版本", asyn
     "INSERT INTO personal_workspaces(user_id,config,version) VALUES(7,$1::jsonb,9)",
     [JSON.stringify(config)],
   );
-  await saveAppearance(actor(), { mode: "light", version: 0 });
+  await saveAppearance(actor(), { mode: "dark", version: 0 });
   expect(
     (
       await fixture.db!.query(

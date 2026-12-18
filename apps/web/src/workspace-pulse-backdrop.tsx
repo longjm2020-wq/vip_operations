@@ -39,13 +39,7 @@ export function WorkspacePulseBackdrop() {
         focus.y += (target.y + (ay - target.y) * auto - focus.y) * ease;
         while (waves.length && time - waves[0].start > 1.5) waves.shift();
       }
-      paint(
-        field,
-        time,
-        focus,
-        waves,
-        document.documentElement.dataset.theme === "light",
-      );
+      paint(field, time, focus, waves, false);
     }
 
     function refresh() {
@@ -87,10 +81,6 @@ export function WorkspacePulseBackdrop() {
     const leave = () => {
       touched = time - 3;
     };
-    const observer = new MutationObserver(refresh);
-    observer.observe(document.documentElement, {
-      attributeFilter: ["data-theme"],
-    });
     window.addEventListener("resize", resize);
     window.addEventListener("pointermove", move, { passive: true });
     window.addEventListener("pointerdown", move, { passive: true });
@@ -101,7 +91,6 @@ export function WorkspacePulseBackdrop() {
     resize();
     return () => {
       cancelAnimationFrame(frame);
-      observer.disconnect();
       window.removeEventListener("resize", resize);
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerdown", move);

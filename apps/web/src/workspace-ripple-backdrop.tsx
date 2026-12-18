@@ -50,7 +50,6 @@ export function WorkspaceRippleBackdrop() {
     let frame = 0;
     let lastPaintAt = 0;
     let disposed = false;
-    let isLight = document.documentElement.dataset.theme === "light";
 
     const targetPointer = { x: -9999, y: -9999, inside: false, lastMoveAt: 0 };
     const pointer: PointerFocus = { x: -9999, y: -9999, active: 0 };
@@ -66,12 +65,8 @@ export function WorkspaceRippleBackdrop() {
 
       baseGradient = ctx.createLinearGradient(0, height, width, 0);
       glowGradient = glowCtx.createLinearGradient(0, height, width, 0);
-      const colors = isLight
-        ? ["#067e7a", "#596b90", "#af623e"]
-        : ["#50cfbd", "#989aca", "#f0b481"];
-      const highlights = isLight
-        ? ["#047d73", "#485aa5", "#b15b20"]
-        : ["#8effe5", "#cedafa", "#ffdc9f"];
+      const colors = ["#50cfbd", "#989aca", "#f0b481"];
+      const highlights = ["#8effe5", "#cedafa", "#ffdc9f"];
       for (let i = 0; i < 3; i++) {
         baseGradient.addColorStop(i / 2, colors[i]);
         glowGradient.addColorStop(i / 2, highlights[i]);
@@ -169,7 +164,7 @@ export function WorkspaceRippleBackdrop() {
         height,
         { cols, rows, heights, disturbance },
         now * 0.001,
-        isLight,
+        false,
       );
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -187,20 +182,13 @@ export function WorkspaceRippleBackdrop() {
         );
         halo.addColorStop(
           0,
-          isLight
-            ? `rgba(47, 112, 227, ${(0.055 * pointer.active).toFixed(3)})`
-            : `rgba(119, 244, 206, ${(0.075 * pointer.active).toFixed(3)})`,
+          `rgba(119, 244, 206, ${(0.075 * pointer.active).toFixed(3)})`,
         );
         halo.addColorStop(
           0.55,
-          isLight
-            ? `rgba(56, 174, 206, ${(0.025 * pointer.active).toFixed(3)})`
-            : `rgba(182, 162, 230, ${(0.032 * pointer.active).toFixed(3)})`,
+          `rgba(182, 162, 230, ${(0.032 * pointer.active).toFixed(3)})`,
         );
-        halo.addColorStop(
-          1,
-          isLight ? "rgba(244, 248, 254, 0)" : "rgba(8, 18, 32, 0)",
-        );
+        halo.addColorStop(1, "rgba(8, 18, 32, 0)");
         ctx.fillStyle = halo;
         ctx.fillRect(pointer.x - 280, pointer.y - 280, 560, 560);
       }
@@ -228,11 +216,11 @@ export function WorkspaceRippleBackdrop() {
       ctx.lineJoin = "round";
       ctx.strokeStyle = baseGradient || "#4ca6d8";
 
-      ctx.globalAlpha = isLight ? 0.09 : 0.115;
+      ctx.globalAlpha = 0.115;
       ctx.lineWidth = 0.85;
       ctx.stroke(minorPath);
 
-      ctx.globalAlpha = isLight ? 0.14 : 0.19;
+      ctx.globalAlpha = 0.19;
       ctx.lineWidth = 1.25;
       ctx.stroke(majorPath);
       ctx.globalAlpha = 1;
@@ -244,13 +232,13 @@ export function WorkspaceRippleBackdrop() {
         glowCtx.globalCompositeOperation = "source-over";
         glowCtx.lineCap = "round";
         glowCtx.lineJoin = "round";
-        glowCtx.strokeStyle = glowGradient || (isLight ? "#2F70E3" : "#75ecf7");
+        glowCtx.strokeStyle = glowGradient || "#75ecf7";
 
-        glowCtx.globalAlpha = isLight ? 0.42 : 0.72;
+        glowCtx.globalAlpha = 0.72;
         glowCtx.lineWidth = 1.15;
         glowCtx.stroke(minorPath);
 
-        glowCtx.globalAlpha = isLight ? 0.62 : 1;
+        glowCtx.globalAlpha = 1;
         glowCtx.lineWidth = 1.45;
         glowCtx.stroke(majorPath);
 
@@ -427,19 +415,6 @@ export function WorkspaceRippleBackdrop() {
     };
     motion.addEventListener("change", onMotionChange);
 
-    const themeObserver = new MutationObserver(() => {
-      const nextLight = document.documentElement.dataset.theme === "light";
-      if (nextLight === isLight) return;
-      isLight = nextLight;
-      rebuildBaseLayer();
-      lastPaintAt = 0;
-      render(performance.now(), true);
-    });
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
-
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerdown", onPointerDown, { passive: true });
     document.addEventListener("mouseleave", onPointerLeave, { passive: true });
@@ -452,7 +427,6 @@ export function WorkspaceRippleBackdrop() {
     return () => {
       disposed = true;
       if (frame) cancelAnimationFrame(frame);
-      themeObserver.disconnect();
       motion.removeEventListener("change", onMotionChange);
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerdown", onPointerDown);

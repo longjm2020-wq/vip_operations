@@ -315,8 +315,8 @@ export function enrichOpenApi(doc: OpenAPIObject) {
     "发送完整且最新的每日报告，同日收件人防重复",
   );
   set("/api/v1/my-workspace", "post", workspaceSaveSchema, "保存本人工作台、日程与待办，按版本检测冲突");
-  set("/api/v1/my-workspace/appearance", "get", undefined, "读取本人全站主题偏好");
-  set("/api/v1/my-workspace/appearance", "post", appearanceSchema, "按账号保存暗色或亮色主题，检测并发版本冲突");
+  set("/api/v1/my-workspace/appearance", "get", undefined, "读取本人全站主题配置（固定暗色）");
+  set("/api/v1/my-workspace/appearance", "post", appearanceSchema, "兼容旧客户端主题保存请求，统一归一化为暗色并检测版本冲突");
   set("/api/v1/my-workspace/assistant", "post", assistantSendSchema, "发送消息，按权限查询业务数据并生成待确认日程、记忆或同步操作");
   set("/api/v1/my-workspace/assistant/memory", "get", undefined, "读取本人个人记忆，不调用模型");
   set("/api/v1/my-workspace/assistant/memory", "post", assistantMemorySaveSchema, "保存本人个人记忆，检查版本并发冲突");

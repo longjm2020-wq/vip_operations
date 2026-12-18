@@ -4,11 +4,10 @@ import {
   evaluateOperatingDecision,
 } from "../../packages/contracts/src/product-operating-decisions.js";
 
-test("明暗主题切换已从顶栏移入账号下拉面板，支持非锁定页切换且锁定页隐藏", async ({
+test("全站统一固定暗色主题，顶栏与账号下拉面板均移除明暗切换开关，点击空白自动收起弹窗", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  let appearance = { mode: "light", version: 1 };
   const appearanceWrites: string[] = [];
 
   await page.route("**/api/v1/**", async (route) => {
@@ -42,9 +41,8 @@ test("明暗主题切换已从顶栏移入账号下拉面板，支持非锁定�
       if (req.method() === "POST") {
         const body = req.postDataJSON();
         appearanceWrites.push(body.mode);
-        appearance = { mode: body.mode, version: body.version + 1 };
       }
-      return route.fulfill({ json: { data: appearance } });
+      return route.fulfill({ json: { data: { mode: "dark", version: 1 } } });
     }
     if (path === "/my-workspace/assistant/capabilities") {
       return route.fulfill({
@@ -257,9 +255,9 @@ test("明暗主题切换已从顶栏移入账号下拉面板，支持非锁定�
     return route.fulfill({ json: { data: [], total: 0 } });
   });
 
-  // 1. 可切换主题页面：顶栏无切换按钮，账号下拉面板内可顺畅切换
+  // 1. 全站所有页面均固定暗色，顶栏与账号下拉面板内均无明暗主题切换开关
   await page.goto("/operations/vip/integration");
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(
     page.locator(".topbar-actions").getByRole("button", { name: /切换为.*色主题/ }),
   ).toHaveCount(0);
@@ -267,27 +265,16 @@ test("明暗主题切换已从顶栏移入账号下拉面板，支持非锁定�
   await page.locator(".account-menu-trigger").click();
   const dropdown = page.locator(".account-dropdown");
   await expect(dropdown).toBeVisible();
-  await expect(dropdown).toContainText("明暗主题");
+  await expect(dropdown).not.toContainText("明暗主题");
+  await expect(dropdown.locator(".account-theme-section")).toHaveCount(0);
   await page.screenshot({
-    path: test.info().outputPath("account-menu-theme-light.png"),
+    path: test.info().outputPath("account-menu-dark-only.png"),
     animations: "disabled",
   });
+  await page.keyboard.press("Escape");
+  await expect(dropdown).toBeHidden();
 
-  // 点击切换为暗色主题（下拉面板不关闭，便于连续预览）
-  await dropdown.getByRole("button", { name: "切换为暗色主题", exact: true }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await expect(dropdown).toBeVisible();
-  await page.screenshot({
-    path: test.info().outputPath("account-menu-theme-dark.png"),
-    animations: "disabled",
-  });
-
-  // 再切回亮色主题
-  await dropdown.getByRole("button", { name: "切换为亮色主题", exact: true }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  expect(appearanceWrites).toEqual(["dark", "light"]);
-
-  // 2. 商品档案、库存明细、选款登记、经营决策、项目详情、协作表格详情均支持在账号面板内切换明暗主题
+  // 2. 商品档案、库存明细、选款登记、经营决策、项目详情、协作表格详情均固定呈现暗色且不出现主题开关
   for (const [routePath, shotName] of [
     ["/products", "products-dark"],
     ["/operations/vip/inventory", "inventory-dark"],
@@ -297,35 +284,24 @@ test("明暗主题切换已从顶栏移入账号下拉面板，支持非锁定�
     ["/project-tables/theme-table", "project-table-detail-dark"],
   ] as const) {
     await page.goto(routePath);
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     if (routePath === "/operations/vip/operating-decisions") {
       await expect(page.locator(".product-decision-grid")).toContainText("XFW28X32302L");
-      await page.screenshot({
-        path: test.info().outputPath("operating-decisions-light.png"),
-        animations: "disabled",
-      });
     }
     await page.locator(".account-menu-trigger").click();
     const menu = page.locator(".account-dropdown");
     await expect(menu).toBeVisible();
-    await expect(menu.locator(".account-theme-section")).toBeVisible();
-    await menu.getByRole("button", { name: "切换为暗色主题", exact: true }).click();
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect(menu.locator(".account-theme-section")).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
     await page.screenshot({
       path: test.info().outputPath(`${shotName}.png`),
       animations: "disabled",
     });
-    // 还原为亮色供下一页面测试
-    await page.locator(".account-menu-trigger").click();
-    await expect(menu).toBeVisible();
-    await menu.getByRole("button", { name: "切换为亮色主题", exact: true }).click();
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    await page.keyboard.press("Escape");
   }
+  expect(appearanceWrites).toEqual([]);
 
-  // 3. 固定暗色页面：顶栏与账号下拉面板内均不显示明暗主题切换
+  // 3. 运营中心一级入口同样保持暗色且下拉菜单无明暗切换
   await page.goto("/operations?platform=vip");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.locator(".account-menu-trigger").click();
@@ -687,12 +663,12 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     });
   }
 
-  // 4. 业务页（库存明细）：背景全站生效 + 顶栏与左侧栏维持磨砂 + 卡片维持净透
+  // 4. 业务页（库存明细）：固定暗色 + 动态背景全站生效 + 顶栏与左侧栏维持磨砂
   await page.goto("/operations/vip/inventory");
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(page.locator(".workspace-future-backdrop")).toHaveCount(1);
 
-  const lightBiz = await page.evaluate(() => {
+  const darkBiz = await page.evaluate(() => {
     const topbar = document.querySelector<HTMLElement>(".topbar");
     const sider = document.querySelector<HTMLElement>(".sidebar");
     const layout = document.querySelector<HTMLElement>(".workspace > .ant-layout");
@@ -704,45 +680,20 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
       layoutBg: layout ? getComputedStyle(layout).backgroundColor : "",
     };
   });
-  expect(lightBiz.topbarBlur).toContain("blur(18px)");
-  expect(lightBiz.topbarBg).toContain("rgba(");
-  expect(lightBiz.siderBlur).toContain("blur(");
-  expect(lightBiz.siderBg).toContain("rgba(");
-  expect(lightBiz.layoutBg).toBe("rgba(0, 0, 0, 0)");
-  await page.screenshot({
-    path: test.info().outputPath("business-topbar-frosted-light.png"),
-    animations: "disabled",
-  });
-
-  // 4.1 校验亮色下各动态背景分方案适配：深海波纹绝不反色，量子神经织网与事件视界采用纯白正片叠底去黑底
-  const readBackdropStyle = () =>
-    page.evaluate(() => {
-      const root = document.querySelector<HTMLElement>(".workspace-future-backdrop");
-      const img = document.querySelector<HTMLElement>(".workspace-future-backdrop-image");
-      const warp = document.querySelector<HTMLElement>("[data-warp-canvas]");
-      const target = warp || img;
-      const st = target ? getComputedStyle(target) : null;
-      return {
-        id: root?.getAttribute("data-backdrop-id") || "",
-        filter: st?.filter || "",
-        blend: st?.mixBlendMode || "",
-      };
-    });
-
-  const rippleLight = await readBackdropStyle();
-  expect(rippleLight.id).toBe("ripple");
-  expect(rippleLight.filter).not.toContain("invert(");
-  await page.screenshot({
-    path: test.info().outputPath("light-backdrop-ripple.png"),
-    animations: "disabled",
-  });
+  expect(darkBiz.topbarBlur).toContain("blur(18px)");
+  expect(darkBiz.topbarBg).toContain("rgba(");
+  expect(darkBiz.siderBlur).toContain("blur(");
+  expect(darkBiz.siderBg).toContain("rgba(");
+  expect(darkBiz.layoutBg).toBe("rgba(0, 0, 0, 0)");
 
   for (const [radioLabel, expectedId] of [
     [/量子神经织网/, "lattice"],
     [/事件视界/, "horizon"],
+    [/深海波纹/, "ripple"],
   ] as const) {
     await page.locator(".account-menu-trigger").click();
     await expect(page.locator(".account-dropdown")).toBeVisible();
+    await expect(page.locator(".account-dropdown .account-theme-section")).toHaveCount(0);
     await page
       .locator(".account-dropdown")
       .getByRole("radio", { name: radioLabel })
@@ -753,40 +704,8 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     );
     await page.keyboard.press("Escape");
     await expect(page.locator(".account-dropdown")).toBeHidden();
-    await page.waitForTimeout(300);
-    const style = await readBackdropStyle();
-    expect(style.id).toBe(expectedId);
-    expect(style.blend).toBe("multiply");
-    await page.screenshot({
-      path: test.info().outputPath(`light-backdrop-${expectedId}.png`),
-      animations: "disabled",
-    });
+    await page.waitForTimeout(250);
   }
-
-  // 切回深海波纹后切换暗色主题验证
-  await page.locator(".account-menu-trigger").click();
-  await page
-    .locator(".account-dropdown")
-    .getByRole("radio", { name: /深海波纹/ })
-    .click();
-  await page
-    .locator(".account-dropdown")
-    .getByRole("button", { name: "切换为暗色主题", exact: true })
-    .click();
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await page.keyboard.press("Escape");
-  await expect(page.locator(".account-dropdown")).toBeHidden();
-  await page.waitForTimeout(250);
-
-  const darkBiz = await page.evaluate(() => {
-    const topbar = document.querySelector<HTMLElement>(".topbar");
-    return {
-      topbarBg: topbar ? getComputedStyle(topbar).backgroundColor : "",
-      topbarBlur: topbar ? getComputedStyle(topbar).backdropFilter : "",
-    };
-  });
-  expect(darkBiz.topbarBlur).toContain("blur(18px)");
-  expect(darkBiz.topbarBg).toContain("rgba(");
   await page.screenshot({
     path: test.info().outputPath("business-topbar-frosted-dark.png"),
     animations: "disabled",

@@ -49,7 +49,6 @@ export function WorkspaceWorldBackdrop() {
       lastTime = 0,
       paintedAt = 0,
       dirty = true,
-      light = false,
       suppressedByDynamic =
         getWorkspaceBackdropTheme(readWorkspaceBackdropId()).kind === "dynamic";
 
@@ -112,9 +111,7 @@ export function WorkspaceWorldBackdrop() {
         rows = Math.ceil(reach / rowGap);
       let glyphs = 0,
         fontSize = 0;
-      const ink = light
-        ? { tail: "#6b82a3", near: "#567094", head: "#3f5be2" }
-        : { tail: "#566a8f", near: "#7892bf", head: "#9eb8e6" };
+      const ink = { tail: "#566a8f", near: "#7892bf", head: "#9eb8e6" };
       context.textAlign = "center";
       context.textBaseline = "middle";
       planes: for (const axis of ["x", "y", "z"] as const) {
@@ -180,7 +177,7 @@ export function WorkspaceWorldBackdrop() {
             // 克制背景微纹理：去发光、低对比度，避免抢夺正文与任务卡视线
             context.globalAlpha = Math.max(
               0,
-              planeAlpha * quietCenter * edge * fade * (light ? 0.1 : 0.2),
+              planeAlpha * quietCenter * edge * fade * 0.2,
             );
             context.fillStyle =
               tail === 0 ? ink.head : tail < 3 ? ink.near : ink.tail;
@@ -237,10 +234,6 @@ export function WorkspaceWorldBackdrop() {
       }
       invalidate();
     };
-    const theme = () => {
-      light = document.documentElement.dataset.theme === "light";
-      invalidate();
-    };
     const update = (event: Event) => {
       const detail = (event as CustomEvent<WorldView>).detail;
       if (!detail || !Object.values(detail).every(Number.isFinite)) return;
@@ -280,11 +273,6 @@ export function WorkspaceWorldBackdrop() {
       }
     });
     intersection.observe(root);
-    const themes = new MutationObserver(theme);
-    themes.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
     window.addEventListener("xuti-workspace-view", update);
     window.addEventListener("resize", measure);
     const playback = () => {
@@ -308,7 +296,6 @@ export function WorkspaceWorldBackdrop() {
       }
     });
     document.addEventListener("visibilitychange", playback);
-    theme();
     measure();
     return () => {
       cancelAnimationFrame(frame);
@@ -316,7 +303,6 @@ export function WorkspaceWorldBackdrop() {
       resized.disconnect();
       content.disconnect();
       intersection.disconnect();
-      themes.disconnect();
       window.removeEventListener("xuti-workspace-view", update);
       window.removeEventListener("resize", measure);
       document.removeEventListener("visibilitychange", playback);

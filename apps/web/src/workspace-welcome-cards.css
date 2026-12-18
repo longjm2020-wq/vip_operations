@@ -130,14 +130,6 @@
     0 0 0 2px color-mix(in srgb, var(--app-accent) 28%, transparent),
     var(--app-glass-shadow);
 }
-:root[data-theme="light"] .welcome-card-chip {
-  border-color: var(--app-glass-border);
-  background: var(--app-glass-surface);
-  box-shadow: var(--app-glass-shadow);
-}
-:root[data-theme="light"] .welcome-card-chip:is([data-magnet="true"], :hover, :focus-visible) {
-  background: var(--app-glass-surface-hover);
-}
 
 .welcome-card-icon {
   display: inline-flex;
@@ -156,10 +148,7 @@
     border-color var(--app-duration-fast, 150ms) var(--app-ease),
     background-color var(--app-duration-fast, 150ms) var(--app-ease);
 }
-:root[data-theme="light"] .welcome-card-icon {
-  border-color: var(--app-border);
-  background: rgba(241, 243, 248, 0.72);
-}
+
 .welcome-card-chip[data-magnet="true"] .welcome-card-icon,
 .welcome-card-chip:hover .welcome-card-icon {
   color: var(--app-accent);
@@ -272,10 +261,7 @@
   transform-origin: center center;
   will-change: transform, opacity;
 }
-:root[data-theme="light"] .welcome-detail-card {
-  border-color: var(--app-glass-border);
-  background: var(--app-glass-elevated);
-}
+
 .welcome-detail-head {
   display: flex;
   align-items: flex-start;

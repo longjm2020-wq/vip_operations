@@ -222,11 +222,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   background: rgba(62, 201, 142, 0.12);
   border-color: rgba(62, 201, 142, 0.28);
 }
-:root[data-theme="light"] .assistant-evidence summary .assistant-evidence-tag.is-ok.ant-tag {
-  color: #148556;
-  background: rgba(20, 154, 98, 0.1);
-  border-color: rgba(20, 154, 98, 0.24);
-}
+
 .assistant-evidence summary .assistant-evidence-tag.is-pending.ant-tag {
   color: #f0b24a;
   background: rgba(240, 178, 74, 0.12);
@@ -576,9 +572,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   background: currentColor;
   box-shadow: 0 0 8px currentColor;
 }
-:root[data-theme="light"] .assistant-panel-badge {
-  color: var(--app-accent);
-}
+
 .assistant-screen .sidebar-assistant-compact {
   margin: 0;
   flex: 0 0 auto;
@@ -795,9 +789,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   backdrop-filter: blur(18px) saturate(125%);
   -webkit-backdrop-filter: blur(18px) saturate(125%);
 }
-:root[data-theme="light"] .assistant-screen .ant-drawer-mask {
-  background: rgba(20, 32, 62, 0.2);
-}
+
 .assistant-screen .ant-drawer-content-wrapper {
   width: min(1040px, calc(100vw - 48px)) !important;
   right: max(24px, calc((100vw - 1040px) / 2));
@@ -818,16 +810,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
     0 28px 80px rgba(0, 0, 0, 0.54),
     0 0 0 1px rgba(0, 0, 0, 0.28);
 }
-:root[data-theme="light"] .assistant-screen .ant-drawer-content-wrapper {
-  border-color: rgba(34, 54, 102, 0.12);
-  background:
-    radial-gradient(640px 280px at 14% 0%, rgba(64, 114, 244, 0.08), transparent 64%),
-    radial-gradient(520px 260px at 88% 100%, rgba(28, 178, 198, 0.06), transparent 66%),
-    linear-gradient(170deg, rgba(255, 255, 255, 0.92) 0%, rgba(246, 249, 255, 0.94) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 24px 68px rgba(18, 34, 72, 0.16);
-}
+
 .assistant-screen
   .ant-drawer-content-wrapper:is(
     .ant-drawer-panel-motion-right-appear,
@@ -891,10 +874,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
     rgba(255, 255, 255, 0.01) 100%
   );
 }
-:root[data-theme="light"] .assistant-screen .ant-drawer-header {
-  border-bottom-color: rgba(34, 54, 102, 0.08);
-  background: rgba(255, 255, 255, 0.56);
-}
+
 .assistant-screen .assistant-panel-more,
 .assistant-screen .ant-drawer-close {
   width: 32px;
@@ -960,14 +940,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
     transparent 100%
   );
 }
-:root[data-theme="light"] .assistant-screen .ant-drawer-footer {
-  background: linear-gradient(
-    to top,
-    rgba(246, 249, 255, 0.96) 0%,
-    rgba(246, 249, 255, 0.72) 68%,
-    transparent 100%
-  );
-}
+
 .assistant-screen .assistant-compose,
 .assistant-screen .assistant-privacy,
 .assistant-screen .assistant-chat-body > div,
@@ -996,11 +969,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
     inset 0 1px 0 rgba(255, 255, 255, 0.14),
     0 6px 20px rgba(14, 34, 88, 0.24);
 }
-:root[data-theme="light"] .assistant-screen .assistant-message-user .ant-bubble-content {
-  background: linear-gradient(135deg, rgba(47, 112, 227, 0.12) 0%, rgba(78, 141, 245, 0.08) 100%);
-  border-color: rgba(47, 112, 227, 0.24);
-  box-shadow: 0 4px 14px rgba(47, 112, 227, 0.08);
-}
+
 .assistant-screen .assistant-message-assistant .ant-bubble-content {
   background: transparent;
   border: 0;
@@ -1014,11 +983,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   background: rgba(255, 255, 255, 0.032);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
 }
-:root[data-theme="light"] .assistant-screen .assistant-evidence {
-  border-color: rgba(34, 54, 102, 0.09);
-  background: rgba(255, 255, 255, 0.72);
-  box-shadow: 0 2px 10px rgba(24, 42, 86, 0.04);
-}
+
 .assistant-screen .assistant-action,
 .assistant-screen .assistant-schedule-proposal,
 .assistant-screen .assistant-team-message {
@@ -1069,18 +1034,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
     0 0 0 3px rgba(78, 141, 245, 0.16),
     0 14px 36px rgba(0, 0, 0, 0.42);
 }
-:root[data-theme="light"] .assistant-screen .assistant-compose .ant-sender {
-  background: rgba(255, 255, 255, 0.94);
-  border-color: rgba(34, 54, 102, 0.14);
-  box-shadow: 0 10px 28px rgba(24, 42, 86, 0.08);
-}
-:root[data-theme="light"] .assistant-screen .assistant-compose .ant-sender:focus-within {
-  background: #ffffff;
-  border-color: var(--app-accent-border);
-  box-shadow:
-    0 0 0 3px rgba(47, 112, 227, 0.12),
-    0 12px 30px rgba(24, 42, 86, 0.11);
-}
+
 .assistant-screen .assistant-compose-pill {
   box-shadow: 0 8px 24px color-mix(in srgb, var(--app-shadow) 70%, transparent);
 }
@@ -1108,69 +1062,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 .assistant-screen .assistant-privacy {
   font-size: 11px;
 }
-/* 浅色主题：温润通透磨砂玻璃与清晰对比层次，与工作台对话组件同源 */
-:root[data-theme="light"] .assistant-screen .ant-drawer-mask {
-  background: rgba(235, 240, 248, 0.56);
-}
-:root[data-theme="light"] .assistant-screen .ant-drawer-content-wrapper {
-  overflow: hidden;
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  border-radius: 22px;
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.95) 0%,
-    rgba(247, 250, 254, 0.94) 100%
-  );
-  box-shadow:
-    0 28px 70px -16px rgba(24, 39, 75, 0.14),
-    0 10px 28px -8px rgba(24, 39, 75, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95);
-}
-:root[data-theme="light"] .assistant-screen .ant-drawer-header {
-  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
-  background: rgba(255, 255, 255, 0.72);
-}
-:root[data-theme="light"] .assistant-screen .ant-drawer-footer {
-  border: 0;
-  background: linear-gradient(
-    to top,
-    rgba(247, 250, 254, 0.96) 0%,
-    rgba(247, 250, 254, 0.8) 72%,
-    rgba(247, 250, 254, 0) 100%
-  );
-}
-:root[data-theme="light"] .assistant-screen .assistant-message-user .ant-bubble-content {
-  background: linear-gradient(135deg, #eef4ff 0%, #e5eeff 100%);
-  border: 1px solid rgba(79, 118, 246, 0.22);
-  box-shadow: 0 2px 10px rgba(79, 118, 246, 0.07);
-}
-:root[data-theme="light"] .assistant-screen .assistant-compose-pill {
-  background: rgba(255, 255, 255, 0.96);
-  border-color: rgba(15, 23, 42, 0.11);
-  box-shadow:
-    0 8px 24px -6px rgba(24, 39, 75, 0.09),
-    0 2px 6px rgba(24, 39, 75, 0.04);
-}
-:root[data-theme="light"] .assistant-screen .assistant-compose-pill:hover {
-  border-color: color-mix(in srgb, var(--app-accent-border) 72%, rgba(15, 23, 42, 0.14));
-  background: #ffffff;
-}
-:root[data-theme="light"] .assistant-screen .assistant-compose .ant-sender {
-  background: #ffffff;
-  border-color: rgba(15, 23, 42, 0.11);
-  box-shadow:
-    0 10px 28px -8px rgba(24, 39, 75, 0.09),
-    0 2px 8px rgba(24, 39, 75, 0.04);
-}
-:root[data-theme="light"]
-  .assistant-screen
-  .assistant-compose
-  .ant-sender:focus-within {
-  border-color: var(--app-accent-border);
-  box-shadow:
-    0 0 0 3px rgba(79, 118, 246, 0.12),
-    0 12px 30px -8px rgba(24, 39, 75, 0.11);
-}
+
 @media (max-width: 700px) {
   .assistant-screen .ant-drawer-mask {
     background: color-mix(in srgb, var(--app-bg) 88%, transparent);
@@ -1181,9 +1073,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
     top: 8px;
     bottom: 0;
   }
-  :root[data-theme="light"] .assistant-screen .ant-drawer-content-wrapper {
-    border-radius: 16px 16px 0 0;
-  }
+  
   .assistant-screen .ant-drawer-header {
     padding: 6px 16px;
   }
@@ -1637,7 +1527,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   margin-right: 12px;
 }
 
-/* 小序 AI 对话推理步骤清单与执行轨迹卡片（对齐图 1 视觉规范，自适应明暗主题） */
+/* 小序 AI 对话推理步骤清单与执行轨迹卡片（暗色主题视觉规范） */
 .assistant-message-body {
   display: flex;
   flex-direction: column;
@@ -1927,14 +1817,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   background: rgba(255, 206, 100, 0.12);
   border-color: rgba(255, 206, 100, 0.26);
 }
-:root[data-theme="light"] .workspace-inline-chat .assistant-evidence,
-:root[data-theme="light"] .workspace-inline-chat .assistant-action,
-:root[data-theme="light"] .workspace-inline-chat .assistant-schedule-proposal,
-:root[data-theme="light"] .workspace-inline-chat .assistant-team-message {
-  border-color: var(--app-glass-border);
-  background: var(--app-glass-surface);
-  box-shadow: var(--app-glass-shadow);
-}
+
 .workspace-inline-chat .assistant-tool-links a {
   border-radius: var(--app-radius-md, 8px);
   padding: 6px 12px;
@@ -2246,10 +2129,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   border-color: var(--app-accent-border);
   background: var(--app-glass-surface-hover);
 }
-:root[data-theme="light"] .chat-codex-prompt-btn {
-  border-color: var(--app-glass-border);
-  background: var(--app-glass-surface);
-}
+
 .chat-codex-prompt-btn .anticon {
   color: var(--app-subtle);
   font-size: 12px;
@@ -2327,9 +2207,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   font-weight: 600;
   color: color-mix(in srgb, var(--app-text) 92%, #ffffff);
 }
-:root[data-theme="light"] .assistant-md strong {
-  color: #111b32;
-}
+
 .assistant-md code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 0.9em;
@@ -2378,9 +2256,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   font-size: 12.5px;
   line-height: 1.6;
 }
-:root[data-theme="light"] .assistant-md-code {
-  background: rgba(240, 244, 252, 0.9);
-}
+
 .assistant-md-code code {
   padding: 0;
   border: 0;

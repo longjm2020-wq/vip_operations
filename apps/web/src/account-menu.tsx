@@ -4,14 +4,10 @@ import {
   CheckOutlined,
   DownOutlined,
   LogoutOutlined,
-  MoonOutlined,
   PictureOutlined,
-  ReloadOutlined,
   RobotOutlined,
-  SunOutlined,
 } from "@ant-design/icons";
 import { api, queryClient } from "./api";
-import { useAppearance } from "./appearance";
 import {
   readCompanionVisible,
   subscribeCompanionVisible,
@@ -37,7 +33,6 @@ export function AccountMenu({
   avatarOnly?: boolean;
 }) {
   const { message } = App.useApp();
-  const appearance = useAppearance();
   const [editing, setEditing] = useState(false),
     [busy, setBusy] = useState(false);
   const [backdropId, setBackdropId] = useState<WorkspaceBackdropThemeId>(() =>
@@ -227,67 +222,6 @@ export function AccountMenu({
                   })}
                 </div>
               </div>
-              {!appearance.locked && (
-                <div
-                  className="account-theme-section"
-                  onClick={(event) => event.stopPropagation()}
-                >
-                  <div className="account-theme-row">
-                    <div className="account-companion-meta">
-                      <span className="account-companion-title">
-                        {appearance.mode === "dark" ? (
-                          <MoonOutlined aria-hidden />
-                        ) : (
-                          <SunOutlined aria-hidden />
-                        )}
-                        <span>明暗主题</span>
-                      </span>
-                      <small>
-                        {appearance.busy
-                          ? "正在同步主题…"
-                          : "按账号跨设备同步"}
-                      </small>
-                    </div>
-                    <button
-                      type="button"
-                      className="account-theme-switch"
-                      aria-label={
-                        appearance.mode === "dark"
-                          ? "切换为亮色主题"
-                          : "切换为暗色主题"
-                      }
-                      disabled={appearance.busy}
-                      onClick={appearance.toggle}
-                    >
-                      <span
-                        className={`account-theme-option${appearance.mode === "light" ? " is-active" : ""}`}
-                      >
-                        <SunOutlined aria-hidden />
-                        <span>亮色</span>
-                      </span>
-                      <span
-                        className={`account-theme-option${appearance.mode === "dark" ? " is-active" : ""}`}
-                      >
-                        <MoonOutlined aria-hidden />
-                        <span>暗色</span>
-                      </span>
-                    </button>
-                  </div>
-                  {appearance.error && (
-                    <div className="theme-error account-theme-error" role="alert">
-                      <span>{appearance.error}</span>
-                      <Button
-                        type="text"
-                        size="small"
-                        icon={<ReloadOutlined />}
-                        onClick={appearance.retry}
-                      >
-                        重新读取
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              )}
               <div
                 className="account-companion-section"
                 onClick={(event) => event.stopPropagation()}

@@ -20,86 +20,17 @@
     filter: brightness(1.18);
   }
 }
-:root[data-theme="light"] .workspace-future-backdrop {
-  background: radial-gradient(
-    ellipse 88% 76% at 18% 8%,
-    #ffffff 0%,
-    #f5f8fe 52%,
-    #ebf1fb 100%
-  );
-}
-:root[data-theme="light"] .workspace-future-backdrop[data-backdrop-id="ripple"] {
-  background:
-    radial-gradient(ellipse at 15% 75%, #d9f1ef, transparent 57%),
-    radial-gradient(ellipse at 88% 45%, #fbe6da, transparent 52%),
-    #f5f6fc;
-}
-:root[data-theme="light"]
-  .workspace-future-backdrop[data-backdrop-id="ripple"]
-  .workspace-future-backdrop-scrim {
-  background: linear-gradient(180deg, #ffffff75, #ffffff30 56%, #ffffff60);
-}
+
 .workspace-future-backdrop[data-backdrop-id="pulse"] {
   background: radial-gradient(ellipse 68% 80% at 55% 52%, #102042, #080f23 60%, #050916);
 }
-:root[data-theme="light"] .workspace-future-backdrop[data-backdrop-id="pulse"] {
-  background: radial-gradient(ellipse at 55% 52%, #ffffff, #ecf4ff);
-}
+
 .workspace-future-backdrop[data-backdrop-id="pulse"] .workspace-future-backdrop-scrim {
   background:
     radial-gradient(ellipse 25% 10% at 55% 18%, #080f23a6 35%, transparent),
     linear-gradient(180deg, #060c1b80, #060c1b22 31% 72%, #060c1b94);
 }
-:root[data-theme="light"] .workspace-future-backdrop[data-backdrop-id="pulse"] .workspace-future-backdrop-scrim {
-  background:
-    radial-gradient(ellipse 25% 10% at 55% 18%, #ffffff99 35%, transparent),
-    linear-gradient(180deg, #ffffff70, transparent 40% 65%, #ffffff94);
-}
-/* 亮色「量子神经织网」：反色 + multiply 去纯黑底（纯黑转纯白在正片叠底下完全透明），仅留晴空蓝青丝线 */
-:root[data-theme="light"]
-  .workspace-future-backdrop[data-backdrop-id="lattice"]
-  canvas[data-warp-canvas="lattice"],
-:root[data-theme="light"]
-  .workspace-future-backdrop[data-backdrop-id="lattice"]
-  .workspace-future-backdrop-image {
-  filter: invert(1) hue-rotate(180deg) saturate(1.18) contrast(1.06);
-  mix-blend-mode: multiply;
-  opacity: 0.22 !important;
-}
-:root[data-theme="light"]
-  .workspace-future-backdrop[data-backdrop-id="lattice"]
-  .workspace-future-backdrop-scrim {
-  background: radial-gradient(
-    ellipse 92% 84% at 52% 48%,
-    rgba(250, 252, 255, 0.14) 0%,
-    rgba(240, 246, 254, 0.48) 100%
-  ) !important;
-}
-/* 亮色「事件视界」：同样使用正片叠底彻底消除深空黑底，呈现克制的淡银蓝星轨环影 */
-:root[data-theme="light"]
-  .workspace-future-backdrop[data-backdrop-id="horizon"]
-  canvas[data-warp-canvas="horizon"],
-:root[data-theme="light"]
-  .workspace-future-backdrop[data-backdrop-id="horizon"]
-  .workspace-future-backdrop-image {
-  filter: invert(1) hue-rotate(180deg) saturate(1.08) contrast(1.04);
-  mix-blend-mode: multiply;
-  opacity: 0.17 !important;
-}
-:root[data-theme="light"]
-  .workspace-future-backdrop[data-backdrop-id="horizon"]
-  .workspace-future-backdrop-scrim {
-  background: radial-gradient(
-    ellipse 92% 84% at 52% 48%,
-    rgba(250, 252, 255, 0.16) 0%,
-    rgba(240, 246, 254, 0.52) 100%
-  ) !important;
-}
-:root[data-theme="light"]
-  .workspace-future-backdrop:has([data-warp-ready="true"])
-  .workspace-future-backdrop-image {
-  opacity: 0.01 !important;
-}
+
 .workspace-future-backdrop-image,
 .workspace-future-backdrop-canvas {
   position: absolute;
@@ -231,9 +162,7 @@
   border-left: 1px solid rgba(255, 255, 255, 0.08);
   background: transparent !important;
 }
-:root[data-theme="light"] .workspace-future .sidebar .ant-menu .ant-menu-sub {
-  border-left-color: rgba(30, 42, 74, 0.08);
-}
+
 .workspace-future .sidebar .ant-menu-item,
 .workspace-future .sidebar .ant-menu-submenu-title {
   height: 36px !important;

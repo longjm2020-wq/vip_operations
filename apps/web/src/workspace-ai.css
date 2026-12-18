@@ -333,10 +333,7 @@
 .workspace-ai[data-core-state="unavailable"] .workspace-ai-core-orbits {
   opacity: 0.52;
 }
-:root[data-theme="light"] .workspace-ai {
-  --core-cyan: #1591b2;
-  --core-line: color-mix(in srgb, var(--core-blue) 20%, transparent);
-}
+
 @keyframes workspace-core-turn {
   to {
     transform: rotate(360deg);

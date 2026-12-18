@@ -34,20 +34,6 @@
   -webkit-backdrop-filter: none !important;
 }
 
-:root[data-theme="light"] .selection-filter-popover .ant-popover-container,
-:root[data-theme="light"] .selection-filter-popover .ant-popover-inner,
-:root[data-theme="light"] .ant-popover:has(.selection-filter-panel) .ant-popover-container,
-:root[data-theme="light"] .ant-popover:has(.selection-filter-panel) .ant-popover-inner {
-  background: rgba(255, 255, 255, 0.92) !important;
-  backdrop-filter: blur(24px) saturate(145%) !important;
-  -webkit-backdrop-filter: blur(24px) saturate(145%) !important;
-  border-color: rgba(30, 42, 74, 0.12) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.92),
-    0 14px 36px rgba(15, 23, 42, 0.14),
-    0 2px 8px rgba(15, 23, 42, 0.06) !important;
-}
-
 /* 筛选面板内部弹出的二级下拉菜单同步高可读微透磨砂 */
 .selection-filter-subpopup.ant-select-dropdown,
 .selection-filter-dropdown .ant-dropdown-menu {
@@ -58,17 +44,6 @@
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.06),
     0 14px 34px rgba(2, 6, 18, 0.62) !important;
-}
-
-:root[data-theme="light"] .selection-filter-subpopup.ant-select-dropdown,
-:root[data-theme="light"] .selection-filter-dropdown .ant-dropdown-menu {
-  background: rgba(255, 255, 255, 0.95) !important;
-  backdrop-filter: blur(20px) saturate(145%) !important;
-  -webkit-backdrop-filter: blur(20px) saturate(145%) !important;
-  border-color: rgba(30, 42, 74, 0.12) !important;
-  box-shadow:
-    0 10px 26px rgba(15, 23, 42, 0.12),
-    0 2px 6px rgba(15, 23, 42, 0.05) !important;
 }
 
 /* 面板主体 */
@@ -89,11 +64,6 @@
   border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
-:root[data-theme="light"] .selection-filter-sort.ant-space-compact {
-  background: rgba(30, 42, 74, 0.045);
-  border-color: rgba(30, 42, 74, 0.08);
-}
-
 .selection-filter-sort .ant-btn {
   height: 26px;
   padding-inline: 6px;
@@ -109,11 +79,6 @@
 
 .selection-filter-sort .ant-btn:not(:disabled):hover {
   background: rgba(255, 255, 255, 0.07) !important;
-  color: var(--app-text) !important;
-}
-
-:root[data-theme="light"] .selection-filter-sort .ant-btn:not(:disabled):hover {
-  background: rgba(255, 255, 255, 0.85) !important;
   color: var(--app-text) !important;
 }
 
@@ -135,10 +100,6 @@
 
 .selection-filter-panel .ant-tabs-nav::before {
   border-bottom-color: rgba(255, 255, 255, 0.08);
-}
-
-:root[data-theme="light"] .selection-filter-panel .ant-tabs-nav::before {
-  border-bottom-color: rgba(30, 42, 74, 0.08);
 }
 
 .selection-filter-panel .ant-tabs-nav-list {
@@ -177,11 +138,6 @@
   border-color: rgba(255, 255, 255, 0.1) !important;
 }
 
-:root[data-theme="light"] .selection-filter-search-row > .ant-input-affix-wrapper {
-  background: rgba(246, 248, 253, 0.9) !important;
-  border-color: rgba(30, 42, 74, 0.12) !important;
-}
-
 .selection-filter-search-row .ant-input-prefix {
   margin-inline-end: 6px;
   color: var(--app-subtle);
@@ -197,11 +153,6 @@
   border-color: rgba(255, 255, 255, 0.1) !important;
 }
 
-:root[data-theme="light"] .selection-filter-search-row > .ant-select {
-  background: rgba(246, 248, 253, 0.9) !important;
-  border-color: rgba(30, 42, 74, 0.12) !important;
-}
-
 /* 全选与快捷操作行：左主右次，低噪柔和 */
 .selection-filter-option-tools {
   display: flex;
@@ -211,10 +162,6 @@
   margin-top: 8px;
   padding-bottom: 6px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-}
-
-:root[data-theme="light"] .selection-filter-option-tools {
-  border-bottom-color: rgba(30, 42, 74, 0.08);
 }
 
 .selection-filter-option-tools > .ant-checkbox-wrapper {
@@ -269,11 +216,6 @@
 .selection-filter-values .ant-checkbox-wrapper:hover,
 .selection-filter-color-list .ant-checkbox-wrapper:hover {
   background: rgba(255, 255, 255, 0.055);
-}
-
-:root[data-theme="light"] .selection-filter-values .ant-checkbox-wrapper:hover,
-:root[data-theme="light"] .selection-filter-color-list .ant-checkbox-wrapper:hover {
-  background: rgba(30, 42, 74, 0.045);
 }
 
 .selection-filter-values .ant-checkbox-wrapper > span:last-child,
@@ -374,10 +316,6 @@
   gap: 6px;
 }
 
-:root[data-theme="light"] .selection-filter-meta {
-  border-top-color: rgba(30, 42, 74, 0.08);
-}
-
 .selection-filter-counts {
   color: var(--app-secondary);
   font-size: 12px;
@@ -416,10 +354,6 @@
   background: rgba(255, 255, 255, 0.08);
 }
 
-:root[data-theme="light"] .selection-filter-hint-icon:hover {
-  background: rgba(30, 42, 74, 0.06);
-}
-
 .selection-filter-retained {
   margin-top: 2px;
   font-size: 11.5px;
@@ -448,10 +382,6 @@
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-:root[data-theme="light"] .selection-filter-footer {
-  border-top-color: rgba(30, 42, 74, 0.08);
 }
 
 .selection-filter-footer-left,

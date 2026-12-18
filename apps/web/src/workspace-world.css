@@ -268,10 +268,7 @@
   animation: workspace-line-flow var(--flow-duration) linear infinite;
   animation-delay: var(--flow-delay, 0s);
 }
-[data-theme="light"] .workspace-flow-line,
-[data-theme="light"] .workspace-flow-line[data-active="true"] {
-  --flow-color: var(--app-accent);
-}
+
 @keyframes workspace-line-flow {
   from {
     stroke-dashoffset: calc(var(--flow-tail, 0px) + 8px);
@@ -512,9 +509,7 @@
   color: color-mix(in srgb, var(--app-accent) 72%, #8ddde9);
   font-size: 1.833em;
 }
-[data-theme="light"] .workspace-dock-copy .workspace-dock-icon {
-  color: var(--app-accent);
-}
+
 .workspace-dock-copy strong {
   font-size: inherit;
   line-height: 1.35;
@@ -538,9 +533,7 @@
   outline: 2px solid var(--app-accent);
   outline-offset: 3px;
 }
-[data-theme="light"] .workspace-dock-label {
-  --dock-glint: #167c9c;
-}
+
 @keyframes workspace-dock-glow {
   0%,
   100% {

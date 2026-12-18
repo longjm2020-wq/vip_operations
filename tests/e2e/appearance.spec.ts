@@ -200,18 +200,8 @@ const openAccountMenu = async (page: Page) => {
     await expect(page.locator(".account-dropdown")).toBeVisible();
   }
 };
-const toggle = async (page: Page, next: "light" | "dark") => {
-  await openAccountMenu(page);
-  await page
-    .locator(".account-dropdown")
-    .getByRole("button", {
-      name: next === "light" ? "切换为亮色主题" : "切换为暗色主题",
-      exact: true,
-    })
-    .click();
-};
 
-test("一级入口固定暗色不改账号偏好，详情恢复亮色且跨页保留助理草稿", async ({
+test("全站固定暗色（忽略历史亮色缓存），移除明暗开关且跨页保留助理草稿", async ({
   page,
   context,
 }) => {
@@ -258,16 +248,18 @@ test("一级入口固定暗色不改账号偏好，详情恢复亮色且跨页�
       page.getByRole("button", { name: /切换为.*色主题/ }),
     ).toHaveCount(0);
   }
-  expect(state.writes).toEqual([]);
-  expect(state.accounts.get("1")).toEqual({ mode: "light", version: 3 });
 
   await page.goto("/operations/vip/integration");
-  await mode(page, "light");
+  await mode(page, "dark");
+  await openAccountMenu(page);
+  await expect(page.locator(".account-dropdown .account-theme-section")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
   await openCompanionMenu(page);
   await page.getByRole("button", { name: "文字对话", exact: true }).click();
   const assistant = page.getByRole("dialog", { name: /AI 个人助理/ });
   const draft = assistant.getByPlaceholder(/告诉我你想完成什么/);
-  await draft.fill("主题变化后继续编辑的草稿");
+  await draft.fill("跨页后继续编辑的草稿");
   await assistant.getByRole("button", { name: "关闭", exact: true }).click();
   const instance = await page.locator(".sidebar-assistant").elementHandle();
   for (const name of ["我的工作台", "AIGC", "运营中心"]) {
@@ -283,40 +275,17 @@ test("一级入口固定暗色不改账号偏好，详情恢复亮色且跨页�
       true,
     );
   }
-  // Forced pages still refresh the saved preference, without replacing it with dark.
-  for (const preference of ["dark", "light"] as const) {
-    state.accounts.set("1", {
-      mode: preference,
-      version: preference === "dark" ? 4 : 5,
-    });
-    const reads = state.appearanceReads;
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect.poll(() => state.appearanceReads).toBeGreaterThan(reads);
-    await expect
-      .poll(() =>
-        page.evaluate(() => localStorage.getItem("xuti:appearance:1")),
-      )
-      .toBe(preference);
-    await mode(page, "dark");
-  }
   for (let index = 0; index < 3; index++) await page.goBack();
   await expect(page).toHaveURL(/\/operations\/vip\/integration$/);
-  await mode(page, "light");
-  expect(state.writes).toEqual([]);
-  await toggle(page, "dark");
   await mode(page, "dark");
-  await toggle(page, "light");
-  await mode(page, "light");
-  expect(state.writes).toEqual([
-    "/my-workspace/appearance",
-    "/my-workspace/appearance",
-  ]);
+  expect(state.writes).toEqual([]);
   await openCompanionMenu(page);
   await page.getByRole("button", { name: "文字对话", exact: true }).click();
-  await expect(draft).toHaveValue("主题变化后继续编辑的草稿");
+  await expect(draft).toHaveValue("跨页后继续编辑的草稿");
   expect(await instance!.evaluate((element) => element.isConnected)).toBe(true);
 });
-test("协作入口及编辑抽屉延续暗色，详情与经营页支持明暗切换并保留草稿和账号主题偏好", async ({
+
+test("协作入口、编辑抽屉、业务详情与系统设置均保持暗色且不出现明暗切换", async ({
   page,
   context,
 }) => {
@@ -374,17 +343,14 @@ test("协作入口及编辑抽屉延续暗色，详情与经营页支持明暗�
       },
     }),
   );
-  await page.addInitScript(() =>
-    localStorage.setItem("xuti:appearance:1", "dark"),
-  );
-  // 固定暗色入口与可切换页面在账号偏好为 dark 时均呈现暗色
-  for (const [path, locked] of [
-    ["/sops/?source=theme#top", true],
-    ["/projects", true],
-    ["/projects/theme-project", false],
-    ["/project-tables", true],
-    ["/project-tables/theme-table", false],
-    ["/operations/vip/inventory", false],
+
+  for (const path of [
+    "/sops/?source=theme#top",
+    "/projects",
+    "/projects/theme-project",
+    "/project-tables",
+    "/project-tables/theme-table",
+    "/operations/vip/inventory",
   ] as const) {
     await page.goto(path);
     await expect(page.locator(".sidebar")).toBeVisible({ timeout: 15_000 });
@@ -393,11 +359,7 @@ test("协作入口及编辑抽屉延续暗色，详情与经营页支持明暗�
       page.locator(".topbar-actions").getByRole("button", { name: /切换为.*色主题/ }),
     ).toHaveCount(0);
     await openAccountMenu(page);
-    if (locked) {
-      await expect(page.locator(".account-dropdown .account-theme-section")).toHaveCount(0);
-    } else {
-      await expect(page.locator(".account-dropdown .account-theme-section")).toBeVisible();
-    }
+    await expect(page.locator(".account-dropdown .account-theme-section")).toHaveCount(0);
     await page.keyboard.press("Escape");
     if (path.startsWith("/sops")) {
       await expect(
@@ -455,9 +417,6 @@ test("协作入口及编辑抽屉延续暗色，详情与经营页支持明暗�
   await mode(page, "dark");
   const projectName = project.getByPlaceholder("商品周上新");
   await projectName.fill("暗色编辑区的项目草稿");
-  const reads = state.appearanceReads;
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await expect.poll(() => state.appearanceReads).toBeGreaterThan(reads);
   await mode(page, "dark");
   await expect(projectName).toHaveValue("暗色编辑区的项目草稿");
   await project.getByRole("button", { name: "关闭", exact: true }).click();
@@ -467,104 +426,10 @@ test("协作入口及编辑抽屉延续暗色，详情与经营页支持明暗�
     await expect(page.locator(".sidebar")).toBeVisible();
     await mode(page, "dark");
   }
-  expect(state.accounts.get("1")).toEqual({ mode: "dark", version: 3 });
   expect(state.writes).not.toContain("/my-workspace/appearance");
-  await page.goto("/operations/vip/integration");
-  await mode(page, "dark");
-  await expect(
-    page.locator(".topbar-actions").getByRole("button", { name: /切换为.*色主题/ }),
-  ).toHaveCount(0);
-  await openAccountMenu(page);
-  await expect(
-    page.locator(".account-dropdown").getByRole("button", { name: "切换为亮色主题", exact: true }),
-  ).toBeVisible();
-  await page.screenshot({
-    path: test.info().outputPath("account-menu-theme-dark.png"),
-    animations: "disabled",
-  });
-  await toggle(page, "light");
-  await mode(page, "light");
-  await page.screenshot({
-    path: test.info().outputPath("account-menu-theme-light.png"),
-    animations: "disabled",
-  });
-  await toggle(page, "dark");
-  await mode(page, "dark");
-  await page.keyboard.press("Escape");
 });
 
-test("跨浏览器读取账号主题，其他账号独立", async ({
-  browser,
-  page,
-  context,
-}) => {
-  const state = store();
-  await fixture(context, state);
-  await page.goto("/operations/vip/integration");
-  await toggle(page, "light");
-  await expect.poll(() => state.accounts.get("1")?.mode).toBe("light");
-  const other = await browser.newContext();
-  await fixture(other, state);
-  const second = await other.newPage();
-  await second.goto(new URL("/operations/vip/integration", page.url()).href);
-  await mode(second, "light");
-  await toggle(second, "dark");
-  await expect.poll(() => state.accounts.get("1")?.mode).toBe("dark");
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await mode(page, "dark");
-  const separate = await browser.newContext();
-  await fixture(separate, state, "2");
-  const third = await separate.newPage();
-  await third.goto(new URL("/operations/vip/integration", page.url()).href);
-  await mode(third, "dark");
-  expect(state.accounts.has("2")).toBe(false);
-  await other.close();
-  await separate.close();
-});
-test("运营接入页可切换主题，工作台固定暗色且不覆盖亮色偏好", async ({
-  page,
-  context,
-}) => {
-  const state = store();
-  await fixture(context, state);
-  await page.goto("/operations/vip/integration");
-  await mode(page, "dark");
-  await toggle(page, "light");
-  await mode(page, "light");
-  await page.getByRole("link", { name: "我的工作台", exact: true }).click();
-  await mode(page, "dark");
-  await expect(
-    page.getByRole("button", { name: /切换为.*色主题/ }),
-  ).toHaveCount(0);
-  await page.goBack();
-  await mode(page, "light");
-  expect(state.accounts.get("1")?.mode).toBe("light");
-  expect(state.writes).toEqual(["/my-workspace/appearance"]);
-});
-test("保存失败不假称同步，恢复最新设置后可重试；并发冲突不覆盖", async ({
-  page,
-  context,
-}) => {
-  const state = store();
-  await fixture(context, state);
-  await page.goto("/operations/vip/integration");
-  state.fail = true;
-  await toggle(page, "light");
-  await expect(page.locator(".theme-error")).toContainText("主题保存未确认");
-  await mode(page, "dark");
-  expect(state.accounts.has("1")).toBe(false);
-  state.fail = false;
-  state.conflict = true;
-  await toggle(page, "light");
-  await expect(page.locator(".theme-error")).toContainText("其他设备更新");
-  await mode(page, "dark");
-  await toggle(page, "light");
-  await expect
-    .poll(() => state.accounts.get("1"))
-    .toEqual({ mode: "light", version: 3 });
-  await expect(page.locator(".theme-error")).toHaveCount(0);
-});
-test("手机一级入口固定暗色，工作台和详情助理弹窗适配屏幕", async ({
+test("手机端全站固定暗色，工作台和详情助理弹窗适配屏幕", async ({
   page,
   context,
 }) => {
@@ -595,26 +460,21 @@ test("手机一级入口固定暗色，工作台和详情助理弹窗适配屏�
   expect(state.writes).toEqual([]);
 
   await page.goto("/operations/vip/integration");
-  await mode(page, "light");
-  for (const current of ["dark", "light"] as const) {
-    await toggle(page, current);
-    await mode(page, current);
-    await page.keyboard.press("Escape");
-    await page.screenshot({
-      path: test.info().outputPath(`${current}-mobile.png`),
-      fullPage: true,
-    });
-    await openCompanionMenu(page);
-    await page.getByRole("button", { name: "文字对话", exact: true }).click();
-    await expect(
-      dialog.getByRole("button", { name: "开始语音对话", exact: true }),
-    ).toBeVisible();
-    expect((await dialog.boundingBox())!.width).toBeLessThanOrEqual(390.05);
-    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
-  }
+  await mode(page, "dark");
+  await page.screenshot({
+    path: test.info().outputPath("dark-mobile.png"),
+    fullPage: true,
+  });
+  await openCompanionMenu(page);
+  await page.getByRole("button", { name: "文字对话", exact: true }).click();
+  await expect(
+    dialog.getByRole("button", { name: "开始语音对话", exact: true }),
+  ).toBeVisible();
+  expect((await dialog.boundingBox())!.width).toBeLessThanOrEqual(390.05);
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
 });
 
-test("所有协作表格全面支持暗色与亮色切换并保留用户填色和文字", async ({
+test("所有协作表格固定暗色并保留用户填色和文字", async ({
   page,
   context,
 }) => {
@@ -658,16 +518,14 @@ test("所有协作表格全面支持暗色与亮色切换并保留用户填色�
       path: test.info().outputPath(`dark${path.replaceAll("/", "-")}.png`),
     });
   }
-  expect(state.accounts.get("1")).toEqual({ mode: "dark", version: 3 });
   expect(state.writes).not.toContain("/my-workspace/appearance");
 });
 
-test("亮色协作表格和库存表头保留预设标签及选项原色系", async ({
+test("暗色协作表格和库存表头保留预设标签及选项原色系", async ({
   page,
   context,
 }) => {
   const state = store();
-  state.accounts.set("1", { mode: "light", version: 3 });
   await fixture(context, state);
   const preferences = selectionLayoutSchema.parse({
     columns: [
@@ -716,7 +574,7 @@ test("亮色协作表格和库存表头保留预设标签及选项原色系", as
     }),
   );
   await page.goto("/style-selections");
-  await mode(page, "light");
+  await mode(page, "dark");
   const blue = page
     .locator('td[data-selection-column="custom:brand"] .ant-tag')
     .first();
@@ -726,10 +584,10 @@ test("亮色协作表格和库存表头保留预设标签及选项原色系", as
   await expect(blue).toBeVisible();
   await expect(green).toBeVisible();
   await page.screenshot({
-    path: test.info().outputPath("neutral-tags.png"),
+    path: test.info().outputPath("dark-tags.png"),
   });
   await page.goto("/operations/vip/inventory");
-  await mode(page, "light");
+  await mode(page, "dark");
   await expect(
     page.locator(".inventory-summary-table .ant-tag-blue").first(),
   ).toBeVisible();

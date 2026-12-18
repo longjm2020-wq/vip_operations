@@ -15,13 +15,6 @@
   padding: var(--login-y) var(--login-x);
   color: var(--app-text);
 }
-:root[data-theme="light"] .login {
-  --login-panel: rgb(255 255 255 / 77%);
-  --login-edge: rgb(119 155 211 / 27%);
-  --login-shadow: rgb(34 75 141 / 13%);
-  --login-shade: rgb(246 251 255 / 63%);
-  --login-accent: linear-gradient(105deg, #183e92, #2562cb 48%, #377de3);
-}
 .login .workspace-future-backdrop {
   z-index: -1;
 }

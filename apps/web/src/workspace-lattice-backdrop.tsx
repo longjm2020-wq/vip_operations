@@ -61,7 +61,6 @@ export function WorkspaceLatticeBackdrop() {
     let frame = 0;
     let lastPaintAt = 0;
     let disposed = false;
-    let isLight = document.documentElement.dataset.theme === "light";
 
     const targetPointer = { x: -9999, y: -9999, inside: false, lastMoveAt: 0 };
     const pointer: LatticePointer = { x: -9999, y: -9999, active: 0 };
@@ -171,35 +170,22 @@ export function WorkspaceLatticeBackdrop() {
         );
         halo.addColorStop(
           0,
-          isLight
-            ? `rgba(47, 112, 227, ${(0.075 * pointer.active).toFixed(3)})`
-            : `rgba(62, 230, 224, ${(0.12 * pointer.active).toFixed(3)})`,
+          `rgba(62, 230, 224, ${(0.12 * pointer.active).toFixed(3)})`,
         );
         halo.addColorStop(
           0.5,
-          isLight
-            ? `rgba(38, 162, 196, ${(0.035 * pointer.active).toFixed(3)})`
-            : `rgba(84, 152, 255, ${(0.055 * pointer.active).toFixed(3)})`,
+          `rgba(84, 152, 255, ${(0.055 * pointer.active).toFixed(3)})`,
         );
-        halo.addColorStop(
-          1,
-          isLight ? "rgba(244, 248, 254, 0)" : "rgba(8, 18, 32, 0)",
-        );
+        halo.addColorStop(1, "rgba(8, 18, 32, 0)");
         ctx.fillStyle = halo;
         ctx.fillRect(pointer.x - 240, pointer.y - 240, 480, 480);
       }
 
       // 2. 多股主干量子神经光丝（沿对角线轻盈舒展流淌）
       const strandGrad = ctx.createLinearGradient(0, height * 0.2, width, height * 0.8);
-      if (isLight) {
-        strandGrad.addColorStop(0, "rgba(24, 148, 174, 0.2)");
-        strandGrad.addColorStop(0.5, "rgba(47, 112, 227, 0.2)");
-        strandGrad.addColorStop(1, "rgba(92, 102, 212, 0.16)");
-      } else {
-        strandGrad.addColorStop(0, "rgba(54, 224, 212, 0.26)");
-        strandGrad.addColorStop(0.5, "rgba(92, 168, 255, 0.24)");
-        strandGrad.addColorStop(1, "rgba(128, 126, 255, 0.2)");
-      }
+      strandGrad.addColorStop(0, "rgba(54, 224, 212, 0.26)");
+      strandGrad.addColorStop(0.5, "rgba(92, 168, 255, 0.24)");
+      strandGrad.addColorStop(1, "rgba(128, 126, 255, 0.2)");
 
       ctx.strokeStyle = strandGrad;
       ctx.lineCap = "round";
@@ -207,7 +193,7 @@ export function WorkspaceLatticeBackdrop() {
         const pts = sampleNeuralStrandPoints(width, height, timeSec, s, 32, pointer);
         const path = new Path2D();
         appendSmoothCurve(path, pts);
-        ctx.globalAlpha = s % 2 === 0 ? (isLight ? 0.42 : 0.56) : isLight ? 0.24 : 0.34;
+        ctx.globalAlpha = s % 2 === 0 ? 0.56 : 0.34;
         ctx.lineWidth = s === 0 ? 1.4 : 0.95;
         ctx.stroke(path);
       }
@@ -227,11 +213,8 @@ export function WorkspaceLatticeBackdrop() {
           ctx.beginPath();
           ctx.moveTo(a.x, a.y);
           ctx.lineTo(b.x, b.y);
-          ctx.strokeStyle = isLight
-            ? a.hueMix > 0.5
-              ? `rgba(47, 112, 227, ${(0.12 + energy * 0.28).toFixed(3)})`
-              : `rgba(24, 152, 178, ${(0.14 + energy * 0.3).toFixed(3)})`
-            : a.hueMix > 0.5
+          ctx.strokeStyle =
+            a.hueMix > 0.5
               ? `rgba(116, 178, 255, ${(0.18 + energy * 0.42).toFixed(3)})`
               : `rgba(72, 232, 220, ${(0.2 + energy * 0.44).toFixed(3)})`;
           ctx.lineWidth = 0.85 + energy * 1.1;
@@ -242,7 +225,7 @@ export function WorkspaceLatticeBackdrop() {
             signalPoints.push({
               x: a.x + (b.x - a.x) * travel,
               y: a.y + (b.y - a.y) * travel,
-              alpha: isLight ? 0.26 + energy * 0.34 : 0.38 + energy * 0.52,
+              alpha: 0.38 + energy * 0.52,
             });
           }
         } else {
@@ -251,9 +234,7 @@ export function WorkspaceLatticeBackdrop() {
         }
       }
 
-      ctx.strokeStyle = isLight
-        ? "rgba(47, 112, 227, 0.1)"
-        : "rgba(86, 168, 226, 0.14)";
+      ctx.strokeStyle = "rgba(86, 168, 226, 0.14)";
       ctx.lineWidth = 0.75;
       ctx.stroke(basePath);
 
@@ -268,15 +249,13 @@ export function WorkspaceLatticeBackdrop() {
           const dSq = dx * dx + dy * dy;
           if (dSq >= snapSq) continue;
           const factor = 1 - Math.sqrt(dSq) / pointerSnapDist;
-          const alpha = factor * factor * (isLight ? 0.3 : 0.48) * pointer.active;
+          const alpha = factor * factor * 0.48 * pointer.active;
           if (alpha < 0.02) continue;
 
           ctx.beginPath();
           ctx.moveTo(pointer.x, pointer.y);
           ctx.lineTo(n.x, n.y);
-          ctx.strokeStyle = isLight
-            ? `rgba(47, 112, 227, ${alpha.toFixed(3)})`
-            : `rgba(98, 238, 232, ${alpha.toFixed(3)})`;
+          ctx.strokeStyle = `rgba(98, 238, 232, ${alpha.toFixed(3)})`;
           ctx.lineWidth = 0.7 + factor * 0.8;
           ctx.stroke();
         }
@@ -291,17 +270,12 @@ export function WorkspaceLatticeBackdrop() {
         const fade =
           Math.exp(-1.1 * (ageMs * 0.001)) *
           (1 - ageMs / LATTICE_IMPULSE_LIFETIME_MS);
-        const alpha = Math.min(
-          isLight ? 0.22 : 0.32,
-          (isLight ? 0.18 : 0.26) * impulse.strength * fade,
-        );
+        const alpha = Math.min(0.32, 0.26 * impulse.strength * fade);
         if (alpha < 0.015) continue;
 
         ctx.beginPath();
         ctx.arc(impulse.x, impulse.y, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = isLight
-          ? `rgba(47, 112, 227, ${alpha.toFixed(3)})`
-          : `rgba(94, 236, 230, ${alpha.toFixed(3)})`;
+        ctx.strokeStyle = `rgba(94, 236, 230, ${alpha.toFixed(3)})`;
         ctx.lineWidth = 1.1;
         ctx.stroke();
       }
@@ -311,37 +285,22 @@ export function WorkspaceLatticeBackdrop() {
         const pt = signalPoints[i];
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, 1.6, 0, Math.PI * 2);
-        ctx.fillStyle = isLight
-          ? `rgba(47, 112, 227, ${pt.alpha.toFixed(3)})`
-          : `rgba(170, 248, 255, ${pt.alpha.toFixed(3)})`;
+        ctx.fillStyle = `rgba(170, 248, 255, ${pt.alpha.toFixed(3)})`;
         ctx.fill();
       }
 
       // 7. 渲染三层量子节点粒子（发光核 + 外晕）
       for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
-        const baseAlpha = isLight
-          ? n.layer === 0
-            ? 0.14
-            : n.layer === 1
-              ? 0.26
-              : 0.38
-          : n.layer === 0
-            ? 0.22
-            : n.layer === 1
-              ? 0.42
-              : 0.62;
-        const alpha = Math.min(isLight ? 0.64 : 0.95, baseAlpha + n.activation * (isLight ? 0.34 : 0.55));
+        const baseAlpha = n.layer === 0 ? 0.22 : n.layer === 1 ? 0.42 : 0.62;
+        const alpha = Math.min(0.95, baseAlpha + n.activation * 0.55);
         const r = n.radius * (1 + n.activation * 0.55);
 
         if (n.activation > 0.24) {
           ctx.beginPath();
           ctx.arc(n.x, n.y, r * 3.1, 0, Math.PI * 2);
-          ctx.fillStyle = isLight
-            ? n.hueMix > 0.5
-              ? `rgba(47, 112, 227, ${(n.activation * 0.1).toFixed(3)})`
-              : `rgba(24, 152, 178, ${(n.activation * 0.11).toFixed(3)})`
-            : n.hueMix > 0.5
+          ctx.fillStyle =
+            n.hueMix > 0.5
               ? `rgba(116, 178, 255, ${(n.activation * 0.16).toFixed(3)})`
               : `rgba(74, 236, 224, ${(n.activation * 0.18).toFixed(3)})`;
           ctx.fill();
@@ -349,11 +308,8 @@ export function WorkspaceLatticeBackdrop() {
 
         ctx.beginPath();
         ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
-        ctx.fillStyle = isLight
-          ? n.hueMix > 0.55
-            ? `rgba(47, 112, 227, ${alpha.toFixed(3)})`
-            : `rgba(24, 152, 178, ${alpha.toFixed(3)})`
-          : n.hueMix > 0.55
+        ctx.fillStyle =
+          n.hueMix > 0.55
             ? `rgba(148, 198, 255, ${alpha.toFixed(3)})`
             : `rgba(112, 244, 236, ${alpha.toFixed(3)})`;
         ctx.fill();
@@ -424,18 +380,6 @@ export function WorkspaceLatticeBackdrop() {
       }
     };
 
-    const themeObserver = new MutationObserver(() => {
-      const nextLight = document.documentElement.dataset.theme === "light";
-      if (nextLight === isLight) return;
-      isLight = nextLight;
-      lastPaintAt = 0;
-      render(performance.now(), true);
-    });
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme"],
-    });
-
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerdown", onPointerDown, { passive: true });
     document.addEventListener("mouseleave", onPointerLeave, { passive: true });
@@ -448,7 +392,6 @@ export function WorkspaceLatticeBackdrop() {
     return () => {
       disposed = true;
       if (frame) cancelAnimationFrame(frame);
-      themeObserver.disconnect();
       warpRenderer.dispose();
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerdown", onPointerDown);
