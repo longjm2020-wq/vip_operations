@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { isDesktopClient } from "./desktop-client";
 import {
   getWorkspaceBackdropTheme,
   readWorkspaceBackdropId,
@@ -42,6 +43,7 @@ export function WorkspaceBackdrop({ theme }: { theme: WorkspaceBackdropTheme }) 
   return (
     <div
       className="workspace-future-backdrop"
+      data-desktop={isDesktopClient() || undefined}
       data-backdrop-id={theme.id}
       data-backdrop-kind={theme.kind ?? "image"}
       aria-hidden="true"

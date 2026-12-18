@@ -15,6 +15,7 @@ test("登录页默认暗色且移除主题切换，每次进入随机换背景�
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await expect(page.getByRole("button", { name: /切换为.*色主题/ })).toHaveCount(0);
   const backdrop = page.locator(".login .workspace-future-backdrop");
+  await expect(backdrop).toHaveCSS("filter", "none");
   const scenes = /^(ripple|lattice|horizon|pulse)$/;
   await expect(backdrop).toHaveAttribute("data-backdrop-id", scenes);
   await expect(backdrop.locator("canvas").first()).toBeVisible();

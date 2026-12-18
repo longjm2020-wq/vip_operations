@@ -221,6 +221,25 @@ async function desktopScenario(page: Page, native = true, chatReady = true) {
   );
   return { state, requests };
 }
+test("桌面端只提亮暗色底图，内容和强制颜色模式保持原样", async ({ page }) => {
+  await desktopScenario(page);
+  await page.goto("/my-workspace");
+  const backdrop = page.locator(".workspace-future-backdrop");
+  await expect(page.locator(".personal-workspace")).toBeVisible();
+  await expect(backdrop).toHaveCSS("filter", "brightness(1.18)");
+  for (const selector of ["html", "body", ".workspace", ".personal-workspace"])
+    await expect(page.locator(selector)).toHaveCSS("filter", "none");
+  await page.screenshot({ path: test.info().outputPath("desktop-backdrop.png") });
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect(backdrop).toHaveCSS("filter", "none");
+  await page.emulateMedia({ forcedColors: "none", media: "print" });
+  await expect(backdrop).toHaveCSS("filter", "none");
+  await page.emulateMedia({ media: "screen" });
+  await expect(backdrop).toHaveCSS("filter", "brightness(1.18)");
+  await page.locator("html").evaluate((root) => root.setAttribute("data-theme", "light"));
+  await expect(backdrop).toHaveCSS("filter", "none");
+});
+
 test("目标工作台可创建周期目标、暂停恢复、查看成果并确认", async ({
   page,
 }, testInfo) => {

@@ -14,6 +14,12 @@
   overflow: hidden;
   background: #08080a;
 }
+/* 仅提亮桌面端暗色底图，避免整页滤镜改变商品图、视频、文字和控件。 */
+@media screen and (forced-colors: none) {
+  :root[data-theme="dark"] .workspace-future-backdrop[data-desktop="true"] {
+    filter: brightness(1.18);
+  }
+}
 :root[data-theme="light"] .workspace-future-backdrop {
   background: radial-gradient(
     ellipse 88% 76% at 18% 8%,
