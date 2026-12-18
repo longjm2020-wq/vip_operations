@@ -77,6 +77,15 @@ export const appThemes: Record<ThemeMode, ThemeConfig> = Object.fromEntries(
             activeBg: dark ? "rgba(20, 30, 50, 0.28)" : "rgba(255, 255, 255, 0.92)",
             hoverBg: dark ? "rgba(20, 30, 50, 0.22)" : "rgba(255, 255, 255, 0.84)",
           },
+          Checkbox: {
+            colorBgContainer: dark ? "rgba(186, 210, 255, 0.055)" : "rgba(255, 255, 255, 0.66)",
+            colorBorder: dark ? "rgba(186, 210, 255, 0.26)" : "rgba(30, 42, 74, 0.24)",
+            borderRadiusSM: 5,
+          },
+          Radio: {
+            colorBgContainer: dark ? "rgba(186, 210, 255, 0.05)" : "rgba(255, 255, 255, 0.64)",
+            colorBorder: dark ? "rgba(186, 210, 255, 0.26)" : "rgba(30, 42, 74, 0.24)",
+          },
           Button: {
             controlHeight: 32,
             borderRadius: 8,

@@ -735,31 +735,65 @@ body {
 .ant-btn.ant-btn-text:not(:disabled):not(.ant-btn-disabled):not(.ant-btn-dangerous):hover {
   background: var(--app-glass-surface-hover) !important;
 }
+/* Ant Design 6 已将复选框/单选框外观移至 .ant-checkbox / .ant-radio 自身，统一精修为双主题微透玻璃质感 */
+.ant-checkbox:not(.ant-checkbox-checked),
 .ant-checkbox:not(.ant-checkbox-checked) .ant-checkbox-inner {
-  background-color: rgba(255, 255, 255, 0.06) !important;
-  border-color: rgba(255, 255, 255, 0.3) !important;
+  background-color: rgba(186, 210, 255, 0.055) !important;
+  border-color: rgba(186, 210, 255, 0.26) !important;
   border-radius: 5px !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transition: background-color 140ms var(--app-ease), border-color 140ms var(--app-ease);
 }
+:root[data-theme="light"] .ant-checkbox:not(.ant-checkbox-checked),
 :root[data-theme="light"] .ant-checkbox:not(.ant-checkbox-checked) .ant-checkbox-inner {
-  background-color: rgba(255, 255, 255, 0.62) !important;
-  border-color: rgba(30, 42, 74, 0.28) !important;
+  background-color: rgba(255, 255, 255, 0.66) !important;
+  border-color: rgba(30, 42, 74, 0.24) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
-.ant-checkbox-wrapper:hover .ant-checkbox-inner,
-.ant-checkbox:hover .ant-checkbox-inner {
+.ant-checkbox-wrapper:not(.ant-checkbox-wrapper-disabled):hover .ant-checkbox:not(.ant-checkbox-checked),
+.ant-checkbox:not(.ant-checkbox-disabled):not(.ant-checkbox-checked):hover,
+.ant-checkbox-wrapper:not(.ant-checkbox-wrapper-disabled):hover .ant-checkbox:not(.ant-checkbox-checked) .ant-checkbox-inner,
+.ant-checkbox:not(.ant-checkbox-disabled):not(.ant-checkbox-checked):hover .ant-checkbox-inner {
+  background-color: rgba(78, 141, 245, 0.14) !important;
   border-color: var(--app-accent-border) !important;
 }
+:root[data-theme="light"] .ant-checkbox-wrapper:not(.ant-checkbox-wrapper-disabled):hover .ant-checkbox:not(.ant-checkbox-checked),
+:root[data-theme="light"] .ant-checkbox:not(.ant-checkbox-disabled):not(.ant-checkbox-checked):hover {
+  background-color: rgba(47, 112, 227, 0.08) !important;
+  border-color: var(--app-accent) !important;
+}
+.ant-checkbox.ant-checkbox-indeterminate:not(.ant-checkbox-checked) {
+  border-color: color-mix(in srgb, var(--app-accent-border) 68%, transparent) !important;
+}
+.ant-checkbox.ant-checkbox-disabled:not(.ant-checkbox-checked),
+.ant-checkbox.ant-checkbox-disabled:not(.ant-checkbox-checked) .ant-checkbox-inner {
+  background-color: rgba(186, 210, 255, 0.03) !important;
+  border-color: rgba(186, 210, 255, 0.14) !important;
+  box-shadow: none;
+  opacity: 0.58;
+}
+:root[data-theme="light"] .ant-checkbox.ant-checkbox-disabled:not(.ant-checkbox-checked),
+:root[data-theme="light"] .ant-checkbox.ant-checkbox-disabled:not(.ant-checkbox-checked) .ant-checkbox-inner {
+  background-color: rgba(30, 42, 74, 0.04) !important;
+  border-color: rgba(30, 42, 74, 0.14) !important;
+}
+.ant-checkbox-checked,
 .ant-checkbox-checked .ant-checkbox-inner {
   background-color: var(--app-accent-fill) !important;
   border-color: var(--app-accent-fill) !important;
+  border-radius: 5px !important;
 }
-.ant-radio-wrapper .ant-radio-inner {
-  background-color: rgba(255, 255, 255, 0.04) !important;
-  border-color: rgba(255, 255, 255, 0.24) !important;
+.ant-radio:not(.ant-radio-checked),
+.ant-radio-wrapper .ant-radio:not(.ant-radio-checked) .ant-radio-inner {
+  background-color: rgba(186, 210, 255, 0.05) !important;
+  border-color: rgba(186, 210, 255, 0.26) !important;
 }
-:root[data-theme="light"] .ant-radio-wrapper .ant-radio-inner {
-  background-color: rgba(255, 255, 255, 0.56) !important;
+:root[data-theme="light"] .ant-radio:not(.ant-radio-checked),
+:root[data-theme="light"] .ant-radio-wrapper .ant-radio:not(.ant-radio-checked) .ant-radio-inner {
+  background-color: rgba(255, 255, 255, 0.64) !important;
   border-color: rgba(30, 42, 74, 0.24) !important;
 }
+.ant-radio-checked,
 .ant-radio-wrapper .ant-radio-checked .ant-radio-inner {
   background-color: var(--app-accent-fill) !important;
   border-color: var(--app-accent-fill) !important;

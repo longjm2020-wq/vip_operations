@@ -514,14 +514,14 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     return route.fulfill({ json: { data: [], total: 0 } });
   });
 
-  // 1. 我的工作台：初始默认量子神经织网动态背景 + 侧栏/顶栏液态磨砂玻璃
+  // 1. 我的工作台：初始默认蓝移脉冲动态背景 + 侧栏/顶栏液态磨砂玻璃
   await page.goto("/my-workspace");
   const backdrop = page.locator(".workspace-future-backdrop");
   await expect(backdrop).toBeVisible();
-  await expect(backdrop).toHaveAttribute("data-backdrop-id", "lattice");
+  await expect(backdrop).toHaveAttribute("data-backdrop-id", "pulse");
   await expect(page.locator(".personal-workspace")).toBeVisible();
   await expect(page.locator(".workspace-stage-nav")).toBeVisible();
-  // 模拟鼠标划过工作台触发默认量子神经织网实时绘制
+  // 模拟鼠标划过工作台触发默认蓝移脉冲实时绘制
   await page.mouse.move(480, 420);
   await page.mouse.move(640, 480, { steps: 6 });
   await page.waitForTimeout(350);

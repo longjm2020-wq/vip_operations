@@ -16,10 +16,10 @@ export type WorkspaceBackdropTheme = {
 
 export const WORKSPACE_BACKDROP_STORAGE_KEY = "xuti.workspace.backdrop.v2";
 export const WORKSPACE_BACKDROP_EVENT = "xuti:workspace-backdrop-change";
-/** 所有账号的初始默认界面背景为「量子神经织网」（lattice）。 */
+/** 所有账号的初始默认界面背景为「蓝移脉冲」（pulse）。 */
 export const DEFAULT_WORKSPACE_BACKDROP_ID: WorkspaceBackdropThemeId =
-  "lattice";
-/** 当前登录账号作用域（null 表示未登录/访客态），确保每个账号独立保存且初始默认均为量子神经织网。 */
+  "pulse";
+/** 当前登录账号作用域（null 表示未登录/访客态），确保每个账号独立保存且初始默认均为蓝移脉冲。 */
 let activeBackdropAccountId: string | null = null;
 
 function normalizeAccountId(
@@ -117,7 +117,7 @@ export function resolveWorkspaceBackdropId(
   return getWorkspaceBackdropTheme(raw).id;
 }
 
-/** 从本地存储读取当前账号选中的工作台背景 ID（首次/未设置时默认量子神经织网）。 */
+/** 从本地存储读取当前账号选中的工作台背景 ID（首次/未设置时默认蓝移脉冲）。 */
 export function readWorkspaceBackdropId(): WorkspaceBackdropThemeId {
   if (typeof window === "undefined") return DEFAULT_WORKSPACE_BACKDROP_ID;
   try {
