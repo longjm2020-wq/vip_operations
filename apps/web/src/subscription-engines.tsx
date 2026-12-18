@@ -18,6 +18,13 @@ import {
   type Material,
 } from "./subscription-material";
 import { ScriptRun } from "./subscription-script";
+import {
+  QuotaDetails,
+  QuotaRing,
+  quotaEvent,
+  useQuota,
+  type LimitWindow,
+} from "./subscription-quota";
 import "./subscription-engines.css";
 
 type Engine = "codex" | "antigravity";
@@ -84,8 +91,16 @@ function call<T>(
             "runtimes" in value &&
             Array.isArray(value.runtimes))),
     },
-  );
+  ).finally(() => {
+    if (action === "chat")
+      window.dispatchEvent(
+        new CustomEvent(quotaEvent, { detail: fields.profile }),
+      );
+  });
 }
+
+const readLimits = (owner: string, profile: string) =>
+  call<{ limits: LimitWindow[] }>(owner, "quota", { profile });
 
 type InferenceTask = {
   id: string;
@@ -324,6 +339,24 @@ export function SubscriptionEngines({
     snapshot?.runtimes.find((r) => r.engine === account?.engine)?.state ===
     "就绪";
   const logged = account && !!account.status && account.status !== "已退出";
+  const quotaSupported = !!window.xutiDesktop?.subscriptionQuota;
+  const profiles = accounts
+    .filter(
+      (a) =>
+        a.status &&
+        a.status !== "已退出" &&
+        snapshot?.runtimes.some(
+          (r) => r.engine === a.engine && r.state === "就绪",
+        ),
+    )
+    .map((a) => a.profile);
+  const quota = useQuota(
+    owner,
+    open && quotaSupported,
+    profiles,
+    selected,
+    readLimits,
+  );
   const task = tasks[selected] || (account?.busy ? "处理中" : "");
   const loading =
     snapshot?.runtimes.some((r) => pending(r.state)) ||
@@ -422,9 +455,10 @@ export function SubscriptionEngines({
       open={open}
       onCancel={close}
       title="多引擎 · 订阅账号管理"
-      width={760}
+      zIndex={2100}
+      width={quotaSupported ? 850 : 760}
       footer={null}
-      className="xuti-engines"
+      className={"xuti-engines" + (quotaSupported ? " has-quota" : "")}
     >
       {!supported ? (
         <div className="xe-empty">
@@ -471,8 +505,10 @@ export function SubscriptionEngines({
               size="small"
               type="text"
               icon={<ReloadOutlined />}
+              aria-label="刷新"
               onClick={() => {
                 setIssue("");
+                quota.refresh();
                 void refresh();
               }}
             >
@@ -536,6 +572,11 @@ export function SubscriptionEngines({
                   </div>
                 </div>
               )}
+              {quotaSupported && profiles.length > 0 && (
+                <div className="xe-quota-hint">
+                  圆环显示已知窗口的最低剩余比例
+                </div>
+              )}
               {accounts.map((a) => (
                 <button
                   type="button"
@@ -548,6 +589,9 @@ export function SubscriptionEngines({
                     edit("");
                   }}
                 >
+                  {quotaSupported && profiles.includes(a.profile) && (
+                    <QuotaRing data={quota.all[a.profile]} />
+                  )}
                   <b>{a.label}</b>
                   <span>
                     {names[a.engine]} ·{" "}
@@ -644,6 +688,9 @@ export function SubscriptionEngines({
                       )}
                     </div>
                   </div>
+                  {quotaSupported && logged && ready && (
+                    <QuotaDetails data={quota.all[selected]} />
+                  )}
                   {settings ? (
                     <div className="xe-empty">
                       <b>账号仅保存在本机</b>
@@ -754,6 +801,7 @@ export function SubscriptionEngines({
             </div>
           )}
           <div className="xe-note">
+            {!quotaSupported && "升级至桌面端 1.18.0 可查看订阅余量。"}
             仅限本人使用 · 只使用明确选择的订阅账号 ·
             请在官方账号中核对订阅额度和超额付费设置。换机后需重新授权。
           </div>

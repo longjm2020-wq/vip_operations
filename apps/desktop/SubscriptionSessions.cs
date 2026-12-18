@@ -156,11 +156,19 @@ static partial class SubscriptionEngines {
                 return Sub(msg,"result");
             }
         }
-        void Initialize(CancellationToken token){
+        void Handshake(CancellationToken token){
             Write(new{method="initialize",id=1,@params=new{
                 clientInfo=new{name="xuti_desktop",title="XUTI",version=ShellPolicy.Version}}});
             Response(1,token);
             Write(new{method="initialized"});
+        }
+        public Dictionary<string,object> ReadLimits(CancellationToken token){
+            Handshake(token);
+            Write(new{method="account/rateLimits/read",id=2});
+            return Response(2,token);
+        }
+        void Initialize(CancellationToken token){
+            Handshake(token);
             Write(new{method="thread/start",id=2,@params=new{
                 ephemeral=true,approvalPolicy="never",sandbox="read-only",
                 config=new{web_search=search=="live"?"live":"disabled"},

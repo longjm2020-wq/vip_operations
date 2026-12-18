@@ -3833,3 +3833,120 @@ test("订阅能力设置与附件只发给当前 CLI，代码须手动运行", a
   expect(calls[1]).toMatchObject({effort:"",search:"off",format:"json",images:"",material:"",previous:""});
   expect(requests).toHaveLength(0);
 });
+test("各账号额度环与窗口进度按官方回执隔离且刷新不发起聊天", async ({
+  page,
+}, testInfo) => {
+  const { state } = await desktopScenario(page, true, false);
+  await page.goto("/my-workspace");
+  const launch = page
+    .getByRole("button", { name: "多引擎", exact: true })
+    .first();
+  await expect(launch).toBeVisible({ timeout: 30000 });
+  await page.evaluate(() => {
+    const w = window as any;
+    Object.assign(w.xutiDesktop, {
+      subscriptionEngines: true,
+      subscriptionOptions: true,
+      subscriptionStreaming: true,
+      subscriptionQuota: true,
+      version: "1.18.0",
+    });
+    const original = w.desktopFixtureRequest;
+    w.reads = [];
+    w.desktopFixtureRequest = async (body: Record<string, string>) => {
+      if (body.action === "engine-list")
+        return {
+          runtimes: [
+            { engine: "codex", state: "就绪", version: "0.178.0" },
+            { engine: "antigravity", state: "就绪", version: "1.6.0" },
+          ],
+          accounts: [
+            {
+              engine: "codex",
+              profile: "c",
+              label: "日常运营",
+              status: "已登录",
+            },
+            {
+              engine: "antigravity",
+              profile: "a",
+              label: "商品策划",
+              status: "已登录",
+            },
+            {
+              engine: "codex",
+              profile: "off",
+              label: "其他账号",
+              status: "已退出",
+            },
+          ],
+        };
+      if (body.action !== "engine-quota") return original(body);
+      w.reads.push(body.profile);
+      if (w.failRead) return {};
+      const reset = Math.floor(Date.now() / 1000) + 3600;
+      return {
+        limits:
+          body.profile === "c"
+            ? [
+                {
+                  group: "Codex",
+                  window: "5 小时",
+                  remaining: w.changed ? 0 : 78,
+                  reset,
+                },
+                { group: "Codex", window: "每周", remaining: 42, reset: null },
+              ]
+            : [
+                {
+                  group: "Gemini Models",
+                  window: "5 小时",
+                  remaining: 81,
+                  reset,
+                },
+                {
+                  group: "Gemini Models",
+                  window: "每周",
+                  remaining: 17,
+                  reset,
+                },
+                {
+                  group: "Claude and GPT models",
+                  window: "每周",
+                  remaining: null,
+                  reset: null,
+                },
+                {
+                  group: "Claude and GPT models",
+                  window: "5 小时",
+                  remaining: 100,
+                  reset,
+                },
+              ],
+      };
+    };
+  });
+  await launch.click();
+  const dialog = page.locator(".xuti-engines:visible");
+  await expect(dialog.locator(".xe-ring")).toHaveText(["42%", "17%"]);
+  await expect(
+    dialog.getByRole("meter", { name: "Codex 5 小时 剩余" }),
+  ).toHaveAttribute("aria-valuenow", "78");
+  await dialog.getByText("商品策划", { exact: true }).first().click();
+  await expect(dialog.getByText("未知", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("meter")).toHaveCount(3);
+  await dialog.screenshot({ path: testInfo.outputPath("quota-panel.png") });
+  await page.evaluate(() => {
+    (window as any).changed = true;
+  });
+  await dialog.getByRole("button", { name: "刷新", exact: true }).click();
+  await expect(dialog.locator(".xe-ring")).toHaveText(["0%", "17%"]);
+  await page.evaluate(() => {
+    (window as any).failRead = true;
+  });
+  await dialog.getByRole("button", { name: "刷新", exact: true }).click();
+  await expect(dialog.getByText(/显示上次结果/)).toBeVisible();
+  await expect(dialog.locator(".xe-ring")).toHaveText(["0%", "17%"]);
+  expect(await page.evaluate(() => (window as any).reads)).not.toContain("off");
+  expect(state.actions).not.toContain("engine-chat");
+});

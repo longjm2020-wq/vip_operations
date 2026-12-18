@@ -163,6 +163,7 @@ static partial class SubscriptionEngines {
     public static void StopAll(){
         lock(Sync){
             foreach(var job in jobs.Values)job.Cancel();
+            foreach(var read in quotaReads.Values)read.Cancel();
             foreach(var session in idle.Values)session.Dispose();
             idle.Clear();
         }
@@ -209,7 +210,7 @@ static partial class SubscriptionEngines {
                     }
                 }
                 goto case "engine-login";
-            case "engine-login":case "engine-check":case "engine-logout":case "engine-remove":case "engine-stop":case "engine-release":
+            case "engine-quota":case "engine-login":case "engine-check":case "engine-logout":case "engine-remove":case "engine-stop":case "engine-release":
                 if(!Identifier(S(d,"profile")))throw Error("账号无效");
                 fields.Add("profile");break;
             default:throw Error("不支持的操作");
@@ -238,10 +239,13 @@ static partial class SubscriptionEngines {
                 return new{ok=true};
             }
             if(action=="engine-release"){Release(home);return new{ok=true};}
-            bool exclusive=profile!="";
+            bool quota=action=="engine-quota";
+            bool exclusive=profile!=""&&!quota;
             var cancel=new CancellationTokenSource();
             if(exclusive)lock(Sync){
                 if(jobs.ContainsKey(home)){cancel.Dispose();throw Error("这个账号有正在进行的操作。");}
+                CancellationTokenSource read;
+                if(quotaReads.TryGetValue(home,out read))read.Cancel();
                 jobs.Add(home,cancel);
             }
             try {
@@ -265,6 +269,21 @@ static partial class SubscriptionEngines {
             }
             string engine=Read(home,"engine");
             if(!Engines.Contains(engine))throw Error("账号已移除");
+            if(quota){
+                if(!File.Exists(Path.Combine(home,"bound"))||Read(home,"status")=="已退出")
+                    throw Error("请先登录订阅账号。");
+                lock(Sync){
+                    if(jobs.ContainsKey(home)||quotaReads.ContainsKey(home))throw Error("账号正忙，稍后刷新。");
+                    quotaReads.Add(home,cancel);
+                }
+                try{
+                    cancel.CancelAfter(25000);
+                    var limits=await Task.Run(()=>ReadQuota(engine,home,cancel.Token));
+                    if(!current()||cancel.IsCancellationRequested)throw Error("额度查询已暂停。");
+                    return new{limits};
+                }catch{throw Error("未能读取官方额度，请稍后刷新或检测登录。");}
+                finally{lock(Sync)quotaReads.Remove(home);}
+            }
                 if(chat&&engine!=Codex&&(S(d,"search")=="live"||S(d,"images")!=""||S(d,"format")=="image"))
                     throw Error("此引擎未接入该项能力。");
                 if(action=="engine-login"||action=="engine-logout"||action=="engine-remove")Release(home);
@@ -308,6 +327,103 @@ static partial class SubscriptionEngines {
             };
         }
     }
+    // Only normalized windows leave the CLI process boundary. No account identity,
+    // raw receipt, session tokens or credit redemption commands are exposed.
+    static readonly Dictionary<string,CancellationTokenSource> quotaReads=new Dictionary<string,CancellationTokenSource>();
+    sealed class LimitWindow {
+        public string group,window;
+        public double? remaining;
+        public long? reset;
+    }
+    static string LimitLabel(string value,string fallback){
+        return Regex.IsMatch(value,@"\A[\p{L}\p{N} ._+()/&-]{1,55}\z")?value:fallback;
+    }
+    static double? LimitNumber(Dictionary<string,object> row,string key,double max){
+        object value;
+        if(!row.TryGetValue(key,out value)||!(value is int||value is long||value is double||value is decimal))return null;
+        var n=Convert.ToDouble(value);
+        return n>=0&&n<=max?(double?)n:null;
+    }
+    static List<LimitWindow> CodexLimits(Dictionary<string,object> result){
+        var windows=new List<LimitWindow>();
+        var buckets=Sub(result,"rateLimitsByLimitId");
+        var main=Sub(result,"rateLimits");
+        var mainKey=S(main,"limitId");
+        if(main.Count>0&&!buckets.ContainsKey(mainKey==""?"codex":mainKey))buckets[mainKey==""?"codex":mainKey]=main;
+        foreach(var pair in buckets.OrderBy(p=>p.Key=="codex"?0:1).Take(16)){
+            var bucket=D(pair.Value);
+            string group=pair.Key=="codex"?"Codex":LimitLabel(S(bucket,"limitName"),LimitLabel(pair.Key,"其他额度"));
+            foreach(string key in new[]{"primary","secondary"}){
+                var row=Sub(bucket,key);
+                if(row.Count==0)continue;
+                var used=LimitNumber(row,"usedPercent",100);
+                int minutes=Tokens(row,"windowDurationMins")??0;
+                var reset=LimitNumber(row,"resetsAt",253402300799);
+                windows.Add(new LimitWindow{group=group,window=minutes==10080?"每周":minutes==1440?"每天":
+                    minutes>0?(minutes%60==0?(minutes/60)+" 小时":minutes+" 分钟"):(key=="primary"?"主额度":"次额度"),
+                    remaining=100-used,reset=reset>0?(long?)reset:null});
+            }
+        }
+        return windows;
+    }
+    static IEnumerable<Dictionary<string,object>> LimitRows(Dictionary<string,object> row,string key){
+        object value;
+        if(!row.TryGetValue(key,out value)||!(value is System.Collections.IEnumerable)||value is string)yield break;
+        foreach(var item in (System.Collections.IEnumerable)value)
+            if(item is Dictionary<string,object>)yield return D(item);
+    }
+    static List<LimitWindow> GoogleLimits(Dictionary<string,object> result){
+        var windows=new List<LimitWindow>();
+        foreach(var group in LimitRows(Sub(Sub(result,"command"),"data"),"groups").Take(16)){
+            string name=LimitLabel(S(group,"name"),"Antigravity");
+            foreach(var row in LimitRows(group,"buckets").Take(8)){
+                var window=S(row,"window");
+                DateTimeOffset dt;
+                long? reset=null;
+                if(DateTimeOffset.TryParse(S(row,"reset_time"),System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal,out dt)&&dt.ToUnixTimeSeconds()>0)reset=dt.ToUnixTimeSeconds();
+                windows.Add(new LimitWindow{group=name,
+                    window=window=="weekly"?"每周":window=="5h"?"5 小时":window=="daily"?"每天":
+                        LimitLabel(window,LimitLabel(S(row,"name"),"额度")),
+                    remaining=LimitNumber(row,"remaining_fraction",1)*100,reset=reset});
+            }
+        }
+        return windows;
+    }
+    static List<LimitWindow> ReadQuota(string engine,string home,CancellationToken token){
+        token.ThrowIfCancellationRequested();
+        if(!Pinned(engine))throw Error("请先完成引擎校验。");
+        var info=StartInfo(engine,home,"quota");
+        if(engine==Codex){
+            using(var session=new LiveSession(engine,info))
+            using(token.Register(session.Abort))
+                return CodexLimits(session.ReadLimits(token));
+        }
+        string output;
+        if(Invoke(info,token,out output,true)!=0)throw new InvalidDataException();
+        return GoogleLimits(D(Json().DeserializeObject(output)));
+    }
+    static bool QuotaTests(string a,string b){
+        if(!StartInfo(Google,b,"quota").Arguments.EndsWith("usage --json")||
+            !StartInfo(Codex,a,"quota").Arguments.StartsWith("app-server "))return false;
+        var bucket=new{limitId="codex",primary=new{usedPercent=19,windowDurationMins=300,resetsAt=1800000000},
+            secondary=new{usedPercent=100,windowDurationMins=10080}};
+        string lines=Json().Serialize(new{id=1,result=new{}})+"\n"+Json().Serialize(new{id=2,result=new{
+            rateLimits=bucket,rateLimitsByLimitId=new{codex=bucket},accountId="private"}})+"\n";
+        using(var buffer=new MemoryStream())
+        using(var session=new LiveSession(true,new StringReader(lines),buffer)){
+            var limits=CodexLimits(session.ReadLimits(CancellationToken.None));
+            string sent=Utf8.GetString(buffer.ToArray());
+            if(limits.Count!=2||limits[0].remaining!=81||limits[1].remaining!=0||limits[0].reset!=1800000000||
+              !sent.Contains("account/rateLimits/read")||sent.Contains("thread/start")||Json().Serialize(limits).Contains("private"))return false;
+        }
+        var sample=new{command=new{data=new{groups=new[]{new{name="Gemini Models",buckets=new object[]{
+            new{window="weekly",remaining_fraction=0.375,reset_time="2027-01-15T08:00:00Z"},
+            new{window="5h",remaining_fraction=0},new{window="daily"},new{remaining_fraction=2}}}}}}};
+        var rows=GoogleLimits(D(Json().DeserializeObject(Json().Serialize(sample))));
+        return rows.Count==4&&rows[0].remaining==37.5&&rows[0].reset.HasValue&&rows[1].remaining==0&&
+            !rows[1].reset.HasValue&&!rows[2].remaining.HasValue&&!rows[3].remaining.HasValue;
+    }
     class Result{
         public bool ok,started,reused,searched;
         public string image="";
@@ -332,20 +448,20 @@ static partial class SubscriptionEngines {
             if(Regex.IsMatch(k,"^(AGY_|ANTIGRAVITY_|GEMINI_|GOOGLE_|CLOUDSDK_|OPENAI_|CODEX_|CHATGPT_|AZURE_OPENAI_|GITHUB_TOKEN|GH_TOKEN|NODE_OPTIONS)",RegexOptions.IgnoreCase))p.EnvironmentVariables.Remove(k);
         if(codex){
             p.EnvironmentVariables["CODEX_HOME"]=data;
-            File.WriteAllText(Path.Combine(data,"config.toml"),"cli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\nweb_search = \"disabled\"\n",Utf8);
-            p.Arguments=op=="status"?"login status":op=="chat"?
+            if(op!="quota")File.WriteAllText(Path.Combine(data,"config.toml"),"cli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\nweb_search = \"disabled\"\n",Utf8);
+            p.Arguments=op=="status"?"login status":(op=="chat"||op=="quota")?
                 "app-server --disable shell_tool --disable unified_exec --listen stdio://":op;
         }else{
             p.EnvironmentVariables["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]="true";
             p.EnvironmentVariables["AGY_CLI_DISABLE_AUTO_UPDATE"]="true";
             string settings=Path.Combine(home,"permissions.json");
-            File.WriteAllText(settings,Json().Serialize(new{permissions=new{deny=new[]{"command(*)","read_file(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"}}}),Utf8);
-            p.Arguments="--gemini_dir \""+data+"\" "+(op=="status"?"login --status":op=="chat"?
+            if(op!="quota")File.WriteAllText(settings,Json().Serialize(new{permissions=new{deny=new[]{"command(*)","read_file(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"}}}),Utf8);
+            p.Arguments="--gemini_dir \""+data+"\" "+(op=="quota"?"usage --json":op=="status"?"login --status":op=="chat"?
                 "--settings \""+settings+"\" --disable-slash-commands --no-server --mode plan --input-format stream-json --output-format stream-json":op);
         }
         return p;
     }
-    static int Invoke(ProcessStartInfo info,CancellationToken token,out string output){
+    static int Invoke(ProcessStartInfo info,CancellationToken token,out string output,bool stdoutOnly=false){
         output="";
         token.ThrowIfCancellationRequested();
         using(var process=new Process{StartInfo=info}){
@@ -357,7 +473,7 @@ static partial class SubscriptionEngines {
                 process.StandardInput.Close();
                 process.WaitForExit();
                 if(!Task.WaitAll(new Task[]{stdout,stderr},5000))throw Error("引擎未正常退出，请重新检测。");
-                output=stdout.Result+"\n"+stderr.Result;
+                output=stdoutOnly?stdout.Result:stdout.Result+"\n"+stderr.Result;
                 token.ThrowIfCancellationRequested();
                 return process.ExitCode;
             }
@@ -446,7 +562,7 @@ static partial class SubscriptionEngines {
                 var bad=new Dictionary<string,object>(d);bad[key]="../x";
                 try{ShellPolicy.Message(origin,origin,Json().Serialize(bad));return 1;}catch{}
             }
-            if(!SessionTests(a,b))return 1;
+            if(!SessionTests(a,b)||!QuotaTests(a,b))return 1;
             using(var req=Request("abc","owner",HttpMethod.Get))
                 if(req.Headers.GetValues("Cookie").Single()!="session=abc")return 1;
             d["previous"]="";d["question"]="你好";
