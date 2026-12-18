@@ -7,6 +7,7 @@ import {
   CloseOutlined,
   MessageOutlined,
 } from "@ant-design/icons";
+import { api } from "./api";
 import { requestDesktopBridge } from "./desktop-client";
 import { AssistantMarkdownText } from "./assistant-markdown";
 import { PaperClipOutlined, SettingOutlined } from "@ant-design/icons";
@@ -86,7 +87,191 @@ function call<T>(
   );
 }
 
+type InferenceTask = {
+  id: string;
+  prompt: string;
+  material: string;
+  effort: string;
+};
+export function useSubscriptionPriority(owner: string) {
+  const [selected, select] = useState<{
+    owner: string;
+    account: Account;
+    backup?: Account;
+    generation: number;
+  }>();
+  const [state, setState] = useState("正在连接");
+  const key = "xuti.subscription.priority." + owner;
+  const account = selected?.owner === owner ? selected.account : undefined;
+  const backup = selected?.owner === owner ? selected.backup : undefined;
+  const revision = useRef(0);
+  function choose(next?: Account, second?: Account) {
+    revision.current++;
+    try {
+      if (next)
+        localStorage.setItem(key, [next.profile, second?.profile].join("|"));
+      else localStorage.removeItem(key);
+    } catch {
+      /* session only */
+    }
+    setState("正在连接");
+    select(
+      next
+        ? { owner, account: next, backup: second, generation: revision.current }
+        : undefined,
+    );
+  }
+  useEffect(() => {
+    select(undefined);
+    if (!owner || !window.xutiDesktop?.subscriptionOptions) return;
+    let profile: string | null;
+    try {
+      profile = localStorage.getItem(key);
+    } catch {
+      return;
+    }
+    if (!profile) return;
+    const current = ++revision.current;
+    void call<Snapshot>(owner, "list")
+      .then(({ accounts }) => {
+        const [first, second] = profile.split("|");
+        const find = (id: string) =>
+          accounts.find(
+            (a) => a.profile === id && a.status && a.status !== "已退出",
+          );
+        const found = find(first);
+        if (current === revision.current && found)
+          select({
+            owner,
+            account: found,
+            backup: find(second),
+            generation: current,
+          });
+      })
+      .catch(() => {});
+    return () => {
+      revision.current++;
+    };
+  }, [owner, key]);
+
+  useEffect(() => {
+    if (!account || !owner) return;
+    const client = crypto.randomUUID();
+    let profile = account.profile;
+    let closed = false,
+      timer = 0,
+      running = "",
+      started = false;
+    const post = async (op: string, extra: Record<string, string> = {}) =>
+      (
+        await api(
+          "/my-workspace/assistant/subscriptions/inference",
+          "POST",
+          { op, client, owner, ...extra },
+          undefined,
+          { keepalive: op === "stop", readTimeoutMs: 8000 },
+        )
+      ).data;
+    const cancel = () => {
+      if (running) void call(owner, "stop", { profile }).catch(() => {});
+      running = "";
+    };
+    const run = async (task: InferenceTask) => {
+      running = task.id;
+      setState("推理中");
+      let answer = "",
+        engine = account.engine;
+      for (const next of [account, backup]) {
+        if (!next || closed || running !== task.id) break;
+        if (next === backup) setState("第二订阅推理中");
+        profile = next.profile;
+        engine = next.engine;
+        try {
+          const result = await call<Reply>(owner, "chat", {
+            profile,
+            previous: "",
+            question: task.prompt,
+            prompt: task.prompt,
+            material: task.material,
+            images: "",
+            format: "text",
+            effort: task.effort,
+            search: "off",
+          });
+          if (
+            result.success &&
+            result.text.trim() &&
+            result.text.length <= 90000
+          ) {
+            answer = result.text;
+            break;
+          }
+        } catch {
+          /* next opt-in engine, then the original provider */
+        }
+      }
+      if (closed || running !== task.id) return;
+      running = "";
+      setState(answer ? "已连接" : "本轮转备用");
+      await post("finish", { id: task.id, answer, engine }).catch(() =>
+        setState("回传失败"),
+      );
+    };
+    const tick = async () => {
+      try {
+        const data = started
+          ? await post("poll")
+          : await post("start", { engine: account.engine });
+        if (closed) {
+          void post("stop").catch(() => {});
+          return;
+        }
+        if (!data.active) {
+          cancel();
+          setState("已在其他窗口切换");
+          return;
+        }
+        started = true;
+        if (running && data.current !== running) cancel();
+        if (data.task) void run(data.task);
+        else if (!running) setState((s) => (s === "本轮转备用" ? s : "已连接"));
+      } catch {
+        if (!closed) setState("连接中断 · 备用");
+      }
+      if (!closed) timer = window.setTimeout(tick, running ? 2500 : 1300);
+    };
+    void tick();
+    return () => {
+      closed = true;
+      window.clearTimeout(timer);
+      cancel();
+      void post("stop").catch(() => {});
+    };
+  }, [selected?.generation, owner]);
+  return {
+    account,
+    backup,
+    choose,
+    state,
+    reset: (profile: string) => {
+      if (account?.profile === profile) choose();
+      else if (backup?.profile === profile) choose(account);
+    },
+    rename: (profile: string, label: string) => {
+      if (!selected || !account) return;
+      const update = (a: Account) =>
+        a.profile === profile ? { ...a, label } : a;
+      select({
+        ...selected,
+        account: update(account),
+        backup: backup && update(backup),
+      });
+    },
+  };
+}
+
 export function SubscriptionEngines({
+  priority,
   owner,
   open,
   close,
@@ -100,6 +285,12 @@ export function SubscriptionEngines({
   open: boolean;
   close: () => void;
   settings?: boolean;
+  priority?: {
+    account?: Account;
+    backup?: Account;
+    choose: (a?: Account, second?: Account) => void;
+    state: string;
+  };
   onChoose?: (account: Account) => void;
   activeProfile?: string;
   onReset?: (profile: string) => void;
@@ -107,6 +298,14 @@ export function SubscriptionEngines({
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [selected, select] = useState("");
+  const [secondary, setSecondary] = useState("");
+  useEffect(() => {
+    setSecondary(
+      priority?.account?.profile === selected
+        ? (priority?.backup?.profile ?? "")
+        : "",
+    );
+  }, [open, selected, priority?.backup?.profile, priority?.account?.profile]);
   const [editing, edit] = useState("");
   const [label, setLabel] = useState("");
   const [engine, setEngine] = useState<Engine>("codex");
@@ -118,6 +317,9 @@ export function SubscriptionEngines({
   const supported = !!window.xutiDesktop?.subscriptionEngines;
   const accounts = snapshot?.accounts ?? [];
   const account = accounts.find((a) => a.profile === selected);
+  const others = accounts.filter(
+    (a) => a.engine !== account?.engine && a.status && a.status !== "已退出",
+  );
   const ready =
     snapshot?.runtimes.find((r) => r.engine === account?.engine)?.state ===
     "就绪";
@@ -453,17 +655,75 @@ export function SubscriptionEngines({
                       </Button>
                     </div>
                   ) : (
-                    <div className="xe-empty">
+                    <div className="xe-empty xe-priority">
+                      {priority && window.xutiDesktop?.subscriptionOptions && (
+                        <>
+                          <b>小序 · 订阅优先</b>
+                          <p>
+                            保留小序历史、工具和派单。工作台在线时，本人自动文本任务的上下文、页面文字、业务资料与工具结果经本机发给所选订阅，回复回传小序。首选无回复时可尝试第二订阅。超时、繁忙、失败或不支持时使用原通道，可能计费。
+                          </p>
+                          {!!others.length && (
+                            <Select
+                              aria-label="第二订阅"
+                              style={{ width: "100%", marginBottom: 12 }}
+                              value={secondary}
+                              onChange={setSecondary}
+                              options={[
+                                { value: "", label: "不使用第二订阅" },
+                                ...others.map((a) => ({
+                                  value: a.profile,
+                                  label:
+                                    "第二订阅 · " +
+                                    names[a.engine] +
+                                    " · " +
+                                    a.label,
+                                })),
+                              ]}
+                            />
+                          )}
+
+                          <Button
+                            type="primary"
+                            disabled={
+                              !logged || !ready || !!task || account.busy
+                            }
+                            onClick={() =>
+                              priority.choose(
+                                account,
+                                others.find((a) => a.profile === secondary),
+                              )
+                            }
+                          >
+                            {priority.account?.profile === selected
+                              ? "继续使用订阅优先"
+                              : "设为小序首选"}
+                          </Button>
+                          {priority.account && (
+                            <Button
+                              type="link"
+                              onClick={() => priority.choose()}
+                            >
+                              关闭订阅优先
+                            </Button>
+                          )}
+                          <div className="xe-note">
+                            {priority.account
+                              ? priority.account.label + " · " + priority.state
+                              : "仅本机记住选择，自动选型时生效"}
+                          </div>
+                          <hr />
+                        </>
+                      )}
                       <b>
                         {logged
-                          ? "在工作台使用 " + names[account.engine]
+                          ? names[account.engine] + " · 独立直聊"
                           : "请先登录 " + names[account.engine]}
                       </b>
                       <p>
-                        选好账号后，在工作台底部输入文字。普通文字草稿可带入空白输入框，不会自动发送。各账号分别保留本次对话和草稿。
+                        单独保留本页对话和草稿，不接入业务工具，不自动转付费
+                        API。
                       </p>
                       <Button
-                        type="primary"
                         disabled={!logged || !ready || !!task}
                         onClick={() => onChoose?.(account)}
                       >
@@ -494,7 +754,7 @@ export function SubscriptionEngines({
             </div>
           )}
           <div className="xe-note">
-            仅限本人使用 · 不自动切换账号或付费 API ·
+            仅限本人使用 · 只使用明确选择的订阅账号 ·
             请在官方账号中核对订阅额度和超额付费设置。换机后需重新授权。
           </div>
         </>
@@ -1078,7 +1338,7 @@ export function SubscriptionFooter({
         <Options key={account.profile + chat.session.key} chat={chat} />
       )}
       <Button size="small" type="text" onClick={leave}>
-        切回小序
+        {chat.enhanced ? "小序工作台" : "切回小序"}
       </Button>
       {draft.length > 12000 && <span role="alert">最多 12000 字</span>}
       {pending ? (

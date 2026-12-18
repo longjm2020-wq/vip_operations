@@ -71,6 +71,7 @@ import {
   type Row,
 } from "../../../../../packages/database/src/index.js";
 import { aiFetch } from "../../ai-metering.js";
+import { trySubscription } from "../../subscription-inference.js";
 import { setCurrentAiUser } from "../../ai-user-context.js";
 import { fail, parse, requirePermission, type Actor } from "../../core.js";
 import { decryptSecret, encryptionReady } from "../analytics/secrets.js";
@@ -729,6 +730,27 @@ async function callWorkflowLlmWithMeta(
   userContent: string | Array<Record<string, unknown>>,
 ): Promise<WorkflowLlmRoutedResult<Record<string, unknown>>> {
   const preferredSpec = (modelSpec || "").trim();
+  const local = await trySubscription("aigc_commerce_script", {
+    messages: [
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userContent },
+    ],
+    response_format: { type: "json_object" },
+  });
+  if (local)
+    return {
+      data: JSON.parse(local.choices[0]!.message.content),
+      candidate: {
+        spec: local.model,
+        providerKey: "subscription",
+        provider: "subscription",
+        modelId: local.model,
+        label: local.model,
+        endpoint: "",
+        apiKey: "",
+        visionLikely: false,
+      },
+    };
   const candidates = await collectWorkflowLlmCandidates(studio, preferredSpec);
   const needsVision =
     Array.isArray(userContent) &&

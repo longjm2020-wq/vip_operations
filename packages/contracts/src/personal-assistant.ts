@@ -23,7 +23,7 @@ export const assistantSendSchema = z
     requestId: z.string().uuid(),
     includePersonalContext: z.boolean(),
     includeMemory: z.boolean().default(false),
-    model: agentModelId.optional(),
+    model: z.union([agentModelId,z.literal("auto")]).optional(),
     imageModel: agentModelId.optional(),
     attachmentIds: z.array(z.string().uuid()).max(6).default([]),
     webSearch: z.boolean().default(false),

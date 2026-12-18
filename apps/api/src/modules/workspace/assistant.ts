@@ -9,6 +9,8 @@ import {
   runwareConnection,
   runwareReady,
 } from "./runware-connection.js";
+import { subscriptionOnline } from "../../subscription-inference.js";
+import { isAutoModelRef } from "./task-model-router.js";
 import { hasAnyReadyChatChannel } from "../../ai-quota-router.js";
 import { randomUUID } from "node:crypto";
 import { HttpException } from "@nestjs/common";
@@ -367,6 +369,7 @@ export async function sendAssistant(
   let s = usesChat || publicSearch ? await settings() : undefined;
   const attachments = await ownedAgentFiles(c, body.attachmentIds);
   if (folderAttachment) validateFolderAttachmentFiles(folderAttachment, attachments.map(f => ({name:f.name,mime:f.mime,size:f.size})));
+  let subscriptionOnly = false;
   async function prepareChat() {
     if (body.model?.startsWith("agentai/")) {
       fail(
@@ -384,6 +387,15 @@ export async function sendAssistant(
     }
     const anyChannelReady = await hasAnyReadyChatChannel();
     if (!anyChannelReady && !ready(s)) {
+      if (
+        isAutoModelRef(body.model) &&
+        !websiteRequest &&
+        !attachments.length &&
+        (await subscriptionOnline())
+      ) {
+        subscriptionOnly = true;
+        return { model: undefined, notice: "" };
+      }
       fail("AI_NOT_READY", "请管理员先启用并验证 Runware 或算力中转站连接", 503);
     }
     const selection = await resolveChatModel(body.model, {
@@ -674,6 +686,7 @@ export async function sendAssistant(
               memory?.entries || null,
               body.includePersonalContext,
               {
+                subscriptionOnly,
                 model: body.model,
                 imageModel: body.imageModel,
                 attachmentIds: body.attachmentIds,

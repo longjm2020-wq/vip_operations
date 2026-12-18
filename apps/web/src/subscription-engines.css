@@ -235,3 +235,16 @@
   background: rgba(100, 130, 200, 0.1);
   border-radius: 10px;
 }
+.xuti-engines .xe-priority {
+  padding: 4px 0;
+  line-height: 1.6;
+}
+.xuti-engines .xe-priority p {
+  margin: 6px auto 12px;
+  font-size: 13px;
+}
+.xuti-engines .xe-priority hr {
+  border: 0;
+  border-top: 1px solid var(--app-border, #8884);
+  margin: 16px 0;
+}

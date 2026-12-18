@@ -8,6 +8,10 @@ import {
   it,
   vi,
 } from "vitest";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { exchange } from "../../apps/api/src/subscription-inference.js";
+import { runWithAiUser } from "../../apps/api/src/ai-user-context.js";
 import { PGlite } from "@electric-sql/pglite";
 import type { Row, Tx } from "../../packages/database/src/index.js";
 import { installAiManagementSchema } from "../fixtures/ai-management-schema.js";
@@ -87,6 +91,102 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
 
   afterAll(async () => {
     await fixture.db?.close();
+  });
+
+  it("prefers a claimed subscription and falls back once on invalid output", async () => {
+    const db = fixture.db!;
+    await db.exec(
+      await readFile(
+        "packages/database/migrations/161_subscription_inference.sql",
+        "utf8",
+      ),
+    );
+    await db.exec("INSERT INTO users(id) VALUES(77) ON CONFLICT DO NOTHING");
+    await db.query(
+      `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
+       VALUES ('11111111-1111-4111-8111-111111111111','测试','https://relay.example.test/v1',true,$1,$2::jsonb,$3::jsonb)`,
+      [
+        encryptSecret("relay-key"),
+        JSON.stringify([
+          {
+            model: "relay-pro",
+            category: "chat",
+            available: true,
+            structured: true,
+            tools: true,
+            vision: true,
+          },
+        ]),
+        JSON.stringify({
+          "relay-pro": { verifiedAt: new Date().toISOString() },
+        }),
+      ],
+    );
+    const remote = vi.fn(async () =>
+      Response.json({
+        model: "relay-pro",
+        choices: [
+          { finish_reason: "stop", message: { content: '{"ok":true}' } },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", remote);
+    const owner = "77",
+      client = randomUUID();
+    const poll = { op: "poll" as const, client, owner };
+    await exchange(owner, { ...poll, op: "start", engine: "codex" });
+    const request = () =>
+      runWithAiUser({ userId: owner }, () =>
+        executeChatWithQuotaFallback({
+          feature: "assistant_task_planner",
+          maxTokens: 500,
+          timeoutMs: 4000,
+          messages: [{ role: "user", content: "private text" }],
+          responseFormat: { type: "json_object" },
+          validateResponse: (p) =>
+            JSON.parse(p.choices[0].message.content).ok === true,
+        }),
+      );
+    for (const ok of [true, false]) {
+      const pending = request();
+      await vi.waitFor(async () => {
+        const row = (
+          await db.query<Row>(
+            "SELECT request_cipher FROM subscription_inference",
+          )
+        ).rows[0];
+        expect(row.request_cipher).toBeTruthy();
+        expect(row.request_cipher).not.toContain("private text");
+      });
+      expect(
+        (await exchange(owner, { ...poll, client: randomUUID() })).active,
+      ).toBe(false);
+      const resultPoll = await exchange(owner, poll);
+      if (!("task" in resultPoll)) throw Error("desktop never received the task");
+      const task = resultPoll.task;
+      expect(task.material).toContain("private text");
+      expect(await exchange(owner, poll)).not.toHaveProperty("task");
+      const reply = {
+        ...poll,
+        op: "finish" as const,
+        engine: "codex" as const,
+        id: task.id,
+        answer: JSON.stringify({ ok }),
+      };
+      expect((await exchange(owner, reply)).accepted).toBe(true);
+      expect((await exchange(owner, reply)).accepted).toBe(false);
+      const result = await pending;
+      expect(result.candidate.provider).toBe(ok ? "subscription" : "relay");
+      expect(remote).toHaveBeenCalledTimes(ok ? 0 : 1);
+      expect(
+        (
+          await db.query<Row>(
+            "SELECT job_id,answer_cipher FROM subscription_inference",
+          )
+        ).rows[0],
+      ).toEqual({ job_id: null, answer_cipher: null });
+    }
+    await exchange(owner, { ...poll, op: "stop" });
   });
 
   it("excludes AgentAI chat and audio models from chat candidates", async () => {

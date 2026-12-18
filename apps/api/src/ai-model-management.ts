@@ -2,6 +2,7 @@ import { z } from "zod";
 import { db, one, rows } from "../../../packages/database/src/index.js";
 import {
   aiFeatures,
+  subscriptionFeatures,
   type AiFeatureUsage,
   type AiManagement,
   type AiManagementRow,
@@ -361,7 +362,7 @@ export async function aiModelManagement(
     if (feature.id === "assistant_subscription") {
       row.mode = "fixed";
       row.source = "本机官方 CLI · Codex / Antigravity";
-      row.model = "按会话选择账号 · 官方默认模型";
+      row.model = "小序订阅优先 / 独立直聊 · 官方默认模型";
       row.status = "local";
       row.statusText = "登录与实测状态请在本机「订阅账号」查看";
       row.usageNote = "设备按轮上报 CLI 用量，连续会话按增量记录，未上报的 Token、图片或工具消耗保持未知。非服务商结算凭证，不推算费用、余额或额度。";
@@ -754,6 +755,17 @@ export async function aiModelManagement(
     }
     return row;
   });
+  for (const row of features) {
+    if (!subscriptionFeatures.includes(row.id)) continue;
+    row.boundary =
+      "桌面工作台开启订阅优先后，兼容的自动文本请求先用 Codex 或 Antigravity 官方默认模型。手动锁定、专用能力、超长或订阅不可用时沿用下列配置。" +
+      row.boundary;
+    row.source = "本机订阅优先（启用时） · 原通道 " + row.source;
+    row.statusText = "原通道 · " + row.statusText;
+    row.usageNote =
+      "CLI 回执统一计入「小序多引擎 · 个人订阅」，本行仅统计原通道。" +
+      row.usageNote;
+  }
   return {
     features,
     historicalUsage: historicalFeatures

@@ -36,6 +36,7 @@ import {
   TASK_COMPLEXITY_LABELS,
 } from "../../../../../packages/contracts/src/task-model-routing.js";
 import { supportsRelayReasoningEffort } from "../../../../../packages/contracts/src/smart-models.js";
+import { trySubscription, subscriptionOnline } from "../../subscription-inference.js";
 import { isAutoModelRef, resolveTieredModel } from "./task-model-router.js";
 import {
   isQuotaOrAccessExhausted,
@@ -168,6 +169,7 @@ export async function askAssistantModel(
   memories: unknown,
   includePersonalContext: boolean,
   options: {
+    subscriptionOnly?: boolean;
     model?: string;
     imageModel?: string;
     attachmentIds?: string[];
@@ -251,34 +253,48 @@ export async function askAssistantModel(
     isContinuation: preIsContinuation,
   });
   const autoTierRouting = isAutoModelRef(options.model);
-  const selected = options.deepReasoning
-    ? autoTierRouting
-      ? {
-          ...(await resolveTieredModel({
-            tier: "complex",
-            explicitModelRef: options.model,
-            feature: "assistant_employee",
-            needsVision: needs.vision,
-            needsTools: true,
-          })),
-          sourceFeature: "assistant_employee" as const,
-        }
-      : await resolveDeepReasoningModel(options.model, needs)
-    : autoTierRouting
-      ? {
-          ...(await resolveTieredModel({
-            tier: complexity.tier,
-            explicitModelRef: options.model,
-            feature: "assistant_chat",
-            needsVision: needs.vision,
-            needsTools: true,
-          })),
-          sourceFeature: "assistant_chat" as const,
-        }
-      : {
-          ...(await resolveChatModel(options.model, needs)),
-          sourceFeature: "assistant_chat" as const,
-        };
+  const selected = options.subscriptionOnly
+    ? {
+        model: {
+          id: "desktop",
+          actual: "desktop",
+          name: "本机订阅",
+          vision: false,
+          pdf: false,
+          structured: true,
+          parameters: ["tools"],
+        } as import("./agent-models.js").AgentInternalModel,
+        sourceFeature: "assistant_chat" as const,
+        notice: "",
+      }
+    : options.deepReasoning
+      ? autoTierRouting
+        ? {
+            ...(await resolveTieredModel({
+              tier: "complex",
+              explicitModelRef: options.model,
+              feature: "assistant_employee",
+              needsVision: needs.vision,
+              needsTools: true,
+            })),
+            sourceFeature: "assistant_employee" as const,
+          }
+        : await resolveDeepReasoningModel(options.model, needs)
+      : autoTierRouting
+        ? {
+            ...(await resolveTieredModel({
+              tier: complexity.tier,
+              explicitModelRef: options.model,
+              feature: "assistant_chat",
+              needsVision: needs.vision,
+              needsTools: true,
+            })),
+            sourceFeature: "assistant_chat" as const,
+          }
+        : {
+            ...(await resolveChatModel(options.model, needs)),
+            sourceFeature: "assistant_chat" as const,
+          };
   if (autoTierRouting) {
     traceSteps.splice(1, 0, {
       title: `智能算力分级 · ${TASK_COMPLEXITY_LABELS[complexity.tier]}`,
@@ -593,30 +609,87 @@ export async function askAssistantModel(
         ? { tools, tool_choice: allowTools ? "auto" : "none" }
         : {}),
     };
-    const response = bailian
-      ? await postBailianChat(bailian, request, signal, model.actual)
-      : agentai
-        ? await postAgentAiChat(agentai, request, signal, meteringFeature)
-        : runware
-          ? await postRunwareChat(runware, request, signal, meteringFeature)
-          : relayStationId
-            ? await postRelayStationChat(
-                relayStationId,
-                request,
-                signal,
-                meteringFeature,
-              )
-            : await aiFetch(meteringFeature, COMPASS_AI_ENDPOINT, {
-                method: "POST",
-                redirect: "error",
-                signal,
-                headers: {
-                  Authorization:
-                    "Bearer " + decryptSecret(settings.api_key_encrypted),
-                  "Content-Type": "application/json",
-                },
-                body: JSON.stringify(request),
-              });
+    let local =
+      autoTierRouting && !needs.vision && !repairing
+        ? await trySubscription(
+            meteringFeature,
+            {
+              ...request,
+              response_format: responseFormat,
+              reasoning_effort: options.deepReasoning ? "high" : desiredEffort,
+            },
+            signal,
+            options.deepReasoning ? 95000 : 70000,
+          )
+        : undefined;
+    if (local) {
+      const message = local.choices[0]!.message;
+      try {
+        if (!message.tool_calls)
+          parseAssistantAnswer(
+            JSON.parse(message.content),
+            available.map((item) => item.id),
+          );
+        else if (
+          !allowTools ||
+          message.tool_calls.length > (options.deepReasoning ? 8 : 6) - used
+        )
+          local = undefined;
+      } catch {
+        local = undefined;
+      }
+    }
+    if (local) {
+      notice = local.model + " · 本机订阅优先";
+      traceSteps.push({
+        title: "订阅推理完成",
+        detail: local.model,
+        status: "done",
+      });
+    } else if (
+      autoTierRouting &&
+      !options.subscriptionOnly &&
+      (notice?.endsWith(" · 本机订阅优先") || (await subscriptionOnline()))
+    ) {
+      notice = "本轮使用备用通道";
+      traceSteps.push({
+        title: "本轮使用备用通道",
+        detail: "订阅忙碌、结果不可用或当前请求需要其他能力",
+        status: "done",
+      });
+    }
+    if (!local && options.subscriptionOnly)
+      fail(
+        "AI_NOT_READY",
+        "本机订阅未返回可用结果，且没有已配置的备用通道。请检查账号后重试。",
+        503,
+      );
+    const response = local
+      ? Response.json(local)
+      : bailian
+        ? await postBailianChat(bailian, request, signal, model.actual)
+        : agentai
+          ? await postAgentAiChat(agentai, request, signal, meteringFeature)
+          : runware
+            ? await postRunwareChat(runware, request, signal, meteringFeature)
+            : relayStationId
+              ? await postRelayStationChat(
+                  relayStationId,
+                  request,
+                  signal,
+                  meteringFeature,
+                )
+              : await aiFetch(meteringFeature, COMPASS_AI_ENDPOINT, {
+                  method: "POST",
+                  redirect: "error",
+                  signal,
+                  headers: {
+                    Authorization:
+                      "Bearer " + decryptSecret(settings.api_key_encrypted),
+                    "Content-Type": "application/json",
+                  },
+                  body: JSON.stringify(request),
+                });
     const switchToAvailableChannel = async (
       reason: string,
       status?: number,
@@ -776,7 +849,7 @@ export async function askAssistantModel(
       fail("AI_RESPONSE_INVALID", "AI 返回格式无效，未采用此结果", 502);
     const choice = payload.choices?.[0],
       msg = choice?.message;
-    if (agentai) {
+    if (agentai && !local) {
       // A provider error can arrive with HTTP 200 and no returned model.
       const providerError = agentAiChatError(payload);
       if (providerError) {
@@ -816,7 +889,7 @@ export async function askAssistantModel(
     ) {
       round -= 1;
       continue;
-    } else if (!matchesAgentModel(model, payload.model)) {
+    } else if (!local && !matchesAgentModel(model, payload.model)) {
       fail(
         "AI_RESPONSE_INVALID",
         "AI 返回的模型标识不符，请联系管理员核对当前型号",

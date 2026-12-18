@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import {
+  makeTextTask,
+  decodeTextReply,
+  exchangeSchema,
+  exchange,
+  trySubscription,
+} from "../../apps/api/src/subscription-inference.js";
+import { runWithAiUser } from "../../apps/api/src/ai-user-context.js";
+import { randomUUID } from "node:crypto";
+import { subscriptionFeatures } from "../../packages/contracts/src/ai-management.js";
+
+const body = {
+  messages: [{ role: "user", content: "写文案" }],
+  reasoning_effort: "high",
+  response_format: { type: "json_object" },
+};
+describe("小序订阅优先", () => {
+  it("只传已注册文本任务，不传上游鉴权、推理记录、媒体或专用搜索请求", () => {
+    for (const id of subscriptionFeatures) {
+      const task = makeTextTask(id, {
+        ...body,
+        messages: [{ ...body.messages[0], reasoning_details: ["secret"] }],
+        apiKey: "secret",
+      });
+      expect(task?.effort).toBe("high");
+      expect(task?.material).toContain("写文案");
+      expect(task?.material).not.toContain("secret");
+    }
+    for (const changed of [
+      { plugins: [{ id: "web" }] },
+      { messages: [{ role: "user", content: [{ type: "image_url" }] }] },
+      { messages: [{ role: "user", content: "x".repeat(48000) }] },
+    ])
+      expect(
+        makeTextTask("assistant_chat", { ...body, ...changed }),
+      ).toBeUndefined();
+    expect(makeTextTask("assistant_desktop", body)).toBeUndefined();
+    expect(makeTextTask("assistant_browser", body)).toBeUndefined();
+    expect(makeTextTask("assistant_search", body)).toBeUndefined();
+  });
+  it("只接受本轮允许的工具并保留真实引擎，不伪造用量", () => {
+    const text = JSON.stringify({
+      tool_calls: [{ name: "query_inventory", arguments: { sku: "A" } }],
+    });
+    const tools = [{ function: { name: "query_inventory" } }];
+    for (const input of [
+      body,
+      { ...body, tools, tool_choice: "none" },
+      { ...body, tools, tool_choice: { function: { name: "other" } } },
+    ])
+      expect(decodeTextReply(text, "codex", input)).toBeUndefined();
+    expect(decodeTextReply("bad", "codex", body)).toBeUndefined();
+    const parsed = decodeTextReply(text, "antigravity", { ...body, tools });
+    expect(parsed?.model).toContain("Antigravity");
+    expect(parsed?.choices[0].message.tool_calls[0].function.arguments).toBe(
+      '{"sku":"A"}',
+    );
+    expect(parsed).not.toHaveProperty("usage");
+  });
+  it("拒绝跨用户、伪造费用、无身份与取消的任务", async () => {
+    const poll = { op: "poll" as const, owner: "5", client: randomUUID() };
+    expect(exchangeSchema.safeParse({ ...poll, cost: 1 }).success).toBe(false);
+    await expect(exchange("6", poll)).rejects.toThrow();
+    expect(await trySubscription("assistant_chat", body)).toBeUndefined();
+    expect(
+      await runWithAiUser({ userId: "5" }, () =>
+        trySubscription("assistant_chat", body, AbortSignal.abort()),
+      ),
+    ).toBeUndefined();
+  });
+});

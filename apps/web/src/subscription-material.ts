@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 export type Material = {
   name: string;
   kind: string;
@@ -177,7 +178,7 @@ export async function readMaterial(
       const url = URL.createObjectURL(file);
       try {
         const { recognizeSelectionImageText } =
-          await import("./selection-image-text");
+          await import("./selection-image-text.js");
         result.text = await recognizeSelectionImageText(
           url,
           { rotation: 0, flipX: false, flipY: false },

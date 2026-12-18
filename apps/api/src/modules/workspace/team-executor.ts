@@ -53,6 +53,8 @@ import {
   extractMessageText,
   isTruncatedFinishReason,
 } from "../../ai-chat-response.js";
+import { trySubscription } from "../../subscription-inference.js";
+import { isAutoModelRef } from "./task-model-router.js";
 import { matchesAgentModel } from "./agent-models.js";
 import {
   agentFileView,
@@ -3578,9 +3580,41 @@ export async function runTeamExecution(
         : undefined;
       if (settleGoal === null)
         throw new TeamNeedsUser("本轮剩余预算不足以预留下一次工作模型费用，已暂停新请求。请核对预算及在途用量。");
+      let local =
+        !hasConfidentialNotes &&
+        !modelOptions.vision &&
+        !modelOptions.pdf &&
+        !modelOptions.profileModel &&
+        isAutoModelRef(input.model) &&
+        (!employee || employee.workModel.mode === "auto")
+          ? await trySubscription(
+              "assistant_employee",
+              modelBody,
+              requestSignal,
+              90000,
+            )
+          : undefined;
+      if (local && !local.choices[0]!.message.tool_calls && !publicPass) {
+        try {
+          if (
+            !request.schema.safeParse(
+              JSON.parse(local.choices[0]!.message.content),
+            ).success
+          )
+            local = undefined;
+        } catch {
+          local = undefined;
+        }
+      }
+      if (local)
+        await request.onModel?.({
+          model: local.model,
+          modelId: local.model,
+          routeReason: "本机订阅优先",
+        });
       let response: Response;
       try {
-        response = relayStationId
+        response = local ? Response.json(local) : relayStationId
           ? await postRelayStationChat(
               relayStationId,
               modelBody,
@@ -3743,7 +3777,8 @@ export async function runTeamExecution(
         );
       }
       // Account for a reported charge even if the output later fails validation.
-      const usageSample = extractUsageSample(
+      // The desktop already reports this round. Keep unpriced goal reservations intact.
+      const usageSample = local ? undefined : extractUsageSample(
         agentai ? withProviderBillingHeaders(payload, "agentai.token6688.com", response.headers) : payload,
         model.actual,
         model.provider,
@@ -3790,7 +3825,7 @@ export async function runTeamExecution(
           teamModelErrorMessage(response.status, { error: providerError }),
         );
       }
-      if (!matchesAgentModel(model, payload.model))
+      if (!local && !matchesAgentModel(model, payload.model))
         throw new TeamNeedsUser("模型服务返回了非指定型号，未继续使用该结果");
       const truncatedMessage = payload.choices?.[0]?.message;
       const truncatedReasoningTokens = Number(
@@ -4643,9 +4678,9 @@ export async function runTeamExecution(
       }
       return {
         data,
-        model: model.actual,
-        modelId: model.id,
-        routeReason: model.selectionReason,
+        model: local?.model ?? model.actual,
+        modelId: local?.model ?? model.id,
+        routeReason: local ? "本机订阅优先" : model.selectionReason,
         files: outputFiles,
         usedTools: executed.size > 0,
         citations: uniqueCitations([...citations, ...noteCitations]),

@@ -1,3 +1,4 @@
+import { trySubscription } from "./subscription-inference.js";
 import type { AiFeatureId } from "../../../packages/contracts/src/ai-management.js";
 import { db, one, rows, type Row } from "../../../packages/database/src/index.js";
 import { agentAiChatError } from "./agentai-chat-error.js";
@@ -24,18 +25,15 @@ import {
   normalizeRelayBaseUrl,
 } from "./modules/workspace/smart-models.js";
 import {
-  readRunwareConnection,
   runwareChatBody,
-  runwareChatEndpoint,
-  runwareReady,
   usesMaxCompletionTokens,
 } from "./modules/workspace/runware-connection.js";
 import { evaluateFrontierChatModel } from "../../../packages/contracts/src/frontier-chat-models.js";
-import { matchRunwareAllowedModel } from "../../../packages/contracts/src/runware.js";
 import { isAiHubMixBaseUrl } from "../../../packages/contracts/src/smart-models.js";
 import { applyRelayPromptCaching } from "./modules/workspace/prompt-cache.js";
 
 export type ChatProviderKind =
+  | "subscription"
   | "openrouter"
   | "agentai"
   | "relay"
@@ -479,11 +477,70 @@ function buildCandidateBody(
  * - 当当前模型或 API 渠道返回 HTTP 402 / 欠费配额型 429 / 401 / 403 或内嵌余额不足时，
  *   立即标记该渠道冷却并跳过同渠道其余模型，自动路由至有使用额度的兼容模型；
  * - 若因跨渠道切换导致 json_schema 不被支持，自动降级为 json_object / 纯提示 JSON 重试；
- * - 所有请求仍经过 aiFetch 计量入账。
+ * - 订阅由桌面端按轮上报，原通道仍经 aiFetch 计量。
  */
 export async function executeChatWithQuotaFallback(
   options: ExecuteChatFallbackOptions,
 ): Promise<ExecuteChatFallbackResult> {
+  const started = Date.now();
+  if (
+    !options.needsVision &&
+    !options.needsTools &&
+    !options.plugins?.length &&
+    !options.webSearchOptions &&
+    !options.tools?.length &&
+    (!options.allowProviders || options.allowProviders.has("subscription"))
+  ) {
+    const payload = await trySubscription(
+      options.feature,
+      {
+        messages: options.messages,
+        response_format: options.responseFormat,
+        reasoning_effort: options.reasoningEffort,
+      },
+      options.signal,
+      Math.min(
+        options.timeoutMs ?? 75000,
+        Math.max(1000, (options.totalBudgetMs ?? 90000) - 3000),
+      ),
+    );
+    if (payload) {
+      const name = payload.model;
+      const candidate: QuotaChatCandidate = {
+        id: name,
+        provider: "subscription",
+        providerKey: "subscription",
+        modelId: name,
+        label: name,
+        endpoint: "",
+        apiKey: "",
+        vision: false,
+        structured: true,
+        tools: false,
+        parameters: [],
+        coolingDown: false,
+        verified: false,
+        internalModel: {
+          id: name,
+          actual: name,
+          name,
+          vision: false,
+          pdf: false,
+          structured: true,
+          parameters: [],
+        },
+      };
+      try {
+        if (
+          !options.validateResponse ||
+          options.validateResponse(payload, candidate)
+        )
+          return { payload, rawText: JSON.stringify(payload), candidate };
+      } catch {
+        /* malformed desktop response, continue with original provider */
+      }
+    }
+  }
   const candidates = await collectAllChatCandidates({
     preferredModel: options.preferredModel,
     needsVision: options.needsVision,
@@ -506,7 +563,7 @@ export async function executeChatWithQuotaFallback(
   const perAttemptTimeoutMs = options.timeoutMs ?? 90_000;
   const deadline =
     options.totalBudgetMs && options.totalBudgetMs > 0
-      ? Date.now() + options.totalBudgetMs
+      ? started + options.totalBudgetMs
       : undefined;
   const exhaustedChannels = new Set<string>();
   const relayAccessFailures = new Map<string, number>();

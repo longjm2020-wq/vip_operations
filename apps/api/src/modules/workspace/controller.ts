@@ -13,6 +13,7 @@ import { ApiExcludeEndpoint } from "@nestjs/swagger";
 import { Response } from "express";
 import { db, one, rows } from "../../../../../packages/database/src/index.js";
 import { z } from "zod";
+import { exchange, exchangeSchema } from "../../subscription-inference.js";
 import { recordDesktopUsage, desktopUsageSchema } from "../../ai-metering.js";
 import { assertUserAiQuota } from "../../ai-user-quota.js";
 import {
@@ -214,6 +215,13 @@ export class PersonalWorkspaceController {
     response.setHeader("Cache-Control", "private, no-store");
     if (run === "1") await assertUserAiQuota(String(request.actor.id));
     return { owner: String(request.actor.id), csrf: request.actor.csrfToken };
+  }
+  @Post("assistant/subscriptions/inference")
+  async subscriptionInference(@Req() request: AuthRequest, @Body() input: unknown,
+    @Res({ passthrough: true }) response: Response) {
+    requireAssistant(context(request));
+    response.setHeader("Cache-Control", "private, no-store");
+    return exchange(String(request.actor.id),parse(exchangeSchema,input));
   }
   @Post("assistant/subscriptions/usage")
   async subscriptionUsage(@Req() request: AuthRequest, @Body() input: unknown) {

@@ -154,7 +154,7 @@ import type {
   AgentJob,
 } from "../../../packages/contracts/src/assistant-agent";
 import { AssistantModelPicker } from "./assistant-model-picker";
-import { SubscriptionEngines, SubscriptionFooter, SubscriptionHistory, SubscriptionMessages, useSubscriptionChat } from "./subscription-engines";
+import { SubscriptionEngines, SubscriptionFooter, SubscriptionHistory, SubscriptionMessages, useSubscriptionChat, useSubscriptionPriority } from "./subscription-engines";
 import { AssistantModelPickerConfigPanel } from "./assistant-model-picker-config";
 import {
   AUTO_CHAT_MODEL_ID,
@@ -354,6 +354,7 @@ export function PersonalAssistantProvider({
   const allowed = canUsePersonalAssistant({ permissions: user.permissions });
   const docked = inWorkspace && allowed;
   const subscription = useSubscriptionChat(docked ? String(user.id) : "");
+  const priority = useSubscriptionPriority(docked ? String(user.id) : "");
   const subscribed = docked && !!subscription.account;
   const [section, setSectionState] = useState<AssistantSection>("chat");
   const [workspaceTool, setWorkspaceTool] =
@@ -1249,9 +1250,13 @@ export function PersonalAssistantProvider({
     catalog: modelCatalog.data,
     value: chatModel,
   });
-  const modelHint = !externalMode ? pickerState.hint : "";
+  const subscriptionReady =
+    !!priority.account &&
+    chatModel === AUTO_CHAT_MODEL_ID &&
+    ["已连接", "推理中", "本轮转备用"].includes(priority.state);
+  const modelHint = !externalMode && !subscriptionReady ? pickerState.hint : "";
   const modelProblem =
-    !externalMode && modelCatalog.data && !pickerState.selected
+    !subscriptionReady && !externalMode && modelCatalog.data && !pickerState.selected
       ? pickerState.models.length
         ? "所选模型当前不可用，请重新选择或验证连接。"
         : "暂无已接通的聊天模型，请管理员检查连接。"
@@ -1315,7 +1320,7 @@ export function PersonalAssistantProvider({
   const desktopOnlyPrompt =
     docked &&
     receiverReady &&
-    (!data?.ready || !!modelProblem) &&
+    !subscriptionReady && (!data?.ready || !!modelProblem) &&
     (!text.trim() ||
       draftUsesNativeApp ||
       (draftRoute?.kind === "desktop" &&
@@ -1343,7 +1348,7 @@ export function PersonalAssistantProvider({
         ? !!data &&
           !browserPagePrefixes.includes(text.trim()) &&
           (draftOverride?.mode !== "desktop" || !!draftOverride.deviceId) &&
-          (!draftIsSite || (data.ready && !modelProblem))
+          (!draftIsSite || subscriptionReady || (data.ready && !modelProblem))
         : browserMode
           ? !!data && browser.data?.ready && !browserProblem
           : desktopMode
@@ -3081,7 +3086,7 @@ export function PersonalAssistantProvider({
         includePersonalContext: siteRequest && includeContext,
         includeMemory: siteRequest && includeMemory,
         attachmentIds: agent.attachments.map((f) => f.id),
-        ...(siteRequest && chatModel ? { model: chatModel } : {}),
+        ...(siteRequest && chatModel && chatModel !== AUTO_CHAT_MODEL_ID ? { model: chatModel } : {}),
         ...(screenContext ? { screenContext } : {}),
         desktopDeviceId: desktopExecutionDeviceId,
         ...(nativeDesktopDeviceId ? { nativeDesktopDeviceId } : {}),
@@ -4323,7 +4328,31 @@ export function PersonalAssistantProvider({
     void subscription.send(value);
   };
   const enginesButton = allowed && inWorkspace && (
-    <Button size="small" type="text" title="选择或管理订阅账号" disabled={voice.listening || gptVoice.active} onMouseDown={e=>e.preventDefault()} onClick={()=>setEnginesOpen(true)}>多引擎</Button>
+    <Button
+      size="small"
+      type="text"
+      title={
+        priority.account
+          ? priority.account.label +
+            " · " +
+            priority.state +
+            "，点击管理订阅优先"
+          : "选择或管理订阅账号"
+      }
+      disabled={voice.listening || gptVoice.active}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => setEnginesOpen(true)}
+    >
+      {priority.account
+        ? (priority.account.engine === "codex" ? "Codex" : "Antigravity") +
+          " · " +
+          (chatModel !== AUTO_CHAT_MODEL_ID
+            ? "已锁定型号"
+            : priority.state === "已连接"
+              ? "订阅优先"
+              : priority.state)
+        : "多引擎"}
+    </Button>
   );
   const sender = (mode: boolean | "floating" | "codex" = false) => {
     const inDrawer = mode === true;
@@ -5296,7 +5325,7 @@ export function PersonalAssistantProvider({
           )}
           {q.isLoading && <Spin />}
           {q.error && <Alert type="error" title={(q.error as Error).message} />}
-          {showChatModel && !q.isLoading && data && !data.ready && (
+          {showChatModel && !subscriptionReady && !q.isLoading && data && !data.ready && (
             <Alert
               type="warning"
               title={
@@ -5927,9 +5956,18 @@ export function PersonalAssistantProvider({
           open={enginesOpen}
           close={() => setEnginesOpen(false)}
           owner={String(user.id)}
-          activeProfile={subscription.account?.profile}
-          onReset={subscription.reset}
-          onRename={subscription.rename}
+          activeProfile={subscription.account?.profile ?? priority.account?.profile}
+          priority={{...priority,choose:(account,second)=>{
+            priority.choose(account,second);
+            if(account){
+              setChatModel(AUTO_CHAT_MODEL_ID);
+              useCloudChat();
+              setEnginesOpen(false);
+              message.info("已选择订阅优先，连接后用于自动文本任务");
+            }
+          }}}
+          onReset={(id)=>{subscription.reset(id);priority.reset(id)}}
+          onRename={(id,name)=>{subscription.rename(id,name);priority.rename(id,name)}}
           onChoose={(account) => {
             const plainDraft = !busy && !draftOverride && !isEmployeeTarget &&
               !agent.attachments.length && !creativeDraft.enabled && !selectedCreativeAssetCount;

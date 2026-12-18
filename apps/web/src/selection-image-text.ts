@@ -1,6 +1,6 @@
 import type { Line, Worker } from "tesseract.js";
-import { absoluteSelectionImageUrl } from "./selection-image-actions";
-import { enhanceTextImage, imageTextScore, normalizeImageText, preferImageTextLine } from "./selection-image-text-quality";
+import { absoluteSelectionImageUrl } from "./selection-image-actions.js";
+import { enhanceTextImage, imageTextScore, normalizeImageText, preferImageTextLine } from "./selection-image-text-quality.js";
 
 export type ImageTextRegion = { left: number; top: number; width: number; height: number };
 export type ImageTextView = { rotation: number; flipX: boolean; flipY: boolean; region?: ImageTextRegion };
