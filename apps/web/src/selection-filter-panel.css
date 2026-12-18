@@ -1,113 +1,489 @@
 /* 通用列筛选面板独立样式，供商品档案、选款登记与经营决策独立页共同复用。 */
-.selection-filter-panel {
-  width: min(340px, calc(100vw - 40px));
-  max-height: calc(100dvh - 64px);
-  overflow-y: auto;
+
+/* 清除 AntD 6 浮层根节点自带的 filter: drop-shadow(...)，避免生成 Backdrop Root 阻断下方表格的磨砂模糊 */
+.selection-filter-popover.ant-popover,
+.ant-popover:has(.selection-filter-panel) {
+  filter: none !important;
 }
 
+/* 浮层容器：高可读微透磨砂玻璃 + 24px 强力底层模糊，既呼应整站微透质感又彻底雾化下方表格文字 */
+.selection-filter-popover .ant-popover-container,
+.selection-filter-popover .ant-popover-inner,
+.ant-popover:has(.selection-filter-panel) .ant-popover-container,
+.ant-popover:has(.selection-filter-panel) .ant-popover-inner {
+  padding: 12px !important;
+  border-radius: 12px !important;
+  background: linear-gradient(180deg, rgba(16, 24, 40, 0.82) 0%, rgba(12, 18, 31, 0.86) 100%) !important;
+  backdrop-filter: blur(24px) saturate(150%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(150%) !important;
+  border: 1px solid rgba(148, 163, 184, 0.18) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 20px 52px rgba(2, 6, 18, 0.68),
+    0 4px 16px rgba(2, 6, 18, 0.42) !important;
+}
+
+/* 面板内部控件不再叠套 backdrop-filter，保证外层浮层 24px 磨砂在 Chromium 中稳定生效 */
+.selection-filter-panel :is(
+  .ant-input-outlined,
+  .ant-input-affix-wrapper-outlined,
+  .ant-select-outlined,
+  .ant-btn
+) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+:root[data-theme="light"] .selection-filter-popover .ant-popover-container,
+:root[data-theme="light"] .selection-filter-popover .ant-popover-inner,
+:root[data-theme="light"] .ant-popover:has(.selection-filter-panel) .ant-popover-container,
+:root[data-theme="light"] .ant-popover:has(.selection-filter-panel) .ant-popover-inner {
+  background: rgba(255, 255, 255, 0.92) !important;
+  backdrop-filter: blur(24px) saturate(145%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(145%) !important;
+  border-color: rgba(30, 42, 74, 0.12) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 14px 36px rgba(15, 23, 42, 0.14),
+    0 2px 8px rgba(15, 23, 42, 0.06) !important;
+}
+
+/* 筛选面板内部弹出的二级下拉菜单同步高可读微透磨砂 */
+.selection-filter-subpopup.ant-select-dropdown,
+.selection-filter-dropdown .ant-dropdown-menu {
+  background: rgba(16, 24, 40, 0.92) !important;
+  backdrop-filter: blur(20px) saturate(145%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(145%) !important;
+  border: 1px solid rgba(148, 163, 184, 0.2) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 14px 34px rgba(2, 6, 18, 0.62) !important;
+}
+
+:root[data-theme="light"] .selection-filter-subpopup.ant-select-dropdown,
+:root[data-theme="light"] .selection-filter-dropdown .ant-dropdown-menu {
+  background: rgba(255, 255, 255, 0.95) !important;
+  backdrop-filter: blur(20px) saturate(145%) !important;
+  -webkit-backdrop-filter: blur(20px) saturate(145%) !important;
+  border-color: rgba(30, 42, 74, 0.12) !important;
+  box-shadow:
+    0 10px 26px rgba(15, 23, 42, 0.12),
+    0 2px 6px rgba(15, 23, 42, 0.05) !important;
+}
+
+/* 面板主体 */
+.selection-filter-panel {
+  width: min(312px, calc(100vw - 32px));
+  max-height: calc(100dvh - 64px);
+  overflow-y: auto;
+  color: var(--app-text);
+  font-size: 12px;
+}
+
+/* 顶部紧凑排序分段槽 */
+.selection-filter-sort.ant-space-compact {
+  padding: 2px;
+  gap: 2px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+:root[data-theme="light"] .selection-filter-sort.ant-space-compact {
+  background: rgba(30, 42, 74, 0.045);
+  border-color: rgba(30, 42, 74, 0.08);
+}
+
+.selection-filter-sort .ant-btn {
+  height: 26px;
+  padding-inline: 6px;
+  font-size: 12px;
+  border: 1px solid transparent !important;
+  border-radius: 6px !important;
+  background: transparent !important;
+  color: var(--app-secondary) !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+.selection-filter-sort .ant-btn:not(:disabled):hover {
+  background: rgba(255, 255, 255, 0.07) !important;
+  color: var(--app-text) !important;
+}
+
+:root[data-theme="light"] .selection-filter-sort .ant-btn:not(:disabled):hover {
+  background: rgba(255, 255, 255, 0.85) !important;
+  color: var(--app-text) !important;
+}
+
+.selection-filter-sort .ant-btn[data-active="true"] {
+  background: var(--app-accent-soft) !important;
+  border-color: color-mix(in srgb, var(--app-accent-border) 48%, transparent) !important;
+  color: var(--app-accent) !important;
+  font-weight: 500;
+}
+
+.selection-filter-sort .selection-filter-sort-clear {
+  color: var(--app-subtle) !important;
+}
+
+/* 模式页签：紧凑左对齐，建立清晰的左侧视觉基线 */
 .selection-filter-panel .ant-tabs-nav {
-  margin-bottom: 10px;
+  margin: 4px 0 8px;
+}
+
+.selection-filter-panel .ant-tabs-nav::before {
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+
+:root[data-theme="light"] .selection-filter-panel .ant-tabs-nav::before {
+  border-bottom-color: rgba(30, 42, 74, 0.08);
 }
 
 .selection-filter-panel .ant-tabs-nav-list {
-  width: 100%;
-  justify-content: space-around;
+  gap: 18px;
 }
 
 .selection-filter-panel .ant-tabs-tab {
-  padding-block: 8px;
+  margin: 0 !important;
+  padding: 6px 0 !important;
+  font-size: 12.5px;
+  color: var(--app-secondary);
 }
 
-.selection-filter-option-tools,
-.selection-filter-sharing,
-.selection-filter-footer {
+.selection-filter-panel .ant-tabs-tab:hover {
+  color: var(--app-text);
+}
+
+.selection-filter-panel .ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--app-accent) !important;
+}
+
+/* 搜索框与排序合并行 */
+.selection-filter-search-row {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-top: 6px;
 }
 
+.selection-filter-search-row > .ant-input-affix-wrapper {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding-inline: 8px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.04) !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+:root[data-theme="light"] .selection-filter-search-row > .ant-input-affix-wrapper {
+  background: rgba(246, 248, 253, 0.9) !important;
+  border-color: rgba(30, 42, 74, 0.12) !important;
+}
+
+.selection-filter-search-row .ant-input-prefix {
+  margin-inline-end: 6px;
+  color: var(--app-subtle);
+  font-size: 12px;
+}
+
+.selection-filter-search-row > .ant-select {
+  flex: 0 0 84px;
+  width: 84px;
+  height: 28px;
+  font-size: 12px;
+  background: rgba(255, 255, 255, 0.04) !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
+}
+
+:root[data-theme="light"] .selection-filter-search-row > .ant-select {
+  background: rgba(246, 248, 253, 0.9) !important;
+  border-color: rgba(30, 42, 74, 0.12) !important;
+}
+
+/* 全选与快捷操作行：左主右次，低噪柔和 */
 .selection-filter-option-tools {
-  flex-wrap: wrap;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 
-.selection-filter-option-tools > .ant-select {
-  width: 115px;
+:root[data-theme="light"] .selection-filter-option-tools {
+  border-bottom-color: rgba(30, 42, 74, 0.08);
 }
 
-.selection-filter-option-tools .ant-btn-link {
-  padding-inline: 4px;
+.selection-filter-option-tools > .ant-checkbox-wrapper {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--app-text);
+  font-variant-numeric: tabular-nums;
 }
 
+.selection-filter-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.selection-filter-quick-actions .ant-btn-link {
+  height: 22px;
+  padding: 0 5px !important;
+  font-size: 12px;
+  border-radius: 5px;
+  color: var(--app-secondary) !important;
+}
+
+.selection-filter-quick-actions .ant-btn-link:hover {
+  color: var(--app-accent) !important;
+  background: var(--app-accent-soft) !important;
+}
+
+/* 选项列表：去除盒中盒边框感，右对齐等宽计数，悬停柔和圆角高亮 */
 .selection-filter-values {
   max-height: 180px;
-  overflow: auto;
-  border: 1px solid var(--app-glass-border);
-  border-radius: 8px;
-  background: var(--app-glass-muted);
-  padding: 8px;
-  margin-top: 8px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 2px 4px 0;
+  margin-top: 2px;
 }
 
-.selection-filter-values .ant-checkbox-wrapper {
+.selection-filter-values .ant-checkbox-wrapper,
+.selection-filter-color-list .ant-checkbox-wrapper {
   display: flex;
+  align-items: center;
+  width: 100%;
   margin: 0;
-  padding: 5px 0;
-  align-items: flex-start;
+  padding: 5px 6px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  transition: background-color 120ms var(--app-ease, ease);
 }
 
-.selection-filter-values .ant-checkbox-wrapper > span:last-child {
+.selection-filter-values .ant-checkbox-wrapper:hover,
+.selection-filter-color-list .ant-checkbox-wrapper:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+
+:root[data-theme="light"] .selection-filter-values .ant-checkbox-wrapper:hover,
+:root[data-theme="light"] .selection-filter-color-list .ant-checkbox-wrapper:hover {
+  background: rgba(30, 42, 74, 0.045);
+}
+
+.selection-filter-values .ant-checkbox-wrapper > span:last-child,
+.selection-filter-color-list .ant-checkbox-wrapper > span:last-child {
+  flex: 1 1 auto;
   min-width: 0;
-  overflow-wrap: anywhere;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-inline-end: 0;
 }
 
-.selection-filter-values small {
-  color: var(--app-secondary);
+.selection-filter-values .ant-checkbox-wrapper > span:last-child > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--app-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.selection-filter-values small,
+.selection-filter-color-list small {
+  flex-shrink: 0;
+  color: var(--app-subtle);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.selection-filter-empty {
+  margin: 20px 0;
+  text-align: center;
+  color: var(--app-subtle);
+  font-size: 12px;
+}
+
+.selection-filter-more {
+  width: 100%;
+  margin-top: 2px;
+  font-size: 12px;
+}
+
+/* 按颜色面板 */
+.selection-filter-colors {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.selection-filter-color-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.selection-filter-color-bar > .ant-select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.selection-filter-color-list {
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 2px 0;
+}
+
+.selection-color-label {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
 }
 
 .selection-filter-panel .selection-color-dot {
   display: inline-block;
-  width: 14px;
-  height: 14px;
-  margin-right: 8px;
-  border: 1px solid var(--app-border);
+  width: 12px;
+  height: 12px;
+  margin-right: 7px;
+  border: 1px solid var(--app-border-strong);
   border-radius: 3px;
-  vertical-align: -2px;
+  flex-shrink: 0;
 }
 
 .selection-filter-panel .selection-format-note {
-  color: var(--app-secondary);
+  display: block;
+  color: var(--app-subtle);
   font-size: 12px;
-  line-height: 1.8;
+  line-height: 1.55;
+}
+
+/* 底部元信息区：单行计数 + 共享开关，告别臃肿大框 */
+.selection-filter-meta {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+:root[data-theme="light"] .selection-filter-meta {
+  border-top-color: rgba(30, 42, 74, 0.08);
 }
 
 .selection-filter-counts {
-  margin-top: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--app-glass-border);
-  border-radius: 8px;
-  background: var(--app-glass-muted);
   color: var(--app-secondary);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.selection-filter-counts-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .selection-filter-counts strong {
-  display: block;
   color: var(--app-text);
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.selection-filter-hint-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: var(--app-subtle);
+  cursor: help;
+  flex-shrink: 0;
+  transition: color 140ms var(--app-ease, ease), background-color 140ms var(--app-ease, ease);
+}
+
+.selection-filter-hint-icon:hover {
+  color: var(--app-text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+:root[data-theme="light"] .selection-filter-hint-icon:hover {
+  background: rgba(30, 42, 74, 0.06);
+}
+
+.selection-filter-retained {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--app-warning);
 }
 
 .selection-filter-sharing {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--app-glass-border);
+  gap: 8px;
+  font-size: 12px;
+  color: var(--app-secondary);
 }
 
+.selection-filter-sharing > span {
+  cursor: help;
+}
+
+/* 底部操作栏：左轻工具，右主决策 */
 .selection-filter-footer {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.selection-filter-footer > .ant-btn {
-  padding-inline: 10px;
+:root[data-theme="light"] .selection-filter-footer {
+  border-top-color: rgba(30, 42, 74, 0.08);
+}
+
+.selection-filter-footer-left,
+.selection-filter-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.selection-filter-footer .ant-btn {
+  height: 28px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+
+.selection-filter-footer-left .ant-btn {
+  padding-inline: 7px;
+  color: var(--app-secondary);
+}
+
+.selection-filter-footer-left .ant-btn:not(:disabled):hover {
+  color: var(--app-text);
+}
+
+.selection-filter-footer-right .ant-btn {
+  padding-inline: 12px;
+}
+
+.selection-filter-footer-right .ant-btn-text {
+  color: var(--app-secondary);
+}
+
+.selection-filter-footer-right .ant-btn-text:not(:disabled):hover {
+  color: var(--app-text);
 }

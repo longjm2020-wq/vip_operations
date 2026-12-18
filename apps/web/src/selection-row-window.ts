@@ -78,9 +78,37 @@ export function useSelectionRowWindow<T extends RowKey>(sheet: RefObject<HTMLDiv
   const pinned = useMemo(() => new Set(pinnedSignature.split("\0")), [pinnedSignature]);
   // A few rows on both sides keep edge dragging and fast wheel movement populated.
   const overscan = Math.max(400, sizes.row * 6);
-  const visibleEntries = useMemo(() => enabled
-    ? sliceSelectionWindow(entries, Math.max(0, viewport.top - sizes.header - overscan), viewport.top + viewport.height + overscan, pinned, positions)
-    : entries, [enabled, entries, viewport, sizes.header, overscan, pinned, positions]);
+  const prevVisibleRef = useRef<SelectionWindowEntry<T>[]>([]);
+  // 切换单元格焦点时若该行本就在视口内，复用上次结果引用，避免触发无效重排与 ResizeObserver 重建
+  const visibleEntries = useMemo(() => {
+    const next = enabled
+      ? sliceSelectionWindow(entries, Math.max(0, viewport.top - sizes.header - overscan), viewport.top + viewport.height + overscan, pinned, positions)
+      : entries;
+    const prev = prevVisibleRef.current;
+    if (
+      prev.length === next.length &&
+      prev.every((item, index) => {
+        const other = next[index];
+        return (
+          item.kind === other.kind &&
+          item.key === other.key &&
+          item.top === other.top &&
+          item.height === other.height &&
+          (item.kind !== "row" || (other.kind === "row" && item.row === other.row))
+        );
+      })
+    ) {
+      return prev;
+    }
+    prevVisibleRef.current = next;
+    return next;
+  }, [enabled, entries, viewport, sizes.header, overscan, pinned, positions]);
+
+  const measureKey = useMemo(() => {
+    const firstRow = visibleEntries.find(entry => entry.kind === "row")?.key || "";
+    const hasGroup = visibleEntries.some(entry => entry.kind === "group") ? "1" : "0";
+    return `${firstRow}:${hasGroup}`;
+  }, [visibleEntries]);
 
   useLayoutEffect(() => {
     const element = sheet.current;
@@ -116,7 +144,7 @@ export function useSelectionRowWindow<T extends RowKey>(sheet: RefObject<HTMLDiv
     for (const target of [row, group, header]) if (target) observer.observe(target);
     read();
     return () => observer.disconnect();
-  }, [sheet, enabled, rowHeight, visibleEntries]);
+  }, [sheet, enabled, rowHeight, measureKey]);
 
   const revealRow = (key: string) => {
     const element = sheet.current, entry = latest.current.byKey.get(key);

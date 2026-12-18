@@ -22,6 +22,9 @@
   --sheet-media-chip-border: rgba(255, 255, 255, 0.18);
   overflow: hidden;
   background-clip: padding-box;
+  /* 外层卡片不叠加 backdrop-filter，避免在 Chromium 中阻断内部表头与固定列的磨砂模糊 */
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border-color: var(--app-glass-border-strong) !important;
   box-shadow:
     inset 0 1px 0 var(--app-glass-highlight),
@@ -266,7 +269,13 @@
   border-right: 1px solid var(--sheet-grid-v);
   border-bottom: 1px solid var(--sheet-grid-h);
   background: transparent;
-  transition: background-color 120ms var(--app-ease);
+}
+/* 表格已有专属蓝框选区（.selection-cell-active::before），屏蔽浏览器原生焦点白框，彻底杜绝“白框套蓝框” */
+.selection-sheet table:is(:focus, :focus-visible),
+.selection-sheet th:is(:focus, :focus-visible),
+.selection-sheet td:is(:focus, :focus-visible),
+.selection-sheet .selection-choice-cell:is(:focus, :focus-visible) {
+  outline: none !important;
 }
 .selection-sheet tbody tr[data-selection-row]:nth-child(even) > td:not([data-fixed-column]):not(.selection-check):not(.selection-index):not([data-custom-fill="true"]):not([data-text-color]):not(.selection-cell-duplicate):not(.selection-cell-error) {
   background: var(--sheet-row-zebra);
@@ -290,6 +299,7 @@
   -webkit-backdrop-filter: blur(12px) saturate(135%);
   border-bottom: 1px solid var(--app-glass-border-strong);
   box-shadow: 0 2px 8px var(--sheet-header-shadow);
+  transition: background-color 120ms var(--app-ease), color 120ms var(--app-ease);
 }
 .selection-sheet thead th:not(.selection-check):not(.selection-index):not([data-fixed-column]):not([data-column-selected]):hover {
   background: var(--sheet-header-hover-bg);
@@ -300,7 +310,7 @@
   color: var(--app-accent);
   font-style: normal;
 }
-/* 勾选列与行号列统一接入全站固定列 100% 实色主题色系，既契合新主题深海蓝/冰白质感，又彻底杜绝横向滚动透底重影 */
+/* 勾选列与行号列采用微透磨砂玻璃层级，既自然融入背景，又对横向滚动经过的下层列强力模糊 */
 .selection-check,
 .selection-index {
   min-width: 48px;
@@ -308,6 +318,8 @@
   text-align: center !important;
   color: var(--app-secondary) !important;
   background: var(--app-table-fixed-bg) !important;
+  backdrop-filter: var(--app-table-fixed-blur);
+  -webkit-backdrop-filter: var(--app-table-fixed-blur);
 }
 .selection-sheet tbody .selection-check,
 .selection-sheet tbody .selection-index {
@@ -318,8 +330,8 @@
 .selection-sheet thead :is(.selection-check, .selection-index, th[data-fixed-column]) {
   color: var(--sheet-header-text, var(--app-table-header-text)) !important;
   background: var(--app-table-fixed-header-bg) !important;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  backdrop-filter: var(--app-table-fixed-blur);
+  -webkit-backdrop-filter: var(--app-table-fixed-blur);
 }
 .selection-sheet thead th[data-fixed-column]:not([data-column-selected]):hover {
   background: var(--app-table-fixed-hover-bg) !important;
@@ -850,8 +862,15 @@
 }
 .selection-sheet thead th:hover .selection-column-filter-button.ant-btn,
 .selection-column-filter-button.ant-btn:hover,
+.selection-column-filter-button.ant-btn[data-filter-active="true"],
+.selection-column-filter-button.ant-btn[data-filter-open="true"],
 .selection-column-filter-button.ant-btn.ant-btn-color-primary {
   opacity: 1;
+}
+.selection-column-filter-button.ant-btn[data-filter-active="true"],
+.selection-column-filter-button.ant-btn[data-filter-open="true"] {
+  color: var(--app-accent) !important;
+  background: var(--app-accent-soft) !important;
 }
 .selection-column-filter-button.ant-btn:hover {
   color: var(--app-accent);
@@ -947,8 +966,14 @@
 .selection-sheet thead .selection-check { left: 0; z-index: 33; }
 .selection-sheet thead .selection-index { left: 48px; z-index: 33; }
 .selection-sheet tbody .selection-check, .selection-sheet tbody .selection-index { z-index: 21; }
-/* 固定列实色不透明防滚动重影，且不使用 !important 以保留单元格用户自定义填色 */
-.selection-sheet tbody td[data-fixed-column] { position: sticky; z-index: 20; background-color: var(--app-table-fixed-bg); }
+/* 固定列微透玻璃并模糊底层滚动内容，且不使用 !important 以保留单元格用户自定义填色 */
+.selection-sheet tbody td[data-fixed-column] {
+  position: sticky;
+  z-index: 20;
+  background-color: var(--app-table-fixed-bg);
+  backdrop-filter: var(--app-table-fixed-blur);
+  -webkit-backdrop-filter: var(--app-table-fixed-blur);
+}
 .selection-sheet thead th[data-fixed-column] { z-index: 32; }
 .selection-sheet [data-fixed-last],
 .selection-sheet table:not(:has([data-fixed-column])) .selection-index {

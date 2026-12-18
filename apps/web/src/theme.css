@@ -10,13 +10,14 @@
   --app-muted: #1b1e26;
   --app-table-header: #13151b;
   --app-table-header-text: #98a4b8;
-  /* 表格固定列专用 100% 实色不透明层级，避免横向滚动时下方普通列内容透出重影 */
-  --app-table-fixed-bg: #101624;
-  --app-table-fixed-header-bg: #151e30;
-  --app-table-fixed-summary-bg: #131b2b;
-  --app-table-fixed-hover-bg: #19243b;
-  --app-table-fixed-selected-bg: #172748;
-  --app-table-fixed-shadow: rgba(2, 6, 18, 0.56);
+  /* 表格固定列微透磨砂玻璃层级：自然融合背景光影，并对横向滚动经过的下层列强力模糊柔化 */
+  --app-table-fixed-bg: rgba(14, 21, 36, 0.56);
+  --app-table-fixed-header-bg: rgba(17, 26, 44, 0.76);
+  --app-table-fixed-summary-bg: rgba(15, 23, 39, 0.68);
+  --app-table-fixed-hover-bg: rgba(24, 37, 63, 0.68);
+  --app-table-fixed-selected-bg: rgba(24, 42, 78, 0.72);
+  --app-table-fixed-blur: blur(18px) saturate(145%);
+  --app-table-fixed-shadow: rgba(2, 6, 18, 0.52);
   --app-hover: #1f232e;
   --app-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --app-duration-fast: 150ms;
@@ -122,12 +123,13 @@
   --app-muted: #f1f3f8;
   --app-table-header: #f5f7fb;
   --app-table-header-text: #52607c;
-  /* 亮色模式表格固定列专用 100% 实色不透明层级，避免横向滚动时下方普通列内容透出重影 */
-  --app-table-fixed-bg: #ffffff;
-  --app-table-fixed-header-bg: #f4f7fd;
-  --app-table-fixed-summary-bg: #f8faff;
-  --app-table-fixed-hover-bg: #eef4fc;
-  --app-table-fixed-selected-bg: #e7f0fe;
+  /* 亮色模式表格固定列微透磨砂玻璃层级：自然通透并强力模糊下方滚动列 */
+  --app-table-fixed-bg: rgba(248, 251, 255, 0.72);
+  --app-table-fixed-header-bg: rgba(242, 246, 253, 0.84);
+  --app-table-fixed-summary-bg: rgba(246, 249, 255, 0.8);
+  --app-table-fixed-hover-bg: rgba(235, 243, 253, 0.82);
+  --app-table-fixed-selected-bg: rgba(227, 238, 254, 0.86);
+  --app-table-fixed-blur: blur(18px) saturate(145%);
   --app-table-fixed-shadow: rgba(15, 23, 42, 0.11);
   --app-hover: #eceff7;
   --app-ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -491,7 +493,7 @@ body {
 .ant-table-wrapper .ant-table-tbody > tr > td.ant-table-column-sort {
   background: transparent !important;
 }
-/* 全站 Ant Design 表格固定列统一采用 100% 实色不透明底色，彻底杜绝横向滚动时右侧列透出重影 */
+/* 全站 Ant Design 表格固定列统一采用微透底色 + 底层强模糊，兼顾通透质感与横向滚动可读性 */
 .ant-table-wrapper
   :is(
     .ant-table-cell-fix,
@@ -501,8 +503,8 @@ body {
     .ant-table-cell-fix-end
   ) {
   background: var(--app-table-fixed-bg) !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+  backdrop-filter: var(--app-table-fixed-blur) !important;
+  -webkit-backdrop-filter: var(--app-table-fixed-blur) !important;
   z-index: calc(var(--z-offset-reverse, 1) + 4);
 }
 .ant-table-wrapper

@@ -470,8 +470,10 @@ export function ProductOperatingDecisions({
                 >
                   <Popover
                     destroyOnHidden
+                    arrow={false}
                     trigger="click"
                     placement="bottomLeft"
+                    classNames={{ root: "selection-filter-popover" }}
                     open={open}
                     onOpenChange={(nextOpen) => {
                       setOpenFilterKey(nextOpen ? column.key : null);

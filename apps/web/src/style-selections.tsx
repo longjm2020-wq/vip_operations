@@ -444,6 +444,8 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   const [formatTarget, setFormatTarget] = useState<{ ids: Set<string>; sample: unknown; initial: FormatPatch } | null>(null);
   const [cellTextEditing, setCellTextEditing] = useState(false);
   const [selectedCells, setSelectedCells] = useState<Set<string>>(new Set());
+  const latestSelectedCells = useRef(selectedCells);
+  latestSelectedCells.current = selectedCells;
   const [selectedColumnKeys, setSelectedColumnKeys] = useState<string[]>([]);
   const [rangeCopyBusy, setRangeCopyBusy] = useState(false);
   const rangeCopyLock = useRef(false);
@@ -454,13 +456,33 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   const columnSelectionAnchor = useRef<string | null>(null);
   const [columnWidthTarget, setColumnWidthTarget] = useState<Column[] | null>(null);
   const [cellAnchor, setCellAnchor] = useState<{ rowKey: string; columnKey: string } | null>(null);
+  const latestCellAnchor = useRef(cellAnchor);
+  latestCellAnchor.current = cellAnchor;
   const [editSession, setEditSession] = useState<{ rowKey: string; columnKey: string; index: number; groupLabel: string; view: string; access: string } | null>(null);
   const [imagePreview, setImagePreview] = useState<{ rowKey: string; columnKey: string; index: number } | null>(null);
   const [textDetailOpen, setTextDetailOpen] = useState(false);
   const [textDetailTarget, setTextDetailTarget] = useState<{rowKey:string;columnKey:string} | null>(null);
   const contextImage = useRef<{ url: string; name: string } | null>(null);
   const [contextCell, setContextCell] = useState<{ rowKey: string; columnKey: string; x: number; y: number } | null>(null);
-  const [selectingCells, setSelectingCells] = useState(false);
+  // 仅用于 dragStart 判断是否正在框选，使用 ref 避免每次单击松手触发二次整表重渲染
+  const selectingCells = useRef(false);
+  const clearSelectedRows = () => setSelectedRows(current => current.length ? [] : current);
+  const clearSelectedColumnKeys = () => setSelectedColumnKeys(current => current.length ? [] : current);
+  const setSingleCellSelection = (rowKey: string, columnKey: string) => {
+    const id = cellId(rowKey, columnKey);
+    const prev = latestSelectedCells.current;
+    if (prev.size === 1 && prev.has(id)) return;
+    const next = new Set([id]);
+    latestSelectedCells.current = next;
+    setSelectedCells(next);
+  };
+  const setAnchorIfChanged = (rowKey: string, columnKey: string) => {
+    const prev = latestCellAnchor.current;
+    if (prev?.rowKey === rowKey && prev.columnKey === columnKey) return;
+    const next = { rowKey, columnKey };
+    latestCellAnchor.current = next;
+    setCellAnchor(next);
+  };
   // `base`/`toggled` mark a Ctrl/⌘ header drag that adds its range to the earlier column selection.
   const axisSelection = useRef<{ type: "row" | "column"; key: string; base?: string[]; toggled?: string[] } | null>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
@@ -538,7 +560,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     tableHistory.clear(); setServerRows([]); original.current.clear(); setFocusedCell(null); setCellTextEditing(false);
   }, [accessLost,queryClient]);
   useEffect(() => {
-    const stop = () => { setSelectingCells(false); axisSelection.current = null; dragCellAnchor.current = null; };
+    const stop = () => { selectingCells.current = false; axisSelection.current = null; dragCellAnchor.current = null; };
     window.addEventListener("mouseup", stop); window.addEventListener("blur", stop);
     return () => { window.removeEventListener("mouseup", stop); window.removeEventListener("blur", stop); };
   }, []);
@@ -1134,7 +1156,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     } else if (dragCellAnchor.current && element.dataset.selectionRow && element.dataset.selectionColumn) {
       selectRectangle(dragCellAnchor.current, { rowKey: element.dataset.selectionRow, columnKey: element.dataset.selectionColumn });
     }
-  }, () => { flushRectangleRef.current(); setSelectingCells(false); axisSelection.current = null; dragCellAnchor.current = null; });
+  }, () => { flushRectangleRef.current(); selectingCells.current = false; axisSelection.current = null; dragCellAnchor.current = null; });
   const changeColumnGroup = (key: string) => {
     selectionDrag.stop(); setColumnGroupId(key); setColumnTabVisit(current => current + 1); setCopiedCells(new Set()); setSelectedCells(new Set());
     setCellAnchor(null); setFocusedCell(null); setCellTextEditing(false); setFilterColumn(null); setContextCell(null);
@@ -1149,7 +1171,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     }
     if (event.button !== 0) return;
     event.preventDefault(); event.currentTarget.focus({ preventScroll: true }); selectionDrag.stop();
-    setCellTextEditing(false); setSelectingCells(false); setCellAnchor(null);
+    setCellTextEditing(false); selectingCells.current = false; setCellAnchor(null);
     if (type === "column" && (event.ctrlKey || event.metaKey)) {
       // Ctrl/⌘+click toggles one column, Ctrl/⌘+Shift adds a range, Ctrl/⌘+drag adds the dragged range.
       shiftDrag.current = null;
@@ -1198,8 +1220,8 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
       rectangleBounds.current = null;
       selectionDrag.start(moveEvent, "both", true);
       dragCellAnchor.current = point; axisSelection.current = null;
-      setSelectedRows([]); setSelectedColumnKeys([]); columnSelectionAnchor.current = null;
-      setCellTextEditing(false); setCellAnchor(point); setSelectingCells(true); setSelectedCells(new Set([cellId(rowKey, columnKey)]));
+      clearSelectedRows(); clearSelectedColumnKeys(); columnSelectionAnchor.current = null;
+      setCellTextEditing(false); setAnchorIfChanged(rowKey, columnKey); selectingCells.current = true; setSingleCellSelection(rowKey, columnKey);
     };
     const escape = (keyEvent: KeyboardEvent) => { if (keyEvent.key === "Escape") cancel(); };
     nativeTextDragCleanup.current = cancel;
@@ -1213,17 +1235,19 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     if (cellTextEditing && cellAnchor?.rowKey === rowKey && cellAnchor.columnKey === columnKey && textInput) { nativeTextDrag(event, rowKey, columnKey, textInput); return; }
     if (textInput && selectedCells.size === 1 && selectedCells.has(cellId(rowKey, columnKey)) && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
       selectionDrag.stop(); dragCellAnchor.current = null; axisSelection.current = null;
-      setSelectingCells(false); setCellTextEditing(true);
+      selectingCells.current = false; setCellTextEditing(true);
       nativeTextDrag(event, rowKey, columnKey, textInput);
       return; // Let the browser place the caret and drag-select text normally.
     }
     const control = target?.closest("button, a, .ant-select, input[type=checkbox], input[type=date]");
     if (!control) { event.preventDefault(); selectionDrag.start(event); }
-    axisSelection.current = null; setSelectedRows([]); setCellTextEditing(false);
-    setSelectedColumnKeys([]); columnSelectionAnchor.current = null;
+    axisSelection.current = null; clearSelectedRows(); setCellTextEditing(false);
+    clearSelectedColumnKeys(); columnSelectionAnchor.current = null;
     const point = { rowKey, columnKey };
     dragCellAnchor.current = control ? null : point;
-    setCellAnchor(point); setSelectingCells(!control); setSelectedCells(new Set([cellId(rowKey, columnKey)]));
+    selectingCells.current = !control;
+    setAnchorIfChanged(rowKey, columnKey);
+    setSingleCellSelection(rowKey, columnKey);
     if (!control) (textInput || event.currentTarget.querySelector<HTMLElement>(".selection-formatted-value") || event.currentTarget).focus({ preventScroll: true });
   };
   const cellMouseEnter = (rowKey: string, columnKey: string) => { if (dragCellAnchor.current) selectRectangle(dragCellAnchor.current, { rowKey, columnKey }); };
@@ -1265,9 +1289,9 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
     const elementAt = (point: typeof origin) => sheetRef.current?.querySelector<HTMLElement>(`td[data-selection-row="${CSS.escape(point.rowKey)}"][data-selection-column="${CSS.escape(point.columnKey)}"]`);
     selectionDrag.stop();
     (elementAt(origin) || sheetRef.current?.querySelector<HTMLElement>("table"))?.focus({ preventScroll: true });
-    setSelectedColumnKeys([]); columnSelectionAnchor.current = null;
-    setCellAnchor(origin); setFocusedCell(null); setCellTextEditing(false); setSelectingCells(false);
-    setSelectedRows([]); setCopiedCells(new Set()); setSelectedCells(selectionAllCells(chosenRows, chosenColumns));
+    clearSelectedColumnKeys(); columnSelectionAnchor.current = null;
+    setAnchorIfChanged(origin.rowKey, origin.columnKey); setFocusedCell(null); setCellTextEditing(false); selectingCells.current = false;
+    clearSelectedRows(); setCopiedCells(current => current.size ? new Set() : current); setSelectedCells(selectionAllCells(chosenRows, chosenColumns));
     rowWindow.revealRow(end.rowKey);
     elementAt(end)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   };
@@ -1448,21 +1472,22 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   }, [errors]);
   const rowRenderDependencies = (row: Row) => {
     const index = rowPositions.get(row._key)!, previous = displayedRows[index - 1]?._key, next = displayedRows[index + 1]?._key;
-    // Row and neighbor group identities determine selection edges. Rebuilding
-    // the group lookup after another row changes must not invalidate this row.
+    // 仅当前行自身存在选区/复制框时才关心上下邻行选区边界，避免单行点击连带重渲染相邻整行
+    const rowSelected = selectedByRow.get(row._key);
+    const rowCopied = copiedByRow.get(row._key);
     const releaseBlocked = row.migrationLocked && !!(saving || dirtyCount || transferring || releasing);
     const releaseLoading = row.migrationLocked && releasing === row._key;
-    return [row, activeColumns, fixedOffsets, rowGroups.get(row._key), previous && rowGroups.get(previous), next && rowGroups.get(next), rowNumberByKey.get(row._key), index, selectedRowKeys.has(row._key), selectedByRow.get(row._key), previous && selectedByRow.get(previous), next && selectedByRow.get(next), copiedByRow.get(row._key), previous && copiedByRow.get(previous), next && copiedByRow.get(next), selectedCells.size === 1 && selectedByRow.has(row._key), focusedCell?.startsWith(`${row._key}::`) ? focusedCell : null, errorSignatures.get(row._key), observerSignatures.get(String(row.id)), repeatedStyles.get(selectionStyleKey(row.xutiStyleNo)), imagePreview && imagePreview.rowKey === row._key ? imagePreview.columnKey : null, findTarget && findTarget.rowKey === row._key ? findTarget.columnKey : null, dirtyRows.has(row._key), shiftTarget === `row:${row._key}`, canEdit, blankLayout, releaseBlocked, releaseLoading, archive, archiveReferences];
+    return [row, activeColumns, fixedOffsets, rowGroups.get(row._key), previous && rowGroups.get(previous), next && rowGroups.get(next), rowNumberByKey.get(row._key), index, selectedRowKeys.has(row._key), rowSelected, rowSelected ? previous && selectedByRow.get(previous) : undefined, rowSelected ? next && selectedByRow.get(next) : undefined, rowCopied, rowCopied ? previous && copiedByRow.get(previous) : undefined, rowCopied ? next && copiedByRow.get(next) : undefined, selectedCells.size === 1 && !!rowSelected, focusedCell?.startsWith(`${row._key}::`) ? focusedCell : null, errorSignatures.get(row._key), observerSignatures.get(String(row.id)), repeatedStyles.get(selectionStyleKey(row.xutiStyleNo)), imagePreview && imagePreview.rowKey === row._key ? imagePreview.columnKey : null, findTarget && findTarget.rowKey === row._key ? findTarget.columnKey : null, dirtyRows.has(row._key), shiftTarget === `row:${row._key}`, canEdit, blankLayout, releaseBlocked, releaseLoading, archive, archiveReferences];
   };
   const interactions = {
     mouseDown: (event: React.MouseEvent<HTMLElement>, rowKey: string, columnKey: string) => {
       if (event.button === 0) cellMouseDown(event, rowKey, columnKey);
-      else if (event.button === 2) { event.preventDefault(); if (!selectedCells.has(cellId(rowKey, columnKey))) { setSelectedRows([]); setSelectedColumnKeys([]); columnSelectionAnchor.current = null; setSelectedCells(new Set([cellId(rowKey, columnKey)])); setCellAnchor({ rowKey, columnKey }); } }
+      else if (event.button === 2) { event.preventDefault(); if (!latestSelectedCells.current.has(cellId(rowKey, columnKey))) { clearSelectedRows(); clearSelectedColumnKeys(); columnSelectionAnchor.current = null; setSingleCellSelection(rowKey, columnKey); setAnchorIfChanged(rowKey, columnKey); } }
     },
-    focus: (rowKey: string, columnKey: string) => { setCellAnchor({ rowKey, columnKey }); if (!selectedCells.has(cellId(rowKey, columnKey))) { setSelectedRows([]); setSelectedColumnKeys([]); columnSelectionAnchor.current = null; setSelectedCells(new Set([cellId(rowKey, columnKey)])); } },
+    focus: (rowKey: string, columnKey: string) => { setAnchorIfChanged(rowKey, columnKey); if (!latestSelectedCells.current.has(cellId(rowKey, columnKey))) { clearSelectedRows(); clearSelectedColumnKeys(); columnSelectionAnchor.current = null; setSingleCellSelection(rowKey, columnKey); } },
     mouseEnter: cellMouseEnter,
     paste: pasteCells,
-    dragStart: (event: React.DragEvent) => { if (selectingCells || nativeTextDragCleanup.current) event.preventDefault(); },
+    dragStart: (event: React.DragEvent) => { if (selectingCells.current || nativeTextDragCleanup.current) event.preventDefault(); },
     doubleClick: () => { selectionDrag.stop(); setCellTextEditing(true); },
     axisMouseDown, axisMouseEnter,
     update, updateTags,
@@ -1480,7 +1505,7 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   const openCellFormat = (row: Row, column: Column) => {
       const ids = selectedCells.has(cellId(row._key, column.key)) ? new Set(selectedCells) : new Set([cellId(row._key, column.key)]);
       setFormatTarget({ ids, sample: valueAt(row, column), initial: ids.size === 1 ? Object.fromEntries(["cellNumberFormats", "cellAlignments", "cellVerticalAlignments", "cellColors", "cellTextColors"].map(key => [key, row[key]?.[column.key]])) : {} });
-      setSelectingCells(false);
+      selectingCells.current = false;
   };
   const contextRow = contextCell ? rows.find(row => row._key === contextCell.rowKey) : undefined;
   const contextColumn = contextCell ? activeColumns.find(column => column.key === contextCell.columnKey) : undefined;
@@ -1605,7 +1630,28 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
   const previewImages = previewRow && previewColumn && readableSelectionCell(previewRow, previewColumn.key) && !previewRow.hiddenCells?.includes(previewColumn.key) ? previewColumn.key === "images" ? rowImages(previewRow) : previewColumn.key === "labelImages" ? rowLabelImages(previewRow) : fieldImages(valueAt(previewRow, previewColumn)) : [];
   const previewName = previewColumn?.label || "商品";
   useEffect(() => { if (imagePreview && !previewImages.length) setImagePreview(null); }, [imagePreview, previewImages.length]);
-  const statisticsValues=displayedRows.flatMap(row=>activeColumns.filter(column=>selectedCells.has(cellId(row._key,column.key))).map(column=>imageKeys.has(column.key)?((column.key==="images"?rowImages(row):rowLabelImages(row)).length?"图片":null):column.custom && column.type==="image"?(fieldImages(row.extraFields?.[column.key]).length?"图片":null):valueAt(row,column)));
+  const displayedRowByKey = useMemo(() => new Map(displayedRows.map(row => [row._key, row])), [displayedRows]);
+  const activeColumnByKey = useMemo(() => new Map(activeColumns.map(column => [column.key, column])), [activeColumns]);
+  const statisticsValues = useMemo(() => {
+    if (!selectedCells.size) return [] as unknown[];
+    const readCell = (row: Row, column: Column) => imageKeys.has(column.key)
+      ? ((column.key === "images" ? rowImages(row) : rowLabelImages(row)).length ? "图片" : null)
+      : column.custom && column.type === "image"
+        ? (fieldImages(row.extraFields?.[column.key]).length ? "图片" : null)
+        : valueAt(row, column);
+    // 单选或小选区直接 O(k) 定位，避免每次点击遍历整页全部行列
+    if (selectedCells.size <= 64) {
+      const values: unknown[] = [];
+      for (const id of selectedCells) {
+        const sep = id.indexOf("::");
+        const row = displayedRowByKey.get(id.slice(0, sep));
+        const column = activeColumnByKey.get(id.slice(sep + 2));
+        if (row && column) values.push(readCell(row, column));
+      }
+      return values;
+    }
+    return displayedRows.flatMap(row => activeColumns.filter(column => selectedCells.has(cellId(row._key, column.key))).map(column => readCell(row, column)));
+  }, [selectedCells, displayedRowByKey, activeColumnByKey, displayedRows, activeColumns]);
   const editor = <div className="selection-editor-bar" data-table-find-editor={editorRow && editorColumn && findReadable(editorRow, editorColumn.key) ? cellId(editorRow._key, editorColumn.key) : undefined} role="group" aria-label="单元格编辑栏">
     <span className="selection-editor-label" title={editorColumn?.label}>{editorLabel}</span>
     {!!editorDuplicateCount && <span className="selection-duplicate-note" role="status">重复 {editorDuplicateCount} 行</span>}
@@ -1739,10 +1785,10 @@ function StyleSelectionsTable({ layout }: { layout: SelectionLayoutController })
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && !event.altKey) {
           event.preventDefault(); event.stopPropagation();
           setSelectedRows(displayedRows.map(row => row._key));
-          setSelectedCells(selectionAllCells(displayedRows, activeColumns)); setCellTextEditing(false); setSelectedColumnKeys([]); columnSelectionAnchor.current = null;
-          setSelectingCells(false);
+          setSelectedCells(selectionAllCells(displayedRows, activeColumns)); setCellTextEditing(false); clearSelectedColumnKeys(); columnSelectionAnchor.current = null;
+          selectingCells.current = false;
         }
-      }} aria-label={`${title || "选款登记"}在线智能表格`} style={{ width: activeColumns.reduce((width, column) => width + column.width, blankLayout?148:96) }}><colgroup><col style={{ width: 48 }} /><col style={{ width: 48 }} />{activeColumns.map((column) => <col key={column.key} style={{ width: column.width }} />)}{blankLayout && <col style={{width:52}}/>}</colgroup><thead><tr><th className="selection-check"><Checkbox aria-label="选择全部可见行" checked={!!displayedRows.length && displayedRows.every(row => selectedRowKeys.has(row._key))} indeterminate={displayedRows.some(row => selectedRowKeys.has(row._key)) && !displayedRows.every(row => selectedRowKeys.has(row._key))} onChange={(event) => changeCheckedRows(current => event.target.checked ? [...new Set([...current, ...displayedRows.map(row => row._key)])] : current.filter(key => !pageRowKeys.has(key)))} /></th><th className="selection-index">#</th>{activeColumns.map((column) => <Dropdown key={column.key} trigger={["contextMenu"]} rootClassName="xuti-context-menu" overlayStyle={{ zIndex: 1201 }} menu={{ "aria-label": `列操作：${column.label}`, items: columnMenuItems(column), onClick: ({ key }) => handleColumnAction(column.key, key) }}><th data-selection-column={column.key} data-column-group-active={selectedColumnGroup?.columnKeys.includes(column.key) || undefined} data-reorder-axis="column" data-reorder-key={column.key} data-reorder-target={shiftTarget==="column:"+column.key || undefined} data-column-selected={selectedColumnKeys.includes(column.key) || undefined} aria-selected={selectedColumnKeys.includes(column.key)} title="单击或拖动选列，Shift 点选连续列，Ctrl（Mac 为 ⌘）点选跳选；拖动已选多列可整组调序，Shift 拖动也可调序" tabIndex={0} aria-label={`选择整列：${column.label}`} onMouseDown={event => axisMouseDown(event, "column", column.key)} onMouseEnter={() => axisMouseEnter("column", column.key)} data-fixed-column={fixedOffsets.has(column.key) || undefined} data-fixed-last={lastFixedColumn === column.key || undefined} style={{ width: column.width, minWidth: column.width, left: fixedOffsets.get(column.key) }}><span>{blankLayout && column.type==="text" && <i className="selection-field-kind" aria-hidden="true">A</i>}{fixedOffsets.has(column.key) && <PushpinOutlined className="selection-column-pin" />}{column.label}{columnSort?.key === column.key ? columnSort.direction === "asc" ? " ↑" : " ↓" : ""}</span><Popover destroyOnHidden trigger="click" open={filterColumn === column.key} onOpenChange={open => { setFilterColumn(open ? column.key : null); if (open) { setFilterRevision(sharedView.data?.data?.revision || 0); setFilterSession(value => value + 1); } }} content={columnFilterEditor(column)}><Button className="selection-column-filter-button" type="text" size="small" aria-label={`筛选${column.label}`} {...columnFilterButtonProps(column)} icon={<FilterOutlined />} onMouseDown={event => event.stopPropagation()} /></Popover><i className="selection-column-resize" aria-label={`调整 ${column.label} 列宽`} onMouseDown={(event) => { event.preventDefault(); event.stopPropagation(); setResizingColumn({ key: column.key, startX: event.clientX, startWidth: column.width }); }} /></th></Dropdown>)}{blankLayout && <th className="selection-add-field"><Button type="text" aria-label="添加字段" icon={<PlusOutlined/>} disabled={!canAddField} onClick={()=>addFieldRef.current?.add()}/></th>}</tr></thead><tbody>
+      }} aria-label={`${title || "选款登记"}在线智能表格`} style={{ width: activeColumns.reduce((width, column) => width + column.width, blankLayout?148:96) }}><colgroup><col style={{ width: 48 }} /><col style={{ width: 48 }} />{activeColumns.map((column) => <col key={column.key} style={{ width: column.width }} />)}{blankLayout && <col style={{width:52}}/>}</colgroup><thead><tr><th className="selection-check"><Checkbox aria-label="选择全部可见行" checked={!!displayedRows.length && displayedRows.every(row => selectedRowKeys.has(row._key))} indeterminate={displayedRows.some(row => selectedRowKeys.has(row._key)) && !displayedRows.every(row => selectedRowKeys.has(row._key))} onChange={(event) => changeCheckedRows(current => event.target.checked ? [...new Set([...current, ...displayedRows.map(row => row._key)])] : current.filter(key => !pageRowKeys.has(key)))} /></th><th className="selection-index">#</th>{activeColumns.map((column) => <Dropdown key={column.key} trigger={["contextMenu"]} rootClassName="xuti-context-menu" overlayStyle={{ zIndex: 1201 }} menu={{ "aria-label": `列操作：${column.label}`, items: columnMenuItems(column), onClick: ({ key }) => handleColumnAction(column.key, key) }}><th data-selection-column={column.key} data-column-group-active={selectedColumnGroup?.columnKeys.includes(column.key) || undefined} data-reorder-axis="column" data-reorder-key={column.key} data-reorder-target={shiftTarget==="column:"+column.key || undefined} data-column-selected={selectedColumnKeys.includes(column.key) || undefined} aria-selected={selectedColumnKeys.includes(column.key)} title="单击或拖动选列，Shift 点选连续列，Ctrl（Mac 为 ⌘）点选跳选；拖动已选多列可整组调序，Shift 拖动也可调序" tabIndex={0} aria-label={`选择整列：${column.label}`} onMouseDown={event => axisMouseDown(event, "column", column.key)} onMouseEnter={() => axisMouseEnter("column", column.key)} data-fixed-column={fixedOffsets.has(column.key) || undefined} data-fixed-last={lastFixedColumn === column.key || undefined} style={{ width: column.width, minWidth: column.width, left: fixedOffsets.get(column.key) }}><span>{blankLayout && column.type==="text" && <i className="selection-field-kind" aria-hidden="true">A</i>}{fixedOffsets.has(column.key) && <PushpinOutlined className="selection-column-pin" />}{column.label}{columnSort?.key === column.key ? columnSort.direction === "asc" ? " ↑" : " ↓" : ""}</span><Popover destroyOnHidden arrow={false} placement="bottom" classNames={{ root: "selection-filter-popover" }} trigger="click" open={filterColumn === column.key} onOpenChange={open => { setFilterColumn(open ? column.key : null); if (open) { setFilterRevision(sharedView.data?.data?.revision || 0); setFilterSession(value => value + 1); } }} content={columnFilterEditor(column)}><Button className="selection-column-filter-button" type="text" size="small" aria-label={`筛选${column.label}`} data-filter-open={filterColumn === column.key || undefined} {...columnFilterButtonProps(column)} icon={<FilterOutlined />} onMouseDown={event => event.stopPropagation()} /></Popover><i className="selection-column-resize" aria-label={`调整 ${column.label} 列宽`} onMouseDown={(event) => { event.preventDefault(); event.stopPropagation(); setResizingColumn({ key: column.key, startX: event.clientX, startWidth: column.width }); }} /></th></Dropdown>)}{blankLayout && <th className="selection-add-field"><Button type="text" aria-label="添加字段" icon={<PlusOutlined/>} disabled={!canAddField} onClick={()=>addFieldRef.current?.add()}/></th>}</tr></thead><tbody>
         {!!data.data && !filteredRows.length && <tr><td colSpan={activeColumns.length + (blankLayout ? 3 : 2)} className="selection-placeholder"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={imageSearchRowId !== null ? "图片查找的款式已删除或查看权限已变化，请重新查找" : title ? "暂无数据，点击添加一行开始录入" : "暂无选款登记，点击添加一行开始录入"} /></td></tr>}
         {rowWindow.entries.map(entry => {
           if (entry.kind === "spacer") return <tr key={entry.key} className="selection-viewport-spacer" aria-hidden="true" role="presentation" style={{ height: entry.height }}><td colSpan={activeColumns.length + (blankLayout ? 3 : 2)} style={{ height: entry.height }}/></tr>;
