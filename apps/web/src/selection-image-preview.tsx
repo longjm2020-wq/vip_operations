@@ -125,17 +125,19 @@ export function SelectionImagePreview({ images, index, name, onIndexChange, onCl
     drag.current = null; setDragging(false);
     return () => { textJob.current?.abort(); clearPosition(); };
   }, [image.id, image.url]);
+  // 切换图片或点击重新加载会因 key 变化重建 <img> DOM，需随 imageKey 与 reloadNonce 重新绑定滚轮缩放
   useEffect(() => {
     const element = imageRef.current;
+    if (!element) return;
     const wheel = (event: WheelEvent) => {
       if (!event.deltaY) return;
       event.preventDefault(); event.stopPropagation();
       if (cropMode) return;
       setScale(current => clamp(current * (event.deltaY < 0 ? 1.2 : 1 / 1.2), 0.25, 8));
     };
-    element?.addEventListener("wheel", wheel, { passive: false });
-    return () => element?.removeEventListener("wheel", wheel);
-  }, [cropMode]);
+    element.addEventListener("wheel", wheel, { passive: false });
+    return () => element.removeEventListener("wheel", wheel);
+  }, [cropMode, imageKey, reloadNonce]);
   useLayoutEffect(() => {
     const rect = imageRef.current?.getBoundingClientRect();
     if (!rect) return;
@@ -159,7 +161,7 @@ export function SelectionImagePreview({ images, index, name, onIndexChange, onCl
       }
       closeRef.current.style.top = `${top}px`;
     }
-  }, [width, height, availableWidth, scale, rotate, offset.x, offset.y, viewport.width, viewport.height, result?.phase]);
+  }, [width, height, availableWidth, scale, rotate, offset.x, offset.y, viewport.width, viewport.height, result?.phase, imageKey, reloadNonce]);
   const recognize = async (region?: ImageTextRegion) => {
     textJob.current?.abort();
     const controller = new AbortController();
