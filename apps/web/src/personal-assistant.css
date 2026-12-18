@@ -1566,10 +1566,31 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   }
 }
 .assistant-trace-card {
-  border: 1px solid var(--app-border, rgba(128, 128, 128, 0.22));
-  background: var(--app-surface, rgba(128, 128, 128, 0.06));
+  border: 1px solid rgba(154, 190, 255, 0.14);
+  background: linear-gradient(
+    155deg,
+    rgba(11, 18, 34, 0.58),
+    rgba(8, 13, 25, 0.48)
+  );
+  backdrop-filter: blur(16px) saturate(145%);
+  -webkit-backdrop-filter: blur(16px) saturate(145%);
+  box-shadow:
+    0 12px 32px rgba(2, 6, 18, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
   border-radius: 12px;
   padding: 12px 14px;
+  transform-origin: left bottom;
+  animation: assistantTraceCardReveal 200ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1)) both;
+}
+@keyframes assistantTraceCardReveal {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 .assistant-trace-steps {
   list-style: none;
@@ -1665,7 +1686,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 .assistant-trace-reasoning {
   margin-top: 10px;
   padding-top: 9px;
-  border-top: 1px dashed var(--app-border, rgba(128, 128, 128, 0.22));
+  border-top: 1px dashed rgba(154, 190, 255, 0.16);
   font-size: 12px;
   color: var(--app-secondary, #8c8c8c);
 }
@@ -1680,48 +1701,143 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   overflow-y: auto;
 }
 .assistant-trace-toggle {
+  position: relative;
+  overflow: hidden;
   appearance: none;
-  border: 1px solid color-mix(in srgb, var(--app-glass-border) 95%, transparent);
-  background: color-mix(in srgb, var(--app-glass-surface) 75%, transparent);
+  border: 1px solid rgba(148, 184, 255, 0.14);
+  background: rgba(14, 22, 40, 0.42);
+  backdrop-filter: blur(12px) saturate(140%);
+  -webkit-backdrop-filter: blur(12px) saturate(140%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   border-radius: 999px;
-  padding: 4px 11px;
+  padding: 5px 12px;
   margin: 0 0 4px;
   width: fit-content;
   max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  transition: border-color 150ms var(--app-ease), background-color 150ms var(--app-ease), color 150ms var(--app-ease);
   cursor: pointer;
-  color: var(--app-secondary, #8c8c8c);
+  color: rgba(176, 194, 224, 0.84);
   font-size: 12px;
   line-height: 1.5;
   text-align: left;
-  width: fit-content;
-  max-width: 100%;
-  transition: color 0.15s ease;
+  transition:
+    border-color 150ms var(--app-ease),
+    background-color 150ms var(--app-ease),
+    color 150ms var(--app-ease);
 }
 .assistant-trace-toggle:hover {
-  color: var(--app-text, inherit);
+  border-color: rgba(132, 182, 255, 0.28);
+  background: rgba(20, 32, 58, 0.54);
+  color: var(--app-text, #f2f5fb);
+}
+.assistant-trace-toggle-live {
+  border-color: rgba(132, 182, 255, 0.22);
+  background: rgba(14, 23, 44, 0.48);
+}
+/* 运行态胶囊表面极淡蓝白流光（严格从左至右扫过） */
+.assistant-trace-toggle-live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    transparent 30%,
+    rgba(126, 194, 255, 0.11) 46%,
+    rgba(232, 245, 255, 0.18) 51%,
+    rgba(126, 194, 255, 0.09) 57%,
+    transparent 74%,
+    transparent 100%
+  );
+  transform: translateX(-125%);
+  animation: assistantTracePillSweep 2.4s cubic-bezier(0.35, 0, 0.25, 1) infinite;
 }
 .assistant-trace-toggle-text {
+  position: relative;
+  z-index: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .assistant-trace-toggle-meta {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
   font-variant-numeric: tabular-nums;
 }
+.assistant-trace-toggle-duration {
+  display: inline-block;
+}
+/* 运行态文字与计时严格从左至右渐变流光 */
+.assistant-trace-toggle-live .assistant-trace-toggle-text,
+.assistant-trace-toggle-live .assistant-trace-toggle-duration {
+  background-image: linear-gradient(
+    90deg,
+    rgba(164, 184, 218, 0.62) 0%,
+    rgba(164, 184, 218, 0.72) 32%,
+    #ffffff 47%,
+    #7ec2ff 54%,
+    rgba(164, 184, 218, 0.72) 68%,
+    rgba(164, 184, 218, 0.62) 100%
+  );
+  background-size: 260% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: assistantTraceTextShimmer 2.1s linear infinite;
+}
+.assistant-trace-toggle-live .assistant-trace-toggle-duration {
+  animation-delay: 0.22s;
+}
+@keyframes assistantTraceTextShimmer {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: 0% 0;
+  }
+}
+@keyframes assistantTracePillSweep {
+  0% {
+    transform: translateX(-125%);
+  }
+  100% {
+    transform: translateX(125%);
+  }
+}
 .assistant-trace-arrow {
   font-size: 10px;
-  transition: transform 0.18s ease;
+  color: rgba(176, 198, 232, 0.78);
+  transition: transform 0.18s ease, color 0.15s ease;
+}
+.assistant-trace-toggle:hover .assistant-trace-arrow {
+  color: var(--app-text, #f2f5fb);
 }
 .assistant-trace-arrow.is-open {
   transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .assistant-trace-card {
+    animation: none;
+  }
+  .assistant-trace-toggle-live::after {
+    display: none;
+  }
+  .assistant-trace-toggle-live .assistant-trace-toggle-text,
+  .assistant-trace-toggle-live .assistant-trace-toggle-duration {
+    animation: none;
+    background: none;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    color: rgba(214, 228, 250, 0.92);
+  }
 }
 
 /* 工作台深空沉浸对话境：星雾微晶气泡、清透排版与 2×2 灵感卡片 */

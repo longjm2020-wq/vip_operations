@@ -75,11 +75,13 @@ export type AssistantTraceStepStatus =
   | "in_progress"
   | "done"
   | "skipped";
+export type AssistantTraceStepKind = "routine" | "key" | "tool";
 export type AssistantTraceStep = {
   title: string;
   detail?: string;
   status: AssistantTraceStepStatus;
   durationMs?: number;
+  kind?: AssistantTraceStepKind;
 };
 export type AssistantExecutionTrace = {
   summary: string;

@@ -1,11 +1,18 @@
 import { useEffect, useState } from "react";
 import { RightOutlined } from "@ant-design/icons";
 import { AssistantMarkdownText } from "./assistant-markdown";
+import {
+  isKeyOrExecutingTraceStep,
+  shouldAutoExpandLiveTrace,
+  type LiveProgressSnapshot,
+} from "./assistant-trace-policy";
 import type {
   AssistantExecutionTrace,
   AssistantTraceStep,
   AssistantTraceStepStatus,
 } from "../../../packages/contracts/src/personal-assistant.js";
+
+export { isKeyOrExecutingTraceStep, shouldAutoExpandLiveTrace, type LiveProgressSnapshot };
 
 /** 将毫秒耗时格式化为类似 "8s"、"1m 7s" 或 "0.8s" 的紧凑展示文案 */
 export function formatTraceDuration(ms: number): string {
@@ -94,17 +101,8 @@ function TraceStepsCard({
   );
 }
 
-export type LiveProgressSnapshot = {
-  active: boolean;
-  elapsedMs?: number;
-  focus?: string;
-  reasoning?: string;
-  streamedText?: string;
-  steps?: AssistantTraceStep[];
-};
-
 /**
- * 发送等待期间的实时步骤清单与推理状态视图（对齐四点动态图标 + 步骤清单卡 + 耗时摘要条）
+ * 发送等待期间的实时步骤清单与推理状态视图（微透玻璃步骤卡按需弹出 + 底部常态流光状态胶囊）
  */
 export function AssistantLiveTrace({
   hasAttachments,
@@ -120,7 +118,8 @@ export function AssistantLiveTrace({
   const [startedAt] = useState(() => Date.now());
   const [elapsedMs, setElapsedMs] = useState(200);
   const [remote, setRemote] = useState<LiveProgressSnapshot | null>(null);
-  const [collapsed, setCollapsed] = useState(false);
+  // null 表示跟随自动策略（关键/执行步骤弹出）；点击胶囊后尊重用户手动展开或收起
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
 
   useEffect(() => {
     let mounted = true;
@@ -185,14 +184,17 @@ export function AssistantLiveTrace({
         {
           title: "解析公开检索意图",
           status: elapsedMs > 900 ? "done" : "in_progress",
+          kind: "routine",
         },
         {
           title: "检索公开网页来源并核验引用",
           status: elapsedMs > 900 ? "in_progress" : "pending",
+          kind: "tool",
         },
         {
           title: "整理来源摘要并生成回复",
           status: "pending",
+          kind: "key",
         },
       ]
     : isTaskDispatch
@@ -200,10 +202,12 @@ export function AssistantLiveTrace({
           {
             title: "核对目标执行环境与连接状态",
             status: elapsedMs > 800 ? "done" : "in_progress",
+            kind: "routine",
           },
           {
             title: "派发后台执行任务并登记回执",
             status: elapsedMs > 800 ? "in_progress" : "pending",
+            kind: "key",
           },
         ]
       : [
@@ -212,6 +216,7 @@ export function AssistantLiveTrace({
               ? "解析对话意图与上传附件素材"
               : "解析对话意图与工作台上下文",
             status: elapsedMs > 1000 ? "done" : "in_progress",
+            kind: "routine",
           },
           {
             title: hasAttachments
@@ -223,10 +228,12 @@ export function AssistantLiveTrace({
                 : elapsedMs > 4500
                   ? "done"
                   : "in_progress",
+            kind: "routine",
           },
           {
             title: "模型推理并生成结构化回复",
             status: elapsedMs > 4500 ? "in_progress" : "pending",
+            kind: "routine",
           },
         ];
 
@@ -236,23 +243,29 @@ export function AssistantLiveTrace({
     remote?.focus ||
     steps.find((s) => s.status === "in_progress")?.title ||
     "正在推理并准备回复";
+  const autoOpen = shouldAutoExpandLiveTrace({
+    remote,
+    isPublicSearch,
+    isTaskDispatch,
+  });
+  const isOpen = manualOpen ?? autoOpen;
 
   return (
     <div className="assistant-trace-live" role="status" aria-live="polite">
-      {!collapsed && (
-        <TraceStepsCard steps={steps} reasoning={remote?.reasoning} />
-      )}
+      {isOpen && <TraceStepsCard steps={steps} reasoning={remote?.reasoning} />}
       <button
         type="button"
-        className="assistant-trace-toggle"
-        aria-expanded={!collapsed}
-        onClick={() => setCollapsed((prev) => !prev)}
+        className="assistant-trace-toggle assistant-trace-toggle-live"
+        aria-expanded={isOpen}
+        onClick={() => setManualOpen(!isOpen)}
       >
         <span className="assistant-trace-toggle-text">{focusText}</span>
         <span className="assistant-trace-toggle-meta">
-          {formatTraceDuration(displayElapsed)}
+          <span className="assistant-trace-toggle-duration">
+            {formatTraceDuration(displayElapsed)}
+          </span>
           <RightOutlined
-            className={`assistant-trace-arrow${!collapsed ? " is-open" : ""}`}
+            className={`assistant-trace-arrow${isOpen ? " is-open" : ""}`}
           />
         </span>
       </button>
@@ -292,7 +305,9 @@ export function AssistantMessageTrace({
       >
         <span className="assistant-trace-toggle-text">{trace.summary}</span>
         <span className="assistant-trace-toggle-meta">
-          {formatTraceDuration(trace.durationMs)}
+          <span className="assistant-trace-toggle-duration">
+            {formatTraceDuration(trace.durationMs)}
+          </span>
           <RightOutlined
             className={`assistant-trace-arrow${open ? " is-open" : ""}`}
           />

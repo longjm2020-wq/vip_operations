@@ -7,6 +7,10 @@ import {
   sanitizeExecutionTrace,
   setLiveAssistantProgress,
 } from "../../apps/api/src/modules/workspace/assistant-trace.js";
+import {
+  isKeyOrExecutingTraceStep,
+  shouldAutoExpandLiveTrace,
+} from "../../apps/web/src/assistant-trace-policy.js";
 
 describe("assistant execution trace and reasoning sanitization", () => {
   beforeEach(() => {
@@ -66,5 +70,64 @@ describe("assistant execution trace and reasoning sanitization", () => {
 
     clearLiveAssistantProgress("user-101");
     expect(readLiveAssistantProgress("user-101")).toEqual({ active: false });
+  });
+
+  it("preserves step kind and auto-expands live trace panel only for key or executing steps", () => {
+    setLiveAssistantProgress("user-101", {
+      startedAtMs: Date.now() - 500,
+      focus: "正在理解上下文并进行模型推理",
+      steps: [
+        { title: "解析对话意图与上下文", status: "done", durationMs: 80, kind: "routine" },
+        { title: "分析问题并推理生成回复", status: "in_progress", kind: "routine" },
+      ],
+    });
+    const routineLive = readLiveAssistantProgress("user-101");
+    expect(routineLive.steps?.[0].kind).toBe("routine");
+    // 常规起手推理阶段不自动弹出面板，仅常态显示底部流光胶囊
+    expect(shouldAutoExpandLiveTrace({ remote: routineLive })).toBe(false);
+    expect(shouldAutoExpandLiveTrace({ remote: null })).toBe(false);
+
+    // 进入工具调用或关键步骤时自动弹出微透步骤面板
+    setLiveAssistantProgress("user-101", {
+      startedAtMs: Date.now() - 1200,
+      focus: "正在查询经营分析销售与趋势数据",
+      steps: [
+        { title: "解析对话意图与上下文", status: "done", durationMs: 80, kind: "routine" },
+        { title: "查询经营分析销售与趋势数据", status: "in_progress", kind: "tool" },
+      ],
+    });
+    const toolLive = readLiveAssistantProgress("user-101");
+    expect(toolLive.steps?.[1].kind).toBe("tool");
+    expect(shouldAutoExpandLiveTrace({ remote: toolLive })).toBe(true);
+
+    // 兼容未携带 kind 的旧格式非例行执行步骤
+    expect(
+      isKeyOrExecutingTraceStep({
+        title: "查询聚水潭库存快照",
+        status: "in_progress",
+      }),
+    ).toBe(true);
+    expect(
+      isKeyOrExecutingTraceStep({
+        title: "智能算力分级 · 均衡主力档 (L2)",
+        status: "done",
+      }),
+    ).toBe(false);
+
+    // 存在推理摘要、公开检索或任务派发时自动弹出
+    expect(
+      shouldAutoExpandLiveTrace({
+        remote: { active: true, reasoning: "先核对近 15 天退货率变化" },
+      }),
+    ).toBe(true);
+    expect(shouldAutoExpandLiveTrace({ remote: null, isPublicSearch: true })).toBe(true);
+    expect(shouldAutoExpandLiveTrace({ remote: null, isTaskDispatch: true })).toBe(true);
+
+    const sanitized = sanitizeExecutionTrace({
+      summary: "已完成 2 步推理与工具执行",
+      durationMs: 1200,
+      steps: toolLive.steps!,
+    });
+    expect(sanitized.steps[1].kind).toBe("tool");
   });
 });

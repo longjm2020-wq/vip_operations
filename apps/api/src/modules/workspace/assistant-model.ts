@@ -205,12 +205,14 @@ export async function askAssistantModel(
       ...(contextHints.length ? { detail: contextHints.join(" · ") } : {}),
       status: "done",
       durationMs: Math.max(1, Date.now() - startedAtMs),
+      kind: "routine",
     },
     {
       title: options.deepReasoning
         ? "深度分析需求并规划执行路径"
         : "分析问题并推理生成回复",
       status: "in_progress",
+      kind: options.deepReasoning ? "key" : "routine",
     },
   ];
   const reasoningSnippets: string[] = [];
@@ -301,6 +303,7 @@ export async function askAssistantModel(
       detail: complexity.reason,
       status: "done",
       durationMs: 1,
+      kind: "routine",
     });
   }
   let model = selected.model;
@@ -645,6 +648,7 @@ export async function askAssistantModel(
         title: "订阅推理完成",
         detail: local.model,
         status: "done",
+        kind: "routine",
       });
     } else if (
       autoTierRouting &&
@@ -656,6 +660,7 @@ export async function askAssistantModel(
         title: "本轮使用备用通道",
         detail: "订阅忙碌、结果不可用或当前请求需要其他能力",
         status: "done",
+        kind: "routine",
       });
     }
     if (!local && options.subscriptionOnly)
@@ -928,11 +933,17 @@ export async function askAssistantModel(
           msg.tool_calls.length
       )
         fail("AI_RESPONSE_INVALID", "助理工具调用格式无效或超过单次上限", 502);
-      const activeStep = traceSteps.at(-1);
-      if (activeStep && activeStep.status === "in_progress") {
-        activeStep.status = "done";
-        activeStep.durationMs = Math.max(1, Date.now() - roundStartMs);
-        if (round === 0) activeStep.title = "分析问题并规划工具调用";
+      // 结算前面尚未结束的进行中步骤（避免前置订阅完成标记后遗留未结束的旋转状态）
+      let renamedFirstRound = false;
+      for (const step of traceSteps) {
+        if (step.status === "in_progress") {
+          step.status = "done";
+          step.durationMs = Math.max(1, Date.now() - roundStartMs);
+          if (round === 0 && !renamedFirstRound) {
+            step.title = "分析问题并规划工具调用";
+            renamedFirstRound = true;
+          }
+        }
       }
       transcript.push({
         role: "assistant",
@@ -949,6 +960,7 @@ export async function askAssistantModel(
         const toolStep: AssistantTraceStep = {
           title: toolLabel,
           status: "in_progress",
+          kind: "tool",
         };
         traceSteps.push(toolStep);
         pushLive(`正在${toolLabel}`);
@@ -996,6 +1008,7 @@ export async function askAssistantModel(
       traceSteps.push({
         title: "综合工具结果并生成最终回复",
         status: "in_progress",
+        kind: "key",
       });
       pushLive("正在综合工具结果生成最终回复");
       continue;
@@ -1034,9 +1047,10 @@ export async function askAssistantModel(
           },
           available.map((item) => item.id),
         );
-        const lastStep = traceSteps.at(-1);
-        if (lastStep && lastStep.status === "in_progress") {
-          lastStep.durationMs = Math.max(1, Date.now() - roundStartMs);
+        for (const step of traceSteps) {
+          if (step.status === "in_progress") {
+            step.durationMs = Math.max(1, Date.now() - roundStartMs);
+          }
         }
         return {
           ...answer,
@@ -1097,9 +1111,10 @@ export async function askAssistantModel(
       content,
       available.map((item) => item.id),
     );
-    const lastStep = traceSteps.at(-1);
-    if (lastStep && lastStep.status === "in_progress") {
-      lastStep.durationMs = Math.max(1, Date.now() - roundStartMs);
+    for (const step of traceSteps) {
+      if (step.status === "in_progress") {
+        step.durationMs = Math.max(1, Date.now() - roundStartMs);
+      }
     }
     return {
       ...answer,

@@ -125,6 +125,7 @@ export function sanitizeExecutionTrace(
       ...(typeof step.durationMs === "number"
         ? { durationMs: Math.max(0, Math.round(step.durationMs)) }
         : {}),
+      ...(step.kind ? { kind: step.kind } : {}),
     })),
   };
 }
@@ -221,6 +222,7 @@ export function readLiveAssistantProgress(userId: string): LiveAssistantProgress
       ...(s.detail ? { detail: assistantPublicText(s.detail).trim() } : {}),
       status: s.status,
       ...(typeof s.durationMs === "number" ? { durationMs: s.durationMs } : {}),
+      ...(s.kind ? { kind: s.kind } : {}),
     })),
   };
 }
