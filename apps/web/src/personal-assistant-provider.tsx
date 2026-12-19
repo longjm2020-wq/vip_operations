@@ -5918,8 +5918,8 @@ export function PersonalAssistantProvider({
           activeProfile={priority.account?.profile}
           priority={{
             ...priority,
-            choose: (account, second) => {
-              priority.choose(account, second);
+            choose: (account) => {
+              priority.choose(account);
               if (account) {
                 setChatModel(AUTO_CHAT_MODEL_ID);
                 setEnginesOpen(false);

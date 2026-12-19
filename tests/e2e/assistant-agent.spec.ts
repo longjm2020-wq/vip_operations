@@ -3932,6 +3932,9 @@ test("多引擎订阅支持实时读取模型列表、联动收敛推理强度�
   expect(saved?.a1?.model).toBe("gemini-pro-orchestrator-neon");
   expect(saved?.a1?.effort).toBe("");
 
+  // 管理弹窗不再区分第一、第二订阅
+  await expect(dialog.getByLabel("第二订阅")).toHaveCount(0);
+
   // 设为首选后，底部胶囊直接展开快捷分段滑块浮层并支持原地切模型与强度
   await dialog.getByRole("button", { name: "设为小序首选" }).click();
   await expect(launch).toHaveClass(/is-subscription-pill/);
@@ -3943,11 +3946,16 @@ test("多引擎订阅支持实时读取模型列表、联动收敛推理强度�
   const slider = quickCard.getByRole("slider", { name: "推理强度" });
   await expect(slider).toBeVisible();
   await slider.focus();
-  await slider.press("ArrowRight");
-  await slider.press("ArrowRight");
-  await slider.press("ArrowRight");
+  await slider.press("End");
+  await expect(quickCard).toHaveClass(/is-peak/);
+  await expect(quickCard.getByText("使用额度消耗更快")).toBeVisible();
+  await expect(slider).toHaveClass(/is-peak/);
+  await expect(slider.locator(".amp-effort-stars")).toBeVisible();
+  await expect(launch).toHaveClass(/is-peak/);
+  await slider.press("ArrowLeft");
   await expect(launch).toContainText("Gemini Neon");
   await expect(launch).toContainText("高");
+  await expect(quickCard).not.toHaveClass(/is-peak/);
   const updated = await page.evaluate(() => {
     const key = Object.keys(localStorage).find((k) =>
       k.startsWith("xuti.subscription.prefs."),

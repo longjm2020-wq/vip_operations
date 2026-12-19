@@ -158,7 +158,6 @@ export function useSubscriptionPriority(owner: string) {
   const [selected, select] = useState<{
     owner: string;
     account: Account;
-    backup?: Account;
     generation: number;
   }>();
   const [state, setState] = useState("正在连接");
@@ -166,7 +165,6 @@ export function useSubscriptionPriority(owner: string) {
   const [modelsTick, setModelsTick] = useState(0);
   const key = "xuti.subscription.priority." + owner;
   const account = selected?.owner === owner ? selected.account : undefined;
-  const backup = selected?.owner === owner ? selected.backup : undefined;
   const modelsSupported = !!window.xutiDesktop?.subscriptionModels;
   const revision = useRef(0);
   useEffect(() => {
@@ -206,20 +204,17 @@ export function useSubscriptionPriority(owner: string) {
   }, [modelsSupported, owner, account?.profile]);
   void prefsTick;
   void modelsTick;
-  function choose(next?: Account, second?: Account) {
+  function choose(next?: Account) {
     revision.current++;
     try {
-      if (next)
-        localStorage.setItem(key, [next.profile, second?.profile].join("|"));
+      if (next) localStorage.setItem(key, next.profile);
       else localStorage.removeItem(key);
     } catch {
       /* session only */
     }
     setState("正在连接");
     select(
-      next
-        ? { owner, account: next, backup: second, generation: revision.current }
-        : undefined,
+      next ? { owner, account: next, generation: revision.current } : undefined,
     );
   }
   useEffect(() => {
@@ -235,17 +230,15 @@ export function useSubscriptionPriority(owner: string) {
     const current = ++revision.current;
     void call<Snapshot>(owner, "list")
       .then(({ accounts }) => {
-        const [first, second] = profile.split("|");
-        const find = (id: string) =>
-          accounts.find(
-            (a) => a.profile === id && a.status && a.status !== "已退出",
-          );
-        const found = find(first);
+        // 兼容旧版存储的 first|second 格式，只取第一个账号
+        const first = profile.split("|")[0];
+        const found = accounts.find(
+          (a) => a.profile === first && a.status && a.status !== "已退出",
+        );
         if (current === revision.current && found)
           select({
             owner,
             account: found,
-            backup: find(second),
             generation: current,
           });
       })
@@ -284,11 +277,9 @@ export function useSubscriptionPriority(owner: string) {
         engine = account.engine,
         usedModel = "";
       const modelsSupported = !!window.xutiDesktop?.subscriptionModels;
-      for (const next of [account, backup]) {
-        if (!next || closed || running !== task.id) break;
-        if (next === backup) setState("第二订阅推理中");
-        profile = next.profile;
-        engine = next.engine;
+      if (!closed && running === task.id) {
+        profile = account.profile;
+        engine = account.engine;
         const resolved = resolveSubscriptionChatParams({
           engine,
           pref: readAccountPref(owner, profile),
@@ -320,10 +311,9 @@ export function useSubscriptionPriority(owner: string) {
             result.text.length <= 90000
           ) {
             answer = result.text;
-            break;
           }
         } catch {
-          /* next opt-in engine, then the original provider */
+          /* fall back to the original provider */
         }
       }
       if (closed || running !== task.id) return;
@@ -372,7 +362,6 @@ export function useSubscriptionPriority(owner: string) {
   }, [selected?.generation, owner]);
   return {
     account,
-    backup,
     choose,
     state,
     summary,
@@ -385,16 +374,12 @@ export function useSubscriptionPriority(owner: string) {
     updatePref,
     reset: (profile: string) => {
       if (account?.profile === profile) choose();
-      else if (backup?.profile === profile) choose(account);
     },
     rename: (profile: string, label: string) => {
-      if (!selected || !account) return;
-      const update = (a: Account) =>
-        a.profile === profile ? { ...a, label } : a;
+      if (!selected || !account || account.profile !== profile) return;
       select({
         ...selected,
-        account: update(account),
-        backup: backup && update(backup),
+        account: { ...account, label },
       });
     },
   };
@@ -416,8 +401,7 @@ export function SubscriptionEngines({
   settings?: boolean;
   priority?: {
     account?: Account;
-    backup?: Account;
-    choose: (a?: Account, second?: Account) => void;
+    choose: (a?: Account) => void;
     state: string;
     summary?: string;
   };
@@ -427,14 +411,6 @@ export function SubscriptionEngines({
 }) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [selected, select] = useState("");
-  const [secondary, setSecondary] = useState("");
-  useEffect(() => {
-    setSecondary(
-      priority?.account?.profile === selected
-        ? (priority?.backup?.profile ?? "")
-        : "",
-    );
-  }, [open, selected, priority?.backup?.profile, priority?.account?.profile]);
   const [editing, edit] = useState("");
   const [label, setLabel] = useState("");
   const [engine, setEngine] = useState<Engine>("codex");
@@ -452,9 +428,6 @@ export function SubscriptionEngines({
   const modelsSupported = !!window.xutiDesktop?.subscriptionModels;
   const accounts = snapshot?.accounts ?? [];
   const account = accounts.find((a) => a.profile === selected);
-  const others = accounts.filter(
-    (a) => a.engine !== account?.engine && a.status && a.status !== "已退出",
-  );
   const ready =
     snapshot?.runtimes.find((r) => r.engine === account?.engine)?.state ===
     "就绪";
@@ -1014,7 +987,7 @@ export function SubscriptionEngines({
                         <>
                           <b>小序 · 订阅优先</b>
                           <p>
-                            所有订阅账号与小序共用同一对话聊天界面，保留小序历史、工具和派单。工作台在线时，本人自动文本任务的上下文、页面文字、业务资料与工具结果经本机发给所选订阅，回复回传小序。首选无回复时可尝试第二订阅。超时、繁忙、失败或不支持时使用原通道，可能计费。
+                            所有订阅账号与小序共用同一对话聊天界面，保留小序历史、工具和派单。工作台在线时，本人自动文本任务的上下文、页面文字、业务资料与工具结果经本机发给所选订阅，回复回传小序。超时、繁忙、失败或不支持时使用原通道，可能计费。
                           </p>
                           {!logged && (
                             <p>
@@ -1022,37 +995,13 @@ export function SubscriptionEngines({
                               {names[account.engine]} 官方授权，登录后即可设为小序首选。
                             </p>
                           )}
-                          {!!others.length && (
-                            <Select
-                              aria-label="第二订阅"
-                              style={{ width: "100%", marginBottom: 12 }}
-                              value={secondary}
-                              onChange={setSecondary}
-                              options={[
-                                { value: "", label: "不使用第二订阅" },
-                                ...others.map((a) => ({
-                                  value: a.profile,
-                                  label:
-                                    "第二订阅 · " +
-                                    names[a.engine] +
-                                    " · " +
-                                    a.label,
-                                })),
-                              ]}
-                            />
-                          )}
 
                           <Button
                             type="primary"
                             disabled={
                               !logged || !ready || !!task || account.busy
                             }
-                            onClick={() =>
-                              priority.choose(
-                                account,
-                                others.find((a) => a.profile === secondary),
-                              )
-                            }
+                            onClick={() => priority.choose(account)}
                           >
                             {priority.account?.profile === selected
                               ? "继续使用订阅优先"

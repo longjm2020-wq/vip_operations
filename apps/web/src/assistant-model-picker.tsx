@@ -9,6 +9,7 @@ import {
   ReloadOutlined,
   RightOutlined,
   SettingOutlined,
+  ThunderboltFilled,
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import type { AgentCatalog } from "../../../packages/contracts/src/assistant-agent";
@@ -55,15 +56,31 @@ export type AssistantEnginesEntry = {
   onOpen: () => void;
 };
 
-/** 胶囊分段推理强度滑块：支持点击瞬移、Pointer 拖拽吸附与完整键盘无障碍操作。 */
+/** 最高档轨道内纯 CSS 星尘粒子布局（固定坐标错峰闪烁漂移，零定时器开销）。 */
+const PEAK_STARS = [
+  { left: "8%", top: "62%", size: 2.2, delay: "0s", dur: "2.4s" },
+  { left: "16%", top: "28%", size: 1.8, delay: "0.7s", dur: "3.1s" },
+  { left: "24%", top: "68%", size: 2.8, delay: "1.2s", dur: "2.7s" },
+  { left: "34%", top: "34%", size: 2, delay: "0.3s", dur: "2.2s" },
+  { left: "44%", top: "60%", size: 2.5, delay: "1.6s", dur: "2.9s" },
+  { left: "53%", top: "24%", size: 3, delay: "0.9s", dur: "2.5s" },
+  { left: "61%", top: "66%", size: 1.8, delay: "1.9s", dur: "3.2s" },
+  { left: "70%", top: "40%", size: 2.4, delay: "0.5s", dur: "2.6s" },
+  { left: "79%", top: "70%", size: 2.2, delay: "1.4s", dur: "2.8s" },
+  { left: "86%", top: "32%", size: 2, delay: "0.2s", dur: "2.3s" },
+];
+
+/** 胶囊分段推理强度滑块：支持点击瞬移、Pointer 拖拽吸附、键盘操作与最高档星尘流光动效。 */
 function EffortPillSlider({
   stops,
   index,
+  isPeak = false,
   onPreview,
   onChange,
 }: {
   stops: SubscriptionEffortChoice[];
   index: number;
+  isPeak?: boolean;
   onPreview: (preview: number | null) => void;
   onChange: (value: SubscriptionEffortChoice) => void;
 }) {
@@ -147,7 +164,11 @@ function EffortPillSlider({
       aria-valuemax={maxIndex}
       aria-valuenow={safeIndex}
       aria-valuetext={currentLabel}
-      className={"amp-effort-slider" + (dragging ? " is-dragging" : "")}
+      className={
+        "amp-effort-slider" +
+        (dragging ? " is-dragging" : "") +
+        (isPeak ? " is-peak" : "")
+      }
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={finishDrag}
@@ -157,7 +178,26 @@ function EffortPillSlider({
       <span
         className="amp-effort-fill"
         style={{ width: `calc(32px + (100% - 32px) * ${ratio})` }}
-      />
+      >
+        {isPeak && (
+          <span className="amp-effort-stars" aria-hidden="true">
+            {PEAK_STARS.map((star, starIndex) => (
+              <span
+                key={starIndex}
+                className="amp-star"
+                style={{
+                  left: star.left,
+                  top: star.top,
+                  width: star.size,
+                  height: star.size,
+                  animationDelay: star.delay,
+                  animationDuration: star.dur,
+                }}
+              />
+            ))}
+          </span>
+        )}
+      </span>
       <span className="amp-effort-dots" aria-hidden="true">
         {stops.map((stop, dotIndex) => {
           const dotRatio = stops.length > 1 ? dotIndex / maxIndex : 0;
@@ -273,9 +313,13 @@ export function AssistantModelPicker({
     previewIndex !== null && sliderState.stops[previewIndex]
       ? EFFORT_SHORT_LABELS[sliderState.stops[previewIndex]]
       : sliderState.label;
+  const isPeak =
+    !sliderState.disabled &&
+    sliderState.stops.length > 1 &&
+    displayIndex === sliderState.stops.length - 1;
+  const triggerIsPeak = sliderState.isPeak;
 
-  const isBusyState =
-    engines?.state === "推理中" || engines?.state === "第二订阅推理中";
+  const isBusyState = engines?.state === "推理中";
   const isWarnState =
     Boolean(engines?.state) &&
     engines?.state !== "已连接" &&
@@ -357,7 +401,7 @@ export function AssistantModelPicker({
   // 订阅优先激活态：渲染参考图一的极简胶囊与滑动条快捷浮层
   if (isSubscriptionPill && activeAccount && engines) {
     const quickContent = (
-      <div className="amp-quick-card">
+      <div className={"amp-quick-card" + (isPeak && quickView === "slider" ? " is-peak" : "")}>
         {quickView === "slider" ? (
           <>
             <div className="amp-quick-head">
@@ -365,9 +409,11 @@ export function AssistantModelPicker({
                 type="button"
                 className={
                   "amp-icon-btn" +
-                  (pref.effort === "auto" && !sliderState.disabled
-                    ? " is-active"
-                    : "")
+                  (isPeak
+                    ? " is-peak-bolt"
+                    : pref.effort === "auto" && !sliderState.disabled
+                      ? " is-active"
+                      : "")
                 }
                 aria-label="跟随任务自动"
                 title="跟随任务自动调节推理强度"
@@ -377,7 +423,7 @@ export function AssistantModelPicker({
                   commitEffort("auto");
                 }}
               >
-                <ThunderboltOutlined />
+                {isPeak ? <ThunderboltFilled /> : <ThunderboltOutlined />}
               </button>
               <button
                 type="button"
@@ -409,6 +455,11 @@ export function AssistantModelPicker({
                 />
               </button>
             </div>
+            {isPeak && (
+              <div className="amp-peak-notice" role="status">
+                使用额度消耗更快
+              </div>
+            )}
             {sliderState.disabled ? (
               <div className="amp-effort-slider-fixed">
                 该模型使用内置推理强度
@@ -417,6 +468,7 @@ export function AssistantModelPicker({
               <EffortPillSlider
                 stops={sliderState.stops}
                 index={displayIndex}
+                isPeak={isPeak}
                 onPreview={setPreviewIndex}
                 onChange={commitEffort}
               />
@@ -599,7 +651,10 @@ export function AssistantModelPicker({
         <Button
           type="text"
           size="small"
-          className="assistant-model-picker is-subscription-pill"
+          className={
+            "assistant-model-picker is-subscription-pill" +
+            (triggerIsPeak ? " is-peak" : "")
+          }
           aria-label={`${pillModelName} ${sliderState.label}（${engineName} · ${activeAccount.label}）`}
           title={triggerTitle}
           disabled={disabled}

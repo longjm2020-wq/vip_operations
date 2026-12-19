@@ -470,6 +470,128 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   gap: 8px;
   flex-wrap: wrap;
 }
+/* 最高推理强度档位：蓝紫星云流光 + 星尘闪烁动效（参照图二，兼容深浅双主题与减弱动画） */
+.assistant-model-picker.is-subscription-pill.is-peak .amp-trigger-effort {
+  color: #a78bfa;
+}
+:root[data-theme="light"]
+  .assistant-model-picker.is-subscription-pill.is-peak
+  .amp-trigger-effort {
+  color: #7c3aed;
+}
+.amp-quick-card.is-peak .amp-icon-btn.is-peak-bolt {
+  color: #8b5cf6;
+  filter: drop-shadow(0 0 6px rgba(139, 92, 246, 0.5));
+  animation: amp-bolt-pulse 2.6s ease-in-out infinite;
+}
+.amp-quick-card.is-peak .amp-model-pill {
+  background: transparent;
+}
+.amp-quick-card.is-peak .amp-model-pill:hover {
+  background: var(--app-glass-surface-hover, rgba(139, 92, 246, 0.12));
+  border-color: rgba(139, 92, 246, 0.25);
+}
+.amp-quick-card.is-peak .amp-pill-effort {
+  color: #8b5cf6;
+  background: linear-gradient(90deg, #7c5cff 0%, #9b5cff 52%, #a855f7 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+.amp-peak-notice {
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--app-secondary);
+  margin-top: -2px;
+  animation: amp-peak-fade-in 240ms ease both;
+}
+.amp-effort-slider.is-peak .amp-effort-fill {
+  background: linear-gradient(
+    90deg,
+    #5d90ff 0%,
+    #7c5cff 34%,
+    #8b46ff 66%,
+    #6d28d9 100%
+  );
+  background-size: 220% 100%;
+  box-shadow: 0 0 18px rgba(124, 58, 237, 0.32);
+  overflow: hidden;
+  animation: amp-peak-flow 6s ease-in-out infinite alternate;
+}
+.amp-effort-slider.is-peak .amp-effort-dots {
+  opacity: 0;
+}
+.amp-effort-stars {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.amp-star {
+  position: absolute;
+  border-radius: 999px;
+  background: #fff;
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.85);
+  transform: translate(-50%, -50%);
+  opacity: 0.25;
+  animation-name: amp-star-twinkle;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+}
+.amp-effort-slider.is-peak .amp-effort-thumb {
+  box-shadow:
+    0 0 12px rgba(124, 58, 237, 0.48),
+    0 2px 6px rgba(0, 0, 0, 0.22);
+}
+@keyframes amp-peak-flow {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 100% 50%;
+  }
+}
+@keyframes amp-star-twinkle {
+  0%,
+  100% {
+    opacity: 0.22;
+    transform: translate(-50%, -50%) translateX(0) scale(0.8);
+  }
+  50% {
+    opacity: 0.96;
+    transform: translate(-50%, -50%) translateX(3px) scale(1.22);
+  }
+}
+@keyframes amp-bolt-pulse {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 5px rgba(139, 92, 246, 0.42));
+  }
+  50% {
+    filter: drop-shadow(0 0 10px rgba(168, 85, 247, 0.78));
+  }
+}
+@keyframes amp-peak-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .amp-effort-slider.is-peak .amp-effort-fill,
+  .amp-star,
+  .amp-quick-card.is-peak .amp-icon-btn.is-peak-bolt,
+  .amp-peak-notice {
+    animation: none;
+  }
+  .amp-star {
+    opacity: 0.72;
+  }
+}
 .assistant-dictation-button.ant-btn {
   width: 30px;
   min-width: 30px;

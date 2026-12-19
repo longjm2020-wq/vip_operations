@@ -48,7 +48,7 @@ test("小序订阅优先保留普通会话，无中转站也能往返桌面并�
                 }
               : request.action === "engine-chat"
                 ? {
-                    success: request.profile === "second",
+                    success: request.profile === "test",
                     recorded: true,
                     text: JSON.stringify({
                       text: "订阅回答已送达",
@@ -90,11 +90,7 @@ test("小序订阅优先保留普通会话，无中转站也能往返桌面并�
     .first();
   await input.fill("写一句春季宣传文案");
   await openEngines();
-  await page.locator(".xe-priority .ant-select").click();
-  await page
-    .locator(".ant-select-item-option-content")
-    .getByText("第二订阅 · Antigravity · 策划")
-    .click();
+  await expect(page.getByLabel("第二订阅")).toHaveCount(0);
   await page.getByRole("button", { name: "设为小序首选" }).click();
   await expect(picker).toContainText("Codex", { timeout: 10000 });
   await expect(picker).toContainText("自动", { timeout: 10000 });
@@ -105,9 +101,9 @@ test("小序订阅优先保留普通会话，无中转站也能往返桌面并�
     page.getByText("订阅回答已送达", { exact: true }).first(),
   ).toBeVisible({ timeout: 20000 });
   const calls = await page.evaluate(() => (window as any).calls);
-  expect(calls.map((c: any) => c.profile)).toEqual(["test", "second"]);
+  expect(calls.map((c: any) => c.profile)).toEqual(["test"]);
   expect(calls.at(-1)).toMatchObject({
-    profile: "second",
+    profile: "test",
     previous: "",
     format: "text",
     search: "off",

@@ -396,7 +396,7 @@ export function buildEffortSliderStops(
   return ["auto", ...allowedEfforts];
 }
 
-/** 计算当前推理强度在分段滑块中的索引、短文案与禁用态。 */
+/** 计算当前推理强度在分段滑块中的索引、短文案、禁用态与是否处于最高档。 */
 export function resolveEffortSliderState({
   effort,
   allowedEfforts,
@@ -410,17 +410,26 @@ export function resolveEffortSliderState({
   index: number;
   label: string;
   disabled: boolean;
+  isPeak: boolean;
 } {
   if (!allowedEfforts.length) {
-    return { stops: [], index: 0, label: "内置", disabled: true };
+    return {
+      stops: [],
+      index: 0,
+      label: "内置",
+      disabled: true,
+      isPeak: false,
+    };
   }
   const stops = buildEffortSliderStops(allowedEfforts);
+  const peakOf = (idx: number) => stops.length > 1 && idx === stops.length - 1;
   if (effort === "auto") {
     return {
       stops,
       index: 0,
       label: EFFORT_SHORT_LABELS.auto,
       disabled: false,
+      isPeak: false,
     };
   }
   if (effort === "") {
@@ -428,11 +437,13 @@ export function resolveEffortSliderState({
       defaultEffort && isEffortLevel(defaultEffort)
         ? stops.indexOf(defaultEffort)
         : -1;
+    const resolvedIndex = defaultIndex >= 0 ? defaultIndex : 0;
     return {
       stops,
-      index: defaultIndex >= 0 ? defaultIndex : 0,
+      index: resolvedIndex,
       label: EFFORT_SHORT_LABELS[""],
       disabled: false,
+      isPeak: peakOf(resolvedIndex),
     };
   }
   const matched = stops.indexOf(effort);
@@ -442,6 +453,7 @@ export function resolveEffortSliderState({
       index: matched,
       label: EFFORT_SHORT_LABELS[effort],
       disabled: false,
+      isPeak: peakOf(matched),
     };
   }
   return {
@@ -449,6 +461,7 @@ export function resolveEffortSliderState({
     index: 0,
     label: EFFORT_SHORT_LABELS.auto,
     disabled: false,
+    isPeak: false,
   };
 }
 

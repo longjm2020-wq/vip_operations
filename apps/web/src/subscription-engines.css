@@ -114,12 +114,14 @@
 }
 
 .xuti-engines .xe-priority {
-  padding: 4px 0;
-  line-height: 1.6;
+  margin: 0;
+  padding: 6px 8px 4px;
+  line-height: 1.55;
 }
 .xuti-engines .xe-priority p {
   margin: 6px auto 12px;
-  font-size: 13px;
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 .xuti-engines.has-quota .xe-layout {
   grid-template-columns: 264px minmax(0,1fr);

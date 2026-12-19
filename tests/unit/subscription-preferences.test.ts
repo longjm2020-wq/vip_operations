@@ -209,6 +209,7 @@ describe("subscription-preferences", () => {
       index: 0,
       label: "自动",
       disabled: false,
+      isPeak: false,
     });
 
     expect(
@@ -221,6 +222,20 @@ describe("subscription-preferences", () => {
       index: 3,
       label: "高",
       disabled: false,
+      isPeak: false,
+    });
+
+    expect(
+      resolveEffortSliderState({
+        effort: "max",
+        allowedEfforts: ["low", "medium", "high", "xhigh", "max"],
+      }),
+    ).toEqual({
+      stops: ["auto", "low", "medium", "high", "xhigh", "max"],
+      index: 5,
+      label: "极致",
+      disabled: false,
+      isPeak: true,
     });
 
     expect(
@@ -234,6 +249,7 @@ describe("subscription-preferences", () => {
       index: 2,
       label: "默认",
       disabled: false,
+      isPeak: false,
     });
 
     expect(
@@ -246,6 +262,7 @@ describe("subscription-preferences", () => {
       index: 0,
       label: "内置",
       disabled: true,
+      isPeak: false,
     });
 
     // 旧版桌面端仅允许基础三档，对应 4 个滑块刻度
