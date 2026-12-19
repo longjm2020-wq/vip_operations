@@ -25,6 +25,9 @@ import {
   readSanbaoRuntimeModels,
   sanbaoReady,
 } from "../workspace/sanbao-connection.js";
+import { listRelayStations } from "../workspace/smart-models.js";
+import { agentModelCandidates } from "../workspace/agent-models.js";
+import { isAiHubMixBaseUrl } from "../../../../../packages/contracts/src/smart-models.js";
 
 export const secretNames = [
   "BAILIAN_VIDEO_API_KEY",
@@ -353,16 +356,92 @@ export async function saveSettings(userId: string, input: unknown) {
   return visibleSettings();
 }
 export async function engineConfig() {
-  const [compiler, image, video] = await Promise.all([
+  const [compiler, image, video, relayStations] = await Promise.all([
     featureModelRef("aigc_compile"),
     featureModelRef("aigc_image"),
     featureModelRef("aigc_video"),
+    listRelayStations().catch(() => []),
   ]);
   const setting = await storedSettings();
   const agentai = await readAgentAiConnection();
   const runware = await readRunwareConnection();
   const sanbao = await readSanbaoConnection();
   const secrets = activeSecrets(setting.secrets_encrypted);
+  // 解析 AIGC 脚本与视觉拆解的算力中转站备用路由（兼容 relay/<id>/<model> 与旧版 relay:<id>|<model>）
+  const readyRelays = relayStations
+    .filter((st) => st.enabled && st.apiKeyConfigured && encryptionReady())
+    .sort(
+      (a, b) =>
+        Number(isAiHubMixBaseUrl(b.baseUrl)) -
+        Number(isAiHubMixBaseUrl(a.baseUrl)),
+    );
+  let relayCompile:
+    | {
+        id: string;
+        label: string;
+        apiKey: string;
+        model: string;
+        baseUrl: string;
+        isRelay: true;
+      }
+    | undefined;
+  if (compiler?.startsWith("relay/") || compiler?.startsWith("relay:")) {
+    let stationId = "";
+    let modelId = "";
+    if (compiler.startsWith("relay/")) {
+      const rest = compiler.slice("relay/".length);
+      const slash = rest.indexOf("/");
+      if (slash > 0) {
+        stationId = rest.slice(0, slash);
+        modelId = rest.slice(slash + 1);
+      }
+    } else {
+      const [prefix, m] = compiler.split("|");
+      stationId = prefix.slice("relay:".length);
+      modelId = m || "";
+    }
+    const station = readyRelays.find((st) => st.id === stationId);
+    if (station && modelId) {
+      relayCompile = {
+        id: `relay:${station.id}`,
+        label: station.name,
+        apiKey: "relay-managed",
+        model: modelId,
+        baseUrl: station.baseUrl,
+        isRelay: true,
+      };
+    }
+  } else if (!runwareReady(runware) && readyRelays.length) {
+    const station = readyRelays[0]!;
+    const picked =
+      station.models.find(
+        (m) => m.category === "chat" && m.available && m.vision && m.verifiedAt,
+      ) ||
+      station.models.find(
+        (m) => m.category === "chat" && m.available && m.vision,
+      ) ||
+      station.models.find((m) => m.category === "chat" && m.available);
+    if (picked) {
+      relayCompile = {
+        id: `relay:${station.id}`,
+        label: station.name,
+        apiKey: "relay-managed",
+        model: picked.model,
+        baseUrl: station.baseUrl,
+        isRelay: true,
+      };
+    }
+  }
+  const legacyManagedCompiler =
+    compiler &&
+    !compiler.startsWith("relay/") &&
+    !compiler.startsWith("relay:") &&
+    compiler.includes("|")
+      ? {
+          providerId: compiler.split("|")[0],
+          model: compiler.split("|")[1],
+        }
+      : undefined;
   const videoSecrets: Record<string, string> = {
     ...secrets,
     AGENTAI_API_KEY: agentaiReady(agentai)
@@ -382,6 +461,7 @@ export async function engineConfig() {
       instructions: string,
       imageItems: Array<{ label: string; dataUrl: string }>,
       maxOutputTokens = 10000,
+      preferredModelActual?: string,
     ) => {
       const content: Array<Record<string, unknown>> = [
         { type: "text", text: instructions },
@@ -393,15 +473,30 @@ export async function engineConfig() {
           image_url: { url: item.dataUrl, detail: "high" },
         });
       }
+      let preferredModel:
+        | import("../workspace/agent-models.js").AgentInternalModel
+        | undefined;
+      try {
+        const { models } = await agentModelCandidates();
+        const relayModels = models.filter((m) => m.provider === "relay");
+        preferredModel =
+          (compiler
+            ? relayModels.find((m) => m.id === compiler)
+            : undefined) ||
+          (preferredModelActual
+            ? relayModels.find((m) => m.actual === preferredModelActual)
+            : undefined);
+      } catch {
+        preferredModel = undefined;
+      }
       const routed = await executeChatWithQuotaFallback({
         feature: "aigc_compile",
+        preferredModel,
         needsVision: imageItems.length > 0,
         maxTokens: maxOutputTokens,
         timeoutMs: 300_000,
-        allowProviders: new Set([
-          "runware",
-          "relay",
-        ]),
+        // 纯文本拆解推理优先走本机在线订阅，多模态或订阅离线时回退 AiHubMix 备用通道
+        allowProviders: new Set(["subscription", "relay", "runware"]),
         messages: [{ role: "user", content }],
       });
       const text = extractMessageText(routed.payload.choices?.[0]?.message) || "";
@@ -429,13 +524,9 @@ export async function engineConfig() {
       ),
     ),
     useModelManagement: true,
-    ...(compiler
-      ? {
-          managedCompiler: {
-            providerId: compiler.split("|")[0],
-            model: compiler.split("|")[1],
-          },
-        }
+    ...(relayCompile ? { relayCompile } : {}),
+    ...(legacyManagedCompiler
+      ? { managedCompiler: legacyManagedCompiler }
       : {}),
     ...(image ? { keyframeImageModel: image } : {}),
     defaultVideoSelection: {
@@ -468,7 +559,7 @@ export async function engineConfig() {
     opentalkingApiKey: secrets.OPENTALKING_GATEWAY_KEY || "",
     falLipSyncApiKey: secrets.FAL_LIP_SYNC_API_KEY || "",
     runninghubApiKey: secrets.RUNNINGHUB_API_KEY || "",
-    compileProvider: "runware",
+    compileProvider: relayCompile ? relayCompile.id : "runware",
     runwareApiKey: runwareReady(runware)
       ? decryptSecret(runware!.api_key_encrypted)
       : "",

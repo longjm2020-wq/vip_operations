@@ -21,7 +21,22 @@ function baseUrl(value) {
 }
 
 export function compileProviders(config) {
-  return [
+  const providers = [
+    ...(config.relayCompile?.id &&
+    config.relayCompile?.baseUrl &&
+    config.relayCompile?.model
+      ? [
+          {
+            id: config.relayCompile.id,
+            label: config.relayCompile.label || "AiHubMix",
+            apiKey: config.relayCompile.apiKey || "relay-managed",
+            model: config.relayCompile.model,
+            baseUrl: config.relayCompile.baseUrl,
+            supportsResponsePolling: false,
+            isRelay: true,
+          },
+        ]
+      : []),
     {
       id: "runware",
       label: "Runware",
@@ -38,7 +53,11 @@ export function compileProviders(config) {
       baseUrl: "https://api.openai.com/v1",
       supportsResponsePolling: true,
     },
-  ].map((provider) => ({ ...provider, baseUrl: baseUrl(provider.baseUrl) }));
+  ];
+  return providers.map((provider) => ({
+    ...provider,
+    baseUrl: baseUrl(provider.baseUrl),
+  }));
 }
 
 export function selectCompiler(config, settings, snapshot) {
@@ -110,7 +129,10 @@ export function compilerRequest(
 }
 
 export function assertCompilerAccess(data, userId, provider) {
-  if (!["runware", "openai"].includes(provider?.id))
+  if (
+    !["runware", "openai"].includes(provider?.id) &&
+    !String(provider?.id || "").startsWith("relay:")
+  )
     fail("原编译服务已下线，请重新拆解", 409);
   if (
     data.platform &&

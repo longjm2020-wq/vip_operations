@@ -368,10 +368,10 @@ export async function aiModelManagement(
     if (feature.id === "assistant_subscription") {
       row.mode = "fixed";
       row.source = "本机官方 CLI · Codex / Antigravity";
-      row.model = "小序订阅优先 · 官方默认模型";
+      row.model = "主通道 · Codex / Antigravity（支持按账号选型与调强度）";
       row.status = "local";
-      row.statusText = "登录、实测与官方剩余额度请在本机「订阅账号」查看";
-      row.usageNote = "设备按轮上报 CLI 用量，连续会话按增量记录，未上报的 Token、图片或工具消耗保持未知。1.18.0 起可在本机只读查询官方额度，查询不调用模型，余量不上传。不推算费用或余额。";
+      row.statusText = "全站聊天推理优先通道 · 登录、选型与额度在本机「订阅账号」管理";
+      row.usageNote = "设备按轮上报 CLI 用量，连续会话按增量记录，未上报的 Token、图片或工具消耗保持未知。1.18.0 起可在本机只读查询官方额度，1.18.2 起支持按账号选择具体模型与扩展推理强度，查询不调用模型，余量不上传。不推算费用或余额。";
       return row;
     }
     if (feature.kind === "fixed") {
@@ -469,7 +469,17 @@ export async function aiModelManagement(
         if (!a.configured) row.statusText = "fal 密钥或 HTTPS 素材服务未配置";
         row.usageNote += " 记录 fal 回执的成片秒数；刊例估价仅供提交前核对。";
       }
-      if (feature.id === "aigc_compile")
+      if (feature.id === "aigc_commerce_script" && hasReadyRelay) {
+        row.source = activeRelayStation
+          ? `${activeRelayStation.name} · ${activeRelayStation.baseUrl}`
+          : "AiHubMix / 算力中转站";
+        row.model = "算力中转站脚本模型（AiHubMix 备用）";
+        row.status = "configured";
+        row.statusText = activeRelayStation?.verifiedAt
+          ? "AiHubMix 备用通道已就绪；纯文本口播优先走订阅"
+          : "中转站密钥已保存，待测速验证";
+      }
+      if (feature.id === "aigc_compile") {
         row.choices = [
           ...catalog.models
             .filter(
@@ -504,6 +514,39 @@ export async function aiModelManagement(
               !choice.value.startsWith("runware|"),
           ),
         ];
+        const selectedRelayCompile = row.selection
+          ? catalog.models.find(
+              (model) =>
+                model.provider === "relay" &&
+                model.id === row.selection &&
+                supportsFeature("aigc_compile", model),
+            )
+          : undefined;
+        if (selectedRelayCompile) {
+          const relayStation = relayStations.find(
+            (st) => st.id === selectedRelayCompile.stationId,
+          );
+          row.model = selectedRelayCompile.actual;
+          row.source = relayStation
+            ? `${relayStation.name} · ${relayStation.baseUrl}`
+            : "AiHubMix / 算力中转站";
+          row.status =
+            relayStation?.enabled &&
+            relayStation.apiKeyConfigured &&
+            encryptionReady()
+              ? "configured"
+              : "unconfigured";
+          row.statusText = selectedRelayCompile.chatVerifiedAt
+            ? "AiHubMix 备用通道已就绪；纯文本脚本优先走订阅"
+            : "中转站已配置，待测速验证";
+        } else if (
+          row.selection &&
+          !row.choices.some((choice) => choice.value === row.selection)
+        ) {
+          row.status = "unavailable";
+          row.statusText = "原模型已移除，请改选 AiHubMix 多模态模型";
+        }
+      }
       row.usageNote +=
         feature.id === "aigc_video"
           ? " 记录供应商返回的输入/输出视频秒数与计费图片数；未返回金额保持未知。新任务支持 AgentAI 或三宝影像工坊过真人视频型号（百炼视频已停用），已提交任务保留原路由。"
@@ -764,12 +807,12 @@ export async function aiModelManagement(
   for (const row of features) {
     if (!subscriptionFeatures.includes(row.id)) continue;
     row.boundary =
-      "桌面工作台开启订阅优先后，兼容的自动文本请求先用 Codex 或 Antigravity 官方默认模型。手动锁定、专用能力、超长或订阅不可用时沿用下列配置。" +
+      "全站聊天与推理任务优先使用本机在线的 Codex / Antigravity 个人订阅（支持按账号选型与调强度）；离线、超时、失败或需多模态/联网能力时自动切换至下列 AiHubMix 备用配置。" +
       row.boundary;
-    row.source = "本机订阅优先（启用时） · 原通道 " + row.source;
-    row.statusText = "原通道 · " + row.statusText;
+    row.source = "订阅优先（Codex / Antigravity） · 备用 " + row.source;
+    row.statusText = "备用通道 · " + row.statusText;
     row.usageNote =
-      "CLI 回执统一计入「小序多引擎 · 个人订阅」，本行仅统计原通道。" +
+      "CLI 回执统一计入「小序多引擎 · 个人订阅」，本行仅统计备用通道。" +
       row.usageNote;
   }
   return {

@@ -1015,7 +1015,9 @@ export class CloudWorker {
     });
     if (this.store.getJob(job.id)?.status === "cancelled") return;
     let response;
-    try {
+    if (compiler.isRelay && typeof this.config.compileQuotaFallback === "function") {
+      response = await this.config.compileQuotaFallback(instructions, compileImages, this.config.compileMaxOutputTokens, compiler.model);
+    } else try {
       response = await this.#createCompileResponse(compiler, instructions, compileImages);
     } catch (error) {
       const msg = String(error?.message || "");

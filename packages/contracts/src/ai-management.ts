@@ -4,7 +4,7 @@ export const aiFeatures = [
     name: "小序多引擎 · 个人订阅",
     group: "小序",
     href: "/my-workspace?assistant=chat&engines=1",
-    boundary: "Windows 桌面端在「多引擎 · 订阅账号」管理本机 Codex 与 Antigravity 个人订阅，所有订阅账号统一与小序共用同一对话聊天界面。启用「小序 · 订阅优先」后，自动文本任务优先使用本人指定的在线订阅（可配置第二订阅），保留小序历史、工具与派单；失败、离线、繁忙或超限时沿用原通道，可能计费。桌面端 1.18.0 起可按账号查看官方 CLI 返回的额度窗口与重置时间。余量仅本机展示，不参与自动选型；仅记录设备上报的用量，订阅权益与超额设置以服务商为准。",
+    boundary: "Windows 桌面端在「多引擎 · 订阅账号」管理本机 Codex 与 Antigravity 个人订阅，所有订阅账号统一与小序共用同一对话聊天界面。全站聊天推理对话任务优先使用本人在线的 Codex / Antigravity 个人订阅（支持按账号选型与调推理强度），保留小序历史、工具与派单；离线、超时、失败或需多模态/联网能力时自动切换至 AiHubMix 备用通道，可能计费。桌面端 1.18.0 起可按账号查看官方 CLI 返回的额度窗口与重置时间。余量仅本机展示，不参与自动选型；仅记录设备上报的用量，订阅权益与超额设置以服务商为准。",
     kind: "fixed",
   },
   {
@@ -254,8 +254,15 @@ export const aiFeatures = [
 
 export type AiFeatureId = (typeof aiFeatures)[number]["id"];
 export const subscriptionFeatures: readonly AiFeatureId[] = [
-  "assistant_chat", "assistant_intent", "assistant_task_planner", "assistant_employee",
-  "compass_analysis", "product_titles", "product_standards", "aigc_commerce_script",
+  "assistant_chat",
+  "assistant_intent",
+  "assistant_task_planner",
+  "assistant_employee",
+  "compass_analysis",
+  "product_titles",
+  "product_standards",
+  "aigc_compile",
+  "aigc_commerce_script",
 ];
 export type AiFeatureKind = (typeof aiFeatures)[number]["kind"];
 export type AiModelChoice = {

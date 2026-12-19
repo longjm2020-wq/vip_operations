@@ -655,10 +655,10 @@ export async function askAssistantModel(
       !options.subscriptionOnly &&
       (notice?.endsWith(" · 本机订阅优先") || (await subscriptionOnline()))
     ) {
-      notice = "本轮使用备用通道";
+      notice = "本轮使用 AiHubMix 备用通道";
       traceSteps.push({
-        title: "本轮使用备用通道",
-        detail: "订阅忙碌、结果不可用或当前请求需要其他能力",
+        title: "本轮使用 AiHubMix 备用通道",
+        detail: "订阅离线、忙碌或当前请求需多模态/联网能力，已自动切换至备用通道",
         status: "done",
         kind: "routine",
       });

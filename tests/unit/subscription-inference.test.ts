@@ -17,6 +17,8 @@ const body = {
 };
 describe("小序订阅优先", () => {
   it("只传已注册文本任务，不传上游鉴权、推理记录、媒体或专用搜索请求", () => {
+    expect(subscriptionFeatures).toContain("aigc_compile");
+    expect(subscriptionFeatures).toContain("aigc_commerce_script");
     for (const id of subscriptionFeatures) {
       const task = makeTextTask(id, {
         ...body,
