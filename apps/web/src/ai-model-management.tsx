@@ -482,11 +482,12 @@ export function AiModelManagementPage({
     let succeeded = 0;
     let totalTokens = 0;
     const unitMap = new Map<string, number>();
-    for (const row of all) {
+    for (const row of activeFeatures) {
       requests += row.usage.requests;
       succeeded += row.usage.succeeded;
       if (row.usage.totalTokens) totalTokens += row.usage.totalTokens;
       for (const a of row.usage.amounts) {
+        if (/openrouter/i.test(a.unit)) continue;
         unitMap.set(a.unit, (unitMap.get(a.unit) ?? 0) + a.amount);
       }
     }
@@ -681,12 +682,12 @@ export function AiModelManagementPage({
             showSearch
             optionFilterProp="label"
             onChange={(model) => void changeScenarioBatch(scenario, model)}
-            options={choices.map((choice) => ({
-              value: choice.value,
-              label:
-                choice.label + (choice.available ? "" : " · 未配置密钥"),
-              disabled: !choice.available,
-            }))}
+            options={choices
+              .filter((choice) => choice.available)
+              .map((choice) => ({
+                value: choice.value,
+                label: choice.label,
+              }))}
           />
           <Tooltip title={`前往算力渠道：${scenario.channelLabel}`}>
             <Button
@@ -728,11 +729,12 @@ export function AiModelManagementPage({
                   },
                 ]
               : []),
-            ...row.choices.map((choice) => ({
-              value: choice.value,
-              label: choice.label + (choice.available ? "" : " · 未配置密钥"),
-              disabled: !choice.available,
-            })),
+            ...row.choices
+              .filter((choice) => choice.available)
+              .map((choice) => ({
+                value: choice.value,
+                label: choice.label,
+              })),
           ]}
         />
       );
@@ -964,16 +966,6 @@ export function AiModelManagementPage({
                         <strong>{count(usageSummary.totalTokens)}</strong>
                       </div>
                     </div>
-                    {usageSummary.amounts.length > 0 && (
-                      <div className="ai-clean-side-amount">
-                        <span>已回传计费</span>
-                        <strong>
-                          {usageSummary.amounts
-                            .map((a) => `${money(a.amount)} ${a.unit}`)
-                            .join(" · ")}
-                        </strong>
-                      </div>
-                    )}
                     {usageRows.length > 0 && (
                       <div className="ai-clean-top-usage">
                         <span className="ai-clean-top-label">主要消耗</span>

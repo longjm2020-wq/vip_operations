@@ -48,6 +48,7 @@ import {
   controlEmployeeTask,
   supplementEmployeeTask,
   continueEmployeeTask,
+  deleteEmployeeTask,
 } from "./assistant-employees.js";
 import { createGoal, controlGoal, goalDeliveries, listGoals, operatingNotices } from "./assistant-goals.js";
 
@@ -251,6 +252,10 @@ export class AssistantEmployeeController {
     @Body() body: unknown,
   ) {
     return continueEmployeeTask(context(request), id, body);
+  }
+  @Post("tasks/:id/delete")
+  removeTask(@Req() request: AuthRequest, @Param("id") id: string) {
+    return deleteEmployeeTask(context(request), id);
   }
   @Public()
   @Get("video-ref/:fileId")

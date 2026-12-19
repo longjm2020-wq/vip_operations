@@ -184,7 +184,17 @@ const signature = (value: unknown) =>
 async function catalog(c: Context) {
   if (!c.actor.permissions.includes("aigc.use")) return [];
   const config = await engineConfig();
-  return videoProviders(config).flatMap((provider) =>
+  const enabledIds = Array.isArray(config.enabledVideoProviders)
+    ? config.enabledVideoProviders
+    : undefined;
+  return videoProviders(config)
+    .filter(
+      (provider) =>
+        provider.id !== "bailian" &&
+        provider.protocol !== "bailian" &&
+        (!enabledIds || enabledIds.includes(provider.id)),
+    )
+    .flatMap((provider) =>
     provider.models.flatMap((model) => {
       if (model.legacy) return [];
       const route = selectVideoRoute(config, {

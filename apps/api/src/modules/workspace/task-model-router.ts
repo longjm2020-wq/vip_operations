@@ -31,10 +31,14 @@ export interface TieredModelResolution {
 const providerKeyOf = (m: AgentInternalModel) =>
   m.provider === "relay" ? `relay:${m.stationId || ""}` : m.provider || "openrouter";
 
-/** 判断模型引用是否为自动性价比分级模式（未指定或显式传 "auto"）。 */
+/** 判断模型引用是否为自动性价比分级或个人订阅主通道模式（未指定、"auto" 或 "subscription/auto"）。 */
 export function isAutoModelRef(ref?: string | null): boolean {
   const normalized = (ref || "").trim().toLowerCase();
-  return !normalized || normalized === AUTO_CHAT_MODEL_ID;
+  return (
+    !normalized ||
+    normalized === AUTO_CHAT_MODEL_ID ||
+    normalized === "subscription/auto"
+  );
 }
 
 /**

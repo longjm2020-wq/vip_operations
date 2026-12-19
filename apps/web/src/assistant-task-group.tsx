@@ -6,6 +6,7 @@ import {
   Empty,
   Input,
   Modal,
+  Popconfirm,
   Progress,
   Segmented,
   Select,
@@ -18,6 +19,7 @@ import {
   CameraOutlined,
   CheckCircleOutlined,
   CloseCircleOutlined,
+  DeleteOutlined,
   DownOutlined,
   EditOutlined,
   EyeInvisibleOutlined,
@@ -302,6 +304,8 @@ export function TaskGroupListView({
   onEmployeeIdsChange,
   onCreateGroup,
   onOpenGroup,
+  onDeleteGroup,
+  deletingGroupId,
   onRetryLoad,
   onApplyPreset,
 }: {
@@ -325,6 +329,8 @@ export function TaskGroupListView({
   onEmployeeIdsChange: (value: string[]) => void;
   onCreateGroup: () => void;
   onOpenGroup: (taskId: string) => void;
+  onDeleteGroup?: (taskId: string) => Promise<void> | void;
+  deletingGroupId?: string | null;
   onRetryLoad: () => void;
   onApplyPreset?: (presetGoal: string) => void;
 }) {
@@ -741,6 +747,37 @@ export function TaskGroupListView({
                         onClick={(ev) => hideGroup(ev, task.id)}
                       />
                     </Tooltip>
+                  )}
+                  {onDeleteGroup && (
+                    <Popconfirm
+                      title={
+                        running
+                          ? "该执行群仍在执行中，确定停止并删除？"
+                          : "确定删除该执行群？"
+                      }
+                      okText="删除"
+                      cancelText="取消"
+                      okButtonProps={{
+                        danger: true,
+                        loading: deletingGroupId === task.id,
+                      }}
+                      onConfirm={(ev) => {
+                        ev?.stopPropagation();
+                        void onDeleteGroup(task.id);
+                      }}
+                      onCancel={(ev) => ev?.stopPropagation()}
+                    >
+                      <Button
+                        type="text"
+                        size="small"
+                        danger
+                        icon={<DeleteOutlined />}
+                        aria-label="删除执行群"
+                        title="删除执行群"
+                        loading={deletingGroupId === task.id}
+                        onClick={(ev) => ev.stopPropagation()}
+                      />
+                    </Popconfirm>
                   )}
                 </div>
               </div>

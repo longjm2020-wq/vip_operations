@@ -16,6 +16,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Popconfirm,
   Select,
   Segmented,
   Spin,
@@ -27,6 +28,7 @@ import {
   ApartmentOutlined,
   AuditOutlined,
   CameraOutlined,
+  DeleteOutlined,
   DownOutlined,
   EditOutlined,
   FileMarkdownOutlined,
@@ -1601,6 +1603,7 @@ export function AssistantEmployeesPanel({
   }, [createProjectSignal, select]);
   const [editingEmployee, setEditingEmployee] = useState(false),
     [sending, setSending] = useState(false),
+    [deletingGroupId, setDeletingGroupId] = useState<string | null>(null),
     [error, setError] = useState("");
   const [applyingSkills, setApplyingSkills] = useState(false),
     [skillResult, setSkillResult] = useState<EmployeeSkillsApplied>();
@@ -1887,6 +1890,21 @@ export function AssistantEmployeesPanel({
       message.success("已保留已完成成果，从断点继续推进");
     } catch (e) {
       message.error((e as Error).message);
+    }
+  };
+  const deleteTaskGroup = async (taskId: string) => {
+    setDeletingGroupId(taskId);
+    try {
+      await api(`${root}/tasks/${taskId}/delete`, "POST");
+      if (inGroupRoom && groupTaskId === taskId) {
+        changeEmployee(undefined);
+      }
+      await refresh();
+      message.success("已删除执行群");
+    } catch (e) {
+      message.error((e as Error).message);
+    } finally {
+      setDeletingGroupId((cur) => (cur === taskId ? null : cur));
     }
   };
   const usesUnifiedWorkbenchComposer = Boolean(
@@ -2417,6 +2435,8 @@ export function AssistantEmployeesPanel({
               }
               onCreateGroup={() => void send()}
               onOpenGroup={(id) => changeEmployee(groupRoomPrefix + id)}
+              onDeleteGroup={deleteTaskGroup}
+              deletingGroupId={deletingGroupId}
               onRetryLoad={() => void tasks.refetch()}
               onApplyPreset={(presetGoal) => updateDraft({ goal: presetGoal })}
             />
@@ -2984,41 +3004,74 @@ export function AssistantEmployeesPanel({
                     const title =
                       task.groupName || defaultTaskGroupName(task.goal);
                     return (
-                      <button
+                      <div
                         key={task.id}
-                        type="button"
-                        className={`workspace-sublist-row${activeRoom ? " is-active" : ""}`}
-                        title={title}
-                        onClick={() =>
-                          changeEmployee(groupRoomPrefix + task.id)
-                        }
+                        className={`workspace-sublist-row-wrap${activeRoom ? " is-active" : ""}`}
                       >
-                        <span
-                          className="workspace-sublist-icon"
-                          data-tone={
-                            running
-                              ? "teal"
-                              : task.status === "NEEDS_USER"
-                                ? "amber"
-                                : "blue"
+                        <button
+                          type="button"
+                          className={`workspace-sublist-row${activeRoom ? " is-active" : ""}`}
+                          title={title}
+                          onClick={() =>
+                            changeEmployee(groupRoomPrefix + task.id)
                           }
                         >
-                          <i
-                            className="employee-group-dot"
-                            data-status={
+                          <span
+                            className="workspace-sublist-icon"
+                            data-tone={
                               running
-                                ? "busy"
+                                ? "teal"
                                 : task.status === "NEEDS_USER"
-                                  ? "warn"
-                                  : "done"
+                                  ? "amber"
+                                  : "blue"
                             }
-                            aria-hidden="true"
-                          />
-                        </span>
-                        <span className="workspace-sublist-row-text">
-                          {title}
-                        </span>
-                      </button>
+                          >
+                            <i
+                              className="employee-group-dot"
+                              data-status={
+                                running
+                                  ? "busy"
+                                  : task.status === "NEEDS_USER"
+                                    ? "warn"
+                                    : "done"
+                              }
+                              aria-hidden="true"
+                            />
+                          </span>
+                          <span className="workspace-sublist-row-text">
+                            {title}
+                          </span>
+                        </button>
+                        <Popconfirm
+                          title={
+                            running
+                              ? "该执行群仍在执行中，确定停止并删除？"
+                              : "确定删除该执行群？"
+                          }
+                          okText="删除"
+                          cancelText="取消"
+                          okButtonProps={{
+                            danger: true,
+                            loading: deletingGroupId === task.id,
+                          }}
+                          onConfirm={(ev) => {
+                            ev?.stopPropagation();
+                            void deleteTaskGroup(task.id);
+                          }}
+                          onCancel={(ev) => ev?.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            className="workspace-sublist-row-action"
+                            aria-label={`删除执行群 ${title}`}
+                            title="删除执行群"
+                            disabled={deletingGroupId === task.id}
+                            onClick={(ev) => ev.stopPropagation()}
+                          >
+                            <DeleteOutlined />
+                          </button>
+                        </Popconfirm>
+                      </div>
                     );
                   })
                 ) : (

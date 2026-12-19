@@ -169,9 +169,14 @@ export async function aiModelManagement(
     rows(
       db,
       `SELECT feature_id,unit,sum(value)::text AS amount FROM (
-      SELECT feature_id,amount_unit AS unit,amount AS value,started_at FROM public.ai_model_usage WHERE amount IS NOT NULL
-      UNION ALL SELECT feature_id,credit_unit AS unit,credits AS value,started_at FROM public.ai_model_usage WHERE credits IS NOT NULL
-      ) values_by_unit WHERE $1::int=0 OR started_at>=now()-($1::int*interval '1 day') GROUP BY 1,unit`,
+      SELECT feature_id,amount_unit AS unit,amount AS value,started_at,source FROM public.ai_model_usage WHERE amount IS NOT NULL
+      UNION ALL SELECT feature_id,credit_unit AS unit,credits AS value,started_at,source FROM public.ai_model_usage WHERE credits IS NOT NULL AND COALESCE(credit_unit,'') NOT ILIKE '%openrouter%'
+      ) values_by_unit
+      WHERE ($1::int=0 OR started_at>=now()-($1::int*interval '1 day'))
+        AND COALESCE(source,'') NOT IN ('openrouter.ai','api.runware.ai')
+        AND COALESCE(unit,'') NOT ILIKE '%openrouter%'
+        AND feature_id NOT IN ('assistant_team','mastra_team','deerflow_team','director_storyboard','director_reference','assistant_browser','agentai_speech','agentai_voice_clone')
+      GROUP BY 1,unit`,
       days,
     ),
     rows(

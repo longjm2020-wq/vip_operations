@@ -1484,3 +1484,65 @@ export async function continueEmployeeTask(
   });
   return readEmployeeTask(c, id);
 }
+
+
+/** 永久删除当前用户的子任务执行群；若被目标表引用则仅删除执行群视图并取消运行，防止级联误删目标。 */
+export async function deleteEmployeeTask(c: Context, id: string) {
+  requireAssistant(c);
+  parse(uuid, id);
+  await db.$transaction(async (tx) => {
+    const owned = await one(
+      tx,
+      `SELECT r.id, r.status
+       FROM public.personal_assistant_employee_tasks t
+       JOIN public.personal_assistant_team_runs r
+         ON r.id=t.run_id AND r.user_id=t.user_id
+       WHERE r.id=$1::uuid AND t.user_id=$2::bigint
+       FOR UPDATE`,
+      id,
+      c.actor.id,
+    );
+    if (!owned) fail("NOT_FOUND", "该执行群不存在或已删除", 404);
+
+    let linkedToGoal = false;
+    try {
+      const ref = await one(
+        tx,
+        `SELECT 1 AS hit FROM public.personal_assistant_goals
+         WHERE user_id=$2::bigint AND active_run_id=$1::uuid
+         UNION ALL
+         SELECT 1 AS hit FROM public.personal_assistant_goal_rounds
+         WHERE user_id=$2::bigint AND run_id=$1::uuid
+         LIMIT 1`,
+        id,
+        c.actor.id,
+      );
+      linkedToGoal = Boolean(ref);
+    } catch {
+      // 未部署目标表的精简测试库或旧表结构中视作无目标引用
+      linkedToGoal = false;
+    }
+
+    if (linkedToGoal) {
+      await tx.$executeRawUnsafe(
+        `UPDATE public.personal_assistant_team_runs
+         SET status='CANCELED', stage='执行群已删除', lease_id=NULL, heartbeat_at=NULL, updated_at=now()
+         WHERE id=$1::uuid AND user_id=$2::bigint AND status IN ${active}`,
+        id,
+        c.actor.id,
+      );
+      await tx.$executeRawUnsafe(
+        "DELETE FROM public.personal_assistant_employee_tasks WHERE run_id=$1::uuid AND user_id=$2::bigint",
+        id,
+        c.actor.id,
+      );
+    } else {
+      await tx.$executeRawUnsafe(
+        "DELETE FROM public.personal_assistant_team_runs WHERE id=$1::uuid AND user_id=$2::bigint",
+        id,
+        c.actor.id,
+      );
+    }
+  });
+  return { deleted: true, id };
+}

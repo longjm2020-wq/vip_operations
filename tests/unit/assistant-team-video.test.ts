@@ -4,7 +4,11 @@ import sharp from "sharp";
 import type { Context } from "../../apps/api/src/core.js";
 import { videoGenerationSchema } from "../../packages/contracts/src/assistant-agent.js";
 const fixture = vi.hoisted(() => ({
-  config: { videoSecrets: { TEST_KEY: "fixture-only", AGENTAI_API_KEY: "" } },
+  config: {
+    videoSecrets: { TEST_KEY: "fixture-only", AGENTAI_API_KEY: "", BAILIAN_VIDEO_API_KEY: "bailian-key" },
+    enabledVideoProviders: undefined as string[] | undefined,
+  } as Record<string, unknown> & { videoSecrets: Record<string, string> },
+  extraProviders: [] as Array<Record<string, unknown>>,
   submit: vi.fn(),
   poll: vi.fn(),
   save: vi.fn(),
@@ -68,6 +72,7 @@ vi.mock("../../apps/api/src/modules/workspace/agent-models.js", () => ({
 }));
 vi.mock("../../packages/aigc-engine/team-video.mjs", () => ({
   videoProviders: () => [
+    ...fixture.extraProviders,
     {
       id: "fixture",
       label: "测试视频",
@@ -451,5 +456,69 @@ describe("team video model adapter", () => {
     await expect(
       readSignedTeamVideoRef(fileId, jobId, expires, sig),
     ).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("完全排除已停用的阿里云百炼视频以及不在 enabledVideoProviders 白名单内的供应商", async () => {
+    fixture.extraProviders = [
+      {
+        id: "bailian",
+        label: "阿里云百炼 · 北京",
+        protocol: "bailian",
+        keyEnv: "BAILIAN_VIDEO_API_KEY",
+        baseUrl: "https://dashscope.aliyuncs.com",
+        models: [
+          {
+            id: "minimax-h3",
+            model: "MiniMax/MiniMax-H3",
+            label: "MiniMax/MiniMax-H3",
+            inputMode: "first-frame",
+            maxImages: 1,
+            durations: [5, 10],
+            aspects: ["16:9"],
+            resolutions: ["720p"],
+          },
+        ],
+      },
+      {
+        id: "disabled-vendor",
+        label: "停用渠道",
+        protocol: "agentai",
+        keyEnv: "TEST_KEY",
+        baseUrl: "https://example.invalid",
+        models: [
+          {
+            id: "legacy",
+            model: "legacy-video",
+            label: "旧视频",
+            inputMode: "first-frame",
+            maxImages: 1,
+            durations: [5],
+            aspects: ["16:9"],
+            resolutions: ["720p"],
+          },
+        ],
+      },
+    ];
+    fixture.config.enabledVideoProviders = ["fixture"];
+    fixture.config.publicBaseUrl = "https://vip.example.com";
+    fixture.config.sessionSecret = "test-secret";
+
+    try {
+      const list = await publicTeamVideoCatalog({
+        requestId: randomUUID(),
+        actor: {
+          id: "1",
+          username: "admin",
+          displayName: "管理员",
+          roleCodes: ["SUPER_ADMIN"],
+          permissions: ["aigc.use"],
+        },
+      } as Context);
+      expect(list.map((item) => item.model)).toEqual(["fixture-first"]);
+      expect(list.some((item) => /百炼|MiniMax-H3/i.test(item.name))).toBe(false);
+    } finally {
+      fixture.extraProviders = [];
+      fixture.config.enabledVideoProviders = undefined;
+    }
   });
 });
