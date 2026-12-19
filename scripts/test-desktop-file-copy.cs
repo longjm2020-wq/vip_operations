@@ -81,7 +81,7 @@ public class ExplorerCopySmoke {
         Native("ValidateWindow",window,true,false);
     }
     async Task Shortcut(object window,string key,string expected) {
-        var shot=await Task.Run(()=>Native("Capture",window,null,true));
+        var shot=await Task.Run(()=>Native("Capture",window,null,true,true));
         if(shot.GetType().GetField("Popup").GetValue(shot)!=null)throw new Exception("Explorer has a popup");
         var evidence=await (Task<string>)Call("Observe",window);
         if(evidence!=expected)throw new Exception("Explorer did not prove file selection/clipboard for "+key);
