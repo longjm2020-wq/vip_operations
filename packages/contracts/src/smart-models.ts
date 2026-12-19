@@ -6,6 +6,16 @@ import {
 } from "./frontier-chat-models.js";
 
 /**
+ * 判断模型是否为 AiHubMix 承载的 Google Gemini Decision 专用决策路由模型。
+ */
+export function isAiHubMixDecisionModel(modelId: string): boolean {
+  if (!modelId) return false;
+  return /^(?:models\/|google\/|gemini\/)?gemini-decision-[12](?:$|[-/:@])/i.test(
+    modelId.trim(),
+  );
+}
+
+/**
  * 为仅返回标准 OpenAI `/v1/models` 列表（无 `capabilities` / `supported_parameters` 元数据）的
  * 聚合中转站（如 AiHubMix）推断聊天模型的多模态视觉与严格结构化输出能力。
  */
@@ -13,16 +23,22 @@ export function inferOpenAiChatCapabilities(modelId: string): {
   vision: boolean;
   structured: boolean;
 } {
-  if (!modelId || isLegacyOrWeakChatModel(modelId)) {
+  if (!modelId) {
+    return { vision: false, structured: false };
+  }
+  if (isAiHubMixDecisionModel(modelId)) {
+    return { vision: true, structured: true };
+  }
+  if (isLegacyOrWeakChatModel(modelId)) {
     return { vision: false, structured: false };
   }
   const id = modelId.toLowerCase();
   const structured =
-    /(?:^|[/:_.\s-])(?:gpt-4o|gpt-4\.1|gpt-5|gpt-6|chatgpt-4o|o1|o3|o4|gemini-[234]|claude-(?:3[.-][57]|4|5|(?:fable|opus|sonnet|haiku)-[345])|deepseek-(?:chat|reasoner|v[34]|r1)|qwen(?:2\.5|3|-max|-plus)|qwq|grok-[34])(?:[/:_.-]|$)/.test(
+    /(?:^|[/:_.\s-])(?:gpt-4o|gpt-4\.1|gpt-5|gpt-6|chatgpt-4o|o1|o3|o4|gemini-(?:[234]|helium)|claude-(?:3[.-][57]|4|5|(?:fable|opus|sonnet|haiku)-[345])|deepseek-(?:chat|reasoner|v[34]|r1)|qwen(?:2\.5|3|-max|-plus)|qwq|grok-[34])(?:[/:_.-]|$)/.test(
       id,
     );
   const vision =
-    /(?:^|[/:_.\s-])(?:gpt-4o|gpt-4\.1|gpt-5|gpt-6|chatgpt-4o|o3|o4|gemini-[234]|claude-(?:3[.-][57]|4|5|(?:fable|opus|sonnet|haiku)-[345])|qwen[^/\s]*vl|grok-[34]|grok-[^/\s]*vision)(?:[/:_.-]|$)/.test(
+    /(?:^|[/:_.\s-])(?:gpt-4o|gpt-4\.1|gpt-5|gpt-6|chatgpt-4o|o3|o4|gemini-(?:[234]|helium)|claude-(?:3[.-][57]|4|5|(?:fable|opus|sonnet|haiku)-[345])|qwen[^/\s]*vl|grok-[34]|grok-[^/\s]*vision)(?:[/:_.-]|$)/.test(
       id,
     );
   return { vision, structured };
@@ -30,11 +46,11 @@ export function inferOpenAiChatCapabilities(modelId: string): {
 
 /**
  * 判断中转站聊天模型是否支持透传 `reasoning_effort` 参数，
- * 避免向 DeepSeek Chat / GPT-4o / GPT-4.1 等非推理端点透传该字段引发 HTTP 400。
+ * 避免向 DeepSeek Chat / GPT-4o / GPT-4.1 或 Decisions API 等非推理端点透传该字段引发 HTTP 400。
  */
 export function supportsRelayReasoningEffort(modelId: string): boolean {
-  if (!modelId) return false;
-  return /(?:^|[/:_-])(?:o1|o3|o4|gpt-5|gpt-6|gemini-(?:2\.5|3|4)|claude-(?:3[.-]7|4|5|(?:fable|opus|sonnet|haiku)-[45])|grok-3-mini|grok-4)(?:[/:_.-]|$)/i.test(
+  if (!modelId || isAiHubMixDecisionModel(modelId)) return false;
+  return /(?:^|[/:_-])(?:o1|o3|o4|gpt-5|gpt-6|gemini-(?:2\.5|3|4|helium)|claude-(?:3[.-]7|4|5|(?:fable|opus|sonnet|haiku)-[45])|grok-3-mini|grok-4)(?:[/:_.-]|$)/i.test(
     modelId.trim(),
   );
 }
@@ -42,6 +58,8 @@ export function supportsRelayReasoningEffort(modelId: string): boolean {
 export interface AiHubMixAllowedSpec {
   model: string;
   name: string;
+  category: SmartModelCategory;
+  decision?: boolean;
   vision: boolean;
   tools: boolean;
   structured: boolean;
@@ -55,103 +73,53 @@ function normalizeRelayModelToken(value: string): string {
     .trim();
 }
 
-/** AiHubMix 精选接入的 12 个前沿聊天/推理模型（按指定顺序固定展示）。 */
+/** AiHubMix 精选接入的 5 款模型（4 款前沿聊天/推理 + 1 款专用决策路由，按指定顺序固定展示）。 */
 export const aihubmixAllowedModels: readonly AiHubMixAllowedSpec[] = [
   {
-    model: "gpt-6.2-astra",
-    name: "GPT-6.2 Astra",
+    model: "gpt-6.3-astra",
+    name: "GPT-6.3 Astra",
+    category: "chat",
     vision: true,
     tools: true,
     structured: true,
-    matches: (t) => /\bgpt\s+6\s+2\s+astra\b/.test(t),
+    matches: (t) => /\bgpt\s+6\s+3\s+astra\b/.test(t),
   },
   {
     model: "gpt-6.2-sol",
     name: "GPT-6.2 Sol",
+    category: "chat",
     vision: true,
     tools: true,
     structured: true,
     matches: (t) => /\bgpt\s+6\s+2\s+sol\b/.test(t),
   },
   {
-    model: "claude-fable-5-2",
-    name: "Claude Fable 5.2",
-    vision: true,
-    tools: true,
-    structured: true,
-    matches: (t) => /\bclaude\b/.test(t) && /\bfable\b/.test(t) && /\b5\s+2\b/.test(t),
-  },
-  {
-    model: "claude-opus-5-5",
-    name: "Claude Opus 5.5",
-    vision: true,
-    tools: true,
-    structured: true,
-    matches: (t) => /\bclaude\b/.test(t) && /\bopus\b/.test(t) && /\b5\s+5\b/.test(t),
-  },
-  {
-    model: "claude-sonnet-5-5",
-    name: "Claude Sonnet 5.5",
-    vision: true,
-    tools: true,
-    structured: true,
-    matches: (t) => /\bclaude\b/.test(t) && /\bsonnet\b/.test(t) && /\b5\s+5\b/.test(t),
-  },
-  {
     model: "gemini-4-neon",
     name: "Gemini 4 Neon",
+    category: "chat",
     vision: true,
     tools: true,
     structured: true,
     matches: (t) => /\bgemini\s*4(?:\s+0)?\s+neon\b/.test(t),
   },
   {
-    model: "gemini-4-hydrogen",
-    name: "Gemini 4 Hydrogen",
+    model: "gemini-helium",
+    name: "Gemini Helium",
+    category: "chat",
     vision: true,
     tools: true,
     structured: true,
-    matches: (t) => /\bgemini\s*4(?:\s+0)?\s+hydrogen\b/.test(t),
+    matches: (t) => /\bgemini(?:\s*4(?:\s+0)?)?\s+helium\b/.test(t),
   },
   {
-    model: "gemini-4-carbon",
-    name: "Gemini 4 Carbon",
+    model: "gemini-decision-2",
+    name: "Gemini Decision 2",
+    category: "other",
+    decision: true,
     vision: true,
-    tools: true,
+    tools: false,
     structured: true,
-    matches: (t) => /\bgemini\s*4(?:\s+0)?\s+carbon\b/.test(t),
-  },
-  {
-    model: "gemini-4-argon",
-    name: "Gemini 4 Argon",
-    vision: true,
-    tools: true,
-    structured: true,
-    matches: (t) => /\bgemini\s*4(?:\s+0)?\s+argon\b/.test(t),
-  },
-  {
-    model: "gemini-3.8-flash",
-    name: "Gemini 3.8 Flash",
-    vision: true,
-    tools: true,
-    structured: true,
-    matches: (t) => /\bgemini\s*3\s+8\s+flash\b/.test(t),
-  },
-  {
-    model: "deepseek-v4.1-flash-1017",
-    name: "DeepSeek V4.1 Flash 1017",
-    vision: false,
-    tools: true,
-    structured: true,
-    matches: (t) => /\bdeepseek\b/.test(t) && /\bv?4\s+1\s+flash\s+1017\b/.test(t),
-  },
-  {
-    model: "deepseek-v4-pro-0813",
-    name: "DeepSeek V4 Pro 0813",
-    vision: false,
-    tools: true,
-    structured: true,
-    matches: (t) => /\bdeepseek\b/.test(t) && /\bv?4\s+pro\s+0813\b/.test(t),
+    matches: (t) => /\bgemini\s+decision\s+2\b/.test(t),
   },
 ] as const;
 
@@ -574,7 +542,7 @@ export function classifySmartModel(
 
   const id = modelId.toLowerCase();
   if (
-    /(?:embed|embedding|rerank|bge-|moderation|omni-moderation|whisper-classify|text-embedding)/.test(
+    /(?:embed|embedding|rerank|bge-|moderation|omni-moderation|whisper-classify|text-embedding|gemini-decision)/.test(
       id,
     )
   )

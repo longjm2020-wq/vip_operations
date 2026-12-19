@@ -342,12 +342,18 @@ export async function aiModelManagement(
       row.source = aihubmixStation
         ? `${aihubmixStation.name} · ${AIHUBMIX_DECISIONS_ENDPOINT}`
         : `AiHubMix · ${AIHUBMIX_DECISIONS_ENDPOINT}`;
+      const decisionVerifiedAt = aihubmixStation?.models.find(
+        (m) => m.model === GEMINI_DECISION_MODEL,
+      )?.verifiedAt;
       if (!aihubmixStation || !encryptionReady()) {
         row.status = "unconfigured";
         row.statusText = "请先在算力渠道启用并保存 AiHubMix 密钥";
       } else if (last?.status === "success") {
         row.status = "ready";
         row.statusText = "最近智能决策调用成功";
+      } else if (decisionVerifiedAt) {
+        row.status = "ready";
+        row.statusText = "测速验证通过，已就绪";
       } else if (last?.status === "failed") {
         row.status = "configured";
         row.statusText = "已配置 AiHubMix；最近一次决策调用失败（自动回退静态路由）";

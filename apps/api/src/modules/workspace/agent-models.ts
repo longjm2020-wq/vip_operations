@@ -386,6 +386,8 @@ export async function agentModelCandidates() {
   ]);
   const imageModels = agentaiImageCandidates(agentaiRow);
   const verifiedRelayDefault =
+    relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-helium/i.test(m.actual)) ||
+    relay.find((m) => Boolean(m.chatVerifiedAt) && /gpt-6\.2-sol/i.test(m.actual)) ||
     relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-4-argon/i.test(m.actual)) ||
     relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-3\.8-flash/i.test(m.actual)) ||
     relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-4-neon/i.test(m.actual)) ||

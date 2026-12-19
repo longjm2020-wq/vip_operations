@@ -29,7 +29,10 @@ import {
   usesMaxCompletionTokens,
 } from "./modules/workspace/runware-connection.js";
 import { evaluateFrontierChatModel } from "../../../packages/contracts/src/frontier-chat-models.js";
-import { isAiHubMixBaseUrl } from "../../../packages/contracts/src/smart-models.js";
+import {
+  isAiHubMixBaseUrl,
+  matchAiHubMixAllowedModel,
+} from "../../../packages/contracts/src/smart-models.js";
 import { applyRelayPromptCaching } from "./modules/workspace/prompt-cache.js";
 
 export type ChatProviderKind =
@@ -191,10 +194,16 @@ export async function collectAllChatCandidates(options: {
       : Array.isArray(st.model_catalog)
         ? (st.model_catalog as Row[])
         : [];
+    const isAiHubMix = isAiHubMixBaseUrl(baseUrl);
     for (const m of stationCatalog) {
       if (m.category !== "chat" || m.available === false) continue;
       const modelId = String(m.model || "").trim();
       if (!modelId) continue;
+      // 对 AiHubMix 严格按精选白名单放行聊天候选，阻断旧快照模型与专用决策模型误入聊天回退池
+      if (isAiHubMix) {
+        const spec = matchAiHubMixAllowedModel(modelId, String(m.name || ""));
+        if (!spec || spec.category !== "chat") continue;
+      }
       const hasTools = Boolean(m.tools);
       const hasStructured = Boolean(m.structured);
       const parameters = [
@@ -275,9 +284,9 @@ export async function collectAllChatCandidates(options: {
 
   const costTier = (modelId: string): number => {
     const lower = modelId.toLowerCase();
-    if (/(?:argon|hydrogen|flash|mini|nano|haiku|lite)/i.test(lower)) return 0;
+    if (/(?:helium|argon|hydrogen|flash|mini|nano|haiku|lite)/i.test(lower)) return 0;
     if (/(?:sol|sonnet|neon|deepseek)/i.test(lower)) return 1;
-    if (/(?:opus|fable)/i.test(lower)) return 3;
+    if (/(?:gpt-6\.[23]-astra|opus|fable)/i.test(lower)) return 3;
     return 2;
   };
 

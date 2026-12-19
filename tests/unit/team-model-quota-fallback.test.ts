@@ -136,6 +136,24 @@ describe("team model cross-provider quota fallback", () => {
     catalogOverride.models = [astra, sol, mockModels[0]];
     await resolveTeamModel(opts);
     expect(routeDecision).toHaveBeenCalledTimes(1);
+
+    // 验证 gpt-6.3-astra 同样走同站 gpt-6.2-sol 优先护栏
+    routeDecision.mockClear();
+    const astra63 = relay("gpt-6.3-astra");
+    catalogOverride.models = [astra63, sol];
+    expect(await resolveTeamModel(opts)).toMatchObject({
+      id: sol.id,
+      selectionReason: expect.stringContaining("同站"),
+    });
+    expect(routeDecision).not.toHaveBeenCalled();
+
+    // 验证现行 4 款聊天模型（含 standard 档 gemini-helium）跨档触发动态决策路由
+    routeDecision.mockClear();
+    const neon = relay("gemini-4-neon");
+    const helium = relay("gemini-helium");
+    catalogOverride.models = [astra63, sol, neon, helium];
+    await resolveTeamModel(opts);
+    expect(routeDecision).toHaveBeenCalledTimes(1);
   });
 
   it("skips same-provider models when runware is exhausted and switches to a healthy provider", async () => {

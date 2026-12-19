@@ -532,12 +532,15 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
       [
         encryptSecret("aihubmix-key"),
         JSON.stringify([
-          { model: "gpt-6.2-astra", name: "GPT-6.2 Astra", category: "chat", available: true, vision: true, structured: true, tools: true },
+          { model: "gpt-6.3-astra", name: "GPT-6.3 Astra", category: "chat", available: true, vision: true, structured: true, tools: true },
           { model: "gpt-6.2-sol", name: "GPT-6.2 Sol", category: "chat", available: true, vision: true, structured: true, tools: true },
+          { model: "gpt-6.2-astra", name: "GPT-6.2 Astra", category: "chat", available: true, vision: true, structured: true, tools: true },
+          { model: "gemini-decision-2", name: "Gemini Decision 2", category: "other", available: true, vision: true, structured: true, tools: false },
         ]),
         JSON.stringify({
-          "gpt-6.2-astra": { verifiedAt: new Date().toISOString() },
+          "gpt-6.3-astra": { verifiedAt: new Date().toISOString() },
           "gpt-6.2-sol": { verifiedAt: new Date().toISOString() },
+          "gpt-6.2-astra": { verifiedAt: new Date().toISOString() },
         }),
       ],
     );
@@ -548,7 +551,7 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
       vi.fn(async (_url: string, init?: RequestInit) => {
         const body = JSON.parse(String(init?.body || "{}"));
         triedModels.push(String(body.model));
-        if (body.model === "gpt-6.2-astra") {
+        if (body.model === "gpt-6.3-astra") {
           return new Response(
             JSON.stringify({ error: { message: "Model quota restricted for this key" } }),
             { status: 403, headers: { "Content-Type": "application/json" } },
@@ -572,7 +575,9 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
       messages: [{ role: "user", content: "短剧剧本规划" }],
     });
     expect(result.candidate.modelId).toBe("gpt-6.2-sol");
-    expect(triedModels).toEqual(["gpt-6.2-astra", "gpt-6.2-sol"]);
+    expect(triedModels).toEqual(["gpt-6.3-astra", "gpt-6.2-sol"]);
+    expect(triedModels).not.toContain("gpt-6.2-astra");
+    expect(triedModels).not.toContain("gemini-decision-2");
     expect(
       isProviderCoolingDown("relay:44444444-4444-4444-8444-444444444444"),
     ).toBe(false);

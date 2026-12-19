@@ -8,10 +8,10 @@ import { fail, parse, type Context } from "../../core.js";
 import { requireAIConfiguration } from "../analytics/ai.js";
 import type { TeamModelTier } from "./team-models.js";
 
-/** AiHubMix 承载 Google Gemini Decision 1 的专用 Decisions API 端点。 */
+/** AiHubMix 承载 Google Gemini Decision 2 的专用 Decisions API 端点。 */
 export const AIHUBMIX_DECISIONS_ENDPOINT =
   "https://aihubmix.com/gemini/v1beta/decisions";
-export const GEMINI_DECISION_MODEL = "gemini-decision-1";
+export const GEMINI_DECISION_MODEL = "gemini-decision-2";
 
 export type DecisionDeliveryPriority =
   | "cost_first"
@@ -191,7 +191,7 @@ export function resolveTeamRoutingFromAnswers(
   const guardSuffix = guardrailNotes.length
     ? ` · 护栏：${guardrailNotes.join("；")}`
     : "";
-  const reason = `Gemini Decision 1 智能编排 → ${tierLabel}（倾向:${deliveryPriority} · 返工风险:${reworkRisk.toFixed(2)} · 置信度:${tierConfidence.toFixed(2)}${mediaTier !== "none" ? ` · 媒体:${mediaTier}` : ""}）${guardSuffix}`;
+  const reason = `Gemini Decision 2 智能编排 → ${tierLabel}（倾向:${deliveryPriority} · 返工风险:${reworkRisk.toFixed(2)} · 置信度:${tierConfidence.toFixed(2)}${mediaTier !== "none" ? ` · 媒体:${mediaTier}` : ""}）${guardSuffix}`;
 
   return {
     rawTier,
@@ -245,7 +245,7 @@ export async function postAiHubMixDecision(
   if (!conn) {
     fail(
       "AIHUBMIX_DECISION_NOT_READY",
-      "尚未启用并配置 AiHubMix 算力中转站密钥，无法调用 gemini-decision-1",
+      "尚未启用并配置 AiHubMix 算力中转站密钥，无法调用 gemini-decision-2",
       503,
     );
   }
@@ -268,7 +268,7 @@ export async function postAiHubMixDecision(
     const text = await res.text().catch(() => "");
     fail(
       "DECISION_API_FAILED",
-      `gemini-decision-1 决策接口调用失败（HTTP ${res.status}）${text ? `: ${text.slice(0, 180)}` : ""}`,
+      `gemini-decision-2 决策接口调用失败（HTTP ${res.status}）${text ? `: ${text.slice(0, 180)}` : ""}`,
       502,
     );
   }
@@ -326,7 +326,61 @@ export async function decideTeamModelRouting(options: {
   }
 }
 
-/** 管理员在线验证/调试接口：实时测试 gemini-decision-1 对指定会话文本的智能编排决策。 */
+/** 对 AiHubMix 专用 Decisions API 端点执行轻量连通性测速探活并纳入中央计量。 */
+export async function probeAiHubMixDecisionEndpoint(
+  apiKey: string,
+  model: string,
+  signal: AbortSignal,
+): Promise<{ latencyMs: number }> {
+  const startedAt = Date.now();
+  const res = await aiFetch("ai_decision_router", AIHUBMIX_DECISIONS_ENDPOINT, {
+    method: "POST",
+    redirect: "error",
+    signal,
+    headers: {
+      "x-goog-api-key": apiKey,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      input: [{ type: "text", text: "XUTI connectivity check." }],
+      questions: {
+        connectivity_ok: {
+          type: "noul",
+          instructions: "Is this a valid connectivity check?",
+        },
+      },
+    }),
+  });
+  const latencyMs = Math.max(1, Date.now() - startedAt);
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => {});
+    fail(
+      "RELAY_PROBE_FAILED",
+      `决策模型测速失败（HTTP ${res.status}），请核对模型权限或余额`,
+      502,
+    );
+  }
+  const data = (await res.json().catch(() => null)) as Record<
+    string,
+    unknown
+  > | null;
+  const answers =
+    data?.answers && typeof data.answers === "object"
+      ? (data.answers as Record<string, Record<string, unknown>>)
+      : undefined;
+  const noul = answers?.connectivity_ok?.noul;
+  if (typeof noul !== "number" || !Number.isFinite(noul)) {
+    fail(
+      "RELAY_PROBE_FAILED",
+      "决策模型返回结构未通过校验，未标记已验证",
+      502,
+    );
+  }
+  return { latencyMs };
+}
+
+/** 管理员在线验证/调试接口：实时测试 gemini-decision-2 对指定会话文本的智能编排决策。 */
 export async function testAiHubMixDecisionRoute(
   c: Context,
   input: unknown,

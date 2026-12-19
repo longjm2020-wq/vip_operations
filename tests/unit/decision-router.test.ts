@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
+  GEMINI_DECISION_MODEL,
   buildTeamRoutingQuestions,
   resolveTeamRoutingFromAnswers,
 } from "../../apps/api/src/modules/workspace/decision-router.js";
 import { compressOldToolMessages } from "../../apps/api/src/modules/workspace/token-actuary.js";
 
-describe("gemini-decision-1 model routing & actuary visual folding", () => {
+describe("gemini-decision-2 model routing & actuary visual folding", () => {
+  it("uses gemini-decision-2 as the active decision router model", () => {
+    expect(GEMINI_DECISION_MODEL).toBe("gemini-decision-2");
+  });
+
   it("builds valid Decisions API v1beta questions schema", () => {
     const q = buildTeamRoutingQuestions();
     expect(q.needs_vision.type).toBe("noul");
@@ -57,7 +62,7 @@ describe("gemini-decision-1 model routing & actuary visual folding", () => {
       media_tier: { choice: "commercial_final", confidence: 0.9 },
     });
     expect(res.desiredTier).toBe("strong");
-    expect(res.reason).toContain("Gemini Decision 1 智能编排");
+    expect(res.reason).toContain("Gemini Decision 2 智能编排");
   });
 
   it("calms down overkill strong -> standard on cost_first low-risk tasks", () => {

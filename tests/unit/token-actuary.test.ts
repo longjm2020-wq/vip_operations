@@ -101,6 +101,35 @@ it("budgets eligible AiHubMix writes conservatively only when unreported, never 
   });
 });
 
+it("prices gpt-6.3-astra, gemini-helium, and gemini-decision-2 accurately", () => {
+  expect(estimateModelCostRmb("gpt-6.3-astra", 100000, 10000)).toBe(8.7);
+  expect(estimateModelCostRmb("gpt-6.3-astra", 300000, 10000)).toBe(39.15);
+  const astra63Write = extractUsageSample(
+    {
+      usage: {
+        prompt_tokens: 5000,
+        completion_tokens: 500,
+        prompt_tokens_details: { cached_tokens: 1000 },
+      },
+    },
+    "gpt-6.3-astra",
+    "relay",
+    true,
+  )!;
+  expect(astra63Write).toMatchObject({
+    estimatedWrites: true,
+    exactCost: false,
+    costRmb: 0.4379,
+  });
+  // gemini-helium: $1.65/M in, $0.0825/M cached, $8.25/M out -> 100k in (40k cached) + 10k out
+  // usd = (60k * 1.65 + 40k * 0.0825 + 10k * 8.25) / 1e6 = 0.099 + 0.0033 + 0.0825 = 0.1848 -> * 7.25 = 1.3398
+  expect(estimateModelCostRmb("gemini-helium", 100000, 10000, 40000)).toBe(
+    1.3398,
+  );
+  // gemini-decision-2: $0.10/M input, 0 output -> 100k in = $0.01 * 7.25 = 0.0725
+  expect(estimateModelCostRmb("gemini-decision-2", 100000, 0)).toBe(0.0725);
+});
+
 const owner = (id = "1"): Context => ({
   actor: {
     id,

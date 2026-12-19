@@ -115,6 +115,8 @@ describe("全站任务难易度评估与极致性价比算力分级路由", () =
     expect(classifyModelCostBucket("gpt-6.2-sol")).toBe("flagship");
     expect(classifyModelCostBucket("claude-sonnet-5-5")).toBe("flagship");
     expect(classifyModelCostBucket("gpt-6.2-astra")).toBe("ultra");
+    expect(classifyModelCostBucket("gpt-6.3-astra")).toBe("ultra");
+    expect(classifyModelCostBucket("gemini-helium")).toBe("balanced");
     expect(classifyModelCostBucket("claude-opus-5-5")).toBe("ultra");
     expect(classifyModelCostBucket("claude-fable-5-2")).toBe("ultra");
   });
@@ -133,6 +135,40 @@ describe("全站任务难易度评估与极致性价比算力分级路由", () =
     expect(pick("simple", true)).toBe("gemini-3.8-flash");
     expect(pick("standard", false)).toBe("deepseek-v4-pro-0813");
     expect(pick("standard", true)).toBe("gemini-4-hydrogen");
+    expect(pick("complex", false)).toBe("gpt-6.2-sol");
+    expect(pick("complex", true)).toBe("gpt-6.2-sol");
+  });
+
+  it("在 AiHubMix 现行 4 款聊天模型池内合理分档且绝不自动乱烧 gpt-6.3-astra", () => {
+    const hubChatModels: AgentInternalModel[] = [
+      "gpt-6.3-astra",
+      "gpt-6.2-sol",
+      "gemini-4-neon",
+      "gemini-helium",
+    ].map((id) => ({
+      id: `relay/s1/${id}`,
+      actual: id,
+      provider: "relay",
+      stationId: "s1",
+      name: id,
+      displayName: `${id} · AiHubMix`,
+      vision: true,
+      pdf: false,
+      structured: true,
+      parameters: ["tools", "structured_outputs"],
+      chatVerifiedAt: "2026-12-19T00:00:00Z",
+    }));
+    const pick = (tier: "simple" | "standard" | "complex", vision: boolean) =>
+      [...hubChatModels].sort(
+        (a, b) =>
+          scoreModelForTaskTier(a.actual, tier, vision) -
+          scoreModelForTaskTier(b.actual, tier, vision),
+      )[0].actual;
+
+    expect(pick("simple", false)).toBe("gemini-helium");
+    expect(pick("simple", true)).toBe("gemini-helium");
+    expect(pick("standard", false)).toBe("gemini-helium");
+    expect(pick("standard", true)).toBe("gemini-helium");
     expect(pick("complex", false)).toBe("gpt-6.2-sol");
     expect(pick("complex", true)).toBe("gpt-6.2-sol");
   });

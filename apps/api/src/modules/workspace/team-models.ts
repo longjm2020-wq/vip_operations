@@ -109,7 +109,7 @@ export async function resolveTeamModel(options: {
   vision?: boolean;
   pdf?: boolean;
   structured?: boolean;
-  /** 可选任务提示摘要：自动路由且未固定默认型号时交由 gemini-decision-1 动态决策性价比/质量/效率档位。 */
+  /** 可选任务提示摘要：自动路由且未固定默认型号时交由 gemini-decision-2 动态决策性价比/质量/效率档位。 */
   promptText?: string;
   /** First-pass routine goal work only, never a fixed or explicitly ordered choice. */
   routineGoal?: boolean;
@@ -313,7 +313,7 @@ export async function resolveTeamModel(options: {
     if (options.routineGoal && top?.aiHubMix && decision?.deliveryPriority !== "quality_first" &&
         !decision?.needsVision && !options.orchestrator && !options.vision && !options.pdf &&
         options.difficulty !== "complex" && top?.provider === "relay" &&
-        top.stationId && top.actual === "gpt-6.2-astra") {
+        top.stationId && (top.actual === "gpt-6.2-astra" || top.actual === "gpt-6.3-astra")) {
       // Only reorder the already verified, eligible pool. Do not widen access or change channels.
       const sol = available.find(m => m.provider === "relay" && m.stationId === top.stationId &&
         m.actual === "gpt-6.2-sol" && teamModelTier(m) === teamModelTier(top) &&

@@ -28,16 +28,16 @@ export const MODEL_COST_BUCKET_LABELS: Record<ModelCostBucket, string> = {
 };
 
 /**
- * 识别模型所属成本梯队（与 AiHubMix 精选 12 档及其他常见中转站模型全兼容）：
+ * 识别模型所属成本梯队（兼容 AiHubMix 现行精选 4 款聊天模型及其他常见中转站模型）：
  * - economy : flash / mini / nano / haiku / lite / argon / turbo / deepseek-v4.1-flash 等（成本约为旗舰的 1/15~1/25）
- * - balanced: gemini-4-hydrogen / gemini-4-carbon / deepseek-v4-pro / qwen-plus / gpt-4.1 等（成本约为旗舰的 1/4~1/6）
+ * - balanced: gemini-helium / gemini-4-hydrogen / gemini-4-carbon / deepseek-v4-pro / qwen-plus / gpt-4.1 等（成本约为旗舰的 1/4~1/6）
  * - flagship: gpt-6.2-sol / claude-sonnet / gemini-4-neon / gemini-pro / gpt-5 / qwen-max 等高性价比主力旗舰
- * - ultra   : gpt-6.2-astra / claude-opus / claude-fable 等超高单价旗舰（仅用户显式指定或兜底时启用，绝不自动乱烧）
+ * - ultra   : gpt-6.3-astra / gpt-6.2-astra / claude-opus / claude-fable 等超高单价旗舰（仅用户显式指定或兜底时启用，绝不自动乱烧）
  */
 export function classifyModelCostBucket(modelId: string): ModelCostBucket {
   const id = (modelId || "").toLowerCase();
   if (!id) return "balanced";
-  if (/(?:gpt-6\.2-astra|claude[^/\s]*opus|claude[^/\s]*fable|\bo1-pro\b|\bo3-pro\b)/i.test(id)) {
+  if (/(?:gpt-6\.[23]-astra|claude[^/\s]*opus|claude[^/\s]*fable|\bo1-pro\b|\bo3-pro\b)/i.test(id)) {
     return "ultra";
   }
   if (
@@ -48,7 +48,7 @@ export function classifyModelCostBucket(modelId: string): ModelCostBucket {
     return "economy";
   }
   if (
-    /(?:gemini-4-hydrogen|gemini-4-carbon|deepseek-v4-pro|deepseek-chat|deepseek-v3|qwen[^/\s]*plus|gpt-4\.1(?!-nano|-mini)|gpt-4o(?!-mini)|doubao|glm|kimi|moonshot)/i.test(
+    /(?:gemini-helium|gemini-4-helium|gemini-4-hydrogen|gemini-4-carbon|deepseek-v4-pro|deepseek-chat|deepseek-v3|qwen[^/\s]*plus|gpt-4\.1(?!-nano|-mini)|gpt-4o(?!-mini)|doubao|glm|kimi|moonshot)/i.test(
       id,
     )
   ) {
@@ -93,6 +93,7 @@ export function scoreModelForTaskTier(
       ? finePreference([
           /gemini-3\.8-flash/i,
           /gemini-4-argon/i,
+          /gemini-helium/i,
           /gemini-4-hydrogen/i,
           /flash/i,
           /mini|nano|haiku|lite/i,
@@ -104,6 +105,7 @@ export function scoreModelForTaskTier(
           /gemini-3\.8-flash/i,
           /gemini-4-argon/i,
           /flash|nano|mini|turbo|lite/i,
+          /gemini-helium/i,
           /gemini-4-hydrogen/i,
           /deepseek-v4-pro/i,
         ]);
@@ -119,6 +121,7 @@ export function scoreModelForTaskTier(
     };
     const pref = needsVision
       ? finePreference([
+          /gemini-helium/i,
           /gemini-4-hydrogen/i,
           /gemini-4-carbon/i,
           /gemini-3\.8-flash/i,
@@ -128,6 +131,7 @@ export function scoreModelForTaskTier(
           /claude-sonnet/i,
         ])
       : finePreference([
+          /gemini-helium/i,
           /deepseek-v4-pro/i,
           /gemini-4-carbon/i,
           /gemini-4-hydrogen/i,
@@ -152,7 +156,9 @@ export function scoreModelForTaskTier(
         /gpt-6\.2-sol/i,
         /claude-sonnet/i,
         /gemini-4-neon/i,
+        /gemini-helium/i,
         /gemini-4-carbon/i,
+        /gpt-6\.3-astra/i,
         /gpt-6\.2-astra/i,
         /claude-opus/i,
         /claude-fable/i,
@@ -162,7 +168,9 @@ export function scoreModelForTaskTier(
         /claude-sonnet/i,
         /deepseek-v4-pro/i,
         /gemini-4-neon/i,
+        /gemini-helium/i,
         /gemini-4-carbon/i,
+        /gpt-6\.3-astra/i,
         /gpt-6\.2-astra/i,
         /claude-opus/i,
         /claude-fable/i,

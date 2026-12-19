@@ -20,6 +20,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   aihubmixAllowedModels,
   isAiHubMixBaseUrl,
+  isAiHubMixDecisionModel,
   smartCategoryLabels,
   type RelayStationModel,
   type RelayStationView,
@@ -164,7 +165,7 @@ function AiHubMixConnection({
                 : {}),
           })
         ).data as RelayStationView;
-        // 首次接入并保存有效密钥时，自动同步 12 款前沿对话模型目录
+        // 首次接入并保存有效密钥时，自动同步精选模型目录
         if (!station && !clearKey && res?.id) {
           await api(
             `/ai-model-management/smart/stations/${res.id}/sync`,
@@ -181,7 +182,7 @@ function AiHubMixConnection({
         ? "AiHubMix 密钥已清除并停用"
         : station
           ? "连接已保存"
-          : "AiHubMix 已接入并同步 12 款模型目录",
+          : `AiHubMix 已接入并同步 ${aihubmixAllowedModels.length} 款模型目录`,
     );
   };
 
@@ -272,7 +273,7 @@ function AiHubMixConnection({
     return aihubmixAllowedModels.map((spec) => ({
       model: spec.model,
       name: spec.name,
-      category: "chat" as const,
+      category: spec.category,
       vision: spec.vision,
       tools: spec.tools,
       structured: spec.structured,
@@ -293,7 +294,15 @@ function AiHubMixConnection({
   }, [allModels, search, verifyFilter]);
 
   const verifiedCount = allModels.filter((m) => Boolean(m.verifiedAt)).length;
-  const hasChatModel = Boolean(station && station.categoryCounts.chat > 0);
+  const verifiedChatCount = allModels.filter(
+    (m) => m.category === "chat" && Boolean(m.verifiedAt),
+  ).length;
+  const hasProbeableModel = Boolean(
+    station &&
+      station.models.some(
+        (m) => m.category === "chat" || isAiHubMixDecisionModel(m.model),
+      ),
+  );
   const ready = Boolean(
     !dirty &&
       station &&
@@ -366,7 +375,7 @@ function AiHubMixConnection({
               size="small"
               icon={<ThunderboltOutlined />}
               loading={busy === "probe-all"}
-              disabled={!!busy || !ready || !hasChatModel}
+              disabled={!!busy || !ready || !hasProbeableModel}
               onClick={probeAll}
             >
               批量测速
@@ -375,7 +384,7 @@ function AiHubMixConnection({
               size="small"
               icon={<SafetyCertificateOutlined />}
               loading={busy === "set-primary"}
-              disabled={!!busy || !ready || verifiedCount === 0}
+              disabled={!!busy || !ready || verifiedChatCount === 0}
               onClick={setPrimary}
             >
               设为聊天主力
@@ -406,7 +415,7 @@ function AiHubMixConnection({
       <ChannelSection
         surface="subtle"
         title="连接凭据"
-        description="精准同步 12 款前沿对话与推理模型，密钥在服务器加密保存"
+        description="精准同步 4 款前沿对话/推理模型与 1 款专用决策路由模型，密钥在服务器加密保存"
       >
         <div className="ai-ch-key-bar">
           <label
@@ -459,13 +468,13 @@ function AiHubMixConnection({
         <div className="ai-ch-meta-line">
           {station?.catalogAt
             ? `已验证 ${verifiedCount}/${allModels.length} 款模型 · 最近同步：${new Date(station.catalogAt).toLocaleString("zh-CN")}`
-            : "保存密钥后自动同步 12 款前沿模型，点击「批量测速」即可启用至全站对话与 AI 员工"}
+            : `保存密钥后自动同步 ${aihubmixAllowedModels.length} 款精选模型，点击「批量测速」即可启用至全站对话、AI 员工与智能决策路由`}
         </div>
       </ChannelSection>
 
       <ChannelSection
         title={`可用模型 (${rows.length})`}
-        description="测速验证通过后自动进入小序对话与 AI 员工主力路由"
+        description="对话模型测速通过后自动进入小序对话与 AI 员工路由；Gemini Decision 2 走专用 Decisions 端点负责毫秒级自动选型"
         extra={
           <Space wrap size={8}>
             <Input
@@ -508,7 +517,14 @@ function AiHubMixConnection({
                     <div className="ai-ch-model-name">{m.name}</div>
                     <div className="ai-ch-model-id">{m.model}</div>
                     <div className="ai-ch-tag-row">
-                      <Tag>{smartCategoryLabels[m.category]}</Tag>
+                      {isAiHubMixDecisionModel(m.model) ? (
+                        <>
+                          <Tag color="blue">决策路由</Tag>
+                          <Tag>0输出Token</Tag>
+                        </>
+                      ) : (
+                        <Tag>{smartCategoryLabels[m.category]}</Tag>
+                      )}
                       {m.vision && <Tag>识图</Tag>}
                       {m.tools && <Tag>工具</Tag>}
                       {m.structured && <Tag>结构化</Tag>}
@@ -551,7 +567,9 @@ function AiHubMixConnection({
                 width: 120,
                 align: "right",
                 render: (_, m) =>
-                  station && m.synced && m.category === "chat" ? (
+                  station &&
+                  m.synced &&
+                  (m.category === "chat" || isAiHubMixDecisionModel(m.model)) ? (
                     <Button
                       size="small"
                       loading={busy === `probe-${m.model}`}

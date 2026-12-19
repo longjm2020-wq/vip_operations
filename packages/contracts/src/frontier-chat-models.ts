@@ -65,7 +65,7 @@ export function isLegacyOrWeakChatModel(
   if (
     /(?:^|:)(?:batch|async|asynchronous)(?=:|$)/.test(id) ||
     /(:free|:extended|:nitro)$/.test(id) ||
-    /(?:embed|embedding|rerank|bge-|moderation|whisper|tts|speech|audio|dall-e|imagen|flux|seedance|wanx)/.test(
+    /(?:embed|embedding|rerank|bge-|moderation|whisper|tts|speech|audio|dall-e|imagen|flux|seedance|wanx|gemini-decision)/.test(
       id,
     )
   ) {
@@ -166,13 +166,16 @@ export function evaluateFrontierChatModel(input: {
 
   const isCodingStrong =
     !isLegacy &&
-    /(?:opus|sonnet|fable|codex|coder|gpt-6|gpt-5|astra|sol|\bo[34]\b|o3-|o4-|deepseek-r|deepseek-v[3-9]|deepseek:v[3-9]|gemini-(?:2\.5|3|4)|gemini:4|carbon|neon|argon|(?:^|[-/:@])pro(?:[-/.:\s]|$)|thinking|reasoning|qwen[^/]*max|grok-4)/.test(
+    /(?:opus|sonnet|fable|codex|coder|gpt-6|gpt-5|astra|sol|\bo[34]\b|o3-|o4-|deepseek-r|deepseek-v[3-9]|deepseek:v[3-9]|gemini-(?:2\.5|3|4)|gemini:4|carbon|neon|argon|helium|(?:^|[-/:@])pro(?:[-/.:\s]|$)|thinking|reasoning|qwen[^/]*max|grok-4)/.test(
       combined,
     );
 
   let tier: "flagship" | "standard" | "fast" = "standard";
   if (isFast && !/(?:opus|sonnet|codex|astra|pro)/.test(combined)) {
     tier = "fast";
+  } else if (/\bhelium\b/.test(combined) && !/(?:opus|sonnet|astra|neon)/.test(combined)) {
+    // Gemini Helium 定位为高速均衡主力档，避免与旗舰档混排导致自动路由跳过动态决策
+    tier = "standard";
   } else if (isCodingStrong) {
     tier = "flagship";
   }

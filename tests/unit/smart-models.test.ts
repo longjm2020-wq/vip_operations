@@ -57,6 +57,7 @@ import {
   evaluateAndAllocateSmartModels,
   inferOpenAiChatCapabilities,
   isAiHubMixBaseUrl,
+  isAiHubMixDecisionModel,
   smartPresetWeights,
   supportsRelayReasoningEffort,
   type RawChannelCandidate,
@@ -65,6 +66,7 @@ import {
 import {
   applySmartAllocations,
   deleteRelayStation,
+  listRelayStations,
   normalizeRelayBaseUrl,
   postRelayStationChat,
   probeAllRelayStationModels,
@@ -714,7 +716,7 @@ describe("relay stations and smart routing DB integration", () => {
     ).toBe(true);
   });
 
-  it("curates the 12 specified frontier models for AiHubMix, normalizes console URLs, probes in batch, and filters reasoning_effort safely", async () => {
+  it("curates the 5 specified models for AiHubMix (4 chat + 1 decision), normalizes console URLs, probes in batch, and filters reasoning_effort safely", async () => {
     expect(
       normalizeRelayBaseUrl("https://console.aihubmix.com/statistics"),
     ).toBe("https://aihubmix.com/v1");
@@ -727,27 +729,25 @@ describe("relay stations and smart routing DB integration", () => {
     expect(isAiHubMixBaseUrl("https://aihubmix.com/v1")).toBe(true);
     expect(isAiHubMixBaseUrl("https://relay.example.com/v1")).toBe(false);
 
-    const expectedTwelve = [
-      "gpt-6.2-astra",
+    const expectedFive = [
+      "gpt-6.3-astra",
       "gpt-6.2-sol",
-      "claude-fable-5-2",
-      "claude-opus-5-5",
-      "claude-sonnet-5-5",
       "gemini-4-neon",
-      "gemini-4-hydrogen",
-      "gemini-4-carbon",
-      "gemini-4-argon",
-      "gemini-3.8-flash",
-      "deepseek-v4.1-flash-1017",
-      "deepseek-v4-pro-0813",
+      "gemini-helium",
+      "gemini-decision-2",
     ];
-    expect(aihubmixAllowedModels.map((m) => m.model)).toEqual(expectedTwelve);
+    expect(aihubmixAllowedModels.map((m) => m.model)).toEqual(expectedFive);
+    expect(classifySmartModel("gemini-decision-2")).toBe("other");
+    expect(isAiHubMixDecisionModel("gemini-decision-2")).toBe(true);
+    expect(isAiHubMixDecisionModel("gemini-helium")).toBe(false);
 
-    for (const id of expectedTwelve) {
+    for (const id of expectedFive) {
       const caps = inferOpenAiChatCapabilities(id);
       expect(caps.structured).toBe(true);
-      expect(caps.vision).toBe(!id.startsWith("deepseek"));
-      expect(supportsRelayReasoningEffort(id)).toBe(!id.startsWith("deepseek"));
+      expect(caps.vision).toBe(true);
+      expect(supportsRelayReasoningEffort(id)).toBe(
+        !isAiHubMixDecisionModel(id),
+      );
     }
     expect(inferOpenAiChatCapabilities("gpt-3.5-turbo")).toEqual({
       vision: false,
@@ -756,6 +756,7 @@ describe("relay stations and smart routing DB integration", () => {
     expect(supportsRelayReasoningEffort("gpt-4o")).toBe(false);
 
     const postedBodies: Record<string, unknown>[] = [];
+    const decisionBodies: Record<string, unknown>[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string | URL, init?: RequestInit) => {
@@ -765,26 +766,37 @@ describe("relay stations and smart routing DB integration", () => {
             data: [
               { id: "gpt-3.5-turbo", object: "model", owned_by: "openai" },
               { id: "gpt-6.2-astra", object: "model", owned_by: "openai" },
-              { id: "gpt-6.2-sol", object: "model", owned_by: "openai" },
               { id: "claude-fable-5-2", object: "model", owned_by: "anthropic" },
-              { id: "claude-opus-5-5", object: "model", owned_by: "anthropic" },
-              { id: "claude-sonnet-5-5", object: "model", owned_by: "anthropic" },
+              { id: "gpt-6.3-astra", object: "model", owned_by: "openai" },
+              { id: "gpt-6.2-sol", object: "model", owned_by: "openai" },
               { id: "gemini-4-neon", object: "model", owned_by: "google" },
-              { id: "gemini-4-hydrogen", object: "model", owned_by: "google" },
-              { id: "gemini-4-carbon", object: "model", owned_by: "google" },
-              { id: "gemini-4-argon", object: "model", owned_by: "google" },
-              { id: "gemini-3.8-flash", object: "model", owned_by: "google" },
+              // 故意省略 gemini-helium 与 gemini-decision-2 验证白名单自动补齐
               { id: "deepseek-v4.1-flash-1017", object: "model", owned_by: "deepseek" },
-              // 故意省略 deepseek-v4-pro-0813 验证未列出时仍按白名单精确补齐
               { id: "unrelated-image-model", object: "model", owned_by: "other" },
             ],
+          });
+        }
+        if (target === "https://aihubmix.com/gemini/v1beta/decisions") {
+          const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          decisionBodies.push(body);
+          return json({
+            answers: {
+              connectivity_ok: { noul: 0.99, confidence: 0.99 },
+            },
           });
         }
         if (target === "https://aihubmix.com/v1/chat/completions") {
           const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
           postedBodies.push(body);
-          if (body.model === "deepseek-v4-pro-0813") {
-            return json({ error: { message: "model unavailable" } }, 502);
+          if (body.model === "gpt-6.3-astra" && body.max_tokens !== undefined) {
+            return json(
+              {
+                error: {
+                  message: "Unsupported parameter: 'max_tokens' is not supported, use 'max_completion_tokens'.",
+                },
+              },
+              400,
+            );
           }
           const msg = String(
             (body.messages as Array<{ content?: string }> | undefined)?.[0]
@@ -812,39 +824,49 @@ describe("relay stations and smart routing DB integration", () => {
     expect(saved.baseUrl).toBe("https://aihubmix.com/v1");
 
     const synced = await syncRelayStation(admin(), saved.id);
-    expect(synced.models.map((m) => m.model)).toEqual(expectedTwelve);
-    expect(synced.models.find((m) => m.model === "gpt-6.2-astra")).toMatchObject({
+    expect(synced.models.map((m) => m.model)).toEqual(expectedFive);
+    expect(synced.categoryCounts).toEqual({
+      chat: 4,
+      image: 0,
+      video: 0,
+      audio: 0,
+      other: 1,
+    });
+    expect(synced.models.find((m) => m.model === "gpt-6.3-astra")).toMatchObject({
+      category: "chat",
+      vision: true,
+      structured: true,
+      tools: true,
+    });
+    expect(synced.models.find((m) => m.model === "gemini-helium")).toMatchObject({
+      category: "chat",
       vision: true,
       structured: true,
       tools: true,
     });
     expect(
-      synced.models.find((m) => m.model === "deepseek-v4.1-flash-1017"),
+      synced.models.find((m) => m.model === "gemini-decision-2"),
     ).toMatchObject({
-      vision: false,
+      category: "other",
+      vision: true,
       structured: true,
-      tools: true,
-    });
-    expect(
-      synced.models.find((m) => m.model === "deepseek-v4-pro-0813"),
-    ).toMatchObject({
-      vision: false,
-      structured: true,
-      tools: true,
+      tools: false,
     });
 
     const batchProbe = await probeAllRelayStationModels(admin(), saved.id);
-    expect(batchProbe.total).toBe(12);
-    expect(batchProbe.succeeded).toBe(11);
-    expect(batchProbe.failed).toBe(1);
+    expect(batchProbe.total).toBe(5);
+    expect(batchProbe.succeeded).toBe(5);
+    expect(batchProbe.failed).toBe(0);
+    expect(decisionBodies).toHaveLength(1);
+    expect(decisionBodies[0]).toMatchObject({ model: "gemini-decision-2" });
     expect(
-      batchProbe.station.models.find((m) => m.model === "gpt-6.2-astra")
+      batchProbe.station.models.find((m) => m.model === "gpt-6.3-astra")
         ?.verifiedAt,
     ).toBeTruthy();
     expect(
-      batchProbe.station.models.find((m) => m.model === "deepseek-v4-pro-0813")
+      batchProbe.station.models.find((m) => m.model === "gemini-decision-2")
         ?.verifiedAt,
-    ).toBeNull();
+    ).toBeTruthy();
 
     const teamPicked = await resolveTeamModel({
       orchestrator: true,
@@ -855,23 +877,27 @@ describe("relay stations and smart routing DB integration", () => {
     expect(teamPicked.stationId).toBe(saved.id);
 
     const catalog = await agentModelCandidates();
-    expect(catalog.models[0]?.provider).toBe("relay");
-    expect(catalog.models[0]?.stationId).toBe(saved.id);
-    expect(catalog.defaultModel).toBe(`relay/${saved.id}/gemini-4-argon`);
+    expect(catalog.models.map((m) => m.actual)).toEqual([
+      "gpt-6.3-astra",
+      "gpt-6.2-sol",
+      "gemini-4-neon",
+      "gemini-helium",
+    ]);
+    expect(catalog.defaultModel).toBe(`relay/${saved.id}/gemini-helium`);
 
     const primaryRes = await setRelayStationAsPrimaryChat(admin(), saved.id);
     expect(
       primaryRes.applied.some(
         (a) =>
           a.feature === "assistant_chat" &&
-          a.model === `relay/${saved.id}/gemini-4-argon`,
+          a.model === `relay/${saved.id}/gemini-helium`,
       ),
     ).toBe(true);
     expect(
       primaryRes.applied.some(
         (a) =>
           a.feature === "assistant_employee" &&
-          a.model === `relay/${saved.id}/gemini-4-carbon`,
+          a.model === `relay/${saved.id}/gpt-6.2-sol`,
       ),
     ).toBe(true);
     expect(
@@ -880,15 +906,18 @@ describe("relay stations and smart routing DB integration", () => {
     const mgmtAfter = await aiModelManagement(admin());
     expect(
       mgmtAfter.features.find((f) => f.id === "assistant_chat")?.selection,
-    ).toBe(`relay/${saved.id}/gemini-4-argon`);
+    ).toBe(`relay/${saved.id}/gemini-helium`);
     expect(
       mgmtAfter.features.find((f) => f.id === "compass_analysis")?.selection,
-    ).toBe(`relay/${saved.id}/gemini-4-carbon`);
+    ).toBe(`relay/${saved.id}/gpt-6.2-sol`);
+    expect(
+      mgmtAfter.features.find((f) => f.id === "ai_decision_router")?.status,
+    ).toBe("ready");
 
     await postRelayStationChat(
       saved.id,
       {
-        model: "deepseek-v4.1-flash-1017",
+        model: "gemini-helium",
         reasoning_effort: "low",
         messages: [{ role: "user", content: "hi" }],
       },
@@ -897,7 +926,7 @@ describe("relay stations and smart routing DB integration", () => {
     await postRelayStationChat(
       saved.id,
       {
-        model: "gpt-6.2-astra",
+        model: "gpt-6.3-astra",
         reasoning_effort: "medium",
         messages: [{ role: "user", content: "hi" }],
       },
@@ -905,8 +934,98 @@ describe("relay stations and smart routing DB integration", () => {
     );
 
     const chatCalls = postedBodies.slice(-2);
-    expect(chatCalls[0]).not.toHaveProperty("reasoning_effort");
+    expect(chatCalls[0]).toHaveProperty("reasoning_effort", "low");
     expect(chatCalls[1]).toHaveProperty("reasoning_effort", "medium");
+  });
+
+  it("projects legacy 12-model AiHubMix DB snapshots to the 5 allowed models while preserving sol and neon probe stats", async () => {
+    const legacySnapshot = [
+      { model: "gpt-6.2-astra", name: "GPT-6.2 Astra", category: "chat", available: true, vision: true, tools: true, structured: true, channels: [] },
+      { model: "gpt-6.2-sol", name: "GPT-6.2 Sol", category: "chat", available: true, vision: true, tools: true, structured: true, channels: [] },
+      { model: "claude-fable-5-2", name: "Claude Fable 5.2", category: "chat", available: true, vision: true, tools: true, structured: true, channels: [] },
+      { model: "claude-opus-5-5", name: "Claude Opus 5.5", category: "chat", available: true, vision: true, tools: true, structured: true, channels: [] },
+      { model: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", category: "chat", available: true, vision: true, tools: true, structured: true, channels: [] },
+      { model: "gemini-4-neon", name: "Gemini 4 Neon", category: "chat", available: true, vision: true, tools: true, structured: true, channels: [] },
+      { model: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", category: "chat", available: true, vision: true, tools: true, structured: true, channels: [] },
+      { model: "gemini-4-carbon", name: "Gemini 4 Carbon", category: "chat", available: true, vision: true, tools: true, structured: true, channels: [] },
+      { model: "gemini-4-argon", name: "Gemini 4 Argon", category: "chat", available: true, vision: true, tools: true, structured: true, channels: [] },
+      { model: "gemini-3.8-flash", name: "Gemini 3.8 Flash", category: "chat", available: true, vision: true, tools: true, structured: true, channels: [] },
+      { model: "deepseek-v4.1-flash-1017", name: "DeepSeek V4.1 Flash 1017", category: "chat", available: true, vision: false, tools: true, structured: true, channels: [] },
+      { model: "deepseek-v4-pro-0813", name: "DeepSeek V4 Pro 0813", category: "chat", available: true, vision: false, tools: true, structured: true, channels: [] },
+    ];
+    const saved = await saveRelayStation(admin(), {
+      name: "AiHubMix",
+      baseUrl: "https://aihubmix.com/v1",
+      protocol: "openai",
+      apiKey: "sk-legacy-projection-key",
+      enabled: true,
+    });
+    const solVerifiedAt = "2026-12-18T10:00:00.000Z";
+    const neonVerifiedAt = "2026-12-18T10:05:00.000Z";
+    await fixture.db!.query(
+      `UPDATE ai_relay_stations
+       SET models_snapshot=$2::jsonb,
+           probe_stats=$3::jsonb,
+           catalog_at=now(),
+           verified_at=now()
+       WHERE id=$1::uuid`,
+      [
+        saved.id,
+        JSON.stringify(legacySnapshot),
+        JSON.stringify({
+          "gpt-6.2-astra": { verifiedAt: "2026-12-18T09:59:00.000Z", latencyMs: 1240, status: "success" },
+          "gpt-6.2-sol": { verifiedAt: solVerifiedAt, latencyMs: 1000, status: "success" },
+          "gemini-4-neon": { verifiedAt: neonVerifiedAt, latencyMs: 3240, status: "success" },
+        }),
+      ],
+    );
+
+    const stations = await listRelayStations();
+    const hub = stations.find((s) => s.id === saved.id)!;
+    expect(hub.models.map((m) => m.model)).toEqual([
+      "gpt-6.3-astra",
+      "gpt-6.2-sol",
+      "gemini-4-neon",
+      "gemini-helium",
+      "gemini-decision-2",
+    ]);
+    expect(hub.modelCount).toBe(5);
+    expect(hub.categoryCounts).toEqual({
+      chat: 4,
+      image: 0,
+      video: 0,
+      audio: 0,
+      other: 1,
+    });
+    expect(hub.models.find((m) => m.model === "gpt-6.2-sol")).toMatchObject({
+      verifiedAt: solVerifiedAt,
+      lastLatencyMs: 1000,
+    });
+    expect(hub.models.find((m) => m.model === "gemini-4-neon")).toMatchObject({
+      verifiedAt: neonVerifiedAt,
+      lastLatencyMs: 3240,
+    });
+    expect(hub.models.find((m) => m.model === "gpt-6.3-astra")?.verifiedAt).toBeNull();
+    expect(hub.models.find((m) => m.model === "gemini-helium")?.verifiedAt).toBeNull();
+    expect(hub.models.find((m) => m.model === "gemini-decision-2")?.verifiedAt).toBeNull();
+
+    const overview = await readSmartModelsOverview(admin());
+    const hubOverviewIds = overview.models
+      .filter((m) => m.stationId === saved.id)
+      .map((m) => m.modelId);
+    expect(hubOverviewIds).not.toContain("gpt-6.2-astra");
+    expect(hubOverviewIds).not.toContain("claude-fable-5-2");
+    expect(hubOverviewIds).toContain("gpt-6.3-astra");
+    expect(hubOverviewIds).toContain("gemini-helium");
+    expect(hubOverviewIds).toContain("gemini-decision-2");
+
+    const relayCandidates = await relayModelCandidates();
+    expect(relayCandidates.map((m) => m.actual)).toEqual([
+      "gpt-6.3-astra",
+      "gpt-6.2-sol",
+      "gemini-4-neon",
+      "gemini-helium",
+    ]);
   });
 
   it("probes reasoning models with 256 max_tokens, falls back on 400 reasoning_effort, and accepts array content parts", async () => {

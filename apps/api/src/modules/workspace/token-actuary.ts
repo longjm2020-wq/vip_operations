@@ -63,7 +63,9 @@ const MODEL_PRICE_PER_MILLION_USD: Array<{
   { pattern: /gpt-5\.4-nano|gpt-5-nano|gpt-4\.1-nano/i, input: 0.12, cachedInput: 0.03, output: 0.5 },
   { pattern: /gpt-6|gpt-5|o3|o1/i, input: 2.5, cachedInput: 0.625, output: 10.0 },
   { pattern: /gpt-4\.1|gpt-4o/i, input: 2.0, cachedInput: 0.5, output: 8.0 },
-  // Google Gemini 系列（含 AiHubMix VertexAI Gemini 4 系实测结算单价）
+  // Google Gemini 系列（含 AiHubMix VertexAI Gemini 4 / Helium / Decision 实测结算单价）
+  { pattern: /gemini(?:[-_.\s]?4)?.*helium/i, input: 1.65, cachedInput: 0.0825, output: 8.25 },
+  { pattern: /gemini.*decision/i, input: 0.1, cachedInput: 0.025, output: 0.3 },
   { pattern: /gemini-4.*argon/i, input: 4.4, cachedInput: 1.1, output: 22.0 },
   { pattern: /gemini-4.*neon/i, input: 3.3, cachedInput: 0.825, output: 16.5 },
   { pattern: /gemini-4.*carbon/i, input: 1.65, cachedInput: 0.41, output: 8.25 },
@@ -105,8 +107,8 @@ export function estimateModelCostRmb(
   cachedTokens = 0,
   cacheWriteTokens = 0,
 ): number {
-  // AiHubMix model cards, 2026-12-15. The long-context tier applies to the whole request.
-  const variant = /(?:^|[/:])gpt-6\.2-(astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/i.exec(model)?.[1]?.toLowerCase();
+  // AiHubMix model cards (2026-12-15 / 2026-12-19). The long-context tier applies to the whole request.
+  const variant = /(?:^|[/:])gpt-6\.[23]-(astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/i.exec(model)?.[1]?.toLowerCase();
   const long = inputTokens > 272000;
   const base = variant === "astra" ? 8 : 2;
   const matched = variant
@@ -198,7 +200,7 @@ export function extractUsageSample(
   const writes = reportedNumber(details?.cache_write_tokens ?? usage.cache_write_tokens);
   const estimatedWrites = !receipt && aiHubMix && writes == null &&
     inputTokens >= 1024 && inputTokens > cachedTokens &&
-    /(?:^|[/:])gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/i.test(actualModel);
+    /(?:^|[/:])gpt-6\.[23]-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/i.test(actualModel);
   const costRmb = receipt
     ? roundRmb(receipt.amount * (receipt.unit === "USD" ? USD_TO_RMB : 1))
     : estimateModelCostRmb(actualModel, inputTokens, outputTokens, cachedTokens,

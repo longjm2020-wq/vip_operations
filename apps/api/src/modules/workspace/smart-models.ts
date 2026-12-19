@@ -22,6 +22,7 @@ import {
   evaluateAndAllocateSmartModels,
   inferOpenAiChatCapabilities,
   isAiHubMixBaseUrl,
+  isAiHubMixDecisionModel,
   matchAiHubMixAllowedModel,
   relayProbeSchema,
   relayStationSaveSchema,
@@ -83,6 +84,7 @@ import {
   applyRelayPromptCaching,
   isPromptCacheParamError,
 } from "./prompt-cache.js";
+import { probeAiHubMixDecisionEndpoint } from "./decision-router.js";
 
 const privateV4 = new BlockList();
 const privateV6 = new BlockList();
@@ -242,10 +244,64 @@ export async function readSmartModelSettings(): Promise<SmartModelsSettingsState
   }
 }
 
+/**
+ * 按渠道规则投影规范化模型目录：
+ * 对 AiHubMix 站自动对齐现行精选 5 款白名单（剔除已移除旧模型、露出新接入模型，并保留匹配项既有验证与延迟元数据）。
+ */
+function projectRelayStationModels(
+  baseUrl: string,
+  stationName: string,
+  rawModels: RelayStationModel[],
+): RelayStationModel[] {
+  if (!isAiHubMixBaseUrl(baseUrl) || !rawModels.length) return rawModels;
+  const matchedBySpec = new Map<string, RelayStationModel>();
+  for (const item of rawModels) {
+    const spec = matchAiHubMixAllowedModel(item.model, item.name);
+    if (!spec) continue;
+    const candidate: RelayStationModel = {
+      ...item,
+      model: spec.model,
+      name: spec.name,
+      category: spec.category,
+      available: true,
+      vision: spec.vision,
+      tools: spec.tools,
+      structured: spec.structured,
+    };
+    const existing = matchedBySpec.get(spec.model);
+    if (!existing || item.model === spec.model) {
+      matchedBySpec.set(spec.model, candidate);
+    }
+  }
+  return aihubmixAllowedModels.map((spec) => {
+    const matched = matchedBySpec.get(spec.model);
+    if (matched) return matched;
+    return {
+      model: spec.model,
+      name: spec.name,
+      category: spec.category,
+      available: true,
+      vision: spec.vision,
+      tools: spec.tools,
+      structured: spec.structured,
+      channels: parseOpenAiModelChannels(
+        { id: spec.model, name: spec.name },
+        stationName,
+        spec.category,
+      ),
+    };
+  });
+}
+
 function stationView(row: Row): RelayStationView {
-  const models: RelayStationModel[] = Array.isArray(row.models_snapshot)
+  const rawModels: RelayStationModel[] = Array.isArray(row.models_snapshot)
     ? row.models_snapshot
     : [];
+  const models = projectRelayStationModels(
+    String(row.base_url),
+    String(row.name),
+    rawModels,
+  );
   const probeStats =
     row.probe_stats && typeof row.probe_stats === "object"
       ? (row.probe_stats as Record<string, Row>)
@@ -754,8 +810,9 @@ export async function syncRelayStation(
             if (!spec) continue;
             const candidate: RelayStationModel = {
               ...item,
+              model: spec.model,
               name: spec.name,
-              category: "chat",
+              category: spec.category,
               vision: spec.vision,
               tools: spec.tools,
               structured: spec.structured,
@@ -771,7 +828,7 @@ export async function syncRelayStation(
             return {
               model: spec.model,
               name: spec.name,
-              category: "chat",
+              category: spec.category,
               available: true,
               vision: spec.vision,
               tools: spec.tools,
@@ -779,7 +836,7 @@ export async function syncRelayStation(
               channels: parseOpenAiModelChannels(
                 { id: spec.model, name: spec.name },
                 String(station.name),
-                "chat",
+                spec.category,
               ),
             };
           });
@@ -873,98 +930,154 @@ export async function probeRelayStationModel(
   if (!station.enabled || !station.api_key_encrypted) {
     fail("RELAY_NOT_READY", "请先启用该中转站并保存密钥", 409);
   }
-  const models: RelayStationModel[] = Array.isArray(station.models_snapshot)
-    ? station.models_snapshot
-    : [];
-  const target = models.find((m) => m.model === b.model);
-  if (!target || target.category !== "chat") {
-    fail("RELAY_MODEL_INVALID", "请选择已解析目录中的聊天模型进行测速验证", 400);
-  }
-
   const baseUrl = normalizeRelayBaseUrl(String(station.base_url));
   await assertPublicRelayHost(baseUrl);
+  const rawModels: RelayStationModel[] = Array.isArray(station.models_snapshot)
+    ? station.models_snapshot
+    : [];
+  const models = projectRelayStationModels(
+    baseUrl,
+    String(station.name),
+    rawModels,
+  );
+  const isAiHubMix = isAiHubMixBaseUrl(baseUrl);
+  const target = models.find((m) => m.model === b.model);
+  const isDecisionProbe = Boolean(
+    target && isAiHubMix && isAiHubMixDecisionModel(target.model),
+  );
+  if (!target || (target.category !== "chat" && !isDecisionProbe)) {
+    fail("RELAY_MODEL_INVALID", "请选择已解析目录中的聊天或决策模型进行测速验证", 400);
+  }
+
+  const pruneProbeStats = (stats: Record<string, unknown>) => {
+    if (!isAiHubMix) return stats;
+    const allowedIds = new Set(models.map((m) => m.model));
+    return Object.fromEntries(
+      Object.entries(stats).filter(([id]) => allowedIds.has(id)),
+    );
+  };
+
   const apiKey = decryptSecret(String(station.api_key_encrypted));
   const nonce = randomUUID().slice(0, 8);
   const startedAt = Date.now();
   const signal = AbortSignal.timeout(45000);
 
   try {
-    const useLowReasoning = supportsRelayReasoningEffort(b.model);
-    const runProbeRequest = (includeReasoningEffort: boolean) =>
-      aiFetch("assistant_chat", `${baseUrl}/chat/completions`, {
-        method: "POST",
-        redirect: "error",
+    let latencyMs: number;
+    if (isDecisionProbe) {
+      const probed = await probeAiHubMixDecisionEndpoint(
+        apiKey,
+        target.model,
         signal,
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: b.model,
-          max_tokens: 256,
-          ...(includeReasoningEffort ? { reasoning_effort: "low" } : {}),
-          stream: false,
-          messages: [
-            {
-              role: "user",
-              content: `Reply with exactly this token: ${nonce}`,
-            },
-          ],
-        }),
-      });
-    let res = await runProbeRequest(useLowReasoning);
-    // 部分中转站 OpenAI 兼容层对思考模型不支持 reasoning_effort 字段，遇 400 自动回退无该字段重试一次
-    if (!res.ok && res.status === 400 && useLowReasoning) {
-      void res.body?.cancel().catch(() => {});
-      res = await runProbeRequest(false);
-    }
-    if (!res.ok) {
-      void res.body?.cancel().catch(() => {});
-      fail(
-        "RELAY_PROBE_FAILED",
-        `中转站测速失败（HTTP ${res.status}），请核对模型权限或余额`,
-        502,
       );
-    }
-    const payload = await readBoundedJson(res, 256 * 1024);
-    const rawContent = payload?.choices?.[0]?.message?.content;
-    const content =
-      typeof rawContent === "string"
-        ? rawContent
-        : Array.isArray(rawContent)
+      latencyMs = probed.latencyMs;
+    } else {
+      const useLowReasoning = supportsRelayReasoningEffort(b.model);
+      const runProbeRequest = (
+        includeReasoningEffort: boolean,
+        useMaxCompletionTokens = false,
+      ) =>
+        aiFetch("assistant_chat", `${baseUrl}/chat/completions`, {
+          method: "POST",
+          redirect: "error",
+          signal,
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            model: b.model,
+            ...(useMaxCompletionTokens
+              ? { max_completion_tokens: 256 }
+              : { max_tokens: 256 }),
+            ...(includeReasoningEffort ? { reasoning_effort: "low" } : {}),
+            stream: false,
+            messages: [
+              {
+                role: "user",
+                content: `Reply with exactly this token: ${nonce}`,
+              },
+            ],
+          }),
+        });
+      let useMaxCompletionTokens = false;
+      let res = await runProbeRequest(useLowReasoning, false);
+      // 兼容新代 OpenAI 模型要求使用 max_completion_tokens 替代 max_tokens
+      if (!res.ok && (res.status === 400 || res.status === 422)) {
+        const errText = await res
+          .clone()
+          .text()
+          .then((t) => t.slice(0, 1024))
+          .catch(() => "");
+        if (/max_completion_tokens|unsupported parameter:\s*['"]?max_tokens['"]?/i.test(errText)) {
+          void res.body?.cancel().catch(() => {});
+          useMaxCompletionTokens = true;
+          res = await runProbeRequest(useLowReasoning, true);
+        }
+      }
+      // 部分中转站 OpenAI 兼容层对思考模型不支持 reasoning_effort 字段，遇 400 自动回退无该字段重试一次
+      if (!res.ok && res.status === 400 && useLowReasoning) {
+        void res.body?.cancel().catch(() => {});
+        res = await runProbeRequest(false, useMaxCompletionTokens);
+      }
+      if (!res.ok) {
+        void res.body?.cancel().catch(() => {});
+        fail(
+          "RELAY_PROBE_FAILED",
+          `中转站测速失败（HTTP ${res.status}），请核对模型权限或余额`,
+          502,
+        );
+      }
+      const payload = await readBoundedJson(res, 256 * 1024);
+      const rawContent = payload?.choices?.[0]?.message?.content;
+      const content =
+        typeof rawContent === "string"
           ? rawContent
-              .map((part: unknown) =>
-                part && typeof part === "object" && "text" in part
-                  ? String((part as { text?: unknown }).text || "")
-                  : "",
-              )
-              .join("")
-          : "";
-    if (!content.includes(nonce)) {
-      fail("RELAY_PROBE_FAILED", "模型返回内容未通过校验，未标记已验证", 502);
+          : Array.isArray(rawContent)
+            ? rawContent
+                .map((part: unknown) =>
+                  part && typeof part === "object" && "text" in part
+                    ? String((part as { text?: unknown }).text || "")
+                    : "",
+                )
+                .join("")
+            : "";
+      if (!content.includes(nonce)) {
+        fail("RELAY_PROBE_FAILED", "模型返回内容未通过校验，未标记已验证", 502);
+      }
+      latencyMs = Math.max(1, Date.now() - startedAt);
     }
-    const latencyMs = Math.max(1, Date.now() - startedAt);
-    const probeStats =
+    const probeStats = pruneProbeStats(
       station.probe_stats && typeof station.probe_stats === "object"
         ? { ...(station.probe_stats as Record<string, unknown>) }
-        : {};
+        : {},
+    );
     probeStats[b.model] = {
       verifiedAt: new Date().toISOString(),
       latencyMs,
       status: "success",
     };
-    const updated = (await one(
-      db,
-      "UPDATE public.ai_relay_stations SET probe_stats=$2::jsonb, updated_at=now() WHERE id=$1::uuid RETURNING *",
-      stationId,
-      JSON.stringify(probeStats),
-    ))!;
+    const updated = isAiHubMix
+      ? (await one(
+          db,
+          "UPDATE public.ai_relay_stations SET models_snapshot=$2::jsonb, probe_stats=$3::jsonb, updated_at=now() WHERE id=$1::uuid RETURNING *",
+          stationId,
+          JSON.stringify(models),
+          JSON.stringify(probeStats),
+        ))!
+      : (await one(
+          db,
+          "UPDATE public.ai_relay_stations SET probe_stats=$2::jsonb, updated_at=now() WHERE id=$1::uuid RETURNING *",
+          stationId,
+          JSON.stringify(probeStats),
+        ))!;
     return stationView(updated);
   } catch (error) {
-    const probeStats =
+    const probeStats = pruneProbeStats(
       station.probe_stats && typeof station.probe_stats === "object"
         ? { ...(station.probe_stats as Record<string, unknown>) }
-        : {};
+        : {},
+    );
     probeStats[b.model] = {
       verifiedAt: null,
       latencyMs: Date.now() - startedAt,
@@ -1009,14 +1122,25 @@ export async function probeAllRelayStationModels(
   if (!station.enabled || !station.api_key_encrypted) {
     fail("RELAY_NOT_READY", "请先启用该中转站并保存密钥", 409);
   }
-  const models: RelayStationModel[] = Array.isArray(station.models_snapshot)
+  const baseUrl = normalizeRelayBaseUrl(String(station.base_url));
+  const rawModels: RelayStationModel[] = Array.isArray(station.models_snapshot)
     ? station.models_snapshot
     : [];
+  const models = projectRelayStationModels(
+    baseUrl,
+    String(station.name),
+    rawModels,
+  );
+  const isAiHubMix = isAiHubMixBaseUrl(baseUrl);
   const targets = models
-    .filter((m) => m.category === "chat" && m.available)
+    .filter(
+      (m) =>
+        m.available &&
+        (m.category === "chat" || (isAiHubMix && isAiHubMixDecisionModel(m.model))),
+    )
     .slice(0, 15);
   if (!targets.length) {
-    fail("RELAY_MODEL_INVALID", "中转站目录中暂无可测速的聊天模型", 400);
+    fail("RELAY_MODEL_INVALID", "中转站目录中暂无可测速的聊天或决策模型", 400);
   }
 
   const results: Array<{
@@ -1281,7 +1405,9 @@ async function collectRawChannelCandidates(): Promise<{
     for (const m of st.models) {
       const localStats = telemetry.get(`${hostname}:${m.model}`) || null;
       const modelVerified =
-        m.category === "chat" ? Boolean(m.verifiedAt) : Boolean(st.verifiedAt);
+        m.category === "chat" || isAiHubMixDecisionModel(m.model)
+          ? Boolean(m.verifiedAt)
+          : Boolean(st.verifiedAt);
       const channels = m.channels?.length
         ? m.channels
         : [
@@ -1598,17 +1724,21 @@ export async function setRelayStationAsPrimaryChat(
   };
 
   const fastPatterns = [
+    /gemini-helium/i,
     /gemini-4-argon/i,
     /gemini-3\.8-flash/i,
     /gemini-4-hydrogen/i,
+    /gpt-6\.2-sol/i,
     /gemini-4-neon/i,
   ];
   const strongPatterns = [
-    /gemini-4-carbon/i,
-    /gpt-6\.2-astra/i,
-    /claude-sonnet-5-5/i,
     /gpt-6\.2-sol/i,
     /gemini-4-neon/i,
+    /gemini-4-carbon/i,
+    /gpt-6\.3-astra/i,
+    /gpt-6\.2-astra/i,
+    /claude-sonnet-5-5/i,
+    /gemini-helium/i,
   ];
 
   const { aiModelManagement, saveAiFeatureModel } = await import(
