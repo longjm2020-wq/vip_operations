@@ -251,6 +251,15 @@ body {
   --tag-tone: var(--app-rose);
   --tag-surface: var(--app-rose-bg);
 }
+/* 默认无预设色 Tag 与彩色预设 Tag 统一升级为清透冷靛微透玻璃标签，保留自定义色与 solid 变体语义。 */
+:root .ant-tag:not(.ant-tag-disabled):not(.ant-tag-has-color):not(.ant-tag-solid) {
+  color: var(--app-secondary);
+  background: rgba(186, 210, 255, 0.065);
+  border-color: rgba(186, 210, 255, 0.16);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055);
+}
 /* Ant 6 adds variant + disabled selectors to presets. Beat that specificity
    so lazy-loaded preset styles cannot bring the old saturated palette back. */
 :root .ant-tag:not(.ant-tag-disabled):is(.ant-tag-outlined, .ant-tag-filled, .ant-tag-solid):is(
@@ -272,8 +281,11 @@ body {
   .ant-tag-pink
 ) {
   color: var(--tag-foreground, var(--tag-tone));
-  background: var(--tag-background, var(--tag-surface));
-  border-color: var(--tag-border, color-mix(in srgb, var(--tag-tone) 28%, var(--tag-surface)));
+  background: var(--tag-background, color-mix(in srgb, var(--tag-tone) 14%, rgba(12, 18, 32, 0.26)));
+  border-color: var(--tag-border, color-mix(in srgb, var(--tag-tone) 32%, rgba(255, 255, 255, 0.08)));
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .ant-tag.ant-tag-filled {
   --tag-border: transparent;
@@ -282,6 +294,7 @@ body {
   --tag-foreground: var(--app-on-tone);
   --tag-background: var(--tag-tone);
   --tag-border: var(--tag-tone);
+  box-shadow: none;
 }
 /* The supplier registration video remains dark in either mode. */
 .supplier-registration-brand {
@@ -688,6 +701,21 @@ body {
 .ant-tag {
   border-radius: var(--app-radius-sm);
   font-variant-numeric: tabular-nums;
+}
+/* 全站带框描述表（如账号算力监控详情）统一微透玻璃质感 */
+.ant-descriptions.ant-descriptions-bordered .ant-descriptions-view {
+  border-color: var(--app-glass-border) !important;
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+}
+.ant-descriptions.ant-descriptions-bordered .ant-descriptions-item-label {
+  background: var(--app-glass-muted) !important;
+  color: var(--app-secondary);
+  border-inline-end-color: var(--app-glass-border) !important;
+}
+.ant-descriptions.ant-descriptions-bordered .ant-descriptions-row {
+  border-bottom-color: var(--app-glass-border) !important;
 }
 @media (max-width: 767px) {
   .workspace-future .topbar {

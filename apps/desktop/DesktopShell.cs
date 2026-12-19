@@ -259,12 +259,12 @@ static class ShellStyle {
     }
 }
 
-/// <summary>现代圆角卡片风格多级下拉快捷菜单渲染器（自适应亮/暗双主题）。</summary>
+/// <summary>冷靛微透圆角玻璃风格多级下拉快捷菜单渲染器（适配 Win10/Win11 双端圆角与暗夜星幕）。</summary>
 sealed class QuickMenuRenderer : ToolStripProfessionalRenderer {
     bool dark;
     public QuickMenuRenderer(bool isDark) { dark=isDark; RoundedEdges=false; }
     public void SetDark(bool isDark) { dark=isDark; }
-    static GraphicsPath RoundedRect(Rectangle bounds,int radius) {
+    internal static GraphicsPath RoundedRect(Rectangle bounds,int radius) {
         int d=radius*2;
         var path=new GraphicsPath();
         path.AddArc(bounds.X,bounds.Y,d,d,180,90);
@@ -275,40 +275,59 @@ sealed class QuickMenuRenderer : ToolStripProfessionalRenderer {
         return path;
     }
     protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
-        Color bg=dark?Color.FromArgb(22,25,34):Color.FromArgb(250,251,254);
-        using(var b=new SolidBrush(bg)) e.Graphics.FillRectangle(b,e.AffectedBounds);
+        var rect=e.AffectedBounds;
+        if(rect.Width<=0 || rect.Height<=0)return;
+        Color topBg=dark?Color.FromArgb(16,24,42):Color.FromArgb(250,251,254);
+        Color bottomBg=dark?Color.FromArgb(11,17,31):Color.FromArgb(242,245,252);
+        using(var b=new LinearGradientBrush(rect,topBg,bottomBg,LinearGradientMode.Vertical)) {
+            e.Graphics.FillRectangle(b,rect);
+        }
+        if(dark && rect.Width>24) {
+            // 顶部极细折射高光线，还原玻璃面板上缘质感
+            using(var hl=new Pen(Color.FromArgb(26,255,255,255),1f)) {
+                e.Graphics.DrawLine(hl,10,1,rect.Width-11,1);
+            }
+        }
     }
     protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
-        Color border=dark?Color.FromArgb(56,64,84):Color.FromArgb(222,228,240);
-        var rect=new Rectangle(0,0,e.AffectedBounds.Width-1,e.AffectedBounds.Height-1);
-        using(var p=new Pen(border,1f)) e.Graphics.DrawRectangle(p,rect);
+        e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+        Color border=dark?Color.FromArgb(52,186,214,255):Color.FromArgb(214,222,238);
+        var rect=new Rectangle(0,0,Math.Max(1,e.AffectedBounds.Width-1),Math.Max(1,e.AffectedBounds.Height-1));
+        using(var path=RoundedRect(rect,10))
+        using(var p=new Pen(border,1f)) e.Graphics.DrawPath(p,path);
     }
     protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
         if(!e.Item.Enabled)return;
         if(e.Item.Selected || e.Item.Pressed) {
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-            Color hover=dark?Color.FromArgb(46,54,74):Color.FromArgb(238,242,250);
+            Color hover=dark?Color.FromArgb(52,78,141,245):Color.FromArgb(232,240,254);
+            Color edge=dark?Color.FromArgb(78,78,141,245):Color.FromArgb(180,206,252);
             var rect=new Rectangle(6,2,Math.Max(1,e.Item.Bounds.Width-12),Math.Max(1,e.Item.Bounds.Height-4));
-            using(var path=RoundedRect(rect,6))
-            using(var b=new SolidBrush(hover)) e.Graphics.FillPath(b,path);
+            using(var path=RoundedRect(rect,7)) {
+                using(var b=new SolidBrush(hover)) e.Graphics.FillPath(b,path);
+                using(var p=new Pen(edge,1f)) e.Graphics.DrawPath(p,path);
+            }
         }
     }
     protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
         if(!e.Item.Enabled) {
-            e.TextColor=dark?Color.FromArgb(132,142,164):Color.FromArgb(122,132,148);
+            e.TextColor=dark?Color.FromArgb(130,146,174):Color.FromArgb(122,132,148);
+        } else if(e.Item.Selected || e.Item.Pressed) {
+            e.TextColor=dark?Color.FromArgb(255,255,255):Color.FromArgb(20,54,132);
         } else {
-            e.TextColor=dark?Color.FromArgb(238,242,252):Color.FromArgb(31,35,41);
+            e.TextColor=dark?Color.FromArgb(237,242,255):Color.FromArgb(31,35,41);
         }
         base.OnRenderItemText(e);
     }
     protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) {
-        Color line=dark?Color.FromArgb(46,52,68):Color.FromArgb(234,237,242);
+        Color line=dark?Color.FromArgb(26,255,255,255):Color.FromArgb(230,234,242);
         int y=e.Item.Height/2;
-        using(var p=new Pen(line,1f)) e.Graphics.DrawLine(p,10,y,e.Item.Width-10,y);
+        using(var p=new Pen(line,1f)) e.Graphics.DrawLine(p,12,y,e.Item.Width-12,y);
     }
     protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) {
         e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-        Color c=dark?Color.FromArgb(156,166,186):Color.FromArgb(134,144,156);
+        bool active=e.Item.Enabled && (e.Item.Selected || e.Item.Pressed);
+        Color c=dark?(active?Color.FromArgb(117,168,250):Color.FromArgb(148,164,192)):Color.FromArgb(134,144,156);
         int cx=e.ArrowRectangle.Left+e.ArrowRectangle.Width/2;
         int cy=e.ArrowRectangle.Top+e.ArrowRectangle.Height/2;
         using(var p=new Pen(c,1.35f){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}) {
@@ -320,6 +339,7 @@ sealed class QuickMenuRenderer : ToolStripProfessionalRenderer {
 /// <summary>桌面端自定义一体化顶栏：完全不透明双缓冲绘制杜绝原生三键重影，空白区透传原生 WM_NCHITTEST 实现零延迟系统拖拽与四边缩放。</summary>
 sealed class TitleBarStrip : Panel {
     const int DwmwaWindowCornerPreference=33;
+    const int DwmwaBorderColor=34;
     const int DwmwcpRound=2;
     const int WmNcHitTest=0x0084;
     static readonly IntPtr HtTransparent=new IntPtr(-1);
@@ -356,18 +376,18 @@ sealed class TitleBarStrip : Panel {
         quickMenu.Opening+=(s,e)=>{menuOpen=true;Invalidate();};
         quickMenu.Closed+=(s,e)=>{menuOpen=false;lastMenuClosedTicks=DateTime.UtcNow.Ticks;Invalidate();};
 
-        var fileItem=CreateItem("文件",null);
+        var fileItem=CreateItem("文件",null,188);
         var fileSub=CreateDropDown();
-        fileSub.Items.Add(CreateItem("新建会话",()=>{if(NewChatRequested!=null)NewChatRequested();}));
-        fileSub.Items.Add(CreateItem("创建项目",()=>{if(NewProjectRequested!=null)NewProjectRequested();}));
+        fileSub.Items.Add(CreateItem("新建会话",()=>{if(NewChatRequested!=null)NewChatRequested();},160));
+        fileSub.Items.Add(CreateItem("创建项目",()=>{if(NewProjectRequested!=null)NewProjectRequested();},160));
         fileItem.DropDown=fileSub;
 
-        var manualItem=CreateItem("使用手册",()=>{if(ManualRequested!=null)ManualRequested("/help");});
+        var manualItem=CreateItem("使用手册",()=>{if(ManualRequested!=null)ManualRequested("/help");},188);
 
-        versionItem=CreateItem("版本 "+ShellPolicy.Version,null);
+        versionItem=CreateItem("版本 "+ShellPolicy.Version,null,188);
         versionItem.Enabled=false;
 
-        checkUpdateItem=CreateItem("检查更新",()=>{if(CheckUpdateRequested!=null)CheckUpdateRequested();});
+        checkUpdateItem=CreateItem("检查更新",()=>{if(CheckUpdateRequested!=null)CheckUpdateRequested();},188);
 
         quickMenu.Items.Add(fileItem);
         quickMenu.Items.Add(manualItem);
@@ -382,13 +402,17 @@ sealed class TitleBarStrip : Panel {
         var menu=new ContextMenuStrip {
             ShowImageMargin=false,
             ShowCheckMargin=false,
+            DropShadowEnabled=true,
+            Opacity=0.90,
+            BackColor=Color.FromArgb(14,21,36),
             Renderer=menuRenderer,
             Padding=new Padding(0,6,0,6),
             Font=new Font("Microsoft YaHei UI",9.5f),
             AutoSize=true,
-            MinimumSize=new Size(184,0)
+            MinimumSize=new Size(188,0)
         };
-        menu.HandleCreated+=(s,e)=>ApplyRoundedCorner(menu.Handle);
+        menu.HandleCreated+=(s,e)=>ApplyMenuGlassChrome(menu);
+        menu.SizeChanged+=(s,e)=>ApplyMenuGlassChrome(menu);
         return menu;
     }
 
@@ -396,28 +420,53 @@ sealed class TitleBarStrip : Panel {
         var sub=new ToolStripDropDownMenu {
             ShowImageMargin=false,
             ShowCheckMargin=false,
+            DropShadowEnabled=true,
+            Opacity=0.90,
+            BackColor=Color.FromArgb(14,21,36),
             Renderer=menuRenderer,
             Padding=new Padding(0,6,0,6),
             Font=new Font("Microsoft YaHei UI",9.5f),
             AutoSize=true,
-            MinimumSize=new Size(164,0)
+            MinimumSize=new Size(160,0)
         };
-        sub.HandleCreated+=(s,e)=>ApplyRoundedCorner(sub.Handle);
+        sub.HandleCreated+=(s,e)=>ApplyMenuGlassChrome(sub);
+        sub.SizeChanged+=(s,e)=>ApplyMenuGlassChrome(sub);
         return sub;
     }
 
-    static void ApplyRoundedCorner(IntPtr hwnd) {
+    /// <summary>为快捷菜单启用 Win11 原生硬件圆角与冷靛边框，Win10 自动回退为平滑圆角 Region。</summary>
+    static void ApplyMenuGlassChrome(ToolStripDropDown menu) {
+        if(menu==null || !menu.IsHandleCreated)return;
+        bool nativeRounded=false;
         try {
             int pref=DwmwcpRound;
-            DwmSetWindowAttribute(hwnd,DwmwaWindowCornerPreference,ref pref,sizeof(int));
+            if(DwmSetWindowAttribute(menu.Handle,DwmwaWindowCornerPreference,ref pref,sizeof(int))==0) {
+                nativeRounded=true;
+                // DWMWA_BORDER_COLOR 使用 COLORREF (0x00BBGGRR)，对应冷靛描边 #28384A
+                int borderColor=0x004A3828;
+                DwmSetWindowAttribute(menu.Handle,DwmwaBorderColor,ref borderColor,sizeof(int));
+            }
         } catch {}
+        if(nativeRounded) {
+            if(menu.Region!=null) {
+                var prev=menu.Region;
+                menu.Region=null;
+                prev.Dispose();
+            }
+        } else if(menu.Width>20 && menu.Height>20) {
+            var oldRegion=menu.Region;
+            using(var path=QuickMenuRenderer.RoundedRect(new Rectangle(0,0,menu.Width,menu.Height),10)) {
+                menu.Region=new Region(path);
+            }
+            if(oldRegion!=null) oldRegion.Dispose();
+        }
     }
 
-    static ToolStripMenuItem CreateItem(string text,Action onClick) {
+    static ToolStripMenuItem CreateItem(string text,Action onClick,int width) {
         var item=new ToolStripMenuItem(text) {
             AutoSize=false,
             Height=34,
-            Width=184,
+            Width=width,
             Padding=new Padding(10,0,10,0),
             TextAlign=ContentAlignment.MiddleLeft
         };
@@ -573,18 +622,17 @@ sealed class TitleBarStrip : Panel {
         Color closeHoverBg=Color.FromArgb(255,196,43,28);
         Color closePressBg=Color.FromArgb(255,176,34,22);
 
-        // 左上角快捷菜单图标（≡）
+        // 左上角快捷菜单图标（≡）采用冷靛微透圆角胶囊，与下拉菜单风格统一
         var mr=MenuButtonRect(h);
         if(hoverZone==0 || menuOpen) {
             g.SmoothingMode=SmoothingMode.AntiAlias;
-            int d=Math.Max(8,(int)Math.Round(12f*scale));
-            using(var path=new GraphicsPath()) {
-                path.AddArc(mr.X,mr.Y,d,d,180,90);
-                path.AddArc(mr.Right-d,mr.Y,d,d,270,90);
-                path.AddArc(mr.Right-d,mr.Bottom-d,d,d,0,90);
-                path.AddArc(mr.X,mr.Bottom-d,d,d,90,90);
-                path.CloseFigure();
-                using(var hb=new SolidBrush(menuOpen?pressBg:hoverBg)) g.FillPath(hb,path);
+            int radius=Math.Max(6,(int)Math.Round(7f*scale));
+            Color btnBg=dark?(menuOpen?Color.FromArgb(42,78,141,245):Color.FromArgb(24,186,214,255)):(menuOpen?pressBg:hoverBg);
+            using(var path=QuickMenuRenderer.RoundedRect(mr,radius)) {
+                using(var hb=new SolidBrush(btnBg)) g.FillPath(hb,path);
+                if(dark && menuOpen) {
+                    using(var bp=new Pen(Color.FromArgb(88,78,141,245),1f)) g.DrawPath(bp,path);
+                }
             }
         }
         int mx=mr.X+mr.Width/2, my=mr.Y+mr.Height/2;

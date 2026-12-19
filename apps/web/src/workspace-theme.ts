@@ -119,6 +119,8 @@ export const darkTheme: ThemeConfig = {
     },
     Tag: {
       borderRadiusSM: 6,
+      defaultBg: "rgba(186, 210, 255, 0.065)",
+      defaultColor: "#9aa7bd",
     },
     Tooltip: { colorTextLightSolid: "#ffffff" },
   },

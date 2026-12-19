@@ -296,8 +296,12 @@ export function UserAiOverviewBanner({
     minWidth: 190,
     padding: "14px 16px",
     borderRadius: token.borderRadiusLG,
-    border: `1px solid ${token.colorBorderSecondary}`,
-    background: token.colorBgElevated,
+    border: "1px solid var(--app-glass-border)",
+    background: "var(--app-glass-surface)",
+    backdropFilter: "var(--app-glass-blur)",
+    WebkitBackdropFilter: "var(--app-glass-blur)",
+    boxShadow:
+      "inset 0 1px 0 var(--app-glass-highlight), var(--app-glass-shadow)",
   };
 
   return (
