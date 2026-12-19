@@ -4330,6 +4330,7 @@ export function PersonalAssistantProvider({
               available: true,
               activeAccount: priority.account,
               state: priority.state,
+              prefSummary: priority.summary,
               onOpen: () => setEnginesOpen(true),
             }
           : undefined

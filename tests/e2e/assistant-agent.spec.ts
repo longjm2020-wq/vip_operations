@@ -3785,3 +3785,150 @@ test("各账号额度环与窗口进度按官方回执隔离且刷新不发起�
   expect(await page.evaluate(() => (window as any).reads)).not.toContain("off");
   expect(state.actions).not.toContain("engine-chat");
 });
+test("多引擎订阅支持实时读取模型列表、联动收敛推理强度并按账号本机持久化", async ({
+  page,
+}) => {
+  await desktopScenario(page, true, false);
+  await page.goto("/my-workspace");
+  const launch = page.locator(".assistant-model-picker:visible").first();
+  await expect(launch).toBeVisible({ timeout: 30000 });
+  const openEngines = async () => {
+    await launch.click();
+    const item = page
+      .locator(".assistant-model-dropdown:visible")
+      .getByText("多引擎 · 订阅账号");
+    if (await item.isVisible().catch(() => false)) await item.click();
+  };
+  await page.evaluate(() => {
+    const w = window as any;
+    Object.assign(w.xutiDesktop, {
+      subscriptionEngines: true,
+      subscriptionOptions: true,
+      subscriptionStreaming: true,
+      subscriptionQuota: true,
+      subscriptionModels: true,
+      version: "1.18.2",
+    });
+    const original = w.desktopFixtureRequest;
+    w.modelReads = [];
+    w.desktopFixtureRequest = async (body: Record<string, string>) => {
+      if (body.action === "engine-list") {
+        return {
+          runtimes: [
+            { engine: "codex", state: "就绪", version: "0.178.0" },
+            { engine: "antigravity", state: "就绪", version: "1.6.0" },
+          ],
+          accounts: [
+            {
+              engine: "codex",
+              profile: "c1",
+              label: "运营主力",
+              status: "已登录",
+            },
+            {
+              engine: "antigravity",
+              profile: "a1",
+              label: "企划助手",
+              status: "已登录",
+            },
+          ],
+        };
+      }
+      if (body.action === "engine-quota") return { limits: [] };
+      if (body.action === "engine-models") {
+        w.modelReads.push(body.profile);
+        return {
+          models:
+            body.profile === "c1"
+              ? [
+                  {
+                    id: "gpt-6.3-astra",
+                    label: "GPT-6.3-Astra",
+                    defaultEffort: "low",
+                    isDefault: true,
+                    efforts: ["low", "medium", "high", "xhigh", "max"],
+                    variants: {},
+                  },
+                  {
+                    id: "gpt-6-luna",
+                    label: "GPT-6-Luna",
+                    defaultEffort: "medium",
+                    isDefault: false,
+                    efforts: ["low", "medium", "high"],
+                    variants: {},
+                  },
+                ]
+              : [
+                  {
+                    id: "gemini-4-neon",
+                    label: "Gemini Neon",
+                    defaultEffort: "medium",
+                    isDefault: false,
+                    efforts: ["low", "medium", "high", "xhigh"],
+                    variants: {
+                      low: "gemini-4-neon-low",
+                      medium: "gemini-4-neon-medium",
+                      high: "gemini-4-neon-high",
+                      xhigh: "gemini-4-neon-xhigh",
+                    },
+                  },
+                  {
+                    id: "gemini-pro-orchestrator-neon",
+                    label: "Orchestrator (Neon)",
+                    defaultEffort: "",
+                    isDefault: false,
+                    efforts: [],
+                    variants: {},
+                  },
+                ],
+        };
+      }
+      return original(body);
+    };
+  });
+  await openEngines();
+  const dialog = page.locator(".xuti-engines:visible");
+  const config = dialog.locator(".xe-config");
+  await expect(config).toBeVisible();
+  await expect(config.getByText("已同步 2 款模型")).toBeVisible();
+
+  await config.getByRole("combobox", { name: "模型型号" }).click();
+  await page
+    .locator(".ant-select-item-option-content")
+    .getByText("GPT-6.3-Astra", { exact: true })
+    .click();
+  await config.getByRole("combobox", { name: "推理强度" }).click();
+  await page
+    .locator(".ant-select-item-option-content")
+    .getByText("超高 (XHigh)")
+    .click();
+
+  // 切换到仅支持 low/medium/high 的模型时，xhigh 应自动收敛回跟随任务自动
+  await config.getByRole("combobox", { name: "模型型号" }).click();
+  await page
+    .locator(".ant-select-item-option-content")
+    .getByText("GPT-6-Luna", { exact: true })
+    .click();
+  await expect(config).toContainText("跟随任务自动");
+
+  // 切换到 Antigravity 无独立强度模型，强度下拉应显示模型内置并禁用
+  await dialog.getByText("企划助手", { exact: true }).first().click();
+  await expect(config.getByText("已同步 2 款模型")).toBeVisible();
+  await config.getByRole("combobox", { name: "模型型号" }).click();
+  await page
+    .locator(".ant-select-item-option-content")
+    .getByText("Orchestrator (Neon)", { exact: true })
+    .click();
+  await expect(config).toContainText("模型内置");
+
+  const saved = await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((k) =>
+      k.startsWith("xuti.subscription.prefs."),
+    );
+    return key ? JSON.parse(localStorage.getItem(key) || "{}") : null;
+  });
+  expect(saved?.c1?.model).toBe("gpt-6-luna");
+  expect(saved?.c1?.effort).toBe("auto");
+  expect(saved?.a1?.model).toBe("gemini-pro-orchestrator-neon");
+  expect(saved?.a1?.effort).toBe("");
+});

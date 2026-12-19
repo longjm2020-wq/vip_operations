@@ -53,14 +53,40 @@ describe("小序订阅优先", () => {
     expect(decodeTextReply("bad", "codex", body)).toBeUndefined();
     const parsed = decodeTextReply(text, "antigravity", { ...body, tools });
     expect(parsed?.model).toContain("Antigravity");
+    expect(parsed?.model).toContain("个人订阅");
     expect(parsed?.choices[0].message.tool_calls[0].function.arguments).toBe(
       '{"sku":"A"}',
     );
     expect(parsed).not.toHaveProperty("usage");
+    const withModel = decodeTextReply(
+      text,
+      "codex",
+      { ...body, tools },
+      "gpt-6.3-astra",
+    );
+    expect(withModel?.model).toBe("Codex · gpt-6.3-astra");
   });
   it("拒绝跨用户、伪造费用、无身份与取消的任务", async () => {
     const poll = { op: "poll" as const, owner: "5", client: randomUUID() };
     expect(exchangeSchema.safeParse({ ...poll, cost: 1 }).success).toBe(false);
+    const finishBase = {
+      op: "finish" as const,
+      owner: "5",
+      client: randomUUID(),
+      id: randomUUID(),
+      answer: "ok",
+      engine: "codex" as const,
+    };
+    expect(
+      exchangeSchema.safeParse({ ...finishBase, model: "gpt-6.3-astra" })
+        .success,
+    ).toBe(true);
+    expect(
+      exchangeSchema.safeParse({ ...finishBase, model: "--bad" }).success,
+    ).toBe(false);
+    expect(
+      exchangeSchema.safeParse({ ...finishBase, model: "bad model" }).success,
+    ).toBe(false);
     await expect(exchange("6", poll)).rejects.toThrow();
     expect(await trySubscription("assistant_chat", body)).toBeUndefined();
     expect(

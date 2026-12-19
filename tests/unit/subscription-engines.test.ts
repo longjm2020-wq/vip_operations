@@ -27,7 +27,7 @@ describe("desktop subscriptions", () => {
     });
   });
   it("rejects client identity, bills, prompts and unsupported channels", () => {
-    for (const extra of [{ owner: "1" }, { amount: 0 }, { prompt: "x" }, { engine: "relay" }, { input: -1 }])
+    for (const extra of [{ owner: "1" }, { amount: 0 }, { prompt: "x" }, { engine: "relay" }, { input: -1 }, { model: "--bad" }, { model: "bad model" }])
       expect(desktopUsageSchema.safeParse({ ...sample, ...extra }).success).toBe(false);
   });
   it("stores per-user idempotent telemetry with unknown totals kept null", async () => {
@@ -35,6 +35,15 @@ describe("desktop subscriptions", () => {
     expect(write).toHaveBeenCalledWith(
       expect.stringContaining("ON CONFLICT DO NOTHING"),
       expect.any(String), "desktop.codex", "codex · 官方默认", "24",
+      "24/" + sample.run, "success", 105, 22, null, 0, null,
+    );
+    await recordDesktopUsage(
+      "24",
+      desktopUsageSchema.parse({ ...sample, model: "gpt-6.3-astra" }),
+    );
+    expect(write).toHaveBeenCalledWith(
+      expect.stringContaining("ON CONFLICT DO NOTHING"),
+      expect.any(String), "desktop.codex", "codex · gpt-6.3-astra", "24",
       "24/" + sample.run, "success", 105, 22, null, 0, null,
     );
   });

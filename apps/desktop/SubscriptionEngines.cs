@@ -25,6 +25,9 @@ static partial class SubscriptionEngines {
     static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Xuti","SubscriptionEngines");
     static readonly object Sync=new object();
     static readonly string[] Engines={Codex,Google};
+    static readonly string[] EffortOrder={"none","minimal","low","medium","high","xhigh","max"};
+    static readonly string[] AllowedEfforts={"","none","minimal","low","medium","high","xhigh","max"};
+    static bool ValidModelId(string value){return Regex.IsMatch(value,@"\A[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,79}\z");}
     static readonly Dictionary<string,string> states=new Dictionary<string,string>();
     static readonly Dictionary<string,CancellationTokenSource> jobs=new Dictionary<string,CancellationTokenSource>();
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false);
@@ -164,6 +167,7 @@ static partial class SubscriptionEngines {
         lock(Sync){
             foreach(var job in jobs.Values)job.Cancel();
             foreach(var read in quotaReads.Values)read.Cancel();
+            foreach(var read in modelReads.Values)read.Cancel();
             foreach(var session in idle.Values)session.Dispose();
             idle.Clear();
         }
@@ -199,18 +203,23 @@ static partial class SubscriptionEngines {
                     fields.Add("previous");fields.Add("question");
                     if(d.ContainsKey("format")){
                         fields.AddRange(new[]{"effort","format","search","images","material"});
-                        if(!new[]{"","low","medium","high"}.Contains(S(d,"effort"))||
+                        if(!AllowedEfforts.Contains(S(d,"effort"))||
                            !new[]{"text","json","image"}.Contains(S(d,"format"))||
                            !new[]{"off","live"}.Contains(S(d,"search"))||
                            S(d,"material").Length>48000||S(d,"material").Contains("\0"))
                             throw Error("不支持的能力设置或资料过长。");
+                        if(d.ContainsKey("model")){
+                            fields.Add("model");
+                            string modelId=S(d,"model");
+                            if(modelId!=""&&!ValidModelId(modelId))throw Error("不支持的模型型号。");
+                        }
                         string images=S(d,"images");
                         if(images!=""&&(images.Length>4000000||images.Split('|').Length>3||
                             images.Split('|').Any(image=>!ValidImage(image,true))))throw Error("图片无效或过大。");
                     }
                 }
                 goto case "engine-login";
-            case "engine-quota":case "engine-login":case "engine-check":case "engine-logout":case "engine-remove":case "engine-stop":case "engine-release":
+            case "engine-quota":case "engine-models":case "engine-login":case "engine-check":case "engine-logout":case "engine-remove":case "engine-stop":case "engine-release":
                 if(!Identifier(S(d,"profile")))throw Error("账号无效");
                 fields.Add("profile");break;
             default:throw Error("不支持的操作");
@@ -240,12 +249,15 @@ static partial class SubscriptionEngines {
             }
             if(action=="engine-release"){Release(home);return new{ok=true};}
             bool quota=action=="engine-quota";
-            bool exclusive=profile!=""&&!quota;
+            bool modelsOp=action=="engine-models";
+            bool exclusive=profile!=""&&!quota&&!modelsOp;
             var cancel=new CancellationTokenSource();
             if(exclusive)lock(Sync){
                 if(jobs.ContainsKey(home)){cancel.Dispose();throw Error("这个账号有正在进行的操作。");}
                 CancellationTokenSource read;
                 if(quotaReads.TryGetValue(home,out read))read.Cancel();
+                CancellationTokenSource mread;
+                if(modelReads.TryGetValue(home,out mread))mread.Cancel();
                 jobs.Add(home,cancel);
             }
             try {
@@ -284,6 +296,22 @@ static partial class SubscriptionEngines {
                 }catch{throw Error("未能读取官方额度，请稍后刷新或检测登录。");}
                 finally{lock(Sync)quotaReads.Remove(home);}
             }
+            if(modelsOp){
+                if(!File.Exists(Path.Combine(home,"bound"))||Read(home,"status")=="已退出")
+                    throw Error("请先登录订阅账号。");
+                if(State(engine)!="就绪")throw Error("请等待环境就绪，安装失败时可重试。");
+                lock(Sync){
+                    if(jobs.ContainsKey(home)||modelReads.ContainsKey(home))throw Error("账号正忙，稍后刷新。");
+                    modelReads.Add(home,cancel);
+                }
+                try{
+                    cancel.CancelAfter(25000);
+                    var models=await Task.Run(()=>ReadModels(engine,home,cancel.Token));
+                    if(!current()||cancel.IsCancellationRequested)throw Error("模型查询已暂停。");
+                    return new{models};
+                }catch{throw Error("未能读取可用模型，请稍后刷新或检测登录。");}
+                finally{lock(Sync)modelReads.Remove(home);}
+            }
                 if(chat&&engine!=Codex&&(S(d,"search")=="live"||S(d,"images")!=""||S(d,"format")=="image"))
                     throw Error("此引擎未接入该项能力。");
                 if(action=="engine-login"||action=="engine-logout"||action=="engine-remove")Release(home);
@@ -301,7 +329,13 @@ static partial class SubscriptionEngines {
                         using(var post=Request(cookie,"usage",HttpMethod.Post)){
                             post.Headers.Add("X-CSRF-Token",S(actor,"csrf"));
                             post.Headers.Add("Origin",ShellPolicy.Origin);
-                            var body=Json().Serialize(new{run=S(d,"id"),engine,success=reply.ok,input=reply.input,output=reply.output,total=reply.total,cached=reply.cached});
+                            string usedModel=S(d,"model");
+                            var payload=new Dictionary<string,object>{
+                                {"run",S(d,"id")},{"engine",engine},{"success",reply.ok},
+                                {"input",reply.input},{"output",reply.output},{"total",reply.total},{"cached",reply.cached}
+                            };
+                            if(usedModel!="")payload["model"]=usedModel;
+                            var body=Json().Serialize(payload);
                             post.Content=new StringContent(body,Utf8,"application/json");
                             using(var result=await transport.SendAsync(post))recorded=result.IsSuccessStatusCode;
                         }
@@ -330,6 +364,164 @@ static partial class SubscriptionEngines {
     // Only normalized windows leave the CLI process boundary. No account identity,
     // raw receipt, session tokens or credit redemption commands are exposed.
     static readonly Dictionary<string,CancellationTokenSource> quotaReads=new Dictionary<string,CancellationTokenSource>();
+    static readonly Dictionary<string,CancellationTokenSource> modelReads=new Dictionary<string,CancellationTokenSource>();
+    sealed class ModelOption {
+        public string id,label,defaultEffort;
+        public bool isDefault;
+        public string[] efforts;
+        public Dictionary<string,string> variants;
+    }
+    static string PickDefaultEffort(string preferred,string[] efforts){
+        if(efforts.Length==0)return "";
+        if(preferred!=""&&efforts.Contains(preferred))return preferred;
+        foreach(string candidate in new[]{"medium","high","low"})
+            if(efforts.Contains(candidate))return candidate;
+        return efforts[0];
+    }
+    static List<ModelOption> CodexModels(Dictionary<string,object> result){
+        var list=new List<ModelOption>();
+        var seen=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var row in LimitRows(result,"data").Take(64)){
+            if(row.ContainsKey("hidden")&&Equals(row["hidden"],true))continue;
+            string id=S(row,"model");
+            if(id=="")id=S(row,"id");
+            if(!ValidModelId(id)||!seen.Add(id))continue;
+            var effortSet=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var opt in LimitRows(row,"supportedReasoningEfforts")){
+                string eff=S(opt,"reasoningEffort").ToLowerInvariant();
+                if(EffortOrder.Contains(eff))effortSet.Add(eff);
+            }
+            string[] efforts=EffortOrder.Where(e=>effortSet.Contains(e)).ToArray();
+            string defaultEffort=PickDefaultEffort(S(row,"defaultReasoningEffort").ToLowerInvariant(),efforts);
+            bool isDefault=row.ContainsKey("isDefault")&&Equals(row["isDefault"],true);
+            list.Add(new ModelOption{
+                id=id,
+                label=LimitLabel(S(row,"displayName"),id),
+                defaultEffort=defaultEffort,
+                isDefault=isDefault,
+                efforts=efforts,
+                variants=new Dictionary<string,string>()
+            });
+        }
+        return list.OrderBy(m=>m.isDefault?0:1).ToList();
+    }
+    sealed class GoogleModelGroup {
+        public string id,label;
+        public HashSet<string> effortSet=new HashSet<string>(StringComparer.Ordinal);
+        public Dictionary<string,string> variants=new Dictionary<string,string>(StringComparer.Ordinal);
+    }
+    static List<ModelOption> GoogleModels(string output){
+        var groups=new Dictionary<string,GoogleModelGroup>(StringComparer.Ordinal);
+        var order=new List<string>();
+        foreach(string line in output.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)){
+            var parts=line.Split('\t');
+            string rawId=parts[0].Trim();
+            if(!ValidModelId(rawId))continue;
+            string rawLabel=parts.Length>1&&!String.IsNullOrWhiteSpace(parts[1])?parts[1].Trim():rawId;
+            var m=Regex.Match(rawId,@"\A(.+)-(none|minimal|low|medium|high|xhigh|max)\z",RegexOptions.IgnoreCase);
+            if(m.Success&&ValidModelId(m.Groups[1].Value)){
+                string baseId=m.Groups[1].Value;
+                string eff=m.Groups[2].Value.ToLowerInvariant();
+                string cleanLabel=Regex.Replace(rawLabel,@"\s*\((None|Minimal|Low|Medium|High|XHigh|Max)\)\s*\z","",RegexOptions.IgnoreCase).Trim();
+                GoogleModelGroup g;
+                if(!groups.TryGetValue(baseId,out g)){
+                    if(order.Count>=64)continue;
+                    g=new GoogleModelGroup{id=baseId,label=LimitLabel(cleanLabel,baseId)};
+                    groups[baseId]=g;
+                    order.Add(baseId);
+                }
+                g.effortSet.Add(eff);
+                g.variants[eff]=rawId;
+            }else{
+                if(groups.ContainsKey(rawId)||order.Count>=64)continue;
+                groups[rawId]=new GoogleModelGroup{id=rawId,label=LimitLabel(rawLabel,rawId)};
+                order.Add(rawId);
+            }
+        }
+        var result=new List<ModelOption>();
+        foreach(string id in order){
+            var g=groups[id];
+            string[] efforts=EffortOrder.Where(e=>g.effortSet.Contains(e)).ToArray();
+            result.Add(new ModelOption{
+                id=g.id,
+                label=g.label,
+                defaultEffort=PickDefaultEffort("",efforts),
+                isDefault=false,
+                efforts=efforts,
+                variants=g.variants
+            });
+        }
+        return result;
+    }
+    static List<ModelOption> ReadModels(string engine,string home,CancellationToken token){
+        token.ThrowIfCancellationRequested();
+        if(!Pinned(engine))throw Error("请先完成引擎校验。");
+        var info=StartInfo(engine,home,"models");
+        if(engine==Codex){
+            using(var session=new LiveSession(engine,info))
+            using(token.Register(session.Abort)){
+                var rows=session.ReadModels(token);
+                return CodexModels(new Dictionary<string,object>{{"data",rows.ToArray()}});
+            }
+        }
+        string output;
+        if(Invoke(info,token,out output,true)!=0)throw new InvalidDataException();
+        return GoogleModels(output);
+    }
+    static bool ModelTests(string a,string b){
+        if(!StartInfo(Google,b,"models").Arguments.EndsWith("models")||
+            !StartInfo(Codex,a,"models").Arguments.StartsWith("app-server "))return false;
+        var codexSample=new{data=new object[]{
+            new{id="old-model",model="old-model",displayName="Old",hidden=true,isDefault=false,supportedReasoningEfforts=new object[0]},
+            new{id="gpt-6.2-sol",model="gpt-6.2-sol",displayName="GPT-6.2-Sol",hidden=false,isDefault=false,defaultReasoningEffort="medium",
+                supportedReasoningEfforts=new object[]{new{reasoningEffort="high"},new{reasoningEffort="low"},new{reasoningEffort="ultra"}}},
+            new{id="gpt-6.3-astra",model="gpt-6.3-astra",displayName="GPT-6.3-Astra",hidden=false,isDefault=true,defaultReasoningEffort="low",accountId="secret",
+                supportedReasoningEfforts=new object[]{new{reasoningEffort="xhigh"},new{reasoningEffort="low"},new{reasoningEffort="persistent"},new{reasoningEffort="medium"}}},
+            new{id="--bad",model="--bad",displayName="Bad",hidden=false,isDefault=false,supportedReasoningEfforts=new object[0]}
+        }};
+        var parsedCodex=CodexModels(D(Json().DeserializeObject(Json().Serialize(codexSample))));
+        if(parsedCodex.Count!=2||parsedCodex[0].id!="gpt-6.3-astra"||!parsedCodex[0].isDefault||
+           parsedCodex[0].defaultEffort!="low"||String.Join(",",parsedCodex[0].efforts)!="low,medium,xhigh"||
+           Json().Serialize(parsedCodex).Contains("secret"))return false;
+        string agySample=
+            "gemini-4-neon-high\tGemini Neon (High)\n"+
+            "gemini-4-neon-xhigh\tGemini Neon (XHigh)\n"+
+            "gemini-4-neon-low\tGemini Neon (Low)\n"+
+            "gemini-4-neon-medium\tGemini Neon (Medium)\n"+
+            "gemini-pro-orchestrator-neon\tOrchestrator (Neon)\n"+
+            "--inject\tBad Model\n";
+        var parsedGoogle=GoogleModels(agySample);
+        if(parsedGoogle.Count!=2||parsedGoogle[0].id!="gemini-4-neon"||parsedGoogle[0].label!="Gemini Neon"||
+           String.Join(",",parsedGoogle[0].efforts)!="low,medium,high,xhigh"||
+           parsedGoogle[0].variants["xhigh"]!="gemini-4-neon-xhigh"||
+           parsedGoogle[1].id!="gemini-pro-orchestrator-neon"||parsedGoogle[1].efforts.Length!=0)return false;
+        string origin=ShellPolicy.Origin+"/my-workspace";
+        var modelsReq=new Dictionary<string,object>{{"channel","xuti-desktop"},{"action","engine-models"},{"id",Guid.NewGuid().ToString()},{"owner","1"},{"profile",Guid.NewGuid().ToString()}};
+        ShellPolicy.Message(origin,origin,Json().Serialize(modelsReq));
+        var chatWithModel=new Dictionary<string,object>{
+            {"channel","xuti-desktop"},{"action","engine-chat"},{"id",Guid.NewGuid().ToString()},{"owner","1"},{"profile",Guid.NewGuid().ToString()},
+            {"prompt","你好"},{"previous",""},{"question","你好"},
+            {"effort","xhigh"},{"format","text"},{"search","off"},{"images",""},{"material","inventory"},{"model","gemini-4-neon-xhigh"}
+        };
+        ShellPolicy.Message(origin,origin,Json().Serialize(chatWithModel));
+        if(!ChatInfo(Google,b,chatWithModel).Arguments.Contains("--model gemini-4-neon-xhigh"))return false;
+        foreach(string badModel in new[]{"--bad","../x","bad model","a;b"}){
+            var bad=new Dictionary<string,object>(chatWithModel);bad["model"]=badModel;
+            try{ShellPolicy.Message(origin,origin,Json().Serialize(bad));return false;}catch{}
+        }
+        var badEff=new Dictionary<string,object>(chatWithModel);badEff["effort"]="ultra";
+        try{ShellPolicy.Message(origin,origin,Json().Serialize(badEff));return false;}catch{}
+        string lines=Json().Serialize(new{id=1,result=new{}})+"\n"+
+            Json().Serialize(new{id=2,result=new{data=new[]{new{id="m1",model="m1"}},nextCursor="p2"}})+"\n"+
+            Json().Serialize(new{id=3,result=new{data=new[]{new{id="m2",model="m2"}},nextCursor=""}})+"\n";
+        using(var buffer=new MemoryStream())
+        using(var session=new LiveSession(true,new StringReader(lines),buffer)){
+            var rows=session.ReadModels(CancellationToken.None);
+            string sent=Utf8.GetString(buffer.ToArray());
+            if(rows.Count!=2||!sent.Contains("model/list")||!sent.Contains("p2"))return false;
+        }
+        return true;
+    }
     sealed class LimitWindow {
         public string group,window;
         public double? remaining;
@@ -436,7 +628,7 @@ static partial class SubscriptionEngines {
         return (int)v;
     }
     static ProcessStartInfo StartInfo(string engine,string home,string op){
-        bool codex=engine==Codex, interactive=op=="login";
+        bool codex=engine==Codex, interactive=op=="login", readOnly=op=="quota"||op=="models";
         string data=Path.Combine(home,"data"), work=Path.Combine(home,"chat");
         Directory.CreateDirectory(data);Directory.CreateDirectory(work);
         var p=new ProcessStartInfo(Binary(engine)){
@@ -448,15 +640,15 @@ static partial class SubscriptionEngines {
             if(Regex.IsMatch(k,"^(AGY_|ANTIGRAVITY_|GEMINI_|GOOGLE_|CLOUDSDK_|OPENAI_|CODEX_|CHATGPT_|AZURE_OPENAI_|GITHUB_TOKEN|GH_TOKEN|NODE_OPTIONS)",RegexOptions.IgnoreCase))p.EnvironmentVariables.Remove(k);
         if(codex){
             p.EnvironmentVariables["CODEX_HOME"]=data;
-            if(op!="quota")File.WriteAllText(Path.Combine(data,"config.toml"),"cli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\nweb_search = \"disabled\"\n",Utf8);
-            p.Arguments=op=="status"?"login status":(op=="chat"||op=="quota")?
+            if(!readOnly)File.WriteAllText(Path.Combine(data,"config.toml"),"cli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\nweb_search = \"disabled\"\n",Utf8);
+            p.Arguments=op=="status"?"login status":(op=="chat"||readOnly)?
                 "app-server --disable shell_tool --disable unified_exec --listen stdio://":op;
         }else{
             p.EnvironmentVariables["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]="true";
             p.EnvironmentVariables["AGY_CLI_DISABLE_AUTO_UPDATE"]="true";
             string settings=Path.Combine(home,"permissions.json");
-            if(op!="quota")File.WriteAllText(settings,Json().Serialize(new{permissions=new{deny=new[]{"command(*)","read_file(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"}}}),Utf8);
-            p.Arguments="--gemini_dir \""+data+"\" "+(op=="quota"?"usage --json":op=="status"?"login --status":op=="chat"?
+            if(!readOnly)File.WriteAllText(settings,Json().Serialize(new{permissions=new{deny=new[]{"command(*)","read_file(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"}}}),Utf8);
+            p.Arguments="--gemini_dir \""+data+"\" "+(op=="quota"?"usage --json":op=="models"?"models":op=="status"?"login --status":op=="chat"?
                 "--settings \""+settings+"\" --disable-slash-commands --no-server --mode plan --input-format stream-json --output-format stream-json":op);
         }
         return p;
@@ -562,7 +754,7 @@ static partial class SubscriptionEngines {
                 var bad=new Dictionary<string,object>(d);bad[key]="../x";
                 try{ShellPolicy.Message(origin,origin,Json().Serialize(bad));return 1;}catch{}
             }
-            if(!SessionTests(a,b)||!QuotaTests(a,b))return 1;
+            if(!SessionTests(a,b)||!QuotaTests(a,b)||!ModelTests(a,b))return 1;
             using(var req=Request("abc","owner",HttpMethod.Get))
                 if(req.Headers.GetValues("Cookie").Single()!="session=abc")return 1;
             d["previous"]="";d["question"]="你好";

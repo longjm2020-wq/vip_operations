@@ -14,6 +14,20 @@ import {
   useQuota,
   type LimitWindow,
 } from "./subscription-quota";
+import {
+  EFFORT_LABELS,
+  availableEffortsForModel,
+  formatSubscriptionPrefSummary,
+  readAccountPref,
+  removeAccountPref,
+  resolveSubscriptionChatParams,
+  sanitizeEffortForModel,
+  subscriptionPrefsEvent,
+  writeAccountPref,
+  type SubscriptionAccountPref,
+  type SubscriptionEffortChoice,
+  type SubscriptionModelOption,
+} from "./subscription-preferences";
 import "./subscription-engines.css";
 
 type Engine = "codex" | "antigravity";
@@ -82,6 +96,14 @@ function call<T>(
 const readLimits = (owner: string, profile: string) =>
   call<{ limits: LimitWindow[] }>(owner, "quota", { profile });
 
+const readModels = (owner: string, profile: string) =>
+  call<{ models: SubscriptionModelOption[] }>(owner, "models", { profile });
+
+// 按 owner:profile 在当前页面会话内缓存各账号实时拉取的模型目录，供优先级路由实时复用。
+const modelsCache = new Map<string, SubscriptionModelOption[]>();
+const modelCacheKey = (owner: string, profile: string) =>
+  owner + ":" + profile;
+
 type InferenceTask = {
   id: string;
   prompt: string;
@@ -96,10 +118,23 @@ export function useSubscriptionPriority(owner: string) {
     generation: number;
   }>();
   const [state, setState] = useState("正在连接");
+  const [prefsTick, setPrefsTick] = useState(0);
   const key = "xuti.subscription.priority." + owner;
   const account = selected?.owner === owner ? selected.account : undefined;
   const backup = selected?.owner === owner ? selected.backup : undefined;
   const revision = useRef(0);
+  useEffect(() => {
+    const syncPrefs = (event: Event) => {
+      const targetOwner = (event as CustomEvent<string>).detail;
+      if (!targetOwner || targetOwner === owner) setPrefsTick((n) => n + 1);
+    };
+    window.addEventListener(subscriptionPrefsEvent, syncPrefs);
+    return () => window.removeEventListener(subscriptionPrefsEvent, syncPrefs);
+  }, [owner]);
+  const summary = account
+    ? formatSubscriptionPrefSummary(readAccountPref(owner, account.profile))
+    : "";
+  void prefsTick;
   function choose(next?: Account, second?: Account) {
     revision.current++;
     try {
@@ -175,24 +210,39 @@ export function useSubscriptionPriority(owner: string) {
       running = task.id;
       setState("推理中");
       let answer = "",
-        engine = account.engine;
+        engine = account.engine,
+        usedModel = "";
+      const modelsSupported = !!window.xutiDesktop?.subscriptionModels;
       for (const next of [account, backup]) {
         if (!next || closed || running !== task.id) break;
         if (next === backup) setState("第二订阅推理中");
         profile = next.profile;
         engine = next.engine;
+        const resolved = resolveSubscriptionChatParams({
+          engine,
+          pref: readAccountPref(owner, profile),
+          taskEffort: task.effort,
+          supportsModels: modelsSupported,
+          catalog: modelsCache.get(modelCacheKey(owner, profile)),
+        });
+        usedModel = modelsSupported ? resolved.model : "";
+        const chatFields: Record<string, string> = {
+          profile,
+          previous: "",
+          question: task.prompt,
+          prompt: task.prompt,
+          material: task.material,
+          images: "",
+          format: "text",
+          effort: resolved.effort,
+          search: "off",
+        };
+        // 仅在支持 subscriptionModels 的桌面端附加 model 字段，避免旧版白名单拒绝请求
+        if (modelsSupported && resolved.model) {
+          chatFields.model = resolved.model;
+        }
         try {
-          const result = await call<Reply>(owner, "chat", {
-            profile,
-            previous: "",
-            question: task.prompt,
-            prompt: task.prompt,
-            material: task.material,
-            images: "",
-            format: "text",
-            effort: task.effort,
-            search: "off",
-          });
+          const result = await call<Reply>(owner, "chat", chatFields);
           if (
             result.success &&
             result.text.trim() &&
@@ -208,9 +258,15 @@ export function useSubscriptionPriority(owner: string) {
       if (closed || running !== task.id) return;
       running = "";
       setState(answer ? "已连接" : "本轮转备用");
-      await post("finish", { id: task.id, answer, engine }).catch(() =>
-        setState("回传失败"),
-      );
+      const finishPayload: Record<string, string> = {
+        id: task.id,
+        answer,
+        engine,
+      };
+      if (answer && modelsSupported && usedModel) {
+        finishPayload.model = usedModel;
+      }
+      await post("finish", finishPayload).catch(() => setState("回传失败"));
     };
     const tick = async () => {
       try {
@@ -248,6 +304,7 @@ export function useSubscriptionPriority(owner: string) {
     backup,
     choose,
     state,
+    summary,
     reset: (profile: string) => {
       if (account?.profile === profile) choose();
       else if (backup?.profile === profile) choose(account);
@@ -284,6 +341,7 @@ export function SubscriptionEngines({
     backup?: Account;
     choose: (a?: Account, second?: Account) => void;
     state: string;
+    summary?: string;
   };
   activeProfile?: string;
   onReset?: (profile: string) => void;
@@ -305,9 +363,17 @@ export function SubscriptionEngines({
   const [issue, setIssue] = useState("");
   const [tasks, setTasks] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [modelTick, setModelTick] = useState(0);
+  const [modelLoading, setModelLoading] = useState<Record<string, boolean>>({});
+  const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
+  const [prefState, setPrefState] = useState<SubscriptionAccountPref>({
+    model: "",
+    effort: "auto",
+  });
   const revision = useRef(0);
 
   const supported = !!window.xutiDesktop?.subscriptionEngines;
+  const modelsSupported = !!window.xutiDesktop?.subscriptionModels;
   const accounts = snapshot?.accounts ?? [];
   const account = accounts.find((a) => a.profile === selected);
   const others = accounts.filter(
@@ -318,6 +384,93 @@ export function SubscriptionEngines({
     "就绪";
   const logged = account && !!account.status && account.status !== "已退出";
   const quotaSupported = !!window.xutiDesktop?.subscriptionQuota;
+  const selectedKey = owner && selected ? modelCacheKey(owner, selected) : "";
+  const modelOptions = selectedKey ? modelsCache.get(selectedKey) : undefined;
+  const loadingModels = selected ? !!modelLoading[selected] : false;
+  const modelError = selected ? modelErrors[selected] || "" : "";
+  void modelTick;
+
+  useEffect(() => {
+    setPrefState(
+      readAccountPref(owner, selected) ?? { model: "", effort: "auto" },
+    );
+  }, [owner, selected, open]);
+
+  const loadAccountModels = async (profile: string, force = false) => {
+    if (!modelsSupported || !owner || !profile) return;
+    const cacheKey = modelCacheKey(owner, profile);
+    if (!force && modelsCache.has(cacheKey)) return;
+    setModelLoading((prev) => ({ ...prev, [profile]: true }));
+    setModelErrors((prev) => ({ ...prev, [profile]: "" }));
+    try {
+      const result = await readModels(owner, profile);
+      const list = Array.isArray(result.models) ? result.models : [];
+      modelsCache.set(cacheKey, list);
+      setModelTick((n) => n + 1);
+    } catch (e) {
+      setModelErrors((prev) => ({
+        ...prev,
+        [profile]: (e as Error).message || "未能读取可用模型",
+      }));
+    } finally {
+      setModelLoading((prev) => ({ ...prev, [profile]: false }));
+    }
+  };
+
+  useEffect(() => {
+    if (!open || !modelsSupported || !selected || !logged || !ready) return;
+    if (modelsCache.has(modelCacheKey(owner, selected))) return;
+    void loadAccountModels(selected);
+  }, [open, modelsSupported, owner, selected, logged, ready]);
+
+  const persistPref = (next: SubscriptionAccountPref) => {
+    setPrefState(next);
+    writeAccountPref(owner, selected, next);
+  };
+
+  const allowedEfforts = account
+    ? availableEffortsForModel(
+        account.engine,
+        prefState.model,
+        modelOptions,
+        modelsSupported,
+      )
+    : [];
+  const defaultModelEntry = modelOptions?.find((m) => m.isDefault);
+  const selectedModelEntry = prefState.model
+    ? modelOptions?.find((m) => m.id === prefState.model)
+    : undefined;
+  const effortValue = sanitizeEffortForModel(prefState.effort, allowedEfforts);
+  const effortSelectOptions = allowedEfforts.length
+    ? [
+        { value: "auto", label: EFFORT_LABELS.auto },
+        { value: "", label: EFFORT_LABELS[""] },
+        ...allowedEfforts.map((level) => ({
+          value: level,
+          label: EFFORT_LABELS[level],
+        })),
+      ]
+    : [{ value: "", label: "模型内置" }];
+  const modelSelectOptions = [
+    {
+      value: "",
+      label: defaultModelEntry
+        ? `官方默认（${defaultModelEntry.label}）`
+        : "官方默认",
+    },
+    ...(modelOptions ?? []).map((item) => ({
+      value: item.id,
+      label: item.label,
+    })),
+    ...(prefState.model && !selectedModelEntry
+      ? [
+          {
+            value: prefState.model,
+            label: prefState.modelLabel || prefState.model,
+          },
+        ]
+      : []),
+  ];
   const profiles = accounts
     .filter(
       (a) =>
@@ -419,6 +572,20 @@ export function SubscriptionEngines({
         (action === "check" && !result.success)
       )
         onReset?.(profile);
+      if (
+        action === "remove" ||
+        (action === "logout" && result.success)
+      ) {
+        modelsCache.delete(modelCacheKey(owner, profile));
+        setModelErrors((prev) => {
+          const copy = { ...prev };
+          delete copy[profile];
+          return copy;
+        });
+      }
+      if (action === "remove") {
+        removeAccountPref(owner, profile);
+      }
       if (result.success === false)
         setIssue((account?.label || "账号") + " · " + result.text);
     } catch (e) {
@@ -488,6 +655,9 @@ export function SubscriptionEngines({
                 setIssue("");
                 quota.refresh();
                 void refresh();
+                if (modelsSupported && selected && logged && ready) {
+                  void loadAccountModels(selected, true);
+                }
               }}
             >
               刷新
@@ -669,6 +839,93 @@ export function SubscriptionEngines({
                   {quotaSupported && logged && ready && (
                     <QuotaDetails data={quota.all[selected]} />
                   )}
+                  {account && (logged || prefState.model || prefState.effort !== "auto") && (
+                    <div className="xe-config">
+                      <div className="xe-heading">
+                        <b>模型与推理配置</b>
+                        <small>
+                          {modelsSupported
+                            ? loadingModels
+                              ? "正在读取可用模型…"
+                              : modelError
+                                ? "模型列表读取失败"
+                                : modelOptions?.length
+                                  ? `已同步 ${modelOptions.length} 款模型 · 按账号本机保存`
+                                  : "按账号本机保存"
+                            : "需升级桌面端 1.18.2"}
+                        </small>
+                      </div>
+                      <div className="xe-config-grid">
+                        <label className="xe-config-field">
+                          <span>模型型号</span>
+                          <Select
+                            aria-label="模型型号"
+                            showSearch
+                            optionFilterProp="label"
+                            popupMatchSelectWidth={false}
+                            disabled={!modelsSupported || (!logged && !prefState.model)}
+                            loading={loadingModels}
+                            value={prefState.model}
+                            options={modelSelectOptions}
+                            onChange={(nextModel: string) => {
+                              const picked = modelOptions?.find(
+                                (item) => item.id === nextModel,
+                              );
+                              const nextAllowed = availableEffortsForModel(
+                                account.engine,
+                                nextModel,
+                                modelOptions,
+                                modelsSupported,
+                              );
+                              persistPref({
+                                model: nextModel,
+                                modelLabel: picked?.label,
+                                defaultEffort: picked?.defaultEffort,
+                                variants: picked?.variants,
+                                effort: sanitizeEffortForModel(
+                                  prefState.effort,
+                                  nextAllowed,
+                                ),
+                              });
+                            }}
+                          />
+                        </label>
+                        <label className="xe-config-field">
+                          <span>推理强度</span>
+                          <Select
+                            aria-label="推理强度"
+                            popupMatchSelectWidth={false}
+                            disabled={!allowedEfforts.length}
+                            value={effortValue}
+                            options={effortSelectOptions}
+                            onChange={(nextEffort: SubscriptionEffortChoice) => {
+                              persistPref({
+                                ...prefState,
+                                effort: nextEffort,
+                              });
+                            }}
+                          />
+                        </label>
+                      </div>
+                      {modelsSupported && modelError && (
+                        <div className="xe-config-status">
+                          <small>{modelError}</small>
+                          <Button
+                            type="link"
+                            size="small"
+                            onClick={() => void loadAccountModels(selected, true)}
+                          >
+                            重试读取
+                          </Button>
+                        </div>
+                      )}
+                      {!modelsSupported && (
+                        <small className="xe-config-hint">
+                          升级至桌面端 1.18.2 可选择具体模型型号与扩展推理强度；当前仍可调整基础思考档位。
+                        </small>
+                      )}
+                    </div>
+                  )}
                   {settings ? (
                     <div className="xe-empty">
                       <b>账号仅保存在本机</b>
@@ -739,7 +996,12 @@ export function SubscriptionEngines({
                           )}
                           <div className="xe-note">
                             {priority.account
-                              ? priority.account.label + " · " + priority.state
+                              ? priority.account.label +
+                                (priority.summary
+                                  ? " · " + priority.summary
+                                  : "") +
+                                " · " +
+                                priority.state
                               : "仅本机记住选择，自动选型时生效"}
                           </div>
                         </>
@@ -779,6 +1041,7 @@ export function SubscriptionEngines({
           )}
           <div className="xe-note">
             {!quotaSupported && "升级至桌面端 1.18.0 可查看订阅余量。"}
+            {!modelsSupported && "升级至桌面端 1.18.2 可选择具体模型与扩展推理强度。"}
             仅限本人使用 · 只使用明确选择的订阅账号 ·
             请在官方账号中核对订阅额度和超额付费设置。换机后需重新授权。
           </div>

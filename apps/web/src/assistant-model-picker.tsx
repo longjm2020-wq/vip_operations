@@ -27,6 +27,7 @@ export type AssistantEnginesEntry = {
   available: boolean;
   activeAccount?: { engine: "codex" | "antigravity"; label: string };
   state?: string;
+  prefSummary?: string;
   onOpen: () => void;
 };
 
@@ -83,12 +84,17 @@ export function AssistantModelPicker({
     : usingSubscriptionPriority
       ? `${engineName} · ${engineStatus}`
       : title;
+  const activePrefText = engines?.activeAccount
+    ? engines.prefSummary
+      ? `${engines.activeAccount.label} · ${engines.prefSummary}`
+      : engines.activeAccount.label
+    : "";
   const triggerTitle = !showModels
     ? engines?.activeAccount
-      ? `${engines.activeAccount.label} · ${engines.state || "已连接"}，点击管理订阅优先`
+      ? `${activePrefText} · ${engines.state || "已连接"}，点击管理订阅优先`
       : "选择或管理订阅账号"
     : usingSubscriptionPriority && engines?.activeAccount
-      ? `${engines.activeAccount.label} · ${engines.state || "已连接"}（优先走桌面订阅，异常自动切云端）`
+      ? `${activePrefText} · ${engines.state || "已连接"}（优先走桌面订阅，异常自动切云端）`
       : isAutoRouting
         ? "智能性价比：简单任务自动走极速低价档，复杂任务自动升档旗舰"
         : title;
@@ -137,7 +143,7 @@ export function AssistantModelPicker({
                       </span>
                       <small>
                         {engines?.activeAccount
-                          ? `优先走 ${engineName}（${engines.activeAccount.label}），异常自动切云端`
+                          ? `优先走 ${engineName}（${activePrefText}），异常自动切云端`
                           : "按任务难易自动路由 · 省 70%~88% 算力"}
                       </small>
                     </div>

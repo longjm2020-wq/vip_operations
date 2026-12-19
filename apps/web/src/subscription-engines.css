@@ -157,6 +157,51 @@
   border-radius: 14px;
   font-variant-numeric: tabular-nums;
 }
+.xe-config {
+  flex-shrink: 0;
+  padding: 13px 16px;
+  background: rgba(108,140,185,.07);
+  border: 1px solid rgba(108,140,185,.18);
+  border-radius: 14px;
+}
+.xe-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-top: 10px;
+}
+.xe-config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.xe-config-field > span {
+  font-size: 12px;
+  color: var(--app-secondary, #778499);
+}
+.xe-config-field .ant-select {
+  width: 100%;
+}
+.xe-config-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
+.xe-config-status small {
+  color: #db8048;
+}
+.xe-config-hint {
+  display: block;
+  margin-top: 8px;
+}
+@media (max-width: 720px) {
+  .xe-config-grid {
+    grid-template-columns: 1fr;
+  }
+}
 .xe-quota-group { margin-top: 9px }
 .xe-quota-group+.xe-quota-group { border-top: 1px solid #829ab033; padding-top: 9px }
 .xe-group-name { font-size: 12px; font-weight: 600; margin-bottom: 5px; opacity: .78 }

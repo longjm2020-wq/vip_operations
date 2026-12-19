@@ -45,6 +45,7 @@ declare global {
       subscriptionStreaming?: true;
       subscriptionOptions?: true;
       subscriptionQuota?: true;
+      subscriptionModels?: true;
       localSessionHub?: true;
       localMediaIndex?: true;
       localFolderPicker?: true;

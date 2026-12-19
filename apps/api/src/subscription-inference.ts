@@ -34,6 +34,7 @@ export const exchangeSchema = z.discriminatedUnion("op", [
       id: z.string().uuid(),
       answer: z.string().max(90000),
       engine: z.enum(["codex", "antigravity"]),
+      model: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,79}$/).optional(),
     })
     .strict(),
 ]);
@@ -78,7 +79,11 @@ export async function exchange(
       ...key,
       input.id,
       encryptSecret(
-        JSON.stringify({ engine: input.engine, answer: input.answer }),
+        JSON.stringify({
+          engine: input.engine,
+          answer: input.answer,
+          ...(input.model ? { model: input.model } : {}),
+        }),
       ),
     );
     return { accepted: count === 1 };
@@ -177,8 +182,16 @@ export function makeTextTask(feature: AiFeatureId, body: Row) {
 
 // Adapt only model text and explicitly offered functions. Existing per-feature
 // parsers, permissions and tool validation remain authoritative.
-export function decodeTextReply(answer: string, engine: string, body: Row) {
-  const model = (engine === "codex" ? "Codex" : "Antigravity") + " · 个人订阅";
+export function decodeTextReply(
+  answer: string,
+  engine: string,
+  body: Row,
+  usedModel?: string,
+) {
+  const model =
+    (engine === "codex" ? "Codex" : "Antigravity") +
+    " · " +
+    (usedModel || "个人订阅");
   const content = answer
     .trim()
     .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1")
@@ -286,7 +299,7 @@ export async function trySubscription(
       if (!row) return;
       if (row.answer_cipher) {
         const reply = JSON.parse(decryptSecret(row.answer_cipher));
-        return decodeTextReply(reply.answer, reply.engine, body);
+        return decodeTextReply(reply.answer, reply.engine, body, reply.model);
       }
     }
   } catch {
