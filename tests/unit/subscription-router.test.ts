@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vitest";
+import {
+  createCooldownTimestamp,
+  effectiveRemainingPercent,
+  pickTierEffort,
+  planSubscriptionRoute,
+  subscriptionCooldownKey,
+  subscriptionQuotaGroupForModel,
+  type SubscriptionRouteAccount,
+} from "../../apps/web/src/subscription-router.js";
+import type { SubscriptionModelOption } from "../../apps/web/src/subscription-preferences.js";
+
+const codexModels: SubscriptionModelOption[] = [
+  { id: "gpt-6-luna", label: "GPT-6 Luna", isDefault: false, defaultEffort: "low", efforts: ["low", "medium"] },
+  { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", isDefault: true, defaultEffort: "medium", efforts: ["low", "medium", "high"] },
+  { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", isDefault: false, defaultEffort: "high", efforts: ["medium", "high", "xhigh"] },
+];
+
+const antigravityModels: SubscriptionModelOption[] = [
+  { id: "gemini-helium-low", label: "Gemini Helium Low", isDefault: false, defaultEffort: "low", efforts: ["low"] },
+  { id: "gemini-4-neon-medium", label: "Gemini 4 Neon Medium", isDefault: true, defaultEffort: "medium", efforts: ["medium"] },
+  { id: "gemini-4-neon-high", label: "Gemini 4 Neon High", isDefault: false, defaultEffort: "high", efforts: ["high"] },
+  { id: "claude-sonnet-5-5-medium", label: "Claude Sonnet 5.5 Medium", isDefault: false, defaultEffort: "medium", efforts: ["medium"] },
+  { id: "claude-opus-5-5-high", label: "Claude Opus 5.5 High", isDefault: false, defaultEffort: "high", efforts: ["high"] },
+];
+
+const baseAccounts: SubscriptionRouteAccount[] = [
+  { profile: "ag-exhausted", engine: "antigravity", label: "AG-耗尽", status: "对话已验证", busy: false },
+  { profile: "ag-full", engine: "antigravity", label: "AG-满额", status: "对话已验证", busy: false },
+  { profile: "cx-low", engine: "codex", label: "CX-低额", status: "对话已验证", busy: false },
+  { profile: "cx-high", engine: "codex", label: "CX-高额", status: "对话已验证", busy: false },
+];
+
+describe("subscription-router 自由路由策略", () => {
+  it("识别模型所属额度窗口并准确提取最低余量", () => {
+    expect(subscriptionQuotaGroupForModel("codex", "gpt-6.3-astra")).toBe("codex");
+    expect(subscriptionQuotaGroupForModel("antigravity", "gemini-4-neon-high")).toBe("gemini");
+    expect(subscriptionQuotaGroupForModel("antigravity", "claude-opus-5-5-high")).toBe("claude_gpt");
+
+    const limits = [
+      { group: "Gemini Models", window: "每周", remaining: 0.5, reset: null },
+      { group: "Gemini Models", window: "5 小时", remaining: 99, reset: null },
+      { group: "Claude and GPT models", window: "每周", remaining: 100, reset: null },
+    ];
+    expect(effectiveRemainingPercent("antigravity", "gemini-4-neon-high", limits)).toBe(0.5);
+    expect(effectiveRemainingPercent("antigravity", "claude-opus-5-5-high", limits)).toBe(100);
+  });
+
+  it("优先调度高余量账号并跳过剩余 <= 2% 的耗尽模型组", () => {
+    const plan = planSubscriptionRoute({
+      accounts: baseAccounts,
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-exhausted": [
+          { group: "Gemini Models", window: "每周", remaining: 0.8, reset: null },
+          { group: "Claude and GPT models", window: "每周", remaining: 0, reset: null },
+        ],
+        "ag-full": [
+          { group: "Gemini Models", window: "每周", remaining: 98, reset: null },
+          { group: "Claude and GPT models", window: "每周", remaining: 95, reset: null },
+        ],
+        "cx-low": [{ group: "Codex", window: "每周", remaining: 8, reset: null }],
+        "cx-high": [{ group: "Codex", window: "每周", remaining: 92, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-exhausted": antigravityModels,
+        "ag-full": antigravityModels,
+        "cx-low": codexModels,
+        "cx-high": codexModels,
+      },
+      cooldownsByKey: {},
+      tier: "standard",
+      supportsModels: true,
+    });
+
+    expect(plan.length).toBe(3);
+    expect(plan[0]?.profile).toBe("ag-full");
+    expect(plan.some((item) => item.profile === "ag-exhausted")).toBe(false);
+    expect(plan.some((item) => item.profile === "cx-high")).toBe(true);
+  });
+
+  it("Antigravity Gemini 耗尽但 Claude/GPT 满额时自动切换至同账号 Claude/GPT", () => {
+    const plan = planSubscriptionRoute({
+      accounts: [
+        { profile: "ag-split", engine: "antigravity", label: "AG-双组", status: "对话已验证", busy: false },
+      ],
+      readyEngines: new Set(["antigravity"]),
+      quotasByProfile: {
+        "ag-split": [
+          { group: "Gemini Models", window: "每周", remaining: 0.5, reset: null },
+          { group: "Claude and GPT models", window: "每周", remaining: 100, reset: null },
+        ],
+      },
+      modelsByProfile: {
+        "ag-split": antigravityModels,
+      },
+      cooldownsByKey: {},
+      tier: "complex",
+      supportsModels: true,
+    });
+
+    expect(plan[0]?.model).toBe("claude-opus-5-5-high");
+    expect(plan[0]?.remainingPercent).toBe(100);
+  });
+
+  it("按任务难易度匹配对应档位模型与推理强度", () => {
+    const simplePlan = planSubscriptionRoute({
+      accounts: [baseAccounts[3]!],
+      readyEngines: new Set(["codex"]),
+      quotasByProfile: { "cx-high": [{ group: "Codex", window: "每周", remaining: 90, reset: null }] },
+      modelsByProfile: { "cx-high": codexModels },
+      cooldownsByKey: {},
+      tier: "simple",
+      supportsModels: true,
+    });
+    expect(simplePlan[0]?.model).toBe("gpt-6-luna");
+    expect(simplePlan[0]?.effort).toBe("low");
+
+    const complexPlan = planSubscriptionRoute({
+      accounts: [baseAccounts[3]!],
+      readyEngines: new Set(["codex"]),
+      quotasByProfile: { "cx-high": [{ group: "Codex", window: "每周", remaining: 90, reset: null }] },
+      modelsByProfile: { "cx-high": codexModels },
+      cooldownsByKey: {},
+      tier: "complex",
+      supportsModels: true,
+    });
+    expect(complexPlan[0]?.model).toBe("gpt-6.3-astra");
+    expect(complexPlan[0]?.effort).toBe("high");
+    expect(pickTierEffort("standard", ["low", "medium", "high"])).toBe("medium");
+  });
+
+  it("识图与联网任务强制仅路由至有额度的 Codex 账号", () => {
+    const visionPlan = planSubscriptionRoute({
+      accounts: baseAccounts,
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-full": [{ group: "Gemini Models", window: "每周", remaining: 100, reset: null }],
+        "cx-low": [{ group: "Codex", window: "每周", remaining: 10, reset: null }],
+        "cx-high": [{ group: "Codex", window: "每周", remaining: 88, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-full": antigravityModels,
+        "cx-low": codexModels,
+        "cx-high": codexModels,
+      },
+      cooldownsByKey: {},
+      tier: "standard",
+      needsVision: true,
+      supportsModels: true,
+    });
+    expect(visionPlan.every((item) => item.engine === "codex")).toBe(true);
+    expect(visionPlan[0]?.profile).toBe("cx-high");
+
+    const searchPlan = planSubscriptionRoute({
+      accounts: baseAccounts,
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-full": [{ group: "Gemini Models", window: "每周", remaining: 100, reset: null }],
+        "cx-high": [{ group: "Codex", window: "每周", remaining: 80, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-full": antigravityModels,
+        "cx-high": codexModels,
+      },
+      cooldownsByKey: {},
+      tier: "simple",
+      needsSearch: true,
+      supportsModels: true,
+    });
+    expect(searchPlan.every((item) => item.engine === "codex")).toBe(true);
+  });
+
+  it("跳过 120s 失败冷却期内的账号或模型组并顺位切下一个健康账号", () => {
+    const now = 1_700_000_000_000;
+    const plan = planSubscriptionRoute({
+      accounts: [baseAccounts[2]!, baseAccounts[3]!],
+      readyEngines: new Set(["codex"]),
+      quotasByProfile: {
+        "cx-low": [{ group: "Codex", window: "每周", remaining: 99, reset: null }],
+        "cx-high": [{ group: "Codex", window: "每周", remaining: 75, reset: null }],
+      },
+      modelsByProfile: {
+        "cx-low": codexModels,
+        "cx-high": codexModels,
+      },
+      cooldownsByKey: {
+        [subscriptionCooldownKey("cx-low", "codex")]: createCooldownTimestamp(now),
+      },
+      tier: "standard",
+      supportsModels: true,
+      now,
+    });
+
+    expect(plan[0]?.profile).toBe("cx-high");
+  });
+});

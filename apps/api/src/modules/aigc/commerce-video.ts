@@ -487,6 +487,9 @@ async function writeScript(
     needsStructured: true,
     maxTokens: 2800,
     timeoutMs: 100_000,
+    tier: "standard",
+    allowExplicitAiHubMix: false,
+    allowProviders: new Set(["subscription", "relay"]),
     responseFormat: { type: "json_object" },
     messages: [
       {

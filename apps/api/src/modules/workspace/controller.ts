@@ -236,7 +236,8 @@ export class PersonalWorkspaceController {
   ) {
     requireAssistant(context(request));
     response.setHeader("Cache-Control", "private, no-store");
-    return publicAgentCatalog();
+    const showChannel = Boolean(request.actor.roleCodes?.includes("SUPER_ADMIN"));
+    return publicAgentCatalog({ showChannel, includeAiHubMix: showChannel });
   }
   @Get("assistant/files")
   async agentFiles(

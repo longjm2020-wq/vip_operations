@@ -849,9 +849,9 @@ export function PersonalAssistantProvider({
   const { uploading } = attachmentUploads;
   const [chatModel, setChatModel] = useState<string>(AUTO_CHAT_MODEL_ID);
   const [pickerConfigOpen, setPickerConfigOpen] = useState(false);
+  const isSuperAdmin = Boolean(user.roleCodes?.includes("SUPER_ADMIN"));
   const canConfigureModelPicker =
-    Boolean(user.roleCodes?.includes("SUPER_ADMIN")) &&
-    user.permissions.includes("analytics.manage");
+    isSuperAdmin && user.permissions.includes("analytics.manage");
   const modelCatalog = useQuery({
     queryKey: ["assistant-capabilities", user.id],
     enabled: allowed,
@@ -931,10 +931,11 @@ export function PersonalAssistantProvider({
     const next = resolveAssistantModelPickerState({
       catalog: modelCatalog.data,
       value: chatModel,
+      showChannel: isSuperAdmin,
     });
     if (next.autoSwitched && next.selectedId && next.selectedId !== chatModel)
       setChatModel(next.selectedId);
-  }, [modelCatalog.data, chatModel]);
+  }, [modelCatalog.data, chatModel, isSuperAdmin]);
   useEffect(() => {
     const onAskFromPage = (rawEvent: Event) => {
       if (!allowed) return;
@@ -1246,14 +1247,20 @@ export function PersonalAssistantProvider({
   const pickerState = resolveAssistantModelPickerState({
     catalog: modelCatalog.data,
     value: chatModel,
+    showChannel: isSuperAdmin,
   });
   const subscriptionReady =
-    !!priority.account &&
+    (priority.mode === "auto" || !!priority.account) &&
+    priority.readyCount > 0 &&
     chatModel === AUTO_CHAT_MODEL_ID &&
-    ["已连接", "推理中", "本轮转备用"].includes(priority.state);
+    ["已连接", "推理中", "本轮未返回", "本轮转备用"].includes(priority.state);
   const modelHint = !externalMode && !subscriptionReady ? pickerState.hint : "";
   const modelProblem =
-    !subscriptionReady && !externalMode && modelCatalog.data && !pickerState.selected
+    !subscriptionReady &&
+    !externalMode &&
+    modelCatalog.data &&
+    chatModel !== AUTO_CHAT_MODEL_ID &&
+    !pickerState.selected
       ? pickerState.models.length
         ? "所选模型当前不可用，请重新选择或验证连接。"
         : "暂无已接通的聊天模型，请管理员检查连接。"
@@ -4324,10 +4331,15 @@ export function PersonalAssistantProvider({
       canConfigure={canConfigureModelPicker}
       onConfigure={() => setPickerConfigOpen(true)}
       showModels={showCloudModels}
+      showChannel={isSuperAdmin}
       engines={
         canManageEngines
           ? {
               available: true,
+              mode: priority.mode,
+              readyCount: priority.readyCount,
+              accounts: priority.accounts,
+              lastRouted: priority.lastRouted,
               activeAccount: priority.account,
               state: priority.state,
               prefSummary: priority.summary,
@@ -4338,6 +4350,21 @@ export function PersonalAssistantProvider({
               modelsSupported: priority.modelsSupported,
               ensureModels: priority.ensureModels,
               updatePref: priority.updatePref,
+              onEnableAuto: () => {
+                priority.enableAutoRouting();
+                setChatModel(AUTO_CHAT_MODEL_ID);
+                message.info("已开启个人订阅智能自由路由");
+              },
+              onPinAccount: (profile) => {
+                const target = priority.accounts.find(
+                  (item) => item.profile === profile,
+                );
+                if (target) {
+                  priority.choose(target);
+                  setChatModel(AUTO_CHAT_MODEL_ID);
+                  message.info(`已锁定 ${target.label}（可点击胶囊调节模型与推理强度）`);
+                }
+              },
               onOpen: () => setEnginesOpen(true),
             }
           : undefined
@@ -5923,8 +5950,18 @@ export function PersonalAssistantProvider({
               if (account) {
                 setChatModel(AUTO_CHAT_MODEL_ID);
                 setEnginesOpen(false);
-                message.info("已选择订阅优先，连接后用于自动文本任务");
+                message.info(`已锁定 ${account.label}，连接后仅使用该账号`);
               }
+            },
+            enableAutoRouting: () => {
+              priority.enableAutoRouting();
+              setChatModel(AUTO_CHAT_MODEL_ID);
+              setEnginesOpen(false);
+              message.info("已开启个人订阅智能自由路由");
+            },
+            disableSubscription: () => {
+              priority.disableSubscription();
+              message.info("已关闭本机个人订阅主通道");
             },
           }}
           onReset={(id) => priority.reset(id)}

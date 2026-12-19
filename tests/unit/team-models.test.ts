@@ -8,6 +8,24 @@ const f = vi.hoisted(() => ({
 }));
 vi.mock("../../apps/api/src/modules/workspace/agent-models.js", () => ({
   agentModelCandidates: f.catalog,
+  SUBSCRIPTION_PRIMARY_MODEL: {
+    id: "subscription/auto",
+    actual: "subscription-auto",
+    provider: "subscription",
+    name: "个人订阅主通道 · Codex / Antigravity",
+    displayName: "个人订阅主通道 · Codex / Antigravity",
+    vision: true,
+    pdf: false,
+    structured: true,
+    parameters: ["tools", "structured_outputs", "response_format"],
+  },
+  isAiHubMixModel: (model?: { aiHubMix?: boolean; stationName?: string } | null) =>
+    Boolean(
+      model &&
+        (model.aiHubMix === true ||
+          (typeof model.stationName === "string" &&
+            /^aihubmix$/i.test(model.stationName.trim()))),
+    ),
 }));
 vi.mock("../../apps/api/src/ai-model-connections.js", () => ({
   connectedModelRefs: async (models: { id: string }[]) =>
@@ -196,24 +214,60 @@ describe("team model routing", () => {
       response: { error: { code: "TEAM_MODEL_CAPABILITY" } },
     });
   });
-  it("matches simple/standard/complex tasks by capability, while auto orchestrator prefers strong", async () => {
-    expect((await resolveTeamModel({ difficulty: "simple" })).id).toBe(
-      "engine/fast",
-    );
-    expect((await resolveTeamModel({ difficulty: "standard" })).id).toBe(
-      "engine/standard",
-    );
-    expect((await resolveTeamModel({ difficulty: "complex" })).id).toBe(
-      "engine/strong",
-    );
+  it("matches simple/standard/complex tasks by capability within candidates, while unrestricted auto uses subscription primary", async () => {
+    // 默认未绑定且未限制候选时，统一使用个人订阅主通道（不自动路由 AiHubMix）
+    expect(await resolveTeamModel({ difficulty: "simple" })).toMatchObject({
+      id: "subscription/auto",
+      provider: "subscription",
+      tier: "fast",
+    });
+    expect(await resolveTeamModel({ difficulty: "complex" })).toMatchObject({
+      id: "subscription/auto",
+      provider: "subscription",
+      tier: "strong",
+    });
+    const candidatesPolicy = {
+      mode: "candidates" as const,
+      modelIds: models.map((m) => m.id),
+    };
     expect(
-      (await resolveTeamModel({ difficulty: "simple", orchestrator: true })).id,
+      (await resolveTeamModel({ policy: candidatesPolicy, difficulty: "simple" }))
+        .id,
+    ).toBe("engine/fast");
+    expect(
+      (
+        await resolveTeamModel({
+          policy: candidatesPolicy,
+          difficulty: "standard",
+        })
+      ).id,
+    ).toBe("engine/standard");
+    expect(
+      (
+        await resolveTeamModel({
+          policy: candidatesPolicy,
+          difficulty: "complex",
+        })
+      ).id,
     ).toBe("engine/strong");
     expect(
-      await resolveTeamModel({ difficulty: "simple", pdf: true }),
+      (
+        await resolveTeamModel({
+          policy: candidatesPolicy,
+          difficulty: "simple",
+          orchestrator: true,
+        })
+      ).id,
+    ).toBe("engine/strong");
+    expect(
+      await resolveTeamModel({
+        policy: candidatesPolicy,
+        difficulty: "simple",
+        pdf: true,
+      }),
     ).toMatchObject({
       id: "engine/strong",
-      selectionReason: expect.stringContaining("自动选择"),
+      selectionReason: expect.stringContaining("限定候选"),
     });
   });
   it("rejects an empty compatible catalog rather than sending unsupported media", async () => {
@@ -222,7 +276,12 @@ describe("team model routing", () => {
       imageModels: [],
       defaultModel: models[1].id,
     });
-    await expect(resolveTeamModel({ vision: true })).rejects.toMatchObject({
+    await expect(
+      resolveTeamModel({
+        policy: { mode: "candidates", modelIds: [models[1].id] },
+        vision: true,
+      }),
+    ).rejects.toMatchObject({
       response: { error: { code: "TEAM_MODEL_UNAVAILABLE" } },
     });
   });
@@ -245,16 +304,19 @@ describe("team model routing", () => {
       id: "engine/other-quick",
       actual: "google/gemini-flash",
     };
+    const allIds = [models[0].id, normal.id, unrelatedQuick.id, quick.id];
+    const candidatesPolicy = { mode: "candidates" as const, modelIds: allIds };
     f.catalog.mockResolvedValue({
       models: [models[0], normal, unrelatedQuick, quick],
       defaultModel: models[0].id,
       imageModels: [],
     });
-    expect(await resolveTeamModel({ difficulty: "simple" })).toMatchObject({
+    expect(
+      await resolveTeamModel({ policy: candidatesPolicy, difficulty: "simple" }),
+    ).toMatchObject({
       id: quick.id,
       actual: normal.actual,
       reasoningEffort: "none",
-      selectionReason: expect.stringContaining("同型号已配置的快速模式"),
     });
     const fixed = await resolveTeamModel({
       taskModel: normal.id,
@@ -266,7 +328,11 @@ describe("team model routing", () => {
       await resolveTeamModel({ profileModel: quick.id, difficulty: "complex" }),
     ).toMatchObject({ id: quick.id, reasoningEffort: "none" });
     expect(
-      await resolveTeamModel({ orchestrator: true, difficulty: "simple" }),
+      await resolveTeamModel({
+        policy: candidatesPolicy,
+        orchestrator: true,
+        difficulty: "simple",
+      }),
     ).toMatchObject({ id: models[0].id });
     expect(normal).not.toHaveProperty("reasoningEffort");
   });
@@ -277,20 +343,19 @@ describe("team model routing", () => {
       actual: "deepseek/deepseek-v4.1-flash-1017",
       parameters: ["tools", "reasoning", "tool_choice"],
     };
+    const quickNoVision = {
+      ...normal,
+      id: "engine/flash-quick",
+      reasoningEffort: "none",
+      vision: false,
+    };
     f.catalog.mockResolvedValue({
-      models: [
-        normal,
-        {
-          ...normal,
-          id: "engine/flash-quick",
-          reasoningEffort: "none",
-          vision: false,
-        },
-      ],
+      models: [normal, quickNoVision],
       defaultModel: normal.id,
       imageModels: [],
     });
     const selected = await resolveTeamModel({
+      policy: { mode: "candidates", modelIds: [normal.id, quickNoVision.id] },
       difficulty: "simple",
       vision: true,
     });
@@ -310,7 +375,15 @@ describe("team model routing", () => {
       defaultModel: later.id,
       imageModels: [],
     });
-    expect(await resolveTeamModel({ difficulty: "simple" })).toMatchObject({
+    expect(
+      await resolveTeamModel({
+        policy: {
+          mode: "candidates",
+          modelIds: [batch.id, preferred.id, later.id, models[0].id],
+        },
+        difficulty: "simple",
+      }),
+    ).toMatchObject({
       id: preferred.id,
     });
     expect(
@@ -341,7 +414,11 @@ describe("team model routing", () => {
         imageModels: [],
         defaultModel: models[1].id,
       });
-      await expect(resolveTeamModel({})).rejects.toMatchObject({
+      await expect(
+        resolveTeamModel({
+          policy: { mode: "candidates", modelIds: [models[1].id] },
+        }),
+      ).rejects.toMatchObject({
         response: { error: { code: "TEAM_MODEL_UNAVAILABLE" } },
       });
       await expect(
@@ -428,7 +505,12 @@ describe("team model routing", () => {
       selectionReason: expect.stringContaining("已自动切换到 中文助手"),
     });
     expect(fallback.selectionReason).toContain("未接通");
-    expect(await resolveTeamModel({ difficulty: "complex" })).toMatchObject({
+    expect(
+      await resolveTeamModel({
+        policy: { mode: "candidates", modelIds: models.map((m) => m.id) },
+        difficulty: "complex",
+      }),
+    ).toMatchObject({
       id: "engine/standard",
     });
   });

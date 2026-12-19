@@ -3104,6 +3104,8 @@ export async function planDesktop(
       reasoningEffort: stepPlan.reasoningEffort,
       maxTokens: stepPlan.maxTokens,
       timeoutMs: 90000,
+      tier: stepPlan.tier,
+      allowExplicitAiHubMix: Boolean(model.explicitManualSelection),
       messages: [
         {
           role: "system",

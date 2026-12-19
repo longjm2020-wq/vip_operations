@@ -11,6 +11,7 @@ import { featureModelRef } from "../../ai-model-routing.js";
 import { readAssistantModelPickerConfig } from "../../assistant-model-picker-store.js";
 import {
   aiFeatures,
+  subscriptionFeatures,
   type AiFeatureId,
 } from "../../../../../packages/contracts/src/ai-management.js";
 import {
@@ -18,6 +19,7 @@ import {
   scoreModelForTaskTier,
   type TaskComplexityTier,
 } from "../../../../../packages/contracts/src/task-model-routing.js";
+import { stripModelChannelLabel } from "../../../../../packages/contracts/src/assistant-model-picker.js";
 import {
   firstEligibleConnected,
   modelFallbackNotice,
@@ -34,13 +36,50 @@ export const modelRef = (id: string) =>
   "engine/" + createHash("sha256").update(id).digest("hex").slice(0, 24);
 export type AgentInternalModel = AgentModel & {
   actual: string;
-  provider?: "bailian" | "agentai" | "relay" | "runware";
+  provider?: "subscription" | "bailian" | "agentai" | "relay" | "runware";
   stationId?: string;
   stationName?: string;
   aiHubMix?: boolean;
+  /** 仅超级管理员手动绑定或本次请求显式指定时置为 true；自动路由严禁选用 AiHubMix。 */
+  explicitManualSelection?: boolean;
   chatVerifiedAt?: string | null;
   reasoningEffort?: "none" | "low" | "medium" | "high";
 };
+
+/** 全站默认的本机个人订阅主通道模型占位符（跨 Codex / Antigravity 智能自由路由）。 */
+export const SUBSCRIPTION_PRIMARY_MODEL: AgentInternalModel = {
+  id: "subscription/auto",
+  actual: "subscription-auto",
+  provider: "subscription",
+  name: "个人订阅主通道 · Codex / Antigravity",
+  displayName: "个人订阅主通道 · Codex / Antigravity",
+  vision: true,
+  pdf: false,
+  structured: true,
+  parameters: ["tools", "structured_outputs", "response_format"],
+};
+
+/** 判断模型是否属于 AiHubMix 渠道（禁止自动路由，仅超级管理员手动选择可用）。 */
+export function isAiHubMixModel(
+  model?: Pick<AgentInternalModel, "provider" | "aiHubMix" | "stationName" | "id"> | null,
+): boolean {
+  if (!model) return false;
+  if (model.aiHubMix === true) return true;
+  if (typeof model.stationName === "string" && /^aihubmix$/i.test(model.stationName.trim())) {
+    return true;
+  }
+  return false;
+}
+
+/** 判断模型是否为个人订阅主通道占位模型。 */
+export function isSubscriptionPrimaryModel(
+  model?: Pick<AgentInternalModel, "provider" | "id"> | null,
+): boolean {
+  return Boolean(
+    model &&
+      (model.provider === "subscription" || model.id === SUBSCRIPTION_PRIMARY_MODEL.id),
+  );
+}
 type Model = AgentInternalModel;
 export type AgentInternalImageModel = AgentCatalog["imageModels"][number] & {
   actual: string;
@@ -127,14 +166,21 @@ function findPoolModel(pool: Model[], ref?: string): Model | undefined {
   return undefined;
 }
 
-export async function publicAgentCatalog(): Promise<AgentCatalog> {
-  const [data, pickerConfig] = await Promise.all([
+export async function publicAgentCatalog(options?: {
+  showChannel?: boolean;
+  includeAiHubMix?: boolean;
+}): Promise<AgentCatalog> {
+  const showChannel = options?.showChannel ?? true;
+  const includeAiHubMix = options?.includeAiHubMix ?? showChannel;
+  const [data, pickerConfig, chatBinding] = await Promise.all([
     agentModelCandidates(),
     readAssistantModelPickerConfig(),
+    featureModelRef("assistant_chat"),
   ]);
   const connected = await safeConnectedModelRefs(data.models);
-  const connectedModels = data.models.filter((model) =>
-    connected.has(model.id),
+  const connectedModels = data.models.filter(
+    (model) =>
+      connected.has(model.id) && (includeAiHubMix || !isAiHubMixModel(model)),
   );
   let models = connectedModels;
   if (pickerConfig.configured) {
@@ -149,29 +195,48 @@ export async function publicAgentCatalog(): Promise<AgentCatalog> {
     }
     models = picked;
   }
-  const configured =
-    (await featureModelRef("assistant_chat")) || data.defaultModel;
-  const matchedConfigured = findPoolModel(models, configured);
-  const fallback =
-    firstEligibleConnected(models, connected, (model) => model.vision === true) ||
-    models[0];
-  const defaultModel = matchedConfigured?.id || fallback?.id || configured;
+  const configured = chatBinding || "";
+  const matchedConfigured = configured ? findPoolModel(models, configured) : undefined;
+  const defaultModel = configured
+    ? matchedConfigured?.id ||
+      (includeAiHubMix ? configured : AUTO_CHAT_MODEL_ID)
+    : AUTO_CHAT_MODEL_ID;
   const switched =
+    Boolean(configured) &&
     !pickerConfig.configured &&
     !matchedConfigured &&
-    defaultModel !== configured &&
-    fallback;
+    models.length > 0 &&
+    defaultModel !== configured;
+  const fallback = switched
+    ? firstEligibleConnected(models, connected, (model) => model.vision === true) ||
+      models[0]
+    : undefined;
   return {
     models: models.map(
       ({
         actual: _actual,
         provider: _provider,
         stationId: _stationId,
-        stationName: _stationName,
+        stationName,
         aiHubMix: _aiHubMix,
+        explicitManualSelection: _explicitManualSelection,
         reasoningEffort: _reasoningEffort,
         ...m
-      }) => m,
+      }) =>
+        showChannel
+          ? m
+          : {
+              ...m,
+              name: stripModelChannelLabel(m.name, stationName),
+              ...(m.displayName
+                ? {
+                    displayName: stripModelChannelLabel(
+                      m.displayName,
+                      stationName,
+                    ),
+                  }
+                : {}),
+            },
     ),
     imageModels: data.imageModels.map(
       ({
@@ -180,21 +245,33 @@ export async function publicAgentCatalog(): Promise<AgentCatalog> {
         resolutions: _resolutions,
         maxImages: _maxImages,
         ...m
-      }) => m,
+      }) =>
+        showChannel
+          ? m
+          : {
+              ...m,
+              name: stripModelChannelLabel(m.name),
+            },
     ),
     defaultModel,
     ...(pickerConfig.configured ? { pickerConfigured: true } : {}),
-    notice: models.length
-      ? pickerConfig.configured
-        ? "当前对话模型列表由超级管理员配置，仅显示已接通模型。"
-        : "仅显示当前连接已验证的聊天模型，图片能力按型号标明。"
-      : pickerConfig.configured
-        ? "超级管理员配置的可选模型当前均未接通，请联系超级管理员在 AI 模型管理中调整。"
-        : "暂无已接通的聊天模型，请在 AI 模型管理中配置算力渠道。",
-    ...(switched
+    notice: !configured
+      ? showChannel
+        ? "默认使用本机个人订阅主通道（Codex / Antigravity 智能自由路由）；AiHubMix 仅限超级管理员手动选择，不参与自动路由。"
+        : "默认使用本机个人订阅主通道（Codex / Antigravity 智能自由路由）。"
+      : models.length
+        ? pickerConfig.configured
+          ? "当前对话模型列表由超级管理员配置，仅显示已接通模型。"
+          : "仅显示当前连接已验证的聊天模型，图片能力按型号标明。"
+        : pickerConfig.configured
+          ? "超级管理员配置的可选模型当前均未接通，请联系超级管理员在 AI 模型管理中调整。"
+          : showChannel
+            ? "当前仅可使用本机个人订阅主通道；AiHubMix 仅限超级管理员手动指定。"
+            : "当前默认使用本机个人订阅主通道。",
+    ...(switched && fallback
       ? {
           fallbackNotice: modelFallbackNotice(
-            publicModelLabel(fallback),
+            publicModelLabel(fallback, { showChannel }),
             "原默认模型未接通或最近一次调用未成功",
           ),
         }
@@ -205,44 +282,61 @@ export async function publicAgentCatalog(): Promise<AgentCatalog> {
 export async function resolveChatModel(
   ref?: string,
   needs: { vision?: boolean; pdf?: boolean } = {},
+  options?: { allowAiHubMix?: boolean },
 ) {
   const explicitRef =
     ref && ref.trim().toLowerCase() !== AUTO_CHAT_MODEL_ID ? ref : undefined;
-  const requested = explicitRef || (await featureModelRef("assistant_chat"));
-  if (requested?.startsWith("bailian/")) {
+  const bindingRef = explicitRef ? undefined : await featureModelRef("assistant_chat");
+  const requested = explicitRef || bindingRef;
+  if (!requested) {
+    return { model: SUBSCRIPTION_PRIMARY_MODEL, notice: "" };
+  }
+  if (requested.startsWith("bailian/")) {
     fail(
       "BAILIAN_CHAT_DISABLED",
-      "阿里云百炼聊天模型已停用，请在模型管理中改选 AiHubMix 等算力中转站模型",
+      "阿里云百炼聊天模型已停用，请在模型管理中改选个人订阅主通道或手动指定模型",
       409,
     );
   }
-  if (requested?.startsWith("agentai/")) {
+  if (requested.startsWith("agentai/")) {
     fail(
       "AGENTAI_CHAT_DISABLED",
-      "AgentAI 聊天模型已移除，请在模型管理中改选 AiHubMix 等算力中转站模型",
+      "AgentAI 聊天模型已移除，请在模型管理中改选个人订阅主通道或手动指定模型",
       409,
     );
   }
-  if (requested?.startsWith("runware/")) {
+  if (requested.startsWith("runware/")) {
     fail(
       "RUNWARE_DISABLED",
-      "Runware 渠道模型已移除，请在模型管理中改选 AiHubMix 等算力中转站模型",
+      "Runware 渠道模型已移除，请在模型管理中改选个人订阅主通道或手动指定模型",
       409,
     );
   }
   const pool = (await agentModelCandidates()).models;
-  const preferred =
-    findPoolModel(pool, requested) || (!requested ? pool[0] : undefined);
+  const preferred = findPoolModel(pool, requested);
+  // 只有超级管理员显式手动选择（allowAiHubMix: true）或管理员在后台绑定了具体功能槽位（bindingRef）才允许使用 AiHubMix。
+  if (explicitRef && isAiHubMixModel(preferred) && options?.allowAiHubMix !== true) {
+    fail(
+      "AIHUBMIX_SUPER_ADMIN_ONLY",
+      "AiHubMix 模型仅限超级管理员手动选择使用，不能自动路由或由普通账号调用",
+      403,
+    );
+  }
   const connected = await safeConnectedModelRefs(pool);
   const eligible = (model: Model) =>
     (!needs.vision || model.vision) && (!needs.pdf || model.pdf);
 
   if (preferred && eligible(preferred) && connected.has(preferred.id)) {
-    return { model: preferred, notice: "" };
+    return {
+      model: { ...preferred, explicitManualSelection: true },
+      notice: "",
+    };
   }
 
+  // 回退候选池严格排除所有 AiHubMix 模型，杜绝隐式自动路由到 AiHubMix。
+  const nonAiHubMixPool = pool.filter((model) => !isAiHubMixModel(model));
   const fallback = firstEligibleConnected(
-    pool,
+    nonAiHubMixPool,
     connected,
     (model) => eligible(model),
     preferred ? [preferred.id] : [],
@@ -261,7 +355,7 @@ export async function resolveChatModel(
     };
   }
 
-  if (requested?.startsWith("relay/")) {
+  if (requested.startsWith("relay/")) {
     if (!preferred || preferred.provider !== "relay")
       fail(
         "RELAY_MODEL_UNAVAILABLE",
@@ -280,16 +374,12 @@ export async function resolveChatModel(
         "此中转站型号不支持本次附件类型，请选择匹配型号",
         409,
       );
-    return { model: preferred, notice: "" };
+    return {
+      model: { ...preferred, explicitManualSelection: true },
+      notice: "",
+    };
   }
-  if (requested?.startsWith("runware/")) {
-    fail(
-      "RUNWARE_DISABLED",
-      "Runware 渠道模型已移除，请在算力渠道中使用 AiHubMix 等算力中转站模型",
-      409,
-    );
-  }
-  return { model: await resolveAgentModel(ref), notice: "" };
+  return { model: await resolveAgentModel(requested), notice: "" };
 }
 
 const modelProviderKey = (model: Pick<Model, "provider" | "stationId">) =>
@@ -316,8 +406,10 @@ export async function fallbackChatModel(
     needsVision: needs.vision,
     excludedModelIds: skipIds,
     exhaustedProviders: skipProviders,
+    allowExplicitAiHubMix: false,
   });
   const eligible = candidates.filter((c) => {
+    if (c.isAiHubMix) return false;
     if (isProviderCoolingDown(c.providerKey)) return false;
     if (needs.vision && !c.vision) return false;
     if (needs.pdf && !c.internalModel.pdf) return false;
@@ -385,17 +477,28 @@ export async function agentModelCandidates() {
     readAgentAiConnection().catch(() => undefined),
   ]);
   const imageModels = agentaiImageCandidates(agentaiRow);
+  const nonAiHubMixRelay = relay.filter((m) => !isAiHubMixModel(m));
   const verifiedRelayDefault =
-    relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-helium/i.test(m.actual)) ||
-    relay.find((m) => Boolean(m.chatVerifiedAt) && /gpt-6\.2-sol/i.test(m.actual)) ||
-    relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-4-argon/i.test(m.actual)) ||
-    relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-3\.8-flash/i.test(m.actual)) ||
-    relay.find((m) => Boolean(m.chatVerifiedAt) && /gemini-4-neon/i.test(m.actual)) ||
-    relay.find((m) => Boolean(m.chatVerifiedAt) && m.vision);
+    nonAiHubMixRelay.find(
+      (m) => Boolean(m.chatVerifiedAt) && /gemini-helium/i.test(m.actual),
+    ) ||
+    nonAiHubMixRelay.find(
+      (m) => Boolean(m.chatVerifiedAt) && /gpt-6\.2-sol/i.test(m.actual),
+    ) ||
+    nonAiHubMixRelay.find(
+      (m) => Boolean(m.chatVerifiedAt) && /gemini-4-argon/i.test(m.actual),
+    ) ||
+    nonAiHubMixRelay.find(
+      (m) => Boolean(m.chatVerifiedAt) && /gemini-3\.8-flash/i.test(m.actual),
+    ) ||
+    nonAiHubMixRelay.find(
+      (m) => Boolean(m.chatVerifiedAt) && /gemini-4-neon/i.test(m.actual),
+    ) ||
+    nonAiHubMixRelay.find((m) => Boolean(m.chatVerifiedAt) && m.vision);
   return {
     models: [...relay] as Model[],
     imageModels,
-    defaultModel: verifiedRelayDefault?.id || relay[0]?.id || "",
+    defaultModel: verifiedRelayDefault?.id || nonAiHubMixRelay[0]?.id || "",
   };
 }
 function featureSupportsKind(kind: string | undefined, m: Model) {
@@ -406,12 +509,19 @@ function featureSupportsKind(kind: string | undefined, m: Model) {
   );
 }
 
-/** 根据功能槽位的默认任务难度，选择最具性价比的已接通默认模型（避免未配置槽位误选中超贵旗舰模型）。 */
+/**
+ * 根据功能槽位的默认任务难度选择默认模型：
+ * - 严格过滤所有 AiHubMix 模型（AiHubMix 禁止自动路由，仅限超级管理员手动指定）；
+ * - 归属个人订阅主通道的 12 项功能返回 undefined，由调用方统一走个人订阅主通道。
+ */
 export function defaultFeatureModel(
   models: Model[],
   feature: AiFeatureId,
   connected?: ReadonlySet<string>,
 ): Model | undefined {
+  if (subscriptionFeatures.includes(feature)) return undefined;
+  const nonAiHubMix = models.filter((m) => !isAiHubMixModel(m));
+  if (!nonAiHubMix.length) return undefined;
   const kind = aiFeatures.find((item) => item.id === feature)?.kind;
   const needsVision = ["vision", "vision_structured", "aigc_compile"].includes(
     kind || "",
@@ -436,7 +546,8 @@ export function defaultFeatureModel(
   const pickBest = (list: Model[]): Model | undefined => {
     if (!list.length) return undefined;
     return [...list].sort((a, b) => {
-      const vDiff = Number(Boolean(b.chatVerifiedAt)) - Number(Boolean(a.chatVerifiedAt));
+      const vDiff =
+        Number(Boolean(b.chatVerifiedAt)) - Number(Boolean(a.chatVerifiedAt));
       if (vDiff !== 0) return vDiff;
       const sDiff =
         scoreModelForTaskTier(a.actual, targetTier, needsVision) -
@@ -447,33 +558,50 @@ export function defaultFeatureModel(
   };
 
   if (connected && connected.size) {
-    const connectedPool = models.filter((m) => eligible(m) && connected.has(m.id));
+    const connectedPool = nonAiHubMix.filter(
+      (m) => eligible(m) && connected.has(m.id),
+    );
     const bestConnected = pickBest(connectedPool);
     if (bestConnected) return bestConnected;
   }
-  const eligiblePool = models.filter((m) => eligible(m));
-  return pickBest(eligiblePool) || models[0];
+  const eligiblePool = nonAiHubMix.filter((m) => eligible(m));
+  return pickBest(eligiblePool);
 }
 
 export async function resolveAgentModel(
   ref?: string,
   feature: AiFeatureId = "assistant_chat",
 ): Promise<Model> {
-  if (ref && ref.trim().toLowerCase() === AUTO_CHAT_MODEL_ID) {
-    ref = undefined;
+  const explicitRef =
+    ref && ref.trim().toLowerCase() !== AUTO_CHAT_MODEL_ID ? ref : undefined;
+  const requested = explicitRef || (await featureModelRef(feature));
+  if (!requested) {
+    if (subscriptionFeatures.includes(feature)) {
+      return SUBSCRIPTION_PRIMARY_MODEL;
+    }
+    const data = await agentModelCandidates();
+    const connected = await safeConnectedModelRefs(data.models);
+    const model = defaultFeatureModel(data.models, feature, connected);
+    if (!model) {
+      fail(
+        "MODEL_UNAVAILABLE",
+        "当前无可用的非 AiHubMix 默认模型，请由超级管理员在「AI 模型管理」手动选择模型",
+        400,
+      );
+    }
+    return model;
   }
-  ref ||= await featureModelRef(feature);
-  if (ref?.startsWith("bailian/")) {
+  if (requested.startsWith("bailian/")) {
     fail(
       "BAILIAN_CHAT_DISABLED",
-      "阿里云百炼聊天模型已停用，请在模型管理中改选 AiHubMix 等算力中转站模型",
+      "阿里云百炼聊天模型已停用，请在模型管理中改选个人订阅主通道或手动指定模型",
       409,
     );
   }
-  if (ref?.startsWith("runware/")) {
+  if (requested.startsWith("runware/")) {
     fail(
       "RUNWARE_DISABLED",
-      "Runware 渠道模型已移除，请在模型管理中改选 AiHubMix 等算力中转站模型",
+      "Runware 渠道模型已移除，请在模型管理中改选个人订阅主通道或手动指定模型",
       409,
     );
   }
@@ -481,31 +609,18 @@ export async function resolveAgentModel(
   const kind = aiFeatures.find((item) => item.id === feature)?.kind;
   const supportsKind = (m: Model) => featureSupportsKind(kind, m);
 
-  let model: Model | undefined;
-  if (!ref) {
-    const connected = await safeConnectedModelRefs(data.models);
-    model = defaultFeatureModel(data.models, feature, connected);
-    if (!model) {
-      fail(
-        "MODEL_UNAVAILABLE",
-        "暂无可用的算力中转站模型，请在 AI 模型管理中配置 AiHubMix 或自定义中转站",
-        400,
-      );
-    }
-    return model;
-  }
-
-  model = findPoolModel(data.models, ref);
+  const model = findPoolModel(data.models, requested);
   if (!model || !supportsKind(model))
     fail(
       "MODEL_UNAVAILABLE",
       "所选模型已不可用、不满足功能能力要求或所属渠道已移除，请刷新 AI 模型管理后重新选择",
       400,
     );
-  return model;
+  return { ...model, explicitManualSelection: true };
 }
 export async function resolveFeatureModel(feature: AiFeatureId) {
   const model = await resolveAgentModel(undefined, feature);
+  if (isSubscriptionPrimaryModel(model)) return model;
   const kind = aiFeatures.find((item) => item.id === feature)?.kind;
   if (
     (kind === "vision" ||
@@ -530,20 +645,21 @@ export async function resolveFeatureModel(feature: AiFeatureId) {
   return model;
 }
 /**
- * 为深度策划、复杂推理与交付物生成解析最强可用模型。
- * 优先使用用户指定 ref，其次读取「工作台 AI 员工」(`assistant_employee`) 配置，
- * 再尝试智选最强编排模型 (`orchestrator` + `complex`)，最后平滑回退到默认对话模型。
+ * 为深度策划、复杂推理与交付物生成解析可用模型：
+ * - 用户显式指定时透传 allowAiHubMix 权限校验；
+ * - 未显式绑定时默认返回个人订阅主通道（Codex / Antigravity），禁止自动路由至 AiHubMix。
  */
 export async function resolveDeepReasoningModel(
   ref?: string,
   needs: { vision?: boolean; pdf?: boolean } = {},
+  options?: { allowAiHubMix?: boolean },
 ): Promise<{
   model: Model;
   notice: string;
   sourceFeature: "assistant_employee" | "assistant_chat";
 }> {
-  if (ref) {
-    const chosen = await resolveChatModel(ref, needs);
+  if (ref && ref.trim().toLowerCase() !== AUTO_CHAT_MODEL_ID) {
+    const chosen = await resolveChatModel(ref, needs, options);
     return { ...chosen, sourceFeature: "assistant_chat" };
   }
   const eligible = (model: Model) =>
@@ -566,36 +682,26 @@ export async function resolveDeepReasoningModel(
         (!connected.size || connected.has(preferred.id))
       ) {
         return {
-          model: preferred,
+          model: { ...preferred, explicitManualSelection: true },
           notice: "",
           sourceFeature: "assistant_employee",
         };
       }
     }
   } catch {
-    // 若员工槽位解析失败，继续尝试智选强推理模型或回退到聊天默认模型。
+    // 若员工槽位解析失败，继续回退到对话槽位或个人订阅主通道。
   }
 
-  try {
-    const { resolveTeamModel } = await import("./team-models.js");
-    const teamModel = await resolveTeamModel({
-      orchestrator: true,
-      difficulty: "complex",
-      vision: needs.vision,
-      pdf: needs.pdf,
-    });
-    if (eligible(teamModel)) {
-      return {
-        model: teamModel,
-        notice: "",
-        sourceFeature: "assistant_employee",
-      };
-    }
-  } catch {
-    // 团队编排模型不可用时平滑降级到日常对话模型，保证通话业务不中断。
+  const chatBinding = await featureModelRef("assistant_chat");
+  if (!chatBinding) {
+    return {
+      model: SUBSCRIPTION_PRIMARY_MODEL,
+      notice: "",
+      sourceFeature: "assistant_chat",
+    };
   }
 
-  const fallback = await resolveChatModel(undefined, needs);
+  const fallback = await resolveChatModel(undefined, needs, options);
   return { ...fallback, sourceFeature: "assistant_chat" };
 }
 

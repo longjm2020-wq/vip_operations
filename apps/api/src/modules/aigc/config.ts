@@ -367,7 +367,8 @@ export async function engineConfig() {
   const runware = await readRunwareConnection();
   const sanbao = await readSanbaoConnection();
   const secrets = activeSecrets(setting.secrets_encrypted);
-  // 解析 AIGC 脚本与视觉拆解的算力中转站备用路由（兼容 relay/<id>/<model> 与旧版 relay:<id>|<model>）
+  // 解析 AIGC 脚本与视觉拆解的路由：
+  // 默认未显式绑定时一律走个人订阅主通道（通过 compileQuotaFallback 进入订阅池），严禁自动把 AiHubMix 设为 relayCompile。
   const readyRelays = relayStations
     .filter((st) => st.enabled && st.apiKeyConfigured && encryptionReady())
     .sort(
@@ -375,6 +376,9 @@ export async function engineConfig() {
         Number(isAiHubMixBaseUrl(b.baseUrl)) -
         Number(isAiHubMixBaseUrl(a.baseUrl)),
     );
+  const nonAiHubMixRelays = readyRelays.filter(
+    (st) => !isAiHubMixBaseUrl(st.baseUrl),
+  );
   let relayCompile:
     | {
         id: string;
@@ -411,8 +415,19 @@ export async function engineConfig() {
         isRelay: true,
       };
     }
-  } else if (!runwareReady(runware) && readyRelays.length) {
-    const station = readyRelays[0]!;
+  } else if (!compiler) {
+    // 占位路由：让 aigc-engine worker.mjs 进入 compileQuotaFallback -> executeChatWithQuotaFallback，
+    // 由后者统一走本机个人订阅主通道（最多均匀采样 3 帧 JPEG）且禁止自动路由 AiHubMix。
+    relayCompile = {
+      id: "subscription",
+      label: "个人订阅主通道",
+      apiKey: "subscription-managed",
+      model: "subscription-auto",
+      baseUrl: "https://subscription.local",
+      isRelay: true,
+    };
+  } else if (!runwareReady(runware) && nonAiHubMixRelays.length) {
+    const station = nonAiHubMixRelays[0]!;
     const picked =
       station.models.find(
         (m) => m.category === "chat" && m.available && m.vision && m.verifiedAt,
@@ -476,18 +491,25 @@ export async function engineConfig() {
       let preferredModel:
         | import("../workspace/agent-models.js").AgentInternalModel
         | undefined;
-      try {
-        const { models } = await agentModelCandidates();
-        const relayModels = models.filter((m) => m.provider === "relay");
-        preferredModel =
-          (compiler
-            ? relayModels.find((m) => m.id === compiler)
-            : undefined) ||
-          (preferredModelActual
-            ? relayModels.find((m) => m.actual === preferredModelActual)
-            : undefined);
-      } catch {
-        preferredModel = undefined;
+      const isSubscriptionPlaceholder =
+        !preferredModelActual || preferredModelActual === "subscription-auto";
+      if (compiler || !isSubscriptionPlaceholder) {
+        try {
+          const { models } = await agentModelCandidates();
+          const relayModels = models.filter((m) => m.provider === "relay");
+          const matched =
+            (compiler
+              ? relayModels.find((m) => m.id === compiler)
+              : undefined) ||
+            (!isSubscriptionPlaceholder
+              ? relayModels.find((m) => m.actual === preferredModelActual)
+              : undefined);
+          preferredModel = matched
+            ? { ...matched, explicitManualSelection: Boolean(compiler) }
+            : undefined;
+        } catch {
+          preferredModel = undefined;
+        }
       }
       const routed = await executeChatWithQuotaFallback({
         feature: "aigc_compile",
@@ -495,8 +517,10 @@ export async function engineConfig() {
         needsVision: imageItems.length > 0,
         maxTokens: maxOutputTokens,
         timeoutMs: 300_000,
-        // 纯文本拆解推理优先走本机在线订阅，多模态或订阅离线时回退 AiHubMix 备用通道
-        allowProviders: new Set(["subscription", "relay", "runware"]),
+        tier: imageItems.length > 0 ? "standard" : "standard",
+        allowExplicitAiHubMix: Boolean(compiler && preferredModel),
+        // 默认优先走本机在线个人订阅主通道，仅在超管显式绑定时允许指定 AiHubMix 模型
+        allowProviders: new Set(["subscription", "relay"]),
         messages: [{ role: "user", content }],
       });
       const text = extractMessageText(routed.payload.choices?.[0]?.message) || "";

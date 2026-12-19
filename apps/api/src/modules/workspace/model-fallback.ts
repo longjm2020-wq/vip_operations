@@ -1,4 +1,5 @@
 import { connectedModelRefs } from "../../ai-model-connections.js";
+import { stripModelChannelLabel } from "../../../../../packages/contracts/src/assistant-model-picker.js";
 import type { Row } from "../../../../../packages/database/src/index.js";
 
 /** Auth, permission and quota failures may retry once on another connected model. */
@@ -29,11 +30,20 @@ export function isModelAccessFallbackError(status: number, payload?: unknown) {
   );
 }
 
-export function publicModelLabel(model: {
-  displayName?: string;
-  name: string;
-}) {
-  return (model.displayName || model.name).trim() || "已接通模型";
+export function publicModelLabel(
+  model: {
+    displayName?: string;
+    name: string;
+    stationName?: string;
+  },
+  options?: { showChannel?: boolean },
+) {
+  const raw = (model.displayName || model.name).trim();
+  if (!raw) return "已接通模型";
+  if (options?.showChannel === false) {
+    return stripModelChannelLabel(raw, model.stationName) || "已接通模型";
+  }
+  return raw;
 }
 
 export function modelFallbackNotice(toLabel: string, reason: string) {
@@ -57,7 +67,7 @@ export async function safeConnectedModelRefs(
   models: {
     id: string;
     actual: string;
-    provider?: "bailian" | "agentai" | "relay" | "runware";
+    provider?: "subscription" | "bailian" | "agentai" | "relay" | "runware";
     stationId?: string;
   }[],
 ) {

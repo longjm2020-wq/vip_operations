@@ -71,6 +71,7 @@ import {
   type Row,
 } from "../../../../../packages/database/src/index.js";
 import { aiFetch } from "../../ai-metering.js";
+import { isAiHubMixBaseUrl } from "../../../../../packages/contracts/src/smart-models.js";
 import { trySubscription } from "../../subscription-inference.js";
 import { setCurrentAiUser } from "../../ai-user-context.js";
 import { fail, parse, requirePermission, type Actor } from "../../core.js";
@@ -700,6 +701,8 @@ async function collectWorkflowLlmCandidates(
 
   for (const station of stations) {
     if (!station.enabled || !station.apiKeyConfigured) continue;
+    // AiHubMix 仅在超级管理员手动指定具体模型时允许调用，不参与自动候选池
+    if (isAiHubMixBaseUrl(station.baseUrl)) continue;
     const secret = await readRelayStationSecret(station.id).catch(() => undefined);
     if (!secret) continue;
     for (const m of (station.models || []).slice(0, 12)) {

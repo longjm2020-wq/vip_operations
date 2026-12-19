@@ -1,5 +1,5 @@
-import { trySubscription } from "./subscription-inference.js";
-import type { AiFeatureId } from "../../../packages/contracts/src/ai-management.js";
+import { trySubscription, subscriptionOnline, type SubscriptionTaskTier } from "./subscription-inference.js";
+import { subscriptionFeatures, type AiFeatureId } from "../../../packages/contracts/src/ai-management.js";
 import { db, one, rows, type Row } from "../../../packages/database/src/index.js";
 import { agentAiChatError } from "./agentai-chat-error.js";
 import { isCompatibleModelId } from "./ai-chat-response.js";
@@ -14,6 +14,7 @@ import { aiFetch } from "./ai-metering.js";
 import { fail } from "./core.js";
 import { decryptSecret, encryptionReady } from "./modules/analytics/secrets.js";
 import {
+  isAiHubMixModel,
   matchesAgentModel,
   type AgentInternalModel,
 } from "./modules/workspace/agent-models.js";
@@ -86,6 +87,12 @@ export interface ExecuteChatFallbackOptions {
   signal?: AbortSignal;
   maxAttempts?: number;
   allowProviders?: Set<ChatProviderKind>;
+  /** 仅超级管理员手动绑定或本次显式指定某个 AiHubMix 模型时置为 true；自动路由严禁选用 AiHubMix。 */
+  allowExplicitAiHubMix?: boolean;
+  /** 订阅自由路由任务难易度提示（simple / standard / complex）。 */
+  tier?: SubscriptionTaskTier;
+  /** 订阅自由路由是否启用联网实时检索（search: "live"）。 */
+  search?: boolean;
   excludedModelIds?: Iterable<string>;
   validateResponse?: (payload: Row, candidate: QuotaChatCandidate) => boolean;
   onAllFailed?: (info: {
@@ -133,18 +140,33 @@ export function matchesRoutedModel(
   return matchesAgentModel(candidate.internalModel, returnedModel);
 }
 
-/** 判断系统中是否至少配置并启用了任意一条可用聊天模型渠道（仅算力中转站如 AiHubMix；Runware / OpenRouter / AgentAI 聊天 / 百炼聊天均已停用） */
-export async function hasAnyReadyChatChannel(): Promise<boolean> {
+/** 判断系统中是否至少配置并启用了可用聊天模型通道（默认含在线个人订阅主通道，默认不含 AiHubMix）。 */
+export async function hasAnyReadyChatChannel(options?: {
+  includeSubscription?: boolean;
+  includeAiHubMix?: boolean;
+}): Promise<boolean> {
+  const includeSubscription = options?.includeSubscription ?? true;
+  const includeAiHubMix = options?.includeAiHubMix ?? false;
+  if (includeSubscription && (await subscriptionOnline().catch(() => false))) {
+    return true;
+  }
   if (!encryptionReady()) return false;
-  const relay = await safeOne(
-    "SELECT 1 FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL LIMIT 1",
+  const relayRows = await safeRows(
+    "SELECT base_url FROM public.ai_relay_stations WHERE enabled AND api_key_encrypted IS NOT NULL",
   );
-  return Boolean(relay);
+  for (const row of relayRows) {
+    if (!includeAiHubMix && isAiHubMixBaseUrl(String(row.base_url || ""))) {
+      continue;
+    }
+    return true;
+  }
+  return false;
 }
 
 /**
  * 收集全站当前所有已连接且未禁用的聊天/多模态模型候选（仅算力中转站 Relay）。
- * 已移除的 Runware、OpenRouter、AgentAI 聊天/音频与百炼聊天均不再纳入。
+ * 硬红线：默认彻底排除 AiHubMix；仅当 allowExplicitAiHubMix === true 且指定了具体 preferredModel 时，
+ * 才允许那唯一一个被手动锁定的 AiHubMix 模型进入候选，绝不放入同站其他 AiHubMix 模型。
  */
 export async function collectAllChatCandidates(options: {
   preferredModel?: AgentInternalModel;
@@ -155,6 +177,7 @@ export async function collectAllChatCandidates(options: {
   excludedModelIds?: Iterable<string>;
   exhaustedProviders?: Iterable<string>;
   allowProviders?: Set<ChatProviderKind>;
+  allowExplicitAiHubMix?: boolean;
 } = {}): Promise<QuotaChatCandidate[]> {
   if (!encryptionReady()) return [];
 
@@ -195,14 +218,19 @@ export async function collectAllChatCandidates(options: {
         ? (st.model_catalog as Row[])
         : [];
     const isAiHubMix = isAiHubMixBaseUrl(baseUrl);
+    if (isAiHubMix && (!options.allowExplicitAiHubMix || !options.preferredModel)) {
+      continue;
+    }
     for (const m of stationCatalog) {
       if (m.category !== "chat" || m.available === false) continue;
       const modelId = String(m.model || "").trim();
       if (!modelId) continue;
-      // 对 AiHubMix 严格按精选白名单放行聊天候选，阻断旧快照模型与专用决策模型误入聊天回退池
+      const candidateId = `relay/${st.id}/${modelId}`;
+      // 对 AiHubMix 严格按精选白名单放行，并且仅允许与 preferredModel.id 精确一致的唯一手动指定模型进入候选。
       if (isAiHubMix) {
         const spec = matchAiHubMixAllowedModel(modelId, String(m.name || ""));
         if (!spec || spec.category !== "chat") continue;
+        if (candidateId !== options.preferredModel!.id) continue;
       }
       const hasTools = Boolean(m.tools);
       const hasStructured = Boolean(m.structured);
@@ -492,26 +520,45 @@ export async function executeChatWithQuotaFallback(
   options: ExecuteChatFallbackOptions,
 ): Promise<ExecuteChatFallbackResult> {
   const started = Date.now();
-  if (
-    !options.needsVision &&
-    !options.needsTools &&
-    !options.plugins?.length &&
-    !options.webSearchOptions &&
-    !options.tools?.length &&
-    (!options.allowProviders || options.allowProviders.has("subscription"))
-  ) {
+  const explicitAiHubMix = Boolean(
+    (options.allowExplicitAiHubMix ||
+      options.preferredModel?.explicitManualSelection) &&
+      isAiHubMixModel(options.preferredModel),
+  );
+  const containsAudioPart = options.messages.some(
+    (m) =>
+      Array.isArray(m?.content) &&
+      m.content.some(
+        (p: Row) => p?.type === "input_audio" || p?.type === "audio",
+      ),
+  );
+  const canTrySubscription =
+    !explicitAiHubMix &&
+    !containsAudioPart &&
+    subscriptionFeatures.includes(options.feature) &&
+    (!options.allowProviders || options.allowProviders.has("subscription"));
+
+  if (canTrySubscription) {
     const payload = await trySubscription(
       options.feature,
       {
         messages: options.messages,
         response_format: options.responseFormat,
         reasoning_effort: options.reasoningEffort,
+        tools: options.tools,
+        tool_choice: options.toolChoice,
+        plugins: options.plugins,
+        web_search_options: options.webSearchOptions,
       },
       options.signal,
       Math.min(
         options.timeoutMs ?? 75000,
         Math.max(1000, (options.totalBudgetMs ?? 90000) - 3000),
       ),
+      {
+        tier: options.tier,
+        search: options.search,
+      },
     );
     if (payload) {
       const name = payload.model;
@@ -523,20 +570,21 @@ export async function executeChatWithQuotaFallback(
         label: name,
         endpoint: "",
         apiKey: "",
-        vision: false,
+        vision: true,
         structured: true,
-        tools: false,
-        parameters: [],
+        tools: true,
+        parameters: ["tools", "structured_outputs", "response_format"],
         coolingDown: false,
-        verified: false,
+        verified: true,
         internalModel: {
           id: name,
           actual: name,
+          provider: "subscription",
           name,
-          vision: false,
+          vision: true,
           pdf: false,
           structured: true,
-          parameters: [],
+          parameters: ["tools", "structured_outputs", "response_format"],
         },
       };
       try {
@@ -546,7 +594,7 @@ export async function executeChatWithQuotaFallback(
         )
           return { payload, rawText: JSON.stringify(payload), candidate };
       } catch {
-        /* malformed desktop response, continue with original provider */
+        /* malformed desktop response, continue with non-AiHubMix fallback */
       }
     }
   }
@@ -558,12 +606,15 @@ export async function executeChatWithQuotaFallback(
     preferCostEffective: options.preferCostEffective,
     excludedModelIds: options.excludedModelIds,
     allowProviders: options.allowProviders,
+    allowExplicitAiHubMix: explicitAiHubMix,
   });
 
   if (!candidates.length) {
     fail(
       "AI_NOT_READY",
-      "尚未配置任何可用的智能模型渠道，请在系统设置 → AI 模型管理中启用并配置",
+      subscriptionFeatures.includes(options.feature)
+        ? "个人订阅主通道当前离线、无可用额度或本轮未返回有效结果（未自动切换至 AiHubMix）。请确认小序桌面端已登录 Codex / Antigravity 账号，或由超级管理员在「AI 模型管理」手动指定模型"
+        : "尚未配置任何可用的智能模型渠道，请在系统设置 → AI 模型管理中启用并配置",
       503,
     );
   }

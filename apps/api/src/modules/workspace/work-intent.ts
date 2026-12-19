@@ -25,8 +25,10 @@ export async function interpretWork(c: Context, input: unknown) {
   const { text } = parse(workInput, input);
   const unavailable = { suggestion: null };
   try {
-    if (!(await hasAnyReadyChatChannel())) return unavailable;
     const model = await resolveFeatureModel("assistant_intent");
+    if (!model.explicitManualSelection && !(await hasAnyReadyChatChannel())) {
+      return unavailable;
+    }
     const decode = (payload: Row) => {
       const first = payload.choices?.[0];
       const answer = extractMessageText(first?.message);
@@ -50,6 +52,8 @@ export async function interpretWork(c: Context, input: unknown) {
       timeoutMs: 6500,
       totalBudgetMs: 8500,
       maxAttempts: 2,
+      tier: "simple",
+      allowExplicitAiHubMix: Boolean(model.explicitManualSelection),
       messages: [
         {
           role: "system",

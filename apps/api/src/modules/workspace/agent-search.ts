@@ -361,7 +361,10 @@ async function summarizeSnippetsWithModel(
           content: `用户查询：${query}\n\n已核验的公开检索结果：\n${evidenceText}`,
         },
       ],
-      allowProviders: new Set(["runware", "relay"]),
+      allowProviders: new Set(["subscription", "relay"]),
+      tier: "simple",
+      search: false,
+      allowExplicitAiHubMix: Boolean(selected?.explicitManualSelection),
       validateResponse: (p, c) => matchesRoutedModel(c, p.model),
     });
     const rawMsg = extractMessageText(routed.payload.choices?.[0]?.message);
@@ -445,10 +448,13 @@ export async function searchAgentWeb(
         signal,
         messages: searchMessages,
         webSearchOptions: {},
-        allowProviders: new Set(["runware", "relay"]),
+        allowProviders: new Set(["subscription", "relay"]),
+        tier: "simple",
+        search: true,
+        allowExplicitAiHubMix: Boolean(selected?.explicitManualSelection),
         validateResponse: (p, c) => matchesRoutedModel(c, p.model),
       });
-      const routedCitations = extractModelCitations(routed.payload);
+      const rawCitations = extractModelCitations(routed.payload);
       const routedMsgText = extractMessageText(
         routed.payload.choices?.[0]?.message,
       );
@@ -456,6 +462,20 @@ export async function searchAgentWeb(
         typeof routedMsgText === "string"
           ? assistantPublicText(routedMsgText.slice(0, 10000)).trim()
           : "";
+      const extractedUrls =
+        !rawCitations.length &&
+        routed.candidate.provider === "subscription" &&
+        routedText
+          ? [
+              ...new Set(
+                (routedText.match(/https:\/\/[^\s)\]>，"'"'。；,;]+/g) || []).slice(
+                  0,
+                  8,
+                ),
+              ),
+            ].map((url) => ({ title: url, url }))
+          : [];
+      const routedCitations = rawCitations.length ? rawCitations : extractedUrls;
       if (routedCitations.length && routedText) {
         return { text: routedText, citations: routedCitations };
       }

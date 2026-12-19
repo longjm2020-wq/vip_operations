@@ -371,42 +371,45 @@ export async function sendAssistant(
   if (folderAttachment) validateFolderAttachmentFiles(folderAttachment, attachments.map(f => ({name:f.name,mime:f.mime,size:f.size})));
   let subscriptionOnly = false;
   async function prepareChat() {
+    const isSuperAdmin = Boolean(c.actor.roleCodes?.includes("SUPER_ADMIN"));
     if (body.model?.startsWith("agentai/")) {
       fail(
         "AGENTAI_CHAT_DISABLED",
-        "AgentAI 聊天模型已移除，请在模型管理中改选 Runware 或算力中转站模型",
+        "AgentAI 聊天模型已移除，请在模型管理中改选个人订阅主通道或手动指定模型",
         409,
       );
     }
     if (body.model?.startsWith("bailian/")) {
       fail(
         "BAILIAN_CHAT_DISABLED",
-        "阿里云百炼聊天模型已停用，请在模型管理中改选 Runware 或算力中转站模型",
+        "阿里云百炼聊天模型已停用，请在模型管理中改选个人订阅主通道或手动指定模型",
         409,
       );
     }
-    const anyChannelReady = await hasAnyReadyChatChannel();
-    if (!anyChannelReady && !ready(s)) {
-      if (
-        isAutoModelRef(body.model) &&
-        !websiteRequest &&
-        !attachments.length &&
-        (await subscriptionOnline())
-      ) {
-        subscriptionOnly = true;
-        return { model: undefined, notice: "" };
+    const selection = await resolveChatModel(
+      body.model,
+      {
+        vision: attachments.some((file) => /^(image|video)\//.test(file.mime)),
+      },
+      { allowAiHubMix: isSuperAdmin },
+    );
+    if (selection.model.provider === "subscription") {
+      if (!(await subscriptionOnline())) {
+        fail(
+          "AI_NOT_READY",
+          "个人订阅主通道当前离线（未自动切换至 AiHubMix）。请打开小序桌面端并登录 Codex / Antigravity 账号，或由超级管理员手动指定模型",
+          503,
+        );
       }
-      fail("AI_NOT_READY", "请管理员先启用并验证 Runware 或算力中转站连接", 503);
+      subscriptionOnly = true;
+      return { model: undefined, notice: "" };
     }
-    const selection = await resolveChatModel(body.model, {
-      vision: attachments.some((file) => /^(image|video)\//.test(file.mime)),
-    });
     if (selection.model.provider === "runware") await runwareConnection();
     else if (selection.model.provider === "agentai") await agentaiConnection();
     else if (selection.model.provider === "relay") {
       /* 中转站凭据将在执行阶段校验 */
     } else if (!ready(s))
-      fail("AI_NOT_READY", "请管理员先启用并验证 Runware 或算力中转站连接", 503);
+      fail("AI_NOT_READY", "请管理员先启用并验证模型连接", 503);
     return selection;
   }
   let chatSelection = usesChat ? await prepareChat() : null;

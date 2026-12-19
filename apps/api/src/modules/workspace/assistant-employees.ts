@@ -337,8 +337,9 @@ async function automaticDispatchCandidates(
 }
 export async function employeeCatalog(c: Context): Promise<EmployeeCatalog> {
   requireAssistant(c);
+  const showChannel = Boolean(c.actor.roleCodes?.includes("SUPER_ADMIN"));
   const [catalog, ready, videoModels] = await Promise.all([
-    readTeamModelCatalog(),
+    readTeamModelCatalog({ showChannel, includeAiHubMix: showChannel }),
     teamServiceReady(),
     publicTeamVideoCatalog(c),
   ]);

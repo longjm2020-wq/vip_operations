@@ -458,7 +458,10 @@ export async function aiModelManagement(
       row.model = a.model;
       row.source = a.source;
       row.choices = a.choices;
-      row.selection = binding?.model_ref || a.selection;
+      row.selection =
+        feature.id === "aigc_compile"
+          ? binding?.model_ref || ""
+          : binding?.model_ref || a.selection;
       row.mode =
         a.choices.length || feature.id === "aigc_compile" ? "select" : "aigc";
       row.status = a.configured ? "configured" : "unconfigured";
@@ -469,45 +472,58 @@ export async function aiModelManagement(
         if (!a.configured) row.statusText = "fal 密钥或 HTTPS 素材服务未配置";
         row.usageNote += " 记录 fal 回执的成片秒数；刊例估价仅供提交前核对。";
       }
-      if (feature.id === "aigc_commerce_script" && hasReadyRelay) {
-        row.source = activeRelayStation
-          ? `${activeRelayStation.name} · ${activeRelayStation.baseUrl}`
-          : "AiHubMix / 算力中转站";
-        row.model = "算力中转站脚本模型（AiHubMix 备用）";
+      if (feature.id === "aigc_commerce_script") {
+        row.source = "本机个人订阅主通道 · Codex / Antigravity";
+        row.model = "个人订阅主通道 · 智能路由（Codex / Antigravity）";
         row.status = "configured";
-        row.statusText = activeRelayStation?.verifiedAt
-          ? "AiHubMix 备用通道已就绪；纯文本口播优先走订阅"
-          : "中转站密钥已保存，待测速验证";
+        row.statusText =
+          "默认使用个人订阅主通道（不自动路由至 AiHubMix）";
       }
       if (feature.id === "aigc_compile") {
-        row.choices = [
-          ...catalog.models
-            .filter(
-              (model) =>
-                model.provider === "relay" &&
-                supportsFeature("aigc_compile", model),
-            )
-            .map((model) => {
-              const relayStation = relayStations.find(
-                (st) => st.id === model.stationId,
-              );
-              return {
-                value: model.id,
-                label: model.displayName || model.actual,
-                source: relayStation
-                  ? `${relayStation.name} · ${relayStation.baseUrl}`
-                  : "算力中转站",
-                boundary: capability(model),
-                available: Boolean(
-                  relayStation?.enabled &&
+        const relayChoices = catalog.models
+          .filter(
+            (model) =>
+              model.provider === "relay" &&
+              supportsFeature("aigc_compile", model),
+          )
+          .map((model) => {
+            const relayStation = relayStations.find(
+              (st) => st.id === model.stationId,
+            );
+            const isHub = Boolean(
+              model.aiHubMix ||
+                (relayStation && isAiHubMixBaseUrl(relayStation.baseUrl)),
+            );
+            return {
+              value: model.id,
+              label: model.displayName || model.actual,
+              source: relayStation
+                ? `${relayStation.name} · ${relayStation.baseUrl}`
+                : "算力中转站",
+              boundary:
+                capability(model) +
+                (isHub ? " · 仅超级管理员手动指定，不参与自动路由" : ""),
+              available: Boolean(
+                relayStation?.enabled &&
                   relayStation.apiKeyConfigured &&
                   encryptionReady() &&
                   model.chatVerifiedAt,
-                ),
-              };
-            }),
+              ),
+            };
+          });
+        row.choices = [
+          {
+            value: "",
+            label: "个人订阅主通道 · 智能路由（Codex / Antigravity）",
+            source: "本机个人订阅主通道 · Codex / Antigravity",
+            boundary:
+              "默认根据任务难易程度与账号实时剩余额度，在已登录的 Codex / Antigravity 模型间自由路由切换；不自动路由至 AiHubMix",
+            available: true,
+          },
+          ...relayChoices,
           ...row.choices.filter(
             (choice) =>
+              !choice.value.startsWith("subscription|") &&
               !choice.value.startsWith("openrouter|") &&
               !choice.value.startsWith("bailian|") &&
               !choice.value.startsWith("agentai|") &&
@@ -522,14 +538,21 @@ export async function aiModelManagement(
                 supportsFeature("aigc_compile", model),
             )
           : undefined;
-        if (selectedRelayCompile) {
+        if (!row.selection) {
+          row.model = "个人订阅主通道 · 智能路由（Codex / Antigravity）";
+          row.source =
+            "本机个人订阅主通道 · Codex / Antigravity（按任务难度与剩余额度自由路由）";
+          row.status = "configured";
+          row.statusText =
+            "默认使用个人订阅主通道（按难度与额度自由路由）；AiHubMix 仅在手动选择后启用，不参与路由";
+        } else if (selectedRelayCompile) {
           const relayStation = relayStations.find(
             (st) => st.id === selectedRelayCompile.stationId,
           );
           row.model = selectedRelayCompile.actual;
           row.source = relayStation
             ? `${relayStation.name} · ${relayStation.baseUrl}`
-            : "AiHubMix / 算力中转站";
+            : "算力中转站";
           row.status =
             relayStation?.enabled &&
             relayStation.apiKeyConfigured &&
@@ -537,14 +560,14 @@ export async function aiModelManagement(
               ? "configured"
               : "unconfigured";
           row.statusText = selectedRelayCompile.chatVerifiedAt
-            ? "AiHubMix 备用通道已就绪；纯文本脚本优先走订阅"
-            : "中转站已配置，待测速验证";
+            ? "超级管理员手动指定 · 仅用此模型，不参与自动路由"
+            : "超级管理员手动指定 · 中转站已配置，待测速验证";
         } else if (
-          row.selection &&
           !row.choices.some((choice) => choice.value === row.selection)
         ) {
           row.status = "unavailable";
-          row.statusText = "原模型已移除，请改选 AiHubMix 多模态模型";
+          row.statusText =
+            "原模型已移除，请切回「个人订阅主通道 · 智能路由」或手动改选可用模型";
         }
       }
       row.usageNote +=
@@ -591,6 +614,7 @@ export async function aiModelManagement(
         available: true,
       });
     } else {
+      const isSubscriptionDefault = subscriptionFeatures.includes(feature.id);
       row.choices = catalog.models
         .filter(
           (model) =>
@@ -600,12 +624,19 @@ export async function aiModelManagement(
           const relayStation = relayStations.find(
             (st) => st.id === model.stationId,
           );
+          const isHub = Boolean(
+            model.aiHubMix ||
+              (relayStation && isAiHubMixBaseUrl(relayStation.baseUrl)),
+          );
           return {
             value: model.id,
             label: model.displayName || model.actual,
             source: `${model.stationName || "算力中转站"} · ${relayStation?.baseUrl || ""}`,
             boundary:
-              capability(model) + " · 算力中转站线路，需先测速验证",
+              capability(model) +
+              (isHub
+                ? " · 仅超级管理员手动指定，不参与自动路由"
+                : " · 算力中转站线路，需先测速验证"),
             available: Boolean(
               relayStation?.enabled &&
               relayStation.apiKeyConfigured &&
@@ -619,58 +650,73 @@ export async function aiModelManagement(
       const selected = row.selection
         ? catalog.models.find((model) => model.id === row.selection)
         : defaultFeatureModel(catalog.models, feature.id);
-      row.model =
-        !row.selection && automatic
-          ? "按任务难度与输入能力自动选型"
-          : !row.selection && followsChat
-            ? "跟随本次对话模型"
-            : selected?.actual || "所选模型暂不在目录中";
-      const selectedRelayStation =
-        selected?.provider === "relay"
-          ? relayStations.find((st) => st.id === selected.stationId)
-          : undefined;
-      if (selected?.provider === "relay") {
-        row.source = selectedRelayStation
-          ? `${selectedRelayStation.name} · ${selectedRelayStation.baseUrl}`
-          : "算力中转站";
-        row.status = !selectedRelayStation?.enabled
-          ? "disabled"
-          : !selectedRelayStation.apiKeyConfigured || !encryptionReady()
-            ? "unconfigured"
-            : "configured";
-        row.statusText = selectedRelayStation?.verifiedAt
-          ? "中转站已接通；按测速与调用回执验证"
-          : "中转站尚未启用或测速验证";
-      }
-      if (automatic && !row.selection) {
-        row.source = "按任务自动选型（算力中转站）";
-        if (activeRelayStation) {
-          row.status = "configured";
-          row.statusText = activeRelayStation.verifiedAt
-            ? "中转站已接通；按测速与调用回执验证"
-            : "中转站已配置，待验证";
+      if (isSubscriptionDefault && !row.selection) {
+        row.model = "个人订阅主通道 · 智能路由（Codex / Antigravity）";
+        row.source =
+          "本机个人订阅主通道 · Codex / Antigravity（按任务难度与剩余额度自由路由）";
+        row.status = "configured";
+        row.statusText =
+          "默认使用个人订阅主通道（按难度与额度自由路由）；AiHubMix 仅在手动选择后启用，不参与路由";
+      } else {
+        row.model =
+          !row.selection && automatic
+            ? "按任务难度与输入能力自动选型"
+            : !row.selection && followsChat
+              ? "跟随本次对话模型"
+              : selected?.actual || "所选模型暂不在目录中";
+        const selectedRelayStation =
+          selected?.provider === "relay"
+            ? relayStations.find((st) => st.id === selected.stationId)
+            : undefined;
+        if (selected?.provider === "relay") {
+          row.source = selectedRelayStation
+            ? `${selectedRelayStation.name} · ${selectedRelayStation.baseUrl}`
+            : "算力中转站";
+          row.status = !selectedRelayStation?.enabled
+            ? "disabled"
+            : !selectedRelayStation.apiKeyConfigured || !encryptionReady()
+              ? "unconfigured"
+              : "configured";
+          row.statusText = row.selection
+            ? selectedRelayStation?.verifiedAt
+              ? "超级管理员手动指定 · 仅用此模型，不参与自动路由"
+              : "超级管理员手动指定 · 中转站尚未启用或测速验证"
+            : selectedRelayStation?.verifiedAt
+              ? "中转站已接通；按测速与调用回执验证"
+              : "中转站尚未启用或测速验证";
         }
-      }
-      if (!row.selection && followsChat) {
-        row.source = activeRelayStation
-          ? `${activeRelayStation.name} · ${activeRelayStation.baseUrl}`
-          : "AiHubMix / 算力中转站";
-        row.boundary +=
-          " 网站识别优先跟随当前对话模型；未设置时使用已验证的算力中转站。";
+        if (automatic && !row.selection) {
+          row.source = "按任务自动选型（不含 AiHubMix）";
+        }
+        if (!row.selection && followsChat) {
+          row.source = "跟随本次对话模型";
+          row.boundary += " 网站识别优先使用个人订阅主通道（Codex 联网检索）。";
+        }
       }
       if (selected && row.selection)
         row.boundary += ` 当前型号：${capability(selected)}。`;
-      row.choices.unshift({
-        value: "",
-        label: automatic
-          ? "按任务自动选型"
-          : followsChat
-            ? "跟随本次对话"
-            : "系统默认",
-        source: row.source,
-        boundary: "使用此功能的默认路由规则",
-        available: true,
-      });
+      row.choices.unshift(
+        isSubscriptionDefault
+          ? {
+              value: "",
+              label: "个人订阅主通道 · 智能路由（Codex / Antigravity）",
+              source: "本机个人订阅主通道 · Codex / Antigravity",
+              boundary:
+                "默认根据任务难易程度与账号实时剩余额度，在已登录的 Codex / Antigravity 模型间自由路由切换；不自动路由至 AiHubMix",
+              available: true,
+            }
+          : {
+              value: "",
+              label: automatic
+                ? "按任务自动选型"
+                : followsChat
+                  ? "跟随本次对话"
+                  : "系统默认",
+              source: row.source,
+              boundary: "使用此功能的默认路由规则（不自动路由至 AiHubMix）",
+              available: true,
+            },
+      );
       if (
         row.selection &&
         (!selected ||
@@ -678,8 +724,9 @@ export async function aiModelManagement(
           selected.provider !== "relay")
       ) {
         row.status = "unavailable";
-        row.statusText =
-          "原渠道已移除或型号不满足功能能力，请改选 AiHubMix 等算力中转站模型";
+        row.statusText = isSubscriptionDefault
+          ? "原模型已移除，请切回「个人订阅主通道 · 智能路由」或手动改选可用模型"
+          : "原渠道已移除或型号不满足功能能力，请改选可用模型";
       }
     }
     const automatic =
@@ -807,12 +854,13 @@ export async function aiModelManagement(
   for (const row of features) {
     if (!subscriptionFeatures.includes(row.id)) continue;
     row.boundary =
-      "全站聊天与推理任务优先使用本机在线的 Codex / Antigravity 个人订阅（支持按账号选型与调强度）；离线、超时、失败或需多模态/联网能力时自动切换至下列 AiHubMix 备用配置。" +
+      "默认使用本机在线的 Codex / Antigravity 个人订阅主通道，根据任务难易程度与各账号官方剩余额度在已登录模型中自由路由切换（识图与联网能力调度至有额度的 Codex 账号）。AiHubMix 模型仅在超级管理员手动选择时启用，不参与任何自动路由或回退。" +
       row.boundary;
-    row.source = "订阅优先（Codex / Antigravity） · 备用 " + row.source;
-    row.statusText = "备用通道 · " + row.statusText;
+    if (!row.selection) {
+      row.source = "本机个人订阅主通道 · Codex / Antigravity";
+    }
     row.usageNote =
-      "CLI 回执统一计入「小序多引擎 · 个人订阅」，本行仅统计备用通道。" +
+      "个人订阅 CLI 回执统一计入「小序多引擎 · 个人订阅」；本行仅统计超级管理员手动指定其他模型时的调用回执。" +
       row.usageNote;
   }
   return {

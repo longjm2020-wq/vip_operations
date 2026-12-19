@@ -28,6 +28,14 @@ import {
   type SubscriptionEffortChoice,
   type SubscriptionModelOption,
 } from "./subscription-preferences";
+import {
+  createCooldownTimestamp,
+  planSubscriptionRoute,
+  subscriptionCooldownKey,
+  subscriptionQuotaGroupForModel,
+  type SubscriptionRoutingMode,
+  type SubscriptionTaskTier,
+} from "./subscription-router";
 import "./subscription-engines.css";
 
 type Engine = "codex" | "antigravity";
@@ -93,17 +101,30 @@ function call<T>(
   });
 }
 
-const readLimits = (owner: string, profile: string) =>
-  call<{ limits: LimitWindow[] }>(owner, "quota", { profile });
+const readLimits = async (owner: string, profile: string) => {
+  const result = await call<{ limits: LimitWindow[] }>(owner, "quota", {
+    profile,
+  });
+  if (Array.isArray(result.limits)) {
+    quotaCache.set(modelCacheKey(owner, profile), {
+      limits: result.limits,
+      time: Date.now(),
+    });
+  }
+  return result;
+};
 
 const readModels = (owner: string, profile: string) =>
   call<{ models: SubscriptionModelOption[] }>(owner, "models", { profile });
 
-// 按 owner:profile 在当前页面会话内缓存各账号实时拉取的模型目录，供大弹窗与底部快捷浮层共享复用。
+// 按 owner:profile 在当前页面会话内缓存各账号实时拉取的模型目录、官方额度与失败冷却时间，供大弹窗、后台路由器与底部浮层共享。
 export const subscriptionModelsEvent = "xuti-subscription-models-changed";
 const modelsCache = new Map<string, SubscriptionModelOption[]>();
 const modelsErrorMap = new Map<string, string>();
 const modelsInFlight = new Map<string, Promise<void>>();
+const quotaCache = new Map<string, { limits: LimitWindow[]; time: number }>();
+const quotaInFlight = new Map<string, Promise<void>>();
+const cooldownMap = new Map<string, number>();
 const modelCacheKey = (owner: string, profile: string) =>
   owner + ":" + profile;
 const emitModelsChanged = (key: string) => {
@@ -111,6 +132,26 @@ const emitModelsChanged = (key: string) => {
     new CustomEvent(subscriptionModelsEvent, { detail: key }),
   );
 };
+function fetchAccountQuota(owner: string, profile: string, force = false) {
+  if (!owner || !profile || !window.xutiDesktop?.subscriptionQuota) {
+    return Promise.resolve();
+  }
+  const key = modelCacheKey(owner, profile);
+  const existing = quotaCache.get(key);
+  if (!force && existing && Date.now() - existing.time < 45_000) {
+    return Promise.resolve();
+  }
+  const running = quotaInFlight.get(key);
+  if (running) return running;
+  const task = readLimits(owner, profile)
+    .then(() => undefined)
+    .catch(() => undefined)
+    .finally(() => {
+      quotaInFlight.delete(key);
+    });
+  quotaInFlight.set(key, task);
+  return task;
+}
 function fetchAccountModels(owner: string, profile: string, force = false) {
   if (!owner || !profile || !window.xutiDesktop?.subscriptionModels) {
     return Promise.resolve();
@@ -145,6 +186,8 @@ function clearAccountModels(owner: string, profile: string) {
   modelsCache.delete(key);
   modelsErrorMap.delete(key);
   modelsInFlight.delete(key);
+  quotaCache.delete(key);
+  quotaInFlight.delete(key);
   emitModelsChanged(key);
 }
 
@@ -153,18 +196,47 @@ type InferenceTask = {
   prompt: string;
   material: string;
   effort: string;
+  feature?: string;
+  tier?: SubscriptionTaskTier;
+  images?: string;
+  search?: "off" | "live";
+};
+export type LastRoutedSummary = {
+  accountLabel: string;
+  engine: Engine;
+  modelLabel: string;
+  tier?: SubscriptionTaskTier;
 };
 export function useSubscriptionPriority(owner: string) {
   const [selected, select] = useState<{
     owner: string;
-    account: Account;
+    mode: SubscriptionRoutingMode;
+    account?: Account;
     generation: number;
   }>();
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [lastRouted, setLastRouted] = useState<LastRoutedSummary>();
   const [state, setState] = useState("正在连接");
   const [prefsTick, setPrefsTick] = useState(0);
   const [modelsTick, setModelsTick] = useState(0);
   const key = "xuti.subscription.priority." + owner;
-  const account = selected?.owner === owner ? selected.account : undefined;
+  const activeSelection = selected?.owner === owner ? selected : undefined;
+  const mode: SubscriptionRoutingMode = activeSelection?.mode ?? "off";
+  const account = mode === "pinned" ? activeSelection?.account : undefined;
+  const accounts = snapshot?.accounts ?? [];
+  const readyEngines = new Set<Engine>(
+    (snapshot?.runtimes ?? [])
+      .filter((r) => r.state === "就绪")
+      .map((r) => r.engine),
+  );
+  const readyAccounts = accounts.filter(
+    (a) =>
+      a.status &&
+      a.status !== "已退出" &&
+      readyEngines.has(a.engine),
+  );
+  const snapshotRef = useRef<Snapshot | undefined>(snapshot);
+  snapshotRef.current = snapshot;
   const modelsSupported = !!window.xutiDesktop?.subscriptionModels;
   const revision = useRef(0);
   useEffect(() => {
@@ -188,7 +260,12 @@ export function useSubscriptionPriority(owner: string) {
   const models = activeKey ? modelsCache.get(activeKey) : undefined;
   const modelsLoading = activeKey ? modelsInFlight.has(activeKey) : false;
   const modelsError = activeKey ? (modelsErrorMap.get(activeKey) ?? "") : "";
-  const summary = account ? formatSubscriptionPrefSummary(pref) : "";
+  const summary =
+    mode === "auto"
+      ? `智能路由（${readyAccounts.length} 个账号）`
+      : account
+        ? formatSubscriptionPrefSummary(pref)
+        : "";
   const ensureModels = (force = false) => {
     if (!modelsSupported || !owner || !account) return;
     void fetchAccountModels(owner, account.profile, force);
@@ -204,43 +281,99 @@ export function useSubscriptionPriority(owner: string) {
   }, [modelsSupported, owner, account?.profile]);
   void prefsTick;
   void modelsTick;
-  function choose(next?: Account) {
+
+  function enableAutoRouting() {
     revision.current++;
     try {
-      if (next) localStorage.setItem(key, next.profile);
-      else localStorage.removeItem(key);
+      localStorage.setItem(key, "auto");
     } catch {
       /* session only */
     }
     setState("正在连接");
-    select(
-      next ? { owner, account: next, generation: revision.current } : undefined,
-    );
+    select({
+      owner,
+      mode: "auto",
+      generation: revision.current,
+    });
   }
-  useEffect(() => {
-    select(undefined);
-    if (!owner || !window.xutiDesktop?.subscriptionOptions) return;
-    let profile: string | null;
+  function disableSubscription() {
+    revision.current++;
     try {
-      profile = localStorage.getItem(key);
+      localStorage.setItem(key, "off");
     } catch {
+      /* session only */
+    }
+    setState("已关闭");
+    select({
+      owner,
+      mode: "off",
+      generation: revision.current,
+    });
+  }
+  function choose(next?: Account) {
+    if (!next) {
+      disableSubscription();
       return;
     }
-    if (!profile) return;
+    revision.current++;
+    try {
+      localStorage.setItem(key, next.profile);
+    } catch {
+      /* session only */
+    }
+    setState("正在连接");
+    select({
+      owner,
+      mode: "pinned",
+      account: next,
+      generation: revision.current,
+    });
+  }
+
+  // 初始化读取本机账号列表并确定默认路由模式（首次或未显式关闭且有就绪账号时自动启用智能自由路由）
+  useEffect(() => {
+    select(undefined);
+    setSnapshot(undefined);
+    if (!owner || !window.xutiDesktop?.subscriptionOptions) return;
+    let stored: string | null = null;
+    try {
+      stored = localStorage.getItem(key);
+    } catch {
+      stored = null;
+    }
+    if (stored === "off") return;
     const current = ++revision.current;
     void call<Snapshot>(owner, "list")
-      .then(({ accounts }) => {
-        // 兼容旧版存储的 first|second 格式，只取第一个账号
-        const first = profile.split("|")[0];
-        const found = accounts.find(
-          (a) => a.profile === first && a.status && a.status !== "已退出",
+      .then((snap) => {
+        if (current !== revision.current) return;
+        setSnapshot(snap);
+        const readySet = new Set<Engine>(
+          snap.runtimes.filter((r) => r.state === "就绪").map((r) => r.engine),
         );
-        if (current === revision.current && found)
-          select({
-            owner,
-            account: found,
-            generation: current,
-          });
+        const loggedReady = snap.accounts.filter(
+          (a) => a.status && a.status !== "已退出" && readySet.has(a.engine),
+        );
+        if (!loggedReady.length) return;
+        if (stored && stored !== "auto") {
+          // 兼容旧版存储的 first|second 格式，只取第一个账号
+          const first = stored.split("|")[0];
+          const found = loggedReady.find((a) => a.profile === first);
+          if (found) {
+            select({
+              owner,
+              mode: "pinned",
+              account: found,
+              generation: current,
+            });
+            return;
+          }
+        }
+        // 默认开启智能自由路由，跨本机全部已登录且就绪的 Codex / Antigravity 账号按难度与额度切换
+        select({
+          owner,
+          mode: "auto",
+          generation: current,
+        });
       })
       .catch(() => {});
     return () => {
@@ -248,10 +381,53 @@ export function useSubscriptionPriority(owner: string) {
     };
   }, [owner, key]);
 
+  // 订阅激活期间低频后台刷新账号快照、模型目录与实时官方额度（页面隐藏时暂停）
   useEffect(() => {
-    if (!account || !owner) return;
+    if (!owner || (mode !== "auto" && mode !== "pinned")) return;
+    let cancelled = false;
+    const warmAccounts = async () => {
+      if (document.hidden || cancelled) return;
+      try {
+        const snap = await call<Snapshot>(owner, "list");
+        if (cancelled) return;
+        setSnapshot(snap);
+        const readySet = new Set<Engine>(
+          snap.runtimes.filter((r) => r.state === "就绪").map((r) => r.engine),
+        );
+        const list = snap.accounts.filter(
+          (a) => a.status && a.status !== "已退出" && readySet.has(a.engine),
+        );
+        // 并发最多 2 个预热额度与模型目录，避免启动过多 CLI 进程
+        for (let i = 0; i < list.length; i += 2) {
+          if (cancelled || document.hidden) return;
+          const batch = list.slice(i, i + 2);
+          await Promise.all(
+            batch.map(async (item) => {
+              await fetchAccountQuota(owner, item.profile, false);
+              if (modelsSupported) {
+                await fetchAccountModels(owner, item.profile, false);
+              }
+            }),
+          );
+        }
+      } catch {
+        /* 保持上次快照 */
+      }
+    };
+    void warmAccounts();
+    const timer = window.setInterval(() => void warmAccounts(), 60_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [owner, mode, modelsSupported]);
+
+  // 注册本机在线租约并执行来自服务端的订阅推理任务
+  useEffect(() => {
+    if (!owner || (mode !== "auto" && mode !== "pinned")) return;
+    if (mode === "pinned" && !account) return;
     const client = crypto.randomUUID();
-    let profile = account.profile;
+    let activeProfile = account?.profile || "";
     let closed = false,
       timer = 0,
       running = "",
@@ -267,41 +443,127 @@ export function useSubscriptionPriority(owner: string) {
         )
       ).data;
     const cancel = () => {
-      if (running) void call(owner, "stop", { profile }).catch(() => {});
+      if (running && activeProfile) {
+        void call(owner, "stop", { profile: activeProfile }).catch(() => {});
+      }
       running = "";
+    };
+    const buildQuotasMap = () => {
+      const map: Record<string, readonly LimitWindow[] | undefined> = {};
+      const snap = snapshotRef.current;
+      for (const a of snap?.accounts ?? []) {
+        const entry = quotaCache.get(modelCacheKey(owner, a.profile));
+        if (entry) map[a.profile] = entry.limits;
+      }
+      return map;
+    };
+    const buildModelsMap = () => {
+      const map: Record<string, readonly SubscriptionModelOption[] | undefined> = {};
+      const snap = snapshotRef.current;
+      for (const a of snap?.accounts ?? []) {
+        const list = modelsCache.get(modelCacheKey(owner, a.profile));
+        if (list) map[a.profile] = list;
+      }
+      return map;
+    };
+    const buildCooldownsMap = () => {
+      const map: Record<string, number | undefined> = {};
+      for (const [k, v] of cooldownMap.entries()) map[k] = v;
+      return map;
+    };
+    const primaryEngineForLease = (): Engine => {
+      if (mode === "pinned" && account) return account.engine;
+      const snap = snapshotRef.current;
+      const readySet = new Set<Engine>(
+        (snap?.runtimes ?? [])
+          .filter((r) => r.state === "就绪")
+          .map((r) => r.engine),
+      );
+      if (readySet.has("codex")) return "codex";
+      return "antigravity";
     };
     const run = async (task: InferenceTask) => {
       running = task.id;
       setState("推理中");
       let answer = "",
-        engine = account.engine,
+        usedEngine: Engine = primaryEngineForLease(),
         usedModel = "";
-      const modelsSupported = !!window.xutiDesktop?.subscriptionModels;
-      if (!closed && running === task.id) {
-        profile = account.profile;
-        engine = account.engine;
+      const supportsModels = !!window.xutiDesktop?.subscriptionModels;
+      const needsVision = Boolean(task.images && task.images.length > 0);
+      const needsSearch = task.search === "live";
+      const tier: SubscriptionTaskTier = task.tier || "standard";
+
+      const snap = snapshotRef.current;
+      const readySet = new Set<Engine>(
+        (snap?.runtimes ?? [])
+          .filter((r) => r.state === "就绪")
+          .map((r) => r.engine),
+      );
+
+      // 构造本轮执行候选列表
+      type AttemptStep = {
+        profile: string;
+        engine: Engine;
+        accountLabel: string;
+        model: string;
+        modelLabel: string;
+        effort: string;
+      };
+      let plan: AttemptStep[] = [];
+      if (mode === "pinned" && account && !( (needsVision || needsSearch) && account.engine !== "codex" )) {
         const resolved = resolveSubscriptionChatParams({
-          engine,
-          pref: readAccountPref(owner, profile),
+          engine: account.engine,
+          pref: readAccountPref(owner, account.profile),
           taskEffort: task.effort,
-          supportsModels: modelsSupported,
-          catalog: modelsCache.get(modelCacheKey(owner, profile)),
+          supportsModels,
+          catalog: modelsCache.get(modelCacheKey(owner, account.profile)),
         });
-        usedModel = modelsSupported ? resolved.model : "";
+        plan = [
+          {
+            profile: account.profile,
+            engine: account.engine,
+            accountLabel: account.label,
+            model: supportsModels ? resolved.model : "",
+            modelLabel: resolved.model || (account.engine === "codex" ? "Codex 默认" : "Antigravity 默认"),
+            effort: resolved.effort,
+          },
+        ];
+      } else {
+        // 智能自由路由模式（或锁定 Antigravity 但当前任务需识图/联网时借用有额度的 Codex）
+        plan = planSubscriptionRoute({
+          accounts: snap?.accounts ?? [],
+          readyEngines: readySet,
+          quotasByProfile: buildQuotasMap(),
+          modelsByProfile: buildModelsMap(),
+          cooldownsByKey: buildCooldownsMap(),
+          tier,
+          taskEffort: task.effort,
+          needsVision,
+          needsSearch,
+          supportsModels,
+          limit: 3,
+        });
+      }
+
+      for (const step of plan) {
+        if (closed || running !== task.id) break;
+        activeProfile = step.profile;
+        usedEngine = step.engine;
+        usedModel = supportsModels ? step.model : "";
         const chatFields: Record<string, string> = {
-          profile,
+          profile: step.profile,
           previous: "",
           question: task.prompt,
           prompt: task.prompt,
           material: task.material,
-          images: "",
+          images: task.images || "",
           format: "text",
-          effort: resolved.effort,
-          search: "off",
+          effort: step.effort,
+          search: task.search || "off",
         };
         // 仅在支持 subscriptionModels 的桌面端附加 model 字段，避免旧版白名单拒绝请求
-        if (modelsSupported && resolved.model) {
-          chatFields.model = resolved.model;
+        if (supportsModels && step.model) {
+          chatFields.model = step.model;
         }
         try {
           const result = await call<Reply>(owner, "chat", chatFields);
@@ -311,20 +573,38 @@ export function useSubscriptionPriority(owner: string) {
             result.text.length <= 90000
           ) {
             answer = result.text;
+            setLastRouted({
+              accountLabel: step.accountLabel,
+              engine: step.engine,
+              modelLabel: step.modelLabel,
+              tier,
+            });
+            break;
           }
+          // 返回空或失败：记录模型组冷却并尝试下一个有额度账号
+          const group = subscriptionQuotaGroupForModel(step.engine, step.model);
+          cooldownMap.set(
+            subscriptionCooldownKey(step.profile, group),
+            createCooldownTimestamp(),
+          );
         } catch {
-          /* fall back to the original provider */
+          const group = subscriptionQuotaGroupForModel(step.engine, step.model);
+          cooldownMap.set(
+            subscriptionCooldownKey(step.profile, group),
+            createCooldownTimestamp(),
+          );
         }
       }
+
       if (closed || running !== task.id) return;
       running = "";
-      setState(answer ? "已连接" : "本轮转备用");
+      setState(answer ? "已连接" : "本轮未返回");
       const finishPayload: Record<string, string> = {
         id: task.id,
         answer,
-        engine,
+        engine: usedEngine,
       };
-      if (answer && modelsSupported && usedModel) {
+      if (answer && supportsModels && usedModel) {
         finishPayload.model = usedModel;
       }
       await post("finish", finishPayload).catch(() => setState("回传失败"));
@@ -333,7 +613,7 @@ export function useSubscriptionPriority(owner: string) {
       try {
         const data = started
           ? await post("poll")
-          : await post("start", { engine: account.engine });
+          : await post("start", { engine: primaryEngineForLease() });
         if (closed) {
           void post("stop").catch(() => {});
           return;
@@ -346,9 +626,9 @@ export function useSubscriptionPriority(owner: string) {
         started = true;
         if (running && data.current !== running) cancel();
         if (data.task) void run(data.task);
-        else if (!running) setState((s) => (s === "本轮转备用" ? s : "已连接"));
+        else if (!running) setState((s) => (s === "本轮未返回" ? s : "已连接"));
       } catch {
-        if (!closed) setState("连接中断 · 备用");
+        if (!closed) setState("连接中断");
       }
       if (!closed) timer = window.setTimeout(tick, running ? 2500 : 1300);
     };
@@ -359,10 +639,16 @@ export function useSubscriptionPriority(owner: string) {
       cancel();
       void post("stop").catch(() => {});
     };
-  }, [selected?.generation, owner]);
+  }, [activeSelection?.generation, mode, owner]);
   return {
+    mode,
     account,
+    accounts: readyAccounts,
+    readyCount: readyAccounts.length,
+    lastRouted,
     choose,
+    enableAutoRouting,
+    disableSubscription,
     state,
     summary,
     pref,
@@ -373,9 +659,21 @@ export function useSubscriptionPriority(owner: string) {
     ensureModels,
     updatePref,
     reset: (profile: string) => {
-      if (account?.profile === profile) choose();
+      if (mode === "pinned" && account?.profile === profile) {
+        enableAutoRouting();
+      }
     },
     rename: (profile: string, label: string) => {
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              accounts: prev.accounts.map((item) =>
+                item.profile === profile ? { ...item, label } : item,
+              ),
+            }
+          : prev,
+      );
       if (!selected || !account || account.profile !== profile) return;
       select({
         ...selected,
@@ -400,10 +698,15 @@ export function SubscriptionEngines({
   close: () => void;
   settings?: boolean;
   priority?: {
+    mode?: SubscriptionRoutingMode;
+    readyCount?: number;
     account?: Account;
     choose: (a?: Account) => void;
+    enableAutoRouting?: () => void;
+    disableSubscription?: () => void;
     state: string;
     summary?: string;
+    lastRouted?: LastRoutedSummary;
   };
   activeProfile?: string;
   onReset?: (profile: string) => void;
@@ -985,45 +1288,68 @@ export function SubscriptionEngines({
                     <div className="xe-empty xe-priority">
                       {priority && window.xutiDesktop?.subscriptionOptions ? (
                         <>
-                          <b>小序 · 订阅优先</b>
+                          <b>小序 · 个人订阅主通道</b>
                           <p>
-                            所有订阅账号与小序共用同一对话聊天界面，保留小序历史、工具和派单。工作台在线时，本人自动文本任务的上下文、页面文字、业务资料与工具结果经本机发给所选订阅，回复回传小序。超时、繁忙、失败或不支持时使用原通道，可能计费。
+                            默认跨本机所有已登录的 Codex 与 Antigravity 账号，按任务难易程度和实时剩余额度自由路由切换（识图与联网自动调度至有额度的 Codex 账号）。AiHubMix 仅限超级管理员手动选择，不参与任何自动路由。
                           </p>
                           {!logged && (
                             <p>
                               请先点击上方「登录」完成{" "}
-                              {names[account.engine]} 官方授权，登录后即可设为小序首选。
+                              {names[account.engine]} 官方授权，登录后即可加入智能路由池或锁定单独使用。
                             </p>
                           )}
 
-                          <Button
-                            type="primary"
-                            disabled={
-                              !logged || !ready || !!task || account.busy
-                            }
-                            onClick={() => priority.choose(account)}
-                          >
-                            {priority.account?.profile === selected
-                              ? "继续使用订阅优先"
-                              : "设为小序首选"}
-                          </Button>
-                          {priority.account && (
+                          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
+                            {priority.enableAutoRouting && (
+                              <Button
+                                type={priority.mode === "auto" ? "primary" : "default"}
+                                onClick={() => priority.enableAutoRouting?.()}
+                              >
+                                {priority.mode === "auto"
+                                  ? "智能自由路由（已开启）"
+                                  : "开启智能自由路由（推荐）"}
+                              </Button>
+                            )}
                             <Button
-                              type="link"
-                              onClick={() => priority.choose()}
+                              type={priority.mode === "pinned" && priority.account?.profile === selected ? "primary" : "default"}
+                              disabled={
+                                !logged || !ready || !!task || account.busy
+                              }
+                              onClick={() => priority.choose(account)}
                             >
-                              关闭订阅优先
+                              {priority.mode === "pinned" && priority.account?.profile === selected
+                                ? "已锁定仅用此账号"
+                                : "锁定仅用此账号"}
                             </Button>
-                          )}
+                            {priority.mode !== "off" && (
+                              <Button
+                                type="link"
+                                onClick={() =>
+                                  priority.disableSubscription
+                                    ? priority.disableSubscription()
+                                    : priority.choose()
+                                }
+                              >
+                                关闭订阅主通道
+                              </Button>
+                            )}
+                          </div>
                           <div className="xe-note">
-                            {priority.account
-                              ? priority.account.label +
-                                (priority.summary
-                                  ? " · " + priority.summary
+                            {priority.mode === "auto"
+                              ? `智能自由路由已开启 · ${priority.readyCount ?? 0} 个就绪账号` +
+                                (priority.lastRouted
+                                  ? ` · 最近：${priority.lastRouted.accountLabel}（${priority.lastRouted.modelLabel}）`
                                   : "") +
                                 " · " +
                                 priority.state
-                              : "仅本机记住选择，自动选型时生效"}
+                              : priority.account
+                                ? priority.account.label +
+                                  (priority.summary
+                                    ? " · " + priority.summary
+                                    : "") +
+                                  " · " +
+                                  priority.state
+                                : "已关闭本机订阅主通道"}
                           </div>
                         </>
                       ) : (

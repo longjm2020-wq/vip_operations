@@ -52,7 +52,11 @@ export async function resolveAssistantWebsite(
   }
   const runtimeChannelReady = await hasAnyReadyChatChannel().catch(() => false);
   const hasExplicitKey = Boolean(settings?.api_key_encrypted);
-  const preferQuotaRouter = runtimeChannelReady || !hasExplicitKey;
+  const preferQuotaRouter =
+    model.provider === "subscription" ||
+    Boolean(model.explicitManualSelection) ||
+    runtimeChannelReady ||
+    !hasExplicitKey;
   const messages = [
     {
       role: "system",
@@ -100,13 +104,20 @@ export async function resolveAssistantWebsite(
         messages,
         plugins: [{ id: "web", engine: "exa", max_results: 4 }],
         responseFormat: jsonSchemaFormat,
-        allowProviders: new Set(["runware", "relay"]),
+        allowProviders: new Set(["subscription", "relay"]),
+        tier: "simple",
+        search: true,
+        allowExplicitAiHubMix: Boolean(model.explicitManualSelection),
         validateResponse: (p, c) => matchesRoutedModel(c, p.model),
       });
       raw = routed.rawText;
       model = routed.candidate.internalModel;
     } catch {
-      fail("WEBSITE_LOOKUP_FAILED", "网站名称查询暂不可用，请检查 Runware 或算力中转站连接", 502);
+      fail(
+        "WEBSITE_LOOKUP_FAILED",
+        "网站名称查询暂不可用（未自动切换至 AiHubMix），请检查桌面端订阅账号状态或手动指定模型",
+        502,
+      );
     }
   } else {
     const response = await aiFetch("assistant_website", COMPASS_AI_ENDPOINT, {
@@ -154,7 +165,10 @@ export async function resolveAssistantWebsite(
             messages,
             plugins: [{ id: "web", engine: "exa", max_results: 4 }],
             responseFormat: jsonSchemaFormat,
-            allowProviders: new Set(["runware", "relay"]),
+            allowProviders: new Set(["subscription", "relay"]),
+            tier: "simple",
+            search: true,
+            allowExplicitAiHubMix: Boolean(model.explicitManualSelection),
             validateResponse: (p, c) => matchesRoutedModel(c, p.model),
           });
           raw = routed.rawText;

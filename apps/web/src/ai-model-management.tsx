@@ -117,7 +117,7 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
   {
     key: "chat",
     title: "对话与分析",
-    desc: "小序对话 · 经营分析 · AI 员工 · 检索",
+    desc: "默认个人订阅主通道 · Codex / Antigravity（AiHubMix 仅超管手动指定）",
     icon: <MessageOutlined />,
     primaryId: "assistant_chat",
     featureIds: [
@@ -130,13 +130,13 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
       "assistant_website",
     ],
     channel: "aihubmix",
-    channelLabel: "AiHubMix",
+    channelLabel: "个人订阅 / AiHubMix",
     kind: "select",
   },
   {
     key: "vision",
     title: "识图与多模态",
-    desc: "电脑识屏 · 商品标题与标准 · 视觉分镜 · 听写",
+    desc: "识屏、商品与视觉分镜默认个人订阅主通道（AiHubMix 仅超管手动指定）",
     icon: <EyeOutlined />,
     primaryId: "product_titles",
     featureIds: [
@@ -147,7 +147,7 @@ const UNIFIED_SCENARIOS: UnifiedScenario[] = [
       "browser_dictation",
     ],
     channel: "aihubmix",
-    channelLabel: "AiHubMix",
+    channelLabel: "个人订阅 / AiHubMix",
     kind: "select",
   },
   {

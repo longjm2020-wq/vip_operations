@@ -28,7 +28,7 @@ export async function connectedModelRefs(
   models: {
     id: string;
     actual: string;
-    provider?: "bailian" | "agentai" | "relay" | "runware";
+    provider?: "subscription" | "bailian" | "agentai" | "relay" | "runware";
     stationId?: string;
   }[],
 ): Promise<Set<string>> {

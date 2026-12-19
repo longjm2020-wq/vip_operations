@@ -284,8 +284,15 @@ async function aiDecomposeGoal(
   goal: string,
   recentContext?: { role: "user" | "assistant"; text: string }[],
 ): Promise<{ title: string; steps: TaskStep[] } | null> {
-  if (!(await hasAnyReadyChatChannel())) return null;
-  const model = await resolveFeatureModel("assistant_task_planner");
+  const model = await resolveFeatureModel("assistant_task_planner").catch(
+    () => undefined,
+  );
+  if (
+    !model ||
+    (!model.explicitManualSelection && !(await hasAnyReadyChatChannel()))
+  ) {
+    return null;
+  }
   const decode = (payload: Row): { title: string; steps: TaskStep[] } | undefined => {
     const first = payload.choices?.[0];
     const answer = extractMessageText(first?.message);
@@ -378,6 +385,8 @@ async function aiDecomposeGoal(
       timeoutMs: 12000,
       totalBudgetMs: 15000,
       maxAttempts: 2,
+      tier: "standard",
+      allowExplicitAiHubMix: Boolean(model.explicitManualSelection),
       messages: [
         {
           role: "system",

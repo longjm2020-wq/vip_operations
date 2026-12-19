@@ -3580,18 +3580,26 @@ export async function runTeamExecution(
         : undefined;
       if (settleGoal === null)
         throw new TeamNeedsUser("本轮剩余预算不足以预留下一次工作模型费用，已暂停新请求。请核对预算及在途用量。");
+      const useSubscriptionModel = model.provider === "subscription";
+      const subTier =
+        model.tier === "strong"
+          ? "complex"
+          : model.tier === "fast"
+            ? "simple"
+            : "standard";
       let local =
         !hasConfidentialNotes &&
-        !modelOptions.vision &&
         !modelOptions.pdf &&
         !modelOptions.profileModel &&
-        isAutoModelRef(input.model) &&
-        (!employee || employee.workModel.mode === "auto")
+        (useSubscriptionModel ||
+          (isAutoModelRef(input.model) &&
+            (!employee || employee.workModel.mode === "auto")))
           ? await trySubscription(
               "assistant_employee",
               modelBody,
               requestSignal,
-              90000,
+              95000,
+              { tier: subTier },
             )
           : undefined;
       if (local && !local.choices[0]!.message.tool_calls && !publicPass) {
@@ -3606,11 +3614,16 @@ export async function runTeamExecution(
           local = undefined;
         }
       }
+      if (!local && useSubscriptionModel) {
+        throw new TeamNeedsUser(
+          "本机个人订阅主通道（Codex / Antigravity）当前离线、额度不足或本轮未返回有效结果（未自动切换至 AiHubMix）。请检查桌面端订阅账号状态，或由超级管理员在「AI 模型管理」手动指定工作模型。",
+        );
+      }
       if (local)
         await request.onModel?.({
           model: local.model,
           modelId: local.model,
-          routeReason: "本机订阅优先",
+          routeReason: "个人订阅主通道 · 智能自由路由",
         });
       let response: Response;
       try {

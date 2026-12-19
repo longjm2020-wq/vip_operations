@@ -4,7 +4,7 @@ export const aiFeatures = [
     name: "小序多引擎 · 个人订阅",
     group: "小序",
     href: "/my-workspace?assistant=chat&engines=1",
-    boundary: "Windows 桌面端在「多引擎 · 订阅账号」管理本机 Codex 与 Antigravity 个人订阅，所有订阅账号统一与小序共用同一对话聊天界面。全站聊天推理对话任务优先使用本人在线的 Codex / Antigravity 个人订阅（支持按账号选型与调推理强度），保留小序历史、工具与派单；离线、超时、失败或需多模态/联网能力时自动切换至 AiHubMix 备用通道，可能计费。桌面端 1.18.0 起可按账号查看官方 CLI 返回的额度窗口与重置时间。余量仅本机展示，不参与自动选型；仅记录设备上报的用量，订阅权益与超额设置以服务商为准。",
+    boundary: "Windows 桌面端在「多引擎 · 订阅账号」管理本机 Codex 与 Antigravity 个人订阅，所有订阅账号统一与小序共用同一对话聊天界面。全站 12 项核心文本、规划、检索、识屏与视觉分析任务默认使用个人订阅主通道（Codex / Antigravity），支持根据任务难易程度以及各账号官方实时剩余额度在全部已登录模型中自由路由切换（识图与联网能力自动调度至有额度的 Codex 账号）。AiHubMix 模型仅在超级管理员手动选择时使用，不参与任何自动路由或回退。桌面端 1.18.0 起可按账号查看官方 CLI 返回的额度窗口与重置时间，1.18.2 起支持按账号选择具体模型与扩展推理强度。",
     kind: "fixed",
   },
   {
@@ -257,6 +257,9 @@ export const subscriptionFeatures: readonly AiFeatureId[] = [
   "assistant_chat",
   "assistant_intent",
   "assistant_task_planner",
+  "assistant_search",
+  "assistant_website",
+  "assistant_desktop",
   "assistant_employee",
   "compass_analysis",
   "product_titles",

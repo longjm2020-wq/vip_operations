@@ -4,6 +4,8 @@ import type { TeamDifficulty } from "../../../../../packages/contracts/src/assis
 import type { EmployeeModelPolicy } from "../../../../../packages/contracts/src/assistant-employees.js";
 import {
   agentModelCandidates,
+  isAiHubMixModel,
+  SUBSCRIPTION_PRIMARY_MODEL,
   type AgentInternalModel,
 } from "./agent-models.js";
 import {
@@ -12,6 +14,7 @@ import {
   publicModelLabel,
   safeConnectedModelRefs,
 } from "./model-fallback.js";
+import { stripModelChannelLabel } from "../../../../../packages/contracts/src/assistant-model-picker.js";
 import {
   smartRankImageModels,
   smartRankTeamModels,
@@ -72,12 +75,25 @@ async function connectedTeamModels(models: AgentInternalModel[]) {
   return safeConnectedModelRefs(models.filter(supportsSynchronousTeamChat));
 }
 
-export async function readTeamModelCatalog() {
+export async function readTeamModelCatalog(options?: {
+  showChannel?: boolean;
+  includeAiHubMix?: boolean;
+}) {
+  const showChannel = options?.showChannel ?? true;
+  const includeAiHubMix = options?.includeAiHubMix ?? showChannel;
   const catalog = await agentModelCandidates();
   return {
-    models: catalog.models.filter(supportsSynchronousTeamChat).map((model) => ({
+    models: catalog.models
+      .filter(
+        (model) =>
+          supportsSynchronousTeamChat(model) &&
+          (includeAiHubMix || !isAiHubMixModel(model)),
+      )
+      .map((model) => ({
       id: model.id,
-      name: model.name,
+      name: showChannel
+        ? model.name
+        : stripModelChannelLabel(model.name, model.stationName),
       model: model.actual,
       tier: teamModelTier(model),
       vision: model.vision,
@@ -87,7 +103,7 @@ export async function readTeamModelCatalog() {
     })),
     imageModels: catalog.imageModels.map((model) => ({
       id: model.id,
-      name: model.name,
+      name: showChannel ? model.name : stripModelChannelLabel(model.name),
       model: model.actual,
       reference: model.reference,
       aspects: model.aspects,
@@ -95,8 +111,9 @@ export async function readTeamModelCatalog() {
       maxImages: model.maxImages,
     })),
     defaultModel: catalog.defaultModel,
-    notice:
-      "员工按任务难度、输入类型与岗位配置选择工作模型。小序派单优先选择较强的规划模型。AgentAI 员工型号须通过工具和结构化输出验证。执行详情记录实际型号和共享连接的访问错误回退情况。",
+    notice: showChannel
+      ? "员工按任务难度、输入类型与岗位配置选择工作模型。小序派单优先选择较强的规划模型。AgentAI 员工型号须通过工具和结构化输出验证。执行详情记录实际型号和共享连接的访问错误回退情况。"
+      : "员工按任务难度、输入类型与岗位配置选择工作模型。小序派单优先选择较强的规划模型。执行详情记录实际型号和回退情况。",
   };
 }
 
@@ -123,6 +140,20 @@ export async function resolveTeamModel(options: {
       ? policy.modelIds[0]
       : undefined
     : options.taskModel || options.profileModel || managed;
+  // 默认未显式绑定工作模型且未限制候选时，统一走本机个人订阅主通道（Codex / Antigravity 智能自由路由），绝不自动路由 AiHubMix。
+  if (!fixed && !restricted) {
+    const tier: TeamModelTier =
+      options.orchestrator || options.difficulty === "complex"
+        ? "strong"
+        : options.difficulty === "simple"
+          ? "fast"
+          : "standard";
+    return {
+      ...SUBSCRIPTION_PRIMARY_MODEL,
+      tier,
+      selectionReason: "个人订阅主通道 · 按任务难度与额度智能自由路由",
+    };
+  }
   const matches = (model: AgentInternalModel) =>
     supportsSynchronousTeamChat(model) &&
     (!restricted || policy.modelIds.includes(model.id)) &&
@@ -135,7 +166,10 @@ export async function resolveTeamModel(options: {
     firstEligibleConnected(
       catalog.models,
       connected,
-      (model) => matches(model) && model.provider !== "agentai",
+      (model) =>
+        matches(model) &&
+        model.provider !== "agentai" &&
+        !isAiHubMixModel(model),
       excluded,
     );
   if (fixed) {
@@ -181,6 +215,7 @@ export async function resolveTeamModel(options: {
           (candidate) =>
             matches(candidate) &&
             candidate.provider !== "agentai" &&
+            !isAiHubMixModel(candidate) &&
             !isProviderCoolingDown(teamModelProviderKey(candidate)),
           [model.id],
         );
@@ -197,6 +232,7 @@ export async function resolveTeamModel(options: {
       }
       return {
         ...model,
+        explicitManualSelection: true,
         tier: teamModelTier(model),
         selectionReason: options.taskModel
           ? "本次任务指定模型"
@@ -436,6 +472,7 @@ export async function fallbackTeamModel(
   let ordered = rawPool.filter(
     (model) =>
       supportsSynchronousTeamChat(model) &&
+      !isAiHubMixModel(model) &&
       model.provider === current.provider &&
       (current.provider !== "relay" ||
         !current.stationId ||
@@ -544,6 +581,7 @@ export async function fallbackTeamModelCrossProvider(
 
   const eligible = (model: AgentInternalModel) => {
     const key = teamModelProviderKey(model);
+    if (isAiHubMixModel(model)) return false;
     if (skipIds.has(model.id) || skipProviders.has(key)) return false;
     if (isProviderCoolingDown(key)) return false;
     if (!supportsSynchronousTeamChat(model)) return false;

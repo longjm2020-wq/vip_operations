@@ -270,15 +270,13 @@ describe("全站任务难易度评估与极致性价比算力分级路由", () =
     expect(stuck.tier).toBe("complex");
   });
 
-  it("defaultFeatureModel 按槽位性质自动避开昂贵首项模型", () => {
-    const desktopDefault = defaultFeatureModel(mockModels, "assistant_desktop");
-    expect(desktopDefault?.actual).toBe("gemini-3.8-flash");
+  it("defaultFeatureModel 订阅主通道项返回 undefined，非订阅视觉项避开昂贵首项模型", () => {
+    expect(defaultFeatureModel(mockModels, "assistant_desktop")).toBeUndefined();
+    expect(defaultFeatureModel(mockModels, "assistant_intent")).toBeUndefined();
+    expect(defaultFeatureModel(mockModels, "assistant_chat")).toBeUndefined();
 
-    const intentDefault = defaultFeatureModel(mockModels, "assistant_intent");
-    expect(intentDefault?.actual).toBe("deepseek-v4.1-flash-1017");
-
-    const chatDefault = defaultFeatureModel(mockModels, "assistant_chat");
-    expect(chatDefault?.actual).toBe("deepseek-v4-pro-0813");
+    const dictationDefault = defaultFeatureModel(mockModels, "browser_dictation");
+    expect(dictationDefault?.actual).toBe("gemini-3.8-flash");
   });
 
   it("前端模型选择器原生支持智能性价比模式 AUTO_CHAT_MODEL_ID", () => {
@@ -293,7 +291,7 @@ describe("全站任务难易度评估与极致性价比算力分级路由", () =
     });
     expect(state.selectedId).toBe(AUTO_CHAT_MODEL_ID);
     expect(state.isAutoRouting).toBe(true);
-    expect(state.title).toBe("智能性价比");
+    expect(state.title).toBe("个人订阅主通道");
     expect(state.autoSwitched).toBe(false);
   });
 });

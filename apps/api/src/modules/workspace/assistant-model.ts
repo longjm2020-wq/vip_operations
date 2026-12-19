@@ -36,6 +36,7 @@ import {
   TASK_COMPLEXITY_LABELS,
 } from "../../../../../packages/contracts/src/task-model-routing.js";
 import { supportsRelayReasoningEffort } from "../../../../../packages/contracts/src/smart-models.js";
+import { stripModelChannelLabel } from "../../../../../packages/contracts/src/assistant-model-picker.js";
 import { trySubscription, subscriptionOnline } from "../../subscription-inference.js";
 import { isAutoModelRef, resolveTieredModel } from "./task-model-router.js";
 import {
@@ -254,17 +255,19 @@ export async function askAssistantModel(
     hasScreenContext: Boolean(options.screenContext),
     isContinuation: preIsContinuation,
   });
+  const isSuperAdmin = Boolean(c.actor.roleCodes?.includes("SUPER_ADMIN"));
   const autoTierRouting = isAutoModelRef(options.model);
   const selected = options.subscriptionOnly
     ? {
         model: {
-          id: "desktop",
-          actual: "desktop",
-          name: "本机订阅",
-          vision: false,
+          id: "subscription/auto",
+          actual: "subscription-auto",
+          provider: "subscription",
+          name: "个人订阅主通道 · Codex / Antigravity",
+          vision: true,
           pdf: false,
           structured: true,
-          parameters: ["tools"],
+          parameters: ["tools", "structured_outputs", "response_format"],
         } as import("./agent-models.js").AgentInternalModel,
         sourceFeature: "assistant_chat" as const,
         notice: "",
@@ -278,10 +281,13 @@ export async function askAssistantModel(
               feature: "assistant_employee",
               needsVision: needs.vision,
               needsTools: true,
+              allowAiHubMix: isSuperAdmin,
             })),
             sourceFeature: "assistant_employee" as const,
           }
-        : await resolveDeepReasoningModel(options.model, needs)
+        : await resolveDeepReasoningModel(options.model, needs, {
+            allowAiHubMix: isSuperAdmin,
+          })
       : autoTierRouting
         ? {
             ...(await resolveTieredModel({
@@ -290,11 +296,14 @@ export async function askAssistantModel(
               feature: "assistant_chat",
               needsVision: needs.vision,
               needsTools: true,
+              allowAiHubMix: isSuperAdmin,
             })),
             sourceFeature: "assistant_chat" as const,
           }
         : {
-            ...(await resolveChatModel(options.model, needs)),
+            ...(await resolveChatModel(options.model, needs, {
+              allowAiHubMix: isSuperAdmin,
+            })),
             sourceFeature: "assistant_chat" as const,
           };
   if (autoTierRouting) {
@@ -307,7 +316,14 @@ export async function askAssistantModel(
     });
   }
   let model = selected.model;
-  let notice = selected.notice;
+  let notice =
+    !isSuperAdmin && selected.notice
+      ? selected.notice.replace(
+          /已自动切换到\s+([^（]+)(（|$)/,
+          (_, modelName: string, tail: string) =>
+            `已自动切换到 ${stripModelChannelLabel(modelName, model.stationName)}${tail}`,
+        )
+      : selected.notice;
   const meteringFeature = selected.sourceFeature;
   const attemptedModels = new Set<string>([model.id]);
   const exhaustedProviders = new Set<string>();
@@ -612,8 +628,10 @@ export async function askAssistantModel(
         ? { tools, tool_choice: allowTools ? "auto" : "none" }
         : {}),
     };
+    const useSubscriptionModel =
+      Boolean(options.subscriptionOnly) || model.provider === "subscription";
     let local =
-      autoTierRouting && !needs.vision && !repairing
+      useSubscriptionModel && !repairing
         ? await trySubscription(
             meteringFeature,
             {
@@ -622,7 +640,10 @@ export async function askAssistantModel(
               reasoning_effort: options.deepReasoning ? "high" : desiredEffort,
             },
             signal,
-            options.deepReasoning ? 95000 : 70000,
+            options.deepReasoning ? 110000 : 85000,
+            {
+              tier: options.deepReasoning ? "complex" : complexity.tier,
+            },
           )
         : undefined;
     if (local) {
@@ -643,7 +664,7 @@ export async function askAssistantModel(
       }
     }
     if (local) {
-      notice = local.model + " · 本机订阅优先";
+      notice = local.model + " · 个人订阅主通道";
       traceSteps.push({
         title: "订阅推理完成",
         detail: local.model,
@@ -651,24 +672,31 @@ export async function askAssistantModel(
         kind: "routine",
       });
     } else if (
-      autoTierRouting &&
-      !options.subscriptionOnly &&
-      (notice?.endsWith(" · 本机订阅优先") || (await subscriptionOnline()))
+      useSubscriptionModel &&
+      !repairing &&
+      (await subscriptionOnline().catch(() => false))
     ) {
-      notice = "本轮使用 AiHubMix 备用通道";
       traceSteps.push({
-        title: "本轮使用 AiHubMix 备用通道",
-        detail: "订阅离线、忙碌或当前请求需多模态/联网能力，已自动切换至备用通道",
+        title: "个人订阅主通道未返回可用结果",
+        detail: "未自动切换至 AiHubMix，请重试或检查桌面端订阅账号额度",
         status: "done",
-        kind: "routine",
+        kind: "key",
       });
     }
-    if (!local && options.subscriptionOnly)
+    if (!local && useSubscriptionModel) {
+      if (repairing) {
+        fail(
+          "AI_RESPONSE_INVALID",
+          "个人订阅主通道返回格式异常，请重新发送",
+          502,
+        );
+      }
       fail(
         "AI_NOT_READY",
-        "本机订阅未返回可用结果，且没有已配置的备用通道。请检查账号后重试。",
+        "个人订阅主通道当前离线、额度不足或本轮未返回有效结果（未自动切换至 AiHubMix）。请确认小序桌面端已登录 Codex / Antigravity 账号，或由超级管理员在「AI 模型管理」手动指定模型。",
         503,
       );
+    }
     const response = local
       ? Response.json(local)
       : bailian

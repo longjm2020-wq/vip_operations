@@ -3,6 +3,7 @@ import {
   isTruncatedFinishReason,
 } from "../../ai-chat-response.js";
 import { aiFetch } from "../../ai-metering.js";
+import { featureModelRef } from "../../ai-model-routing.js";
 import {
   executeChatWithQuotaFallback,
   hasAnyReadyChatChannel,
@@ -353,11 +354,17 @@ async function transcribeWithChatModel(
   signal: AbortSignal,
   feature: "voice_audio" | "browser_dictation",
 ): Promise<string> {
+  const explicitRef =
+    (await featureModelRef(feature).catch(() => undefined)) ||
+    (feature === "voice_audio"
+      ? await featureModelRef("browser_dictation").catch(() => undefined)
+      : undefined);
   const preferredModel = (
     await resolveTieredModel({
       tier: "simple",
       feature,
       needsVision: true,
+      explicitModelRef: explicitRef,
     }).catch(() => undefined)
   )?.model;
   const routed = await executeChatWithQuotaFallback({
@@ -370,6 +377,7 @@ async function transcribeWithChatModel(
     timeoutMs: 60000,
     signal,
     allowProviders: new Set(["relay"]),
+    allowExplicitAiHubMix: Boolean(explicitRef),
     messages: [
       {
         role: "system",

@@ -17,6 +17,7 @@ import { engineConfig } from "../aigc/config.js";
 import { openAgentImage, ownedAgentFiles } from "./agent-files.js";
 import { modelRef } from "./agent-models.js";
 import { smartRankVideoModels } from "./smart-models.js";
+import { stripModelChannelLabel } from "../../../../../packages/contracts/src/assistant-model-picker.js";
 
 const {
   videoProviders,
@@ -249,7 +250,12 @@ async function catalog(c: Context) {
 export async function publicTeamVideoCatalog(
   c: Context,
 ): Promise<TeamVideoModel[]> {
-  return (await catalog(c)).map((item) => item.info);
+  const showChannel = Boolean(c.actor.roleCodes?.includes("SUPER_ADMIN"));
+  return (await catalog(c)).map((item) =>
+    showChannel
+      ? item.info
+      : { ...item.info, name: stripModelChannelLabel(item.info.name) },
+  );
 }
 export async function resolveTeamVideoModel(
   c: Context,

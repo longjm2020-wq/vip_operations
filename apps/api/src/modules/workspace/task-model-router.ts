@@ -1,15 +1,21 @@
-import type { AiFeatureId } from "../../../../../packages/contracts/src/ai-management.js";
+import {
+  subscriptionFeatures,
+  type AiFeatureId,
+} from "../../../../../packages/contracts/src/ai-management.js";
 import {
   AUTO_CHAT_MODEL_ID,
   scoreModelForTaskTier,
   TASK_COMPLEXITY_LABELS,
   type TaskComplexityTier,
 } from "../../../../../packages/contracts/src/task-model-routing.js";
+import { featureModelRef } from "../../ai-model-routing.js";
 import { isProviderCoolingDown } from "../../ai-quota-cooldown.js";
 import {
   agentModelCandidates,
+  isAiHubMixModel,
   resolveAgentModel,
   resolveChatModel,
+  SUBSCRIPTION_PRIMARY_MODEL,
   type AgentInternalModel,
 } from "./agent-models.js";
 import { safeConnectedModelRefs } from "./model-fallback.js";
@@ -32,10 +38,10 @@ export function isAutoModelRef(ref?: string | null): boolean {
 }
 
 /**
- * 全站统一按任务难易度路由最优性价比模型：
- * - 用户显式锁定特定型号（非空且非 "auto"）时，100% 尊重用户选择；
- * - 未指定或选择「智能性价比（auto）」时，从已接通的健康模型池中按目标档位（simple / standard / complex）
- *   精确挑选成本最低且能力达标的最佳模型，避免简单任务误烧高价旗舰模型。
+ * 全站统一按任务难易度路由最优模型：
+ * - 用户或后台显式锁定特定型号（非空且非 "auto"）时，尊重该手动选择（并按 allowAiHubMix 校验权限）；
+ * - 未指定或选择自动模式时：归属个人订阅主通道的 12 项功能直接走 Codex / Antigravity 自由路由；
+ *   其余自动候选池严格排除 AiHubMix，绝不隐式自动路由至 AiHubMix。
  */
 export async function resolveTieredModel(options: {
   tier: TaskComplexityTier;
@@ -44,12 +50,13 @@ export async function resolveTieredModel(options: {
   needsVision?: boolean;
   needsTools?: boolean;
   needsStructured?: boolean;
+  allowAiHubMix?: boolean;
   /** 仅当管理员显式配置的固定槽位也允许按难易度自动优化时置为 false（默认按 explicitModelRef 控制）。 */
   respectFeaturePin?: boolean;
 }): Promise<TieredModelResolution> {
   const tierLabel = TASK_COMPLEXITY_LABELS[options.tier];
 
-  // 1. 用户显式指定了具体型号 → 直接沿用既有解析，绝不擅自降档
+  // 1. 用户显式指定了具体型号 → 直接沿用既有解析与权限校验，绝不擅自降档
   if (!isAutoModelRef(options.explicitModelRef)) {
     const resolved =
       options.feature && options.feature !== "assistant_chat"
@@ -60,9 +67,13 @@ export async function resolveTieredModel(options: {
             ),
             notice: "",
           }
-        : await resolveChatModel(options.explicitModelRef || undefined, {
-            vision: options.needsVision,
-          });
+        : await resolveChatModel(
+            options.explicitModelRef || undefined,
+            {
+              vision: options.needsVision,
+            },
+            { allowAiHubMix: options.allowAiHubMix },
+          );
     return {
       model: resolved.model,
       tier: options.tier,
@@ -72,9 +83,40 @@ export async function resolveTieredModel(options: {
     };
   }
 
-  // 2. 自动性价比路由：收集已接通且满足能力约束的健康模型池
+  // 2. 若超级管理员在「AI 模型管理」为当前功能显式绑定了具体模型，尊重后台手动绑定
+  const respectPin = options.respectFeaturePin !== false;
+  const bindingRef =
+    respectPin && options.feature
+      ? await featureModelRef(options.feature)
+      : undefined;
+  if (bindingRef) {
+    const resolved = await resolveAgentModel(
+      bindingRef,
+      options.feature || "assistant_chat",
+    );
+    return {
+      model: resolved,
+      tier: options.tier,
+      tierLabel,
+      autoRouted: false,
+      notice: "",
+    };
+  }
+
+  // 3. 归属个人订阅主通道的功能一律走本机订阅池智能自由路由，绝不自动路由至 AiHubMix
+  if (options.feature && subscriptionFeatures.includes(options.feature)) {
+    return {
+      model: SUBSCRIPTION_PRIMARY_MODEL,
+      tier: options.tier,
+      tierLabel,
+      autoRouted: true,
+      notice: "",
+    };
+  }
+
+  // 4. 非订阅功能的自动选型池严格排除 AiHubMix 模型
   const data = await agentModelCandidates();
-  const pool = data.models;
+  const pool = data.models.filter((m) => !isAiHubMixModel(m));
   if (!pool.length) {
     const fallback = await resolveAgentModel(
       undefined,
@@ -95,7 +137,7 @@ export async function resolveTieredModel(options: {
     (!options.needsTools || m.parameters.includes("tools")) &&
     (!options.needsStructured || m.structured);
 
-  // 优先已接通且未冷却的模型，无匹配时依次平滑放宽（冷却 → 能力满足），确保 0 可用性回退
+  // 优先已接通且未冷却的非 AiHubMix 模型
   const connectedEligible = pool.filter(
     (m) => meetsCaps(m) && (!connected.size || connected.has(m.id)),
   );
@@ -110,12 +152,20 @@ export async function resolveTieredModel(options: {
 
   if (candidates.length) {
     const ranked = [...candidates].sort((a, b) => {
-      // 优先已通过对话验证的型号
-      const vDiff = Number(Boolean(b.chatVerifiedAt)) - Number(Boolean(a.chatVerifiedAt));
+      const vDiff =
+        Number(Boolean(b.chatVerifiedAt)) - Number(Boolean(a.chatVerifiedAt));
       if (vDiff !== 0) return vDiff;
       const scoreDiff =
-        scoreModelForTaskTier(a.actual, options.tier, Boolean(options.needsVision)) -
-        scoreModelForTaskTier(b.actual, options.tier, Boolean(options.needsVision));
+        scoreModelForTaskTier(
+          a.actual,
+          options.tier,
+          Boolean(options.needsVision),
+        ) -
+        scoreModelForTaskTier(
+          b.actual,
+          options.tier,
+          Boolean(options.needsVision),
+        );
       if (scoreDiff !== 0) return scoreDiff;
       return a.id.localeCompare(b.id);
     });
@@ -128,14 +178,18 @@ export async function resolveTieredModel(options: {
     };
   }
 
-  // 3. 兜底回退到既定槽位解析
+  // 5. 兜底回退到既定槽位解析（非 AiHubMix）
   const fallback =
     options.feature && options.feature !== "assistant_chat"
       ? {
           model: await resolveAgentModel(undefined, options.feature),
           notice: "",
         }
-      : await resolveChatModel(undefined, { vision: options.needsVision });
+      : await resolveChatModel(
+          undefined,
+          { vision: options.needsVision },
+          { allowAiHubMix: options.allowAiHubMix },
+        );
   return {
     model: fallback.model,
     tier: options.tier,

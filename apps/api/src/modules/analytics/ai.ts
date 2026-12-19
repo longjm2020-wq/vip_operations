@@ -220,6 +220,8 @@ async function callOpenRouter(settings: Row, data: unknown, test = false, model?
         timeoutMs: 90000,
         totalBudgetMs: 180000,
         maxAttempts: 4,
+        tier: "standard",
+        allowExplicitAiHubMix: Boolean(selected.explicitManualSelection),
         signal,
         messages: [
           {
@@ -506,7 +508,7 @@ export async function getAIReport(): Promise<CompassAIResult> {
       "SELECT * FROM compass_ai_settings WHERE id=1",
     ))!,
     unavailable = availability(settings, selected.actual);
-  if (unavailable) {
+  if (unavailable && !selected.explicitManualSelection) {
     const { hasAnyReadyChatChannel } = await import("../../ai-quota-router.js");
     if (!(await hasAnyReadyChatChannel())) return unavailable;
   }
@@ -578,7 +580,7 @@ export async function ensureAIAnalysis(
   }
   const promptVersion = selected.reasoningEffort === "none" ? PROMPT_VERSION + ":quick" : PROMPT_VERSION;
   const unavailable = availability(settings, selected.actual);
-  if (unavailable) {
+  if (unavailable && !selected.explicitManualSelection) {
     const { hasAnyReadyChatChannel } = await import("../../ai-quota-router.js");
     if (!(await hasAnyReadyChatChannel())) return unavailable;
   }

@@ -136,6 +136,8 @@ async function callModel(selected: AgentInternalModel, products: Row[], signal?:
     timeoutMs: 50000,
     totalBudgetMs: 180000,
     maxAttempts: 4,
+    tier: "simple",
+    allowExplicitAiHubMix: Boolean(selected.explicitManualSelection),
     signal,
     messages: [{ role: "system", content: standardsSystemPrompt }, { role: "user", content }],
     responseFormat: { type: "json_schema", json_schema: { name: "product_standards", strict: true, schema: {
@@ -204,7 +206,12 @@ export async function generateStandards(c: Context, input: unknown, signal?: Abo
   active.add(caller);
   try {
     const selected = await resolveFeatureModel("product_standards");
-    if (!(await hasAnyReadyChatChannel())) fail("AI_NOT_READY", "请超级管理员先启用并验证 AI 模型", 503);
+    if (!selected.explicitManualSelection && !(await hasAnyReadyChatChannel()))
+      fail(
+        "AI_NOT_READY",
+        "个人订阅主通道当前离线（未自动切换至 AiHubMix），请打开小序桌面端登录 Codex / Antigravity 账号，或由超级管理员在「AI 模型管理」手动指定模型",
+        503,
+      );
     const initial = await snapshot(c, body.rowIds, body.targetKeys), products: Row[] = [];
     for (const row of initial.projected) {
       const raw = initial.raw.find(value => String(value.id) === String(row.id))!;

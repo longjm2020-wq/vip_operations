@@ -16,6 +16,7 @@ import type { AgentCatalog } from "../../../packages/contracts/src/assistant-age
 import {
   AUTO_CHAT_MODEL_ID,
   resolveAssistantModelPickerState,
+  stripModelChannelLabel,
 } from "../../../packages/contracts/src/assistant-model-picker";
 import {
   classifyModelCostBucket,
@@ -39,6 +40,19 @@ export {
 
 export type AssistantEnginesEntry = {
   available: boolean;
+  mode?: "auto" | "pinned" | "off";
+  readyCount?: number;
+  accounts?: {
+    profile: string;
+    engine: "codex" | "antigravity";
+    label: string;
+  }[];
+  lastRouted?: {
+    accountLabel: string;
+    engine: "codex" | "antigravity";
+    modelLabel: string;
+    tier?: "simple" | "standard" | "complex";
+  };
   activeAccount?: {
     profile: string;
     engine: "codex" | "antigravity";
@@ -53,6 +67,8 @@ export type AssistantEnginesEntry = {
   modelsSupported?: boolean;
   ensureModels?: (force?: boolean) => void;
   updatePref?: (next: SubscriptionAccountPref) => void;
+  onEnableAuto?: () => void;
+  onPinAccount?: (profile: string) => void;
   onOpen: () => void;
 };
 
@@ -237,6 +253,7 @@ export function AssistantModelPicker({
   onConfigure,
   engines,
   showModels = true,
+  showChannel = false,
 }: {
   catalog?: AgentCatalog;
   value?: string;
@@ -252,6 +269,8 @@ export function AssistantModelPicker({
   engines?: AssistantEnginesEntry;
   /** 是否包含云端模型下拉；为 false 时仅保留多引擎直达按钮 */
   showModels?: boolean;
+  /** 仅超级管理员展示渠道名（如 AiHubMix），普通用户仅见模型本体名 */
+  showChannel?: boolean;
 }) {
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [quickView, setQuickView] = useState<"slider" | "models">("slider");
@@ -261,22 +280,36 @@ export function AssistantModelPicker({
     resolveAssistantModelPickerState({
       catalog,
       value,
+      showChannel,
     });
+  const formatCloudModelLabel = (model: {
+    displayName?: string;
+    name: string;
+  }) => {
+    const raw = model.displayName || model.name;
+    return showChannel ? raw : stripModelChannelLabel(raw);
+  };
   const activeAccount = engines?.activeAccount;
+  const isAutoSubscriptionMode =
+    engines?.mode === "auto" && (engines.readyCount ?? 0) > 0;
   const engineName = activeAccount
     ? activeAccount.engine === "codex"
       ? "Codex"
       : "Antigravity"
     : "";
-  const engineStatus = activeAccount
-    ? engines?.state === "已连接"
-      ? "订阅优先"
-      : engines?.state || "订阅优先"
-    : "";
+  const engineStatus =
+    activeAccount || isAutoSubscriptionMode
+      ? engines?.state === "已连接"
+        ? "智能路由"
+        : engines?.state || "智能路由"
+      : "";
   const usingSubscriptionPriority =
-    Boolean(activeAccount) && isAutoRouting && showModels;
+    (Boolean(activeAccount) || isAutoSubscriptionMode) &&
+    isAutoRouting &&
+    showModels;
   const isSubscriptionPill =
-    Boolean(activeAccount) && (usingSubscriptionPriority || !showModels);
+    (Boolean(activeAccount) || isAutoSubscriptionMode) &&
+    (usingSubscriptionPriority || !showModels);
 
   const pref: SubscriptionAccountPref = engines?.pref ?? {
     model: "",
@@ -331,19 +364,28 @@ export function AssistantModelPicker({
       : activeAccount.label
     : "";
   const triggerLabel = isSubscriptionPill
-    ? `${pillModelName} ${sliderState.label}`
+    ? isAutoSubscriptionMode
+      ? "订阅路由 · 智能"
+      : `${pillModelName} ${sliderState.label}`
     : !showModels
       ? "多引擎"
       : title;
   const triggerTitle = !showModels
-    ? activeAccount
-      ? `${activePrefText} · ${engines?.state || "已连接"}，点击调节模型与推理强度`
-      : "选择或管理订阅账号"
-    : usingSubscriptionPriority && activeAccount
-      ? `${activePrefText} · ${engines?.state || "已连接"}（优先走桌面订阅，异常自动切云端）`
-      : isAutoRouting
-        ? "智能性价比：简单任务自动走极速低价档，复杂任务自动升档旗舰"
-        : title;
+    ? isAutoSubscriptionMode
+      ? `智能自由路由已开启 · ${engines?.readyCount ?? 0} 个就绪账号按难度与额度自动切换`
+      : activeAccount
+        ? `${activePrefText} · ${engines?.state || "已连接"}，点击调节模型与推理强度`
+        : "选择或管理订阅账号"
+    : isAutoSubscriptionMode
+      ? `智能自由路由已开启 · ${engines?.readyCount ?? 0} 个账号按任务难度与官方剩余额度自由切换` +
+        (engines?.lastRouted
+          ? `（最近：${engines.lastRouted.accountLabel} · ${engines.lastRouted.modelLabel}）`
+          : "")
+      : usingSubscriptionPriority && activeAccount
+        ? `${activePrefText} · ${engines?.state || "已连接"}（已锁定此账号，不自动路由 AiHubMix）`
+        : isAutoRouting
+          ? "默认个人订阅主通道 · Codex / Antigravity（不自动路由 AiHubMix）"
+          : title;
 
   useEffect(() => {
     if (!isSubscriptionPill && popoverOpen) {
@@ -398,7 +440,162 @@ export function AssistantModelPicker({
 
   if (!showModels && !engines?.available) return null;
 
-  // 订阅优先激活态：渲染参考图一的极简胶囊与滑动条快捷浮层
+  // 智能自由路由激活态：显示「订阅路由 · 智能」胶囊与多账号快捷浮层
+  if (isSubscriptionPill && isAutoSubscriptionMode && engines) {
+    const autoContent = (
+      <div className="amp-quick-card">
+        <div className="amp-models-view">
+          <div className="amp-models-head">
+            <ThunderboltOutlined />
+            <b>个人订阅智能路由</b>
+            <button
+              type="button"
+              className="amp-icon-btn"
+              aria-label="管理订阅账号"
+              title="管理订阅账号与额度"
+              onClick={() => {
+                setPopoverOpen(false);
+                engines.onOpen();
+              }}
+            >
+              <SettingOutlined />
+            </button>
+          </div>
+          <div className="amp-models-note">
+            已接入 {engines.readyCount ?? 0} 个就绪账号 · 按任务难度与官方剩余额度在 Codex / Antigravity 间自由切换
+            {engines.lastRouted
+              ? `（最近：${engines.lastRouted.accountLabel} · ${engines.lastRouted.modelLabel}）`
+              : ""}
+          </div>
+          {engines.accounts && engines.accounts.length > 0 && (
+            <>
+              <div className="amp-models-divider" />
+              <div className="amp-models-group-title">
+                切换为锁定单一账号（可调滑块）
+              </div>
+              <div className="amp-models-list is-compact">
+                {engines.accounts.map((item) => (
+                  <button
+                    type="button"
+                    key={item.profile}
+                    className="amp-models-item"
+                    onClick={() => {
+                      setPopoverOpen(false);
+                      engines.onPinAccount?.(item.profile);
+                    }}
+                  >
+                    <span className="amp-models-item-copy">
+                      <span>{item.label}</span>
+                      <small>
+                        {item.engine === "codex" ? "Codex" : "Antigravity"}
+                      </small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+          {showChannel && showModels && models.length > 0 && (
+            <>
+              <div className="amp-models-divider" />
+              <div className="amp-models-group-title">
+                手动指定模型（仅超级管理员 · 不参与路由）
+              </div>
+              <div className="amp-models-list is-compact">
+                {models.map((model) => {
+                  const bucketLabel =
+                    MODEL_COST_BUCKET_LABELS[
+                      classifyModelCostBucket(model.id)
+                    ];
+                  return (
+                    <button
+                      type="button"
+                      key={model.id}
+                      className="amp-models-item"
+                      onClick={() => {
+                        setPopoverOpen(false);
+                        onChange(model.id);
+                      }}
+                    >
+                      <span className="amp-models-item-copy">
+                        <span>{formatCloudModelLabel(model)}</span>
+                        <small>
+                          {bucketLabel}
+                          {model.vision ? " · 多模态" : " · 仅文字"}
+                        </small>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+          <div className="amp-models-divider" />
+          <div className="amp-models-actions">
+            <button
+              type="button"
+              className="amp-foot-link"
+              onClick={() => {
+                setPopoverOpen(false);
+                engines.onOpen();
+              }}
+            >
+              <ApiOutlined />
+              <span>多引擎 · 订阅账号</span>
+            </button>
+            {canConfigure && onConfigure && (
+              <button
+                type="button"
+                className="amp-foot-link"
+                onClick={() => {
+                  setPopoverOpen(false);
+                  onConfigure();
+                }}
+              >
+                <SettingOutlined />
+                <span>配置模型列表</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+
+    return (
+      <Popover
+        trigger="click"
+        placement="topRight"
+        arrow={false}
+        open={popoverOpen}
+        onOpenChange={handlePopoverOpenChange}
+        classNames={{ root: "assistant-model-dropdown amp-quick-popover" }}
+        content={autoContent}
+      >
+        <Button
+          type="text"
+          size="small"
+          className="assistant-model-picker is-subscription-pill"
+          aria-label={`订阅路由 智能（${engines.readyCount ?? 0} 个账号）`}
+          title={triggerTitle}
+          disabled={disabled}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          {(isBusyState || isWarnState) && (
+            <span
+              className={
+                "amp-status-dot" + (isBusyState ? " is-busy" : " is-warn")
+              }
+              aria-hidden="true"
+            />
+          )}
+          <span className="amp-trigger-model">订阅路由</span>
+          <span className="amp-trigger-effort">智能</span>
+        </Button>
+      </Popover>
+    );
+  }
+
+  // 订阅单账号锁定态：渲染参考图一的极简胶囊与滑动条快捷浮层
   if (isSubscriptionPill && activeAccount && engines) {
     const quickContent = (
       <div className={"amp-quick-card" + (isPeak && quickView === "slider" ? " is-peak" : "")}>
@@ -573,10 +770,30 @@ export function AssistantModelPicker({
                 升级至桌面端 1.18.2 可在此切换具体模型，当前可返回调整基础思考档位。
               </div>
             )}
-            {showModels && models.length > 0 && (
+            {engines.onEnableAuto && (
               <>
                 <div className="amp-models-divider" />
-                <div className="amp-models-group-title">切换云端模型</div>
+                <div className="amp-models-actions">
+                  <button
+                    type="button"
+                    className="amp-foot-link"
+                    onClick={() => {
+                      setPopoverOpen(false);
+                      engines.onEnableAuto?.();
+                    }}
+                  >
+                    <ThunderboltOutlined />
+                    <span>切回智能自由路由</span>
+                  </button>
+                </div>
+              </>
+            )}
+            {showChannel && showModels && models.length > 0 && (
+              <>
+                <div className="amp-models-divider" />
+                <div className="amp-models-group-title">
+                  手动指定模型（仅超级管理员 · 不参与路由）
+                </div>
                 <div className="amp-models-list is-compact">
                   {models.map((model) => {
                     const bucketLabel =
@@ -594,7 +811,7 @@ export function AssistantModelPicker({
                         }}
                       >
                         <span className="amp-models-item-copy">
-                          <span>{model.displayName || model.name}</span>
+                          <span>{formatCloudModelLabel(model)}</span>
                           <small>
                             {bucketLabel}
                             {model.vision ? " · 多模态" : " · 仅文字"}
@@ -705,7 +922,7 @@ export function AssistantModelPicker({
         selectable: true,
         selectedKeys: selectedId ? [selectedId] : [],
         items: [
-          ...(models.length
+          ...((models.length > 0 || engines?.available)
             ? [
                 {
                   key: AUTO_CHAT_MODEL_ID,
@@ -714,13 +931,15 @@ export function AssistantModelPicker({
                       <span className="assistant-model-option-head">
                         <span>
                           <ThunderboltOutlined style={{ marginRight: 6 }} />
-                          智能性价比（推荐）
+                          个人订阅主通道（默认推荐）
                         </span>
                       </span>
                       <small>
-                        {activeAccount
-                          ? `优先走 ${engineName}（${activePrefText}），异常自动切云端`
-                          : "按任务难易自动路由 · 省 70%~88% 算力"}
+                        {isAutoSubscriptionMode
+                          ? `智能自由路由 · ${engines?.readyCount ?? 0} 个就绪账号按难度与额度切换`
+                          : activeAccount
+                            ? `已锁定 ${engineName}（${activePrefText}）`
+                            : "Codex / Antigravity 按任务难度与额度自由路由"}
                       </small>
                     </div>
                   ),
@@ -728,14 +947,14 @@ export function AssistantModelPicker({
                 { type: "divider" as const },
               ]
             : []),
-          ...models.map((model) => {
+          ...(showChannel ? models : []).map((model) => {
             const bucketLabel =
               MODEL_COST_BUCKET_LABELS[classifyModelCostBucket(model.id)];
             return {
               key: model.id,
               label: (
                 <div className="assistant-model-option">
-                  <span>{model.displayName || model.name}</span>
+                  <span>{formatCloudModelLabel(model)}</span>
                   <small>
                     {bucketLabel}
                     {model.vision ? " · 多模态" : " · 仅文字"}

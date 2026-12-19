@@ -24,9 +24,12 @@ export async function resolveSemanticFollowup(
   target: Target,
 ): Promise<"type" | "page" | "chat" | undefined> {
   requireAssistant(c);
-  if (!text.trim() || text.length > 280 || !(await hasAnyReadyChatChannel())) return;
+  if (!text.trim() || text.length > 280) return;
   try {
     const model = await resolveFeatureModel("assistant_intent");
+    if (!model.explicitManualSelection && !(await hasAnyReadyChatChannel())) {
+      return;
+    }
     const routed = await executeChatWithQuotaFallback({
       feature: "assistant_intent",
       preferredModel: model,
@@ -35,6 +38,8 @@ export async function resolveSemanticFollowup(
       reasoningEffort: "none",
       maxTokens: 128,
       timeoutMs: 8000,
+      tier: "simple",
+      allowExplicitAiHubMix: Boolean(model.explicitManualSelection),
       messages: [
         {
           role: "system",
