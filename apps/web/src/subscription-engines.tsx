@@ -99,10 +99,54 @@ const readLimits = (owner: string, profile: string) =>
 const readModels = (owner: string, profile: string) =>
   call<{ models: SubscriptionModelOption[] }>(owner, "models", { profile });
 
-// 按 owner:profile 在当前页面会话内缓存各账号实时拉取的模型目录，供优先级路由实时复用。
+// 按 owner:profile 在当前页面会话内缓存各账号实时拉取的模型目录，供大弹窗与底部快捷浮层共享复用。
+export const subscriptionModelsEvent = "xuti-subscription-models-changed";
 const modelsCache = new Map<string, SubscriptionModelOption[]>();
+const modelsErrorMap = new Map<string, string>();
+const modelsInFlight = new Map<string, Promise<void>>();
 const modelCacheKey = (owner: string, profile: string) =>
   owner + ":" + profile;
+const emitModelsChanged = (key: string) => {
+  window.dispatchEvent(
+    new CustomEvent(subscriptionModelsEvent, { detail: key }),
+  );
+};
+function fetchAccountModels(owner: string, profile: string, force = false) {
+  if (!owner || !profile || !window.xutiDesktop?.subscriptionModels) {
+    return Promise.resolve();
+  }
+  const key = modelCacheKey(owner, profile);
+  if (!force && modelsCache.has(key)) return Promise.resolve();
+  const running = modelsInFlight.get(key);
+  if (running) return running;
+  modelsErrorMap.delete(key);
+  const task = readModels(owner, profile)
+    .then((result) => {
+      const list = Array.isArray(result.models) ? result.models : [];
+      modelsCache.set(key, list);
+      modelsErrorMap.delete(key);
+    })
+    .catch((error: unknown) => {
+      modelsErrorMap.set(
+        key,
+        (error as Error)?.message || "未能读取可用模型",
+      );
+    })
+    .finally(() => {
+      modelsInFlight.delete(key);
+      emitModelsChanged(key);
+    });
+  modelsInFlight.set(key, task);
+  emitModelsChanged(key);
+  return task;
+}
+function clearAccountModels(owner: string, profile: string) {
+  const key = modelCacheKey(owner, profile);
+  modelsCache.delete(key);
+  modelsErrorMap.delete(key);
+  modelsInFlight.delete(key);
+  emitModelsChanged(key);
+}
 
 type InferenceTask = {
   id: string;
@@ -119,22 +163,49 @@ export function useSubscriptionPriority(owner: string) {
   }>();
   const [state, setState] = useState("正在连接");
   const [prefsTick, setPrefsTick] = useState(0);
+  const [modelsTick, setModelsTick] = useState(0);
   const key = "xuti.subscription.priority." + owner;
   const account = selected?.owner === owner ? selected.account : undefined;
   const backup = selected?.owner === owner ? selected.backup : undefined;
+  const modelsSupported = !!window.xutiDesktop?.subscriptionModels;
   const revision = useRef(0);
   useEffect(() => {
     const syncPrefs = (event: Event) => {
       const targetOwner = (event as CustomEvent<string>).detail;
       if (!targetOwner || targetOwner === owner) setPrefsTick((n) => n + 1);
     };
+    const syncModels = () => setModelsTick((n) => n + 1);
     window.addEventListener(subscriptionPrefsEvent, syncPrefs);
-    return () => window.removeEventListener(subscriptionPrefsEvent, syncPrefs);
+    window.addEventListener(subscriptionModelsEvent, syncModels);
+    return () => {
+      window.removeEventListener(subscriptionPrefsEvent, syncPrefs);
+      window.removeEventListener(subscriptionModelsEvent, syncModels);
+    };
   }, [owner]);
-  const summary = account
-    ? formatSubscriptionPrefSummary(readAccountPref(owner, account.profile))
-    : "";
+  const activeKey =
+    owner && account ? modelCacheKey(owner, account.profile) : "";
+  const pref: SubscriptionAccountPref = account
+    ? (readAccountPref(owner, account.profile) ?? { model: "", effort: "auto" })
+    : { model: "", effort: "auto" };
+  const models = activeKey ? modelsCache.get(activeKey) : undefined;
+  const modelsLoading = activeKey ? modelsInFlight.has(activeKey) : false;
+  const modelsError = activeKey ? (modelsErrorMap.get(activeKey) ?? "") : "";
+  const summary = account ? formatSubscriptionPrefSummary(pref) : "";
+  const ensureModels = (force = false) => {
+    if (!modelsSupported || !owner || !account) return;
+    void fetchAccountModels(owner, account.profile, force);
+  };
+  const updatePref = (next: SubscriptionAccountPref) => {
+    if (!owner || !account) return;
+    writeAccountPref(owner, account.profile, next);
+  };
+  useEffect(() => {
+    if (!modelsSupported || !owner || !account) return;
+    if (modelsCache.has(modelCacheKey(owner, account.profile))) return;
+    void fetchAccountModels(owner, account.profile, false);
+  }, [modelsSupported, owner, account?.profile]);
   void prefsTick;
+  void modelsTick;
   function choose(next?: Account, second?: Account) {
     revision.current++;
     try {
@@ -305,6 +376,13 @@ export function useSubscriptionPriority(owner: string) {
     choose,
     state,
     summary,
+    pref,
+    models,
+    modelsLoading,
+    modelsError,
+    modelsSupported,
+    ensureModels,
+    updatePref,
     reset: (profile: string) => {
       if (account?.profile === profile) choose();
       else if (backup?.profile === profile) choose(account);
@@ -364,8 +442,6 @@ export function SubscriptionEngines({
   const [tasks, setTasks] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [modelTick, setModelTick] = useState(0);
-  const [modelLoading, setModelLoading] = useState<Record<string, boolean>>({});
-  const [modelErrors, setModelErrors] = useState<Record<string, string>>({});
   const [prefState, setPrefState] = useState<SubscriptionAccountPref>({
     model: "",
     effort: "auto",
@@ -386,9 +462,27 @@ export function SubscriptionEngines({
   const quotaSupported = !!window.xutiDesktop?.subscriptionQuota;
   const selectedKey = owner && selected ? modelCacheKey(owner, selected) : "";
   const modelOptions = selectedKey ? modelsCache.get(selectedKey) : undefined;
-  const loadingModels = selected ? !!modelLoading[selected] : false;
-  const modelError = selected ? modelErrors[selected] || "" : "";
+  const loadingModels = selectedKey ? modelsInFlight.has(selectedKey) : false;
+  const modelError = selectedKey ? (modelsErrorMap.get(selectedKey) ?? "") : "";
   void modelTick;
+
+  useEffect(() => {
+    const syncModels = () => setModelTick((n) => n + 1);
+    const syncPrefs = (event: Event) => {
+      const targetOwner = (event as CustomEvent<string>).detail;
+      if (!targetOwner || targetOwner === owner) {
+        setPrefState(
+          readAccountPref(owner, selected) ?? { model: "", effort: "auto" },
+        );
+      }
+    };
+    window.addEventListener(subscriptionModelsEvent, syncModels);
+    window.addEventListener(subscriptionPrefsEvent, syncPrefs);
+    return () => {
+      window.removeEventListener(subscriptionModelsEvent, syncModels);
+      window.removeEventListener(subscriptionPrefsEvent, syncPrefs);
+    };
+  }, [owner, selected]);
 
   useEffect(() => {
     setPrefState(
@@ -397,24 +491,7 @@ export function SubscriptionEngines({
   }, [owner, selected, open]);
 
   const loadAccountModels = async (profile: string, force = false) => {
-    if (!modelsSupported || !owner || !profile) return;
-    const cacheKey = modelCacheKey(owner, profile);
-    if (!force && modelsCache.has(cacheKey)) return;
-    setModelLoading((prev) => ({ ...prev, [profile]: true }));
-    setModelErrors((prev) => ({ ...prev, [profile]: "" }));
-    try {
-      const result = await readModels(owner, profile);
-      const list = Array.isArray(result.models) ? result.models : [];
-      modelsCache.set(cacheKey, list);
-      setModelTick((n) => n + 1);
-    } catch (e) {
-      setModelErrors((prev) => ({
-        ...prev,
-        [profile]: (e as Error).message || "未能读取可用模型",
-      }));
-    } finally {
-      setModelLoading((prev) => ({ ...prev, [profile]: false }));
-    }
+    await fetchAccountModels(owner, profile, force);
   };
 
   useEffect(() => {
@@ -576,12 +653,7 @@ export function SubscriptionEngines({
         action === "remove" ||
         (action === "logout" && result.success)
       ) {
-        modelsCache.delete(modelCacheKey(owner, profile));
-        setModelErrors((prev) => {
-          const copy = { ...prev };
-          delete copy[profile];
-          return copy;
-        });
+        clearAccountModels(owner, profile);
       }
       if (action === "remove") {
         removeAccountPref(owner, profile);

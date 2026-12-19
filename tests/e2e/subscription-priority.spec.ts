@@ -96,7 +96,9 @@ test("小序订阅优先保留普通会话，无中转站也能往返桌面并�
     .getByText("第二订阅 · Antigravity · 策划")
     .click();
   await page.getByRole("button", { name: "设为小序首选" }).click();
-  await expect(picker).toContainText("Codex · 订阅优先", { timeout: 10000 });
+  await expect(picker).toContainText("Codex", { timeout: 10000 });
+  await expect(picker).toContainText("自动", { timeout: 10000 });
+  await expect(picker).toHaveClass(/is-subscription-pill/);
   await expect(input).toHaveValue("写一句春季宣传文案");
   await input.press("Enter");
   await expect(
@@ -113,5 +115,5 @@ test("小序订阅优先保留普通会话，无中转站也能往返桌面并�
   expect(calls.at(-1).material).toContain("写一句春季宣传文案");
   await openEngines();
   await page.getByRole("button", { name: "关闭订阅优先" }).click();
-  await expect(picker).not.toContainText("订阅优先");
+  await expect(picker).not.toHaveClass(/is-subscription-pill/);
 });

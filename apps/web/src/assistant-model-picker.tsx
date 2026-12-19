@@ -1,13 +1,17 @@
-import { Button, Dropdown } from "antd";
+import { useEffect, useRef, useState } from "react";
+import type { KeyboardEvent, PointerEvent } from "react";
+import { Button, Dropdown, Popover } from "antd";
 import {
   ApiOutlined,
+  ArrowLeftOutlined,
+  CheckOutlined,
   DownOutlined,
   ReloadOutlined,
+  RightOutlined,
   SettingOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import type { AgentCatalog } from "../../../packages/contracts/src/assistant-agent";
-
 import {
   AUTO_CHAT_MODEL_ID,
   resolveAssistantModelPickerState,
@@ -16,6 +20,15 @@ import {
   classifyModelCostBucket,
   MODEL_COST_BUCKET_LABELS,
 } from "../../../packages/contracts/src/task-model-routing";
+import {
+  EFFORT_SHORT_LABELS,
+  availableEffortsForModel,
+  resolveEffortSliderState,
+  sanitizeEffortForModel,
+  type SubscriptionAccountPref,
+  type SubscriptionEffortChoice,
+  type SubscriptionModelOption,
+} from "./subscription-preferences";
 
 export {
   AUTO_CHAT_MODEL_ID,
@@ -25,13 +38,153 @@ export {
 
 export type AssistantEnginesEntry = {
   available: boolean;
-  activeAccount?: { engine: "codex" | "antigravity"; label: string };
+  activeAccount?: {
+    profile: string;
+    engine: "codex" | "antigravity";
+    label: string;
+  };
   state?: string;
   prefSummary?: string;
+  pref?: SubscriptionAccountPref;
+  models?: SubscriptionModelOption[];
+  modelsLoading?: boolean;
+  modelsError?: string;
+  modelsSupported?: boolean;
+  ensureModels?: (force?: boolean) => void;
+  updatePref?: (next: SubscriptionAccountPref) => void;
   onOpen: () => void;
 };
 
-/** 合并后的对话模型与桌面多引擎选择器，保持底部工具栏单一、克制的微透入口。 */
+/** 胶囊分段推理强度滑块：支持点击瞬移、Pointer 拖拽吸附与完整键盘无障碍操作。 */
+function EffortPillSlider({
+  stops,
+  index,
+  onPreview,
+  onChange,
+}: {
+  stops: SubscriptionEffortChoice[];
+  index: number;
+  onPreview: (preview: number | null) => void;
+  onChange: (value: SubscriptionEffortChoice) => void;
+}) {
+  const trackRef = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const lastCommittedRef = useRef(index);
+  const maxIndex = Math.max(1, stops.length - 1);
+  const safeIndex = Math.max(0, Math.min(index, stops.length - 1));
+  const ratio = stops.length > 1 ? safeIndex / maxIndex : 0;
+
+  useEffect(() => {
+    lastCommittedRef.current = safeIndex;
+  }, [safeIndex]);
+
+  const indexFromClientX = (clientX: number) => {
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (!rect || stops.length <= 1) return 0;
+    const usable = Math.max(1, rect.width - 32);
+    const t = Math.max(0, Math.min(1, (clientX - (rect.left + 16)) / usable));
+    return Math.round(t * maxIndex);
+  };
+
+  const applyClientX = (clientX: number) => {
+    const nextIdx = indexFromClientX(clientX);
+    onPreview(nextIdx);
+    if (nextIdx !== lastCommittedRef.current) {
+      lastCommittedRef.current = nextIdx;
+      onChange(stops[nextIdx]);
+    }
+  };
+
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || stops.length <= 1) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setDragging(true);
+    applyClientX(event.clientX);
+  };
+
+  const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    applyClientX(event.clientX);
+  };
+
+  const finishDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (!dragging) return;
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    setDragging(false);
+    onPreview(null);
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (stops.length <= 1) return;
+    let nextIdx: number | null = null;
+    if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
+      nextIdx = Math.max(0, safeIndex - 1);
+    } else if (event.key === "ArrowRight" || event.key === "ArrowUp") {
+      nextIdx = Math.min(maxIndex, safeIndex + 1);
+    } else if (event.key === "Home") {
+      nextIdx = 0;
+    } else if (event.key === "End") {
+      nextIdx = maxIndex;
+    }
+    if (nextIdx === null) return;
+    event.preventDefault();
+    onChange(stops[nextIdx]);
+  };
+
+  const currentChoice = stops[safeIndex];
+  const currentLabel = EFFORT_SHORT_LABELS[currentChoice] ?? "自动";
+
+  return (
+    <div
+      ref={trackRef}
+      role="slider"
+      tabIndex={0}
+      aria-label="推理强度"
+      aria-valuemin={0}
+      aria-valuemax={maxIndex}
+      aria-valuenow={safeIndex}
+      aria-valuetext={currentLabel}
+      className={"amp-effort-slider" + (dragging ? " is-dragging" : "")}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={finishDrag}
+      onPointerCancel={finishDrag}
+      onKeyDown={handleKeyDown}
+    >
+      <span
+        className="amp-effort-fill"
+        style={{ width: `calc(32px + (100% - 32px) * ${ratio})` }}
+      />
+      <span className="amp-effort-dots" aria-hidden="true">
+        {stops.map((stop, dotIndex) => {
+          const dotRatio = stops.length > 1 ? dotIndex / maxIndex : 0;
+          const activeClass =
+            dotIndex < safeIndex
+              ? " is-filled"
+              : dotIndex === safeIndex
+                ? " is-current"
+                : "";
+          return (
+            <span
+              key={stop}
+              className={"amp-effort-dot" + activeClass}
+              style={{ left: `calc(16px + (100% - 32px) * ${dotRatio})` }}
+            />
+          );
+        })}
+      </span>
+      <span
+        className="amp-effort-thumb"
+        style={{ left: `calc(2px + (100% - 32px) * ${ratio})` }}
+      />
+    </div>
+  );
+}
+
+/** 合并后的对话模型与桌面多引擎选择器；订阅优先态采用图一同款胶囊与快捷强度滑块浮层。 */
 export function AssistantModelPicker({
   catalog,
   value,
@@ -60,44 +213,412 @@ export function AssistantModelPicker({
   /** 是否包含云端模型下拉；为 false 时仅保留多引擎直达按钮 */
   showModels?: boolean;
 }) {
+  const [popoverOpen, setPopoverOpen] = useState(false);
+  const [quickView, setQuickView] = useState<"slider" | "models">("slider");
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+
   const { models, selectedId, title, isAutoRouting } =
     resolveAssistantModelPickerState({
       catalog,
       value,
     });
-  const engineName = engines?.activeAccount
-    ? engines.activeAccount.engine === "codex"
+  const activeAccount = engines?.activeAccount;
+  const engineName = activeAccount
+    ? activeAccount.engine === "codex"
       ? "Codex"
       : "Antigravity"
     : "";
-  const engineStatus = engines?.activeAccount
-    ? engines.state === "已连接"
+  const engineStatus = activeAccount
+    ? engines?.state === "已连接"
       ? "订阅优先"
-      : engines.state || "订阅优先"
+      : engines?.state || "订阅优先"
     : "";
   const usingSubscriptionPriority =
-    Boolean(engines?.activeAccount) && isAutoRouting && showModels;
-  const triggerLabel = !showModels
-    ? engines?.activeAccount
-      ? `${engineName} · ${engineStatus}`
-      : "多引擎"
-    : usingSubscriptionPriority
-      ? `${engineName} · ${engineStatus}`
-      : title;
-  const activePrefText = engines?.activeAccount
-    ? engines.prefSummary
-      ? `${engines.activeAccount.label} · ${engines.prefSummary}`
-      : engines.activeAccount.label
+    Boolean(activeAccount) && isAutoRouting && showModels;
+  const isSubscriptionPill =
+    Boolean(activeAccount) && (usingSubscriptionPriority || !showModels);
+
+  const pref: SubscriptionAccountPref = engines?.pref ?? {
+    model: "",
+    effort: "auto",
+  };
+  const subModels = engines?.models;
+  const defaultSubModel = subModels?.find((m) => m.isDefault);
+  const selectedSubModel = pref.model
+    ? subModels?.find((m) => m.id === pref.model)
+    : undefined;
+  const pillModelName = activeAccount
+    ? pref.model
+      ? pref.modelLabel || selectedSubModel?.label || pref.model
+      : defaultSubModel?.label || engineName
     : "";
+  const allowedEfforts = activeAccount
+    ? availableEffortsForModel(
+        activeAccount.engine,
+        pref.model,
+        subModels,
+        Boolean(engines?.modelsSupported),
+      )
+    : [];
+  const sliderState = resolveEffortSliderState({
+    effort: sanitizeEffortForModel(pref.effort, allowedEfforts),
+    allowedEfforts,
+    defaultEffort: selectedSubModel?.defaultEffort ?? pref.defaultEffort,
+  });
+  const displayIndex =
+    previewIndex !== null && previewIndex < sliderState.stops.length
+      ? previewIndex
+      : sliderState.index;
+  const displayEffortLabel =
+    previewIndex !== null && sliderState.stops[previewIndex]
+      ? EFFORT_SHORT_LABELS[sliderState.stops[previewIndex]]
+      : sliderState.label;
+
+  const isBusyState =
+    engines?.state === "推理中" || engines?.state === "第二订阅推理中";
+  const isWarnState =
+    Boolean(engines?.state) &&
+    engines?.state !== "已连接" &&
+    !isBusyState;
+
+  const activePrefText = activeAccount
+    ? engines?.prefSummary
+      ? `${activeAccount.label} · ${engines.prefSummary}`
+      : activeAccount.label
+    : "";
+  const triggerLabel = isSubscriptionPill
+    ? `${pillModelName} ${sliderState.label}`
+    : !showModels
+      ? "多引擎"
+      : title;
   const triggerTitle = !showModels
-    ? engines?.activeAccount
-      ? `${activePrefText} · ${engines.state || "已连接"}，点击管理订阅优先`
+    ? activeAccount
+      ? `${activePrefText} · ${engines?.state || "已连接"}，点击调节模型与推理强度`
       : "选择或管理订阅账号"
-    : usingSubscriptionPriority && engines?.activeAccount
-      ? `${activePrefText} · ${engines.state || "已连接"}（优先走桌面订阅，异常自动切云端）`
+    : usingSubscriptionPriority && activeAccount
+      ? `${activePrefText} · ${engines?.state || "已连接"}（优先走桌面订阅，异常自动切云端）`
       : isAutoRouting
         ? "智能性价比：简单任务自动走极速低价档，复杂任务自动升档旗舰"
         : title;
+
+  useEffect(() => {
+    if (!isSubscriptionPill && popoverOpen) {
+      setPopoverOpen(false);
+    }
+  }, [isSubscriptionPill, popoverOpen]);
+
+  const handlePopoverOpenChange = (nextOpen: boolean) => {
+    if (disabled && nextOpen) return;
+    setPopoverOpen(nextOpen);
+    if (nextOpen) {
+      setQuickView("slider");
+      setPreviewIndex(null);
+      if (
+        engines?.modelsSupported &&
+        !engines.models &&
+        !engines.modelsLoading
+      ) {
+        engines.ensureModels?.(false);
+      }
+    } else {
+      setPreviewIndex(null);
+    }
+  };
+
+  const commitEffort = (nextEffort: SubscriptionEffortChoice) => {
+    engines?.updatePref?.({
+      ...pref,
+      effort: nextEffort,
+    });
+  };
+
+  const commitSubscriptionModel = (nextModelId: string) => {
+    if (!activeAccount || !engines?.updatePref) return;
+    const picked = subModels?.find((item) => item.id === nextModelId);
+    const nextAllowed = availableEffortsForModel(
+      activeAccount.engine,
+      nextModelId,
+      subModels,
+      Boolean(engines.modelsSupported),
+    );
+    engines.updatePref({
+      model: nextModelId,
+      modelLabel: picked?.label,
+      defaultEffort: picked?.defaultEffort,
+      variants: picked?.variants,
+      effort: sanitizeEffortForModel(pref.effort, nextAllowed),
+    });
+    setPreviewIndex(null);
+    setQuickView("slider");
+  };
+
+  if (!showModels && !engines?.available) return null;
+
+  // 订阅优先激活态：渲染参考图一的极简胶囊与滑动条快捷浮层
+  if (isSubscriptionPill && activeAccount && engines) {
+    const quickContent = (
+      <div className="amp-quick-card">
+        {quickView === "slider" ? (
+          <>
+            <div className="amp-quick-head">
+              <button
+                type="button"
+                className={
+                  "amp-icon-btn" +
+                  (pref.effort === "auto" && !sliderState.disabled
+                    ? " is-active"
+                    : "")
+                }
+                aria-label="跟随任务自动"
+                title="跟随任务自动调节推理强度"
+                disabled={sliderState.disabled}
+                onClick={() => {
+                  setPreviewIndex(null);
+                  commitEffort("auto");
+                }}
+              >
+                <ThunderboltOutlined />
+              </button>
+              <button
+                type="button"
+                className="amp-model-pill"
+                aria-label={`切换模型，当前 ${pillModelName}，推理强度 ${displayEffortLabel}`}
+                onClick={() => {
+                  setPreviewIndex(null);
+                  setQuickView("models");
+                }}
+              >
+                <span className="amp-pill-effort">{displayEffortLabel}</span>
+                <span className="amp-pill-model">
+                  <span>{pillModelName}</span>
+                  <RightOutlined />
+                </span>
+              </button>
+              <button
+                type="button"
+                className="amp-icon-btn"
+                aria-label="刷新模型列表"
+                title="刷新可用模型列表"
+                onClick={() => {
+                  engines.ensureModels?.(true);
+                  refresh();
+                }}
+              >
+                <ReloadOutlined
+                  spin={Boolean(engines.modelsLoading || loading)}
+                />
+              </button>
+            </div>
+            {sliderState.disabled ? (
+              <div className="amp-effort-slider-fixed">
+                该模型使用内置推理强度
+              </div>
+            ) : (
+              <EffortPillSlider
+                stops={sliderState.stops}
+                index={displayIndex}
+                onPreview={setPreviewIndex}
+                onChange={commitEffort}
+              />
+            )}
+            <div className="amp-quick-foot">
+              <span className="amp-quick-account" title={activePrefText}>
+                {activeAccount.label} · {engineName}
+              </span>
+              <button
+                type="button"
+                className="amp-foot-link"
+                onClick={() => {
+                  setPopoverOpen(false);
+                  engines.onOpen();
+                }}
+              >
+                多引擎 · 订阅账号
+              </button>
+            </div>
+          </>
+        ) : (
+          <div className="amp-models-view">
+            <div className="amp-models-head">
+              <button
+                type="button"
+                className="amp-icon-btn"
+                aria-label="返回强度滑块"
+                title="返回"
+                onClick={() => setQuickView("slider")}
+              >
+                <ArrowLeftOutlined />
+              </button>
+              <b>切换模型</b>
+              <button
+                type="button"
+                className="amp-icon-btn"
+                aria-label="刷新模型列表"
+                title="刷新可用模型列表"
+                onClick={() => {
+                  engines.ensureModels?.(true);
+                  refresh();
+                }}
+              >
+                <ReloadOutlined
+                  spin={Boolean(engines.modelsLoading || loading)}
+                />
+              </button>
+            </div>
+            <div className="amp-models-group-title">
+              {engineName} · {activeAccount.label}
+            </div>
+            {engines.modelsSupported ? (
+              <div className="amp-models-list">
+                <button
+                  type="button"
+                  className={
+                    "amp-models-item" + (!pref.model ? " is-selected" : "")
+                  }
+                  onClick={() => commitSubscriptionModel("")}
+                >
+                  <span>
+                    {defaultSubModel
+                      ? `官方默认（${defaultSubModel.label}）`
+                      : "官方默认"}
+                  </span>
+                  {!pref.model && <CheckOutlined />}
+                </button>
+                {(subModels ?? []).map((item) => {
+                  const selected = pref.model === item.id;
+                  return (
+                    <button
+                      type="button"
+                      key={item.id}
+                      className={
+                        "amp-models-item" + (selected ? " is-selected" : "")
+                      }
+                      onClick={() => commitSubscriptionModel(item.id)}
+                    >
+                      <span>{item.label}</span>
+                      {selected && <CheckOutlined />}
+                    </button>
+                  );
+                })}
+                {engines.modelsLoading && !subModels?.length && (
+                  <div className="amp-models-note">正在读取可用模型…</div>
+                )}
+                {engines.modelsError && (
+                  <div className="amp-models-error">
+                    <span>{engines.modelsError}</span>
+                    <button
+                      type="button"
+                      className="amp-foot-link"
+                      onClick={() => engines.ensureModels?.(true)}
+                    >
+                      重试
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="amp-models-note">
+                升级至桌面端 1.18.2 可在此切换具体模型，当前可返回调整基础思考档位。
+              </div>
+            )}
+            {showModels && models.length > 0 && (
+              <>
+                <div className="amp-models-divider" />
+                <div className="amp-models-group-title">切换云端模型</div>
+                <div className="amp-models-list is-compact">
+                  {models.map((model) => {
+                    const bucketLabel =
+                      MODEL_COST_BUCKET_LABELS[
+                        classifyModelCostBucket(model.id)
+                      ];
+                    return (
+                      <button
+                        type="button"
+                        key={model.id}
+                        className="amp-models-item"
+                        onClick={() => {
+                          setPopoverOpen(false);
+                          onChange(model.id);
+                        }}
+                      >
+                        <span className="amp-models-item-copy">
+                          <span>{model.displayName || model.name}</span>
+                          <small>
+                            {bucketLabel}
+                            {model.vision ? " · 多模态" : " · 仅文字"}
+                          </small>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+            <div className="amp-models-divider" />
+            <div className="amp-models-actions">
+              <button
+                type="button"
+                className="amp-foot-link"
+                onClick={() => {
+                  setPopoverOpen(false);
+                  engines.onOpen();
+                }}
+              >
+                <ApiOutlined />
+                <span>多引擎 · 订阅账号</span>
+              </button>
+              {canConfigure && onConfigure && (
+                <button
+                  type="button"
+                  className="amp-foot-link"
+                  onClick={() => {
+                    setPopoverOpen(false);
+                    onConfigure();
+                  }}
+                >
+                  <SettingOutlined />
+                  <span>配置模型列表</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+
+    return (
+      <Popover
+        trigger="click"
+        placement="topRight"
+        arrow={false}
+        open={popoverOpen}
+        onOpenChange={handlePopoverOpenChange}
+        classNames={{ root: "assistant-model-dropdown amp-quick-popover" }}
+        content={quickContent}
+      >
+        <Button
+          type="text"
+          size="small"
+          className="assistant-model-picker is-subscription-pill"
+          aria-label={`${pillModelName} ${sliderState.label}（${engineName} · ${activeAccount.label}）`}
+          title={triggerTitle}
+          disabled={disabled}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          {(isBusyState || isWarnState) && (
+            <span
+              className={
+                "amp-status-dot" + (isBusyState ? " is-busy" : " is-warn")
+              }
+              aria-hidden="true"
+            />
+          )}
+          <span className="amp-trigger-model">{pillModelName}</span>
+          <span className="amp-trigger-effort">{sliderState.label}</span>
+        </Button>
+      </Popover>
+    );
+  }
 
   if (!showModels) {
     if (!engines?.available) return null;
@@ -112,7 +633,7 @@ export function AssistantModelPicker({
         onMouseDown={(event) => event.preventDefault()}
         onClick={engines.onOpen}
       >
-        {engines.activeAccount ? <ThunderboltOutlined /> : <ApiOutlined />}
+        <ApiOutlined />
         <span>{triggerLabel}</span>
       </Button>
     );
@@ -142,7 +663,7 @@ export function AssistantModelPicker({
                         </span>
                       </span>
                       <small>
-                        {engines?.activeAccount
+                        {activeAccount
                           ? `优先走 ${engineName}（${activePrefText}），异常自动切云端`
                           : "按任务难易自动路由 · 省 70%~88% 算力"}
                       </small>
@@ -192,7 +713,7 @@ export function AssistantModelPicker({
                       <span className="assistant-model-option-head">
                         <span>多引擎 · 订阅账号</span>
                         <span className="assistant-model-option-meta">
-                          {engines.activeAccount
+                          {activeAccount
                             ? `${engineName} · ${isAutoRouting ? engineStatus : "已锁定云端模型"}`
                             : "未开启"}
                         </span>
@@ -243,9 +764,7 @@ export function AssistantModelPicker({
         loading={loading}
         onMouseDown={(event) => event.preventDefault()}
       >
-        {(isAutoRouting || usingSubscriptionPriority) && (
-          <ThunderboltOutlined />
-        )}
+        {isAutoRouting && <ThunderboltOutlined />}
         <span>{triggerLabel}</span>
         <DownOutlined />
       </Button>

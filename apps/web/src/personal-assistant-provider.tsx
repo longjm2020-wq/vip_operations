@@ -4331,6 +4331,13 @@ export function PersonalAssistantProvider({
               activeAccount: priority.account,
               state: priority.state,
               prefSummary: priority.summary,
+              pref: priority.pref,
+              models: priority.models,
+              modelsLoading: priority.modelsLoading,
+              modelsError: priority.modelsError,
+              modelsSupported: priority.modelsSupported,
+              ensureModels: priority.ensureModels,
+              updatePref: priority.updatePref,
               onOpen: () => setEnginesOpen(true),
             }
           : undefined

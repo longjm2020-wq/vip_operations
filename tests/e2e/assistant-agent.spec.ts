@@ -3931,4 +3931,29 @@ test("多引擎订阅支持实时读取模型列表、联动收敛推理强度�
   expect(saved?.c1?.effort).toBe("auto");
   expect(saved?.a1?.model).toBe("gemini-pro-orchestrator-neon");
   expect(saved?.a1?.effort).toBe("");
+
+  // 设为首选后，底部胶囊直接展开快捷分段滑块浮层并支持原地切模型与强度
+  await dialog.getByRole("button", { name: "设为小序首选" }).click();
+  await expect(launch).toHaveClass(/is-subscription-pill/);
+  await launch.click();
+  const quickCard = page.locator(".amp-quick-card:visible");
+  await expect(quickCard).toBeVisible();
+  await quickCard.locator(".amp-model-pill").click();
+  await quickCard.getByRole("button", { name: "Gemini Neon" }).click();
+  const slider = quickCard.getByRole("slider", { name: "推理强度" });
+  await expect(slider).toBeVisible();
+  await slider.focus();
+  await slider.press("ArrowRight");
+  await slider.press("ArrowRight");
+  await slider.press("ArrowRight");
+  await expect(launch).toContainText("Gemini Neon");
+  await expect(launch).toContainText("高");
+  const updated = await page.evaluate(() => {
+    const key = Object.keys(localStorage).find((k) =>
+      k.startsWith("xuti.subscription.prefs."),
+    );
+    return key ? JSON.parse(localStorage.getItem(key) || "{}") : null;
+  });
+  expect(updated?.a1?.model).toBe("gemini-4-neon");
+  expect(updated?.a1?.effort).toBe("high");
 });

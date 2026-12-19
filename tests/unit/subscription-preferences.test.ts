@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   availableEffortsForModel,
+  buildEffortSliderStops,
   formatSubscriptionPrefSummary,
+  resolveEffortSliderState,
   resolveSubscriptionChatParams,
   sanitizeEffortForModel,
   type SubscriptionModelOption,
@@ -189,5 +191,68 @@ describe("subscription-preferences", () => {
         effort: "auto",
       }),
     ).toBe("GPT-6.3-Astra · 自动强度");
+  });
+
+  it("正确生成分段滑块档位并解析索引、短文案与内置禁用态", () => {
+    expect(
+      buildEffortSliderStops(["low", "medium", "high", "xhigh", "max"]),
+    ).toEqual(["auto", "low", "medium", "high", "xhigh", "max"]);
+    expect(buildEffortSliderStops([])).toEqual([]);
+
+    expect(
+      resolveEffortSliderState({
+        effort: "auto",
+        allowedEfforts: ["low", "medium", "high", "xhigh"],
+      }),
+    ).toEqual({
+      stops: ["auto", "low", "medium", "high", "xhigh"],
+      index: 0,
+      label: "自动",
+      disabled: false,
+    });
+
+    expect(
+      resolveEffortSliderState({
+        effort: "high",
+        allowedEfforts: ["low", "medium", "high", "xhigh", "max"],
+      }),
+    ).toEqual({
+      stops: ["auto", "low", "medium", "high", "xhigh", "max"],
+      index: 3,
+      label: "高",
+      disabled: false,
+    });
+
+    expect(
+      resolveEffortSliderState({
+        effort: "",
+        allowedEfforts: ["low", "medium", "high"],
+        defaultEffort: "medium",
+      }),
+    ).toEqual({
+      stops: ["auto", "low", "medium", "high"],
+      index: 2,
+      label: "默认",
+      disabled: false,
+    });
+
+    expect(
+      resolveEffortSliderState({
+        effort: "high",
+        allowedEfforts: [],
+      }),
+    ).toEqual({
+      stops: [],
+      index: 0,
+      label: "内置",
+      disabled: true,
+    });
+
+    // 旧版桌面端仅允许基础三档，对应 4 个滑块刻度
+    expect(
+      buildEffortSliderStops(
+        availableEffortsForModel("codex", "gpt-6.3-astra", codexCatalog, false),
+      ),
+    ).toEqual(["auto", "low", "medium", "high"]);
   });
 });

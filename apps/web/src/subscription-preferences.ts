@@ -55,6 +55,18 @@ export const EFFORT_LABELS: Record<SubscriptionEffortChoice, string> = {
   max: "极致 (Max)",
 };
 
+export const EFFORT_SHORT_LABELS: Record<SubscriptionEffortChoice, string> = {
+  auto: "自动",
+  "": "默认",
+  none: "关闭",
+  minimal: "极简",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "超高",
+  max: "极致",
+};
+
 const SHORT_EFFORT_LABELS: Record<SubscriptionEffortChoice, string> = {
   auto: "自动强度",
   "": "官方默认",
@@ -373,6 +385,70 @@ export function resolveSubscriptionChatParams({
     effort: modelEntry
       ? (pickNearestEffort(target, modelEntry.efforts) ?? "")
       : target,
+  };
+}
+
+/** 生成分段滑块档位序列：首档为自动，后续按模型真实支持强度升序排列。 */
+export function buildEffortSliderStops(
+  allowedEfforts: SubscriptionEffortLevel[],
+): SubscriptionEffortChoice[] {
+  if (!allowedEfforts.length) return [];
+  return ["auto", ...allowedEfforts];
+}
+
+/** 计算当前推理强度在分段滑块中的索引、短文案与禁用态。 */
+export function resolveEffortSliderState({
+  effort,
+  allowedEfforts,
+  defaultEffort,
+}: {
+  effort: SubscriptionEffortChoice;
+  allowedEfforts: SubscriptionEffortLevel[];
+  defaultEffort?: string;
+}): {
+  stops: SubscriptionEffortChoice[];
+  index: number;
+  label: string;
+  disabled: boolean;
+} {
+  if (!allowedEfforts.length) {
+    return { stops: [], index: 0, label: "内置", disabled: true };
+  }
+  const stops = buildEffortSliderStops(allowedEfforts);
+  if (effort === "auto") {
+    return {
+      stops,
+      index: 0,
+      label: EFFORT_SHORT_LABELS.auto,
+      disabled: false,
+    };
+  }
+  if (effort === "") {
+    const defaultIndex =
+      defaultEffort && isEffortLevel(defaultEffort)
+        ? stops.indexOf(defaultEffort)
+        : -1;
+    return {
+      stops,
+      index: defaultIndex >= 0 ? defaultIndex : 0,
+      label: EFFORT_SHORT_LABELS[""],
+      disabled: false,
+    };
+  }
+  const matched = stops.indexOf(effort);
+  if (matched >= 0) {
+    return {
+      stops,
+      index: matched,
+      label: EFFORT_SHORT_LABELS[effort],
+      disabled: false,
+    };
+  }
+  return {
+    stops,
+    index: 0,
+    label: EFFORT_SHORT_LABELS.auto,
+    disabled: false,
   };
 }
 
