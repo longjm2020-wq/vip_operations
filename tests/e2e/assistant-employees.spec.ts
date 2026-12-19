@@ -1336,6 +1336,169 @@ test("小序派单独立提交，员工网格整齐展示，右栏不展示普�
   ).toBeVisible();
   await page.screenshot({ path: ".local/employees-dispatch.png" });
 });
+test("员工独立会话双引擎同时执行，停止一单不影响同账号其他会话", async ({
+  page,
+}, testInfo) => {
+  const { employees } = await setup(page, 14);
+  employees[3].kind = "writing";
+  employees[4].kind = "research";
+  employees.slice(5).forEach((e) => {
+    e.kind = "custom";
+  });
+  ["导演", "编剧", "商业视觉创意总监", "本机资产契约守门员"].forEach(
+    (name, i) => {
+      employees[10 + i].name = name;
+    },
+  );
+  const tasks = employees.slice(0, 4).map((e, i) => ({
+    id: randomUUID(),
+    prompt: "完成本次委派",
+    material: e.name,
+    effort: "low",
+    agent: {
+      employeeId: e.id,
+      name: e.name,
+      phase: i === 2 ? "review" : "execute",
+      title: ["检查主图素材", "规划商品分镜", "复核上新资料", "撰写商品卖点"][
+        i
+      ],
+    },
+  }));
+  await page.addInitScript(() => {
+    const w = window as any;
+    w.xutiDesktop = {
+      version: "1.19.0",
+      subscriptionOptions: true,
+      subscriptionEngines: true,
+      employeeAgents: true,
+    };
+    const bus = new EventTarget();
+    w.startedAgents = [];
+    w.stoppedAgents = [];
+    const calls = new Map();
+    const reply = (id: string, data: unknown) =>
+      bus.dispatchEvent(
+        new MessageEvent("message", {
+          data: { channel: "xuti-desktop", id, ok: true, data },
+        }),
+      );
+    w.completeAgent = (id: string) =>
+      reply(calls.get(id), {
+        success: true,
+        text: "交付" + id,
+        recorded: true,
+      });
+    Object.assign(w.chrome || (w.chrome = {}), {
+      webview: {
+        addEventListener: bus.addEventListener.bind(bus),
+        removeEventListener: bus.removeEventListener.bind(bus),
+        postMessage: (req: any) => {
+          if (req.action === "engine-chat") {
+            calls.set(req.agentJob, req.id);
+            w.startedAgents.push(req);
+            return;
+          }
+          if (req.action === "engine-stop") {
+            w.stoppedAgents.push(req.agentJob);
+            w.completeAgent(req.agentJob);
+          }
+          const engines = ["codex", "antigravity"];
+          queueMicrotask(() =>
+            reply(
+              req.id,
+              req.action === "engine-list"
+                ? {
+                    runtimes: engines.map((engine) => ({
+                      engine,
+                      state: "就绪",
+                    })),
+                    accounts: engines.map((engine) => ({
+                      engine,
+                      profile: engine,
+                      label: engine,
+                      status: "已登录",
+                      busy: false,
+                    })),
+                  }
+                : {},
+            ),
+          );
+        },
+      },
+    });
+  });
+  const current = new Set<string>(),
+    replies = new Map<string, string>();
+  let issued = 0,
+    slots = 0;
+  await page.route("**/assistant/subscriptions/inference", async (route) => {
+    const input = route.request().postDataJSON();
+    if (input.op === "start") slots = input.agentSlots;
+    if (input.op === "finish" && input.agent) {
+      replies.set(input.id, input.answer);
+      current.delete(input.id);
+    }
+    const task =
+      input.op === "poll" && issued < tasks.length
+        ? tasks[issued++]
+        : undefined;
+    if (task) current.add(task.id);
+    await route.fulfill({
+      json: {
+        data: {
+          active: true,
+          agents: {
+            current: [...current],
+            task,
+            waiting: tasks.length - issued,
+          },
+        },
+      },
+    });
+  });
+  await page.setViewportSize({ width: 1340, height: 866 });
+  await page.goto("/my-workspace?assistant=employees");
+  await page.getByText("全员管理", { exact: true }).first().click();
+  const panel = page.locator(".employee-directory");
+  await expect(panel).toContainText("在职 14 / 120");
+  await expect(panel).toContainText("Codex 2 / 2");
+  await expect(panel).toContainText("Antigravity 2 / 2");
+  await expect(panel.locator(".employee-session")).toHaveCount(4);
+  await page.screenshot({
+    path: testInfo.outputPath("parallel.png"),
+    animations: "disabled",
+  });
+  expect(slots).toBe(4);
+  const starts = await page.evaluate(() => (window as any).startedAgents);
+  expect(starts.map((s: any) => s.agentJob)).toEqual(tasks.map((t) => t.id));
+  expect(starts.every((s: any) => s.previous === "")).toBe(true);
+  current.delete(tasks[0].id);
+  await expect
+    .poll(() => page.evaluate(() => (window as any).stoppedAgents))
+    .toEqual([tasks[0].id]);
+  await page.evaluate(
+    (ids) => ids.forEach((id) => (window as any).completeAgent(id)),
+    tasks
+      .slice(1)
+      .reverse()
+      .map((t) => t.id),
+  );
+  await expect.poll(() => replies.size).toBe(3);
+  for (const task of tasks.slice(1))
+    expect(replies.get(task.id)).toBe("交付" + task.id);
+  expect(replies.has(tasks[0].id)).toBe(false);
+  await expect(panel.locator(".employee-session")).toHaveCount(0);
+  await panel.locator(".employee-directory-card").first().click();
+  await page.getByRole("button", { name: "员工配置", exact: true }).click();
+  await page.getByRole("button", { name: "模型", exact: true }).click();
+  await page
+    .locator(".employee-agent-choice")
+    .getByText("Antigravity", { exact: true })
+    .click();
+  await page.getByRole("button", { name: "保存员工", exact: true }).click();
+  await expect.poll(() => employees[0].preferredEngine).toBe("antigravity");
+});
+
 test("120 位在职员工可分页查找和派单，工作台场景保留 18 个头像", async ({
   page,
 }) => {

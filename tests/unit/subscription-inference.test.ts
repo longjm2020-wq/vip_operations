@@ -16,7 +16,7 @@ const body = {
   response_format: { type: "json_object" },
 };
 describe("小序订阅优先", () => {
-  it("只传已注册文本任务，不传上游鉴权、推理记录、媒体或专用搜索请求", () => {
+  it("只传已注册文本任务，不传上游鉴权、推理记录或媒体，搜索走能力标记", () => {
     expect(subscriptionFeatures).toContain("aigc_compile");
     expect(subscriptionFeatures).toContain("aigc_commerce_script");
     for (const id of subscriptionFeatures) {
@@ -29,17 +29,21 @@ describe("小序订阅优先", () => {
       expect(task?.material).toContain("写文案");
       expect(task?.material).not.toContain("secret");
     }
+    const search = makeTextTask("assistant_chat", {
+      ...body, plugins: [{ id: "web", privateConfig: "not-forwarded" }],
+    });
+    expect(search?.search).toBe("live");
+    expect(search?.material).not.toContain("not-forwarded");
     for (const changed of [
-      { plugins: [{ id: "web" }] },
       { messages: [{ role: "user", content: [{ type: "image_url" }] }] },
       { messages: [{ role: "user", content: "x".repeat(48000) }] },
     ])
       expect(
         makeTextTask("assistant_chat", { ...body, ...changed }),
       ).toBeUndefined();
-    expect(makeTextTask("assistant_desktop", body)).toBeUndefined();
+    expect(makeTextTask("assistant_desktop", body)?.feature).toBe("assistant_desktop");
     expect(makeTextTask("assistant_browser", body)).toBeUndefined();
-    expect(makeTextTask("assistant_search", body)).toBeUndefined();
+    expect(makeTextTask("assistant_search", { ...body, web_search_options: {} })?.search).toBe("live");
   });
   it("只接受本轮允许的工具并保留真实引擎，不伪造用量", () => {
     const text = JSON.stringify({

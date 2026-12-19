@@ -50,7 +50,7 @@ static partial class SubscriptionEngines {
                 reply.text=S(request,"format")=="image"?"本轮没有收到可显示的图片。请确认账号支持 Codex 生图，或切回文本输出。":S(request,"format")=="json"?"本轮未收到符合结构的 JSON，请检查模型支持或切回文本。":"本次回答未完成。请检查网络、登录和官方额度后重试，未自动重发或切换账号。";
                 return;
             }
-            if(!request.ContainsKey("previous"))return;
+            if(!request.ContainsKey("previous")||request.ContainsKey("agentJob"))return;
             lock(Sync){
                 ct.ThrowIfCancellationRequested();
                 session.LastRequest=S(request,"id");

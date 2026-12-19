@@ -17,6 +17,8 @@ import {
   vi,
 } from "vitest";
 import { PGlite } from "@electric-sql/pglite";
+import { runWithAiUser } from "../../apps/api/src/ai-user-context.js";
+import { exchange } from "../../apps/api/src/subscription-inference.js";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
@@ -63,7 +65,8 @@ vi.mock("../../packages/database/src/index.js", async (original) => {
 
 vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
   encryptionReady: () => true,
-  decryptSecret: () => "test-only-credential",
+  encryptSecret: (body: string) => "fixture:" + body,
+  decryptSecret: (body: string) => body.startsWith("fixture:") ? body.slice(8) : "test-only-credential",
 }));
 
 vi.mock(
@@ -186,6 +189,9 @@ beforeAll(async () => {
     CREATE TABLE personal_assistant_files(id uuid PRIMARY KEY,user_id bigint,name text,mime text,size int,source text,metadata jsonb,created_at timestamptz,content bytea,extracted_text text);
     CREATE TABLE personal_assistant_jobs(id uuid PRIMARY KEY,user_id bigint,request_id uuid,status text,output_ids jsonb,error_note text,stage text,updated_at timestamptz,title text,kind text,model text,created_at timestamptz DEFAULT now());`);
   await installAiManagementSchema(f.db);
+  for (const migration of ["161_subscription_inference", "162_employee_agents"]) {
+    await f.db.exec(await readFile("packages/database/migrations/" + migration + ".sql", "utf8"));
+  }
   await f.db.exec(
     await readFile(
       "packages/database/migrations/090_assistant_team.sql",
@@ -262,6 +268,151 @@ async function seedEmployee(kind: EmployeeKind, name?: string) {
 }
 
 describe("AI 员工任务执行群核心逻辑", () => {
+  it("订阅派单可同时领到两个独立岗位的工作，逆序交付后由质检员分别验收", async () => {
+    await f.db!.exec("UPDATE compass_ai_settings SET enabled=false");
+    const writer = await seedEmployee("writing", "文案师");
+    const editor = await seedEmployee("writing", "编剧");
+    writer.profile.preferredEngine = "antigravity";
+    editor.profile.preferredEngine = "codex";
+    const reviewer = await seedEmployee("review", "质检员");
+    const employeeContext = {
+      origin: "dispatch" as const,
+      employees: [writer, editor, reviewer],
+      maxModelCalls: 40,
+    };
+    const id = randomUUID(),
+      lease = randomUUID(),
+      client = randomUUID();
+    const input = {
+      id,
+      engine: "native",
+      goal: "分别写卖点和短视频剧本",
+      useKnowledge: false,
+      attachmentIds: [],
+      employeeContext,
+      settingsVersion: 1,
+      settings: employeeTeamSettings(employeeContext),
+    };
+    expect(input.settings.concurrency).toBe(4);
+    await f.db!.query(
+      "INSERT INTO personal_assistant_team_runs(id,user_id,request_hash,input,status,lease_id,heartbeat_at) VALUES($1,1,'agents',$2::jsonb,'PLANNING',$3,now())",
+      [id, JSON.stringify(input), lease],
+    );
+    await f.db!.query(
+      "INSERT INTO personal_assistant_employee_tasks(run_id,user_id,employee_ids,origin,max_model_calls) VALUES($1,1,$2::uuid[],'dispatch',40)",
+      [id, employeeContext.employees.map((e) => e.id)],
+    );
+    f.route.mockResolvedValue({
+      ...model,
+      provider: "subscription",
+      id: "subscription/auto",
+      actual: "subscription-auto",
+    });
+    const auth = { client, owner: "1" };
+    await exchange("1", {
+      ...auth,
+      op: "start",
+      agentSlots: 4,
+      engine: "codex",
+    });
+    const controller = new AbortController();
+    const run = runWithAiUser({ userId: "1" }, () =>
+      runTeamExecution(
+        authorizedCtx,
+        { id, user_id: "1", input },
+        lease,
+        controller.signal,
+      ),
+    );
+    const receive = () =>
+      vi.waitFor(
+        async () => {
+          const result = await exchange("1", { ...auth, op: "poll" });
+          if (!("agents" in result) || !result.agents?.task)
+            throw Error("awaiting employee");
+          return result.agents.task as {
+            id: string;
+            agent: {
+              phase: string;
+              employeeId: string;
+              preferredEngine?: "codex" | "antigravity";
+            };
+          };
+        },
+        { timeout: 3000 },
+      );
+    const finish = async (
+      task: Awaited<ReturnType<typeof receive>>,
+      output: unknown,
+    ) => {
+      expect(
+        await exchange("1", {
+          ...auth,
+          op: "finish",
+          agent: true,
+          id: task.id,
+          answer: JSON.stringify(output),
+          engine: task.agent.preferredEngine || "codex",
+        }),
+      ).toEqual({ accepted: true });
+    };
+    try {
+      const plan = await receive();
+      expect(plan.agent.phase).toBe("plan");
+      await finish(plan, {
+        summary: "卖点和剧本独立撰写",
+        steps: [writer, editor].map((e, i) => ({
+          id: i ? "script" : "copy",
+          title: i ? "编写宣传剧本" : "撰写商品卖点",
+          memberId: employeeMemberId(e.id),
+          instruction: i ? "提供宣传短片剧本" : "提供新品卖点介绍",
+          dependencies: [],
+          difficulty: "simple",
+          deliverable: "text",
+          acceptance: ["表达清晰准确"],
+        })),
+      });
+      const jobs = [await receive(), await receive()];
+      expect(jobs.map((j) => j.agent)).toEqual(
+        expect.arrayContaining(
+          [writer, editor].map((e) =>
+            expect.objectContaining({
+              phase: "execute",
+              employeeId: e.id,
+              preferredEngine: e.profile.preferredEngine,
+            }),
+          ),
+        ),
+      );
+      for (const job of jobs.reverse())
+        await finish(job, {
+          status: "completed",
+          content:
+            job.agent.employeeId === writer.id
+              ? "卖点为宽松剪裁。"
+              : "镜头从衣袖移到领口。",
+        });
+      for (let i = 0; i < 2; i++) {
+        const job = await receive();
+        expect(job.agent).toMatchObject({
+          phase: "review",
+          employeeId: reviewer.id,
+        });
+        await finish(job, { accepted: true, review: "符合要求，验收通过。" });
+      }
+      expect((await run).status).toBe("DONE");
+      expect(f.fetch).not.toHaveBeenCalled();
+      const view = await readTeamRun(authorizedCtx, id, "employee");
+      expect(
+        view.artifacts.filter((a) => a.status === "ACCEPTED"),
+      ).toHaveLength(2);
+    } finally {
+      controller.abort();
+      await run.catch(() => {});
+      await exchange("1", { ...auth, op: "stop" });
+    }
+  }, 15000);
+
   it("两级漏斗第一级：<=4 人全保留，>4 人时零 Token 预筛优先命中相关岗位、点名与质检员", () => {
     const mkRow = (
       id: string,

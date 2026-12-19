@@ -9,6 +9,56 @@ export type SubscriptionEngine = "codex" | "antigravity";
 export type SubscriptionRoutingMode = "auto" | "pinned" | "off";
 export type SubscriptionTaskTier = "simple" | "standard" | "complex";
 
+export type EmployeeAgentStatus = {
+  employeeId?: string;
+  name: string;
+  phase: "plan" | "knowledge" | "execute" | "review";
+  title?: string;
+  preferredEngine?: SubscriptionEngine;
+  engine?: SubscriptionEngine;
+  model?: string;
+};
+export type AgentActivity = {
+  sessions: EmployeeAgentStatus[];
+  waiting: number;
+  parallel: boolean;
+};
+export type OccupiedRoute = {
+  profile: string;
+  engine: SubscriptionEngine;
+  agent: boolean;
+};
+
+// Capability checks and an explicit account pin are applied before this step.
+// Regular conversations remain exclusive on their profile. A full engine
+// delays dispatch, it never turns a busy response into a billable retry.
+export function availableAgentRoutes<
+  T extends Pick<OccupiedRoute, "profile" | "engine">,
+>(
+  candidates: readonly T[],
+  occupied: readonly OccupiedRoute[],
+  parallel: boolean,
+  agent: boolean,
+  preferred?: SubscriptionEngine,
+) {
+  const load = (item: T) =>
+    occupied.filter((o) => o.agent && o.engine === item.engine).length;
+  return candidates
+    .filter((item) => {
+      if (agent && !parallel && occupied.some((o) => o.agent)) return false;
+      if (agent && load(item) >= 2) return false;
+      return !occupied.some(
+        (o) => o.profile === item.profile && !(parallel && agent && o.agent),
+      );
+    })
+    .sort((a, b) =>
+      agent
+        ? Number(b.engine === preferred) - Number(a.engine === preferred) ||
+          load(a) - load(b)
+        : 0,
+    );
+}
+
 export interface SubscriptionRouteAccount {
   profile: string;
   engine: SubscriptionEngine;

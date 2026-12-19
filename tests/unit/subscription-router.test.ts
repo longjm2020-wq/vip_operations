@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createCooldownTimestamp,
+  availableAgentRoutes,
   effectiveRemainingPercent,
   pickTierEffort,
   planSubscriptionRoute,
@@ -32,6 +33,36 @@ const baseAccounts: SubscriptionRouteAccount[] = [
 ];
 
 describe("subscription-router 自由路由策略", () => {
+  it("双引擎各两路，满载排队，员工偏好不增加可用引擎", () => {
+    const codex = { profile: "a", engine: "codex" as const, agent: true };
+    const google = {
+      profile: "b",
+      engine: "antigravity" as const,
+      agent: true,
+    };
+    const routes = [codex, google];
+    expect(availableAgentRoutes(routes, [codex], true, true)[0]).toBe(google);
+    expect(availableAgentRoutes(routes, [codex], true, true, "codex")[0]).toBe(
+      codex,
+    );
+    expect(
+      availableAgentRoutes(routes, [codex, codex], true, true, "codex"),
+    ).toEqual([google]);
+    expect(
+      availableAgentRoutes(routes, [codex, codex, google, google], true, true),
+    ).toEqual([]);
+    expect(
+      availableAgentRoutes([codex], [], true, true, "antigravity"),
+    ).toEqual([codex]);
+    expect(availableAgentRoutes(routes, [codex], false, true)).toEqual([]);
+    expect(availableAgentRoutes(routes, [codex], true, false)).toEqual([
+      google,
+    ]);
+    expect(
+      availableAgentRoutes(routes, [{ ...codex, agent: false }], true, true),
+    ).toEqual([google]);
+  });
+
   it("识别模型所属额度窗口并准确提取最低余量", () => {
     expect(subscriptionQuotaGroupForModel("codex", "gpt-6.3-astra")).toBe("codex");
     expect(subscriptionQuotaGroupForModel("antigravity", "gemini-4-neon-high")).toBe("gemini");

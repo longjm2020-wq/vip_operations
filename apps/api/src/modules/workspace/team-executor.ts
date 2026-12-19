@@ -54,7 +54,6 @@ import {
   isTruncatedFinishReason,
 } from "../../ai-chat-response.js";
 import { trySubscription } from "../../subscription-inference.js";
-import { isAutoModelRef } from "./task-model-router.js";
 import { matchesAgentModel } from "./agent-models.js";
 import {
   agentFileView,
@@ -3416,13 +3415,14 @@ export async function runTeamExecution(
       await check();
       const agentai = model.provider === "agentai";
       const runware = model.provider === "runware";
+      const useSubscriptionModel = model.provider === "subscription";
       const relayStationId =
         model.provider === "relay" ? model.stationId : undefined;
       const current = agentai
         ? await agentaiConnection()
         : runware
           ? await runwareConnection()
-          : relayStationId
+          : relayStationId || useSubscriptionModel
             ? undefined
             : await settings();
       const requestSignal = AbortSignal.any([
@@ -3580,7 +3580,6 @@ export async function runTeamExecution(
         : undefined;
       if (settleGoal === null)
         throw new TeamNeedsUser("本轮剩余预算不足以预留下一次工作模型费用，已暂停新请求。请核对预算及在途用量。");
-      const useSubscriptionModel = model.provider === "subscription";
       const subTier =
         model.tier === "strong"
           ? "complex"
@@ -3591,15 +3590,22 @@ export async function runTeamExecution(
         !hasConfidentialNotes &&
         !modelOptions.pdf &&
         !modelOptions.profileModel &&
-        (useSubscriptionModel ||
-          (isAutoModelRef(input.model) &&
-            (!employee || employee.workModel.mode === "auto")))
+        useSubscriptionModel
           ? await trySubscription(
               "assistant_employee",
               modelBody,
               requestSignal,
               95000,
-              { tier: subTier },
+              {
+                tier: subTier,
+                agent: {
+                  employeeId: memberSnapshot?.id,
+                  name: request.member.name,
+                  phase: request.purpose,
+                  title: request.step?.title,
+                  preferredEngine: employee?.preferredEngine,
+                },
+              },
             )
           : undefined;
       if (local && !local.choices[0]!.message.tool_calls && !publicPass) {
@@ -3942,12 +3948,12 @@ export async function runTeamExecution(
             if (name === "search_web") {
               await reserveCall();
               const found = await searchAgentWeb(
-                await settings(),
+                useSubscriptionModel ? {} : await settings(),
                 model.actual,
                 args,
                 AbortSignal.any([signal, AbortSignal.timeout(90000)]),
                 (returned) => matchesAgentModel(model, returned),
-                model.provider === "agentai" || model.provider === "relay",
+                useSubscriptionModel || model.provider === "agentai" || model.provider === "relay",
               );
               citations.push(...found.citations);
               result = found;

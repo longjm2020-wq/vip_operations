@@ -534,7 +534,7 @@ export function employeeTeamSettings(
     maxRevisions: Math.max(
       ...context.employees.map((e) => e.profile.maxRevisions),
     ),
-    concurrency: context.origin === "direct" ? 1 : 3,
+    concurrency: context.origin === "direct" ? 1 : 4,
   };
 }
 async function taskMetadata(c: Context, id: string) {

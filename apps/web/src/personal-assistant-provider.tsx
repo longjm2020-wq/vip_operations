@@ -5025,6 +5025,8 @@ export function PersonalAssistantProvider({
       {allowed && panelSection === "employees" && (
         <AssistantEmployeesPanel
           key={user.id}
+          activity={priority.activity}
+          engines={priority.account ? [priority.account.engine] : priority.accounts.map(a => a.engine)}
           selected={selectedEmployee}
           select={setSelectedEmployee}
           drafts={employeeDrafts}

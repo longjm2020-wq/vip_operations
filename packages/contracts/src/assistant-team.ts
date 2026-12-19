@@ -235,7 +235,7 @@ export const teamSettingsSchema = z
     members: z.array(teamMemberSchema).min(3).max(24),
     maxSteps: z.number().int().min(1).max(12).default(8),
     maxRevisions: z.number().int().min(0).max(2).default(1),
-    concurrency: z.number().int().min(1).max(3).default(2),
+    concurrency: z.number().int().min(1).max(4).default(2),
     allowWeb: z.boolean().default(true),
   })
   .strict()

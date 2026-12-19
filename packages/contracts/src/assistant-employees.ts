@@ -213,6 +213,7 @@ export const employeeProfileSchema = z
     generation: z.number().int().min(1).max(999).default(1),
     geneLineages: employeeGeneLineagesSchema.default({}),
     taskBudgetRmb: z.number().min(0.5).max(200).default(8),
+    preferredEngine: z.enum(["codex", "antigravity"]).optional(),
     workModel: employeeModelPolicySchema.default({
       mode: "auto",
       modelIds: [],

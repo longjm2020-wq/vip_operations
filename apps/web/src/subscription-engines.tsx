@@ -30,6 +30,11 @@ import {
 } from "./subscription-preferences";
 import {
   createCooldownTimestamp,
+  availableAgentRoutes,
+  effectiveRemainingPercent,
+  type AgentActivity,
+  type EmployeeAgentStatus,
+  type OccupiedRoute,
   planSubscriptionRoute,
   subscriptionCooldownKey,
   subscriptionQuotaGroupForModel,
@@ -45,12 +50,14 @@ type Account = {
   label: string;
   status: string;
   busy: boolean;
+  agentBusy?: boolean;
 };
 type Snapshot = {
   accounts: Account[];
   runtimes: { engine: Engine; version: string; state: string }[];
 };
 type Reply = {
+  busy?: boolean;
   image?: string;
   context?: number;
   searched?: boolean;
@@ -193,6 +200,7 @@ function clearAccountModels(owner: string, profile: string) {
 
 type InferenceTask = {
   id: string;
+  agent?: EmployeeAgentStatus;
   prompt: string;
   material: string;
   effort: string;
@@ -217,6 +225,7 @@ export function useSubscriptionPriority(owner: string) {
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [lastRouted, setLastRouted] = useState<LastRoutedSummary>();
   const [state, setState] = useState("正在连接");
+  const [activity, setActivity] = useState<AgentActivity>();
   const [prefsTick, setPrefsTick] = useState(0);
   const [modelsTick, setModelsTick] = useState(0);
   const key = "xuti.subscription.priority." + owner;
@@ -427,12 +436,36 @@ export function useSubscriptionPriority(owner: string) {
     if (!owner || (mode !== "auto" && mode !== "pinned")) return;
     if (mode === "pinned" && !account) return;
     const client = crypto.randomUUID();
-    let activeProfile = account?.profile || "";
+    const parallel = !!window.xutiDesktop?.employeeAgents;
+    const agentSlots = parallel ? (mode === "pinned" ? 2 : 4) : 1;
+    const running = new Map<
+      string,
+      {
+        task: InferenceTask;
+        route?: OccupiedRoute;
+        model?: string;
+      }
+    >();
+    let waiting = 0;
+    let lastActivity = "";
+    const publish = () => {
+      if (closed) return;
+      const sessions = Array.from(running.values()).flatMap(
+        ({ task, route, model }) =>
+          task.agent ? [{ ...task.agent, engine: route?.engine, model }] : [],
+      );
+      const snapshot = { sessions, waiting, parallel };
+      const key = JSON.stringify(snapshot);
+      if (key !== lastActivity) {
+        lastActivity = key;
+        setActivity(snapshot);
+      }
+    };
     let closed = false,
       timer = 0,
-      running = "",
+      expiry = 0,
       started = false;
-    const post = async (op: string, extra: Record<string, string> = {}) =>
+    const post = async (op: string, extra: Record<string, unknown> = {}) =>
       (
         await api(
           "/my-workspace/assistant/subscriptions/inference",
@@ -442,11 +475,20 @@ export function useSubscriptionPriority(owner: string) {
           { keepalive: op === "stop", readTimeoutMs: 8000 },
         )
       ).data;
-    const cancel = () => {
-      if (running && activeProfile) {
-        void call(owner, "stop", { profile: activeProfile }).catch(() => {});
+    const cancel = (id: string) => {
+      const route = running.get(id)?.route;
+      running.delete(id);
+      if (route) {
+        void call(owner, "stop", {
+          profile: route.profile,
+          ...(parallel && route.agent ? { agentJob: id } : {}),
+        }).catch(() => {});
       }
-      running = "";
+    };
+    const cancelAll = () => {
+      for (const id of running.keys()) cancel(id);
+      setActivity(undefined);
+      lastActivity = "";
     };
     const buildQuotasMap = () => {
       const map: Record<string, readonly LimitWindow[] | undefined> = {};
@@ -458,7 +500,10 @@ export function useSubscriptionPriority(owner: string) {
       return map;
     };
     const buildModelsMap = () => {
-      const map: Record<string, readonly SubscriptionModelOption[] | undefined> = {};
+      const map: Record<
+        string,
+        readonly SubscriptionModelOption[] | undefined
+      > = {};
       const snap = snapshotRef.current;
       for (const a of snap?.accounts ?? []) {
         const list = modelsCache.get(modelCacheKey(owner, a.profile));
@@ -483,7 +528,8 @@ export function useSubscriptionPriority(owner: string) {
       return "antigravity";
     };
     const run = async (task: InferenceTask) => {
-      running = task.id;
+      const entry = running.get(task.id);
+      if (!entry || entry.route || closed) return;
       setState("推理中");
       let answer = "",
         usedEngine: Engine = primaryEngineForLease(),
@@ -510,7 +556,11 @@ export function useSubscriptionPriority(owner: string) {
         effort: string;
       };
       let plan: AttemptStep[] = [];
-      if (mode === "pinned" && account && !( (needsVision || needsSearch) && account.engine !== "codex" )) {
+      if (
+        mode === "pinned" &&
+        account &&
+        !((needsVision || needsSearch) && account.engine !== "codex")
+      ) {
         const resolved = resolveSubscriptionChatParams({
           engine: account.engine,
           pref: readAccountPref(owner, account.profile),
@@ -524,14 +574,18 @@ export function useSubscriptionPriority(owner: string) {
             engine: account.engine,
             accountLabel: account.label,
             model: supportsModels ? resolved.model : "",
-            modelLabel: resolved.model || (account.engine === "codex" ? "Codex 默认" : "Antigravity 默认"),
+            modelLabel:
+              resolved.model ||
+              (account.engine === "codex" ? "Codex 默认" : "Antigravity 默认"),
             effort: resolved.effort,
           },
         ];
       } else {
         // 智能自由路由模式（或锁定 Antigravity 但当前任务需识图/联网时借用有额度的 Codex）
         plan = planSubscriptionRoute({
-          accounts: snap?.accounts ?? [],
+          accounts: (snap?.accounts ?? []).map((a) =>
+            a.agentBusy || (task.agent && parallel) ? { ...a, busy: false } : a,
+          ),
           readyEngines: readySet,
           quotasByProfile: buildQuotasMap(),
           modelsByProfile: buildModelsMap(),
@@ -541,16 +595,55 @@ export function useSubscriptionPriority(owner: string) {
           needsVision,
           needsSearch,
           supportsModels,
-          limit: 3,
+          limit: task.agent ? 64 : 3,
         });
       }
 
-      for (const step of plan) {
-        if (closed || running !== task.id) break;
-        activeProfile = step.profile;
+      if (task.agent) {
+        const quotas = buildQuotasMap();
+        plan = plan.filter((step) => {
+          const group = subscriptionQuotaGroupForModel(step.engine, step.model);
+          const until = cooldownMap.get(
+            subscriptionCooldownKey(step.profile, group),
+          );
+          const remaining = effectiveRemainingPercent(
+            step.engine,
+            step.model,
+            quotas[step.profile],
+          );
+          return (!until || until <= Date.now()) && remaining !== 0;
+        });
+      }
+      const occupied = () =>
+        Array.from(running.values()).flatMap((e) =>
+          e !== entry && e.route ? [e.route] : [],
+        );
+      const candidates = availableAgentRoutes(
+        plan,
+        occupied(),
+        parallel,
+        !!task.agent,
+        task.agent?.preferredEngine,
+      );
+      if (!candidates.length && plan.length) return; // wait for an occupied slot
+      for (const step of candidates.slice(0, 3)) {
+        if (closed || !running.has(task.id)) return;
+        if (
+          !availableAgentRoutes([step], occupied(), parallel, !!task.agent)
+            .length
+        )
+          continue;
+        entry.route = {
+          engine: step.engine,
+          profile: step.profile,
+          agent: !!task.agent,
+        };
+        entry.model = step.modelLabel;
+        publish();
         usedEngine = step.engine;
         usedModel = supportsModels ? step.model : "";
         const chatFields: Record<string, string> = {
+          ...(task.agent && parallel ? { agentJob: task.id } : {}),
           profile: step.profile,
           previous: "",
           question: task.prompt,
@@ -567,6 +660,13 @@ export function useSubscriptionPriority(owner: string) {
         }
         try {
           const result = await call<Reply>(owner, "chat", chatFields);
+          if (closed || !running.has(task.id)) return;
+          if (result.busy && task.agent) {
+            entry.route = undefined;
+            entry.model = undefined;
+            publish();
+            return;
+          }
           if (
             result.success &&
             result.text.trim() &&
@@ -587,19 +687,25 @@ export function useSubscriptionPriority(owner: string) {
             subscriptionCooldownKey(step.profile, group),
             createCooldownTimestamp(),
           );
+          // The CLI might already have consumed quota. Only an explicit
+          // "busy" before launch is safe to automatically retry for agents.
+          if (task.agent) break;
         } catch {
+          if (closed || !running.has(task.id)) return;
           const group = subscriptionQuotaGroupForModel(step.engine, step.model);
           cooldownMap.set(
             subscriptionCooldownKey(step.profile, group),
             createCooldownTimestamp(),
           );
+          if (task.agent) break;
         }
       }
 
-      if (closed || running !== task.id) return;
-      running = "";
-      setState(answer ? "已连接" : "本轮未返回");
-      const finishPayload: Record<string, string> = {
+      if (closed || !running.delete(task.id)) return;
+      publish();
+      setState(running.size ? "推理中" : answer ? "已连接" : "本轮未返回");
+      const finishPayload: Record<string, unknown> = {
+        ...(task.agent ? { agent: true } : {}),
         id: task.id,
         answer,
         engine: usedEngine,
@@ -607,41 +713,74 @@ export function useSubscriptionPriority(owner: string) {
       if (answer && supportsModels && usedModel) {
         finishPayload.model = usedModel;
       }
-      await post("finish", finishPayload).catch(() => setState("回传失败"));
+      try {
+        const receipt = await post("finish", finishPayload);
+        if (!closed && receipt?.accepted === false) setState("本轮已过期");
+      } catch {
+        if (!closed) setState("回传失败");
+      }
     };
     const tick = async () => {
       try {
         const data = started
           ? await post("poll")
-          : await post("start", { engine: primaryEngineForLease() });
+          : await post("start", {
+              engine: primaryEngineForLease(),
+              agentSlots,
+            });
         if (closed) {
           void post("stop").catch(() => {});
           return;
         }
+        window.clearTimeout(expiry);
         if (!data.active) {
-          cancel();
+          cancelAll();
           setState("已在其他窗口切换");
           return;
         }
+        expiry = window.setTimeout(() => {
+          cancelAll();
+          setState("连接中断");
+        }, 12000);
         started = true;
-        if (running && data.current !== running) cancel();
-        if (data.task) void run(data.task);
-        else if (!running) setState((s) => (s === "本轮未返回" ? s : "已连接"));
+        for (const [id, entry] of running) {
+          if (
+            entry.task.agent
+              ? data.agents && !data.agents.current.includes(id)
+              : data.current !== id
+          )
+            cancel(id);
+        }
+        if (data.agents) waiting = data.agents.waiting;
+        for (const task of [data.task, data.agents?.task]) {
+          if (task && !running.has(task.id)) running.set(task.id, { task });
+        }
+        for (const { task, route } of running.values())
+          if (!route) void run(task);
+        publish();
+        if (!running.size) setState((s) => (s === "本轮未返回" ? s : "已连接"));
       } catch {
         if (!closed) setState("连接中断");
       }
-      if (!closed) timer = window.setTimeout(tick, running ? 2500 : 1300);
+      if (!closed)
+        timer = window.setTimeout(
+          tick,
+          waiting && running.size < agentSlots ? 200 : 1300,
+        );
     };
     void tick();
     return () => {
       closed = true;
       window.clearTimeout(timer);
-      cancel();
+      window.clearTimeout(expiry);
+      cancelAll();
       void post("stop").catch(() => {});
     };
   }, [activeSelection?.generation, mode, owner]);
+
   return {
     mode,
+    activity,
     account,
     accounts: readyAccounts,
     readyCount: readyAccounts.length,

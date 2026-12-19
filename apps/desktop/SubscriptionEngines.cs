@@ -30,6 +30,25 @@ static partial class SubscriptionEngines {
     static bool ValidModelId(string value){return Regex.IsMatch(value,@"\A[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,79}\z");}
     static readonly Dictionary<string,string> states=new Dictionary<string,string>();
     static readonly Dictionary<string,CancellationTokenSource> jobs=new Dictionary<string,CancellationTokenSource>();
+    // Control operations (login, logout, removal) stay exclusive. Agent keys
+    // are scoped to one user/profile and never identify an ordinary chat.
+    sealed class AgentJob {
+        public string Home,Engine;
+        public CancellationTokenSource Stop;
+    }
+    static readonly Dictionary<string,AgentJob> agents=new Dictionary<string,AgentJob>();
+    static bool HasAgents(string home){return agents.Values.Any(j=>j.Home==home);}
+    static bool ReserveAgent(string home,string engine,string id,CancellationTokenSource stop){
+        string key=Path.Combine(home,id);
+        if(jobs.ContainsKey(home)||agents.ContainsKey(key)||!Engines.Contains(engine)||
+           agents.Values.Count(j=>j.Engine==engine)>=2)return false;
+        agents.Add(key,new AgentJob{Home=home,Engine=engine,Stop=stop});
+        return true;
+    }
+    static void CancelAgent(string home,string id){
+        AgentJob job;
+        if(agents.TryGetValue(Path.Combine(home,id),out job))job.Stop.Cancel();
+    }
     static readonly UTF8Encoding Utf8=new UTF8Encoding(false);
     static string Version(string engine){return engine==Codex?"0.178.0":"1.6.0";}
     static string Binary(string engine){return Path.Combine(Root,"bin",engine,Version(engine),engine==Codex?"codex.exe":"agy.exe");}
@@ -166,6 +185,7 @@ static partial class SubscriptionEngines {
     public static void StopAll(){
         lock(Sync){
             foreach(var job in jobs.Values)job.Cancel();
+            foreach(var job in agents.Values)job.Stop.Cancel();
             foreach(var read in quotaReads.Values)read.Cancel();
             foreach(var read in modelReads.Values)read.Cancel();
             foreach(var session in idle.Values)session.Dispose();
@@ -182,6 +202,12 @@ static partial class SubscriptionEngines {
         string path=new Uri(source).AbsolutePath;
         if((path!="/my-workspace"&&path!="/settings/ai")||new Uri(current).AbsolutePath!=path||!Identifier(S(d,"id")))throw Error("请在工作台打开订阅账号。");
         OwnerRoot(S(d,"owner"));
+        if(d.ContainsKey("agentJob")){
+            if(path!="/my-workspace"||!Identifier(S(d,"agentJob"))||
+               (action!="engine-stop"&&(action!="engine-chat"||S(d,"format")!="text"||S(d,"previous")!="")))
+                throw Error("员工会话参数无效。");
+            fields.Add("agentJob");
+        }
         switch(action){
             case "engine-list":case "engine-retry":break;
             case "engine-add":case "engine-rename":
@@ -242,9 +268,13 @@ static partial class SubscriptionEngines {
         string action=S(d,"action"), owner=S(d,"owner"), profile=S(d,"profile");
         bool chat=action=="engine-chat";
         string dir=OwnerRoot(owner), home=Path.Combine(dir,profile);
+        string agent=S(d,"agentJob");
         using(var check=Request(cookie,"owner"+(chat?"?run=1":""),HttpMethod.Get)){
             if(action=="engine-stop"){
-                lock(Sync){CancellationTokenSource stop;if(jobs.TryGetValue(home,out stop))stop.Cancel();}
+                lock(Sync){
+                    if(agent!="")CancelAgent(home,agent);
+                    else{CancellationTokenSource stop;if(jobs.TryGetValue(home,out stop))stop.Cancel();}
+                }
                 return new{ok=true};
             }
             if(action=="engine-release"){Release(home);return new{ok=true};}
@@ -253,12 +283,17 @@ static partial class SubscriptionEngines {
             bool exclusive=profile!=""&&!quota&&!modelsOp;
             var cancel=new CancellationTokenSource();
             if(exclusive)lock(Sync){
-                if(jobs.ContainsKey(home)){cancel.Dispose();throw Error("这个账号有正在进行的操作。");}
+                if(agent!=""){
+                    if(!ReserveAgent(home,Read(home,"engine"),agent,cancel)){
+                        cancel.Dispose();return new{busy=true,success=false,text="订阅账号正忙"};
+                    }
+                }else if(jobs.ContainsKey(home)||HasAgents(home)){
+                    cancel.Dispose();throw Error("这个账号有正在进行的操作。");
+                }else jobs.Add(home,cancel);
                 CancellationTokenSource read;
                 if(quotaReads.TryGetValue(home,out read))read.Cancel();
                 CancellationTokenSource mread;
                 if(modelReads.TryGetValue(home,out mread))mread.Cancel();
-                jobs.Add(home,cancel);
             }
             try {
             Dictionary<string,object> actor;
@@ -285,7 +320,7 @@ static partial class SubscriptionEngines {
                 if(!File.Exists(Path.Combine(home,"bound"))||Read(home,"status")=="已退出")
                     throw Error("请先登录订阅账号。");
                 lock(Sync){
-                    if(jobs.ContainsKey(home)||quotaReads.ContainsKey(home))throw Error("账号正忙，稍后刷新。");
+                    if(jobs.ContainsKey(home)||HasAgents(home)||quotaReads.ContainsKey(home))throw Error("账号正忙，稍后刷新。");
                     quotaReads.Add(home,cancel);
                 }
                 try{
@@ -301,7 +336,7 @@ static partial class SubscriptionEngines {
                     throw Error("请先登录订阅账号。");
                 if(State(engine)!="就绪")throw Error("请等待环境就绪，安装失败时可重试。");
                 lock(Sync){
-                    if(jobs.ContainsKey(home)||modelReads.ContainsKey(home))throw Error("账号正忙，稍后刷新。");
+                    if(jobs.ContainsKey(home)||HasAgents(home)||modelReads.ContainsKey(home))throw Error("账号正忙，稍后刷新。");
                     modelReads.Add(home,cancel);
                 }
                 try{
@@ -344,19 +379,25 @@ static partial class SubscriptionEngines {
                 if(!current())throw Error("工作台已关闭");
                 return new{success=reply.ok,text=reply.text,recorded,reply.input,reply.output,reply.total,reply.cached,reply.reused,reply.context,reply.image,reply.searched,continuation=reply.ok&&chat?S(d,"id"):""};
             } catch(OperationCanceledException){throw Error(cancel.IsCancellationRequested?"操作已停止":"检查登录超时，请重试。");}
-            finally {if(exclusive)lock(Sync)jobs.Remove(home);cancel.Dispose();}
+            finally {
+                if(exclusive)lock(Sync){
+                    if(agent!="")agents.Remove(Path.Combine(home,agent));
+                    else jobs.Remove(home);
+                }
+                cancel.Dispose();
+            }
         }
     }
     static string Read(string home,string key){
         string path=Path.Combine(home,key);
-        return File.Exists(path)?File.ReadAllText(path):"";
+        lock(Sync)return File.Exists(path)?File.ReadAllText(path):"";
     }
     static object Snapshot(string dir){
         lock(Sync){
             return new{
                 runtimes=Engines.Select(e=>new{engine=e,state=State(e),version=Version(e)}).ToArray(),
                 accounts=Directory.GetDirectories(dir).Where(p=>Identifier(Path.GetFileName(p))&&Engines.Contains(Read(p,"engine"))).Select(p=>new{
-                    profile=Path.GetFileName(p),engine=Read(p,"engine"),label=Read(p,"label"),status=Read(p,"status"),busy=jobs.ContainsKey(p)
+                    profile=Path.GetFileName(p),engine=Read(p,"engine"),label=Read(p,"label"),status=Read(p,"status"),busy=jobs.ContainsKey(p)||HasAgents(p),agentBusy=HasAgents(p)
                 }).ToArray()
             };
         }
@@ -627,6 +668,11 @@ static partial class SubscriptionEngines {
         object v;if(!d.TryGetValue(name,out v)||!(v is int)||(int)v<0)return null;
         return (int)v;
     }
+    static void WriteShared(string path,string value,Encoding encoding=null){
+        lock(Sync){
+            if(!File.Exists(path)||File.ReadAllText(path)!=value)File.WriteAllText(path,value,encoding??Utf8);
+        }
+    }
     static ProcessStartInfo StartInfo(string engine,string home,string op){
         bool codex=engine==Codex, interactive=op=="login", readOnly=op=="quota"||op=="models";
         string data=Path.Combine(home,"data"), work=Path.Combine(home,"chat");
@@ -640,14 +686,14 @@ static partial class SubscriptionEngines {
             if(Regex.IsMatch(k,"^(AGY_|ANTIGRAVITY_|GEMINI_|GOOGLE_|CLOUDSDK_|OPENAI_|CODEX_|CHATGPT_|AZURE_OPENAI_|GITHUB_TOKEN|GH_TOKEN|NODE_OPTIONS)",RegexOptions.IgnoreCase))p.EnvironmentVariables.Remove(k);
         if(codex){
             p.EnvironmentVariables["CODEX_HOME"]=data;
-            if(!readOnly)File.WriteAllText(Path.Combine(data,"config.toml"),"cli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\nweb_search = \"disabled\"\n",Utf8);
+            if(!readOnly)WriteShared(Path.Combine(data,"config.toml"),"cli_auth_credentials_store = \"file\"\nforced_login_method = \"chatgpt\"\nweb_search = \"disabled\"\n",Utf8);
             p.Arguments=op=="status"?"login status":(op=="chat"||readOnly)?
                 "app-server --disable shell_tool --disable unified_exec --listen stdio://":op;
         }else{
             p.EnvironmentVariables["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"]="true";
             p.EnvironmentVariables["AGY_CLI_DISABLE_AUTO_UPDATE"]="true";
             string settings=Path.Combine(home,"permissions.json");
-            if(!readOnly)File.WriteAllText(settings,Json().Serialize(new{permissions=new{deny=new[]{"command(*)","read_file(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"}}}),Utf8);
+            if(!readOnly)WriteShared(settings,Json().Serialize(new{permissions=new{deny=new[]{"command(*)","read_file(*)","write_file(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"}}}),Utf8);
             p.Arguments="--gemini_dir \""+data+"\" "+(op=="quota"?"usage --json":op=="models"?"models":op=="status"?"login --status":op=="chat"?
                 "--settings \""+settings+"\" --disable-slash-commands --no-server --mode plan --input-format stream-json --output-format stream-json":op);
         }
@@ -681,6 +727,7 @@ static partial class SubscriptionEngines {
     }
     static Result Run(string engine,string home,string action,Dictionary<string,object> request,Action<string,string> progress,CancellationToken token){
         var r=new Result();
+        string agent=S(request,"agentJob");
         using(var timer=CancellationTokenSource.CreateLinkedTokenSource(token)){
             timer.CancelAfter(TimeSpan.FromMinutes(action=="engine-check"?1:10));
             try{
@@ -691,13 +738,13 @@ static partial class SubscriptionEngines {
                     throw Error("引擎校验失败，请修复后重试。");
                 }
                 string status=Path.Combine(home,"status"), unused;
-                if(action=="engine-chat"&&File.Exists(Path.Combine(home,"bound"))){
+                if(action=="engine-chat"&&agent==""&&File.Exists(Path.Combine(home,"bound"))){
                     var warm=Take(home,S(request,"previous"));
                     if(warm!=null&&!warm.Matches(request)){warm.Dispose();warm=null;}
                     if(warm!=null){
                         r.reused=true;
                         Exchange(warm,r,home,request,progress,ct);
-                        File.WriteAllText(status,r.ok?"对话已验证":"上次对话失败");
+                        WriteShared(status,r.ok?"对话已验证":"上次对话失败");
                         return r;
                     }
                 }
@@ -713,8 +760,8 @@ static partial class SubscriptionEngines {
                     Invoke(StartInfo(engine,home,"logout"),ct,out unused);
                     signed=SignedIn(engine,home,ct);
                 }
-                if(!signed)File.WriteAllText(status,"已退出");
-                else if(Read(home,"status")!="对话已验证")File.WriteAllText(status,"已登录");
+                if(!signed)WriteShared(status,"已退出");
+                else if(Read(home,"status")!="对话已验证")WriteShared(status,"已登录");
                 if(action!="engine-chat"){
                     r.ok=action=="engine-logout"?!signed:signed;
                     r.text=signed?"已登录":action=="engine-logout"?"已退出":"未登录，请完成官方授权。";
@@ -723,15 +770,26 @@ static partial class SubscriptionEngines {
                 }
                 if(!signed)throw Error("当前账号需要重新登录。");
                 progress("starting","");
-                Exchange(new LiveSession(engine,ChatInfo(engine,home,request),request),r,home,request,progress,ct);
-                File.WriteAllText(status,r.ok?"对话已验证":"上次对话失败");
+                var info=ChatInfo(engine,home,request);
+                if(agent!=""){
+                    info.WorkingDirectory=Path.Combine(home,"chat",agent);
+                    Directory.CreateDirectory(info.WorkingDirectory);
+                }
+                try{
+                    ct.ThrowIfCancellationRequested();
+                    Exchange(new LiveSession(engine,info,request),r,home,request,progress,ct);
+                }finally{
+                    // Remove only the empty directory created for this work order.
+                    if(agent!="")try{Directory.Delete(info.WorkingDirectory,false);}catch{}
+                }
+                WriteShared(status,r.ok?"对话已验证":"上次对话失败");
             }catch(InvalidOperationException e){r.ok=false;r.text=e.Message;}
             catch(EndOfStreamException){r.ok=false;r.text="引擎连接已结束，草稿已保留。请重试，下一次发送将重建会话。";}
             catch{r.ok=false;r.text="引擎未能完成操作，请检查网络并重新检测。";}
             if(timer.IsCancellationRequested){r.ok=false;r.text=token.IsCancellationRequested?"操作已停止":"等待超时，请重试。";}
             if(action=="engine-chat"&&!r.ok){
-                Release(home);
-                try{if(Read(home,"status")!="已退出")File.WriteAllText(Path.Combine(home,"status"),"上次对话失败");}catch{}
+                if(agent=="")Release(home);
+                try{if(Read(home,"status")!="已退出")WriteShared(Path.Combine(home,"status"),"上次对话失败");}catch{}
             }
             return r;
         }
@@ -761,6 +819,24 @@ static partial class SubscriptionEngines {
             ShellPolicy.Message(origin,origin,Json().Serialize(d));
             var advanced=new Dictionary<string,object>(d){{"effort","high"},{"format","json"},{"search","off"},{"images",""},{"material","inventory"}};
             ShellPolicy.Message(origin,origin,Json().Serialize(advanced));
+            var delegated=new Dictionary<string,object>(advanced);
+            string first=Guid.NewGuid().ToString(),second=Guid.NewGuid().ToString();
+            delegated["agentJob"]=first;delegated["format"]="text";
+            ShellPolicy.Message(origin,origin,Json().Serialize(delegated));
+            delegated["agentJob"]="../invalid";
+            try{ShellPolicy.Message(origin,origin,Json().Serialize(delegated));return 1;}catch{}
+            using(var one=new CancellationTokenSource())using(var two=new CancellationTokenSource()){
+                lock(Sync){
+                    if(!ReserveAgent(a,Codex,first,one)||ReserveAgent(a,Codex,first,two)||
+                       !ReserveAgent(a,Codex,second,two)||ReserveAgent(b,Codex,first,two)||
+                       !ReserveAgent(b,Google,first,two))return 1;
+                    CancelAgent(a,first);
+                    if(!one.IsCancellationRequested||two.IsCancellationRequested)return 1;
+                    agents.Clear();
+                    if(!ReserveAgent(a,Codex,first,two))return 1;
+                    agents.Clear();
+                }
+            }
             var agy=ChatInfo(Google,b,advanced);
             if(!agy.Arguments.Contains("--effort high --json-schema")||!File.Exists(Path.Combine(b,"response-schema.json")))return 1;
             foreach(var k in new[]{"format","effort","images","search"}){

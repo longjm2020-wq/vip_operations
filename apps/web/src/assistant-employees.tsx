@@ -47,6 +47,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { api } from "./api";
+import type { AgentActivity, EmployeeAgentStatus, SubscriptionEngine } from "./subscription-router";
 import { useUser } from "./shared";
 import { useAssistantHub } from "./assistant-hub-context";
 import { WorkspaceDualSidebar } from "./workspace-dual-rail";
@@ -912,6 +913,24 @@ function EmployeeEditor({
                   change={(v) => update("workModel", v)}
                   models={catalog?.models || []}
                 />
+                {draft.workModel.mode === "auto" && (
+                  <div className="employee-agent-choice">
+                    <label>岗位 Agent · 优先订阅引擎</label>
+                    <Segmented
+                      size="small"
+                      value={draft.preferredEngine ?? "auto"}
+                      options={[
+                        {label:"智能分配",value:"auto"},
+                        {label:"Codex",value:"codex"},
+                        {label:"Antigravity",value:"antigravity"},
+                      ]}
+                      onChange={v => update("preferredEngine",v === "auto" ? undefined : v as SubscriptionEngine)}
+                    />
+                    <p className="employee-note">
+                      保存后用于新任务的订阅自由路由。优先引擎忙碌、额度不足或能力不符时可调度到其他可用引擎。锁定账号和指定工作模型优先。
+                    </p>
+                  </div>
+                )}
                 {["image", "custom"].includes(draft.kind) && (
                   <ModelPolicy
                     title="图像模型"
@@ -1378,7 +1397,111 @@ function employeeReplyTarget(task?: EmployeeTask) {
     ? { taskId: task.id, requestId: task.inputRequestId, title: task.goal }
     : null;
 }
+const agentEngineNames = { codex: "Codex", antigravity: "Antigravity" };
+function agentLabel(session: EmployeeAgentStatus) {
+  const phase = {
+    plan: "规划",
+    execute: "执行",
+    review: "验收",
+    knowledge: "资料整理",
+  }[session.phase];
+  return [
+    session.engine ? agentEngineNames[session.engine] : "等待引擎",
+    phase,
+    session.title,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+function EmployeeLoad({
+  employees,
+  activity,
+  engines,
+}: {
+  employees: Employee[];
+  activity?: AgentActivity;
+  engines: SubscriptionEngine[];
+}) {
+  const sessions = activity?.sessions ?? [];
+  const working = employees.filter(
+    (e) =>
+      e.activeTasks || sessions.some((s) => s.employeeId === e.id && s.engine),
+  );
+  const free = employees.filter((e) => !working.includes(e));
+  const pending = free.filter((e) => e.queuedTasks).length;
+  const paused = free.filter((e) => !e.queuedTasks && !e.accepting).length;
+  const waiting =
+    (activity?.waiting ?? 0) + sessions.filter((s) => !s.engine).length;
+  return (
+    <div className="employee-load" aria-label="员工与订阅会话状态">
+      <span title="已接单人数，含协作任务中等待前置步骤的成员">
+        已接单 <b>{working.length}</b>
+      </span>
+      <span>
+        排队 <b>{pending}</b>
+      </span>
+      <span>
+        空闲 <b>{free.length - pending - paused}</b>
+      </span>
+      {paused > 0 && (
+        <span>
+          暂停接单 <b>{paused}</b>
+        </span>
+      )}
+      <div className="employee-agent-load">
+        {!activity ? (
+          <span title="在 Windows 工作台的多引擎订阅账号中登录并启用订阅路由">
+            本机订阅未连接
+          </span>
+        ) : (
+          <>
+            <span>
+              {activity.parallel ? "本机 Agent" : "本机 Agent · 单路"}
+            </span>
+            {Array.from(
+              new Set([
+                ...engines,
+                ...sessions.flatMap((s) => (s.engine ? [s.engine] : [])),
+              ]),
+            ).map((engine) => {
+              const active = sessions.filter((s) => s.engine === engine);
+              return (
+                <span
+                  key={engine}
+                  className="employee-engine-count"
+                  data-active={active.length > 0}
+                  title={
+                    active
+                      .map((s) =>
+                        [s.name, agentLabel(s), s.model]
+                          .filter(Boolean)
+                          .join(" · "),
+                      )
+                      .join("\n") || "当前会话数 / 引擎并发上限，共享账号额度"
+                  }
+                >
+                  {agentEngineNames[engine]}{" "}
+                  <b>
+                    {active.length} / {activity.parallel ? 2 : 1}
+                  </b>
+                </span>
+              );
+            })}
+            {waiting > 0 && (
+              <span>
+                等待引擎 <b>{waiting}</b>
+              </span>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function AssistantEmployeesPanel({
+  activity,
+  engines = [],
   selected: selection,
   select,
   drafts,
@@ -1388,6 +1511,8 @@ export function AssistantEmployeesPanel({
   activeKnowledgeItem: controlledKnowledgeItem,
   onActiveKnowledgeItemChange,
 }: {
+  activity?: AgentActivity;
+  engines?: SubscriptionEngine[];
   selected?: string;
   select: (id?: string) => void;
   drafts: Record<string, EmployeeDraft>;
@@ -1403,7 +1528,7 @@ export function AssistantEmployeesPanel({
   const user = useUser(),
     client = useQueryClient(),
     { message } = App.useApp();
-  const directory = useEmployeeDirectory();
+  const directory = useEmployeeDirectory(true, selection === directoryEntry ? 5000 : 15000);
   const catalog = useQuery({
     queryKey: ["employee-catalog", user.id],
     queryFn: async () => (await api(`${root}/catalog`)).data as EmployeeCatalog,
@@ -1986,6 +2111,7 @@ export function AssistantEmployeesPanel({
                   </Button>
                 </div>
               </div>
+              {directory.data && <EmployeeLoad employees={activeEmployees} activity={activity} engines={engines} />}
               <div className="employee-directory-body">
                 {skillResult && (
                   <Alert
@@ -2027,6 +2153,10 @@ export function AssistantEmployeesPanel({
                             ? " · 已归档"
                             : e.activeTasks
                               ? ` · 执行中 ${e.activeTasks}`
+                              : activity?.sessions.some(s => s.employeeId === e.id)
+                                ? " · 已接单"
+                              : e.queuedTasks
+                                ? ` · 排队 ${e.queuedTasks}`
                               : !e.accepting
                                 ? " · 暂停接单"
                                 : " · 空闲"}
@@ -2040,6 +2170,11 @@ export function AssistantEmployeesPanel({
                             ? ` · 30天 ¥${e.costStats.totalCostRmb.toFixed(2)}`
                             : ""}
                         </small>
+                        {activity?.sessions.filter(s => s.employeeId === e.id).map((s, i) => (
+                          <small key={i} className="employee-session" title={[agentLabel(s), s.model].filter(Boolean).join(" · ")}>
+                            {agentLabel(s)}
+                          </small>
+                        ))}
                       </span>
                     </button>
                   ))}

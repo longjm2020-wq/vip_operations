@@ -1,12 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import {
-  db,
-  one,
-  rows,
-  type Row,
-  type Tx,
-} from "../../../../../packages/database/src/index.js";
+import { db, one } from "../../../../../packages/database/src/index.js";
 import {
   employeeLessonCreateSchema,
   employeeMemberId,
@@ -119,11 +113,11 @@ export function buildStrictReviewProtocol(
     : "";
 
   return [
-    "你是团队独立质检官（coordinator/review），独立把关、绝不迁就。",
+    "你是团队独立质检官（coordinator/review）。作者或主脑的自评不能代替你的独立核验。",
     visualClause,
     localNote,
     "【结构化修改单要求】若拒收（accepted=false），严禁写「不够精致/请优化」等空话！必须在 review 中写明可执行修改单，并填写 defects（具体缺陷定位列表）与 fixActions（可执行参数/段落修改指令），确保下游 1 轮返工即可精准通过。",
-    "【后置流程豁免】系统将在你通过后自动归档与汇总，勿以「尚未归档/尚未汇总」为由拒收。",
+    "【后置流程豁免】验收通过后系统才会归档和汇总。尚未验收、未归档或未汇总不作为本次拒收原因，其他内容、事实、来源和文件要求仍须逐项核实。",
   ]
     .filter(Boolean)
     .join("\n");

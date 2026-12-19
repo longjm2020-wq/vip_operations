@@ -10,7 +10,7 @@ import {
 } from "vitest";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { exchange } from "../../apps/api/src/subscription-inference.js";
+import { exchange, exchangeSchema, trySubscription } from "../../apps/api/src/subscription-inference.js";
 import { runWithAiUser } from "../../apps/api/src/ai-user-context.js";
 import { PGlite } from "@electric-sql/pglite";
 import type { Row, Tx } from "../../packages/database/src/index.js";
@@ -61,8 +61,12 @@ import { encryptSecret } from "../../apps/api/src/modules/analytics/secrets.js";
 describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
   beforeAll(async () => {
     fixture.db = new PGlite();
+    for (const file of ["161_subscription_inference", "162_employee_agents"]) {
+      await fixture.db.exec(await readFile(`packages/database/migrations/${file}.sql`, "utf8"));
+    }
     await fixture.db.exec(`
       CREATE TABLE users(id bigint PRIMARY KEY);
+      INSERT INTO users VALUES(77);
       CREATE TABLE compass_ai_settings (
         id int PRIMARY KEY,
         enabled boolean,
@@ -95,13 +99,6 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
 
   it("prefers a claimed subscription and falls back once on invalid output", async () => {
     const db = fixture.db!;
-    await db.exec(
-      await readFile(
-        "packages/database/migrations/161_subscription_inference.sql",
-        "utf8",
-      ),
-    );
-    await db.exec("INSERT INTO users(id) VALUES(77) ON CONFLICT DO NOTHING");
     await db.query(
       `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
        VALUES ('11111111-1111-4111-8111-111111111111','测试','https://relay.example.test/v1',true,$1,$2::jsonb,$3::jsonb)`,
@@ -187,6 +184,221 @@ describe("全站 AI 额度自动路由 (ai-quota-router)", () => {
       ).toEqual({ job_id: null, answer_cipher: null });
     }
     await exchange(owner, { ...poll, op: "stop" });
+  });
+
+  it("isolates employee mailboxes, enforces capacity and delivers out-of-order results once", async () => {
+    const owner = "77",
+      client = randomUUID();
+    const poll = { owner, client, op: "poll" as const };
+    const start = {
+      ...poll,
+      op: "start" as const,
+      engine: "codex" as const,
+      agentSlots: 4,
+    };
+    expect(exchangeSchema.safeParse({ ...start, agentSlots: 5 }).success).toBe(
+      false,
+    );
+    await exchange(owner, start);
+    const orders = ["文案师", "分析师", "导演", "质检员", "研究员"];
+    const controllers = orders.map(() => new AbortController());
+    const pending = orders.map((name, i) =>
+      runWithAiUser({ userId: owner }, () =>
+        trySubscription(
+          "assistant_employee",
+          {
+            messages: [
+              { role: "system", content: "仅执行指派" },
+              { role: "user", content: "私人资料 " + name },
+            ],
+            apiKey: "do-not-forward",
+          },
+          controllers[i].signal,
+          95000,
+          {
+            agent: {
+              name,
+              phase: "execute",
+              employeeId: String(i),
+              preferredEngine: "antigravity",
+            },
+          },
+        ),
+      ),
+    );
+    await vi.waitFor(async () => {
+      const rows = (
+        await fixture.db!.query<Row>("SELECT * FROM subscription_agent_jobs")
+      ).rows;
+      expect(rows).toHaveLength(5);
+      expect(JSON.stringify(rows)).not.toContain("私人资料");
+    });
+    const receive = async () => {
+      const data = await exchange(owner, poll);
+      if (!("agents" in data) || !data.agents)
+        throw Error("missing agent pool");
+      return data.agents;
+    };
+    const tasks = (await Promise.all(orders.map(receive))).flatMap((r) =>
+      r.task ? [r.task] : [],
+    );
+    expect(new Set(tasks.map((t) => t.id)).size).toBe(4);
+    expect(await receive()).toMatchObject({
+      waiting: 1,
+      current: expect.arrayContaining(tasks.map((t) => t.id)),
+    });
+    for (const task of tasks) {
+      expect(task.agent.preferredEngine).toBe("antigravity");
+      expect(task.material).toContain("私人资料 " + task.agent.name);
+      expect(task.material).not.toContain("do-not-forward");
+      expect(task.prompt).toContain("独立岗位 Agent");
+    }
+    const finish = (task: any) => ({
+      ...poll,
+      op: "finish" as const,
+      id: task.id,
+      answer: "交付 " + task.agent.name,
+      engine: "antigravity" as const,
+      agent: true as const,
+    });
+    expect(
+      await exchange(owner, { ...finish(tasks[3]), client: randomUUID() }),
+    ).toEqual({ accepted: false });
+    expect(
+      await exchange(owner, { ...finish(tasks[3]), agent: undefined }),
+    ).toEqual({ accepted: false });
+    expect(await exchange(owner, finish(tasks[3]))).toEqual({ accepted: true });
+    expect(await exchange(owner, finish(tasks[3]))).toEqual({
+      accepted: false,
+    });
+    const last = (await receive()).task;
+    expect(last).toBeTruthy();
+    for (const task of [last, ...tasks.slice(0, 3).reverse()]) {
+      expect(await exchange(owner, finish(task))).toEqual({ accepted: true });
+    }
+    expect(
+      (await Promise.all(pending)).map((r) => r?.choices[0]?.message.content),
+    ).toEqual(orders.map((name) => "交付 " + name));
+    expect(
+      (await fixture.db!.query("SELECT * FROM subscription_agent_jobs")).rows,
+    ).toHaveLength(0);
+    await exchange(owner, { ...poll, op: "stop" });
+  }, 15000);
+
+  it("cancels just one agent and rejects late replies after a desktop switch", async () => {
+    const owner = "77",
+      client = randomUUID();
+    const poll = { owner, client, op: "poll" as const };
+    const start = {
+      ...poll,
+      op: "start" as const,
+      engine: "codex" as const,
+      agentSlots: 2,
+    };
+    await exchange(owner, start);
+    const controller = new AbortController();
+    const run = (name: string, signal?: AbortSignal) =>
+      runWithAiUser({ userId: owner }, () =>
+        trySubscription(
+          "assistant_employee",
+          { messages: [{ role: "user", content: name }] },
+          signal,
+          95000,
+          { agent: { name, phase: "review" } },
+        ),
+      );
+    const first = run("A", controller.signal);
+    const second = run("B");
+    const acquire = () =>
+      vi.waitFor(async () => {
+        const data = await exchange(owner, poll);
+        if (!("agents" in data) || !data.agents?.task)
+          throw Error("awaiting employee");
+        return data.agents.task as { id: string; agent: { name: string } };
+      });
+    const tasks = [await acquire(), await acquire()];
+    const a = tasks.find((t) => t.agent.name === "A")!,
+      b = tasks.find((t) => t.agent.name === "B")!;
+    controller.abort();
+    await expect(first).rejects.toThrow();
+    expect(await exchange(owner, poll)).toMatchObject({
+      agents: { current: [b.id] },
+    });
+    const finish = {
+      ...poll,
+      op: "finish" as const,
+      agent: true as const,
+      engine: "codex" as const,
+      answer: "late",
+    };
+    expect(await exchange(owner, { ...finish, id: a.id })).toEqual({
+      accepted: false,
+    });
+    const replacement = { ...start, client: randomUUID() };
+    await exchange(owner, replacement);
+    expect(await exchange(owner, poll)).toEqual({ active: false });
+    expect(await exchange(owner, { ...finish, id: b.id })).toEqual({
+      accepted: false,
+    });
+    expect(await second).toBeUndefined();
+    await exchange(owner, { ...poll, op: "stop", client: replacement.client });
+  });
+
+  it("expires stalled work without replay and clears the queue on logout", async () => {
+    const owner = "77",
+      client = randomUUID();
+    const key = { owner, client };
+    await exchange(owner, {
+      ...key,
+      op: "start",
+      engine: "codex",
+      agentSlots: 1,
+    });
+    const send = () =>
+      runWithAiUser({ userId: owner }, () =>
+        trySubscription(
+          "assistant_employee",
+          { messages: [{ role: "user", content: "检查清单" }] },
+          undefined,
+          95000,
+          { agent: { name: "质检员", phase: "review" } },
+        ),
+      );
+    const pending = [send(), send()];
+    await vi.waitFor(async () => {
+      expect(
+        (await fixture.db!.query("SELECT job_id FROM subscription_agent_jobs"))
+          .rows,
+      ).toHaveLength(2);
+    });
+    const data = await exchange(owner, { ...key, op: "poll" });
+    if (!("agents" in data) || !data.agents?.task)
+      throw Error("missing first task");
+    const id = data.agents.task.id;
+    expect(data.agents.waiting).toBe(1);
+    await fixture.db!.query(
+      "UPDATE subscription_agent_jobs SET deadline=now()-interval '1 second' WHERE job_id=$1",
+      [id],
+    );
+    expect(
+      await exchange(owner, {
+        ...key,
+        op: "finish",
+        id,
+        agent: true,
+        answer: "late",
+        engine: "codex",
+      }),
+    ).toEqual({ accepted: false });
+    const next = await exchange(owner, { ...key, op: "poll" });
+    expect(next).toMatchObject({
+      agents: { waiting: 0, task: { id: expect.not.stringMatching(id) } },
+    });
+    await exchange(owner, { ...key, op: "stop" });
+    expect(
+      (await fixture.db!.query("SELECT * FROM subscription_agent_jobs")).rows,
+    ).toHaveLength(0);
+    expect(await Promise.all(pending)).toEqual([undefined, undefined]);
   });
 
   it("excludes AgentAI chat and audio models from chat candidates", async () => {

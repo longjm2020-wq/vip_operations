@@ -370,7 +370,7 @@ export async function aiModelManagement(
       row.source = "本机官方 CLI · Codex / Antigravity";
       row.model = "主通道 · Codex / Antigravity（支持按账号选型与调强度）";
       row.status = "local";
-      row.statusText = "全站聊天推理优先通道 · 登录、选型与额度在本机「订阅账号」管理";
+      row.statusText = "在本机「订阅账号」管理登录、选型与额度。1.19.0 起支持独立岗位会话，各引擎最多并行 2 路，实际运行见「AI 员工 → 全员管理」";
       row.usageNote = "设备按轮上报 CLI 用量，连续会话按增量记录，未上报的 Token、图片或工具消耗保持未知。1.18.0 起可在本机只读查询官方额度，1.18.2 起支持按账号选择具体模型与扩展推理强度，查询不调用模型，余量不上传。不推算费用或余额。";
       return row;
     }
@@ -853,6 +853,10 @@ export async function aiModelManagement(
   });
   for (const row of features) {
     if (!subscriptionFeatures.includes(row.id)) continue;
+    if (row.id === "assistant_employee" && !row.selection) {
+      row.status = "local";
+      row.statusText = "按员工偏好、能力、额度与负载分配本机独立会话。是否在线以本人工作台为准，需实际交付验证";
+    }
     row.boundary =
       "默认使用本机在线的 Codex / Antigravity 个人订阅主通道，根据任务难易程度与各账号官方剩余额度在已登录模型中自由路由切换（识图与联网能力调度至有额度的 Codex 账号）。AiHubMix 模型仅在超级管理员手动选择时启用，不参与任何自动路由或回退。" +
       row.boundary;
