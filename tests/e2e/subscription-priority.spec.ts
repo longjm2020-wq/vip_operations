@@ -75,24 +75,28 @@ test("小序订阅优先保留普通会话，无中转站也能往返桌面并�
     });
   });
   await page.goto("/my-workspace");
-  const launch = page
-    .getByRole("button", { name: "多引擎", exact: true })
-    .first();
-  await expect(launch).toBeVisible({ timeout: 30000 });
+  const picker = page.locator(".assistant-model-picker:visible").first();
+  await expect(picker).toBeVisible({ timeout: 30000 });
+  const openEngines = async () => {
+    await picker.click();
+    const menuItem = page.locator(".assistant-model-dropdown:visible").getByText("多引擎 · 订阅账号");
+    if (await menuItem.isVisible().catch(() => false)) {
+      await menuItem.click();
+    }
+  };
   await page.getByRole("button", { name: "展开输入框" }).first().click();
   const input = page
     .locator(".assistant-compose:visible textarea:visible")
     .first();
   await input.fill("写一句春季宣传文案");
-  await launch.click();
+  await openEngines();
   await page.locator(".xe-priority .ant-select").click();
   await page
     .locator(".ant-select-item-option-content")
     .getByText("第二订阅 · Antigravity · 策划")
     .click();
   await page.getByRole("button", { name: "设为小序首选" }).click();
-  const active = page.getByRole("button", { name: "Codex · 订阅优先" }).first();
-  await expect(active).toBeVisible({ timeout: 10000 });
+  await expect(picker).toContainText("Codex · 订阅优先", { timeout: 10000 });
   await expect(input).toHaveValue("写一句春季宣传文案");
   await input.press("Enter");
   await expect(
@@ -107,7 +111,7 @@ test("小序订阅优先保留普通会话，无中转站也能往返桌面并�
     search: "off",
   });
   expect(calls.at(-1).material).toContain("写一句春季宣传文案");
-  await active.click();
+  await openEngines();
   await page.getByRole("button", { name: "关闭订阅优先" }).click();
-  await expect(launch).toBeVisible();
+  await expect(picker).not.toContainText("订阅优先");
 });

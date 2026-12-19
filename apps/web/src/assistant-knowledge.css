@@ -385,7 +385,7 @@
   padding: 0 8px;
   border-radius: var(--app-radius-sm, 6px);
   border: 1px solid transparent;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   color: var(--app-subtle);
   font: inherit;
   font-size: 11px;
@@ -421,8 +421,8 @@
   height: 22px;
   padding: 0 8px;
   border-radius: var(--app-radius-sm, 6px);
-  border: 1px solid var(--app-border);
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   color: var(--app-text);
   font: inherit;
   font-size: 11px;
@@ -461,8 +461,8 @@ button.knowledge-category-badge:hover {
   height: 22px;
   padding: 0 8px;
   border-radius: var(--app-radius-sm, 6px);
-  border: 1px solid var(--app-border);
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   color: var(--app-secondary);
   font: inherit;
   font-size: 11px;
@@ -527,8 +527,8 @@ button.knowledge-category-badge:hover {
   height: 26px;
   padding: 0 8px;
   border-radius: var(--app-radius-sm, 6px);
-  border: 1px solid var(--app-border);
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   color: var(--app-secondary);
   font: inherit;
   font-size: 12px;
@@ -554,8 +554,8 @@ button.knowledge-category-badge:hover {
   box-sizing: border-box;
   padding: 14px 16px;
   border-radius: var(--app-radius-lg, 12px);
-  border: 1px dashed var(--app-border-strong);
-  background: var(--app-muted);
+  border: 1px dashed var(--app-glass-border-strong);
+  background: var(--app-glass-muted);
   cursor: not-allowed;
   user-select: none;
 }

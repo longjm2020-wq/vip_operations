@@ -1,7 +1,7 @@
 /**
  * 工作台内置底图（量子神经织网 / 事件视界）逐像素动态交互着色器与 2D 网格变形渲染器。
- * 1. 优先使用 WebGL 片元着色器按 `cover` + 居中坐标对原 JPG 底图进行实时流体波纹、旋涡旋转与次级引力透镜弯曲；
- * 2. 鼠标滑过、停留与点击脉冲波经过时，底图纹理自身同步产生局部波动扭曲与高光激亮；
+ * 1. 优先使用 WebGL 片元着色器按 `cover` + 居中坐标对原 JPG 底图施加实时动态效果；
+ * 2. 「量子神经织网」保留电磁流体波纹与脉冲扫描；「事件视界」采用深空镜头视差与广域平滑弱引力透镜，避免水波折射感；
  * 3. 在 WebGL 不可用时自动平滑回退为 Canvas 2D 分块网格扭曲渲染，保证全环境交互可用。
  */
 
@@ -73,21 +73,25 @@ void main() {
     float waveB = cos(px.y * 0.0085 + u_time * 0.42 - px.x * 0.0025);
     offset += vec2(waveA * 4.5 + waveB * 2.2, waveB * 4.0 - waveA * 2.0);
   } else {
-    // 「事件视界」：围绕视觉中心的柔和旋转与引力波呼吸脉动
+    // 「事件视界」：围绕视觉中心保持宏大、连贯、极缓慢的开普勒切向慢流
     vec2 center = vec2(u_res.x * 0.44, u_res.y * 0.44);
     vec2 dc = px - center;
     float distC = length(dc);
     float ringBand = exp(-abs(distC - min(u_res.x, u_res.y) * 0.24) * 0.0055);
-    float swirl = (sin(u_time * 0.48 - distC * 0.012) * 0.5 + 0.5) * 6.5 * ringBand;
+    float swirl = (sin(u_time * 0.36 - distC * 0.007) * 0.5 + 0.5) * 4.2 * ringBand;
     vec2 tangent = distC > 1.0 ? vec2(-dc.y, dc.x) / distC : vec2(0.0);
-    offset += tangent * swirl + (dc / max(distC, 1.0)) * sin(u_time * 0.65 - distC * 0.016) * 2.6 * ringBand;
+    offset += tangent * swirl + (dc / max(distC, 1.0)) * sin(u_time * 0.45 - distC * 0.009) * 0.6 * ringBand;
   }
 
-  // 鼠标连续动态场：局部流体弯曲 / 次级引力透镜偏折 / 水波光学折射 + 亮度激发
+  // 鼠标连续动态场：神经织网为流体推波，事件视界为沉稳深空视差 + 广域平滑弱引力透镜
   if (u_pointer.z > 0.01) {
+    if (u_mode >= 0.5) {
+      vec2 viewNorm = (u_pointer.xy / max(u_res, vec2(1.0))) - vec2(0.5);
+      offset += viewNorm * vec2(12.0, 8.0) * u_pointer.z;
+    }
     vec2 dp = px - u_pointer.xy;
     float dist = length(dp);
-    float reach = u_mode < 0.5 ? 270.0 : 255.0;
+    float reach = u_mode < 0.5 ? 270.0 : 360.0;
     if (dist < reach && dist > 0.5) {
       float t = 1.0 - dist / reach;
       float smoothF = t * t * (3.0 - 2.0 * t);
@@ -100,29 +104,31 @@ void main() {
         offset += tang * smoothF * (8.5 * rippleMod) * u_pointer.z;
         glow += smoothF * 0.46 * u_pointer.z;
       } else {
-        // 事件视界鼠标充当次级微引力透镜：弯曲光线并产生螺旋拖曳
-        offset += (dir * (26.0 * smoothF) + tang * (16.0 * smoothF)) * u_pointer.z;
-        glow += smoothF * 0.52 * u_pointer.z;
+        // 事件视界采用无波纹、无拧转的广域平滑径向微曲与克制冷银微辉
+        offset += dir * (8.5 * smoothF) * u_pointer.z;
+        glow += smoothF * 0.14 * u_pointer.z;
       }
     }
   }
 
-  // 鼠标滑动 / 点击扩散脉冲环经过时引起纹理表面波前弯曲与高亮扫描
-  for (int i = 0; i < 6; i++) {
-    vec4 imp = u_impulses[i];
-    if (imp.w > 0.001) {
-      vec2 di = px - imp.xy;
-      float d = length(di);
-      float front = imp.z * (u_mode < 0.5 ? 240.0 : 220.0);
-      float band = 72.0 + imp.z * 18.0;
-      float delta = d - front;
-      if (abs(delta) < band * 1.8) {
-        float env = exp(-(delta * delta) / (2.0 * band * band * 0.36));
-        float decay = exp(-1.05 * imp.z) * max(0.0, 1.0 - imp.z / 2.8);
-        float energy = env * decay * imp.w;
-        vec2 rDir = d > 1.0 ? di / d : vec2(0.0);
-        offset += rDir * sin(delta * 0.09) * energy * 18.0;
-        glow += energy * 0.55;
+  // 脉冲水波表面折射仅用于「量子神经织网」，避免「事件视界」黑洞产生水面波纹
+  if (u_mode < 0.5) {
+    for (int i = 0; i < 6; i++) {
+      vec4 imp = u_impulses[i];
+      if (imp.w > 0.001) {
+        vec2 di = px - imp.xy;
+        float d = length(di);
+        float front = imp.z * 240.0;
+        float band = 72.0 + imp.z * 18.0;
+        float delta = d - front;
+        if (abs(delta) < band * 1.8) {
+          float env = exp(-(delta * delta) / (2.0 * band * band * 0.36));
+          float decay = exp(-1.05 * imp.z) * max(0.0, 1.0 - imp.z / 2.8);
+          float energy = env * decay * imp.w;
+          vec2 rDir = d > 1.0 ? di / d : vec2(0.0);
+          offset += rDir * sin(delta * 0.09) * energy * 18.0;
+          glow += energy * 0.55;
+        }
       }
     }
   }
@@ -183,17 +189,21 @@ export function computeFallbackWarpDisplacement(
     const distC = Math.hypot(dcx, dcy);
     if (distC > 1) {
       const band = Math.exp(-Math.abs(distC - Math.min(input.width, input.height) * 0.24) * 0.0055);
-      const swirl = (Math.sin(t * 0.48 - distC * 0.012) * 0.5 + 0.5) * 6.5 * band;
+      const swirl = (Math.sin(t * 0.36 - distC * 0.007) * 0.5 + 0.5) * 4.2 * band;
       dx += (-dcy / distC) * swirl;
       dy += (dcx / distC) * swirl;
     }
   }
 
   if (input.pointerActive > 0.01) {
+    if (mode === "horizon") {
+      dx += ((input.pointerX / Math.max(1, input.width)) - 0.5) * 12 * input.pointerActive;
+      dy += ((input.pointerY / Math.max(1, input.height)) - 0.5) * 8 * input.pointerActive;
+    }
     const dpx = px - input.pointerX;
     const dpy = py - input.pointerY;
     const dist = Math.hypot(dpx, dpy);
-    const reach = mode === "lattice" ? 270 : 255;
+    const reach = mode === "lattice" ? 270 : 360;
     if (dist < reach && dist > 0.5) {
       const f = 1 - dist / reach;
       const smooth = f * f * (3 - 2 * f);
@@ -203,8 +213,8 @@ export function computeFallbackWarpDisplacement(
         dx -= nx * smooth * 22 * input.pointerActive;
         dy -= ny * smooth * 22 * input.pointerActive;
       } else {
-        dx += (nx * 26 - ny * 16) * smooth * input.pointerActive;
-        dy += (ny * 26 + nx * 16) * smooth * input.pointerActive;
+        dx += nx * 8.5 * smooth * input.pointerActive;
+        dy += ny * 8.5 * smooth * input.pointerActive;
       }
     }
   }

@@ -194,7 +194,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--app-bg);
+  background: rgba(8, 13, 24, 0.34);
 }
 .assistant-browser-tab {
   display: flex;
@@ -210,7 +210,7 @@
   transition: background-color 0.16s ease, border-color 0.16s ease;
 }
 .assistant-browser-tab:hover {
-  background: color-mix(in srgb, var(--app-surface) 65%, transparent);
+  background: var(--app-glass-surface-hover);
 }
 .assistant-browser-tab-label.ant-btn,
 .assistant-browser-local-tab-label {
@@ -446,7 +446,7 @@
   padding: 20px;
 }
 .assistant-browser-newtab-stage {
-  background: var(--app-bg);
+  background: rgba(8, 13, 24, 0.24);
 }
 .assistant-browser-local-card {
   max-width: 360px;
@@ -467,15 +467,17 @@
   gap: 6px;
   width: min(440px, 100%);
   padding: 5px 6px 5px 10px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 68%, transparent);
+  border: 1px solid var(--app-glass-border-strong);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--app-surface) 74%, transparent);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+  background: var(--app-glass-muted);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  transition: border-color 150ms var(--app-ease), box-shadow 150ms var(--app-ease), background-color 150ms var(--app-ease);
 }
 .assistant-browser-newtab-search:focus-within {
-  border-color: color-mix(in srgb, var(--app-accent, #4658ef) 75%, transparent);
-  background: color-mix(in srgb, var(--app-surface) 90%, transparent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent, #4658ef) 16%, transparent);
+  border-color: var(--app-accent-border);
+  background: var(--app-glass-surface-hover);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 18%, transparent);
 }
 .assistant-browser-newtab-search .ant-input,
 .assistant-browser-newtab-search .ant-input-affix-wrapper,
@@ -604,8 +606,10 @@ body:has(.assistant-browser-workspace.ant-drawer-open) .companion-voice-prompt {
 :root
   .personal-assistant-drawer.assistant-screen.assistant-browser-workspace
   .ant-drawer-content {
-  background: var(--app-bg);
-  border: 1px solid color-mix(in srgb, var(--app-secondary) 12%, transparent);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
+  border: 1px solid var(--app-glass-border-strong);
   border-radius: 16px;
   overflow: hidden;
 }

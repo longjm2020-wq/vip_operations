@@ -163,11 +163,11 @@
   border-radius: 50%;
   font-size: 17px;
   color: var(--employee-color);
-  background: color-mix(in srgb, var(--employee-color) 10%, #14161c);
-  border: 1px solid color-mix(in srgb, var(--employee-color) 18%, transparent);
+  background: color-mix(in srgb, var(--employee-color) 14%, rgba(14, 20, 34, 0.36));
+  border: 1px solid color-mix(in srgb, var(--employee-color) 20%, transparent);
 }
 .employee-entry:hover .employee-avatar {
-  background: color-mix(in srgb, var(--employee-color) 20%, #14161c);
+  background: color-mix(in srgb, var(--employee-color) 24%, rgba(14, 20, 34, 0.44));
 }
 .employee-entry:focus-visible {
   outline: 2px solid #8499ed;
@@ -429,9 +429,12 @@
   position: relative;
   bottom: 0;
   padding: 12px;
-  border: 1px solid rgba(150, 160, 183, 0.17);
+  border: 1px solid var(--app-glass-border-strong);
   border-radius: 14px;
-  background: var(--surface, #14161c);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
+  box-shadow: inset 0 1px 0 var(--app-glass-highlight), var(--app-glass-shadow);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1102,8 +1105,8 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: var(--app-muted);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-muted);
+  border: 1px solid var(--app-glass-border);
   font-size: 14px;
 }
 .task-group-bubble {
@@ -1114,8 +1117,10 @@
   gap: 8px;
   padding: 12px;
   border-radius: 12px;
-  background: color-mix(in srgb, var(--app-surface) 84%, transparent);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border: 1px solid var(--app-glass-border);
   overflow-wrap: anywhere;
 }
 .task-group-bubble.kind-group_created {
@@ -1194,7 +1199,7 @@
   padding: 4px 12px;
   border-radius: 999px;
   font-size: 12px;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   color: var(--app-secondary);
 }
 .task-group-reply-box {
@@ -1214,7 +1219,8 @@
   flex-wrap: wrap;
   padding: 8px 12px;
   border-radius: 8px;
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   font-size: 12px;
   color: var(--app-secondary);
 }
@@ -1418,8 +1424,8 @@
 .workspace-stage .task-group-bubble.kind-step_delivered,
 .workspace-stage .task-group-bubble.kind-review_passed,
 .workspace-stage .task-group-bubble.kind-group_completed {
-  border-color: color-mix(in srgb, var(--app-success) 32%, var(--app-border));
-  background: color-mix(in srgb, var(--app-success-bg) 35%, var(--app-surface));
+  border-color: color-mix(in srgb, var(--app-success) 32%, var(--app-glass-border));
+  background: color-mix(in srgb, var(--app-success-bg) 35%, var(--app-glass-surface));
 }
 .workspace-stage .task-group-bubble.kind-user_reply {
   border-color: var(--app-accent-border);
@@ -1432,8 +1438,8 @@
   gap: 10px;
   padding: 6px 10px;
   border-radius: var(--app-radius-md, 8px);
-  border: 1px solid var(--app-border);
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
 }
 .workspace-stage .task-group-bubble-files .agent-file > a {
   min-width: 0;
@@ -1458,8 +1464,8 @@
 .workspace-stage .task-group-step-pill,
 .workspace-stage .task-group-member-chip {
   border-radius: var(--app-radius-sm, 6px);
-  background: var(--app-muted);
-  border-color: var(--app-border);
+  background: var(--app-glass-muted);
+  border-color: var(--app-glass-border);
 }
 .workspace-stage .employee-task-request {
   border-radius: 16px 16px 4px 16px;
@@ -1575,9 +1581,9 @@
   width: 100%;
   height: 36px;
   padding: 0 12px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: var(--app-radius-md, 8px);
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   color: var(--app-text);
   font: inherit;
   font-size: 13px;
@@ -2135,8 +2141,8 @@
   gap: 10px;
   padding: 12px;
   border-radius: var(--app-radius-md, 8px);
-  border: 1px solid var(--app-border);
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
 }
 .evolution-northstar-head {
   display: flex;

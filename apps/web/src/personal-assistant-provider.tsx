@@ -4327,32 +4327,34 @@ export function PersonalAssistantProvider({
     if (!workspaceChatOpen) setStage("chat");
     void subscription.send(value);
   };
-  const enginesButton = allowed && inWorkspace && (
-    <Button
-      size="small"
-      type="text"
-      title={
-        priority.account
-          ? priority.account.label +
-            " · " +
-            priority.state +
-            "，点击管理订阅优先"
-          : "选择或管理订阅账号"
+  const canManageEngines = allowed && inWorkspace;
+  const showCloudModels =
+    !externalMode &&
+    !desktopOnlyPrompt &&
+    (!docked || draftRoute?.kind === "site");
+  const modelEnginePicker = (showCloudModels || canManageEngines) && (
+    <AssistantModelPicker
+      catalog={modelCatalog.data}
+      value={chatModel}
+      onChange={setChatModel}
+      disabled={busy || voice.listening || gptVoice.active}
+      loading={showCloudModels ? modelCatalog.isFetching : false}
+      failed={showCloudModels ? !!modelCatalog.error : false}
+      refresh={() => void modelCatalog.refetch()}
+      canConfigure={canConfigureModelPicker}
+      onConfigure={() => setPickerConfigOpen(true)}
+      showModels={showCloudModels}
+      engines={
+        canManageEngines
+          ? {
+              available: true,
+              activeAccount: priority.account,
+              state: priority.state,
+              onOpen: () => setEnginesOpen(true),
+            }
+          : undefined
       }
-      disabled={voice.listening || gptVoice.active}
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={() => setEnginesOpen(true)}
-    >
-      {priority.account
-        ? (priority.account.engine === "codex" ? "Codex" : "Antigravity") +
-          " · " +
-          (chatModel !== AUTO_CHAT_MODEL_ID
-            ? "已锁定型号"
-            : priority.state === "已连接"
-              ? "订阅优先"
-              : priority.state)
-        : "多引擎"}
-    </Button>
+    />
   );
   const sender = (mode: boolean | "floating" | "codex" = false) => {
     const inDrawer = mode === true;
@@ -4493,7 +4495,7 @@ export function PersonalAssistantProvider({
             <span>{composerPlaceholder}</span>
           </button>
           <div className="assistant-compose-pill-actions">
-            {enginesButton}
+            {modelEnginePicker}
             <Button
               type="text"
               shape="circle"
@@ -4721,21 +4723,7 @@ export function PersonalAssistantProvider({
             }
             actions={
               <div className="assistant-send-actions">
-              {enginesButton}
-                {!externalMode && !desktopOnlyPrompt &&
-                  (!docked || draftRoute?.kind === "site") && (
-                  <AssistantModelPicker
-                    catalog={modelCatalog.data}
-                    value={chatModel}
-                    onChange={setChatModel}
-                    disabled={busy || voice.listening}
-                    loading={modelCatalog.isFetching}
-                    failed={!!modelCatalog.error}
-                    refresh={() => void modelCatalog.refetch()}
-                    canConfigure={canConfigureModelPicker}
-                    onConfigure={() => setPickerConfigOpen(true)}
-                  />
-                )}
+                {modelEnginePicker}
                 <Button
                   type="text"
                   shape="circle"

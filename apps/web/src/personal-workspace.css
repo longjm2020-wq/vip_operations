@@ -479,7 +479,7 @@
 }
 .personal-tool:hover,
 .personal-tool:focus-visible {
-  background: var(--app-muted);
+  background: var(--app-glass-surface-hover);
   color: var(--app-text);
   text-decoration: none;
 }

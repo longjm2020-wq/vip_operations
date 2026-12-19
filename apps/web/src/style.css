@@ -386,7 +386,7 @@ a {
 .page-search-control textarea.ant-input { overflow: auto !important; resize: none; scrollbar-width: none; white-space: pre; }
 .page-search-control textarea.ant-input::-webkit-scrollbar { display: none; }
 .page-search-control .ant-input::placeholder { color: var(--app-secondary); }
-.page-search-control[data-disabled] { border-color: var(--app-border); background: var(--app-muted); box-shadow: none; opacity: .7; }
+.page-search-control[data-disabled] { border-color: var(--app-glass-border); background: var(--app-glass-muted); box-shadow: none; opacity: .7; }
 .page-search-submit:disabled { cursor: default; }
 .workspace-subnav { overflow: hidden; }
 .workspace-path { min-width: 0; }
@@ -744,7 +744,7 @@ a {
 .table-operation-hints p { margin: 0 0 8px; }
 .table-operation-hints p:last-child { margin-bottom: 0; }
 pre {
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   padding: 16px;
   border-radius: 8px;
   overflow: auto;
@@ -854,9 +854,9 @@ pre {
 .entry-sheet thead th {
   position: sticky;
   top: 0;
-  background: rgba(17, 26, 44, 0.92);
-  backdrop-filter: blur(12px) saturate(135%);
-  -webkit-backdrop-filter: blur(12px) saturate(135%);
+  background: rgba(16, 24, 42, 0.78);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
   padding: 7px 10px;
   z-index: 2;
   font-size: 12.5px;

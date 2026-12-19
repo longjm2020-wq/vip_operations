@@ -259,8 +259,8 @@
   width: 100%;
   padding: 10px;
   border-radius: 10px;
-  border: 1px solid var(--app-border);
-  background: var(--app-bg);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   color: var(--app-secondary);
   font: inherit;
   font-size: 11px;
@@ -376,7 +376,7 @@
 .assistant-event-progress {
   height: 4px;
   border-radius: 4px;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   overflow: hidden;
 }
 .assistant-event-progress i {
@@ -524,7 +524,8 @@
   font-size: 12px;
   padding: 6px 8px;
   border-radius: 6px;
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   color: var(--app-accent);
 }
 .companion-details .companion-feedback {

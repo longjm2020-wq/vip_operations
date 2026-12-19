@@ -110,7 +110,7 @@
   border: 0;
   border-radius: 50%;
   color: var(--app-secondary);
-  background: color-mix(in srgb, var(--app-bg) 78%, transparent);
+  background: var(--app-glass-muted);
   font: inherit;
   font-size: 12px;
   cursor: pointer;
@@ -174,7 +174,9 @@
   border: 1px solid var(--core-line);
   border-radius: 999px;
   color: var(--core-blue);
-  background: color-mix(in srgb, var(--app-bg) 85%, transparent);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
   font: inherit;
   font-size: 11px;
   letter-spacing: 1px;

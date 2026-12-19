@@ -19,7 +19,8 @@
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   border-radius: 8px;
   min-width: 0;
 }
@@ -29,7 +30,8 @@
 }
 .compass-update-target {
   padding: 10px 12px;
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   border-radius: 6px;
 }
 .compass-update-target strong {
@@ -74,16 +76,16 @@
   place-items: center;
   width: 20px;
   height: 20px;
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-surface);
+  border: 1px solid var(--app-glass-border);
   border-radius: 50%;
 }
 .compass-update-steps .is-complete {
   color: var(--app-success);
 }
 .compass-update-steps .is-complete > span {
-  border-color: var(--app-border);
-  background: var(--app-muted);
+  border-color: var(--app-glass-border);
+  background: var(--app-glass-muted);
 }
 .compass-update-steps .is-current {
   color: var(--app-accent);
@@ -108,7 +110,7 @@
   display: block;
   width: 100%;
   height: auto;
-  background: var(--app-surface);
+  background: rgba(8, 13, 24, 0.34);
   cursor: pointer;
   user-select: none;
 }
@@ -169,7 +171,8 @@
   gap: 3px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
 }
 .compass-silent-progress-row-head {
   display: flex;

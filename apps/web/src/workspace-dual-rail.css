@@ -24,7 +24,9 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--app-bg);
+  background: var(--app-sider-glass);
+  backdrop-filter: var(--app-glass-frame-blur);
+  -webkit-backdrop-filter: var(--app-glass-frame-blur);
 }
 .workspace-dual-sidebar.is-merged-in-sider .workspace-sublist {
   background: transparent;
@@ -85,8 +87,8 @@
 }
 .workspace-sublist-subheader .ant-input-affix-wrapper {
   border-radius: 8px;
-  border-color: var(--app-border);
-  background: var(--app-surface);
+  border-color: var(--app-glass-border);
+  background: var(--app-glass-muted);
 }
 .workspace-sublist-scroll {
   flex: 1 1 auto;

@@ -102,7 +102,7 @@ export function CompetitorProductPreviewDialog({
           top: 8,
           right: 8,
           borderRadius: "50%",
-          background: "var(--app-elevated)",
+          background: "var(--app-glass-muted)",
         },
       }}
     >

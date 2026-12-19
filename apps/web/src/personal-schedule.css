@@ -60,7 +60,7 @@
   color: var(--app-accent);
 }
 .schedule-days button:hover {
-  background: var(--app-surface);
+  background: var(--app-glass-surface-hover);
 }
 .schedule-days button.selected {
   background: var(--app-accent-fill);

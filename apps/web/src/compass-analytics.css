@@ -118,11 +118,11 @@
   color: var(--app-subtle);
 }
 .compass-period-option:hover:not(:disabled) {
-  background: var(--app-muted);
+  background: var(--app-glass-surface-hover);
   color: var(--app-accent);
 }
 .compass-period-option[aria-pressed="true"] {
-  background: var(--app-muted);
+  background: var(--app-accent-soft);
   color: var(--app-accent);
   font-weight: 600;
 }
@@ -130,7 +130,7 @@
   color: var(--app-accent);
 }
 .compass-period-option:disabled {
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   color: var(--app-subtle);
   cursor: not-allowed;
 }
@@ -482,10 +482,10 @@
 }
 .compass-upload {
   text-align: center;
-  border: 1px dashed var(--app-border);
+  border: 1px dashed var(--app-glass-border-strong);
   border-radius: 8px;
   padding: 24px;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
 }
 .compass-upload .anticon {
   font-size: 28px;

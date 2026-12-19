@@ -3624,8 +3624,13 @@ test("核对发现已接收消息但模型失败时，保留服务器原因和�
 test("多引擎只从工作台主输入框发起，账号切换隔离上下文", async ({ page }) => {
   const { requests } = await desktopScenario(page, true, false);
   await page.goto("/my-workspace");
-  const launch = page.getByRole("button", {name:"多引擎",exact:true}).first();
+  const launch = page.locator(".assistant-model-picker:visible").first();
   await expect(launch).toBeVisible({timeout:30000});
+  const openEngines = async () => {
+    await launch.click();
+    const item = page.locator(".assistant-model-dropdown:visible").getByText("多引擎 · 订阅账号");
+    if (await item.isVisible().catch(() => false)) await item.click();
+  };
   const calls: {profile:string;prompt:string}[]=[];
   await page.exposeFunction("recordSubscription", (body:{profile:string;prompt:string})=>calls.push(body));
   await page.evaluate(() => {
@@ -3646,7 +3651,7 @@ test("多引擎只从工作台主输入框发起，账号切换隔离上下文",
   });
   await page.locator(".assistant-compose-pill-trigger:visible").first().click();
   await page.locator(".assistant-compose:visible textarea:visible").first().fill("分析上周采购");
-  await launch.click();
+  await openEngines();
   const dialog=page.locator(".xuti-engines:visible");
   await expect(dialog).toBeVisible();
   await expect(dialog.locator("textarea")).toHaveCount(0);
@@ -3699,8 +3704,13 @@ test("多引擎只从工作台主输入框发起，账号切换隔离上下文",
 test("订阅流式回答、同账号新聊天与历史续聊互不串线", async ({ page }) => {
   const { requests } = await desktopScenario(page, true, false);
   await page.goto("/my-workspace");
-  const launch = page.getByRole("button", { name: "多引擎", exact: true }).first();
+  const launch = page.locator(".assistant-model-picker:visible").first();
   await expect(launch).toBeVisible({ timeout: 30000 });
+  const openEngines = async () => {
+    await launch.click();
+    const item = page.locator(".assistant-model-dropdown:visible").getByText("多引擎 · 订阅账号");
+    if (await item.isVisible().catch(() => false)) await item.click();
+  };
   await page.evaluate(() => {
     const w = window as any;
     Object.assign(w.xutiDesktop, { subscriptionEngines: true, subscriptionStreaming: true, version: "1.17.0" });
@@ -3735,7 +3745,7 @@ test("订阅流式回答、同账号新聊天与历史续聊互不串线", async
       });
     };
   });
-  await launch.click();
+  await openEngines();
   await page.locator(".xuti-engines:visible").getByText("使用此账号", { exact: true }).click();
   const input = page.locator(".chat-codex-composer-wrap:visible textarea:visible").first();
   const history = page.locator(".chat-codex-scroll .xe-workspace");
@@ -3784,8 +3794,13 @@ test("订阅流式回答、同账号新聊天与历史续聊互不串线", async
 test("订阅能力设置与附件只发给当前 CLI，代码须手动运行", async ({ page }) => {
   const { requests } = await desktopScenario(page, true, false);
   await page.goto("/my-workspace");
-  const launch = page.getByRole("button", { name: "多引擎", exact: true }).first();
+  const launch = page.locator(".assistant-model-picker:visible").first();
   await expect(launch).toBeVisible({ timeout: 30000 });
+  const openEngines = async () => {
+    await launch.click();
+    const item = page.locator(".assistant-model-dropdown:visible").getByText("多引擎 · 订阅账号");
+    if (await item.isVisible().catch(() => false)) await item.click();
+  };
   await page.evaluate(() => {
     const w = window as any;
     Object.assign(w.xutiDesktop, { subscriptionEngines: true, subscriptionStreaming: true, subscriptionOptions: true, version: "1.17.0" });
@@ -3803,7 +3818,7 @@ test("订阅能力设置与附件只发给当前 CLI，代码须手动运行", a
       return { success: true, text: body.format === "json" ? '{"answer":"结构回复","points":[]}' : "```js\nconsole.log(6*7, typeof fetch)\n```", continuation: body.id, searched: body.search === "live", recorded: true };
     };
   });
-  await launch.click();
+  await openEngines();
   await page.locator(".xuti-engines:visible").getByText("使用此账号", { exact: true }).click();
   const input = page.locator(".chat-codex-composer-wrap:visible textarea:visible").first();
   const pick = page.locator('.chat-codex-composer-wrap:visible input[aria-label="选择订阅附件"]').first();
@@ -3857,10 +3872,13 @@ test("各账号额度环与窗口进度按官方回执隔离且刷新不发起�
 }, testInfo) => {
   const { state } = await desktopScenario(page, true, false);
   await page.goto("/my-workspace");
-  const launch = page
-    .getByRole("button", { name: "多引擎", exact: true })
-    .first();
+  const launch = page.locator(".assistant-model-picker:visible").first();
   await expect(launch).toBeVisible({ timeout: 30000 });
+  const openEngines = async () => {
+    await launch.click();
+    const item = page.locator(".assistant-model-dropdown:visible").getByText("多引擎 · 订阅账号");
+    if (await item.isVisible().catch(() => false)) await item.click();
+  };
   await page.evaluate(() => {
     const w = window as any;
     Object.assign(w.xutiDesktop, {
@@ -3945,7 +3963,7 @@ test("各账号额度环与窗口进度按官方回执隔离且刷新不发起�
       };
     };
   });
-  await launch.click();
+  await openEngines();
   const dialog = page.locator(".xuti-engines:visible");
   await expect(dialog.locator(".xe-ring")).toHaveText(["42%", "17%"]);
   await expect(

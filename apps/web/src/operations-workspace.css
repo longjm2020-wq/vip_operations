@@ -8,9 +8,9 @@
   width: 32px;
   height: 32px;
   margin-left: 12px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: 8px;
-  background: var(--app-surface);
+  background: var(--app-glass-surface);
   color: var(--app-secondary);
   font-size: 16px;
   transition:
@@ -20,8 +20,8 @@
 }
 .operations-integration-link:hover {
   color: var(--app-accent);
-  background: var(--app-muted);
-  border-color: var(--app-border-strong);
+  background: var(--app-glass-surface-hover);
+  border-color: var(--app-glass-border-strong);
 }
 .operations-integration-link:focus-visible {
   outline: 2px solid var(--app-accent);
@@ -88,7 +88,7 @@
 }
 .operations-entry-link--locked .operations-entry-icon {
   color: var(--app-secondary);
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
 }
 .operations-entry-link p {
   font-size: 12px;

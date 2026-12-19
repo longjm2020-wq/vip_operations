@@ -1,6 +1,6 @@
 .public-compass-report {
   min-height: 100vh;
-  background: var(--app-muted);
+  background: transparent;
 }
 .public-compass-report > header {
   display: flex;
@@ -8,7 +8,10 @@
   align-items: center;
   gap: 12px;
   padding: 18px max(24px, calc((100vw - 1180px) / 2));
-  background: var(--app-surface);
+  background: var(--app-header-glass);
+  backdrop-filter: var(--app-glass-frame-blur);
+  -webkit-backdrop-filter: var(--app-glass-frame-blur);
+  border-bottom: 1px solid var(--app-glass-border);
   border-bottom: 1px solid var(--app-border);
 }
 .public-compass-report > header > div {
@@ -52,9 +55,11 @@
   align-items: center;
   gap: 16px;
   padding: 16px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: 10px;
-  background: var(--app-muted);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
 }
 .compass-share-result > div {
   min-width: 0;

@@ -56,14 +56,22 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   margin-top: 12px;
 }
 .assistant-model-picker.ant-btn {
-  height: 30px;
-  padding-inline: 7px;
-  gap: 7px;
+  height: 28px;
+  padding-inline: 8px;
+  gap: 6px;
+  border-radius: var(--app-radius-md, 8px);
   max-width: min(230px, 40vw);
   color: var(--app-text);
   font-size: 12px;
   font-weight: 500;
   box-shadow: none;
+  transition:
+    background-color 150ms var(--app-ease),
+    color 150ms var(--app-ease);
+}
+.assistant-model-picker.ant-btn:not(:disabled):hover {
+  background: var(--app-glass-surface-hover) !important;
+  color: var(--app-text);
 }
 .assistant-model-picker > span:not(.anticon) {
   overflow: hidden;
@@ -71,18 +79,53 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   white-space: nowrap;
 }
 .assistant-model-picker .anticon-down {
-  font-size: 9px;
+  font-size: 10px;
   color: var(--app-secondary);
+}
+.assistant-model-dropdown .ant-dropdown-menu {
+  min-width: 248px;
+  padding: 6px !important;
+  border-radius: var(--app-radius-lg, 12px) !important;
+  background: var(--app-glass-elevated) !important;
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
+  border: 1px solid var(--app-glass-border-strong) !important;
+  box-shadow:
+    inset 0 1px 0 var(--app-glass-highlight),
+    var(--app-overlay-shadow) !important;
+}
+.assistant-model-dropdown .ant-dropdown-menu-item {
+  border-radius: var(--app-radius-md, 8px) !important;
+  padding: 8px 10px !important;
+  margin-block: 1px !important;
+}
+.assistant-model-dropdown .ant-dropdown-menu-item-divider {
+  margin: 4px 6px !important;
+  background: var(--app-glass-border) !important;
 }
 .assistant-model-option {
   display: grid;
-  gap: 3px;
-  max-width: min(300px, 70vw);
+  gap: 2px;
+  min-width: 0;
+  max-width: min(312px, 72vw);
   white-space: normal;
   overflow-wrap: anywhere;
 }
+.assistant-model-option-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.assistant-model-option-meta {
+  font-size: 11px;
+  color: var(--app-accent);
+  font-weight: 400;
+  white-space: nowrap;
+}
 .assistant-model-option small {
   font-size: 11px;
+  line-height: 1.45;
   color: var(--app-secondary);
 }
 .assistant-dictation-button.ant-btn {
@@ -299,11 +342,13 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   }
 }
 .assistant-compose .ant-sender {
-  background: color-mix(in srgb, var(--app-bg) 85%, transparent);
-  border-color: var(--app-border);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
+  border-color: var(--app-glass-border-strong);
   box-shadow:
-    0 0 0 4px color-mix(in srgb, var(--app-accent-border) 3%, transparent),
-    0 10px 30px var(--app-shadow);
+    inset 0 1px 0 var(--app-glass-highlight),
+    var(--app-overlay-shadow);
   border-radius: 20px;
   animation: assistant-compose-expand 0.16s ease-out;
 }
@@ -336,8 +381,8 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
     background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 .assistant-compose-pill:hover {
-  border-color: color-mix(in srgb, var(--app-accent-border) 68%, var(--app-border));
-  background: color-mix(in srgb, var(--app-bg) 94%, transparent);
+  border-color: color-mix(in srgb, var(--app-accent-border) 68%, var(--app-glass-border-strong));
+  background: var(--app-glass-surface-hover);
 }
 .assistant-compose-pill-leading {
   display: inline-flex;
@@ -610,11 +655,11 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   line-height: 1.7;
 }
 .personal-assistant-drawer .ant-drawer-body {
-  background: var(--app-bg);
+  background: transparent;
   padding: 22px;
 }
 .personal-assistant-drawer .ant-drawer-content {
-  background: var(--app-bg);
+  background: transparent;
 }
 .personal-assistant-drawer .ant-drawer-title {
   color: var(--app-text);
@@ -755,7 +800,8 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   color: var(--app-accent);
   padding: 6px 10px;
   border-radius: 8px;
-  background: var(--app-surface);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
   font-size: 12px;
 }
 .assistant-tool-links .anticon {
@@ -799,12 +845,9 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   overflow: hidden;
   border: 1px solid rgba(154, 184, 248, 0.16);
   border-radius: 22px;
-  background:
-    radial-gradient(640px 280px at 14% 0%, rgba(68, 122, 255, 0.12), transparent 64%),
-    radial-gradient(520px 260px at 88% 100%, rgba(36, 190, 210, 0.08), transparent 66%),
-    linear-gradient(170deg, rgba(16, 22, 36, 0.88) 0%, rgba(11, 16, 28, 0.92) 100%);
-  backdrop-filter: blur(30px) saturate(150%);
-  -webkit-backdrop-filter: blur(30px) saturate(150%);
+  background: rgba(14, 21, 36, 0.72);
+  backdrop-filter: blur(28px) saturate(148%);
+  -webkit-backdrop-filter: blur(28px) saturate(148%);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.11),
     0 28px 80px rgba(0, 0, 0, 0.54),
@@ -988,9 +1031,11 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 .assistant-screen .assistant-schedule-proposal,
 .assistant-screen .assistant-team-message {
   border-radius: 14px;
-  border: 1px solid color-mix(in srgb, var(--app-border) 78%, transparent);
-  background: color-mix(in srgb, var(--app-surface) 90%, transparent);
-  box-shadow: 0 2px 12px color-mix(in srgb, var(--app-shadow) 35%, transparent);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  box-shadow: inset 0 1px 0 var(--app-glass-highlight), var(--app-glass-shadow);
 }
 .assistant-screen .assistant-status {
   margin-bottom: 18px;
@@ -1003,8 +1048,8 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 }
 .assistant-screen .assistant-empty > button {
   border-radius: 12px;
-  background: color-mix(in srgb, var(--app-surface) 82%, transparent);
-  border: 1px solid color-mix(in srgb, var(--app-border) 75%, transparent);
+  background: var(--app-glass-surface);
+  border: 1px solid var(--app-glass-border);
   transition:
     border-color 150ms var(--app-ease),
     background-color 150ms var(--app-ease),
@@ -1012,27 +1057,27 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 }
 .assistant-screen .assistant-empty > button:hover {
   border-color: var(--app-accent-border);
-  background: color-mix(in srgb, var(--app-accent) 7%, var(--app-surface));
+  background: var(--app-glass-surface-hover);
   transform: translateY(-1px);
 }
 .assistant-screen .assistant-compose .ant-sender {
-  background: rgba(20, 28, 46, 0.74);
-  border: 1px solid rgba(154, 184, 248, 0.18);
+  background: var(--app-glass-elevated);
+  border: 1px solid var(--app-glass-border-strong);
   border-radius: 18px;
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 12px 32px rgba(0, 0, 0, 0.34);
+    inset 0 1px 0 var(--app-glass-highlight),
+    var(--app-overlay-shadow);
   transition: border-color 160ms var(--app-ease), box-shadow 160ms var(--app-ease), background-color 160ms var(--app-ease);
 }
 .assistant-screen .assistant-compose .ant-sender:focus-within {
-  background: rgba(24, 34, 56, 0.84);
-  border-color: rgba(110, 158, 255, 0.56);
+  background: rgba(20, 30, 50, 0.48);
+  border-color: color-mix(in srgb, var(--app-accent) 56%, var(--app-glass-border-strong));
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 0 0 3px rgba(78, 141, 245, 0.16),
-    0 14px 36px rgba(0, 0, 0, 0.42);
+    inset 0 1px 0 var(--app-glass-highlight),
+    0 0 0 2px color-mix(in srgb, var(--app-accent) 18%, transparent),
+    var(--app-overlay-shadow);
 }
 
 .assistant-screen .assistant-compose-pill {
@@ -1106,20 +1151,20 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 }
 .assistant-desktop-entry .ant-select-selector {
   border-radius: 999px !important;
-  background: color-mix(in srgb, var(--app-surface) 82%, transparent) !important;
-  border-color: color-mix(in srgb, var(--app-border) 55%, transparent) !important;
+  background: var(--app-glass-muted) !important;
+  border-color: var(--app-glass-border) !important;
 }
 .assistant-desktop-entry .ant-btn {
   color: var(--app-secondary);
-  background: color-mix(in srgb, var(--app-surface) 82%, transparent);
-  border: 1px solid color-mix(in srgb, var(--app-border) 55%, transparent);
+  background: var(--app-glass-muted);
+  border: 1px solid var(--app-glass-border);
   border-radius: 999px;
   padding-inline: 12px;
 }
 .assistant-desktop-entry .ant-btn:hover {
   color: var(--app-text);
   border-color: var(--app-accent-border);
-  background: color-mix(in srgb, var(--app-accent) 10%, var(--app-surface));
+  background: var(--app-glass-surface-hover);
 }
 .assistant-desktop-heading {
   display: flex;
@@ -1155,8 +1200,8 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   font-size: 12px;
   line-height: 18px;
   color: var(--app-secondary);
-  background: color-mix(in srgb, var(--app-surface) 86%, transparent);
-  border: 1px solid color-mix(in srgb, var(--app-border) 48%, transparent);
+  background: var(--app-glass-muted);
+  border: 1px solid var(--app-glass-border);
 }
 .assistant-desktop-inline-status.is-online {
   color: var(--app-success);
@@ -1267,8 +1312,8 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 .assistant-desktop-item {
   padding: 10px 14px;
   margin: 0;
-  border: 1px solid color-mix(in srgb, var(--app-border) 50%, transparent);
-  background: color-mix(in srgb, var(--app-surface) 76%, transparent);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
   border-radius: 10px;
   overflow-wrap: anywhere;
   transition:
@@ -1277,8 +1322,8 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
     background-color 150ms ease;
 }
 .assistant-desktop-item.is-selected {
-  border-color: color-mix(in srgb, var(--app-accent) 45%, var(--app-border));
-  background: color-mix(in srgb, var(--app-accent) 6%, var(--app-surface));
+  border-color: color-mix(in srgb, var(--app-accent) 45%, var(--app-glass-border));
+  background: color-mix(in srgb, var(--app-accent-soft) 45%, var(--app-glass-surface));
 }
 .assistant-desktop-item.is-offline {
   padding: 8px 14px;
@@ -2007,8 +2052,8 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
 }
 .chat-codex-search .ant-input-affix-wrapper {
   border-radius: var(--app-radius-md, 8px);
-  border-color: var(--app-border);
-  background: var(--app-muted);
+  border-color: var(--app-glass-border);
+  background: var(--app-glass-muted);
 }
 .chat-codex-new-btn {
   display: flex;
@@ -2018,9 +2063,9 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   height: 36px;
   margin-bottom: 12px;
   padding: 0 12px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: var(--app-radius-md, 8px);
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   color: var(--app-text);
   font: inherit;
   font-size: 13px;

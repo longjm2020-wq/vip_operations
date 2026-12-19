@@ -106,7 +106,7 @@
   flex: 1;
   border-radius: 4px;
   height: 6px;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   overflow: hidden;
 }
 .competitor-bar-track i {
@@ -137,7 +137,7 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   border-radius: 6px;
   position: relative;
   color: var(--app-subtle);
@@ -176,7 +176,7 @@
   height: 70px;
   object-fit: contain;
   border-radius: 4px;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
 }
 .competitor-bar-code {
   width: 100%;
@@ -206,7 +206,9 @@
   top: 8px;
   right: 8px;
   z-index: 1;
-  background: var(--app-elevated);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
 }
 .competitor-product-preview-enlarge {
   display: block;
@@ -226,7 +228,7 @@
   height: 320px;
   max-height: 45dvh;
   object-fit: contain;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
 }
 .competitor-product-preview .competitor-product-preview-card {
   border: 0;
@@ -305,10 +307,10 @@
   gap: 6px;
   align-items: center;
   padding: 8px 16px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: 6px;
   cursor: pointer;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   color: var(--app-accent);
 }
 .competitor-bookmark {
@@ -365,7 +367,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   margin-right: 7px;
 }
 .competitor-crawl-line > span > i.enabled {

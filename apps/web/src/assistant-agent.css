@@ -172,8 +172,8 @@
   min-width: 0;
   padding: 9px 11px;
   border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--app-glass-border) 95%, transparent);
-  background: color-mix(in srgb, var(--app-surface) 44%, transparent);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
   color: var(--app-text);
   text-decoration: none;
   transition:
@@ -184,7 +184,7 @@
 .agent-citation-card:hover {
   transform: translateY(-1px);
   border-color: color-mix(in srgb, var(--app-accent-border) 68%, transparent);
-  background: color-mix(in srgb, var(--app-accent) 9%, var(--app-surface));
+  background: color-mix(in srgb, var(--app-accent-soft) 45%, var(--app-glass-surface));
   color: var(--app-text);
 }
 .agent-citation-index {

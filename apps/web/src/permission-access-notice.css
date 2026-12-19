@@ -25,7 +25,7 @@
   height: 42px;
   flex-shrink: 0;
   border-radius: 10px;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   color: var(--app-accent);
   font-size: 20px;
 }

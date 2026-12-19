@@ -784,7 +784,7 @@ export function VipStyle360Drawer({
                       padding: 10,
                       borderRadius: 8,
                       border: "1px solid var(--app-border)",
-                      background: "var(--app-muted)",
+                      background: "var(--app-glass-muted)",
                     }}
                   >
                     <Space

@@ -24,9 +24,11 @@
   width: var(--compass-tooltip-width);
   box-sizing: border-box;
   padding: 12px 14px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: 10px;
-  background: var(--app-muted);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
   color: var(--app-text);
   box-shadow: 0 4px 16px var(--app-shadow);
   font-size: 12px;

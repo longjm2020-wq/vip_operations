@@ -48,7 +48,7 @@
   width: 36px;
   height: 36px;
   border-radius: var(--app-radius-md, 8px);
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   color: var(--app-accent);
   font-size: 16px;
   flex-shrink: 0;
@@ -150,8 +150,8 @@
   gap: 12px;
   padding: 10px 12px;
   border-radius: var(--app-radius-md, 8px);
-  border: 1px solid var(--app-border);
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   color: var(--app-text);
   font-size: 13px;
   text-align: left;
@@ -279,8 +279,8 @@
   border-radius: var(--app-radius-sm, 6px);
   font-size: 12px;
   font-weight: 600;
-  background: var(--app-surface);
-  border: 1px solid var(--app-border);
+  background: var(--app-glass-surface);
+  border: 1px solid var(--app-glass-border);
   color: var(--app-text);
   flex-shrink: 0;
 }

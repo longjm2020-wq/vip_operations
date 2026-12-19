@@ -18,7 +18,7 @@
 }
 .compass-mini-trend:hover,
 .compass-mini-trend:focus-visible {
-  background: var(--app-muted);
+  background: var(--app-glass-surface-hover);
   border-color: var(--app-border);
   outline: none;
 }
@@ -85,7 +85,10 @@
   top: 4px;
   width: 180px;
   padding: 10px;
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border-strong);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
   border: 1px solid var(--app-border);
   border-radius: 8px;
   box-shadow: 0 4px 14px var(--app-shadow);

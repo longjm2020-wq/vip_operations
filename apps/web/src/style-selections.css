@@ -557,7 +557,7 @@
   line-height: 18px;
   font-size: 11px;
   color: var(--app-secondary);
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   border: 0;
   border-radius: 4px;
 }

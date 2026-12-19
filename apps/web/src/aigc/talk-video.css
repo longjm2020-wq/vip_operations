@@ -140,8 +140,9 @@
   place-items: center;
   margin: 12px 0;
   padding: 8px;
-  border-radius: 8px;
-  background: var(--app-bg);
+  border-radius: var(--app-radius-md, 8px);
+  border: 1px solid var(--app-glass-border);
+  background: rgba(6, 10, 20, 0.36);
 }
 
 .talk-video-player video {
@@ -183,9 +184,9 @@
 .talk-video-lip-sync-file input::file-selector-button {
   padding: 5px 8px;
   margin-inline-end: 8px;
-  border: 1px solid var(--app-border);
-  border-radius: 6px;
-  background: var(--app-bg);
+  border: 1px solid var(--app-glass-border-strong);
+  border-radius: var(--app-radius-sm, 6px);
+  background: var(--app-glass-muted);
   color: inherit;
   cursor: pointer;
 }
@@ -238,8 +239,9 @@
 .talk-video-shot {
   min-width: 0;
   padding: 8px;
-  border-radius: 8px;
-  background: var(--app-bg);
+  border-radius: var(--app-radius-md, 8px);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   overflow-wrap: anywhere;
 }
 
@@ -248,8 +250,8 @@
   height: 96px;
   display: block;
   object-fit: contain;
-  border-radius: 6px;
-  background: var(--app-muted);
+  border-radius: var(--app-radius-sm, 6px);
+  background: rgba(8, 13, 24, 0.28);
   margin-bottom: 8px;
 }
 
@@ -309,8 +311,8 @@
   width: 100%;
   aspect-ratio: 1;
   object-fit: contain;
-  background: var(--app-bg);
-  border-radius: 4px;
+  background: var(--app-glass-muted);
+  border-radius: var(--app-radius-xs, 4px);
 }
 
 .talk-video-fee {

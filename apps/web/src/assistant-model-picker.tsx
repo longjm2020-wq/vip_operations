@@ -1,5 +1,6 @@
 import { Button, Dropdown } from "antd";
 import {
+  ApiOutlined,
   DownOutlined,
   ReloadOutlined,
   SettingOutlined,
@@ -22,6 +23,14 @@ export {
   resolveAssistantModelPickerState,
 } from "../../../packages/contracts/src/assistant-model-picker";
 
+export type AssistantEnginesEntry = {
+  available: boolean;
+  activeAccount?: { engine: "codex" | "antigravity"; label: string };
+  state?: string;
+  onOpen: () => void;
+};
+
+/** 合并后的对话模型与桌面多引擎选择器，保持底部工具栏单一、克制的微透入口。 */
 export function AssistantModelPicker({
   catalog,
   value,
@@ -32,6 +41,8 @@ export function AssistantModelPicker({
   refresh,
   canConfigure,
   onConfigure,
+  engines,
+  showModels = true,
 }: {
   catalog?: AgentCatalog;
   value?: string;
@@ -43,17 +54,70 @@ export function AssistantModelPicker({
   /** 仅超级管理员可见：打开对话可选模型列表配置弹窗 */
   canConfigure?: boolean;
   onConfigure?: () => void;
+  /** 可选：合并展示的桌面多引擎订阅优先入口 */
+  engines?: AssistantEnginesEntry;
+  /** 是否包含云端模型下拉；为 false 时仅保留多引擎直达按钮 */
+  showModels?: boolean;
 }) {
   const { models, selectedId, title, isAutoRouting } =
     resolveAssistantModelPickerState({
       catalog,
       value,
     });
+  const engineName = engines?.activeAccount
+    ? engines.activeAccount.engine === "codex"
+      ? "Codex"
+      : "Antigravity"
+    : "";
+  const engineStatus = engines?.activeAccount
+    ? engines.state === "已连接"
+      ? "订阅优先"
+      : engines.state || "订阅优先"
+    : "";
+  const usingSubscriptionPriority =
+    Boolean(engines?.activeAccount) && isAutoRouting && showModels;
+  const triggerLabel = !showModels
+    ? engines?.activeAccount
+      ? `${engineName} · ${engineStatus}`
+      : "多引擎"
+    : usingSubscriptionPriority
+      ? `${engineName} · ${engineStatus}`
+      : title;
+  const triggerTitle = !showModels
+    ? engines?.activeAccount
+      ? `${engines.activeAccount.label} · ${engines.state || "已连接"}，点击管理订阅优先`
+      : "选择或管理订阅账号"
+    : usingSubscriptionPriority && engines?.activeAccount
+      ? `${engines.activeAccount.label} · ${engines.state || "已连接"}（优先走桌面订阅，异常自动切云端）`
+      : isAutoRouting
+        ? "智能性价比：简单任务自动走极速低价档，复杂任务自动升档旗舰"
+        : title;
+
+  if (!showModels) {
+    if (!engines?.available) return null;
+    return (
+      <Button
+        type="text"
+        size="small"
+        className="assistant-model-picker"
+        aria-label={triggerLabel}
+        title={triggerTitle}
+        disabled={disabled}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={engines.onOpen}
+      >
+        {engines.activeAccount ? <ThunderboltOutlined /> : <ApiOutlined />}
+        <span>{triggerLabel}</span>
+      </Button>
+    );
+  }
+
   return (
     <Dropdown
       trigger={["click"]}
       disabled={disabled}
       placement="topRight"
+      classNames={{ root: "assistant-model-dropdown" }}
       menu={{
         style: { maxHeight: "min(560px, 70vh)", overflowY: "auto" },
         selectable: true,
@@ -65,11 +129,17 @@ export function AssistantModelPicker({
                   key: AUTO_CHAT_MODEL_ID,
                   label: (
                     <div className="assistant-model-option">
-                      <span>
-                        <ThunderboltOutlined style={{ marginRight: 5 }} />
-                        智能性价比（推荐）
+                      <span className="assistant-model-option-head">
+                        <span>
+                          <ThunderboltOutlined style={{ marginRight: 6 }} />
+                          智能性价比（推荐）
+                        </span>
                       </span>
-                      <small>按任务难易自动分级路由 · 省 70%~88% 算力</small>
+                      <small>
+                        {engines?.activeAccount
+                          ? `优先走 ${engineName}（${engines.activeAccount.label}），异常自动切云端`
+                          : "按任务难易自动路由 · 省 70%~88% 算力"}
+                      </small>
                     </div>
                   ),
                 },
@@ -105,6 +175,28 @@ export function AssistantModelPicker({
                 },
               ]
             : []),
+          ...(engines?.available
+            ? [
+                { type: "divider" as const },
+                {
+                  key: "engines",
+                  icon: <ApiOutlined />,
+                  label: (
+                    <div className="assistant-model-option">
+                      <span className="assistant-model-option-head">
+                        <span>多引擎 · 订阅账号</span>
+                        <span className="assistant-model-option-meta">
+                          {engines.activeAccount
+                            ? `${engineName} · ${isAutoRouting ? engineStatus : "已锁定云端模型"}`
+                            : "未开启"}
+                        </span>
+                      </span>
+                      <small>切换 Codex / Antigravity 直聊或设为优先</small>
+                    </div>
+                  ),
+                },
+              ]
+            : []),
           { type: "divider" as const },
           {
             key: "refresh",
@@ -127,6 +219,8 @@ export function AssistantModelPicker({
             refresh();
           } else if (key === "configure") {
             onConfigure?.();
+          } else if (key === "engines") {
+            engines?.onOpen();
           } else {
             onChange(key);
           }
@@ -138,16 +232,15 @@ export function AssistantModelPicker({
         size="small"
         className="assistant-model-picker"
         aria-label="选择对话模型"
-        title={
-          isAutoRouting
-            ? "智能性价比：简单任务自动走极速低价档，复杂任务自动升档旗舰"
-            : title
-        }
+        title={triggerTitle}
         disabled={disabled}
         loading={loading}
+        onMouseDown={(event) => event.preventDefault()}
       >
-        {isAutoRouting && <ThunderboltOutlined />}
-        <span>{title}</span>
+        {(isAutoRouting || usingSubscriptionPriority) && (
+          <ThunderboltOutlined />
+        )}
+        <span>{triggerLabel}</span>
         <DownOutlined />
       </Button>
     </Dropdown>

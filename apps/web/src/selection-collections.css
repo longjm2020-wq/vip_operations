@@ -1,6 +1,6 @@
 
-.collection-public { max-width: 1180px; margin: auto; padding: 16px; min-height:100dvh; background:var(--app-muted); box-sizing:border-box; }
-.collection-public header { position:sticky;top:0;z-index:10;background:var(--app-muted);padding:12px 0; }
+.collection-public { max-width: 1180px; margin: auto; padding: 16px; min-height:100dvh; background:transparent; box-sizing:border-box; }
+.collection-public header { position:sticky;top:0;z-index:10;background:var(--app-header-glass);backdrop-filter:var(--app-glass-frame-blur);-webkit-backdrop-filter:var(--app-glass-frame-blur);border-bottom:1px solid var(--app-glass-border);padding:12px 0; }
 .collection-public h1 { font-size:22px;margin:0 0 8px;overflow-wrap:anywhere; }
 .collection-public header .ant-input-search { margin-top:12px; }
 .collection-layout { display:grid;grid-template-columns:210px minmax(0,1fr);gap:16px; }
@@ -10,12 +10,12 @@
 .collection-images {display:flex;flex-wrap:wrap;gap:12px;margin:12px 0;}
 .collection-images > div {width:120px;display:flex;flex-direction:column;gap:6px;}
 .collection-images .ant-image-img {width:120px;height:120px;object-fit:contain;}
-.collection-image-missing {height:120px;background:var(--app-muted);display:grid;place-items:center;color:var(--app-secondary);}
+.collection-image-missing {height:120px;background:var(--app-glass-muted);border:1px solid var(--app-glass-border);border-radius:var(--app-radius-sm, 6px);display:grid;place-items:center;color:var(--app-secondary);}
 .collection-public .ant-input-number {width:100%;}
 .collection-submit-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 12px;}
 .collection-submit-toolbar>span{color:var(--app-secondary);}
 #collection-photos h3 span[aria-label="必填"]{color:var(--app-danger);}
-.collection-internal-correction{margin:16px 0;padding:12px;border:1px solid var(--app-border);border-radius:8px;background:var(--app-muted);}
+.collection-internal-correction{margin:16px 0;padding:12px;border:1px solid var(--app-glass-border);border-radius:var(--app-radius-md, 8px);background:var(--app-glass-surface);backdrop-filter:var(--app-glass-blur);-webkit-backdrop-filter:var(--app-glass-blur);}
 .collection-internal-correction .ant-space{display:flex;margin:8px 0;}
 @media(max-width:650px){.collection-public{padding:10px;width:100%;}.collection-layout{display:block;}.collection-layout aside{max-height:160px;margin-bottom:12px;}.collection-fields{grid-template-columns:1fr;}.collection-public .ant-card-body{padding:14px;}.collection-public input,.collection-public textarea,.collection-public .ant-select{font-size:16px!important;}}
 
@@ -45,11 +45,11 @@
 
 .collection-table-view{max-width:100%;}
 .collection-table-scroll{max-width:100%;overflow-x:auto;}
-.collection-data-table{width:100%;min-width:1500px;border-collapse:collapse;background:var(--app-surface);table-layout:fixed;}
+.collection-data-table{width:100%;min-width:1500px;border-collapse:collapse;background:var(--app-glass-surface);backdrop-filter:var(--app-glass-blur);-webkit-backdrop-filter:var(--app-glass-blur);table-layout:fixed;}
 .collection-data-table caption{text-align:left;padding:8px;color:var(--app-secondary);}
-.collection-data-table th,.collection-data-table td{padding:10px;border:1px solid var(--app-border);text-align:left;overflow-wrap:anywhere;vertical-align:top;}
-.collection-data-table th{background:var(--app-muted);}
-.collection-table-active{background:var(--app-muted);}
+.collection-data-table th,.collection-data-table td{padding:10px;border:1px solid var(--app-glass-border);text-align:left;overflow-wrap:anywhere;vertical-align:top;}
+.collection-data-table th{background:var(--app-glass-muted);}
+.collection-table-active{background:var(--app-accent-soft);}
 .collection-table-photo{display:flex;flex-direction:column;gap:4px;}
 .collection-table-photo .ant-image-img{width:70px;height:70px;object-fit:contain;}
 @media(max-width:650px){
@@ -64,7 +64,7 @@
  .collection-data-table .ant-tag{white-space:normal;}
 }
 
-.collection-editor-drawer .ant-drawer-body{padding:16px;background:var(--app-muted);}
+.collection-editor-drawer .ant-drawer-body{padding:16px;background:transparent;}
 .collection-drawer-body{padding:0;min-height:0;max-width:100%;}
 .collection-drawer-body .ant-alert{margin-bottom:12px;}
 @media(max-width:650px){

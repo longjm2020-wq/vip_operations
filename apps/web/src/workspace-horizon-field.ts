@@ -1,8 +1,8 @@
 /**
- * 「事件视界」工作台动态背景的引力透镜偏折、开普勒吸积盘粒子与引力涟漪计算模块。
+ * 「事件视界」工作台动态背景的广域弱引力透镜偏折、开普勒吸积盘粒子与潮汐微光计算模块。
  * 1. 基于开普勒角速度分布与倾斜椭圆投影生成银蓝吸积盘星尘环；
- * 2. 结合黑洞中心奇点与鼠标次级引力质量，对背景时空微格与星点施加连续平滑的光线偏折；
- * 3. 鼠标滑过与点击触发环形引力波前向外扩散并伴随粒子多普勒提亮。
+ * 2. 结合黑洞中心奇点与鼠标广域次级弱引力质量，对背景时空微格与星点施加连续平滑的径向光线偏折；
+ * 3. 鼠标经过引发温和切向轨道潮汐拖曳，点击沿星尘带轻柔扫过冷银潮汐微光（无水波圈）。
  */
 
 export type HorizonPointer = {
@@ -196,21 +196,20 @@ export function applyGravitationalLensing(
     strain = Math.min(1, force * 0.65);
   }
 
-  // 鼠标作为移动的局部微引力透镜
+  // 鼠标作为广域平滑的次级弱引力透镜（仅保留纯粹径向微曲，去除切向拧转）
   if (pointer.active > 0.01) {
     const px = outX - pointer.x;
     const py = outY - pointer.y;
     const pDistSq = px * px + py * py;
-    const pReach = 220;
+    const pReach = 280;
     if (pDistSq > 4 && pDistSq < pReach * pReach) {
       const pDist = Math.sqrt(pDistSq);
       const falloff = 1 - pDist / pReach;
       const smooth = falloff * falloff * (3 - 2 * falloff);
-      const pinch = smooth * 22 * pointer.active;
-      // 轻度径向拉伸与轻微切向旋扭
-      outX += ((px / pDist) * pinch - (py / pDist) * pinch * 0.28);
-      outY += ((py / pDist) * pinch + (px / pDist) * pinch * 0.28);
-      strain = Math.min(1, strain + smooth * 0.85 * pointer.active);
+      const pinch = smooth * 13 * pointer.active;
+      outX += (px / pDist) * pinch;
+      outY += (py / pDist) * pinch;
+      strain = Math.min(1, strain + smooth * 0.6 * pointer.active);
     }
   }
 
@@ -249,7 +248,7 @@ export function stepAccretionParticles(
 
     let boost = 0;
 
-    // 远离轨道平面的鼠标局域透镜吸积扰动
+    // 鼠标经过吸积星尘时产生柔和的切向轨道潮汐拖曳与星光微亮（不推开成水花）
     if (pointer.active > 0.01) {
       const dx = rx - pointer.x;
       const dy = ry - pointer.y;
@@ -258,13 +257,20 @@ export function stepAccretionParticles(
         const dist = Math.sqrt(dSq);
         const falloff = 1 - dist / pointerReach;
         const smooth = falloff * falloff;
-        rx += (dx / dist) * smooth * 18 * pointer.active;
-        ry += (dy / dist) * smooth * 18 * pointer.active;
-        boost = Math.max(boost, smooth * 0.9 * pointer.active);
+        const cdx = rx - cx;
+        const cdy = ry - cy;
+        const cDist = Math.hypot(cdx, cdy);
+        if (cDist > 1) {
+          const tx = -cdy / cDist;
+          const ty = cdx / cDist;
+          rx += tx * smooth * 5 * pointer.active;
+          ry += ty * smooth * 5 * pointer.active;
+        }
+        boost = Math.max(boost, smooth * 0.55 * pointer.active);
       }
     }
 
-    // 引力涟漪激发亮闪
+    // 点击引发的星尘潮汐微光扫过（柔和克制）
     for (let k = 0; k < ripples.length; k++) {
       const ripple = ripples[k];
       const ageMs = nowMs - ripple.born;
@@ -276,7 +282,7 @@ export function stepAccretionParticles(
           (1 - delta / 65) *
           (1 - ageMs / HORIZON_RIPPLE_LIFETIME_MS) *
           ripple.strength;
-        boost = Math.max(boost, Math.min(1, energy * 0.85));
+        boost = Math.max(boost, Math.min(1, energy * 0.55));
       }
     }
 

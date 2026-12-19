@@ -140,7 +140,7 @@
   .assistant-compose
     .agent-composer:has(.work-mode-trigger)
     .assistant-model-picker.ant-btn {
-    max-width: 94px;
+    max-width: 120px;
   }
   .assistant-compose
     .agent-composer:has(.work-mode-trigger)
@@ -152,7 +152,7 @@
   .assistant-compose
     .agent-composer:has(.work-mode-trigger)
     .assistant-model-picker.ant-btn {
-    max-width: 55px;
+    max-width: 84px;
   }
   .assistant-compose
     .agent-composer:has(.work-mode-trigger)

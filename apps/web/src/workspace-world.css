@@ -557,9 +557,11 @@
   align-items: center;
   gap: 4px;
   padding: 4px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--app-surface) 90%, transparent);
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
   cursor: default;
 }
 .workspace-world-controls button {

@@ -1,11 +1,6 @@
 import { useEffect, useRef, useState } from "react";
+import { WorkspaceImageWarpRenderer } from "./workspace-image-warp";
 import {
-  WorkspaceImageWarpRenderer,
-  type WarpImpulseSample,
-} from "./workspace-image-warp";
-import {
-  HORIZON_RIPPLE_LIFETIME_MS,
-  HORIZON_RIPPLE_SPEED,
   applyGravitationalLensing,
   createAccretionParticles,
   createLensedStars,
@@ -18,13 +13,13 @@ import {
   type LensedStar,
 } from "./workspace-horizon-field";
 
-const MAX_RIPPLES = 8;
+const MAX_RIPPLES = 6;
 const HORIZON_BACKDROP_SRC = "/brand/workspace-horizon-reveal.jpg";
 
 /**
  * 「事件视界」全视口动态背景画布：
- * 1. 绘制围绕中心事件视界旋转的多层银蓝开普勒吸积盘微粒与时空曲率网格；
- * 2. 鼠标作为次级微引力透镜，滑过时实时扭曲背景星轨网格、引起视角视差偏移并激发出银蓝引力涟漪。
+ * 1. 绘制围绕中心事件视界旋转的多层银蓝开普勒吸积盘微粒与弯曲时空曲率网格；
+ * 2. 鼠标充当深空镜头视差与广域平滑弱引力透镜，滑过不产生水波纹或圆形涟漪圈；点击沿星尘带扫过轻柔潮汐微光。
  */
 export function WorkspaceHorizonBackdrop() {
   const warpCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -51,7 +46,6 @@ export function WorkspaceHorizonBackdrop() {
     const targetPointer = { x: -9999, y: -9999, inside: false, lastMoveAt: 0 };
     const pointer: HorizonPointer = { x: -9999, y: -9999, active: 0 };
     let ripples: HorizonRipple[] = [];
-    let lastSpawn: { x: number; y: number; at: number } | null = null;
 
     const warpRenderer = new WorkspaceImageWarpRenderer(
       warpCanvas,
@@ -140,13 +134,7 @@ export function WorkspaceHorizonBackdrop() {
         ripples,
       );
 
-      // 先推进「事件视界」黑洞吸积盘原图纹理的引力透镜偏折与旋涡波纹
-      const warpImpulses: WarpImpulseSample[] = ripples.map((item) => ({
-        x: item.x,
-        y: item.y,
-        ageSec: Math.max(0, (now - item.born) * 0.001),
-        strength: item.strength,
-      }));
+      // 推进「事件视界」黑洞吸积盘底图的深空视差与广域弱引力透镜（不传脉冲波，彻底消除水波折射）
       warpRenderer.render({
         width,
         height,
@@ -154,7 +142,7 @@ export function WorkspaceHorizonBackdrop() {
         pointerX: pointer.x,
         pointerY: pointer.y,
         pointerActive: pointer.active,
-        impulses: warpImpulses,
+        impulses: [],
         reducedMotion: Boolean(reduced),
       });
 
@@ -165,7 +153,7 @@ export function WorkspaceHorizonBackdrop() {
       const gridStep = 64;
       const segStep = 28;
       ctx.lineWidth = 0.75;
-      ctx.strokeStyle = "rgba(116, 174, 238, 0.085)";
+      ctx.strokeStyle = "rgba(116, 174, 238, 0.07)";
       const gridPath = new Path2D();
 
       for (let gx = gridStep * 0.5; gx < width; gx += gridStep) {
@@ -251,7 +239,7 @@ export function WorkspaceHorizonBackdrop() {
         ctx.fill();
       }
 
-      // 6. 鼠标局部引力透镜光环与扩张引力波涟漪
+      // 4. 克制深邃的暗冷银蓝微引力晕（不绘制水面扩散白圈）
       if (pointer.active > 0.02 && !reduced) {
         const pGlow = ctx.createRadialGradient(
           pointer.x,
@@ -259,37 +247,19 @@ export function WorkspaceHorizonBackdrop() {
           0,
           pointer.x,
           pointer.y,
-          190,
+          150,
         );
         pGlow.addColorStop(
           0,
-          `rgba(182, 224, 255, ${(0.12 * pointer.active).toFixed(3)})`,
+          `rgba(154, 198, 255, ${(0.055 * pointer.active).toFixed(3)})`,
         );
         pGlow.addColorStop(
           0.5,
-          `rgba(102, 168, 255, ${(0.05 * pointer.active).toFixed(3)})`,
+          `rgba(88, 152, 238, ${(0.022 * pointer.active).toFixed(3)})`,
         );
         pGlow.addColorStop(1, "rgba(6, 12, 24, 0)");
         ctx.fillStyle = pGlow;
-        ctx.fillRect(pointer.x - 190, pointer.y - 190, 380, 380);
-      }
-
-      for (let i = 0; i < ripples.length; i++) {
-        const ripple = ripples[i];
-        const ageMs = now - ripple.born;
-        if (ageMs < 0 || ageMs >= HORIZON_RIPPLE_LIFETIME_MS) continue;
-        const radius = ageMs * 0.001 * HORIZON_RIPPLE_SPEED;
-        const fade =
-          Math.exp(-1.05 * (ageMs * 0.001)) *
-          (1 - ageMs / HORIZON_RIPPLE_LIFETIME_MS);
-        const alpha = Math.min(0.32, 0.25 * ripple.strength * fade);
-        if (alpha < 0.015) continue;
-
-        ctx.beginPath();
-        ctx.arc(ripple.x, ripple.y, radius, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(176, 218, 255, ${alpha.toFixed(3)})`;
-        ctx.lineWidth = 1.15;
-        ctx.stroke();
+        ctx.fillRect(pointer.x - 150, pointer.y - 150, 300, 300);
       }
 
       schedule();
@@ -306,28 +276,14 @@ export function WorkspaceHorizonBackdrop() {
       if (ripples.length > MAX_RIPPLES) {
         ripples = ripples.slice(-MAX_RIPPLES);
       }
-      lastSpawn = { x, y, at: now };
     };
 
     const onPointerMove = (event: PointerEvent) => {
       if (event.pointerType === "touch") return;
-      const now = performance.now();
-      const x = event.clientX;
-      const y = event.clientY;
-      targetPointer.x = x;
-      targetPointer.y = y;
+      targetPointer.x = event.clientX;
+      targetPointer.y = event.clientY;
       targetPointer.inside = true;
-      targetPointer.lastMoveAt = now;
-
-      if (!lastSpawn) {
-        spawnRipple(x, y, 0.85, now);
-      } else {
-        const dist = Math.hypot(x - lastSpawn.x, y - lastSpawn.y);
-        const dt = now - lastSpawn.at;
-        if (dist >= 46 && dt >= 75) {
-          spawnRipple(x, y, Math.min(1.2, 0.72 + dist / Math.max(60, dt * 1.8)), now);
-        }
-      }
+      targetPointer.lastMoveAt = performance.now();
       schedule();
     };
 
@@ -337,7 +293,7 @@ export function WorkspaceHorizonBackdrop() {
       targetPointer.y = event.clientY;
       targetPointer.inside = true;
       targetPointer.lastMoveAt = now;
-      spawnRipple(event.clientX, event.clientY, 1.25, now);
+      spawnRipple(event.clientX, event.clientY, 0.85, now);
       schedule();
     };
 

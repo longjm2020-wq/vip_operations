@@ -10,8 +10,8 @@
   text-decoration: line-through;
 }
 .entry-sheet .task-sheet-disputed td {
-  background: var(--app-muted);
-  border-color: var(--app-border);
+  background: var(--app-glass-muted);
+  border-color: var(--app-glass-border);
 }
 .entry-sheet .task-sheet-disputed input,
 .entry-sheet .task-sheet-disputed textarea {
@@ -71,7 +71,7 @@
   position: relative;
   overflow: hidden;
   height: 430px;
-  background-color: var(--app-muted);
+  background-color: rgba(8, 13, 24, 0.28);
   background-image: radial-gradient(var(--app-border-strong) 1px, transparent 1px);
   background-size: 20px 20px;
   touch-action: none;
@@ -106,7 +106,9 @@
   position: fixed;
   inset: 0;
   z-index: 1200;
-  background: var(--app-bg);
+  background: rgba(6, 10, 20, 0.78);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
   padding: 20px;
   overflow: auto;
 }
@@ -132,7 +134,7 @@
   padding: 0;
   border-radius: 50%;
   border: 3px solid var(--app-accent-border);
-  background: var(--app-surface);
+  background: var(--app-glass-elevated);
   cursor: crosshair;
   touch-action: none;
 }
@@ -201,7 +203,7 @@
   min-height: 54px;
 }
 .gantt-head {
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   padding-top: 14px;
 }
 .gantt-label {
@@ -270,7 +272,7 @@
   text-decoration: line-through;
 }
 .project-task-disputed td {
-  background: var(--app-muted) !important;
+  background: var(--app-glass-muted) !important;
 }
 .project-chat-messages small {
   color: var(--app-secondary);

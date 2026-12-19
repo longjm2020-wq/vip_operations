@@ -642,8 +642,8 @@
   padding-inline: 8px;
   font-size: 12px;
   line-height: 20px;
-  border-color: var(--app-border);
-  background: var(--app-muted);
+  border-color: var(--app-glass-border);
+  background: var(--app-glass-muted);
   color: var(--app-secondary);
 }
 .workspace-stage .ant-tag-success {

@@ -232,7 +232,7 @@
   transition: background-color 150ms var(--app-ease);
 }
 button.aigc-project-open { cursor: pointer; }
-button.aigc-project-open:hover { background: var(--app-hover); }
+button.aigc-project-open:hover { background: var(--app-glass-surface-hover); }
 .aigc-project-row .ant-tag { margin: 0; }
 .aigc-project-icon {
   display: grid;

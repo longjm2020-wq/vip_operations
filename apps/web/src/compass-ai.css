@@ -1,5 +1,5 @@
 .compass-ai-drawer .ant-drawer-body {
-  background: var(--app-muted);
+  background: transparent;
   padding: 20px 24px;
 }
 .ai-report-meta {
@@ -36,9 +36,11 @@
 .ai-execution {
   margin: 0 0 18px;
   padding: 14px 18px;
-  border: 1px solid var(--app-border);
+  border: 1px solid var(--app-glass-border);
   border-radius: 12px;
-  background: var(--app-muted);
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
 }
 .ai-execution > summary {
   cursor: pointer;
@@ -144,7 +146,7 @@
   height: 12px;
   border-radius: 4px;
   overflow: hidden;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
 }
 .ai-average-track i {
   display: block;
@@ -183,7 +185,7 @@
   overflow-wrap: anywhere;
 }
 .ai-attention-head {
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   color: var(--app-secondary);
 }
 .ai-action-section h3 {

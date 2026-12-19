@@ -18,15 +18,15 @@
   height: 42px;
   border-radius: 4px;
   object-fit: cover;
-  border: 1px solid var(--app-border);
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
 }
 .compass-product-image-placeholder {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: var(--app-muted);
+  background: var(--app-glass-muted);
   color: var(--app-subtle);
 }
 .compass-product-image-popover {

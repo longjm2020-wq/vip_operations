@@ -115,6 +115,18 @@ type LibraryTab =
 type InspectorTab = "draft" | "shot";
 type PreviewSource = "auto" | "final" | "shot_clip" | "storyboard" | "reference";
 
+/** 将默认模型原始 ID 映射为可读名称，无匹配时剥离 relay UUID / provider 前缀。 */
+function formatDefaultModelName(
+  modelId: string | undefined,
+  items?: Array<{ id: string; label?: string }>,
+): string {
+  if (!modelId) return "系统默认";
+  const matched = items?.find((item) => item.id === modelId);
+  if (matched?.label) return matched.label;
+  const parts = modelId.split("|");
+  return parts.length > 1 ? parts.slice(1).join(" · ") : modelId;
+}
+
 const LAYOUT_STORAGE_KEY = "xuti.wf.layout.v1";
 const ORCHESTRATOR_MODEL_KEY = "xuti.wf.orchestrator_model.v1";
 const DEFAULT_LEFT_WIDTH = 400;
@@ -2163,15 +2175,39 @@ export function CommerceTalkWorkflow({
                 </div>
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">拆解 / 脚本模型</span>
-                  <span className="wf-prop-value">{catalog?.defaults?.scriptModel || "系统默认"}</span>
+                  <span
+                    className="wf-prop-value"
+                    title={catalog?.defaults?.scriptModel}
+                  >
+                    {formatDefaultModelName(
+                      catalog?.defaults?.scriptModel,
+                      catalog?.scriptModels,
+                    )}
+                  </span>
                 </div>
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">分镜图模型</span>
-                  <span className="wf-prop-value">{catalog?.defaults?.storyboardImageModel || "系统默认"}</span>
+                  <span
+                    className="wf-prop-value"
+                    title={catalog?.defaults?.storyboardImageModel}
+                  >
+                    {formatDefaultModelName(
+                      catalog?.defaults?.storyboardImageModel,
+                      catalog?.imageModels,
+                    )}
+                  </span>
                 </div>
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">默认视频模型</span>
-                  <span className="wf-prop-value">{catalog?.defaults?.videoModel || "系统默认"}</span>
+                  <span
+                    className="wf-prop-value"
+                    title={catalog?.defaults?.videoModel}
+                  >
+                    {formatDefaultModelName(
+                      catalog?.defaults?.videoModel,
+                      catalog?.videoModels,
+                    )}
+                  </span>
                 </div>
               </>
             ) : inspectorTab === "shot" && selectedShot ? (

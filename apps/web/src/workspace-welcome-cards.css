@@ -224,7 +224,9 @@
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: color-mix(in srgb, var(--app-bg) 68%, transparent);
+  background: rgba(6, 10, 20, 0.42);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(6px);
   animation: welcome-backdrop-in 200ms var(--app-ease) both;
 }
@@ -339,8 +341,8 @@
 .welcome-detail-example {
   padding: 12px;
   border-radius: var(--app-radius-md, 8px);
-  border: 1px solid var(--app-border);
-  background: var(--app-muted);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
   display: flex;
   flex-direction: column;
   gap: 4px;

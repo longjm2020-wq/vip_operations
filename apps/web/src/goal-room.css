@@ -59,7 +59,9 @@
   border-radius: 0;
   padding: 22px 3vw;
   color: var(--app-text);
-  background: var(--app-bg);
+  background: rgba(6, 10, 20, 0.76);
+  backdrop-filter: var(--app-glass-blur-heavy);
+  -webkit-backdrop-filter: var(--app-glass-blur-heavy);
 }
 .goal-hero {
   display: flex;
@@ -238,7 +240,7 @@
 }
 .gw-pass b span {
   width: 30px;
-  background: var(--app-bg);
+  background: rgba(10, 16, 28, 0.72);
   font-size: 11px;
   font-weight: 500;
   color: var(--app-text);
@@ -366,9 +368,11 @@
 }
 .gw-zoom {
   gap: 0;
-  background: #0c1626;
-  border: 1px solid #324459;
-  border-radius: 6px;
+  background: var(--app-glass-elevated);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border: 1px solid var(--app-glass-border-strong);
+  border-radius: var(--app-radius-sm, 6px);
   color: #bacbe1;
 }
 .gw-zoom button {
@@ -379,11 +383,11 @@
 .gw-zoom button:nth-child(2) {
   width: 43px;
   font-size: 11px;
-  border-inline: 1px solid #27354b;
+  border-inline: 1px solid var(--app-glass-border);
 }
 .gw-zoom button:not(:disabled):hover {
-  color: #fff;
-  background: #273d59;
+  color: var(--app-text);
+  background: var(--app-glass-surface-hover);
 }
 .gw-pan,
 .gw-focus,
@@ -465,7 +469,9 @@
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: #0c2336;
+  background: rgba(12, 22, 42, 0.64);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
   color: var(--tone);
   border: 1px solid var(--tone);
   box-shadow:
