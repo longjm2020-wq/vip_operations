@@ -154,7 +154,7 @@ import type {
   AgentJob,
 } from "../../../packages/contracts/src/assistant-agent";
 import { AssistantModelPicker } from "./assistant-model-picker";
-import { SubscriptionEngines, SubscriptionFooter, SubscriptionHistory, SubscriptionMessages, useSubscriptionChat, useSubscriptionPriority } from "./subscription-engines";
+import { SubscriptionEngines, useSubscriptionPriority } from "./subscription-engines";
 import { AssistantModelPickerConfigPanel } from "./assistant-model-picker-config";
 import {
   AUTO_CHAT_MODEL_ID,
@@ -353,9 +353,7 @@ export function PersonalAssistantProvider({
   });
   const allowed = canUsePersonalAssistant({ permissions: user.permissions });
   const docked = inWorkspace && allowed;
-  const subscription = useSubscriptionChat(docked ? String(user.id) : "");
   const priority = useSubscriptionPriority(docked ? String(user.id) : "");
-  const subscribed = docked && !!subscription.account;
   const [section, setSectionState] = useState<AssistantSection>("chat");
   const [workspaceTool, setWorkspaceTool] =
     useState<AssistantToolSection>("browser");
@@ -949,7 +947,6 @@ export function PersonalAssistantProvider({
         setOpen(true);
         setSectionState("chat");
       }
-      subscription.select(undefined);
       setText(detail.prompt);
     };
     window.addEventListener(XUTI_ASK_ASSISTANT_EVENT, onAskFromPage);
@@ -1945,14 +1942,6 @@ export function PersonalAssistantProvider({
     .slice(0, 6);
   const filteredSavedThreads = filterSavedThreads(mergedThreads, threadSearch);
   const startNewChat = async () => {
-    if (subscribed) {
-      if (subscription.session.pending) return void message.info("请先停止当前回答");
-      subscription.newChat();
-      setThreadSearch("");
-      setStage("chat");
-      focusWorkspaceSender();
-      return;
-    }
     if (sending || !!executing || data?.state === "PENDING") {
       message.info("当前对话仍在回复，请稍候再新建聊天");
       return;
@@ -2102,7 +2091,7 @@ export function PersonalAssistantProvider({
     chatVisible || (!docked && open && section === "browser"),
     docked ? workspaceChatSettled : drawerSettled,
     bottom,
-    `${subscription.account?.profile}:${subscription.session.key}:${subscription.session.turns.length}:${!!subscription.session.pending}:${section}:${messages.length}:${Number(busy)}:${liveCaptions.at(-1)?.text || ""}:${Number(voiceVisible)}:${Number(q.isLoading)}`,
+    `${section}:${messages.length}:${Number(busy)}:${liveCaptions.at(-1)?.text || ""}:${Number(voiceVisible)}:${Number(q.isLoading)}`,
   );
   const send = async (value: string) => {
     if (
@@ -4318,15 +4307,6 @@ export function PersonalAssistantProvider({
     setText(next);
   };
   const composerVisibleOnStage = !docked || activeStage === "ambient";
-  const useCloudChat = () => {
-    subscription.select(undefined);
-    focusWorkspaceSender();
-  };
-  const submitSubscription = (value: string) => {
-    if (!subscription.account) return;
-    if (!workspaceChatOpen) setStage("chat");
-    void subscription.send(value);
-  };
   const canManageEngines = allowed && inWorkspace;
   const showCloudModels =
     !externalMode &&
@@ -4363,9 +4343,8 @@ export function PersonalAssistantProvider({
       isFloatingDock &&
       inWorkspace &&
       (docked ? !composerVisibleOnStage : sceneCovered);
-    const localChat = subscribed && (activeStage === "ambient" || activeStage === "chat");
     const isCompactCapsule =
-      !localChat && !composerFocused &&
+      !composerFocused &&
       !targetMenuOpen &&
       !text.trim() &&
       !agent.attachments.length &&
@@ -4434,7 +4413,7 @@ export function PersonalAssistantProvider({
             inspect={() => inspectBrowser(activeBrowserTask.id)}
           />
         )}
-      {!localChat && replyBanner && (
+      {replyBanner && (
         <div className="assistant-compose-reply-banner">
           <span title={replyBanner.title}>{replyBanner.title}</span>
           <Button
@@ -4447,7 +4426,7 @@ export function PersonalAssistantProvider({
           </Button>
         </div>
       )}
-      {!localChat && !isCompactCapsule && mentionOpen && (
+      {!isCompactCapsule && mentionOpen && (
         <div
           className="assistant-mention-popover"
           role="listbox"
@@ -4542,7 +4521,6 @@ export function PersonalAssistantProvider({
       <div
         className="assistant-sender-shell"
         onKeyDownCapture={(event) => {
-          if (localChat) return;
           if (mentionOpen) {
             if (event.key === "ArrowDown") {
               event.preventDefault();
@@ -4589,7 +4567,7 @@ export function PersonalAssistantProvider({
           }
         }}
       >
-      {!localChat && docked && showComposerCreativeTools && (
+      {docked && showComposerCreativeTools && (
         <>
           <WorkspaceMediaComposerBar
             targetEmployee={composerTargetEmployee}
@@ -4609,7 +4587,7 @@ export function PersonalAssistantProvider({
           />
         </>
       )}
-      {!localChat && docked && composerMentionsLocalPath && (
+      {docked && composerMentionsLocalPath && (
         <Alert
           style={{ margin: "0 0 8px", borderRadius: 10 }}
           type={readyComposerPythonDevice ? "success" : "warning"}
@@ -4656,28 +4634,20 @@ export function PersonalAssistantProvider({
       )}
       <Sender
         ref={inDrawer ? chatSender : workspaceSender}
-        value={localChat ? subscription.session.draft : text}
+        value={text}
         onPaste={
-          localChat ? subscription.paste : canEditComposer && !busy && !voice.listening
+          canEditComposer && !busy && !voice.listening
             ? attachmentUploads.paste
             : undefined
         }
-        onChange={localChat ? subscription.changeDraft : handleComposerTextChange}
-        onSubmit={localChat ? submitSubscription : (value) => void send(value)}
-        loading={localChat ? !!subscription.session.pending : busy}
-        readOnly={localChat ? !!subscription.session.pending : (busy && !interpretation.current) || voice.listening}
-        disabled={!localChat && (!canEditComposer || (busy && !interpretation.current))}
+        onChange={handleComposerTextChange}
+        onSubmit={(value) => void send(value)}
+        loading={busy}
+        readOnly={(busy && !interpretation.current) || voice.listening}
+        disabled={!canEditComposer || (busy && !interpretation.current)}
         submitType="enter"
         suffix={false}
-        footer={(_, { components }) => localChat ? (
-          <SubscriptionFooter
-            chat={subscription}
-            manage={() => setEnginesOpen(true)}
-            leave={useCloudChat}
-            renderSend={(name, disabled) => <components.SendButton aria-label={"发送给 " + name} disabled={disabled} />}
-            stop={() => void subscription.stop().catch(e => message.error(e.message))}
-          />
-        ) : (
+        footer={(_, { components }) => (
           <AgentComposer
             value={agent}
             change={setAgent}
@@ -4818,12 +4788,11 @@ export function PersonalAssistantProvider({
             }
           />
         )}
-        placeholder={localChat ? "输入文字，Enter 发送，Shift + Enter 换行" : composerPlaceholder}
+        placeholder={composerPlaceholder}
         autoSize={{ minRows: 2, maxRows: 5 }}
       />
       </div>
       )}
-      {!localChat && <>
       {voice.listening && (
         <div className="assistant-voice-status" role="status">
           <i />
@@ -4889,7 +4858,6 @@ export function PersonalAssistantProvider({
         </div>
       )}
       {browserProblem && <Alert type="warning" title={browserProblem} />}
-      </>}
     </div>
     );
   };
@@ -4907,7 +4875,7 @@ export function PersonalAssistantProvider({
                   label: "清空对话",
                   icon: <DeleteOutlined aria-hidden />,
                   danger: true,
-                  disabled: subscribed ? !!subscription.session.pending || !subscription.session.turns.length : busy || !messages.length,
+                  disabled: busy || !messages.length,
                 },
               ]
             : []),
@@ -4916,10 +4884,6 @@ export function PersonalAssistantProvider({
         onClick: ({ key }) => {
           if (key !== "clear") {
             selectSection(key as AssistantSection);
-            return;
-          }
-          if (subscribed) {
-            modal.confirm({ title: "清空当前这条订阅对话和草稿？", okText: "清空", cancelText: "取消", onOk: subscription.clear });
             return;
           }
           if (busy || !messages.length || !allowed) return;
@@ -5884,7 +5848,6 @@ export function PersonalAssistantProvider({
                 setStage("assets", { effect: "depth" });
               },
               stageEmployeeInput: (payload) => {
-                subscription.select(undefined);
                 autoEmployeeSynced.current = false;
                 if (
                   payload.mode === "employee" &&
@@ -5944,26 +5907,20 @@ export function PersonalAssistantProvider({
           open={enginesOpen}
           close={() => setEnginesOpen(false)}
           owner={String(user.id)}
-          activeProfile={subscription.account?.profile ?? priority.account?.profile}
-          priority={{...priority,choose:(account,second)=>{
-            priority.choose(account,second);
-            if(account){
-              setChatModel(AUTO_CHAT_MODEL_ID);
-              useCloudChat();
-              setEnginesOpen(false);
-              message.info("已选择订阅优先，连接后用于自动文本任务");
-            }
-          }}}
-          onReset={(id)=>{subscription.reset(id);priority.reset(id)}}
-          onRename={(id,name)=>{subscription.rename(id,name);priority.rename(id,name)}}
-          onChoose={(account) => {
-            const plainDraft = !busy && !draftOverride && !isEmployeeTarget &&
-              !agent.attachments.length && !creativeDraft.enabled && !selectedCreativeAssetCount;
-            if (subscription.choose(account, plainDraft ? text : "")) setText("");
-            setEnginesOpen(false);
-            setStage("chat");
-            focusWorkspaceSender();
+          activeProfile={priority.account?.profile}
+          priority={{
+            ...priority,
+            choose: (account, second) => {
+              priority.choose(account, second);
+              if (account) {
+                setChatModel(AUTO_CHAT_MODEL_ID);
+                setEnginesOpen(false);
+                message.info("已选择订阅优先，连接后用于自动文本任务");
+              }
+            },
           }}
+          onReset={(id) => priority.reset(id)}
+          onRename={(id, name) => priority.rename(id, name)}
         />
       )}
       <VoicePresentationPanel
@@ -6078,7 +6035,7 @@ export function PersonalAssistantProvider({
                   type="button"
                   aria-label="新聊天"
                   className={`workspace-sublist-row${
-                    subscribed ? (!subscription.session.turns.length && !subscription.session.pending && !subscription.session.files.length && !subscription.session.draft.trim() ? " is-active" : "") : !viewingThreadId &&
+                    !viewingThreadId &&
                     (optimisticBlankChat ||
                       suppressResidualServerMessages ||
                       serverMessages.length === 0)
@@ -6093,7 +6050,6 @@ export function PersonalAssistantProvider({
                   <span className="workspace-sublist-row-text">新聊天</span>
                 </button>
               </div>
-              {subscribed && <SubscriptionHistory chat={subscription} query={threadSearch} focus={focusWorkspaceSender} />}
               {recentProjectGroups.length > 0 && (
                 <div className="workspace-sublist-section">
                   <div className="workspace-sublist-group-label">
@@ -6129,15 +6085,15 @@ export function PersonalAssistantProvider({
               )}
               <div className="workspace-sublist-section">
                 <div className="workspace-sublist-group-label">
-                  <span>{subscribed ? "小序 · 最近对话" : "最近对话"}</span>
+                  <span>最近对话</span>
                 </div>
                 {filteredSavedThreads.length ? (
                   filteredSavedThreads.map((thread) => {
-                    const isActive = !subscribed && (viewingThreadId
+                    const isActive = viewingThreadId
                       ? viewingThreadId === thread.id
                       : !optimisticBlankChat &&
                         serverMessages.length > 0 &&
-                        activeThreadId === thread.id);
+                        activeThreadId === thread.id;
                     return (
                       <div
                         key={thread.id}
@@ -6148,7 +6104,6 @@ export function PersonalAssistantProvider({
                           className={`workspace-sublist-row${isActive ? " is-active" : ""}`}
                           title={thread.title}
                           onClick={() => {
-                            subscription.select(undefined);
                             void activateSavedThread(thread);
                           }}
                         >
@@ -6241,11 +6196,11 @@ export function PersonalAssistantProvider({
               </div>
             </WorkspaceDualSidebar>
             <div className="chat-codex-main">
-              {!subscribed && allowed && chatVisible && !handoff && (
+              {allowed && chatVisible && !handoff && (
                 <OperatingInbox key={user.id} open={id=>{setInboxGoal(id);selectSection("goals");}}/>
               )}
               <div className="workspace-inline-chat-scroll chat-codex-scroll assistant-chat-body ant-drawer-body">
-                {subscribed ? <div><SubscriptionMessages chat={subscription} /><div ref={bottom} /></div> : chatContent}
+                {chatContent}
               </div>
               <div className="chat-codex-composer-wrap">{sender("codex")}</div>
             </div>

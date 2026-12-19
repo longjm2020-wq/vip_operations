@@ -1,23 +1,12 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Button, Input, Modal, Popconfirm, Select, Switch, Tag } from "antd";
+import { useEffect, useRef, useState } from "react";
+import { Button, Input, Modal, Popconfirm, Select, Tag } from "antd";
 import {
   PlusOutlined,
   ReloadOutlined,
   StopOutlined,
-  CloseOutlined,
-  MessageOutlined,
 } from "@ant-design/icons";
 import { api } from "./api";
 import { requestDesktopBridge } from "./desktop-client";
-import { AssistantMarkdownText } from "./assistant-markdown";
-import { PaperClipOutlined, SettingOutlined } from "@ant-design/icons";
-import {
-  accepts,
-  excerpts,
-  readMaterial,
-  type Material,
-} from "./subscription-material";
-import { ScriptRun } from "./subscription-script";
 import {
   QuotaDetails,
   QuotaRing,
@@ -52,15 +41,6 @@ type Reply = {
   cached?: number | null;
   input?: number | null;
   output?: number | null;
-};
-type Turn = {
-  image?: string;
-  sources?: string;
-  format?: string;
-  question: string;
-  answer: string;
-  ok: boolean;
-  note: string;
 };
 const names = { codex: "Codex", antigravity: "Antigravity" };
 const pending = (state: string) => state !== "就绪" && state !== "安装失败";
@@ -291,7 +271,6 @@ export function SubscriptionEngines({
   open,
   close,
   settings = false,
-  onChoose,
   activeProfile,
   onReset,
   onRename,
@@ -306,7 +285,6 @@ export function SubscriptionEngines({
     choose: (a?: Account, second?: Account) => void;
     state: string;
   };
-  onChoose?: (account: Account) => void;
   activeProfile?: string;
   onReset?: (profile: string) => void;
   onRename?: (profile: string, label: string) => void;
@@ -654,7 +632,7 @@ export function SubscriptionEngines({
                       </Button>{" "}
                       {logged ? (
                         <Popconfirm
-                          title="退出该账号并清空本页该账号的对话和草稿？"
+                          title="退出该账号？如当前正用于小序订阅优先将一并关闭。"
                           onConfirm={() => run("logout")}
                         >
                           <Button size="small" disabled={!!task || !ready}>
@@ -703,12 +681,18 @@ export function SubscriptionEngines({
                     </div>
                   ) : (
                     <div className="xe-empty xe-priority">
-                      {priority && window.xutiDesktop?.subscriptionOptions && (
+                      {priority && window.xutiDesktop?.subscriptionOptions ? (
                         <>
                           <b>小序 · 订阅优先</b>
                           <p>
-                            保留小序历史、工具和派单。工作台在线时，本人自动文本任务的上下文、页面文字、业务资料与工具结果经本机发给所选订阅，回复回传小序。首选无回复时可尝试第二订阅。超时、繁忙、失败或不支持时使用原通道，可能计费。
+                            所有订阅账号与小序共用同一对话聊天界面，保留小序历史、工具和派单。工作台在线时，本人自动文本任务的上下文、页面文字、业务资料与工具结果经本机发给所选订阅，回复回传小序。首选无回复时可尝试第二订阅。超时、繁忙、失败或不支持时使用原通道，可能计费。
                           </p>
+                          {!logged && (
+                            <p>
+                              请先点击上方「登录」完成{" "}
+                              {names[account.engine]} 官方授权，登录后即可设为小序首选。
+                            </p>
+                          )}
                           {!!others.length && (
                             <Select
                               aria-label="第二订阅"
@@ -758,26 +742,19 @@ export function SubscriptionEngines({
                               ? priority.account.label + " · " + priority.state
                               : "仅本机记住选择，自动选型时生效"}
                           </div>
-                          <hr />
+                        </>
+                      ) : (
+                        <>
+                          <b>
+                            {logged
+                              ? "升级后启用小序订阅优先"
+                              : "请先登录 " + names[account.engine]}
+                          </b>
+                          <p>
+                            升级至桌面端 1.17.0 或更新版本即可将订阅账号设为小序首选，与小序共用同一对话界面。
+                          </p>
                         </>
                       )}
-                      <b>
-                        {logged
-                          ? names[account.engine] + " · 独立直聊"
-                          : "请先登录 " + names[account.engine]}
-                      </b>
-                      <p>
-                        单独保留本页对话和草稿，不接入业务工具，不自动转付费
-                        API。
-                      </p>
-                      <Button
-                        disabled={!logged || !ready || !!task}
-                        onClick={() => onChoose?.(account)}
-                      >
-                        {activeProfile === selected
-                          ? "返回当前对话"
-                          : "使用此账号"}
-                      </Button>
                     </div>
                   )}
                   {task && (
@@ -795,9 +772,9 @@ export function SubscriptionEngines({
               )}
             </section>
           </div>
-          {!window.xutiDesktop?.subscriptionStreaming && (
+          {!window.xutiDesktop?.subscriptionOptions && (
             <div className="xe-note">
-              升级至桌面端 1.17.0 可逐段查看回复并复用会话。
+              升级至桌面端 1.17.0 可在小序对话中启用订阅优先。
             </div>
           )}
           <div className="xe-note">
@@ -808,781 +785,5 @@ export function SubscriptionEngines({
         </>
       )}
     </Modal>
-  );
-}
-
-// Subscribe only the active answer to token updates, keeping the rest of the
-// workspace (including every completed message) out of the streaming hot path.
-function createPreview() {
-  const listeners = new Set<() => void>();
-  let state = { text: "", label: "正在连接…", done: false };
-  const start = performance.now();
-  let first = 0;
-  return {
-    get: () => state,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-    timing: () => (first ? " · 首段 " + (first / 1000).toFixed(1) + " 秒" : ""),
-    accept: (phase: string, text: string) => {
-      if (state.done) return;
-      if (phase === "complete" || phase === "replace" || phase === "append") {
-        if (!first && text) first = performance.now() - start;
-        state = {
-          text: phase === "append" ? state.text + text : text,
-          label: phase === "complete" ? "正在同步用量…" : "正在回答…",
-          done: phase === "complete",
-        };
-      } else {
-        state = {
-          ...state,
-          label:
-            phase === "starting"
-              ? "正在启动…"
-              : phase === "resumed"
-                ? "已续接会话，正在回答…"
-                : "正在回答…",
-        };
-      }
-      for (const notify of listeners) notify();
-    },
-  };
-}
-type Preview = ReturnType<typeof createPreview>;
-function LiveReply({ preview, engine }: { preview: Preview; engine: string }) {
-  const { text, label, done } = useSyncExternalStore(
-    preview.subscribe,
-    preview.get,
-  );
-  return (
-    <>
-      <small role="status">
-        {engine} · {label}
-      </small>
-      {text &&
-        (done ? (
-          <AssistantMarkdownText text={text} />
-        ) : (
-          <div className="xe-live">{text}</div>
-        ))}
-    </>
-  );
-}
-type Choices = {
-  effort: string;
-  search: "off" | "live";
-  format: "text" | "json" | "image";
-};
-const defaults: Choices = { effort: "", search: "off", format: "text" };
-type Session = {
-  choices: Choices;
-  files: Material[];
-  reading?: boolean;
-  issue?: string;
-  key: string;
-  draft: string;
-  pending?: string;
-  turns: Turn[];
-  preview?: Preview;
-  continuation?: string;
-};
-function emptySession(): Session {
-  return {
-    key: crypto.randomUUID(),
-    draft: "",
-    turns: [],
-    choices: defaults,
-    files: [],
-  };
-}
-
-export function useSubscriptionChat(owner: string) {
-  const [account, setAccount] = useState<Account>();
-  // Index zero is the active thread. No subscription text enters the ERP history store.
-  const [sessions, setSessions] = useState<Record<string, Session[]>>({});
-  const [blank] = useState(emptySession);
-  const running = useRef(new Map<string, symbol>());
-  useEffect(() => {
-    const requests = running.current;
-    setAccount(undefined);
-    setSessions({});
-    return () => {
-      for (const profile of requests.keys())
-        void call(owner, "stop", { profile }).catch(() => {});
-      requests.clear();
-    };
-  }, [owner]);
-  const id = account?.profile ?? "";
-  const threads = sessions[id] ?? [];
-  const session = threads[0] ?? blank;
-  function update(profile: string, change: (s: Session) => Session) {
-    setSessions((all) => {
-      const [current, ...older] = all[profile] ?? [];
-      return {
-        ...all,
-        [profile]: [change(current ?? emptySession()), ...older],
-      };
-    });
-  }
-  function reset(profile: string) {
-    running.current.delete(profile);
-    setSessions((all) => ({ ...all, [profile]: [] }));
-    setAccount((a) => (a?.profile === profile ? undefined : a));
-  }
-  function rename(profile: string, label: string) {
-    setAccount((a) => (a?.profile === profile ? { ...a, label } : a));
-  }
-  function choose(next: Account, draft: string) {
-    setAccount(next);
-    if (!sessions[next.profile]?.length) update(next.profile, (s) => s);
-    // Only move plain, unsent text into an otherwise empty subscription draft.
-    if (
-      account ||
-      !draft.trim() ||
-      sessions[next.profile]?.[0]?.draft ||
-      running.current.has(next.profile)
-    )
-      return false;
-    update(next.profile, (session) => ({ ...session, draft }));
-    return true;
-  }
-  function changeDraft(draft: string) {
-    update(id, (s) => ({ ...s, draft }));
-  }
-  function configure(changes: Partial<Choices>) {
-    update(id, (s) => ({ ...s, choices: { ...s.choices, ...changes } }));
-  }
-  const enhanced = !!window.xutiDesktop?.subscriptionOptions;
-  function discard(index: number) {
-    update(id, (s) => ({
-      ...s,
-      issue: "",
-      files: s.files.filter((_, i) => index !== i),
-    }));
-  }
-  const attach = async (files: File[]) => {
-    if (
-      !files.length ||
-      !account ||
-      !enhanced ||
-      session.pending ||
-      session.reading
-    )
-      return;
-    const key = session.key;
-    const apply = (changes: Partial<Session>) =>
-      setSessions((all) => {
-        const book = all[id];
-        if (!book?.some((s) => s.key === key)) return all;
-        return {
-          ...all,
-          [id]: book.map((s) => (s.key === key ? { ...s, ...changes } : s)),
-        };
-      });
-    apply({ reading: true, issue: "" });
-    try {
-      if (files.length + session.files.length > 3)
-        throw Error("每次最多 3 个附件");
-      const selected = [...session.files];
-      const signal = AbortSignal.timeout(120000);
-      for (const file of files)
-        selected.push(
-          await readMaterial(file, account.engine === "codex", signal),
-        );
-      const pictures = selected.flatMap((f) => f.images);
-      if (pictures.length > 3 || pictures.join("|").length > 4000000)
-        throw Error("画面超过 3 张或过大，请减少图片或降低分辨率。");
-      apply({ reading: false, files: selected });
-    } catch (e) {
-      apply({
-        reading: false,
-        issue: (e as Error).message.slice(0, 160) || "附件解析失败",
-      });
-    }
-  };
-  const paste = (event: React.ClipboardEvent) => {
-    if (enhanced && event.clipboardData.files.length) {
-      event.preventDefault();
-      void attach(Array.from(event.clipboardData.files));
-    }
-  };
-  const send = async (value: string) => {
-    const question = value.trim();
-    if (
-      !account ||
-      !question ||
-      session.reading ||
-      question.length > 12000 ||
-      running.current.has(id)
-    )
-      return;
-    const request = Symbol();
-    running.current.set(id, request);
-    const preview = createPreview();
-    const streaming = !!window.xutiDesktop?.subscriptionStreaming;
-    update(id, (s) => ({
-      ...s,
-      pending: question,
-      draft: "",
-      preview: streaming ? preview : undefined,
-    }));
-    let continuation: string | undefined;
-    let prefix = "";
-    for (const turn of session.turns
-      .filter((t) => t.ok)
-      .slice(-8)
-      .reverse()) {
-      const pair = "用户：" + turn.question + "\n助手：" + turn.answer + "\n";
-      if (pair.length + prefix.length + question.length > 15900) break;
-      prefix = pair + prefix;
-    }
-    const prompt = prefix
-      ? "延续以下对话，回答最后的问题。\n" + prefix + "用户：" + question
-      : question;
-    let turn: Turn;
-    try {
-      const result = await call<Reply>(
-        owner,
-        "chat",
-        {
-          profile: id,
-          prompt,
-          ...(enhanced && streaming
-            ? {
-                ...session.choices,
-                images: session.files.flatMap((f) => f.images).join("|"),
-                material: excerpts(session.files, question),
-              }
-            : {}),
-          ...(streaming
-            ? { previous: session.continuation ?? "", question }
-            : {}),
-        },
-        preview.accept,
-      );
-      continuation = result.success ? result.continuation : undefined;
-      const note =
-        (result.total == null
-          ? "用量未返回"
-          : result.total.toLocaleString() + " Token") +
-        (result.input != null && result.output != null
-          ? " · 输入 " +
-            result.input.toLocaleString() +
-            " / 输出 " +
-            result.output.toLocaleString()
-          : "") +
-        (result.cached != null
-          ? " · 缓存 " + result.cached.toLocaleString()
-          : "") +
-        (result.context
-          ? " · 上下文窗口 " + result.context.toLocaleString()
-          : "") +
-        (result.searched
-          ? " · 已联网搜索"
-          : session.choices.search === "live"
-            ? " · 未收到搜索回执"
-            : "") +
-        (result.reused ? " · 会话已复用" : "") +
-        preview.timing() +
-        (!result.recorded ? " · 用量未同步" : "");
-      turn = {
-        question,
-        answer: result.text,
-        ok: result.success,
-        note,
-        image: result.success ? result.image : undefined,
-        format: session.choices.format,
-        sources: session.files.map((f) => f.name + " · " + f.kind).join("，"),
-      };
-    } catch (error) {
-      turn = {
-        question,
-        answer: (error as Error).message,
-        ok: false,
-        note: "未切换账号或付费 API",
-      };
-    }
-    if (running.current.get(id) !== request) return;
-    running.current.delete(id);
-    update(id, (s) => ({
-      key: s.key,
-      choices: s.choices,
-      files: turn.ok ? [] : s.files,
-      continuation,
-      turns: [...s.turns, turn],
-      draft: turn.ok ? "" : value,
-    }));
-  };
-  const stop = () => call(owner, "stop", { profile: id });
-  function release() {
-    if (window.xutiDesktop?.subscriptionStreaming)
-      void call(owner, "release", { profile: id }).catch(() => {});
-  }
-  function newChat() {
-    if (running.current.has(id)) return;
-    const next = emptySession();
-    setSessions((all) => ({
-      ...all,
-      [id]: [next, ...(all[id] ?? []).filter(hasContent)],
-    }));
-    release();
-  }
-  function activate(key: string) {
-    if (running.current.has(id)) return;
-    setSessions((all) => {
-      const items = all[id] ?? [];
-      const saved = items.find((s) => s.key === key);
-      if (!saved) return all;
-      return {
-        ...all,
-        [id]: [saved, ...items.filter((s) => s !== saved && hasContent(s))],
-      };
-    });
-  }
-  function remove(key: string) {
-    if (running.current.has(id)) return;
-    const current = key === session.key;
-    const next = emptySession();
-    setSessions((all) => {
-      const items = (all[id] ?? []).filter((s) => s.key !== key);
-      return { ...all, [id]: current ? [next, ...items] : items };
-    });
-    if (current) release();
-  }
-  const clear = () => remove(session.key);
-  return {
-    account,
-    select: setAccount,
-    choose,
-    reset,
-    rename,
-    changeDraft,
-    configure,
-    attach,
-    discard,
-    paste,
-    enhanced,
-    send,
-    stop,
-    clear,
-    newChat,
-    activate,
-    remove,
-    threads,
-    session,
-  };
-}
-
-type Chat = ReturnType<typeof useSubscriptionChat>;
-
-function hasContent(s: Session) {
-  return !!(
-    s.turns.length ||
-    s.pending ||
-    s.draft.trim() ||
-    s.files.length ||
-    s.reading
-  );
-}
-export function SubscriptionHistory({
-  chat,
-  query,
-  focus,
-}: {
-  chat: Chat;
-  query: string;
-  focus: () => void;
-}) {
-  const { account, session } = chat;
-  if (!account) return null;
-  const search = query.trim().toLowerCase();
-  const threads = chat.threads.filter(
-    (s) =>
-      hasContent(s) &&
-      (!search ||
-        s.draft.toLowerCase().includes(search) ||
-        s.pending?.toLowerCase().includes(search) ||
-        s.turns.some(
-          (t) =>
-            t.question.toLowerCase().includes(search) ||
-            t.answer.toLowerCase().includes(search),
-        )),
-  );
-  return (
-    <div
-      className="workspace-sublist-section xe-history"
-      aria-label="订阅最近对话"
-    >
-      <div
-        className="workspace-sublist-group-label"
-        title={account.label + " · 仅保留在本页"}
-      >
-        <span>{names[account.engine]} · 最近对话</span>
-      </div>
-      {threads.map((s) => {
-        const title = (
-          s.turns[0]?.question ||
-          s.pending ||
-          s.draft.trim() ||
-          s.files[0]?.name ||
-          "读取附件中"
-        )
-          .trim()
-          .replace(/\s+/g, " ")
-          .slice(0, 64);
-        const active = s.key === session.key;
-        return (
-          <div
-            key={s.key}
-            className={
-              "workspace-sublist-row-wrap" + (active ? " is-active" : "")
-            }
-          >
-            <button
-              type="button"
-              className="workspace-sublist-row"
-              aria-label={title}
-              aria-current={active ? "page" : undefined}
-              title={title}
-              disabled={!!session.pending && !active}
-              onClick={() => {
-                chat.activate(s.key);
-                focus();
-              }}
-            >
-              <span className="workspace-sublist-icon" data-tone="blue">
-                <MessageOutlined />
-              </span>
-              <span className="workspace-sublist-row-text">{title}</span>
-              {s.pending ? (
-                <span className="workspace-sublist-row-meta">回答中</span>
-              ) : (
-                !!s.draft.trim() && (
-                  <span className="workspace-sublist-row-meta">草稿</span>
-                )
-              )}
-            </button>
-            <Popconfirm
-              title="删除这条订阅对话及草稿？"
-              okText="删除"
-              cancelText="取消"
-              onConfirm={() => chat.remove(s.key)}
-            >
-              <button
-                type="button"
-                className="workspace-sublist-row-action"
-                disabled={!!session.pending}
-                aria-label={"删除订阅会话 " + title}
-                title="删除订阅会话"
-              >
-                <CloseOutlined />
-              </button>
-            </Popconfirm>
-          </div>
-        );
-      })}
-      {!threads.length && (
-        <div className="workspace-sublist-empty">
-          {search ? "未找到匹配会话" : "发送消息后显示在这里"}
-        </div>
-      )}
-    </div>
-  );
-}
-
-export function SubscriptionMessages({ chat }: { chat: Chat }) {
-  const {
-    session: { turns, pending, preview },
-    account,
-  } = chat;
-  if (!account) return null;
-  const engine = names[account.engine];
-  return (
-    <div className="xe-workspace" aria-label="订阅对话" aria-live="polite">
-      {!turns.length && !pending && (
-        <div className="xe-intro">
-          <h2>{engine}</h2>
-          <b>{account.label}</b>
-          <p>
-            从下方开始对话。左侧「新聊天」沿用此账号，历史仅保留在本页，刷新后清空。
-          </p>
-        </div>
-      )}
-      {turns.map((t, i) => (
-        <article key={i}>
-          <div className="xe-question">{t.question}</div>
-          <small>
-            {engine} · {account.label}
-            {t.sources && " · " + t.sources}
-          </small>
-          {t.ok ? (
-            t.format === "json" ? (
-              <pre className="xe-json">{t.answer}</pre>
-            ) : (
-              <AssistantMarkdownText text={t.answer} />
-            )
-          ) : (
-            <div role="alert" className="xe-error">
-              {t.answer}
-            </div>
-          )}
-          {t.image && <GeneratedImage data={t.image} />}
-          {t.ok && t.format === "text" && (
-            <ScriptRun key={chat.session.key + ":" + i} answer={t.answer} />
-          )}
-          <small>{t.note}</small>
-        </article>
-      ))}
-      {pending && (
-        <article>
-          <div className="xe-question">{pending}</div>
-          {preview ? (
-            <LiveReply preview={preview} engine={engine} />
-          ) : (
-            <span role="status">{engine} 正在回答…</span>
-          )}
-        </article>
-      )}
-    </div>
-  );
-}
-
-export function SubscriptionFooter({
-  chat,
-  manage,
-  leave,
-  renderSend,
-  stop,
-}: {
-  chat: Chat;
-  manage: () => void;
-  leave: () => void;
-  renderSend: (name: string, disabled: boolean) => React.ReactNode;
-  stop: () => void;
-}) {
-  const {
-    account,
-    session: { pending, draft },
-  } = chat;
-  if (!account) return null;
-  const name = names[account.engine] + " · " + account.label;
-  return (
-    <div className="xe-footer">
-      {chat.enhanced && <Materials chat={chat} />}
-      <Button
-        type="text"
-        size="small"
-        className="xe-switch"
-        aria-label={"多引擎，当前账号 " + name}
-        title={name + "，点击切换账号"}
-        onClick={manage}
-      >
-        <span>{name}</span>⌄
-      </Button>
-      {chat.enhanced && (
-        <Options key={account.profile + chat.session.key} chat={chat} />
-      )}
-      <Button size="small" type="text" onClick={leave}>
-        {chat.enhanced ? "小序工作台" : "切回小序"}
-      </Button>
-      {draft.length > 12000 && <span role="alert">最多 12000 字</span>}
-      {pending ? (
-        <Button
-          shape="circle"
-          icon={<StopOutlined />}
-          aria-label="停止订阅对话"
-          onClick={stop}
-        />
-      ) : (
-        renderSend(
-          name,
-          !!chat.session.reading || !draft.trim() || draft.length > 12000,
-        )
-      )}
-    </div>
-  );
-}
-
-function GeneratedImage({ data }: { data: string }) {
-  const src =
-    "data:image/" +
-    (data.startsWith("/9j/") ? "jpeg" : "png") +
-    ";base64," +
-    data;
-  return (
-    <a
-      href={src}
-      download={"XUTI." + (data.startsWith("/9j/") ? "jpg" : "png")}
-    >
-      <img
-        src={src}
-        alt="Codex 生成的图片，点击下载"
-        className="xe-generated"
-      />
-      下载图片
-    </a>
-  );
-}
-function Materials({ chat }: { chat: Chat }) {
-  const { files, reading, issue, pending } = chat.session;
-  if (!files.length && !reading && !issue) return null;
-  return (
-    <div className="xe-materials">
-      {files.map((file, i) => (
-        <Tag
-          key={i}
-          closable={!reading && !pending}
-          onClose={(e) => {
-            e.preventDefault();
-            chat.discard(i);
-          }}
-          title={file.name}
-        >
-          {file.name.slice(0, 25)} · {file.kind}
-          {file.text.length > 46000 / files.filter((f) => f.text).length
-            ? " · 按问题摘录"
-            : ""}
-        </Tag>
-      ))}
-      {reading && <span role="status">本机读取中…</span>}
-      {issue && <span role="alert">{issue}</span>}
-    </div>
-  );
-}
-function Options({ chat }: { chat: Chat }) {
-  const [open, setOpen] = useState(false);
-  const picker = useRef<HTMLInputElement>(null);
-  const codex = chat.account?.engine === "codex";
-  const { pending, choices, reading } = chat.session;
-  const label = [
-    { low: "低", medium: "中", high: "高" }[choices.effort],
-    choices.search === "live" ? "联网" : "",
-    choices.format === "json"
-      ? "JSON"
-      : choices.format === "image"
-        ? "生图"
-        : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return (
-    <>
-      <input
-        hidden
-        type="file"
-        ref={picker}
-        multiple
-        aria-label="选择订阅附件"
-        accept={accepts + (codex ? ",.mp4,.webm,.mov" : "")}
-        onChange={(e) => {
-          void chat.attach(Array.from(e.target.files ?? []));
-          e.target.value = "";
-        }}
-      />
-      <Button
-        size="small"
-        type="text"
-        icon={<PaperClipOutlined />}
-        aria-label="添加订阅附件"
-        title={codex ? "添加图片、视频画面或文档" : "添加文档或识别图片文字"}
-        disabled={!!pending || reading}
-        onClick={() => picker.current?.click()}
-      />
-      <Button
-        size="small"
-        type="text"
-        icon={<SettingOutlined />}
-        aria-label="订阅能力设置"
-        disabled={!!pending}
-        onClick={() => setOpen(true)}
-      >
-        {label || "能力"}
-      </Button>
-      <Modal
-        title={(codex ? "Codex" : "Antigravity") + " · 本会话能力"}
-        open={open}
-        onCancel={() => setOpen(false)}
-        footer={
-          <Button type="primary" onClick={() => setOpen(false)}>
-            完成
-          </Button>
-        }
-        width={540}
-      >
-        <div className="xe-choices">
-          <label>
-            思考强度
-            <Select
-              aria-label="思考强度"
-              value={choices.effort}
-              onChange={(effort) => chat.configure({ effort })}
-              options={["", "low", "medium", "high"].map((value, i) => ({
-                value,
-                label: ["官方默认", "低", "中", "高"][i],
-              }))}
-            />
-          </label>
-          <label>
-            输出格式
-            <Select
-              aria-label="输出格式"
-              value={choices.format}
-              onChange={(format) => chat.configure({ format })}
-              options={[
-                { value: "text", label: "文本" },
-                { value: "json", label: "JSON · 答案与要点" },
-                ...(codex
-                  ? [{ value: "image", label: "图片 · 取决于订阅" }]
-                  : []),
-              ]}
-            />
-          </label>
-          {codex && (
-            <label>
-              联网搜索与来源链接
-              <Switch
-                aria-label="联网搜索"
-                checked={choices.search === "live"}
-                onChange={(value) =>
-                  chat.configure({ search: value ? "live" : "off" })
-                }
-              />
-            </label>
-          )}
-          <p>
-            更改立即应用于本会话的下一条消息，切换设置会重建上下文。模型由官方
-            CLI 选择。思考档位、上下文和最大输出受账号与模型限制。
-          </p>
-          {codex && (
-            <p>
-              开启联网后，查询可能包含对话信息。实际搜索以回执为准。生图会使用官方订阅权益，只有收到可显示的图片才算成功。
-            </p>
-          )}
-          <strong>本机附件处理</strong>
-          <p>
-            每次最多 3 个文件。支持 PDF 文字层、DOCX
-            正文、TXT、Markdown、CSV、JSON、SRT 和 VTT。长文按问题检索片段。
-            {codex
-              ? "图片会压缩后发送，视频只取 3 帧，不含音轨。"
-              : "图片只发送本机识别出的文字。"}{" "}
-            发送后如需重新分析原件，请再次附上。
-          </p>
-          <strong>工具与用量</strong>
-          <p>
-            支持逐段回复、连续追问和用量回执。文本回复中的 JavaScript
-            可手动在隔离环境运行。缓存由服务商管理。对话记录仅保留在本页。
-          </p>
-          <p>
-            此接入未开放原生音频、视频生成、任意函数调用、电脑控制或跨会话记忆。独立的「AIGC创作」使用其自己的服务与计费。
-          </p>
-          <Button type="link" onClick={() => chat.configure(defaults)}>
-            恢复默认
-          </Button>
-        </div>
-      </Modal>
-    </>
   );
 }

@@ -3621,251 +3621,49 @@ test("核对发现已接收消息但模型失败时，保留服务器原因和�
   expect(requests).toHaveLength(1);
 });
 
-test("多引擎只从工作台主输入框发起，账号切换隔离上下文", async ({ page }) => {
-  const { requests } = await desktopScenario(page, true, false);
+test("多引擎订阅账号管理不提供独立直聊，统一通过小序订阅优先共用主对话界面", async ({ page }) => {
+  await desktopScenario(page, true, false);
   await page.goto("/my-workspace");
   const launch = page.locator(".assistant-model-picker:visible").first();
-  await expect(launch).toBeVisible({timeout:30000});
+  await expect(launch).toBeVisible({ timeout: 30000 });
   const openEngines = async () => {
     await launch.click();
     const item = page.locator(".assistant-model-dropdown:visible").getByText("多引擎 · 订阅账号");
     if (await item.isVisible().catch(() => false)) await item.click();
   };
-  const calls: {profile:string;prompt:string}[]=[];
-  await page.exposeFunction("recordSubscription", (body:{profile:string;prompt:string})=>calls.push(body));
   await page.evaluate(() => {
     const w = window as any;
-    Object.assign(w.xutiDesktop,{subscriptionEngines:true,version:"1.16.0"});
-    const original=w.desktopFixtureRequest;
-    w.desktopFixtureRequest=async (body:{action:string;profile:string;prompt:string})=>{
-      if(body.action==="engine-list")return {
-        runtimes:["codex","antigravity"].map(engine=>({engine,state:"就绪",version:"1"})),
-        accounts:["codex","antigravity"].map((engine,i)=>({engine,profile:engine,label:i?"商品企划":"采购分析",status:"已登录",busy:false}))
-      };
-      if(body.action==="engine-chat"){
-        await w.recordSubscription(body);
-        return {success:true,text:"已收到 "+body.prompt.split("用户：").at(-1),total:10,recorded:true};
+    Object.assign(w.xutiDesktop, {
+      subscriptionEngines: true,
+      subscriptionOptions: true,
+      subscriptionStreaming: true,
+      version: "1.18.1",
+    });
+    const original = w.desktopFixtureRequest;
+    w.desktopFixtureRequest = async (body: { action: string }) => {
+      if (body.action === "engine-list") {
+        return {
+          runtimes: ["codex", "antigravity"].map((engine) => ({
+            engine,
+            state: "就绪",
+            version: "1.0.0",
+          })),
+          accounts: [
+            { engine: "codex", profile: "codex", label: "采购分析", status: "已登录", busy: false },
+            { engine: "antigravity", profile: "antigravity", label: "商品企划", status: "已登录", busy: false },
+          ],
+        };
       }
       return original(body);
     };
   });
-  await page.locator(".assistant-compose-pill-trigger:visible").first().click();
-  await page.locator(".assistant-compose:visible textarea:visible").first().fill("分析上周采购");
   await openEngines();
-  const dialog=page.locator(".xuti-engines:visible");
+  const dialog = page.locator(".xuti-engines:visible");
   await expect(dialog).toBeVisible();
-  await expect(dialog.locator("textarea")).toHaveCount(0);
-  const choose=async (label:string)=>{
-    await dialog.locator(".xe-account").filter({hasText:label}).click();
-    await dialog.getByText("使用此账号",{exact:true}).click();
-    await expect(dialog).toHaveCount(0);
-  };
-  await choose("采购分析");
-  const composer=page.locator(".chat-codex-composer-wrap:visible");
-  const input=composer.locator("textarea:visible").first();
-  const history=page.locator(".chat-codex-scroll .xe-workspace");
-  await expect(input).toBeEditable();
-  await expect(input).toHaveValue("分析上周采购");
-  expect(calls).toHaveLength(0);
-  await input.press("Shift+Enter");
-  await expect(input).toHaveValue("分析上周采购\n");
-  await input.press("Enter");
-  await expect(history.getByText("已收到 分析上周采购")).toBeVisible();
-  await input.fill("整理成表格");
-  await composer.getByRole("button",{name:/发送给 Codex/}).click();
-  await expect(history.getByText("已收到 整理成表格")).toBeVisible();
-  await input.fill("未发送的草稿");
-  await page.screenshot({path:test.info().outputPath("unified.png")});
-  await composer.locator(".xe-switch").click();
-  await choose("商品企划");
-  await expect(input).toHaveValue("");
-  await expect(history).not.toContainText("上周采购");
-  await expect(page.locator(".xe-history")).not.toContainText("上周采购");
-  await input.fill("新款企划");
-  await input.press("Enter");
-  await expect(history.getByText("已收到 新款企划")).toBeVisible();
-  expect(calls).toHaveLength(3);
-  expect(calls[1].prompt).toContain("分析上周采购");
-  expect(calls[2]).toMatchObject({profile:"antigravity",prompt:"新款企划"});
-  await composer.locator(".xe-switch").click();
-  await choose("采购分析");
-  await expect(input).toHaveValue("未发送的草稿");
-  await page.getByRole("button",{name:"发起新聊天"}).click();
-  await expect(history).not.toContainText("上周采购");
-  await expect(input).toHaveValue("");
-  await page.locator(".xe-history").getByRole("button",{name:/^分析上周采购/}).click();
-  await expect(input).toHaveValue("未发送的草稿");
-  await expect(history).toContainText("已收到 整理成表格");
-  await composer.getByText("切回小序").click();
-  await expect(history).toHaveCount(0);
-  expect(requests).toHaveLength(0);
-});
-
-test("订阅流式回答、同账号新聊天与历史续聊互不串线", async ({ page }) => {
-  const { requests } = await desktopScenario(page, true, false);
-  await page.goto("/my-workspace");
-  const launch = page.locator(".assistant-model-picker:visible").first();
-  await expect(launch).toBeVisible({ timeout: 30000 });
-  const openEngines = async () => {
-    await launch.click();
-    const item = page.locator(".assistant-model-dropdown:visible").getByText("多引擎 · 订阅账号");
-    if (await item.isVisible().catch(() => false)) await item.click();
-  };
-  await page.evaluate(() => {
-    const w = window as any;
-    Object.assign(w.xutiDesktop, { subscriptionEngines: true, subscriptionStreaming: true, version: "1.17.0" });
-    const original = w.desktopFixtureRequest;
-    w.chats = [];
-    w.desktopFixtureRequest = async (body: Record<string, string>) => {
-      const engine = "antigravity";
-      if (body.action === "engine-list") return {
-        runtimes: [{ engine, state: "就绪", version: "1.6.0" }],
-        accounts: [{ engine, profile: "agy", label: "商品企划", status: "已登录", busy: false }],
-      };
-      if (body.action === "engine-release") return { ok: true };
-      if (body.action === "engine-stop") {
-        w.finishChat(false);
-        return { ok: true };
-      }
-      if (body.action !== "engine-chat") return original(body);
-      w.chats.push(body);
-      const emit = (phase: string, text: string, id = body.id) =>
-        w.desktopFixtureEvents.dispatchEvent(new MessageEvent("message", {
-          data: { channel: "xuti-desktop", eventType: "engine-progress", id, phase, text },
-        }));
-      return new Promise(resolve => {
-        w.finishChat = (success: boolean) => {
-          const text = success ? "已完成「" + body.question + "」" : "操作已停止";
-          if (success) emit("complete", text);
-          resolve({ success, text, continuation: body.id, reused: !!body.previous, total: 20, input: 12, output: 8, cached: 3, recorded: true });
-        };
-        emit("replace", "正在整理");
-        emit("append", "款式清单");
-        emit("replace", "其他会话的数据", "wrong-id");
-      });
-    };
-  });
-  await openEngines();
-  await page.locator(".xuti-engines:visible").getByText("使用此账号", { exact: true }).click();
-  const input = page.locator(".chat-codex-composer-wrap:visible textarea:visible").first();
-  const history = page.locator(".chat-codex-scroll .xe-workspace");
-  const recent = page.locator(".xe-history");
-  const send = async (text: string, finish = true) => {
-    await input.fill(text);
-    await input.press("Enter");
-    await expect(history.locator(".xe-live")).toHaveText("正在整理款式清单");
-    if (!finish) return;
-    await page.evaluate(() => (window as any).finishChat(true));
-    await expect(history).toContainText("已完成「" + text + "」");
-    await expect(history).toContainText("首段");
-  };
-  await send("春季外套");
-  await send("尺码比例");
-  await expect(history).toContainText("会话已复用");
-  await page.getByRole("button", { name: "新聊天", exact: true }).click();
-  await expect(history).not.toContainText("春季外套");
-  await expect(input).toHaveValue("");
-  await expect(page.locator(".xe-switch:visible")).toContainText("Antigravity · 商品企划");
-  await send("冬季棉服");
-  await page.getByRole("button", { name: "搜索历史会话" }).click();
-  await page.getByPlaceholder("搜索对话…").fill("尺码");
-  await expect(recent).not.toContainText("冬季棉服");
-  await recent.getByTitle("春季外套").click();
-  await expect(history).toContainText("尺码比例");
-  await expect(history).not.toContainText("冬季棉服");
-  await page.getByRole("button", { name: "搜索历史会话" }).click();
-  await page.screenshot({ path: test.info().outputPath("threads.png") });
-  await send("调整款式", false);
-  await page.getByRole("button", { name: "停止订阅对话" }).click();
-  await expect(input).toHaveValue("调整款式");
-  await recent.getByRole("button", { name: "删除订阅会话 冬季棉服" }).click();
-  await page.locator(".ant-popconfirm").getByRole("button", { name: /删\s*除/ }).click();
-  await expect(recent).not.toContainText("冬季棉服");
-  await expect(history).toContainText("尺码比例");
-  const calls = await page.evaluate(() => (window as any).chats);
-  expect(calls).toHaveLength(4);
-  expect(calls[1]).toMatchObject({ question: "尺码比例", previous: calls[0].id });
-  expect(calls[2]).toMatchObject({ profile: "agy", prompt: "冬季棉服", previous: "" });
-  expect(calls[3].prompt).toContain("春季外套");
-  expect(calls[3].prompt).not.toContain("冬季棉服");
-  expect(requests).toHaveLength(0);
-});
-
-test("订阅能力设置与附件只发给当前 CLI，代码须手动运行", async ({ page }) => {
-  const { requests } = await desktopScenario(page, true, false);
-  await page.goto("/my-workspace");
-  const launch = page.locator(".assistant-model-picker:visible").first();
-  await expect(launch).toBeVisible({ timeout: 30000 });
-  const openEngines = async () => {
-    await launch.click();
-    const item = page.locator(".assistant-model-dropdown:visible").getByText("多引擎 · 订阅账号");
-    if (await item.isVisible().catch(() => false)) await item.click();
-  };
-  await page.evaluate(() => {
-    const w = window as any;
-    Object.assign(w.xutiDesktop, { subscriptionEngines: true, subscriptionStreaming: true, subscriptionOptions: true, version: "1.17.0" });
-    const original = w.desktopFixtureRequest;
-    w.chats = [];
-    w.desktopFixtureRequest = async (body: Record<string, string>) => {
-      const engine = "codex";
-      if (body.action === "engine-list") return {
-        runtimes: [{ engine, state: "就绪", version: "0.178.0" }],
-        accounts: [{ engine, profile: "codex", label: "商品企划", status: "已登录", busy: false }],
-      };
-      if (body.action === "engine-release") return { ok: true };
-      if (body.action !== "engine-chat") return original(body);
-      w.chats.push(body);
-      return { success: true, text: body.format === "json" ? '{"answer":"结构回复","points":[]}' : "```js\nconsole.log(6*7, typeof fetch)\n```", continuation: body.id, searched: body.search === "live", recorded: true };
-    };
-  });
-  await openEngines();
-  await page.locator(".xuti-engines:visible").getByText("使用此账号", { exact: true }).click();
-  const input = page.locator(".chat-codex-composer-wrap:visible textarea:visible").first();
-  const pick = page.locator('.chat-codex-composer-wrap:visible input[aria-label="选择订阅附件"]').first();
-  const history = page.locator(".chat-codex-scroll .xe-workspace");
-  await page.getByRole("button", { name: "订阅能力设置" }).click();
-  const modal=page.getByRole("dialog", { name: /本会话能力/ });
-  await modal.getByRole("switch").click();
-  await modal.locator(".ant-select").first().click();
-  await page.locator(".ant-select-item-option-content").getByText("高",{exact:true}).click();
-  await expect(page.locator(".ant-select-dropdown:visible")).toHaveCount(0);
-  await page.screenshot({ path: test.info().outputPath("capabilities.png") });
-  await modal.getByRole("button",{name:/完\s*成/}).click();
-  const png=await page.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
-  const doc=new (await import("jszip")).default();
-  doc.file("word/document.xml",'<w:document xmlns:w="urn:test"><w:p>订单合计</w:p></w:document>');
-  const sheet=await page.context().newPage();
-  await sheet.setContent("<p>Size M 73</p>");
-  const pdf=await sheet.pdf();
-  await sheet.close();
-  await pick.setInputFiles([
-    { name:"尺码.png",mimeType:"image/png",buffer:Buffer.from(png,"base64") },
-    { name:"采购.docx",mimeType:"application/vnd.openxmlformats-officedocument.wordprocessingml.document",buffer:await doc.generateAsync({ type:"nodebuffer" }) },
-    { name:"报价.pdf",mimeType:"application/pdf",buffer:pdf },
-  ]);
-  await expect(page.locator(".chat-codex-composer-wrap:visible .xe-materials")).toContainText("PDF 文字",{timeout:15000});
-  await input.fill("计算采购数量");
-  await input.press("Enter");
-  await expect(history).toContainText("已联网搜索");
-  await expect(history).not.toContainText("42 undefined");
-  await history.getByText("隔离运行 JS").click();
-  await expect(history).toContainText("42 undefined",{timeout:12000});
-  await page.getByRole("button", { name: "发起新聊天" }).click();
-  await page.getByRole("button", { name: "订阅能力设置" }).click();
-  await expect(modal.getByRole("switch")).not.toBeChecked();
-  await modal.locator(".ant-select").last().click();
-  await page.locator(".ant-select-item-option-content").getByText(/JSON/).click();
-  await modal.getByRole("button",{name:/完\s*成/}).click();
-  await input.fill("测试结构");
-  await input.press("Enter");
-  await expect(history).toContainText("结构回复");
-  const calls = await page.evaluate(() => (window as any).chats);
-  expect(calls[0]).toMatchObject({ effort:"high",search:"live",format:"text" });
-  expect(calls[0].images).toMatch(/^\/9j\//);
-  expect(calls[0].material).toContain("订单合计");
-  expect(calls[0].material).toContain("Size M 73");
-  expect(calls[1]).toMatchObject({effort:"",search:"off",format:"json",images:"",material:"",previous:""});
-  expect(requests).toHaveLength(0);
+  await expect(dialog.getByText("小序 · 订阅优先")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "设为小序首选" })).toBeVisible();
+  await expect(dialog.getByText("独立直聊")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: /使用此账号/ })).toHaveCount(0);
 });
 test("各账号额度环与窗口进度按官方回执隔离且刷新不发起聊天", async ({
   page,

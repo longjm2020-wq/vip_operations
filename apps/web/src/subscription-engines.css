@@ -87,81 +87,9 @@
   font-size: 16px;
   overflow-wrap: anywhere;
 }
-.xe-workspace {
-  width: min(100%, 820px);
-  margin: 0 auto;
-  padding: 22px 16px 36px;
-  overflow-wrap: anywhere;
-  line-height: 1.75;
-}
-.xe-workspace .xe-intro {
-  text-align: center;
-  margin: clamp(36px, 14vh, 148px) auto 20px;
-}
-.xe-workspace .xe-intro h2 {
-  margin: 0 0 6px;
-  font-size: 26px;
-  letter-spacing: -0.5px;
-}
-.xe-workspace article + article {
-  margin-top: 32px;
-}
-.xe-workspace small,
-.xe-workspace .xe-intro p {
-  display: block;
-  color: var(--app-secondary, #8393ac);
-  font-size: 13px;
-  margin: 10px 0;
-}
-.xe-live {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.xe-live::after {
-  content: "";
-  display: inline-block;
-  margin-inline-start: 4px;
-  width: 6px;
-  height: 1em;
-  vertical-align: -0.1em;
-  background: var(--app-accent, #609ffd);
-  border-radius: 3px;
-}
-.xe-workspace .xe-question {
-  margin: 0 0 20px auto;
-  padding: 10px 16px;
-  width: fit-content;
-  max-width: 88%;
-  border-radius: 16px 16px 4px;
-  background: rgba(64, 130, 235, 0.16);
-  white-space: pre-wrap;
-}
-.xuti-engines .xe-error,
-.xe-workspace .xe-error,
-.xe-footer [role="alert"] {
+.xuti-engines .xe-error {
   color: #db8048;
   margin-bottom: 8px;
-}
-.xe-footer {
-  display: flex;
-  align-items: center;
-  width: 100%;
-  min-width: 0;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.xe-footer .xe-switch.ant-btn {
-  max-width: min(60%, 360px);
-  border-radius: 18px;
-  background: rgba(64, 130, 235, 0.12);
-}
-.xe-footer .xe-switch span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.xe-footer button:last-child {
-  margin-left: auto;
 }
 .xuti-engines .xe-heading b,
 .xuti-engines .xe-account b {
@@ -185,56 +113,6 @@
   }
 }
 
-.xe-choices {
-  display: grid;
-  gap: 12px;
-  padding-top: 12px;
-}
-.xe-choices label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.xe-choices .ant-select {
-  width: 185px;
-}
-.xe-choices p {
-  margin: 0;
-  color: var(--app-secondary);
-  font-size: 13px;
-  line-height: 1.75;
-}
-.xe-choices .ant-btn {
-  justify-self: start;
-  padding: 0;
-}
-.xe-materials {
-  display: flex;
-  gap: 5px;
-  flex-wrap: wrap;
-  flex-basis: 100%;
-  font-size: 12px;
-  overflow-wrap: anywhere;
-}
-.xe-materials .ant-tag {
-  white-space: normal;
-  max-width: 100%;
-}
-.xe-generated {
-  display: block;
-  max-width: 100%;
-  max-height: 480px;
-  object-fit: contain;
-  border-radius: 12px;
-}
-.xe-json {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  padding: 12px;
-  background: rgba(100, 130, 200, 0.1);
-  border-radius: 10px;
-}
 .xuti-engines .xe-priority {
   padding: 4px 0;
   line-height: 1.6;
@@ -242,11 +120,6 @@
 .xuti-engines .xe-priority p {
   margin: 6px auto 12px;
   font-size: 13px;
-}
-.xuti-engines .xe-priority hr {
-  border: 0;
-  border-top: 1px solid var(--app-border, #8884);
-  margin: 16px 0;
 }
 .xuti-engines.has-quota .xe-layout {
   grid-template-columns: 264px minmax(0,1fr);

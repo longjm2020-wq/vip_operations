@@ -368,7 +368,7 @@ export async function aiModelManagement(
     if (feature.id === "assistant_subscription") {
       row.mode = "fixed";
       row.source = "本机官方 CLI · Codex / Antigravity";
-      row.model = "小序订阅优先 / 独立直聊 · 官方默认模型";
+      row.model = "小序订阅优先 · 官方默认模型";
       row.status = "local";
       row.statusText = "登录、实测与官方剩余额度请在本机「订阅账号」查看";
       row.usageNote = "设备按轮上报 CLI 用量，连续会话按增量记录，未上报的 Token、图片或工具消耗保持未知。1.18.0 起可在本机只读查询官方额度，查询不调用模型，余量不上传。不推算费用或余额。";

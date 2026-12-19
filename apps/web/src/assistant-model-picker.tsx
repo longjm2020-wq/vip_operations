@@ -191,7 +191,7 @@ export function AssistantModelPicker({
                             : "未开启"}
                         </span>
                       </span>
-                      <small>切换 Codex / Antigravity 直聊或设为优先</small>
+                      <small>管理 Codex / Antigravity 账号并设为小序首选</small>
                     </div>
                   ),
                 },
