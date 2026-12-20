@@ -1,5 +1,5 @@
 import { requireAssistant } from "./assistant-memory.js";
-import { Body, Controller, Get, Param, Post, Req, Res } from "@nestjs/common";
+import { Body, Controller, Get, Param, Post, Query, Req, Res } from "@nestjs/common";
 import { Response } from "express";
 import { z } from "zod";
 import { AuthRequest, Public, context } from "../../http.js";
@@ -9,6 +9,7 @@ import { downloadFolderAttachment } from "./desktop-attachment.js";
 import { localPythonEnvSchema } from "../../../../../packages/contracts/src/desktop-local-script.js";
 import {
   submitWorkspaceBatch,
+  listLocalScriptJobs,
   readLocalScriptJob,
   completeDesktopFolderPick,
   completeLocalScriptJob,
@@ -49,8 +50,28 @@ export class AssistantDesktopController {
     return desktopState(context(r));
   }
   @Post("cli/jobs")
-  submitBatch(@Req() r: AuthRequest, @Body() body: unknown) {
+  submitBatch(
+    @Req() r: AuthRequest,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
     return submitWorkspaceBatch(context(r), body);
+  }
+
+  @Get("cli/jobs")
+  listBatchJobs(
+    @Req() r: AuthRequest,
+    @Query("limit") limit: string | undefined,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    requireAssistant(context(r));
+    res.setHeader("Cache-Control", "private, no-store");
+    const parsedNum = Number(limit ?? 20);
+    const clamped = Number.isFinite(parsedNum)
+      ? Math.max(1, Math.min(30, Math.trunc(parsedNum)))
+      : 20;
+    return listLocalScriptJobs(r.actor.id, clamped, "silent_data_batch");
   }
 
   @Get("cli/jobs/:id")
@@ -58,7 +79,9 @@ export class AssistantDesktopController {
     @Res({ passthrough: true }) res: Response) {
     requireAssistant(context(r));
     res.setHeader("Cache-Control", "private, no-store");
-    const job = await readLocalScriptJob(r.actor.id, parse(z.string().uuid(), id));
+    const job = await readLocalScriptJob(r.actor.id, parse(z.string().uuid(), id), {
+      reconcileStalled: false,
+    });
     if (!job || job.scriptKind !== "silent_data_batch") fail("NOT_FOUND", "找不到本机任务", 404);
     return job;
   }

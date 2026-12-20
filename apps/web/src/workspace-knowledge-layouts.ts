@@ -382,8 +382,8 @@ export function computeKnowledgeGraph3D(
     for (let i = 0; i < count; i++) {
       for (let j = i + 1; j < count; j++) {
         let dx = posX[i] - posX[j];
-        let dy = posY[i] - posY[j];
-        let dz = posZ[i] - posZ[j];
+        const dy = posY[i] - posY[j];
+        const dz = posZ[i] - posZ[j];
         let distSq = dx * dx + dy * dy + dz * dz;
         if (distSq < minDistSq) {
           distSq = minDistSq;

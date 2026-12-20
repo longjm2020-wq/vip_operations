@@ -10,7 +10,6 @@ import {
   runwareReady,
 } from "./runware-connection.js";
 import { subscriptionOnline } from "../../subscription-inference.js";
-import { isAutoModelRef } from "./task-model-router.js";
 import { hasAnyReadyChatChannel } from "../../ai-quota-router.js";
 import { randomUUID } from "node:crypto";
 import { HttpException } from "@nestjs/common";

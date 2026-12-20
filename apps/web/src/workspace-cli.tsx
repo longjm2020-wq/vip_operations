@@ -12,6 +12,7 @@ import {
   batchRequest,
   parseWorkCommand,
   watchComplete,
+  workCommandKey,
   workCommands,
 } from "../../../packages/contracts/src/workspace-cli";
 import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop";
@@ -31,14 +32,45 @@ const columns = (v: string) =>
     .filter(Boolean);
 const lineFor = (s: string) => s.trim().replace(/^xuti\s+/i, "");
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const nonRetryablePollStatuses = new Set([401, 403, 404]);
+const summaryCharOptions = [
+  { label: "500 字", value: 500 },
+  { label: "2000 字（推荐）", value: 2000 },
+  { label: "4000 字", value: 4000 },
+  { label: "8000 字", value: 8000 },
+];
+const extractPrefixArg = (raw: string) => {
+  const rest = lineFor(raw).replace(/^files\s+rename-copy\s*/i, "");
+  return rest.replace(/^"(.+)"$/, "$1");
+};
+const employeeStatusText = (row: Item) =>
+  row.archived === true
+    ? "已归档"
+    : row.accepting === false
+      ? "暂停接单"
+      : "接单中";
+const shouldDiscardPickOnError = (err: unknown) => {
+  const failure = err as { status?: number; code?: string; message?: string };
+  if (failure.code === "PICK_REQUIRED" || failure.code === "DUPLICATE_JOB") {
+    return true;
+  }
+  return (
+    failure.status === 409 &&
+    /重新选择文件夹|此目录选择已提交|已被新请求覆盖/.test(
+      String(failure.message || ""),
+    )
+  );
+};
 type Item = Record<string, unknown>;
 function Result({
   data,
   command,
+  label,
   choose,
 }: {
   data: unknown;
   command: string;
+  label?: string;
   choose: (v: string) => void;
 }) {
   const { message } = App.useApp();
@@ -54,20 +86,35 @@ function Result({
           : "";
   const display =
     Array.isArray(list) && command === "employee list"
-      ? list.map(({ id, name, kind, activeTasks, queuedTasks }) => ({
-          id,
-          name,
-          kind,
-          activeTasks,
-          queuedTasks,
-        }))
+      ? list.map(
+          ({
+            id,
+            name,
+            kind,
+            accepting,
+            concurrency,
+            archived,
+            activeTasks,
+            queuedTasks,
+          }) => ({
+            id,
+            name,
+            kind,
+            accepting,
+            concurrency,
+            archived,
+            activeTasks,
+            queuedTasks,
+          }),
+        )
       : data;
   const json = JSON.stringify(display, null, 2);
   return (
     <div className="wc-output" aria-label="运行结果">
       <div className="wc-between">
         <strong>
-          运行结果 {Array.isArray(list) && " · " + list.length + " 条"}
+          {label ? label + " · 运行结果" : "运行结果"}
+          {Array.isArray(list) && " · " + list.length + " 条"}
         </strong>
         <Button
           size="small"
@@ -97,7 +144,11 @@ function Result({
               </strong>
               <span>
                 {row.activeTasks !== undefined
-                  ? "执行 " + row.activeTasks + " · 排队 " + row.queuedTasks
+                  ? `${employeeStatusText(row)} · 执行 ${row.activeTasks} · 排队 ${row.queuedTasks}${
+                      row.concurrency !== undefined
+                        ? ` · 并发上限 ${row.concurrency}`
+                        : ""
+                    }`
                   : String(row.status ?? row.category ?? "")}
               </span>
               <small>{String(row.id ?? "")}</small>
@@ -152,9 +203,14 @@ export function WorkspaceCli({ owner }: { owner: string }) {
   const [dedupe, setDedupe] = useState(""),
     [group, setGroup] = useState(""),
     [sum, setSum] = useState("");
+  const [maxSummaryChars, setMaxSummaryChars] = useState(2000);
   const [state, setState] = useState(""),
     [error, setError] = useState("");
-  const [result, setResult] = useState<{ cmd: string; data: unknown }>();
+  const [result, setResult] = useState<{
+    cmd: string;
+    label?: string;
+    data: unknown;
+  }>();
   const [pick, setPick] = useState<{
     requestId: string;
     deviceId: string;
@@ -177,6 +233,16 @@ export function WorkspaceCli({ owner }: { owner: string }) {
     refetchInterval: local ? 15000 : false,
     retry: false,
   });
+  const recentJobs = useQuery({
+    queryKey: ["workspace-cli-jobs", owner, jobs],
+    gcTime: 0,
+    enabled: local,
+    queryFn: async ({ signal }) =>
+      (await api(jobs + "?limit=20", "GET", undefined, undefined, { signal }))
+        .data as LocalScriptJobView[],
+    refetchInterval: local ? 15000 : false,
+    retry: false,
+  });
   const online =
     devices.data?.devices?.filter(
       (d) =>
@@ -190,10 +256,22 @@ export function WorkspaceCli({ owner }: { owner: string }) {
     (!device && online.length === 1 ? online[0] : undefined);
   const busy = !!state;
   function change(value: string) {
+    const prevKey = workCommandKey(line);
+    const nextKey = workCommandKey(value);
     setLine(value);
     setError("");
-    setPick(undefined);
-    setResult(undefined);
+    if (prevKey !== nextKey) {
+      setPick(undefined);
+      setResult(undefined);
+    }
+  }
+  function updatePrefix(prefixValue: string) {
+    const trimmedLeading = prefixValue.replace(/^\s+/, "");
+    change(
+      trimmedLeading
+        ? "xuti files rename-copy " + trimmedLeading
+        : "xuti files rename-copy ",
+    );
   }
   async function perform(fn: (signal: AbortSignal) => Promise<void>) {
     if (controller.current) return;
@@ -211,25 +289,40 @@ export function WorkspaceCli({ owner }: { owner: string }) {
       }
     }
   }
-  const output = (cmd: string, data: unknown) => setResult({ cmd, data });
+  const output = (cmd: string, data: unknown, label?: string) =>
+    setResult({ cmd, label, data });
   async function follow(
     id: string,
     signal: AbortSignal,
+    cmdKey = "local-job",
     first?: LocalScriptJobView,
   ) {
     setState("跟踪本机任务");
+    let failures = 0;
     for (let n = 0; n < 300 && !signal.aborted; n++) {
-      const job =
-        n === 0 && first
-          ? first
-          : ((
-              await api(jobs + "/" + id, "GET", undefined, undefined, {
-                signal,
-              })
-            ).data as LocalScriptJobView);
+      let job: LocalScriptJobView;
+      try {
+        job =
+          n === 0 && first
+            ? first
+            : ((
+                await api(jobs + "/" + id, "GET", undefined, undefined, {
+                  signal,
+                })
+              ).data as LocalScriptJobView);
+        failures = 0;
+      } catch (e) {
+        if (signal.aborted) return;
+        const status = (e as { status?: number }).status || 0;
+        failures += 1;
+        if (nonRetryablePollStatuses.has(status) || failures > 3) throw e;
+        await delay(1000 * failures);
+        continue;
+      }
       if (signal.aborted) return;
-      output(job.title, job);
+      output(cmdKey, job, job.title);
       if (["DONE", "FAILED", "CANCELED"].includes(job.status)) {
+        void recentJobs.refetch();
         void devices.refetch();
         return;
       }
@@ -247,13 +340,34 @@ export function WorkspaceCli({ owner }: { owner: string }) {
         setHistory((prev) =>
           [value, ...prev.filter((x) => x !== value)].slice(0, 6),
         );
+        let failures = 0;
         for (let n = 0; n < 200 && !signal.aborted; n++) {
-          const data = (
-            await api(root + cmd.path, "GET", undefined, undefined, { signal })
-          ).data;
+          let data: Item;
+          try {
+            data = (
+              await api(root + cmd.path, "GET", undefined, undefined, { signal })
+            ).data as Item;
+            failures = 0;
+          } catch (e) {
+            if (signal.aborted) return;
+            const status = (e as { status?: number }).status || 0;
+            failures += 1;
+            if (
+              cmd.command !== "task watch" ||
+              nonRetryablePollStatuses.has(status) ||
+              failures > 3
+            ) {
+              throw e;
+            }
+            await delay(1000 * failures);
+            continue;
+          }
           if (signal.aborted) return;
-          output(value, data);
-          if (cmd.command !== "task watch" || watchComplete(data.status))
+          output(cmd.command, data, cmd.title);
+          if (
+            cmd.command !== "task watch" ||
+            watchComplete(String(data?.status ?? ""))
+          )
             return;
           await delay(3000);
         }
@@ -297,16 +411,24 @@ export function WorkspaceCli({ owner }: { owner: string }) {
         dedupe: merged ? columns(dedupe) : [],
         group: merged ? group : "",
         sum: merged ? columns(sum) : [],
+        maxSummaryChars: cmd.command === "docs extract" ? maxSummaryChars : 2000,
       });
       if (!parsed.success) throw Error("请检查文件名前缀或表格列名及数量");
       setState("正在提交");
+      let job: LocalScriptJobView;
+      try {
+        job = (
+          await api(jobs, "POST", parsed.data, pick.requestId, { signal })
+        ).data as LocalScriptJobView;
+      } catch (e) {
+        if (shouldDiscardPickOnError(e)) setPick(undefined);
+        throw e;
+      }
       setPick(undefined);
-      const job = (
-        await api(jobs, "POST", parsed.data, pick.requestId, { signal })
-      ).data;
       if (signal.aborted) return;
+      void recentJobs.refetch();
       void devices.refetch();
-      await follow(job.id, signal, job);
+      await follow(job.id, signal, cmd.command, job);
     });
   }
   const visible = workCommands.filter((row) =>
@@ -400,6 +522,32 @@ export function WorkspaceCli({ owner }: { owner: string }) {
               >
                 包含子目录
               </Checkbox>
+              {active?.[0] === "files rename-copy" && (
+                <>
+                  <Input
+                    aria-label="文件名前缀"
+                    placeholder="新文件名前缀（例如 2027春装_）"
+                    value={extractPrefixArg(line)}
+                    disabled={busy}
+                    onChange={(e) => updatePrefix(e.target.value)}
+                  />
+                  <small>修改前缀不会清空已选文件夹；原文件保持不变。</small>
+                </>
+              )}
+              {active?.[0] === "docs extract" && (
+                <>
+                  <Select
+                    aria-label="网页预览摘要字数"
+                    value={maxSummaryChars}
+                    disabled={busy}
+                    onChange={(v) => setMaxSummaryChars(v)}
+                    options={summaryCharOptions}
+                  />
+                  <small>
+                    网页端仅回传前 {maxSummaryChars} 字摘要，完整正文保存于输出目录「汇总文档正文.md」。
+                  </small>
+                </>
+              )}
               {active?.[0] === "table merge" && (
                 <>
                   <Input
@@ -458,7 +606,8 @@ export function WorkspaceCli({ owner }: { owner: string }) {
           {error && <Alert type="error" title={error} />}
           {result && (
             <Result
-              command={lineFor(result.cmd).split(" ").slice(0, 2).join(" ")}
+              command={result.cmd}
+              label={result.label}
               data={result.data}
               choose={(v) => {
                 if (!busy) {
@@ -471,21 +620,22 @@ export function WorkspaceCli({ owner }: { owner: string }) {
           {local && (
             <details open>
               <summary>最近的本机任务</summary>
-              {devices.data?.scriptJobs
-                ?.filter((j) => j.scriptKind === "silent_data_batch")
-                .map((j) => (
-                  <button
-                    key={j.id}
-                    className="wc-record"
-                    disabled={busy}
-                    onClick={() =>
-                      void perform((signal) => follow(j.id, signal))
-                    }
-                  >
-                    {j.title} · {localScriptStatusLabels[j.status]} ·{" "}
-                    {new Date(j.createdAt).toLocaleString()}
-                  </button>
-                ))}
+              {(recentJobs.data ?? []).map((j) => (
+                <button
+                  key={j.id}
+                  className="wc-record"
+                  disabled={busy}
+                  onClick={() =>
+                    void perform((signal) => follow(j.id, signal, "local-job"))
+                  }
+                >
+                  {j.title} · {localScriptStatusLabels[j.status]} ·{" "}
+                  {new Date(j.createdAt).toLocaleString()}
+                </button>
+              ))}
+              {!recentJobs.data?.length && !recentJobs.isFetching && (
+                <small>暂无本机 CLI 任务记录</small>
+              )}
             </details>
           )}
           {!!history.length && (

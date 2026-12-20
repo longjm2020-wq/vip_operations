@@ -548,6 +548,7 @@ export const desktopFolderPickStatuses = [
   "PENDING",
   "OPENING",
   "DONE",
+  "CONSUMED",
   "CANCELED",
   "FAILED",
 ] as const;
@@ -562,6 +563,7 @@ export const desktopFolderPickStateSchema = z
     error: z.string().trim().max(300).default(""),
     requestedAt: z.string().trim().max(64).optional(),
     updatedAt: z.string().trim().max(64).optional(),
+    consumedJobId: z.string().uuid().optional(),
   })
   .strict();
 

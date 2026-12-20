@@ -57,17 +57,11 @@ import {
   parseModelTimestampMs,
 } from "../../../../../packages/contracts/src/frontier-chat-models.js";
 import {
-  readRunwareConnection,
-  runwareReady,
-  syncRunwareModels,
-} from "./runware-connection.js";
-import {
   readSanbaoConnection,
   readSanbaoRuntimeModels,
   sanbaoReady,
   syncSanbaoModels,
 } from "./sanbao-connection.js";
-import { matchRunwareAllowedModel } from "../../../../../packages/contracts/src/runware.js";
 import {
   decryptSecret,
   encryptSecret,
@@ -1302,10 +1296,9 @@ async function collectRawChannelCandidates(): Promise<{
   rawChannels: RawChannelCandidate[];
   stations: RelayStationView[];
 }> {
-  const [agentai, runware, sanbao, stations, telemetry] =
+  const [agentai, sanbao, stations, telemetry] =
     await Promise.all([
       readAgentAiConnection().catch(() => undefined),
-      readRunwareConnection().catch(() => undefined),
       readSanbaoConnection().catch(() => undefined),
       listRelayStations(),
       readLocalTelemetryMap(),

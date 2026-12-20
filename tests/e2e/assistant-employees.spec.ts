@@ -1836,6 +1836,13 @@ test("CLI 命令库查询与本机确认", async ({page}, info) => {
   await setup(page, 3);
   const id = randomUUID(), requestId = randomUUID();
   const posted: unknown[] = [];
+  const pastJob = {
+    id: randomUUID(),
+    title: "CLI · 历史盘点",
+    status: "DONE",
+    scriptKind: "silent_data_batch",
+    createdAt: new Date().toISOString(),
+  };
   await page.route("**/api/v1/my-workspace/assistant/desktop**", async route => {
     const req = route.request(), path = new URL(req.url()).pathname;
     const json = (data: unknown) => route.fulfill({json:{data}});
@@ -1845,7 +1852,8 @@ test("CLI 命令库查询与本机确认", async ({page}, info) => {
     }], tasks:[], scriptJobs:[]});
     if (path.endsWith("/pick-folder")) return json({requestId});
     if (path.includes("/pick-folder/")) return json({status:"DONE",path:"D:\\样例"});
-    const job = {id:requestId,title:"CLI · 目录盘点"};
+    const job = {id:requestId,title:"CLI · 复制并批量改名",scriptKind:"silent_data_batch"};
+    if (req.method() === "GET" && path.endsWith("/cli/jobs")) return json([pastJob]);
     if (path.endsWith("/cli/jobs")) {
       posted.push(req.postDataJSON());
       return json({...job,status:"QUEUED"});
@@ -1858,19 +1866,30 @@ test("CLI 命令库查询与本机确认", async ({page}, info) => {
   await expect(cli.locator(".wc-menu button")).toHaveCount(12);
   await cli.getByText("运行命令",{exact:true}).click();
   await expect(cli.locator(".wc-output")).toContainText("3 条");
+  await expect(cli.locator(".wc-output")).toContainText("接单中");
+  await expect(cli.locator(".wc-output")).toContainText("accepting");
   await page.screenshot({path:info.outputPath("cli.png")});
   await cli.getByLabel("命令行").fill("xuti shell run");
   await cli.getByLabel("命令行").press("Enter");
   await expect(cli).toContainText("未登记的命令");
-  await cli.getByText("files inventory",{exact:true}).click();
+  await cli.getByText("files rename-copy",{exact:true}).click();
   await expect(cli).toContainText("测试电脑");
+  await expect(cli).toContainText("CLI · 历史盘点");
   await cli.getByText("选择文件夹",{exact:true}).click();
+  await expect(cli).toContainText("D:\\样例");
+  // 修改前缀不得清空已选文件夹
+  await cli.getByLabel("文件名前缀").fill("2027春装_");
   await expect(cli).toContainText("D:\\样例");
   expect(posted).toHaveLength(0);
   await cli.getByText("确认执行",{exact:true}).click();
   await expect(cli.locator(".wc-output")).toContainText("结果");
   await expect(cli.locator(".wc-output")).toContainText("样例");
   expect(posted).toHaveLength(1);
-  expect(posted[0]).toMatchObject({command:"files inventory",deviceId:id,requestId});
+  expect(posted[0]).toMatchObject({
+    command:"files rename-copy",
+    deviceId:id,
+    requestId,
+    prefix:"2027春装_",
+  });
   expect(posted[0]).not.toHaveProperty("inputDir");
 });

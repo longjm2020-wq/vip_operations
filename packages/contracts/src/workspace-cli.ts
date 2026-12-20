@@ -42,12 +42,25 @@ export const batchRequest = z
     dedupe: localSilentDataParamsSchema.shape.dedupeByColumns,
     group: localSilentDataParamsSchema.shape.groupByColumn,
     sum: localSilentDataParamsSchema.shape.sumColumns,
+    maxSummaryChars: localSilentDataParamsSchema.shape.maxSummaryChars.default(2000),
   })
   .strict()
   .refine(
     (v) => v.command !== "files rename-copy" || !!v.prefix,
     "请填写文件名前缀",
   );
+
+/** 提取命令行对应的规范已登记命令键，供界面区分参数编辑与命令切换。 */
+export function workCommandKey(raw: string): WorkCommand | null {
+  const parts = raw
+    .trim()
+    .replace(/^xuti\s+/i, "")
+    .split(/\s+/);
+  if (parts.length < 2 || !parts[0] || !parts[1]) return null;
+  const candidate = parts[0] + " " + parts[1];
+  const matched = workCommands.find(([cmd]) => cmd === candidate);
+  return matched ? matched[0] : null;
+}
 export function parseWorkCommand(raw: string) {
   if (/[\r\n\0]/.test(raw)) throw Error("一次只能运行一条命令");
   const [noun, verb, ...args] = raw

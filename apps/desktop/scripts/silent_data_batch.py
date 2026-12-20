@@ -37,19 +37,52 @@ def safe_subdir_name(raw: str, default_prefix: str) -> str:
     return cleaned[:80]
 
 
-def sha256_file(path: str, max_bytes: int = 32 * 1024 * 1024) -> str:
+FULL_HASH_LIMIT_BYTES = 32 * 1024 * 1024
+HEAD_SAMPLE_BYTES = 16 * 1024 * 1024
+MID_SAMPLE_BYTES = 8 * 1024 * 1024
+TAIL_SAMPLE_BYTES = 8 * 1024 * 1024
+DOC_MAX_CHARS = 200_000
+_NUMERIC_LITERAL_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
+
+
+def csv_safe_cell(val):
+    """防止 Excel 打开 CSV 时将公式前缀字符解释为可执行公式，保留合法负数与数值。"""
+    if val is None or isinstance(val, (int, float, bool)):
+        return val
+    text = str(val)
+    stripped = text.lstrip(" ")
+    if not stripped:
+        return text
+    if stripped[0] in ("=", "+", "-", "@", "\t", "\r"):
+        if _NUMERIC_LITERAL_RE.match(stripped):
+            return text
+        return "'" + text
+    return text
+
+
+def sha256_file(path: str):
+    """<=32MB 做全量 SHA-256；>32MB 结合文件大小做头 16MB + 中 8MB + 尾 8MB 分块哈希。"""
     h = hashlib.sha256()
-    read_total = 0
+    size = os.path.getsize(path)
+    if size <= FULL_HASH_LIMIT_BYTES:
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return h.hexdigest()[:24], "full"
+
+    h.update(f"{size}:".encode("ascii"))
     with open(path, "rb") as f:
-        while True:
-            chunk = f.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-            read_total += len(chunk)
-            if read_total >= max_bytes:
-                break
-    return h.hexdigest()[:24]
+        h.update(f.read(HEAD_SAMPLE_BYTES))
+        mid_offset = max(0, (size // 2) - (MID_SAMPLE_BYTES // 2))
+        f.seek(mid_offset)
+        h.update(f.read(MID_SAMPLE_BYTES))
+        tail_offset = max(0, size - TAIL_SAMPLE_BYTES)
+        f.seek(tail_offset)
+        h.update(f.read(TAIL_SAMPLE_BYTES))
+    return h.hexdigest()[:24], "sampled_head_mid_tail_32mb"
 
 
 def collect_files(input_dir: str, recursive: bool, extensions: list, exclude_dir: str) -> list:
@@ -163,16 +196,26 @@ def read_csv_rows(path: str) -> list:
     return []
 
 
-def parse_number(raw: str):
+def parse_numeric_cell(raw: str):
+    """解析数值单元格并保留是否包含百分号，避免百分比列被错误累加。"""
     if raw is None:
-        return None
-    s = str(raw).strip().replace(",", "").replace("¥", "").replace("￥", "").replace("%", "")
-    if not s:
-        return None
+        return None, False
+    text = str(raw).strip()
+    if not text:
+        return None, False
+    is_pct = "%" in text
+    cleaned = text.replace(",", "").replace("¥", "").replace("￥", "").replace("%", "").strip()
+    if not cleaned:
+        return None, False
     try:
-        return float(s)
+        return float(cleaned), is_pct
     except ValueError:
-        return None
+        return None, False
+
+
+def parse_number(raw: str):
+    val, _ = parse_numeric_cell(raw)
+    return val
 
 
 def read_docx_text(path: str) -> str:
@@ -193,15 +236,28 @@ def read_docx_text(path: str) -> str:
         return ""
 
 
-def read_pdf_text(path: str) -> str:
+def detect_pdf_engine() -> bool:
+    for mod in ("pypdf", "PyPDF2"):
+        try:
+            __import__(mod)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def read_pdf_text(path: str):
     for mod in ("pypdf", "PyPDF2"):
         try:
             m = __import__(mod)
             reader = m.PdfReader(path)
-            return "\n".join((page.extract_text() or "").strip() for page in reader.pages[:60])
+            return (
+                "\n".join((page.extract_text() or "").strip() for page in reader.pages[:60]),
+                True,
+            )
         except Exception:
             continue
-    return "[未安装 pypdf，跳过 PDF 文本提取，已保留文件名元数据]"
+    return "[未安装 pypdf，跳过 PDF 文本提取，已保留文件名元数据]", False
 
 
 def run_folder_inventory(input_dir: str, output_dir: str, params: dict) -> dict:
@@ -240,20 +296,31 @@ def run_folder_inventory(input_dir: str, output_dir: str, params: dict) -> dict:
         if len(paths) < 2:
             continue
         by_hash = defaultdict(list)
+        mode_by_hash = {}
         for p in paths:
             try:
-                by_hash[sha256_file(p)].append(os.path.relpath(p, input_dir))
+                digest, hash_mode = sha256_file(p)
+                by_hash[digest].append(os.path.relpath(p, input_dir))
+                mode_by_hash[digest] = hash_mode
             except OSError:
                 continue
         for digest, rels in by_hash.items():
             if len(rels) > 1:
-                dup_groups.append({"sha256": digest, "sizeBytes": sz, "files": rels[:10]})
+                dup_groups.append(
+                    {
+                        "sha256": digest,
+                        "hashMode": mode_by_hash[digest],
+                        "sizeBytes": sz,
+                        "files": rels[:10],
+                    }
+                )
 
     csv_path = os.path.join(output_dir, "目录盘点清单.csv")
     with open(csv_path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["相对路径", "扩展名", "字节数", "大小(KB)", "修改时间"])
-        w.writerows(rows_csv)
+        for row_item in rows_csv:
+            w.writerow([csv_safe_cell(c) for c in row_item])
 
     top_exts = [
         {"ext": ext, "count": cnt, "sizeMB": round(ext_bytes[ext] / (1024 * 1024), 2)}
@@ -265,6 +332,7 @@ def run_folder_inventory(input_dir: str, output_dir: str, params: dict) -> dict:
         "processedCount": len(rows_csv),
         "totalSizeMB": round(total_bytes / (1024 * 1024), 2),
         "byExtension": top_exts,
+        "hashPolicy": "full<=32MB; head_mid_tail_32MB>32MB",
         "duplicateGroupCount": len(dup_groups),
         "duplicateSamples": dup_groups[:10],
         "inventoryCsv": csv_path,
@@ -331,9 +399,9 @@ def run_table_clean_merge(input_dir: str, output_dir: str, params: dict) -> dict
     merged_csv = os.path.join(output_dir, "合并清洗总表.csv")
     with open(merged_csv, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
-        w.writerow(headers)
+        w.writerow([csv_safe_cell(h) for h in headers])
         for rec in merged_records:
-            w.writerow([rec.get(h, "") for h in headers])
+            w.writerow([csv_safe_cell(rec.get(h, "")) for h in headers])
 
     sum_cols = [str(c).strip() for c in (params.get("sumColumns") or []) if str(c).strip()]
     if not sum_cols:
@@ -341,7 +409,7 @@ def run_table_clean_merge(input_dir: str, output_dir: str, params: dict) -> dict
         for h in headers:
             if h == "_来源文件":
                 continue
-            nums = [parse_number(rec.get(h, "")) for rec in merged_records[:50]]
+            nums = [parse_numeric_cell(rec.get(h, ""))[0] for rec in merged_records[:50]]
             valid_nums = [n for n in nums if n is not None]
             if len(valid_nums) >= max(3, int(len(merged_records[:50]) * 0.6)):
                 sum_cols.append(h)
@@ -349,10 +417,26 @@ def run_table_clean_merge(input_dir: str, output_dir: str, params: dict) -> dict
                 break
 
     col_totals = {}
+    percent_cols = set()
     for col in sum_cols:
-        vals = [parse_number(rec.get(col, "")) for rec in merged_records]
-        valid = [v for v in vals if v is not None]
-        if valid:
+        parsed = [parse_numeric_cell(rec.get(col, "")) for rec in merged_records]
+        valid_pairs = [(v, is_pct) for v, is_pct in parsed if v is not None]
+        if not valid_pairs:
+            continue
+        valid = [v for v, _ in valid_pairs]
+        pct_count = sum(1 for _, is_pct in valid_pairs if is_pct)
+        is_percent_col = pct_count * 2 >= len(valid_pairs)
+        if is_percent_col:
+            percent_cols.add(col)
+            col_totals[col] = {
+                "isPercentColumn": True,
+                "unit": "percent",
+                "avg": round(sum(valid) / len(valid), 4),
+                "min": round(min(valid), 4),
+                "max": round(max(valid), 4),
+                "nonEmpty": len(valid),
+            }
+        else:
             col_totals[col] = {
                 "sum": round(sum(valid), 4),
                 "avg": round(sum(valid) / len(valid), 4),
@@ -366,26 +450,34 @@ def run_table_clean_merge(input_dir: str, output_dir: str, params: dict) -> dict
     if group_col and group_col in headers:
         grp_counts = Counter()
         grp_sums = defaultdict(lambda: defaultdict(float))
+        grp_num_counts = defaultdict(lambda: defaultdict(int))
         for rec in merged_records:
             gval = str(rec.get(group_col, "") or "(空)").strip()
             grp_counts[gval] += 1
             for col in sum_cols[:4]:
-                num = parse_number(rec.get(col, ""))
+                num, _ = parse_numeric_cell(rec.get(col, ""))
                 if num is not None:
                     grp_sums[gval][col] += num
+                    grp_num_counts[gval][col] += 1
         for gval, cnt in grp_counts.most_common(30):
             item = {group_col: gval, "rowCount": cnt}
             for col in sum_cols[:4]:
-                item[f"{col}_sum"] = round(grp_sums[gval][col], 4)
+                if col in percent_cols:
+                    n_cnt = grp_num_counts[gval][col]
+                    item[f"{col}_avg"] = (
+                        round(grp_sums[gval][col] / n_cnt, 4) if n_cnt else None
+                    )
+                else:
+                    item[f"{col}_sum"] = round(grp_sums[gval][col], 4)
             group_summary.append(item)
         if group_summary:
             pivot_csv = os.path.join(output_dir, f"分组透视_{safe_subdir_name(group_col, 'group')}.csv")
             p_keys = list(group_summary[0].keys())
             with open(pivot_csv, "w", encoding="utf-8-sig", newline="") as f:
                 w = csv.writer(f)
-                w.writerow(p_keys)
+                w.writerow([csv_safe_cell(k) for k in p_keys])
                 for row_d in group_summary:
-                    w.writerow([row_d.get(k, "") for k in p_keys])
+                    w.writerow([csv_safe_cell(row_d.get(k, "")) for k in p_keys])
 
     summary = {
         "operation": "table_clean_merge",
@@ -442,7 +534,7 @@ def run_batch_rename(input_dir: str, output_dir: str, params: dict) -> dict:
         w = csv.writer(f)
         w.writerow(["原文件相对路径", "新文件名"])
         for m in mappings:
-            w.writerow([m["original"], m["renamed"]])
+            w.writerow([csv_safe_cell(m["original"]), csv_safe_cell(m["renamed"])])
 
     emit_progress(95, "安全批量重命名完成")
     return {
@@ -460,24 +552,42 @@ def run_doc_extract_merge(input_dir: str, output_dir: str, params: dict) -> dict
     max_summary_chars = int(params.get("maxSummaryChars") or 8000)
     merged_blocks = []
     file_metas = []
+    truncated_files = []
+    pdf_engine_available = detect_pdf_engine()
     total = max(1, len(files))
 
     for i, fp in enumerate(files):
         ext = os.path.splitext(fp)[1].lower()
         rel = os.path.relpath(fp, input_dir)
         text = ""
+        was_truncated = False
         if ext in (".txt", ".md", ".csv", ".json"):
             for enc in ("utf-8-sig", "gb18030", "utf-8"):
                 try:
                     with open(fp, "r", encoding=enc) as f:
-                        text = f.read(200_000)
+                        chunk = f.read(DOC_MAX_CHARS + 1)
+                    if len(chunk) > DOC_MAX_CHARS:
+                        text = chunk[:DOC_MAX_CHARS]
+                        was_truncated = True
+                    else:
+                        text = chunk
                     break
                 except UnicodeDecodeError:
                     continue
         elif ext == ".docx":
             text = read_docx_text(fp)
+            if len(text) > DOC_MAX_CHARS:
+                text = text[:DOC_MAX_CHARS]
+                was_truncated = True
         elif ext == ".pdf":
-            text = read_pdf_text(fp)
+            text, ok_pdf = read_pdf_text(fp)
+            if ok_pdf:
+                pdf_engine_available = True
+            if len(text) > DOC_MAX_CHARS:
+                text = text[:DOC_MAX_CHARS]
+                was_truncated = True
+        if was_truncated:
+            truncated_files.append(rel)
         cleaned = re.sub(r"\n{3,}", "\n\n", text.strip())
         file_metas.append({"file": rel, "chars": len(cleaned)})
         merged_blocks.append(f"## 文件：{rel}\n\n{cleaned}")
@@ -494,6 +604,9 @@ def run_doc_extract_merge(input_dir: str, output_dir: str, params: dict) -> dict
         "operation": "doc_extract_merge",
         "processedCount": len(file_metas),
         "totalChars": len(full_text),
+        "pdfEngineAvailable": pdf_engine_available,
+        "truncatedFiles": truncated_files[:40],
+        "excerptTruncated": len(full_text) > max_summary_chars,
         "mergedMarkdownPath": merged_md,
         "files": file_metas[:40],
         "excerpt": full_text[:max_summary_chars],
@@ -517,6 +630,10 @@ def main() -> int:
     operation = str(params.get("operation") or "folder_inventory").strip()
     subdir = safe_subdir_name(params.get("outputSubdir") or "", "小序静默处理")
     output_dir = os.path.join(input_dir, subdir)
+    real_in = os.path.normcase(os.path.realpath(input_dir))
+    real_out = os.path.normcase(os.path.realpath(output_dir))
+    if os.path.commonpath([real_in, real_out]) != real_in or real_out == real_in:
+        raise RuntimeError("输出子目录必须位于所选工作目录内部")
     os.makedirs(output_dir, exist_ok=True)
 
     if operation == "table_clean_merge":

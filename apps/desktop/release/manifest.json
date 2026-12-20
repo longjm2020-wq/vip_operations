@@ -1,8 +1,8 @@
 {
-  "version": "1.19.0",
+  "version": "1.19.1",
   "platform": "win-x64",
-  "sha256": "f5c0e7def234f199c570128eb84522bb15b6233af394418bf95c0b440e8e7f0a",
-  "setupSha256": "a6e3c2f865c8f891ce9cbc5819cb23326d8c745845ff9e0068e0be66c12f75b4",
+  "sha256": "ff356c540338df42a8dba3ab554012f54983029d2f7f73e1265a3ace32c275e8",
+  "setupSha256": "73bae09025126d57f12072d9fa7d5f52e302cb26f8c5edc8a5646c95b7917cca",
   "sources": {
     "apps/desktop/XutiDesktop.cs": "b5a0c3f6ed1300f2c08c0cd1a5c75f57c0fc5cbcd95d1d7fa59e0d79f4b52f2a",
     "apps/desktop/SubscriptionEngines.cs": "9cd50b288449d1181a3e3214fa62e8a2795b3784c89722b9b57517ff976e1fff",
@@ -35,7 +35,7 @@
     "apps/desktop/LocalPythonRunner.cs": "57c4ece75f56acdbf0f83a0f0017c607e136e8e8f3316dcceeca17c27d4aa977",
     "apps/desktop/scripts/retouch_batch.py": "4e0906eb52f9d46d70b26f2f2fee8141263ab45e3a40d2910e326dab5a058517",
     "apps/desktop/scripts/video_edit_batch.py": "d8cf5748c4468cdc873f1eb2ff15d148ad54b07dc801e03a5befee6e98933ec2",
-    "apps/desktop/scripts/silent_data_batch.py": "b88c194bf6d2d5f5037dab4ee4bed64d4e023bea1331dc84639f2290770014fc",
+    "apps/desktop/scripts/silent_data_batch.py": "deaffb4051d0fc7f03fb8b8d4a6d56a2761c870b32235ad86c3dc881e4461ca9",
     "apps/desktop/WeCom.cs": "fbf8f1f75a494dd258e3cce1096d168074ecc0b6770c5354829075ced69f1e87",
     "apps/desktop/CompetitorCollector.cs": "c9e2fd56c53907fb0ad6ef246f9a0e4d5daacda9784ab1d2c5df2fbef6097f1c",
     "apps/desktop/SplashOverlay.cs": "c7ea70caf282dfd94bbaec5a3b622c040556bb041c3fe5bee8804b946150e502",
@@ -45,8 +45,8 @@
     "apps/desktop/xuti-icon.png": "49b470d399bcacdc0da03a79ffc3e001596b6c97bb09be284d1df88c3dba396c",
     "apps/desktop/app.manifest": "c58b06b9ed978a75dddc988e2e2fcde120675c3ac0554cc1e45b20076f3ee68d",
     "apps/desktop/启动小序.cmd": "4ea0d09b231966f86284ea78560ef38fa6ad7eb56d3312ba7f391fe3795e75ef",
-    "apps/desktop/README.txt": "1ff243c07885a0a853557b0041dae59c46d7a4ad3c0cbaa60e5fed9a49bbeb3b",
-    "apps/desktop/version.json": "b6451b360833311a98beaac12404bec8856d21c0bc635e5b0097c4046f9fb44f",
+    "apps/desktop/README.txt": "440e1b187d3494fd9cf10e60b298eb78942df2f7be1e79ade6d93843bdb6920d",
+    "apps/desktop/version.json": "d2f184f97788d58a79e0362d151e4c219ffc277cba49291b0c608bdeb225bc00",
     "scripts/build-desktop.mjs": "62375f7bc41e51916c989bdde613c5f3b0380c06e671f84cfb5aaf64af4ce331",
     "scripts/desktop-artifact.mjs": "f9ce0f84ab86a3ccf47f013c8dd471614cc49bea7d4519d95d695c0d1e80dc42"
   }

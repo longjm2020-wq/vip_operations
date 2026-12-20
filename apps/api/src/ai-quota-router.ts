@@ -1,6 +1,6 @@
 import { trySubscription, subscriptionOnline, type SubscriptionTaskTier } from "./subscription-inference.js";
 import { subscriptionFeatures, type AiFeatureId } from "../../../packages/contracts/src/ai-management.js";
-import { db, one, rows, type Row } from "../../../packages/database/src/index.js";
+import { db, rows, type Row } from "../../../packages/database/src/index.js";
 import { agentAiChatError } from "./agentai-chat-error.js";
 import { isCompatibleModelId } from "./ai-chat-response.js";
 import {
@@ -115,14 +115,6 @@ export interface ExecuteChatFallbackResult {
 }
 
 const MAX_RESPONSE_BYTES = 360_000;
-
-async function safeOne(sql: string, ...params: unknown[]): Promise<Row | undefined> {
-  try {
-    return (await one(db, sql, ...params)) ?? undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 async function safeRows(sql: string, ...params: unknown[]): Promise<Row[]> {
   try {

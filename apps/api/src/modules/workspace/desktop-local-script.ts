@@ -325,6 +325,9 @@ export async function completeDesktopFolderPick(
   if (!parsed.success || parsed.data.requestId !== body.requestId) {
     return { ok: false };
   }
+  if (parsed.data.status === "CONSUMED") {
+    return { ok: false };
+  }
 
   const nowIso = new Date().toISOString();
   let nextState: DesktopFolderPickState;
@@ -949,8 +952,10 @@ export async function completeLocalScriptJob(
 export async function readLocalScriptJob(
   userId: string,
   jobId: string,
+  options?: { reconcileStalled?: boolean },
 ): Promise<LocalScriptJobView | null> {
   try {
+    const reconcileStalled = options?.reconcileStalled !== false;
     const row = await one(
       db,
       `SELECT j.*,
@@ -966,6 +971,7 @@ export async function readLocalScriptJob(
     if (!row) return null;
 
     if (
+      reconcileStalled &&
       ["QUEUED", "PREPARING_ENV", "RUNNING", "UPLOADING_PREVIEWS"].includes(
         String(row.status),
       ) &&
@@ -999,20 +1005,79 @@ export async function readLocalScriptJob(
 export async function listLocalScriptJobs(
   userId: string,
   limit = 10,
+  scriptKind?: LocalScriptKind,
 ): Promise<LocalScriptJobView[]> {
   try {
     const found = await rows(
       db,
       `SELECT * FROM public.assistant_desktop_script_jobs
        WHERE user_id = $1::bigint
+         AND ($3::text IS NULL OR script_kind = $3)
        ORDER BY created_at DESC
        LIMIT $2::int`,
       userId,
       Math.max(1, Math.min(30, limit)),
+      scriptKind ?? null,
     );
     return found.map(localScriptJobView);
   } catch (error) {
     if (isMissingSchemaError(error)) return [];
+    throw error;
+  }
+}
+
+/** Worker 定时巡检：级联取消已停止父任务的脚本作业，并收敛设备离线或超时的僵尸任务。 */
+export async function sweepStalledLocalScriptJobs(): Promise<void> {
+  try {
+    await db.$executeRawUnsafe(
+      `UPDATE public.assistant_desktop_script_jobs j
+       SET status = 'CANCELED',
+           stage = '上级任务已停止，已取消本机执行',
+           finished_at = now(),
+           updated_at = now()
+       WHERE j.team_run_id IS NOT NULL
+         AND j.status IN ('QUEUED', 'PREPARING_ENV', 'RUNNING', 'UPLOADING_PREVIEWS')
+         AND EXISTS (
+           SELECT 1 FROM public.personal_assistant_team_runs r
+           WHERE r.id = j.team_run_id AND r.user_id = j.user_id
+             AND r.status IN ('CANCELED', 'NEEDS_USER', 'FAILED')
+         )`,
+    );
+    await db.$executeRawUnsafe(
+      `UPDATE public.assistant_desktop_script_jobs j
+       SET status = 'FAILED',
+           stage = CASE
+             WHEN j.updated_at < now() - interval '10 minutes' THEN '本机执行超时或桌面端曾断开连接'
+             ELSE '本机桌面助手连接已中断或未响应'
+           END,
+           error_note = CASE
+             WHEN j.updated_at < now() - interval '10 minutes' THEN '超过 10 分钟未收到本机脚本进度上报，已自动结束旧任务'
+             ELSE '本机桌面助手连接已断开或未响应，请打开最新版小序桌面端连接本机后重试'
+           END,
+           finished_at = now(),
+           updated_at = now()
+       WHERE j.status IN ('QUEUED', 'PREPARING_ENV', 'RUNNING', 'UPLOADING_PREVIEWS')
+         AND (
+           j.updated_at < now() - interval '10 minutes'
+           OR (
+             j.status = 'QUEUED'
+             AND j.created_at < now() - interval '30 seconds'
+             AND NOT EXISTS (
+               SELECT 1 FROM public.assistant_desktop_devices d
+               WHERE d.id = j.device_id AND d.last_seen_at > now() - interval '25 seconds'
+             )
+           )
+           OR (
+             j.updated_at < now() - interval '50 seconds'
+             AND NOT EXISTS (
+               SELECT 1 FROM public.assistant_desktop_devices d
+               WHERE d.id = j.device_id AND d.last_seen_at > now() - interval '50 seconds'
+             )
+           )
+         )`,
+    );
+  } catch (error) {
+    if (isMissingSchemaError(error)) return;
     throw error;
   }
 }
@@ -1040,24 +1105,65 @@ export async function cancelLocalScriptJobsForRun(
   }
 }
 
-// Only the desktop picker can supply the source path. One pick authorizes one job.
+// 仅桌面端原生弹窗选择的路径允许入队；同一事务内原子加锁校验并核销 folder_pick_state，确保一次选择仅创建一次任务。
 export async function submitWorkspaceBatch(c: Context, body: unknown) {
   requireAssistant(c);
   const input = parse(batchRequest, body);
-  const {deviceId, requestId, command} = input;
-  const picked = await readDesktopFolderPick(c, deviceId, requestId);
-  const age = Date.now() - Date.parse(picked.updatedAt ?? "");
-  if (picked.status !== "DONE" || !Number.isFinite(age) || age > 300000) {
-    fail("PICK_REQUIRED", "请在目标电脑上重新选择文件夹", 409);
-  }
-  return queueLocalScriptJob(c, {
-    deviceId,
-    folderRequestId: requestId,
-    employeeKind: "custom",
-    scriptKind: "silent_data_batch",
-    params: {
+  const { deviceId, requestId, command } = input;
+  const title = "CLI · " + workCommands.find(([key]) => key === command)![1];
+
+  return db.$transaction(async (tx) => {
+    const dev = await one(
+      tx,
+      `SELECT id, name, authorization_id,
+         coalesce(local_python_worker, false) AS local_python_worker,
+         local_python_env,
+         folder_pick_state,
+         coalesce(last_seen_at > now() - interval '25 seconds', false) AS online
+       FROM public.assistant_desktop_devices
+       WHERE id = $1::uuid
+         AND user_id = $2::bigint
+         AND platform = 'windows'
+         AND token_hash IS NOT NULL
+         AND revoked_at IS NULL
+         AND expires_at > now()
+       FOR UPDATE`,
+      deviceId,
+      c.actor.id,
+    );
+    if (!dev) fail("NOT_FOUND", "电脑连接不存在或已失效", 404);
+
+    const parsedPick = desktopFolderPickStateSchema.safeParse(
+      dev.folder_pick_state,
+    );
+    if (!parsedPick.success || parsedPick.data.requestId !== requestId) {
+      fail("NOT_FOUND", "文件夹选择请求不存在或已被新请求覆盖", 404);
+    }
+    const picked = parsedPick.data;
+    if (picked.status === "CONSUMED") {
+      fail("DUPLICATE_JOB", "此目录选择已提交，请查看最近执行记录", 409);
+    }
+    const age = Date.now() - Date.parse(picked.updatedAt ?? "");
+    if (
+      picked.status !== "DONE" ||
+      !Number.isFinite(age) ||
+      age > 300_000 ||
+      !isValidLocalWindowsDir(picked.path)
+    ) {
+      fail("PICK_REQUIRED", "请在目标电脑上重新选择文件夹", 409);
+    }
+
+    if (!dev.authorization_id || !dev.local_python_worker || !dev.online) {
+      fail(
+        "LOCAL_PYTHON_DEVICE_UNAVAILABLE",
+        "未检测到在线且已授权的最新版小序 Windows 桌面端，无法执行本机 Python 脚本",
+        409,
+      );
+    }
+
+    const validatedParams = parse(localSilentDataParamsSchema, {
       operation: batchCommands[command],
-      title: "CLI · " + workCommands.find(([key]) => key === command)![1],
+      title,
       inputDir: picked.path,
       outputSubdir: "小序静默处理_" + randomUUID(),
       recursive: input.recursive,
@@ -1065,7 +1171,52 @@ export async function submitWorkspaceBatch(c: Context, body: unknown) {
       dedupeByColumns: input.dedupe,
       groupByColumn: input.group,
       sumColumns: input.sum,
-      maxSummaryChars: 500,
-    },
+      maxSummaryChars: input.maxSummaryChars,
+    });
+
+    const attemptId = randomUUID();
+    const inserted = await one(
+      tx,
+      `INSERT INTO public.assistant_desktop_script_jobs(
+        id, user_id, device_id, team_run_id, step_id, employee_kind,
+        script_kind, title, params, status, stage, progress, attempt_id
+      ) VALUES (
+        $1::uuid, $2::bigint, $3::uuid, $4::uuid, $5, $6,
+        $7, $8, $9::jsonb, 'QUEUED', '已发送至本机桌面助手，等待启动', 0, $10::uuid
+      )
+      ON CONFLICT (id) DO NOTHING
+      RETURNING *`,
+      requestId,
+      c.actor.id,
+      deviceId,
+      null,
+      "",
+      "custom",
+      "silent_data_batch",
+      validatedParams.title,
+      JSON.stringify(validatedParams),
+      attemptId,
+    );
+    if (!inserted) {
+      fail("DUPLICATE_JOB", "此目录选择已提交，请查看最近执行记录", 409);
+    }
+
+    const consumedState: DesktopFolderPickState = {
+      ...picked,
+      status: "CONSUMED",
+      consumedJobId: String(inserted.id),
+      updatedAt: new Date().toISOString(),
+    };
+    await one(
+      tx,
+      `UPDATE public.assistant_desktop_devices
+       SET folder_pick_state = $3::jsonb
+       WHERE id = $1::uuid AND user_id = $2::bigint
+       RETURNING id`,
+      deviceId,
+      c.actor.id,
+      JSON.stringify(consumedState),
+    );
+    return localScriptJobView(inserted);
   });
 }

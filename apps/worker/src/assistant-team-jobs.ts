@@ -13,6 +13,7 @@ import {
 import { claimAssistantRuns } from "../../api/src/modules/workspace/employee-runtime.js";
 import { runWithAiUser } from "../../api/src/ai-user-context.js";
 import { pollGoals } from "../../api/src/modules/workspace/assistant-goals.js";
+import { sweepStalledLocalScriptJobs } from "../../api/src/modules/workspace/desktop-local-script.js";
 
 async function teamContext(
   userId: string,
@@ -55,6 +56,10 @@ async function sweepInterruptedTeamJobs() {
   await db.$executeRawUnsafe(
     "UPDATE public.personal_assistant_jobs j SET status='CANCELED',stage='团队任务已停止',updated_at=now() WHERE j.status IN ('QUEUED','RUNNING') AND EXISTS(SELECT 1 FROM public.personal_assistant_team_runs r WHERE r.id=j.request_id AND r.user_id=j.user_id AND r.status IN ('CANCELED','NEEDS_USER','FAILED'))",
   );
+  // 级联取消已中断/取消父任务的本机脚本作业，并回收离线或超时僵尸作业。
+  await sweepStalledLocalScriptJobs().catch(() => {
+    console.warn("Assistant local script job sweep unavailable");
+  });
 }
 
 /** Separate from the file worker so waiting for a file never consumes a file slot. */
