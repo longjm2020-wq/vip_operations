@@ -2921,3 +2921,70 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   background: color-mix(in srgb, var(--app-accent) 12%, transparent);
   border-color: color-mix(in srgb, var(--app-accent) 28%, transparent);
 }
+
+/* 主对话回复 → AIGC 创作工坊一键衔接卡片 */
+.assistant-aigc-handoff {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--app-glass-border);
+  background: color-mix(in srgb, var(--app-glass-surface) 88%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.assistant-aigc-handoff-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+.assistant-aigc-handoff-label {
+  color: var(--app-text);
+  font-weight: 600;
+}
+.assistant-aigc-handoff-meta {
+  color: var(--app-secondary);
+  font-size: 11.5px;
+}
+.assistant-aigc-handoff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.assistant-aigc-handoff-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
+  color: var(--app-text);
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: background-color 140ms var(--app-ease), border-color 140ms var(--app-ease), color 140ms var(--app-ease), opacity 140ms var(--app-ease);
+}
+.assistant-aigc-handoff-btn:hover:not(:disabled) {
+  border-color: var(--app-glass-border-strong, var(--app-accent-border));
+  background: var(--app-glass-surface-hover, color-mix(in srgb, var(--app-glass-surface) 95%, var(--app-accent)));
+}
+.assistant-aigc-handoff-btn.is-primary {
+  color: var(--app-accent);
+  border-color: var(--app-accent-border);
+  background: var(--app-accent-soft);
+  font-weight: 500;
+}
+.assistant-aigc-handoff-btn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--app-accent) 20%, transparent);
+}
+.assistant-aigc-handoff-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.assistant-aigc-handoff-arrow {
+  font-size: 11px;
+  margin-left: 2px;
+}

@@ -71,6 +71,10 @@ import {
 } from "../../../packages/contracts/src/personal-assistant";
 import { assistantNavigationTools } from "../../../packages/contracts/src/assistant-voice-commands";
 import {
+  AssistantAigcHandoffBar,
+  hasChatAigcHandoff,
+} from "./assistant-aigc-handoff";
+import {
   assistantFollowupAnchor,
   canConsiderAssistantFollowup,
   classifyAssistantExecution,
@@ -5586,10 +5590,47 @@ export function PersonalAssistantProvider({
             </div>
           )}
           <div className="assistant-messages" aria-label="助理对话记录">
-            {messages.map((item) =>
-              item.teamRunId ? (
-                <AssistantTeamMessage key={item.id} id={item.teamRunId} />
-              ) : (
+            {messages.map((item, messageIndex) => {
+              if (item.teamRunId) {
+                return <AssistantTeamMessage key={item.id} id={item.teamRunId} />;
+              }
+              const rawPublicText =
+                item.role === "assistant"
+                  ? assistantPublicText(item.text)
+                  : item.text;
+              let prevUserText = "";
+              if (item.role === "assistant") {
+                for (let idx = messageIndex - 1; idx >= 0; idx--) {
+                  if (messages[idx]?.role === "user") {
+                    prevUserText = messages[idx].text;
+                    break;
+                  }
+                }
+              }
+              const hasAigcEvidence = Boolean(
+                item.evidence?.some(
+                  (ev) => typeof ev.href === "string" && ev.href.startsWith("/aigc?"),
+                ),
+              );
+              const isStreamingPlaceholder =
+                item.role === "assistant" &&
+                busy &&
+                messageIndex === messages.length - 1;
+              const suppressGenericAigcLink =
+                item.role === "assistant" &&
+                (hasAigcEvidence ||
+                  (!isStreamingPlaceholder &&
+                    hasChatAigcHandoff(
+                      rawPublicText,
+                      prevUserText,
+                      user.permissions,
+                      hasAigcEvidence,
+                    )));
+              const visibleToolEntries = (item.tools || [])
+                .filter((id) => !(suppressGenericAigcLink && id === "aigc"))
+                .map((id) => available.find((entry) => entry.id === id))
+                .filter((entry): entry is (typeof available)[number] => Boolean(entry));
+              return (
                 <div
                   key={item.id}
                   className={`assistant-message assistant-message-${item.role}`}
@@ -5606,10 +5647,6 @@ export function PersonalAssistantProvider({
                           : "")
                     }
                     content={(() => {
-                      const rawPublicText =
-                        item.role === "assistant"
-                          ? assistantPublicText(item.text)
-                          : item.text;
                       const extracted =
                         item.role === "assistant"
                           ? extractInlineVisualArtifacts(item.id, rawPublicText)
@@ -5747,6 +5784,23 @@ export function PersonalAssistantProvider({
                       setSection("memory");
                     }}
                   />
+                  {item.role === "assistant" && !isStreamingPlaceholder && (
+                    <AssistantAigcHandoffBar
+                      messageId={item.id}
+                      assistantText={rawPublicText}
+                      userText={prevUserText}
+                      permissions={user.permissions}
+                      busy={busy}
+                      hasAigcEvidence={hasAigcEvidence}
+                      onNavigate={(href) => {
+                        if (!docked) setOpen(false);
+                        navigate(href);
+                      }}
+                      onSendFollowUp={(prompt) => {
+                        void send(prompt);
+                      }}
+                    />
+                  )}
                   {item.role === "assistant" &&
                     item.webNavigation &&
                     assistantWebsiteUrl(item.webNavigation.url) && (
@@ -5804,17 +5858,20 @@ export function PersonalAssistantProvider({
                       </div>
                     </>
                   )}
-                  {!!item.tools?.length && (
+                  {visibleToolEntries.length > 0 && (
                     <div className="assistant-tool-links">
-                      {item.tools.map((id) => {
-                        const tool = available.find((entry) => entry.id === id);
-                        return tool ? (
-                          <Link key={id} to={tool.path}>
-                            {tool.title}
-                            <ArrowRightOutlined />
-                          </Link>
-                        ) : null;
-                      })}
+                      {visibleToolEntries.map((tool) => (
+                        <Link
+                          key={tool.id}
+                          to={tool.path}
+                          onClick={() => {
+                            if (!docked) setOpen(false);
+                          }}
+                        >
+                          {tool.title}
+                          <ArrowRightOutlined />
+                        </Link>
+                      ))}
                     </div>
                   )}
                   {!item.schedules?.length && (
@@ -5882,8 +5939,8 @@ export function PersonalAssistantProvider({
                     />
                   )}
                 </div>
-              ),
-            )}
+              );
+            })}
             {liveCaptions.map((caption) => (
               <Bubble
                 key={caption.id}

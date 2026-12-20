@@ -265,12 +265,49 @@ export type CreateDramaProjectToolInput = z.infer<
   typeof createDramaProjectToolSchema
 >;
 
+export const chatAigcHandoffSchema = z
+  .object({
+    target: z.enum(["workflow", "drama"]),
+    title: z.string().trim().min(1).max(80),
+    scriptText: z.string().trim().min(10).max(20000),
+    aspectRatio: z.enum(dramaAspectRatios).default("9:16"),
+    genre: z.string().trim().max(40).default("品牌短片"),
+    visualStyle: z.string().trim().max(60).default("电影写实"),
+    targetDurationSec: z.number().min(10).max(300).optional(),
+    creativeBrief: z.string().trim().max(1800).default(""),
+    episodes: z
+      .array(
+        z
+          .object({
+            title: z.string().trim().min(1).max(80),
+            scriptText: z.string().trim().min(10).max(15000),
+            targetDurationSec: z.number().min(10).max(180).optional(),
+          })
+          .strict(),
+      )
+      .max(6)
+      .optional(),
+  })
+  .strict();
+export type ChatAigcHandoffInput = z.infer<typeof chatAigcHandoffSchema>;
+
+/** 将 MM:SS 时间码转换为秒数 */
+function parseTimecodeSec(tc: string): number {
+  const [m, s] = tc.split(":").map((part) => Number(part));
+  if (!Number.isFinite(m) || !Number.isFinite(s) || m < 0 || s < 0 || s >= 60) {
+    return NaN;
+  }
+  return m * 60 + s;
+}
+
 /**
- * 确定性中文短剧剧本拆镜器：
+ * 确定性中文短剧与品牌宣传片剧本拆镜器：
  * - 兼容【场景】/第X场/场景：以及标准分场头（`场 1 | 日 | 外 | ...`）；
- * - 兼容 `角色（画外音/动作）：台词` 与 `△ / ▲ / •` 动作描述行；
- * - 若传入 `targetDurationSec`（如 60~90 秒），按内容长度权重把整集时长合理分配至各镜（单镜夹紧 4~10 秒）；
- * - 自动为首镜标注「黄金 3 秒钩子」，为尾镜标注「下集悬念卡点」。
+ * - 兼容时间轴段头（`00:00-00:05 | 段标题`）及成对 `画面：` + `旁白：/口播：/台词：` + `音效：/BGM：`；
+ * - 遇「拍摄与交付自检要点 / 如需继续推进」等非剧本尾注自动截断；
+ * - 兼容 `△ / ▲ / •` 动作描述行与 `角色（画外音/动作）：台词`；
+ * - 对 >12 秒的时间轴长段自动按句号/分号细拆为 2~3 个 4~10 秒可执行子镜；
+ * - 若传入 `targetDurationSec`（如 60~90 秒），未带时间轴的分镜按内容长度权重合理分配时长。
  */
 export function parseDramaScriptToShots(
   scriptText: string,
@@ -287,15 +324,120 @@ export function parseDramaScriptToShots(
     .map((l) => l.trim())
     .filter(Boolean);
 
-  let currentScene = defaultScene;
-  const draftUnits: Array<{
+  type DraftUnit = {
     speaker: string;
     dialogue: string;
     action: string;
     scene: string;
-  }> = [];
+    hintDurationSec?: number;
+    hintTitle?: string;
+    note?: string;
+  };
+
+  let currentScene = defaultScene;
+  let pendingDurationSec: number | undefined;
+  let pendingTitle = "";
+  let canMergeDialogue = false;
+  const draftUnits: DraftUnit[] = [];
+
+  const nonScriptTailHeadingRe =
+    /^(?:#{1,4}\s*)?(?:[一二三四五六七八九十\d]+[、.．]\s*)?(?:拍摄与交付|交付自检|自检要点|执行建议|拍摄要点|制作建议|预算与排期|注意事项)/u;
+  const followUpTailRe =
+    /^(?:如需继续推进|如果你需要|我可以为您|下一步建议|后续可为您)/u;
+  const timecodeSegmentRe =
+    /^(?:[•·\-*]\s*)?(?:\*\*)?(\d{1,2}:\d{2})\s*[-–—~至到]\s*(\d{1,2}:\d{2})(?:\*\*)?(?:\s*[|｜:：\-–—]\s*(.+))?$/u;
+  const visualLineRe =
+    /^(?:[-•·*]\s*)?(?:\*\*)?(?:画面|镜头|景别|运镜|视觉|动作)(?:\*\*)?\s*[:：]\s*(.+)$/u;
+  const dialogueTagLineRe =
+    /^(?:[-•·*]\s*)?(?:\*\*)?(旁白|配音|口播|画外音|台词|独白|字幕|VO)(?:\*\*)?\s*[:：]\s*(.+)$/iu;
+  const audioCueLineRe =
+    /^(?:[-•·*]\s*)?(?:\*\*)?(?:音效|BGM|音乐|配乐)(?:\*\*)?\s*[:：]\s*(.+)$/iu;
+
+  const stripQuotes = (raw: string) =>
+    raw.trim().replace(/^[“"「『]+|[”"」』]+$/gu, "").trim();
 
   for (const line of lines) {
+    if (nonScriptTailHeadingRe.test(line) || followUpTailRe.test(line)) {
+      break;
+    }
+
+    const tcMatch = timecodeSegmentRe.exec(line);
+    if (tcMatch) {
+      const startSec = parseTimecodeSec(tcMatch[1]);
+      const endSec = parseTimecodeSec(tcMatch[2]);
+      pendingDurationSec =
+        Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec
+          ? endSec - startSec
+          : undefined;
+      pendingTitle = (tcMatch[3] || "")
+        .replace(/^\*\*|\*\*$/gu, "")
+        .trim()
+        .slice(0, 60);
+      if (pendingTitle) {
+        currentScene = pendingTitle;
+      }
+      canMergeDialogue = false;
+      continue;
+    }
+
+    const visualMatch = visualLineRe.exec(line);
+    if (visualMatch) {
+      const body = visualMatch[1].trim();
+      if (body) {
+        draftUnits.push({
+          speaker: "",
+          dialogue: "",
+          action: body.slice(0, 360),
+          scene: currentScene,
+          ...(pendingDurationSec ? { hintDurationSec: pendingDurationSec } : {}),
+          ...(pendingTitle ? { hintTitle: pendingTitle } : {}),
+        });
+        pendingDurationSec = undefined;
+        pendingTitle = "";
+        canMergeDialogue = true;
+      }
+      continue;
+    }
+
+    const dialTagMatch = dialogueTagLineRe.exec(line);
+    if (dialTagMatch) {
+      const label = dialTagMatch[1].trim();
+      const speakerLabel = /^VO$/i.test(label) ? "旁白" : label;
+      const cleanDialogue = stripQuotes(dialTagMatch[2]);
+      if (cleanDialogue) {
+        const prev = draftUnits[draftUnits.length - 1];
+        if (prev && canMergeDialogue && prev.scene === currentScene && !prev.dialogue) {
+          prev.speaker = speakerLabel;
+          prev.dialogue = cleanDialogue.slice(0, 360);
+          canMergeDialogue = false;
+        } else {
+          draftUnits.push({
+            speaker: speakerLabel,
+            dialogue: cleanDialogue.slice(0, 360),
+            action: `${speakerLabel}配合画面情绪自然演绎`,
+            scene: currentScene,
+            ...(pendingDurationSec ? { hintDurationSec: pendingDurationSec } : {}),
+            ...(pendingTitle ? { hintTitle: pendingTitle } : {}),
+          });
+          pendingDurationSec = undefined;
+          pendingTitle = "";
+          canMergeDialogue = false;
+        }
+      }
+      continue;
+    }
+
+    const audioMatch = audioCueLineRe.exec(line);
+    if (audioMatch) {
+      const cue = audioMatch[1].trim();
+      const prev = draftUnits[draftUnits.length - 1];
+      if (cue && prev) {
+        const appended = prev.note ? `${prev.note}；音效：${cue}` : `音效：${cue}`;
+        prev.note = appended.slice(0, 200);
+      }
+      continue;
+    }
+
     const standardSceneMatch = /^场\s*\d+\s*[|｜]\s*(.+)$/u.exec(line);
     if (standardSceneMatch) {
       const parts = standardSceneMatch[1]
@@ -309,6 +451,7 @@ export function parseDramaScriptToShots(
       if (pickedScene) {
         currentScene = pickedScene.slice(0, 60);
       }
+      canMergeDialogue = false;
       continue;
     }
     const sceneMatch = /^(?:【([^】]+)】|第[一二三四五六七八九十\d]+场[:：\s]*(.+)|场景[:：\s]*(.+))$/u.exec(
@@ -318,6 +461,7 @@ export function parseDramaScriptToShots(
       currentScene = (sceneMatch[1] || sceneMatch[2] || sceneMatch[3] || currentScene)
         .trim()
         .slice(0, 60);
+      canMergeDialogue = false;
       continue;
     }
     const cleanedLine = line.replace(/^[△▲•]\s*/u, "").trim();
@@ -348,18 +492,100 @@ export function parseDramaScriptToShots(
         dialogue: dialogue.slice(0, 360),
         action: action.slice(0, 360),
         scene: currentScene,
+        ...(pendingDurationSec ? { hintDurationSec: pendingDurationSec } : {}),
+        ...(pendingTitle ? { hintTitle: pendingTitle } : {}),
       });
+      pendingDurationSec = undefined;
+      pendingTitle = "";
+      canMergeDialogue = false;
     } else {
       draftUnits.push({
         speaker: "旁白",
         dialogue: "",
         action: cleanedLine.slice(0, 360),
         scene: currentScene,
+        ...(pendingDurationSec ? { hintDurationSec: pendingDurationSec } : {}),
+        ...(pendingTitle ? { hintTitle: pendingTitle } : {}),
       });
+      pendingDurationSec = undefined;
+      pendingTitle = "";
+      canMergeDialogue = false;
     }
   }
 
-  const trimmed = draftUnits.slice(0, maxShots);
+  // 对时间轴超过 12 秒的长段落按分号/句号细拆为 2~3 个可执行子镜，适配视频模型单镜 4~10 秒上限
+  const expandedUnits: DraftUnit[] = [];
+  let usedExtra = 0;
+  for (const unit of draftUnits) {
+    const availableExtra = Math.max(0, maxShots - draftUnits.length - usedExtra);
+    if (
+      typeof unit.hintDurationSec === "number" &&
+      unit.hintDurationSec > 12 &&
+      availableExtra > 0
+    ) {
+      const desiredK = Math.min(
+        3,
+        Math.max(2, Math.round(unit.hintDurationSec / 9)),
+      );
+      const maxK = Math.min(desiredK, availableExtra + 1);
+      const actionClauses = unit.action
+        .split(/[；;。]/u)
+        .map((part) => part.trim())
+        .filter(Boolean);
+      const k = actionClauses.length >= 2 ? Math.min(maxK, actionClauses.length) : 1;
+      if (k >= 2) {
+        const actionGroups: string[] = Array.from({ length: k }, () => "");
+        actionClauses.forEach((clause, cIdx) => {
+          const gIdx = Math.min(
+            k - 1,
+            Math.floor((cIdx * k) / actionClauses.length),
+          );
+          actionGroups[gIdx] = actionGroups[gIdx]
+            ? `${actionGroups[gIdx]}；${clause}`
+            : clause;
+        });
+        const dialogueClauses = unit.dialogue
+          ? unit.dialogue
+              .split(/(?<=[。！？；;])/u)
+              .map((part) => part.trim())
+              .filter(Boolean)
+          : [];
+        const subDur = Math.max(
+          4,
+          Math.min(10, Math.round(unit.hintDurationSec / k)),
+        );
+        for (let j = 0; j < k; j++) {
+          let subDialogue = "";
+          if (dialogueClauses.length === 1) {
+            subDialogue = j === 0 ? dialogueClauses[0] : "";
+          } else if (dialogueClauses.length > 1) {
+            const picked = dialogueClauses.filter(
+              (_, dIdx) =>
+                Math.min(k - 1, Math.floor((dIdx * k) / dialogueClauses.length)) ===
+                j,
+            );
+            subDialogue = picked.join("");
+          }
+          expandedUnits.push({
+            speaker: unit.speaker,
+            dialogue: subDialogue.slice(0, 360),
+            action: actionGroups[j].slice(0, 360),
+            scene: unit.scene,
+            hintDurationSec: subDur,
+            hintTitle: unit.hintTitle
+              ? `${unit.hintTitle} · 镜头 ${j + 1}/${k}`.slice(0, 80)
+              : undefined,
+            note: j === 0 ? unit.note : undefined,
+          });
+        }
+        usedExtra += k - 1;
+        continue;
+      }
+    }
+    expandedUnits.push(unit);
+  }
+
+  const trimmed = expandedUnits.slice(0, maxShots);
   if (!trimmed.length) return [];
 
   const weights = trimmed.map((unit) => {
@@ -393,24 +619,38 @@ export function parseDramaScriptToShots(
           ? "近景正反打"
           : "中景跟拍";
     const textLen = Array.from(unit.dialogue || unit.action).length;
-    const durationSec = clampedTarget
-      ? Math.max(
-          4,
-          Math.min(
-            10,
-            Math.round((weights[idx] / totalWeight) * clampedTarget),
-          ),
-        )
-      : Math.max(3, Math.min(8, Math.round(textLen / 5) || 4));
+    const durationSec =
+      typeof unit.hintDurationSec === "number" &&
+      Number.isFinite(unit.hintDurationSec)
+        ? Math.max(4, Math.min(10, Math.round(unit.hintDurationSec)))
+        : clampedTarget
+          ? Math.max(
+              4,
+              Math.min(
+                10,
+                Math.round((weights[idx] / totalWeight) * clampedTarget),
+              ),
+            )
+          : Math.max(3, Math.min(8, Math.round(textLen / 5) || 4));
+    const defaultNote = isFirst
+      ? "开篇强冲突钩子"
+      : isLast
+        ? "结尾留悬念引导追更"
+        : undefined;
+    const mergedNote = unit.note
+      ? unit.note.slice(0, 200)
+      : defaultNote;
 
     return {
       id: `shot-${idx + 1}`,
       order: idx + 1,
-      title: isFirst
-        ? "黄金 3 秒钩子"
-        : isLast
-          ? "下集悬念卡点"
-          : `${unit.speaker || "镜头"} · 第 ${idx + 1} 镜`,
+      title: unit.hintTitle
+        ? unit.hintTitle.slice(0, 80)
+        : isFirst
+          ? "黄金 3 秒钩子"
+          : isLast
+            ? "下集悬念卡点"
+            : `${unit.speaker || "镜头"} · 第 ${idx + 1} 镜`,
       speaker: unit.speaker,
       ...(matched?.characterId ? { characterId: matched.characterId } : {}),
       dialogue: unit.dialogue,
@@ -420,7 +660,7 @@ export function parseDramaScriptToShots(
       durationSec,
       approved: false,
       status: "ready",
-      note: isFirst ? "开篇强冲突钩子" : isLast ? "结尾留悬念引导追更" : undefined,
+      ...(mergedNote ? { note: mergedNote } : {}),
     };
   });
 }

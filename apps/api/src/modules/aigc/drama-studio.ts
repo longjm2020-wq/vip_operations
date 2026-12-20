@@ -16,6 +16,7 @@ import type { Studio } from "../../../../../packages/aigc-engine/index.mjs";
 import {
   batchApproveShotsSchema,
   carryTailFrameSchema,
+  chatAigcHandoffSchema,
   createDramaEpisodeSchema,
   createDramaProjectToolSchema,
   createDramaSeriesSchema,
@@ -41,7 +42,7 @@ import {
   rows,
   type Row,
 } from "../../../../../packages/database/src/index.js";
-import { fail, parse, type Actor } from "../../core.js";
+import { fail, parse, requirePermission, type Actor } from "../../core.js";
 import { runMedia } from "../workspace/agent-media.js";
 import { buildJianyingDraftFiles } from "../workspace/workflow-post-edit.js";
 import { listCreativeAssets } from "./creative-assets.js";
@@ -383,6 +384,151 @@ export async function handleDramaStudio(
       characters,
       scenes: assets.filter((a) => a.kind === "scene"),
       props: assets.filter((a) => a.kind === "prop"),
+    });
+    return true;
+  }
+
+  /** 主对话结构化分镜脚本一键落库至 AI 智能成片工作流或短剧工坊 */
+  if (suffix === "/drama/handoff" && req.method === "POST") {
+    const input = parse(chatAigcHandoffSchema, await readJson());
+
+    if (input.target === "workflow") {
+      requirePermission(actor, "product.read");
+      const targetShotCount = input.targetDurationSec
+        ? Math.max(4, Math.min(18, Math.round(input.targetDurationSec / 7)))
+        : 10;
+      const shots = parseDramaScriptToShots(
+        input.scriptText,
+        { styleRules: input.creativeBrief },
+        targetShotCount,
+        input.targetDurationSec,
+      );
+      if (!shots.length) {
+        fail(
+          "SCRIPT_EMPTY",
+          "未能从该内容中提取出有效分镜，请补充画面或台词描述",
+          400,
+        );
+      }
+      const wfId = randomUUID();
+      const wfShots = toWorkflowShots(shots);
+      const totalDurationSec = Math.max(
+        5,
+        Math.min(
+          300,
+          Math.round(shots.reduce((sum, sh) => sum + (sh.durationSec || 4), 0)),
+        ),
+      );
+      const assetsConfig = {
+        aspectRatio: input.aspectRatio,
+        renderQuality: "1080p",
+        targetDurationSec: totalDurationSec,
+        creativeBrief: (
+          input.creativeBrief ||
+          `${input.genre}《${input.title}》：${input.visualStyle}`
+        ).slice(0, 1800),
+      };
+      await db.$executeRawUnsafe(
+        `INSERT INTO public.commerce_talk_workflows
+           (id, user_id, title, run_mode, stage, source_platform, source_meta, assets_config, shots)
+         VALUES ($1::uuid, $2::bigint, $3, 'assisted', 'review_script', 'manual', $4::jsonb, $5::jsonb, $6::jsonb)`,
+        wfId,
+        actor.id,
+        input.title.slice(0, 80),
+        JSON.stringify({
+          intentType: "script",
+          intentSummary: "由小序主对话分镜脚本一键同步导入",
+        }),
+        JSON.stringify(assetsConfig),
+        JSON.stringify(wfShots),
+      );
+      res.status(201).json({
+        target: "workflow",
+        workflowId: wfId,
+        title: input.title,
+        shotCount: wfShots.length,
+        totalDurationSec,
+        href: `/aigc?view=talk-video&mode=workflow&workflow=${encodeURIComponent(wfId)}&tab=shots`,
+      });
+      return true;
+    }
+
+    const episodeList = input.episodes?.length
+      ? input.episodes.map((ep) => ({
+          title: ep.title,
+          synopsis: input.creativeBrief.slice(0, 200),
+          scriptText: ep.scriptText,
+          targetDurationSec: ep.targetDurationSec ?? 60,
+        }))
+      : [
+          {
+            title: "第 1 集",
+            synopsis: input.creativeBrief.slice(0, 200),
+            scriptText: input.scriptText,
+            targetDurationSec: input.targetDurationSec ?? 60,
+          },
+        ];
+
+    const ignoredSpeakers = new Set([
+      "",
+      "旁白",
+      "配音",
+      "口播",
+      "画外音",
+      "画面",
+      "字幕",
+      "VO",
+    ]);
+    const characterNames = new Set<string>();
+    const sceneNames = new Set<string>();
+    for (const ep of episodeList) {
+      const previewShots = parseDramaScriptToShots(
+        ep.scriptText,
+        {},
+        12,
+        ep.targetDurationSec,
+      );
+      for (const sh of previewShots) {
+        const sp = sh.speaker.trim();
+        if (sp && !ignoredSpeakers.has(sp) && characterNames.size < 8) {
+          characterNames.add(sp.slice(0, 40));
+        }
+        const sc = sh.scene.trim();
+        if (sc && sc !== "室内主景" && sceneNames.size < 8) {
+          sceneNames.add(sc.slice(0, 60));
+        }
+      }
+    }
+
+    const created = await createDramaProjectWithEpisodes(actor, {
+      title: input.title,
+      genre: input.genre,
+      aspectRatio: input.aspectRatio,
+      visualStyle: input.visualStyle,
+      logline: input.creativeBrief.slice(0, 480),
+      styleRules: input.creativeBrief.slice(0, 780),
+      characters: [...characterNames].map((name) => ({
+        name,
+        role: "主演",
+        costumeState: "",
+        voiceName: "",
+      })),
+      scenes: [...sceneNames].map((name) => ({
+        name,
+        lighting: "",
+      })),
+      episodes: episodeList,
+      autoCreateWorkflow: false,
+    });
+
+    res.status(201).json({
+      target: "drama",
+      seriesId: created.seriesId,
+      title: created.title,
+      episodeCount: created.episodes.length,
+      shotCount: created.totalShotCount,
+      totalDurationSec: created.totalDurationSec,
+      href: created.dramaHref,
     });
     return true;
   }

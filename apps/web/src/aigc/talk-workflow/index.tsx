@@ -255,6 +255,20 @@ export function CommerceTalkWorkflow({
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const workflowId = params.get("workflow") || undefined;
+  const paramTabRaw = params.get("tab");
+  const validLibraryTabs: readonly LibraryTab[] = [
+    "import",
+    "deconstruct",
+    "cast",
+    "shots",
+    "ai_edit",
+    "previs",
+  ];
+  const paramTab: LibraryTab | null =
+    paramTabRaw && (validLibraryTabs as readonly string[]).includes(paramTabRaw)
+      ? (paramTabRaw as LibraryTab)
+      : null;
+  const syncedTabForWorkflowRef = useRef<string | null>(null);
 
   const [creating, setCreating] = useState(false);
   const [analyzingIntent, setAnalyzingIntent] = useState(false);
@@ -428,6 +442,26 @@ export function CommerceTalkWorkflow({
       setDraft(detailQuery.data);
     }
   }, [detailQuery.data, dirty]);
+
+  // 首次打开带分镜或指定 tab 参数的工作流时，自动切换至对应面板并选中首镜
+  useEffect(() => {
+    if (!workflowId) {
+      syncedTabForWorkflowRef.current = null;
+      return;
+    }
+    const loaded = detailQuery.data;
+    if (!loaded || syncedTabForWorkflowRef.current === loaded.id) return;
+    syncedTabForWorkflowRef.current = loaded.id;
+    if (paramTab) {
+      setLibTab(paramTab);
+    } else if (loaded.shots.length > 0) {
+      setLibTab("shots");
+    }
+    if (loaded.shots.length > 0 && !selectedShotId) {
+      setSelectedShotId(loaded.shots[0].id);
+      setInspectorTab("shot");
+    }
+  }, [detailQuery.data, paramTab, selectedShotId, workflowId]);
 
   // 当分镜列表变化时，确保选中分镜 ID 仍然有效
   useEffect(() => {
