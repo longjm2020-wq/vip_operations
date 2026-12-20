@@ -13,7 +13,9 @@ import {
   CheckOutlined,
   CloseOutlined,
   EnvironmentOutlined,
+  HistoryOutlined,
   PictureOutlined,
+  SafetyCertificateOutlined,
   SkinOutlined,
   SlidersOutlined,
   SoundOutlined,
@@ -783,6 +785,11 @@ export function ComposerCreativeTriggers({
   selectedAssetCount,
   disabled,
   pickingLocalFolder,
+  reviewMode,
+  onToggleReviewMode,
+  showCarryHistory,
+  carryHistory,
+  onToggleCarryHistory,
   onOpenAssetPicker,
   onToggleSpec,
   onPickLocalFolder,
@@ -792,6 +799,11 @@ export function ComposerCreativeTriggers({
   selectedAssetCount: number;
   disabled?: boolean;
   pickingLocalFolder?: boolean;
+  reviewMode?: "fast" | "strict";
+  onToggleReviewMode?: () => void;
+  showCarryHistory?: boolean;
+  carryHistory?: boolean;
+  onToggleCarryHistory?: () => void;
   onOpenAssetPicker: () => void;
   onToggleSpec: () => void;
   onPickLocalFolder?: () => void;
@@ -843,6 +855,44 @@ export function ComposerCreativeTriggers({
             onClick={onToggleSpec}
           >
             <span>规格</span>
+          </Button>
+        </Tooltip>
+      )}
+      {onToggleReviewMode && (
+        <Tooltip
+          title={
+            reviewMode === "strict"
+              ? "已开启严格验收：额外拉入质检员独立复审（点击切回快速直出）"
+              : "快速直出（推荐）：仅做 0-Token 代码硬校验防缺文件/报错，不卡点等待大模型质检（点击切换严格验收）"
+          }
+        >
+          <Button
+            size="small"
+            type="text"
+            className={`composer-creative-btn${reviewMode === "strict" ? " is-active" : ""}`}
+            icon={<SafetyCertificateOutlined />}
+            aria-label="切换验收模式"
+            aria-pressed={reviewMode === "strict"}
+            disabled={disabled}
+            onClick={onToggleReviewMode}
+          >
+            <span>{reviewMode === "strict" ? "严格验收" : "快速直出"}</span>
+          </Button>
+        </Tooltip>
+      )}
+      {showCarryHistory && onToggleCarryHistory && (
+        <Tooltip title="默认不带历史上下文以省 Token，开启后仅带最近 2 条摘要">
+          <Button
+            size="small"
+            type="text"
+            className={`composer-creative-btn${carryHistory ? " is-active" : ""}`}
+            icon={<HistoryOutlined />}
+            aria-label="关联近期记忆"
+            aria-pressed={Boolean(carryHistory)}
+            disabled={disabled}
+            onClick={onToggleCarryHistory}
+          >
+            <span>关联记忆</span>
           </Button>
         </Tooltip>
       )}

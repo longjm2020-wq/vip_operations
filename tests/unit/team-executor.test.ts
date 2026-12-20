@@ -13,6 +13,8 @@ import {
   executeTeamRun,
   readTeamModelResponse,
   readTeamModelError,
+  shouldAttachConversationContext,
+  shouldSkipModelReview,
   teamModelErrorMessage,
   teamDelay,
   type TeamExecutionDependencies,
@@ -604,5 +606,126 @@ describe("team orchestration", () => {
     await expect(
       readTeamModelError(new Response("secret-body", { status: 503 }), signal),
     ).resolves.toBe(teamModelErrorMessage(503));
+  });
+  it("fast reviewMode skips LLM review after 0-token referee passes, still blocks hard failures and keeps goal review", async () => {
+    const id = randomUUID(),
+      memberId = employeeMemberId(id);
+    const fastOk = fixture([{ ...step("write"), memberId }]);
+    fastOk.input.employeeContext = {
+      origin: "direct",
+      employeeId: id,
+      employees: [{ id, version: 1, profile: employeeTemplate("writing") }],
+      maxModelCalls: 40,
+      reviewMode: "fast",
+    };
+    fastOk.input.settings.members = fastOk.input.settings.members.map((m) =>
+      m.id === "writing" ? { ...m, id: memberId } : m,
+    );
+    const fastResult = await fastOk.run();
+    expect(fastResult.status).toBe("DONE");
+    expect(fastOk.calls.some((r) => r.purpose === "review")).toBe(false);
+    expect(fastResult.artifacts.some((a) => a.status === "ACCEPTED")).toBe(true);
+
+    // 0-Token 硬审未通过（空正文）仍会拦截退回返工，不会放行
+    const hardFail = fixture([{ ...step("write"), memberId }]);
+    hardFail.input.employeeContext = {
+      origin: "direct",
+      employeeId: id,
+      employees: [
+        {
+          id,
+          version: 1,
+          profile: { ...employeeTemplate("writing"), maxRevisions: 0 },
+        },
+      ],
+      maxModelCalls: 40,
+      reviewMode: "fast",
+    };
+    hardFail.input.settings.members = hardFail.input.settings.members.map((m) =>
+      m.id === "writing" ? { ...m, id: memberId } : m,
+    );
+    hardFail.handle(async (req) =>
+      req.purpose === "execute"
+        ? { data: { status: "completed", content: "" } }
+        : undefined,
+    );
+    const blocked = await hardFail.run();
+    expect(blocked.status).toBe("NEEDS_USER");
+    expect(hardFail.calls.some((r) => r.purpose === "review")).toBe(false);
+
+    // 无人值守定时目标即使传入 fast 也仍保留独立质检
+    expect(
+      shouldSkipModelReview({
+        reviewMode: "fast",
+        hasGoalId: true,
+        codeRefereePassed: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldSkipModelReview({
+        reviewMode: "fast",
+        hasGoalId: false,
+        codeRefereePassed: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldSkipModelReview({
+        reviewMode: "strict",
+        hasGoalId: false,
+        codeRefereePassed: true,
+      }),
+    ).toBe(false);
+  });
+  it("attaches conversationContext only on plan and first execute attempt when non-empty", () => {
+    const sample = JSON.stringify([{ role: "user", text: "上次要求" }]);
+    expect(
+      shouldAttachConversationContext({
+        conversationContext: sample,
+        purpose: "plan",
+        attempt: 1,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAttachConversationContext({
+        conversationContext: sample,
+        purpose: "execute",
+        attempt: 1,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAttachConversationContext({
+        conversationContext: sample,
+        purpose: "execute",
+        attempt: 2,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAttachConversationContext({
+        conversationContext: sample,
+        purpose: "knowledge",
+        attempt: 1,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAttachConversationContext({
+        conversationContext: sample,
+        purpose: "review",
+        attempt: 1,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAttachConversationContext({
+        conversationContext: "[]",
+        purpose: "plan",
+        attempt: 1,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAttachConversationContext({
+        conversationContext: "",
+        purpose: "execute",
+        attempt: 1,
+      }),
+    ).toBe(false);
   });
 });

@@ -377,6 +377,30 @@ export function PersonalAssistantProvider({
   const [employeeDrafts, setEmployeeDrafts] = useState<
     Record<string, EmployeeDraft>
   >({});
+  const readEmployeeReviewMode = (uid: string | number): "fast" | "strict" => {
+    try {
+      return localStorage.getItem(`xuti.employee.reviewMode.${uid}`) === "strict"
+        ? "strict"
+        : "fast";
+    } catch {
+      return "fast";
+    }
+  };
+  const [employeeReviewMode, setEmployeeReviewMode] = useState<"fast" | "strict">(
+    () => readEmployeeReviewMode(user.id),
+  );
+  const [employeeCarryHistory, setEmployeeCarryHistory] = useState(false);
+  const toggleEmployeeReviewMode = () => {
+    setEmployeeReviewMode((prev) => {
+      const next = prev === "fast" ? "strict" : "fast";
+      try {
+        localStorage.setItem(`xuti.employee.reviewMode.${user.id}`, next);
+      } catch {
+        // 忽略存储不可用异常，仅保留本次会话状态
+      }
+      return next;
+    });
+  };
   const [activeThreadId, setActiveThreadId] = useState<string>(() =>
     crypto.randomUUID(),
   );
@@ -417,6 +441,8 @@ export function PersonalAssistantProvider({
     setKnowledgeTarget(undefined);
     setActiveKnowledgeItem("overview");
     setEmployeeDrafts({});
+    setEmployeeReviewMode(readEmployeeReviewMode(user.id));
+    setEmployeeCarryHistory(false);
     setWorkspaceToolsOpen(false);
     setWorkspaceChatOpen(false);
     setBrowserSidebarOpen(false);
@@ -2287,6 +2313,10 @@ export function PersonalAssistantProvider({
               employeeIds: [],
               goal: finalGoal,
               attachmentIds,
+              reviewMode: employeeReviewMode,
+              ...(effectiveEmployeeTarget.mode === "employee"
+                ? { carryHistory: employeeCarryHistory }
+                : {}),
               ...(builtSpec.creativeSpec
                 ? { creativeSpec: builtSpec.creativeSpec }
                 : {}),
@@ -4729,6 +4759,13 @@ export function PersonalAssistantProvider({
                   selectedAssetCount={selectedCreativeAssetCount}
                   disabled={busy || voice.listening}
                   pickingLocalFolder={composerPickingFolder}
+                  reviewMode={employeeReviewMode}
+                  onToggleReviewMode={toggleEmployeeReviewMode}
+                  showCarryHistory={draftOverride?.mode === "employee"}
+                  carryHistory={employeeCarryHistory}
+                  onToggleCarryHistory={() =>
+                    setEmployeeCarryHistory((prev) => !prev)
+                  }
                   onPickLocalFolder={() => void handleComposerPickLocalFolder()}
                   onOpenAssetPicker={() => setAssetPickerOpen(true)}
                   onToggleSpec={() =>

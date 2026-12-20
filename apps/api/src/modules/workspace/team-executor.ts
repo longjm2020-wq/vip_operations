@@ -95,6 +95,7 @@ import {
   employeeTaskContextSchema,
   employeeMemberId,
   maxEmployeesPerTask,
+  type EmployeeReviewMode,
   type EmployeeTaskContext,
 } from "../../../../../packages/contracts/src/assistant-employees.js";
 import {
@@ -154,6 +155,38 @@ import {
   type UsageSample,
 } from "./token-actuary.js";
 import { reserveGoalModel } from "./goal-budget.js";
+
+/**
+ * 判断当前步骤是否可以走「快速直出」快车道跳过大模型独立质检：
+ * 仅在非定时目标、显式设为 fast 模式且已通过 0-Token 代码硬校验时放行。
+ */
+export function shouldSkipModelReview(options: {
+  reviewMode?: EmployeeReviewMode;
+  hasGoalId: boolean;
+  codeRefereePassed: boolean;
+}): boolean {
+  return (
+    options.codeRefereePassed &&
+    !options.hasGoalId &&
+    options.reviewMode === "fast"
+  );
+}
+
+/**
+ * 判断本次模型调用是否需要携带历史摘要上下文：
+ * 仅在规划或首次执行阶段且摘要非空时附带，不在知识检索、质检或返工阶段重复发送。
+ */
+export function shouldAttachConversationContext(options: {
+  conversationContext: unknown;
+  purpose: TeamModelRequest["purpose"];
+  attempt?: number;
+}): boolean {
+  if (typeof options.conversationContext !== "string") return false;
+  const trimmed = options.conversationContext.trim();
+  if (!trimmed || trimmed === "[]") return false;
+  if (options.purpose !== "plan" && options.purpose !== "execute") return false;
+  return (options.attempt ?? 1) === 1;
+}
 
 /**
  * 判断目标单次模型调用是否需要预扣并冻结人民币预算：
@@ -2234,6 +2267,48 @@ export async function executeTeamRun(
           );
           continue;
         }
+        const fastPass = shouldSkipModelReview({
+          reviewMode: input.employeeContext?.reviewMode,
+          hasGoalId: Boolean(input.employeeContext?.goalId),
+          codeRefereePassed: true,
+        });
+        if (fastPass) {
+          artifact.review =
+            "快速直出模式：已通过 0-Token 代码完整性硬校验，跳过大模型复审直接交付。";
+          await deps.artifact(artifact);
+          await guard();
+          await deps.artifact({ ...artifact, status: "ACCEPTED" });
+          artifact.status = "ACCEPTED";
+          step.review = artifact.review;
+          step.status = "DONE";
+          step.result = artifact.content;
+          const downstreamNames = state.steps
+            .filter(
+              (nextStep) =>
+                nextStep.status === "PENDING" &&
+                nextStep.dependencies.includes(step.id),
+            )
+            .map(
+              (nextStep) =>
+                settings.members.find((m) => m.id === nextStep.memberId)?.name ||
+                "",
+            )
+            .filter(Boolean);
+          appendGroupMsg({
+            kind: "review_passed",
+            senderRole: "system",
+            senderName: "快速直出 · 代码核验",
+            ...(downstreamNames.length
+              ? { mentions: distinct(downstreamNames) }
+              : {}),
+            stepId: step.id,
+            stepTitle: step.title,
+            attempt,
+            text: `已通过 0-Token 代码校验，直接交付 @${executor.name} 「${step.title}」。${downstreamNames.length ? `\n已放行后续工作：${distinct(downstreamNames).map((n) => "@" + n).join(" ")}` : ""}`,
+          });
+          await save("RUNNING", `快速直出已交付：${step.title}`);
+          break;
+        }
         await save("RUNNING", `独立验收：${step.title}`);
         const reviewFiles = distinct([...allowedIds, ...artifact.fileIds]);
         if (reviewFiles.length > 30)
@@ -3348,8 +3423,12 @@ export async function runTeamExecution(
         role: "user",
         content: [
           { type: "text", text: JSON.stringify(prompt) },
-          ...(typeof conversationContext === "string" && conversationContext
-            ? [{ type: "text", text: conversationContext.slice(0, 20000) }]
+          ...(shouldAttachConversationContext({
+            conversationContext,
+            purpose: request.purpose,
+            attempt: request.attempt,
+          })
+            ? [{ type: "text", text: String(conversationContext).slice(0, 20000) }]
             : []),
           ...(includeVideoCatalog
             ? [

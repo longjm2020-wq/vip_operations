@@ -1184,14 +1184,15 @@ describe("AI 员工任务执行群核心逻辑", () => {
       mkRow("dat", "custom", "数据分析师", "负责汇总每日成交与转化报表", 8),
     ];
 
-    // 1) 宣传片 + 30秒 + 策划 + 截图：必须包含质检员、视频师、文案师、修图师、研究员，且排除无关 custom 岗
+    // 1) 宣传片 + 30秒 + 策划 + 截图：精准包含质检员、视频师、文案师、修图师，排除无关的研究员与 custom 岗
     const promoIds = selectDispatchEmployeesForGoal(
       fullTeam,
       "给刚才AI员工拉群执行任务的过程策划制作一条30秒的产品功能宣传片",
       ["image/png"],
       new Map(),
     ).map((r) => r.id);
-    expect(promoIds).toEqual(expect.arrayContaining(["rev", "vid", "wrt", "img", "res"]));
+    expect(promoIds).toEqual(expect.arrayContaining(["rev", "vid", "wrt", "img"]));
+    expect(promoIds).not.toContain("res");
     expect(promoIds).not.toContain("ast");
     expect(promoIds).not.toContain("org");
     expect(promoIds).not.toContain("pub");
@@ -1246,5 +1247,60 @@ describe("AI 员工任务执行群核心逻辑", () => {
     expect(res.members).toEqual(
       expect.arrayContaining(["修图师", "视频师", "文案师", "质检员"]),
     );
+  });
+
+  it("纯修图任务精准选人：fast 仅选修图师，strict 仅选质检员与修图师，绝不误拉导演、剪辑师与创意总监", () => {
+    const mkRow = (
+      id: string,
+      kind: EmployeeKind,
+      name: string,
+      instructions: string,
+    ) => ({
+      id,
+      profile: {
+        ...employeeTemplate(kind),
+        name,
+        instructions,
+        priority: 5,
+        allowDispatch: true,
+        accepting: true,
+      },
+    });
+    const studioTeam = [
+      mkRow("img", "image", "修图师", "负责商品图片批量精修、调色与细节保真"),
+      mkRow("rev", "review", "质检员", "负责独立验收交付结果"),
+      mkRow("vid", "video", "视频师", "负责服装视频制作与剪辑"),
+      mkRow("wrt", "writing", "文案师", "负责商品标题与卖点文案撰写"),
+      mkRow("res", "research", "研究员", "负责市场与竞品调研分析"),
+      mkRow(
+        "dir",
+        "custom",
+        "商业视觉创意总监",
+        "负责电商视觉风格策划、品牌调性规范、拍摄画面设计与效果优化",
+      ),
+      mkRow("edt", "custom", "剪辑师", "负责本机目录视频素材批量剪辑制作与预览输出"),
+      mkRow("mov", "custom", "导演", "负责短视频剧情分镜创作、拍摄指导与服装画面验收"),
+      mkRow("ast", "custom", "资产管理员", "负责管理品牌资产档案与本机目录台账"),
+    ];
+    const retouchGoal =
+      "按知识库修图规范批量精修本机文件夹 D:\\Users\\Administrator\\Desktop\\修图测试 中的商品图片，保留面料细节与高清成品";
+
+    const fastPicked = selectDispatchEmployeesForGoal(
+      studioTeam,
+      retouchGoal,
+      [],
+      new Map(),
+      { reviewMode: "fast" },
+    ).map((r) => r.id);
+    expect(fastPicked).toEqual(["img"]);
+
+    const strictPicked = selectDispatchEmployeesForGoal(
+      studioTeam,
+      retouchGoal,
+      [],
+      new Map(),
+      { reviewMode: "strict" },
+    ).map((r) => r.id);
+    expect(strictPicked).toEqual(["rev", "img"]);
   });
 });

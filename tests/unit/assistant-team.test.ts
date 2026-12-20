@@ -24,7 +24,6 @@ import {
   employeeTemplate,
   employeeMemberId,
   maxEmployees,
-  maxEmployeesPerTask,
   maxOpenEmployeeTasks,
   recentClosedEmployeeTasks,
   type Employee,
@@ -85,7 +84,12 @@ vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
 vi.mock("../../apps/api/src/modules/workspace/team-video.js", () => ({
   publicTeamVideoCatalog: f.videos,
 }));
-vi.mock("../../apps/api/src/modules/workspace/agent-models.js", () => ({
+vi.mock("../../apps/api/src/ai-quota-router.js", async (original) => ({
+  ...(await original<typeof import("../../apps/api/src/ai-quota-router.js")>()),
+  hasAnyReadyChatChannel: async () => true,
+}));
+vi.mock("../../apps/api/src/modules/workspace/agent-models.js", async (original) => ({
+  ...(await original<typeof import("../../apps/api/src/modules/workspace/agent-models.js")>()),
   agentModelCandidates: async () => ({
     models: [
       {
@@ -167,7 +171,9 @@ beforeAll(async () => {
   await f.db
     .exec(`ALTER TABLE users ADD COLUMN username text, ADD COLUMN display_name text, ADD COLUMN status text DEFAULT 'ACTIVE';
     CREATE TABLE roles(id bigint PRIMARY KEY, code text);
-    CREATE TABLE user_roles(user_id bigint,role_id bigint);`);
+    CREATE TABLE user_roles(user_id bigint,role_id bigint);
+    CREATE TABLE permissions(id bigint PRIMARY KEY, code text);
+    CREATE TABLE role_permissions(role_id bigint, permission_id bigint);`);
   for (const file of [
     "069_personal_assistant.sql",
     "083_assistant_agent.sql",
@@ -213,9 +219,9 @@ describe("assistant team storage and owner boundaries", () => {
     ).rejects.toMatchObject(errorCode("EMPLOYEE_LIMIT"));
     const first = await createEmployeeTask(actor(), employeeRequest());
     const next = await createEmployeeTask(actor(), employeeRequest());
-    expect(first.employeeIds).toHaveLength(maxEmployeesPerTask);
+    expect(first.employeeIds).toHaveLength(2);
     expect(first.employeeIds).toContain(ids.at(-1));
-    expect(next.employeeIds).toHaveLength(maxEmployeesPerTask);
+    expect(next.employeeIds).toHaveLength(2);
     expect(
       next.employeeIds.filter((id) => first.employeeIds.includes(id)),
     ).toEqual([ids.at(-1)]);
@@ -503,6 +509,55 @@ describe("assistant team storage and owner boundaries", () => {
       )
     ).rows[0];
     expect(stored.input.conversationContext).toContain("温柔克制");
+
+    // 显式 carryHistory: false 时彻底清空历史上下文
+    const fresh = await createEmployeeTask(actor(), {
+      id: randomUUID(),
+      employeeId: id,
+      goal: "独立执行第三份文案",
+      carryHistory: false,
+    });
+    const freshStored = (
+      await f.db!.query<{ input: { conversationContext: string } }>(
+        "SELECT input FROM personal_assistant_team_runs WHERE id=$1",
+        [fresh.id],
+      )
+    ).rows[0];
+    expect(freshStored.input.conversationContext).toBe("");
+
+    // 再完成 2 条较长历史，验证 carryHistory: true 时最多带最近 2 条且每条截断 <= 400 字
+    for (const label of ["历史二", "历史三"]) {
+      const task = await createEmployeeTask(actor(), {
+        id: randomUUID(),
+        employeeId: id,
+        goal: `${label}-${"长".repeat(600)}`,
+        carryHistory: false,
+      });
+      await f.db!.query(
+        "UPDATE personal_assistant_team_runs SET status='DONE',summary=$2 WHERE id=$1",
+        [task.id, `${label}摘要-${"字".repeat(600)}`],
+      );
+    }
+    const capped = await createEmployeeTask(actor(), {
+      id: randomUUID(),
+      employeeId: id,
+      goal: "关联记忆执行第四份文案",
+      carryHistory: true,
+    });
+    const cappedStored = (
+      await f.db!.query<{ input: { conversationContext: string } }>(
+        "SELECT input FROM personal_assistant_team_runs WHERE id=$1",
+        [capped.id],
+      )
+    ).rows[0];
+    const parsedHistory = JSON.parse(cappedStored.input.conversationContext) as Array<{
+      role: string;
+      text: string;
+    }>;
+    expect(parsedHistory).toHaveLength(4);
+    expect(parsedHistory.every((item) => item.text.length <= 400)).toBe(true);
+    expect(cappedStored.input.conversationContext).toContain("历史三");
+    expect(cappedStored.input.conversationContext).not.toContain("温柔克制");
   });
   it("checks dispatch switches, separates reviewers, prevents busy archives and preserves history after archive", async () => {
     const id = randomUUID(),

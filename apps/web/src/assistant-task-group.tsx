@@ -63,6 +63,7 @@ import {
   type Employee,
   type EmployeeCatalog,
   type EmployeeProfile,
+  type EmployeeReviewMode,
   type EmployeeTask,
 } from "../../../packages/contracts/src/assistant-employees";
 import {
@@ -294,6 +295,8 @@ export function TaskGroupListView({
   employeeIds,
   sending,
   submitError,
+  reviewMode = "fast",
+  onReviewModeChange,
   viewMode = "groups",
   onViewModeChange,
   composerOpen = false,
@@ -319,6 +322,8 @@ export function TaskGroupListView({
   employeeIds: string[];
   sending: boolean;
   submitError: string;
+  reviewMode?: EmployeeReviewMode;
+  onReviewModeChange?: (mode: EmployeeReviewMode) => void;
   viewMode?: "groups" | "board";
   onViewModeChange?: (mode: "groups" | "board") => void;
   composerOpen?: boolean;
@@ -418,7 +423,7 @@ export function TaskGroupListView({
         goal,
         picked.path,
         (dir) =>
-          `围绕本机素材文件夹 ${dir}，请按公司知识库规范完成批量修图/剪辑并由质检员验收交付`,
+          `围绕本机素材文件夹 ${dir}，请按公司知识库规范完成批量修图/剪辑并交付`,
       );
       onGoalChange(nextGoal);
       composerRef.current?.focus();
@@ -534,13 +539,37 @@ export function TaskGroupListView({
             <strong>
               <TeamOutlined /> 新建任务执行群
             </strong>
-            <span>自动匹配必需员工与质检员入群验收交付</span>
+            <span>
+              {reviewMode === "strict"
+                ? "按需精准拉入必需员工 + 质检员独立复审"
+                : "按需精准拉入必需员工，通过 0-Token 代码校验后快速直出"}
+            </span>
           </div>
+
+          {onReviewModeChange && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ fontSize: 12, color: "var(--app-secondary)" }}>
+                验收模式
+              </span>
+              <Segmented
+                size="small"
+                value={reviewMode}
+                disabled={sending}
+                onChange={(val) =>
+                  onReviewModeChange(val === "strict" ? "strict" : "fast")
+                }
+                options={[
+                  { value: "fast", label: "快速直出（推荐）" },
+                  { value: "strict", label: "严格验收" },
+                ]}
+              />
+            </div>
+          )}
 
           <Select
             mode="multiple"
             aria-label="指定入群员工"
-            placeholder="默认由小序按需自动挑选必需员工 + 质检员（也可手动指定）"
+            placeholder="默认由小序按需精准匹配必需员工（也可手动指定）"
             value={employeeIds}
             disabled={sending}
             maxCount={maxEmployeesPerTask}

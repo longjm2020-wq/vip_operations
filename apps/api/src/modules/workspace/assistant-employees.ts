@@ -22,6 +22,7 @@ import {
   type Employee,
   type EmployeeCatalog,
   type EmployeeDirectory,
+  type EmployeeReviewMode,
   type EmployeeTask,
   type EmployeeTaskContext,
   type EmployeeProfile,
@@ -191,16 +192,45 @@ const customInstructionStopWords = new Set([
   "功能",
   "过程",
   "执行",
+  "视觉",
+  "规范",
+  "手册",
+  "技能",
+  "制作",
+  "批量",
+  "素材",
+  "验收",
+  "电商",
+  "服装",
+  "本机",
+  "目录",
+  "商品",
+  "细节",
+  "保真",
+  "预览",
+  "品牌",
+  "优化",
+  "方案",
+  "设计",
+  "创作",
+  "拍摄",
+  "画面",
+  "效果",
+  "风格",
+  "专业",
+  "管理",
 ]);
 
-/** 零 Token 本地预筛：按任务描述、点名与附件 MIME 精准挑选必需员工，并保底核心职能与 1 位在职质检员。 */
+/** 零 Token 本地预筛：按任务描述、点名与附件 MIME 精准挑选必需员工，取消无关岗位默认陪跑，并按质检模式决定是否入群质检员。 */
 export function selectDispatchEmployeesForGoal(
   eligible: Row[],
   goal: string,
   attachmentMimes: string[],
   counts: Map<string, Row>,
+  options?: { reviewMode?: EmployeeReviewMode },
 ): Row[] {
-  if (eligible.length <= 4) return eligible;
+  const reviewMode: EmployeeReviewMode = options?.reviewMode ?? "strict";
+  if (reviewMode === "strict" && eligible.length <= 4) return eligible;
   const load = (id: string) => {
     const count = counts.get(id);
     return count ? count.active_tasks + count.queued_tasks : 0;
@@ -262,7 +292,10 @@ export function selectDispatchEmployeesForGoal(
         for (const w of twoCharWords) {
           if (goal.includes(w)) overlap += 8;
         }
-        score += Math.min(24, overlap);
+        // 至少命中 2 个非停用双字词才计分，避免单个泛词误拉无关 custom 岗位
+        if (overlap >= 16) {
+          score += Math.min(24, overlap);
+        }
       }
       return { row, score, load: load(row.id) };
     })
@@ -297,31 +330,62 @@ export function selectDispatchEmployeesForGoal(
 
   const matchedWorkers = scoredWorkers.filter((item) => item.score > 0);
   const explicitNamed = matchedWorkers.filter((item) => item.score >= 40);
+  const strongMatched = matchedWorkers.filter((item) => item.score >= 22);
+  const autoWorkerCap = Math.min(workerLimit, 3);
   const picked = new Map<string, (typeof scoredWorkers)[number]>();
-  const addItem = (item: (typeof scoredWorkers)[number]) => {
-    if (picked.size < workerLimit && !picked.has(item.row.id)) {
+  const addItem = (
+    item: (typeof scoredWorkers)[number],
+    cap = workerLimit,
+  ) => {
+    if (picked.size < cap && !picked.has(item.row.id)) {
       picked.set(item.row.id, item);
     }
   };
   for (const item of explicitNamed) addItem(item);
-  for (const fallback of coreFallbackWorkers) {
-    const kind = fallback.row.profile.kind;
-    if (![...picked.values()].some((p) => p.row.profile.kind === kind)) {
-      const bestMatchedForKind = matchedWorkers.find(
-        (m) => m.row.profile.kind === kind,
-      );
-      addItem(bestMatchedForKind || fallback);
+  if (strongMatched.length > 0) {
+    // 明确命中具体工种时只拉相关岗位（默认最多 3 名，显式点名不截断），不再强塞无关核心岗位陪跑
+    const targetedCap = Math.max(explicitNamed.length, autoWorkerCap);
+    for (const item of strongMatched) {
+      const kind = item.row.profile.kind as EmployeeProfile["kind"];
+      if (
+        kind !== "custom" &&
+        [...picked.values()].some((p) => p.row.profile.kind === kind)
+      ) {
+        continue;
+      }
+      addItem(item, targetedCap);
     }
+    if (hasImageAttachment && picked.size < targetedCap) {
+      const matchedImage = matchedWorkers.find(
+        (m) => m.row.profile.kind === "image",
+      );
+      if (matchedImage) addItem(matchedImage, targetedCap);
+    }
+  } else {
+    // 仅当极端口语模糊需求未命中任何明确工种词时，才保底核心职能交由规划模型定编
+    for (const fallback of coreFallbackWorkers) {
+      const kind = fallback.row.profile.kind;
+      if (![...picked.values()].some((p) => p.row.profile.kind === kind)) {
+        const bestMatchedForKind = matchedWorkers.find(
+          (m) => m.row.profile.kind === kind,
+        );
+        addItem(bestMatchedForKind || fallback);
+      }
+    }
+    for (const item of matchedWorkers) addItem(item);
   }
-  for (const item of matchedWorkers) addItem(item);
   if (!picked.size) {
-    for (const item of scoredWorkers) addItem(item);
+    for (const item of scoredWorkers.slice(0, autoWorkerCap)) {
+      addItem(item, autoWorkerCap);
+    }
   }
   const chosenWorkers = [...picked.values()].map((item) => item.row);
 
-  const result = reviewers.length
-    ? [reviewers[0], ...chosenWorkers]
-    : chosenWorkers;
+  const explicitReview = reviewers.length > 0 && /质检|验收|审核/i.test(goal);
+  const result =
+    (reviewMode === "strict" || explicitReview) && reviewers.length
+      ? [reviewers[0], ...chosenWorkers]
+      : chosenWorkers;
   return result.slice(0, maxEmployeesPerTask);
 }
 
@@ -331,9 +395,16 @@ async function automaticDispatchCandidates(
   eligible: Row[],
   goal: string,
   attachmentMimes: string[],
+  options?: { reviewMode?: EmployeeReviewMode },
 ) {
   const counts = await employeeTaskCounts(tx, userId);
-  return selectDispatchEmployeesForGoal(eligible, goal, attachmentMimes, counts);
+  return selectDispatchEmployeesForGoal(
+    eligible,
+    goal,
+    attachmentMimes,
+    counts,
+    options,
+  );
 }
 export async function employeeCatalog(c: Context): Promise<EmployeeCatalog> {
   requireAssistant(c);
@@ -803,6 +874,10 @@ export async function createEmployeeTask(
     let effectiveOrigin: "direct" | "dispatch" = body.employeeId
       ? "direct"
       : "dispatch";
+    const effectiveReviewMode: EmployeeReviewMode = options?.goalDispatch
+      ? "strict"
+      : (body.reviewMode ?? "strict");
+    const shouldCarryHistory = body.carryHistory ?? true;
 
     if (body.employeeIds.length > 0 && !body.employeeId) {
       // 显式指定了固定协作成员 ID 列表：严格校验所选员工状态，不擅自塞入未选人员
@@ -851,7 +926,7 @@ export async function createEmployeeTask(
           c.actor.id,
           allActive,
           body.goal,
-          { ensureReviewer: true },
+          { ensureReviewer: effectiveReviewMode === "strict" },
         );
         recruitedEmployeeIds = provisioned.newlyCreatedRows.map((r) =>
           String(r.id),
@@ -867,6 +942,7 @@ export async function createEmployeeTask(
           dispatchable,
           body.goal,
           attachmentMimes,
+          { reviewMode: effectiveReviewMode },
         );
         candidates = mergePriorityAndAutoCandidates(
           [targetRow, ...provisioned.newlyCreatedRows],
@@ -892,7 +968,7 @@ export async function createEmployeeTask(
         allActive,
         body.goal,
         {
-          ensureReviewer: true,
+          ensureReviewer: effectiveReviewMode === "strict",
           ensureWriter:
             !!options?.goalDispatch &&
             /文案|标题|撰写|写作|脚本|卖点/.test(body.goal),
@@ -925,6 +1001,7 @@ export async function createEmployeeTask(
         dispatchable,
         body.goal,
         attachmentMimes,
+        { reviewMode: effectiveReviewMode },
       );
       candidates = mergePriorityAndAutoCandidates(
         [...preferredRows, ...provisioned.newlyCreatedRows],
@@ -969,6 +1046,10 @@ export async function createEmployeeTask(
           : snapshots.reduce((n, e) => n + e.profile.maxModelCalls, 0),
       ),
       ...(body.creativeSpec ? { creativeSpec: body.creativeSpec } : {}),
+      reviewMode: effectiveReviewMode,
+      ...(body.carryHistory !== undefined
+        ? { carryHistory: body.carryHistory }
+        : {}),
       ...(recruitedEmployeeIds.length ? { recruitedEmployeeIds } : {}),
     };
     const settings = employeeTeamSettings(employeeContext);
@@ -999,7 +1080,7 @@ export async function createEmployeeTask(
             dispatch.id,
             dispatch.round - 1,
           )
-        : effectiveOrigin === "direct" && body.employeeId
+        : effectiveOrigin === "direct" && body.employeeId && shouldCarryHistory
           ? await rows(
               tx,
               `SELECT r.input->>'goal' AS goal,r.summary FROM public.personal_assistant_employee_tasks t
@@ -1008,17 +1089,23 @@ export async function createEmployeeTask(
         SELECT 1 FROM public.personal_assistant_team_artifacts a,
           LATERAL jsonb_array_elements(a.citations) AS source
         WHERE a.run_id=r.id AND a.user_id=r.user_id AND source->>'url' LIKE '/my-workspace?assistant=knowledge&%'
-      ) ORDER BY r.created_at DESC LIMIT 6`,
+      ) ORDER BY r.created_at DESC LIMIT 2`,
               c.actor.id,
               body.employeeId,
             )
           : [];
-    const conversationContext = JSON.stringify(
-      history.reverse().flatMap((row) => [
-        { role: "user", text: String(row.goal).slice(0, 1200) },
-        { role: "assistant", text: String(row.summary).slice(0, 1200) },
-      ]),
-    );
+    const maxHistoryChars = dispatch && dispatch.round > 1 ? 1200 : 400;
+    const conversationContext = history.length
+      ? JSON.stringify(
+          history.reverse().flatMap((row) => [
+            { role: "user", text: String(row.goal).slice(0, maxHistoryChars) },
+            {
+              role: "assistant",
+              text: String(row.summary).slice(0, maxHistoryChars),
+            },
+          ]),
+        )
+      : "";
     await tx.$executeRawUnsafe(
       "INSERT INTO public.personal_assistant_team_runs(id,user_id,request_hash,input,state,stage) VALUES($1::uuid,$2::bigint,$3,$4::jsonb,$5::jsonb,$6)",
       body.id,

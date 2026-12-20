@@ -19,6 +19,8 @@ export const employeeKinds = [
   "research",
   "custom",
 ] as const;
+export const employeeReviewModes = ["fast", "strict"] as const;
+export type EmployeeReviewMode = (typeof employeeReviewModes)[number];
 export const employeeKindLabels: Record<
   (typeof employeeKinds)[number],
   string
@@ -301,6 +303,8 @@ export const employeeTaskCreateSchema = z
     groupName: z.string().trim().max(40).optional(),
     attachmentIds: z.array(z.string().uuid()).max(6).default([]),
     creativeSpec: employeeCreativeSpecSchema.optional(),
+    reviewMode: z.enum(employeeReviewModes).optional(),
+    carryHistory: z.boolean().optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -353,6 +357,8 @@ export const employeeTaskContextSchema = z
       .max(maxEmployeesPerTask),
     maxModelCalls: z.number().int().min(6).max(120),
     creativeSpec: employeeCreativeSpecSchema.optional(),
+    reviewMode: z.enum(employeeReviewModes).optional(),
+    carryHistory: z.boolean().optional(),
     recruitedEmployeeIds: z
       .array(z.string().uuid())
       .max(maxEmployeesPerTask)

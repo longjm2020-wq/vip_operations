@@ -97,6 +97,7 @@ import {
   type EmployeeLocalSkill,
   type EmployeeModelPolicy,
   type EmployeeProfile,
+  type EmployeeReviewMode,
   type EmployeeTask,
   type EmployeeSkillDocument,
   type EmployeeSkillsApplied,
@@ -1766,6 +1767,29 @@ export function AssistantEmployeesPanel({
     [sending, setSending] = useState(false),
     [deletingGroupId, setDeletingGroupId] = useState<string | null>(null),
     [error, setError] = useState("");
+  const readStoredReviewMode = (uid: string | number): EmployeeReviewMode => {
+    try {
+      return localStorage.getItem(`xuti.employee.reviewMode.${uid}`) === "strict"
+        ? "strict"
+        : "fast";
+    } catch {
+      return "fast";
+    }
+  };
+  const [reviewMode, setReviewMode] = useState<EmployeeReviewMode>(() =>
+    readStoredReviewMode(user.id),
+  );
+  useEffect(() => {
+    setReviewMode(readStoredReviewMode(user.id));
+  }, [user.id]);
+  const changeReviewMode = (next: EmployeeReviewMode) => {
+    setReviewMode(next);
+    try {
+      localStorage.setItem(`xuti.employee.reviewMode.${user.id}`, next);
+    } catch {
+      // 忽略存储不可用异常
+    }
+  };
   const [applyingSkills, setApplyingSkills] = useState(false),
     [skillResult, setSkillResult] = useState<EmployeeSkillsApplied>();
   const [employeeSearch, setEmployeeSearch] = useState("");
@@ -2000,6 +2024,8 @@ export function AssistantEmployeesPanel({
             employeeIds: selected ? [] : draft.employeeIds,
             goal: draft.goal.trim(),
             attachmentIds,
+            reviewMode,
+            ...(selected ? { carryHistory: false } : {}),
           },
           id,
         );
@@ -2534,6 +2560,8 @@ export function AssistantEmployeesPanel({
               employeeIds={draft.employeeIds}
               sending={sending}
               submitError={error}
+              reviewMode={reviewMode}
+              onReviewModeChange={changeReviewMode}
               viewMode={homeView}
               onViewModeChange={setHomeView}
               composerOpen={composerOpen}
