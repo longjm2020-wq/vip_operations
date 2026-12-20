@@ -544,12 +544,21 @@ export function parseDramaScriptToShots(
             ? `${actionGroups[gIdx]}；${clause}`
             : clause;
         });
-        const dialogueClauses = unit.dialogue
+        let dialogueClauses = unit.dialogue
           ? unit.dialogue
               .split(/(?<=[。！？；;])/u)
               .map((part) => part.trim())
               .filter(Boolean)
           : [];
+        if (dialogueClauses.length === 1) {
+          const commaParts = dialogueClauses[0]
+            .split(/(?<=[，,])/u)
+            .map((part) => part.trim())
+            .filter(Boolean);
+          if (commaParts.length >= 2) {
+            dialogueClauses = commaParts;
+          }
+        }
         const subDur = Math.max(
           4,
           Math.min(10, Math.round(unit.hintDurationSec / k)),

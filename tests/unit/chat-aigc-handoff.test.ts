@@ -183,6 +183,10 @@ describe("主对话 → AIGC 创作工坊无缝衔接", () => {
     );
     expect(shots[0].dialogue).toContain("诗意，不该只是博物馆里的标本");
     expect(shots[0].action).toContain("超微距镜头");
+    const craftSubShots = shots.filter((s) => s.title.includes("工艺升级"));
+    expect(craftSubShots.length).toBeGreaterThanOrEqual(2);
+    expect(craftSubShots.every((s) => s.action.trim().length > 0)).toBe(true);
+    expect(craftSubShots.every((s) => s.dialogue.trim().length > 0)).toBe(true);
     expect(
       shots.some((s) => s.action.includes("拍摄与交付") || s.action.includes("导出完整")),
     ).toBe(false);

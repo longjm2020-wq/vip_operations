@@ -1,9 +1,13 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import sharp from "sharp";
 import {
   characterAnglePromptHint,
   pickCharacterViewAssetIds,
 } from "../../apps/api/src/modules/aigc/digital-human-characters.js";
+import { runMedia } from "../../apps/api/src/modules/workspace/agent-media.js";
 import { renderWorkflowVideo } from "../../apps/api/src/modules/workspace/commerce-video-render.js";
 import {
   buildAfterEffectsScript,
@@ -13,7 +17,10 @@ import {
   buildMotionFilterExpr,
   makeStyledSubtitles,
 } from "../../apps/api/src/modules/workspace/workflow-post-edit.js";
-import type { WorkflowShot } from "../../packages/contracts/src/commerce-talk-workflow.js";
+import {
+  splitShotCaptionIntoCues,
+  type WorkflowShot,
+} from "../../packages/contracts/src/commerce-talk-workflow.js";
 
 const sampleShots: WorkflowShot[] = [
   {
@@ -180,4 +187,128 @@ describe("AI 代码自动化智能剪辑与 AE 后期引擎", () => {
     expect(characterAnglePromptHint("back_turn")).toContain("背面");
     expect(characterAnglePromptHint("side_profile")).toContain("侧面");
   });
+
+  it("splitShotCaptionIntoCues 按标点与字数均匀分句，时间轴单调连续且无孤字", () => {
+    const cues = splitShotCaptionIntoCues(
+      "诗意，不该只是博物馆里的标本。在江南的烟雨与丝线之间，我们寻回被时光遗忘的东方风雅！",
+      9,
+      12,
+    );
+    expect(cues.length).toBeGreaterThanOrEqual(4);
+    expect(cues[0].startSec).toBe(0);
+    expect(cues.at(-1)!.endSec).toBe(9);
+    for (let i = 0; i < cues.length; i++) {
+      expect(Array.from(cues[i].text).length).toBeGreaterThanOrEqual(2);
+      expect(Array.from(cues[i].text).length).toBeLessThanOrEqual(12);
+      expect(cues[i].endSec).toBeGreaterThan(cues[i].startSec);
+      if (i > 0) expect(cues[i].startSec).toBeCloseTo(cues[i - 1].endSec, 2);
+    }
+  });
+
+  it("makeStyledSubtitles 支持自定义拖拽坐标 \\an5\\pos 与自定义分句时间片", () => {
+    const ass = makeStyledSubtitles(
+      [
+        {
+          start: 1,
+          end: 6,
+          caption: "将被覆盖",
+          subtitleStyle: "hormozi_pop",
+          subtitlePosX: 0.35,
+          subtitlePosY: 0.25,
+          subtitleCues: [
+            { id: "c1", text: "第一短句", startSec: 0, endSec: 2 },
+            { id: "c2", text: "第二短句", startSec: 2, endSec: 4.5 },
+          ],
+        },
+      ],
+      6,
+      1000,
+      2000,
+    );
+    expect(ass).toContain("\\an5\\pos(350,500)");
+    expect(ass).toContain("第一短句");
+    expect(ass).toContain("第二短句");
+    expect(ass).not.toContain("将被覆盖");
+  });
+
+  it("renderWorkflowVideo 支持原声静音与独立配音轨替换合成", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "xuti-render-audio-"));
+    try {
+      const videoPath = join(dir, "clip.mp4");
+      const audioPath = join(dir, "vo.mp3");
+      await runMedia([
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=slategray:s=360x640:d=2",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=330:duration=2",
+        "-c:v",
+        "libx264",
+        "-c:a",
+        "aac",
+        "-pix_fmt",
+        "yuv420p",
+        videoPath,
+      ]);
+      await runMedia([
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=660:duration=2",
+        "-c:a",
+        "libmp3lame",
+        "-b:a",
+        "96k",
+        audioPath,
+      ]);
+      const [videoBuf, audioBuf] = await Promise.all([
+        readFile(videoPath),
+        readFile(audioPath),
+      ]);
+      const imgBuf = await sharp({
+        create: { width: 360, height: 640, channels: 3, background: "#2e3b4e" },
+      })
+        .png()
+        .toBuffer();
+
+      const result = await renderWorkflowVideo(
+        [
+          {
+            kind: "video",
+            content: videoBuf,
+            caption: "原声静音并替换为配音轨",
+            durationSec: 2,
+            audioContent: audioBuf,
+            audioMuted: true,
+          },
+          {
+            kind: "image",
+            content: imgBuf,
+            caption: "静态图片分镜带独立配音",
+            durationSec: 2,
+            audioContent: audioBuf,
+          },
+          {
+            kind: "video",
+            content: videoBuf,
+            caption: "纯静音画面分镜",
+            durationSec: 2,
+            audioMuted: true,
+          },
+        ],
+        undefined,
+        { aspectRatio: "9:16", quality: "720p" },
+      );
+      expect(result.content.byteLength).toBeGreaterThan(8_000);
+      expect(result.content.toString("ascii", 4, 8)).toBe("ftyp");
+      expect(result.duration).toBeGreaterThan(5.2);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

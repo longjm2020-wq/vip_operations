@@ -199,6 +199,17 @@ export const workflowSubtitleStyles = [
 ] as const;
 export type WorkflowSubtitleStyle = (typeof workflowSubtitleStyles)[number];
 
+/** 单个字幕分句时间片（按时间顺序逐句输出） */
+export const workflowSubtitleCueSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    text: z.string().trim().min(1).max(60),
+    startSec: z.number().min(0).max(300),
+    endSec: z.number().min(0).max(300),
+  })
+  .strict();
+export type WorkflowSubtitleCue = z.infer<typeof workflowSubtitleCueSchema>;
+
 /** 单个分镜的后期剪辑与 AE 动效配置 */
 export const workflowShotPostEditSchema = z
   .object({
@@ -209,9 +220,93 @@ export const workflowShotPostEditSchema = z
     motion: z.enum(workflowMotions).default("none"),
     subtitleStyle: z.enum(workflowSubtitleStyles).default("classic"),
     titleOverlay: z.string().trim().max(24).default(""),
+    subtitlePosX: z.number().min(0.05).max(0.95).optional(),
+    subtitlePosY: z.number().min(0.08).max(0.94).optional(),
+    subtitleMaxChars: z.number().int().min(6).max(20).optional(),
   })
   .strict();
 export type WorkflowShotPostEdit = z.infer<typeof workflowShotPostEditSchema>;
+
+/**
+ * 将较长分镜台词按中英文标点与最大字数均匀切分为按时间顺序排列的短句字幕，
+ * 避免整段全部输出及末尾出现孤字，并单调连续分配 [startOffsetSec, startOffsetSec + durationSec]。
+ */
+export function splitShotCaptionIntoCues(
+  caption: string,
+  durationSec: number,
+  maxChars = 12,
+  startOffsetSec = 0,
+): WorkflowSubtitleCue[] {
+  const safeDuration = Number.isFinite(durationSec) ? durationSec : 0;
+  const safeStart = Math.max(0, Number.isFinite(startOffsetSec) ? startOffsetSec : 0);
+  const cleaned = String(caption || "")
+    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+    .replace(/\r?\n/g, "，")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!cleaned || safeDuration <= 0.05) return [];
+
+  const limit = Math.max(6, Math.min(20, Math.floor(maxChars || 12)));
+  const rawParts = cleaned
+    .split(/(?<=[，。！？；、：,!?])/u)
+    .map((part) => part.replace(/[，、；：,;:。]+$/u, "").trim())
+    .filter((part) => part.length > 0 && !/^[，。！？；、：,!?\s]+$/u.test(part));
+
+  const balancedSplit = (text: string): string[] => {
+    const chars = Array.from(text);
+    if (chars.length <= limit) return [text];
+    const chunksCount = Math.ceil(chars.length / limit);
+    const baseSize = Math.floor(chars.length / chunksCount);
+    const remainder = chars.length % chunksCount;
+    const result: string[] = [];
+    let pos = 0;
+    for (let i = 0; i < chunksCount; i++) {
+      const size = baseSize + (i < remainder ? 1 : 0);
+      const piece = chars.slice(pos, pos + size).join("").trim();
+      if (piece) result.push(piece);
+      pos += size;
+    }
+    return result;
+  };
+
+  const splitPieces: string[] = [];
+  for (const part of rawParts) {
+    splitPieces.push(...balancedSplit(part));
+  }
+  const merged: string[] = [];
+  const mergeMax = Math.min(limit, 9);
+  for (const piece of splitPieces) {
+    const prev = merged.at(-1);
+    const prevLen = prev ? Array.from(prev).length : 0;
+    const pieceLen = Array.from(piece).length;
+    if (prev && prevLen <= 3 && prevLen + pieceLen <= mergeMax) {
+      merged[merged.length - 1] = `${prev}${piece}`;
+    } else {
+      merged.push(piece);
+    }
+  }
+  if (!merged.length) return [];
+
+  const weights = merged.map((text) => Math.max(2, Array.from(text).length));
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+  const endTotal = Number((safeStart + safeDuration).toFixed(3));
+  let cursor = safeStart;
+
+  return merged.map((text, idx) => {
+    const isLast = idx === merged.length - 1;
+    const cueStart = Number(cursor.toFixed(3));
+    const cueEnd = isLast
+      ? endTotal
+      : Number(Math.min(endTotal, cursor + (safeDuration * weights[idx]) / totalWeight).toFixed(3));
+    cursor = cueEnd;
+    return {
+      id: `cue-${idx + 1}`,
+      text,
+      startSec: cueStart,
+      endSec: Math.max(cueStart, cueEnd),
+    };
+  });
+}
 
 /** AI 代码自动化智能剪辑请求体 */
 export const aiEditWorkflowInputSchema = z
@@ -513,6 +608,13 @@ export const workflowShotSchema = z
     firstFrameAssetId: z.string().max(120).optional(),
     lastFrameAssetId: z.string().max(120).optional(),
     audioAssetId: z.string().max(120).optional(),
+    audioMuted: z.boolean().optional(),
+    audioLabel: z.string().trim().max(120).optional(),
+    audioSource: z
+      .enum(["detached", "library_voice", "library_asset", "upload"])
+      .optional(),
+    audioVoiceId: z.string().trim().max(180).optional(),
+    subtitleCues: z.array(workflowSubtitleCueSchema).max(30).optional(),
     clipAssetId: z.string().max(120).optional(),
     operationId: z.string().max(200).optional(),
     videoModelOverride: z.string().trim().max(160).optional(),

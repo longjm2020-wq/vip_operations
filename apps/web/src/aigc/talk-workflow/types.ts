@@ -103,6 +103,7 @@ export type WorkflowCatalog = {
     };
   }>;
   depthConfigured?: boolean;
+  runninghubDepthConfigured?: boolean;
   depthEngine?: string;
   cozyclayBaseUrl: string;
   presenters: Array<{
@@ -228,6 +229,32 @@ export const previewCssFilterMap: Record<WorkflowFilter, string> = {
   high_contrast: "contrast(1.22) saturate(1.24)",
   soft_beauty: "contrast(0.96) brightness(1.06) saturate(1.08)",
   bw_cinema: "grayscale(1) contrast(1.18)",
+};
+
+export type WorkflowAudioLibrary = {
+  bailianConfigured: boolean;
+  voices: Array<{
+    id: string;
+    name: string;
+    model?: string;
+    status?: string;
+    available?: boolean;
+  }>;
+  systemVoices: Array<{
+    id: string;
+    label: string;
+    description: string;
+    configured: boolean;
+  }>;
+  assets: Array<{
+    id: string;
+    name: string;
+    mime: string;
+    kind: string;
+    source: string;
+    createdAt: string;
+    url?: string;
+  }>;
 };
 
 export function isWorkflowActive(stage?: WorkflowStage): boolean {

@@ -7,8 +7,10 @@ allowBuilds:
   prisma: true
   tesseract.js: false
   ffmpeg-static: true
+  onnxruntime-node: true
 onlyBuiltDependencies:
   - '@prisma/engines'
   - prisma
   - esbuild
   - ffmpeg-static
+  - onnxruntime-node

@@ -2,7 +2,10 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
-import type { WorkflowShotPostEdit } from "../../../../../packages/contracts/src/commerce-talk-workflow.js";
+import type {
+  WorkflowShotPostEdit,
+  WorkflowSubtitleCue,
+} from "../../../../../packages/contracts/src/commerce-talk-workflow.js";
 import { runMedia } from "./agent-media.js";
 import {
   buildColorFilterExpr,
@@ -455,6 +458,12 @@ export type WorkflowRenderSegment = {
   caption: string;
   durationSec: number;
   postEdit?: WorkflowShotPostEdit;
+  /** 可选独立配音轨音频数据（MP3/WAV/M4A） */
+  audioContent?: Buffer;
+  /** 是否静音原画面音轨（例如画面已分离音频） */
+  audioMuted?: boolean;
+  /** 可选分句字幕时间片 */
+  subtitleCues?: WorkflowSubtitleCue[];
 };
 
 /** 按工作流目标画幅比例与画质档位解析成片输出分辨率（均为偶数像素） */
@@ -504,6 +513,7 @@ export async function renderWorkflowVideo(
       duration: number;
       caption: string;
       postEdit?: WorkflowShotPostEdit;
+      subtitleCues?: WorkflowSubtitleCue[];
     }> = [];
 
     for (const [index, segment] of segments.entries()) {
@@ -512,6 +522,18 @@ export async function renderWorkflowVideo(
       const pe = segment.postEdit;
       const colorExpr = buildColorFilterExpr(pe?.filter);
       const effectExpr = buildEffectFilterExpr(pe?.effect);
+      let externalAudioPath: string | undefined;
+      if (segment.audioContent && segment.audioContent.length > 0) {
+        const audioExt =
+          segment.audioContent.subarray(0, 4).toString("ascii") === "RIFF"
+            ? ".wav"
+            : segment.audioContent.length >= 8 &&
+                segment.audioContent.subarray(4, 8).toString("ascii") === "ftyp"
+              ? ".m4a"
+              : ".mp3";
+        externalAudioPath = join(dir, `audio-${index}${audioExt}`);
+        await writeFile(externalAudioPath, segment.audioContent, { signal });
+      }
 
       if (segment.kind === "video") {
         validatePresenter(segment.content);
@@ -541,73 +563,122 @@ export async function renderWorkflowVideo(
           .filter(Boolean)
           .join(",");
 
-        const args = hasAudio
-          ? [
-              "-y",
-              ...movieInput,
-              rawPath,
-              "-vf",
-              vfChain,
-              "-af",
-              wfAudioFilter,
-              "-ar",
-              "48000",
-              "-ac",
-              "2",
-              "-c:v",
-              "libx264",
-              "-pix_fmt",
-              "yuv420p",
-              "-crf",
-              "22",
-              "-preset",
-              "veryfast",
-              "-c:a",
-              "aac",
-              "-b:a",
-              "128k",
-              "-threads",
-              renderThreads,
-              segOut,
-            ]
-          : [
-              "-y",
-              ...movieInput,
-              rawPath,
-              "-f",
-              "lavfi",
-              "-i",
-              "anullsrc=channel_layout=stereo:sample_rate=48000",
-              "-map",
-              "0:V:0",
-              "-map",
-              "1:a:0",
-              "-shortest",
-              "-vf",
-              vfChain,
-              "-c:v",
-              "libx264",
-              "-pix_fmt",
-              "yuv420p",
-              "-crf",
-              "22",
-              "-preset",
-              "veryfast",
-              "-c:a",
-              "aac",
-              "-b:a",
-              "128k",
-              "-threads",
-              "2",
-              segOut,
-            ];
+        let args: string[];
+        if (externalAudioPath) {
+          const durStr = segDuration.toFixed(3);
+          const loudSuffix = options?.loudnorm
+            ? ",loudnorm=I=-14:TP=-1.5:LRA=11"
+            : "";
+          const audioGraph =
+            segment.audioMuted || !hasAudio
+              ? `[1:a]aresample=48000:async=1:first_pts=0,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS${loudSuffix}[aout]`
+              : `[0:a:0]aresample=48000,volume=0.20,atrim=0:${durStr},asetpts=PTS-STARTPTS[orig];[1:a:0]aresample=48000,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[vo];[orig][vo]amix=inputs=2:duration=first:dropout_transition=2,aresample=48000:async=1:first_pts=0${loudSuffix}[aout]`;
+          args = [
+            "-y",
+            ...movieInput,
+            rawPath,
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+            externalAudioPath,
+            "-filter_complex",
+            `[0:V:0]${vfChain}[vout];${audioGraph}`,
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-t",
+            durStr,
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-crf",
+            "22",
+            "-preset",
+            "veryfast",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-threads",
+            renderThreads,
+            segOut,
+          ];
+        } else if (hasAudio && !segment.audioMuted) {
+          args = [
+            "-y",
+            ...movieInput,
+            rawPath,
+            "-vf",
+            vfChain,
+            "-af",
+            wfAudioFilter,
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-crf",
+            "22",
+            "-preset",
+            "veryfast",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-threads",
+            renderThreads,
+            segOut,
+          ];
+        } else {
+          args = [
+            "-y",
+            ...movieInput,
+            rawPath,
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=channel_layout=stereo:sample_rate=48000",
+            "-map",
+            "0:V:0",
+            "-map",
+            "1:a:0",
+            "-shortest",
+            "-vf",
+            vfChain,
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-crf",
+            "22",
+            "-preset",
+            "veryfast",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-threads",
+            "2",
+            segOut,
+          ];
+        }
         await runMedia(args, signal, 90000, dir);
         const verified = await inspectPresenterFile(segOut, signal);
         normalizedSegments.push({
           path: segOut,
           duration: verified.duration,
-          caption: segment.caption.slice(0, 64),
+          caption: segment.caption.slice(0, 180),
           postEdit: pe,
+          subtitleCues: segment.subtitleCues,
         });
       } else {
         const imgPath = join(dir, `img-${index}.png`);
@@ -629,54 +700,99 @@ export async function renderWorkflowVideo(
           .filter(Boolean)
           .join(",");
 
-        await runMedia(
-          [
-            "-y",
-            "-loop",
-            "1",
-            "-t",
-            String(segDuration),
-            "-protocol_whitelist",
-            "file,pipe",
-            "-f",
-            "image2",
-            "-i",
-            imgPath,
-            "-f",
-            "lavfi",
-            "-t",
-            String(segDuration),
-            "-i",
-            "anullsrc=channel_layout=stereo:sample_rate=48000",
-            "-vf",
-            vfChain,
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-crf",
-            "22",
-            "-preset",
-            "veryfast",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "128k",
-            "-shortest",
-            "-threads",
-            "2",
-            segOut,
-          ],
-          signal,
-          90000,
-          dir,
-        );
+        const durStr = segDuration.toFixed(3);
+        const imgArgs = externalAudioPath
+          ? [
+              "-y",
+              "-loop",
+              "1",
+              "-t",
+              durStr,
+              "-protocol_whitelist",
+              "file,pipe",
+              "-f",
+              "image2",
+              "-i",
+              imgPath,
+              "-protocol_whitelist",
+              "file,pipe",
+              "-i",
+              externalAudioPath,
+              "-map",
+              "0:v:0",
+              "-map",
+              "1:a:0",
+              "-vf",
+              vfChain,
+              "-af",
+              `${wfAudioFilter},apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS`,
+              "-ar",
+              "48000",
+              "-ac",
+              "2",
+              "-t",
+              durStr,
+              "-c:v",
+              "libx264",
+              "-pix_fmt",
+              "yuv420p",
+              "-crf",
+              "22",
+              "-preset",
+              "veryfast",
+              "-c:a",
+              "aac",
+              "-b:a",
+              "128k",
+              "-threads",
+              "2",
+              segOut,
+            ]
+          : [
+              "-y",
+              "-loop",
+              "1",
+              "-t",
+              String(segDuration),
+              "-protocol_whitelist",
+              "file,pipe",
+              "-f",
+              "image2",
+              "-i",
+              imgPath,
+              "-f",
+              "lavfi",
+              "-t",
+              String(segDuration),
+              "-i",
+              "anullsrc=channel_layout=stereo:sample_rate=48000",
+              "-vf",
+              vfChain,
+              "-c:v",
+              "libx264",
+              "-pix_fmt",
+              "yuv420p",
+              "-crf",
+              "22",
+              "-preset",
+              "veryfast",
+              "-c:a",
+              "aac",
+              "-b:a",
+              "128k",
+              "-shortest",
+              "-threads",
+              "2",
+              segOut,
+            ];
+        await runMedia(imgArgs, signal, 90000, dir);
         const verified = await inspectPresenterFile(segOut, signal);
         normalizedSegments.push({
           path: segOut,
           duration: verified.duration,
-          caption: segment.caption.slice(0, 64),
+          caption: segment.caption.slice(0, 180),
           postEdit: pe,
+          subtitleCues: segment.subtitleCues,
         });
       }
     }
@@ -714,6 +830,10 @@ export async function renderWorkflowVideo(
         caption: seg.caption,
         subtitleStyle: seg.postEdit?.subtitleStyle,
         titleOverlay: seg.postEdit?.titleOverlay,
+        subtitlePosX: seg.postEdit?.subtitlePosX,
+        subtitlePosY: seg.postEdit?.subtitlePosY,
+        subtitleMaxChars: seg.postEdit?.subtitleMaxChars,
+        subtitleCues: seg.subtitleCues,
       });
       timelineCursor = start + seg.duration;
     }

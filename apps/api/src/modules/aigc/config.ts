@@ -122,7 +122,8 @@ function activeSettings(config: Record<string, any>) {
     bailianVideoCheck,
     opentalkingBaseUrl,
     cozyclayBaseUrl: cozyclayBaseUrl || process.env.COZYCLAY_BASE_URL || "",
-    runninghubWorkflowId,
+    runninghubWorkflowId:
+      runninghubWorkflowId || process.env.RUNNINGHUB_DEPTH_WORKFLOW_ID || "",
   };
 }
 export async function storedSettings() {
@@ -560,12 +561,7 @@ export async function engineConfig() {
           ? video.split("|")[1]
           : "minimax-h3",
     },
-    enabledVideoProviders: [
-      "agentai",
-      "sanbao",
-      ...(secrets.BAILIAN_VIDEO_API_KEY ? ["bailian"] : []),
-      ...(secrets.XAI_API_KEY ? ["xai"] : []),
-    ],
+    enabledVideoProviders: ["agentai", "sanbao"],
     dataDir: path.join(tmpdir(), `xuti-aigc-${process.pid}`),
     durableStorageConfigured: true,
     sessionSecret: process.env.COMPASS_MAIL_KEY || "",
@@ -587,7 +583,8 @@ export async function engineConfig() {
         : [],
     opentalkingApiKey: secrets.OPENTALKING_GATEWAY_KEY || "",
     falLipSyncApiKey: secrets.FAL_LIP_SYNC_API_KEY || "",
-    runninghubApiKey: secrets.RUNNINGHUB_API_KEY || "",
+    runninghubApiKey:
+      secrets.RUNNINGHUB_API_KEY || process.env.RUNNINGHUB_API_KEY || "",
     compileProvider: relayCompile ? relayCompile.id : "runware",
     runwareApiKey: runwareReady(runware)
       ? decryptSecret(runware!.api_key_encrypted)

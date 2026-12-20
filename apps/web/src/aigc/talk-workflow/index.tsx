@@ -18,6 +18,7 @@ import {
   type MenuProps,
 } from "antd";
 import {
+  AudioMutedOutlined,
   ArrowLeftOutlined,
   ArrowRightOutlined,
   AudioOutlined,
@@ -39,6 +40,7 @@ import {
   RobotOutlined,
   SaveOutlined,
   ScissorOutlined,
+  SoundOutlined,
   StepBackwardOutlined,
   StepForwardOutlined,
   TeamOutlined,
@@ -53,6 +55,7 @@ import { useSearchParams } from "react-router-dom";
 import {
   applySourceVideoMetaToAssetsConfig,
   normalizeWorkflowDurationSec,
+  splitShotCaptionIntoCues,
   type AiEditWorkflowInput,
   type SmartCreateMode,
   type WorkflowCharacterAngle,
@@ -62,6 +65,7 @@ import {
   type WorkflowRunMode,
   type WorkflowShot,
   type WorkflowShotPostEdit,
+  type WorkflowSubtitleCue,
   type WorkflowSubtitleStyle,
   type WorkflowTransition,
 } from "../../../../../packages/contracts/src/commerce-talk-workflow";
@@ -70,6 +74,7 @@ import {
   studioApi,
   uploadFormWithProgress,
 } from "../api";
+import { AudioLibraryModal } from "./audio-library-modal";
 import { CastConfigPanel, type CastSubTab } from "./cast-config-panel";
 import { CozyClayPrevisPanel } from "./cozyclay-panel";
 import {
@@ -301,6 +306,23 @@ export function CommerceTalkWorkflow({
   const [selectedShotId, setSelectedShotId] = useState<string | null>(null);
   const [pxPerSec, setPxPerSec] = useState<number>(40);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [playerTimeSec, setPlayerTimeSec] = useState(0);
+  const [audioModalShotId, setAudioModalShotId] = useState<string | null>(null);
+  const [detachingShotId, setDetachingShotId] = useState<string | null>(null);
+  const [shotsViewMode, setShotsViewMode] = useState<"grid" | "script">("grid");
+  const [scriptSheetOpen, setScriptSheetOpen] = useState(false);
+  const [scriptSheetShotId, setScriptSheetShotId] = useState<string | null>(null);
+  const [subtitleDragPos, setSubtitleDragPos] = useState<{
+    x: number;
+    y: number;
+    snappedX: boolean;
+  } | null>(null);
+  const [mediaRect, setMediaRect] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
 
   // 可拖动面板尺寸（左面板宽 / 右检查器宽 / 底部时间轴高）
   const [layout, setLayout] = useState(loadSavedLayout);
@@ -390,8 +412,11 @@ export function CommerceTalkWorkflow({
   };
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const playerFrameRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const audioPreviewRef = useRef<HTMLAudioElement | null>(null);
+  const shotAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // 本地可编辑草稿状态（支持人工介入修改）
   const [draft, setDraft] = useState<WorkflowView | null>(null);
@@ -1134,6 +1159,128 @@ export function CommerceTalkWorkflow({
     }));
   };
 
+  /** 获取分镜有效的按时间顺序排列的字幕分句（优先自定义，否则按标点与字数均匀切分） */
+  const getShotSubtitleCues = (shot?: WorkflowShotView | null): WorkflowSubtitleCue[] => {
+    if (!shot) return [];
+    if (shot.subtitleCues?.length) return shot.subtitleCues;
+    return splitShotCaptionIntoCues(
+      shot.caption || "",
+      Math.max(1, Number(shot.durationSec) || 5),
+      shot.postEdit?.subtitleMaxChars ?? 12,
+    );
+  };
+
+  /** 分离画面轨视频原声到配音轨并静音画面原声 */
+  const detachShotAudio = async (shotId: string) => {
+    if (!draft) return;
+    setDetachingShotId(shotId);
+    try {
+      if (dirty) {
+        const saved = await saveDraft();
+        if (!saved) return;
+      }
+      const updated = (await studioApi(
+        `${basePath}/${encodeURIComponent(draft.id)}/shots/${encodeURIComponent(shotId)}/detach-audio`,
+        "POST",
+        {},
+        { readTimeoutMs: 90_000 },
+      )) as WorkflowView;
+      setDraft(updated);
+      setDirty(false);
+      void client.invalidateQueries({
+        queryKey: ["commerce-workflow", account, "audio-library"],
+      });
+      message.success(`已将 ${shotId} 画面音频分离至配音轨并静音原声`);
+    } catch (err) {
+      message.error((err as Error).message || "分离音频失败");
+    } finally {
+      setDetachingShotId(null);
+    }
+  };
+
+  /** 清空指定分镜配音轨绑定 */
+  const clearShotAudio = async (shotId: string) => {
+    if (!draft) return;
+    try {
+      const updated = (await studioApi(
+        `${basePath}/${encodeURIComponent(draft.id)}/shots/${encodeURIComponent(shotId)}/bind-audio`,
+        "POST",
+        { mode: "clear" },
+      )) as WorkflowView;
+      setDraft(updated);
+      setDirty(false);
+      message.success(`已清除 ${shotId} 配音轨音频`);
+    } catch (err) {
+      message.error((err as Error).message || "清除配音失败");
+    }
+  };
+
+  /** 将当前分镜的字幕摆放坐标一键应用到全部分镜 */
+  const applySubtitlePosToAll = (x: number, y: number) => {
+    patchDraft((cur) => ({
+      ...cur,
+      shots: cur.shots.map((s) => ({
+        ...s,
+        postEdit: {
+          ...defaultShotPostEdit,
+          ...(s.postEdit || {}),
+          subtitlePosX: x,
+          subtitlePosY: y,
+        },
+      })),
+    }));
+    message.success("已将当前字幕位置同步至全部分镜（点击保存生效）");
+  };
+
+  /** 测量 object-fit: contain 下的真实可视画面矩形，确保字幕拖拽坐标与成片像素 1:1 对齐 */
+  const measureMediaContentRect = () => {
+    const frame = playerFrameRef.current;
+    const mediaEl = videoRef.current || imgRef.current;
+    if (!frame || !mediaEl) {
+      setMediaRect(null);
+      return;
+    }
+    const frameRect = frame.getBoundingClientRect();
+    const elRect = mediaEl.getBoundingClientRect();
+    if (!elRect.width || !elRect.height) return;
+    const naturalW =
+      mediaEl instanceof HTMLVideoElement
+        ? mediaEl.videoWidth
+        : mediaEl.naturalWidth;
+    const naturalH =
+      mediaEl instanceof HTMLVideoElement
+        ? mediaEl.videoHeight
+        : mediaEl.naturalHeight;
+    if (!naturalW || !naturalH) {
+      setMediaRect({
+        left: elRect.left - frameRect.left,
+        top: elRect.top - frameRect.top,
+        width: elRect.width,
+        height: elRect.height,
+      });
+      return;
+    }
+    const boxRatio = elRect.width / elRect.height;
+    const contentRatio = naturalW / naturalH;
+    let drawW = elRect.width;
+    let drawH = elRect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (contentRatio > boxRatio) {
+      drawH = elRect.width / contentRatio;
+      offsetY = (elRect.height - drawH) / 2;
+    } else {
+      drawW = elRect.height * contentRatio;
+      offsetX = (elRect.width - drawW) / 2;
+    }
+    setMediaRect({
+      left: elRect.left - frameRect.left + offsetX,
+      top: elRect.top - frameRect.top + offsetY,
+      width: drawW,
+      height: drawH,
+    });
+  };
+
   const runAiAutoEdit = async (presetOverride?: AiEditWorkflowInput["preset"]) => {
     if (!draft) return;
     if (!draft.shots.length) {
@@ -1251,9 +1398,72 @@ export function CommerceTalkWorkflow({
       .reduce((sum, s) => sum + (Number(s.durationSec) || 5), 0);
   }, [shots, selectedShotIndex]);
 
+  // 预计算每个分镜的时间区间标签，便于图文脚本一一对应查看
+  const shotTimeRanges = useMemo(() => {
+    const map = new Map<string, { startSec: number; endSec: number; label: string }>();
+    let cursor = 0;
+    for (const shot of shots) {
+      const dur = Math.max(1, Number(shot.durationSec) || 5);
+      const startSec = cursor;
+      const endSec = cursor + dur;
+      map.set(shot.id, {
+        startSec,
+        endSec,
+        label: `${formatTimecode(startSec)}–${formatTimecode(endSec)}`,
+      });
+      cursor = endSec;
+    }
+    return map;
+  }, [shots]);
+
+  const openScriptSheet = (shotId?: string) => {
+    if (shotId) {
+      selectShot(shotId);
+      setScriptSheetShotId(shotId);
+    } else {
+      setScriptSheetShotId(selectedShotId || shots[0]?.id || null);
+    }
+    setScriptSheetOpen(true);
+  };
+
+  useEffect(() => {
+    if (!scriptSheetOpen || !scriptSheetShotId) return;
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`wf-script-sheet-row-${scriptSheetShotId}`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [scriptSheetOpen, scriptSheetShotId]);
+
+  const copyAllStoryboardScripts = async () => {
+    if (!shots.length) return;
+    const text = shots
+      .map((s) => {
+        const range = shotTimeRanges.get(s.id)?.label || "";
+        const visual = s.action || s.storyboardPrompt || "（暂无画面描述）";
+        const voiceover = s.caption || "（无旁白/纯画面）";
+        const meta = [s.camera, s.scene].filter(Boolean).join(" · ");
+        return [
+          `• ${range} | ${s.id} ${s.title || ""} (${s.durationSec}s)`,
+          `画面：${visual}`,
+          `旁白：${voiceover}`,
+          meta ? `机位/场景：${meta}` : "",
+        ]
+          .filter(Boolean)
+          .join("\n");
+      })
+      .join("\n\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      message.success("已复制全部分镜图文对照脚本");
+    } catch {
+      message.error("剪贴板复制失败，请手动选中复制");
+    }
+  };
+
   // 计算中央播放器当前要展示的媒体内容
   const previewMedia = useMemo(() => {
-    if (!draft) return { kind: "empty" as const, label: "播放器 - 等待导入" };
+    if (!draft) return { kind: "empty" as const, label: "播放器 - 等待导入", isShotPreview: false };
 
     const resolvedRefVideoUrl =
       localRefPreview && localRefPreview.workflowId === draft.id
@@ -1262,13 +1472,13 @@ export function CommerceTalkWorkflow({
 
     if (previewSource === "final") {
       return draft.videoUrl
-        ? { kind: "video" as const, src: draft.videoUrl, label: "最终成片" }
-        : { kind: "empty" as const, label: "最终成片（尚未合成）" };
+        ? { kind: "video" as const, src: draft.videoUrl, label: "最终成片", isShotPreview: false }
+        : { kind: "empty" as const, label: "最终成片（尚未合成）", isShotPreview: false };
     }
     if (previewSource === "reference") {
       return resolvedRefVideoUrl
-        ? { kind: "video" as const, src: resolvedRefVideoUrl, label: "爆款参考原片" }
-        : { kind: "empty" as const, label: "爆款参考原片（未上传）" };
+        ? { kind: "video" as const, src: resolvedRefVideoUrl, label: "爆款参考原片", isShotPreview: false }
+        : { kind: "empty" as const, label: "爆款参考原片（未上传）", isShotPreview: false };
     }
     if (previewSource === "shot_clip") {
       return selectedShot?.clipUrl
@@ -1277,8 +1487,9 @@ export function CommerceTalkWorkflow({
             src: selectedShot.clipUrl,
             label: `${selectedShot.id} · ${selectedShot.title}（成片）`,
             subtitle: selectedShot.caption,
+            isShotPreview: true,
           }
-        : { kind: "empty" as const, label: "当前分镜视频（尚未生成）" };
+        : { kind: "empty" as const, label: "当前分镜视频（尚未生成）", isShotPreview: true };
     }
     if (previewSource === "greybox") {
       return selectedShot?.greyboxUrl
@@ -1287,8 +1498,9 @@ export function CommerceTalkWorkflow({
             src: selectedShot.greyboxUrl,
             label: `${selectedShot.id} · ${selectedShot.title}（深度灰模）`,
             subtitle: selectedShot.caption,
+            isShotPreview: true,
           }
-        : { kind: "empty" as const, label: "当前分镜灰模视频（尚未生成）" };
+        : { kind: "empty" as const, label: "当前分镜灰模视频（尚未生成）", isShotPreview: true };
     }
     if (previewSource === "storyboard") {
       return selectedShot?.storyboardUrl
@@ -1297,8 +1509,9 @@ export function CommerceTalkWorkflow({
             src: selectedShot.storyboardUrl,
             label: `${selectedShot.id} · ${selectedShot.title}（分镜图）`,
             subtitle: selectedShot.caption,
+            isShotPreview: true,
           }
-        : { kind: "empty" as const, label: "当前分镜图（尚未生成）" };
+        : { kind: "empty" as const, label: "当前分镜图（尚未生成）", isShotPreview: true };
     }
 
     // auto 智能优先级：选中分镜 > 最终成片 > 参考原片
@@ -1309,6 +1522,7 @@ export function CommerceTalkWorkflow({
           src: selectedShot.clipUrl,
           label: `${selectedShot.id} · ${selectedShot.title}（分镜成片）`,
           subtitle: selectedShot.caption,
+          isShotPreview: true,
         };
       }
       if (selectedShot.greyboxUrl) {
@@ -1317,6 +1531,7 @@ export function CommerceTalkWorkflow({
           src: selectedShot.greyboxUrl,
           label: `${selectedShot.id} · ${selectedShot.title}（CozyClay 预演）`,
           subtitle: selectedShot.caption,
+          isShotPreview: true,
         };
       }
       if (selectedShot.storyboardUrl) {
@@ -1325,19 +1540,214 @@ export function CommerceTalkWorkflow({
           src: selectedShot.storyboardUrl,
           label: `${selectedShot.id} · ${selectedShot.title}（分镜图）`,
           subtitle: selectedShot.caption,
+          isShotPreview: true,
         };
       }
     }
     if (draft.videoUrl) {
-      return { kind: "video" as const, src: draft.videoUrl, label: "最终成片" };
+      return { kind: "video" as const, src: draft.videoUrl, label: "最终成片", isShotPreview: false };
     }
     if (resolvedRefVideoUrl) {
-      return { kind: "video" as const, src: resolvedRefVideoUrl, label: "爆款参考原片" };
+      return { kind: "video" as const, src: resolvedRefVideoUrl, label: "爆款参考原片", isShotPreview: false };
     }
-    return { kind: "empty" as const, label: `时间线 · ${draft.title}` };
+    return { kind: "empty" as const, label: `时间线 · ${draft.title}`, isShotPreview: false };
   }, [draft, localRefPreview, previewSource, selectedShot]);
 
+  // 仅保留正式接入且已配置的模型（彻底排除未配置、百炼视频与未经接入的 xAI/外部模型）
+  const configuredScriptModels = useMemo(
+    () => (catalog?.scriptModels || []).filter((m) => m.configured),
+    [catalog?.scriptModels],
+  );
+  const configuredImageModels = useMemo(
+    () => (catalog?.imageModels || []).filter((m) => m.configured),
+    [catalog?.imageModels],
+  );
+  const configuredVoiceModels = useMemo(
+    () => (catalog?.voiceModels || []).filter((m) => m.configured),
+    [catalog?.voiceModels],
+  );
+  const configuredLipSyncModels = useMemo(
+    () => (catalog?.lipSyncModels || []).filter((m) => m.configured),
+    [catalog?.lipSyncModels],
+  );
+  const configuredVideoModels = useMemo(
+    () =>
+      (catalog?.videoModels || []).filter(
+        (m) =>
+          m.configured &&
+          m.providerId !== "bailian" &&
+          m.providerId !== "xai" &&
+          !m.id.startsWith("bailian|"),
+      ),
+    [catalog?.videoModels],
+  );
+  const safeVideoModelValue = (rawId?: string) => {
+    if (rawId && configuredVideoModels.some((m) => m.id === rawId)) return rawId;
+    if (
+      catalog?.defaults.videoModel &&
+      configuredVideoModels.some((m) => m.id === catalog.defaults.videoModel)
+    ) {
+      return catalog.defaults.videoModel;
+    }
+    return configuredVideoModels[0]?.id;
+  };
+
+  // 当前选中分镜的分句时间片与按帧命中的单条短句
+  const activeShotCues = useMemo(() => {
+    if (!selectedShot) return [] as WorkflowSubtitleCue[];
+    if (selectedShot.subtitleCues?.length) return selectedShot.subtitleCues;
+    return splitShotCaptionIntoCues(
+      selectedShot.caption || "",
+      Math.max(1, Number(selectedShot.durationSec) || 5),
+      selectedShot.postEdit?.subtitleMaxChars ?? 12,
+    );
+  }, [selectedShot]);
+
+  const activeSubtitleCue = useMemo(() => {
+    if (!activeShotCues.length) return null;
+    const hit = activeShotCues.find(
+      (cue) => playerTimeSec >= cue.startSec - 0.02 && playerTimeSec < cue.endSec,
+    );
+    if (hit) return hit;
+    if (playerTimeSec >= activeShotCues[activeShotCues.length - 1].endSec) {
+      return activeShotCues[activeShotCues.length - 1];
+    }
+    return activeShotCues[0];
+  }, [activeShotCues, playerTimeSec]);
+
+  // 切换分镜时重置播放时间并停止播放
+  useEffect(() => {
+    setPlayerTimeSec(0);
+    setIsPlaying(false);
+    setSubtitleDragPos(null);
+    if (shotAudioRef.current) {
+      shotAudioRef.current.pause();
+      shotAudioRef.current.currentTime = 0;
+    }
+  }, [selectedShotId]);
+
+  // 播放期间按画面帧（rAF）实时同步字幕分句；静态分镜图模式支持模拟走时预览分句
+  useEffect(() => {
+    if (!isPlaying) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+    const maxDur = Math.max(1, Number(selectedShot?.durationSec) || 5);
+    const loop = (now: number) => {
+      const videoEl = videoRef.current;
+      if (videoEl && previewMedia.kind === "video") {
+        setPlayerTimeSec(videoEl.currentTime);
+        rafId = requestAnimationFrame(loop);
+        return;
+      }
+      if (previewMedia.kind === "image") {
+        const dt = (now - lastTs) / 1000;
+        lastTs = now;
+        setPlayerTimeSec((prev) => {
+          const next = prev + dt;
+          if (next >= maxDur) {
+            setIsPlaying(false);
+            return maxDur;
+          }
+          return next;
+        });
+        rafId = requestAnimationFrame(loop);
+      }
+    };
+    rafId = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, previewMedia.kind, selectedShot?.durationSec]);
+
+  // 窗口/面板尺寸变动时重新测量真实可视媒体矩形
+  useEffect(() => {
+    const id = requestAnimationFrame(measureMediaContentRect);
+    const onResize = () => measureMediaContentRect();
+    window.addEventListener("resize", onResize);
+    return () => {
+      cancelAnimationFrame(id);
+      window.removeEventListener("resize", onResize);
+    };
+  }, [previewMedia.src, previewMedia.kind, layout.leftWidth, layout.rightWidth, layout.timelineHeight]);
+
+  // 跳转至指定分镜内的秒数（供点击字幕分句联动跳转）
+  const seekShotTime = (shotId: string, sec: number) => {
+    const isSame = shotId === selectedShotId;
+    if (!isSame) selectShot(shotId);
+    const clamped = Math.max(0, sec);
+    setPlayerTimeSec(clamped);
+    const applySeek = () => {
+      if (videoRef.current && previewMedia.kind === "video") {
+        videoRef.current.currentTime = clamped;
+      }
+      if (shotAudioRef.current && selectedShot?.audioUrl) {
+        shotAudioRef.current.currentTime = clamped;
+      }
+    };
+    if (isSame) applySeek();
+    else setTimeout(applySeek, 60);
+  };
+
+  // 开始自由拖拽字幕摆放位置（磁吸居中 + 百分比实时反馈）
+  const startDragSubtitle = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!selectedShot || active) return;
+    event.preventDefault();
+    event.stopPropagation();
+    measureMediaContentRect();
+    const frame = playerFrameRef.current;
+    const rect =
+      mediaRect && mediaRect.width > 10 && mediaRect.height > 10
+        ? {
+            left: (frame?.getBoundingClientRect().left || 0) + mediaRect.left,
+            top: (frame?.getBoundingClientRect().top || 0) + mediaRect.top,
+            width: mediaRect.width,
+            height: mediaRect.height,
+          }
+        : frame?.getBoundingClientRect();
+    if (!rect || rect.width < 10 || rect.height < 10) return;
+
+    let latestX = activePostEdit.subtitlePosX ?? 0.5;
+    let latestY = activePostEdit.subtitlePosY ?? 0.86;
+    const updateFromPoint = (clientX: number, clientY: number) => {
+      let x = (clientX - rect.left) / rect.width;
+      let y = (clientY - rect.top) / rect.height;
+      x = clampNumber(x, 0.05, 0.95);
+      y = clampNumber(y, 0.08, 0.94);
+      const snappedX = Math.abs(x - 0.5) < 0.02;
+      if (snappedX) x = 0.5;
+      latestX = Number(x.toFixed(3));
+      latestY = Number(y.toFixed(3));
+      setSubtitleDragPos({ x: latestX, y: latestY, snappedX });
+    };
+    updateFromPoint(event.clientX, event.clientY);
+
+    const onMove = (moveEvent: PointerEvent) => {
+      updateFromPoint(moveEvent.clientX, moveEvent.clientY);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      setSubtitleDragPos(null);
+      patchShotPostEdit(selectedShot.id, {
+        subtitlePosX: latestX,
+        subtitlePosY: latestY,
+      });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
   const togglePlayback = () => {
+    if (previewMedia.kind === "image") {
+      if (isPlaying) {
+        setIsPlaying(false);
+      } else {
+        const maxDur = Math.max(1, Number(selectedShot?.durationSec) || 5);
+        if (playerTimeSec >= maxDur - 0.05) setPlayerTimeSec(0);
+        setIsPlaying(true);
+      }
+      return;
+    }
     const el = videoRef.current;
     if (!el) return;
     if (el.paused) {
@@ -1835,14 +2245,10 @@ export function CommerceTalkWorkflow({
               ) : (
                 <>
                   {shots.length > 0 && (() => {
-                    const sortedVideoModels = [...(catalog?.videoModels || [])].sort(
-                      (a, b) => Number(b.configured) - Number(a.configured),
+                    const activeVideoModelId = safeVideoModelValue(
+                      draft.modelConfig.videoModel,
                     );
-                    const activeVideoModelId =
-                      draft.modelConfig.videoModel ||
-                      catalog?.defaults.videoModel ||
-                      sortedVideoModels[0]?.id;
-                    const activeVideoModel = sortedVideoModels.find(
+                    const activeVideoModel = configuredVideoModels.find(
                       (m) => m.id === activeVideoModelId,
                     );
                     const readyImgCount = shots.filter(
@@ -1886,10 +2292,11 @@ export function CommerceTalkWorkflow({
                             showSearch
                             optionFilterProp="label"
                             value={activeVideoModelId}
-                            disabled={active}
-                            options={sortedVideoModels.map((m) => ({
+                            placeholder="暂无已配置模型"
+                            disabled={active || configuredVideoModels.length === 0}
+                            options={configuredVideoModels.map((m) => ({
                               value: m.id,
-                              label: `${m.label}${m.priceHint ? ` · ${m.priceHint}` : ""}${m.configured ? "" : "（未配置）"}`,
+                              label: `${m.label}${m.priceHint ? ` · ${m.priceHint}` : ""}`,
                             }))}
                             onChange={(videoModel) =>
                               patchDraft((cur) => ({
@@ -1929,53 +2336,192 @@ export function CommerceTalkWorkflow({
                       }
                     />
                   )}
-                  {shots.length ? (
-                    <div className="wf-shot-grid">
-                      {shots.map((shot) => (
-                        <button
-                          key={shot.id}
-                          type="button"
-                          className={`wf-shot-tile${shot.id === selectedShotId ? " is-selected" : ""}`}
-                          onClick={() => selectShot(shot.id)}
-                        >
-                          <div className="wf-shot-tile-thumb">
-                            {shot.clipUrl ? (
-                              <video
-                                src={shot.clipUrl}
-                                muted
-                                playsInline
-                                preload="metadata"
-                              />
-                            ) : shot.storyboardUrl ? (
-                              <img src={shot.storyboardUrl} alt={shot.title} />
-                            ) : shot.status === "producing" ? (
-                              <span className="wf-shot-producing-hint">
-                                <LoadingOutlined />
-                                <br />
-                                生成中…
-                              </span>
-                            ) : (
-                              <span>{shot.id}<br />暂无图</span>
-                            )}
-                            {shot.clipUrl ? (
-                              <span className="wf-shot-badge is-video">视频</span>
-                            ) : shot.storyboardUrl ? (
-                              <span className="wf-shot-badge">首帧</span>
-                            ) : null}
-                          </div>
-                          <div className="wf-shot-tile-meta">
-                            <span>{shot.id}</span>
-                            <span>{shot.durationSec}s</span>
-                          </div>
-                          <div className="wf-shot-tile-title">{shot.title}</div>
-                          {shot.error && (
-                            <div className="wf-shot-error-text" title={shot.error}>
-                              {shot.error}
-                            </div>
-                          )}
-                        </button>
-                      ))}
+                  {shots.length > 0 && (
+                    <div className="wf-shots-view-bar">
+                      <Segmented<"grid" | "script">
+                        size="small"
+                        value={shotsViewMode}
+                        options={[
+                          { value: "grid", label: "网格" },
+                          { value: "script", label: "脚本对照" },
+                        ]}
+                        onChange={setShotsViewMode}
+                      />
+                      <Button
+                        size="small"
+                        icon={<FileTextOutlined />}
+                        onClick={() => openScriptSheet()}
+                      >
+                        图文分镜表
+                      </Button>
                     </div>
+                  )}
+                  {shots.length ? (
+                    shotsViewMode === "grid" ? (
+                      <div className="wf-shot-grid">
+                        {shots.map((shot) => {
+                          const timeLabel = shotTimeRanges.get(shot.id)?.label || "";
+                          const scriptSnippet = shot.caption
+                            ? `旁白：${shot.caption}`
+                            : shot.action
+                              ? `画面：${shot.action}`
+                              : shot.storyboardPrompt
+                                ? `画面：${shot.storyboardPrompt}`
+                                : "暂无脚本描述";
+                          return (
+                            <div
+                              key={shot.id}
+                              role="button"
+                              tabIndex={0}
+                              className={`wf-shot-tile${shot.id === selectedShotId ? " is-selected" : ""}`}
+                              onClick={() => selectShot(shot.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  selectShot(shot.id);
+                                }
+                              }}
+                            >
+                              <div className="wf-shot-tile-thumb">
+                                {shot.clipUrl ? (
+                                  <video
+                                    src={shot.clipUrl}
+                                    muted
+                                    playsInline
+                                    preload="metadata"
+                                  />
+                                ) : shot.storyboardUrl ? (
+                                  <img src={shot.storyboardUrl} alt={shot.title} />
+                                ) : shot.status === "producing" ? (
+                                  <span className="wf-shot-producing-hint">
+                                    <LoadingOutlined />
+                                    <br />
+                                    生成中…
+                                  </span>
+                                ) : (
+                                  <span>{shot.id}<br />暂无图</span>
+                                )}
+                                {shot.clipUrl ? (
+                                  <span className="wf-shot-badge is-video">视频</span>
+                                ) : shot.storyboardUrl ? (
+                                  <span className="wf-shot-badge">首帧</span>
+                                ) : null}
+                              </div>
+                              <div className="wf-shot-tile-meta">
+                                <span>{shot.id}</span>
+                                <span className="wf-shot-tile-meta-right">
+                                  <span>{shot.durationSec}s</span>
+                                  <button
+                                    type="button"
+                                    className="wf-shot-tile-script-btn"
+                                    title="查看本镜对应文字脚本"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openScriptSheet(shot.id);
+                                    }}
+                                  >
+                                    脚本
+                                  </button>
+                                </span>
+                              </div>
+                              <div className="wf-shot-tile-title">{shot.title}</div>
+                              {timeLabel && (
+                                <div className="wf-shot-tile-time">{timeLabel}</div>
+                              )}
+                              <div
+                                className="wf-shot-tile-script"
+                                title={`画面：${shot.action || shot.storyboardPrompt || "暂无"}\n旁白：${shot.caption || "（无旁白）"}`}
+                              >
+                                {scriptSnippet}
+                              </div>
+                              {shot.error && (
+                                <div className="wf-shot-error-text" title={shot.error}>
+                                  {shot.error}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="wf-shot-script-list">
+                        {shots.map((shot) => {
+                          const timeLabel = shotTimeRanges.get(shot.id)?.label || "";
+                          const metaText = [shot.camera, shot.scene].filter(Boolean).join(" · ");
+                          return (
+                            <div
+                              key={shot.id}
+                              role="button"
+                              tabIndex={0}
+                              className={`wf-shot-script-row${shot.id === selectedShotId ? " is-selected" : ""}`}
+                              onClick={() => selectShot(shot.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  selectShot(shot.id);
+                                }
+                              }}
+                            >
+                              <div className="wf-shot-script-thumb">
+                                {shot.clipUrl ? (
+                                  <video
+                                    src={shot.clipUrl}
+                                    muted
+                                    playsInline
+                                    preload="metadata"
+                                  />
+                                ) : shot.storyboardUrl ? (
+                                  <img src={shot.storyboardUrl} alt={shot.title} />
+                                ) : (
+                                  <span>{shot.id}<br />暂无图</span>
+                                )}
+                                {shot.clipUrl ? (
+                                  <span className="wf-shot-badge is-video">视频</span>
+                                ) : shot.storyboardUrl ? (
+                                  <span className="wf-shot-badge">首帧</span>
+                                ) : null}
+                              </div>
+                              <div className="wf-shot-script-body">
+                                <div className="wf-shot-script-head">
+                                  <span className="wf-shot-script-id">
+                                    <strong>{shot.id}</strong>
+                                    {timeLabel && <span className="wf-muted">{timeLabel}</span>}
+                                    <span className="wf-muted">{shot.durationSec}s</span>
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="wf-shot-tile-script-btn"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openScriptSheet(shot.id);
+                                    }}
+                                  >
+                                    放大对照
+                                  </button>
+                                </div>
+                                <div className="wf-shot-script-title">{shot.title || "未命名分镜"}</div>
+                                <div className="wf-shot-script-line">
+                                  <span className="wf-script-label">画面：</span>
+                                  <span>{shot.action || shot.storyboardPrompt || "暂无画面描述"}</span>
+                                </div>
+                                <div className="wf-shot-script-line">
+                                  <span className="wf-script-label is-voice">旁白：</span>
+                                  <span>{shot.caption || "（无旁白 / 纯画面）"}</span>
+                                </div>
+                                {metaText && (
+                                  <div className="wf-shot-script-meta">{metaText}</div>
+                                )}
+                                {shot.error && (
+                                  <div className="wf-shot-error-text" title={shot.error}>
+                                    {shot.error}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )
                   ) : (
                     <p className="wf-muted">暂无分镜</p>
                   )}
@@ -2100,7 +2646,8 @@ export function CommerceTalkWorkflow({
                 <CozyClayPrevisPanel
                   workflow={draft}
                   cozyclayBaseUrl={catalog?.cozyclayBaseUrl || ""}
-                  depthConfigured={catalog?.depthConfigured}
+                  depthConfigured={catalog?.depthConfigured ?? true}
+                  runninghubDepthConfigured={catalog?.runninghubDepthConfigured}
                   depthEngine={catalog?.depthEngine}
                   disabled={active || advancing}
                   onUpdated={(updated) => {
@@ -2158,56 +2705,116 @@ export function CommerceTalkWorkflow({
           </div>
 
           <div className="wf-player-stage" ref={stageRef}>
-            {previewMedia.kind === "video" ? (
-              <div className="wf-player-frame">
-                <video
-                  ref={videoRef}
-                  key={previewMedia.src}
-                  className="wf-player-media"
-                  style={{ filter: previewCssFilter }}
-                  src={previewMedia.src}
-                  controls
-                  playsInline
-                  preload="auto"
-                  onPlay={() => setIsPlaying(true)}
-                  onPause={() => setIsPlaying(false)}
-                  onEnded={() => setIsPlaying(false)}
-                />
-                {activePostEdit.titleOverlay && (
-                  <div className="wf-player-title-overlay">
-                    {activePostEdit.titleOverlay}
-                  </div>
-                )}
-                {previewMedia.subtitle && (
+            {previewMedia.kind === "video" || previewMedia.kind === "image" ? (() => {
+              const displayPosX = subtitleDragPos?.x ?? activePostEdit.subtitlePosX ?? 0.5;
+              const displayPosY = subtitleDragPos?.y ?? activePostEdit.subtitlePosY ?? 0.86;
+              const subtitleText = previewMedia.subtitle
+                ? activeSubtitleCue?.text || ""
+                : "";
+              return (
+                <div className="wf-player-frame" ref={playerFrameRef}>
+                  {previewMedia.kind === "video" ? (
+                    <video
+                      ref={videoRef}
+                      key={previewMedia.src}
+                      className="wf-player-media"
+                      style={{ filter: previewCssFilter }}
+                      src={previewMedia.src}
+                      muted={Boolean(previewMedia.isShotPreview && selectedShot?.audioMuted)}
+                      controls
+                      playsInline
+                      preload="auto"
+                      onLoadedMetadata={measureMediaContentRect}
+                      onTimeUpdate={(e) => setPlayerTimeSec(e.currentTarget.currentTime)}
+                      onSeeked={(e) => {
+                        const t = e.currentTarget.currentTime;
+                        setPlayerTimeSec(t);
+                        if (shotAudioRef.current && previewMedia.isShotPreview && selectedShot?.audioUrl) {
+                          shotAudioRef.current.currentTime = t;
+                        }
+                      }}
+                      onPlay={() => {
+                        setIsPlaying(true);
+                        if (shotAudioRef.current && previewMedia.isShotPreview && selectedShot?.audioUrl) {
+                          shotAudioRef.current.currentTime = videoRef.current?.currentTime || 0;
+                          void shotAudioRef.current.play().catch(() => {});
+                        }
+                      }}
+                      onPause={() => {
+                        setIsPlaying(false);
+                        shotAudioRef.current?.pause();
+                      }}
+                      onEnded={() => {
+                        setIsPlaying(false);
+                        if (shotAudioRef.current) {
+                          shotAudioRef.current.pause();
+                          shotAudioRef.current.currentTime = 0;
+                        }
+                      }}
+                    />
+                  ) : (
+                    <img
+                      ref={imgRef}
+                      className="wf-player-media"
+                      style={{ filter: previewCssFilter }}
+                      src={previewMedia.src}
+                      alt={previewMedia.label}
+                      onLoad={measureMediaContentRect}
+                    />
+                  )}
+                  {previewMedia.isShotPreview && selectedShot?.audioUrl && (
+                    <audio
+                      ref={shotAudioRef}
+                      src={selectedShot.audioUrl}
+                      preload="auto"
+                      style={{ display: "none" }}
+                    />
+                  )}
                   <div
-                    className={`wf-player-subtitle is-${activePostEdit.subtitleStyle}`}
+                    className="wf-player-overlay-layer"
+                    style={
+                      mediaRect
+                        ? {
+                            left: mediaRect.left,
+                            top: mediaRect.top,
+                            width: mediaRect.width,
+                            height: mediaRect.height,
+                          }
+                        : { inset: 0 }
+                    }
                   >
-                    {previewMedia.subtitle}
+                    {subtitleDragPos?.snappedX && (
+                      <div className="wf-player-center-guide" aria-hidden="true" />
+                    )}
+                    {activePostEdit.titleOverlay && (
+                      <div className="wf-player-title-overlay">
+                        {activePostEdit.titleOverlay}
+                      </div>
+                    )}
+                    {subtitleText && (
+                      <div
+                        className={`wf-player-subtitle is-${activePostEdit.subtitleStyle}${subtitleDragPos ? " is-dragging" : ""}`}
+                        style={{
+                          left: `${displayPosX * 100}%`,
+                          top: `${displayPosY * 100}%`,
+                          bottom: "auto",
+                          transform: "translate(-50%, -50%)",
+                        }}
+                        title="按住可自由拖动摆放字幕位置"
+                        onPointerDown={startDragSubtitle}
+                      >
+                        {subtitleText}
+                        {subtitleDragPos && (
+                          <span className="wf-player-subtitle-coord">
+                            X {Math.round(displayPosX * 100)}% · Y {Math.round(displayPosY * 100)}%
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            ) : previewMedia.kind === "image" ? (
-              <div className="wf-player-frame">
-                <img
-                  className="wf-player-media"
-                  style={{ filter: previewCssFilter }}
-                  src={previewMedia.src}
-                  alt={previewMedia.label}
-                />
-                {activePostEdit.titleOverlay && (
-                  <div className="wf-player-title-overlay">
-                    {activePostEdit.titleOverlay}
-                  </div>
-                )}
-                {previewMedia.subtitle && (
-                  <div
-                    className={`wf-player-subtitle is-${activePostEdit.subtitleStyle}`}
-                  >
-                    {previewMedia.subtitle}
-                  </div>
-                )}
-              </div>
-            ) : (
+                </div>
+              );
+            })() : (
               <div className="wf-player-empty">
                 <VideoCameraOutlined />
                 <div>
@@ -2249,7 +2856,7 @@ export function CommerceTalkWorkflow({
                 size="small"
                 type="text"
                 icon={isPlaying ? <PauseCircleOutlined /> : <PlayCircleOutlined />}
-                disabled={previewMedia.kind !== "video"}
+                disabled={previewMedia.kind === "empty"}
                 onClick={togglePlayback}
               />
               <Tooltip title="下一分镜">
@@ -2279,6 +2886,42 @@ export function CommerceTalkWorkflow({
               </Tooltip>
             </Space>
           </div>
+          {selectedShot && (
+            <div className="wf-player-script-bar" aria-label="当前分镜对应文字脚本">
+              <div className="wf-player-script-head">
+                <span className="wf-player-script-title">
+                  <strong>{selectedShot.id}</strong>
+                  {shotTimeRanges.get(selectedShot.id)?.label && (
+                    <span className="wf-muted">
+                      {shotTimeRanges.get(selectedShot.id)?.label}
+                    </span>
+                  )}
+                  <span>{selectedShot.title || "未命名分镜"}</span>
+                </span>
+                <Button
+                  size="small"
+                  type="link"
+                  style={{ padding: 0, height: "auto", fontSize: 11 }}
+                  icon={<FileTextOutlined />}
+                  onClick={() => openScriptSheet(selectedShot.id)}
+                >
+                  完整图文分镜表
+                </Button>
+              </div>
+              <div className="wf-player-script-lines">
+                <div className="wf-shot-script-line">
+                  <span className="wf-script-label">画面：</span>
+                  <span>
+                    {selectedShot.action || selectedShot.storyboardPrompt || "暂无画面描述"}
+                  </span>
+                </div>
+                <div className="wf-shot-script-line">
+                  <span className="wf-script-label is-voice">旁白：</span>
+                  <span>{selectedShot.caption || "（无旁白 / 纯画面）"}</span>
+                </div>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* 中-右垂直拖动手柄 */}
@@ -2503,9 +3146,11 @@ export function CommerceTalkWorkflow({
                     <Select
                       size="small"
                       placeholder="沿用默认视频模型"
-                      value={selectedShot.videoModelOverride || draft.modelConfig.videoModel}
-                      disabled={active}
-                      options={(catalog?.videoModels || []).map((m) => ({
+                      value={safeVideoModelValue(
+                        selectedShot.videoModelOverride || draft.modelConfig.videoModel,
+                      )}
+                      disabled={active || configuredVideoModels.length === 0}
+                      options={configuredVideoModels.map((m) => ({
                         value: m.id,
                         label: m.label,
                       }))}
@@ -2589,6 +3234,120 @@ export function CommerceTalkWorkflow({
                       patchShotPostEdit(selectedShot.id, { subtitleStyle })
                     }
                   />
+                </div>
+                <div className="wf-prop-row">
+                  <span className="wf-prop-label">每句字数</span>
+                  <Select<number>
+                    size="small"
+                    value={selectedShot.postEdit?.subtitleMaxChars ?? 12}
+                    disabled={active}
+                    options={[
+                      { value: 8, label: "8 字/句（超短快节奏）" },
+                      { value: 10, label: "10 字/句（短句推荐）" },
+                      { value: 12, label: "12 字/句（默认均衡）" },
+                      { value: 14, label: "14 字/句（标准字幕）" },
+                      { value: 16, label: "16 字/句（较长句子）" },
+                    ]}
+                    onChange={(subtitleMaxChars) =>
+                      patchShotPostEdit(selectedShot.id, { subtitleMaxChars })
+                    }
+                  />
+                </div>
+                <div className="wf-prop-row wf-prop-row-top">
+                  <span className="wf-prop-label">字幕位置</span>
+                  <Space direction="vertical" size={4} style={{ width: "100%" }}>
+                    <span className="wf-muted" style={{ fontSize: 11 }}>
+                      X {Math.round((selectedShot.postEdit?.subtitlePosX ?? 0.5) * 100)}% · Y{" "}
+                      {Math.round((selectedShot.postEdit?.subtitlePosY ?? 0.86) * 100)}%（可在画面中直接拖拽）
+                    </span>
+                    <Space wrap size={4}>
+                      <Button
+                        size="small"
+                        disabled={active}
+                        onClick={() =>
+                          applySubtitlePosToAll(
+                            selectedShot.postEdit?.subtitlePosX ?? 0.5,
+                            selectedShot.postEdit?.subtitlePosY ?? 0.86,
+                          )
+                        }
+                      >
+                        应用全镜
+                      </Button>
+                      <Button
+                        size="small"
+                        disabled={active}
+                        onClick={() =>
+                          patchShotPostEdit(selectedShot.id, {
+                            subtitlePosX: 0.5,
+                            subtitlePosY: 0.86,
+                          })
+                        }
+                      >
+                        恢复默认
+                      </Button>
+                    </Space>
+                  </Space>
+                </div>
+                <div className="wf-prop-row wf-prop-row-top">
+                  <span className="wf-prop-label">配音与原声</span>
+                  <Space direction="vertical" size={4} style={{ width: "100%" }}>
+                    <span className="wf-muted" style={{ fontSize: 11 }}>
+                      {selectedShot.audioLabel ||
+                        (selectedShot.audioUrl ? "已绑定配音" : "尚未绑定独立配音")}
+                      {selectedShot.audioMuted ? " · 原声已静音" : ""}
+                    </span>
+                    <Space wrap size={4}>
+                      <Button
+                        size="small"
+                        icon={<ScissorOutlined />}
+                        loading={detachingShotId === selectedShot.id}
+                        disabled={
+                          active ||
+                          (!selectedShot.clipUrl && !draft.referenceVideoUrl)
+                        }
+                        onClick={() => void detachShotAudio(selectedShot.id)}
+                      >
+                        分离音频
+                      </Button>
+                      <Button
+                        size="small"
+                        icon={<AudioOutlined />}
+                        disabled={active}
+                        onClick={() => setAudioModalShotId(selectedShot.id)}
+                      >
+                        音频库
+                      </Button>
+                      <Button
+                        size="small"
+                        icon={
+                          selectedShot.audioMuted ? (
+                            <AudioMutedOutlined />
+                          ) : (
+                            <SoundOutlined />
+                          )
+                        }
+                        disabled={active}
+                        onClick={() =>
+                          patchShot(selectedShot.id, (s) => ({
+                            ...s,
+                            audioMuted: !s.audioMuted,
+                          }))
+                        }
+                      >
+                        {selectedShot.audioMuted ? "开启原声" : "静音原声"}
+                      </Button>
+                      {selectedShot.audioUrl && (
+                        <Button
+                          size="small"
+                          danger
+                          disabled={active}
+                          onClick={() => void clearShotAudio(selectedShot.id)}
+                        >
+                          清除配音
+                        </Button>
+                      )}
+                    </Space>
+                  </Space>
                 </div>
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">顶部花字</span>
@@ -3061,7 +3820,20 @@ export function CommerceTalkWorkflow({
               <VideoCameraOutlined /> 画面轨
             </div>
             <div className="wf-tl-track-label wf-tl-track-label-audio">
-              <AudioOutlined /> 配音轨
+              <span className="wf-tl-label-line">
+                <AudioOutlined /> 配音轨
+              </span>
+              {selectedShot && (
+                <button
+                  type="button"
+                  className="wf-tl-label-btn"
+                  title="从音频库选择声音"
+                  disabled={active}
+                  onClick={() => setAudioModalShotId(selectedShot.id)}
+                >
+                  音频库
+                </button>
+              )}
             </div>
             <div className="wf-tl-track-label wf-tl-track-label-caption">
               <FileTextOutlined /> 字幕轨
@@ -3096,20 +3868,28 @@ export function CommerceTalkWorkflow({
                 ))}
               </div>
 
-              {/* 轨道 1：画面 / 分镜轨 */}
+              {/* 轨道 1：画面 / 分镜轨（支持分离音频到配音轨 & 原声静音） */}
               <div
                 className="wf-tl-lane wf-tl-lane-video"
                 style={{ minWidth: rulerSeconds * pxPerSec + 40 }}
               >
                 {shots.map((shot) => {
                   const width = Math.max(96, (Number(shot.durationSec) || 5) * pxPerSec);
+                  const canDetach = Boolean(shot.clipUrl || draft?.referenceVideoUrl);
                   return (
-                    <button
+                    <div
                       key={shot.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       className={`wf-tl-clip${shot.id === selectedShotId ? " is-selected" : ""}`}
                       style={{ width }}
                       onClick={() => selectShot(shot.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          selectShot(shot.id);
+                        }
+                      }}
                     >
                       {shot.storyboardUrl ? (
                         <img
@@ -3121,10 +3901,57 @@ export function CommerceTalkWorkflow({
                       <div className="wf-tl-clip-info">
                         <div className="wf-tl-clip-head">
                           <span>{shot.id}</span>
-                          <span>{shot.durationSec}s</span>
+                          <span className="wf-tl-clip-actions">
+                            <span>{shot.durationSec}s</span>
+                            {canDetach && (
+                              <Tooltip title="分离画面音频至配音轨并静音原声">
+                                <button
+                                  type="button"
+                                  className="wf-tl-mini-btn"
+                                  disabled={active || detachingShotId === shot.id}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void detachShotAudio(shot.id);
+                                  }}
+                                >
+                                  {detachingShotId === shot.id ? (
+                                    <LoadingOutlined />
+                                  ) : (
+                                    <ScissorOutlined />
+                                  )}
+                                </button>
+                              </Tooltip>
+                            )}
+                            <Tooltip title={shot.audioMuted ? "点击开启原声" : "点击静音原声"}>
+                              <button
+                                type="button"
+                                className={`wf-tl-mini-btn${shot.audioMuted ? " is-muted" : ""}`}
+                                disabled={active}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  patchShot(shot.id, (s) => ({
+                                    ...s,
+                                    audioMuted: !s.audioMuted,
+                                  }));
+                                }}
+                              >
+                                {shot.audioMuted ? (
+                                  <AudioMutedOutlined />
+                                ) : (
+                                  <SoundOutlined />
+                                )}
+                              </button>
+                            </Tooltip>
+                          </span>
                         </div>
                         <span className="wf-tl-clip-sub">{shot.title}</span>
                         <div className="wf-tl-clip-badges">
+                          {shot.audioSource === "detached" && (
+                            <span className="wf-tl-clip-badge is-accent">已分离音频</span>
+                          )}
+                          {shot.audioMuted && shot.audioSource !== "detached" && (
+                            <span className="wf-tl-clip-badge">原声静音</span>
+                          )}
                           {shot.characterAngle && shot.characterAngle !== "auto" && (
                             <span className="wf-tl-clip-badge">
                               {characterAngleLabels[shot.characterAngle]}
@@ -3152,12 +3979,12 @@ export function CommerceTalkWorkflow({
                           )}
                         </div>
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
 
-              {/* 轨道 2：口播 / 配音轨 */}
+              {/* 轨道 2：口播 / 配音轨（支持从音频库选择声音、试听、清除） */}
               <div
                 className="wf-tl-lane wf-tl-lane-audio"
                 style={{ minWidth: rulerSeconds * pxPerSec + 40 }}
@@ -3165,9 +3992,10 @@ export function CommerceTalkWorkflow({
                 {shots.map((shot) => {
                   const width = Math.max(96, (Number(shot.durationSec) || 5) * pxPerSec);
                   return (
-                    <button
+                    <div
                       key={shot.id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       className={`wf-tl-audio-clip${shot.audioUrl ? "" : " is-empty"}`}
                       style={{ width }}
                       onClick={() => {
@@ -3175,34 +4003,108 @@ export function CommerceTalkWorkflow({
                         if (shot.audioUrl && audioPreviewRef.current) {
                           audioPreviewRef.current.src = shot.audioUrl;
                           void audioPreviewRef.current.play();
+                        } else {
+                          setAudioModalShotId(shot.id);
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          selectShot(shot.id);
+                          setAudioModalShotId(shot.id);
                         }
                       }}
                     >
                       <AudioOutlined />
-                      <span>{shot.audioUrl ? `${shot.id} 已配音（点击试听）` : `${shot.id} 待配音`}</span>
-                    </button>
+                      <span className="wf-tl-audio-text">
+                        {shot.audioUrl
+                          ? shot.audioLabel || `${shot.id} 已配音`
+                          : `${shot.id} 待配音 · 选声音`}
+                      </span>
+                      <span className="wf-tl-clip-actions">
+                        <Tooltip title="从音频库选择声音">
+                          <button
+                            type="button"
+                            className="wf-tl-mini-btn"
+                            disabled={active}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              selectShot(shot.id);
+                              setAudioModalShotId(shot.id);
+                            }}
+                          >
+                            换音
+                          </button>
+                        </Tooltip>
+                        {shot.audioUrl && (
+                          <Tooltip title="清除此镜配音">
+                            <button
+                              type="button"
+                              className="wf-tl-mini-btn"
+                              disabled={active}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void clearShotAudio(shot.id);
+                              }}
+                            >
+                              <DeleteOutlined />
+                            </button>
+                          </Tooltip>
+                        )}
+                      </span>
+                    </div>
                   );
                 })}
               </div>
 
-              {/* 轨道 3：字幕 / 台词轨 */}
+              {/* 轨道 3：字幕 / 台词轨（按时间顺序智能分句，点击分句精准定位到帧） */}
               <div
                 className="wf-tl-lane wf-tl-lane-caption"
                 style={{ minWidth: rulerSeconds * pxPerSec + 40 }}
               >
                 {shots.map((shot) => {
-                  const width = Math.max(96, (Number(shot.durationSec) || 5) * pxPerSec);
+                  const shotDur = Math.max(1, Number(shot.durationSec) || 5);
+                  const width = Math.max(96, shotDur * pxPerSec);
+                  const cues = getShotSubtitleCues(shot);
                   return (
-                    <button
+                    <div
                       key={shot.id}
-                      type="button"
-                      className="wf-tl-caption-clip"
+                      className="wf-tl-caption-group"
                       style={{ width }}
-                      title={shot.caption || "（无台词）"}
-                      onClick={() => selectShot(shot.id)}
                     >
-                      {shot.caption || "（无台词）"}
-                    </button>
+                      {cues.length === 0 ? (
+                        <button
+                          type="button"
+                          className="wf-tl-caption-clip is-empty"
+                          style={{ flex: 1 }}
+                          onClick={() => selectShot(shot.id)}
+                        >
+                          （无台词）
+                        </button>
+                      ) : (
+                        cues.map((cue) => {
+                          const cueRatio = Math.max(
+                            0.12,
+                            (cue.endSec - cue.startSec) / shotDur,
+                          );
+                          const isActiveCue =
+                            shot.id === selectedShotId &&
+                            activeSubtitleCue?.id === cue.id;
+                          return (
+                            <button
+                              key={cue.id}
+                              type="button"
+                              className={`wf-tl-caption-clip${isActiveCue ? " is-active" : ""}`}
+                              style={{ flex: `${cueRatio} 1 0` }}
+                              title={`${cue.startSec.toFixed(1)}s–${cue.endSec.toFixed(1)}s · ${cue.text}`}
+                              onClick={() => seekShotTime(shot.id, cue.startSec + 0.02)}
+                            >
+                              {cue.text}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -3252,11 +4154,18 @@ export function CommerceTalkWorkflow({
               <Select
                 size="small"
                 style={{ width: "100%" }}
-                value={draft.modelConfig.deconstructModel || catalog?.defaults.deconstructModel}
-                disabled={active}
-                options={(catalog?.scriptModels || []).map((m) => ({
+                placeholder="暂无已配置模型"
+                value={
+                  configuredScriptModels.some((m) => m.id === draft.modelConfig.deconstructModel)
+                    ? draft.modelConfig.deconstructModel
+                    : configuredScriptModels.some((m) => m.id === catalog?.defaults.deconstructModel)
+                      ? catalog?.defaults.deconstructModel
+                      : configuredScriptModels[0]?.id
+                }
+                disabled={active || configuredScriptModels.length === 0}
+                options={configuredScriptModels.map((m) => ({
                   value: m.id,
-                  label: `${m.label}${m.configured ? "" : "（未配置）"}`,
+                  label: m.label,
                 }))}
                 onChange={(deconstructModel) =>
                   patchDraft((cur) => ({
@@ -3271,11 +4180,18 @@ export function CommerceTalkWorkflow({
               <Select
                 size="small"
                 style={{ width: "100%" }}
-                value={draft.modelConfig.scriptModel || catalog?.defaults.scriptModel}
-                disabled={active}
-                options={(catalog?.scriptModels || []).map((m) => ({
+                placeholder="暂无已配置模型"
+                value={
+                  configuredScriptModels.some((m) => m.id === draft.modelConfig.scriptModel)
+                    ? draft.modelConfig.scriptModel
+                    : configuredScriptModels.some((m) => m.id === catalog?.defaults.scriptModel)
+                      ? catalog?.defaults.scriptModel
+                      : configuredScriptModels[0]?.id
+                }
+                disabled={active || configuredScriptModels.length === 0}
+                options={configuredScriptModels.map((m) => ({
                   value: m.id,
-                  label: `${m.label}${m.configured ? "" : "（未配置）"}`,
+                  label: m.label,
                 }))}
                 onChange={(scriptModel) =>
                   patchDraft((cur) => ({
@@ -3290,11 +4206,18 @@ export function CommerceTalkWorkflow({
               <Select
                 size="small"
                 style={{ width: "100%" }}
-                value={draft.modelConfig.storyboardImageModel || catalog?.defaults.storyboardImageModel}
-                disabled={active}
-                options={(catalog?.imageModels || []).map((m) => ({
+                placeholder="暂无已配置模型"
+                value={
+                  configuredImageModels.some((m) => m.id === draft.modelConfig.storyboardImageModel)
+                    ? draft.modelConfig.storyboardImageModel
+                    : configuredImageModels.some((m) => m.id === catalog?.defaults.storyboardImageModel)
+                      ? catalog?.defaults.storyboardImageModel
+                      : configuredImageModels[0]?.id
+                }
+                disabled={active || configuredImageModels.length === 0}
+                options={configuredImageModels.map((m) => ({
                   value: m.id,
-                  label: `${m.label}${m.configured ? "" : "（未配置）"}`,
+                  label: m.label,
                 }))}
                 onChange={(storyboardImageModel) =>
                   patchDraft((cur) => ({
@@ -3309,9 +4232,16 @@ export function CommerceTalkWorkflow({
               <Select
                 size="small"
                 style={{ width: "100%" }}
-                value={draft.modelConfig.voiceModel || catalog?.defaults.voiceModel}
-                disabled={active}
-                options={(catalog?.voiceModels || []).map((m) => ({
+                placeholder="暂无已配置模型"
+                value={
+                  configuredVoiceModels.some((m) => m.id === draft.modelConfig.voiceModel)
+                    ? draft.modelConfig.voiceModel
+                    : configuredVoiceModels.some((m) => m.id === catalog?.defaults.voiceModel)
+                      ? catalog?.defaults.voiceModel
+                      : configuredVoiceModels[0]?.id
+                }
+                disabled={active || configuredVoiceModels.length === 0}
+                options={configuredVoiceModels.map((m) => ({
                   value: m.id,
                   label: `${m.label}（${m.cnyPer10k}元/万字）`,
                 }))}
@@ -3328,11 +4258,18 @@ export function CommerceTalkWorkflow({
               <Select
                 size="small"
                 style={{ width: "100%" }}
-                value={draft.modelConfig.lipSyncModel || catalog?.defaults.lipSyncModel}
-                disabled={active}
-                options={(catalog?.lipSyncModels || []).map((m) => ({
+                placeholder="暂无已配置模型"
+                value={
+                  configuredLipSyncModels.some((m) => m.id === draft.modelConfig.lipSyncModel)
+                    ? draft.modelConfig.lipSyncModel
+                    : configuredLipSyncModels.some((m) => m.id === catalog?.defaults.lipSyncModel)
+                      ? catalog?.defaults.lipSyncModel
+                      : configuredLipSyncModels[0]?.id
+                }
+                disabled={active || configuredLipSyncModels.length === 0}
+                options={configuredLipSyncModels.map((m) => ({
                   value: m.id,
-                  label: `${m.label}${m.configured ? "" : "（未配置）"}`,
+                  label: m.label,
                 }))}
                 onChange={(lipSyncModel) =>
                   patchDraft((cur) => ({
@@ -3347,11 +4284,12 @@ export function CommerceTalkWorkflow({
               <Select
                 size="small"
                 style={{ width: "100%" }}
-                value={draft.modelConfig.videoModel || catalog?.defaults.videoModel}
-                disabled={active}
-                options={(catalog?.videoModels || []).map((m) => ({
+                placeholder="暂无已配置模型"
+                value={safeVideoModelValue(draft.modelConfig.videoModel)}
+                disabled={active || configuredVideoModels.length === 0}
+                options={configuredVideoModels.map((m) => ({
                   value: m.id,
-                  label: `${m.label}${m.configured ? "" : "（未配置）"}`,
+                  label: m.label,
                 }))}
                 onChange={(videoModel) =>
                   patchDraft((cur) => ({
@@ -3363,6 +4301,159 @@ export function CommerceTalkWorkflow({
             </div>
           </div>
         )}
+      </Modal>
+
+      {draft && (
+        <AudioLibraryModal
+          open={Boolean(audioModalShotId)}
+          account={account}
+          workflowId={draft.id}
+          shot={shots.find((s) => s.id === audioModalShotId) || null}
+          onClose={() => setAudioModalShotId(null)}
+          onUpdated={(updated) => {
+            setDraft(updated);
+            setDirty(false);
+          }}
+        />
+      )}
+
+      {/* 图文分镜脚本对照表弹窗（左图右文 1:1 严格绑定与直接编辑） */}
+      <Modal
+        open={scriptSheetOpen}
+        width={960}
+        style={{ top: 24 }}
+        title={`图文分镜脚本对照表（${shots.length} 镜 · ${formatTimecode(totalDurationSec)}）`}
+        onCancel={() => setScriptSheetOpen(false)}
+        footer={
+          <Space>
+            <Button
+              disabled={!shots.length}
+              onClick={() => void copyAllStoryboardScripts()}
+            >
+              复制全部文字脚本
+            </Button>
+            {draft && dirty && (
+              <Button
+                type="primary"
+                icon={<SaveOutlined />}
+                loading={saving}
+                onClick={() => void saveDraft()}
+              >
+                保存修改
+              </Button>
+            )}
+            <Button onClick={() => setScriptSheetOpen(false)}>关闭</Button>
+          </Space>
+        }
+      >
+        <div className="wf-script-sheet-list">
+          {shots.map((shot) => {
+            const timeLabel = shotTimeRanges.get(shot.id)?.label || "";
+            const isHighlighted = scriptSheetShotId === shot.id;
+            return (
+              <div
+                key={shot.id}
+                id={`wf-script-sheet-row-${shot.id}`}
+                className={`wf-script-sheet-row${isHighlighted ? " is-active" : ""}`}
+                onClick={() => setScriptSheetShotId(shot.id)}
+              >
+                <div className="wf-script-sheet-media">
+                  <div className="wf-script-sheet-preview">
+                    {shot.clipUrl ? (
+                      <video
+                        src={shot.clipUrl}
+                        poster={shot.storyboardUrl}
+                        controls
+                        playsInline
+                        preload="metadata"
+                      />
+                    ) : shot.storyboardUrl ? (
+                      <img src={shot.storyboardUrl} alt={shot.title} />
+                    ) : (
+                      <div className="wf-script-sheet-empty">
+                        {shot.id}
+                        <br />
+                        暂无分镜图
+                      </div>
+                    )}
+                  </div>
+                  <div className="wf-script-sheet-media-meta">
+                    <strong>{shot.id}</strong>
+                    <span>{timeLabel}</span>
+                    <span>{shot.durationSec}s</span>
+                  </div>
+                </div>
+                <div className="wf-script-sheet-fields">
+                  <div className="wf-script-sheet-field-row">
+                    <span className="wf-script-sheet-label">镜头标题</span>
+                    <Input
+                      size="small"
+                      value={shot.title}
+                      disabled={active}
+                      onChange={(e) =>
+                        patchShot(shot.id, (s) => ({ ...s, title: e.target.value }))
+                      }
+                    />
+                  </div>
+                  <div className="wf-script-sheet-field-row is-top">
+                    <span className="wf-script-sheet-label">画面脚本</span>
+                    <Input.TextArea
+                      rows={3}
+                      value={shot.action}
+                      placeholder="填写本镜画面内容与人物动作"
+                      disabled={active}
+                      onChange={(e) =>
+                        patchShot(shot.id, (s) => ({ ...s, action: e.target.value }))
+                      }
+                    />
+                  </div>
+                  <div className="wf-script-sheet-field-row is-top">
+                    <span className="wf-script-sheet-label">旁白 / 台词</span>
+                    <Input.TextArea
+                      rows={2}
+                      value={shot.caption}
+                      placeholder="填写本镜对应旁白或口播文案（纯画面可留空）"
+                      disabled={active}
+                      onChange={(e) =>
+                        patchShot(shot.id, (s) => ({ ...s, caption: e.target.value }))
+                      }
+                    />
+                  </div>
+                  <div className="wf-script-sheet-field-grid">
+                    <div className="wf-script-sheet-field-row">
+                      <span className="wf-script-sheet-label">机位景别</span>
+                      <Input
+                        size="small"
+                        value={shot.camera}
+                        disabled={active}
+                        onChange={(e) =>
+                          patchShot(shot.id, (s) => ({ ...s, camera: e.target.value }))
+                        }
+                      />
+                    </div>
+                    <div className="wf-script-sheet-field-row">
+                      <span className="wf-script-sheet-label">场景</span>
+                      <Input
+                        size="small"
+                        value={shot.scene}
+                        disabled={active}
+                        onChange={(e) =>
+                          patchShot(shot.id, (s) => ({ ...s, scene: e.target.value }))
+                        }
+                      />
+                    </div>
+                  </div>
+                  {shot.storyboardPrompt && (
+                    <div className="wf-script-sheet-prompt" title={shot.storyboardPrompt}>
+                      <span className="wf-muted">生图提示词：</span>
+                      {shot.storyboardPrompt}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
       </Modal>
     </div>
   );

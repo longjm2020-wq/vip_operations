@@ -43,14 +43,19 @@ import {
   depthOutputUrl,
   // @ts-expect-error 复用内部 ESM 模块（无独立 d.mts）
 } from "../../../../../packages/aigc-engine/vendor/cloud/depth-jobs.mjs";
+import {
+  type CloudDepthEngineUsed,
+  renderDepthGreyboxFromImage,
+  renderDepthGreyboxFromVideo,
+} from "./cloud-depth.js";
 import { bailianCommerceVoiceModels } from "../../../../../packages/contracts/src/bailian-commerce-voice.js";
+import { bailianSystemSpeechVoices } from "../../../../../packages/contracts/src/assistant-voice.js";
 import {
   advanceWorkflowInputSchema,
   aiEditWorkflowInputSchema,
   applySourceVideoMetaToAssetsConfig,
   createWorkflowInputSchema,
   inferWorkflowAspectRatio,
-  magi2VideoModelSpec,
   normalizeWorkflowDurationSec,
   smartCreateWorkflowInputSchema,
   updateWorkflowInputSchema,
@@ -110,10 +115,20 @@ import {
 } from "./workflow-llm-router.js";
 import { commerceFalConfigured } from "./commerce-fal.js";
 import {
+  advanceBailianCommerceSpeech,
+  bailianCommerceVoiceCatalog,
+  currentBailianCommerceVoices,
+} from "./bailian-commerce-voice.js";
+import {
+  getBailianVoiceConnection,
+  synthesizeBailianSystemSpeech,
+} from "./bailian-voice-provider.js";
+import {
   commercePresenterOptions,
   readCommercePresenterVideo,
   startCommercePresenterVideo,
 } from "./commerce-presenter.js";
+import type { Context } from "../../core.js";
 import { commerceProduct, commerceProductImage } from "./commerce-products.js";
 import {
   characterAnglePromptHint,
@@ -572,6 +587,7 @@ const allowedWorkflowUploadSlots = new Set([
   "greybox",
   "firstFrame",
   "lastFrame",
+  "audio",
 ]);
 
 /** 将已入库的媒体资产绑定到指定工作流槽位并持久化更新 */
@@ -631,7 +647,7 @@ async function bindWorkflowAssetSlot(
     cozyclayState.skipped = false;
   } else if (
     shotId &&
-    ["storyboard", "greybox", "firstFrame", "lastFrame"].includes(slot)
+    ["storyboard", "greybox", "firstFrame", "lastFrame", "audio"].includes(slot)
   ) {
     const idx = shots.findIndex((s) => s.id === shotId);
     if (idx < 0) fail("SHOT_NOT_FOUND", "找不到对应分镜", 404);
@@ -642,7 +658,14 @@ async function bindWorkflowAssetSlot(
           ? { greyboxAssetId: asset.path, type: "previs_video" }
           : slot === "firstFrame"
             ? { firstFrameAssetId: asset.path }
-            : { lastFrameAssetId: asset.path };
+            : slot === "lastFrame"
+              ? { lastFrameAssetId: asset.path }
+              : {
+                  audioAssetId: asset.path,
+                  audioLabel: label.slice(0, 120),
+                  audioSource: "upload",
+                  audioVoiceId: undefined,
+                };
     shots[idx] = { ...shots[idx], ...patch };
   }
 
@@ -764,7 +787,6 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
     commercePresenterOptions(studio, actor),
     listRelayStations().catch(() => []),
   ]);
-  const agentaiKey = Boolean(studio.config.videoSecrets?.AGENTAI_API_KEY);
   const falReady = commerceFalConfigured(studio);
 
   // 1. 拆解与分镜脚本模型目录（仅算力中转站；Runware 与百炼聊天均已移除）
@@ -777,14 +799,14 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
   }> = [];
 
   for (const station of relayStations) {
-    if (!station.enabled || isAiHubMixBaseUrl(station.baseUrl)) continue;
+    if (!station.enabled || !station.apiKeyConfigured || isAiHubMixBaseUrl(station.baseUrl)) continue;
     for (const model of (station.models || []).slice(0, 12)) {
-      if (model.category === "chat") {
+      if (model.category === "chat" && model.available) {
         scriptModels.push({
           id: `relay:${station.id}|${model.model}`,
           label: `${model.name || model.model}（${station.name}）`,
           provider: "relay",
-          configured: Boolean(station.apiKeyConfigured && model.available),
+          configured: true,
           description: `通过中转站「${station.name}」执行`,
         });
       }
@@ -793,37 +815,43 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
 
   // 百炼聊天模型已停用，不再加入拆解与脚本生成候选目录
 
-  // 2. 分镜图生成模型目录
+  // 2. 分镜图生成模型目录（仅返回已配置模型）
   const imgCat = imageCatalog(studio.config);
-  const imageModels = imgCat.models.map((m: Record<string, any>) => ({
-    id: m.id as string,
-    label: m.label as string,
-    configured: Boolean(m.configured),
-    maxImages: Number(m.maxImages || 4),
-    detail: String(m.detail || ""),
-  }));
+  const imageModels = imgCat.models
+    .filter((m: Record<string, any>) => Boolean(m.configured))
+    .map((m: Record<string, any>) => ({
+      id: m.id as string,
+      label: m.label as string,
+      configured: true,
+      maxImages: Number(m.maxImages || 4),
+      detail: String(m.detail || ""),
+    }));
 
-  // 3. 克隆音色模型目录
-  const voiceModels = bailianCommerceVoiceModels.map((m) => ({
-    id: m.id,
-    label: m.label,
-    provider: "bailian",
-    cnyPer10k: m.cnyPer10k,
-    configured: Boolean(presenterOptions.bailian?.configured),
-  }));
+  // 3. 克隆音色模型目录（仅在百炼音色连接已配置时展示）
+  const voiceModels = presenterOptions.bailian?.configured
+    ? bailianCommerceVoiceModels.map((m) => ({
+        id: m.id,
+        label: m.label,
+        provider: "bailian",
+        cnyPer10k: m.cnyPer10k,
+        configured: true,
+      }))
+    : [];
 
-  // 4. 对口型模型目录
-  const lipSyncModels = [
-    {
-      id: "fal-minimax-h3-max-lip-sync",
-      label: "MiniMax H3 Max Lip Sync（fal）",
-      provider: "fal",
-      configured: falReady,
-      note: "支持 5～15 秒单人正脸授权照 + 克隆音频高精度对口型",
-    },
-  ];
+  // 4. 对口型模型目录（仅在 fal 口型服务已配置时展示）
+  const lipSyncModels = falReady
+    ? [
+        {
+          id: "fal-minimax-h3-max-lip-sync",
+          label: "MiniMax H3 Max Lip Sync（fal）",
+          provider: "fal",
+          configured: true,
+          note: "支持 5～15 秒单人正脸授权照 + 克隆音频高精度对口型",
+        },
+      ]
+    : [];
 
-  // 5. 视频生成模型目录（全量已配置渠道：AgentAI / 三宝影像工坊 / 已配 Key 的百炼与 xAI + 动态探测 Magi-2）
+  // 5. 视频生成模型目录（严格只展示正式接入的 AgentAI / 三宝影像工坊中已配置可用的模型，严禁混入百炼、xAI 或任何未配置模型）
   const rawVideoProviders = videoCatalog(studio.config);
   const agentaiModelSchemaMap = new Map<string, Record<string, { enum?: string[] }>>();
   for (const item of (studio.config.agentaiModels || []) as Array<Record<string, any>>) {
@@ -852,7 +880,9 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
   }> = [];
 
   for (const provider of rawVideoProviders) {
+    if (provider.id === "bailian" || provider.id === "xai") continue;
     for (const model of provider.models) {
+      if (!model.configured) continue;
       const materialSpec = buildWorkflowVideoModelMaterialSpec({
         providerId: provider.id,
         model,
@@ -866,11 +896,8 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
         providerId: provider.id,
         modelId: model.id,
         label: `${model.label}（${provider.label}）`,
-        configured: Boolean(model.configured),
-        supportsPrevis:
-          materialSpec.supportsGreyboxVideo ||
-          (provider.id === "bailian" &&
-            model.mediaReferences?.audio?.field === "driving_audio"),
+        configured: true,
+        supportsPrevis: materialSpec.supportsGreyboxVideo,
         resolutions: model.resolutions || ["720p"],
         durations: model.durations || [5, 10],
         note: model.note || "",
@@ -880,74 +907,9 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
     }
   }
 
-  // 动态探测 Magi-2 是否存在于 AgentAI 目录、已启用中转站或 fal 连接中
-  const agentaiMagi = ((studio.config.agentaiModels || []) as Array<Record<string, any>>).find(
-    (m) =>
-      typeof m.model === "string" &&
-      /magi[-_]?2/i.test(`${m.model} ${m.publicId || ""}`),
-  );
-  const relayMagiStation = relayStations.find(
-    (s) =>
-      s.enabled &&
-      s.apiKeyConfigured &&
-      (s.models || []).some((m) => /magi[-_]?2/i.test(m.model)),
-  );
-  const relayMagiModel = relayMagiStation?.models?.find((m) =>
-    /magi[-_]?2/i.test(m.model),
-  );
-
-  const magiRoute = agentaiMagi
-    ? {
-        id: `agentai|${agentaiMagi.model}`,
-        providerId: "agentai",
-        modelId: String(agentaiMagi.model),
-        configured: agentaiKey && Boolean(agentaiMagi.available),
-        label: "Magi-2（AgentAI 动态目录）",
-      }
-    : relayMagiStation && relayMagiModel
-      ? {
-          id: `relay:${relayMagiStation.id}|${relayMagiModel.model}`,
-          providerId: `relay:${relayMagiStation.id}`,
-          modelId: relayMagiModel.model,
-          configured: true,
-          label: `Magi-2（${relayMagiStation.name}）`,
-        }
-      : {
-          id: "fal|fal-ai/magi-2",
-          providerId: "fal",
-          modelId: "fal-ai/magi-2",
-          configured: falReady,
-          label: "Magi-2（fal / 动态目录）",
-        };
-
-  if (!videoModels.some((v) => v.id === magiRoute.id)) {
-    videoModels.push({
-      ...magiRoute,
-      supportsPrevis: false,
-      resolutions: [...magi2VideoModelSpec.resolutions],
-      durations: [...magi2VideoModelSpec.durations],
-      note: magi2VideoModelSpec.note,
-      materialSpec: buildWorkflowVideoModelMaterialSpec({
-        providerId: magiRoute.providerId,
-        model: {
-          id: magiRoute.modelId,
-          durations: [...magi2VideoModelSpec.durations],
-          resolutions: [...magi2VideoModelSpec.resolutions],
-          maxImages: 10,
-          aspects: ["16:9", "9:16", "1:1", "4:3", "3:4"],
-        },
-        agentaiParamSchema:
-          magiRoute.providerId === "agentai"
-            ? agentaiModelSchemaMap.get(magiRoute.modelId) || null
-            : null,
-      }),
-    });
-  }
-
-  const firstConfiguredScript = scriptModels.find((m) => m.configured)?.id;
-  const firstConfiguredVision = scriptModels.find(
-    (m) => m.configured && isLikelyVisionModel(m.id),
-  )?.id;
+  const firstConfiguredScript = scriptModels[0]?.id || "";
+  const firstConfiguredVision =
+    scriptModels.find((m) => isLikelyVisionModel(m.id))?.id || "";
   const characters = await listDigitalHumanCharacters(actor).catch(() => []);
   return {
     scriptModels,
@@ -955,24 +917,23 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
     voiceModels,
     lipSyncModels,
     videoModels,
-    depthConfigured: Boolean(studio.config.runninghubApiKey),
-    depthEngine: "RunningHub · Video-Depth-Anything",
+    depthConfigured: true,
+    runninghubDepthConfigured: Boolean(studio.config.runninghubApiKey),
+    depthEngine: "内置 Depth Anything V2（免密钥 · 0元）",
     cozyclayBaseUrl: String((studio.config as Record<string, any>).cozyclayBaseUrl || ""),
     presenters: presenterOptions.presenters,
     bailian: presenterOptions.bailian,
     characters,
     defaults: {
-      deconstructModel:
-        firstConfiguredVision ||
-        firstConfiguredScript ||
-        scriptModels[0]?.id ||
+      deconstructModel: firstConfiguredVision || firstConfiguredScript || "",
+      scriptModel: firstConfiguredScript || "",
+      storyboardImageModel:
+        imageModels.find((m: { id: string }) => m.id === imgCat.defaultModelId)?.id ||
+        imageModels[0]?.id ||
         "",
-      scriptModel: firstConfiguredScript || scriptModels[0]?.id || "",
-      storyboardImageModel: imgCat.defaultModelId,
-      voiceModel: bailianCommerceVoiceModels[0].id,
-      lipSyncModel: "fal-minimax-h3-max-lip-sync",
-      videoModel:
-        videoModels.find((v) => v.configured)?.id || "agentai|minimax-h3",
+      voiceModel: voiceModels[0]?.id || "",
+      lipSyncModel: lipSyncModels[0]?.id || "",
+      videoModel: videoModels[0]?.id || "",
     },
   };
 }
@@ -1851,6 +1812,55 @@ export async function handleCommerceTalkWorkflow(
     });
   }
 
+  if (suffix === "/audio-library" && req.method === "GET") {
+    const [bailianCatalog, voices] = await Promise.all([
+      bailianCommerceVoiceCatalog().catch(() => ({ configured: false })),
+      currentBailianCommerceVoices(actor).catch(() => []),
+    ]);
+    const systemVoiceMeta: Record<string, { label: string; desc: string }> = {
+      longanhuan: { label: "龙安欢 · 温润女声", desc: "适合穿搭讲解、品牌故事与温柔口播" },
+      longanyang: { label: "龙安阳 · 沉稳男声", desc: "适合男装测评、干货分享与旁白解说" },
+      longhuhu_v3: { label: "龙呼呼 · 活力女声", desc: "适合爆款种草、快节奏开场抓人" },
+      longpaopao_v3: { label: "龙泡泡 · 甜美童声", desc: "适合萌系穿搭与趣味花絮配音" },
+    };
+    const systemVoices = bailianSystemSpeechVoices.map((id) => ({
+      id,
+      label: systemVoiceMeta[id]?.label || id,
+      description: systemVoiceMeta[id]?.desc || "系统精选内置音色",
+      configured: Boolean(bailianCatalog.configured),
+    }));
+    const rawAssets = Object.values(
+      (studio.store?.data?.assets || {}) as Record<string, Record<string, any>>,
+    );
+    const assets = rawAssets
+      .filter(
+        (item) =>
+          String(item?.ownerId || "") === String(actor.id) &&
+          (String(item?.mime || "").startsWith("audio/") ||
+            item?.kind === "workflow_audio"),
+      )
+      .sort((a, b) =>
+        String(b?.createdAt || "").localeCompare(String(a?.createdAt || "")),
+      )
+      .slice(0, 60)
+      .map((item) => ({
+        id: String(item.id || item.path || ""),
+        name: String(item.name || "音频素材"),
+        mime: String(item.mime || "audio/mpeg"),
+        kind: String(item.kind || "workflow_audio"),
+        source: String(item.source || ""),
+        createdAt: String(item.createdAt || ""),
+        url: assetUrl(String(item.id || item.path || "")),
+      }))
+      .filter((item) => Boolean(item.id));
+    return res.json({
+      bailianConfigured: Boolean(bailianCatalog.configured),
+      voices,
+      systemVoices,
+      assets,
+    });
+  }
+
   if (suffix === "/workflows" && req.method === "GET") {
     const list = await rows(
       db,
@@ -1895,12 +1905,12 @@ export async function handleCommerceTalkWorkflow(
   }
 
   const wfMatch =
-    /^\/workflows\/([a-f0-9-]{36})(?:\/(assets\/presign|assets\/complete|assets|import-reference|advance|cozyclay\/export|previs\/depth-greybox|ai-edit|ae-script|jianying-draft)|\/shots\/([\w-]+)\/regenerate)?$/i.exec(
+    /^\/workflows\/([a-f0-9-]{36})(?:\/(assets\/presign|assets\/complete|assets|import-reference|advance|cozyclay\/export|previs\/depth-greybox|ai-edit|ae-script|jianying-draft)|\/shots\/([\w-]+)\/(regenerate|detach-audio|bind-audio))?$/i.exec(
       suffix,
     );
   if (!wfMatch) return res.status(404).json({ error: "找不到该工作流接口" });
 
-  const [, workflowId, action, shotId] = wfMatch;
+  const [, workflowId, action, shotId, shotAction] = wfMatch;
   const workflow = await ownedWorkflow(actor, workflowId);
 
   if (!action && !shotId) {
@@ -2319,20 +2329,22 @@ export async function handleCommerceTalkWorkflow(
     return res.send(script);
   }
 
-  /** 直调 RunningHub Video-Depth-Anything 深度视频工具生成单镜或全部分镜灰模视频 */
+  /** 生成单镜或全部分镜深度灰模视频（默认免密钥内置 Depth Anything V2，可选 RunningHub） */
   if (action === "previs/depth-greybox" && req.method === "POST") {
     const body = parse(
       z
         .object({
           shotIds: z.array(z.string().max(64)).max(24).optional(),
+          engine: z.enum(["builtin", "runninghub"]).default("builtin"),
         })
         .strict(),
       await readBody(),
     );
-    if (!studio.config.runninghubApiKey) {
+    const depthEngine = body.engine;
+    if (depthEngine === "runninghub" && !studio.config.runninghubApiKey) {
       fail(
         "DEPTH_NOT_CONFIGURED",
-        "尚未配置 RunningHub 深度视频 API Key，请前往「系统设置 → AI 模型管理」配置后即可直接生成灰模视频",
+        "尚未配置 RunningHub 深度视频 API Key，可切回「内置 Depth Anything V2（免密钥）」直接生成灰模视频，或在「系统设置 → AI 模型管理」配置密钥",
         503,
       );
     }
@@ -2359,6 +2371,10 @@ export async function handleCommerceTalkWorkflow(
       fail("SHOT_NOT_FOUND", "未找到待生成灰模的目标分镜", 404);
     }
     const targetShotIds = targetShots.map((s) => s.id);
+    const engineInitLabel =
+      depthEngine === "runninghub"
+        ? "RunningHub 深度视频模型"
+        : "内置 Depth Anything V2 深度引擎（免密钥）";
     const nextCozyclayState: Partial<WorkflowCozyClayState> = {
       ...prevState,
       depthJob: {
@@ -2366,7 +2382,7 @@ export async function handleCommerceTalkWorkflow(
         targetShotIds,
         completedCount: 0,
         totalCount: targetShotIds.length,
-        message: `正在连接 RunningHub 深度视频模型生成灰模（0/${targetShotIds.length}）…`,
+        message: `正在启动${engineInitLabel}生成灰模（0/${targetShotIds.length}）…`,
         updatedAt: new Date().toISOString(),
       },
     };
@@ -2384,6 +2400,7 @@ export async function handleCommerceTalkWorkflow(
       actor,
       String(workflow.id),
       targetShotIds,
+      depthEngine,
     ).catch(() => {});
     return res.status(202).json(workflowView(updated!));
   }
@@ -2432,7 +2449,305 @@ export async function handleCommerceTalkWorkflow(
     return res.status(202).json(workflowView(updated!));
   }
 
-  if (shotId && req.method === "POST") {
+  if (shotId && shotAction === "detach-audio" && req.method === "POST") {
+    const shots = ([...(Array.isArray(workflow.shots) ? workflow.shots : [])] as WorkflowShot[]);
+    const idx = shots.findIndex((s) => s.id === shotId);
+    if (idx < 0) fail("SHOT_NOT_FOUND", "找不到该分镜", 404);
+    const shot = shots[idx];
+
+    let sourceAssetId: string | undefined;
+    let isRef = false;
+    if (shot.clipAssetId) {
+      sourceAssetId = shot.clipAssetId;
+    } else if (workflow.reference_asset_id) {
+      sourceAssetId = String(workflow.reference_asset_id);
+      isRef = true;
+    }
+    if (!sourceAssetId) {
+      fail("NO_VIDEO_FOR_AUDIO", "该分镜暂无可分离音频的视频素材", 400);
+    }
+    const loaded = await studio.store.readAsset(sourceAssetId);
+    if (!loaded?.buffer) {
+      fail("NO_VIDEO_FOR_AUDIO", "源视频素材已失效，请重新生成或上传", 400);
+    }
+
+    let startOffset = 0;
+    const durSec = Math.max(1, Math.min(30, Number(shot.durationSec) || 5));
+    if (isRef) {
+      for (let i = 0; i < idx; i++) {
+        startOffset += Math.max(1, Number(shots[i]?.durationSec) || 5);
+      }
+    }
+
+    const tempDir = await mkdtemp(join(tmpdir(), "xuti-detach-audio-"));
+    try {
+      const srcPath = join(tempDir, "source.mp4");
+      const outMp3 = join(tempDir, "detached.mp3");
+      await writeFile(srcPath, loaded.buffer);
+      let probeLog = "";
+      try {
+        probeLog = await runMedia(
+          ["-hide_banner", "-i", srcPath, "-t", "0.1", "-f", "null", "-"],
+          undefined,
+          20_000,
+        );
+      } catch (err) {
+        probeLog = err instanceof Error ? err.message : "";
+      }
+      if (!/Stream\s+#.*Audio:/i.test(probeLog)) {
+        fail(
+          "NO_AUDIO_STREAM",
+          "当前分镜视频不含可分离的音轨，可直接从配音轨选择音频库声音",
+          400,
+        );
+      }
+      const ffmpegArgs = [
+        "-y",
+        ...(isRef ? ["-ss", String(startOffset)] : []),
+        "-i",
+        srcPath,
+        ...(isRef ? ["-t", String(durSec)] : []),
+        "-vn",
+        "-ac",
+        "2",
+        "-ar",
+        "48000",
+        "-b:a",
+        "192k",
+        outMp3,
+      ];
+      await runMedia(ffmpegArgs, undefined, 60_000);
+      const mp3Buf = await readFile(outMp3);
+      if (!mp3Buf.length) {
+        fail("NO_AUDIO_STREAM", "音频分离结果为空，请确认视频包含有效音轨", 400);
+      }
+      const saved = await studio.store.putAsset({
+        buffer: mp3Buf,
+        name: `分离音频-${shot.id}.mp3`,
+        kind: "workflow_audio",
+        mime: "audio/mpeg",
+        ownerId: actor.id,
+        projectId: workflow.id,
+        source: `commerce-talk-workflow:${workflow.id}:detached-audio:${shot.id}`,
+      });
+      shots[idx] = {
+        ...shot,
+        audioAssetId: saved.path,
+        audioMuted: true,
+        audioLabel: `分离音频 · ${shot.title || shot.id}`.slice(0, 120),
+        audioSource: "detached",
+        audioVoiceId: undefined,
+      };
+      const updated = await one(
+        db,
+        `UPDATE public.commerce_talk_workflows
+         SET shots=$2::jsonb, revision=revision+1, updated_at=now()
+         WHERE id=$1::uuid RETURNING *`,
+        workflow.id,
+        JSON.stringify(shots),
+      );
+      return res.json(workflowView(updated!));
+    } finally {
+      await rm(tempDir, { recursive: true, force: true });
+    }
+  }
+
+  if (shotId && shotAction === "bind-audio" && req.method === "POST") {
+    const bindAudioSchema = z.discriminatedUnion("mode", [
+      z
+        .object({
+          mode: z.literal("asset"),
+          assetId: z.string().min(1).max(120),
+          label: z.string().trim().max(120).optional(),
+          muteVideoAudio: z.boolean().optional(),
+        })
+        .strict(),
+      z
+        .object({
+          mode: z.literal("voice_tts"),
+          voiceId: z.string().uuid(),
+          text: z.string().trim().max(500).optional(),
+          applyAll: z.boolean().optional(),
+          muteVideoAudio: z.boolean().optional(),
+        })
+        .strict(),
+      z
+        .object({
+          mode: z.literal("system_tts"),
+          voice: z.enum(bailianSystemSpeechVoices),
+          text: z.string().trim().max(500).optional(),
+          applyAll: z.boolean().optional(),
+          muteVideoAudio: z.boolean().optional(),
+        })
+        .strict(),
+      z.object({ mode: z.literal("clear") }).strict(),
+    ]);
+    const body = parse(bindAudioSchema, await readBody());
+    const shots = ([...(Array.isArray(workflow.shots) ? workflow.shots : [])] as WorkflowShot[]);
+    const idx = shots.findIndex((s) => s.id === shotId);
+    if (idx < 0) fail("SHOT_NOT_FOUND", "找不到该分镜", 404);
+
+    if (body.mode === "clear") {
+      shots[idx] = {
+        ...shots[idx],
+        audioAssetId: undefined,
+        audioLabel: undefined,
+        audioSource: undefined,
+        audioVoiceId: undefined,
+      };
+    } else if (body.mode === "asset") {
+      const storeMeta = (studio.store?.data?.assets || {})[body.assetId] as
+        | Record<string, any>
+        | undefined;
+      if (storeMeta && String(storeMeta.ownerId || "") !== String(actor.id)) {
+        fail("FORBIDDEN", "无权引用其他账号的音频素材", 403);
+      }
+      const loaded = await studio.store.readAsset(body.assetId);
+      if (!loaded?.buffer) {
+        fail("ASSET_NOT_FOUND", "找不到该音频素材或文件已失效", 404);
+      }
+      shots[idx] = {
+        ...shots[idx],
+        audioAssetId: body.assetId,
+        audioLabel: (body.label || String(storeMeta?.name || "音频库素材")).slice(0, 120),
+        audioSource: "library_asset",
+        audioVoiceId: undefined,
+        ...(typeof body.muteVideoAudio === "boolean"
+          ? { audioMuted: body.muteVideoAudio }
+          : {}),
+      };
+    } else if (body.mode === "voice_tts") {
+      const voices = await currentBailianCommerceVoices(actor).catch(() => []);
+      const voiceMeta = voices.find((v) => v.id === body.voiceId);
+      const voiceName = voiceMeta?.name || "克隆音色";
+      const targets = body.applyAll
+        ? shots
+            .map((s, i) => ({ s, i }))
+            .filter(({ s, i }) => i === idx || Boolean((s.caption || "").trim()))
+        : [{ s: shots[idx], i: idx }];
+      const maxCny = Math.max(1, Number(workflow.max_speech_cny ?? 10));
+      let synthCount = 0;
+      for (const target of targets) {
+        const speakText = (
+          target.i === idx && body.text?.trim() ? body.text : target.s.caption || ""
+        ).trim();
+        if (!speakText) {
+          if (target.i === idx) fail("EMPTY_CAPTION", "请先填写配音文案后再生成声音", 400);
+          continue;
+        }
+        const speechRes = await advanceBailianCommerceSpeech(
+          { actor, requestId: randomUUID() } as Context,
+          {
+            runId: randomUUID(),
+            voiceId: body.voiceId,
+            text: speakText.slice(0, 500),
+            maxCny,
+          },
+        );
+        if (speechRes.status !== "ready" || !speechRes.audio) {
+          fail(
+            "VOICE_TTS_FAILED",
+            speechRes.note || "克隆音色配音生成失败，请稍后重试",
+            502,
+          );
+        }
+        const saved = await studio.store.putAsset({
+          buffer: speechRes.audio,
+          name: `${voiceName}-${target.s.id}.mp3`,
+          kind: "workflow_audio",
+          mime: "audio/mpeg",
+          ownerId: actor.id,
+          projectId: workflow.id,
+          source: `commerce-talk-workflow:${workflow.id}:voice-tts:${target.s.id}`,
+        });
+        shots[target.i] = {
+          ...shots[target.i],
+          audioAssetId: saved.path,
+          audioLabel: `音色 · ${voiceName}`.slice(0, 120),
+          audioSource: "library_voice",
+          audioVoiceId: body.voiceId,
+          ...(typeof body.muteVideoAudio === "boolean"
+            ? { audioMuted: body.muteVideoAudio }
+            : {}),
+        };
+        synthCount++;
+      }
+      if (!synthCount) {
+        fail("EMPTY_CAPTION", "没有可合成配音的台词文案", 400);
+      }
+    } else if (body.mode === "system_tts") {
+      const conn = await getBailianVoiceConnection();
+      if (!conn) {
+        fail(
+          "BAILIAN_VOICE_NOT_CONFIGURED",
+          "请管理员在「AIGC 服务配置」的百炼音色连接中设置北京业务空间与 API Key",
+          503,
+        );
+      }
+      const voiceLabelMap: Record<string, string> = {
+        longanhuan: "龙安欢",
+        longanyang: "龙安阳",
+        longhuhu_v3: "龙呼呼",
+        longpaopao_v3: "龙泡泡",
+      };
+      const voiceName = voiceLabelMap[body.voice] || body.voice;
+      const targets = body.applyAll
+        ? shots
+            .map((s, i) => ({ s, i }))
+            .filter(({ s, i }) => i === idx || Boolean((s.caption || "").trim()))
+        : [{ s: shots[idx], i: idx }];
+      let synthCount = 0;
+      for (const target of targets) {
+        const speakText = (
+          target.i === idx && body.text?.trim() ? body.text : target.s.caption || ""
+        ).trim();
+        if (!speakText) {
+          if (target.i === idx) fail("EMPTY_CAPTION", "请先填写配音文案后再生成声音", 400);
+          continue;
+        }
+        const synth = await synthesizeBailianSystemSpeech(conn, {
+          voice: body.voice,
+          text: speakText.slice(0, 500),
+          feature: "commerce_bailian_speech",
+        });
+        const saved = await studio.store.putAsset({
+          buffer: synth.bytes,
+          name: `${voiceName}-${target.s.id}.mp3`,
+          kind: "workflow_audio",
+          mime: "audio/mpeg",
+          ownerId: actor.id,
+          projectId: workflow.id,
+          source: `commerce-talk-workflow:${workflow.id}:system-tts:${target.s.id}`,
+        });
+        shots[target.i] = {
+          ...shots[target.i],
+          audioAssetId: saved.path,
+          audioLabel: `系统 · ${voiceName}`.slice(0, 120),
+          audioSource: "library_voice",
+          audioVoiceId: `system:${body.voice}`,
+          ...(typeof body.muteVideoAudio === "boolean"
+            ? { audioMuted: body.muteVideoAudio }
+            : {}),
+        };
+        synthCount++;
+      }
+      if (!synthCount) {
+        fail("EMPTY_CAPTION", "没有可合成配音的台词文案", 400);
+      }
+    }
+
+    const updated = await one(
+      db,
+      `UPDATE public.commerce_talk_workflows
+       SET shots=$2::jsonb, revision=revision+1, updated_at=now()
+       WHERE id=$1::uuid RETURNING *`,
+      workflow.id,
+      JSON.stringify(shots),
+    );
+    return res.json(workflowView(updated!));
+  }
+
+  if (shotId && shotAction === "regenerate" && req.method === "POST") {
     const body = parse(
       z
         .object({
@@ -2481,12 +2796,13 @@ export async function handleCommerceTalkWorkflow(
 
 const activeDepthWorkflows = new Set<string>();
 
-/** 后台并发执行 RunningHub 深度视频推理，将真实灰模 MP4 绑定回对应分镜 */
+/** 后台并发执行深度视频推理（默认免密钥内置 Depth Anything V2，可选 RunningHub），将真实灰模 MP4 绑定回对应分镜 */
 export async function runWorkflowDepthGreyboxBatch(
   studio: Studio,
   actor: Actor,
   workflowId: string,
   targetShotIds: string[],
+  engine: "builtin" | "runninghub" = "builtin",
 ): Promise<void> {
   if (activeDepthWorkflows.has(workflowId)) return;
   activeDepthWorkflows.add(workflowId);
@@ -2506,18 +2822,13 @@ export async function runWorkflowDepthGreyboxBatch(
       ...((wf.cozyclay_state || {}) as Partial<WorkflowCozyClayState>),
     };
 
-    const client = new RunningHubDepthClient({
-      apiKey: studio.config.runninghubApiKey,
-      workflowId:
-        studio.config.runninghubWorkflowId || RUNNINGHUB_DEPTH_WORKFLOW_ID,
-      recordUsage: studio.config.recordAiReceipt,
-    });
-
     const totalCount = targetShotIds.length;
     let completedCount = 0;
     let successCount = 0;
     let failCount = 0;
     let firstError = "";
+    let usedDepthModel = false;
+    let usedHeuristic = false;
     let persistQueue = Promise.resolve();
 
     const persistState = (status: "running" | "completed" | "failed", message: string) => {
@@ -2548,18 +2859,27 @@ export async function runWorkflowDepthGreyboxBatch(
       return persistQueue;
     };
 
-    let graph: Record<string, unknown>;
-    try {
-      const preflight = await client.preflight();
-      graph = preflight.graph;
-    } catch (err) {
-      await persistState(
-        "failed",
-        err instanceof Error
-          ? err.message
-          : "RunningHub 深度工作流校验失败，请检查密钥与工作流配置",
-      );
-      return;
+    let client: InstanceType<typeof RunningHubDepthClient> | null = null;
+    let graph: Record<string, unknown> | null = null;
+    if (engine === "runninghub") {
+      client = new RunningHubDepthClient({
+        apiKey: studio.config.runninghubApiKey,
+        workflowId:
+          studio.config.runninghubWorkflowId || RUNNINGHUB_DEPTH_WORKFLOW_ID,
+        recordUsage: studio.config.recordAiReceipt,
+      });
+      try {
+        const preflight = await client.preflight();
+        graph = preflight.graph;
+      } catch (err) {
+        await persistState(
+          "failed",
+          err instanceof Error
+            ? err.message
+            : "RunningHub 深度工作流校验失败，请检查密钥与工作流配置",
+        );
+        return;
+      }
     }
 
     const imgRoute = keyframeImageRoute(studio.config, {
@@ -2589,69 +2909,12 @@ export async function runWorkflowDepthGreyboxBatch(
         const tempDir = await mkdtemp(join(tmpdir(), "xuti-wf-depth-"));
         try {
           const inputMp4 = join(tempDir, "input.mp4");
+          const outGreyboxMp4 = join(tempDir, "greybox.mp4");
           let boundFirstFrameAssetId = shot.firstFrameAssetId || shot.storyboardAssetId;
           const durSec = Math.max(3, Math.min(12, Math.round(shot.durationSec || 5)));
 
-          if (shot.clipAssetId) {
-            const clip = await studio.store.readAsset(shot.clipAssetId);
-            if (!clip?.buffer) throw Error("分镜成片文件已失效");
-            const rawPath = join(tempDir, "raw-clip.mp4");
-            await writeFile(rawPath, clip.buffer);
-            await runMedia(
-              [
-                "-y",
-                "-i",
-                rawPath,
-                "-t",
-                String(durSec),
-                "-map",
-                "0:v:0",
-                "-an",
-                "-vf",
-                "scale=768:768:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=24",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-crf",
-                "23",
-                inputMp4,
-              ],
-              undefined,
-              90_000,
-            );
-          } else if (wf.reference_asset_id) {
-            const ref = await studio.store.readAsset(String(wf.reference_asset_id));
-            if (!ref?.buffer) throw Error("参考原片已失效");
-            const rawPath = join(tempDir, "ref.mp4");
-            await writeFile(rawPath, ref.buffer);
-            const startOffset = offsetByShotId.get(shot.id) || 0;
-            await runMedia(
-              [
-                "-y",
-                "-ss",
-                String(startOffset),
-                "-i",
-                rawPath,
-                "-t",
-                String(durSec),
-                "-map",
-                "0:v:0",
-                "-an",
-                "-vf",
-                "scale=768:768:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=24",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-crf",
-                "23",
-                inputMp4,
-              ],
-              undefined,
-              90_000,
-            );
-          } else {
+          // 辅助：为纯脚本分镜获取或现生单幅首帧图
+          const ensureShotImageBuffer = async (): Promise<Buffer> => {
             let sourceImgBuf: Buffer | undefined;
             if (boundFirstFrameAssetId) {
               const imgLoaded = await studio.store.readAsset(boundFirstFrameAssetId);
@@ -2700,17 +2963,15 @@ export async function runWorkflowDepthGreyboxBatch(
             if (!sourceImgBuf) {
               throw Error("该分镜暂无首帧图、成片或参考原片，请先生成分镜图");
             }
-            await prepareDepthSourceClipFromImage(sourceImgBuf, inputMp4, {
-              durationSec: durSec,
-              aspectRatio: assetsConfig.aspectRatio,
-              cameraHint: shot.camera,
-            });
-          }
+            return sourceImgBuf;
+          };
 
-          if (!boundFirstFrameAssetId) {
+          // 辅助：从视频文件抽取首帧并落盘绑定
+          const bindFirstFrameFromVideo = async (videoPath: string) => {
+            if (boundFirstFrameAssetId) return;
             const firstPng = join(tempDir, "first-frame.png");
             await runMedia(
-              ["-y", "-i", inputMp4, "-frames:v", "1", "-update", "1", firstPng],
+              ["-y", "-i", videoPath, "-frames:v", "1", "-update", "1", firstPng],
               undefined,
               45_000,
             );
@@ -2725,32 +2986,166 @@ export async function runWorkflowDepthGreyboxBatch(
               source: `commerce-talk-workflow:${workflowId}:first-frame:${shot.id}`,
             });
             boundFirstFrameAssetId = savedFirst.path;
+          };
+
+          let depthBuf: Buffer;
+          if (engine === "builtin") {
+            let engineUsed: CloudDepthEngineUsed;
+            if (shot.clipAssetId) {
+              const clip = await studio.store.readAsset(shot.clipAssetId);
+              if (!clip?.buffer) throw Error("分镜成片文件已失效");
+              const rawPath = join(tempDir, "raw-clip.mp4");
+              await writeFile(rawPath, clip.buffer);
+              await bindFirstFrameFromVideo(rawPath);
+              const rendered = await renderDepthGreyboxFromVideo(rawPath, outGreyboxMp4, {
+                durationSec: durSec,
+              });
+              engineUsed = rendered.engineUsed;
+            } else if (wf.reference_asset_id) {
+              const ref = await studio.store.readAsset(String(wf.reference_asset_id));
+              if (!ref?.buffer) throw Error("参考原片已失效");
+              const rawPath = join(tempDir, "ref.mp4");
+              await writeFile(rawPath, ref.buffer);
+              const startOffset = offsetByShotId.get(shot.id) || 0;
+              await runMedia(
+                [
+                  "-y",
+                  "-ss",
+                  String(startOffset),
+                  "-i",
+                  rawPath,
+                  "-t",
+                  String(durSec),
+                  "-map",
+                  "0:v:0",
+                  "-an",
+                  "-vf",
+                  "scale=768:768:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=24",
+                  "-c:v",
+                  "libx264",
+                  "-pix_fmt",
+                  "yuv420p",
+                  "-crf",
+                  "23",
+                  inputMp4,
+                ],
+                undefined,
+                90_000,
+              );
+              await bindFirstFrameFromVideo(inputMp4);
+              const rendered = await renderDepthGreyboxFromVideo(inputMp4, outGreyboxMp4, {
+                durationSec: durSec,
+              });
+              engineUsed = rendered.engineUsed;
+            } else {
+              const sourceImgBuf = await ensureShotImageBuffer();
+              const rendered = await renderDepthGreyboxFromImage(sourceImgBuf, outGreyboxMp4, {
+                durationSec: durSec,
+                aspectRatio: assetsConfig.aspectRatio,
+                cameraHint: shot.camera,
+              });
+              engineUsed = rendered.engineUsed;
+            }
+            if (engineUsed === "depth_anything_v2") usedDepthModel = true;
+            else usedHeuristic = true;
+            depthBuf = await readFile(outGreyboxMp4);
+          } else {
+            if (shot.clipAssetId) {
+              const clip = await studio.store.readAsset(shot.clipAssetId);
+              if (!clip?.buffer) throw Error("分镜成片文件已失效");
+              const rawPath = join(tempDir, "raw-clip.mp4");
+              await writeFile(rawPath, clip.buffer);
+              await runMedia(
+                [
+                  "-y",
+                  "-i",
+                  rawPath,
+                  "-t",
+                  String(durSec),
+                  "-map",
+                  "0:v:0",
+                  "-an",
+                  "-vf",
+                  "scale=768:768:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=24",
+                  "-c:v",
+                  "libx264",
+                  "-pix_fmt",
+                  "yuv420p",
+                  "-crf",
+                  "23",
+                  inputMp4,
+                ],
+                undefined,
+                90_000,
+              );
+            } else if (wf.reference_asset_id) {
+              const ref = await studio.store.readAsset(String(wf.reference_asset_id));
+              if (!ref?.buffer) throw Error("参考原片已失效");
+              const rawPath = join(tempDir, "ref.mp4");
+              await writeFile(rawPath, ref.buffer);
+              const startOffset = offsetByShotId.get(shot.id) || 0;
+              await runMedia(
+                [
+                  "-y",
+                  "-ss",
+                  String(startOffset),
+                  "-i",
+                  rawPath,
+                  "-t",
+                  String(durSec),
+                  "-map",
+                  "0:v:0",
+                  "-an",
+                  "-vf",
+                  "scale=768:768:force_original_aspect_ratio=decrease:force_divisible_by=2,setsar=1,fps=24",
+                  "-c:v",
+                  "libx264",
+                  "-pix_fmt",
+                  "yuv420p",
+                  "-crf",
+                  "23",
+                  inputMp4,
+                ],
+                undefined,
+                90_000,
+              );
+            } else {
+              const sourceImgBuf = await ensureShotImageBuffer();
+              await prepareDepthSourceClipFromImage(sourceImgBuf, inputMp4, {
+                durationSec: durSec,
+                aspectRatio: assetsConfig.aspectRatio,
+                cameraHint: shot.camera,
+              });
+            }
+
+            await bindFirstFrameFromVideo(inputMp4);
+
+            const fileName = await client!.upload(inputMp4);
+            const taskId = await client!.submit(fileName, graph!);
+            let outputUrl = "";
+            for (let poll = 0; poll < 50; poll++) {
+              await new Promise((r) => setTimeout(r, poll === 0 ? 2000 : 3000));
+              const res = await client!.poll(taskId);
+              if (res.state === "completed" && res.url) {
+                outputUrl = depthOutputUrl(res.url);
+                break;
+              }
+              if (res.state === "failed") {
+                throw Error("RunningHub 深度推理任务失败");
+              }
+            }
+            if (!outputUrl) {
+              throw Error("RunningHub 深度推理等待超时");
+            }
+            const fetchedDepth = await fetch(outputUrl, {
+              signal: AbortSignal.timeout(45_000),
+            });
+            if (!fetchedDepth.ok) {
+              throw Error("下载 RunningHub 深度灰模视频失败");
+            }
+            depthBuf = Buffer.from(await fetchedDepth.arrayBuffer());
           }
 
-          const fileName = await client.upload(inputMp4);
-          const taskId = await client.submit(fileName, graph);
-          let outputUrl = "";
-          for (let poll = 0; poll < 50; poll++) {
-            await new Promise((r) => setTimeout(r, poll === 0 ? 2000 : 3000));
-            const res = await client.poll(taskId);
-            if (res.state === "completed" && res.url) {
-              outputUrl = depthOutputUrl(res.url);
-              break;
-            }
-            if (res.state === "failed") {
-              throw Error("RunningHub 深度推理任务失败");
-            }
-          }
-          if (!outputUrl) {
-            throw Error("RunningHub 深度推理等待超时");
-          }
-          const fetchedDepth = await fetch(outputUrl, {
-            signal: AbortSignal.timeout(45_000),
-          });
-          if (!fetchedDepth.ok) {
-            throw Error("下载 RunningHub 深度灰模视频失败");
-          }
-          const depthBuf = Buffer.from(await fetchedDepth.arrayBuffer());
           const savedDepth = await studio.store.putAsset({
             buffer: depthBuf,
             name: `greybox-${shot.id}.mp4`,
@@ -2789,11 +3184,19 @@ export async function runWorkflowDepthGreyboxBatch(
 
     await Promise.all(workers);
     await persistQueue;
+    const engineSummary =
+      engine === "runninghub"
+        ? "RunningHub · Video-Depth-Anything"
+        : usedDepthModel && !usedHeuristic
+          ? "内置 Depth Anything V2（免密钥）"
+          : usedDepthModel && usedHeuristic
+            ? "内置 Depth Anything V2 + 启发式兜底"
+            : "内置启发式深度估计兜底（离线/模型不可达）";
     await persistState(
       successCount > 0 ? "completed" : "failed",
       successCount > 0
-        ? `已完成深度灰模视频生成：成功 ${successCount}/${totalCount}${failCount > 0 ? `，失败 ${failCount}（${firstError}）` : ""}`
-        : `深度灰模生成失败（${failCount}/${totalCount}）：${firstError || "请核对 RunningHub 配置"}`,
+        ? `已完成深度灰模视频生成（${engineSummary}）：成功 ${successCount}/${totalCount}${failCount > 0 ? `，失败 ${failCount}（${firstError}）` : ""}`
+        : `深度灰模生成失败（${failCount}/${totalCount}）：${firstError || (engine === "runninghub" ? "请核对 RunningHub 配置" : "请确认分镜已有首帧图或参考原片")}`,
     );
   } finally {
     activeDepthWorkflows.delete(workflowId);
@@ -3419,11 +3822,11 @@ export async function processCommerceTalkWorkflow(
           continue;
         }
 
-        // 3. 视频生成分镜（broll_video / previs_video -> 按所选视频模型与真实素材能力自动适配）
-        const availableVideoCatalog = videoCatalog(studio.config) as Array<{
+        // 3. 视频生成分镜（broll_video / previs_video -> 按所选视频模型与真实素材能力自动适配，百炼视频已停用）
+        const availableVideoCatalog = (videoCatalog(studio.config) as Array<{
           id: string;
           models: Array<{ id: string; configured?: boolean }>;
-        }>;
+        }>).filter((provider) => provider.id !== "bailian");
         const firstConfiguredEntry = availableVideoCatalog
           .flatMap((provider) =>
             provider.models
@@ -3437,17 +3840,12 @@ export async function processCommerceTalkWorkflow(
           "agentai|minimax-h3";
         const [rawProviderId, ...modelRest] = chosenModel.split("|");
         const rawModelId = modelRest.join("|");
-        const bailianConfigured = Boolean(
-          studio.config.videoSecrets?.BAILIAN_VIDEO_API_KEY,
-        );
+        const fallbackEntry = firstConfiguredEntry || "agentai|minimax-h3";
+        const [fallbackProviderId, ...fallbackModelRest] = fallbackEntry.split("|");
         const resolvedProviderId =
-          rawProviderId === "bailian" && !bailianConfigured
-            ? "agentai"
-            : rawProviderId;
+          rawProviderId === "bailian" ? fallbackProviderId : rawProviderId;
         const resolvedModelId =
-          rawProviderId === "bailian" && !bailianConfigured
-            ? "minimax-h3"
-            : rawModelId;
+          rawProviderId === "bailian" ? fallbackModelRest.join("|") : rawModelId;
 
         try {
           const baseRoute = selectVideoRoute(studio.config, {
@@ -3746,6 +4144,18 @@ export async function processCommerceTalkWorkflow(
                 ...(shot.postEdit || {}),
               })
             : undefined;
+        let audioContent: Buffer | undefined;
+        if (shot.audioAssetId) {
+          const loadedAudio = await studio.store
+            .readAsset(shot.audioAssetId)
+            .catch(() => null);
+          if (loadedAudio?.buffer) audioContent = loadedAudio.buffer;
+        }
+        const commonAudioProps = {
+          ...(audioContent ? { audioContent } : {}),
+          audioMuted: Boolean(shot.audioMuted),
+          ...(shot.subtitleCues?.length ? { subtitleCues: shot.subtitleCues } : {}),
+        };
         if (shot.clipAssetId) {
           const clip = await studio.store.readAsset(shot.clipAssetId);
           if (clip?.buffer) {
@@ -3755,6 +4165,7 @@ export async function processCommerceTalkWorkflow(
               caption: shot.caption || "",
               durationSec: shot.durationSec || 5,
               postEdit: mergedPostEdit,
+              ...commonAudioProps,
             });
             continue;
           }
@@ -3768,6 +4179,7 @@ export async function processCommerceTalkWorkflow(
               caption: shot.caption || "",
               durationSec: shot.durationSec || 4,
               postEdit: mergedPostEdit,
+              ...commonAudioProps,
             });
             continue;
           }
@@ -3782,6 +4194,7 @@ export async function processCommerceTalkWorkflow(
               caption: shot.caption || "",
               durationSec: shot.durationSec || 4,
               postEdit: mergedPostEdit,
+              ...commonAudioProps,
             });
           }
         }

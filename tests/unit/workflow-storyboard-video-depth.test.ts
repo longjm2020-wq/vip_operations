@@ -1,6 +1,8 @@
 import { PGlite } from "@electric-sql/pglite";
-import { readFile, readFile as readFileAsync } from "node:fs/promises";
+import { mkdtemp, readFile, readFile as readFileAsync, rm } from "node:fs/promises";
 import { readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Request, Response } from "express";
 import sharp from "sharp";
 import {
@@ -100,7 +102,10 @@ import {
   buildWorkflowVideoModelMaterialSpec,
   handleCommerceTalkWorkflow,
   prepareWorkflowVideoReferenceImages,
+  workflowCatalog,
 } from "../../apps/api/src/modules/aigc/commerce-talk-workflow.js";
+import { renderDepthGreyboxFromVideo } from "../../apps/api/src/modules/aigc/cloud-depth.js";
+import { runMedia } from "../../apps/api/src/modules/workspace/agent-media.js";
 
 const snapshot = JSON.parse(
   readFileSync(
@@ -167,7 +172,11 @@ afterAll(async () => {
   await fixture.database?.close();
 });
 
+const prevDisableRemote = { value: process.env.XUTI_DEPTH_DISABLE_REMOTE };
+
 beforeEach(async () => {
+  prevDisableRemote.value = process.env.XUTI_DEPTH_DISABLE_REMOTE;
+  delete process.env.XUTI_DEPTH_DISABLE_REMOTE;
   fixture.depthCalls = {
     preflight: 0,
     upload: 0,
@@ -179,6 +188,11 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  if (prevDisableRemote.value === undefined) {
+    delete process.env.XUTI_DEPTH_DISABLE_REMOTE;
+  } else {
+    process.env.XUTI_DEPTH_DISABLE_REMOTE = prevDisableRemote.value;
+  }
   vi.unstubAllGlobals();
 });
 
@@ -431,7 +445,7 @@ describe("AI 智能成片：分镜并发、视频模型适配与 RunningHub 深�
     expect(prompt).toContain("绝对禁止任何文字、字幕");
   });
 
-  it("POST /workflows/:id/previs/depth-greybox 未配置返回 503；已配置直调 RunningHub 并落库绑定灰模", async () => {
+  it("POST /workflows/:id/previs/depth-greybox 默认免密钥内置生成；显式 RunningHub 无 Key 返回 503，有 Key 可切换", async () => {
     const wfId = "11111111-2222-4333-8444-555555555555";
     await fixture.database!.query(
       `INSERT INTO public.commerce_talk_workflows
@@ -492,7 +506,44 @@ describe("AI 智能成片：分镜并发、视频模型适配与 RunningHub 深�
       },
     } as unknown as Studio;
 
-    // 1. 未配置 runninghubApiKey -> 503
+    const waitDepthDone = async () => {
+      let row:
+        | {
+            shots: Array<{
+              id: string;
+              type: string;
+              greyboxAssetId?: string;
+              firstFrameAssetId?: string;
+            }>;
+            cozyclay_state: { depthJob?: { status: string; message?: string } };
+          }
+        | undefined;
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+        const queryRes = await fixture.database!.query<{
+          shots: Array<{
+            id: string;
+            type: string;
+            greyboxAssetId?: string;
+            firstFrameAssetId?: string;
+          }>;
+          cozyclay_state: { depthJob?: { status: string; message?: string } };
+        }>(
+          "SELECT shots, cozyclay_state FROM public.commerce_talk_workflows WHERE id=$1::uuid",
+          [wfId],
+        );
+        row = queryRes.rows[0];
+        if (
+          row?.cozyclay_state?.depthJob?.status &&
+          row.cozyclay_state.depthJob.status !== "running"
+        ) {
+          break;
+        }
+      }
+      return row;
+    };
+
+    // 1. 显式指定 engine="runninghub" 且未配置密钥 -> 503
     const res503 = createMockRes();
     await expect(
       handleCommerceTalkWorkflow(
@@ -501,11 +552,33 @@ describe("AI 智能成片：分镜并发、视频模型适配与 RunningHub 深�
         `/workflows/${wfId}/previs/depth-greybox`,
         { method: "POST", query: {} } as Request,
         res503 as unknown as Response,
-        async () => ({ shotIds: ["shot-1"] }),
+        async () => ({ shotIds: ["shot-1"], engine: "runninghub" }),
       ),
     ).rejects.toMatchObject({ status: 503 });
 
-    // 2. 配置 runninghubApiKey -> 202 并后台跑通 FFmpeg 运镜 MP4 -> RunningHub -> 下载绑定
+    // 2. 默认免密钥内置引擎（离线模式走启发式深度兜底）-> 202 并生成有效 MP4 灰模
+    process.env.XUTI_DEPTH_DISABLE_REMOTE = "1";
+    const resBuiltin = createMockRes();
+    await handleCommerceTalkWorkflow(
+      mockStudio,
+      actor,
+      `/workflows/${wfId}/previs/depth-greybox`,
+      { method: "POST", query: {} } as Request,
+      resBuiltin as unknown as Response,
+      async () => ({ shotIds: ["shot-1"] }),
+    );
+    expect(resBuiltin.getStatus()).toBe(202);
+    const builtinDone = await waitDepthDone();
+    expect(builtinDone?.cozyclay_state?.depthJob?.status).toBe("completed");
+    expect(builtinDone?.shots[0].greyboxAssetId).toBeTruthy();
+    expect(builtinDone?.shots[0].firstFrameAssetId).toBe("asset-sb-1");
+    expect(builtinDone?.shots[0].type).toBe("previs_video");
+    const builtinMp4 = storedAssets.get(builtinDone!.shots[0].greyboxAssetId!)!;
+    expect(builtinMp4.byteLength).toBeGreaterThan(1000);
+    expect(builtinMp4.toString("ascii", 4, 8)).toBe("ftyp");
+    expect(fixture.depthCalls.submit).toBe(0);
+
+    // 3. 配置 runninghubApiKey 并显式选 engine="runninghub" -> 跑通 RunningHub 链路
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => ({
@@ -524,44 +597,10 @@ describe("AI 智能成片：分镜并发、视频模型适配与 RunningHub 深�
       `/workflows/${wfId}/previs/depth-greybox`,
       { method: "POST", query: {} } as Request,
       res202 as unknown as Response,
-      async () => ({ shotIds: ["shot-1"] }),
+      async () => ({ shotIds: ["shot-1"], engine: "runninghub" }),
     );
     expect(res202.getStatus()).toBe(202);
-
-    // 轮询等待异步后台任务完成（含 FFmpeg zoompan 合成 MP4）
-    let doneRow:
-      | {
-          shots: Array<{
-            id: string;
-            type: string;
-            greyboxAssetId?: string;
-            firstFrameAssetId?: string;
-          }>;
-          cozyclay_state: { depthJob?: { status: string; message?: string } };
-        }
-      | undefined;
-    for (let i = 0; i < 60; i++) {
-      await new Promise((r) => setTimeout(r, 250));
-      const queryRes = await fixture.database!.query<{
-        shots: Array<{
-          id: string;
-          type: string;
-          greyboxAssetId?: string;
-          firstFrameAssetId?: string;
-        }>;
-        cozyclay_state: { depthJob?: { status: string; message?: string } };
-      }>(
-        "SELECT shots, cozyclay_state FROM public.commerce_talk_workflows WHERE id=$1::uuid",
-        [wfId],
-      );
-      doneRow = queryRes.rows[0];
-      if (
-        doneRow?.cozyclay_state?.depthJob?.status &&
-        doneRow.cozyclay_state.depthJob.status !== "running"
-      ) {
-        break;
-      }
-    }
+    const doneRow = await waitDepthDone();
 
     expect(doneRow?.cozyclay_state?.depthJob?.status).toBe("completed");
     expect(doneRow?.shots[0].greyboxAssetId).toBeTruthy();
@@ -572,5 +611,320 @@ describe("AI 智能成片：分镜并发、视频模型适配与 RunningHub 深�
     expect(fixture.depthCalls.uploadedBytes).toBeGreaterThan(100);
     expect(fixture.depthCalls.submit).toBe(1);
     expect(fixture.depthCalls.poll).toBe(1);
+  }, 45000);
+
+  it("renderDepthGreyboxFromVideo 支持视频抽帧 + EMA 平滑输出 24fps 灰模 MP4", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "xuti-depth-vid-test-"));
+    try {
+      const srcMp4 = join(dir, "src.mp4");
+      const outMp4 = join(dir, "greybox.mp4");
+      await runMedia([
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc=duration=2:size=240x320:rate=12",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        srcMp4,
+      ]);
+      const res = await renderDepthGreyboxFromVideo(srcMp4, outMp4, {
+        allowRemoteModel: false,
+        durationSec: 2,
+      });
+      expect(res.frameCount).toBeGreaterThanOrEqual(2);
+      expect(res.engineUsed).toBe("heuristic_fallback");
+      const outBuf = await readFile(outMp4);
+      expect(outBuf.byteLength).toBeGreaterThan(1000);
+      expect(outBuf.toString("ascii", 4, 8)).toBe("ftyp");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it("workflowCatalog 完全排除阿里云百炼、xAI 与一切未配置或未要求接入的模型", async () => {
+    const enabledSubset = (snapshot.models as Array<{ model: string; available?: boolean }>)
+      .filter((m) => m.model === "minimax-h3" || m.model === "seedance-2-5")
+      .map((m) => ({ ...m, available: true }));
+    const mockStudio = {
+      config: {
+        ...baseConfig(),
+        agentaiModels: enabledSubset,
+        xaiApiKey: "xai-should-hide",
+        videoSecrets: {
+          ...baseConfig().videoSecrets,
+          BAILIAN_VIDEO_API_KEY: "sk-bailian-should-hide",
+          XAI_API_KEY: "xai-should-hide",
+        },
+        enabledVideoProviders: ["agentai", "bailian", "xai"],
+      },
+      digitalHuman: {
+        catalog: () => ({ avatars: [], voices: [] }),
+        settings: () => ({ textEnabled: false, voices: [] }),
+        data: { commercePresenters: {} },
+      },
+      store: { data: { assets: {} } },
+    } as unknown as Studio;
+
+    const catalog = await workflowCatalog(mockStudio, actor);
+    expect(
+      catalog.videoModels.some(
+        (m) =>
+          m.providerId === "bailian" ||
+          m.providerId === "xai" ||
+          m.id.startsWith("bailian|") ||
+          m.id.startsWith("fal|"),
+      ),
+    ).toBe(false);
+    expect(catalog.videoModels.length).toBeGreaterThan(0);
+    expect(catalog.videoModels.every((m) => m.configured === true)).toBe(true);
+    expect(
+      catalog.videoModels.some((m) =>
+        /wan-3-0|kling-v4|magi-2|vo-4-omni|omni-flash-1-2/i.test(m.id),
+      ),
+    ).toBe(false);
+    expect(
+      catalog.imageModels.every((m: { configured: boolean }) => m.configured === true),
+    ).toBe(true);
+    expect(catalog.scriptModels.every((m) => m.configured === true)).toBe(true);
+    expect(catalog.lipSyncModels).toEqual([]);
+    expect(catalog.defaults.lipSyncModel).toBe("");
+    expect(catalog.defaults.videoModel.startsWith("bailian|")).toBe(false);
+    expect(catalog.depthConfigured).toBe(true);
+  });
+
+  it("画面轨分离音频、无音轨拦截 400、音频库查询与配音轨绑定/清除", async () => {
+    const wfId = "22222222-3333-4444-8555-666666666666";
+    const dir = await mkdtemp(join(tmpdir(), "xuti-detach-test-"));
+    try {
+      const withAudioPath = join(dir, "with-audio.mp4");
+      const silentPath = join(dir, "silent.mp4");
+      await runMedia([
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=navy:s=240x320:d=2",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:duration=2",
+        "-c:v",
+        "libx264",
+        "-c:a",
+        "aac",
+        "-pix_fmt",
+        "yuv420p",
+        withAudioPath,
+      ]);
+      await runMedia([
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=240x320:d=2",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        silentPath,
+      ]);
+
+      const withAudioBuf = await readFile(withAudioPath);
+      const silentBuf = await readFile(silentPath);
+      const storedAssets = new Map<string, Buffer>([
+        ["clip-with-audio", withAudioBuf],
+        ["clip-silent", silentBuf],
+      ]);
+      const assetMeta: Record<string, Record<string, unknown>> = {
+        "clip-with-audio": {
+          id: "clip-with-audio",
+          ownerId: actor.id,
+          mime: "video/mp4",
+          kind: "workflow_clip",
+          name: "with-audio.mp4",
+        },
+        "clip-silent": {
+          id: "clip-silent",
+          ownerId: actor.id,
+          mime: "video/mp4",
+          kind: "workflow_clip",
+          name: "silent.mp4",
+        },
+      };
+      let putCounter = 0;
+      const mockStudio = {
+        config: baseConfig(),
+        store: {
+          data: { assets: assetMeta },
+          async readAsset(id: string) {
+            const buf = storedAssets.get(id);
+            return buf ? { buffer: buf } : null;
+          },
+          async putAsset(input: {
+            buffer: Buffer;
+            name: string;
+            mime: string;
+            kind: string;
+            ownerId: string;
+            source?: string;
+          }) {
+            putCounter++;
+            const id = `audio-out-${putCounter}`;
+            storedAssets.set(id, input.buffer);
+            assetMeta[id] = {
+              id,
+              name: input.name,
+              mime: input.mime,
+              kind: input.kind,
+              ownerId: input.ownerId,
+              source: input.source || "",
+              createdAt: new Date().toISOString(),
+            };
+            return { path: id, name: input.name };
+          },
+        },
+      } as unknown as Studio;
+
+      await fixture.database!.query(
+        `INSERT INTO public.commerce_talk_workflows
+           (id, user_id, title, run_mode, stage, source_platform, assets_config, shots)
+         VALUES ($1::uuid, $2::bigint, $3, 'assisted', 'review_clips', 'manual', $4::jsonb, $5::jsonb)`,
+        [
+          wfId,
+          actor.id,
+          "音画分离测试",
+          JSON.stringify({ aspectRatio: "9:16" }),
+          JSON.stringify([
+            {
+              id: "shot-1",
+              order: 1,
+              title: "有声镜头",
+              type: "broll_video",
+              caption: "测试台词第一句，第二句。",
+              camera: "",
+              action: "",
+              props: "",
+              scene: "",
+              characterNames: [],
+              durationSec: 2,
+              clipAssetId: "clip-with-audio",
+              storyboardPrompt: "",
+              status: "completed",
+            },
+            {
+              id: "shot-2",
+              order: 2,
+              title: "静音镜头",
+              type: "broll_video",
+              caption: "",
+              camera: "",
+              action: "",
+              props: "",
+              scene: "",
+              characterNames: [],
+              durationSec: 2,
+              clipAssetId: "clip-silent",
+              storyboardPrompt: "",
+              status: "completed",
+            },
+          ]),
+        ],
+      );
+
+      // 1. 有音轨分镜分离成功 -> 自动落入配音轨并静音画面原声
+      const detachRes = createMockRes();
+      await handleCommerceTalkWorkflow(
+        mockStudio,
+        actor,
+        `/workflows/${wfId}/shots/shot-1/detach-audio`,
+        { method: "POST", query: {} } as Request,
+        detachRes as unknown as Response,
+        async () => ({}),
+      );
+      expect(detachRes.getStatus()).toBe(200);
+      const detachedWf = detachRes.getBody() as {
+        shots: Array<{
+          id: string;
+          audioAssetId?: string;
+          audioMuted?: boolean;
+          audioSource?: string;
+        }>;
+      };
+      const extractedAudioId = detachedWf.shots[0].audioAssetId!;
+      expect(extractedAudioId).toBeTruthy();
+      expect(detachedWf.shots[0].audioMuted).toBe(true);
+      expect(detachedWf.shots[0].audioSource).toBe("detached");
+      expect(storedAssets.get(extractedAudioId)!.byteLength).toBeGreaterThan(500);
+
+      // 2. 无音轨分镜分离返回 400
+      const detachSilentRes = createMockRes();
+      await expect(
+        handleCommerceTalkWorkflow(
+          mockStudio,
+          actor,
+          `/workflows/${wfId}/shots/shot-2/detach-audio`,
+          { method: "POST", query: {} } as Request,
+          detachSilentRes as unknown as Response,
+          async () => ({}),
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+
+      // 3. 音频库列表包含刚刚提取出的音频资产
+      const libRes = createMockRes();
+      await handleCommerceTalkWorkflow(
+        mockStudio,
+        actor,
+        `/audio-library`,
+        { method: "GET", query: {} } as Request,
+        libRes as unknown as Response,
+        async () => ({}),
+      );
+      expect(libRes.getStatus()).toBe(200);
+      const libBody = libRes.getBody() as { assets: Array<{ id: string }> };
+      expect(libBody.assets.some((a) => a.id === extractedAudioId)).toBe(true);
+
+      // 4. 将音频库中的素材绑定至 shot-2，再清除
+      const bindRes = createMockRes();
+      await handleCommerceTalkWorkflow(
+        mockStudio,
+        actor,
+        `/workflows/${wfId}/shots/shot-2/bind-audio`,
+        { method: "POST", query: {} } as Request,
+        bindRes as unknown as Response,
+        async () => ({
+          mode: "asset",
+          assetId: extractedAudioId,
+          label: "复用分离音轨",
+          muteVideoAudio: true,
+        }),
+      );
+      expect(bindRes.getStatus()).toBe(200);
+      const boundWf = bindRes.getBody() as {
+        shots: Array<{ audioAssetId?: string; audioSource?: string; audioMuted?: boolean }>;
+      };
+      expect(boundWf.shots[1].audioAssetId).toBe(extractedAudioId);
+      expect(boundWf.shots[1].audioSource).toBe("library_asset");
+      expect(boundWf.shots[1].audioMuted).toBe(true);
+
+      const clearRes = createMockRes();
+      await handleCommerceTalkWorkflow(
+        mockStudio,
+        actor,
+        `/workflows/${wfId}/shots/shot-2/bind-audio`,
+        { method: "POST", query: {} } as Request,
+        clearRes as unknown as Response,
+        async () => ({ mode: "clear" }),
+      );
+      expect(clearRes.getStatus()).toBe(200);
+      const clearedWf = clearRes.getBody() as {
+        shots: Array<{ audioAssetId?: string }>;
+      };
+      expect(clearedWf.shots[1].audioAssetId).toBeUndefined();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }, 30000);
 });

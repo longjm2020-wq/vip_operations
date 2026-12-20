@@ -25,15 +25,17 @@ const basePath = "/commerce-video/workflows";
 
 /**
  * 预演与深度灰模联动面板：
- * - 主控区直调 RunningHub Video-Depth-Anything 深度视频工具，支持单镜或批量直接生成灰模视频；
+ * - 默认直调云端内置 Depth Anything V2（免密钥、0元无限次），支持单镜或批量直接生成灰模视频；
+ * - 若已配置 RunningHub API Key，可在引擎下拉中按需切换 RunningHub 通道；
  * - 外部 CozyClay 三维预演默认折叠为选配，彻底消除未启动外部服务时的 404 白框；
  * - 保留手动上传灰模 / 首帧 / .cclayproject 工程文件的兼容入口。
  */
 export function CozyClayPrevisPanel({
   workflow,
   cozyclayBaseUrl,
-  depthConfigured = false,
-  depthEngine = "RunningHub · Video-Depth-Anything",
+  depthConfigured = true,
+  runninghubDepthConfigured = false,
+  depthEngine = "内置 Depth Anything V2（免密钥 · 0元）",
   disabled,
   onUpdated,
   onPreviewGreybox,
@@ -43,6 +45,7 @@ export function CozyClayPrevisPanel({
   workflow: WorkflowView;
   cozyclayBaseUrl: string;
   depthConfigured?: boolean;
+  runninghubDepthConfigured?: boolean;
   depthEngine?: string;
   disabled: boolean;
   onUpdated: (wf: WorkflowView) => void;
@@ -57,6 +60,7 @@ export function CozyClayPrevisPanel({
   const [exporting, setExporting] = useState(false);
   const [uploading, setUploading] = useState("");
   const [triggeringDepth, setTriggeringDepth] = useState("");
+  const [selectedEngine, setSelectedEngine] = useState<"builtin" | "runninghub">("builtin");
   const [authorized, setAuthorized] = useState(
     Boolean(workflow.cozyclayState?.authorized),
   );
@@ -101,6 +105,11 @@ export function CozyClayPrevisPanel({
     return () => window.removeEventListener("message", onMessage);
   }, [safeOrigin, showExternalCozyClay, fullscreen, workflow.id, onUpdated, message]);
 
+  const activeEngine: "builtin" | "runninghub" =
+    runninghubDepthConfigured && selectedEngine === "runninghub"
+      ? "runninghub"
+      : "builtin";
+
   const generateDepthGreybox = async (shotIds?: string[]) => {
     const key = shotIds?.length ? shotIds.join(",") : "all";
     setTriggeringDepth(key);
@@ -108,7 +117,7 @@ export function CozyClayPrevisPanel({
       const updated = (await studioApi(
         `${basePath}/${encodeURIComponent(workflow.id)}/previs/depth-greybox`,
         "POST",
-        shotIds?.length ? { shotIds } : {},
+        shotIds?.length ? { shotIds, engine: activeEngine } : { engine: activeEngine },
       )) as WorkflowView;
       onUpdated(updated);
       message.success(
@@ -227,15 +236,28 @@ export function CozyClayPrevisPanel({
 
   return (
     <div className="wf-panel">
-      {/* 主控区：直接调用 RunningHub 深度视频工具生成灰模 */}
+      {/* 主控区：默认免密钥直调云端内置 Depth Anything V2 深度引擎生成灰模 */}
       <div className="wf-depth-hero">
         <div className="wf-depth-hero-head">
           <div className="wf-depth-hero-title">
             <strong>深度灰模视频预演</strong>
             {depthConfigured ? (
-              <Tag color="success">已接入深度视频工具 · {depthEngine}</Tag>
+              <Tag color="success">{depthEngine}</Tag>
             ) : (
-              <Tag color="warning">未配置 RunningHub 密钥</Tag>
+              <Tag color="warning">深度引擎暂不可用</Tag>
+            )}
+            {runninghubDepthConfigured && (
+              <Select
+                size="small"
+                style={{ width: 220 }}
+                value={activeEngine}
+                disabled={disabled || depthRunning}
+                options={[
+                  { value: "builtin", label: "内置 Depth Anything V2（免密钥）" },
+                  { value: "runninghub", label: "RunningHub · Video-Depth-Anything" },
+                ]}
+                onChange={(val) => setSelectedEngine(val)}
+              />
             )}
           </div>
           <Button
@@ -250,8 +272,9 @@ export function CozyClayPrevisPanel({
           </Button>
         </div>
         <p className="wf-depth-hero-desc">
-          自动读取各分镜首帧图 / 参考原片片段 / 已有分镜视频，直调 RunningHub 深度推理输出灰模视频并绑定到分镜。
-          {!depthConfigured && " 请前往「系统设置 → AI 模型管理」配置 RunningHub API Key 后启用直调。"}
+          {activeEngine === "runninghub"
+            ? "自动读取各分镜首帧图 / 参考原片片段 / 已有分镜视频，通过 RunningHub 深度推理输出灰模视频并绑定到分镜。"
+            : "自动读取各分镜首帧图 / 参考原片片段 / 已有分镜视频，使用云端内置 Depth Anything V2 免密钥直接生成灰模视频并绑定到分镜（0 元无限次，无需配置 RunningHub）。"}
         </p>
         {depthJob && (
           <Alert

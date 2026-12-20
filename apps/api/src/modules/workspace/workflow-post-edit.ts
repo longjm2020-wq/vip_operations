@@ -5,10 +5,12 @@ import type {
   WorkflowMotion,
   WorkflowShot,
   WorkflowShotPostEdit,
+  WorkflowSubtitleCue,
   WorkflowSubtitleStyle,
   WorkflowTransition,
 } from "../../../../../packages/contracts/src/commerce-talk-workflow.js";
 import {
+  splitShotCaptionIntoCues,
   workflowEffects,
   workflowFilters,
   workflowMotions,
@@ -23,6 +25,10 @@ export type StyledSubtitleScene = {
   caption: string;
   subtitleStyle?: WorkflowSubtitleStyle;
   titleOverlay?: string;
+  subtitlePosX?: number;
+  subtitlePosY?: number;
+  subtitleMaxChars?: number;
+  subtitleCues?: WorkflowSubtitleCue[];
 };
 
 /** 将色彩滤镜枚举转换为标准 FFmpeg 视频滤镜表达式 */
@@ -154,6 +160,23 @@ export function splitCaptionChunks(
     .map((seg) => seg.trim())
     .filter(Boolean);
 
+  const balancedSplit = (text: string): string[] => {
+    const chars = Array.from(text);
+    if (chars.length <= limit) return [text];
+    const count = Math.ceil(chars.length / limit);
+    const base = Math.floor(chars.length / count);
+    const rem = chars.length % count;
+    const out: string[] = [];
+    let pos = 0;
+    for (let i = 0; i < count; i++) {
+      const size = base + (i < rem ? 1 : 0);
+      const chunk = chars.slice(pos, pos + size).join("").trim();
+      if (chunk) out.push(chunk);
+      pos += size;
+    }
+    return out;
+  };
+
   const pieces: string[] = [];
   for (const seg of rawSegments) {
     const chars = Array.from(seg);
@@ -166,10 +189,7 @@ export function splitCaptionChunks(
       }
       continue;
     }
-    for (let i = 0; i < chars.length; i += limit) {
-      const chunk = chars.slice(i, i + limit).join("").trim();
-      if (chunk) pieces.push(chunk);
-    }
+    pieces.push(...balancedSplit(seg));
   }
   const normalized = pieces.length ? pieces : [cleaned];
   const weights = normalized.map((p) => Math.max(1, Array.from(p).length));
@@ -214,13 +234,39 @@ export function makeStyledSubtitles(
     if (endSec <= startSec) continue;
 
     const styleKey = scene.subtitleStyle || "classic";
-    const chunks = splitCaptionChunks(scene.caption || "", startSec, endSec, 14);
+    const sceneCues = scene.subtitleCues?.length
+      ? scene.subtitleCues
+          .map((cue) => {
+            const cStart = Math.max(startSec, startSec + Math.max(0, cue.startSec));
+            const cEnd = Math.min(endSec, startSec + Math.max(0, cue.endSec));
+            return {
+              text: escapeAssText(cue.text || ""),
+              start: cStart,
+              end: cEnd,
+            };
+          })
+          .filter((cue) => cue.text && cue.end > cue.start + 0.03)
+      : [];
+    const chunks = sceneCues.length
+      ? sceneCues
+      : splitCaptionChunks(
+          scene.caption || "",
+          startSec,
+          endSec,
+          scene.subtitleMaxChars ?? 12,
+        );
+    const hasCustomPos =
+      typeof scene.subtitlePosX === "number" ||
+      typeof scene.subtitlePosY === "number";
+    const posTag = hasCustomPos
+      ? `\\an5\\pos(${Math.round((scene.subtitlePosX ?? 0.5) * width)},${Math.round((scene.subtitlePosY ?? 0.86) * height)})`
+      : "";
     for (const chunk of chunks) {
       let styleName = "Classic";
-      let body = chunk.text;
+      let body = posTag ? `{${posTag}}${chunk.text}` : chunk.text;
       if (styleKey === "hormozi_pop") {
         styleName = "HormoziPop";
-        body = `{\\fscx82\\fscy82\\t(0,130,\\fscx108\\fscy108)\\t(130,240,\\fscx100\\fscy100)}${chunk.text}`;
+        body = `{${posTag}\\fscx82\\fscy82\\t(0,130,\\fscx108\\fscy108)\\t(130,240,\\fscx100\\fscy100)}${chunk.text}`;
       } else if (styleKey === "karaoke_glow") {
         styleName = "KaraokeGlow";
         const chars = [...chunk.text];
@@ -228,13 +274,14 @@ export function makeStyledSubtitles(
           8,
           Math.round(((chunk.end - chunk.start) * 100) / Math.max(1, chars.length)),
         );
-        body = chars.map((ch) => `{\\kf${perCharCs}}${ch}`).join("");
+        const karaoke = chars.map((ch) => `{\\kf${perCharCs}}${ch}`).join("");
+        body = posTag ? `{${posTag}}${karaoke}` : karaoke;
       } else if (styleKey === "minimal_bar") {
         styleName = "MinimalBar";
-        body = `{\\fad(120,120)}${chunk.text}`;
+        body = `{${posTag}\\fad(120,120)}${chunk.text}`;
       } else if (styleKey === "neon_pink") {
         styleName = "NeonPink";
-        body = `{\\fscx92\\fscy92\\t(0,150,\\fscx103\\fscy103)\\t(150,260,\\fscx100\\fscy100)}${chunk.text}`;
+        body = `{${posTag}\\fscx92\\fscy92\\t(0,150,\\fscx103\\fscy103)\\t(150,260,\\fscx100\\fscy100)}${chunk.text}`;
       }
       events.push(
         `Dialogue: 0,${subtitleTime(chunk.start)},${subtitleTime(chunk.end)},${styleName},,0,0,0,,${body}`,
@@ -471,11 +518,28 @@ export function buildAfterEffectsScript(workflow: {
     const overlap = idx > 0 && pe.transition !== "none" ? Math.min(pe.transitionDurationSec, dur / 2) : 0;
     const start = Math.max(0, cursor - overlap);
     cursor = start + dur;
+    const cues = shot.subtitleCues?.length
+      ? shot.subtitleCues.map((c) => ({
+          text: c.text,
+          start: Number((start + Math.max(0, c.startSec)).toFixed(2)),
+          end: Number(Math.min(start + dur, start + Math.max(0.1, c.endSec)).toFixed(2)),
+        }))
+      : splitShotCaptionIntoCues(
+          shot.caption || "",
+          dur,
+          pe.subtitleMaxChars ?? 12,
+          start,
+        ).map((c) => ({
+          text: c.text,
+          start: Number(c.startSec.toFixed(2)),
+          end: Number(c.endSec.toFixed(2)),
+        }));
     return {
       id: shot.id,
       title: shot.title || shot.id,
       type: shot.type,
       caption: shot.caption || "",
+      cues,
       start: Number(start.toFixed(2)),
       duration: Number(dur.toFixed(2)),
       postEdit: pe,
@@ -569,12 +633,17 @@ export function buildAfterEffectsScript(workflow: {
         }
       }
 
-      // 4. 创建动态口播字幕图层
-      if (s.caption) {
-        var textLayer = comp.layers.addText(s.caption);
-        textLayer.name = "字幕_" + s.id;
-        textLayer.inPoint = s.start;
-        textLayer.outPoint = s.start + s.duration;
+      // 4. 创建按时间顺序分句输出的动态口播字幕图层（同步用户自定义摆放坐标）
+      var subList = (s.cues && s.cues.length) ? s.cues : (s.caption ? [{ text: s.caption, start: s.start, end: s.start + s.duration }] : []);
+      var subPosX = typeof pe.subtitlePosX === "number" ? pe.subtitlePosX : 0.5;
+      var subPosY = typeof pe.subtitlePosY === "number" ? pe.subtitlePosY : 0.86;
+      for (var ci = 0; ci < subList.length; ci++) {
+        var cue = subList[ci];
+        if (!cue.text || cue.end <= cue.start) continue;
+        var textLayer = comp.layers.addText(cue.text);
+        textLayer.name = "字幕_" + s.id + "_" + (ci + 1);
+        textLayer.inPoint = cue.start;
+        textLayer.outPoint = cue.end;
         var textProp = textLayer.property("ADBE Text Properties").property("ADBE Text Document");
         var textDoc = textProp.value;
         textDoc.fontSize = pe.subtitleStyle === "hormozi_pop" ? 68 : 54;
@@ -585,12 +654,12 @@ export function buildAfterEffectsScript(workflow: {
         textDoc.justification = ParagraphJustification.CENTER_JUSTIFY;
         textProp.setValue(textDoc);
         var tTrans = textLayer.property("ADBE Transform Group");
-        tTrans.property("ADBE Position").setValue([spec.width / 2, spec.height * 0.84]);
+        tTrans.property("ADBE Position").setValue([spec.width * subPosX, spec.height * subPosY]);
         if (pe.subtitleStyle === "hormozi_pop" || pe.subtitleStyle === "neon_pink") {
           var tScale = tTrans.property("ADBE Scale");
-          tScale.setValueAtTime(s.start, [82, 82]);
-          tScale.setValueAtTime(s.start + 0.14, [108, 108]);
-          tScale.setValueAtTime(s.start + 0.26, [100, 100]);
+          tScale.setValueAtTime(cue.start, [82, 82]);
+          tScale.setValueAtTime(Math.min(cue.end, cue.start + 0.14), [108, 108]);
+          tScale.setValueAtTime(Math.min(cue.end, cue.start + 0.26), [100, 100]);
         }
       }
 
@@ -699,12 +768,33 @@ export function buildJianyingDraftFiles(workflow: {
       target_timerange: { start: startUs, duration: durUs },
       source_timerange: { start: 0, duration: durUs },
       speed: 1.0,
-      volume: 1.0,
+      volume: shot.audioMuted ? 0.0 : 1.0,
       extra_material_refs: extraRefs,
       render_index: 0,
     });
 
-    const chunks = splitCaptionChunks(shot.caption || "", cursorSec, cursorSec + durSec, 14);
+    const subPosX =
+      typeof pe.subtitlePosX === "number"
+        ? Number(((pe.subtitlePosX - 0.5) * 2).toFixed(3))
+        : 0;
+    const subPosY =
+      typeof pe.subtitlePosY === "number"
+        ? Number(((0.5 - pe.subtitlePosY) * 2).toFixed(3))
+        : -0.72;
+    const chunks = shot.subtitleCues?.length
+      ? shot.subtitleCues
+          .map((cue) => ({
+            text: cue.text,
+            start: cursorSec + Math.max(0, cue.startSec),
+            end: Math.min(cursorSec + durSec, cursorSec + Math.max(0, cue.endSec)),
+          }))
+          .filter((cue) => cue.text && cue.end > cue.start + 0.03)
+      : splitCaptionChunks(
+          shot.caption || "",
+          cursorSec,
+          cursorSec + durSec,
+          pe.subtitleMaxChars ?? 12,
+        );
     chunks.forEach((chunk, ci) => {
       const tMatId = `mat-sub-${idx + 1}-${ci + 1}`;
       texts.push({
@@ -737,7 +827,7 @@ export function buildJianyingDraftFiles(workflow: {
         id: `seg-sub-${idx + 1}-${ci + 1}`,
         material_id: tMatId,
         target_timerange: { start: cStart, duration: cDur },
-        clip: { transform: { x: 0, y: -0.72 } },
+        clip: { transform: { x: subPosX, y: subPosY } },
         render_index: 14000,
       });
     });
