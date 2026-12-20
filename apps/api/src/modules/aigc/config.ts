@@ -560,7 +560,12 @@ export async function engineConfig() {
           ? video.split("|")[1]
           : "minimax-h3",
     },
-    enabledVideoProviders: ["agentai", "sanbao"],
+    enabledVideoProviders: [
+      "agentai",
+      "sanbao",
+      ...(secrets.BAILIAN_VIDEO_API_KEY ? ["bailian"] : []),
+      ...(secrets.XAI_API_KEY ? ["xai"] : []),
+    ],
     dataDir: path.join(tmpdir(), `xuti-aigc-${process.pid}`),
     durableStorageConfigured: true,
     sessionSecret: process.env.COMPASS_MAIL_KEY || "",

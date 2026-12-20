@@ -714,18 +714,37 @@ export function validateAgentAiParams(config, body) {
     ),
     ...body.params,
   };
+  const allowedModes =
+    body.modality === "image"
+      ? ["multi-reference", "image-edit", "text-to-image"]
+      : ["reference", "first-frame", "first-last", "text-to-video"];
   if (
     body.params.count !== 1 ||
-    body.params.mode !==
-      (body.modality === "image" ? "multi-reference" : "reference")
+    !allowedModes.includes(body.params.mode)
   )
-    throw Error("AgentAI 当前工作流仅支持单次生成与已适配的图片参考模式");
+    throw Error("AgentAI 当前工作流仅支持单次生成与已适配的生成模式");
+  const matchesValue = (values, current) =>
+    Array.isArray(values)
+      ? values.includes(current)
+      : typeof values === "string"
+        ? values.split(/[\s,]+/).filter(Boolean).includes(current)
+        : false;
+  const conditionMatches = (condition) =>
+    !condition ||
+    Object.entries(condition).every(([other, values]) =>
+      matchesValue(values, params[other]),
+    );
   const aspectField = definition.aspectField || "aspect_ratio";
+  const aspectRule = schema[aspectField];
+  const aspectRequiredNow =
+    Boolean(aspectRule?.required) && conditionMatches(aspectRule?.available_when);
   if (
     (body.modality === "image" &&
       !definition.aspects.includes(body.params[aspectField])) ||
     (body.modality === "video" &&
-      (!definition.aspects.includes(body.params.aspect_ratio) ||
+      ((body.params.aspect_ratio !== undefined &&
+        !definition.aspects.includes(body.params.aspect_ratio)) ||
+        (body.params.aspect_ratio === undefined && aspectRequiredNow) ||
         !definition.durations.includes(Number(body.params.duration)) ||
         (definition.hasResolutionField !== false &&
           !definition.resolutions.includes(body.params.resolution))))
@@ -754,17 +773,6 @@ export function validateAgentAiParams(config, body) {
           definition.hasResolutionField === false ? null : "resolution",
           "quality",
         ].filter(Boolean);
-  const matchesValue = (values, current) =>
-    Array.isArray(values)
-      ? values.includes(current)
-      : typeof values === "string"
-        ? values.split(/[\s,]+/).filter(Boolean).includes(current)
-        : false;
-  const conditionMatches = (condition) =>
-    !condition ||
-    Object.entries(condition).every(([other, values]) =>
-      matchesValue(values, params[other]),
-    );
   for (const [name, value] of Object.entries(body.params)) {
     if (name === "prompt") continue;
     if (!fields.includes(name)) throw Error(`AgentAI 当前工作流未接入 ${name}`);
@@ -796,8 +804,19 @@ export function validateAgentAiParams(config, body) {
       const qualityLimit =
         rule.max_items_by_quality?.[params.quality] ?? rule.max_items ?? modeLimit;
       const limit = Math.min(definition.maxImages, modeLimit, qualityLimit);
-      if (!Array.isArray(value) || value.length < 2 || value.length > limit)
+      const mode = body.params.mode;
+      if (mode === "text-to-image" || mode === "text-to-video") {
+        if (!Array.isArray(value) || value.length !== 0)
+          throw Error("AgentAI 纯文本生成模式不能附带参考图");
+      } else if (mode === "image-edit" || mode === "first-frame") {
+        if (!Array.isArray(value) || value.length !== 1)
+          throw Error("AgentAI 单图模式需要且只能传入 1 张参考图");
+      } else if (mode === "first-last") {
+        if (!Array.isArray(value) || value.length !== 2)
+          throw Error("AgentAI 首尾帧模式需要且只能传入 2 张参考图");
+      } else if (!Array.isArray(value) || value.length < 2 || value.length > limit) {
         throw Error(`AgentAI 当前工作流参考图须为2～${limit}张，不会静默丢弃`);
+      }
     }
   }
   for (const [name, rule] of Object.entries(schema))
@@ -958,14 +977,18 @@ export async function prepareAgentAi(config, body) {
   )
     throw Error("AgentAI 使用智能容灾调度，请重新估价，不能锁定单条渠道");
   validateAgentAiParams(config, body);
-  const params = {
-    ...body.params,
-    images: await uploadAgentAiImages(
+  const hasImages =
+    Array.isArray(body.params.images) && body.params.images.length > 0;
+  const params = { ...body.params };
+  if (hasImages) {
+    params.images = await uploadAgentAiImages(
       config,
       body.model_id,
       body.params.images,
-    ),
-  };
+    );
+  } else {
+    delete params.images;
+  }
   const quote = {
     model: body.model_id,
     modality: body.modality,

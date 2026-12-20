@@ -12,7 +12,10 @@ import {
 import {
   DownloadOutlined,
   ExpandOutlined,
+  LoadingOutlined,
+  PlayCircleOutlined,
   SendOutlined,
+  ThunderboltOutlined,
   UploadOutlined,
 } from "@ant-design/icons";
 import { studioApi } from "../api";
@@ -21,34 +24,45 @@ import type { WorkflowView } from "./types";
 const basePath = "/commerce-video/workflows";
 
 /**
- * CozyClay 三维预演联动面板：
- * - 一键导出标准 v5 .cclayproject 工程草稿
- * - 内嵌独立部署的 CozyClay Web 地址（支持弹窗全屏 + postMessage 推送工程草稿）
- * - 导入回传的 .cclayproject 工程、灰模视频及首尾帧并绑定至对应分镜
+ * 预演与深度灰模联动面板：
+ * - 主控区直调 RunningHub Video-Depth-Anything 深度视频工具，支持单镜或批量直接生成灰模视频；
+ * - 外部 CozyClay 三维预演默认折叠为选配，彻底消除未启动外部服务时的 404 白框；
+ * - 保留手动上传灰模 / 首帧 / .cclayproject 工程文件的兼容入口。
  */
 export function CozyClayPrevisPanel({
   workflow,
   cozyclayBaseUrl,
+  depthConfigured = false,
+  depthEngine = "RunningHub · Video-Depth-Anything",
   disabled,
   onUpdated,
+  onPreviewGreybox,
   onSkip,
   onStartProduce,
 }: {
   workflow: WorkflowView;
   cozyclayBaseUrl: string;
+  depthConfigured?: boolean;
+  depthEngine?: string;
   disabled: boolean;
   onUpdated: (wf: WorkflowView) => void;
+  onPreviewGreybox?: (shotId: string) => void;
   onSkip: () => void;
   onStartProduce: () => void;
 }) {
   const { message } = App.useApp();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [showExternalCozyClay, setShowExternalCozyClay] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [uploading, setUploading] = useState("");
+  const [triggeringDepth, setTriggeringDepth] = useState("");
   const [authorized, setAuthorized] = useState(
     Boolean(workflow.cozyclayState?.authorized),
   );
+
+  const depthJob = workflow.cozyclayState?.depthJob;
+  const depthRunning = depthJob?.status === "running";
 
   const safeOrigin = (() => {
     try {
@@ -60,7 +74,7 @@ export function CozyClayPrevisPanel({
 
   // 监听来自内嵌 CozyClay iframe 的工程导出回传消息
   useEffect(() => {
-    if (!safeOrigin) return;
+    if (!safeOrigin || (!showExternalCozyClay && !fullscreen)) return;
     const onMessage = async (event: MessageEvent) => {
       if (event.origin !== safeOrigin) return;
       const data = event.data as Record<string, any> | undefined;
@@ -85,7 +99,29 @@ export function CozyClayPrevisPanel({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [safeOrigin, workflow.id, onUpdated, message]);
+  }, [safeOrigin, showExternalCozyClay, fullscreen, workflow.id, onUpdated, message]);
+
+  const generateDepthGreybox = async (shotIds?: string[]) => {
+    const key = shotIds?.length ? shotIds.join(",") : "all";
+    setTriggeringDepth(key);
+    try {
+      const updated = (await studioApi(
+        `${basePath}/${encodeURIComponent(workflow.id)}/previs/depth-greybox`,
+        "POST",
+        shotIds?.length ? { shotIds } : {},
+      )) as WorkflowView;
+      onUpdated(updated);
+      message.success(
+        shotIds?.length
+          ? `已提交 ${shotIds.length} 个分镜的深度灰模生成任务`
+          : "已提交全部分镜的深度灰模批量生成任务",
+      );
+    } catch (err) {
+      message.error((err as Error).message || "提交深度灰模生成失败");
+    } finally {
+      setTriggeringDepth("");
+    }
+  };
 
   const exportProject = async (pushToIframe: boolean) => {
     setExporting(true);
@@ -165,12 +201,18 @@ export function CozyClayPrevisPanel({
 
   const renderIframe = (height: string) =>
     cozyclayBaseUrl ? (
-      <div className="wf-cozyclay-frame-wrap">
+      <div className="wf-cozyclay-frame-wrap wf-cozyclay-frame-dark">
         <iframe
           ref={iframeRef}
           title="CozyClay 三维预演工作台"
           src={cozyclayBaseUrl}
-          style={{ width: "100%", height, border: "1px solid var(--app-border)", borderRadius: 8 }}
+          style={{
+            width: "100%",
+            height,
+            border: "1px solid var(--app-glass-border)",
+            borderRadius: 8,
+            background: "#0d1322",
+          }}
           allow="clipboard-read; clipboard-write"
         />
       </div>
@@ -179,125 +221,214 @@ export function CozyClayPrevisPanel({
         type="info"
         showIcon
         title="尚未配置独立部署的 CozyClay Web 地址"
-        description="管理员可在「AIGC 创作空间 → 服务设置 → CozyClay 三维预演」填写独立部署地址（支持 HTTPS 或本机 npx cozyclay 地址）；未配置时仍可一键导出 .cclayproject 在本地预演后回传灰模视频。"
+        description="管理员可在「AIGC 创作空间 → 服务设置」填写独立部署地址；日常可直接使用上方深度视频工具一键生成灰模。"
       />
     );
 
   return (
     <div className="wf-panel">
-      <div className="wf-panel-head">
-        <div>
-          <h3>CozyClay 三维预演</h3>
-        </div>
-        <Space wrap>
+      {/* 主控区：直接调用 RunningHub 深度视频工具生成灰模 */}
+      <div className="wf-depth-hero">
+        <div className="wf-depth-hero-head">
+          <div className="wf-depth-hero-title">
+            <strong>深度灰模视频预演</strong>
+            {depthConfigured ? (
+              <Tag color="success">已接入深度视频工具 · {depthEngine}</Tag>
+            ) : (
+              <Tag color="warning">未配置 RunningHub 密钥</Tag>
+            )}
+          </div>
           <Button
-            icon={<DownloadOutlined />}
-            loading={exporting}
-            disabled={disabled}
-            onClick={() => void exportProject(false)}
+            size="small"
+            type="primary"
+            icon={depthRunning || triggeringDepth === "all" ? <LoadingOutlined /> : <ThunderboltOutlined />}
+            loading={triggeringDepth === "all"}
+            disabled={disabled || depthRunning || !depthConfigured || !workflow.shots.length}
+            onClick={() => void generateDepthGreybox()}
           >
-            导出 .cclayproject 工程
+            {depthRunning ? "灰模生成中…" : "一键批量生成全部灰模视频"}
           </Button>
-          {cozyclayBaseUrl && (
-            <>
-              <Button
-                icon={<SendOutlined />}
-                loading={exporting}
-                disabled={disabled}
-                onClick={() => void exportProject(true)}
-              >
-                推送工程到内嵌 CozyClay
-              </Button>
-              <Button
-                icon={<ExpandOutlined />}
-                onClick={() => setFullscreen(true)}
-              >
-                全屏预演
-              </Button>
-            </>
-          )}
-        </Space>
-      </div>
-
-      {renderIframe("460px")}
-
-      <div className="wf-cozyclay-upload-bar">
-        <label className="wf-file-btn">
-          <UploadOutlined /> 导入预演后的 .cclayproject
-          <input
-            type="file"
-            accept=".cclayproject,.json"
-            disabled={disabled || Boolean(uploading)}
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              e.target.value = "";
-              if (f) void uploadFile("cozyclayProject", f);
-            }}
+        </div>
+        <p className="wf-depth-hero-desc">
+          自动读取各分镜首帧图 / 参考原片片段 / 已有分镜视频，直调 RunningHub 深度推理输出灰模视频并绑定到分镜。
+          {!depthConfigured && " 请前往「系统设置 → AI 模型管理」配置 RunningHub API Key 后启用直调。"}
+        </p>
+        {depthJob && (
+          <Alert
+            type={
+              depthJob.status === "failed"
+                ? "error"
+                : depthJob.status === "completed"
+                  ? "success"
+                  : "info"
+            }
+            showIcon
+            title={
+              depthJob.message ||
+              `深度灰模进度：${depthJob.completedCount}/${depthJob.totalCount}`
+            }
           />
-        </label>
-        {workflow.cozyclayState?.importedProjectName && (
-          <Tag color="success">
-            已导入工程：{workflow.cozyclayState.importedProjectName}（
-            {importedShots.length} 镜）
-          </Tag>
         )}
       </div>
 
+      {/* 分镜灰模直调与预览列表 */}
       <div className="wf-shot-binding-list">
-        {workflow.shots.map((shot) => (
-          <div key={shot.id} className="wf-shot-binding-row">
-            <div className="wf-shot-binding-meta">
-              <strong>
-                {shot.id} · {shot.title || "未命名分镜"}
-              </strong>
-              <span className="wf-muted">{shot.camera || shot.action}</span>
-            </div>
-            <Space wrap>
-              {importedShots.length > 0 && (
-                <Select
+        {workflow.shots.map((shot) => {
+          const isThisShotRunning =
+            depthRunning && Boolean(depthJob?.targetShotIds?.includes(shot.id));
+          return (
+            <div key={shot.id} className="wf-shot-binding-row">
+              <div className="wf-shot-binding-meta">
+                <strong>
+                  {shot.id} · {shot.title || "未命名分镜"}
+                </strong>
+                <span className="wf-muted">{shot.camera || shot.action}</span>
+                {shot.error && (
+                  <span className="wf-shot-error-text" title={shot.error}>
+                    {shot.error}
+                  </span>
+                )}
+              </div>
+              <Space wrap size={6}>
+                <Button
                   size="small"
-                  style={{ width: 200 }}
-                  placeholder="绑定 CozyClay 镜头"
-                  value={shot.cozyclayShotId}
-                  disabled={disabled}
-                  options={importedShots.map((item) => ({
-                    value: item.id,
-                    label: `${item.name} (${item.startFrame}-${item.endFrame}帧)`,
-                  }))}
-                  onChange={(val) => void bindCozyClayShot(shot.id, val)}
-                />
-              )}
-              <label className="wf-file-btn wf-file-btn-sm">
-                上传灰模视频
-                <input
-                  type="file"
-                  accept=".mp4,.mov"
-                  disabled={disabled || Boolean(uploading)}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = "";
-                    if (f) void uploadFile("greybox", f, shot.id);
-                  }}
-                />
-              </label>
-              {shot.greyboxAssetId && <Tag color="blue">已绑灰模</Tag>}
-              <label className="wf-file-btn wf-file-btn-sm">
-                首帧
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  disabled={disabled || Boolean(uploading)}
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = "";
-                    if (f) void uploadFile("firstFrame", f, shot.id);
-                  }}
-                />
-              </label>
-              {shot.firstFrameAssetId && <Tag color="cyan">已绑首帧</Tag>}
-            </Space>
+                  type={shot.greyboxAssetId ? "default" : "primary"}
+                  ghost={!shot.greyboxAssetId}
+                  icon={isThisShotRunning ? <LoadingOutlined /> : <ThunderboltOutlined />}
+                  loading={triggeringDepth === shot.id}
+                  disabled={disabled || depthRunning || !depthConfigured}
+                  onClick={() => void generateDepthGreybox([shot.id])}
+                >
+                  {shot.greyboxAssetId ? "重新生成灰模" : "直接生成灰模"}
+                </Button>
+                {shot.greyboxAssetId && (
+                  <Tag
+                    color="success"
+                    style={{ cursor: onPreviewGreybox ? "pointer" : "default", marginInlineEnd: 0 }}
+                    onClick={() => onPreviewGreybox?.(shot.id)}
+                  >
+                    <PlayCircleOutlined /> 已生成灰模 · 预览
+                  </Tag>
+                )}
+                {shot.firstFrameAssetId && <Tag color="cyan" style={{ marginInlineEnd: 0 }}>已绑首帧</Tag>}
+                {importedShots.length > 0 && (
+                  <Select
+                    size="small"
+                    style={{ width: 170 }}
+                    placeholder="绑定 CozyClay 镜头"
+                    value={shot.cozyclayShotId}
+                    disabled={disabled}
+                    options={importedShots.map((item) => ({
+                      value: item.id,
+                      label: `${item.name} (${item.startFrame}-${item.endFrame}帧)`,
+                    }))}
+                    onChange={(val) => void bindCozyClayShot(shot.id, val)}
+                  />
+                )}
+                <label className="wf-file-btn wf-file-btn-sm">
+                  上传灰模
+                  <input
+                    type="file"
+                    accept=".mp4,.mov"
+                    disabled={disabled || Boolean(uploading)}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) void uploadFile("greybox", f, shot.id);
+                    }}
+                  />
+                </label>
+                <label className="wf-file-btn wf-file-btn-sm">
+                  首帧
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    disabled={disabled || Boolean(uploading)}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) void uploadFile("firstFrame", f, shot.id);
+                    }}
+                  />
+                </label>
+              </Space>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* 外部 CozyClay 三维预演（选配，默认折叠，杜绝 404 大白框干扰） */}
+      <div className="wf-cozyclay-optional-box">
+        <div className="wf-cozyclay-optional-head">
+          <div>
+            <strong>CozyClay 三维预演（选配）</strong>
+            <span className="wf-muted">如外部三维服务未启动可保持折叠，直接使用上方深度灰模</span>
           </div>
-        ))}
+          <Space wrap size={6}>
+            <Button
+              size="small"
+              onClick={() => setShowExternalCozyClay((prev) => !prev)}
+            >
+              {showExternalCozyClay ? "收起画布" : "展开画布"}
+            </Button>
+            <Button
+              size="small"
+              icon={<DownloadOutlined />}
+              loading={exporting}
+              disabled={disabled}
+              onClick={() => void exportProject(false)}
+            >
+              导出 .cclayproject
+            </Button>
+            {cozyclayBaseUrl && (
+              <>
+                <Button
+                  size="small"
+                  icon={<SendOutlined />}
+                  loading={exporting}
+                  disabled={disabled || !showExternalCozyClay}
+                  onClick={() => void exportProject(true)}
+                >
+                  推送工程
+                </Button>
+                <Button
+                  size="small"
+                  icon={<ExpandOutlined />}
+                  onClick={() => setFullscreen(true)}
+                >
+                  全屏预演
+                </Button>
+              </>
+            )}
+          </Space>
+        </div>
+
+        {showExternalCozyClay && (
+          <div style={{ marginTop: 10 }}>
+            {renderIframe("420px")}
+            <div className="wf-cozyclay-upload-bar" style={{ marginTop: 8 }}>
+              <label className="wf-file-btn wf-file-btn-sm">
+                <UploadOutlined /> 导入预演后的 .cclayproject
+                <input
+                  type="file"
+                  accept=".cclayproject,.json"
+                  disabled={disabled || Boolean(uploading)}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    if (f) void uploadFile("cozyclayProject", f);
+                  }}
+                />
+              </label>
+              {workflow.cozyclayState?.importedProjectName && (
+                <Tag color="success">
+                  已导入工程：{workflow.cozyclayState.importedProjectName}（
+                  {importedShots.length} 镜）
+                </Tag>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="wf-footer-bar">
@@ -318,26 +449,32 @@ export function CozyClayPrevisPanel({
             }
           }}
         >
-          我已确认预演灰模与角色/商品素材的合法使用授权
+          我确认已绑定素材或灰模均为自有/授权内容，并同意进入视频生成阶段
         </Checkbox>
         <Space>
           <Button disabled={disabled} onClick={onSkip}>
-            跳过预演，直接生成
+            跳过预演直接生成
           </Button>
-          <Button type="primary" disabled={disabled} onClick={onStartProduce}>
-            确认预演并开始生产分镜
+          <Button
+            type="primary"
+            disabled={disabled}
+            onClick={onStartProduce}
+          >
+            确认预演并生成分镜视频
           </Button>
         </Space>
       </div>
 
       <Modal
         open={fullscreen}
-        title="CozyClay 三维预演全屏工作台"
+        title="CozyClay 三维预演（全屏工作台）"
         width="94vw"
+        style={{ top: 20 }}
         footer={null}
+        destroyOnHidden
         onCancel={() => setFullscreen(false)}
       >
-        {renderIframe("76vh")}
+        {renderIframe("78vh")}
       </Modal>
     </div>
   );

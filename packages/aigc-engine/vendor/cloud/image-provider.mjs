@@ -189,14 +189,31 @@ export function validateImageReferences(route, project, aspectRatio) {
     );
 }
 
-export function keyframeImageBody(route, { prompt, images, aspectRatio }) {
+export function keyframeImageBody(
+  route,
+  { prompt, images = [], aspectRatio, allowFlexibleRefs = false },
+) {
   const model = requireRoute(route);
-  if (images.length < 2 || images.length > model.maxImages)
+  const list = Array.isArray(images) ? images : [];
+  if (allowFlexibleRefs) {
+    if (list.length > model.maxImages)
+      throw new Error(
+        `关键帧生图最多支持 ${model.maxImages} 张参考图；请精简素材后重试`,
+      );
+  } else if (list.length < 2 || list.length > model.maxImages) {
     throw new Error(
       `关键帧自动生图需要 2～${model.maxImages} 张人物、商品与场景参考图；请调整素材或上传已制作的关键帧`,
     );
+  }
   if (!model.aspects.includes(aspectRatio))
     throw new Error("关键帧画幅不受当前图片服务支持");
+  const mode = !allowFlexibleRefs
+    ? "multi-reference"
+    : list.length === 0
+      ? "text-to-image"
+      : list.length === 1
+        ? "image-edit"
+        : "multi-reference";
   const aspectField = model.aspectField || "aspect_ratio";
   return {
     model_id: model.providerModel,
@@ -204,8 +221,8 @@ export function keyframeImageBody(route, { prompt, images, aspectRatio }) {
     operation: "generate",
     params: {
       prompt,
-      images,
-      mode: "multi-reference",
+      ...(list.length > 0 ? { images: list } : {}),
+      mode,
       count: 1,
       [aspectField]: aspectRatio,
       ...(model.sizeField && model.preset && model.preset !== "default"

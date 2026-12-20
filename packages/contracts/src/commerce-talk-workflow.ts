@@ -553,6 +553,17 @@ export const workflowCozyClayStateSchema = z
       .default([]),
     skipped: z.boolean().default(false),
     authorized: z.boolean().default(false),
+    depthJob: z
+      .object({
+        status: z.enum(["running", "completed", "failed"]),
+        targetShotIds: z.array(z.string().max(64)).max(24).default([]),
+        completedCount: z.number().int().min(0).default(0),
+        totalCount: z.number().int().min(0).default(0),
+        message: z.string().max(300).optional(),
+        updatedAt: z.string().max(60),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type WorkflowCozyClayState = z.infer<typeof workflowCozyClayStateSchema>;

@@ -271,6 +271,7 @@ export function videoCatalog(config) {
             durations,
             durationsByResolution,
             maxImages,
+            maxBytes,
             resolutions,
             aspects,
             note,
@@ -294,6 +295,7 @@ export function videoCatalog(config) {
             durations,
             durationsByResolution,
             maxImages,
+            maxBytes: maxBytes || 20 * 1024 * 1024,
             resolutions,
             aspects,
             note,
@@ -340,10 +342,12 @@ export function validateVideoInput(
     prompt,
     duration,
     aspectRatio,
-    referenceImages,
+    referenceImages = [],
     referenceVideos = [],
     referenceAudios = [],
     roleBinding,
+    allowFlexibleMode = false,
+    preferredMode,
   },
 ) {
   assertActiveVideoRoute(route);
@@ -391,6 +395,54 @@ export function validateVideoInput(
     );
   if (!m.aspects.includes(aspectRatio))
     throw new Error(`${m.label} 不支持 ${aspectRatio} 比例`);
+  if (allowFlexibleMode) {
+    if (route.protocol === "agentai") {
+      const resolvedMode =
+        preferredMode ||
+        (referenceImages.length === 0
+          ? "text-to-video"
+          : referenceImages.length === 1
+            ? "first-frame"
+            : "reference");
+      if (resolvedMode === "text-to-video") {
+        if (referenceImages.length !== 0)
+          throw new Error(`${m.label} 文生视频模式不能附带参考图`);
+      } else if (resolvedMode === "first-frame") {
+        if (referenceImages.length !== 1)
+          throw new Error(`${m.label} 首帧生视频模式须且只能传入 1 张图片`);
+      } else if (resolvedMode === "first-last") {
+        if (referenceImages.length !== 2)
+          throw new Error(`${m.label} 首尾帧模式须且只能传入 2 张图片`);
+      } else if (
+        referenceImages.length < 2 ||
+        referenceImages.length > m.maxImages
+      ) {
+        throw new Error(
+          `${m.label} 参考生视频须传入 2～${m.maxImages} 张图片；不会静默丢弃素材。`,
+        );
+      }
+      return;
+    }
+    if (route.protocol === "sanbao" || route.protocol === "xai") {
+      if (referenceImages.length < 1 || referenceImages.length > m.maxImages)
+        throw new Error(
+          `${m.label} 需要 1～${m.maxImages} 张参考图；请补充或精简素材。`,
+        );
+      return;
+    }
+    if (route.protocol === "bailian") {
+      if (m.inputMode === "first-frame") {
+        if (referenceImages.length !== 1)
+          throw new Error(`${m.label} 首帧模式需要且只能传入 1 张参考图`);
+      } else if (
+        referenceImages.length < 1 ||
+        referenceImages.length > m.maxImages
+      ) {
+        throw new Error(`${m.label} 需要 1～${m.maxImages} 张参考图`);
+      }
+      return;
+    }
+  }
   if (m.inputMode === "first-frame") {
     if (referenceImages.length !== 1)
       throw new Error(
@@ -412,19 +464,54 @@ export function videoReferenceCount(
     : sourceCount + Number(includeKeyframe);
 }
 
-export function videoRequestBody(route, input) {
+export function videoRequestBody(route, input, config = undefined) {
   validateVideoInput(route, input);
-  const { prompt, duration, aspectRatio, referenceImages } = input;
+  const {
+    prompt,
+    duration,
+    aspectRatio,
+    referenceImages = [],
+    allowFlexibleMode = false,
+    preferredMode,
+  } = input;
   const m = route.model;
-  if (route.protocol === "agentai")
+  if (route.protocol === "agentai") {
+    const resolvedMode = allowFlexibleMode
+      ? preferredMode ||
+        (referenceImages.length === 0
+          ? "text-to-video"
+          : referenceImages.length === 1
+            ? "first-frame"
+            : "reference")
+      : m.params?.mode || "reference";
+    // 按官方 paramSchema.aspect_ratio.available_when 自动决定是否携带 aspect_ratio（如 first-frame/first-last 禁传）
+    let includeAspectRatio = true;
+    if (allowFlexibleMode && Array.isArray(config?.agentaiModels)) {
+      const schemaEntry = config.agentaiModels.find(
+        (item) =>
+          item &&
+          (item.model === m.model ||
+            item.publicId === m.id ||
+            item.id === m.id),
+      );
+      const allowedAspectModes =
+        schemaEntry?.paramSchema?.aspect_ratio?.available_when?.mode;
+      if (
+        Array.isArray(allowedAspectModes) &&
+        !allowedAspectModes.includes(resolvedMode)
+      ) {
+        includeAspectRatio = false;
+      }
+    }
     return {
       model_id: m.model,
       modality: "video",
       params: {
         ...m.params,
+        mode: resolvedMode,
         prompt,
-        images: referenceImages,
-        aspect_ratio: aspectRatio,
+        ...(referenceImages.length > 0 ? { images: referenceImages } : {}),
+        ...(includeAspectRatio ? { aspect_ratio: aspectRatio } : {}),
         duration:
           m.durationType === "number" ? Number(duration) : String(duration),
         ...(m.hasResolutionField !== false &&
@@ -434,6 +521,7 @@ export function videoRequestBody(route, input) {
           : {}),
       },
     };
+  }
   if (route.protocol === "bailian") return bailianVideoBody(route, input);
   if (route.protocol === "sanbao") return sanbaoVideoBody(route, input);
   if (route.protocol === "xai")
@@ -452,7 +540,7 @@ export function videoRequestBody(route, input) {
 export async function preflightAgentAiVideo(config, route, input) {
   assertActiveVideoRoute(route);
   if (route.protocol === "agentai") {
-    const body = videoRequestBody(route, input);
+    const body = videoRequestBody(route, input, config);
     return {
       request: await prepareAgentAi(config, body),
       inputHash: createHash("sha256")
@@ -487,7 +575,7 @@ async function callXaiVideo(config, route, pathname, body) {
 }
 
 export async function submitVideo(config, route, input, preflight) {
-  const body = videoRequestBody(route, input);
+  const body = videoRequestBody(route, input, config);
   if (route.protocol === "agentai") {
     const prepared = preflight?.request;
     if (

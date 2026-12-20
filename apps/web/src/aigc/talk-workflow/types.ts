@@ -89,7 +89,21 @@ export type WorkflowCatalog = {
     resolutions: string[];
     durations: number[];
     note: string;
+    priceHint?: string;
+    materialSpec?: {
+      supportedModes: string[];
+      minImages: number;
+      maxImages: number;
+      minImageSide: number;
+      maxImageBytesMb: number;
+      supportsGreyboxVideo: boolean;
+      supportsFirstLastFrame: boolean;
+      aspects: string[];
+      requirementSummary: string;
+    };
   }>;
+  depthConfigured?: boolean;
+  depthEngine?: string;
   cozyclayBaseUrl: string;
   presenters: Array<{
     id: string;

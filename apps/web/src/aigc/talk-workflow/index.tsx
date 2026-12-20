@@ -29,6 +29,7 @@ import {
   FileTextOutlined,
   FolderOpenOutlined,
   LinkOutlined,
+  LoadingOutlined,
   MenuOutlined,
   PauseCircleOutlined,
   PictureOutlined,
@@ -114,7 +115,7 @@ type LibraryTab =
   | "ai_edit"
   | "previs";
 type InspectorTab = "draft" | "shot";
-type PreviewSource = "auto" | "final" | "shot_clip" | "storyboard" | "reference";
+type PreviewSource = "auto" | "final" | "shot_clip" | "greybox" | "storyboard" | "reference";
 
 /** 将默认模型原始 ID 映射为可读名称，无匹配时剥离 relay UUID / provider 前缀。 */
 function formatDefaultModelName(
@@ -251,7 +252,7 @@ export function CommerceTalkWorkflow({
   account: string;
   canUseCommerce?: boolean;
 }) {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const client = useQueryClient();
   const [params, setParams] = useSearchParams();
   const workflowId = params.get("workflow") || undefined;
@@ -421,7 +422,10 @@ export function CommerceTalkWorkflow({
       ),
     enabled: canUseCommerce && Boolean(workflowId),
     refetchInterval: (q) =>
-      isWorkflowActive(q.state.data?.stage) ? 3500 : false,
+      isWorkflowActive(q.state.data?.stage) ||
+      q.state.data?.cozyclayState?.depthJob?.status === "running"
+        ? 3500
+        : false,
   });
 
   const productsQuery = useQuery<{ products: ProductItem[] }>({
@@ -1011,8 +1015,30 @@ export function CommerceTalkWorkflow({
       | "produce"
       | "render"
       | "auto_finish",
+    options?: { allowStaticPreview?: boolean },
   ) => {
     if (!draft) return;
+    if (
+      action === "render" &&
+      !options?.allowStaticPreview &&
+      draft.shots.length > 0 &&
+      !draft.shots.some((s) => Boolean(s.clipAssetId))
+    ) {
+      modal.confirm({
+        title: `当前 ${draft.shots.length} 个分镜尚未生成动态分镜视频`,
+        content:
+          "目前仅有静态分镜图，直接合成将生成静态幻灯片预览。建议先调用视频模型生成动态分镜视频。",
+        okText: "去生成分镜视频",
+        cancelText: "仍用静态分镜图合成预览",
+        onOk: () => {
+          void advance("produce");
+        },
+        onCancel: () => {
+          void advance("render", { allowStaticPreview: true });
+        },
+      });
+      return;
+    }
     setAdvancing(true);
     try {
       if (dirty) {
@@ -1253,6 +1279,16 @@ export function CommerceTalkWorkflow({
             subtitle: selectedShot.caption,
           }
         : { kind: "empty" as const, label: "当前分镜视频（尚未生成）" };
+    }
+    if (previewSource === "greybox") {
+      return selectedShot?.greyboxUrl
+        ? {
+            kind: "video" as const,
+            src: selectedShot.greyboxUrl,
+            label: `${selectedShot.id} · ${selectedShot.title}（深度灰模）`,
+            subtitle: selectedShot.caption,
+          }
+        : { kind: "empty" as const, label: "当前分镜灰模视频（尚未生成）" };
     }
     if (previewSource === "storyboard") {
       return selectedShot?.storyboardUrl
@@ -1788,7 +1824,7 @@ export function CommerceTalkWorkflow({
               )
             )}
 
-            {/* 标签 4：分镜图与分镜素材库 */}
+            {/* 标签 4：分镜图与分镜视频一体化主控区 */}
             {libTab === "shots" && (
               !draft ? (
                 <Alert
@@ -1798,18 +1834,100 @@ export function CommerceTalkWorkflow({
                 />
               ) : (
                 <>
-                  {shots.length > 0 && (
-                    <Space wrap>
-                      <Button
-                        size="small"
-                        type="primary"
-                        loading={advancing}
-                        disabled={active}
-                        onClick={() => void advance("storyboard")}
-                      >
-                        批量生成分镜图
-                      </Button>
-                    </Space>
+                  {shots.length > 0 && (() => {
+                    const sortedVideoModels = [...(catalog?.videoModels || [])].sort(
+                      (a, b) => Number(b.configured) - Number(a.configured),
+                    );
+                    const activeVideoModelId =
+                      draft.modelConfig.videoModel ||
+                      catalog?.defaults.videoModel ||
+                      sortedVideoModels[0]?.id;
+                    const activeVideoModel = sortedVideoModels.find(
+                      (m) => m.id === activeVideoModelId,
+                    );
+                    const readyImgCount = shots.filter(
+                      (s) => Boolean(s.firstFrameAssetId || s.storyboardAssetId),
+                    ).length;
+                    const readyClipCount = shots.filter((s) => Boolean(s.clipAssetId)).length;
+                    const minImgs = activeVideoModel?.materialSpec?.minImages ?? 0;
+                    const readyHint =
+                      readyImgCount >= shots.length
+                        ? `分镜图 ${readyImgCount}/${shots.length} 已就绪 · 可直接按所选模型生成视频`
+                        : minImgs === 0
+                          ? `分镜图 ${readyImgCount}/${shots.length} · 当前模型支持文生视频，也可先生成首帧图`
+                          : `分镜图 ${readyImgCount}/${shots.length} · 建议先生成首帧图后渲染动态视频`;
+                    return (
+                      <div className="wf-shots-console">
+                        <Space wrap size={6}>
+                          <Button
+                            size="small"
+                            loading={advancing}
+                            disabled={active}
+                            onClick={() => void advance("storyboard")}
+                          >
+                            批量生成分镜图
+                          </Button>
+                          <Button
+                            size="small"
+                            type="primary"
+                            icon={<ThunderboltOutlined />}
+                            loading={advancing}
+                            disabled={active}
+                            onClick={() => void advance("produce")}
+                          >
+                            {readyClipCount > 0 ? "重新/继续生成分镜视频" : "批量生成分镜视频"}
+                          </Button>
+                        </Space>
+                        <div className="wf-shots-model-bar">
+                          <span className="wf-shots-model-label">生视频模型</span>
+                          <Select
+                            size="small"
+                            style={{ flex: 1, minWidth: 160 }}
+                            showSearch
+                            optionFilterProp="label"
+                            value={activeVideoModelId}
+                            disabled={active}
+                            options={sortedVideoModels.map((m) => ({
+                              value: m.id,
+                              label: `${m.label}${m.priceHint ? ` · ${m.priceHint}` : ""}${m.configured ? "" : "（未配置）"}`,
+                            }))}
+                            onChange={(videoModel) =>
+                              patchDraft((cur) => ({
+                                ...cur,
+                                modelConfig: { ...cur.modelConfig, videoModel },
+                              }))
+                            }
+                          />
+                        </div>
+                        {activeVideoModel?.materialSpec?.requirementSummary && (
+                          <div className="wf-shots-model-hint">
+                            {activeVideoModel.materialSpec.requirementSummary}
+                          </div>
+                        )}
+                        <div className="wf-shots-ready-hint">
+                          <span>{readyHint}</span>
+                          {readyClipCount > 0 && (
+                            <Tag color="success" style={{ marginInlineEnd: 0 }}>
+                              已出片 {readyClipCount}/{shots.length}
+                            </Tag>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+                  {(draft.stage === "storyboarding" ||
+                    draft.stage === "producing" ||
+                    Boolean(draft.message)) && (
+                    <Alert
+                      type={draft.stage === "failed" ? "error" : "info"}
+                      showIcon
+                      title={
+                        draft.message ||
+                        (draft.stage === "storyboarding"
+                          ? "正在并发生成单幅分镜图…"
+                          : "正在调用视频模型生成分镜视频…")
+                      }
+                    />
                   )}
                   {shots.length ? (
                     <div className="wf-shot-grid">
@@ -1830,15 +1948,31 @@ export function CommerceTalkWorkflow({
                               />
                             ) : shot.storyboardUrl ? (
                               <img src={shot.storyboardUrl} alt={shot.title} />
+                            ) : shot.status === "producing" ? (
+                              <span className="wf-shot-producing-hint">
+                                <LoadingOutlined />
+                                <br />
+                                生成中…
+                              </span>
                             ) : (
                               <span>{shot.id}<br />暂无图</span>
                             )}
+                            {shot.clipUrl ? (
+                              <span className="wf-shot-badge is-video">视频</span>
+                            ) : shot.storyboardUrl ? (
+                              <span className="wf-shot-badge">首帧</span>
+                            ) : null}
                           </div>
                           <div className="wf-shot-tile-meta">
                             <span>{shot.id}</span>
                             <span>{shot.durationSec}s</span>
                           </div>
                           <div className="wf-shot-tile-title">{shot.title}</div>
+                          {shot.error && (
+                            <div className="wf-shot-error-text" title={shot.error}>
+                              {shot.error}
+                            </div>
+                          )}
                         </button>
                       ))}
                     </div>
@@ -1966,10 +2100,16 @@ export function CommerceTalkWorkflow({
                 <CozyClayPrevisPanel
                   workflow={draft}
                   cozyclayBaseUrl={catalog?.cozyclayBaseUrl || ""}
+                  depthConfigured={catalog?.depthConfigured}
+                  depthEngine={catalog?.depthEngine}
                   disabled={active || advancing}
                   onUpdated={(updated) => {
                     setDraft(updated);
                     setDirty(false);
+                  }}
+                  onPreviewGreybox={(sid) => {
+                    selectShot(sid);
+                    setPreviewSource("greybox");
                   }}
                   onSkip={() => void advance("skip_previs")}
                   onStartProduce={() => void advance("produce")}
@@ -2008,6 +2148,7 @@ export function CommerceTalkWorkflow({
                   { value: "auto", label: "智能" },
                   { value: "final", label: "成片" },
                   { value: "shot_clip", label: "分镜" },
+                  { value: "greybox", label: "灰模" },
                   { value: "storyboard", label: "分镜图" },
                   { value: "reference", label: "原片" },
                 ]}

@@ -2070,3 +2070,129 @@
     margin-top: 6px;
   }
 }
+
+/* 分镜主控区：视频模型选择、素材就绪提示、并发状态与角标 */
+.wf-shots-console {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--app-glass-border);
+  background: color-mix(in srgb, var(--app-glass-surface) 90%, transparent);
+}
+.wf-shots-model-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wf-shots-model-label {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--app-secondary);
+}
+.wf-shots-model-hint {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--app-secondary);
+}
+.wf-shots-ready-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--app-accent);
+}
+.wf-shot-tile-thumb {
+  position: relative;
+}
+.wf-shot-producing-hint {
+  color: var(--app-accent);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+.wf-shot-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.4;
+  background: rgba(12, 18, 32, 0.78);
+  color: #e2e8f0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.wf-shot-badge.is-video {
+  background: rgba(16, 185, 129, 0.85);
+  color: #ffffff;
+  border-color: rgba(16, 185, 129, 0.45);
+}
+.wf-shot-error-text {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: #f87171;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 深度灰模视频预演主控区与可选折叠 CozyClay 框 */
+.wf-depth-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--app-accent-border, var(--app-glass-border));
+  background: color-mix(in srgb, var(--app-glass-surface) 92%, transparent);
+}
+.wf-depth-hero-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.wf-depth-hero-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+.wf-depth-hero-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--app-secondary);
+}
+.wf-cozyclay-optional-box {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--app-glass-border);
+  background: color-mix(in srgb, var(--app-glass-muted, var(--app-glass-surface)) 55%, transparent);
+}
+.wf-cozyclay-optional-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+.wf-cozyclay-optional-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.wf-cozyclay-frame-dark {
+  background: #0d1322;
+  border-radius: 8px;
+  overflow: hidden;
+}
