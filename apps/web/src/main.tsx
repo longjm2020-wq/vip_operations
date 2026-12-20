@@ -88,6 +88,8 @@ import { ManualPage } from "./manual";
 import { PersonalAssistantProvider } from "./personal-assistant-provider";
 import { AssistantWebsiteOpening } from "./assistant-website-opening";
 import { WorkspaceCompanion } from "./workspace-companion";
+import { CompassUpdateGlobalHost } from "./compass-update-global-host";
+import { resetCompassUpdateForUser } from "./compass-update-store";
 const SopPage = lazyPage(() => import("./projects").then(module => ({ default: module.SopPage })));
 const ProjectsPage = lazyPage(() => import("./projects").then(module => ({ default: module.ProjectsPage })));
 const ProjectDetailPage = lazyPage(() => import("./projects").then(module => ({ default: module.ProjectDetailPage })));
@@ -413,6 +415,7 @@ function Workspace({ user }: { user: Row }) {
       ? {href:selected,label:`返回${activeWorkspace.children.find(child=>child.key===selected)!.label}`}
       : undefined;
   const handleLogout = async () => {
+    resetCompassUpdateForUser(null);
     await api("/auth/logout", "POST", {});
     clearSelectionWorkspaceCache();
     queryClient.removeQueries({
@@ -634,6 +637,7 @@ function Workspace({ user }: { user: Row }) {
         </Layout>
       </Layout>
       <WorkspaceCompanion />
+      <CompassUpdateGlobalHost userId={String(user.id)} />
     </PersonalAssistantProvider></UserContext.Provider></PageSearchContext.Provider>
   );
 }

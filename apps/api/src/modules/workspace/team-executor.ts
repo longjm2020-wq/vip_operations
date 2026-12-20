@@ -154,6 +154,30 @@ import {
   type UsageSample,
 } from "./token-actuary.js";
 import { reserveGoalModel } from "./goal-budget.js";
+
+/**
+ * 判断目标单次模型调用是否需要预扣并冻结人民币预算：
+ * 走本机个人订阅主通道（且不含机密笔记、PDF 与员工指定云端模型）时免人民币冻结，
+ * 仅在按量付费云端模型或回退场景下按元预留预算。
+ */
+export function shouldReserveGoalModelBudget(options: {
+  isGoal: boolean;
+  useSubscriptionModel: boolean;
+  hasConfidentialNotes: boolean;
+  hasPdf: boolean;
+  hasProfileModel: boolean;
+}): boolean {
+  if (!options.isGoal) return false;
+  if (
+    options.useSubscriptionModel &&
+    !options.hasConfidentialNotes &&
+    !options.hasPdf &&
+    !options.hasProfileModel
+  ) {
+    return false;
+  }
+  return true;
+}
 import {
   evaluatePostEvolutionHealth,
   selectEmployeeLineageOverlay,
@@ -3624,8 +3648,15 @@ export async function runTeamExecution(
       skipReserveOnce = false;
       await check();
       const isGoal = Boolean(input.employeeContext?.goalId);
-      if (!isGoal && countCall) await reserveCall();
-      const settleGoal = isGoal
+      const reserveGoalBudget = shouldReserveGoalModelBudget({
+        isGoal,
+        useSubscriptionModel,
+        hasConfidentialNotes,
+        hasPdf: Boolean(modelOptions.pdf),
+        hasProfileModel: Boolean(modelOptions.profileModel),
+      });
+      if (!reserveGoalBudget && countCall) await reserveCall();
+      const settleGoal = reserveGoalBudget
         ? await reserveGoalModel(
             run.id, c.actor.id, lease, model.actual, modelBody,
             expandedTokenBudget ? undefined : request.purpose === "execute" ? 2048 : 1024,
@@ -3860,6 +3891,8 @@ export async function runTeamExecution(
       if (usageSample) {
         if (settleGoal) await settleGoal(usageSample.costRmb);
         request.onUsage?.(usageSample, publicPass);
+      } else if (settleGoal && local) {
+        await settleGoal(0);
       }
       const providerError = payload.error || payload.choices?.[0]?.error;
       if (providerError) {

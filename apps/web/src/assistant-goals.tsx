@@ -154,11 +154,15 @@ function Editor({
   onCreated,
   cancel,
   chatOnly,
+  subscriptionActive = false,
+  subscriptionSummary = "",
 }: {
   draft?: GoalHandoff;
   onCreated: (id: string, submitted: string[]) => void;
   cancel?: () => void;
   chatOnly?: () => void;
+  subscriptionActive?: boolean;
+  subscriptionSummary?: string;
 }) {
   const canReadCompass = useUser().permissions.includes("analytics.read");
   const [operations,setOperations] = useState(Boolean(draft?.operations));
@@ -168,6 +172,7 @@ function Editor({
     [criteria, setCriteria] = useState("");
   const [mode, setMode] = useState<GoalConfig["mode"]>(draft?.mode ?? "once");
   const [budget, setBudget] = useState(draft?.budget ?? "8"),
+    [budgetCustomized, setBudgetCustomized] = useState(Boolean(draft?.budget)),
     [rounds, setRounds] = useState(draft?.rounds ?? "7"),
     [hours, setHours] = useState(draft?.hours ?? "2");
   const [review, setReview] = useState(false),
@@ -190,6 +195,15 @@ function Editor({
   );
   const count = recurring ? Number(rounds) : 1;
   const minBudget = Math.ceil(count * 0.5);
+  const effectiveBudget =
+    subscriptionActive && !budgetCustomized
+      ? Math.max(Number(budget) || 0, minBudget)
+      : Number(budget);
+  useEffect(() => {
+    if (subscriptionActive && !budgetCustomized && Number(budget) < minBudget) {
+      setBudget(String(Math.max(8, minBudget)));
+    }
+  }, [budget, budgetCustomized, minBudget, subscriptionActive]);
   const examples = [
     {
       name: "30 天经营",
@@ -223,12 +237,16 @@ function Editor({
       hours: mode === "urgent" ? Number(hours) : undefined,
       startAt:
         mode !== "urgent" && start ? new Date(start).toISOString() : undefined,
-      budget: Number(budget),
+      budget: effectiveBudget,
       review,
       attachmentIds: files.attachments.map((f) => f.id),
     });
     if (!data.success) {
-      setError("请检查目标和时间，每轮至少预留 ¥0.50 工作模型预算。");
+      setError(
+        subscriptionActive
+          ? "请检查目标、轮数和时间设置。"
+          : "请检查目标和时间，每轮至少预留 ¥0.50 工作模型预算。",
+      );
       return;
     }
     setSaving(true);
@@ -252,7 +270,7 @@ function Editor({
       <div className="goal-kicker">
         <AimOutlined /> 目标工作台
       </div>
-      <h2>{draft ? "确认目标和预算" : "想让团队完成什么？"}</h2>
+      <h2>{draft ? (subscriptionActive ? "确认目标和安排" : "确认目标和预算") : "想让团队完成什么？"}</h2>
       <p>
         {draft?.suggestion
           ? draft.suggestion + "确认后才会派单。选「本次只对话」可返回原文，核对后再发送。"
@@ -341,17 +359,32 @@ function Editor({
               />
             </label>
           )}
-          <label>
-            工作模型总预算（元）
-            <input
-              type="number"
-              required
-              min={Math.max(1, minBudget)}
-              max={10000}
-              value={budget}
-              onChange={(e) => setBudget(e.target.value)}
-            />
-          </label>
+          {subscriptionActive ? (
+            <div className="goal-subscription-field">
+              <span>模型计费</span>
+              <div className="goal-subscription-pill">
+                <strong>个人订阅免预算</strong>
+                <small>
+                  优先走{subscriptionSummary || "本机个人订阅"}，不按人民币计费
+                </small>
+              </div>
+            </div>
+          ) : (
+            <label>
+              工作模型总预算（元）
+              <input
+                type="number"
+                required
+                min={Math.max(1, minBudget)}
+                max={10000}
+                value={budget}
+                onChange={(e) => {
+                  setBudgetCustomized(true);
+                  setBudget(e.target.value);
+                }}
+              />
+            </label>
+          )}
         </div>
         {mode==="daily" && (
           <div className="goal-operating">
@@ -383,12 +416,12 @@ function Editor({
           </p>
         ) : recurring ? (
           <p>
-            首轮{start ? stamp(start) : "立即开始"}，此后
-            {mode === "daily" ? "每天" : "每周"}推进一轮，首轮分配约{" "}
-            {money(Number(budget) / Math.max(1, count))}。
+            {subscriptionActive
+              ? `首轮${start ? stamp(start) : "立即开始"}，此后${mode === "daily" ? "每天" : "每周"}推进一轮（个人订阅通道，免按量模型预算）。`
+              : `首轮${start ? stamp(start) : "立即开始"}，此后${mode === "daily" ? "每天" : "每周"}推进一轮，首轮分配约 ${money(Number(budget) / Math.max(1, count))}。`}
           </p>
         ) : null}
-        {Number(budget) < minBudget && (
+        {effectiveBudget < minBudget && (
           <p className="goal-warn">
             执行 {count} 轮至少需要 ¥{minBudget} 的总预算。
             {minBudget <= 10000 && !draft?.budget && <Button size="small" onClick={()=>setBudget(String(minBudget))}>填入最低预算</Button>}
@@ -404,6 +437,22 @@ function Editor({
             placeholder="例如每款至少 3 个卖点，标注数据来源，缺少资料时先问我。"
             onChange={(e) => setCriteria(e.target.value)}
           />
+          {subscriptionActive && (
+            <label>
+              云端回退兜底预算（元，可选）
+              <input
+                type="number"
+                min={Math.max(1, minBudget)}
+                max={10000}
+                value={budget}
+                onChange={(e) => {
+                  setBudgetCustomized(true);
+                  setBudget(e.target.value);
+                }}
+              />
+              <small>仅在引用机密资料、PDF 或指定云端模型时生效</small>
+            </label>
+          )}
           {!showTime && startField}
           <label className="goal-check">
             <input
@@ -416,7 +465,9 @@ function Editor({
         </details>
       </fieldset>
       <p className="goal-fine">
-        工作模型按用量估算，受员工单次预算限制。搜索、图片和视频另计。开始后关闭页面仍会执行。
+        {subscriptionActive
+          ? "工作模型优先走本机个人订阅，不扣人民币预算；仅机密资料、PDF 或指定云端模型时按用量估算。搜索、图片和视频另计。开始后关闭页面仍会执行。"
+          : "工作模型按用量估算，受员工单次预算限制。搜索、图片和视频另计。开始后关闭页面仍会执行。"}
       </p>
       {error && <Alert type="error" title={error} />}
       <div className="goal-actions">
@@ -439,7 +490,7 @@ function Editor({
             goal.trim().length < 2 ||
             goal.length > 3000 ||
             !count ||
-            Number(budget) < minBudget
+            effectiveBudget < minBudget
           }
           loading={saving}
         >
@@ -460,11 +511,12 @@ function useRoundTask(round?: GoalRound) {
   });
 }
 
-function RoundView({ round, task, canContinue, refresh }: {
+function RoundView({ round, task, canContinue, refresh, subscriptionActive = false }: {
   round: GoalRound;
   task: ReturnType<typeof useRoundTask>;
   canContinue: boolean;
   refresh: () => void;
+  subscriptionActive?: boolean;
 }) {
   const [text, setText] = useState(""),
     [files, setFiles] = useState<AgentOptions>({ attachments: [] }),
@@ -512,8 +564,9 @@ function RoundView({ round, task, canContinue, refresh }: {
             : round.stage}
         </h3>
         <span>
-          {stamp(round.createdAt)} · 本轮 {money(round.used)} /{" "}
-          {money(round.allowance)}
+          {subscriptionActive && round.used === 0 && round.pending === 0
+            ? `${stamp(round.createdAt)} · 个人订阅免计费`
+            : `${stamp(round.createdAt)} · 本轮 ${money(round.used)} / ${money(round.allowance)}`}
         </span>
       </div>
       <RoundUsage ledger={t.tokenLedger} />
@@ -658,9 +711,11 @@ function OperationsReport({goal:g,round}:{goal:AssistantGoal;round?:GoalRound}){
 function GoalDetail({
   goal: g,
   refresh,
+  subscriptionActive = false,
 }: {
   goal: AssistantGoal;
   refresh: () => void;
+  subscriptionActive?: boolean;
 }) {
   const [view, setView] = useState(""),
     [busy, setBusy] = useState(false),
@@ -790,9 +845,15 @@ function GoalDetail({
           </strong>
         </div>
         <div>
-          <span>工作模型用量折算 / 总预算</span>
+          <span>
+            {subscriptionActive && used === 0 && pending === 0
+              ? "工作模型费用"
+              : "工作模型用量折算 / 总预算"}
+          </span>
           <strong>
-            {pending && used === 0 ? "待核算" : money(used)} / ¥{g.budget}
+            {subscriptionActive && used === 0 && pending === 0
+              ? "个人订阅 · ¥0.00"
+              : `${pending && used === 0 ? "待核算" : money(used)} / ¥${g.budget}`}
           </strong>
         </div>
         <div>
@@ -883,6 +944,7 @@ function GoalDetail({
           task={task}
           canContinue={g.activeId === round.id && g.status === "ACTIVE"}
           refresh={refresh}
+          subscriptionActive={subscriptionActive}
         />
       )}
       {g.status === "REVIEW" && round?.id === g.activeId && (
@@ -898,10 +960,18 @@ function GoalDetail({
   );
 }
 
-export function AssistantGoals({ draft, onDismiss, initialId }: {
+export function AssistantGoals({
+  draft,
+  onDismiss,
+  initialId,
+  subscriptionActive = false,
+  subscriptionSummary = "",
+}: {
   initialId?: string;
   draft?: GoalHandoff;
   onDismiss?: (submitted?: string[] | "chat") => void;
+  subscriptionActive?: boolean;
+  subscriptionSummary?: string;
 } = {}) {
   const user = useUser();
   const [selected, setSelected] = useState(initialId ?? ""),
@@ -936,6 +1006,8 @@ export function AssistantGoals({ draft, onDismiss, initialId }: {
         <Editor
           key={draft?.requestId ?? "new"}
           draft={draft}
+          subscriptionActive={subscriptionActive}
+          subscriptionSummary={subscriptionSummary}
           chatOnly={draft?.suggestion ? () => onDismiss?.("chat") : undefined}
           cancel={draft ? () => onDismiss?.() : current ? () => setCreating(false) : undefined}
           onCreated={(id, submitted) => {
@@ -957,7 +1029,12 @@ export function AssistantGoals({ draft, onDismiss, initialId }: {
             <Button type="text" aria-label="刷新目标" icon={<ReloadOutlined />} onClick={refresh} />
             <Button icon={<PlusOutlined />} type="primary" onClick={() => setCreating(true)}>新建目标</Button>
           </nav>
-          <GoalDetail key={current.id} goal={current} refresh={refresh} />
+          <GoalDetail
+            key={current.id}
+            goal={current}
+            refresh={refresh}
+            subscriptionActive={subscriptionActive}
+          />
         </div>
       ) : null}
     </section>

@@ -4,7 +4,7 @@
  * 2. 编排与底图（并发底图生成进度 + 单模块状态点与独立重绘）
  * 3. 排版与导出（手机长图沉浸预演 + 0 元秒改商业样式与文字 + 平台切片 ZIP 下载）
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   App,
@@ -43,6 +43,17 @@ import {
   UserOutlined,
 } from "@ant-design/icons";
 import { queryClient } from "../api";
+import {
+  canUseLocalDetailStudio,
+  clearDetailLocalSessions,
+  loadDetailLocalThumb,
+  openDetailLocalFolder,
+  openDetailLocalOutput,
+  prepareDetailLocalAiFile,
+  runDetailLocalCompose,
+  type DetailLocalComposeResult,
+  type DetailLocalFolderSession,
+} from "../desktop-client";
 import { AssetInput } from "./components";
 import { assetUrl, studioApi, stateText, type Item } from "./api";
 import "./detail-studio.css";
@@ -243,6 +254,44 @@ export function DetailStudio({
   const [activeFlatlaySlot, setActiveFlatlaySlot] = useState<FlatlaySlot>("front");
   const [flatlayUploading, setFlatlayUploading] = useState(0);
 
+  // Windows 小序桌面端本机素材文件夹直连（0 上传选图、纯本机精修排版切片、AI 生图按需轻传）
+  const localStudioSupported = canUseLocalDetailStudio();
+  const [localFolder, setLocalFolder] = useState<DetailLocalFolderSession>();
+  const [localThumbs, setLocalThumbs] = useState<Record<string, string>>({});
+  const [localToCloudMap, setLocalToCloudMap] = useState<Record<string, string>>({});
+  const [localBindings, setLocalBindings] = useState<{
+    person: string[];
+    product: string[];
+    brand: string[];
+    scene: string[];
+    flatlay: Record<FlatlaySlot, string[]>;
+  }>({
+    person: [],
+    product: [],
+    brand: [],
+    scene: [],
+    flatlay: { front: [], back: [], side: [], detail: [] },
+  });
+  const [localComposeProgress, setLocalComposeProgress] = useState<{
+    percent: number;
+    stage: string;
+  }>();
+  const [localComposeResult, setLocalComposeResult] =
+    useState<DetailLocalComposeResult>();
+  const [localComposedPreviews, setLocalComposedPreviews] = useState<
+    Record<string, string>
+  >({});
+  const thumbUrlsRef = useRef<string[]>([]);
+  const previewUrlsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    return () => {
+      for (const u of thumbUrlsRef.current) URL.revokeObjectURL(u);
+      for (const u of previewUrlsRef.current) URL.revokeObjectURL(u);
+      void clearDetailLocalSessions().catch(() => {});
+    };
+  }, []);
+
   // 反向沉淀至工作台创作资产库弹窗状态
   const [syncVaultOpen, setSyncVaultOpen] = useState(false);
   const [syncVaultKind, setSyncVaultKind] = useState<"garment" | "prop" | "scene">("scene");
@@ -303,6 +352,397 @@ export function DetailStudio({
   const productionMode: ProductionMode =
     draft.productionMode === "model_retouch" ? "model_retouch" : "flatlay_ai";
   const isModelRetouch = productionMode === "model_retouch";
+
+  const localItemById = useMemo(() => {
+    const map = new Map<string, DetailLocalFolderSession["items"][number]>();
+    for (const item of localFolder?.items || []) map.set(item.id, item);
+    return map;
+  }, [localFolder]);
+
+  const totalLocalBoundCount = useMemo(
+    () =>
+      localBindings.person.length +
+      localBindings.product.length +
+      localBindings.brand.length +
+      localBindings.scene.length +
+      localBindings.flatlay.front.length +
+      localBindings.flatlay.back.length +
+      localBindings.flatlay.side.length +
+      localBindings.flatlay.detail.length,
+    [localBindings],
+  );
+
+  const pickLocalFolder = async () => {
+    setBusy("local-open");
+    try {
+      const session = await openDetailLocalFolder();
+      if (!session) return;
+      for (const u of thumbUrlsRef.current) URL.revokeObjectURL(u);
+      thumbUrlsRef.current = [];
+      setLocalThumbs({});
+      setLocalToCloudMap({});
+      setLocalFolder(session);
+
+      // 按文件名智能归类至对应槽位，零上传即可直接预览与本机排版
+      const person: string[] = [];
+      const product: string[] = [];
+      const brand: string[] = [];
+      const scene: string[] = [];
+      const flatlay: Record<FlatlaySlot, string[]> = {
+        front: [],
+        back: [],
+        side: [],
+        detail: [],
+      };
+      for (const item of session.items) {
+        if (item.suggestedRole === "model") person.push(item.id);
+        else if (item.suggestedRole === "brand") brand.push(item.id);
+        else if (item.suggestedRole === "scene") scene.push(item.id);
+        else if (item.suggestedRole === "back") flatlay.back.push(item.id);
+        else if (item.suggestedRole === "side") flatlay.side.push(item.id);
+        else if (item.suggestedRole === "detail") flatlay.detail.push(item.id);
+        else {
+          if (isModelRetouch) product.push(item.id);
+          else flatlay.front.push(item.id);
+        }
+      }
+      // 模式一下若文件名没有显式含“模特”，默认把正面未分类图视为真人实拍主图
+      if (isModelRetouch && !person.length && product.length) {
+        person.push(...product.splice(0, 15));
+      }
+      setLocalBindings({ person, product, brand, scene, flatlay });
+      patch({ localFolderHint: { folderName: session.folderName } });
+      message.success(
+        `已直连本机文件夹「${session.folderName}」（共 ${session.total} 张，0 上传）`,
+      );
+
+      // 异步懒加载前 40 张本机轻量缩略图
+      const previewItems = session.items.slice(0, 40);
+      void (async () => {
+        for (const item of previewItems) {
+          try {
+            const url = await loadDetailLocalThumb(session.sessionId, item.id);
+            thumbUrlsRef.current.push(url);
+            setLocalThumbs((prev) => ({ ...prev, [item.id]: url }));
+          } catch {
+            // 单张缩略图失败不影响整批使用
+          }
+        }
+      })();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "读取本机文件夹失败");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const disconnectLocalFolder = async () => {
+    for (const u of thumbUrlsRef.current) URL.revokeObjectURL(u);
+    thumbUrlsRef.current = [];
+    for (const u of previewUrlsRef.current) URL.revokeObjectURL(u);
+    previewUrlsRef.current = [];
+    setLocalThumbs({});
+    setLocalComposedPreviews({});
+    setLocalComposeResult(undefined);
+    setLocalComposeProgress(undefined);
+    setLocalToCloudMap({});
+    setLocalFolder(undefined);
+    setLocalBindings({
+      person: [],
+      product: [],
+      brand: [],
+      scene: [],
+      flatlay: { front: [], back: [], side: [], detail: [] },
+    });
+    await clearDetailLocalSessions().catch(() => {});
+  };
+
+  const removeLocalBinding = (
+    bucket: "person" | "product" | "brand" | "scene",
+    fileId: string,
+  ) => {
+    setLocalBindings((prev) => ({
+      ...prev,
+      [bucket]: prev[bucket].filter((id) => id !== fileId),
+    }));
+  };
+
+  const cycleLocalFlatlaySlot = (currentSlot: FlatlaySlot, fileId: string) => {
+    const order: FlatlaySlot[] = ["front", "back", "side", "detail"];
+    const nextSlot = order[(order.indexOf(currentSlot) + 1) % order.length];
+    setLocalBindings((prev) => ({
+      ...prev,
+      flatlay: {
+        ...prev.flatlay,
+        [currentSlot]: prev.flatlay[currentSlot].filter((id) => id !== fileId),
+        [nextSlot]: prev.flatlay[nextSlot].includes(fileId)
+          ? prev.flatlay[nextSlot]
+          : [...prev.flatlay[nextSlot], fileId],
+      },
+    }));
+  };
+
+  const renderLocalBucketStrip = (bucket: "person" | "product" | "brand" | "scene") => {
+    const ids = localBindings[bucket] || [];
+    if (!ids.length) return null;
+    return (
+      <div className="dst-local-thumbs">
+        {ids.map((fid) => {
+          const meta = localItemById.get(fid);
+          const thumbUrl = localThumbs[fid];
+          return (
+            <div key={fid} className="dst-local-thumb-chip" title={meta?.relativePath || fid}>
+              {thumbUrl ? (
+                <img src={thumbUrl} alt={meta?.name || "本机图片"} />
+              ) : (
+                <div className="dst-local-thumb-placeholder">
+                  <FolderOpenOutlined />
+                </div>
+              )}
+              <span className="dst-local-badge">本机</span>
+              <Button
+                type="text"
+                size="small"
+                aria-label={`移除本机图片 ${meta?.name || ""}`}
+                icon={<DeleteOutlined />}
+                onClick={() => removeLocalBinding(bucket, fid)}
+              />
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const removeLocalFlatlayItem = (slot: FlatlaySlot, fileId: string) => {
+    setLocalBindings((prev) => ({
+      ...prev,
+      flatlay: {
+        ...prev.flatlay,
+        [slot]: prev.flatlay[slot].filter((id) => id !== fileId),
+      },
+    }));
+  };
+
+  const buildLocalDefaultModules = (): Item[] => {
+    const pName = draft.product?.name || draft.name || "新品详情";
+    const sub = [draft.product?.category, draft.product?.primaryColor]
+      .filter(Boolean)
+      .join(" · ");
+    const makeMod = (id: string, name: string, type: string, headline = "", subheadline = "", body = ""): Item => ({
+      id,
+      name,
+      type,
+      enabled: true,
+      content: { headline, subheadline, body },
+      overlay: { enabled: true, theme: globalTheme },
+    });
+    if (isModelRetouch) {
+      return [
+        makeMod("DP-01", "首屏开篇", "hero", pName, sub),
+        makeMod("DP-02", "穿搭展示", "styling", `${pName} · 穿搭展示`),
+        makeMod("DP-03A", "面料成分", "material", draft.product?.material ? `面料：${draft.product.material}` : "面料成分档案"),
+        makeMod("DP-03B", "尺码表", "size", "实测尺码参考"),
+        makeMod("DP-04", "细节精修", "detail", "工艺与版型细节"),
+        makeMod("DP-06A", "全景展示", "model", "上身版型效果"),
+        makeMod("DP-07", "品牌收尾", "ending", draft.brand?.name || pName, "", draft.brand?.story || draft.brand?.intro || ""),
+      ];
+    }
+    return [
+      makeMod("DP-01", "首屏主视觉", "hero", pName, sub),
+      makeMod("DP-02", "立体廓形展示", "styling", `${pName} · 立体廓形`),
+      makeMod("DP-03A", "面料成分", "material", draft.product?.material ? `面料：${draft.product.material}` : "面料成分档案"),
+      makeMod("DP-03B", "实测尺码表", "size", "实测尺码参考"),
+      makeMod("DP-04A", "高清工艺细节", "detail", "面料与走线特写"),
+      makeMod("DP-04B", "背面与侧面剪裁", "detail", "立体版型解析"),
+      makeMod("DP-07", "品牌收尾", "ending", draft.brand?.name || pName, "", draft.brand?.story || draft.brand?.intro || ""),
+    ];
+  };
+
+  /** 纯本机离线执行精修、矢量排版、数据卡与平台自动切片导出（0 上传、0 下载 ZIP） */
+  const runLocalComposeNow = async (platformOverride?: string) => {
+    if (!localFolder) {
+      message.warning("请先点击「选择本机文件夹（0 上传）」关联本地素材");
+      return;
+    }
+    const targetModules = (
+      enabledModules.length ? enabledModules : buildLocalDefaultModules()
+    );
+    const modelPool = localBindings.person.length
+      ? localBindings.person
+      : [
+          ...localBindings.product,
+          ...localBindings.flatlay.front,
+          ...localBindings.flatlay.side,
+          ...localBindings.flatlay.back,
+          ...localBindings.flatlay.detail,
+        ];
+    const flatlayAll = [
+      ...localBindings.flatlay.front,
+      ...localBindings.flatlay.side,
+      ...localBindings.flatlay.back,
+      ...localBindings.flatlay.detail,
+      ...localBindings.product,
+    ];
+    let poolIdx = 0;
+    const payloadModules = targetModules.map((mod) => {
+      let localFileId: string | undefined;
+      if (!PURE_DATA_TYPES.has(mod.type)) {
+        if (isModelRetouch) {
+          localFileId = modelPool.length
+            ? modelPool[poolIdx++ % modelPool.length]
+            : undefined;
+        } else {
+          if (mod.id === "DP-04B" || mod.id === "DP-06C" || mod.shot?.angle === "back") {
+            localFileId =
+              localBindings.flatlay.back[0] ||
+              localBindings.flatlay.side[0] ||
+              flatlayAll[0];
+          } else if (mod.id === "DP-04A" || mod.id === "DP-04" || mod.type === "detail") {
+            localFileId = localBindings.flatlay.detail[0] || flatlayAll[0];
+          } else if (mod.id === "DP-06E" || mod.shot?.angle === "side") {
+            localFileId = localBindings.flatlay.side[0] || flatlayAll[0];
+          } else {
+            localFileId = flatlayAll.length
+              ? flatlayAll[poolIdx++ % flatlayAll.length]
+              : undefined;
+          }
+        }
+      }
+      return {
+        id: mod.id,
+        name: mod.name,
+        type: mod.type,
+        enabled: true,
+        content: mod.content || {},
+        overlay: {
+          ...mod.overlay,
+          enabled: mod.overlay?.enabled !== false,
+          theme: mod.overlay?.theme || globalTheme,
+        },
+        ...(localFileId ? { localFileId } : {}),
+      };
+    });
+
+    if (!draft.modules?.length) {
+      patch({ modules: targetModules });
+      if (targetModules[0]?.id) setSelectedModuleId(targetModules[0].id);
+    }
+
+    setBusy("local-compose");
+    setLocalComposeProgress({ percent: 5, stage: "正在启动本机精修排版引擎…" });
+    try {
+      const targetPlatform = platformOverride || draft.platformPreset || "taobao";
+      const { result, previewObjectUrls } = await runDetailLocalCompose(
+        {
+          sessionId: localFolder.sessionId,
+          platform: targetPlatform,
+          theme: globalTheme,
+          autoRetouch: isModelRetouch ? autoRetouch : true,
+          project: {
+            id: draft.id,
+            name: draft.name,
+            renderMode: draft.renderMode || "layered",
+            productionMode,
+            platformPreset: targetPlatform,
+            outputRatios: draft.outputRatios,
+            brand: draft.brand,
+            product: draft.product,
+          },
+          modules: payloadModules,
+        },
+        (info) => setLocalComposeProgress(info),
+      );
+      for (const u of previewUrlsRef.current) URL.revokeObjectURL(u);
+      previewUrlsRef.current = Object.values(previewObjectUrls);
+      setLocalComposedPreviews(previewObjectUrls);
+      setLocalComposeResult(result);
+      setPreviewMode("composed");
+      setStep("compose");
+      message.success(
+        `本机精修排版与切片已完成（${result.fileCount} 个文件，耗时 ${result.durationSec}s，0 上传）`,
+      );
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "本机精修排版失败");
+    } finally {
+      setBusy("");
+      setLocalComposeProgress(undefined);
+    }
+  };
+
+  /** 仅在点击云端 AI 生图时按需将本机图片缩放轻传（≤1600px JPEG，带幂等缓存避免重复上传） */
+  const ensureLocalAssetsSyncedForCloud = async (): Promise<Item> => {
+    if (!localFolder || totalLocalBoundCount === 0) return draft;
+    const allIds = [
+      ...new Set([
+        ...localBindings.person,
+        ...localBindings.product,
+        ...localBindings.brand,
+        ...localBindings.scene,
+        ...localBindings.flatlay.front,
+        ...localBindings.flatlay.back,
+        ...localBindings.flatlay.side,
+        ...localBindings.flatlay.detail,
+      ]),
+    ];
+    const missing = allIds.filter((id) => !localToCloudMap[id]);
+    if (!missing.length) return draft;
+
+    const nextMap = { ...localToCloudMap };
+    message.loading({
+      key: "local-ai-sync",
+      content: `正在按需轻传 ${missing.length} 张参考图供 AI 模型使用…`,
+      duration: 0,
+    });
+    try {
+      for (let i = 0; i < missing.length; i++) {
+        const fid = missing[i];
+        const file = await prepareDetailLocalAiFile(localFolder.sessionId, fid, 1600);
+        const form = new FormData();
+        form.set("file", file);
+        form.set("kind", "product");
+        const uploaded = await studioApi("/assets", "POST", form);
+        nextMap[fid] = uploaded.path;
+      }
+      setLocalToCloudMap(nextMap);
+      const mapIds = (ids: string[]) => ids.map((id) => nextMap[id]).filter(Boolean);
+      const nextFlatlay = {
+        front: [...new Set([...(draft.flatlayAssets?.front || []), ...mapIds(localBindings.flatlay.front)])].slice(0, 15),
+        back: [...new Set([...(draft.flatlayAssets?.back || []), ...mapIds(localBindings.flatlay.back)])].slice(0, 15),
+        side: [...new Set([...(draft.flatlayAssets?.side || []), ...mapIds(localBindings.flatlay.side)])].slice(0, 15),
+        detail: [...new Set([...(draft.flatlayAssets?.detail || []), ...mapIds(localBindings.flatlay.detail)])].slice(0, 15),
+      };
+      const nextDraft: Item = {
+        ...draft,
+        flatlayAssets: nextFlatlay,
+        assets: {
+          ...draft.assets,
+          person: [...new Set([...(draft.assets?.person || []), ...mapIds(localBindings.person)])].slice(0, 30),
+          product: [
+            ...new Set([
+              ...nextFlatlay.front,
+              ...nextFlatlay.back,
+              ...nextFlatlay.side,
+              ...nextFlatlay.detail,
+              ...(draft.assets?.product || []),
+              ...mapIds(localBindings.product),
+            ]),
+          ].slice(0, 30),
+          brand: [...new Set([...(draft.assets?.brand || []), ...mapIds(localBindings.brand)])].slice(0, 30),
+          scene: [...new Set([...(draft.assets?.scene || []), ...mapIds(localBindings.scene)])].slice(0, 30),
+        },
+      };
+      const saved = await save(nextDraft);
+      message.success({
+        key: "local-ai-sync",
+        content: `已轻传 ${missing.length} 张参考图并提交 AI 任务`,
+      });
+      return saved;
+    } catch (e: unknown) {
+      message.destroy("local-ai-sync");
+      throw e;
+    }
+  };
 
   const mergeFlatlayProductIds = (nextFlatlay: Record<FlatlaySlot, string[]>) =>
     [
@@ -486,9 +926,14 @@ export function DetailStudio({
   ) => {
     setBusy(action);
     try {
-      await save();
+      let current = draft;
+      if (action === "generate" && localFolder && totalLocalBoundCount > 0) {
+        current = await ensureLocalAssetsSyncedForCloud();
+      } else {
+        current = await save();
+      }
       const result = await studioApi(
-        `/detail-projects/${draft.id}/${action}`,
+        `/detail-projects/${current.id}/${action}`,
         "POST",
         input,
       );
@@ -732,14 +1177,24 @@ export function DetailStudio({
 
   const primaryAction =
     step === "setup" ? (
-      <Button
-        type="primary"
-        icon={<ArrowRightOutlined />}
-        loading={busy === "plan-go"}
-        onClick={() => void goPlanAndGenerate()}
-      >
-        策划并进入下一步
-      </Button>
+      <Space size={8}>
+        {localFolder && totalLocalBoundCount > 0 && (
+          <Button
+            loading={busy === "local-compose"}
+            onClick={() => void runLocalComposeNow()}
+          >
+            本机精修排版（0 上传）
+          </Button>
+        )}
+        <Button
+          type="primary"
+          icon={<ArrowRightOutlined />}
+          loading={busy === "plan-go"}
+          onClick={() => void goPlanAndGenerate()}
+        >
+          策划并进入下一步
+        </Button>
+      </Space>
     ) : step === "generate" ? (
       <Space size={8}>
         <Button
@@ -750,6 +1205,14 @@ export function DetailStudio({
         >
           自动质检
         </Button>
+        {localFolder && totalLocalBoundCount > 0 && (
+          <Button
+            loading={busy === "local-compose"}
+            onClick={() => void runLocalComposeNow()}
+          >
+            本机精修排版（0 上传）
+          </Button>
+        )}
         {isModelRetouch && (
           <Button
             loading={busy === "compose"}
@@ -791,6 +1254,28 @@ export function DetailStudio({
         >
           自动质检
         </Button>
+        {localFolder && (
+          <Dropdown
+            menu={{
+              items: [
+                { key: "taobao", label: "本机导出 · 淘宝 / 天猫（750px 切片）" },
+                { key: "vipshop", label: "本机导出 · 唯品会（790px）" },
+                { key: "douyin", label: "本机导出 · 抖音电商（1080px）" },
+                { key: "xiaohongshu", label: "本机导出 · 小红书（3:4）" },
+                { key: "original", label: "本机导出 · 原图 PNG 图层" },
+              ],
+              onClick: ({ key }) => void runLocalComposeNow(key),
+            }}
+          >
+            <Button
+              type="primary"
+              loading={busy === "local-compose"}
+              icon={<FolderOpenOutlined />}
+            >
+              本机刷新排版导出（0 上传）
+            </Button>
+          </Dropdown>
+        )}
         <Button
           loading={busy === "compose"}
           onClick={() =>
@@ -891,6 +1376,51 @@ export function DetailStudio({
           showIcon
           title="图像模型尚未配置，仍可先导入商品档案、编排模块并免费预览矢量数据卡排版。"
         />
+      )}
+
+      {localComposeProgress && (
+        <div className="dst-local-result-bar" role="status">
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <strong>{localComposeProgress.stage || "正在本机处理…"}</strong>
+            <Progress percent={localComposeProgress.percent} size="small" style={{ margin: "4px 0 0" }} />
+          </div>
+        </div>
+      )}
+
+      {localComposeResult && !localComposeProgress && (
+        <div className="dst-local-result-bar" role="status">
+          <div className="dst-local-bar-info">
+            <span className="dst-local-badge">本机成品</span>
+            <strong>{localComposeResult.localOutputDir}</strong>
+            <span>
+              共 {localComposeResult.fileCount} 个文件 · 耗时 {localComposeResult.durationSec}s · {localComposeResult.platformLabel}
+            </span>
+          </div>
+          <Space size={8}>
+            <Button
+              size="small"
+              icon={<FolderOpenOutlined />}
+              onClick={() =>
+                void openDetailLocalOutput(localComposeResult.localOutputDir, false).catch((e: unknown) =>
+                  message.error(e instanceof Error ? e.message : "打开目录失败"),
+                )
+              }
+            >
+              打开成品文件夹
+            </Button>
+            <Button
+              size="small"
+              type="primary"
+              onClick={() =>
+                void openDetailLocalOutput(localComposeResult.localOutputDir, true).catch((e: unknown) =>
+                  message.error(e instanceof Error ? e.message : "打开预览失败"),
+                )
+              }
+            >
+              浏览器预演
+            </Button>
+          </Space>
+        </div>
       )}
 
       {step === "setup" && (
@@ -1067,6 +1597,62 @@ export function DetailStudio({
               </Form.Item>
             </Form>
 
+            <div className={`dst-local-bar${localFolder ? " is-connected" : ""}`}>
+              {localStudioSupported ? (
+                localFolder ? (
+                  <>
+                    <div className="dst-local-bar-info">
+                      <span className="dst-local-badge">本机直连 · 0 上传</span>
+                      <strong>{localFolder.folderName}</strong>
+                      <span>
+                        已索引 {localFolder.total} 张原图（已关联 {totalLocalBoundCount} 张）
+                        {localFolder.truncated ? " · 已达 200 张上限" : ""}
+                      </span>
+                    </div>
+                    <Space size={6} wrap>
+                      <Button
+                        size="small"
+                        loading={busy === "local-open"}
+                        onClick={() => void pickLocalFolder()}
+                      >
+                        重选目录
+                      </Button>
+                      <Button
+                        size="small"
+                        onClick={() => void disconnectLocalFolder()}
+                      >
+                        断开
+                      </Button>
+                    </Space>
+                  </>
+                ) : (
+                  <>
+                    <div className="dst-local-bar-info">
+                      <strong>本机素材免上传直连</strong>
+                      <span>直接读取电脑原片路径，不上传云端即可精修排版切片；AI 生图时自动缩放轻传</span>
+                    </div>
+                    <Button
+                      size="small"
+                      icon={<FolderOpenOutlined />}
+                      loading={busy === "local-open"}
+                      onClick={() => void pickLocalFolder()}
+                    >
+                      选择本机文件夹（0 上传）
+                    </Button>
+                  </>
+                )
+              ) : (
+                <>
+                  <div className="dst-local-bar-info">
+                    <span>使用小序 Windows 桌面端（v1.19.4+）可直接关联本机文件夹 0 上传精修排版与切片导出</span>
+                  </div>
+                  <a href="/downloads/xuti-setup.exe" style={{ fontSize: 12 }}>
+                    下载桌面端
+                  </a>
+                </>
+              )}
+            </div>
+
             {isModelRetouch ? (
               <>
                 <div className="dst-mode-hint">
@@ -1161,31 +1747,69 @@ export function DetailStudio({
                         </>
                       );
 
-                    const metaStrip =
-                      key === "person" && (draft.person?.name || draft.linkedLibraries?.character?.name) ? (
-                        <div className="dst-lib-meta-strip">
-                          <strong>{draft.person?.name || draft.linkedLibraries?.character?.name}</strong>
-                          <span className="dst-lib-meta-text">
-                            {draft.person?.identityNotes || "已关联角色资料"}
-                          </span>
-                        </div>
-                      ) : key === "scene" && (draft.scene?.name || draft.scene?.notes) ? (
-                        <div className="dst-lib-meta-strip">
-                          <strong>{draft.scene?.name || draft.scene?.preset || "已选场景"}</strong>
-                          <span className="dst-lib-meta-text">
-                            {draft.scene?.notes || "已关联场景说明"}
-                          </span>
-                        </div>
-                      ) : key === "brand" && (draft.assetDocuments?.brand?.length > 0 || draft.brand?.name) ? (
-                        <div className="dst-lib-meta-strip">
-                          <strong>{draft.brand?.name || "品牌资料"}</strong>
-                          <span className="dst-lib-meta-text">
-                            {draft.assetDocuments?.brand?.length
-                              ? `已挂载 ${draft.assetDocuments.brand.length} 份参考文档`
-                              : draft.brand?.tone || draft.brand?.intro || "已设置品牌资料"}
-                          </span>
+                    const localKeyIds = localBindings[key] || [];
+                    const localStrip =
+                      localKeyIds.length > 0 ? (
+                        <div className="dst-local-thumbs">
+                          {localKeyIds.map((fid) => {
+                            const meta = localItemById.get(fid);
+                            const thumbUrl = localThumbs[fid];
+                            return (
+                              <div key={fid} className="dst-local-thumb-chip" title={meta?.relativePath || fid}>
+                                {thumbUrl ? (
+                                  <img src={thumbUrl} alt={meta?.name || "本机图片"} />
+                                ) : (
+                                  <div className="dst-local-thumb-placeholder">
+                                    <FolderOpenOutlined />
+                                  </div>
+                                )}
+                                <span className="dst-local-badge">本机</span>
+                                <Button
+                                  type="text"
+                                  size="small"
+                                  aria-label={`移除本机图片 ${meta?.name || ""}`}
+                                  icon={<DeleteOutlined />}
+                                  onClick={() => removeLocalBinding(key, fid)}
+                                />
+                              </div>
+                            );
+                          })}
                         </div>
                       ) : undefined;
+                    const metaStrip =
+                      key === "person" && (draft.person?.name || draft.linkedLibraries?.character?.name) ? (
+                        <>
+                          <div className="dst-lib-meta-strip">
+                            <strong>{draft.person?.name || draft.linkedLibraries?.character?.name}</strong>
+                            <span className="dst-lib-meta-text">
+                              {draft.person?.identityNotes || "已关联角色资料"}
+                            </span>
+                          </div>
+                          {localStrip}
+                        </>
+                      ) : key === "scene" && (draft.scene?.name || draft.scene?.notes) ? (
+                        <>
+                          <div className="dst-lib-meta-strip">
+                            <strong>{draft.scene?.name || draft.scene?.preset || "已选场景"}</strong>
+                            <span className="dst-lib-meta-text">
+                              {draft.scene?.notes || "已关联场景说明"}
+                            </span>
+                          </div>
+                          {localStrip}
+                        </>
+                      ) : key === "brand" && (draft.assetDocuments?.brand?.length > 0 || draft.brand?.name) ? (
+                        <>
+                          <div className="dst-lib-meta-strip">
+                            <strong>{draft.brand?.name || "品牌资料"}</strong>
+                            <span className="dst-lib-meta-text">
+                              {draft.assetDocuments?.brand?.length
+                                ? `已挂载 ${draft.assetDocuments.brand.length} 份参考文档`
+                                : draft.brand?.tone || draft.brand?.intro || "已设置品牌资料"}
+                            </span>
+                          </div>
+                          {localStrip}
+                        </>
+                      ) : localStrip;
 
                     return (
                       <AssetInput
@@ -1257,7 +1881,8 @@ export function DetailStudio({
 
                         <div className="dst-flatlay-pills" role="tablist" aria-label="默认上传视角">
                           {FLATLAY_SLOT_CONFIG.map((slot) => {
-                            const count = flatlay[slot.key].length;
+                            const count =
+                              flatlay[slot.key].length + localBindings.flatlay[slot.key].length;
                             const active = activeFlatlaySlot === slot.key;
                             return (
                               <button
@@ -1275,8 +1900,43 @@ export function DetailStudio({
                           })}
                         </div>
 
-                        {flatlayItems.length > 0 && (
+                        {(flatlayItems.length > 0 ||
+                          FLATLAY_SLOT_CONFIG.some((s) => localBindings.flatlay[s.key].length > 0)) && (
                           <div className="dst-flatlay-items">
+                            {FLATLAY_SLOT_CONFIG.flatMap((slot) =>
+                              localBindings.flatlay[slot.key].map((fid) => {
+                                const meta = localItemById.get(fid);
+                                const thumbUrl = localThumbs[fid];
+                                return (
+                                  <div key={`local-${slot.key}-${fid}`} className="dst-flatlay-chip">
+                                    {thumbUrl ? (
+                                      <img src={thumbUrl} alt={slot.shortLabel} />
+                                    ) : (
+                                      <div className="dst-local-thumb-placeholder">
+                                        <FolderOpenOutlined />
+                                      </div>
+                                    )}
+                                    <span className="dst-local-badge">本机</span>
+                                    <Tooltip title="点击切换视角（正面 / 背面 / 侧面 / 细节）">
+                                      <button
+                                        type="button"
+                                        className="dst-flatlay-slot-btn"
+                                        onClick={() => cycleLocalFlatlaySlot(slot.key, fid)}
+                                      >
+                                        {slot.shortLabel} · {meta?.name || "原片"}
+                                      </button>
+                                    </Tooltip>
+                                    <Button
+                                      type="text"
+                                      size="small"
+                                      aria-label={`移除本机${slot.shortLabel}图`}
+                                      icon={<DeleteOutlined />}
+                                      onClick={() => removeLocalFlatlayItem(slot.key, fid)}
+                                    />
+                                  </div>
+                                );
+                              }),
+                            )}
                             {flatlayItems.map((item) => (
                               <div key={`${item.slot}-${item.id}`} className="dst-flatlay-chip">
                                 <a
@@ -1362,18 +2022,21 @@ export function DetailStudio({
                           </Button>
                         }
                         metaStrip={
-                          <div className="dst-lib-meta-strip">
-                            <strong>
-                              {personIds.length
-                                ? draft.person?.name || draft.linkedLibraries?.character?.name || "已选虚拟模特"
-                                : "静物模式"}
-                            </strong>
-                            <span className="dst-lib-meta-text">
-                              {personIds.length
-                                ? "已开启 AI 虚拟试穿"
-                                : "不选生成静物大片，选角色自动虚拟试穿"}
-                            </span>
-                          </div>
+                          <>
+                            <div className="dst-lib-meta-strip">
+                              <strong>
+                                {personIds.length || localBindings.person.length
+                                  ? draft.person?.name || draft.linkedLibraries?.character?.name || "已选虚拟模特"
+                                  : "静物模式"}
+                              </strong>
+                              <span className="dst-lib-meta-text">
+                                {personIds.length || localBindings.person.length
+                                  ? "已开启 AI 虚拟试穿"
+                                  : "不选生成静物大片，选角色自动虚拟试穿"}
+                              </span>
+                            </div>
+                            {renderLocalBucketStrip("person")}
+                          </>
                         }
                         files={personIds.map((id: string) => ({
                           path: id,
@@ -1418,15 +2081,20 @@ export function DetailStudio({
                           </>
                         }
                         metaStrip={
-                          draft.assetDocuments?.brand?.length > 0 || draft.brand?.name ? (
-                            <div className="dst-lib-meta-strip">
-                              <strong>{draft.brand?.name || "品牌资料"}</strong>
-                              <span className="dst-lib-meta-text">
-                                {draft.assetDocuments?.brand?.length
-                                  ? `已挂载 ${draft.assetDocuments.brand.length} 份参考文档`
-                                  : draft.brand?.tone || draft.brand?.intro || "已设置品牌资料"}
-                              </span>
-                            </div>
+                          draft.assetDocuments?.brand?.length > 0 || draft.brand?.name || localBindings.brand.length > 0 ? (
+                            <>
+                              {(draft.assetDocuments?.brand?.length > 0 || draft.brand?.name) && (
+                                <div className="dst-lib-meta-strip">
+                                  <strong>{draft.brand?.name || "品牌资料"}</strong>
+                                  <span className="dst-lib-meta-text">
+                                    {draft.assetDocuments?.brand?.length
+                                      ? `已挂载 ${draft.assetDocuments.brand.length} 份参考文档`
+                                      : draft.brand?.tone || draft.brand?.intro || "已设置品牌资料"}
+                                  </span>
+                                </div>
+                              )}
+                              {renderLocalBucketStrip("brand")}
+                            </>
                           ) : undefined
                         }
                         files={brandIds.map((id: string) => ({
@@ -1479,13 +2147,18 @@ export function DetailStudio({
                           </>
                         }
                         metaStrip={
-                          draft.scene?.name || draft.scene?.notes ? (
-                            <div className="dst-lib-meta-strip">
-                              <strong>{draft.scene?.name || draft.scene?.preset || "已选场景"}</strong>
-                              <span className="dst-lib-meta-text">
-                                {draft.scene?.notes || "已关联场景说明"}
-                              </span>
-                            </div>
+                          draft.scene?.name || draft.scene?.notes || localBindings.scene.length > 0 ? (
+                            <>
+                              {(draft.scene?.name || draft.scene?.notes) && (
+                                <div className="dst-lib-meta-strip">
+                                  <strong>{draft.scene?.name || draft.scene?.preset || "已选场景"}</strong>
+                                  <span className="dst-lib-meta-text">
+                                    {draft.scene?.notes || "已关联场景说明"}
+                                  </span>
+                                </div>
+                              )}
+                              {renderLocalBucketStrip("scene")}
+                            </>
                           ) : undefined
                         }
                         files={sceneIds.map((id: string) => ({
@@ -2028,6 +2701,8 @@ export function DetailStudio({
                 .map((mod) => {
                 const job = latestJobForModule(outputs, mod.id);
                 const rawId = job?.status === "done" ? job.outputAssetId : undefined;
+                const localPreviewUrl =
+                  previewMode === "composed" ? localComposedPreviews[mod.id] : undefined;
                 const displayId =
                   previewMode === "composed"
                     ? mod.composedAssetId || rawId
@@ -2039,11 +2714,13 @@ export function DetailStudio({
                     className={`dst-phone-slice${selectedModule?.id === mod.id ? " is-selected" : ""}`}
                     onClick={() => setSelectedModuleId(mod.id)}
                   >
-                    {displayId ? (
+                    {localPreviewUrl ? (
+                      <img src={localPreviewUrl} alt={mod.name} />
+                    ) : displayId ? (
                       <img src={assetUrl(displayId)} alt={mod.name} />
                     ) : (
                       <div className="dst-phone-placeholder">
-                        {mod.name} · 点击右侧「刷新排版（免费）」生成
+                        {mod.name} · {localFolder ? "点击顶部「本机刷新排版导出」生成" : "点击右侧「刷新排版（免费）」生成"}
                       </div>
                     )}
                   </button>

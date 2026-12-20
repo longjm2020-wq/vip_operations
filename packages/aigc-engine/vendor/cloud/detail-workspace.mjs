@@ -112,6 +112,14 @@ function cleanProject(store, user, input, previous) {
   } else {
     project.productArchive = previous?.productArchive;
   }
+  if (project.localFolderHint === undefined) {
+    project.localFolderHint = previous?.localFolderHint ? structuredClone(previous.localFolderHint) : undefined;
+  } else if (project.localFolderHint && typeof project.localFolderHint === "object" && typeof project.localFolderHint.folderName === "string" && project.localFolderHint.folderName.trim()) {
+    // 仅保存本机文件夹显示名作为线索，严禁将本机绝对路径写入云端数据库
+    project.localFolderHint = { folderName: project.localFolderHint.folderName.trim().slice(0, 120) };
+  } else {
+    delete project.localFolderHint;
+  }
   if (!project.imageModelId || (previous?.imageModelId === project.imageModelId && !imageModelAvailable(project.imageModelId)))
     project.imageModelId = DEFAULT_IMAGE_MODEL;
   const model = imageModel({ model: project.imageModelId });

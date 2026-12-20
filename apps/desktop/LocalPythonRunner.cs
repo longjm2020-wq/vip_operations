@@ -45,6 +45,7 @@ static class LocalPythonRunner {
         if (scriptKind == "retouch_batch") fileName = "retouch_batch.py";
         else if (scriptKind == "video_edit_batch") fileName = "video_edit_batch.py";
         else if (scriptKind == "silent_data_batch") fileName = "silent_data_batch.py";
+        else if (scriptKind == "detail_compose_local") fileName = "detail_compose_local.py";
         else throw new InvalidOperationException("不支持的本机脚本类型：" + scriptKind);
 
         string baseDir = AppDomain.CurrentDomain.BaseDirectory;
@@ -1029,6 +1030,65 @@ static class LocalPythonRunner {
         }
     }
 
+    public static async Task<Dictionary<string, object>> RunDetailComposeLocalAsync(
+        string inputDir,
+        Dictionary<string, object> configBody,
+        Action<int, string> onProgress,
+        CancellationToken ct
+    ) {
+        string validatedDir = ValidateLocalDir(inputDir);
+        string scriptPath = ResolveScriptPath("detail_compose_local");
+        string pythonExe = await EnsureEnvironmentAsync(onProgress, ct).ConfigureAwait(false);
+        string tempDir = Path.Combine(Path.GetTempPath(), "xuti-detail-compose-" + Guid.NewGuid().ToString("N"));
+        string previewDir = Path.Combine(tempDir, "previews");
+        string configPath = Path.Combine(tempDir, "config.json");
+        string manifestPath = Path.Combine(tempDir, "manifest.json");
+        Directory.CreateDirectory(previewDir);
+
+        var serializer = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+        configBody["inputDir"] = validatedDir;
+        configBody["previewDir"] = previewDir;
+        configBody["manifestPath"] = manifestPath;
+        File.WriteAllText(configPath, serializer.Serialize(configBody), Utf8NoBom);
+
+        var procRes = await RunProcessAsync(
+            pythonExe,
+            new[] { "-u", scriptPath, "--config", configPath },
+            validatedDir,
+            line => {
+                if (line.StartsWith("PROGRESS ")) {
+                    string rest = line.Substring(9).Trim();
+                    int sp = rest.IndexOf(' ');
+                    int pct = 20;
+                    string stage = rest;
+                    if (sp > 0) {
+                        int parsed;
+                        if (int.TryParse(rest.Substring(0, sp), out parsed)) {
+                            pct = Math.Max(0, Math.Min(100, parsed));
+                            stage = rest.Substring(sp + 1).Trim();
+                        }
+                    }
+                    if (onProgress != null) {
+                        try { onProgress(pct, stage); } catch {}
+                    }
+                }
+                return !ct.IsCancellationRequested;
+            },
+            ct,
+            300000
+        ).ConfigureAwait(false);
+
+        if (procRes.ExitCode != 0 || !File.Exists(manifestPath)) {
+            string errMsg = string.IsNullOrWhiteSpace(procRes.Stderr) ? procRes.Stdout : procRes.Stderr;
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch {}
+            throw new InvalidOperationException("本机详情页排版未完成：" + (string.IsNullOrWhiteSpace(errMsg) ? "未知错误" : errMsg.Trim()));
+        }
+
+        var manifest = AssistantForm.D(serializer.DeserializeObject(File.ReadAllText(manifestPath, Utf8NoBom)));
+        manifest["_tempDir"] = tempDir;
+        return manifest;
+    }
+
     static Task<ProcessResult> RunProcessAsync(
         string fileName,
         string[] args,
@@ -1152,7 +1212,8 @@ static class LocalPythonRunner {
         string retouchScript = ResolveScriptPath("retouch_batch");
         string videoScript = ResolveScriptPath("video_edit_batch");
         string silentScript = ResolveScriptPath("silent_data_batch");
-        if (!File.Exists(retouchScript) || !File.Exists(videoScript) || !File.Exists(silentScript)) {
+        string detailScript = ResolveScriptPath("detail_compose_local");
+        if (!File.Exists(retouchScript) || !File.Exists(videoScript) || !File.Exists(silentScript) || !File.Exists(detailScript)) {
             throw new Exception("Missing packaged Python runner scripts");
         }
         return 0;

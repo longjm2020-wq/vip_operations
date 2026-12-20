@@ -59,6 +59,7 @@ import {
   pollGoals,
 } from "../../apps/api/src/modules/workspace/assistant-goals.js";
 import { reserveGoalModel } from "../../apps/api/src/modules/workspace/goal-budget.js";
+import { shouldReserveGoalModelBudget } from "../../apps/api/src/modules/workspace/team-executor.js";
 import { claimAssistantRuns } from "../../apps/api/src/modules/workspace/employee-runtime.js";
 import { continueEmployeeTask } from "../../apps/api/src/modules/workspace/assistant-employees.js";
 import { goalCreateSchema } from "../../packages/contracts/src/assistant-goals.js";
@@ -168,6 +169,62 @@ describe("工作台目标", () => {
     expect(next.input.goal).toContain("退回1次");
     expect(next.input.goal).toContain("按验收标准自查");
     expect(next.input.goal).toContain("固定附件");
+  });
+  it("personal subscription skips goal RMB budget reservation while fallback cloud paths keep it", () => {
+    expect(
+      shouldReserveGoalModelBudget({
+        isGoal: false,
+        useSubscriptionModel: false,
+        hasConfidentialNotes: false,
+        hasPdf: false,
+        hasProfileModel: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReserveGoalModelBudget({
+        isGoal: true,
+        useSubscriptionModel: true,
+        hasConfidentialNotes: false,
+        hasPdf: false,
+        hasProfileModel: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldReserveGoalModelBudget({
+        isGoal: true,
+        useSubscriptionModel: false,
+        hasConfidentialNotes: false,
+        hasPdf: false,
+        hasProfileModel: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldReserveGoalModelBudget({
+        isGoal: true,
+        useSubscriptionModel: true,
+        hasConfidentialNotes: true,
+        hasPdf: false,
+        hasProfileModel: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldReserveGoalModelBudget({
+        isGoal: true,
+        useSubscriptionModel: true,
+        hasConfidentialNotes: false,
+        hasPdf: true,
+        hasProfileModel: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldReserveGoalModelBudget({
+        isGoal: true,
+        useSubscriptionModel: true,
+        hasConfidentialNotes: false,
+        hasPdf: false,
+        hasProfileModel: true,
+      }),
+    ).toBe(true);
   });
   it("reserves employee calls and money together or neither", async () => {
     await createGoal(owner, sample());

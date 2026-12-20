@@ -49,6 +49,7 @@ declare global {
       employeeAgents?: true;
       localSessionHub?: true;
       localMediaIndex?: true;
+      localDetailStudio?: true;
       localFolderPicker?: true;
       competitorCollector?: true;
     }>;
@@ -89,6 +90,242 @@ export function canCollectCompetitorLocally() {
 
 export function canUseLocalSessionHub() {
   return isDesktopClient() && window.xutiDesktop?.localSessionHub === true;
+}
+
+export function canUseLocalDetailStudio() {
+  return isDesktopClient() && window.xutiDesktop?.localDetailStudio === true;
+}
+
+export type DetailLocalRole =
+  | "front"
+  | "back"
+  | "side"
+  | "detail"
+  | "model"
+  | "scene"
+  | "brand";
+
+export type DetailLocalFileItem = {
+  id: string;
+  name: string;
+  relativePath: string;
+  suggestedRole: DetailLocalRole;
+  bytes: number;
+  modifiedAt: string;
+};
+
+export type DetailLocalFolderSession = {
+  sessionId: string;
+  folderName: string;
+  total: number;
+  truncated: boolean;
+  items: DetailLocalFileItem[];
+};
+
+export type DetailLocalComposeModuleResult = {
+  moduleId: string;
+  name: string;
+  previewUrl: string;
+  mime: string;
+  bytes: number;
+  width: number;
+  height: number;
+};
+
+export type DetailLocalComposeResult = {
+  localOutputDir: string;
+  previewHtmlPath: string;
+  platform: string;
+  platformLabel: string;
+  fileCount: number;
+  durationSec: number;
+  modules: DetailLocalComposeModuleResult[];
+};
+
+function requireDetailLocalBridge() {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!canUseLocalDetailStudio() || !bridge) {
+    throw new Error("请更新至最新版 XUTI Windows 桌面端（v1.19.4+）后使用本机免上传功能");
+  }
+  return bridge;
+}
+
+/** 打开原生目录选择器并扫描本机详情页素材文件夹（0 上传）。 */
+export function openDetailLocalFolder(
+  signal?: AbortSignal,
+): Promise<DetailLocalFolderSession | null> {
+  const bridge = requireDetailLocalBridge();
+  return requestDesktopBridge<DetailLocalFolderSession | null>(
+    bridge,
+    { action: "detail-local-open" },
+    {
+      timeout: 120000,
+      timeoutMessage: "选择本机素材文件夹超时，请重试",
+      failureMessage: "未能打开本机素材文件夹",
+      valid: (v): v is DetailLocalFolderSession | null =>
+        v === null ||
+        (typeof v === "object" &&
+          v !== null &&
+          typeof (v as DetailLocalFolderSession).sessionId === "string" &&
+          Array.isArray((v as DetailLocalFolderSession).items)),
+    },
+    signal,
+  );
+}
+
+/** 释放当前页面持有的本机详情页文件夹授权会话。 */
+export function clearDetailLocalSessions(): Promise<{ ok: boolean }> {
+  if (!canUseLocalDetailStudio() || !window.chrome?.webview) {
+    return Promise.resolve({ ok: true });
+  }
+  return requestDesktopBridge<{ ok: boolean }>(
+    window.chrome.webview,
+    { action: "detail-local-clear" },
+    {
+      timeout: 10000,
+      timeoutMessage: "释放本机会话超时",
+      failureMessage: "释放本机会话失败",
+      valid: (v): v is { ok: boolean } => typeof v === "object" && v !== null,
+    },
+  );
+}
+
+/** 加载本机详情页图片的轻量缩略图（返回同源 Blob ObjectURL，注意调用方释放）。 */
+export async function loadDetailLocalThumb(
+  sessionId: string,
+  fileId: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const bridge = requireDetailLocalBridge();
+  const delivery = await requestDesktopBridge<DesktopMediaDelivery>(
+    bridge,
+    { action: "detail-local-thumb", sessionId, fileId },
+    {
+      timeout: 60000,
+      timeoutMessage: "读取本机缩略图超时",
+      failureMessage: "读取本机缩略图失败",
+      valid: (v): v is DesktopMediaDelivery =>
+        validMediaDelivery(v as DesktopMediaDelivery, localMediaPreviewBytes),
+    },
+    signal,
+  );
+  const blob = await readDesktopDelivery(delivery, signal);
+  return URL.createObjectURL(blob);
+}
+
+/** 在本机将大体积原片无损缩放至 ≤maxDim px JPEG（供云端 AI 生图按需轻传）。 */
+export async function prepareDetailLocalAiFile(
+  sessionId: string,
+  fileId: string,
+  maxDim = 1600,
+  signal?: AbortSignal,
+): Promise<File> {
+  const bridge = requireDetailLocalBridge();
+  const delivery = await requestDesktopBridge<DesktopMediaDelivery>(
+    bridge,
+    { action: "detail-local-ai-file", sessionId, fileId, maxDim },
+    {
+      timeout: 90000,
+      timeoutMessage: "压缩本机参考图超时",
+      failureMessage: "压缩本机参考图失败",
+      valid: (v): v is DesktopMediaDelivery =>
+        validMediaDelivery(v as DesktopMediaDelivery, localMediaBytes),
+    },
+    signal,
+  );
+  const blob = await readDesktopDelivery(delivery, signal);
+  return new File([blob], delivery.name, { type: delivery.mime });
+}
+
+/** 在 Windows 桌面端纯本机执行电商详情页精修、排版、数据卡渲染与平台切片导出。 */
+export async function runDetailLocalCompose(
+  payload: {
+    sessionId: string;
+    platform: string;
+    theme: string;
+    autoRetouch: boolean;
+    project: Record<string, unknown>;
+    modules: Array<Record<string, unknown>>;
+  },
+  onProgress?: (info: { percent: number; stage: string }) => void,
+  signal?: AbortSignal,
+): Promise<{
+  result: DetailLocalComposeResult;
+  previewObjectUrls: Record<string, string>;
+}> {
+  const bridge = requireDetailLocalBridge();
+  const handleProgress = (event: MessageEvent) => {
+    const value = event.data;
+    if (
+      !value ||
+      value.channel !== "xuti-desktop" ||
+      value.eventType !== "detail-local-progress"
+    ) {
+      return;
+    }
+    onProgress?.({
+      percent: typeof value.percent === "number" ? value.percent : 0,
+      stage: typeof value.stage === "string" ? value.stage : "",
+    });
+  };
+  if (onProgress) bridge.addEventListener("message", handleProgress);
+  try {
+    const result = await requestDesktopBridge<DetailLocalComposeResult>(
+      bridge,
+      { action: "detail-local-compose", ...payload },
+      {
+        timeout: 300000,
+        timeoutMessage: "本机精修排版超时，请检查素材数量或重试",
+        failureMessage: "本机精修排版失败",
+        valid: (v): v is DetailLocalComposeResult =>
+          typeof v === "object" &&
+          v !== null &&
+          typeof (v as DetailLocalComposeResult).localOutputDir === "string" &&
+          Array.isArray((v as DetailLocalComposeResult).modules),
+      },
+      signal,
+    );
+    // 将同源一次性预览路由全部转为内存 Blob ObjectURL 供长图预演
+    const previewObjectUrls: Record<string, string> = {};
+    for (const mod of result.modules) {
+      try {
+        const blob = await readDesktopDelivery(
+          {
+            url: mod.previewUrl,
+            name: `${mod.moduleId}.jpg`,
+            mime: mod.mime,
+            bytes: mod.bytes,
+          },
+          signal,
+        );
+        previewObjectUrls[mod.moduleId] = URL.createObjectURL(blob);
+      } catch {
+        // 单张预览读取失败不阻塞本机成品目录打开
+      }
+    }
+    return { result, previewObjectUrls };
+  } finally {
+    if (onProgress) bridge.removeEventListener("message", handleProgress);
+  }
+}
+
+/** 打开本次会话由桌面端生成的详情页成品文件夹或 preview.html。 */
+export function openDetailLocalOutput(
+  outputDir: string,
+  openPreview = false,
+): Promise<{ ok: boolean }> {
+  const bridge = requireDetailLocalBridge();
+  return requestDesktopBridge<{ ok: boolean }>(
+    bridge,
+    { action: "detail-local-open-output", outputDir, openPreview },
+    {
+      timeout: 15000,
+      timeoutMessage: "打开本机成品目录超时",
+      failureMessage: "未能打开本机成品目录",
+      valid: (v): v is { ok: boolean } => typeof v === "object" && v !== null,
+    },
+  );
 }
 
 export type LocalSessionPlatform = "jushuitan" | "compass" | "competitor";

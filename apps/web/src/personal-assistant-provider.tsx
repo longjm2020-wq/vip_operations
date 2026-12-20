@@ -5031,6 +5031,11 @@ export function PersonalAssistantProvider({
         <AssistantGoals
           key={user.id}
           initialId={inboxGoal}
+          subscriptionActive={
+            (priority.mode === "auto" || !!priority.account) &&
+            priority.readyCount > 0
+          }
+          subscriptionSummary={priority.summary}
           draft={handoff?.owner === user.id ? handoff : undefined}
           onDismiss={(submitted) => {
             if (!handoff || currentOwner.current !== handoff.owner) return;

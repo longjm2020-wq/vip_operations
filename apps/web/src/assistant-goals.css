@@ -146,9 +146,41 @@
 }
 .goal-fields label,
 .goal-time label,
-.goal-settings label {
+.goal-settings label,
+.goal-subscription-field {
   color: var(--app-secondary);
   font-size: 13px;
+}
+.goal-subscription-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.goal-subscription-pill {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  margin-top: 6px;
+  padding: 6px 12px;
+  border-radius: var(--app-radius-md, 8px);
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
+  box-sizing: border-box;
+  flex-wrap: wrap;
+}
+.goal-subscription-pill strong {
+  color: var(--app-success);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.goal-subscription-pill small {
+  color: var(--app-secondary);
+  font-size: 12px;
+  line-height: 1.3;
+  white-space: normal;
 }
 .goal-workspace :is(select, input:not([type="checkbox"])) {
   display: block;

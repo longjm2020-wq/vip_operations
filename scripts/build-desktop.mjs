@@ -167,6 +167,7 @@ const args = [
   path.join(root, "apps/desktop/FolderAttachment.cs"),
   path.join(root, "apps/desktop/FilePlanRunner.cs"),
   path.join(root, "apps/desktop/LocalMediaIndex.cs"),
+  path.join(root, "apps/desktop/LocalDetailStudio.cs"),
   path.join(root, "apps/desktop/LocalPythonRunner.cs"),
   path.join(root, "apps/desktop/WeCom.cs"),
   path.join(root, "apps/desktop/CompetitorCollector.cs"),
@@ -187,6 +188,7 @@ for (const pyName of [
   "retouch_batch.py",
   "video_edit_batch.py",
   "silent_data_batch.py",
+  "detail_compose_local.py",
 ]) {
   await fs.copyFile(
     path.join(root, "apps/desktop/scripts", pyName),

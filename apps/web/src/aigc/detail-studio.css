@@ -1027,6 +1027,112 @@
   color: #f4f4f5;
 }
 
+/* 本机免上传文件夹直连条与结果条 */
+.dst-local-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px dashed var(--app-glass-border-strong);
+  background: rgba(128, 128, 128, 0.06);
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.dst-local-bar.is-connected {
+  border-style: solid;
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+}
+
+.dst-local-bar-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.dst-local-bar-info strong {
+  color: var(--app-text);
+  font-weight: 500;
+}
+
+.dst-local-badge {
+  display: inline-block;
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--app-glass-border);
+  background: rgba(128, 128, 128, 0.14);
+  color: var(--app-text);
+  white-space: nowrap;
+}
+
+.dst-local-result-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--app-accent);
+  background: var(--app-accent-soft);
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.dst-local-result-bar strong {
+  color: var(--app-text);
+  font-weight: 500;
+}
+
+.dst-local-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.dst-local-thumb-chip {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px 3px 3px;
+  border-radius: 6px;
+  border: 1px solid var(--app-glass-border);
+  background: rgba(128, 128, 128, 0.08);
+  font-size: 11px;
+  color: var(--app-text);
+}
+
+.dst-local-thumb-chip img {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  object-fit: cover;
+  display: block;
+}
+
+.dst-local-thumb-placeholder {
+  width: 28px;
+  height: 28px;
+  border-radius: 4px;
+  display: grid;
+  place-items: center;
+  background: rgba(128, 128, 128, 0.18);
+  color: var(--app-secondary);
+  font-size: 12px;
+}
+
 @media (max-width: 1080px) {
   .dst-setup-grid,
   .dst-workspace-grid,

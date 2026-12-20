@@ -43,7 +43,7 @@ static partial class ShellPolicy {
         var parser=new JavaScriptSerializer { MaxJsonLength=5000000, RecursionLimit=16 };
         var d=AssistantForm.D(parser.DeserializeObject(raw));
         string channel=AssistantForm.S(d,"channel"), action=AssistantForm.S(d,"action");
-        if(raw.Length>262144 && (channel!="xuti-desktop"||action!="engine-chat"))throw new Exception("请求过长");
+        if(raw.Length>262144 && (channel!="xuti-desktop"||(action!="engine-chat"&&action!="detail-local-compose")))throw new Exception("请求过长");
         if(channel=="xuti-desktop" && action.StartsWith("engine-",StringComparison.Ordinal)){
             SubscriptionEngines.Validate(d,action,source,current);return d;
         }
@@ -52,6 +52,10 @@ static partial class ShellPolicy {
             if(raw.Length>8192 || new Uri(source).AbsolutePath!="/my-workspace" ||
                 new Uri(current).AbsolutePath!="/my-workspace")throw new InvalidOperationException("请从我的工作台使用独立任务。");
             IndependentBrowser.Validate(d,action);return d;
+        }
+        if(channel=="xuti-desktop" && action.StartsWith("detail-local-",StringComparison.Ordinal)) {
+            LocalDetailStudio.ValidateAction(d,action,source,current);
+            return d;
         }
         if(action!="local-jst-export" && raw.Length>4096) throw new Exception("不支持的客户端请求");
         bool localMedia=new[]{"media-index-open","media-index-page","media-index-preview","media-index-file","media-index-excerpt"}.Contains(action);
@@ -171,6 +175,7 @@ static partial class ShellPolicy {
                 bool rejected=false;try{Message(Origin+"/my-workspace",Origin+"/my-workspace",bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid competitor collector message accepted");
             }
             LocalMediaIndex.SelfTest();
+            LocalDetailStudio.SelfTest();
             CompetitorCollector.SelfTest();
             SplashOverlay.SelfTest();
             DesktopUpdater.SelfTest();
@@ -1366,7 +1371,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localFolderPicker:true,competitorCollector:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFolderPicker:true,competitorCollector:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -1426,6 +1431,11 @@ sealed class DesktopShell : Form {
             if(action.StartsWith("media-index-",StringComparison.Ordinal)) {
                 var mediaResult=await HandleLocalMedia(action,data);
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=mediaResult});
+                return;
+            }
+            if(action.StartsWith("detail-local-",StringComparison.Ordinal)) {
+                var detailResult=await HandleDetailLocalAsync(action,data,version,id);
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=detailResult});
                 return;
             }
             if(action.StartsWith("competitor-collect-",StringComparison.Ordinal)) {
@@ -1587,6 +1597,7 @@ sealed class DesktopShell : Form {
 
     void ClearLocalMedia() {
         mediaLifetime.Cancel();mediaLifetime.Dispose();mediaLifetime=new CancellationTokenSource();mediaIndex=null;
+        LocalDetailStudio.ClearSessions();
         foreach(var item in mediaDeliveries.Values)item.Dispose();
         mediaDeliveries.Clear();mediaExpiry.Stop();
     }
@@ -1630,10 +1641,101 @@ sealed class DesktopShell : Form {
             var delivery=await Task.Run(()=>original?LocalMediaIndex.Original(entry,maxBytes):LocalMediaIndex.Prepare(entry,start,excerpt,maxBytes,cancel),cancel);
             if(cancel.IsCancellationRequested){delivery.Dispose();cancel.ThrowIfCancellationRequested();}
             PurgeMediaDeliveries();
-            if(mediaDeliveries.Count>=6){delivery.Dispose();throw new InvalidOperationException("本机已有待读取的预览或素材，请稍后再试。");}
+            if(mediaDeliveries.Count>=64){delivery.Dispose();throw new InvalidOperationException("本机已有待读取的预览或素材，请稍后再试。");}
             mediaDeliveries.Add(delivery.Token,delivery);mediaExpiry.Start();
             return new { url=LocalMediaIndex.Route+delivery.Token, name=delivery.Name, mime=delivery.Mime, bytes=delivery.Length };
         } finally {mediaBusy=false;}
+    }
+
+    async Task<object> HandleDetailLocalAsync(string action,Dictionary<string,object> data,long version,string id) {
+        if(action=="detail-local-clear") {
+            LocalDetailStudio.ClearSessions();
+            return new { ok=true };
+        }
+        if(action=="detail-local-open") {
+            return LocalDetailStudio.OpenFolder(this);
+        }
+        if(action=="detail-local-open-output") {
+            bool openPreview=data.ContainsKey("openPreview") && object.Equals(data["openPreview"],true);
+            return LocalDetailStudio.OpenOutput(AssistantForm.S(data,"outputDir"),openPreview);
+        }
+        if(action=="detail-local-thumb" || action=="detail-local-ai-file") {
+            string sessionId=AssistantForm.S(data,"sessionId");
+            string fileId=AssistantForm.S(data,"fileId");
+            bool isAi=action=="detail-local-ai-file";
+            int maxDim=isAi && data.ContainsKey("maxDim") ? LocalMediaIndex.Integer(data,"maxDim",640,2048) : 1600;
+            var delivery=await Task.Run(()=>isAi ? LocalDetailStudio.CreateAiUploadDelivery(sessionId,fileId,maxDim) : LocalDetailStudio.CreateThumbDelivery(sessionId,fileId));
+            PurgeMediaDeliveries();
+            if(mediaDeliveries.Count>=64){delivery.Dispose();throw new InvalidOperationException("本机预览队列已满，请稍后再试。");}
+            mediaDeliveries.Add(delivery.Token,delivery);mediaExpiry.Start();
+            return new { url=LocalMediaIndex.Route+delivery.Token, name=delivery.Name, mime=delivery.Mime, bytes=delivery.Length };
+        }
+        if(action=="detail-local-compose") {
+            string inputDir;
+            var configBody=LocalDetailStudio.BuildComposeConfig(data,out inputDir);
+            var ui=SynchronizationContext.Current;
+            var cancel=mediaLifetime.Token;
+            var manifest=await LocalPythonRunner.RunDetailComposeLocalAsync(inputDir,configBody,(pct,stage)=>{
+                if(ui!=null) {
+                    ui.Post(_=>{
+                        if(version==navigation && !exiting) {
+                            Reply(version,new{channel="xuti-desktop",id,eventType="detail-local-progress",percent=pct,stage=stage});
+                        }
+                    },null);
+                }
+            },cancel);
+            string tempDir=AssistantForm.S(manifest,"_tempDir");
+            string outputDir=AssistantForm.S(manifest,"localOutputDir");
+            LocalDetailStudio.RegisterOutputDir(outputDir);
+            var clientModules=new List<object>();
+            try {
+                var rawMods=manifest.ContainsKey("modules") ? manifest["modules"] as object[] : null;
+                if(rawMods!=null) {
+                    for(int i=0;i<rawMods.Length;i++) {
+                        var m=AssistantForm.D(rawMods[i]);
+                        string prevPath=AssistantForm.S(m,"previewPath");
+                        if(!string.IsNullOrEmpty(prevPath) && File.Exists(prevPath)) {
+                            byte[] prevBytes=File.ReadAllBytes(prevPath);
+                            var delivery=new LocalMediaIndex.Delivery {
+                                Content=prevBytes,
+                                Name=Path.GetFileName(prevPath),
+                                Mime="image/jpeg"
+                            };
+                            PurgeMediaDeliveries();
+                            if(mediaDeliveries.Count<64) {
+                                mediaDeliveries.Add(delivery.Token,delivery);
+                                mediaExpiry.Start();
+                                clientModules.Add(new {
+                                    moduleId=AssistantForm.S(m,"moduleId"),
+                                    name=AssistantForm.S(m,"name"),
+                                    previewUrl=LocalMediaIndex.Route+delivery.Token,
+                                    mime="image/jpeg",
+                                    bytes=delivery.Length,
+                                    width=m.ContainsKey("width")?Convert.ToInt32(m["width"]):1200,
+                                    height=m.ContainsKey("height")?Convert.ToInt32(m["height"]):1600
+                                });
+                            } else {
+                                delivery.Dispose();
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if(!string.IsNullOrEmpty(tempDir)) {
+                    try { if(Directory.Exists(tempDir)) Directory.Delete(tempDir,true); } catch {}
+                }
+            }
+            return new {
+                localOutputDir=outputDir,
+                previewHtmlPath=AssistantForm.S(manifest,"previewHtmlPath"),
+                platform=AssistantForm.S(manifest,"platform"),
+                platformLabel=AssistantForm.S(manifest,"platformLabel"),
+                fileCount=manifest.ContainsKey("fileCount")?Convert.ToInt32(manifest["fileCount"]):0,
+                durationSec=manifest.ContainsKey("durationSec")?Convert.ToDouble(manifest["durationSec"]):0,
+                modules=clientModules.ToArray()
+            };
+        }
+        throw new InvalidOperationException("操作不支持");
     }
 
     void OnLocalMediaResource(object sender,CoreWebView2WebResourceRequestedEventArgs args) {
