@@ -766,6 +766,8 @@ export function validateAgentAiParams(config, body) {
       : [
           "prompt",
           "images",
+          "videos",
+          "audios",
           "mode",
           "count",
           "aspect_ratio",
@@ -798,6 +800,39 @@ export function validateAgentAiParams(config, body) {
     const qualityValues = rule.enum_values_by_quality?.[params.quality];
     if (qualityValues && !qualityValues.includes(value))
       throw Error(`AgentAI 当前质量档位不支持 ${name}`);
+    if (name === "videos" || name === "audios") {
+      if (!Array.isArray(value) || value.length === 0) {
+        throw Error(
+          `AgentAI ${name === "videos" ? "参考视频" : "参考音频"}列表格式无效或为空`,
+        );
+      }
+      for (const item of value) {
+        safeUrl(item);
+      }
+      const modeLimit =
+        rule.max_items_by_mode?.[body.params.mode] ?? rule.max_items ?? 10;
+      const qualityLimit =
+        rule.max_items_by_quality?.[params.quality] ??
+        rule.max_items ??
+        modeLimit;
+      const limit = Math.min(modeLimit, qualityLimit);
+      if (limit <= 0 || value.length > limit) {
+        throw Error(
+          `AgentAI 当前模式不支持传入${name === "videos" ? "参考视频" : "参考音频"}或数量超出上限（最多 ${limit} 个）`,
+        );
+      }
+      if (
+        name === "audios" &&
+        rule.requires_visual_reference &&
+        !(Array.isArray(body.params.images) && body.params.images.length > 0) &&
+        !(Array.isArray(body.params.videos) && body.params.videos.length > 0)
+      ) {
+        throw Error(
+          "AgentAI 参考音频需同时搭配至少 1 张参考图或 1 段参考视频",
+        );
+      }
+      continue;
+    }
     if (name === "images") {
       const modeLimit =
         rule.max_items_by_mode?.[body.params.mode] ?? rule.max_items ?? definition.maxImages;
@@ -805,6 +840,10 @@ export function validateAgentAiParams(config, body) {
         rule.max_items_by_quality?.[params.quality] ?? rule.max_items ?? modeLimit;
       const limit = Math.min(definition.maxImages, modeLimit, qualityLimit);
       const mode = body.params.mode;
+      const hasMediaRefs =
+        body.modality === "video" &&
+        ((Array.isArray(body.params.videos) && body.params.videos.length > 0) ||
+          (Array.isArray(body.params.audios) && body.params.audios.length > 0));
       if (mode === "text-to-image" || mode === "text-to-video") {
         if (!Array.isArray(value) || value.length !== 0)
           throw Error("AgentAI 纯文本生成模式不能附带参考图");
@@ -814,6 +853,9 @@ export function validateAgentAiParams(config, body) {
       } else if (mode === "first-last") {
         if (!Array.isArray(value) || value.length !== 2)
           throw Error("AgentAI 首尾帧模式需要且只能传入 2 张参考图");
+      } else if (hasMediaRefs) {
+        if (!Array.isArray(value) || value.length < 1 || value.length > limit)
+          throw Error(`AgentAI 当前工作流参考图须为1～${limit}张，不会静默丢弃`);
       } else if (!Array.isArray(value) || value.length < 2 || value.length > limit) {
         throw Error(`AgentAI 当前工作流参考图须为2～${limit}张，不会静默丢弃`);
       }
@@ -927,6 +969,36 @@ export async function uploadAgentAiImages(config, model, sources) {
   }
   return urls;
 }
+
+/** 上传参考视频或参考音频二进制文件到 AgentAI，返回无凭据 HTTPS URL */
+export async function uploadAgentAiMediaFile(
+  config,
+  { buffer, mime, filename, maxBytes = 50 * 1024 * 1024 },
+) {
+  if (!key(config))
+    throw Error("AgentAI 尚未连接；不会使用星火或其他服务的密钥");
+  if (!buffer?.length || buffer.length > maxBytes) {
+    throw Error(
+      `AgentAI 参考素材为空或超过 ${Math.floor(maxBytes / 1024 / 1024)}MB 限制`,
+    );
+  }
+  const form = new FormData();
+  form.set(
+    "file",
+    new Blob([buffer], { type: mime || "application/octet-stream" }),
+    filename || "reference.bin",
+  );
+  const response = await fetch(`${AGENTAI_ORIGIN}/v1/files`, {
+    method: "POST",
+    redirect: "error",
+    signal: jobRequestSignal(90000),
+    headers: { Authorization: `Bearer ${key(config)}` },
+    body: form,
+  });
+  if (!response.ok)
+    throw Error(`AgentAI 参考素材上传失败 HTTP ${response.status}`);
+  return safeUrl((await response.json()).url);
+}
 function assertAdjustments(params, adjustments) {
   if (adjustments === undefined) return;
   if (
@@ -988,6 +1060,12 @@ export async function prepareAgentAi(config, body) {
     );
   } else {
     delete params.images;
+  }
+  if (Array.isArray(params.videos) && params.videos.length === 0) {
+    delete params.videos;
+  }
+  if (Array.isArray(params.audios) && params.audios.length === 0) {
+    delete params.audios;
   }
   const quote = {
     model: body.model_id,

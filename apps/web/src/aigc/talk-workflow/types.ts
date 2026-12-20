@@ -19,6 +19,7 @@ import type {
 export type WorkflowShotView = WorkflowShot & {
   storyboardUrl?: string;
   greyboxUrl?: string;
+  referenceVideoUrl?: string;
   firstFrameUrl?: string;
   lastFrameUrl?: string;
   audioUrl?: string;
@@ -97,6 +98,10 @@ export type WorkflowCatalog = {
       minImageSide: number;
       maxImageBytesMb: number;
       supportsGreyboxVideo: boolean;
+      supportsReferenceVideo?: boolean;
+      maxReferenceVideos?: number;
+      supportsReferenceAudio?: boolean;
+      maxReferenceAudios?: number;
       supportsFirstLastFrame: boolean;
       aspects: string[];
       requirementSummary: string;

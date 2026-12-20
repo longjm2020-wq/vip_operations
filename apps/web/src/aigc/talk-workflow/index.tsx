@@ -4,6 +4,7 @@ import {
   Alert,
   App,
   Button,
+  Checkbox,
   Dropdown,
   Input,
   InputNumber,
@@ -618,7 +619,15 @@ export function CommerceTalkWorkflow({
   const uploadWorkflowFile = async (
     targetWorkflowId: string,
     payload: {
-      slot: "referenceVideo" | "character" | "prop" | "scene" | "garment" | "storyboard";
+      slot:
+        | "referenceVideo"
+        | "character"
+        | "prop"
+        | "scene"
+        | "garment"
+        | "storyboard"
+        | "shotRefVideo"
+        | "shotRefAudio";
       file: File;
       name?: string;
       shotId?: string;
@@ -1092,7 +1101,15 @@ export function CommerceTalkWorkflow({
   };
 
   const uploadAsset = async (
-    slot: "referenceVideo" | "character" | "prop" | "scene" | "garment" | "storyboard",
+    slot:
+      | "referenceVideo"
+      | "character"
+      | "prop"
+      | "scene"
+      | "garment"
+      | "storyboard"
+      | "shotRefVideo"
+      | "shotRefAudio",
     file: File,
     shotId?: string,
   ) => {
@@ -1705,7 +1722,7 @@ export function CommerceTalkWorkflow({
     if (!rect || rect.width < 10 || rect.height < 10) return;
 
     let latestX = activePostEdit.subtitlePosX ?? 0.5;
-    let latestY = activePostEdit.subtitlePosY ?? 0.86;
+    let latestY = activePostEdit.subtitlePosY ?? 0.78;
     const updateFromPoint = (clientX: number, clientY: number) => {
       let x = (clientX - rect.left) / rect.width;
       let y = (clientY - rect.top) / rect.height;
@@ -2254,7 +2271,16 @@ export function CommerceTalkWorkflow({
                     const readyImgCount = shots.filter(
                       (s) => Boolean(s.firstFrameAssetId || s.storyboardAssetId),
                     ).length;
+                    const missingImgCount = shots.filter(
+                      (s) =>
+                        s.type !== "product_insert" &&
+                        !s.firstFrameAssetId &&
+                        !s.storyboardAssetId,
+                    ).length;
                     const readyClipCount = shots.filter((s) => Boolean(s.clipAssetId)).length;
+                    const missingClipCount = shots.filter(
+                      (s) => s.type !== "product_insert" && !s.clipAssetId,
+                    ).length;
                     const minImgs = activeVideoModel?.materialSpec?.minImages ?? 0;
                     const readyHint =
                       readyImgCount >= shots.length
@@ -2265,24 +2291,48 @@ export function CommerceTalkWorkflow({
                     return (
                       <div className="wf-shots-console">
                         <Space wrap size={6}>
-                          <Button
-                            size="small"
-                            loading={advancing}
-                            disabled={active}
-                            onClick={() => void advance("storyboard")}
+                          <Tooltip
+                            title={
+                              missingImgCount === 0
+                                ? "全部分镜图已就绪，如需调整单镜请在右侧点「重绘分镜图」"
+                                : undefined
+                            }
                           >
-                            批量生成分镜图
-                          </Button>
-                          <Button
-                            size="small"
-                            type="primary"
-                            icon={<ThunderboltOutlined />}
-                            loading={advancing}
-                            disabled={active}
-                            onClick={() => void advance("produce")}
+                            <Button
+                              size="small"
+                              loading={advancing}
+                              disabled={active || missingImgCount === 0}
+                              onClick={() => void advance("storyboard")}
+                            >
+                              {missingImgCount === 0
+                                ? "分镜图已全就绪"
+                                : readyImgCount > 0
+                                  ? `补齐剩余 ${missingImgCount} 张分镜图`
+                                  : "批量生成分镜图"}
+                            </Button>
+                          </Tooltip>
+                          <Tooltip
+                            title={
+                              missingClipCount === 0
+                                ? "全部分镜已出片，单镜不满意请在右侧改参数或传参考后点「仅重生成此镜」"
+                                : undefined
+                            }
                           >
-                            {readyClipCount > 0 ? "重新/继续生成分镜视频" : "批量生成分镜视频"}
-                          </Button>
+                            <Button
+                              size="small"
+                              type="primary"
+                              icon={<ThunderboltOutlined />}
+                              loading={advancing}
+                              disabled={active || missingClipCount === 0}
+                              onClick={() => void advance("produce")}
+                            >
+                              {missingClipCount === 0
+                                ? "分镜视频已全就绪"
+                                : readyClipCount > 0
+                                  ? `继续生成剩余 ${missingClipCount} 镜视频`
+                                  : "批量生成分镜视频"}
+                            </Button>
+                          </Tooltip>
                         </Space>
                         <div className="wf-shots-model-bar">
                           <span className="wf-shots-model-label">生视频模型</span>
@@ -2309,6 +2359,11 @@ export function CommerceTalkWorkflow({
                         {activeVideoModel?.materialSpec?.requirementSummary && (
                           <div className="wf-shots-model-hint">
                             {activeVideoModel.materialSpec.requirementSummary}
+                          </div>
+                        )}
+                        {readyClipCount > 0 && (
+                          <div className="wf-shots-model-hint" style={{ opacity: 0.85 }}>
+                            切换模型不会重算已出片镜头，仅对未生成或单镜「仅重生成此镜」生效
                           </div>
                         )}
                         <div className="wf-shots-ready-hint">
@@ -2707,7 +2762,7 @@ export function CommerceTalkWorkflow({
           <div className="wf-player-stage" ref={stageRef}>
             {previewMedia.kind === "video" || previewMedia.kind === "image" ? (() => {
               const displayPosX = subtitleDragPos?.x ?? activePostEdit.subtitlePosX ?? 0.5;
-              const displayPosY = subtitleDragPos?.y ?? activePostEdit.subtitlePosY ?? 0.86;
+              const displayPosY = subtitleDragPos?.y ?? activePostEdit.subtitlePosY ?? 0.78;
               const subtitleText = previewMedia.subtitle
                 ? activeSubtitleCue?.text || ""
                 : "";
@@ -2886,42 +2941,6 @@ export function CommerceTalkWorkflow({
               </Tooltip>
             </Space>
           </div>
-          {selectedShot && (
-            <div className="wf-player-script-bar" aria-label="当前分镜对应文字脚本">
-              <div className="wf-player-script-head">
-                <span className="wf-player-script-title">
-                  <strong>{selectedShot.id}</strong>
-                  {shotTimeRanges.get(selectedShot.id)?.label && (
-                    <span className="wf-muted">
-                      {shotTimeRanges.get(selectedShot.id)?.label}
-                    </span>
-                  )}
-                  <span>{selectedShot.title || "未命名分镜"}</span>
-                </span>
-                <Button
-                  size="small"
-                  type="link"
-                  style={{ padding: 0, height: "auto", fontSize: 11 }}
-                  icon={<FileTextOutlined />}
-                  onClick={() => openScriptSheet(selectedShot.id)}
-                >
-                  完整图文分镜表
-                </Button>
-              </div>
-              <div className="wf-player-script-lines">
-                <div className="wf-shot-script-line">
-                  <span className="wf-script-label">画面：</span>
-                  <span>
-                    {selectedShot.action || selectedShot.storyboardPrompt || "暂无画面描述"}
-                  </span>
-                </div>
-                <div className="wf-shot-script-line">
-                  <span className="wf-script-label is-voice">旁白：</span>
-                  <span>{selectedShot.caption || "（无旁白 / 纯画面）"}</span>
-                </div>
-              </div>
-            </div>
-          )}
         </section>
 
         {/* 中-右垂直拖动手柄 */}
@@ -3140,26 +3159,156 @@ export function CommerceTalkWorkflow({
                     }
                   />
                 </div>
-                {selectedShot.type === "broll_video" && (
-                  <div className="wf-prop-row">
-                    <span className="wf-prop-label">单镜视频模型</span>
-                    <Select
-                      size="small"
-                      placeholder="沿用默认视频模型"
-                      value={safeVideoModelValue(
-                        selectedShot.videoModelOverride || draft.modelConfig.videoModel,
+                {selectedShot.type !== "product_insert" && (() => {
+                  const shotVideoModelId = safeVideoModelValue(
+                    selectedShot.videoModelOverride || draft.modelConfig.videoModel,
+                  );
+                  const shotVideoModel = configuredVideoModels.find(
+                    (m) => m.id === shotVideoModelId,
+                  );
+                  const supportsRefVideo = Boolean(
+                    shotVideoModel?.materialSpec?.supportsReferenceVideo,
+                  );
+                  const supportsRefAudio = Boolean(
+                    shotVideoModel?.materialSpec?.supportsReferenceAudio,
+                  );
+                  return (
+                    <>
+                      <div className="wf-prop-row">
+                        <span className="wf-prop-label">单镜视频模型</span>
+                        <Select
+                          size="small"
+                          allowClear
+                          placeholder="沿用默认视频模型"
+                          value={shotVideoModelId}
+                          disabled={active || configuredVideoModels.length === 0}
+                          options={configuredVideoModels.map((m) => ({
+                            value: m.id,
+                            label: m.label,
+                          }))}
+                          onChange={(val) =>
+                            patchShot(selectedShot.id, (s) => ({
+                              ...s,
+                              videoModelOverride: val || undefined,
+                            }))
+                          }
+                        />
+                      </div>
+                      {(supportsRefVideo || supportsRefAudio) && (
+                        <div className="wf-prop-row wf-prop-row-top">
+                          <span className="wf-prop-label">音视频参考</span>
+                          <div className="wf-ref-media-box">
+                            {supportsRefVideo && (
+                              <div className="wf-ref-media-row">
+                                {selectedShot.referenceVideoAssetId ? (
+                                  <div className="wf-ref-media-status">
+                                    <span className="wf-muted">
+                                      参考视频：{selectedShot.referenceVideoLabel || "已上传"}
+                                    </span>
+                                    <Button
+                                      size="small"
+                                      type="link"
+                                      danger
+                                      style={{ padding: 0, height: "auto", fontSize: 11 }}
+                                      disabled={active}
+                                      onClick={() =>
+                                        patchShot(selectedShot.id, (s) => ({
+                                          ...s,
+                                          referenceVideoAssetId: undefined,
+                                          referenceVideoLabel: undefined,
+                                        }))
+                                      }
+                                    >
+                                      清除
+                                    </Button>
+                                  </div>
+                                ) : selectedShot.greyboxAssetId ? (
+                                  <Checkbox
+                                    checked={selectedShot.useGreyboxAsVideoRef !== false}
+                                    disabled={active}
+                                    onChange={(e) =>
+                                      patchShot(selectedShot.id, (s) => ({
+                                        ...s,
+                                        useGreyboxAsVideoRef: e.target.checked,
+                                      }))
+                                    }
+                                  >
+                                    带入深度灰模作动作参考
+                                  </Checkbox>
+                                ) : (
+                                  <span className="wf-muted">
+                                    参考视频：可选，用于运镜/动作复刻
+                                  </span>
+                                )}
+                                <label className="wf-file-btn wf-file-btn-sm">
+                                  <UploadOutlined /> 上传参考视频
+                                  <input
+                                    type="file"
+                                    accept="video/mp4,video/quicktime,.mp4,.mov"
+                                    disabled={active}
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      e.target.value = "";
+                                      if (f) void uploadAsset("shotRefVideo", f, selectedShot.id);
+                                    }}
+                                  />
+                                </label>
+                              </div>
+                            )}
+                            {supportsRefAudio && (
+                              <div className="wf-ref-media-row">
+                                {selectedShot.audioAssetId ? (
+                                  <Checkbox
+                                    checked={Boolean(selectedShot.useAudioAsVideoRef)}
+                                    disabled={active}
+                                    onChange={(e) =>
+                                      patchShot(selectedShot.id, (s) => ({
+                                        ...s,
+                                        useAudioAsVideoRef: e.target.checked,
+                                      }))
+                                    }
+                                  >
+                                    同步参考配音轨（{selectedShot.audioLabel || "已绑定音频"}）
+                                  </Checkbox>
+                                ) : (
+                                  <span className="wf-muted">
+                                    参考音频：可选，用于口型/节奏/音色参考
+                                  </span>
+                                )}
+                                <Space wrap size={4}>
+                                  <Button
+                                    size="small"
+                                    icon={<AudioOutlined />}
+                                    disabled={active}
+                                    onClick={() => setAudioModalShotId(selectedShot.id)}
+                                  >
+                                    {selectedShot.audioAssetId ? "音频库" : "从音频库选"}
+                                  </Button>
+                                  <label className="wf-file-btn wf-file-btn-sm">
+                                    <UploadOutlined /> 上传参考音频
+                                    <input
+                                      type="file"
+                                      accept="audio/mpeg,audio/wav,.mp3,.wav"
+                                      disabled={active}
+                                      onChange={(e) => {
+                                        const f = e.target.files?.[0];
+                                        e.target.value = "";
+                                        if (f) void uploadAsset("shotRefAudio", f, selectedShot.id);
+                                      }}
+                                    />
+                                  </label>
+                                </Space>
+                              </div>
+                            )}
+                            <span className="wf-ref-media-tip">
+                              无需手写 @视频1/@音频1，点「仅重生成此镜」自动传给模型
+                            </span>
+                          </div>
+                        </div>
                       )}
-                      disabled={active || configuredVideoModels.length === 0}
-                      options={configuredVideoModels.map((m) => ({
-                        value: m.id,
-                        label: m.label,
-                      }))}
-                      onChange={(val) =>
-                        void regenerateShot(selectedShot.id, "clip", val)
-                      }
-                    />
-                  </div>
-                )}
+                    </>
+                  );
+                })()}
                 <div className="wf-prop-row">
                   <span className="wf-prop-label">镜头转场</span>
                   <Select<WorkflowTransition>
@@ -3258,7 +3407,7 @@ export function CommerceTalkWorkflow({
                   <Space direction="vertical" size={4} style={{ width: "100%" }}>
                     <span className="wf-muted" style={{ fontSize: 11 }}>
                       X {Math.round((selectedShot.postEdit?.subtitlePosX ?? 0.5) * 100)}% · Y{" "}
-                      {Math.round((selectedShot.postEdit?.subtitlePosY ?? 0.86) * 100)}%（可在画面中直接拖拽）
+                      {Math.round((selectedShot.postEdit?.subtitlePosY ?? 0.78) * 100)}%（可在画面中直接拖拽）
                     </span>
                     <Space wrap size={4}>
                       <Button
@@ -3267,7 +3416,7 @@ export function CommerceTalkWorkflow({
                         onClick={() =>
                           applySubtitlePosToAll(
                             selectedShot.postEdit?.subtitlePosX ?? 0.5,
-                            selectedShot.postEdit?.subtitlePosY ?? 0.86,
+                            selectedShot.postEdit?.subtitlePosY ?? 0.78,
                           )
                         }
                       >
@@ -3279,7 +3428,7 @@ export function CommerceTalkWorkflow({
                         onClick={() =>
                           patchShotPostEdit(selectedShot.id, {
                             subtitlePosX: 0.5,
-                            subtitlePosY: 0.86,
+                            subtitlePosY: 0.78,
                           })
                         }
                       >
@@ -3372,7 +3521,19 @@ export function CommerceTalkWorkflow({
                     size="small"
                     icon={<ReloadOutlined />}
                     disabled={active}
-                    onClick={() => void regenerateShot(selectedShot.id, "storyboard")}
+                    onClick={() => {
+                      if (selectedShot.storyboardUrl) {
+                        modal.confirm({
+                          title: `确认重绘 ${selectedShot.id} 分镜图？`,
+                          content: "将仅重新绘制当前分镜的分镜图，不影响其他分镜。",
+                          okText: "确认重绘",
+                          cancelText: "取消",
+                          onOk: () => void regenerateShot(selectedShot.id, "storyboard"),
+                        });
+                      } else {
+                        void regenerateShot(selectedShot.id, "storyboard");
+                      }
+                    }}
                   >
                     重绘分镜图
                   </Button>
@@ -3394,9 +3555,28 @@ export function CommerceTalkWorkflow({
                     type="primary"
                     icon={<VideoCameraOutlined />}
                     disabled={active}
-                    onClick={() => void regenerateShot(selectedShot.id, "clip")}
+                    onClick={() => {
+                      const targetModelId = safeVideoModelValue(
+                        selectedShot.videoModelOverride || draft.modelConfig.videoModel,
+                      );
+                      const targetModelLabel =
+                        configuredVideoModels.find((m) => m.id === targetModelId)?.label ||
+                        targetModelId ||
+                        "默认模型";
+                      if (selectedShot.clipUrl) {
+                        modal.confirm({
+                          title: `仅重生成 ${selectedShot.id} 视频？`,
+                          content: `将使用「${targetModelLabel}」仅重新生成当前分镜，其他已完成分镜不会重算、不会重复计费。`,
+                          okText: "确认重生成此镜",
+                          cancelText: "取消",
+                          onOk: () => void regenerateShot(selectedShot.id, "clip"),
+                        });
+                      } else {
+                        void regenerateShot(selectedShot.id, "clip");
+                      }
+                    }}
                   >
-                    重生成此镜
+                    仅重生成此镜
                   </Button>
                 </Space>
               </>

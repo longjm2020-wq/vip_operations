@@ -17,6 +17,7 @@ import {
   CheckOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
+  ReloadOutlined,
   SoundOutlined,
   UploadOutlined,
 } from "@ant-design/icons";
@@ -145,7 +146,7 @@ export function AudioLibraryModal({
       let url = previewUrlCacheRef.current.get(voiceId);
       if (!url) {
         const res = await fetch(
-          `/api/v1/aigc/commerce-video/bailian-voices/${encodeURIComponent(voiceId)}/preview`,
+          `/api/v1/aigc/commerce-video/voices/${encodeURIComponent(voiceId)}/preview`,
           {
             method: "POST",
             credentials: "include",
@@ -351,6 +352,27 @@ export function AudioLibraryModal({
       {libQuery.isLoading ? (
         <div style={{ padding: 32, textAlign: "center" }}>
           <Spin description="正在读取音频库…" />
+        </div>
+      ) : libQuery.isError ? (
+        <div style={{ padding: "20px 0" }}>
+          <Alert
+            type="error"
+            showIcon
+            title="读取音频库失败"
+            description={
+              (libQuery.error as Error | undefined)?.message ||
+              "无法加载音色与音频素材，请稍后重试。"
+            }
+            action={
+              <Button
+                size="small"
+                icon={<ReloadOutlined />}
+                onClick={() => void libQuery.refetch()}
+              >
+                重新加载
+              </Button>
+            }
+          />
         </div>
       ) : (
         <Tabs

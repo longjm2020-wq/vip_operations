@@ -182,29 +182,32 @@ export async function readBailianVoiceCredential(
       };
     }
     const stored = await storedSettings();
-    if (!stored?.secrets_encrypted) return;
-    const secrets = activeSecrets(stored.secrets_encrypted);
-    const dedicated = Boolean(secrets.BAILIAN_VOICE_API_KEY);
+    const secrets = stored?.secrets_encrypted
+      ? activeSecrets(stored.secrets_encrypted)
+      : undefined;
+    const dedicated = Boolean(secrets?.BAILIAN_VOICE_API_KEY);
     const workspaceId = dedicated
-      ? stored.config.bailianVoiceWorkspaceId
-      : stored.config.bailianWorkspaceId;
+      ? stored?.config?.bailianVoiceWorkspaceId
+      : stored?.config?.bailianWorkspaceId;
     const apiKey = dedicated
-      ? secrets.BAILIAN_VOICE_API_KEY
-      : secrets.BAILIAN_VIDEO_API_KEY;
+      ? secrets?.BAILIAN_VOICE_API_KEY
+      : secrets?.BAILIAN_VIDEO_API_KEY;
     if (
-      typeof workspaceId !== "string" ||
-      !bailianVoiceWorkspacePattern.test(workspaceId) ||
-      typeof apiKey !== "string" ||
-      !bailianVoiceKeyPattern.test(apiKey)
-    )
-      return;
-    return {
-      workspaceId,
-      apiKey,
-      updatedAt: stored.updated_at
-        ? new Date(stored.updated_at).toISOString()
-        : undefined,
-    };
+      typeof workspaceId === "string" &&
+      bailianVoiceWorkspacePattern.test(workspaceId) &&
+      typeof apiKey === "string" &&
+      bailianVoiceKeyPattern.test(apiKey)
+    ) {
+      return {
+        workspaceId,
+        apiKey,
+        updatedAt: stored?.updated_at
+          ? new Date(stored.updated_at).toISOString()
+          : undefined,
+      };
+    }
+    // AIGC 设置未配置有效百炼连接时，自动兜底复用小序已保存的百炼北京连接
+    return await readBailianVoiceCredential("saved");
   } catch {
     return;
   }

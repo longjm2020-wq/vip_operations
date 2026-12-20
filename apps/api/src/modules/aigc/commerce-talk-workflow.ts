@@ -31,6 +31,10 @@ import {
   // @ts-expect-error 复用内部 ESM 模块（无独立 d.mts）
 } from "../../../../../packages/aigc-engine/vendor/cloud/video-providers.mjs";
 import {
+  uploadAgentAiMediaFile,
+  // @ts-expect-error 复用内部 ESM 模块（无独立 d.mts）
+} from "../../../../../packages/aigc-engine/vendor/cloud/agentai-media.mjs";
+import {
   referenceDownloadUrl,
   // @ts-expect-error 复用内部 ESM 模块（无独立 d.mts）
 } from "../../../../../packages/aigc-engine/vendor/cloud/media-references.mjs";
@@ -118,6 +122,7 @@ import {
   advanceBailianCommerceSpeech,
   bailianCommerceVoiceCatalog,
   currentBailianCommerceVoices,
+  listBailianCommerceVoices,
 } from "./bailian-commerce-voice.js";
 import {
   getBailianVoiceConnection,
@@ -211,6 +216,10 @@ export interface WorkflowVideoModelMaterialSpec {
   minImageSide: number;
   maxImageBytesMb: number;
   supportsGreyboxVideo: boolean;
+  supportsReferenceVideo: boolean;
+  maxReferenceVideos: number;
+  supportsReferenceAudio: boolean;
+  maxReferenceAudios: number;
   supportsFirstLastFrame: boolean;
   aspects: string[];
   requirementSummary: string;
@@ -229,9 +238,12 @@ export function buildWorkflowVideoModelMaterialSpec(params: {
     resolutions?: string[];
     aspects?: string[];
     inputMode?: string;
-    mediaReferences?: { video?: unknown; audio?: unknown };
+    mediaReferences?: {
+      video?: { maxFiles?: number } | unknown;
+      audio?: { maxFiles?: number } | unknown;
+    };
   };
-  agentaiParamSchema?: Record<string, { enum?: string[] }> | null;
+  agentaiParamSchema?: Record<string, Record<string, any>> | null;
 }): WorkflowVideoModelMaterialSpec {
   const { providerId, model, agentaiParamSchema } = params;
   const maxImages = Math.max(1, Number(model.maxImages || 9));
@@ -243,9 +255,41 @@ export function buildWorkflowVideoModelMaterialSpec(params: {
   const aspects = Array.isArray(model.aspects) && model.aspects.length
     ? model.aspects
     : ["9:16", "16:9"];
-  const supportsGreyboxVideo = Boolean(
-    providerId === "bailian" && model.mediaReferences?.video,
+  const bailianVideoRef = model.mediaReferences?.video as
+    | { maxFiles?: number }
+    | undefined;
+  const bailianAudioRef = model.mediaReferences?.audio as
+    | { maxFiles?: number }
+    | undefined;
+  const agentaiVideoMax = Number(
+    agentaiParamSchema?.videos?.max_items_by_mode?.reference ??
+      agentaiParamSchema?.videos?.max_items ??
+      0,
   );
+  const agentaiAudioMax = Number(
+    agentaiParamSchema?.audios?.max_items_by_mode?.reference ??
+      agentaiParamSchema?.audios?.max_items ??
+      0,
+  );
+  const supportsReferenceVideo =
+    (providerId === "bailian" && Boolean(bailianVideoRef)) ||
+    (providerId === "agentai" && agentaiVideoMax > 0);
+  const supportsReferenceAudio =
+    (providerId === "bailian" && Boolean(bailianAudioRef)) ||
+    (providerId === "agentai" && agentaiAudioMax > 0);
+  const maxReferenceVideos =
+    providerId === "agentai"
+      ? Math.max(0, agentaiVideoMax)
+      : providerId === "bailian" && bailianVideoRef
+        ? Math.max(1, Number(bailianVideoRef.maxFiles || 1))
+        : 0;
+  const maxReferenceAudios =
+    providerId === "agentai"
+      ? Math.max(0, agentaiAudioMax)
+      : providerId === "bailian" && bailianAudioRef
+        ? Math.max(1, Number(bailianAudioRef.maxFiles || 1))
+        : 0;
+  const supportsGreyboxVideo = supportsReferenceVideo;
 
   let supportedModes: string[];
   if (providerId === "agentai") {
@@ -284,7 +328,18 @@ export function buildWorkflowVideoModelMaterialSpec(params: {
   if (supportsFirstFrame) modeLabels.push("首帧");
   if (supportsFirstLastFrame) modeLabels.push("首尾帧");
   if (supportedModes.includes("reference")) modeLabels.push("多图参考");
-  if (supportsGreyboxVideo) modeLabels.push("灰模视频");
+
+  const mediaHints: string[] = [];
+  if (supportsReferenceVideo && maxReferenceVideos > 0) {
+    mediaHints.push(
+      providerId === "bailian"
+        ? `灰模视频（≤${maxReferenceVideos}段）`
+        : `参考视频（≤${maxReferenceVideos}段）`,
+    );
+  }
+  if (supportsReferenceAudio && maxReferenceAudios > 0) {
+    mediaHints.push(`参考音频（≤${maxReferenceAudios}段）`);
+  }
 
   const durations = Array.isArray(model.durations) ? model.durations : [];
   const durHint = durations.length
@@ -294,7 +349,8 @@ export function buildWorkflowVideoModelMaterialSpec(params: {
     ? model.resolutions.join("/")
     : "720p";
 
-  const requirementSummary = `支持${modeLabels.join("/") || "图片参考"}（${minImages}～${maxImages}张）· ${durHint} · ${resHint}${providerId === "sanbao" ? " · 过人脸" : ""}`;
+  const mediaSuffix = mediaHints.length ? ` + ${mediaHints.join(" + ")}` : "";
+  const requirementSummary = `支持${modeLabels.join("/") || "图片参考"}（${minImages}～${maxImages}张）${mediaSuffix} · ${durHint} · ${resHint}${providerId === "sanbao" ? " · 过人脸" : ""}`;
 
   return {
     supportedModes,
@@ -303,6 +359,10 @@ export function buildWorkflowVideoModelMaterialSpec(params: {
     minImageSide,
     maxImageBytesMb,
     supportsGreyboxVideo,
+    supportsReferenceVideo,
+    maxReferenceVideos,
+    supportsReferenceAudio,
+    maxReferenceAudios,
     supportsFirstLastFrame,
     aspects,
     requirementSummary,
@@ -588,6 +648,8 @@ const allowedWorkflowUploadSlots = new Set([
   "firstFrame",
   "lastFrame",
   "audio",
+  "shotRefVideo",
+  "shotRefAudio",
 ]);
 
 /** 将已入库的媒体资产绑定到指定工作流槽位并持久化更新 */
@@ -647,7 +709,15 @@ async function bindWorkflowAssetSlot(
     cozyclayState.skipped = false;
   } else if (
     shotId &&
-    ["storyboard", "greybox", "firstFrame", "lastFrame", "audio"].includes(slot)
+    [
+      "storyboard",
+      "greybox",
+      "firstFrame",
+      "lastFrame",
+      "audio",
+      "shotRefVideo",
+      "shotRefAudio",
+    ].includes(slot)
   ) {
     const idx = shots.findIndex((s) => s.id === shotId);
     if (idx < 0) fail("SHOT_NOT_FOUND", "找不到对应分镜", 404);
@@ -656,16 +726,29 @@ async function bindWorkflowAssetSlot(
         ? { storyboardAssetId: asset.path }
         : slot === "greybox"
           ? { greyboxAssetId: asset.path, type: "previs_video" }
-          : slot === "firstFrame"
-            ? { firstFrameAssetId: asset.path }
-            : slot === "lastFrame"
-              ? { lastFrameAssetId: asset.path }
-              : {
-                  audioAssetId: asset.path,
-                  audioLabel: label.slice(0, 120),
-                  audioSource: "upload",
-                  audioVoiceId: undefined,
-                };
+          : slot === "shotRefVideo"
+            ? {
+                referenceVideoAssetId: asset.path,
+                referenceVideoLabel: label.slice(0, 120),
+              }
+            : slot === "firstFrame"
+              ? { firstFrameAssetId: asset.path }
+              : slot === "lastFrame"
+                ? { lastFrameAssetId: asset.path }
+                : slot === "shotRefAudio"
+                  ? {
+                      audioAssetId: asset.path,
+                      audioLabel: label.slice(0, 120),
+                      audioSource: "upload",
+                      audioVoiceId: undefined,
+                      useAudioAsVideoRef: true,
+                    }
+                  : {
+                      audioAssetId: asset.path,
+                      audioLabel: label.slice(0, 120),
+                      audioSource: "upload",
+                      audioVoiceId: undefined,
+                    };
     shots[idx] = { ...shots[idx], ...patch };
   }
 
@@ -746,6 +829,7 @@ function workflowView(row: Row) {
       ...shot,
       storyboardUrl: assetUrl(shot.storyboardAssetId),
       greyboxUrl: assetUrl(shot.greyboxAssetId),
+      referenceVideoUrl: assetUrl(shot.referenceVideoAssetId),
       firstFrameUrl: assetUrl(shot.firstFrameAssetId),
       lastFrameUrl: assetUrl(shot.lastFrameAssetId),
       audioUrl: assetUrl(shot.audioAssetId),
@@ -853,7 +937,7 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
 
   // 5. 视频生成模型目录（严格只展示正式接入的 AgentAI / 三宝影像工坊中已配置可用的模型，严禁混入百炼、xAI 或任何未配置模型）
   const rawVideoProviders = videoCatalog(studio.config);
-  const agentaiModelSchemaMap = new Map<string, Record<string, { enum?: string[] }>>();
+  const agentaiModelSchemaMap = new Map<string, Record<string, Record<string, any>>>();
   for (const item of (studio.config.agentaiModels || []) as Array<Record<string, any>>) {
     if (item && typeof item.model === "string" && item.paramSchema) {
       agentaiModelSchemaMap.set(item.model, item.paramSchema);
@@ -1813,10 +1897,19 @@ export async function handleCommerceTalkWorkflow(
   }
 
   if (suffix === "/audio-library" && req.method === "GET") {
-    const [bailianCatalog, voices] = await Promise.all([
+    const [bailianCatalog, rawVoices] = await Promise.all([
       bailianCommerceVoiceCatalog().catch(() => ({ configured: false })),
-      currentBailianCommerceVoices(actor).catch(() => []),
+      listBailianCommerceVoices(actor).catch(() => []),
     ]);
+    // 复用创作资产库完整音色列表，并将已就绪且可用音色排在最前
+    const voices = [...rawVoices].sort((a, b) => {
+      const aReady =
+        a.available !== false && (!a.status || a.status === "ready");
+      const bReady =
+        b.available !== false && (!b.status || b.status === "ready");
+      if (aReady === bReady) return 0;
+      return aReady ? -1 : 1;
+    });
     const systemVoiceMeta: Record<string, { label: string; desc: string }> = {
       longanhuan: { label: "龙安欢 · 温润女声", desc: "适合穿搭讲解、品牌故事与温柔口播" },
       longanyang: { label: "龙安阳 · 沉稳男声", desc: "适合男装测评、干货分享与旁白解说" },
@@ -3555,7 +3648,13 @@ export async function processCommerceTalkWorkflow(
         const pendingIndices: number[] = [];
         for (let i = 0; i < shots.length; i++) {
           if (shots[i].storyboardAssetId || shots[i].type === "product_insert") {
-            shots[i] = { ...shots[i], status: "ready" };
+            // 已出片的分镜严禁降级回 ready，防止后续阶段重复调用视频模型浪费算力
+            const preserveCompleted =
+              shots[i].status === "completed" || Boolean(shots[i].clipAssetId);
+            shots[i] = {
+              ...shots[i],
+              status: preserveCompleted ? "completed" : "ready",
+            };
           } else {
             shots[i] = { ...shots[i], status: "producing", error: undefined };
             pendingIndices.push(i);
@@ -3705,7 +3804,13 @@ export async function processCommerceTalkWorkflow(
         }
       } else {
         for (let i = 0; i < shots.length; i++) {
-          shots[i] = { ...shots[i], status: "ready" };
+          // 未配置生图服务跳过时同样保留已完成状态，避免后续阶段重复调用视频模型
+          const preserveCompleted =
+            shots[i].status === "completed" || Boolean(shots[i].clipAssetId);
+          shots[i] = {
+            ...shots[i],
+            status: preserveCompleted ? "completed" : "ready",
+          };
         }
       }
 
@@ -3755,7 +3860,8 @@ export async function processCommerceTalkWorkflow(
       for (let i = 0; i < shots.length; i++) {
         if (!active()) return;
         const shot = shots[i];
-        if (shot.status === "completed") continue;
+        // 双保险：已标记 completed 或已存在成片资产的分镜直接跳过，绝不重复扣费生视频
+        if (shot.status === "completed" || Boolean(shot.clipAssetId)) continue;
 
         // 1. 商品实拍特写镜直接标记完成（在合成阶段以图片动效渲染）
         if (shot.type === "product_insert") {
@@ -3979,7 +4085,83 @@ export async function processCommerceTalkWorkflow(
               maxBytes: route.model?.maxBytes,
             });
 
-            if (!preferredMode) {
+            // 若所选模型支持参考视频（AgentAI Seedance / 百炼等），优先注入独立上传参考视频，其次回退深度灰模
+            const referenceVideos: string[] = [];
+            const refVidId =
+              shot.referenceVideoAssetId ||
+              (shot.greyboxAssetId && shot.useGreyboxAsVideoRef !== false
+                ? shot.greyboxAssetId
+                : undefined);
+            if (refVidId && matSpec.supportsReferenceVideo) {
+              if (route.protocol === "agentai") {
+                const loadedVid = await studio.store.readAsset(refVidId);
+                if (loadedVid?.buffer) {
+                  const vidMeta = loadedVid as { mime?: string; name?: string };
+                  referenceVideos.push(
+                    await uploadAgentAiMediaFile(studio.config, {
+                      buffer: loadedVid.buffer,
+                      mime: vidMeta.mime || "video/mp4",
+                      filename: vidMeta.name || `${shot.id}-ref.mp4`,
+                      maxBytes:
+                        Number(matchedSchema?.videos?.max_bytes) ||
+                        50 * 1024 * 1024,
+                    }),
+                  );
+                }
+              } else if (route.protocol === "bailian") {
+                referenceVideos.push(
+                  referenceDownloadUrl(
+                    studio.config,
+                    refVidId,
+                    wf.id,
+                    Date.now(),
+                    2 * 3600,
+                  ),
+                );
+              }
+            }
+
+            // 若所选模型支持参考音频且分镜已勾选将配音轨同步作为视频参考，注入参考音频 URL
+            const referenceAudios: string[] = [];
+            if (
+              shot.audioAssetId &&
+              shot.useAudioAsVideoRef === true &&
+              matSpec.supportsReferenceAudio
+            ) {
+              if (route.protocol === "agentai") {
+                const loadedAud = await studio.store.readAsset(shot.audioAssetId);
+                if (loadedAud?.buffer) {
+                  const audMeta = loadedAud as { mime?: string; name?: string };
+                  referenceAudios.push(
+                    await uploadAgentAiMediaFile(studio.config, {
+                      buffer: loadedAud.buffer,
+                      mime: audMeta.mime || "audio/mpeg",
+                      filename: audMeta.name || `${shot.id}-ref.mp3`,
+                      maxBytes:
+                        Number(matchedSchema?.audios?.max_bytes) ||
+                        15 * 1024 * 1024,
+                    }),
+                  );
+                }
+              } else if (route.protocol === "bailian") {
+                referenceAudios.push(
+                  referenceDownloadUrl(
+                    studio.config,
+                    shot.audioAssetId,
+                    wf.id,
+                    Date.now(),
+                    2 * 3600,
+                  ),
+                );
+              }
+            }
+
+            const hasAgentAiMediaRef =
+              route.protocol === "agentai" &&
+              (referenceVideos.length > 0 || referenceAudios.length > 0);
+            if (hasAgentAiMediaRef) {
+              preferredMode = "reference";
+            } else if (!preferredMode) {
               if (refImages.length === 0 && matSpec.supportedModes.includes("text-to-video")) {
                 preferredMode = "text-to-video";
               } else if (refImages.length === 1 && matSpec.supportedModes.includes("first-frame")) {
@@ -3990,25 +4172,20 @@ export async function processCommerceTalkWorkflow(
                 preferredMode = "first-frame";
               }
             }
-            const finalRefImages =
-              preferredMode === "first-frame"
+            const finalRefImages = hasAgentAiMediaRef
+              ? refImages
+              : preferredMode === "first-frame"
                 ? refImages.slice(0, 1)
                 : preferredMode === "text-to-video"
                   ? []
                   : refImages;
 
-            // 若分镜已绑深度灰模视频且所选模型支持视频参考（如百炼），注入限时公网 HTTPS 地址
-            const referenceVideos: string[] = [];
-            if (shot.greyboxAssetId && matSpec.supportsGreyboxVideo) {
-              referenceVideos.push(
-                referenceDownloadUrl(
-                  studio.config,
-                  shot.greyboxAssetId,
-                  wf.id,
-                  Date.now(),
-                  2 * 3600,
-                ),
-              );
+            if (
+              hasAgentAiMediaRef &&
+              finalRefImages.length === 0 &&
+              referenceVideos.length === 0
+            ) {
+              throw Error("使用参考音频时需至少搭配 1 张分镜图或 1 段参考视频");
             }
 
             const angleHint = characterAnglePromptHint(shot.characterAngle || "auto");
@@ -4018,7 +4195,7 @@ export async function processCommerceTalkWorkflow(
               : matSpec.aspects.includes("9:16")
                 ? "9:16"
                 : matSpec.aspects[0];
-            const prompt = [
+            const basePrompt = [
               shot.type === "previs_video"
                 ? "严格遵循三维预演灰模机位、运镜节奏与人物走位。"
                 : "",
@@ -4030,6 +4207,23 @@ export async function processCommerceTalkWorkflow(
               shot.props ? `道具细节：${shot.props}` : "",
               shot.scene,
             ]
+              .filter(Boolean)
+              .join(" ");
+            // 为 AgentAI 多模态音视频参考自动补充 @图片1/@视频1/@音频1 引用指令，无需用户手写
+            const autoRefDirectives: string[] = [];
+            if (hasAgentAiMediaRef) {
+              if (referenceVideos.length > 0 && !basePrompt.includes("@视频1")) {
+                autoRefDirectives.push(
+                  finalRefImages.length > 0
+                    ? "参考@图片1的人物形象与服饰风格，严格遵循@视频1的运镜轨迹、节奏与主体动作。"
+                    : "严格参考@视频1的运镜轨迹、节奏与动作表现。",
+                );
+              }
+              if (referenceAudios.length > 0 && !basePrompt.includes("@音频1")) {
+                autoRefDirectives.push("声音与节奏同步参考@音频1的配音语调与节拍。");
+              }
+            }
+            const prompt = [...autoRefDirectives, basePrompt]
               .filter(Boolean)
               .join(" ");
             const ratioOrientation =
@@ -4047,6 +4241,7 @@ export async function processCommerceTalkWorkflow(
               aspectRatio: safeAspect,
               referenceImages: finalRefImages,
               ...(referenceVideos.length ? { referenceVideos } : {}),
+              ...(referenceAudios.length ? { referenceAudios } : {}),
               allowFlexibleMode: true,
               ...(preferredMode ? { preferredMode } : {}),
             };

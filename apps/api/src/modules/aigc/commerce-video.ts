@@ -314,7 +314,11 @@ export async function handleCommerceVideo(
   assetTransfer?: WorkflowAssetTransfer,
 ) {
   requirePermission(actor, "product.read");
-  if (suffix === "/workflows" || suffix.startsWith("/workflows/")) {
+  if (
+    suffix === "/workflows" ||
+    suffix.startsWith("/workflows/") ||
+    suffix === "/audio-library"
+  ) {
     return handleCommerceTalkWorkflow(
       studio,
       actor,

@@ -605,6 +605,9 @@ export const workflowShotSchema = z
     storyboardAssetId: z.string().max(120).optional(),
     cozyclayShotId: z.string().max(120).optional(),
     greyboxAssetId: z.string().max(120).optional(),
+    referenceVideoAssetId: z.string().max(120).optional(),
+    referenceVideoLabel: z.string().trim().max(120).optional(),
+    useGreyboxAsVideoRef: z.boolean().optional(),
     firstFrameAssetId: z.string().max(120).optional(),
     lastFrameAssetId: z.string().max(120).optional(),
     audioAssetId: z.string().max(120).optional(),
@@ -614,6 +617,7 @@ export const workflowShotSchema = z
       .enum(["detached", "library_voice", "library_asset", "upload"])
       .optional(),
     audioVoiceId: z.string().trim().max(180).optional(),
+    useAudioAsVideoRef: z.boolean().optional(),
     subtitleCues: z.array(workflowSubtitleCueSchema).max(30).optional(),
     clipAssetId: z.string().max(120).optional(),
     operationId: z.string().max(200).optional(),

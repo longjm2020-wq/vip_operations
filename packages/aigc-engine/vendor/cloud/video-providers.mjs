@@ -357,9 +357,12 @@ export function validateVideoInput(
     ["video", referenceVideos],
     ["audio", referenceAudios],
   ]) {
+    const allowedByAgentAi =
+      route.protocol === "agentai" && allowFlexibleMode === true;
     if (
       !Array.isArray(urls) ||
       (urls.length &&
+        !allowedByAgentAi &&
         (!m.mediaReferences?.[type] ||
           route.protocol !== "bailian" ||
           urls.length > m.mediaReferences[type].maxFiles))
@@ -397,13 +400,16 @@ export function validateVideoInput(
     throw new Error(`${m.label} 不支持 ${aspectRatio} 比例`);
   if (allowFlexibleMode) {
     if (route.protocol === "agentai") {
-      const resolvedMode =
-        preferredMode ||
-        (referenceImages.length === 0
-          ? "text-to-video"
-          : referenceImages.length === 1
-            ? "first-frame"
-            : "reference");
+      const hasMediaRefs =
+        referenceVideos.length > 0 || referenceAudios.length > 0;
+      const resolvedMode = hasMediaRefs
+        ? preferredMode || "reference"
+        : preferredMode ||
+          (referenceImages.length === 0
+            ? "text-to-video"
+            : referenceImages.length === 1
+              ? "first-frame"
+              : "reference");
       if (resolvedMode === "text-to-video") {
         if (referenceImages.length !== 0)
           throw new Error(`${m.label} 文生视频模式不能附带参考图`);
@@ -413,6 +419,17 @@ export function validateVideoInput(
       } else if (resolvedMode === "first-last") {
         if (referenceImages.length !== 2)
           throw new Error(`${m.label} 首尾帧模式须且只能传入 2 张图片`);
+      } else if (hasMediaRefs) {
+        if (
+          referenceImages.length > m.maxImages ||
+          (referenceAudios.length > 0 &&
+            referenceVideos.length === 0 &&
+            referenceImages.length < 1)
+        ) {
+          throw new Error(
+            `${m.label} 使用参考音频时须至少搭配 1 张参考图或 1 段参考视频，且参考图不超过 ${m.maxImages} 张。`,
+          );
+        }
       } else if (
         referenceImages.length < 2 ||
         referenceImages.length > m.maxImages
@@ -471,18 +488,24 @@ export function videoRequestBody(route, input, config = undefined) {
     duration,
     aspectRatio,
     referenceImages = [],
+    referenceVideos = [],
+    referenceAudios = [],
     allowFlexibleMode = false,
     preferredMode,
   } = input;
   const m = route.model;
   if (route.protocol === "agentai") {
+    const hasMediaRefs =
+      referenceVideos.length > 0 || referenceAudios.length > 0;
     const resolvedMode = allowFlexibleMode
-      ? preferredMode ||
-        (referenceImages.length === 0
-          ? "text-to-video"
-          : referenceImages.length === 1
-            ? "first-frame"
-            : "reference")
+      ? hasMediaRefs
+        ? preferredMode || "reference"
+        : preferredMode ||
+          (referenceImages.length === 0
+            ? "text-to-video"
+            : referenceImages.length === 1
+              ? "first-frame"
+              : "reference")
       : m.params?.mode || "reference";
     // 按官方 paramSchema.aspect_ratio.available_when 自动决定是否携带 aspect_ratio（如 first-frame/first-last 禁传）
     let includeAspectRatio = true;
@@ -511,6 +534,12 @@ export function videoRequestBody(route, input, config = undefined) {
         mode: resolvedMode,
         prompt,
         ...(referenceImages.length > 0 ? { images: referenceImages } : {}),
+        ...(allowFlexibleMode && referenceVideos.length > 0
+          ? { videos: referenceVideos }
+          : {}),
+        ...(allowFlexibleMode && referenceAudios.length > 0
+          ? { audios: referenceAudios }
+          : {}),
         ...(includeAspectRatio ? { aspect_ratio: aspectRatio } : {}),
         duration:
           m.durationType === "number" ? Number(duration) : String(duration),

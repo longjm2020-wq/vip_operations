@@ -939,40 +939,38 @@
   color: var(--app-subtle);
 }
 
-/* 中央播放器下方当前分镜脚本对照条 */
-.wf-player-script-bar {
-  flex: none;
-  padding: 8px 12px;
-  border-top: 1px solid var(--app-glass-border);
-  background: rgba(8, 13, 24, 0.34);
+/* 右侧单镜音视频参考卡槽 */
+.wf-ref-media-box {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 108px;
-  overflow-y: auto;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--app-glass-border);
+  background: rgba(10, 16, 28, 0.24);
 }
 
-.wf-player-script-head {
+.wf-ref-media-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.wf-ref-media-status {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-}
-
-.wf-player-script-title {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
   gap: 6px;
-  font-size: 11.5px;
-  color: var(--app-text);
-  min-width: 0;
 }
 
-.wf-player-script-lines {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+.wf-ref-media-tip {
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--app-subtle);
 }
 
 /* 宽屏图文分镜脚本对照表弹窗 */

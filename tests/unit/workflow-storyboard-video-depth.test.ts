@@ -97,13 +97,19 @@ vi.mock(
   }),
 );
 
+vi.mock("../../apps/api/src/modules/auth/service.js", () => ({
+  activeActor: async () => actor,
+}));
+
 import {
   buildSingleFrameStoryboardPrompt,
   buildWorkflowVideoModelMaterialSpec,
   handleCommerceTalkWorkflow,
   prepareWorkflowVideoReferenceImages,
+  processCommerceTalkWorkflow,
   workflowCatalog,
 } from "../../apps/api/src/modules/aigc/commerce-talk-workflow.js";
+import { handleCommerceVideo } from "../../apps/api/src/modules/aigc/commerce-video.js";
 import { renderDepthGreyboxFromVideo } from "../../apps/api/src/modules/aigc/cloud-depth.js";
 import { runMedia } from "../../apps/api/src/modules/workspace/agent-media.js";
 
@@ -872,9 +878,9 @@ describe("AI 智能成片：分镜并发、视频模型适配与 RunningHub 深�
         ),
       ).rejects.toMatchObject({ status: 400 });
 
-      // 3. 音频库列表包含刚刚提取出的音频资产
+      // 3. 经由外层 handleCommerceVideo 路由验证 /audio-library 转发不再 404，并返回系统精选音色与提取出的音频资产
       const libRes = createMockRes();
-      await handleCommerceTalkWorkflow(
+      await handleCommerceVideo(
         mockStudio,
         actor,
         `/audio-library`,
@@ -883,7 +889,11 @@ describe("AI 智能成片：分镜并发、视频模型适配与 RunningHub 深�
         async () => ({}),
       );
       expect(libRes.getStatus()).toBe(200);
-      const libBody = libRes.getBody() as { assets: Array<{ id: string }> };
+      const libBody = libRes.getBody() as {
+        systemVoices: Array<{ id: string }>;
+        assets: Array<{ id: string }>;
+      };
+      expect(libBody.systemVoices).toHaveLength(4);
       expect(libBody.assets.some((a) => a.id === extractedAudioId)).toBe(true);
 
       // 4. 将音频库中的素材绑定至 shot-2，再清除
@@ -927,4 +937,166 @@ describe("AI 智能成片：分镜并发、视频模型适配与 RunningHub 深�
       await rm(dir, { recursive: true, force: true });
     }
   }, 30000);
+
+  it("Seedance 2.5 支持 1 图 + 参考视频 + 参考音频，并生成清晰的能力摘要", () => {
+    const cfg = baseConfig();
+    const schemaEntry = (cfg.agentaiModels as Array<Record<string, any>>).find(
+      (item) => item.model === "seedance-2-5",
+    );
+    expect(schemaEntry).toBeTruthy();
+
+    const route = selectVideoRoute(cfg, {
+      providerId: "agentai",
+      modelId: "seedance-2-5",
+    });
+    const spec = buildWorkflowVideoModelMaterialSpec({
+      providerId: "agentai",
+      model: route.model,
+      agentaiParamSchema: schemaEntry!.paramSchema,
+    });
+    expect(spec.supportsReferenceVideo).toBe(true);
+    expect(spec.maxReferenceVideos).toBe(10);
+    expect(spec.supportsReferenceAudio).toBe(true);
+    expect(spec.maxReferenceAudios).toBe(10);
+    expect(spec.requirementSummary).toContain("参考视频");
+    expect(spec.requirementSummary).toContain("参考音频");
+
+    const body = videoRequestBody(
+      route,
+      {
+        prompt: "参考@图片1穿搭，遵循@视频1运镜，声音同步@音频1。",
+        duration: 5,
+        aspectRatio: "9:16",
+        referenceImages: ["https://example.com/ref-1.png"],
+        referenceVideos: ["https://example.com/ref-motion.mp4"],
+        referenceAudios: ["https://example.com/ref-voice.mp3"],
+        allowFlexibleMode: true,
+      },
+      cfg,
+    );
+    expect(body.params.mode).toBe("reference");
+    expect(body.params.images).toEqual(["https://example.com/ref-1.png"]);
+    expect(body.params.videos).toEqual(["https://example.com/ref-motion.mp4"]);
+    expect(body.params.audios).toEqual(["https://example.com/ref-voice.mp3"]);
+    expect(() => validateAgentAiParams(cfg, body)).not.toThrow();
+
+    // 使用 seedance-2-0-official 验证 requires_visual_reference：仅传音频无图无视频时被拒绝
+    const s20Entry = (cfg.agentaiModels as Array<Record<string, any>>).find(
+      (item) => item.model === "seedance-2-0-official",
+    );
+    if (s20Entry?.paramSchema?.audios?.requires_visual_reference) {
+      expect(() =>
+        validateAgentAiParams(cfg, {
+          model_id: "seedance-2-0-official",
+          modality: "video",
+          params: {
+            mode: "reference",
+            count: 1,
+            prompt: "仅音频测试",
+            aspect_ratio: "9:16",
+            duration: "5",
+            resolution: "720p",
+            audios: ["https://example.com/only-audio.mp3"],
+          },
+        }),
+      ).toThrow(/参考音频/);
+    }
+  });
+
+  it("已有 clipAssetId 的已完成分镜在 storyboarding/producing 中不会被降级或重复调用视频模型", async () => {
+    const wfId = "00000000-0000-4000-8000-000000000099";
+    await fixture.database!.query("DELETE FROM public.commerce_talk_workflows");
+    await fixture.database!.query(
+      `INSERT INTO public.commerce_talk_workflows
+         (id, user_id, title, run_mode, stage, source_platform, assets_config, model_config, shots)
+       VALUES ($1::uuid, $2::bigint, $3, 'assisted', 'storyboarding', 'manual', $4::jsonb, $5::jsonb, $6::jsonb)`,
+      [
+        wfId,
+        actor.id,
+        "防重算双保险测试",
+        JSON.stringify({ aspectRatio: "9:16" }),
+        JSON.stringify({ videoModel: "agentai|seedance-2-5" }),
+        JSON.stringify([
+          {
+            id: "shot-done-1",
+            order: 1,
+            title: "已完成分镜",
+            type: "broll_video",
+            caption: "测试",
+            camera: "",
+            action: "",
+            props: "",
+            scene: "",
+            characterNames: [],
+            durationSec: 5,
+            storyboardAssetId: "sb-done-1",
+            clipAssetId: "clip-done-1",
+            storyboardPrompt: "",
+            status: "completed",
+          },
+          {
+            id: "shot-done-2",
+            order: 2,
+            title: "特写已完成分镜",
+            type: "product_insert",
+            caption: "",
+            camera: "",
+            action: "",
+            props: "",
+            scene: "",
+            characterNames: [],
+            durationSec: 3,
+            clipAssetId: "clip-done-2",
+            storyboardPrompt: "",
+            status: "ready",
+          },
+        ]),
+      ],
+    );
+
+    const mockStudio = {
+      config: { ...baseConfig(), videoSecrets: {} },
+      store: {
+        data: { assets: {} },
+        readAsset: async () => null,
+        putAsset: async () => {
+          throw new Error("不应重复上传或生成");
+        },
+      },
+    } as unknown as Studio;
+
+    // 1. storyboarding 阶段：保留已完成状态，不降级回 ready
+    await processCommerceTalkWorkflow(mockStudio, () => true);
+    const afterSb = (
+      await fixture.database!.query<{
+        stage: string;
+        shots: Array<{ id: string; status: string }>;
+      }>("SELECT stage, shots FROM public.commerce_talk_workflows WHERE id=$1::uuid", [
+        wfId,
+      ])
+    ).rows[0];
+    expect(afterSb.stage).toBe("review_storyboard");
+    expect(afterSb.shots[0].status).toBe("completed");
+    expect(afterSb.shots[1].status).toBe("completed");
+
+    // 2. producing 阶段：即使没有 videoSecrets，因全部已有 clipAssetId 直接跳过不调用视频模型并进入 review_clips
+    await fixture.database!.query(
+      "UPDATE public.commerce_talk_workflows SET stage='producing' WHERE id=$1::uuid",
+      [wfId],
+    );
+    await processCommerceTalkWorkflow(mockStudio, () => true);
+    const afterProd = (
+      await fixture.database!.query<{
+        stage: string;
+        shots: Array<{ id: string; status: string; clipAssetId?: string }>;
+      }>("SELECT stage, shots FROM public.commerce_talk_workflows WHERE id=$1::uuid", [
+        wfId,
+      ])
+    ).rows[0];
+    expect(afterProd.stage).toBe("review_clips");
+    expect(afterProd.shots[0].status).toBe("completed");
+    expect(afterProd.shots[0].clipAssetId).toBe("clip-done-1");
+    expect(afterProd.shots[1].status).toBe("completed");
+    expect(afterProd.shots[1].clipAssetId).toBe("clip-done-2");
+  });
 });
