@@ -2418,6 +2418,37 @@
   font-size: 12px;
 }
 
+.wf-audio-lib-emotion {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-muted);
+}
+
+.wf-audio-lib-emotion-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wf-polish-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wf-polish-toggle-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
 .wf-audio-lib-list {
   display: flex;
   flex-direction: column;

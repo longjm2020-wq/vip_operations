@@ -1272,18 +1272,40 @@ export async function submitWorkspaceBatch(c: Context, body: unknown) {
       );
     }
 
-    const validatedParams = parse(localSilentDataParamsSchema, {
-      operation: batchCommands[command],
-      title,
-      inputDir: picked.path,
-      outputSubdir: "小序静默处理_" + randomUUID(),
-      recursive: input.recursive,
-      renamePrefix: input.prefix,
-      dedupeByColumns: input.dedupe,
-      groupByColumn: input.group,
-      sumColumns: input.sum,
-      maxSummaryChars: input.maxSummaryChars,
-    });
+    const isVideoPolish = command === "video polish";
+    const validatedParams = isVideoPolish
+      ? parse(localVideoEditParamsSchema, {
+          title,
+          inputDir: picked.path,
+          outputSubdir: "小序视频精修_" + randomUUID().slice(0, 8),
+          editMode: "polish",
+          aspectRatio: "original",
+          keepOriginalAudio: true,
+          bgmStyle: "none",
+          polishOptions: {
+            trimSilence: true,
+            loudnorm: true,
+            bgmDucking: true,
+            denoiseAudio: true,
+            upscale: false,
+            interpolate60fps: false,
+            faceRestore: false,
+            sceneDetect: true,
+            colorGrade: "cinema_oriental",
+          },
+        })
+      : parse(localSilentDataParamsSchema, {
+          operation: batchCommands[command],
+          title,
+          inputDir: picked.path,
+          outputSubdir: "小序静默处理_" + randomUUID(),
+          recursive: input.recursive,
+          renamePrefix: input.prefix,
+          dedupeByColumns: input.dedupe,
+          groupByColumn: input.group,
+          sumColumns: input.sum,
+          maxSummaryChars: input.maxSummaryChars,
+        });
 
     const attemptId = randomUUID();
     const inserted = await one(
@@ -1302,8 +1324,8 @@ export async function submitWorkspaceBatch(c: Context, body: unknown) {
       deviceId,
       null,
       "",
-      "custom",
-      "silent_data_batch",
+      isVideoPolish ? "video" : "custom",
+      isVideoPolish ? "video_edit_batch" : "silent_data_batch",
       validatedParams.title,
       JSON.stringify(validatedParams),
       attemptId,

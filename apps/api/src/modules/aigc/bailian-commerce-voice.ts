@@ -54,6 +54,9 @@ const uploadInput = z.strictObject({
 const previewInput = z.strictObject({
   requestId: z.uuid(),
   text: z.string().trim().min(1).max(120),
+  instruction: z.string().trim().max(240).optional(),
+  rate: z.number().min(0.75).max(1.35).optional(),
+  pitch: z.number().min(0.85).max(1.18).optional(),
 });
 const grantsInput = z.strictObject({
   employeeIds: z.array(z.uuid()).max(100),
@@ -63,6 +66,9 @@ const speechInput = z.strictObject({
   voiceId: z.uuid(),
   text: z.string().trim().min(1).max(1500),
   maxCny: z.number().positive().max(20),
+  instruction: z.string().trim().max(240).optional(),
+  rate: z.number().min(0.75).max(1.35).optional(),
+  pitch: z.number().min(0.85).max(1.18).optional(),
 });
 const connectionMissing =
   "请管理员在「AIGC 服务配置」的百炼音色连接中设置北京业务空间和 API Key。";
@@ -784,15 +790,30 @@ type SpeechReservation = {
   text: string;
   maxCny?: number;
   purpose: SpeechPurpose;
+  instruction?: string;
+  rate?: number;
+  pitch?: number;
 };
 
 async function synthesize(c: Context, input: SpeechReservation) {
   const connection = await getBailianVoiceConnection();
   if (!connection) fail("BAILIAN_VOICE_NOT_CONFIGURED", connectionMissing, 503);
-  const digest = hash(input.text);
-  const fingerprint = hash(
-    canonical([input.voiceId, input.text, input.maxCny ?? null]),
-  );
+  const hasProsody =
+    Boolean(input.instruction?.trim()) ||
+    input.rate !== undefined ||
+    input.pitch !== undefined;
+  const prosodyTuple = [
+    input.instruction?.trim() ?? "",
+    input.rate ?? null,
+    input.pitch ?? null,
+  ];
+  // 未传情绪/韵律参数时保持原有哈希规则不变；传入后纳入指纹，避免切换情绪命中旧缓存
+  const digest = hasProsody
+    ? hash(canonical([input.text, prosodyTuple]))
+    : hash(input.text);
+  const fingerprint = hasProsody
+    ? hash(canonical([input.voiceId, input.text, input.maxCny ?? null, prosodyTuple]))
+    : hash(canonical([input.voiceId, input.text, input.maxCny ?? null]));
   const reserved = await db.$transaction(async (tx) => {
     await lockVoiceRequestsForUser(tx, c.actor);
     const voice = await ownedVoice(c.actor, input.voiceId, tx, true);
@@ -920,6 +941,11 @@ async function synthesize(c: Context, input: SpeechReservation) {
       model: reserved.voice.model as BailianCommerceVoiceModel,
       voiceId: reserved.voice.provider_voice_id,
       text: input.text,
+      ...(input.instruction?.trim()
+        ? { instruction: input.instruction.trim() }
+        : {}),
+      ...(input.rate !== undefined ? { rate: input.rate } : {}),
+      ...(input.pitch !== undefined ? { pitch: input.pitch } : {}),
     });
     return (await one(
       db,
@@ -982,10 +1008,21 @@ type SpeechResult = {
 
 export async function advanceBailianCommerceSpeech(
   c: Context,
-  input: { runId: string; voiceId: string; text: string; maxCny?: number },
+  input: {
+    runId: string;
+    voiceId: string;
+    text: string;
+    maxCny?: number;
+    instruction?: string;
+    rate?: number;
+    pitch?: number;
+  },
 ): Promise<SpeechResult> {
   requireVoiceAccess(c.actor);
-  const { runId, voiceId, text, maxCny } = parse(speechInput, input);
+  const { runId, voiceId, text, maxCny, instruction, rate, pitch } = parse(
+    speechInput,
+    input,
+  );
   try {
     const task = await synthesize(c, {
       requestId: runId,
@@ -993,6 +1030,9 @@ export async function advanceBailianCommerceSpeech(
       text,
       maxCny,
       purpose: "commerce",
+      instruction,
+      rate,
+      pitch,
     });
     if (task.status === "ready" && task.audio)
       return { audio: Buffer.from(task.audio), status: "ready" };

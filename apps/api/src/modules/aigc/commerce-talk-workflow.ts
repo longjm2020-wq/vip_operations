@@ -68,16 +68,21 @@ import {
   workflowEffects,
   workflowFilters,
   workflowMotions,
+  workflowPolishColorGrades,
+  workflowPolishConfigSchema,
+  workflowPolishPresets,
   workflowShotPostEditSchema,
   workflowShotSchema,
   workflowSubtitleStyles,
   workflowTransitions,
+  workflowVoiceEmotionPresets,
   type SmartCreateWorkflowInput,
   type WorkflowAspectRatio,
   type WorkflowAssetsConfig,
   type WorkflowCozyClayState,
   type WorkflowDeconstructData,
   type WorkflowModelConfig,
+  type WorkflowPolishConfig,
   type WorkflowRunMode,
   type WorkflowShot,
   type WorkflowSourceVideoMeta,
@@ -128,6 +133,8 @@ import {
   getBailianVoiceConnection,
   synthesizeBailianSystemSpeech,
 } from "./bailian-voice-provider.js";
+import { planWorkflowVoiceDirections } from "./voice-director.js";
+import { findReadyLocalPythonDevice } from "../workspace/desktop-local-script.js";
 import {
   commercePresenterOptions,
   readCommercePresenterVideo,
@@ -1998,7 +2005,7 @@ export async function handleCommerceTalkWorkflow(
   }
 
   const wfMatch =
-    /^\/workflows\/([a-f0-9-]{36})(?:\/(assets\/presign|assets\/complete|assets|import-reference|advance|cozyclay\/export|previs\/depth-greybox|ai-edit|ae-script|jianying-draft)|\/shots\/([\w-]+)\/(regenerate|detach-audio|bind-audio))?$/i.exec(
+    /^\/workflows\/([a-f0-9-]{36})(?:\/(assets\/presign|assets\/complete|assets|import-reference|advance|cozyclay\/export|previs\/depth-greybox|ai-edit|polish|ae-script|jianying-draft)|\/shots\/([\w-]+)\/(regenerate|detach-audio|bind-audio))?$/i.exec(
       suffix,
     );
   if (!wfMatch) return res.status(404).json({ error: "找不到该工作流接口" });
@@ -2376,7 +2383,139 @@ export async function handleCommerceTalkWorkflow(
     });
   }
 
-  // 导出剪映专业版兼容草稿包 (.zip，含 draft_content.json 与说明)
+  // 一键应用商业视频精修 / 精剪预设并保存至工作流配置，同时探测本机 GPU 桌面助手在线状态
+  if (action === "polish" && req.method === "POST") {
+    const polishInputSchema = z
+      .object({
+        enabled: z.boolean().default(true),
+        preset: z.enum(workflowPolishPresets).default("commercial_luxury"),
+        trimSilence: z.boolean().optional(),
+        audioMastering: z.boolean().optional(),
+        visualPolish: z.boolean().optional(),
+        colorGrade: z.enum(workflowPolishColorGrades).optional(),
+        smoothFps: z.union([z.literal(30), z.literal(60)]).optional(),
+        preferLocalGpu: z.boolean().optional(),
+        applyAiPostEdit: z.boolean().optional(),
+      })
+      .strict();
+    const input = parse(polishInputSchema, await readBody());
+    const presetDefaults: Record<
+      (typeof workflowPolishPresets)[number],
+      Omit<WorkflowPolishConfig, "enabled" | "preset">
+    > = {
+      standard: {
+        trimSilence: false,
+        audioMastering: true,
+        visualPolish: false,
+        colorGrade: "keep",
+        smoothFps: 30,
+        preferLocalGpu: false,
+      },
+      commercial_luxury: {
+        trimSilence: true,
+        audioMastering: true,
+        visualPolish: true,
+        colorGrade: "cinema_oriental",
+        smoothFps: 30,
+        preferLocalGpu: false,
+      },
+      douyin_fast: {
+        trimSilence: true,
+        audioMastering: true,
+        visualPolish: true,
+        colorGrade: "douyin_vivid",
+        smoothFps: 60,
+        preferLocalGpu: false,
+      },
+      local_gpu_flagship: {
+        trimSilence: true,
+        audioMastering: true,
+        visualPolish: true,
+        colorGrade: "luxury_clean",
+        smoothFps: 60,
+        preferLocalGpu: true,
+      },
+    };
+    const basePreset = presetDefaults[input.preset];
+    const nextPolish = workflowPolishConfigSchema.parse({
+      enabled: input.enabled,
+      preset: input.preset,
+      trimSilence: input.trimSilence ?? basePreset.trimSilence,
+      audioMastering: input.audioMastering ?? basePreset.audioMastering,
+      visualPolish: input.visualPolish ?? basePreset.visualPolish,
+      colorGrade: input.colorGrade ?? basePreset.colorGrade,
+      smoothFps: input.smoothFps ?? basePreset.smoothFps,
+      preferLocalGpu: input.preferLocalGpu ?? basePreset.preferLocalGpu,
+    });
+    const shots = (Array.isArray(workflow.shots) ? workflow.shots : []) as WorkflowShot[];
+    let nextShots = shots;
+    let aiSummary = "";
+    if (input.applyAiPostEdit && shots.length > 0) {
+      const mappedPreset =
+        input.preset === "douyin_fast"
+          ? "douyin_viral"
+          : input.preset === "commercial_luxury"
+            ? "editorial_cool"
+            : "clean_talk";
+      const plan = buildHeuristicPostEditPlan(shots, {
+        preset: mappedPreset,
+        instruction: "商业精修精剪节奏优化",
+      });
+      nextShots = shots.map((s) => ({
+        ...s,
+        postEdit: plan.shotEdits[s.id] || s.postEdit,
+      }));
+      aiSummary = plan.summary;
+    }
+    const nextAssetsConfig = {
+      ...(workflow.assets_config || {}),
+      polishConfig: nextPolish,
+    };
+    const summaryText = nextPolish.enabled
+      ? `已启用「${
+          input.preset === "commercial_luxury"
+            ? "高定品牌精修"
+            : input.preset === "douyin_fast"
+              ? "抖音快节奏卡点"
+              : input.preset === "local_gpu_flagship"
+                ? "本机 GPU 旗舰精修"
+                : "标准精修"
+        }」（${[
+          nextPolish.trimSilence ? "去气口" : "",
+          nextPolish.audioMastering ? "-14 LUFS 母带与闪避" : "",
+          nextPolish.visualPolish ? "去噪锐化调色" : "",
+          `${nextPolish.smoothFps}fps`,
+        ]
+          .filter(Boolean)
+          .join(" · ")}）${aiSummary ? `；${aiSummary}` : ""}`
+      : "已关闭商业视频精修管线";
+    const [updated, readyDevice] = await Promise.all([
+      one(
+        db,
+        `UPDATE public.commerce_talk_workflows
+         SET assets_config=$2::jsonb,
+             shots=$3::jsonb,
+             message=$4,
+             revision=revision+1,
+             updated_at=now()
+         WHERE id=$1::uuid RETURNING *`,
+        workflow.id,
+        JSON.stringify(nextAssetsConfig),
+        JSON.stringify(nextShots),
+        summaryText.slice(0, 240),
+      ),
+      findReadyLocalPythonDevice(actor.id).catch(() => null),
+    ]);
+    return res.json({
+      workflow: workflowView(updated!),
+      polishConfig: nextPolish,
+      summary: summaryText,
+      localGpuAvailable: Boolean(readyDevice),
+      localDeviceName: readyDevice?.name || null,
+    });
+  }
+
+  // 导出剪映专业版兼容草稿包 (.zip，含 draft_content.json、真实配音文件与 OTIO 清单)
   if (action === "jianying-draft" && req.method === "GET") {
     const assetsConfig = (workflow.assets_config || {}) as Partial<WorkflowAssetsConfig>;
     const shots = (Array.isArray(workflow.shots) ? workflow.shots : []) as WorkflowShot[];
@@ -2384,12 +2523,23 @@ export async function handleCommerceTalkWorkflow(
       id: workflow.id,
       title: workflow.title,
       aspectRatio: assetsConfig.aspectRatio,
+      polishConfig: assetsConfig.polishConfig,
       shots,
     });
     const zip = new JSZip();
     zip.file("draft_content.json", draft.draftContentJson);
     zip.file("draft_meta_info.json", draft.draftMetaInfoJson);
+    zip.file("timeline_otio_lite.json", draft.otioTimelineJson);
     zip.file("导入剪映说明.txt", draft.readmeText);
+    for (const shot of shots) {
+      if (!shot.audioAssetId) continue;
+      const loadedAudio = await studio.store
+        .readAsset(shot.audioAssetId)
+        .catch(() => null);
+      if (loadedAudio?.buffer?.length) {
+        zip.file(`media/audio/${shot.id}.mp3`, loadedAudio.buffer);
+      }
+    }
     const buffer = await zip.generateAsync({ type: "nodebuffer" });
     res.setHeader("Content-Type", "application/zip");
     if (req.query.download === "1") {
@@ -2662,6 +2812,10 @@ export async function handleCommerceTalkWorkflow(
           text: z.string().trim().max(500).optional(),
           applyAll: z.boolean().optional(),
           muteVideoAudio: z.boolean().optional(),
+          emotionPreset: z.enum(workflowVoiceEmotionPresets).optional(),
+          customInstruction: z.string().trim().max(180).optional(),
+          rate: z.number().min(0.75).max(1.35).optional(),
+          pitch: z.number().min(0.85).max(1.18).optional(),
         })
         .strict(),
       z
@@ -2671,6 +2825,10 @@ export async function handleCommerceTalkWorkflow(
           text: z.string().trim().max(500).optional(),
           applyAll: z.boolean().optional(),
           muteVideoAudio: z.boolean().optional(),
+          emotionPreset: z.enum(workflowVoiceEmotionPresets).optional(),
+          customInstruction: z.string().trim().max(180).optional(),
+          rate: z.number().min(0.75).max(1.35).optional(),
+          pitch: z.number().min(0.85).max(1.18).optional(),
         })
         .strict(),
       z.object({ mode: z.literal("clear") }).strict(),
@@ -2687,6 +2845,11 @@ export async function handleCommerceTalkWorkflow(
         audioLabel: undefined,
         audioSource: undefined,
         audioVoiceId: undefined,
+        audioEmotion: undefined,
+        audioEmotionLabel: undefined,
+        audioInstruction: undefined,
+        audioRate: undefined,
+        audioPitch: undefined,
       };
     } else if (body.mode === "asset") {
       const storeMeta = (studio.store?.data?.assets || {})[body.assetId] as
@@ -2718,6 +2881,25 @@ export async function handleCommerceTalkWorkflow(
             .map((s, i) => ({ s, i }))
             .filter(({ s, i }) => i === idx || Boolean((s.caption || "").trim()))
         : [{ s: shots[idx], i: idx }];
+      const wfAssets = (workflow.assets_config || {}) as Partial<WorkflowAssetsConfig>;
+      const wfModelCfg = (workflow.model_config || {}) as Partial<WorkflowModelConfig>;
+      const directedShots = shots.map((s, i) =>
+        i === idx && body.text?.trim() ? { ...s, caption: body.text.trim() } : s,
+      );
+      const { directions } = await planWorkflowVoiceDirections({
+        title: String(workflow.title || ""),
+        creativeBrief: wfAssets.creativeBrief || "",
+        shots: directedShots,
+        targetIndices: targets.map((t) => t.i),
+        emotionPreset: body.emotionPreset ?? "auto",
+        customInstruction: body.customInstruction,
+        rateOverride: body.rate,
+        pitchOverride: body.pitch,
+        callLlm: async (sys, usr) =>
+          JSON.stringify(
+            await callWorkflowLlm(studio, wfModelCfg.scriptModel, sys, usr),
+          ),
+      });
       const maxCny = Math.max(1, Number(workflow.max_speech_cny ?? 10));
       let synthCount = 0;
       for (const target of targets) {
@@ -2728,6 +2910,7 @@ export async function handleCommerceTalkWorkflow(
           if (target.i === idx) fail("EMPTY_CAPTION", "请先填写配音文案后再生成声音", 400);
           continue;
         }
+        const dir = directions[target.s.id];
         const speechRes = await advanceBailianCommerceSpeech(
           { actor, requestId: randomUUID() } as Context,
           {
@@ -2735,6 +2918,9 @@ export async function handleCommerceTalkWorkflow(
             voiceId: body.voiceId,
             text: speakText.slice(0, 500),
             maxCny,
+            ...(dir?.instruction ? { instruction: dir.instruction } : {}),
+            ...(dir?.rate !== undefined ? { rate: dir.rate } : {}),
+            ...(dir?.pitch !== undefined ? { pitch: dir.pitch } : {}),
           },
         );
         if (speechRes.status !== "ready" || !speechRes.audio) {
@@ -2759,6 +2945,15 @@ export async function handleCommerceTalkWorkflow(
           audioLabel: `音色 · ${voiceName}`.slice(0, 120),
           audioSource: "library_voice",
           audioVoiceId: body.voiceId,
+          ...(dir
+            ? {
+                audioEmotion: dir.emotionPreset,
+                audioEmotionLabel: dir.emotionLabel,
+                audioInstruction: dir.instruction,
+                audioRate: dir.rate,
+                audioPitch: dir.pitch,
+              }
+            : {}),
           ...(typeof body.muteVideoAudio === "boolean"
             ? { audioMuted: body.muteVideoAudio }
             : {}),
@@ -2789,6 +2984,25 @@ export async function handleCommerceTalkWorkflow(
             .map((s, i) => ({ s, i }))
             .filter(({ s, i }) => i === idx || Boolean((s.caption || "").trim()))
         : [{ s: shots[idx], i: idx }];
+      const wfAssets = (workflow.assets_config || {}) as Partial<WorkflowAssetsConfig>;
+      const wfModelCfg = (workflow.model_config || {}) as Partial<WorkflowModelConfig>;
+      const directedShots = shots.map((s, i) =>
+        i === idx && body.text?.trim() ? { ...s, caption: body.text.trim() } : s,
+      );
+      const { directions } = await planWorkflowVoiceDirections({
+        title: String(workflow.title || ""),
+        creativeBrief: wfAssets.creativeBrief || "",
+        shots: directedShots,
+        targetIndices: targets.map((t) => t.i),
+        emotionPreset: body.emotionPreset ?? "auto",
+        customInstruction: body.customInstruction,
+        rateOverride: body.rate,
+        pitchOverride: body.pitch,
+        callLlm: async (sys, usr) =>
+          JSON.stringify(
+            await callWorkflowLlm(studio, wfModelCfg.scriptModel, sys, usr),
+          ),
+      });
       let synthCount = 0;
       for (const target of targets) {
         const speakText = (
@@ -2798,10 +3012,14 @@ export async function handleCommerceTalkWorkflow(
           if (target.i === idx) fail("EMPTY_CAPTION", "请先填写配音文案后再生成声音", 400);
           continue;
         }
+        const dir = directions[target.s.id];
         const synth = await synthesizeBailianSystemSpeech(conn, {
           voice: body.voice,
           text: speakText.slice(0, 500),
           feature: "commerce_bailian_speech",
+          ...(dir?.instruction ? { instruction: dir.instruction } : {}),
+          ...(dir?.rate !== undefined ? { rate: dir.rate } : {}),
+          ...(dir?.pitch !== undefined ? { pitch: dir.pitch } : {}),
         });
         const saved = await studio.store.putAsset({
           buffer: synth.bytes,
@@ -2818,6 +3036,15 @@ export async function handleCommerceTalkWorkflow(
           audioLabel: `系统 · ${voiceName}`.slice(0, 120),
           audioSource: "library_voice",
           audioVoiceId: `system:${body.voice}`,
+          ...(dir
+            ? {
+                audioEmotion: dir.emotionPreset,
+                audioEmotionLabel: dir.emotionLabel,
+                audioInstruction: dir.instruction,
+                audioRate: dir.rate,
+                audioPitch: dir.pitch,
+              }
+            : {}),
           ...(typeof body.muteVideoAudio === "boolean"
             ? { audioMuted: body.muteVideoAudio }
             : {}),
@@ -4402,6 +4629,9 @@ export async function processCommerceTalkWorkflow(
         aspectRatio: assetsConfig.aspectRatio,
         quality: assetsConfig.renderQuality || "1080p",
         loudnorm: true,
+        ...(assetsConfig.polishConfig?.enabled
+          ? { polish: assetsConfig.polishConfig }
+          : {}),
       });
       if (!active()) return;
       if (rendered.content.length > maxAssetBytes())

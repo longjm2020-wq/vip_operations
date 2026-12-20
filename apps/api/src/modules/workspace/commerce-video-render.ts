@@ -3,6 +3,7 @@ import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
 import type {
+  WorkflowPolishConfig,
   WorkflowShotPostEdit,
   WorkflowSubtitleCue,
 } from "../../../../../packages/contracts/src/commerce-talk-workflow.js";
@@ -11,6 +12,8 @@ import {
   buildColorFilterExpr,
   buildEffectFilterExpr,
   buildMotionFilterExpr,
+  buildPolishAudioFilterChain,
+  buildPolishVisualFilterExpr,
   makeStyledSubtitles,
   splitCaptionChunks,
   type StyledSubtitleScene,
@@ -496,16 +499,27 @@ export function resolveWorkflowRenderDimensions(
 export async function renderWorkflowVideo(
   segments: readonly WorkflowRenderSegment[],
   signal?: AbortSignal,
-  options?: { aspectRatio?: string; quality?: "720p" | "1080p"; loudnorm?: boolean },
+  options?: {
+    aspectRatio?: string;
+    quality?: "720p" | "1080p";
+    loudnorm?: boolean;
+    polish?: WorkflowPolishConfig;
+  },
 ) {
   if (!segments.length || segments.length > 24) {
     throw Error("成片合成支持 1 至 24 个分镜片段");
   }
   const { width: renderWidth, height: renderHeight } =
     resolveWorkflowRenderDimensions(options?.aspectRatio, options?.quality || "1080p");
-  const wfAudioFilter = options?.loudnorm
-    ? "aresample=48000:async=1:first_pts=0,loudnorm=I=-14:TP=-1.5:LRA=11"
-    : "aresample=48000:async=1:first_pts=0";
+  const polish = options?.polish?.enabled ? options.polish : undefined;
+  const targetFps = polish?.smoothFps === 60 ? 60 : 30;
+  const polishVisualExpr = buildPolishVisualFilterExpr(polish);
+  const polishAudioExpr = buildPolishAudioFilterChain(polish);
+  const wfAudioFilter = polishAudioExpr
+    ? `aresample=48000:async=1:first_pts=0,${polishAudioExpr}`
+    : options?.loudnorm
+      ? "aresample=48000:async=1:first_pts=0,loudnorm=I=-14:TP=-1.5:LRA=11"
+      : "aresample=48000:async=1:first_pts=0";
   const dir = await mkdtemp(join(tmpdir(), "xuti-workflow-render-"));
   try {
     const normalizedSegments: Array<{
@@ -555,10 +569,11 @@ export async function renderWorkflowVideo(
           segDuration,
         );
         const vfChain = [
-          `scale=${renderWidth}:${renderHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${renderWidth}:${renderHeight}:(ow-iw)/2:(oh-ih)/2:color=0x16181c,setsar=1,fps=30`,
+          `scale=${renderWidth}:${renderHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${renderWidth}:${renderHeight}:(ow-iw)/2:(oh-ih)/2:color=0x16181c,setsar=1,fps=${targetFps}`,
           motionExpr,
           colorExpr,
           effectExpr,
+          polishVisualExpr,
         ]
           .filter(Boolean)
           .join(",");
@@ -566,13 +581,18 @@ export async function renderWorkflowVideo(
         let args: string[];
         if (externalAudioPath) {
           const durStr = segDuration.toFixed(3);
-          const loudSuffix = options?.loudnorm
-            ? ",loudnorm=I=-14:TP=-1.5:LRA=11"
-            : "";
+          const masterSuffix = polishAudioExpr
+            ? `,${polishAudioExpr}`
+            : options?.loudnorm
+              ? ",loudnorm=I=-14:TP=-1.5:LRA=11"
+              : "";
+          // 画面原声未静音且启用商业母带时，采用 sidechaincompress 实现人声进、背景原声自动闪避
           const audioGraph =
             segment.audioMuted || !hasAudio
-              ? `[1:a]aresample=48000:async=1:first_pts=0,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS${loudSuffix}[aout]`
-              : `[0:a:0]aresample=48000,volume=0.20,atrim=0:${durStr},asetpts=PTS-STARTPTS[orig];[1:a:0]aresample=48000,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[vo];[orig][vo]amix=inputs=2:duration=first:dropout_transition=2,aresample=48000:async=1:first_pts=0${loudSuffix}[aout]`;
+              ? `[1:a]aresample=48000:async=1:first_pts=0,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS${masterSuffix}[aout]`
+              : polish?.audioMastering
+                ? `[1:a:0]aresample=48000,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS,asplit=2[vo_sc][vo_mix];[0:a:0]aresample=48000,volume=0.35,atrim=0:${durStr},asetpts=PTS-STARTPTS[orig];[orig][vo_sc]sidechaincompress=threshold=0.04:ratio=6:attack=25:release=280[orig_ducked];[orig_ducked][vo_mix]amix=inputs=2:duration=first:dropout_transition=2,aresample=48000:async=1:first_pts=0${masterSuffix}[aout]`
+                : `[0:a:0]aresample=48000,volume=0.20,atrim=0:${durStr},asetpts=PTS-STARTPTS[orig];[1:a:0]aresample=48000,apad=whole_dur=${durStr},atrim=0:${durStr},asetpts=PTS-STARTPTS[vo];[orig][vo]amix=inputs=2:duration=first:dropout_transition=2,aresample=48000:async=1:first_pts=0${masterSuffix}[aout]`;
           args = [
             "-y",
             ...movieInput,
@@ -692,10 +712,12 @@ export async function renderWorkflowVideo(
           segDuration,
         );
         const vfChain = [
-          motionExpr || `scale=${renderWidth}:${renderHeight},setsar=1,fps=30`,
+          motionExpr || `scale=${renderWidth}:${renderHeight},setsar=1,fps=${targetFps}`,
+          `fps=${targetFps}`,
           "setsar=1",
           colorExpr,
           effectExpr,
+          polishVisualExpr,
         ]
           .filter(Boolean)
           .join(",");
@@ -846,7 +868,7 @@ export async function renderWorkflowVideo(
       }
       const filterParts: string[] = [];
       for (let i = 0; i < normalizedSegments.length; i++) {
-        filterParts.push(`[${i}:v]settb=AVTB,fps=30[v${i}]`);
+        filterParts.push(`[${i}:v]settb=AVTB,fps=${targetFps}[v${i}]`);
         filterParts.push(`[${i}:a]aresample=48000[a${i}]`);
       }
       let currentV = "v0";

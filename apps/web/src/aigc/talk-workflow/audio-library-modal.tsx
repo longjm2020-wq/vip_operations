@@ -7,6 +7,7 @@ import {
   Empty,
   Input,
   Modal,
+  Select,
   Space,
   Spin,
   Tabs,
@@ -28,6 +29,80 @@ import type {
   WorkflowShotView,
   WorkflowView,
 } from "./types";
+
+const emotionPresetOptions: Array<{
+  value:
+    | "auto"
+    | "hook_suspense"
+    | "poetic_warm"
+    | "confident_modern"
+    | "viral_energetic"
+    | "intimate_story"
+    | "grand_cta"
+    | "calm_pro";
+  label: string;
+  instruction?: string;
+  rate?: number;
+  pitch?: number;
+}> = [
+  { value: "auto", label: "随剧情自动起伏（AI 导演推荐）" },
+  {
+    value: "hook_suspense",
+    label: "悬念破题（前3秒抓人）",
+    instruction:
+      "开场抓人语气，声音略微压低并富有悬念感，关键转折词前稍作气口停顿，尾音轻扬。",
+    rate: 0.94,
+    pitch: 0.98,
+  },
+  {
+    value: "poetic_warm",
+    label: "温润叙事（东方美学/故事）",
+    instruction:
+      "用温柔细腻、富有东方诗意与画面感的叙事语气朗读，呼吸自然轻柔，句间有舒缓起伏。",
+    rate: 0.93,
+    pitch: 0.99,
+  },
+  {
+    value: "confident_modern",
+    label: "明快笃定（卖点/剪裁解读）",
+    instruction:
+      "用明快利落、自信笃定的现代都市口吻表达，吐字清晰有质感，重音落在核心卖点上。",
+    rate: 1.05,
+    pitch: 1.02,
+  },
+  {
+    value: "viral_energetic",
+    label: "热情种草（抖音爆款推荐）",
+    instruction:
+      "用热情饱满、轻快有感染力的种草推荐语气，语调上扬明亮，像发现宝藏一样分享。",
+    rate: 1.12,
+    pitch: 1.05,
+  },
+  {
+    value: "intimate_story",
+    label: "松弛共情（生活日常场景）",
+    instruction:
+      "用松弛自在、亲切贴近生活的朋友聊天语气朗读，柔和带微微笑意。",
+    rate: 0.98,
+    pitch: 1.0,
+  },
+  {
+    value: "grand_cta",
+    label: "铿锵收尾（品牌定格/金句）",
+    instruction:
+      "品牌收尾定格语气，情绪饱满大气、咬字清晰铿锵有力，最后一句放慢沉稳收束。",
+    rate: 0.9,
+    pitch: 0.96,
+  },
+  {
+    value: "calm_pro",
+    label: "专业干货（测评/参数解析）",
+    instruction:
+      "用客观沉稳、专业克制的讲解口吻，节奏均匀清晰，关键词适度强调。",
+    rate: 1.0,
+    pitch: 0.99,
+  },
+];
 
 const workflowBasePath = "/commerce-video/workflows";
 const audioLibraryPath = "/commerce-video/audio-library";
@@ -60,6 +135,9 @@ export function AudioLibraryModal({
   const [textDraft, setTextDraft] = useState("");
   const [applyAll, setApplyAll] = useState(false);
   const [muteVideoAudio, setMuteVideoAudio] = useState(true);
+  const [emotionPreset, setEmotionPreset] =
+    useState<(typeof emotionPresetOptions)[number]["value"]>("auto");
+  const [customInstruction, setCustomInstruction] = useState("");
   const [busyKey, setBusyKey] = useState("");
   const [playingId, setPlayingId] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -70,6 +148,8 @@ export function AudioLibraryModal({
       setTextDraft(shot.caption || "");
       setMuteVideoAudio(shot.audioMuted ?? true);
       setApplyAll(false);
+      setEmotionPreset("auto");
+      setCustomInstruction("");
     }
     return () => {
       if (audioRef.current) {
@@ -143,7 +223,14 @@ export function AudioLibraryModal({
     stopAudio();
     setBusyKey(`preview:${voiceId}`);
     try {
-      let url = previewUrlCacheRef.current.get(voiceId);
+      const presetMeta = emotionPresetOptions.find((o) => o.value === emotionPreset);
+      const customText = customInstruction.trim();
+      const previewInstruction =
+        customText || presetMeta?.instruction || undefined;
+      const previewRate = presetMeta?.rate;
+      const previewPitch = presetMeta?.pitch;
+      const cacheKey = `${voiceId}|${emotionPreset}|${customText}`;
+      let url = previewUrlCacheRef.current.get(cacheKey);
       if (!url) {
         const res = await fetch(
           `/api/v1/aigc/commerce-video/voices/${encodeURIComponent(voiceId)}/preview`,
@@ -154,6 +241,11 @@ export function AudioLibraryModal({
             body: JSON.stringify({
               requestId: crypto.randomUUID(),
               text: (textDraft || shot?.caption || defaultPreviewText).slice(0, 120),
+              ...(previewInstruction
+                ? { instruction: previewInstruction.slice(0, 240) }
+                : {}),
+              ...(previewRate !== undefined ? { rate: previewRate } : {}),
+              ...(previewPitch !== undefined ? { pitch: previewPitch } : {}),
             }),
           },
         );
@@ -162,7 +254,7 @@ export function AudioLibraryModal({
         }
         const blob = await res.blob();
         url = URL.createObjectURL(blob);
-        previewUrlCacheRef.current.set(voiceId, url);
+        previewUrlCacheRef.current.set(cacheKey, url);
       }
       playDirectUrl(id, url);
     } catch (err) {
@@ -190,6 +282,10 @@ export function AudioLibraryModal({
           text,
           applyAll,
           muteVideoAudio,
+          emotionPreset,
+          ...(customInstruction.trim()
+            ? { customInstruction: customInstruction.trim() }
+            : {}),
         },
         { readTimeoutMs: 120_000 },
       )) as WorkflowView;
@@ -198,7 +294,9 @@ export function AudioLibraryModal({
         queryKey: ["commerce-workflow", account, "audio-library"],
       });
       message.success(
-        applyAll ? "已为全部分镜生成并绑定声音" : `已为 ${shot.id} 生成并绑定声音`,
+        applyAll
+          ? "已按剧情情绪起伏为全部分镜生成并绑定声音"
+          : `已为 ${shot.id} 生成并绑定带情绪起伏的声音`,
       );
       onClose();
     } catch (err) {
@@ -226,6 +324,10 @@ export function AudioLibraryModal({
           text,
           applyAll,
           muteVideoAudio,
+          emotionPreset,
+          ...(customInstruction.trim()
+            ? { customInstruction: customInstruction.trim() }
+            : {}),
         },
         { readTimeoutMs: 120_000 },
       )) as WorkflowView;
@@ -234,7 +336,9 @@ export function AudioLibraryModal({
         queryKey: ["commerce-workflow", account, "audio-library"],
       });
       message.success(
-        applyAll ? "已为全部分镜生成并绑定系统声音" : `已为 ${shot.id} 绑定系统声音`,
+        applyAll
+          ? "已按剧情情绪起伏为全部分镜生成系统声音"
+          : `已为 ${shot.id} 绑定带情绪起伏的系统声音`,
       );
       onClose();
     } catch (err) {
@@ -333,6 +437,30 @@ export function AudioLibraryModal({
           placeholder="填写本镜配音文案（默认沿用当前分镜台词，可按需微调）"
           onChange={(e) => setTextDraft(e.target.value)}
         />
+        <div className="wf-audio-lib-emotion">
+          <div className="wf-audio-lib-emotion-row">
+            <span className="wf-muted" style={{ fontSize: 12, flex: "none" }}>
+              情绪导演
+            </span>
+            <Select
+              size="small"
+              style={{ flex: 1, minWidth: 200 }}
+              value={emotionPreset}
+              options={emotionPresetOptions.map(({ value, label }) => ({
+                value,
+                label,
+              }))}
+              onChange={setEmotionPreset}
+            />
+          </div>
+          <Input
+            size="small"
+            maxLength={180}
+            value={customInstruction}
+            placeholder="可选语气补充，例如：前句轻柔悬念、尾句铿锵上扬、关键卖点加重"
+            onChange={(e) => setCustomInstruction(e.target.value)}
+          />
+        </div>
         <div className="wf-audio-lib-opts">
           <Checkbox
             checked={muteVideoAudio}

@@ -63,6 +63,9 @@ import {
   type WorkflowEffect,
   type WorkflowFilter,
   type WorkflowMotion,
+  type WorkflowPolishColorGrade,
+  type WorkflowPolishConfig,
+  type WorkflowPolishPreset,
   type WorkflowRunMode,
   type WorkflowShot,
   type WorkflowShotPostEdit,
@@ -296,6 +299,17 @@ export function CommerceTalkWorkflow({
   const [aiEditPrompt, setAiEditPrompt] = useState("");
   const [aiEditPreset, setAiEditPreset] =
     useState<AiEditWorkflowInput["preset"]>("douyin_viral");
+  const [polishing, setPolishing] = useState(false);
+  const [polishDraft, setPolishDraft] = useState<WorkflowPolishConfig>({
+    enabled: true,
+    preset: "commercial_luxury",
+    trimSilence: true,
+    audioMastering: true,
+    visualPolish: true,
+    colorGrade: "cinema_oriental",
+    smoothFps: 30,
+    preferLocalGpu: false,
+  });
   const [productSearch, setProductSearch] = useState("");
 
   // 工作台 UI 状态
@@ -1332,6 +1346,52 @@ export function CommerceTalkWorkflow({
       message.error((err as Error).message || "AI 智能剪辑编排失败");
     } finally {
       setAiEditing(false);
+    }
+  };
+
+  /** 一键应用商业视频精修 / 精剪预设（去气口、调色去噪锐化、-14 LUFS 音频母带与闪避） */
+  const applyCommercialPolish = async (
+    presetOverride?: WorkflowPolishPreset,
+    applyAiPostEdit = false,
+  ) => {
+    if (!draft) return;
+    const preset = presetOverride || polishDraft.preset;
+    setPolishing(true);
+    try {
+      if (dirty) {
+        const saved = await saveDraft();
+        if (!saved) return;
+      }
+      const res: {
+        workflow: WorkflowView;
+        polishConfig: WorkflowPolishConfig;
+        summary: string;
+        localGpuAvailable?: boolean;
+        localDeviceName?: string | null;
+      } = await studioApi(
+        `${basePath}/${encodeURIComponent(draft.id)}/polish`,
+        "POST",
+        {
+          ...polishDraft,
+          enabled: true,
+          preset,
+          applyAiPostEdit,
+        },
+      );
+      setDraft(res.workflow);
+      setPolishDraft(res.polishConfig);
+      setDirty(false);
+      client.setQueryData(
+        ["commerce-workflow", account, "detail", res.workflow.id],
+        res.workflow,
+      );
+      message.success(
+        `${res.summary}${res.localGpuAvailable && res.localDeviceName ? `（本机 GPU 助手「${res.localDeviceName}」在线）` : ""}`,
+      );
+    } catch (err) {
+      message.error((err as Error).message || "应用商业视频精修失败");
+    } finally {
+      setPolishing(false);
     }
   };
 
@@ -2639,6 +2699,132 @@ export function CommerceTalkWorkflow({
 
                   <div className="wf-section-card">
                     <div className="wf-section-card-head">
+                      <span>视频精修 / 精剪师</span>
+                      <Tag
+                        color={draft.assetsConfig.polishConfig?.enabled ? "success" : "default"}
+                        style={{ marginInlineEnd: 0 }}
+                      >
+                        {draft.assetsConfig.polishConfig?.enabled ? "已开启" : "待启用"}
+                      </Tag>
+                    </div>
+                    <div className="wf-ai-edit-presets">
+                      {(
+                        [
+                          ["commercial_luxury", "高定品牌精修", "cinema_oriental", 30],
+                          ["douyin_fast", "抖音快节奏卡点", "douyin_vivid", 60],
+                          ["standard", "标准精修", "keep", 30],
+                        ] as const
+                      ).map(([key, label, grade, fps]) => (
+                        <Button
+                          key={key}
+                          size="small"
+                          type={polishDraft.preset === key ? "primary" : "default"}
+                          disabled={active || polishing}
+                          onClick={() =>
+                            setPolishDraft((prev) => ({
+                              ...prev,
+                              preset: key,
+                              colorGrade: grade,
+                              smoothFps: fps,
+                              trimSilence: key !== "standard",
+                              visualPolish: key !== "standard",
+                              audioMastering: true,
+                            }))
+                          }
+                        >
+                          {label}
+                        </Button>
+                      ))}
+                    </div>
+                    <div className="wf-polish-toggles">
+                      <label className="wf-polish-toggle-item">
+                        <span>智能去气口（收紧死静音）</span>
+                        <Switch
+                          size="small"
+                          checked={polishDraft.trimSilence}
+                          disabled={active || polishing}
+                          onChange={(trimSilence) =>
+                            setPolishDraft((prev) => ({ ...prev, trimSilence }))
+                          }
+                        />
+                      </label>
+                      <label className="wf-polish-toggle-item">
+                        <span>人声母带 & BGM 闪避（-14 LUFS）</span>
+                        <Switch
+                          size="small"
+                          checked={polishDraft.audioMastering}
+                          disabled={active || polishing}
+                          onChange={(audioMastering) =>
+                            setPolishDraft((prev) => ({ ...prev, audioMastering }))
+                          }
+                        />
+                      </label>
+                      <label className="wf-polish-toggle-item">
+                        <span>画质去噪锐化精修</span>
+                        <Switch
+                          size="small"
+                          checked={polishDraft.visualPolish}
+                          disabled={active || polishing}
+                          onChange={(visualPolish) =>
+                            setPolishDraft((prev) => ({ ...prev, visualPolish }))
+                          }
+                        />
+                      </label>
+                      <label className="wf-polish-toggle-item">
+                        <span>60fps 丝滑高帧率</span>
+                        <Switch
+                          size="small"
+                          checked={polishDraft.smoothFps === 60}
+                          disabled={active || polishing}
+                          onChange={(v) =>
+                            setPolishDraft((prev) => ({ ...prev, smoothFps: v ? 60 : 30 }))
+                          }
+                        />
+                      </label>
+                    </div>
+                    <Select<WorkflowPolishColorGrade>
+                      size="small"
+                      value={polishDraft.colorGrade}
+                      disabled={active || polishing}
+                      options={[
+                        { value: "cinema_oriental", label: "调色：东方电影质感" },
+                        { value: "luxury_clean", label: "调色：高定通透洁净" },
+                        { value: "douyin_vivid", label: "调色：抖音鲜明吸睛" },
+                        { value: "film_kodak", label: "调色：复古柯达胶片" },
+                        { value: "keep", label: "调色：保留原片色调" },
+                      ]}
+                      onChange={(colorGrade) =>
+                        setPolishDraft((prev) => ({ ...prev, colorGrade }))
+                      }
+                    />
+                    <Space orientation="vertical" size={6} style={{ width: "100%" }}>
+                      <Button
+                        type="primary"
+                        size="small"
+                        block
+                        icon={<ThunderboltOutlined />}
+                        loading={polishing}
+                        disabled={active || !shots.length}
+                        onClick={() => void applyCommercialPolish(undefined, true)}
+                      >
+                        应用商业精修（导出成片自动生效）
+                      </Button>
+                      <Button
+                        size="small"
+                        block
+                        icon={<ControlOutlined />}
+                        href="/my-workspace?assistant=cli"
+                      >
+                        本机 GPU 旗舰精修（xuti video polish）
+                      </Button>
+                    </Space>
+                    <span className="wf-muted" style={{ fontSize: 11, lineHeight: 1.45 }}>
+                      本机 GPU 端自动探测 Real-ESRGAN 超分 / RIFE 补帧 / DeepFilterNet 降噪 / 切点检测，原件只读保护
+                    </span>
+                  </div>
+
+                  <div className="wf-section-card">
+                    <div className="wf-section-card-head">
                       <span>专业剪辑工程导出</span>
                     </div>
                     <Space orientation="vertical" size={8} style={{ width: "100%" }}>
@@ -2662,7 +2848,7 @@ export function CommerceTalkWorkflow({
                         导出 AE 自动化脚本 (.jsx)
                       </Button>
                       <span className="wf-muted" style={{ fontSize: 12 }}>
-                        含视频主轨、智能短句字幕轨与花字轨，解压放入剪映草稿箱即可 3 分钟微调定稿
+                        含视频主轨、独立情绪配音轨（附真实 MP3）、短句字幕轨、花字轨与 OTIO 时间线清单
                       </span>
                     </Space>
                   </div>
@@ -3440,9 +3626,16 @@ export function CommerceTalkWorkflow({
                 <div className="wf-prop-row wf-prop-row-top">
                   <span className="wf-prop-label">配音与原声</span>
                   <Space direction="vertical" size={4} style={{ width: "100%" }}>
-                    <span className="wf-muted" style={{ fontSize: 11 }}>
+                    <span
+                      className="wf-muted"
+                      style={{ fontSize: 11 }}
+                      title={selectedShot.audioInstruction || undefined}
+                    >
                       {selectedShot.audioLabel ||
                         (selectedShot.audioUrl ? "已绑定配音" : "尚未绑定独立配音")}
+                      {selectedShot.audioEmotionLabel
+                        ? ` · ${selectedShot.audioEmotionLabel}${selectedShot.audioRate ? ` ${selectedShot.audioRate}x` : ""}`
+                        : ""}
                       {selectedShot.audioMuted ? " · 原声已静音" : ""}
                     </span>
                     <Space wrap size={4}>
@@ -4196,9 +4389,16 @@ export function CommerceTalkWorkflow({
                       }}
                     >
                       <AudioOutlined />
-                      <span className="wf-tl-audio-text">
+                      <span
+                        className="wf-tl-audio-text"
+                        title={
+                          shot.audioInstruction
+                            ? `情绪导演：${shot.audioEmotionLabel || ""} · ${shot.audioInstruction}`
+                            : undefined
+                        }
+                      >
                         {shot.audioUrl
-                          ? shot.audioLabel || `${shot.id} 已配音`
+                          ? `${shot.audioLabel || `${shot.id} 已配音`}${shot.audioEmotionLabel ? ` · ${shot.audioEmotionLabel}` : ""}`
                           : `${shot.id} 待配音 · 选声音`}
                       </span>
                       <span className="wf-tl-clip-actions">

@@ -601,31 +601,114 @@ async function fetchMp3(url: URL) {
   return bytes;
 }
 
+type SpeechProsodyOptions = {
+  instruction?: string;
+  rate?: number;
+  pitch?: number;
+};
+
+/** 构造包含可选自然语言情绪指令与语速/音高的百炼 TTS input（未传时与基础结构完全一致） */
+function buildProsodyFields(options?: SpeechProsodyOptions): ProviderObject {
+  const extra: ProviderObject = {};
+  const instruction = options?.instruction?.trim().slice(0, 240);
+  if (instruction) extra.instruction = instruction;
+  if (
+    typeof options?.rate === "number" &&
+    Number.isFinite(options.rate) &&
+    Math.abs(options.rate - 1) >= 0.01
+  ) {
+    extra.rate = Number(Math.max(0.75, Math.min(1.35, options.rate)).toFixed(2));
+  }
+  if (
+    typeof options?.pitch === "number" &&
+    Number.isFinite(options.pitch) &&
+    Math.abs(options.pitch - 1) >= 0.01
+  ) {
+    extra.pitch = Number(
+      Math.max(0.85, Math.min(1.18, options.pitch)).toFixed(2),
+    );
+  }
+  return extra;
+}
+
+/**
+ * 调用百炼语音合成并按明确参数拒绝（BAILIAN_VOICE_REJECTED 且 uncertain=false）优雅降级：
+ * instruction + rate/pitch → 仅保留 instruction → 纯基础文本合成；对结果未知错误绝不重试以防重复扣费。
+ */
+async function synthesizeWithProsodyFallback(
+  connection: BailianVoiceConnection,
+  model: BailianCommerceVoiceModel,
+  baseInput: ProviderObject,
+  prosody: ProviderObject,
+  meter: VoiceMeter,
+) {
+  const isParamRejected = (err: unknown) =>
+    err instanceof BailianVoiceError &&
+    !err.uncertain &&
+    err.code === "BAILIAN_VOICE_REJECTED";
+
+  const hasInstruction = typeof prosody.instruction === "string";
+  const hasNumeric = "rate" in prosody || "pitch" in prosody;
+  if (!hasInstruction && !hasNumeric) {
+    return providerRequest(connection, synthesis, model, baseInput, meter);
+  }
+  try {
+    return await providerRequest(
+      connection,
+      synthesis,
+      model,
+      { ...baseInput, ...prosody },
+      meter,
+    );
+  } catch (err) {
+    if (!isParamRejected(err)) throw err;
+    if (hasInstruction && hasNumeric) {
+      try {
+        return await providerRequest(
+          connection,
+          synthesis,
+          model,
+          { ...baseInput, instruction: prosody.instruction },
+          meter,
+        );
+      } catch (err2) {
+        if (!isParamRejected(err2)) throw err2;
+      }
+    }
+    return providerRequest(connection, synthesis, model, baseInput, meter);
+  }
+}
+
 export async function synthesizeBailianSystemSpeech(
   connection: BailianVoiceConnection,
   input: {
     voice: string;
     text: string;
     feature?: "voice_audio" | "commerce_bailian_speech";
+    instruction?: string;
+    rate?: number;
+    pitch?: number;
   },
 ) {
-  const { voice, text, feature } = input;
+  const { voice, text, feature, instruction, rate, pitch } = input;
   if (
     !(bailianSystemSpeechVoices as readonly string[]).includes(voice) ||
     !text.trim()
   ) {
     throw invalidInput();
   }
-  const { payload, output, diagnostic } = await providerRequest(
+  const baseInput: ProviderObject = {
+    text,
+    voice,
+    format: "mp3",
+    sample_rate: 24000,
+  };
+  const prosody = buildProsodyFields({ instruction, rate, pitch });
+  const { payload, output, diagnostic } = await synthesizeWithProsodyFallback(
     connection,
-    synthesis,
     bailianSpeechModel,
-    {
-      text,
-      voice,
-      format: "mp3",
-      sample_rate: 24000,
-    },
+    baseInput,
+    prosody,
     feature || "voice_audio",
   );
   if (output.finish_reason !== "stop") throw invalidResponse(diagnostic);
@@ -649,9 +732,16 @@ export async function synthesizeBailianSystemSpeech(
 }
 export async function synthesizeBailianVoice(
   connection: BailianVoiceConnection,
-  input: { model: BailianCommerceVoiceModel; voiceId: string; text: string },
+  input: {
+    model: BailianCommerceVoiceModel;
+    voiceId: string;
+    text: string;
+    instruction?: string;
+    rate?: number;
+    pitch?: number;
+  },
 ) {
-  const { model, voiceId, text } = input;
+  const { model, voiceId, text, instruction, rate, pitch } = input;
   if (
     !bailianCommerceVoiceModelSchema.safeParse(model).success ||
     !validVoiceId(voiceId) ||
@@ -659,16 +749,18 @@ export async function synthesizeBailianVoice(
     !text.trim()
   )
     throw invalidInput();
-  const { payload, output, diagnostic } = await providerRequest(
+  const baseInput: ProviderObject = {
+    text,
+    voice: voiceId,
+    format: "mp3",
+    sample_rate: 24000,
+  };
+  const prosody = buildProsodyFields({ instruction, rate, pitch });
+  const { payload, output, diagnostic } = await synthesizeWithProsodyFallback(
     connection,
-    synthesis,
     model,
-    {
-      text,
-      voice: voiceId,
-      format: "mp3",
-      sample_rate: 24000,
-    },
+    baseInput,
+    prosody,
     "commerce_bailian_speech",
   );
   if (output.finish_reason !== "stop") throw invalidResponse(diagnostic);

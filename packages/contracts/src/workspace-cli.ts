@@ -16,6 +16,7 @@ export const workCommands = [
   ["table merge", "合并 CSV / Excel", "本机", ""],
   ["files rename-copy", "复制并批量改名", "本机", "文件名前缀"],
   ["docs extract", "汇总文档正文", "本机", ""],
+  ["video polish", "本机 GPU 视频精修与精剪", "本机", ""],
 ] as const;
 export type WorkCommand = (typeof workCommands)[number][0];
 export const batchCommands = {
@@ -31,6 +32,7 @@ export const batchRequest = z
       "table merge",
       "files rename-copy",
       "docs extract",
+      "video polish",
     ]),
     deviceId: z.string().uuid(),
     requestId: z.string().uuid(),

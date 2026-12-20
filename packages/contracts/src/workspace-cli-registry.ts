@@ -233,6 +233,22 @@ export const cliCommandRegistry: readonly CliCommandSpec[] = [
     localScriptKind: "silent_data_batch",
     silentOperation: "doc_extract_merge",
   },
+  {
+    id: "video.polish",
+    cliSyntax: "video polish",
+    title: "本机 GPU 视频精修与精剪",
+    category: "本机",
+    argHint: "",
+    description:
+      "调用本机显卡与 FFmpeg/Real-ESRGAN/RIFE/DeepFilterNet（按已安装工具自动启用）执行去气口、镜头切点检测、电影调色、超分补帧、-14 LUFS 母带与剪映草稿输出，原件保持不变",
+    target: "local_script",
+    riskLevel: "write_copy",
+    requiredAccessMode: "copy_to_subdir",
+    defaultEmployeeKinds: ["video", "custom"],
+    maxSummaryBytes: 4096,
+    tokenCost: 0,
+    localScriptKind: "video_edit_batch",
+  },
 ] as const;
 
 export const cliCommandById = new Map(

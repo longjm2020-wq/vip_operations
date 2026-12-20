@@ -173,8 +173,27 @@ export const localVideoEditModes = [
   "plan_driven",
   "montage",
   "single",
+  "polish",
 ] as const;
 export type LocalVideoEditMode = (typeof localVideoEditModes)[number];
+
+/** 本机 GPU 视频精修/精剪可选参数（取自 auto-editor / PySceneDetect / Real-ESRGAN / RIFE / CodeFormer / DeepFilterNet 规范） */
+export const localVideoPolishOptionsSchema = z
+  .object({
+    trimSilence: z.boolean().default(true),
+    loudnorm: z.boolean().default(true),
+    bgmDucking: z.boolean().default(true),
+    denoiseAudio: z.boolean().default(true),
+    upscale: z.boolean().default(false),
+    interpolate60fps: z.boolean().default(false),
+    faceRestore: z.boolean().default(false),
+    sceneDetect: z.boolean().default(true),
+    colorGrade: z
+      .enum(["keep", "cinema_oriental", "luxury_clean", "douyin_vivid", "film_kodak"])
+      .default("cinema_oriental"),
+  })
+  .strict();
+export type LocalVideoPolishOptions = z.infer<typeof localVideoPolishOptionsSchema>;
 
 export const localVideoHdrModes = ["fast", "accurate"] as const;
 export type LocalVideoHdrMode = (typeof localVideoHdrModes)[number];
@@ -437,6 +456,7 @@ export const localVideoEditParamsSchema = z
     maxDurationSec: z.number().min(3).max(600).default(60),
     maxPreviewCount: z.number().int().min(1).max(10).default(4),
     editPlan: localVideoEditPlanSchema.optional(),
+    polishOptions: localVideoPolishOptionsSchema.optional(),
     note: z.string().trim().max(500).default(""),
   })
   .strict();

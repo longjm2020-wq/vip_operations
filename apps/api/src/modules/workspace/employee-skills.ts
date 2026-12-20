@@ -55,6 +55,11 @@ const documents = [
     aliases: ["剪辑师", "视频剪辑师", "剪辑员"],
   },
   {
+    id: "xuti-video-polish",
+    name: "视频精修师",
+    aliases: ["视频精修师", "精剪师", "视频精剪师", "后期精修师", "调色精修师"],
+  },
+  {
     id: "xuti-publication-package",
     name: "发布员",
     aliases: ["发布员", "内容发布员"],

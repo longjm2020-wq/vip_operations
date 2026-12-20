@@ -162,9 +162,10 @@ async function seedNote(
 }
 
 describe("CLI 注册中心与路径边界纯函数", () => {
-  test("注册 12 条零 Token 命令与岗位最小权限映射", () => {
-    expect(cliCommandRegistry).toHaveLength(12);
+  test("注册 13 条零 Token 命令与岗位最小权限映射", () => {
+    expect(cliCommandRegistry).toHaveLength(13);
     expect(cliCommandRegistry.every((c) => c.tokenCost === 0)).toBe(true);
+    expect(defaultCliCommandsForEmployeeKind("video")).toContain("video.polish");
     expect(defaultCliCommandsForEmployeeKind("review")).toContain(
       "files.inventory",
     );

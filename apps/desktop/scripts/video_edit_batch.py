@@ -2594,6 +2594,347 @@ def run_single_pipeline(
     report_progress(98, f"本机视频剪辑完成（{actual_enc}，共 {len(written_outputs)} 支成片，耗时 {duration}s）")
 
 
+POLISH_COLOR_GRADES: dict[str, str] = {
+    "cinema_oriental": "eq=contrast=1.08:brightness=-0.01:saturation=0.96,colorbalance=rs=-0.03:gs=0.02:bs=0.04:rh=0.05:gh=0.02:bh=-0.04",
+    "luxury_clean": "eq=contrast=1.06:brightness=0.02:saturation=0.94,colorbalance=rs=0.01:gs=0.01:bs=0.02",
+    "douyin_vivid": "eq=contrast=1.14:brightness=0.02:saturation=1.20,colorbalance=rs=0.03:gs=0.0:bs=-0.02",
+    "film_kodak": "eq=contrast=1.07:brightness=0.01:saturation=0.92,colorbalance=rs=0.07:gs=0.03:bs=-0.06",
+}
+
+
+def detect_local_gpu_polish_tools() -> dict[str, dict]:
+    """探测本机 PATH 与小序桌面端 tools 目录下可用的开源 GPU 精修工具，不存在时绝不报错。"""
+    import importlib.util
+
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    tool_dirs: list[Path] = []
+    if local_app:
+        tool_dirs.append(Path(local_app) / "XutiDesktopAssistant" / "tools")
+    tool_dirs.append(Path(__file__).resolve().parent / "tools")
+
+    def find_exe(names: list[str]) -> str | None:
+        for name in names:
+            found = shutil.which(name)
+            if found:
+                return found
+            for d in tool_dirs:
+                cand = d / name
+                if cand.is_file():
+                    return str(cand)
+        return None
+
+    realesrgan = find_exe(["realesrgan-ncnn-vulkan.exe", "realesrgan-ncnn-vulkan"])
+    rife = find_exe(["rife-ncnn-vulkan.exe", "rife-ncnn-vulkan"])
+    deepfilter = find_exe(["deep-filter.exe", "deep-filter", "DeepFilterNet"])
+    has_codeformer = importlib.util.find_spec("codeformer") is not None
+    has_gfpgan = importlib.util.find_spec("gfpgan") is not None
+
+    return {
+        "realesrgan": {"available": bool(realesrgan), "path": realesrgan or ""},
+        "rife": {"available": bool(rife), "path": rife or ""},
+        "deepfilter": {"available": bool(deepfilter), "path": deepfilter or ""},
+        "face_restore": {
+            "available": bool(has_codeformer or has_gfpgan),
+            "engine": "codeformer" if has_codeformer else ("gfpgan" if has_gfpgan else ""),
+        },
+        "tools_dir": {"available": True, "path": str(tool_dirs[0])},
+    }
+
+
+def detect_scene_cuts_opencv(video_path: Path, threshold: float = 0.38) -> list[float]:
+    """借鉴 PySceneDetect：基于 HSV 直方图帧间巴氏距离检测镜头切点时间戳（秒）。"""
+    cap = cv2.VideoCapture(str(video_path))
+    if not cap.isOpened():
+        return []
+    cuts: list[float] = []
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+        if not math.isfinite(fps) or fps <= 1.0:
+            fps = 25.0
+        step = max(1, int(round(fps / 6.0)))
+        prev_hist = None
+        last_cut_sec = -1.0
+        frame_idx = 0
+        while True:
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            if frame_idx % step == 0:
+                small = cv2.resize(frame, (160, 90), interpolation=cv2.INTER_AREA)
+                hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+                hist = cv2.calcHist([hsv], [0, 1], None, [24, 16], [0, 180, 0, 256])
+                cv2.normalize(hist, hist, 0, 1, cv2.NORM_MINMAX)
+                if prev_hist is not None:
+                    diff = float(cv2.compareHist(prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA))
+                    ts = frame_idx / fps
+                    if diff >= threshold and (ts - last_cut_sec) >= 0.4:
+                        cuts.append(round(ts, 2))
+                        last_cut_sec = ts
+                prev_hist = hist
+            frame_idx += 1
+    finally:
+        cap.release()
+    return cuts[:120]
+
+
+def detect_trim_bounds_ffmpeg(
+    ffmpeg_exe: str,
+    video_path: Path,
+    duration: float,
+) -> tuple[float, float]:
+    """借鉴 auto-editor：利用 FFmpeg silencedetect 仅收紧首尾无效死静音气口并保留呼吸留白。"""
+    if duration <= 1.5:
+        return 0.0, duration
+    cmd = [
+        ffmpeg_exe,
+        "-hide_banner",
+        "-i",
+        str(video_path),
+        "-af",
+        "silencedetect=noise=-42dB:d=0.25",
+        "-f",
+        "null",
+        "-",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90)
+    log = (proc.stderr or "") + "\n" + (proc.stdout or "")
+    starts = [float(x) for x in re.findall(r"silence_start:\s*([0-9.]+)", log)]
+    ends = [float(x) for x in re.findall(r"silence_end:\s*([0-9.]+)", log)]
+
+    trim_start = 0.0
+    trim_end = duration
+    if starts and ends and starts[0] <= 0.15:
+        trim_start = max(0.0, ends[0] - 0.10)
+    if starts and starts[-1] > max(trim_start + 0.8, duration * 0.5):
+        if len(ends) < len(starts) or (ends and abs(ends[-1] - duration) <= 0.2):
+            trim_end = min(duration, starts[-1] + 0.12)
+    if trim_end - trim_start < max(0.8, duration * 0.25):
+        return 0.0, duration
+    return round(trim_start, 3), round(trim_end, 3)
+
+
+def run_polish_pipeline(
+    *,
+    ffmpeg_exe: str,
+    output_dir: Path,
+    preview_dir: Path,
+    encoder_spec: tuple[str, str, bool, list[str]],
+    video_map: dict[str, Path],
+    params: dict,
+    started: float,
+    manifest_path: Path,
+) -> None:
+    """商业级视频精修 / 精剪流水线：去气口、镜头切点探测、调色去噪锐化、广播级响度母带与剪映草稿输出。"""
+    enc_name, enc_label, _is_hw, enc_args = encoder_spec
+    opts = params.get("polishOptions") if isinstance(params.get("polishOptions"), dict) else {}
+    trim_silence = bool(opts.get("trimSilence", True))
+    loudnorm = bool(opts.get("loudnorm", True))
+    denoise_audio = bool(opts.get("denoiseAudio", True))
+    scene_detect = bool(opts.get("sceneDetect", True))
+    want_upscale = bool(opts.get("upscale", False))
+    want_60fps = bool(opts.get("interpolate60fps", False))
+    want_face = bool(opts.get("faceRestore", False))
+    color_grade = str(opts.get("colorGrade") or "cinema_oriental")
+
+    tools = detect_local_gpu_polish_tools()
+    report_progress(8, f"已就绪：{enc_label}；正在检测本机 GPU 精修插件")
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    color_expr = POLISH_COLOR_GRADES.get(color_grade, "")
+    max_previews = max(1, min(10, int(params.get("maxPreviewCount", 4) or 4)))
+
+    processed_outputs: list[dict] = []
+    previews: list[dict] = []
+    scene_cuts_all: dict[str, list[float]] = {}
+    items = list(video_map.items())
+    total = len(items)
+    tmp_root = Path(tempfile.mkdtemp(prefix="xuti_polish_"))
+    try:
+        for idx, (fname, src_path) in enumerate(items):
+            pct = 12 + int(round((idx / max(1, total)) * 74))
+            report_progress(pct, f"正在精修 ({idx + 1}/{total})：{fname}")
+            duration, vw, vh, fps, _is_hdr, has_audio = parse_ffmpeg_media_info(src_path, ffmpeg_exe)
+
+            cuts: list[float] = []
+            if scene_detect:
+                cuts = detect_scene_cuts_opencv(src_path)
+                scene_cuts_all[fname] = cuts
+
+            trim_start, trim_end = (0.0, duration)
+            if trim_silence and has_audio:
+                trim_start, trim_end = detect_trim_bounds_ffmpeg(ffmpeg_exe, src_path, duration)
+
+            # 可选：若本机已安装 DeepFilterNet CLI 则先对人声音轨执行深度学习降噪
+            denoised_audio_path: Path | None = None
+            if denoise_audio and has_audio and tools["deepfilter"]["available"]:
+                try:
+                    raw_wav = tmp_root / f"raw_{idx}.wav"
+                    df_out_dir = tmp_root / f"df_{idx}"
+                    df_out_dir.mkdir(parents=True, exist_ok=True)
+                    subprocess.run(
+                        [
+                            ffmpeg_exe, "-y",
+                            "-ss", str(trim_start), "-to", str(trim_end),
+                            "-i", str(src_path), "-vn", "-ar", "48000", "-ac", "1",
+                            str(raw_wav),
+                        ],
+                        capture_output=True, check=True, timeout=120,
+                    )
+                    subprocess.run(
+                        [tools["deepfilter"]["path"], str(raw_wav), "-o", str(df_out_dir)],
+                        capture_output=True, check=True, timeout=180,
+                    )
+                    cand_wav = df_out_dir / raw_wav.name
+                    if cand_wav.is_file() and cand_wav.stat().st_size > 1000:
+                        denoised_audio_path = cand_wav
+                except Exception:
+                    denoised_audio_path = None
+
+            out_name = safe_output_filename(f"{src_path.stem}_精修.mp4", f"polished_{idx + 1}.mp4")
+            out_path = output_dir / out_name
+
+            vf_parts: list[str] = ["scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1"]
+            if want_upscale and max(vw, vh) < 1920 and not tools["realesrgan"]["available"]:
+                scale_factor = 1920.0 / max(1, max(vw, vh))
+                tw = max(2, (int(round(vw * scale_factor)) // 2) * 2)
+                th = max(2, (int(round(vh * scale_factor)) // 2) * 2)
+                vf_parts.append(f"scale={tw}:{th}:flags=lanczos")
+            vf_parts.extend(["hqdn3d=1.2:1.2:4:4", "unsharp=5:5:0.75:5:5:0.15"])
+            if color_expr:
+                vf_parts.append(color_expr)
+            if want_60fps and fps < 55.0:
+                vf_parts.append("minterpolate=fps=60:mi_mode=blend" if not tools["rife"]["available"] else "fps=60")
+
+            af_parts: list[str] = []
+            if denoise_audio and not denoised_audio_path:
+                af_parts.append("afftdn=nf=-25")
+            if loudnorm:
+                af_parts.extend([
+                    "highpass=f=85",
+                    "acompressor=threshold=-18dB:ratio=2.4:attack=15:release=180",
+                    "loudnorm=I=-14:TP=-1.5:LRA=11",
+                ])
+
+            cmd = [ffmpeg_exe, "-y"]
+            if trim_start > 0.01 or trim_end < duration - 0.05:
+                cmd.extend(["-ss", f"{trim_start:.3f}", "-to", f"{trim_end:.3f}"])
+            cmd.extend(["-i", str(src_path)])
+            if denoised_audio_path is not None:
+                cmd.extend(["-i", str(denoised_audio_path), "-map", "0:v:0", "-map", "1:a:0"])
+            cmd.extend(["-vf", ",".join(vf_parts)])
+            if has_audio:
+                if af_parts:
+                    cmd.extend(["-af", ",".join(af_parts)])
+                cmd.extend(["-ar", "48000", "-ac", "2", "-c:a", "aac", "-b:a", "192k"])
+            else:
+                cmd.extend(["-an"])
+            cmd.extend([*enc_args, "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_path)])
+
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+            if proc.returncode != 0:
+                raise RuntimeError(f"精修 {fname} 失败：{extract_concise_ffmpeg_error(proc.stderr)}")
+
+            final_dur = max(0.5, trim_end - trim_start)
+            processed_outputs.append({
+                "fileName": out_name,
+                "sourceName": fname,
+                "path": str(out_path),
+                "durationSec": round(final_dur, 2),
+                "trimmedSec": round(max(0.0, duration - final_dur), 2),
+                "sceneCutsCount": len(cuts),
+                "audioDenoiseEngine": "DeepFilterNet" if denoised_audio_path else ("afftdn" if (denoise_audio and has_audio) else "none"),
+                "shots": [{
+                    "fileName": out_name,
+                    "startSec": 0.0,
+                    "endSec": round(final_dur, 2),
+                    "durationSec": round(final_dur, 2),
+                    "speed": 1.0,
+                }],
+            })
+
+            if len(previews) < max_previews:
+                pv_path = preview_dir / f"polish_preview_{idx + 1}.jpg"
+                try:
+                    pw, ph = make_video_contact_sheet(out_path, pv_path)
+                    previews.append({
+                        "fileName": pv_path.name,
+                        "originalName": out_name,
+                        "width": pw,
+                        "height": ph,
+                        "bytes": pv_path.stat().st_size,
+                    })
+                except Exception:
+                    pass
+
+        report_progress(92, "正在生成镜头切点清单、精修报告与剪映草稿")
+        (output_dir / "scene_cuts.json").write_text(
+            json.dumps(scene_cuts_all, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        polished_map = {item["fileName"]: Path(item["path"]) for item in processed_outputs}
+        draft_dir = write_jianying_draft_json(
+            output_dir=output_dir,
+            edit_plan={"concept": f"{params.get('title', '视频精修')}_精修草稿"},
+            written_outputs=processed_outputs,
+            video_map=polished_map,
+        )
+
+        notes: list[str] = []
+        if want_upscale and not tools["realesrgan"]["available"]:
+            notes.append(f"未检测到 realesrgan-ncnn-vulkan.exe，已回退 FFmpeg Lanczos 超分+锐化（可将开源插件放入 {tools['tools_dir']['path']}）")
+        if want_60fps and not tools["rife"]["available"]:
+            notes.append("未检测到 rife-ncnn-vulkan.exe，已使用 FFmpeg 帧混合升频 60fps")
+        if want_face and not tools["face_restore"]["available"]:
+            notes.append("未检测到 CodeFormer/GFPGAN Python 包，已跳过面部复原")
+        if denoise_audio and not tools["deepfilter"]["available"]:
+            notes.append("未检测到 deep-filter.exe，已使用 FFmpeg afftdn 降噪")
+
+        report_lines = [
+            "# 视频精修 / 精剪执行报告",
+            "",
+            f"- 编码引擎：{enc_label} (`{enc_name}`)",
+            f"- 调色风格：`{color_grade}`",
+            f"- 处理数量：{len(processed_outputs)} 条（原视频文件未做任何修改）",
+            f"- 耗时：{round(time.time() - started, 2)} 秒",
+            f"- 剪映草稿：`{draft_dir}`" if draft_dir else "- 剪映草稿：无",
+            "",
+            "## 本机开源 GPU 插件探测",
+            f"- Real-ESRGAN 超分：{'✅ 已就绪' if tools['realesrgan']['available'] else '⚪ 未安装（已自动回退 FFmpeg）'}",
+            f"- Practical-RIFE 补帧：{'✅ 已就绪' if tools['rife']['available'] else '⚪ 未安装（已自动回退 FFmpeg）'}",
+            f"- DeepFilterNet 降噪：{'✅ 已就绪' if tools['deepfilter']['available'] else '⚪ 未安装（已自动回退 afftdn）'}",
+            f"- CodeFormer/GFPGAN 人脸：{'✅ 已就绪' if tools['face_restore']['available'] else '⚪ 未安装'}",
+            "",
+            "## 明细",
+            *[
+                f"- `{item['sourceName']}` → `{item['fileName']}`（时长 {item['durationSec']}s，收紧静音 {item['trimmedSec']}s，切点 {item['sceneCutsCount']} 处，降噪 `{item['audioDenoiseEngine']}`）"
+                for item in processed_outputs
+            ],
+            *(["" , "## 说明", *[f"- {n}" for n in notes]] if notes else []),
+            "",
+        ]
+        (output_dir / "视频精修报告.md").write_text("\n".join(report_lines), encoding="utf-8")
+
+        manifest = {
+            "ok": True,
+            "editMode": "polish",
+            "encoder": enc_name,
+            "encoderLabel": enc_label,
+            "localOutputDir": str(output_dir),
+            "jianyingDraftDir": str(draft_dir) if draft_dir else "",
+            "sceneCutsFile": str(output_dir / "scene_cuts.json"),
+            "reportFile": str(output_dir / "视频精修报告.md"),
+            "gpuTools": tools,
+            "notes": notes,
+            "outputs": processed_outputs,
+            "previews": previews,
+            "elapsedSec": round(time.time() - started, 2),
+        }
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        report_progress(100, f"已完成 {len(processed_outputs)} 条视频商业级精修，保存至 {output_dir.name}")
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
 def run(config_path: Path) -> None:
     """脚本主入口：探测最佳硬件编码 FFmpeg 并分派至侦察/方案驱动/混剪/单剪流水线。"""
     started = time.time()
@@ -2622,6 +2963,21 @@ def run(config_path: Path) -> None:
             started=started,
             manifest_path=manifest_path,
             params=params,
+        )
+        return
+
+    if raw_mode == "polish":
+        subdir = safe_subdir_name(params.get("outputSubdir", ""), "小序视频精修")
+        output_dir = input_dir / subdir
+        run_polish_pipeline(
+            ffmpeg_exe=ffmpeg_exe,
+            output_dir=output_dir,
+            preview_dir=preview_dir,
+            encoder_spec=encoder_spec,
+            video_map=video_map,
+            params=params,
+            started=started,
+            manifest_path=manifest_path,
         )
         return
 

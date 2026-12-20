@@ -868,30 +868,81 @@ export async function executeWorkspaceCliCommand(
     fail("WORKSPACE_GRANT_REQUIRED", note, 403);
   }
 
-  const uniqueSubdir = `小序静默处理_${buildAuditStamp()}_${randomUUID().slice(0, 8)}`;
+  const isVideoPolish = spec.localScriptKind === "video_edit_batch";
+  const uniqueSubdir = isVideoPolish
+    ? `小序视频精修_${buildAuditStamp()}_${randomUUID().slice(0, 8)}`
+    : `小序静默处理_${buildAuditStamp()}_${randomUUID().slice(0, 8)}`;
+  const rawPolish =
+    body.args.polishOptions &&
+    typeof body.args.polishOptions === "object" &&
+    !Array.isArray(body.args.polishOptions)
+      ? (body.args.polishOptions as Record<string, unknown>)
+      : {};
   const job = await queueLocalScriptJob(c, {
     deviceId,
     teamRunId: meta.teamRunId ?? null,
     stepId: meta.stepId ?? "",
-    employeeKind: meta.employeeKind ?? "custom",
+    employeeKind: meta.employeeKind ?? (isVideoPolish ? "video" : "custom"),
     scriptKind: spec.localScriptKind ?? "silent_data_batch",
     workspaceGrantRoot: matched.grant.rootPath,
-    params: {
-      operation: spec.silentOperation ?? "folder_inventory",
-      title: `CLI · ${spec.title}`,
-      inputDir: targetDir,
-      outputSubdir: uniqueSubdir,
-      recursive: Boolean(body.args.recursive),
-      renamePrefix:
-        typeof body.args.prefix === "string" ? body.args.prefix : argText,
-      dedupeByColumns: Array.isArray(body.args.dedupe) ? body.args.dedupe : [],
-      groupByColumn: typeof body.args.group === "string" ? body.args.group : "",
-      sumColumns: Array.isArray(body.args.sum) ? body.args.sum : [],
-      maxSummaryChars:
-        typeof body.args.maxSummaryChars === "number"
-          ? body.args.maxSummaryChars
-          : 2000,
-    },
+    params: isVideoPolish
+      ? {
+          title: `CLI · ${spec.title}`,
+          inputDir: targetDir,
+          outputSubdir: uniqueSubdir,
+          editMode: "polish",
+          aspectRatio: "original",
+          keepOriginalAudio: true,
+          bgmStyle: "none",
+          polishOptions: {
+            trimSilence:
+              typeof rawPolish.trimSilence === "boolean"
+                ? rawPolish.trimSilence
+                : true,
+            loudnorm:
+              typeof rawPolish.loudnorm === "boolean"
+                ? rawPolish.loudnorm
+                : true,
+            bgmDucking:
+              typeof rawPolish.bgmDucking === "boolean"
+                ? rawPolish.bgmDucking
+                : true,
+            denoiseAudio:
+              typeof rawPolish.denoiseAudio === "boolean"
+                ? rawPolish.denoiseAudio
+                : true,
+            upscale: Boolean(rawPolish.upscale),
+            interpolate60fps: Boolean(rawPolish.interpolate60fps),
+            faceRestore: Boolean(rawPolish.faceRestore),
+            sceneDetect:
+              typeof rawPolish.sceneDetect === "boolean"
+                ? rawPolish.sceneDetect
+                : true,
+            colorGrade:
+              typeof rawPolish.colorGrade === "string"
+                ? rawPolish.colorGrade
+                : "cinema_oriental",
+          },
+        }
+      : {
+          operation: spec.silentOperation ?? "folder_inventory",
+          title: `CLI · ${spec.title}`,
+          inputDir: targetDir,
+          outputSubdir: uniqueSubdir,
+          recursive: Boolean(body.args.recursive),
+          renamePrefix:
+            typeof body.args.prefix === "string" ? body.args.prefix : argText,
+          dedupeByColumns: Array.isArray(body.args.dedupe)
+            ? body.args.dedupe
+            : [],
+          groupByColumn:
+            typeof body.args.group === "string" ? body.args.group : "",
+          sumColumns: Array.isArray(body.args.sum) ? body.args.sum : [],
+          maxSummaryChars:
+            typeof body.args.maxSummaryChars === "number"
+              ? body.args.maxSummaryChars
+              : 2000,
+        },
   });
 
   await writeCliAuditRecord({

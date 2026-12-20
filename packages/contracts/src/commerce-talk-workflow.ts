@@ -139,6 +139,54 @@ export const upsertCreativeAssetSchema = z
   .strict();
 export type UpsertCreativeAssetInput = z.infer<typeof upsertCreativeAssetSchema>;
 
+/** AI 剧情情绪配音导演预设 */
+export const workflowVoiceEmotionPresets = [
+  "auto",
+  "hook_suspense",
+  "poetic_warm",
+  "confident_modern",
+  "viral_energetic",
+  "intimate_story",
+  "grand_cta",
+  "calm_pro",
+] as const;
+export type WorkflowVoiceEmotionPreset =
+  (typeof workflowVoiceEmotionPresets)[number];
+
+/** 商业视频精修 / 精剪预设 */
+export const workflowPolishPresets = [
+  "standard",
+  "commercial_luxury",
+  "douyin_fast",
+  "local_gpu_flagship",
+] as const;
+export type WorkflowPolishPreset = (typeof workflowPolishPresets)[number];
+
+/** 商业电影级调色曲线 */
+export const workflowPolishColorGrades = [
+  "keep",
+  "cinema_oriental",
+  "luxury_clean",
+  "douyin_vivid",
+  "film_kodak",
+] as const;
+export type WorkflowPolishColorGrade = (typeof workflowPolishColorGrades)[number];
+
+/** 工作流商业级视频精修 / 精剪参数（同步驱动云端 FFmpeg 与本机 GPU 精修引擎） */
+export const workflowPolishConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    preset: z.enum(workflowPolishPresets).default("commercial_luxury"),
+    trimSilence: z.boolean().default(true),
+    audioMastering: z.boolean().default(true),
+    visualPolish: z.boolean().default(true),
+    colorGrade: z.enum(workflowPolishColorGrades).default("keep"),
+    smoothFps: z.union([z.literal(30), z.literal(60)]).default(30),
+    preferLocalGpu: z.boolean().default(false),
+  })
+  .strict();
+export type WorkflowPolishConfig = z.infer<typeof workflowPolishConfigSchema>;
+
 /** 镜头转场预设（对应 FFmpeg xfade 与 AE 转场关键帧） */
 export const workflowTransitions = [
   "none",
@@ -455,6 +503,7 @@ export const workflowAssetsConfigSchema = z
     sourceVideoMeta: workflowSourceVideoMetaSchema.optional(),
     pauseBeforePrevis: z.boolean().default(true),
     postEditDefaults: workflowShotPostEditSchema.partial().optional(),
+    polishConfig: workflowPolishConfigSchema.optional(),
   })
   .strict();
 export type WorkflowAssetsConfig = z.infer<typeof workflowAssetsConfigSchema>;
@@ -617,6 +666,11 @@ export const workflowShotSchema = z
       .enum(["detached", "library_voice", "library_asset", "upload"])
       .optional(),
     audioVoiceId: z.string().trim().max(180).optional(),
+    audioEmotion: z.enum(workflowVoiceEmotionPresets).optional(),
+    audioEmotionLabel: z.string().trim().max(32).optional(),
+    audioInstruction: z.string().trim().max(260).optional(),
+    audioRate: z.number().min(0.75).max(1.35).optional(),
+    audioPitch: z.number().min(0.85).max(1.18).optional(),
     useAudioAsVideoRef: z.boolean().optional(),
     subtitleCues: z.array(workflowSubtitleCueSchema).max(30).optional(),
     clipAssetId: z.string().max(120).optional(),

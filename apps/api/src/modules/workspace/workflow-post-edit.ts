@@ -3,6 +3,7 @@ import type {
   WorkflowEffect,
   WorkflowFilter,
   WorkflowMotion,
+  WorkflowPolishConfig,
   WorkflowShot,
   WorkflowShotPostEdit,
   WorkflowSubtitleCue,
@@ -30,6 +31,69 @@ export type StyledSubtitleScene = {
   subtitleMaxChars?: number;
   subtitleCues?: WorkflowSubtitleCue[];
 };
+
+/**
+ * 将商业视频精修参数映射为 FFmpeg 画面精修滤镜串：
+ * 电影级调色曲线 + hqdn3d 轻量时域去噪 + unsharp 细节织物锐化。
+ */
+export function buildPolishVisualFilterExpr(
+  polish?: WorkflowPolishConfig,
+): string | null {
+  if (!polish?.enabled) return null;
+  const parts: string[] = [];
+  switch (polish.colorGrade) {
+    case "cinema_oriental":
+      parts.push(
+        "eq=contrast=1.08:brightness=-0.01:saturation=0.96,colorbalance=rs=-0.03:gs=0.02:bs=0.04:rh=0.05:gh=0.02:bh=-0.04",
+      );
+      break;
+    case "luxury_clean":
+      parts.push(
+        "eq=contrast=1.06:brightness=0.02:saturation=0.94,colorbalance=rs=0.01:gs=0.01:bs=0.02",
+      );
+      break;
+    case "douyin_vivid":
+      parts.push(
+        "eq=contrast=1.14:brightness=0.02:saturation=1.2,colorbalance=rs=0.03:gs=0.0:bs=-0.02",
+      );
+      break;
+    case "film_kodak":
+      parts.push(
+        "eq=contrast=1.07:brightness=0.01:saturation=0.92,colorbalance=rs=0.07:gs=0.03:bs=-0.06",
+      );
+      break;
+    default:
+      break;
+  }
+  if (polish.visualPolish) {
+    parts.push("hqdn3d=1.2:1.2:4:4", "unsharp=5:5:0.75:5:5:0.15");
+  }
+  return parts.length ? parts.join(",") : null;
+}
+
+/**
+ * 将商业视频精修参数映射为 FFmpeg 音频母带滤镜串（取自 auto-editor 与 ffmpeg-normalize 精华）：
+ * 可选收紧首尾死静音气口 + 85Hz 高通除闷 + 广播级人声动态压缩 + EBU R128 (-14 LUFS) 响度统一。
+ */
+export function buildPolishAudioFilterChain(
+  polish?: WorkflowPolishConfig,
+): string | null {
+  if (!polish?.enabled) return null;
+  const parts: string[] = [];
+  if (polish.trimSilence) {
+    parts.push(
+      "silenceremove=start_periods=1:start_duration=0.12:start_threshold=-42dB:stop_periods=1:stop_duration=0.25:stop_threshold=-42dB",
+    );
+  }
+  if (polish.audioMastering) {
+    parts.push(
+      "highpass=f=85",
+      "acompressor=threshold=-18dB:ratio=2.4:attack=15:release=180",
+      "loudnorm=I=-14:TP=-1.5:LRA=11",
+    );
+  }
+  return parts.length ? parts.join(",") : null;
+}
 
 /** 将色彩滤镜枚举转换为标准 FFmpeg 视频滤镜表达式 */
 export function buildColorFilterExpr(filter?: WorkflowFilter): string | null {
@@ -704,10 +768,12 @@ export function buildJianyingDraftFiles(workflow: {
   id: string;
   title: string;
   aspectRatio?: string;
+  polishConfig?: WorkflowPolishConfig;
   shots: readonly WorkflowShot[];
 }): {
   draftContentJson: string;
   draftMetaInfoJson: string;
+  otioTimelineJson: string;
   readmeText: string;
   durationUs: number;
   width: number;
@@ -726,13 +792,17 @@ export function buildJianyingDraftFiles(workflow: {
             : [1080, 1920];
   const US = 1_000_000;
   const nowUs = Date.now() * 1000;
+  const fps = workflow.polishConfig?.smoothFps === 60 ? 60 : 30;
 
   const videos: Array<Record<string, unknown>> = [];
+  const audios: Array<Record<string, unknown>> = [];
   const texts: Array<Record<string, unknown>> = [];
   const transitions: Array<Record<string, unknown>> = [];
   const videoSegments: Array<Record<string, unknown>> = [];
+  const audioSegments: Array<Record<string, unknown>> = [];
   const subtitleSegments: Array<Record<string, unknown>> = [];
   const titleSegments: Array<Record<string, unknown>> = [];
+  const otioClips: Array<Record<string, unknown>> = [];
 
   let cursorSec = 0;
   workflow.shots.forEach((shot, idx) => {
@@ -772,6 +842,26 @@ export function buildJianyingDraftFiles(workflow: {
       extra_material_refs: extraRefs,
       render_index: 0,
     });
+
+    if (shot.audioAssetId) {
+      const audMatId = `mat-audio-${idx + 1}`;
+      audios.push({
+        id: audMatId,
+        type: "extract_music",
+        path: `media/audio/${shot.id}.mp3`,
+        name: shot.audioLabel || `${shot.id}_配音`,
+        duration: durUs,
+      });
+      audioSegments.push({
+        id: `seg-audio-${idx + 1}`,
+        material_id: audMatId,
+        target_timerange: { start: startUs, duration: durUs },
+        source_timerange: { start: 0, duration: durUs },
+        speed: 1.0,
+        volume: 1.0,
+        render_index: 1000,
+      });
+    }
 
     const subPosX =
       typeof pe.subtitlePosX === "number"
@@ -867,6 +957,39 @@ export function buildJianyingDraftFiles(workflow: {
         render_index: 15000,
       });
     }
+    otioClips.push({
+      OTIO_SCHEMA: "Clip.1",
+      name: `${shot.id} · ${shot.title || "分镜"}`,
+      source_range: {
+        start_time: { value: 0, rate: fps },
+        duration: { value: Math.round(durSec * fps), rate: fps },
+      },
+      media_reference: {
+        target_url: `media/${shot.id}.mp4`,
+      },
+      metadata: {
+        xuti: {
+          shotId: shot.id,
+          startSec: Number(cursorSec.toFixed(3)),
+          durationSec: durSec,
+          transition: pe.transition,
+          filter: pe.filter,
+          effect: pe.effect,
+          motion: pe.motion,
+          audioMuted: Boolean(shot.audioMuted),
+          audioFile: shot.audioAssetId ? `media/audio/${shot.id}.mp3` : null,
+          audioEmotion: shot.audioEmotionLabel || null,
+          audioInstruction: shot.audioInstruction || null,
+          audioRate: shot.audioRate ?? null,
+          audioPitch: shot.audioPitch ?? null,
+          cues: chunks.map((c) => ({
+            text: c.text,
+            start: Number(c.start.toFixed(3)),
+            end: Number(c.end.toFixed(3)),
+          })),
+        },
+      },
+    });
     cursorSec += durSec;
   });
 
@@ -876,18 +999,21 @@ export function buildJianyingDraftFiles(workflow: {
     id: draftId,
     name: `${workflow.title || "XUTI_成片"}_剪映草稿`,
     duration: durationUs,
-    fps: 30.0,
+    fps,
     platform: { os: "windows", app_id: 3704, app_source: "lv" },
     canvas_config: { width, height, ratio },
     materials: {
       videos,
-      audios: [],
+      audios,
       texts,
       transitions,
       effects: [],
     },
     tracks: [
       { id: "track-video-main", type: "video", flag: 0, segments: videoSegments },
+      ...(audioSegments.length
+        ? [{ id: "track-audio-voiceover", type: "audio", flag: 0, segments: audioSegments }]
+        : []),
       ...(subtitleSegments.length
         ? [{ id: "track-subtitle-main", type: "text", flag: 0, segments: subtitleSegments }]
         : []),
@@ -895,6 +1021,32 @@ export function buildJianyingDraftFiles(workflow: {
         ? [{ id: "track-title-badge", type: "text", flag: 0, segments: titleSegments }]
         : []),
     ],
+  };
+
+  const otioTimeline = {
+    OTIO_SCHEMA: "Timeline.1",
+    name: `${workflow.title || "XUTI_成片"}_OTIO`,
+    global_start_time: { value: 0, rate: fps },
+    metadata: {
+      xuti: {
+        workflowId: workflow.id,
+        resolution: `${width}x${height}`,
+        aspectRatio: ratio,
+        fps,
+        polishConfig: workflow.polishConfig || null,
+      },
+    },
+    tracks: {
+      OTIO_SCHEMA: "Stack.1",
+      children: [
+        {
+          OTIO_SCHEMA: "Track.1",
+          name: "VideoMain",
+          kind: "Video",
+          children: otioClips,
+        },
+      ],
+    },
   };
 
   const draftMetaInfo = {
@@ -905,18 +1057,23 @@ export function buildJianyingDraftFiles(workflow: {
     tm_draft_modified: nowUs,
     tm_duration: durationUs,
     draft_resolution: `${width}x${height}`,
-    draft_fps: 30,
+    draft_fps: fps,
   };
 
   const readmeText = [
     "XUTI AI 剪映专业版草稿导入说明",
     "================================",
     `草稿名称：${draftContent.name}`,
-    `目标画幅：${width} x ${height}（${ratio}），30fps，共 ${workflow.shots.length} 个分镜`,
+    `目标画幅：${width} x ${height}（${ratio}），${fps}fps，共 ${workflow.shots.length} 个分镜，${audioSegments.length} 条独立情绪配音轨`,
+    "",
+    "包含文件：",
+    "- draft_content.json / draft_meta_info.json：剪映专业版多轨草稿（视频主轨 + 独立配音轨 + 智能短句字幕轨 + 卖点花字轨）",
+    "- media/audio/*.mp3：已绑定的 AI 情绪配音真实音频文件（解压即可直接播放）",
+    "- timeline_otio_lite.json：精简 OpenTimelineIO 时间线清单（含转场、调色、情绪指令与切点，可供达芬奇/Premiere/脚本联动）",
     "",
     "导入步骤：",
     "1. 将本压缩包解压为独立文件夹，复制放入剪映专业版的草稿目录（设置 → 全局设置 → 草稿位置）。",
-    "2. 重启剪映专业版，即可在草稿箱看到已按时间轴排好的视频主轨、智能短句字幕轨与卖点花字轨。",
+    "2. 重启剪映专业版，即可在草稿箱看到已按时间轴排好的视频主轨、独立情绪配音轨、智能短句字幕轨与卖点花字轨。",
     "3. 在剪映内按提示一键替换 media/ 下的真实分镜素材（或配合本机成片素材微调），3 分钟即可完成投流定稿。",
     "",
   ].join("\n");
@@ -924,6 +1081,7 @@ export function buildJianyingDraftFiles(workflow: {
   return {
     draftContentJson: JSON.stringify(draftContent, null, 2),
     draftMetaInfoJson: JSON.stringify(draftMetaInfo, null, 2),
+    otioTimelineJson: JSON.stringify(otioTimeline, null, 2),
     readmeText,
     durationUs,
     width,
