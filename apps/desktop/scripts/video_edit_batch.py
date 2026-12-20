@@ -2355,7 +2355,7 @@ def run_plan_driven_pipeline(
         duration = round(time.time() - started, 2)
         actual_enc = enc_name if enc_name in used_encoders else (sorted(used_encoders)[0] if used_encoders else enc_name)
 
-        # 保存结构化与可读剪辑方案到输出目录
+        # 保存结构化与可读剪辑方案到输出目录，并同步落盘剪映专业版草稿 JSON
         (output_dir / "edit_plan.json").write_text(json.dumps(edit_plan, ensure_ascii=False, indent=2), encoding="utf-8")
         write_human_readable_plan_md(
             output_dir / "剪辑方案说明.md",
@@ -2364,10 +2364,18 @@ def run_plan_driven_pipeline(
             actual_enc=actual_enc,
             duration_sec=duration,
         )
+        jianying_draft_dir = write_jianying_draft_json(
+            output_dir=output_dir,
+            edit_plan=edit_plan,
+            written_outputs=written_outputs,
+            video_map=video_map,
+            aspect_ratio=str(params.get("aspectRatio") or "9:16"),
+        )
 
         manifest = {
             "editMode": edit_mode_label,
             "localOutputDir": str(output_dir),
+            "jianyingDraftDir": str(jianying_draft_dir) if jianying_draft_dir else None,
             "sourceCount": len(video_map),
             "outputCount": len(written_outputs),
             "hdrMode": hdr_mode,
@@ -2663,6 +2671,80 @@ def run(config_path: Path) -> None:
             manifest_path=manifest_path,
             edit_mode_label="montage",
         )
+
+
+def write_jianying_draft_json(
+    *,
+    output_dir: Path,
+    edit_plan: dict,
+    written_outputs: list[dict],
+    video_map: dict[str, Path],
+    aspect_ratio: str = "9:16",
+) -> Path | None:
+    """在剪辑输出目录同步生成指向本机真实源素材的剪映专业版草稿 JSON，便于人工 3 分钟微调定稿。"""
+    if not written_outputs:
+        return None
+    draft_dir = output_dir / "jianying_draft"
+    draft_dir.mkdir(parents=True, exist_ok=True)
+    w, h = ASPECT_DIMENSIONS.get(aspect_ratio, (1080, 1920))
+    primary = written_outputs[0]
+    shots = primary.get("shots") or []
+    us = 1_000_000
+    now_us = int(time.time() * us)
+    videos: list[dict] = []
+    video_segments: list[dict] = []
+    cursor_sec = 0.0
+    for idx, sh in enumerate(shots):
+        fname = str(sh.get("fileName") or "")
+        src_path = video_map.get(fname)
+        start_s = float(sh.get("startSec") or 0.0)
+        end_s = float(sh.get("endSec") or (start_s + float(sh.get("durationSec") or 3.0)))
+        dur_s = max(0.5, end_s - start_s)
+        mat_id = f"mat-video-{idx + 1}"
+        videos.append({
+            "id": mat_id,
+            "type": "video",
+            "path": str(src_path.resolve()) if src_path else fname,
+            "material_name": fname or f"shot_{idx + 1}",
+            "duration": int(round(dur_s * us)),
+            "width": w,
+            "height": h,
+        })
+        video_segments.append({
+            "id": f"seg-video-{idx + 1}",
+            "material_id": mat_id,
+            "source_timerange": {"start": int(round(start_s * us)), "duration": int(round(dur_s * us))},
+            "target_timerange": {"start": int(round(cursor_sec * us)), "duration": int(round(dur_s * us))},
+            "speed": float(sh.get("speed") or 1.0),
+            "volume": 1.0,
+            "extra_material_refs": [],
+        })
+        cursor_sec += dur_s
+    total_us = max(us, int(round(cursor_sec * us)))
+    draft_id = f"XUTI-LOCAL-{int(time.time())}"
+    draft_content = {
+        "id": draft_id,
+        "name": str(edit_plan.get("concept") or "XUTI_本机剪辑草稿")[:60],
+        "duration": total_us,
+        "fps": 30.0,
+        "platform": {"os": "windows", "app_id": 3704, "app_source": "lv"},
+        "canvas_config": {"width": w, "height": h, "ratio": aspect_ratio},
+        "materials": {"videos": videos, "audios": [], "texts": [], "transitions": [], "effects": []},
+        "tracks": [{"id": "track-video-main", "type": "video", "flag": 0, "segments": video_segments}],
+    }
+    draft_meta = {
+        "draft_id": draft_id,
+        "draft_name": draft_content["name"],
+        "draft_fold_path": str(draft_dir.resolve()),
+        "tm_draft_create": now_us,
+        "tm_draft_modified": now_us,
+        "tm_duration": total_us,
+        "draft_resolution": f"{w}x{h}",
+        "draft_fps": 30,
+    }
+    (draft_dir / "draft_content.json").write_text(json.dumps(draft_content, ensure_ascii=False, indent=2), encoding="utf-8")
+    (draft_dir / "draft_meta_info.json").write_text(json.dumps(draft_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    return draft_dir
 
 
 def main() -> None:

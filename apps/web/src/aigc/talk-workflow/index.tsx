@@ -923,6 +923,9 @@ export function CommerceTalkWorkflow({
             creativeBrief: target.assetsConfig.creativeBrief,
             aspectRatio: target.assetsConfig.aspectRatio,
             targetDurationSec: target.assetsConfig.targetDurationSec,
+            ...(target.assetsConfig.renderQuality
+              ? { renderQuality: target.assetsConfig.renderQuality }
+              : {}),
             ...(target.assetsConfig.aspectRatioCustom !== undefined
               ? { aspectRatioCustom: target.assetsConfig.aspectRatioCustom }
               : {}),
@@ -1462,6 +1465,26 @@ export function CommerceTalkWorkflow({
             </Button>
           )}
           {draft && (
+            <Segmented
+              size="small"
+              aria-label="导出清晰度"
+              value={draft.assetsConfig.renderQuality || "1080p"}
+              options={[
+                { value: "1080p", label: "1080P 高清" },
+                { value: "720p", label: "720P 极速" },
+              ]}
+              onChange={(val) =>
+                patchDraft((cur) => ({
+                  ...cur,
+                  assetsConfig: {
+                    ...cur.assetsConfig,
+                    renderQuality: val as "1080p" | "720p",
+                  },
+                }))
+              }
+            />
+          )}
+          {draft && (
             <Button
               size="small"
               icon={<RobotOutlined />}
@@ -1847,16 +1870,32 @@ export function CommerceTalkWorkflow({
 
                   <div className="wf-section-card">
                     <div className="wf-section-card-head">
-                      <span>After Effects 联动</span>
+                      <span>专业剪辑工程导出</span>
                     </div>
-                    <Button
-                      size="small"
-                      icon={<DownloadOutlined />}
-                      disabled={!shots.length}
-                      href={`/api/v1/aigc${basePath}/${encodeURIComponent(draft.id)}/ae-script?download=1`}
-                    >
-                      导出 AE 自动化脚本 (.jsx)
-                    </Button>
+                    <Space orientation="vertical" size={8} style={{ width: "100%" }}>
+                      <Button
+                        size="small"
+                        block
+                        type="primary"
+                        icon={<DownloadOutlined />}
+                        disabled={!shots.length}
+                        href={`/api/v1/aigc${basePath}/${encodeURIComponent(draft.id)}/jianying-draft?download=1`}
+                      >
+                        导出剪映草稿 (.zip)
+                      </Button>
+                      <Button
+                        size="small"
+                        block
+                        icon={<DownloadOutlined />}
+                        disabled={!shots.length}
+                        href={`/api/v1/aigc${basePath}/${encodeURIComponent(draft.id)}/ae-script?download=1`}
+                      >
+                        导出 AE 自动化脚本 (.jsx)
+                      </Button>
+                      <span className="wf-muted" style={{ fontSize: 12 }}>
+                        含视频主轨、智能短句字幕轨与花字轨，解压放入剪映草稿箱即可 3 分钟微调定稿
+                      </span>
+                    </Space>
                   </div>
 
                   {shots.length > 0 && (

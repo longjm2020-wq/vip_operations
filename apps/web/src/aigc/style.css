@@ -41,7 +41,7 @@
 .aigc-navigation > .ant-tabs-nav { margin-bottom: 0; }
 .aigc-entry-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 16px;
   margin: 16px 0;
 }

@@ -27,6 +27,8 @@ import { downloadPublicReference } from "./public-reference-download.js";
 import type { Actor } from "../../core.js";
 import { handleCommerceVideo, processCommerceVideo } from "./commerce-video.js";
 import { processCommerceTalkWorkflow } from "./commerce-talk-workflow.js";
+import { handleDetailCommerce } from "./detail-commerce.js";
+import { handleDramaStudio } from "./drama-studio.js";
 
 const PREFIX = "/api/v1/aigc";
 const asUser = (actor: Actor): StudioUser => ({
@@ -228,6 +230,28 @@ export function createAigcService() {
           throw Object.assign(new Error("AIGC 暂时无法同步账号权限"), {
             statusCode: 503,
           });
+      }
+      if (suffix.startsWith("/drama/") && actor) {
+        const handled = await handleDramaStudio(
+          studio,
+          actor,
+          suffix,
+          req,
+          res,
+          () => jsonBody(req, 262_144),
+        );
+        if (handled) return;
+      }
+      if (suffix.startsWith("/detail-projects/") && actor) {
+        const handled = await handleDetailCommerce(
+          studio,
+          actor,
+          suffix,
+          req,
+          res,
+          () => jsonBody(req, 65_536),
+        );
+        if (handled) return;
       }
       if (suffix.startsWith("/commerce-video/") && actor) {
         const assetTransfer = persistence

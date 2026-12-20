@@ -68,7 +68,11 @@ export class DigitalHumanService {
     return value;
   }
   avatarDto(a) { return { id: a.id, name: a.name, shared: Boolean(a.shared), preview: a.preview, model: undefined }; }
-  videoBusy(user) { return Object.values(this.data.operations).some(op => op.ownerId === user.id && op.type === "video" && active(op)); }
+  videoBusy(user) {
+    const limit = Math.max(1, Math.min(4, Number(this.config?.digitalVideoConcurrency ?? 3) || 3));
+    const count = Object.values(this.data.operations).filter(op => op.ownerId === user.id && op.type === "video" && active(op)).length;
+    return count >= limit;
+  }
   operationDto(op) {
     return { id: op.id, projectId: op.projectId, type: op.type, status: op.status, createdAt: op.createdAt, updatedAt: op.updatedAt, duration: op.duration || 0, output: op.output, message: op.message || "", expiresAt: op.expiresAt, credits: op.quote?.credits || 0 };
   }

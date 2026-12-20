@@ -354,6 +354,7 @@ export const workflowAssetsConfigSchema = z
     creativeBrief: z.string().trim().max(2000).default(""),
     aspectRatio: z.enum(workflowAspectRatios).default("9:16"),
     targetDurationSec: z.number().int().min(3).max(300).default(20),
+    renderQuality: z.enum(["1080p", "720p"]).optional(),
     aspectRatioCustom: z.boolean().optional(),
     targetDurationCustom: z.boolean().optional(),
     sourceVideoMeta: workflowSourceVideoMetaSchema.optional(),

@@ -1,5 +1,5 @@
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { cpus, tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
 import type { WorkflowShotPostEdit } from "../../../../../packages/contracts/src/commerce-talk-workflow.js";
@@ -9,6 +9,7 @@ import {
   buildEffectFilterExpr,
   buildMotionFilterExpr,
   makeStyledSubtitles,
+  splitCaptionChunks,
   type StyledSubtitleScene,
 } from "./workflow-post-edit.js";
 
@@ -18,6 +19,7 @@ const maxDuration = 60;
 const durationTolerance = 0.3;
 const maxVideoBytes = 100 * 1024 * 1024;
 const maxImageBytes = 20 * 1024 * 1024;
+const renderThreads = String(Math.max(2, Math.min(4, cpus().length || 2)));
 
 export type CommerceVideoScene = {
   start: number;
@@ -26,10 +28,21 @@ export type CommerceVideoScene = {
   productImageIndex?: number;
 };
 
+export type CommerceVideoTemplate =
+  | "classic_pip"
+  | "dynamic_broll"
+  | "editorial_split";
+
 type CommerceVideoInput = {
   presenter: Buffer;
   productImages: readonly Buffer[];
   scenes: readonly CommerceVideoScene[];
+  /** 输出画质档位：默认 720p 兼容旧调用，商业投流推荐传 1080p */
+  quality?: "720p" | "1080p";
+  /** 是否开启人声响度标准化（-14 LUFS） */
+  loudnorm?: boolean;
+  /** 商业带货混剪版式模板：默认 classic_pip 兼容旧测试，新口播推荐使用 dynamic_broll */
+  template?: CommerceVideoTemplate;
 };
 
 function validatePresenter(content: Buffer) {
@@ -148,35 +161,44 @@ function subtitleTime(seconds: number) {
 function makeSubtitles(
   scenes: readonly CommerceVideoScene[],
   duration: number,
+  renderWidth = width,
+  renderHeight = height,
+  template: CommerceVideoTemplate = "classic_pip",
 ) {
   const font =
     process.platform === "win32" ? "Microsoft YaHei" : "Noto Sans CJK SC";
+  const scale = renderWidth / width;
+  const sc = (n: number) => Math.round(n * scale);
   const events = scenes.flatMap((scene) => {
-    // ASS uses braces for styling and backslashes for line breaks.
-    const caption = scene.caption
-      .replace(/\s+/gu, " ")
-      .replace(/[\p{Cc}\p{Cf}]/gu, "")
-      .replaceAll("{", "｛")
-      .replaceAll("}", "｝")
-      .replaceAll("\\", "＼")
-      .trim();
-    return caption
-      ? [
-          `Dialogue: 0,${subtitleTime(scene.start)},${subtitleTime(Math.min(scene.end, duration))},Caption,,0,0,0,,${caption}`,
-        ]
-      : [];
+    const chunks = splitCaptionChunks(scene.caption, scene.start, Math.min(scene.end, duration), 14);
+    const out = chunks.map(
+      (chunk) =>
+        `Dialogue: 0,${subtitleTime(chunk.start)},${subtitleTime(chunk.end)},Caption,,0,0,0,,${chunk.text}`,
+    );
+    // 动感 B-roll 模板在商品切镜前 2.5 秒弹出精炼顶部卖点条
+    if (template === "dynamic_broll" && scene.productImageIndex !== undefined && chunks[0]) {
+      const badgeEnd = Math.min(scene.end, scene.start + 2.5, duration);
+      const badgeText = chunks[0].text.slice(0, 12);
+      if (badgeEnd > scene.start + 0.2 && badgeText) {
+        out.push(
+          `Dialogue: 1,${subtitleTime(scene.start)},${subtitleTime(badgeEnd)},TitleBadge,,0,0,0,,{\\an8\\pos(${Math.round(renderWidth / 2)},${Math.round(renderHeight * 0.08)})\\fad(120,180)}${badgeText}`,
+        );
+      }
+    }
+    return out;
   });
   if (!events.length) return "";
   return [
     "[Script Info]",
     "ScriptType: v4.00+",
-    "PlayResX: 720",
-    "PlayResY: 1280",
+    `PlayResX: ${renderWidth}`,
+    `PlayResY: ${renderHeight}`,
     "WrapStyle: 0",
     "",
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    `Style: Caption,${font},37,&H00FFFFFF,&H00FFFFFF,&H00161616,&H80161616,-1,0,0,0,100,100,0,0,1,3,1,2,46,46,105,1`,
+    `Style: Caption,${font},${sc(37)},&H00FFFFFF,&H00FFFFFF,&H00161616,&H80161616,-1,0,0,0,100,100,0,0,1,${sc(3)},1,2,${sc(46)},${sc(46)},${sc(105)},1`,
+    `Style: TitleBadge,${font},${sc(34)},&H0038EBFF,&H00FFFFFF,&H00141418,&HA8141418,-1,0,0,0,100,100,1,0,3,${sc(8)},0,8,${sc(36)},${sc(36)},${sc(60)},1`,
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -213,15 +235,21 @@ async function prepareProductImage(
       throw Error("unsupported product image");
     }
     const pipeline = image.autoOrient().toColourspace("srgb");
-    if (targetWidth === width && targetHeight === height) {
+    if (targetWidth * 16 === targetHeight * 9) {
+      const scale = targetWidth / width;
+      const boxW = Math.round(680 * scale);
+      const boxH = Math.round(912 * scale);
+      const padTop = Math.round(174 * scale);
+      const padSide = Math.round(20 * scale);
+      const padBottom = Math.max(0, targetHeight - boxH - padTop);
       await pipeline
-        .resize(680, 912, { fit: "contain", background: "#16181c" })
+        .resize(boxW, boxH, { fit: "contain", background: "#16181c" })
         .flatten({ background: "#16181c" })
         .extend({
-          top: 174,
-          bottom: 194,
-          left: 20,
-          right: 20,
+          top: padTop,
+          bottom: padBottom,
+          left: padSide,
+          right: Math.max(0, targetWidth - boxW - padSide),
           background: "#16181c",
         })
         .png()
@@ -253,6 +281,11 @@ export async function renderCommerceVideo(
   signal?: AbortSignal,
 ) {
   validatePresenter(input.presenter);
+  const template: CommerceVideoTemplate = input.template || "classic_pip";
+  const renderWidth = input.quality === "1080p" ? 1080 : width;
+  const renderHeight = input.quality === "1080p" ? 1920 : height;
+  const scale = renderWidth / width;
+  const sc = (n: number) => Math.round(n * scale);
   const dir = await mkdtemp(join(tmpdir(), "xuti-commerce-"));
   try {
     const presenterPath = join(dir, "presenter.mp4");
@@ -269,22 +302,33 @@ export async function renderCommerceVideo(
     const args = [
       "-y",
       "-filter_complex_threads",
-      "1",
+      renderThreads,
       ...movieInput,
       presenterPath,
     ];
+    const isSplit = template === "editorial_split";
+    const splitTopH = Math.round(renderHeight * 0.56);
+    const splitBotH = renderHeight - splitTopH;
     const filters = [
-      `[0:V:0]setpts=PTS-STARTPTS,scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=0x16181c,setsar=1,fps=30${sources.length ? ",split=2[base0][inset-source]" : "[base0]"}`,
+      `[0:V:0]setpts=PTS-STARTPTS,scale=${renderWidth}:${renderHeight}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=${renderWidth}:${renderHeight}:(ow-iw)/2:(oh-ih)/2:color=0x16181c,setsar=1,fps=30${sources.length ? ",split=2[base0][inset-source]" : "[base0]"}`,
     ];
     for (const [index, source] of sources.entries()) {
       signal?.throwIfAborted();
       const imagePath = join(dir, `product-${index}.png`);
-      await prepareProductImage(input.productImages[source], imagePath);
+      const targetW = renderWidth;
+      const targetH = isSplit ? splitTopH : renderHeight;
+      await prepareProductImage(
+        input.productImages[source],
+        imagePath,
+        targetW,
+        targetH,
+      );
       args.push(
         "-protocol_whitelist",
         "file,pipe",
         "-threads",
         "1",
+        ...(template === "dynamic_broll" ? ["-loop", "1", "-t", String(duration)] : []),
         "-f",
         "image2",
         "-i",
@@ -293,25 +337,55 @@ export async function renderCommerceVideo(
       const scenes = productScenes.filter(
         (scene) => scene.productImageIndex === source,
       );
-      filters.push(
-        `[base${index}][${index + 1}:v]overlay=0:0:enable='${enableDuring(scenes)}'[base${index + 1}]`,
-      );
+      if (template === "dynamic_broll") {
+        // 温和推近运镜（最多放大 8%），消除静态商品图僵硬感
+        const zoomExpr = `scale=w='trunc(${renderWidth}*(1+0.08*min(t/${Math.max(1, duration).toFixed(2)},1))/2)*2':h='trunc(${renderHeight}*(1+0.08*min(t/${Math.max(1, duration).toFixed(2)},1))/2)*2':eval=frame,crop=${renderWidth}:${renderHeight}`;
+        filters.push(`[${index + 1}:v]fps=30,${zoomExpr}[broll${index}]`);
+        filters.push(
+          `[base${index}][broll${index}]overlay=0:0:enable='${enableDuring(scenes)}'[base${index + 1}]`,
+        );
+      } else {
+        filters.push(
+          `[base${index}][${index + 1}:v]overlay=0:0:enable='${enableDuring(scenes)}'[base${index + 1}]`,
+        );
+      }
     }
 
     let picture = `[base${sources.length}]`;
     if (sources.length) {
-      filters.push("[inset-source]scale=144:256[inset]");
-      filters.push(
-        `${picture}[inset]overlay=546:40:enable='${enableDuring(productScenes)}'[picture]`,
-      );
+      if (isSplit) {
+        // 细节讲解双分屏：上半 56% 商品细节，下半 44% 主播口播同屏不遮挡
+        filters.push(
+          `[inset-source]scale=${renderWidth}:${splitBotH}:force_original_aspect_ratio=increase,crop=${renderWidth}:${splitBotH}[inset]`,
+        );
+        filters.push(
+          `${picture}[inset]overlay=0:${splitTopH}:enable='${enableDuring(productScenes)}'[picture]`,
+        );
+      } else {
+        filters.push(
+          `[inset-source]scale=${sc(144)}:${sc(256)},pad=${sc(148)}:${sc(260)}:${sc(2)}:${sc(2)}:color=0x262932[inset]`,
+        );
+        filters.push(
+          `${picture}[inset]overlay=${sc(544)}:${sc(38)}:enable='${enableDuring(productScenes)}'[picture]`,
+        );
+      }
       picture = "[picture]";
     }
-    const captions = makeSubtitles(input.scenes, duration);
+    const captions = makeSubtitles(
+      input.scenes,
+      duration,
+      renderWidth,
+      renderHeight,
+      template,
+    );
     if (captions) {
       await writeFile(join(dir, "captions.ass"), captions, { signal });
       filters.push(`${picture}ass=captions.ass[captioned]`);
       picture = "[captioned]";
     }
+    const audioFilter = input.loudnorm
+      ? "aresample=48000:async=1:first_pts=0,loudnorm=I=-14:TP=-1.5:LRA=11"
+      : "aresample=48000:async=1:first_pts=0";
 
     const outputPath = join(dir, "result.mp4");
     await runMedia(
@@ -324,7 +398,7 @@ export async function renderCommerceVideo(
         "-map",
         "0:a:0",
         "-af",
-        "aresample=48000:async=1:first_pts=0",
+        audioFilter,
         "-c:a",
         "aac",
         "-b:a",
@@ -338,7 +412,7 @@ export async function renderCommerceVideo(
         "-preset",
         "veryfast",
         "-threads",
-        "2",
+        renderThreads,
         "-map_metadata",
         "-1",
         "-map_chapters",
@@ -367,8 +441,8 @@ export async function renderCommerceVideo(
     return {
       content: await readFile(outputPath, { signal }),
       duration: result.duration,
-      width,
-      height,
+      width: renderWidth,
+      height: renderHeight,
     };
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -383,11 +457,21 @@ export type WorkflowRenderSegment = {
   postEdit?: WorkflowShotPostEdit;
 };
 
-/** 按工作流目标画幅比例解析成片输出分辨率（均为偶数像素） */
-function resolveWorkflowRenderDimensions(aspectRatio?: string): {
+/** 按工作流目标画幅比例与画质档位解析成片输出分辨率（均为偶数像素） */
+export function resolveWorkflowRenderDimensions(
+  aspectRatio?: string,
+  quality: "720p" | "1080p" = "1080p",
+): {
   width: number;
   height: number;
 } {
+  if (quality === "1080p") {
+    if (aspectRatio === "16:9") return { width: 1920, height: 1080 };
+    if (aspectRatio === "3:4") return { width: 1080, height: 1440 };
+    if (aspectRatio === "4:3") return { width: 1440, height: 1080 };
+    if (aspectRatio === "1:1") return { width: 1080, height: 1080 };
+    return { width: 1080, height: 1920 };
+  }
   if (aspectRatio === "16:9") return { width: 1280, height: 720 };
   if (aspectRatio === "3:4") return { width: 720, height: 960 };
   if (aspectRatio === "4:3") return { width: 960, height: 720 };
@@ -403,13 +487,16 @@ function resolveWorkflowRenderDimensions(aspectRatio?: string): {
 export async function renderWorkflowVideo(
   segments: readonly WorkflowRenderSegment[],
   signal?: AbortSignal,
-  options?: { aspectRatio?: string },
+  options?: { aspectRatio?: string; quality?: "720p" | "1080p"; loudnorm?: boolean },
 ) {
   if (!segments.length || segments.length > 24) {
     throw Error("成片合成支持 1 至 24 个分镜片段");
   }
   const { width: renderWidth, height: renderHeight } =
-    resolveWorkflowRenderDimensions(options?.aspectRatio);
+    resolveWorkflowRenderDimensions(options?.aspectRatio, options?.quality || "1080p");
+  const wfAudioFilter = options?.loudnorm
+    ? "aresample=48000:async=1:first_pts=0,loudnorm=I=-14:TP=-1.5:LRA=11"
+    : "aresample=48000:async=1:first_pts=0";
   const dir = await mkdtemp(join(tmpdir(), "xuti-workflow-render-"));
   try {
     const normalizedSegments: Array<{
@@ -462,7 +549,7 @@ export async function renderWorkflowVideo(
               "-vf",
               vfChain,
               "-af",
-              "aresample=48000:async=1:first_pts=0",
+              wfAudioFilter,
               "-ar",
               "48000",
               "-ac",
@@ -480,7 +567,7 @@ export async function renderWorkflowVideo(
               "-b:a",
               "128k",
               "-threads",
-              "2",
+              renderThreads,
               segOut,
             ]
           : [
@@ -633,7 +720,7 @@ export async function renderWorkflowVideo(
 
     const mergedPath = join(dir, "merged.mp4");
     if (hasTransitions) {
-      const mergeArgs: string[] = ["-y", "-filter_complex_threads", "1"];
+      const mergeArgs: string[] = ["-y", "-filter_complex_threads", renderThreads];
       for (const seg of normalizedSegments) {
         mergeArgs.push(...movieInput, seg.path);
       }
@@ -677,7 +764,7 @@ export async function renderWorkflowVideo(
         "-b:a",
         "128k",
         "-threads",
-        "2",
+        renderThreads,
         mergedPath,
       );
       await runMedia(mergeArgs, signal, 120000, dir);
@@ -738,7 +825,7 @@ export async function renderWorkflowVideo(
           "-movflags",
           "+faststart",
           "-threads",
-          "2",
+          renderThreads,
           "-fs",
           String(maxVideoBytes),
           outputPath,

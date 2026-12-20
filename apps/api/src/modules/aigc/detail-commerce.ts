@@ -1,0 +1,1043 @@
+/**
+ * 电商详情页商业分层排版与导出服务（Phase 1）：
+ * 1. 直连商品档案：搜索款号并一键回填名称、面料、主色、卖点、实测字段与实拍图；
+ * 2. 确定性 SVG + Sharp 图文分层渲染：AI 仅产出无字干净底图，中文标题/卖点/尺码表/价格贴片由代码精准叠层；
+ * 3. 平台规范 ZIP 一键切片导出：淘宝 750px 自动切片、唯品会 790px、抖音 1080px、小红书 3:4 与原图图层包。
+ */
+import type { Request, Response } from "express";
+import JSZip from "jszip";
+import sharp, { type Sharp } from "sharp";
+import { z } from "zod";
+import type { Studio } from "../../../../../packages/aigc-engine/index.mjs";
+import {
+  detailRules,
+  getDetailProject,
+  listDetailFrameworks,
+  planDetailProject,
+} from "../../../../../packages/aigc-engine/vendor/cloud/detail-workspace.mjs";
+import { fail, parse, type Actor } from "../../core.js";
+import {
+  commerceProduct,
+  commerceProductImage,
+  findCommerceProducts,
+} from "./commerce-products.js";
+import { evaluateImageQa, type MediaQaReport } from "./media-qa.js";
+
+export type DetailOverlayTheme =
+  | "editorial_light"
+  | "editorial_dark"
+  | "minimal_luxury"
+  | "promo_bold";
+
+export type DetailPlatformPreset =
+  | "taobao"
+  | "vipshop"
+  | "douyin"
+  | "xiaohongshu"
+  | "original";
+
+export interface DetailOverlayRow {
+  label: string;
+  value: string;
+}
+
+export interface DetailModuleOverlay {
+  enabled?: boolean;
+  theme?: DetailOverlayTheme;
+  position?: "top" | "bottom" | "card" | "table";
+  badgeText?: string;
+  priceText?: string;
+  tableRows?: DetailOverlayRow[];
+}
+
+export interface DetailModuleInput {
+  id: string;
+  name: string;
+  type: string;
+  enabled?: boolean;
+  content?: {
+    headline?: string;
+    subheadline?: string;
+    body?: string;
+  };
+  overlay?: DetailModuleOverlay;
+  composedAssetId?: string;
+}
+
+export interface DetailProjectLike {
+  id: string;
+  ownerId: string;
+  name: string;
+  renderMode?: "layered" | "direct";
+  platformPreset?: DetailPlatformPreset | "custom";
+  outputRatios?: { detail_page?: string; main_image?: string };
+  brand?: { name?: string; tone?: string; intro?: string; story?: string };
+  product?: {
+    name?: string;
+    category?: string;
+    primaryColor?: string;
+    material?: string;
+    sellingPoints?: string[];
+    truthFields?: Array<{ name: string; value: string }>;
+  };
+  assets?: { product?: string[]; person?: string[]; brand?: string[]; scene?: string[] };
+  modules: DetailModuleInput[];
+  jobs?: Array<{
+    id: string;
+    moduleId: string;
+    status: string;
+    outputAssetId?: string;
+    completedAt?: string;
+    createdAt?: string;
+  }>;
+}
+
+const FONT_STACK =
+  '"Noto Sans CJK SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif';
+
+const THEME_TOKENS: Record<
+  DetailOverlayTheme,
+  {
+    canvasBg: string;
+    panelBg: string;
+    panelBorder: string;
+    textPrimary: string;
+    textSecondary: string;
+    accent: string;
+    accentText: string;
+    rowAlt: string;
+    gradientTop: string;
+    gradientBottom: string;
+    divider: string;
+  }
+> = {
+  editorial_light: {
+    canvasBg: "#F7F5F2",
+    panelBg: "rgba(255,255,255,0.92)",
+    panelBorder: "rgba(24,24,27,0.08)",
+    textPrimary: "#18181B",
+    textSecondary: "#52525B",
+    accent: "#18181B",
+    accentText: "#FFFFFF",
+    rowAlt: "#F1EFEA",
+    gradientTop: "rgba(255,255,255,0)",
+    gradientBottom: "rgba(247,245,242,0.96)",
+    divider: "rgba(24,24,27,0.1)",
+  },
+  editorial_dark: {
+    canvasBg: "#111216",
+    panelBg: "rgba(20,22,28,0.88)",
+    panelBorder: "rgba(255,255,255,0.12)",
+    textPrimary: "#F4F4F5",
+    textSecondary: "#A1A1AA",
+    accent: "#E4E4E7",
+    accentText: "#111216",
+    rowAlt: "rgba(255,255,255,0.04)",
+    gradientTop: "rgba(17,18,22,0)",
+    gradientBottom: "rgba(17,18,22,0.95)",
+    divider: "rgba(255,255,255,0.1)",
+  },
+  minimal_luxury: {
+    canvasBg: "#FBF9F6",
+    panelBg: "rgba(251,249,246,0.9)",
+    panelBorder: "rgba(120,98,74,0.16)",
+    textPrimary: "#2B2620",
+    textSecondary: "#6B6257",
+    accent: "#7C5F42",
+    accentText: "#FFFFFF",
+    rowAlt: "#F3EEE7",
+    gradientTop: "rgba(251,249,246,0)",
+    gradientBottom: "rgba(251,249,246,0.96)",
+    divider: "rgba(120,98,74,0.14)",
+  },
+  promo_bold: {
+    canvasBg: "#FFFFFF",
+    panelBg: "rgba(255,255,255,0.96)",
+    panelBorder: "rgba(194,65,12,0.18)",
+    textPrimary: "#18181B",
+    textSecondary: "#52525B",
+    accent: "#B45309",
+    accentText: "#FFFFFF",
+    rowAlt: "#FEF3C7",
+    gradientTop: "rgba(255,255,255,0)",
+    gradientBottom: "rgba(255,255,255,0.96)",
+    divider: "rgba(24,24,27,0.1)",
+  },
+};
+
+const PLATFORM_SPECS: Record<
+  DetailPlatformPreset,
+  {
+    label: string;
+    detailWidth: number;
+    maxSliceHeight: number;
+    mainSize: [number, number];
+    mainMaxBytes: number;
+  }
+> = {
+  taobao: {
+    label: "淘宝 / 天猫",
+    detailWidth: 750,
+    maxSliceHeight: 1500,
+    mainSize: [800, 800],
+    mainMaxBytes: 480 * 1024,
+  },
+  vipshop: {
+    label: "唯品会",
+    detailWidth: 790,
+    maxSliceHeight: 1600,
+    mainSize: [1000, 1333],
+    mainMaxBytes: 1024 * 1024,
+  },
+  douyin: {
+    label: "抖音电商",
+    detailWidth: 1080,
+    maxSliceHeight: 1920,
+    mainSize: [1080, 1080],
+    mainMaxBytes: 1536 * 1024,
+  },
+  xiaohongshu: {
+    label: "小红书",
+    detailWidth: 1242,
+    maxSliceHeight: 1656,
+    mainSize: [1242, 1656],
+    mainMaxBytes: 2048 * 1024,
+  },
+  original: {
+    label: "原图与图层包",
+    detailWidth: 0,
+    maxSliceHeight: 0,
+    mainSize: [0, 0],
+    mainMaxBytes: 0,
+  },
+};
+
+const PURE_DATA_TYPES = new Set(["material", "size", "fitting"]);
+
+const importProductSchema = z
+  .object({
+    productId: z.string().regex(/^\d{1,20}$/, "请选择有效的商品档案款号"),
+    imageIds: z.array(z.string().min(1).max(100)).max(6).optional(),
+  })
+  .strict();
+
+const composeSchema = z
+  .object({
+    moduleId: z.string().regex(/^[\w-]{1,40}$/).optional(),
+    theme: z
+      .enum(["editorial_light", "editorial_dark", "minimal_luxury", "promo_bold"])
+      .optional(),
+  })
+  .strict();
+
+/** 转义 XML 文本，防止 SVG 注入或解析失败 */
+export function escapeXml(raw: string): string {
+  return String(raw || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&apos;")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
+}
+
+/** 按中英文字符视觉宽度进行确定性折行 */
+export function wrapCjkText(
+  text: string,
+  maxVisualUnits: number,
+  maxLines = 4,
+): string[] {
+  const normalized = String(text || "").replace(/\r\n/g, "\n").trim();
+  if (!normalized) return [];
+  const lines: string[] = [];
+  for (const para of normalized.split("\n")) {
+    const clean = para.trim();
+    if (!clean) continue;
+    let current = "";
+    let width = 0;
+    for (const ch of Array.from(clean)) {
+      const unit = /[^\x00-\xff]/.test(ch) ? 1.0 : 0.56;
+      if (current && width + unit > maxVisualUnits) {
+        lines.push(current);
+        current = ch;
+        width = unit;
+        if (lines.length >= maxLines) break;
+      } else {
+        current += ch;
+        width += unit;
+      }
+    }
+    if (lines.length >= maxLines) break;
+    if (current) lines.push(current);
+    if (lines.length >= maxLines) break;
+  }
+  return lines.slice(0, maxLines);
+}
+
+/** 根据画幅比例计算合成画布像素尺寸 */
+function resolveCanvasSize(ratio: string | undefined, isMain: boolean): {
+  width: number;
+  height: number;
+} {
+  const baseW = 1200;
+  const fallback = isMain ? "1:1" : "3:4";
+  const match = /^(\d+):(\d+)$/.exec(ratio || fallback);
+  const rw = match ? Number(match[1]) : isMain ? 1 : 3;
+  const rh = match ? Number(match[2]) : isMain ? 1 : 4;
+  if (!rw || !rh) return { width: baseW, height: isMain ? baseW : 1600 };
+  const height = Math.max(800, Math.min(2200, Math.round((baseW * rh) / rw)));
+  return { width: baseW, height };
+}
+
+function isMainModule(module: DetailModuleInput): boolean {
+  return module.id.startsWith("MAIN-") || module.type === "main";
+}
+
+function resolveTableRows(
+  module: DetailModuleInput,
+  project: DetailProjectLike,
+): DetailOverlayRow[] {
+  if (module.overlay?.tableRows?.length) return module.overlay.tableRows;
+  const product = project.product || {};
+  if (module.type === "material") {
+    const out: DetailOverlayRow[] = [];
+    if (product.material) out.push({ label: "面料成分", value: product.material });
+    if (product.primaryColor) out.push({ label: "主色", value: product.primaryColor });
+    if (product.category) out.push({ label: "品类", value: product.category });
+    for (const field of product.truthFields || []) {
+      if (field.name && field.value) out.push({ label: field.name, value: field.value });
+    }
+    return out.slice(0, 14);
+  }
+  if (module.type === "size" || module.type === "fitting") {
+    const out = (product.truthFields || [])
+      .filter((f) => f.name && f.value)
+      .map((f) => ({ label: f.name, value: f.value }));
+    if (out.length) return out.slice(0, 14);
+    const bodyLines = String(module.content?.body || "")
+      .split(/[；;\n]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return bodyLines.slice(0, 12).map((line, i) => {
+      const idx = line.indexOf("：");
+      const idxAscii = line.indexOf(":");
+      const splitAt = idx > 0 ? idx : idxAscii;
+      if (splitAt > 0) {
+        return {
+          label: line.slice(0, splitAt).trim(),
+          value: line.slice(splitAt + 1).trim(),
+        };
+      }
+      return { label: `条目 ${i + 1}`, value: line };
+    });
+  }
+  return [];
+}
+
+/** 构造纯矢量数据卡 SVG（面料成分 / 尺码表 / 试穿报告，零 AI 生图费用） */
+function buildDataCardSvg(params: {
+  width: number;
+  height: number;
+  theme: DetailOverlayTheme;
+  module: DetailModuleInput;
+  project: DetailProjectLike;
+  rows: DetailOverlayRow[];
+}): string {
+  const { width, height, module, project, rows } = params;
+  const t = THEME_TOKENS[params.theme];
+  const padX = 72;
+  const headline = module.content?.headline || module.name;
+  const subheadline = module.content?.subheadline || project.product?.name || "";
+  const brandName = project.brand?.name || "";
+  const badge = module.overlay?.badgeText || (module.type === "size" ? "实测参数" : module.type === "material" ? "面料档案" : "试穿参考");
+  const titleLines = wrapCjkText(headline, 14, 2);
+  const subLines = wrapCjkText(subheadline, 24, 2);
+  const bodyLines = rows.length ? [] : wrapCjkText(module.content?.body || "请补充已核实的商品数据后刷新排版。", 24, 6);
+
+  const rowHeight = Math.min(82, Math.max(60, Math.floor((height - 460) / Math.max(rows.length, 4))));
+  const tableStartY = 250 + titleLines.length * 64 + subLines.length * 36;
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<rect width="${width}" height="${height}" fill="${t.canvasBg}"/>`,
+    `<rect x="${padX - 16}" y="56" width="${width - (padX - 16) * 2}" height="${height - 112}" rx="20" fill="${t.panelBg}" stroke="${t.panelBorder}" stroke-width="2"/>`,
+    `<rect x="${padX + 16}" y="100" width="${Math.max(128, Array.from(badge).length * 24 + 40)}" height="42" rx="8" fill="${t.accent}"/>`,
+    `<text x="${padX + 36}" y="129" font-family="${escapeXml(FONT_STACK)}" font-size="22" font-weight="500" fill="${t.accentText}">${escapeXml(badge)}</text>`,
+  ];
+  if (brandName) {
+    parts.push(
+      `<text x="${width - padX - 16}" y="129" text-anchor="end" font-family="${escapeXml(FONT_STACK)}" font-size="22" fill="${t.textSecondary}">${escapeXml(brandName)}</text>`,
+    );
+  }
+  let y = 212;
+  for (const line of titleLines) {
+    parts.push(
+      `<text x="${padX + 16}" y="${y}" font-family="${escapeXml(FONT_STACK)}" font-size="52" font-weight="600" fill="${t.textPrimary}">${escapeXml(line)}</text>`,
+    );
+    y += 66;
+  }
+  for (const line of subLines) {
+    parts.push(
+      `<text x="${padX + 16}" y="${y}" font-family="${escapeXml(FONT_STACK)}" font-size="28" fill="${t.textSecondary}">${escapeXml(line)}</text>`,
+    );
+    y += 40;
+  }
+  parts.push(
+    `<line x1="${padX + 16}" y1="${tableStartY - 32}" x2="${width - padX - 16}" y2="${tableStartY - 32}" stroke="${t.divider}" stroke-width="2"/>`,
+  );
+
+  if (rows.length) {
+    const innerW = width - (padX + 16) * 2;
+    const labelColW = Math.round(innerW * 0.34);
+    rows.slice(0, 12).forEach((row, index) => {
+      const ry = tableStartY + index * rowHeight;
+      if (index % 2 === 0) {
+        parts.push(
+          `<rect x="${padX + 16}" y="${ry}" width="${innerW}" height="${rowHeight}" rx="8" fill="${t.rowAlt}"/>`,
+        );
+      }
+      const labelTxt = wrapCjkText(row.label, 9, 1)[0] || "";
+      const valTxt = wrapCjkText(row.value, 18, 1)[0] || "";
+      parts.push(
+        `<text x="${padX + 44}" y="${ry + Math.round(rowHeight * 0.62)}" font-family="${escapeXml(FONT_STACK)}" font-size="26" font-weight="500" fill="${t.textSecondary}">${escapeXml(labelTxt)}</text>`,
+        `<text x="${padX + 16 + labelColW}" y="${ry + Math.round(rowHeight * 0.62)}" font-family="${escapeXml(FONT_STACK)}" font-size="27" font-weight="500" fill="${t.textPrimary}">${escapeXml(valTxt)}</text>`,
+      );
+    });
+  } else {
+    let by = tableStartY + 24;
+    for (const line of bodyLines) {
+      parts.push(
+        `<text x="${padX + 16}" y="${by}" font-family="${escapeXml(FONT_STACK)}" font-size="28" fill="${t.textSecondary}">${escapeXml(line)}</text>`,
+      );
+      by += 46;
+    }
+  }
+
+  parts.push(
+    `<text x="${padX + 16}" y="${height - 88}" font-family="${escapeXml(FONT_STACK)}" font-size="20" fill="${t.textSecondary}">数据来源：商品档案与实测记录 · 确定性矢量排版</text>`,
+    `</svg>`,
+  );
+  return parts.join("");
+}
+
+/** 构造视觉底图叠加文字 SVG（保持呼吸感与安全留白） */
+function buildPhotoOverlaySvg(params: {
+  width: number;
+  height: number;
+  theme: DetailOverlayTheme;
+  module: DetailModuleInput;
+  project: DetailProjectLike;
+}): string {
+  const { width, height, module, project } = params;
+  const t = THEME_TOKENS[params.theme];
+  const padX = 64;
+  const headline = module.content?.headline || (module.type === "hero" ? project.product?.name : "") || "";
+  const subheadline = module.content?.subheadline || "";
+  const body = module.content?.body || "";
+  const badge = module.overlay?.badgeText || "";
+  const price = module.overlay?.priceText || "";
+  const brandName = (isMainModule(module) || module.id === "DP-01" || module.id === "DP-07")
+    ? (project.brand?.name || "")
+    : "";
+
+  const titleLines = wrapCjkText(headline, 13, 2);
+  const subLines = wrapCjkText(subheadline, 22, 2);
+  const bodyLines = wrapCjkText(body, 25, 2);
+  const position = module.overlay?.position === "top" ? "top" : "bottom";
+
+  const hasText = Boolean(titleLines.length || subLines.length || bodyLines.length || badge || price || brandName);
+  if (!hasText) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"></svg>`;
+  }
+
+  const blockH =
+    72 +
+    titleLines.length * 68 +
+    subLines.length * 38 +
+    bodyLines.length * 34 +
+    (badge ? 56 : 0) +
+    (price ? 54 : 0);
+
+  const gradId = "xutiGrad";
+  const parts: string[] = [
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">`,
+    `<defs><linearGradient id="${gradId}" x1="0" y1="${position === "top" ? "1" : "0"}" x2="0" y2="${position === "top" ? "0" : "1"}">`,
+    `<stop offset="0%" stop-color="${t.gradientTop}"/>`,
+    `<stop offset="100%" stop-color="${t.gradientBottom}"/>`,
+    `</linearGradient></defs>`,
+  ];
+
+  const bandH = Math.min(Math.round(height * 0.48), Math.max(260, blockH + 140));
+  const bandY = position === "top" ? 0 : height - bandH;
+  parts.push(`<rect x="0" y="${bandY}" width="${width}" height="${bandH}" fill="url(#${gradId})"/>`);
+
+  let y = position === "top" ? 84 : height - blockH - 24;
+  if (brandName && position === "bottom") {
+    parts.push(
+      `<text x="${padX}" y="76" font-family="${escapeXml(FONT_STACK)}" font-size="24" font-weight="500" letter-spacing="2" fill="${t.textPrimary}">${escapeXml(brandName)}</text>`,
+    );
+  }
+  if (badge) {
+    const bw = Math.max(112, Array.from(badge).length * 24 + 38);
+    parts.push(
+      `<rect x="${padX}" y="${y - 34}" width="${bw}" height="42" rx="8" fill="${t.accent}"/>`,
+      `<text x="${padX + 19}" y="${y - 5}" font-family="${escapeXml(FONT_STACK)}" font-size="22" font-weight="500" fill="${t.accentText}">${escapeXml(badge)}</text>`,
+    );
+    y += 52;
+  }
+  for (const line of titleLines) {
+    parts.push(
+      `<text x="${padX}" y="${y + 20}" font-family="${escapeXml(FONT_STACK)}" font-size="56" font-weight="600" fill="${t.textPrimary}">${escapeXml(line)}</text>`,
+    );
+    y += 70;
+  }
+  for (const line of subLines) {
+    parts.push(
+      `<text x="${padX}" y="${y + 10}" font-family="${escapeXml(FONT_STACK)}" font-size="29" font-weight="400" fill="${t.textSecondary}">${escapeXml(line)}</text>`,
+    );
+    y += 40;
+  }
+  for (const line of bodyLines) {
+    parts.push(
+      `<text x="${padX}" y="${y + 8}" font-family="${escapeXml(FONT_STACK)}" font-size="25" fill="${t.textSecondary}">${escapeXml(line)}</text>`,
+    );
+    y += 34;
+  }
+  if (price) {
+    parts.push(
+      `<text x="${padX}" y="${y + 26}" font-family="${escapeXml(FONT_STACK)}" font-size="44" font-weight="600" fill="${t.accent}">${escapeXml(price)}</text>`,
+    );
+  }
+  parts.push(`</svg>`);
+  return parts.join("");
+}
+
+/** 确定性合成单屏详情页或主图 PNG（纯服务端 SVG + Sharp，零错字可秒改） */
+export async function composeDetailModuleImage(params: {
+  module: DetailModuleInput;
+  project: DetailProjectLike;
+  baseImage?: Buffer;
+  themeOverride?: DetailOverlayTheme;
+}): Promise<{ buffer: Buffer; width: number; height: number }> {
+  const { module, project, baseImage } = params;
+  const main = isMainModule(module);
+  const ratio = main
+    ? project.outputRatios?.main_image || "1:1"
+    : project.outputRatios?.detail_page || "3:4";
+  const { width, height } = resolveCanvasSize(ratio, main);
+  const theme: DetailOverlayTheme =
+    params.themeOverride || module.overlay?.theme || "editorial_light";
+  const overlayEnabled = module.overlay?.enabled !== false;
+
+  if (PURE_DATA_TYPES.has(module.type) && !baseImage) {
+    const svg = buildDataCardSvg({
+      width,
+      height,
+      theme,
+      module,
+      project,
+      rows: resolveTableRows(module, project),
+    });
+    const buffer = await sharp(Buffer.from(svg))
+      .resize(width, height)
+      .png({ compressionLevel: 8 })
+      .toBuffer();
+    return { buffer, width, height };
+  }
+
+  const base = baseImage
+    ? sharp(baseImage, { limitInputPixels: 64_000_000 })
+        .rotate()
+        .resize(width, height, { fit: "cover", position: "attention" })
+        .toColourspace("srgb")
+    : sharp({
+        create: {
+          width,
+          height,
+          channels: 3,
+          background: THEME_TOKENS[theme].canvasBg,
+        },
+      });
+
+  if (!overlayEnabled) {
+    const buffer = await base.png({ compressionLevel: 8 }).toBuffer();
+    return { buffer, width, height };
+  }
+
+  const svg = buildPhotoOverlaySvg({ width, height, theme, module, project });
+  const buffer = await base
+    .composite([{ input: Buffer.from(svg), top: 0, left: 0 }])
+    .png({ compressionLevel: 8 })
+    .toBuffer();
+  return { buffer, width, height };
+}
+
+/** 按指定字节上限压出高质量 JPEG */
+async function encodeBoundedJpeg(
+  image: Sharp,
+  maxBytes: number,
+  initialQuality = 90,
+): Promise<Buffer> {
+  let quality = initialQuality;
+  let out = await image.clone().jpeg({ quality, mozjpeg: true }).toBuffer();
+  while (maxBytes > 0 && out.byteLength > maxBytes && quality > 55) {
+    quality -= 8;
+    out = await image.clone().jpeg({ quality, mozjpeg: true }).toBuffer();
+  }
+  return out;
+}
+
+/** 将项目已启用模块的成图按平台规范自动缩放切片并打包 ZIP */
+export async function buildDetailPlatformExportZip(params: {
+  project: DetailProjectLike;
+  platform: DetailPlatformPreset;
+  assets: Array<{ module: DetailModuleInput; buffer: Buffer }>;
+}): Promise<{ buffer: Buffer; fileName: string; fileCount: number }> {
+  const spec = PLATFORM_SPECS[params.platform] || PLATFORM_SPECS.taobao;
+  const zip = new JSZip();
+  const detailHtmlImgs: string[] = [];
+  let detailIdx = 0;
+  let mainIdx = 0;
+  let fileCount = 0;
+
+  for (const { module, buffer } of params.assets) {
+    const main = isMainModule(module);
+    if (params.platform === "original") {
+      const folder = main ? "main" : "detail";
+      const file = `${folder}/${String(main ? ++mainIdx : ++detailIdx).padStart(2, "0")}_${module.id}.png`;
+      const png = await sharp(buffer, { limitInputPixels: 64_000_000 }).png().toBuffer();
+      zip.file(file, png);
+      if (!main) detailHtmlImgs.push(file);
+      fileCount++;
+      continue;
+    }
+
+    if (main) {
+      mainIdx++;
+      const [mw, mh] = spec.mainSize;
+      const resized = sharp(buffer, { limitInputPixels: 64_000_000 })
+        .rotate()
+        .resize(mw, mh, { fit: "cover", position: "attention" })
+        .toColourspace("srgb");
+      const jpg = await encodeBoundedJpeg(resized, spec.mainMaxBytes);
+      zip.file(`main/main_${String(mainIdx).padStart(2, "0")}.jpg`, jpg);
+      fileCount++;
+      continue;
+    }
+
+    detailIdx++;
+    const meta = await sharp(buffer, { limitInputPixels: 64_000_000 }).metadata();
+    const targetW = spec.detailWidth;
+    const targetH = meta.width && meta.height
+      ? Math.max(1, Math.round((meta.height * targetW) / meta.width))
+      : targetW;
+    const normalized = await sharp(buffer, { limitInputPixels: 64_000_000 })
+      .rotate()
+      .resize(targetW, targetH, { fit: "fill" })
+      .toColourspace("srgb")
+      .toBuffer();
+
+    if (spec.maxSliceHeight > 0 && targetH > spec.maxSliceHeight) {
+      const slices = Math.ceil(targetH / spec.maxSliceHeight);
+      for (let i = 0; i < slices; i++) {
+        const top = i * spec.maxSliceHeight;
+        const h = Math.min(spec.maxSliceHeight, targetH - top);
+        const suffix = String.fromCharCode(97 + (i % 26));
+        const file = `detail/detail_${String(detailIdx).padStart(2, "0")}_${suffix}.jpg`;
+        const slice = await sharp(normalized)
+          .extract({ left: 0, top, width: targetW, height: h })
+          .jpeg({ quality: 90, mozjpeg: true })
+          .toBuffer();
+        zip.file(file, slice);
+        detailHtmlImgs.push(file);
+        fileCount++;
+      }
+    } else {
+      const file = `detail/detail_${String(detailIdx).padStart(2, "0")}.jpg`;
+      const jpg = await sharp(normalized).jpeg({ quality: 90, mozjpeg: true }).toBuffer();
+      zip.file(file, jpg);
+      detailHtmlImgs.push(file);
+      fileCount++;
+    }
+  }
+
+  zip.file(
+    "layers.json",
+    JSON.stringify(
+      {
+        projectId: params.project.id,
+        name: params.project.name,
+        platform: params.platform,
+        platformLabel: spec.label,
+        exportedAt: new Date().toISOString(),
+        renderMode: params.project.renderMode || "layered",
+        product: params.project.product || {},
+        modules: params.project.modules.map((m) => ({
+          id: m.id,
+          name: m.name,
+          type: m.type,
+          enabled: m.enabled !== false,
+          content: m.content || {},
+          overlay: m.overlay || {},
+        })),
+      },
+      null,
+      2,
+    ),
+  );
+  fileCount++;
+
+  const previewHtml = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${escapeXml(params.project.name)} · ${escapeXml(spec.label)}预览</title>
+<style>
+  body { margin: 0; background: #141416; color: #f4f4f5; font-family: ${FONT_STACK}; display: flex; flex-direction: column; align-items: center; padding: 24px 12px; }
+  header { width: 100%; max-width: 420px; margin-bottom: 12px; font-size: 13px; color: #a1a1aa; display: flex; justify-content: space-between; }
+  main { width: 100%; max-width: 420px; background: #fff; border-radius: 14px; overflow: hidden; box-shadow: 0 24px 48px rgba(0,0,0,0.45); }
+  img { display: block; width: 100%; height: auto; }
+</style>
+</head>
+<body>
+<header><span>${escapeXml(params.project.name)}</span><span>${escapeXml(spec.label)}</span></header>
+<main>${detailHtmlImgs.map((src) => `<img src="${escapeXml(src)}" alt="" />`).join("\n")}</main>
+</body>
+</html>`;
+  zip.file("preview.html", previewHtml);
+  fileCount++;
+
+  const safeSlug =
+    params.project.name
+      .replace(/[^\w\u4e00-\u9fff-]+/g, "_")
+      .replace(/^_+|_+$/g, "")
+      .slice(0, 40) || "detail";
+  const buffer = await zip.generateAsync({
+    type: "nodebuffer",
+    compression: "DEFLATE",
+    compressionOptions: { level: 6 },
+  });
+  return {
+    buffer,
+    fileName: `xuti-detail-${safeSlug}-${params.platform}.zip`,
+    fileCount,
+  };
+}
+
+function latestDoneAssetForModule(
+  project: DetailProjectLike,
+  moduleId: string,
+): string | undefined {
+  const jobs = (project.jobs || [])
+    .filter(
+      (job) =>
+        job.moduleId === moduleId &&
+        job.status === "done" &&
+        Boolean(job.outputAssetId),
+    )
+    .sort((a, b) =>
+      String(b.completedAt || b.createdAt || "").localeCompare(
+        String(a.completedAt || a.createdAt || ""),
+      ),
+    );
+  return jobs[0]?.outputAssetId;
+}
+
+/** 拦截处理电商详情页商业增强接口，其余路径返回 false 交由原引擎处理 */
+export async function handleDetailCommerce(
+  studio: Studio,
+  actor: Actor,
+  suffix: string,
+  req: Request,
+  res: Response,
+  readJson: () => Promise<unknown>,
+): Promise<boolean> {
+  if (suffix === "/detail-projects/archive-products" && req.method === "GET") {
+    if (!actor.permissions.includes("product.read")) {
+      res.status(403).json({ error: "当前账号没有商品档案查看权限" });
+      return true;
+    }
+    const q = String(req.query.q || "").trim().slice(0, 60);
+    const items = await findCommerceProducts(actor, q);
+    res.json(
+      items
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+        .map((item) => ({
+          id: item.id,
+          styleNo: item.styleNo,
+          name: item.name,
+          colors: item.facts.colors || "",
+          material: item.facts.material || "",
+          sellingPoints: item.facts.sellingPoints || "",
+          images: item.images.map((img) => ({
+            id: img.id,
+            color: img.color,
+            url: `/api/v1/aigc/commerce-video/products/${item.id}/images/${encodeURIComponent(img.id)}`,
+          })),
+        })),
+    );
+    return true;
+  }
+
+  const match = /^\/detail-projects\/([^/]+)\/(import-product|compose|export-zip|qa)$/.exec(
+    suffix,
+  );
+  if (!match) return false;
+  const projectId = decodeURIComponent(match[1]);
+  const action = match[2];
+  const user = {
+    id: actor.id,
+    username: actor.username,
+    displayName: actor.displayName,
+    role: actor.permissions.includes("aigc.manage") ? "super_admin" : "operator",
+  };
+  const project = getDetailProject(studio.store, user, projectId) as DetailProjectLike;
+
+  if (action === "import-product" && req.method === "POST") {
+    if (!actor.permissions.includes("product.read")) {
+      fail("FORBIDDEN", "当前账号没有商品档案查看权限", 403);
+    }
+    const input = parse(importProductSchema, await readJson());
+    const product = await commerceProduct(actor, input.productId);
+    const wantedIds = input.imageIds?.length
+      ? input.imageIds
+      : product.images.slice(0, 6).map((img) => img.id);
+    const chosen = product.images.filter((img) => wantedIds.includes(img.id)).slice(0, 6);
+    if (!chosen.length) {
+      fail("COMMERCE_IMAGE_REQUIRED", "该款号暂无可用实拍图，请先在商品档案上传", 422);
+    }
+    const importedIds: string[] = [];
+    for (const photo of chosen) {
+      const file = await commerceProductImage(photo.source, product.tableId);
+      const ext = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
+      const saved = await studio.store.putAsset({
+        buffer: file.content,
+        name: `${product.styleNo}-${photo.id}.${ext}`,
+        kind: "product",
+        mime: file.type,
+        ownerId: user.id,
+        source: "product-archive",
+      });
+      importedIds.push(saved.path);
+    }
+    const sellingPoints = String(product.facts.sellingPoints || "")
+      .split(/[\n；;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 12);
+    const colors = String(product.facts.colors || "").trim();
+    const material = String(product.facts.material || "").trim();
+    const truthFields: Array<{ name: string; value: string }> = [
+      { name: "款号", value: product.styleNo },
+      ...(colors ? [{ name: "颜色", value: colors }] : []),
+      ...(material ? [{ name: "面料成分", value: material }] : []),
+    ];
+
+    await studio.store.mutate((data: Record<string, unknown>) => {
+      const projects = data.detailProjects as Record<string, Record<string, unknown>>;
+      const saved = projects[projectId];
+      saved.renderMode = saved.renderMode || "layered";
+      saved.productArchive = { productId: product.id, styleNo: product.styleNo };
+      saved.product = {
+        ...(saved.product as Record<string, unknown>),
+        name: product.name || product.styleNo,
+        primaryColor: colors || (saved.product as Record<string, unknown>)?.primaryColor || "",
+        material: material || (saved.product as Record<string, unknown>)?.material || "",
+        sellingPoints: sellingPoints.length
+          ? sellingPoints
+          : (saved.product as Record<string, unknown>)?.sellingPoints || [],
+        truthFields,
+      };
+      const assets = saved.assets as Record<string, string[]>;
+      assets.product = importedIds;
+      const plan = planDetailProject(
+        saved,
+        detailRules(data),
+        listDetailFrameworks(studio.store, user),
+      );
+      saved.modules = plan.modules.map((mod: DetailModuleInput) => {
+        if (mod.type === "material" && truthFields.length) {
+          return {
+            ...mod,
+            overlay: {
+              ...mod.overlay,
+              enabled: true,
+              tableRows: truthFields.map((f) => ({ label: f.name, value: f.value })),
+            },
+          };
+        }
+        return mod;
+      });
+      saved.updatedAt = new Date().toISOString();
+      saved.version = Number(saved.version || 0) + 1;
+    });
+    res.json(getDetailProject(studio.store, user, projectId));
+    return true;
+  }
+
+  if (action === "compose" && req.method === "POST") {
+    const input = parse(composeSchema, await readJson());
+    const targets = input.moduleId
+      ? project.modules.filter((m) => m.id === input.moduleId)
+      : project.modules.filter((m) => m.enabled !== false);
+    if (!targets.length) {
+      fail("NOT_FOUND", "未找到可排版的详情页模块", 404);
+    }
+    const composed: Array<{ moduleId: string; assetId: string; width: number; height: number }> = [];
+    const fallbackProductAsset = project.assets?.product?.[0];
+    for (const mod of targets) {
+      const generatedId = latestDoneAssetForModule(project, mod.id);
+      const sourceId = generatedId || (!PURE_DATA_TYPES.has(mod.type) ? fallbackProductAsset : undefined);
+      let baseImage: Buffer | undefined;
+      if (sourceId && studio.store.data.assets[sourceId]?.ownerId === user.id) {
+        const read = await studio.store.readAsset(sourceId);
+        baseImage = read?.buffer;
+      }
+      const rendered = await composeDetailModuleImage({
+        module: mod,
+        project,
+        baseImage,
+        themeOverride: input.theme,
+      });
+      const stored = await studio.store.putAsset({
+        buffer: rendered.buffer,
+        name: `${mod.id}-layered.png`,
+        kind: "output",
+        mime: "image/png",
+        ownerId: user.id,
+        source: "detail-composed",
+      });
+      composed.push({
+        moduleId: mod.id,
+        assetId: stored.path,
+        width: rendered.width,
+        height: rendered.height,
+      });
+    }
+    await studio.store.mutate((data: Record<string, unknown>) => {
+      const projects = data.detailProjects as Record<string, Record<string, unknown>>;
+      const saved = projects[projectId];
+      const map = new Map(composed.map((item) => [item.moduleId, item.assetId]));
+      saved.modules = (saved.modules as DetailModuleInput[]).map((mod) => {
+        const assetId = map.get(mod.id);
+        if (!assetId) return mod;
+        return {
+          ...mod,
+          composedAssetId: assetId,
+          ...(input.theme
+            ? { overlay: { ...mod.overlay, enabled: mod.overlay?.enabled !== false, theme: input.theme } }
+            : {}),
+        };
+      });
+      saved.updatedAt = new Date().toISOString();
+      saved.version = Number(saved.version || 0) + 1;
+    });
+    res.json({
+      project: getDetailProject(studio.store, user, projectId),
+      composed,
+    });
+    return true;
+  }
+
+  if (action === "export-zip" && req.method === "GET") {
+    const rawPlatform = String(req.query.platform || "taobao");
+    const platform: DetailPlatformPreset = (
+      ["taobao", "vipshop", "douyin", "xiaohongshu", "original"] as const
+    ).includes(rawPlatform as DetailPlatformPreset)
+      ? (rawPlatform as DetailPlatformPreset)
+      : "taobao";
+    const assets: Array<{ module: DetailModuleInput; buffer: Buffer }> = [];
+    for (const mod of project.modules.filter((m) => m.enabled !== false)) {
+      const chosenId = mod.composedAssetId || latestDoneAssetForModule(project, mod.id);
+      if (!chosenId || studio.store.data.assets[chosenId]?.ownerId !== user.id) continue;
+      const read = await studio.store.readAsset(chosenId);
+      if (read?.buffer) assets.push({ module: mod, buffer: read.buffer });
+    }
+    if (!assets.length) {
+      fail("EMPTY_EXPORT", "暂无可导出的成品图，请先生成底图或点击「刷新排版」", 422);
+    }
+    const zip = await buildDetailPlatformExportZip({ project, platform, assets });
+    res.setHeader("Content-Type", "application/zip");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename*=UTF-8''${encodeURIComponent(zip.fileName)}`,
+    );
+    res.setHeader("Content-Length", String(zip.buffer.byteLength));
+    res.end(zip.buffer);
+    return true;
+  }
+
+  if (action === "qa" && req.method === "POST") {
+    const enabled = project.modules.filter((m) => m.enabled !== false);
+    const refId = project.assets?.product?.[0];
+    let referenceBuffer: Buffer | undefined;
+    if (refId && studio.store.data.assets[refId]?.ownerId === user.id) {
+      const read = await studio.store.readAsset(refId).catch(() => undefined);
+      referenceBuffer = read?.buffer;
+    }
+    const items: Record<string, MediaQaReport> = {};
+    let pass = 0;
+    let warn = 0;
+    let failCount = 0;
+    let totalScore = 0;
+    for (const mod of enabled) {
+      const chosenId = mod.composedAssetId || latestDoneAssetForModule(project, mod.id);
+      if (!chosenId || studio.store.data.assets[chosenId]?.ownerId !== user.id) {
+        const missing: MediaQaReport = {
+          score: 0,
+          grade: "fail",
+          summary: `${mod.name} 尚未生成图片，请生成底图或点击「刷新排版」`,
+          checks: [
+            {
+              key: "missing",
+              label: "成图状态",
+              status: "fail",
+              detail: "缺少可检测的成品图",
+            },
+          ],
+        };
+        items[mod.id] = missing;
+        failCount++;
+        continue;
+      }
+      const read = await studio.store.readAsset(chosenId);
+      const isPureData = PURE_DATA_TYPES.has(mod.type);
+      const main = isMainModule(mod);
+      const textToCheck = [
+        mod.content?.headline,
+        mod.content?.subheadline,
+        mod.content?.body,
+        mod.overlay?.badgeText,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const report = await evaluateImageQa(read.buffer, {
+        referenceBuffer: isPureData ? undefined : referenceBuffer,
+        minWidth: 720,
+        expectedRatio: main
+          ? project.outputRatios?.main_image
+          : project.outputRatios?.detail_page,
+        textToCheck,
+      });
+      items[mod.id] = report;
+      totalScore += report.score;
+      if (report.grade === "pass") pass++;
+      else if (report.grade === "warn") warn++;
+      else failCount++;
+    }
+    const total = enabled.length;
+    res.json({
+      summary: {
+        total,
+        pass,
+        warn,
+        fail: failCount,
+        avgScore: total ? Math.round(totalScore / total) : 0,
+      },
+      items,
+    });
+    return true;
+  }
+
+  return false;
+}

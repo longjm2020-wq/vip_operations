@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import Busboy from "busboy";
 import type { Request, Response } from "express";
+import JSZip from "jszip";
 import sharp from "sharp";
 import { z } from "zod";
 import type { Studio } from "../../../../../packages/aigc-engine/index.mjs";
@@ -86,6 +87,7 @@ import {
 import {
   buildAfterEffectsScript,
   buildHeuristicPostEditPlan,
+  buildJianyingDraftFiles,
   sanitizeAiPostEditResponse,
 } from "../workspace/workflow-post-edit.js";
 import { listRelayStations } from "../workspace/smart-models.js";
@@ -1594,7 +1596,7 @@ export async function handleCommerceTalkWorkflow(
   }
 
   const wfMatch =
-    /^\/workflows\/([a-f0-9-]{36})(?:\/(assets\/presign|assets\/complete|assets|import-reference|advance|cozyclay\/export|ai-edit|ae-script)|\/shots\/([\w-]+)\/regenerate)?$/i.exec(
+    /^\/workflows\/([a-f0-9-]{36})(?:\/(assets\/presign|assets\/complete|assets|import-reference|advance|cozyclay\/export|ai-edit|ae-script|jianying-draft)|\/shots\/([\w-]+)\/regenerate)?$/i.exec(
       suffix,
     );
   if (!wfMatch) return res.status(404).json({ error: "找不到该工作流接口" });
@@ -1970,6 +1972,32 @@ export async function handleCommerceTalkWorkflow(
       summary: plan.summary,
       engine,
     });
+  }
+
+  // 导出剪映专业版兼容草稿包 (.zip，含 draft_content.json 与说明)
+  if (action === "jianying-draft" && req.method === "GET") {
+    const assetsConfig = (workflow.assets_config || {}) as Partial<WorkflowAssetsConfig>;
+    const shots = (Array.isArray(workflow.shots) ? workflow.shots : []) as WorkflowShot[];
+    const draft = buildJianyingDraftFiles({
+      id: workflow.id,
+      title: workflow.title,
+      aspectRatio: assetsConfig.aspectRatio,
+      shots,
+    });
+    const zip = new JSZip();
+    zip.file("draft_content.json", draft.draftContentJson);
+    zip.file("draft_meta_info.json", draft.draftMetaInfoJson);
+    zip.file("导入剪映说明.txt", draft.readmeText);
+    const buffer = await zip.generateAsync({ type: "nodebuffer" });
+    res.setHeader("Content-Type", "application/zip");
+    if (req.query.download === "1") {
+      res.setHeader(
+        "Content-Disposition",
+        `attachment; filename="xuti-jianying-draft-${String(workflow.id).slice(0, 8)}.zip"`,
+      );
+    }
+    res.setHeader("Content-Length", String(buffer.byteLength));
+    return res.end(buffer);
   }
 
   // 导出标准 Adobe After Effects ExtendScript (.jsx) 自动化剪辑脚本
@@ -2866,6 +2894,8 @@ export async function processCommerceTalkWorkflow(
 
       const rendered = await renderWorkflowVideo(segments, undefined, {
         aspectRatio: assetsConfig.aspectRatio,
+        quality: assetsConfig.renderQuality || "1080p",
+        loudnorm: true,
       });
       if (!active()) return;
       if (rendered.content.length > maxAssetBytes())

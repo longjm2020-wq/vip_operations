@@ -178,6 +178,8 @@ export const stateText: Record<string, string> = {
 export const detailDraft = (framework = "detail-default") => ({
   name: "未命名电商项目",
   mode: "autonomous",
+  renderMode: "layered",
+  platformPreset: "taobao",
   outputTypes: [framework === "main-six" ? "main_image" : "detail_page"],
   outputRatios: { detail_page: "3:4", main_image: "1:1" },
   platform: "tmall",

@@ -17,6 +17,7 @@ import {
   FolderOpenOutlined,
   ReloadOutlined,
   SearchOutlined,
+  ThunderboltOutlined,
 } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
@@ -44,6 +45,8 @@ const cliRoot = root + "cli";
 const executePath = cliRoot + "/execute";
 const grantsPath = cliRoot + "/grants";
 const executionsPath = cliRoot + "/executions";
+const pipelinesPath = cliRoot + "/pipelines";
+const launchPipelinePath = pipelinesPath + "/launch";
 const desktop = root + "desktop";
 const jobs = desktop + "/cli/jobs";
 const callerLabels: Record<CliCallerType, string> = {
@@ -263,9 +266,24 @@ function Result({
 }
 
 export function WorkspaceCli({ owner }: { owner: string }) {
-  const [tab, setTab] = useState<"run" | "audit">("run");
+  const [tab, setTab] = useState<"run" | "audit" | "pipelines">("run");
   const [auditCaller, setAuditCaller] = useState<"" | CliCallerType>("");
   const [auditStatus, setAuditStatus] = useState<"" | CliExecutionStatus>("");
+  const [pipelineId, setPipelineId] = useState<
+    "new_arrival_full" | "retouch_and_qa" | "video_matrix_batch"
+  >("new_arrival_full");
+  const [pipelineStyleNo, setPipelineStyleNo] = useState("");
+  const [pipelineLocalDir, setPipelineLocalDir] = useState("");
+  const [pipelineChannel, setPipelineChannel] = useState<
+    "taobao" | "vipshop" | "douyin" | "xiaohongshu"
+  >("taobao");
+  const [pipelineNote, setPipelineNote] = useState("");
+  const [pipelineBusy, setPipelineBusy] = useState(false);
+  const [pipelineLaunched, setPipelineLaunched] = useState<{
+    taskId: string;
+    groupName: string;
+    pipelineTitle: string;
+  }>();
   const [line, setLine] = useState("xuti employee list"),
     [search, setSearch] = useState("");
   const [device, setDevice] = useState(""),
@@ -319,11 +337,26 @@ export function WorkspaceCli({ owner }: { owner: string }) {
   const grants = useQuery({
     queryKey: ["workspace-cli-grants", owner, grantsPath],
     gcTime: 0,
-    enabled: local && tab === "run",
+    enabled: (local && tab === "run") || tab === "pipelines",
     queryFn: async ({ signal }) =>
       (await api(grantsPath, "GET", undefined, undefined, { signal }))
         .data as WorkspaceGrantView[],
     refetchInterval: local && tab === "run" ? 30000 : false,
+    retry: false,
+  });
+  const pipelinesQuery = useQuery({
+    queryKey: ["workspace-cli-pipelines", owner, pipelinesPath],
+    enabled: tab === "pipelines",
+    queryFn: async ({ signal }) =>
+      (await api(pipelinesPath, "GET", undefined, undefined, { signal })).data as Array<{
+        id: "new_arrival_full" | "retouch_and_qa" | "video_matrix_batch";
+        title: string;
+        tagline: string;
+        requiresLocalDir: boolean;
+        deliverables: string[];
+        recommendedRoles: string[];
+        efficiencyHint: string;
+      }>,
     retry: false,
   });
   const auditQuery = useQuery({
@@ -604,9 +637,10 @@ export function WorkspaceCli({ owner }: { owner: string }) {
           <Segmented
             aria-label="CLI 视图切换"
             value={tab}
-            onChange={(v) => setTab(v as "run" | "audit")}
+            onChange={(v) => setTab(v as "run" | "audit" | "pipelines")}
             options={[
               { label: "命令执行", value: "run", icon: <CodeOutlined /> },
+              { label: "一键产线", value: "pipelines", icon: <ThunderboltOutlined /> },
               { label: "执行审计", value: "audit", icon: <AuditOutlined /> },
             ]}
           />
@@ -622,7 +656,149 @@ export function WorkspaceCli({ owner }: { owner: string }) {
           )}
         </Space>
       </div>
-      {tab === "audit" ? (
+      {tab === "pipelines" ? (() => {
+        const specs = pipelinesQuery.data || [];
+        const selectedSpec = specs.find((p) => p.id === pipelineId) || specs[0];
+        const grantPaths = (grants.data || [])
+          .filter((g) => !g.revokedAt)
+          .map((g) => ({ value: g.rootPath, label: `${g.rootPath}（${grantModeLabels[g.accessMode]}）` }));
+        const submitPipeline = async () => {
+          if (!selectedSpec) return;
+          setPipelineBusy(true);
+          try {
+            const res = await api(launchPipelinePath, "POST", {
+              pipelineId: selectedSpec.id,
+              ...(pipelineStyleNo.trim() ? { styleNo: pipelineStyleNo.trim() } : {}),
+              ...(pipelineLocalDir.trim() ? { localDir: pipelineLocalDir.trim() } : {}),
+              channelPreset: pipelineChannel,
+              outputs: selectedSpec.deliverables,
+              ...(pipelineNote.trim() ? { note: pipelineNote.trim() } : {}),
+            });
+            setPipelineLaunched(res.data);
+          } catch (e: unknown) {
+            setError(e instanceof Error ? e.message : "启动商业产线失败");
+          } finally {
+            setPipelineBusy(false);
+          }
+        };
+        return (
+          <div className="wc-pipelines" aria-label="一键商业产线">
+            <div className="wc-pipeline-grid">
+              {specs.map((spec) => (
+                <button
+                  key={spec.id}
+                  type="button"
+                  className={`wc-pipeline-card${selectedSpec?.id === spec.id ? " is-selected" : ""}`}
+                  onClick={() => {
+                    setPipelineId(spec.id);
+                    setError("");
+                  }}
+                >
+                  <div className="wc-pipeline-head">
+                    <strong>{spec.title}</strong>
+                    <span>{spec.efficiencyHint}</span>
+                  </div>
+                  <p>{spec.tagline}</p>
+                  <ul>
+                    {spec.deliverables.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                </button>
+              ))}
+            </div>
+
+            {selectedSpec && (
+              <div className="wc-pipeline-form">
+                <div className="wc-pipeline-row">
+                  <label>
+                    <span>目标款号（选填）</span>
+                    <Input
+                      value={pipelineStyleNo}
+                      placeholder="如 XT-2027-001"
+                      onChange={(e) => setPipelineStyleNo(e.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>投放渠道规范</span>
+                    <Select
+                      value={pipelineChannel}
+                      onChange={(v) => setPipelineChannel(v)}
+                      options={[
+                        { value: "taobao", label: "淘宝 / 天猫（750px 切片）" },
+                        { value: "vipshop", label: "唯品会（790px + 3:4）" },
+                        { value: "douyin", label: "抖音电商（1080P 竖屏）" },
+                        { value: "xiaohongshu", label: "小红书（3:4 高清图文）" },
+                      ]}
+                    />
+                  </label>
+                </div>
+
+                <label>
+                  <span>
+                    本机授权素材目录{selectedSpec.requiresLocalDir ? "（必填）" : "（选填）"}
+                  </span>
+                  <div className="wc-pipeline-dir">
+                    {grantPaths.length > 0 && (
+                      <Select
+                        placeholder="直接选择已授权目录"
+                        allowClear
+                        value={grantPaths.some((g) => g.value === pipelineLocalDir) ? pipelineLocalDir : undefined}
+                        options={grantPaths}
+                        onChange={(v) => setPipelineLocalDir(v || "")}
+                      />
+                    )}
+                    <Input
+                      value={pipelineLocalDir}
+                      placeholder="或粘贴已授权的 Windows 路径，如 D:\\拍摄原片\\款号01"
+                      onChange={(e) => setPipelineLocalDir(e.target.value)}
+                    />
+                  </div>
+                </label>
+
+                <label>
+                  <span>一句话补充要求（选填）</span>
+                  <Input
+                    value={pipelineNote}
+                    placeholder="如：主图保留原色偏清透自然光，短视频节奏轻快突出领口细节"
+                    onChange={(e) => setPipelineNote(e.target.value)}
+                  />
+                </label>
+
+                <div className="wc-pipeline-actions">
+                  <Button
+                    type="primary"
+                    icon={<ThunderboltOutlined />}
+                    loading={pipelineBusy}
+                    onClick={() => void submitPipeline()}
+                  >
+                    一键启动「{selectedSpec.title}」
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {error && <Alert type="error" showIcon title={error} />}
+            {pipelineLaunched && (
+              <Alert
+                type="success"
+                showIcon
+                title={`已启动「${pipelineLaunched.pipelineTitle}」，执行群：${pipelineLaunched.groupName}`}
+                description={`任务 ID：${pipelineLaunched.taskId}。系统已自动安排 AI 员工并行开工并安排独立质检。`}
+                action={
+                  <Button
+                    size="small"
+                    type="primary"
+                    href="/my-workspace?assistant=employees"
+                  >
+                    打开 AI 员工查看进度
+                  </Button>
+                }
+              />
+            )}
+          </div>
+        );
+      })() : tab === "audit" ? (
         <div className="wc-audit" aria-label="CLI 执行审计">
           <div className="wc-audit-filters">
             <Select

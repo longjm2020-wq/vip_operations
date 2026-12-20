@@ -15,6 +15,23 @@ import { runWithAiUser } from "../../api/src/ai-user-context.js";
 const jobKinds = ["document", "image", "video", "audio"] as const;
 type JobKind = (typeof jobKinds)[number];
 
+const JOB_CONCURRENCY_DEFAULTS: Record<JobKind, { env: string; fallback: number; min: number; max: number }> = {
+  image: { env: "ASSISTANT_IMAGE_JOB_CONCURRENCY", fallback: 4, min: 1, max: 8 },
+  video: { env: "ASSISTANT_VIDEO_JOB_CONCURRENCY", fallback: 3, min: 1, max: 6 },
+  audio: { env: "ASSISTANT_AUDIO_JOB_CONCURRENCY", fallback: 4, min: 1, max: 8 },
+  document: { env: "ASSISTANT_DOCUMENT_JOB_CONCURRENCY", fallback: 3, min: 1, max: 6 },
+};
+
+/** 计算指定文件任务类型的并发槽位上限（支持环境变量覆写并做安全钳制） */
+export function concurrencyForKind(kind: JobKind, env: Record<string, string | undefined> = process.env): number {
+  const spec = JOB_CONCURRENCY_DEFAULTS[kind];
+  const raw = env[spec.env];
+  if (raw === undefined || raw.trim() === "") return spec.fallback;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return spec.fallback;
+  return Math.max(spec.min, Math.min(spec.max, Math.floor(parsed)));
+}
+
 async function sweepInterruptedJobs() {
   // Interrupted external work is never automatically retried or charged again.
   await db.$executeRawUnsafe(
@@ -135,27 +152,39 @@ export async function pollAssistantJobs(signal: AbortSignal, kind?: JobKind) {
 
 export function startAssistantJobs() {
   const controller = new AbortController();
-  const active = new Map<JobKind, Promise<void>>();
+  const active = new Map<JobKind, Set<Promise<void>>>(
+    jobKinds.map((kind) => [kind, new Set<Promise<void>>()]),
+  );
   let filling: Promise<void> | undefined;
   let nextSweepAt = 0;
+  const hasFreeSlot = () =>
+    jobKinds.some((kind) => (active.get(kind)?.size ?? 0) < concurrencyForKind(kind));
   const fill = async () => {
     if (Date.now() >= nextSweepAt) {
       await sweepInterruptedJobs();
       nextSweepAt = Date.now() + 30_000;
     }
     if (controller.signal.aborted) return;
-    for (const kind of jobKinds) {
-      if (active.has(kind)) continue;
-      // A long provider video wait leaves the image and document slots free.
-      const task = processQueuedJob(controller.signal, kind)
-        .catch(() => console.warn("Assistant file job state unavailable"))
-        .finally(() => active.delete(kind));
-      active.set(kind, task);
-    }
+    await Promise.all(
+      jobKinds.map(async (kind) => {
+        const running = active.get(kind)!;
+        const limit = concurrencyForKind(kind);
+        while (running.size < limit && !controller.signal.aborted) {
+          const lease = randomUUID();
+          const job = await claimAssistantJob(lease, kind);
+          if (!job) break;
+          // 每种类型按独立限流槽位真并发执行，长视频等待不阻塞图片、音频与文档通道
+          const task = runAssistantJob(job, lease, controller.signal)
+            .catch(() => console.warn("Assistant file job state unavailable"))
+            .finally(() => running.delete(task));
+          running.add(task);
+        }
+      }),
+    );
   };
   const tick = () => {
     if (controller.signal.aborted || filling) return;
-    if (active.size === jobKinds.length && Date.now() < nextSweepAt) return;
+    if (!hasFreeSlot() && Date.now() < nextSweepAt) return;
     filling = fill()
       .catch(() => console.warn("Assistant task polling unavailable"))
       .finally(() => {
@@ -168,6 +197,8 @@ export function startAssistantJobs() {
     clearInterval(timer);
     controller.abort();
     await filling;
-    await Promise.allSettled(active.values());
+    const pending: Promise<void>[] = [];
+    for (const set of active.values()) pending.push(...set);
+    await Promise.allSettled(pending);
   };
 }

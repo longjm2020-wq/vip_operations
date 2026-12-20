@@ -1,0 +1,543 @@
+/* 电商详情页三步工作室（复用全站玻璃质感与中性色令牌，4px 网格韵律） */
+
+.dst-root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.dst-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--app-glass-surface);
+  border: 1px solid var(--app-glass-border);
+}
+
+.dst-steps {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dst-step-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--app-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.dst-step-btn:hover {
+  color: var(--app-text);
+  background: var(--app-glass-surface-hover);
+}
+
+.dst-step-btn.is-active {
+  color: var(--app-text);
+  background: var(--app-accent-soft);
+  border-color: var(--app-glass-border-strong);
+}
+
+.dst-step-index {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  background: rgba(128, 128, 128, 0.14);
+  color: var(--app-secondary);
+}
+
+.dst-step-btn.is-active .dst-step-index {
+  background: var(--app-accent);
+  color: #fff;
+}
+
+.dst-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Step 1：双栏极简配置 */
+.dst-setup-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.9fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.dst-card {
+  padding: 20px;
+  border-radius: 12px;
+  background: var(--app-glass-surface);
+  border: 1px solid var(--app-glass-border);
+  min-width: 0;
+}
+
+.dst-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.dst-card-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--app-text);
+}
+
+.dst-card-head span {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.dst-archive-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.dst-archive-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.dst-archive-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--app-glass-border);
+  background: transparent;
+  color: var(--app-text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.dst-archive-item:hover {
+  background: var(--app-glass-surface-hover);
+  border-color: var(--app-glass-border-strong);
+}
+
+.dst-archive-item img {
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.dst-archive-meta {
+  min-width: 0;
+  flex: 1;
+}
+
+.dst-archive-meta strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dst-archive-meta small {
+  display: block;
+  font-size: 12px;
+  color: var(--app-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dst-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.dst-choice-card {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--app-glass-border);
+  background: transparent;
+  color: var(--app-text);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.dst-choice-card:hover {
+  background: var(--app-glass-surface-hover);
+}
+
+.dst-choice-card.is-selected {
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+}
+
+.dst-choice-card strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  margin-bottom: 2px;
+}
+
+.dst-choice-card span {
+  display: block;
+  font-size: 12px;
+  color: var(--app-secondary);
+  line-height: 1.45;
+}
+
+.dst-form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+/* Step 2：编排与底图（左清单 + 中画布） */
+.dst-generate-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--app-glass-surface);
+  border: 1px solid var(--app-glass-border);
+}
+
+.dst-generate-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--app-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.dst-generate-meta strong {
+  color: var(--app-text);
+  font-weight: 500;
+}
+
+.dst-workspace-grid {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.dst-module-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 680px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.dst-module-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.dst-module-row:hover {
+  background: var(--app-glass-surface-hover);
+}
+
+.dst-module-row.is-selected {
+  background: var(--app-accent-soft);
+  border-color: var(--app-glass-border-strong);
+}
+
+.dst-module-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--app-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dst-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: var(--app-subtle);
+}
+
+.dst-dot.is-done {
+  background: #22c55e;
+}
+
+.dst-dot.is-running {
+  background: var(--app-accent);
+}
+
+.dst-dot.is-failed {
+  background: #ef4444;
+}
+
+.dst-dot.is-data {
+  background: #0ea5e9;
+}
+
+.dst-canvas-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  min-height: 520px;
+  padding: 24px;
+  border-radius: 12px;
+  background: var(--app-glass-surface);
+  border: 1px solid var(--app-glass-border);
+}
+
+.dst-canvas-stage img {
+  max-width: 100%;
+  max-height: 540px;
+  border-radius: 10px;
+  object-fit: contain;
+  border: 1px solid var(--app-glass-border);
+}
+
+/* Step 3：手机长图沉浸预演 + 右侧 0 元秒改台 */
+.dst-compose-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(320px, 0.9fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.dst-phone-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 20px;
+  border-radius: 12px;
+  background: var(--app-glass-surface);
+  border: 1px solid var(--app-glass-border);
+}
+
+.dst-phone-toolbar {
+  width: 100%;
+  max-width: 400px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dst-phone-frame {
+  width: 100%;
+  max-width: 392px;
+  max-height: 680px;
+  overflow-y: auto;
+  border-radius: 16px;
+  border: 1px solid var(--app-glass-border-strong);
+  background: #fff;
+}
+
+.dst-phone-slice {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  outline: 2px solid transparent;
+  outline-offset: -2px;
+  transition: outline-color 140ms ease;
+}
+
+.dst-phone-slice.is-selected {
+  outline-color: var(--app-accent);
+}
+
+.dst-phone-slice img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.dst-phone-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 160px;
+  padding: 20px;
+  font-size: 13px;
+  color: #52525b;
+  background: #f4f4f5;
+  border-bottom: 1px solid #e4e4e7;
+}
+
+.dst-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.dst-theme-swatch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--app-glass-border);
+  background: transparent;
+  color: var(--app-text);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+.dst-theme-swatch.is-selected {
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+}
+
+.dst-swatch-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  flex-shrink: 0;
+}
+
+.dst-table-row {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr) 28px;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.dst-qa-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dst-qa-metrics {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  color: var(--app-secondary);
+}
+
+.dst-qa-metrics strong {
+  color: var(--app-text);
+  font-weight: 500;
+}
+
+.dst-qa-panel {
+  margin-bottom: 16px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--app-glass-border);
+  background: rgba(128, 128, 128, 0.05);
+}
+
+.dst-qa-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.dst-qa-item strong {
+  font-weight: 500;
+  color: var(--app-text);
+}
+
+.dst-qa-badge {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.dst-qa-badge.is-pass {
+  color: #16a34a;
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.dst-qa-badge.is-warn {
+  color: #d97706;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.dst-qa-badge.is-fail {
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.14);
+}
+
+@media (max-width: 1080px) {
+  .dst-setup-grid,
+  .dst-workspace-grid,
+  .dst-compose-grid {
+    grid-template-columns: 1fr;
+  }
+}

@@ -62,7 +62,6 @@ vi.mock("../../apps/api/src/modules/auth/service.js", () => ({
 import { createAigcService } from "../../apps/api/src/modules/aigc/service.js";
 import { StudioDatabase } from "../../apps/api/src/modules/aigc/persistence.js";
 import { createStudio } from "../../packages/aigc-engine/index.mjs";
-// @ts-expect-error Upstream JavaScript engine is covered by behavioral tests.
 import { processDetailJobs } from "../../packages/aigc-engine/vendor/cloud/detail-workspace.mjs";
 
 let service: ReturnType<typeof createAigcService>, server: Server, base: string;
@@ -553,7 +552,6 @@ it("real detail workflow saves provider IDs, resumes polling, archives output an
     ownerId: "1",
   });
   const { saveDetailProject, planDetailProject, queueDetailImages } =
-    // @ts-expect-error JavaScript engine contract exercised directly.
     await import("../../packages/aigc-engine/vendor/cloud/detail-workspace.mjs");
   const project = await saveDetailProject(engine.store, users[0], {
     ...detail(),

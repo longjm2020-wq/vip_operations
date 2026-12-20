@@ -249,6 +249,7 @@ function CommerceTalkVideo({
     ).slice(0, promptLimit);
   });
   const [presenterId, setPresenterId] = useState<string>();
+  const [template, setTemplate] = useState<"dynamic_broll" | "classic_pip" | "editorial_split">("dynamic_broll");
   const [maxSpeechCny, setMaxSpeechCny] = useState<number | null>(null);
   const [photos, setPhotos] = useState<{ productId: string; ids: string[] }>();
   const [addingPresenter, setAddingPresenter] = useState(false);
@@ -381,6 +382,7 @@ function CommerceTalkVideo({
       ...(batchMode ? { productIds: batchProducts.map((item) => item.id) } : { productId, imageIds: selectedPhotos }),
       presenterId: selectedPresenter.id,
       prompt: draft.trim(),
+      template,
       ...(needsSpeechBudget && { maxSpeechCny }),
     };
     const fingerprint = JSON.stringify(body);
@@ -606,6 +608,20 @@ function CommerceTalkVideo({
               </div>
             </details>
           )}
+          <Segmented
+            aria-label="成片混剪模板"
+            size="small"
+            value={template}
+            disabled={posting}
+            onChange={(val) =>
+              setTemplate(val as "dynamic_broll" | "classic_pip" | "editorial_split")
+            }
+            options={[
+              { value: "dynamic_broll", label: "动感 B-roll 带货" },
+              { value: "classic_pip", label: "经典画中画" },
+              { value: "editorial_split", label: "细节双分屏" },
+            ]}
+          />
           {needsSpeechBudget && (
             <InputNumber
               aria-label={batchMode ? "每款克隆配音预算上限（元）" : "克隆配音预算上限（元）"}
@@ -679,26 +695,36 @@ function CommerceTalkVideo({
         )}
       </form>
       {batch.isError && <Alert type="error" showIcon title={shortError(batch.error)} />}
-      {batch.data && (
-        <section className="talk-video-details talk-video-batch" aria-label="批量制作进度">
-          <h3>批量制作 · {batch.data.items.length} 款</h3>
-          <ul>
-            {batch.data.items.map(({ productId, styleNo, job: item, message }) => (
-              <li key={productId}>
-                <span>
-                  {styleNo ? (
-                    <CopyableCode value={styleNo} label="款号" />
-                  ) : (
-                    `商品 ${productId}`
-                  )}
-                </span>
-                <span>{item ? labels[item.state] : message}</span>
-                {item && <Button type="text" size="small" onClick={() => openJob(item)}>查看</Button>}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+      {batch.data && (() => {
+        const doneCount = batch.data.items.filter((i) => i.job?.state === "completed").length;
+        const activeCount = batch.data.items.filter((i) => i.job && isActive(i.job.state)).length;
+        const failedCount = batch.data.items.filter((i) => !i.job || ["failed", "uncertain"].includes(i.job.state)).length;
+        return (
+          <section className="talk-video-details talk-video-batch" aria-label="批量制作进度">
+            <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <h3>批量制作 · {batch.data.items.length} 款</h3>
+              <span style={{ fontSize: 12, color: "var(--app-secondary)", fontVariantNumeric: "tabular-nums" }}>
+                已完成 {doneCount} · 并行制作中 {activeCount} · 失败 {failedCount}（3 路并行）
+              </span>
+            </div>
+            <ul>
+              {batch.data.items.map(({ productId, styleNo, job: item, message }) => (
+                <li key={productId}>
+                  <span>
+                    {styleNo ? (
+                      <CopyableCode value={styleNo} label="款号" />
+                    ) : (
+                      `商品 ${productId}`
+                    )}
+                  </span>
+                  <span>{item ? labels[item.state] : message}</span>
+                  {item && <Button type="text" size="small" onClick={() => openJob(item)}>查看</Button>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        );
+      })()}
       {Boolean(batchHistory.data?.batches.length) && (
         <details className="talk-video-details talk-video-recent">
           <summary>最近批次</summary>

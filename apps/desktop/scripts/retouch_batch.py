@@ -39,7 +39,14 @@ try:
 except Exception:
     ort = None
 
-SUPPORTED_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+try:
+    import rawpy  # 可选：支持 .CR2/.CR3/.ARW/.NEF/.DNG 等相机 RAW 原片直读
+except Exception:
+    rawpy = None
+
+RAW_EXTS = {".cr2", ".cr3", ".arw", ".nef", ".dng", ".orf", ".rw2"}
+TIFF_EXTS = {".tif", ".tiff"}
+SUPPORTED_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"} | TIFF_EXTS | RAW_EXTS
 SKIP_DIR_PREFIXES = ("小序精修_", "小序剪辑_", "精修成品_", "无损备份_")
 SKIP_NON_SOURCE_PREFIXES = ("对比验收_",)
 REF_FILE_PREFIXES = ("精修_", "参考_", "样片_", "标杆_", "ref_", "reference_", "style_")
@@ -724,8 +731,69 @@ def analyze_backdrop(rgb_u8: np.ndarray, alpha_f32: np.ndarray) -> dict:
     }
 
 
+def preserve_garment_texture_guard(
+    raw_rgb: np.ndarray,
+    ai_rgb: np.ndarray,
+    alpha: np.ndarray | None,
+    face_info: dict | None = None,
+    strength: float = 0.28,
+) -> np.ndarray:
+    """局部服饰高频纹理防改款回融护栏：仅在主体服饰前景区域回融温和原片高频纹理，保护织纹/纽扣/印花不失真。"""
+    if ai_rgb is None or raw_rgb is None or ai_rgb.size == 0 or raw_rgb.size == 0:
+        return ai_rgb
+    ah, aw = ai_rgb.shape[:2]
+    raw_aligned = (
+        cv2.resize(raw_rgb, (aw, ah), interpolation=cv2.INTER_CUBIC)
+        if (raw_rgb.shape[0] != ah or raw_rgb.shape[1] != aw)
+        else raw_rgb
+    )
+    raw_f = raw_aligned.astype(np.float32)
+    ai_f = ai_rgb.astype(np.float32)
+    low = cv2.GaussianBlur(raw_f, (0, 0), sigmaX=1.6, sigmaY=1.6)
+    high_freq = raw_f - low
+
+    if alpha is not None and alpha.shape[:2] == (ah, aw):
+        mask = np.clip((alpha.astype(np.float32) - 0.55) / 0.35, 0.0, 1.0)
+    else:
+        mask = np.ones((ah, aw), dtype=np.float32)
+
+    # 避开人脸区，避免回融原片皮肤瑕疵与噪点
+    if face_info and isinstance(face_info.get("box"), (list, tuple)) and len(face_info["box"]) == 4:
+        fx, fy, fw, fh = [int(round(v)) for v in face_info["box"]]
+        pad_x = int(round(fw * 0.2))
+        pad_y = int(round(fh * 0.25))
+        x1 = max(0, fx - pad_x)
+        y1 = max(0, fy - pad_y)
+        x2 = min(aw, fx + fw + pad_x)
+        y2 = min(ah, fy + fh + pad_y)
+        mask[y1:y2, x1:x2] = 0.0
+
+    # 内缩羽化避免边缘伪影
+    mask = cv2.GaussianBlur(mask, (0, 0), sigmaX=3.0, sigmaY=3.0)
+    w = (np.clip(strength, 0.0, 0.65) * mask)[..., None]
+    out = np.clip(ai_f + high_freq * w, 0.0, 255.0).astype(np.uint8)
+    return out
+
+
 def load_rgb_image(path: Path, max_working_dim: int | None = None) -> tuple[np.ndarray, int, int]:
-    """读取图像并返回 (工作分辨率 RGB uint8, 原始宽度, 原始高度)，支持 libjpeg DCT 快速降采样解码。"""
+    """读取图像并返回 (工作分辨率 RGB uint8, 原始宽度, 原始高度)，支持相机 RAW/TIFF 及 libjpeg DCT 快速降采样解码。"""
+    if path.suffix.lower() in RAW_EXTS:
+        if rawpy is None:
+            raise RuntimeError(
+                f"RAW_DECODER_MISSING: 本机未安装 rawpy，无法解码 RAW 原片 {path.name}（请运行 pip install rawpy 或导出 JPG/TIFF）"
+            )
+        with rawpy.imread(str(path)) as raw:
+            arr = raw.postprocess(use_camera_wb=True, output_bps=8, no_auto_bright=False)
+        orig_h, orig_w = arr.shape[:2]
+        if max_working_dim and max(orig_w, orig_h) > max_working_dim:
+            scale = max_working_dim / float(max(orig_h, orig_w))
+            arr = cv2.resize(
+                arr,
+                (max(1, int(round(orig_w * scale))), max(1, int(round(orig_h * scale)))),
+                interpolation=cv2.INTER_AREA,
+            )
+        return arr.astype(np.uint8, copy=False), orig_w, orig_h
+
     with Image.open(path) as raw_img:
         exif = raw_img.getexif()
         orientation = exif.get(0x0112, 1) if exif else 1
@@ -2089,11 +2157,24 @@ def process_ai_refined_single_image(
     face_info = detect_primary_face_landmarks(ai_rgb, yunet_path)
     comp_kind = detect_composition_kind(alpha, face_info)
 
+    # 局部服饰高频纹理防改款回融护栏（保留织纹、纽扣、印花与 LOGO 清晰度）
+    texture_guard_applied = False
+    if bool(params.get("preserveTextureGuard", True)):
+        try:
+            strength = float(params.get("textureGuardStrength", 0.28) or 0.28)
+            ai_rgb = preserve_garment_texture_guard(
+                raw_rgb_for_audit, ai_rgb, alpha, face_info=face_info, strength=strength
+            )
+            texture_guard_applied = True
+        except Exception:
+            pass
+
     # ΔE 色彩保真自动质检
     fidelity = audit_ai_color_fidelity(
         raw_rgb_for_audit, ai_rgb, alpha, gpu_model_path, cpu_model_path, ort_threads, str(src.resolve())
     )
     fidelity["source"] = src.name
+    fidelity["textureGuardApplied"] = texture_guard_applied
     if fidelity.get("status") == "warn":
         # 色偏告警时自动输出一份本机无损备份至 无损备份_防色偏/ 供一键核对替换
         try:
@@ -2345,8 +2426,28 @@ def run(config_path: Path) -> None:
 
     report_progress(4, "正在扫描本机输入文件夹并识别参考标杆图")
     sources, ref_path = resolve_reference_and_sources(input_dir, config, params)
+    # 跳过本机缺少 rawpy 时无法解码的相机 RAW 文件，避免阻断其他 JPG/PNG/TIFF 原片精修
+    skipped_raw_files: list[str] = []
+    if rawpy is None:
+        filtered: list[Path] = []
+        for s in sources:
+            if s.suffix.lower() in RAW_EXTS:
+                skipped_raw_files.append(s.name)
+            else:
+                filtered.append(s)
+        sources = filtered
+
+    # 支持人工抽检后勾选异常单张进行秒级定向重修
+    only_files_raw = params.get("onlyFiles")
+    targeted_retouch_count = 0
+    if isinstance(only_files_raw, list) and only_files_raw:
+        allow_names = {str(item).strip().lower() for item in only_files_raw if str(item).strip()}
+        if allow_names:
+            sources = [s for s in sources if s.name.lower() in allow_names]
+            targeted_retouch_count = len(sources)
+
     if not sources:
-        raise RuntimeError(f"文件夹中未找到可处理的图片文件（支持 jpg/png/webp/bmp）：{input_dir}")
+        raise RuntimeError(f"文件夹中未找到可处理的图片文件（支持 jpg/png/webp/bmp/tiff/raw）：{input_dir}")
 
     subdir = safe_subdir_name(params.get("outputSubdir", ""), "小序精修")
     output_dir = input_dir / subdir
@@ -2535,6 +2636,10 @@ def run(config_path: Path) -> None:
     }
     if before_after_path:
         manifest["beforeAfterPath"] = before_after_path
+    if skipped_raw_files:
+        manifest["skippedRawFiles"] = skipped_raw_files
+    if targeted_retouch_count:
+        manifest["targetedRetouchCount"] = targeted_retouch_count
     if fidelity_audits:
         manifest["fidelityAudits"] = fidelity_audits
     if ref_profile and ref_profile.get("enabled") and ref_profile.get("summary"):

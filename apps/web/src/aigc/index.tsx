@@ -45,6 +45,7 @@ import { Media, TaskList } from "./components";
 import { DetailEditor, DigitalEditor, VideoEditor } from "./editors";
 import { ServiceSettings } from "./settings";
 import { TalkVideo } from "./talk-video";
+import { DramaStudio } from "./drama-studio";
 import { stageLabels } from "./talk-workflow/types";
 import "./style.css";
 
@@ -80,6 +81,7 @@ export function AigcPage() {
       />
     );
   if (params.get("view") === "talk-video") return <TalkVideo />;
+  if (params.get("view") === "drama") return <DramaStudio />;
   return <AigcStudio />;
 }
 
@@ -376,6 +378,12 @@ function AigcStudio() {
       description: canReadProducts ? "爆款复刻、多视图数字人与智能剪辑" : "上传照片与原声对口型",
     },
     ...tools.slice(1),
+    {
+      kind: "drama",
+      title: "短剧工坊",
+      icon: <PictureOutlined />,
+      description: "剧集圣经、分集拆镜与尾帧接力",
+    },
   ];
   return (
     <div className={`aigc-page${!projectId && view === "home" ? " aigc-home" : ""}`}>
@@ -529,9 +537,9 @@ function AigcStudio() {
                       key={tool.kind}
                       type="button"
                       className="aigc-entry"
-                      disabled={tool.kind !== "talk-video" && (!status.ready || Boolean(creating))}
+                      disabled={!["talk-video", "drama"].includes(tool.kind) && (!status.ready || Boolean(creating))}
                       onClick={() => {
-                        if (tool.kind === "talk-video") navigate({ view: tool.kind });
+                        if (tool.kind === "talk-video" || tool.kind === "drama") navigate({ view: tool.kind });
                         else void create(tool.kind);
                       }}
                     >

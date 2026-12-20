@@ -1,0 +1,322 @@
+import { z } from "zod";
+
+export const dramaAspectRatios = ["9:16", "16:9", "3:4", "1:1"] as const;
+export type DramaAspectRatio = (typeof dramaAspectRatios)[number];
+
+export const dramaSeriesStatuses = ["draft", "in_production", "completed"] as const;
+export type DramaSeriesStatus = (typeof dramaSeriesStatuses)[number];
+
+export const dramaEpisodeStatuses = [
+  "draft",
+  "reviewing",
+  "producing",
+  "completed",
+] as const;
+export type DramaEpisodeStatus = (typeof dramaEpisodeStatuses)[number];
+
+export const dramaShotStatuses = [
+  "pending",
+  "ready",
+  "producing",
+  "completed",
+  "failed",
+] as const;
+export type DramaShotStatus = (typeof dramaShotStatuses)[number];
+
+/** 剧集圣经中的锁定角色卡 */
+export const dramaBibleCharacterSchema = z
+  .object({
+    id: z.string().min(1).max(80),
+    characterId: z.string().uuid().optional(),
+    name: z.string().trim().min(1).max(40),
+    role: z.string().trim().max(40).default("主演"),
+    costumeState: z.string().trim().max(120).default(""),
+    voiceName: z.string().trim().max(60).default(""),
+    avatarUrl: z.string().max(500).optional(),
+  })
+  .strict();
+export type DramaBibleCharacter = z.infer<typeof dramaBibleCharacterSchema>;
+
+/** 剧集圣经中的固定场景卡 */
+export const dramaBibleSceneSchema = z
+  .object({
+    id: z.string().min(1).max(80),
+    assetId: z.string().uuid().optional(),
+    name: z.string().trim().min(1).max(60),
+    lighting: z.string().trim().max(120).default(""),
+    imageUrl: z.string().max(500).optional(),
+  })
+  .strict();
+export type DramaBibleScene = z.infer<typeof dramaBibleSceneSchema>;
+
+/** 剧集圣经（跨集共享角色、场景、道具与视觉守则） */
+export const dramaBibleSchema = z
+  .object({
+    characters: z.array(dramaBibleCharacterSchema).max(20).default([]),
+    scenes: z.array(dramaBibleSceneSchema).max(20).default([]),
+    props: z.array(z.string().trim().max(60)).max(30).default([]),
+    styleRules: z.string().trim().max(800).default(""),
+  })
+  .strict();
+export type DramaBible = z.infer<typeof dramaBibleSchema>;
+
+/** 单个短剧分镜条目 */
+export const dramaShotSchema = z
+  .object({
+    id: z.string().regex(/^[\w-]{1,64}$/),
+    order: z.number().int().min(1).max(120),
+    title: z.string().trim().max(80).default(""),
+    speaker: z.string().trim().max(40).default(""),
+    characterId: z.string().uuid().optional(),
+    dialogue: z.string().trim().max(400).default(""),
+    camera: z.string().trim().max(240).default(""),
+    action: z.string().trim().max(400).default(""),
+    scene: z.string().trim().max(120).default(""),
+    durationSec: z.number().min(2).max(20).default(4),
+    approved: z.boolean().default(false),
+    firstFrameAssetId: z.string().max(120).optional(),
+    lastFrameAssetId: z.string().max(120).optional(),
+    tailCarryFromShotId: z.string().max(64).optional(),
+    clipAssetId: z.string().max(120).optional(),
+    audioAssetId: z.string().max(120).optional(),
+    status: z.enum(dramaShotStatuses).default("pending"),
+    note: z.string().trim().max(200).optional(),
+  })
+  .strict();
+export type DramaShot = z.infer<typeof dramaShotSchema>;
+
+export const createDramaSeriesSchema = z
+  .object({
+    title: z.string().trim().min(1).max(80),
+    genre: z.string().trim().max(40).default("都市情感"),
+    aspectRatio: z.enum(dramaAspectRatios).default("9:16"),
+    visualStyle: z.string().trim().max(60).default("电影写实"),
+    logline: z.string().trim().max(500).default(""),
+    bible: dramaBibleSchema.optional(),
+  })
+  .strict();
+
+export const updateDramaSeriesSchema = z
+  .object({
+    title: z.string().trim().min(1).max(80).optional(),
+    genre: z.string().trim().max(40).optional(),
+    aspectRatio: z.enum(dramaAspectRatios).optional(),
+    visualStyle: z.string().trim().max(60).optional(),
+    logline: z.string().trim().max(500).optional(),
+    bible: dramaBibleSchema.optional(),
+    status: z.enum(dramaSeriesStatuses).optional(),
+  })
+  .strict();
+
+export const createDramaEpisodeSchema = z
+  .object({
+    title: z.string().trim().min(1).max(80).optional(),
+    synopsis: z.string().trim().max(500).default(""),
+    scriptText: z.string().trim().max(15000).default(""),
+    continuityNotes: z.string().trim().max(600).optional(),
+  })
+  .strict();
+
+export const updateDramaEpisodeSchema = z
+  .object({
+    title: z.string().trim().min(1).max(80).optional(),
+    synopsis: z.string().trim().max(500).optional(),
+    scriptText: z.string().trim().max(15000).optional(),
+    continuityNotes: z.string().trim().max(600).optional(),
+    shots: z.array(dramaShotSchema).max(60).optional(),
+    status: z.enum(dramaEpisodeStatuses).optional(),
+  })
+  .strict();
+
+export const splitDramaShotsSchema = z
+  .object({
+    scriptText: z.string().trim().min(10).max(15000).optional(),
+    targetShotCount: z.number().int().min(3).max(24).default(8),
+  })
+  .strict();
+
+export const carryTailFrameSchema = z
+  .object({
+    fromShotId: z.string().regex(/^[\w-]{1,64}$/),
+    toShotId: z.string().regex(/^[\w-]{1,64}$/),
+  })
+  .strict();
+
+export const batchApproveShotsSchema = z
+  .object({
+    shotIds: z.array(z.string().regex(/^[\w-]{1,64}$/)).max(60).optional(),
+    approved: z.boolean(),
+  })
+  .strict();
+
+export interface DramaEpisodeView {
+  id: string;
+  seriesId: string;
+  episodeNo: number;
+  title: string;
+  synopsis: string;
+  scriptText: string;
+  continuityNotes: string;
+  workflowId?: string;
+  shots: DramaShot[];
+  status: DramaEpisodeStatus;
+  outputAssetId?: string;
+  estimatedCostCny: number;
+  metrics: {
+    shotCount: number;
+    approvedCount: number;
+    totalDurationSec: number;
+    estimatedCostCny: number;
+  };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DramaSeriesView {
+  id: string;
+  title: string;
+  genre: string;
+  aspectRatio: DramaAspectRatio;
+  visualStyle: string;
+  logline: string;
+  bible: DramaBible;
+  status: DramaSeriesStatus;
+  episodeCount: number;
+  totalShotCount: number;
+  episodes?: DramaEpisodeView[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 核算单集分镜数量、审片锁定数、总时长与参考估算成本（保留 2 位小数） */
+export function estimateDramaEpisodeMetrics(shots: readonly DramaShot[]): {
+  shotCount: number;
+  approvedCount: number;
+  totalDurationSec: number;
+  estimatedCostCny: number;
+} {
+  let approvedCount = 0;
+  let totalDurationSec = 0;
+  let cost = 0;
+  for (const shot of shots) {
+    if (shot.approved) approvedCount++;
+    const dur = Math.max(2, Number(shot.durationSec) || 4);
+    totalDurationSec += dur;
+    // 参考估算：首帧定妆约 ¥0.30/镜 + 视频生成约 ¥0.55/秒 + 语音配音约 ¥0.05/镜
+    cost += 0.35 + dur * 0.55;
+  }
+  return {
+    shotCount: shots.length,
+    approvedCount,
+    totalDurationSec: Number(totalDurationSec.toFixed(1)),
+    estimatedCostCny: Number(cost.toFixed(2)),
+  };
+}
+
+/**
+ * 确定性中文短剧剧本拆镜器：
+ * - 自动识别【场景】/场次标题并延续至后续台词镜；
+ * - 识别「角色名：台词」并关联剧集圣经中的角色 ID；
+ * - 自动为首镜标注「黄金 3 秒钩子」，为尾镜标注「下集悬念卡点」。
+ */
+export function parseDramaScriptToShots(
+  scriptText: string,
+  bible: Partial<DramaBible> = {},
+  targetShotCount = 8,
+): DramaShot[] {
+  const maxShots = Math.max(3, Math.min(24, Math.floor(targetShotCount)));
+  const chars = bible.characters || [];
+  const defaultScene = bible.scenes?.[0]?.name || "室内主景";
+  const lines = String(scriptText || "")
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  let currentScene = defaultScene;
+  const draftUnits: Array<{
+    speaker: string;
+    dialogue: string;
+    action: string;
+    scene: string;
+  }> = [];
+
+  for (const line of lines) {
+    const sceneMatch = /^(?:【([^】]+)】|第[一二三四五六七八九十\d]+场[:：\s]*(.+)|场景[:：\s]*(.+))$/u.exec(
+      line,
+    );
+    if (sceneMatch) {
+      currentScene = (sceneMatch[1] || sceneMatch[2] || sceneMatch[3] || currentScene)
+        .trim()
+        .slice(0, 60);
+      continue;
+    }
+    const dialMatch = /^([\u4e00-\u9fffA-Za-z0-9_]{1,12})[:：](.+)$/u.exec(line);
+    if (dialMatch) {
+      const speaker = dialMatch[1].trim();
+      const body = dialMatch[2].trim();
+      const stageMatch = /^（([^）]+)）(.*)$|^(\([^)]+\))(.*)$/.exec(body);
+      const action = stageMatch
+        ? (stageMatch[1] || stageMatch[3] || "").replace(/[()]/g, "").trim()
+        : `${speaker}自然面向镜头表达情绪`;
+      const dialogue = stageMatch ? (stageMatch[2] || stageMatch[4] || "").trim() : body;
+      draftUnits.push({
+        speaker,
+        dialogue: dialogue.slice(0, 360),
+        action: action.slice(0, 360),
+        scene: currentScene,
+      });
+    } else {
+      draftUnits.push({
+        speaker: "旁白",
+        dialogue: "",
+        action: line.slice(0, 360),
+        scene: currentScene,
+      });
+    }
+  }
+
+  const trimmed = draftUnits.slice(0, maxShots);
+  if (!trimmed.length) return [];
+
+  return trimmed.map((unit, idx) => {
+    const matched = chars.find(
+      (c) =>
+        unit.speaker &&
+        (c.name === unit.speaker ||
+          c.name.includes(unit.speaker) ||
+          unit.speaker.includes(c.name)),
+    );
+    const isFirst = idx === 0;
+    const isLast = idx === trimmed.length - 1 && trimmed.length >= 2;
+    const camera = isFirst
+      ? "特写快推 · 高张力开场"
+      : isLast
+        ? "中景缓推定格 · 悬念收尾"
+        : idx % 2 === 1
+          ? "近景正反打"
+          : "中景跟拍";
+    const textLen = Array.from(unit.dialogue || unit.action).length;
+    const durationSec = Math.max(3, Math.min(8, Math.round(textLen / 5) || 4));
+
+    return {
+      id: `shot-${idx + 1}`,
+      order: idx + 1,
+      title: isFirst
+        ? "黄金 3 秒钩子"
+        : isLast
+          ? "下集悬念卡点"
+          : `${unit.speaker || "镜头"} · 第 ${idx + 1} 镜`,
+      speaker: unit.speaker,
+      ...(matched?.characterId ? { characterId: matched.characterId } : {}),
+      dialogue: unit.dialogue,
+      camera,
+      action: unit.action,
+      scene: unit.scene,
+      durationSec,
+      approved: false,
+      status: "ready",
+      note: isFirst ? "开篇强冲突钩子" : isLast ? "结尾留悬念引导追更" : undefined,
+    };
+  });
+}

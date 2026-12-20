@@ -29,6 +29,7 @@ import { setCurrentAiUser } from "../../ai-user-context.js";
 import {
   inspectCommercePresenter,
   renderCommerceVideo,
+  type CommerceVideoTemplate,
 } from "../workspace/commerce-video-render.js";
 import { maxAssetBytes } from "./persistence.js";
 import {
@@ -62,6 +63,7 @@ import { handleCreativeAssets } from "./creative-assets.js";
 
 const prefix = "/api/v1/aigc/commerce-video";
 const photoId = z.string().min(1).max(100);
+const renderTemplates = ["classic_pip", "dynamic_broll", "editorial_split"] as const;
 const jobInput = z
   .object({
     requestId: z.uuid(),
@@ -70,6 +72,7 @@ const jobInput = z
     prompt: z.string().trim().min(3).max(800),
     imageIds: z.array(photoId).max(4).default([]),
     maxSpeechCny: z.number().positive().multipleOf(0.01).max(20).optional(),
+    template: z.enum(renderTemplates).optional(),
   })
   .strict();
 const batchInput = jobInput
@@ -148,6 +151,7 @@ function view(job: Row) {
         ? imageUrl(String(job.product_id), scene.imageId)
         : undefined,
     })),
+    template: (job.render_template as CommerceVideoTemplate) || "dynamic_broll",
     videoUrl,
     downloadUrl: videoUrl ? `${videoUrl}?download=1` : undefined,
     createdAt: new Date(job.created_at).toISOString(),
@@ -188,13 +192,39 @@ async function pendingCount(tx: Tx, actor: Actor) {
   return pending!.n as number;
 }
 
+let hasRenderTemplateCol: boolean | undefined;
+async function supportsRenderTemplate(tx: Tx): Promise<boolean> {
+  if (hasRenderTemplateCol !== undefined) return hasRenderTemplateCol;
+  try {
+    const col = await one(
+      tx,
+      "SELECT 1 AS ok FROM information_schema.columns WHERE table_schema='public' AND table_name='commerce_videos' AND column_name='render_template'",
+    );
+    hasRenderTemplateCol = Boolean(col);
+  } catch {
+    hasRenderTemplateCol = false;
+  }
+  return hasRenderTemplateCol;
+}
+
 async function insertJob(tx: Tx, actor: Actor, input: JobInput, presenterName: string, styleNo: string, fingerprint: string) {
-  await tx.$executeRawUnsafe(
-    `INSERT INTO public.commerce_videos (id,user_id,product_id,presenter_id,presenter_name,style_no,prompt,image_ids,max_speech_cny,request_hash)
-     VALUES ($1::uuid,$2::bigint,$3::bigint,$4::uuid,$5,$6,$7,$8::jsonb,$9,$10) ON CONFLICT (id) DO NOTHING`,
-    input.requestId, actor.id, input.productId, input.presenterId, presenterName, styleNo,
-    input.prompt, JSON.stringify(input.imageIds), input.maxSpeechCny ?? null, fingerprint,
-  );
+  const canStoreTemplate = await supportsRenderTemplate(tx);
+  if (canStoreTemplate) {
+    await tx.$executeRawUnsafe(
+      `INSERT INTO public.commerce_videos (id,user_id,product_id,presenter_id,presenter_name,style_no,prompt,image_ids,max_speech_cny,request_hash,render_template)
+       VALUES ($1::uuid,$2::bigint,$3::bigint,$4::uuid,$5,$6,$7,$8::jsonb,$9,$10,$11) ON CONFLICT (id) DO NOTHING`,
+      input.requestId, actor.id, input.productId, input.presenterId, presenterName, styleNo,
+      input.prompt, JSON.stringify(input.imageIds), input.maxSpeechCny ?? null, fingerprint,
+      input.template || "dynamic_broll",
+    );
+  } else {
+    await tx.$executeRawUnsafe(
+      `INSERT INTO public.commerce_videos (id,user_id,product_id,presenter_id,presenter_name,style_no,prompt,image_ids,max_speech_cny,request_hash)
+       VALUES ($1::uuid,$2::bigint,$3::bigint,$4::uuid,$5,$6,$7,$8::jsonb,$9,$10) ON CONFLICT (id) DO NOTHING`,
+      input.requestId, actor.id, input.productId, input.presenterId, presenterName, styleNo,
+      input.prompt, JSON.stringify(input.imageIds), input.maxSpeechCny ?? null, fingerprint,
+    );
+  }
   const saved = await one(tx, "SELECT * FROM public.commerce_videos WHERE id=$1::uuid AND user_id=$2::bigint", input.requestId, actor.id);
   if (!saved || saved.request_hash !== fingerprint)
     fail("IDEMPOTENCY_CONFLICT", "请求内容已改变，请重新提交");
@@ -259,6 +289,7 @@ async function enqueueBatch(studio: Studio, actor: Actor, input: z.infer<typeof 
           requestId: randomUUID(), productId: item.productId,
           presenterId: input.presenterId, prompt: input.prompt,
           maxSpeechCny: input.maxSpeechCny, imageIds: [imageId],
+          ...(input.template ? { template: input.template } : {}),
         };
         await insertJob(tx, actor, job, presenter.name, item.styleNo, hash(canonical(job)));
         item.jobId = job.requestId;
@@ -539,21 +570,14 @@ async function writeScript(
   }));
 }
 
-export async function processCommerceVideo(
+const activeCommerceJobIds = new Set<string>();
+const COMMERCE_VIDEO_CONCURRENCY = 3;
+
+async function processSingleCommerceVideo(
   studio: Studio,
+  job: Row,
   active: () => boolean,
 ) {
-  // The existing AIGC advisory lease guarantees a single live engine. A process
-  // loss during script submission does not automatically call the paid model again.
-  await db.$executeRawUnsafe(`UPDATE public.commerce_videos SET state='uncertain',
-    message='脚本服务回执中断，请先核对用量，再决定是否重新生成',updated_at=now()
-    WHERE state='writing' AND updated_at < now()-interval '3 minutes'`);
-  const job = await one(
-    db,
-    `SELECT * FROM public.commerce_videos
-    WHERE state IN ('queued','speaking','editing') ORDER BY updated_at LIMIT 1`,
-  );
-  if (!job || !active()) return;
   let phase = String(job.state);
   try {
     const actor = await activeActor(String(job.user_id));
@@ -628,7 +652,7 @@ export async function processCommerceVideo(
           current.operationId,
           current.status === "completed" ? "editing" : "speaking",
           current.status === "awaiting_presenter"
-            ? "等待同账号上一条数字人口播完成"
+            ? "等待同账号数字人并发槽位释放"
             : current.status === "awaiting_audio"
               ? "正在生成配音"
               : null,
@@ -685,6 +709,9 @@ export async function processCommerceVideo(
       const rendered = await renderCommerceVideo({
         presenter: video.content,
         productImages,
+        quality: "1080p",
+        loudnorm: true,
+        template: (job.render_template as CommerceVideoTemplate) || "dynamic_broll",
         scenes: timed.map((scene) => ({
           ...scene,
           productImageIndex: scene.imageId
@@ -757,4 +784,39 @@ export async function processCommerceVideo(
       phase,
     );
   }
+}
+
+export async function processCommerceVideo(
+  studio: Studio,
+  active: () => boolean,
+) {
+  // The existing AIGC advisory lease guarantees a single live engine. A process
+  // loss during script submission does not automatically call the paid model again.
+  await db.$executeRawUnsafe(`UPDATE public.commerce_videos SET state='uncertain',
+    message='脚本服务回执中断，请先核对用量，再决定是否重新生成',updated_at=now()
+    WHERE state='writing' AND updated_at < now()-interval '3 minutes'`);
+  const slots = COMMERCE_VIDEO_CONCURRENCY - activeCommerceJobIds.size;
+  if (slots <= 0 || !active()) return;
+  const exclude = [...activeCommerceJobIds];
+  const jobs = await rows(
+    db,
+    exclude.length
+      ? `SELECT * FROM public.commerce_videos
+         WHERE state IN ('queued','speaking','editing') AND NOT (id = ANY($2::uuid[]))
+         ORDER BY updated_at LIMIT $1`
+      : `SELECT * FROM public.commerce_videos
+         WHERE state IN ('queued','speaking','editing')
+         ORDER BY updated_at LIMIT $1`,
+    slots,
+    ...(exclude.length ? [exclude] : []),
+  );
+  if (!jobs.length || !active()) return;
+  for (const job of jobs) activeCommerceJobIds.add(String(job.id));
+  await Promise.allSettled(
+    jobs.map((job) =>
+      processSingleCommerceVideo(studio, job, active).finally(() => {
+        activeCommerceJobIds.delete(String(job.id));
+      }),
+    ),
+  );
 }

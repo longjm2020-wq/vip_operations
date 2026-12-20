@@ -19,6 +19,10 @@ import {
   listWorkspaceGrants,
   revokeWorkspaceGrant,
 } from "./cli-gateway.js";
+import {
+  commercialPipelineRegistry,
+  launchCommercialPipeline,
+} from "./commercial-pipelines.js";
 
 @Controller("api/v1/my-workspace/assistant/cli")
 export class AssistantCliController {
@@ -97,5 +101,25 @@ export class AssistantCliController {
       status: status?.trim() || undefined,
       teamRunId: teamRunId?.trim() || undefined,
     });
+  }
+
+  @Get("pipelines")
+  pipelines(
+    @Req() r: AuthRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    requireAssistant(context(r));
+    res.setHeader("Cache-Control", "private, no-store");
+    return commercialPipelineRegistry;
+  }
+
+  @Post("pipelines/launch")
+  launchPipeline(
+    @Req() r: AuthRequest,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return launchCommercialPipeline(context(r), body);
   }
 }

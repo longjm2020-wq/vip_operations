@@ -133,12 +133,68 @@ function escapeAssText(text: string): string {
 }
 
 /**
+ * 将较长中文口播文案按标点与长度智能切分为适合短视频卡点的短句片段（默认每句 ≤ 14 字），
+ * 并按各段字符权重单调连续分配起止时间戳。
+ */
+export function splitCaptionChunks(
+  caption: string,
+  startSec: number,
+  endSec: number,
+  maxChars = 14,
+): Array<{ text: string; start: number; end: number }> {
+  const safeStart = Math.max(0, Number.isFinite(startSec) ? startSec : 0);
+  const safeEnd = Math.max(safeStart, Number.isFinite(endSec) ? endSec : safeStart);
+  const duration = safeEnd - safeStart;
+  const cleaned = escapeAssText(caption || "");
+  if (!cleaned || duration <= 0.05) return [];
+
+  const limit = Math.max(6, Math.min(28, Math.floor(maxChars)));
+  const rawSegments = cleaned
+    .split(/(?<=[，。！？；、：,!?])/u)
+    .map((seg) => seg.trim())
+    .filter(Boolean);
+
+  const pieces: string[] = [];
+  for (const seg of rawSegments) {
+    const chars = Array.from(seg);
+    if (chars.length <= limit) {
+      const prev = pieces.at(-1);
+      if (prev && Array.from(prev).length + chars.length <= Math.min(limit, 12)) {
+        pieces[pieces.length - 1] = `${prev}${seg}`;
+      } else {
+        pieces.push(seg);
+      }
+      continue;
+    }
+    for (let i = 0; i < chars.length; i += limit) {
+      const chunk = chars.slice(i, i + limit).join("").trim();
+      if (chunk) pieces.push(chunk);
+    }
+  }
+  const normalized = pieces.length ? pieces : [cleaned];
+  const weights = normalized.map((p) => Math.max(1, Array.from(p).length));
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+
+  let cursor = safeStart;
+  return normalized.map((text, idx) => {
+    const isLast = idx === normalized.length - 1;
+    const nextEnd = isLast
+      ? safeEnd
+      : Math.min(safeEnd, cursor + (duration * weights[idx]) / totalWeight);
+    const item = {
+      text,
+      start: Number(cursor.toFixed(3)),
+      end: Number(nextEnd.toFixed(3)),
+    };
+    cursor = nextEnd;
+    return item;
+  });
+}
+
+/**
  * 生成支持 5 种 AE 级动态样式的 ASS 字幕与顶部花字贴纸脚本：
- * - classic: 经典白字黑描边
- * - hormozi_pop: 爆款黄字大号弹跳进场动画
- * - karaoke_glow: 逐字卡拉OK扫光高亮
- * - minimal_bar: 极简半透明底条
- * - neon_pink: 时尚霓虹粉紫描边
+ * - 自动按中文标点与 14 字短句切分，提升口播节奏感
+ * - 按画幅宽度自动等比缩放字号（1080P 商业高清清晰度）
  */
 export function makeStyledSubtitles(
   scenes: readonly StyledSubtitleScene[],
@@ -148,6 +204,8 @@ export function makeStyledSubtitles(
 ): string {
   const font =
     process.platform === "win32" ? "Microsoft YaHei" : "Noto Sans CJK SC";
+  const fontScale = width >= 1080 ? 1.45 : width >= 900 ? 1.2 : 1;
+  const sc = (n: number) => Math.round(n * fontScale);
   const events: string[] = [];
 
   for (const scene of scenes) {
@@ -155,31 +213,31 @@ export function makeStyledSubtitles(
     const endSec = Math.min(scene.end, duration);
     if (endSec <= startSec) continue;
 
-    const caption = escapeAssText(scene.caption || "");
     const styleKey = scene.subtitleStyle || "classic";
-    if (caption) {
+    const chunks = splitCaptionChunks(scene.caption || "", startSec, endSec, 14);
+    for (const chunk of chunks) {
       let styleName = "Classic";
-      let body = caption;
+      let body = chunk.text;
       if (styleKey === "hormozi_pop") {
         styleName = "HormoziPop";
-        body = `{\\fscx82\\fscy82\\t(0,130,\\fscx108\\fscy108)\\t(130,240,\\fscx100\\fscy100)}${caption}`;
+        body = `{\\fscx82\\fscy82\\t(0,130,\\fscx108\\fscy108)\\t(130,240,\\fscx100\\fscy100)}${chunk.text}`;
       } else if (styleKey === "karaoke_glow") {
         styleName = "KaraokeGlow";
-        const chars = [...caption];
+        const chars = [...chunk.text];
         const perCharCs = Math.max(
           8,
-          Math.round(((endSec - startSec) * 100) / Math.max(1, chars.length)),
+          Math.round(((chunk.end - chunk.start) * 100) / Math.max(1, chars.length)),
         );
         body = chars.map((ch) => `{\\kf${perCharCs}}${ch}`).join("");
       } else if (styleKey === "minimal_bar") {
         styleName = "MinimalBar";
-        body = `{\\fad(120,120)}${caption}`;
+        body = `{\\fad(120,120)}${chunk.text}`;
       } else if (styleKey === "neon_pink") {
         styleName = "NeonPink";
-        body = `{\\fscx92\\fscy92\\t(0,150,\\fscx103\\fscy103)\\t(150,260,\\fscx100\\fscy100)}${caption}`;
+        body = `{\\fscx92\\fscy92\\t(0,150,\\fscx103\\fscy103)\\t(150,260,\\fscx100\\fscy100)}${chunk.text}`;
       }
       events.push(
-        `Dialogue: 0,${subtitleTime(startSec)},${subtitleTime(endSec)},${styleName},,0,0,0,,${body}`,
+        `Dialogue: 0,${subtitleTime(chunk.start)},${subtitleTime(chunk.end)},${styleName},,0,0,0,,${body}`,
       );
     }
 
@@ -203,12 +261,12 @@ export function makeStyledSubtitles(
     "",
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    `Style: Classic,${font},37,&H00FFFFFF,&H00FFFFFF,&H00161616,&H80161616,-1,0,0,0,100,100,0,0,1,3,1,2,46,46,105,1`,
-    `Style: HormoziPop,${font},44,&H0018E5FF,&H00FFFFFF,&H000D0D0D,&H80000000,-1,0,0,0,100,100,1,0,1,4,2,2,40,40,120,1`,
-    `Style: KaraokeGlow,${font},40,&H0048F0FF,&H00E8E8E8,&H00161616,&H80000000,-1,0,0,0,100,100,0,0,1,3,1,2,44,44,112,1`,
-    `Style: MinimalBar,${font},34,&H00FFFFFF,&H00FFFFFF,&H00000000,&H99101218,0,0,0,0,100,100,1,0,3,8,0,2,48,48,96,1`,
-    `Style: NeonPink,${font},41,&H00FFFFFF,&H00FFFFFF,&H00B538FF,&H80220A33,-1,0,0,0,100,100,1,0,1,4,2,2,44,44,114,1`,
-    `Style: TitleBadge,${font},46,&H0026EEFF,&H00FFFFFF,&H0012141C,&H9912141C,-1,0,0,0,100,100,2,0,1,4,2,8,40,40,120,1`,
+    `Style: Classic,${font},${sc(37)},&H00FFFFFF,&H00FFFFFF,&H00161616,&H80161616,-1,0,0,0,100,100,0,0,1,${sc(3)},1,2,${sc(46)},${sc(46)},${Math.round(height * 0.082)},1`,
+    `Style: HormoziPop,${font},${sc(44)},&H0018E5FF,&H00FFFFFF,&H000D0D0D,&H80000000,-1,0,0,0,100,100,1,0,1,${sc(4)},2,2,${sc(40)},${sc(40)},${Math.round(height * 0.094)},1`,
+    `Style: KaraokeGlow,${font},${sc(40)},&H0048F0FF,&H00E8E8E8,&H00161616,&H80000000,-1,0,0,0,100,100,0,0,1,${sc(3)},1,2,${sc(44)},${sc(44)},${Math.round(height * 0.088)},1`,
+    `Style: MinimalBar,${font},${sc(34)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H99101218,0,0,0,0,100,100,1,0,3,${sc(8)},0,2,${sc(48)},${sc(48)},${Math.round(height * 0.075)},1`,
+    `Style: NeonPink,${font},${sc(41)},&H00FFFFFF,&H00FFFFFF,&H00B538FF,&H80220A33,-1,0,0,0,100,100,1,0,1,${sc(4)},2,2,${sc(44)},${sc(44)},${Math.round(height * 0.089)},1`,
+    `Style: TitleBadge,${font},${sc(46)},&H0026EEFF,&H00FFFFFF,&H0012141C,&H9912141C,-1,0,0,0,100,100,2,0,1,${sc(4)},2,8,${sc(40)},${sc(40)},${Math.round(height * 0.094)},1`,
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -567,4 +625,218 @@ export function buildAfterEffectsScript(workflow: {
   }
 })();
 `;
+}
+
+/**
+ * 构建剪映专业版（JianyingPro / CapCut）兼容的草稿 JSON 文件集，
+ * 使用微秒级（μs）时间轴协议组织视频主轨、智能短句字幕轨与花字贴纸轨。
+ */
+export function buildJianyingDraftFiles(workflow: {
+  id: string;
+  title: string;
+  aspectRatio?: string;
+  shots: readonly WorkflowShot[];
+}): {
+  draftContentJson: string;
+  draftMetaInfoJson: string;
+  readmeText: string;
+  durationUs: number;
+  width: number;
+  height: number;
+} {
+  const ratio = workflow.aspectRatio || "9:16";
+  const [width, height] =
+    ratio === "16:9"
+      ? [1920, 1080]
+      : ratio === "3:4"
+        ? [1080, 1440]
+        : ratio === "4:3"
+          ? [1440, 1080]
+          : ratio === "1:1"
+            ? [1080, 1080]
+            : [1080, 1920];
+  const US = 1_000_000;
+  const nowUs = Date.now() * 1000;
+
+  const videos: Array<Record<string, unknown>> = [];
+  const texts: Array<Record<string, unknown>> = [];
+  const transitions: Array<Record<string, unknown>> = [];
+  const videoSegments: Array<Record<string, unknown>> = [];
+  const subtitleSegments: Array<Record<string, unknown>> = [];
+  const titleSegments: Array<Record<string, unknown>> = [];
+
+  let cursorSec = 0;
+  workflow.shots.forEach((shot, idx) => {
+    const durSec = Math.max(1, Number(shot.durationSec) || 5);
+    const pe = shot.postEdit || workflowShotPostEditSchema.parse({});
+    const startUs = Math.round(cursorSec * US);
+    const durUs = Math.round(durSec * US);
+    const vidMatId = `mat-video-${idx + 1}`;
+    videos.push({
+      id: vidMatId,
+      type: shot.clipAssetId ? "video" : "photo",
+      path: `media/${shot.id}.mp4`,
+      material_name: shot.title || shot.id,
+      duration: durUs,
+      width,
+      height,
+    });
+    const extraRefs: string[] = [];
+    if (idx > 0 && pe.transition && pe.transition !== "none") {
+      const trId = `mat-trans-${idx + 1}`;
+      transitions.push({
+        id: trId,
+        type: "transition",
+        name: pe.transition,
+        duration: Math.round(Math.min(1.5, Math.max(0.2, pe.transitionDurationSec || 0.4)) * US),
+        is_overlap: true,
+      });
+      extraRefs.push(trId);
+    }
+    videoSegments.push({
+      id: `seg-video-${idx + 1}`,
+      material_id: vidMatId,
+      target_timerange: { start: startUs, duration: durUs },
+      source_timerange: { start: 0, duration: durUs },
+      speed: 1.0,
+      volume: 1.0,
+      extra_material_refs: extraRefs,
+      render_index: 0,
+    });
+
+    const chunks = splitCaptionChunks(shot.caption || "", cursorSec, cursorSec + durSec, 14);
+    chunks.forEach((chunk, ci) => {
+      const tMatId = `mat-sub-${idx + 1}-${ci + 1}`;
+      texts.push({
+        id: tMatId,
+        type: "subtitle",
+        content: JSON.stringify({
+          text: chunk.text,
+          styles: [
+            {
+              fill: {
+                content: {
+                  render_type: "solid",
+                  solid: {
+                    alpha: 1.0,
+                    color: pe.subtitleStyle === "hormozi_pop" ? [1.0, 0.9, 0.1] : [1.0, 1.0, 1.0],
+                  },
+                },
+              },
+              range: [0, chunk.text.length],
+              size: pe.subtitleStyle === "hormozi_pop" ? 10 : 8,
+            },
+          ],
+        }),
+        alignment: 1,
+        font_size: pe.subtitleStyle === "hormozi_pop" ? 10 : 8,
+      });
+      const cStart = Math.round(chunk.start * US);
+      const cDur = Math.max(100_000, Math.round((chunk.end - chunk.start) * US));
+      subtitleSegments.push({
+        id: `seg-sub-${idx + 1}-${ci + 1}`,
+        material_id: tMatId,
+        target_timerange: { start: cStart, duration: cDur },
+        clip: { transform: { x: 0, y: -0.72 } },
+        render_index: 14000,
+      });
+    });
+
+    if (pe.titleOverlay?.trim()) {
+      const hMatId = `mat-title-${idx + 1}`;
+      const badge = pe.titleOverlay.trim();
+      texts.push({
+        id: hMatId,
+        type: "text",
+        content: JSON.stringify({
+          text: badge,
+          styles: [
+            {
+              fill: {
+                content: {
+                  render_type: "solid",
+                  solid: { alpha: 1.0, color: [1.0, 0.92, 0.2] },
+                },
+              },
+              range: [0, badge.length],
+              size: 11,
+            },
+          ],
+        }),
+        alignment: 1,
+        font_size: 11,
+      });
+      titleSegments.push({
+        id: `seg-title-${idx + 1}`,
+        material_id: hMatId,
+        target_timerange: {
+          start: startUs,
+          duration: Math.round(Math.min(durSec, 3.2) * US),
+        },
+        clip: { transform: { x: 0, y: 0.68 } },
+        render_index: 15000,
+      });
+    }
+    cursorSec += durSec;
+  });
+
+  const durationUs = Math.max(US, Math.round(cursorSec * US));
+  const draftId = `XUTI-${String(workflow.id).slice(0, 8)}`;
+  const draftContent = {
+    id: draftId,
+    name: `${workflow.title || "XUTI_成片"}_剪映草稿`,
+    duration: durationUs,
+    fps: 30.0,
+    platform: { os: "windows", app_id: 3704, app_source: "lv" },
+    canvas_config: { width, height, ratio },
+    materials: {
+      videos,
+      audios: [],
+      texts,
+      transitions,
+      effects: [],
+    },
+    tracks: [
+      { id: "track-video-main", type: "video", flag: 0, segments: videoSegments },
+      ...(subtitleSegments.length
+        ? [{ id: "track-subtitle-main", type: "text", flag: 0, segments: subtitleSegments }]
+        : []),
+      ...(titleSegments.length
+        ? [{ id: "track-title-badge", type: "text", flag: 0, segments: titleSegments }]
+        : []),
+    ],
+  };
+
+  const draftMetaInfo = {
+    draft_id: draftId,
+    draft_name: draftContent.name,
+    draft_fold_path: "",
+    tm_draft_create: nowUs,
+    tm_draft_modified: nowUs,
+    tm_duration: durationUs,
+    draft_resolution: `${width}x${height}`,
+    draft_fps: 30,
+  };
+
+  const readmeText = [
+    "XUTI AI 剪映专业版草稿导入说明",
+    "================================",
+    `草稿名称：${draftContent.name}`,
+    `目标画幅：${width} x ${height}（${ratio}），30fps，共 ${workflow.shots.length} 个分镜`,
+    "",
+    "导入步骤：",
+    "1. 将本压缩包解压为独立文件夹，复制放入剪映专业版的草稿目录（设置 → 全局设置 → 草稿位置）。",
+    "2. 重启剪映专业版，即可在草稿箱看到已按时间轴排好的视频主轨、智能短句字幕轨与卖点花字轨。",
+    "3. 在剪映内按提示一键替换 media/ 下的真实分镜素材（或配合本机成片素材微调），3 分钟即可完成投流定稿。",
+    "",
+  ].join("\n");
+
+  return {
+    draftContentJson: JSON.stringify(draftContent, null, 2),
+    draftMetaInfoJson: JSON.stringify(draftMetaInfo, null, 2),
+    readmeText,
+    durationUs,
+    width,
+    height,
+  };
 }
