@@ -21,15 +21,18 @@ import {
   isPathWithinGrantRoot,
   normalizeWindowsGrantRoot,
   parseWorkCommand,
+  resolveEffectiveEmployeeCliPolicy,
   workspaceGrantCreateSchema,
   type CliAuditOverview,
   type CliCallerType,
   type CliCommandSpec,
+  type CliEmployeeKind,
   type CliExecutionStatus,
   type CliExecutionView,
   type WorkspaceGrantAccessMode,
   type WorkspaceGrantView,
 } from "../../../../../packages/contracts/src/workspace-cli.js";
+import type { EmployeeCliPolicy } from "../../../../../packages/contracts/src/assistant-employees.js";
 import { fail, parse, type Context } from "../../core.js";
 import { requireAssistant } from "./assistant-memory.js";
 import {
@@ -984,4 +987,344 @@ export async function listCliExecutions(
         : Math.round(Number(statsRow.avg_duration_ms)),
     items: itemRows.map(cliExecutionView),
   };
+}
+
+/** 构造面向 AI 员工的单一受控 Function Calling 工具定义，枚举严格限定在该员工允许的命令集合内。 */
+export function buildEmployeeCliToolDefinition(
+  allowedCommands: readonly string[],
+) {
+  const specs = allowedCommands
+    .map((id) => findCliCommandById(id))
+    .filter((s): s is CliCommandSpec => Boolean(s));
+  const summaryLines = specs.map(
+    (s) =>
+      `- ${s.id}（${s.title}，${s.target === "cloud" ? "云端查询" : "本机目录"}）：${s.description}`,
+  );
+  return {
+    type: "function",
+    function: {
+      name: "run_xuti_cli",
+      description: [
+        "执行工作台已登记的零 Token 受控 CLI 命令（云端查询或已授权 Windows 工作区目录批处理，原件保留写入独立子目录，全程审计）。",
+        "当前岗位允许调用的命令：",
+        ...summaryLines,
+        "禁止猜测或编造未授权的本机目录路径；若缺少目录授权或命中审批命令，系统会暂停等待用户确认。",
+      ].join("\n"),
+      parameters: {
+        type: "object",
+        properties: {
+          commandId: {
+            type: "string",
+            enum: specs.map((s) => s.id),
+            description: "要执行的已登记 CLI 命令 ID",
+          },
+          id: {
+            type: "string",
+            description:
+              "目标记录 UUID（task.show / goal.deliveries / knowledge.show 使用）",
+          },
+          query: {
+            type: "string",
+            description: "搜索关键词（knowledge.search 使用，最多 200 字）",
+          },
+          inputDir: {
+            type: "string",
+            description:
+              "本机命令源目录绝对路径（必须位于已授权工作区目录内）",
+          },
+          deviceId: {
+            type: "string",
+            description: "可选：多台电脑在线时指定目标 Windows 设备 UUID",
+          },
+          recursive: {
+            type: "boolean",
+            description: "可选：本机命令是否递归扫描子目录",
+          },
+          prefix: {
+            type: "string",
+            description: "files.rename_copy 专用：副本文件名前缀",
+          },
+          dedupe: {
+            type: "array",
+            items: { type: "string" },
+            description: "table.merge 专用：按指定列名联合去重",
+          },
+          group: {
+            type: "string",
+            description: "table.merge 专用：分组透视列名",
+          },
+          sum: {
+            type: "array",
+            items: { type: "string" },
+            description: "table.merge 专用：需要统计汇总的数值列名",
+          },
+          maxSummaryChars: {
+            type: "integer",
+            description: "docs.extract 专用：返回摘要最大字数（默认 2000）",
+          },
+        },
+        required: ["commandId"],
+        additionalProperties: false,
+      },
+    },
+  };
+}
+
+/** 查询当前员工在在线已授权 Windows 设备上可直接使用的持久化工作区目录授权。 */
+export async function listEmployeeAccessibleWorkspaceGrants(
+  userId: string,
+  employeeId: string,
+  allowedCommands: readonly string[],
+): Promise<
+  Array<{
+    grantId: string;
+    deviceId: string;
+    deviceName: string;
+    rootPath: string;
+    label: string;
+    accessMode: WorkspaceGrantAccessMode;
+  }>
+> {
+  try {
+    const found = await rows(
+      db,
+      `SELECT g.id, g.device_id, d.name AS device_name, g.root_path, g.label,
+              g.access_mode, g.allowed_employee_ids, g.allowed_commands
+       FROM public.assistant_desktop_workspace_grants g
+       JOIN public.assistant_desktop_devices d ON d.id = g.device_id
+       WHERE g.user_id = $1::bigint
+         AND g.revoked_at IS NULL
+         AND (g.expires_at IS NULL OR g.expires_at > now())
+         AND d.platform = 'windows'
+         AND d.token_hash IS NOT NULL
+         AND d.revoked_at IS NULL
+         AND d.expires_at > now()
+         AND d.authorization_id IS NOT NULL
+         AND coalesce(d.local_python_worker, false) = true
+         AND d.last_seen_at > now() - interval '25 seconds'
+       ORDER BY length(g.normalized_root) DESC, g.updated_at DESC`,
+      userId,
+    );
+    const out: Array<{
+      grantId: string;
+      deviceId: string;
+      deviceName: string;
+      rootPath: string;
+      label: string;
+      accessMode: WorkspaceGrantAccessMode;
+    }> = [];
+    for (const row of found) {
+      const empIds = Array.isArray(row.allowed_employee_ids)
+        ? row.allowed_employee_ids.map(String)
+        : [];
+      if (empIds.length > 0 && (!employeeId || !empIds.includes(employeeId))) {
+        continue;
+      }
+      const cmdIds = Array.isArray(row.allowed_commands)
+        ? row.allowed_commands.map(String)
+        : [];
+      if (
+        cmdIds.length > 0 &&
+        allowedCommands.length > 0 &&
+        !cmdIds.some((id) => allowedCommands.includes(id))
+      ) {
+        continue;
+      }
+      out.push({
+        grantId: String(row.id),
+        deviceId: String(row.device_id),
+        deviceName: String(row.device_name || "Windows 电脑"),
+        rootPath: String(row.root_path),
+        label: String(row.label || ""),
+        accessMode: row.access_mode as WorkspaceGrantAccessMode,
+      });
+    }
+    return out;
+  } catch (error) {
+    if (isMissingCliSchemaError(error)) return [];
+    throw error;
+  }
+}
+
+/** 将超限落盘生成的 JSON 产物文件 ID 回填至审计记录。 */
+export async function attachCliExecutionArtifact(
+  executionId: string,
+  artifactFileId: string,
+): Promise<void> {
+  try {
+    await db.$executeRawUnsafe(
+      `UPDATE public.assistant_cli_executions
+       SET artifact_file_id = $2::uuid
+       WHERE id = $1::uuid`,
+      executionId,
+      artifactFileId,
+    );
+  } catch (error) {
+    if (!isMissingCliSchemaError(error)) {
+      console.warn("CLI audit artifact attach skipped", error);
+    }
+  }
+}
+
+/** AI 员工调用 run_xuti_cli 的受控守卫入口（严格执行岗位白名单、配额熔断、审批门禁与审计留痕）。 */
+export async function executeEmployeeCliTool(
+  c: Context,
+  params: {
+    employeeId: string;
+    employeeKind: CliEmployeeKind;
+    cliPolicy?: EmployeeCliPolicy;
+    teamRunId: string;
+    stepId: string;
+    commandId: string;
+    args: Record<string, unknown>;
+    inputDir?: string;
+    deviceId?: string;
+    callsSoFar: number;
+    localJobsSoFar: number;
+  },
+) {
+  requireAssistant(c);
+  const commandId = String(params.commandId || "").trim();
+  const sanitized = sanitizeCliParams({
+    ...params.args,
+    ...(params.inputDir ? { inputDir: params.inputDir } : {}),
+    ...(params.deviceId ? { deviceId: params.deviceId } : {}),
+  });
+  const policy = resolveEffectiveEmployeeCliPolicy({
+    kind: params.employeeKind,
+    cliPolicy: params.cliPolicy,
+  });
+
+  if (!policy.enabled || !policy.allowedCommands.includes(commandId)) {
+    const note = `当前员工岗位未授权调用命令：${commandId || "(空)"}`;
+    await writeCliAuditRecord({
+      id: randomUUID(),
+      userId: c.actor.id,
+      callerType: "ai_employee",
+      employeeId: params.employeeId,
+      teamRunId: params.teamRunId,
+      stepId: params.stepId,
+      commandId: commandId || "unknown",
+      rawCommand: `xuti ${commandId || "unknown"}`,
+      sanitizedParams: sanitized,
+      deviceId: params.deviceId ?? null,
+      status: "DENIED",
+      durationMs: 0,
+      errorCode: "EMPLOYEE_CLI_FORBIDDEN",
+      errorNote: note,
+      finished: true,
+    });
+    fail("EMPLOYEE_CLI_FORBIDDEN", note, 403);
+  }
+
+  const spec = findCliCommandById(commandId);
+  if (!spec) {
+    const note = `未登记的命令：${commandId}`;
+    await writeCliAuditRecord({
+      id: randomUUID(),
+      userId: c.actor.id,
+      callerType: "ai_employee",
+      employeeId: params.employeeId,
+      teamRunId: params.teamRunId,
+      stepId: params.stepId,
+      commandId,
+      rawCommand: `xuti ${commandId}`,
+      sanitizedParams: sanitized,
+      status: "DENIED",
+      durationMs: 0,
+      errorCode: "UNKNOWN_CLI_COMMAND",
+      errorNote: note,
+      finished: true,
+    });
+    fail("UNKNOWN_CLI_COMMAND", note, 400);
+  }
+
+  if (params.callsSoFar >= policy.maxCallsPerRun) {
+    const note = `本次任务 CLI 调用已达上限（${policy.maxCallsPerRun} 次）`;
+    await writeCliAuditRecord({
+      id: randomUUID(),
+      userId: c.actor.id,
+      callerType: "ai_employee",
+      employeeId: params.employeeId,
+      teamRunId: params.teamRunId,
+      stepId: params.stepId,
+      commandId: spec.id,
+      rawCommand: `xuti ${spec.cliSyntax}`,
+      sanitizedParams: sanitized,
+      deviceId: params.deviceId ?? null,
+      status: "DENIED",
+      durationMs: 0,
+      errorCode: "CLI_RUN_CALL_LIMIT",
+      errorNote: note,
+      finished: true,
+    });
+    fail("CLI_RUN_CALL_LIMIT", note, 429);
+  }
+
+  if (
+    spec.target === "local_script" &&
+    params.localJobsSoFar >= policy.maxLocalJobsPerRun
+  ) {
+    const note = `本次任务本机 CLI 批处理已达上限（${policy.maxLocalJobsPerRun} 次）`;
+    await writeCliAuditRecord({
+      id: randomUUID(),
+      userId: c.actor.id,
+      callerType: "ai_employee",
+      employeeId: params.employeeId,
+      teamRunId: params.teamRunId,
+      stepId: params.stepId,
+      commandId: spec.id,
+      rawCommand: `xuti ${spec.cliSyntax}`,
+      sanitizedParams: sanitized,
+      deviceId: params.deviceId ?? null,
+      status: "DENIED",
+      durationMs: 0,
+      errorCode: "CLI_RUN_LOCAL_LIMIT",
+      errorNote: note,
+      finished: true,
+    });
+    fail("CLI_RUN_LOCAL_LIMIT", note, 429);
+  }
+
+  if (
+    policy.requireApprovalCommands.includes(spec.id) ||
+    spec.riskLevel === "mutate"
+  ) {
+    const note = `员工请求执行受控命令「${spec.title}（${spec.id}）」，需要你在工作台核对并确认授权后再继续。`;
+    await writeCliAuditRecord({
+      id: randomUUID(),
+      userId: c.actor.id,
+      callerType: "ai_employee",
+      employeeId: params.employeeId,
+      teamRunId: params.teamRunId,
+      stepId: params.stepId,
+      commandId: spec.id,
+      rawCommand: `xuti ${spec.cliSyntax}`,
+      sanitizedParams: sanitized,
+      deviceId: params.deviceId ?? null,
+      status: "APPROVAL_REQUIRED",
+      durationMs: 0,
+      errorCode: "CLI_APPROVAL_REQUIRED",
+      errorNote: note,
+      finished: true,
+    });
+    fail("CLI_APPROVAL_REQUIRED", note, 403);
+  }
+
+  return executeWorkspaceCliCommand(
+    c,
+    {
+      commandId: spec.id,
+      args: params.args,
+      ...(params.inputDir ? { inputDir: params.inputDir } : {}),
+      ...(params.deviceId ? { deviceId: params.deviceId } : {}),
+    },
+    {
+      callerType: "ai_employee",
+      employeeId: params.employeeId,
+      employeeKind: params.employeeKind,
+      teamRunId: params.teamRunId,
+      stepId: params.stepId,
+    },
+  );
 }

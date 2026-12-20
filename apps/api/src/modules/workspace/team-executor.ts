@@ -59,6 +59,7 @@ import {
   agentFileView,
   attachmentContext,
   ownedAgentFiles,
+  saveAgentFile,
 } from "./agent-files.js";
 import {
   agentToolDefinitions,
@@ -118,6 +119,17 @@ import {
   recordEmployeeLessonHits,
   selectRelevantLessons,
 } from "./employee-cultivation.js";
+import {
+  findCliCommandById,
+  resolveEffectiveEmployeeCliPolicy,
+} from "../../../../../packages/contracts/src/workspace-cli.js";
+import {
+  attachCliExecutionArtifact,
+  buildEmployeeCliToolDefinition,
+  executeEmployeeCliTool,
+  listEmployeeAccessibleWorkspaceGrants,
+  truncateCliSummary,
+} from "./cli-gateway.js";
 import {
   cancelLocalScriptJobsForRun,
   diagnoseLocalPythonDeviceGap,
@@ -2878,6 +2890,8 @@ export async function runTeamExecution(
       "等待文件超过65分钟，未自动重跑；请在任务与文件中检查最终结果",
     );
   };
+  let cliRunCalls = 0;
+  let cliRunLocalJobs = 0;
   const call: TeamExecutionDependencies["call"] = async (request) => {
     await check();
     const memberSnapshot = input.employeeContext?.employees.find(
@@ -3197,6 +3211,24 @@ export async function runTeamExecution(
     const filteredTools = hideCloudImageTool
       ? tools.filter((t) => t.function.name !== "generate_image")
       : tools;
+    const effectiveCliPolicy =
+      memberSnapshot && employee
+        ? resolveEffectiveEmployeeCliPolicy(employee)
+        : null;
+    const canRunXutiCli =
+      request.purpose === "execute" &&
+      Boolean(memberSnapshot) &&
+      Boolean(effectiveCliPolicy?.enabled) &&
+      (effectiveCliPolicy?.allowedCommands.length ?? 0) > 0;
+    const accessibleCliGrants =
+      ["plan", "execute"].includes(request.purpose) &&
+      (canRunXutiCli || request.purpose === "plan")
+        ? await listEmployeeAccessibleWorkspaceGrants(
+            c.actor.id,
+            memberSnapshot?.id ?? "",
+            effectiveCliPolicy?.allowedCommands ?? [],
+          ).catch(() => [])
+        : [];
     const workTools = [
       ...filteredTools.map(tool => {
         if (!inlineDocument || tool.function.name !== "create_document") return tool;
@@ -3221,6 +3253,9 @@ export async function runTeamExecution(
       ...(canRunLocalRetouch ? [localRetouchPythonTool] : []),
       ...(canRunLocalVideo ? [localVideoPythonTool] : []),
       ...(canRunLocalSilent ? [localSilentDataPythonTool] : []),
+      ...(canRunXutiCli
+        ? [buildEmployeeCliToolDefinition(effectiveCliPolicy!.allowedCommands)]
+        : []),
       ...(searchAllowed && !notes.length ? [searchTool] : []),
       ...(request.purpose === "execute" &&
       allowVideoForStep &&
@@ -3320,6 +3355,25 @@ export async function runTeamExecution(
                         request.purpose === "plan"
                           ? `用户在本任务中已明确提供本机文件夹路径「${stepLocalDir}」，且已连接支持本机 Python 修图/剪辑的 Windows 桌面助手。规划对应执行步骤时必须严格沿用该精确路径（严禁编造或篡改盘符与目录名），无需因为未上传文件而拦截。`
                           : `检测到用户提供的本机素材目录为「${stepLocalDir}」。请立即调用 run_local_retouch_python（三引擎旗舰修图：常规批量保真用 engine="local" 本机 GPU 无损融合；大批同款想兼顾主图大片质感与成本用 engine="hybrid" 智能混合模式；全量要求 AI 去碎发/去重褶用 engine="ai_cloud"；支持参考拆解 referenceMode="auto"/"reference_guided"、渠道预设 channelPreset、整组零跳色 seriesLock 与前后对比图 includeBeforeAfter，maxPreviewCount 默认填 4）或 run_local_video_python（剪辑：推荐两阶段工作流——先调用 editMode="probe_only" 秒级获取本机真实素材清单 mediaInventory，再基于真实素材策划含特效/转场/字幕花字/滤镜/精细调节的完整 editPlan，随后调用 editMode="plan_driven" 驱动脚本极速剪辑；若用户明确要求先看方案确认再剪，则在 probe_only 后先输出完整剪辑方案等待确认），并将 inputDir 严格设为「${stepLocalDir}」；同时依据公司知识库视觉规范配置相关参数。禁止索要用户上传原片附件。高清成品将保留在用户本机输出文件夹，工具会自动回传对比图与压缩预览图；拿到结果后简明汇总剪辑方案亮点、所用硬件编码器与耗时、本机输出目录与处理统计即可。`,
+                    },
+                  }),
+                },
+              ]
+            : []),
+          ...(canRunXutiCli ||
+          (request.purpose === "plan" && accessibleCliGrants.length > 0)
+            ? [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    xutiCliCapabilities: {
+                      tool: "run_xuti_cli",
+                      allowedCommands: effectiveCliPolicy?.allowedCommands ?? [],
+                      requireApprovalCommands:
+                        effectiveCliPolicy?.requireApprovalCommands ?? [],
+                      accessibleWorkspaceGrants: accessibleCliGrants,
+                      guidance:
+                        "优先通过 run_xuti_cli 零 Token 执行工作台查询或处理已授权工作区目录（原件保留写入独立子目录）。严禁猜测或编造未在 accessibleWorkspaceGrants 中列出的本机路径；命中审批命令或缺少目录授权时，系统会挂起任务等待用户确认。",
                     },
                   }),
                 },
@@ -3957,6 +4011,209 @@ export async function runTeamExecution(
               );
               citations.push(...found.citations);
               result = found;
+            } else if (name === "run_xuti_cli") {
+              let parsedCliArgs: Record<string, unknown>;
+              try {
+                parsedCliArgs = JSON.parse(args) as Record<string, unknown>;
+              } catch {
+                result = {
+                  ok: false,
+                  errorCode: "VALIDATION_ERROR",
+                  error: "run_xuti_cli 参数不是有效的 JSON",
+                };
+                toolCompleted = false;
+                parsedCliArgs = {};
+              }
+              if (toolCompleted) {
+                if (!memberSnapshot) {
+                  result = {
+                    ok: false,
+                    errorCode: "EMPLOYEE_CONTEXT_MISSING",
+                    error: "当前步骤无员工身份上下文",
+                  };
+                  toolCompleted = false;
+                } else {
+                  const commandId =
+                    typeof parsedCliArgs.commandId === "string"
+                      ? parsedCliArgs.commandId.trim()
+                      : "";
+                  const inputDir =
+                    typeof parsedCliArgs.inputDir === "string" &&
+                    parsedCliArgs.inputDir.trim()
+                      ? parsedCliArgs.inputDir.trim()
+                      : undefined;
+                  const deviceId =
+                    typeof parsedCliArgs.deviceId === "string" &&
+                    parsedCliArgs.deviceId.trim()
+                      ? parsedCliArgs.deviceId.trim()
+                      : undefined;
+                  const {
+                    commandId: _c,
+                    inputDir: _i,
+                    deviceId: _d,
+                    ...cliArgs
+                  } = parsedCliArgs;
+                  try {
+                    const execRes = await executeEmployeeCliTool(c, {
+                      employeeId: memberSnapshot.id,
+                      employeeKind: employee?.kind || "custom",
+                      cliPolicy: employee?.cliPolicy,
+                      teamRunId: run.id,
+                      stepId: request.step?.id || "",
+                      commandId,
+                      args: cliArgs,
+                      inputDir,
+                      deviceId,
+                      callsSoFar: cliRunCalls,
+                      localJobsSoFar: cliRunLocalJobs,
+                    });
+                    if (execRes.status === "DONE") {
+                      cliRunCalls += 1;
+                      const maxBytes =
+                        findCliCommandById(commandId)?.maxSummaryBytes ?? 4096;
+                      const fullJson = JSON.stringify(execRes.data ?? {});
+                      if (Buffer.byteLength(fullJson, "utf8") > maxBytes) {
+                        const saved = await saveAgentFile(
+                          c,
+                          `cli_${commandId.replace(/\./g, "_")}.json`,
+                          "application/json",
+                          Buffer.from(fullJson, "utf8"),
+                          "generated",
+                          `CLI 命令 ${commandId} 完整结果`,
+                          { cliExecutionId: execRes.executionId, commandId },
+                          undefined,
+                          undefined,
+                          { id: run.id, leaseId: lease },
+                        );
+                        outputFiles.push(saved);
+                        await attachCliExecutionArtifact(
+                          execRes.executionId,
+                          saved.id,
+                        );
+                        result = {
+                          ok: true,
+                          executionId: execRes.executionId,
+                          commandId,
+                          truncated: true,
+                          artifactFileId: saved.id,
+                          summary: truncateCliSummary(execRes.data, maxBytes),
+                        };
+                      } else {
+                        result = {
+                          ok: true,
+                          executionId: execRes.executionId,
+                          commandId,
+                          data: execRes.data,
+                        };
+                      }
+                    } else if (execRes.status === "QUEUED" && execRes.job) {
+                      cliRunCalls += 1;
+                      cliRunLocalJobs += 1;
+                      const queuedId = String(
+                        (execRes.job as { id: string }).id,
+                      );
+                      const { job: completedJob, previews } =
+                        await waitLocalScriptJob(queuedId);
+                      outputFiles.push(...previews);
+                      const sumObj = (completedJob.resultSummary ||
+                        {}) as Record<string, unknown>;
+                      const processedCount = Number(
+                        sumObj.processedCount ||
+                          sumObj.totalFiles ||
+                          sumObj.rowsProcessed ||
+                          1,
+                      );
+                      request.onLocalSilentSaving?.(
+                        completedJob.scriptKind,
+                        processedCount,
+                      );
+                      const summaryJson = JSON.stringify(sumObj);
+                      const maxBytes =
+                        findCliCommandById(commandId)?.maxSummaryBytes ?? 4096;
+                      if (Buffer.byteLength(summaryJson, "utf8") > maxBytes) {
+                        const saved = await saveAgentFile(
+                          c,
+                          `cli_${commandId.replace(/\./g, "_")}_summary.json`,
+                          "application/json",
+                          Buffer.from(summaryJson, "utf8"),
+                          "generated",
+                          `CLI 本机任务 ${commandId} 完整汇总`,
+                          {
+                            cliExecutionId: execRes.executionId,
+                            localScriptJobId: completedJob.id,
+                            commandId,
+                          },
+                          undefined,
+                          undefined,
+                          { id: run.id, leaseId: lease },
+                        );
+                        outputFiles.push(saved);
+                        await attachCliExecutionArtifact(
+                          execRes.executionId,
+                          saved.id,
+                        );
+                        result = {
+                          ok: true,
+                          executionId: execRes.executionId,
+                          commandId,
+                          status: "DONE",
+                          localOutputDir: completedJob.localOutputDir,
+                          truncated: true,
+                          artifactFileId: saved.id,
+                          summary: truncateCliSummary(sumObj, maxBytes),
+                        };
+                      } else {
+                        result = {
+                          ok: true,
+                          executionId: execRes.executionId,
+                          commandId,
+                          status: "DONE",
+                          localOutputDir: completedJob.localOutputDir,
+                          summary: sumObj,
+                        };
+                      }
+                    }
+                  } catch (err) {
+                    if (err instanceof HttpException) {
+                      const resp = err.getResponse() as {
+                        error?: { code?: string; message?: string };
+                      };
+                      const code = String(
+                        resp?.error?.code || `HTTP_${err.getStatus()}`,
+                      );
+                      const msg = String(
+                        resp?.error?.message || err.message || "CLI 执行失败",
+                      );
+                      if (
+                        code === "WORKSPACE_GRANT_REQUIRED" ||
+                        code === "CLI_APPROVAL_REQUIRED"
+                      ) {
+                        throw new TeamNeedsUser(msg);
+                      }
+                      if (
+                        [
+                          "EMPLOYEE_CLI_FORBIDDEN",
+                          "FORBIDDEN",
+                          "CLI_RUN_CALL_LIMIT",
+                          "CLI_RUN_LOCAL_LIMIT",
+                          "UNKNOWN_CLI_COMMAND",
+                          "VALIDATION_ERROR",
+                          "INVALID_LOCAL_DIR",
+                          "NOT_FOUND",
+                          "LOCAL_PYTHON_DEVICE_UNAVAILABLE",
+                        ].includes(code)
+                      ) {
+                        result = { ok: false, errorCode: code, error: msg };
+                        toolCompleted = false;
+                      } else {
+                        throw err;
+                      }
+                    } else {
+                      throw err;
+                    }
+                  }
+                }
+              }
             } else if (
               name === "run_local_retouch_python" ||
               name === "run_local_video_python" ||

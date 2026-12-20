@@ -132,6 +132,23 @@ export const employeeLocalSkillCreateSchema = z
   })
   .strict();
 
+export const employeeCliPolicySchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    allowedCommands: z
+      .array(z.string().trim().min(1).max(64))
+      .max(40)
+      .default([]),
+    requireApprovalCommands: z
+      .array(z.string().trim().min(1).max(64))
+      .max(40)
+      .default([]),
+    maxCallsPerRun: z.number().int().min(1).max(40).default(12),
+    maxLocalJobsPerRun: z.number().int().min(1).max(10).default(4),
+  })
+  .strict();
+export type EmployeeCliPolicy = z.infer<typeof employeeCliPolicySchema>;
+
 export type EmployeeCostStats = {
   totalCalls: number;
   totalTokens: number;
@@ -210,6 +227,7 @@ export const employeeProfileSchema = z
     acceptance: z.string().trim().max(3000).default(""),
     lessons: z.array(employeeLessonSchema).max(30).default([]),
     localSkills: z.array(employeeLocalSkillSchema).max(20).default([]),
+    cliPolicy: employeeCliPolicySchema.optional(),
     generation: z.number().int().min(1).max(999).default(1),
     geneLineages: employeeGeneLineagesSchema.default({}),
     taskBudgetRmb: z.number().min(0.5).max(200).default(8),

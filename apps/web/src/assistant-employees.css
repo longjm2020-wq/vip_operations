@@ -2333,3 +2333,8 @@
   gap: 2px;
   font-size: 12px;
 }
+.employee-cli-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 6px 10px;
+}

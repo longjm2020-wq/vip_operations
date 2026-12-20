@@ -79,6 +79,11 @@ import { TaskGroupListView, TaskGroupRoomView } from "./assistant-task-group";
 import { EvolutionLabModal } from "./assistant-evolution-lab";
 import { SkillMarkdownView } from "./skill-markdown-view";
 import {
+  agentCallableCliCommands,
+  defaultCliCommandsForEmployeeKind,
+  resolveEffectiveEmployeeCliPolicy,
+} from "../../../packages/contracts/src/workspace-cli";
+import {
   employeeKindLabels,
   employeeKinds,
   employeeTemplate,
@@ -901,6 +906,162 @@ function EmployeeEditor({
                       )}
                     </div>
                   ),
+                },
+                {
+                  key: "cli",
+                  label: (() => {
+                    const eff = resolveEffectiveEmployeeCliPolicy(draft);
+                    return `CLI 命令权限（${eff.enabled ? `允许 ${eff.allowedCommands.length} 条` : "已关闭"}）`;
+                  })(),
+                  children: (() => {
+                    const eff = resolveEffectiveEmployeeCliPolicy(draft);
+                    const defaults = new Set(
+                      defaultCliCommandsForEmployeeKind(draft.kind),
+                    );
+                    const currentPolicy = draft.cliPolicy ?? {
+                      enabled: true,
+                      allowedCommands: [],
+                      requireApprovalCommands: [],
+                      maxCallsPerRun: 12,
+                      maxLocalJobsPerRun: 4,
+                    };
+                    const setPolicy = (
+                      patch: Partial<NonNullable<typeof draft.cliPolicy>>,
+                    ) =>
+                      update("cliPolicy", {
+                        ...currentPolicy,
+                        ...patch,
+                      });
+                    return (
+                      <div className="employee-cultivation-panel">
+                        <div className="employee-row">
+                          <Switch
+                            checked={eff.enabled}
+                            onChange={(checked) =>
+                              setPolicy({ enabled: checked })
+                            }
+                          />
+                          <span>启用 CLI 命令库自主调用（零 Token）</span>
+                          <Button
+                            size="small"
+                            onClick={() =>
+                              setPolicy({
+                                enabled: true,
+                                allowedCommands: [],
+                                requireApprovalCommands: [],
+                              })
+                            }
+                          >
+                            恢复岗位默认
+                          </Button>
+                        </div>
+                        <Checkbox.Group
+                          disabled={!eff.enabled}
+                          value={eff.allowedCommands}
+                          onChange={(vals) => {
+                            const nextAllowed = vals.map(String);
+                            const nextApproval =
+                              currentPolicy.requireApprovalCommands.filter(
+                                (id) => nextAllowed.includes(id),
+                              );
+                            setPolicy({
+                              allowedCommands: nextAllowed,
+                              requireApprovalCommands: nextApproval,
+                            });
+                          }}
+                        >
+                          <div className="employee-cli-grid">
+                            {agentCallableCliCommands.map((spec) => (
+                              <Checkbox key={spec.id} value={spec.id}>
+                                <span>
+                                  {spec.title}
+                                  <Tag
+                                    color={
+                                      spec.target === "cloud" ? "blue" : "gold"
+                                    }
+                                    style={{ marginLeft: 6 }}
+                                  >
+                                    {spec.riskLevel === "read"
+                                      ? "只读"
+                                      : "副本写入"}
+                                  </Tag>
+                                  {defaults.has(spec.id) && (
+                                    <Tag style={{ marginLeft: 4 }}>默认</Tag>
+                                  )}
+                                </span>
+                              </Checkbox>
+                            ))}
+                          </div>
+                        </Checkbox.Group>
+                        <div>
+                          <label className="employee-note">
+                            需人工审批命令（命中时挂起任务等待确认）
+                          </label>
+                          <Select
+                            mode="multiple"
+                            style={{ width: "100%", marginTop: 4 }}
+                            disabled={!eff.enabled}
+                            placeholder="留空表示允许列表内全部自动放行（仍受工作区目录授权约束）"
+                            value={currentPolicy.requireApprovalCommands.filter(
+                              (id) => eff.allowedCommands.includes(id),
+                            )}
+                            onChange={(vals) =>
+                              setPolicy({ requireApprovalCommands: vals })
+                            }
+                            options={agentCallableCliCommands
+                              .filter((s) => eff.allowedCommands.includes(s.id))
+                              .map((s) => ({
+                                label: `${s.title} (${s.id})`,
+                                value: s.id,
+                              }))}
+                          />
+                        </div>
+                        <div className="employee-row">
+                          <label>
+                            单次任务最多调用 CLI
+                            <InputNumber
+                              size="small"
+                              min={1}
+                              max={40}
+                              disabled={!eff.enabled}
+                              value={eff.maxCallsPerRun || 12}
+                              onChange={(v) =>
+                                setPolicy({
+                                  maxCallsPerRun: Math.max(
+                                    1,
+                                    Math.min(40, Number(v) || 12),
+                                  ),
+                                })
+                              }
+                              style={{ marginLeft: 8, width: 72 }}
+                            />
+                          </label>
+                          <label>
+                            单次任务最多本机批处理
+                            <InputNumber
+                              size="small"
+                              min={1}
+                              max={10}
+                              disabled={!eff.enabled}
+                              value={eff.maxLocalJobsPerRun || 4}
+                              onChange={(v) =>
+                                setPolicy({
+                                  maxLocalJobsPerRun: Math.max(
+                                    1,
+                                    Math.min(10, Number(v) || 4),
+                                  ),
+                                })
+                              }
+                              style={{ marginLeft: 8, width: 72 }}
+                            />
+                          </label>
+                        </div>
+                        <p className="employee-note">
+                          本机命令仅可处理「CLI 命令库 → 工作区目录授权」内已授权的实体目录；未授权或超出范围会自动挂起等待你批准，全部调用写入审计记录。
+                        </p>
+                      </div>
+                    );
+                  })(),
                 },
               ]
             : []),

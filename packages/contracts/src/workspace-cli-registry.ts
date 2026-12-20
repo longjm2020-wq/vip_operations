@@ -252,13 +252,77 @@ export function findCliCommandBySyntax(
   return cliCommandBySyntax.get(syntax.trim().toLowerCase());
 }
 
-/** 返回岗位默认最小权限对应的 CLI 命令 ID 列表（供 M2 AI 员工绑定复用）。 */
+export const agentCallableCliCommands = cliCommandRegistry.filter(
+  (spec) => spec.id !== "task.watch",
+);
+const agentCallableCommandIds = new Set(
+  agentCallableCliCommands.map((spec) => spec.id),
+);
+
+/** 返回岗位默认最小权限对应的 CLI 命令 ID 列表。 */
 export function defaultCliCommandsForEmployeeKind(kind: string): string[] {
-  return cliCommandRegistry
+  return agentCallableCliCommands
     .filter((spec) =>
       spec.defaultEmployeeKinds.includes(kind as CliEmployeeKind),
     )
     .map((spec) => spec.id);
+}
+
+/** 计算 AI 员工生效的 CLI 权限策略（未显式配置时按岗位默认最小权限收敛）。 */
+export function resolveEffectiveEmployeeCliPolicy(input: {
+  kind: string;
+  cliPolicy?: {
+    enabled?: boolean;
+    allowedCommands?: readonly string[];
+    requireApprovalCommands?: readonly string[];
+    maxCallsPerRun?: number;
+    maxLocalJobsPerRun?: number;
+  };
+}): {
+  enabled: boolean;
+  allowedCommands: string[];
+  requireApprovalCommands: string[];
+  maxCallsPerRun: number;
+  maxLocalJobsPerRun: number;
+} {
+  const cfg = input.cliPolicy;
+  if (cfg?.enabled === false) {
+    return {
+      enabled: false,
+      allowedCommands: [],
+      requireApprovalCommands: [],
+      maxCallsPerRun: 0,
+      maxLocalJobsPerRun: 0,
+    };
+  }
+  const rawAllowed = cfg?.allowedCommands?.length
+    ? cfg.allowedCommands
+    : defaultCliCommandsForEmployeeKind(input.kind);
+  const allowedCommands = [
+    ...new Set(rawAllowed.filter((id) => agentCallableCommandIds.has(id))),
+  ];
+  const requireApprovalCommands = [
+    ...new Set(
+      (cfg?.requireApprovalCommands ?? []).filter((id) =>
+        agentCallableCommandIds.has(id),
+      ),
+    ),
+  ];
+  const maxCallsPerRun = Math.max(
+    1,
+    Math.min(40, Math.trunc(cfg?.maxCallsPerRun ?? 12)),
+  );
+  const maxLocalJobsPerRun = Math.max(
+    1,
+    Math.min(10, Math.trunc(cfg?.maxLocalJobsPerRun ?? 4)),
+  );
+  return {
+    enabled: true,
+    allowedCommands,
+    requireApprovalCommands,
+    maxCallsPerRun,
+    maxLocalJobsPerRun,
+  };
 }
 
 /** 规范化 Windows 授权根目录（统一小写且以单个反斜杠结尾），杜绝兄弟前缀误匹配。 */
