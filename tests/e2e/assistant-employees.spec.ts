@@ -1833,7 +1833,7 @@ test("知识库导入先生成草稿，保存授权并能安全处理其他设�
 });
 
 test("CLI 命令库查询与本机确认", async ({page}, info) => {
-  await setup(page, 3);
+  const stateEmployees = await setup(page, 3);
   const id = randomUUID(), requestId = randomUUID();
   const posted: unknown[] = [];
   const pastJob = {
@@ -1859,6 +1859,21 @@ test("CLI 命令库查询与本机确认", async ({page}, info) => {
       return json({...job,status:"QUEUED"});
     }
     if (path.endsWith("/cli/jobs/"+requestId)) return json({...job,status:"DONE",localOutputDir:"D:\\样例\\结果"});
+    return route.fallback();
+  });
+  await page.route("**/api/v1/my-workspace/assistant/cli/**", async route => {
+    const req = route.request(), path = new URL(req.url()).pathname;
+    const json = (data: unknown) => route.fulfill({json:{data}});
+    if (path.endsWith("/grants")) return json([]);
+    if (path.endsWith("/execute")) {
+      return json({
+        executionId: randomUUID(),
+        commandId: "employee.list",
+        status: "DONE",
+        durationMs: 12,
+        data: { employees: stateEmployees.employees },
+      });
+    }
     return route.fallback();
   });
   await page.goto("/my-workspace?assistant=cli");

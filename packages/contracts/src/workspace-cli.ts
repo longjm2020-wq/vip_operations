@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { localSilentDataParamsSchema } from "./desktop-local-script.js";
 
+export * from "./workspace-cli-registry.js";
+
 export const workCommands = [
   ["employee list", "员工与接单状态", "员工", ""],
   ["task list", "任务队列", "任务", ""],

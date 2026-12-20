@@ -1,4 +1,9 @@
-import {batchCommands, batchRequest, workCommands} from "../../../../../packages/contracts/src/workspace-cli.js";
+import {
+  batchCommands,
+  batchRequest,
+  findCliCommandBySyntax,
+  workCommands,
+} from "../../../../../packages/contracts/src/workspace-cli.js";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { z } from "zod";
@@ -37,7 +42,7 @@ function isMissingSchemaError(error: unknown): boolean {
       : "";
   if (code === "42P01" || code === "42703") return true;
   const msg = error instanceof Error ? error.message : String(error || "");
-  return /does not exist|assistant_desktop_script_jobs|local_python_worker|setup_python_requested_at|local_folder_picker|folder_pick_state/i.test(
+  return /does not exist|assistant_desktop_script_jobs|assistant_cli_executions|assistant_desktop_workspace_grants|workspace_grant_root|local_python_worker|setup_python_requested_at|local_folder_picker|folder_pick_state/i.test(
     msg,
   );
 }
@@ -389,6 +394,7 @@ export async function queueLocalScriptJob(
     deviceId?: string;
     teamRunId?: string | null;
     folderRequestId?: string;
+    workspaceGrantRoot?: string;
     stepId?: string;
     employeeKind:
       | "image"
@@ -450,28 +456,58 @@ export async function queueLocalScriptJob(
 
   const jobId = input.folderRequestId ?? randomUUID();
   const attemptId = randomUUID();
-  const row = await one(
-    db,
-    `INSERT INTO public.assistant_desktop_script_jobs(
-      id, user_id, device_id, team_run_id, step_id, employee_kind,
-      script_kind, title, params, status, stage, progress, attempt_id
-    ) VALUES (
-      $1::uuid, $2::bigint, $3::uuid, $4::uuid, $5, $6,
-      $7, $8, $9::jsonb, 'QUEUED', '已发送至本机桌面助手，等待启动', 0, $10::uuid
-    )
-    ON CONFLICT (id) DO NOTHING
-    RETURNING *`,
-    jobId,
-    c.actor.id,
-    device.id,
-    input.teamRunId || null,
-    input.stepId || "",
-    input.employeeKind,
-    input.scriptKind,
-    validatedParams.title,
-    JSON.stringify(validatedParams),
-    attemptId,
-  );
+  const grantRoot = (input.workspaceGrantRoot ?? "").trim();
+  let row: Row | undefined;
+  try {
+    row = await one(
+      db,
+      `INSERT INTO public.assistant_desktop_script_jobs(
+        id, user_id, device_id, team_run_id, step_id, employee_kind,
+        script_kind, title, params, status, stage, progress, attempt_id, workspace_grant_root
+      ) VALUES (
+        $1::uuid, $2::bigint, $3::uuid, $4::uuid, $5, $6,
+        $7, $8, $9::jsonb, 'QUEUED', '已发送至本机桌面助手，等待启动', 0, $10::uuid, $11
+      )
+      ON CONFLICT (id) DO NOTHING
+      RETURNING *`,
+      jobId,
+      c.actor.id,
+      device.id,
+      input.teamRunId || null,
+      input.stepId || "",
+      input.employeeKind,
+      input.scriptKind,
+      validatedParams.title,
+      JSON.stringify(validatedParams),
+      attemptId,
+      grantRoot,
+    );
+  } catch (error) {
+    // 兼容尚未执行 163 迁移的旧库或旧单测 fixture
+    if (grantRoot || !isMissingSchemaError(error)) throw error;
+    row = await one(
+      db,
+      `INSERT INTO public.assistant_desktop_script_jobs(
+        id, user_id, device_id, team_run_id, step_id, employee_kind,
+        script_kind, title, params, status, stage, progress, attempt_id
+      ) VALUES (
+        $1::uuid, $2::bigint, $3::uuid, $4::uuid, $5, $6,
+        $7, $8, $9::jsonb, 'QUEUED', '已发送至本机桌面助手，等待启动', 0, $10::uuid
+      )
+      ON CONFLICT (id) DO NOTHING
+      RETURNING *`,
+      jobId,
+      c.actor.id,
+      device.id,
+      input.teamRunId || null,
+      input.stepId || "",
+      input.employeeKind,
+      input.scriptKind,
+      validatedParams.title,
+      JSON.stringify(validatedParams),
+      attemptId,
+    );
+  }
   if (!row && input.folderRequestId) fail("DUPLICATE_JOB","此目录选择已提交，请查看最近执行记录",409);
   if (!row) fail("INTERNAL_ERROR", "创建本机脚本任务失败", 500);
   return localScriptJobView(row);
@@ -649,6 +685,11 @@ export async function pollLocalScriptForDevice(
       return { ...setupFlag, scriptJob: null };
     }
 
+    const grantRoot =
+      typeof claimed.workspace_grant_root === "string" &&
+      claimed.workspace_grant_root.trim()
+        ? claimed.workspace_grant_root.trim()
+        : undefined;
     return {
       ...setupFlag,
       scriptJob: {
@@ -660,6 +701,7 @@ export async function pollLocalScriptForDevice(
           claimed.params && typeof claimed.params === "object"
             ? (claimed.params as Record<string, unknown>)
             : {},
+        ...(grantRoot ? { workspaceGrantRoot: grantRoot } : {}),
       },
     };
   } catch (error) {
@@ -946,7 +988,75 @@ export async function completeLocalScriptJob(
     c.actor.id,
   );
 
-  return { ok: true, job: localScriptJobView(updated || existing) };
+  const finalRow = updated || existing;
+  if (updated) {
+    await syncCliExecutionFromScriptJob(finalRow).catch(() => {});
+  }
+  return { ok: true, job: localScriptJobView(finalRow) };
+}
+
+/** 将本机脚本作业终态同步至统一 CLI 执行审计表（若表尚未迁移则静默跳过）。 */
+async function syncCliExecutionFromScriptJob(jobRow: Row): Promise<void> {
+  try {
+    const status = String(jobRow.status || "");
+    if (!["DONE", "FAILED", "CANCELED"].includes(status)) return;
+    const summaryJson = JSON.stringify(
+      jobRow.result_summary && typeof jobRow.result_summary === "object"
+        ? jobRow.result_summary
+        : {},
+    );
+    await db.$executeRawUnsafe(
+      `UPDATE public.assistant_cli_executions
+       SET status = $2,
+           finished_at = COALESCE(finished_at, $3::timestamptz, now()),
+           duration_ms = COALESCE(
+             duration_ms,
+             GREATEST(0, floor(extract(epoch from (COALESCE($3::timestamptz, now()) - created_at)) * 1000))::int
+           ),
+           result_summary = $4::jsonb,
+           error_note = CASE WHEN $2 = 'DONE' THEN '' ELSE $5 END
+       WHERE local_script_job_id = $1::uuid
+         AND status IN ('QUEUED', 'RUNNING')`,
+      jobRow.id,
+      status,
+      jobRow.finished_at ?? null,
+      summaryJson,
+      String(jobRow.error_note || jobRow.stage || ""),
+    );
+  } catch (error) {
+    if (isMissingSchemaError(error)) return;
+    throw error;
+  }
+}
+
+/** 批量将已收敛为终态的脚本作业同步至审计表。 */
+async function syncPendingTerminalCliExecutions(): Promise<void> {
+  try {
+    await db.$executeRawUnsafe(
+      `UPDATE public.assistant_cli_executions e
+       SET status = j.status,
+           finished_at = COALESCE(e.finished_at, j.finished_at, now()),
+           duration_ms = COALESCE(
+             e.duration_ms,
+             GREATEST(0, floor(extract(epoch from (COALESCE(j.finished_at, now()) - e.created_at)) * 1000))::int
+           ),
+           result_summary = CASE
+             WHEN j.result_summary IS NOT NULL AND j.result_summary <> '{}'::jsonb THEN j.result_summary
+             ELSE e.result_summary
+           END,
+           error_note = CASE
+             WHEN j.status = 'DONE' THEN ''
+             ELSE COALESCE(NULLIF(j.error_note, ''), j.stage)
+           END
+       FROM public.assistant_desktop_script_jobs j
+       WHERE e.local_script_job_id = j.id
+         AND e.status IN ('QUEUED', 'RUNNING')
+         AND j.status IN ('DONE', 'FAILED', 'CANCELED')`,
+    );
+  } catch (error) {
+    if (isMissingSchemaError(error)) return;
+    throw error;
+  }
 }
 
 export async function readLocalScriptJob(
@@ -1076,6 +1186,7 @@ export async function sweepStalledLocalScriptJobs(): Promise<void> {
            )
          )`,
     );
+    await syncPendingTerminalCliExecutions();
   } catch (error) {
     if (isMissingSchemaError(error)) return;
     throw error;
@@ -1112,7 +1223,7 @@ export async function submitWorkspaceBatch(c: Context, body: unknown) {
   const { deviceId, requestId, command } = input;
   const title = "CLI · " + workCommands.find(([key]) => key === command)![1];
 
-  return db.$transaction(async (tx) => {
+  const job = await db.$transaction(async (tx) => {
     const dev = await one(
       tx,
       `SELECT id, name, authorization_id,
@@ -1219,4 +1330,38 @@ export async function submitWorkspaceBatch(c: Context, body: unknown) {
     );
     return localScriptJobView(inserted);
   });
+
+  // 事务提交后写入执行审计（避免旧库缺少 163 迁移时污染核心入队事务）。
+  const commandSpec = findCliCommandBySyntax(command);
+  await db
+    .$executeRawUnsafe(
+      `INSERT INTO public.assistant_cli_executions(
+         id, user_id, caller_type, command_id, raw_command, sanitized_params,
+         device_id, local_script_job_id, status
+       ) VALUES (
+         $1::uuid, $2::bigint, 'web_cli', $3, $4, $5::jsonb,
+         $6::uuid, $7::uuid, 'QUEUED'
+       )`,
+      randomUUID(),
+      c.actor.id,
+      commandSpec?.id ?? command,
+      "xuti " + command,
+      JSON.stringify({
+        recursive: input.recursive,
+        prefix: input.prefix,
+        dedupe: input.dedupe,
+        group: input.group,
+        sum: input.sum,
+        maxSummaryChars: input.maxSummaryChars,
+      }),
+      deviceId,
+      job.id,
+    )
+    .catch((error) => {
+      if (!isMissingSchemaError(error)) {
+        console.warn("CLI audit write skipped", error);
+      }
+    });
+
+  return job;
 }

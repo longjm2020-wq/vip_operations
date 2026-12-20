@@ -14,6 +14,8 @@ import {
   watchComplete,
   workCommandKey,
   workCommands,
+  type WorkspaceGrantAccessMode,
+  type WorkspaceGrantView,
 } from "../../../packages/contracts/src/workspace-cli";
 import type { DesktopState } from "../../../packages/contracts/src/assistant-desktop";
 import {
@@ -23,8 +25,26 @@ import {
 import "./workspace-cli.css";
 
 const root = "/my-workspace/assistant/";
+const cliRoot = root + "cli";
+const executePath = cliRoot + "/execute";
+const grantsPath = cliRoot + "/grants";
 const desktop = root + "desktop";
 const jobs = desktop + "/cli/jobs";
+const grantModeLabels: Record<WorkspaceGrantAccessMode, string> = {
+  read_only: "仅只读",
+  copy_to_subdir: "仅写入独立副本子目录",
+  read_write: "读写",
+};
+const grantModeOptions = [
+  { label: "仅写入独立副本子目录（推荐）", value: "copy_to_subdir" as const },
+  { label: "仅只读（盘点/提取）", value: "read_only" as const },
+];
+const grantExpiryOptions = [
+  { label: "7 天", value: 7 },
+  { label: "30 天（推荐）", value: 30 },
+  { label: "90 天", value: 90 },
+  { label: "长期有效", value: 0 },
+];
 const columns = (v: string) =>
   v
     .split(/[,，]/)
@@ -204,6 +224,9 @@ export function WorkspaceCli({ owner }: { owner: string }) {
     [group, setGroup] = useState(""),
     [sum, setSum] = useState("");
   const [maxSummaryChars, setMaxSummaryChars] = useState(2000);
+  const [grantMode, setGrantMode] =
+    useState<WorkspaceGrantAccessMode>("copy_to_subdir");
+  const [grantDays, setGrantDays] = useState<number>(30);
   const [state, setState] = useState(""),
     [error, setError] = useState("");
   const [result, setResult] = useState<{
@@ -243,6 +266,17 @@ export function WorkspaceCli({ owner }: { owner: string }) {
     refetchInterval: local ? 15000 : false,
     retry: false,
   });
+  const grants = useQuery({
+    queryKey: ["workspace-cli-grants", owner, grantsPath],
+    gcTime: 0,
+    enabled: local,
+    queryFn: async ({ signal }) =>
+      (await api(grantsPath, "GET", undefined, undefined, { signal }))
+        .data as WorkspaceGrantView[],
+    refetchInterval: local ? 30000 : false,
+    retry: false,
+  });
+  const { message } = App.useApp();
   const online =
     devices.data?.devices?.filter(
       (d) =>
@@ -344,9 +378,24 @@ export function WorkspaceCli({ owner }: { owner: string }) {
         for (let n = 0; n < 200 && !signal.aborted; n++) {
           let data: Item;
           try {
-            data = (
-              await api(root + cmd.path, "GET", undefined, undefined, { signal })
-            ).data as Item;
+            if (n === 0) {
+              const execRes = (
+                await api(
+                  executePath,
+                  "POST",
+                  { rawCommand: value },
+                  undefined,
+                  { signal },
+                )
+              ).data as { data: Item };
+              data = execRes.data;
+            } else {
+              data = (
+                await api(root + cmd.path, "GET", undefined, undefined, {
+                  signal,
+                })
+              ).data as Item;
+            }
             failures = 0;
           } catch (e) {
             if (signal.aborted) return;
@@ -429,6 +478,42 @@ export function WorkspaceCli({ owner }: { owner: string }) {
       void recentJobs.refetch();
       void devices.refetch();
       await follow(job.id, signal, cmd.command, job);
+    });
+  }
+  function saveCurrentPickAsGrant() {
+    if (!selected || !pick || pick.deviceId !== selected.id) return;
+    void perform(async (signal) => {
+      setState("正在保存目录授权");
+      try {
+        await api(
+          grantsPath,
+          "POST",
+          {
+            deviceId: selected.id,
+            requestId: pick.requestId,
+            accessMode: grantMode,
+            expiresInDays: grantDays === 0 ? null : grantDays,
+          },
+          pick.requestId,
+          { signal },
+        );
+      } catch (e) {
+        if (shouldDiscardPickOnError(e)) setPick(undefined);
+        throw e;
+      }
+      setPick(undefined);
+      message.success("已添加到工作区目录授权");
+      void grants.refetch();
+    });
+  }
+  function revokeGrant(grantId: string) {
+    void perform(async (signal) => {
+      setState("正在撤销授权");
+      await api(grantsPath + "/" + grantId + "/revoke", "POST", undefined, undefined, {
+        signal,
+      });
+      message.success("已撤销该目录授权");
+      void grants.refetch();
     });
   }
   const visible = workCommands.filter((row) =>
@@ -635,6 +720,66 @@ export function WorkspaceCli({ owner }: { owner: string }) {
               ))}
               {!recentJobs.data?.length && !recentJobs.isFetching && (
                 <small>暂无本机 CLI 任务记录</small>
+              )}
+            </details>
+          )}
+          {local && (
+            <details>
+              <summary>
+                工作区目录授权（{(grants.data ?? []).length} 条有效）
+              </summary>
+              <small>
+                授权后的目录可在有效期内供后续 AI 员工安全复用（默认仅写入独立副本子目录，随时可撤销）。
+              </small>
+              <Space wrap>
+                <Select
+                  aria-label="目录授权模式"
+                  size="small"
+                  value={grantMode}
+                  disabled={busy}
+                  onChange={(v) => setGrantMode(v)}
+                  options={grantModeOptions}
+                />
+                <Select
+                  aria-label="授权有效期"
+                  size="small"
+                  value={grantDays}
+                  disabled={busy}
+                  onChange={(v) => setGrantDays(v)}
+                  options={grantExpiryOptions}
+                />
+                <Button
+                  size="small"
+                  disabled={busy || !confirmed}
+                  onClick={saveCurrentPickAsGrant}
+                >
+                  将当前所选目录加入授权
+                </Button>
+              </Space>
+              {(grants.data ?? []).map((g) => (
+                <div key={g.id} className="wc-item">
+                  <strong>{g.rootPath}</strong>
+                  <span>
+                    {g.deviceName || "Windows 电脑"} ·{" "}
+                    {grantModeLabels[g.accessMode]} ·{" "}
+                    {g.expiresAt
+                      ? `到期 ${new Date(g.expiresAt).toLocaleDateString()}`
+                      : "长期有效"}
+                  </span>
+                  <Space>
+                    <Button
+                      size="small"
+                      danger
+                      disabled={busy}
+                      onClick={() => revokeGrant(g.id)}
+                    >
+                      撤销
+                    </Button>
+                  </Space>
+                </div>
+              ))}
+              {!grants.data?.length && !grants.isFetching && (
+                <small>暂无持久化目录授权，请先点击「选择文件夹」后加入授权。</small>
               )}
             </details>
           )}

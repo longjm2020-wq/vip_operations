@@ -103,6 +103,17 @@ static class LocalPythonRunner {
         return fullPath;
     }
 
+    public static string ValidateGrantedLocalDir(string rawTarget, string rawGrantRoot) {
+        string target = ValidateLocalDir(rawTarget);
+        string grantRoot = ValidateLocalDir(rawGrantRoot);
+        string targetWithSlash = target.TrimEnd('\\') + "\\";
+        string grantWithSlash = grantRoot.TrimEnd('\\') + "\\";
+        if (!targetWithSlash.StartsWith(grantWithSlash, StringComparison.OrdinalIgnoreCase)) {
+            throw new UnauthorizedAccessException("目标文件夹超出已授权工作目录范围：" + target);
+        }
+        return target;
+    }
+
     public static Dictionary<string, object> CurrentEnvSnapshot() {
         lock (EnvLock) {
             int cores = Math.Max(1, Environment.ProcessorCount);
@@ -704,7 +715,10 @@ static class LocalPythonRunner {
             };
 
             try {
-                string inputDir = ValidateLocalDir(AssistantForm.S(rawParams, "inputDir"));
+                string workspaceGrantRoot = AssistantForm.S(job, "workspaceGrantRoot");
+                string inputDir = !string.IsNullOrWhiteSpace(workspaceGrantRoot)
+                    ? ValidateGrantedLocalDir(AssistantForm.S(rawParams, "inputDir"), workspaceGrantRoot)
+                    : ValidateLocalDir(AssistantForm.S(rawParams, "inputDir"));
                 if (!Directory.Exists(inputDir)) {
                     throw new DirectoryNotFoundException("本机找不到指定文件夹：" + inputDir);
                 }
@@ -1114,14 +1128,25 @@ static class LocalPythonRunner {
         }
 
         string tempSample = Path.Combine(Path.GetTempPath(), "xuti-py-selftest-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempSample);
+        string tempSibling = tempSample + "_secret";
+        string tempSub = Path.Combine(tempSample, "sub");
+        Directory.CreateDirectory(tempSub);
+        Directory.CreateDirectory(tempSibling);
         try {
             string okPath = ValidateLocalDir(tempSample + "\\");
             if (!string.Equals(okPath, tempSample, StringComparison.OrdinalIgnoreCase)) {
                 throw new Exception("LocalPythonRunner altered valid local directory: " + okPath);
             }
+            ValidateGrantedLocalDir(tempSample, tempSample);
+            ValidateGrantedLocalDir(tempSub, tempSample);
+            foreach (string escaped in new[] { tempSibling, tempSample + @"\..\" + Path.GetFileName(tempSibling) }) {
+                bool rejected = false;
+                try { ValidateGrantedLocalDir(escaped, tempSample); } catch { rejected = true; }
+                if (!rejected) throw new Exception("ValidateGrantedLocalDir accepted escaped path: " + escaped);
+            }
         } finally {
             try { Directory.Delete(tempSample, true); } catch {}
+            try { Directory.Delete(tempSibling, true); } catch {}
         }
 
         string retouchScript = ResolveScriptPath("retouch_batch");

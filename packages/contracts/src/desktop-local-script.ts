@@ -541,6 +541,7 @@ export type DesktopPolledScriptJob = {
   scriptKind: LocalScriptKind;
   title: string;
   params: Record<string, unknown>;
+  workspaceGrantRoot?: string;
 };
 
 export const desktopFolderPickStatuses = [
