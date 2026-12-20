@@ -3501,6 +3501,7 @@ export function PersonalAssistantProvider({
         "employees",
         "goals",
         "knowledge",
+        "assets",
         "plugins",
         "cli",
       ].includes(target || "") ||
@@ -3573,7 +3574,8 @@ export function PersonalAssistantProvider({
       );
       selectSection("employees");
     } else if (target === "knowledge") selectSection("knowledge");
-    else if (target === "plugins" || target === "cli") selectSection(target);
+    else if (target === "assets" || target === "plugins" || target === "cli")
+      selectSection(target);
     else if (target === "tasks") selectSection("tasks");
     else openPanel("chat");
     // React to navigation, not to changing voice/session state.

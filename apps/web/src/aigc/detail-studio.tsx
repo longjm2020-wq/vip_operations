@@ -4,7 +4,7 @@
  * 2. 编排与底图（并发底图生成进度 + 单模块状态点与独立重绘）
  * 3. 排版与导出（手机长图沉浸预演 + 0 元秒改商业样式与文字 + 平台切片 ZIP 下载）
  */
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Alert,
   App,
@@ -15,21 +15,32 @@ import {
   Empty,
   Form,
   Input,
+  Modal,
   Progress,
   Segmented,
   Select,
   Space,
+  Spin,
+  Tag,
   Tooltip,
 } from "antd";
 import {
   ArrowRightOutlined,
+  BookOutlined,
+  CloudUploadOutlined,
   DeleteOutlined,
   DownloadOutlined,
+  EnvironmentOutlined,
+  FolderOpenOutlined,
   PlusOutlined,
   ReloadOutlined,
   SaveOutlined,
   SearchOutlined,
+  SkinOutlined,
+  ToolOutlined,
+  UserOutlined,
 } from "@ant-design/icons";
+import { queryClient } from "../api";
 import { AssetInput } from "./components";
 import { assetUrl, studioApi, stateText, type Item } from "./api";
 import "./detail-studio.css";
@@ -44,6 +55,81 @@ export interface DetailStudioProps {
 }
 
 type StudioStep = "setup" | "generate" | "compose";
+type ProductionMode = "model_retouch" | "flatlay_ai";
+type FlatlaySlot = "front" | "back" | "side" | "detail";
+type LibraryTab = "characters" | "scenes" | "knowledge" | "creative" | "groups";
+
+const FLATLAY_SLOT_CONFIG: ReadonlyArray<{
+  key: FlatlaySlot;
+  label: string;
+  shortLabel: string;
+}> = [
+  { key: "front", label: "正面平铺 / 挂拍", shortLabel: "正面" },
+  { key: "back", label: "背面平铺 / 挂拍", shortLabel: "背面" },
+  { key: "side", label: "侧面 / 廓形平铺", shortLabel: "侧面" },
+  { key: "detail", label: "高清细节特写", shortLabel: "细节" },
+];
+
+const EMPTY_FLATLAY = { front: [] as string[], back: [] as string[], side: [] as string[], detail: [] as string[] };
+
+interface LibraryCharacterItem {
+  id: string;
+  name: string;
+  persona: string;
+  authorized: boolean;
+  voiceName: string;
+  views: Array<{ slot: string; label: string; assetId: string; url: string }>;
+}
+
+interface LibraryCreativeItem {
+  id: string;
+  kind: "garment" | "prop" | "scene";
+  name: string;
+  description: string;
+  tags: string[];
+  hasImage: boolean;
+  previewUrl?: string;
+}
+
+interface LibraryKnowledgeItem {
+  id: string;
+  title: string;
+  category: string;
+  tags: string[];
+  version: number;
+  updatedAt: string;
+  excerpt: string;
+}
+
+interface LibraryGroupItem {
+  id: string;
+  kind: string;
+  name: string;
+  origin: "detail" | "personal";
+  revision: string;
+  updatedAt: string;
+  imageCount: number;
+  coverUrl?: string;
+  documentCount: number;
+  summary: string;
+}
+
+interface DetailLibrariesPayload {
+  characters: LibraryCharacterItem[];
+  scenes: LibraryCreativeItem[];
+  garments: LibraryCreativeItem[];
+  props: LibraryCreativeItem[];
+  knowledgeAvailable: boolean;
+  knowledgeNotes: LibraryKnowledgeItem[];
+  assetGroups: LibraryGroupItem[];
+}
+
+const GROUP_KIND_LABELS: Record<string, string> = {
+  brand: "品牌",
+  person: "人物",
+  product: "商品",
+  scene: "场景",
+};
 
 const PLATFORM_OPTIONS = [
   {
@@ -103,6 +189,8 @@ export function DetailStudio({
   const [draft, setDraft] = useState<Item>(() => ({
     ...initial,
     renderMode: initial.renderMode || "layered",
+    productionMode: (initial.productionMode as ProductionMode) || "flatlay_ai",
+    flatlayAssets: initial.flatlayAssets || { ...EMPTY_FLATLAY },
     platformPreset: initial.platformPreset || "taobao",
   }));
   const [step, setStep] = useState<StudioStep>(() =>
@@ -118,6 +206,7 @@ export function DetailStudio({
   );
   const [previewMode, setPreviewMode] = useState<"composed" | "raw">("composed");
   const [globalTheme, setGlobalTheme] = useState<string>("editorial_light");
+  const [autoRetouch, setAutoRetouch] = useState(true);
   const [busy, setBusy] = useState("");
   const [compiled, setCompiled] = useState<Item>();
   const [archiveQuery, setArchiveQuery] = useState("");
@@ -128,6 +217,138 @@ export function DetailStudio({
     items: Record<string, { score: number; grade: "pass" | "warn" | "fail"; summary: string; checks: Array<{ key: string; label: string; status: "pass" | "warn" | "fail"; detail: string; metric?: string }> }>;
   }>();
   const [qaOnlyIssues, setQaOnlyIssues] = useState(false);
+
+  // 工作台创作资产库 & 知识库选择器状态
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [libraryTab, setLibraryTab] = useState<LibraryTab>("characters");
+  const [libraryQuery, setLibraryQuery] = useState("");
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [libraryImportingId, setLibraryImportingId] = useState("");
+  const [libraries, setLibraries] = useState<DetailLibrariesPayload>({
+    characters: [],
+    scenes: [],
+    garments: [],
+    props: [],
+    knowledgeAvailable: true,
+    knowledgeNotes: [],
+    assetGroups: [],
+  });
+  const [characterImportMode, setCharacterImportMode] = useState<"replace" | "append">("replace");
+  const [knowledgeTargetKind, setKnowledgeTargetKind] = useState<"brand" | "product" | "scene" | "person">("brand");
+  const [knowledgeApplyExtracted, setKnowledgeApplyExtracted] = useState(true);
+  const [creativeTargetKind, setCreativeTargetKind] = useState<"product" | "brand" | "scene">("product");
+  const [creativeFlatlaySlot, setCreativeFlatlaySlot] = useState<FlatlaySlot | undefined>(undefined);
+
+  // 反向沉淀至工作台创作资产库弹窗状态
+  const [syncVaultOpen, setSyncVaultOpen] = useState(false);
+  const [syncVaultKind, setSyncVaultKind] = useState<"garment" | "prop" | "scene">("scene");
+  const [syncVaultAssetId, setSyncVaultAssetId] = useState("");
+  const [syncVaultName, setSyncVaultName] = useState("");
+  const [syncVaultDesc, setSyncVaultDesc] = useState("");
+  const [syncVaultTags, setSyncVaultTags] = useState("");
+  const [syncVaultBusy, setSyncVaultBusy] = useState(false);
+
+  const loadLibraries = useCallback(
+    async (query = "") => {
+      setLibraryLoading(true);
+      try {
+        const res = (await studioApi(
+          `/detail-projects/libraries?q=${encodeURIComponent(query.trim())}`,
+        )) as DetailLibrariesPayload;
+        setLibraries({
+          characters: res.characters || [],
+          scenes: res.scenes || [],
+          garments: res.garments || [],
+          props: res.props || [],
+          knowledgeAvailable: res.knowledgeAvailable !== false,
+          knowledgeNotes: res.knowledgeNotes || [],
+          assetGroups: res.assetGroups || [],
+        });
+      } catch (e: unknown) {
+        message.error(e instanceof Error ? e.message : "读取创作资产库与知识库失败");
+      } finally {
+        setLibraryLoading(false);
+      }
+    },
+    [message],
+  );
+
+  useEffect(() => {
+    if (!libraryOpen) return;
+    const timer = window.setTimeout(() => {
+      void loadLibraries(libraryQuery);
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [libraryOpen, libraryQuery, loadLibraries]);
+
+  const openLibraryModal = (
+    tab: LibraryTab,
+    options?: {
+      knowledgeTarget?: "brand" | "product" | "scene" | "person";
+      creativeTarget?: "product" | "brand" | "scene";
+      flatlaySlot?: FlatlaySlot;
+    },
+  ) => {
+    setLibraryTab(tab);
+    if (options?.knowledgeTarget) setKnowledgeTargetKind(options.knowledgeTarget);
+    if (options?.creativeTarget) setCreativeTargetKind(options.creativeTarget);
+    setCreativeFlatlaySlot(options?.flatlaySlot);
+    setLibraryOpen(true);
+  };
+
+  const productionMode: ProductionMode =
+    draft.productionMode === "model_retouch" ? "model_retouch" : "flatlay_ai";
+  const isModelRetouch = productionMode === "model_retouch";
+
+  const patchFlatlay = (slot: FlatlaySlot, ids: string[]) => {
+    setDraft((prev: Item) => {
+      const nextFlatlay = {
+        front: prev.flatlayAssets?.front || [],
+        back: prev.flatlayAssets?.back || [],
+        side: prev.flatlayAssets?.side || [],
+        detail: prev.flatlayAssets?.detail || [],
+        [slot]: ids,
+      };
+      const merged = [
+        ...new Set([
+          ...nextFlatlay.front,
+          ...nextFlatlay.back,
+          ...nextFlatlay.side,
+          ...nextFlatlay.detail,
+        ]),
+      ].slice(0, 30);
+      return {
+        ...prev,
+        flatlayAssets: nextFlatlay,
+        assets: { ...prev.assets, product: merged },
+      };
+    });
+    onDirty(true);
+  };
+
+  const goQuickRetouchCompose = async () => {
+    setBusy("compose");
+    try {
+      await save();
+      const res = await studioApi(`/detail-projects/${draft.id}/compose`, "POST", {
+        theme: globalTheme,
+        autoRetouch: true,
+      });
+      if (res?.project) {
+        setDraft(res.project);
+        setOutputs(res.project.jobs || []);
+      }
+      setPreviewMode("composed");
+      setStep("compose");
+      onDirty(false);
+      message.success("已完成全套实拍棚拍精修与矢量排版，可微调文字与导出");
+      refresh();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "快速精修排版失败");
+    } finally {
+      setBusy("");
+    }
+  };
 
   const patch = (values: Item) => {
     setDraft((prev: Item) => ({ ...prev, ...values }));
@@ -283,6 +504,118 @@ export function DetailStudio({
     }
   };
 
+  const importFromLibrary = async (
+    payload: Item,
+    importingKey: string,
+    buildSuccess: (summary: Item) => string,
+  ) => {
+    setLibraryImportingId(importingKey);
+    try {
+      await save();
+      const res = await studioApi(
+        `/detail-projects/${draft.id}/import-library`,
+        "POST",
+        payload,
+      );
+      if (res?.project) {
+        setDraft(res.project);
+        setOutputs(res.project.jobs || []);
+        onDirty(false);
+      }
+      message.success(buildSuccess(res?.summary || {}));
+      refresh();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "导入失败");
+    } finally {
+      setLibraryImportingId("");
+    }
+  };
+
+  const saveBrandGroup = async () => {
+    setBusy("save-brand-group");
+    try {
+      const saved = await save();
+      await studioApi("/detail-asset-library", "POST", {
+        projectId: saved.id,
+        kind: "brand",
+      });
+      message.success("已存为品牌资产组，后续新建详情页可一键套用");
+      if (libraryOpen) void loadLibraries(libraryQuery);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "保存品牌资产组失败");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const openSyncVault = (
+    kind: "garment" | "prop" | "scene",
+    assetId: string,
+    defaultName: string,
+    defaultDesc = "",
+  ) => {
+    setSyncVaultKind(kind);
+    setSyncVaultAssetId(assetId);
+    setSyncVaultName(defaultName);
+    setSyncVaultDesc(defaultDesc);
+    setSyncVaultTags("");
+    setSyncVaultOpen(true);
+  };
+
+  const submitSyncToVault = async () => {
+    const cleanName = syncVaultName.trim();
+    if (!cleanName) {
+      message.warning("请填写保存到创作资产库的名称");
+      return;
+    }
+    setSyncVaultBusy(true);
+    try {
+      await save();
+      const tags = syncVaultTags
+        .split(/[,，、\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 12);
+      await studioApi(`/detail-projects/${draft.id}/sync-to-vault`, "POST", {
+        kind: syncVaultKind,
+        assetId: syncVaultAssetId,
+        name: cleanName,
+        description: syncVaultDesc.trim(),
+        tags,
+      });
+      await queryClient.invalidateQueries({ queryKey: ["creative-assets"] });
+      message.success(
+        `已存入工作台「${syncVaultKind === "scene" ? "品牌场景库" : syncVaultKind === "prop" ? "品牌道具库" : "品牌服饰库"}」`,
+      );
+      setSyncVaultOpen(false);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "同步至创作资产库失败");
+    } finally {
+      setSyncVaultBusy(false);
+    }
+  };
+
+  const removeLinkedKnowledge = (noteId: string, title: string) => {
+    const docName = `[知识库] ${title}`;
+    const prevNotes: Item[] = draft.linkedLibraries?.knowledgeNotes || [];
+    const nextNotes = prevNotes.filter((n) => n.id !== noteId);
+    const nextDocs = Object.fromEntries(
+      ["brand", "product", "scene", "person"].map((k) => [
+        k,
+        ((draft.assetDocuments?.[k] || []) as Item[]).filter(
+          (d) => d.name !== docName,
+        ),
+      ]),
+    );
+    patch({
+      assetDocuments: nextDocs,
+      linkedLibraries: {
+        ...draft.linkedLibraries,
+        knowledgeNotes: nextNotes,
+      },
+    });
+  };
+
   const patchModule = (moduleId: string, updater: (m: Item) => Item) => {
     patch({
       modules: modules.map((m) => (m.id === moduleId ? updater(m) : m)),
@@ -366,15 +699,30 @@ export function DetailStudio({
         >
           自动质检
         </Button>
+        {isModelRetouch && (
+          <Button
+            loading={busy === "compose"}
+            disabled={!enabledModules.length}
+            onClick={() => void goQuickRetouchCompose()}
+          >
+            直接棚拍精修排版 →
+          </Button>
+        )}
         <Button
           type="primary"
           loading={busy === "generate"}
           disabled={!imageModel?.configured || !enabledModules.length}
           onClick={() =>
-            void runAction("generate", {}, "已并发提交底图生成队列（最多 4 路并行）")
+            void runAction(
+              "generate",
+              {},
+              isModelRetouch
+                ? "已并发提交真人实拍商业精修队列"
+                : "已并发提交底图生成队列（最多 4 路并行）",
+            )
           }
         >
-          一键生成底图
+          {isModelRetouch ? "AI 商业精修底图" : "一键生成底图"}
         </Button>
         <Button
           icon={<ArrowRightOutlined />}
@@ -397,7 +745,7 @@ export function DetailStudio({
           onClick={() =>
             void runAction(
               "compose",
-              { theme: globalTheme },
+              { theme: globalTheme, autoRetouch: isModelRetouch ? autoRetouch : false },
               "已免费刷新全部模块排版",
             )
           }
@@ -449,16 +797,20 @@ export function DetailStudio({
         </div>
 
         <div className="dst-topbar-actions">
-          <Select
+          <Select<number>
             size="small"
             placeholder="历史版本"
             style={{ width: 148 }}
-            value={null}
+            value={undefined}
             options={(draft.versions || []).map((v: Item) => ({
               value: v.version,
               label: `版本 ${v.version} · ${v.reason || "快照"}`,
             }))}
-            onChange={(version) => void runAction("restore", { version }, "已恢复历史版本")}
+            onChange={(version) => {
+              if (version !== undefined) {
+                void runAction("restore", { version }, "已恢复历史版本");
+              }
+            }}
           />
           <Button
             size="small"
@@ -491,7 +843,41 @@ export function DetailStudio({
       )}
 
       {step === "setup" && (
-        <div className="dst-setup-grid">
+        <>
+          <div className="dst-mode-banner" role="radiogroup" aria-label="详情页制作模式">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={isModelRetouch}
+              className={`dst-mode-card${isModelRetouch ? " is-selected" : ""}`}
+              onClick={() => patch({ productionMode: "model_retouch" })}
+            >
+              <div className="dst-mode-card-head">
+                <strong>模式一 · 真人模特实拍精修排版</strong>
+                <span className="dst-mode-badge">{isModelRetouch ? "当前模式" : "可选"}</span>
+              </div>
+              <p>
+                已有真人模特身穿实拍图。AI 执行商业光影与背景精修并严格保留五官与版型，支持一键 0 元棚拍精修直出排版。
+              </p>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!isModelRetouch}
+              className={`dst-mode-card${!isModelRetouch ? " is-selected" : ""}`}
+              onClick={() => patch({ productionMode: "flatlay_ai" })}
+            >
+              <div className="dst-mode-card-head">
+                <strong>模式二 · 平铺多视角纯 AI 策划设计</strong>
+                <span className="dst-mode-badge">{!isModelRetouch ? "当前模式" : "可选"}</span>
+              </div>
+              <p>
+                无真人模特，仅提供正面 / 背面 / 侧面平铺图与高清细节。纯 AI 策划静物陈列大片，也可按需选用角色库虚拟试穿。
+              </p>
+            </button>
+          </div>
+
+          <div className="dst-setup-grid">
           <section className="dst-card">
             <div className="dst-card-head">
               <h3>商品档案直连与基础资料</h3>
@@ -583,6 +969,37 @@ export function DetailStudio({
                   />
                 </Form.Item>
               </div>
+              {(draft.linkedLibraries?.knowledgeNotes?.length > 0 ||
+                draft.brand?.name ||
+                draft.brand?.tone) && (
+                <div className="dst-linked-bar">
+                  <span className="dst-linked-label">已引用资料：</span>
+                  {(draft.linkedLibraries?.knowledgeNotes || []).map((note: Item) => (
+                    <Tag
+                      key={note.id}
+                      closable
+                      onClose={() => removeLinkedKnowledge(note.id, note.title)}
+                    >
+                      知识库 · {note.title}
+                    </Tag>
+                  ))}
+                  {draft.brand?.name && (
+                    <Tag>品牌 · {draft.brand.name}</Tag>
+                  )}
+                  {draft.brand?.tone && (
+                    <Tag>调性 · {draft.brand.tone}</Tag>
+                  )}
+                  <Button
+                    type="link"
+                    size="small"
+                    style={{ paddingInline: 4 }}
+                    onClick={() => openLibraryModal("knowledge", { knowledgeTarget: "brand" })}
+                  >
+                    + 引入知识库
+                  </Button>
+                </div>
+              )}
+
               <Form.Item label="已确认卖点（每行一条）">
                 <Input.TextArea
                   rows={3}
@@ -599,35 +1016,369 @@ export function DetailStudio({
               </Form.Item>
             </Form>
 
-            <div className="aigc-upload-grid">
-              {(
-                [
-                  ["product", "商品原图", "product"],
-                  ["person", "人物原图", "model"],
-                  ["brand", "品牌素材", "product"],
-                  ["scene", "场景素材", "scene"],
-                ] as const
-              ).map(([key, label, kind]) => (
-                <AssetInput
-                  key={key}
-                  label={label}
-                  kind={kind}
-                  files={(draft.assets?.[key] || []).map((id: string) => ({
-                    path: id,
-                    name: label,
-                    mime: "image/jpeg",
-                  }))}
-                  onChange={(files) =>
-                    patch({
-                      assets: {
-                        ...draft.assets,
-                        [key]: files.map((f) => f.path),
-                      },
-                    })
-                  }
-                />
-              ))}
-            </div>
+            {isModelRetouch ? (
+              <>
+                <div className="dst-mode-hint">
+                  模式一支持「AI 商业精修换景」与「免 AI 棚拍暗房精修直出」两种出图方式，策划时会将实拍图自动分配到各屏。
+                </div>
+                <div className="aigc-upload-grid">
+                  {(
+                    [
+                      ["person", "真人模特实拍图（核心）", "model"],
+                      ["product", "商品补图 / 细节参考（可选）", "product"],
+                      ["brand", "品牌素材", "product"],
+                      ["scene", "场景素材（可选 · 换景参考）", "scene"],
+                    ] as const
+                  ).map(([key, label, kind]) => {
+                    const currentIds: string[] = draft.assets?.[key] || [];
+                    const canSaveBrandGroup =
+                      key === "brand" &&
+                      (currentIds.length > 0 ||
+                        Boolean(draft.brand?.name || draft.brand?.tone || draft.brand?.intro || draft.brand?.story) ||
+                        Boolean(draft.assetDocuments?.brand?.length));
+                    const headerExtra =
+                      key === "product" ? (
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<SkinOutlined />}
+                          onClick={() => openLibraryModal("creative", { creativeTarget: "product" })}
+                        >
+                          服饰库
+                        </Button>
+                      ) : key === "person" ? (
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<UserOutlined />}
+                          onClick={() => openLibraryModal("characters")}
+                        >
+                          角色库
+                        </Button>
+                      ) : key === "brand" ? (
+                        <>
+                          <Button
+                            size="small"
+                            type="text"
+                            icon={<BookOutlined />}
+                            onClick={() =>
+                              openLibraryModal("knowledge", { knowledgeTarget: "brand" })
+                            }
+                          >
+                            知识库 / 品牌库
+                          </Button>
+                          {canSaveBrandGroup && (
+                            <Button
+                              size="small"
+                              type="text"
+                              loading={busy === "save-brand-group"}
+                              onClick={() => void saveBrandGroup()}
+                            >
+                              存为品牌组
+                            </Button>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <Button
+                            size="small"
+                            type="text"
+                            icon={<EnvironmentOutlined />}
+                            onClick={() => openLibraryModal("scenes", { creativeTarget: "scene" })}
+                          >
+                            场景库
+                          </Button>
+                          {currentIds.length > 0 && (
+                            <Tooltip title="把当前场景图沉淀到工作台「品牌场景库」以便全站复用">
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<CloudUploadOutlined />}
+                                onClick={() =>
+                                  openSyncVault(
+                                    "scene",
+                                    currentIds[0],
+                                    draft.scene?.name || `${draft.product?.name || "商品"}场景`,
+                                    draft.scene?.notes || "",
+                                  )
+                                }
+                              >
+                                存入场景库
+                              </Button>
+                            </Tooltip>
+                          )}
+                        </>
+                      );
+
+                    const metaStrip =
+                      key === "person" && (draft.person?.name || draft.linkedLibraries?.character?.name) ? (
+                        <div className="dst-lib-meta-strip">
+                          <strong>{draft.person?.name || draft.linkedLibraries?.character?.name}</strong>
+                          <span className="dst-lib-meta-text">
+                            {draft.person?.identityNotes || "已关联角色资料"}
+                          </span>
+                        </div>
+                      ) : key === "scene" && (draft.scene?.name || draft.scene?.notes) ? (
+                        <div className="dst-lib-meta-strip">
+                          <strong>{draft.scene?.name || draft.scene?.preset || "已选场景"}</strong>
+                          <span className="dst-lib-meta-text">
+                            {draft.scene?.notes || "已关联场景说明"}
+                          </span>
+                        </div>
+                      ) : key === "brand" && (draft.assetDocuments?.brand?.length > 0 || draft.brand?.name) ? (
+                        <div className="dst-lib-meta-strip">
+                          <strong>{draft.brand?.name || "品牌资料"}</strong>
+                          <span className="dst-lib-meta-text">
+                            {draft.assetDocuments?.brand?.length
+                              ? `已挂载 ${draft.assetDocuments.brand.length} 份参考文档`
+                              : draft.brand?.tone || draft.brand?.intro || "已设置品牌资料"}
+                          </span>
+                        </div>
+                      ) : undefined;
+
+                    return (
+                      <AssetInput
+                        key={key}
+                        label={label}
+                        kind={kind}
+                        headerExtra={headerExtra}
+                        metaStrip={metaStrip}
+                        files={currentIds.map((id: string) => ({
+                          path: id,
+                          name: label,
+                          mime: "image/jpeg",
+                        }))}
+                        onChange={(files) =>
+                          patch({
+                            assets: {
+                              ...draft.assets,
+                              [key]: files.map((f) => f.path),
+                            },
+                          })
+                        }
+                      />
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="dst-flatlay-section">
+                  <div className="dst-sub-head">
+                    <strong>产品多视角平铺与细节图</strong>
+                    <span>系统按视角自动匹配正 / 背 / 侧面与细节屏</span>
+                  </div>
+                  <div className="dst-flatlay-grid">
+                    {FLATLAY_SLOT_CONFIG.map((slot) => {
+                      const slotIds: string[] = draft.flatlayAssets?.[slot.key] || [];
+                      return (
+                        <AssetInput
+                          key={slot.key}
+                          label={slot.label}
+                          kind="product"
+                          headerExtra={
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={<SkinOutlined />}
+                              onClick={() =>
+                                openLibraryModal("creative", {
+                                  creativeTarget: "product",
+                                  flatlaySlot: slot.key,
+                                })
+                              }
+                            >
+                              服饰库
+                            </Button>
+                          }
+                          files={slotIds.map((id: string) => ({
+                            path: id,
+                            name: slot.shortLabel,
+                            mime: "image/jpeg",
+                          }))}
+                          onChange={(files) =>
+                            patchFlatlay(
+                              slot.key,
+                              files.map((f) => f.path),
+                            )
+                          }
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="dst-aux-grid">
+                  {(() => {
+                    const brandIds: string[] = draft.assets?.brand || [];
+                    const sceneIds: string[] = draft.assets?.scene || [];
+                    const personIds: string[] = draft.assets?.person || [];
+                    const canSaveBrandGroup =
+                      brandIds.length > 0 ||
+                      Boolean(draft.brand?.name || draft.brand?.tone || draft.brand?.intro || draft.brand?.story) ||
+                      Boolean(draft.assetDocuments?.brand?.length);
+                    return (
+                      <>
+                        <AssetInput
+                          label="品牌素材"
+                          kind="product"
+                          headerExtra={
+                            <>
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<BookOutlined />}
+                                onClick={() =>
+                                  openLibraryModal("knowledge", { knowledgeTarget: "brand" })
+                                }
+                              >
+                                知识库 / 品牌库
+                              </Button>
+                              {canSaveBrandGroup && (
+                                <Button
+                                  size="small"
+                                  type="text"
+                                  loading={busy === "save-brand-group"}
+                                  onClick={() => void saveBrandGroup()}
+                                >
+                                  存为品牌组
+                                </Button>
+                              )}
+                            </>
+                          }
+                          metaStrip={
+                            draft.assetDocuments?.brand?.length > 0 || draft.brand?.name ? (
+                              <div className="dst-lib-meta-strip">
+                                <strong>{draft.brand?.name || "品牌资料"}</strong>
+                                <span className="dst-lib-meta-text">
+                                  {draft.assetDocuments?.brand?.length
+                                    ? `已挂载 ${draft.assetDocuments.brand.length} 份参考文档`
+                                    : draft.brand?.tone || draft.brand?.intro || "已设置品牌资料"}
+                                </span>
+                              </div>
+                            ) : undefined
+                          }
+                          files={brandIds.map((id: string) => ({
+                            path: id,
+                            name: "品牌素材",
+                            mime: "image/jpeg",
+                          }))}
+                          onChange={(files) =>
+                            patch({
+                              assets: {
+                                ...draft.assets,
+                                brand: files.map((f) => f.path),
+                              },
+                            })
+                          }
+                        />
+                        <AssetInput
+                          label="场景素材"
+                          kind="scene"
+                          headerExtra={
+                            <>
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<EnvironmentOutlined />}
+                                onClick={() => openLibraryModal("scenes", { creativeTarget: "scene" })}
+                              >
+                                场景库
+                              </Button>
+                              {sceneIds.length > 0 && (
+                                <Tooltip title="把当前场景图沉淀到工作台「品牌场景库」以便全站复用">
+                                  <Button
+                                    size="small"
+                                    type="text"
+                                    icon={<CloudUploadOutlined />}
+                                    onClick={() =>
+                                      openSyncVault(
+                                        "scene",
+                                        sceneIds[0],
+                                        draft.scene?.name || `${draft.product?.name || "商品"}场景`,
+                                        draft.scene?.notes || "",
+                                      )
+                                    }
+                                  >
+                                    存入场景库
+                                  </Button>
+                                </Tooltip>
+                              )}
+                            </>
+                          }
+                          metaStrip={
+                            draft.scene?.name || draft.scene?.notes ? (
+                              <div className="dst-lib-meta-strip">
+                                <strong>{draft.scene?.name || draft.scene?.preset || "已选场景"}</strong>
+                                <span className="dst-lib-meta-text">
+                                  {draft.scene?.notes || "已关联场景说明"}
+                                </span>
+                              </div>
+                            ) : undefined
+                          }
+                          files={sceneIds.map((id: string) => ({
+                            path: id,
+                            name: "场景素材",
+                            mime: "image/jpeg",
+                          }))}
+                          onChange={(files) =>
+                            patch({
+                              assets: {
+                                ...draft.assets,
+                                scene: files.map((f) => f.path),
+                              },
+                            })
+                          }
+                        />
+                        <div className="dst-aux-span">
+                          <AssetInput
+                            label="AI 虚拟模特（可选）"
+                            kind="model"
+                            headerExtra={
+                              <Button
+                                size="small"
+                                type="text"
+                                icon={<UserOutlined />}
+                                onClick={() => openLibraryModal("characters")}
+                              >
+                                角色库
+                              </Button>
+                            }
+                            metaStrip={
+                              <div className="dst-lib-meta-strip">
+                                <strong>
+                                  {personIds.length
+                                    ? draft.person?.name || draft.linkedLibraries?.character?.name || "已选虚拟模特"
+                                    : "静物模式"}
+                                </strong>
+                                <span className="dst-lib-meta-text">
+                                  {personIds.length
+                                    ? "已开启 AI 虚拟试穿，按角度匹配平铺商品图"
+                                    : "不选则生成纯商品高级静物大片，选角色后自动 AI 虚拟试穿"}
+                                </span>
+                              </div>
+                            }
+                            files={personIds.map((id: string) => ({
+                              path: id,
+                              name: "虚拟模特",
+                              mime: "image/jpeg",
+                            }))}
+                            onChange={(files) =>
+                              patch({
+                                assets: {
+                                  ...draft.assets,
+                                  person: files.map((f) => f.path),
+                                },
+                              })
+                            }
+                          />
+                        </div>
+                      </>
+                    );
+                  })()}
+                </div>
+              </>
+            )}
           </section>
 
           <section className="dst-card">
@@ -750,6 +1501,66 @@ export function DetailStudio({
                           }
                         />
                       </Form.Item>
+                      <Form.Item label="品牌简介">
+                        <Input.TextArea
+                          rows={2}
+                          value={draft.brand?.intro}
+                          onChange={(e) =>
+                            patch({ brand: { ...draft.brand, intro: e.target.value } })
+                          }
+                        />
+                      </Form.Item>
+                      <Form.Item label="品牌故事">
+                        <Input.TextArea
+                          rows={2}
+                          value={draft.brand?.story}
+                          onChange={(e) =>
+                            patch({ brand: { ...draft.brand, story: e.target.value } })
+                          }
+                        />
+                      </Form.Item>
+                      <Form.Item label="人物名称">
+                        <Input
+                          value={draft.person?.name}
+                          onChange={(e) =>
+                            patch({ person: { ...draft.person, name: e.target.value } })
+                          }
+                        />
+                      </Form.Item>
+                      <Form.Item label="人物设定">
+                        <Input.TextArea
+                          rows={2}
+                          value={draft.person?.identityNotes}
+                          onChange={(e) =>
+                            patch({
+                              person: { ...draft.person, identityNotes: e.target.value },
+                            })
+                          }
+                        />
+                      </Form.Item>
+                      <Form.Item label="场景名称">
+                        <Input
+                          value={draft.scene?.name}
+                          onChange={(e) =>
+                            patch({
+                              scene: {
+                                ...draft.scene,
+                                name: e.target.value,
+                                preset: e.target.value || draft.scene?.preset || "智能适配",
+                              },
+                            })
+                          }
+                        />
+                      </Form.Item>
+                      <Form.Item label="场景说明">
+                        <Input.TextArea
+                          rows={2}
+                          value={draft.scene?.notes}
+                          onChange={(e) =>
+                            patch({ scene: { ...draft.scene, notes: e.target.value } })
+                          }
+                        />
+                      </Form.Item>
                       {draft.mode === "template_clone" && (
                         <>
                           <AssetInput
@@ -815,6 +1626,7 @@ export function DetailStudio({
             />
           </section>
         </div>
+        </>
       )}
 
       {step !== "setup" && qaResult && (
@@ -840,6 +1652,7 @@ export function DetailStudio({
         <>
           <div className="dst-generate-summary">
             <div className="dst-generate-meta">
+              <Tag>{isModelRetouch ? "模式一：真人实拍精修" : "模式二：平铺纯 AI 策划"}</Tag>
               <strong>{stats.done} / {stats.total} 屏就绪</strong>
               <span>生成中 {stats.running}</span>
               {stats.failed > 0 && <span style={{ color: "#ef4444" }}>失败 {stats.failed}</span>}
@@ -957,11 +1770,85 @@ export function DetailStudio({
                     }
                   />
                 )}
+                {selectedModule && !PURE_DATA_TYPES.has(selectedModule.type) && (() => {
+                  const candidatePool: Array<{ id: string; tag: string }> = isModelRetouch
+                    ? (draft.assets?.person?.length
+                        ? draft.assets.person
+                        : draft.assets?.product || []
+                      ).map((id: string, idx: number) => ({ id, tag: `实拍${idx + 1}` }))
+                    : FLATLAY_SLOT_CONFIG.flatMap((slot) =>
+                        (draft.flatlayAssets?.[slot.key] || []).map((id: string) => ({
+                          id,
+                          tag: slot.shortLabel,
+                        })),
+                      );
+                  const bindingKey = isModelRetouch
+                    ? draft.assets?.person?.length
+                      ? "person_asset_ids"
+                      : "product_asset_ids"
+                    : "product_asset_ids";
+                  const currentBound: string[] =
+                    selectedModule.asset_bindings?.[bindingKey] || [];
+                  if (!candidatePool.length) return null;
+                  return (
+                    <div className="dst-bind-strip">
+                      <div className="dst-bind-strip-head">
+                        <strong>
+                          {isModelRetouch
+                            ? "本屏选用真人实拍图"
+                            : "本屏绑定平铺视角图（点击增减）"}
+                        </strong>
+                        <span>已选 {currentBound.length} 张</span>
+                      </div>
+                      <div className="dst-bind-thumbs">
+                        {candidatePool.map((item) => {
+                          const selected = currentBound.includes(item.id);
+                          return (
+                            <button
+                              key={`${item.tag}-${item.id}`}
+                              type="button"
+                              className={`dst-bind-thumb${selected ? " is-selected" : ""}`}
+                              onClick={() =>
+                                patchModule(selectedModule.id, (m) => {
+                                  const prevIds: string[] =
+                                    m.asset_bindings?.[bindingKey] || [];
+                                  const nextIds = isModelRetouch
+                                    ? [item.id]
+                                    : selected
+                                      ? prevIds.filter((x) => x !== item.id)
+                                      : [...prevIds, item.id];
+                                  return {
+                                    ...m,
+                                    asset_bindings: {
+                                      ...m.asset_bindings,
+                                      [bindingKey]: nextIds,
+                                    },
+                                  };
+                                })
+                              }
+                            >
+                              <img src={`${assetUrl(item.id)}?preview=1`} alt={item.tag} />
+                              <span className="dst-bind-thumb-tag">{item.tag}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
                 {selectedModule && (
                   <Space wrap>
                     <Button
                       onClick={() =>
-                        void runAction("compose", { moduleId: selectedModule.id, theme: globalTheme }, "已生成当前屏排版预览")
+                        void runAction(
+                          "compose",
+                          {
+                            moduleId: selectedModule.id,
+                            theme: globalTheme,
+                            autoRetouch: isModelRetouch ? autoRetouch : false,
+                          },
+                          "已生成当前屏排版预览",
+                        )
                       }
                     >
                       快速排版预览（免费）
@@ -976,7 +1863,7 @@ export function DetailStudio({
                         )
                       }
                     >
-                      重绘当前底图
+                      {isModelRetouch ? "AI 精修当前屏" : "重绘当前底图"}
                     </Button>
                   </Space>
                 )}
@@ -1081,6 +1968,17 @@ export function DetailStudio({
                 </div>
               );
             })()}
+
+            {isModelRetouch && (
+              <div style={{ marginBottom: 12 }}>
+                <Checkbox
+                  checked={autoRetouch}
+                  onChange={(e) => setAutoRetouch(e.target.checked)}
+                >
+                  开启实拍商业棚拍精修（曝光 / 白平衡 / 织物微锐化）
+                </Checkbox>
+              </div>
+            )}
 
             <div className="dst-theme-grid">
               {THEME_OPTIONS.map((t) => (
@@ -1246,7 +2144,11 @@ export function DetailStudio({
                     onClick={() =>
                       void runAction(
                         "compose",
-                        { moduleId: selectedModule.id, theme: globalTheme },
+                        {
+                          moduleId: selectedModule.id,
+                          theme: globalTheme,
+                          autoRetouch: isModelRetouch ? autoRetouch : false,
+                        },
                         "当前屏已刷新",
                       )
                     }
@@ -1274,6 +2176,526 @@ export function DetailStudio({
           </section>
         </div>
       )}
+
+      <Modal
+        open={libraryOpen}
+        width={760}
+        title="从工作台创作资产库与知识库导入"
+        onCancel={() => setLibraryOpen(false)}
+        footer={
+          <Space wrap style={{ width: "100%", justifyContent: "space-between" }}>
+            <Space size={12}>
+              <a
+                href="/my-workspace?assistant=assets"
+                target="_blank"
+                rel="noreferrer"
+                style={{ fontSize: 12 }}
+              >
+                管理创作资产库 ↗
+              </a>
+              <a
+                href="/my-workspace?assistant=knowledge"
+                target="_blank"
+                rel="noreferrer"
+                style={{ fontSize: 12 }}
+              >
+                管理知识库 ↗
+              </a>
+            </Space>
+            <Button onClick={() => setLibraryOpen(false)}>关闭</Button>
+          </Space>
+        }
+      >
+        <Segmented
+          block
+          value={libraryTab}
+          onChange={(val) => setLibraryTab(val as LibraryTab)}
+          options={[
+            {
+              value: "characters",
+              label: `形象库 (${libraries.characters.length})`,
+              icon: <UserOutlined />,
+            },
+            {
+              value: "scenes",
+              label: `场景库 (${libraries.scenes.length})`,
+              icon: <EnvironmentOutlined />,
+            },
+            {
+              value: "knowledge",
+              label: `知识库 (${libraries.knowledgeNotes.length})`,
+              icon: <BookOutlined />,
+            },
+            {
+              value: "creative",
+              label: `服饰与道具 (${libraries.garments.length + libraries.props.length})`,
+              icon: <ToolOutlined />,
+            },
+            {
+              value: "groups",
+              label: `资产组 (${libraries.assetGroups.length})`,
+              icon: <FolderOpenOutlined />,
+            },
+          ]}
+        />
+
+        <div className="dst-lib-toolbar">
+          <Input
+            allowClear
+            prefix={<SearchOutlined />}
+            placeholder="搜索角色、场景、服饰道具、知识库标题或正文"
+            value={libraryQuery}
+            onChange={(e) => setLibraryQuery(e.target.value)}
+          />
+          <Button
+            icon={<ReloadOutlined />}
+            loading={libraryLoading}
+            onClick={() => void loadLibraries(libraryQuery)}
+          >
+            刷新
+          </Button>
+        </div>
+
+        {libraryTab === "characters" && (
+          <div className="dst-lib-options">
+            <span>导入方式：</span>
+            <Segmented
+              size="small"
+              value={characterImportMode}
+              onChange={(val) => setCharacterImportMode(val as "replace" | "append")}
+              options={[
+                { value: "replace", label: "替换人物原图" },
+                { value: "append", label: "追加到现有图" },
+              ]}
+            />
+          </div>
+        )}
+
+        {libraryTab === "knowledge" && (
+          <div className="dst-lib-options">
+            <Space size={8} wrap>
+              <span>导入用途：</span>
+              <Select<string>
+                size="small"
+                style={{ width: 148 }}
+                value={knowledgeTargetKind}
+                onChange={(v) =>
+                  setKnowledgeTargetKind(v as "brand" | "product" | "scene" | "person")
+                }
+                options={[
+                  { value: "brand", label: "品牌资料与卖点" },
+                  { value: "product", label: "商品资料与卖点" },
+                  { value: "scene", label: "场景氛围说明" },
+                  { value: "person", label: "人物设定补充" },
+                ]}
+              />
+            </Space>
+            <Checkbox
+              checked={knowledgeApplyExtracted}
+              onChange={(e) => setKnowledgeApplyExtracted(e.target.checked)}
+            >
+              自动提取并回填表单字段
+            </Checkbox>
+          </div>
+        )}
+
+        {libraryTab === "creative" && (
+          <div className="dst-lib-options">
+            <Space size={8} wrap>
+              <span>导入位置：</span>
+              <Segmented
+                size="small"
+                value={creativeTargetKind}
+                onChange={(val) => {
+                  const next = val as "product" | "brand" | "scene";
+                  setCreativeTargetKind(next);
+                  if (next !== "product") setCreativeFlatlaySlot(undefined);
+                }}
+                options={[
+                  { value: "product", label: "商品原图" },
+                  { value: "brand", label: "品牌素材" },
+                  { value: "scene", label: "场景素材" },
+                ]}
+              />
+            </Space>
+            {creativeTargetKind === "product" && !isModelRetouch && (
+              <Space size={6} wrap>
+                <span>平铺视角：</span>
+                <Select<string>
+                  size="small"
+                  allowClear
+                  placeholder="通用商品图"
+                  style={{ width: 132 }}
+                  value={creativeFlatlaySlot}
+                  onChange={(val) => setCreativeFlatlaySlot(val as FlatlaySlot | undefined)}
+                  options={FLATLAY_SLOT_CONFIG.map((slot) => ({
+                    value: slot.key,
+                    label: slot.shortLabel,
+                  }))}
+                />
+              </Space>
+            )}
+          </div>
+        )}
+
+        <Spin spinning={libraryLoading}>
+          {libraryTab === "characters" && (
+            <div className="dst-lib-grid">
+              {libraries.characters.length ? (
+                libraries.characters.map((ch) => (
+                  <div key={ch.id} className="dst-lib-card">
+                    <div className="dst-lib-card-main">
+                      {ch.views[0]?.url ? (
+                        <img src={ch.views[0].url} alt={ch.name} className="dst-lib-thumb" />
+                      ) : (
+                        <div className="dst-lib-thumb-placeholder">
+                          <UserOutlined />
+                        </div>
+                      )}
+                      <div className="dst-lib-card-info">
+                        <strong>{ch.name}</strong>
+                        <small>
+                          {ch.views.length}/4 视角
+                          {ch.voiceName ? ` · 音色 ${ch.voiceName}` : ""}
+                        </small>
+                        <p>{ch.persona || "暂无人设描述"}</p>
+                      </div>
+                    </div>
+                    {ch.views.length > 0 && (
+                      <div className="dst-lib-views">
+                        {ch.views.map((v) => (
+                          <Tooltip key={v.assetId} title={v.label}>
+                            <img src={v.url} alt={v.label} />
+                          </Tooltip>
+                        ))}
+                      </div>
+                    )}
+                    <div className="dst-lib-card-foot">
+                      <span className="dst-lib-tags">
+                        {ch.authorized ? <Tag>已授权出镜</Tag> : null}
+                      </span>
+                      <Button
+                        size="small"
+                        type="primary"
+                        loading={libraryImportingId === `char:${ch.id}`}
+                        disabled={Boolean(libraryImportingId)}
+                        onClick={() =>
+                          void importFromLibrary(
+                            {
+                              source: "character",
+                              characterId: ch.id,
+                              mode: characterImportMode,
+                            },
+                            `char:${ch.id}`,
+                            (s) =>
+                              s.notice
+                                ? String(s.notice)
+                                : `已导入角色「${ch.name}」（${s.importedImages || 0} 张视图${s.unlockedModules ? `，已解锁 ${s.unlockedModules} 个模特模块` : ""}）`,
+                          )
+                        }
+                      >
+                        一键导入
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="dst-lib-empty">
+                  <Empty description="形象库暂无角色，可前往工作台「创作资产库」新建" />
+                </div>
+              )}
+            </div>
+          )}
+
+          {libraryTab === "scenes" && (
+            <div className="dst-lib-grid">
+              {libraries.scenes.length ? (
+                libraries.scenes.map((scene) => (
+                  <div key={scene.id} className="dst-lib-card">
+                    <div className="dst-lib-card-main">
+                      {scene.previewUrl ? (
+                        <img
+                          src={scene.previewUrl}
+                          alt={scene.name}
+                          className="dst-lib-thumb"
+                        />
+                      ) : (
+                        <div className="dst-lib-thumb-placeholder">
+                          <EnvironmentOutlined />
+                        </div>
+                      )}
+                      <div className="dst-lib-card-info">
+                        <strong>{scene.name}</strong>
+                        <p>{scene.description || "无场景描述"}</p>
+                      </div>
+                    </div>
+                    <div className="dst-lib-card-foot">
+                      <div className="dst-lib-tags">
+                        {scene.tags.slice(0, 3).map((tag) => (
+                          <Tag key={tag}>{tag}</Tag>
+                        ))}
+                      </div>
+                      <Button
+                        size="small"
+                        type="primary"
+                        loading={libraryImportingId === `scene:${scene.id}`}
+                        disabled={Boolean(libraryImportingId)}
+                        onClick={() =>
+                          void importFromLibrary(
+                            {
+                              source: "creative_asset",
+                              assetId: scene.id,
+                              targetKind: "scene",
+                              mode: "replace",
+                            },
+                            `scene:${scene.id}`,
+                            (s) =>
+                              `已导入场景「${scene.name}」${s.importedImages ? "及参考图" : "说明"}`,
+                          )
+                        }
+                      >
+                        选为场景
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="dst-lib-empty">
+                  <Empty description="场景库暂无素材，可先在工作台「创作资产库 → 场景库」添加" />
+                </div>
+              )}
+            </div>
+          )}
+
+          {libraryTab === "knowledge" && (
+            <div className="dst-lib-list">
+              {!libraries.knowledgeAvailable ? (
+                <Alert
+                  type="info"
+                  showIcon
+                  title="当前账号尚未开通工作台知识库权限，仍可正常使用形象库、场景库与资产组。"
+                />
+              ) : libraries.knowledgeNotes.length ? (
+                libraries.knowledgeNotes.map((note) => (
+                  <div key={note.id} className="dst-lib-note-row">
+                    <div className="dst-lib-note-copy">
+                      <div className="dst-lib-note-head">
+                        <strong>{note.title}</strong>
+                        <Tag>{note.category}</Tag>
+                        {note.tags.slice(0, 2).map((tag) => (
+                          <Tag key={tag}>{tag}</Tag>
+                        ))}
+                      </div>
+                      <p>{note.excerpt || "（无正文摘要）"}</p>
+                    </div>
+                    <Button
+                      size="small"
+                      type="primary"
+                      loading={libraryImportingId === `note:${note.id}`}
+                      disabled={Boolean(libraryImportingId)}
+                      onClick={() =>
+                        void importFromLibrary(
+                          {
+                            source: "knowledge",
+                            noteId: note.id,
+                            targetKind: knowledgeTargetKind,
+                            applyExtracted: knowledgeApplyExtracted,
+                          },
+                          `note:${note.id}`,
+                          (s) => {
+                            const parts: string[] = [];
+                            if (Array.isArray(s.appliedFields) && s.appliedFields.length) {
+                              parts.push(`已回填${s.appliedFields.join("、")}`);
+                            }
+                            if (s.addedSellingPoints) {
+                              parts.push(`新增 ${s.addedSellingPoints} 条卖点`);
+                            }
+                            if (s.addedTruthFields) {
+                              parts.push(`新增 ${s.addedTruthFields} 项参数`);
+                            }
+                            return parts.length
+                              ? `已引入《${note.title}》（${parts.join("，")}）`
+                              : `已将《${note.title}》挂载为参考文档`;
+                          },
+                        )
+                      }
+                    >
+                      引入
+                    </Button>
+                  </div>
+                ))
+              ) : (
+                <div className="dst-lib-empty">
+                  <Empty description="未找到本人可导入的知识库笔记（保密授权笔记受隔离保护不可导入）" />
+                </div>
+              )}
+            </div>
+          )}
+
+          {libraryTab === "creative" && (
+            <div className="dst-lib-grid">
+              {[...libraries.garments, ...libraries.props].length ? (
+                [...libraries.garments, ...libraries.props].map((item) => (
+                  <div key={item.id} className="dst-lib-card">
+                    <div className="dst-lib-card-main">
+                      {item.previewUrl ? (
+                        <img
+                          src={item.previewUrl}
+                          alt={item.name}
+                          className="dst-lib-thumb"
+                        />
+                      ) : (
+                        <div className="dst-lib-thumb-placeholder">
+                          {item.kind === "garment" ? <SkinOutlined /> : <ToolOutlined />}
+                        </div>
+                      )}
+                      <div className="dst-lib-card-info">
+                        <strong>{item.name}</strong>
+                        <small>{item.kind === "garment" ? "服饰库" : "道具库"}</small>
+                        <p>{item.description || "无描述"}</p>
+                      </div>
+                    </div>
+                    <div className="dst-lib-card-foot">
+                      <div className="dst-lib-tags">
+                        {item.tags.slice(0, 3).map((tag) => (
+                          <Tag key={tag}>{tag}</Tag>
+                        ))}
+                      </div>
+                      <Button
+                        size="small"
+                        type="primary"
+                        loading={libraryImportingId === `creative:${item.id}`}
+                        disabled={Boolean(libraryImportingId)}
+                        onClick={() =>
+                          void importFromLibrary(
+                            {
+                              source: "creative_asset",
+                              assetId: item.id,
+                              targetKind: creativeTargetKind,
+                              mode: "append",
+                              ...(creativeTargetKind === "product" && creativeFlatlaySlot
+                                ? { flatlaySlot: creativeFlatlaySlot }
+                                : {}),
+                            },
+                            `creative:${item.id}`,
+                            () =>
+                              `已将「${item.name}」导入${creativeTargetKind === "brand" ? "品牌素材" : creativeTargetKind === "scene" ? "场景素材" : "商品原图"}`,
+                          )
+                        }
+                      >
+                        导入
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="dst-lib-empty">
+                  <Empty description="服饰库与道具库暂无素材" />
+                </div>
+              )}
+            </div>
+          )}
+
+          {libraryTab === "groups" && (
+            <div className="dst-lib-grid">
+              {libraries.assetGroups.length ? (
+                libraries.assetGroups.map((group) => (
+                  <div key={group.id} className="dst-lib-card">
+                    <div className="dst-lib-card-main">
+                      {group.coverUrl ? (
+                        <img
+                          src={group.coverUrl}
+                          alt={group.name}
+                          className="dst-lib-thumb"
+                        />
+                      ) : (
+                        <div className="dst-lib-thumb-placeholder">
+                          <FolderOpenOutlined />
+                        </div>
+                      )}
+                      <div className="dst-lib-card-info">
+                        <strong>{group.name}</strong>
+                        <small>
+                          {GROUP_KIND_LABELS[group.kind] || group.kind}资产组 · {group.imageCount} 图
+                          {group.documentCount ? ` · ${group.documentCount} 文档` : ""}
+                        </small>
+                        <p>{group.summary || "长期复用的详情页资产组"}</p>
+                      </div>
+                    </div>
+                    <div className="dst-lib-card-foot">
+                      <Tag>{group.origin === "personal" ? "个人库" : "详情页组"}</Tag>
+                      <Button
+                        size="small"
+                        type="primary"
+                        loading={libraryImportingId === `group:${group.id}`}
+                        disabled={Boolean(libraryImportingId)}
+                        onClick={() =>
+                          void importFromLibrary(
+                            { source: "detail_group", groupId: group.id },
+                            `group:${group.id}`,
+                            () => `已套用资产组「${group.name}」`,
+                          )
+                        }
+                      >
+                        一键套用
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              ) : (
+                <div className="dst-lib-empty">
+                  <Empty description="暂无长期资产组，可在品牌素材区点击「存为品牌组」沉淀" />
+                </div>
+              )}
+            </div>
+          )}
+        </Spin>
+      </Modal>
+
+      <Modal
+        open={syncVaultOpen}
+        title="沉淀到工作台创作资产库"
+        onCancel={() => setSyncVaultOpen(false)}
+        confirmLoading={syncVaultBusy}
+        okText="保存至工作台"
+        onOk={() => void submitSyncToVault()}
+      >
+        <Form layout="vertical">
+          <Form.Item label="目标分类">
+            <Select<string>
+              value={syncVaultKind}
+              onChange={(v) => setSyncVaultKind(v as "garment" | "prop" | "scene")}
+              options={[
+                { value: "scene", label: "品牌场景库" },
+                { value: "garment", label: "品牌服饰库" },
+                { value: "prop", label: "品牌道具库" },
+              ]}
+            />
+          </Form.Item>
+          <Form.Item label="资产名称" required>
+            <Input
+              maxLength={60}
+              value={syncVaultName}
+              onChange={(e) => setSyncVaultName(e.target.value)}
+            />
+          </Form.Item>
+          <Form.Item label="资产描述">
+            <Input.TextArea
+              rows={3}
+              maxLength={800}
+              value={syncVaultDesc}
+              onChange={(e) => setSyncVaultDesc(e.target.value)}
+            />
+          </Form.Item>
+          <Form.Item label="标签（逗号或空格分隔）">
+            <Input
+              placeholder="例如：极简棚拍, 暖光, 羊绒"
+              value={syncVaultTags}
+              onChange={(e) => setSyncVaultTags(e.target.value)}
+            />
+          </Form.Item>
+        </Form>
+      </Modal>
     </div>
   );
 }

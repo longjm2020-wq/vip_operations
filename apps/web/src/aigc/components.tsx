@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   Alert,
   App,
@@ -30,6 +30,8 @@ export function AssetInput({
   files,
   onChange,
   onUploading,
+  headerExtra,
+  metaStrip,
   maximum = 20,
   single = false,
   disabled = false,
@@ -40,6 +42,8 @@ export function AssetInput({
   files: Item[];
   onChange: (files: Item[]) => void;
   onUploading?: (value: boolean) => void;
+  headerExtra?: ReactNode;
+  metaStrip?: ReactNode;
   maximum?: number;
   single?: boolean;
   disabled?: boolean;
@@ -55,7 +59,15 @@ export function AssetInput({
         : ".jpg,.jpeg,.png,.webp";
   return (
     <div className="aigc-asset-input">
-      <div className="aigc-field-label">{label}</div>
+      {headerExtra ? (
+        <div className="aigc-field-head">
+          <div className="aigc-field-label">{label}</div>
+          <div className="aigc-field-head-actions">{headerExtra}</div>
+        </div>
+      ) : (
+        <div className="aigc-field-label">{label}</div>
+      )}
+      {metaStrip}
       <div className="aigc-assets">
         {files.map((file, index) => (
           <div key={file.path} className="aigc-asset">

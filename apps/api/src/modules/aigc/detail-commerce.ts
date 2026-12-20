@@ -4,23 +4,35 @@
  * 2. 确定性 SVG + Sharp 图文分层渲染：AI 仅产出无字干净底图，中文标题/卖点/尺码表/价格贴片由代码精准叠层；
  * 3. 平台规范 ZIP 一键切片导出：淘宝 750px 自动切片、唯品会 790px、抖音 1080px、小红书 3:4 与原图图层包。
  */
+import { randomUUID } from "node:crypto";
 import type { Request, Response } from "express";
 import JSZip from "jszip";
 import sharp, { type Sharp } from "sharp";
 import { z } from "zod";
 import type { Studio } from "../../../../../packages/aigc-engine/index.mjs";
 import {
+  listDetailAssetGroups,
+  useDetailAssetGroup,
+} from "../../../../../packages/aigc-engine/vendor/cloud/detail-asset-library.mjs";
+import {
   detailRules,
   getDetailProject,
   listDetailFrameworks,
   planDetailProject,
 } from "../../../../../packages/aigc-engine/vendor/cloud/detail-workspace.mjs";
+import { canUsePersonalAssistant } from "../../../../../packages/contracts/src/personal-assistant.js";
+import { db, one, rows } from "../../../../../packages/database/src/index.js";
 import { fail, parse, type Actor } from "../../core.js";
 import {
   commerceProduct,
   commerceProductImage,
   findCommerceProducts,
 } from "./commerce-products.js";
+import { listCreativeAssets } from "./creative-assets.js";
+import {
+  listDigitalHumanCharacters,
+  loadDigitalHumanCharactersByIds,
+} from "./digital-human-characters.js";
 import { evaluateImageQa, type MediaQaReport } from "./media-qa.js";
 
 export type DetailOverlayTheme =
@@ -61,6 +73,12 @@ export interface DetailModuleInput {
     body?: string;
   };
   overlay?: DetailModuleOverlay;
+  asset_bindings?: {
+    brand_asset_ids?: string[];
+    person_asset_ids?: string[];
+    product_asset_ids?: string[];
+    scene_asset_ids?: string[];
+  };
   composedAssetId?: string;
 }
 
@@ -69,6 +87,7 @@ export interface DetailProjectLike {
   ownerId: string;
   name: string;
   renderMode?: "layered" | "direct";
+  productionMode?: "model_retouch" | "flatlay_ai";
   platformPreset?: DetailPlatformPreset | "custom";
   outputRatios?: { detail_page?: string; main_image?: string };
   brand?: { name?: string; tone?: string; intro?: string; story?: string };
@@ -81,6 +100,12 @@ export interface DetailProjectLike {
     truthFields?: Array<{ name: string; value: string }>;
   };
   assets?: { product?: string[]; person?: string[]; brand?: string[]; scene?: string[] };
+  flatlayAssets?: {
+    front?: string[];
+    back?: string[];
+    side?: string[];
+    detail?: string[];
+  };
   modules: DetailModuleInput[];
   jobs?: Array<{
     id: string;
@@ -227,8 +252,295 @@ const composeSchema = z
     theme: z
       .enum(["editorial_light", "editorial_dark", "minimal_luxury", "promo_bold"])
       .optional(),
+    autoRetouch: z.boolean().optional(),
   })
   .strict();
+
+const characterViewSlotSchema = z.enum(["face", "front", "back", "side"]);
+const flatlaySlotSchema = z.enum(["front", "back", "side", "detail"]);
+
+const importLibrarySchema = z.discriminatedUnion("source", [
+  z
+    .object({
+      source: z.literal("character"),
+      characterId: z.string().uuid("请选择有效的数字人角色"),
+      slots: z.array(characterViewSlotSchema).max(4).optional(),
+      mode: z.enum(["replace", "append"]).default("replace"),
+    })
+    .strict(),
+  z
+    .object({
+      source: z.literal("creative_asset"),
+      assetId: z.string().uuid("请选择有效的创作资产"),
+      targetKind: z.enum(["product", "brand", "scene"]),
+      mode: z.enum(["replace", "append"]).optional(),
+      flatlaySlot: flatlaySlotSchema.optional(),
+    })
+    .strict(),
+  z
+    .object({
+      source: z.literal("knowledge"),
+      noteId: z.string().uuid("请选择有效的知识库笔记"),
+      targetKind: z.enum(["brand", "product", "scene", "person"]).default("brand"),
+      applyExtracted: z.boolean().default(true),
+    })
+    .strict(),
+  z
+    .object({
+      source: z.literal("detail_group"),
+      groupId: z.string().trim().min(1).max(120),
+    })
+    .strict(),
+]);
+
+const syncToVaultSchema = z
+  .object({
+    kind: z.enum(["garment", "prop", "scene"]),
+    assetId: z.string().trim().min(1).max(80),
+    name: z.string().trim().min(1, "请填写资产名称").max(60),
+    description: z.string().trim().max(800).optional(),
+    tags: z.array(z.string().trim().min(1).max(24)).max(12).optional(),
+  })
+  .strict();
+
+const VIEW_SLOT_LABELS: Record<"face" | "front" | "back" | "side", string> = {
+  face: "面部",
+  front: "正面",
+  side: "侧面",
+  back: "背面",
+};
+
+export interface ExtractedDetailKnowledge {
+  brandName?: string;
+  brandTone?: string;
+  brandIntro?: string;
+  brandStory?: string;
+  sellingPoints: string[];
+  truthFields: Array<{ name: string; value: string }>;
+  summaryText: string;
+}
+
+/** 清洗常见 Markdown 符号，得到适合表单与 Prompt 的纯文本 */
+function stripMarkdownInline(raw: string): string {
+  return String(raw || "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/~~([^~]+)~~/g, "$1")
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, a: string, b?: string) => b || a)
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const TRUTH_KEY_PATTERN =
+  /^(面料|面料成分|成分|克重|工艺|版型|产地|尺码|洗涤|保养|颜色|主色|厚度|弹力)$/;
+
+/**
+ * 从知识库 Markdown 笔记中确定性抽取详情页可用资料：
+ * 品牌名、调性、简介、故事、卖点列表与面料/实测参数。
+ */
+export function extractDetailKnowledge(
+  _title: string,
+  content: string,
+): ExtractedDetailKnowledge {
+  const lines = String(content || "").replace(/\r\n/g, "\n").split("\n");
+  let brandName: string | undefined;
+  let brandTone: string | undefined;
+  let brandIntro: string | undefined;
+  let brandStory: string | undefined;
+  const sellingPoints: string[] = [];
+  const truthFields: Array<{ name: string; value: string }> = [];
+  const seenPoints = new Set<string>();
+  const seenFields = new Set<string>();
+  const plainParagraphs: string[] = [];
+
+  const pushPoint = (raw: string) => {
+    const clean = stripMarkdownInline(raw)
+      .replace(/^[-*+•\d.)、\s]+/, "")
+      .trim()
+      .slice(0, 80);
+    if (!clean || clean.length < 2 || seenPoints.has(clean) || sellingPoints.length >= 8) {
+      return;
+    }
+    seenPoints.add(clean);
+    sellingPoints.push(clean);
+  };
+
+  const pushField = (rawKey: string, rawVal: string) => {
+    const name = stripMarkdownInline(rawKey).trim().slice(0, 40);
+    const value = stripMarkdownInline(rawVal).trim().slice(0, 180);
+    if (!name || !value || seenFields.has(name) || truthFields.length >= 10) return;
+    seenFields.add(name);
+    truthFields.push({ name, value });
+  };
+
+  let currentSection = "";
+  const storyLines: string[] = [];
+  const introLines: string[] = [];
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+
+    // 标题行用于切换当前解析章节
+    const headingMatch = /^#{1,4}\s+(.+)$/.exec(trimmed);
+    if (headingMatch) {
+      currentSection = stripMarkdownInline(headingMatch[1]);
+      continue;
+    }
+
+    // Markdown 两列参数表格（跳过表头分隔线）
+    if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+      const cells = trimmed
+        .slice(1, -1)
+        .split("|")
+        .map((c) => stripMarkdownInline(c).trim());
+      if (
+        cells.length >= 2 &&
+        cells[0] &&
+        cells[1] &&
+        !/^:?-{2,}:?$/.test(cells[0]) &&
+        !/^(项目|参数|属性|字段|名称)$/.test(cells[0])
+      ) {
+        if (TRUTH_KEY_PATTERN.test(cells[0])) {
+          pushField(cells[0], cells[1]);
+        } else if (/卖点|参数|规格|面料|实测/.test(currentSection)) {
+          pushField(cells[0], cells[1]);
+        }
+      }
+      continue;
+    }
+
+    // 显式「键：值」匹配（支持列表前缀 "- 品牌名称：..."）
+    const kvLine = trimmed.replace(/^[-*+•\d.)、]+\s*/, "");
+    const kvMatch = /^([^:：]{1,18})\s*[:：]\s*(.+)$/.exec(kvLine);
+    if (kvMatch) {
+      const key = stripMarkdownInline(kvMatch[1]);
+      const val = stripMarkdownInline(kvMatch[2]);
+      if (/^品牌(?:名称|名)$/.test(key) && val && !brandName) {
+        brandName = val.slice(0, 80);
+        continue;
+      }
+      if (/^品牌$/.test(key) && val && !brandName) {
+        brandName = val.slice(0, 80);
+        continue;
+      }
+      if (/^品牌?(?:调性|风格|定位|视觉调性)$/.test(key) && val && !brandTone) {
+        brandTone = val.slice(0, 120);
+        continue;
+      }
+      if (/^品牌?(?:简介|介绍|概述)$/.test(key) && val && !brandIntro) {
+        brandIntro = val.slice(0, 240);
+        continue;
+      }
+      if (/^品牌?(?:故事|理念|主张)$/.test(key) && val && !brandStory) {
+        brandStory = val.slice(0, 400);
+        continue;
+      }
+      if (/^(?:核心)?卖点|产品亮点|核心优势$/.test(key) && val) {
+        for (const item of val.split(/[；;、,，]+/)) pushPoint(item);
+        continue;
+      }
+      if (TRUTH_KEY_PATTERN.test(key) && val) {
+        pushField(key, val);
+        continue;
+      }
+    }
+
+    // 章节内的无序/有序列表与段落采集
+    const isListItem = /^(?:[-*+•]|\d+[.)、])\s+/.test(trimmed);
+    if (/卖点|核心卖点|核心优势|产品亮点/.test(currentSection) && isListItem) {
+      pushPoint(trimmed);
+      continue;
+    }
+    if (/品牌(?:故事|理念|主张)/.test(currentSection)) {
+      const cleaned = stripMarkdownInline(trimmed);
+      if (cleaned) storyLines.push(cleaned);
+      continue;
+    }
+    if (/品牌(?:简介|介绍|概述)/.test(currentSection)) {
+      const cleaned = stripMarkdownInline(trimmed);
+      if (cleaned) introLines.push(cleaned);
+      continue;
+    }
+
+    if (!isListItem) {
+      const cleaned = stripMarkdownInline(trimmed);
+      if (cleaned) plainParagraphs.push(cleaned);
+    } else {
+      const cleaned = stripMarkdownInline(trimmed.replace(/^[-*+•\d.)、\s]+/, ""));
+      if (cleaned) plainParagraphs.push(cleaned);
+    }
+  }
+
+  if (!brandStory && storyLines.length) {
+    brandStory = storyLines.join(" ").slice(0, 400);
+  }
+  if (!brandIntro && introLines.length) {
+    brandIntro = introLines.join(" ").slice(0, 240);
+  }
+  if (!brandIntro && plainParagraphs.length) {
+    brandIntro = plainParagraphs[0].slice(0, 240);
+  }
+
+  const summaryText = plainParagraphs.join("\n").slice(0, 500) ||
+    brandIntro ||
+    brandStory ||
+    stripMarkdownInline(content).slice(0, 500);
+
+  return {
+    ...(brandName ? { brandName } : {}),
+    ...(brandTone ? { brandTone } : {}),
+    ...(brandIntro ? { brandIntro } : {}),
+    ...(brandStory ? { brandStory } : {}),
+    sellingPoints,
+    truthFields,
+    summaryText,
+  };
+}
+
+/** 构造详情页项目内可安全展示的资源缩略图地址 */
+function previewAssetUrl(assetId?: string | null): string | undefined {
+  return assetId ? `/api/v1/aigc/assets/${assetId}?preview=1` : undefined;
+}
+
+/** 检查指定笔记是否属于当前账号的保密共享授权（严禁读取或导入正文） */
+async function isConfidentialSharedNote(
+  userId: string,
+  noteId: string,
+): Promise<boolean> {
+  const tableCheck = await one(
+    db,
+    "SELECT to_regclass('public.assistant_knowledge_user_grants') IS NOT NULL AS ok",
+  );
+  if (tableCheck?.ok !== true) return false;
+  const hit = await one(
+    db,
+    `SELECT 1 FROM public.assistant_knowledge_user_grants
+     WHERE grantee_user_id=$1::bigint AND note_id=$2::uuid LIMIT 1`,
+    userId,
+    noteId,
+  );
+  return Boolean(hit);
+}
+
+/**
+ * 确定性商业暗房轻度精修（0 元即时执行）：
+ * 自动校正方向、适度提亮通透肤色与织物色彩饱和度、轻对比及微锐化增强面料纹理清晰度。
+ */
+export async function retouchCommercialPhoto(buffer: Buffer): Promise<Buffer> {
+  return sharp(buffer, { limitInputPixels: 64_000_000 })
+    .rotate()
+    .modulate({ brightness: 1.03, saturation: 1.04 })
+    .linear(1.04, -3)
+    .sharpen({ sigma: 0.85, m1: 0.8, m2: 1.5 })
+    .toColourspace("srgb")
+    .png()
+    .toBuffer();
+}
 
 /** 转义 XML 文本，防止 SVG 注入或解析失败 */
 export function escapeXml(raw: string): string {
@@ -779,9 +1091,185 @@ export async function handleDetailCommerce(
     return true;
   }
 
-  const match = /^\/detail-projects\/([^/]+)\/(import-product|compose|export-zip|qa)$/.exec(
-    suffix,
-  );
+  if (suffix === "/detail-projects/libraries" && req.method === "GET") {
+    const q = String(req.query.q || "").trim().slice(0, 60);
+    const qLower = q.toLowerCase();
+    const user = {
+      id: actor.id,
+      username: actor.username,
+      displayName: actor.displayName,
+      role: actor.permissions.includes("aigc.manage") ? "super_admin" : "operator",
+    };
+
+    const matchText = (...values: Array<string | string[] | undefined>) => {
+      if (!qLower) return true;
+      return values.some((value) =>
+        Array.isArray(value)
+          ? value.some((item) => item.toLowerCase().includes(qLower))
+          : String(value || "").toLowerCase().includes(qLower),
+      );
+    };
+
+    const [characters, allCreativeAssets, knowledgePayload] = await Promise.all([
+      listDigitalHumanCharacters(actor)
+        .then((list) =>
+          list
+            .filter((ch) => matchText(ch.name, ch.persona, ch.voiceName))
+            .map((ch) => {
+              const views = (["face", "front", "side", "back"] as const)
+                .map((slot) => {
+                  const assetId =
+                    slot === "face"
+                      ? ch.faceAssetId
+                      : slot === "front"
+                        ? ch.frontAssetId
+                        : slot === "side"
+                          ? ch.sideAssetId
+                          : ch.backAssetId;
+                  if (
+                    !assetId ||
+                    studio.store.data.assets[assetId]?.ownerId !== actor.id
+                  ) {
+                    return null;
+                  }
+                  return {
+                    slot,
+                    label: VIEW_SLOT_LABELS[slot],
+                    assetId,
+                    url: previewAssetUrl(assetId)!,
+                  };
+                })
+                .filter((v): v is NonNullable<typeof v> => v !== null);
+              return {
+                id: ch.id,
+                name: ch.name,
+                persona: ch.persona,
+                authorized: ch.authorized,
+                voiceName: ch.voiceName,
+                views,
+              };
+            }),
+        )
+        .catch(() => []),
+      listCreativeAssets(actor).catch(() => []),
+      (async () => {
+        if (!canUsePersonalAssistant(actor)) {
+          return { available: false, notes: [] };
+        }
+        try {
+          const matchSql = q
+            ? `AND (position(lower($2) in lower(n.title))>0
+                OR position(lower($2) in lower(n.category))>0
+                OR EXISTS (SELECT 1 FROM unnest(n.tags) t WHERE position(lower($2) in lower(t))>0)
+                OR position(lower($2) in lower(r.content))>0)`
+            : "";
+          // 严格仅返回本人自有笔记，严禁读取 assistant_knowledge_user_grants 保密授权笔记
+          const list = await rows(
+            db,
+            `SELECT n.id, n.title, n.category, n.tags, n.version, n.updated_at, r.content
+             FROM public.assistant_knowledge_notes n
+             JOIN public.assistant_knowledge_revisions r
+               ON (r.user_id, r.note_id, r.version) = (n.user_id, n.id, n.version)
+             WHERE n.user_id = $1::bigint ${matchSql}
+             ORDER BY n.updated_at DESC, n.id
+             LIMIT 50`,
+            actor.id,
+            ...(q ? [q] : []),
+          );
+          return {
+            available: true,
+            notes: list.map((row) => ({
+              id: String(row.id),
+              title: String(row.title),
+              category: String(row.category || "未分类"),
+              tags: Array.isArray(row.tags)
+                ? row.tags.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+                : [],
+              version: Number(row.version || 1),
+              updatedAt: new Date(row.updated_at).toISOString(),
+              excerpt: stripMarkdownInline(String(row.content || "")).slice(0, 160),
+            })),
+          };
+        } catch {
+          return { available: false, notes: [] };
+        }
+      })(),
+    ]);
+
+    const formatCreative = (asset: (typeof allCreativeAssets)[number]) => ({
+      id: asset.id,
+      kind: asset.kind,
+      name: asset.name,
+      description: asset.description,
+      tags: asset.tags,
+      hasImage: Boolean(
+        asset.imageAssetId &&
+          studio.store.data.assets[asset.imageAssetId]?.ownerId === actor.id,
+      ),
+      previewUrl:
+        asset.imageAssetId &&
+        studio.store.data.assets[asset.imageAssetId]?.ownerId === actor.id
+          ? previewAssetUrl(asset.imageAssetId)
+          : undefined,
+    });
+    const matchedAssets = allCreativeAssets.filter((asset) =>
+      matchText(asset.name, asset.description, asset.tags),
+    );
+    const scenes = matchedAssets.filter((a) => a.kind === "scene").map(formatCreative);
+    const garments = matchedAssets.filter((a) => a.kind === "garment").map(formatCreative);
+    const props = matchedAssets.filter((a) => a.kind === "prop").map(formatCreative);
+
+    const rawGroups = listDetailAssetGroups(studio.store, user) as Array<
+      Record<string, unknown>
+    >;
+    const assetGroups = rawGroups
+      .filter((group) => matchText(String(group.name || "")))
+      .map((group) => {
+        const images = Array.isArray(group.images)
+          ? (group.images as Array<{ path?: string }>)
+          : [];
+        const docs = Array.isArray(group.documents) ? group.documents : [];
+        const info = (group.information || {}) as Record<string, unknown>;
+        const summary = [
+          String(info.tone || ""),
+          String(info.intro || ""),
+          String(info.notes || ""),
+          String(info.identityNotes || ""),
+          String(info.material || ""),
+        ]
+          .find((s) => s.trim().length > 0)
+          ?.trim()
+          .slice(0, 80);
+        return {
+          id: String(group.id),
+          kind: String(group.kind),
+          name: String(group.name || "未命名资产组"),
+          origin: group.origin === "personal" ? "personal" : "detail",
+          revision: String(group.revision || ""),
+          updatedAt: String(group.updatedAt || ""),
+          imageCount: images.length,
+          coverUrl: previewAssetUrl(images[0]?.path),
+          documentCount: docs.length,
+          summary: summary || "",
+        };
+      });
+
+    res.json({
+      characters,
+      scenes,
+      garments,
+      props,
+      knowledgeAvailable: knowledgePayload.available,
+      knowledgeNotes: knowledgePayload.notes,
+      assetGroups,
+    });
+    return true;
+  }
+
+  const match =
+    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|qa)$/.exec(
+      suffix,
+    );
   if (!match) return false;
   const projectId = decodeURIComponent(match[1]);
   const action = match[2];
@@ -792,6 +1280,491 @@ export async function handleDetailCommerce(
     role: actor.permissions.includes("aigc.manage") ? "super_admin" : "operator",
   };
   const project = getDetailProject(studio.store, user, projectId) as DetailProjectLike;
+
+  if (action === "import-library" && req.method === "POST") {
+    const input = parse(importLibrarySchema, await readJson());
+
+    if (input.source === "detail_group") {
+      const updated = await useDetailAssetGroup(
+        studio.store,
+        user,
+        input.groupId,
+        projectId,
+      );
+      res.json({
+        project: updated,
+        summary: { groupId: input.groupId },
+      });
+      return true;
+    }
+
+    if (input.source === "character") {
+      const found = await loadDigitalHumanCharactersByIds(actor, [input.characterId]);
+      const character = found[0];
+      if (!character) {
+        fail("CHARACTER_NOT_FOUND", "找不到该数字人角色或无权访问", 404);
+      }
+      const order = input.slots?.length
+        ? input.slots
+        : (["front", "face", "side", "back"] as const);
+      const sourceIds: string[] = [];
+      for (const slot of order) {
+        const assetId =
+          slot === "face"
+            ? character.faceAssetId
+            : slot === "front"
+              ? character.frontAssetId
+              : slot === "side"
+                ? character.sideAssetId
+                : character.backAssetId;
+        if (
+          assetId &&
+          studio.store.data.assets[assetId]?.ownerId === actor.id &&
+          !sourceIds.includes(assetId)
+        ) {
+          sourceIds.push(assetId);
+        }
+      }
+      const copiedIds: string[] = [];
+      for (const assetId of sourceIds) {
+        const copy = await studio.store.copyAsset(assetId, {
+          projectId,
+          source: "upload",
+          ownerId: user.id,
+        });
+        copiedIds.push(copy.path);
+      }
+
+      let unlockedModules = 0;
+      await studio.store.mutate((data: Record<string, unknown>) => {
+        const projects = data.detailProjects as Record<string, Record<string, unknown>>;
+        const saved = projects[projectId];
+        const assets = saved.assets as Record<string, string[]>;
+        const oldPersonIds = new Set(assets.person || []);
+        const nextPersonAssets =
+          input.mode === "append"
+            ? [...new Set([...(assets.person || []), ...copiedIds])].slice(0, 30)
+            : copiedIds.slice(0, 30);
+        if (input.mode === "replace" && Array.isArray(saved.modules)) {
+          for (const mod of saved.modules as Array<Record<string, unknown>>) {
+            const bindings = mod.asset_bindings as Record<string, string[]> | undefined;
+            if (!bindings) continue;
+            for (const [k, ids] of Object.entries(bindings)) {
+              if (Array.isArray(ids)) {
+                bindings[k] = ids.filter((id) => !oldPersonIds.has(id));
+              }
+            }
+          }
+        }
+        assets.person = nextPersonAssets;
+        const prevPerson = (saved.person || {}) as Record<string, unknown>;
+        saved.person = {
+          ...prevPerson,
+          name: character.name,
+          identityNotes: character.persona || String(prevPerson.identityNotes || ""),
+        };
+        const prevLinks = (saved.linkedLibraries || {}) as Record<string, unknown>;
+        saved.linkedLibraries = {
+          ...prevLinks,
+          character: { id: character.id, name: character.name },
+        };
+        if (nextPersonAssets.length > 0 && Array.isArray(saved.modules)) {
+          for (const mod of saved.modules as Array<Record<string, unknown>>) {
+            if (
+              ["model", "styling", "fitting"].includes(String(mod.type)) &&
+              mod.autoDisabled === true
+            ) {
+              mod.enabled = true;
+              mod.autoDisabled = false;
+              unlockedModules++;
+            }
+          }
+        }
+        saved.updatedAt = new Date().toISOString();
+        saved.version = Number(saved.version || 0) + 1;
+      });
+      res.json({
+        project: getDetailProject(studio.store, user, projectId),
+        summary: {
+          importedImages: copiedIds.length,
+          characterName: character.name,
+          unlockedModules,
+          ...(copiedIds.length === 0
+            ? { notice: "该角色暂未上传视图照片，已为您回填姓名与人设信息。" }
+            : {}),
+        },
+      });
+      return true;
+    }
+
+    if (input.source === "creative_asset") {
+      const row = await one(
+        db,
+        `SELECT id, kind, name, description, tags, image_asset_id
+         FROM public.aigc_creative_assets
+         WHERE id=$1::uuid AND user_id=$2::bigint`,
+        input.assetId,
+        actor.id,
+      );
+      if (!row) {
+        fail("CREATIVE_ASSET_NOT_FOUND", "找不到该创作资产或无权访问", 404);
+      }
+      const assetKind = String(row.kind) as "garment" | "prop" | "scene";
+      const assetName = String(row.name || "");
+      const description = String(row.description || "").trim();
+      const tags = Array.isArray(row.tags)
+        ? row.tags.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+        : [];
+      const sourceImageId = (row.image_asset_id as string) || undefined;
+      let copiedId: string | undefined;
+      if (
+        sourceImageId &&
+        studio.store.data.assets[sourceImageId]?.ownerId === actor.id
+      ) {
+        const copy = await studio.store.copyAsset(sourceImageId, {
+          projectId,
+          source: "upload",
+          ownerId: user.id,
+        });
+        copiedId = copy.path;
+      }
+      const mode =
+        input.mode || (input.targetKind === "scene" ? "replace" : "append");
+      const tagsText = tags.length ? `标签：${tags.join("、")}` : "";
+      const noteText = [description, tagsText].filter(Boolean).join("\n");
+
+      await studio.store.mutate((data: Record<string, unknown>) => {
+        const projects = data.detailProjects as Record<string, Record<string, unknown>>;
+        const saved = projects[projectId];
+        const assets = saved.assets as Record<string, string[]>;
+        if (copiedId) {
+          const prevIds = assets[input.targetKind] || [];
+          if (mode === "replace" && Array.isArray(saved.modules)) {
+            const oldSet = new Set(prevIds);
+            for (const mod of saved.modules as Array<Record<string, unknown>>) {
+              const bindings = mod.asset_bindings as Record<string, string[]> | undefined;
+              if (!bindings) continue;
+              for (const [k, ids] of Object.entries(bindings)) {
+                if (Array.isArray(ids)) {
+                  bindings[k] = ids.filter((id) => !oldSet.has(id));
+                }
+              }
+            }
+          }
+          assets[input.targetKind] =
+            mode === "replace"
+              ? [copiedId]
+              : [...new Set([...prevIds, copiedId])].slice(0, 30);
+          if (input.targetKind === "product" && input.flatlaySlot) {
+            const prevFlatlay = (saved.flatlayAssets || {
+              front: [],
+              back: [],
+              side: [],
+              detail: [],
+            }) as Record<string, string[]>;
+            const prevSlotIds = Array.isArray(prevFlatlay[input.flatlaySlot])
+              ? prevFlatlay[input.flatlaySlot]
+              : [];
+            saved.flatlayAssets = {
+              ...prevFlatlay,
+              [input.flatlaySlot]:
+                mode === "replace"
+                  ? [copiedId]
+                  : [...new Set([...prevSlotIds, copiedId])].slice(0, 15),
+            };
+          }
+        }
+
+        const prevDocs = (saved.assetDocuments || {}) as Record<
+          string,
+          Array<{ name: string; text: string }>
+        >;
+        if (input.targetKind === "scene") {
+          const prevScene = (saved.scene || {}) as Record<string, unknown>;
+          saved.scene = {
+            ...prevScene,
+            name: assetName,
+            preset: assetName,
+            notes: noteText || String(prevScene.notes || ""),
+          };
+        } else if (input.targetKind === "brand" && noteText) {
+          const docName = `[资产库] ${assetName}`.slice(0, 180);
+          const filtered = (prevDocs.brand || []).filter((d) => d.name !== docName);
+          saved.assetDocuments = {
+            ...prevDocs,
+            brand: [{ name: docName, text: noteText.slice(0, 10000) }, ...filtered].slice(0, 10),
+          };
+        } else if (input.targetKind === "product") {
+          const prevProduct = (saved.product || {}) as Record<string, unknown>;
+          if (!String(prevProduct.name || "").trim()) {
+            saved.product = { ...prevProduct, name: assetName };
+          }
+          if (noteText) {
+            const docName = `[资产库] ${assetName}`.slice(0, 180);
+            const filtered = (prevDocs.product || []).filter((d) => d.name !== docName);
+            saved.assetDocuments = {
+              ...prevDocs,
+              product: [{ name: docName, text: noteText.slice(0, 10000) }, ...filtered].slice(0, 10),
+            };
+          }
+        }
+
+        const prevLinks = (saved.linkedLibraries || {}) as Record<string, unknown>;
+        const prevCreative = Array.isArray(prevLinks.creativeAssets)
+          ? (prevLinks.creativeAssets as Array<{
+              id: string;
+              kind: string;
+              name: string;
+              targetKind: string;
+            }>)
+          : [];
+        const nextCreative = [
+          {
+            id: String(row.id),
+            kind: assetKind,
+            name: assetName,
+            targetKind: input.targetKind,
+          },
+          ...prevCreative.filter((item) => item.id !== String(row.id)),
+        ].slice(0, 20);
+        saved.linkedLibraries = {
+          ...prevLinks,
+          ...(input.targetKind === "scene"
+            ? { scene: { id: String(row.id), name: assetName } }
+            : {}),
+          creativeAssets: nextCreative,
+        };
+        saved.updatedAt = new Date().toISOString();
+        saved.version = Number(saved.version || 0) + 1;
+      });
+      res.json({
+        project: getDetailProject(studio.store, user, projectId),
+        summary: {
+          importedImages: copiedId ? 1 : 0,
+          assetName,
+          targetKind: input.targetKind,
+        },
+      });
+      return true;
+    }
+
+    // source === "knowledge"：仅允许导入当前账号本人自有知识库笔记，严禁绕过保密共享边界
+    if (!canUsePersonalAssistant(actor)) {
+      fail("FORBIDDEN", "当前账号没有工作台知识库使用权限", 403);
+    }
+    const noteRow = await one(
+      db,
+      `SELECT n.id, n.title, n.version, r.content
+       FROM public.assistant_knowledge_notes n
+       JOIN public.assistant_knowledge_revisions r
+         ON (r.user_id, r.note_id, r.version) = (n.user_id, n.id, n.version)
+       WHERE n.user_id=$1::bigint AND n.id=$2::uuid`,
+      actor.id,
+      input.noteId,
+    );
+    if (!noteRow) {
+      if (await isConfidentialSharedNote(actor.id, input.noteId)) {
+        fail(
+          "CONFIDENTIAL_SHARED_NOTE",
+          "该笔记为超级管理员保密授权，详情不可导入至电商详情页编辑区",
+          403,
+        );
+      }
+      fail("NOT_FOUND", "找不到该知识库笔记", 404);
+    }
+    const noteTitle = String(noteRow.title || "未命名笔记");
+    const noteVersion = Number(noteRow.version || 1);
+    const noteContent = String(noteRow.content || "");
+    const extracted = extractDetailKnowledge(noteTitle, noteContent);
+    const appliedFields: string[] = [];
+    let addedSellingPoints = 0;
+    let addedTruthFields = 0;
+
+    await studio.store.mutate((data: Record<string, unknown>) => {
+      const projects = data.detailProjects as Record<string, Record<string, unknown>>;
+      const saved = projects[projectId];
+      const prevDocs = (saved.assetDocuments || {}) as Record<
+        string,
+        Array<{ name: string; text: string }>
+      >;
+      const docName = `[知识库] ${noteTitle}`.slice(0, 180);
+      const nextDocs = [
+        { name: docName, text: noteContent.slice(0, 10000) },
+        ...(prevDocs[input.targetKind] || []).filter((d) => d.name !== docName),
+      ].slice(0, 10);
+      saved.assetDocuments = { ...prevDocs, [input.targetKind]: nextDocs };
+
+      if (input.applyExtracted) {
+        if (input.targetKind === "brand") {
+          const prevBrand = { ...((saved.brand || {}) as Record<string, string>) };
+          if (extracted.brandName) {
+            prevBrand.name = extracted.brandName;
+            appliedFields.push("品牌名称");
+          }
+          if (extracted.brandTone) {
+            prevBrand.tone = extracted.brandTone;
+            appliedFields.push("品牌调性");
+          }
+          if (extracted.brandIntro) {
+            prevBrand.intro = extracted.brandIntro;
+            appliedFields.push("品牌简介");
+          }
+          if (extracted.brandStory) {
+            prevBrand.story = extracted.brandStory;
+            appliedFields.push("品牌故事");
+          }
+          saved.brand = prevBrand;
+        } else if (input.targetKind === "scene" && extracted.summaryText) {
+          const prevScene = { ...((saved.scene || {}) as Record<string, string>) };
+          const currentNotes = String(prevScene.notes || "").trim();
+          if (!currentNotes) {
+            prevScene.notes = extracted.summaryText;
+            appliedFields.push("场景说明");
+          } else if (!currentNotes.includes(extracted.summaryText.slice(0, 40))) {
+            prevScene.notes = `${currentNotes}\n${extracted.summaryText}`.slice(0, 10000);
+            appliedFields.push("场景说明");
+          }
+          saved.scene = prevScene;
+        } else if (input.targetKind === "person" && extracted.summaryText) {
+          const prevPerson = { ...((saved.person || {}) as Record<string, unknown>) };
+          const currentNotes = String(prevPerson.identityNotes || "").trim();
+          if (!currentNotes) {
+            prevPerson.identityNotes = extracted.summaryText;
+            appliedFields.push("人物设定");
+          } else if (!currentNotes.includes(extracted.summaryText.slice(0, 40))) {
+            prevPerson.identityNotes = `${currentNotes}\n${extracted.summaryText}`.slice(0, 10000);
+            appliedFields.push("人物设定");
+          }
+          saved.person = prevPerson;
+        }
+
+        const prevProduct = { ...((saved.product || {}) as Record<string, unknown>) };
+        const existingPoints = Array.isArray(prevProduct.sellingPoints)
+          ? (prevProduct.sellingPoints as string[]).map((s) => String(s).trim()).filter(Boolean)
+          : [];
+        const pointSet = new Set(existingPoints);
+        for (const pt of extracted.sellingPoints) {
+          if (!pointSet.has(pt) && existingPoints.length < 20) {
+            existingPoints.push(pt);
+            pointSet.add(pt);
+            addedSellingPoints++;
+          }
+        }
+        prevProduct.sellingPoints = existingPoints;
+
+        const existingTruth = Array.isArray(prevProduct.truthFields)
+          ? ([...(prevProduct.truthFields as Array<{ name: string; value: string }>)] )
+          : [];
+        const truthNames = new Set(existingTruth.map((f) => f.name));
+        for (const tf of extracted.truthFields) {
+          if (!truthNames.has(tf.name) && existingTruth.length < 50) {
+            existingTruth.push(tf);
+            truthNames.add(tf.name);
+            addedTruthFields++;
+          }
+        }
+        prevProduct.truthFields = existingTruth;
+        saved.product = prevProduct;
+      }
+
+      const prevLinks = (saved.linkedLibraries || {}) as Record<string, unknown>;
+      const prevNotes = Array.isArray(prevLinks.knowledgeNotes)
+        ? (prevLinks.knowledgeNotes as Array<{
+            id: string;
+            title: string;
+            version?: number;
+            targetKind?: string;
+          }>)
+        : [];
+      saved.linkedLibraries = {
+        ...prevLinks,
+        knowledgeNotes: [
+          {
+            id: String(noteRow.id),
+            title: noteTitle,
+            version: noteVersion,
+            targetKind: input.targetKind,
+          },
+          ...prevNotes.filter((n) => n.id !== String(noteRow.id)),
+        ].slice(0, 10),
+      };
+      saved.updatedAt = new Date().toISOString();
+      saved.version = Number(saved.version || 0) + 1;
+    });
+
+    res.json({
+      project: getDetailProject(studio.store, user, projectId),
+      summary: {
+        noteTitle,
+        targetKind: input.targetKind,
+        appliedFields,
+        addedSellingPoints,
+        addedTruthFields,
+      },
+    });
+    return true;
+  }
+
+  if (action === "sync-to-vault" && req.method === "POST") {
+    const input = parse(syncToVaultSchema, await readJson());
+    const meta = studio.store.data.assets[input.assetId];
+    if (!meta || meta.ownerId !== actor.id || !String(meta.mime || "").startsWith("image/")) {
+      fail("ASSET_NOT_FOUND", "图片不存在或不属于当前账号", 404);
+    }
+    const read = await studio.store.readAsset(input.assetId);
+    if (!read?.buffer?.length) {
+      fail("ASSET_NOT_FOUND", "图片文件不存在或已清理", 404);
+    }
+    const normalized = await sharp(read.buffer, { limitInputPixels: 100_000_000 })
+      .autoOrient()
+      .resize({
+        width: 2048,
+        height: 2048,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .png()
+      .toBuffer();
+    const newId = randomUUID();
+    const stored = await studio.store.putAsset({
+      buffer: normalized,
+      name: `${input.name}.png`,
+      kind: `creative_asset_${input.kind}`,
+      mime: "image/png",
+      ownerId: actor.id,
+      projectId: newId,
+      source: `aigc-creative-asset:${input.kind}:${newId}`,
+    });
+    const tags = [...new Set((input.tags || []).map((t) => t.trim()).filter(Boolean))].slice(0, 12);
+    const inserted = await one(
+      db,
+      `INSERT INTO public.aigc_creative_assets (id, user_id, kind, name, description, tags, image_asset_id)
+       VALUES ($1::uuid, $2::bigint, $3, $4, $5, $6::text[], $7::uuid)
+       RETURNING id, kind, name, description, tags, image_asset_id, created_at, updated_at`,
+      newId,
+      actor.id,
+      input.kind,
+      input.name,
+      input.description || "",
+      tags,
+      stored.path,
+    );
+    res.status(201).json({
+      asset: {
+        id: String(inserted!.id),
+        kind: String(inserted!.kind),
+        name: String(inserted!.name),
+        description: String(inserted!.description || ""),
+        tags: Array.isArray(inserted!.tags) ? inserted!.tags : [],
+        imageAssetId: String(inserted!.image_asset_id),
+        imageUrl: `/api/v1/aigc/assets/${String(inserted!.image_asset_id)}`,
+        previewUrl: previewAssetUrl(String(inserted!.image_asset_id)),
+        createdAt: new Date(inserted!.created_at).toISOString(),
+        updatedAt: new Date(inserted!.updated_at).toISOString(),
+      },
+    });
+    return true;
+  }
 
   if (action === "import-product" && req.method === "POST") {
     if (!actor.permissions.includes("product.read")) {
@@ -836,6 +1809,12 @@ export async function handleDetailCommerce(
     await studio.store.mutate((data: Record<string, unknown>) => {
       const projects = data.detailProjects as Record<string, Record<string, unknown>>;
       const saved = projects[projectId];
+      if (
+        !String(saved.name || "").trim() ||
+        /^(未命名电商项目|未命名详情页|新建详情页)$/.test(String(saved.name || "").trim())
+      ) {
+        saved.name = `${product.name || product.styleNo} · 详情页`.slice(0, 100);
+      }
       saved.renderMode = saved.renderMode || "layered";
       saved.productArchive = { productId: product.id, styleNo: product.styleNo };
       saved.product = {
@@ -850,6 +1829,23 @@ export async function handleDetailCommerce(
       };
       const assets = saved.assets as Record<string, string[]>;
       assets.product = importedIds;
+      const mode = String(saved.productionMode || "flatlay_ai");
+      if (mode === "model_retouch" && !(assets.person || []).length) {
+        assets.person = [...importedIds].slice(0, 30);
+      } else if (mode === "flatlay_ai") {
+        const prevFlatlay = (saved.flatlayAssets || {
+          front: [],
+          back: [],
+          side: [],
+          detail: [],
+        }) as Record<string, string[]>;
+        if (!Array.isArray(prevFlatlay.front) || !prevFlatlay.front.length) {
+          saved.flatlayAssets = {
+            ...prevFlatlay,
+            front: [...importedIds].slice(0, 15),
+          };
+        }
+      }
       const plan = planDetailProject(
         saved,
         detailRules(data),
@@ -884,14 +1880,34 @@ export async function handleDetailCommerce(
       fail("NOT_FOUND", "未找到可排版的详情页模块", 404);
     }
     const composed: Array<{ moduleId: string; assetId: string; width: number; height: number }> = [];
-    const fallbackProductAsset = project.assets?.product?.[0];
+    const productionMode = project.productionMode || "flatlay_ai";
+    const pool =
+      productionMode === "model_retouch"
+        ? [...(project.assets?.person || []), ...(project.assets?.product || [])]
+        : [...(project.assets?.product || []), ...(project.assets?.person || [])];
+    const shouldRetouchRaw =
+      input.autoRetouch === true ||
+      (productionMode === "model_retouch" && input.autoRetouch !== false);
+    let poolIndex = 0;
     for (const mod of targets) {
       const generatedId = latestDoneAssetForModule(project, mod.id);
-      const sourceId = generatedId || (!PURE_DATA_TYPES.has(mod.type) ? fallbackProductAsset : undefined);
+      const boundId =
+        mod.asset_bindings?.person_asset_ids?.[0] ||
+        mod.asset_bindings?.product_asset_ids?.[0];
+      const fallbackId = !PURE_DATA_TYPES.has(mod.type)
+        ? boundId || (pool.length ? pool[poolIndex++ % pool.length] : undefined)
+        : undefined;
+      const sourceId = generatedId || fallbackId;
       let baseImage: Buffer | undefined;
       if (sourceId && studio.store.data.assets[sourceId]?.ownerId === user.id) {
         const read = await studio.store.readAsset(sourceId);
-        baseImage = read?.buffer;
+        if (read?.buffer) {
+          // 仅对未经过 AI 底图生成的原始实拍图执行确定性商业棚拍精修
+          baseImage =
+            !generatedId && shouldRetouchRaw && !PURE_DATA_TYPES.has(mod.type)
+              ? await retouchCommercialPhoto(read.buffer)
+              : read.buffer;
+        }
       }
       const rendered = await composeDetailModuleImage({
         module: mod,

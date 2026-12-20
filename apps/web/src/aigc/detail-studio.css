@@ -534,10 +534,465 @@
   background: rgba(239, 68, 68, 0.14);
 }
 
+/* 素材卡片头部快捷打通入口 */
+.aigc-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.aigc-field-head .aigc-field-label {
+  margin-bottom: 0;
+}
+
+.aigc-field-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.dst-lib-meta-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--app-glass-border);
+  background: rgba(128, 128, 128, 0.08);
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.dst-lib-meta-strip strong {
+  color: var(--app-text);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.dst-lib-meta-text {
+  min-width: 0;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dst-linked-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--app-glass-border);
+  background: rgba(128, 128, 128, 0.06);
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.dst-linked-label {
+  margin-right: 4px;
+  white-space: nowrap;
+}
+
+.dst-lib-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+  flex-wrap: wrap;
+}
+
+.dst-lib-toolbar .ant-input-affix-wrapper {
+  flex: 1;
+  min-width: 180px;
+}
+
+.dst-lib-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--app-secondary);
+  flex-wrap: wrap;
+}
+
+.dst-lib-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.dst-lib-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--app-glass-border);
+  background: rgba(128, 128, 128, 0.06);
+  min-width: 0;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.dst-lib-card:hover {
+  border-color: var(--app-glass-border-strong);
+  background: var(--app-glass-surface-hover);
+}
+
+.dst-lib-card-main {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.dst-lib-thumb {
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: rgba(128, 128, 128, 0.14);
+}
+
+.dst-lib-thumb-placeholder {
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: rgba(128, 128, 128, 0.14);
+  color: var(--app-secondary);
+  font-size: 20px;
+}
+
+.dst-lib-card-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.dst-lib-card-info strong {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--app-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dst-lib-card-info small {
+  display: block;
+  font-size: 12px;
+  color: var(--app-secondary);
+  margin-top: 2px;
+}
+
+.dst-lib-card-info p {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--app-secondary);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.dst-lib-views {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.dst-lib-views img {
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  object-fit: cover;
+  border: 1px solid var(--app-glass-border);
+}
+
+.dst-lib-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+}
+
+.dst-lib-tags {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.dst-lib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.dst-lib-note-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--app-glass-border);
+  background: rgba(128, 128, 128, 0.06);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.dst-lib-note-row:hover {
+  border-color: var(--app-glass-border-strong);
+  background: var(--app-glass-surface-hover);
+}
+
+.dst-lib-note-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.dst-lib-note-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dst-lib-note-head strong {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--app-text);
+}
+
+.dst-lib-note-copy p {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--app-secondary);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.dst-lib-empty {
+  grid-column: 1 / -1;
+  padding: 28px 0;
+}
+
+/* 双制作模式顶部选择卡 */
+.dst-mode-banner {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dst-mode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--app-glass-border);
+  background: var(--app-glass-surface);
+  color: var(--app-text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.dst-mode-card:hover {
+  background: var(--app-glass-surface-hover);
+  border-color: var(--app-glass-border-strong);
+}
+
+.dst-mode-card.is-selected {
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+}
+
+.dst-mode-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dst-mode-card-head strong {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--app-text);
+}
+
+.dst-mode-card p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--app-secondary);
+}
+
+.dst-mode-badge {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--app-glass-border);
+  color: var(--app-secondary);
+  white-space: nowrap;
+}
+
+.dst-mode-card.is-selected .dst-mode-badge {
+  color: var(--app-text);
+  border-color: var(--app-accent);
+}
+
+/* 模式二：多视角平铺四宫格 */
+.dst-flatlay-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.dst-sub-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--app-text);
+}
+
+.dst-sub-head strong {
+  font-weight: 500;
+}
+
+.dst-sub-head span {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.dst-flatlay-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dst-aux-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.dst-aux-span {
+  grid-column: 1 / -1;
+}
+
+.dst-mode-hint {
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--app-secondary);
+  line-height: 1.5;
+}
+
+/* Step 2：单屏选用原图/视角缩略图点选条 */
+.dst-bind-strip {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--app-glass-border);
+  background: rgba(128, 128, 128, 0.06);
+}
+
+.dst-bind-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+
+.dst-bind-strip-head strong {
+  color: var(--app-text);
+  font-weight: 500;
+}
+
+.dst-bind-thumbs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dst-bind-thumb {
+  position: relative;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 2px solid transparent;
+  background: rgba(128, 128, 128, 0.14);
+  cursor: pointer;
+  transition: border-color 140ms ease;
+}
+
+.dst-bind-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.dst-bind-thumb.is-selected {
+  border-color: var(--app-accent);
+}
+
+.dst-bind-thumb-tag {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.62);
+  color: #f4f4f5;
+}
+
 @media (max-width: 1080px) {
   .dst-setup-grid,
   .dst-workspace-grid,
-  .dst-compose-grid {
+  .dst-compose-grid,
+  .dst-lib-grid,
+  .dst-mode-banner,
+  .dst-flatlay-grid,
+  .dst-aux-grid {
     grid-template-columns: 1fr;
   }
 }
