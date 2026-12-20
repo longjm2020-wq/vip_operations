@@ -1,0 +1,81 @@
+import { z } from "zod";
+import { localSilentDataParamsSchema } from "./desktop-local-script.js";
+
+export const workCommands = [
+  ["employee list", "员工与接单状态", "员工", ""],
+  ["task list", "任务队列", "任务", ""],
+  ["task show", "任务详情和交付", "任务", "任务 ID"],
+  ["task watch", "跟踪任务进度", "任务", "任务 ID"],
+  ["goal list", "目标列表", "目标", ""],
+  ["goal deliveries", "目标交付", "目标", "目标 ID"],
+  ["knowledge search", "搜索知识库", "知识", "关键词"],
+  ["knowledge show", "阅读笔记", "知识", "笔记 ID"],
+  ["files inventory", "目录盘点与查重", "本机", ""],
+  ["table merge", "合并 CSV / Excel", "本机", ""],
+  ["files rename-copy", "复制并批量改名", "本机", "文件名前缀"],
+  ["docs extract", "汇总文档正文", "本机", ""],
+] as const;
+export type WorkCommand = (typeof workCommands)[number][0];
+export const batchCommands = {
+  "files inventory": "folder_inventory",
+  "table merge": "table_clean_merge",
+  "files rename-copy": "batch_rename",
+  "docs extract": "doc_extract_merge",
+} as const;
+export const batchRequest = z
+  .object({
+    command: z.enum([
+      "files inventory",
+      "table merge",
+      "files rename-copy",
+      "docs extract",
+    ]),
+    deviceId: z.string().uuid(),
+    requestId: z.string().uuid(),
+    recursive: z.boolean().default(false),
+    prefix: z
+      .string()
+      .trim()
+      .max(40)
+      .regex(/^[^<>:"/\\|?*\x00-\x1f]*$/)
+      .default(""),
+    dedupe: localSilentDataParamsSchema.shape.dedupeByColumns,
+    group: localSilentDataParamsSchema.shape.groupByColumn,
+    sum: localSilentDataParamsSchema.shape.sumColumns,
+  })
+  .strict()
+  .refine(
+    (v) => v.command !== "files rename-copy" || !!v.prefix,
+    "请填写文件名前缀",
+  );
+export function parseWorkCommand(raw: string) {
+  if (/[\r\n\0]/.test(raw)) throw Error("一次只能运行一条命令");
+  const [noun, verb, ...args] = raw
+    .trim()
+    .replace(/^xuti\s+/i, "")
+    .split(/\s+/);
+  const item = workCommands.find(([cmd]) => cmd === noun + " " + verb);
+  if (!item) throw Error("未登记的命令，请从命令库选择");
+  const [command, title, category, hint] = item;
+  const arg = args.join(" ").replace(/^"(.+)"$/, "$1");
+  if (hint && !arg) throw Error("请填写" + hint);
+  if (!hint && arg) throw Error("此命令无需附加参数");
+  if (hint.endsWith(" ID") && !z.string().uuid().safeParse(arg).success)
+    throw Error("请使用列表中的完整 " + hint);
+  if (command === "knowledge search" && arg.length > 200)
+    throw Error("关键词最多 200 字");
+  const paths: Partial<Record<WorkCommand, string>> = {
+    "employee list": "employees",
+    "task list": "employees/tasks",
+    "task show": "employees/tasks/" + arg,
+    "task watch": "employees/tasks/" + arg,
+    "goal list": "employees/goals",
+    "goal deliveries": "employees/goals/" + arg + "/deliveries",
+    "knowledge search": "knowledge?q=" + encodeURIComponent(arg),
+    "knowledge show": "knowledge/" + arg,
+  };
+  return { command, title, category, arg, path: paths[command] };
+}
+export function watchComplete(status: string) {
+  return ["DONE", "NEEDS_USER", "FAILED", "CANCELED"].includes(status);
+}

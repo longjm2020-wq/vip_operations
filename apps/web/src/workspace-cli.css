@@ -1,0 +1,139 @@
+.workspace-cli {
+  max-width: 1150px;
+  margin: auto;
+  color: var(--app-text);
+  padding: 6px 0 30px;
+  container-type: inline-size;
+}
+.workspace-cli h2 {
+  font-size: 19px;
+  margin: 0 0 4px;
+}
+.workspace-cli small,
+.workspace-cli .wc-between > div > span,
+.wc-menu code {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+.wc-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.wc-between > .ant-input-affix-wrapper {
+  max-width: 230px;
+}
+.wc-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 30%) minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 18px;
+  align-items: start;
+}
+.wc-menu,
+.wc-main {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.wc-menu button,
+.wc-record,
+.wc-main {
+  color: inherit;
+  background: color-mix(in srgb, var(--app-surface) 78%, transparent);
+  border: 1px solid var(--app-glass-border-strong);
+  border-radius: 12px;
+  text-align: left;
+}
+.wc-menu button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  padding: 9px 14px;
+  gap: 3px;
+  cursor: pointer;
+}
+.wc-menu button span {
+  grid-area: 1/2/3/3;
+  align-self: center;
+  font-size: 11px;
+  color: var(--app-secondary);
+}
+.wc-menu button:hover,
+.wc-record:hover,
+.wc-menu button[aria-pressed="true"] {
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+}
+.wc-main {
+  padding: 20px;
+  gap: 14px;
+  position: sticky;
+  top: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.wc-input.ant-input,
+.wc-output pre {
+  font:
+    13px/1.7 Consolas,
+    monospace;
+  padding: 10px 12px;
+}
+.wc-record {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  margin-top: 6px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.wc-output {
+  display: grid;
+  gap: 10px;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: 48vh;
+  overflow: auto;
+  padding: 4px;
+}
+.wc-item {
+  display: grid;
+  gap: 5px;
+  border-bottom: 1px solid var(--app-glass-border-strong);
+  padding: 8px 0;
+}
+.wc-output pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--app-glass-muted);
+  border-radius: 8px;
+  margin: 8px 0;
+  user-select: text;
+}
+.wc-main summary {
+  cursor: pointer;
+  color: var(--app-secondary);
+  font-size: 13px;
+}
+@container (max-width:650px) {
+  .wc-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wc-menu {
+    max-height: 190px;
+    overflow: auto;
+  }
+  .wc-main {
+    position: static;
+    padding: 12px;
+  }
+  .wc-between > .ant-input-affix-wrapper {
+    max-width: none;
+  }
+}
+
+/* Keep IDs and folder paths readable while inspecting results. */
+body:has(.workspace-cli .wc-output) .workspace-companion:not(.is-voicing):not(.is-dragging) {
+  visibility: hidden !important;
+}

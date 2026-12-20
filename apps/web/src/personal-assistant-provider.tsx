@@ -1,3 +1,4 @@
+import {WorkspaceCli} from "./workspace-cli";
 import {
   useCallback,
   useEffect,
@@ -3500,6 +3501,8 @@ export function PersonalAssistantProvider({
         "employees",
         "goals",
         "knowledge",
+        "plugins",
+        "cli",
       ].includes(target || "") ||
       consumedAssistantLink.current === location.key
     )
@@ -3570,7 +3573,7 @@ export function PersonalAssistantProvider({
       );
       selectSection("employees");
     } else if (target === "knowledge") selectSection("knowledge");
-    else if (target === "plugins") selectSection("plugins");
+    else if (target === "plugins" || target === "cli") selectSection(target);
     else if (target === "tasks") selectSection("tasks");
     else openPanel("chat");
     // React to navigation, not to changing voice/session state.
@@ -5087,6 +5090,7 @@ export function PersonalAssistantProvider({
           collapseTools={docked ? undefined : collapseTools}
         />
       )}
+      {allowed && toolsVisible && panelSection === "cli" && <WorkspaceCli key={user.id} owner={String(user.id)} />}
       {allowed && panelGroup === "settings" && (
         <Tabs
           tabBarExtraContent={collapseTools}
@@ -5099,6 +5103,7 @@ export function PersonalAssistantProvider({
               label: "插件中心",
               children: (
                 <AssistantPluginsPanel
+                  onOpenCli={() => selectSection("cli")}
                   data={pluginsQuery.data}
                   loading={pluginsQuery.isFetching}
                   saving={pluginsSaving}

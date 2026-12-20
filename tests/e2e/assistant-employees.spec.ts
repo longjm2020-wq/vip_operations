@@ -1831,3 +1831,46 @@ test("知识库导入先生成草稿，保存授权并能安全处理其他设�
   await panel.getByRole("textbox",{name:"搜索笔记标题或正文"}).fill("自己的草稿");
   await expect(panel.getByRole("button",{name:/上新规范/})).toBeVisible();
 });
+
+test("CLI 命令库查询与本机确认", async ({page}, info) => {
+  await setup(page, 3);
+  const id = randomUUID(), requestId = randomUUID();
+  const posted: unknown[] = [];
+  await page.route("**/api/v1/my-workspace/assistant/desktop**", async route => {
+    const req = route.request(), path = new URL(req.url()).pathname;
+    const json = (data: unknown) => route.fulfill({json:{data}});
+    if (path.endsWith("/desktop")) return json({devices:[{
+      id, name:"测试电脑", online:true, platform:"windows", crossWindowAuthorized:true,
+      localPythonWorker:true, localFolderPicker:true,
+    }], tasks:[], scriptJobs:[]});
+    if (path.endsWith("/pick-folder")) return json({requestId});
+    if (path.includes("/pick-folder/")) return json({status:"DONE",path:"D:\\样例"});
+    const job = {id:requestId,title:"CLI · 目录盘点"};
+    if (path.endsWith("/cli/jobs")) {
+      posted.push(req.postDataJSON());
+      return json({...job,status:"QUEUED"});
+    }
+    if (path.endsWith("/cli/jobs/"+requestId)) return json({...job,status:"DONE",localOutputDir:"D:\\样例\\结果"});
+    return route.fallback();
+  });
+  await page.goto("/my-workspace?assistant=cli");
+  const cli = page.locator(".workspace-cli");
+  await expect(cli.locator(".wc-menu button")).toHaveCount(12);
+  await cli.getByText("运行命令",{exact:true}).click();
+  await expect(cli.locator(".wc-output")).toContainText("3 条");
+  await page.screenshot({path:info.outputPath("cli.png")});
+  await cli.getByLabel("命令行").fill("xuti shell run");
+  await cli.getByLabel("命令行").press("Enter");
+  await expect(cli).toContainText("未登记的命令");
+  await cli.getByText("files inventory",{exact:true}).click();
+  await expect(cli).toContainText("测试电脑");
+  await cli.getByText("选择文件夹",{exact:true}).click();
+  await expect(cli).toContainText("D:\\样例");
+  expect(posted).toHaveLength(0);
+  await cli.getByText("确认执行",{exact:true}).click();
+  await expect(cli.locator(".wc-output")).toContainText("结果");
+  await expect(cli.locator(".wc-output")).toContainText("样例");
+  expect(posted).toHaveLength(1);
+  expect(posted[0]).toMatchObject({command:"files inventory",deviceId:id,requestId});
+  expect(posted[0]).not.toHaveProperty("inputDir");
+});

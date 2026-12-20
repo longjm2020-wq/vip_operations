@@ -1,3 +1,4 @@
+import { requireAssistant } from "./assistant-memory.js";
 import { Body, Controller, Get, Param, Post, Req, Res } from "@nestjs/common";
 import { Response } from "express";
 import { z } from "zod";
@@ -7,6 +8,8 @@ import { interpretWork } from "./work-intent.js";
 import { downloadFolderAttachment } from "./desktop-attachment.js";
 import { localPythonEnvSchema } from "../../../../../packages/contracts/src/desktop-local-script.js";
 import {
+  submitWorkspaceBatch,
+  readLocalScriptJob,
   completeDesktopFolderPick,
   completeLocalScriptJob,
   downloadLocalScriptJobAsset,
@@ -45,6 +48,21 @@ export class AssistantDesktopController {
     res.setHeader("Cache-Control", "private, no-store");
     return desktopState(context(r));
   }
+  @Post("cli/jobs")
+  submitBatch(@Req() r: AuthRequest, @Body() body: unknown) {
+    return submitWorkspaceBatch(context(r), body);
+  }
+
+  @Get("cli/jobs/:id")
+  async batchStatus(@Req() r: AuthRequest, @Param("id") id: string,
+    @Res({ passthrough: true }) res: Response) {
+    requireAssistant(context(r));
+    res.setHeader("Cache-Control", "private, no-store");
+    const job = await readLocalScriptJob(r.actor.id, parse(z.string().uuid(), id));
+    if (!job || job.scriptKind !== "silent_data_batch") fail("NOT_FOUND", "找不到本机任务", 404);
+    return job;
+  }
+
   @Post("pair-code") async code(
     @Req() r: AuthRequest,
     @Res({ passthrough: true }) res: Response,

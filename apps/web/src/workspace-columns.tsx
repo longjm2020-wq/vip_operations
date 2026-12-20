@@ -30,6 +30,7 @@ const PRIMARY_STAGES: { key: WorkspaceStage; label: string }[] = [
   { key: "employees", label: "AI 员工" },
   { key: "knowledge", label: "知识库" },
   { key: "assets", label: "创作资产库" },
+  { key: "cli", label: "CLI 命令库" },
 ];
 
 /** 管理前景沉浸层的四态存在生命周期，确保切入从屏幕深处破雾冒出、切出沉回屏幕消失。 */

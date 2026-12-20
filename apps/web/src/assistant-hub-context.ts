@@ -19,6 +19,7 @@ export type AssistantSection =
   | "goals"
   | "knowledge"
   | "assets"
+  | "cli"
   | "plugins"
   | "settings";
 export type AssistantToolSection = Exclude<AssistantSection, "chat">;
@@ -26,6 +27,7 @@ export type WorkspaceStage = "ambient" | "chat" | AssistantToolSection;
 export type WorkspaceStageTransitionEffect = "depth" | "ripple";
 
 export const workspaceMoreTools = [
+  { key: "cli", label: "CLI 命令库" },
   { key: "plugins", label: "插件中心" },
   { key: "knowledge", label: "公司知识库" },
   { key: "tasks", label: "任务与文件" },

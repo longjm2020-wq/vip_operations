@@ -1,3 +1,4 @@
+import {batchCommands, batchRequest, workCommands} from "../../../../../packages/contracts/src/workspace-cli.js";
 import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { z } from "zod";
@@ -384,6 +385,7 @@ export async function queueLocalScriptJob(
   input: {
     deviceId?: string;
     teamRunId?: string | null;
+    folderRequestId?: string;
     stepId?: string;
     employeeKind:
       | "image"
@@ -443,7 +445,7 @@ export async function queueLocalScriptJob(
     );
   }
 
-  const jobId = randomUUID();
+  const jobId = input.folderRequestId ?? randomUUID();
   const attemptId = randomUUID();
   const row = await one(
     db,
@@ -454,6 +456,7 @@ export async function queueLocalScriptJob(
       $1::uuid, $2::bigint, $3::uuid, $4::uuid, $5, $6,
       $7, $8, $9::jsonb, 'QUEUED', '已发送至本机桌面助手，等待启动', 0, $10::uuid
     )
+    ON CONFLICT (id) DO NOTHING
     RETURNING *`,
     jobId,
     c.actor.id,
@@ -466,6 +469,7 @@ export async function queueLocalScriptJob(
     JSON.stringify(validatedParams),
     attemptId,
   );
+  if (!row && input.folderRequestId) fail("DUPLICATE_JOB","此目录选择已提交，请查看最近执行记录",409);
   if (!row) fail("INTERNAL_ERROR", "创建本机脚本任务失败", 500);
   return localScriptJobView(row);
 }
@@ -1034,4 +1038,34 @@ export async function cancelLocalScriptJobsForRun(
     if (isMissingSchemaError(error)) return;
     throw error;
   }
+}
+
+// Only the desktop picker can supply the source path. One pick authorizes one job.
+export async function submitWorkspaceBatch(c: Context, body: unknown) {
+  requireAssistant(c);
+  const input = parse(batchRequest, body);
+  const {deviceId, requestId, command} = input;
+  const picked = await readDesktopFolderPick(c, deviceId, requestId);
+  const age = Date.now() - Date.parse(picked.updatedAt ?? "");
+  if (picked.status !== "DONE" || !Number.isFinite(age) || age > 300000) {
+    fail("PICK_REQUIRED", "请在目标电脑上重新选择文件夹", 409);
+  }
+  return queueLocalScriptJob(c, {
+    deviceId,
+    folderRequestId: requestId,
+    employeeKind: "custom",
+    scriptKind: "silent_data_batch",
+    params: {
+      operation: batchCommands[command],
+      title: "CLI · " + workCommands.find(([key]) => key === command)![1],
+      inputDir: picked.path,
+      outputSubdir: "小序静默处理_" + randomUUID(),
+      recursive: input.recursive,
+      renamePrefix: input.prefix,
+      dedupeByColumns: input.dedupe,
+      groupByColumn: input.group,
+      sumColumns: input.sum,
+      maxSummaryChars: 500,
+    },
+  });
 }

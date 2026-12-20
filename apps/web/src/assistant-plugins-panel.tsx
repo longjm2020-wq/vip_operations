@@ -76,6 +76,7 @@ export function AssistantPluginsPanel({
   onSave,
   onTryPrompt,
   onOpenDesktopPanel,
+  onOpenCli,
 }: {
   data?: AssistantPluginCenterState;
   loading: boolean;
@@ -91,6 +92,7 @@ export function AssistantPluginsPanel({
   onSave: (next: AssistantPluginSettings) => Promise<void>;
   onTryPrompt: (prompt: string) => void;
   onOpenDesktopPanel: () => void;
+  onOpenCli: () => void;
 }) {
   const { message } = App.useApp();
   const [activePlugin, setActivePlugin] = useState<"computer_use" | "browser">(
@@ -237,6 +239,7 @@ export function AssistantPluginsPanel({
         </button>
       </div>
 
+      <Button block onClick={onOpenCli}>打开 CLI 命令库 · 查询与本机批处理</Button>
       <section className="assistant-plugin-hero">
         <div className="assistant-plugin-hero-head">
           <div className="assistant-plugin-hero-title">
