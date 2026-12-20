@@ -41,6 +41,12 @@ import {
   type SubscriptionRoutingMode,
   type SubscriptionTaskTier,
 } from "./subscription-router";
+import {
+  SUBSCRIPTION_WAKE_EVENT,
+  applyDesktopProgressToBuffer,
+  emitSubscriptionLiveStream,
+  extractSubscriptionStreamPreview,
+} from "./subscription-stream";
 import "./subscription-engines.css";
 
 type Engine = "codex" | "antigravity";
@@ -533,7 +539,9 @@ export function useSubscriptionPriority(owner: string) {
       setState("推理中");
       let answer = "",
         usedEngine: Engine = primaryEngineForLease(),
-        usedModel = "";
+        usedModel = "",
+        lastModelLabel = "";
+      const streamToMainChat = !task.agent && task.feature === "assistant_chat";
       const supportsModels = !!window.xutiDesktop?.subscriptionModels;
       const needsVision = Boolean(task.images && task.images.length > 0);
       const needsSearch = task.search === "live";
@@ -642,6 +650,17 @@ export function useSubscriptionPriority(owner: string) {
         publish();
         usedEngine = step.engine;
         usedModel = supportsModels ? step.model : "";
+        let rawBuffer = "";
+        if (streamToMainChat) {
+          emitSubscriptionLiveStream({
+            owner,
+            taskId: task.id,
+            phase: "thinking",
+            text: "",
+            engine: step.engine,
+            modelLabel: step.modelLabel,
+          });
+        }
         const chatFields: Record<string, string> = {
           ...(task.agent && parallel ? { agentJob: task.id } : {}),
           profile: step.profile,
@@ -659,7 +678,58 @@ export function useSubscriptionPriority(owner: string) {
           chatFields.model = step.model;
         }
         try {
-          const result = await call<Reply>(owner, "chat", chatFields);
+          const result = await call<Reply>(
+            owner,
+            "chat",
+            chatFields,
+            streamToMainChat
+              ? (phase, chunk) => {
+                  if (closed || !running.has(task.id)) return;
+                  if (
+                    phase === "starting" ||
+                    phase === "thinking" ||
+                    phase === "resumed"
+                  ) {
+                    if (!rawBuffer) {
+                      emitSubscriptionLiveStream({
+                        owner,
+                        taskId: task.id,
+                        phase: "thinking",
+                        text: "",
+                        engine: step.engine,
+                        modelLabel: step.modelLabel,
+                      });
+                    }
+                    return;
+                  }
+                  rawBuffer = applyDesktopProgressToBuffer(
+                    rawBuffer,
+                    phase,
+                    chunk,
+                  );
+                  const preview = extractSubscriptionStreamPreview(rawBuffer);
+                  if (preview.isToolCall) {
+                    emitSubscriptionLiveStream({
+                      owner,
+                      taskId: task.id,
+                      phase: "tool",
+                      text: "",
+                      engine: step.engine,
+                      modelLabel: step.modelLabel,
+                    });
+                  } else if (preview.text) {
+                    emitSubscriptionLiveStream({
+                      owner,
+                      taskId: task.id,
+                      phase: "streaming",
+                      text: preview.text,
+                      engine: step.engine,
+                      modelLabel: step.modelLabel,
+                    });
+                  }
+                }
+              : undefined,
+          );
           if (closed || !running.has(task.id)) return;
           if (result.busy && task.agent) {
             entry.route = undefined;
@@ -673,6 +743,7 @@ export function useSubscriptionPriority(owner: string) {
             result.text.length <= 90000
           ) {
             answer = result.text;
+            lastModelLabel = step.modelLabel;
             setLastRouted({
               accountLabel: step.accountLabel,
               engine: step.engine,
@@ -680,6 +751,16 @@ export function useSubscriptionPriority(owner: string) {
               tier,
             });
             break;
+          }
+          if (streamToMainChat) {
+            emitSubscriptionLiveStream({
+              owner,
+              taskId: task.id,
+              phase: "thinking",
+              text: "",
+              engine: step.engine,
+              modelLabel: step.modelLabel,
+            });
           }
           // 返回空或失败：记录模型组冷却并尝试下一个有额度账号
           const group = subscriptionQuotaGroupForModel(step.engine, step.model);
@@ -692,6 +773,16 @@ export function useSubscriptionPriority(owner: string) {
           if (task.agent) break;
         } catch {
           if (closed || !running.has(task.id)) return;
+          if (streamToMainChat) {
+            emitSubscriptionLiveStream({
+              owner,
+              taskId: task.id,
+              phase: "thinking",
+              text: "",
+              engine: step.engine,
+              modelLabel: step.modelLabel,
+            });
+          }
           const group = subscriptionQuotaGroupForModel(step.engine, step.model);
           cooldownMap.set(
             subscriptionCooldownKey(step.profile, group),
@@ -703,6 +794,32 @@ export function useSubscriptionPriority(owner: string) {
 
       if (closed || !running.delete(task.id)) return;
       publish();
+      if (streamToMainChat) {
+        if (answer) {
+          const finalPreview = extractSubscriptionStreamPreview(answer);
+          if (!finalPreview.isToolCall && finalPreview.text) {
+            emitSubscriptionLiveStream({
+              owner,
+              taskId: task.id,
+              phase: "done",
+              text: finalPreview.text,
+              engine: usedEngine,
+              modelLabel: lastModelLabel,
+            });
+          } else {
+            emitSubscriptionLiveStream({
+              owner,
+              taskId: task.id,
+              phase: "tool",
+              text: "",
+              engine: usedEngine,
+              modelLabel: lastModelLabel,
+            });
+          }
+        } else {
+          emitSubscriptionLiveStream({ owner, phase: "idle", text: "" });
+        }
+      }
       setState(running.size ? "推理中" : answer ? "已连接" : "本轮未返回");
       const finishPayload: Record<string, unknown> = {
         ...(task.agent ? { agent: true } : {}),
@@ -720,7 +837,10 @@ export function useSubscriptionPriority(owner: string) {
         if (!closed) setState("回传失败");
       }
     };
+    let polling = false;
     const tick = async () => {
+      if (closed || polling) return;
+      polling = true;
       try {
         const data = started
           ? await post("poll")
@@ -761,16 +881,29 @@ export function useSubscriptionPriority(owner: string) {
         if (!running.size) setState((s) => (s === "本轮未返回" ? s : "已连接"));
       } catch {
         if (!closed) setState("连接中断");
+      } finally {
+        polling = false;
       }
-      if (!closed)
+      if (!closed) {
+        window.clearTimeout(timer);
         timer = window.setTimeout(
           tick,
           waiting && running.size < agentSlots ? 200 : 1300,
         );
+      }
     };
+    const handleWake = (event: Event) => {
+      const targetOwner = (event as CustomEvent<string | undefined>).detail;
+      if (targetOwner && targetOwner !== owner) return;
+      if (closed || !started || polling) return;
+      window.clearTimeout(timer);
+      void tick();
+    };
+    window.addEventListener(SUBSCRIPTION_WAKE_EVENT, handleWake);
     void tick();
     return () => {
       closed = true;
+      window.removeEventListener(SUBSCRIPTION_WAKE_EVENT, handleWake);
       window.clearTimeout(timer);
       window.clearTimeout(expiry);
       cancelAll();

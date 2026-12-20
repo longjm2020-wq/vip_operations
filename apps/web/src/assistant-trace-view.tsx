@@ -6,6 +6,7 @@ import {
   shouldAutoExpandLiveTrace,
   type LiveProgressSnapshot,
 } from "./assistant-trace-policy";
+import type { SubscriptionLiveStreamState } from "./subscription-stream";
 import type {
   AssistantExecutionTrace,
   AssistantTraceStep,
@@ -109,11 +110,13 @@ export function AssistantLiveTrace({
   isPublicSearch,
   isTaskDispatch,
   fetchProgress,
+  localStream,
 }: {
   hasAttachments?: boolean;
   isPublicSearch?: boolean;
   isTaskDispatch?: boolean;
   fetchProgress: () => Promise<LiveProgressSnapshot | undefined>;
+  localStream?: SubscriptionLiveStreamState | null;
 }) {
   const [startedAt] = useState(() => Date.now());
   const [elapsedMs, setElapsedMs] = useState(200);
@@ -239,7 +242,21 @@ export function AssistantLiveTrace({
 
   const steps = remote?.steps?.length ? remote.steps : fallbackSteps;
   const displayElapsed = Math.max(elapsedMs, remote?.elapsedMs || 0);
+  const streamedText = localStream?.text || remote?.streamedText || "";
+  const localFocus =
+    localStream?.phase === "tool"
+      ? "正在调用业务工具…"
+      : localStream?.phase === "streaming"
+        ? localStream.modelLabel
+          ? `正在生成回复（${localStream.modelLabel}）`
+          : "正在生成回复"
+        : localStream?.phase === "thinking" && !remote?.focus
+          ? localStream.modelLabel
+            ? `正在思考（${localStream.modelLabel}）`
+            : "正在通过个人订阅推理…"
+          : "";
   const focusText =
+    localFocus ||
     remote?.focus ||
     steps.find((s) => s.status === "in_progress")?.title ||
     "正在推理并准备回复";
@@ -269,11 +286,11 @@ export function AssistantLiveTrace({
           />
         </span>
       </button>
-      {remote?.streamedText && (
+      {streamedText && (
         <div className="assistant-stream-preview">
           <div className="assistant-message-text">
             <AssistantMarkdownText
-              text={remote.streamedText}
+              text={streamedText}
               trailing={<span className="assistant-stream-cursor" aria-hidden />}
             />
           </div>

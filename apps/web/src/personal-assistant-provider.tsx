@@ -251,6 +251,12 @@ import {
 } from "../../../packages/contracts/src/assistant-web-command";
 import { useAssistantChatScroll } from "./assistant-chat-scroll";
 import {
+  SUBSCRIPTION_LIVE_STREAM_EVENT,
+  mergeOptimisticUserMessage,
+  wakeSubscriptionInference,
+  type SubscriptionLiveStreamState,
+} from "./subscription-stream";
+import {
   archiveAndStartNewThread,
   filterSavedThreads,
   hasExplicitlyClearedThreads,
@@ -415,6 +421,27 @@ export function PersonalAssistantProvider({
   const [localEmbeddedMessages, setLocalEmbeddedMessages] = useState<
     AssistantConversation["messages"]
   >([]);
+  const [optimisticUserMsg, setOptimisticUserMsg] = useState<
+    (AssistantConversation["messages"][number] & { requestId: string }) | null
+  >(null);
+  const [localSubStream, setLocalSubStream] =
+    useState<SubscriptionLiveStreamState | null>(null);
+  useEffect(() => {
+    const ownerId = String(user.id);
+    const handleStream = (event: Event) => {
+      const detail = (event as CustomEvent<SubscriptionLiveStreamState>).detail;
+      if (!detail || detail.owner !== ownerId) return;
+      if (detail.phase === "idle") {
+        setLocalSubStream(null);
+        return;
+      }
+      setLocalSubStream(detail);
+    };
+    window.addEventListener(SUBSCRIPTION_LIVE_STREAM_EVENT, handleStream);
+    return () => {
+      window.removeEventListener(SUBSCRIPTION_LIVE_STREAM_EVENT, handleStream);
+    };
+  }, [user.id]);
   const [taskEngineRuns, setTaskEngineRuns] = useState<
     Record<string, TaskRunView>
   >({});
@@ -459,6 +486,8 @@ export function PersonalAssistantProvider({
     setViewingThreadId(null);
     setSwitchingThreadId(null);
     setOptimisticBlankChat(false);
+    setOptimisticUserMsg(null);
+    setLocalSubStream(null);
     setLocalEmbeddedMessages([]);
     setEmbeddedBrowserRunningNote("");
     setThreadSearch("");
@@ -1784,7 +1813,7 @@ export function PersonalAssistantProvider({
       viewingThreadId,
       busy: busy || sending || !!executing,
     });
-  const messages =
+  const baseMessages =
     optimisticBlankChat || suppressResidualServerMessages
       ? localEmbeddedMessages
       : viewedThread && viewedThread.messages.length > 0
@@ -1792,6 +1821,7 @@ export function PersonalAssistantProvider({
         : localEmbeddedMessages.length
           ? [...serverMessages, ...localEmbeddedMessages]
           : serverMessages;
+  const messages = mergeOptimisticUserMessage(baseMessages, optimisticUserMsg);
   /** 激活并切换至指定云端/本地历史会话，确保后续发言无缝延续该对话上下文。 */
   const activateSavedThread = useCallback(
     async (
@@ -1816,6 +1846,8 @@ export function PersonalAssistantProvider({
       setError("");
       setDraftOverride(undefined);
       setLocalEmbeddedMessages([]);
+      setOptimisticUserMsg(null);
+      setLocalSubStream(null);
       setEmbeddedBrowserRunningNote("");
       const fallbackMessages = thread.messages.length
         ? thread.messages
@@ -1854,6 +1886,8 @@ export function PersonalAssistantProvider({
         setActiveThreadId(resolvedId);
         setViewingThreadId(null);
         setOptimisticBlankChat(false);
+    setOptimisticUserMsg(null);
+    setLocalSubStream(null);
         setThreadsExplicitlyCleared(false);
         if (activated.messages.length) {
           setSavedThreads((prev) => {
@@ -2000,6 +2034,8 @@ export function PersonalAssistantProvider({
       setSavedThreads(archived.threads);
       saveThreadsToStorage(user.id, archived.threads);
       setActiveThreadId(archived.nextActiveId);
+      setOptimisticUserMsg(null);
+      setLocalSubStream(null);
       setOptimisticBlankChat(true);
       try {
         const startOnServer = async (version?: number) => {
@@ -2041,6 +2077,8 @@ export function PersonalAssistantProvider({
         message.error((cause as Error).message);
       } finally {
         setOptimisticBlankChat(false);
+    setOptimisticUserMsg(null);
+    setLocalSubStream(null);
       }
     } else {
       setActiveThreadId(crypto.randomUUID());
@@ -2130,7 +2168,7 @@ export function PersonalAssistantProvider({
     chatVisible || (!docked && open && section === "browser"),
     docked ? workspaceChatSettled : drawerSettled,
     bottom,
-    `${section}:${messages.length}:${Number(busy)}:${liveCaptions.at(-1)?.text || ""}:${Number(voiceVisible)}:${Number(q.isLoading)}`,
+    `${section}:${messages.length}:${Number(busy)}:${liveCaptions.at(-1)?.text || ""}:${Number(voiceVisible)}:${Number(q.isLoading)}:${optimisticUserMsg?.id || ""}:${Math.floor((localSubStream?.text.length || 0) / 48)}`,
   );
   const send = async (value: string) => {
     if (
@@ -3130,128 +3168,186 @@ export function PersonalAssistantProvider({
         webOpenResult,
       };
       const submittedAt = Date.now();
-      const { conversation, reply } = await api(
-        "/my-workspace/assistant",
-        "POST",
-        input,
-      )
-        .then(({ data }: { data: AssistantConversation }) => ({
-          conversation: data,
-          reply: data.messages.at(-1),
-        }))
-        .catch(async (cause) => {
-          if (!isCurrent() || !canRecoverAssistantSend(cause)) throw cause;
-          setCheckingSend(true);
-          const recovered = await recoverAssistantSend({
-            requestId,
-            submittedAt,
-            isCurrent,
-            read: async () => {
-              const result = await q.refetch();
-              return result.isSuccess ? result.data.data : undefined;
-            },
+      const submittedText = input.message;
+      const submittedAttachments = agent.attachments.slice();
+      const submittedDraftOverride = draftOverride;
+      let clearedInputEarly = false;
+      const wakeTimers: number[] = [];
+      const restoreDraftInput = () => {
+        setText((current) => current || submittedText);
+        setDraftOverride(submittedDraftOverride);
+        if (submittedAttachments.length) {
+          setAgent((previous) => {
+            const existing = new Set(previous.attachments.map((f) => f.id));
+            return {
+              ...previous,
+              attachments: [
+                ...previous.attachments,
+                ...submittedAttachments.filter((f) => !existing.has(f.id)),
+              ],
+            };
           });
-          if (!recovered) throw cause;
-          return recovered;
+        }
+      };
+      // 发送瞬间 0ms 乐观上屏用户气泡并清空输入框，避免等完整轮询才看到消息
+      setOptimisticUserMsg({
+        requestId,
+        id: requestId,
+        role: "user",
+        text: submittedText,
+        createdAt: new Date(submittedAt).toISOString(),
+        ...(submittedAttachments.length
+          ? { attachments: submittedAttachments }
+          : {}),
+      });
+      setLocalSubStream(null);
+      setText((current) => (current.trim() === submittedText ? "" : current));
+      setDraftOverride(undefined);
+      stagedPagePrefix.current = undefined;
+      setAgent((previous) => ({
+        ...previous,
+        attachments: previous.attachments.filter(
+          (file) => !input.attachmentIds.includes(file.id),
+        ),
+      }));
+      clearedInputEarly = true;
+      // 发送后立即唤醒本机订阅桥，省去默认 1.3s 轮询起步空等
+      const ownerId = String(user.id);
+      wakeSubscriptionInference(ownerId);
+      wakeTimers.push(
+        window.setTimeout(() => wakeSubscriptionInference(ownerId), 150),
+        window.setTimeout(() => wakeSubscriptionInference(ownerId), 450),
+      );
+      try {
+        const { conversation, reply } = await api(
+          "/my-workspace/assistant",
+          "POST",
+          input,
+        )
+          .then(({ data }: { data: AssistantConversation }) => ({
+            conversation: data,
+            reply: data.messages.at(-1),
+          }))
+          .catch(async (cause) => {
+            if (!isCurrent() || !canRecoverAssistantSend(cause)) throw cause;
+            setCheckingSend(true);
+            const recovered = await recoverAssistantSend({
+              requestId,
+              submittedAt,
+              isCurrent,
+              read: async () => {
+                const result = await q.refetch();
+                return result.isSuccess ? result.data.data : undefined;
+              },
+            });
+            if (!recovered) throw cause;
+            return recovered;
+          });
+        if (!isCurrent()) return;
+        queryClient.setQueryData(["personal-assistant", user.id], {
+          data: conversation,
         });
-      if (!isCurrent()) return;
-      const latest = reply;
-      const createdTask = latest?.browserTaskId || latest?.desktopTaskId;
-      const latestIsCurrent = conversation.messages.at(-1)?.id === latest?.id;
-      if (
-        siteRequest &&
-        conversation.state === "FAILED" &&
-        latest?.role !== "assistant" &&
-        (input.model ?? modelCatalog.data?.defaultModel)?.startsWith("agentai/")
-      )
-        void modelCatalog.refetch();
-      if (
-        (conversation.state !== "FAILED" ||
-          (!latestIsCurrent && latest?.role === "assistant")) &&
-        (publicSearch || siteRequest || !docked || createdTask)
-      ) {
-        setText((current) => (current.trim() === input.message ? "" : current));
-        setDraftOverride(undefined);
-        stagedPagePrefix.current = undefined;
-        setAgent((previous) => ({
-          ...previous,
-          attachments: previous.attachments.filter(
-            (file) => !input.attachmentIds.includes(file.id),
-          ),
-        }));
-      }
-      void jobs.refetch();
-      const conversationIdle = conversation.state === "IDLE" && latestIsCurrent;
-      if (desktopMode || latest?.desktopTaskId) await desktop.refetch();
-      if (browserMode || latest?.browserTaskId) await browser.refetch();
-      if (!isCurrent()) return;
-      if (conversationIdle && latest?.browserTaskId) {
-        setSelectedBrowserTaskId(latest.browserTaskId);
-        revealBrowserAfter.current = null;
-        if (docked) {
-          setBrowserSidebarOpen(true);
-          if (browsingUrl) openInEmbeddedBrowser(browsingUrl, user.id);
-        } else setSection("browser");
-      } else if (docked && conversationIdle && latest?.desktopTaskId) {
-        const isLocalBrowserTask =
-          autoOpenSideBrowser ||
-          (execution?.kind === "desktop" && Boolean(execution.localBrowser));
-        if (isLocalBrowserTask) {
-          setBrowserSidebarOpen(true);
-          if (browsingUrl) openInEmbeddedBrowser(browsingUrl, user.id);
-        }
-      }
-      if (conversationIdle && latest?.role === "assistant") {
-        // 支持右侧内嵌浏览器（桌面端原生 WebView2 或浏览器扩展）时，若后端刚解析出官网地址（如“打开163邮箱”），直接在已展开的右侧内嵌浏览器加载
+        setOptimisticUserMsg(null);
+        setLocalSubStream(null);
+        const latest = reply;
+        const latestIsCurrent = conversation.messages.at(-1)?.id === latest?.id;
         if (
-          websiteRequest &&
-          !websiteRequest.destination &&
-          latest.webNavigation?.url
+          siteRequest &&
+          conversation.state === "FAILED" &&
+          latest?.role !== "assistant" &&
+          (input.model ?? modelCatalog.data?.defaultModel)?.startsWith("agentai/")
+        )
+          void modelCatalog.refetch();
+        if (
+          conversation.state === "FAILED" &&
+          latest?.role !== "assistant" &&
+          clearedInputEarly
         ) {
-          openInEmbeddedBrowser(latest.webNavigation.url, user.id);
+          // 发送未完成时自动回填草稿与附件，避免用户丢失输入
+          restoreDraftInput();
         }
-        const matchedGroupHref = latest.evidence
-          ?.find(
-            (item) =>
-              item.ok !== false &&
-              typeof item.href === "string" &&
-              /[?&]group=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(
-                item.href,
-              ),
-          )
-          ?.href;
-        const groupIdMatch = matchedGroupHref?.match(
-          /[?&]group=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
-        );
-        if (groupIdMatch?.[1]) {
-          void queryClient.invalidateQueries({
-            queryKey: ["employee-tasks", user.id],
-          });
-          void queryClient.invalidateQueries({
-            queryKey: ["assistant-employees", user.id],
-          });
-          setSelectedEmployee(`group:${groupIdMatch[1]}`);
-          if (docked) setStage("employees", { effect: "ripple" });
-          else {
-            setSection("employees");
-            setOpen(true);
+        void jobs.refetch();
+        const conversationIdle = conversation.state === "IDLE" && latestIsCurrent;
+        if (desktopMode || latest?.desktopTaskId) await desktop.refetch();
+        if (browserMode || latest?.browserTaskId) await browser.refetch();
+        if (!isCurrent()) return;
+        if (conversationIdle && latest?.browserTaskId) {
+          setSelectedBrowserTaskId(latest.browserTaskId);
+          revealBrowserAfter.current = null;
+          if (docked) {
+            setBrowserSidebarOpen(true);
+            if (browsingUrl) openInEmbeddedBrowser(browsingUrl, user.id);
+          } else setSection("browser");
+        } else if (docked && conversationIdle && latest?.desktopTaskId) {
+          const isLocalBrowserTask =
+            autoOpenSideBrowser ||
+            (execution?.kind === "desktop" && Boolean(execution.localBrowser));
+          if (isLocalBrowserTask) {
+            setBrowserSidebarOpen(true);
+            if (browsingUrl) openInEmbeddedBrowser(browsingUrl, user.id);
           }
         }
-        const tool = available.find((entry) => entry.id === latest.navigation);
-        if (tool) {
-          navigate(tool.path);
-          setOpen(false);
+        if (conversationIdle && latest?.role === "assistant") {
+          // 支持右侧内嵌浏览器（桌面端原生 WebView2 或浏览器扩展）时，若后端刚解析出官网地址（如“打开163邮箱”），直接在已展开的右侧内嵌浏览器加载
+          if (
+            websiteRequest &&
+            !websiteRequest.destination &&
+            latest.webNavigation?.url
+          ) {
+            openInEmbeddedBrowser(latest.webNavigation.url, user.id);
+          }
+          const matchedGroupHref = latest.evidence
+            ?.find(
+              (item) =>
+                item.ok !== false &&
+                typeof item.href === "string" &&
+                /[?&]group=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(
+                  item.href,
+                ),
+            )
+            ?.href;
+          const groupIdMatch = matchedGroupHref?.match(
+            /[?&]group=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i,
+          );
+          if (groupIdMatch?.[1]) {
+            void queryClient.invalidateQueries({
+              queryKey: ["employee-tasks", user.id],
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ["assistant-employees", user.id],
+            });
+            setSelectedEmployee(`group:${groupIdMatch[1]}`);
+            if (docked) setStage("employees", { effect: "ripple" });
+            else {
+              setSection("employees");
+              setOpen(true);
+            }
+          }
+          const tool = available.find((entry) => entry.id === latest.navigation);
+          if (tool) {
+            navigate(tool.path);
+            setOpen(false);
+          }
         }
+        if (
+          playbackAllowed.current &&
+          !document.hidden &&
+          voiceStatus.data?.ready &&
+          latest?.role === "assistant" &&
+          conversationIdle
+        )
+          void speech.read(latest.id);
+        else speech.stop();
+      } catch (innerErr) {
+        if (clearedInputEarly && isCurrent()) {
+          setOptimisticUserMsg(null);
+          setLocalSubStream(null);
+          restoreDraftInput();
+        }
+        throw innerErr;
+      } finally {
+        for (const t of wakeTimers) window.clearTimeout(t);
       }
-      if (
-        playbackAllowed.current &&
-        !document.hidden &&
-        voiceStatus.data?.ready &&
-        latest?.role === "assistant" &&
-        conversationIdle
-      )
-        void speech.read(latest.id);
-      else speech.stop();
     } catch (e) {
       if (!isCurrent()) return;
       speech.stop();
@@ -3275,6 +3371,8 @@ export function PersonalAssistantProvider({
         if (activeSend.current === requestId) activeSend.current = null;
         if (isCurrent()) {
           if (!playbackAllowed.current) speech.stop();
+          setOptimisticUserMsg(null);
+          setLocalSubStream(null);
           setCheckingSend(false);
           setSending(false);
         }
@@ -5842,6 +5940,7 @@ export function PersonalAssistantProvider({
                         shouldSearchAssistantPublicWeb(messages.at(-1)!.text),
                     )}
                     isTaskDispatch={browserMode || desktopMode}
+                    localStream={localSubStream}
                     fetchProgress={() =>
                       api("/my-workspace/assistant/progress")
                         .then(
