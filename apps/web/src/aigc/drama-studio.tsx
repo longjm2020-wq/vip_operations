@@ -26,7 +26,7 @@ import {
   ScissorOutlined,
   SendOutlined,
 } from "@ant-design/icons";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { assetUrl, studioApi, type Item } from "./api";
 import type {
   DramaBible,
@@ -48,6 +48,9 @@ type DramaTab = "bible" | "script" | "board";
 export function DramaStudio() {
   const { message } = App.useApp();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const paramSeriesId = searchParams.get("series") || "";
+  const paramTab = searchParams.get("tab") || "";
   const [seriesList, setSeriesList] = useState<DramaSeriesView[]>([]);
   const [activeSeries, setActiveSeries] = useState<DramaSeriesView>();
   const [activeEpisodeId, setActiveEpisodeId] = useState("");
@@ -98,14 +101,26 @@ export function DramaStudio() {
           })),
         ]);
         setCatalog(assets);
-        if (list[0]?.id) {
-          await loadSeries(list[0].id);
+        const preferredSeriesId =
+          paramSeriesId && list.some((item) => item.id === paramSeriesId)
+            ? paramSeriesId
+            : list[0]?.id;
+        if (preferredSeriesId) {
+          const detail = await loadSeries(preferredSeriesId);
+          if (paramTab === "bible" || paramTab === "script" || paramTab === "board") {
+            setTab(paramTab);
+          } else if (
+            paramSeriesId &&
+            detail.episodes?.[0]?.shots?.length
+          ) {
+            setTab("board");
+          }
         }
       } catch (e: unknown) {
         message.error(e instanceof Error ? e.message : "加载短剧工坊失败");
       }
     })();
-  }, [loadList, loadSeries, message]);
+  }, [loadList, loadSeries, message, paramSeriesId, paramTab]);
 
   const activeEpisode: DramaEpisodeView | undefined = activeSeries?.episodes?.find(
     (e) => e.id === activeEpisodeId,

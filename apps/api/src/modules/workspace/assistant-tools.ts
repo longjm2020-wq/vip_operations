@@ -21,6 +21,7 @@ import {
 import {
   createDispatchedEmployeeTaskGroup,
 } from "./assistant-employees.js";
+import { createDramaProjectWithEpisodes } from "../aigc/drama-studio.js";
 import { fail, parse, requirePermission, type Context } from "../../core.js";
 import { inventorySummary } from "../inventory/summary.js";
 import { libraryAdmin, readableSql } from "../projects/library.js";
@@ -169,6 +170,71 @@ export function assistantToolDefinitions(c: Context) {
             },
             ["goal", "groupName", "preferredEmployeeNames"],
           ),
+          ...(c.actor.permissions.includes("aigc.use")
+            ? [
+                tool(
+                  "create_drama_project",
+                  "当用户要求制作多集短剧、剧情片或时长超过 15 秒的多场次长视频（如 60~90 秒脚本）时，必须调用本工具直连「短剧工坊」：自动创建剧集圣经锁定角色与场景、逐集拆成 60~90 秒多镜头分镜表并核算成本，同时自动为第 1 集建立智能成片工作流以便逐镜渲染与拼接成片。严禁把 60~90 秒多场次长脚本压缩成 1~2 个 10 秒 generate_video 单镜应付。",
+                  {
+                    title: { type: "string", description: "剧集名称" },
+                    genre: { type: "string", description: "题材类型，如 都市情感、非遗匠心、品牌剧情" },
+                    aspectRatio: {
+                      type: "string",
+                      enum: ["9:16", "16:9", "3:4", "1:1"],
+                      description: "画面比例，竖屏短剧默认 9:16",
+                    },
+                    visualStyle: { type: "string", description: "统一画风，如 电影写实、江南冷暖对比写实" },
+                    logline: { type: "string", description: "一句话剧情梗概" },
+                    styleRules: { type: "string", description: "跨集统一视觉守则（人物外观、服装、色调等）" },
+                    characters: {
+                      type: "array",
+                      description: "剧集圣经核心角色列表",
+                      items: {
+                        type: "object",
+                        properties: {
+                          name: { type: "string" },
+                          role: { type: "string" },
+                          costumeState: { type: "string" },
+                          voiceName: { type: "string" },
+                        },
+                        required: ["name"],
+                      },
+                    },
+                    scenes: {
+                      type: "array",
+                      description: "跨集共享的主要固定场景列表",
+                      items: {
+                        type: "object",
+                        properties: {
+                          name: { type: "string" },
+                          lighting: { type: "string" },
+                        },
+                        required: ["name"],
+                      },
+                    },
+                    episodes: {
+                      type: "array",
+                      description: "分集完整剧本与目标时长（1~6 集，每集建议 60~90 秒）",
+                      items: {
+                        type: "object",
+                        properties: {
+                          title: { type: "string" },
+                          synopsis: { type: "string" },
+                          scriptText: { type: "string" },
+                          targetDurationSec: { type: "number" },
+                        },
+                        required: ["title", "scriptText"],
+                      },
+                    },
+                    autoCreateWorkflow: {
+                      type: "boolean",
+                      description: "是否自动为第 1 集建立智能成片渲染工作流，默认 true",
+                    },
+                  },
+                  ["title", "episodes"],
+                ),
+              ]
+            : []),
           searchTool,
           tool(
             "fetch_url_context",
@@ -583,6 +649,37 @@ export async function executeAssistantTool(
         instruction: recruitedNames.length
           ? `已自动新建缺失职能的 AI 员工（${recruitedNames.join("、")}），创建任务执行群并开始调度成员执行；请明确告知用户已自动新建了哪些岗位员工、群名称、参群成员及可在群里查看进度与成品。`
           : "已自动创建 AI 员工任务执行群并开始调度成员执行，请简短告知用户群名称、参群成员与可在群里查看进度与成品。",
+      };
+    } else if (name === "create_drama_project") {
+      if (!c.actor.permissions.includes("aigc.use")) {
+        fail("FORBIDDEN", "当前账号没有 AIGC 短剧工坊权限", 403);
+      }
+      const created = await createDramaProjectWithEpisodes(c.actor, input);
+      evidence.title = `短剧工坊 · 《${created.title}》`;
+      evidence.href = created.dramaHref;
+      evidence.summary = `已自动建立剧集圣经并拆解 ${created.episodes.length} 集共 ${created.totalShotCount} 个分镜（总时长约 ${Math.round(created.totalDurationSec)} 秒，参考估算 ¥${created.totalEstimatedCostCny.toFixed(2)}）。${created.firstWorkflowHref ? "第 1 集已衔接智能成片工作流，可直接锁定角色并逐镜渲染拼接。" : "点击卡片进入短剧工坊锁定角色后开拍。"}`;
+      evidence.rows = [
+        ...created.episodes.map((ep) => ({
+          label: `第 ${ep.episodeNo} 集 · ${ep.title}`,
+          value: `${ep.shotCount} 镜 · 约 ${Math.round(ep.totalDurationSec)}s · 估 ¥${ep.estimatedCostCny.toFixed(2)}`,
+          href: ep.workflowHref || created.dramaHref,
+        })),
+        ...(created.firstWorkflowHref
+          ? [
+              {
+                label: "第 1 集成片渲染工作流",
+                value: "逐镜生视频 + 尾帧接力 + 整集拼接",
+                href: created.firstWorkflowHref,
+              },
+            ]
+          : []),
+      ];
+      session.evidence.push(evidence);
+      return {
+        ok: true,
+        ...created,
+        instruction:
+          "已将完整剧集、剧集圣经和多镜头分镜写入「短剧工坊」（严禁再调用单镜头 generate_video 敷衍生成 10 秒视频）。请清晰向用户汇报各集分镜数、预计总时长与估算成本，并引导用户点击卡片进入短剧工坊或第 1 集智能成片工作流锁定角色、逐镜渲染与拼接整集成片。",
       };
     } else if (name === "fetch_url_context") {
       const { url } = parse(

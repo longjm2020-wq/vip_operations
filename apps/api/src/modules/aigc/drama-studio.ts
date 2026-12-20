@@ -17,6 +17,7 @@ import {
   batchApproveShotsSchema,
   carryTailFrameSchema,
   createDramaEpisodeSchema,
+  createDramaProjectToolSchema,
   createDramaSeriesSchema,
   dramaBibleSchema,
   dramaShotSchema,
@@ -185,6 +186,181 @@ function toWorkflowShots(shots: readonly DramaShot[]): WorkflowShot[] {
     ...(shot.clipAssetId ? { clipAssetId: shot.clipAssetId } : {}),
     status: "pending",
   }));
+}
+
+/**
+ * 供小序主对话直连调用的短剧工坊批量建剧服务：
+ * 创建剧集圣经、逐集按目标时长（如 60~90 秒）拆出多镜头分镜表，
+ * 并默认自动为第 1 集建立智能成片工作流以便锁角逐镜渲染与整集拼接。
+ */
+export async function createDramaProjectWithEpisodes(
+  actor: Actor,
+  rawInput: unknown,
+): Promise<{
+  seriesId: string;
+  title: string;
+  dramaHref: string;
+  firstWorkflowId?: string;
+  firstWorkflowHref?: string;
+  episodes: Array<{
+    id: string;
+    episodeNo: number;
+    title: string;
+    shotCount: number;
+    totalDurationSec: number;
+    estimatedCostCny: number;
+    workflowHref?: string;
+  }>;
+  totalShotCount: number;
+  totalDurationSec: number;
+  totalEstimatedCostCny: number;
+}> {
+  const input = parse(createDramaProjectToolSchema, rawInput);
+  const seriesId = randomUUID();
+  const bible: DramaBible = {
+    characters: input.characters.map((ch, idx) => ({
+      id: `char-${idx + 1}`,
+      name: ch.name,
+      role: ch.role || "主演",
+      costumeState: ch.costumeState || "",
+      voiceName: ch.voiceName || "",
+    })),
+    scenes: input.scenes.map((sc, idx) => ({
+      id: `scene-${idx + 1}`,
+      name: sc.name,
+      lighting: sc.lighting || "",
+    })),
+    props: [],
+    styleRules: input.styleRules || "",
+  };
+
+  await db.$executeRawUnsafe(
+    `INSERT INTO public.drama_series (id,user_id,title,genre,aspect_ratio,visual_style,logline,bible,status)
+     VALUES ($1::uuid,$2::bigint,$3,$4,$5,$6,$7,$8::jsonb,'in_production')`,
+    seriesId,
+    actor.id,
+    input.title,
+    input.genre,
+    input.aspectRatio,
+    input.visualStyle,
+    input.logline,
+    JSON.stringify(bible),
+  );
+
+  const createdEpisodes: Array<{
+    id: string;
+    episodeNo: number;
+    title: string;
+    shotCount: number;
+    totalDurationSec: number;
+    estimatedCostCny: number;
+    workflowHref?: string;
+  }> = [];
+  let firstWorkflowId: string | undefined;
+  let firstWorkflowHref: string | undefined;
+  let totalShotCount = 0;
+  let totalDurationSec = 0;
+  let totalEstimatedCostCny = 0;
+
+  for (let i = 0; i < input.episodes.length; i++) {
+    const ep = input.episodes[i];
+    const episodeNo = i + 1;
+    const episodeId = randomUUID();
+    const targetShotCount = Math.max(
+      6,
+      Math.min(18, Math.round(ep.targetDurationSec / 7)),
+    );
+    const shots = parseDramaScriptToShots(
+      ep.scriptText,
+      bible,
+      targetShotCount,
+      ep.targetDurationSec,
+    );
+    const metrics = estimateDramaEpisodeMetrics(shots);
+
+    let wfId: string | undefined;
+    let wfHref: string | undefined;
+    if (i === 0 && input.autoCreateWorkflow && shots.length > 0) {
+      wfId = randomUUID();
+      const wfShots = toWorkflowShots(shots);
+      const assetsConfig = {
+        aspectRatio: input.aspectRatio,
+        renderQuality: "1080p",
+        targetDurationSec: Math.max(
+          5,
+          Math.min(
+            300,
+            Math.round(
+              shots.reduce((sum, sh) => sum + (sh.durationSec || 4), 0),
+            ),
+          ),
+        ),
+        creativeBrief: `${input.genre}短剧《${input.title}》第${episodeNo}集：${input.visualStyle}。${bible.styleRules || ""}`
+          .trim()
+          .slice(0, 1800),
+        characterLibraryIds: bible.characters
+          .map((c) => c.characterId)
+          .filter((cid): cid is string => Boolean(cid))
+          .slice(0, 6),
+      };
+      await db.$executeRawUnsafe(
+        `INSERT INTO public.commerce_talk_workflows
+           (id, user_id, title, run_mode, stage, source_platform, assets_config, shots)
+         VALUES ($1::uuid, $2::bigint, $3, 'assisted', 'review_script', 'manual', $4::jsonb, $5::jsonb)`,
+        wfId,
+        actor.id,
+        `${input.title} · 第${episodeNo}集`.slice(0, 80),
+        JSON.stringify(assetsConfig),
+        JSON.stringify(wfShots),
+      );
+      wfHref = `/aigc?view=talk-video&mode=workflow&workflow=${encodeURIComponent(wfId)}`;
+      firstWorkflowId = wfId;
+      firstWorkflowHref = wfHref;
+    }
+
+    await db.$executeRawUnsafe(
+      `INSERT INTO public.drama_episodes
+         (id,series_id,user_id,episode_no,title,synopsis,script_text,continuity_notes,shots,status,estimated_cost_cny,workflow_id)
+       VALUES ($1::uuid,$2::uuid,$3::bigint,$4,$5,$6,$7,$8,$9::jsonb,$10,$11,$12::uuid)`,
+      episodeId,
+      seriesId,
+      actor.id,
+      episodeNo,
+      ep.title,
+      ep.synopsis || "",
+      ep.scriptText,
+      "",
+      JSON.stringify(shots),
+      wfId ? "producing" : "reviewing",
+      metrics.estimatedCostCny,
+      wfId ?? null,
+    );
+
+    totalShotCount += metrics.shotCount;
+    totalDurationSec += metrics.totalDurationSec;
+    totalEstimatedCostCny += metrics.estimatedCostCny;
+    createdEpisodes.push({
+      id: episodeId,
+      episodeNo,
+      title: ep.title,
+      shotCount: metrics.shotCount,
+      totalDurationSec: metrics.totalDurationSec,
+      estimatedCostCny: metrics.estimatedCostCny,
+      ...(wfHref ? { workflowHref: wfHref } : {}),
+    });
+  }
+
+  return {
+    seriesId,
+    title: input.title,
+    dramaHref: `/aigc?view=drama&series=${encodeURIComponent(seriesId)}&tab=board`,
+    ...(firstWorkflowId ? { firstWorkflowId } : {}),
+    ...(firstWorkflowHref ? { firstWorkflowHref } : {}),
+    episodes: createdEpisodes,
+    totalShotCount,
+    totalDurationSec: Number(totalDurationSec.toFixed(1)),
+    totalEstimatedCostCny: Number(totalEstimatedCostCny.toFixed(2)),
+  };
 }
 
 /** 拦截处理 `/api/v1/aigc/drama/*` 全部短剧工坊接口 */

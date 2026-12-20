@@ -213,16 +213,70 @@ export function estimateDramaEpisodeMetrics(shots: readonly DramaShot[]): {
   };
 }
 
+export const createDramaProjectToolSchema = z
+  .object({
+    title: z.string().trim().min(1).max(80),
+    genre: z.string().trim().max(40).default("都市情感"),
+    aspectRatio: z.enum(dramaAspectRatios).default("9:16"),
+    visualStyle: z.string().trim().max(60).default("电影写实"),
+    logline: z.string().trim().max(500).default(""),
+    styleRules: z.string().trim().max(800).default(""),
+    characters: z
+      .array(
+        z
+          .object({
+            name: z.string().trim().min(1).max(40),
+            role: z.string().trim().max(40).default("主演"),
+            costumeState: z.string().trim().max(120).default(""),
+            voiceName: z.string().trim().max(60).default(""),
+          })
+          .strict(),
+      )
+      .max(20)
+      .default([]),
+    scenes: z
+      .array(
+        z
+          .object({
+            name: z.string().trim().min(1).max(60),
+            lighting: z.string().trim().max(120).default(""),
+          })
+          .strict(),
+      )
+      .max(20)
+      .default([]),
+    episodes: z
+      .array(
+        z
+          .object({
+            title: z.string().trim().min(1).max(80),
+            synopsis: z.string().trim().max(500).default(""),
+            scriptText: z.string().trim().min(10).max(15000),
+            targetDurationSec: z.number().min(20).max(180).default(75),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(6),
+    autoCreateWorkflow: z.boolean().default(true),
+  })
+  .strict();
+export type CreateDramaProjectToolInput = z.infer<
+  typeof createDramaProjectToolSchema
+>;
+
 /**
  * 确定性中文短剧剧本拆镜器：
- * - 自动识别【场景】/场次标题并延续至后续台词镜；
- * - 识别「角色名：台词」并关联剧集圣经中的角色 ID；
+ * - 兼容【场景】/第X场/场景：以及标准分场头（`场 1 | 日 | 外 | ...`）；
+ * - 兼容 `角色（画外音/动作）：台词` 与 `△ / ▲ / •` 动作描述行；
+ * - 若传入 `targetDurationSec`（如 60~90 秒），按内容长度权重把整集时长合理分配至各镜（单镜夹紧 4~10 秒）；
  * - 自动为首镜标注「黄金 3 秒钩子」，为尾镜标注「下集悬念卡点」。
  */
 export function parseDramaScriptToShots(
   scriptText: string,
   bible: Partial<DramaBible> = {},
   targetShotCount = 8,
+  targetDurationSec?: number,
 ): DramaShot[] {
   const maxShots = Math.max(3, Math.min(24, Math.floor(targetShotCount)));
   const chars = bible.characters || [];
@@ -242,6 +296,21 @@ export function parseDramaScriptToShots(
   }> = [];
 
   for (const line of lines) {
+    const standardSceneMatch = /^场\s*\d+\s*[|｜]\s*(.+)$/u.exec(line);
+    if (standardSceneMatch) {
+      const parts = standardSceneMatch[1]
+        .split(/[|｜]/)
+        .map((p) => p.trim())
+        .filter(Boolean);
+      const pickedScene =
+        parts.length >= 3
+          ? parts.slice(0, 3).join(" · ")
+          : parts.join(" · ");
+      if (pickedScene) {
+        currentScene = pickedScene.slice(0, 60);
+      }
+      continue;
+    }
     const sceneMatch = /^(?:【([^】]+)】|第[一二三四五六七八九十\d]+场[:：\s]*(.+)|场景[:：\s]*(.+))$/u.exec(
       line,
     );
@@ -251,15 +320,29 @@ export function parseDramaScriptToShots(
         .slice(0, 60);
       continue;
     }
-    const dialMatch = /^([\u4e00-\u9fffA-Za-z0-9_]{1,12})[:：](.+)$/u.exec(line);
+    const cleanedLine = line.replace(/^[△▲•]\s*/u, "").trim();
+    if (!cleanedLine) continue;
+    const isActionOnly = /^[△▲•]/u.test(line);
+    const dialMatch =
+      !isActionOnly &&
+      /^([\u4e00-\u9fffA-Za-z0-9_]{1,12})\s*(?:（([^）]+)）|\(([^)]+)\))?\s*[:：](.+)$/u.exec(
+        cleanedLine,
+      );
     if (dialMatch) {
       const speaker = dialMatch[1].trim();
-      const body = dialMatch[2].trim();
+      const speakerState = (dialMatch[2] || dialMatch[3] || "").trim();
+      const body = dialMatch[4].trim();
       const stageMatch = /^（([^）]+)）(.*)$|^(\([^)]+\))(.*)$/.exec(body);
-      const action = stageMatch
+      const inlineAction = stageMatch
         ? (stageMatch[1] || stageMatch[3] || "").replace(/[()]/g, "").trim()
+        : "";
+      const actionParts = [speakerState, inlineAction].filter(Boolean);
+      const action = actionParts.length
+        ? actionParts.join("，")
         : `${speaker}自然面向镜头表达情绪`;
-      const dialogue = stageMatch ? (stageMatch[2] || stageMatch[4] || "").trim() : body;
+      const dialogue = stageMatch
+        ? (stageMatch[2] || stageMatch[4] || "").trim()
+        : body;
       draftUnits.push({
         speaker,
         dialogue: dialogue.slice(0, 360),
@@ -270,7 +353,7 @@ export function parseDramaScriptToShots(
       draftUnits.push({
         speaker: "旁白",
         dialogue: "",
-        action: line.slice(0, 360),
+        action: cleanedLine.slice(0, 360),
         scene: currentScene,
       });
     }
@@ -278,6 +361,19 @@ export function parseDramaScriptToShots(
 
   const trimmed = draftUnits.slice(0, maxShots);
   if (!trimmed.length) return [];
+
+  const weights = trimmed.map((unit) => {
+    const len = Array.from(unit.dialogue || unit.action).length;
+    return Math.max(8, Math.min(80, len));
+  });
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0) || trimmed.length;
+  const clampedTarget =
+    typeof targetDurationSec === "number" && Number.isFinite(targetDurationSec)
+      ? Math.max(
+          trimmed.length * 4,
+          Math.min(trimmed.length * 10, targetDurationSec),
+        )
+      : undefined;
 
   return trimmed.map((unit, idx) => {
     const matched = chars.find(
@@ -297,7 +393,15 @@ export function parseDramaScriptToShots(
           ? "近景正反打"
           : "中景跟拍";
     const textLen = Array.from(unit.dialogue || unit.action).length;
-    const durationSec = Math.max(3, Math.min(8, Math.round(textLen / 5) || 4));
+    const durationSec = clampedTarget
+      ? Math.max(
+          4,
+          Math.min(
+            10,
+            Math.round((weights[idx] / totalWeight) * clampedTarget),
+          ),
+        )
+      : Math.max(3, Math.min(8, Math.round(textLen / 5) || 4));
 
     return {
       id: `shot-${idx + 1}`,
