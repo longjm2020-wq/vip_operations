@@ -1,9 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, App, Button, Checkbox, Input, Select, Space, Tag } from "antd";
 import {
+  Alert,
+  App,
+  Button,
+  Checkbox,
+  Input,
+  Segmented,
+  Select,
+  Space,
+  Tag,
+} from "antd";
+import {
+  AuditOutlined,
   CodeOutlined,
   CopyOutlined,
   FolderOpenOutlined,
+  ReloadOutlined,
   SearchOutlined,
 } from "@ant-design/icons";
 import { useQuery } from "@tanstack/react-query";
@@ -14,6 +26,9 @@ import {
   watchComplete,
   workCommandKey,
   workCommands,
+  type CliAuditOverview,
+  type CliCallerType,
+  type CliExecutionStatus,
   type WorkspaceGrantAccessMode,
   type WorkspaceGrantView,
 } from "../../../packages/contracts/src/workspace-cli";
@@ -28,8 +43,40 @@ const root = "/my-workspace/assistant/";
 const cliRoot = root + "cli";
 const executePath = cliRoot + "/execute";
 const grantsPath = cliRoot + "/grants";
+const executionsPath = cliRoot + "/executions";
 const desktop = root + "desktop";
 const jobs = desktop + "/cli/jobs";
+const callerLabels: Record<CliCallerType, string> = {
+  web_cli: "网页端",
+  ai_employee: "AI 员工",
+  external_cli: "外部 CLI",
+};
+const auditStatusMeta: Record<
+  CliExecutionStatus,
+  { label: string; color: string }
+> = {
+  DONE: { label: "已完成", color: "green" },
+  QUEUED: { label: "排队中", color: "blue" },
+  RUNNING: { label: "执行中", color: "processing" },
+  FAILED: { label: "失败", color: "red" },
+  DENIED: { label: "已拒绝", color: "volcano" },
+  APPROVAL_REQUIRED: { label: "待审批", color: "gold" },
+  CANCELED: { label: "已取消", color: "default" },
+};
+const auditCallerOptions = [
+  { label: "全部调用方", value: "" as const },
+  { label: "AI 员工", value: "ai_employee" as const },
+  { label: "网页端", value: "web_cli" as const },
+];
+const auditStatusOptions = [
+  { label: "全部状态", value: "" as const },
+  { label: "已完成", value: "DONE" as const },
+  { label: "失败", value: "FAILED" as const },
+  { label: "已拒绝", value: "DENIED" as const },
+  { label: "待审批", value: "APPROVAL_REQUIRED" as const },
+  { label: "排队中", value: "QUEUED" as const },
+  { label: "已取消", value: "CANCELED" as const },
+];
 const grantModeLabels: Record<WorkspaceGrantAccessMode, string> = {
   read_only: "仅只读",
   copy_to_subdir: "仅写入独立副本子目录",
@@ -216,6 +263,9 @@ function Result({
 }
 
 export function WorkspaceCli({ owner }: { owner: string }) {
+  const [tab, setTab] = useState<"run" | "audit">("run");
+  const [auditCaller, setAuditCaller] = useState<"" | CliCallerType>("");
+  const [auditStatus, setAuditStatus] = useState<"" | CliExecutionStatus>("");
   const [line, setLine] = useState("xuti employee list"),
     [search, setSearch] = useState("");
   const [device, setDevice] = useState(""),
@@ -269,11 +319,32 @@ export function WorkspaceCli({ owner }: { owner: string }) {
   const grants = useQuery({
     queryKey: ["workspace-cli-grants", owner, grantsPath],
     gcTime: 0,
-    enabled: local,
+    enabled: local && tab === "run",
     queryFn: async ({ signal }) =>
       (await api(grantsPath, "GET", undefined, undefined, { signal }))
         .data as WorkspaceGrantView[],
-    refetchInterval: local ? 30000 : false,
+    refetchInterval: local && tab === "run" ? 30000 : false,
+    retry: false,
+  });
+  const auditQuery = useQuery({
+    queryKey: ["workspace-cli-audit", owner, auditCaller, auditStatus],
+    gcTime: 0,
+    enabled: tab === "audit",
+    queryFn: async ({ signal }) => {
+      const params = new URLSearchParams({ limit: "50" });
+      if (auditCaller) params.set("callerType", auditCaller);
+      if (auditStatus) params.set("status", auditStatus);
+      return (
+        await api(
+          `${executionsPath}?${params.toString()}`,
+          "GET",
+          undefined,
+          undefined,
+          { signal },
+        )
+      ).data as CliAuditOverview;
+    },
+    refetchInterval: tab === "audit" ? 15000 : false,
     retry: false,
   });
   const { message } = App.useApp();
@@ -529,15 +600,140 @@ export function WorkspaceCli({ owner }: { owner: string }) {
           </h2>
           <span>8 条工作台查询 · 4 条本机处理</span>
         </div>
-        <Input
-          aria-label="搜索命令"
-          placeholder="搜索名称或命令"
-          prefix={<SearchOutlined />}
-          allowClear
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
+        <Space wrap>
+          <Segmented
+            aria-label="CLI 视图切换"
+            value={tab}
+            onChange={(v) => setTab(v as "run" | "audit")}
+            options={[
+              { label: "命令执行", value: "run", icon: <CodeOutlined /> },
+              { label: "执行审计", value: "audit", icon: <AuditOutlined /> },
+            ]}
+          />
+          {tab === "run" && (
+            <Input
+              aria-label="搜索命令"
+              placeholder="搜索名称或命令"
+              prefix={<SearchOutlined />}
+              allowClear
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          )}
+        </Space>
       </div>
+      {tab === "audit" ? (
+        <div className="wc-audit" aria-label="CLI 执行审计">
+          <div className="wc-audit-filters">
+            <Select
+              aria-label="筛选调用方"
+              value={auditCaller}
+              onChange={(v) => setAuditCaller(v)}
+              options={auditCallerOptions}
+              style={{ minWidth: 132 }}
+            />
+            <Select
+              aria-label="筛选状态"
+              value={auditStatus}
+              onChange={(v) => setAuditStatus(v)}
+              options={auditStatusOptions}
+              style={{ minWidth: 120 }}
+            />
+            <Button
+              icon={<ReloadOutlined />}
+              loading={auditQuery.isFetching}
+              onClick={() => void auditQuery.refetch()}
+            >
+              刷新
+            </Button>
+          </div>
+          {auditQuery.error && (
+            <Alert type="error" title={(auditQuery.error as Error).message} />
+          )}
+          <div className="wc-audit-stats">
+            <div className="wc-audit-stat">
+              <span>总调用次数</span>
+              <strong>{auditQuery.data?.total ?? 0}</strong>
+            </div>
+            <div className="wc-audit-stat">
+              <span>成功</span>
+              <strong>{auditQuery.data?.done ?? 0}</strong>
+            </div>
+            <div className="wc-audit-stat">
+              <span>失败</span>
+              <strong>{auditQuery.data?.failed ?? 0}</strong>
+            </div>
+            <div className="wc-audit-stat">
+              <span>拒绝 / 待审批</span>
+              <strong>{auditQuery.data?.deniedOrApproval ?? 0}</strong>
+              <small>
+                平均耗时{" "}
+                {auditQuery.data?.avgDurationMs !== null &&
+                auditQuery.data?.avgDurationMs !== undefined
+                  ? `${auditQuery.data.avgDurationMs} ms`
+                  : "—"}
+              </small>
+            </div>
+          </div>
+          <div className="wc-audit-list">
+            {(auditQuery.data?.items ?? []).map((item) => {
+              const st = auditStatusMeta[item.status] ?? {
+                label: item.status,
+                color: "default",
+              };
+              return (
+                <div key={item.id} className="wc-audit-item">
+                  <div className="wc-between">
+                    <Space wrap size={6}>
+                      <code>{item.commandId}</code>
+                      <Tag color={item.callerType === "ai_employee" ? "purple" : "cyan"}>
+                        {callerLabels[item.callerType] ?? item.callerType}
+                      </Tag>
+                      <Tag color={st.color}>{st.label}</Tag>
+                      {item.artifactFileId && <Tag color="geekblue">含产物文件</Tag>}
+                    </Space>
+                    <small>
+                      {item.durationMs !== null ? `${item.durationMs} ms · ` : ""}
+                      {new Date(item.createdAt).toLocaleString()}
+                    </small>
+                  </div>
+                  {item.rawCommand && <small>{item.rawCommand}</small>}
+                  {item.errorNote && (
+                    <Alert
+                      type={item.status === "APPROVAL_REQUIRED" ? "warning" : "error"}
+                      title={item.errorNote}
+                    />
+                  )}
+                  <details>
+                    <summary>脱敏参数与结果摘要</summary>
+                    <pre>
+                      {JSON.stringify(
+                        {
+                          params: item.sanitizedParams,
+                          summary: item.resultSummary,
+                          ...(item.employeeId ? { employeeId: item.employeeId } : {}),
+                          ...(item.teamRunId ? { teamRunId: item.teamRunId } : {}),
+                          ...(item.workspaceGrantId
+                            ? { workspaceGrantId: item.workspaceGrantId }
+                            : {}),
+                          ...(item.localScriptJobId
+                            ? { localScriptJobId: item.localScriptJobId }
+                            : {}),
+                        },
+                        null,
+                        2,
+                      )}
+                    </pre>
+                  </details>
+                </div>
+              );
+            })}
+            {!auditQuery.data?.items?.length && !auditQuery.isFetching && (
+              <p className="wc-audit-empty">暂无符合筛选条件的 CLI 执行审计记录。</p>
+            )}
+          </div>
+        </div>
+      ) : (
       <div className="wc-grid">
         <div className="wc-menu">
           {visible.map(([key, title, kind, hint]) => (
@@ -800,6 +996,7 @@ export function WorkspaceCli({ owner }: { owner: string }) {
           )}
         </div>
       </div>
+      )}
     </section>
   );
 }

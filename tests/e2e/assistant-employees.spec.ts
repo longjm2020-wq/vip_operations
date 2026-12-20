@@ -1865,6 +1865,36 @@ test("CLI 命令库查询与本机确认", async ({page}, info) => {
     const req = route.request(), path = new URL(req.url()).pathname;
     const json = (data: unknown) => route.fulfill({json:{data}});
     if (path.endsWith("/grants")) return json([]);
+    if (path.endsWith("/executions")) {
+      return json({
+        total: 1,
+        done: 1,
+        failed: 0,
+        deniedOrApproval: 0,
+        avgDurationMs: 42,
+        items: [{
+          id: randomUUID(),
+          callerType: "ai_employee",
+          employeeId: stateEmployees.employees[0].id,
+          teamRunId: randomUUID(),
+          stepId: "s1",
+          commandId: "table.merge",
+          rawCommand: "xuti table merge",
+          sanitizedParams: { inputDir: "D:\\样例" },
+          deviceId: id,
+          workspaceGrantId: randomUUID(),
+          localScriptJobId: randomUUID(),
+          status: "DONE",
+          durationMs: 42,
+          resultSummary: { rowsProcessed: 18 },
+          artifactFileId: null,
+          errorCode: "",
+          errorNote: "",
+          createdAt: new Date().toISOString(),
+          finishedAt: new Date().toISOString(),
+        }],
+      });
+    }
     if (path.endsWith("/execute")) {
       return json({
         executionId: randomUUID(),
@@ -1878,6 +1908,12 @@ test("CLI 命令库查询与本机确认", async ({page}, info) => {
   });
   await page.goto("/my-workspace?assistant=cli");
   const cli = page.locator(".workspace-cli");
+  await cli.getByText("执行审计", { exact: true }).click();
+  const audit = cli.getByLabel("CLI 执行审计");
+  await expect(audit).toContainText("table.merge");
+  await expect(audit).toContainText("AI 员工");
+  await expect(audit).toContainText("42 ms");
+  await cli.getByText("命令执行", { exact: true }).click();
   await expect(cli.locator(".wc-menu button")).toHaveCount(12);
   await cli.getByText("运行命令",{exact:true}).click();
   await expect(cli.locator(".wc-output")).toContainText("3 条");
