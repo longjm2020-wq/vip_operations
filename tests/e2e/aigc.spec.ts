@@ -71,7 +71,7 @@ test.afterAll(async () => {
   engine?.stop();
   await new Promise<void>((r) => server?.close(() => r()));
 });
-async function fixture(page: Page, mode = "dark", permitted = true, commerce = false) {
+async function fixture(page: Page, mode = "dark", permitted = true, commerce = false, assistant = false) {
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request(),
       url = new URL(request.url()),
@@ -106,7 +106,7 @@ async function fixture(page: Page, mode = "dark", permitted = true, commerce = f
         username: "creator",
         roleCodes: ["SUPER_ADMIN"],
         permissions: permitted
-          ? ["aigc.use", "aigc.manage", "analytics.read", ...(commerce ? ["product.read"] : [])]
+          ? ["aigc.use", "aigc.manage", "analytics.read", ...(commerce ? ["product.read"] : []), ...(assistant ? ["product.update"] : [])]
           : ["analytics.read"],
         csrfToken: "test-csrf",
       };
@@ -114,6 +114,8 @@ async function fixture(page: Page, mode = "dark", permitted = true, commerce = f
       if (request.method() === "PUT") mode = request.postDataJSON().mode;
       data = { mode, version: 0 };
     }
+    if (p === "/my-workspace/assistant/desktop") data = { devices: [], tasks: [] };
+    if (p === "/my-workspace/assistant/browser") data = { sessions: [], tasks: [], ready: false };
     if (p === "/my-workspace/assistant")
       data = {
         ready: false,
@@ -486,6 +488,95 @@ test("the apparel entry opens and submits a mixed product batch", async ({ page 
   await topbarNav.getByRole("button", { name: "返回创作空间" }).click();
   await expect(page.getByRole("heading", { name: "AIGC 创作空间" })).toBeVisible();
 });
+test("编排导演共享工作台智能订阅、过滤旧渠道并隔离项目设置", async ({ page }, info) => {
+  await fixture(page, "dark", true, true, true);
+  await page.addInitScript(() => {
+    localStorage.setItem("xuti.wf.orchestrator_model.v1", "relay:hub|old");
+    const w = window as any;
+    w.xutiDesktop = { version: "1.19.0", subscriptionOptions: true, subscriptionEngines: true };
+    const bus = new EventTarget();
+    const engines = ["codex", "antigravity"];
+    Object.assign(w.chrome || (w.chrome = {}), {
+      webview: {
+        addEventListener: bus.addEventListener.bind(bus),
+        removeEventListener: bus.removeEventListener.bind(bus),
+        postMessage: (req: any) => {
+          const data = req.action === "engine-list" ? {
+            runtimes: engines.map(engine => ({ engine, state: "就绪" })),
+            accounts: engines.map(engine => ({
+              engine, profile: engine, label: engine, status: "已登录", busy: false,
+            })),
+          } : {};
+          queueMicrotask(() => bus.dispatchEvent(new MessageEvent("message", {
+            data: { channel: "xuti-desktop", id: req.id, ok: true, data },
+          })));
+        },
+      },
+    });
+  });
+  await page.route("**/assistant/capabilities", route => route.fulfill({json: { data: {
+    defaultModel: "auto", pickerConfigured: true,
+    models: [
+      { id: "relay/hub/old", name: "旧模型（AiHubMix）", vision: true },
+      { id: "relay/hidden/old", name: "旧渠道别名", aiHubMix: true, vision: true },
+      { id: "relay/other/valid", name: "可用对话模型", vision: true },
+    ],
+  }}}));
+  let started = false;
+  await page.route("**/assistant/subscriptions/inference", route => {
+    if (route.request().postDataJSON().op === "start") started = true;
+    return route.fulfill({json: {data: {active: true}}});
+  });
+  await page.route("**/aigc/digital-human/lip-sync", route => route.fulfill({json: { configured: true, jobs: [] }}));
+  await page.route("**/aigc/commerce-video/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path.endsWith("/catalog")) return route.fulfill({json: {
+      scriptModels: [{id: "relay:hub|old", label: "旧模型（AiHubMix）", configured: true}],
+      imageModels: [], voiceModels: [], lipSyncModels: [], videoModels: [], presenters: [],
+      defaults: {scriptModel: "script-only", deconstructModel: "vision-only"},
+    }});
+    if (path.endsWith("/smart-create")) {
+      if (!route.request().postDataJSON().previewOnly)
+        return route.fulfill({json: {workflow: {id: "one", title: "已创建", stage: "draft",
+          assetsConfig: {}, modelConfig: {}, shots: []}, intent: {detectedIntent: "chat"}}});
+      return route.fulfill({json: {intent: {title: "通勤方案", detectedIntent: "chat",
+        assistantReply: "请确认", aspectRatio: "9:16", targetDurationSec: 15, modelUsed: "Codex"}}});
+    }
+    return route.fulfill({json: {workflows: [], characters: [], presenters: [], voices: []}});
+  });
+  await page.goto("/aigc?view=talk-video");
+  const panel = page.getByLabel("AI 智能导入面板");
+  const auto = panel.getByRole("button", {name: /订阅路由 智能（2 个账号）/});
+  await expect(auto).toBeVisible();
+  await expect.poll(() => started).toBe(true);
+  await auto.click();
+  const pop = page.locator(".amp-quick-card:visible");
+  await expect(pop.getByText("可用对话模型")).toBeVisible();
+  await expect(pop.getByText(/旧模型|旧渠道别名/)).toHaveCount(0);
+  await expect(page.locator(".amp-quick-popover:visible")).toHaveCSS("opacity", "1");
+  await pop.getByText("个人订阅智能路由").hover();
+  await page.screenshot({path: info.outputPath("director-routing.png")});
+  await pop.locator("button.amp-models-item").filter({hasText: /codex/i}).click();
+  await panel.getByRole("button", {name: /Codex · codex/}).click();
+  await pop.getByRole("button", {name: /切换模型，当前/}).click();
+  await expect(pop.getByText(/旧模型|旧渠道别名/)).toHaveCount(0);
+  await pop.getByText("切回智能自由路由").click();
+  await expect(auto).toBeVisible();
+  await panel.getByLabel("AI 创作意图输入框").fill("制作风衣穿搭短片");
+  const preview = page.waitForRequest("**/workflows/smart-create");
+  await panel.getByRole("button", {name: "发送给 AI 编排导演"}).click();
+  expect((await preview).postDataJSON()).toMatchObject({previewOnly: true, orchestratorModel: "auto"});
+  await expect(panel.getByText("建议项目：通勤方案")).toBeVisible();
+  await auto.click();
+  await pop.getByText("可用对话模型").click();
+  const create = page.waitForRequest("**/workflows/smart-create");
+  await panel.getByRole("button", {name: "确认创建项目"}).click();
+  expect((await create).postDataJSON()).toMatchObject({
+    previewOnly: false, orchestratorModel: "relay/other/valid",
+    modelConfig: {scriptModel: "script-only", deconstructModel: "vision-only"},
+  });
+});
+
 test("the talk-video workflow renders the four-pane integrated workbench and syncs timeline shots", async ({
   page,
 }) => {
@@ -630,6 +721,7 @@ test("the talk-video workflow renders the four-pane integrated workbench and syn
       const intent = {
         detectedIntent: body.mode === "script" ? "script" : body.mode === "viral_link" ? "viral_link" : "chat",
         title: "秋冬显瘦风衣智能成片",
+        modelUsed: "",
         intentSummary: "已识别为 AI 对话创作需求，已智能提炼拍摄方案并匹配场景/道具/服饰。",
         assistantReply: "已理解你的创作意图：秋冬显瘦风衣 9:16 竖屏成片，可直接点击创建项目。",
         aspectRatio: "9:16",
@@ -756,10 +848,11 @@ test("the talk-video workflow renders the four-pane integrated workbench and syn
     importPanel.getByText(/多轮对话聊创意、粘贴抖音\/小红书爆款链接/),
   ).toHaveCount(0);
   await expect(importPanel.getByText("上传本地视频", { exact: true })).toHaveCount(0);
-  await expect(importPanel.getByLabel("选择编排模型")).toBeVisible();
+  await expect(importPanel.getByText("规则识别", { exact: true })).toBeVisible();
   await importPanel.getByLabel("AI 创作意图输入框").fill("拍一条 15 秒秋冬显瘦风衣穿搭短视频，暖调通勤风");
   await importPanel.getByRole("button", { name: "发送给 AI 编排导演" }).click();
   await expect(importPanel.getByText("建议项目：秋冬显瘦风衣智能成片")).toBeVisible();
+  await expect(importPanel.getByText(/已用规则整理/)).toBeVisible();
   await importPanel.getByRole("button", { name: "清空对话" }).click();
 
   await page.getByRole("button", { name: "新建空白工作流" }).click();

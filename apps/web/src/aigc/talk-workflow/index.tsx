@@ -1,3 +1,4 @@
+import { useAssistantHub } from "../../assistant-hub-context";
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Alert,
@@ -128,7 +129,6 @@ function formatDefaultModelName(
 }
 
 const LAYOUT_STORAGE_KEY = "xuti.wf.layout.v1";
-const ORCHESTRATOR_MODEL_KEY = "xuti.wf.orchestrator_model.v1";
 const DEFAULT_LEFT_WIDTH = 400;
 const DEFAULT_RIGHT_WIDTH = 330;
 const DEFAULT_TIMELINE_HEIGHT = 216;
@@ -268,13 +268,7 @@ export function CommerceTalkWorkflow({
   const [intentPreview, setIntentPreview] = useState<SmartIntentPreview | null>(
     null,
   );
-  const [orchestratorModel, setOrchestratorModel] = useState<string>(() => {
-    try {
-      return window.localStorage.getItem(ORCHESTRATOR_MODEL_KEY) || "";
-    } catch {
-      return "";
-    }
-  });
+  const { directorModel } = useAssistantHub();
   const [saving, setSaving] = useState(false);
   const [advancing, setAdvancing] = useState(false);
   const [aiEditing, setAiEditing] = useState(false);
@@ -512,29 +506,6 @@ export function CommerceTalkWorkflow({
   const catalog = catalogQuery.data;
   const active = isWorkflowActive(draft?.stage);
 
-  // 自动选择能力最强且已配置的编排模型作为默认值，并持久化用户的模型偏好
-  const effectiveOrchestratorModel = useMemo(() => {
-    const models = catalog?.scriptModels || [];
-    if (orchestratorModel && models.some((m) => m.id === orchestratorModel)) {
-      return orchestratorModel;
-    }
-    return (
-      models.find((m) => m.configured)?.id ||
-      catalog?.defaults?.scriptModel ||
-      models[0]?.id ||
-      undefined
-    );
-  }, [catalog?.defaults?.scriptModel, catalog?.scriptModels, orchestratorModel]);
-
-  const handleOrchestratorModelChange = (modelId: string) => {
-    setOrchestratorModel(modelId);
-    try {
-      window.localStorage.setItem(ORCHESTRATOR_MODEL_KEY, modelId);
-    } catch {
-      // 忽略存储限制
-    }
-  };
-
   const openWorkflow = (wf: WorkflowView) => {
     setDirty(false);
     setDraft(wf);
@@ -717,31 +688,16 @@ export function CommerceTalkWorkflow({
     if (videoAtt) {
       setAnalyzingIntent(true);
       try {
-        const mergedModelConfig = {
-          ...(draft?.modelConfig || catalog?.defaults || {}),
-          ...(effectiveOrchestratorModel
-            ? {
-                deconstructModel: effectiveOrchestratorModel,
-                scriptModel: effectiveOrchestratorModel,
-              }
-            : {}),
-        };
         let targetWf: WorkflowView;
         if (draft) {
-          const nextBrief = payload.prompt || draft.assetsConfig.creativeBrief;
-          const needsModelSync =
-            Boolean(effectiveOrchestratorModel) &&
-            (draft.modelConfig?.deconstructModel !== effectiveOrchestratorModel ||
-              draft.modelConfig?.scriptModel !== effectiveOrchestratorModel);
-          if (payload.prompt || needsModelSync) {
+          if (payload.prompt) {
             targetWf = await studioApi(
               `${basePath}/${encodeURIComponent(draft.id)}`,
               "PATCH",
               {
                 assetsConfig: {
-                  creativeBrief: nextBrief,
+                  creativeBrief: payload.prompt,
                 },
-                modelConfig: mergedModelConfig,
               },
             );
           } else {
@@ -762,7 +718,7 @@ export function CommerceTalkWorkflow({
             runMode: "assisted",
             sourcePlatform: "upload",
             assetsConfig: initialAssetsConfig,
-            modelConfig: mergedModelConfig,
+            modelConfig: catalog?.defaults,
             autoStart: false,
           });
         }
@@ -833,16 +789,7 @@ export function CommerceTalkWorkflow({
           scriptFileName: scriptAtt?.file.name,
           scriptContent: scriptAtt?.textContent,
           attachmentNames: payload.attachments.map((a) => a.file.name),
-          orchestratorModel: effectiveOrchestratorModel,
-          modelConfig: {
-            ...(catalog?.defaults || {}),
-            ...(effectiveOrchestratorModel
-              ? {
-                  deconstructModel: effectiveOrchestratorModel,
-                  scriptModel: effectiveOrchestratorModel,
-                }
-              : {}),
-          },
+          orchestratorModel: directorModel.value,
           previewOnly: true,
         },
       );
@@ -878,16 +825,8 @@ export function CommerceTalkWorkflow({
           scriptFileName: scriptAtt?.file.name,
           scriptContent: scriptAtt?.textContent,
           attachmentNames: payload.attachments.map((a) => a.file.name),
-          orchestratorModel: effectiveOrchestratorModel,
-          modelConfig: {
-            ...(catalog?.defaults || {}),
-            ...(effectiveOrchestratorModel
-              ? {
-                  deconstructModel: effectiveOrchestratorModel,
-                  scriptModel: effectiveOrchestratorModel,
-                }
-              : {}),
-          },
+          orchestratorModel: directorModel.value,
+          modelConfig: catalog?.defaults,
           previewOnly: false,
         });
       let latest = res.workflow;
@@ -938,7 +877,9 @@ export function CommerceTalkWorkflow({
       message.success(
         hasVideo && uploadedVideo
           ? "已创建项目并上传参考视频，正在进行多模态逆向拆解…"
-          : res.intent.intentSummary || "已根据 AI 意图创建项目",
+          : res.intent.modelUsed === ""
+            ? "未收到有效模型回复，已按规则创建项目，请核对方案"
+            : res.intent.intentSummary || "已根据 AI 意图创建项目",
       );
     } catch (err) {
       message.error((err as Error).message || "AI 智能创建项目失败");
@@ -1586,9 +1527,7 @@ export function CommerceTalkWorkflow({
 
           {libTab === "import" ? (
             <SmartImportPanel
-              orchestratorModel={effectiveOrchestratorModel}
-              orchestratorModels={catalog?.scriptModels || []}
-              onOrchestratorModelChange={handleOrchestratorModelChange}
+              modelPicker={directorModel.picker(creating || analyzingIntent)}
               creating={creating}
               analyzing={analyzingIntent}
               uploadProgress={uploadProgress}

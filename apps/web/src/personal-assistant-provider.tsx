@@ -353,7 +353,12 @@ export function PersonalAssistantProvider({
   });
   const allowed = canUsePersonalAssistant({ permissions: user.permissions });
   const docked = inWorkspace && allowed;
-  const priority = useSubscriptionPriority(docked ? String(user.id) : "");
+  const aigcParams = location.pathname === "/aigc" ? new URLSearchParams(location.search) : null;
+  const inDirector = aigcParams?.get("view") === "talk-video" &&
+    !["commerce", "lip-sync"].includes(aigcParams.get("mode") || "") &&
+    user.permissions.includes("product.read");
+  const canManageEngines = allowed && (inWorkspace || inDirector);
+  const priority = useSubscriptionPriority(canManageEngines ? String(user.id) : "");
   const [section, setSectionState] = useState<AssistantSection>("chat");
   const [workspaceTool, setWorkspaceTool] =
     useState<AssistantToolSection>("browser");
@@ -4314,26 +4319,41 @@ export function PersonalAssistantProvider({
     setText(next);
   };
   const composerVisibleOnStage = !docked || activeStage === "ambient";
-  const canManageEngines = allowed && inWorkspace;
   const showCloudModels =
     !externalMode &&
     !desktopOnlyPrompt &&
     (!docked || draftRoute?.kind === "site");
-  const modelEnginePicker = (showCloudModels || canManageEngines) && (
+  // Share chat and desktop state without carrying a workbench-only choice into the director.
+  const directorCatalog = inDirector && modelCatalog.data?.models
+    ? {
+        ...modelCatalog.data,
+        models: modelCatalog.data.models.filter((model) =>
+          !model.aiHubMix && !/aihubmix/i.test([model.name, model.displayName, model.id].join(" "))),
+      }
+    : undefined;
+  const directorValue = isSuperAdmin && directorCatalog?.models.some((m) => m.id === chatModel)
+    ? chatModel
+    : AUTO_CHAT_MODEL_ID;
+  const renderPicker = (director: boolean, disabled: boolean) => (
     <AssistantModelPicker
-      catalog={modelCatalog.data}
-      value={chatModel}
-      onChange={setChatModel}
-      disabled={busy || voice.listening || gptVoice.active}
-      loading={showCloudModels ? modelCatalog.isFetching : false}
-      failed={showCloudModels ? !!modelCatalog.error : false}
+      catalog={director ? directorCatalog : modelCatalog.data}
+      value={director ? directorValue : chatModel}
+      onChange={(next) => {
+        if (next === AUTO_CHAT_MODEL_ID && canManageEngines && priority.mode === "off" && window.xutiDesktop?.subscriptionOptions) {
+          priority.enableAutoRouting();
+        }
+        setChatModel(next);
+      }}
+      disabled={disabled}
+      loading={(director || showCloudModels) && modelCatalog.isFetching}
+      failed={(director || showCloudModels) && !!modelCatalog.error}
       refresh={() => void modelCatalog.refetch()}
-      canConfigure={canConfigureModelPicker}
+      canConfigure={!director && canConfigureModelPicker}
       onConfigure={() => setPickerConfigOpen(true)}
-      showModels={showCloudModels}
+      showModels={director || showCloudModels}
       showChannel={isSuperAdmin}
       engines={
-        canManageEngines
+        (director ? canManageEngines : docked)
           ? {
               available: true,
               mode: priority.mode,
@@ -4371,6 +4391,8 @@ export function PersonalAssistantProvider({
       }
     />
   );
+  const modelEnginePicker = (showCloudModels || docked) &&
+    renderPicker(false, busy || voice.listening || gptVoice.active);
   const sender = (mode: boolean | "floating" | "codex" = false) => {
     const inDrawer = mode === true;
     const isFloatingDock = mode === "floating" || mode === false;
@@ -5798,6 +5820,12 @@ export function PersonalAssistantProvider({
     <AssistantHubContext.Provider
       value={{
         allowed,
+        directorModel: {
+          value: directorValue,
+          picker: (disabled) => allowed
+            ? renderPicker(true, disabled)
+            : <span className="wf-muted" title="使用订阅路由需要工作台对话权限">规则识别</span>,
+        },
         conversation: data,
         busy,
         gptVoice,
@@ -5938,7 +5966,7 @@ export function PersonalAssistantProvider({
       }}
     >
       {children}
-      {docked && (
+      {canManageEngines && (
         <SubscriptionEngines
           key={user.id}
           open={enginesOpen}

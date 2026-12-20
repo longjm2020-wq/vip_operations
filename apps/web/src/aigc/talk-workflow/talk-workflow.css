@@ -533,17 +533,15 @@
   color: var(--app-secondary);
 }
 
-.wf-director-model-pill.ant-select {
-  max-width: 152px;
+.wf-director-bar-left {
+  flex: none;
 }
 
-.wf-director-model-pill .ant-select-selector,
-.wf-director-model-pill.ant-select-focused .ant-select-selector {
-  border-radius: var(--app-radius-md, 8px) !important;
-  background: var(--app-glass-muted) !important;
-  border: 1px solid var(--app-glass-border) !important;
-  box-shadow: none !important;
-  font-size: 11px !important;
+.wf-director-bar-right .assistant-model-picker.ant-btn {
+  min-width: 0;
+  max-width: 180px;
+  padding-inline: 6px;
+  gap: 4px;
 }
 
 .wf-director-send-btn.ant-btn {

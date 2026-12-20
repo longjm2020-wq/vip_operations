@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Input, Progress, Select, Space, Tag, Tooltip } from "antd";
 import {
   ArrowUpOutlined,
@@ -12,7 +12,6 @@ import {
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import type { SmartCreateMode } from "../../../../../packages/contracts/src/commerce-talk-workflow";
-import type { WorkflowCatalog } from "./types";
 
 export type SmartAttachment = {
   id: string;
@@ -76,9 +75,7 @@ export type SmartUploadProgress = {
  * - 底部：大圆角一体化输入框（左下「+」传附件 +「自动识别 ▾」；右下「编排模型 ▾」+ 蓝色圆形发送键）
  */
 export function SmartImportPanel({
-  orchestratorModel,
-  orchestratorModels,
-  onOrchestratorModelChange,
+  modelPicker,
   creating,
   analyzing,
   uploadProgress,
@@ -89,9 +86,7 @@ export function SmartImportPanel({
   onCreateBlank,
   onClearChat,
 }: {
-  orchestratorModel?: string;
-  orchestratorModels: NonNullable<WorkflowCatalog["scriptModels"]>;
-  onOrchestratorModelChange: (modelId: string) => void;
+  modelPicker: ReactNode;
   creating: boolean;
   analyzing: boolean;
   uploadProgress?: SmartUploadProgress | null;
@@ -275,6 +270,11 @@ export function SmartImportPanel({
                   建议项目：{intentPreview.title}
                 </div>
                 <p className="wf-muted">{intentPreview.intentSummary}</p>
+                {intentPreview.modelUsed === "" && (
+                  <p className="wf-muted" role="status">
+                    本轮未收到有效模型回复，已用规则整理。请核对方案，或检查对话权限和模型连接后重试。
+                  </p>
+                )}
                 <Button
                   size="small"
                   type={intentPreview.readyToCreate === false ? "default" : "primary"}
@@ -399,20 +399,7 @@ export function SmartImportPanel({
 
           {/* 右下：胶囊编排模型选择器 + 圆形蓝色发送按钮 */}
           <div className="wf-director-bar-right">
-            <Select
-              size="small"
-              variant="borderless"
-              popupMatchSelectWidth={240}
-              aria-label="选择编排模型"
-              className="wf-director-model-pill"
-              placeholder="编排模型"
-              value={orchestratorModel}
-              options={orchestratorModels.map((m) => ({
-                value: m.id,
-                label: `${m.label}${m.configured ? "" : "（未配置）"}`,
-              }))}
-              onChange={onOrchestratorModelChange}
-            />
+            {modelPicker}
             <Button
               type="primary"
               shape="circle"

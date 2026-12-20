@@ -72,6 +72,7 @@ import {
 } from "../../../../../packages/database/src/index.js";
 import { aiFetch } from "../../ai-metering.js";
 import { isAiHubMixBaseUrl } from "../../../../../packages/contracts/src/smart-models.js";
+import { routeDirectorChat } from "./director-chat.js";
 import { trySubscription } from "../../subscription-inference.js";
 import { setCurrentAiUser } from "../../ai-user-context.js";
 import { fail, parse, requirePermission, type Actor } from "../../core.js";
@@ -516,7 +517,7 @@ export async function workflowCatalog(studio: Studio, actor: Actor) {
   }> = [];
 
   for (const station of relayStations) {
-    if (!station.enabled) continue;
+    if (!station.enabled || isAiHubMixBaseUrl(station.baseUrl)) continue;
     for (const model of (station.models || []).slice(0, 12)) {
       if (model.category === "chat") {
         scriptModels.push({
@@ -1174,7 +1175,7 @@ async function uploadWorkflowAsset(
 
 /** 根据用户输入、多轮对话、附件或剧本文本智能识别创作意图（优先 LLM，失败时启发式兜底） */
 async function analyzeSmartCreateIntent(
-  studio: Studio,
+  actor: Actor,
   input: SmartCreateWorkflowInput,
 ) {
   const combinedText = [
@@ -1306,9 +1307,6 @@ async function analyzeSmartCreateIntent(
     combinedText.length < 36 &&
     !input.attachmentNames.length;
 
-  const chosenModel =
-    input.orchestratorModel || input.modelConfig?.scriptModel || "";
-
   let intent = {
     detectedIntent,
     sourcePlatform,
@@ -1332,7 +1330,7 @@ async function analyzeSmartCreateIntent(
           "目标时长大约 15 秒还是 30 秒，需要突出哪些核心卖点？",
         ]
       : ([] as string[]),
-    modelUsed: chosenModel,
+    modelUsed: "",
     intentSummary:
       detectedIntent === "viral_link"
         ? `已识别为${sourcePlatform === "douyin" ? "抖音" : sourcePlatform === "xhs" ? "小红书" : "外部"}爆款视频链接，将自动拉取并逆向拆解镜头与钩子。`
@@ -1368,15 +1366,12 @@ async function analyzeSmartCreateIntent(
         : ([] as WorkflowShot[]),
   };
 
-  // 若配置了任意可用大模型且有有效文本，调用强编排模型进行多轮需求澄清与意图编排（无余额自动路由，超时/异常自动回退）
-  if (
-    combinedText &&
-    (await collectWorkflowLlmCandidates(studio, chosenModel)).length > 0
-  ) {
+  if (combinedText) {
     try {
-      const routed = await callWorkflowLlmWithMeta(
-        studio,
-        chosenModel,
+      const routed = await routeDirectorChat(
+        actor,
+        input,
+        combinedText,
         '你是专业短视频总导演与多轮对话编排模型。请结合完整多轮对话历史、用户输入、附件与剧本文本，判断是否已充分了解创作需求并输出严格 JSON：{"detectedIntent":"viral_link|script|chat","readyToCreate":true,"followUpQuestions":["简短追问1"],"title":"简短项目标题(<=24字)","intentSummary":"一句话总结编排方案","assistantReply":"像专业导演一样自然简短地回复用户(<=120字)；若需求尚模糊则设 readyToCreate=false 并温和追问 1~2 个关键问题(如风格/卖点/时长/主角)，若需求已明确或用户贴了爆款链接/剧本则设 readyToCreate=true 并告知可直接建项","creativeBrief":"整理后的完整拍摄与剪辑需求","aspectRatio":"9:16|16:9|3:4","targetDurationSec":20,"suggestedScenes":["场景名称：关键词"],"suggestedProps":["道具1"],"suggestedGarments":["服饰1"],"hook":"前3秒钩子","summary":"整体结构总结","pacing":"节奏建议","sellingPoints":["核心卖点1"],"shots":[{"title":"分镜标题","caption":"台词/旁白","camera":"机位景别","action":"画面动作","durationSec":5}]}。仅在识别为 script 时输出 shots（3~8 镜），其他模式 shots 输出空数组。',
         JSON.stringify({
           mode: input.mode,
@@ -1387,8 +1382,9 @@ async function analyzeSmartCreateIntent(
           attachmentNames: input.attachmentNames,
         }),
       );
+      if (!routed) return intent;
       const llmRaw = routed.data;
-      const actualModelUsed = routed.candidate.spec;
+      const actualModelUsed = routed.modelUsed;
       const llmIntent = String(llmRaw.detectedIntent || "");
       if (
         input.mode === "auto" &&
@@ -1502,7 +1498,7 @@ export async function handleCommerceTalkWorkflow(
 
   if (suffix === "/workflows/smart-create" && req.method === "POST") {
     const input = parse(smartCreateWorkflowInputSchema, await readBody());
-    const intent = await analyzeSmartCreateIntent(studio, input);
+    const intent = await analyzeSmartCreateIntent(actor, input);
     if (input.previewOnly) {
       return res.json({ intent });
     }

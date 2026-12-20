@@ -20,6 +20,8 @@ export type AgentModel = {
   id: string;
   name: string;
   displayName?: string;
+  /** Only returned to administrators for channel-specific picker restrictions. */
+  aiHubMix?: boolean;
   vision: boolean;
   pdf: boolean;
   structured: boolean;

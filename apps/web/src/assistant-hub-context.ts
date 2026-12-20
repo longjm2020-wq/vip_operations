@@ -41,6 +41,7 @@ export function assistantToolGroup(section: AssistantSection) {
 
 export type AssistantHubState = {
   allowed: boolean;
+  directorModel: { value: string; picker: (disabled: boolean) => ReactNode };
   conversation?: AssistantConversation;
   busy: boolean;
   voiceState?: Exclude<VoiceState, "idle">;

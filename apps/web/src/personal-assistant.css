@@ -82,11 +82,15 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   font-size: 10px;
   color: var(--app-secondary);
 }
+.assistant-model-dropdown {
+  /* Keep the shared menu legible above text and moving video previews. */
+  --assistant-picker-bg: color-mix(in srgb, var(--app-surface) 92%, var(--app-glass-elevated));
+}
 .assistant-model-dropdown .ant-dropdown-menu {
   min-width: 248px;
   padding: 6px !important;
   border-radius: var(--app-radius-lg, 12px) !important;
-  background: var(--app-glass-elevated) !important;
+  background: var(--assistant-picker-bg) !important;
   backdrop-filter: var(--app-glass-blur-heavy);
   -webkit-backdrop-filter: var(--app-glass-blur-heavy);
   border: 1px solid var(--app-glass-border-strong) !important;
@@ -185,7 +189,7 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   width: 284px;
   padding: 14px;
   border-radius: 20px;
-  background: var(--app-glass-elevated, rgba(15, 23, 42, 0.88));
+  background: var(--assistant-picker-bg, var(--app-elevated));
   backdrop-filter: var(--app-glass-blur-heavy, blur(24px));
   -webkit-backdrop-filter: var(--app-glass-blur-heavy, blur(24px));
   border: 1px solid var(--app-glass-border-strong, rgba(186, 214, 255, 0.22));

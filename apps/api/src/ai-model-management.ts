@@ -862,6 +862,14 @@ export async function aiModelManagement(
       row.status = "local";
       row.statusText = "按员工偏好、能力、额度与负载分配本机独立会话。是否在线以本人工作台为准，需实际交付验证";
     }
+    if (row.id === "aigc_commerce_script") {
+      row.status = "local";
+      row.statusText = "编排导演共享工作台账号与模型偏好，连接以本机状态为准，需实际调用验证";
+      row.usageNote =
+        "订阅回执计入「小序多引擎 · 个人订阅」。本行统计所选中转站及工作流的服务端调用，未回传的用量与金额为未知。" +
+        row.usageNote;
+      continue;
+    }
     row.boundary =
       "默认使用本机在线的 Codex / Antigravity 个人订阅主通道，根据任务难易程度与各账号官方剩余额度在已登录模型中自由路由切换（识图与联网能力调度至有额度的 Codex 账号）。AiHubMix 模型仅在超级管理员手动选择时启用，不参与任何自动路由或回退。" +
       row.boundary;

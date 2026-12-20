@@ -132,10 +132,10 @@ export const aiFeatures = [
   },
   {
     id: "aigc_commerce_script",
-    name: "服装口播 · 台词与分镜",
+    name: "AI 智能成片 · 编排导演、台词与分镜",
     group: "AIGC",
     href: "/aigc?view=talk-video",
-    boundary: "使用已验证算力中转站脚本模型。按用户可查看的商品资料和创作要求生成中文台词与分镜。数字人和克隆音色合成分别计入对应服务。",
+    boundary: "编排导演使用工作台对话的订阅路由或锁定账号。超级管理员可在对话中改选已接通的非 AiHubMix 模型。仅编排文本、剧本及附件名称，未收到有效回复时用规则整理。后续拆解、台词与分镜按工作流配置执行，语音和视频单独计量。",
     kind: "external",
   },
   {

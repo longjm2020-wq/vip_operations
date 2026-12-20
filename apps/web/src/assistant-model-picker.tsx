@@ -963,7 +963,7 @@ export function AssistantModelPicker({
               ),
             };
           }),
-          ...(!models.length
+          ...(!models.length && (!engines?.available || loading || failed)
             ? [
                 {
                   key: "notice",

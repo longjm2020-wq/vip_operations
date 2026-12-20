@@ -224,7 +224,7 @@ export async function publicAgentCatalog(options?: {
         ...m
       }) =>
         showChannel
-          ? m
+          ? (_aiHubMix ? { ...m, aiHubMix: true } : m)
           : {
               ...m,
               name: stripModelChannelLabel(m.name, stationName),
