@@ -2,6 +2,47 @@ import { z } from "zod";
 import type { DesktopFileCopy, DesktopPlatform } from "./desktop-file-copy.js";
 import { maxDesktopFolderAttachments, type DesktopFolderAttachment, type DesktopFolderAttachmentItem, type DesktopFolderCreationPlan, type DesktopFolderStep, type DesktopEntryRequest } from "./desktop-folder-creation.js";
 import type { LocalPythonEnvState, LocalScriptJobView } from "./desktop-local-script.js";
+import type { DesktopExecutionMode } from "./desktop-safety-gate.js";
+
+export type { DesktopExecutionMode } from "./desktop-safety-gate.js";
+
+/** 桌面副驾四级执行模式（吸收 Freefall / Dive Makeup / UFO2 核心分层思想）。 */
+export const desktopExecutionModes = [
+  "dry_run",
+  "guide",
+  "background",
+  "drive",
+] as const;
+
+export const desktopExecutionModeLabels: Record<DesktopExecutionMode, string> = {
+  dry_run: "预演",
+  guide: "画圈引导",
+  background: "后台无鼠标",
+  drive: "全自动驾驶",
+};
+
+export const desktopExecutionModeHints: Record<DesktopExecutionMode, string> = {
+  dry_run: "仅分析界面并在屏幕高亮目标位置与计划步骤，不触发任何键鼠输入",
+  guide: "全屏鼠标穿透浮层画框指引，教人一步步点击，完全不抢鼠标",
+  background: "优先通过 Windows UIA 后台无鼠标操控控件，绝不移动物理指针",
+  drive: "点击前 180ms 蓝光预览并支持 SoM 编号精准定位与最多 4 步连续微动作",
+};
+
+/** OmniParser 风格的 Set-of-Mark 可交互控件结构化边界框。 */
+export const desktopSomElementSchema = z
+  .object({
+    id: z.number().int().min(1).max(120),
+    role: z.string().trim().min(1).max(48),
+    name: z.string().max(160),
+    x: z.number().int().min(0).max(1000),
+    y: z.number().int().min(0).max(1000),
+    w: z.number().int().min(0).max(1000),
+    h: z.number().int().min(0).max(1000),
+    patterns: z.array(z.string().trim().min(1).max(24)).max(8).default([]),
+    enabled: z.boolean().optional(),
+  })
+  .strict();
+export type DesktopSomElement = z.infer<typeof desktopSomElementSchema>;
 
 export const desktopDevicePurposes = ["personal", "dedicated"] as const;
 export type DesktopDevicePurpose = (typeof desktopDevicePurposes)[number];
@@ -49,6 +90,7 @@ export const desktopTaskSchema = z
     attachmentIds: z.array(z.string().uuid()).max(maxDesktopFolderAttachments).optional(),
     localBrowser: z.literal(true).optional(),
     requireFilePlan: z.literal(true).optional(),
+    executionMode: z.enum(desktopExecutionModes).optional(),
     model: z
       .string()
       .regex(/^(?:engine\/[a-f0-9]{24}|[\w.:-]+\/[\w./:@-]+)$/)
@@ -60,59 +102,117 @@ const point = {
   y: z.number().int().min(0).max(1000),
 };
 const description = z.string().trim().min(1).max(300);
+const keyEnum = z.enum([
+  "ENTER",
+  "TAB",
+  "SHIFT_TAB",
+  "ESC",
+  "BACKSPACE",
+  "LEFT",
+  "RIGHT",
+  "UP",
+  "DOWN",
+  "HOME",
+  "END",
+  "PAGEUP",
+  "PAGEDOWN",
+  "CTRL_A",
+  "CTRL_S",
+  "CTRL_SHIFT_N",
+  "COPY",
+  "PASTE",
+  "CTRL_Z",
+]);
+const atomicClickAction = z
+  .object({
+    kind: z.literal("click"),
+    ...point,
+    button: z.enum(["left", "right", "double"]),
+    description,
+  })
+  .strict();
+const atomicClickElementAction = z
+  .object({
+    kind: z.literal("click_element"),
+    elementId: z.number().int().min(1).max(120),
+    button: z.enum(["left", "right", "double"]),
+    x: z.number().int().min(0).max(1000).optional(),
+    y: z.number().int().min(0).max(1000).optional(),
+    description,
+  })
+  .strict();
+const atomicTypeAction = z
+  .object({
+    kind: z.literal("type"),
+    text: z.string().min(1).max(3000),
+    description,
+  })
+  .strict();
+const atomicTypeElementAction = z
+  .object({
+    kind: z.literal("type_element"),
+    elementId: z.number().int().min(1).max(120),
+    text: z.string().min(1).max(3000),
+    clearFirst: z.boolean().optional(),
+    submit: z.boolean().optional(),
+    description,
+  })
+  .strict();
+const atomicKeyAction = z
+  .object({
+    kind: z.literal("key"),
+    key: keyEnum,
+    description,
+  })
+  .strict();
+const atomicScrollAction = z
+  .object({
+    kind: z.literal("scroll"),
+    ...point,
+    direction: z.enum(["up", "down"]),
+    amount: z.number().int().min(1).max(6),
+    description,
+  })
+  .strict();
+const atomicWaitAction = z.object({ kind: z.literal("wait"), description }).strict();
+const batchStepSchema = z.discriminatedUnion("kind", [
+  atomicClickAction,
+  atomicClickElementAction,
+  atomicTypeAction,
+  atomicTypeElementAction,
+  atomicKeyAction,
+  atomicScrollAction,
+  atomicWaitAction,
+]);
+const guideHighlightAction = z
+  .object({
+    kind: z.literal("guide_highlight"),
+    elementId: z.number().int().min(1).max(120).optional(),
+    ...point,
+    w: z.number().int().min(10).max(1000).optional(),
+    h: z.number().int().min(10).max(1000).optional(),
+    label: z.string().trim().min(1).max(160),
+    stepHint: z.string().trim().max(240).optional(),
+    description,
+  })
+  .strict();
+const batchAction = z
+  .object({
+    kind: z.literal("batch"),
+    steps: z.array(batchStepSchema).min(1).max(4),
+    description,
+  })
+  .strict();
 export const desktopActionSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("click"),
-      ...point,
-      button: z.enum(["left", "right", "double"]),
-      description,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("type"),
-      text: z.string().min(1).max(3000),
-      description,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("key"),
-      key: z.enum([
-        "ENTER",
-        "TAB",
-        "SHIFT_TAB",
-        "ESC",
-        "BACKSPACE",
-        "LEFT",
-        "RIGHT",
-        "UP",
-        "DOWN",
-        "HOME",
-        "END",
-        "PAGEUP",
-        "PAGEDOWN",
-        "CTRL_A",
-        "CTRL_S",
-        "CTRL_SHIFT_N",
-        "COPY",
-        "PASTE",
-        "CTRL_Z",
-      ]),
-      description,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("scroll"),
-      ...point,
-      direction: z.enum(["up", "down"]),
-      amount: z.number().int().min(1).max(6),
-      description,
-    })
-    .strict(),
-  z.object({ kind: z.literal("wait"), description }).strict(),
+  atomicClickAction,
+  atomicClickElementAction,
+  atomicTypeAction,
+  atomicTypeElementAction,
+  atomicKeyAction,
+  atomicScrollAction,
+  atomicWaitAction,
+  guideHighlightAction,
+  batchAction,
   z
     .object({
       kind: z.literal("switch_window"),
@@ -143,6 +243,11 @@ const visualObservationSchema = z
     window: z.string().max(200),
     application: z.string().max(80),
     controls: z.string().max(12000),
+    somElements: z.array(desktopSomElementSchema).max(120).optional(),
+    somAnnotated: z.literal(true).optional(),
+    frameHash: z.string().max(64).optional(),
+    frameChanged: z.boolean().optional(),
+    executionMode: z.enum(desktopExecutionModes).optional(),
     localBrowser: z.literal(true).optional(),
     windowId: z.string().uuid().optional(),
     foregroundWindowId: z.string().uuid().optional(),
@@ -186,6 +291,23 @@ export type DesktopDevice = {
   localPythonWorker?: boolean;
   localPythonEnv?: LocalPythonEnvState;
   localFolderPicker?: boolean;
+  copilotCapable?: boolean;
+  somCapable?: boolean;
+  guideOverlayCapable?: boolean;
+};
+export type DesktopCopilotSummary = {
+  injectionBlockedCount?: number;
+  somElementCount?: number;
+  lastGuide?: {
+    label: string;
+    stepHint?: string;
+    x: number;
+    y: number;
+    w?: number;
+    h?: number;
+    elementId?: number;
+  };
+  modeNote?: string;
 };
 export type DesktopTask = {
   id: string;
@@ -196,11 +318,13 @@ export type DesktopTask = {
   status: (typeof desktopTaskStatuses)[number];
   stage: string;
   step: number;
+  executionMode?: DesktopExecutionMode;
+  copilotSummary?: DesktopCopilotSummary;
   /** The server may not have complete historical receipts for older tasks. */
   confirmedSteps?: number;
   recentSteps?: {
     step: number;
-    action: "click" | "scroll" | "type" | "key" | "switch_window" | "wait" | "file_copy" | "locate_wecom" | "create_folders" | "create_notes" | "create_folders_and_notes" | "create_desktop_entries" | "copy_attachment" | "copy_attachments";
+    action: "click" | "click_element" | "scroll" | "type" | "type_element" | "key" | "switch_window" | "wait" | "guide_highlight" | "batch" | "file_copy" | "locate_wecom" | "create_folders" | "create_notes" | "create_folders_and_notes" | "create_desktop_entries" | "copy_attachment" | "copy_attachments";
     result: "ok" | "blocked" | "uncertain";
     fileShortcut?: "copy" | "paste";
     verifiedAfterPaste?: true;

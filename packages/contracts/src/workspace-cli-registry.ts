@@ -249,6 +249,55 @@ export const cliCommandRegistry: readonly CliCommandSpec[] = [
     tokenCost: 0,
     localScriptKind: "video_edit_batch",
   },
+  {
+    id: "desktop.status",
+    cliSyntax: "desktop status",
+    title: "桌面副驾状态与能力",
+    category: "本机",
+    argHint: "",
+    description:
+      "查看当前账号在线电脑、授权状态、SoM 精准定位/透明引导层能力及近期桌面任务摘要",
+    target: "cloud",
+    riskLevel: "read",
+    defaultEmployeeKinds: [
+      "image",
+      "video",
+      "review",
+      "writing",
+      "research",
+      "custom",
+    ],
+    maxSummaryBytes: 4096,
+    tokenCost: 0,
+  },
+  {
+    id: "desktop.guide",
+    cliSyntax: "desktop guide",
+    title: "屏幕画圈引导教学",
+    category: "本机",
+    argHint: "引导目标",
+    description:
+      "在目标 Windows 电脑启动 Guide 透明穿透引导模式，仅画框标箭头提示操作步骤，零键鼠输入",
+    target: "cloud",
+    riskLevel: "read",
+    defaultEmployeeKinds: ["image", "video", "writing", "research", "custom"],
+    maxSummaryBytes: 4096,
+    tokenCost: 0,
+  },
+  {
+    id: "desktop.run",
+    cliSyntax: "desktop run",
+    title: "派发桌面副驾任务",
+    category: "本机",
+    argHint: "桌面指令",
+    description:
+      "向在线已授权 Windows 电脑派发桌面副驾任务（默认 dry_run 安全预演，可显式指定 guide / background / drive）",
+    target: "cloud",
+    riskLevel: "mutate",
+    defaultEmployeeKinds: ["custom"],
+    maxSummaryBytes: 4096,
+    tokenCost: 0,
+  },
 ] as const;
 
 export const cliCommandById = new Map(

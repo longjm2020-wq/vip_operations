@@ -61,7 +61,7 @@ static partial class ShellPolicy {
         bool localMedia=new[]{"media-index-open","media-index-page","media-index-preview","media-index-file","media-index-excerpt"}.Contains(action);
         bool embedded=new[]{"embedded-browser-sync","embedded-browser-navigate","embedded-browser-hide"}.Contains(action);
         bool competitorCollect=action.StartsWith("competitor-collect-",StringComparison.Ordinal);
-        if(channel!="xuti-desktop"||(!localSession&&!localMedia&&!embedded&&!competitorCollect&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","pick-local-folder","theme"}.Contains(action))) throw new Exception("不支持的客户端请求");
+        if(channel!="xuti-desktop"||(!localSession&&!localMedia&&!embedded&&!competitorCollect&&!new[]{"status","pair","authorize","show-tasks","open-local-browser","pick-local-folder","theme","copilot-guide-preview","copilot-guide-clear","copilot-capture-context"}.Contains(action))) throw new Exception("不支持的客户端请求");
         if(localSession) {
             LocalSessionPolicy.ValidateMessage(d,action,source,current);
             return d;
@@ -116,6 +116,7 @@ static partial class ShellPolicy {
             if(action=="authorize"&&!Guid.TryParse(AssistantForm.S(d,"deviceId"),out id)) throw new Exception("设备无效");
             if(action!="authorize"&&d.ContainsKey("deviceId")) throw new Exception("请求无效");
             if(action=="pick-local-folder"&&d.Keys.Any(k=>!new[]{"channel","action","id"}.Contains(k))) throw new Exception("请求无效");
+            if((action=="copilot-guide-preview"||action=="copilot-guide-clear"||action=="copilot-capture-context")&&d.Keys.Any(k=>!new[]{"channel","action","id"}.Contains(k))) throw new Exception("请求无效");
             if(d.ContainsKey("url")&&(action!="open-local-browser"||!(d["url"] is string)||!WebAddress((string)d["url"]))) throw new Exception("仅支持 HTTPS 网页地址。");
         }
         return d;
@@ -137,7 +138,10 @@ static partial class ShellPolicy {
                 bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid chromeless embedded request accepted");
             }
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="pick-local-folder",id=Guid.NewGuid().ToString()}));
-            foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="pick-local-folder",id=Guid.NewGuid().ToString(),url="https://example.com/"})}) {
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="copilot-guide-preview",id=Guid.NewGuid().ToString()}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="copilot-guide-clear",id=Guid.NewGuid().ToString()}));
+            Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="copilot-capture-context",id=Guid.NewGuid().ToString()}));
+            foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="pick-local-folder",id=Guid.NewGuid().ToString(),url="https://example.com/"}),j.Serialize(new{channel="xuti-desktop",action="copilot-guide-preview",id=Guid.NewGuid().ToString(),url="https://example.com/"})}) {
                 bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid folder picker request accepted");
             }
             foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="open-local-browser",id=Guid.NewGuid().ToString(),url="file:///C:/private"}),j.Serialize(new{channel="xuti-desktop",action="status",id=Guid.NewGuid().ToString(),url="https://example.com/"})}) {
@@ -901,7 +905,7 @@ sealed class DesktopShell : Form {
         mediaExpiry.Tick+=(s,e)=>PurgeMediaDeliveries();
         assistant.SetupRequested+=()=>{var ignored=RequestSetup();};
         assistant.WorkspaceRequested+=()=>ShowWorkspace(null);
-        Shown+=async(s,e)=>{assistant.Show();assistant.StartEngine();await Initialize();};
+        Shown+=async(s,e)=>{assistant.Show();assistant.StartEngine();StartVoiceCopilotHotKey();await Initialize();};
         Shown+=async(s,e)=>{updateTimer.Start();localSessions.StartKeepaliveScheduler();await CheckForReleaseAsync(false);};
         FormClosing+=async(s,e)=>{
             if(exiting)return;
@@ -917,7 +921,7 @@ sealed class DesktopShell : Form {
             }
             exiting=true;BeginInvoke(new Action(Close));
         };
-        FormClosed+=(s,e)=>{SubscriptionEngines.StopAll();StopIndependent();if(tools!=null)tools.Dispose();if(independent!=null)independent.Dispose();foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
+        FormClosed+=(s,e)=>{if(voiceCopilotHotKey!=null){voiceCopilotHotKey.Dispose();voiceCopilotHotKey=null;}DesktopGuideOverlay.Clear();SubscriptionEngines.StopAll();StopIndependent();if(tools!=null)tools.Dispose();if(independent!=null)independent.Dispose();foreach(var b in browsers.ToArray())b.Close();localSessions.Dispose();embeddedBrowser.Dispose();ClearLocalMedia();mediaLifetime.Dispose();mediaExpiry.Dispose();splash.Dispose();assistant.Dispose();workspace.Dispose();};
         ShellStyle.Apply(this,false);
         BackColor=Color.FromArgb(4,8,20);
         workPanel.BackColor=Color.FromArgb(4,8,20);
@@ -1198,6 +1202,7 @@ sealed class DesktopShell : Form {
         foreach(var b in browsers)b.Theme(dark);
     }
     ChildWorkspace childWorkspace;
+    VoiceCopilotHotKey voiceCopilotHotKey;
     async Task RequestChild(){
         if(!CanWork()||!ready||!ShellPolicy.Trusted(workspace.CoreWebView2.Source))throw new InvalidOperationException("请登录工作台并连接本机。");
         string handled=await workspace.CoreWebView2.ExecuteScriptAsync("(() => window === window.top && location.pathname === '/my-workspace' && !window.dispatchEvent(new Event('xuti-child-setup',{cancelable:true})))()");
@@ -1371,7 +1376,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFolderPicker:true,competitorCollector:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -1465,6 +1470,23 @@ sealed class DesktopShell : Form {
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{canceled=!chosen,path=chosen?pickedPath:""}});
                 return;
             }
+            if(action=="copilot-guide-preview") {
+                var area=Screen.PrimaryScreen!=null?Screen.PrimaryScreen.WorkingArea:new Rectangle(0,0,1280,720);
+                var box=new Rectangle(area.Left+area.Width/2-150,area.Top+area.Height/2-45,300,90);
+                DesktopGuideOverlay.ShowHighlight(box,"指引","透明穿透引导层已就绪","鼠标可直接穿透此框继续操作下方软件","guide",3500);
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{shown=true}});
+                return;
+            }
+            if(action=="copilot-guide-clear") {
+                DesktopGuideOverlay.Clear();
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=new{cleared=true}});
+                return;
+            }
+            if(action=="copilot-capture-context") {
+                var ctx=CaptureCopilotContext();
+                Reply(version,new{channel="xuti-desktop",id,ok=true,data=ctx});
+                return;
+            }
             if(action=="embedded-browser-hide") {
                 embeddedBrowser.HidePanel();
             }
@@ -1496,6 +1518,47 @@ sealed class DesktopShell : Form {
         } catch(Exception ex) {
             if(id.Length>0)Reply(version,new{channel="xuti-desktop",id,ok=false,error=ex is ApiFailure||ex is InvalidOperationException?ex.Message:"客户端未能完成请求，请检查本机状态后重试。"});
         }
+    }
+    object CaptureCopilotContext() {
+        var win = Native.ForegroundCandidate(Handle) ?? Native.Windows(Handle).FirstOrDefault(w => !Native.IsDesktopWindow(w));
+        if (win == null) return new { hasWindow = false, app = "", title = "", elementCount = 0, summary = "" };
+        int count = 0;
+        string summary = "";
+        try {
+            var bounds = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.Bounds : new Rectangle(0, 0, 1920, 1080);
+            var som = SomCollector.Collect(win.Handle, bounds, 32);
+            count = som.Count;
+            summary = SomCollector.FormatSummary(som, 1200);
+        } catch { }
+        return new { hasWindow = true, app = win.App ?? "", title = win.Title ?? "", elementCount = count, summary = summary };
+    }
+    void StartVoiceCopilotHotKey() {
+        if (IsolatedWindows.Child || IsolatedWindows.Guest || voiceCopilotHotKey != null) return;
+        try {
+            voiceCopilotHotKey = new VoiceCopilotHotKey(delegate() {
+                if (exiting || IsDisposed) return;
+                try {
+                    var win = Native.ForegroundCandidate(Handle);
+                    var ctx = CaptureCopilotContext();
+                    string title = win != null ? (win.App + " · " + win.Title) : "当前桌面";
+                    DesktopGuideOverlay.ShowVoiceBanner(title, 2600);
+                    BeginInvoke(new Action(delegate() {
+                        if (exiting || IsDisposed) return;
+                        ShowWorkspace(null);
+                        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                        Activate();
+                        try {
+                            Reply(navigation, new {
+                                channel = "xuti-desktop",
+                                eventType = "copilot-voice-trigger",
+                                shortcut = voiceCopilotHotKey != null ? voiceCopilotHotKey.Shortcut : "",
+                                screenContext = ctx
+                            });
+                        } catch { }
+                    }));
+                } catch { }
+            });
+        } catch { }
     }
     void Reply(long version,object value) {
         if(!exiting&&version==navigation&&ready&&ShellPolicy.Trusted(workspace.CoreWebView2.Source))workspace.CoreWebView2.PostWebMessageAsJson(json.Serialize(value));

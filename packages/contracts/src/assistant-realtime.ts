@@ -137,6 +137,7 @@ export const realtimeToolSchema = z
       .regex(/^[\w-]+$/),
     request: z.string().trim().min(1).max(4000),
     mode: z.enum(realtimeWorkspaceModes).optional(),
+    desktopMode: z.enum(["dry_run", "guide", "background", "drive"]).optional(),
     screenContext: screenContextSchema.optional(),
     spokenTurn: z
       .object({

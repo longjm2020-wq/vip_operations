@@ -163,7 +163,7 @@ async function seedNote(
 
 describe("CLI 注册中心与路径边界纯函数", () => {
   test("注册 13 条零 Token 命令与岗位最小权限映射", () => {
-    expect(cliCommandRegistry).toHaveLength(13);
+    expect(cliCommandRegistry).toHaveLength(16);
     expect(cliCommandRegistry.every((c) => c.tokenCost === 0)).toBe(true);
     expect(defaultCliCommandsForEmployeeKind("video")).toContain("video.polish");
     expect(defaultCliCommandsForEmployeeKind("review")).toContain(
@@ -229,6 +229,7 @@ describe("CLI 网关、持久化目录授权与审计闭环（PGlite）", () => 
       "084_assistant_desktop.sql",
       "088_desktop_authorization.sql",
       "090_assistant_team.sql",
+      "098_desktop_device_purpose.sql",
       "101_assistant_employees.sql",
       "109_assistant_local_browser.sql",
       "110_assistant_knowledge.sql",
@@ -241,6 +242,7 @@ describe("CLI 网关、持久化目录授权与审计闭环（PGlite）", () => 
       "144_desktop_silent_data_scripts.sql",
       "146_assistant_knowledge_user_grants.sql",
       "163_cli_agent_grants_and_audit.sql",
+      "166_desktop_copilot_modes.sql",
     ]) {
       await state.db.exec(
         await readFile(`packages/database/migrations/${m}`, "utf8"),
@@ -484,5 +486,33 @@ describe("CLI 网关、持久化目录授权与审计闭环（PGlite）", () => 
     await sweepStalledLocalScriptJobs();
     const audit = await listCliExecutions(ctx("1"), { status: "CANCELED" });
     expect(audit.items.map((i) => i.id)).toEqual([execId]);
+  });
+
+  test("desktop.status 与 desktop.guide 通过统一 CLI 网关执行并写入审计", async () => {
+    const devId = randomUUID();
+    await seedDevice(devId, "1");
+    await state.db!.query(
+      `UPDATE public.assistant_desktop_devices
+       SET copilot_capable = true, som_capable = true, guide_overlay_capable = true
+       WHERE id = $1::uuid`,
+      [devId],
+    );
+
+    const statusRes = await executeWorkspaceCliCommand(ctx("1"), {
+      rawCommand: "xuti desktop status",
+    });
+    expect(statusRes.status).toBe("DONE");
+    const statusData = statusRes.data as {
+      devices: Array<{ id: string; copilotCapable: boolean; somCapable: boolean }>;
+    };
+    expect(statusData.devices).toHaveLength(1);
+    expect(statusData.devices[0]?.copilotCapable).toBe(true);
+    expect(statusData.devices[0]?.somCapable).toBe(true);
+
+    const guideAudit = await listCliExecutions(ctx("1"), {
+      commandId: "desktop.status",
+    });
+    expect(guideAudit.items).toHaveLength(1);
+    expect(guideAudit.items[0]?.status).toBe("DONE");
   });
 });

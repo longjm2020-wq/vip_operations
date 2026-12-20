@@ -220,6 +220,7 @@ import {
   injectPickedLocalFolder,
   isDesktopClient,
   pickDesktopLocalFolder,
+  subscribeDesktopCopilotVoiceTrigger,
 } from "./desktop-client";
 import {
   AssistantDesktopTaskCard,
@@ -944,6 +945,35 @@ export function PersonalAssistantProvider({
     retry: false,
   });
   const [desktopConnecting, setDesktopConnecting] = useState(false);
+  const [desktopExecutionMode, setDesktopExecutionMode] = useState<
+    "dry_run" | "guide" | "background" | "drive"
+  >(() => {
+    try {
+      const saved = window.localStorage.getItem("xuti:desktop-execution-mode");
+      if (
+        saved === "dry_run" ||
+        saved === "guide" ||
+        saved === "background" ||
+        saved === "drive"
+      ) {
+        return saved;
+      }
+    } catch {
+      /* 隐私模式忽略本地存储异常 */
+    }
+    return "drive";
+  });
+  const changeDesktopExecutionMode = useCallback(
+    (next: "dry_run" | "guide" | "background" | "drive") => {
+      setDesktopExecutionMode(next);
+      try {
+        window.localStorage.setItem("xuti:desktop-execution-mode", next);
+      } catch {
+        /* 隐私模式忽略 */
+      }
+    },
+    [],
+  );
   const [checkingVoiceTarget, setCheckingVoiceTarget] = useState(false);
   const voiceStartAttempt = useRef(0);
   const voiceStartPending = useRef(false);
@@ -1726,6 +1756,21 @@ export function PersonalAssistantProvider({
     window.addEventListener("xuti-desktop-setup", requestSetup);
     return () => window.removeEventListener("xuti-desktop-setup", requestSetup);
   }, [allowed, nativeDesktop]);
+  useEffect(() => {
+    if (!allowed || !nativeDesktop) return;
+    return subscribeDesktopCopilotVoiceTrigger((payload) => {
+      setOpen(true);
+      setSection("desktop");
+      const ctx = payload.screenContext;
+      if (ctx?.hasWindow) {
+        message.info(
+          `已锁定窗口「${ctx.app}${ctx.title ? " · " + ctx.title : ""}」（识别 ${ctx.elementCount} 个可交互控件），请直接开口或输入指令`,
+        );
+      } else {
+        message.info("已唤醒桌面语音看屏，请直接开口或输入指令");
+      }
+    });
+  }, [allowed, nativeDesktop, message]);
   const announce = useCallback(
     (value: string) => {
       if (
@@ -2754,7 +2799,9 @@ export function PersonalAssistantProvider({
               deviceId: target.id,
               instruction: isolated.instruction,
               requestId,
-              ...(isolated.kind === "files" ? { requireFilePlan: true } : {}),
+              ...(isolated.kind === "files"
+                ? { requireFilePlan: true }
+                : { executionMode: desktopExecutionMode }),
             },
             requestId,
           );
@@ -5387,6 +5434,8 @@ export function PersonalAssistantProvider({
           selectedId={desktopTargetId}
           preferredId={preferredDeviceId}
           automatic={docked}
+          executionMode={desktopExecutionMode}
+          onChangeExecutionMode={changeDesktopExecutionMode}
         />
       )}
       {!docked && panelSection === "browser" && allowed && (

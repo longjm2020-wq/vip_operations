@@ -1,4 +1,7 @@
-小序桌面端 1.19.5 · Windows 10/11 x64
+小序桌面端 1.20.0 · Windows 10/11 x64
+
+桌面副驾底层引擎（Freefall / Skydive / UFO2 / OmniParser 融合，v1.20.0）
+新增四级运行模式（预演 Dry-run / 画圈引导 Guide / 后台无鼠标 Background / 全自动驾驶 Drive）：内置全屏鼠标穿透透明引导浮层、OmniParser 风格 Set-of-Mark 可交互控件编号与截图边界框标注、Windows UIA 无鼠标后台执行器、帧差哈希门控、最多 4 步连续微动作批处理、1 秒内连续两次 Esc 急停与物理鼠标拖拽死区急停；新增全局语音看屏热键（Ctrl+Shift+Space，占用时回退 Ctrl+Alt+Space）与本机受控 stdio MCP 桥接入口（--mcp-stdio）。
 
 视频精修 / 精剪师与 GPU 增强管线（v1.19.5）
 本机视频脚本新增 polish 商业级精修精剪模式（CLI 命令 xuti video polish）：自动探测本机可选开源 GPU 工具（Real-ESRGAN 超分 / Practical-RIFE 60fps 补帧 / DeepFilterNet 人声降噪 / CodeFormer 或 GFPGAN 人脸复原），缺失时自动优雅回退至显卡硬编 FFmpeg 精修管线；内置 PySceneDetect 风格 HSV 切点检测（scene_cuts.json）、auto-editor 风格首尾死静音气口收紧、电影级调色去噪锐化、EBU R128 -14 LUFS 音频母带、视频精修报告与剪映专业版草稿目录，全部输出写入独立子目录并保护原件只读。

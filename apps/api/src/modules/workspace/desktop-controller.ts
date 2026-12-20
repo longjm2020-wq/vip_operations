@@ -34,6 +34,7 @@ import {
   planDesktop,
   pollDesktop,
   queueDesktopTask,
+  quickRunDesktopCopilot,
   revokeDesktop,
   setDesktopAuthorization,
   setDesktopPurpose,
@@ -112,6 +113,14 @@ export class AssistantDesktopController {
   @Post("tasks") async create(@Req() r: AuthRequest, @Body() input: unknown) {
     return queueDesktopTask(context(r), input);
   }
+  @Post("copilot/quick-run") async copilotQuickRun(
+    @Req() r: AuthRequest,
+    @Body() input: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    res.setHeader("Cache-Control", "private, no-store");
+    return quickRunDesktopCopilot(context(r), input);
+  }
   @Post("devices/:id/authorization/revoke") async revokeAuthorization(
     @Req() r: AuthRequest,
     @Param("id") id: string,
@@ -188,6 +197,9 @@ export class AssistantDesktopController {
             localPythonWorker: z.literal(true).optional(),
             localPythonEnv: localPythonEnvSchema.optional(),
             localFolderPicker: z.literal(true).optional(),
+            copilotCapable: z.literal(true).optional(),
+            somCapable: z.literal(true).optional(),
+            guideOverlayCapable: z.literal(true).optional(),
             retainedTaskId: z.string().uuid().nullable().optional(),
           })
           .strict(),
@@ -214,6 +226,9 @@ export class AssistantDesktopController {
           localPythonWorker: b.localPythonWorker,
           localPythonEnv: b.localPythonEnv,
           localFolderPicker: b.localFolderPicker,
+          copilotCapable: b.copilotCapable,
+          somCapable: b.somCapable,
+          guideOverlayCapable: b.guideOverlayCapable,
           platform: b.platform,
           retainedTaskId: b.retainedTaskId,
         });

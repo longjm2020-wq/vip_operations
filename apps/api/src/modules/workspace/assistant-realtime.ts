@@ -258,13 +258,19 @@ export function realtimeConfiguration(
               description: browserEnabled
                 ? "按用户本次明确的完整目标创建服务端独立浏览器任务，连续观察和操作网页。仅提交任务，不代表完成；不用于能力咨询、否定、普通聊天或任务进度查询；本站导航使用 workspace_request。"
                 : "按用户本次明确指令创建电脑任务，由已选电脑观察屏幕并识别控件、点击、输入、滚动或切换窗口。仅提交任务，不代表完成。不用于普通聊天、能力咨询、否定或任务进度查询；站内页面导航使用 workspace_request。",
-              parameters: {
+                parameters: {
                 type: "object",
                 properties: {
                   request: {
                     type: "string",
                     description:
                       "用户本次原话，保留目标、否定和条件，不扩展任务",
+                  },
+                  desktopMode: {
+                    type: "string",
+                    enum: ["dry_run", "guide", "background", "drive"],
+                    description:
+                      "执行模式：仅教学指引选 guide，只看不动演练选 dry_run，后台无鼠标操作选 background，常规代劳选 drive",
                   },
                 },
                 required: ["request"],
@@ -861,6 +867,7 @@ export async function runRealtimeTool(c: Context, id: string, input: unknown) {
           ? {
               desktopDeviceId: session.desktop_device_id,
               model: session.desktop_model,
+              ...(b.desktopMode ? { desktopExecutionMode: b.desktopMode } : {}),
             }
           : {}),
       },

@@ -123,16 +123,16 @@ async function seedDevice(
 }
 
 describe("CLI 命令库契约与解析", () => {
-  test("已登记 12 条命令、前缀解析与 workCommandKey", () => {
+  test("已登记 16 条命令、前缀解析与 workCommandKey", () => {
     const sampleId = randomUUID();
-    expect(workCommands).toHaveLength(12);
+    expect(workCommands).toHaveLength(16);
     for (const [key, , kind, hint] of workCommands) {
       const cmd = parseWorkCommand("xuti " + key + (hint ? " " + sampleId : ""));
-      expect(Boolean(cmd.path)).toBe(kind !== "本机");
+      expect(Boolean(cmd.path)).toBe(kind !== "本机" || Boolean(cmd.cloudDirect));
       expect(workCommandKey("xuti " + key + (hint ? " " + sampleId : ""))).toBe(
         key,
       );
-      if (kind === "本机") {
+      if (kind === "本机" && !cmd.cloudDirect) {
         const parsed = batchRequest.safeParse({
           command: key,
           deviceId: randomUUID(),

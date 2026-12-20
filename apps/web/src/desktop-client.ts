@@ -52,6 +52,10 @@ declare global {
       localDetailStudio?: true;
       localFolderPicker?: true;
       competitorCollector?: true;
+      desktopCopilot?: true;
+      guideOverlay?: true;
+      voiceHotkey?: true;
+      mcpBridge?: true;
     }>;
     chrome?: { webview?: WebViewBridge };
   }
@@ -1192,4 +1196,104 @@ export function formatLocalAccelSummary(env?: {
   else if (enc === "h264_qsv") parts.push("Intel QSV 硬件加速剪辑");
   else if (enc === "h264_amf") parts.push("AMD AMF 显卡加速剪辑");
   return parts.length ? parts.join(" · ") : "本机多核并行与硬件加速";
+}
+
+export type DesktopCopilotScreenContext = {
+  hasWindow: boolean;
+  app: string;
+  title: string;
+  elementCount: number;
+  summary: string;
+};
+
+export function canUseDesktopCopilot() {
+  return isDesktopClient() && window.xutiDesktop?.desktopCopilot === true;
+}
+
+/** 在当前屏幕弹出 3.5 秒鼠标穿透透明引导框预览（零键鼠输入）。 */
+export function previewDesktopGuideOverlay(signal?: AbortSignal) {
+  const bridge = window.chrome?.webview;
+  if (!canUseDesktopCopilot() || !bridge) {
+    throw new Error("请更新至小序 Windows 桌面端 v1.20.0+ 后体验透明引导浮层");
+  }
+  return requestDesktopBridge<{ shown?: boolean }>(
+    bridge,
+    { action: "copilot-guide-preview" },
+    {
+      timeout: 8000,
+      timeoutMessage: "预览透明引导浮层超时",
+      failureMessage: "预览透明引导浮层失败",
+      valid: (v): v is { shown?: boolean } => typeof v === "object" && v !== null,
+    },
+    signal,
+  );
+}
+
+/** 立即清除桌面上的透明引导浮层。 */
+export function clearDesktopGuideOverlay() {
+  const bridge = window.chrome?.webview;
+  if (!canUseDesktopCopilot() || !bridge) return Promise.resolve({ cleared: true });
+  return requestDesktopBridge<{ cleared?: boolean }>(
+    bridge,
+    { action: "copilot-guide-clear" },
+    {
+      timeout: 5000,
+      timeoutMessage: "清除引导浮层超时",
+      failureMessage: "清除引导浮层失败",
+      valid: (v): v is { cleared?: boolean } => typeof v === "object" && v !== null,
+    },
+  );
+}
+
+/** 抓取当前外部窗口的脱敏上下文与 SoM 控件摘要。 */
+export function captureDesktopCopilotContext(signal?: AbortSignal) {
+  const bridge = window.chrome?.webview;
+  if (!canUseDesktopCopilot() || !bridge) {
+    throw new Error("请更新至小序 Windows 桌面端 v1.20.0+ 后使用屏幕上下文采集");
+  }
+  return requestDesktopBridge<DesktopCopilotScreenContext>(
+    bridge,
+    { action: "copilot-capture-context" },
+    {
+      timeout: 10000,
+      timeoutMessage: "采集屏幕上下文超时",
+      failureMessage: "采集屏幕上下文失败",
+      valid: (v): v is DesktopCopilotScreenContext =>
+        typeof v === "object" && v !== null && "hasWindow" in v,
+    },
+    signal,
+  );
+}
+
+/** 监听桌面端全局语音看屏唤醒热键（Ctrl+Shift+Space）推送事件。 */
+export function subscribeDesktopCopilotVoiceTrigger(
+  handler: (payload: {
+    shortcut?: string;
+    screenContext?: DesktopCopilotScreenContext;
+  }) => void,
+) {
+  const bridge =
+    typeof window !== "undefined" ? window.chrome?.webview : undefined;
+  if (!bridge) return () => {};
+  const listener = (event: MessageEvent) => {
+    const raw = event.data as
+      | {
+          channel?: string;
+          eventType?: string;
+          shortcut?: string;
+          screenContext?: DesktopCopilotScreenContext;
+        }
+      | undefined;
+    if (
+      raw?.channel === "xuti-desktop" &&
+      raw.eventType === "copilot-voice-trigger"
+    ) {
+      handler({
+        shortcut: raw.shortcut,
+        screenContext: raw.screenContext,
+      });
+    }
+  };
+  bridge.addEventListener("message", listener);
+  return () => bridge.removeEventListener("message", listener);
 }

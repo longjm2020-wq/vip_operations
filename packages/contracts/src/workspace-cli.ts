@@ -17,6 +17,9 @@ export const workCommands = [
   ["files rename-copy", "复制并批量改名", "本机", "文件名前缀"],
   ["docs extract", "汇总文档正文", "本机", ""],
   ["video polish", "本机 GPU 视频精修与精剪", "本机", ""],
+  ["desktop status", "桌面副驾状态与能力", "本机", ""],
+  ["desktop guide", "屏幕画圈引导教学", "本机", "引导目标"],
+  ["desktop run", "派发桌面副驾任务", "本机", "桌面指令"],
 ] as const;
 export type WorkCommand = (typeof workCommands)[number][0];
 export const batchCommands = {
@@ -90,8 +93,15 @@ export function parseWorkCommand(raw: string) {
     "goal deliveries": "employees/goals/" + arg + "/deliveries",
     "knowledge search": "knowledge?q=" + encodeURIComponent(arg),
     "knowledge show": "knowledge/" + arg,
+    "desktop status": "desktop",
+    "desktop guide": "desktop",
+    "desktop run": "desktop",
   };
-  return { command, title, category, arg, path: paths[command] };
+  const cloudDirect =
+    command === "desktop status" ||
+    command === "desktop guide" ||
+    command === "desktop run";
+  return { command, title, category, arg, path: paths[command], cloudDirect };
 }
 export function watchComplete(status: string) {
   return ["DONE", "NEEDS_USER", "FAILED", "CANCELED"].includes(status);

@@ -300,7 +300,7 @@ describe("assistant team storage and owner boundaries", () => {
   });
   it("fills matched empty skills without changing existing instructions or policies, and new tasks snapshot them", async () => {
     const docs = await readEmployeeSkillDocuments(actor());
-    expect(docs).toHaveLength(11);
+    expect(docs).toHaveLength(12);
     const staff: Employee[] = [];
     for (const doc of docs) {
       const profile = {

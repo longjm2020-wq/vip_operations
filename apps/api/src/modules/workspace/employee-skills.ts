@@ -74,6 +74,18 @@ const documents = [
     name: "数据分析师",
     aliases: ["数据分析师", "数据分析员", "数据分析"],
   },
+  {
+    id: "xuti-desktop-copilot",
+    name: "桌面操作专员",
+    aliases: [
+      "桌面操作专员",
+      "桌面副驾",
+      "电脑操作员",
+      "RPA 专员",
+      "RPA专员",
+      "客户端操作员",
+    ],
+  },
 ] as const;
 
 export function employeeSkillDocumentId(

@@ -51,6 +51,8 @@ import {
   queueLocalScriptJob,
   submitWorkspaceBatch,
 } from "./desktop-local-script.js";
+import { desktopState, queueDesktopTask } from "./desktop.js";
+import type { DesktopExecutionMode } from "../../../../../packages/contracts/src/assistant-desktop.js";
 
 const SECRET_KEY_PATTERN =
   /token|secret|password|authorization|cookie|apiKey|cipher/i;
@@ -558,9 +560,11 @@ function resolveCommandSpec(input: {
       ? input.args.id.trim()
       : typeof input.args.query === "string"
         ? input.args.query.trim()
-        : typeof input.args.prefix === "string"
-          ? input.args.prefix.trim()
-          : "";
+        : typeof input.args.instruction === "string"
+          ? input.args.instruction.trim()
+          : typeof input.args.prefix === "string"
+            ? input.args.prefix.trim()
+            : "";
   const rawText = `xuti ${spec.cliSyntax}${argText ? " " + argText : ""}`;
   return { spec, rawText, argText };
 }
@@ -691,6 +695,75 @@ export async function executeWorkspaceCliCommand(
             }
           }
           data = await readKnowledgeNote(c, noteId);
+          break;
+        }
+        case "desktop.status": {
+          const state = await desktopState(c);
+          data = {
+            preferredDedicatedDeviceId: state.preferredDedicatedDeviceId,
+            devices: state.devices.map((d) => ({
+              id: d.id,
+              name: d.name,
+              platform: d.platform,
+              online: d.online,
+              crossWindowAuthorized: d.crossWindowAuthorized,
+              copilotCapable: Boolean(d.copilotCapable),
+              somCapable: Boolean(d.somCapable),
+              guideOverlayCapable: Boolean(d.guideOverlayCapable),
+              localPythonReady: Boolean(d.localPythonEnv?.ready),
+            })),
+            recentTasks: state.tasks.slice(0, 5).map((t) => ({
+              id: t.id,
+              instruction: t.instruction,
+              status: t.status,
+              stage: t.stage,
+              executionMode: t.executionMode ?? "drive",
+              window: t.window,
+              updatedAt: t.updatedAt,
+            })),
+          };
+          break;
+        }
+        case "desktop.guide":
+        case "desktop.run": {
+          const instructionText = parse(
+            z.string().trim().min(2).max(2000),
+            argText || String(body.args.instruction ?? ""),
+          );
+          const requestedMode =
+            spec.id === "desktop.guide"
+              ? "guide"
+              : parse(
+                  z.enum(["dry_run", "guide", "background", "drive"]).default("dry_run"),
+                  body.args.mode,
+                );
+          const state = await desktopState(c);
+          const pickedDevice = body.deviceId
+            ? state.devices.find((d) => d.id === body.deviceId)
+            : state.devices.find(
+                (d) =>
+                  d.online &&
+                  d.crossWindowAuthorized &&
+                  d.platform !== "macos",
+              );
+          if (!pickedDevice) {
+            fail(
+              "DEVICE_OFFLINE",
+              "没有找到在线且已授权的 Windows 电脑，请先打开小序桌面端并完成授权。",
+              409,
+            );
+          }
+          const created = await queueDesktopTask(c, {
+            deviceId: pickedDevice.id,
+            requestId: body.requestId ?? randomUUID(),
+            instruction: instructionText,
+            executionMode: requestedMode as DesktopExecutionMode,
+          });
+          data = {
+            task: created,
+            executionMode: requestedMode,
+            deviceName: pickedDevice.name,
+          };
           break;
         }
         default:

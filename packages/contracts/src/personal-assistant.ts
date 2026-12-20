@@ -30,6 +30,7 @@ export const assistantSendSchema = z
     autoExecution: z.literal(true).optional(),
     explicitChat: z.literal(true).optional(),
     desktopDeviceId: z.string().uuid().optional(),
+    desktopExecutionMode: z.enum(["dry_run", "guide", "background", "drive"]).optional(),
     nativeDesktopDeviceId: z.string().uuid().optional(),
     // Smart mode binds consent to one device. Absence keeps older clients compatible.
     confirmedDesktopId: z.union([z.string().uuid(),z.literal(false)]).optional(),

@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { Alert, Button, Space, Tag } from "antd";
 import { PauseOutlined, StopOutlined } from "@ant-design/icons";
 import {
+  desktopExecutionModeLabels,
   desktopMissingAttachmentDirectory,
   desktopStatusLabels,
   type DesktopDevice,
@@ -48,11 +49,15 @@ const actionLabels: Record<StepReceipt["action"], string> = {
   create_notes: "核对同名文本文件",
   create_folders_and_notes: "创建并核验目录和同名文本",
   click: "点击",
+  click_element: "精准点击控件",
   scroll: "滚动",
   type: "输入文字",
+  type_element: "控件精准写入",
   key: "按键",
   switch_window: "切换窗口",
   wait: "等待",
+  guide_highlight: "屏幕画圈引导",
+  batch: "多步连续动作",
 };
 const resultLabels: Record<StepReceipt["result"], string> = {
   ok: "已执行",
@@ -189,8 +194,44 @@ export function AssistantDesktopTaskCard({
         >
           {statusLabel}
         </Tag>
+        {task.executionMode && task.executionMode !== "drive" && (
+          <Tag
+            color={
+              task.executionMode === "guide"
+                ? "green"
+                : task.executionMode === "dry_run"
+                  ? "gold"
+                  : "cyan"
+            }
+          >
+            {desktopExecutionModeLabels[task.executionMode]}
+          </Tag>
+        )}
+        {Number(task.copilotSummary?.injectionBlockedCount || 0) > 0 && (
+          <Tag color="volcano">
+            已拦截 {task.copilotSummary?.injectionBlockedCount} 处屏幕注入风险
+          </Tag>
+        )}
         <strong>{task.instruction}</strong>
       </div>
+      {task.copilotSummary?.lastGuide?.label && (
+        <div
+          style={{
+            marginTop: 6,
+            padding: "6px 10px",
+            borderRadius: 6,
+            background: "rgba(16, 185, 129, 0.1)",
+            border: "1px solid rgba(16, 185, 129, 0.3)",
+            fontSize: 12,
+          }}
+        >
+          <strong>屏幕引导：</strong>
+          {task.copilotSummary.lastGuide.label}
+          {task.copilotSummary.lastGuide.stepHint
+            ? ` · ${task.copilotSummary.lastGuide.stepHint}`
+            : ""}
+        </div>
+      )}
       {attachments.length > 0 && (
         <div className="assistant-desktop-attachments">
           <p>{attachments.map(file => file.name).join("、")}</p>

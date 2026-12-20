@@ -292,6 +292,9 @@ export function WorkspaceCli({ owner }: { owner: string }) {
     [group, setGroup] = useState(""),
     [sum, setSum] = useState("");
   const [maxSummaryChars, setMaxSummaryChars] = useState(2000);
+  const [desktopRunMode, setDesktopRunMode] = useState<
+    "dry_run" | "guide" | "background" | "drive"
+  >("dry_run");
   const [grantMode, setGrantMode] =
     useState<WorkspaceGrantAccessMode>("copy_to_subdir");
   const [grantDays, setGrantDays] = useState<number>(30);
@@ -313,7 +316,11 @@ export function WorkspaceCli({ owner }: { owner: string }) {
   const active = workCommands.find(
     ([key]) => lineFor(line) === key || lineFor(line).startsWith(key + " "),
   );
-  const local = active?.[2] === "本机";
+  const isDesktopDirect =
+    active?.[0] === "desktop status" ||
+    active?.[0] === "desktop guide" ||
+    active?.[0] === "desktop run";
+  const local = active?.[2] === "本机" && !isDesktopDirect;
   const devices = useQuery({
     queryKey: ["workspace-cli-devices", owner, desktop],
     gcTime: 0,
@@ -474,7 +481,7 @@ export function WorkspaceCli({ owner }: { owner: string }) {
       const cmd = parseWorkCommand(value);
       setResult(undefined);
       if (cmd.path) {
-        setState(cmd.command === "task watch" ? "跟踪任务中" : "查询中");
+        setState(cmd.command === "task watch" ? "跟踪任务中" : "执行中");
         setHistory((prev) =>
           [value, ...prev.filter((x) => x !== value)].slice(0, 6),
         );
@@ -487,7 +494,9 @@ export function WorkspaceCli({ owner }: { owner: string }) {
                 await api(
                   executePath,
                   "POST",
-                  { rawCommand: value },
+                  cmd.command === "desktop run"
+                    ? { rawCommand: value, args: { mode: desktopRunMode } }
+                    : { rawCommand: value },
                   undefined,
                   { signal },
                 )
@@ -948,8 +957,24 @@ export function WorkspaceCli({ owner }: { owner: string }) {
             {active?.[3] ? "在命令后加空格和" + active[3] + "。" : ""}
             {local
               ? "请使用专用工作目录，原件保留。"
-              : "仅执行已登记的查询，按当前账号权限返回结果。"}
+              : isDesktopDirect
+                ? "直接调用桌面副驾安全网关（支持预演/画圈引导/后台无鼠标/自动驾驶）。"
+                : "仅执行已登记的查询，按当前账号权限返回结果。"}
           </small>
+          {active?.[0] === "desktop run" && (
+            <Select
+              aria-label="桌面运行模式"
+              value={desktopRunMode}
+              disabled={busy}
+              onChange={(v) => setDesktopRunMode(v)}
+              options={[
+                { value: "dry_run", label: "预演模式（默认安全 · 仅高亮不输入）" },
+                { value: "guide", label: "画圈引导（透明穿透浮层 · 零点击）" },
+                { value: "background", label: "后台无鼠标（UIA Pattern 触发）" },
+                { value: "drive", label: "全自动驾驶（SoM 编号 + 连续微动作）" },
+              ]}
+            />
+          )}
           {local && (
             <>
               <Select

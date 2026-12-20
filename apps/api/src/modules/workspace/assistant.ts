@@ -587,6 +587,9 @@ export async function sendAssistant(
               ? undefined
               : executionModel,
             localBrowser: desktopExecution?.localBrowser,
+            ...(body.desktopExecutionMode
+              ? { executionMode: body.desktopExecutionMode }
+              : {}),
           },
           desktopExecution.folderSource ? { folderSource: desktopExecution.folderSource } : desktopExecution.previousTaskId
             ? { previousTaskId: desktopExecution.previousTaskId }

@@ -8,14 +8,21 @@ import {
 } from "@ant-design/icons";
 import { api } from "./api";
 import {
+  canUseDesktopCopilot,
+  clearDesktopGuideOverlay,
   desktopClientRequest,
   isDesktopClient,
+  previewDesktopGuideOverlay,
   type DesktopClientState,
 } from "./desktop-client";
 import { desktopReceiverProblem, macCopyExample } from "./desktop-setup";
-import type {
-  DesktopDevice,
-  DesktopState,
+import {
+  desktopExecutionModeHints,
+  desktopExecutionModeLabels,
+  desktopExecutionModes,
+  type DesktopDevice,
+  type DesktopExecutionMode,
+  type DesktopState,
 } from "../../../packages/contracts/src/assistant-desktop";
 import { AssistantDesktopTaskCard } from "./assistant-desktop-task-card";
 
@@ -81,6 +88,8 @@ export function AssistantDesktopPanel({
   selectedId,
   preferredId,
   automatic = false,
+  executionMode = "drive",
+  onChangeExecutionMode,
 }: {
   collapseTools?: ReactNode;
   open: boolean;
@@ -98,6 +107,8 @@ export function AssistantDesktopPanel({
   selectedId?: string;
   preferredId?: string;
   automatic?: boolean;
+  executionMode?: DesktopExecutionMode;
+  onChangeExecutionMode?: (mode: DesktopExecutionMode) => void;
 }) {
   const { message } = App.useApp();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -372,6 +383,88 @@ export function AssistantDesktopPanel({
         />
       )}
 
+      {/* 桌面副驾四级操控模式（Freefall / Dive Makeup / UFO2 融合） */}
+      {onChangeExecutionMode && (
+        <section
+          className="assistant-desktop-section"
+          style={{
+            padding: "10px 12px",
+            borderRadius: 10,
+            border: "1px solid rgba(56, 189, 248, 0.22)",
+            background: "rgba(15, 23, 42, 0.35)",
+          }}
+        >
+          <div className="assistant-desktop-section-head" style={{ marginBottom: 8 }}>
+            <h4 style={{ margin: 0 }}>桌面副驾操控模式</h4>
+            <Space size={4} wrap>
+              <Tag color="cyan" style={{ marginInlineEnd: 0 }}>
+                Esc × 2 急停
+              </Tag>
+              <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
+                Ctrl+Shift+Space 语音看屏
+              </Tag>
+            </Space>
+          </div>
+          <Space size={6} wrap style={{ marginBottom: 6 }}>
+            {desktopExecutionModes.map((mode) => (
+              <Button
+                key={mode}
+                size="small"
+                type={executionMode === mode ? "primary" : "default"}
+                onClick={() => onChangeExecutionMode(mode)}
+              >
+                {desktopExecutionModeLabels[mode]}
+              </Button>
+            ))}
+          </Space>
+          <p
+            style={{
+              margin: 0,
+              fontSize: 12,
+              lineHeight: 1.5,
+              opacity: 0.82,
+            }}
+          >
+            {desktopExecutionModeHints[executionMode]}
+          </p>
+          {canUseDesktopCopilot() && (
+            <Space size={6} wrap style={{ marginTop: 8 }}>
+              <Button
+                size="small"
+                onClick={() =>
+                  void previewDesktopGuideOverlay().then(
+                    () => message.success("已在屏幕中央弹出透明穿透引导框（3.5 秒）"),
+                    (e: Error) => message.error(e.message),
+                  )
+                }
+              >
+                测试引导框
+              </Button>
+              <Button
+                size="small"
+                onClick={() => void clearDesktopGuideOverlay()}
+              >
+                清除引导
+              </Button>
+              <Button
+                size="small"
+                type="text"
+                onClick={() =>
+                  void navigator.clipboard
+                    ?.writeText("XutiDesktop.exe --mcp-stdio")
+                    .then(
+                      () => message.success("已复制本机受控 MCP stdio 启动参数"),
+                      () => message.error("复制失败，请手动输入：XutiDesktop.exe --mcp-stdio"),
+                    )
+                }
+              >
+                复制 MCP 桥接命令
+              </Button>
+            </Space>
+          )}
+        </section>
+      )}
+
       {/* 主体：精简设备列表 */}
       {!!sortedDevices.length && (
         <section className="assistant-desktop-section">
@@ -422,6 +515,16 @@ export function AssistantDesktopPanel({
                         <span className="assistant-desktop-chip">
                           macOS · Finder
                         </span>
+                      )}
+                      {d.somCapable && (
+                        <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                          SoM 精准定位
+                        </Tag>
+                      )}
+                      {d.guideOverlayCapable && (
+                        <Tag color="green" style={{ marginInlineEnd: 0 }}>
+                          透明引导层
+                        </Tag>
                       )}
                       {isSelected && (
                         <span className="assistant-desktop-chip is-primary">
