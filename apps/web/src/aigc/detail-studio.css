@@ -868,46 +868,88 @@
   border-color: var(--app-accent);
 }
 
-/* 模式二：多视角平铺四宫格 */
-.dst-flatlay-section {
+/* 模式二：统一多视角平铺上传卡内部控件 */
+.dst-flatlay-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.dst-flatlay-pill {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--app-glass-border);
+  background: transparent;
+  color: var(--app-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.dst-flatlay-pill:hover {
+  color: var(--app-text);
+  background: var(--app-glass-surface-hover);
+}
+
+.dst-flatlay-pill.is-active {
+  color: var(--app-text);
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
+}
+
+.dst-flatlay-items {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  margin-bottom: 16px;
+  gap: 6px;
+  margin-bottom: 8px;
 }
 
-.dst-sub-head {
+.dst-flatlay-chip {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
   gap: 8px;
-  font-size: 13px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--app-glass-border);
+  background: rgba(128, 128, 128, 0.06);
+}
+
+.dst-flatlay-chip a {
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.dst-flatlay-chip img {
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  object-fit: cover;
+  display: block;
+}
+
+.dst-flatlay-slot-btn {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--app-glass-border);
+  background: transparent;
   color: var(--app-text);
-}
-
-.dst-sub-head strong {
-  font-weight: 500;
-}
-
-.dst-sub-head span {
+  font: inherit;
   font-size: 12px;
-  color: var(--app-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-.dst-flatlay-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.dst-aux-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.dst-aux-span {
-  grid-column: 1 / -1;
+.dst-flatlay-slot-btn:hover {
+  border-color: var(--app-accent);
+  background: var(--app-accent-soft);
 }
 
 .dst-mode-hint {
@@ -990,9 +1032,7 @@
   .dst-workspace-grid,
   .dst-compose-grid,
   .dst-lib-grid,
-  .dst-mode-banner,
-  .dst-flatlay-grid,
-  .dst-aux-grid {
+  .dst-mode-banner {
     grid-template-columns: 1fr;
   }
 }

@@ -23,6 +23,7 @@ import {
   Spin,
   Tag,
   Tooltip,
+  Upload,
 } from "antd";
 import {
   ArrowRightOutlined,
@@ -38,6 +39,7 @@ import {
   SearchOutlined,
   SkinOutlined,
   ToolOutlined,
+  UploadOutlined,
   UserOutlined,
 } from "@ant-design/icons";
 import { queryClient } from "../api";
@@ -238,6 +240,8 @@ export function DetailStudio({
   const [knowledgeApplyExtracted, setKnowledgeApplyExtracted] = useState(true);
   const [creativeTargetKind, setCreativeTargetKind] = useState<"product" | "brand" | "scene">("product");
   const [creativeFlatlaySlot, setCreativeFlatlaySlot] = useState<FlatlaySlot | undefined>(undefined);
+  const [activeFlatlaySlot, setActiveFlatlaySlot] = useState<FlatlaySlot>("front");
+  const [flatlayUploading, setFlatlayUploading] = useState(0);
 
   // 反向沉淀至工作台创作资产库弹窗状态
   const [syncVaultOpen, setSyncVaultOpen] = useState(false);
@@ -300,27 +304,74 @@ export function DetailStudio({
     draft.productionMode === "model_retouch" ? "model_retouch" : "flatlay_ai";
   const isModelRetouch = productionMode === "model_retouch";
 
-  const patchFlatlay = (slot: FlatlaySlot, ids: string[]) => {
+  const mergeFlatlayProductIds = (nextFlatlay: Record<FlatlaySlot, string[]>) =>
+    [
+      ...new Set([
+        ...nextFlatlay.front,
+        ...nextFlatlay.back,
+        ...nextFlatlay.side,
+        ...nextFlatlay.detail,
+      ]),
+    ].slice(0, 30);
+
+  const normalizeFlatlay = (raw?: Item): Record<FlatlaySlot, string[]> => ({
+    front: Array.isArray(raw?.front) ? raw.front : [],
+    back: Array.isArray(raw?.back) ? raw.back : [],
+    side: Array.isArray(raw?.side) ? raw.side : [],
+    detail: Array.isArray(raw?.detail) ? raw.detail : [],
+  });
+
+  /** 追加单张多视角平铺图（函数式更新避免多选并发上传竞态丢图） */
+  const appendFlatlayAsset = (slot: FlatlaySlot, assetId: string) => {
     setDraft((prev: Item) => {
-      const nextFlatlay = {
-        front: prev.flatlayAssets?.front || [],
-        back: prev.flatlayAssets?.back || [],
-        side: prev.flatlayAssets?.side || [],
-        detail: prev.flatlayAssets?.detail || [],
-        [slot]: ids,
-      };
-      const merged = [
-        ...new Set([
-          ...nextFlatlay.front,
-          ...nextFlatlay.back,
-          ...nextFlatlay.side,
-          ...nextFlatlay.detail,
-        ]),
-      ].slice(0, 30);
+      const current = normalizeFlatlay(prev.flatlayAssets);
+      const nextSlot = current[slot].includes(assetId)
+        ? current[slot]
+        : [...current[slot], assetId].slice(0, 15);
+      const nextFlatlay = { ...current, [slot]: nextSlot };
       return {
         ...prev,
         flatlayAssets: nextFlatlay,
-        assets: { ...prev.assets, product: merged },
+        assets: { ...prev.assets, product: mergeFlatlayProductIds(nextFlatlay) },
+      };
+    });
+    onDirty(true);
+  };
+
+  /** 点击已上传图片的视角标签，在 正面 → 背面 → 侧面 → 细节 之间循环切换 */
+  const cycleFlatlaySlot = (currentSlot: FlatlaySlot, assetId: string) => {
+    const order: FlatlaySlot[] = ["front", "back", "side", "detail"];
+    const nextSlot = order[(order.indexOf(currentSlot) + 1) % order.length];
+    setDraft((prev: Item) => {
+      const current = normalizeFlatlay(prev.flatlayAssets);
+      const nextFlatlay: Record<FlatlaySlot, string[]> = {
+        ...current,
+        [currentSlot]: current[currentSlot].filter((id) => id !== assetId),
+        [nextSlot]: current[nextSlot].includes(assetId)
+          ? current[nextSlot]
+          : [...current[nextSlot], assetId].slice(0, 15),
+      };
+      return {
+        ...prev,
+        flatlayAssets: nextFlatlay,
+        assets: { ...prev.assets, product: mergeFlatlayProductIds(nextFlatlay) },
+      };
+    });
+    onDirty(true);
+  };
+
+  /** 从指定视角槽位移除平铺图并同步汇总 product 列表 */
+  const removeFlatlayAsset = (slot: FlatlaySlot, assetId: string) => {
+    setDraft((prev: Item) => {
+      const current = normalizeFlatlay(prev.flatlayAssets);
+      const nextFlatlay = {
+        ...current,
+        [slot]: current[slot].filter((id) => id !== assetId),
+      };
+      return {
+        ...prev,
+        flatlayAssets: nextFlatlay,
+        assets: { ...prev.assets, product: mergeFlatlayProductIds(nextFlatlay) },
       };
     });
     onDirty(true);
@@ -1162,21 +1213,32 @@ export function DetailStudio({
                 </div>
               </>
             ) : (
-              <>
-                <div className="dst-flatlay-section">
-                  <div className="dst-sub-head">
-                    <strong>产品多视角平铺与细节图</strong>
-                    <span>系统按视角自动匹配正 / 背 / 侧面与细节屏</span>
-                  </div>
-                  <div className="dst-flatlay-grid">
-                    {FLATLAY_SLOT_CONFIG.map((slot) => {
-                      const slotIds: string[] = draft.flatlayAssets?.[slot.key] || [];
-                      return (
-                        <AssetInput
-                          key={slot.key}
-                          label={slot.label}
-                          kind="product"
-                          headerExtra={
+              <div className="aigc-upload-grid">
+                {(() => {
+                  const flatlay = normalizeFlatlay(draft.flatlayAssets);
+                  const flatlayItems = FLATLAY_SLOT_CONFIG.flatMap((slot) =>
+                    flatlay[slot.key].map((id) => ({
+                      id,
+                      slot: slot.key,
+                      slotLabel: slot.shortLabel,
+                    })),
+                  );
+                  const activeSlotMeta =
+                    FLATLAY_SLOT_CONFIG.find((s) => s.key === activeFlatlaySlot) ||
+                    FLATLAY_SLOT_CONFIG[0];
+                  const brandIds: string[] = draft.assets?.brand || [];
+                  const sceneIds: string[] = draft.assets?.scene || [];
+                  const personIds: string[] = draft.assets?.person || [];
+                  const canSaveBrandGroup =
+                    brandIds.length > 0 ||
+                    Boolean(draft.brand?.name || draft.brand?.tone || draft.brand?.intro || draft.brand?.story) ||
+                    Boolean(draft.assetDocuments?.brand?.length);
+                  return (
+                    <>
+                      <div className="aigc-asset-input">
+                        <div className="aigc-field-head">
+                          <div className="aigc-field-label">产品平铺与细节图</div>
+                          <div className="aigc-field-head-actions">
                             <Button
                               size="small"
                               type="text"
@@ -1184,200 +1246,266 @@ export function DetailStudio({
                               onClick={() =>
                                 openLibraryModal("creative", {
                                   creativeTarget: "product",
-                                  flatlaySlot: slot.key,
+                                  flatlaySlot: activeFlatlaySlot,
                                 })
                               }
                             >
                               服饰库
                             </Button>
-                          }
-                          files={slotIds.map((id: string) => ({
-                            path: id,
-                            name: slot.shortLabel,
-                            mime: "image/jpeg",
-                          }))}
-                          onChange={(files) =>
-                            patchFlatlay(
-                              slot.key,
-                              files.map((f) => f.path),
-                            )
-                          }
-                        />
-                      );
-                    })}
-                  </div>
-                </div>
+                          </div>
+                        </div>
 
-                <div className="dst-aux-grid">
-                  {(() => {
-                    const brandIds: string[] = draft.assets?.brand || [];
-                    const sceneIds: string[] = draft.assets?.scene || [];
-                    const personIds: string[] = draft.assets?.person || [];
-                    const canSaveBrandGroup =
-                      brandIds.length > 0 ||
-                      Boolean(draft.brand?.name || draft.brand?.tone || draft.brand?.intro || draft.brand?.story) ||
-                      Boolean(draft.assetDocuments?.brand?.length);
-                    return (
-                      <>
-                        <AssetInput
-                          label="品牌素材"
-                          kind="product"
-                          headerExtra={
-                            <>
+                        <div className="dst-flatlay-pills" role="tablist" aria-label="默认上传视角">
+                          {FLATLAY_SLOT_CONFIG.map((slot) => {
+                            const count = flatlay[slot.key].length;
+                            const active = activeFlatlaySlot === slot.key;
+                            return (
+                              <button
+                                key={slot.key}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                className={`dst-flatlay-pill${active ? " is-active" : ""}`}
+                                onClick={() => setActiveFlatlaySlot(slot.key)}
+                              >
+                                {slot.shortLabel}
+                                {count > 0 ? ` ${count}` : ""}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {flatlayItems.length > 0 && (
+                          <div className="dst-flatlay-items">
+                            {flatlayItems.map((item) => (
+                              <div key={`${item.slot}-${item.id}`} className="dst-flatlay-chip">
+                                <a
+                                  href={assetUrl(item.id)}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title="查看原图"
+                                >
+                                  <img
+                                    src={`${assetUrl(item.id)}?preview=1`}
+                                    alt={item.slotLabel}
+                                  />
+                                </a>
+                                <Tooltip title="点击切换视角（正面 / 背面 / 侧面 / 细节）">
+                                  <button
+                                    type="button"
+                                    className="dst-flatlay-slot-btn"
+                                    onClick={() => cycleFlatlaySlot(item.slot, item.id)}
+                                  >
+                                    {item.slotLabel}
+                                  </button>
+                                </Tooltip>
+                                <Button
+                                  type="text"
+                                  size="small"
+                                  aria-label={`移除${item.slotLabel}图`}
+                                  icon={<DeleteOutlined />}
+                                  onClick={() => removeFlatlayAsset(item.slot, item.id)}
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        <Upload
+                          multiple
+                          accept=".jpg,.jpeg,.png,.webp"
+                          showUploadList={false}
+                          beforeUpload={async (file) => {
+                            if (file.size > 20 * 1024 * 1024) {
+                              message.error("单个文件须小于 20 MB");
+                              return false;
+                            }
+                            const targetSlot = activeFlatlaySlot;
+                            setFlatlayUploading((n) => n + 1);
+                            try {
+                              const form = new FormData();
+                              form.set("file", file);
+                              form.set("kind", "product");
+                              const uploaded = await studioApi("/assets", "POST", form);
+                              appendFlatlayAsset(targetSlot, uploaded.path);
+                            } catch (e: unknown) {
+                              message.error(e instanceof Error ? e.message : "上传失败");
+                            } finally {
+                              setFlatlayUploading((n) => Math.max(0, n - 1));
+                            }
+                            return false;
+                          }}
+                        >
+                          <Button
+                            icon={<UploadOutlined />}
+                            loading={flatlayUploading > 0}
+                          >
+                            上传素材（支持多选）
+                          </Button>
+                        </Upload>
+                        <small>
+                          当前归入「{activeSlotMeta.shortLabel}」· 点击图片标签可换视角 · 单个 ≤ 20 MB
+                        </small>
+                      </div>
+
+                      <AssetInput
+                        label="AI 虚拟模特（可选）"
+                        kind="model"
+                        headerExtra={
+                          <Button
+                            size="small"
+                            type="text"
+                            icon={<UserOutlined />}
+                            onClick={() => openLibraryModal("characters")}
+                          >
+                            角色库
+                          </Button>
+                        }
+                        metaStrip={
+                          <div className="dst-lib-meta-strip">
+                            <strong>
+                              {personIds.length
+                                ? draft.person?.name || draft.linkedLibraries?.character?.name || "已选虚拟模特"
+                                : "静物模式"}
+                            </strong>
+                            <span className="dst-lib-meta-text">
+                              {personIds.length
+                                ? "已开启 AI 虚拟试穿"
+                                : "不选生成静物大片，选角色自动虚拟试穿"}
+                            </span>
+                          </div>
+                        }
+                        files={personIds.map((id: string) => ({
+                          path: id,
+                          name: "虚拟模特",
+                          mime: "image/jpeg",
+                        }))}
+                        onChange={(files) =>
+                          patch({
+                            assets: {
+                              ...draft.assets,
+                              person: files.map((f) => f.path),
+                            },
+                          })
+                        }
+                      />
+
+                      <AssetInput
+                        label="品牌素材"
+                        kind="product"
+                        headerExtra={
+                          <>
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={<BookOutlined />}
+                              onClick={() =>
+                                openLibraryModal("knowledge", { knowledgeTarget: "brand" })
+                              }
+                            >
+                              知识库 / 品牌库
+                            </Button>
+                            {canSaveBrandGroup && (
                               <Button
                                 size="small"
                                 type="text"
-                                icon={<BookOutlined />}
-                                onClick={() =>
-                                  openLibraryModal("knowledge", { knowledgeTarget: "brand" })
-                                }
+                                loading={busy === "save-brand-group"}
+                                onClick={() => void saveBrandGroup()}
                               >
-                                知识库 / 品牌库
+                                存为品牌组
                               </Button>
-                              {canSaveBrandGroup && (
+                            )}
+                          </>
+                        }
+                        metaStrip={
+                          draft.assetDocuments?.brand?.length > 0 || draft.brand?.name ? (
+                            <div className="dst-lib-meta-strip">
+                              <strong>{draft.brand?.name || "品牌资料"}</strong>
+                              <span className="dst-lib-meta-text">
+                                {draft.assetDocuments?.brand?.length
+                                  ? `已挂载 ${draft.assetDocuments.brand.length} 份参考文档`
+                                  : draft.brand?.tone || draft.brand?.intro || "已设置品牌资料"}
+                              </span>
+                            </div>
+                          ) : undefined
+                        }
+                        files={brandIds.map((id: string) => ({
+                          path: id,
+                          name: "品牌素材",
+                          mime: "image/jpeg",
+                        }))}
+                        onChange={(files) =>
+                          patch({
+                            assets: {
+                              ...draft.assets,
+                              brand: files.map((f) => f.path),
+                            },
+                          })
+                        }
+                      />
+
+                      <AssetInput
+                        label="场景素材"
+                        kind="scene"
+                        headerExtra={
+                          <>
+                            <Button
+                              size="small"
+                              type="text"
+                              icon={<EnvironmentOutlined />}
+                              onClick={() => openLibraryModal("scenes", { creativeTarget: "scene" })}
+                            >
+                              场景库
+                            </Button>
+                            {sceneIds.length > 0 && (
+                              <Tooltip title="把当前场景图沉淀到工作台「品牌场景库」以便全站复用">
                                 <Button
                                   size="small"
                                   type="text"
-                                  loading={busy === "save-brand-group"}
-                                  onClick={() => void saveBrandGroup()}
+                                  icon={<CloudUploadOutlined />}
+                                  onClick={() =>
+                                    openSyncVault(
+                                      "scene",
+                                      sceneIds[0],
+                                      draft.scene?.name || `${draft.product?.name || "商品"}场景`,
+                                      draft.scene?.notes || "",
+                                    )
+                                  }
                                 >
-                                  存为品牌组
+                                  存入场景库
                                 </Button>
-                              )}
-                            </>
-                          }
-                          metaStrip={
-                            draft.assetDocuments?.brand?.length > 0 || draft.brand?.name ? (
-                              <div className="dst-lib-meta-strip">
-                                <strong>{draft.brand?.name || "品牌资料"}</strong>
-                                <span className="dst-lib-meta-text">
-                                  {draft.assetDocuments?.brand?.length
-                                    ? `已挂载 ${draft.assetDocuments.brand.length} 份参考文档`
-                                    : draft.brand?.tone || draft.brand?.intro || "已设置品牌资料"}
-                                </span>
-                              </div>
-                            ) : undefined
-                          }
-                          files={brandIds.map((id: string) => ({
-                            path: id,
-                            name: "品牌素材",
-                            mime: "image/jpeg",
-                          }))}
-                          onChange={(files) =>
-                            patch({
-                              assets: {
-                                ...draft.assets,
-                                brand: files.map((f) => f.path),
-                              },
-                            })
-                          }
-                        />
-                        <AssetInput
-                          label="场景素材"
-                          kind="scene"
-                          headerExtra={
-                            <>
-                              <Button
-                                size="small"
-                                type="text"
-                                icon={<EnvironmentOutlined />}
-                                onClick={() => openLibraryModal("scenes", { creativeTarget: "scene" })}
-                              >
-                                场景库
-                              </Button>
-                              {sceneIds.length > 0 && (
-                                <Tooltip title="把当前场景图沉淀到工作台「品牌场景库」以便全站复用">
-                                  <Button
-                                    size="small"
-                                    type="text"
-                                    icon={<CloudUploadOutlined />}
-                                    onClick={() =>
-                                      openSyncVault(
-                                        "scene",
-                                        sceneIds[0],
-                                        draft.scene?.name || `${draft.product?.name || "商品"}场景`,
-                                        draft.scene?.notes || "",
-                                      )
-                                    }
-                                  >
-                                    存入场景库
-                                  </Button>
-                                </Tooltip>
-                              )}
-                            </>
-                          }
-                          metaStrip={
-                            draft.scene?.name || draft.scene?.notes ? (
-                              <div className="dst-lib-meta-strip">
-                                <strong>{draft.scene?.name || draft.scene?.preset || "已选场景"}</strong>
-                                <span className="dst-lib-meta-text">
-                                  {draft.scene?.notes || "已关联场景说明"}
-                                </span>
-                              </div>
-                            ) : undefined
-                          }
-                          files={sceneIds.map((id: string) => ({
-                            path: id,
-                            name: "场景素材",
-                            mime: "image/jpeg",
-                          }))}
-                          onChange={(files) =>
-                            patch({
-                              assets: {
-                                ...draft.assets,
-                                scene: files.map((f) => f.path),
-                              },
-                            })
-                          }
-                        />
-                        <div className="dst-aux-span">
-                          <AssetInput
-                            label="AI 虚拟模特（可选）"
-                            kind="model"
-                            headerExtra={
-                              <Button
-                                size="small"
-                                type="text"
-                                icon={<UserOutlined />}
-                                onClick={() => openLibraryModal("characters")}
-                              >
-                                角色库
-                              </Button>
-                            }
-                            metaStrip={
-                              <div className="dst-lib-meta-strip">
-                                <strong>
-                                  {personIds.length
-                                    ? draft.person?.name || draft.linkedLibraries?.character?.name || "已选虚拟模特"
-                                    : "静物模式"}
-                                </strong>
-                                <span className="dst-lib-meta-text">
-                                  {personIds.length
-                                    ? "已开启 AI 虚拟试穿，按角度匹配平铺商品图"
-                                    : "不选则生成纯商品高级静物大片，选角色后自动 AI 虚拟试穿"}
-                                </span>
-                              </div>
-                            }
-                            files={personIds.map((id: string) => ({
-                              path: id,
-                              name: "虚拟模特",
-                              mime: "image/jpeg",
-                            }))}
-                            onChange={(files) =>
-                              patch({
-                                assets: {
-                                  ...draft.assets,
-                                  person: files.map((f) => f.path),
-                                },
-                              })
-                            }
-                          />
-                        </div>
-                      </>
-                    );
-                  })()}
-                </div>
-              </>
+                              </Tooltip>
+                            )}
+                          </>
+                        }
+                        metaStrip={
+                          draft.scene?.name || draft.scene?.notes ? (
+                            <div className="dst-lib-meta-strip">
+                              <strong>{draft.scene?.name || draft.scene?.preset || "已选场景"}</strong>
+                              <span className="dst-lib-meta-text">
+                                {draft.scene?.notes || "已关联场景说明"}
+                              </span>
+                            </div>
+                          ) : undefined
+                        }
+                        files={sceneIds.map((id: string) => ({
+                          path: id,
+                          name: "场景素材",
+                          mime: "image/jpeg",
+                        }))}
+                        onChange={(files) =>
+                          patch({
+                            assets: {
+                              ...draft.assets,
+                              scene: files.map((f) => f.path),
+                            },
+                          })
+                        }
+                      />
+                    </>
+                  );
+                })()}
+              </div>
             )}
           </section>
 
