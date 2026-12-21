@@ -3,18 +3,23 @@ import { expect, test, type Page } from "@playwright/test";
 const manifestPath = "/downloads/xuti-desktop-release.json";
 const interval = 5 * 60 * 1000;
 
-async function fixture(page: Page, version?: string, nativeUpdates = false) {
+async function fixture(
+  page: Page,
+  version?: string,
+  nativeUpdates = false,
+  titleBarUpdate = nativeUpdates,
+) {
   if (version)
     await page.addInitScript(
-      ({ version, nativeUpdates }) => {
+      ({ version, nativeUpdates, titleBarUpdate }) => {
         Object.defineProperty(window, "xutiDesktop", {
-          value: { version, nativeUpdates },
+          value: { version, nativeUpdates, ...(titleBarUpdate ? { titleBarUpdate: true } : {}) },
         });
         Object.defineProperty((window.chrome ??= {}), "webview", {
           value: new EventTarget(),
         });
       },
-      { version, nativeUpdates },
+      { version, nativeUpdates, titleBarUpdate },
     );
   await page.route("**/api/v1/auth/me", (route) =>
     route.fulfill({ status: 401, json: {} }),
@@ -95,3 +100,11 @@ for (const [name, version] of [
     expect(release.requests).toBe(0);
   });
 }
+
+test("仅声明 nativeUpdates 但缺少顶栏更新入口的旧客户端仍会显示兜底提示", async ({
+  page,
+}) => {
+  await fixture(page, "1.2.5", true, false);
+  const notice = page.getByRole("alert", { name: "桌面端更新" });
+  await expect(notice).toContainText("1.2.7");
+});

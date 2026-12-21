@@ -48,7 +48,7 @@ export function DesktopUpdateNotice({
   inHeader?: boolean;
 }) {
   const client = window.xutiDesktop;
-  if (!isDesktopClient() || !client || client.nativeUpdates) return null;
+  if (!isDesktopClient() || !client || client.titleBarUpdate) return null;
   return <LegacyUpdateNotice installed={client.version} inHeader={inHeader} />;
 }
 

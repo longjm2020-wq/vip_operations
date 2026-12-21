@@ -57,6 +57,7 @@ declare global {
       guideOverlay?: true;
       voiceHotkey?: true;
       mcpBridge?: true;
+      titleBarUpdate?: true;
     }>;
     chrome?: { webview?: WebViewBridge };
   }

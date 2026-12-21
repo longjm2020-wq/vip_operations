@@ -612,11 +612,21 @@ sealed class AssistantForm : Form {
     bool CurrentOperation(string id,string connectionToken,long version) {
         return !closing && id.Length>0 && id==taskId && token==connectionToken && version==epoch;
     }
+    bool IsNonIntrusiveMode {
+        get {
+            string mode = task != null ? S(task, "executionMode") : "";
+            return mode == "dry_run" || mode == "guide" || mode == "background";
+        }
+    }
     void ManualInput(string reason) {
         lastPhysicalInput=DateTime.UtcNow;
         if(locatingWeCom) return; // No desktop input is sent while locating. Check idle and the current claim before focusing.
         if(backgroundAttemptId.Length>0 || (fileCopy!=null && fileCopy.PasteIssued && working))return;
         if((!armed && !allowing) || closing || manualPauseSent) return;
+        // 预演 / 画圈引导 / 后台无鼠标模式不独占用户键鼠，普通键鼠操作不触发自动暂停（Esc×2 与停止热键仍随时急停）
+        if(IsNonIntrusiveMode) return;
+        // 用户刚发完指令在小序桌面端窗口内轻滑滚轮浏览消息时（尚未真正发送键鼠动作），不误杀任务
+        if(reason=="检测到你滚动鼠标" && String.IsNullOrEmpty(executingKind) && Native.IsSelfForeground()) return;
         if(CanYieldForeground && (!working || observingForeground)) {
             foregroundInputAt=DateTime.UtcNow;
             status.Text=WaitingForForeground;
@@ -1908,6 +1918,18 @@ static partial class Native {
     public static bool IsForeground(WindowChoice w) {
         if (w == null) return false;
         return MatchesTargetWindow(GetForegroundWindow(), w);
+    }
+    /// <summary>判断当前系统前台窗口是否属于小序桌面端自身进程。</summary>
+    public static bool IsSelfForeground() {
+        try {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            uint pid;
+            GetWindowThreadProcessId(fg, out pid);
+            return pid == (uint)Process.GetCurrentProcess().Id;
+        } catch {
+            return false;
+        }
     }
     /// <summary>若当前系统前台为一个通过安全校验的普通应用窗口（非桌面、非黑名单、非自身控制窗），返回该窗口候选。</summary>
     public static WindowChoice ForegroundCandidate(IntPtr own) {
