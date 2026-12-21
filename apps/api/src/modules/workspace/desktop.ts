@@ -3,10 +3,12 @@ import {
   extractMessageText,
 } from "../../ai-chat-response.js";
 import {
+  checkFeatureChatReady,
   executeChatWithQuotaFallback,
-  hasAnyReadyChatChannel,
   matchesRoutedModel,
 } from "../../ai-quota-router.js";
+import { runWithAiUser, setCurrentAiUser } from "../../ai-user-context.js";
+import { encryptionReady } from "../analytics/secrets.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { HttpException } from "@nestjs/common";
 import sharp from "sharp";
@@ -892,6 +894,12 @@ export async function desktopIdentity(
   const actor = await actorForSessionHash(d.session_hash);
   const c = { actor, requestId: randomUUID() };
   requireAssistant(c);
+  // 桌面客户端接口标注 @Public() 跳过 AuthGuard，需在此同步绑定当前用户 AI 上下文
+  setCurrentAiUser({
+    userId: actor.id,
+    username: actor.username,
+    roleCodes: actor.roleCodes,
+  });
   if (recordSeen)
     await db.$executeRawUnsafe(
       "UPDATE assistant_desktop_devices SET last_seen_at=now() WHERE id=$1::uuid",
@@ -3051,6 +3059,22 @@ export async function planDesktop(
   id: string,
   input: unknown,
 ) {
+  return runWithAiUser(
+    {
+      userId: c.actor.id,
+      username: c.actor.username,
+      roleCodes: c.actor.roleCodes,
+    },
+    () => planDesktopWithUserContext(c, deviceId, id, input),
+  );
+}
+
+async function planDesktopWithUserContext(
+  c: Context,
+  deviceId: string,
+  id: string,
+  input: unknown,
+) {
   let lease: string | undefined;
   let providerFailure: DesktopDiagnostic | undefined;
   try {
@@ -3257,8 +3281,6 @@ export async function planDesktop(
     }
     if (!("image" in b))
       fail("INVALID_IMAGE", "此操作需要本机授权的窗口画面", 400);
-    if (!(await hasAnyReadyChatChannel()))
-      fail("AI_NOT_READY", "请管理员启用并验证智能服务", 503);
     const stepPlan = assessDesktopStepComplexity({
       step: Number(old.step || 0),
       recentSteps: Array.isArray(old.history) ? old.history : [],
@@ -3291,6 +3313,17 @@ export async function planDesktop(
       : baseModel;
     if (!model.vision)
       fail("VISION_REQUIRED", "当前能力不支持识图，请重新选择", 400);
+    // 显式手动绑定模型仅校验加密就绪，其余自动路由统一对齐 checkFeatureChatReady 诊断指引
+    if (model.explicitManualSelection) {
+      if (!encryptionReady()) {
+        fail("AI_NOT_READY", "AI 凭据加密尚未配置，请联系管理员", 503);
+      }
+    } else {
+      const readiness = await checkFeatureChatReady("assistant_desktop");
+      if (!readiness.ready) {
+        fail("AI_NOT_READY", readiness.message, 503);
+      }
+    }
     const bytes = Buffer.from(b.image, "base64");
     const metadata = await sharp(bytes, {
       limitInputPixels: 2560000,
@@ -3314,10 +3347,14 @@ export async function planDesktop(
       (desktopExecutionModes as readonly string[]).includes(old.execution_mode)
         ? (old.execution_mode as DesktopExecutionMode)
         : "drive";
-    const safeControls = sanitizeUntrustedScreenText(b.controls, 12000);
-    const safeWindow = sanitizeUntrustedScreenText(b.window, 200);
     const rawSom =
       "somElements" in b && Array.isArray(b.somElements) ? b.somElements : [];
+    // 已附带 SoM 元素列表时收紧原始控件文本上限，避免撑爆订阅主通道 48000 字符限制
+    const safeControls = sanitizeUntrustedScreenText(
+      b.controls,
+      rawSom.length > 0 ? 6000 : 10000,
+    );
+    const safeWindow = sanitizeUntrustedScreenText(b.window, 200);
     const safeSom = sanitizeSomElements(rawSom);
     const injectionBlockedThisRound =
       Number(safeControls.flagged) +
@@ -3553,20 +3590,36 @@ ${modePrompt}
       copilotPatch,
     );
   } catch (e) {
-    const rawCode =
+    const errBody =
       e instanceof HttpException
-        ? (e.getResponse() as { error?: { code?: unknown } }).error?.code
+        ? (
+            e.getResponse() as {
+              error?: { code?: unknown; message?: unknown };
+            }
+          )?.error
         : undefined;
+    const rawCode = errBody?.code;
+    const rawMessage =
+      typeof errBody?.message === "string" ? errBody.message.trim() : "";
     const code =
       typeof rawCode === "string" &&
       Object.hasOwn(desktopFailureMessages, rawCode)
         ? rawCode
-        : "DESKTOP_PLAN_FAILED";
+        : rawCode === "AI_PROVIDER_ERROR" || rawCode === "AI_RESPONSE_INVALID"
+          ? "DESKTOP_AI_ERROR"
+          : "DESKTOP_PLAN_FAILED";
+    const preserveMessage =
+      typeof rawCode === "string" &&
+      ["AI_NOT_READY", "AI_PROVIDER_ERROR", "AI_RESPONSE_INVALID"].includes(
+        rawCode,
+      ) &&
+      rawMessage.length > 0;
     const diagnostic = providerFailure || {
       code,
-      message:
-        desktopFailureMessages[code] ||
-        "窗口分析未完成，任务已暂停；请提供诊断编号排查",
+      message: preserveMessage
+        ? assistantPublicText(rawMessage).slice(0, 220)
+        : desktopFailureMessages[code] ||
+          "窗口分析未完成，任务已暂停；请提供诊断编号排查",
     };
     console.warn(
       JSON.stringify({

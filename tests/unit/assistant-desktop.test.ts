@@ -14,12 +14,18 @@ import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import sharp from "sharp";
 import { hash, type Context } from "../../apps/api/src/core.js";
+import {
+  getCurrentAiUser,
+  runWithAiUser,
+} from "../../apps/api/src/ai-user-context.js";
+import { hasAnyReadyChatChannel } from "../../apps/api/src/ai-quota-router.js";
 import type { Row, Tx } from "../../packages/database/src/index.js";
 import { desktopActionSchema } from "../../packages/contracts/src/assistant-desktop.js";
 
 const fixture = vi.hoisted(() => ({
   db: null as PGlite | null,
   session: true,
+  encryptionReady: true,
   beforeControlUpdate: undefined as (() => Promise<void>) | undefined,
 }));
 vi.mock("../../packages/database/src/index.js", async (original) => {
@@ -66,8 +72,18 @@ vi.mock("../../apps/api/src/modules/auth/service.js", () => ({
   },
 }));
 vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
-  encryptionReady: () => true,
-  decryptSecret: () => "test-only",
+  encryptionReady: () => fixture.encryptionReady,
+  encryptSecret: (text: string) => `enc:${text}`,
+  decryptSecret: (cipher: string) =>
+    typeof cipher === "string" && cipher.startsWith("enc:")
+      ? cipher.slice(4)
+      : "test-only",
+}));
+vi.mock("../../apps/api/src/modules/workspace/smart-models.js", async (original) => ({
+  ...(await original<
+    typeof import("../../apps/api/src/modules/workspace/smart-models.js")
+  >()),
+  assertPublicRelayHost: async () => undefined,
 }));
 vi.mock("../../apps/api/src/modules/analytics/ai.js", () => ({
   COMPASS_AI_MODEL: "openai/gpt-6.1-sol",
@@ -161,13 +177,20 @@ beforeAll(async () => {
   await fixture.db.exec(await readFile("packages/database/migrations/140_desktop_local_script_jobs.sql", "utf8"));
   await fixture.db.exec(await readFile("packages/database/migrations/143_desktop_folder_picker.sql", "utf8"));
   await fixture.db.exec(await readFile("packages/database/migrations/156_assistant_plugins.sql", "utf8"));
+  await fixture.db.exec(await readFile("packages/database/migrations/161_subscription_inference.sql", "utf8"));
+  await fixture.db.exec(await readFile("packages/database/migrations/162_employee_agents.sql", "utf8"));
   await fixture.db.exec(await readFile("packages/database/migrations/166_desktop_copilot_modes.sql", "utf8"));
 });
 beforeEach(async () => {
   fixture.session = true;
+  fixture.encryptionReady = true;
   fixture.beforeControlUpdate = undefined;
   await fixture.db!.exec(
     "TRUNCATE assistant_desktop_script_jobs,personal_assistant_files,assistant_desktop_tasks,assistant_desktop_devices,ai_relay_stations;",
+  );
+  await fixture.db!.exec("DELETE FROM subscription_inference;");
+  await fixture.db!.exec(
+    "DELETE FROM ai_feature_models WHERE feature_id='assistant_desktop';",
   );
   // The desktop planner selects a verified vision relay. All requests use the fetch stub below.
   await fixture.db!.query(
@@ -3302,5 +3325,157 @@ describe("paired desktop task execution", () => {
     expect(planned.command?.action.kind).toBe("guide_highlight");
     expect(planned.task.copilotSummary?.injectionBlockedCount).toBeGreaterThanOrEqual(1);
     expect(planned.task.copilotSummary?.lastGuide?.label).toBe("点击导出按钮");
+  });
+
+  it("binds current AI user context on desktopIdentity for @Public() client requests", async () => {
+    const d = await paired();
+    const resolved = await runWithAiUser({}, async () => {
+      const identity = await desktopIdentity(`Bearer ${d.token}`, undefined);
+      return {
+        identityUserId: identity.c.actor.id,
+        contextUserId: getCurrentAiUser()?.userId,
+        contextUsername: getCurrentAiUser()?.username,
+      };
+    });
+    expect(resolved.identityUserId).toBe("7");
+    expect(resolved.contextUserId).toBe("7");
+    expect(resolved.contextUsername).toBe("test");
+  });
+
+  it("plans through the user's online subscription_inference lease without an outer runWithAiUser", async () => {
+    const { d, t } = await allowed();
+    await fixture.db!.exec("TRUNCATE ai_relay_stations;");
+    await fixture.db!.query(
+      `INSERT INTO public.subscription_inference (owner_id, client_id, engine, online_until, agent_slots)
+       VALUES (7, $1::uuid, 'codex', now() + interval '60 seconds', 0)`,
+      [randomUUID()],
+    );
+
+    const stopRef = { done: false };
+    const responder = (async () => {
+      while (!stopRef.done) {
+        const res = await fixture.db!.query<Row>(
+          "SELECT job_id FROM public.subscription_inference WHERE owner_id=7 AND job_id IS NOT NULL AND answer_cipher IS NULL",
+        );
+        const jobId = res.rows[0]?.job_id;
+        if (jobId) {
+          const answerCipher = `enc:${JSON.stringify({
+            engine: "codex",
+            model: "gpt-6.1-sol",
+            answer: JSON.stringify({
+              kind: "click",
+              x: 300,
+              y: 420,
+              button: "left",
+              description: "订阅主通道点击文本区",
+            }),
+          })}`;
+          await fixture.db!.query(
+            "UPDATE public.subscription_inference SET request_cipher=NULL, answer_cipher=$2 WHERE owner_id=7 AND job_id=$1::uuid",
+            [jobId, answerCipher],
+          );
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+    })();
+
+    try {
+      const obs = await shot();
+      const planned = await planDesktop(actor(), d.deviceId, t.id, obs);
+      expect(planned.command?.action.kind).toBe("click");
+      expect(planned.command?.action.description).toBe("订阅主通道点击文本区");
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      stopRef.done = true;
+      await responder;
+    }
+  });
+
+  it("preserves exact offline subscription guidance in task stage when no channel is ready", async () => {
+    const { d, t } = await allowed();
+    await fixture.db!.exec("DELETE FROM subscription_inference;");
+    await fixture.db!.exec("TRUNCATE ai_relay_stations;");
+    const obs = await shot();
+    await expect(planDesktop(actor(), d.deviceId, t.id, obs)).rejects.toMatchObject({
+      response: { error: { code: "AI_NOT_READY" } },
+    });
+    const row = (
+      await fixture.db!.query<Row>(
+        "SELECT status, stage FROM assistant_desktop_tasks WHERE id=$1::uuid",
+        [t.id],
+      )
+    ).rows[0];
+    expect(row?.status).toBe("PAUSED");
+    expect(String(row?.stage || "")).toContain("个人订阅主通道当前离线");
+  });
+
+  it("allows explicit manual AiHubMix model selection in planDesktop even when hasAnyReadyChatChannel is false", async () => {
+    const hubStationId = "33333333-3333-4333-8333-333333333333";
+    const manualModelRef = `relay/${hubStationId}/gemini-helium`;
+    await fixture.db!.exec("DELETE FROM subscription_inference;");
+    await fixture.db!.exec("TRUNCATE ai_relay_stations;");
+    await fixture.db!.query(
+      `INSERT INTO ai_relay_stations (id,name,base_url,enabled,api_key_encrypted,models_snapshot,probe_stats)
+       VALUES ($1::uuid,'AiHubMix','https://aihubmix.com/v1',true,'fixture',$2::jsonb,$3::jsonb)`,
+      [
+        hubStationId,
+        JSON.stringify([
+          {
+            model: "gemini-helium",
+            name: "Gemini Helium",
+            category: "chat",
+            available: true,
+            vision: true,
+            structured: true,
+          },
+        ]),
+        JSON.stringify({
+          "gemini-helium": { verifiedAt: new Date().toISOString() },
+        }),
+      ],
+    );
+    expect(await hasAnyReadyChatChannel()).toBe(false);
+
+    const d = await paired();
+    const task = await queueDesktopTask(actor(), {
+      deviceId: d.deviceId,
+      requestId: randomUUID(),
+      instruction: "整理记事本里的段落",
+      model: manualModelRef,
+    });
+    await desktopControl(
+      actor(),
+      task.id,
+      { action: "allow", window: "笔记", application: "notepad" },
+      d.deviceId,
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            model: "gemini-helium",
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    kind: "click",
+                    x: 180,
+                    y: 260,
+                    button: "left",
+                    description: "手动模型点击文本区",
+                  }),
+                },
+              },
+            ],
+          }),
+        ),
+      ),
+    );
+    const planned = await planDesktop(actor(), d.deviceId, task.id, await shot());
+    expect(planned.command?.action.kind).toBe("click");
+    expect(planned.command?.action.description).toBe("手动模型点击文本区");
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

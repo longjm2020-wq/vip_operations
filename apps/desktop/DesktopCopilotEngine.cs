@@ -676,15 +676,19 @@ static class LocalMcpBridge {
     static readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 4000000 };
 
     public static int RunStdioMain() {
-        Console.InputEncoding = new UTF8Encoding(false);
-        Console.OutputEncoding = new UTF8Encoding(false);
-        string line;
-        while ((line = Console.ReadLine()) != null) {
-            if (String.IsNullOrWhiteSpace(line)) continue;
-            string reply = HandleJsonRpc(line);
-            if (!String.IsNullOrEmpty(reply)) {
-                Console.WriteLine(reply);
-                Console.Out.Flush();
+        UTF8Encoding utf8 = new UTF8Encoding(false);
+        using (Stream stdin = Console.OpenStandardInput())
+        using (Stream stdout = Console.OpenStandardOutput())
+        using (StreamReader reader = new StreamReader(stdin, utf8))
+        using (StreamWriter writer = new StreamWriter(stdout, utf8)) {
+            writer.AutoFlush = true;
+            string line;
+            while ((line = reader.ReadLine()) != null) {
+                if (String.IsNullOrWhiteSpace(line)) continue;
+                string reply = HandleJsonRpc(line);
+                if (!String.IsNullOrEmpty(reply)) {
+                    writer.WriteLine(reply);
+                }
             }
         }
         return 0;

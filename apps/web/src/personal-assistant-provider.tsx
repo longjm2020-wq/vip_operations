@@ -3214,6 +3214,7 @@ export function PersonalAssistantProvider({
         ...(siteRequest && chatModel && chatModel !== AUTO_CHAT_MODEL_ID ? { model: chatModel } : {}),
         ...(screenContext ? { screenContext } : {}),
         desktopDeviceId: desktopExecutionDeviceId,
+        ...(desktopExecutionDeviceId ? { desktopExecutionMode } : {}),
         ...(nativeDesktopDeviceId ? { nativeDesktopDeviceId } : {}),
         ...(automatic ? { autoExecution: true } : {}),
         ...(docked && data.supportsDesktopConfirmation && (automatic || selectedDeviceId)

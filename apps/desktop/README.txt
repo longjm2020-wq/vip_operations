@@ -1,4 +1,7 @@
-小序桌面端 1.20.2 · Windows 10/11 x64
+小序桌面端 1.20.3 · Windows 10/11 x64
+
+桌面 MCP 管道兼容性修复（v1.20.3）
+修复 --mcp-stdio 在无控制台窗口（winexe）模式下设置标准流编码触发 IOException（句柄无效）的问题，改用 Console.OpenStandardInput/Output 配合 UTF-8 读写流稳定承载 JSON-RPC 通信。
 
 全站统一安装版分发与桌面快捷方式自动更新（v1.20.2）
 全站所有 Windows 桌面端下载与更新入口统一封装并收敛至单文件安装版 xuti-setup.exe；安装或覆盖升级时自动创建并更新开始菜单与 Windows 桌面「小序工作台」快捷方式（含渐变蓝 XUTI 图标），并支持客户端应用内自动检测推送升级。
