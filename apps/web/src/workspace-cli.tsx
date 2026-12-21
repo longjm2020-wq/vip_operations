@@ -24,6 +24,7 @@ import { api } from "./api";
 import {
   batchRequest,
   parseWorkCommand,
+  presetCliPipelines,
   watchComplete,
   workCommandKey,
   workCommands,
@@ -284,6 +285,59 @@ export function WorkspaceCli({ owner }: { owner: string }) {
     groupName: string;
     pipelineTitle: string;
   }>();
+  const [quickFlowBusy, setQuickFlowBusy] = useState("");
+  const [quickFlowResult, setQuickFlowResult] = useState<{
+    title: string;
+    steps: { label: string; ok: boolean; count?: number; error?: string }[];
+    data: Record<string, unknown>;
+  } | null>(null);
+  /** 一键运行免本机目录的云端巡检流水线，或切换并预填对应本机命令。 */
+  const runQuickCliPipeline = async (templateId: string) => {
+    const tpl = presetCliPipelines.find((item) => item.id === templateId);
+    if (!tpl) return;
+    if (tpl.requiresLocalDir) {
+      setTab("run");
+      setLine("xuti " + tpl.steps[0].command);
+      setError("");
+      message.info(
+        `已切换至「${tpl.steps[0].command}」，请在右侧选择已授权常驻目录后按序执行。`,
+      );
+      return;
+    }
+    setQuickFlowBusy(tpl.id);
+    setError("");
+    const stepResults: { label: string; ok: boolean; count?: number; error?: string }[] = [];
+    const merged: Record<string, unknown> = {};
+    try {
+      for (const step of tpl.steps) {
+        try {
+          const parsed = parseWorkCommand(step.command);
+          if (!parsed.path) throw new Error("命令路径无效");
+          const res = await api(root + parsed.path);
+          const payload = res.data;
+          const count = Array.isArray(payload)
+            ? payload.length
+            : payload &&
+                typeof payload === "object" &&
+                Array.isArray((payload as { items?: unknown[] }).items)
+              ? (payload as { items: unknown[] }).items.length
+              : undefined;
+          merged[step.command] = payload;
+          stepResults.push({ label: step.label, ok: true, count });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "执行失败";
+          stepResults.push({ label: step.label, ok: false, error: msg });
+        }
+      }
+      setQuickFlowResult({ title: tpl.title, steps: stepResults, data: merged });
+      const okCount = stepResults.filter((s) => s.ok).length;
+      message.success(
+        `「${tpl.title}」执行完毕（成功 ${okCount}/${stepResults.length} 步）`,
+      );
+    } finally {
+      setQuickFlowBusy("");
+    }
+  };
   const [line, setLine] = useState("xuti employee list"),
     [search, setSearch] = useState("");
   const [device, setDevice] = useState(""),
@@ -692,6 +746,110 @@ export function WorkspaceCli({ owner }: { owner: string }) {
         };
         return (
           <div className="wc-pipelines" aria-label="一键商业产线">
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                gap: 10,
+                marginBottom: 14,
+              }}
+            >
+              {presetCliPipelines.map((tpl) => (
+                <div
+                  key={tpl.id}
+                  style={{
+                    padding: "10px 12px",
+                    borderRadius: 10,
+                    background: "rgba(15, 23, 42, 0.72)",
+                    border: "1px solid rgba(148, 163, 184, 0.2)",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 6,
+                    }}
+                  >
+                    <strong style={{ fontSize: 13 }}>{tpl.title}</strong>
+                    <Tag
+                      color={tpl.requiresLocalDir ? "blue" : "green"}
+                      style={{ margin: 0 }}
+                    >
+                      {tpl.requiresLocalDir ? "本机授权" : "云端直跑"}
+                    </Tag>
+                  </div>
+                  <span
+                    style={{ fontSize: 11.5, opacity: 0.8, lineHeight: 1.45 }}
+                  >
+                    {tpl.summary}
+                  </span>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "flex-end",
+                      marginTop: "auto",
+                    }}
+                  >
+                    <Button
+                      size="small"
+                      type={tpl.requiresLocalDir ? "default" : "primary"}
+                      loading={quickFlowBusy === tpl.id}
+                      onClick={() => void runQuickCliPipeline(tpl.id)}
+                    >
+                      {tpl.requiresLocalDir ? "预填并选目录" : "一键执行巡检"}
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+            {quickFlowResult && (
+              <Alert
+                style={{ marginBottom: 14 }}
+                type={
+                  quickFlowResult.steps.every((s) => s.ok)
+                    ? "success"
+                    : "warning"
+                }
+                showIcon
+                title={`快捷流水线：${quickFlowResult.title}`}
+                description={
+                  <div
+                    style={{ display: "flex", flexDirection: "column", gap: 4 }}
+                  >
+                    <Space wrap size={[6, 4]}>
+                      {quickFlowResult.steps.map((st) => (
+                        <Tag key={st.label} color={st.ok ? "success" : "error"}>
+                          {st.label}
+                          {st.ok
+                            ? st.count !== undefined
+                              ? `（${st.count} 条）`
+                              : " ✓"
+                            : `：${st.error || "失败"}`}
+                        </Tag>
+                      ))}
+                    </Space>
+                    <Button
+                      size="small"
+                      icon={<CopyOutlined />}
+                      style={{ alignSelf: "flex-start", marginTop: 4 }}
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(
+                          JSON.stringify(quickFlowResult.data, null, 2),
+                        );
+                        message.success("已复制巡检汇总 JSON");
+                      }}
+                    >
+                      复制汇总 JSON
+                    </Button>
+                  </div>
+                }
+              />
+            )}
             <div className="wc-pipeline-grid">
               {specs.map((spec) => (
                 <button

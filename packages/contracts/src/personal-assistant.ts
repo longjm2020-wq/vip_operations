@@ -205,3 +205,18 @@ export type AssistantConversation = {
   summary?: string;
   messages: AssistantMessage[];
 };
+
+export type WorkspaceHealthStatus = "healthy" | "degraded" | "offline";
+export type WorkspaceHealthItem = {
+  key: "subscription" | "voice" | "desktop" | "relay";
+  label: string;
+  status: WorkspaceHealthStatus;
+  summary: string;
+  actionLabel?: string;
+  actionHref?: string;
+};
+export type WorkspaceHealthReport = {
+  overall: WorkspaceHealthStatus;
+  checkedAt: string;
+  items: WorkspaceHealthItem[];
+};

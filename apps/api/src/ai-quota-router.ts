@@ -616,32 +616,41 @@ export async function executeChatWithQuotaFallback(
   let subscriptionValidationFailed = false;
   let subscriptionModelLabel = "";
   if (canTrySubscription) {
-    subscriptionAttempt = await trySubscriptionWithDiagnostics(
-      options.feature,
-      {
-        messages: options.messages,
-        response_format: options.responseFormat,
-        reasoning_effort: options.reasoningEffort,
-        tools: options.tools,
-        tool_choice: options.toolChoice,
-        plugins: options.plugins,
-        web_search_options: options.webSearchOptions,
-      },
-      options.signal,
-      Math.min(
-        options.timeoutMs ?? 75000,
-        Math.max(1000, (options.totalBudgetMs ?? 90000) - 3000),
-      ),
-      {
-        tier: options.tier,
-        search: options.search,
-        parallel: options.parallel,
-      },
+    const subBudgetMs = Math.min(
+      options.timeoutMs ?? 75000,
+      Math.max(1000, (options.totalBudgetMs ?? 90000) - 3000),
     );
-    if (subscriptionAttempt.outcome === "ok") {
-      const { payload } = subscriptionAttempt;
+    const subStartedAt = Date.now();
+    const invokeSubscription = (msgs: ExecuteChatFallbackOptions["messages"]) =>
+      trySubscriptionWithDiagnostics(
+        options.feature,
+        {
+          messages: msgs,
+          response_format: options.responseFormat,
+          reasoning_effort: options.reasoningEffort,
+          tools: options.tools,
+          tool_choice: options.toolChoice,
+          plugins: options.plugins,
+          web_search_options: options.webSearchOptions,
+        },
+        options.signal,
+        subBudgetMs,
+        {
+          tier: options.tier,
+          search: options.search,
+          parallel: options.parallel,
+        },
+      );
+    const inspectSubscription = (
+      attempt: SubscriptionAttemptResult,
+    ): {
+      payload?: Row;
+      candidate?: QuotaChatCandidate;
+      validationFailed: boolean;
+    } => {
+      if (attempt.outcome !== "ok") return { validationFailed: false };
+      const { payload } = attempt;
       const name = payload.model;
-      subscriptionModelLabel = name;
       const candidate: QuotaChatCandidate = {
         id: name,
         provider: "subscription",
@@ -671,33 +680,99 @@ export async function executeChatWithQuotaFallback(
         if (
           !options.validateResponse ||
           options.validateResponse(payload, candidate)
-        )
-          return { payload, rawText: JSON.stringify(payload), candidate };
-        subscriptionValidationFailed = true;
+        ) {
+          return { payload, candidate, validationFailed: false };
+        }
         console.warn("subscription_validation_failed", {
           feature: options.feature,
           model: candidate.modelId,
-          answerLength: subscriptionAttempt.answerLength,
+          answerLength: attempt.answerLength,
           finishReason: payload.choices?.[0]?.finish_reason ?? null,
         });
+        return { payload, candidate, validationFailed: true };
       } catch {
-        subscriptionValidationFailed = true;
         console.warn("subscription_validation_failed", {
           feature: options.feature,
           model: candidate.modelId,
-          answerLength: subscriptionAttempt.answerLength,
+          answerLength: attempt.answerLength,
           finishReason: payload.choices?.[0]?.finish_reason ?? null,
         });
+        return { payload, candidate, validationFailed: true };
       }
-    } else if (subscriptionAttempt.model) {
-      subscriptionModelLabel =
-        (subscriptionAttempt.engine === "codex" ? "Codex" : "Antigravity") +
-        " · " +
-        subscriptionAttempt.model;
-    } else if (subscriptionAttempt.engine) {
-      subscriptionModelLabel =
-        (subscriptionAttempt.engine === "codex" ? "Codex" : "Antigravity") +
-        " · 个人订阅";
+    };
+    const labelOfSubscription = (
+      attempt: SubscriptionAttemptResult,
+      candidate?: QuotaChatCandidate,
+    ) =>
+      candidate?.modelId ||
+      (attempt.model
+        ? (attempt.engine === "codex" ? "Codex" : "Antigravity") +
+          " · " +
+          attempt.model
+        : attempt.engine
+          ? (attempt.engine === "codex" ? "Codex" : "Antigravity") +
+            " · 个人订阅"
+          : "");
+
+    subscriptionAttempt = await invokeSubscription(options.messages);
+    const firstEval = inspectSubscription(subscriptionAttempt);
+    if (
+      subscriptionAttempt.outcome === "ok" &&
+      !firstEval.validationFailed &&
+      firstEval.payload &&
+      firstEval.candidate
+    ) {
+      return {
+        payload: firstEval.payload,
+        rawText: JSON.stringify(firstEval.payload),
+        candidate: firstEval.candidate,
+      };
+    }
+    subscriptionValidationFailed = firstEval.validationFailed;
+    subscriptionModelLabel = labelOfSubscription(
+      subscriptionAttempt,
+      firstEval.candidate,
+    );
+
+    // 个人订阅自愈重试（最多 1 次）：仅对格式校验失败 / 解码失败 / 空响应追加纠偏指令重试，绝不自动切换至 AiHubMix
+    const canSelfHeal =
+      !options.signal?.aborted &&
+      Date.now() - subStartedAt < Math.max(15000, subBudgetMs * 0.75) &&
+      (subscriptionValidationFailed ||
+        subscriptionAttempt.outcome === "decode_failed" ||
+        subscriptionAttempt.outcome === "empty");
+    if (canSelfHeal) {
+      const healedAttempt = await invokeSubscription([
+        ...options.messages,
+        {
+          role: "user",
+          content:
+            "上一轮输出未通过格式校验，请严格按照要求仅返回完整、合法的纯 JSON 结果，不要包含解释文字、多余前缀或截断。",
+        },
+      ]);
+      const healedEval = inspectSubscription(healedAttempt);
+      if (
+        healedAttempt.outcome === "ok" &&
+        !healedEval.validationFailed &&
+        healedEval.payload &&
+        healedEval.candidate
+      ) {
+        console.info("subscription_validation_healed", {
+          feature: options.feature,
+          model: healedEval.candidate.modelId,
+        });
+        return {
+          payload: healedEval.payload,
+          rawText: JSON.stringify(healedEval.payload),
+          candidate: healedEval.candidate,
+        };
+      }
+      subscriptionAttempt = healedAttempt;
+      subscriptionValidationFailed = healedEval.validationFailed;
+      subscriptionModelLabel = labelOfSubscription(
+        healedAttempt,
+        healedEval.candidate,
+      );
     }
   }
   const candidates = await collectAllChatCandidates({

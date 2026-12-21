@@ -1,6 +1,7 @@
 import { clearSelectionWorkspaceCache, SelectionWorkspace } from "./selection-workspace";
 import { FloatingPanels } from "./floating-panels";
 import { DesktopUpdateNotice } from "./desktop-update-notice";
+import { WorkspaceHealthBadge } from "./workspace-health-badge";
 import { WorkspaceBackdrop, WorkspaceShellBackdrop } from "./workspace-shell-backdrop";
 import { WORKSPACE_BACKDROP_THEMES } from "./workspace-backdrop-themes";
 import { askXiaoxuFromPage } from "./assistant-bridge";
@@ -533,6 +534,7 @@ function Workspace({ user }: { user: Row }) {
             {personalWorkspace && (
               <div className="topbar-stage-nav-host" aria-label="工作台场景切换" />
             )}
+            {personalWorkspace && <WorkspaceHealthBadge />}
             <DesktopUpdateNotice inHeader />
             <Space className="topbar-actions" size={10}>
               {!personalWorkspace && (

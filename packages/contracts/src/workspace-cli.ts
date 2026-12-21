@@ -106,3 +106,46 @@ export function parseWorkCommand(raw: string) {
 export function watchComplete(status: string) {
   return ["DONE", "NEEDS_USER", "FAILED", "CANCELED"].includes(status);
 }
+
+/** 开箱即用的快捷命令流水线模板（仅组合已登记的安全白名单命令）。 */
+export interface PresetCliPipelineTemplate {
+  id: string;
+  title: string;
+  summary: string;
+  requiresLocalDir: boolean;
+  steps: readonly { command: WorkCommand; label: string }[];
+}
+
+export const presetCliPipelines: readonly PresetCliPipelineTemplate[] = [
+  {
+    id: "daily_ops_inspection",
+    title: "每日运营全局巡检",
+    summary: "免本机目录，一键按序拉取员工接单状态、任务队列与目标清单并汇总为单份快照 JSON",
+    requiresLocalDir: false,
+    steps: [
+      { command: "employee list", label: "盘点 AI 员工接单状态" },
+      { command: "task list", label: "拉取任务队列与卡点" },
+      { command: "goal list", label: "核对进行中目标列表" },
+    ],
+  },
+  {
+    id: "local_media_inventory_rename",
+    title: "本机素材盘点 + 批量规范命名副本",
+    summary: "仅写入独立副本子目录、原件零改动（需在下方选中已授权常驻目录后顺序执行）",
+    requiresLocalDir: true,
+    steps: [
+      { command: "files inventory", label: "目录盘点与查重" },
+      { command: "files rename-copy", label: "复制并批量添加前缀" },
+    ],
+  },
+  {
+    id: "local_table_docs_summary",
+    title: "本机数据表汇总 + 文档正文提取",
+    summary: "自动合并 CSV/Excel 并提取目录内文档正文摘要（建议提前授权常驻目录免重复弹窗）",
+    requiresLocalDir: true,
+    steps: [
+      { command: "table merge", label: "合并表格与去重求和" },
+      { command: "docs extract", label: "提取并汇总文档正文" },
+    ],
+  },
+] as const;

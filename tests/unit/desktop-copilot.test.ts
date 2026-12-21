@@ -201,4 +201,50 @@ describe("桌面副驾契约与 CLI 命令注册", () => {
       "desktop run",
     );
   });
+
+  test("launch_app 仅允许白名单常用应用，拒绝命令行解释器并正确执行非侵入投影", () => {
+    expect(
+      desktopActionSchema.safeParse({
+        kind: "launch_app",
+        app: "notepad",
+        description: "直接启动记事本",
+      }).success,
+    ).toBe(true);
+    expect(
+      desktopActionSchema.safeParse({
+        kind: "launch_app",
+        app: "powershell",
+        description: "非法启动终端",
+      }).success,
+    ).toBe(false);
+    expect(
+      desktopActionSchema.safeParse({
+        kind: "launch_app",
+        app: "cmd",
+        description: "非法启动命令行",
+      }).success,
+    ).toBe(false);
+
+    const guided = assessDesktopActionGuard(
+      { kind: "launch_app", app: "notepad", description: "打开记事本" },
+      "guide",
+    );
+    expect(guided.allowed).toBe(true);
+    expect(guided.projectedToGuide).toBe(true);
+    expect(guided.action.kind).toBe("guide_highlight");
+
+    const preview = assessDesktopActionGuard(
+      { kind: "launch_app", app: "excel", description: "打开 Excel" },
+      "dry_run",
+    );
+    expect(preview.allowed).toBe(true);
+    expect(preview.previewOnly).toBe(true);
+
+    const blocked = assessDesktopActionGuard(
+      { kind: "launch_app", app: "cmd", description: "非法应用" },
+      "drive",
+    );
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.action.kind).toBe("handoff");
+  });
 });

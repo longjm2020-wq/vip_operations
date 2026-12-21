@@ -118,9 +118,28 @@ const DANGEROUS_TYPE_PATTERN =
 
 const FORBIDDEN_BATCH_KEYS = new Set(["COPY", "PASTE", "CTRL_SHIFT_N"]);
 
+const SAFE_LAUNCH_APP_LABELS: Record<string, string> = {
+  notepad: "记事本",
+  explorer: "文件资源管理器",
+  calc: "计算器",
+  mspaint: "画图",
+  excel: "Excel",
+  word: "Word",
+  powerpoint: "PowerPoint",
+  edge: "Microsoft Edge",
+  chrome: "Google Chrome",
+  wechat: "微信",
+  wecom: "企业微信",
+  jianying: "剪映专业版",
+  qishui: "汽水音乐",
+  cloudmusic: "网易云音乐",
+  qqmusic: "QQ 音乐",
+};
+
 type GuardableAction = {
   kind: string;
   description?: string;
+  app?: string;
   elementId?: number;
   x?: number;
   y?: number;
@@ -170,6 +189,55 @@ export function assessDesktopActionGuard<T extends GuardableAction>(
       previewOnly: false,
       projectedToGuide: false,
       reason: "INVALID_ACTION",
+    };
+  }
+
+  // 白名单应用直启安全校验与非侵入模式投影
+  if (action.kind === "launch_app") {
+    const appKey = typeof action.app === "string" ? action.app : "";
+    const appLabel = SAFE_LAUNCH_APP_LABELS[appKey];
+    if (!appLabel) {
+      return {
+        allowed: false,
+        action: {
+          kind: "handoff",
+          description: "不支持自动启动此应用，请手动打开后继续。",
+        },
+        previewOnly: false,
+        projectedToGuide: false,
+        reason: "UNALLOWED_APP",
+      };
+    }
+    if (executionMode === "guide") {
+      return {
+        allowed: true,
+        action: {
+          kind: "guide_highlight",
+          x: 500,
+          y: 120,
+          w: 360,
+          h: 72,
+          label: `请打开应用：${appLabel}`,
+          stepHint: action.description || `请在电脑上打开「${appLabel}」后继续`,
+          description: action.description || `已引导打开「${appLabel}」`,
+        },
+        previewOnly: false,
+        projectedToGuide: true,
+      };
+    }
+    if (executionMode === "dry_run") {
+      return {
+        allowed: true,
+        action,
+        previewOnly: true,
+        projectedToGuide: false,
+      };
+    }
+    return {
+      allowed: true,
+      action,
+      previewOnly: false,
+      projectedToGuide: false,
     };
   }
 

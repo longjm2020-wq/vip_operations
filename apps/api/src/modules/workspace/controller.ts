@@ -26,6 +26,7 @@ import { libraryKindSchema } from "../../../../../packages/contracts/src/project
 import { libraryConfig, contentSummary } from "../projects/library.js";
 import { AuthRequest, context } from "../../http.js";
 import { clearAssistant, readAssistant, sendAssistant } from "./assistant.js";
+import { readWorkspaceHealth } from "./workspace-health.js";
 import {
   activateAssistantThread,
   deleteAssistantThread,
@@ -299,6 +300,14 @@ export class PersonalWorkspaceController {
     @Body() input: unknown,
   ) {
     return saveAssistantPluginSettings(context(request), input);
+  }
+  @Get("assistant/health-check")
+  async workspaceHealthCheck(
+    @Req() request: AuthRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    response.setHeader("Cache-Control", "private, no-store");
+    return readWorkspaceHealth(context(request));
   }
   @Get("assistant/voice")
   async voiceStatus(

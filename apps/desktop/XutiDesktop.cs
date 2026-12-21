@@ -1083,7 +1083,7 @@ sealed class AssistantForm : Form {
             }
             var action = D(command.ContainsKey("action") ? command["action"] : null);
             string actionKind = S(action,"kind");
-            bool allowBackgroundAction = (desktopLaunchedForeground && (actionKind=="switch_window" || actionKind=="wait")) || nonIntrusiveMode;
+            bool allowBackgroundAction = (desktopLaunchedForeground && (actionKind=="switch_window" || actionKind=="wait")) || nonIntrusiveMode || actionKind=="launch_app";
             if(observingForeground && S(command,"requestId")==requestId && (foregroundInputAt!=DateTime.MinValue || (!allowBackgroundAction && !Native.IsForeground(selected)))) {
                 // No permit or input has been issued for this observation. Never replay its coordinates.
                 await Request("tasks/"+id+"/yield-observation",new {requestId,commandId});
@@ -1106,6 +1106,10 @@ sealed class AssistantForm : Form {
                 checkInput();permitBody["fileShortcut"]=expected;
             }
             WindowChoice target=null;
+            if(actionKind=="launch_app") {
+                if(browserOnly || BoundTask || wecom) throw new Exception("当前任务范围不允许自动启动外部应用。");
+                if(activeAuthorizationId.Length==0 && !nonIntrusiveMode) throw new Exception("尚未授权跨窗口操作。");
+            }
             if(actionKind=="switch_window") {
                 if(shot.Popup!=null)throw new Native.InputNotSent("弹出菜单打开时只能操作已核验的当前菜单。");
                 if(browserOnly || BoundTask || wecom)throw new Exception("此任务只能操作已确认的窗口。");
@@ -1125,6 +1129,52 @@ sealed class AssistantForm : Form {
                 await Task.Delay(500);
                 Check(id,version,nonIntrusiveMode);
                 if(copy!=null)await copy.PrepareSwitchedWindow(target,()=>Check(id,version));
+            } else if (actionKind == "launch_app") {
+                string appKey = S(action, "app");
+                string appLabel = Native.WhitelistAppLabel(appKey);
+                if (executionMode == "guide" || executionMode == "dry_run") {
+                    var hintBounds = shot.InputBounds;
+                    int hx = hintBounds.Left + Math.Max(0, (hintBounds.Width - 380) / 2);
+                    int hy = hintBounds.Top + 48;
+                    DesktopGuideOverlay.ShowHighlight(
+                        new Rectangle(hx, hy, Math.Min(380, Math.Max(220, hintBounds.Width - 40)), 74),
+                        "预演：打开「" + appLabel + "」",
+                        S(action, "description"),
+                        "",
+                        executionMode == "guide" ? "guide" : "dry_run",
+                        executionMode == "guide" ? 3500 : 2200
+                    );
+                } else {
+                    var existingWin = Native.FindRunningWhitelistWindow(available, appKey);
+                    if (existingWin != null) {
+                        if (!nonIntrusiveMode && !Native.IsForeground(existingWin)) {
+                            Native.SetForegroundWindow(existingWin.Handle);
+                        }
+                        selected = existingWin;
+                        desktopLaunchedForeground = true;
+                        await Task.Delay(450);
+                    } else {
+                        string resolvedTarget;
+                        if (!Native.TryLaunchWhitelistApp(appKey, out resolvedTarget)) {
+                            throw new Native.InputNotSent("未在本机找到可启动的「" + appLabel + "」，请先打开该应用后再试。");
+                        }
+                        desktopLaunchedForeground = true;
+                        // 最多等待 3.5 秒探测新窗口出现，随后交回下一轮观察切换窗口
+                        for (int waitIdx = 0; waitIdx < 10; waitIdx++) {
+                            await Task.Delay(350);
+                            if (closing || version != epoch || taskId != id) break;
+                            var refreshed = Native.Windows(Handle);
+                            var spawned = Native.FindRunningWhitelistWindow(refreshed, appKey);
+                            if (spawned != null) {
+                                if (!nonIntrusiveMode && !Native.IsForeground(spawned)) {
+                                    Native.SetForegroundWindow(spawned.Handle);
+                                }
+                                selected = spawned;
+                                break;
+                            }
+                        }
+                    }
+                }
             } else {
                 if(copy!=null)await copy.CheckLocation(selected);
                 if(copy!=null && key=="PASTE")copy.PasteCommandId=commandId;
@@ -2501,8 +2551,94 @@ static partial class Native {
         {"CTRL_SHIFT_N",new ushort[]{17,16,78}},
         {"ENTER",new ushort[]{13}}, {"TAB",new ushort[]{9}}, {"SHIFT_TAB",new ushort[]{16,9}}, {"ESC",new ushort[]{27}}, {"BACKSPACE",new ushort[]{8}}, {"LEFT",new ushort[]{37}}, {"RIGHT",new ushort[]{39}}, {"UP",new ushort[]{38}}, {"DOWN",new ushort[]{40}}, {"HOME",new ushort[]{36}}, {"END",new ushort[]{35}}, {"PAGEUP",new ushort[]{33}}, {"PAGEDOWN",new ushort[]{34}}, {"CTRL_A",new ushort[]{17,65}}, {"CTRL_S",new ushort[]{17,83}}, {"CTRL_Z",new ushort[]{17,90}}
     };
+    static readonly Dictionary<string,string[]> WhitelistAppSpecs = new Dictionary<string,string[]>(StringComparer.OrdinalIgnoreCase) {
+        {"notepad", new[]{"记事本","notepad.exe","notepad"}},
+        {"explorer", new[]{"文件资源管理器","explorer.exe","explorer"}},
+        {"calc", new[]{"计算器","calc.exe","calc|calculator"}},
+        {"mspaint", new[]{"画图","mspaint.exe","mspaint"}},
+        {"excel", new[]{"Excel","excel.exe","excel"}},
+        {"word", new[]{"Word","winword.exe","winword|word"}},
+        {"powerpoint", new[]{"PowerPoint","powerpnt.exe","powerpnt|powerpoint"}},
+        {"edge", new[]{"Microsoft Edge","msedge.exe","msedge"}},
+        {"chrome", new[]{"Google Chrome","chrome.exe","chrome"}},
+        {"wechat", new[]{"微信","WeChat.exe","wechat|weixin"}},
+        {"wecom", new[]{"企业微信","WXWork.exe","wxwork"}},
+        {"jianying", new[]{"剪映专业版","JianyingPro.exe","jianyingpro"}},
+        {"qishui", new[]{"汽水音乐","SodaMusic.exe","sodamusic"}},
+        {"cloudmusic", new[]{"网易云音乐","cloudmusic.exe","cloudmusic"}},
+        {"qqmusic", new[]{"QQ 音乐","QQMusic.exe","qqmusic"}}
+    };
+    public static string WhitelistAppLabel(string appKey) {
+        string[] spec;
+        return appKey != null && WhitelistAppSpecs.TryGetValue(appKey, out spec) ? spec[0] : (appKey ?? "");
+    }
+    public static WindowChoice FindRunningWhitelistWindow(IEnumerable<WindowChoice> list, string appKey) {
+        string[] spec;
+        if (list == null || appKey == null || !WhitelistAppSpecs.TryGetValue(appKey, out spec)) return null;
+        string pattern = spec[2];
+        foreach (var w in list) {
+            if (w == null) continue;
+            string appName = (w.App ?? "").Replace(".exe", "");
+            if (Regex.IsMatch(appName, "^(?:" + pattern + ")$", RegexOptions.IgnoreCase)) return w;
+        }
+        return null;
+    }
+    static string ResolveWhitelistAppPath(string appKey, string exeName) {
+        string sysDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string[] systemCandidates = { Path.Combine(sysDir, exeName), Path.Combine(winDir, exeName) };
+        foreach (var sc in systemCandidates) {
+            if (File.Exists(sc)) return sc;
+        }
+        // 查询 Windows 标准 App Paths 注册表项（只读，不启动任何脚本）
+        try {
+            string regSub = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + exeName;
+            foreach (var root in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine }) {
+                using (var key = root.OpenSubKey(regSub)) {
+                    var val = key == null ? null : key.GetValue(null) as string;
+                    if (!String.IsNullOrEmpty(val)) {
+                        val = val.Trim().Trim('"');
+                        if (File.Exists(val)) return val;
+                    }
+                }
+            }
+        } catch { /* 忽略注册表读取异常 */ }
+        // 常见桌面应用安装目录探测
+        string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var extra = new List<string>();
+        if (appKey == "wechat") { extra.Add(Path.Combine(pf, "Tencent", "WeChat", "WeChat.exe")); extra.Add(Path.Combine(pf86, "Tencent", "WeChat", "WeChat.exe")); extra.Add(Path.Combine(pf, "Tencent", "Weixin", "Weixin.exe")); }
+        if (appKey == "wecom") { extra.Add(Path.Combine(pf86, "WXWork", "WXWork.exe")); extra.Add(Path.Combine(pf, "WXWork", "WXWork.exe")); }
+        if (appKey == "jianying") { extra.Add(Path.Combine(local, "JianyingPro", "Apps", "JianyingPro.exe")); extra.Add(Path.Combine(pf, "JianyingPro", "JianyingPro.exe")); }
+        if (appKey == "qishui") { extra.Add(Path.Combine(local, "SodaMusic", "SodaMusic.exe")); }
+        if (appKey == "cloudmusic") { extra.Add(Path.Combine(pf86, "NetEase", "CloudMusic", "cloudmusic.exe")); extra.Add(Path.Combine(pf, "NetEase", "CloudMusic", "cloudmusic.exe")); }
+        if (appKey == "qqmusic") { extra.Add(Path.Combine(pf86, "Tencent", "QQMusic", "QQMusic.exe")); extra.Add(Path.Combine(pf, "Tencent", "QQMusic", "QQMusic.exe")); }
+        if (appKey == "chrome") { extra.Add(Path.Combine(pf, "Google", "Chrome", "Application", "chrome.exe")); extra.Add(Path.Combine(pf86, "Google", "Chrome", "Application", "chrome.exe")); }
+        if (appKey == "edge") { extra.Add(Path.Combine(pf86, "Microsoft", "Edge", "Application", "msedge.exe")); extra.Add(Path.Combine(pf, "Microsoft", "Edge", "Application", "msedge.exe")); }
+        foreach (var path in extra) {
+            if (File.Exists(path)) return path;
+        }
+        return null;
+    }
+    public static bool TryLaunchWhitelistApp(string appKey, out string resolvedTarget) {
+        resolvedTarget = null;
+        string[] spec;
+        if (appKey == null || !WhitelistAppSpecs.TryGetValue(appKey, out spec)) return false;
+        string target = ResolveWhitelistAppPath(appKey, spec[1]);
+        if (String.IsNullOrEmpty(target)) return false;
+        resolvedTarget = target;
+        Process.Start(new ProcessStartInfo { FileName = target, UseShellExecute = true });
+        return true;
+    }
     public static void ValidateAction(Dictionary<string,object> a) {
         string kind=S(a,"kind");
+        if(kind=="launch_app") {
+            string appKey=S(a,"app");
+            if(String.IsNullOrEmpty(appKey) || !WhitelistAppSpecs.ContainsKey(appKey))
+                throw new Exception("不允许自动启动非白名单应用");
+            return;
+        }
         if(kind=="click"||kind=="scroll"||kind=="guide_highlight"){Number(a,"x",0,1000);Number(a,"y",0,1000);}
         if(kind=="click"&&!new[]{"left","right","double"}.Contains(S(a,"button")))throw new Exception("点击类型无效");
         if(kind=="click_element") {
@@ -2544,7 +2680,7 @@ static partial class Native {
             if(value.Length<1||value.Length>3000||Regex.IsMatch(value,"javascript:|data:text/html|(?im)^\\s*(powershell|pwsh|cmd(?:\\.exe)?|bash|wscript|cscript|mshta|curl|wget)(?:\\s|$)"))throw new Exception("此输入需要你亲自操作");
             if(value.Any(c=>Char.IsControl(c)&&c!='\n'&&c!='\r'&&c!='\t'))throw new Exception("输入包含不支持的控制字符");
         }
-        if(!new[]{"click","click_element","scroll","key","type","type_element","wait","switch_window","guide_highlight","batch"}.Contains(kind))throw new Exception("不支持的电脑操作");
+        if(!new[]{"click","click_element","scroll","key","type","type_element","wait","switch_window","guide_highlight","launch_app","batch"}.Contains(kind))throw new Exception("不支持的电脑操作");
     }
     static void GuardElement(AutomationElement element) {
         for(int i=0;element!=null&&i<5;i++,element=TreeWalker.ControlViewWalker.GetParent(element)) {
@@ -2869,6 +3005,8 @@ static partial class Native {
             valid("{\"kind\":\"type\",\"text\":\"整理成三项：你好\"}");
             valid("{\"kind\":\"click\",\"x\":500,\"y\":1000,\"button\":\"left\"}");
             valid("{\"kind\":\"key\",\"key\":\"CTRL_S\"}");
+            valid("{\"kind\":\"launch_app\",\"app\":\"notepad\",\"description\":\"打开记事本\"}");
+            valid("{\"kind\":\"launch_app\",\"app\":\"excel\",\"description\":\"打开 Excel\"}");
             var current=new WindowChoice(); var other=new WindowChoice();
             valid("{\"kind\":\"switch_window\",\"windowId\":\""+other.Id+"\"}");
             if(ResolveTarget(new[]{current,other},other.Id,current)!=other) throw new Exception("Window target mismatch");
@@ -2876,7 +3014,7 @@ static partial class Native {
                 bool rejected=false; try{ResolveTarget(new[]{current,other},id,current);}catch{rejected=true;}
                 if(!rejected) throw new Exception("Unknown/current window accepted");
             }
-            foreach(string input in new[]{"{\"kind\":\"switch_window\",\"windowId\":\"123\"}","{\"kind\":\"shell\"}","{\"kind\":\"key\",\"key\":\"WIN_R\"}","{\"kind\":\"type\",\"text\":\"powershell -enc ab\"}","{\"kind\":\"click\",\"x\":-1,\"y\":0,\"button\":\"left\"}"}) {
+            foreach(string input in new[]{"{\"kind\":\"switch_window\",\"windowId\":\"123\"}","{\"kind\":\"shell\"}","{\"kind\":\"launch_app\",\"app\":\"powershell\",\"description\":\"bad\"}","{\"kind\":\"launch_app\",\"app\":\"cmd\",\"description\":\"bad\"}","{\"kind\":\"key\",\"key\":\"WIN_R\"}","{\"kind\":\"type\",\"text\":\"powershell -enc ab\"}","{\"kind\":\"click\",\"x\":-1,\"y\":0,\"button\":\"left\"}"}) {
                 bool rejected=false;try{valid(input);}catch{rejected=true;}if(!rejected)throw new Exception("Unexpected accepted action");
             }
             if(Marshal.SizeOf(typeof(INPUT))!=(IntPtr.Size==8?40:28))throw new Exception("Native input layout invalid");

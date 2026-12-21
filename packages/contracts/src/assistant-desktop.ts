@@ -203,6 +203,52 @@ const batchAction = z
     description,
   })
   .strict();
+/** 桌面副驾允许直接拉起的安全常用应用白名单（严禁包含任何命令行或系统管理解释器）。 */
+export const desktopLaunchableApps = [
+  "notepad",
+  "explorer",
+  "calc",
+  "mspaint",
+  "excel",
+  "word",
+  "powerpoint",
+  "edge",
+  "chrome",
+  "wechat",
+  "wecom",
+  "jianying",
+  "qishui",
+  "cloudmusic",
+  "qqmusic",
+] as const;
+export type DesktopLaunchableApp = (typeof desktopLaunchableApps)[number];
+
+export const desktopLaunchableAppLabels: Record<DesktopLaunchableApp, string> = {
+  notepad: "记事本",
+  explorer: "文件资源管理器",
+  calc: "计算器",
+  mspaint: "画图",
+  excel: "Excel",
+  word: "Word",
+  powerpoint: "PowerPoint",
+  edge: "Microsoft Edge",
+  chrome: "Google Chrome",
+  wechat: "微信",
+  wecom: "企业微信",
+  jianying: "剪映专业版",
+  qishui: "汽水音乐",
+  cloudmusic: "网易云音乐",
+  qqmusic: "QQ 音乐",
+};
+
+const launchAppAction = z
+  .object({
+    kind: z.literal("launch_app"),
+    app: z.enum(desktopLaunchableApps),
+    description,
+  })
+  .strict();
+
 export const desktopActionSchema = z.discriminatedUnion("kind", [
   atomicClickAction,
   atomicClickElementAction,
@@ -212,6 +258,7 @@ export const desktopActionSchema = z.discriminatedUnion("kind", [
   atomicScrollAction,
   atomicWaitAction,
   guideHighlightAction,
+  launchAppAction,
   batchAction,
   z
     .object({

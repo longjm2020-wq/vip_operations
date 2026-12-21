@@ -164,12 +164,12 @@ export function shouldSkipModelReview(options: {
   reviewMode?: EmployeeReviewMode;
   hasGoalId: boolean;
   codeRefereePassed: boolean;
+  isSimpleSingleStep?: boolean;
 }): boolean {
-  return (
-    options.codeRefereePassed &&
-    !options.hasGoalId &&
-    options.reviewMode === "fast"
-  );
+  if (!options.codeRefereePassed || options.hasGoalId) return false;
+  if (options.reviewMode === "fast") return true;
+  // 非定时、非严格模式且已通过 0-Token 硬校验的常规单步文案/策划任务默认轻量快速放行，减少返工等待
+  return options.reviewMode !== "strict" && Boolean(options.isSimpleSingleStep);
 }
 
 /**
@@ -1786,7 +1786,7 @@ export async function executeTeamRun(
           maxSteps: e.profile.maxSteps,
         })),
         rules:
-          "按最终交付物派单。单个成果通常只列一个执行步骤，把准备、构思、排版和自查写进同一步；只为不同交付、真正的依赖或用户明确要求的分阶段交付拆步。用户要求整合报告时须包含该成稿。summary 直接作为执行简报，写清用途和共同约束。最多 maxSteps 步，依赖必须指向前序步骤。acceptance 仅描述交付本身可核实的内容、事实、来源、文件要求，不得把已通过独立验收、已有归档证据、主脑已汇总写为交付前提。系统负责独立验收与保存。风格、构图、数量等可自行决定的细节按用途选合理默认值；用户已委托决定时直接执行。优先使用实际附件、可用工具和员工授权知识，原图足以辨认的商品不再询问品类或名称。\n" +
+          "按最终交付物派单。单个成果通常只列一个执行步骤，把准备、构思、排版和自查写进同一步；只为不同交付、真正的依赖或用户明确要求的分阶段交付拆步。用户要求整合报告时须包含该成稿。summary 直接作为执行简报，写清用途和共同约束。最多 maxSteps 步，依赖必须指向前序步骤。acceptance 仅描述交付本身可核实的内容、事实、来源、文件要求，不得把已通过独立验收、已有归档证据、主脑已汇总写为交付前提。系统负责独立验收与保存。【默认商业方案先行交付】禁止因风格、受众、语气、篇幅、配色、排期等可自行拍板的细节返回空 steps！必须先按行业高水准商业默认值产出一版完整可交付成稿，并在汇报末尾附 2~3 条“已采用默认设定（回复任意一项即可秒改）”。优先使用实际附件、可用工具和员工授权知识，原图足以辨认的商品不再询问品类或名称。\n" +
           actuaryPlanningRules +
           "\n" +
           (canAutoRecruit
@@ -2157,7 +2157,7 @@ export async function executeTeamRun(
               : null,
             selfCheckProtocol,
             instruction:
-              "交付完整实际正文。必须严格遵守 employeeLessons（个人错题本红线）、upstreamHandoffPackets（上游交接锚点）与 selfCheckProtocol（交付前主动自检与高素养汇报规范）。按用途自行决定用户已交由你决定的细节。需要文件时必须调用对应工具并等待成功。确实缺少用户才能提供的资料时返回 needs_input，简短列齐必需项并给出若不补充时的默认商业方案；服务不可用等其他阻塞返回 needs_user。仅真实搜索结果可作公开来源。",
+              "交付完整实际正文。必须严格遵守 employeeLessons（个人错题本红线）、upstreamHandoffPackets（上游交接锚点）与 selfCheckProtocol（交付前主动自检与高素养汇报规范）。【默认商业方案先行交付】禁止因风格、受众、语气、篇幅等可自行决定的细节直接返回 needs_input 阻塞任务，请先按行业高水准默认方案完成完整 v1 成稿，并在末尾简短列出 2~3 条“已采用默认设定（回复任意一项即可秒改）”。需要文件时必须调用对应工具并等待成功。仅在完全缺少不可替代的原始私有文件时才返回 needs_input 并列齐最少缺项；服务不可用等其他阻塞返回 needs_user。仅真实搜索结果可作公开来源。",
           }),
         });
         step.model = result.model;
@@ -2271,6 +2271,9 @@ export async function executeTeamRun(
           reviewMode: input.employeeContext?.reviewMode,
           hasGoalId: Boolean(input.employeeContext?.goalId),
           codeRefereePassed: true,
+          isSimpleSingleStep:
+            state.steps.length === 1 &&
+            ["text", "report", "plan"].includes(step.deliverable),
         });
         if (fastPass) {
           artifact.review =

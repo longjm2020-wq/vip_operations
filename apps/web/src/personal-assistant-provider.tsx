@@ -345,6 +345,23 @@ function isCommerceVideoRequest(text: string) {
 }
 
 /** 从用户指令中识别显式提到的副驾操控模式，未指定时沿用界面当前所选模式。 */
+const AUTO_APPROVE_SAFE_OPS_KEY = "xuti.assistant.autoApproveSafeOps";
+function readAutoApproveSafeOps(): boolean {
+  try {
+    return window.sessionStorage.getItem(AUTO_APPROVE_SAFE_OPS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function saveAutoApproveSafeOps(enabled: boolean): void {
+  try {
+    if (enabled) window.sessionStorage.setItem(AUTO_APPROVE_SAFE_OPS_KEY, "1");
+    else window.sessionStorage.removeItem(AUTO_APPROVE_SAFE_OPS_KEY);
+  } catch {
+    /* 忽略无痕模式 sessionStorage 异常 */
+  }
+}
+
 function resolveDesktopExecutionModeFromText(
   instruction: string,
   fallback: "dry_run" | "guide" | "background" | "drive",
@@ -2685,11 +2702,20 @@ export function PersonalAssistantProvider({
         }else if(result.plan){
           suggested=result.plan;
           song=result.music;
-          if(suggested.kind==="web"){
+          if(suggested.kind==="web" && !readAutoApproveSafeOps()){
+            let rememberSafe = false;
             const accepted=await modal.confirm({zIndex:2200,title:"在后台浏览？",
-              content:<><p>{new URL(suggested.url).hostname}</p><p>{value}</p></>,
+              content:<>
+                <p>{new URL(suggested.url).hostname}</p>
+                <p>{value}</p>
+                <label style={{display:"inline-flex",alignItems:"center",gap:6,marginTop:8,fontSize:12,opacity:0.85,cursor:"pointer"}}>
+                  <input type="checkbox" onChange={(e)=>{rememberSafe = e.target.checked;}} />
+                  本次会话内低危后台操作免重复确认
+                </label>
+              </>,
               okText:"开始浏览",cancelText:"取消",autoFocusButton:"cancel"});
             if(!accepted || !sameDraft() || activeSend.current!==requestId)return;
+            if(rememberSafe) saveAutoApproveSafeOps(true);
           }
         }
       }catch{
@@ -2732,13 +2758,17 @@ export function PersonalAssistantProvider({
         value,
         desktopExecutionMode,
       );
+      const isLowRiskFilesOp = isolated.kind === "files" && !reviewedFiles;
+      const skipSafeConfirm = isLowRiskFilesOp && readAutoApproveSafeOps();
       if (
-        isolated.kind === "worker" ||
-        isolated.kind === "child" ||
-        (isolated.kind === "assist" && effectiveDesktopMode === "drive") ||
-        (isolated.kind === "files" && !reviewedFiles)
+        !skipSafeConfirm &&
+        (isolated.kind === "worker" ||
+          isolated.kind === "child" ||
+          (isolated.kind === "assist" && effectiveDesktopMode === "drive") ||
+          isLowRiskFilesOp)
       ) {
         const foreground = isolated.kind === "assist";
+        let rememberSafe = false;
         const accepted = await modal.confirm({
           zIndex: 2200,
           title:
@@ -2757,6 +2787,10 @@ export function PersonalAssistantProvider({
                 </p>
                 {!isolated.numberedFolders && <p>{value}</p>}
                 <p>{isolated.numberedFolders ? "只补齐缺少的文件夹，不占用鼠标和键盘。" : "小序将在后台处理，不占用鼠标和键盘，也不会覆盖同名文件。"}</p>
+                <label style={{display:"inline-flex",alignItems:"center",gap:6,marginTop:8,fontSize:12,opacity:0.85,cursor:"pointer"}}>
+                  <input type="checkbox" onChange={(e)=>{rememberSafe = e.target.checked;}} />
+                  本次会话内低危后台操作免重复确认
+                </label>
               </>
             ) : (
               <>
@@ -2780,6 +2814,7 @@ export function PersonalAssistantProvider({
         });
         if (!accepted || !isCurrent() || activeSend.current) return;
         if ((suggested && !sameDraft()) || (isolated.kind === "child" && childHost.current !== initialChildHost)) return;
+        if (isLowRiskFilesOp && rememberSafe) saveAutoApproveSafeOps(true);
       }
       activeSend.current = requestId;
       setSending(true);
@@ -3089,13 +3124,19 @@ export function PersonalAssistantProvider({
       const matches=desktop.data?.devices.filter(d=>named
         ? d.name.trim().toLowerCase()===named.trim().toLowerCase()
         : d.id===(selectedDeviceId ?? desktopTargetId));
+      const effectiveMode = resolveDesktopExecutionModeFromText(
+        value,
+        desktopExecutionMode,
+      );
       if (matches?.length===1) {
-        const accepted=await modal.confirm({
-          zIndex:2200, title:"允许小序操作电脑？",
-          content:<><p>{matches[0].name} · {value}</p><p>这个任务可能使用鼠标和键盘。想继续使用电脑，可以取消后选择「独立工作」。</p></>,
-          okText:"允许本次操作",cancelText:"取消",autoFocusButton:"cancel",
-        });
-        if (!accepted || !isCurrent() || activeSend.current) return;
+        if (effectiveMode === "drive") {
+          const accepted=await modal.confirm({
+            zIndex:2200, title:"允许小序操作电脑？",
+            content:<><p>{matches[0].name} · {value}</p><p>这个任务可能使用鼠标和键盘。想继续使用电脑，可以取消后选择「预演 / 画圈引导 / 后台无鼠标」或「独立工作」。</p></>,
+            okText:"允许本次操作",cancelText:"取消",autoFocusButton:"cancel",
+          });
+          if (!accepted || !isCurrent() || activeSend.current) return;
+        }
         confirmedDesktopId=matches[0].id;
       } else {
         setWorkSettings({reason:"请先连接并选择要操作的电脑。", next: nativeDesktop && !localDevice ? "connect":"manage"});
@@ -3578,16 +3619,28 @@ export function PersonalAssistantProvider({
       voiceStartAttempt.current === attempt;
     voiceStartPending.current = true;
     try {
-      if (docked && override?.mode !== "site" && (capturedDeviceId || onlineAuthorizedDevices.length)) {
+      if (docked && override?.mode !== "site" && (capturedDeviceId || onlineAuthorizedDevices.length) && !readAutoApproveSafeOps()) {
         const device = desktop.data?.devices.find((entry) => entry.id === capturedDeviceId);
+        let rememberSafe = false;
         const accepted = await modal.confirm({
           zIndex: 2200,
           title: "允许本次语音通话操作电脑？",
-          content: (device ? "当前选择了「" + device.name + "」。" : "") +
-            "通话期间，小序可按语音指令使用已授权电脑的鼠标和键盘，不会逐条询问。想逐条确认，请取消后使用麦克风听写。",
+          content: (
+            <>
+              <p>
+                {(device ? "当前选择了「" + device.name + "」。" : "") +
+                  "通话期间，小序可按语音指令使用已授权电脑的鼠标和键盘，不会逐条询问。想逐条确认，请取消后使用麦克风听写。"}
+              </p>
+              <label style={{display:"inline-flex",alignItems:"center",gap:6,marginTop:8,fontSize:12,opacity:0.85,cursor:"pointer"}}>
+                <input type="checkbox" onChange={(e)=>{rememberSafe = e.target.checked;}} />
+                本次会话免重复确认
+              </label>
+            </>
+          ),
           okText: "开始通话", cancelText: "取消", autoFocusButton: "cancel",
         });
         if (!accepted || !isCurrent()) return;
+        if (rememberSafe) saveAutoApproveSafeOps(true);
       }
       const checkNativeTarget = docked && nativeDesktop && !!capturedDeviceId;
       if (checkNativeTarget) setCheckingVoiceTarget(true);

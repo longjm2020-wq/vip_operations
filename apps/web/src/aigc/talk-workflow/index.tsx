@@ -325,6 +325,23 @@ export function CommerceTalkWorkflow({
   const [audioModalShotId, setAudioModalShotId] = useState<string | null>(null);
   const [detachingShotId, setDetachingShotId] = useState<string | null>(null);
   const [shotsViewMode, setShotsViewMode] = useState<"grid" | "script">("grid");
+  const [studioViewMode, setStudioViewMode] = useState<"simple" | "pro">(() => {
+    try {
+      return window.localStorage.getItem("xuti.talkWorkflow.viewMode") === "pro"
+        ? "pro"
+        : "simple";
+    } catch {
+      return "simple";
+    }
+  });
+  const updateStudioViewMode = (mode: "simple" | "pro") => {
+    setStudioViewMode(mode);
+    try {
+      window.localStorage.setItem("xuti.talkWorkflow.viewMode", mode);
+    } catch {
+      /* 忽略隐私模式下 localStorage 写入失败 */
+    }
+  };
   const [scriptSheetOpen, setScriptSheetOpen] = useState(false);
   const [scriptSheetShotId, setScriptSheetShotId] = useState<string | null>(null);
   const [subtitleDragPos, setSubtitleDragPos] = useState<{
@@ -2022,6 +2039,18 @@ export function CommerceTalkWorkflow({
             </Button>
           )}
           {draft && (
+            <Segmented<"simple" | "pro">
+              size="small"
+              aria-label="界面复杂度模式"
+              value={studioViewMode}
+              options={[
+                { value: "simple", label: "极简一键" },
+                { value: "pro", label: "专业精调" },
+              ]}
+              onChange={(val) => updateStudioViewMode(val)}
+            />
+          )}
+          {draft && (
             <Segmented
               size="small"
               aria-label="导出清晰度"
@@ -2517,7 +2546,12 @@ export function CommerceTalkWorkflow({
                                   <span>{shot.id}<br />暂无图</span>
                                 )}
                                 {shot.clipUrl ? (
-                                  <span className="wf-shot-badge is-video">视频</span>
+                                  <span
+                                    className="wf-shot-badge is-video"
+                                    title="已出片镜头已锁定，切换生视频模型不会重算此镜"
+                                  >
+                                    视频 · 已锁定
+                                  </span>
                                 ) : shot.storyboardUrl ? (
                                   <span className="wf-shot-badge">首帧</span>
                                 ) : null}
@@ -2591,7 +2625,12 @@ export function CommerceTalkWorkflow({
                                   <span>{shot.id}<br />暂无图</span>
                                 )}
                                 {shot.clipUrl ? (
-                                  <span className="wf-shot-badge is-video">视频</span>
+                                  <span
+                                    className="wf-shot-badge is-video"
+                                    title="已出片镜头已锁定，切换生视频模型不会重算此镜"
+                                  >
+                                    视频 · 已锁定
+                                  </span>
                                 ) : shot.storyboardUrl ? (
                                   <span className="wf-shot-badge">首帧</span>
                                 ) : null}
@@ -3130,6 +3169,8 @@ export function CommerceTalkWorkflow({
         </section>
 
         {/* 中-右垂直拖动手柄 */}
+        {(studioViewMode === "pro" || inspectorTab === "shot") && (
+        <>
         <div
           role="separator"
           aria-orientation="vertical"
@@ -4002,6 +4043,8 @@ export function CommerceTalkWorkflow({
             </div>
           )}
         </aside>
+        </>
+        )}
       </div>
 
       {/* 上-下水平拖动手柄 */}
