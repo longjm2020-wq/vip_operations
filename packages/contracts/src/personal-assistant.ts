@@ -218,5 +218,6 @@ export type WorkspaceHealthItem = {
 export type WorkspaceHealthReport = {
   overall: WorkspaceHealthStatus;
   checkedAt: string;
+  latestDesktopVersion?: string;
   items: WorkspaceHealthItem[];
 };

@@ -19,10 +19,21 @@ const STATUS_META: Record<
   WorkspaceHealthStatus,
   { color: string; dot: string; label: string }
 > = {
-  healthy: { color: "#22c55e", dot: "#22c55e", label: "全链路就绪" },
-  degraded: { color: "#f59e0b", dot: "#f59e0b", label: "需关注" },
-  offline: { color: "#ef4444", dot: "#ef4444", label: "离线/待处理" },
+  healthy: { color: "#22c55e", dot: "#22c55e", label: "就绪" },
+  degraded: { color: "#f59e0b", dot: "#f59e0b", label: "待关注" },
+  offline: { color: "#ef4444", dot: "#ef4444", label: "离线" },
 };
+
+/** 比较两个三段式语义版本号，a < b 返回负数。 */
+function compareVersions(a: string, b: string): number {
+  const pa = a.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i += 1) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
 
 /**
  * 顶栏全局健康自检指示灯：每 3 分钟静默探测订阅、听写、桌面助手与中转站状态，
@@ -43,10 +54,36 @@ export function WorkspaceHealthBadge() {
 
   if (health.isError && !health.data) return null;
   const report = health.data;
-  const overall: WorkspaceHealthStatus = report?.overall ?? "degraded";
-  const issueCount = report
-    ? report.items.filter((i) => i.status !== "healthy").length
-    : 0;
+  const localDesktopVersion =
+    typeof window !== "undefined" ? window.xutiDesktop?.version?.trim() || "" : "";
+  const desktopNeedsUpdate = Boolean(
+    localDesktopVersion &&
+      report?.latestDesktopVersion &&
+      /^\d+\.\d+\.\d+$/.test(localDesktopVersion) &&
+      compareVersions(localDesktopVersion, report.latestDesktopVersion) < 0,
+  );
+  const displayItems = (report?.items || []).map((item) =>
+    item.key === "desktop" && desktopNeedsUpdate && report?.latestDesktopVersion
+      ? {
+          ...item,
+          status:
+            item.status === "offline"
+              ? ("offline" as const)
+              : ("degraded" as const),
+          summary: `当前客户端 v${localDesktopVersion} 落后于最新 v${report.latestDesktopVersion}，建议升级以启用完整能力`,
+          actionLabel: "去升级",
+          actionHref: "/my-workspace?assistant=desktop",
+        }
+      : item,
+  );
+  const issueCount = displayItems.filter((i) => i.status !== "healthy").length;
+  const overall: WorkspaceHealthStatus = displayItems.some(
+    (i) => i.status === "offline",
+  )
+    ? "offline"
+    : displayItems.some((i) => i.status === "degraded")
+      ? "degraded"
+      : report?.overall ?? "degraded";
   const meta = STATUS_META[overall];
 
   const content = (
@@ -87,7 +124,7 @@ export function WorkspaceHealthBadge() {
         </Button>
       </div>
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {(report?.items || []).map((item) => {
+        {displayItems.map((item) => {
           const im = STATUS_META[item.status];
           return (
             <div
@@ -194,9 +231,9 @@ export function WorkspaceHealthBadge() {
         style={{
           display: "inline-flex",
           alignItems: "center",
-          gap: 6,
-          height: 28,
-          padding: "0 10px",
+          gap: 5,
+          height: 26,
+          padding: "0 9px",
           borderRadius: 999,
           background: "rgba(15, 23, 42, 0.85)",
           border: "1px solid rgba(148, 163, 184, 0.24)",
@@ -204,6 +241,7 @@ export function WorkspaceHealthBadge() {
           fontSize: 12,
           cursor: "pointer",
           whiteSpace: "nowrap",
+          flexShrink: 0,
         }}
       >
         <span
@@ -219,9 +257,9 @@ export function WorkspaceHealthBadge() {
         <span>
           {report
             ? issueCount === 0
-              ? "全链路就绪"
+              ? "就绪"
               : `${meta.label}(${issueCount})`
-            : "体检中"}
+            : "体检"}
         </span>
       </button>
     </Popover>

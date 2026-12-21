@@ -534,7 +534,6 @@ function Workspace({ user }: { user: Row }) {
             {personalWorkspace && (
               <div className="topbar-stage-nav-host" aria-label="工作台场景切换" />
             )}
-            {personalWorkspace && <WorkspaceHealthBadge />}
             <DesktopUpdateNotice inHeader />
             <Space className="topbar-actions" size={10}>
               {!personalWorkspace && (
@@ -573,6 +572,7 @@ function Workspace({ user }: { user: Row }) {
                 </Button>
               )}
               {!personalWorkspace && <ProjectNotifications />}
+              {personalWorkspace && <WorkspaceHealthBadge />}
               <AccountMenu
                 user={user}
                 avatarOnly={personalWorkspace}

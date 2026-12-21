@@ -8,8 +8,10 @@ const mocks = vi.hoisted(() => ({
     maxSeconds: 25,
     message: "听写已就绪",
   })),
-  rows: vi.fn(async () => [] as Record<string, unknown>[]),
-  one: vi.fn(async () => ({ cnt: 1 }) as Record<string, unknown> | undefined),
+  rows: vi.fn(
+    async (_db: unknown, _sql: string, ..._params: unknown[]) =>
+      [] as Record<string, unknown>[],
+  ),
   encryptionReady: vi.fn(() => true),
 }));
 
@@ -25,7 +27,6 @@ vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
 vi.mock("../../packages/database/src/index.js", () => ({
   db: {},
   rows: mocks.rows,
-  one: mocks.one,
 }));
 
 import { readWorkspaceHealth } from "../../apps/api/src/modules/workspace/workspace-health.js";
@@ -51,24 +52,29 @@ describe("工作台全链路健康自检", () => {
     });
     mocks.encryptionReady.mockReturnValue(true);
     mocks.rows.mockReset();
-    mocks.one.mockResolvedValue({ cnt: 1 });
   });
 
-  it("所有核心通道就绪且桌面端已授权时返回 healthy", async () => {
+  it("订阅在线、未配额外中转站且桌面端已授权时返回 healthy（relay 不误报黄灯）", async () => {
     mocks.rows
-      .mockResolvedValueOnce([{ base_url: "https://relay.example.com/v1" }])
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
         {
           name: "办公电脑",
-          client_version: "1.20.6",
           authorized: true,
           online: true,
+          engine_ready: true,
         },
       ]);
     const report = await readWorkspaceHealth(actor);
     expect(report.overall).toBe("healthy");
     expect(report.items).toHaveLength(4);
     expect(report.items.every((item) => item.status === "healthy")).toBe(true);
+    const sql = String(mocks.rows.mock.calls[1]?.[1] || "");
+    expect(sql).toContain("last_seen_at");
+    expect(sql).not.toContain("client_version");
+    expect(sql).not.toMatch(/\bseen_at\b/);
+    const relay = report.items.find((i) => i.key === "relay");
+    expect(relay?.summary).toContain("个人订阅主通道承载");
   });
 
   it("订阅离线且听写未就绪时返回 offline 与浏览器兜底说明", async () => {
