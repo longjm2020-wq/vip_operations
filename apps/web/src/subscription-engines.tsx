@@ -32,6 +32,7 @@ import {
   createCooldownTimestamp,
   availableAgentRoutes,
   effectiveRemainingPercent,
+  isUsableSubscriptionReply,
   type AgentActivity,
   type EmployeeAgentStatus,
   type OccupiedRoute,
@@ -139,6 +140,8 @@ const modelsInFlight = new Map<string, Promise<void>>();
 const quotaCache = new Map<string, { limits: LimitWindow[]; time: number }>();
 const quotaInFlight = new Map<string, Promise<void>>();
 const cooldownMap = new Map<string, number>();
+const warmInitialPromiseMap = new Map<string, Promise<void>>();
+const warmLastFullMap = new Map<string, number>();
 const modelCacheKey = (owner: string, profile: string) =>
   owner + ":" + profile;
 const emitModelsChanged = (key: string) => {
@@ -215,6 +218,7 @@ type InferenceTask = {
   tier?: SubscriptionTaskTier;
   images?: string;
   search?: "off" | "live";
+  expectJson?: boolean;
 };
 export type LastRoutedSummary = {
   accountLabel: string;
@@ -333,7 +337,7 @@ export function useSubscriptionPriority(owner: string) {
     }
     revision.current++;
     try {
-      localStorage.setItem(key, next.profile);
+      localStorage.setItem(key, "pinned:" + next.profile);
     } catch {
       /* session only */
     }
@@ -370,10 +374,9 @@ export function useSubscriptionPriority(owner: string) {
           (a) => a.status && a.status !== "已退出" && readySet.has(a.engine),
         );
         if (!loggedReady.length) return;
-        if (stored && stored !== "auto") {
-          // 兼容旧版存储的 first|second 格式，只取第一个账号
-          const first = stored.split("|")[0];
-          const found = loggedReady.find((a) => a.profile === first);
+        if (stored && stored.startsWith("pinned:")) {
+          const pinnedProfile = stored.slice("pinned:".length).split("|")[0];
+          const found = loggedReady.find((a) => a.profile === pinnedProfile);
           if (found) {
             select({
               owner,
@@ -382,6 +385,13 @@ export function useSubscriptionPriority(owner: string) {
               generation: current,
             });
             return;
+          }
+        } else if (stored && stored !== "auto") {
+          // 历史版本未带 pinned: 前缀的纯 profile 存储自动升级为智能自由路由，避免老用户被暗中锁死单号
+          try {
+            localStorage.setItem(key, "auto");
+          } catch {
+            /* session only */
           }
         }
         // 默认开启智能自由路由，跨本机全部已登录且就绪的 Codex / Antigravity 账号按难度与额度切换
@@ -397,44 +407,77 @@ export function useSubscriptionPriority(owner: string) {
     };
   }, [owner, key]);
 
-  // 订阅激活期间低频后台刷新账号快照、模型目录与实时官方额度（页面隐藏时暂停）
+  // 订阅激活期间刷新账号快照、模型目录与实时官方额度（后台缺少缓存或超过 3 分钟仍执行兜底刷新）
   useEffect(() => {
     if (!owner || (mode !== "auto" && mode !== "pinned")) return;
     let cancelled = false;
-    const warmAccounts = async () => {
-      if (document.hidden || cancelled) return;
-      try {
-        const snap = await call<Snapshot>(owner, "list");
-        if (cancelled) return;
-        setSnapshot(snap);
-        const readySet = new Set<Engine>(
-          snap.runtimes.filter((r) => r.state === "就绪").map((r) => r.engine),
-        );
-        const list = snap.accounts.filter(
-          (a) => a.status && a.status !== "已退出" && readySet.has(a.engine),
-        );
-        // 并发最多 2 个预热额度与模型目录，避免启动过多 CLI 进程
-        for (let i = 0; i < list.length; i += 2) {
-          if (cancelled || document.hidden) return;
-          const batch = list.slice(i, i + 2);
-          await Promise.all(
-            batch.map(async (item) => {
-              await fetchAccountQuota(owner, item.profile, false);
-              if (modelsSupported) {
-                await fetchAccountModels(owner, item.profile, false);
-              }
-            }),
+    const warmAccounts = async (forceBackground = false) => {
+      if (cancelled) return;
+      const runTask = (async () => {
+        try {
+          const snap = await call<Snapshot>(owner, "list");
+          if (cancelled) return;
+          setSnapshot(snap);
+          const readySet = new Set<Engine>(
+            snap.runtimes.filter((r) => r.state === "就绪").map((r) => r.engine),
           );
+          const list = snap.accounts.filter(
+            (a) => a.status && a.status !== "已退出" && readySet.has(a.engine),
+          );
+          const hasMissingQuota = list.some(
+            (item) => !quotaCache.has(modelCacheKey(owner, item.profile)),
+          );
+          const lastFull = warmLastFullMap.get(owner) ?? 0;
+          const staleInBackground = Date.now() - lastFull >= 180_000;
+          if (
+            document.hidden &&
+            !forceBackground &&
+            !hasMissingQuota &&
+            !staleInBackground
+          ) {
+            return;
+          }
+          // 后台并发降为 1，前台并发 2，保证额度缓存及时且不争抢过多 CLI 进程
+          const batchSize = document.hidden ? 1 : 2;
+          for (let i = 0; i < list.length; i += batchSize) {
+            if (cancelled) return;
+            const batch = list.slice(i, i + batchSize);
+            await Promise.all(
+              batch.map(async (item) => {
+                await fetchAccountQuota(owner, item.profile, false);
+                if (modelsSupported) {
+                  await fetchAccountModels(owner, item.profile, false);
+                }
+              }),
+            );
+          }
+          warmLastFullMap.set(owner, Date.now());
+        } catch {
+          /* 保持上次快照 */
         }
-      } catch {
-        /* 保持上次快照 */
+      })();
+      if (!warmInitialPromiseMap.has(owner)) {
+        warmInitialPromiseMap.set(owner, runTask);
+        void runTask.finally(() => {
+          if (warmInitialPromiseMap.get(owner) === runTask) {
+            warmInitialPromiseMap.delete(owner);
+          }
+        });
+      }
+      await runTask;
+    };
+    const handleVisibility = () => {
+      if (!document.hidden && Date.now() - (warmLastFullMap.get(owner) ?? 0) >= 45_000) {
+        void warmAccounts(false);
       }
     };
-    void warmAccounts();
-    const timer = window.setInterval(() => void warmAccounts(), 60_000);
+    void warmAccounts(true);
+    const timer = window.setInterval(() => void warmAccounts(false), 60_000);
+    document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, [owner, mode, modelsSupported]);
 
@@ -555,6 +598,16 @@ export function useSubscriptionPriority(owner: string) {
           .map((r) => r.engine),
       );
 
+      // 若本机额度缓存为空且首轮预热正在进行，最多短等 2.5 秒以获取真实剩余额度
+      const warmPromise = warmInitialPromiseMap.get(owner);
+      if (Object.keys(buildQuotasMap()).length === 0 && warmPromise) {
+        await Promise.race([
+          warmPromise,
+          new Promise<void>((resolve) => window.setTimeout(resolve, 2500)),
+        ]);
+        if (closed || !running.has(task.id)) return;
+      }
+
       // 构造本轮执行候选列表
       type AttemptStep = {
         profile: string;
@@ -563,6 +616,7 @@ export function useSubscriptionPriority(owner: string) {
         model: string;
         modelLabel: string;
         effort: string;
+        stripImages?: boolean;
       };
       let plan: AttemptStep[] = [];
       if (
@@ -590,7 +644,7 @@ export function useSubscriptionPriority(owner: string) {
           },
         ];
       } else {
-        // 智能自由路由模式（或锁定 Antigravity 但当前任务需识图/联网时借用有额度的 Codex）
+        // 智能自由路由模式（带图非联网任务在 Codex 全部耗尽或冷却时允许降级纯文本至 Antigravity）
         plan = planSubscriptionRoute({
           accounts: (snap?.accounts ?? []).map((a) =>
             a.agentBusy || (task.agent && parallel) ? { ...a, busy: false } : a,
@@ -603,8 +657,9 @@ export function useSubscriptionPriority(owner: string) {
           taskEffort: task.effort,
           needsVision,
           needsSearch,
+          allowVisionTextFallback: needsVision && !needsSearch,
           supportsModels,
-          limit: task.agent ? 64 : 3,
+          limit: task.agent ? 64 : 12,
         });
       }
 
@@ -635,13 +690,17 @@ export function useSubscriptionPriority(owner: string) {
         task.agent?.preferredEngine,
       );
       if (!candidates.length && plan.length) return; // wait for an occupied slot
-      for (const step of candidates.slice(0, 3)) {
+      const runStartedAt = Date.now();
+      let attemptIndex = 0;
+      for (const step of candidates.slice(0, task.agent ? 3 : 6)) {
         if (closed || !running.has(task.id)) return;
+        if (attemptIndex > 0 && Date.now() - runStartedAt > 58_000) break;
         if (
           !availableAgentRoutes([step], occupied(), parallel, !!task.agent)
             .length
         )
           continue;
+        attemptIndex += 1;
         entry.route = {
           engine: step.engine,
           profile: step.profile,
@@ -669,7 +728,7 @@ export function useSubscriptionPriority(owner: string) {
           question: task.prompt,
           prompt: task.prompt,
           material: task.material,
-          images: task.images || "",
+          images: step.stripImages ? "" : task.images || "",
           format: "text",
           effort: step.effort,
           search: task.search || "off",
@@ -740,8 +799,7 @@ export function useSubscriptionPriority(owner: string) {
           }
           if (
             result.success &&
-            result.text.trim() &&
-            result.text.length <= 90000
+            isUsableSubscriptionReply(result.text, Boolean(task.expectJson))
           ) {
             answer = result.text;
             lastModelLabel = step.modelLabel;
@@ -751,6 +809,7 @@ export function useSubscriptionPriority(owner: string) {
               modelLabel: step.modelLabel,
               tier,
             });
+            void fetchAccountQuota(owner, step.profile, true);
             break;
           }
           if (streamToMainChat) {
@@ -763,12 +822,13 @@ export function useSubscriptionPriority(owner: string) {
               modelLabel: step.modelLabel,
             });
           }
-          // 返回空或失败：记录模型组冷却并尝试下一个有额度账号
+          // 返回空、失败或不可用内容：记录模型组冷却并刷新额度，继续尝试下一个有额度账号
           const group = subscriptionQuotaGroupForModel(step.engine, step.model);
           cooldownMap.set(
             subscriptionCooldownKey(step.profile, group),
             createCooldownTimestamp(),
           );
+          void fetchAccountQuota(owner, step.profile, true);
           // The CLI might already have consumed quota. Only an explicit
           // "busy" before launch is safe to automatically retry for agents.
           if (task.agent) break;
@@ -789,6 +849,7 @@ export function useSubscriptionPriority(owner: string) {
             subscriptionCooldownKey(step.profile, group),
             createCooldownTimestamp(),
           );
+          void fetchAccountQuota(owner, step.profile, true);
           if (task.agent) break;
         }
       }

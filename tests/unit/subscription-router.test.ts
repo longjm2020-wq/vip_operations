@@ -3,6 +3,7 @@ import {
   createCooldownTimestamp,
   availableAgentRoutes,
   effectiveRemainingPercent,
+  isUsableSubscriptionReply,
   pickTierEffort,
   planSubscriptionRoute,
   subscriptionCooldownKey,
@@ -224,5 +225,142 @@ describe("subscription-router 自由路由策略", () => {
     });
 
     expect(plan[0]?.profile).toBe("cx-high");
+  });
+
+  it("6 账号按额度排序并自动剔除 <= 2% 耗尽账号", () => {
+    const sixAccounts: SubscriptionRouteAccount[] = [
+      { profile: "ag-1", engine: "antigravity", label: "AG1", status: "已登录", busy: false },
+      { profile: "ag-2", engine: "antigravity", label: "AG2", status: "已登录", busy: false },
+      { profile: "ag-3", engine: "antigravity", label: "AG3", status: "已登录", busy: false },
+      { profile: "ag-4", engine: "antigravity", label: "AG4", status: "已登录", busy: false },
+      { profile: "cx-1", engine: "codex", label: "CX1", status: "对话已验证", busy: false },
+      { profile: "cx-2", engine: "codex", label: "CX2", status: "上次对话失败", busy: false },
+    ];
+    const plan = planSubscriptionRoute({
+      accounts: sixAccounts,
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-1": [{ group: "Gemini Models", window: "每周", remaining: 1, reset: null }],
+        "ag-2": [{ group: "Gemini Models", window: "每周", remaining: 95, reset: null }],
+        "ag-3": [{ group: "Gemini Models", window: "每周", remaining: 60, reset: null }],
+        "ag-4": [{ group: "Gemini Models", window: "每周", remaining: 88, reset: null }],
+        "cx-1": [{ group: "Codex", window: "每周", remaining: 2, reset: null }],
+        "cx-2": [{ group: "Codex", window: "每周", remaining: 70, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-1": antigravityModels,
+        "ag-2": antigravityModels,
+        "ag-3": antigravityModels,
+        "ag-4": antigravityModels,
+        "cx-1": codexModels,
+        "cx-2": codexModels,
+      },
+      cooldownsByKey: {},
+      tier: "simple",
+      supportsModels: true,
+      limit: 12,
+    });
+
+    expect(plan.some((item) => item.profile === "ag-1")).toBe(false);
+    expect(plan.some((item) => item.profile === "cx-1")).toBe(false);
+    expect(plan[0]?.profile).toBe("ag-2");
+    expect(plan.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("allowVisionTextFallback 开启时：Codex 健康优先带图，Codex 耗尽/冷却自动降级至 Antigravity（联网绝不降级）", () => {
+    const accounts: SubscriptionRouteAccount[] = [
+      { profile: "ag-full", engine: "antigravity", label: "AG-满额", status: "已登录", busy: false },
+      { profile: "cx-1", engine: "codex", label: "CX-1", status: "对话已验证", busy: false },
+      { profile: "cx-2", engine: "codex", label: "CX-2", status: "已登录", busy: false },
+    ];
+    const healthyPlan = planSubscriptionRoute({
+      accounts,
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-full": [{ group: "Gemini Models", window: "每周", remaining: 100, reset: null }],
+        "cx-1": [{ group: "Codex", window: "每周", remaining: 80, reset: null }],
+        "cx-2": [{ group: "Codex", window: "每周", remaining: 0, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-full": antigravityModels,
+        "cx-1": codexModels,
+        "cx-2": codexModels,
+      },
+      cooldownsByKey: {},
+      tier: "simple",
+      needsVision: true,
+      allowVisionTextFallback: true,
+      supportsModels: true,
+      limit: 12,
+    });
+    expect(healthyPlan[0]?.profile).toBe("cx-1");
+    expect(healthyPlan[0]?.stripImages).toBeUndefined();
+    expect(healthyPlan.some((item) => item.profile === "ag-full" && item.stripImages === true)).toBe(true);
+    expect(healthyPlan.some((item) => item.profile === "cx-2")).toBe(false);
+
+    const now = 1_700_000_000_000;
+    const degradedPlan = planSubscriptionRoute({
+      accounts,
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-full": [{ group: "Gemini Models", window: "每周", remaining: 100, reset: null }],
+        "cx-1": [{ group: "Codex", window: "每周", remaining: 80, reset: null }],
+        "cx-2": [{ group: "Codex", window: "每周", remaining: 0, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-full": antigravityModels,
+        "cx-1": codexModels,
+        "cx-2": codexModels,
+      },
+      cooldownsByKey: {
+        [subscriptionCooldownKey("cx-1", "codex")]: createCooldownTimestamp(now),
+      },
+      tier: "simple",
+      needsVision: true,
+      allowVisionTextFallback: true,
+      supportsModels: true,
+      now,
+      limit: 12,
+    });
+    expect(degradedPlan[0]?.profile).toBe("ag-full");
+    expect(degradedPlan[0]?.engine).toBe("antigravity");
+    expect(degradedPlan[0]?.stripImages).toBe(true);
+
+    // 联网任务即使开启 allowVisionTextFallback 也绝不降级至 Antigravity
+    const searchPlan = planSubscriptionRoute({
+      accounts,
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-full": [{ group: "Gemini Models", window: "每周", remaining: 100, reset: null }],
+        "cx-1": [{ group: "Codex", window: "每周", remaining: 0, reset: null }],
+        "cx-2": [{ group: "Codex", window: "每周", remaining: 0, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-full": antigravityModels,
+        "cx-1": codexModels,
+        "cx-2": codexModels,
+      },
+      cooldownsByKey: {},
+      tier: "simple",
+      needsVision: true,
+      needsSearch: true,
+      allowVisionTextFallback: true,
+      supportsModels: true,
+      limit: 12,
+    });
+    expect(searchPlan.every((item) => item.engine === "codex")).toBe(true);
+  });
+
+  it("isUsableSubscriptionReply 拦截非 JSON 与限流报错文本，放行说明文字包裹的合法 JSON", () => {
+    expect(isUsableSubscriptionReply("", false)).toBe(false);
+    expect(isUsableSubscriptionReply("   ", true)).toBe(false);
+    expect(isUsableSubscriptionReply("You have hit your usage limit, please try later.", false)).toBe(false);
+    expect(isUsableSubscriptionReply("本次回答未完成。请检查网络、登录和官方额度后重试", false)).toBe(false);
+    expect(isUsableSubscriptionReply("纯文本回复，不是JSON", true)).toBe(false);
+    expect(
+      isUsableSubscriptionReply('生成如下：\n```json\n{"rows":[{"id":"1"}]}\n```', true),
+    ).toBe(true);
+    expect(isUsableSubscriptionReply('结果：[{"id":"1"}]', true)).toBe(true);
+    expect(isUsableSubscriptionReply("正常中文对话回复，没有错误关键词。", false)).toBe(true);
   });
 });

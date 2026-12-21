@@ -77,6 +77,8 @@ export interface SubscriptionRoutePlanItem {
   remainingPercent: number | null;
   score: number;
   reason: string;
+  /** 为 true 时表示所有支持识图的 Codex 账号均不可用，本步降级为纯文本交由 Antigravity 执行。 */
+  stripImages?: boolean;
 }
 
 export interface PlanSubscriptionRouteInput {
@@ -91,6 +93,8 @@ export interface PlanSubscriptionRouteInput {
   taskEffort?: string;
   needsVision?: boolean;
   needsSearch?: boolean;
+  /** 是否允许在带图（且非联网）任务中，于 Codex 全部耗尽或冷却时降级剥离图片转交 Antigravity。 */
+  allowVisionTextFallback?: boolean;
   supportsModels?: boolean;
   now?: number;
   limit?: number;
@@ -98,6 +102,108 @@ export interface PlanSubscriptionRouteInput {
 
 const EXHAUSTED_THRESHOLD = 2;
 const DEFAULT_COOLDOWN_MS = 120_000;
+const VISION_FALLBACK_PENALTY = -260;
+const SUBSCRIPTION_ERROR_TEXT_RE =
+  /(?:本次回答未完成|本轮未收到符合结构的|quota\s*(?:exceeded|exhausted|limit)|rate\s*limit(?:ed)?|usage\s*limit|too\s*many\s*requests|insufficient\s*(?:quota|credits|balance)|credit\s*balance\s*is\s*too\s*low|hit\s*your\s*(?:usage|rate)\s*limit|out\s*of\s*quota|429\s+too\s+many)/i;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+function scanBalancedJsonOk(
+  text: string,
+  openChar: "{" | "[",
+  closeChar: "}" | "]",
+): boolean {
+  let start = -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      if (start >= 0) inString = true;
+      continue;
+    }
+    if (ch === openChar) {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === closeChar && depth > 0) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        try {
+          const parsed = JSON.parse(text.slice(start, i + 1));
+          if (isPlainObject(parsed) || Array.isArray(parsed)) return true;
+        } catch {
+          /* 继续扫描后续片段 */
+        }
+        start = -1;
+      }
+    }
+  }
+  return false;
+}
+
+/** 轻量校验文本中是否包含合法 JSON 对象或数组（兼容说明文字包裹与代码围栏）。 */
+function hasValidJsonPayload(rawText: string): boolean {
+  const trimmed = rawText.trim();
+  if (!trimmed) return false;
+  try {
+    const direct = JSON.parse(trimmed);
+    if (isPlainObject(direct) || Array.isArray(direct)) return true;
+  } catch {
+    /* 继续扫描围栏块 */
+  }
+  const fenceRegex = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRegex.exec(trimmed)) !== null) {
+    const inner = match[1]?.trim();
+    if (!inner) continue;
+    try {
+      const parsed = JSON.parse(inner);
+      if (isPlainObject(parsed) || Array.isArray(parsed)) return true;
+    } catch {
+      /* 继续尝试下一个围栏块 */
+    }
+  }
+  return (
+    scanBalancedJsonOk(trimmed, "{", "}") ||
+    scanBalancedJsonOk(trimmed, "[", "]")
+  );
+}
+
+/**
+ * 判断本轮订阅 CLI 返回文本是否可用；若不可用则允许路由器立即标记冷却并切换下一个有额度账号。
+ */
+export function isUsableSubscriptionReply(
+  text: string,
+  expectJson?: boolean,
+): boolean {
+  if (typeof text !== "string" || text.length > 90000) return false;
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (expectJson) {
+    return hasValidJsonPayload(trimmed);
+  }
+  if (
+    trimmed.length <= 360 &&
+    !hasValidJsonPayload(trimmed) &&
+    SUBSCRIPTION_ERROR_TEXT_RE.test(trimmed)
+  ) {
+    return false;
+  }
+  return true;
+}
 
 /** 识别模型所属额度分组（用于精准区分 Antigravity 的 Gemini 与 Claude/GPT 独立窗口）。 */
 export function subscriptionQuotaGroupForModel(
@@ -218,22 +324,32 @@ export function createCooldownTimestamp(now = Date.now()): number {
 
 /**
  * 依据能力硬约束、官方实时剩余额度、任务难易度与失败冷却，
- * 在本机所有已登录就绪的 Codex / Antigravity 账号与模型中生成最多 3 步自由路由执行计划。
+ * 在本机所有已登录就绪的 Codex / Antigravity 账号与模型中生成按优先级排序的执行计划。
  */
 export function planSubscriptionRoute(
   input: PlanSubscriptionRouteInput,
 ): SubscriptionRoutePlanItem[] {
   const now = input.now ?? Date.now();
   const limit = input.limit ?? 3;
-  const requiresCodex = Boolean(input.needsVision || input.needsSearch);
+  const allowVisionTextFallback = Boolean(
+    input.allowVisionTextFallback && input.needsVision && !input.needsSearch,
+  );
+  const requiresCodex = Boolean(
+    input.needsSearch || (input.needsVision && !allowVisionTextFallback),
+  );
 
-  const candidates: SubscriptionRoutePlanItem[] = [];
+  const candidates: Array<SubscriptionRoutePlanItem & { healthy: boolean }> =
+    [];
 
   for (const account of input.accounts) {
     if (!account.status || account.status === "已退出") continue;
     if (account.busy) continue;
     if (!input.readyEngines.has(account.engine)) continue;
     if (requiresCodex && account.engine !== "codex") continue;
+
+    const stripImages = Boolean(
+      allowVisionTextFallback && account.engine !== "codex",
+    );
 
     const limits = input.quotasByProfile[account.profile];
     const catalog = input.modelsByProfile[account.profile] ?? [];
@@ -327,8 +443,9 @@ export function planSubscriptionRoute(
         : account.status.includes("失败")
           ? -25
           : 0;
-      const exhaustedPenalty =
-        remaining !== null && remaining <= EXHAUSTED_THRESHOLD ? -500 : 0;
+      const isExhausted =
+        remaining !== null && remaining <= EXHAUSTED_THRESHOLD;
+      const exhaustedPenalty = isExhausted ? -500 : 0;
 
       const accountCooldown = input.cooldownsByKey[account.profile] ?? 0;
       const groupCooldown =
@@ -337,9 +454,15 @@ export function planSubscriptionRoute(
         ] ?? 0;
       const isCoolingDown = accountCooldown > now || groupCooldown > now;
       const cooldownPenalty = isCoolingDown ? -1000 : 0;
+      const visionFallbackPenalty = stripImages ? VISION_FALLBACK_PENALTY : 0;
 
       const score = Math.round(
-        remainingScore + affinity + healthBonus + exhaustedPenalty + cooldownPenalty,
+        remainingScore +
+          affinity +
+          healthBonus +
+          exhaustedPenalty +
+          cooldownPenalty +
+          visionFallbackPenalty,
       );
       const remainingLabel =
         remaining === null
@@ -347,7 +470,10 @@ export function planSubscriptionRoute(
           : remaining < 1 && remaining > 0
             ? "剩余<1%"
             : `剩余${Math.round(remaining)}%`;
-      const reason = `${account.label} · ${modelChoice.label}（${remainingLabel} · ${input.tier}）`;
+      const reason =
+        `${account.label} · ${modelChoice.label}（${remainingLabel} · ${input.tier}` +
+        (stripImages ? " · 纯文本降级" : "") +
+        "）";
 
       candidates.push({
         profile: account.profile,
@@ -359,21 +485,29 @@ export function planSubscriptionRoute(
         remainingPercent: remaining,
         score,
         reason,
+        healthy: !isExhausted && !isCoolingDown,
+        ...(stripImages ? { stripImages: true } : {}),
       });
     }
   }
 
   candidates.sort((a, b) => b.score - a.score);
 
-  // 优先分散在不同账号/模型组，最多返回 limit 步执行计划
+  // 若存在至少 1 个未耗尽且未冷却的健康候选，则只从健康候选中去重选取；
+  // 仅当全部候选都已耗尽或冷却时，才从全量排序列表中兜底取前 Math.min(limit, 2) 个。
+  const healthyCandidates = candidates.filter((item) => item.healthy);
+  const pool = healthyCandidates.length > 0 ? healthyCandidates : candidates;
+  const maxPick =
+    healthyCandidates.length > 0 ? limit : Math.min(limit, 2);
+
   const picked: SubscriptionRoutePlanItem[] = [];
   const seenKey = new Set<string>();
-  for (const item of candidates) {
+  for (const { healthy: _healthy, ...item } of pool) {
     const key = `${item.profile}:${subscriptionQuotaGroupForModel(item.engine, item.model)}`;
     if (seenKey.has(key)) continue;
     seenKey.add(key);
     picked.push(item);
-    if (picked.length >= limit) break;
+    if (picked.length >= maxPick) break;
   }
   return picked;
 }

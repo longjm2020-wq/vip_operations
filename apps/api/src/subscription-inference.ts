@@ -290,7 +290,7 @@ function buildSubscriptionPayload(
         ? "如当前环境支持联网检索，请先检索公开网页并引用真实 HTTPS 来源 URL。"
         : "") +
       (body.response_format
-        ? "只输出符合 response_format 的 JSON，不要代码围栏。"
+        ? "必须仅输出一个严格符合 response_format 的纯 JSON 对象，不要包含任何前后说明、引用标注、Markdown 标题或代码围栏。"
         : "直接输出要求的最终内容。") +
       (tools.length
         ? '如需小序调用所列工具，改为仅返回 {"tool_calls":[{"name":"工具名","arguments":{}}]}。不得虚构调用结果。'
@@ -339,6 +339,7 @@ function buildSubscriptionPayload(
     feature,
     tier,
     search: wantsSearch ? ("live" as const) : ("off" as const),
+    expectJson: Boolean(body.response_format || tools.length),
     ...(options?.images ? { images: options.images } : {}),
   };
 }
@@ -475,6 +476,125 @@ export async function prepareSubscriptionTask(
   });
 }
 
+/** 检查解析结果是否为普通非数组 JSON 对象。 */
+function isPlainJsonObject(value: unknown): value is Row {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+/**
+ * 使用字符串感知的括号深度平衡扫描，从混杂说明文字中按出现顺序提取最外层 JSON 对象或数组。
+ * 当 `[` 处于最外层时，其内部元素 `{...}` 不会被拆出作为独立顶层对象，避免误提取数组首项。
+ */
+function scanBalancedJsonCandidates(text: string): unknown[] {
+  const results: unknown[] = [];
+  let start = -1;
+  let openChar: "{" | "[" | "" = "";
+  let closeChar: "}" | "]" | "" = "";
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      if (depth > 0) inString = true;
+      continue;
+    }
+    if (depth === 0) {
+      if (ch === "{" || ch === "[") {
+        start = i;
+        openChar = ch;
+        closeChar = ch === "{" ? "}" : "]";
+        depth = 1;
+      }
+      continue;
+    }
+    if (ch === openChar) {
+      depth += 1;
+    } else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        const slice = text.slice(start, i + 1);
+        start = -1;
+        openChar = "";
+        closeChar = "";
+        try {
+          const parsed = JSON.parse(slice);
+          if (isPlainJsonObject(parsed) || Array.isArray(parsed)) {
+            results.push(parsed);
+          }
+        } catch {
+          /* 忽略非合法 JSON 片段（例如说明文字中的普通括号），继续扫描 */
+        }
+      }
+    }
+  }
+  return results;
+}
+
+/**
+ * 从结构化订阅回复文本中稳健提取 JSON 对象或数组：
+ * 1. 先直接对整串执行 JSON.parse；
+ * 2. 若失败，扫描全部 Markdown 代码围栏块（优先返回对象，其次数组）；
+ * 3. 若仍失败，进行字符串感知的最外层括号平衡扫描（优先返回对象，其次数组）。
+ */
+function extractStructuredJsonPayload(rawText: string): unknown | undefined {
+  const trimmed = rawText.trim();
+  if (!trimmed) return undefined;
+
+  try {
+    const direct = JSON.parse(trimmed);
+    if (isPlainJsonObject(direct) || Array.isArray(direct)) {
+      return direct;
+    }
+  } catch {
+    /* 继续尝试代码围栏与平衡扫描 */
+  }
+
+  // 扫描所有 Markdown 代码围栏块，优先选择普通对象
+  const fenceRegex = /```(?:json)?\s*([\s\S]*?)\s*```/gi;
+  let firstArray: unknown[] | undefined;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRegex.exec(trimmed)) !== null) {
+    const inner = match[1]?.trim();
+    if (!inner) continue;
+    try {
+      const parsed = JSON.parse(inner);
+      if (isPlainJsonObject(parsed)) return parsed;
+      if (Array.isArray(parsed) && !firstArray) firstArray = parsed;
+    } catch {
+      /* 继续尝试下一个围栏块 */
+    }
+  }
+  if (firstArray) return firstArray;
+
+  // 字符串感知的最外层平衡扫描，优先返回顶层对象，其次顶层数组
+  const balanced = scanBalancedJsonCandidates(trimmed);
+  for (const candidate of balanced) {
+    if (isPlainJsonObject(candidate)) return candidate;
+  }
+  for (const candidate of balanced) {
+    if (Array.isArray(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+function schemaAcceptsRowsArray(body: Row): boolean {
+  return (
+    body.response_format?.json_schema?.schema?.properties?.rows?.type === "array"
+  );
+}
+
 // Adapt only model text and explicitly offered functions. Existing per-feature
 // parsers, permissions and tool validation remain authoritative.
 export function decodeTextReply(
@@ -487,34 +607,56 @@ export function decodeTextReply(
     (engine === "codex" ? "Codex" : "Antigravity") +
     " · " +
     (usedModel || "个人订阅");
-  const content = answer
-    .trim()
-    .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1")
-    .trim();
-  if (!content) return;
-  let value;
-  try {
-    value = JSON.parse(content);
-  } catch {
-    if (body.response_format) return;
+  const trimmed = answer.trim();
+  if (!trimmed) return;
+
+  const hasResponseFormat = Boolean(body.response_format);
+  let value: unknown;
+  let content = trimmed;
+
+  if (hasResponseFormat) {
+    const extracted = extractStructuredJsonPayload(trimmed);
+    if (isPlainJsonObject(extracted)) {
+      value = extracted;
+      content = JSON.stringify(extracted);
+    } else if (Array.isArray(extracted) && schemaAcceptsRowsArray(body)) {
+      const wrapped = { rows: extracted };
+      value = wrapped;
+      content = JSON.stringify(wrapped);
+    } else {
+      return;
+    }
+  } else {
+    // 非结构化对话保持严格整串解析，防止正文中的示例 JSON 误触发 tool_calls
+    content = trimmed
+      .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1")
+      .trim();
+    if (!content) return;
+    try {
+      value = JSON.parse(content);
+    } catch {
+      /* 普通文本回复允许非 JSON */
+    }
   }
+
   const forced = body.tool_choice?.function?.name;
   const message: Row = { role: "assistant", content };
-  if (value?.tool_calls !== undefined) {
+  const record = isPlainJsonObject(value) ? value : undefined;
+  if (record?.tool_calls !== undefined) {
     if (
       body.tool_choice === "none" ||
-      !Array.isArray(value.tool_calls) ||
-      !value.tool_calls.length ||
-      value.tool_calls.length > 6
+      !Array.isArray(record.tool_calls) ||
+      !record.tool_calls.length ||
+      record.tool_calls.length > 6
     )
       return;
     const calls = [];
-    for (const call of value.tool_calls) {
+    for (const call of record.tool_calls) {
       if (
         !call ||
         typeof call.name !== "string" ||
         !body.tools?.some((t: Row) => t.function?.name === call.name) ||
-        (forced && (call.name !== forced || value.tool_calls.length !== 1)) ||
+        (forced && (call.name !== forced || record.tool_calls.length !== 1)) ||
         !call.arguments ||
         typeof call.arguments !== "object" ||
         Array.isArray(call.arguments)
@@ -534,8 +676,7 @@ export function decodeTextReply(
   } else if (
     forced ||
     body.tool_choice === "required" ||
-    (body.response_format &&
-      (!value || typeof value !== "object" || Array.isArray(value)))
+    (hasResponseFormat && !record)
   )
     return;
   return {
@@ -544,6 +685,77 @@ export function decodeTextReply(
       { message, finish_reason: message.tool_calls ? "tool_calls" : "stop" },
     ],
   };
+}
+
+export type SubscriptionAttemptOutcome =
+  | "ok"
+  | "offline"
+  | "payload_rejected"
+  | "empty"
+  | "decode_failed"
+  | "timeout";
+
+export type SubscriptionAttemptResult =
+  | {
+      outcome: "ok";
+      payload: NonNullable<ReturnType<typeof decodeTextReply>>;
+      engine: string;
+      model?: string;
+      answerLength: number;
+    }
+  | {
+      outcome: Exclude<SubscriptionAttemptOutcome, "ok">;
+      engine?: string;
+      model?: string;
+      answerLength: number;
+    };
+
+function logSubscriptionRejection(
+  feature: AiFeatureId,
+  body: Row,
+  result: Exclude<SubscriptionAttemptResult, { outcome: "ok" }>,
+) {
+  console.warn("subscription_inference_rejected", {
+    feature,
+    outcome: result.outcome,
+    engine: result.engine ?? null,
+    model: result.model ?? null,
+    answerLength: result.answerLength,
+    hasResponseFormat: Boolean(body.response_format),
+  });
+}
+
+function finalizeReply(
+  feature: AiFeatureId,
+  body: Row,
+  reply: { answer?: unknown; engine?: unknown; model?: unknown },
+): SubscriptionAttemptResult {
+  const answer = typeof reply.answer === "string" ? reply.answer : "";
+  const engine = typeof reply.engine === "string" ? reply.engine : "codex";
+  const model = typeof reply.model === "string" && reply.model ? reply.model : undefined;
+  const answerLength = answer.length;
+  if (!answer.trim()) {
+    const rejected: SubscriptionAttemptResult = {
+      outcome: "empty",
+      engine,
+      model,
+      answerLength,
+    };
+    logSubscriptionRejection(feature, body, rejected);
+    return rejected;
+  }
+  const payload = decodeTextReply(answer, engine, body, model);
+  if (!payload) {
+    const rejected: SubscriptionAttemptResult = {
+      outcome: "decode_failed",
+      engine,
+      model,
+      answerLength,
+    };
+    logSubscriptionRejection(feature, body, rejected);
+    return rejected;
+  }
+  return { outcome: "ok", payload, engine, model, answerLength };
 }
 
 export async function subscriptionOnline() {
@@ -556,26 +768,38 @@ export async function subscriptionOnline() {
   ).catch(() => undefined));
 }
 
-export async function trySubscription(
+/** 发起订阅主通道推理并返回结构化诊断结果（不打印任何正文内容）。 */
+export async function trySubscriptionWithDiagnostics(
   feature: AiFeatureId,
   body: Row,
   signal?: AbortSignal,
   timeout = 75000,
   options?: TaskOptions,
-) {
+): Promise<SubscriptionAttemptResult> {
   const owner = getCurrentAiUser()?.userId;
-  if (!owner || !encryptionReady() || signal?.aborted) return;
+  if (!owner || !encryptionReady() || signal?.aborted) {
+    return { outcome: "offline", answerLength: 0 };
+  }
   const task = await prepareSubscriptionTask(feature, body, options);
-  if (!task || signal?.aborted) return;
+  if (!task || signal?.aborted) {
+    if (!signal?.aborted) {
+      const rejected: SubscriptionAttemptResult = {
+        outcome: "payload_rejected",
+        answerLength: 0,
+      };
+      logSubscriptionRejection(feature, body, rejected);
+      return rejected;
+    }
+    return { outcome: "offline", answerLength: 0 };
+  }
   const job = randomUUID();
   let assigned = false;
   try {
     if (task.agent) {
       const result = await dispatchAgent(owner, task, signal);
-      if (!result) return;
+      if (!result) return { outcome: "offline", answerLength: 0 };
       if (result !== "legacy") {
-        const { reply } = result;
-        return decodeTextReply(reply.answer, reply.engine, body, reply.model);
+        return finalizeReply(feature, body, result.reply);
       }
     }
     const lease = await one(
@@ -590,7 +814,7 @@ export async function trySubscription(
       encryptSecret(JSON.stringify(task)),
       Boolean(task.agent),
     );
-    if (!lease) return;
+    if (!lease) return { outcome: "offline", answerLength: 0 };
     assigned = true;
     const end = Date.now() + timeout;
     while (Date.now() < end) {
@@ -602,14 +826,22 @@ export async function trySubscription(
         owner,
         job,
       );
-      if (!row) return;
+      if (!row) return { outcome: "offline", answerLength: 0 };
       if (row.answer_cipher) {
         const reply = JSON.parse(decryptSecret(row.answer_cipher));
-        return decodeTextReply(reply.answer, reply.engine, body, reply.model);
+        return finalizeReply(feature, body, reply);
       }
     }
+    const timedOut: SubscriptionAttemptResult = {
+      outcome: "timeout",
+      engine: typeof lease.engine === "string" ? lease.engine : undefined,
+      answerLength: 0,
+    };
+    logSubscriptionRejection(feature, body, timedOut);
+    return timedOut;
   } catch {
     signal?.throwIfAborted();
+    return { outcome: "offline", answerLength: 0 };
   } finally {
     if (assigned)
       await db
@@ -620,4 +852,21 @@ export async function trySubscription(
         )
         .catch(() => {});
   }
+}
+
+export async function trySubscription(
+  feature: AiFeatureId,
+  body: Row,
+  signal?: AbortSignal,
+  timeout = 75000,
+  options?: TaskOptions,
+) {
+  const result = await trySubscriptionWithDiagnostics(
+    feature,
+    body,
+    signal,
+    timeout,
+    options,
+  );
+  return result.outcome === "ok" ? result.payload : undefined;
 }

@@ -1,4 +1,9 @@
-import { trySubscription, subscriptionOnline, type SubscriptionTaskTier } from "./subscription-inference.js";
+import {
+  trySubscriptionWithDiagnostics,
+  subscriptionOnline,
+  type SubscriptionAttemptResult,
+  type SubscriptionTaskTier,
+} from "./subscription-inference.js";
 import { subscriptionFeatures, type AiFeatureId } from "../../../packages/contracts/src/ai-management.js";
 import { db, rows, type Row } from "../../../packages/database/src/index.js";
 import { agentAiChatError } from "./agentai-chat-error.js";
@@ -605,8 +610,11 @@ export async function executeChatWithQuotaFallback(
     subscriptionFeatures.includes(options.feature) &&
     (!options.allowProviders || options.allowProviders.has("subscription"));
 
+  let subscriptionAttempt: SubscriptionAttemptResult | undefined;
+  let subscriptionValidationFailed = false;
+  let subscriptionModelLabel = "";
   if (canTrySubscription) {
-    const payload = await trySubscription(
+    subscriptionAttempt = await trySubscriptionWithDiagnostics(
       options.feature,
       {
         messages: options.messages,
@@ -627,8 +635,10 @@ export async function executeChatWithQuotaFallback(
         search: options.search,
       },
     );
-    if (payload) {
+    if (subscriptionAttempt.outcome === "ok") {
+      const { payload } = subscriptionAttempt;
       const name = payload.model;
+      subscriptionModelLabel = name;
       const candidate: QuotaChatCandidate = {
         id: name,
         provider: "subscription",
@@ -660,9 +670,31 @@ export async function executeChatWithQuotaFallback(
           options.validateResponse(payload, candidate)
         )
           return { payload, rawText: JSON.stringify(payload), candidate };
+        subscriptionValidationFailed = true;
+        console.warn("subscription_validation_failed", {
+          feature: options.feature,
+          model: candidate.modelId,
+          answerLength: subscriptionAttempt.answerLength,
+          finishReason: payload.choices?.[0]?.finish_reason ?? null,
+        });
       } catch {
-        /* malformed desktop response, continue with non-AiHubMix fallback */
+        subscriptionValidationFailed = true;
+        console.warn("subscription_validation_failed", {
+          feature: options.feature,
+          model: candidate.modelId,
+          answerLength: subscriptionAttempt.answerLength,
+          finishReason: payload.choices?.[0]?.finish_reason ?? null,
+        });
       }
+    } else if (subscriptionAttempt.model) {
+      subscriptionModelLabel =
+        (subscriptionAttempt.engine === "codex" ? "Codex" : "Antigravity") +
+        " · " +
+        subscriptionAttempt.model;
+    } else if (subscriptionAttempt.engine) {
+      subscriptionModelLabel =
+        (subscriptionAttempt.engine === "codex" ? "Codex" : "Antigravity") +
+        " · 个人订阅";
     }
   }
   const candidates = await collectAllChatCandidates({
@@ -677,6 +709,40 @@ export async function executeChatWithQuotaFallback(
   });
 
   if (!candidates.length) {
+    if (subscriptionFeatures.includes(options.feature)) {
+      const modelLabel = subscriptionModelLabel || "个人订阅";
+      if (
+        subscriptionValidationFailed ||
+        subscriptionAttempt?.outcome === "decode_failed"
+      ) {
+        fail(
+          "AI_RESPONSE_INVALID",
+          `个人订阅模型（${modelLabel}）本轮已返回结果，但格式未通过校验（未自动切换至 AiHubMix），请重试或减少单批数量`,
+          502,
+        );
+      }
+      if (subscriptionAttempt?.outcome === "timeout") {
+        fail(
+          "AI_PROVIDER_ERROR",
+          "个人订阅主通道本轮推理超时（未自动切换至 AiHubMix），请适当减少单批数量或稍后重试",
+          504,
+        );
+      }
+      if (subscriptionAttempt?.outcome === "empty") {
+        fail(
+          "AI_NOT_READY",
+          "个人订阅主通道已尝试当前可用订阅账号，但均未能完成本轮推理（可能额度不足、限流或登录已失效，未自动切换至 AiHubMix）。请在小序桌面端检查各账号剩余额度与登录状态，或由超级管理员在「AI 模型管理」手动指定模型",
+          503,
+        );
+      }
+      if (subscriptionAttempt?.outcome === "payload_rejected") {
+        fail(
+          "AI_RESPONSE_INVALID",
+          "本轮待分析文本或图片体积超出个人订阅单次处理上限（未自动切换至 AiHubMix），请减少单批商品数量后重试",
+          400,
+        );
+      }
+    }
     fail(
       "AI_NOT_READY",
       subscriptionFeatures.includes(options.feature)

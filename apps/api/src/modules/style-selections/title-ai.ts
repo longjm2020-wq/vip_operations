@@ -155,8 +155,24 @@ function extractTitleBatchPayload(text: string): { rows: unknown[] } | null {
   if (Array.isArray(parsed)) {
     return { rows: parsed };
   }
-  if (typeof parsed === "object" && Array.isArray((parsed as Row).rows)) {
-    return { rows: (parsed as Row).rows };
+  if (typeof parsed === "object") {
+    const obj = parsed as Row;
+    if (Array.isArray(obj.rows)) {
+      return { rows: obj.rows };
+    }
+    for (const key of ["items", "results", "candidates", "data"] as const) {
+      const candidate = obj[key];
+      if (
+        Array.isArray(candidate) &&
+        candidate.length > 0 &&
+        candidate[0] &&
+        typeof candidate[0] === "object" &&
+        !Array.isArray(candidate[0]) &&
+        "id" in (candidate[0] as Row)
+      ) {
+        return { rows: candidate };
+      }
+    }
   }
   return null;
 }
