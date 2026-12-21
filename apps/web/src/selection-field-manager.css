@@ -1,0 +1,329 @@
+/* 字段管理弹窗独立样式：对齐列筛选面板的冷靛微透磨砂玻璃视觉体系 */
+
+/* 清除 AntD 6 浮层根节点自带的 filter: drop-shadow(...)，避免生成 Backdrop Root 阻断底层表格模糊 */
+.selection-field-manager-popover.ant-popover,
+.ant-popover:has(.selection-field-manager) {
+  filter: none !important;
+}
+
+/* 浮层外壳：24px 高强度微透磨砂玻璃 + 细腻冰蓝边框与顶边高光 */
+.selection-field-manager-popover .ant-popover-container,
+.selection-field-manager-popover .ant-popover-inner,
+.ant-popover:has(.selection-field-manager) .ant-popover-container,
+.ant-popover:has(.selection-field-manager) .ant-popover-inner {
+  padding: 0 !important;
+  border-radius: 14px !important;
+  overflow: hidden;
+  background: linear-gradient(180deg, rgba(16, 24, 42, 0.8) 0%, rgba(11, 17, 30, 0.86) 100%) !important;
+  backdrop-filter: blur(24px) saturate(155%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(155%) !important;
+  border: 1px solid rgba(148, 176, 224, 0.2) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 22px 54px rgba(2, 6, 18, 0.72),
+    0 6px 18px rgba(2, 6, 18, 0.44) !important;
+}
+
+/* 禁用面板内部控件的嵌套 backdrop-filter，保证 Chromium 外层磨砂效果稳定不中断 */
+.selection-field-manager :is(
+  .ant-input-outlined,
+  .ant-input-affix-wrapper-outlined,
+  .ant-btn,
+  .ant-tag
+) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* 主体容器 */
+.selection-field-manager {
+  width: min(444px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  color: var(--app-text);
+  font-size: 12.5px;
+}
+
+/* 顶部标题与一体化搜索栏 */
+.selection-field-manager-head {
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.selection-field-manager-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.selection-field-manager-heading {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--app-text);
+  letter-spacing: 0.01em;
+}
+
+.selection-field-manager-count {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--app-secondary);
+  background: rgba(148, 176, 224, 0.1);
+  border: 1px solid rgba(148, 176, 224, 0.16);
+}
+
+.selection-field-manager-search.ant-input-affix-wrapper {
+  height: 32px;
+  padding-inline: 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.045) !important;
+  border: 1px solid rgba(148, 176, 224, 0.16) !important;
+  font-size: 12.5px;
+  box-shadow: none !important;
+  transition: border-color 140ms var(--app-ease, ease), box-shadow 140ms var(--app-ease, ease), background-color 140ms var(--app-ease, ease);
+}
+
+.selection-field-manager-search.ant-input-affix-wrapper:hover {
+  border-color: rgba(148, 176, 224, 0.3) !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+}
+
+.selection-field-manager-search.ant-input-affix-wrapper-focused,
+.selection-field-manager-search.ant-input-affix-wrapper:focus-within {
+  border-color: var(--app-accent-border) !important;
+  background: rgba(255, 255, 255, 0.065) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--app-accent) 20%, transparent) !important;
+}
+
+.selection-field-manager-search .ant-input-prefix {
+  color: var(--app-subtle);
+  margin-inline-end: 6px;
+}
+
+.selection-field-manager-search .ant-input {
+  background: transparent !important;
+  font-size: 12.5px;
+}
+
+/* 中间字段滚动列表 */
+.selection-field-list {
+  max-height: min(384px, calc(100dvh - 280px));
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 176, 224, 0.24) transparent;
+}
+
+.selection-field-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.selection-field-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.selection-field-list::-webkit-scrollbar-thumb {
+  background: rgba(148, 176, 224, 0.22);
+  border-radius: 999px;
+}
+
+.selection-field-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 176, 224, 0.38);
+}
+
+/* 列表行条目 */
+.selection-field-list > .selection-field-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  transition:
+    background-color 140ms var(--app-ease, ease),
+    border-color 140ms var(--app-ease, ease),
+    opacity 140ms var(--app-ease, ease);
+}
+
+.selection-field-list > .selection-field-item:hover {
+  background: rgba(132, 168, 232, 0.09);
+  border-color: rgba(148, 176, 224, 0.14);
+}
+
+.selection-field-list > .selection-field-item[data-hidden="true"] .selection-field-title {
+  opacity: 0.56;
+}
+
+/* 左侧字段名与标签 */
+.selection-field-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+
+.selection-field-name {
+  color: var(--app-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.selection-field-title .ant-tag {
+  margin: 0;
+  height: 20px;
+  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 18px;
+  border-color: rgba(148, 176, 224, 0.16);
+  background: rgba(148, 176, 224, 0.08);
+  color: var(--app-secondary);
+}
+
+.selection-field-title .ant-tag-blue {
+  color: #7eb0ff;
+  background: rgba(47, 112, 227, 0.2);
+  border-color: rgba(78, 141, 245, 0.36);
+}
+
+/* 右侧操作按钮组 */
+.selection-field-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.selection-field-actions .ant-btn.ant-btn-icon-only {
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  color: var(--app-secondary);
+}
+
+.selection-field-actions .ant-btn.ant-btn-icon-only:not(:disabled):hover {
+  background: rgba(255, 255, 255, 0.09) !important;
+  color: var(--app-text) !important;
+}
+
+.selection-field-actions .ant-btn:disabled {
+  opacity: 0.32;
+}
+
+.selection-field-visibility-btn[data-hidden="true"] {
+  color: var(--app-subtle);
+}
+
+.selection-field-visibility-btn:not([data-hidden="true"]):not(:disabled):hover {
+  color: #7eb0ff !important;
+}
+
+.selection-field-public-btn.ant-btn {
+  order: -1;
+  height: 24px;
+  padding: 0 7px;
+  margin-inline: 0 4px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--app-secondary);
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(148, 176, 224, 0.14);
+}
+
+.selection-field-public-btn.ant-btn:not(:disabled):hover {
+  color: var(--app-text) !important;
+  background: rgba(78, 141, 245, 0.16) !important;
+  border-color: rgba(78, 141, 245, 0.36) !important;
+}
+
+.selection-field-actions .ant-btn.ant-btn-icon-only.ant-btn-dangerous {
+  color: rgba(255, 140, 156, 0.72);
+}
+
+.selection-field-actions .ant-btn.ant-btn-icon-only.ant-btn-dangerous:not(:disabled):hover {
+  color: var(--app-danger) !important;
+  background: rgba(255, 108, 128, 0.16) !important;
+}
+
+/* 搜索无结果空态 */
+.selection-field-empty {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--app-subtle);
+  font-size: 12px;
+}
+
+/* 底部操作栏 */
+.selection-field-manager-footer {
+  padding: 10px 14px 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.075);
+  background: rgba(6, 10, 20, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.selection-field-manager-footer-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.selection-field-types-btn.ant-btn {
+  height: 32px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--app-text);
+  background: rgba(255, 255, 255, 0.05) !important;
+  border: 1px solid rgba(148, 176, 224, 0.16) !important;
+}
+
+.selection-field-types-btn.ant-btn:not(:disabled):hover {
+  background: rgba(255, 255, 255, 0.09) !important;
+  border-color: rgba(148, 176, 224, 0.3) !important;
+  color: var(--app-text) !important;
+}
+
+.selection-field-add-btn.ant-btn {
+  height: 32px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #8ec0ff;
+  background: rgba(47, 112, 227, 0.2) !important;
+  border: 1px solid rgba(78, 141, 245, 0.42) !important;
+}
+
+.selection-field-add-btn.ant-btn:not(:disabled):hover {
+  background: rgba(47, 112, 227, 0.3) !important;
+  border-color: rgba(117, 168, 250, 0.65) !important;
+  color: #e8f1ff !important;
+}
+
+.selection-field-add-btn.ant-btn:disabled {
+  opacity: 0.42;
+}
+
+.selection-field-manager-note {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--app-subtle);
+}

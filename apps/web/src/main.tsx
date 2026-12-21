@@ -354,6 +354,13 @@ function Workspace({ user }: { user: Row }) {
   const activeWorkspace = visibleItems.find((i) => i.key === activeKey);
   const tableDetail = location.pathname.startsWith("/project-tables/");
   const collaborationTable = location.pathname.startsWith("/style-selections") || location.pathname === "/products" || location.pathname === "/operations/vip/operating-decisions" || tableDetail;
+  // 切换进入协作表格工作区时将窗口滚动位置归零，防止残留偏移导致顶栏或底部被裁切
+  React.useEffect(() => {
+    if (!collaborationTable) return;
+    if (window.scrollX !== 0 || window.scrollY !== 0) {
+      window.scrollTo(0, 0);
+    }
+  }, [collaborationTable, location.pathname]);
   const inventoryTable = location.pathname === "/operations/vip/inventory";
   const vipWorkspaceRoute = resolveVipWorkspaceRoute(location.pathname);
   const {
