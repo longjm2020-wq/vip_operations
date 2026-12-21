@@ -211,6 +211,7 @@ function clearAccountModels(owner: string, profile: string) {
 type InferenceTask = {
   id: string;
   agent?: EmployeeAgentStatus;
+  parallel?: boolean;
   prompt: string;
   material: string;
   effort: string;
@@ -585,7 +586,8 @@ export function useSubscriptionPriority(owner: string) {
         usedEngine: Engine = primaryEngineForLease(),
         usedModel = "",
         lastModelLabel = "";
-      const streamToMainChat = !task.agent && task.feature === "assistant_chat";
+      const streamToMainChat = !task.agent && !task.parallel && task.feature === "assistant_chat";
+      const isQueuedJob = Boolean(task.agent || task.parallel);
       const supportsModels = !!window.xutiDesktop?.subscriptionModels;
       const needsVision = Boolean(task.images && task.images.length > 0);
       const needsSearch = task.search === "live";
@@ -647,7 +649,7 @@ export function useSubscriptionPriority(owner: string) {
         // 智能自由路由模式（带图非联网任务在 Codex 全部耗尽或冷却时允许降级纯文本至 Antigravity）
         plan = planSubscriptionRoute({
           accounts: (snap?.accounts ?? []).map((a) =>
-            a.agentBusy || (task.agent && parallel) ? { ...a, busy: false } : a,
+            a.agentBusy || (isQueuedJob && parallel) ? { ...a, busy: false } : a,
           ),
           readyEngines: readySet,
           quotasByProfile: buildQuotasMap(),
@@ -659,7 +661,7 @@ export function useSubscriptionPriority(owner: string) {
           needsSearch,
           allowVisionTextFallback: needsVision && !needsSearch,
           supportsModels,
-          limit: task.agent ? 64 : 12,
+          limit: isQueuedJob ? 64 : 12,
         });
       }
 
@@ -686,7 +688,7 @@ export function useSubscriptionPriority(owner: string) {
         plan,
         occupied(),
         parallel,
-        !!task.agent,
+        isQueuedJob,
         task.agent?.preferredEngine,
       );
       if (!candidates.length && plan.length) return; // wait for an occupied slot
@@ -696,7 +698,7 @@ export function useSubscriptionPriority(owner: string) {
         if (closed || !running.has(task.id)) return;
         if (attemptIndex > 0 && Date.now() - runStartedAt > 58_000) break;
         if (
-          !availableAgentRoutes([step], occupied(), parallel, !!task.agent)
+          !availableAgentRoutes([step], occupied(), parallel, isQueuedJob)
             .length
         )
           continue;
@@ -704,7 +706,7 @@ export function useSubscriptionPriority(owner: string) {
         entry.route = {
           engine: step.engine,
           profile: step.profile,
-          agent: !!task.agent,
+          agent: isQueuedJob,
         };
         entry.model = step.modelLabel;
         publish();
@@ -722,7 +724,7 @@ export function useSubscriptionPriority(owner: string) {
           });
         }
         const chatFields: Record<string, string> = {
-          ...(task.agent && parallel ? { agentJob: task.id } : {}),
+          ...(isQueuedJob && parallel ? { agentJob: task.id } : {}),
           profile: step.profile,
           previous: "",
           question: task.prompt,
@@ -791,7 +793,7 @@ export function useSubscriptionPriority(owner: string) {
               : undefined,
           );
           if (closed || !running.has(task.id)) return;
-          if (result.busy && task.agent) {
+          if (result.busy && isQueuedJob) {
             entry.route = undefined;
             entry.model = undefined;
             publish();
@@ -884,7 +886,7 @@ export function useSubscriptionPriority(owner: string) {
       }
       setState(running.size ? "推理中" : answer ? "已连接" : "本轮未返回");
       const finishPayload: Record<string, unknown> = {
-        ...(task.agent ? { agent: true } : {}),
+        ...(isQueuedJob ? { agent: true } : {}),
         id: task.id,
         answer,
         engine: usedEngine,
@@ -929,7 +931,7 @@ export function useSubscriptionPriority(owner: string) {
         if (newlyOnline) emitSubscriptionOnline(owner);
         for (const [id, entry] of running) {
           if (
-            entry.task.agent
+            entry.task.agent || entry.task.parallel
               ? data.agents && !data.agents.current.includes(id)
               : data.current !== id
           )

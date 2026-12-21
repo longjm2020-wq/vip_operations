@@ -14,21 +14,21 @@ import { db, rows, type Row, type Tx } from "../../../../../packages/database/sr
 import { selectionScope } from "../../../../../packages/database/src/selection-scope.js";
 import { selectionFieldSchema, type SelectionField } from "../../../../../packages/contracts/src/selection-layout.js";
 import { splitChoiceValues } from "../../../../../packages/contracts/src/selection-field-validation.js";
-import { selectionTitleAIApplySchema, selectionTitleAIGenerateSchema, selectionTitleAIModeSchema, selectionTitleAIStrictnessSchema, selectionTitleTargetEligible, selectionTitleWordingIssue, type SelectionTitleAIPreview, type SelectionTitleAIStatus, type SelectionTitleAIRow, type SelectionTitleAISkippedRow, type SelectionTitleAIStrictness } from "../../../../../packages/contracts/src/selection-title-ai.js";
+import { SELECTION_AI_TITLE_MAX_BATCH_SIZE, selectionTitleAIApplySchema, selectionTitleAIGenerateSchema, selectionTitleAIModeSchema, selectionTitleAIStrictnessSchema, selectionTitleTargetEligible, selectionTitleWordingIssue, type SelectionTitleAIPreview, type SelectionTitleAIStatus, type SelectionTitleAIRow, type SelectionTitleAISkippedRow, type SelectionTitleAIStrictness } from "../../../../../packages/contracts/src/selection-title-ai.js";
 import { command, fail, parse, requirePermission, type Context } from "../../core.js";
 import { encryptionReady } from "../analytics/secrets.js";
 import * as protection from "./protection.js";
 import { persist } from "./service.js";
 import { isArchive } from "./archive.js";
 import { titleImageData } from "./title-ai-images.js";
-import { productTitleSystemPrompt, titleFieldLimitIssue, titleKind, titleLimit, titleValueAdvisories, titleValueIssue } from "./title-ai-validation.js";
+import { padFlexibleLongTitle, productTitleSystemPrompt, titleFieldLimitIssue, titleKind, titleLimit, titleValueAdvisories, titleValueIssue } from "./title-ai-validation.js";
 import { inferTitleName, normalizeTitleName, replaceTitleName, titleNameIssue, titleStartsWithName } from "../../../../../packages/contracts/src/selection-title-names.js";
 import { readTitleNames, titleNameConflict, titleNameOwner, titleSeries } from "./title-ai-names.js";
 
 const scopeKey = () => selectionScope.getStore() || "default";
 const blank = (value: unknown) => !String(value ?? "").trim();
 const cell = (row: Row, key: string) => key.startsWith("custom:") ? row.extraFields?.[key] : row[key];
-const active = new Set<string>();
+const activeByCaller = new Map<string, number>();
 let activeRequests = 0;
 export async function titleAIStatus(c: Context): Promise<SelectionTitleAIStatus> {
   requirePermission(c.actor, "selection.manage");
@@ -36,7 +36,7 @@ export async function titleAIStatus(c: Context): Promise<SelectionTitleAIStatus>
   return status.ready ? { ready: true, message: "AI 商品标题已就绪" } : { ready: false, message: status.message };
 }
 type SignedRow = { id: string; expectedUpdatedAt: string; keys: string[]; fingerprint: string; visual: boolean; poeticName?: string };
-const planSchema = z.object({ actor: z.string(), scope: z.string(), mode: selectionTitleAIModeSchema.optional(), strictness: selectionTitleAIStrictnessSchema.optional(), expires: z.number(), nonce: z.string().uuid(), policy: z.string(), rows: z.array(z.object({ id: z.string(), expectedUpdatedAt: z.string(), keys: z.array(z.string()).max(2), fingerprint: z.string(), visual: z.boolean(), poeticName: z.string().max(4).optional() }).strict()).max(10) }).strict();
+const planSchema = z.object({ actor: z.string(), scope: z.string(), mode: selectionTitleAIModeSchema.optional(), strictness: selectionTitleAIStrictnessSchema.optional(), expires: z.number(), nonce: z.string().uuid(), policy: z.string(), rows: z.array(z.object({ id: z.string(), expectedUpdatedAt: z.string(), keys: z.array(z.string()).max(2), fingerprint: z.string(), visual: z.boolean(), poeticName: z.string().max(4).optional() }).strict()).max(SELECTION_AI_TITLE_MAX_BATCH_SIZE) }).strict();
 type Plan = z.infer<typeof planSchema>;
 function signingKey() {
   if (!encryptionReady()) fail("AI_NOT_READY", "AI 凭据加密尚未配置，请联系管理员", 503);
@@ -189,12 +189,13 @@ async function callTitleModel(selected: AgentInternalModel, products: Row[], exa
     needsVision,
     needsStructured: true,
     preferCostEffective: true,
-    reasoningEffort: "low",
-    maxTokens: 3600,
+    reasoningEffort: "none",
+    maxTokens: 6400,
     timeoutMs: 85000,
     totalBudgetMs: 180000,
     maxAttempts: 4,
     tier: "simple",
+    parallel: true,
     allowExplicitAiHubMix: Boolean(selected.explicitManualSelection),
     signal,
     messages: [{ role: "system", content: productTitleSystemPrompt }, { role: "user", content }],
@@ -246,10 +247,10 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
   const body = parse(selectionTitleAIGenerateSchema, input), caller = `${c.actor.id}:${scopeKey()}`;
   const strictness: SelectionTitleAIStrictness = body.strictness || "strict";
   const flexible = strictness === "flexible";
-  if (active.has(caller) || activeRequests >= 2) fail("AI_BUSY", "AI 标题正在生成，请稍后重试", 429);
-  // Reserve before the first await; simultaneous clicks must not race the
-  // existing one-request-per-user/two-request global limit.
-  active.add(caller); activeRequests++;
+  const callerCount = activeByCaller.get(caller) ?? 0;
+  if (callerCount >= 3 || activeRequests >= 6) fail("AI_BUSY", "AI 标题正在并发生成，请稍后重试", 429);
+  // Reserve before the first await; allow up to 3 parallel batches per user and 6 globally.
+  activeByCaller.set(caller, callerCount + 1); activeRequests++;
   try {
     const selected = await resolveFeatureModel("product_titles");
     if (!selected.explicitManualSelection && !(await hasAnyReadyChatChannel()))
@@ -275,27 +276,42 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
       });
       signedRows.push({ id: String(row.id), expectedUpdatedAt: String(row.updatedAt), keys: targets.map(field => field.key), fingerprint: sourceFingerprint(row, initial.fields), visual: false });
     }
-    // At most four image reads run at once; a 20-second batch budget prevents slow links delaying every row.
-    const imageDeadline = Date.now() + 20000; let imageCursor = 0;
+    // 订阅主通道单次最多仅附带 3 张图，仅抓取最缺文字资料的 3 款各 1 张主图以显著提速
+    const usesSubscriptionPrimary =
+      !selected.explicitManualSelection &&
+      !(await hasAnyReadyChatChannel({ includeSubscription: false, includeAiHubMix: false }));
+    const pictureTargets = usesSubscriptionPrimary
+      ? [...products]
+          .map(product => ({
+            product,
+            hasUrls: Array.isArray(initial.projected.find(row => String(row.id) === product.id)?.images) &&
+              (initial.projected.find(row => String(row.id) === product.id)!.images as Row[]).some(img => Boolean(img?.url)),
+            factLen: JSON.stringify(product.facts || {}).length,
+          }))
+          .filter(item => item.hasUrls)
+          .sort((a, b) => a.factLen - b.factLen)
+          .slice(0, 3)
+          .map(item => item.product)
+      : products;
+    const pictureTargetIds = new Set(pictureTargets.map(product => product.id));
+    const imageDeadline = Date.now() + 8000; let imageCursor = 0;
     // Batch-local only: no authorized pixels or stale permissions are cached
     // across requests. Repeated photo URLs need only one download/resize.
     const imageReads = new Map<string, Promise<string | null>>();
     const pictureData = (url: string) => {
       let pending = imageReads.get(url);
       if (!pending) {
-        pending = titleImageData(c, url, { maxDimension: 384, quality: 60 }).catch(() => null);
+        pending = titleImageData(c, url, { maxDimension: 384, quality: 60, timeoutMs: 4500 }).catch(() => null);
         imageReads.set(url, pending);
       }
       return pending;
     };
     const readPictures = async () => {
-      while (imageCursor < products.length && !signal?.aborted) {
-        const product = products[imageCursor++], row = initial.projected.find(row => String(row.id) === product.id)!;
+      while (imageCursor < pictureTargets.length && !signal?.aborted) {
+        const product = pictureTargets[imageCursor++], row = initial.projected.find(row => String(row.id) === product.id)!;
         const urls = [...new Set<string>((Array.isArray(row.images) ? row.images : []).map((image: Row) => String(image.url || "")).filter(Boolean))];
-        // A broken first link must not hide later usable product photographs.
-        // Keep preparation bounded and send at most two successfully read images.
-        for (const url of urls.slice(0, 6)) {
-          if (signal?.aborted || Date.now() >= imageDeadline || product.pictures.length >= 2) break;
+        for (const url of urls.slice(0, 3)) {
+          if (signal?.aborted || Date.now() >= imageDeadline || product.pictures.length >= 1) break;
           const data = await pictureData(url); if (data) product.pictures.push(data);
         }
         product.inputWarnings = product.pictures.length ? [] : [urls.length
@@ -304,6 +320,11 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
         signedRows.find(value => value.id === product.id)!.visual = !!product.pictures.length;
       }
     };
+    for (const product of products) {
+      if (!pictureTargetIds.has(product.id)) {
+        product.inputWarnings = [];
+      }
+    }
     const readExamples = async (): Promise<Row[]> => {
       if (!products.length) return [];
       return db.$transaction(async tx => {
@@ -333,7 +354,7 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
     };
     // Permission-projected examples and authorized image loading are independent.
     // Await both and retain the existing latest-source check before any paid call.
-    const pictureWorkers = Math.min(4, Math.max(1, products.length));
+    const pictureWorkers = Math.min(6, Math.max(1, pictureTargets.length));
     const prepared = await Promise.allSettled([readExamples(), Promise.all(Array.from({ length: pictureWorkers }, () => readPictures())),
       db.$transaction(tx => readTitleNames(tx, c, initial.fields, initial.policy, body.pendingNames), { isolationLevel: "RepeatableRead" })]);
     for (const outcome of prepared) if (outcome.status === "rejected") throw outcome.reason;
@@ -404,18 +425,27 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
           for (const title of titles) {
             const field = initial.targets.find(field => field.key === title.key)!;
             const previousValue = String(cell(source, title.key) ?? "");
-            const wordingIssue = titleValueIssue(field, title.value, facts.material, facts.facts, !!product.pictures.length, { mode: body.mode, existingDescription: previousValue, strictness });
-            const duplicate = naming.records.some(other => other.id !== owner.id && !(owner.style && other.style === owner.style) && !(owner.series && other.series === owner.series) && other.titles.includes(title.value));
+            let finalValue = title.value;
+            let wordingIssue = titleValueIssue(field, finalValue, facts.material, facts.facts, !!product.pictures.length, { mode: body.mode, existingDescription: previousValue, strictness });
+            if (wordingIssue && flexible && body.mode !== "complete" && titleKind(field) === "long") {
+              const healed = padFlexibleLongTitle(field, finalValue, facts.material, facts.facts, !!product.pictures.length, { mode: body.mode, existingDescription: previousValue, strictness });
+              if (healed.padded) {
+                finalValue = healed.value;
+                wordingIssue = titleValueIssue(field, finalValue, facts.material, facts.facts, !!product.pictures.length, { mode: body.mode, existingDescription: previousValue, strictness });
+                advisories.add("长标题已自动补足通用电商词，保存前可微调");
+              }
+            }
+            const duplicate = naming.records.some(other => other.id !== owner.id && !(owner.style && other.style === owner.style) && !(owner.series && other.series === owner.series) && other.titles.includes(finalValue));
             if (wordingIssue || (!flexible && duplicate)) {
               return { error: `${field.label}：${wordingIssue || "与现有标题完全重复"}`, validated: [] as SelectionTitleAIRow["titles"], advisories: [] as string[] };
             }
             if (flexible) {
               if (duplicate) advisories.add("存在完全相同的已有标题，建议微调后再保存");
-              for (const note of titleValueAdvisories(field, title.value, facts.material, facts.facts, !!product.pictures.length)) {
+              for (const note of titleValueAdvisories(field, finalValue, facts.material, facts.facts, !!product.pictures.length)) {
                 advisories.add(note);
               }
             }
-            validated.push({ key: title.key, label: field.label, kind: titleKind(field)!, value: title.value, previousValue, ...titleLimit(field, body.mode, strictness) });
+            validated.push({ key: title.key, label: field.label, kind: titleKind(field)!, value: finalValue, previousValue, ...titleLimit(field, body.mode, strictness) });
           }
           return { error: "", validated, advisories: [...advisories] };
         };
@@ -459,7 +489,12 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
     const expires = Date.now() + 30 * 60_000;
     const accepted = signedRows.filter(row => result.some(candidate => candidate.id === row.id && candidate.titles.length));
     return { planToken: signTitlePlan({ actor: c.actor.id, scope: scopeKey(), mode: body.mode, strictness, expires, nonce: randomUUID(), policy: initial.digest, rows: accepted }), expiresAt: new Date(expires).toISOString(), model: activeModelId, strictness, rows: result, warnings, skippedRows };
-  } finally { active.delete(caller); activeRequests--; }
+  } finally {
+    const remaining = (activeByCaller.get(caller) ?? 1) - 1;
+    if (remaining <= 0) activeByCaller.delete(caller);
+    else activeByCaller.set(caller, remaining);
+    activeRequests = Math.max(0, activeRequests - 1);
+  }
 }
 
 export async function applyTitles(c: Context, input: unknown) {

@@ -163,6 +163,8 @@ type TaskOptions = {
   tier?: SubscriptionTaskTier;
   search?: boolean;
   agent?: EmployeeAssignment;
+  /** 非员工任务启用多账号并行槽位队列（复用桌面端 agent_slots）。 */
+  parallel?: boolean;
 };
 
 const MAX_SUBSCRIPTION_IMAGES = 3;
@@ -335,7 +337,10 @@ function buildSubscriptionPayload(
     prompt,
     material: data,
     ...(agent ? { agent } : {}),
-    effort: ["low", "medium", "high"].includes(effort) ? effort : "",
+    ...(!agent && options?.parallel ? { parallel: true as const } : {}),
+    effort: ["none", "minimal", "low", "medium", "high"].includes(effort)
+      ? effort
+      : "",
     feature,
     tier,
     search: wantsSearch ? ("live" as const) : ("off" as const),
@@ -472,6 +477,7 @@ export async function prepareSubscriptionTask(
     tier: options?.tier,
     search: options?.search,
     agent: options?.agent,
+    parallel: options?.parallel,
     images: jpegParts.length ? jpegParts.join("|") : undefined,
   });
 }
@@ -795,7 +801,7 @@ export async function trySubscriptionWithDiagnostics(
   const job = randomUUID();
   let assigned = false;
   try {
-    if (task.agent) {
+    if (task.agent || task.parallel) {
       const result = await dispatchAgent(owner, task, signal);
       if (!result) return { outcome: "offline", answerLength: 0 };
       if (result !== "legacy") {

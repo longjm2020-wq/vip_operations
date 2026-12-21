@@ -139,7 +139,7 @@ export async function dispatchAgent(
   try {
     const end = Date.now() + 191000;
     while (Date.now() < end) {
-      await delay(400, undefined, { signal });
+      await delay(120, undefined, { signal });
       const row = await one(
         db,
         `SELECT j.answer_cipher FROM ${jobs} j JOIN ${lease} l USING(owner_id,client_id)

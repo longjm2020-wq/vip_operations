@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SelectionField } from "../../packages/contracts/src/selection-layout.js";
-import { productTitleSystemPrompt, titleLimit, titleValueAdvisories, titleValueIssue } from "../../apps/api/src/modules/style-selections/title-ai-validation.js";
+import { padFlexibleLongTitle, productTitleSystemPrompt, titleLimit, titleValueAdvisories, titleValueIssue } from "../../apps/api/src/modules/style-selections/title-ai-validation.js";
 import { SELECTION_AI_LONG_TITLE_MIN_CHARACTERS, selectionTitleTargetEligible, selectionTitleWordingIssue } from "../../packages/contracts/src/selection-title-ai.js";
 import { countTextCharacters } from "../../packages/contracts/src/selection-field-validation.js";
 
@@ -347,5 +347,44 @@ describe("AI product title validation", () => {
     expect(titleValueIssue(flexLong, "【100桑蚕丝】清月轩", "面料：100%桑蚕丝", "", false, flexOpts)).toContain("至少需要28个字符");
     expect(titleValueIssue(flexLong, cozyTitle.slice(0, -1), "", "三级类目：外套", false, flexOpts)).toContain("至少需要28个字符");
     expect(titleValueIssue(flexLong, "【100桑蚕丝】".padEnd(32, "款"), "面料：100%桑蚕丝", "", false, flexOpts)).toContain("超过30个字符");
+  });
+
+  it("padFlexibleLongTitle 在灵活模式下自动补足差字长标题并通过合规复核，严禁突破红线与模式边界", () => {
+    const flexLong = { ...long, textConfig: { maxLength: 30, countMode: "characters" as const } };
+    const flexOpts = { mode: "blank" as const, strictness: "flexible" as const };
+    // 27 字差 1 字 → 优先双字通用电商词补为 29 字并通过校验
+    const short27 = "清月轩秋冬季保暖白色翻领长袖女士通勤外套日常百搭穿搭单";
+    expect(countTextCharacters(short27, "characters")).toBe(27);
+    const healed27 = padFlexibleLongTitle(flexLong, short27, "", "三级类目：外套", false, flexOpts);
+    expect(healed27.padded).toBe(true);
+    expect(countTextCharacters(healed27.value, "characters")).toBe(29);
+    expect(titleValueIssue(flexLong, healed27.value, "", "三级类目：外套", false, flexOpts)).toBeNull();
+
+    // 25 字差 3 字 → 多轮补足不重复通用词，落到 28–30 字
+    const short25 = "清月轩秋冬季保暖白色翻领女士通勤外套日常百搭款外套";
+    expect(countTextCharacters(short25, "characters")).toBe(25);
+    const healed25 = padFlexibleLongTitle(flexLong, short25, "", "三级类目：外套", false, flexOpts);
+    expect(healed25.padded).toBe(true);
+    expect(countTextCharacters(healed25.value, "characters")).toBeGreaterThanOrEqual(28);
+    expect(countTextCharacters(healed25.value, "characters")).toBeLessThanOrEqual(30);
+    expect(titleValueIssue(flexLong, healed25.value, "", "三级类目：外套", false, flexOpts)).toBeNull();
+
+    // strict 与 complete 模式不自动补字
+    expect(padFlexibleLongTitle(flexLong, short27, "", "三级类目：外套", false, { mode: "blank", strictness: "strict" }).padded).toBe(false);
+    expect(padFlexibleLongTitle(flexLong, short27, "", "三级类目：外套", false, { mode: "complete", strictness: "flexible" }).padded).toBe(false);
+
+    // 含违禁词或虚构成分的 27 字绝不放行
+    const forbidden27 = "【全网第一】清月轩秋冬优雅短款外套女士百搭日常通勤单品";
+    expect(padFlexibleLongTitle(flexLong, forbidden27, "", "三级类目：外套", false, flexOpts).padded).toBe(false);
+    const fakeFiber27 = "【100山羊绒】清月轩秋冬优雅圆领短款外套女士百搭单品";
+    expect(padFlexibleLongTitle(flexLong, fakeFiber27, "面料：100%聚酯纤维", "三级类目：外套", false, flexOpts).padded).toBe(false);
+
+    // han 计数模式不得超出汉字上限
+    const hanLong = { ...long, textConfig: { maxLength: 26, countMode: "han" as const } };
+    const han27 = "【100桑蚕丝】庭春漾秋冬新中式盘扣圆领女式背心马甲单";
+    expect(countTextCharacters(han27, "han")).toBe(22);
+    const healedHan = padFlexibleLongTitle(hanLong, han27, "面料：100%桑蚕丝", "三级类目：女式马夹", false, flexOpts);
+    expect(healedHan.padded).toBe(true);
+    expect(countTextCharacters(healedHan.value, "han")).toBeLessThanOrEqual(26);
   });
 });

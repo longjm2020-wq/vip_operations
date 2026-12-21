@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   makeTextTask,
+  prepareSubscriptionTask,
   decodeTextReply,
   exchangeSchema,
   exchange,
@@ -16,7 +17,7 @@ const body = {
   response_format: { type: "json_object" },
 };
 describe("小序订阅优先", () => {
-  it("只传已注册文本任务，不传上游鉴权、推理记录或媒体，搜索走能力标记", () => {
+  it("只传已注册文本任务，不传上游鉴权、推理记录或媒体，搜索走能力标记", async () => {
     expect(subscriptionFeatures).toContain("aigc_compile");
     expect(subscriptionFeatures).toContain("aigc_commerce_script");
     for (const id of subscriptionFeatures) {
@@ -56,6 +57,26 @@ describe("小序订阅优先", () => {
         tools: [{ function: { name: "query_inventory" } }],
       })?.expectJson,
     ).toBe(true);
+    expect(
+      makeTextTask("product_titles", {
+        ...body,
+        reasoning_effort: "none",
+      })?.effort,
+    ).toBe("none");
+    expect(
+      makeTextTask("product_titles", {
+        ...body,
+        reasoning_effort: "minimal",
+      })?.effort,
+    ).toBe("minimal");
+    const parallelTask = await prepareSubscriptionTask(
+      "product_titles",
+      { ...body, reasoning_effort: "none" },
+      { parallel: true },
+    );
+    expect(parallelTask?.parallel).toBe(true);
+    expect(parallelTask?.agent).toBeUndefined();
+    expect(parallelTask?.effort).toBe("none");
   });
   it("稳健提取被说明文字/代码围栏包裹的结构化 JSON 及 rows 顶层数组，且不误判普通对话", () => {
     const schemaBody = {

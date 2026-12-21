@@ -300,7 +300,7 @@ export function pickTierEffort(
   }
   const preferenceOrder: SubscriptionEffortLevel[] =
     tier === "simple"
-      ? ["low", "minimal", "none", "medium", "high"]
+      ? ["none", "minimal", "low", "medium", "high"]
       : tier === "complex"
         ? ["high", "xhigh", "max", "medium", "low"]
         : ["medium", "high", "low", "minimal"];

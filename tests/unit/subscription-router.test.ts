@@ -160,6 +160,8 @@ describe("subscription-router 自由路由策略", () => {
     expect(complexPlan[0]?.model).toBe("gpt-6.3-astra");
     expect(complexPlan[0]?.effort).toBe("high");
     expect(pickTierEffort("standard", ["low", "medium", "high"])).toBe("medium");
+    expect(pickTierEffort("simple", ["none", "minimal", "low", "medium"])).toBe("none");
+    expect(pickTierEffort("simple", ["minimal", "low", "medium"])).toBe("minimal");
   });
 
   it("识图与联网任务强制仅路由至有额度的 Codex 账号", () => {

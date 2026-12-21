@@ -66,9 +66,15 @@ export async function readSelectionImageBytes(c: Context, url: string, limits: {
 export async function titleImageData(
   c: Context,
   url: string,
-  options: { maxDimension?: number; quality?: number } = {},
+  options: { maxDimension?: number; quality?: number; timeoutMs?: number } = {},
 ) {
-  const bytes = await readSelectionImageBytes(c, url);
+  const bytes = await readSelectionImageBytes(
+    c,
+    url,
+    options.timeoutMs
+      ? { maxBytes: maxImageBytes, timeoutMs: options.timeoutMs }
+      : undefined,
+  );
   if (!bytes) return null;
   const maxDim = options.maxDimension ?? 1000;
   const quality = options.quality ?? 75;

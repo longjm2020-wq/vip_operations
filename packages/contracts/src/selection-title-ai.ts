@@ -4,6 +4,8 @@ import { z } from "zod";
 export const SELECTION_AI_LONG_TITLE_MIN_CHARACTERS = 29;
 export const SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS = 28;
 export const SELECTION_AI_TITLE_COMPLETION_CHARACTERS = 30;
+/** 单批 AI 商品标题生成与确认保存的最大款式数。 */
+export const SELECTION_AI_TITLE_MAX_BATCH_SIZE = 20;
 export const selectionTitleAIModeSchema = z.enum(["blank", "complete", "improve"]);
 export type SelectionTitleAIMode = z.infer<typeof selectionTitleAIModeSchema>;
 export const selectionTitleAIStrictnessSchema = z.enum(["flexible", "strict"]);
@@ -57,7 +59,7 @@ const fieldKey = z.string().regex(/^custom:[a-zA-Z0-9:-]+$/).max(100);
 export const selectionTitleAIGenerateSchema = z.object({
   mode: selectionTitleAIModeSchema.default("blank"),
   strictness: selectionTitleAIStrictnessSchema.default("strict"),
-  rowIds: z.array(rowId).min(1).max(10).refine(values => new Set(values).size === values.length, "行不能重复"),
+  rowIds: z.array(rowId).min(1).max(SELECTION_AI_TITLE_MAX_BATCH_SIZE).refine(values => new Set(values).size === values.length, "行不能重复"),
   targetKeys: z.array(fieldKey).min(1).max(2).refine(values => new Set(values).size === values.length, "字段不能重复"),
   pendingNames: z.array(z.object({ rowId, name: z.string().regex(/^\p{Script=Han}{2,4}$/u) }).strict()).max(5000).optional(),
   preferences: z.object({ usePoeticName: z.boolean().default(true), instruction: z.string().trim().max(400).default("") }).strict().optional(),
@@ -69,7 +71,7 @@ export const selectionTitleAIApplySchema = z.object({
     poeticName: z.string().trim().max(4).optional(),
     titles: z.array(z.object({ key: fieldKey, value: z.string().trim().min(1).max(2000) }).strict()).min(1).max(2)
       .refine(values => new Set(values.map(value => value.key)).size === values.length, "字段不能重复"),
-  }).strict()).min(1).max(10).refine(values => new Set(values.map(value => value.id)).size === values.length, "行不能重复"),
+  }).strict()).min(1).max(SELECTION_AI_TITLE_MAX_BATCH_SIZE).refine(values => new Set(values.map(value => value.id)).size === values.length, "行不能重复"),
 }).strict();
 export type SelectionTitleAIStatus = { ready: boolean; message: string };
 export type SelectionTitleAICandidate = {

@@ -7,7 +7,7 @@ import type { api } from "./api";
 import { useSelectionWorkspace } from "./selection-workspace";
 import type { SelectionField } from "../../../packages/contracts/src/selection-layout.js";
 import type { SelectionTitleAICandidate, SelectionTitleAIStatus, SelectionTitleAIRow, SelectionTitleAIPreview, SelectionTitleAIMode, SelectionTitleAIStrictness } from "../../../packages/contracts/src/selection-title-ai.js";
-import { SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS, SELECTION_AI_LONG_TITLE_MIN_CHARACTERS, SELECTION_AI_TITLE_COMPLETION_CHARACTERS, selectionTitleMinimumCharacters, selectionTitleTargetEligible, selectionTitleWordingIssue } from "../../../packages/contracts/src/selection-title-ai.js";
+import { SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS, SELECTION_AI_LONG_TITLE_MIN_CHARACTERS, SELECTION_AI_TITLE_COMPLETION_CHARACTERS, SELECTION_AI_TITLE_MAX_BATCH_SIZE, selectionTitleMinimumCharacters, selectionTitleTargetEligible, selectionTitleWordingIssue } from "../../../packages/contracts/src/selection-title-ai.js";
 import { countTextCharacters } from "../../../packages/contracts/src/selection-field-validation.js";
 import { inferTitleName, normalizeTitleName, replaceTitleName, titleNameConflict, titleNameIssue, titleStartsWithName } from "../../../packages/contracts/src/selection-title-names.js";
 import { SUBSCRIPTION_ONLINE_EVENT, wakeSubscriptionInference } from "./subscription-stream";
@@ -34,7 +34,15 @@ export type SelectionTitleAiProps = {
 };
 
 const pageSize = 4;
-const batchSize = 10;
+const batchSizeOptions = [
+  { value: SELECTION_AI_TITLE_MAX_BATCH_SIZE, label: `${SELECTION_AI_TITLE_MAX_BATCH_SIZE} 款/批（推荐，少分批）` },
+  { value: 15, label: "15 款/批" },
+  { value: 10, label: "10 款/批" },
+];
+const concurrencyOptions = [
+  { value: 2, label: "2 路并行提速（推荐）" },
+  { value: 1, label: "逐批串行（跨批严格避重）" },
+];
 const errorText = (error: unknown) => error instanceof Error ? error.message : "请求失败，请重试";
 const errorLead = (error: unknown) => errorText(error).replace(/[。！!]+$/u, "");
 const cellIssue = (title: CandidateTitle, strictness: SelectionTitleAIStrictness) => {
@@ -94,6 +102,8 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
   const [fieldKeys, setFieldKeys] = useState<string[]>([]);
   const [mode, setMode] = useState<SelectionTitleAIMode>(initialMode);
   const [strictness, setStrictness] = useState<SelectionTitleAIStrictness>("flexible");
+  const [batchLimit, setBatchLimit] = useState<number>(SELECTION_AI_TITLE_MAX_BATCH_SIZE);
+  const [concurrency, setConcurrency] = useState<number>(2);
   const [usePoeticName, setUsePoeticName] = useState(true);
   const [instruction, setInstruction] = useState("");
   const [batches, setBatches] = useState<CandidateBatch[]>([]);
@@ -222,16 +232,26 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
     const currentRun = runId.current;
     const total = retrySkipped ? queue.length : eligibleRows.length;
     const completedBefore = total - queue.length;
-    setGenerateProgress({ done: completedBefore, total });
+    let doneCount = completedBefore;
+    setGenerateProgress({ done: doneCount, total });
     const activePlans = [...batches];
-    try {
-      for (let offset = 0; offset < queue.length && !stopAfterBatch.current; offset += batchSize) {
+    const chunks: SelectionTitleAiRow[][] = [];
+    for (let offset = 0; offset < queue.length; offset += batchLimit) {
+      chunks.push(queue.slice(offset, offset + batchLimit));
+    }
+    let cursor = 0;
+    let firstError: unknown = null;
+    const runWorker = async () => {
+      while (!stopAfterBatch.current && !firstError) {
         if (activePlans.some(batch => batch.rows.length && Date.parse(batch.expiresAt) - Date.now() <= 3 * 60 * 1000)) {
           setNow(Date.now());
           setError("候选即将过期，请先确认已生成内容，再继续剩余款式；已过期的候选请移除后重新生成。");
+          stopAfterBatch.current = true;
           break;
         }
-        const group = queue.slice(offset, offset + batchSize);
+        const index = cursor++;
+        if (index >= chunks.length) break;
+        const group = chunks[index];
         wakeSubscriptionInference();
         const response = await request("/style-selections/ai-titles/generate", "POST", {
           rowIds: group.map(row => row.id), targetKeys: fieldKeys, mode, strictness,
@@ -258,11 +278,23 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
           id, xutiStyleNo, reason: reasons.get(id) || "本次未返回可用候选",
         }));
         activePlans.push(next);
+        doneCount += group.length;
         setBatches(current => [...current, next]);
         setCompletedIds(current => [...new Set([...current, ...completed])]);
         setSkippedRows(current => [...current.filter(row => !completed.has(row.id)), ...skippedGroup]);
-        setGenerateProgress({ done: completedBefore + offset + group.length, total });
+        setGenerateProgress({ done: Math.min(total, doneCount), total });
         setNow(Date.now());
+      }
+    };
+    try {
+      const workerCount = Math.max(1, Math.min(concurrency, chunks.length));
+      const outcomes = await Promise.allSettled(
+        Array.from({ length: workerCount }, () => runWorker()),
+      );
+      const rejected = outcomes.find(item => item.status === "rejected") as PromiseRejectedResult | undefined;
+      if (rejected) {
+        firstError = rejected.reason;
+        throw rejected.reason;
       }
     } catch (error) { if (currentRun === runId.current) setError(`${errorLead(error)}。已生成的候选已保留。${retrySkipped ? "可重试跳过款式。" : "可继续生成剩余款式。"}`); }
     finally {
@@ -345,12 +377,13 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
         <Button type="primary" disabled={!checkedTitles.length || invalidChecked} title={invalidRowIssues.length ? `有 ${invalidRowIssues.length} 款候选存在待核对问题，请点击上方「定位」修改或一键取消勾选问题项` : undefined} onClick={() => void apply()}>{mode === "blank" ? `确认填补 ${checkedTitles.length} 个空白单元格` : `确认更新 ${checkedTitles.length} 个标题单元格`}</Button>
       </>}
     </Space>}>
-    <div className="selection-title-ai-scope">范围：{scopeLabel || "当前筛选结果"} · {eligibleRows.length} 款{mode === "blank" ? "有空白标题" : "符合处理条件"} · 每批最多 10 款，自动分批处理</div>
+    <div className="selection-title-ai-scope">范围：{scopeLabel || "当前筛选结果"} · {eligibleRows.length} 款{mode === "blank" ? "有空白标题" : "符合处理条件"} · 每批最多 {batchLimit} 款{concurrency > 1 ? `（${concurrency} 路并行）` : "，自动分批处理"}</div>
     <Alert type="info" showIcon title="先生成候选，核对后保存" description={`生成会将有权查看的商品成分、类目、现有描述、图片、所属系列、已有款名及少量标题示例发送至 已配置的智能服务，并产生 API 费用。${mode === "blank" ? "已有标题保留" : "确认后替换勾选单元格的原文"}；季节、材质、工艺等必须有资料依据。`} />
     {status && !status.ready && <Alert className="selection-title-ai-alert" type="warning" showIcon title={assistantPublicText(status.message || "AI 服务尚未配置")} action={<Space size={6}><Button size="small" loading={statusLoading} onClick={() => void checkStatus()}>重新检查</Button>{canConfigureAi && onConfigureAi ? <Button size="small" onClick={onConfigureAi}>配置 AI 服务</Button> : null}</Space>} description={status.message?.includes("个人订阅主通道") ? "若已配置「个人订阅主通道」，请保持小序桌面端登录在线后点击「重新检查」；若需改用云端模型，请在「AI 模型管理」手动指定。" : "请联系有系统设置权限的管理员配置 AI 服务后重试。"} />}
     {!status && !statusLoading && <Button size="small" onClick={() => void checkStatus()}>重新检查 AI 服务</Button>}
     <div className="selection-title-ai-options">
       <Space wrap className="selection-title-ai-mode"><strong>处理方式</strong><Select aria-label="标题处理方式" value={mode} disabled={settingsLocked} options={modeOptions} onChange={next => { setMode(next); if (next === "complete") setFieldKeys(fields.filter(field => field.label === "长标题").map(field => field.key)); }} /><strong>生成规则</strong><Select aria-label="标题生成规则" value={strictness} disabled={settingsLocked} options={strictnessOptions} onChange={setStrictness} /></Space>
+      <Space wrap className="selection-title-ai-mode"><strong>每批数量</strong><Select aria-label="每批处理数量" value={batchLimit} disabled={settingsLocked} options={batchSizeOptions} onChange={setBatchLimit} /><strong>生成速度</strong><Select aria-label="标题生成并发" value={concurrency} disabled={settingsLocked} options={concurrencyOptions} onChange={setConcurrency} /></Space>
       <p className="selection-title-ai-mode-help">{mode === "blank" ? "只填补空白标题，保留已有内容。" : mode === "complete" ? "仅处理空白或不足 30 字符的长标题，基于原文补到恰好 30 字符；汉字、数字、标点均计入，已有 30 字符及以上的标题跳过。" : "仅处理已有内容的标题，保留有依据的原意并完善表达；空白单元格跳过。"}</p>
       <Space wrap><strong>处理字段</strong>{fields.map(field => <Checkbox key={field.key} checked={fieldKeys.includes(field.key)} disabled={settingsLocked || (mode === "complete" && field.label !== "长标题") || (!!fieldIssue(field, mode, strictness) && !fieldKeys.includes(field.key))} onChange={event => setFieldKeys(current => event.target.checked ? [...current, field.key] : current.filter(key => key !== field.key))}>{field.label}{field.label === "长标题" ? mode === "complete" ? `（补全至 ${SELECTION_AI_TITLE_COMPLETION_CHARACTERS} 字符；` : strictness === "flexible" ? `（至少 ${SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS} 字符；` : `（至少 ${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS} 字符；` : "（"}{field.textConfig ? `最多 ${field.textConfig.maxLength}${field.textConfig.countMode === "han" ? "汉字" : "字符"}）` : `默认最多 ${field.label === "短标题" ? 30 : 60} 字符）`}</Checkbox>)}</Space>
       {!!incompatibleFields.length && <Alert className="selection-title-ai-alert" type="warning" showIcon title={incompatibleFields.map(field => fieldIssue(field, mode, strictness)).join("；")} description={mode === "complete" ? "请先调整字段字符上限，或切换其他处理方式。" : invalidSelectedFields ? "当前不能生成长标题；也可取消勾选长标题，仅生成短标题。" : "长标题暂不可勾选；短标题可按原有上限独立生成。"} />}

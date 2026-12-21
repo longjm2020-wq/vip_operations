@@ -99,6 +99,8 @@ export interface ExecuteChatFallbackOptions {
   tier?: SubscriptionTaskTier;
   /** 订阅自由路由是否启用联网实时检索（search: "live"）。 */
   search?: boolean;
+  /** 非员工批量任务是否启用订阅主通道多账号并行队列。 */
+  parallel?: boolean;
   excludedModelIds?: Iterable<string>;
   validateResponse?: (payload: Row, candidate: QuotaChatCandidate) => boolean;
   onAllFailed?: (info: {
@@ -633,6 +635,7 @@ export async function executeChatWithQuotaFallback(
       {
         tier: options.tier,
         search: options.search,
+        parallel: options.parallel,
       },
     );
     if (subscriptionAttempt.outcome === "ok") {
