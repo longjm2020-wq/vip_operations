@@ -68,7 +68,7 @@ vi.mock("../../apps/api/src/modules/analytics/secrets.js", () => ({
   encryptionReady: () => fixture.encrypted,
   encryptSecret: (v: string) => "encrypted:" + v,
   decryptSecret: (v?: string) =>
-    typeof v === "string" && v.startsWith("encrypted:sk-")
+    typeof v === "string" && (v.startsWith("encrypted:sk-") || v.startsWith("encrypted:{"))
       ? v.slice("encrypted:".length)
       : "test-secret-never-return",
 }));
@@ -723,7 +723,7 @@ describe("Qwen segmented speech and dictation (disabled)", () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("supports Bailian qwen-audio-3.1-tts-plus speech configuration and Runware multimodal dictation when ready", async () => {
+  it("supports Bailian qwen-audio-3.1-tts-plus speech configuration and independent Bailian ASR dictation", async () => {
     await fixture.database!.exec(
       "UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='encrypted:sk-bailian-test-key-123456',qwen_workspace_id='ws-voicefixture' WHERE id=1",
     );
@@ -743,31 +743,15 @@ describe("Qwen segmented speech and dictation (disabled)", () => {
       ready: true,
     });
 
-    await fixture.database!.exec(`
-      UPDATE runware_settings
-      SET enabled=true,
-          api_key_encrypted='encrypted:rw-dictation-key',
-          verified_at=now(),
-          catalog_at=now(),
-          model_catalog='[{"model":"google-gemini-4-carbon","name":"Gemini 4 Carbon","type":"chat","vision":true,"tools":true,"structured":true,"available":true}]'::jsonb
-      WHERE id=1
-    `);
-
     const dictationState = await readDictationStatus(actor());
     expect(dictationState.ready).toBe(true);
-    expect(dictationState.message).toContain("Runware");
+    expect(dictationState.message).toContain("阿里云百炼");
 
     vi.mocked(fetch).mockResolvedValueOnce(
       new Response(
         JSON.stringify({
-          id: "rw-dictation-1",
-          model: "google:gemini@4-carbon",
-          choices: [
-            {
-              finish_reason: "stop",
-              message: { content: "帮我查一下今天的销量" },
-            },
-          ],
+          request_id: "bailian-dictation-1",
+          output: { sentence: { text: "帮我查一下今天的销量" } },
         }),
         { status: 200 },
       ),
@@ -780,7 +764,7 @@ describe("Qwen segmented speech and dictation (disabled)", () => {
     expect(transcribed).toEqual({ text: "帮我查一下今天的销量" });
 
     await fixture.database!.exec(
-      "UPDATE runware_settings SET enabled=false WHERE id=1; UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='existing-qwen-key',qwen_workspace_id='ws-test' WHERE id=1",
+      "UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='existing-qwen-key',qwen_workspace_id='ws-test' WHERE id=1",
     );
   });
 });
@@ -807,7 +791,7 @@ describe("Bailian ASR dictation, explicit browser_dictation binding, and migrati
     expect(status.message).toContain("AI 模型管理");
   });
 
-  it("uses Bailian qwen3-asr-flash for dictation when Bailian Beijing credentials are configured", async () => {
+  it("uses Bailian 3.1 ASR for dictation with the documented Beijing workspace endpoint", async () => {
     await fixture.database!.exec(
       "UPDATE assistant_voice_settings SET provider='bailian',enabled=true,api_key_encrypted=NULL,verified_at=NULL WHERE id=1; UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='encrypted:sk-bailian-asr-test-12345',qwen_workspace_id='ws-asrfixture' WHERE id=1",
     );
@@ -815,7 +799,7 @@ describe("Bailian ASR dictation, explicit browser_dictation binding, and migrati
     expect(status).toEqual({
       ready: true,
       maxSeconds: 25,
-      message: "听写已就绪（阿里云百炼语音识别）",
+      message: "听写已配置（阿里云百炼语音识别，权限以实际调用为准）",
     });
 
     vi.mocked(fetch).mockResolvedValueOnce(
@@ -823,14 +807,7 @@ describe("Bailian ASR dictation, explicit browser_dictation binding, and migrati
         JSON.stringify({
           request_id: "asr-req-1",
           output: {
-            choices: [
-              {
-                finish_reason: "stop",
-                message: {
-                  content: [{ text: "请用桌面副驾预演模式演示打开记事本" }],
-                },
-              },
-            ],
+            sentence: { text: "请用桌面副驾预演模式演示打开记事本" },
           },
         }),
         { status: 200 },
@@ -844,20 +821,179 @@ describe("Bailian ASR dictation, explicit browser_dictation binding, and migrati
     expect(result).toEqual({ text: "请用桌面副驾预演模式演示打开记事本" });
     const [url, init] = vi.mocked(fetch).mock.calls[0];
     expect(String(url)).toBe(
-      "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+      "https://ws-asrfixture.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
     );
-    expect((init?.headers as Record<string, string>)["X-DashScope-WorkSpace"]).toBe(
-      "ws-asrfixture",
+    expect((init?.headers as Record<string, string>)["X-DashScope-SSE"]).toBe(
+      "disable",
     );
     expect((init?.headers as Record<string, string>).Authorization).toBe(
       "Bearer sk-bailian-asr-test-12345",
     );
     const payload = JSON.parse(String(init?.body));
-    expect(payload.model).toBe("qwen3-asr-flash");
-    expect(payload.parameters?.asr_options?.enable_itn).toBe(true);
-    expect(payload.input?.messages?.[1]?.content?.[0]?.audio).toMatch(
-      /^data:audio\/wav;base64,/,
+    expect(payload.model).toBe("qwen-audio-3.1-asr-flash");
+    expect(payload.parameters).toEqual({ format: "wav", sample_rate: "24000" });
+    expect(
+      payload.input?.messages?.[0]?.content?.[0]?.input_audio?.data,
+    ).toMatch(/^data:audio\/wav;base64,/);
+  });
+
+  it("retries an explicitly denied ASR model on the authorized legacy model; never sends chat", async () => {
+    await fixture.database!.exec(
+      "UPDATE assistant_voice_settings SET provider='bailian',enabled=true,api_key_encrypted=NULL,verified_at=NULL WHERE id=1; UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='encrypted:sk-bailian-asr-test-12345',qwen_workspace_id='ws-asrfixture' WHERE id=1",
     );
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: "AccessDenied",
+            message: "Access denied by API-Key restrictions.",
+          }),
+          { status: 403 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            output: {
+              choices: [
+                {
+                  finish_reason: "stop",
+                  message: { content: [{ text: "测试听写" }] },
+                },
+              ],
+            },
+            usage: { input_tokens: 10, output_tokens: 3, total_tokens: 13 },
+          }),
+          { status: 200 },
+        ),
+      );
+    const result = await runVoiceDictation(
+      actor(),
+      { id: randomUUID(), audio: audio() },
+      new AbortController().signal,
+    );
+    expect(result).toEqual({ text: "测试听写" });
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.map(([, init]) => JSON.parse(String(init?.body)).model),
+    ).toEqual(["qwen-audio-3.1-asr-flash", "qwen3-asr-flash"]);
+    expect(fixture.send).not.toHaveBeenCalled();
+  });
+
+  it("tries the distinct saved realtime key when the dedicated TTS key lacks ASR grants", async () => {
+    await fixture.database!.exec(
+      "UPDATE assistant_voice_settings SET provider='bailian',enabled=true,api_key_encrypted=NULL,verified_at=NULL WHERE id=1; UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='encrypted:sk-saved-asr-test-1234',qwen_workspace_id='ws-savedfixture' WHERE id=1",
+    );
+    await fixture.database!.exec(
+      "CREATE TABLE aigc_settings(id int PRIMARY KEY,config jsonb,secrets_encrypted text,revision int,updated_at timestamptz DEFAULT now())",
+    );
+    try {
+      await fixture.database!.query(
+        "INSERT INTO aigc_settings VALUES(1,$1::jsonb,$2,1,now())",
+        [
+          JSON.stringify({ bailianVoiceWorkspaceId: "ws-voicefixture" }),
+          "encrypted:" +
+            JSON.stringify({
+              BAILIAN_VOICE_API_KEY: "sk-voice-only-demo-1234",
+            }),
+        ],
+      );
+      const denied = () =>
+        new Response(JSON.stringify({ code: "AccessDenied" }), { status: 403 });
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(denied())
+        .mockResolvedValueOnce(denied())
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              output: { sentence: { text: "备用语音连接成功" } },
+              usage: { input_tokens: 6, output_tokens: 4, total_tokens: 10 },
+            }),
+            { status: 200 },
+          ),
+        );
+      await expect(
+        runVoiceDictation(
+          actor(),
+          { id: randomUUID(), audio: audio() },
+          new AbortController().signal,
+        ),
+      ).resolves.toEqual({ text: "备用语音连接成功" });
+      expect(
+        vi
+          .mocked(fetch)
+          .mock.calls.map(([url]) => new URL(String(url)).hostname),
+      ).toEqual([
+        "ws-voicefixture.cn-beijing.maas.aliyuncs.com",
+        "ws-voicefixture.cn-beijing.maas.aliyuncs.com",
+        "ws-savedfixture.cn-beijing.maas.aliyuncs.com",
+      ]);
+      expect(fetch).toHaveBeenCalledTimes(3);
+    } finally {
+      await fixture.database!.exec("DROP TABLE aigc_settings");
+    }
+  });
+  it("reports actionable ASR permission failure and deduplicates the same saved credential", async () => {
+    await fixture.database!.exec(
+      "UPDATE assistant_voice_settings SET provider='bailian',enabled=true,api_key_encrypted=NULL,verified_at=NULL WHERE id=1; UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='encrypted:sk-bailian-asr-test-12345',qwen_workspace_id='ws-asrfixture' WHERE id=1",
+    );
+    await fixture.database!.query(
+      "INSERT INTO ai_relay_stations(id,name,base_url,protocol,enabled,api_key_encrypted,models_snapshot,probe_stats) VALUES($1::uuid,'AiHubMix','https://aihubmix.com/v1','openai',true,'encrypted:sk-hub-test','[]'::jsonb,'{}'::jsonb)",
+      [randomUUID()],
+    );
+    vi.mocked(fetch).mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            code: "AccessDenied",
+            message: "Access denied by API-Key restrictions.",
+          }),
+          { status: 403 },
+        ),
+    );
+    await expect(
+      runVoiceDictation(
+        actor(),
+        { id: randomUUID(), audio: audio() },
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({
+      response: {
+        error: {
+          code: "VOICE_ASR_PERMISSION",
+          message: expect.stringContaining("API Key"),
+        },
+      },
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fixture.send).not.toHaveBeenCalled();
+  });
+
+  it("does not replay an ambiguous ASR network failure or rate-limit failure", async () => {
+    await fixture.database!.exec(
+      "UPDATE assistant_voice_settings SET provider='bailian',enabled=true,api_key_encrypted=NULL,verified_at=NULL WHERE id=1; UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='encrypted:sk-bailian-asr-test-12345',qwen_workspace_id='ws-asrfixture' WHERE id=1",
+    );
+    vi.mocked(fetch).mockResolvedValueOnce(new Response("{}", { status: 429 }));
+    await expect(
+      runVoiceDictation(
+        actor(),
+        { id: randomUUID(), audio: audio() },
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({
+      response: { error: { code: "VOICE_PROVIDER" } },
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError("network"));
+    await expect(
+      runVoiceDictation(
+        actor(),
+        { id: randomUUID(), audio: audio() },
+        new AbortController().signal,
+      ),
+    ).rejects.toThrow("network");
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("allows explicit browser_dictation binding to an AiHubMix allowlisted model", async () => {

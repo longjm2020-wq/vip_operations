@@ -18,7 +18,7 @@ import {
   realtimeModel,
   qwenRealtimeModel,
 } from "../../../packages/contracts/src/assistant-realtime.js";
-import { bailianSpeechModel } from "../../../packages/contracts/src/assistant-voice.js";
+import { bailianAsrModels, bailianSpeechModel } from "../../../packages/contracts/src/assistant-voice.js";
 import { isCompatibleModelId } from "./ai-chat-response.js";
 import { aigcModelManagement } from "../../../packages/aigc-engine/model-management.mjs";
 import {
@@ -390,32 +390,24 @@ export async function aiModelManagement(
     }
     if (feature.kind === "audio") {
       row.mode = "voice";
-      row.model = `${bailianSpeechModel}（朗读） + 算力中转站多模态（转写）`;
+      row.model =
+        bailianSpeechModel +
+        "（朗读） + " +
+        bailianAsrModels.join(" / ") +
+        "（转写）";
       row.source = effectiveBailianVoice
-        ? `百炼北京 · ${effectiveBailianVoice.workspaceId}.cn-beijing.maas.aliyuncs.com + ${activeRelayStation?.name || "算力中转站"}`
-        : `阿里云百炼北京 + ${activeRelayStation?.name || "算力中转站"}`;
-      const bailianReadyNow = Boolean(effectiveBailianVoice);
-      if (bailianReadyNow && hasReadyRelay) {
-        const recentOk =
-          last?.status === "success" &&
-          new Date(last.completed_at).getTime() >
-            new Date(effectiveBailianVoice?.updatedAt || 0).getTime();
-        row.status = recentOk ? "ready" : "configured";
-        row.statusText = recentOk
-          ? "最近调用成功"
-          : "百炼朗读与算力中转站转写已就绪";
-      } else if (bailianReadyNow) {
-        row.status = "configured";
-        row.statusText = "百炼朗读已就绪；请接通 AiHubMix 等算力中转站以启用转写";
-      } else if (hasReadyRelay) {
-        row.status = "unconfigured";
-        row.statusText = "算力中转站转写已就绪；请配置百炼北京密钥以启用朗读";
-      } else {
-        row.status = "unconfigured";
-        row.statusText = "请配置百炼北京密钥与 AiHubMix 等算力中转站";
-      }
+        ? "百炼北京 · " +
+          effectiveBailianVoice.workspaceId +
+          ".cn-beijing.maas.aliyuncs.com"
+        : "阿里云百炼北京";
+      row.status = effectiveBailianVoice ? "configured" : "unconfigured";
+      row.statusText = effectiveBailianVoice
+        ? "百炼连接已配置；朗读与语音识别模型分别按实际调用验证"
+        : "请配置百炼北京业务空间及语音密钥";
+      if (last?.status === "failed" && effectiveBailianVoice)
+        row.statusText = "最近语音调用失败；请检查对应模型的授权与用量";
       row.usageNote +=
-        " 朗读已切换至百炼北京 qwen-audio-3.1-tts-plus，转写已切换至算力中转站多模态模型；原分段语音历史用量保留查询。";
+        " ASR 与朗读沿用各自模型的实际供应商回执，权限拒绝后的备用调用同样计量。";
       return row;
     }
     if (feature.kind === "realtime") {
@@ -733,6 +725,42 @@ export async function aiModelManagement(
           ? "原模型已移除，请切回「个人订阅主通道 · 智能路由」或手动改选可用模型"
           : "原渠道已移除或型号不满足功能能力，请改选可用模型";
       }
+    }
+    if (
+      feature.id === "browser_dictation" &&
+      !row.selection &&
+      effectiveBailianVoice
+    ) {
+      row.model = bailianAsrModels.join(" / ");
+      row.source = "阿里云百炼北京（已配置的语音连接）";
+      row.status = "configured";
+      row.statusText = "ASR 已配置，待实际识别验证";
+      const credentials = [bailianVoice, savedBailianVoice].filter(Boolean);
+      const matches = credentials.some(
+        (credential) =>
+          credential &&
+          last?.source ===
+            credential.workspaceId + ".cn-beijing.maas.aliyuncs.com" &&
+          new Date(last.completed_at).getTime() >=
+            new Date(credential.updatedAt || 0).getTime(),
+      );
+      if (matches && bailianAsrModels.some((model) => model === last?.model)) {
+        if (last?.status === "success") {
+          row.status = "ready";
+          row.statusText = "最近语音识别成功";
+        } else if (last?.status === "failed") {
+          row.statusText = "最近语音识别失败；请检查 API Key 的 ASR 模型权限";
+        }
+      }
+      if (row.choices[0]?.value === "") {
+        row.choices[0] = {
+          ...row.choices[0],
+          label: "百炼语音识别（系统默认）",
+          source: row.source,
+          boundary: "模型授权拒绝时尝试已配置备用语音线路；AiHubMix 仅手动指定",
+        };
+      }
+      return row;
     }
     const automatic =
       !row.selection &&

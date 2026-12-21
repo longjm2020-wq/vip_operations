@@ -700,7 +700,7 @@ describe("AI model administration and real routing", () => {
       }),
     ).rejects.toMatchObject(errorCode("AI_MODEL_UNAVAILABLE"));
   });
-  it("switches segmented voice_audio and speech/clone rows to Bailian + Runware while preserving historical character usage and avoiding stale failure stickiness on product_titles", async () => {
+  it("reports Bailian ASR and TTS independently while preserving historical character usage", async () => {
     await fixture.db!.exec(
       `UPDATE assistant_voice_settings SET enabled=true,provider='bailian',model='qwen-audio-3.1-tts-plus'; UPDATE aigc_settings SET config='{"bailianWorkspaceId":"ws-voicefixture"}'::jsonb,updated_at=now()-interval '1 minute' WHERE id=1`,
     );
@@ -713,35 +713,51 @@ describe("AI model administration and real routing", () => {
       [randomUUID()],
     );
     const view = await aiModelManagement(admin());
-    expect(view.features.find((f) => f.id === "browser_dictation")).toMatchObject({
+    expect(
+      view.features.find((f) => f.id === "browser_dictation"),
+    ).toMatchObject({
       mode: "select",
-      model: runwareDefault,
+      model: "qwen-audio-3.1-asr-flash / qwen3-asr-flash",
       status: "configured",
     });
     const voice = view.features.find((f) => f.id === "voice_audio")!;
-    expect(voice.model).toBe("qwen-audio-3.1-tts-plus（朗读） + Runware 多模态（转写）");
+    expect(voice.model).toBe(
+      "qwen-audio-3.1-tts-plus（朗读） + qwen-audio-3.1-asr-flash / qwen3-asr-flash（转写）",
+    );
     expect(voice.status).toBe("configured");
-    expect(voice.source).toContain("ws-voicefixture.cn-beijing.maas.aliyuncs.com");
+    expect(voice.source).toContain(
+      "ws-voicefixture.cn-beijing.maas.aliyuncs.com",
+    );
     expect(voice.usage).toMatchObject({
       inputCharacters: 8,
       unknown: 0,
       amounts: [],
     });
-    expect(view.features.find((f) => f.id === "agentai_speech")?.status).not.toBe("disabled");
-    expect(view.features.find((f) => f.id === "agentai_voice_clone")?.status).not.toBe("disabled");
-    expect(view.features.find((f) => f.id === "product_titles")?.statusText).not.toContain("最近调用失败");
+    expect(
+      view.features.find((f) => f.id === "agentai_speech")?.status,
+    ).not.toBe("disabled");
+    expect(
+      view.features.find((f) => f.id === "agentai_voice_clone")?.status,
+    ).not.toBe("disabled");
+    expect(
+      view.features.find((f) => f.id === "product_titles")?.statusText,
+    ).not.toContain("最近调用失败");
     expect(JSON.stringify(view)).not.toMatch(/sk-voice-fixture|qwen-key/);
 
     await fixture.db!.query(
-      "INSERT INTO ai_model_usage(id,feature_id,source,model,response_model,status,completed_at) VALUES($1::uuid,'product_titles','api.runware.ai',$2,'google:gemini@4-carbon','success',now()+interval '1 minute')",
-      [randomUUID(), runwareDefault],
+      "INSERT INTO ai_model_usage(id,feature_id,source,model,status,completed_at) VALUES($1::uuid,'browser_dictation','ws-voicefixture.cn-beijing.maas.aliyuncs.com','qwen-audio-3.1-asr-flash','success',now()+interval '1 minute')",
+      [randomUUID()],
     );
     const afterSuccess = await aiModelManagement(admin());
-    expect(afterSuccess.features.find((f) => f.id === "product_titles")).toMatchObject({
+    expect(
+      afterSuccess.features.find((f) => f.id === "browser_dictation"),
+    ).toMatchObject({
       status: "ready",
-      statusText: "最近调用成功",
+      statusText: "最近语音识别成功",
     });
-    await fixture.db!.exec("UPDATE aigc_settings SET config='{}'::jsonb WHERE id=1");
+    await fixture.db!.exec(
+      "UPDATE aigc_settings SET config='{}'::jsonb WHERE id=1",
+    );
   });
   it("changes persisted defaults, enforces compare-and-save, and does not rewrite other functions", async () => {
     const c = admin();

@@ -212,7 +212,7 @@ export const aiFeatures = [
     group: "语音",
     href: "/my-workspace?assistant=voice",
     boundary:
-      "朗读与对话音频文件输出（generate_audio，生成可播放下载 MP3）均使用阿里云百炼北京 qwen-audio-3.1-tts-plus（支持内置音色与长文自动分段拼接），分段录音转写使用算力中转站多模态模型；自动复用已配置的百炼北京与算力中转站连接。",
+      "朗读与对话音频文件输出（generate_audio，生成可播放下载 MP3）均使用阿里云百炼北京 qwen-audio-3.1-tts-plus（支持内置音色与长文自动分段拼接），分段录音优先使用已配置的百炼北京 qwen-audio-3.1-asr-flash；授权拒绝时尝试 qwen3-asr-flash、不同的已保存百炼连接，再尝试已配置的非 AiHubMix 中转站。",
     kind: "audio",
   },
   {
@@ -221,7 +221,7 @@ export const aiFeatures = [
     group: "语音",
     href: "/my-workspace?assistant=chat",
     boundary:
-      "使用已验证的算力中转站多模态模型（默认优先 Gemini 4）对麦克风录音进行逐字转写，只返回可编辑文字，不直接发送或执行操作。",
+      "默认使用百炼北京 qwen-audio-3.1-asr-flash，授权拒绝时尝试 qwen3-asr-flash 和另一已保存百炼连接，再尝试已配置的非 AiHubMix 中转站。管理员可独立绑定支持音频的中转站模型；转写仅返回可编辑文字，不直接发送或执行操作。",
     kind: "vision",
   },
   {

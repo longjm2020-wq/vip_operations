@@ -3,6 +3,10 @@ import { qwenWorkspaceIdSchema } from "./assistant-realtime.js";
 export const qwenDictationModel = "qwen3.8-omni-flash";
 export const qwenSpeechModel = "qwen3-tts-flash";
 export const bailianSpeechModel = "qwen-audio-3.1-tts-plus";
+export const bailianAsrModels = [
+  "qwen-audio-3.1-asr-flash",
+  "qwen3-asr-flash",
+] as const;
 export const bailianSystemSpeechVoices = [
   "longanhuan",
   "longanyang",
