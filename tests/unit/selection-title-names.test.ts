@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inferTitleName, replaceTitleName, titleNameConflict, titleNameIssue, type TitleNameOwner } from "../../packages/contracts/src/selection-title-names.js";
+import { inferTitleName, replaceTitleName, titleContainsName, titleNameConflict, titleNameIssue, type TitleNameOwner } from "../../packages/contracts/src/selection-title-names.js";
 
 const owner = (id: string, name: string, series = ""): TitleNameOwner => ({ id, style: `STYLE-${id}`, series, names: [name], titles: [`【含羊绒】${name}秋冬圆领外套`] });
 describe("product poetic names", () => {
@@ -25,5 +25,12 @@ describe("product poetic names", () => {
     expect(replaceTitleName("【含羊绒】云绮叙秋冬圆领外套", "云绮叙", "听风吟")).toBe("【含羊绒】听风吟秋冬圆领外套");
     expect(replaceTitleName("云绮叙圆领外套", "云绮叙", "花序")).toBe("花序圆领外套");
     expect(replaceTitleName("【含羊绒】秋冬圆领外套", "", "花序")).toBe("【含羊绒】花序秋冬圆领外套");
+    expect(replaceTitleName("【含羊绒】新中式云绮叙圆领外套", "云绮叙", "听风吟")).toBe("【含羊绒】新中式听风吟圆领外套");
+    expect(replaceTitleName("【含羊绒】秋冬圆领外套", "云绮叙", "听风吟")).toBe("【含羊绒】秋冬圆领外套");
+  });
+  it("detects name inclusion in flexible mode regardless of leading position", () => {
+    expect(titleContainsName("【含羊绒】新中式云绮叙圆领外套", "云绮叙")).toBe(true);
+    expect(titleContainsName("【云绮叙】纯文字描述", "云绮叙")).toBe(false);
+    expect(titleContainsName("【含羊绒】圆领外套", "")).toBe(false);
   });
 });

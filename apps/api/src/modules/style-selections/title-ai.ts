@@ -500,7 +500,7 @@ export async function applyTitles(c: Context, input: unknown) {
       const owner = titleNameOwner(source, current.fields);
       const nameIssue = (signed.poeticName && !name ? "款名/别名须为 2–4 个汉字" : titleNameIssue(name)) || (name ? titleNameConflict(name, owner, naming.records) : "");
       if (nameIssue) fail("AI_TITLE_NAME_CONFLICT", nameIssue, 409);
-      if (name && change.titles.some(title => !titleStartsWithName(title.value, name))) fail("VALIDATION_ERROR", "请通过款名输入框统一修改名字，长短标题须使用相同款名", 400);
+      if (strictness !== "flexible" && name && change.titles.some(title => !titleStartsWithName(title.value, name))) fail("VALIDATION_ERROR", "请通过款名输入框统一修改名字，长短标题须使用相同款名", 400);
       for (const title of change.titles) {
         const field = current.targets.find(field => field.key === title.key)!;
         if (!selectionTitleTargetEligible(mode, titleKind(field)!, cell(source, title.key))) fail("AI_SOURCE_CHANGED", "目标标题已不符合本次处理方式，请重新生成；本次没有写入任何标题", 409);

@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /** The AI long-title minimum always counts original Unicode code points. */
 export const SELECTION_AI_LONG_TITLE_MIN_CHARACTERS = 29;
-export const SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS = 18;
+export const SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS = 28;
 export const SELECTION_AI_TITLE_COMPLETION_CHARACTERS = 30;
 export const selectionTitleAIModeSchema = z.enum(["blank", "complete", "improve"]);
 export type SelectionTitleAIMode = z.infer<typeof selectionTitleAIModeSchema>;

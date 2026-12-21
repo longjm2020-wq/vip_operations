@@ -12,8 +12,15 @@ export function titleStartsWithName(value: string, name: string) {
   const body = titleNameBody(value);
   return !!name && (body.startsWith(name) || body.replace(seasons, "").startsWith(name));
 }
+/** 判断标题正文（去除卖点方括号后）是否包含指定款名，用于灵活模式辅助核对。 */
+export function titleContainsName(value: string, name: string) {
+  const normalized = normalizeTitleName(name);
+  return !!normalized && titleNameBody(value).includes(normalized);
+}
 export function replaceTitleName(value: string, previous: string, next: string) {
-  if (previous && !titleStartsWithName(value, previous)) return value;
+  if (previous && !titleStartsWithName(value, previous)) {
+    return value.includes(previous) ? value.replace(previous, next) : value;
+  }
   const prefix = value.match(/^\s*(?:【[^】]*】|\[[^\]]*\])\s*/u)?.[0] || "";
   return prefix + (previous ? value.slice(prefix.length).replace(previous, next) : next + value.slice(prefix.length));
 }

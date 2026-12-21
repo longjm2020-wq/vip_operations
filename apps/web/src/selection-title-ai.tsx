@@ -125,10 +125,30 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
     if (row.poeticName === undefined) return "";
     const name = normalizeTitleName(row.poeticName), owner = nameOwners.find(owner => owner.id === row.id);
     return (!name ? "款名/别名须为 2–4 个汉字" : titleNameIssue(name)) ||
-      (row.titles.some(title => title.checked && !titleStartsWithName(title.value, name)) ? "长短标题须使用相同款名，请通过款名输入框统一修改" : "") ||
+      (strictness === "strict" && row.titles.some(title => title.checked && !titleStartsWithName(title.value, name)) ? "长短标题须使用相同款名，请通过款名输入框统一修改" : "") ||
       (owner ? titleNameConflict(name, owner, nameOwners) : "");
   };
-  const invalidChecked = checkedTitles.some(title => !!cellIssue(title, strictness)) || candidates.some(({ batch, row }) => !expired(batch) && row.titles.some(title => title.checked) && !!nameIssue(row));
+  const invalidRowIssues = candidates.flatMap(({ batch, row }, index) => {
+    if (expired(batch)) return [];
+    const checkedInRow = row.titles.filter(title => title.checked);
+    if (!checkedInRow.length) return [];
+    const rowNameIssue = nameIssue(row);
+    const invalidCells = checkedInRow.flatMap(title => {
+      const issue = cellIssue(title, strictness);
+      return issue ? [{ key: title.key, label: title.label, issue }] : [];
+    });
+    if (!rowNameIssue && !invalidCells.length) return [];
+    return [{
+      planToken: batch.planToken,
+      id: row.id,
+      xutiStyleNo: row.xutiStyleNo,
+      page: Math.floor(index / pageSize) + 1,
+      rowNameIssue,
+      invalidCells,
+      reasons: [rowNameIssue, ...invalidCells.map(cell => `${cell.label}：${cell.issue}`)].filter(Boolean),
+    }];
+  });
+  const invalidChecked = invalidRowIssues.length > 0;
   const incompatibleFields = fields.filter(field => !!fieldIssue(field, mode, strictness));
   const invalidSelectedFields = incompatibleFields.some(field => fieldKeys.includes(field.key));
   const generated = new Set(completedIds);
@@ -262,6 +282,23 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
         titles: row.titles.map(title => ({ ...title, value: replaceTitleName(title.value, row.poeticName || "", value) })) }),
     }));
   };
+  const uncheckInvalidRows = () => {
+    if (running.current || !invalidRowIssues.length) return;
+    const issueMap = new Map(invalidRowIssues.map(item => [`${item.planToken}:${item.id}`, item]));
+    setBatches(current => current.map(batch => ({
+      ...batch,
+      rows: batch.rows.map(row => {
+        const hit = issueMap.get(`${batch.planToken}:${row.id}`);
+        if (!hit) return row;
+        if (hit.rowNameIssue) {
+          return { ...row, titles: row.titles.map(title => ({ ...title, checked: false })) };
+        }
+        const badKeys = new Set(hit.invalidCells.map(cell => cell.key));
+        return { ...row, titles: row.titles.map(title => badKeys.has(title.key) ? { ...title, checked: false } : title) };
+      }),
+    })));
+    message.success(`已取消勾选 ${invalidRowIssues.length} 款问题项，可直接确认填补其余有效单元格`);
+  };
   const apply = async () => {
     if (running.current || !checkedTitles.length || invalidChecked) return;
     const selected = batches.filter(batch => !expired(batch)).map(batch => ({
@@ -305,7 +342,7 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
         {!!expiredBatches.length && <Button onClick={removeExpired}>移除过期候选</Button>}
         {!!completedIds.length && <Button onClick={clear}>清空候选</Button>}
         <Button disabled={!generationReady || !remaining.length} onClick={() => void generate()}>{completedIds.length ? "继续生成剩余款式" : "生成候选标题"}</Button>
-        <Button type="primary" disabled={!checkedTitles.length || invalidChecked} onClick={() => void apply()}>{mode === "blank" ? `确认填补 ${checkedTitles.length} 个空白单元格` : `确认更新 ${checkedTitles.length} 个标题单元格`}</Button>
+        <Button type="primary" disabled={!checkedTitles.length || invalidChecked} title={invalidRowIssues.length ? `有 ${invalidRowIssues.length} 款候选存在待核对问题，请点击上方「定位」修改或一键取消勾选问题项` : undefined} onClick={() => void apply()}>{mode === "blank" ? `确认填补 ${checkedTitles.length} 个空白单元格` : `确认更新 ${checkedTitles.length} 个标题单元格`}</Button>
       </>}
     </Space>}>
     <div className="selection-title-ai-scope">范围：{scopeLabel || "当前筛选结果"} · {eligibleRows.length} 款{mode === "blank" ? "有空白标题" : "符合处理条件"} · 每批最多 10 款，自动分批处理</div>
@@ -315,7 +352,7 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
     <div className="selection-title-ai-options">
       <Space wrap className="selection-title-ai-mode"><strong>处理方式</strong><Select aria-label="标题处理方式" value={mode} disabled={settingsLocked} options={modeOptions} onChange={next => { setMode(next); if (next === "complete") setFieldKeys(fields.filter(field => field.label === "长标题").map(field => field.key)); }} /><strong>生成规则</strong><Select aria-label="标题生成规则" value={strictness} disabled={settingsLocked} options={strictnessOptions} onChange={setStrictness} /></Space>
       <p className="selection-title-ai-mode-help">{mode === "blank" ? "只填补空白标题，保留已有内容。" : mode === "complete" ? "仅处理空白或不足 30 字符的长标题，基于原文补到恰好 30 字符；汉字、数字、标点均计入，已有 30 字符及以上的标题跳过。" : "仅处理已有内容的标题，保留有依据的原意并完善表达；空白单元格跳过。"}</p>
-      <Space wrap><strong>处理字段</strong>{fields.map(field => <Checkbox key={field.key} checked={fieldKeys.includes(field.key)} disabled={settingsLocked || (mode === "complete" && field.label !== "长标题") || (!!fieldIssue(field, mode, strictness) && !fieldKeys.includes(field.key))} onChange={event => setFieldKeys(current => event.target.checked ? [...current, field.key] : current.filter(key => key !== field.key))}>{field.label}{field.label === "长标题" ? mode === "complete" ? `（补全至 ${SELECTION_AI_TITLE_COMPLETION_CHARACTERS} 字符；` : strictness === "flexible" ? `（建议 ${SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS} 字符起；` : `（至少 ${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS} 字符；` : "（"}{field.textConfig ? `最多 ${field.textConfig.maxLength}${field.textConfig.countMode === "han" ? "汉字" : "字符"}）` : `默认最多 ${field.label === "短标题" ? 30 : 60} 字符）`}</Checkbox>)}</Space>
+      <Space wrap><strong>处理字段</strong>{fields.map(field => <Checkbox key={field.key} checked={fieldKeys.includes(field.key)} disabled={settingsLocked || (mode === "complete" && field.label !== "长标题") || (!!fieldIssue(field, mode, strictness) && !fieldKeys.includes(field.key))} onChange={event => setFieldKeys(current => event.target.checked ? [...current, field.key] : current.filter(key => key !== field.key))}>{field.label}{field.label === "长标题" ? mode === "complete" ? `（补全至 ${SELECTION_AI_TITLE_COMPLETION_CHARACTERS} 字符；` : strictness === "flexible" ? `（至少 ${SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS} 字符；` : `（至少 ${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS} 字符；` : "（"}{field.textConfig ? `最多 ${field.textConfig.maxLength}${field.textConfig.countMode === "han" ? "汉字" : "字符"}）` : `默认最多 ${field.label === "短标题" ? 30 : 60} 字符）`}</Checkbox>)}</Space>
       {!!incompatibleFields.length && <Alert className="selection-title-ai-alert" type="warning" showIcon title={incompatibleFields.map(field => fieldIssue(field, mode, strictness)).join("；")} description={mode === "complete" ? "请先调整字段字符上限，或切换其他处理方式。" : invalidSelectedFields ? "当前不能生成长标题；也可取消勾选长标题，仅生成短标题。" : "长标题暂不可勾选；短标题可按原有上限独立生成。"} />}
       <Collapse ghost size="small" items={[{ key: "preferences", label: "标题偏好与规则", children: <>
         <Checkbox checked={usePoeticName} disabled={settingsLocked} onChange={event => setUsePoeticName(event.target.checked)}>结合款式尝试原创诗意款名（2–4 字）</Checkbox>
@@ -330,11 +367,23 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
     {!!skippedRows.length && <Alert className="selection-title-ai-alert" type="warning" showIcon title={`已跳过 ${skippedRows.length} 款`}
       description={<>
         <ul className="selection-title-ai-skipped-list">{skippedRows.map(row => <li key={row.id}><strong>{row.xutiStyleNo}</strong> · {assistantPublicText(row.reason)}</li>)}</ul>
-        <Button size="small" disabled={!!busy || !generationReady || !retryRows.length} onClick={() => void generate(true)}>重试跳过款式</Button>
+        <Space wrap size={8}>
+          <Button size="small" disabled={!!busy || !generationReady || !retryRows.length} onClick={() => void generate(true)}>重试跳过款式</Button>
+          <Typography.Text type="secondary">已跳过的款式不影响下方已生成候选的确认保存；可先保存已生成候选，再补充资料或重试跳过款式。</Typography.Text>
+        </Space>
       </>} />}
     {!!warnings.length && <Alert className="selection-title-ai-alert" type="warning" showIcon title={warnings.map(item => item.replace(/。+$/u, "")).filter(Boolean).join("；")} />}
     {!!expiredBatches.length && <Alert className="selection-title-ai-alert" type="warning" showIcon title="部分候选已过期，不能保存" description="移除过期候选后，点击“继续生成剩余款式”重新生成；已保存的款式和其他有效候选保留。" />}
     {!expiredBatches.length && expiringSoon && <Alert className="selection-title-ai-alert" type="warning" showIcon title="候选即将过期，请先确认已生成内容，再继续剩余款式" />}
+    {!!invalidRowIssues.length && <Alert className="selection-title-ai-alert" type="error" showIcon
+      title={`有 ${invalidRowIssues.length} 款候选存在待核对问题，暂无法确认填补`}
+      description={<>
+        <ul className="selection-title-ai-invalid-list">{invalidRowIssues.map(item => <li key={`${item.planToken}:${item.id}`}>
+          <span><strong>{item.xutiStyleNo}</strong>（第 {item.page} 页）· {item.reasons.join("；")}</span>
+          <Button size="small" type="link" onClick={() => setResultPage(item.page)}>定位</Button>
+        </li>)}</ul>
+        <Button size="small" danger disabled={!!busy} onClick={uncheckInvalidRows}>取消勾选这 {invalidRowIssues.length} 款问题项，先签收其余有效标题</Button>
+      </>} />}
     {!!candidates.length && <>
       <div className="selection-title-ai-review-heading"><strong>候选标题 · {candidates.length} 款</strong><span>可修改标题、取消勾选。确认后按批保存；原内容及权限发生变化时须重新生成。</span></div>
       <div className="selection-title-ai-candidates">{candidates.slice((resultPage - 1) * pageSize, resultPage * pageSize).map(({ batch, row }) => <section className="selection-title-ai-candidate" key={`${batch.planToken}:${row.id}`}>
