@@ -370,7 +370,11 @@ export function PersonalAssistantProvider({
     !["commerce", "lip-sync"].includes(aigcParams.get("mode") || "") &&
     user.permissions.includes("product.read");
   const canManageEngines = allowed && (inWorkspace || inDirector);
-  const priority = useSubscriptionPriority(canManageEngines ? String(user.id) : "");
+  const keepSubscriptionOnline =
+    allowed && (Boolean(window.xutiDesktop?.subscriptionGlobal) || canManageEngines);
+  const priority = useSubscriptionPriority(
+    keepSubscriptionOnline ? String(user.id) : "",
+  );
   const [section, setSectionState] = useState<AssistantSection>("chat");
   const [workspaceTool, setWorkspaceTool] =
     useState<AssistantToolSection>("browser");

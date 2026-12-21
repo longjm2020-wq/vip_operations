@@ -8,7 +8,7 @@ import type {
 } from "../../../../../packages/aigc-engine/index.mjs";
 import { fail, parse, requirePermission, type Actor } from "../../core.js";
 import type { BailianCommerceVoiceModel } from "../../../../../packages/contracts/src/bailian-commerce-voice.js";
-import { hasAnyReadyChatChannel } from "../../ai-quota-router.js";
+import { checkFeatureChatReady } from "../../ai-quota-router.js";
 import {
   advanceBailianCommerceSpeech,
   bailianCommerceVoiceCatalog,
@@ -174,7 +174,8 @@ export async function commercePresenterOptions(studio: Studio, actor: Actor) {
         ? [presenterView(item, voice)]
         : [];
     });
-  const script = await hasAnyReadyChatChannel();
+  const scriptStatus = await checkFeatureChatReady("aigc_commerce_script");
+  const script = scriptStatus.ready;
   const presenter = Boolean(catalog.enabled || fal);
   const hasVoice =
     fal && !catalog.enabled
@@ -182,9 +183,7 @@ export async function commercePresenterOptions(studio: Studio, actor: Actor) {
       : voices.length > 0;
   const issues = [];
   if (!script)
-    issues.push(
-      "脚本服务缺少已验证的算力中转站连接，请在 AI 模型管理中配置 AiHubMix 或自定义中转站。",
-    );
+    issues.push(scriptStatus.message);
   if (!presenter)
     issues.push(
       "尚未连接视频口型服务，请在 AIGC 服务配置中设置 fal 或数字人服务。",

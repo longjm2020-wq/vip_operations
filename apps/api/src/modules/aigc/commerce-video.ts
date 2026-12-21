@@ -11,8 +11,8 @@ import {
 } from "../../../../../packages/database/src/index.js";
 import { HttpException } from "@nestjs/common";
 import {
+  checkFeatureChatReady,
   executeChatWithQuotaFallback,
-  hasAnyReadyChatChannel,
 } from "../../ai-quota-router.js";
 import { parseJsonContent } from "../../ai-quota-cooldown.js";
 import {
@@ -171,7 +171,7 @@ async function ownedJob(actor: Actor, jobId: string) {
 
 async function readyPresenter(studio: Studio, actor: Actor, input: Pick<JobInput, "presenterId" | "maxSpeechCny">) {
   const options = await commercePresenterOptions(studio, actor);
-  const scriptReady = Boolean(studio.config.runwareApiKey) || (await hasAnyReadyChatChannel());
+  const scriptReady = Boolean(studio.config.runwareApiKey) || (await checkFeatureChatReady("aigc_commerce_script")).ready;
   if (!scriptReady || !options.available)
     fail("COMMERCE_NOT_READY", "请先在服务设置验证脚本与数字人服务", 503);
   const presenter = options.presenters.find((p) => p.id === input.presenterId);
@@ -340,7 +340,7 @@ export async function handleCommerceVideo(
   }
   if (suffix === "/options" && req.method === "GET") {
     const options = await commercePresenterOptions(studio, actor);
-    const scriptReady = Boolean(studio.config.runwareApiKey) || (await hasAnyReadyChatChannel());
+    const scriptReady = Boolean(studio.config.runwareApiKey) || (await checkFeatureChatReady("aigc_commerce_script")).ready;
     return res.json({
       ...options,
       available: options.available && scriptReady,

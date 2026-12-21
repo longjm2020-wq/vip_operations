@@ -16,6 +16,7 @@ import { decryptSecret, encryptionReady } from "./modules/analytics/secrets.js";
 import {
   isAiHubMixModel,
   matchesAgentModel,
+  resolveFeatureModel,
   type AgentInternalModel,
 } from "./modules/workspace/agent-models.js";
 import {
@@ -153,6 +154,80 @@ export async function hasAnyReadyChatChannel(options?: {
     return true;
   }
   return false;
+}
+
+export interface FeatureChatReadiness {
+  ready: boolean;
+  mode: "subscription" | "manual" | "relay" | "unavailable";
+  message: string;
+}
+
+/**
+ * 统一检查某项 AI 功能当前是否就绪：
+ * - 超级管理员显式手动绑定模型（含 AiHubMix）时，只要目标模型仍可用且加密就绪即返回 ready；
+ * - 默认走「个人订阅主通道」或非 AiHubMix 自动路由时，校验本机订阅在线状态或非 AiHubMix 中转站，
+ *   并在离线时给出准确的个人订阅离线指引，避免误报「未配置 AI」。
+ */
+export async function checkFeatureChatReady(
+  feature: AiFeatureId,
+): Promise<FeatureChatReadiness> {
+  let selected: AgentInternalModel;
+  try {
+    selected = await resolveFeatureModel(feature);
+  } catch (error) {
+    const response =
+      typeof (error as { getResponse?: () => unknown })?.getResponse ===
+      "function"
+        ? (
+            error as {
+              getResponse: () => { error?: { message?: string } };
+            }
+          ).getResponse()
+        : undefined;
+    const responseMsg =
+      typeof response?.error?.message === "string"
+        ? response.error.message.trim()
+        : "";
+    const fallbackMsg =
+      error instanceof Error &&
+      error.message &&
+      error.message !== "Http Exception"
+        ? error.message.trim()
+        : "";
+    return {
+      ready: false,
+      mode: "unavailable",
+      message:
+        responseMsg ||
+        fallbackMsg ||
+        "当前功能所选模型不可用，请在系统设置 → AI 模型管理中重新选择",
+    };
+  }
+  if (selected.explicitManualSelection) {
+    if (!encryptionReady()) {
+      return {
+        ready: false,
+        mode: "unavailable",
+        message: "AI 凭据加密尚未配置，请联系管理员",
+      };
+    }
+    return { ready: true, mode: "manual", message: "AI 服务已就绪" };
+  }
+  if (await hasAnyReadyChatChannel()) {
+    return {
+      ready: true,
+      mode: subscriptionFeatures.includes(feature) ? "subscription" : "relay",
+      message: "AI 服务已就绪",
+    };
+  }
+  const usesSubscription = subscriptionFeatures.includes(feature);
+  return {
+    ready: false,
+    mode: usesSubscription ? "subscription" : "unavailable",
+    message: usesSubscription
+      ? "个人订阅主通道当前离线（未自动切换至 AiHubMix），请打开小序桌面端登录 Codex / Antigravity 账号，或由超级管理员在「AI 模型管理」手动指定模型"
+      : "尚未配置任何可用的智能模型渠道，请在系统设置 → AI 模型管理中启用并配置",
+  };
 }
 
 /**

@@ -45,6 +45,7 @@ import {
   SUBSCRIPTION_WAKE_EVENT,
   applyDesktopProgressToBuffer,
   emitSubscriptionLiveStream,
+  emitSubscriptionOnline,
   extractSubscriptionStreamPreview,
 } from "./subscription-stream";
 import "./subscription-engines.css";
@@ -862,7 +863,9 @@ export function useSubscriptionPriority(owner: string) {
           cancelAll();
           setState("连接中断");
         }, 12000);
+        const newlyOnline = !started;
         started = true;
+        if (newlyOnline) emitSubscriptionOnline(owner);
         for (const [id, entry] of running) {
           if (
             entry.task.agent

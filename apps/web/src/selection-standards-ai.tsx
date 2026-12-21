@@ -6,6 +6,7 @@ import { CopyableCode } from "./copyable-code";
 import { assistantPublicText } from "../../../packages/contracts/src/ai-presentation";
 import { selectionStandardsAIPreviewSchema, standardsTargetEligible, type SelectionStandardsAIMode, type SelectionStandardsAIPreview } from "../../../packages/contracts/src/selection-standards-ai.js";
 import type { SelectionTitleAiRow } from "./selection-title-ai";
+import { SUBSCRIPTION_ONLINE_EVENT, wakeSubscriptionInference } from "./subscription-stream";
 import "./selection-standards-ai.css";
 
 type PreviewRow = SelectionStandardsAIPreview["rows"][number];
@@ -53,6 +54,14 @@ export function SelectionStandardsAi({ rows, fields, scope, apiRequest: request,
     finally { if (alive.current) setStatusLoading(false); }
   };
   useEffect(() => { alive.current = true; void checkStatus(); return () => { alive.current = false; stop.current = true; }; }, []);
+  useEffect(() => {
+    if (status?.ready) return;
+    const onOnline = () => {
+      if (!running.current) void checkStatus();
+    };
+    window.addEventListener(SUBSCRIPTION_ONLINE_EVENT, onOnline);
+    return () => window.removeEventListener(SUBSCRIPTION_ONLINE_EVENT, onOnline);
+  }, [status?.ready]);
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 15000); return () => window.clearInterval(timer); }, []);
   const generate = async () => {
     if (running.current || !status?.ready || !keys.length || !remaining.length) return;
@@ -63,6 +72,7 @@ export function SelectionStandardsAi({ rows, fields, scope, apiRequest: request,
         if (plans.some(batch => batch.rows.length && Date.parse(batch.expiresAt) - Date.now() <= 3 * 60000)) throw Error("候选即将过期，请先确认已生成的内容，再继续剩余款式");
         const group = queue.slice(offset, offset + 5);
         setActiveBatchSize(group.length);
+        wakeSubscriptionInference();
         const response = await request("/style-selections/ai-standards/generate", "POST", { rowIds: group.map(row => row.id), targetKeys: keys, mode });
         if (!alive.current) return;
         const parsed = selectionStandardsAIPreviewSchema.safeParse(response.data);

@@ -6,7 +6,7 @@ import {
   isRefusalFinishReason,
   isTruncatedFinishReason,
 } from "../../ai-chat-response.js";
-import { executeChatWithQuotaFallback, hasAnyReadyChatChannel, matchesRoutedModel } from "../../ai-quota-router.js";
+import { checkFeatureChatReady, executeChatWithQuotaFallback, hasAnyReadyChatChannel, matchesRoutedModel } from "../../ai-quota-router.js";
 import { parseJsonContent } from "../../ai-quota-cooldown.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -32,7 +32,8 @@ const active = new Set<string>();
 let activeRequests = 0;
 export async function titleAIStatus(c: Context): Promise<SelectionTitleAIStatus> {
   requirePermission(c.actor, "selection.manage");
-  return (await hasAnyReadyChatChannel()) ? { ready: true, message: "AI 商品标题已就绪" } : { ready: false, message: "请超级管理员在系统设置 → AI 模型管理中启用 AI 并保存并验证模型后使用" };
+  const status = await checkFeatureChatReady("product_titles");
+  return status.ready ? { ready: true, message: "AI 商品标题已就绪" } : { ready: false, message: status.message };
 }
 type SignedRow = { id: string; expectedUpdatedAt: string; keys: string[]; fingerprint: string; visual: boolean; poeticName?: string };
 const planSchema = z.object({ actor: z.string(), scope: z.string(), mode: selectionTitleAIModeSchema.optional(), strictness: selectionTitleAIStrictnessSchema.optional(), expires: z.number(), nonce: z.string().uuid(), policy: z.string(), rows: z.array(z.object({ id: z.string(), expectedUpdatedAt: z.string(), keys: z.array(z.string()).max(2), fingerprint: z.string(), visual: z.boolean(), poeticName: z.string().max(4).optional() }).strict()).max(10) }).strict();
@@ -174,7 +175,7 @@ async function callTitleModel(selected: AgentInternalModel, products: Row[], exa
     preferCostEffective: true,
     reasoningEffort: "low",
     maxTokens: 3600,
-    timeoutMs: 50000,
+    timeoutMs: 85000,
     totalBudgetMs: 180000,
     maxAttempts: 4,
     tier: "simple",

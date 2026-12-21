@@ -1,5 +1,6 @@
 export const SUBSCRIPTION_LIVE_STREAM_EVENT = "xuti-subscription-live-stream";
 export const SUBSCRIPTION_WAKE_EVENT = "xuti-subscription-wake";
+export const SUBSCRIPTION_ONLINE_EVENT = "xuti-subscription-online";
 
 export type SubscriptionLiveStreamPhase =
   | "idle"
@@ -163,6 +164,16 @@ export function wakeSubscriptionInference(owner?: string): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(
     new CustomEvent<string | undefined>(SUBSCRIPTION_WAKE_EVENT, {
+      detail: owner,
+    }),
+  );
+}
+
+/** 广播本机个人订阅主通道已成功注册在线租约，便于业务弹窗自动刷新就绪态。 */
+export function emitSubscriptionOnline(owner?: string): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<string | undefined>(SUBSCRIPTION_ONLINE_EVENT, {
       detail: owner,
     }),
   );

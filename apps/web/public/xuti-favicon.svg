@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <!-- 深海曜石蓝渐变底座 -->
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#132A56"/>
+      <stop offset="48%" stop-color="#0A1631"/>
+      <stop offset="100%" stop-color="#050B1A"/>
+    </linearGradient>
+    <!-- 中心蓝移脉冲柔光氛围 -->
+    <radialGradient id="ambient" cx="50%" cy="44%" r="58%">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#2563EB" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#050B1A" stop-opacity="0"/>
+    </radialGradient>
+    <!-- 顶部微弱玻璃高光反光 -->
+    <linearGradient id="sheen" x1="50%" y1="0%" x2="50%" y2="55%">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#3B82F6" stop-opacity="0"/>
+    </linearGradient>
+    <!-- 细腻蓝光玻璃内描边 -->
+    <linearGradient id="rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#A8D1FF" stop-opacity="0.52"/>
+      <stop offset="48%" stop-color="#3B82F6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0.38"/>
+    </linearGradient>
+    <!-- XUTI 品牌渐变蓝主体（整字贯通：左上冰川天蓝 -> 序缇亮蓝 -> 电光钴蓝 -> 右下深宝蓝） -->
+    <linearGradient id="xGrad" gradientUnits="userSpaceOnUse" x1="116" y1="96" x2="396" y2="416">
+      <stop offset="0%" stop-color="#C8E6FF"/>
+      <stop offset="30%" stop-color="#6CB2FF"/>
+      <stop offset="68%" stop-color="#387DF5"/>
+      <stop offset="100%" stop-color="#2257D6"/>
+    </linearGradient>
+    <!-- 笔画边缘微光高光线 -->
+    <linearGradient id="xStroke" gradientUnits="userSpaceOnUse" x1="116" y1="96" x2="396" y2="416">
+      <stop offset="0%" stop-color="#EDF6FF" stop-opacity="0.78"/>
+      <stop offset="48%" stop-color="#93C5FD" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0.12"/>
+    </linearGradient>
+    <!-- 柔和蓝色星辉发光 -->
+    <filter id="xGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="16" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 0.24  0 0 0 0 0.56  0 0 0 0 1.0  0 0 0 0.62 0" result="glow"/>
+      <feMerge>
+        <feMergeNode in="glow"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" rx="118" fill="url(#bg)"/>
+  <rect x="0" y="0" width="512" height="512" rx="118" fill="url(#ambient)"/>
+  <rect x="0" y="0" width="512" height="256" rx="118" fill="url(#sheen)"/>
+  <rect x="5" y="5" width="502" height="502" rx="113" fill="none" stroke="url(#rim)" stroke-width="8"/>
+  <g filter="url(#xGlow)">
+    <polygon points="116,96 178,96 256,189 334,96 396,96 256,245" fill="url(#xGrad)"/>
+    <polygon points="256,267 396,416 334,416 256,323 178,416 116,416" fill="url(#xGrad)"/>
+    <polygon points="116,96 178,96 256,189 334,96 396,96 256,245" fill="none" stroke="url(#xStroke)" stroke-width="2.5" stroke-linejoin="miter"/>
+    <polygon points="256,267 396,416 334,416 256,323 178,416 116,416" fill="none" stroke="url(#xStroke)" stroke-width="2.5" stroke-linejoin="miter"/>
+  </g>
+</svg>

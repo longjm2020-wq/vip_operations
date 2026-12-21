@@ -46,6 +46,7 @@ declare global {
       subscriptionOptions?: true;
       subscriptionQuota?: true;
       subscriptionModels?: true;
+      subscriptionGlobal?: true;
       employeeAgents?: true;
       localSessionHub?: true;
       localMediaIndex?: true;

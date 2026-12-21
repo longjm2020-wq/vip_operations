@@ -6,7 +6,7 @@ import {
   isRefusalFinishReason,
   isTruncatedFinishReason,
 } from "../../ai-chat-response.js";
-import { executeChatWithQuotaFallback, hasAnyReadyChatChannel, matchesRoutedModel } from "../../ai-quota-router.js";
+import { checkFeatureChatReady, executeChatWithQuotaFallback, hasAnyReadyChatChannel, matchesRoutedModel } from "../../ai-quota-router.js";
 import { parseJsonContent } from "../../ai-quota-cooldown.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
@@ -33,8 +33,8 @@ async function requireArchive(c: Context) {
 }
 export async function standardsAIStatus(c: Context) {
   await requireArchive(c);
-  const ok = await hasAnyReadyChatChannel();
-  return { ready: ok, message: ok ? "AI 适配已就绪" : "请超级管理员在系统设置 → AI 模型管理中启用并验证模型后使用" };
+  const status = await checkFeatureChatReady("product_standards");
+  return status.ready ? { ready: true, message: "AI 适配已就绪" } : { ready: false, message: status.message };
 }
 const descriptorLabels = /^(?:三级类目|三级分类|品类|商品类目|成分|材质|材质成分|面料|主面料|里料|填充物|配料|长标题|短标题|商品名称|适用年龄|适用人群|穿着方式|织造方式|工艺|产品卖点|商品卖点)$/u;
 type Fact = { key: string; label: string; value: string };
@@ -133,7 +133,7 @@ async function callModel(selected: AgentInternalModel, products: Row[], signal?:
     preferCostEffective: true,
     reasoningEffort: "low",
     maxTokens: 2400,
-    timeoutMs: 50000,
+    timeoutMs: 85000,
     totalBudgetMs: 180000,
     maxAttempts: 4,
     tier: "simple",

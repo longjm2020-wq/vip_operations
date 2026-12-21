@@ -10,6 +10,7 @@ import type { SelectionTitleAICandidate, SelectionTitleAIStatus, SelectionTitleA
 import { SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS, SELECTION_AI_LONG_TITLE_MIN_CHARACTERS, SELECTION_AI_TITLE_COMPLETION_CHARACTERS, selectionTitleMinimumCharacters, selectionTitleTargetEligible, selectionTitleWordingIssue } from "../../../packages/contracts/src/selection-title-ai.js";
 import { countTextCharacters } from "../../../packages/contracts/src/selection-field-validation.js";
 import { inferTitleName, normalizeTitleName, replaceTitleName, titleNameConflict, titleNameIssue, titleStartsWithName } from "../../../packages/contracts/src/selection-title-names.js";
+import { SUBSCRIPTION_ONLINE_EVENT, wakeSubscriptionInference } from "./subscription-stream";
 import "./selection-title-ai.css";
 
 export type SelectionTitleAiRow = { id: string; rowKey: string; xutiStyleNo: string; values: Record<string, string> };
@@ -170,6 +171,14 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
     void checkStatus(runId.current);
   }, [open]);
   useEffect(() => () => { runId.current++; stopAfterBatch.current = true; }, []);
+  useEffect(() => {
+    if (!open || status?.ready) return;
+    const onOnline = () => {
+      if (!running.current) void checkStatus(runId.current);
+    };
+    window.addEventListener(SUBSCRIPTION_ONLINE_EVENT, onOnline);
+    return () => window.removeEventListener(SUBSCRIPTION_ONLINE_EVENT, onOnline);
+  }, [open, status?.ready]);
 
   const clear = () => {
     if (running.current) return;
@@ -203,6 +212,7 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
           break;
         }
         const group = queue.slice(offset, offset + batchSize);
+        wakeSubscriptionInference();
         const response = await request("/style-selections/ai-titles/generate", "POST", {
           rowIds: group.map(row => row.id), targetKeys: fieldKeys, mode, strictness,
           pendingNames: activePlans.flatMap(batch => batch.rows.flatMap(row => {
@@ -300,7 +310,7 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
     </Space>}>
     <div className="selection-title-ai-scope">范围：{scopeLabel || "当前筛选结果"} · {eligibleRows.length} 款{mode === "blank" ? "有空白标题" : "符合处理条件"} · 每批最多 10 款，自动分批处理</div>
     <Alert type="info" showIcon title="先生成候选，核对后保存" description={`生成会将有权查看的商品成分、类目、现有描述、图片、所属系列、已有款名及少量标题示例发送至 已配置的智能服务，并产生 API 费用。${mode === "blank" ? "已有标题保留" : "确认后替换勾选单元格的原文"}；季节、材质、工艺等必须有资料依据。`} />
-    {status && !status.ready && <Alert className="selection-title-ai-alert" type="warning" showIcon title={assistantPublicText(status.message || "AI 服务尚未配置")} action={canConfigureAi && onConfigureAi ? <Button size="small" onClick={onConfigureAi}>配置 AI 服务</Button> : undefined} description="请联系有系统设置权限的管理员配置 AI 服务后重试。" />}
+    {status && !status.ready && <Alert className="selection-title-ai-alert" type="warning" showIcon title={assistantPublicText(status.message || "AI 服务尚未配置")} action={<Space size={6}><Button size="small" loading={statusLoading} onClick={() => void checkStatus()}>重新检查</Button>{canConfigureAi && onConfigureAi ? <Button size="small" onClick={onConfigureAi}>配置 AI 服务</Button> : null}</Space>} description={status.message?.includes("个人订阅主通道") ? "若已配置「个人订阅主通道」，请保持小序桌面端登录在线后点击「重新检查」；若需改用云端模型，请在「AI 模型管理」手动指定。" : "请联系有系统设置权限的管理员配置 AI 服务后重试。"} />}
     {!status && !statusLoading && <Button size="small" onClick={() => void checkStatus()}>重新检查 AI 服务</Button>}
     <div className="selection-title-ai-options">
       <Space wrap className="selection-title-ai-mode"><strong>处理方式</strong><Select aria-label="标题处理方式" value={mode} disabled={settingsLocked} options={modeOptions} onChange={next => { setMode(next); if (next === "complete") setFieldKeys(fields.filter(field => field.label === "长标题").map(field => field.key)); }} /><strong>生成规则</strong><Select aria-label="标题生成规则" value={strictness} disabled={settingsLocked} options={strictnessOptions} onChange={setStrictness} /></Space>

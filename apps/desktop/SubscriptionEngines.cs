@@ -197,13 +197,29 @@ static partial class SubscriptionEngines {
         if(!Regex.IsMatch(owner,@"\A[1-9][0-9]{0,19}\z"))throw Error("请重新登录小序。");
         return Path.Combine(Root,"profiles",owner);
     }
+    public static bool AllowedAppPath(string path) {
+        if(String.IsNullOrEmpty(path)||!path.StartsWith("/",StringComparison.Ordinal)||path.Length>256||
+           path.Contains("..")||path.Contains("\\")||path.Any(Char.IsControl))return false;
+        if(path=="/login"||path.StartsWith("/login/",StringComparison.Ordinal)||
+           path=="/public"||path.StartsWith("/public/",StringComparison.Ordinal)||
+           path=="/share"||path.StartsWith("/share/",StringComparison.Ordinal)||
+           path.StartsWith(LocalMediaIndex.Route,StringComparison.Ordinal))return false;
+        return true;
+    }
+    public static bool IsManageAction(string action) {
+        return action=="engine-add"||action=="engine-rename"||action=="engine-login"||action=="engine-logout"||action=="engine-remove";
+    }
+    static bool AllowedManagePath(string path) {
+        return path=="/my-workspace"||path=="/settings/ai"||path=="/aigc";
+    }
     public static void Validate(Dictionary<string,object> d,string action,string source,string current) {
         var fields=new List<string>{"channel","id","action","owner"};
-        string path=new Uri(source).AbsolutePath;
-        if((path!="/my-workspace"&&path!="/settings/ai")||new Uri(current).AbsolutePath!=path||!Identifier(S(d,"id")))throw Error("请在工作台打开订阅账号。");
+        string path=new Uri(source).AbsolutePath, curPath=new Uri(current).AbsolutePath;
+        if(!AllowedAppPath(path)||!AllowedAppPath(curPath)||curPath!=path||!Identifier(S(d,"id")))throw Error("请在工作台打开订阅账号。");
+        if(IsManageAction(action)&&!AllowedManagePath(path))throw Error("请在工作台或模型管理中管理订阅账号。");
         OwnerRoot(S(d,"owner"));
         if(d.ContainsKey("agentJob")){
-            if(path!="/my-workspace"||!Identifier(S(d,"agentJob"))||
+            if(!Identifier(S(d,"agentJob"))||
                (action!="engine-stop"&&(action!="engine-chat"||S(d,"format")!="text"||S(d,"previous")!="")))
                 throw Error("员工会话参数无效。");
             fields.Add("agentJob");
@@ -220,7 +236,7 @@ static partial class SubscriptionEngines {
                 }
                 goto case "engine-login";
             case "engine-chat":
-                if(path!="/my-workspace"||String.IsNullOrWhiteSpace(S(d,"prompt"))||S(d,"prompt").Length>16000||S(d,"prompt").Contains("\0"))throw Error("仅支持工作台内最多 16000 字的文字对话。");
+                if(String.IsNullOrWhiteSpace(S(d,"prompt"))||S(d,"prompt").Length>16000||S(d,"prompt").Contains("\0"))throw Error("仅支持工作台内最多 16000 字的文字对话。");
                 fields.Add("prompt");
                 if(d.ContainsKey("previous")){
                     var last=S(d,"previous");var question=S(d,"question");
@@ -808,6 +824,18 @@ static partial class SubscriptionEngines {
             string origin=ShellPolicy.Origin+"/my-workspace";
             var d=new Dictionary<string,object>{{"channel","xuti-desktop"},{"action","engine-chat"},{"id",Guid.NewGuid().ToString()},{"owner","1"},{"profile",Guid.NewGuid().ToString()},{"prompt","你好"}};
             ShellPolicy.Message(origin,origin,Json().Serialize(d));
+            foreach(string appPath in new[]{"/products","/style-selections","/aigc","/analytics/compass"}){
+                string appOrigin=ShellPolicy.Origin+appPath;
+                ShellPolicy.Message(appOrigin,appOrigin,Json().Serialize(d));
+                var listReq=new Dictionary<string,object>{{"channel","xuti-desktop"},{"action","engine-list"},{"id",Guid.NewGuid().ToString()},{"owner","1"}};
+                ShellPolicy.Message(appOrigin,appOrigin,Json().Serialize(listReq));
+            }
+            foreach(string blockedPath in new[]{"/login","/public/report","/share/x"}){
+                string badOrigin=ShellPolicy.Origin+blockedPath;
+                try{ShellPolicy.Message(badOrigin,badOrigin,Json().Serialize(d));return 1;}catch{}
+            }
+            var loginOnProducts=new Dictionary<string,object>{{"channel","xuti-desktop"},{"action","engine-login"},{"id",Guid.NewGuid().ToString()},{"owner","1"},{"profile",Guid.NewGuid().ToString()}};
+            try{ShellPolicy.Message(ShellPolicy.Origin+"/products",ShellPolicy.Origin+"/products",Json().Serialize(loginOnProducts));return 1;}catch{}
             foreach(string key in new[]{"owner","profile","args"}){
                 var bad=new Dictionary<string,object>(d);bad[key]="../x";
                 try{ShellPolicy.Message(origin,origin,Json().Serialize(bad));return 1;}catch{}
