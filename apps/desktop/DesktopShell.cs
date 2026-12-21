@@ -795,7 +795,7 @@ sealed class DesktopShell : Form {
     readonly Label releaseLabel=new Label { AutoSize=true,Anchor=AnchorStyles.Left,Margin=new Padding(5,0,8,0) };
     readonly Button updateNowButton;
     readonly Button updateOnExitButton;
-    readonly System.Windows.Forms.Timer updateTimer=new System.Windows.Forms.Timer { Interval=30*60*1000 };
+    readonly System.Windows.Forms.Timer updateTimer=new System.Windows.Forms.Timer { Interval=5*60*1000 };
     readonly CancellationTokenSource releaseLifetime=new CancellationTokenSource();
     readonly HttpClient releaseClient=DesktopRelease.CreateClient();
     readonly HttpClient updateDownloadClient=DesktopUpdater.CreateDownloadClient();

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 const manifestPath = "/downloads/xuti-desktop-release.json";
-const interval = 30 * 60 * 1000;
+const interval = 5 * 60 * 1000;
 
 async function fixture(page: Page, version?: string, nativeUpdates = false) {
   if (version)

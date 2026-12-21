@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Alert, Button, Space } from "antd";
 import { isDesktopClient } from "./desktop-client";
 
-const checkInterval = 30 * 60 * 1000;
+const checkInterval = 5 * 60 * 1000;
 const snoozeDuration = 24 * 60 * 60 * 1000;
 const snoozeKey = "xuti.desktop.update.snooze";
 type Snooze = { version: string; until: number };

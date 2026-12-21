@@ -192,7 +192,7 @@ sealed class AssistantForm : Form {
         if(working || allowing || pairing || changingAuthorization)return false;
         if(!Connected)return true;
         // A restored connection learns whether work is waiting from its first poll.
-        return task!=null && (taskId.Length==0 || state=="DONE" || state=="FAILED" || state=="CANCELED");
+        return task!=null && (taskId.Length==0 || state=="DONE" || state=="FAILED" || state=="CANCELED" || state=="PAUSED" || state=="NEEDS_USER");
     } }
     public string DeviceId { get { return deviceId; } }
     bool started, pairing, isolatedPreview;
