@@ -334,7 +334,7 @@ export function AssistantDesktopPanel({
                   size="small"
                   type="primary"
                   href="/downloads/xuti-setup.exe"
-                  download
+                  download="xuti-setup.exe"
                   icon={<DownloadOutlined />}
                 >
                   {latestVersion
@@ -705,20 +705,12 @@ export function AssistantDesktopPanel({
               <Button
                 size="small"
                 href="/downloads/xuti-setup.exe"
-                download
-                icon={<DownloadOutlined />}
-              >
-                Windows 自动安装包
-              </Button>
-              <Button
-                size="small"
-                href="/downloads/xuti-desktop.zip"
-                download
+                download="xuti-setup.exe"
                 icon={<DownloadOutlined />}
               >
                 {latestVersion
-                  ? `下载新版桌面端 ZIP (v${latestVersion})`
-                  : "下载新版桌面端 ZIP"}
+                  ? `下载新版桌面端安装版 (v${latestVersion})`
+                  : "下载新版桌面端安装版"}
               </Button>
               {(native || !!sortedDevices.length) && (
                 <Button

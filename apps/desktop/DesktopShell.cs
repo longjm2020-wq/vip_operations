@@ -217,6 +217,7 @@ static partial class ShellPolicy {
 static class DesktopRelease {
     public const string FeedUrl = ShellPolicy.Origin + "/downloads/xuti-desktop-release.json";
     public const string DownloadUrl = ShellPolicy.Origin + "/downloads/xuti-desktop.zip";
+    public const string SetupDownloadUrl = ShellPolicy.Origin + "/downloads/xuti-setup.exe";
     const int MaxFeedBytes = 4096;
 
     public static HttpClient CreateClient() {
@@ -1060,7 +1061,7 @@ sealed class DesktopShell : Form {
         }
         string installDir=Path.GetDirectoryName(Application.ExecutablePath);
         if(String.IsNullOrEmpty(availablePackage.Sha256) || !DesktopUpdater.CanWriteInstallDirectory(installDir)) {
-            if(OpenSystem(DesktopRelease.DownloadUrl))DeferRelease();
+            if(OpenSystem(DesktopRelease.SetupDownloadUrl))DeferRelease();
             return;
         }
         if(stagedUpdate!=null && stagedUpdate.Package.Version.Equals(availablePackage.Version)) {

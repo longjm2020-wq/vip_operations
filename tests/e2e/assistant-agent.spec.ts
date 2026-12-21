@@ -2187,7 +2187,7 @@ test("我的电脑无设备只显示连接入口，旧专用偏好不自动选�
   await panel.getByText("其他连接方式与客户端更新", { exact: true }).click();
   await expect(
     panel.getByRole("link", { name: /下载新版桌面端/ }),
-  ).toHaveAttribute("href", "/downloads/xuti-desktop.zip");
+  ).toHaveAttribute("href", "/downloads/xuti-setup.exe");
   await panel
     .getByRole("button", { name: "设为常用电脑", exact: true })
     .click();

@@ -89,8 +89,8 @@ export function CompassUpdateData({ manage }: { manage: boolean }) {
                 size="small"
                 type="primary"
                 icon={<DownloadOutlined />}
-                href="/downloads/xuti-desktop.zip"
-                download
+                href="/downloads/xuti-setup.exe"
+                download="xuti-setup.exe"
               >
                 下载桌面端
               </Button>

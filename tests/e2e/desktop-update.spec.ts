@@ -35,7 +35,7 @@ async function fixture(page: Page, version?: string, nativeUpdates = false) {
   return release;
 }
 
-test("1.2.5 旧客户端稍后可延迟同一版本，运行中能发现并下载更新的正式 ZIP", async ({
+test("1.2.5 旧客户端稍后可延迟同一版本，运行中能发现并下载更新的正式安装版", async ({
   page,
 }) => {
   const release = await fixture(page, "1.2.5");
@@ -50,13 +50,13 @@ test("1.2.5 旧客户端稍后可延迟同一版本，运行中能发现并下�
   await page.clock.fastForward(interval + 100);
   await expect(notice).toContainText("1.2.10");
   const link = notice.getByRole("link", { name: "下载新版" });
-  await expect(link).toHaveAttribute("href", "/downloads/xuti-desktop.zip");
-  await page.route("**/downloads/xuti-desktop.zip", (route) =>
-    route.fulfill({ contentType: "application/zip", body: "test archive" }),
+  await expect(link).toHaveAttribute("href", "/downloads/xuti-setup.exe");
+  await page.route("**/downloads/xuti-setup.exe", (route) =>
+    route.fulfill({ contentType: "application/octet-stream", body: "test setup" }),
   );
   const download = page.waitForEvent("download");
   await link.click();
-  expect((await download).suggestedFilename()).toBe("xuti-desktop.zip");
+  expect((await download).suggestedFilename()).toBe("xuti-setup.exe");
   await expect(notice).toHaveCount(0);
 });
 

@@ -73,18 +73,23 @@ static class XutiSetup {
             return dir;
         }
     }
-    static void Shortcut(string dir){
-        var programs=Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-        if(String.IsNullOrEmpty(programs))return;
-        var link=Path.Combine(programs,"小序工作台.lnk");
+    static void WriteShortcut(string folder,string dir){
+        if(String.IsNullOrEmpty(folder)||!Directory.Exists(folder))return;
+        var link=Path.Combine(folder,"小序工作台.lnk");
         dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
         dynamic shortcut=shell.CreateShortcut(link);
         if(File.Exists(link) && !String.Equals((string)shortcut.Description,"XUTI Desktop",StringComparison.Ordinal))return;
+        var target=Path.Combine(dir,MainFile);
         shortcut.Description="XUTI Desktop";
-        shortcut.TargetPath=Path.Combine(dir,MainFile);
+        shortcut.TargetPath=target;
         shortcut.Arguments="";
         shortcut.WorkingDirectory=dir;
+        shortcut.IconLocation=target+",0";
         shortcut.Save();
+    }
+    static void Shortcut(string dir){
+        try{WriteShortcut(Environment.GetFolderPath(Environment.SpecialFolder.Programs),dir);}catch(Exception){/* 受限开始菜单，不影响主程序启动 */}
+        try{WriteShortcut(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),dir);}catch(Exception){/* 受限桌面目录，不影响主程序启动 */}
     }
     static int SelfTest(Stream bundle){
         var temp=Path.Combine(Path.GetTempPath(),"小序换机测试-"+Guid.NewGuid().ToString("N"));

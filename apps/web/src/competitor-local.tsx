@@ -181,10 +181,12 @@ export function CompetitorLocalUpdate({
             检测连接
           </Button>
           {inDesktop ? (
-            <Button href="/downloads/xuti-desktop.zip">更新小序桌面端</Button>
+            <Button href="/downloads/xuti-setup.exe" download="xuti-setup.exe">
+              更新小序桌面端
+            </Button>
           ) : (
             <>
-              <Button href="/downloads/xuti-desktop.zip">
+              <Button href="/downloads/xuti-setup.exe" download="xuti-setup.exe">
                 下载小序桌面端（内置浏览器）
               </Button>
               <Button

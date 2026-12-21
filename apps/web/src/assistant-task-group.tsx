@@ -395,7 +395,7 @@ export function TaskGroupListView({
         );
         if (!onlineWin) {
           message.info(
-            "请先打开并连接最新版「小序桌面端」（可在助理设置下载 xuti-desktop.zip），即可零上传直接选择本机文件夹极速修图/剪辑",
+            "请先打开并连接最新版「小序桌面端」（可在助理设置下载安装版 xuti-setup.exe），即可零上传直接选择本机文件夹极速修图/剪辑",
           );
           return;
         }

@@ -93,10 +93,10 @@ function LegacyUpdateNotice({
       <Button
         type={inHeader ? "link" : "primary"}
         size="small"
-        href="/downloads/xuti-desktop.zip"
-        download
+        href="/downloads/xuti-setup.exe"
+        download="xuti-setup.exe"
         onClick={remindLater}
-        title={`当前版本 ${installed}。下载后退出旧客户端，完整解压新版并启动。`}
+        title={`当前版本 ${installed}。下载安装版后双击运行即可升级，原有账号与数据保留。`}
       >
         {inHeader ? `下载新版 ${latest}` : "下载新版"}
       </Button>
@@ -131,7 +131,7 @@ function LegacyUpdateNotice({
       description={
         <Space orientation="vertical" size={8}>
           <span>
-            当前版本 {installed}。下载后退出旧客户端，完整解压新版并启动。
+            当前版本 {installed}。下载安装版后双击运行即可升级，原有账号与数据保留。
           </span>
           {actions}
         </Space>

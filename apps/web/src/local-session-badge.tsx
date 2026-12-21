@@ -62,8 +62,8 @@ export function LocalSessionBadge({
         <Tag color="blue" icon={<DesktopOutlined />}>
           请使用 XUTI 桌面端本机持久会话
         </Tag>
-        <Button size="small" type="link" href="/downloads/xuti-desktop.zip" download>
-          下载桌面端
+        <Button size="small" type="link" href="/downloads/xuti-setup.exe" download="xuti-setup.exe">
+          下载桌面端安装版
         </Button>
       </Space>
     );
@@ -73,8 +73,8 @@ export function LocalSessionBadge({
     return (
       <Space size={6} wrap>
         <Tag color="warning">当前桌面端需升级至 v1.10.0+</Tag>
-        <Button size="small" type="link" href="/downloads/xuti-desktop.zip" download>
-          下载新版
+        <Button size="small" type="link" href="/downloads/xuti-setup.exe" download="xuti-setup.exe">
+          下载新版安装版
         </Button>
       </Space>
     );
