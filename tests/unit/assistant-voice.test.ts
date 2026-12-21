@@ -21,7 +21,24 @@ const fixture = vi.hoisted(() => ({
   send: vi.fn(),
   read: vi.fn(),
   encrypted: true,
+  subscriptionOnline: false,
 }));
+vi.mock("node:dns/promises", () => ({
+  lookup: vi.fn(async () => [{ address: "93.184.216.34", family: 4 }]),
+}));
+vi.mock(
+  "../../apps/api/src/subscription-inference.js",
+  async (original) => {
+    const actual =
+      await original<
+        typeof import("../../apps/api/src/subscription-inference.js")
+      >();
+    return {
+      ...actual,
+      subscriptionOnline: async () => fixture.subscriptionOnline,
+    };
+  },
+);
 vi.mock("../../packages/database/src/index.js", async (original) => {
   const exports =
     await original<typeof import("../../packages/database/src/index.js")>();
@@ -171,6 +188,7 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   fixture.encrypted = true;
+  fixture.subscriptionOnline = false;
   fixture.read.mockReset();
   fixture.send.mockReset();
   fixture.read.mockResolvedValue({
@@ -764,5 +782,252 @@ describe("Qwen segmented speech and dictation (disabled)", () => {
     await fixture.database!.exec(
       "UPDATE runware_settings SET enabled=false WHERE id=1; UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='existing-qwen-key',qwen_workspace_id='ws-test' WHERE id=1",
     );
+  });
+});
+
+describe("Bailian ASR dictation, explicit browser_dictation binding, and migration 167", () => {
+  beforeEach(async () => {
+    await fixture.database!.exec(
+      "DELETE FROM ai_feature_models; DELETE FROM ai_relay_stations; UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='existing-qwen-key',qwen_workspace_id='ws-test' WHERE id=1;",
+    );
+  });
+  afterEach(async () => {
+    await fixture.database!.exec(
+      "DELETE FROM ai_feature_models; DELETE FROM ai_relay_stations; UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='existing-qwen-key',qwen_workspace_id='ws-test' WHERE id=1;",
+    );
+  });
+
+  it("reports ready: false when only subscription primary channel is online without audio provider", async () => {
+    await fixture.database!.exec(
+      "UPDATE assistant_voice_settings SET provider='bailian',enabled=false,api_key_encrypted=NULL,verified_at=NULL WHERE id=1",
+    );
+    fixture.subscriptionOnline = true;
+    const status = await readDictationStatus(actor());
+    expect(status.ready).toBe(false);
+    expect(status.message).toContain("AI 模型管理");
+  });
+
+  it("uses Bailian qwen3-asr-flash for dictation when Bailian Beijing credentials are configured", async () => {
+    await fixture.database!.exec(
+      "UPDATE assistant_voice_settings SET provider='bailian',enabled=true,api_key_encrypted=NULL,verified_at=NULL WHERE id=1; UPDATE assistant_realtime_settings SET qwen_api_key_encrypted='encrypted:sk-bailian-asr-test-12345',qwen_workspace_id='ws-asrfixture' WHERE id=1",
+    );
+    const status = await readDictationStatus(actor());
+    expect(status).toEqual({
+      ready: true,
+      maxSeconds: 25,
+      message: "听写已就绪（阿里云百炼语音识别）",
+    });
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          request_id: "asr-req-1",
+          output: {
+            choices: [
+              {
+                finish_reason: "stop",
+                message: {
+                  content: [{ text: "请用桌面副驾预演模式演示打开记事本" }],
+                },
+              },
+            ],
+          },
+        }),
+        { status: 200 },
+      ),
+    );
+    const result = await runVoiceDictation(
+      actor(),
+      { id: randomUUID(), audio: audio() },
+      new AbortController().signal,
+    );
+    expect(result).toEqual({ text: "请用桌面副驾预演模式演示打开记事本" });
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(String(url)).toBe(
+      "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+    );
+    expect((init?.headers as Record<string, string>)["X-DashScope-WorkSpace"]).toBe(
+      "ws-asrfixture",
+    );
+    expect((init?.headers as Record<string, string>).Authorization).toBe(
+      "Bearer sk-bailian-asr-test-12345",
+    );
+    const payload = JSON.parse(String(init?.body));
+    expect(payload.model).toBe("qwen3-asr-flash");
+    expect(payload.parameters?.asr_options?.enable_itn).toBe(true);
+    expect(payload.input?.messages?.[1]?.content?.[0]?.audio).toMatch(
+      /^data:audio\/wav;base64,/,
+    );
+  });
+
+  it("allows explicit browser_dictation binding to an AiHubMix allowlisted model", async () => {
+    const stationId = randomUUID();
+    await fixture.database!.exec(
+      "UPDATE assistant_voice_settings SET provider='bailian',enabled=false,api_key_encrypted=NULL,verified_at=NULL WHERE id=1",
+    );
+    await fixture.database!.query(
+      `INSERT INTO ai_relay_stations(id,name,base_url,protocol,enabled,api_key_encrypted,models_snapshot,probe_stats)
+       VALUES($1::uuid,'AiHubMix','https://aihubmix.com/v1','openai',true,'encrypted:sk-hub-test',
+              $2::jsonb,$3::jsonb)`,
+      [
+        stationId,
+        JSON.stringify([
+          {
+            model: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            category: "chat",
+            available: true,
+            vision: true,
+            tools: true,
+            structured: true,
+          },
+        ]),
+        JSON.stringify({
+          "gemini-4-neon": { verifiedAt: "2026-12-21T10:00:00Z" },
+        }),
+      ],
+    );
+    await fixture.database!.query(
+      "INSERT INTO ai_feature_models(feature_id,model_ref,revision) VALUES('browser_dictation',$1,1)",
+      [`relay/${stationId}/gemini-4-neon`],
+    );
+
+    const status = await readDictationStatus(actor());
+    expect(status.ready).toBe(true);
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          id: "hub-dictation-1",
+          model: "gemini-4-neon",
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { content: "帮我打开记事本" },
+            },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    const result = await runVoiceDictation(
+      actor(),
+      { id: randomUUID(), audio: audio() },
+      new AbortController().signal,
+    );
+    expect(result).toEqual({ text: "帮我打开记事本" });
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(String(url)).toContain("https://aihubmix.com/v1/");
+    expect(JSON.parse(String(init?.body)).model).toBe("gemini-4-neon");
+  });
+
+  it("applies migration 167 idempotently without overriding manual or Bailian configs", async () => {
+    const migrationSql = await readFile(
+      "packages/database/migrations/167_browser_dictation_binding.sql",
+      "utf8",
+    );
+    const testDb = new PGlite();
+    try {
+      await testDb.exec(
+        "CREATE TABLE users(id bigint PRIMARY KEY); INSERT INTO users VALUES(7);",
+      );
+      await installAiManagementSchema(testDb);
+      await testDb.exec(
+        "CREATE TABLE aigc_settings(id int PRIMARY KEY, config jsonb NOT NULL DEFAULT '{}'::jsonb, secrets_encrypted text);",
+      );
+      await testDb.exec(
+        "CREATE TABLE assistant_realtime_settings(id int PRIMARY KEY, qwen_api_key_encrypted text, qwen_workspace_id text);",
+      );
+
+      const stationId = randomUUID();
+      await testDb.query(
+        `INSERT INTO ai_relay_stations(id,name,base_url,protocol,enabled,api_key_encrypted,models_snapshot,probe_stats)
+         VALUES($1::uuid,'Relay','https://relay.example.com/v1','openai',true,'enc:key',$2::jsonb,'{}'::jsonb)`,
+        [
+          stationId,
+          JSON.stringify([
+            { model: "gpt-4o-mini", category: "chat", available: true, vision: true },
+            { model: "gemini-2.5-flash", category: "chat", available: true, vision: true },
+            { model: "gemini-4-argon", category: "chat", available: true, vision: true },
+          ]),
+        ],
+      );
+
+      // 首次执行自动选中优先级最高的 gemini-4-argon
+      await testDb.exec(migrationSql);
+      const first = (
+        await testDb.query<{ model_ref: string; revision: number }>(
+          "SELECT model_ref, revision FROM ai_feature_models WHERE feature_id='browser_dictation'",
+        )
+      ).rows[0];
+      expect(first).toEqual({
+        model_ref: `relay/${stationId}/gemini-4-argon`,
+        revision: 1,
+      });
+
+      // 重复执行保持幂等，不增加 revision
+      await testDb.exec(migrationSql);
+      const second = (
+        await testDb.query<{ model_ref: string; revision: number }>(
+          "SELECT model_ref, revision FROM ai_feature_models WHERE feature_id='browser_dictation'",
+        )
+      ).rows[0];
+      expect(second).toEqual(first);
+
+      // 已配置管理员手动绑定时绝不覆盖
+      await testDb.exec(
+        "UPDATE ai_feature_models SET model_ref='relay/custom/manual-model', revision=5 WHERE feature_id='browser_dictation'",
+      );
+      await testDb.exec(migrationSql);
+      const manual = (
+        await testDb.query<{ model_ref: string; revision: number }>(
+          "SELECT model_ref, revision FROM ai_feature_models WHERE feature_id='browser_dictation'",
+        )
+      ).rows[0];
+      expect(manual).toEqual({
+        model_ref: "relay/custom/manual-model",
+        revision: 5,
+      });
+
+      // 存在百炼北京凭据且未绑定时不写入
+      await testDb.exec("DELETE FROM ai_feature_models");
+      await testDb.exec(
+        `INSERT INTO aigc_settings(id, config, secrets_encrypted)
+         VALUES(1, '{"bailianVoiceWorkspaceId":"ws-bailian1234"}'::jsonb, 'enc:secret')`,
+      );
+      await testDb.exec(migrationSql);
+      const withBailian = (
+        await testDb.query(
+          "SELECT model_ref FROM ai_feature_models WHERE feature_id='browser_dictation'",
+        )
+      ).rows;
+      expect(withBailian).toHaveLength(0);
+
+      // AiHubMix 站跳过非白名单模型并选中白名单里的 gemini-4-neon
+      await testDb.exec("DELETE FROM aigc_settings; DELETE FROM ai_relay_stations;");
+      const hubId = randomUUID();
+      await testDb.query(
+        `INSERT INTO ai_relay_stations(id,name,base_url,protocol,enabled,api_key_encrypted,models_snapshot,probe_stats)
+         VALUES($1::uuid,'AiHubMix','https://aihubmix.com/v1','openai',true,'enc:key',$2::jsonb,'{}'::jsonb)`,
+        [
+          hubId,
+          JSON.stringify([
+            { model: "gemini-2.5-flash", category: "chat", available: true, vision: true },
+            { model: "gemini-4-neon", category: "chat", available: true, vision: true },
+          ]),
+        ],
+      );
+      await testDb.exec(migrationSql);
+      const hubRow = (
+        await testDb.query<{ model_ref: string }>(
+          "SELECT model_ref FROM ai_feature_models WHERE feature_id='browser_dictation'",
+        )
+      ).rows[0];
+      expect(hubRow).toEqual({
+        model_ref: `relay/${hubId}/gemini-4-neon`,
+      });
+    } finally {
+      await testDb.close();
+    }
   });
 });

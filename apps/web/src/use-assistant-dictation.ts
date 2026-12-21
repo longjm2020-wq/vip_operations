@@ -34,6 +34,61 @@ function release(recording: Recording) {
     void recording.context.close().catch(() => {});
 }
 
+/** 为 Promise 增加超时与 AbortSignal 中断保护，避免无用户手势场景下永久挂起。 */
+async function raceWithTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  signal: AbortSignal,
+  onTimeout: () => Error,
+  onLateResolve?: (value: T) => void,
+): Promise<T> {
+  if (signal.aborted) {
+    throw signal.reason instanceof Error
+      ? signal.reason
+      : new DOMException("Aborted", "AbortError");
+  }
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const guard = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(onTimeout());
+    }, timeoutMs);
+    onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new DOMException("Aborted", "AbortError"),
+      );
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  const tracked = work.then(
+    (value) => {
+      if (settled) {
+        onLateResolve?.(value);
+        throw new DOMException("Aborted", "AbortError");
+      }
+      settled = true;
+      return value;
+    },
+    (error) => {
+      settled = true;
+      throw error;
+    },
+  );
+  try {
+    return await Promise.race([tracked, guard]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /** A deliberate click records one segment; the result remains an unsent draft. */
 export function useAssistantDictation(onText: (text: string) => void) {
   const [phase, setPhase] = useState<Phase>("idle");
@@ -130,8 +185,7 @@ export function useAssistantDictation(onText: (text: string) => void) {
     active.current = recording;
     setPhase("connecting");
     try {
-      recording.context = new AudioContext({ sampleRate: 24000 });
-      await recording.context.resume();
+      // 1) 先校验服务端听写是否就绪，避免未配置时无意义请求麦克风权限
       const result = await api(
         "/my-workspace/assistant/dictation",
         "GET",
@@ -148,20 +202,45 @@ export function useAssistantDictation(onText: (text: string) => void) {
       const status = result.data as AssistantDictationStatus;
       if (!status?.ready)
         throw Error(status?.message || "听写服务尚未就绪，请检查语音设置。");
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1,
+      // 2) 获取麦克风音频流（增加 15s 超时保护，超时后若用户晚点授权则立即释放轨道）
+      const stream = await raceWithTimeout(
+        navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        }),
+        15000,
+        recording.request.signal,
+        () => Error("打开麦克风超时，请确认浏览器或系统已允许麦克风权限后重试。"),
+        (lateStream) => {
+          lateStream.getTracks().forEach((track) => track.stop());
         },
-      });
+      );
       recording.stream = stream;
       if (active.current !== recording) {
         release(recording);
         return;
       }
-      const context = recording.context;
+      // 3) 创建 AudioContext；桌面热键无点击手势时 resume() 可能挂起，增加 2.5s 超时保护
+      const context = new AudioContext({ sampleRate: 24000 });
+      recording.context = context;
+      if (context.state === "suspended") {
+        await raceWithTimeout(
+          context.resume().catch(() => undefined),
+          2500,
+          recording.request.signal,
+          () => Error("请点击输入框右侧的麦克风图标激活录音，或直接打字输入。"),
+        );
+      }
+      if (active.current !== recording) {
+        release(recording);
+        return;
+      }
+      if (context.state !== "running")
+        throw Error("请点击输入框右侧的麦克风图标激活录音，或直接打字输入。");
       if (context.sampleRate !== 24000)
         throw Error("当前设备不支持24kHz录音，请更换浏览器。");
       await context.audioWorklet.addModule("/voice-capture.js");

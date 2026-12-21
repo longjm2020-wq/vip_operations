@@ -171,6 +171,15 @@ export function shouldSearchAssistantPublicWeb(
 
 // Quoted text can be the message to type, e.g. 「最近怎么样？」. Only
 // punctuation outside the literal tells us whether the user is asking a question.
+const desktopCopilotImperative =
+  /^(?:(?:请|麻烦|帮我|替我)\s*)*(?:用|使用|以|通过|切(?:换)?到|开启|进入|启动)\s*[^,;。；\n]{0,16}(?:桌面副驾|副驾模式|预演模式|画圈引导(?:模式)?|引导模式|后台无鼠标(?:模式)?)/iu;
+const desktopCopilotActionVerb =
+  /(?:演示|打开|启动|新建|创建|输入|写入|点击|点开|操作|高亮|分析|定位|教我|引导|查看|运行|执行|关闭|保存)/iu;
+const desktopCopilotCancelPhrase =
+  /(?:不要|别|不用|不必|无需|不许|禁止|取消|停止|暂停)(?:再|继续)?(?:用|使用|开启|进入|启动|切换(?:到)?)\s*[^,;。；\n]{0,12}(?:桌面副驾|副驾模式|预演模式|画圈引导|引导模式|后台无鼠标)/iu;
+const desktopCopilotQuestionStart =
+  /^(?:不要|别|不用|不必|无需|禁止|取消|停止|暂停|假如|假设|如果|要是|告诉我|解释|教我|如何|怎么|能不能|能否|可不可以|是否|为何|为什么|有没有|请问|can\b|could\b|would\b|how\b|what\b|why\b|if\b|do not\b|don't\b)/iu;
+
 const quotedLiterals = /「[^」\n]*」|『[^』\n]*』|“[^”\n]*”|"[^"\n]*"/gu;
 const wecomCancellation = /(?:不要|别|不用|不必|取消|停止|暂停)(?:再|继续)?(?:打开|启动|执行|操作|定位|切换到)(?:企业微信|WeCom)?/iu;
 const askingAboutAction =
@@ -562,6 +571,38 @@ export function classifyAssistantExecution(
     named && /(?:电脑|计算机|设备|(?:computer|device)\b)/iu.test(named[0]) && !desktopScope.test(named[1])
       ? named[1].trim() : undefined;
   if (desktopWecomIntent(text)) return explicitDeviceName ? {kind: "desktop", deviceName: explicitDeviceName} : {kind: "desktop"};
+  // 识别显式调用「桌面副驾 / 副驾模式 / 预演模式 / 画圈引导 / 后台无鼠标」的执行指令（排除概念问答与取消句）
+  if (
+    firstClause &&
+    !questionOutsideLiteral(command) &&
+    !askingAboutAction.test(outside) &&
+    !desktopCopilotQuestionStart.test(firstClause) &&
+    !desktopCopilotCancelPhrase.test(outside) &&
+    !/(?:能行吗|行不行|[吗么嗎])\s*[.!！。]*$/u.test(firstClause) &&
+    desktopCopilotImperative.test(firstClause) &&
+    desktopCopilotActionVerb.test(outside)
+  ) {
+    const requested = command
+      .split(/[,;。；\n]/u)
+      .filter(
+        (clause) =>
+          !/^\s*(?:且?不要|别|不用|无需|禁止|not\b|do not\b)/iu.test(clause),
+      )
+      .join(" ");
+    if (browserScope.test(requested) || siteScope.test(firstClause)) {
+      return { kind: "clarify" };
+    }
+    if (localBrowserScope.test(requested)) {
+      return {
+        kind: "desktop",
+        ...(explicitDeviceName ? { deviceName: explicitDeviceName } : {}),
+        localBrowser: true,
+      };
+    }
+    return explicitDeviceName
+      ? { kind: "desktop", deviceName: explicitDeviceName }
+      : { kind: "desktop" };
+  }
   if (
     !firstClause ||
     questionOutsideLiteral(command) ||

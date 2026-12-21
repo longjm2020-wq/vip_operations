@@ -465,4 +465,28 @@ describe("public search from ordinary text", () => {
   ])("keeps non-browsing intents out of auto side browser: %s", (message) => {
     expect(shouldOpenSideBrowser(message)).toBe(false);
   });
+
+  it.each([
+    "请用桌面副驾预演模式演示如何打开记事本，只分析和高亮，不执行任何键鼠操作。",
+    "使用副驾模式，在我的电脑新建文件夹，命名副驾测试1221",
+    "用画圈引导模式教我点击保存按钮",
+    "用后台无鼠标模式在记事本输入测试",
+  ])("routes explicit desktop copilot commands to desktop: %s", (message) => {
+    expect(classifyAssistantExecution(message)).toEqual({ kind: "desktop" });
+  });
+
+  it.each([
+    "桌面副驾预演模式是什么？",
+    "副驾模式怎么用？",
+    "能不能用副驾模式打开记事本？",
+    "不要用副驾模式打开记事本",
+  ])("keeps desktop copilot questions and cancellations in site chat: %s", (message) => {
+    expect(classifyAssistantExecution(message)).toEqual({ kind: "site" });
+  });
+
+  it("clarifies desktop copilot commands that conflict with cloud browser scope", () => {
+    expect(
+      classifyAssistantExecution("用副驾模式在云端独立浏览器打开百度"),
+    ).toEqual({ kind: "clarify" });
+  });
 });

@@ -349,6 +349,113 @@ export function validateVoiceWav(base64: string) {
   if (Math.sqrt(energy / ((b.length - 44) / 2)) < 0.002)
     fail("VOICE_SILENT", "没有听到清晰语音，请靠近麦克风重试", 400);
 }
+const bailianAsrEndpoint =
+  "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation";
+const bailianAsrModel = "qwen3-asr-flash";
+
+/**
+ * 调用阿里云百炼北京 qwen3-asr-flash 执行单段 WAV 语音转写，仅返回可编辑文本。
+ */
+async function transcribeWithBailianAsr(
+  cred: BailianVoiceConnection,
+  audioBase64: string,
+  signal: AbortSignal,
+  feature: "voice_audio" | "browser_dictation",
+): Promise<string> {
+  signal.throwIfAborted();
+  const response = await aiFetch(feature, bailianAsrEndpoint, {
+    method: "POST",
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+    headers: {
+      Authorization: `Bearer ${cred.apiKey}`,
+      "Content-Type": "application/json",
+      "X-DashScope-WorkSpace": cred.workspaceId,
+    },
+    body: JSON.stringify({
+      model: bailianAsrModel,
+      input: {
+        messages: [
+          { role: "system", content: [{ text: "" }] },
+          {
+            role: "user",
+            content: [{ audio: `data:audio/wav;base64,${audioBase64}` }],
+          },
+        ],
+      },
+      parameters: {
+        asr_options: {
+          enable_itn: true,
+        },
+      },
+    }),
+  });
+  if (!response.ok) {
+    const errText = await response.text().catch(() => "");
+    let detail = "";
+    try {
+      const parsed = JSON.parse(errText) as {
+        code?: unknown;
+        message?: unknown;
+      };
+      detail = [parsed.code, parsed.message]
+        .filter((v) => typeof v === "string" && v.trim())
+        .join(": ");
+    } catch {
+      detail = "";
+    }
+    if (response.status === 401 || response.status === 403) {
+      fail(
+        "VOICE_PROVIDER",
+        `阿里云百炼语音识别鉴权失败或未开通 qwen3-asr-flash（HTTP ${response.status}）${detail ? `：${assistantPublicText(detail).slice(0, 120)}` : ""}`,
+        502,
+      );
+    }
+    if (response.status === 429) {
+      fail(
+        "VOICE_PROVIDER",
+        "阿里云百炼语音识别触发限流或额度不足，请稍后重试",
+        502,
+      );
+    }
+    fail(
+      "VOICE_PROVIDER",
+      `阿里云百炼语音识别暂不可用（HTTP ${response.status}）${detail ? `：${assistantPublicText(detail).slice(0, 120)}` : ""}`,
+      502,
+    );
+  }
+  const payload = (await response.json()) as {
+    output?: {
+      choices?: Array<{
+        finish_reason?: unknown;
+        message?: {
+          content?: string | Array<{ text?: unknown }>;
+        };
+      }>;
+    };
+  };
+  const choice = payload.output?.choices?.[0];
+  const rawContent = choice?.message?.content;
+  const text = (
+    typeof rawContent === "string"
+      ? rawContent
+      : Array.isArray(rawContent)
+        ? rawContent
+            .map((part) => (typeof part?.text === "string" ? part.text : ""))
+            .join("")
+        : ""
+  ).trim();
+  if (
+    !text ||
+    text === "[无语音]" ||
+    text.length > 4000 ||
+    isTruncatedFinishReason(choice?.finish_reason)
+  ) {
+    fail("VOICE_TRANSCRIPT", "未获得完整可用的语音文字，请缩短后重试", 400);
+  }
+  return text;
+}
+
 async function transcribeWithChatModel(
   audioBase64: string,
   signal: AbortSignal,
@@ -706,7 +813,32 @@ async function dictationStatus(s: Row | undefined): Promise<AssistantDictationSt
       message: "听写已就绪",
     };
   }
-  if (await hasAnyReadyChatChannel().catch(() => false)) {
+  // 1) 管理员或迁移显式绑定了 browser_dictation 模型（允许 AiHubMix 显式单模型绑定）
+  if (
+    encryptionReady() &&
+    (await featureModelRef("browser_dictation").catch(() => undefined))
+  ) {
+    return {
+      ready: true,
+      maxSeconds: 25,
+      message: "听写已就绪（已绑定语音转写模型）",
+    };
+  }
+  // 2) 已配置阿里云百炼北京语音凭据时，优先使用 qwen3-asr-flash 语音识别
+  if (await resolveBailianSpeechCredential()) {
+    return {
+      ready: true,
+      maxSeconds: 25,
+      message: "听写已就绪（阿里云百炼语音识别）",
+    };
+  }
+  // 3) 仅允许非订阅、非 AiHubMix 的真实中转站多模态模型兜底；禁止把不支持音频的个人订阅主通道算作就绪
+  if (
+    await hasAnyReadyChatChannel({
+      includeSubscription: false,
+      includeAiHubMix: false,
+    }).catch(() => false)
+  ) {
     return {
       ready: true,
       maxSeconds: 25,
@@ -723,7 +855,8 @@ async function dictationStatus(s: Row | undefined): Promise<AssistantDictationSt
   return {
     ready: false,
     maxSeconds: 25,
-    message: "听写服务尚未就绪，请在模型管理中启用 AiHubMix 等算力中转站多模态模型。",
+    message:
+      "听写服务尚未就绪，请在系统设置 → AI 模型管理中为「输入框麦克风听写」绑定支持音频的模型，或配置阿里云百炼北京语音凭据。",
   };
 }
 export async function readDictationStatus(c: Context) {
@@ -760,7 +893,26 @@ export async function runVoiceDictation(
         text = await transcribe(backup, b.audio, signal, "browser_dictation");
       }
     } else {
-      text = await transcribeWithChatModel(b.audio, signal, "browser_dictation");
+      const explicitRef = await featureModelRef("browser_dictation").catch(
+        () => undefined,
+      );
+      const bailianCred = explicitRef
+        ? undefined
+        : await resolveBailianSpeechCredential();
+      if (bailianCred) {
+        text = await transcribeWithBailianAsr(
+          bailianCred,
+          b.audio,
+          signal,
+          "browser_dictation",
+        );
+      } else {
+        text = await transcribeWithChatModel(
+          b.audio,
+          signal,
+          "browser_dictation",
+        );
+      }
     }
     signal.throwIfAborted();
     await finishVoiceRequest(b.id, "DONE");
@@ -872,7 +1024,17 @@ export async function runVoiceTurn(
     emit({ type: "stage", stage: "transcribing" });
     let text: string;
     if (useBailian) {
-      text = await transcribeWithChatModel(b.audio, signal, "voice_audio");
+      const explicitVoiceRef =
+        (await featureModelRef("voice_audio").catch(() => undefined)) ||
+        (await featureModelRef("browser_dictation").catch(() => undefined));
+      text = explicitVoiceRef
+        ? await transcribeWithChatModel(b.audio, signal, "voice_audio")
+        : await transcribeWithBailianAsr(
+            bailianCred!,
+            b.audio,
+            signal,
+            "voice_audio",
+          );
     } else {
       try {
         text = await transcribe(s!, b.audio, signal);
