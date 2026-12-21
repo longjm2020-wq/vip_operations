@@ -344,6 +344,19 @@ function isCommerceVideoRequest(text: string) {
   return /^(?:小序[，,\s]*)?(?:(?:请|帮我|给我|为我|我想|我要|能帮我)[，,\s]*)*(?:用[^。！？\n]{1,60}?)?(?:帮我|给我)?(?:拍|做|制作|生成|剪|剪辑|出)[^。！？\n]{0,100}(?:口播|带货)[^。！？\n]{0,24}(?:视频|成片|短片)/.test(text.trim());
 }
 
+/** 从用户指令中识别显式提到的副驾操控模式，未指定时沿用界面当前所选模式。 */
+function resolveDesktopExecutionModeFromText(
+  instruction: string,
+  fallback: "dry_run" | "guide" | "background" | "drive",
+): "dry_run" | "guide" | "background" | "drive" {
+  const text = instruction.trim();
+  if (/(?:画圈引导|画框引导|只画圈|只引导|指引模式)/u.test(text)) return "guide";
+  if (/(?:预演模式|预演|试跑|只高亮不点击)/u.test(text)) return "dry_run";
+  if (/(?:后台无鼠标|后台模式|不抢鼠标|无鼠标模式)/u.test(text)) return "background";
+  if (/(?:全自动驾驶|全自动模式)/u.test(text)) return "drive";
+  return fallback;
+}
+
 export function PersonalAssistantProvider({
   children,
 }: {
@@ -1760,18 +1773,51 @@ export function PersonalAssistantProvider({
     window.addEventListener("xuti-desktop-setup", requestSetup);
     return () => window.removeEventListener("xuti-desktop-setup", requestSetup);
   }, [allowed, nativeDesktop]);
+  const voiceCopilotRef = useRef({
+    text,
+    voice,
+    speech,
+    setSection,
+    setOpen,
+    setComposerFocused,
+  });
+  voiceCopilotRef.current = {
+    text,
+    voice,
+    speech,
+    setSection,
+    setOpen,
+    setComposerFocused,
+  };
   useEffect(() => {
     if (!allowed || !nativeDesktop) return;
     return subscribeDesktopCopilotVoiceTrigger((payload) => {
-      setOpen(true);
-      setSection("desktop");
+      const latest = voiceCopilotRef.current;
+      latest.setOpen(true);
+      latest.setSection("chat");
+      latest.setComposerFocused(true);
+      latest.speech.stop();
+      const wasListening = latest.voice.listening;
+      latest.voice.start(latest.text, 4000);
+      window.setTimeout(() => {
+        const el = document.querySelector<HTMLTextAreaElement>(
+          ".assistant-composer textarea, textarea[data-assistant-composer], textarea",
+        );
+        el?.focus();
+      }, 80);
+      if (wasListening) {
+        message.info("已结束本段录音，正在识别语音内容…");
+        return;
+      }
       const ctx = payload.screenContext;
       if (ctx?.hasWindow) {
         message.info(
-          `已锁定窗口「${ctx.app}${ctx.title ? " · " + ctx.title : ""}」（识别 ${ctx.elementCount} 个可交互控件），请直接开口或输入指令`,
+          `已切回对话并锁定「${ctx.app}${ctx.title ? " · " + ctx.title : ""}」（${ctx.elementCount} 个控件），正在收音，请直接开口说话或打字（再按一次 Ctrl+Shift+Space 结束录音）`,
         );
       } else {
-        message.info("已唤醒桌面语音看屏，请直接开口或输入指令");
+        message.info(
+          "已切回对话并开启语音看屏收音，请直接开口说话或打字（再按一次 Ctrl+Shift+Space 结束录音）",
+        );
       }
     });
   }, [allowed, nativeDesktop, message]);
@@ -2682,10 +2728,14 @@ export function PersonalAssistantProvider({
         }
         return;
       }
+      const effectiveDesktopMode = resolveDesktopExecutionModeFromText(
+        value,
+        desktopExecutionMode,
+      );
       if (
         isolated.kind === "worker" ||
         isolated.kind === "child" ||
-        isolated.kind === "assist" ||
+        (isolated.kind === "assist" && effectiveDesktopMode === "drive") ||
         (isolated.kind === "files" && !reviewedFiles)
       ) {
         const foreground = isolated.kind === "assist";
@@ -2717,7 +2767,7 @@ export function PersonalAssistantProvider({
                 {playback && <p>不占用当前鼠标和键盘。播放器可能需要登录，声音取决于独立桌面的音频设置。</p>}
                 <p>
                   {playback ? (isolated.kind === "child" ? "首次连接需授权，两个桌面共享文件。连接失败会停止。" : "连接失败会停止。") : foreground
-                    ? "操作期间请暂时不要移动鼠标或打字。可在任务卡停止。"
+                    ? "全自动驾驶操作期间请暂时不要移动鼠标或打字（按 Esc × 2 可随时急停）；如需边用电脑边执行，请切换「预演 / 画圈引导 / 后台无鼠标」或独立 AI 桌面。"
                     : isolated.kind === "child"
                       ? "你可以继续使用电脑。首次连接需要你授权，两个桌面可以访问相同的文件。连接失败时任务会停止。"
                       : "你可以继续使用当前电脑。"}
@@ -2805,7 +2855,7 @@ export function PersonalAssistantProvider({
               requestId,
               ...(isolated.kind === "files"
                 ? { requireFilePlan: true }
-                : { executionMode: desktopExecutionMode }),
+                : { executionMode: effectiveDesktopMode }),
             },
             requestId,
           );
@@ -3214,7 +3264,14 @@ export function PersonalAssistantProvider({
         ...(siteRequest && chatModel && chatModel !== AUTO_CHAT_MODEL_ID ? { model: chatModel } : {}),
         ...(screenContext ? { screenContext } : {}),
         desktopDeviceId: desktopExecutionDeviceId,
-        ...(desktopExecutionDeviceId ? { desktopExecutionMode } : {}),
+        ...(desktopExecutionDeviceId
+          ? {
+              desktopExecutionMode: resolveDesktopExecutionModeFromText(
+                value,
+                desktopExecutionMode,
+              ),
+            }
+          : {}),
         ...(nativeDesktopDeviceId ? { nativeDesktopDeviceId } : {}),
         ...(automatic ? { autoExecution: true } : {}),
         ...(docked && data.supportsDesktopConfirmation && (automatic || selectedDeviceId)
