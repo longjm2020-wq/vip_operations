@@ -4,7 +4,7 @@
  * - 两步出图引导条：① 先生成产品解析图 (16:9) 锁死细节 → ② 批量生成其余全部页面
  * - 三栏分镜工作台：左分组列表 · 中高清预览与参考图映射 · 右单屏 7 段式独立提示词检查器
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Button,
@@ -15,6 +15,7 @@ import {
   Progress,
   Select,
   Space,
+  Spin,
   Tag,
   Tooltip,
 } from "antd";
@@ -22,10 +23,11 @@ import {
   CheckCircleFilled,
   CopyOutlined,
   DownloadOutlined,
+  ExpandOutlined,
   LockOutlined,
   ReloadOutlined,
 } from "@ant-design/icons";
-import { assetUrl, stateText, type Item } from "../api";
+import { assetPreviewUrl, assetUrl, stateText, type Item } from "../api";
 import {
   FLATLAY_SLOT_CONFIG,
   PURE_DATA_TYPES,
@@ -83,6 +85,8 @@ export function GenerateStep(props: GenerateStepProps) {
   } = props;
 
   const [packBusy, setPackBusy] = useState(false);
+  const [loadedAssetId, setLoadedAssetId] = useState<string>("");
+  const preloadedIdsRef = useRef<Set<string>>(new Set());
 
   const parseSheetModule = useMemo(
     () => modules.find((m) => m.type === "parse_sheet"),
@@ -99,6 +103,56 @@ export function GenerateStep(props: GenerateStepProps) {
     : undefined;
   const selectedRawAsset =
     selectedJob?.status === "done" ? selectedJob.outputAssetId : undefined;
+
+  const isPreviewLoading = Boolean(selectedRawAsset && loadedAssetId !== selectedRawAsset);
+
+  // 智能后台预加载：优先预热当前选中屏前后 3 屏，其余已完成分镜按并发上限 3 静默预热缓存
+  useEffect(() => {
+    const orderedIds: string[] = [];
+    const curIdx = selectedModule
+      ? modules.findIndex((m) => m.id === selectedModule.id)
+      : -1;
+    const doneByModule = modules.map((m) => {
+      const job = latestJobForModule(outputs, m.id);
+      return job?.status === "done" && job.outputAssetId
+        ? String(job.outputAssetId)
+        : "";
+    });
+    const pushIfNew = (id: string) => {
+      if (id && !orderedIds.includes(id) && !preloadedIdsRef.current.has(id)) {
+        orderedIds.push(id);
+      }
+    };
+    if (curIdx >= 0) {
+      for (let offset = 1; offset <= 3; offset++) {
+        if (curIdx + offset < doneByModule.length) pushIfNew(doneByModule[curIdx + offset]);
+        if (curIdx - offset >= 0) pushIfNew(doneByModule[curIdx - offset]);
+      }
+    }
+    for (const id of doneByModule) pushIfNew(id);
+    if (!orderedIds.length) return;
+
+    let cancelled = false;
+    let cursor = 0;
+    const concurrency = 3;
+    const pump = () => {
+      if (cancelled) return;
+      const id = orderedIds[cursor++];
+      if (!id) return;
+      preloadedIdsRef.current.add(id);
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => pump();
+      img.onerror = () => pump();
+      img.src = assetPreviewUrl(id);
+    };
+    for (let i = 0; i < Math.min(concurrency, orderedIds.length); i++) {
+      pump();
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [modules, outputs, selectedModule?.id]);
 
   // 在前端实时匹配当前屏在 compiled / editorialPack 中的独立提示词
   const selectedUnit = useMemo(() => {
@@ -438,6 +492,15 @@ export function GenerateStep(props: GenerateStepProps) {
                           }
                         />
                         <span className={`dst-dot ${dotClass}`} />
+                        {job?.status === "done" && job.outputAssetId && (
+                          <img
+                            className="dst-module-mini-thumb"
+                            src={assetPreviewUrl(job.outputAssetId)}
+                            alt=""
+                            loading="lazy"
+                            decoding="async"
+                          />
+                        )}
                         <span className="dst-module-name">{mod.name}</span>
                         <Tooltip title={isPureData ? "矢量数据卡免费渲染" : "单独重绘此屏"}>
                           <Button
@@ -466,10 +529,22 @@ export function GenerateStep(props: GenerateStepProps) {
           {/* 中栏：高清预览与本屏参考图角标条 */}
           <div className="dst-canvas-stage">
             {selectedRawAsset ? (
-              <img
-                src={assetUrl(selectedRawAsset)}
-                alt={selectedModule?.name || "底图预览"}
-              />
+              <div className="dst-stage-img-wrap">
+                <img
+                  key={selectedRawAsset}
+                  src={assetPreviewUrl(selectedRawAsset)}
+                  alt={selectedModule?.name || "底图预览"}
+                  decoding="async"
+                  onLoad={() => setLoadedAssetId(selectedRawAsset)}
+                  onError={() => setLoadedAssetId(selectedRawAsset)}
+                />
+                {isPreviewLoading && (
+                  <div className="dst-stage-loading" role="status" aria-live="polite">
+                    <Spin size="small" />
+                    <span>正在加载预览…</span>
+                  </div>
+                )}
+              </div>
             ) : (
               <Empty
                 description={
@@ -522,7 +597,7 @@ export function GenerateStep(props: GenerateStepProps) {
                   <div className="dst-bind-thumbs">
                     {parseSheetDoneId && selectedModule.type !== "parse_sheet" && (
                       <div className="dst-bind-thumb is-selected is-locked-anchor">
-                        <img src={`${assetUrl(parseSheetDoneId)}?preview=1`} alt="产品解析图" />
+                        <img src={assetPreviewUrl(parseSheetDoneId)} alt="产品解析图" decoding="async" />
                         <span className="dst-bind-thumb-tag">解析锚点</span>
                       </div>
                     )}
@@ -552,7 +627,7 @@ export function GenerateStep(props: GenerateStepProps) {
                             })
                           }
                         >
-                          <img src={`${assetUrl(item.id)}?preview=1`} alt={item.tag} />
+                          <img src={assetPreviewUrl(item.id)} alt={item.tag} decoding="async" />
                           <span className="dst-bind-thumb-tag">{item.tag}</span>
                         </button>
                       );
@@ -564,6 +639,24 @@ export function GenerateStep(props: GenerateStepProps) {
 
             {selectedModule && (
               <Space wrap>
+                {selectedRawAsset && (
+                  <>
+                    <Button
+                      icon={<ExpandOutlined />}
+                      href={assetUrl(selectedRawAsset)}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      查看高清原图
+                    </Button>
+                    <Button
+                      icon={<DownloadOutlined />}
+                      href={assetUrl(selectedRawAsset, true)}
+                    >
+                      下载原图
+                    </Button>
+                  </>
+                )}
                 {selectedModule.type !== "parse_sheet" && (
                   <Button
                     onClick={() =>

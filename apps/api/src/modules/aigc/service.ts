@@ -278,6 +278,7 @@ export function createAigcService() {
         assetMatch &&
         ["GET", "HEAD"].includes(req.method) &&
         req.query.variant !== "preview" &&
+        req.query.preview !== "1" &&
         actor &&
         persistence
       ) {

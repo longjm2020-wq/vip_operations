@@ -287,8 +287,8 @@ async function imagePreviewPath(asset) {
       try {
         await sharp(asset.filePath, { limitInputPixels: false, sequentialRead: true })
           .rotate()
-          .resize({ width: 960, height: 960, fit: "inside", withoutEnlargement: true })
-          .webp({ quality: 72, effort: 3 })
+          .resize({ width: 1280, height: 1600, fit: "inside", withoutEnlargement: true })
+          .webp({ quality: 82, effort: 2 })
           .toFile(temporary);
         await rename(temporary, target);
       } catch (error) {
@@ -358,13 +358,15 @@ async function handleAsset(request, response, assetId, wantText, user, templateI
     createReadStream(item.filePath).on("error", (error) => response.destroy(error)).pipe(response);
     return;
   }
-  const download = new URL(request.url, "http://localhost").searchParams.get("download") === "1";
-  const etag = `"${assetId}"`;
+  const searchParams = new URL(request.url, "http://localhost").searchParams;
+  const download = searchParams.get("download") === "1";
+  const preview =
+    searchParams.get("variant") === "preview" || searchParams.get("preview") === "1";
+  const etag = preview ? `"${assetId}:preview:v2"` : `"${assetId}"`;
   if (request.headers["if-none-match"] === etag && !download) {
-    response.writeHead(304, { ETag: etag, "Cache-Control": "private, max-age=3600, immutable" });
+    response.writeHead(304, { ETag: etag, "Cache-Control": "private, max-age=86400, immutable" });
     return response.end();
   }
-  const preview = new URL(request.url, "http://localhost").searchParams.get("variant") === "preview";
   if (preview) {
     const video = item.metadata.mime.startsWith("video/") || item.metadata.kind === "video";
     if (!video && !item.metadata.mime.startsWith("image/")) return error(response, 415, "只有图片或视频素材可以生成缩略图");
@@ -373,7 +375,7 @@ async function handleAsset(request, response, assetId, wantText, user, templateI
       : await imagePreviewPath(item);
     const previewInfo = previewPath && await stat(previewPath);
     if (!previewPath || !previewInfo?.isFile()) return error(response, 404, "缩略图暂不可用");
-    response.writeHead(200, { "Cache-Control": "private, max-age=3600, immutable", ETag: etag, "Content-Type": "image/webp", "Content-Length": previewInfo.size, "X-Content-Type-Options": "nosniff" });
+    response.writeHead(200, { "Cache-Control": "private, max-age=86400, immutable", ETag: etag, "Content-Type": "image/webp", "Content-Length": previewInfo.size, "X-Content-Type-Options": "nosniff" });
     if (request.method === "HEAD") return response.end();
     createReadStream(previewPath).on("error", (error) => response.destroy(error)).pipe(response);
     return;

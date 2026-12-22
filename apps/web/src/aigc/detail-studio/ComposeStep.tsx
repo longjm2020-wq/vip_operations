@@ -18,7 +18,7 @@ import {
   DownloadOutlined,
   PlusOutlined,
 } from "@ant-design/icons";
-import { assetUrl, type Item } from "../api";
+import { assetPreviewUrl, assetUrl, type Item } from "../api";
 import {
   PURE_DATA_TYPES,
   THEME_OPTIONS,
@@ -145,9 +145,14 @@ export function ComposeStep(props: ComposeStepProps) {
                 onClick={() => setSelectedModuleId(mod.id)}
               >
                 {localPreviewUrl ? (
-                  <img src={localPreviewUrl} alt={mod.name} />
+                  <img src={localPreviewUrl} alt={mod.name} decoding="async" />
                 ) : displayId ? (
-                  <img src={assetUrl(displayId)} alt={mod.name} />
+                  <img
+                    src={assetPreviewUrl(displayId)}
+                    alt={mod.name}
+                    loading="lazy"
+                    decoding="async"
+                  />
                 ) : (
                   <div className="dst-phone-placeholder">
                     {mod.name} ·{" "}

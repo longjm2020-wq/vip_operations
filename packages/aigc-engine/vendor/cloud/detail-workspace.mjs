@@ -541,6 +541,13 @@ export function planDetailProject(project, rules = defaultKeywords, availableFra
 }
 
 const absoluteClaims = /最(?:好|高|低|强|优|佳|新)|第一|顶级|国家级|100%|零风险|绝对/;
+const objectiveFiberClaim =
+  /100%\s*(?:桑蚕丝|真丝|绵羊毛|羊毛|山羊绒|羊绒|棉|长绒棉|亚麻|苎麻|蚕丝|醋酸|莱赛尔|莫代尔|粘纤|聚酯纤维|羊驼毛|马海毛)/g;
+
+/** 检测广告法绝对化用语，剔除「100%桑蚕丝」等合法客观面料成分标注避免误报 */
+function hasProhibitedAbsoluteClaim(text) {
+  return absoluteClaims.test(String(text || "").replace(objectiveFiberClaim, ""));
+}
 export function compileDetailPrompts(project, rules = defaultKeywords) {
   const issues = [];
   const product = project.product || {}, person = project.person || {};
@@ -616,7 +623,7 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
       : detailOutputRatio(project, main ? "main_image" : "detail_page");
     const logoAllowed = main || ["DP-01", "DP-07"].includes(module.id);
     const text = [module.content?.headline, module.content?.subheadline, module.content?.body].filter(Boolean).join(" ");
-    if (absoluteClaims.test(text)) issues.push({ level: "warning", field: `modules.${module.id}.content`, message: `${module.name} 文案含需核实的绝对化用语` });
+    if (hasProhibitedAbsoluteClaim(text)) issues.push({ level: "warning", field: `modules.${module.id}.content`, message: `${module.name} 文案含需核实的绝对化用语` });
     if (!logoAllowed && module.asset_bindings?.brand_asset_ids?.length) issues.push({ level: "warning", field: `modules.${module.id}.brand`, message: "该模块不允许显示 LOGO，已在 Prompt 中排除" });
 
     const layered = project.renderMode === "layered" && !isParseSheet;

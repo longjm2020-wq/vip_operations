@@ -32,7 +32,7 @@ import {
   UserOutlined,
 } from "@ant-design/icons";
 import { AssetInput } from "../components";
-import { assetUrl, studioApi, type Item } from "../api";
+import { assetPreviewUrl, assetUrl, studioApi, type Item } from "../api";
 import type { DetailLocalFolderSession } from "../../desktop-client";
 import {
   computeHemlineDrop,
@@ -407,7 +407,7 @@ export function SetupStep(props: SetupStepProps) {
                     {flatlayItems.map((item) => (
                       <div key={`${item.slot}-${item.id}`} className="dst-flatlay-chip">
                         <a href={assetUrl(item.id)} target="_blank" rel="noreferrer">
-                          <img src={`${assetUrl(item.id)}?preview=1`} alt={item.slotLabel} />
+                          <img src={assetPreviewUrl(item.id)} alt={item.slotLabel} />
                         </a>
                         <Tooltip title="点击切换视角（正面 / 背面 / 侧面 / 细节）">
                           <button

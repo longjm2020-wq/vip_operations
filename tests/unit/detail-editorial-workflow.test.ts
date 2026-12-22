@@ -383,4 +383,49 @@ describe("电商详情页高定重构与 MD 视觉工作流引擎", () => {
     });
     expect(buildEditorialMarkdownPack(project, compiled)).toContain("得物");
   });
+
+  it("客观面料成分 100%桑蚕丝 不误报绝对化用语警告，但全网第一/100%根治仍触发警告", () => {
+    const base = {
+      name: "合规校验测试",
+      mode: "autonomous",
+      productionMode: "flatlay_ai",
+      renderMode: "direct",
+      outputTypes: ["detail_page"],
+      outputRatios: { parse_sheet: "16:9", detail_page: "9:16", main_image: "1:1" },
+      assets: { product: ["a1", "a2"], person: [], brand: [], scene: [] },
+      product: { name: "桑蚕丝连衣裙", material: "100%桑蚕丝" },
+      brand: { name: "序缇" },
+    };
+    const okCompiled = compileDetailPrompts({
+      ...base,
+      modules: [
+        {
+          id: "DP-03A",
+          name: "面料成分",
+          type: "material",
+          enabled: true,
+          content: { headline: "面料：100%桑蚕丝（饰品辅料除外）" },
+        },
+      ],
+    });
+    expect(okCompiled.issues.filter((i: any) => i.level === "warning")).toHaveLength(0);
+
+    const warnCompiled = compileDetailPrompts({
+      ...base,
+      modules: [
+        {
+          id: "DP-01",
+          name: "首屏开篇",
+          type: "hero",
+          enabled: true,
+          content: { headline: "全网第一，100%根治闷热" },
+        },
+      ],
+    });
+    expect(
+      warnCompiled.issues.some((i: any) =>
+        i.message.includes("绝对化用语"),
+      ),
+    ).toBe(true);
+  });
 });

@@ -3,6 +3,9 @@ import { requestJson } from "../request-json.js";
 export type Item = Record<string, any>;
 export const assetUrl = (id: string, download = false) =>
   `/api/v1/aigc/assets/${encodeURIComponent(id)}${download ? "?download=1" : ""}`;
+/** 返回轻量 WebP 预览图地址，避免列表与切换预览直接拉取数 MB 无损原图 */
+export const assetPreviewUrl = (id: string) =>
+  `/api/v1/aigc/assets/${encodeURIComponent(id)}?variant=preview`;
 export async function studioApi(
   path: string,
   method = "GET",
