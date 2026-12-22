@@ -20,12 +20,26 @@
 .jushuitan-intro, .jushuitan-note { margin: 0; line-height: 1.7; }
 .jushuitan-note { font-size: 12px; color: var(--app-secondary); }
 .jushuitan-status { color: var(--app-accent); }
-.jushuitan-options { max-height: 340px; overflow: auto; }
+.jushuitan-options { max-height: 380px; overflow: auto; }
+.jushuitan-options-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 6px; }
 .jushuitan-style { padding: 14px 0; border-bottom: 1px solid var(--app-glass-border); }
 .jushuitan-style:last-child { border-bottom: 0; }
-.jushuitan-style-title { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.jushuitan-style-title { display: flex; gap: 10px 12px; flex-wrap: wrap; align-items: center; }
 .jushuitan-style-title > span { color: var(--app-secondary); }
-.jushuitan-style-title .ant-select { width: 190px; margin-left: auto; }
+.jushuitan-style-title .ant-select { width: 210px; margin-left: auto; }
+.jushuitan-custom-panel { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--app-glass-border); border-radius: 8px; background: var(--app-glass-muted); display: flex; flex-direction: column; gap: 10px; }
+.jushuitan-custom-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; font-size: 12px; }
+.jushuitan-custom-toolbar label { display: flex; align-items: center; gap: 6px; color: var(--app-secondary); }
+.jushuitan-custom-toolbar .ant-select { width: 64px; }
+.jushuitan-unit-input { width: 72px; }
+.jushuitan-custom-preview { margin-left: auto; padding: 2px 8px; border-radius: 6px; font-size: 12px; color: var(--app-accent); background: var(--app-accent-soft); border: 1px solid color-mix(in srgb, var(--app-accent-border) 36%, transparent); }
+.jushuitan-custom-preview.is-empty { color: var(--app-secondary); background: transparent; border-color: var(--app-glass-border); }
+.jushuitan-custom-group { display: flex; flex-direction: column; gap: 6px; }
+.jushuitan-custom-group-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; }
+.jushuitan-custom-rows { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.jushuitan-custom-row { display: flex; align-items: center; gap: 4px; }
+.jushuitan-param-name { width: 88px; }
+.jushuitan-param-value { width: 100px; }
 .jushuitan-colors { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-top: 12px; }
 .jushuitan-colors label { display: flex; align-items: center; gap: 8px; }
 .jushuitan-colors .ant-select { width: 160px; }

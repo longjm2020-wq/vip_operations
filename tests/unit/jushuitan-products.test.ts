@@ -3,7 +3,7 @@ import Excel from "exceljs";
 import type { SelectionField } from "../../packages/contracts/src/selection-layout.js";
 import { joinChoiceValues } from "../../packages/contracts/src/selection-field-validation.js";
 import {
-  buildJushuitanProducts, jushuitanGarmentKind, jushuitanHeaders, jushuitanSizeLabel,
+  buildJushuitanProducts, formatJushuitanCustomSizeLabel, jushuitanGarmentKind, jushuitanHeaders, jushuitanSizeLabel,
   readJushuitanSources, type JushuitanMappings,
 } from "../../apps/web/src/jushuitan-products.js";
 import { createJushuitanWorkbook } from "../../apps/web/src/jushuitan-workbook.js";
@@ -68,7 +68,8 @@ describe("聚水潭模板生成", () => {
     expect(sheet.getCell("K2").value).toBe(sheet.getCell("Y2").value);
   });
   it.each([
-    ["半截裙", "lower"], ["女式休闲裤", "lower"], ["连衣裙", "upper"], ["女式羽绒服", "upper"], ["套装", undefined],
+    ["半截裙", "lower"], ["女式休闲裤", "lower"], ["连衣裙", "upper"], ["女式羽绒服", "upper"],
+    ["围巾", "custom"], ["披肩", "custom"], ["配饰", "custom"], ["套装", undefined],
   ])("recognizes garment category %s", (category, kind) => expect(jushuitanGarmentKind(category)).toBe(kind));
   it.each([
     ["XS", "lower", "150/60A(XS)"], ["S", "upper", "155/80A(S)"], ["M", "upper", "160/84A(M)"],
@@ -84,6 +85,90 @@ describe("聚水潭模板生成", () => {
     expect(result.issues).toEqual([]);
     expect(result.rows[0][33]).toBe("155/80A(S)");
   });
+  it("supports custom multi-parameter sizes for non-upper/lower items and per-size overrides", async () => {
+    // 格式化函数校验：默认 × + cm、* 分隔符、多参数、去重单位、清空单位、全空
+    expect(formatJushuitanCustomSizeLabel([{ name: "长", value: "180" }, { name: "宽", value: "65" }])).toBe("180×65cm");
+    expect(formatJushuitanCustomSizeLabel([{ name: "长", value: "180" }, { name: "宽", value: "65" }], { separator: "*" })).toBe("180*65cm");
+    expect(formatJushuitanCustomSizeLabel([{ name: "长", value: "180" }, { name: "宽", value: "65" }, { name: "高", value: "12" }])).toBe("180×65×12cm");
+    expect(formatJushuitanCustomSizeLabel([{ name: "长", value: "180cm" }, { name: "宽", value: "65CM" }], { unit: "cm" })).toBe("180×65cm");
+    expect(formatJushuitanCustomSizeLabel([{ name: "长", value: "180cm" }, { name: "宽", value: "5mm" }], { unit: "" })).toBe("180cm×5mm");
+    expect(formatJushuitanCustomSizeLabel([{ name: "长", value: "  " }, { name: "宽", value: "" }])).toBeUndefined();
+
+    // 围巾默认识别为 custom，未填数值时阻断导出并提示
+    const scarf = {
+      ...sample(),
+      id: "51",
+      xutiStyleNo: "XFW51X31515L",
+      color: "蓝紫",
+      sizeRange: "OS",
+      extraFields: { ...sample().extraFields, "custom:color": "蓝色", "custom:category": "围巾" },
+    };
+    const scarfMap: JushuitanMappings = {
+      colors: [{ code: "019", name: "蓝色", status: "ACTIVE" }],
+      sizes: [{ code: "099", name: "OS", status: "ACTIVE" }],
+    };
+    const scarfSources = readJushuitanSources([scarf], fields);
+    expect(buildJushuitanProducts(scarfSources, scarfMap).issues.some(issue => issue.message.includes("自定义号型参数"))).toBe(true);
+
+    // 填写长×宽后正常导出 38 列 Excel，且自定义尺码 OS 不受 S/M/L 号型校验限制
+    const scarfResult = buildJushuitanProducts(scarfSources, scarfMap, {
+      "51": {
+        kind: "custom",
+        customSpec: {
+          separator: "×",
+          unit: "cm",
+          params: [{ name: "长", value: "180" }, { name: "宽", value: "65" }],
+        },
+      },
+    });
+    expect(scarfResult.issues).toEqual([]);
+    expect(scarfResult.rows).toHaveLength(1);
+    expect(scarfResult.rows[0][33]).toBe("180×65cm");
+    const book = await createJushuitanWorkbook(scarfResult.rows);
+    expect(book.getWorksheet("商品资料")!.getCell("AH2").value).toBe("180×65cm");
+
+    // 多尺码按尺码分别填写：缺一码时精准提示该尺码，填齐后各自输出
+    const multi = {
+      ...scarf,
+      id: "52",
+      xutiStyleNo: "XFW51X31818L",
+      sizeRange: "S/M",
+      extraFields: { ...scarf.extraFields, "custom:category": "披肩" },
+    };
+    const multiSources = readJushuitanSources([multi], fields);
+    const partialPerSize = buildJushuitanProducts(multiSources, mappings, {
+      "52": {
+        kind: "custom",
+        customSpec: {
+          separator: "×",
+          unit: "cm",
+          perSize: true,
+          sizeParams: {
+            S: [{ name: "长", value: "170" }, { name: "宽", value: "60" }],
+          },
+        },
+      },
+    });
+    expect(partialPerSize.issues.some(issue => issue.message.includes("尺码「M」"))).toBe(true);
+
+    const fullPerSize = buildJushuitanProducts(multiSources, mappings, {
+      "52": {
+        kind: "custom",
+        customSpec: {
+          separator: "*",
+          unit: "cm",
+          perSize: true,
+          sizeParams: {
+            S: [{ name: "长", value: "170" }, { name: "宽", value: "60" }],
+            M: [{ name: "长", value: "180" }, { name: "宽", value: "65" }],
+          },
+        },
+      },
+    });
+    expect(fullPerSize.issues).toEqual([]);
+    expect(fullPerSize.rows.map(row => row[33])).toEqual(["170*60cm", "180*65cm"]);
+  });
+
   it("rejects duplicate styles, alias collisions, missing/stopped/void and ambiguous mapping codes", () => {
     const duplicate = readJushuitanSources([sample(), { ...sample(), id: "2" }], fields);
     expect(buildJushuitanProducts(duplicate, mappings).issues.some(issue => issue.message.includes("同款号"))).toBe(true);

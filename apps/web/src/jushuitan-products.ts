@@ -20,9 +20,70 @@ export const jushuitanHeaders = [
   "基本售价", "成本价", "其它价格1", "其它价格2", "其它价格3", "其它价格4", "其它价格5",
   "其它属性1", "其它属性2", "成分", "安全类别", "执行标准",
 ] as const;
-export type JushuitanKind = "upper" | "lower";
-export type JushuitanOverride = { kind?: JushuitanKind; supplierColors?: Record<string, string> };
+export type JushuitanKind = "upper" | "lower" | "custom";
+/** 单条自定义尺寸参数（如参数名“长”、数值“180”）。 */
+export type JushuitanCustomParam = { name: string; value: string };
+/** 非上/下装自定义号型配置，最终按乘号拼接输出到模板“其它属性1”列。 */
+export type JushuitanCustomSpec = {
+  separator?: "×" | "*";
+  unit?: string;
+  params?: JushuitanCustomParam[];
+  perSize?: boolean;
+  sizeParams?: Record<string, JushuitanCustomParam[]>;
+};
+export type JushuitanOverride = {
+  kind?: JushuitanKind;
+  supplierColors?: Record<string, string>;
+  customSpec?: JushuitanCustomSpec;
+};
 export type JushuitanOverrides = Record<string, JushuitanOverride>;
+
+/** 返回非上/下装自定义号型的默认参数行（长、宽）。 */
+export const defaultJushuitanCustomParams = (): JushuitanCustomParam[] => [
+  { name: "长", value: "" },
+  { name: "宽", value: "" },
+];
+
+const escapeRegExp = (text: string) =>
+  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * 将自定义多参数尺寸按乘号拼接成聚水潭「其它属性1」号型文案，例如 `180×65cm` 或 `180*65cm`。
+ * - `separator` 默认为 `×`，可选 `*`；
+ * - `unit` 默认为 `cm`，传空字符串 `""` 时不附加统一单位；
+ * - 当统一单位非空且单项末尾已包含相同单位（忽略大小写）时自动去重，避免出现 `180cm×65cmcm`。
+ */
+export function formatJushuitanCustomSizeLabel(
+  params: readonly JushuitanCustomParam[] | undefined,
+  options: { separator?: "×" | "*"; unit?: string } = {},
+): string | undefined {
+  const separator = options.separator === "*" ? "*" : "×";
+  const unit = options.unit === undefined ? "cm" : options.unit.trim();
+  const unitTailRe = unit ? new RegExp(`\\s*${escapeRegExp(unit)}$`, "i") : null;
+  const cleaned = (params ?? [])
+    .map(item => {
+      const raw = String(item?.value ?? "").replace(/[\r\n\t]+/g, " ").trim();
+      if (!raw) return "";
+      return unitTailRe ? raw.replace(unitTailRe, "").trim() : raw;
+    })
+    .filter(Boolean);
+  if (!cleaned.length) return undefined;
+  return unit ? `${cleaned.join(separator)}${unit}` : cleaned.join(separator);
+}
+
+/** 从按尺码填写的参数映射中查找对应尺码参数，依次匹配原名、映射名与规范化尺码。 */
+export function resolveJushuitanSizeParams(
+  sizeParams: Record<string, JushuitanCustomParam[]> | undefined,
+  size: string,
+  mappedName?: string,
+): JushuitanCustomParam[] | undefined {
+  if (!sizeParams) return undefined;
+  return (
+    sizeParams[size] ??
+    (mappedName ? sizeParams[mappedName] : undefined) ??
+    sizeParams[normalizedJushuitanSize(size)]
+  );
+}
 export function readJushuitanSources(
   rows: Record<string, any>[], fields: SelectionField[], references: Record<string, { id: string; name: string }[]> = {},
 ): JushuitanSource[] {
@@ -33,10 +94,11 @@ export function jushuitanGarmentKind(category: string): JushuitanKind | undefine
   if (/连衣裙|礼服/.test(category)) return "upper";
   if (/裤|半截裙|半身裙|下装/.test(category)) return "lower";
   if (/上衣|上装|衬衫|T恤|T恤衫|背心|马[夹甲]|大衣|风衣|外套|卫衣|毛衫|绒衫|针织衫|毛衣|打底衫|羽绒服|棉衣|夹克|皮衣|皮草|西服/i.test(category)) return "upper";
+  if (/围巾|披肩|丝巾|方巾|领巾|腰带|皮带|帽子|帽|手套|袜|包|配饰|饰品|胸针|发饰/i.test(category)) return "custom";
   return undefined;
 }
 
-export function jushuitanSizeLabel(size: string, kind: JushuitanKind): string | undefined {
+export function jushuitanSizeLabel(size: string, kind: Exclude<JushuitanKind, "custom">): string | undefined {
   const value = normalizedJushuitanSize(size);
   let step = ({ S: -1, M: 0, L: 1, XL: 2, XS: -2, F: 0 } as Record<string, number>)[value];
   if (step === undefined && /^[2-8]XL$/.test(value)) step = Number(value[0]) + 1;
@@ -59,7 +121,15 @@ export function buildJushuitanProducts(
     styles.add(normalize(v.style));
     const override = overrides[source.id];
     const kind = override?.kind || jushuitanGarmentKind(v.category);
-    if (!kind) { issue("无法判断上、下装，请选择号型规则"); continue; }
+    if (!kind) { issue("无法判断上、下装，请选择号型规则（支持上装、下装或自定义参数）"); continue; }
+    const customSpec = kind === "custom" ? override?.customSpec : undefined;
+    const usePerSizeCustom = Boolean(kind === "custom" && customSpec?.perSize && source.sizes.length > 1);
+    const sharedCustomLabel = kind === "custom" && !usePerSizeCustom
+      ? formatJushuitanCustomSizeLabel(customSpec?.params, { separator: customSpec?.separator, unit: customSpec?.unit })
+      : undefined;
+    if (kind === "custom" && !usePerSizeCustom && !sharedCustomLabel) {
+      issue("请填写自定义号型参数（如长、宽尺寸数值）"); continue;
+    }
     const price = (key: "tagPrice" | "vipPrice" | "cost"): number | "" => {
       if (!v[key]) return "";
       const raw = v[key].replace(/[,，¥￥\s]/g, "");
@@ -79,8 +149,22 @@ export function buildJushuitanProducts(
       for (const size of source.sizes) {
         const sizeMap = mappingFor(size, mappings.sizes, true);
         if (!sizeMap) { issue(`尺码「${size}」未找到唯一启用的三位尺码码，请在尺码映射中维护`); continue; }
-        const sizeLabel = jushuitanSizeLabel(sizeMap.name, kind);
-        if (!sizeLabel) { issue(`尺码「${sizeMap.name}」不适用模板的 S/M/L 系列或均码号型规则`); continue; }
+        const sizeLabel = kind === "custom"
+          ? (usePerSizeCustom
+            ? formatJushuitanCustomSizeLabel(
+              resolveJushuitanSizeParams(customSpec?.sizeParams, size, sizeMap.name),
+              { separator: customSpec?.separator, unit: customSpec?.unit },
+            )
+            : sharedCustomLabel)
+          : jushuitanSizeLabel(sizeMap.name, kind);
+        if (!sizeLabel) {
+          issue(
+            kind === "custom"
+              ? `尺码「${sizeMap.name}」未填写自定义号型参数，请补充尺寸数值`
+              : `尺码「${sizeMap.name}」不适用模板的 S/M/L 系列或均码号型规则`,
+          );
+          continue;
+        }
         const sku = `${v.style}${colorMap.code}${sizeMap.code}`;
         if (codes.has(normalize(sku))) { issue(`商品编码「${sku}」重复，请核对颜色及尺码`); continue; }
         codes.add(normalize(sku));
