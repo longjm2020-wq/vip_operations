@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Checkbox, Collapse, Input, InputNumber, Progress, Select, Space, Table, Tag } from "antd";
-import { DownloadOutlined, FolderOpenOutlined, PlayCircleOutlined, StopOutlined } from "@ant-design/icons";
+import { CheckCircleOutlined, DownloadOutlined, FolderOpenOutlined, PlayCircleOutlined, StopOutlined } from "@ant-design/icons";
 import { canUseLocalDirectoryWrite, isDesktopClient } from "./desktop-client";
 import { buildImageBatchPlan, imageKindLabels, type BatchImageItem, type BatchPlan, type ColorFolderMode, type DirectoryLayout, type ImageKind } from "./image-batch-plan";
 import { chooseImageDirectory, ensureDirectoryWritePermission, runImageBatch, scanImageDirectory, scanToItems, supportsImageDirectory, type BatchProgress, type BatchRunResult, type ImageScan, type LocalImageDirectory } from "./image-batch-local";
@@ -88,6 +88,9 @@ export function ImageBatchTool({ onBusyChange }: { onBusyChange: (busy: boolean)
   const successCount = result?.files.filter(file => file.status === "success").length || 0;
   const failedCount = result?.files.filter(file => file.status === "failed").length || 0;
   const reviewCount = result?.files.filter(file => file.status === "review").length || 0;
+  // 已完整处理且未修改上方配置时，隐藏重复处理按钮，避免用户误以为需要再跑一遍
+  const alreadyCompleted = Boolean(result && !result.cancelled && failedCount === 0);
+  const needsRetry = Boolean(result && (result.cancelled || failedCount > 0));
   return <section className="image-batch-tool" aria-label="本地图片批量命名">
     <p className="image-batch-intro">选择目录后，自动识别并处理整个目录及子目录中的全部图片。自动分组、命名、压缩并保存到本机新文件夹，原图保留。</p>
     {!supported && <Alert type="warning" showIcon title="当前浏览器不支持目录读写" description="请使用桌面版 Chrome 或 Edge 打开本系统。选择目录时，可在系统窗口粘贴本地目录路径。" />}
@@ -150,6 +153,28 @@ export function ImageBatchTool({ onBusyChange }: { onBusyChange: (busy: boolean)
         ]} />
     </>}
     {result && <Alert showIcon type={result.cancelled || failedCount || reviewCount || result.reportError ? "warning" : "success"} title={`${result.cancelled ? "已停止" : "处理完成"}：成功 ${successCount} 张，原图另存待确认 ${reviewCount} 张，失败 ${failedCount} 张${result.cancelled ? `，未处理 ${result.total - result.files.length} 张` : ""}`} description={<div className="image-batch-path"><span>保存位置：{root?.name}/{result.directoryName}</span><span>原图保留。输出目录内的「处理清单.json」记录全部处理文件、目标路径、分组依据、待确认原因和结果。</span>{result.reportError && <span>清单保存失败：{result.reportError}</span>}</div>} />}
-    <div className="image-batch-actions"><span>{issueCount ? `${issueCount} 张原图将另存「_待确认」，其余图片正常处理` : "处理整个目录及子目录的全部图片；勾选仅用于批量修改"}</span>{busy ? <Button icon={<StopOutlined aria-hidden />} onClick={() => controller.current?.abort()}>停止处理</Button> : <Button type="primary" icon={<PlayCircleOutlined aria-hidden />} disabled={!root || !totalCount} onClick={() => void process()}>{totalCount ? `处理整个目录 ${totalCount} 张` : "处理整个目录"}</Button>}</div>
+    <div className="image-batch-actions">
+      <span>
+        {alreadyCompleted
+          ? `已完成处理并保存至「${root?.name}/${result!.directoryName}」；如需调整，修改上方款号、颜色组、用途或顺序后可重新处理`
+          : needsRetry
+            ? `上次处理${result!.cancelled ? "已停止" : `失败 ${failedCount} 张`}，可调整后重新处理`
+            : issueCount
+              ? `${issueCount} 张原图将另存「_待确认」，其余图片正常处理`
+              : "处理整个目录及子目录的全部图片；勾选仅用于批量修改"}
+      </span>
+      {busy ? (
+        <Button icon={<StopOutlined aria-hidden />} onClick={() => controller.current?.abort()}>停止处理</Button>
+      ) : alreadyCompleted ? (
+        <Space size={8}>
+          <Tag color="success" icon={<CheckCircleOutlined aria-hidden />}>已完成，无需重复处理</Tag>
+          <Button icon={<FolderOpenOutlined aria-hidden />} disabled={!supported} onClick={() => void choose()}>选择新目录</Button>
+        </Space>
+      ) : (
+        <Button type="primary" icon={<PlayCircleOutlined aria-hidden />} disabled={!root || !totalCount} onClick={() => void process()}>
+          {needsRetry ? `重新处理整个目录 ${totalCount} 张` : totalCount ? `处理整个目录 ${totalCount} 张` : "处理整个目录"}
+        </Button>
+      )}
+    </div>
   </section>;
 }

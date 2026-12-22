@@ -141,6 +141,10 @@ test("工具箱批量生成单色与多色成品，保留原图并跳过旧结�
   expect(createHash("sha256").update(Buffer.from(output[`${prefix}/SINGLE123/1.jpg`].base64, "base64")).digest("hex")).toBe(createHash("sha256").update(Buffer.from(original.base64, "base64")).digest("hex"));
   expect(await page.evaluate(() => (window as any).batchSourceWrites)).toEqual([]);
   expect(writes).toEqual([]);
+  await expect(tool.getByRole("button", { name: "处理整个目录 15 张", exact: true })).toHaveCount(0);
+  await expect(tool).toContainText("已完成，无需重复处理");
+  await tool.getByRole("combobox", { name: "多色目录命名", exact: true }).click();
+  await page.getByText("颜色分组文件夹（1）（2）…", { exact: true }).click();
   await tool.getByRole("button", { name: "处理整个目录 15 张", exact: true }).click();
   await expect.poll(() => page.evaluate(() => new Set(Object.keys((window as any).batchWrites).map(key => key.split("/")[0])).size)).toBe(2);
 });
