@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SelectionField } from "../../packages/contracts/src/selection-layout.js";
-import { padFlexibleLongTitle, productTitleSystemPrompt, titleLimit, titleValueAdvisories, titleValueIssue } from "../../apps/api/src/modules/style-selections/title-ai-validation.js";
+import { isLowQualityTemplateTitle, padFlexibleLongTitle, productTitleSystemPrompt, titleLimit, titleValueAdvisories, titleValueIssue } from "../../apps/api/src/modules/style-selections/title-ai-validation.js";
 import { SELECTION_AI_LONG_TITLE_MIN_CHARACTERS, selectionTitleTargetEligible, selectionTitleWordingIssue } from "../../packages/contracts/src/selection-title-ai.js";
 import { countTextCharacters } from "../../packages/contracts/src/selection-field-validation.js";
 
@@ -349,42 +349,101 @@ describe("AI product title validation", () => {
     expect(titleValueIssue(flexLong, "【100桑蚕丝】".padEnd(32, "款"), "面料：100%桑蚕丝", "", false, flexOpts)).toContain("超过30个字符");
   });
 
-  it("padFlexibleLongTitle 在灵活模式下自动补足差字长标题并通过合规复核，严禁突破红线与模式边界", () => {
+  it("padFlexibleLongTitle 在灵活模式下仅对差 1–3 字且非模板的长标题精简补字，不追加空洞套话", () => {
     const flexLong = { ...long, textConfig: { maxLength: 30, countMode: "characters" as const } };
     const flexOpts = { mode: "blank" as const, strictness: "flexible" as const };
-    // 27 字差 1 字 → 优先双字通用电商词补为 29 字并通过校验
-    const short27 = "清月轩秋冬季保暖白色翻领长袖女士通勤外套日常百搭穿搭单";
-    expect(countTextCharacters(short27, "characters")).toBe(27);
-    const healed27 = padFlexibleLongTitle(flexLong, short27, "", "三级类目：外套", false, flexOpts);
+    // 27 字不含“女”差 1 字 → 优先补精简“女款”至 29 字，不含时尚/百搭/气质/优雅等水词
+    const short27NoFemale = "【100桑蚕丝】穗纹吟秋冬新中式立领斜襟长袖宽松绣花外";
+    expect(countTextCharacters(short27NoFemale, "characters")).toBe(27);
+    const healed27 = padFlexibleLongTitle(flexLong, short27NoFemale, "面料：100%桑蚕丝", "三级类目：女式外套", true, flexOpts);
     expect(healed27.padded).toBe(true);
+    expect(healed27.value).toBe(short27NoFemale + "女款");
     expect(countTextCharacters(healed27.value, "characters")).toBe(29);
-    expect(titleValueIssue(flexLong, healed27.value, "", "三级类目：外套", false, flexOpts)).toBeNull();
+    expect(titleValueIssue(flexLong, healed27.value, "面料：100%桑蚕丝", "三级类目：女式外套", true, flexOpts)).toBeNull();
+    expect(isLowQualityTemplateTitle(healed27.value, "long")).toBe(false);
 
-    // 25 字差 3 字 → 多轮补足不重复通用词，落到 28–30 字
-    const short25 = "清月轩秋冬季保暖白色翻领女士通勤外套日常百搭款外套";
+    // 27 字已含“女” → 跳过“女款”“女装”，避免重复“女”，补“上衣”
+    const short27HasFemale = "【100桑蚕丝】穗纹吟秋冬新中式立领斜襟长袖绣花女外套";
+    expect(countTextCharacters(short27HasFemale, "characters")).toBe(27);
+    const healedNoDup = padFlexibleLongTitle(flexLong, short27HasFemale, "面料：100%桑蚕丝", "三级类目：女式外套", true, flexOpts);
+    expect(healedNoDup.padded).toBe(true);
+    expect(healedNoDup.value).toBe(short27HasFemale + "上衣");
+    expect(healedNoDup.value).not.toContain("女女");
+
+    // 25 字差 3 字 → 最多 2 轮补至 29 字，不含空洞水词
+    const short25 = "【100桑蚕丝】穗纹吟秋冬新中式立领斜襟长袖绣花套";
     expect(countTextCharacters(short25, "characters")).toBe(25);
-    const healed25 = padFlexibleLongTitle(flexLong, short25, "", "三级类目：外套", false, flexOpts);
+    const healed25 = padFlexibleLongTitle(flexLong, short25, "面料：100%桑蚕丝", "三级类目：女式外套", true, flexOpts);
     expect(healed25.padded).toBe(true);
     expect(countTextCharacters(healed25.value, "characters")).toBeGreaterThanOrEqual(28);
     expect(countTextCharacters(healed25.value, "characters")).toBeLessThanOrEqual(30);
-    expect(titleValueIssue(flexLong, healed25.value, "", "三级类目：外套", false, flexOpts)).toBeNull();
+    expect(healed25.value).not.toMatch(/时尚|百搭|气质|优雅|推荐|系列|服饰|新款/u);
+    expect(titleValueIssue(flexLong, healed25.value, "面料：100%桑蚕丝", "三级类目：女式外套", true, flexOpts)).toBeNull();
+
+    // 差 4 字以上（24 字）不硬凑
+    const short24 = "【100桑蚕丝】穗纹吟秋冬新中式立领斜襟长袖绣花";
+    expect(countTextCharacters(short24, "characters")).toBe(24);
+    expect(padFlexibleLongTitle(flexLong, short24, "面料：100%桑蚕丝", "三级类目：女式外套", true, flexOpts).padded).toBe(false);
+
+    // 含空洞套话的低质模板 27 字绝不自动补字放行
+    const template27 = "【100桑蚕丝】吟霏外套女士经典简约百搭气质时尚优雅通";
+    expect(countTextCharacters(template27, "characters")).toBe(27);
+    expect(padFlexibleLongTitle(flexLong, template27, "面料：100%桑蚕丝", "三级类目：女式外套", false, flexOpts).padded).toBe(false);
 
     // strict 与 complete 模式不自动补字
-    expect(padFlexibleLongTitle(flexLong, short27, "", "三级类目：外套", false, { mode: "blank", strictness: "strict" }).padded).toBe(false);
-    expect(padFlexibleLongTitle(flexLong, short27, "", "三级类目：外套", false, { mode: "complete", strictness: "flexible" }).padded).toBe(false);
+    expect(padFlexibleLongTitle(flexLong, short27NoFemale, "面料：100%桑蚕丝", "三级类目：女式外套", true, { mode: "blank", strictness: "strict" }).padded).toBe(false);
+    expect(padFlexibleLongTitle(flexLong, short27NoFemale, "面料：100%桑蚕丝", "三级类目：女式外套", true, { mode: "complete", strictness: "flexible" }).padded).toBe(false);
 
     // 含违禁词或虚构成分的 27 字绝不放行
-    const forbidden27 = "【全网第一】清月轩秋冬优雅短款外套女士百搭日常通勤单品";
+    const forbidden27 = "【全网第一】清月轩秋冬立领盘扣长袖短外套日常修身女款";
     expect(padFlexibleLongTitle(flexLong, forbidden27, "", "三级类目：外套", false, flexOpts).padded).toBe(false);
-    const fakeFiber27 = "【100山羊绒】清月轩秋冬优雅圆领短款外套女士百搭单品";
+    const fakeFiber27 = "【100山羊绒】清月轩秋冬立领盘扣长袖短外套修身设计";
     expect(padFlexibleLongTitle(flexLong, fakeFiber27, "面料：100%聚酯纤维", "三级类目：外套", false, flexOpts).padded).toBe(false);
 
     // han 计数模式不得超出汉字上限
     const hanLong = { ...long, textConfig: { maxLength: 26, countMode: "han" as const } };
-    const han27 = "【100桑蚕丝】庭春漾秋冬新中式盘扣圆领女式背心马甲单";
+    const han27 = "【100桑蚕丝】庭春漾秋冬新中式盘扣圆领女式背心马甲外";
     expect(countTextCharacters(han27, "han")).toBe(22);
     const healedHan = padFlexibleLongTitle(hanLong, han27, "面料：100%桑蚕丝", "三级类目：女式马夹", false, flexOpts);
     expect(healedHan.padded).toBe(true);
     expect(countTextCharacters(healedHan.value, "han")).toBeLessThanOrEqual(26);
+  });
+
+  it("isLowQualityTemplateTitle 精准识别截图低质模板并放行序缇原版标杆标题", () => {
+    // 截图中的低质模板长标题
+    expect(isLowQualityTemplateTitle("【100%桑蚕丝】吟霏外套女士经典简约百搭气质时尚优雅通勤款", "long")).toBe(true);
+    expect(isLowQualityTemplateTitle("【含绵羊毛山羊绒】怀袖大衣女士经典简约百搭气质时尚优雅通勤款", "long")).toBe(true);
+    expect(isLowQualityTemplateTitle("【100%桑蚕丝】吟霏外套女士", "long")).toBe(true);
+
+    // 截图中的低质短标题（仅款名+材质+大类目）
+    expect(isLowQualityTemplateTitle("吟霏桑蚕丝外套", "short")).toBe(true);
+    expect(isLowQualityTemplateTitle("明絮桑蚕丝外套", "short")).toBe(true);
+    expect(isLowQualityTemplateTitle("怀袖山羊绒大衣", "short")).toBe(true);
+
+    // 用户原版高质量长短标题全部放行
+    expect(isLowQualityTemplateTitle("【100桑蚕丝】穗纹吟秋冬新中式立领斜襟长袖宽松绣花外套女", "long")).toBe(false);
+    expect(isLowQualityTemplateTitle("【含羊毛羊绒】揽月秋冬狐狸毛领翻领收腰系带长袖中长款大衣女", "long")).toBe(false);
+    expect(isLowQualityTemplateTitle("【含白鹅绒】枝间语秋冬新中式国风翻领盘扣花卉长袖宽松羽绒服女", "long")).toBe(false);
+    expect(isLowQualityTemplateTitle("【100绵羊毛】微风弦秋冬简约半高领修身长袖针织打底羊毛衫女", "long")).toBe(false);
+    expect(isLowQualityTemplateTitle("吟霏提花立领盘扣短外套", "short")).toBe(false);
+    expect(isLowQualityTemplateTitle("揽月狐狸毛领收腰大衣", "short")).toBe(false);
+    expect(isLowQualityTemplateTitle("庭春漾水貂毛拼接盘扣马甲", "short")).toBe(false);
+
+    // titleValueAdvisories 对低质模板长短标题输出提醒
+    expect(
+      titleValueAdvisories(long, "【100%桑蚕丝】吟霏外套女士经典简约百搭气质时尚优雅通勤款", "面料：100%桑蚕丝", "三级类目：女式外套", true)
+        .some(note => note.includes("偏模板化")),
+    ).toBe(true);
+    expect(
+      titleValueAdvisories(short, "吟霏桑蚕丝外套", "面料：100%桑蚕丝", "三级类目：女式外套", true)
+        .some(note => note.includes("缺少核心视觉设计词")),
+    ).toBe(true);
+
+    // 系统提示词包含 A1/A2 序缇结构与正反例标杆
+    expect(productTitleSystemPrompt).toContain("长标题固定结构（序缇风格）");
+    expect(productTitleSystemPrompt).toContain("短标题固定结构（序缇风格）");
+    expect(productTitleSystemPrompt).toContain("【100桑蚕丝】穗纹吟秋冬新中式立领斜襟长袖宽松绣花外套女");
+    expect(productTitleSystemPrompt).toContain("吟霏提花立领盘扣短外套");
+    expect(productTitleSystemPrompt).toContain("严禁反例");
   });
 });

@@ -8,6 +8,7 @@ import {
 } from "../../ai-chat-response.js";
 import { checkFeatureChatReady, executeChatWithQuotaFallback, hasAnyReadyChatChannel, matchesRoutedModel } from "../../ai-quota-router.js";
 import { parseJsonContent } from "../../ai-quota-cooldown.js";
+import { subscriptionOnline } from "../../subscription-inference.js";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { db, rows, type Row, type Tx } from "../../../../../packages/database/src/index.js";
@@ -21,13 +22,20 @@ import * as protection from "./protection.js";
 import { persist } from "./service.js";
 import { isArchive } from "./archive.js";
 import { titleImageData } from "./title-ai-images.js";
-import { padFlexibleLongTitle, productTitleSystemPrompt, titleFieldLimitIssue, titleKind, titleLimit, titleValueAdvisories, titleValueIssue } from "./title-ai-validation.js";
+import { isLowQualityTemplateTitle, padFlexibleLongTitle, productTitleSystemPrompt, titleFieldLimitIssue, titleKind, titleLimit, titleValueAdvisories, titleValueIssue } from "./title-ai-validation.js";
 import { inferTitleName, normalizeTitleName, replaceTitleName, titleNameIssue, titleStartsWithName } from "../../../../../packages/contracts/src/selection-title-names.js";
 import { readTitleNames, titleNameConflict, titleNameOwner, titleSeries } from "./title-ai-names.js";
 
 const scopeKey = () => selectionScope.getStore() || "default";
 const blank = (value: unknown) => !String(value ?? "").trim();
 const cell = (row: Row, key: string) => key.startsWith("custom:") ? row.extraFields?.[key] : row[key];
+/** 个人订阅主通道单次最多携带 3 张图片，按每 3 款拆分视觉子批确保 100% 逐款看图且零串款。 */
+const SUBSCRIPTION_VISION_SUBBATCH_SIZE = 3;
+const SUBSCRIPTION_VISION_CONCURRENCY = 2;
+const CATEGORY_MATCH_TERMS = [
+  "羽绒服", "羊毛衫", "羊绒衫", "连衣裙", "半身裙", "半截裙", "休闲裤", "阔腿裤", "皮草", "皮衣",
+  "外套", "大衣", "马甲", "马夹", "衬衫", "上衣", "背心", "开衫", "卫衣", "毛衣", "T恤", "裙", "裤",
+] as const;
 const activeByCaller = new Map<string, number>();
 let activeRequests = 0;
 export async function titleAIStatus(c: Context): Promise<SelectionTitleAIStatus> {
@@ -189,12 +197,12 @@ async function callTitleModel(selected: AgentInternalModel, products: Row[], exa
     needsVision,
     needsStructured: true,
     preferCostEffective: true,
-    reasoningEffort: "none",
-    maxTokens: 6400,
+    reasoningEffort: "low",
+    maxTokens: Math.min(6400, Math.max(2400, products.length * 420)),
     timeoutMs: 85000,
     totalBudgetMs: 180000,
     maxAttempts: 4,
-    tier: "simple",
+    tier: "standard",
     parallel: true,
     allowExplicitAiHubMix: Boolean(selected.explicitManualSelection),
     signal,
@@ -276,42 +284,32 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
       });
       signedRows.push({ id: String(row.id), expectedUpdatedAt: String(row.updatedAt), keys: targets.map(field => field.key), fingerprint: sourceFingerprint(row, initial.fields), visual: false });
     }
-    // 订阅主通道单次最多仅附带 3 张图，仅抓取最缺文字资料的 3 款各 1 张主图以显著提速
-    const usesSubscriptionPrimary =
+    // 个人订阅主通道在线时每款抓 1 张清晰主图（随后按每 3 款拆视觉子批并行调用）；
+    // 云端多模态通道维持每款最多尝试 6 个链接、取最多 2 张图。
+    const usesSubscriptionVisionSplit =
       !selected.explicitManualSelection &&
-      !(await hasAnyReadyChatChannel({ includeSubscription: false, includeAiHubMix: false }));
-    const pictureTargets = usesSubscriptionPrimary
-      ? [...products]
-          .map(product => ({
-            product,
-            hasUrls: Array.isArray(initial.projected.find(row => String(row.id) === product.id)?.images) &&
-              (initial.projected.find(row => String(row.id) === product.id)!.images as Row[]).some(img => Boolean(img?.url)),
-            factLen: JSON.stringify(product.facts || {}).length,
-          }))
-          .filter(item => item.hasUrls)
-          .sort((a, b) => a.factLen - b.factLen)
-          .slice(0, 3)
-          .map(item => item.product)
-      : products;
-    const pictureTargetIds = new Set(pictureTargets.map(product => product.id));
-    const imageDeadline = Date.now() + 8000; let imageCursor = 0;
+      (await subscriptionOnline().catch(() => false));
+    const maxPicturesPerProduct = usesSubscriptionVisionSplit ? 1 : 2;
+    const maxUrlAttempts = usesSubscriptionVisionSplit ? 3 : 6;
+    const imageDeadline = Date.now() + Math.min(25_000, 8_000 + products.length * 800);
+    let imageCursor = 0;
     // Batch-local only: no authorized pixels or stale permissions are cached
     // across requests. Repeated photo URLs need only one download/resize.
     const imageReads = new Map<string, Promise<string | null>>();
     const pictureData = (url: string) => {
       let pending = imageReads.get(url);
       if (!pending) {
-        pending = titleImageData(c, url, { maxDimension: 384, quality: 60, timeoutMs: 4500 }).catch(() => null);
+        pending = titleImageData(c, url, { maxDimension: 512, quality: 72, timeoutMs: 5000 }).catch(() => null);
         imageReads.set(url, pending);
       }
       return pending;
     };
     const readPictures = async () => {
-      while (imageCursor < pictureTargets.length && !signal?.aborted) {
-        const product = pictureTargets[imageCursor++], row = initial.projected.find(row => String(row.id) === product.id)!;
+      while (imageCursor < products.length && !signal?.aborted) {
+        const product = products[imageCursor++], row = initial.projected.find(row => String(row.id) === product.id)!;
         const urls = [...new Set<string>((Array.isArray(row.images) ? row.images : []).map((image: Row) => String(image.url || "")).filter(Boolean))];
-        for (const url of urls.slice(0, 3)) {
-          if (signal?.aborted || Date.now() >= imageDeadline || product.pictures.length >= 1) break;
+        for (const url of urls.slice(0, maxUrlAttempts)) {
+          if (signal?.aborted || Date.now() >= imageDeadline || product.pictures.length >= maxPicturesPerProduct) break;
           const data = await pictureData(url); if (data) product.pictures.push(data);
         }
         product.inputWarnings = product.pictures.length ? [] : [urls.length
@@ -320,9 +318,19 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
         signedRows.find(value => value.id === product.id)!.visual = !!product.pictures.length;
       }
     };
+    const batchCategoryTerms = new Set<string>();
     for (const product of products) {
-      if (!pictureTargetIds.has(product.id)) {
-        product.inputWarnings = [];
+      const details = (product.facts || {}) as Record<string, string>;
+      for (const [label, value] of Object.entries(details)) {
+        if (!/^(?:三级类目|三级分类|品类|商品类目)$/u.test(label) || !value) continue;
+        for (const term of CATEGORY_MATCH_TERMS) {
+          if (value.includes(term)) {
+            batchCategoryTerms.add(term);
+            if (term === "马夹") batchCategoryTerms.add("马甲");
+            if (term === "马甲") batchCategoryTerms.add("马夹");
+            if (term === "半截裙") batchCategoryTerms.add("半身裙");
+          }
+        }
       }
     }
     const readExamples = async (): Promise<Row[]> => {
@@ -330,31 +338,52 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
       return db.$transaction(async tx => {
         const currentPolicy = await protection.policy(tx);
         if (policyFingerprint(currentPolicy, c) !== initial.digest) fail("AI_SOURCE_CHANGED", "生成前字段或权限已变化，请刷新后重新生成", 409);
-        const sample = await rows(tx, "SELECT * FROM style_selections WHERE id<>ALL($1::bigint[]) ORDER BY updated_at DESC,id DESC LIMIT 120", body.rowIds);
-        const selected: Row[] = [];
-        let longCount = 0, shortCount = 0;
+        const sample = await rows(tx, "SELECT * FROM style_selections WHERE id<>ALL($1::bigint[]) ORDER BY updated_at DESC,id DESC LIMIT 300", body.rowIds);
+        const longPool: { value: string; matched: boolean; order: number; suffix: string }[] = [];
+        const shortPool: { value: string; matched: boolean; order: number; suffix: string }[] = [];
+        const seenValues = new Set<string>();
+        let order = 0;
         for (const raw of sample) {
           const row = protection.project(currentPolicy, c.actor, raw);
           for (const field of initial.fields) {
             const kind = titleKind(field);
             if (!kind || field.deleted || row.cellAccess?.[field.key] === "deny" || blank(cell(row, field.key))) continue;
-            if ((kind === "long" && longCount >= 2) || (kind === "short" && shortCount >= 2)) continue;
-            const value = String(cell(row, field.key)).slice(0, 80);
-            // Learn compatible format and rhythm without encouraging older
-            // color labels or composition tags in new titles.
-            if (selectionTitleWordingIssue(value)) continue;
-            selected.push({ kind, value });
-            if (kind === "long") longCount++;
-            else shortCount++;
-            if (selected.length >= 4) return selected;
+            const value = String(cell(row, field.key)).trim().slice(0, 80);
+            if (seenValues.has(value)) continue;
+            // 仅接纳符合序缇规范且不含空洞套话模板的高质量历史标题，防止范例池自我污染
+            if (selectionTitleWordingIssue(value) || isLowQualityTemplateTitle(value, kind)) continue;
+            if (kind === "long") {
+              const charLen = Array.from(value).length;
+              if (charLen < 26 || !/^【[^【】]+】[^【】]+$/u.test(value)) continue;
+            } else if (/[【】]/u.test(value)) {
+              continue;
+            }
+            seenValues.add(value);
+            const matched = batchCategoryTerms.size > 0 && [...batchCategoryTerms].some(term => value.includes(term));
+            const suffix = kind === "long" ? Array.from(value).slice(-8).join("") : "";
+            const entry = { value, matched, order: order++, suffix };
+            if (kind === "long") longPool.push(entry);
+            else shortPool.push(entry);
           }
         }
-        return selected;
+        const pickTop = (pool: { value: string; matched: boolean; order: number; suffix: string }[], kind: "long" | "short", limit: number): Row[] => {
+          const sorted = [...pool].sort((a, b) => Number(b.matched) - Number(a.matched) || a.order - b.order);
+          const picked: Row[] = [];
+          const usedSuffixes = new Set<string>();
+          for (const item of sorted) {
+            if (kind === "long" && item.suffix && usedSuffixes.has(item.suffix)) continue;
+            if (item.suffix) usedSuffixes.add(item.suffix);
+            picked.push({ kind, value: item.value });
+            if (picked.length >= limit) break;
+          }
+          return picked;
+        };
+        return [...pickTop(longPool, "long", 3), ...pickTop(shortPool, "short", 3)];
       }, { isolationLevel: "RepeatableRead" });
     };
     // Permission-projected examples and authorized image loading are independent.
     // Await both and retain the existing latest-source check before any paid call.
-    const pictureWorkers = Math.min(6, Math.max(1, pictureTargets.length));
+    const pictureWorkers = Math.min(6, Math.max(1, products.length));
     const prepared = await Promise.allSettled([readExamples(), Promise.all(Array.from({ length: pictureWorkers }, () => readPictures())),
       db.$transaction(tx => readTitleNames(tx, c, initial.fields, initial.policy, body.pendingNames), { isolationLevel: "RepeatableRead" })]);
     for (const outcome of prepared) if (outcome.status === "rejected") throw outcome.reason;
@@ -383,31 +412,117 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
       const beforeProvider = await snapshot(c, body.rowIds, body.targetKeys);
       if (beforeProvider.digest !== initial.digest || signedRows.some(row => sourceFingerprint(beforeProvider.projected.find(value => String(value.id) === row.id)!, beforeProvider.fields) !== row.fingerprint))
         fail("AI_SOURCE_CHANGED", "生成前产品资料或权限已变化，请刷新后重新生成", 409);
-      let response: unknown;
-      try {
-        const called = await callTitleModel(
-          selected,
-          products,
-          examples,
-          body.preferences || { usePoeticName: true, instruction: "" },
-          naming.context,
-          strictness,
-          signal,
-        );
-        response = called.data;
-        activeModelId = called.modelId;
-        if (called.switchedFrom) {
-          warnings.push(`${called.switchedFrom.reason}，已自动切换到 ${called.modelId} 生成。`);
+      const subBatches: Row[][] = [];
+      if (usesSubscriptionVisionSplit && products.length > SUBSCRIPTION_VISION_SUBBATCH_SIZE) {
+        for (let offset = 0; offset < products.length; offset += SUBSCRIPTION_VISION_SUBBATCH_SIZE) {
+          subBatches.push(products.slice(offset, offset + SUBSCRIPTION_VISION_SUBBATCH_SIZE));
+        }
+      } else {
+        subBatches.push(products);
+      }
+      const generatedCandidates: z.infer<typeof candidateSchema>[] = [];
+      if (subBatches.length === 1) {
+        let response: unknown;
+        try {
+          const called = await callTitleModel(
+            selected,
+            subBatches[0],
+            examples,
+            body.preferences || { usePoeticName: true, instruction: "" },
+            naming.context,
+            strictness,
+            signal,
+          );
+          response = called.data;
+          activeModelId = called.modelId;
+          if (called.switchedFrom) {
+            warnings.push(`${called.switchedFrom.reason}，已自动切换到 ${called.modelId} 生成。`);
+          }
+        }
+        catch (error) {
+          if (signal?.aborted) fail("REQUEST_ABORTED", "请求已取消", 499);
+          if ((error as { getStatus?: unknown }).getStatus) throw error;
+          fail("AI_PROVIDER_ERROR", "AI 请求未完成，请检查网络或稍后重试；本次没有填入标题", 502);
+        }
+        const generated = parseTitleAIResponse(response, signedRows.map(row => ({ id: row.id, keys: row.keys })));
+        generatedCandidates.push(...generated.candidates);
+        skippedRows.push(...generated.skippedRows);
+      } else {
+        // 多视觉子批并发执行：每次请求最多 3 款、3 张图，保证 100% 逐款看图且部分失败不丢弃成功候选
+        type SubBatchOutcome =
+          | { ok: true; candidates: z.infer<typeof candidateSchema>[]; skippedRows: SelectionTitleAISkippedRow[]; modelId: string; switchedFrom?: { reason: string } }
+          | { ok: false; error: unknown; ids: string[] };
+        const outcomes = new Array<SubBatchOutcome>(subBatches.length);
+        let subCursor = 0;
+        const runSubBatch = async () => {
+          while (subCursor < subBatches.length) {
+            if (signal?.aborted) return;
+            const index = subCursor++;
+            const chunk = subBatches[index];
+            const chunkIds = chunk.map(item => String(item.id));
+            const chunkSigned = chunkIds.map(id => {
+              const signed = signedRows.find(row => row.id === id)!;
+              return { id: signed.id, keys: signed.keys };
+            });
+            try {
+              const called = await callTitleModel(
+                selected,
+                chunk,
+                examples,
+                body.preferences || { usePoeticName: true, instruction: "" },
+                naming.context,
+                strictness,
+                signal,
+              );
+              const parsed = parseTitleAIResponse(called.data, chunkSigned);
+              outcomes[index] = { ok: true, candidates: parsed.candidates, skippedRows: parsed.skippedRows, modelId: called.modelId, switchedFrom: called.switchedFrom };
+            } catch (error) {
+              if (signal?.aborted) return;
+              outcomes[index] = { ok: false, error, ids: chunkIds };
+            }
+          }
+        };
+        const workerCount = Math.min(SUBSCRIPTION_VISION_CONCURRENCY, subBatches.length);
+        await Promise.all(Array.from({ length: workerCount }, () => runSubBatch()));
+        if (signal?.aborted) fail("REQUEST_ABORTED", "请求已取消", 499);
+        const succeeded = outcomes.filter((item): item is Extract<SubBatchOutcome, { ok: true }> => Boolean(item && item.ok));
+        if (!succeeded.length) {
+          const firstFailed = outcomes.find((item): item is Extract<SubBatchOutcome, { ok: false }> => Boolean(item && !item.ok));
+          const error = firstFailed?.error;
+          if ((error as { getStatus?: unknown } | undefined)?.getStatus) throw error;
+          fail("AI_PROVIDER_ERROR", "AI 请求未完成，请检查网络或稍后重试；本次没有填入标题", 502);
+        }
+        activeModelId = succeeded[0].modelId;
+        const switchNotices = new Set<string>();
+        const candidateById = new Map<string, z.infer<typeof candidateSchema>>();
+        const skippedById = new Map<string, SelectionTitleAISkippedRow>();
+        for (const outcome of outcomes) {
+          if (!outcome) continue;
+          if (outcome.ok) {
+            if (outcome.switchedFrom) {
+              switchNotices.add(`${outcome.switchedFrom.reason}，已自动切换到 ${outcome.modelId} 生成。`);
+            }
+            for (const item of outcome.candidates) candidateById.set(item.id, item);
+            for (const item of outcome.skippedRows) skippedById.set(item.id, item);
+          } else {
+            const errMsg = outcome.error instanceof Error && outcome.error.message && outcome.error.message !== "Http Exception"
+              ? outcome.error.message
+              : "该视觉子批生成失败，可点击重试跳过款式";
+            for (const id of outcome.ids) skippedById.set(id, { id, reason: errMsg });
+          }
+        }
+        warnings.push(...switchNotices);
+        for (const product of products) {
+          const id = String(product.id);
+          const candidate = candidateById.get(id);
+          if (candidate) generatedCandidates.push(candidate);
+          else {
+            const skipped = skippedById.get(id);
+            if (skipped) skippedRows.push(skipped);
+          }
         }
       }
-      catch (error) {
-        if (signal?.aborted) fail("REQUEST_ABORTED", "请求已取消", 499);
-        if ((error as { getStatus?: unknown }).getStatus) throw error;
-        fail("AI_PROVIDER_ERROR", "AI 请求未完成，请检查网络或稍后重试；本次没有填入标题", 502);
-      }
-      const generated = parseTitleAIResponse(response, signedRows.map(row => ({ id: row.id, keys: row.keys })));
-      skippedRows.push(...generated.skippedRows);
-      for (const candidate of generated.candidates) {
+      for (const candidate of generatedCandidates) {
         const source = initial.projected.find(row => String(row.id) === candidate.id)!, product = products.find(row => row.id === candidate.id)!;
         const facts = sourceFacts(source, initial.fields);
         const originalName = normalizeTitleName(candidate.poeticName || candidate.titles.map(title => inferTitleName(title.value)).find(Boolean) || "");

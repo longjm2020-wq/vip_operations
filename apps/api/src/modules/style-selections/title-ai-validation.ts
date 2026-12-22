@@ -195,14 +195,92 @@ export function titleValueIssue(field: SelectionField, value: string, material: 
   return null;
 }
 
+/** 实体视觉设计特征词正则，用于识别标题是否包含真实的领型/门襟/工艺/纹样/袖型/版型细节。 */
+const CONCRETE_GARMENT_DETAIL_RE =
+  /圆领|V领|翻领|立领|小立领|半高领|高领|方领|斜襟|连帽|毛领|围巾|荷叶领|盘扣|提花|刺绣|绣花|印花|暗纹|拼接|镶边|单排扣|双排扣|拉链|系带|抽绳|松紧腰|收腰|插袋|贴袋|口袋|钉珠|镂空|条纹|格纹|花卉|毛边|百褶|两面穿|假两件|腰袢|褶裥|开叉|开衩|暗扣|织金|剪花|印染|长袖|短袖|无袖|七分袖|插肩|落肩|喇叭袖|挽袖|短款|中长|长款|宽松|修身|直筒|阔腿|高腰|套头|开衫|打底|无领|垂感|肌理|重工|立体|不对称/iu;
+/** 易被模型用来凑字数的空洞套话词列表。 */
+const EMPTY_TEMPLATE_WORDS = [
+  "经典",
+  "简约",
+  "百搭",
+  "气质",
+  "时尚",
+  "优雅",
+  "通勤",
+  "日常",
+  "单品",
+  "穿搭",
+  "新款",
+  "女款",
+  "女装",
+  "推荐",
+  "系列",
+  "服饰",
+  "高级感",
+] as const;
+const GENERIC_CATEGORY_FIRST_RE =
+  /^(?:外套|大衣|马甲|马夹|羽绒服|衬衫|上衣|连衣裙|半身裙|休闲裤|羊毛衫|羊绒衫)(?:女士|女式|女款)/u;
+const GENERIC_SHORT_TAIL_RE =
+  /^(?:含|纯|全|100%?)?(?:桑蚕丝|柞蚕丝|真丝|蚕丝|山羊绒|绵羊绒|羊绒|绵羊毛|羊毛|白鹅绒|灰鹅绒|鹅绒|白鸭绒|灰鸭绒|鸭绒|水貂毛皮|水貂毛|水貂|牦牛绒|骆驼绒|亚麻|苎麻|棉)+(?:外套|大衣|马甲|马夹|羽绒服|衬衫|上衣|连衣裙|半身裙|休闲裤|羊毛衫|羊绒衫|背心|开衫|卫衣|毛衣|T恤)女?$/iu;
+
+const hasConcreteGarmentDetail = (value: string) =>
+  CONCRETE_GARMENT_DETAIL_RE.test(value);
+
+/**
+ * 判断候选或历史标题是否属于缺少视觉细节的低质模板标题：
+ * - 用于范例池防污染过滤与灵活模式人工核对提示；
+ * - 避免将“款名+泛品类+堆砌空洞套话”或“款名+材质+大类目”继续回灌给模型。
+ */
+export function isLowQualityTemplateTitle(
+  value: string,
+  kind: "long" | "short",
+): boolean {
+  const text = value.trim().normalize("NFKC");
+  if (!text) return false;
+  const hasDetail = hasConcreteGarmentDetail(text);
+  const body = text.replace(/^【[^【】]*】/u, "").trim();
+
+  if (kind === "long") {
+    const emptyHits = EMPTY_TEMPLATE_WORDS.filter(word => text.includes(word)).length;
+    if (emptyHits >= 4) return true;
+    if (emptyHits >= 3 && !hasDetail) return true;
+    if (!hasDetail) {
+      const chars = Array.from(body);
+      for (let nameLen = 0; nameLen <= Math.min(4, chars.length); nameLen++) {
+        if (nameLen === 1) continue;
+        if (GENERIC_CATEGORY_FIRST_RE.test(chars.slice(nameLen).join(""))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  if (hasDetail) return false;
+  if (GENERIC_SHORT_TAIL_RE.test(body)) return true;
+  const chars = Array.from(body);
+  for (let nameLen = 2; nameLen <= Math.min(4, chars.length - 2); nameLen++) {
+    if (GENERIC_SHORT_TAIL_RE.test(chars.slice(nameLen).join(""))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 灵活模式下收集非致命但值得人工复核的温馨提示（最多 3 条） */
 export function titleValueAdvisories(field: SelectionField, value: string, material: string, facts: string, hasVisualEvidence: boolean): string[] {
   const notes = new Set<string>();
   const originalTitle = value.trim(), title = originalTitle.normalize("NFKC");
   const sourceMaterial = material.normalize("NFKC"), sourceFacts = facts.normalize("NFKC");
+  const kind = titleKind(field);
   const wordingIssue = selectionTitleWordingIssue(title);
   if (wordingIssue) notes.add("标题含颜色、常规化纤、比例或部位标签词，保存后请按平台发布规范核对");
-  if (titleKind(field) === "long" && countTextCharacters(originalTitle, "characters") < SELECTION_AI_LONG_TITLE_MIN_CHARACTERS) {
+  if (kind === "long" && isLowQualityTemplateTitle(originalTitle, "long")) {
+    notes.add("长标题缺少领型/版型/工艺等视觉细节且偏模板化，建议核对商品图片后微调");
+  } else if (kind === "short" && isLowQualityTemplateTitle(originalTitle, "short")) {
+    notes.add("短标题缺少核心视觉设计词，建议补充领型/盘扣/提花/版型等款式特征");
+  }
+  if (kind === "long" && countTextCharacters(originalTitle, "characters") < SELECTION_AI_LONG_TITLE_MIN_CHARACTERS) {
     notes.add(`长标题当前 ${countTextCharacters(originalTitle, "characters")} 字，如需更饱满可手动补充至 29–30 字`);
   }
   const parts = materialParts(sourceMaterial);
@@ -223,13 +301,14 @@ export function titleValueAdvisories(field: SelectionField, value: string, mater
   return [...notes].slice(0, 3);
 }
 
-const FLEXIBLE_PAD_BIGRAMS = ["单品", "穿搭", "新款", "女款", "女装", "时尚", "百搭", "气质", "优雅", "推荐", "系列", "服饰"] as const;
-const FLEXIBLE_PAD_CHARS = ["款", "装"] as const;
+// 仅保留极精简的中性品类收尾词，严禁追加时尚/百搭/气质/优雅等空洞水词
+const FLEXIBLE_PAD_BIGRAMS = ["女款", "上衣", "外搭", "女装", "单品", "穿搭"] as const;
+const FLEXIBLE_PAD_CHARS = ["女", "款"] as const;
 
 /**
- * 灵活模式下对仅差数个字符（>= max(16, min-10) 且 < min）的长标题执行安全补字自愈：
- * 仅追加不含颜色/材质/季节/功能/违禁词的中性通用电商检索词，
- * 且补足后必须再次通过 titleValueIssue 全量合规复核才会采纳。
+ * 灵活模式下仅对差 1–3 个字符（>= max(25, min-3) 且 < min）的长标题执行精简收尾补字：
+ * 仅追加不含颜色/材质/季节/功能/违禁词的中性收尾词，避免重复“女”，
+ * 且补足后必须同时满足 !isLowQualityTemplateTitle 与 titleValueIssue 全量合规复核才会采纳。
  */
 export function padFlexibleLongTitle(
   field: SelectionField,
@@ -252,7 +331,7 @@ export function padFlexibleLongTitle(
   if (
     !candidate ||
     initialLen >= limit.minCharacters ||
-    initialLen < Math.max(16, limit.minCharacters - 10)
+    initialLen < Math.max(25, limit.minCharacters - 3)
   ) {
     return { value, padded: false };
   }
@@ -261,11 +340,12 @@ export function padFlexibleLongTitle(
     (limit.countMode !== "characters" || countTextCharacters(next, "characters") <= limit.maxLength);
 
   let changed = false;
-  for (let round = 0; round < 4 && countTextCharacters(candidate, "characters") < limit.minCharacters; round++) {
+  for (let round = 0; round < 2 && countTextCharacters(candidate, "characters") < limit.minCharacters; round++) {
     let appended = "";
-    // 优先使用未出现过的双字通用电商词（即便只差 1 字，只要 +2 不超上限也更自然）
+    const hasFemaleWord = candidate.includes("女");
     for (const word of FLEXIBLE_PAD_BIGRAMS) {
       if (candidate.includes(word)) continue;
+      if (hasFemaleWord && (word === "女款" || word === "女装")) continue;
       if (fitsLimit(candidate + word)) {
         appended = word;
         break;
@@ -275,6 +355,7 @@ export function padFlexibleLongTitle(
       const lastChar = Array.from(candidate).at(-1) || "";
       for (const ch of FLEXIBLE_PAD_CHARS) {
         if (lastChar === ch) continue;
+        if (hasFemaleWord && ch === "女") continue;
         if (fitsLimit(candidate + ch)) {
           appended = ch;
           break;
@@ -286,7 +367,10 @@ export function padFlexibleLongTitle(
     changed = true;
   }
   if (!changed) return { value, padded: false };
-  if (titleValueIssue(field, candidate, material, facts, hasVisualEvidence, options) !== null) {
+  if (
+    isLowQualityTemplateTitle(candidate, "long") ||
+    titleValueIssue(field, candidate, material, facts, hasVisualEvidence, options) !== null
+  ) {
     return { value, padded: false };
   }
   return { value: candidate, padded: true };
@@ -298,9 +382,22 @@ export const productTitleSystemPrompt = `你是序缇服装商品标题编辑。
 每款仅根据该款可查看的文字资料及提供的商品图片。成分是材质和比例唯一依据；理解主面料、里料、胆料、填充物、配料的不同部位，但长短标题均不得写“面料、里料、内里、衬里、胆料、胆布、填充物、配料、辅料”等部位标签词。例如面料100%桑蚕丝、配料水貂毛皮，可以写【水貂毛拼接100桑蚕丝】，不能声称整衣100%桑蚕丝。辅料卖点用有依据的拼接、毛领或镶边等具体设计表达；部位不清楚则不使用该材质卖点，不能删除标签后把里料比例当成主面料比例。
 胆料、小部分填充物、毛领、帽沿、袖口等各自独立理解。毛领为水貂毛皮时可写水貂毛领，不能冒充整衣水貂或推断袖口等其他部位同为水貂。填充物有鹅绒/鸭绒依据时可写含鹅绒/含鸭绒，并用羽绒服、羽绒外套或羽绒马甲等品类明确用途，不强制写填充物标签，不能把羽绒当外层织物。绒子含量90%是绒子指标，充绒量g是重量，都不代表鹅绒纤维比例或整衣比例，标题省略这些数字；有小部分普通填充时不声称纯、全或100鹅绒。
 长短标题及原创款名均不得加入服装颜色描述或颜色词，即使颜色资料与图片已核实也不写，如黑白红粉、暖橙、碧、燕麦、卡其、咖啡、米色、撞色或纯色。唯一例外是本款成分明确记载的白鹅绒、灰鹅绒、白鸭绒、灰鸭绒等完整物料名称，其白/灰不是服装颜色，可保留；不得从泛称鹅绒/鸭绒推断白鹅绒或灰鸭绒。服装颜色仅用于理解商品图片和区分售卖服饰，不能作为标题卖点，不照抄现有标题中的颜色或部位标签。
-材质卖点优先采用有成分依据的贵重天然材质。任一材质含量不足100%时，不写其具体数字、百分比或含量，只用“含”加真实贵重材质，例如96.8%山羊绒3.2%桑蚕丝写【含山羊绒桑蚕丝】；不要为了省字把少量羊绒写成纯羊绒。只有该对应部位确为100%的贵重材质，才可保留100桑蚕丝、100%桑蚕丝等真实表达。化纤、涤纶、聚酯纤维、氨纶、腈纶、锦纶、粘胶等普通材质不写入长短标题；真实成分仍用于校验，不改商品资料。没有适合写入的贵重主材质则用有依据的设计或工艺卖点，辅料不能冒充主材质。
-先视觉识别售卖服饰本身的剪裁、领型、袖长、盘扣、图案、拼接、层次和风格。图片可支持明确可见的设计、风格及合理的适穿季节判断；本款已填写的季节、风格等文字资料优先，视觉推断不得与之冲突。图片不能证明材质、比例、非遗、手工、产地、认证、品牌、功能或真实性，不得猜测这些内容。没证据不写，不能把适穿季节写成保暖、防晒等未经文字核实的功能。禁止医疗功效、绝对化、夸大、价格销量排名、实时流行或虚假稀缺宣传。
-长标题格式：【本款已核实的卖点】诗意款名（启用时）+有证据的季节/风格/设计/品类。方括号优先有依据的贵重材质、有依据的拼接/毛领/镶边设计或确有文字依据的工艺；缺少材质时可用有依据的设计，不编非遗。长标题必须至少${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS}个字符（按原文Unicode码点计数，【】、数字和标点均计入），同时不超过每个目标字段提供的maxLength/countMode；countMode为han时只改变上限的汉字计算方式，绝不改变至少${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS}个字符的下限。字符上限为30时，blank/improve模式生成${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS}至30个字符的完整长标题；complete模式必须恰好30字符。先识别产品，再用与本款相符的季节词、风格词、设计描述、通用品类或穿搭搜索词补充准确而自然的标题。例：明确可见的中式盘扣可用新中式/国风，明确可见的连帽拉链可用连帽/拉链开衫，但不是每款都能使用。资料不足时不要强写季节、不可凭图宣称四季适穿。避免描述搭配模特身上其他服饰，避免堆叠同义词、重复关键词、无意义补字或空格凑数。
-短标题使用诗意款名（启用时）+核心设计/品类，简洁，不用【】，不新增未经证实的卖点。生成2–4个汉字的原创候选款名，结合本款图案风格；避免颜色词及已知IP、影视作品、品牌、人名，不宣称已经通过商标或侵权检索。每款用poeticName单独返回名字，长短标题使用同一个名字，置于长标题卖点括号之后、短标题开头，再接产品描述；不取名时poeticName为空字符串且nameAlternatives为[]。nameAlternatives提供最多2个不同词组的备选名字，优先与首选名字字数一致，供重名时替换；这不是备选标题。名字只能是2–4个汉字，不能加数字、标点、空格躲避重名。
+材质卖点优先采用有成分依据的贵重天然材质。任一材质含量不足100%时，不写其具体数字、百分比或含量，只用“含”加真实贵重材质，例如96.8%山羊绒3.2%桑蚕丝写【含山羊绒桑蚕丝】；不要为了省字把少量羊绒写成纯羊绒。只有该对应部位确为100%的贵重材质，才可保留100桑蚕丝、100绵羊毛、100山羊绒等紧凑表达（优先省略%以节省字数用于设计细节，也兼容100%）。化纤、涤纶、聚酯纤维、氨纶、腈纶、锦纶、粘胶等普通材质不写入长短标题；真实成分仍用于校验，不改商品资料。没有适合写入的贵重主材质则用有依据的设计或工艺卖点，辅料不能冒充主材质。
+先视觉识别售卖服饰本身的剪裁、领型（圆领/立领/小立领/翻领/V领/半高领/连帽）、门襟与扣饰（盘扣/斜襟/单排扣/双排扣/拉链/系带）、图案工艺（提花/刺绣/绣花/印花/暗纹/拼接/镶边/毛领/钉珠/镂空）、袖型与袖长（长袖/短袖/无袖/插肩/落肩/挽袖）、版型衣长（短款/中长款/宽松/修身/直筒/阔腿/收腰）和风格。图片可支持明确可见的设计、风格及合理的适穿季节判断；本款已填写的季节、风格等文字资料优先，视觉推断不得与之冲突。图片不能证明材质、比例、非遗、手工、产地、认证、品牌、功能或真实性，不得猜测这些内容。没证据不写，不能把适穿季节写成保暖、防晒等未经文字核实的功能。禁止医疗功效、绝对化、夸大、价格销量排名、实时流行或虚假稀缺宣传。
+长标题固定结构（序缇风格）：【本款已核实的卖点】诗意款名（启用时）+ 有依据的季节 + 风格调性（如新中式/国风/复古/简约）+ 具体视觉设计细节（领型/门襟扣饰/提花刺绣纹样/毛领拼接/袖型/衣长版型）+ 具体品类词收尾（如外套女/大衣女/羽绒服女/背心马甲女/衬衫上衣女/羊毛衫女/休闲长裤女）。方括号优先有依据的贵重材质、有依据的拼接/毛领/镶边设计或确有文字依据的工艺；缺少材质时可用有依据的设计，不编非遗。长标题必须至少${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS}个字符（按原文Unicode码点计数，【】、数字和标点均计入），同时不超过每个目标字段提供的maxLength/countMode；countMode为han时只改变上限的汉字计算方式，绝不改变至少${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS}个字符的下限。字符上限为30时，blank/improve模式写满${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS}至30个字符；complete模式必须恰好30字符。
+序缇长标题标杆正例（仅学结构与节奏，严禁跨款复制事实）：
+- 【100桑蚕丝】穗纹吟秋冬新中式立领斜襟长袖宽松绣花外套女
+- 【含桑蚕丝】回纹舟春秋新中式国风圆领盘扣宽松挽袖提花外套女
+- 【含羊毛羊绒】揽月秋冬狐狸毛领翻领收腰系带长袖中长款大衣女
+- 【含白鹅绒】枝间语秋冬新中式国风翻领盘扣花卉长袖宽松羽绒服女
+- 【水貂毛领含羊毛桑蚕丝】绮庭吟秋冬新中式花卉纹样无袖马甲女
+- 【100绵羊毛】微风弦秋冬简约半高领修身长袖针织打底羊毛衫女
+严禁反例（绝不允许）：
+- ❌【100%桑蚕丝】吟霏外套女士经典简约百搭气质时尚优雅通勤款（严禁把泛品类提前贴在款名后，再在尾部堆砌空洞套话）
+- 严禁连续堆叠“经典/简约/百搭/气质/时尚/优雅/通勤款/穿搭单品”凑字数；严禁同批多款共用雷同尾缀句式；每款必须基于本款商品图如实写出领型、袖型、门襟、纹样工艺、版型长短等可见差异。资料不足时不要强写季节、不可凭图宣称四季适穿。避免描述搭配模特身上其他服饰，避免重复关键词、无意义补字或空格凑数。
+短标题固定结构（序缇风格）：诗意款名（启用时）+ 核心视觉设计/工艺/特征 + 具体品类（简洁，不用【】，推荐8–14字，突出款式辨识度，不新增未经证实的卖点）。
+短标题标杆正例：吟霏提花立领盘扣短外套、揽月狐狸毛领收腰大衣、怀袖翻领双排扣大衣、穗纹吟立领斜襟绣花外套。
+短标题严禁反例：❌吟霏桑蚕丝外套、明絮桑蚕丝外套、怀袖山羊绒大衣（严禁只写“款名+材质+大类目”而丢失视觉设计特征；仅在确实无图且无任何设计文字资料时才允许退化）。
+生成2–4个汉字的原创候选款名，结合本款图案风格；避免颜色词及已知IP、影视作品、品牌、人名，不宣称已经通过商标或侵权检索。每款用poeticName单独返回名字，长短标题使用同一个名字，置于长标题卖点括号之后、短标题开头，再接产品描述；不取名时poeticName为空字符串且nameAlternatives为[]。nameAlternatives提供最多2个不同词组的备选名字，优先与首选名字字数一致，供重名时替换；这不是备选标题。名字只能是2–4个汉字，不能加数字、标点、空格躲避重名。
 不同款号的名字不得重复，同时检查namingContext.usedNames、本批其他款以及本款已有标题；原名字已与其他款重名时必须换名，不因完善模式而保留冲突名字。只有本款naming.series非空、且其他款填写了相同的所属系列，才可复用naming.sameSeriesNames中的名字。同系列指同款面料纹样设计的配套上装、下装和裙装；不能仅凭材质、类目、颜色或风格相同自行认定，不能编造或改写所属系列。未填写所属系列时每款独立命名。名称意象、词根、字数和结尾应多样，参考frequentEndings减少高频末字；不要反复套用“云×叙”“×庭叙”“舒×叙”等模板，不用仅换一个字的方式批量凑名。不得照抄其他商品款名。合法且无冲突的本款原名可保留，同系列允许有意共用同一个名字。款名与季节相邻可能有歧义时用中点分隔，同时满足标题字符上限。
-用户偏好仅影响措辞，不能作为新增产品事实。没有当前趋势数据，不宣称掌握实时电商热门词或流量排名；可以加入与本款文字和视觉资料一致的通用品类、季节、风格、设计、穿搭等电商检索词。满足每个目标字段自己的长度上下限，不用截断、省略号、换行、HTML、网址或说明文字。返回每个指定款号ID和目标字段key恰好一次，每字段只给一个最终候选，不输出备选标题或分析过程；资料不足以自然写满${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS}个字符或无法满足上限时，返回该款titles为空并用warnings说明，不能用虚构标题填补。evidence最多1条、不超过25字符，极简概括依据；无必要缺失时warnings返回[]，有缺失最多1条、不超过30字符，不重复系统通用提醒。当输入strictness为"flexible"时，保持自然流畅的电商标题风格；当字段上限为30字符时，长标题目标写满29–30个字符（包含【】、数字和标点），严禁停在26–27字符；可用与本款资料一致的通用电商检索词自然补足，严禁编造不存在的材质与违禁词，也不要因细枝末节返回空titles。`;
+用户偏好仅影响措辞，不能作为新增产品事实。没有当前趋势数据，不宣称掌握实时电商热门词或流量排名；优先使用与本款文字和视觉资料一致的领型、门襟、工艺、版型、季节、风格与具体品类词。满足每个目标字段自己的长度上下限，不用截断、省略号、换行、HTML、网址或说明文字。返回每个指定款号ID和目标字段key恰好一次，每字段只给一个最终候选，不输出备选标题或分析过程；资料不足以自然写满${SELECTION_AI_LONG_TITLE_MIN_CHARACTERS}个字符或无法满足上限时，返回该款titles为空并用warnings说明，不能用虚构标题填补。evidence最多1条、不超过25字符，极简概括依据；无必要缺失时warnings返回[]，有缺失最多1条、不超过30字符，不重复系统通用提醒。当输入strictness为"flexible"时，同样严格遵循上述序缇结构与风格；当字段上限为30字符时，长标题目标写满29–30个字符（包含【】、数字和标点），优先用商品图里真实可见的领型、门襟、工艺纹样、袖长、版型和具体品类词写满，绝不用“经典简约百搭气质时尚优雅通勤款”凑数；严禁编造不存在的材质与违禁词，也不要因细枝末节返回空titles。`;

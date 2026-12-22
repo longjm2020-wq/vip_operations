@@ -391,7 +391,7 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
         <Checkbox checked={usePoeticName} disabled={settingsLocked} onChange={event => setUsePoeticName(event.target.checked)}>结合款式尝试原创诗意款名（2–4 字）</Checkbox>
         <p>不同款避免重名及雷同词组。同面料、同纹样设计的配套上装、下装、裙装，请在表格的「所属系列」文本或单选字段填写相同值；该字段非空且一致时允许共用款名，未填写则每款独立命名。</p>
         <Input.TextArea aria-label="标题偏好" value={instruction} disabled={settingsLocked} onChange={event => setInstruction(event.target.value)} maxLength={400} rows={2} placeholder="可填写语气、用词偏好；不会将偏好当作产品事实。" />
-        <p>参考本表已有标题格式；长标题至少 {SELECTION_AI_LONG_TITLE_MIN_CHARACTERS} 字符，使用【有依据的卖点】与产品描述。视觉识别后可补充符合实物的季节、风格和常用搜索词，不能为凑字数编造事实；短标题精简。款名避开已知 IP、影视名，候选仍需人工核对。禁止杜撰非遗、材质比例、功效或夸大词。</p>
+        <p>序缇风格结构：长标题采用「【已核实卖点】款名 + 季节/风格/领型工艺版型 + 品类(女)」，至少 {SELECTION_AI_LONG_TITLE_MIN_CHARACTERS} 字符（灵活模式至少 {SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS} 字符），优先基于商品图片写出领型、门襟、提花刺绣、版型等真实特征，不堆砌“经典简约百搭气质时尚优雅”等套话；短标题采用「款名 + 核心视觉设计/工艺 + 具体品类」，突出款式辨识度。个人订阅主通道会自动按每 3 款拆分视觉子批并行看图，保证每款均基于实物图片生成。款名避开已知 IP、影视名，候选仍需人工核对，禁止杜撰非遗、材质比例、功效或夸大词。</p>
       </> }]} />
     </div>
     {busy && <div role="status" className="selection-title-ai-progress"><span>{busy === "generate" ? "正在生成候选" : "正在保存标题"} · {progress.done} / {progress.total}{busy === "generate" ? " 款" : " 批"}</span><Progress percent={progress.total ? Math.round(progress.done / progress.total * 100) : 0} size="small" />{stopping && <span>当前请求完成后停止，已完成内容会保留。</span>}</div>}
