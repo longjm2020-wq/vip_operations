@@ -38,7 +38,8 @@ export function JushuitanTool({ getSelectedIds }: { getSelectedIds: () => Promis
   const [sources, setSources] = useState<JushuitanSource[]>([]);
   const [overrides, setOverrides] = useState<JushuitanOverrides>({});
   const [result, setResult] = useState<JushuitanResult | null>(null);
-  const [onlyIssues, setOnlyIssues] = useState(false);
+  // 开启「仅看需处理款」时固定当时的款式 ID 快照，编辑期间卡片保持暂留不消失、不丢焦点
+  const [filteredIds, setFilteredIds] = useState<string[] | null>(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const run = async (label: string, work: () => Promise<void>) => {
@@ -50,7 +51,7 @@ export function JushuitanTool({ getSelectedIds }: { getSelectedIds: () => Promis
     finally { lock.current = false; if (active.current) setBusy(""); }
   };
   const read = () => run("正在读取选中款号…", async () => {
-    setResult(null); setSources([]); setIds([]); setOverrides({}); setOnlyIssues(false);
+    setResult(null); setSources([]); setIds([]); setOverrides({}); setFilteredIds(null);
     const nextIds = await selected.current();
     const fresh = await loadJushuitanSources(nextIds, api, archiveReferences);
     if (active.current) { setIds(nextIds); setSources(fresh); }
@@ -135,7 +136,10 @@ export function JushuitanTool({ getSelectedIds }: { getSelectedIds: () => Promis
     return errorRowIds.has(source.id);
   };
   const attentionCount = sources.filter(needsAttention).length;
-  const visibleSources = onlyIssues && attentionCount > 0 ? sources.filter(needsAttention) : sources;
+  const pinnedIds = filteredIds !== null ? new Set(filteredIds) : null;
+  const visibleSources = pinnedIds
+    ? sources.filter(source => pinnedIds.has(source.id) || needsAttention(source))
+    : sources;
   const preview = result && !errors.length ? result.rows : [];
   const renderParamRows = (
     source: JushuitanSource,
@@ -208,7 +212,10 @@ export function JushuitanTool({ getSelectedIds }: { getSelectedIds: () => Promis
       children: <>
         <div className="jushuitan-options-bar">
           <p className="jushuitan-note">两列颜色数量相同时按现有顺序对应，可在此调整；非上/下装可选择「自定义参数」填写多个尺寸（如长×宽cm）。调整仅用于本次文件。</p>
-          {sources.length > 1 && attentionCount > 0 && <Checkbox checked={onlyIssues} onChange={event => setOnlyIssues(event.target.checked)}>仅看需处理款（{attentionCount}）</Checkbox>}
+          {sources.length > 1 && (attentionCount > 0 || filteredIds !== null) && <Checkbox
+            checked={filteredIds !== null}
+            onChange={event => setFilteredIds(event.target.checked ? sources.filter(needsAttention).map(source => source.id) : null)}
+          >{attentionCount > 0 ? `仅看需处理款（待处理 ${attentionCount}）` : "仅看需处理款（已全部填妥）"}</Checkbox>}
         </div>
         <div className="jushuitan-options">
           {visibleSources.map(source => {
@@ -222,7 +229,9 @@ export function JushuitanTool({ getSelectedIds }: { getSelectedIds: () => Promis
               <div className="jushuitan-style-title">
                 <strong>{styleLabel}</strong>
                 <span>{source.values.category || "未填写三级类目"}</span>
-                {missingSize && <Tag color="warning">待设置号型</Tag>}
+                {missingSize
+                  ? <Tag color="warning">待设置号型</Tag>
+                  : (pinnedIds?.has(source.id) && !needsAttention(source) ? <Tag color="success">已填妥</Tag> : null)}
                 <Select
                   aria-label={`${source.values.style || source.id}号型规则`}
                   placeholder="选择号型规则" disabled={!!busy}
