@@ -53,9 +53,11 @@
     radial-gradient(ellipse 52% 55% at 56% 70%, #1e1c35, transparent),
     #080c16;
 }
-.workspace-future-backdrop[data-backdrop-id="lattice"],
-.workspace-future-backdrop[data-backdrop-id="horizon"] {
+.workspace-future-backdrop[data-backdrop-id="lattice"] {
   background: #050a14;
+}
+.workspace-future-backdrop[data-backdrop-id="horizon"] {
+  background: #03060e;
 }
 .workspace-future-backdrop[data-backdrop-id="lattice"]
   .workspace-future-backdrop-image,
@@ -78,14 +80,28 @@
   );
 }
 .workspace-future-backdrop[data-backdrop-id="lattice"]
-  .workspace-future-backdrop-scrim,
-.workspace-future-backdrop[data-backdrop-id="horizon"]
   .workspace-future-backdrop-scrim {
   background: radial-gradient(
     ellipse 90% 84% at 52% 48%,
     rgba(0, 0, 0, 0) 0%,
     rgba(4, 9, 17, 0.32) 100%
   );
+}
+.workspace-future-backdrop[data-backdrop-id="horizon"]
+  .workspace-future-backdrop-scrim {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(3, 6, 14, 0.32) 0%,
+      rgba(3, 6, 14, 0.06) 24%,
+      rgba(0, 0, 0, 0) 50%,
+      rgba(3, 6, 14, 0.24) 100%
+    ),
+    radial-gradient(
+      ellipse 88% 82% at 50% 50%,
+      rgba(0, 0, 0, 0) 0%,
+      rgba(3, 6, 14, 0.28) 100%
+    );
 }
 .workspace-future-backdrop-scrim {
   position: absolute;

@@ -554,7 +554,9 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     .click();
   await expect(backdrop).toHaveAttribute("data-backdrop-id", "horizon");
   await expect(backdrop).toHaveAttribute("data-backdrop-kind", "dynamic");
-  await expect(backdrop.locator("canvas[data-warp-canvas='horizon']")).toBeVisible();
+  const horizonWarpCanvas = backdrop.locator("canvas[data-warp-canvas='horizon']");
+  await expect(horizonWarpCanvas).toBeVisible();
+  await expect(horizonWarpCanvas).toHaveAttribute("data-warp-ready", "true");
   await expect(backdrop.locator("canvas[data-horizon-canvas='true']")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator(".account-dropdown")).toBeHidden();
@@ -569,6 +571,27 @@ test("我的工作台全视口磨砂侧栏顶栏与全站业务页顶栏轻磨�
     path: test.info().outputPath("workspace-frosted-horizon.png"),
     animations: "disabled",
   });
+
+  // 校验「事件视界」在减少动态效果下保持静止，恢复后随时间/交互动态演化
+  const readHorizon = () =>
+    horizonWarpCanvas.evaluate((el: HTMLCanvasElement) => {
+      const sample = document.createElement("canvas");
+      sample.width = 120;
+      sample.height = 80;
+      sample.getContext("2d")!.drawImage(el, 0, 0, 120, 80);
+      return sample.toDataURL();
+    });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForTimeout(160);
+  const stillHorizon = await readHorizon();
+  await page.mouse.move(360, 380);
+  await page.mouse.click(540, 480);
+  await page.waitForTimeout(180);
+  expect(await readHorizon()).toBe(stillHorizon);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.mouse.move(820, 360);
+  await page.mouse.click(640, 450);
+  await expect.poll(readHorizon).not.toBe(stillHorizon);
 
   // 切至量子神经织网验证动态神经网格+动态底图着色器，再切回深海波纹并验证收起侧栏状态
   await page.locator(".account-menu-trigger").click();

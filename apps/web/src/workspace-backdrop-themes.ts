@@ -74,7 +74,8 @@ export const WORKSPACE_BACKDROP_THEMES: ReadonlyArray<WorkspaceBackdropTheme> =
     {
       id: "horizon",
       label: "事件视界",
-      description: "旋转银蓝吸积盘、弯曲时空网格与深空引力透镜视差",
+      description:
+        "实时 3D 炽蓝电浆黑洞、锋利光子环与引力透镜视差，点击触发吸积耀斑",
       src: "/brand/workspace-horizon-reveal.jpg",
       kind: "dynamic",
       ambientAlpha: 0.068,

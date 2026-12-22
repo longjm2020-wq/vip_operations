@@ -1,10 +1,13 @@
 import { describe, expect, test } from "vitest";
 import {
+  HORIZON_FLARE_LIFETIME_MS,
   applyGravitationalLensing,
+  computeHorizonFlareEnergy,
   createAccretionParticles,
   getHorizonGeometry,
   stepAccretionParticles,
 } from "../../apps/web/src/workspace-horizon-field.js";
+import { isSoftwareWebGLRenderer } from "../../apps/web/src/workspace-horizon-shader.js";
 import { computeFallbackWarpDisplacement } from "../../apps/web/src/workspace-image-warp.js";
 import {
   buildLatticeEdges,
@@ -178,5 +181,80 @@ describe("事件视界引力透镜物理引擎", () => {
     expect(
       Math.hypot(hoverHorizon.dx - idleHorizon.dx, hoverHorizon.dy - idleHorizon.dy),
     ).toBeGreaterThan(5);
+  });
+
+  test("事件视界提供3D轨道视差、相对论耀斑波前以及拖尾与暗影遮挡", () => {
+    const geomRest = getHorizonGeometry(1440, 900, {
+      x: 720,
+      y: 450,
+      active: 0,
+    });
+    const geomMoved = getHorizonGeometry(1440, 900, {
+      x: 1200,
+      y: 260,
+      active: 1,
+    });
+    expect(geomMoved.yaw).not.toBe(geomRest.yaw);
+    expect(geomMoved.pitch).not.toBe(geomRest.pitch);
+    expect(geomRest.diskInner).toBeCloseTo(geomRest.eventRadius * 1.48, 4);
+    expect(geomRest.diskOuter).toBeGreaterThan(geomRest.diskInner);
+
+    // 相对论点击吸积耀斑随时间向外推进，超过生命周期自动归零
+    const early = computeHorizonFlareEnergy(
+      [{ x: 640, y: 400, born: 1000, strength: 1.0 }],
+      1250,
+    );
+    const late = computeHorizonFlareEnergy(
+      [{ x: 640, y: 400, born: 1000, strength: 1.0 }],
+      2100,
+    );
+    const expired = computeHorizonFlareEnergy(
+      [{ x: 640, y: 400, born: 1000, strength: 1.0 }],
+      1000 + HORIZON_FLARE_LIFETIME_MS + 10,
+    );
+    expect(early[0].intensity).toBeGreaterThan(0.15);
+    expect(late[0].front).toBeGreaterThan(early[0].front);
+    expect(expired[0].intensity).toBe(0);
+
+    // 粒子更新后应生成切向拖尾前帧坐标，后半弧落入视界暗影区时标记 occluded
+    const particles = createAccretionParticles(1440, 900);
+    particles[0].angle = Math.PI * 1.5; // 后半弧正中
+    particles[0].angularSpeed = 0;
+    particles[0].orbitRadius = geomRest.eventRadius * 0.8;
+    particles[0].verticalOffset = 0;
+    stepAccretionParticles(
+      particles,
+      geomRest.cx,
+      geomRest.cy,
+      geomRest.eventRadius,
+      0.016,
+      1000,
+      { x: -9999, y: -9999, active: 0 },
+      [],
+      geomRest.pitch,
+    );
+    expect(particles[0].inFront).toBe(false);
+    expect(particles[0].occluded).toBe(true);
+    expect(particles[0].boost).toBe(0);
+
+    const trailDist = Math.hypot(
+      particles[1].x - particles[1].prevX,
+      particles[1].y - particles[1].prevY,
+    );
+    expect(trailDist).toBeGreaterThan(2);
+  });
+
+  test("软件光栅器检测准确区分 CPU 回退与硬件 GPU", () => {
+    expect(
+      isSoftwareWebGLRenderer(
+        "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)",
+      ),
+    ).toBe(true);
+    expect(isSoftwareWebGLRenderer("llvmpipe (LLVM 15.0.7, 256 bits)")).toBe(true);
+    expect(isSoftwareWebGLRenderer("Microsoft Basic Render Driver")).toBe(true);
+    expect(isSoftwareWebGLRenderer("NVIDIA GeForce RTX 4070")).toBe(false);
+    expect(isSoftwareWebGLRenderer("Apple M3")).toBe(false);
+    expect(isSoftwareWebGLRenderer("Intel(R) Iris(R) Xe Graphics")).toBe(false);
+    expect(isSoftwareWebGLRenderer(null)).toBe(false);
   });
 });
