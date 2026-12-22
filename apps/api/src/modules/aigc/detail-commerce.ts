@@ -719,39 +719,48 @@ function buildDataCardSvg(params: {
   );
 
   if (hasMatrix) {
+    // 高定三线表：极浅表头底色 + 纤细水平横线 + 无厚重色块与竖线框
     const colCount = matrixCols.length;
     const colW = innerW / colCount;
-    const headerH = 66;
-    const rowH = Math.min(76, Math.max(54, Math.floor((height - tableStartY - 260) / Math.max(matrixRows.length, 4))));
+    const headerH = 68;
+    const rowH = Math.min(78, Math.max(58, Math.floor((height - tableStartY - 300) / Math.max(matrixRows.length, 4))));
     parts.push(
-      `<rect x="${padX + 16}" y="${tableStartY}" width="${innerW}" height="${headerH}" rx="8" fill="${t.accent}"/>`,
+      `<rect x="${padX + 16}" y="${tableStartY}" width="${innerW}" height="${headerH}" fill="${t.rowAlt}"/>`,
+      `<line x1="${padX + 16}" y1="${tableStartY}" x2="${padX + 16 + innerW}" y2="${tableStartY}" stroke="${t.textPrimary}" stroke-width="1.5"/>`,
+      `<line x1="${padX + 16}" y1="${tableStartY + headerH}" x2="${padX + 16 + innerW}" y2="${tableStartY + headerH}" stroke="${t.divider}" stroke-width="1"/>`,
     );
     matrixCols.forEach((col, cIdx) => {
       const cx = Math.round(padX + 16 + colW * cIdx + colW / 2);
       parts.push(
-        `<text x="${cx}" y="${tableStartY + Math.round(headerH * 0.62)}" text-anchor="middle" font-family="${escapeXml(FONT_STACK)}" font-size="22" font-weight="600" fill="${t.accentText}">${escapeXml(col)}</text>`,
+        `<text x="${cx}" y="${tableStartY + Math.round(headerH * 0.62)}" text-anchor="middle" font-family="${escapeXml(FONT_STACK)}" font-size="21" font-weight="500" letter-spacing="1" fill="${t.textPrimary}">${escapeXml(col)}</text>`,
       );
     });
-    matrixRows.slice(0, 10).forEach((row, rIdx) => {
-      const ry = tableStartY + headerH + 6 + rIdx * rowH;
-      if (rIdx % 2 === 1) {
-        parts.push(
-          `<rect x="${padX + 16}" y="${ry}" width="${innerW}" height="${rowH}" rx="6" fill="${t.rowAlt}"/>`,
-        );
-      }
+    const shownRows = matrixRows.slice(0, 10);
+    shownRows.forEach((row, rIdx) => {
+      const ry = tableStartY + headerH + rIdx * rowH;
+      const lineY = ry + rowH;
+      parts.push(
+        `<line x1="${padX + 16}" y1="${lineY}" x2="${padX + 16 + innerW}" y2="${lineY}" stroke="${t.divider}" stroke-width="${rIdx === shownRows.length - 1 ? 1.5 : 0.8}"/>`,
+      );
       row.slice(0, colCount).forEach((cell, cIdx) => {
         const cx = Math.round(padX + 16 + colW * cIdx + colW / 2);
         parts.push(
-          `<text x="${cx}" y="${ry + Math.round(rowH * 0.62)}" text-anchor="middle" font-family="${escapeXml(FONT_STACK)}" font-size="${cIdx === 0 ? 23 : 22}" font-weight="${cIdx === 0 ? 600 : 400}" fill="${cIdx === 0 ? t.textPrimary : t.textSecondary}">${escapeXml(String(cell ?? ""))}</text>`,
+          `<text x="${cx}" y="${ry + Math.round(rowH * 0.62)}" text-anchor="middle" font-family="${escapeXml(FONT_STACK)}" font-size="${cIdx === 0 ? 22 : 21}" font-weight="${cIdx === 0 ? 600 : 400}" fill="${cIdx === 0 ? t.textPrimary : t.textSecondary}">${escapeXml(String(cell ?? ""))}</text>`,
         );
       });
     });
+    let noteY = tableStartY + headerH + 46 + shownRows.length * rowH;
+    if (project.product?.material) {
+      parts.push(
+        `<text x="${padX + 20}" y="${noteY}" font-family="${escapeXml(FONT_STACK)}" font-size="21" fill="${t.textPrimary}">面料成分：${escapeXml(project.product.material)}</text>`,
+      );
+      noteY += 36;
+    }
     if (hemlineDrop) {
-      const noteY = tableStartY + headerH + 34 + Math.min(matrixRows.length, 10) * rowH;
       const noteLines = wrapCjkText(`衣长落点参考：${hemlineDrop.description}`, 34, 2);
       noteLines.forEach((line, idx) => {
         parts.push(
-          `<text x="${padX + 20}" y="${noteY + idx * 34}" font-family="${escapeXml(FONT_STACK)}" font-size="21" fill="${t.accent}">${escapeXml(line)}</text>`,
+          `<text x="${padX + 20}" y="${noteY + idx * 32}" font-family="${escapeXml(FONT_STACK)}" font-size="20" fill="${t.accent}">${escapeXml(line)}</text>`,
         );
       });
     }
@@ -828,7 +837,14 @@ function buildPhotoOverlaySvg(params: {
   const bodyLines = wrapCjkText(body, 25, module.type === "ending" ? 4 : 2);
   const position = module.overlay?.position === "top" ? "top" : "bottom";
 
-  const hasText = Boolean(titleLines.length || subLines.length || bodyLines.length || badge || price || brandName);
+  // 模特大片与微距细节若无任何手动文案/角标/价格，100% 返回零遮罩透明层保留纯净摄影
+  const isPurePhotoModule = ["model", "detail"].includes(module.type);
+  const hasExplicitCopy = Boolean(titleLines.length || subLines.length || bodyLines.length || badge || price);
+  if (isPurePhotoModule && !hasExplicitCopy) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"></svg>`;
+  }
+
+  const hasText = Boolean(hasExplicitCopy || brandName);
   if (!hasText) {
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"></svg>`;
   }

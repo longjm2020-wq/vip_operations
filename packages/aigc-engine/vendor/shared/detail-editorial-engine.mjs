@@ -191,7 +191,94 @@ export const PORTRAIT_REALISM_RULES =
   "保持 [图C] 原模特身份特征、五官比例、脸型骨相与东方/原生气质完全不变，呈现高端品牌商业模特质感。发丝根根分明带自然健康光泽；极简清透裸妆，野生自然眉、干净眼妆、裸粉唇色，眼神明亮有神，表情松弛从容；去除明显瑕疵、暗沉、疲态与杂乱碎发。真实自然皮肤质感，保留清晰毛孔、面部绒毛、细微干纹、鼻翼纹理、眼下细纹和自然肤色差异，局部轻微泛红与淡雀斑，皮肤表面具有真实微起伏和细腻颗粒感，柔和侧光揭示皮肤肌理，自然高光克制，白皙通透但不过曝，RAW 级真实影像，商业精修但不磨皮。禁止过度锐化、色斑、噪点、碎纹崩坏和画面畸变。";
 
 export const GLOBAL_NEGATIVE_RULES =
-  "禁止改变人物身份、五官比例、脸型骨相；禁止 AI 假脸、网红滤镜、过度美颜、过度磨皮、塑料皮肤、蜡像感；禁止浓妆、夸张睫毛、大眼瘦脸过度、皮肤过白过曝；禁止脸部模糊、眼神空洞、面部比例失衡、鼻子变形、嘴唇变形、牙齿异常；禁止手指畸形、脖子变长、头身比例异常；禁止服饰细节融合二创、明显色差、辅料刻字改变、穿模（如项链戳穿衣领、包包穿入衣袖）；禁止露出模特原图无关运动内搭/打底衣物；禁止重绘或扭曲品牌 LOGO；禁止文字堆叠挤压、错别字乱码、侵权字体感及违禁广告词。";
+  "禁止改变人物身份、五官比例、脸型骨相；禁止 AI 假脸、网红滤镜、过度美颜、过度磨皮、塑料皮肤、蜡像感；禁止浓妆、夸张睫毛、大眼瘦脸过度、皮肤过白过曝；禁止脸部模糊、眼神空洞、面部比例失衡、鼻子变形、嘴唇变形、牙齿异常；禁止手指畸形、脖子变长、头身比例异常；禁止服饰细节融合二创、明显色差、辅料刻字改变、穿模（如项链戳穿衣领、包包穿入衣袖）；禁止露出模特原图无关运动内搭/打底衣物；禁止重绘或扭曲品牌 LOGO；禁止文字堆叠挤压、错别字乱码、侵权字体感及违禁广告词；禁止廉价电商促销贴纸、花哨角标、多重画框、密集文字墙、拼贴拥挤感及每屏重复雷同摆拍。";
+
+/** 大牌静奢编辑部审美守则 */
+export const QUIET_LUXURY_DIRECTIVE =
+  "高定杂志编辑部审美（Kinfolk / Lemaire / VOGUE 极简画册质感），坚持一屏一视觉焦点、45%–70% 负空间呼吸留白与克制色彩层次；严禁廉价电商大促感、花哨贴纸、多重边框、每屏堆砌卖点标签或把冗长搜索标题直接印在画面上。";
+
+/**
+ * 大牌画册短标题提炼器：自动剥离【...】促销前缀、年份季节与冗余词，
+ * 避免淘宝 SEO 长标题直接印在杂志封面上破坏高级感。
+ */
+export function distillEditorialCopy(project) {
+  const product = project?.product || {};
+  const rawName = String(product.name || project?.name || "").trim();
+  const stripped = rawName
+    .replace(/【[^】]*】/g, " ")
+    .replace(/\[[^\]]*\]/g, " ")
+    .replace(/\b20\d{2}\b/g, " ")
+    .replace(/(?:春季|夏季|秋季|冬季|春装|夏装|秋装|冬装|新款|爆款|正品|现货|包邮|显瘦|气质|高级感|百搭|法式|复古|重工|非遗|系带|圆领|短袖|长袖|无袖|收腰|宽松|装饰)/g, " ")
+    .replace(/[^\w\u4e00-\u9fff]+/g, " ")
+    .trim();
+
+  const category = String(product.category || "").trim();
+  const materialClean = String(product.material || "")
+    .replace(/[（(][^）)]*[）)]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const coreParts = stripped.split(/\s+/).filter(Boolean);
+  let shortTitle = coreParts.join("") || category || rawName.slice(0, 10);
+  if (Array.from(shortTitle).length > 10) {
+    // 优先保留“关键工艺/面料 + 品类”
+    const prefixHit = ["香云纱", "宋锦", "蜀锦", "云锦", "苏绣", "缂丝", "山羊绒", "羊绒", "桑蚕丝", "真丝", "亚麻", "绵羊毛", "醋酸"]
+      .find((k) => rawName.includes(k) || materialClean.includes(k));
+    if (prefixHit && category && !prefixHit.includes(category)) {
+      shortTitle = `${prefixHit} · ${category}`;
+    } else if (category) {
+      shortTitle = category;
+    } else {
+      shortTitle = Array.from(shortTitle).slice(0, 10).join("");
+    }
+  }
+
+  const toneFirst = String(project?.brand?.tone || "")
+    .split(/[\/、，,\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(" · ");
+  const shortSubtitle = [materialClean, toneFirst]
+    .filter(Boolean)
+    .join(" · ")
+    .slice(0, 18);
+
+  return {
+    shortTitle: shortTitle || "新品画册",
+    shortSubtitle: shortSubtitle || (product.primaryColor ? String(product.primaryColor).slice(0, 14) : ""),
+  };
+}
+
+/** 根据模块类型划分纯净视觉角色，彻底杜绝人像/穿搭/摄影参数污染纯表格与微距页 */
+export function resolveModuleVisualRole(module) {
+  if (!module) return "pure_editorial";
+  if (module.type === "parse_sheet") return "parse_sheet";
+  if (["size", "material", "fitting"].includes(module.type)) return "spec_sheet";
+  if (["detail", "story"].includes(module.type) || module.id === "MAIN-005" || /4\s*宫格|多角度细节/.test(module.name || "")) {
+    return "macro_still";
+  }
+  if (module.type === "hero") return "cover";
+  if (module.type === "ending") return "ending";
+  if (module.type === "model" || (module.id && module.id.startsWith("MAIN-"))) {
+    return "pure_editorial";
+  }
+  return "editorial_model";
+}
+
+/** 差异化电影感无字大片机位剧本（消除多屏雷同摆拍） */
+const EDITORIAL_SHOT_SCRIPTS = {
+  "DP-06A": "极简建筑光影全景静立，人物居画面偏左或右侧三分线，保留大面积纯净墙面与柔和自然光影负空间，气场沉静克制。",
+  "DP-06B": "自然漫步轻盈动态抓拍，步伐从容，衣摆/裙摆随空气微微扬起，模特低眸或远眺不看镜头，真实电影呼吸感。",
+  "DP-06C": "柔和斜照窗光半身倚靠或微侧 3/4 回眸，突出肩颈线条、领口与侧面垂坠廓形，背景极简虚化。",
+  "DP-06D": "电影级氛围感近景特写，聚焦领口工艺、袖口细节与指尖自然微姿，光影勾勒高级织物光泽与情绪留白。",
+  "DP-06E": "全景背面剪裁与走位背影，极简对称构图完整展现后领、腰线收束与衣摆真实落点。",
+  "DP-06F": "中景正面松弛站姿，自然斜侧光柔和照亮服装正面纹理与立体层次，不刻意摆拍。",
+  "DP-06G": "木椅或石阶半身坐姿/倚靠意境画面，姿态舒展高级，展现静谧生活方式氛围。",
+  "DP-06H": "柔和逆光行走抓拍，透出丝质/天然面料轻盈通透肌理，留白充足。",
+  "DP-06I": "极简建筑线条低仰或轻微俯拍视角，拉长整体比例与空间纵深感。",
+  "DP-06J": "静谧空间背影回头瞬间，发丝轻扬，眼神温和克制，尾声叙事感拉满。",
+};
 
 /** 获取视觉美学预设（缺省返回新中式高定） */
 export function resolveVisualStylePreset(presetId) {
@@ -616,54 +703,92 @@ export function buildAssetRoleLegend(project, parseSheetAssetId) {
   return lines;
 }
 
-/** 构造模块在「文案与排版设计」中的语义化说明 */
-function resolveModuleTypographySpec(module, project, sizeChart, hemlineDrop) {
+/** 构造模块在「文案与排版设计」中的语义化说明（大牌克制少字原则） */
+function resolveModuleTypographySpec(module, project, sizeChart, hemlineDrop, role) {
   const brand = project?.brand || {};
   const product = project?.product || {};
   const copyLang = project?.editorialConfig?.copyLanguage || "简体中文";
-  const isPureData = ["material", "size", "fitting"].includes(module.type);
+  const distilled = distillEditorialCopy(project);
 
-  if (module.type === "parse_sheet") {
-    return "无多余营销文案；采用极简白底/浅暖灰工业设计解析板式，左侧展示正面/侧面/背面标准平视三视图，右侧用纤细引线标注关键工艺、面料肌理、领口/袖口/门襟/辅料微距特写，免费可商用无衬线标注字体（最小字号 ≥ 16px）。";
+  if (role === "parse_sheet") {
+    return "极简浅暖灰工业设计解析板式，左侧并排呈现正/侧/背标准平视三视图，右侧纤细引线标注关键工艺微距特写，无任何营销口号与装饰边框。";
+  }
+
+  if (role === "spec_sheet") {
+    const matLine = product.material ? `面料成分：${product.material}` : "";
+    const fitLine = hemlineDrop ? `试穿参考：${hemlineDrop.description}` : "";
+    if (sizeChart) {
+      return `文案语言：${copyLang}。极简大牌建筑感规格页（Lemaire / COS 风格），宣纸暖灰纯色底色，四周留白 ≥ 45%，严禁拼贴真人模特照或装饰花边。顶部纤细衬线/无衬线主标题「${module.content?.headline || "SIZE & FABRIC"}」，下方极简三线表（仅极细水平分隔线，无厚重色块表头与竖线框）：\n${sizeChart.markdownTable}\n${[matLine, fitLine, sizeChart.note].filter(Boolean).join(" | ")}`;
+    }
+    return `文案语言：${copyLang}。极简纯色留白规格卡（四周留白 ≥ 45%，思源黑体/思源宋体风格，最小字号 ≥ 16px，仅极细横线分隔）：标题「${module.content?.headline || module.name}」；${[matLine, fitLine, module.content?.body].filter(Boolean).join("；")}。`;
   }
 
   const headline = module.content?.headline || "";
   const subheadline = module.content?.subheadline || "";
   const body = module.content?.body || "";
 
-  if (module.type === "size" && sizeChart) {
-    return `文案语言：${copyLang}。极简大留白参数表版式（思源黑体 / 思源宋体免费可商用字体风格，最小字号 ≥ 16px）。主标题「${headline || "尺码参考"}」，完整排版以下推算尺码表：\n${sizeChart.markdownTable}\n表注：${sizeChart.note}${hemlineDrop ? `；模特衣长落点参考：${hemlineDrop.description}` : ""}`;
+  // 模特大片展示屏与常规主图默认 100% 纯摄影无文字（除非用户手动填入非自动标题）
+  if (role === "pure_editorial") {
+    const userEnteredText = headline && headline !== module.autoContent?.headline;
+    if (!userEnteredText) {
+      return "100% 纯摄影无文字画面：严禁添加任何标题、副标题、卖点标签、角标、边框或水印，保留完整电影感负空间呼吸留白。";
+    }
   }
 
-  if (isPureData) {
-    return `文案语言：${copyLang}。极简留白信息卡版式（免费可商用字体风格，最小字号 ≥ 16px，留白 ≥ 35%）。标题「${headline || module.name}」${subheadline ? `，副标题「${subheadline}」` : ""}${body ? `，正文「${body}」` : ""}。严禁堆叠拥挤或违反《广告法》极限词。`;
+  if (role === "macro_still") {
+    const label = headline && headline !== module.autoContent?.headline
+      ? headline
+      : module.type === "story"
+        ? (module.name || "工艺溯源")
+        : "";
+    return label
+      ? `极简留白静物微距页（留白 ≥ 45%），仅允许在角落放置 1 句 ≤ 10 字的极细标注「${label}」（思源宋体/细黑，最小字号 ≥ 16px），严禁长段文字墙或贴纸角标。`
+      : "100% 纯净织物与工艺微距摄影，无文字、无标签、无边框，依靠光影与纤维肌理说话。";
   }
 
-  if (!headline && !subheadline && !body && module.type !== "ending") {
-    return "无文字纯画面，保持高级杂志呼吸感留白。";
+  if (role === "cover") {
+    const coverTitle =
+      headline && headline !== module.autoContent?.headline && Array.from(headline).length <= 14
+        ? headline
+        : distilled.shortTitle;
+    const coverSub =
+      subheadline && subheadline !== module.autoContent?.subheadline
+        ? subheadline
+        : distilled.shortSubtitle;
+    return `文案语言：${copyLang}。极简高定杂志封面排版（负空间留白 ≥ 45%，思源宋体/思源细黑，最小字号 ≥ 16px）：仅允许克制品牌名「${brand.name || ""}」、短标题「${coverTitle}」${coverSub ? `与 1 行极细副标题「${coverSub}」` : ""}；严禁堆砌卖点清单、促销角标、价格签或把长搜索标题印在画面上。`;
   }
 
-  if (module.type === "ending") {
+  if (role === "ending") {
     const pieces = [
       brand.name && `品牌名「${brand.name}」`,
-      brand.tone && `品牌调性「${brand.tone}」`,
-      brand.slogan && `品牌广告语「${brand.slogan}」`,
-      (brand.intro || body) && `品牌简介「${brand.intro || body}」`,
-      brand.story && `品牌故事「${brand.story}」`,
+      brand.slogan && `Slogan「${brand.slogan.split("/")[0].trim()}」`,
+      (brand.story || brand.intro) && `极简引言「${String(brand.story || brand.intro).slice(0, 48)}」`,
     ].filter(Boolean);
-    return `文案语言：${copyLang}。底部品牌收尾画册版式（留白 ≥ 45%，思源宋体/思源黑体免费可商用字体风格，最小字号 ≥ 16px）：${pieces.join("；") || `展示「${product.name || "品牌"}」克制品牌落版`}。严禁拥挤与违禁广告词。`;
+    return `文案语言：${copyLang}。高定画册封底（宣纸暖灰纯底色，负空间留白 ≥ 60%），居中克制排布：${pieces.join(" · ") || "品牌落版"}。严禁繁复花纹与信息堆砌。`;
   }
 
-  return `文案语言：${copyLang}。留白 ≥ 30%，免费可商用字体风格（思源宋体/思源黑体，最小字号 ≥ 16px），严禁压脸或挤压主体。主标题「${headline || product.name || ""}」${subheadline ? `；副标题「${subheadline}」` : ""}${body ? `；补充文案「${body}」` : ""}。`;
+  return `文案语言：${copyLang}。极简画册排版（留白 ≥ 40%，思源宋体/思源黑体，最小字号 ≥ 16px）：${headline ? `短标题「${headline.slice(0, 14)}」` : "以纯画面为主，仅留极细 LOOKBOOK 眉标"}。严禁压脸或文字堆叠。`;
 }
 
 /** 构造模块的标准构图与机位动作描述 */
-function resolveModuleComposition(module, hasPersonAssets) {
-  if (module.type === "parse_sheet") {
-    return "16:9 横屏多视角产品结构解析图（无人物、无衣架、无杂物、无水印）。并排清晰呈现产品正面图、背面图、侧面图标准平视全貌，以及 3–4 个关键细节微距圆/方框标注（领口、袖口、门襟/纽扣/拉链、面料织纹与特色工艺），均匀柔和影棚白光，浅暖灰干净背景。";
+function resolveModuleComposition(module, hasPersonAssets, role) {
+  if (role === "parse_sheet") {
+    return "16:9 横屏多视角产品结构解析图（无人物、无衣架、无杂物、无水印）。并排清晰呈现产品正面图、背面图、侧面图标准平视全貌，以及 3–4 个关键细节微距标注（领口、袖口、门襟/辅料、面料织纹与特色工艺），均匀柔和影棚白光，浅暖灰干净背景。";
+  }
+  if (role === "spec_sheet") {
+    return "纯平面极简建筑感规格画册版面（无人物、无模特全身照、无包袋配饰、无室内实景背景）：整张画面采用单一高级暖灰或宣纸白纸质纹理底色，极简三线表格居中舒展排布，四周保留 45% 以上大气呼吸负空间。";
   }
   if (module.id === "MAIN-005" || /4\s*宫格|多角度细节/.test(module.name || "")) {
-    return "产品多角度细节特写 4 宫格图，采用干净均分细白边 2×2 网格，分别高清呈现 4 个最具价值的工艺/面料/领口/辅料微距特写，光影与主色调全局统一。";
+    return "产品多角度细节特写 4 宫格图，采用极简纤细留白 2×2 网格，高清呈现 4 个最具价值的工艺/面料/领口/辅料微距特写，色调光影统一。";
+  }
+  if (role === "macro_still") {
+    return `极简静物与工艺微距构图（${module.name}）：无人物脸部出镜，镜头专注展现真实面料肌理、手工钉珠/盘扣/系带/走线或天然纤维光泽，浅景深自然侧光，保留 45% 以上柔和虚化负空间。`;
+  }
+  if (role === "ending") {
+    return "纯色宣纸/微水泥极简画册封底构图，画面干净克制，留白 ≥ 60%，仅保留柔和自然光斑肌理与居中品牌落版。";
+  }
+  if (module.id && EDITORIAL_SHOT_SCRIPTS[module.id]) {
+    return EDITORIAL_SHOT_SCRIPTS[module.id];
   }
   const shotMap = {
     full: "全景",
@@ -686,7 +811,7 @@ function resolveModuleComposition(module, hasPersonAssets) {
     : hasPersonAssets
       ? "自然松弛的站姿、倚靠或轻盈动态姿态，眼神从容不刻意摆拍"
       : "高定立体悬垂/极简建筑台面自然陈列，光影层次分明";
-  return `${shot}${angle}（${module.name}），${pose}；${module.shot?.camera_notes ? `${module.shot.camera_notes}；` : ""}主体居中或黄金分割位，预留干净克制的排版安全留白区域（留白等级：${module.layout?.whitespace_level || "medium"}）。`;
+  return `${shot}${angle}（${module.name}），${pose}；${module.shot?.camera_notes ? `${module.shot.camera_notes}；` : ""}保留充足负空间呼吸留白。`;
 }
 
 /**
@@ -719,7 +844,17 @@ export function buildEditorialPromptUnit({
   const prefixEnabled = cfg.promptPrefixEnabled !== false;
   const prefixText = (cfg.promptPrefixText || DEFAULT_PROMPT_PREFIX).trim();
   const isParseSheet = module.type === "parse_sheet";
-  const isPureStillLife = isParseSheet || !hasPersonAssets || pureDataModule;
+  const role = resolveModuleVisualRole(module);
+  const isSpecSheet = role === "spec_sheet";
+  const isMacroStill = role === "macro_still";
+  const isEndingPage = role === "ending";
+  const needsModel =
+    hasPersonAssets &&
+    !isParseSheet &&
+    !isSpecSheet &&
+    !isMacroStill &&
+    !isEndingPage;
+  const isPureStillLife = !needsModel || pureDataModule;
   const photoPreset =
     cfg.photographyPreset?.trim() ||
     (isPureStillLife
@@ -735,11 +870,15 @@ export function buildEditorialPromptUnit({
   const modeDirective =
     isParseSheet
       ? "【步骤 1 · 产品解析与细节强锁定】扫描全部 [图D] 产品实拍图，自动移除衣架/杂物/无关背景/水印，还原并全局强锁定产品版型轮廓、色彩与全部辅料细节，严禁二创改款或融合。"
-      : productionMode === "model_retouch"
-        ? "【模式一：真人模特身穿实拍精修任务】参考图中的首张实拍图为本屏主图，必须严格保留原图真人模特的五官、骨相、身材比例、姿势动作以及身上服装的真实版型、领口、褶皱结构、面料肌理与主色；仅执行一线商业时尚摄影级精修：统一棚拍高质感自然光影与肤色通透度、轻微修整背景杂物与衣物不自然折痕、按所选场景素材自然融合高级背景与景深，并在文字排版区预留克制干净的留白。"
-        : hasPersonAssets
-          ? "【模式二：多视角实拍平铺图纯 AI 策划大片】输入参考图为商品实拍平铺/挂拍图（含正面、背面、侧面及高清面料工艺细节）；必须 100% 忠实还原平铺原图的真实衣色、廓形剪裁、领口/门襟/口袋/拉链/走线与织物纹理，将其转化为具有真实立体垂坠感与商业摄影布光的高级画册级电商详情图。请将平铺商品精准自然地虚拟试穿到已绑定数字人模特身上，严格贴合对应机位（正面/侧面/背面）并保持角色五官与服装细节零走样。"
-          : "【模式二：多视角实拍平铺图纯 AI 策划大片】输入参考图为商品实拍平铺/挂拍图（含正面、背面、侧面及高清面料工艺细节）；必须 100% 忠实还原平铺原图的真实衣色、廓形剪裁、领口/门襟/口袋/拉链/走线与织物纹理，将其转化为具有真实立体垂坠感与商业摄影布光的高级画册级电商详情图。本屏为无真人模特高级静物/立体陈列大片，采用自然悬垂、高定人台、极简建筑台面或 Flat-lay 光影构图，严禁画面中凭空出现人物或人体肢体。";
+      : isSpecSheet
+        ? `【大牌极简规格档案页】${QUIET_LUXURY_DIRECTIVE} 本屏仅展示极简表格与核心成分参数，严禁出现真人模特、手部或杂乱背景。`
+        : isEndingPage
+          ? `【高定画册封底落版】${QUIET_LUXURY_DIRECTIVE}`
+          : productionMode === "model_retouch"
+            ? "【模式一：真人模特身穿实拍精修任务】参考图中的首张实拍图为本屏主图，必须严格保留原图真人模特的五官、骨相、身材比例、姿势动作以及身上服装的真实版型、领口、褶皱结构、面料肌理与主色；仅执行一线商业时尚摄影级精修：统一棚拍高质感自然光影与肤色通透度、轻微修整背景杂物与衣物不自然折痕、按所选场景素材自然融合高级背景与景深，并在文字排版区预留克制干净的留白。"
+            : hasPersonAssets && !isMacroStill
+              ? "【模式二：多视角实拍平铺图纯 AI 策划大片】输入参考图为商品实拍平铺/挂拍图（含正面、背面、侧面及高清面料工艺细节）；必须 100% 忠实还原平铺原图的真实衣色、廓形剪裁、领口/门襟/口袋/拉链/走线与织物纹理，将其转化为具有真实立体垂坠感与商业摄影布光的高级画册级电商详情图。请将平铺商品精准自然地虚拟试穿到已绑定数字人模特身上，严格贴合对应机位（正面/侧面/背面）并保持角色五官与服装细节零走样。"
+              : "【模式二：多视角实拍平铺图纯 AI 策划大片】输入参考图为商品实拍平铺/挂拍图（含正面、背面、侧面及高清面料工艺细节）；必须 100% 忠实还原平铺原图的真实衣色、廓形剪裁、领口/门襟/口袋/拉链/走线与织物纹理，将其转化为具有真实立体垂坠感与商业摄影布光的高级画册级电商详情图。本屏为无真人模特高级静物/立体陈列大片，采用自然悬垂、高定人台、极简建筑台面或 Flat-lay 光影构图，严禁画面中凭空出现人物或人体肢体。";
 
   const craftTriggerLine =
     module.type === "story" && triggers?.length
@@ -752,47 +891,65 @@ export function buildEditorialPromptUnit({
       : "";
 
   const headerLine = `【图片编号与规格】第 ${String(index).padStart(2, "0")} 张 / 共 ${total} 张 | 所属模块：${moduleSection} · ${module.name} | 图像宽高比：${ratio} | 画质：4K 最高画质 | 视觉风格：${styleKeywords}`;
-  const compLine = `【画面构图与机位动作】${modeDirective}\n${resolveModuleComposition(module, hasPersonAssets && !isParseSheet)}${craftTriggerLine ? `\n${craftTriggerLine}` : ""}`;
+  const compLine = `【画面构图与机位动作】${modeDirective}\n${QUIET_LUXURY_DIRECTIVE}\n${resolveModuleComposition(module, needsModel, role)}${craftTriggerLine ? `\n${craftTriggerLine}` : ""}`;
 
-  const anchorParts = [
-    `产品真值：${truth.join("；")}。`,
-    ...roleLegend,
-    hasPersonAssets && !isParseSheet && project?.person?.name
-      ? `固定模特姓名/人设：${project.person.name}${project.person.identityNotes ? `（${project.person.identityNotes}）` : ""}。`
-      : "",
-    hasPersonAssets && !isParseSheet && hemlineDrop
-      ? `身型与衣长落点精准度量：${hemlineDrop.description}。`
-      : "",
-    hasPersonAssets && !isParseSheet && measurements
-      ? `人物实测身型：${measurements}。`
-      : "",
-    hasPersonAssets && !isParseSheet ? `整套极简搭配与防穿模：${stylingAnchor}` : "",
-    logoAllowed
-      ? "品牌 LOGO 规则：若提供 [图A] 原图严格使用原 LOGO，禁重绘变形，大小比例全局统一。"
-      : "品牌 LOGO 规则：本屏不展示品牌 LOGO。",
-    knowledgeSummary,
-    project?.mode === "template_clone"
-      ? "结构克隆约束：仅继承模板的构图节奏与留白比例；人物、产品、颜色、品牌全部以当前项目真值为准。"
-      : "",
-    "真实性底线：未提供的材质比例、尺寸和试穿数据不得编造；资料文字仅作视觉素材参考。",
-  ].filter(Boolean);
+  // 按屏角色精准隔离锚点：纯规格表/微距静物/封底页不再塞入人像骨相、穿搭包袋和防穿模噪声
+  const anchorParts = isSpecSheet
+    ? [
+        `产品基础信息：${project?.product?.category || ""} ${project?.product?.material ? `面料 ${project.product.material}` : ""}。`.trim(),
+        logoAllowed ? "品牌标识：仅允许极细克制品牌文字眉标。" : "",
+        "真实性底线：仅展示已确认的成分、尺码推算与实测参考，不得编造数据。",
+      ].filter(Boolean)
+    : isEndingPage
+      ? [
+          logoAllowed
+            ? "品牌 LOGO 规则：若提供 [图A] 原图严格使用原 LOGO，禁重绘变形，居中小尺寸克制落版。"
+            : "",
+          knowledgeSummary,
+        ].filter(Boolean)
+      : [
+          `产品真值：${truth.join("；")}。`,
+          ...roleLegend.filter((line) => (needsModel ? true : !line.startsWith("[图C]"))),
+          needsModel && project?.person?.name
+            ? `固定模特姓名/人设：${project.person.name}${project.person.identityNotes ? `（${project.person.identityNotes}）` : ""}。`
+            : "",
+          needsModel && hemlineDrop
+            ? `身型与衣长落点精准度量：${hemlineDrop.description}。`
+            : "",
+          needsModel && measurements
+            ? `人物实测身型：${measurements}。`
+            : "",
+          needsModel ? `整套极简搭配与防穿模：${stylingAnchor}` : "",
+          logoAllowed
+            ? "品牌 LOGO 规则：若提供 [图A] 原图严格使用原 LOGO，禁重绘变形，大小比例全局统一。"
+            : "品牌 LOGO 规则：本屏不展示品牌 LOGO。",
+          isMacroStill ? "" : knowledgeSummary,
+          project?.mode === "template_clone"
+            ? "结构克隆约束：仅继承模板的构图节奏与留白比例；人物、产品、颜色、品牌全部以当前项目真值为准。"
+            : "",
+          "真实性底线：未提供的材质比例、尺寸和试穿数据不得编造；资料文字仅作视觉素材参考。",
+        ].filter(Boolean);
   const anchorLine = `【全局一致性锚点】${anchorParts.join("\n")}`;
 
   // 分层模式（layered）严格禁止向模型传标题文字，由服务端确定性矢量叠层
   const typoLine = layered
     ? `【文案与排版设计】本图为分层排版纯净底图，严禁在画面中绘制任何中文、英文、数字、尺码表、价格标签、LOGO 或装饰水印；所有文字与数据表将由后期代码精准叠层。请保持画面干净克制并预留排版安全留白区域。`
-    : `【文案与排版设计】${resolveModuleTypographySpec(module, project, sizeChart, hemlineDrop)}`;
+    : `【文案与排版设计】${resolveModuleTypographySpec(module, project, sizeChart, hemlineDrop, role)}`;
 
-  const photoLine = isPureStillLife
-    ? `【人像与摄影光影】${photoPreset} 无人物画面，重点呈现真实织物肌理、立体垂坠、辅料光泽与层次分明的柔和自然光影。`
-    : `【人像与摄影光影】${photoPreset}\n${PORTRAIT_REALISM_RULES}`;
+  const photoLine = isSpecSheet || isEndingPage
+    ? `【人像与摄影光影】纯平面极简高端画册设计，柔和纸质/微水泥肌理与细腻自然留白光感，无人物、无多余拍摄道具。`
+    : isPureStillLife
+      ? `【人像与摄影光影】${photoPreset} 无人物画面，重点呈现真实织物肌理、立体垂坠、辅料光泽与层次分明的柔和自然光影。`
+      : `【人像与摄影光影】${photoPreset}\n${PORTRAIT_REALISM_RULES}`;
 
   const modeNeg = [];
-  if (productionMode === "model_retouch") {
+  if (isSpecSheet) {
+    modeNeg.push("严禁在尺码表或规格参数页出现真人模特、全身人像、包袋配饰或杂乱室内实景。");
+  } else if (productionMode === "model_retouch") {
     modeNeg.push(
       "严禁更换模特脸型与身份，严禁篡改实拍服装的廓形、图案、纽扣、拉链或袖长，严禁过度磨皮塑料感。",
     );
-  } else if (!hasPersonAssets || isParseSheet) {
+  } else if (!needsModel) {
     modeNeg.push("严禁在静物陈列画面中凭空出现真人模特、脸部或人体肢体。");
   }
   if (layered) {

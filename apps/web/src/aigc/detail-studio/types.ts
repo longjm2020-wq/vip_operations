@@ -253,11 +253,12 @@ export const XUTI_DEMO_PATCH: Item = {
     visualStyleKeywords:
       "莫兰迪色系、国风、新中式、侘寂风、极简留白、克制高级、杂志叙事感",
     includeParseSheet: true,
+    compactLuxury: true,
     stageBatchSize: 10,
     overflowMode: "expand",
     promptPrefixEnabled: true,
     promptPrefixText: "直接生图，请深度思考，但禁止输出思考过程和询问我",
-    modelShotCount: 6,
+    modelShotCount: 4,
     copyLanguage: "简体中文",
   },
 };

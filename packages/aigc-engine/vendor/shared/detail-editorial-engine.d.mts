@@ -40,7 +40,16 @@ export const DEFAULT_PHOTOGRAPHY_PRESET: string;
 export const DEFAULT_STILL_LIFE_PHOTOGRAPHY_PRESET: string;
 export const PORTRAIT_REALISM_RULES: string;
 export const GLOBAL_NEGATIVE_RULES: string;
+export const QUIET_LUXURY_DIRECTIVE: string;
 export const DEFAULT_CRAFT_KEYWORDS: Record<string, string[]>;
+
+export function distillEditorialCopy(project?: Record<string, any> | null): {
+  shortTitle: string;
+  shortSubtitle: string;
+};
+export function resolveModuleVisualRole(
+  module?: Record<string, any> | null,
+): "parse_sheet" | "spec_sheet" | "macro_still" | "cover" | "ending" | "pure_editorial" | "editorial_model";
 
 export interface HemlineDropResult {
   garmentLengthCm: number;

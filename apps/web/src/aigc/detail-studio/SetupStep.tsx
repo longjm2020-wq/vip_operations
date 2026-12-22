@@ -155,9 +155,15 @@ export function SetupStep(props: SetupStepProps) {
   const liveSizeChart = useMemo(() => inferSizeChart(personFit), [personFit]);
 
   const includeParse = Boolean(editorial.includeParseSheet);
+  const compactLuxury = Boolean(editorial.compactLuxury);
   const batchSize = Math.max(1, Math.min(20, Number(editorial.stageBatchSize) || 10));
+  const modelShotsEst = Number.isInteger(editorial.modelShotCount)
+    ? editorial.modelShotCount
+    : compactLuxury
+      ? 4
+      : 6;
   const detailEst = draft.outputTypes?.includes("detail_page")
-    ? (Number.isInteger(editorial.modelShotCount) ? editorial.modelShotCount : 6) + 5 + (liveTriggers.length >= 2 ? 1 : 0)
+    ? modelShotsEst + (compactLuxury ? 5 + (liveTriggers.length > 0 ? 1 : 0) : 5 + (liveTriggers.length >= 2 ? 1 : 0))
     : 0;
   const mainEst = draft.outputTypes?.includes("main_image")
     ? Number(draft.mainImageCount || 5)
@@ -806,6 +812,23 @@ export function SetupStep(props: SetupStepProps) {
               <Tag color="blue">强烈推荐</Tag>
             </div>
             <div className="dst-spec-row">
+              <Checkbox
+                checked={compactLuxury}
+                onChange={(e) =>
+                  patchEditorial({
+                    compactLuxury: e.target.checked,
+                    ...(e.target.checked && (editorial.modelShotCount === undefined || editorial.modelShotCount === 6)
+                      ? { modelShotCount: 4 }
+                      : {}),
+                  })
+                }
+              >
+                <strong>大牌极简精编</strong>
+                <small style={{ marginLeft: 6, opacity: 0.7 }}>8–9 屏去堆砌，展示屏纯无字、规格页合一</small>
+              </Checkbox>
+              <Tag color="gold">高级感</Tag>
+            </div>
+            <div className="dst-spec-row">
               <Checkbox.Group
                 value={draft.outputTypes}
                 onChange={(outputTypes) => {
@@ -834,8 +857,8 @@ export function SetupStep(props: SetupStepProps) {
                   min={1}
                   max={10}
                   size="small"
-                  value={editorial.modelShotCount ?? 6}
-                  onChange={(v) => patchEditorial({ modelShotCount: v ?? 6 })}
+                  value={editorial.modelShotCount ?? (compactLuxury ? 4 : 6)}
+                  onChange={(v) => patchEditorial({ modelShotCount: v ?? 4 })}
                 />
               </label>
             </div>

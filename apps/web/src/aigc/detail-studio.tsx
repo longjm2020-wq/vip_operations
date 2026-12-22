@@ -80,6 +80,8 @@ export function DetailStudio({
     editorialConfig: initial.editorialConfig || {
       visualStylePreset: "morandi_orient",
       includeParseSheet: true,
+      compactLuxury: true,
+      modelShotCount: 4,
       stageBatchSize: 10,
       overflowMode: "expand",
       promptPrefixEnabled: true,

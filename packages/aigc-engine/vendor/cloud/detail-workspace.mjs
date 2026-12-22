@@ -15,6 +15,7 @@ import {
   buildEditorialPromptUnit,
   buildStylingAnchor,
   computeHemlineDrop,
+  distillEditorialCopy,
   evaluateCraftTriggers,
   inferSizeChart,
 } from "../shared/detail-editorial-engine.mjs";
@@ -78,17 +79,32 @@ const PURE_DATA_MODULE_TYPES = new Set(["material", "size", "fitting"]);
 const FLATLAY_SLOTS = ["front", "back", "side", "detail"];
 const ALLOWED_STYLE_PRESETS = new Set(VISUAL_STYLE_PRESETS.map(item => item.id));
 const MODEL_SHOT_POOL = [
-  ["DP-06A", "全景正面图", "full", "front"],
-  ["DP-06B", "全景轻微侧面图", "full", "three_quarter"],
-  ["DP-06C", "全景背面图", "full", "back"],
-  ["DP-06D", "中景正面图", "medium", "front"],
-  ["DP-06E", "中景侧面图", "medium", "side"],
-  ["DP-06F", "氛围感特写图", "closeup", "custom"],
-  ["DP-06G", "半身坐姿 / 倚靠意境图", "medium", "three_quarter"],
-  ["DP-06H", "动态行走裙摆 / 衣角抓拍图", "full", "custom"],
-  ["DP-06I", "建筑感低仰 / 俯拍构图", "full", "custom"],
-  ["DP-06J", "背影回头氛围图", "full", "back"],
+  ["DP-06A", "建筑光影全景静立", "full", "front"],
+  ["DP-06B", "轻盈漫步动态抓拍", "full", "three_quarter"],
+  ["DP-06C", "柔光微侧回眸廓形", "medium", "three_quarter"],
+  ["DP-06D", "电影感氛围近景", "closeup", "custom"],
+  ["DP-06E", "全景背面剪裁", "full", "back"],
+  ["DP-06F", "中景正面垂坠", "medium", "front"],
+  ["DP-06G", "半身坐姿 / 倚靠意境", "medium", "three_quarter"],
+  ["DP-06H", "逆光行走抓拍", "full", "custom"],
+  ["DP-06I", "建筑线条俯仰构图", "full", "custom"],
+  ["DP-06J", "背影回头尾声", "full", "back"],
 ];
+
+/** 大牌极简精编详情页骨架（8–9 屏，合并冗余规格卡，展示屏纯无字大片） */
+const compactLuxuryModules = (shotCount = 4) => {
+  const desired = Math.max(1, Math.min(MODEL_SHOT_POOL.length, shotCount));
+  return [
+    moduleOf("DP-01", "封面开篇", "hero", "full"),
+    moduleOf("DP-02", "LOOKBOOK 穿搭画册", "styling", "full"),
+    moduleOf("DP-04", "工艺微距特写", "detail", "closeup"),
+    ...MODEL_SHOT_POOL.slice(0, desired).map(([id, name, shot, angle]) =>
+      moduleOf(id, name, "model", shot, angle),
+    ),
+    moduleOf("DP-03B", "尺码与面料规格", "size"),
+    moduleOf("DP-07", "品牌落版收尾", "ending"),
+  ];
+};
 
 /** 从项目任务记录中查找已完成的产品解析图（DP-00）最新资源 ID */
 function latestParseSheetAssetId(project) {
@@ -144,6 +160,7 @@ function cleanEditorialConfig(raw, previousConfig) {
     visualStyleKeywords: str(src.visualStyleKeywords, 300),
     photographyPreset: str(src.photographyPreset, 600),
     includeParseSheet: Boolean(src.includeParseSheet),
+    compactLuxury: Boolean(src.compactLuxury),
     stageBatchSize: Number.isInteger(batch) && batch >= 1 && batch <= 20 ? batch : 10,
     overflowMode: src.overflowMode === "lock" ? "lock" : "expand",
     promptPrefixEnabled: src.promptPrefixEnabled !== false,
@@ -376,9 +393,15 @@ export function planDetailProject(project, rules = defaultKeywords, availableFra
   const triggers = evaluateCraftTriggers(project, rules);
   const sizeChart = inferSizeChart(project.personFit);
   const hemlineDrop = computeHemlineDrop(project.personFit);
+  const isCompactLuxury = Boolean(editorial.compactLuxury) && !useFlatlayFramework;
+  const distilledCopy = distillEditorialCopy(project);
   const frameworks = project.outputTypes.map(type => {
     if (type === "detail_page" && useFlatlayFramework) {
       return { id: "detail-flatlay", type: "detail_page", modules: flatlayDetailModules() };
+    }
+    if (type === "detail_page" && isCompactLuxury && (!project.frameworkId || project.frameworkId === "detail-default")) {
+      const desiredShots = Number.isInteger(editorial.modelShotCount) ? editorial.modelShotCount : 4;
+      return { id: "detail-compact-luxury", type: "detail_page", modules: compactLuxuryModules(desiredShots) };
     }
     return availableFrameworks.find(framework => framework.id === project.frameworkId && framework.type === type) || SYSTEM_FRAMEWORKS.find(framework => framework.type === type);
   }).filter(Boolean);
@@ -387,11 +410,11 @@ export function planDetailProject(project, rules = defaultKeywords, availableFra
   if (editorial.includeParseSheet === true && !modules.some(module => module.id === "DP-00")) {
     modules.unshift(moduleOf("DP-00", "产品多视角解析图", "parse_sheet", "full", "multi"));
   }
-  // 命中天然纤维/非遗工艺/产地溯源：弹性扩页模式下拆分 DP-05A / DP-05B
+  // 命中天然纤维/非遗工艺/产地溯源：精简模式下合并为单张 DP-05 去堆砌；标准弹性扩页可拆 DP-05A / DP-05B
   if (triggers.length && project.outputTypes.includes("detail_page")) {
     const insertIdx = Math.max(0, modules.findIndex(module => module.id === "DP-06A"));
     const kinds = new Set(triggers.map(item => item.kind));
-    if (editorial.overflowMode === "expand" && editorial.visualStylePreset && kinds.size >= 2) {
+    if (!isCompactLuxury && editorial.overflowMode === "expand" && editorial.visualStylePreset && kinds.size >= 2) {
       if (!modules.some(module => module.id === "DP-05A") && kinds.has("material")) {
         const matMod = moduleOf("DP-05A", "材质微距与纤维结构拆解", "story", "closeup");
         matMod.trigger_tags = ["material"];
@@ -404,7 +427,7 @@ export function planDetailProject(project, rules = defaultKeywords, availableFra
         modules.splice(nextIdx, 0, craftMod);
       }
     } else if (!modules.some(module => module.id === "DP-05" || module.id === "DP-05A")) {
-      const extra = moduleOf("DP-05", "材质 / 工艺 / 产地故事", "story", "closeup");
+      const extra = moduleOf("DP-05", isCompactLuxury ? "材质与工艺溯源" : "材质 / 工艺 / 产地故事", "story", "closeup");
       extra.trigger_tags = [...kinds];
       modules.splice(insertIdx, 0, extra);
     }
@@ -444,6 +467,22 @@ export function planDetailProject(project, rules = defaultKeywords, availableFra
   // 取消启用产品解析图时移除自动创建的 DP-00
   if (editorial.includeParseSheet === false) {
     planned = planned.filter(item => item.id !== "DP-00");
+  }
+  // 大牌极简精编模式自动清理未手动编辑过的冗余分离卡片（DP-03A/03C/05A/05B 与超出目标数的 DP-06*）
+  if (isCompactLuxury) {
+    const redundantIds = new Set(["DP-03A", "DP-03C", "DP-05A", "DP-05B"]);
+    const desiredShots = Number.isInteger(editorial.modelShotCount) ? editorial.modelShotCount : 4;
+    const keepModelIds = new Set(MODEL_SHOT_POOL.slice(0, desiredShots).map(i => i[0]));
+    planned = planned.filter(item => {
+      if (redundantIds.has(item.id)) {
+        const userEdited = item.content?.headline && item.content.headline !== item.autoContent?.headline;
+        return Boolean(userEdited);
+      }
+      if (item.id.startsWith("DP-06") && !keepModelIds.has(item.id)) {
+        return false;
+      }
+      return true;
+    });
   }
   planned = project.outputTypes.includes("main_image") ? resizeMainImages(planned, requestedMainImageCount(project)) : planned.filter(module => !isMainImageModule(module));
   if (planned.length > MAX_DETAIL_MODULES) fail("页面内容最多支持 80 个模块，请减少主图或详情页数量");
@@ -509,7 +548,23 @@ export function planDetailProject(project, rules = defaultKeywords, availableFra
         if (matched.length) module.asset_bindings.product_asset_ids = matched.slice(0, 6);
       }
     }
-    const title = module.id === "DP-01" ? project.product?.name : module.id === "DP-02" ? `${project.product?.name || "商品"} · ${useFlatlayFramework ? "立体廓形" : "搭配展示"}` : module.id === "DP-03A" ? project.product?.material && `面料：${project.product.material}` : module.id === "DP-05" ? `${project.product?.material || "材质"}故事` : module.id === "DP-05A" ? `${project.product?.material || "天然材质"}微距拆解` : module.id === "DP-05B" ? "非遗工艺溯源与养护" : module.id === "DP-07" ? project.brand?.name : "";
+    const title = module.id === "DP-01"
+      ? (isCompactLuxury ? distilledCopy.shortTitle : project.product?.name)
+      : module.id === "DP-02"
+        ? (isCompactLuxury ? "LOOKBOOK" : `${project.product?.name || "商品"} · ${useFlatlayFramework ? "立体廓形" : "搭配展示"}`)
+        : module.id === "DP-03A"
+          ? project.product?.material && `面料：${project.product.material}`
+          : module.id === "DP-03B" && isCompactLuxury
+            ? "SIZE & FABRIC"
+            : module.id === "DP-05"
+              ? (isCompactLuxury ? "工艺溯源" : `${project.product?.material || "材质"}故事`)
+              : module.id === "DP-05A"
+                ? `${project.product?.material || "天然材质"}微距拆解`
+                : module.id === "DP-05B"
+                  ? "非遗工艺溯源与养护"
+                  : module.id === "DP-07"
+                    ? project.brand?.name
+                    : "";
     const fill = (key, value) => {
       if (!module.content[key] || module.content[key] === module.autoContent?.[key]) {
         module.content[key] = value || "";
@@ -517,7 +572,14 @@ export function planDetailProject(project, rules = defaultKeywords, availableFra
       }
     };
     if (title || module.autoContent?.headline) fill("headline", title);
-    if (module.id === "DP-01") fill("subheadline", [project.product?.category, project.product?.primaryColor].filter(Boolean).join(" · "));
+    if (module.id === "DP-01") {
+      fill(
+        "subheadline",
+        isCompactLuxury
+          ? distilledCopy.shortSubtitle
+          : [project.product?.category, project.product?.primaryColor].filter(Boolean).join(" · "),
+      );
+    }
     if (module.id === "DP-03B") {
       if (sizeChart) {
         fill("body", `${sizeChart.summaryRows.map(r => `${r.label}：${r.value}`).join("；")}（${sizeChart.standardLabel}）`);

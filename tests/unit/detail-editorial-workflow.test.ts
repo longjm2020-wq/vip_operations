@@ -21,6 +21,7 @@ import { CloudStore } from "../../packages/aigc-engine/vendor/cloud/store.mjs";
 import {
   buildEditorialMarkdownPack,
   computeHemlineDrop,
+  distillEditorialCopy,
   evaluateCraftTriggers,
   inferSizeChart,
 } from "../../packages/aigc-engine/vendor/shared/detail-editorial-engine.mjs";
@@ -427,5 +428,76 @@ describe("电商详情页高定重构与 MD 视觉工作流引擎", () => {
         i.message.includes("绝对化用语"),
       ),
     ).toBe(true);
+  });
+
+  it("大牌极简精编：短标题去 SEO 词、合并规格页、尺码页不含人像指令、展示屏纯无字", () => {
+    const distilled = distillEditorialCopy({
+      product: {
+        name: "【香云纱100桑蚕丝】夏季非遗新中式系带圆领钉珠装饰短袖连衣裙",
+        category: "连衣裙",
+        material: "100%桑蚕丝（饰品辅料除外）",
+      },
+      brand: { tone: "东方 / 极简 / 雅致" },
+    });
+    expect(Array.from(distilled.shortTitle).length).toBeLessThanOrEqual(10);
+    expect(distilled.shortTitle).not.toContain("【");
+    expect(distilled.shortTitle).not.toContain("夏季");
+
+    const compactProject = {
+      name: "极简高定测试",
+      mode: "autonomous",
+      productionMode: "flatlay_ai",
+      renderMode: "direct",
+      platformPreset: "taobao",
+      outputTypes: ["detail_page"],
+      outputRatios: { parse_sheet: "16:9", detail_page: "9:16", main_image: "1:1" },
+      assets: { product: [prodFront, prodBack], person: [modelRef], brand: [], scene: [] },
+      flatlayAssets: { front: [prodFront], back: [prodBack], side: [], detail: [] },
+      brand: { name: "序缇", tone: "东方 / 极简", slogan: "传承有序，简约不凡。" },
+      product: {
+        name: "【香云纱100桑蚕丝】夏季非遗新中式系带圆领钉珠装饰短袖连衣裙",
+        category: "连衣裙",
+        material: "100%桑蚕丝（饰品辅料除外）",
+      },
+      personFit: {
+        heightCm: 168,
+        highShoulderToFloorCm: 144,
+        garmentLengthCm: 117,
+        shoulderWidthCm: 41,
+        garmentBustCm: 94,
+        garmentWaistCm: 94,
+        autoInferSizeChart: true,
+        baseSize: "L",
+        targetSizeRange: "L-3XL",
+      },
+      editorialConfig: {
+        visualStylePreset: "morandi_orient",
+        includeParseSheet: false,
+        compactLuxury: true,
+        modelShotCount: 4,
+      },
+    };
+    const plan = planDetailProject(compactProject);
+    const ids = plan.modules.map((m: any) => m.id);
+    // 合并了冗余的面料/试穿卡与拆分溯源卡
+    expect(ids).not.toContain("DP-03A");
+    expect(ids).not.toContain("DP-03C");
+    expect(ids).not.toContain("DP-05A");
+    expect(ids).not.toContain("DP-05B");
+    expect(ids).toContain("DP-03B");
+    expect(ids).toContain("DP-05");
+    expect(ids.filter((id: string) => id.startsWith("DP-06"))).toHaveLength(4);
+
+    const compiled = compileDetailPrompts({ ...compactProject, modules: plan.modules });
+    const sizeUnit = compiled.units.find((u: any) => u.moduleId === "DP-03B");
+    const shotA = compiled.units.find((u: any) => u.moduleId === "DP-06A");
+    // 尺码页彻底隔离人像皮肤与穿搭防穿模噪声
+    expect(sizeUnit.positive_prompt).toContain("极简三线表");
+    expect(sizeUnit.positive_prompt).not.toContain("RAW 级真实影像");
+    expect(sizeUnit.positive_prompt).not.toContain("珍珠项链戳穿衣领");
+    expect(sizeUnit.negative_prompt).toContain("严禁在尺码表或规格参数页出现真人模特");
+    // 模特展示屏默认 100% 纯摄影无文字
+    expect(shotA.positive_prompt).toContain("100% 纯摄影无文字画面");
+    expect(shotA.positive_prompt).toContain("建筑光影");
   });
 });

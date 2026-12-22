@@ -203,6 +203,8 @@ export const detailDraft = (framework = "detail-default") => ({
     visualStyleKeywords:
       "莫兰迪色系、国风、新中式、侘寂风、极简留白、克制高级、杂志叙事感",
     includeParseSheet: true,
+    compactLuxury: true,
+    modelShotCount: 4,
     stageBatchSize: 10,
     overflowMode: "expand",
     promptPrefixEnabled: true,
