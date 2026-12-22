@@ -14,7 +14,22 @@ import { startCompetitorCloudLogin } from "./competitor-cloud-login.js";
 import { startCompassBrowserUpdate } from "./compass-browser-update.js";
 import { startRecycleCleanup } from "../../api/src/modules/projects/recycle.js";
 import { runScheduledAutonomousEvolutionPass } from "../../api/src/modules/workspace/ambition-visionary.js";
+import { runWorkspaceLearningPass } from "../../api/src/modules/workspace/workspace-learning.js";
 const stopRecycleCleanup = startRecycleCleanup();
+let learningPass: Promise<void> | undefined;
+const learningTick = () => {
+  if (learningPass) return;
+  learningPass = runWorkspaceLearningPass()
+    .catch(() => console.warn("workspace_learning_scheduler_failed"))
+    .finally(() => { learningPass = undefined; });
+};
+const learningTimer = setInterval(learningTick, 60_000);
+learningTimer.unref();
+learningTick();
+const stopLearningScheduler = async () => {
+  clearInterval(learningTimer);
+  await learningPass;
+};
 // 后台自治进化默认关闭，仅显式配置 ENABLE_VISIONARY_AUTONOMOUS_CRON=true 时开启，避免无人值守时持续消耗模型 Token。
 const enableVisionaryCron =
   process.env.ENABLE_VISIONARY_AUTONOMOUS_CRON === "true";
@@ -86,6 +101,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
       stopCompassBrowserUpdate(),
       stopRecycleCleanup(),
       stopEvolutionScheduler(),
+      stopLearningScheduler(),
     ]).then(() => process.exit(0));
   });
 console.log(

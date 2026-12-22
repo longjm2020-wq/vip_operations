@@ -37,6 +37,7 @@ import {
   updateVisionaryConfig,
 } from "./ambition-visionary.js";
 import { db } from "../../../../../packages/database/src/index.js";
+import { readWorkspaceLearning, configureWorkspaceLearning, queueWorkspaceLearning, controlWorkspaceLearningCard } from "./workspace-learning.js";
 import {
   listEmployees,
   employeeCatalog,
@@ -74,6 +75,23 @@ export class AssistantEmployeeController {
       c.actor.id,
       Number.isFinite(parsedDays) ? parsedDays : 30,
     );
+  }
+  @Get("evolution/learning")
+  @Header("Cache-Control", "private, no-store")
+  learning(@Req() request: AuthRequest) {
+    return readWorkspaceLearning(context(request));
+  }
+  @Post("evolution/learning/config")
+  learningConfig(@Req() request: AuthRequest, @Body() body: unknown) {
+    return configureWorkspaceLearning(context(request), body);
+  }
+  @Post("evolution/learning/run")
+  learningRun(@Req() request: AuthRequest) {
+    return queueWorkspaceLearning(context(request));
+  }
+  @Post("evolution/learning/cards/:id/control")
+  learningCard(@Req() request: AuthRequest, @Param("id") id: string, @Body() body: unknown) {
+    return controlWorkspaceLearningCard(context(request), id, body);
   }
   @Get("evolution")
   @Header("Cache-Control", "private, no-store")

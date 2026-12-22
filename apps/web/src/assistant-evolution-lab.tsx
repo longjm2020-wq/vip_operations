@@ -1,3 +1,4 @@
+import { WorkspaceLearningPanel } from "./workspace-learning-panel";
 import { useEffect, useState } from "react";
 import {
   Alert,
@@ -419,6 +420,7 @@ export function EvolutionLabModal({
           <Tabs
             size="small"
             items={[
+              { key: "learning", label: "持续学习", children: <WorkspaceLearningPanel /> },
               {
                 key: "proposals",
                 label: `高杠杆进化提案 (${lab.proposals.length})`,

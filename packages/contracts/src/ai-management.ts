@@ -4,7 +4,7 @@ export const aiFeatures = [
     name: "小序多引擎 · 个人订阅",
     group: "小序",
     href: "/my-workspace?assistant=chat&engines=1",
-    boundary: "Windows 桌面端在「多引擎 · 订阅账号」管理本机 Codex 与 Antigravity 个人订阅，所有订阅账号统一与小序共用同一对话聊天界面。全站 12 项核心文本、规划、检索、识屏与视觉分析任务默认使用个人订阅主通道（Codex / Antigravity），支持根据任务难易程度以及各账号官方实时剩余额度在全部已登录模型中自由路由切换（识图与联网能力自动调度至有额度的 Codex 账号）。AiHubMix 模型仅在超级管理员手动选择时使用，不参与任何自动路由或回退。桌面端 1.18.0 起可按账号查看官方 CLI 返回的额度窗口与重置时间，1.18.2 起支持按账号选择具体模型与扩展推理强度。1.19.0 起支持员工独立会话，Codex、Antigravity 分别最多同时执行 2 个岗位委派，按本机账号共享官方额度。",
+    boundary: "Windows 桌面端在「多引擎 · 订阅账号」管理本机 Codex 与 Antigravity 个人订阅，所有订阅账号统一与小序共用同一对话聊天界面。全站 13 项核心文本、规划、检索、持续学习、识屏与视觉分析任务默认使用个人订阅主通道（Codex / Antigravity），支持根据任务难易程度以及各账号官方实时剩余额度在全部已登录模型中自由路由切换（识图与联网能力自动调度至有额度的 Codex 账号）。AiHubMix 模型仅在超级管理员手动选择时使用，不参与任何自动路由或回退。桌面端 1.18.0 起可按账号查看官方 CLI 返回的额度窗口与重置时间，1.18.2 起支持按账号选择具体模型与扩展推理强度。1.19.0 起支持员工独立会话，Codex、Antigravity 分别最多同时执行 2 个岗位委派，按本机账号共享官方额度。",
     kind: "fixed",
   },
   {
@@ -76,6 +76,14 @@ export const aiFeatures = [
     href: "/my-workspace?assistant=chat",
     boundary: "通过 AgentAI 图像模型（或已配置的中转站图像线路）生成图片；参考图、画幅等能力按所选图像模型校验。",
     kind: "image",
+  },
+  {
+    id: "assistant_learning",
+    name: "小序与 AI 员工持续学习",
+    group: "AI 员工",
+    href: "/my-workspace?assistant=employees",
+    boundary: "自主学习需按账号启用或手动发起。每轮通过公开网站检索并读取独立机构原文，以个人订阅主通道优先提炼可实践技能，允许符合中央配置的中转模型回退；AiHubMix 仅显式指定时允许。两处原文摘录通过程序核验后归档，相关任务按关键词召回。学习不执行外部指令或代码，不发送公司数据作公开搜索词。实际模型调用通过共享计量记录，检索、原文核验、归档、召回不产生模型费用；中断或证据不足显示失败。",
+    kind: "structured",
   },
   {
     id: "assistant_employee",
@@ -261,6 +269,7 @@ export const subscriptionFeatures: readonly AiFeatureId[] = [
   "assistant_website",
   "assistant_desktop",
   "assistant_employee",
+  "assistant_learning",
   "compass_analysis",
   "product_titles",
   "product_standards",
