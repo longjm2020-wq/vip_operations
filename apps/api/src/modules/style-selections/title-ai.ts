@@ -187,8 +187,15 @@ function extractTitleBatchPayload(text: string): { rows: unknown[] } | null {
 
 async function callTitleModel(selected: AgentInternalModel, products: Row[], examples: Row[], preferences: unknown, namingContext: unknown, strictness: SelectionTitleAIStrictness, signal?: AbortSignal) {
   const content: Row[] = [{ type: "text", text: JSON.stringify({ strictness, products: products.map(({ pictures: _pictures, ...product }) => product), styleExamples: examples, preferences, namingContext }) }];
+  let imageOrder = 0;
   for (const product of products) for (const [index, image] of product.pictures.entries()) {
-    content.push({ type: "text", text: `以下是商品 ID ${product.id} 的第 ${index + 1} 张图片；只分析这件产品的可见设计。` }, { type: "image_url", image_url: { url: image, detail: "low" } });
+    content.push(
+      {
+        type: "text",
+        text: `第 ${++imageOrder} 张附带图片对应商品 ID ${product.id}（款号 ${product.xutiStyleNo}，本款第 ${index + 1} 张图）：请严格按此图真实可见的领口（区分无领/圆领/小V领/立领/翻领/连帽）、门襟（区分按扣/单排扣/双排扣/盘扣/拉链/套头）与表面工艺（绗缝/暗花/提花/刺绣/滚边/毛领等）描述，严禁与其他款混看或臆造图中不存在的结构。`,
+      },
+      { type: "image_url", image_url: { url: image, detail: "low" } },
+    );
   }
   const needsVision = products.some(product => Array.isArray(product.pictures) && product.pictures.length > 0);
   const routed = await executeChatWithQuotaFallback({
@@ -299,7 +306,7 @@ export async function generateTitles(c: Context, input: unknown, signal?: AbortS
     const pictureData = (url: string) => {
       let pending = imageReads.get(url);
       if (!pending) {
-        pending = titleImageData(c, url, { maxDimension: 512, quality: 72, timeoutMs: 5000 }).catch(() => null);
+        pending = titleImageData(c, url, { maxDimension: 768, quality: 78, timeoutMs: 6000 }).catch(() => null);
         imageReads.set(url, pending);
       }
       return pending;

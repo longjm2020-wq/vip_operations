@@ -35,13 +35,14 @@ export type SelectionTitleAiProps = {
 
 const pageSize = 4;
 const batchSizeOptions = [
-  { value: SELECTION_AI_TITLE_MAX_BATCH_SIZE, label: `${SELECTION_AI_TITLE_MAX_BATCH_SIZE} 款/批（推荐，少分批）` },
-  { value: 15, label: "15 款/批" },
+  { value: 6, label: "6 款/批（推荐，2 路 Codex 全看图最快）" },
   { value: 10, label: "10 款/批" },
+  { value: 15, label: "15 款/批" },
+  { value: SELECTION_AI_TITLE_MAX_BATCH_SIZE, label: `${SELECTION_AI_TITLE_MAX_BATCH_SIZE} 款/批` },
 ];
 const concurrencyOptions = [
-  { value: 2, label: "2 路并行提速（推荐）" },
-  { value: 1, label: "逐批串行（跨批严格避重）" },
+  { value: 1, label: "逐批串行（推荐，后端自动 2 路看图并行且跨批避重）" },
+  { value: 2, label: "2 路并批（多组同时排队）" },
 ];
 const errorText = (error: unknown) => error instanceof Error ? error.message : "请求失败，请重试";
 const errorLead = (error: unknown) => errorText(error).replace(/[。！!]+$/u, "");
@@ -102,8 +103,8 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
   const [fieldKeys, setFieldKeys] = useState<string[]>([]);
   const [mode, setMode] = useState<SelectionTitleAIMode>(initialMode);
   const [strictness, setStrictness] = useState<SelectionTitleAIStrictness>("flexible");
-  const [batchLimit, setBatchLimit] = useState<number>(SELECTION_AI_TITLE_MAX_BATCH_SIZE);
-  const [concurrency, setConcurrency] = useState<number>(2);
+  const [batchLimit, setBatchLimit] = useState<number>(6);
+  const [concurrency, setConcurrency] = useState<number>(1);
   const [usePoeticName, setUsePoeticName] = useState(true);
   const [instruction, setInstruction] = useState("");
   const [batches, setBatches] = useState<CandidateBatch[]>([]);
@@ -391,7 +392,7 @@ export function SelectionTitleAi({ open, onClose, rows, fields, initialFieldKeys
         <Checkbox checked={usePoeticName} disabled={settingsLocked} onChange={event => setUsePoeticName(event.target.checked)}>结合款式尝试原创诗意款名（2–4 字）</Checkbox>
         <p>不同款避免重名及雷同词组。同面料、同纹样设计的配套上装、下装、裙装，请在表格的「所属系列」文本或单选字段填写相同值；该字段非空且一致时允许共用款名，未填写则每款独立命名。</p>
         <Input.TextArea aria-label="标题偏好" value={instruction} disabled={settingsLocked} onChange={event => setInstruction(event.target.value)} maxLength={400} rows={2} placeholder="可填写语气、用词偏好；不会将偏好当作产品事实。" />
-        <p>序缇风格结构：长标题采用「【已核实卖点】款名 + 季节/风格/领型工艺版型 + 品类(女)」，至少 {SELECTION_AI_LONG_TITLE_MIN_CHARACTERS} 字符（灵活模式至少 {SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS} 字符），优先基于商品图片写出领型、门襟、提花刺绣、版型等真实特征，不堆砌“经典简约百搭气质时尚优雅”等套话；短标题采用「款名 + 核心视觉设计/工艺 + 具体品类」，突出款式辨识度。个人订阅主通道会自动按每 3 款拆分视觉子批并行看图，保证每款均基于实物图片生成。款名避开已知 IP、影视名，候选仍需人工核对，禁止杜撰非遗、材质比例、功效或夸大词。</p>
+        <p>序缇风格结构：长标题采用「【已核实卖点】款名 + 季节/风格/领型工艺版型 + 品类(女)」，至少 {SELECTION_AI_LONG_TITLE_MIN_CHARACTERS} 字符（灵活模式至少 {SELECTION_AI_FLEXIBLE_LONG_TITLE_MIN_CHARACTERS} 字符），优先基于商品图片写出领型、门襟、提花刺绣、版型等真实特征，不堆砌“经典简约百搭气质时尚优雅”等套话；短标题采用「款名 + 核心视觉设计/工艺 + 具体品类」，突出款式辨识度。个人订阅主通道会自动按每 3 款拆分视觉子批并行看图，且带图标题强制走支持识图的订阅账号（严禁静默剥图降级为纯文本盲写），保证每款均基于实物图片生成。款名避开已知 IP、影视名，候选仍需人工核对，禁止杜撰非遗、材质比例、功效或夸大词。</p>
       </> }]} />
     </div>
     {busy && <div role="status" className="selection-title-ai-progress"><span>{busy === "generate" ? "正在生成候选" : "正在保存标题"} · {progress.done} / {progress.total}{busy === "generate" ? " 款" : " 批"}</span><Progress percent={progress.total ? Math.round(progress.done / progress.total * 100) : 0} size="small" />{stopping && <span>当前请求完成后停止，已完成内容会保留。</span>}</div>}

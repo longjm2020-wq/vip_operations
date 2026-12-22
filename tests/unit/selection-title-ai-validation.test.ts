@@ -439,11 +439,18 @@ describe("AI product title validation", () => {
         .some(note => note.includes("缺少核心视觉设计词")),
     ).toBe(true);
 
-    // 系统提示词包含 A1/A2 序缇结构与正反例标杆
+    // 真实视觉特征（无领/按扣/绗缝/暗花/滚边）的长短标题放行
+    expect(isLowQualityTemplateTitle("【含桑蚕丝】凛川秋冬无领按扣绗缝暗花滚边长袖短款外套女", "long")).toBe(false);
+    expect(isLowQualityTemplateTitle("凛川无领按扣绗缝短外套", "short")).toBe(false);
+
+    // 系统提示词包含 A1/A2 序缇结构与正反例标杆及防臆造领型/门襟约束
     expect(productTitleSystemPrompt).toContain("长标题固定结构（序缇风格）");
     expect(productTitleSystemPrompt).toContain("短标题固定结构（序缇风格）");
     expect(productTitleSystemPrompt).toContain("【100桑蚕丝】穗纹吟秋冬新中式立领斜襟长袖宽松绣花外套女");
     expect(productTitleSystemPrompt).toContain("吟霏提花立领盘扣短外套");
     expect(productTitleSystemPrompt).toContain("严禁反例");
+    expect(productTitleSystemPrompt).toContain("绝不可把无领/圆领单排按扣错写成“立领拉链”");
+    expect(productTitleSystemPrompt).toContain("按扣");
+    expect(productTitleSystemPrompt).toContain("严禁凭空猜测领型、拉链、盘扣等不存在的设计");
   });
 });

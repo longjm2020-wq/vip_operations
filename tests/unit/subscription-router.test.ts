@@ -365,4 +365,57 @@ describe("subscription-router 自由路由策略", () => {
     expect(isUsableSubscriptionReply('结果：[{"id":"1"}]', true)).toBe(true);
     expect(isUsableSubscriptionReply("正常中文对话回复，没有错误关键词。", false)).toBe(true);
   });
+
+  it("availableAgentRoutes 保证正常识图候选永远排在 stripImages 剥图降级候选之前（防止负载倒挂）", () => {
+    const codex1 = { profile: "cx-1", engine: "codex" as const, agent: true };
+    const codex2: {
+      profile: string;
+      engine: "codex" | "antigravity";
+      agent: boolean;
+      stripImages?: boolean;
+    } = { profile: "cx-2", engine: "codex", agent: true };
+    const googleDegraded = {
+      profile: "ag-1",
+      engine: "antigravity" as const,
+      agent: true,
+      stripImages: true,
+    };
+    // Codex 上已有 1 个任务在跑（load = 1），Antigravity 空闲（load = 0）但被标记为 stripImages: true
+    const ranked = availableAgentRoutes(
+      [codex2, googleDegraded],
+      [codex1],
+      true,
+      true,
+    );
+    expect(ranked[0]).toBe(codex2);
+    expect(ranked[0]?.stripImages).toBeUndefined();
+    expect(ranked[1]).toBe(googleDegraded);
+  });
+
+  it("allowVisionTextFallback 为 false（如商品标题强制识图）时，即使 Codex 耗尽也绝不返回 Antigravity 剥图候选", () => {
+    const accounts: SubscriptionRouteAccount[] = [
+      { profile: "ag-full", engine: "antigravity", label: "AG-满额", status: "对话已验证", busy: false },
+      { profile: "cx-exhausted", engine: "codex", label: "CX-耗尽", status: "对话已验证", busy: false },
+    ];
+    const strictVisionPlan = planSubscriptionRoute({
+      accounts,
+      readyEngines: new Set(["codex", "antigravity"]),
+      quotasByProfile: {
+        "ag-full": [{ group: "Gemini Models", window: "每周", remaining: 100, reset: null }],
+        "cx-exhausted": [{ group: "Codex", window: "每周", remaining: 0, reset: null }],
+      },
+      modelsByProfile: {
+        "ag-full": antigravityModels,
+        "cx-exhausted": codexModels,
+      },
+      cooldownsByKey: {},
+      tier: "standard",
+      needsVision: true,
+      allowVisionTextFallback: false,
+      supportsModels: true,
+      limit: 12,
+    });
+    expect(strictVisionPlan.every((item) => item.engine === "codex" && !item.stripImages)).toBe(true);
+    expect(strictVisionPlan.some((item) => item.profile === "ag-full")).toBe(false);
+  });
 });

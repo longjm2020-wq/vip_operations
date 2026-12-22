@@ -33,7 +33,9 @@ export type OccupiedRoute = {
 // Regular conversations remain exclusive on their profile. A full engine
 // delays dispatch, it never turns a busy response into a billable retry.
 export function availableAgentRoutes<
-  T extends Pick<OccupiedRoute, "profile" | "engine">,
+  T extends Pick<OccupiedRoute, "profile" | "engine"> & {
+    stripImages?: boolean;
+  },
 >(
   candidates: readonly T[],
   occupied: readonly OccupiedRoute[],
@@ -53,7 +55,8 @@ export function availableAgentRoutes<
     })
     .sort((a, b) =>
       agent
-        ? Number(b.engine === preferred) - Number(a.engine === preferred) ||
+        ? Number(Boolean(a.stripImages)) - Number(Boolean(b.stripImages)) ||
+          Number(b.engine === preferred) - Number(a.engine === preferred) ||
           load(a) - load(b)
         : 0,
     );

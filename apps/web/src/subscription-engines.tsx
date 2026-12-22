@@ -659,7 +659,8 @@ export function useSubscriptionPriority(owner: string) {
           taskEffort: task.effort,
           needsVision,
           needsSearch,
-          allowVisionTextFallback: needsVision && !needsSearch,
+          allowVisionTextFallback:
+            needsVision && !needsSearch && task.feature !== "product_titles",
           supportsModels,
           limit: isQueuedJob ? 64 : 12,
         });
