@@ -11,6 +11,8 @@ import {
   Button,
   Checkbox,
   Dropdown,
+  Input,
+  Modal,
   Progress,
   Select,
   Space,
@@ -44,6 +46,7 @@ import {
   RUNNING_STATUSES,
   latestJobForModule,
   normalizeFlatlay,
+  type DefaultPresetSummary,
   type DetailLibrariesPayload,
   type EditorialPackPayload,
   type FlatlaySlot,
@@ -110,6 +113,13 @@ export function DetailStudio({
   const [busy, setBusy] = useState("");
   const [compiled, setCompiled] = useState<Item>();
   const [editorialPack, setEditorialPack] = useState<EditorialPackPayload>();
+  const [defaultPreset, setDefaultPreset] = useState<DefaultPresetSummary | null>(null);
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [batchQuery, setBatchQuery] = useState("");
+  const [batchCandidates, setBatchCandidates] = useState<Item[]>([]);
+  const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([]);
+  const [batchCreated, setBatchCreated] = useState<Array<{ id: string; name: string; styleNo: string; moduleCount: number }>>([]);
+  const [batchLoading, setBatchLoading] = useState(false);
   const [archiveQuery, setArchiveQuery] = useState("");
   const [archiveResults, setArchiveResults] = useState<Item[]>([]);
   const [archiveLoading, setArchiveLoading] = useState(false);
@@ -533,11 +543,181 @@ export function DetailStudio({
 
   useEffect(() => {
     let alive = true;
+    void studioApi("/detail-projects/default-preset")
+      .then((res) => {
+        if (alive) setDefaultPreset(res?.preset || null);
+      })
+      .catch(() => {});
+    const onStyleAnchor = (event: Event) => {
+      const assetId = (event as CustomEvent<{ assetId?: string }>).detail?.assetId;
+      setDraft((prev: Item) => ({
+        ...prev,
+        editorialConfig: {
+          ...(prev.editorialConfig || {}),
+          ...(assetId ? { styleAnchorAssetId: assetId } : { styleAnchorAssetId: undefined }),
+        },
+      }));
+      onDirty(true);
+      message.success(assetId ? "已设为全套光影与色调基准，其他屏将自动对齐" : "已取消光影基准锁定");
+    };
+    window.addEventListener("xuti-detail-style-anchor", onStyleAnchor);
+    return () => {
+      alive = false;
+      window.removeEventListener("xuti-detail-style-anchor", onStyleAnchor);
+    };
+  }, [message, onDirty]);
+
+  const saveDefaultPreset = async () => {
+    setBusy("save-preset");
+    try {
+      const saved = await save();
+      const res = await studioApi("/detail-projects/default-preset", "PUT", {
+        projectId: saved.id,
+      });
+      setDefaultPreset(res?.preset || null);
+      message.success("已存为你的默认品牌预设，下次新建项目可一键套用");
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "保存默认预设失败");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const applyDefaultPreset = async () => {
+    setBusy("apply-preset");
+    try {
+      const saved = await save();
+      const res = await studioApi(`/detail-projects/${saved.id}/apply-default-preset`, "POST", {});
+      if (res?.project) {
+        setDraft(res.project);
+        setOutputs(res.project.jobs || []);
+        onDirty(false);
+        message.success("已一键套用默认品牌、模特、场景与美学预设");
+        refresh();
+      }
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "套用默认预设失败");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  /** P1：调用站内统一多模态视觉模型一键识图填料并自动归类正背侧细节 */
+  const runVisionAutofill = async () => {
+    setBusy("vision-autofill");
+    try {
+      const saved = await save();
+      const res = await studioApi(`/detail-projects/${saved.id}/vision-autofill`, "POST", {
+        overwrite: false,
+      });
+      if (res?.project) {
+        setDraft(res.project);
+        setOutputs(res.project.jobs || []);
+        onDirty(false);
+      }
+      message.success(
+        `AI 识图填料完成（${res?.recognized?.shortTitle || "已补全信息"} · ${res?.modelUsed || "视觉模型"}）`,
+      );
+      refresh();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "AI 识图填料失败");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  /** P1：左栏分镜拖拽重排 */
+  const reorderModules = (sourceId: string, targetId: string) => {
+    const list = [...(draft.modules || [])];
+    const fromIdx = list.findIndex((m: Item) => m.id === sourceId);
+    const toIdx = list.findIndex((m: Item) => m.id === targetId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+    const [moved] = list.splice(fromIdx, 1);
+    list.splice(toIdx, 0, moved);
+    patch({ modules: list });
+  };
+
+  /** P1：单屏上传本地精修图替换当前屏，无缝参与后续平台切片打包导出 */
+  const replaceModuleImage = async (moduleId: string, file: File) => {
+    if (file.size > 20 * 1024 * 1024) {
+      message.error("单个文件须小于 20 MB");
+      return;
+    }
+    setBusy("replace-img");
+    try {
+      const form = new FormData();
+      form.set("file", file);
+      form.set("kind", "product");
+      const uploaded = await studioApi("/assets", "POST", form);
+      const nextDraft: Item = {
+        ...draft,
+        modules: (draft.modules || []).map((m: Item) =>
+          m.id === moduleId
+            ? { ...m, selectedAssetId: uploaded.path, composedAssetId: uploaded.path }
+            : m,
+        ),
+      };
+      await save(nextDraft);
+      message.success("已替换本屏图片，可直接导出全平台切片包");
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "替换图片失败");
+    } finally {
+      setBusy("");
+    }
+  };
+
+  /** P1：多款批量搜索与一键建项 */
+  const searchBatchArchive = async () => {
+    setBatchLoading(true);
+    try {
+      const list = await studioApi(
+        `/detail-projects/archive-products?q=${encodeURIComponent(batchQuery.trim())}`,
+      );
+      setBatchCandidates(Array.isArray(list) ? list : []);
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "查询商品档案失败");
+    } finally {
+      setBatchLoading(false);
+    }
+  };
+
+  const submitBatchCreate = async () => {
+    if (!batchSelectedIds.length) {
+      message.warning("请至少勾选 1 个款号");
+      return;
+    }
+    setBatchLoading(true);
+    try {
+      const saved = await save();
+      const res = await studioApi("/detail-projects/batch-create", "POST", {
+        productIds: batchSelectedIds,
+        templateProjectId: saved.id,
+      });
+      setBatchCreated(Array.isArray(res?.created) ? res.created : []);
+      setBatchSelectedIds([]);
+      message.success(`已沿用当前配置批量创建 ${res?.created?.length || 0} 个详情页项目`);
+      refresh();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "批量建项失败");
+    } finally {
+      setBatchLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    let alive = true;
     const timer = setInterval(() => {
       if (document.hidden) return;
       void studioApi(`/detail-projects/${initial.id}`)
         .then((p) => {
-          if (alive) setOutputs(p.jobs || []);
+          if (alive) {
+            setOutputs(p.jobs || []);
+            setDraft((prev: Item) =>
+              prev.autoPilotPending !== p.autoPilotPending
+                ? { ...prev, autoPilotPending: p.autoPilotPending }
+                : prev,
+            );
+          }
         })
         .catch(() => {});
     }, 5000);
@@ -1254,6 +1434,15 @@ export function DetailStudio({
           saveBrandGroup={saveBrandGroup}
           openSyncVault={openSyncVault}
           removeLinkedKnowledge={removeLinkedKnowledge}
+          defaultPreset={defaultPreset}
+          saveDefaultPreset={saveDefaultPreset}
+          applyDefaultPreset={applyDefaultPreset}
+          runVisionAutofill={runVisionAutofill}
+          openBatchModal={() => {
+            setBatchCreated([]);
+            setBatchModalOpen(true);
+            if (!batchCandidates.length) void searchBatchArchive();
+          }}
           runAction={runAction}
           onError={(msg) => message.error(msg)}
           onSuccess={(msg) => message.success(msg)}
@@ -1285,6 +1474,7 @@ export function DetailStudio({
           selectedModule={selectedModule}
           setSelectedModuleId={setSelectedModuleId}
           patchModule={patchModule}
+          reorderModules={reorderModules}
           isModelRetouch={isModelRetouch}
           imageModelConfigured={Boolean(imageModel?.configured)}
           stats={stats}
@@ -1319,6 +1509,7 @@ export function DetailStudio({
           qaOnlyIssues={qaOnlyIssues}
           localFolderConnected={Boolean(localFolder)}
           localComposedPreviews={localComposedPreviews}
+          replaceModuleImage={replaceModuleImage}
           runAction={runAction}
         />
       )}
@@ -1359,6 +1550,81 @@ export function DetailStudio({
         syncVaultBusy={syncVaultBusy}
         submitSyncToVault={submitSyncToVault}
       />
+
+      <Modal
+        open={batchModalOpen}
+        width={680}
+        title="多款批量建项（沿用当前品牌 / 模特 / 类目 / 高定风格）"
+        onCancel={() => setBatchModalOpen(false)}
+        okText={`批量创建${batchSelectedIds.length ? `（${batchSelectedIds.length} 款）` : ""}`}
+        confirmLoading={batchLoading}
+        onOk={() => void submitBatchCreate()}
+      >
+        <div className="dst-archive-bar">
+          <Input
+            value={batchQuery}
+            placeholder="搜索档案款号或品名（一次最多选 10 款）"
+            allowClear
+            onChange={(e) => setBatchQuery(e.target.value)}
+            onPressEnter={() => void searchBatchArchive()}
+          />
+          <Button loading={batchLoading} onClick={() => void searchBatchArchive()}>
+            查询
+          </Button>
+        </div>
+
+        {batchCreated.length > 0 && (
+          <Alert
+            type="success"
+            showIcon
+            style={{ marginBottom: 12 }}
+            title={`已批量创建 ${batchCreated.length} 个项目，点击即可直达打开`}
+            description={
+              <Space wrap size={8}>
+                {batchCreated.map((item) => (
+                  <a
+                    key={item.id}
+                    href={`/aigc?kind=detail&project=${encodeURIComponent(item.id)}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {item.styleNo} · {item.moduleCount}屏 ↗
+                  </a>
+                ))}
+              </Space>
+            }
+          />
+        )}
+
+        <div className="dst-archive-list" style={{ maxHeight: 340, overflow: "auto" }}>
+          {batchCandidates.map((item) => {
+            const checked = batchSelectedIds.includes(item.id);
+            return (
+              <div
+                key={item.id}
+                className="dst-archive-item"
+                style={{ borderColor: checked ? "var(--app-accent)" : undefined }}
+                onClick={() => {
+                  setBatchSelectedIds((prev) =>
+                    prev.includes(item.id)
+                      ? prev.filter((id) => id !== item.id)
+                      : prev.length < 10
+                        ? [...prev, item.id]
+                        : prev,
+                  );
+                }}
+              >
+                <Checkbox checked={checked} />
+                {item.images?.[0]?.url && <img src={item.images[0].url} alt={item.styleNo} />}
+                <div className="dst-archive-meta">
+                  <strong>{item.styleNo}</strong>
+                  <small>{item.name || item.material || "档案款"}</small>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Modal>
     </div>
   );
 }

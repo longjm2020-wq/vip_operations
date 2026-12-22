@@ -1,3 +1,17 @@
+export interface DetailCategoryTemplate {
+  id: "apparel" | "jewelry" | "beauty" | "electronics" | "home" | "food";
+  label: string;
+  defaultStylePreset: string;
+  slotLabels: { front: string; back: string; side: string; detail: string };
+  specTitle: string;
+  specPlaceholders: string[];
+  sceneStillDirective: string;
+  compactModules: Array<{ id: string; name: string; type: string; shot: string; angle: string }> | null;
+}
+
+export const DETAIL_CATEGORY_TEMPLATES: Record<DetailCategoryTemplate["id"], DetailCategoryTemplate>;
+export function resolveCategoryTemplate(categoryId?: string): DetailCategoryTemplate;
+
 export interface DetailPlatformPresetSpec {
   id: string;
   label: string;
@@ -95,6 +109,7 @@ export function buildStylingAnchor(project?: Record<string, any> | null): string
 export function buildAssetRoleLegend(
   project?: Record<string, any> | null,
   parseSheetAssetId?: string | null,
+  styleAnchorAssetId?: string | null,
 ): string[];
 export function buildEditorialPromptUnit(params: Record<string, any>): {
   positive_prompt: string;

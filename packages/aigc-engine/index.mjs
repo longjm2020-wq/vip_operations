@@ -456,7 +456,7 @@ async function handleApi(request, response, url) {
     if (action === "analyze-template") return json(response, 200, await analyzeDetailTemplate(store, user, id, input.assetId));
     if (action === "versions") return json(response, 200, await saveDetailVersion(store, user, id, input.reason));
     if (action === "restore") return json(response, 200, await restoreDetailVersion(store, user, id, input.version));
-    if (action === "generate") return json(response, 202, await queueDetailImages(store, config, user, id, input.moduleId, input.stage));
+    if (action === "generate") return json(response, 202, await queueDetailImages(store, config, user, id, input.moduleId, input.stage, { autoPilot: Boolean(input.autoPilot) }));
   }
   const detailMatch = pathname.match(/^\/api\/detail-projects\/([^/]+)$/);
   if (detailMatch) {

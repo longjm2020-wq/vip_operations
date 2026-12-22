@@ -500,4 +500,139 @@ describe("电商详情页高定重构与 MD 视觉工作流引擎", () => {
     expect(shotA.positive_prompt).toContain("100% 纯摄影无文字画面");
     expect(shotA.positive_prompt).toContain("建筑光影");
   });
+
+  it("P0：光影双锚点自动注入、抽卡 selectedAssetId 持久化与个人默认预设隔离套用", async () => {
+    const brandImg = (
+      await store.putAsset({
+        buffer: await sharp({ create: { width: 400, height: 400, channels: 3, background: "#f4f1ec" } }).png().toBuffer(),
+        name: "logo.png",
+        kind: "product",
+        mime: "image/png",
+        ownerId: actor.id,
+      })
+    ).path;
+    const styleAnchorImg = (
+      await store.putAsset({
+        buffer: await sharp({ create: { width: 800, height: 1066, channels: 3, background: "#d2c8bc" } }).png().toBuffer(),
+        name: "style-anchor.png",
+        kind: "output",
+        mime: "image/png",
+        ownerId: actor.id,
+      })
+    ).path;
+
+    const projA = await saveDetailProject(store, user, {
+      name: "预设源项目",
+      mode: "autonomous",
+      productionMode: "flatlay_ai",
+      renderMode: "direct",
+      platformPreset: "xiaohongshu",
+      outputTypes: ["detail_page"],
+      outputRatios: { parse_sheet: "16:9", detail_page: "3:4", main_image: "3:4" },
+      assets: { product: [prodFront, prodBack], person: [modelRef], brand: [brandImg], scene: [], templates: [] },
+      flatlayAssets: { front: [prodFront], back: [prodBack], side: [], detail: [] },
+      brand: { name: "序缇", tone: "东方 / 极简" },
+      product: { name: "香云纱连衣裙", category: "连衣裙", material: "100%桑蚕丝" },
+      person: { name: "清禾", identityNotes: "东方气质" },
+      editorialConfig: {
+        visualStylePreset: "morandi_orient",
+        includeParseSheet: true,
+        compactLuxury: true,
+        styleAnchorAssetId: styleAnchorImg,
+      },
+      modules: [
+        { id: "DP-01", name: "封面", type: "hero", enabled: true, selectedAssetId: prodBack },
+        { id: "DP-03B", name: "尺码表", type: "size", enabled: true },
+        { id: "DP-06A", name: "展示A", type: "model", enabled: true },
+      ],
+    });
+
+    // 验证双锚点：光影基准图注入展示屏；direct 模式尺码页保留商品材质图但不带光影基准图和模特图
+    const compiled = compileDetailPrompts(projA);
+    const shotUnit = compiled.units.find((u: any) => u.moduleId === "DP-06A");
+    const sizeUnit = compiled.units.find((u: any) => u.moduleId === "DP-03B");
+    expect(shotUnit.bound_assets).toContain(styleAnchorImg);
+    expect(shotUnit.positive_prompt).toContain("[光影与色调基准图]");
+    expect(sizeUnit.bound_assets).not.toContain(styleAnchorImg);
+    expect(sizeUnit.bound_assets).not.toContain(modelRef);
+    expect(sizeUnit.bound_assets).toHaveLength(2);
+    expect(projA.modules[0].selectedAssetId).toBe(prodBack);
+
+    // 保存为当前账号默认预设
+    const saveRes = await invokeHandler(studio, "PUT", "/detail-projects/default-preset", {
+      projectId: projA.id,
+    });
+    expect(saveRes.statusCode).toBe(200);
+    expect(saveRes.payload.preset.brand.name).toBe("序缇");
+    expect(saveRes.payload.preset.editorialConfig.styleAnchorAssetId).toBeUndefined();
+
+    // 查询默认预设
+    const getRes = await invokeHandler(studio, "GET", "/detail-projects/default-preset");
+    expect(getRes.statusCode).toBe(200);
+    expect(getRes.payload.preset.counts.brand).toBe(1);
+
+    // 新项目一键套用默认预设
+    const projB = await saveDetailProject(store, user, {
+      name: "新款式 B",
+      mode: "autonomous",
+      productionMode: "flatlay_ai",
+      renderMode: "direct",
+      platformPreset: "taobao",
+      outputTypes: ["detail_page"],
+      outputRatios: { parse_sheet: "16:9", detail_page: "9:16", main_image: "1:1" },
+      assets: { product: [prodFront], person: [], brand: [], scene: [], templates: [] },
+      brand: { name: "" },
+      product: { name: "新款真丝衬衫" },
+      modules: [],
+    });
+    const applyRes = await invokeHandler(
+      studio,
+      "POST",
+      `/detail-projects/${projB.id}/apply-default-preset`,
+      {},
+    );
+    expect(applyRes.statusCode).toBe(200);
+    expect(applyRes.payload.project.brand.name).toBe("序缇");
+    expect(applyRes.payload.project.platformPreset).toBe("xiaohongshu");
+    expect(applyRes.payload.project.assets.brand.length).toBe(1);
+    expect(applyRes.payload.project.assets.person.length).toBe(1);
+  });
+
+  it("P2 全品类通用：美妆与 3C 数码生成专属精简静物分镜与行业布光提示词（不含模特/尺码干扰）", () => {
+    const beautyProj = {
+      name: "纯净精华液",
+      mode: "autonomous",
+      productionMode: "flatlay_ai",
+      renderMode: "direct",
+      outputTypes: ["detail_page"],
+      outputRatios: { parse_sheet: "16:9", detail_page: "3:4", main_image: "3:4" },
+      assets: { product: [prodFront, prodBack], person: [], brand: [], scene: [] },
+      product: { name: "修护精华液", category: "精华液", material: "透明玻璃瓶" },
+      editorialConfig: {
+        productCategory: "beauty",
+        visualStylePreset: "urban_luxury",
+        includeParseSheet: false,
+      },
+    };
+    const beautyPlan = planDetailProject(beautyProj);
+    const beautyIds = beautyPlan.modules.map((m: any) => m.id);
+    expect(beautyIds).toContain("DP-04A");
+    expect(beautyPlan.modules.find((m: any) => m.id === "DP-04A").name).toContain("质地");
+    const beautyCompiled = compileDetailPrompts({ ...beautyProj, modules: beautyPlan.modules });
+    const beautyHero = beautyCompiled.units.find((u: any) => u.moduleId === "DP-01");
+    expect(beautyHero.positive_prompt).toContain("Aesop");
+    expect(beautyHero.positive_prompt).not.toContain("珍珠项链戳穿衣领");
+
+    const techProj = {
+      ...beautyProj,
+      name: "降噪耳机",
+      product: { name: "极简降噪耳机", category: "耳机", material: "阳极氧化铝" },
+      editorialConfig: { productCategory: "electronics", visualStylePreset: "studio_minimal" },
+    };
+    const techPlan = planDetailProject(techProj);
+    const techCompiled = compileDetailPrompts({ ...techProj, modules: techPlan.modules });
+    const techHero = techCompiled.units.find((u: any) => u.moduleId === "DP-01");
+    expect(techHero.positive_prompt).toContain("包豪斯极简工业设计摄影");
+    expect(techPlan.modules.find((m: any) => m.id === "DP-03B").name).toContain("技术规格");
+  });
 });

@@ -9,6 +9,7 @@ import { listDetailProjectSummaries } from "./detail-projects.mjs";
 import { DEFAULT_DETAIL_RATIOS, detailOutputRatio } from "../shared/detail-ratios.mjs";
 import {
   DEFAULT_PROMPT_PREFIX,
+  DETAIL_CATEGORY_TEMPLATES,
   DETAIL_PLATFORM_PRESETS,
   VISUAL_STYLE_PRESETS,
   buildAssetRoleLegend,
@@ -18,6 +19,7 @@ import {
   distillEditorialCopy,
   evaluateCraftTriggers,
   inferSizeChart,
+  resolveCategoryTemplate,
 } from "../shared/detail-editorial-engine.mjs";
 
 const now = () => new Date().toISOString();
@@ -156,6 +158,7 @@ function cleanEditorialConfig(raw, previousConfig) {
   const batch = Number(src.stageBatchSize);
   const modelShotCount = Number(src.modelShotCount);
   return {
+    productCategory: DETAIL_CATEGORY_TEMPLATES[src.productCategory] ? src.productCategory : "apparel",
     visualStylePreset: ALLOWED_STYLE_PRESETS.has(src.visualStylePreset) ? src.visualStylePreset : "morandi_orient",
     visualStyleKeywords: str(src.visualStyleKeywords, 300),
     photographyPreset: str(src.photographyPreset, 600),
@@ -166,6 +169,9 @@ function cleanEditorialConfig(raw, previousConfig) {
     promptPrefixEnabled: src.promptPrefixEnabled !== false,
     promptPrefixText: str(src.promptPrefixText, 200) || DEFAULT_PROMPT_PREFIX,
     stylingNotes: str(src.stylingNotes, 800),
+    ...(typeof src.styleAnchorAssetId === "string" && src.styleAnchorAssetId.trim()
+      ? { styleAnchorAssetId: src.styleAnchorAssetId.trim().slice(0, 80) }
+      : {}),
     ...(Number.isInteger(modelShotCount) && modelShotCount >= 0 && modelShotCount <= 10 ? { modelShotCount } : {}),
     targetAudience: str(src.targetAudience, 300),
     copyLanguage: str(src.copyLanguage, 40) || "简体中文",
@@ -277,8 +283,15 @@ function cleanProject(store, user, input, previous) {
   if (cleanedFit) project.personFit = cleanedFit;
   else delete project.personFit;
   const cleanedEditorial = cleanEditorialConfig(project.editorialConfig, previous?.editorialConfig);
-  if (cleanedEditorial) project.editorialConfig = cleanedEditorial;
-  else delete project.editorialConfig;
+  if (cleanedEditorial) {
+    if (cleanedEditorial.styleAnchorAssetId && store.data.assets[cleanedEditorial.styleAnchorAssetId]?.ownerId !== user.id) {
+      delete cleanedEditorial.styleAnchorAssetId;
+    }
+    project.editorialConfig = cleanedEditorial;
+  } else {
+    delete project.editorialConfig;
+  }
+  project.autoPilotPending = Boolean(project.autoPilotPending ?? previous?.autoPilotPending);
   project.product = { name: text(project.product?.name), category: text(project.product?.category), primaryColor: text(project.product?.primaryColor), material: text(project.product?.material), sellingPoints: (Array.isArray(project.product?.sellingPoints) ? project.product.sellingPoints : []).slice(0, 20).map(text), truthFields: fields(project.product?.truthFields) };
   project.scene = { name: text(project.scene?.name), preset: text(project.scene?.preset) || "智能适配", notes: text(project.scene?.notes) };
   project.assetDocuments = Object.fromEntries(["person", "brand", "product", "scene"].map(kind => [kind, (Array.isArray(project.assetDocuments?.[kind]) ? project.assetDocuments[kind] : []).slice(0, 10).map(doc => ({ name: text(doc?.name).slice(0, 180), text: text(doc?.text) }))]));
@@ -343,6 +356,13 @@ function cleanProject(store, user, input, previous) {
     } else {
       delete module.composedAssetId;
     }
+    if (typeof module.selectedAssetId === "string" && store.data.assets[module.selectedAssetId]?.ownerId === user.id) {
+      // 保留用户抽卡选中的当前版本底图
+    } else if (prevMod?.selectedAssetId && store.data.assets[prevMod.selectedAssetId]?.ownerId === user.id && module.selectedAssetId === undefined) {
+      module.selectedAssetId = prevMod.selectedAssetId;
+    } else {
+      delete module.selectedAssetId;
+    }
   }
   return { ...project, deletedAt: previous?.deletedAt, id: previous?.id || randomUUID(), ownerId: user.id, createdAt: previous?.createdAt || now(), updatedAt: now(), version: (previous?.version || 0) + 1, versions: previous?.versions || [], jobs: previous?.jobs || [] };
 }
@@ -393,9 +413,18 @@ export function planDetailProject(project, rules = defaultKeywords, availableFra
   const triggers = evaluateCraftTriggers(project, rules);
   const sizeChart = inferSizeChart(project.personFit);
   const hemlineDrop = computeHemlineDrop(project.personFit);
-  const isCompactLuxury = Boolean(editorial.compactLuxury) && !useFlatlayFramework;
+  const categoryTpl = resolveCategoryTemplate(editorial.productCategory);
+  const isNonApparel = categoryTpl.id !== "apparel";
+  const isCompactLuxury = Boolean(editorial.compactLuxury) && !useFlatlayFramework && !isNonApparel;
   const distilledCopy = distillEditorialCopy(project);
   const frameworks = project.outputTypes.map(type => {
+    if (type === "detail_page" && isNonApparel && Array.isArray(categoryTpl.compactModules) && (!project.frameworkId || project.frameworkId === "detail-default")) {
+      return {
+        id: `detail-cat-${categoryTpl.id}`,
+        type: "detail_page",
+        modules: categoryTpl.compactModules.map(m => moduleOf(m.id, m.name, m.type, m.shot, m.angle)),
+      };
+    }
     if (type === "detail_page" && useFlatlayFramework) {
       return { id: "detail-flatlay", type: "detail_page", modules: flatlayDetailModules() };
     }
@@ -566,6 +595,7 @@ export function planDetailProject(project, rules = defaultKeywords, availableFra
                     ? project.brand?.name
                     : "";
     const fill = (key, value) => {
+      module.content ||= { headline: "", subheadline: "", body: "", data_blocks: [] };
       if (!module.content[key] || module.content[key] === module.autoContent?.[key]) {
         module.content[key] = value || "";
         module.autoContent = { ...module.autoContent, [key]: value || "" };
@@ -647,7 +677,9 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
   const sizeChart = inferSizeChart(project.personFit);
   const hemlineDrop = computeHemlineDrop(project.personFit);
   const stylingAnchor = buildStylingAnchor(project);
-  const roleLegend = buildAssetRoleLegend(project, parseSheetAssetId);
+  const rawStyleAnchor = project.editorialConfig?.styleAnchorAssetId;
+  const styleAnchorAssetId = typeof rawStyleAnchor === "string" && rawStyleAnchor.trim() ? rawStyleAnchor.trim() : undefined;
+  const roleLegend = buildAssetRoleLegend(project, parseSheetAssetId, styleAnchorAssetId);
 
   const docSnippets = [];
   let docChars = 0;
@@ -703,6 +735,7 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
       hasPersonAssets,
       logoAllowed,
       parseSheetAssetId,
+      styleAnchorAssetId,
       triggers,
       hemlineDrop,
       sizeChart,
@@ -715,16 +748,32 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
 
     const bindings = module.asset_bindings || {};
     const pick = (key, fallback) => bindings[key]?.length ? bindings[key] : fallback;
+    const isSpecOrEnding = PURE_DATA_MODULE_TYPES.has(module.type) || module.type === "ending";
+    const includeStyleAnchor = Boolean(
+      styleAnchorAssetId &&
+      !isParseSheet &&
+      !isSpecOrEnding &&
+      module.selectedAssetId !== styleAnchorAssetId,
+    );
+    const isSpecInLayered = pureDataModule;
+    const isSpecInDirect = !layered && PURE_DATA_MODULE_TYPES.has(module.type);
     let boundAssets = [...new Set([
-      // 产品解析图完成后自动置顶作为最高优先级参考锚点
-      ...(!isParseSheet && !pureDataModule && parseSheetAssetId ? [parseSheetAssetId] : []),
-      ...(isParseSheet
-        ? pick("product_asset_ids", allProductAssets)
-        : productionMode === "model_retouch"
-          ? [...pick("person_asset_ids", project.assets?.person || []), ...pick("product_asset_ids", project.assets?.product || [])]
-          : [...pick("product_asset_ids", allProductAssets), ...pick("person_asset_ids", project.assets?.person || [])]),
-      ...(!isParseSheet ? pick("scene_asset_ids", project.assets?.scene || []) : []),
-      ...(!isParseSheet && !layered && logoAllowed ? pick("brand_asset_ids", project.assets?.brand || []) : []),
+      // 产品解析图完成后自动置顶作为最高优先级结构锚点
+      ...(!isParseSheet && !pureDataModule && !isSpecInDirect && parseSheetAssetId ? [parseSheetAssetId] : []),
+      // 光影基准图紧随其后锁死整套画册色温与影调（绝不污染规格表）
+      ...(includeStyleAnchor ? [styleAnchorAssetId] : []),
+      ...(isSpecInLayered
+        ? []
+        : isSpecInDirect
+          // 直出模式下规格表仅附带最多 2 张商品材质图满足模型最小参考图校验，严禁带人物图与光影基准图
+          ? allProductAssets.slice(0, 2)
+          : isParseSheet
+            ? pick("product_asset_ids", allProductAssets)
+            : productionMode === "model_retouch"
+              ? [...pick("person_asset_ids", project.assets?.person || []), ...pick("product_asset_ids", project.assets?.product || [])]
+              : [...pick("product_asset_ids", allProductAssets), ...pick("person_asset_ids", project.assets?.person || [])]),
+      ...(!isParseSheet && !PURE_DATA_MODULE_TYPES.has(module.type) ? pick("scene_asset_ids", project.assets?.scene || []) : []),
+      ...(!isParseSheet && !PURE_DATA_MODULE_TYPES.has(module.type) && !layered && logoAllowed ? pick("brand_asset_ids", project.assets?.brand || []) : []),
     ])];
     if (productionMode === "model_retouch" && boundAssets.length === 1 && !isParseSheet) {
       for (const fallbackId of [...(project.assets?.scene || []), ...allRealPhotos]) {
@@ -769,6 +818,7 @@ export function compileDetailPrompts(project, rules = defaultKeywords) {
         roleLegend,
         stylingAnchor,
         parseSheetAssetId: parseSheetAssetId || null,
+        styleAnchorAssetId: styleAnchorAssetId || null,
       },
       hemlineDrop,
       sizeChart,
@@ -796,19 +846,31 @@ export async function analyzeDetailTemplate(store, user, id, assetId) {
   return store.mutate(data => { const saved = data.detailProjects[project.id]; saved.templateAnalysis = analysis; saved.modules = modules; saved.updatedAt = now(); saved.version++; return saved; });
 }
 
-export async function queueDetailImages(store, config, user, id, onlyModuleId, onlyStage) {
+export async function queueDetailImages(store, config, user, id, onlyModuleId, onlyStage, options = {}) {
   const project = owned(store, user, id);
   const compiled = compileDetailPrompts(project, detailRules(store.data));
   if (!compiled.valid) fail(compiled.issues.filter(issue => issue.level === "fail").map(issue => issue.message).join("；"));
   const route = keyframeImageRoute(config, { modelId: project.imageModelId });
   if (!imageRouteConfigured(config, route)) fail("所选图像模型尚未连接，请同步 AgentAI 模型目录后重试", 409);
   operationPlan(store.data, user.id, "keyframe", route);
-  const batchUnits = compiled.units.filter(unit => !unit.pureDataModule);
-  const units = onlyModuleId
-    ? compiled.units.filter(unit => unit.moduleId === onlyModuleId)
-    : Number.isInteger(onlyStage) && onlyStage >= 1
-      ? batchUnits.filter(unit => unit.stage === onlyStage)
-      : batchUnits;
+
+  const autoPilot = Boolean(options?.autoPilot);
+  const parseUnit = compiled.units.find(unit => unit.moduleId === "DP-00");
+  const parseSheetDone = Boolean(latestParseSheetAssetId(project));
+  let shouldMarkAutoPilot = false;
+  let units;
+  if (autoPilot && parseUnit && !parseSheetDone) {
+    // 全托管流水线：先仅提交 DP-00 解析图，完成后由 worker 自动续接生成其余全套分镜
+    units = [parseUnit];
+    shouldMarkAutoPilot = true;
+  } else {
+    const batchUnits = compiled.units.filter(unit => !unit.pureDataModule && !(autoPilot && parseSheetDone && unit.moduleId === "DP-00"));
+    units = onlyModuleId
+      ? compiled.units.filter(unit => unit.moduleId === onlyModuleId)
+      : Number.isInteger(onlyStage) && onlyStage >= 1
+        ? batchUnits.filter(unit => unit.stage === onlyStage)
+        : batchUnits;
+  }
   if (!units.length) fail("没有需要 AI 生成底图的模块（纯数据卡片模块可在「排版与导出」中免费渲染）");
   for (const unit of units) {
     // 产品解析图（DP-00）允许单张产品原图启动
@@ -839,6 +901,8 @@ export async function queueDetailImages(store, config, user, id, onlyModuleId, o
     if (Object.values(data.detailJobs || {}).some(job => job.projectId === id && units.some(unit => unit.moduleId === job.moduleId) && ["pending", "inflight", "submitted", "uncertain"].includes(job.status))) {
       fail("所选模块已有生成任务或结果待核实，请勿重复提交", 409);
     }
+    if (shouldMarkAutoPilot) saved.autoPilotPending = true;
+    else if (autoPilot) saved.autoPilotPending = false;
     saved.jobs.push(...jobs);
     data.detailJobs ||= {};
     for (const job of jobs) {
@@ -960,6 +1024,23 @@ async function processSingleDetailJob(store, config, job) {
       if (item) Object.assign(item, saved);
       archiveDetailWorks(data, job.projectId);
     });
+    // 全托管流水线自动衔接：DP-00 产品解析图完成后自动排队其余全套分镜
+    if (job.moduleId === "DP-00" && store.data.detailProjects?.[job.projectId]?.autoPilotPending) {
+      await store.mutate(data => {
+        if (data.detailProjects?.[job.projectId]) {
+          data.detailProjects[job.projectId].autoPilotPending = false;
+        }
+      });
+      await queueDetailImages(store, config, { id: job.ownerId }, job.projectId, undefined, undefined, { autoPilot: true }).catch(err => {
+        void store.mutate(data => {
+          const p = data.detailProjects?.[job.projectId];
+          if (p) {
+            p.autoPilotPending = false;
+            p.autoPilotError = String(err?.message || "自动续接提交失败").slice(0, 200);
+          }
+        });
+      });
+    }
   } catch (error) {
     await store.mutate(data => {
       const saved = data.detailJobs[job.id];
@@ -967,6 +1048,9 @@ async function processSingleDetailJob(store, config, job) {
       if (error.terminal) {
         saved.status = "failed";
         data.jobs[job.id].status = "failed";
+        if (job.moduleId === "DP-00" && data.detailProjects?.[job.projectId]) {
+          data.detailProjects[job.projectId].autoPilotPending = false;
+        }
         settle(data, job.id, false, `详情页 ${job.unit.id} 生成失败`);
       }
     });

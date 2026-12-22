@@ -13,6 +13,117 @@
  * 8. 1 条可选强指令前缀 + 6 个标准段落的独立生图提示词与分阶段 Markdown 工作包。
  */
 
+/** 6 大全品类电商视觉模板（服饰 / 珠宝 / 美妆 / 3C / 家居 / 食品） */
+export const DETAIL_CATEGORY_TEMPLATES = {
+  apparel: {
+    id: "apparel",
+    label: "服饰鞋帽",
+    defaultStylePreset: "morandi_orient",
+    slotLabels: { front: "正面", back: "背面", side: "侧面", detail: "细节" },
+    specTitle: "SIZE & FABRIC",
+    specPlaceholders: ["面料成分", "克重", "版型", "洗护建议"],
+    sceneStillDirective:
+      "高级成衣静物与立体悬垂摄影，自然侧窗光柔和展现织物纹理、走线与辅料光泽，保留 45% 以上呼吸留白。",
+    compactModules: null,
+  },
+  jewelry: {
+    id: "jewelry",
+    label: "珠宝配饰",
+    defaultStylePreset: "morandi_orient",
+    slotLabels: { front: "正视主图", back: "背面工艺", side: "立体侧影", detail: "镶嵌微距" },
+    specTitle: "MATERIAL & CRAFT",
+    specPlaceholders: ["材质成色", "宝石/珍珠规格", "链长/尺寸", "总重量(g)", "保养建议"],
+    sceneStillDirective:
+      "高定珠宝静物微距摄影（Cartier / Tiffany 画册审美），温润天然石材或暗调丝绒衬底，点状柔和控光精准勾勒金属切面、珍珠晕彩与微镶火彩，大面积高级负空间。",
+    compactModules: [
+      { id: "DP-01", name: "封面开篇", type: "hero", shot: "full", angle: "front" },
+      { id: "DP-02", name: "造型氛围大片", type: "styling", shot: "full", angle: "three_quarter" },
+      { id: "DP-04A", name: "材质与切面微距", type: "detail", shot: "closeup", angle: "multi" },
+      { id: "DP-04B", name: "侧面弧度与比例", type: "detail", shot: "medium", angle: "side" },
+      { id: "DP-06A", name: "静物艺术陈列", type: "editorial", shot: "full", angle: "custom" },
+      { id: "DP-03B", name: "规格与保养档案", type: "size", shot: "none", angle: "front" },
+      { id: "DP-07", name: "品牌落版收尾", type: "ending", shot: "none", angle: "front" },
+    ],
+  },
+  beauty: {
+    id: "beauty",
+    label: "美妆护肤",
+    defaultStylePreset: "urban_luxury",
+    slotLabels: { front: "瓶身正面", back: "成分背标", side: "侧面质感", detail: "质地/滴管" },
+    specTitle: "INGREDIENTS & SPEC",
+    specPlaceholders: ["净含量/容量", "核心活性成分", "适用肤质", "使用方法", "保质期"],
+    sceneStillDirective:
+      "临床纯净高奢美妆静物摄影（Aesop / La Mer 审美），通透玻璃折射、水波/植物柔和光影、极简浅石灰岩台面，干净通透、大留白呼吸感。",
+    compactModules: [
+      { id: "DP-01", name: "封面主视觉", type: "hero", shot: "full", angle: "front" },
+      { id: "DP-04A", name: "质地与滴管微距", type: "detail", shot: "closeup", angle: "multi" },
+      { id: "DP-05", name: "核心成分溯源", type: "story", shot: "closeup", angle: "front" },
+      { id: "DP-06A", name: "极简洗漱台氛围", type: "editorial", shot: "full", angle: "custom" },
+      { id: "DP-03B", name: "成分与规格表", type: "size", shot: "none", angle: "front" },
+      { id: "DP-07", name: "品牌落版收尾", type: "ending", shot: "none", angle: "front" },
+    ],
+  },
+  electronics: {
+    id: "electronics",
+    label: "3C 数码",
+    defaultStylePreset: "studio_minimal",
+    slotLabels: { front: "主机正面", back: "背面/散热", side: "接口/厚度", detail: "细节/配件" },
+    specTitle: "TECH SPECS",
+    specPlaceholders: ["尺寸(mm)", "重量(g)", "核心芯片/参数", "接口/续航", "包装清单"],
+    sceneStillDirective:
+      "包豪斯极简工业设计摄影（Apple / Sony / Dieter Rams 审美），精准金属拉丝与阳极氧化质感，冷灰无缝背景，利落硬软结合轮廓光，零杂物大留白。",
+    compactModules: [
+      { id: "DP-01", name: "产品工业美学封面", type: "hero", shot: "full", angle: "front" },
+      { id: "DP-04A", name: "接口与材质工艺微距", type: "detail", shot: "closeup", angle: "side" },
+      { id: "DP-05", name: "核心结构与设计解析", type: "story", shot: "closeup", angle: "multi" },
+      { id: "DP-06A", name: "极简桌面使用场景", type: "editorial", shot: "full", angle: "custom" },
+      { id: "DP-03B", name: "核心技术规格表", type: "size", shot: "none", angle: "front" },
+      { id: "DP-07", name: "品牌落版收尾", type: "ending", shot: "none", angle: "front" },
+    ],
+  },
+  home: {
+    id: "home",
+    label: "家居百货",
+    defaultStylePreset: "french_relaxed",
+    slotLabels: { front: "整体外观", back: "背面/底部", side: "侧面比例", detail: "肌理细节" },
+    specTitle: "DIMENSIONS & CARE",
+    specPlaceholders: ["长×宽×高(cm)", "主要材质", "重量", "适用空间", "清洁养护"],
+    sceneStillDirective:
+      "北欧/日系侘寂生活方式摄影（Kinfolk / MUJI 审美），原木与亚麻自然质感，柔和午后斜照窗景光影，松弛克制的生活氛围与充足负空间。",
+    compactModules: [
+      { id: "DP-01", name: "空间氛围封面", type: "hero", shot: "full", angle: "front" },
+      { id: "DP-04A", name: "材质与收边微距", type: "detail", shot: "closeup", angle: "multi" },
+      { id: "DP-06A", name: "自然家居场景陈列", type: "editorial", shot: "full", angle: "custom" },
+      { id: "DP-06B", name: "细节局部光影特写", type: "detail", shot: "medium", angle: "three_quarter" },
+      { id: "DP-03B", name: "尺寸与养护档案", type: "size", shot: "none", angle: "front" },
+      { id: "DP-07", name: "品牌落版收尾", type: "ending", shot: "none", angle: "front" },
+    ],
+  },
+  food: {
+    id: "food",
+    label: "食品礼盒",
+    defaultStylePreset: "morandi_orient",
+    slotLabels: { front: "礼盒正面", back: "营养背标", side: "开盒侧景", detail: "食材特写" },
+    specTitle: "INFO & ORIGIN",
+    specPlaceholders: ["净含量/规格", "原料产地", "配料表", "保质期", "储存方式"],
+    sceneStillDirective:
+      "东方食尚高端礼盒与食材静物摄影，温润陶瓷/原木/素宣布景，柔和自然侧逆光呈现新鲜饱满肌理与雅致礼赠高级感，留白充裕。",
+    compactModules: [
+      { id: "DP-01", name: "礼盒雅致封面", type: "hero", shot: "full", angle: "front" },
+      { id: "DP-04A", name: "原料风味微距特写", type: "detail", shot: "closeup", angle: "multi" },
+      { id: "DP-05", name: "产地与古法工艺溯源", type: "story", shot: "closeup", angle: "front" },
+      { id: "DP-06A", name: "茶席/礼赠氛围陈列", type: "editorial", shot: "full", angle: "custom" },
+      { id: "DP-03B", name: "配料与规格档案", type: "size", shot: "none", angle: "front" },
+      { id: "DP-07", name: "品牌落版收尾", type: "ending", shot: "none", angle: "front" },
+    ],
+  },
+};
+
+/** 解析类目模板（缺省返回服饰鞋帽） */
+export function resolveCategoryTemplate(categoryId) {
+  return DETAIL_CATEGORY_TEMPLATES[categoryId] || DETAIL_CATEGORY_TEMPLATES.apparel;
+}
+
 /** 9 大主流电商平台默认规格速查表 */
 export const DETAIL_PLATFORM_PRESETS = {
   taobao: {
@@ -660,8 +771,8 @@ export function buildStylingAnchor(project) {
   return `克制极简整套搭配方案（${preset.stylingPalette}）：${bottomHint}；鞋履（必穿）建议浅裸/米白/焦茶细带低跟鞋或极简软皮平底鞋；配饰仅保留一对细小温润珍珠或哑光素金耳饰与简约手拎小包，绝不堆叠繁琐项链。防穿模铁律：严禁露出 [图C] 模特原图自带的任何无关白色运动背心、短裤或打底衣物；若 [图C] 原图耳饰/项链与新中式或当前领口钉珠冲突，须摘除不戴或自然替换；严禁珍珠项链戳穿衣领、包包背带穿入衣袖或身体。`;
 }
 
-/** 为项目/单屏构建显式 [图A]~[图D] 与 [产品解析图] 映射说明 */
-export function buildAssetRoleLegend(project, parseSheetAssetId) {
+/** 为项目/单屏构建显式 [图A]~[图D]、[产品解析图] 与 [光影与色调基准图] 映射说明 */
+export function buildAssetRoleLegend(project, parseSheetAssetId, styleAnchorAssetId) {
   const assets = project?.assets || {};
   const flatlay = project?.flatlayAssets || {};
   const hasBrand = Boolean(assets.brand?.length);
@@ -679,7 +790,12 @@ export function buildAssetRoleLegend(project, parseSheetAssetId) {
   const lines = [];
   if (parseSheetAssetId) {
     lines.push(
-      "[产品解析图] 已锁定正面/背面/侧面版型轮廓、色彩与关键工艺微距细节，作为全套详情页与主图的最高优先级视觉锚点",
+      "[产品解析图] 已锁定正面/背面/侧面版型轮廓、色彩与关键工艺微距细节，作为全套详情页与主图的最高优先级结构锚点",
+    );
+  }
+  if (styleAnchorAssetId) {
+    lines.push(
+      "[光影与色调基准图] 已锁定整套画册的布光色温、影调饱和度与色彩平衡，本屏光影氛围须与之保持高度统一",
     );
   }
   lines.push(
@@ -829,6 +945,7 @@ export function buildEditorialPromptUnit({
   hasPersonAssets,
   logoAllowed,
   parseSheetAssetId,
+  styleAnchorAssetId,
   triggers,
   hemlineDrop,
   sizeChart,
@@ -844,12 +961,15 @@ export function buildEditorialPromptUnit({
   const prefixEnabled = cfg.promptPrefixEnabled !== false;
   const prefixText = (cfg.promptPrefixText || DEFAULT_PROMPT_PREFIX).trim();
   const isParseSheet = module.type === "parse_sheet";
+  const categoryTpl = resolveCategoryTemplate(cfg.productCategory);
+  const isNonApparel = categoryTpl.id !== "apparel";
   const role = resolveModuleVisualRole(module);
   const isSpecSheet = role === "spec_sheet";
   const isMacroStill = role === "macro_still";
   const isEndingPage = role === "ending";
   const needsModel =
     hasPersonAssets &&
+    !isNonApparel &&
     !isParseSheet &&
     !isSpecSheet &&
     !isMacroStill &&
@@ -857,9 +977,11 @@ export function buildEditorialPromptUnit({
   const isPureStillLife = !needsModel || pureDataModule;
   const photoPreset =
     cfg.photographyPreset?.trim() ||
-    (isPureStillLife
-      ? DEFAULT_STILL_LIFE_PHOTOGRAPHY_PRESET
-      : DEFAULT_PHOTOGRAPHY_PRESET);
+    (isNonApparel && !isSpecSheet && !isEndingPage
+      ? categoryTpl.sceneStillDirective
+      : isPureStillLife
+        ? DEFAULT_STILL_LIFE_PHOTOGRAPHY_PRESET
+        : DEFAULT_PHOTOGRAPHY_PRESET);
 
   const moduleSection = isParseSheet
     ? "产品解析图"
@@ -920,6 +1042,9 @@ export function buildEditorialPromptUnit({
             ? `人物实测身型：${measurements}。`
             : "",
           needsModel ? `整套极简搭配与防穿模：${stylingAnchor}` : "",
+          styleAnchorAssetId && !isParseSheet && !isSpecSheet && !isEndingPage
+            ? "光影色调统一约束：严格沿用 [光影与色调基准图] 的色温冷暖、暗部层次、对比度与背景影调，确保整套长图如同一场拍摄出品。"
+            : "",
           logoAllowed
             ? "品牌 LOGO 规则：若提供 [图A] 原图严格使用原 LOGO，禁重绘变形，大小比例全局统一。"
             : "品牌 LOGO 规则：本屏不展示品牌 LOGO。",

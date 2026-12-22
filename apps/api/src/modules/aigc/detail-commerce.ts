@@ -20,13 +20,17 @@ import {
   getDetailProject,
   listDetailFrameworks,
   planDetailProject,
+  saveDetailProject,
 } from "../../../../../packages/aigc-engine/vendor/cloud/detail-workspace.mjs";
 import {
+  DETAIL_CATEGORY_TEMPLATES,
   DETAIL_PLATFORM_PRESETS,
   buildEditorialMarkdownPack,
   computeHemlineDrop,
   inferSizeChart,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-editorial-engine.mjs";
+import { extractJsonObject, extractMessageText } from "../../ai-chat-response.js";
+import { executeChatWithQuotaFallback } from "../../ai-quota-router.js";
 import { canUsePersonalAssistant } from "../../../../../packages/contracts/src/personal-assistant.js";
 import { db, one, rows } from "../../../../../packages/database/src/index.js";
 import { fail, parse, type Actor } from "../../core.js";
@@ -95,6 +99,7 @@ export interface DetailModuleInput {
     scene_asset_ids?: string[];
   };
   composedAssetId?: string;
+  selectedAssetId?: string;
 }
 
 export interface DetailProjectLike {
@@ -1383,8 +1388,208 @@ export async function handleDetailCommerce(
     return true;
   }
 
+  if (suffix === "/detail-projects/default-preset" && req.method === "GET") {
+    const storeData = studio.store.data as Record<string, any>;
+    const preset = storeData.detailUserDefaults?.[actor.id];
+    if (!preset) {
+      res.json({ preset: null });
+      return true;
+    }
+    const validIds = (ids: unknown) =>
+      Array.isArray(ids)
+        ? ids.filter((id): id is string => typeof id === "string" && storeData.assets?.[id]?.ownerId === actor.id)
+        : [];
+    const brandIds = validIds(preset.assets?.brand);
+    const personIds = validIds(preset.assets?.person);
+    const sceneIds = validIds(preset.assets?.scene);
+    res.json({
+      preset: {
+        ...preset,
+        assets: { brand: brandIds, person: personIds, scene: sceneIds },
+        counts: { brand: brandIds.length, person: personIds.length, scene: sceneIds.length },
+      },
+    });
+    return true;
+  }
+
+  if (suffix === "/detail-projects/default-preset" && req.method === "PUT") {
+    const body = parse(
+      z.object({ projectId: z.string().min(1).max(120) }).strict(),
+      await readJson(),
+    );
+    const user = {
+      id: actor.id,
+      username: actor.username,
+      displayName: actor.displayName,
+      role: actor.permissions.includes("aigc.manage") ? "super_admin" : "operator",
+    };
+    const sourceProject = getDetailProject(studio.store, user, body.projectId) as DetailProjectLike;
+    const savedPreset = await studio.store.mutate((data: Record<string, any>) => {
+      data.detailUserDefaults ||= {};
+      const ownIds = (ids: unknown) =>
+        Array.isArray(ids)
+          ? ids.filter((id): id is string => typeof id === "string" && data.assets?.[id]?.ownerId === actor.id).slice(0, 12)
+          : [];
+      const next = {
+        savedAt: new Date().toISOString(),
+        platformPreset: sourceProject.platformPreset || "taobao",
+        outputRatios: sourceProject.outputRatios,
+        renderMode: sourceProject.renderMode || "direct",
+        productionMode: sourceProject.productionMode || "flatlay_ai",
+        brand: sourceProject.brand || {},
+        person: (sourceProject as unknown as Record<string, unknown>).person || {},
+        personFit: sourceProject.personFit || {},
+        scene: (sourceProject as unknown as Record<string, unknown>).scene || {},
+        editorialConfig: sourceProject.editorialConfig
+          ? {
+              ...sourceProject.editorialConfig,
+              // 不继承具体款的光影基准图，避免跨款污染色调
+              styleAnchorAssetId: undefined,
+            }
+          : undefined,
+        assets: {
+          brand: ownIds(sourceProject.assets?.brand),
+          person: ownIds(sourceProject.assets?.person),
+          scene: ownIds(sourceProject.assets?.scene),
+        },
+      };
+      data.detailUserDefaults[actor.id] = next;
+      return next;
+    });
+    res.json({
+      preset: {
+        ...savedPreset,
+        counts: {
+          brand: savedPreset.assets.brand.length,
+          person: savedPreset.assets.person.length,
+          scene: savedPreset.assets.scene.length,
+        },
+      },
+    });
+    return true;
+  }
+
+  if (suffix === "/detail-projects/batch-create" && req.method === "POST") {
+    if (!actor.permissions.includes("product.read")) {
+      fail("FORBIDDEN", "当前账号没有商品档案查看权限", 403);
+    }
+    const input = parse(
+      z
+        .object({
+          productIds: z.array(z.string().regex(/^\d{1,20}$/)).min(1).max(10),
+          templateProjectId: z.string().min(1).max(120).optional(),
+        })
+        .strict(),
+      await readJson(),
+    );
+    const user = {
+      id: actor.id,
+      username: actor.username,
+      displayName: actor.displayName,
+      role: actor.permissions.includes("aigc.manage") ? "super_admin" : "operator",
+    };
+    const storeData = studio.store.data as Record<string, any>;
+    const templateProj = input.templateProjectId
+      ? (getDetailProject(studio.store, user, input.templateProjectId) as DetailProjectLike)
+      : storeData.detailUserDefaults?.[actor.id];
+    const created: Array<{ id: string; name: string; styleNo: string; moduleCount: number }> = [];
+    for (const productId of input.productIds) {
+      try {
+        const product = await commerceProduct(actor, productId);
+        const chosen = product.images.slice(0, 6);
+        if (!chosen.length) continue;
+        const importedIds: string[] = [];
+        for (const photo of chosen) {
+          const file = await commerceProductImage(photo.source, product.tableId);
+          const ext = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
+          const savedImg = await studio.store.putAsset({
+            buffer: file.content,
+            name: `${product.styleNo}-${photo.id}.${ext}`,
+            kind: "product",
+            mime: file.type,
+            ownerId: user.id,
+            source: "product-archive",
+          });
+          importedIds.push(savedImg.path);
+        }
+        const copyRefBucket = async (ids: unknown) => {
+          const out: string[] = [];
+          for (const rawId of Array.isArray(ids) ? ids : []) {
+            if (typeof rawId !== "string" || storeData.assets?.[rawId]?.ownerId !== actor.id) continue;
+            const copy = await studio.store.copyAsset(rawId, { source: "upload", ownerId: user.id });
+            out.push(copy.path);
+          }
+          return out.slice(0, 10);
+        };
+        const [brandCopy, personCopy, sceneCopy] = await Promise.all([
+          copyRefBucket(templateProj?.assets?.brand),
+          copyRefBucket(templateProj?.assets?.person),
+          copyRefBucket(templateProj?.assets?.scene),
+        ]);
+        const sellingPoints = String(product.facts.sellingPoints || "")
+          .split(/[\n；;]+/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 12);
+        const colors = String(product.facts.colors || "").trim();
+        const material = String(product.facts.material || "").trim();
+        const draftPayload: Record<string, any> = {
+          name: `${product.name || product.styleNo} · 详情页`.slice(0, 100),
+          mode: "autonomous",
+          productionMode: templateProj?.productionMode || "flatlay_ai",
+          renderMode: templateProj?.renderMode || "direct",
+          platformPreset: templateProj?.platformPreset || "taobao",
+          outputTypes: ["detail_page", "main_image"],
+          outputRatios: templateProj?.outputRatios || { parse_sheet: "16:9", detail_page: "9:16", main_image: "1:1" },
+          mainImageCount: 5,
+          brand: templateProj?.brand || {},
+          person: templateProj?.person || {},
+          personFit: templateProj?.personFit || {},
+          scene: templateProj?.scene || { name: "", preset: "智能适配", notes: "" },
+          editorialConfig: templateProj?.editorialConfig
+            ? { ...templateProj.editorialConfig, styleAnchorAssetId: undefined }
+            : { productCategory: "apparel", visualStylePreset: "morandi_orient", includeParseSheet: true, compactLuxury: true, modelShotCount: 4 },
+          productArchive: { productId: product.id, styleNo: product.styleNo },
+          product: {
+            name: product.name || product.styleNo,
+            category: "",
+            primaryColor: colors,
+            material,
+            sellingPoints,
+            truthFields: [
+              { name: "款号", value: product.styleNo },
+              ...(colors ? [{ name: "颜色", value: colors }] : []),
+              ...(material ? [{ name: "面料成分", value: material }] : []),
+            ],
+          },
+          flatlayAssets: { front: importedIds, back: [], side: [], detail: [] },
+          assets: { brand: brandCopy, person: personCopy, product: importedIds, scene: sceneCopy, templates: [] },
+          modules: [],
+        };
+        const savedProj = await saveDetailProject(studio.store, user, draftPayload);
+        const plan = planDetailProject(savedProj, detailRules(studio.store.data), listDetailFrameworks(studio.store, user));
+        await studio.store.mutate((data: Record<string, any>) => {
+          data.detailProjects[savedProj.id].modules = plan.modules;
+        });
+        created.push({
+          id: savedProj.id,
+          name: savedProj.name,
+          styleNo: product.styleNo,
+          moduleCount: plan.modules.length,
+        });
+      } catch {
+        // 单款缺少图片或读取失败时跳过其余款正常批量创建
+      }
+    }
+    if (!created.length) {
+      fail("BATCH_CREATE_EMPTY", "所选款号均暂无可用实拍图，无法创建详情页项目", 422);
+    }
+    res.status(201).json({ created });
+    return true;
+  }
+
   const match =
-    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|qa|editorial-pack)$/.exec(
+    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|qa|editorial-pack|apply-default-preset|vision-autofill)$/.exec(
       suffix,
     );
   if (!match) return false;
@@ -1988,6 +2193,210 @@ export async function handleDetailCommerce(
     return true;
   }
 
+  if (action === "vision-autofill" && req.method === "POST") {
+    const input = parse(
+      z.object({ overwrite: z.boolean().optional() }).strict(),
+      await readJson(),
+    );
+    const flatlay = project.flatlayAssets || { front: [], back: [], side: [], detail: [] };
+    const candidateIds = [
+      ...new Set([
+        ...(flatlay.front || []),
+        ...(flatlay.back || []),
+        ...(flatlay.side || []),
+        ...(flatlay.detail || []),
+        ...(project.assets?.product || []),
+        ...((project.assets?.person || []).slice(0, 2)),
+      ]),
+    ]
+      .filter((id) => studio.store.data.assets[id]?.ownerId === user.id)
+      .slice(0, 4);
+    if (!candidateIds.length) {
+      fail("NO_IMAGES", "请先上传至少 1 张商品实拍图再使用 AI 识图填料", 422);
+    }
+    const contentParts: Array<Record<string, unknown>> = [
+      {
+        type: "text",
+        text: `请仔细观察以下 ${candidateIds.length} 张商品图片（按序号 0..${candidateIds.length - 1}），严禁编造看不到的面料百分比或参数，严格返回 JSON 对象：
+{
+  "productCategory": "apparel | jewelry | beauty | electronics | home | food 中选最匹配的一项",
+  "categoryName": "具体品类名称，如 连衣裙 / 精华液 / 蓝牙耳机 / 项链",
+  "shortTitle": "高定画册短标题，不超过 10 个字，禁止【】或促销词",
+  "primaryColor": "直观主色调，如 莫兰迪藕灰 / 象牙白",
+  "materialHint": "肉眼可见的材质肌理或质感描述，若无法确定百分比请不要写百分比",
+  "sellingPoints": ["3~4 条克制真实、符合广告法的视觉亮点"],
+  "designDetails": [{"name":"领型或结构","value":"具体可见特征"}],
+  "slotSuggestions": [{"index": 0, "slot": "front | back | side | detail"}]
+}`,
+      },
+    ];
+    for (const id of candidateIds) {
+      const read = await studio.store.readAsset(id);
+      if (!read?.buffer) continue;
+      const thumb = await sharp(read.buffer, { limitInputPixels: 64_000_000 })
+        .rotate()
+        .resize({ width: 768, height: 768, fit: "inside", withoutEnlargement: true })
+        .jpeg({ quality: 80 })
+        .toBuffer();
+      contentParts.push({
+        type: "image_url",
+        image_url: { url: `data:image/jpeg;base64,${thumb.toString("base64")}` },
+      });
+    }
+    const routed = await executeChatWithQuotaFallback({
+      feature: "aigc_compile",
+      needsVision: true,
+      needsStructured: true,
+      maxTokens: 1600,
+      responseFormat: { type: "json_object" },
+      messages: [
+        {
+          role: "system",
+          content: "你是资深高定电商视觉总监与商品质检专家，仅输出合法 JSON，严格依据图片真实可见特征作答，绝不臆造。",
+        },
+        { role: "user", content: contentParts },
+      ],
+    });
+    const rawText = extractMessageText(routed.payload?.choices?.[0]?.message) || routed.rawText || "";
+    const parsed = extractJsonObject(rawText) as Record<string, any> | null;
+    if (!parsed || typeof parsed !== "object") {
+      fail("AI_RESPONSE_INVALID", "AI 识图未返回有效结构化结果，请重试", 502);
+    }
+    const validCategories = Object.keys(DETAIL_CATEGORY_TEMPLATES);
+    const detectedCategory = validCategories.includes(String(parsed.productCategory || ""))
+      ? String(parsed.productCategory)
+      : "apparel";
+    const slotMap: Record<"front" | "back" | "side" | "detail", string[]> = {
+      front: [],
+      back: [],
+      side: [],
+      detail: [],
+    };
+    if (Array.isArray(parsed.slotSuggestions)) {
+      for (const item of parsed.slotSuggestions) {
+        const idx = Number(item?.index);
+        const slot = String(item?.slot || "") as "front" | "back" | "side" | "detail";
+        if (Number.isInteger(idx) && idx >= 0 && idx < candidateIds.length && slot in slotMap) {
+          const aid = candidateIds[idx];
+          if (!slotMap[slot].includes(aid)) slotMap[slot].push(aid);
+        }
+      }
+    }
+    const assigned = new Set([...slotMap.front, ...slotMap.back, ...slotMap.side, ...slotMap.detail]);
+    for (const id of candidateIds) {
+      if (!assigned.has(id)) slotMap.front.push(id);
+    }
+    const overwrite = Boolean(input.overwrite);
+    await studio.store.mutate((data: Record<string, any>) => {
+      const saved = data.detailProjects[projectId];
+      if (!saved) return;
+      saved.editorialConfig = {
+        ...(saved.editorialConfig || {}),
+        productCategory: overwrite || !saved.editorialConfig?.productCategory || saved.editorialConfig.productCategory === "apparel"
+          ? detectedCategory
+          : saved.editorialConfig.productCategory,
+      };
+      const prevProd = saved.product || {};
+      const nextPoints = Array.isArray(parsed.sellingPoints)
+        ? parsed.sellingPoints.map((s: unknown) => String(s || "").trim()).filter(Boolean).slice(0, 6)
+        : [];
+      const nextDetails = Array.isArray(parsed.designDetails)
+        ? parsed.designDetails
+            .filter((d: any) => d?.name && d?.value)
+            .map((d: any) => ({ name: String(d.name).slice(0, 40), value: String(d.value).slice(0, 120) }))
+            .slice(0, 8)
+        : [];
+      saved.product = {
+        ...prevProd,
+        name: overwrite || !String(prevProd.name || "").trim() ? String(parsed.shortTitle || prevProd.name || "").slice(0, 100) : prevProd.name,
+        category: overwrite || !String(prevProd.category || "").trim() ? String(parsed.categoryName || prevProd.category || "").slice(0, 40) : prevProd.category,
+        primaryColor: overwrite || !String(prevProd.primaryColor || "").trim() ? String(parsed.primaryColor || prevProd.primaryColor || "").slice(0, 40) : prevProd.primaryColor,
+        material: overwrite || !String(prevProd.material || "").trim() ? String(parsed.materialHint || prevProd.material || "").slice(0, 120) : prevProd.material,
+        sellingPoints: overwrite || !prevProd.sellingPoints?.length ? nextPoints : prevProd.sellingPoints,
+        truthFields: nextDetails.length
+          ? [...(prevProd.truthFields || []), ...nextDetails.filter((d: { name: string }) => !(prevProd.truthFields || []).some((f: { name: string }) => f.name === d.name))].slice(0, 20)
+          : prevProd.truthFields || [],
+      };
+      if (saved.productionMode !== "model_retouch") {
+        saved.flatlayAssets = slotMap;
+      }
+      saved.updatedAt = new Date().toISOString();
+      saved.version = Number(saved.version || 0) + 1;
+    });
+    res.json({
+      project: getDetailProject(studio.store, user, projectId),
+      recognized: {
+        productCategory: detectedCategory,
+        categoryName: String(parsed.categoryName || ""),
+        shortTitle: String(parsed.shortTitle || ""),
+        primaryColor: String(parsed.primaryColor || ""),
+        materialHint: String(parsed.materialHint || ""),
+        sellingPoints: Array.isArray(parsed.sellingPoints) ? parsed.sellingPoints : [],
+      },
+      modelUsed: routed.candidate.label,
+    });
+    return true;
+  }
+
+  if (action === "apply-default-preset" && req.method === "POST") {
+    const storeData = studio.store.data as Record<string, any>;
+    const preset = storeData.detailUserDefaults?.[actor.id];
+    if (!preset) {
+      fail("PRESET_NOT_FOUND", "尚未保存个人默认品牌预设，请先在满意项目中点击「存为默认预设」", 404);
+    }
+    const copyBucket = async (ids: unknown): Promise<string[]> => {
+      const out: string[] = [];
+      for (const rawId of Array.isArray(ids) ? ids : []) {
+        if (typeof rawId !== "string" || storeData.assets?.[rawId]?.ownerId !== actor.id) continue;
+        const copy = await studio.store.copyAsset(rawId, {
+          projectId,
+          source: "upload",
+          ownerId: user.id,
+        });
+        out.push(copy.path);
+      }
+      return out.slice(0, 12);
+    };
+    const [brandCopy, personCopy, sceneCopy] = await Promise.all([
+      copyBucket(preset.assets?.brand),
+      copyBucket(preset.assets?.person),
+      copyBucket(preset.assets?.scene),
+    ]);
+    await studio.store.mutate((data: Record<string, any>) => {
+      const saved = data.detailProjects[projectId];
+      if (!saved) return;
+      saved.platformPreset = preset.platformPreset || saved.platformPreset;
+      saved.outputRatios = { ...(saved.outputRatios || {}), ...(preset.outputRatios || {}) };
+      saved.renderMode = preset.renderMode || saved.renderMode;
+      saved.productionMode = preset.productionMode || saved.productionMode;
+      saved.brand = { ...(saved.brand || {}), ...(preset.brand || {}) };
+      if (preset.person && Object.keys(preset.person).length) {
+        saved.person = { ...(saved.person || {}), ...preset.person };
+      }
+      if (preset.personFit && Object.keys(preset.personFit).length) {
+        saved.personFit = { ...(saved.personFit || {}), ...preset.personFit };
+      }
+      if (preset.scene && Object.keys(preset.scene).length) {
+        saved.scene = { ...(saved.scene || {}), ...preset.scene };
+      }
+      if (preset.editorialConfig) {
+        saved.editorialConfig = {
+          ...(saved.editorialConfig || {}),
+          ...preset.editorialConfig,
+          styleAnchorAssetId: undefined,
+        };
+      }
+      saved.assets = saved.assets || {};
+      if (brandCopy.length) saved.assets.brand = brandCopy;
+      if (personCopy.length) saved.assets.person = personCopy;
+      if (sceneCopy.length) saved.assets.scene = sceneCopy;
+      saved.updatedAt = new Date().toISOString();
+      saved.version = Number(saved.version || 0) + 1;
+    });
+    res.json({ project: getDetailProject(studio.store, user, projectId) });
+    return true;
+  }
+
   if (action === "editorial-pack" && req.method === "POST") {
     const compiled = compileDetailPrompts(project, detailRules(studio.store.data));
     const markdown = buildEditorialMarkdownPack(project, compiled);
@@ -2040,7 +2449,11 @@ export async function handleDetailCommerce(
       (productionMode === "model_retouch" && input.autoRetouch !== false);
     let poolIndex = 0;
     for (const mod of targets) {
-      const generatedId = latestDoneAssetForModule(project, mod.id);
+      const selectedId =
+        mod.selectedAssetId && studio.store.data.assets[mod.selectedAssetId]?.ownerId === user.id
+          ? mod.selectedAssetId
+          : undefined;
+      const generatedId = selectedId || latestDoneAssetForModule(project, mod.id);
       const boundId =
         mod.asset_bindings?.person_asset_ids?.[0] ||
         mod.asset_bindings?.product_asset_ids?.[0];
@@ -2126,7 +2539,11 @@ export async function handleDetailCommerce(
       : "taobao";
     const assets: Array<{ module: DetailModuleInput; buffer: Buffer }> = [];
     for (const mod of project.modules.filter((m) => m.enabled !== false)) {
-      const chosenId = mod.composedAssetId || latestDoneAssetForModule(project, mod.id);
+      const selectedId =
+        mod.selectedAssetId && studio.store.data.assets[mod.selectedAssetId]?.ownerId === user.id
+          ? mod.selectedAssetId
+          : undefined;
+      const chosenId = mod.composedAssetId || selectedId || latestDoneAssetForModule(project, mod.id);
       if (!chosenId || studio.store.data.assets[chosenId]?.ownerId !== user.id) continue;
       const read = await studio.store.readAsset(chosenId);
       if (read?.buffer) assets.push({ module: mod, buffer: read.buffer });
@@ -2159,7 +2576,11 @@ export async function handleDetailCommerce(
     let failCount = 0;
     let totalScore = 0;
     for (const mod of enabled) {
-      const chosenId = mod.composedAssetId || latestDoneAssetForModule(project, mod.id);
+      const selectedId =
+        mod.selectedAssetId && studio.store.data.assets[mod.selectedAssetId]?.ownerId === user.id
+          ? mod.selectedAssetId
+          : undefined;
+      const chosenId = mod.composedAssetId || selectedId || latestDoneAssetForModule(project, mod.id);
       if (!chosenId || studio.store.data.assets[chosenId]?.ownerId !== user.id) {
         const missing: MediaQaReport = {
           score: 0,

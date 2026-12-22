@@ -13,6 +13,7 @@ import {
   Empty,
   Input,
   Progress,
+  Segmented,
   Select,
   Space,
   Spin,
@@ -24,14 +25,20 @@ import {
   CopyOutlined,
   DownloadOutlined,
   ExpandOutlined,
+  HolderOutlined,
   LockOutlined,
   ReloadOutlined,
+  SunOutlined,
+  ThunderboltOutlined,
 } from "@ant-design/icons";
 import { assetPreviewUrl, assetUrl, stateText, type Item } from "../api";
 import {
   FLATLAY_SLOT_CONFIG,
   PURE_DATA_TYPES,
+  QUICK_TWEAK_CHIPS,
   RUNNING_STATUSES,
+  activeRawAssetForModule,
+  doneJobsForModule,
   latestJobForModule,
   type EditorialPackPayload,
 } from "./types";
@@ -43,6 +50,7 @@ export interface GenerateStepProps {
   selectedModule?: Item;
   setSelectedModuleId: (id: string) => void;
   patchModule: (id: string, updater: (m: Item) => Item) => void;
+  reorderModules: (sourceId: string, targetId: string) => void;
   isModelRetouch: boolean;
   imageModelConfigured: boolean;
   stats: {
@@ -71,6 +79,7 @@ export function GenerateStep(props: GenerateStepProps) {
     selectedModule,
     setSelectedModuleId,
     patchModule,
+    reorderModules,
     isModelRetouch,
     imageModelConfigured,
     stats,
@@ -86,6 +95,9 @@ export function GenerateStep(props: GenerateStepProps) {
 
   const [packBusy, setPackBusy] = useState(false);
   const [loadedAssetId, setLoadedAssetId] = useState<string>("");
+  const [viewLayout, setViewLayout] = useState<"focus" | "overview">("focus");
+  const [draggingId, setDraggingId] = useState<string>("");
+  const [dragOverId, setDragOverId] = useState<string>("");
   const preloadedIdsRef = useRef<Set<string>>(new Set());
 
   const parseSheetModule = useMemo(
@@ -101,8 +113,13 @@ export function GenerateStep(props: GenerateStepProps) {
   const selectedJob = selectedModule
     ? latestJobForModule(outputs, selectedModule.id)
     : undefined;
-  const selectedRawAsset =
-    selectedJob?.status === "done" ? selectedJob.outputAssetId : undefined;
+  const selectedRawAsset = activeRawAssetForModule(selectedModule, outputs);
+  const moduleHistory = useMemo(
+    () => (selectedModule ? doneJobsForModule(outputs, selectedModule.id) : []),
+    [outputs, selectedModule],
+  );
+  const styleAnchorId = String(draft.editorialConfig?.styleAnchorAssetId || "");
+  const isCurrentStyleAnchor = Boolean(selectedRawAsset && styleAnchorId === selectedRawAsset);
 
   const isPreviewLoading = Boolean(selectedRawAsset && loadedAssetId !== selectedRawAsset);
 
@@ -228,31 +245,56 @@ export function GenerateStep(props: GenerateStepProps) {
 
   return (
     <>
-      {/* 顶部两步出图引导条（产品解析图先行锁死细节） */}
+      {/* 顶部两步出图引导条（支持一键全托管自动衔接：解析图 → 全套分镜） */}
       {parseSheetModule && (
         <div className={`dst-parse-guide${parseSheetDoneId ? " is-locked" : ""}`}>
           <div className="dst-parse-guide-left">
-            {parseSheetDoneId ? (
+            {draft.autoPilotPending ? (
+              <>
+                <Spin size="small" />
+                <div>
+                  <strong>全托管生成进行中：解析图完成后将自动衔接其余分镜…</strong>
+                  <span>你可以放心切去处理其他工作，回来直接查看全套成品。</span>
+                </div>
+              </>
+            ) : parseSheetDoneId ? (
               <>
                 <CheckCircleFilled style={{ color: "#22c55e", fontSize: 18 }} />
                 <div>
-                  <strong>产品解析图已锁死 · 自动锚定全套详情页与主图</strong>
-                  <span>已作为最高优先级参考图注入所有后续屏，确保色差、版型、辅料零走样。</span>
+                  <strong>产品解析图已锁死 · {styleAnchorId ? "已启用双锚点（结构 + 光影）" : "自动锚定全套详情页与主图"}</strong>
+                  <span>已作为最高优先级参考图注入后续屏；选中最满意的一屏可点击「设为全套光影基准」进一步锁色调。</span>
                 </div>
               </>
             ) : (
               <>
                 <LockOutlined style={{ color: "var(--app-accent)", fontSize: 18 }} />
                 <div>
-                  <strong>推荐第一步：先生成「产品多视角解析图 (16:9)」锁死细节</strong>
-                  <span>AI 先剥离杂物提取正/背/侧与关键工艺微距，生成后再批量出其余屏效果提升最显著。</span>
+                  <strong>推荐：点击「一键全托管生成」自动先锁解析图再出全套</strong>
+                  <span>系统自动先跑 16:9 解析图剥离杂物并锁死细节，完成后自动无缝衔接并发生成其余分镜。</span>
                 </div>
               </>
             )}
           </div>
           <Space size={8} wrap>
+            {!parseSheetDoneId && (
+              <Button
+                type="primary"
+                icon={<ThunderboltOutlined />}
+                disabled={!imageModelConfigured || Boolean(draft.autoPilotPending)}
+                loading={busy === "generate"}
+                onClick={() =>
+                  void runAction(
+                    "generate",
+                    { autoPilot: true },
+                    "已启动全托管流水线：先生成解析图，完成后自动续接其余全部屏",
+                  )
+                }
+              >
+                一键全托管生成
+              </Button>
+            )}
             <Button
-              type={parseSheetDoneId ? "default" : "primary"}
+              type={parseSheetDoneId ? "default" : "text"}
               disabled={!imageModelConfigured}
               loading={busy === "generate"}
               onClick={() =>
@@ -263,7 +305,7 @@ export function GenerateStep(props: GenerateStepProps) {
                 )
               }
             >
-              {parseSheetDoneId ? "重绘解析图" : "① 先生成解析图"}
+              {parseSheetDoneId ? "重绘解析图" : "仅生成解析图"}
             </Button>
             <Button
               type={parseSheetDoneId ? "primary" : "default"}
@@ -277,7 +319,7 @@ export function GenerateStep(props: GenerateStepProps) {
                 )
               }
             >
-              ② 批量生成其余全部
+              {parseSheetDoneId ? "批量生成其余全部" : "跳过并全部生成"}
             </Button>
           </Space>
         </div>
@@ -403,8 +445,17 @@ export function GenerateStep(props: GenerateStepProps) {
           {stats.failed > 0 && <span style={{ color: "#ef4444" }}>失败 {stats.failed}</span>}
           {stats.dataCards > 0 && <span>含 {stats.dataCards} 屏免 AI 数据卡</span>}
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 260 }}>
-          <Progress percent={stats.pct} size="small" style={{ flex: 1, margin: 0 }} />
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 260, flexWrap: "wrap" }}>
+          <Segmented
+            size="small"
+            value={viewLayout}
+            onChange={(v) => setViewLayout(v as "focus" | "overview")}
+            options={[
+              { value: "focus", label: "单屏精调" },
+              { value: "overview", label: "长图鸟瞰" },
+            ]}
+          />
+          <Progress percent={stats.pct} size="small" style={{ flex: 1, minWidth: 80, margin: 0 }} />
           <Button
             size="small"
             loading={busy === "compile"}
@@ -453,9 +504,70 @@ export function GenerateStep(props: GenerateStepProps) {
         <div className="dst-canvas-stage">
           <Empty description="尚未策划模块，请返回第一步点击「策划并进入下一步」" />
         </div>
+      ) : viewLayout === "overview" ? (
+        <div className="dst-overview-grid">
+          {modules.map((mod) => {
+            const aid = activeRawAssetForModule(mod, outputs);
+            const isAnchor = Boolean(aid && aid === styleAnchorId);
+            const isPureData = draft.renderMode === "layered" && PURE_DATA_TYPES.has(mod.type);
+            return (
+              <div
+                key={mod.id}
+                className={`dst-overview-card${mod.enabled === false ? " is-disabled" : ""}${isAnchor ? " is-anchor" : ""}`}
+                onClick={() => {
+                  setSelectedModuleId(mod.id);
+                  setViewLayout("focus");
+                }}
+              >
+                <div className="dst-overview-thumb">
+                  {aid ? (
+                    <img src={assetPreviewUrl(aid)} alt={mod.name} loading="lazy" decoding="async" />
+                  ) : (
+                    <div className="dst-overview-empty">
+                      {isPureData ? "矢量规格卡（免费渲染）" : "待生成"}
+                    </div>
+                  )}
+                  {isAnchor && <span className="dst-overview-badge">光影基准</span>}
+                </div>
+                <div className="dst-overview-meta">
+                  <strong title={mod.name}>{mod.name}</strong>
+                  <Space size={4} onClick={(e) => e.stopPropagation()}>
+                    {aid && mod.type !== "parse_sheet" && !PURE_DATA_TYPES.has(mod.type) && (
+                      <Tooltip title="设为全套光影基准">
+                        <Button
+                          size="small"
+                          type={isAnchor ? "primary" : "text"}
+                          icon={<SunOutlined />}
+                          onClick={() =>
+                            window.dispatchEvent(
+                              new CustomEvent("xuti-detail-style-anchor", {
+                                detail: { assetId: isAnchor ? undefined : aid },
+                              }),
+                            )
+                          }
+                        />
+                      </Tooltip>
+                    )}
+                    <Tooltip title="重绘此屏">
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<ReloadOutlined />}
+                        disabled={!imageModelConfigured || isPureData}
+                        onClick={() =>
+                          void runAction("generate", { moduleId: mod.id }, `已重新提交 ${mod.name}`)
+                        }
+                      />
+                    </Tooltip>
+                  </Space>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       ) : (
         <div className="dst-workspace-grid-3">
-          {/* 左栏：分组分镜列表 */}
+          {/* 左栏：支持拖拽排序的分组分镜列表 */}
           <div className="dst-card" style={{ padding: 10 }}>
             <div className="dst-module-list">
               {groupedModules.map((group) => (
@@ -475,12 +587,38 @@ export function GenerateStep(props: GenerateStepProps) {
                             : isPureData
                               ? "is-data"
                               : "";
+                    const isDraggable = mod.type !== "parse_sheet";
                     return (
                       <div
                         key={mod.id}
-                        className={`dst-module-row${selectedModule?.id === mod.id ? " is-selected" : ""}`}
+                        draggable={isDraggable}
+                        onDragStart={() => {
+                          if (isDraggable) setDraggingId(mod.id);
+                        }}
+                        onDragOver={(e) => {
+                          if (!draggingId || !isDraggable || draggingId === mod.id) return;
+                          e.preventDefault();
+                          setDragOverId(mod.id);
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverId === mod.id) setDragOverId("");
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (draggingId && isDraggable && draggingId !== mod.id) {
+                            reorderModules(draggingId, mod.id);
+                          }
+                          setDraggingId("");
+                          setDragOverId("");
+                        }}
+                        onDragEnd={() => {
+                          setDraggingId("");
+                          setDragOverId("");
+                        }}
+                        className={`dst-module-row${selectedModule?.id === mod.id ? " is-selected" : ""}${dragOverId === mod.id ? " is-drag-over" : ""}`}
                         onClick={() => setSelectedModuleId(mod.id)}
                       >
+                        {isDraggable && <HolderOutlined className="dst-drag-handle" />}
                         <Checkbox
                           checked={mod.enabled !== false}
                           onClick={(e) => e.stopPropagation()}
@@ -601,6 +739,15 @@ export function GenerateStep(props: GenerateStepProps) {
                         <span className="dst-bind-thumb-tag">解析锚点</span>
                       </div>
                     )}
+                    {styleAnchorId &&
+                      selectedModule.type !== "parse_sheet" &&
+                      selectedRawAsset !== styleAnchorId &&
+                      styleAnchorId !== parseSheetDoneId && (
+                        <div className="dst-bind-thumb is-selected is-locked-anchor">
+                          <img src={assetPreviewUrl(styleAnchorId)} alt="光影基准" decoding="async" />
+                          <span className="dst-bind-thumb-tag">光影基准</span>
+                        </div>
+                      )}
                     {candidatePool.map((item) => {
                       const selected = currentBound.includes(item.id);
                       return (
@@ -637,10 +784,60 @@ export function GenerateStep(props: GenerateStepProps) {
               );
             })()}
 
+            {/* 单屏多版本抽卡历史对比条 */}
+            {selectedModule && moduleHistory.length > 1 && (
+              <div className="dst-history-strip">
+                <span className="dst-history-label">版本抽卡（点击切换采用）：</span>
+                <div className="dst-history-items">
+                  {moduleHistory.map((h) => {
+                    const active = selectedRawAsset === h.outputAssetId;
+                    return (
+                      <button
+                        key={h.id}
+                        type="button"
+                        className={`dst-history-thumb${active ? " is-active" : ""}`}
+                        onClick={() => {
+                          patchModule(selectedModule.id, (m) => ({
+                            ...m,
+                            selectedAssetId: h.outputAssetId,
+                          }));
+                          onSuccess(`已切换「${selectedModule.name}」为版本 v${h.version}`);
+                        }}
+                      >
+                        <img src={assetPreviewUrl(h.outputAssetId)} alt={`v${h.version}`} decoding="async" />
+                        <span>v{h.version}{active ? " ✓" : ""}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {selectedModule && (
               <Space wrap>
                 {selectedRawAsset && (
                   <>
+                    {selectedModule.type !== "parse_sheet" &&
+                      !PURE_DATA_TYPES.has(selectedModule.type) && (
+                        <Tooltip title="其余分镜自动沿用此屏的色温、影调与光影氛围">
+                          <Button
+                            type={isCurrentStyleAnchor ? "primary" : "default"}
+                            icon={<SunOutlined />}
+                            onClick={() => {
+                              const nextAnchor = isCurrentStyleAnchor ? undefined : selectedRawAsset;
+                              patchModule(selectedModule.id, (m) => m);
+                              // 触发顶层更新 editorialConfig.styleAnchorAssetId
+                              window.dispatchEvent(
+                                new CustomEvent("xuti-detail-style-anchor", {
+                                  detail: { assetId: nextAnchor },
+                                }),
+                              );
+                            }}
+                          >
+                            {isCurrentStyleAnchor ? "已设为光影基准" : "设为光影基准"}
+                          </Button>
+                        </Tooltip>
+                      )}
                     <Button
                       icon={<ExpandOutlined />}
                       href={assetUrl(selectedRawAsset)}
@@ -758,9 +955,36 @@ export function GenerateStep(props: GenerateStepProps) {
             )}
 
             {selectedModule && (
+              <div className="dst-quick-tweaks" role="group" aria-label="快捷微调">
+                {QUICK_TWEAK_CHIPS.map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    className="dst-tweak-chip"
+                    onClick={() =>
+                      patchModule(selectedModule.id, (m) => {
+                        const prev = String(m.prompt_overrides?.positive || "").trim();
+                        if (prev.includes(chip.text)) return m;
+                        return {
+                          ...m,
+                          prompt_overrides: {
+                            ...m.prompt_overrides,
+                            positive: prev ? `${prev}；${chip.text}` : chip.text,
+                          },
+                        };
+                      })
+                    }
+                  >
+                    + {chip.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {selectedModule && (
               <Input.TextArea
                 rows={2}
-                placeholder="补充本屏个性化指令（可选，如：窗边手捧青瓷茶盏）"
+                placeholder="补充本屏个性化指令（或直接点上方微调胶囊）"
                 value={selectedModule.prompt_overrides?.positive || ""}
                 onChange={(e) =>
                   patchModule(selectedModule.id, (m) => ({

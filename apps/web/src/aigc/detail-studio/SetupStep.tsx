@@ -40,13 +40,17 @@ import {
   inferSizeChart,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-editorial-engine.mjs";
 import {
+  CATEGORY_OPTIONS,
   FLATLAY_SLOT_CONFIG,
   PLATFORM_OPTIONS,
+  PRIMARY_PLATFORM_VALUES,
   STYLE_PRESETS,
   XUTI_DEMO_PATCH,
   normalizeFlatlay,
+  type DefaultPresetSummary,
   type FlatlaySlot,
   type LibraryTab,
+  type ProductCategoryId,
 } from "./types";
 
 export interface SetupStepProps {
@@ -101,6 +105,11 @@ export interface SetupStepProps {
     defaultDesc?: string,
   ) => void;
   removeLinkedKnowledge: (noteId: string, title: string) => void;
+  defaultPreset?: DefaultPresetSummary | null;
+  saveDefaultPreset: () => Promise<void>;
+  applyDefaultPreset: () => Promise<void>;
+  runVisionAutofill: () => Promise<void>;
+  openBatchModal: () => void;
   runAction: (action: string, input?: Item, successText?: string) => Promise<unknown>;
   onError: (msg: string) => void;
   onSuccess: (msg: string) => void;
@@ -141,6 +150,11 @@ export function SetupStep(props: SetupStepProps) {
     saveBrandGroup,
     openSyncVault,
     removeLinkedKnowledge,
+    defaultPreset,
+    saveDefaultPreset,
+    applyDefaultPreset,
+    runVisionAutofill,
+    openBatchModal,
     runAction,
     onError,
     onSuccess,
@@ -148,6 +162,10 @@ export function SetupStep(props: SetupStepProps) {
 
   const editorial = draft.editorialConfig || {};
   const personFit = draft.personFit || {};
+  const productCategory = (editorial.productCategory || "apparel") as ProductCategoryId;
+  const activeCategoryMeta =
+    CATEGORY_OPTIONS.find((c) => c.id === productCategory) || CATEGORY_OPTIONS[0];
+  const isApparel = activeCategoryMeta.id === "apparel";
 
   // 实时计算非遗/天然纤维触发结果、衣长落点与国标尺码表
   const liveTriggers = useMemo(() => evaluateCraftTriggers(draft), [draft]);
@@ -254,6 +272,26 @@ export function SetupStep(props: SetupStepProps) {
           </Button>
         </div>
         <Space size={8} wrap>
+          {defaultPreset && (
+            <Tooltip title={`保存于 ${new Date(defaultPreset.savedAt).toLocaleDateString()} · 含 ${defaultPreset.counts.brand} 品牌 / ${defaultPreset.counts.person} 模特 / ${defaultPreset.counts.scene} 场景`}>
+              <Button
+                type="dashed"
+                loading={busy === "apply-preset"}
+                onClick={() => void applyDefaultPreset()}
+              >
+                套用我的默认预设
+              </Button>
+            </Tooltip>
+          )}
+          <Button
+            loading={busy === "save-preset"}
+            onClick={() => void saveDefaultPreset()}
+          >
+            存为默认预设
+          </Button>
+          <Button onClick={openBatchModal}>
+            批量建多款
+          </Button>
           <Button icon={<ExperimentOutlined />} onClick={applyDemo}>
             载入序缇香云纱示例
           </Button>
@@ -305,6 +343,34 @@ export function SetupStep(props: SetupStepProps) {
         </div>
       )}
 
+      {/* P2 顶层 6 大全品类选择器：切换联动视角标签、默认美学与规格表 */}
+      <div className="dst-category-bar" role="radiogroup" aria-label="商品类目">
+        <span className="dst-category-label">商品类目</span>
+        <div className="dst-style-chips">
+          {CATEGORY_OPTIONS.map((cat) => {
+            const active = activeCategoryMeta.id === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                className={`dst-style-chip${active ? " is-active" : ""}`}
+                onClick={() => {
+                  const st = STYLE_PRESETS.find((s) => s.id === cat.defaultStylePreset);
+                  patchEditorial({
+                    productCategory: cat.id,
+                    ...(st ? { visualStylePreset: st.id, visualStyleKeywords: st.keywords } : {}),
+                  });
+                }}
+              >
+                {cat.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <div className="dst-setup-grid">
         {/* 左栏：素材映射 [图A]~[图D] + 4 个核心必填项 */}
         <section className="dst-card">
@@ -332,27 +398,42 @@ export function SetupStep(props: SetupStepProps) {
             </div>
           </div>
 
-          <div className="aigc-upload-grid" style={{ marginBottom: 18 }}>
-            {/* [图D] 产品实拍 */}
+          {/* 主次分层：图D 产品实拍通栏为主，图C/图B/图A 紧凑三列置于下方 */}
+          <div style={{ marginBottom: 14 }}>
             {!isModelRetouch ? (
-              <div className="aigc-asset-input">
+              <div className="aigc-asset-input dst-primary-dropzone">
                 <div className="aigc-field-head">
                   <div className="aigc-field-label">
-                    <span className="dst-ref-tag">图D</span> 产品实拍（正/背/侧/细节）
+                    <span className="dst-ref-tag">图D</span> 产品实拍（主素材 · 支持一次多选拖入）
                   </div>
-                  <Button
-                    size="small"
-                    type="text"
-                    icon={<SkinOutlined />}
-                    onClick={() =>
-                      openLibraryModal("creative", {
-                        creativeTarget: "product",
-                        flatlaySlot: activeFlatlaySlot,
-                      })
-                    }
-                  >
-                    服饰库
-                  </Button>
+                  <Space size={4}>
+                    <Tooltip title="调用多模态视觉模型自动识别主色/材质/品类/卖点并自动归类正背侧细节">
+                      <Button
+                        size="small"
+                        type="primary"
+                        ghost
+                        icon={<ExperimentOutlined />}
+                        loading={busy === "vision-autofill"}
+                        disabled={flatlayItems.length === 0 && !(draft.assets?.product?.length)}
+                        onClick={() => void runVisionAutofill()}
+                      >
+                        AI 识图填料
+                      </Button>
+                    </Tooltip>
+                    <Button
+                      size="small"
+                      type="text"
+                      icon={<SkinOutlined />}
+                      onClick={() =>
+                        openLibraryModal("creative", {
+                          creativeTarget: "product",
+                          flatlaySlot: activeFlatlaySlot,
+                        })
+                      }
+                    >
+                      服饰库
+                    </Button>
+                  </Space>
                 </div>
 
                 <div className="dst-flatlay-pills" role="tablist" aria-label="默认上传视角">
@@ -369,7 +450,7 @@ export function SetupStep(props: SetupStepProps) {
                         className={`dst-flatlay-pill${active ? " is-active" : ""}`}
                         onClick={() => setActiveFlatlaySlot(slot.key)}
                       >
-                        {slot.shortLabel}
+                        {activeCategoryMeta.slotLabels[slot.key] || slot.shortLabel}
                         {count > 0 ? ` ${count}` : ""}
                       </button>
                     );
@@ -435,10 +516,11 @@ export function SetupStep(props: SetupStepProps) {
                   </div>
                 )}
 
-                <Upload
+                <Upload.Dragger
                   multiple
                   accept=".jpg,.jpeg,.png,.webp"
                   showUploadList={false}
+                  style={{ padding: "8px 0", background: "rgba(255,255,255,0.02)", borderColor: "var(--app-glass-border-strong)" }}
                   beforeUpload={async (file) => {
                     if (file.size > 20 * 1024 * 1024) {
                       onError("单个文件须小于 20 MB");
@@ -460,11 +542,18 @@ export function SetupStep(props: SetupStepProps) {
                     return false;
                   }}
                 >
-                  <Button icon={<UploadOutlined />} loading={flatlayUploading > 0}>
-                    上传{activeSlotMeta.shortLabel}图（多选）
-                  </Button>
-                </Upload>
-                <small>点击图片标签可一键切换视角 · 强锁定版型与细节</small>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10 }}>
+                    <UploadOutlined style={{ fontSize: 16, color: "var(--app-accent)" }} />
+                    <span style={{ fontSize: 13 }}>
+                      {flatlayUploading > 0
+                        ? `正在上传 ${flatlayUploading} 张…`
+                        : `拖拽或点击上传「${activeSlotMeta.shortLabel}」实拍图（支持多选）`}
+                    </span>
+                  </div>
+                  <small style={{ display: "block", marginTop: 4, opacity: 0.65 }}>
+                    点击图片角标可切换 正面 / 背面 / 侧面 / 细节 · 单个 ≤ 20 MB
+                  </small>
+                </Upload.Dragger>
               </div>
             ) : (
               <AssetInput
@@ -493,6 +582,9 @@ export function SetupStep(props: SetupStepProps) {
                 }
               />
             )}
+          </div>
+
+          <div className="dst-aux-assets-row" style={{ marginBottom: 18 }}>
 
             {/* [图C] 固定模特 */}
             <AssetInput
@@ -755,11 +847,33 @@ export function SetupStep(props: SetupStepProps) {
         <section className="dst-card">
           <div className="dst-card-head">
             <h3>2. 目标平台与出图规格</h3>
-            <span className="dst-est-pill">预计 {totalEst} 张 · {stagesEst} 阶段</span>
+            <Space size={8}>
+              <Select<string>
+                size="small"
+                placeholder="更多平台"
+                style={{ width: 132 }}
+                value={PRIMARY_PLATFORM_VALUES.has(draft.platformPreset) ? undefined : draft.platformPreset}
+                options={PLATFORM_OPTIONS.filter((o) => !PRIMARY_PLATFORM_VALUES.has(o.value)).map((o) => ({
+                  value: o.value,
+                  label: o.label,
+                }))}
+                onChange={(val) => {
+                  const found = PLATFORM_OPTIONS.find((o) => o.value === val);
+                  if (found) {
+                    patch({
+                      platformPreset: found.value,
+                      outputRatios: { ...draft.outputRatios, ...found.ratios },
+                      mainImageCount: found.mainImageCount,
+                    });
+                  }
+                }}
+              />
+              <span className="dst-est-pill">预计 {totalEst} 张 · {stagesEst} 阶段</span>
+            </Space>
           </div>
 
-          <div className="dst-platform-grid">
-            {PLATFORM_OPTIONS.map((opt) => (
+          <div className="dst-preset-grid" style={{ marginBottom: 10 }}>
+            {PLATFORM_OPTIONS.filter((o) => PRIMARY_PLATFORM_VALUES.has(o.value)).map((opt) => (
               <button
                 key={opt.value}
                 type="button"
@@ -787,8 +901,8 @@ export function SetupStep(props: SetupStepProps) {
               className={`dst-choice-card${draft.renderMode === "direct" ? " is-selected" : ""}`}
               onClick={() => patch({ renderMode: "direct" })}
             >
-              <strong>高定 AI 一体直出</strong>
-              <span>杂志海报感最强，适合 GPT Image 2 / Nano Banana 直接出成品</span>
+              <strong>高定 AI 一体直出（推荐大片）</strong>
+              <span>杂志海报融合感最强，直接输出成品级光影与排版</span>
             </button>
             <button
               type="button"
@@ -796,7 +910,7 @@ export function SetupStep(props: SetupStepProps) {
               onClick={() => patch({ renderMode: "layered" })}
             >
               <strong>图文分层精修（推荐改字）</strong>
-              <span>AI 只画纯净无字底图，文字/尺码表矢量叠加，零错字免费改</span>
+              <span>AI 只画纯净无字底图，文字/三线表矢量叠加，零错字免费改</span>
             </button>
           </div>
 
@@ -870,8 +984,82 @@ export function SetupStep(props: SetupStepProps) {
             items={[
               {
                 key: "fit",
-                label: "身型衣长落点 & 国标尺码智能推算（服饰推荐）",
-                children: (
+                label: isApparel
+                  ? "身型衣长落点 & 国标尺码智能推算（服饰推荐）"
+                  : `物理尺寸与核心规格参数表（${activeCategoryMeta.label}）`,
+                children: !isApparel ? (
+                  <Form layout="vertical" size="small">
+                    <div className="dst-quick-tweaks" style={{ marginBottom: 10 }}>
+                      {activeCategoryMeta.specFields.map((fieldName) => (
+                        <button
+                          key={fieldName}
+                          type="button"
+                          className="dst-tweak-chip"
+                          onClick={() => {
+                            const prev: Array<{ name: string; value: string }> = draft.product?.truthFields || [];
+                            if (prev.some((f) => f.name === fieldName)) return;
+                            patch({
+                              product: {
+                                ...draft.product,
+                                truthFields: [...prev, { name: fieldName, value: "" }],
+                              },
+                            });
+                          }}
+                        >
+                          + {fieldName}
+                        </button>
+                      ))}
+                    </div>
+                    {(draft.product?.truthFields || []).map((row: { name: string; value: string }, idx: number) => (
+                      <div key={idx} className="dst-table-row">
+                        <Input
+                          value={row.name}
+                          placeholder="参数名"
+                          onChange={(e) => {
+                            const next = [...(draft.product?.truthFields || [])];
+                            next[idx] = { ...next[idx], name: e.target.value };
+                            patch({ product: { ...draft.product, truthFields: next } });
+                          }}
+                        />
+                        <Input
+                          value={row.value}
+                          placeholder="参数值（勿编造）"
+                          onChange={(e) => {
+                            const next = [...(draft.product?.truthFields || [])];
+                            next[idx] = { ...next[idx], value: e.target.value };
+                            patch({ product: { ...draft.product, truthFields: next } });
+                          }}
+                        />
+                        <Button
+                          type="text"
+                          size="small"
+                          icon={<DeleteOutlined />}
+                          onClick={() =>
+                            patch({
+                              product: {
+                                ...draft.product,
+                                truthFields: (draft.product?.truthFields || []).filter((_: unknown, i: number) => i !== idx),
+                              },
+                            })
+                          }
+                        />
+                      </div>
+                    ))}
+                    <Button
+                      size="small"
+                      onClick={() =>
+                        patch({
+                          product: {
+                            ...draft.product,
+                            truthFields: [...(draft.product?.truthFields || []), { name: "", value: "" }],
+                          },
+                        })
+                      }
+                    >
+                      添加规格行
+                    </Button>
+                  </Form>
+                ) : (
                   <Form layout="vertical" size="small">
                     <div className="dst-form-row">
                       <Form.Item label="模特身高 (cm)">

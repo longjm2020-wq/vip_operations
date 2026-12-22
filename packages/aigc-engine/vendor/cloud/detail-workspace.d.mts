@@ -27,6 +27,7 @@ export function compileDetailPrompts(
       roleLegend: string[];
       stylingAnchor: string;
       parseSheetAssetId: string | null;
+      styleAnchorAssetId?: string | null;
     };
     hemlineDrop: any;
     sizeChart: any;
@@ -41,5 +42,6 @@ export function queueDetailImages(
   id: string,
   onlyModuleId?: string,
   onlyStage?: number,
+  options?: { autoPilot?: boolean },
 ): Promise<any[]>;
 export function processDetailJobs(store: any, config: any): Promise<void>;

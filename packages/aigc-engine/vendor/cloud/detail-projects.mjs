@@ -70,9 +70,14 @@ export async function changeDetailProjectState(store, user, id, action) {
 
 export function detailProjectAssetPaths(project) {
   const paths = new Set();
+  if (project?.editorialConfig?.styleAnchorAssetId) paths.add(project.editorialConfig.styleAnchorAssetId);
   for (const snapshot of [project, ...(project.versions || []).map(version => version.snapshot)]) {
+    if (snapshot?.editorialConfig?.styleAnchorAssetId) paths.add(snapshot.editorialConfig.styleAnchorAssetId);
     for (const ids of Object.values(snapshot?.assets || {})) for (const id of ids) paths.add(id);
-    for (const module of snapshot?.modules || []) for (const ids of Object.values(module.asset_bindings || {})) for (const id of ids) paths.add(id);
+    for (const module of snapshot?.modules || []) {
+      if (module?.selectedAssetId) paths.add(module.selectedAssetId);
+      for (const ids of Object.values(module.asset_bindings || {})) for (const id of ids) paths.add(id);
+    }
   }
   for (const job of project.jobs || []) { if (job.outputAssetId) paths.add(job.outputAssetId); for (const id of job.unit?.bound_assets || []) paths.add(id); }
   return paths;

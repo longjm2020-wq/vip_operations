@@ -86,6 +86,80 @@ export const GROUP_KIND_LABELS: Record<string, string> = {
   scene: "场景",
 };
 
+export type ProductCategoryId = "apparel" | "jewelry" | "beauty" | "electronics" | "home" | "food";
+
+/** 6 大全品类选择器配置（切换联动视角标签、默认美学风格与参数表） */
+export const CATEGORY_OPTIONS: ReadonlyArray<{
+  id: ProductCategoryId;
+  label: string;
+  defaultStylePreset: string;
+  slotLabels: Record<FlatlaySlot, string>;
+  specFields: string[];
+}> = [
+  {
+    id: "apparel",
+    label: "服饰鞋帽",
+    defaultStylePreset: "morandi_orient",
+    slotLabels: { front: "正面", back: "背面", side: "侧面", detail: "细节" },
+    specFields: ["面料成分", "克重", "版型", "洗护建议"],
+  },
+  {
+    id: "jewelry",
+    label: "珠宝配饰",
+    defaultStylePreset: "morandi_orient",
+    slotLabels: { front: "正视主图", back: "背面工艺", side: "立体侧影", detail: "镶嵌微距" },
+    specFields: ["材质成色", "宝石/珍珠规格", "链长/尺寸", "总重量(g)", "保养建议"],
+  },
+  {
+    id: "beauty",
+    label: "美妆护肤",
+    defaultStylePreset: "urban_luxury",
+    slotLabels: { front: "瓶身正面", back: "成分背标", side: "侧面质感", detail: "质地/滴管" },
+    specFields: ["净含量/容量", "核心活性成分", "适用肤质", "使用方法", "保质期"],
+  },
+  {
+    id: "electronics",
+    label: "3C 数码",
+    defaultStylePreset: "studio_minimal",
+    slotLabels: { front: "主机正面", back: "背面/散热", side: "接口/厚度", detail: "细节/配件" },
+    specFields: ["尺寸(mm)", "重量(g)", "核心芯片/参数", "接口/续航", "包装清单"],
+  },
+  {
+    id: "home",
+    label: "家居百货",
+    defaultStylePreset: "french_relaxed",
+    slotLabels: { front: "整体外观", back: "背面/底部", side: "侧面比例", detail: "肌理细节" },
+    specFields: ["长×宽×高(cm)", "主要材质", "重量", "适用空间", "清洁养护"],
+  },
+  {
+    id: "food",
+    label: "食品礼盒",
+    defaultStylePreset: "morandi_orient",
+    slotLabels: { front: "礼盒正面", back: "营养背标", side: "开盒侧景", detail: "食材特写" },
+    specFields: ["净含量/规格", "原料产地", "配料表", "保质期", "储存方式"],
+  },
+];
+
+/** 常用 4 平台快选（其余收纳到「更多平台」下拉，减少第 1 步视觉密度） */
+export const PRIMARY_PLATFORM_VALUES = new Set(["taobao", "vipshop", "douyin", "xiaohongshu"]);
+
+/** 第 2 步单屏快捷微调胶囊（免手写长提示词） */
+export const QUICK_TWEAK_CHIPS = [
+  { label: "留白更大", text: "进一步加大画面四周负空间呼吸留白，构图更克制空灵" },
+  { label: "光线更柔和", text: "使用更柔和漫射的自然窗光，暗部过渡细腻柔和" },
+  { label: "去掉画面文字", text: "画面保持 100% 纯摄影无任何文字、角标与线条框" },
+  { label: "放大工艺细节", text: "重点呈现面料织纹、钉珠、系带与走线的真实微距光泽" },
+  { label: "衣摆更显修长", text: "优化构图视角略低平视，自然拉长人物比例与垂坠感" },
+  { label: "背景更极简", text: "背景进一步简化为纯净微水泥/宣纸白肌理，去除多余摆件" },
+] as const;
+
+export interface DefaultPresetSummary {
+  savedAt: string;
+  platformPreset: string;
+  brand?: { name?: string; tone?: string };
+  counts: { brand: number; person: number; scene: number };
+}
+
 /** 9 大主流电商平台快选规格 */
 export const PLATFORM_OPTIONS = [
   {
@@ -274,6 +348,21 @@ export function latestJobForModule(jobs: Item[], moduleId: string): Item | undef
         String(a.completedAt || a.createdAt || ""),
       ),
     )[0];
+}
+
+/** 获取指定模块所有已完成的历史版本（按版本升序排列，供抽卡画廊对比切换） */
+export function doneJobsForModule(jobs: Item[], moduleId: string): Item[] {
+  return jobs
+    .filter((j) => j.moduleId === moduleId && j.status === "done" && Boolean(j.outputAssetId))
+    .sort((a, b) => Number(a.version || 0) - Number(b.version || 0));
+}
+
+/** 解析模块当前生效的原始底图 ID（优先用户抽卡选中的 selectedAssetId） */
+export function activeRawAssetForModule(mod: Item | undefined, jobs: Item[]): string | undefined {
+  if (!mod) return undefined;
+  if (mod.selectedAssetId) return String(mod.selectedAssetId);
+  const latest = latestJobForModule(jobs, mod.id);
+  return latest?.status === "done" ? latest.outputAssetId : undefined;
 }
 
 export function normalizeFlatlay(raw?: Item): Record<FlatlaySlot, string[]> {

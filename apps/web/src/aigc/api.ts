@@ -181,7 +181,7 @@ export const stateText: Record<string, string> = {
 export const detailDraft = (framework = "detail-default") => ({
   name: "未命名电商项目",
   mode: "autonomous",
-  renderMode: "layered",
+  renderMode: "direct",
   productionMode: "flatlay_ai",
   platformPreset: "taobao",
   outputTypes: [framework === "main-six" ? "main_image" : "detail_page"],

@@ -12,17 +12,19 @@ import {
   Input,
   Segmented,
   Space,
+  Upload,
 } from "antd";
 import {
   DeleteOutlined,
   DownloadOutlined,
   PlusOutlined,
+  UploadOutlined,
 } from "@ant-design/icons";
 import { assetPreviewUrl, assetUrl, type Item } from "../api";
 import {
   PURE_DATA_TYPES,
   THEME_OPTIONS,
-  latestJobForModule,
+  activeRawAssetForModule,
   type QaSummaryPayload,
 } from "./types";
 
@@ -45,6 +47,7 @@ export interface ComposeStepProps {
   qaOnlyIssues: boolean;
   localFolderConnected: boolean;
   localComposedPreviews: Record<string, string>;
+  replaceModuleImage: (moduleId: string, file: File) => Promise<void>;
   runAction: (action: string, input?: Item, successText?: string) => Promise<unknown>;
 }
 
@@ -68,6 +71,7 @@ export function ComposeStep(props: ComposeStepProps) {
     qaOnlyIssues,
     localFolderConnected,
     localComposedPreviews,
+    replaceModuleImage,
     runAction,
   } = props;
 
@@ -92,11 +96,7 @@ export function ComposeStep(props: ComposeStepProps) {
     (m) => m.id.startsWith("MAIN-") || m.type === "main",
   );
 
-  const selectedJob = selectedModule
-    ? latestJobForModule(outputs, selectedModule.id)
-    : undefined;
-  const selectedRawAsset =
-    selectedJob?.status === "done" ? selectedJob.outputAssetId : undefined;
+  const selectedRawAsset = activeRawAssetForModule(selectedModule, outputs);
   const selectedPreviewAsset =
     previewMode === "composed"
       ? selectedModule?.composedAssetId || selectedRawAsset
@@ -129,8 +129,7 @@ export function ComposeStep(props: ComposeStepProps) {
 
         <div className={viewScope === "main" ? "dst-main-grid-stage" : "dst-phone-frame"}>
           {scopedModules.map((mod) => {
-            const job = latestJobForModule(outputs, mod.id);
-            const rawId = job?.status === "done" ? job.outputAssetId : undefined;
+            const rawId = activeRawAssetForModule(mod, outputs);
             const localPreviewUrl =
               previewMode === "composed" ? localComposedPreviews[mod.id] : undefined;
             const displayId =
@@ -438,6 +437,18 @@ export function ComposeStep(props: ComposeStepProps) {
                   下载单屏
                 </Button>
               )}
+              <Upload
+                accept=".jpg,.jpeg,.png,.webp"
+                showUploadList={false}
+                beforeUpload={(file) => {
+                  void replaceModuleImage(selectedModule.id, file);
+                  return false;
+                }}
+              >
+                <Button icon={<UploadOutlined />} loading={busy === "replace-img"}>
+                  替换本屏图片
+                </Button>
+              </Upload>
             </Space>
           </Form>
         )}
