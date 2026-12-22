@@ -5,7 +5,10 @@ import {
   computeHorizonFlareEnergy,
   createAccretionParticles,
   getHorizonGeometry,
+  spawnHorizonBurstParticles,
+  spawnHorizonTrailParticles,
   stepAccretionParticles,
+  stepHorizonBurstParticles,
 } from "../../apps/web/src/workspace-horizon-field.js";
 import { isSoftwareWebGLRenderer } from "../../apps/web/src/workspace-horizon-shader.js";
 import { computeFallbackWarpDisplacement } from "../../apps/web/src/workspace-image-warp.js";
@@ -256,5 +259,56 @@ describe("事件视界引力透镜物理引擎", () => {
     expect(isSoftwareWebGLRenderer("Apple M3")).toBe(false);
     expect(isSoftwareWebGLRenderer("Intel(R) Iris(R) Xe Graphics")).toBe(false);
     expect(isSoftwareWebGLRenderer(null)).toBe(false);
+  });
+
+  test("鼠标电浆粒子爆炸与拖尾火花支持全向爆裂、阻尼衰减、到期清理与视界吞噬", () => {
+    const burst = spawnHorizonBurstParticles(900, 520, 40, 1.0, 7);
+    expect(burst).toHaveLength(40);
+    expect(burst.some((p) => p.vx > 50)).toBe(true);
+    expect(burst.some((p) => p.vx < -50)).toBe(true);
+    expect(burst.some((p) => p.vy > 50)).toBe(true);
+    expect(burst.some((p) => p.vy < -50)).toBe(true);
+    expect(burst.some((p) => p.spark)).toBe(true);
+
+    const trail = spawnHorizonTrailParticles(900, 520, 28, 0, 11);
+    expect(trail.length).toBeGreaterThanOrEqual(2);
+    expect(trail.length).toBeLessThanOrEqual(4);
+
+    // 推进 0.12s 后速度应因阻尼下降且坐标离开爆心
+    const v0 = Math.hypot(burst[0].vx, burst[0].vy);
+    const stepped = stepHorizonBurstParticles(burst, 700, 450, 90, 0.12);
+    expect(stepped.length).toBeGreaterThan(0);
+    const v1 = Math.hypot(stepped[0].vx, stepped[0].vy);
+    expect(v1).toBeLessThan(v0);
+    expect(Math.hypot(stepped[0].x - 900, stepped[0].y - 520)).toBeGreaterThan(10);
+
+    // 超出生命周期自动回收
+    const expired = stepHorizonBurstParticles(burst, 700, 450, 90, 3.0);
+    expect(expired).toHaveLength(0);
+
+    // 落入黑洞事件视界内部应被吞噬剔除
+    const swallowed = stepHorizonBurstParticles(
+      [
+        {
+          x: 700,
+          y: 450,
+          prevX: 700,
+          prevY: 450,
+          vx: 10,
+          vy: 0,
+          age: 0,
+          life: 1.0,
+          size: 1.5,
+          drag: 2.0,
+          hueMix: 0.2,
+          spark: true,
+        },
+      ],
+      700,
+      450,
+      90,
+      0.016,
+    );
+    expect(swallowed).toHaveLength(0);
   });
 });

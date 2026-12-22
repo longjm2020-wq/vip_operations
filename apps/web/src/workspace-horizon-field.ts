@@ -83,6 +83,46 @@ export type LensedStar = {
   tone: number;
 };
 
+export type HorizonBurstParticle = {
+  /** 当前粒子横坐标（CSS 像素）。 */
+  x: number;
+  /** 当前粒子纵坐标（CSS 像素）。 */
+  y: number;
+  /** 上一帧横坐标（用于流光拖尾）。 */
+  prevX: number;
+  /** 上一帧纵坐标（用于流光拖尾）。 */
+  prevY: number;
+  /** 水平速度（CSS 像素/秒）。 */
+  vx: number;
+  /** 垂直速度（CSS 像素/秒）。 */
+  vy: number;
+  /** 已存活时间（秒）。 */
+  age: number;
+  /** 总寿命（秒）。 */
+  life: number;
+  /** 粒子半径（CSS 像素）。 */
+  size: number;
+  /** 指数速度阻尼系数。 */
+  drag: number;
+  /** 色彩倾向（0 炽白冰青，0.5 高能电蓝，1 星海紫蓝）。 */
+  hueMix: number;
+  /** 是否为高速针状电浆火花。 */
+  spark: boolean;
+};
+
+export type HorizonBurstFlash = {
+  /** 爆心横坐标（CSS 像素）。 */
+  x: number;
+  /** 爆心纵坐标（CSS 像素）。 */
+  y: number;
+  /** 产生时间戳（毫秒）。 */
+  born: number;
+  /** 闪光总时长（毫秒）。 */
+  lifeMs: number;
+  /** 峰值半径（CSS 像素）。 */
+  radius: number;
+};
+
 /** 单个星尘潮汐微光生命周期（毫秒）。 */
 export const HORIZON_RIPPLE_LIFETIME_MS = 2600;
 
@@ -91,6 +131,9 @@ export const HORIZON_FLARE_LIFETIME_MS = 2400;
 
 /** 引力波/潮汐微光传播速度（像素/秒）。 */
 export const HORIZON_RIPPLE_SPEED = 220;
+
+/** 鼠标爆炸与拖尾电浆粒子池上限。 */
+export const MAX_BURST_PARTICLES = 240;
 
 /** 吸积盘倾角（弧度）与基础椭圆扁率参数。 */
 export const DISK_TILT_RAD = -0.22;
@@ -414,4 +457,176 @@ export function stepAccretionParticles(
       ? 0
       : Math.min(1, p.boost * 0.72 + Math.max(boost, doppler) * 0.28);
   }
+}
+
+/**
+ * 在鼠标点击处全向 360° 爆裂生成多层星际炽蓝电浆粒子（针状火花、等离子星屑与星芒余烬）。
+ */
+export function spawnHorizonBurstParticles(
+  x: number,
+  y: number,
+  count = 60,
+  intensity = 1,
+  seedBase = 1,
+): HorizonBurstParticle[] {
+  const safeCount = Math.max(0, Math.min(MAX_BURST_PARTICLES, Math.floor(count)));
+  const out: HorizonBurstParticle[] = [];
+  for (let i = 0; i < safeCount; i++) {
+    const s = seedBase * 131.7 + i * 29.3;
+    const roll = seededUnit(s + 1);
+    const angleBase = (i / Math.max(1, safeCount)) * Math.PI * 2;
+    const angle = angleBase + (seededUnit(s + 3) - 0.5) * 0.48;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+
+    let speed: number;
+    let drag: number;
+    let life: number;
+    let size: number;
+    let hueMix: number;
+    let spark: boolean;
+
+    if (roll < 0.52) {
+      // 高速针状电浆火花（炽白冰青到高能电蓝）
+      speed = (220 + seededUnit(s + 7) * 350) * intensity;
+      drag = 2.0 + seededUnit(s + 11) * 1.1;
+      life = 0.65 + seededUnit(s + 13) * 0.55;
+      size = 1.2 + seededUnit(s + 17) * 1.05;
+      hueMix = 0.1 + seededUnit(s + 19) * 0.55;
+      spark = true;
+    } else if (roll < 0.84) {
+      // 电蓝/幽紫等离子星屑（呼应黑洞分层色温）
+      speed = (95 + seededUnit(s + 7) * 190) * intensity;
+      drag = 1.35 + seededUnit(s + 11) * 0.75;
+      life = 0.9 + seededUnit(s + 13) * 0.68;
+      size = 1.45 + seededUnit(s + 17) * 1.45;
+      hueMix = 0.45 + seededUnit(s + 19) * 0.55;
+      spark = false;
+    } else {
+      // 高亮星芒余烬（极亮炽白冰青十字星闪）
+      speed = (150 + seededUnit(s + 7) * 230) * intensity;
+      drag = 1.65 + seededUnit(s + 11) * 0.8;
+      life = 0.75 + seededUnit(s + 13) * 0.62;
+      size = 2.2 + seededUnit(s + 17) * 1.05;
+      hueMix = seededUnit(s + 19) * 0.36;
+      spark = true;
+    }
+
+    out.push({
+      x,
+      y,
+      prevX: x,
+      prevY: y,
+      vx: cosA * speed,
+      vy: sinA * speed,
+      age: 0,
+      life,
+      size,
+      drag,
+      hueMix,
+      spark,
+    });
+  }
+  return out;
+}
+
+/**
+ * 鼠标滑过时沿运动反方向锥面发射 2~4 颗轻盈星尘电浆火花。
+ */
+export function spawnHorizonTrailParticles(
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+  seedBase = 1,
+): HorizonBurstParticle[] {
+  const dist = Math.hypot(dx, dy);
+  const count = dist > 34 ? 4 : dist > 20 ? 3 : 2;
+  const backAngle = dist > 0.5 ? Math.atan2(-dy, -dx) : seededUnit(seedBase) * Math.PI * 2;
+  const out: HorizonBurstParticle[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const s = seedBase * 73.1 + i * 19.7;
+    const angle = backAngle + (seededUnit(s + 3) - 0.5) * 1.7;
+    const speed = 45 + seededUnit(s + 7) * 120;
+    const hueMix = seededUnit(s + 19) * 0.85;
+    out.push({
+      x: x + (seededUnit(s + 23) - 0.5) * 5,
+      y: y + (seededUnit(s + 29) - 0.5) * 5,
+      prevX: x,
+      prevY: y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      age: 0,
+      life: 0.36 + seededUnit(s + 13) * 0.36,
+      size: 0.85 + seededUnit(s + 17) * 0.9,
+      drag: 2.6 + seededUnit(s + 11) * 1.2,
+      hueMix,
+      spark: i % 2 === 0,
+    });
+  }
+  return out;
+}
+
+/**
+ * 推进单帧爆炸与火花粒子：执行指数阻尼、温和黑洞向心引力弯曲及视界吞噬清理。
+ */
+export function stepHorizonBurstParticles(
+  particles: ReadonlyArray<HorizonBurstParticle>,
+  cx: number,
+  cy: number,
+  eventRadius: number,
+  dtSec: number,
+): HorizonBurstParticle[] {
+  const alive: HorizonBurstParticle[] = [];
+  if (dtSec <= 0) {
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+      if (p.age < p.life) alive.push(p);
+    }
+    return alive;
+  }
+
+  const horizonKill = eventRadius * 0.92;
+  const pullReach = eventRadius * 6.5;
+
+  for (let i = 0; i < particles.length; i++) {
+    const p = particles[i];
+    const nextAge = p.age + dtSec;
+    if (nextAge >= p.life) continue;
+
+    const dx = cx - p.x;
+    const dy = cy - p.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < horizonKill) continue;
+
+    const damp = Math.exp(-p.drag * dtSec);
+    let vx = p.vx * damp;
+    let vy = p.vy * damp;
+
+    // 黑洞引力场温和牵引飞散粒子并施加微量顺时针轨道偏转
+    if (dist < pullReach && dist > 1) {
+      const nx = dx / dist;
+      const ny = dy / dist;
+      const pull = (1 - dist / pullReach) * 135;
+      vx += (nx * pull - ny * pull * 0.28) * dtSec;
+      vy += (ny * pull + nx * pull * 0.28) * dtSec;
+    }
+
+    const nextX = p.x + vx * dtSec;
+    const nextY = p.y + vy * dtSec;
+    if (Math.hypot(cx - nextX, cy - nextY) < horizonKill) continue;
+
+    alive.push({
+      ...p,
+      prevX: p.x,
+      prevY: p.y,
+      x: nextX,
+      y: nextY,
+      vx,
+      vy,
+      age: nextAge,
+    });
+  }
+  return alive;
 }

@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import {
   BASE_CAMERA_PITCH_RAD,
-  applyGravitationalLensing,
+  MAX_BURST_PARTICLES,
   computeHorizonFlareEnergy,
   createAccretionParticles,
   createLensedStars,
   getHorizonGeometry,
   pruneHorizonRipples,
+  spawnHorizonBurstParticles,
+  spawnHorizonTrailParticles,
   stepAccretionParticles,
+  stepHorizonBurstParticles,
   type AccretionParticle,
+  type HorizonBurstFlash,
+  type HorizonBurstParticle,
   type HorizonPointer,
   type HorizonRipple,
   type LensedStar,
@@ -16,13 +21,14 @@ import {
 import { WorkspaceHorizonRenderer } from "./workspace-horizon-shader";
 
 const MAX_RIPPLES = 6;
+const MAX_BURST_FLASHES = 4;
 const REDUCED_MOTION_TIME_SEC = 12.0;
 
 /**
  * 「事件视界」全视口动态背景画布：
  * 1. 底层由 GPU 实时 3D 广义相对论黑洞光线步进着色器驱动（星际炽蓝电浆吸积盘、锐利光子环、双极微光喷流与真实引力透镜偏折星海）；
- * 2. 前景 2D 画布与底层几何 100% 同源对齐：绘制局部渐显时空曲率度规网格、引力透镜偏折星芒与带速度拖尾的开普勒流光弧；
- * 3. 鼠标充当 3D 轨道视差镜头与广域平滑弱引力透镜（绝无水波圈）；点击沿吸积盘旋臂触发相对论吸积耀斑与光子环增亮。
+ * 2. 前景 2D 画布与底层几何 100% 同源对齐：绘制带速度拖尾的开普勒流光弧、星芒、以及鼠标星际电浆火花与点击粒子爆炸特效（无网格、无水波圈）；
+ * 3. 鼠标充当 3D 轨道视差镜头与粒子火花发射源；点击同时触发爆心炽白闪核、全向电浆粒子爆炸与吸积盘相对论耀斑。
  */
 export function WorkspaceHorizonBackdrop() {
   const warpCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -53,6 +59,12 @@ export function WorkspaceHorizonBackdrop() {
     const targetPointer = { x: -9999, y: -9999, inside: false, lastMoveAt: 0 };
     const pointer: HorizonPointer = { x: -9999, y: -9999, active: 0 };
     let ripples: HorizonRipple[] = [];
+    let burstParticles: HorizonBurstParticle[] = [];
+    let burstFlashes: HorizonBurstFlash[] = [];
+    let burstSeed = 1;
+    let lastTrailAt = 0;
+    let lastTrailX = -9999;
+    let lastTrailY = -9999;
 
     const renderer = new WorkspaceHorizonRenderer(warpCanvas, (ready) => {
       if (disposed) return;
@@ -112,108 +124,6 @@ export function WorkspaceHorizonBackdrop() {
       render(performance.now(), true);
     };
 
-    const drawLocalMetricGrid = (
-      cx: number,
-      cy: number,
-      eventRadius: number,
-    ) => {
-      // 仅在鼠标弱引力透镜活跃附近柔和显影时空曲率线，静止时保持黑洞球核纯黑与吸积丝缕绝对纯粹
-      if (pointer.active <= 0.02) return;
-      const probeReach = 280;
-      const minGx = Math.max(32, Math.floor((pointer.x - probeReach) / 64) * 64 + 32);
-      const maxGx = Math.min(width, pointer.x + probeReach);
-      const minGy = Math.max(32, Math.floor((pointer.y - probeReach) / 64) * 64 + 32);
-      const maxGy = Math.min(height, pointer.y + probeReach);
-      const segStep = 24;
-      ctx.save();
-      ctx.lineWidth = 0.72;
-
-      for (let gx = minGx; gx <= maxGx; gx += 64) {
-        const startY = Math.max(0, pointer.y - probeReach);
-        const endY = Math.min(height, pointer.y + probeReach);
-        let prev = applyGravitationalLensing(
-          gx,
-          startY,
-          cx,
-          cy,
-          eventRadius,
-          pointer,
-        );
-        for (let gy = startY + segStep; gy <= endY; gy += segStep) {
-          const cur = applyGravitationalLensing(
-            gx,
-            gy,
-            cx,
-            cy,
-            eventRadius,
-            pointer,
-          );
-          const midX = (prev.x + cur.x) * 0.5;
-          const midY = (prev.y + cur.y) * 0.5;
-          const pDist = Math.hypot(midX - pointer.x, midY - pointer.y);
-          const coreDist = Math.hypot(midX - cx, midY - cy);
-          if (pDist < probeReach && coreDist > eventRadius * 1.25) {
-            const pFall = 1 - pDist / probeReach;
-            const alpha = Math.min(
-              0.15,
-              pFall * pFall * 0.16 * pointer.active,
-            );
-            if (alpha > 0.008) {
-              ctx.beginPath();
-              ctx.moveTo(prev.x, prev.y);
-              ctx.lineTo(cur.x, cur.y);
-              ctx.strokeStyle = `rgba(118, 198, 255, ${alpha.toFixed(3)})`;
-              ctx.stroke();
-            }
-          }
-          prev = cur;
-        }
-      }
-
-      for (let gy = minGy; gy <= maxGy; gy += 64) {
-        const startX = Math.max(0, pointer.x - probeReach);
-        const endX = Math.min(width, pointer.x + probeReach);
-        let prev = applyGravitationalLensing(
-          startX,
-          gy,
-          cx,
-          cy,
-          eventRadius,
-          pointer,
-        );
-        for (let gx = startX + segStep; gx <= endX; gx += segStep) {
-          const cur = applyGravitationalLensing(
-            gx,
-            gy,
-            cx,
-            cy,
-            eventRadius,
-            pointer,
-          );
-          const midX = (prev.x + cur.x) * 0.5;
-          const midY = (prev.y + cur.y) * 0.5;
-          const pDist = Math.hypot(midX - pointer.x, midY - pointer.y);
-          const coreDist = Math.hypot(midX - cx, midY - cy);
-          if (pDist < probeReach && coreDist > eventRadius * 1.25) {
-            const pFall = 1 - pDist / probeReach;
-            const alpha = Math.min(
-              0.15,
-              pFall * pFall * 0.16 * pointer.active,
-            );
-            if (alpha > 0.008) {
-              ctx.beginPath();
-              ctx.moveTo(prev.x, prev.y);
-              ctx.lineTo(cur.x, cur.y);
-              ctx.strokeStyle = `rgba(118, 198, 255, ${alpha.toFixed(3)})`;
-              ctx.stroke();
-            }
-          }
-          prev = cur;
-        }
-      }
-      ctx.restore();
-    };
-
     const drawLensedStars = (
       cx: number,
       cy: number,
@@ -223,24 +133,31 @@ export function WorkspaceHorizonBackdrop() {
     ) => {
       for (let i = 0; i < stars.length; i++) {
         const star = stars[i];
-        const warped = applyGravitationalLensing(
-          star.baseX,
-          star.baseY,
-          cx,
-          cy,
-          eventRadius,
-          pointer,
-        );
-        const distCore = Math.hypot(warped.x - cx, warped.y - cy);
+        const dx = star.baseX - cx;
+        const dy = star.baseY - cy;
+        const distSq = dx * dx + dy * dy;
+        let wx = star.baseX;
+        let wy = star.baseY;
+        let strain = 0;
+        const maxReach = eventRadius * 5.2;
+        if (distSq > 4 && distSq < maxReach * maxReach) {
+          const dist = Math.sqrt(distSq);
+          const lensRadius = eventRadius * 1.52;
+          const force =
+            (lensRadius * lensRadius) /
+            (distSq + eventRadius * eventRadius * 0.82);
+          const bend = Math.min(38, force * 26);
+          wx += (dx / dist) * bend;
+          wy += (dy / dist) * bend;
+          strain = Math.min(1, force * 0.72);
+        }
+        const distCore = Math.hypot(wx - cx, wy - cy);
         if (distCore < eventRadius * 1.05) continue;
 
         const twinkle = reduced
           ? 1
           : 0.74 + 0.26 * Math.sin(timeSec * 1.55 + star.twinklePhase);
-        const alpha = Math.min(
-          0.92,
-          (star.alpha + warped.strain * 0.38) * twinkle,
-        );
+        const alpha = Math.min(0.92, (star.alpha + strain * 0.38) * twinkle);
         const rgb =
           star.tone < 0.36
             ? "168, 232, 255"
@@ -251,37 +168,25 @@ export function WorkspaceHorizonBackdrop() {
         if (star.size >= 1.85) {
           // 亮星叠加柔和微晕与极细十字星芒
           const haloR = star.size * 3.4;
-          const halo = ctx.createRadialGradient(
-            warped.x,
-            warped.y,
-            0,
-            warped.x,
-            warped.y,
-            haloR,
-          );
+          const halo = ctx.createRadialGradient(wx, wy, 0, wx, wy, haloR);
           halo.addColorStop(0, `rgba(${rgb}, ${(alpha * 0.36).toFixed(3)})`);
           halo.addColorStop(1, `rgba(${rgb}, 0)`);
           ctx.fillStyle = halo;
-          ctx.fillRect(
-            warped.x - haloR,
-            warped.y - haloR,
-            haloR * 2,
-            haloR * 2,
-          );
+          ctx.fillRect(wx - haloR, wy - haloR, haloR * 2, haloR * 2);
 
-          const spike = star.size * (2.9 + warped.strain * 1.6);
+          const spike = star.size * (2.9 + strain * 1.6);
           ctx.strokeStyle = `rgba(${rgb}, ${(alpha * 0.3).toFixed(3)})`;
           ctx.lineWidth = 0.6;
           ctx.beginPath();
-          ctx.moveTo(warped.x - spike, warped.y);
-          ctx.lineTo(warped.x + spike, warped.y);
-          ctx.moveTo(warped.x, warped.y - spike);
-          ctx.lineTo(warped.x, warped.y + spike);
+          ctx.moveTo(wx - spike, wy);
+          ctx.lineTo(wx + spike, wy);
+          ctx.moveTo(wx, wy - spike);
+          ctx.lineTo(wx, wy + spike);
           ctx.stroke();
         }
 
         ctx.beginPath();
-        ctx.arc(warped.x, warped.y, star.size, 0, Math.PI * 2);
+        ctx.arc(wx, wy, star.size, 0, Math.PI * 2);
         ctx.fillStyle = `rgba(${rgb}, ${alpha.toFixed(3)})`;
         ctx.fill();
       }
@@ -328,6 +233,133 @@ export function WorkspaceHorizonBackdrop() {
       ctx.restore();
     };
 
+    const drawBurstParticles = (nowMs: number) => {
+      if (burstFlashes.length === 0 && burstParticles.length === 0) return;
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      ctx.lineCap = "round";
+
+      // 1. 短寿命爆心炽白冰青放射辉光 + 十字星爆闪（无硬边水波圆环）
+      for (let i = 0; i < burstFlashes.length; i++) {
+        const f = burstFlashes[i];
+        const ageMs = nowMs - f.born;
+        if (ageMs < 0 || ageMs >= f.lifeMs) continue;
+        const t = ageMs / f.lifeMs;
+        const fade = Math.pow(1 - t, 1.45);
+        const r = f.radius * (0.42 + t * 0.88);
+        const grad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, r);
+        grad.addColorStop(0, `rgba(240, 252, 255, ${(0.95 * fade).toFixed(3)})`);
+        grad.addColorStop(0.22, `rgba(82, 208, 255, ${(0.62 * fade).toFixed(3)})`);
+        grad.addColorStop(0.54, `rgba(56, 126, 255, ${(0.28 * fade).toFixed(3)})`);
+        grad.addColorStop(0.82, `rgba(116, 98, 255, ${(0.09 * fade).toFixed(3)})`);
+        grad.addColorStop(1, "rgba(18, 42, 110, 0)");
+        ctx.fillStyle = grad;
+        ctx.fillRect(f.x - r, f.y - r, r * 2, r * 2);
+
+        if (t < 0.72) {
+          const flareFade = Math.pow(1 - t / 0.72, 1.5);
+          const arm = f.radius * (0.68 + t * 0.55);
+          ctx.strokeStyle = `rgba(130, 224, 255, ${(0.42 * flareFade).toFixed(3)})`;
+          ctx.lineWidth = 2.2 * flareFade + 0.6;
+          ctx.beginPath();
+          ctx.moveTo(f.x - arm, f.y);
+          ctx.lineTo(f.x + arm, f.y);
+          ctx.moveTo(f.x, f.y - arm * 0.75);
+          ctx.lineTo(f.x, f.y + arm * 0.75);
+          ctx.stroke();
+
+          ctx.strokeStyle = `rgba(244, 252, 255, ${(0.65 * flareFade).toFixed(3)})`;
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          ctx.moveTo(f.x - arm * 0.78, f.y);
+          ctx.lineTo(f.x + arm * 0.78, f.y);
+          ctx.moveTo(f.x, f.y - arm * 0.58);
+          ctx.lineTo(f.x, f.y + arm * 0.58);
+          ctx.stroke();
+        }
+      }
+
+      // 2. 三层星际炽蓝电浆爆炸火花与星芒余烬
+      for (let i = 0; i < burstParticles.length; i++) {
+        const p = burstParticles[i];
+        const lifeT = p.age / p.life;
+        if (lifeT >= 1) continue;
+        const alpha = Math.pow(1 - lifeT, 1.25);
+        if (alpha < 0.02) continue;
+
+        const rgb =
+          p.hueMix < 0.34
+            ? "142, 238, 255"
+            : p.hueMix < 0.7
+              ? "58, 178, 255"
+              : "132, 118, 255";
+
+        const speed = Math.hypot(p.vx, p.vy);
+        if (p.spark || speed > 45) {
+          const tailLen = Math.min(
+            42,
+            Math.max(p.spark ? 8 : 4, speed * (p.spark ? 0.095 : 0.055)),
+          );
+          const inv = speed > 0.01 ? 1 / speed : 0;
+          const tx = p.x - p.vx * inv * tailLen;
+          const ty = p.y - p.vy * inv * tailLen;
+
+          // 外层宽电浆辉晕尾迹
+          ctx.strokeStyle = `rgba(${rgb}, ${(alpha * (p.spark ? 0.28 : 0.18)).toFixed(3)})`;
+          ctx.lineWidth = Math.max(2.6, p.size * (3.6 - lifeT * 1.4));
+          ctx.beginPath();
+          ctx.moveTo(tx, ty);
+          ctx.lineTo(p.x, p.y);
+          ctx.stroke();
+
+          // 中层饱满冰青/电蓝主尾线
+          ctx.strokeStyle = `rgba(${rgb}, ${(alpha * (p.spark ? 0.88 : 0.68)).toFixed(3)})`;
+          ctx.lineWidth = Math.max(1.0, p.size * (1.35 - lifeT * 0.45));
+          ctx.beginPath();
+          ctx.moveTo(tx, ty);
+          ctx.lineTo(p.x, p.y);
+          ctx.stroke();
+
+          // 内层炽白核心短段
+          const coreX = p.x - p.vx * inv * (tailLen * 0.46);
+          const coreY = p.y - p.vy * inv * (tailLen * 0.46);
+          ctx.strokeStyle = `rgba(242, 252, 255, ${(alpha * 0.96).toFixed(3)})`;
+          ctx.lineWidth = Math.max(0.6, p.size * 0.52);
+          ctx.beginPath();
+          ctx.moveTo(coreX, coreY);
+          ctx.lineTo(p.x, p.y);
+          ctx.stroke();
+        }
+
+        // 外层等离子微晕圆点
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(1.2, p.size * (2.05 - lifeT * 0.7)), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(${rgb}, ${(alpha * 0.26).toFixed(3)})`;
+        ctx.fill();
+
+        // 高亮炽白光核圆点
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(0.65, p.size * (0.76 - lifeT * 0.26)), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(242, 252, 255, ${Math.min(0.98, alpha * 0.96).toFixed(3)})`;
+        ctx.fill();
+
+        // 星芒余烬额外叠加炽蓝十字星芒
+        if (p.size >= 2.1) {
+          const spike = p.size * (4.1 - lifeT * 1.6);
+          ctx.strokeStyle = `rgba(${rgb}, ${(alpha * 0.62).toFixed(3)})`;
+          ctx.lineWidth = 0.85;
+          ctx.beginPath();
+          ctx.moveTo(p.x - spike, p.y);
+          ctx.lineTo(p.x + spike, p.y);
+          ctx.moveTo(p.x, p.y - spike);
+          ctx.lineTo(p.x, p.y + spike);
+          ctx.stroke();
+        }
+      }
+
+      ctx.restore();
+    };
+
     const render = (now: number, force = false) => {
       frame = 0;
       if (disposed || !width || !height) return;
@@ -336,7 +368,9 @@ export function WorkspaceHorizonBackdrop() {
       const idle =
         !targetPointer.inside &&
         pointer.active < 0.015 &&
-        ripples.length === 0;
+        ripples.length === 0 &&
+        burstParticles.length === 0 &&
+        burstFlashes.length === 0;
       const interval = reduced
         ? 1000
         : renderer.isSoftwareRenderer()
@@ -358,6 +392,8 @@ export function WorkspaceHorizonBackdrop() {
       if (reduced) {
         pointer.active = 0;
         ripples = [];
+        burstParticles = [];
+        burstFlashes = [];
       } else {
         const recentlyMoved =
           targetPointer.inside && now - targetPointer.lastMoveAt < 2600;
@@ -373,6 +409,9 @@ export function WorkspaceHorizonBackdrop() {
           }
         }
         ripples = pruneHorizonRipples(ripples, now);
+        burstFlashes = burstFlashes.filter(
+          (f) => now - f.born >= 0 && now - f.born < f.lifeMs,
+        );
       }
 
       const timeSec = reduced ? REDUCED_MOTION_TIME_SEC : now * 0.001;
@@ -395,6 +434,15 @@ export function WorkspaceHorizonBackdrop() {
         ripples,
         reduced ? BASE_CAMERA_PITCH_RAD : geom.pitch,
       );
+      if (!reduced && burstParticles.length > 0) {
+        burstParticles = stepHorizonBurstParticles(
+          burstParticles,
+          geom.cx,
+          geom.cy,
+          geom.eventRadius,
+          dtSec,
+        );
+      }
 
       // 1. 驱动底层 GPU 实时 3D 广义相对论黑洞光线步进渲染器（星际炽蓝电浆）
       const paintStart = performance.now();
@@ -417,35 +465,14 @@ export function WorkspaceHorizonBackdrop() {
       const drawMs = performance.now() - paintStart;
       emaDrawMs = emaDrawMs ? emaDrawMs * 0.75 + drawMs * 0.25 : drawMs;
 
-      // 2. 前景同源对齐层：局部渐显度规曲率网格 + 引力透镜星芒 + 开普勒流光弧
+      // 2. 前景同源对齐层：引力透镜星芒 + 开普勒流光弧 + 鼠标星际电浆粒子爆炸与火花
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
-      drawLocalMetricGrid(geom.cx, geom.cy, geom.eventRadius);
       drawLensedStars(geom.cx, geom.cy, geom.eventRadius, timeSec, reduced);
       drawAccretionStreams();
-
-      // 3. 克制深邃的暗冷银蓝微引力晕（不绘制水面扩散白圈）
-      if (pointer.active > 0.02 && !reduced) {
-        const pGlow = ctx.createRadialGradient(
-          pointer.x,
-          pointer.y,
-          0,
-          pointer.x,
-          pointer.y,
-          155,
-        );
-        pGlow.addColorStop(
-          0,
-          `rgba(128, 212, 255, ${(0.055 * pointer.active).toFixed(3)})`,
-        );
-        pGlow.addColorStop(
-          0.52,
-          `rgba(56, 134, 245, ${(0.024 * pointer.active).toFixed(3)})`,
-        );
-        pGlow.addColorStop(1, "rgba(4, 10, 22, 0)");
-        ctx.fillStyle = pGlow;
-        ctx.fillRect(pointer.x - 155, pointer.y - 155, 310, 310);
+      if (!reduced) {
+        drawBurstParticles(now);
       }
 
       if (!reduced) {
@@ -468,26 +495,65 @@ export function WorkspaceHorizonBackdrop() {
 
     const onPointerMove = (event: PointerEvent) => {
       if (motion?.matches || event.pointerType === "touch") return;
-      targetPointer.x = event.clientX;
-      targetPointer.y = event.clientY;
+      const now = performance.now();
+      const x = event.clientX;
+      const y = event.clientY;
+      targetPointer.x = x;
+      targetPointer.y = y;
       targetPointer.inside = true;
-      targetPointer.lastMoveAt = performance.now();
+      targetPointer.lastMoveAt = now;
+
+      if (lastTrailX > -1000 && now - lastTrailAt >= 22) {
+        const dx = x - lastTrailX;
+        const dy = y - lastTrailY;
+        if (Math.hypot(dx, dy) >= 12) {
+          const spawned = spawnHorizonTrailParticles(x, y, dx, dy, burstSeed++);
+          burstParticles = burstParticles.concat(spawned);
+          if (burstParticles.length > MAX_BURST_PARTICLES) {
+            burstParticles = burstParticles.slice(-MAX_BURST_PARTICLES);
+          }
+          lastTrailAt = now;
+          lastTrailX = x;
+          lastTrailY = y;
+        }
+      } else if (lastTrailX <= -1000) {
+        lastTrailX = x;
+        lastTrailY = y;
+        lastTrailAt = now;
+      }
       schedule();
     };
 
     const onPointerDown = (event: PointerEvent) => {
       if (motion?.matches) return;
       const now = performance.now();
-      targetPointer.x = event.clientX;
-      targetPointer.y = event.clientY;
+      const x = event.clientX;
+      const y = event.clientY;
+      targetPointer.x = x;
+      targetPointer.y = y;
       targetPointer.inside = true;
       targetPointer.lastMoveAt = now;
-      spawnFlare(event.clientX, event.clientY, 0.95, now);
+      lastTrailX = x;
+      lastTrailY = y;
+      lastTrailAt = now;
+
+      spawnFlare(x, y, 0.95, now);
+      const spawned = spawnHorizonBurstParticles(x, y, 60, 1.0, burstSeed++);
+      burstParticles = burstParticles.concat(spawned);
+      if (burstParticles.length > MAX_BURST_PARTICLES) {
+        burstParticles = burstParticles.slice(-MAX_BURST_PARTICLES);
+      }
+      burstFlashes.push({ x, y, born: now, lifeMs: 460, radius: 115 });
+      if (burstFlashes.length > MAX_BURST_FLASHES) {
+        burstFlashes = burstFlashes.slice(-MAX_BURST_FLASHES);
+      }
       schedule();
     };
 
     const onPointerLeave = () => {
       targetPointer.inside = false;
+      lastTrailX = -9999;
+      lastTrailY = -9999;
     };
 
     const onMotionChange = () => {
@@ -497,7 +563,11 @@ export function WorkspaceHorizonBackdrop() {
       }
       pointer.active = 0;
       targetPointer.inside = false;
+      lastTrailX = -9999;
+      lastTrailY = -9999;
       ripples = [];
+      burstParticles = [];
+      burstFlashes = [];
       lastPaintAt = 0;
       lastStepAt = 0;
       render(performance.now(), true);
