@@ -1,0 +1,934 @@
+/**
+ * 高定电商详情页 / 主图视觉策划与独立提示词共享引擎
+ *
+ * 将「全平台通用 AI 电商详情页 / 主图策划与分镜生图提示词模板」内核化为
+ * 零额外 API 费用、完全确定性、可单元测试的纯计算模块：
+ * 1. 9 大主流电商平台默认规格速查表；
+ * 2. 5 套高定视觉美学预设 + 商业摄影预设 + RAW 级人像质感与全局负面红线；
+ * 3. 模特身型与衣长/裙摆真实落点数学度量（不编造缺失数据）；
+ * 4. 国标尺码表智能推算引擎（GB/T 1335.2 / GB/T 1335.1 / 国际码）；
+ * 5. A/B/C/D 四类材质、非遗工艺、产地溯源与泛品类触发引擎；
+ * 6. 智能极简穿搭与防穿模法则锚点；
+ * 7. [图A]~[图D] 与 [产品解析图] 显式参考图角色映射；
+ * 8. 1 条可选强指令前缀 + 6 个标准段落的独立生图提示词与分阶段 Markdown 工作包。
+ */
+
+/** 9 大主流电商平台默认规格速查表 */
+export const DETAIL_PLATFORM_PRESETS = {
+  taobao: {
+    id: "taobao",
+    label: "天猫 / 淘宝",
+    shortDesc: "详情 750px 自动切片 · 主图 800",
+    detailWidth: 750,
+    maxSliceHeight: 1500,
+    mainSize: [800, 800],
+    mainMaxBytes: 480 * 1024,
+    ratios: { parse_sheet: "16:9", detail_page: "9:16", main_image: "1:1" },
+    recommendedDetailCount: "10–14 张",
+    recommendedMainCount: 5,
+    focus: "品牌调性与质感叙事并重，注重详情转化闭环",
+  },
+  jd: {
+    id: "jd",
+    label: "京东",
+    shortDesc: "详情 750px 切片 · 卖点参数直给",
+    detailWidth: 750,
+    maxSliceHeight: 1500,
+    mainSize: [800, 800],
+    mainMaxBytes: 600 * 1024,
+    ratios: { parse_sheet: "16:9", detail_page: "9:16", main_image: "1:1" },
+    recommendedDetailCount: "8–12 张",
+    recommendedMainCount: 5,
+    focus: "卖点直给、参数与材质背书清晰、信任感强",
+  },
+  vipshop: {
+    id: "vipshop",
+    label: "唯品会",
+    shortDesc: "详情 790px · 主图 3:4",
+    detailWidth: 790,
+    maxSliceHeight: 1600,
+    mainSize: [1000, 1333],
+    mainMaxBytes: 1024 * 1024,
+    ratios: { parse_sheet: "16:9", detail_page: "3:4", main_image: "3:4" },
+    recommendedDetailCount: "8–12 张",
+    recommendedMainCount: 5,
+    focus: "高质感女装穿搭画册感，版型细节与实测尺码清晰",
+  },
+  douyin: {
+    id: "douyin",
+    label: "抖音电商",
+    shortDesc: "详情 1080px · 首屏强视觉钩子",
+    detailWidth: 1080,
+    maxSliceHeight: 1920,
+    mainSize: [1080, 1080],
+    mainMaxBytes: 1536 * 1024,
+    ratios: { parse_sheet: "16:9", detail_page: "9:16", main_image: "3:4" },
+    recommendedDetailCount: "8–10 张",
+    recommendedMainCount: 5,
+    focus: "首屏强钩子、高视觉冲击力、移动端大字号可读",
+  },
+  xiaohongshu: {
+    id: "xiaohongshu",
+    label: "小红书电商",
+    shortDesc: "3:4 杂志画册 · PLOG 穿搭氛围",
+    detailWidth: 1242,
+    maxSliceHeight: 1656,
+    mainSize: [1242, 1656],
+    mainMaxBytes: 2048 * 1024,
+    ratios: { parse_sheet: "16:9", detail_page: "3:4", main_image: "3:4" },
+    recommendedDetailCount: "6–10 张",
+    recommendedMainCount: 6,
+    focus: "强杂志感 / PLOG 真实穿搭氛围，克制去营销感",
+  },
+  pdd: {
+    id: "pdd",
+    label: "拼多多",
+    shortDesc: "详情 750px · 高对比直观卖点",
+    detailWidth: 750,
+    maxSliceHeight: 1500,
+    mainSize: [800, 800],
+    mainMaxBytes: 500 * 1024,
+    ratios: { parse_sheet: "16:9", detail_page: "9:16", main_image: "1:1" },
+    recommendedDetailCount: "6–8 张",
+    recommendedMainCount: 5,
+    focus: "信息直观明确、对比突出、高性价比与品质感知",
+  },
+  wechat: {
+    id: "wechat",
+    label: "微信小店 / 视频号",
+    shortDesc: "详情 1080px · 柔和精致工艺故事",
+    detailWidth: 1080,
+    maxSliceHeight: 1920,
+    mainSize: [1080, 1080],
+    mainMaxBytes: 1536 * 1024,
+    ratios: { parse_sheet: "16:9", detail_page: "9:16", main_image: "1:1" },
+    recommendedDetailCount: "8–12 张",
+    recommendedMainCount: 5,
+    focus: "调性柔和精致，强调工艺故事与礼赠/生活场景",
+  },
+  dewu: {
+    id: "dewu",
+    label: "得物",
+    shortDesc: "极简棚拍质感 · 细节微距与版型",
+    detailWidth: 1080,
+    maxSliceHeight: 1440,
+    mainSize: [1080, 1080],
+    mainMaxBytes: 1536 * 1024,
+    ratios: { parse_sheet: "16:9", detail_page: "3:4", main_image: "1:1" },
+    recommendedDetailCount: "6–8 张",
+    recommendedMainCount: 5,
+    focus: "极简工业风/棚拍质感，细节微距与版型精准度",
+  },
+  overseas: {
+    id: "overseas",
+    label: "Amazon / Shopify",
+    shortDesc: "横屏 A+ 1464px · 主图 4:5",
+    detailWidth: 1464,
+    maxSliceHeight: 1800,
+    mainSize: [1200, 1500],
+    mainMaxBytes: 2048 * 1024,
+    ratios: { parse_sheet: "16:9", detail_page: "16:9", main_image: "4:5" },
+    recommendedDetailCount: "6–9 张",
+    recommendedMainCount: 6,
+    focus: "英文/多语言简练卖点、场景生活化、参数图表化",
+  },
+};
+
+/** 5 套高定视觉美学预设 */
+export const VISUAL_STYLE_PRESETS = [
+  {
+    id: "morandi_orient",
+    label: "新中式高定",
+    keywords: "莫兰迪色系、国风、新中式、侘寂风、极简留白、克制高级、杂志叙事感",
+    defaultTheme: "morandi_orient",
+    sceneFallback: "素雅微水泥与原木格栅构成的东方侘寂静谧庭院/画室空间，柔和斜照自然窗光",
+    stylingPalette: "米白、燕麦、暖灰、温润珍珠白与浅赭石低饱和莫兰迪配色",
+  },
+  {
+    id: "urban_luxury",
+    label: "现代都市轻奢",
+    keywords: "高级灰驼、静奢老钱风、利落建筑感、克制极简、杂志大片、通透自然光",
+    defaultTheme: "editorial_light",
+    sceneFallback: "现代极简石灰岩与落地玻璃艺术展廊空间，干净利落的几何自然光影",
+    stylingPalette: "象牙白、浅驼、炭灰与细小哑光金属低饱和配色",
+  },
+  {
+    id: "french_relaxed",
+    label: "法式松弛自然",
+    keywords: "奶油米白、法式复古、午后阳光、松弛叙事、胶片柔焦、自然呼吸感",
+    defaultTheme: "minimal_luxury",
+    sceneFallback: "带法式石膏线条与亚麻纱帘的明亮复古公寓窗边，温柔午后暖阳洒落",
+    stylingPalette: "奶油白、裸杏、复古茶褐与做旧浅金配饰",
+  },
+  {
+    id: "studio_minimal",
+    label: "极简棚拍画册",
+    keywords: "无杂物纯色棚拍、柔光箱塑形、材质高锐还原、版型精准、画册留白",
+    defaultTheme: "editorial_light",
+    sceneFallback: "高级暖灰/浅米色无缝摄影背景纸商业影棚，柔和顶侧光勾勒轮廓与织纹",
+    stylingPalette: "纯白、浅灰、黑曜极简克制配色，最大限度突出产品本体",
+  },
+  {
+    id: "lifestyle_global",
+    label: "跨境生活叙事",
+    keywords: "阳光户外生活感、真实松弛、自然肤色、清晰卖点层级、国际独立站审美",
+    defaultTheme: "editorial_light",
+    sceneFallback: "地中海浅色石材庭院或干净现代家居露台，通透自然日光与浅景深绿植",
+    stylingPalette: "原白、亚麻米、浅沙色与天然草编/皮革低饱和日常配件",
+  },
+];
+
+export const DEFAULT_PROMPT_PREFIX =
+  "直接生图，请深度思考，但禁止输出思考过程和询问我";
+
+export const DEFAULT_PHOTOGRAPHY_PRESET =
+  "大片级商业人像摄影，索尼 A7R IV，85mm 镜头，f/1.4 光圈，柯达 Portra 400 胶片质感，自然阳光，电影级光影，画面干净通透，主体清晰，背景层次分明，材质纹理完整自然。";
+
+export const DEFAULT_STILL_LIFE_PHOTOGRAPHY_PRESET =
+  "大片级商业静物与织物摄影，索尼 A7R IV，90mm 微距/中焦镜头，f/4 光圈，柯达 Portra 400 胶片质感，柔和自然侧逆光，画面干净通透，主体轮廓立体，纤维纹理、走线与辅料光泽完整清晰。";
+
+export const PORTRAIT_REALISM_RULES =
+  "保持 [图C] 原模特身份特征、五官比例、脸型骨相与东方/原生气质完全不变，呈现高端品牌商业模特质感。发丝根根分明带自然健康光泽；极简清透裸妆，野生自然眉、干净眼妆、裸粉唇色，眼神明亮有神，表情松弛从容；去除明显瑕疵、暗沉、疲态与杂乱碎发。真实自然皮肤质感，保留清晰毛孔、面部绒毛、细微干纹、鼻翼纹理、眼下细纹和自然肤色差异，局部轻微泛红与淡雀斑，皮肤表面具有真实微起伏和细腻颗粒感，柔和侧光揭示皮肤肌理，自然高光克制，白皙通透但不过曝，RAW 级真实影像，商业精修但不磨皮。禁止过度锐化、色斑、噪点、碎纹崩坏和画面畸变。";
+
+export const GLOBAL_NEGATIVE_RULES =
+  "禁止改变人物身份、五官比例、脸型骨相；禁止 AI 假脸、网红滤镜、过度美颜、过度磨皮、塑料皮肤、蜡像感；禁止浓妆、夸张睫毛、大眼瘦脸过度、皮肤过白过曝；禁止脸部模糊、眼神空洞、面部比例失衡、鼻子变形、嘴唇变形、牙齿异常；禁止手指畸形、脖子变长、头身比例异常；禁止服饰细节融合二创、明显色差、辅料刻字改变、穿模（如项链戳穿衣领、包包穿入衣袖）；禁止露出模特原图无关运动内搭/打底衣物；禁止重绘或扭曲品牌 LOGO；禁止文字堆叠挤压、错别字乱码、侵权字体感及违禁广告词。";
+
+/** 获取视觉美学预设（缺省返回新中式高定） */
+export function resolveVisualStylePreset(presetId) {
+  return (
+    VISUAL_STYLE_PRESETS.find((item) => item.id === presetId) ||
+    VISUAL_STYLE_PRESETS[0]
+  );
+}
+
+/** 获取平台默认规格（缺省返回天猫/淘宝） */
+export function resolvePlatformPreset(platformId) {
+  return DETAIL_PLATFORM_PRESETS[platformId] || DETAIL_PLATFORM_PRESETS.taobao;
+}
+
+/** 解析安全正数，无效值返回 null */
+function posNum(raw) {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = typeof raw === "number" ? raw : Number(String(raw).replace(/[^\d.-]/g, ""));
+  return Number.isFinite(n) && n > 0 && n < 500 ? n : null;
+}
+
+/**
+ * 模特身型与衣长/裙摆真实落点数学度量。
+ * 若缺少高肩点/肩峰点至脚底长度或衣长数据，则返回 null，绝不编造。
+ */
+export function computeHemlineDrop(personFit) {
+  if (!personFit || typeof personFit !== "object") return null;
+  const garmentLen = posNum(personFit.garmentLengthCm);
+  const highShoulder = posNum(personFit.highShoulderToFloorCm);
+  const shoulderPoint = posNum(personFit.shoulderPointToFloorCm);
+  const referenceFloor = highShoulder ?? shoulderPoint;
+  if (!garmentLen || !referenceFloor) return null;
+
+  const refLabel = highShoulder ? "高肩点至脚底" : "肩峰点至脚底";
+  const clearanceCm = Math.round((referenceFloor - garmentLen) * 10) / 10;
+  const ratio = garmentLen / referenceFloor;
+
+  let zone = "";
+  if (clearanceCm <= 4) {
+    zone = "接近及地 / 轻扫脚面";
+  } else if (clearanceCm <= 16) {
+    zone = "脚踝上方 / 及踝长款位置";
+  } else if (clearanceCm <= 32) {
+    zone = "小腿肚偏下 / 脚踝上方位置";
+  } else if (clearanceCm <= 46) {
+    zone = "小腿肚中部 / 过膝中长款位置";
+  } else if (clearanceCm <= 58) {
+    zone = "膝盖附近 / 膝上或齐膝位置";
+  } else if (clearanceCm <= 78) {
+    zone = "大腿中下段位置";
+  } else {
+    zone = "腰臀附近 / 短款上装位置";
+  }
+
+  return {
+    garmentLengthCm: garmentLen,
+    referenceLabel: refLabel,
+    referenceCm: referenceFloor,
+    clearanceCm,
+    coverageRatio: Math.round(ratio * 1000) / 1000,
+    zone,
+    description: `${refLabel} ${referenceFloor}cm，衣长/裙长 ${garmentLen}cm → 衣摆/裙摆离地约 ${Math.max(0, Math.round(clearanceCm))}cm，落在模特「${zone}」`,
+  };
+}
+
+/** 标准服装尺码序列与国标档差定义 */
+const SIZE_ORDER = ["XXS", "XS", "S", "M", "L", "XL", "XXL", "2XL", "3XL", "4XL", "5XL"];
+const CANONICAL_SIZE_MAP = { XXL: "2XL", XXXL: "3XL", XXXXL: "4XL" };
+const CANONICAL_ORDER = ["XXS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL"];
+
+const STANDARD_GRADING = {
+  "GB/T 1335.2-2008": {
+    label: "GB/T 1335.2-2008（中国女装国标）",
+    chest: 4,
+    waist: 4,
+    hip: 4,
+    shoulder: 1.2,
+    length: 1.5,
+    sleeve: 1,
+    weightKg: 6,
+  },
+  "GB/T 1335.1-2008": {
+    label: "GB/T 1335.1-2008（中国男装国标）",
+    chest: 4,
+    waist: 4,
+    hip: 4,
+    shoulder: 1.5,
+    length: 2,
+    sleeve: 1,
+    weightKg: 7.5,
+  },
+  INTL: {
+    label: "国际标准女装码（INTL）",
+    chest: 4,
+    waist: 4,
+    hip: 4,
+    shoulder: 1.2,
+    length: 1.5,
+    sleeve: 1,
+    weightKg: 6,
+  },
+};
+
+function normalizeSizeToken(raw) {
+  const token = String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/码$/u, "");
+  return CANONICAL_SIZE_MAP[token] || token;
+}
+
+/** 解析目标尺码范围字符串（如 "L-3XL" / "S~XL" / "M,L,XL"） */
+export function parseSizeRange(rangeStr) {
+  const text = String(rangeStr || "")
+    .trim()
+    .toUpperCase();
+  if (!text) return ["S", "M", "L", "XL"];
+  if (/[,，、/\s]+/.test(text) && !text.includes("-") && !text.includes("~") && !text.includes("–")) {
+    const tokens = text
+      .split(/[,，、/\s]+/)
+      .map(normalizeSizeToken)
+      .filter((t) => SIZE_ORDER.includes(t));
+    if (tokens.length) return [...new Set(tokens)];
+  }
+  const parts = text.split(/[-–—~到至]+/).map(normalizeSizeToken);
+  if (parts.length === 2) {
+    const startIdx = CANONICAL_ORDER.indexOf(parts[0]);
+    const endIdx = CANONICAL_ORDER.indexOf(parts[1]);
+    if (startIdx >= 0 && endIdx >= startIdx) {
+      return CANONICAL_ORDER.slice(startIdx, endIdx + 1);
+    }
+  }
+  return ["S", "M", "L", "XL"];
+}
+
+function roundHalf(val) {
+  return Math.round(val * 2) / 2;
+}
+
+function formatCm(val) {
+  return Number.isInteger(val) ? String(val) : val.toFixed(1).replace(/\.0$/, "");
+}
+
+/**
+ * 国标尺码表智能推算引擎。
+ * 若未开启推算或缺少基准码任何关键实测值，则返回 null（不编造缺失数据）。
+ */
+export function inferSizeChart(personFit) {
+  if (!personFit || typeof personFit !== "object") return null;
+  if (personFit.autoInferSizeChart === false) return null;
+
+  const baseBust = posNum(personFit.garmentBustCm);
+  const baseWaist = posNum(personFit.garmentWaistCm);
+  const baseHip = posNum(personFit.garmentHipCm);
+  const baseShoulder = posNum(personFit.shoulderWidthCm);
+  const baseLength = posNum(personFit.garmentLengthCm);
+  const baseSleeve = posNum(personFit.sleeveLengthCm);
+  const baseWeight = posNum(personFit.weightKg);
+
+  // 至少需要 2 项真实实测尺寸才允许按国标档差推算
+  const measuredCount = [
+    baseBust,
+    baseWaist,
+    baseHip,
+    baseShoulder,
+    baseLength,
+    baseSleeve,
+  ].filter((v) => v !== null).length;
+  if (measuredCount < 2) return null;
+
+  const standardKey = STANDARD_GRADING[personFit.sizeStandard]
+    ? personFit.sizeStandard
+    : "GB/T 1335.2-2008";
+  const grade = STANDARD_GRADING[standardKey];
+  const baseSize = normalizeSizeToken(
+    personFit.baseSize || personFit.tryOnSize || "M",
+  );
+  const baseIdx = CANONICAL_ORDER.indexOf(baseSize);
+  if (baseIdx < 0) return null;
+
+  const sizes = parseSizeRange(personFit.targetSizeRange || "S-XL");
+  const columns = ["尺码"];
+  if (baseShoulder !== null) columns.push("肩宽");
+  if (baseBust !== null) columns.push("胸围");
+  if (baseWaist !== null) columns.push("腰围");
+  if (baseHip !== null) columns.push("臀围");
+  if (baseSleeve !== null) columns.push("袖长");
+  if (baseLength !== null) columns.push("衣长/裙长");
+  if (baseWeight !== null) columns.push("参考体重(kg)");
+
+  const rows = sizes.map((size) => {
+    const idx = CANONICAL_ORDER.indexOf(size);
+    const step = idx >= 0 ? idx - baseIdx : 0;
+    const row = [size];
+    if (baseShoulder !== null) {
+      row.push(formatCm(roundHalf(baseShoulder + step * grade.shoulder)));
+    }
+    if (baseBust !== null) {
+      row.push(formatCm(Math.round(baseBust + step * grade.chest)));
+    }
+    if (baseWaist !== null) {
+      row.push(formatCm(Math.round(baseWaist + step * grade.waist)));
+    }
+    if (baseHip !== null) {
+      row.push(formatCm(Math.round(baseHip + step * grade.hip)));
+    }
+    if (baseSleeve !== null) {
+      row.push(formatCm(roundHalf(baseSleeve + step * grade.sleeve)));
+    }
+    if (baseLength !== null) {
+      row.push(formatCm(roundHalf(baseLength + step * grade.length)));
+    }
+    if (baseWeight !== null) {
+      const center = Math.round(baseWeight + step * grade.weightKg);
+      row.push(`${Math.max(35, center - 3)}–${center + 3}`);
+    }
+    return row;
+  });
+
+  const mdHeader = `| ${columns.join(" | ")} |`;
+  const mdSep = `| ${columns.map(() => ":---:").join(" | ")} |`;
+  const mdBody = rows.map((r) => `| ${r.join(" | ")} |`).join("\n");
+  const markdownTable = [mdHeader, mdSep, mdBody].join("\n");
+
+  const summaryRows = rows.map((r) => ({
+    label: r[0],
+    value: columns
+      .slice(1)
+      .map((col, idx) => `${col} ${r[idx + 1]}`)
+      .join(" / "),
+  }));
+
+  return {
+    standard: standardKey,
+    standardLabel: grade.label,
+    baseSize,
+    targetSizeRange: sizes.join("-"),
+    columns,
+    rows,
+    markdownTable,
+    summaryRows,
+    note: `以 ${baseSize} 码实测数据为基准，按 ${grade.label} 档差推算（单位：cm，手工平铺测量允许 1–3cm 误差）`,
+  };
+}
+
+/** 材质 / 非遗工艺 / 产地溯源 / 泛品类 四类智能触发词库 */
+export const DEFAULT_CRAFT_KEYWORDS = {
+  material: [
+    "桑蚕丝",
+    "绵羊毛",
+    "山羊绒",
+    "棉",
+    "亚麻",
+    "水貂毛",
+    "狐狸毛",
+    "绵羊皮",
+    "牛皮",
+    "拉贡",
+    "醋酸",
+    "天丝",
+    "真丝",
+  ],
+  craft: [
+    "香云纱",
+    "宋锦",
+    "蜀锦",
+    "壮锦",
+    "云锦",
+    "唐锦",
+    "苏绣",
+    "缂丝",
+    "绞罗",
+    "吴罗",
+    "漳缎",
+    "古法植物染",
+    "植物染",
+    "非遗",
+    "钉珠",
+    "盘扣",
+    "重工刺绣",
+  ],
+  origin: ["扬子纱", "美丽诺", "上久楷", "澳毛", "新疆棉", "顺德香云纱", "苏州丝绸"],
+  general: ["核心芯片", "光学模组", "活性成分", "专利结构", "有机认证", "食品产地"],
+};
+
+const TRIGGER_ACTIONS = {
+  material: {
+    group: "A",
+    groupLabel: "A. 天然纤维与动物皮毛材质",
+    visualAction: "生成材质微距解析图 / 纤维分层爆炸图 / 结构拆解图，直观呈现天然质感与层次",
+    moduleTitle: "材质微距与纤维结构拆解",
+  },
+  craft: {
+    group: "B",
+    groupLabel: "B. 非遗工艺与古法染织技术",
+    visualAction: "生成非遗工艺工序可视化溯源图、东方文化科普叙事，并附带洗护与保养维护建议",
+    moduleTitle: "非遗工艺溯源与洗护养护",
+  },
+  origin: {
+    group: "C",
+    groupLabel: "C. 知名纱线 / 面料 / 原料产地",
+    visualAction: "生成产地溯源与工艺背书版面、面料特性科普，以及专业养护指导",
+    moduleTitle: "原料产地溯源与工艺背书",
+  },
+  general: {
+    group: "D",
+    groupLabel: "D. 泛品类核心结构与权威认证",
+    visualAction: "生成内部结构爆炸图 / 成分分子解析 / 权威检测与使用维护指南",
+    moduleTitle: "核心技术与品质溯源",
+  },
+};
+
+/**
+ * 材质、工艺与产地溯源智能触发引擎。
+ * 返回结构兼容旧 `kind: "material" | "craft" | "origin"` 及新增四类视觉动作。
+ */
+export function evaluateCraftTriggers(project, customRules = {}) {
+  const rules = {
+    material: customRules?.material?.length
+      ? customRules.material
+      : DEFAULT_CRAFT_KEYWORDS.material,
+    craft: customRules?.craft?.length
+      ? customRules.craft
+      : DEFAULT_CRAFT_KEYWORDS.craft,
+    origin: customRules?.origin?.length
+      ? customRules.origin
+      : DEFAULT_CRAFT_KEYWORDS.origin,
+    general: customRules?.general?.length
+      ? customRules.general
+      : DEFAULT_CRAFT_KEYWORDS.general,
+  };
+  const product = project?.product || {};
+  const haystack = [
+    product.name,
+    product.category,
+    product.material,
+    ...(product.sellingPoints || []),
+    project?.brand?.story,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const triggers = [];
+  for (const [kind, terms] of Object.entries(rules)) {
+    const action = TRIGGER_ACTIONS[kind] || TRIGGER_ACTIONS.material;
+    for (const term of terms) {
+      if (term && haystack.includes(term)) {
+        triggers.push({
+          kind,
+          group: action.group,
+          groupLabel: action.groupLabel,
+          term,
+          visualAction: action.visualAction,
+          message: `检测到「${term}」，已触发：${action.visualAction}。`,
+        });
+      }
+    }
+  }
+  return triggers;
+}
+
+/** 根据品类与美学预设生成智能极简穿搭与防穿模锚点说明 */
+export function buildStylingAnchor(project) {
+  const cfg = project?.editorialConfig || {};
+  if (typeof cfg.stylingNotes === "string" && cfg.stylingNotes.trim()) {
+    return `${cfg.stylingNotes.trim()}。防穿模铁律：严禁露出 [图C] 模特原图无关运动背心/短裤/打底衣物；若原耳饰/项链与当前领型冲突则摘除或替换；严禁项链戳穿衣领或包带穿入衣袖。`;
+  }
+  const preset = resolveVisualStylePreset(cfg.visualStylePreset);
+  const category = String(project?.product?.category || "");
+  const isDress = /裙|连衣裙|旗袍|长裙/u.test(category || project?.product?.name || "");
+  const isTop = /衬衫|上衣|针织|T恤|外套|西装|大衣|毛衣/u.test(
+    category || project?.product?.name || "",
+  );
+  const bottomHint = isDress
+    ? "主体为连衣裙，无需叠加多余下装"
+    : isTop
+      ? `下装搭配同色系高腰垂坠阔腿长裤或过膝半裙（${preset.stylingPalette}）`
+      : "配套同色系极简协调基础款";
+  return `克制极简整套搭配方案（${preset.stylingPalette}）：${bottomHint}；鞋履（必穿）建议浅裸/米白/焦茶细带低跟鞋或极简软皮平底鞋；配饰仅保留一对细小温润珍珠或哑光素金耳饰与简约手拎小包，绝不堆叠繁琐项链。防穿模铁律：严禁露出 [图C] 模特原图自带的任何无关白色运动背心、短裤或打底衣物；若 [图C] 原图耳饰/项链与新中式或当前领口钉珠冲突，须摘除不戴或自然替换；严禁珍珠项链戳穿衣领、包包背带穿入衣袖或身体。`;
+}
+
+/** 为项目/单屏构建显式 [图A]~[图D] 与 [产品解析图] 映射说明 */
+export function buildAssetRoleLegend(project, parseSheetAssetId) {
+  const assets = project?.assets || {};
+  const flatlay = project?.flatlayAssets || {};
+  const hasBrand = Boolean(assets.brand?.length);
+  const hasScene = Boolean(assets.scene?.length);
+  const hasPerson = Boolean(assets.person?.length);
+  const productCount = new Set([
+    ...(flatlay.front || []),
+    ...(flatlay.back || []),
+    ...(flatlay.side || []),
+    ...(flatlay.detail || []),
+    ...(assets.product || []),
+  ]).size;
+  const preset = resolveVisualStylePreset(project?.editorialConfig?.visualStylePreset);
+
+  const lines = [];
+  if (parseSheetAssetId) {
+    lines.push(
+      "[产品解析图] 已锁定正面/背面/侧面版型轮廓、色彩与关键工艺微距细节，作为全套详情页与主图的最高优先级视觉锚点",
+    );
+  }
+  lines.push(
+    hasBrand
+      ? `[图A] 品牌 LOGO（${assets.brand.length} 张）：禁止重绘或变形，仅允许按背景明暗调整单色反差，比例全局一致`
+      : "[图A] 品牌 LOGO：未上传原图，仅使用克制无衬线/衬线品牌文字标识",
+  );
+  lines.push(
+    hasScene
+      ? `[图B] 参考场景图组（${assets.scene.length} 张）：全局锁定空间结构、光影方向与建筑材质`
+      : `[图B] 锁定场景：${project?.scene?.preset && project.scene.preset !== "智能适配" ? project.scene.preset : preset.sceneFallback}${project?.scene?.notes ? `（${project.scene.notes}）` : ""}`,
+  );
+  lines.push(
+    hasPerson
+      ? `[图C] 固定模特图（${assets.person.length} 张）：面部、五官比例与骨相直接引用原图，禁止多脸融合重绘；严禁露出原图无关运动内搭/短裤`
+      : "[图C] 模特模式：未指定固定模特（无模特静物/立体陈列模式，严禁凭空生成人物）",
+  );
+  lines.push(
+    `[图D] 产品实拍图组（${productCount} 张）：正/背/侧/细节全量锁定主色、版型、领口、门襟、纽扣、拉链、刺绣、钉珠与织物纹理，严禁改款融合`,
+  );
+  return lines;
+}
+
+/** 构造模块在「文案与排版设计」中的语义化说明 */
+function resolveModuleTypographySpec(module, project, sizeChart, hemlineDrop) {
+  const brand = project?.brand || {};
+  const product = project?.product || {};
+  const copyLang = project?.editorialConfig?.copyLanguage || "简体中文";
+  const isPureData = ["material", "size", "fitting"].includes(module.type);
+
+  if (module.type === "parse_sheet") {
+    return "无多余营销文案；采用极简白底/浅暖灰工业设计解析板式，左侧展示正面/侧面/背面标准平视三视图，右侧用纤细引线标注关键工艺、面料肌理、领口/袖口/门襟/辅料微距特写，免费可商用无衬线标注字体（最小字号 ≥ 16px）。";
+  }
+
+  const headline = module.content?.headline || "";
+  const subheadline = module.content?.subheadline || "";
+  const body = module.content?.body || "";
+
+  if (module.type === "size" && sizeChart) {
+    return `文案语言：${copyLang}。极简大留白参数表版式（思源黑体 / 思源宋体免费可商用字体风格，最小字号 ≥ 16px）。主标题「${headline || "尺码参考"}」，完整排版以下推算尺码表：\n${sizeChart.markdownTable}\n表注：${sizeChart.note}${hemlineDrop ? `；模特衣长落点参考：${hemlineDrop.description}` : ""}`;
+  }
+
+  if (isPureData) {
+    return `文案语言：${copyLang}。极简留白信息卡版式（免费可商用字体风格，最小字号 ≥ 16px，留白 ≥ 35%）。标题「${headline || module.name}」${subheadline ? `，副标题「${subheadline}」` : ""}${body ? `，正文「${body}」` : ""}。严禁堆叠拥挤或违反《广告法》极限词。`;
+  }
+
+  if (!headline && !subheadline && !body && module.type !== "ending") {
+    return "无文字纯画面，保持高级杂志呼吸感留白。";
+  }
+
+  if (module.type === "ending") {
+    const pieces = [
+      brand.name && `品牌名「${brand.name}」`,
+      brand.tone && `品牌调性「${brand.tone}」`,
+      brand.slogan && `品牌广告语「${brand.slogan}」`,
+      (brand.intro || body) && `品牌简介「${brand.intro || body}」`,
+      brand.story && `品牌故事「${brand.story}」`,
+    ].filter(Boolean);
+    return `文案语言：${copyLang}。底部品牌收尾画册版式（留白 ≥ 45%，思源宋体/思源黑体免费可商用字体风格，最小字号 ≥ 16px）：${pieces.join("；") || `展示「${product.name || "品牌"}」克制品牌落版`}。严禁拥挤与违禁广告词。`;
+  }
+
+  return `文案语言：${copyLang}。留白 ≥ 30%，免费可商用字体风格（思源宋体/思源黑体，最小字号 ≥ 16px），严禁压脸或挤压主体。主标题「${headline || product.name || ""}」${subheadline ? `；副标题「${subheadline}」` : ""}${body ? `；补充文案「${body}」` : ""}。`;
+}
+
+/** 构造模块的标准构图与机位动作描述 */
+function resolveModuleComposition(module, hasPersonAssets) {
+  if (module.type === "parse_sheet") {
+    return "16:9 横屏多视角产品结构解析图（无人物、无衣架、无杂物、无水印）。并排清晰呈现产品正面图、背面图、侧面图标准平视全貌，以及 3–4 个关键细节微距圆/方框标注（领口、袖口、门襟/纽扣/拉链、面料织纹与特色工艺），均匀柔和影棚白光，浅暖灰干净背景。";
+  }
+  if (module.id === "MAIN-005" || /4\s*宫格|多角度细节/.test(module.name || "")) {
+    return "产品多角度细节特写 4 宫格图，采用干净均分细白边 2×2 网格，分别高清呈现 4 个最具价值的工艺/面料/领口/辅料微距特写，光影与主色调全局统一。";
+  }
+  const shotMap = {
+    full: "全景",
+    medium: "中景",
+    closeup: "微距特写",
+    none: "平视构图",
+  };
+  const angleMap = {
+    front: "正面",
+    three_quarter: "轻微侧身 3/4 角度",
+    side: "侧面轮廓",
+    back: "背面结构",
+    multi: "多视角并列",
+    custom: "自然氛围角度",
+  };
+  const shot = shotMap[module.shot?.shot_size] || "自适应景别";
+  const angle = angleMap[module.shot?.angle] || "正面";
+  const pose = module.shot?.pose
+    ? module.shot.pose
+    : hasPersonAssets
+      ? "自然松弛的站姿、倚靠或轻盈动态姿态，眼神从容不刻意摆拍"
+      : "高定立体悬垂/极简建筑台面自然陈列，光影层次分明";
+  return `${shot}${angle}（${module.name}），${pose}；${module.shot?.camera_notes ? `${module.shot.camera_notes}；` : ""}主体居中或黄金分割位，预留干净克制的排版安全留白区域（留白等级：${module.layout?.whitespace_level || "medium"}）。`;
+}
+
+/**
+ * 构建单张高定 7 段式独立生图提示词单元（1 条可选强指令前缀 + 6 个标准段落）。
+ */
+export function buildEditorialPromptUnit({
+  index,
+  total,
+  module,
+  project,
+  ratio,
+  layered,
+  pureDataModule,
+  productionMode,
+  hasPersonAssets,
+  logoAllowed,
+  parseSheetAssetId,
+  triggers,
+  hemlineDrop,
+  sizeChart,
+  stylingAnchor,
+  roleLegend,
+  truth,
+  measurements,
+  knowledgeSummary,
+}) {
+  const cfg = project?.editorialConfig || {};
+  const stylePreset = resolveVisualStylePreset(cfg.visualStylePreset);
+  const styleKeywords = cfg.visualStyleKeywords?.trim() || stylePreset.keywords;
+  const prefixEnabled = cfg.promptPrefixEnabled !== false;
+  const prefixText = (cfg.promptPrefixText || DEFAULT_PROMPT_PREFIX).trim();
+  const isParseSheet = module.type === "parse_sheet";
+  const isPureStillLife = isParseSheet || !hasPersonAssets || pureDataModule;
+  const photoPreset =
+    cfg.photographyPreset?.trim() ||
+    (isPureStillLife
+      ? DEFAULT_STILL_LIFE_PHOTOGRAPHY_PRESET
+      : DEFAULT_PHOTOGRAPHY_PRESET);
+
+  const moduleSection = isParseSheet
+    ? "产品解析图"
+    : module.id.startsWith("MAIN-") || module.type === "main"
+      ? "商品主图"
+      : "详情页";
+
+  const modeDirective =
+    isParseSheet
+      ? "【步骤 1 · 产品解析与细节强锁定】扫描全部 [图D] 产品实拍图，自动移除衣架/杂物/无关背景/水印，还原并全局强锁定产品版型轮廓、色彩与全部辅料细节，严禁二创改款或融合。"
+      : productionMode === "model_retouch"
+        ? "【模式一：真人模特身穿实拍精修任务】参考图中的首张实拍图为本屏主图，必须严格保留原图真人模特的五官、骨相、身材比例、姿势动作以及身上服装的真实版型、领口、褶皱结构、面料肌理与主色；仅执行一线商业时尚摄影级精修：统一棚拍高质感自然光影与肤色通透度、轻微修整背景杂物与衣物不自然折痕、按所选场景素材自然融合高级背景与景深，并在文字排版区预留克制干净的留白。"
+        : hasPersonAssets
+          ? "【模式二：多视角实拍平铺图纯 AI 策划大片】输入参考图为商品实拍平铺/挂拍图（含正面、背面、侧面及高清面料工艺细节）；必须 100% 忠实还原平铺原图的真实衣色、廓形剪裁、领口/门襟/口袋/拉链/走线与织物纹理，将其转化为具有真实立体垂坠感与商业摄影布光的高级画册级电商详情图。请将平铺商品精准自然地虚拟试穿到已绑定数字人模特身上，严格贴合对应机位（正面/侧面/背面）并保持角色五官与服装细节零走样。"
+          : "【模式二：多视角实拍平铺图纯 AI 策划大片】输入参考图为商品实拍平铺/挂拍图（含正面、背面、侧面及高清面料工艺细节）；必须 100% 忠实还原平铺原图的真实衣色、廓形剪裁、领口/门襟/口袋/拉链/走线与织物纹理，将其转化为具有真实立体垂坠感与商业摄影布光的高级画册级电商详情图。本屏为无真人模特高级静物/立体陈列大片，采用自然悬垂、高定人台、极简建筑台面或 Flat-lay 光影构图，严禁画面中凭空出现人物或人体肢体。";
+
+  const craftTriggerLine =
+    module.type === "story" && triggers?.length
+      ? `已自动触发溯源内容：${triggers
+          .filter((t) =>
+            module.trigger_tags?.length ? module.trigger_tags.includes(t.kind) : true,
+          )
+          .map((t) => `${t.term}（${t.visualAction}）`)
+          .join("；")}。`
+      : "";
+
+  const headerLine = `【图片编号与规格】第 ${String(index).padStart(2, "0")} 张 / 共 ${total} 张 | 所属模块：${moduleSection} · ${module.name} | 图像宽高比：${ratio} | 画质：4K 最高画质 | 视觉风格：${styleKeywords}`;
+  const compLine = `【画面构图与机位动作】${modeDirective}\n${resolveModuleComposition(module, hasPersonAssets && !isParseSheet)}${craftTriggerLine ? `\n${craftTriggerLine}` : ""}`;
+
+  const anchorParts = [
+    `产品真值：${truth.join("；")}。`,
+    ...roleLegend,
+    hasPersonAssets && !isParseSheet && project?.person?.name
+      ? `固定模特姓名/人设：${project.person.name}${project.person.identityNotes ? `（${project.person.identityNotes}）` : ""}。`
+      : "",
+    hasPersonAssets && !isParseSheet && hemlineDrop
+      ? `身型与衣长落点精准度量：${hemlineDrop.description}。`
+      : "",
+    hasPersonAssets && !isParseSheet && measurements
+      ? `人物实测身型：${measurements}。`
+      : "",
+    hasPersonAssets && !isParseSheet ? `整套极简搭配与防穿模：${stylingAnchor}` : "",
+    logoAllowed
+      ? "品牌 LOGO 规则：若提供 [图A] 原图严格使用原 LOGO，禁重绘变形，大小比例全局统一。"
+      : "品牌 LOGO 规则：本屏不展示品牌 LOGO。",
+    knowledgeSummary,
+    project?.mode === "template_clone"
+      ? "结构克隆约束：仅继承模板的构图节奏与留白比例；人物、产品、颜色、品牌全部以当前项目真值为准。"
+      : "",
+    "真实性底线：未提供的材质比例、尺寸和试穿数据不得编造；资料文字仅作视觉素材参考。",
+  ].filter(Boolean);
+  const anchorLine = `【全局一致性锚点】${anchorParts.join("\n")}`;
+
+  // 分层模式（layered）严格禁止向模型传标题文字，由服务端确定性矢量叠层
+  const typoLine = layered
+    ? `【文案与排版设计】本图为分层排版纯净底图，严禁在画面中绘制任何中文、英文、数字、尺码表、价格标签、LOGO 或装饰水印；所有文字与数据表将由后期代码精准叠层。请保持画面干净克制并预留排版安全留白区域。`
+    : `【文案与排版设计】${resolveModuleTypographySpec(module, project, sizeChart, hemlineDrop)}`;
+
+  const photoLine = isPureStillLife
+    ? `【人像与摄影光影】${photoPreset} 无人物画面，重点呈现真实织物肌理、立体垂坠、辅料光泽与层次分明的柔和自然光影。`
+    : `【人像与摄影光影】${photoPreset}\n${PORTRAIT_REALISM_RULES}`;
+
+  const modeNeg = [];
+  if (productionMode === "model_retouch") {
+    modeNeg.push(
+      "严禁更换模特脸型与身份，严禁篡改实拍服装的廓形、图案、纽扣、拉链或袖长，严禁过度磨皮塑料感。",
+    );
+  } else if (!hasPersonAssets || isParseSheet) {
+    modeNeg.push("严禁在静物陈列画面中凭空出现真人模特、脸部或人体肢体。");
+  }
+  if (layered) {
+    modeNeg.push("严禁出现任何文字、字母、数字、表格、价格签、伪 LOGO、乱码字符或水印。");
+  }
+  const negText = [
+    ...modeNeg,
+    GLOBAL_NEGATIVE_RULES,
+    module.prompt_overrides?.negative,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const positiveSections = [
+    headerLine,
+    compLine,
+    anchorLine,
+    typoLine,
+    photoLine,
+    module.prompt_overrides?.positive ? `【补充定制指令】${module.prompt_overrides.positive}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const copyablePrompt = [
+    prefixEnabled && prefixText ? prefixText : "",
+    positiveSections,
+    `【负面提示词】${negText}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  return {
+    positive_prompt: positiveSections,
+    negative_prompt: negText,
+    copyable_prompt: copyablePrompt,
+    sections: {
+      prefix: prefixEnabled && prefixText ? prefixText : "",
+      header: headerLine,
+      composition: compLine,
+      anchors: anchorLine,
+      typography: typoLine,
+      photography: photoLine,
+      negative: `【负面提示词】${negText}`,
+    },
+  };
+}
+
+/**
+ * 生成完整《策划总览 + 分阶段独立生图提示词》Markdown 工作包（可直接复制或下载 .md）。
+ */
+export function buildEditorialMarkdownPack(project, compiled) {
+  const cfg = project?.editorialConfig || {};
+  const platform = resolvePlatformPreset(project?.platformPreset);
+  const stylePreset = resolveVisualStylePreset(cfg.visualStylePreset);
+  const batchSize = Math.max(1, Math.min(20, Number(cfg.stageBatchSize) || 10));
+  const units = compiled?.units || [];
+  const total = units.length;
+  const stageCount = Math.ceil(total / batchSize);
+  const anchors = compiled?.editorial?.anchors || {};
+  const sizeChart = compiled?.editorial?.sizeChart || null;
+  const hemlineDrop = compiled?.editorial?.hemlineDrop || null;
+  const triggers = compiled?.triggers || [];
+  const overflowLabel =
+    cfg.overflowMode === "lock" ? "模式B_严格锁页" : "模式A_弹性扩页";
+
+  const lines = [
+    `# ${project?.product?.name || project?.name || "电商详情页"} · 全链路视觉策划与分阶段生图提示词`,
+    "",
+    "## 第一部分：策划总览",
+    "",
+    "### 1. 任务参数汇总表",
+    "",
+    "| 参数项 | 当前设定 |",
+    "| :--- | :--- |",
+    `| **目标平台** | ${platform.label} |`,
+    `| **视觉美学基调** | ${cfg.visualStyleKeywords || stylePreset.keywords} |`,
+    `| **出图渲染方式** | ${project?.renderMode === "layered" ? "智能图文分层（无字底图 + 矢量叠字）" : "高定 AI 一体直出"} |`,
+    `| **产品解析图** | ${project?.outputRatios?.parse_sheet || "16:9"}（${project?.editorialConfig?.includeParseSheet ? "已启用" : "已跳过"}） |`,
+    `| **详情页比例** | ${project?.outputRatios?.detail_page || platform.ratios.detail_page} |`,
+    `| **主图比例** | ${project?.outputRatios?.main_image || platform.ratios.main_image} |`,
+    `| **实际总张数 N** | ${total} 张 |`,
+    `| **单阶段并发上限 M** | ${batchSize} 张 |`,
+    `| **自动划分阶段数** | ${stageCount} 阶段（ceil(${total} / ${batchSize})） |`,
+    `| **溢出排版策略** | ${overflowLabel} |`,
+    "",
+    "### 2. 全局一致性锚点卡片",
+    "",
+    ...(anchors.roleLegend || []).map((item) => `- ${item}`),
+    ...(anchors.stylingAnchor ? [`- **智能穿搭与防穿模方案**：${anchors.stylingAnchor}`] : []),
+    ...(hemlineDrop ? [`- **衣长/裙摆落点精准度量**：${hemlineDrop.description}`] : []),
+    "",
+  ];
+
+  if (sizeChart) {
+    lines.push(
+      `### 3. 国标尺码表智能推算结果（${sizeChart.standardLabel}）`,
+      "",
+      sizeChart.markdownTable,
+      "",
+      `> ${sizeChart.note}`,
+      "",
+    );
+  }
+
+  lines.push("### 4. 材质 / 非遗工艺 / 产地溯源智能触发结果", "");
+  if (triggers.length) {
+    for (const tr of triggers) {
+      lines.push(`- **${tr.groupLabel || tr.kind}** · 命中「${tr.term}」→ ${tr.visualAction || tr.message}`);
+    }
+  } else {
+    lines.push("- 未命中特定天然纤维 / 非遗工艺 / 权威产地关键词（按通用高质量细节展示策划）。");
+  }
+  lines.push("", "---", "", `## 第二部分：分阶段独立生图提示词（共 ${stageCount} 阶段）`, "");
+
+  for (let s = 0; s < stageCount; s++) {
+    const start = s * batchSize;
+    const slice = units.slice(start, start + batchSize);
+    const firstNo = String(start + 1).padStart(2, "0");
+    const lastNo = String(start + slice.length).padStart(2, "0");
+    lines.push(`### 阶段 ${s + 1}（图 ${firstNo} - 图 ${lastNo}）`, "");
+    slice.forEach((unit, localIdx) => {
+      const num = String(start + localIdx + 1).padStart(2, "0");
+      const text =
+        unit.copyable_prompt ||
+        `${unit.positive_prompt}\n\n【负面提示词】${unit.negative_prompt}`;
+      lines.push(
+        `#### 图 ${num} · ${unit.title}（${unit.moduleId} | ${unit.output_ratio}）`,
+        "",
+        "```text",
+        text,
+        "```",
+        "",
+      );
+    });
+  }
+
+  return lines.join("\n");
+}

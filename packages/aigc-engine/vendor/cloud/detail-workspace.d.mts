@@ -6,16 +6,40 @@ export function planDetailProject(
   project: any,
   rules?: Record<string, string[]>,
   availableFrameworks?: any[],
-): { modules: any[]; triggers: any[] };
+): {
+  modules: any[];
+  triggers: any[];
+  sizeChart?: any;
+  hemlineDrop?: any;
+  parseSheetAssetId?: string;
+};
 export function compileDetailPrompts(
   project: any,
   rules?: Record<string, string[]>,
-): { units: any[]; issues: any[]; triggers: any[]; valid: boolean; stageCount: number };
+): {
+  units: any[];
+  issues: any[];
+  triggers: any[];
+  valid: boolean;
+  stageCount: number;
+  editorial?: {
+    anchors: {
+      roleLegend: string[];
+      stylingAnchor: string;
+      parseSheetAssetId: string | null;
+    };
+    hemlineDrop: any;
+    sizeChart: any;
+    batchSize: number;
+    stageCount: number;
+  };
+};
 export function queueDetailImages(
   store: any,
   config: any,
   user: any,
   id: string,
   onlyModuleId?: string,
+  onlyStage?: number,
 ): Promise<any[]>;
 export function processDetailJobs(store: any, config: any): Promise<void>;

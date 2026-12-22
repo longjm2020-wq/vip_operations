@@ -3,17 +3,28 @@ export const isMainImageModule = module => module.id.startsWith("MAIN-") || modu
 
 export function requestedMainImageCount(project) {
   const count = project.mainImageCount ?? project.modules?.filter(isMainImageModule).length;
-  return Number.isInteger(count) && count > 0 ? Math.min(count, MAX_DETAIL_MODULES) : 6;
+  return Number.isInteger(count) && count > 0 ? Math.min(count, MAX_DETAIL_MODULES) : 5;
 }
 
-const presets = [["中景正面", "front"], ["中景侧面", "side"], ["中景背面", "back"], ["中景坐姿 / 倚靠", "custom"], ["中景氛围图", "custom"], ["多角度产品细节", "custom"]];
+/** 高定默认主图机位分配池（前 5 张为核心标准配置，后续为平台扩展池） */
+const presets = [
+  ["产品中景正面图", "front", "medium"],
+  ["产品中景侧面图", "side", "medium"],
+  ["产品中景背面图", "back", "medium"],
+  ["产品全景正面图", "front", "full"],
+  ["产品多角度细节特写 4 宫格图", "multi", "closeup"],
+  ["纯白底 / 浅灰底标准货架图", "front", "full"],
+  ["核心卖点信息图", "custom", "medium"],
+  ["强氛围感场景图 / 礼盒陈列图", "custom", "full"],
+  ["材质工艺微距对比图", "multi", "closeup"],
+];
 function newMainImage(index) {
-  const [name, angle] = presets[index - 1] || [`主图 ${index}`, "custom"];
+  const [name, angle, shotSize] = presets[index - 1] || [`主图 ${index}`, "custom", "medium"];
   return {
     id: `MAIN-${String(index).padStart(3, "0")}`, name, type: "main", enabled: true, required: false,
     content: { headline: "", subheadline: "", body: "", data_blocks: [] },
     layout: { template: "editorial", text_position: "auto", image_position: "center", whitespace_level: "medium", grid: null },
-    shot: { shot_size: index === 6 ? "closeup" : "medium", angle, pose: "", camera_notes: "" },
+    shot: { shot_size: shotSize, angle, pose: "", camera_notes: "" },
     asset_bindings: { brand_asset_ids: [], person_asset_ids: [], product_asset_ids: [], scene_asset_ids: [] },
     locks: { product_truth: true, person_truth: true, brand_rules: true },
     prompt_overrides: { positive: "", negative: "" }, trigger_tags: [],

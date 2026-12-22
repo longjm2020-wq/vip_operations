@@ -1,0 +1,386 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import type { Request, Response } from "express";
+import JSZip from "jszip";
+import sharp from "sharp";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Actor } from "../../apps/api/src/core.js";
+import {
+  buildDetailPlatformExportZip,
+  composeDetailModuleImage,
+  handleDetailCommerce,
+  type DetailProjectLike,
+} from "../../apps/api/src/modules/aigc/detail-commerce.js";
+import {
+  compileDetailPrompts,
+  planDetailProject,
+  saveDetailProject,
+} from "../../packages/aigc-engine/vendor/cloud/detail-workspace.mjs";
+import { CloudStore } from "../../packages/aigc-engine/vendor/cloud/store.mjs";
+import {
+  buildEditorialMarkdownPack,
+  computeHemlineDrop,
+  evaluateCraftTriggers,
+  inferSizeChart,
+} from "../../packages/aigc-engine/vendor/shared/detail-editorial-engine.mjs";
+import type { Studio } from "../../packages/aigc-engine/index.mjs";
+
+const actor: Actor = {
+  id: "1",
+  username: "editorial-tester",
+  displayName: "高定工作流测试员",
+  permissions: ["product.read", "product.update", "aigc.use"],
+  roleCodes: ["OPERATOR"],
+};
+
+const user = {
+  id: actor.id,
+  username: actor.username,
+  displayName: actor.displayName,
+  role: "operator",
+};
+
+async function invokeHandler(
+  studio: Studio,
+  method: string,
+  suffix: string,
+  body?: unknown,
+) {
+  let statusCode = 200;
+  let payload: unknown;
+  const req = { method, query: {} } as unknown as Request;
+  const res = {
+    status(code: number) {
+      statusCode = code;
+      return res;
+    },
+    json(data: unknown) {
+      payload = data;
+      return res;
+    },
+    setHeader() {
+      return res;
+    },
+    end() {
+      return res;
+    },
+  } as unknown as Response;
+  const handled = await handleDetailCommerce(
+    studio,
+    actor,
+    suffix,
+    req,
+    res,
+    async () => body ?? {},
+  );
+  return { handled, statusCode, payload: payload as Record<string, any> };
+}
+
+describe("电商详情页高定重构与 MD 视觉工作流引擎", () => {
+  let tempDir = "";
+  let store: CloudStore;
+  let studio: Studio;
+  let prodFront = "";
+  let prodBack = "";
+  let modelRef = "";
+  let parseSheetRef = "";
+
+  beforeAll(async () => {
+    tempDir = await mkdtemp(path.join(tmpdir(), "xuti-detail-editorial-"));
+    store = new CloudStore({
+      dataDir: tempDir,
+      kernel: { sha256: "test", revisions: [] },
+    });
+    await store.init();
+    studio = { store } as unknown as Studio;
+
+    const makePng = (bg: string, w = 800, h = 1066) =>
+      sharp({ create: { width: w, height: h, channels: 3, background: bg } })
+        .png()
+        .toBuffer();
+
+    prodFront = (
+      await store.putAsset({
+        buffer: await makePng("#b8b0a6"),
+        name: "front.png",
+        kind: "product",
+        mime: "image/png",
+        ownerId: actor.id,
+      })
+    ).path;
+    prodBack = (
+      await store.putAsset({
+        buffer: await makePng("#a89f95"),
+        name: "back.png",
+        kind: "product",
+        mime: "image/png",
+        ownerId: actor.id,
+      })
+    ).path;
+    modelRef = (
+      await store.putAsset({
+        buffer: await makePng("#9c938a"),
+        name: "model.png",
+        kind: "model",
+        mime: "image/png",
+        ownerId: actor.id,
+      })
+    ).path;
+    parseSheetRef = (
+      await store.putAsset({
+        buffer: await makePng("#e6e1da", 1600, 900),
+        name: "parse-sheet.png",
+        kind: "output",
+        mime: "image/png",
+        ownerId: actor.id,
+      })
+    ).path;
+  });
+
+  afterAll(async () => {
+    if (tempDir) await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it("computeHemlineDrop 精确计算高肩点 144cm 与裙长 117cm 的真实落点", () => {
+    const drop = computeHemlineDrop({
+      heightCm: 168,
+      highShoulderToFloorCm: 144,
+      garmentLengthCm: 117,
+    });
+    expect(drop).not.toBeNull();
+    expect(drop!.clearanceCm).toBe(27);
+    expect(drop!.zone).toContain("小腿肚偏下");
+    expect(drop!.description).toContain("离地约 27cm");
+
+    // 缺失数据严禁编造
+    expect(computeHemlineDrop({ heightCm: 168 })).toBeNull();
+  });
+
+  it("inferSizeChart 按 GB/T 1335.2-2008 从 M 码基准推算 L-3XL 完整尺码矩阵", () => {
+    const chart = inferSizeChart({
+      baseSize: "M",
+      targetSizeRange: "L-3XL",
+      sizeStandard: "GB/T 1335.2-2008",
+      shoulderWidthCm: 40,
+      garmentBustCm: 90,
+      garmentWaistCm: 90,
+      sleeveLengthCm: 23,
+      garmentLengthCm: 116,
+      weightKg: 48,
+      autoInferSizeChart: true,
+    });
+    expect(chart).not.toBeNull();
+    expect(chart!.columns).toEqual([
+      "尺码",
+      "肩宽",
+      "胸围",
+      "腰围",
+      "袖长",
+      "衣长/裙长",
+      "参考体重(kg)",
+    ]);
+    expect(chart!.rows.map((r) => r[0])).toEqual(["L", "XL", "2XL", "3XL"]);
+    // L 码较 M 码胸围 +4cm
+    expect(chart!.rows[0][2]).toBe("94");
+    expect(chart!.markdownTable).toContain("| 尺码 | 肩宽 | 胸围 |");
+
+    // 实测项不足 2 项时绝不编造
+    expect(inferSizeChart({ garmentBustCm: 90 })).toBeNull();
+  });
+
+  it("evaluateCraftTriggers 同时命中桑蚕丝与香云纱并在弹性扩页模式下拆分 DP-05A / DP-05B", () => {
+    const project = {
+      outputTypes: ["detail_page"],
+      productionMode: "flatlay_ai",
+      product: {
+        name: "【香云纱100桑蚕丝】夏季非遗新中式系带连衣裙",
+        material: "100%桑蚕丝（饰品辅料除外）",
+        sellingPoints: ["顺德非遗香云纱"],
+      },
+      assets: { product: [prodFront, prodBack], person: [modelRef], brand: [], scene: [] },
+      editorialConfig: {
+        visualStylePreset: "morandi_orient",
+        includeParseSheet: true,
+        overflowMode: "expand",
+        stageBatchSize: 10,
+      },
+    };
+    const triggers = evaluateCraftTriggers(project);
+    expect(triggers.some((t) => t.group === "A" && t.term === "桑蚕丝")).toBe(true);
+    expect(triggers.some((t) => t.group === "B" && t.term === "香云纱")).toBe(true);
+
+    const plan = planDetailProject(project);
+    const ids = plan.modules.map((m: any) => m.id);
+    expect(ids[0]).toBe("DP-00");
+    expect(ids).toContain("DP-05A");
+    expect(ids).toContain("DP-05B");
+  });
+
+  it("DP-00 解析图完成后自动置顶注入后续分镜参考图，并生成 7 段式高定提示词与工作包", async () => {
+    const saved = await saveDetailProject(store, user, {
+      name: "序缇 · 香云纱高定项目",
+      mode: "autonomous",
+      productionMode: "flatlay_ai",
+      renderMode: "direct",
+      platformPreset: "taobao",
+      outputTypes: ["detail_page", "main_image"],
+      outputRatios: { parse_sheet: "16:9", detail_page: "9:16", main_image: "1:1" },
+      mainImageCount: 5,
+      flatlayAssets: { front: [prodFront], back: [prodBack], side: [], detail: [] },
+      assets: {
+        product: [prodFront, prodBack],
+        person: [modelRef],
+        brand: [],
+        scene: [],
+        templates: [],
+      },
+      brand: {
+        name: "序缇",
+        tone: "东方 / 极简 / 雅致",
+        slogan: "传承有序，简约不凡。",
+        intro: "东方生活方式品牌",
+        story: "掬水月在手，弄花香满衣。",
+      },
+      product: {
+        name: "香云纱桑蚕丝连衣裙",
+        category: "连衣裙",
+        primaryColor: "莫兰迪藕灰",
+        material: "100%桑蚕丝（饰品辅料除外）",
+        sellingPoints: ["非遗香云纱", "手工钉珠"],
+        truthFields: [],
+      },
+      person: { name: "清禾", identityNotes: "东方气质模特", measurements: [] },
+      personFit: {
+        heightCm: 168,
+        highShoulderToFloorCm: 144,
+        garmentLengthCm: 117,
+        shoulderWidthCm: 41,
+        garmentBustCm: 94,
+        garmentWaistCm: 94,
+        sleeveLengthCm: 24,
+        weightKg: 51,
+        baseSize: "L",
+        targetSizeRange: "L-3XL",
+        autoInferSizeChart: true,
+        sizeStandard: "GB/T 1335.2-2008",
+      },
+      editorialConfig: {
+        visualStylePreset: "morandi_orient",
+        includeParseSheet: true,
+        overflowMode: "expand",
+        stageBatchSize: 10,
+        promptPrefixEnabled: true,
+      },
+      scene: { name: "", preset: "智能适配", notes: "" },
+      modules: [],
+    });
+
+    const plan = planDetailProject(saved);
+    await store.mutate((data: Record<string, any>) => {
+      data.detailProjects[saved.id].modules = plan.modules;
+      data.detailProjects[saved.id].jobs = [
+        {
+          id: "job-parse-done",
+          moduleId: "DP-00",
+          status: "done",
+          outputAssetId: parseSheetRef,
+          completedAt: new Date().toISOString(),
+        },
+      ];
+    });
+
+    const res = await invokeHandler(
+      studio,
+      "POST",
+      `/detail-projects/${saved.id}/editorial-pack`,
+      {},
+    );
+    expect(res.statusCode).toBe(200);
+    expect(res.payload.anchors.parseSheetAssetId).toBe(parseSheetRef);
+    expect(res.payload.summary.stageCount).toBe(
+      Math.ceil(res.payload.summary.total / 10),
+    );
+    expect(res.payload.markdown).toContain("第一部分：策划总览");
+    expect(res.payload.markdown).toContain("第二部分：分阶段独立生图提示词");
+    expect(res.payload.markdown).toContain("阶段 1（图 01 -");
+    expect(res.payload.markdown).toContain("直接生图，请深度思考");
+
+    const heroUnit = res.payload.stages
+      .flatMap((s: any) => s.units)
+      .find((u: any) => u.moduleId === "DP-01");
+    expect(heroUnit.bound_assets[0]).toBe(parseSheetRef);
+    expect(heroUnit.positive_prompt).toContain("【图片编号与规格】");
+    expect(heroUnit.positive_prompt).toContain("【全局一致性锚点】");
+    expect(heroUnit.positive_prompt).toContain("RAW 级真实影像");
+    expect(heroUnit.positive_prompt).toContain("离地约 27cm");
+    expect(heroUnit.negative_prompt).toContain("禁止露出模特原图无关运动内搭");
+  });
+
+  it("morandi_orient 主题与多列国标尺码矩阵渲染输出合法 PNG，导出 ZIP 含 editorial-prompts.md", async () => {
+    const project: DetailProjectLike = {
+      id: "proj-morandi-1",
+      ownerId: "1",
+      name: "序缇香云纱",
+      renderMode: "layered",
+      platformPreset: "dewu",
+      outputRatios: { parse_sheet: "16:9", detail_page: "3:4", main_image: "1:1" },
+      brand: { name: "序缇", tone: "东方 / 极简" },
+      product: {
+        name: "香云纱连衣裙",
+        material: "100%桑蚕丝",
+      },
+      personFit: {
+        heightCm: 168,
+        highShoulderToFloorCm: 144,
+        garmentLengthCm: 117,
+        shoulderWidthCm: 41,
+        garmentBustCm: 94,
+        garmentWaistCm: 94,
+        baseSize: "L",
+        targetSizeRange: "L-3XL",
+        autoInferSizeChart: true,
+        sizeStandard: "GB/T 1335.2-2008",
+      },
+      modules: [
+        {
+          id: "DP-03B",
+          name: "尺码表",
+          type: "size",
+          enabled: true,
+          content: { headline: "国标尺码参考" },
+          overlay: { enabled: true, theme: "morandi_orient" },
+        },
+      ],
+    };
+
+    const rendered = await composeDetailModuleImage({
+      module: project.modules[0],
+      project,
+      themeOverride: "morandi_orient",
+    });
+    const meta = await sharp(rendered.buffer).metadata();
+    expect(meta.format).toBe("png");
+    expect(meta.width).toBe(1200);
+    expect(meta.height).toBe(1600);
+
+    const zipOut = await buildDetailPlatformExportZip({
+      project,
+      platform: "dewu",
+      assets: [{ module: project.modules[0], buffer: rendered.buffer }],
+    });
+    const zip = await JSZip.loadAsync(zipOut.buffer);
+    expect(zip.file("editorial-prompts.md")).not.toBeNull();
+    const md = await zip.file("editorial-prompts.md")!.async("string");
+    expect(md).toContain("第一部分：策划总览");
+
+    // 确认独立调用 compileDetailPrompts + buildEditorialMarkdownPack 一致
+    const compiled = compileDetailPrompts({
+      ...project,
+      mode: "autonomous",
+      outputTypes: ["detail_page"],
+      assets: { product: ["a1", "a2"], person: [], brand: [], scene: [] },
+    });
+    expect(buildEditorialMarkdownPack(project, compiled)).toContain("得物");
+  });
+});
