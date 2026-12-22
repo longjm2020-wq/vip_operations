@@ -165,6 +165,11 @@ static partial class ShellPolicy {
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="embedded-browser-sync",id=Guid.NewGuid().ToString(),visible=true,x=120,y=80,width=640,height=480,url="https://example.com/"}));
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="embedded-browser-navigate",id=Guid.NewGuid().ToString(),command="new-tab"}));
             Message(Origin,Origin,j.Serialize(new{channel="xuti-desktop",action="embedded-browser-hide",id=Guid.NewGuid().ToString()}));
+            if(!BrowserWindow.AllowWorkspaceFileReadWrite(Origin+"/products",CoreWebView2PermissionKind.FileReadWrite,true))throw new Exception("Trusted workspace FileReadWrite should be allowed");
+            if(BrowserWindow.AllowWorkspaceFileReadWrite(Origin+"/products",CoreWebView2PermissionKind.FileReadWrite,false))throw new Exception("Embedded browser FileReadWrite must be denied");
+            if(BrowserWindow.AllowWorkspaceFileReadWrite("https://example.com/",CoreWebView2PermissionKind.FileReadWrite,true))throw new Exception("Untrusted origin FileReadWrite must be denied");
+            if(BrowserWindow.AllowWorkspaceFileReadWrite(Origin+"/products",CoreWebView2PermissionKind.Microphone,true))throw new Exception("Microphone must not auto-allow");
+            if(BrowserWindow.AllowWorkspaceFileReadWrite(Origin+"/products",CoreWebView2PermissionKind.ClipboardRead,true))throw new Exception("ClipboardRead must not auto-allow");
             foreach(string bad in new[]{j.Serialize(new{channel="xuti-desktop",action="embedded-browser-sync",id=Guid.NewGuid().ToString(),visible=true,x=0,y=0,width=10,height=10}),j.Serialize(new{channel="xuti-desktop",action="embedded-browser-navigate",id=Guid.NewGuid().ToString(),url="file:///C:/a"}),j.Serialize(new{channel="xuti-desktop",action="embedded-browser-navigate",id=Guid.NewGuid().ToString(),command="eval"})}) {
                 bool rejected=false;try{Message(Origin,Origin,bad);}catch{rejected=true;}if(!rejected)throw new Exception("Invalid embedded browser message accepted");
             }
@@ -1507,7 +1512,7 @@ sealed class DesktopShell : Form {
             // No native object, token, filesystem or execution API is injected into any page.
             await core.AddScriptToExecuteOnDocumentCreatedAsync(@"(() => {
                 if (window !== window.top || location.origin !== 'https://vip-web-production.up.railway.app') return;
-                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,titleBarUpdate:true}), writable:false});
+                Object.defineProperty(window, 'xutiDesktop', {value: Object.freeze({version:'" + ShellPolicy.Version + @"',localBrowser:true,embeddedBrowser:true,embeddedBrowserChromeless:true,nativeUpdates:true,smoothUpdates:true,independentWork:true,smartApps:true,autoChild:" + (IsolatedWindows.Child||IsolatedWindows.Guest?"false":"true") + @",subscriptionEngines:true,subscriptionStreaming:true,subscriptionOptions:true,subscriptionQuota:true,subscriptionModels:true,subscriptionGlobal:true,employeeAgents:true,localSessionHub:true,localMediaIndex:true,localDetailStudio:true,localFolderPicker:true,competitorCollector:true,desktopCopilot:true,guideOverlay:true,voiceHotkey:true,mcpBridge:true,titleBarUpdate:true,fileSystemPermission:true}), writable:false});
                 let lastTheme;
                 const theme = () => {
                     const value=document.documentElement.dataset.theme;
@@ -2060,9 +2065,16 @@ sealed class BrowserWindow : Form {
         return base.ProcessCmdKey(ref msg,keyData);
     }
     void Navigate(){string value=address.Text.Trim();if(!value.Contains("://"))value="https://"+value;if(!ShellPolicy.WebAddress(value)){progress.Text="请输入完整的 HTTPS 网址。";return;}if(web.CoreWebView2!=null)web.CoreWebView2.Navigate(value);}
+    public static bool AllowWorkspaceFileReadWrite(string uri,CoreWebView2PermissionKind kind,bool workspace) {
+        return workspace && kind==CoreWebView2PermissionKind.FileReadWrite && ShellPolicy.Trusted(uri);
+    }
     public static void Permission(Form owner,CoreWebView2PermissionRequestedEventArgs e,bool workspace) {
         e.State=CoreWebView2PermissionState.Deny;e.SavesInProfile=false;
         if(!ShellPolicy.WebAddress(e.Uri)||(workspace&&!ShellPolicy.Trusted(e.Uri)))return;
+        if(AllowWorkspaceFileReadWrite(e.Uri,e.PermissionKind,workspace)) {
+            e.State=CoreWebView2PermissionState.Allow;
+            return;
+        }
         if(e.PermissionKind!=CoreWebView2PermissionKind.Microphone&&e.PermissionKind!=CoreWebView2PermissionKind.Camera)return;
         string kind=e.PermissionKind==CoreWebView2PermissionKind.Microphone?"麦克风":"摄像头";
         if(MessageBox.Show(owner,new Uri(e.Uri).Host+" 请求使用"+kind+"。是否允许本次使用？","网页权限",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)e.State=CoreWebView2PermissionState.Allow;

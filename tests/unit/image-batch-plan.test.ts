@@ -1,5 +1,6 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { assignImageGroups, buildImageBatchPlan, carouselNumbers, detectImageKind, validFolderName, type BatchImageItem } from "../../apps/web/src/image-batch-plan.js";
+import { ensureDirectoryWritePermission, type LocalImageDirectory } from "../../apps/web/src/image-batch-local.js";
 import { canReadManual } from "../../apps/api/src/manual.js";
 import { imagePalette, inferImageColorGroups } from "../../apps/web/src/image-batch-recognition.js";
 const image = (sourcePath: string, patch: Partial<BatchImageItem> = {}): BatchImageItem => ({ id: sourcePath, sourcePath, style: "XFW19X31755L", group: "", kind: "carousel", order: 1, size: 1000, width: 1200, height: 1200, format: "jpeg", transparent: false, ...patch });
@@ -137,5 +138,22 @@ describe("local delivery image naming", () => {
     const files = [image("STYLE1/699.jpg", { width: 900, height: 2600 }), image("STYLE1/详情/2.jpg", { width: 900, height: 1230 }), image("STYLE1/详情/1.jpg", { width: 900, height: 1230 })];
     const plan = buildImageBatchPlan(assignImageGroups("批量目录", files, "auto"));
     expect(plan.entries.map(entry => [entry.item.sourcePath, entry.target])).toEqual([["STYLE1/详情/1.jpg", "STYLE1/601.jpg"], ["STYLE1/详情/2.jpg", "STYLE1/602.jpg"], ["STYLE1/699.jpg", "STYLE1/603.jpg"]]);
+  });
+  test("ensureDirectoryWritePermission skips requestPermission when already granted", async () => {
+    const requestPermission = vi.fn().mockResolvedValue("granted");
+    const queryPermission = vi.fn().mockResolvedValue("granted");
+    const grantedDir = { kind: "directory", name: "test", queryPermission, requestPermission } as unknown as LocalImageDirectory;
+    await expect(ensureDirectoryWritePermission(grantedDir)).resolves.toBe(true);
+    expect(queryPermission).toHaveBeenCalledWith({ mode: "readwrite" });
+    expect(requestPermission).not.toHaveBeenCalled();
+
+    queryPermission.mockResolvedValue("prompt");
+    await expect(ensureDirectoryWritePermission(grantedDir)).resolves.toBe(true);
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+
+    requestPermission.mockClear();
+    const fallbackDir = { kind: "directory", name: "test", requestPermission } as unknown as LocalImageDirectory;
+    await expect(ensureDirectoryWritePermission(fallbackDir)).resolves.toBe(true);
+    expect(requestPermission).toHaveBeenCalledWith({ mode: "readwrite" });
   });
 });

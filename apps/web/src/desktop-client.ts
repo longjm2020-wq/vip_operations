@@ -58,6 +58,7 @@ declare global {
       voiceHotkey?: true;
       mcpBridge?: true;
       titleBarUpdate?: true;
+      fileSystemPermission?: true;
     }>;
     chrome?: { webview?: WebViewBridge };
   }
@@ -100,6 +101,11 @@ export function canUseLocalSessionHub() {
 
 export function canUseLocalDetailStudio() {
   return isDesktopClient() && window.xutiDesktop?.localDetailStudio === true;
+}
+
+/** 当前环境是否支持本地目录读写（普通浏览器放行，XUTI 桌面端需 v1.20.7+ 放行 FileReadWrite 权限）。 */
+export function canUseLocalDirectoryWrite() {
+  return !isDesktopClient() || window.xutiDesktop?.fileSystemPermission === true;
 }
 
 export type DetailLocalRole =

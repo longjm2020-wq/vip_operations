@@ -3,6 +3,7 @@ import {
   canCollectCompetitorLocally,
   canEmbedLocalBrowser,
   canIndexLocalMedia,
+  canUseLocalDirectoryWrite,
   desktopClientRequest,
   desktopCompetitorCollectorRequest,
   hideEmbeddedBrowser,
@@ -399,5 +400,29 @@ describe("desktop client connection bridge", () => {
     });
     f.reply({ channel: "xuti-desktop", id: f.sent[4].id, ok: true, data: {} });
     await pRelease;
+  });
+});
+
+describe("desktop local directory write capability", () => {
+  it("allows standard browsers, blocks legacy desktop clients, and allows v1.20.7+", () => {
+    vi.stubGlobal("window", {});
+    expect(canUseLocalDirectoryWrite()).toBe(true);
+
+    const bridge = {
+      postMessage: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    vi.stubGlobal("window", {
+      xutiDesktop: { version: "1.20.6" },
+      chrome: { webview: bridge },
+    });
+    expect(canUseLocalDirectoryWrite()).toBe(false);
+
+    vi.stubGlobal("window", {
+      xutiDesktop: { version: "1.20.7", fileSystemPermission: true },
+      chrome: { webview: bridge },
+    });
+    expect(canUseLocalDirectoryWrite()).toBe(true);
   });
 });

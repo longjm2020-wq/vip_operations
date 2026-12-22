@@ -269,3 +269,57 @@ test("勾选当前分页与仅看待确认不会缩小处理范围", async ({ pa
   await expect(tool).toContainText("处理完成：成功 25 张，原图另存待确认 1 张，失败 0 张");
   expect(await page.evaluate(() => Object.keys((window as any).batchWrites).length)).toBe(27);
 });
+
+test("旧版桌面端未开放目录读写权限时给出升级提示且不静默吞掉中止错误", async ({ page }) => {
+  await page.addInitScript(() => {
+    const win = window as any;
+    win.xutiDesktop = { version: "1.20.6" };
+    win.chrome = {
+      webview: {
+        postMessage: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    };
+    win.showDirectoryPicker = async () => {
+      throw new DOMException("The user aborted a request.", "AbortError");
+    };
+  });
+  const { tool } = await fixture(page);
+  await expect(tool).toContainText("当前 XUTI 桌面端（v1.20.6）尚未放行本地目录读写权限");
+  await expect(tool.getByRole("link", { name: "下载最新桌面端" })).toBeVisible();
+  await tool.getByRole("button", { name: "选择本地目录", exact: true }).click();
+  await expect(tool.getByRole("alert").filter({ hasText: "选定目录后被自动中止" })).toBeVisible();
+});
+
+test("新版桌面端放行目录读写权限且已授权目录不重复申请权限", async ({ page }) => {
+  const files = [await jpg("主图.jpg")];
+  await installDirectory(page, files, { rootName: "XFW19-31757L" });
+  await page.addInitScript(() => {
+    const win = window as any;
+    win.xutiDesktop = { version: "1.20.7", fileSystemPermission: true };
+    win.chrome = {
+      webview: {
+        postMessage: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    };
+    win.requestPermissionCalls = 0;
+    const origPicker = win.showDirectoryPicker;
+    win.showDirectoryPicker = async () => {
+      const root = await origPicker();
+      root.queryPermission = async () => "granted";
+      root.requestPermission = async () => {
+        win.requestPermissionCalls++;
+        return "granted";
+      };
+      return root;
+    };
+  });
+  const { tool } = await fixture(page);
+  await expect(tool).not.toContainText("尚未放行本地目录读写权限");
+  await tool.getByRole("button", { name: "选择本地目录", exact: true }).click();
+  await expect(tool).toContainText("处理完成：成功 1 张，原图另存待确认 0 张，失败 0 张");
+  expect(await page.evaluate(() => (window as any).requestPermissionCalls)).toBe(0);
+});

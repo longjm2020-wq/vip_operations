@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Checkbox, Collapse, Input, InputNumber, Progress, Select, Space, Table, Tag } from "antd";
-import { FolderOpenOutlined, PlayCircleOutlined, StopOutlined } from "@ant-design/icons";
+import { DownloadOutlined, FolderOpenOutlined, PlayCircleOutlined, StopOutlined } from "@ant-design/icons";
+import { canUseLocalDirectoryWrite, isDesktopClient } from "./desktop-client";
 import { buildImageBatchPlan, imageKindLabels, type BatchImageItem, type BatchPlan, type ColorFolderMode, type DirectoryLayout, type ImageKind } from "./image-batch-plan";
-import { chooseImageDirectory, runImageBatch, scanImageDirectory, scanToItems, supportsImageDirectory, type BatchProgress, type BatchRunResult, type ImageScan, type LocalImageDirectory } from "./image-batch-local";
+import { chooseImageDirectory, ensureDirectoryWritePermission, runImageBatch, scanImageDirectory, scanToItems, supportsImageDirectory, type BatchProgress, type BatchRunResult, type ImageScan, type LocalImageDirectory } from "./image-batch-local";
 import "./image-batch-tool.css";
 
 const kindOptions = Object.entries(imageKindLabels).map(([value, label]) => ({ value, label }));
@@ -39,6 +40,8 @@ export function ImageBatchTool({ onBusyChange }: { onBusyChange: (busy: boolean)
   const preview = onlyIssues ? items.filter(item => plan.issues[item.id]?.length) : items;
   const resultBySource = new Map(result?.files.map(file => [file.source, file]) || []);
   const supported = supportsImageDirectory();
+  const desktopVersion = isDesktopClient() ? window.xutiDesktop?.version : "";
+  const legacyDesktopBlocked = isDesktopClient() && !canUseLocalDirectoryWrite();
   const changeItem = (id: string, patch: Partial<BatchImageItem>) => {
     setItems(current => current.map(item => item.id === id ? { ...item, ...patch, ...(patch.group !== undefined ? { groupNote: "手动设置颜色组" } : {}) } : item)); setResult(null);
   };
@@ -53,7 +56,7 @@ export function ImageBatchTool({ onBusyChange }: { onBusyChange: (busy: boolean)
     const active = new AbortController(); controller.current = active;
     try {
       const directory = await chooseImageDirectory();
-      if (autoProcess && await directory.requestPermission({ mode: "readwrite" }) !== "granted") throw Error("未获准写入目录，请在浏览器授权后重试");
+      if (autoProcess && !(await ensureDirectoryWritePermission(directory))) throw Error("未获准写入目录，请在浏览器授权后重试");
       setRoot(directory); setScan(null); setItems([]); setResult(null); setSelected([]); setPage(1); setOnlyIssues(false);
       setProgress({ phase: "查找图片", completed: 0, total: 0, file: directory.name });
       const scanned = await scanImageDirectory(directory, active.signal, setProgress);
@@ -62,7 +65,13 @@ export function ImageBatchTool({ onBusyChange }: { onBusyChange: (busy: boolean)
       if (!scanned.files.length) setError("目录中没有 JPG、PNG 或 WebP 图片，请重新选择款号目录或包含款号的上级目录");
       else if (autoProcess) await execute(directory, buildImageBatchPlan(recognized, folderMode), new Map(scanned.files.map(file => [file.sourcePath, file.file])), active);
     } catch (failure) {
-      if (!(failure instanceof DOMException && failure.name === "AbortError")) setError(failure instanceof Error ? failure.message : "读取目录失败");
+      if (failure instanceof DOMException && failure.name === "AbortError") {
+        if (legacyDesktopBlocked) {
+          setError(`当前 XUTI 桌面端（v${desktopVersion || "旧版"}）尚未放行本地目录读写权限，选定目录后被自动中止。请升级至最新版桌面端（v1.20.7+），或在 Chrome / Edge 浏览器中使用本功能。`);
+        }
+      } else {
+        setError(failure instanceof Error ? failure.message : "读取目录失败");
+      }
       setProgress(null);
     } finally { setBusy(false); controller.current = null; }
   }
@@ -71,7 +80,7 @@ export function ImageBatchTool({ onBusyChange }: { onBusyChange: (busy: boolean)
     setError(""); setResult(null); setBusy(true);
     const active = new AbortController(); controller.current = active;
     try {
-      if (await root.requestPermission({ mode: "readwrite" }) !== "granted") throw Error("未获准写入目录，请在浏览器授权后重试");
+      if (!(await ensureDirectoryWritePermission(root))) throw Error("未获准写入目录，请在浏览器授权后重试");
       await execute(root, plan, sources, active);
     } catch (failure) { setError(failure instanceof Error ? failure.message : "处理失败，请重试"); }
     finally { setBusy(false); controller.current = null; }
@@ -82,6 +91,25 @@ export function ImageBatchTool({ onBusyChange }: { onBusyChange: (busy: boolean)
   return <section className="image-batch-tool" aria-label="本地图片批量命名">
     <p className="image-batch-intro">选择目录后，自动识别并处理整个目录及子目录中的全部图片。自动分组、命名、压缩并保存到本机新文件夹，原图保留。</p>
     {!supported && <Alert type="warning" showIcon title="当前浏览器不支持目录读写" description="请使用桌面版 Chrome 或 Edge 打开本系统。选择目录时，可在系统窗口粘贴本地目录路径。" />}
+    {supported && legacyDesktopBlocked && (
+      <Alert
+        type="warning"
+        showIcon
+        title={`当前 XUTI 桌面端（v${desktopVersion || "旧版"}）尚未放行本地目录读写权限`}
+        description="旧版桌面端在选定本地目录后会自动拒绝写入权限，导致自动批处理无反应。请点击右上角升级至最新版桌面端（v1.20.7+），或点击右侧下载安装包升级；也可在桌面版 Chrome / Edge 浏览器中使用本功能。"
+        action={
+          <Button
+            size="small"
+            type="primary"
+            icon={<DownloadOutlined aria-hidden />}
+            href="/downloads/xuti-setup.exe"
+            download="xuti-setup.exe"
+          >
+            下载最新桌面端
+          </Button>
+        }
+      />
+    )}
     <div className="image-batch-controls">
       <label>目录结构<Select aria-label="目录结构" value={layout} disabled={busy} options={[{ value: "auto", label: "自动识别" }, { value: "single", label: "所选目录就是一款" }, { value: "batch", label: "下一级目录分别是款号" }]} onChange={value => { setLayout(value); if (scan && root) setItems(scanToItems(root.name, scan, value)); setResult(null); setSelected([]); setPage(1); }} /></label>
       <label>多色目录命名<Select aria-label="多色目录命名" value={folderMode} disabled={busy} options={[{ value: "source", label: "沿用颜色组名称" }, { value: "numbered", label: "颜色分组文件夹（1）（2）…" }]} onChange={value => { setFolderMode(value); setResult(null); }} /></label>

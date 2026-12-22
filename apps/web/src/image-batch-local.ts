@@ -1,5 +1,5 @@
-import { assignImageGroups, naturalCompare, outputPrefix, validFolderName, type BatchImageMetadata, type BatchPlan, type BatchPlanEntry, type DirectoryLayout } from "./image-batch-plan";
-import { imagePalette, inferImageColorGroups } from "./image-batch-recognition";
+import { assignImageGroups, naturalCompare, outputPrefix, validFolderName, type BatchImageMetadata, type BatchPlan, type BatchPlanEntry, type DirectoryLayout } from "./image-batch-plan.js";
+import { imagePalette, inferImageColorGroups } from "./image-batch-recognition.js";
 
 interface LocalWritable { write(data: Blob | string): Promise<void>; close(): Promise<void>; abort(): Promise<void> }
 export interface LocalImageFileHandle { kind: "file"; name: string; getFile(): Promise<File>; createWritable(): Promise<LocalWritable> }
@@ -8,6 +8,7 @@ export interface LocalImageDirectory {
   values(): AsyncIterable<LocalImageDirectory | LocalImageFileHandle>;
   getDirectoryHandle(name: string, options?: { create?: boolean }): Promise<LocalImageDirectory>;
   getFileHandle(name: string, options?: { create?: boolean }): Promise<LocalImageFileHandle>;
+  queryPermission?(options: { mode: "readwrite" }): Promise<string>;
   requestPermission(options: { mode: "readwrite" }): Promise<string>;
 }
 type PickerWindow = Window & { showDirectoryPicker?: (options: { id: string; mode: "readwrite"; startIn: "pictures" }) => Promise<LocalImageDirectory> };
@@ -16,6 +17,14 @@ export function chooseImageDirectory() {
   const picker = (window as PickerWindow).showDirectoryPicker;
   if (!picker || !window.isSecureContext) throw Error("当前浏览器不支持本地目录读写，请使用桌面版 Chrome 或 Edge 打开 HTTPS 页面");
   return picker.call(window, { id: "xuti-image-naming", mode: "readwrite", startIn: "pictures" });
+}
+/** 校验并按需申请目录读写权限：已授权时直接放行，避免重复请求权限或用户手势过期报错。 */
+export async function ensureDirectoryWritePermission(directory: LocalImageDirectory): Promise<boolean> {
+  if (typeof directory.queryPermission === "function") {
+    const current = await directory.queryPermission({ mode: "readwrite" });
+    if (current === "granted") return true;
+  }
+  return (await directory.requestPermission({ mode: "readwrite" })) === "granted";
 }
 export interface BatchProgress { phase: string; completed: number; total: number; file: string }
 export interface ScannedImage extends BatchImageMetadata { sourcePath: string; size: number; file: File; error?: string }
