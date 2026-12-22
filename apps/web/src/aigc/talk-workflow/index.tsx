@@ -79,6 +79,8 @@ import {
   uploadFormWithProgress,
 } from "../api";
 import { AudioLibraryModal } from "./audio-library-modal";
+import { AigcKnowledgeBar, AigcKnowledgeHitTags } from "../knowledge-bridge";
+import type { AigcKnowledgeHitSummary } from "../../../../../packages/contracts/src/aigc-knowledge";
 import { CastConfigPanel, type CastSubTab } from "./cast-config-panel";
 import { CozyClayPrevisPanel } from "./cozyclay-panel";
 import {
@@ -299,6 +301,11 @@ export function CommerceTalkWorkflow({
   const [aiEditPrompt, setAiEditPrompt] = useState("");
   const [aiEditPreset, setAiEditPreset] =
     useState<AiEditWorkflowInput["preset"]>("douyin_viral");
+  const [aiEditKbHits, setAiEditKbHits] = useState<AigcKnowledgeHitSummary[]>([]);
+  const [importKnowledge, setImportKnowledge] = useState<{
+    knowledgeEnabled: boolean;
+    knowledgeNoteIds: string[];
+  }>({ knowledgeEnabled: true, knowledgeNoteIds: [] });
   const [polishing, setPolishing] = useState(false);
   const [polishDraft, setPolishDraft] = useState<WorkflowPolishConfig>({
     enabled: true,
@@ -893,6 +900,8 @@ export function CommerceTalkWorkflow({
           scriptContent: scriptAtt?.textContent,
           attachmentNames: payload.attachments.map((a) => a.file.name),
           orchestratorModel: directorModel.value,
+          knowledgeEnabled: importKnowledge.knowledgeEnabled,
+          knowledgeNoteIds: importKnowledge.knowledgeNoteIds,
           previewOnly: true,
         },
       );
@@ -930,6 +939,8 @@ export function CommerceTalkWorkflow({
           attachmentNames: payload.attachments.map((a) => a.file.name),
           orchestratorModel: directorModel.value,
           modelConfig: catalog?.defaults,
+          knowledgeEnabled: importKnowledge.knowledgeEnabled,
+          knowledgeNoteIds: importKnowledge.knowledgeNoteIds,
           previewOnly: false,
         });
       let latest = res.workflow;
@@ -1343,17 +1354,27 @@ export function CommerceTalkWorkflow({
         const saved = await saveDraft();
         if (!saved) return;
       }
-      const res: { workflow: WorkflowView; summary: string; engine: string } =
+      const res: {
+        workflow: WorkflowView;
+        summary: string;
+        engine: string;
+        knowledgeHits?: AigcKnowledgeHitSummary[];
+      } =
         await studioApi(
           `${basePath}/${encodeURIComponent(draft.id)}/ai-edit`,
           "POST",
           {
             preset: chosenPreset,
             instruction: aiEditPrompt.trim(),
+            knowledgeEnabled: draft.assetsConfig.knowledgeEnabled !== false,
+            knowledgeNoteIds: draft.assetsConfig.knowledgeNoteIds || [],
           },
         );
       setDraft(res.workflow);
       setDirty(false);
+      if (Array.isArray(res.knowledgeHits)) {
+        setAiEditKbHits(res.knowledgeHits);
+      }
       client.setQueryData(
         ["commerce-workflow", account, "detail", res.workflow.id],
         res.workflow,
@@ -2137,6 +2158,36 @@ export function CommerceTalkWorkflow({
           {libTab === "import" ? (
             <SmartImportPanel
               modelPicker={directorModel.picker(creating || analyzingIntent)}
+              knowledgeBar={
+                <AigcKnowledgeBar
+                  domain="talk_video"
+                  compact
+                  enabled={
+                    draft
+                      ? draft.assetsConfig.knowledgeEnabled !== false
+                      : importKnowledge.knowledgeEnabled
+                  }
+                  noteIds={
+                    draft
+                      ? draft.assetsConfig.knowledgeNoteIds || []
+                      : importKnowledge.knowledgeNoteIds
+                  }
+                  hits={draft?.assetsConfig.knowledgeLastHits}
+                  onChange={(next) => {
+                    setImportKnowledge(next);
+                    if (draft) {
+                      patchDraft((cur) => ({
+                        ...cur,
+                        assetsConfig: {
+                          ...cur.assetsConfig,
+                          knowledgeEnabled: next.knowledgeEnabled,
+                          knowledgeNoteIds: next.knowledgeNoteIds,
+                        },
+                      }));
+                    }
+                  }}
+                />
+              }
               creating={creating}
               analyzing={analyzingIntent}
               uploadProgress={uploadProgress}
@@ -2734,6 +2785,30 @@ export function CommerceTalkWorkflow({
                     >
                       AI 自动编排后期
                     </Button>
+                    <AigcKnowledgeBar
+                      domain="talk_video"
+                      compact
+                      enabled={draft.assetsConfig.knowledgeEnabled !== false}
+                      noteIds={draft.assetsConfig.knowledgeNoteIds || []}
+                      hits={
+                        aiEditKbHits.length
+                          ? aiEditKbHits
+                          : draft.assetsConfig.knowledgeLastHits
+                      }
+                      onChange={(next) =>
+                        patchDraft((cur) => ({
+                          ...cur,
+                          assetsConfig: {
+                            ...cur.assetsConfig,
+                            knowledgeEnabled: next.knowledgeEnabled,
+                            knowledgeNoteIds: next.knowledgeNoteIds,
+                          },
+                        }))
+                      }
+                    />
+                    {aiEditKbHits.length > 0 && (
+                      <AigcKnowledgeHitTags hits={aiEditKbHits} />
+                    )}
                   </div>
 
                   <div className="wf-section-card">

@@ -29,6 +29,7 @@ import { handleCommerceVideo, processCommerceVideo } from "./commerce-video.js";
 import { processCommerceTalkWorkflow } from "./commerce-talk-workflow.js";
 import { handleDetailCommerce } from "./detail-commerce.js";
 import { handleDramaStudio } from "./drama-studio.js";
+import { handleAigcKnowledgeRoutes } from "./aigc-knowledge.js";
 
 const PREFIX = "/api/v1/aigc";
 const asUser = (actor: Actor): StudioUser => ({
@@ -230,6 +231,20 @@ export function createAigcService() {
           throw Object.assign(new Error("AIGC 暂时无法同步账号权限"), {
             statusCode: 503,
           });
+      }
+      if (
+        (suffix.startsWith("/knowledge/") ||
+          suffix === "/digital-human/knowledge-assist") &&
+        actor
+      ) {
+        const handled = await handleAigcKnowledgeRoutes(
+          actor,
+          suffix,
+          req,
+          res,
+          () => jsonBody(req, 131_072),
+        );
+        if (handled) return;
       }
       if (suffix.startsWith("/drama/") && actor) {
         const handled = await handleDramaStudio(

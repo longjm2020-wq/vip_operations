@@ -1,3 +1,201 @@
+/* ---- AIGC 四大板块统一「知识库增强」玻璃组件 ---- */
+.aigc-kb-home-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border: 1px solid rgba(47, 112, 227, 0.28);
+  color: var(--app-text);
+  font-size: 13px;
+}
+.aigc-kb-home-banner-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aigc-kb-home-banner-icon {
+  color: #4e8df5;
+  font-size: 15px;
+}
+.aigc-entry-kb-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  color: #7eb0ff;
+  background: rgba(47, 112, 227, 0.14);
+  border: 1px solid rgba(78, 141, 245, 0.26);
+}
+.aigc-kb-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--app-glass-surface);
+  backdrop-filter: var(--app-glass-blur);
+  -webkit-backdrop-filter: var(--app-glass-blur);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: border-color 150ms ease, opacity 150ms ease;
+}
+.aigc-kb-bar:not(.is-disabled):hover {
+  border-color: rgba(78, 141, 245, 0.35);
+}
+.aigc-kb-bar.is-compact {
+  padding: 8px 10px;
+  gap: 6px;
+}
+.aigc-kb-bar.is-disabled {
+  opacity: 0.72;
+}
+.aigc-kb-bar-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.aigc-kb-bar-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.aigc-kb-bar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--app-text);
+  cursor: help;
+}
+.aigc-kb-bar-title .anticon {
+  color: #4e8df5;
+}
+.aigc-kb-count {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+.aigc-kb-bar-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 260px;
+  min-width: 0;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.aigc-kb-select {
+  flex: 1 1 220px;
+  min-width: 180px;
+  max-width: 440px;
+}
+.aigc-kb-manage-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: #4e8df5;
+  white-space: nowrap;
+  flex-shrink: 0;
+  text-decoration: none;
+}
+.aigc-kb-manage-link:hover {
+  color: #7eb0ff;
+}
+.aigc-kb-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+}
+.aigc-kb-option-lock {
+  color: #f59e0b;
+  font-size: 11px;
+}
+.aigc-kb-option-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aigc-kb-mini-tag {
+  margin-inline-end: 0 !important;
+  font-size: 10px !important;
+  line-height: 16px !important;
+  padding-inline: 5px !important;
+}
+.aigc-kb-empty-hint {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+.aigc-kb-hits {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.aigc-kb-hits-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--app-secondary);
+  font-size: 11px;
+}
+.aigc-kb-hits-label .anticon {
+  color: #4e8df5;
+}
+.aigc-kb-hit-tag {
+  margin-inline-end: 0 !important;
+  font-size: 11px !important;
+  color: #a8c9ff !important;
+  background: rgba(47, 112, 227, 0.14) !important;
+  border-color: rgba(78, 141, 245, 0.28) !important;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aigc-kb-hit-tag.is-confidential {
+  color: #fcd34d !important;
+  background: rgba(245, 158, 11, 0.12) !important;
+  border-color: rgba(245, 158, 11, 0.3) !important;
+}
+.aigc-kb-assist-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.42);
+  border: 1px solid rgba(78, 141, 245, 0.22);
+}
+.aigc-kb-assist-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aigc-kb-assist-row > .ant-input,
+.aigc-kb-assist-row > .ant-input-affix-wrapper {
+  flex: 1 1 220px;
+}
+
 .aigc-page {
   width: 100%;
   max-width: none;

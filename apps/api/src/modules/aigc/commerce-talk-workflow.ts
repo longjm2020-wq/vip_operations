@@ -97,6 +97,8 @@ import {
 import { aiFetch } from "../../ai-metering.js";
 import { isAiHubMixBaseUrl } from "../../../../../packages/contracts/src/smart-models.js";
 import { routeDirectorChat } from "./director-chat.js";
+import { resolveAigcKnowledgeContext } from "./aigc-knowledge.js";
+import type { AigcKnowledgeHitSummary } from "../../../../../packages/contracts/src/aigc-knowledge.js";
 import { trySubscription } from "../../subscription-inference.js";
 import { setCurrentAiUser } from "../../ai-user-context.js";
 import { fail, parse, requirePermission, type Actor } from "../../core.js";
@@ -830,6 +832,13 @@ function workflowView(row: Row) {
       sceneKeywords: assetsConfig.sceneKeywords || [],
       propKeywords: assetsConfig.propKeywords || [],
       garmentKeywords: assetsConfig.garmentKeywords || [],
+      knowledgeEnabled: assetsConfig.knowledgeEnabled !== false,
+      knowledgeNoteIds: Array.isArray(assetsConfig.knowledgeNoteIds)
+        ? assetsConfig.knowledgeNoteIds
+        : [],
+      knowledgeLastHits: Array.isArray(assetsConfig.knowledgeLastHits)
+        ? assetsConfig.knowledgeLastHits
+        : [],
     },
     modelConfig: (row.model_config || {}) as WorkflowModelConfig,
     shots: shots.map((shot) => ({
@@ -1684,6 +1693,8 @@ async function analyzeSmartCreateIntent(
         ]
       : ([] as string[]),
     modelUsed: "",
+    knowledgeHits: [] as AigcKnowledgeHitSummary[],
+    confidentialHitCount: 0,
     intentSummary:
       detectedIntent === "viral_link"
         ? `已识别为${sourcePlatform === "douyin" ? "抖音" : sourcePlatform === "xhs" ? "小红书" : "外部"}爆款视频链接，将自动拉取并逆向拆解镜头与钩子。`
@@ -1720,12 +1731,27 @@ async function analyzeSmartCreateIntent(
   };
 
   if (combinedText) {
+    const kb = await resolveAigcKnowledgeContext(actor, {
+      domain: "talk_video",
+      query: combinedText,
+      enabled: input.knowledgeEnabled,
+      pinnedNoteIds: input.knowledgeNoteIds,
+      limit: 5,
+    }).catch(() => ({ promptBlock: "", hits: [] as AigcKnowledgeHitSummary[], confidentialHitCount: 0 }));
+    intent.knowledgeHits = kb.hits;
+    intent.confidentialHitCount = kb.confidentialHitCount;
     try {
+      const directorSystemPrompt = [
+        '你是专业短视频总导演与多轮对话编排模型。请结合完整多轮对话历史、用户输入、附件与剧本文本，判断是否已充分了解创作需求并输出严格 JSON：{"detectedIntent":"viral_link|script|chat","readyToCreate":true,"followUpQuestions":["简短追问1"],"title":"简短项目标题(<=24字)","intentSummary":"一句话总结编排方案","assistantReply":"像专业导演一样自然简短地回复用户(<=120字)；若需求尚模糊则设 readyToCreate=false 并温和追问 1~2 个关键问题(如风格/卖点/时长/主角)，若需求已明确或用户贴了爆款链接/剧本则设 readyToCreate=true 并告知可直接建项","creativeBrief":"整理后的完整拍摄与剪辑需求","aspectRatio":"9:16|16:9|3:4","targetDurationSec":20,"suggestedScenes":["场景名称：关键词"],"suggestedProps":["道具1"],"suggestedGarments":["服饰1"],"hook":"前3秒钩子","summary":"整体结构总结","pacing":"节奏建议","sellingPoints":["核心卖点1"],"shots":[{"title":"分镜标题","caption":"台词/旁白","camera":"机位景别","action":"画面动作","durationSec":5}]}。仅在识别为 script 时输出 shots（3~8 镜），其他模式 shots 输出空数组。',
+        kb.promptBlock ? `\n${kb.promptBlock}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
       const routed = await routeDirectorChat(
         actor,
         input,
         combinedText,
-        '你是专业短视频总导演与多轮对话编排模型。请结合完整多轮对话历史、用户输入、附件与剧本文本，判断是否已充分了解创作需求并输出严格 JSON：{"detectedIntent":"viral_link|script|chat","readyToCreate":true,"followUpQuestions":["简短追问1"],"title":"简短项目标题(<=24字)","intentSummary":"一句话总结编排方案","assistantReply":"像专业导演一样自然简短地回复用户(<=120字)；若需求尚模糊则设 readyToCreate=false 并温和追问 1~2 个关键问题(如风格/卖点/时长/主角)，若需求已明确或用户贴了爆款链接/剧本则设 readyToCreate=true 并告知可直接建项","creativeBrief":"整理后的完整拍摄与剪辑需求","aspectRatio":"9:16|16:9|3:4","targetDurationSec":20,"suggestedScenes":["场景名称：关键词"],"suggestedProps":["道具1"],"suggestedGarments":["服饰1"],"hook":"前3秒钩子","summary":"整体结构总结","pacing":"节奏建议","sellingPoints":["核心卖点1"],"shots":[{"title":"分镜标题","caption":"台词/旁白","camera":"机位景别","action":"画面动作","durationSec":5}]}。仅在识别为 script 时输出 shots（3~8 镜），其他模式 shots 输出空数组。',
+        directorSystemPrompt,
         JSON.stringify({
           mode: input.mode,
           conversation: input.messages.slice(-12),
@@ -1873,6 +1899,11 @@ export async function handleCommerceTalkWorkflow(
       sceneKeywords: intent.suggestedScenes,
       propKeywords: intent.suggestedProps,
       garmentKeywords: intent.suggestedGarments,
+      knowledgeEnabled: input.knowledgeEnabled !== false,
+      knowledgeNoteIds: input.knowledgeNoteIds || [],
+      ...(intent.knowledgeHits.length
+        ? { knowledgeLastHits: intent.knowledgeHits }
+        : {}),
     };
 
     const created = await one(
@@ -2313,6 +2344,23 @@ export async function handleCommerceTalkWorkflow(
     const fallback = buildHeuristicPostEditPlan(shots, input);
     let plan = fallback;
     let engine: "llm" | "heuristic" = "heuristic";
+    const wfAssets = (workflow.assets_config || {}) as Partial<WorkflowAssetsConfig>;
+    const editKb = await resolveAigcKnowledgeContext(actor, {
+      domain: "talk_video",
+      query: [
+        String(workflow.title || ""),
+        input.preset,
+        input.instruction,
+        shots.slice(0, 4).map((s) => `${s.title} ${s.caption}`).join(" "),
+      ]
+        .filter(Boolean)
+        .join(" "),
+      enabled: input.knowledgeEnabled ?? wfAssets.knowledgeEnabled ?? true,
+      pinnedNoteIds: input.knowledgeNoteIds?.length
+        ? input.knowledgeNoteIds
+        : wfAssets.knowledgeNoteIds || [],
+      limit: 5,
+    }).catch(() => ({ promptBlock: "", hits: [] as AigcKnowledgeHitSummary[], confidentialHitCount: 0 }));
 
     try {
       const modelConfig = (workflow.model_config || {}) as Partial<WorkflowModelConfig>;
@@ -2325,7 +2373,10 @@ export async function handleCommerceTalkWorkflow(
         `可选 motion: ${workflowMotions.join(", ")}`,
         `可选 subtitleStyle: ${workflowSubtitleStyles.join(", ")}`,
         "JSON 格式：{ \"summary\": \"一句话剪辑思路\", \"shots\": [{ \"id\": \"S01\", \"postEdit\": { \"transition\": \"none\", \"transitionDurationSec\": 0.4, \"filter\": \"warm_fashion\", \"effect\": \"flash_in\", \"motion\": \"pop_in\", \"subtitleStyle\": \"hormozi_pop\", \"titleOverlay\": \"显瘦神裤\" } }] }",
-      ].join("\n");
+        editKb.promptBlock ? `\n${editKb.promptBlock}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
       const userPrompt = JSON.stringify({
         preset: input.preset,
         instruction: input.instruction || "自动优化服装带货短视频的节奏、转场、滤镜、特效、运镜与字幕动效",
@@ -2360,6 +2411,11 @@ export async function handleCommerceTalkWorkflow(
     const nextAssetsConfig = {
       ...(workflow.assets_config || {}),
       postEditDefaults: plan.postEditDefaults,
+      knowledgeEnabled: input.knowledgeEnabled ?? wfAssets.knowledgeEnabled ?? true,
+      knowledgeNoteIds: input.knowledgeNoteIds?.length
+        ? input.knowledgeNoteIds
+        : wfAssets.knowledgeNoteIds || [],
+      ...(editKb.hits.length ? { knowledgeLastHits: editKb.hits } : {}),
     };
 
     const updated = await one(
@@ -2380,6 +2436,8 @@ export async function handleCommerceTalkWorkflow(
       workflow: workflowView(updated!),
       summary: plan.summary,
       engine,
+      knowledgeHits: editKb.hits,
+      confidentialHitCount: editKb.confidentialHitCount,
     });
   }
 
@@ -3664,8 +3722,29 @@ export async function processCommerceTalkWorkflow(
           拍摄需求补充: nextAssetsConfig.creativeBrief || "",
         }),
       });
-      const systemPrompt =
-        '你是资深服装短视频爆款导演。请对提供的同行爆款服装口播参考视频关键帧及元数据进行逆向拆解，严格输出 JSON：{"summary":"整体结构总结","hook":"前3秒留人钩子","pacing":"节奏与转场分析","sellingPoints":["卖点1"],"targetAudience":"目标受众","estimatedDurationSec":20,"referenceShots":[{"index":1,"timeRange":"0-4s","shotType":"口播/展示/特写","camera":"景别与运镜","action":"人物动作与展示重点","transcript":"推断口播要点","visualHook":"视觉吸睛点"}]}。只输出合法 JSON。';
+      const deconstructKb = await resolveAigcKnowledgeContext(actor, {
+        domain: "talk_video",
+        query: [
+          String(wf.title || ""),
+          String(nextAssetsConfig.creativeBrief || ""),
+          String((wf.source_meta as Record<string, unknown> | null)?.title || ""),
+          "爆款视频拆解 钩子 节奏",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        enabled: nextAssetsConfig.knowledgeEnabled !== false,
+        pinnedNoteIds: nextAssetsConfig.knowledgeNoteIds || [],
+        limit: 5,
+      }).catch(() => ({ promptBlock: "", hits: [] as AigcKnowledgeHitSummary[], confidentialHitCount: 0 }));
+      const systemPrompt = [
+        '你是资深服装短视频爆款导演。请对提供的同行爆款服装口播参考视频关键帧及元数据进行逆向拆解，严格输出 JSON：{"summary":"整体结构总结","hook":"前3秒留人钩子","pacing":"节奏与转场分析","sellingPoints":["卖点1"],"targetAudience":"目标受众","estimatedDurationSec":20,"referenceShots":[{"index":1,"timeRange":"0-4s","shotType":"口播/展示/特写","camera":"景别与运镜","action":"人物动作与展示重点","transcript":"推断口播要点","visualHook":"视觉吸睛点"}]}。只输出合法 JSON。',
+        deconstructKb.promptBlock ? `\n${deconstructKb.promptBlock}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const nextAssetsWithKb = deconstructKb.hits.length
+        ? { ...nextAssetsConfig, knowledgeLastHits: deconstructKb.hits }
+        : nextAssetsConfig;
       const routed = await callWorkflowLlmWithMeta(
         studio,
         modelConfig.deconstructModel || "",
@@ -3694,7 +3773,7 @@ export async function processCommerceTalkWorkflow(
          WHERE id=$1::uuid`,
         wf.id,
         JSON.stringify(deconstruct),
-        JSON.stringify(nextAssetsConfig),
+        JSON.stringify(nextAssetsWithKb),
         JSON.stringify(nextModelConfig),
         nextStage,
         switchNotice,
@@ -3711,8 +3790,27 @@ export async function processCommerceTalkWorkflow(
         actor,
         assetsConfig.characterLibraryIds || [],
       );
-      const systemPrompt =
-        '你是服装口播分镜导演。请结合「同行爆款拆解结构」「我的商品真实资料」「数字人角色库（具备面部与正面/背面/侧面三视图）」「道具/场景」「拍摄需求」创作可直接拍摄与 AI 生成的多角度出镜分镜脚本。重要原则：数字人可以自然参与全片各类镜头出镜，严禁局限于固定一个角度位置进行呆板口播，应合理编排正面近景（front_closeup）、正面中景（front_medium）、45°/90°侧面轮廓（side_profile）、背面展示/回眸（back_turn）、全身走动交互（walking_full）、过肩/对镜视角（over_shoulder）。严格输出 JSON：{"shots":[{"id":"S01","order":1,"title":"开场痛点钩子","type":"talking_head|previs_video|broll_video|product_insert","characterId":"绑定角色库ID（可选）","characterAngle":"front_closeup|front_medium|side_profile|back_turn|walking_full|over_shoulder|auto","caption":"自然普通话口播台词（6至42字，严禁编造未提供的面料/价格）","camera":"景别与机位描述","action":"人物动作、走位转身与服装展示细节","props":"涉及道具或服饰细节","scene":"场景光影与环境","characterNames":["角色名"],"durationSec":5,"storyboardPrompt":"契合目标画幅比例的高质量分镜画面提示词"}]}。共生成 3 至 8 镜，只输出合法 JSON。';
+      const scriptKb = await resolveAigcKnowledgeContext(actor, {
+        domain: "talk_video",
+        query: [
+          String(wf.title || ""),
+          String(assetsConfig.creativeBrief || ""),
+          String((wf.deconstruct_data as Record<string, unknown> | null)?.summary || ""),
+          String(product?.facts?.name || ""),
+          "口播脚本 分镜 跨镜头一致性",
+        ]
+          .filter(Boolean)
+          .join(" "),
+        enabled: assetsConfig.knowledgeEnabled !== false,
+        pinnedNoteIds: assetsConfig.knowledgeNoteIds || [],
+        limit: 6,
+      }).catch(() => ({ promptBlock: "", hits: [] as AigcKnowledgeHitSummary[], confidentialHitCount: 0 }));
+      const systemPrompt = [
+        '你是服装口播分镜导演。请结合「同行爆款拆解结构」「我的商品真实资料」「数字人角色库（具备面部与正面/背面/侧面三视图）」「道具/场景」「拍摄需求」创作可直接拍摄与 AI 生成的多角度出镜分镜脚本。重要原则：数字人可以自然参与全片各类镜头出镜，严禁局限于固定一个角度位置进行呆板口播，应合理编排正面近景（front_closeup）、正面中景（front_medium）、45°/90°侧面轮廓（side_profile）、背面展示/回眸（back_turn）、全身走动交互（walking_full）、过肩/对镜视角（over_shoulder）。严格输出 JSON：{"shots":[{"id":"S01","order":1,"title":"开场痛点钩子","type":"talking_head|previs_video|broll_video|product_insert","characterId":"绑定角色库ID（可选）","characterAngle":"front_closeup|front_medium|side_profile|back_turn|walking_full|over_shoulder|auto","caption":"自然普通话口播台词（6至42字，严禁编造未提供的面料/价格）","camera":"景别与机位描述","action":"人物动作、走位转身与服装展示细节","props":"涉及道具或服饰细节","scene":"场景光影与环境","characterNames":["角色名"],"durationSec":5,"storyboardPrompt":"契合目标画幅比例的高质量分镜画面提示词"}]}。共生成 3 至 8 镜，只输出合法 JSON。',
+        scriptKb.promptBlock ? `\n${scriptKb.promptBlock}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
       const userPayload = JSON.stringify({
         爆款拆解结构: wf.deconstruct_data || {},
         商品资料: product?.facts || { 说明: "未绑定档案商品，按拍摄需求中性表达" },
@@ -3822,12 +3920,16 @@ export async function processCommerceTalkWorkflow(
       const switchNotice = routed.switchedFrom
         ? `原脚本模型${routed.switchedFrom.reason}，已自动路由至 ${routed.candidate.label} 生成分镜`
         : null;
+      const nextScriptAssets = scriptKb.hits.length
+        ? { ...assetsConfig, knowledgeLastHits: scriptKb.hits }
+        : assetsConfig;
       await db.$executeRawUnsafe(
         `UPDATE public.commerce_talk_workflows
-         SET shots=$2::jsonb, model_config=$3::jsonb, stage=$4, message=$5, updated_at=now()
+         SET shots=$2::jsonb, assets_config=$3::jsonb, model_config=$4::jsonb, stage=$5, message=$6, updated_at=now()
          WHERE id=$1::uuid`,
         wf.id,
         JSON.stringify(shots),
+        JSON.stringify(nextScriptAssets),
         JSON.stringify(nextModelConfig),
         nextStage,
         switchNotice,

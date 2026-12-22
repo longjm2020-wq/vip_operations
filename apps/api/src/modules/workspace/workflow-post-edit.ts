@@ -391,7 +391,7 @@ export function makeStyledSubtitles(
  */
 export function buildHeuristicPostEditPlan(
   shots: readonly WorkflowShot[],
-  input: AiEditWorkflowInput,
+  input: Pick<AiEditWorkflowInput, "instruction" | "preset">,
 ): {
   summary: string;
   postEditDefaults: Partial<WorkflowShotPostEdit>;

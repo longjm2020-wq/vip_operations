@@ -19,6 +19,7 @@ import {
 } from "antd";
 import {
   ArrowRightOutlined,
+  BookOutlined,
   DownloadOutlined,
   FolderOpenOutlined,
   SaveOutlined,
@@ -36,6 +37,8 @@ import {
   type DetailLocalFolderSession,
 } from "../desktop-client";
 import { studioApi, type Item } from "./api";
+import { AigcKnowledgeBar } from "./knowledge-bridge";
+import type { AigcKnowledgeHitSummary } from "../../../../packages/contracts/src/aigc-knowledge";
 import { SetupStep } from "./detail-studio/SetupStep";
 import { GenerateStep } from "./detail-studio/GenerateStep";
 import { ComposeStep } from "./detail-studio/ComposeStep";
@@ -195,6 +198,24 @@ export function DetailStudio({
   const [syncVaultDesc, setSyncVaultDesc] = useState("");
   const [syncVaultTags, setSyncVaultTags] = useState("");
   const [syncVaultBusy, setSyncVaultBusy] = useState(false);
+
+  // 知识库 AI 一键策划状态（电商详情页制作）
+  const [kbConfig, setKbConfig] = useState<{
+    knowledgeEnabled: boolean;
+    knowledgeNoteIds: string[];
+  }>(() => ({
+    knowledgeEnabled: initial.knowledgeConfig?.enabled !== false,
+    knowledgeNoteIds: Array.isArray(initial.knowledgeConfig?.noteIds)
+      ? initial.knowledgeConfig.noteIds
+      : [],
+  }));
+  const [kbHits, setKbHits] = useState<AigcKnowledgeHitSummary[]>(() =>
+    Array.isArray(initial.knowledgeConfig?.lastHits)
+      ? initial.knowledgeConfig.lastHits
+      : [],
+  );
+  const [kbFocus, setKbFocus] = useState("");
+  const [kbEnhancing, setKbEnhancing] = useState(false);
 
   const loadLibraries = useCallback(
     async (query = "") => {
@@ -1092,6 +1113,40 @@ export function DetailStudio({
     });
   };
 
+  const runKnowledgeEnhance = async () => {
+    setKbEnhancing(true);
+    try {
+      const res = (await studioApi(
+        `/detail-projects/${encodeURIComponent(draft.id)}/knowledge-enhance`,
+        "POST",
+        {
+          knowledgeEnabled: kbConfig.knowledgeEnabled,
+          knowledgeNoteIds: kbConfig.knowledgeNoteIds,
+          focusInstruction: kbFocus.trim(),
+          applyToProject: true,
+        },
+      )) as {
+        project: Item;
+        knowledgeHits?: AigcKnowledgeHitSummary[];
+        summary?: string;
+        recommendedTheme?: string;
+      };
+      if (res.project) {
+        setDraft(res.project);
+        onDirty(false);
+      }
+      if (Array.isArray(res.knowledgeHits)) {
+        setKbHits(res.knowledgeHits);
+      }
+      message.success(res.summary || "已结合知识库完成详情页策划增强");
+      refresh();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "知识库策划增强失败");
+    } finally {
+      setKbEnhancing(false);
+    }
+  };
+
   const goPlanAndGenerate = async () => {
     setBusy("plan-go");
     try {
@@ -1400,7 +1455,47 @@ export function DetailStudio({
       )}
 
       {step === "setup" && (
-        <SetupStep
+        <>
+          <AigcKnowledgeBar
+            domain="detail"
+            enabled={kbConfig.knowledgeEnabled}
+            noteIds={kbConfig.knowledgeNoteIds}
+            hits={kbHits}
+            onChange={(next) => {
+              setKbConfig(next);
+              patch({
+                knowledgeConfig: {
+                  ...(draft.knowledgeConfig || {}),
+                  enabled: next.knowledgeEnabled,
+                  noteIds: next.knowledgeNoteIds,
+                },
+              });
+            }}
+            extra={
+              <Button
+                size="small"
+                type="primary"
+                icon={<BookOutlined />}
+                loading={kbEnhancing}
+                onClick={() => void runKnowledgeEnhance()}
+              >
+                AI 结合知识库策划
+              </Button>
+            }
+          />
+          <div className="aigc-kb-assist-panel" style={{ marginTop: 8 }}>
+            <div className="aigc-kb-assist-row">
+              <Input
+                size="small"
+                value={kbFocus}
+                placeholder="可选：输入本次详情页策划重点（如：突出高支精梳棉透气卖点与极简杂志氛围）"
+                allowClear
+                onChange={(e) => setKbFocus(e.target.value)}
+                onPressEnter={() => void runKnowledgeEnhance()}
+              />
+            </div>
+          </div>
+          <SetupStep
           draft={draft}
           patch={patch}
           isModelRetouch={isModelRetouch}
@@ -1447,6 +1542,7 @@ export function DetailStudio({
           onError={(msg) => message.error(msg)}
           onSuccess={(msg) => message.success(msg)}
         />
+        </>
       )}
 
       {step !== "setup" && qaResult && (
@@ -1467,7 +1563,35 @@ export function DetailStudio({
       )}
 
       {step === "generate" && (
-        <GenerateStep
+        <>
+          <AigcKnowledgeBar
+            domain="detail"
+            compact
+            enabled={kbConfig.knowledgeEnabled}
+            noteIds={kbConfig.knowledgeNoteIds}
+            hits={kbHits}
+            onChange={(next) => {
+              setKbConfig(next);
+              patch({
+                knowledgeConfig: {
+                  ...(draft.knowledgeConfig || {}),
+                  enabled: next.knowledgeEnabled,
+                  noteIds: next.knowledgeNoteIds,
+                },
+              });
+            }}
+            extra={
+              <Button
+                size="small"
+                icon={<BookOutlined />}
+                loading={kbEnhancing}
+                onClick={() => void runKnowledgeEnhance()}
+              >
+                重新应用知识库策划
+              </Button>
+            }
+          />
+          <GenerateStep
           draft={draft}
           modules={modules}
           outputs={outputs}
@@ -1487,6 +1611,7 @@ export function DetailStudio({
           onSuccess={(msg) => message.success(msg)}
           onError={(msg) => message.error(msg)}
         />
+        </>
       )}
 
       {step === "compose" && (

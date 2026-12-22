@@ -12,6 +12,8 @@ import {
   ThunderboltOutlined,
 } from "@ant-design/icons";
 import type { SmartCreateMode } from "../../../../../packages/contracts/src/commerce-talk-workflow";
+import type { AigcKnowledgeHitSummary } from "../../../../../packages/contracts/src/aigc-knowledge";
+import { AigcKnowledgeHitTags } from "../knowledge-bridge";
 
 export type SmartAttachment = {
   id: string;
@@ -38,6 +40,8 @@ export type SmartIntentPreview = {
   suggestedScenes: string[];
   suggestedProps: string[];
   suggestedGarments: string[];
+  knowledgeHits?: AigcKnowledgeHitSummary[];
+  confidentialHitCount?: number;
 };
 
 const intentLabels: Record<"viral_link" | "script" | "chat", string> = {
@@ -76,6 +80,7 @@ export type SmartUploadProgress = {
  */
 export function SmartImportPanel({
   modelPicker,
+  knowledgeBar,
   creating,
   analyzing,
   uploadProgress,
@@ -87,6 +92,7 @@ export function SmartImportPanel({
   onClearChat,
 }: {
   modelPicker: ReactNode;
+  knowledgeBar?: ReactNode;
   creating: boolean;
   analyzing: boolean;
   uploadProgress?: SmartUploadProgress | null;
@@ -270,6 +276,7 @@ export function SmartImportPanel({
                   建议项目：{intentPreview.title}
                 </div>
                 <p className="wf-muted">{intentPreview.intentSummary}</p>
+                <AigcKnowledgeHitTags hits={intentPreview.knowledgeHits} />
                 {intentPreview.modelUsed === "" && (
                   <p className="wf-muted" role="status">
                     本轮未收到有效模型回复，已用规则整理。请核对方案，或检查对话权限和模型连接后重试。
@@ -294,6 +301,7 @@ export function SmartImportPanel({
       </div>
 
       {/* 底部极简大圆角 AI 对话框（参照工作台小序输入框） */}
+      {knowledgeBar}
       <div className="wf-director-composer">
         {uploadProgress && (
           <div style={{ padding: "2px 4px" }} aria-label="附件上传进度">

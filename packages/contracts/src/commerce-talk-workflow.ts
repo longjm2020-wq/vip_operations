@@ -363,6 +363,8 @@ export const aiEditWorkflowInputSchema = z
     preset: z
       .enum(["douyin_viral", "editorial_cool", "vintage_fashion", "clean_talk", "custom"])
       .default("douyin_viral"),
+    knowledgeEnabled: z.boolean().default(true),
+    knowledgeNoteIds: z.array(z.string().uuid()).max(12).default([]),
   })
   .strict();
 export type AiEditWorkflowInput = z.infer<typeof aiEditWorkflowInputSchema>;
@@ -504,6 +506,23 @@ export const workflowAssetsConfigSchema = z
     pauseBeforePrevis: z.boolean().default(true),
     postEditDefaults: workflowShotPostEditSchema.partial().optional(),
     polishConfig: workflowPolishConfigSchema.optional(),
+    knowledgeEnabled: z.boolean().default(true),
+    knowledgeNoteIds: z.array(z.string().uuid()).max(12).default([]),
+    knowledgeLastHits: z
+      .array(
+        z
+          .object({
+            noteId: z.string().min(1).max(80),
+            title: z.string().trim().min(1).max(180),
+            category: z.string().trim().max(40).default(""),
+            heading: z.string().trim().max(160).default(""),
+            pinned: z.boolean().default(false),
+            confidential: z.boolean().default(false),
+          })
+          .strict(),
+      )
+      .max(8)
+      .optional(),
   })
   .strict();
 export type WorkflowAssetsConfig = z.infer<typeof workflowAssetsConfigSchema>;
@@ -818,6 +837,8 @@ export const smartCreateWorkflowInputSchema = z
     orchestratorModel: z.string().trim().max(200).optional(),
     modelConfig: workflowModelConfigSchema.partial().optional(),
     previewOnly: z.boolean().default(false),
+    knowledgeEnabled: z.boolean().default(true),
+    knowledgeNoteIds: z.array(z.string().uuid()).max(12).default([]),
   })
   .strict();
 export type SmartCreateWorkflowInput = z.infer<

@@ -16,6 +16,7 @@ import {
 import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
+  BookOutlined,
   DeleteOutlined,
   FileImageOutlined,
   FolderOpenOutlined,
@@ -27,7 +28,7 @@ import {
   StarOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useUser } from "../shared";
 import { PermissionAccessNotice } from "../permission-access-notice";
 import {
@@ -43,6 +44,7 @@ import { ServiceSettings } from "./settings";
 import { TalkVideo } from "./talk-video";
 import { DramaStudio } from "./drama-studio";
 import { WorksGallery } from "./works-gallery";
+import { useAigcKnowledgeOptions } from "./knowledge-bridge";
 import { stageLabels } from "./talk-workflow/types";
 import "./style.css";
 
@@ -108,6 +110,7 @@ function AigcStudio() {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState("");
   const routerNavigate = useNavigate();
+  const kbHome = useAigcKnowledgeOptions("talk_video");
   const canOpenUnifiedAiSettings = Boolean(
     user.roleCodes?.includes("SUPER_ADMIN") &&
       user.permissions.includes("analytics.manage"),
@@ -533,6 +536,20 @@ function AigcStudio() {
             />
             {view === "home" && (
               <>
+                <div className="aigc-kb-home-banner" role="status">
+                  <div className="aigc-kb-home-banner-left">
+                    <BookOutlined className="aigc-kb-home-banner-icon" />
+                    <strong>全板块已接入知识库增强</strong>
+                    <span className="aigc-muted">
+                      {kbHome.data.available
+                        ? `当前可用 ${kbHome.data.totalCount} 篇知识笔记${kbHome.data.confidentialCount > 0 ? `（含 ${kbHome.data.confidentialCount} 篇保密授权）` : ""}，覆盖编排、策划、口播问答、短剧编剧与拆镜`
+                        : "开通工作台对话权限后自动生效"}
+                    </span>
+                  </div>
+                  <Link to="/my-workspace?tab=knowledge" className="aigc-kb-manage-link">
+                    管理知识库 <ArrowRightOutlined />
+                  </Link>
+                </div>
                 <section className="aigc-entry-grid" aria-label="创作入口">
                   {entries.map((tool) => (
                     <button
@@ -549,6 +566,9 @@ function AigcStudio() {
                       <div className="aigc-entry-copy">
                         <h2>{tool.title}</h2>
                         <p>{creating === tool.kind ? "正在创建…" : tool.description}</p>
+                        <span className="aigc-entry-kb-badge">
+                          <BookOutlined /> 知识库增强
+                        </span>
                       </div>
                       <ArrowRightOutlined className="aigc-entry-arrow" />
                     </button>

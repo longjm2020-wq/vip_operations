@@ -28,6 +28,8 @@ import {
 } from "@ant-design/icons";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { assetUrl, studioApi, type Item } from "./api";
+import { AigcKnowledgeBar, AigcKnowledgeHitTags } from "./knowledge-bridge";
+import type { AigcKnowledgeHitSummary } from "../../../../packages/contracts/src/aigc-knowledge";
 import type {
   DramaBible,
   DramaEpisodeView,
@@ -68,6 +70,62 @@ export function DramaStudio() {
   const [scriptDraft, setScriptDraft] = useState("");
   const [continuityDraft, setContinuityDraft] = useState("");
   const [editingShot, setEditingShot] = useState<DramaShot>();
+  const [kbPrompt, setKbPrompt] = useState("");
+  const [kbHits, setKbHits] = useState<AigcKnowledgeHitSummary[]>([]);
+  const [doctorNotes, setDoctorNotes] = useState<string[]>([]);
+
+  const runDramaKnowledgeAssist = async (
+    action: "write_script" | "polish_script" | "smart_split" | "enrich_bible",
+  ) => {
+    if (!activeSeries || !activeEpisode) return;
+    setBusy(`kb-${action}`);
+    try {
+      const res = (await studioApi(
+        `/drama/series/${activeSeries.id}/episodes/${activeEpisode.id}/knowledge-assist`,
+        "POST",
+        {
+          action,
+          prompt: kbPrompt.trim(),
+          targetShotCount: 8,
+          targetDurationSec: 60,
+          knowledgeEnabled: activeSeries.bible.knowledgeEnabled !== false,
+          knowledgeNoteIds: activeSeries.bible.knowledgeNoteIds || [],
+        },
+      )) as {
+        series?: DramaSeriesView;
+        episode: DramaEpisodeView;
+        knowledgeHits?: AigcKnowledgeHitSummary[];
+        doctorNotes?: string[];
+        summary?: string;
+      };
+      if (res.series) {
+        setActiveSeries(res.series);
+      } else if (res.episode) {
+        setActiveSeries((prev) =>
+          prev
+            ? {
+                ...prev,
+                episodes: (prev.episodes || []).map((ep) =>
+                  ep.id === res.episode.id ? res.episode : ep,
+                ),
+              }
+            : prev,
+        );
+      }
+      if (res.episode) {
+        setScriptDraft(res.episode.scriptText || "");
+        setContinuityDraft(res.episode.continuityNotes || "");
+      }
+      setKbHits(Array.isArray(res.knowledgeHits) ? res.knowledgeHits : []);
+      setDoctorNotes(Array.isArray(res.doctorNotes) ? res.doctorNotes : []);
+      if (action === "smart_split") setTab("board");
+      message.success(res.summary || "已完成知识库 AI 创作增强");
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : "知识库 AI 增强失败");
+    } finally {
+      setBusy("");
+    }
+  };
 
   const loadList = useCallback(async () => {
     const list = (await studioApi("/drama/series")) as DramaSeriesView[];
@@ -402,11 +460,41 @@ export function DramaStudio() {
               )}
             </div>
 
+            <AigcKnowledgeBar
+              domain="drama"
+              compact
+              enabled={activeSeries.bible.knowledgeEnabled !== false}
+              noteIds={activeSeries.bible.knowledgeNoteIds || []}
+              hits={kbHits}
+              onChange={(next) =>
+                void saveBible({
+                  ...activeSeries.bible,
+                  knowledgeEnabled: next.knowledgeEnabled,
+                  knowledgeNoteIds: next.knowledgeNoteIds,
+                })
+              }
+            />
+
             {tab === "bible" && (
               <>
                 <Form layout="vertical">
-                  <Form.Item label="全剧视觉与一致守则">
+                  <Form.Item
+                    label={
+                      <Space>
+                        <span>全剧视觉与一致守则</span>
+                        <Button
+                          size="small"
+                          type="link"
+                          loading={busy === "kb-enrich_bible"}
+                          onClick={() => void runDramaKnowledgeAssist("enrich_bible")}
+                        >
+                          AI 结合知识库补全守则
+                        </Button>
+                      </Space>
+                    }
+                  >
                     <Input.TextArea
+                      key={`rules-${activeSeries.id}-${activeSeries.bible.styleRules.length}`}
                       rows={2}
                       defaultValue={activeSeries.bible.styleRules}
                       placeholder="如：冷调都市电影感，全剧保持林晚米白西装与齐肩短发一致"
@@ -528,6 +616,47 @@ export function DramaStudio() {
 
             {tab === "script" && activeEpisode && (
               <Form layout="vertical">
+                <div className="aigc-kb-assist-panel">
+                  <div className="aigc-kb-assist-row">
+                    <Input
+                      size="small"
+                      value={kbPrompt}
+                      placeholder="输入剧情指令或医生精修方向（如：开场3秒撞破合同调包，结尾留身世反转卡点）"
+                      allowClear
+                      onChange={(e) => setKbPrompt(e.target.value)}
+                    />
+                    <Button
+                      size="small"
+                      type="primary"
+                      loading={busy === "kb-write_script"}
+                      onClick={() => void runDramaKnowledgeAssist("write_script")}
+                    >
+                      AI 写本集剧本
+                    </Button>
+                    <Button
+                      size="small"
+                      loading={busy === "kb-polish_script"}
+                      disabled={!scriptDraft.trim()}
+                      onClick={() => void runDramaKnowledgeAssist("polish_script")}
+                    >
+                      剧本医生精修
+                    </Button>
+                    <Button
+                      size="small"
+                      loading={busy === "kb-smart_split"}
+                      disabled={!scriptDraft.trim()}
+                      onClick={() => void runDramaKnowledgeAssist("smart_split")}
+                    >
+                      AI 知识库拆镜
+                    </Button>
+                  </div>
+                  {doctorNotes.length > 0 && (
+                    <div className="aigc-kb-empty-hint">
+                      诊断要点：{doctorNotes.join("；")}
+                    </div>
+                  )}
+                  {kbHits.length > 0 && <AigcKnowledgeHitTags hits={kbHits} />}
+                </div>
                 <Form.Item
                   label={
                     <Space>

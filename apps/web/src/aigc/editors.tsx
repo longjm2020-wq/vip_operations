@@ -9,6 +9,7 @@ import {
   Empty,
   Form,
   Input,
+  Segmented,
   Select,
   Space,
   Tabs,
@@ -26,6 +27,8 @@ import { CozyClayShotEditor } from "./cozyclay-shot";
 import { PublicReferenceInput } from "./public-reference-input";
 import { LocalReferencePicker } from "./local-media-picker";
 import { DetailStudio } from "./detail-studio";
+import { AigcKnowledgeBar, AigcKnowledgeHitTags } from "./knowledge-bridge";
+import type { AigcKnowledgeHitSummary } from "../../../../packages/contracts/src/aigc-knowledge";
 
 type EditorProps = {
   initial: Item;
@@ -483,6 +486,52 @@ export function DigitalEditor({ initial, refresh, onDirty }: EditorProps) {
     initial.operations || [],
   );
   const [session, setSession] = useState<Item>();
+  const [kbConfig, setKbConfig] = useState<{
+    knowledgeEnabled: boolean;
+    knowledgeNoteIds: string[];
+  }>({ knowledgeEnabled: true, knowledgeNoteIds: [] });
+  const [kbPrompt, setKbPrompt] = useState("");
+  const [kbBusy, setKbBusy] = useState<"" | "generate" | "polish">("");
+  const [kbHits, setKbHits] = useState<AigcKnowledgeHitSummary[]>([]);
+
+  const runDigitalKnowledgeScript = async (action: "generate" | "polish") => {
+    const prompt =
+      kbPrompt.trim() ||
+      (action === "polish"
+        ? "保留核心卖点，润色得更自然口语、去 AI 味、前 3 秒更有吸引力"
+        : `围绕「${draft.name || "本款商品"}」生成一段自然有感染力的数字人口播稿`);
+    setKbBusy(action);
+    try {
+      const selectedAvatar = (catalog.avatars || []).find(
+        (a: Item) => a.id === draft.avatarId,
+      );
+      const res = (await studioApi("/digital-human/knowledge-assist", "POST", {
+        mode: "script",
+        prompt,
+        ...(action === "polish" && draft.text ? { existingScript: draft.text } : {}),
+        maxChars: Math.min(1500, catalog.maxTextLength || 1500),
+        avatarName: selectedAvatar?.name,
+        knowledgeEnabled: kbConfig.knowledgeEnabled,
+        knowledgeNoteIds: kbConfig.knowledgeNoteIds,
+      })) as {
+        text: string;
+        knowledgeHits?: AigcKnowledgeHitSummary[];
+      };
+      if (res.text) {
+        patch({ text: res.text });
+        message.success(
+          action === "polish"
+            ? "已结合知识库完成口播文案润色"
+            : "已结合知识库生成口播文案",
+        );
+      }
+      setKbHits(Array.isArray(res.knowledgeHits) ? res.knowledgeHits : []);
+    } catch (e: any) {
+      message.error(e.message || "知识库生成口播文案失败");
+    } finally {
+      setKbBusy("");
+    }
+  };
   const load = async () => {
     const [c, p] = await Promise.all([
       studioApi("/digital-human/catalog"),
@@ -593,6 +642,13 @@ export function DigitalEditor({ initial, refresh, onDirty }: EditorProps) {
               }))}
             />
           </Form.Item>
+          <AigcKnowledgeBar
+            domain="digital_human"
+            enabled={kbConfig.knowledgeEnabled}
+            noteIds={kbConfig.knowledgeNoteIds}
+            hits={kbHits}
+            onChange={setKbConfig}
+          />
           <Tabs
             items={[
               {
@@ -600,6 +656,34 @@ export function DigitalEditor({ initial, refresh, onDirty }: EditorProps) {
                 label: "口播文案",
                 children: (
                   <>
+                    <div className="aigc-kb-assist-panel">
+                      <div className="aigc-kb-assist-row">
+                        <Input
+                          size="small"
+                          value={kbPrompt}
+                          placeholder="输入口播主题或卖点需求（如：30秒秋冬大衣显瘦种草，亲切自然语气）"
+                          allowClear
+                          onChange={(e) => setKbPrompt(e.target.value)}
+                          onPressEnter={() => void runDigitalKnowledgeScript("generate")}
+                        />
+                        <Button
+                          size="small"
+                          type="primary"
+                          loading={kbBusy === "generate"}
+                          onClick={() => void runDigitalKnowledgeScript("generate")}
+                        >
+                          AI 写口播稿
+                        </Button>
+                        <Button
+                          size="small"
+                          loading={kbBusy === "polish"}
+                          disabled={!String(draft.text || "").trim()}
+                          onClick={() => void runDigitalKnowledgeScript("polish")}
+                        >
+                          润色当前文案
+                        </Button>
+                      </div>
+                    </div>
                     <Input.TextArea
                       rows={7}
                       maxLength={catalog.maxTextLength || 1500}
@@ -677,6 +761,10 @@ export function DigitalEditor({ initial, refresh, onDirty }: EditorProps) {
         {session && (
           <LiveSession
             operation={operations.find((op) => op.id === session.id) || session}
+            avatarName={
+              (catalog.avatars || []).find((a: Item) => a.id === draft.avatarId)?.name
+            }
+            kbConfig={kbConfig}
             onClose={() => {
               setSession(undefined);
               void load();
@@ -783,9 +871,13 @@ function AvatarCreator({
 }
 function LiveSession({
   operation,
+  avatarName,
+  kbConfig,
   onClose,
 }: {
   operation: Item;
+  avatarName?: string;
+  kbConfig: { knowledgeEnabled: boolean; knowledgeNoteIds: string[] };
   onClose: () => void;
 }) {
   const { message } = App.useApp();
@@ -794,6 +886,12 @@ function LiveSession({
   const [connected, setConnected] = useState(false);
   const [text, setText] = useState("");
   const [error, setError] = useState("");
+  const [liveMode, setLiveMode] = useState<"direct" | "kb_qa">("kb_qa");
+  const [qaBusy, setQaBusy] = useState(false);
+  const [qaHits, setQaHits] = useState<AigcKnowledgeHitSummary[]>([]);
+  const [qaHistory, setQaHistory] = useState<
+    Array<{ role: "user" | "assistant"; content: string }>
+  >([]);
   const base = `/digital-human/sessions/${operation.id}`;
   useEffect(() => {
     let alive = true;
@@ -882,29 +980,76 @@ function LiveSession({
             {operation.status === "ready" ? "连接音视频" : "形象准备中…"}
           </Button>
         )}
+        <Segmented
+          size="small"
+          value={liveMode}
+          onChange={(v) => setLiveMode(v as "direct" | "kb_qa")}
+          options={[
+            { value: "kb_qa", label: "知识库智能问答" },
+            { value: "direct", label: "直接朗读" },
+          ]}
+        />
         <Input.TextArea
-          placeholder="输入让数字人说的话"
+          placeholder={
+            liveMode === "kb_qa"
+              ? "输入观众提问，数字人将结合知识库实时生成专业口语回答并播报"
+              : "输入让数字人说的话"
+          }
           maxLength={2000}
           value={text}
           onChange={(e) => setText(e.target.value)}
         />
+        {qaHits.length > 0 && <AigcKnowledgeHitTags hits={qaHits} />}
         <Space>
           <Button
             type="primary"
+            loading={qaBusy}
             disabled={!connected || !text.trim()}
             onClick={async () => {
+              const promptText = text.trim();
+              if (!promptText) return;
               try {
+                let speakText = promptText;
+                if (liveMode === "kb_qa") {
+                  setQaBusy(true);
+                  const qaRes = (await studioApi(
+                    "/digital-human/knowledge-assist",
+                    "POST",
+                    {
+                      mode: "qa_reply",
+                      prompt: promptText,
+                      avatarName,
+                      history: qaHistory.slice(-6),
+                      knowledgeEnabled: kbConfig.knowledgeEnabled,
+                      knowledgeNoteIds: kbConfig.knowledgeNoteIds,
+                    },
+                  )) as {
+                    reply: string;
+                    knowledgeHits?: AigcKnowledgeHitSummary[];
+                  };
+                  speakText = qaRes.reply;
+                  setQaHits(Array.isArray(qaRes.knowledgeHits) ? qaRes.knowledgeHits : []);
+                  setQaHistory((prev) =>
+                    [
+                      ...prev,
+                      { role: "user" as const, content: promptText.slice(0, 780) },
+                      { role: "assistant" as const, content: speakText.slice(0, 780) },
+                    ].slice(-8),
+                  );
+                }
                 await studioApi(`${base}/speak`, "POST", {
-                  text,
+                  text: speakText,
                   requestId: crypto.randomUUID(),
                 });
                 setText("");
               } catch (e: any) {
                 message.error(e.message);
+              } finally {
+                setQaBusy(false);
               }
             }}
           >
-            发送
+            {liveMode === "kb_qa" ? "智能作答并播报" : "发送"}
           </Button>
           <Button
             disabled={!connected}

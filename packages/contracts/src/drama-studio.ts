@@ -56,6 +56,8 @@ export const dramaBibleSchema = z
     scenes: z.array(dramaBibleSceneSchema).max(20).default([]),
     props: z.array(z.string().trim().max(60)).max(30).default([]),
     styleRules: z.string().trim().max(800).default(""),
+    knowledgeEnabled: z.boolean().default(true),
+    knowledgeNoteIds: z.array(z.string().uuid()).max(12).default([]),
   })
   .strict();
 export type DramaBible = z.infer<typeof dramaBibleSchema>;
@@ -132,6 +134,8 @@ export const splitDramaShotsSchema = z
   .object({
     scriptText: z.string().trim().min(10).max(15000).optional(),
     targetShotCount: z.number().int().min(3).max(24).default(8),
+    knowledgeEnabled: z.boolean().optional(),
+    knowledgeNoteIds: z.array(z.string().uuid()).max(12).optional(),
   })
   .strict();
 

@@ -44,6 +44,14 @@ import {
   listDigitalHumanCharacters,
   loadDigitalHumanCharactersByIds,
 } from "./digital-human-characters.js";
+import {
+  detailKnowledgeEnhanceSchema,
+} from "../../../../../packages/contracts/src/aigc-knowledge.js";
+import {
+  callAigcKnowledgeLlm,
+  parseLooseJsonObject,
+  resolveAigcKnowledgeContext,
+} from "./aigc-knowledge.js";
 import { evaluateImageQa, type MediaQaReport } from "./media-qa.js";
 
 export type DetailOverlayTheme =
@@ -1589,7 +1597,7 @@ export async function handleDetailCommerce(
   }
 
   const match =
-    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|qa|editorial-pack|apply-default-preset|vision-autofill)$/.exec(
+    /^\/detail-projects\/([^/]+)\/(import-product|import-library|sync-to-vault|compose|export-zip|qa|editorial-pack|apply-default-preset|vision-autofill|knowledge-enhance)$/.exec(
       suffix,
     );
   if (!match) return false;
@@ -1602,6 +1610,171 @@ export async function handleDetailCommerce(
     role: actor.permissions.includes("aigc.manage") ? "super_admin" : "operator",
   };
   const project = getDetailProject(studio.store, user, projectId) as DetailProjectLike;
+
+  if (action === "knowledge-enhance" && req.method === "POST") {
+    const input = parse(detailKnowledgeEnhanceSchema, await readJson());
+    const kbQuery = [
+      project.name,
+      project.brand?.name || "",
+      project.brand?.tone || "",
+      project.product?.name || "",
+      project.product?.category || "",
+      project.product?.material || "",
+      project.product?.primaryColor || "",
+      (project.product?.sellingPoints || []).join(" "),
+      input.focusInstruction,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const kb = await resolveAigcKnowledgeContext(actor, {
+      domain: "detail",
+      query: kbQuery,
+      enabled: input.knowledgeEnabled,
+      pinnedNoteIds: input.knowledgeNoteIds,
+      limit: 6,
+    });
+    const enabledModules = (project.modules || []).filter((m) => m.enabled !== false);
+    const systemPrompt = [
+      "你是顶尖电商服装详情页创意总监与品牌视觉文案专家。",
+      "请结合商品真实资料、当前模块列表与公司知识库规范，输出整套高转化且严禁违反广告法极限词（严禁最/第一/顶级/100%绝对化表述）的详情页增强策划。",
+      '严格输出合法 JSON：{"summary":"一句话策划亮点","brandTone":"品牌视觉调性(<=80字)","brandIntro":"品牌简介(<=200字)","sellingPoints":["核心卖点1","卖点2"],"recommendedTheme":"morandi_orient|editorial_light|editorial_dark|minimal_luxury|promo_bold","visualGuideline":"用于AI底图生成的统一光影构图配色守则(<=500字，严禁抄录保密笔记原文)","moduleUpdates":[{"moduleId":"对应模块ID","headline":"主标题(<=22字)","subheadline":"副标题(<=40字)","body":"正文卖点(<=140字)","badgeText":"角标(<=10字，可空)"}]}。',
+      kb.promptBlock ? `\n${kb.promptBlock}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const userContent = JSON.stringify({
+      项目名称: project.name,
+      平台预设: project.platformPreset || "taobao",
+      品牌现状: project.brand || {},
+      商品资料: project.product || {},
+      模块清单: enabledModules.map((m) => ({
+        moduleId: m.id,
+        name: m.name,
+        type: m.type,
+        headline: m.content?.headline || "",
+        subheadline: m.content?.subheadline || "",
+        body: m.content?.body || "",
+      })),
+      补充策划重点: input.focusInstruction || "突出高级品牌调性、真实面料价值与清晰转化引导",
+    });
+
+    const llm = await callAigcKnowledgeLlm(actor, {
+      systemPrompt,
+      userContent,
+      jsonMode: true,
+      complexityText: `${project.name} ${input.focusInstruction}`,
+    });
+    const raw = parseLooseJsonObject(llm.content);
+    const validThemes: DetailOverlayTheme[] = [
+      "morandi_orient",
+      "editorial_light",
+      "editorial_dark",
+      "minimal_luxury",
+      "promo_bold",
+    ];
+    const recommendedTheme = validThemes.includes(raw.recommendedTheme as DetailOverlayTheme)
+      ? (raw.recommendedTheme as DetailOverlayTheme)
+      : undefined;
+    const visualGuideline = String(raw.visualGuideline || "").trim().slice(0, 600);
+    const sellingPoints = Array.isArray(raw.sellingPoints)
+      ? raw.sellingPoints
+          .map((x) => String(x).trim().slice(0, 60))
+          .filter(Boolean)
+          .slice(0, 10)
+      : [];
+    const moduleUpdatesRaw = Array.isArray(raw.moduleUpdates) ? raw.moduleUpdates : [];
+    const updateMap = new Map<
+      string,
+      { headline?: string; subheadline?: string; body?: string; badgeText?: string }
+    >();
+    for (const item of moduleUpdatesRaw) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const moduleId = String(obj.moduleId || "").trim();
+      if (!moduleId) continue;
+      updateMap.set(moduleId, {
+        ...(obj.headline ? { headline: String(obj.headline).trim().slice(0, 40) } : {}),
+        ...(obj.subheadline ? { subheadline: String(obj.subheadline).trim().slice(0, 80) } : {}),
+        ...(obj.body ? { body: String(obj.body).trim().slice(0, 260) } : {}),
+        ...(typeof obj.badgeText === "string"
+          ? { badgeText: obj.badgeText.trim().slice(0, 16) }
+          : {}),
+      });
+    }
+
+    if (input.applyToProject !== false) {
+      await studio.store.mutate((data: Record<string, unknown>) => {
+        const projects = data.detailProjects as Record<string, Record<string, unknown>>;
+        const saved = projects[projectId];
+        const prevBrand = { ...((saved.brand || {}) as Record<string, string>) };
+        if (raw.brandTone) prevBrand.tone = String(raw.brandTone).trim().slice(0, 160);
+        if (raw.brandIntro) prevBrand.intro = String(raw.brandIntro).trim().slice(0, 400);
+        saved.brand = prevBrand;
+
+        if (sellingPoints.length) {
+          const prevProd = { ...((saved.product || {}) as Record<string, unknown>) };
+          prevProd.sellingPoints = sellingPoints;
+          saved.product = prevProd;
+        }
+
+        if (visualGuideline) {
+          // 仅写入 AI 脱敏提炼后的视觉守则，严禁把保密笔记原文落盘至可导出的 assetDocuments
+          const prevDocs = (saved.assetDocuments || {}) as Record<
+            string,
+            Array<{ name: string; text: string }>
+          >;
+          const docName = "[知识库AI策划] 视觉与转化守则";
+          saved.assetDocuments = {
+            ...prevDocs,
+            brand: [
+              { name: docName, text: visualGuideline },
+              ...(prevDocs.brand || []).filter((d) => d.name !== docName),
+            ].slice(0, 10),
+          };
+        }
+
+        if (Array.isArray(saved.modules)) {
+          saved.modules = (saved.modules as DetailModuleInput[]).map((mod) => {
+            const patch = updateMap.get(mod.id);
+            if (!patch && !recommendedTheme) return mod;
+            return {
+              ...mod,
+              content: {
+                ...(mod.content || {}),
+                ...(patch?.headline ? { headline: patch.headline } : {}),
+                ...(patch?.subheadline ? { subheadline: patch.subheadline } : {}),
+                ...(patch?.body ? { body: patch.body } : {}),
+              },
+              overlay: {
+                ...(mod.overlay || {}),
+                ...(recommendedTheme ? { theme: recommendedTheme } : {}),
+                ...(patch?.badgeText !== undefined ? { badgeText: patch.badgeText } : {}),
+              },
+            };
+          });
+        }
+
+        saved.knowledgeConfig = {
+          enabled: input.knowledgeEnabled,
+          noteIds: input.knowledgeNoteIds,
+          lastAppliedAt: new Date().toISOString(),
+          lastHits: kb.hits,
+        };
+        saved.updatedAt = new Date().toISOString();
+        saved.version = Number(saved.version || 0) + 1;
+      });
+    }
+
+    res.json({
+      project: getDetailProject(studio.store, user, projectId),
+      knowledgeHits: kb.hits,
+      confidentialHitCount: kb.confidentialHitCount,
+      modelUsed: llm.modelUsed,
+      recommendedTheme,
+      summary: String(raw.summary || "已结合知识库完成详情页策划增强").slice(0, 220),
+    });
+    return true;
+  }
 
   if (action === "import-library" && req.method === "POST") {
     const input = parse(importLibrarySchema, await readJson());

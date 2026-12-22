@@ -45,6 +45,14 @@ import {
 import { fail, parse, requirePermission, type Actor } from "../../core.js";
 import { runMedia } from "../workspace/agent-media.js";
 import { buildJianyingDraftFiles } from "../workspace/workflow-post-edit.js";
+import {
+  dramaKnowledgeAssistSchema,
+} from "../../../../../packages/contracts/src/aigc-knowledge.js";
+import {
+  callAigcKnowledgeLlm,
+  parseLooseJsonObject,
+  resolveAigcKnowledgeContext,
+} from "./aigc-knowledge.js";
 import { listCreativeAssets } from "./creative-assets.js";
 import { listDigitalHumanCharacters } from "./digital-human-characters.js";
 
@@ -81,7 +89,14 @@ function normalizeBible(raw: unknown): DramaBible {
   const parsed = dramaBibleSchema.safeParse(raw || {});
   return parsed.success
     ? parsed.data
-    : { characters: [], scenes: [], props: [], styleRules: "" };
+    : {
+        characters: [],
+        scenes: [],
+        props: [],
+        styleRules: "",
+        knowledgeEnabled: true,
+        knowledgeNoteIds: [],
+      };
 }
 
 function normalizeShots(raw: unknown): DramaShot[] {
@@ -218,22 +233,24 @@ export async function createDramaProjectWithEpisodes(
 }> {
   const input = parse(createDramaProjectToolSchema, rawInput);
   const seriesId = randomUUID();
-  const bible: DramaBible = {
-    characters: input.characters.map((ch, idx) => ({
-      id: `char-${idx + 1}`,
-      name: ch.name,
-      role: ch.role || "主演",
-      costumeState: ch.costumeState || "",
-      voiceName: ch.voiceName || "",
-    })),
-    scenes: input.scenes.map((sc, idx) => ({
-      id: `scene-${idx + 1}`,
-      name: sc.name,
-      lighting: sc.lighting || "",
-    })),
-    props: [],
-    styleRules: input.styleRules || "",
-  };
+    const bible: DramaBible = {
+      characters: input.characters.map((ch, idx) => ({
+        id: `char-${idx + 1}`,
+        name: ch.name,
+        role: ch.role || "主演",
+        costumeState: ch.costumeState || "",
+        voiceName: ch.voiceName || "",
+      })),
+      scenes: input.scenes.map((sc, idx) => ({
+        id: `scene-${idx + 1}`,
+        name: sc.name,
+        lighting: sc.lighting || "",
+      })),
+      props: [],
+      styleRules: input.styleRules || "",
+      knowledgeEnabled: true,
+      knowledgeNoteIds: [],
+    };
 
   await db.$executeRawUnsafe(
     `INSERT INTO public.drama_series (id,user_id,title,genre,aspect_ratio,visual_style,logline,bible,status)
@@ -676,7 +693,7 @@ export async function handleDramaStudio(
   }
 
   const epMatch =
-    /^\/drama\/series\/([0-9a-f-]{36})\/episodes\/([0-9a-f-]{36})(?:\/(split-shots|batch-approve|carry-tail|jianying-draft|to-workflow))?$/i.exec(
+    /^\/drama\/series\/([0-9a-f-]{36})\/episodes\/([0-9a-f-]{36})(?:\/(split-shots|batch-approve|carry-tail|jianying-draft|to-workflow|knowledge-assist))?$/i.exec(
       suffix,
     );
   if (!epMatch) return false;
@@ -869,6 +886,250 @@ export async function handleDramaStudio(
     return true;
   }
 
+  if (action === "knowledge-assist" && req.method === "POST") {
+    const input = parse(dramaKnowledgeAssistSchema, await readJson());
+    const bible = normalizeBible(sRow.bible);
+    const knowledgeEnabled = input.knowledgeEnabled ?? bible.knowledgeEnabled ?? true;
+    const knowledgeNoteIds = input.knowledgeNoteIds?.length
+      ? input.knowledgeNoteIds
+      : bible.knowledgeNoteIds || [];
+    const kbQuery = [
+      String(sRow.title || ""),
+      String(sRow.genre || ""),
+      String(sRow.visual_style || ""),
+      String(sRow.logline || ""),
+      bible.styleRules || "",
+      String(epRow.title || ""),
+      String(epRow.synopsis || ""),
+      String(epRow.continuity_notes || ""),
+      input.prompt,
+      String(epRow.script_text || "").slice(0, 600),
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const kb = await resolveAigcKnowledgeContext(actor, {
+      domain: "drama",
+      query: kbQuery,
+      enabled: knowledgeEnabled,
+      pinnedNoteIds: knowledgeNoteIds,
+      limit: 6,
+    });
+
+    const contextHeader = JSON.stringify({
+      剧名: sRow.title,
+      题材: sRow.genre,
+      画幅比例: sRow.aspect_ratio,
+      视觉风格: sRow.visual_style,
+      全剧梗概: sRow.logline || "",
+      视觉守则: bible.styleRules || "",
+      锁定角色: bible.characters.map((c) => ({
+        name: c.name,
+        role: c.role,
+        costumeState: c.costumeState,
+      })),
+      固定场景: bible.scenes.map((sc) => ({
+        name: sc.name,
+        lighting: sc.lighting,
+      })),
+      固定道具: bible.props,
+      当前集号: epRow.episode_no,
+      当前集标题: epRow.title,
+      本集梗概: epRow.synopsis || "",
+      跨集衔接备忘: epRow.continuity_notes || "",
+    });
+
+    if (input.action === "write_script" || input.action === "polish_script") {
+      const isWrite = input.action === "write_script";
+      if (!isWrite && !String(epRow.script_text || "").trim()) {
+        fail("SCRIPT_REQUIRED", "请先填写本集剧本内容，再使用剧本医生精修", 400);
+      }
+      const systemPrompt = [
+        isWrite
+          ? "你是金牌微短剧总编剧，擅长黄金 3 秒开场强钩子、密集爽点反转与结尾悬念卡点。"
+          : "你是资深微短剧剧本医生，擅长砍水词、强化冲突节奏、消除人设 OOC 与防吃书矛盾，并遵守过审安全底线。",
+        `请严格输出合法 JSON：{"scriptText":"完整分场剧本（严格按【场景名 · 日/夜】\\n角色名：（简短动作）台词 换行输出）","synopsis":"一句话本集梗概(<=160字)","continuityNotes":"留给下一集的衔接备忘(<=300字)","doctorNotes":["精修/创作亮点1","亮点2"],"summary":"一句话总结"}。`,
+        `目标时长约 ${input.targetDurationSec} 秒，对白短促利落适合竖屏短视频演绎。`,
+        kb.promptBlock ? `\n${kb.promptBlock}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+
+      const userContent = isWrite
+        ? `剧集设定：${contextHeader}\n\n用户创作指令：${input.prompt || "按剧集设定与跨集备忘续写紧凑抓人的本集完整剧本，开场即冲突，结尾留强悬念"}`
+        : `剧集设定：${contextHeader}\n\n原剧本：\n${String(epRow.script_text || "").slice(0, 12000)}\n\n精修要求：${input.prompt || "砍掉拖沓寒暄，强化开场钩子、人物张力与末尾反转卡点，修复前后逻辑与吃书隐患"}`;
+
+      const llm = await callAigcKnowledgeLlm(actor, {
+        systemPrompt,
+        userContent,
+        jsonMode: true,
+        complexityText: input.prompt || String(epRow.script_text || "").slice(0, 800),
+      });
+      const raw = parseLooseJsonObject(llm.content);
+      const nextScript = String(raw.scriptText || "").trim().slice(0, 15000);
+      if (!nextScript) {
+        fail("AI_RESPONSE_INVALID", "模型未返回有效剧本正文，请重试", 502);
+      }
+      const nextSynopsis = String(raw.synopsis || epRow.synopsis || "").trim().slice(0, 500);
+      const nextContinuity = String(
+        raw.continuityNotes || epRow.continuity_notes || "",
+      )
+        .trim()
+        .slice(0, 600);
+      const doctorNotes = Array.isArray(raw.doctorNotes)
+        ? raw.doctorNotes.map((x) => String(x).trim().slice(0, 160)).filter(Boolean).slice(0, 6)
+        : [];
+      const updated = await one(
+        db,
+        `UPDATE public.drama_episodes
+         SET script_text=$4, synopsis=$5, continuity_notes=$6, updated_at=now()
+         WHERE id=$1::uuid AND series_id=$2::uuid AND user_id=$3::bigint RETURNING *`,
+        episodeId,
+        seriesId,
+        actor.id,
+        nextScript,
+        nextSynopsis,
+        nextContinuity,
+      );
+      res.json({
+        episode: episodeView(updated!),
+        knowledgeHits: kb.hits,
+        confidentialHitCount: kb.confidentialHitCount,
+        modelUsed: llm.modelUsed,
+        doctorNotes,
+        summary: String(
+          raw.summary || (isWrite ? "已结合知识库生成本集完整剧本" : "已完成剧本医生精修"),
+        ).slice(0, 200),
+      });
+      return true;
+    }
+
+    if (input.action === "smart_split") {
+      const scriptText = String(epRow.script_text || "").trim();
+      if (!scriptText) {
+        fail("SCRIPT_REQUIRED", "请先填写本集剧本内容，再执行 AI 知识库拆镜", 400);
+      }
+      const systemPrompt = [
+        "你是电影级短剧分镜导演。请结合剧集圣经、本集剧本与知识库拆镜规范，拆分出跨镜头一致、景别富于变化的专业分镜表。",
+        `目标拆分镜数：${input.targetShotCount} 镜（严格控制在 3~24 镜）。`,
+        '严格输出合法 JSON：{"summary":"一句话拆镜思路","shots":[{"title":"镜号小标题","speaker":"发言角色名(无则留空)","dialogue":"口播/台词(<=200字)","camera":"景别与运镜描述","action":"人物动作与情绪表演","scene":"所属场景名","durationSec":4,"note":"导演/衔接提示"}]}。',
+        "第 1 镜须突出黄金 3 秒钩子，最后 1 镜须强化悬念卡点。",
+        kb.promptBlock ? `\n${kb.promptBlock}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      const userContent = `剧集设定：${contextHeader}\n\n本集剧本：\n${scriptText.slice(0, 12000)}\n\n额外导演指令：${input.prompt || "注重正反打节奏、景别递进与跨镜头服装光影一致性"}`;
+      const llm = await callAigcKnowledgeLlm(actor, {
+        systemPrompt,
+        userContent,
+        jsonMode: true,
+        complexityText: scriptText.slice(0, 1000),
+      });
+      const raw = parseLooseJsonObject(llm.content);
+      const rawShots = Array.isArray(raw.shots) ? raw.shots : [];
+      const charMap = new Map(
+        bible.characters
+          .filter((c) => c.characterId)
+          .map((c) => [c.name.trim(), c.characterId!]),
+      );
+      const builtShots: DramaShot[] = [];
+      for (let i = 0; i < Math.min(24, rawShots.length); i++) {
+        const s = (rawShots[i] || {}) as Record<string, unknown>;
+        const speaker = String(s.speaker || "").trim().slice(0, 40);
+        const matchedCharId = charMap.get(speaker);
+        const candidate = {
+          id: `S${String(i + 1).padStart(2, "0")}`,
+          order: i + 1,
+          title: String(s.title || `第 ${i + 1} 镜`).trim().slice(0, 80),
+          speaker,
+          ...(matchedCharId ? { characterId: matchedCharId } : {}),
+          dialogue: String(s.dialogue || "").trim().slice(0, 400),
+          camera: String(s.camera || "中景").trim().slice(0, 240),
+          action: String(s.action || "").trim().slice(0, 400),
+          scene: String(s.scene || "").trim().slice(0, 120),
+          durationSec: Math.max(2, Math.min(20, Math.round(Number(s.durationSec) || 4))),
+          approved: false,
+          status: "pending" as const,
+          ...(s.note ? { note: String(s.note).trim().slice(0, 200) } : {}),
+        };
+        const checked = dramaShotSchema.safeParse(candidate);
+        if (checked.success) builtShots.push(checked.data);
+      }
+      if (!builtShots.length) {
+        fail("AI_RESPONSE_INVALID", "未能从模型响应中解析出有效分镜，请重试", 502);
+      }
+      const metrics = estimateDramaEpisodeMetrics(builtShots);
+      const updated = await one(
+        db,
+        `UPDATE public.drama_episodes
+         SET shots=$4::jsonb, status='reviewing', estimated_cost_cny=$5, updated_at=now()
+         WHERE id=$1::uuid AND series_id=$2::uuid AND user_id=$3::bigint RETURNING *`,
+        episodeId,
+        seriesId,
+        actor.id,
+        JSON.stringify(builtShots),
+        metrics.estimatedCostCny,
+      );
+      res.json({
+        episode: episodeView(updated!),
+        knowledgeHits: kb.hits,
+        confidentialHitCount: kb.confidentialHitCount,
+        modelUsed: llm.modelUsed,
+        summary: String(raw.summary || `已结合知识库智能拆出 ${builtShots.length} 镜`).slice(0, 200),
+      });
+      return true;
+    }
+
+    // enrich_bible：结合知识库补全剧集圣经视觉守则与防吃书设定
+    const systemPrompt = [
+      "你是短剧总策划与美术指导。请结合剧集现状与知识库规范，输出凝练可执行的跨集视觉守则与防吃书设定（<=760字）。",
+      '严格输出合法 JSON：{"styleRules":"视觉影调、机位语言、服化道一致性与防吃书硬性守则","summary":"一句话总结"}。',
+      kb.promptBlock ? `\n${kb.promptBlock}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const llm = await callAigcKnowledgeLlm(actor, {
+      systemPrompt,
+      userContent: `剧集信息：${contextHeader}\n\n补充要求：${input.prompt || "强化人物服化道连贯性、影调统一与跨集状态防吃书守则"}`,
+      jsonMode: true,
+      complexityText: String(sRow.title || "") + input.prompt,
+    });
+    const raw = parseLooseJsonObject(llm.content);
+    const nextRules = String(raw.styleRules || "").trim().slice(0, 800);
+    if (!nextRules) {
+      fail("AI_RESPONSE_INVALID", "模型未返回有效视觉守则，请重试", 502);
+    }
+    const nextBible: DramaBible = {
+      ...bible,
+      styleRules: nextRules,
+      knowledgeEnabled,
+      knowledgeNoteIds,
+    };
+    const updatedSeriesRow = await one(
+      db,
+      `UPDATE public.drama_series
+       SET bible=$3::jsonb, updated_at=now()
+       WHERE id=$1::uuid AND user_id=$2::bigint RETURNING *`,
+      seriesId,
+      actor.id,
+      JSON.stringify(nextBible),
+    );
+    const epRows = await rows(
+      db,
+      "SELECT * FROM public.drama_episodes WHERE series_id=$1::uuid AND user_id=$2::bigint ORDER BY episode_no ASC",
+      seriesId,
+      actor.id,
+    );
+    res.json({
+      series: seriesView(updatedSeriesRow!, epRows.map(episodeView)),
+      episode: episodeView(epRow),
+      knowledgeHits: kb.hits,
+      confidentialHitCount: kb.confidentialHitCount,
+      modelUsed: llm.modelUsed,
+      summary: String(raw.summary || "已结合知识库完善剧集视觉守则与防吃书设定").slice(0, 200),
+    });
+    return true;
+  }
+
   if (action === "to-workflow" && req.method === "POST") {
     const shots = normalizeShots(epRow.shots);
     if (!shots.length) {
@@ -889,6 +1150,8 @@ export async function handleDramaStudio(
         .map((c) => c.characterId)
         .filter((id): id is string => Boolean(id))
         .slice(0, 6),
+      knowledgeEnabled: bible.knowledgeEnabled ?? true,
+      knowledgeNoteIds: bible.knowledgeNoteIds || [],
     };
     await db.$executeRawUnsafe(
       `INSERT INTO public.commerce_talk_workflows
