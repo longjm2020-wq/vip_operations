@@ -116,22 +116,25 @@ static class SomCollector {
     }
 
     /// <summary>收集窗口内可见非密码的可交互控件并归一化到 0..1000 坐标系。</summary>
-    public static List<SomElementSnapshot> Collect(IntPtr targetHandle, Rectangle captureBounds, int maxElements) {
+    public static List<SomElementSnapshot> Collect(IntPtr targetHandle, Rectangle captureBounds, int maxElements, out string controls) {
         var result = new List<SomElementSnapshot>();
-        if (targetHandle == IntPtr.Zero || captureBounds.Width < 16 || captureBounds.Height < 16) return result;
+        var plain = new StringBuilder();
+        controls="";
+        if (targetHandle == IntPtr.Zero || captureBounds.Width < 16 || captureBounds.Height < 16)
+            throw new Native.InputNotSent("窗口的辅助功能控件未就绪，请核对后继续。");
         if (maxElements < 1) maxElements = 1;
         if (maxElements > 120) maxElements = 120;
 
         AutomationElement root = null;
-        try { root = AutomationElement.FromHandle(targetHandle); } catch { return result; }
-        if (root == null) return result;
+        root = AutomationElement.FromHandle(targetHandle);
+        if (root == null) throw new Native.InputNotSent("窗口的辅助功能控件未就绪，请核对后继续。");
 
         var walker = TreeWalker.ControlViewWalker;
         var queue = new Queue<AutomationElement>();
         queue.Enqueue(root);
         int visited = 0;
 
-        while (queue.Count > 0 && visited++ < 220 && result.Count < maxElements) {
+        while (queue.Count > 0 && visited++ < 220) {
             AutomationElement el = queue.Dequeue();
             try {
                 if (el.Current.IsPassword) {
@@ -139,9 +142,15 @@ static class SomCollector {
                 }
                 bool offscreen = el.Current.IsOffscreen;
                 ControlType ct = el.Current.ControlType;
-                if (!offscreen && ct != null && InteractiveTypes.Contains(ct)) {
+                if (!offscreen) {
                     var rect = el.Current.BoundingRectangle;
-                    if (!rect.IsEmpty && rect.Width >= 6 && rect.Height >= 6) {
+                    string name=Cut(el.Current.Name,140);
+                    if(!rect.IsEmpty && rect.Left>=captureBounds.Left && rect.Top>=captureBounds.Top &&
+                        rect.Right<=captureBounds.Right && rect.Bottom<=captureBounds.Bottom && plain.Length<7500) {
+                        plain.AppendLine(Cut((ct==null?"Control":ct.ProgrammaticName)+": "+name,180));
+                    }
+                    if (result.Count<maxElements && ct!=null && InteractiveTypes.Contains(ct) &&
+                        !rect.IsEmpty && rect.Width>=6 && rect.Height>=6) {
                         int left = Math.Max(captureBounds.Left, (int)Math.Round(rect.Left));
                         int top = Math.Max(captureBounds.Top, (int)Math.Round(rect.Top));
                         int right = Math.Min(captureBounds.Right, (int)Math.Round(rect.Right));
@@ -152,7 +161,6 @@ static class SomCollector {
                             int nw = Clamp((int)Math.Round((right - left) * 1000.0 / captureBounds.Width), 1, 1000 - nx);
                             int nh = Clamp((int)Math.Round((bottom - top) * 1000.0 / captureBounds.Height), 1, 1000 - ny);
                             var patterns = CollectPatterns(el);
-                            string name = Cut(el.Current.Name, 140);
                             bool enabled = true;
                             try { enabled = el.Current.IsEnabled; } catch { }
                             if (name.Length > 0 || patterns.Count > 0) {
@@ -179,10 +187,12 @@ static class SomCollector {
                     queue.Enqueue(child);
                     child = walker.GetNextSibling(child);
                 }
-            } catch (Exception ex) {
-                if (ex.Message.Contains("密码输入")) throw;
+            } catch (ElementNotAvailableException) {
+                // A changing tree is not a reusable observation.
+                throw new Native.ObservationChanged("窗口控件正在变化，请重新观察后继续。");
             }
         }
+        controls=plain.ToString();
         return result;
     }
 
@@ -355,71 +365,81 @@ static class BackgroundUiaExecutor {
         }
     }
 
-    /// <summary>尝试在后台无鼠标触发控件（支持 Invoke / SelectionItem / Toggle / ExpandCollapse）。</summary>
-    public static bool TryInvokeElement(SomElementSnapshot item, string button, Action check) {
-        if (item == null || item.Element == null || button == "right" || button == "double") return false;
+    // SoM identifiers belong to the captured observation. Re-check the live element
+    // before dispatch and never use old coordinates after an attempted UIA action.
+    internal static bool MatchesLiveSnapshot(SomElementSnapshot item,string name,string role,System.Windows.Rect bounds) {
+        if(item==null || !item.Enabled || name!=item.Name || role!=item.Role || bounds.IsEmpty)return false;
+        Point center=item.CenterScreen();
+        return bounds.Contains(new System.Windows.Point(center.X,center.Y));
+    }
+    static void ValidateLiveElement(SomElementSnapshot item, Action check) {
         check();
-        GuardSensitive(item.Element);
-        object pat;
+        if(item==null || item.Element==null || !item.Enabled)
+            throw new Native.InputNotSent("控件已失效，请重新观察当前窗口。");
         try {
-            if (item.Element.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) {
-                check();
-                ((InvokePattern)pat).Invoke();
-                return true;
-            }
-            if (item.Element.TryGetCurrentPattern(TogglePattern.Pattern, out pat)) {
-                check();
-                ((TogglePattern)pat).Toggle();
-                return true;
-            }
-            if (item.Element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat)) {
-                check();
-                ((SelectionItemPattern)pat).Select();
-                return true;
-            }
-            if (item.Element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pat)) {
-                var ec = (ExpandCollapsePattern)pat;
-                check();
-                if (ec.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) ec.Expand();
-                else ec.Collapse();
-                return true;
-            }
-        } catch (ElementNotAvailableException) {
-            return false;
-        } catch (InvalidOperationException) {
-            return false;
+            var current = item.Element.Current;
+            if(current.IsOffscreen || !current.IsEnabled || current.IsPassword)
+                throw new Native.InputNotSent("控件已隐藏、禁用或需要亲自处理，请重新观察。");
+            string name=(current.Name ?? "").Replace("\r"," ").Replace("\n"," ").Trim();
+            if(name.Length>140)name=name.Substring(0,140);
+            string role=current.ControlType==null?"Control":current.ControlType.ProgrammaticName;
+            int lastDot=role.LastIndexOf('.');
+            if(lastDot>=0)role=role.Substring(lastDot+1);
+            var bounds=current.BoundingRectangle;
+            if(!MatchesLiveSnapshot(item,name,role,bounds))
+                throw new Native.InputNotSent("控件名称、类型或位置已变化，请重新观察。");
+        } catch(ElementNotAvailableException) {
+            throw new Native.InputNotSent("控件已失效，请重新观察当前窗口。");
         }
-        return false;
+        GuardSensitive(item.Element);
+        check();
     }
 
-    /// <summary>尝试在后台无鼠标向控件写入文本（通过 ValuePattern）。</summary>
+    public static bool TryInvokeElement(SomElementSnapshot item, string button, Action check) {
+        if (item == null || item.Element == null) return false;
+        ValidateLiveElement(item,check);
+        if(button=="right" || button=="double")return false;
+        object pat;
+        Action invoke=null;
+        // Only pattern discovery can return unsupported. Once invoked, an exception
+        // is uncertain and must never cause a second input by coordinate fallback.
+        if (item.Element.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) {
+            var pattern=(InvokePattern)pat;
+            invoke=()=>pattern.Invoke();
+        } else if (item.Element.TryGetCurrentPattern(TogglePattern.Pattern, out pat)) {
+            var pattern=(TogglePattern)pat;
+            invoke=()=>pattern.Toggle();
+        } else if (item.Element.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat)) {
+            var pattern=(SelectionItemPattern)pat;
+            invoke=()=>pattern.Select();
+        } else if (item.Element.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pat)) {
+            var pattern=(ExpandCollapsePattern)pat;
+            invoke=()=> {
+                if(pattern.Current.ExpandCollapseState==ExpandCollapseState.Collapsed)pattern.Expand();
+                else pattern.Collapse();
+            };
+        }
+        if(invoke==null)return false;
+        ValidateLiveElement(item,check);
+        invoke();
+        return true;
+    }
+
     public static bool TrySetElementText(SomElementSnapshot item, string text, bool clearFirst, Action check) {
         if (item == null || item.Element == null || String.IsNullOrEmpty(text)) return false;
-        if (text.Length > 3000 || DangerousType.IsMatch(text)) {
+        if (text.Length > 3000 || DangerousType.IsMatch(text))
             throw new Exception("此输入内容需要你亲自处理");
-        }
-        check();
-        GuardSensitive(item.Element);
+        ValidateLiveElement(item,check);
         object pat;
-        try {
-            if (!item.Element.TryGetCurrentPattern(ValuePattern.Pattern, out pat)) return false;
-            var vp = (ValuePattern)pat;
-            if (vp.Current.IsReadOnly) return false;
-            string nextValue = text;
-            if (!clearFirst) {
-                string old = "";
-                try { old = vp.Current.Value ?? ""; } catch { }
-                nextValue = old + text;
-            }
-            check();
-            vp.SetValue(nextValue);
-            return true;
-        } catch (ElementNotAvailableException) {
-            return false;
-        } catch (InvalidOperationException) {
-            return false;
-        }
+        if (!item.Element.TryGetCurrentPattern(ValuePattern.Pattern, out pat)) return false;
+        var value=(ValuePattern)pat;
+        if (value.Current.IsReadOnly) return false;
+        string nextValue=clearFirst?text:(value.Current.Value??"")+text;
+        ValidateLiveElement(item,check);
+        value.SetValue(nextValue);
+        return true;
     }
+
 }
 
 /// <summary>Dive Makeup / Freefall 风格的全屏鼠标穿透透明引导浮层窗体。</summary>
@@ -431,6 +451,9 @@ sealed class GuideOverlayForm : Form {
     string tone = "guide";
     string bannerText = "";
     System.Windows.Forms.Timer hideTimer;
+    readonly System.Windows.Forms.Timer pulseTimer;
+    readonly Stopwatch pulseClock=new Stopwatch();
+    Rectangle pulseArea;
 
     protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -452,6 +475,13 @@ sealed class GuideOverlayForm : Form {
         BackColor = Color.Magenta;
         TransparencyKey = Color.Magenta;
         Bounds = SystemInformation.VirtualScreen;
+        pulseTimer=new System.Windows.Forms.Timer { Interval=33 };
+        pulseTimer.Tick += (s,e) => {
+            if(pulseClock.ElapsedMilliseconds>=550 || highlightRect.IsEmpty || !Visible) {
+                pulseTimer.Stop(); Invalidate(pulseArea);return;
+            }
+            Invalidate(pulseArea);
+        };
         hideTimer = new System.Windows.Forms.Timer();
         hideTimer.Tick += (s, e) => {
             hideTimer.Stop();
@@ -461,6 +491,8 @@ sealed class GuideOverlayForm : Form {
     }
 
     void ClearVisuals() {
+        pulseTimer.Stop();
+        pulseClock.Reset();
         highlightRect = Rectangle.Empty;
         badgeText = "";
         titleText = "";
@@ -477,8 +509,11 @@ sealed class GuideOverlayForm : Form {
         hintText = stepHint ?? "";
         tone = String.IsNullOrEmpty(visualTone) ? "guide" : visualTone;
         bannerText = "";
+        pulseArea=Rectangle.Inflate(highlightRect,22,22);
+        pulseClock.Restart();
         Invalidate();
         if (!Visible) Show();
+        pulseTimer.Start();
         hideTimer.Stop();
         hideTimer.Interval = Math.Max(250, Math.Min(60000, autoHideMs));
         hideTimer.Start();
@@ -486,7 +521,7 @@ sealed class GuideOverlayForm : Form {
 
     public void ShowBanner(string text, int autoHideMs) {
         Bounds = SystemInformation.VirtualScreen;
-        highlightRect = Rectangle.Empty;
+        ClearVisuals();
         bannerText = text ?? "";
         Invalidate();
         if (!Visible) Show();
@@ -515,8 +550,15 @@ sealed class GuideOverlayForm : Form {
                     : Color.FromArgb(16, 185, 129);
             Color cardBg = Color.FromArgb(15, 23, 42);
             var padded = Rectangle.Inflate(highlightRect, 5, 5);
-            using (var outerPen = new Pen(primary, tone == "halo" ? 3f : 4f)) {
-                g.DrawRectangle(outerPen, padded);
+            double progress=Math.Min(1.0,pulseClock.ElapsedMilliseconds/550.0);
+            if(progress<1.0) {
+                float expansion=(float)(4+12*progress);
+                var halo=RectangleF.Inflate(padded,expansion,expansion);
+                using(var pulsePen=new Pen(Color.FromArgb((int)(140*(1-progress)),primary),2f))
+                    DrawRoundedBorder(g,pulsePen,halo,12);
+            }
+            using (var outerPen = new Pen(primary, tone == "halo" ? 3f : 3.5f)) {
+                DrawRoundedBorder(g,outerPen,padded,8);
             }
             if (tone != "halo") {
                 using (var badgeFont = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold))
@@ -565,7 +607,20 @@ sealed class GuideOverlayForm : Form {
         }
     }
 
+    static void DrawRoundedBorder(Graphics g,Pen pen,RectangleF rect,float radius) {
+        float d=Math.Min(radius*2,Math.Min(rect.Width,rect.Height));
+        if(d<=0)return;
+        using(var path=new GraphicsPath()) {
+            path.AddArc(rect.Left,rect.Top,d,d,180,90);
+            path.AddArc(rect.Right-d,rect.Top,d,d,270,90);
+            path.AddArc(rect.Right-d,rect.Bottom-d,d,d,0,90);
+            path.AddArc(rect.Left,rect.Bottom-d,d,d,90,90);
+            path.CloseFigure();
+            g.DrawPath(pen,path);
+        }
+    }
     protected override void Dispose(bool disposing) {
+        if(disposing) pulseTimer.Dispose();
         if (disposing && hideTimer != null) {
             hideTimer.Dispose();
             hideTimer = null;
@@ -888,6 +943,14 @@ static class DesktopCopilotEngine {
                 string summary = SomCollector.FormatSummary(sample, 400);
                 if (!summary.Contains("[#1] Button: 确定")) throw new Exception("SoM summary formatting mismatch");
             }
+
+            var observed=new SomElementSnapshot { Name="确定",Role="Button",Enabled=true,ScreenBounds=new Rectangle(100,100,80,30) };
+            if(!BackgroundUiaExecutor.MatchesLiveSnapshot(observed,"确定","Button",new System.Windows.Rect(100,100,80,30)))
+                throw new Exception("Valid UIA observation was rejected");
+            if(BackgroundUiaExecutor.MatchesLiveSnapshot(observed,"取消","Button",new System.Windows.Rect(100,100,80,30)) ||
+                BackgroundUiaExecutor.MatchesLiveSnapshot(observed,"确定","Edit",new System.Windows.Rect(100,100,80,30)) ||
+                BackgroundUiaExecutor.MatchesLiveSnapshot(observed,"确定","Button",new System.Windows.Rect(300,300,80,30)))
+                throw new Exception("Changed UIA target was accepted");
 
             // 4. 敏感控件判定
             if (!SomCollector.IsSensitiveName("确认付款") || !SomCollector.IsSensitiveName("API Key")) throw new Exception("Sensitive control detection failed");

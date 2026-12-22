@@ -141,6 +141,7 @@ export function AssistantDesktopTaskCard({
   const [error, setError] = useState("");
   const pending = useRef(false);
   const active = isActiveDesktopTask(task);
+  const latestStep = task.recentSteps?.at(-1);
   const receiverProblem = device ? desktopReceiverProblem(device) : "";
   const taskLabel = task.localBrowser ? "本地浏览器任务" : "电脑任务";
   const backgroundLabel = task.fileCopyMode === "background" ? "后台文件复制" :
@@ -258,6 +259,12 @@ export function AssistantDesktopTaskCard({
           <summary>后台执行计划</summary>
           <ol>{task.folderSteps.map(step => <li key={step}>{folderStepLabels[step]}</li>)}</ol>
         </details>
+      )}
+      {task.status === "RUNNING" && latestStep && (
+        <div className="assistant-desktop-latest-step">
+          <span className="assistant-desktop-latest-step-dot" data-result={latestStep.result} />
+          <span>第 {latestStep.step} 步 · {receiptAction(latestStep)} · {receiptResult(latestStep)}</span>
+        </div>
       )}
       {!!task.recentSteps?.length && (
         <details className="assistant-desktop-receipts">

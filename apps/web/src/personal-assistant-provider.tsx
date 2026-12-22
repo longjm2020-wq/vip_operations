@@ -1089,11 +1089,11 @@ export function PersonalAssistantProvider({
     queryFn: async () =>
       (await api("/my-workspace/assistant/desktop")).data as DesktopState,
     refetchInterval: (query) =>
-      (toolsVisible && panelSection === "desktop") ||
-      desktopMode ||
-      query.state.data?.tasks.some(isActiveDesktopTask)
-        ? 4000
-        : false,
+      query.state.data?.tasks.some(isRunningDesktopTask)
+        ? 1200
+        : (toolsVisible && panelSection === "desktop") || desktopMode || query.state.data?.tasks.some(isActiveDesktopTask)
+          ? 4000
+          : false,
     // Native execution moves focus away from this WebView; task progress must continue.
     refetchIntervalInBackground: true,
     refetchOnWindowFocus: "always",

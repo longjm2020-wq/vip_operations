@@ -2002,6 +2002,28 @@ body:has(.assistant-screen.ant-drawer-open) .companion-voice-prompt {
   gap: 4px;
   line-height: 1.7;
 }
+/* The newest acknowledgement stays visible while the remaining history collapses. */
+.assistant-desktop-latest-step {
+  display: flex;
+  gap: 6px 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border: 1px solid var(--app-accent-border);
+  border-radius: 9px;
+  background: var(--app-accent-soft);
+  font-size: 12px;
+}
+.assistant-desktop-latest-step-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: 0 0 8px;
+  background: #f0b35c;
+}
+.assistant-desktop-latest-step-dot[data-result="ok"] {
+  background: #31cba1;
+}
 .assistant-desktop-task-compact {
   margin: 0 0 10px;
   padding: 10px 12px;

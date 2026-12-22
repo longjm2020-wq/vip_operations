@@ -151,6 +151,10 @@ sealed class AssistantForm : Form {
     readonly Label permission = new Label { AutoSize = true, MaximumSize = new Size(570, 0) };
     FlowLayoutPanel advancedPanel;
     readonly Timer timer = new Timer { Interval = 2000 };
+    // One-shot continuation after an acknowledged step; heartbeat remains independent.
+    readonly Timer nextStepTimer = new Timer { Interval = 50 };
+    string nextStepTaskId="", nextStepConnection="";
+    long nextStepEpoch;
     string token = "", owner = "", deviceId = "", taskId = "", approvedId = "", state = "";
     string authorizationId = "", activeAuthorizationId = "", autoAttemptedId = "";
     Native.WindowContinuation continuation;
@@ -306,6 +310,12 @@ sealed class AssistantForm : Form {
             if(EngineReady && (!IsolatedWindows.Child ||
                 (IsolatedWindows.Alive && Authorized && confirmedChildDevice==DeviceId)))await Poll();
         };
+        nextStepTimer.Tick += async (s,e) => {
+            if(!CanContinueStep(nextStepTaskId,nextStepConnection,nextStepEpoch)) { nextStepTimer.Stop(); return; }
+            if(polling || working || allowing || changingAuthorization) return;
+            nextStepTimer.Stop();
+            await Poll();
+        };
         Shown += (s,e) => { if(!isolatedPreview) StartEngine(); };
         FormClosing += (s,e) => Shutdown();
     }
@@ -392,7 +402,7 @@ sealed class AssistantForm : Form {
         ReleaseProtection();
     }
     protected override void Dispose(bool disposing) {
-        if(disposing) { Shutdown(); timer.Dispose(); http.Dispose(); }
+        if(disposing) { Shutdown(); timer.Dispose(); nextStepTimer.Dispose(); http.Dispose(); }
         base.Dispose(disposing);
     }
     void ShowConnection() {
@@ -608,9 +618,32 @@ sealed class AssistantForm : Form {
             else Native.ShowWindowAsync(Handle, 4); // SW_SHOWNOACTIVATE：恢复窗口但不抢占主桌面用户焦点
         }
     }
-    void LocalPause() { armed = false; fileCopy=null; foregroundInputAt=DateTime.MinValue; observingForeground=false; deadbandGuard.Disarm(); escDoubleTap.Reset(); DesktopGuideOverlay.Clear(); epoch++; if(folderPlanStop!=null)folderPlanStop.Cancel(); }
+    void LocalPause() { nextStepTimer.Stop(); armed = false; fileCopy=null; foregroundInputAt=DateTime.MinValue; observingForeground=false; deadbandGuard.Disarm(); escDoubleTap.Reset(); DesktopGuideOverlay.Clear(); epoch++; if(folderPlanStop!=null)folderPlanStop.Cancel(); }
     bool CurrentOperation(string id,string connectionToken,long version) {
         return !closing && id.Length>0 && id==taskId && token==connectionToken && version==epoch;
+    }
+    bool CanContinueStep(string id,string connectionToken,long version) {
+        return CurrentOperation(id,connectionToken,version) && armed && state=="RUNNING" &&
+            approvedId==id && activeAuthorizationId==authorizationId && !manualPausePending &&
+            (!IsolatedWindows.Child || (IsolatedWindows.Alive && Authorized && confirmedChildDevice==DeviceId));
+    }
+    void QueueNextStep(string id,string connectionToken,long version) {
+        if(!CanContinueStep(id,connectionToken,version)) return;
+        nextStepTaskId=id;nextStepConnection=connectionToken;nextStepEpoch=version;
+        nextStepTimer.Start();
+    }
+    bool ApplyStepReceipt(string id,string connectionToken,long version,Dictionary<string,object> receipt) {
+        if(!CurrentOperation(id,connectionToken,version) || S(receipt,"id")!=id) return false;
+        string nextState=S(receipt,"status");
+        if(nextState.Length==0)return false;
+        task=receipt;state=nextState;status.Text=TaskStage(receipt);
+        if(state!="RUNNING") { LocalPause(); RestoreSelfAfterTask(); }
+        return state=="RUNNING";
+    }
+    static int StepSettleMilliseconds(string mode) {
+        if(mode=="guide")return 2600;
+        if(mode=="dry_run")return 1800;
+        return mode=="background"?200:350;
     }
     bool IsNonIntrusiveMode {
         get {
@@ -772,10 +805,14 @@ sealed class AssistantForm : Form {
             await Task.Delay(120);
             CheckStart(id,connectionToken,version,grant);
         }
-        if(!Native.IsForeground(selected) && !Native.SetForegroundWindow(selected.Handle)) throw new Exception("无法激活操作窗口，请手动切换后继续。");
-        await Task.Delay(700);
+        // Background UIA operates on the authorized window without stealing foreground focus.
+        bool backgroundMode=S(task,"executionMode")=="background" && copyTask==null && !explorerTask;
+        if(!backgroundMode) {
+            if(!Native.IsForeground(selected) && !Native.SetForegroundWindow(selected.Handle)) throw new Exception("无法激活操作窗口，请手动切换后继续。");
+            await Task.Delay(350);
+        }
         CheckStart(id,connectionToken,version,grant);
-        Native.ValidateWindow(selected, true);
+        Native.ValidateWindow(selected, !backgroundMode);
         if(automatic && explorerTask)await Native.CheckDesktopExplorerStart(selected);
         if(copyTask!=null) {
             await copyTask.CheckStart(selected);
@@ -785,7 +822,8 @@ sealed class AssistantForm : Form {
         if(explorerTask)desktopExplorerTaskId=id;
         fileCopy=copyTask;
         armed = true; epoch++; state="RUNNING"; allow.Enabled=false; manualAllow.Enabled=false;
-        status.Text = "正在操作；点击、滚轮或按键可接手，移动鼠标不会中断。";
+        status.Text = backgroundMode ? "后台识屏与控件操作；可继续使用电脑。" : "正在操作；点击、滚轮或按键可接手，移动鼠标不会中断。";
+        QueueNextStep(id,connectionToken,epoch);
         } catch(Exception ex) {
             // A user pause/stop, grant change or newer task owns its own outcome.
             if(!CurrentStart(id,connectionToken,version,grant))return;
@@ -938,7 +976,7 @@ sealed class AssistantForm : Form {
                 return;
             }
             if (state == "RUNNING" && !armed && !working && !manualPausePending) await Control("handoff", manualPauseNote.Length>0?manualPauseNote:"本机输入已暂停，请核对任务和窗口后继续");
-            if (state == "RUNNING" && armed && !working) { working = true; RunStep(taskId, epoch); }
+            if (state == "RUNNING" && armed && !working) { nextStepTimer.Stop(); working = true; RunStep(taskId, epoch); }
         } catch(ApiFailure e) {
             if(token!=connectionToken || permissionVersion!=permissionEpoch || closing) return;
             LocalPause(); status.Text = e.Message;
@@ -975,6 +1013,7 @@ sealed class AssistantForm : Form {
         string commandId = "",connectionToken=token;
         Shot shot=null;
         Exception failure=null;
+        bool advance=false;
         try {
         try {
             bool browserOnly=BrowserOnly;
@@ -1028,7 +1067,15 @@ sealed class AssistantForm : Form {
             checkObserve();
             // UI Automation and PrintWindow may wait on a hung application. Never capture another window as fallback.
             bool requireFgForCapture=!desktopLaunchedForeground && !nonIntrusiveMode;
-            var capture = Task.Run(() => Native.Capture(selected, contentBounds, copy!=null, requireFgForCapture));
+            var captureWindow=selected;
+            var capture = Task.Run(() => {
+                try { return Native.Capture(captureWindow, contentBounds, copy!=null, requireFgForCapture); }
+                catch(Native.ObservationChanged) {
+                    // Retry observation once, prior to planning or requesting an input permit.
+                    System.Threading.Thread.Sleep(120);
+                    return Native.Capture(captureWindow, contentBounds, copy!=null, requireFgForCapture);
+                }
+            });
             if (await Task.WhenAny(capture,Task.Delay(4000)) != capture) { captureBlocked=true; throw new Exception("应用窗口没有响应，请关闭本机助手后重试"); }
             shot = await capture;
             checkObserve();
@@ -1065,24 +1112,33 @@ sealed class AssistantForm : Form {
                 observation["windows"]=available.Select(w=>new {id=w.Id,title=w.Title,application=w.App}).ToArray();
                 if(observedForeground!=null)observation["foregroundWindowId"]=observedForeground.Id;
             }
+            status.Text="正在分析当前窗口 · 第 "+(task!=null && task.ContainsKey("step") ? Convert.ToInt32(task["step"])+1 : 1)+" 步";
             var plan = await Request("tasks/" + id + "/plan", observation);
             CheckTaskActive(id,version);
             var command = D(plan.ContainsKey("command") ? plan["command"] : null);
             if (command.Count == 0) {
                 if(foregroundInputAt==DateTime.MinValue && Native.IsForeground(selected) && S(D(plan.ContainsKey("task")?plan["task"]:null),"status")=="DONE")RememberWindow(id,selected);
-                LocalPause(); RestoreSelfAfterTask(); return;
+                var terminal=D(plan.ContainsKey("task")?plan["task"]:null);
+                bool continuing=ApplyStepReceipt(id,connectionToken,version,terminal);
+                if(CurrentOperation(id,connectionToken,version)) {
+                    if(continuing)advance=true;
+                    else { LocalPause(); RestoreSelfAfterTask(); }
+                }
+                return;
             }
             commandId = S(command,"id"); Guid parsed;
             if (!Guid.TryParse(commandId, out parsed)) throw new Exception("指令标识无效");
             string outcome;
             if (journal.TryGetValue(commandId, out outcome)) {
                 // An uncertain input is handed back, never replayed, even after a restart or lost HTTP response.
-                await Ack(id,commandId,outcome=="ok"?"ok":outcome=="blocked"?"blocked":"uncertain", outcome=="ok"?"该步骤已执行，已恢复反馈":outcome=="blocked"?"本步未发送输入，请核对窗口后继续":"上次执行结果不确定，请核对窗口后继续");
-                if (outcome != "ok") { LocalPause(); RestoreSelfAfterTask(); }
+                var recovered=await Ack(id,commandId,outcome=="ok"?"ok":outcome=="blocked"?"blocked":"uncertain", outcome=="ok"?"该步骤已执行，已恢复反馈":outcome=="blocked"?"本步未发送输入，请核对窗口后继续":"上次执行结果不确定，请核对窗口后继续");
+                advance=ApplyStepReceipt(id,connectionToken,version,recovered) && outcome=="ok";
+                if (outcome != "ok" && CurrentOperation(id,connectionToken,version)) { LocalPause(); RestoreSelfAfterTask(); }
                 return;
             }
             var action = D(command.ContainsKey("action") ? command["action"] : null);
             string actionKind = S(action,"kind");
+            status.Text="正在执行 · "+S(action,"description");
             bool allowBackgroundAction = (desktopLaunchedForeground && (actionKind=="switch_window" || actionKind=="wait")) || nonIntrusiveMode || actionKind=="launch_app";
             if(observingForeground && S(command,"requestId")==requestId && (foregroundInputAt!=DateTime.MinValue || (!allowBackgroundAction && !Native.IsForeground(selected)))) {
                 // No permit or input has been issued for this observation. Never replay its coordinates.
@@ -1191,8 +1247,9 @@ sealed class AssistantForm : Form {
             }
             Record(commandId,"ok");
             observingForeground=CanYieldForeground && !nonIntrusiveMode;
-            await Ack(id,commandId,"ok",S(action,"description"));
-            await Task.Delay(executionMode == "guide" ? 2600 : executionMode == "dry_run" ? 1800 : 600);
+            var receipt=await Ack(id,commandId,"ok",S(action,"description"));
+            advance=ApplyStepReceipt(id,connectionToken,version,receipt);
+            if(advance) await Task.Delay(StepSettleMilliseconds(executionMode));
         } catch(ForegroundInUse) {
             if(CurrentOperation(id,connectionToken,version))status.Text=WaitingForForeground;
             return;
@@ -1205,9 +1262,16 @@ sealed class AssistantForm : Form {
         if(failure!=null) {
             try { await ReportStepFailure(id,connectionToken,epoch,commandId,failure); } catch { /* Keep the original safe failure; never retry desktop input here. */ }
         }
-        } finally { if(shot!=null && shot.Popup!=null)shot.Popup.Release();working=false;observingForeground=false;executingKind="";if(!closing){ShowTaskControls();if(Changed!=null)Changed();} }
+        } finally {
+            if(shot!=null && shot.Popup!=null)shot.Popup.Release();
+            working=false;observingForeground=false;executingKind="";
+            if(!closing) {
+                ShowTaskControls();if(Changed!=null)Changed();
+                if(advance) QueueNextStep(id,connectionToken,version);
+            }
+        }
     }
-    async Task Ack(string id,string commandId,string outcome,string note) { await Request("tasks/"+id+"/ack",new {commandId,outcome,note}); }
+    async Task<Dictionary<string,object>> Ack(string id,string commandId,string outcome,string note) { return await Request("tasks/"+id+"/ack",new {commandId,outcome,note}); }
     async void BeginFolderCreation() { await Safe(RunFolderCreation); }
     async void BeginRemoteFolderPick(string requestId, string connectionToken) {
         if(remoteFolderPicking || closing || string.IsNullOrEmpty(requestId)) return;
@@ -1571,6 +1635,18 @@ sealed class AssistantForm : Form {
                 FilePlanRunner.SelfTest();
                 Action seed=()=>{form.token=new string('a',64);form.owner="Isolated self-test";form.deviceId=Guid.NewGuid().ToString();form.authorizationId=Guid.NewGuid().ToString();};
                 seed(); string grant=form.authorizationId;
+                form.taskId=Guid.NewGuid().ToString();form.approvedId=form.taskId;form.activeAuthorizationId=grant;form.state="RUNNING";form.armed=true;
+                long currentEpoch=form.epoch;
+                if(!form.CanContinueStep(form.taskId,form.token,currentEpoch))throw new Exception("Acknowledged running step cannot continue");
+                form.QueueNextStep(form.taskId,form.token,currentEpoch);
+                if(!form.nextStepTimer.Enabled)throw new Exception("Acknowledged step was not scheduled immediately");
+                var terminalReceipt=new Dictionary<string,object>{{"id",form.taskId},{"status","DONE"},{"stage","Completed"}};
+                if(form.ApplyStepReceipt(form.taskId,form.token,currentEpoch-1,terminalReceipt)||!form.armed)
+                    throw new Exception("Stale receipt changed active task state");
+                if(form.ApplyStepReceipt(form.taskId,form.token,currentEpoch,terminalReceipt)||form.armed||form.state!="DONE")
+                    throw new Exception("Terminal receipt did not immediately stop continuation");
+                if(form.nextStepTimer.Enabled||form.CanContinueStep(form.taskId,form.token,currentEpoch))throw new Exception("A stale continuation survived pause");
+                form.taskId="";form.approvedId="";form.activeAuthorizationId="";form.state="";
                 fake.Reply=req=>{var body=D(form.json.DeserializeObject(req.Content.ReadAsStringAsync().GetAwaiter().GetResult()));if(!req.RequestUri.AbsolutePath.EndsWith("/poll")||!Object.Equals(body["statusOnly"],true)||body.ContainsKey("localBrowser"))throw new Exception("Status refresh advertised a working engine");return TestResponse(200,"{\"data\":{\"authorizationId\":\""+grant+"\",\"task\":{\"status\":\"WAITING\"}}}");};
                 form.RefreshStatus().GetAwaiter().GetResult();
                 if(!form.Connected||!form.Authorized||form.taskId.Length>0||form.armed)throw new Exception("Status changed valid authorization or started execution");
@@ -2198,6 +2274,13 @@ static partial class Native {
         if(matches.Count!=1) throw new Exception("切换目标不在本次可用窗口中，请核对后继续。");
         return matches[0];
     }
+    public static Rectangle WindowCaptureBounds(WindowChoice w) {
+        ValidateWindow(w,false);
+        RECT rect;
+        if(!GetWindowRect(w.Handle,out rect)||rect.Right<=rect.Left||rect.Bottom<=rect.Top)
+            throw new InputNotSent("无法核对当前窗口的位置。");
+        return Rectangle.FromLTRB(rect.Left,rect.Top,rect.Right,rect.Bottom);
+    }
     public static void ValidateWindow(WindowChoice w,bool foreground,bool allowMinimized=false) {
         if(w==null||!IsWindow(w.Handle)||!IsWindowVisible(w.Handle)||(!allowMinimized && IsIconic(w.Handle)))throw new Exception("窗口已关闭或最小化，请重新选择");
         uint pid; GetWindowThreadProcessId(w.Handle,out pid); var process=Process.GetProcessById((int)pid);
@@ -2229,6 +2312,9 @@ static partial class Native {
     }
     public sealed class InputNotSent : Exception {
         public InputNotSent(string reason):base(reason) {}
+    }
+    public sealed class ObservationChanged : Exception {
+        public ObservationChanged(string reason):base(reason) {}
     }
     [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread,EnumProc callback,IntPtr data);
     [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
@@ -2480,48 +2566,22 @@ static partial class Native {
         }
         IntPtr surfaceHandle = IsDesktopWindow(w) && IsDesktopHostWindow(w.Handle) ? DesktopListHost(w.Handle, w.Pid) : w.Handle;
         Shot captured;
-        try {
-            captured = CaptureSurface(surfaceHandle,contentBounds,Controls(w,contentBounds),null);
-        } catch {
-            if (surfaceHandle == w.Handle) throw;
-            captured = CaptureSurface(w.Handle,contentBounds,Controls(w,contentBounds),null);
+        try { captured=CaptureSurface(surfaceHandle,contentBounds,"",null,true); }
+        catch(WindowCaptureUnavailable) {
+            if(surfaceHandle==w.Handle)throw;
+            captured=CaptureSurface(w.Handle,contentBounds,"",null,true);
         }
         if(surfaceHandle != w.Handle) {
             RECT baseRect;
             if(GetWindowRect(w.Handle, out baseRect)) captured.Rect = baseRect;
         }
-        // 附加 Set-of-Mark 结构化控件边界框与截图编号，提升视觉定位精度
-        if (captured.Popup == null) {
-            try {
-                var som = SomCollector.Collect(surfaceHandle, captured.InputBounds, 96);
-                if (som.Count > 0) {
-                    captured.SomElements = som;
-                    string somText = SomCollector.FormatSummary(som, 5000);
-                    if (somText.Length > 0) captured.Controls = Cut(somText + "\n" + captured.Controls, 12000);
-                    try {
-                        byte[] rawImg = Convert.FromBase64String(captured.Image);
-                        using (var inStream = new MemoryStream(rawImg))
-                        using (var bmp = new Bitmap(inStream))
-                        using (var outStream = new MemoryStream()) {
-                            SomCollector.DrawSomAnnotations(bmp, som);
-                            var codec = ImageCodecInfo.GetImageEncoders().First(i => i.MimeType == "image/jpeg");
-                            using (var qp = new EncoderParameters(1)) {
-                                qp.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 78L);
-                                bmp.Save(outStream, codec, qp);
-                            }
-                            if (outStream.Length <= 2000000) {
-                                captured.Image = Convert.ToBase64String(outStream.ToArray());
-                            }
-                        }
-                    } catch { }
-                }
-            } catch (Exception ex) {
-                if (ex.Message.Contains("密码输入")) throw;
-            }
-        }
+        ValidateWindow(w,requireForeground);
         return captured;
     }
-    static Shot CaptureSurface(IntPtr surface,Rectangle? contentBounds,string controls,PopupMenu popup) {
+    sealed class WindowCaptureUnavailable : Exception {
+        public WindowCaptureUnavailable(string message):base(message) {}
+    }
+    static Shot CaptureSurface(IntPtr surface,Rectangle? contentBounds,string controls,PopupMenu popup,bool collectSom=false) {
         RECT r;
         int minimum=popup==null?100:1;
         if(!GetWindowRect(surface,out r)||r.Right-r.Left<minimum||r.Bottom-r.Top<minimum)throw new Exception("窗口太小，请调整后继续");
@@ -2529,18 +2589,28 @@ static partial class Native {
         var windowBounds=Rectangle.FromLTRB(r.Left,r.Top,r.Right,r.Bottom);
         var inputBounds=contentBounds??windowBounds;
         if(!windowBounds.Contains(inputBounds))throw new Exception("网页区域已变化，请核对后继续。");
+        List<SomElementSnapshot> som=null;
+        if(collectSom) {
+            string plain;
+            som=SomCollector.Collect(surface,inputBounds,96,out plain);
+            controls=Cut(SomCollector.FormatSummary(som,5000)+"\n"+plain,12000);
+            RECT latest;
+            if(!GetWindowRect(surface,out latest)||latest.Left!=r.Left||latest.Top!=r.Top||latest.Right!=r.Right||latest.Bottom!=r.Bottom)
+                throw new ObservationChanged("窗口位置已改变，请重新观察。");
+        }
         using(var original=new Bitmap(r.Right-r.Left,r.Bottom-r.Top)) {
-            using(var g=Graphics.FromImage(original)){IntPtr dc=g.GetHdc();try{if(!PrintWindow(surface,dc,2))throw new Exception("此应用不支持窗口截取，请使用其他窗口");}finally{g.ReleaseHdc(dc);}}
+            using(var g=Graphics.FromImage(original)){IntPtr dc=g.GetHdc();try{if(!PrintWindow(surface,dc,2))throw new WindowCaptureUnavailable("此应用不支持窗口截取，请使用其他窗口");}finally{g.ReleaseHdc(dc);}}
             double scale=Math.Min(popup==null?1:Math.Max(1,100.0/Math.Min(inputBounds.Width,inputBounds.Height)),1400.0/Math.Max(inputBounds.Width,inputBounds.Height));
             int width=(int)Math.Round(inputBounds.Width*scale),height=(int)Math.Round(inputBounds.Height*scale);
             if(width<100||height<100)throw new Exception("窗口比例过窄，请调整后继续");
             using(var resized=new Bitmap(width,height)) using(var stream=new MemoryStream()) {
                 using(var g=Graphics.FromImage(resized))g.DrawImage(original,new Rectangle(0,0,width,height),new Rectangle(inputBounds.Left-r.Left,inputBounds.Top-r.Top,inputBounds.Width,inputBounds.Height),GraphicsUnit.Pixel);
                 string frameHash = SomCollector.ComputeFrameHash(resized);
+                if(som!=null && som.Count>0) SomCollector.DrawSomAnnotations(resized,som);
                 var codec=ImageCodecInfo.GetImageEncoders().First(i=>i.MimeType=="image/jpeg");
                 using(var quality=new EncoderParameters(1)){quality.Param[0]=new EncoderParameter(System.Drawing.Imaging.Encoder.Quality,78L);resized.Save(stream,codec,quality);}
                 if(stream.Length>2000000)throw new Exception("窗口画面过大，请缩小窗口后继续");
-                return new Shot{Image=Convert.ToBase64String(stream.ToArray()),Width=width,Height=height,Controls=controls,Rect=r,InputBounds=inputBounds,Popup=popup,FrameHash=frameHash};
+                return new Shot{Image=Convert.ToBase64String(stream.ToArray()),Width=width,Height=height,Controls=controls,Rect=r,InputBounds=inputBounds,Popup=popup,FrameHash=frameHash,SomElements=som};
             }
         }
     }
@@ -2692,6 +2762,12 @@ static partial class Native {
     static void Send(params INPUT[] input) { if(SendInput((uint)input.Length,input,Marshal.SizeOf(typeof(INPUT)))!=input.Length)throw new Exception("应用拒绝输入，请检查窗口权限并自行操作；不要提升助手权限"); }
     static INPUT K(ushort key,uint flags) { return new INPUT{type=1,data=new UNION{key=new KEY{vk=key,flags=flags}}}; }
     static INPUT Mouse(uint flags,uint data=0) { return new INPUT{type=0,data=new UNION{mouse=new MOUSE{flags=flags,mouseData=data}}}; }
+    static int UnicodeChunkLength(string value,int offset) {
+        int count=Math.Min(8,value.Length-offset);
+        if(offset+count<value.Length && Char.IsHighSurrogate(value[offset+count-1]) &&
+            Char.IsLowSurrogate(value[offset+count]))count--;
+        return count;
+    }
     static void SendChord(ushort[] keys) {
         var inputs=new List<INPUT>();
         foreach(var key in keys)inputs.Add(K(key,0));
@@ -2802,6 +2878,10 @@ static partial class Native {
                     if (submit && executionMode != "background") {
                         await Task.Delay(80);
                         check();
+                        var focused=AutomationElement.FocusedElement;
+                        if(focused==null || !Automation.Compare(matched.Element,focused))
+                            throw new Exception("文字已写入，但当前键盘焦点不在目标输入框；请核对后继续。");
+                        GuardElement(focused);
                         SendChord(Keys["ENTER"]);
                     }
                     return;
@@ -2900,15 +2980,29 @@ static partial class Native {
             }
             SendChord(Keys[key]);
         } else {
-            // Unicode SendInput doesn't interpret text as key shortcuts or executable code.
-            var editTarget=wecom ? AutomationElement.FocusedElement : null;
+            // Small Unicode batches reduce per-character UIA calls and timers.
+            // Verify the same focus and pause state before every batch.
+            var editTarget=AutomationElement.FocusedElement;
+            if(editTarget==null)throw new InputNotSent("未找到当前输入焦点，请重新观察。");
             if(wecom)CheckWeComControl(w,editTarget,wecomInput);
-            foreach(char ch in S(a,"text")) {
+            string text=S(a,"text");
+            for(int offset=0;offset<text.Length;) {
                 if(localBrowser!=null)localBrowser.ValidateLocalAction(kind,"",0,0);
-                check();var focused=AutomationElement.FocusedElement;GuardElement(focused);
-                if(wecom && (focused==null || !Automation.Compare(editTarget,focused)))
-                    throw new Exception("企业微信输入焦点已改变，请核对已输入的文字。");
-                Send(new INPUT{type=1,data=new UNION{key=new KEY{scan=ch,flags=4}}},new INPUT{type=1,data=new UNION{key=new KEY{scan=ch,flags=6}}});
+                check();
+                var focused=AutomationElement.FocusedElement;
+                GuardElement(focused);
+                if(focused==null || !Automation.Compare(editTarget,focused))
+                    throw new Exception("输入焦点已改变，请核对已输入的文字。");
+                int count=UnicodeChunkLength(text,offset);
+                var inputs=new INPUT[count*2];
+                for(int j=0;j<count;j++) {
+                    char ch=text[offset+j];
+                    inputs[j*2]=new INPUT{type=1,data=new UNION{key=new KEY{scan=ch,flags=4}}};
+                    inputs[j*2+1]=new INPUT{type=1,data=new UNION{key=new KEY{scan=ch,flags=6}}};
+                }
+                check();
+                Send(inputs);
+                offset+=count;
                 await Task.Delay(2);
             }
         }
@@ -2994,6 +3088,7 @@ static partial class Native {
             if(StopKey.SelectShortcut(m=>m==3)!="Ctrl+Alt+X")throw new Exception("Primary stop shortcut mismatch");
             bool blocked=false;try{StopKey.SelectShortcut(m=>false);}catch{blocked=true;}if(!blocked)throw new Exception("Executor started without a stop shortcut");
             if(!IsSystemNotepad(Path.Combine(Environment.SystemDirectory,"notepad.exe"))||IsSystemNotepad(Path.Combine(Path.GetTempPath(),"notepad.exe")))throw new Exception("Notepad identity check failed");
+            if(UnicodeChunkLength("1234567\U0001F6009",0)!=7 || UnicodeChunkLength("abcdefghijk",0)!=8 || UnicodeChunkLength("abcdefghijk",8)!=3)throw new Exception("Unicode input batch split a surrogate pair or exceeded its safe limit");
             foreach(int message in new[]{0x0200,0x0202,0x0205,0x0208,0x020C})if(MouseInputReason(message,0)!=null)throw new Exception("Mouse movement/release incorrectly took over");
             foreach(int message in new[]{0x0201,0x0204,0x0207,0x020B,0x020A,0x020E}) {
                 if(MouseInputReason(message,0)==null)throw new Exception("Physical mouse press/wheel was ignored");

@@ -1624,7 +1624,7 @@ sealed class DesktopShell : Form {
                 return;
             }
             if(action=="copilot-capture-context") {
-                var ctx=CaptureCopilotContext();
+                var ctx=await CaptureCopilotContextAsync(Native.ForegroundCandidate(Handle));
                 Reply(version,new{channel="xuti-desktop",id,ok=true,data=ctx});
                 return;
             }
@@ -1660,44 +1660,54 @@ sealed class DesktopShell : Form {
             if(id.Length>0)Reply(version,new{channel="xuti-desktop",id,ok=false,error=ex is ApiFailure||ex is InvalidOperationException?ex.Message:"客户端未能完成请求，请检查本机状态后重试。"});
         }
     }
-    object CaptureCopilotContext() {
-        var win = Native.ForegroundCandidate(Handle) ?? Native.Windows(Handle).FirstOrDefault(w => !Native.IsDesktopWindow(w));
-        if (win == null) return new { hasWindow = false, app = "", title = "", elementCount = 0, summary = "" };
-        int count = 0;
-        string summary = "";
-        try {
-            var bounds = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.Bounds : new Rectangle(0, 0, 1920, 1080);
-            var som = SomCollector.Collect(win.Handle, bounds, 32);
-            count = som.Count;
-            summary = SomCollector.FormatSummary(som, 1200);
-        } catch { }
-        return new { hasWindow = true, app = win.App ?? "", title = win.Title ?? "", elementCount = count, summary = summary };
+    Task<object> pendingCopilotContext;
+    bool voiceCopilotPending;
+    static object EmptyCopilotContext(WindowChoice win) {
+        return new { hasWindow = win!=null, app = win==null?"":win.App??"", title = win==null?"":win.Title??"", elementCount = 0, summary = "" };
+    }
+    async Task<object> CaptureCopilotContextAsync(WindowChoice win) {
+        if(win==null)return EmptyCopilotContext(null);
+        // UI Automation providers can stall. Keep the workbench UI responsive and
+        // avoid accumulating captures against a hung provider.
+        if(pendingCopilotContext!=null && !pendingCopilotContext.IsCompleted)
+            return EmptyCopilotContext(win);
+        pendingCopilotContext=Task.Run<object>(() => {
+            try {
+                Rectangle bounds=Native.WindowCaptureBounds(win);
+                string controls;
+                var som=SomCollector.Collect(win.Handle,bounds,32,out controls);
+                Native.ValidateWindow(win,false);
+                return new { hasWindow=true, app=win.App??"", title=win.Title??"", elementCount=som.Count, summary=SomCollector.FormatSummary(som,1200) };
+            } catch { return EmptyCopilotContext(null); }
+        });
+        var capture=pendingCopilotContext;
+        if(await Task.WhenAny(capture,Task.Delay(1200))!=capture)
+            return EmptyCopilotContext(win);
+        return await capture;
     }
     void StartVoiceCopilotHotKey() {
         if (IsolatedWindows.Child || IsolatedWindows.Guest || voiceCopilotHotKey != null) return;
         try {
-            voiceCopilotHotKey = new VoiceCopilotHotKey(delegate() {
-                if (exiting || IsDisposed) return;
+            voiceCopilotHotKey = new VoiceCopilotHotKey(async delegate() {
+                if (exiting || IsDisposed || voiceCopilotPending) return;
+                voiceCopilotPending=true;
                 try {
                     var win = Native.ForegroundCandidate(Handle);
-                    var ctx = CaptureCopilotContext();
                     string title = win != null ? (win.App + " · " + win.Title) : "当前桌面";
                     DesktopGuideOverlay.ShowVoiceBanner(title, 2600);
-                    BeginInvoke(new Action(delegate() {
-                        if (exiting || IsDisposed) return;
-                        ShowWorkspace(null);
-                        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-                        Activate();
-                        try {
-                            Reply(navigation, new {
-                                channel = "xuti-desktop",
-                                eventType = "copilot-voice-trigger",
-                                shortcut = voiceCopilotHotKey != null ? voiceCopilotHotKey.Shortcut : "",
-                                screenContext = ctx
-                            });
-                        } catch { }
-                    }));
+                    var ctx=await CaptureCopilotContextAsync(win);
+                    if (exiting || IsDisposed) return;
+                    ShowWorkspace(null);
+                    if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+                    Activate();
+                    Reply(navigation,new {
+                        channel="xuti-desktop",
+                        eventType="copilot-voice-trigger",
+                        shortcut=voiceCopilotHotKey!=null?voiceCopilotHotKey.Shortcut:"",
+                        screenContext=ctx
+                    });
                 } catch { }
+                finally { voiceCopilotPending=false; }
             });
         } catch { }
     }

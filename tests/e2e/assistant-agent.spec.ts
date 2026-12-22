@@ -2745,7 +2745,7 @@ test("业务页发送前核对已有电脑任务，直接显示暂停任务且�
   expect(state.taskControls).toEqual([]);
 });
 
-test("工作台电脑任务卡在后台继续刷新，返回前台立即显示最新原因", async ({
+test("工作台电脑任务卡快速显示回执，后台接收停止状态并在返回前台刷新", async ({
   page,
 }) => {
   const { state, requests } = await desktopScenario(page, false);
@@ -2775,6 +2775,14 @@ test("工作台电脑任务卡在后台继续刷新，返回前台立即显示�
   );
   await expect(card.getByRole("status")).toHaveText("等待本机按设备授权开始");
   await expect(page.getByRole("dialog", { name: /AI 个人助理/ })).toBeHidden();
+  state.tasks[0].status = "RUNNING";
+  state.tasks[0].stage = "正在观察当前窗口";
+  state.tasks[0].step = 1;
+  state.tasks[0].recentSteps = [{step:1,action:"click_element",result:"ok"}];
+  await expect(card.locator(".assistant-desktop-latest-step")).toHaveText(
+    "第 1 步 · 精准点击控件 · 已执行",
+    { timeout: 2200 },
+  );
   await page.evaluate(() => {
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
@@ -2788,13 +2796,12 @@ test("工作台电脑任务卡在后台继续刷新，返回前台立即显示�
   });
   state.tasks[0].status = "NEEDS_USER";
   state.tasks[0].stage = "连接或智能服务异常，请检查网站任务状态";
-  await expect(card.getByRole("status")).toHaveText(state.tasks[0].stage, {
-    timeout: 10000,
-  });
-  await expect(card).toContainText("需要你接手");
+  // Paused / needs-user tasks no longer block the composer; disappearance
+  // proves the hidden workbench received the authoritative new status.
+  await expect(card).toBeHidden({ timeout: 10000 });
   // The last poll is fresh; returning must still fetch the newly changed state.
-  state.tasks[0].status = "PAUSED";
-  state.tasks[0].stage = "已核对窗口，等待你继续";
+  state.tasks[0].status = "RUNNING";
+  state.tasks[0].stage = "已核对窗口，正在继续任务";
   await page.evaluate(() => {
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
@@ -2807,7 +2814,7 @@ test("工作台电脑任务卡在后台继续刷新，返回前台立即显示�
     document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
   });
   await expect(card.getByRole("status")).toHaveText(state.tasks[0].stage, {
-    timeout: 2000,
+    timeout: 2500,
   });
   await expect(page.getByRole("dialog", { name: /AI 个人助理/ })).toBeHidden();
   expect(requests).toHaveLength(0);
