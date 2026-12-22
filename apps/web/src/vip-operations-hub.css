@@ -501,11 +501,32 @@
   gap: 4px;
 }
 
-.vip-style-link-btn.ant-btn {
-  padding: 0;
+/* 款号全景链接按钮：支持在窄列（如库存明细 120px 默认列宽）内自然折行，避免撑出单元格横向滚动条 */
+.vip-style-link-btn.ant-btn,
+.ant-table-tbody .vip-style-link-btn.ant-btn.ant-btn-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  max-width: 100%;
+  min-width: 0;
   height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
   font-size: inherit;
   font-weight: 500;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  text-align: left;
+}
+
+.vip-style-link-btn.ant-btn > span {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .vip-webhook-channel-card {

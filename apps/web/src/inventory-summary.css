@@ -467,7 +467,8 @@
   width: 100%;
   min-width: 0;
   max-height: 66px;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   white-space: pre-wrap;
@@ -477,6 +478,24 @@
 .inventory-cell-content .ant-tag {
   max-width: 100%;
   white-space: normal;
+}
+
+/* 单元格内按钮与链接控件统一允许在列宽内自动折行，杜绝水平溢出与横向滚动条 */
+.inventory-cell-content .ant-btn,
+.inventory-cell-content .inventory-period-sales {
+  max-width: 100%;
+  min-width: 0;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.inventory-cell-content .ant-btn > span {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .inventory-image-cell .inventory-cell-content {

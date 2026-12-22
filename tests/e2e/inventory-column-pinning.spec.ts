@@ -625,3 +625,62 @@ test("取消拖动恢复原宽度，双击恢复120px，键盘调整有上下限
   await expectWidth(page, "款号", 600);
   expect(await selectedNames(page)).toEqual([]);
 });
+
+test("款号列在默认120px与窄列宽下自动换行且不出现横向滚动条", async ({ page }) => {
+  await fixture(page);
+  const styleCell = (await cells(page, "款号")).body;
+  const content = styleCell.locator(".inventory-cell-content");
+
+  const checkNoHorizontalOverflow = async (expectNoVerticalOverflow: boolean) => {
+    const metrics = await content.evaluate((el) => {
+      const btn = el.querySelector(".vip-style-link-btn");
+      const wrap = el.querySelector(".copyable-code");
+      const elRect = el.getBoundingClientRect();
+      return {
+        overflowX: getComputedStyle(el).overflowX,
+        clientWidth: el.clientWidth,
+        scrollWidth: el.scrollWidth,
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+        btnRight: btn ? btn.getBoundingClientRect().right : 0,
+        wrapRight: wrap ? wrap.getBoundingClientRect().right : 0,
+        elRight: elRect.right,
+        hasBtn: Boolean(btn),
+        hasWrap: Boolean(wrap),
+      };
+    });
+    expect(metrics.overflowX).toBe("hidden");
+    expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
+    expect(metrics.clientHeight).toBeLessThanOrEqual(66);
+    if (expectNoVerticalOverflow) {
+      expect(metrics.scrollHeight).toBeLessThanOrEqual(metrics.clientHeight);
+    }
+    expect(metrics.hasBtn).toBe(true);
+    expect(metrics.hasWrap).toBe(true);
+    expect(metrics.btnRight).toBeLessThanOrEqual(metrics.elRight + 1);
+    expect(metrics.wrapRight).toBeLessThanOrEqual(metrics.elRight + 1);
+    await expect.poll(() =>
+      dataRows(page).evaluateAll((elements) =>
+        elements.map((element) => Math.round(element.getBoundingClientRect().height)),
+      ),
+    ).toEqual([84, 84]);
+  };
+
+  await expectWidth(page, "款号", 120);
+  await checkNoHorizontalOverflow(true);
+
+  // 点击款号按钮可正常触发交互且无运行时错误
+  const pageErrors: string[] = [];
+  page.on("pageerror", (err) => pageErrors.push(err.message));
+  await content.locator(".vip-style-link-btn").click();
+  await expect(page.locator(".ant-drawer-open")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".ant-drawer-open")).toHaveCount(0);
+  await expect(page.locator(".ant-drawer-mask")).toBeHidden();
+  expect(pageErrors).toEqual([]);
+
+  // 拖窄到最小列宽 72px 后仍无横向滚动条
+  await resize(page, "款号", -48);
+  await expectWidth(page, "款号", 72);
+  await checkNoHorizontalOverflow(false);
+});
