@@ -251,8 +251,29 @@ button.aigc-project-open:hover { background: var(--app-glass-surface-hover); }
 }
 .aigc-work-card h3 {
   font-size: 15px;
-  overflow-wrap: anywhere;
-  margin: 10px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin: 0 0 6px;
+}
+.aigc-work-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--app-secondary);
+  margin-bottom: 10px;
+}
+.aigc-work-summary-count {
+  font-size: 12px;
+  color: var(--app-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.aigc-work-load-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 24px;
 }
 .aigc-project-date,
 .aigc-project-name span {
@@ -463,26 +484,159 @@ button.aigc-project-open:hover { background: var(--app-glass-surface-hover); }
   border-radius: 8px;
 }
 .aigc-work-cover {
-  height: 200px;
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 220px;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
   background: var(--app-glass-muted);
   overflow: hidden;
   border-radius: 12px 12px 0 0;
+  transition: filter 150ms var(--app-ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+.aigc-work-cover:hover {
+  filter: brightness(1.06);
+}
+.aigc-work-cover:focus-visible {
+  outline: 2px solid var(--app-accent);
+  outline-offset: -2px;
 }
 .aigc-work-cover .ant-image {
   width: 100%;
   height: 100%;
 }
-.aigc-cover {
+.aigc-work-badge-cat,
+.aigc-work-badge-count {
+  position: absolute;
+  top: 10px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #f8fafc;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  pointer-events: none;
+}
+.aigc-work-badge-cat {
+  left: 10px;
+}
+.aigc-work-badge-count {
+  right: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.aigc-media-thumb-wrap {
+  position: relative;
   width: 100%;
-  height: 200px !important;
-  object-fit: contain;
+  height: 100%;
+}
+.aigc-video-cover-badge {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  font-size: 16px;
+  color: #fff;
+  background: rgba(15, 23, 42, 0.72);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  pointer-events: none;
+}
+.aigc-cover {
+  display: block;
+  width: 100%;
+  height: 100% !important;
+  object-fit: cover;
+  object-position: top center;
 }
 .aigc-media-empty {
   height: 100%;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   font-size: 38px;
   color: var(--app-accent);
+  background: linear-gradient(145deg, rgba(30, 41, 59, 0.65), rgba(15, 23, 42, 0.85));
+}
+.aigc-media-empty.is-video-fallback span {
+  font-size: 12px;
+  color: var(--app-secondary);
+}
+.aigc-work-modal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.aigc-work-modal-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  max-height: 68vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.aigc-work-modal-item {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--app-border);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--app-glass-muted);
+}
+.aigc-work-modal-thumb {
+  height: 220px;
+  background: rgba(15, 23, 42, 0.6);
+  overflow: hidden;
+}
+.aigc-work-modal-thumb .ant-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.aigc-work-modal-img,
+.aigc-work-modal-video {
+  display: block;
+  width: 100%;
+  height: 220px !important;
+  object-fit: cover;
+  object-position: top center;
+}
+.aigc-work-modal-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+}
+.aigc-work-modal-title {
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.aigc-work-modal-single-actions {
+  margin-top: 8px;
+}
+@media (max-width: 960px) {
+  .aigc-work-modal-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 @media (max-width: 1200px) {
   .aigc-project-grid {

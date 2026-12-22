@@ -274,21 +274,49 @@ async function existingFile(file) {
 }
 
 const previewJobs = new Map();
+const MAX_PREVIEW_CONCURRENCY = 3;
+let activePreviewWorkers = 0;
+const previewWaiters = [];
 
-async function imagePreviewPath(asset) {
+/** 限制并发的 sharp 缩略图转换任务数，防止冷缓存时打满容器 CPU */
+function runWithPreviewLimit(task) {
+  return new Promise((resolve, reject) => {
+    const start = () => {
+      activePreviewWorkers++;
+      Promise.resolve()
+        .then(task)
+        .then(resolve, reject)
+        .finally(() => {
+          activePreviewWorkers--;
+          const next = previewWaiters.shift();
+          if (next) next();
+        });
+    };
+    if (activePreviewWorkers < MAX_PREVIEW_CONCURRENCY) start();
+    else previewWaiters.push(start);
+  });
+}
+
+async function imagePreviewPath(asset, variant = "preview") {
   if (!asset.metadata.mime.startsWith("image/")) return null;
-  const target = store.getPreviewPath(asset.metadata.id);
+  const isThumb = variant === "thumb";
+  const target = store.getPreviewPath(asset.metadata.id, isThumb ? "thumb" : "preview");
   if (!target) return null;
   if (await existingFile(target)) return target;
   let job = previewJobs.get(target);
   if (!job) {
-    job = (async () => {
+    job = runWithPreviewLimit(async () => {
+      if (await existingFile(target)) return target;
       const temporary = `${target}.${process.pid}.tmp`;
       try {
         await sharp(asset.filePath, { limitInputPixels: false, sequentialRead: true })
           .rotate()
-          .resize({ width: 1280, height: 1600, fit: "inside", withoutEnlargement: true })
-          .webp({ quality: 82, effort: 2 })
+          .resize(
+            isThumb
+              ? { width: 480, height: 640, fit: "inside", withoutEnlargement: true }
+              : { width: 1280, height: 1600, fit: "inside", withoutEnlargement: true },
+          )
+          .webp(isThumb ? { quality: 76, effort: 2 } : { quality: 82, effort: 2 })
           .toFile(temporary);
         await rename(temporary, target);
       } catch (error) {
@@ -296,7 +324,7 @@ async function imagePreviewPath(asset) {
         throw error;
       }
       return target;
-    })().finally(() => previewJobs.delete(target));
+    }).finally(() => previewJobs.delete(target));
     previewJobs.set(target, job);
   }
   return job;
@@ -349,6 +377,52 @@ function accessibleAsset(user, id) {
 async function handleAsset(request, response, assetId, wantText, user, templateId) {
   if (templateId) { if (templates.media(user, templateId, Number(new URL(request.url, "http://localhost").searchParams.get("clip") || 0)) !== assetId) fail("展示视频不存在", 404); }
   else accessibleAsset(user, assetId);
+  const searchParams = new URL(request.url, "http://localhost").searchParams;
+  const download = searchParams.get("download") === "1";
+  const rawVariant = searchParams.get("variant");
+  const previewVariant =
+    rawVariant === "thumb"
+      ? "thumb"
+      : rawVariant === "preview" || searchParams.get("preview") === "1"
+        ? "preview"
+        : null;
+  const etag =
+    previewVariant === "thumb"
+      ? `"${assetId}:thumb:v1"`
+      : previewVariant === "preview"
+        ? `"${assetId}:preview:v2"`
+        : `"${assetId}"`;
+  const meta = store.getAssetMetadata(assetId);
+  if (!wantText && !download && meta && request.headers["if-none-match"] === etag) {
+    // 热路径 1：命中 ETag 直接返回 304，避免拉取原文件或 hydrate 对象存储
+    response.writeHead(304, {
+      ETag: etag,
+      "Cache-Control": previewVariant ? "private, max-age=86400, immutable" : "private, max-age=3600, immutable",
+    });
+    return response.end();
+  }
+  if (!wantText && previewVariant && meta) {
+    const isVideo = Boolean(meta.mime?.startsWith("video/") || meta.kind === "video");
+    if (!isVideo && !meta.mime?.startsWith("image/")) return error(response, 415, "只有图片或视频素材可以生成缩略图");
+    const cachedPath = store.getPreviewPath(assetId, isVideo ? "preview" : previewVariant);
+    const hitPath = cachedPath && (await existingFile(cachedPath));
+    if (hitPath) {
+      // 热路径 2：本地已存在 WebP 缩略图/首帧缓存，直接流式返回，跳过 openAsset 与对象存储拉取
+      const previewInfo = await stat(hitPath).catch(() => null);
+      if (previewInfo?.isFile()) {
+        response.writeHead(200, {
+          "Cache-Control": "private, max-age=86400, immutable",
+          ETag: etag,
+          "Content-Type": "image/webp",
+          "Content-Length": previewInfo.size,
+          "X-Content-Type-Options": "nosniff",
+        });
+        if (request.method === "HEAD") return response.end();
+        createReadStream(hitPath).on("error", (error) => response.destroy(error)).pipe(response);
+        return;
+      }
+    }
+  }
   const item = await store.openAsset(assetId);
   if (!item) return error(response, 404, "文件不存在或已被清理");
   if (wantText) {
@@ -358,21 +432,12 @@ async function handleAsset(request, response, assetId, wantText, user, templateI
     createReadStream(item.filePath).on("error", (error) => response.destroy(error)).pipe(response);
     return;
   }
-  const searchParams = new URL(request.url, "http://localhost").searchParams;
-  const download = searchParams.get("download") === "1";
-  const preview =
-    searchParams.get("variant") === "preview" || searchParams.get("preview") === "1";
-  const etag = preview ? `"${assetId}:preview:v2"` : `"${assetId}"`;
-  if (request.headers["if-none-match"] === etag && !download) {
-    response.writeHead(304, { ETag: etag, "Cache-Control": "private, max-age=86400, immutable" });
-    return response.end();
-  }
-  if (preview) {
+  if (previewVariant) {
     const video = item.metadata.mime.startsWith("video/") || item.metadata.kind === "video";
     if (!video && !item.metadata.mime.startsWith("image/")) return error(response, 415, "只有图片或视频素材可以生成缩略图");
     const previewPath = video
-      ? await videoPoster(item.filePath, store.getPreviewPath(assetId)).catch(() => undefined)
-      : await imagePreviewPath(item);
+      ? await videoPoster(item.filePath, store.getPreviewPath(assetId, "preview")).catch(() => undefined)
+      : await imagePreviewPath(item, previewVariant);
     const previewInfo = previewPath && await stat(previewPath);
     if (!previewPath || !previewInfo?.isFile()) return error(response, 404, "缩略图暂不可用");
     response.writeHead(200, { "Cache-Control": "private, max-age=86400, immutable", ETag: etag, "Content-Type": "image/webp", "Content-Length": previewInfo.size, "X-Content-Type-Options": "nosniff" });
@@ -617,6 +682,17 @@ async function handleApi(request, response, url) {
   if (pathname === "/api/model-library" && request.method === "POST") return error(response, 409, "云端隐私模式不保存人物素材库。请保留原图在您的本机；每个云端项目完成后会自动删除其临时上传副本。");
   const modelMatch = pathname.match(/^\/api\/model-library\/([^/]+)$/);
   if (modelMatch && request.method === "DELETE") { owned(user, "modelLibrary", decodeURIComponent(modelMatch[1])); await store.deleteModelProfile(decodeURIComponent(modelMatch[1])); return json(response, 200, { ok: true }); }
+  if (pathname === "/api/works/batch" && request.method === "POST") {
+    const body = await readJson(request);
+    const ids = Array.isArray(body?.ids) ? body.ids.map((id) => String(id)).filter(Boolean) : [];
+    const action = String(body?.action || "");
+    if (!ids.length || ids.length > 200 || !["favorite", "unfavorite", "trash", "restore"].includes(action)) {
+      return error(response, 400, "批量作品操作参数无效");
+    }
+    for (const id of ids) owned(user, "works", id);
+    const items = await store.updateWorksBatch(ids, action);
+    return json(response, 200, { items });
+  }
   const workSameMatch = pathname.match(/^\/api\/works\/([^/]+)\/same-style$/);
   if (workSameMatch && request.method === "POST") { owned(user, "works", decodeURIComponent(workSameMatch[1])); return json(response, 201, projectForClient(await store.createSameStyleProject(decodeURIComponent(workSameMatch[1])), user, config)); }
   const workActionMatch = pathname.match(/^\/api\/works\/([^/]+)\/(favorite|trash|restore)$/);

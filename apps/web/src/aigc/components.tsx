@@ -21,7 +21,14 @@ import {
   UploadOutlined,
   PlayCircleOutlined,
 } from "@ant-design/icons";
-import { assetUrl, studioApi, stateText, type Item } from "./api";
+import {
+  assetPreviewUrl,
+  assetThumbUrl,
+  assetUrl,
+  studioApi,
+  stateText,
+  type Item,
+} from "./api";
 
 export function AssetInput({
   label,
@@ -134,27 +141,65 @@ export function AssetInput({
 export function Media({
   file,
   compact = false,
+  preferPreview = true,
 }: {
   file?: Item;
   compact?: boolean;
+  preferPreview?: boolean;
 }) {
+  const [broken, setBroken] = useState(false);
   if (!file?.path)
     return (
       <div className="aigc-media-empty">
         <PlayCircleOutlined />
       </div>
     );
-  return file.mime?.startsWith("image/") ||
-    /\.(png|jpg|jpeg|webp)$/i.test(file.name || "") ? (
+  const isImage = Boolean(
+    file.mime?.startsWith("image/") ||
+      /\.(png|jpg|jpeg|webp)$/i.test(file.name || ""),
+  );
+  const isVideo = Boolean(
+    /video|\.mp4|\.webm|\.mov/i.test(`${file.mime || ""} ${file.name || ""}`),
+  );
+  if (compact && (isImage || isVideo)) {
+    if (broken) {
+      return (
+        <div className={`aigc-media-empty${isVideo ? " is-video-fallback" : ""}`}>
+          <PlayCircleOutlined />
+          {isVideo && <span>视频成片</span>}
+        </div>
+      );
+    }
+    return (
+      <div className="aigc-media-thumb-wrap">
+        <img
+          src={assetThumbUrl(file.path)}
+          alt={file.name || (isVideo ? "视频封面" : "生成图片")}
+          loading="lazy"
+          decoding="async"
+          className="aigc-cover"
+          onError={() => setBroken(true)}
+        />
+        {isVideo && (
+          <span className="aigc-video-cover-badge" aria-label="视频">
+            <PlayCircleOutlined />
+          </span>
+        )}
+      </div>
+    );
+  }
+  return isImage ? (
     <Image
-      src={assetUrl(file.path)}
+      src={preferPreview ? assetPreviewUrl(file.path) : assetUrl(file.path)}
+      preview={{ src: assetPreviewUrl(file.path) }}
       alt={file.name || "生成图片"}
       className={compact ? "aigc-cover" : "aigc-result-image"}
     />
-  ) : /video|\.mp4|\.webm/i.test(`${file.mime} ${file.name}`) ? (
+  ) : isVideo ? (
     <video
       controls={!compact}
       preload="metadata"
+      poster={assetThumbUrl(file.path)}
       src={assetUrl(file.path)}
       className={compact ? "aigc-cover" : "aigc-result-video"}
     />

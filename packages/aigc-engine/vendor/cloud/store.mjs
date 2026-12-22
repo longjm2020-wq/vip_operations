@@ -221,6 +221,7 @@ export class CloudStore {
       try {
         await unlink(path.join(this.assetsDir, item.storageName)).catch(error => { if (error.code !== "ENOENT") throw error; });
         await unlink(path.join(this.previewsDir, `${item.id}.webp`)).catch(error => { if (error.code !== "ENOENT") throw error; });
+        await unlink(path.join(this.previewsDir, `${item.id}.thumb.webp`)).catch(error => { if (error.code !== "ENOENT") throw error; });
         completed.push(item.id);
       } catch { /* Retry on the next delete or process start. */ }
     }
@@ -325,9 +326,11 @@ export class CloudStore {
     return path.join(this.uploadsDir, `${randomUUID()}.part`);
   }
 
-  getPreviewPath(id) {
+  getPreviewPath(id, variant = "preview") {
     const metadata = this.getAssetMetadata(id);
-    return metadata ? path.join(this.previewsDir, `${metadata.id}.webp`) : null;
+    if (!metadata) return null;
+    const suffix = variant === "thumb" ? ".thumb.webp" : ".webp";
+    return path.join(this.previewsDir, `${metadata.id}${suffix}`);
   }
 
   async openAsset(id) {
@@ -413,7 +416,11 @@ export class CloudStore {
       }
       return files;
     });
-    for (const meta of removed) { await unlink(path.join(this.assetsDir, meta.storageName)).catch(() => undefined); await unlink(path.join(this.previewsDir, `${meta.id}.webp`)).catch(() => undefined); }
+    for (const meta of removed) {
+      await unlink(path.join(this.assetsDir, meta.storageName)).catch(() => undefined);
+      await unlink(path.join(this.previewsDir, `${meta.id}.webp`)).catch(() => undefined);
+      await unlink(path.join(this.previewsDir, `${meta.id}.thumb.webp`)).catch(() => undefined);
+    }
   }
 
   /**
@@ -640,6 +647,7 @@ export class CloudStore {
         if (!metadata) continue;
         await unlink(path.join(this.assetsDir, metadata.storageName)).catch(() => undefined);
         await unlink(path.join(this.previewsDir, `${metadata.id}.webp`)).catch(() => undefined);
+        await unlink(path.join(this.previewsDir, `${metadata.id}.thumb.webp`)).catch(() => undefined);
         delete this.data.assets[id];
       }
 
@@ -861,6 +869,43 @@ export class CloudStore {
       } else throw new Error("未知作品操作");
       data.appState.works[index] = next;
       return next;
+    });
+  }
+
+  /**
+   * 批量更新多个作品的收藏或回收站状态，确保在单次原子变更内完成。
+   * 所属项目若仍在回收站中，拒绝恢复或修改并抛出 409。
+   */
+  async updateWorksBatch(ids, action) {
+    if (!["favorite", "unfavorite", "trash", "restore"].includes(action)) throw new Error("未知作品操作");
+    const uniqueIds = [...new Set(ids.map(String).filter(Boolean))];
+    return this.mutate((data) => {
+      const timestamp = now();
+      const updated = [];
+      for (const id of uniqueIds) {
+        const index = data.appState.works.findIndex((item) => item.id === id);
+        if (index < 0) continue;
+        const current = data.appState.works[index];
+        if (
+          data.appState.projects.some(project => project.id === current.projectId && project.deletedAt) ||
+          data.detailProjects?.[current.projectId]?.deletedAt ||
+          data.digitalHuman?.projects?.[current.projectId]?.deletedAt
+        ) {
+          fail("请先从项目回收站恢复项目", 409);
+        }
+        let next;
+        if (action === "favorite") next = { ...current, favorite: true, updatedAt: timestamp };
+        else if (action === "unfavorite") next = { ...current, favorite: false, updatedAt: timestamp };
+        else if (action === "trash") next = { ...current, favorite: false, deletedAt: timestamp, updatedAt: timestamp };
+        else {
+          const { deletedAt, ...rest } = current;
+          void deletedAt;
+          next = { ...rest, updatedAt: timestamp };
+        }
+        data.appState.works[index] = next;
+        updated.push(next);
+      }
+      return updated;
     });
   }
 

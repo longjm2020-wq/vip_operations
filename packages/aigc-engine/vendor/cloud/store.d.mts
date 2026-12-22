@@ -18,4 +18,10 @@ export class CloudStore {
     id: string,
     options: { projectId?: string | null; source: string; ownerId: string },
   ): Promise<{ path: string; name: string; size: number; kind: string; mime: string }>;
+  getPreviewPath(id: string, variant?: "preview" | "thumb"): string | null;
+  discardLibraryAssets(ids: string[], ownerId: string): Promise<void>;
+  updateWorksBatch(
+    ids: string[],
+    action: "favorite" | "unfavorite" | "trash" | "restore",
+  ): Promise<any[]>;
 }

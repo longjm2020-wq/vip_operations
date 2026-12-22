@@ -6,6 +6,9 @@ export const assetUrl = (id: string, download = false) =>
 /** 返回轻量 WebP 预览图地址，避免列表与切换预览直接拉取数 MB 无损原图 */
 export const assetPreviewUrl = (id: string) =>
   `/api/v1/aigc/assets/${encodeURIComponent(id)}?variant=preview`;
+/** 返回超轻量卡片缩略图（480×640 WebP），用于作品库网格与项目预览弹窗首屏加速 */
+export const assetThumbUrl = (id: string) =>
+  `/api/v1/aigc/assets/${encodeURIComponent(id)}?variant=thumb`;
 export async function studioApi(
   path: string,
   method = "GET",

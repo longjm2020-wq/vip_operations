@@ -7,7 +7,6 @@ import {
   Drawer,
   Empty,
   Input,
-  Modal,
   Segmented,
   Space,
   Spin,
@@ -18,7 +17,6 @@ import {
   ArrowLeftOutlined,
   ArrowRightOutlined,
   DeleteOutlined,
-  DownloadOutlined,
   FileImageOutlined,
   FolderOpenOutlined,
   PictureOutlined,
@@ -26,7 +24,6 @@ import {
   ReloadOutlined,
   RobotOutlined,
   SettingOutlined,
-  StarFilled,
   StarOutlined,
   ThunderboltOutlined,
 } from "@ant-design/icons";
@@ -34,18 +31,18 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { useUser } from "../shared";
 import { PermissionAccessNotice } from "../permission-access-notice";
 import {
-  assetUrl,
   detailDraft,
   studioApi,
   stateText,
   videoDraft,
   type Item,
 } from "./api";
-import { Media, TaskList } from "./components";
+import { TaskList } from "./components";
 import { DetailEditor, DigitalEditor, VideoEditor } from "./editors";
 import { ServiceSettings } from "./settings";
 import { TalkVideo } from "./talk-video";
 import { DramaStudio } from "./drama-studio";
+import { WorksGallery } from "./works-gallery";
 import { stageLabels } from "./talk-workflow/types";
 import "./style.css";
 
@@ -133,7 +130,6 @@ function AigcStudio() {
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [trash, setTrash] = useState(false);
-  const [preview, setPreview] = useState<Item>();
   const dirty = useRef(false);
   const mounted = useRef(true);
   const reload = useCallback(async () => {
@@ -173,18 +169,35 @@ function AigcStudio() {
     setFeatured(templates);
     setMine(own);
   }, []);
+  const hasActiveWork =
+    !status.ready ||
+    (data.tasks || []).some(
+      (t: Item) => !["completed", "failed", "paused", "attention", "ended"].includes(t.stage),
+    ) ||
+    (detailTasks || []).some((run: Item) =>
+      (run.jobs || []).some((j: Item) => ["queued", "running", "inflight"].includes(j.status)),
+    ) ||
+    (data.digitalHumanProjects || []).some((p: Item) => Number(p.activeJobs || 0) > 0);
   useEffect(() => {
     mounted.current = true;
     if (!user.permissions.includes("aigc.use")) return;
     void reload();
-    const timer = setInterval(() => {
-      if (!document.hidden) void reload();
-    }, 6000);
     return () => {
       mounted.current = false;
-      clearInterval(timer);
     };
   }, [reload, user.permissions]);
+  useEffect(() => {
+    if (!user.permissions.includes("aigc.use")) return;
+    // 在作品库/站长精选视图且没有进行中的生成任务时暂停定时全量轮询，降低接口与渲染压力
+    if (!hasActiveWork && !projectId && (view === "works" || view === "featured")) {
+      return;
+    }
+    const intervalMs = hasActiveWork ? 6000 : 30000;
+    const timer = setInterval(() => {
+      if (!document.hidden) void reload();
+    }, intervalMs);
+    return () => clearInterval(timer);
+  }, [reload, user.permissions, hasActiveWork, view, projectId]);
   useEffect(() => {
     if (status.ready) void loadCatalog().catch((e) => setError(e.message));
   }, [status.ready, loadCatalog]);
@@ -358,17 +371,6 @@ function AigcStudio() {
       message.error(e.message);
     }
   };
-  const visibleWorks = data.works
-    .filter((w: Item) => Boolean(w.deletedAt) === trash)
-    .filter(
-      (w: Item) =>
-        (filter === "all" ||
-          w.category === filter ||
-          (filter === "video" && !w.category)) &&
-        String(w.title || w.sourceProjectName || "")
-          .toLowerCase()
-          .includes(search.toLowerCase()),
-    );
   const canReadProducts = user.permissions.includes("product.read");
   const entries = [
     {
@@ -647,93 +649,19 @@ function AigcStudio() {
               </>
             )}
             {view === "works" && (
-              <>
-                <div className="aigc-section-heading">
-                  <Segmented
-                    value={filter}
-                    onChange={setFilter}
-                    options={[
-                      { value: "all", label: "全部作品" },
-                      { value: "video", label: "短视频" },
-                      { value: "detail_page", label: "详情页" },
-                      { value: "main_image", label: "主图" },
-                      { value: "digital_human", label: "数字人" },
-                    ]}
-                  />
-                  <Space>
-                    <Input.Search
-                      placeholder="搜索作品"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                    />
-                    <Button
-                      type={trash ? "primary" : "text"}
-                      onClick={() => setTrash(!trash)}
-                    >
-                      回收站
-                    </Button>
-                  </Space>
-                </div>
-                {!visibleWorks.length ? (
-                  <Empty
-                    className="aigc-empty"
-                    image={Empty.PRESENTED_IMAGE_SIMPLE}
-                    description="完成的创作会自动归档到这里"
-                  />
-                ) : (
-                  <div className="aigc-project-grid">
-                    {visibleWorks.map((w: Item) => {
-                      const file = w.cover || w.images?.[0] || w.videos?.[0];
-                      return (
-                        <Card
-                          key={w.id}
-                          className="aigc-work-card"
-                          cover={
-                            <div className="aigc-work-cover">
-                              <Media compact file={file} />
-                            </div>
-                          }
-                        >
-                          <h3>{w.title || w.sourceProjectName}</h3>
-                          <Space wrap>
-                            <Button size="small" onClick={() => setPreview(w)}>
-                              预览
-                            </Button>
-                            <Button
-                              size="small"
-                              type="text"
-                              icon={
-                                w.favorite ? <StarFilled /> : <StarOutlined />
-                              }
-                              onClick={() => workAction(w, "favorite")}
-                            >
-                              收藏
-                            </Button>
-                            {!trash &&
-                              (!w.category || w.category === "video") && (
-                                <Button
-                                  size="small"
-                                  onClick={() => workAction(w, "same-style")}
-                                >
-                                  制作同款
-                                </Button>
-                              )}
-                            <Button
-                              size="small"
-                              type="text"
-                              onClick={() =>
-                                workAction(w, trash ? "restore" : "trash")
-                              }
-                            >
-                              {trash ? "恢复" : "移入回收站"}
-                            </Button>
-                          </Space>
-                        </Card>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
+              <WorksGallery
+                works={data.works}
+                allProjects={allProjects}
+                filter={filter}
+                setFilter={setFilter}
+                search={search}
+                setSearch={setSearch}
+                trash={trash}
+                setTrash={setTrash}
+                reload={reload}
+                openProject={open}
+                onWorkAction={workAction}
+              />
             )}
             {view === "featured" && (
               <>
@@ -942,29 +870,6 @@ function AigcStudio() {
           }}
         />
       </Drawer>
-      <Modal
-        title={preview?.title || "作品预览"}
-        open={Boolean(preview)}
-        onCancel={() => setPreview(undefined)}
-        footer={null}
-        width={900}
-        destroyOnHidden
-      >
-        {preview && (
-          <Space orientation="vertical" style={{ width: "100%" }}>
-            {[...(preview.images || []), ...(preview.videos || [])].map(
-              (file: Item) => (
-                <div key={file.path}>
-                  <Media file={file} />
-                  <a href={assetUrl(file.path, true)}>
-                    <DownloadOutlined /> 下载 {file.name}
-                  </a>
-                </div>
-              ),
-            )}
-          </Space>
-        )}
-      </Modal>
     </div>
   );
 }
