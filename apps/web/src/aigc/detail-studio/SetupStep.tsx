@@ -1300,7 +1300,7 @@ export const SetupStep = memo(function SetupStep(props: SetupStepProps) {
                             Array.isArray(imageModels)
                               ? imageModels.map((m: Item, i: number) => ({
                                   value: m.id,
-                                  label: `图像创作 ${i + 1}${m.configured ? "" : " · 未配置"}`,
+                                  label: `${m.label || m.name || m.model || m.id || `图像模型 ${i + 1}`}${m.configured ? "" : " · 未配置"}`,
                                 }))
                               : []
                           }

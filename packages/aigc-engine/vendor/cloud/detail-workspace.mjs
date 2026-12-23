@@ -236,7 +236,13 @@ function cleanOverlayElements(rawElements, store, user) {
     const textVal = typeof item.text === "string" ? item.text.slice(0, 400) : "";
     const color = typeof item.color === "string" && SAFE_COLOR_RE.test(item.color.trim()) ? item.color.trim() : "";
     const bgColor = typeof item.bgColor === "string" && SAFE_COLOR_RE.test(item.bgColor.trim()) ? item.bgColor.trim() : "";
-    const eraseBg = typeof item.eraseBg === "string" && SAFE_COLOR_RE.test(item.eraseBg.trim()) ? item.eraseBg.trim() : "";
+    const rawEraseBg = typeof item.eraseBg === "string" ? item.eraseBg.trim() : "";
+    const eraseBg =
+      rawEraseBg.toLowerCase() === "transparent"
+        ? "transparent"
+        : SAFE_COLOR_RE.test(rawEraseBg)
+          ? rawEraseBg
+          : "";
     const source = item.source === "detected" ? "detected" : item.source === "custom" ? "custom" : undefined;
     const fontFamily = ALLOWED_ELEMENT_FONT_FAMILIES.has(item.fontFamily) ? item.fontFamily : undefined;
     const label = typeof item.label === "string" && item.label.trim() ? item.label.trim().slice(0, 24) : "";

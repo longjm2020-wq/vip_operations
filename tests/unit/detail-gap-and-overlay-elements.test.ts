@@ -563,4 +563,94 @@ describe("详情页屏间自定义间距与可视化元素编辑", () => {
     });
     expect(saved.modules[0].overlay.elementsVersion).toBe(2);
   });
+
+  it("saveDetailProject 保留 eraseBg=transparent 且 composeDetailModuleImage 跳过擦除补丁", async () => {
+    const storeData: any = { assets: {}, detailProjects: {} };
+    const store = {
+      data: storeData,
+      mutate: async (fn: (d: any) => any) => fn(storeData),
+    };
+    const saved = await saveDetailProject(store, { id: "u1", role: "operator" }, {
+      name: "透明擦除底色测试",
+      mode: "autonomous",
+      outputTypes: ["detail_page"],
+      assets: { brand: [], person: [], product: [], scene: [], templates: [] },
+      modules: [
+        {
+          id: "DP-01",
+          name: "首屏",
+          type: "hero",
+          enabled: true,
+          overlay: {
+            enabled: true,
+            theme: "morandi_orient",
+            elements: [
+              {
+                id: "det-tr",
+                kind: "text",
+                source: "detected",
+                text: "透明底色文字",
+                origText: "旧文字",
+                x: 10,
+                y: 10,
+                width: 40,
+                height: 6,
+                origBox: { x: 10, y: 10, width: 40, height: 6 },
+                eraseBg: "transparent",
+                modified: true,
+                deleted: false,
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(saved.modules[0].overlay.elements[0].eraseBg).toBe("transparent");
+
+    const base = await makeSolidPng(1200, 1600, "#224466");
+    const rendered = await composeDetailModuleImage({
+      project: {
+        id: "p-tr",
+        ownerId: "u1",
+        name: "透明底色合成测试",
+        renderMode: "direct",
+        outputRatios: { detail_page: "3:4" },
+        modules: [],
+      },
+      baseImage: base,
+      module: {
+        id: "DP-01",
+        name: "首屏",
+        type: "hero",
+        overlay: {
+          enabled: true,
+          theme: "morandi_orient",
+          elements: [
+            {
+              id: "det-tr-del",
+              kind: "text",
+              source: "detected",
+              text: "已修改但透明不擦除",
+              origText: "原字",
+              x: 10,
+              y: 10,
+              width: 40,
+              height: 6,
+              origBox: { x: 10, y: 10, width: 40, height: 6 },
+              eraseBg: "transparent",
+              deleted: true,
+              visible: false,
+            },
+          ],
+        },
+      },
+    });
+    const pixel = await sharp(rendered.buffer)
+      .extract({ left: 240, top: 200, width: 1, height: 1 })
+      .raw()
+      .toBuffer();
+    expect(pixel[0]).toBe(0x22);
+    expect(pixel[1]).toBe(0x44);
+    expect(pixel[2]).toBe(0x66);
+  });
 });

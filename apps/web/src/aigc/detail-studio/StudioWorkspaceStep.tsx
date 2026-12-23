@@ -53,7 +53,7 @@ import {
   isElementEquivalentToOriginal,
   type DetailOverlayElement,
 } from "../../../../../packages/aigc-engine/vendor/shared/detail-overlay-layout.mjs";
-import { InteractiveOverlayCanvas } from "./InteractiveOverlayCanvas";
+import { InteractiveOverlayCanvas, sampleEraseBgFromImg } from "./InteractiveOverlayCanvas";
 import {
   FLATLAY_SLOT_CONFIG,
   PURE_DATA_TYPES,
@@ -1242,10 +1242,38 @@ export function StudioWorkspaceStep(props: StudioWorkspaceStepProps) {
                                         <span className="dst-gap-label" style={{ marginLeft: 4 }}>
                                           底色
                                         </span>
+                                        <button
+                                          type="button"
+                                          className={`dst-erase-none-btn${activeElement.eraseBg === "transparent" ? " is-active" : ""}`}
+                                          title="无底色（透明，不绘制擦除补丁）"
+                                          onClick={() => updateActiveElement({ eraseBg: "transparent" })}
+                                        >
+                                          <span className="dst-erase-none-dot" aria-hidden="true" />
+                                          透明
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="dst-erase-auto-btn"
+                                          title="重新自动吸取原图四周背景色"
+                                          onClick={() => {
+                                            if (!activeElement.origBox) return;
+                                            const img = sliceRefs.current
+                                              .get(selectedModule.id)
+                                              ?.querySelector("img") as HTMLImageElement | null;
+                                            const sampled = sampleEraseBgFromImg(
+                                              img,
+                                              activeElement.origBox,
+                                              themeTokens.canvasBg,
+                                            );
+                                            updateActiveElement({ eraseBg: sampled.eraseBg });
+                                          }}
+                                        >
+                                          自动
+                                        </button>
                                         <input
                                           type="color"
                                           aria-label="擦除补丁底色"
-                                          className="dst-gap-color-picker"
+                                          className={`dst-gap-color-picker${activeElement.eraseBg === "transparent" ? " is-transparent" : ""}`}
                                           value={
                                             /^#[0-9a-fA-F]{6}$/.test(activeElement.eraseBg || "")
                                               ? activeElement.eraseBg

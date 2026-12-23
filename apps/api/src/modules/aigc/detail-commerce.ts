@@ -1081,7 +1081,7 @@ function buildCustomElementsOverlaySvg(params: {
     if (!el || !el.origBox) continue;
     const shouldErase =
       el.source === "detected" ? isDetectedElementDirty(el) : true;
-    if (!shouldErase) continue;
+    if (!shouldErase || el.eraseBg === "transparent") continue;
     const padX = Math.max(4, Math.round(0.006 * width));
     const padY = Math.max(3, Math.round(0.0035 * height));
     const ex = Math.max(0, Math.round((Number(el.origBox.x || 0) / 100) * width) - padX);

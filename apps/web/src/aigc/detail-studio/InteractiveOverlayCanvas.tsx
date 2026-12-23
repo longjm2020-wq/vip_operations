@@ -45,7 +45,7 @@ function median(vals: number[], fb: number): number {
 }
 
 /** 从底图 <img> 采样指定百分比框四周外缘像素中位数作为擦除背景色（跨域失败回退主题底色）。 */
-function sampleEraseBgFromImg(
+export function sampleEraseBgFromImg(
   img: HTMLImageElement | null,
   box: DetailOverlayOrigBox,
   fallbackHex: string,
@@ -480,9 +480,9 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
 
       {editable && module.overlay?.enabled !== false && (
         <div className="dst-overlay-layer">
-          {/* 第一层：原位羽化擦除补丁（仅对已改动/删除的 origBox 元素渲染，0ms 盖掉原图旧像素） */}
+          {/* 第一层：原位羽化擦除补丁（仅对已改动/删除且未设为透明的 origBox 元素渲染，0ms 盖掉原图旧像素） */}
           {elements.map((el) => {
-            if (!el?.origBox || !isDetectedElementDirty(el)) return null;
+            if (!el?.origBox || !isDetectedElementDirty(el) || el.eraseBg === "transparent") return null;
             return (
               <div
                 key={`erase-${el.id}`}
@@ -623,7 +623,9 @@ export const InteractiveOverlayCanvas = memo(function InteractiveOverlayCanvas({
                       background:
                         el.kind === "badge"
                           ? el.bgColor || tokens.accent
-                          : el.bgColor || el.eraseBg || "rgba(15, 23, 42, 0.45)",
+                          : el.eraseBg === "transparent"
+                            ? "transparent"
+                            : el.bgColor || el.eraseBg || "rgba(15, 23, 42, 0.45)",
                     }}
                     onClick={(e) => e.stopPropagation()}
                     onChange={(e) => setDraftText(e.target.value)}

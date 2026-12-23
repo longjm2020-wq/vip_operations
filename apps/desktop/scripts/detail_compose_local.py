@@ -475,7 +475,7 @@ def draw_custom_elements(canvas: Image.Image, t: dict, elements: list) -> Image.
             continue
         is_detected = el.get("source") == "detected"
         is_dirty = bool(el.get("deleted") or el.get("visible") is False or el.get("modified")) if is_detected else True
-        if not is_dirty:
+        if not is_dirty or str(el.get("eraseBg") or "").strip().lower() == "transparent":
             continue
         pad_x = max(4, round(0.006 * width))
         pad_y = max(3, round(0.0035 * height))
