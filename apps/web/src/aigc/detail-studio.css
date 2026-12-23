@@ -2556,45 +2556,37 @@
   }
   .workspace:has(.dst-root.is-studio-locked) > .ant-layout > .content {
     flex: 1 1 0;
-    height: auto;
+    height: calc(100dvh - var(--workspace-topbar-height, 48px));
     min-height: 0;
     overflow: hidden;
-    display: flex;
-    flex-direction: column;
     padding: 8px 12px;
+    box-sizing: border-box;
   }
-  .aigc-page:has(.dst-root.is-studio-locked),
-  .aigc-page:has(.dst-root.is-studio-locked) > .ant-spin-nested-loading,
-  .aigc-page:has(.dst-root.is-studio-locked) > .ant-spin-nested-loading > .ant-spin-container {
-    flex: 1 1 0;
-    height: 100%;
+  .aigc-page:has(.dst-root.is-studio-locked) {
     min-height: 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
+    height: 100%;
   }
   .aigc-editor-shell:has(.dst-root.is-studio-locked) {
-    flex: 1 1 0;
-    height: 100%;
-    min-height: 0;
+    height: calc(100dvh - var(--workspace-topbar-height, 48px) - 16px);
+    min-height: 520px;
     display: flex;
     flex-direction: column;
     padding: 10px 12px;
     overflow: hidden;
+    box-sizing: border-box;
   }
   .dst-root.is-studio-locked {
     flex: 1 1 0;
-    height: 100%;
     min-height: 0;
+    height: 100%;
     overflow: hidden;
   }
-  .dst-root.is-studio-locked .dst-topbar {
+  .dst-root.is-studio-locked > *:not(.dst-studio-grid) {
     flex: 0 0 auto;
   }
   .dst-root.is-studio-locked .dst-studio-grid {
     flex: 1 1 0;
     min-height: 0;
-    height: 100%;
     align-items: stretch;
     overflow: hidden;
   }
